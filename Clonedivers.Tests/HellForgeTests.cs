@@ -1930,6 +1930,69 @@ static class HellForgeTests
         await SingleWizardAndV2Tests(root, check);
     }
 
+    static async Task SingleFileDeltaVerification(string area, Action<bool, string> check)
+    {
+        var folder = Path.Combine(area, "installed-delta");
+        var stamp = Path.Combine(area, "delta-cache.json");
+        var selection = new HellForgePack.Selection("clonedivers", "lighter", "delta", HellForgePack.SupportedBuild,
+            new string('b', 64), new(), []);
+        var sources = new Dictionary<string, string>();
+        for (int i = 1; i <= 3; i++)
+        {
+            var payload = Enumerable.Repeat((byte)i, 4096).ToArray();
+            var sha = Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant();
+            var source = Path.Combine(area, $"fixture-{i}");
+            File.WriteAllBytes(source, payload);
+            sources.Add(sha, source);
+            selection.Files.Add(new PackFile { Name = $"{i:x16}.patch_0", Size = payload.Length, Sha256 = sha });
+        }
+        await HellForgePack.ExportAsync(new(selection, folder, sources), false);
+        var aged = DateTime.UtcNow.AddMinutes(-10);
+        var paths = selection.Files.Select(f => Path.Combine(folder, f.Name)).ToArray();
+        foreach (var path in paths) { File.SetCreationTimeUtc(path, aged); File.SetLastWriteTimeUtc(path, aged); }
+        int reads = 0;
+        long bytes = 0;
+        async Task Verify(int expected, Action? afterRead = null)
+        {
+            reads = 0; bytes = 0;
+            await HellForgePack.VerifyInstalledAsync(folder, selection, stamp, null, default, payloadRead: (_, size) =>
+            {
+                Interlocked.Increment(ref reads);
+                Interlocked.Add(ref bytes, size);
+                afterRead?.Invoke();
+            });
+            check(reads == expected && bytes == expected * 4096, $"delta verification: {reads} payload reads, {bytes} bytes hashed (expected {expected} reads)");
+        }
+        await Verify(3);
+        await Verify(0);
+        var target = paths[1];
+        File.Copy(sources[selection.Files[1].Sha256], target, true);
+        File.SetCreationTimeUtc(target, aged.AddSeconds(10));
+        File.SetLastWriteTimeUtc(target, aged.AddSeconds(10));
+        await Verify(1);
+        await Verify(0);
+        File.SetLastWriteTimeUtc(target, DateTime.UtcNow.AddMinutes(1));
+        await Verify(1);
+        await Verify(1);
+        var prior = File.ReadAllText(stamp);
+        async Task Reject(string reason, Action? change = null)
+        {
+            bool refused = false;
+            try { await Verify(-1, change); } catch (InvalidDataException) { refused = true; }
+            check(refused && File.ReadAllText(stamp) == prior, "no stamp publication after " + reason);
+        }
+        var extra = Path.Combine(folder, "unexpected");
+        File.WriteAllText(extra, "extra");
+        await Reject("unexpected file");
+        File.Delete(extra);
+        await Reject("concurrent replacement of a warm file", () =>
+        {
+            File.WriteAllBytes(paths[0], new byte[4096]);
+            File.SetLastWriteTimeUtc(paths[0], aged.AddSeconds(30));
+        });
+        await Reject("same-length corruption");
+    }
+
     static async Task SingleWizardAndV2Tests(string area, Action<bool, string> check)
     {
         // F2: Detect skips unsupported HellForge versions and picks supported ones; SeparateDefaultRoot avoids overwriting occupied DefaultRoot.
@@ -1982,6 +2045,7 @@ static class HellForgeTests
         var packOut = Path.Combine(packArea, "export");
         var srcFile = Path.Combine(packArea, "src.patch_0");
         Directory.CreateDirectory(packArea);
+        await SingleFileDeltaVerification(packArea, check);
         var payload = new byte[4096];
         Random.Shared.NextBytes(payload);
         File.WriteAllBytes(srcFile, payload);

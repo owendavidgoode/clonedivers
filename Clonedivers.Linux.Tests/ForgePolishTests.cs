@@ -194,7 +194,94 @@ internal static class ForgePolishTests
         }
         finally { Game.IsRunningCheck = wasRun2; }
 
+        LegacyNativeInstallOffersUpgrade(root, check);
+        await CloseDuringStatusPoll(check);
         await Links(root, check);
+    }
+
+    static void LegacyNativeInstallOffersUpgrade(string root, Action<bool, string> check)
+    {
+        var install = Path.Combine(root, "legacy", "pfx", "drive_c", "Forge");
+        Directory.CreateDirectory(Path.Combine(install, "app"));
+        var marker = Path.Combine(install, "hellforge-install.json");
+        var build = Path.Combine(install, "app", "app-build.json");
+        File.WriteAllText(marker, """{"schemaVersion":1,"buildId":"25480438"}""");
+        File.WriteAllText(build, """{"version":"0.4.0-beta","engine":"0.1.47","modSdk":16}""");
+        ForgePresentation Attempt()
+        {
+            try { LinuxForgePlan.StageNative(install, "unused", "unused"); }
+            catch (Exception error)
+            {
+                return ForgePresentation.Resolve(error: error.Message, retryAction: ForgeAction.Connect, connectionFailure: error);
+            }
+            throw new Exception("Invalid installation reached staging.");
+        }
+        check(Attempt().Action == ForgeAction.Setup && LinuxForgeBootstrap.ExistingRoot(install) == install,
+            "supported 0.4 prefix without native binaries offers in-place setup");
+        File.WriteAllText(marker, """{"schemaVersion":1,"buildId":"wrong"}""");
+        check(Attempt().Action == ForgeAction.None, "unsupported game build blocks legacy upgrade");
+        File.WriteAllText(marker, """{"schemaVersion":1,"buildId":"25480438"}""");
+        File.WriteAllText(build, "{");
+        check(Attempt().Action == ForgeAction.None, "malformed app metadata never selects setup");
+        File.WriteAllText(build, """{"version":"0.4.0-beta","engine":"0.1.47","modSdk":"16"}""");
+        check(Attempt().Action == ForgeAction.None, "legacy metadata with a malformed SDK cannot upgrade or reconnect");
+        File.Delete(build);
+        check(Attempt().Action == ForgeAction.None, "missing runtime metadata blocks upgrade");
+        File.WriteAllText(build, """{"version":"0.5.0-beta","engine":"0.1.58"}""");
+        check(Attempt().Action == ForgeAction.None, "missing native files alone cannot identify a legacy prefix");
+        check(ForgePresentation.Resolve(error: "busy", retryAction: ForgeAction.Connect, connectionFailure: new IOException("busy")).Action == ForgeAction.Connect,
+            "a transient connection error retries Connect");
+    }
+
+    static async Task CloseDuringStatusPoll(Action<bool, string> check)
+    {
+        var prefs = new LinuxForgePreferences { DiscordRpcEnabled = false };
+        var connection = new Connection { StatusGate = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var player = new LinuxForgePlayer(connection, prefs);
+        var host = new LinuxForgeHost(["--forge"], prefs);
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        typeof(LinuxForgeHost).GetField("player", flags)!.SetValue(host, player);
+        var ops = (ForgeOperations)typeof(LinuxForgeHost).GetField("operations", flags)!.GetValue(host)!;
+        int escalations = 0;
+        var poll = ops.PollAsync(() => player.RefreshAsync(allowImport: false), () => true, _ => escalations++,
+            () => player.ImportAsync(), () => { });
+        var close = host.DisposeAsync().AsTask();
+        check(!close.IsCompleted && connection.Disposals == 0, "close awaits the active status reader");
+        connection.StatusGate.SetResult();
+        await Task.WhenAll(poll, close);
+        await host.DisposeAsync();
+        check(!await ops.RefreshAsync(() => throw new Exception(), () => { }) && connection.Disposals == 1 &&
+            connection.Imports == 0 && escalations == 0 && ops.Error == null, "shutdown suppresses foreground escalation, drains once and rejects later polls");
+
+        using var input = new GatedReader("""
+            {"bridge":"clonedivers-forge","format":1}
+            {"id":1,"ok":true,"result":42}
+            """ + "\n");
+        using var output = new StringWriter();
+        var protocol = new ForgeProtocol(input, output, _ => { });
+        await protocol.ConnectAsync(default);
+        input.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = protocol.SendAsync(["player-status"]);
+        var drain = protocol.DrainRequestsAsync();
+        check(!drain.IsCompleted, "bridge shutdown waits for the protocol reader before draining stdout");
+        input.Gate.SetResult();
+        await drain;
+        var result = await pending;
+        bool rejected = false;
+        try { await protocol.SendAsync(["player-status"]); }
+        catch (InvalidOperationException) { rejected = true; }
+        check(result.GetInt32() == 42 && rejected && !protocol.Faulted && output.ToString().Count(c => c == '\n') == 1,
+            "the outstanding reply reaches its caller and later polls never write to the closing bridge");
+    }
+
+    sealed class GatedReader(string text) : StringReader(text)
+    {
+        internal TaskCompletionSource? Gate;
+        public override async ValueTask<int> ReadAsync(Memory<char> buffer, CancellationToken cancellationToken = default)
+        {
+            if (Gate != null) await Gate.Task.WaitAsync(cancellationToken);
+            return await base.ReadAsync(buffer, cancellationToken);
+        }
     }
 
     static async Task Links(string root, Action<bool, string> check)
@@ -266,7 +353,7 @@ internal static class ForgePolishTests
     sealed class Connection : IForgeConnection
     {
         internal ForgeAccountView Account = new(false, false, "Sync a fresh HD2 capture");
-        internal int Imports;
+        internal int Imports, Disposals;
         internal bool Fail, Running, GameCopyReady = true;
         internal string? LastGameplayPath;
         internal TaskCompletionSource? StatusGate, ImportGate;
@@ -290,6 +377,6 @@ internal static class ForgePolishTests
             };
             return JsonSerializer.SerializeToElement(result);
         }
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public ValueTask DisposeAsync() { Disposals++; return ValueTask.CompletedTask; }
     }
 }

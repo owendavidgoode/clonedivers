@@ -434,10 +434,7 @@ public sealed class HellForgeAccount
     {
         ct.ThrowIfCancellationRequested();
         using var operation = Lease();
-        if (await InspectAsync(ct) is not { } capture) return;
-        var receipt = ReadReceipt();
-        if (!State(capture, receipt, ReadPending()).Imported || receipt == null || receipt.Account != null) return;
-        BindLegacy(receipt, capture);
+        await BindBeforeCaptureAsync(ct);
     }
 
     // Called with the exclusive account lease, before the only matching seal can be replaced.

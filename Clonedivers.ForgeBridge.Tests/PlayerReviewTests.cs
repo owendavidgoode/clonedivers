@@ -15,6 +15,7 @@ internal static class PlayerReviewTests
         Directory.CreateDirectory(snapshot); Directory.CreateDirectory(profile);
         try
         {
+            await ImportReviewCallBudgetAndWarbondOutcome(Path.Combine(root, "import-budget"), check);
             File.WriteAllText(Path.Combine(snapshot, "snapshot.json"), """{"progression":true}""");
             File.WriteAllText(Path.Combine(snapshot, "real-inventory.json"), """{"items":[]}""");
             File.WriteAllText(Path.Combine(snapshot, "progression.json"), """{"experience":12345}""");
@@ -447,6 +448,83 @@ internal static class PlayerReviewTests
             official.IncludeGameplayMods = false;
         }
         finally { Directory.Delete(root, true); }
+    }
+
+    static async Task ImportReviewCallBudgetAndWarbondOutcome(string root, Action<bool, string> check)
+    {
+        var profile = Directory.CreateDirectory(Path.Combine(root, "profiles", "default")).FullName;
+        var snapshot = Directory.CreateDirectory(Path.Combine(root, "account-snapshot", "default")).FullName;
+        var app = Directory.CreateDirectory(Path.Combine(root, "app")).FullName;
+        var character = Path.Combine(profile, "profile.json");
+        var catalogue = Path.Combine(app, "progression-data.json");
+        var seal = Path.Combine(snapshot, "seal.json");
+        File.WriteAllText(character, """{"schemaVersion":1,"inventory":{"items":[]}}""");
+        File.WriteAllText(catalogue, """{"seasonPassDetails":{"owned":{"id32":10,"premiumTokenMixIds":[202]}}}""");
+        File.WriteAllText(Path.Combine(snapshot, "snapshot.json"), """{"progression":true}""");
+        const string inventory = """{"items":[{"mixId":202,"amount":1,"isDiscovered":true}]}""";
+        File.WriteAllText(Path.Combine(snapshot, "real-inventory.json"), inventory);
+        File.WriteAllText(Path.Combine(snapshot, "progression.json"), "{}");
+        static string Hash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+        void Capture(string date) => File.WriteAllText(seal, JsonSerializer.Serialize(new {
+            steamAccount = "1", capturedUtc = date, inventorySha256 = Hash(inventory), progressionSha256 = Hash("{}") }));
+        Capture("2026-01-01T00:00:00Z");
+        int previews = 0, imports = 0;
+        Task<string> Backend(IReadOnlyList<string> args, CancellationToken ct)
+        {
+            if (args[1] == "import") { imports++; return Task.FromResult("{}"); }
+            if (args[1] != "import-preview") throw new Exception("unexpected backend command");
+            previews++;
+            return Task.FromResult("""{"categories":{"level":{"vanilla":"100 XP"}}}""");
+        }
+        var official = new Commands(root);
+        var warbonds = new HellForgeWarbonds(root, official, Backend, processesRunning: () => false);
+        var player = new PlayerCommands(root, official, backend: Backend, reviewWarbonds: warbonds.OpenAsync)
+            { CaptureBlockCheck = () => null, SteamUserProbe = () => "active:1" };
+        async Task<string> Status()
+        {
+            var status = await player.RunAsync(["player-status"], default);
+            return status.GetProperty("account").GetProperty("Message").GetString()!;
+        }
+        await player.RunAsync(["account-import"], default);
+        check(previews == 3 && imports == 1 && File.ReadAllText(character).Contains("202"),
+            $"import used {previews} preview calls including independent Warbond verification and final review");
+        var prior = previews;
+        check((await Status()).Contains("Opened 1 owned Warbonds.") && previews == prior,
+            $"opened Warbond outcome delivered on unchanged status with {previews - prior} extra preview calls");
+        var account = new HellForgeAccount(root, Backend);
+        await account.BindLegacyReceiptAsync();
+        check(previews == prior, "already-bound receipt skips backend verification during legacy binding");
+        // Measure the removed work on the same sealed fixture: unconditional legacy
+        // inspection plus a cold status review (account and Warbonds).
+        await account.ReadAsync();
+        var cold = new PlayerCommands(root, official, backend: Backend, reviewWarbonds: warbonds.OpenAsync)
+            { CaptureBlockCheck = () => null, SteamUserProbe = () => "active:1" };
+        await cold.RunAsync(["player-status"], default);
+        check(previews - prior == 3 && imports == 1,
+            $"removed legacy inspection and cold status cost {previews - prior} extra preview calls on the same capture");
+        prior = previews;
+        var saved = File.GetLastWriteTimeUtc(seal);
+        Capture("2026-01-02T00:00:00Z");
+        File.SetLastWriteTimeUtc(seal, saved);
+        var fresh = await player.RunAsync(["player-status"], default);
+        check(!fresh.GetProperty("account").GetProperty("Imported").GetBoolean() && previews == prior + 1,
+            "same-size capture replacement with preserved timestamp immediately invalidates import review");
+        await player.RunAsync(["account-import"], default);
+        check((await Status()).Contains("No additional Warbonds") && imports == 2 && previews == prior + 4,
+            "unchanged Warbond outcome for a bound account uses three preview calls without another status pass");
+        using (var locked = File.Open(Path.Combine(profile, "profile.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+        {
+            await player.RunAsync(["account-import"], default);
+            check((await Status()).Contains("Warbonds pending") && imports == 2,
+                "a busy profile defers Warbonds without replaying the import");
+        }
+        check((await Status()).Contains("No additional Warbonds") && imports == 2,
+            "the first idle poll completes deferred Warbond verification");
+        File.WriteAllText(catalogue, "{");
+        await player.RunAsync(["account-import"], default);
+        prior = previews;
+        check((await Status()).Contains("Warbond verification failed") && imports == 2 && previews == prior,
+            "failed Warbond outcome does not replay import or retry corruption on an unchanged status");
     }
 
     static async Task StarterRequiresCleanAccountState(string root, Commands official,

@@ -846,25 +846,48 @@ public static class HellForgePack
         await VerifyContentAsync(folder, expected, bytes, ct);
     }
 
-    /// <summary>Verifies pack integrity for Launch, skipping redundant multi-GB hashing when a verified layout stamp matches size and mtime.</summary>
-    public static async Task<bool> VerifyForLaunchAsync(string folder, Selection expected, string? verifyCachePath,
-        IProgress<(long Done, long Total)>? bytes = null, CancellationToken ct = default)
+    public static Task<bool> VerifyForLaunchAsync(string folder, Selection expected, string? verifyCachePath,
+        IProgress<(long Done, long Total)>? bytes = null, CancellationToken ct = default) =>
+        VerifyInstalledAsync(folder, expected, verifyCachePath, bytes, ct);
+
+    internal static async Task<bool> VerifyInstalledAsync(string folder, Selection expected, string? verifyCachePath,
+        IProgress<(long Done, long Total)>? bytes, CancellationToken ct, bool forceFull = false,
+        Action<string, long>? payloadRead = null)
     {
+        ct.ThrowIfCancellationRequested();
+        var before = CaptureLayout(folder, expected);
         await VerifyMetadataAsync(folder, expected, ct);
-        var total = expected.Files.Sum(f => f.Size);
-        var cached = verifyCachePath != null && TryMatchVerifiedLayout(folder, expected, verifyCachePath);
-        if (cached || verifyCachePath != null &&
-            Path.GetFileName(verifyCachePath) == $"verify-cache-{PackId(expected.Mode)}.json" &&
-            TryMatchVerifiedLayout(folder, expected, Path.Combine(Path.GetDirectoryName(verifyCachePath)!, "verify-cache.json")))
+        var cache = PackArtifactEngine.LoadHashCache(null);
+        var previous = forceFull || verifyCachePath == null ? null : ReadLayout(verifyCachePath, before);
+        var migrate = previous == null && !forceFull && verifyCachePath != null &&
+            Path.GetFileName(verifyCachePath) == $"verify-cache-{PackId(expected.Mode)}.json";
+        if (migrate) previous = ReadLayout(Path.Combine(Path.GetDirectoryName(verifyCachePath!)!, "verify-cache.json"), before);
+        if (previous != null)
         {
-            await VerifyFolderMetadataAsync(folder, expected, ct);
-            if (!cached) SaveVerifiedLayout(folder, expected, verifyCachePath!);
-            bytes?.Report((total, total));
-            return true;
+            // SelectionIdentity includes every trusted name, length and SHA-256. Only
+            // reuse stamps for this exact catalog and folder. The engine applies the
+            // two-second guard independently to each file, including legacy stamps.
+            foreach (var file in expected.Files)
+                if (previous.Files.TryGetValue(file.Name, out var old) && old != null && old.Size == file.Size)
+                    cache[Path.Combine(before.Folder, file.Name)] = new(old.Size, old.LastWriteTicks,
+                        old.CreationTicks, file.Sha256, previous.VerifiedUtcTicks);
         }
-        await VerifyContentAsync(folder, expected, bytes, ct);
-        if (verifyCachePath != null) SaveVerifiedLayout(folder, expected, verifyCachePath);
-        return false;
+
+        int reads = 0;
+        await PackArtifactEngine.VerifyPackFilesAsync(folder, expected.Files, bytes, ct, cache: cache,
+            payloadRead: (path, size) =>
+            {
+                Interlocked.Increment(ref reads);
+                payloadRead?.Invoke(path, size);
+            });
+        await VerifyFolderMetadataAsync(folder, expected, ct);
+        var after = CaptureLayout(folder, expected);
+        if (!SameMetadata(before, after) || before.Files.Any(pair => after.Files[pair.Key] != pair.Value))
+            throw new InvalidDataException("The installed pack changed during verification. Retry before launching.");
+        ct.ThrowIfCancellationRequested();
+        bool warm = previous != null && reads == 0 && SameMetadata(previous, before);
+        if (verifyCachePath != null && (!warm || migrate)) SaveVerifiedLayout(before, verifyCachePath);
+        return warm;
     }
 
     // Fast readiness only. Every launch runs VerifyForLaunchAsync.
@@ -889,7 +912,7 @@ public static class HellForgePack
 
     static async Task VerifyFolderMetadataAsync(string folder, Selection expected, CancellationToken ct)
     {
-        var present = Directory.EnumerateFiles(folder).Select(p => Path.GetFileName(p)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var present = Directory.EnumerateFiles(folder).Select(p => Path.GetFileName(p)).ToHashSet(PlatformPaths.Comparer);
         var allowed = expected.Files.Select(f => f.Name).Append("manifest.json").Append(ReceiptName);
         if (!present.SetEquals(allowed)) throw new InvalidDataException("The pack contains unexpected files; prepare it again.");
         var manifestPath = FileSafety.Child(folder, "manifest.json");
@@ -901,64 +924,50 @@ public static class HellForgePack
         if (Directory.EnumerateDirectories(folder).Any()) throw new InvalidDataException("Unexpected folders in the Star Wars pack.");
     }
 
-    static bool TryMatchVerifiedLayout(string folder, Selection expected, string verifyCachePath)
+    static bool SameMetadata(VerifyStamp a, VerifyStamp b) =>
+        a.ReceiptSize == b.ReceiptSize && a.ReceiptTicks == b.ReceiptTicks && a.ReceiptCreationTicks == b.ReceiptCreationTicks &&
+        a.ManifestSize == b.ManifestSize && a.ManifestTicks == b.ManifestTicks && a.ManifestCreationTicks == b.ManifestCreationTicks;
+
+    static VerifyStamp? ReadLayout(string path, VerifyStamp current)
     {
         try
         {
-            for (var parent = new DirectoryInfo(Path.GetFullPath(verifyCachePath)); parent != null; parent = parent.Parent)
+            for (var parent = new DirectoryInfo(Path.GetFullPath(path)); parent != null; parent = parent.Parent)
                 FileSafety.RejectLink(parent.FullName);
-            if (!File.Exists(verifyCachePath) || new FileInfo(verifyCachePath).Length > 4 * 1024 * 1024) return false;
-            var stamp = JsonSerializer.Deserialize<VerifyStamp>(File.ReadAllText(verifyCachePath), Json);
-            if (stamp?.Files == null) return false;
-            var normalizedFolder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
-            if (!string.Equals(stamp.Folder, normalizedFolder, PlatformPaths.Comparison) ||
-                !string.Equals(stamp.Identity, SelectionIdentity(expected), StringComparison.Ordinal) ||
-                stamp.Files.Count != expected.Files.Count) return false;
-            var receiptInfo = new FileInfo(FileSafety.Child(folder, ReceiptName));
-            var manifestInfo = new FileInfo(FileSafety.Child(folder, "manifest.json"));
-            if (!receiptInfo.Exists || !manifestInfo.Exists ||
-                receiptInfo.Length != stamp.ReceiptSize || receiptInfo.LastWriteTimeUtc.Ticks != stamp.ReceiptTicks || receiptInfo.CreationTimeUtc.Ticks != stamp.ReceiptCreationTicks ||
-                manifestInfo.Length != stamp.ManifestSize || manifestInfo.LastWriteTimeUtc.Ticks != stamp.ManifestTicks || manifestInfo.CreationTimeUtc.Ticks != stamp.ManifestCreationTicks)
-                return false;
-            // Racy-clean guard: files modified or recreated within 2 seconds of the cached verification are always re-hashed.
-            var racyCutoffTicks = stamp.VerifiedUtcTicks - TimeSpan.FromSeconds(2).Ticks;
-            foreach (var file in expected.Files)
-            {
-                var path = FileSafety.Child(folder, file.Name);
-                FileSafety.RejectLink(path);
-                var info = new FileInfo(path);
-                if (!info.Exists || info.Length != file.Size || info.LastWriteTimeUtc.Ticks > racyCutoffTicks || info.CreationTimeUtc.Ticks > racyCutoffTicks ||
-                    !stamp.Files.TryGetValue(file.Name, out var cached) ||
-                    cached.Size != file.Size || cached.LastWriteTicks != info.LastWriteTimeUtc.Ticks || cached.CreationTicks != info.CreationTimeUtc.Ticks)
-                    return false;
-            }
-            return true;
+            if (!File.Exists(path) || new FileInfo(path).Length > 4 * 1024 * 1024) return null;
+            var stamp = JsonSerializer.Deserialize<VerifyStamp>(File.ReadAllText(path), Json);
+            return stamp?.Files != null && stamp.Files.Count == current.Files.Count &&
+                stamp.VerifiedUtcTicks > 0 && stamp.VerifiedUtcTicks <= current.VerifiedUtcTicks &&
+                string.Equals(stamp.Folder, current.Folder, PlatformPaths.Comparison) &&
+                stamp.Identity == current.Identity ? stamp : null;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or ArgumentException or NotSupportedException)
-        {
-            return false;
-        }
+        { return null; }
     }
 
-    internal static void SaveVerifiedLayout(string folder, Selection expected, string verifyCachePath)
+    static VerifyStamp CaptureLayout(string folder, Selection expected)
+    {
+        var started = DateTime.UtcNow.Ticks;
+        VerifyFileStamp Read(string name)
+        {
+            var info = new FileInfo(FileSafety.Child(folder, name));
+            if (!info.Exists) throw new InvalidDataException($"Missing pack file: {name}.");
+            return new(info.Length, info.LastWriteTimeUtc.Ticks, info.CreationTimeUtc.Ticks);
+        }
+        var receipt = Read(ReceiptName);
+        var manifest = Read("manifest.json");
+        var files = expected.Files.ToDictionary(f => f.Name, f => Read(f.Name), StringComparer.OrdinalIgnoreCase);
+        return new(Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)), SelectionIdentity(expected), started,
+            receipt.Size, receipt.LastWriteTicks, receipt.CreationTicks,
+            manifest.Size, manifest.LastWriteTicks, manifest.CreationTicks, files);
+    }
+
+    static void SaveVerifiedLayout(VerifyStamp stamp, string verifyCachePath)
     {
         try
         {
             for (var parent = new DirectoryInfo(Path.GetFullPath(verifyCachePath)); parent != null; parent = parent.Parent)
                 FileSafety.RejectLink(parent.FullName);
-            var receiptInfo = new FileInfo(FileSafety.Child(folder, ReceiptName));
-            var manifestInfo = new FileInfo(FileSafety.Child(folder, "manifest.json"));
-            if (!receiptInfo.Exists || !manifestInfo.Exists) return;
-            var files = new Dictionary<string, VerifyFileStamp>(StringComparer.OrdinalIgnoreCase);
-            foreach (var file in expected.Files)
-            {
-                var info = new FileInfo(FileSafety.Child(folder, file.Name));
-                if (!info.Exists) return;
-                files[file.Name] = new(info.Length, info.LastWriteTimeUtc.Ticks, info.CreationTimeUtc.Ticks);
-            }
-            var stamp = new VerifyStamp(Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)), SelectionIdentity(expected),
-                DateTime.UtcNow.Ticks, receiptInfo.Length, receiptInfo.LastWriteTimeUtc.Ticks, receiptInfo.CreationTimeUtc.Ticks,
-                manifestInfo.Length, manifestInfo.LastWriteTimeUtc.Ticks, manifestInfo.CreationTimeUtc.Ticks, files);
             var directory = Path.GetDirectoryName(Path.GetFullPath(verifyCachePath))!;
             Directory.CreateDirectory(directory);
             var temp = verifyCachePath + ".tmp";

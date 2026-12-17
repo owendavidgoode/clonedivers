@@ -423,7 +423,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
 
     async Task RunOpAsync(Func<CancellationToken, Task> action)
     {
-        if (operations.Busy || preview) return;
+        if (disposed || operations.Busy || preview) return;
         failureDetail = null;
         workCts = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         try
@@ -486,7 +486,8 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
             updateVersion: null,
             updateFailed: false,
             syncing: player?.RequestedAccountSync == true,
-            retryAction: player == null ? retryAction : ForgeAction.Refresh);
+            retryAction: player == null ? retryAction : ForgeAction.Refresh,
+            connectionFailure: retryAction == ForgeAction.Connect ? operations.Failure : null);
 
         primaryAction = isPreWindowLaunch ? ForgeAction.None : view.Action;
 
@@ -911,6 +912,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
 
     async Task ConnectAsync(CancellationToken ct)
     {
+        retryAction = ForgeAction.Connect;
         if (player is { Disconnected: true }) { var lost = player; player = null; await syncHandoff.ReleaseAsync(lost); }
         if (player != null) throw new InvalidOperationException("Close this launcher before switching its active Forge installation.");
         SetProgress(new("Connecting to HellForge", "Starting isolated Linux namespace bridge…", IsIndeterminate: true));
@@ -944,7 +946,10 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
     async Task RefreshPlayerAsync(bool background)
     {
         if (player == null) return;
+        var syncing = player.RequestedAccountSync;
         await player.RefreshAsync(lifetime.Token, preserveError: background, allowImport: !background);
+        if (syncing && !player.RequestedAccountSync && player.State?.Account is { Imported: true } synced)
+            toastNotice = synced.Message;
         if (player.SessionActive)
             ObserveRunningSession();
         else if (sessionWasActive)
@@ -966,6 +971,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
         {
             SetProgress(new("Importing HD2 account", "Merging sealed capture into Forge…", IsIndeterminate: true));
             await player.ImportAsync(ct);
+            toastNotice = player.State?.Account?.Message;
             UiSoundEffects.PlayCompletion();
         }
         else if (explicitResync || player.State?.Account?.Imported != true)
@@ -1272,6 +1278,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
         if (disposed) return;
         disposed = true;
         timer.Stop();
+        await operations.StopPollingAsync();
         try { await discordRpc.DisposeAsync(); }
         finally
         {

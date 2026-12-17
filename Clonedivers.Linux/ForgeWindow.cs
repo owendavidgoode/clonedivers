@@ -269,6 +269,7 @@ internal sealed class ForgeWindow : Window
     }
     async Task ConnectAsync()
     {
+        retryAction = ForgeAction.Connect;
         if (player is { Disconnected: true }) { var lost = player; player = null; await syncHandoff.ReleaseAsync(lost); } // closing stdin lets the bridge finish its own cleanup
         if (player != null) throw new InvalidOperationException("Close this launcher before switching its active Forge installation.");
         var root = folder.Text?.Trim(); preferences.InstallRoot = string.IsNullOrEmpty(root) ? null : root;
@@ -381,7 +382,8 @@ internal sealed class ForgeWindow : Window
             disconnected: lost, active: active, ownsSession: preview ? active : player?.OwnsSession == true,
             canLaunch: preview ? previewState is "ready" or "details" : player?.CanLaunch == true, busy: working,
             error: lastError ?? player?.Error ?? (preview && previewState == "error" ? "HttpRequestException: 504 /internal/diagnostic" : null),
-            updateVersion: version, updateFailed: updateFailed || preview && previewState == "update-failed", syncing: player?.RequestedAccountSync == true, retryAction: player == null ? retryAction : ForgeAction.Refresh);
+            updateVersion: version, updateFailed: updateFailed || preview && previewState == "update-failed", syncing: player?.RequestedAccountSync == true, retryAction: player == null ? retryAction : ForgeAction.Refresh,
+            connectionFailure: retryAction == ForgeAction.Connect ? operations.Failure : null);
         primaryAction = view.Action; state.Text = view.Headline; detail.Text = view.Detail; Launch.Content = view.Button;
         if (!working && !active && lastError == null && updateHeadline != null) { state.Text = updateHeadline; detail.Text = updateDetail; }
         if (checking) { state.Text = "Checking launcher updates…"; detail.Text = "Looking for a compatible Linux package."; Launch.Content = "Checking…"; }
@@ -403,20 +405,23 @@ internal sealed class ForgeOperations
 {
     internal bool Busy { get; private set; }
     internal bool Refreshing { get; private set; }
-    internal string? Error { get; private set; }
-    internal string? FailureDetail { get; private set; }
+    internal Exception? Failure { get; private set; }
+    internal string? Error => Failure?.Message;
+    internal string? FailureDetail => Failure?.ToString();
+    bool stopping;
     bool backgroundError;
     Task background = Task.CompletedTask;
     internal async Task RunAsync(Func<Task> action, Action changed)
     {
-        Busy = true; Error = FailureDetail = null; backgroundError = false; changed();
-        try { await background; Error = FailureDetail = null; backgroundError = false; await action(); }
-        catch (Exception error) { Error = error.Message; FailureDetail = error.ToString(); backgroundError = false; }
+        if (stopping) return;
+        Busy = true; Failure = null; backgroundError = false; changed();
+        try { await background; Failure = null; backgroundError = false; if (!stopping) await action(); }
+        catch (Exception error) { Failure = error; backgroundError = false; }
         finally { Busy = false; changed(); }
     }
     internal Task<bool> RefreshAsync(Func<Task> action, Action changed)
     {
-        if (Busy || Refreshing) return Task.FromResult(false);
+        if (stopping || Busy || Refreshing) return Task.FromResult(false);
         Refreshing = true;
         var task = RefreshCoreAsync(action, changed);
         background = task;
@@ -424,22 +429,27 @@ internal sealed class ForgeOperations
     }
     internal async Task PollAsync(Func<Task> poll, Func<bool> needsForeground, Action<Func<Task>> begin, Func<Task> foreground, Action changed)
     {
-        if (await RefreshAsync(poll, changed) && !Busy && needsForeground()) begin(foreground);
+        if (await RefreshAsync(poll, changed) && !stopping && !Busy && needsForeground()) begin(foreground);
+    }
+    internal Task StopPollingAsync()
+    {
+        stopping = true;
+        return background;
     }
     async Task<bool> RefreshCoreAsync(Func<Task> action, Action changed)
     {
         try
         {
             await action();
-            if (backgroundError) { Error = FailureDetail = null; backgroundError = false; }
+            if (backgroundError) { Failure = null; backgroundError = false; }
             return true;
         }
         catch (Exception error)
         {
-            if (Error == null || backgroundError) { Error = error.Message; FailureDetail = error.ToString(); backgroundError = true; }
+            if (Error == null || backgroundError) { Failure = error; backgroundError = true; }
             return false;
         }
-        finally { Refreshing = false; changed(); }
+        finally { Refreshing = false; if (!stopping) changed(); }
     }
 }
 

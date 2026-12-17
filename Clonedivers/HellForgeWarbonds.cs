@@ -5,6 +5,43 @@ using System.Text.Json.Nodes;
 
 namespace Clonedivers;
 
+internal enum WarbondStatus { Opened, Unchanged, Deferred, Failed }
+
+internal sealed record WarbondOutcome(WarbondStatus Status, int Count = 0, string? Error = null)
+{
+    internal string Message => Status switch
+    {
+        WarbondStatus.Opened => $"Opened {Count} owned Warbonds.",
+        WarbondStatus.Unchanged => "No additional Warbonds needed opening.",
+        WarbondStatus.Deferred => "Warbonds pending. Close HD2 and HellForge to retry automatically.",
+        _ => "Warbond verification failed. " + Error
+    };
+
+    internal static async Task<WarbondOutcome> ReviewAsync(Func<CancellationToken, Task<int?>> open, CancellationToken ct)
+    {
+        try
+        {
+            var count = await open(ct);
+            return count switch
+            {
+                null => new(WarbondStatus.Deferred),
+                0 => new(WarbondStatus.Unchanged),
+                _ => new(WarbondStatus.Opened, count.Value)
+            };
+        }
+        catch (Exception e) when (e is HellForgeWarbonds.BusyException or TimeoutException ||
+            e is IOException io && IsSharingViolation(io.InnerException as IOException ?? io))
+        { return new(WarbondStatus.Deferred); }
+        catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException or
+            InvalidDataException or JsonException or KeyNotFoundException or FormatException)
+        { return new(WarbondStatus.Failed, Error: e.Message); }
+    }
+
+    static bool IsSharingViolation(IOException error) => OperatingSystem.IsWindows()
+        ? (error.HResult & 0xffff) is 32 or 33
+        : error.HResult == 11; // EAGAIN on Linux
+}
+
 /// <summary>Opens only sealed-account-owned premium Warbonds under the backend's profile lease.</summary>
 public sealed class HellForgeWarbonds
 {
@@ -92,13 +129,15 @@ public sealed class HellForgeWarbonds
     static bool BlocksLinuxManager(string name) => name is "HellForge" or "HellForge.exe" ||
         name.StartsWith("HellForge.Launc", StringComparison.Ordinal);
     internal static bool BlocksLinuxProcess(string name) => name is "helldivers2" or "helldivers2.exe" || BlocksLinuxManager(name);
+    internal sealed class BusyException(string message) : InvalidOperationException(message);
     async Task RequireIdleAsync(CancellationToken ct)
     {
-        if (processesRunning()) throw new InvalidOperationException("Close the game and HellForge window before opening owned Warbonds.");
+        if (processesRunning()) throw new BusyException("Close the game and HellForge window before opening owned Warbonds.");
         var status = await commands.RunAsync(["status"], ct);
-        if (!Path.TrimEndingDirectorySeparator(Path.GetFullPath(status.GetProperty("install").GetString()!)).Equals(root, PlatformPaths.Comparison) ||
-            status.GetProperty("session").GetProperty("running").ValueKind != JsonValueKind.False)
-            throw new InvalidOperationException("HellForge must report an idle session before opening owned Warbonds.");
+        if (!Path.TrimEndingDirectorySeparator(Path.GetFullPath(status.GetProperty("install").GetString()!)).Equals(root, PlatformPaths.Comparison))
+            throw new InvalidDataException("HellForge reported a different installation during Warbond verification.");
+        if (status.GetProperty("session").GetProperty("running").GetBoolean())
+            throw new BusyException("HellForge must report an idle session before opening owned Warbonds.");
     }
     static byte[] Read(string path)
     {

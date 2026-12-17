@@ -301,7 +301,12 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException("Forge sessions require Linux or the Windows launcher; previews never connect.");
         if (Game.IsRunning()) throw new InvalidOperationException("Close the running HD2 session before starting Forge's dedicated namespace.");
         var missing = LinuxForgeBootstrap.MissingTools();
-        if (missing.Length != 0) throw new InvalidOperationException(MissingToolsMessage(missing));
+        if (missing.Length != 0)
+        {
+            // An in-place upgrade also installs prerequisites. Don't hide it behind a Connect loop.
+            if (preferences.InstallRoot is { Length: > 0 } saved) LinuxForgePlan.ValidateNativeInstall(saved);
+            throw new InvalidOperationException(MissingToolsMessage(missing));
+        }
         preferences.Validate();
         var root = preferences.InstallRoot ?? throw new InvalidOperationException(
             "No Forge installation selected. Read https://github.com/owendavidgoode/clonedivers/blob/main/docs/FORGE-MIGRATION.md#first-forge-setup\n" +

@@ -647,7 +647,12 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                             var opened = await HellForgeForm.TryOpenWarbondsAction(client, lifetime.Token);
                             if (!StillCurrent()) return;
                             if (opened > 0) { warbondsPending = false; toastNotice = $"Opened {opened} owned Warbonds."; }
-                            else if (HellForgeWarbonds.ManagerWindowOpen()) warbondsPending = true;
+                            else if (client.LastWarbondOutcome is { Status: WarbondStatus.Failed } failed)
+                            {
+                                warbondsPending = false;
+                                toastNotice = failed.Message;
+                            }
+                            else if (client.LastWarbondOutcome?.Status == WarbondStatus.Deferred || HellForgeWarbonds.ManagerWindowOpen()) warbondsPending = true;
                             else warbondsPending = false;
                         }
                         else if (reviewed && !account.Imported) warbondsPending = false;
@@ -659,12 +664,11 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                 }
                 else if (warbondsPending && account.Imported && block == null && !HellForgeWarbonds.ManagerWindowOpen())
                 {
-                    int? opened;
-                    try { opened = await HellForgeForm.OpenWarbondsAction(client, lifetime.Token); }
-                    catch { opened = null; }
+                    var outcome = await WarbondOutcome.ReviewAsync(async ct => await HellForgeForm.OpenWarbondsAction(client, ct), lifetime.Token);
                     if (!StillCurrent()) return;
-                    warbondsPending = opened == null;
-                    if (opened > 0) { lastAccountFingerprint = null; toastNotice = $"Opened {opened} owned Warbonds."; }
+                    warbondsPending = outcome.Status == WarbondStatus.Deferred;
+                    if (!warbondsPending) toastNotice = outcome.Message;
+                    if (outcome.Count > 0) lastAccountFingerprint = null;
                 }
             }
             if (root != preferences.InstallRoot) return;
@@ -2148,6 +2152,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
     async Task RunSetupStep3ActionAsync()
     {
         if (setupInstallRoot is not { } root || setupBusy) return;
+        WarbondOutcome? warbonds = null;
         setupBusy = true;
         setupDetail = null;
         syncRequested = false;
@@ -2201,14 +2206,19 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             setupDetail = "Importing your sealed account and opening owned Warbonds…";
             SetProgress(new("Importing verified HD2 account", IsIndeterminate: true, CanCancel: false), forSetup: true);
             var ct = lifetime.Token;
-            lastAccount = await Task.Run(async () =>
+            var review = await Task.Run(async () =>
             {
                 if (!alreadyImported) await HellForgeForm.ImportAccountAction(client, ct);
-                return await CreateAccount(root).ReadAsync(ct);
+                return await client.ReviewAfterImportAsync(CreateAccount(root), HellForgeForm.ReviewUser, ct);
             }, ct);
+            lastAccount = review.State;
             if (!lastAccount.Imported) throw new InvalidOperationException(lastAccount.Message);
-            lastAccountFingerprint = null;
-            warbondsPending = HellForgeWarbonds.ManagerWindowOpen();
+            warbonds = client.LastWarbondOutcome;
+            lastAccountOwner = review.Owner;
+            lastAccountFingerprint = review.Fingerprint == null || alreadyImported ? null : review.Owner + "\n" + review.Fingerprint;
+            lastAccountReadUtc = DateTime.UtcNow;
+            accountReviewFailed = false;
+            warbondsPending = warbonds?.Status == WarbondStatus.Deferred || HellForgeWarbonds.ManagerWindowOpen();
         }
         catch (Exception e) { setupDetail = e.Message; return; }
         finally
@@ -2218,17 +2228,18 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             syncPhase = null;
             SetProgress(null, forSetup: true);
         }
-        if (!disposed) await FinishSetupAccountAsync();
+        if (!disposed) await FinishSetupAccountAsync(warbonds);
     }
 
-    async Task FinishSetupAccountAsync()
+    async Task FinishSetupAccountAsync(WarbondOutcome? warbonds = null)
     {
         retryImport = false;
         syncRequested = false;
         setupDetail = null;
+        if (syncOnly || warbonds != null)
+            toastNotice = warbonds == null ? "HD2 account synced." : "HD2 account synced. " + warbonds.Message;
         if (syncOnly)
         {
-            toastNotice = "HD2 account synced.";
             UiSoundEffects.PlayCompletion();
             ExitSetup();
             return;

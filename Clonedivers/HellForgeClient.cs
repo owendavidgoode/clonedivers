@@ -931,19 +931,43 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         return HellForgeAccount.Profile;
     }
 
-    public Task<int> OpenOwnedWarbondsAsync(CancellationToken ct = default) => new HellForgeWarbonds(Root, commands).OpenAsync(ct);
+    public Task<int> OpenOwnedWarbondsAsync(CancellationToken ct = default) => new HellForgeWarbonds(Root, commands, AccountBackend).OpenAsync(ct);
+    internal WarbondOutcome? LastWarbondOutcome { get; private set; }
     // Best effort after an import or an idle review: an open HellForge window or a busy profile only defers it to the next review.
     public async Task<int> TryOpenOwnedWarbondsAsync(CancellationToken ct = default)
     {
-        try { return await OpenOwnedWarbondsAsync(ct); }
-        catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException or InvalidDataException or JsonException or TimeoutException) { return 0; }
+        LastWarbondOutcome = await WarbondOutcome.ReviewAsync(async token => await OpenOwnedWarbondsAsync(token), ct);
+        return LastWarbondOutcome.Count;
     }
 
     public async Task<int> ImportAccountAsync(CancellationToken ct = default)
     {
-        await SelectAccountAsync(ct);
-        await new HellForgeAccount(Root).ImportAsync(ct);
+        await ImportProfileAsync(ct);
         return await TryOpenOwnedWarbondsAsync(ct);
+    }
+
+    internal async Task ImportProfileAsync(CancellationToken ct)
+    {
+        await SelectAccountAsync(ct);
+        await new HellForgeAccount(Root, AccountBackend).ImportAsync(ct);
+    }
+
+    // Cache only a display review bracketed by the same user, sealed bytes and profile stamps.
+    // Launch and every profile write still verify independently.
+    internal async Task<(HellForgeAccountState State, string? Owner, string? Fingerprint)> ReviewAfterImportAsync(
+        HellForgeAccount account, Func<string?> user, CancellationToken ct)
+    {
+        var owner = account.TryReviewOwner(user());
+        string? TryFingerprint()
+        {
+            try { return owner == null ? null : AccountFingerprint(); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+        }
+        var before = TryFingerprint();
+        var state = await account.ReadAsync(ct);
+        if (owner != account.TryReviewOwner(user()))
+            throw new InvalidDataException("The active account changed during import review. Refresh to verify it.");
+        return (state, owner, state.Imported && before != null && before == TryFingerprint() ? before : null);
     }
 
     public Task InstallPackAsync(string folder, HellForgePack.Selection selection, CancellationToken ct = default) =>
@@ -1031,12 +1055,11 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             var selected = RequireSelected(after, selection);
             ValidateModFolder(selected.Folder);
             var postVerifySpeed = new SpeedTracker();
-            await HellForgePack.VerifyAsync(selected.Folder, selection, progress == null ? null : new SyncProgress<(long Done, long Total)>(p =>
+            await HellForgePack.VerifyInstalledAsync(selected.Folder, selection, VerifyCachePath(selection), progress == null ? null : new SyncProgress<(long Done, long Total)>(p =>
             {
                 var (rate, eta) = postVerifySpeed.Update(p.Done, p.Total);
                 progress.Report(new("Verifying installed pack", null, 0, 0, p.Done, p.Total, rate, eta, CanCancel: false));
-            }), ct);
-            HellForgePack.SaveVerifiedLayout(selected.Folder, selection, VerifyCachePath(selection));
+            }), ct, forceFull: true);
             SavePackOutcome(backup, "applied");
             WritePackIntent(intent with { State = "applied" });
             PrunePackStorage(backup, after);

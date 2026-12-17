@@ -96,7 +96,9 @@ internal static class ForgeFlowRegressionTests
         connection.Account = new(true, false, "Fresh verified capture");
         await player.RefreshAsync(allowImport: false);
         check(player.NeedsAccountImport && connection.Imports == 0, "background review only schedules the fresh import");
-        await player.RefreshAsync();
+        _ = host.GetHomeState();
+        await host.TriggerPrimaryActionAsync();
+        check(host.GetHomeState().ToastNotice == "Opened 1 owned Warbonds.", "the import outcome replaces stale sync instructions on the Linux home screen");
         await player.RefreshAsync();
         check(connection.Imports == 1 && !player.RequestedAccountSync && player.CanLaunch, "explicit resync imports exactly once and restores Launch");
         await host.SyncAccountFromSettingsAsync();
@@ -170,7 +172,7 @@ internal static class ForgeFlowRegressionTests
                     }; break;
                 case "select-account": Selections++; break;
                 case "open-manager": Managers++; break;
-                case "account-import": Imports++; Account = new(true, true, "Imported"); break;
+                case "account-import": Imports++; Account = new(true, true, "Opened 1 owned Warbonds."); break;
                 case "play":
                     Running = true;
                     ActiveRunId = Guid.NewGuid();

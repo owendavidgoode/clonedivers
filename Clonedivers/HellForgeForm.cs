@@ -560,7 +560,12 @@ public sealed class HellForgeForm : Form
                                 message.Text = $"Opened {opened} owned Warbonds";
                                 if (startupNotice == null) headline = null;
                             }
-                            else if (HellForgeWarbonds.ManagerWindowOpen())
+                            else if (client.LastWarbondOutcome is { Status: WarbondStatus.Failed } failed)
+                            {
+                                warbondsPending = false;
+                                message.Text = failed.Message;
+                            }
+                            else if (client.LastWarbondOutcome?.Status == WarbondStatus.Deferred || HellForgeWarbonds.ManagerWindowOpen())
                                 warbondsPending = true;
                             else
                             {
@@ -578,18 +583,16 @@ public sealed class HellForgeForm : Form
                 }
                 else if (warbondsPending && account.Imported && block == null && !HellForgeWarbonds.ManagerWindowOpen())
                 {
-                    int? opened;
-                    try { opened = await OpenWarbondsAction(client, lifetime.Token); }
-                    catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException or InvalidDataException or JsonException or TimeoutException)
-                    { opened = null; }
+                    var outcome = await WarbondOutcome.ReviewAsync(async ct => await OpenWarbondsAction(client, ct), lifetime.Token);
                     if (!StillCurrent()) return;
-                    warbondsPending = opened == null;
-                    if (opened > 0)
+                    warbondsPending = outcome.Status == WarbondStatus.Deferred;
+                    if (outcome.Status == WarbondStatus.Failed) message.Text = outcome.Message;
+                    else if (outcome.Count > 0)
                     {
                         lastAccountFingerprint = null;
-                        message.Text = $"Opened {opened} owned Warbonds";
+                        message.Text = $"Opened {outcome.Count} owned Warbonds";
                     }
-                    else if (opened == 0 && (message.Text == DeferredWarbondsMessage || message.Text == CloseHellForgeToUnlockWarbondsMessage))
+                    else if (!warbondsPending && (message.Text == DeferredWarbondsMessage || message.Text == CloseHellForgeToUnlockWarbondsMessage))
                         message.Text = "Your HD2 account is imported for all three modes.";
                 }
             }
@@ -1232,18 +1235,29 @@ public sealed class HellForgeForm : Form
         message.Text = "Importing your HD2 account with a local backup…";
         var managerWasOpen = HellForgeWarbonds.ManagerWindowOpen();
         var opened = await ImportAccountAction(client, WorkToken);
-        if (opened == 0 && managerWasOpen && !HellForgeWarbonds.ManagerWindowOpen())
+        if (opened == 0 && (client.LastWarbondOutcome?.Status is null or WarbondStatus.Deferred) &&
+            managerWasOpen && !HellForgeWarbonds.ManagerWindowOpen())
             opened = await TryOpenWarbondsAction(client, WorkToken);
-        lastAccount = await CreateAccount(client.Root).ReadAsync(WorkToken);
+        var review = await client.ReviewAfterImportAsync(CreateAccount(client.Root), ReviewUser, WorkToken);
+        lastAccount = review.State;
+        if (!lastAccount.Imported) throw new InvalidOperationException(lastAccount.Message);
+        lastAccountOwner = review.Owner;
+        lastAccountFingerprint = review.Fingerprint == null ? null : review.Owner + "\n" + review.Fingerprint;
+        lastAccountReadUtc = DateTime.UtcNow;
+        accountReviewFailed = false;
         if (opened > 0)
         {
             warbondsPending = false;
             message.Text = $"Account imported with {opened} owned Warbonds opened.";
         }
-        else if (HellForgeWarbonds.ManagerWindowOpen())
+        else if (client.LastWarbondOutcome is { Status: WarbondStatus.Failed } failed)
+        {
+            warbondsPending = false;
+            message.Text = "Account imported. " + failed.Message;
+        }
+        else if (client.LastWarbondOutcome?.Status == WarbondStatus.Deferred || HellForgeWarbonds.ManagerWindowOpen())
         {
             warbondsPending = true;
-            lastAccountFingerprint = null;
             message.Text = DeferredWarbondsMessage;
         }
         else
