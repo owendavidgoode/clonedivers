@@ -241,7 +241,7 @@ static void Log(HfMod* m, const char* format, ...)
     if (strstr(buf, "CHAOS_BEACON_INTERCEPT:")) ++beacon_intercept_logs;
     if (strstr(buf, "CHAOS_BEACON_PIN_REFUSED:")) ++beacon_refused_logs;
     if (strstr(buf, "CHAOS_BEACON_HOOK: live=1")) ++beacon_hook_live_logs;
-    if (strstr(buf, "CHAOS_INIT: version=0.5.98 ")) ++chaos_init_0551_logs;
+    if (strstr(buf, "CHAOS_INIT: version=0.5.99 ")) ++chaos_init_0551_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=complete")) ++wave_complete_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=timeout")) ++wave_timeout_logs;
     if (strstr(buf, "CHAOS_PEER_OBSERVE:")) ++peer_observe_logs;
@@ -2015,6 +2015,12 @@ static void TestHostOptionsPresetsAndPrecedence(HfApi* api)
         t0));
     strcpy(fixture, unpacked_mod);
     InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT, 5u);
+    /* The launcher timer requires a live difficulty as well as the director tier. */
+    static uint8_t world[0xAF000], level[0x3000];
+    uintptr_t ctx=(uintptr_t)world, lg=(uintptr_t)level;
+    memcpy(g_arena_game+CD_LG_CONTEXT_RVA,&ctx,sizeof ctx);
+    memcpy(world+CD_LG_CONTEXT_OFF,&lg,sizeof lg);
+    level[CD_LG_DIFFICULTY_OFF]=5;
     role = HF_SESSION_SOLO;
     game_state = HF_STATE_MISSION;
     ResetMockCountersAndModState();
@@ -8476,7 +8482,7 @@ int main(int argc, char** argv)
 
     /* Visual-only air markers, D12 quota, cargo expiry and gunship cap. */
     {
-        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.98") == 0);
+        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.99") == 0);
         CHECK(chaos_init_0551_logs >= 2u);
 
         InitMockGameArenas(CHAOS_NATIVE_SQUIDS_BIT, 12u);

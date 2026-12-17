@@ -5612,7 +5612,8 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
             CallSpawnTransport(gbase, (void*)em, 0u, roles, (uint32_t)ship_n, drop_pt, spacing,
                                drop_pt, lz_target, ship_hash);
             int initialized = g_tls_transport_init.curated_count;
-            int cargo_ready = g_tls_transport_init.patched;
+            const int hook_patched = g_tls_transport_init.patched;
+            int cargo_ready = hook_patched;
             uint32_t tls_ship_eid = g_tls_transport_init.spawned_ship_eid;
             int retired = launch_epoch != g_mission_epoch;
             if (retired) {
@@ -5651,7 +5652,7 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
             g_delivery_stats.via_transport += (uint32_t)ship_n;
             /* A failed passenger init can leave a patched ship with no troops. */
             uintptr_t cargo = 0;
-            if (variety_seats && initialized > 0 && cargo_ready)
+            if (variety_seats && initialized > 0 && hook_patched)
                 cargo = ChaosTransportCargoSlot(gbase, faction, prev_pass_active, dz->ship_eid, NULL, NULL, NULL);
             uint32_t mounted = cargo ? ReadU32(cargo+4u,0u) : 0u;
             if (mounted > (uint32_t)ship_n) mounted = 0;
@@ -11419,7 +11420,8 @@ static void Tick(HfMod* mod, float dt, void* user)
     ServiceChaosBugBreaches(gbase, 0);
     ServiceChaosDropZones(gbase, 0);
     /* Keep the inherited deadline until the first valid host tier sync. */
-    if (ChaosSyncLiveDifficultyConfig(gbase)) g_shared_applied = 0;
+    const int tier_synced = ChaosSyncLiveDifficultyConfig(gbase);
+    if (tier_synced) g_shared_applied = 0;
 
     if (!landed && living_players > 0) {
         landed = 1;
@@ -11461,7 +11463,7 @@ static void Tick(HfMod* mod, float dt, void* user)
         PublishSharedState(g_share_poll == 2.0f);
     }
 
-    if (g_last_mission_live_diff <= 0 && cd_host_options_active_for_difficulty(&g_host_opts, 0)) {
+    if (!tier_synced && (g_host_opts.loaded_from_file || cd_host_options_active_for_difficulty(&g_host_opts, 0))) {
         /* Keep mission time moving without spending an unscaled wave. */
         if (landed) clock_state.age += dt;
         return;

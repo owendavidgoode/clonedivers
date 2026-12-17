@@ -1,4 +1,4 @@
-# Star Wars Per-Attack Air Wing — Empire TIE & Republic Air Wing (v0.4.8)
+# Star Wars Per-Attack Air Wing — Empire TIE & Republic Air Wing (v0.4.9)
 
 After a mission change, the next aircraft package check now retries if the ownership table is temporarily unavailable. Renderer visibility alone cannot confirm ownership.
 

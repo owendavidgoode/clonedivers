@@ -298,34 +298,27 @@ static int ScanAssets(const wchar_t* directory)
     if (empFound == ASSET_COUNT)
     {
         /* Each profile must match one tier across all of its parts. */
-        const Asset* set = streamedAssets;
-        size_t count = STREAMED_COUNT;
-        size_t matched = MatchedParts(empProofs, set, count);
-        if (matched != count)
+        static const struct { const Asset* set; size_t count; } profiles[] = {
+            {streamedAssets, STREAMED_COUNT},
+            {repairedStreamedAssets, REPAIRED_STREAMED_COUNT},
+            {assets, ASSET_COUNT}
+        };
+        size_t best = 0;
+        char bestError[sizeof assetError];
+        for (size_t i = 0; i < sizeof profiles / sizeof profiles[0]; ++i)
         {
-            char bestError[sizeof assetError];
-            memcpy(bestError, assetError, sizeof bestError);
-            set = repairedStreamedAssets;
-            size_t repaired = MatchedParts(empProofs, set, REPAIRED_STREAMED_COUNT);
-            if (repaired == REPAIRED_STREAMED_COUNT)
-                matched = repaired;
-            else
+            const Asset* set = profiles[i].set;
+            size_t count = profiles[i].count;
+            size_t matched = MatchedParts(empProofs, set, count);
+            if (matched != count)
             {
-                if (repaired > matched)
+                if (!i || matched > best)
                 {
-                    matched = repaired;
+                    best = matched;
                     memcpy(bestError, assetError, sizeof bestError);
                 }
-                set = assets;
-                count = ASSET_COUNT;
-                size_t legacy = MatchedParts(empProofs, set, count);
-                if (legacy != count && matched >= legacy)
-                    memcpy(assetError, bestError, sizeof assetError);
-                matched = legacy;
+                continue;
             }
-        }
-        if (matched == count)
-        {
             memcpy(proofs, empProofs, count * sizeof *proofs);
             activeAssets = set;
             activeAssetCount = count;
@@ -334,6 +327,7 @@ static int ScanAssets(const wchar_t* directory)
             assetError[0] = 0;
             return 1;
         }
+        memcpy(assetError, bestError, sizeof assetError);
         if (clnFound < CLONE_ASSET_COUNT) return 0;
     }
 

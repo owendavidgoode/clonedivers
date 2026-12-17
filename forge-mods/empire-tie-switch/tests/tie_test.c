@@ -459,7 +459,7 @@ static void TestInitAndLazyBridgeRegistration(const wchar_t* stagedData, const w
     CHECK(registeredReady != NULL && registeredTick != NULL);
     const char* expected = activeAssets != assets ? "qualified staged closure parts=174" :
                                                            "qualified staged closure parts=135";
-    CHECK(strstr(lastLogLine, expected) != NULL && strstr(lastLogLine, "(v0.4.8)") != NULL);
+    CHECK(strstr(lastLogLine, expected) != NULL && strstr(lastLogLine, "(v0.4.9)") != NULL);
 
     /* 3. Tick() before Ready() must not register bridgeMod. */
     registeredTick((HfMod*)&mod, 0.016f, registeredTickUser);

@@ -100,7 +100,7 @@ static void SeedEntityWithTransform53(uint32_t desc_idx, uint32_t eid, uint64_t 
 /* -------------------------------------------------------------------------------------------------
  * 1. Solo (D12OwnedScope) & Co-op (D12HostCardinalityScope) Wave Coalescer, Cadence & Native Variety
  * ------------------------------------------------------------------------------------------------- */
-enum { INIT_FAILED53, EMPTY_CARGO53, UNPATCHED53, PATCHED53 };
+enum { INIT_FAILED53, EMPTY_CARGO53, UNPATCHED53, STALE_FACTION53, PATCHED53 };
 static int cargo_case53;
 static void VarietyCargo53(void* em, uint32_t eid, const uint32_t* roles, uint32_t count,
                           const float pos[3], float spacing, const float drop[3],
@@ -114,7 +114,8 @@ static void VarietyCargo53(void* em, uint32_t eid, const uint32_t* roles, uint32
         CHECK(active && active<=16u);
         memcpy(g_pass_cargo_mem+(active-1u)*CHAOS_CARGO_STRIDE+4u,&zero,4);
     } else if (cargo_case53==INIT_FAILED53) g_tls_transport_init.curated_count=0;
-    g_tls_transport_init.patched=cargo_case53!=UNPATCHED53;
+    if (cargo_case53==STALE_FACTION53) g_native_faction=-1;
+    g_tls_transport_init.patched=cargo_case53!=UNPATCHED53 && cargo_case53!=STALE_FACTION53;
 }
 
 static void TestCoopAndSoloWaveCoalescerAndVariety53(void)
@@ -372,6 +373,11 @@ static void TestCoopAndSoloWaveCoalescerAndVariety53(void)
         unsigned before_failed=g_transport_calls;
         ServiceD12NativeVarietyPlatoon(game,director,CHAOS_BOTS,12,players,1);
         CHECK(g_transport_calls==before_failed+1 && !g_spawn_queue.count);
+        if (cargo_case53==STALE_FACTION53) {
+            /* Slot repair succeeded without the passenger hook. */
+            CHECK(g_native_faction==-1 && g_pending.cargo_patched);
+            g_native_faction=CHAOS_BOTS;
+        }
         CHECK(!g_d12_variety_total && !g_d12_variety_queued_mask && g_d12_variety_next_age==clock_state.age+4);
         ServiceChaosDropZones(game,1);
         g_pending.active=0;
@@ -3604,7 +3610,8 @@ static void TestMissionClockChanges(void)
 {
     const HfApi* saved=hf;
     uintptr_t game=(uintptr_t)g_arena_game;
-    for(int d=10;d<=11;++d){
+    for(int scenario=0;scenario<3;++scenario){
+        int d=scenario==1 ? 11 : 10;
         InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT,d);
         role=HF_SESSION_JOINER;
         game_state=HF_STATE_SHIP;
@@ -3626,6 +3633,18 @@ static void TestMissionClockChanges(void)
         double age=clock_state.age;
         CHECK(age>0 && g_shared_applied && clock_state.next==age+24);
         role=HF_SESSION_HOST;
+        if (scenario==2) {
+            /* Standard must wait even when the inherited deadline has passed. */
+            alias_level[CD_LG_DIFFICULTY_OFF]=0;
+            Seconds(25);
+            CHECK(g_shared_applied && clock_state.age==age+25 && clock_state.next==age+24);
+            CHECK(clock_state.attempts==9 && !g_transport_calls && !g_roster_calls);
+            alias_level[CD_LG_DIFFICULTY_OFF]=(uint8_t)d;
+            Seconds(1);
+            CHECK(!g_shared_applied && config.total_cap==64 && clock_state.attempts==10);
+            CHECK(clock_state.next==clock_state.age+config.cooldown);
+            continue;
+        }
         if (d==10) {
             g_host_opts.theater_preset=CD_THEATER_LEVEL12_ULTRAKILL;
             alias_level[CD_LG_DIFFICULTY_OFF]=0;
@@ -3678,12 +3697,13 @@ static void TestMissionClockChanges(void)
         Seconds(1);
         CHECK(g_host_opts.target_active_units==720 && g_last_mission_live_diff==d);
         CHECK(config.total_cap==(d==10?64:156) && config.cooldown==(d==10?25:10));
-        CHECK(clock_state.attempts==attempts+1 && clock_state.next==clock_state.age+config.cooldown);
+        CHECK(clock_state.attempts==attempts && clock_state.next==clock_state.age-1);
         CHECK(DeleteFileA(g_host_options_path));
         g_host_options_path[0]=0;
         alias_level[CD_LG_DIFFICULTY_OFF]=(uint8_t)d;
-        ChaosSyncLiveDifficultyConfig(game);
+        Seconds(1);
         CHECK(ChaosTierTimer(g_last_mission_live_diff));
+        CHECK(clock_state.attempts==attempts+1 && clock_state.next==clock_state.age+config.cooldown);
 
         game_state=HF_STATE_SHIP;
         Seconds(1);
