@@ -692,11 +692,30 @@ public sealed class SquadReportClient
         char.IsWhiteSpace(text[quoteStart - 1]) ||
         text[quoteStart - 1] is ':' or '=' or ',' or ';' or '{' or '[' or '(';
 
-    static bool IsClosingOuterQuoteBoundary(string text, int afterCloseQuote, bool allowClosingRawQuote = false) =>
-        afterCloseQuote >= text.Length ||
-        char.IsWhiteSpace(text[afterCloseQuote]) ||
-        text[afterCloseQuote] is ',' or ';' or '}' or ']' or ')' or ':' ||
-        (allowClosingRawQuote && text[afterCloseQuote] == '"');
+    static bool IsImmediateClosingBoundary(string text, int pos, bool allowClosingRawQuote) =>
+        pos >= text.Length ||
+        text[pos] is '\r' or '\n' or ',' or ';' or '}' or ']' or ')' or ':' ||
+        (allowClosingRawQuote && text[pos] == '"');
+
+    static bool IsClosingOuterQuoteBoundary(string text, int afterCloseQuote, int quoteLen, bool allowClosingRawQuote = false)
+    {
+        if (IsImmediateClosingBoundary(text, afterCloseQuote, allowClosingRawQuote))
+            return true;
+        if (!IsHorizontalWhitespace(text[afterCloseQuote]))
+            return false;
+        int next = afterCloseQuote;
+        while (next < text.Length && IsHorizontalWhitespace(text[next])) next++;
+        if (IsImmediateClosingBoundary(text, next, allowClosingRawQuote))
+            return true;
+        int closeQuotePos = afterCloseQuote - quoteLen;
+        if (closeQuotePos > 0 && (text[closeQuotePos - 1] is '=' or ':' || IsHorizontalWhitespace(text[closeQuotePos - 1])))
+        {
+            int innerEnd = ScanPastQuotedLiteral(text, closeQuotePos, quoteLen, out bool innerClosed);
+            if (innerClosed && (IsImmediateClosingBoundary(text, innerEnd, allowClosingRawQuote) || IsHorizontalWhitespace(text[innerEnd])))
+                return false;
+        }
+        return true;
+    }
 
     static string ScrubPlainSecretAssignments(string text)
     {
@@ -704,16 +723,19 @@ public sealed class SquadReportClient
         int lastEnd = 0;
         var scanState = new ContainerScanState();
         int rawQuoteCloseIdx = -1;
-        int rawQuoteCheckedUntil = 0;
+        int rawUnclosedFrom = int.MaxValue;
         int escQuoteCloseIdx = -1;
-        int escQuoteCheckedUntil = 0;
+        int escQuoteCloseLen = 2;
+        int escUnclosedFrom = int.MaxValue;
         for (int i = 0; i < text.Length; i++)
         {
             char c = text[i];
             if (c is '\r' or '\n')
             {
                 rawQuoteCloseIdx = -1;
+                rawUnclosedFrom = int.MaxValue;
                 escQuoteCloseIdx = -1;
+                escUnclosedFrom = int.MaxValue;
                 continue;
             }
             if (rawQuoteCloseIdx >= 0 && i >= rawQuoteCloseIdx)
@@ -726,16 +748,18 @@ public sealed class SquadReportClient
             if (escQuoteCloseIdx >= 0 && i >= escQuoteCloseIdx)
             {
                 bool atClose = i == escQuoteCloseIdx;
+                int skip = escQuoteCloseLen - 1;
                 escQuoteCloseIdx = -1;
-                if (atClose) { i++; continue; }
+                if (atClose) { i += skip; continue; }
             }
             if (c == '"' && rawQuoteCloseIdx < 0)
             {
-                if (IsOpeningOuterQuotePosition(text, i) && i >= rawQuoteCheckedUntil)
+                if (IsOpeningOuterQuotePosition(text, i) && i < rawUnclosedFrom)
                 {
                     int qEnd = ScanPastQuotedLiteral(text, i, 1, out bool qClosed);
-                    rawQuoteCheckedUntil = qEnd;
-                    if (qClosed && IsClosingOuterQuoteBoundary(text, qEnd))
+                    if (!qClosed)
+                        rawUnclosedFrom = i;
+                    else if (IsClosingOuterQuoteBoundary(text, qEnd, 1))
                         rawQuoteCloseIdx = qEnd - 1;
                 }
                 continue;
@@ -762,15 +786,45 @@ public sealed class SquadReportClient
                         {
                             escQuoteCloseIdx = -1;
                         }
-                        else if (escQuoteCloseIdx < 0 && IsOpeningOuterQuotePosition(text, i) && escStart >= escQuoteCheckedUntil)
+                        else if (escQuoteCloseIdx < 0 && IsOpeningOuterQuotePosition(text, i) && escStart < escUnclosedFrom)
                         {
                             int eqEnd = ScanPastQuotedLiteral(text, escStart, 2, out bool eqClosed);
-                            escQuoteCheckedUntil = eqEnd;
-                            if (eqClosed && IsClosingOuterQuoteBoundary(text, eqEnd, allowClosingRawQuote: true))
+                            if (!eqClosed)
+                            {
+                                escUnclosedFrom = escStart;
+                            }
+                            else if (IsClosingOuterQuoteBoundary(text, eqEnd, 2, allowClosingRawQuote: true))
+                            {
                                 escQuoteCloseIdx = eqEnd - 2;
+                                escQuoteCloseLen = 2;
+                            }
                         }
                     }
                     i = quoteIdx;
+                    continue;
+                }
+                if ((r & 1) == 1 && i + r + 5 <= text.Length &&
+                    text.AsSpan(i + r - 1, 6).Equals("\\u0022", StringComparison.OrdinalIgnoreCase))
+                {
+                    int uStart = i + r - 1;
+                    if (uStart == escQuoteCloseIdx)
+                    {
+                        escQuoteCloseIdx = -1;
+                    }
+                    else if (escQuoteCloseIdx < 0 && IsOpeningOuterQuotePosition(text, i) && uStart < escUnclosedFrom)
+                    {
+                        int uqEnd = ScanPastQuotedLiteral(text, uStart, 6, out bool uqClosed);
+                        if (!uqClosed)
+                        {
+                            escUnclosedFrom = uStart;
+                        }
+                        else if (IsClosingOuterQuoteBoundary(text, uqEnd, 6, allowClosingRawQuote: true))
+                        {
+                            escQuoteCloseIdx = uqEnd - 6;
+                            escQuoteCloseLen = 6;
+                        }
+                    }
+                    i = uStart + 5;
                     continue;
                 }
                 i += r - 1;
@@ -1101,6 +1155,7 @@ public sealed class SquadReportClient
         int end = minEnd;
         bool inAuthority = true;
         bool inQuery = false;
+        bool outerUnicodeDoubleQuoted = urlStart >= 6 && text.AsSpan(urlStart - 6, 6).Equals("\\u0022", StringComparison.OrdinalIgnoreCase);
         bool outerEscapedDoubleQuoted = urlStart >= 2 && text[urlStart - 2] == '\\' && text[urlStart - 1] == '"';
         bool outerRawDoubleQuoted = urlStart > 0 && text[urlStart - 1] == '"' && !outerEscapedDoubleQuoted;
         int openParens = 0;
@@ -1114,7 +1169,7 @@ public sealed class SquadReportClient
                 (openBrackets + openBraces == 0 ? text[end - 1] == '=' : text[end - 1] is '[' or '{' or ',' or ';' or '=' or ':');
             if (atQuotedValueStart)
             {
-                if (c == '"' && !outerRawDoubleQuoted && !outerEscapedDoubleQuoted)
+                if (c == '"' && !outerRawDoubleQuoted && !outerEscapedDoubleQuoted && !outerUnicodeDoubleQuoted)
                 {
                     end = ScanPastQuotedLiteral(text, end, 1, out _);
                     continue;
@@ -1130,6 +1185,12 @@ public sealed class SquadReportClient
                 if (c == '\\' && end + 1 < text.Length && text[end + 1] == '"' && !outerEscapedDoubleQuoted)
                 {
                     end = ScanPastQuotedLiteral(text, end, 2, out _);
+                    continue;
+                }
+                if (c == '\\' && end + 6 <= text.Length && !outerUnicodeDoubleQuoted &&
+                    text.AsSpan(end, 6).Equals("\\u0022", StringComparison.OrdinalIgnoreCase))
+                {
+                    end = ScanPastQuotedLiteral(text, end, 6, out _);
                     continue;
                 }
             }
@@ -1165,7 +1226,7 @@ public sealed class SquadReportClient
                     }
                 }
             }
-            else if (!inAuthority && openBrackets == 0 && openBraces == 0 && c is ',' or ';' && StartsUrlAdjacentAssignment(text, end + 1, inQuery, stopAtSingleQuote, outerRawDoubleQuoted, outerEscapedDoubleQuoted, ref bracketMemos))
+            else if (!inAuthority && openBrackets == 0 && openBraces == 0 && c is ',' or ';' && StartsUrlAdjacentAssignment(text, end + 1, inQuery, stopAtSingleQuote, outerRawDoubleQuoted, outerEscapedDoubleQuoted, outerUnicodeDoubleQuoted, ref bracketMemos))
             {
                 break;
             }
@@ -1191,7 +1252,7 @@ public sealed class SquadReportClient
                 bool paramSubscript = !inAuthority && end > minEnd && (openBrackets + openBraces > 0 || char.IsAsciiLetterOrDigit(text[end - 1]) || text[end - 1] is '_' or '-' or '.' or ']' or '=');
                 if (!ipv6Host && !paramSubscript) break;
                 if (paramSubscript && openBrackets + openBraces == 0 &&
-                    TryGetClosedUrlContainerEnd(text, end, stopAtSingleQuote, outerRawDoubleQuoted, outerEscapedDoubleQuoted, ref bracketMemos, out int bracketCloseEnd))
+                    TryGetClosedUrlContainerEnd(text, end, stopAtSingleQuote, outerRawDoubleQuoted, outerEscapedDoubleQuoted, outerUnicodeDoubleQuoted, ref bracketMemos, out int bracketCloseEnd))
                 {
                     end = bracketCloseEnd;
                     continue;
@@ -1209,7 +1270,7 @@ public sealed class SquadReportClient
                 bool queryObject = inQuery && end > minEnd && (openBrackets + openBraces > 0 || text[end - 1] is '=' or '?' or '&');
                 if (!pathTemplate && !queryObject) break;
                 if (openBrackets + openBraces == 0 &&
-                    TryGetClosedUrlContainerEnd(text, end, stopAtSingleQuote, outerRawDoubleQuoted, outerEscapedDoubleQuoted, ref bracketMemos, out int braceCloseEnd))
+                    TryGetClosedUrlContainerEnd(text, end, stopAtSingleQuote, outerRawDoubleQuoted, outerEscapedDoubleQuoted, outerUnicodeDoubleQuoted, ref bracketMemos, out int braceCloseEnd))
                 {
                     end = braceCloseEnd;
                     continue;
@@ -1322,11 +1383,12 @@ public sealed class SquadReportClient
             dict[openPos] = -1;
     }
 
-    static bool TryGetClosedUrlContainerEnd(string text, int pos, bool stopAtSingleQuote, bool outerRawDoubleQuoted, bool outerEscapedDoubleQuoted, ref Dictionary<int, int>?[]? bracketMemos, out int closeEnd)
+    static bool TryGetClosedUrlContainerEnd(string text, int pos, bool stopAtSingleQuote, bool outerRawDoubleQuoted, bool outerEscapedDoubleQuoted, bool outerUnicodeDoubleQuoted, ref Dictionary<int, int>?[]? bracketMemos, out int closeEnd)
     {
         closeEnd = pos;
         if (pos >= text.Length || text[pos] is not ('[' or '{')) return false;
-        int bMode = (stopAtSingleQuote ? 3 : 0) + (outerEscapedDoubleQuoted ? 2 : (outerRawDoubleQuoted ? 1 : 0));
+        int qMode = outerUnicodeDoubleQuoted ? 3 : (outerEscapedDoubleQuoted ? 2 : (outerRawDoubleQuoted ? 1 : 0));
+        int bMode = (stopAtSingleQuote ? 4 : 0) + qMode;
         var dict = bracketMemos?[bMode];
         if (dict != null && dict.TryGetValue(pos, out int cached))
         {
@@ -1365,7 +1427,7 @@ public sealed class SquadReportClient
                     break;
                 int popped = openStack[^1];
                 openStack.RemoveAt(openStack.Count - 1);
-                bracketMemos ??= new Dictionary<int, int>?[6];
+                bracketMemos ??= new Dictionary<int, int>?[8];
                 dict = bracketMemos[bMode] ??= new Dictionary<int, int>(8);
                 dict[popped] = j + 1;
                 if (openStack.Count == 0)
@@ -1379,7 +1441,7 @@ public sealed class SquadReportClient
             bool atElementStart = prevNonSpace is '[' or '{' or ',' or ';' or '=' or ':';
             if (atElementStart)
             {
-                if (c == '"' && !outerRawDoubleQuoted && !outerEscapedDoubleQuoted)
+                if (c == '"' && !outerRawDoubleQuoted && !outerEscapedDoubleQuoted && !outerUnicodeDoubleQuoted)
                 {
                     int qEnd = ScanPastQuotedLiteral(text, j, 1, out bool qClosed);
                     if (!qClosed) break;
@@ -1403,7 +1465,7 @@ public sealed class SquadReportClient
                     prevNonSpace = '"';
                     continue;
                 }
-                if (c == '\\' && j + 6 <= text.Length && text.AsSpan(j, 6).Equals("\\u0022", StringComparison.OrdinalIgnoreCase))
+                if (c == '\\' && j + 6 <= text.Length && !outerUnicodeDoubleQuoted && text.AsSpan(j, 6).Equals("\\u0022", StringComparison.OrdinalIgnoreCase))
                 {
                     int uqEnd = ScanPastQuotedLiteral(text, j, 6, out bool uqClosed);
                     if (!uqClosed) break;
@@ -1419,12 +1481,12 @@ public sealed class SquadReportClient
             }
             prevNonSpace = c;
         }
-        bracketMemos ??= new Dictionary<int, int>?[6];
+        bracketMemos ??= new Dictionary<int, int>?[8];
         RecordUrlBracketFailure(ref bracketMemos[bMode], openStack);
         return false;
     }
 
-    static bool StartsUrlAdjacentAssignment(string text, int pos, bool inQuery, bool stopAtSingleQuote, bool outerRawDoubleQuoted, bool outerEscapedDoubleQuoted, ref Dictionary<int, int>?[]? bracketMemos)
+    static bool StartsUrlAdjacentAssignment(string text, int pos, bool inQuery, bool stopAtSingleQuote, bool outerRawDoubleQuoted, bool outerEscapedDoubleQuoted, bool outerUnicodeDoubleQuoted, ref Dictionary<int, int>?[]? bracketMemos)
     {
         if (pos >= text.Length) return false;
         int sepPos;
@@ -1446,13 +1508,14 @@ public sealed class SquadReportClient
         if (text[valPos] is '{' or '[')
         {
             return !(inQuery && text[sepPos] == '=' && sepPos + 1 == valPos &&
-                     TryGetClosedUrlContainerEnd(text, valPos, stopAtSingleQuote, outerRawDoubleQuoted, outerEscapedDoubleQuoted, ref bracketMemos, out _));
+                     TryGetClosedUrlContainerEnd(text, valPos, stopAtSingleQuote, outerRawDoubleQuoted, outerEscapedDoubleQuoted, outerUnicodeDoubleQuoted, ref bracketMemos, out _));
         }
         if (!TryMatchQuoteToken(text, valPos, out int qLen, allowSingleQuote: true))
             return false;
         bool canConsumeInQuery = inQuery && text[sepPos] == '=' && sepPos + 1 == valPos &&
-            ((qLen == 1 && (text[valPos] == '\'' || (!outerRawDoubleQuoted && !outerEscapedDoubleQuoted))) ||
-             (qLen == 2 && !outerEscapedDoubleQuoted));
+            ((qLen == 1 && (text[valPos] == '\'' || (!outerRawDoubleQuoted && !outerEscapedDoubleQuoted && !outerUnicodeDoubleQuoted))) ||
+             (qLen == 2 && !outerEscapedDoubleQuoted) ||
+             (qLen == 6 && !outerUnicodeDoubleQuoted));
         return !canConsumeInQuery;
     }
 

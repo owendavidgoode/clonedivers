@@ -1547,7 +1547,9 @@ internal static class Milestone1CoreTests
             "https://example.org/cb?filter={\"id\": 1, \"tags\": [\"a\", \"b\"]}&code=CanaryJsonUrl2 and " +
             "https://example.org/cb?filters=[{\"id\":1},{\"id\":2}]&code=CanaryJsonUrl3 and " +
             "https://example.org/cb?x=1;filter={\"id\":1}&code=CanaryJsonUrl4 and " +
-            "{https://example.org/cb?filter={\"id\":1}&code=CanaryJsonUrl5}", 1200);
+            "https://example.org/cb?filter=\\u0022x\\u0022&code=CanaryJsonUrl6 and " +
+            "https://example.org/cb?x=1;filter=\\u0022x\\u0022&code=CanaryJsonUrl7 and " +
+            "{https://example.org/cb?filter={\"id\":1}&code=CanaryJsonUrl5}", 1400);
         var inlineJsonUrlKeepPath = SquadReportClient.ScrubCredentials(
             "Redirect https://example.org/cb?filter={\"id\":1}&code=CanaryKeepPathJson and {https://example.org/cb?code=CanaryWrappedBrace}");
         var nbspSecrets = SquadReportClient.ScrubSensitiveText(
@@ -1564,8 +1566,12 @@ internal static class Milestone1CoreTests
             "{\"msg\":\"Authorization: Bearer CanaryPad2==\",\"code\":401", 600);
         var paddedEscOuterJson = SquadReportClient.ScrubSensitiveText(
             "payload=\"{\\\"msg\\\":\\\"token=CanaryPad3==\\\",\\\"code\\\":401\"", 600);
+        var paddedU0022OuterJson = SquadReportClient.ScrubSensitiveText(
+            "{\\u0022msg\\u0022:\\u0022error token=CanaryPad4==\\u0022,\\u0022code\\u0022:401", 600);
+        var u0022OuterUrlJson = SquadReportClient.ScrubSensitiveText(
+            "{\\u0022url\\u0022:\\u0022https://example.org/cb?filter==\\u0022,\\u0022code\\u0022:401", 600);
         var inchMarkBeforeQuotedToken = SquadReportClient.ScrubSensitiveText(
-            "error display=27\" token=\"CanaryInch1\" and label=\"unclosed token=\"CanaryInch2\"", 600);
+            "error display=27\" token=\"CanaryInch1\" and label=\"unclosed token=\"CanaryInch2\" and label=\"unclosed token=\" CanaryInch4\"", 600);
         var embeddedQuoteCreds = SquadReportClient.ScrubCredentials(
             "password=abc\"CanaryEmb6 token=abc\"def\"CanaryEmb7\nerror display=27\" token=\"CanaryInch3\"");
         var commaUrlQuerySuffix = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1,token=abc,code=CanaryCommaSuffix", 500);
@@ -1637,6 +1643,9 @@ internal static class Milestone1CoreTests
               paddedAuthOuterJson == "{\"msg\":\"[redacted-credential]\",\"code\":401" &&
               !paddedEscOuterJson.Contains("Canary") &&
               paddedEscOuterJson.EndsWith("\\\"code\\\":401\"", StringComparison.Ordinal) &&
+              !paddedU0022OuterJson.Contains("Canary") &&
+              paddedU0022OuterJson.EndsWith(",\\u0022code\\u0022:401", StringComparison.Ordinal) &&
+              u0022OuterUrlJson.EndsWith(",\\u0022code\\u0022:401", StringComparison.Ordinal) &&
               !inchMarkBeforeQuotedToken.Contains("Canary") &&
               inchMarkBeforeQuotedToken.StartsWith("error display=27\" [redacted-credential]", StringComparison.Ordinal) &&
               !embeddedQuoteCreds.Contains("Canary") &&

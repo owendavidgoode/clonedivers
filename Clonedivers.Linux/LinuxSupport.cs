@@ -12,7 +12,7 @@ public static class LinuxSupport
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
     const RegexOptions FastRegex = RegexOptions.Compiled | RegexOptions.NonBacktracking;
     static readonly Regex SensitiveKeywordRegex = new(
-        @"authorization|bearer[^\S\r\n]|password|steamloginsecure|sessionid|\btoken\b|api[_-]?key|invitation",
+        @"authorization|bearer[^\S\r\n]|password|steamloginsecure|sessionid|access[_-]?token|refresh[_-]?token|\btoken\b|api[_-]?key|invitation",
         RegexOptions.IgnoreCase | FastRegex);
     static readonly Regex SteamId17Regex = new(@"\b[0-9]{17}\b", FastRegex);
     static readonly Regex HomeUserRegex = new(@"/home/[^/\s""']+", FastRegex);

@@ -712,17 +712,12 @@ public static class CrashTriage
                 idx--;
             if (idx < 0)
                 break;
-            if (frameEnd > idx)
+            if (frameEnd > idx || preserveAllNonFrames || IsRelevantDiagnosticLine(lines[idx]))
             {
                 int take = Math.Min(1 + (frameEnd - idx), remaining);
                 for (int j = idx + take - 1; j >= idx; j--)
                     result.Add(lines[j]);
                 remaining -= take;
-            }
-            else if (preserveAllNonFrames || IsRelevantDiagnosticLine(lines[idx]))
-            {
-                result.Add(lines[idx]);
-                remaining--;
             }
             idx--;
         }
