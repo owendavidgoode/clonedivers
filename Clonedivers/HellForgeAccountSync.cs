@@ -14,7 +14,7 @@ public static class HellForgeAccountSync
 {
     static readonly string[] SnapshotFiles = ["real-inventory.json", "progression.json", "seal.json", "snapshot.json"];
     static readonly ConcurrentBag<IDisposable> UnconfirmedProxyLocks = [];
-    static readonly ConcurrentDictionary<string, int> ActiveProxyStages = new(StringComparer.Ordinal);
+    static readonly HashSet<string> ActiveProxyStages = new(StringComparer.Ordinal);
     static readonly object PruneSync = new();
 
     internal sealed record Update(AccountSyncPhase Phase, string Detail);
@@ -184,6 +184,7 @@ public static class HellForgeAccountSync
         bool keepEvidence = false;
         var handles = new List<FileStream>();
         Process? process = null;
+        RegisterActiveStage(name);
         try
         {
             Directory.CreateDirectory(stage);
@@ -264,31 +265,29 @@ public static class HellForgeAccountSync
                 proxy,
                 stageName: name,
                 onConfirmedExit: () => CleanAttempts(snapshots, logs, name, exitCode, keepEvidence, keepStage: false)) != null;
+            if (!retained)
+                UnregisterActiveStage(name);
             CleanAttempts(snapshots, logs, name, exitCode, keepEvidence, keepStage: retained);
         }
     }
 
     internal static void ReleaseUnconfirmedProxyLocksForTests()
     {
-        ActiveProxyStages.Clear();
+        lock (PruneSync) ActiveProxyStages.Clear();
         while (UnconfirmedProxyLocks.TryTake(out var disposable))
             disposable.Dispose();
     }
 
-    static void ReleaseActiveStage(string? stageName)
+    internal static void RegisterActiveStage(string? stageName)
     {
         if (string.IsNullOrWhiteSpace(stageName)) return;
-        while (ActiveProxyStages.TryGetValue(stageName, out int count))
-        {
-            if (count <= 1)
-            {
-                if (ActiveProxyStages.TryRemove(new KeyValuePair<string, int>(stageName, count))) return;
-            }
-            else if (ActiveProxyStages.TryUpdate(stageName, count - 1, count))
-            {
-                return;
-            }
-        }
+        lock (PruneSync) ActiveProxyStages.Add(stageName);
+    }
+
+    internal static void UnregisterActiveStage(string? stageName)
+    {
+        if (string.IsNullOrWhiteSpace(stageName)) return;
+        lock (PruneSync) ActiveProxyStages.Remove(stageName);
     }
 
     internal static Task? DisposeOrRetainProxy(Process? process, IReadOnlyList<IDisposable> handles,
@@ -308,8 +307,7 @@ public static class HellForgeAccountSync
         catch (Exception e) when (e is InvalidOperationException or Win32Exception) { proxyAlive = true; }
         if (proxyAlive)
         {
-            if (!string.IsNullOrWhiteSpace(stageName))
-                ActiveProxyStages.AddOrUpdate(stageName, 1, (_, c) => c + 1);
+            RegisterActiveStage(stageName);
             proxyProbe ??= !string.IsNullOrWhiteSpace(proxyPath) ? () => IsProxyExecutableRunning(proxyPath) : null;
             return RetainUntilProxyExit(process, proxyPid, handles, pidProbe: null, blockProbe, proxyProbe, onConfirmedExit, stageName);
         }
@@ -375,7 +373,7 @@ public static class HellForgeAccountSync
             {
                 foreach (var handle in handles) handle.Dispose();
                 process.Dispose();
-                ReleaseActiveStage(stageName);
+                UnregisterActiveStage(stageName);
                 if (onConfirmedExit != null)
                 {
                     try { onConfirmedExit(); }
@@ -427,11 +425,8 @@ public static class HellForgeAccountSync
                 foreach (var dir in attempts)
                 {
                     bool isCurrent = dir.Name == name;
-                    if ((isCurrent && liveProxyCurrent) || ActiveProxyStages.ContainsKey(dir.Name))
-                    {
-                        retained++;
+                    if ((isCurrent && liveProxyCurrent) || ActiveProxyStages.Contains(dir.Name))
                         continue;
-                    }
                     if ((!isCurrent || retainCurrent) && dir.LastWriteTimeUtc >= cutoff && retained < 3)
                     {
                         retained++;

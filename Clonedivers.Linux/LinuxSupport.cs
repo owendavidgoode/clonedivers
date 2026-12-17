@@ -119,12 +119,33 @@ public static class LinuxSupport
 
     static string RedactJsonDocument(string content, string? home)
     {
-        var preScrubbed = SquadReportClient.ScrubCredentials(content);
-        using var doc = JsonDocument.Parse(preScrubbed);
+        using var doc = JsonDocument.Parse(content);
+        ValidateStrings(doc.RootElement);
         using var ms = new MemoryStream();
         using (var jw = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = true }))
             WriteRedactedElement(jw, doc.RootElement, home);
         return Encoding.UTF8.GetString(ms.ToArray());
+    }
+
+    static void ValidateStrings(JsonElement el)
+    {
+        switch (el.ValueKind)
+        {
+            case JsonValueKind.Object:
+                foreach (var prop in el.EnumerateObject())
+                {
+                    _ = prop.Name;
+                    ValidateStrings(prop.Value);
+                }
+                break;
+            case JsonValueKind.Array:
+                foreach (var item in el.EnumerateArray())
+                    ValidateStrings(item);
+                break;
+            case JsonValueKind.String:
+                _ = el.GetString();
+                break;
+        }
     }
 
     static void WriteRedactedElement(Utf8JsonWriter jw, JsonElement el, string? home)

@@ -27,21 +27,26 @@ internal static class LinuxBootstrapTests
         var reportGameDir = Path.Combine(root, "linux-report-game");
         var reportSessionDir = Path.Combine(reportGameDir, "mods_diagnostics", "sessions", "0123456789abcdef0123456789abcdef");
         Directory.CreateDirectory(Path.Combine(reportSessionDir, "proton"));
-        File.WriteAllText(Path.Combine(reportSessionDir, "selection.json"),
-            "{\"token\":\"Canary42\",\"invitation\":\"CanaryInvite\",\"nested\":{\"api_key\":12345},\"steamId\":76561198012345678,\"email\":\"alice@example.org\",\"ok\":true}");
-        File.WriteAllText(Path.Combine(reportSessionDir, "selection-at-launch.json"),
-            "{\"bad\":\"\\uD800\",\"token\":\"CanarySurrogate\"}");
-        File.WriteAllText(Path.Combine(reportSessionDir, "proton", "steam-553850.log"), "ok\n");
-        var exportedZip = LinuxSupport.SaveReport(
-            reportGameDir,
-            new Settings(),
-            output: Path.Combine(root, "exported-report.zip"),
-            configDirectory: Path.Combine(root, "linux-report-cfg"),
-            home: Path.Combine(root, "linux-home"));
-        using (var za = ZipFile.OpenRead(exportedZip))
-        using (var sr = new StreamReader(za.GetEntry("session/selection.json")!.Open()))
-        using (var srBad = new StreamReader(za.GetEntry("session/selection-at-launch.json")!.Open()))
+        foreach (var badJsonCase in new[]
         {
+            "{\"bad\":\"\\uD800\",\"token\":\"CanarySurrogate\"}",
+            "{\"token\":\"\\uD800\",\"ok\":true}",
+            "{\"token\":oops,\"ok\":true}"
+        })
+        {
+            File.WriteAllText(Path.Combine(reportSessionDir, "selection.json"),
+                "{\"token\":\"Canary42\",\"invitation\":\"CanaryInvite\",\"nested\":{\"api_key\":12345},\"steamId\":76561198012345678,\"email\":\"alice@example.org\",\"ok\":true}");
+            File.WriteAllText(Path.Combine(reportSessionDir, "selection-at-launch.json"), badJsonCase);
+            File.WriteAllText(Path.Combine(reportSessionDir, "proton", "steam-553850.log"), "ok\n");
+            var exportedZip = LinuxSupport.SaveReport(
+                reportGameDir,
+                new Settings(),
+                output: Path.Combine(root, "exported-report-" + Guid.NewGuid().ToString("N") + ".zip"),
+                configDirectory: Path.Combine(root, "linux-report-cfg"),
+                home: Path.Combine(root, "linux-home"));
+            using var za = ZipFile.OpenRead(exportedZip);
+            using var sr = new StreamReader(za.GetEntry("session/selection.json")!.Open());
+            using var srBad = new StreamReader(za.GetEntry("session/selection-at-launch.json")!.Open());
             var exportedJson = sr.ReadToEnd();
             var exportedBadJson = srBad.ReadToEnd();
             using var parsedExport = System.Text.Json.JsonDocument.Parse(exportedJson);
@@ -54,8 +59,9 @@ internal static class LinuxBootstrapTests
                   parsedExport.RootElement.GetProperty("invitation").GetString() == "[redacted-credential]" &&
                   parsedExport.RootElement.GetProperty("ok").GetBoolean() &&
                   !exportedBadJson.Contains("CanarySurrogate") &&
+                  !exportedBadJson.Contains("oops") &&
                   parsedBad.RootElement.TryGetProperty("Unavailable", out _),
-                  "LinuxSupport.SaveReport scrubs secret/invitation JSON properties, preserves secret key names, and fails closed on lone-surrogate JSON entries");
+                  "LinuxSupport.SaveReport scrubs secret/invitation JSON properties and fails closed to Unavailable on malformed or lone-surrogate JSON entries");
         }
         check(!DiscordRpcClient.CandidateLinuxSocketPaths("/run/user/1", "/tmp").Any(p => p.StartsWith("/tmp")) &&
               DiscordRpcClient.CandidateLinuxSocketPaths(" ", "/tmp").Count == 10, "temp IPC only without XDG");
