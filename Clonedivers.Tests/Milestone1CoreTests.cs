@@ -1330,11 +1330,19 @@ internal static class Milestone1CoreTests
 
         check(!SquadReportClient.ScrubCredentials("password:\"abc[1]Canary42\"").Contains("Canary42") &&
               !SquadReportClient.ScrubCredentials("password:\"abc{1}Canary42\"").Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("password=abc[1]Canary42").Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("password=abc[1]Canary42", 240).Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("password: {\"a\":\"Canary42\"}").Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("token = [\"Canary42\"]").Contains("Canary42") &&
+              !SquadReportClient.ScrubCredentials("{\"bad\":\"\\uD800\",\"token\":\"Canary42\"}").Contains("Canary42") &&
+              !SquadReportClient.ScrubSensitiveText("{\"bad\":\"\\uD800\",\"token\":\"Canary42\"}", 1000).Contains("Canary42") &&
+              SquadReportClient.ScrubSensitiveText("{\"message\":\"long\"}", 1) == "" &&
+              SquadReportClient.ScrubSensitiveText("[\"long\"]", 1) == "" &&
               !SquadReportClient.ScrubCredentials("{\\\"access_token\\\":[12345],\\\"code\\\":401}").Contains("12345") &&
               SquadReportClient.ScrubCredentials("{\\\"access_token\\\":[12345],\\\"code\\\":401}").Contains("\\\"code\\\":401") &&
               !SquadReportClient.ScrubSensitiveText("{\\u0022token\\u0022:{\\u0022nested\\u0022:\\u0022Canary42\\u0022},\\u0022code\\u0022:401}", 1000).Contains("Canary42") &&
               ValidJsonWithout("{\"token\":\"Canary1\",\"token\":[\"Canary2\"],\"dup\":1,\"dup\":2,\"code\":401}", 401, "Canary1", "Canary2"),
-              "redacts quoted bracketed values, escaped container values, and duplicate JSON object keys without throwing or leaking");
+              "redacts quoted/unquoted bracketed values, container assignments, malformed Unicode surrogates, escaped containers, and duplicate JSON keys");
 
         var numericSteamAndUrlJson = System.Text.Json.JsonSerializer.Serialize(new
         {
@@ -1360,10 +1368,12 @@ internal static class Milestone1CoreTests
         var redosSw = System.Diagnostics.Stopwatch.StartNew();
         var adversarial = "token=\"" + new string('\\', 8000) + " Bearer \"" + new string('a', 8000)
                         + new string('{', 8000) + string.Concat(Enumerable.Repeat("a.b.", 4000))
+                        + string.Concat(Enumerable.Repeat("https://", 4000))
                         + string.Concat(Enumerable.Repeat("{\\\"x\\\":[", 2000));
-        _ = SquadReportClient.ScrubSensitiveText(adversarial, 500);
+        var outAdv = SquadReportClient.ScrubSensitiveText(adversarial + " password=Canary42", 500000);
         redosSw.Stop();
-        check(redosSw.ElapsedMilliseconds < 200, $"ScrubSensitiveText handles 54 KB malformed JSON/backslash/dot input linearly ({redosSw.ElapsedMilliseconds} ms)");
+        check(redosSw.ElapsedMilliseconds < 200 && !outAdv.Contains("Canary42") && outAdv.Contains("a.b.", StringComparison.Ordinal),
+              $"ScrubSensitiveText handles 86 KB malformed JSON/URL/backslash/dot input linearly without timeout fallback ({redosSw.ElapsedMilliseconds} ms)");
         check(SquadReportClient.ScrubSensitiveText(new string('a', 160)).Contains("<hex-redacted>"), "redacts a 160-character Steam ticket");
         check(!DiscordRpcClient.CandidateLinuxSocketPaths("/run/user/1", "/tmp").Any(p => p.StartsWith("/tmp")) &&
               DiscordRpcClient.CandidateLinuxSocketPaths(" ", "/tmp").Count == 10, "temp IPC only without XDG");
