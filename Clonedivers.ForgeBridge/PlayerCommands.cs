@@ -158,17 +158,20 @@ internal sealed class PlayerCommands
             {
                 // No direct CLI shortcut can skip the one-way account or full appearance verification unless PlayWithoutAccountSync is opted in on a 0.5+ catalogue install.
                 string profile;
+                bool starter;
                 try
                 {
-                    var ensure = EnsureAccount ?? (selection.PlayWithoutAccountSync ? client.EnsureStarterOrImportedAccountAsync : client.EnsureAccountAsync);
-                    profile = await ensure(ct);
+                    (profile, starter) = EnsureAccount == null && selection.PlayWithoutAccountSync
+                        ? await client.EnsureStarterOrImportedAccountAsync(ct)
+                        : (await (EnsureAccount ?? client.EnsureAccountAsync)(ct), false);
                 }
                 catch { lastAccount = null; lastAccountFingerprint = null; throw; }
                 await RetryPendingWarbondsAsync(ct);
                 var playUk = ActiveTheater;
                 if (await SyncTheaterCompanionsIfReadyAsync(playUk, ct))
                     companionSyncPending = false;
-                return selection.IsRegular ? await client.PlayRegularAsync(ct, profile) : await client.PlayAsync(selection.Selection(), ct, profile);
+                return selection.IsRegular ? await client.PlayRegularAsync(ct, profile, starter)
+                    : await client.PlayAsync(selection.Selection(), ct, profile, null, null, starter: starter);
             }
             default:
                 if (args[0] is not ("status" or "mods" or "profiles" or "logs" or "stop") && !(args.Count == 1 && args[0] == "settings") &&

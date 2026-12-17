@@ -361,7 +361,7 @@ static class ForgeClarityTests
         {
             if (++imports == 1) throw new IOException("profile busy");
             SeedWarbondFixture(root, true);
-            return Task.FromResult(0);
+            return Task.FromResult(new WarbondOutcome(WarbondStatus.Unchanged));
         };
         await host.SyncAccountFromSettingsAsync();
         check(host.GetSetupState() is { PrimaryActionLabel: "RETRY IMPORT", Detail: "profile busy" },
@@ -413,8 +413,8 @@ static class ForgeClarityTests
         HellForgeForm.CreateCommands = _ => commands;
         HellForgeForm.CaptureBlockCheck = () => null;
         HellForgeForm.SelectAccountAction = (_, _) => { calls.Add("select"); return Task.CompletedTask; };
-        HellForgeForm.ImportAccountAction = (_, _) => { calls.Add("import"); SeedWarbondFixture(root, true); return Task.FromResult(0); };
-        HellForgeForm.TryOpenWarbondsAction = (_, _) => { calls.Add("warbonds"); return Task.FromResult(1); };
+        HellForgeForm.ImportAccountAction = (_, _) => { calls.Add("import"); SeedWarbondFixture(root, true); return Task.FromResult(new WarbondOutcome(WarbondStatus.Unchanged)); };
+        HellForgeForm.TryOpenWarbondsAction = (_, _) => { calls.Add("warbonds"); return Task.FromResult(new WarbondOutcome(WarbondStatus.Opened, 1)); };
         HellForgeForm.CreateAccount = path => new HellForgeAccount(path, (_, _) =>
             Task.FromResult("""{"categories":{"level":{"vanilla":"1,000 XP"}}}"""));
         var prefs = new HellForgePreferences { Mode = "regular", InstallRoot = root, PlayWithoutAccountSync = true,
@@ -705,7 +705,7 @@ static class ForgeClarityTests
                 await Task.Yield();
                 ++attempts;
                 user = "fixture-b";
-                return 1;
+                return new WarbondOutcome(WarbondStatus.Opened, 1);
             };
             await Refresh();
             check(attempts == 1 && Cleared(), label + " drops the old account after a switch during owned-item review");
@@ -714,7 +714,7 @@ static class ForgeClarityTests
             {
                 user = fail ? "fixture-c" : "fixture-d";
                 HellForgeWarbonds.AnyProcessNamed = name => name == "HellForge.Launcher";
-                HellForgeForm.TryOpenWarbondsAction = (_, _) => Task.FromResult(0);
+                HellForgeForm.TryOpenWarbondsAction = (_, _) => Task.FromResult(new WarbondOutcome(WarbondStatus.Deferred));
                 await Refresh();
                 check(Read("lastAccount") is HellForgeAccountState { Imported: true } && Read("warbondsPending") is true,
                     label + " keeps a retry after a verified same-user review");
@@ -735,7 +735,7 @@ static class ForgeClarityTests
             // The root can change between reading the directory and finishing
             // account review. Returning to this install must retry the lost read.
             user = "fixture-e";
-            HellForgeForm.TryOpenWarbondsAction = (_, _) => Task.FromResult(0);
+            HellForgeForm.TryOpenWarbondsAction = (_, _) => Task.FromResult(new WarbondOutcome(WarbondStatus.Unchanged));
             HellForgeWarbonds.AnyProcessNamed = _ => false;
             await Refresh();
             var initial = Read("lastMods") as HellForgeMods;
@@ -884,14 +884,10 @@ static class ForgeClarityTests
         {
             await client.SelectAccountAsync(ct, reviewCapture: false);
             await new HellForgeAccount(client.Root, Backend).ImportAsync(ct);
-            try { return await new HellForgeWarbonds(client.Root, cmds, Backend).OpenAsync(ct); }
-            catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException or InvalidDataException or JsonException or TimeoutException) { return 0; }
+            return await HellForgeForm.TryOpenWarbondsAction(client, ct);
         };
-        HellForgeForm.TryOpenWarbondsAction = async (client, ct) =>
-        {
-            try { return await new HellForgeWarbonds(client.Root, cmds, Backend).OpenAsync(ct); }
-            catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException or InvalidDataException or JsonException or TimeoutException) { return 0; }
-        };
+        HellForgeForm.TryOpenWarbondsAction = (client, ct) =>
+            WarbondOutcome.ReviewAsync(async token => await new HellForgeWarbonds(client.Root, cmds, Backend).OpenAsync(token), ct);
         HellForgeForm.OpenWarbondsAction = (client, ct) => new HellForgeWarbonds(client.Root, cmds, Backend).OpenAsync(ct);
         HellForgeForm.EnsureAccountAction = async (client, ct) =>
         {
@@ -940,7 +936,7 @@ static class ForgeClarityTests
         HellForgeWarbonds.AnyProcessNamed = _ => false;
         int previewsBefore = previewCalls;
         await Invoke(form, "RefreshAsync");
-        // One import-preview inside OpenAsync.VerifySnapshotAsync is expected; ReviewAccountAsync must NOT also run.
+        // One import-preview inside OpenAsync is expected; ReviewAccountAsync must NOT also run.
         check(!Field<bool>(form, "warbondsPending") && previewCalls == previewsBefore + 1 &&
             detail.Text == "Opened 1 owned Warbonds" &&
             JsonNode.Parse(File.ReadAllText(Path.Combine(root, "profiles", "default", "profile.json")))!["inventory"]!["items"]!.AsArray().Count == 1,
@@ -950,11 +946,25 @@ static class ForgeClarityTests
         Set(form, "warbondsPending", true);
         int warbondRetries = 0;
         var prevOpenWarbonds = HellForgeForm.OpenWarbondsAction;
-        HellForgeForm.OpenWarbondsAction = (client, ct) => { warbondRetries++; return prevOpenWarbonds(client, ct); };
+        var ensure = HellForgeForm.EnsureAccountAction;
+        bool verified = false;
+        HellForgeForm.EnsureAccountAction = async (client, ct) =>
+        {
+            var profile = await ensure(client, ct);
+            verified = true;
+            return profile;
+        };
+        HellForgeForm.OpenWarbondsAction = (client, ct) =>
+        {
+            check(verified, "launch validates the imported character before retrying its Warbonds");
+            warbondRetries++;
+            return prevOpenWarbonds(client, ct);
+        };
         await Invoke(form, "LaunchAsync");
         check(warbondRetries == 1 && !Field<bool>(form, "warbondsPending") && cmds.PlayCalls == 1,
-            "LaunchAsync retries pending Warbonds before EnsureAccountAsync and play when manager is closed");
+            "LaunchAsync retries pending Warbonds after account verification and before play when manager is closed");
         HellForgeForm.OpenWarbondsAction = prevOpenWarbonds;
+        HellForgeForm.EnsureAccountAction = ensure;
 
         // 3. #9: Headline-changing operation completion message (e.g. "Ready to launch") is preserved into detail
         await Invoke(form, "OperationAsync", (Func<Task>)(() => {

@@ -188,12 +188,15 @@ public sealed class HellForgeWarbonds
         var captured = SnapshotFiles.ToDictionary(name => name, name => Read(FileSafety.Child(snapshot, name)));
         using var metadata = JsonDocument.Parse(captured["snapshot.json"]);
         using var seal = JsonDocument.Parse(captured["seal.json"]);
+        var inventoryHash = SHA256.HashData(captured["real-inventory.json"]);
+        var progressionHash = SHA256.HashData(captured["progression.json"]);
         if (metadata.RootElement.GetProperty("progression").ValueKind != JsonValueKind.True ||
-            !Hash(captured["real-inventory.json"]).Equals(seal.RootElement.GetProperty("inventorySha256").GetString(), StringComparison.OrdinalIgnoreCase) ||
-            !Hash(captured["progression.json"]).Equals(seal.RootElement.GetProperty("progressionSha256").GetString(), StringComparison.OrdinalIgnoreCase))
+            !Convert.ToHexString(inventoryHash).Equals(seal.RootElement.GetProperty("inventorySha256").GetString(), StringComparison.OrdinalIgnoreCase) ||
+            !Convert.ToHexString(progressionHash).Equals(seal.RootElement.GetProperty("progressionSha256").GetString(), StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("The account snapshot is incomplete or corrupt. Sync your HD2 account again.");
         // The official verifier checks the machine seal and signed-in Steam account, and validates the saved profile.
-        await account.VerifySnapshotAsync(ct);
+        var key = HellForgeAccount.CaptureKeyFromHashes(inventoryHash, progressionHash, SHA256.HashData(captured["seal.json"]));
+        var requireImportedCapture = await account.VerifyWarbondOwnerAsync(key, ct);
         var dataPath = ResolveCatalogueDataPath(FileSafety.Child(root, "app"));
         var dataBytes = Read(dataPath);
         using var data = JsonDocument.Parse(dataBytes);
@@ -204,13 +207,14 @@ public sealed class HellForgeWarbonds
         await RequireIdleAsync(ct);
         void RequireSameSource()
         {
+            requireImportedCapture();
             if (WarbondTemplate() != template || ResolveCatalogueDataPath(FileSafety.Child(root, "app")) != dataPath)
                 throw new InvalidDataException("The profile template or active catalogue changed. Retry after setup finishes.");
+            if (!Read(path).AsSpan().SequenceEqual(original) || !Read(dataPath).AsSpan().SequenceEqual(dataBytes) ||
+                captured.Any(file => !Read(FileSafety.Child(snapshot, file.Key)).AsSpan().SequenceEqual(file.Value)))
+                throw new InvalidDataException("The profile or account snapshot changed during Warbond verification. Retry after sync finishes.");
         }
         RequireSameSource();
-        if (!Read(path).AsSpan().SequenceEqual(original) || !Read(dataPath).AsSpan().SequenceEqual(dataBytes) ||
-            captured.Any(file => !Read(FileSafety.Child(snapshot, file.Key)).AsSpan().SequenceEqual(file.Value)))
-            throw new InvalidDataException("The profile or account snapshot changed during Warbond verification. Retry after sync finishes.");
         ct.ThrowIfCancellationRequested();
         var backups = FileSafety.Child(profile, "backups"); Directory.CreateDirectory(backups);
         var backup = FileSafety.Child(backups, DateTime.UtcNow.ToString("yyyyMMddTHHmmssfffffffZ") + "-" + Guid.NewGuid().ToString("N") + "-warbonds.json");

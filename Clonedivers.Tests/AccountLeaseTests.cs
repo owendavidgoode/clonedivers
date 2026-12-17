@@ -57,7 +57,9 @@ static class AccountLeaseTests
                 {
                     var commands = new NoCommands();
                     var launch = typeof(HellForgeClient).GetMethod("StartAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
-                    await Refuses(() => (Task)launch.Invoke(new HellForgeClient(install, commands), [CancellationToken.None, "default"])!, "a launch cannot race account import bookkeeping");
+                    foreach (var starter in new[] { false, true })
+                        await Refuses(() => (Task)launch.Invoke(new HellForgeClient(install, commands), [CancellationToken.None, "default", starter])!,
+                            $"a launch cannot race account import bookkeeping (starter={starter})");
                     check(commands.Calls == 0, "account-lease refusal sends no play/settings/profile command");
                 }
             }

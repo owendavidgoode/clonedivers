@@ -862,16 +862,21 @@ public static class HellForgePack
         var migrate = previous == null && !forceFull && verifyCachePath != null &&
             Path.GetFileName(verifyCachePath) == $"verify-cache-{PackId(expected.Mode)}.json";
         if (migrate) previous = ReadLayout(Path.Combine(Path.GetDirectoryName(verifyCachePath!)!, "verify-cache.json"), before);
-        if (previous != null)
+        // A layout miss has no trusted change list. A second payload can have
+        // changed in place with its old length and timestamps restored. Hash
+        // everything on a miss; only an intact layout can reuse individual
+        // stamps, still subject to the engine's per-file two-second guard.
+        if (previous != null && SameMetadata(previous, before) &&
+            before.Files.All(pair => previous.Files.TryGetValue(pair.Key, out var old) && old == pair.Value))
         {
-            // SelectionIdentity includes every trusted name, length and SHA-256. Only
-            // reuse stamps for this exact catalog and folder. The engine applies the
-            // two-second guard independently to each file, including legacy stamps.
             foreach (var file in expected.Files)
-                if (previous.Files.TryGetValue(file.Name, out var old) && old != null && old.Size == file.Size)
-                    cache[Path.Combine(before.Folder, file.Name)] = new(old.Size, old.LastWriteTicks,
-                        old.CreationTicks, file.Sha256, previous.VerifiedUtcTicks);
+            {
+                var old = previous.Files[file.Name];
+                cache[Path.Combine(before.Folder, file.Name)] = new(old.Size, old.LastWriteTicks,
+                    old.CreationTicks, file.Sha256, previous.VerifiedUtcTicks);
+            }
         }
+        else previous = null;
 
         int reads = 0;
         await PackArtifactEngine.VerifyPackFilesAsync(folder, expected.Files, bytes, ct, cache: cache,
@@ -885,7 +890,7 @@ public static class HellForgePack
         if (!SameMetadata(before, after) || before.Files.Any(pair => after.Files[pair.Key] != pair.Value))
             throw new InvalidDataException("The installed pack changed during verification. Retry before launching.");
         ct.ThrowIfCancellationRequested();
-        bool warm = previous != null && reads == 0 && SameMetadata(previous, before);
+        bool warm = previous != null && reads == 0;
         if (verifyCachePath != null && (!warm || migrate)) SaveVerifiedLayout(before, verifyCachePath);
         return warm;
     }

@@ -279,13 +279,18 @@ public sealed class HellForgeAccount
         using var info = JsonDocument.Parse(File.ReadAllText(metadata));
         if (!info.RootElement.TryGetProperty("progression", out var flag) || flag.ValueKind != JsonValueKind.True) return null;
         // This identifies a capture; it never substitutes for the official backend's account/PC seal verification.
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        foreach (var path in new[] { inventory, progression, seal })
+        static byte[] Digest(string path)
         {
             using var stream = File.OpenRead(path);
-            hash.AppendData(SHA256.HashData(stream));
+            return SHA256.HashData(stream);
         }
-        return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+        return CaptureKeyFromHashes(Digest(inventory), Digest(progression), Digest(seal));
+    }
+
+    internal static string CaptureKeyFromHashes(byte[] inventory, byte[] progression, byte[] seal)
+    {
+        byte[] combined = [.. inventory, .. progression, .. seal];
+        return Convert.ToHexString(SHA256.HashData(combined)).ToLowerInvariant();
     }
 
     async Task<VerifiedCapture?> InspectAsync(CancellationToken ct)
@@ -311,8 +316,19 @@ public sealed class HellForgeAccount
         return new(key, account, utc);
     }
 
-    internal async Task VerifySnapshotAsync(CancellationToken ct) =>
-        _ = await InspectAsync(ct) ?? throw new InvalidDataException("Sync your complete HD2 account before opening owned Warbonds.");
+    // Caller holds the exclusive account lease across verification and profile replacement.
+    internal async Task<Action> VerifyWarbondOwnerAsync(string expectedCapture, CancellationToken ct)
+    {
+        var receipt = ReadReceipt() ?? throw new InvalidDataException("Import your HD2 account before opening owned Warbonds.");
+        var capture = await InspectAsync(ct) ?? throw new InvalidDataException("Sync your complete HD2 account before opening owned Warbonds.");
+        void RequireImportedCapture()
+        {
+            if (capture.Key != expectedCapture || ReadReceipt() != receipt || !State(capture, receipt, ReadPending()).Imported)
+                throw new InvalidDataException("The verified capture does not match this character's import. Review account sync before opening Warbonds.");
+        }
+        RequireImportedCapture();
+        return RequireImportedCapture;
+    }
 
     Receipt? ReadReceipt()
     {
@@ -367,7 +383,7 @@ public sealed class HellForgeAccount
         return latest;
     }
 
-    void RequireOwner(Receipt receipt, VerifiedCapture capture)
+    void RequireIdentity(Receipt receipt, VerifiedCapture capture)
     {
         if (receipt.Account != null && receipt.Account != capture.Account)
             throw new InvalidDataException("This Forge character belongs to another Steam account. Switch back to its owner; no progress will be merged or replaced.");
@@ -375,6 +391,11 @@ public sealed class HellForgeAccount
             throw new InvalidDataException("This older import receipt must be linked using its original capture before a new capture can be merged. Restore the matching receipt/snapshot backup; no profile was changed.");
         if (!File.Exists(Checked(profile, "profile.json")))
             throw new InvalidDataException("Your imported Forge character is missing. Restore its profile backup; a starter character will not be created over it.");
+    }
+
+    void RequireOwner(Receipt receipt, VerifiedCapture capture)
+    {
+        RequireIdentity(receipt, capture);
         if (LatestRestore() is { } restored && restored > receipt.ImportedUtc && capture.CapturedUtc <= restored)
             throw new InvalidDataException("The profile was restored after this account import. Sync your HD2 account again before applying an import; the old capture will not be replayed.");
     }
@@ -443,8 +464,13 @@ public sealed class HellForgeAccount
         ct.ThrowIfCancellationRequested();
         if (ReadReceipt() is not { Account: null } receipt) return;
         var capture = await InspectAsync(ct);
-        if (capture == null || !State(capture, receipt, ReadPending()).Imported)
+        if (capture == null || capture.Key != receipt.Capture)
             throw new InvalidDataException("Restore the original verified HD2 snapshot to link this older receipt before syncing again.");
+        // A post-import restore requires a fresh capture, but the original seal
+        // still proves ownership. Binding never grants permission to replay it.
+        RequireIdentity(receipt, capture);
+        if (ReadPending() is { } pending && !State(capture, receipt, pending).Imported)
+            throw new InvalidDataException("Resolve the pending import before linking this older receipt.");
         BindLegacy(receipt, capture);
     }
 

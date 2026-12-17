@@ -13,9 +13,9 @@ public sealed class HellForgeForm : Form
     internal static Action OpenSteamClient = () => Process.Start(new ProcessStartInfo("steam://open/main") { UseShellExecute = true });
     internal static Func<string, IHellForgeCommands> CreateCommands = root => new HellForgeCommands(root);
     internal static Func<string, HellForgeAccount> CreateAccount = root => new HellForgeAccount(root);
-    internal static Func<HellForgeClient, CancellationToken, Task<int>> ImportAccountAction = (client, ct) => client.ImportAccountAsync(ct);
+    internal static Func<HellForgeClient, CancellationToken, Task<WarbondOutcome>> ImportAccountAction = (client, ct) => client.ImportAccountAsync(ct);
     internal static Func<HellForgeClient, CancellationToken, Task> SelectAccountAction = (client, ct) => client.SelectAccountAsync(ct);
-    internal static Func<HellForgeClient, CancellationToken, Task<int>> TryOpenWarbondsAction = (client, ct) => client.TryOpenOwnedWarbondsAsync(ct);
+    internal static Func<HellForgeClient, CancellationToken, Task<WarbondOutcome>> TryOpenWarbondsAction = (client, ct) => client.TryOpenOwnedWarbondsAsync(ct);
     internal static Func<HellForgeClient, CancellationToken, Task<int>> OpenWarbondsAction = (client, ct) => client.OpenOwnedWarbondsAsync(ct);
     internal static Func<HellForgeClient, CancellationToken, Task<string>> EnsureAccountAction = (client, ct) => client.EnsureAccountAsync(ct);
     internal static Func<IWin32Window, string, string, MessageBoxButtons, MessageBoxIcon, DialogResult> ShowPrompt = MessageBox.Show;
@@ -552,27 +552,17 @@ public sealed class HellForgeForm : Form
                         account = reviewedState;
                         if (reviewed && account.Imported && block == null)
                         {
-                            var opened = await TryOpenWarbondsAction(client, lifetime.Token);
+                            var outcome = await TryOpenWarbondsAction(client, lifetime.Token);
                             if (!StillCurrent()) return;
-                            if (opened > 0)
+                            warbondsPending = outcome.Status == WarbondStatus.Deferred;
+                            if (outcome.Status == WarbondStatus.Opened)
                             {
-                                warbondsPending = false;
-                                message.Text = $"Opened {opened} owned Warbonds";
+                                message.Text = $"Opened {outcome.Count} owned Warbonds";
                                 if (startupNotice == null) headline = null;
                             }
-                            else if (client.LastWarbondOutcome is { Status: WarbondStatus.Failed } failed)
-                            {
-                                warbondsPending = false;
-                                message.Text = failed.Message;
-                            }
-                            else if (client.LastWarbondOutcome?.Status == WarbondStatus.Deferred || HellForgeWarbonds.ManagerWindowOpen())
-                                warbondsPending = true;
-                            else
-                            {
-                                warbondsPending = false;
-                                if (message.Text == DeferredWarbondsMessage || message.Text == CloseHellForgeToUnlockWarbondsMessage)
-                                    message.Text = "Your HD2 account is imported for all three modes.";
-                            }
+                            else if (outcome.Status == WarbondStatus.Failed) message.Text = outcome.Message;
+                            else if (!warbondsPending && (message.Text == DeferredWarbondsMessage || message.Text == CloseHellForgeToUnlockWarbondsMessage))
+                                message.Text = "Your HD2 account is imported for all three modes.";
                         }
                         else if (reviewed && !account.Imported)
                             warbondsPending = false;
@@ -587,7 +577,7 @@ public sealed class HellForgeForm : Form
                     if (!StillCurrent()) return;
                     warbondsPending = outcome.Status == WarbondStatus.Deferred;
                     if (outcome.Status == WarbondStatus.Failed) message.Text = outcome.Message;
-                    else if (outcome.Count > 0)
+                    else if (outcome.Status == WarbondStatus.Opened)
                     {
                         lastAccountFingerprint = null;
                         message.Text = $"Opened {outcome.Count} owned Warbonds";
@@ -1162,6 +1152,7 @@ public sealed class HellForgeForm : Form
             return;
         }
         var client = Client();
+        var profile = await EnsureAccountAction(client, WorkToken);
         if (warbondsPending)
         {
             message.Text = "Unlocking owned Warbonds…";
@@ -1181,7 +1172,6 @@ public sealed class HellForgeForm : Form
             await TryOpenWarbondsAction(client, WorkToken);
         }
         message.Text = "Checking the selected mode and asking HellForge to start…";
-        var profile = await EnsureAccountAction(client, WorkToken);
         System.Text.Json.JsonElement started;
         if (preferences.IsRegular) started = await Task.Run(() => client.PlayRegularAsync(WorkToken, profile), WorkToken);
         else
@@ -1234,10 +1224,9 @@ public sealed class HellForgeForm : Form
         }
         message.Text = "Importing your HD2 account with a local backup…";
         var managerWasOpen = HellForgeWarbonds.ManagerWindowOpen();
-        var opened = await ImportAccountAction(client, WorkToken);
-        if (opened == 0 && (client.LastWarbondOutcome?.Status is null or WarbondStatus.Deferred) &&
-            managerWasOpen && !HellForgeWarbonds.ManagerWindowOpen())
-            opened = await TryOpenWarbondsAction(client, WorkToken);
+        var outcome = await ImportAccountAction(client, WorkToken);
+        if (outcome.Status == WarbondStatus.Deferred && managerWasOpen && !HellForgeWarbonds.ManagerWindowOpen())
+            outcome = await TryOpenWarbondsAction(client, WorkToken);
         var review = await client.ReviewAfterImportAsync(CreateAccount(client.Root), ReviewUser, WorkToken);
         lastAccount = review.State;
         if (!lastAccount.Imported) throw new InvalidOperationException(lastAccount.Message);
@@ -1245,26 +1234,14 @@ public sealed class HellForgeForm : Form
         lastAccountFingerprint = review.Fingerprint == null ? null : review.Owner + "\n" + review.Fingerprint;
         lastAccountReadUtc = DateTime.UtcNow;
         accountReviewFailed = false;
-        if (opened > 0)
+        warbondsPending = outcome.Status == WarbondStatus.Deferred;
+        message.Text = outcome.Status switch
         {
-            warbondsPending = false;
-            message.Text = $"Account imported with {opened} owned Warbonds opened.";
-        }
-        else if (client.LastWarbondOutcome is { Status: WarbondStatus.Failed } failed)
-        {
-            warbondsPending = false;
-            message.Text = "Account imported. " + failed.Message;
-        }
-        else if (client.LastWarbondOutcome?.Status == WarbondStatus.Deferred || HellForgeWarbonds.ManagerWindowOpen())
-        {
-            warbondsPending = true;
-            message.Text = DeferredWarbondsMessage;
-        }
-        else
-        {
-            warbondsPending = false;
-            message.Text = "Your HD2 account is imported for all three modes.";
-        }
+            WarbondStatus.Opened => $"Account imported with {outcome.Count} owned Warbonds opened.",
+            WarbondStatus.Failed => "Account imported. " + outcome.Message,
+            WarbondStatus.Deferred => DeferredWarbondsMessage,
+            _ => "Your HD2 account is imported for all three modes."
+        };
     }
     async void Locate()
     {

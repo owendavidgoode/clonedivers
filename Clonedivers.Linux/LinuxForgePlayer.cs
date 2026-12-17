@@ -280,6 +280,7 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
     internal bool OwnsSession { get; private set; }
     Guid? ownedRunId;
     internal bool RequestedAccountSync { get; private set; }
+    internal long CompletedImports { get; private set; }
     internal sealed record SyncRequest(bool SawAttempt, bool RefreshImported, string? Root);
     SyncRequest? syncRequest;
     internal SyncRequest? PendingAccountSync => RequestedAccountSync ? syncRequest : null;
@@ -440,6 +441,7 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
         ResumeAccountSync(null);
         await connection.RunAsync(["account-import"], ct);
         await RefreshAsync(ct);
+            if (State?.Account?.Imported == true) CompletedImports++;
         }
         catch (Exception error) { Error = error.Message; errorFromPoll = false; throw; }
     }

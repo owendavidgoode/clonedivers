@@ -1422,6 +1422,7 @@ static class HellForgeTests
         await AccountImportTests(install, check, Reject);
         await AccountLifecycleTests(Path.Combine(area, "account-lifecycle"), check, Reject).ConfigureAwait(false);
         await ResyncBindsLegacyBeforeReplacement(Path.Combine(area, "legacy-resync"), check, Reject);
+        await ResyncBindsLegacyBeforeReplacement(Path.Combine(area, "legacy-restore"), check, Reject, restored: true);
         await NativeAccountMigrationTests(Path.Combine(area, "native-account-migration"), check, Reject);
         await FormLifecycleTests(check).ConfigureAwait(false);
         FormLayoutTests(check);
@@ -1665,7 +1666,7 @@ static class HellForgeTests
             "a fresh verified capture links the native character without creating or resetting its profile");
     }
 
-    static async Task ResyncBindsLegacyBeforeReplacement(string root, Action<bool, string> check, Func<Func<Task>, Task<bool>> reject)
+    static async Task ResyncBindsLegacyBeforeReplacement(string root, Action<bool, string> check, Func<Func<Task>, Task<bool>> reject, bool restored = false)
     {
         var profile = Directory.CreateDirectory(Path.Combine(root, "profiles", "default")).FullName;
         var snapshot = Directory.CreateDirectory(Path.Combine(root, "account-snapshot", "default")).FullName;
@@ -1696,14 +1697,27 @@ static class HellForgeTests
             File.WriteAllText(seal, original.Replace("01-01", "01-02"));
             await account.ImportAsync();
         }
-        File.Delete(seal);
-        check(await reject(Resync) && captures == 0, "missing original capture blocks legacy resync");
-        File.WriteAllText(seal, original.Replace("\"1\"", "\"2\""));
-        check(await reject(Resync) && captures == 0 && imports == 0, "different owner cannot replace the original legacy snapshot");
-        File.WriteAllText(seal, original);
+        if (restored)
+        {
+            legacy["importedUtc"] = "2026-01-01T01:00:00Z";
+            File.WriteAllText(path, legacy.ToJsonString());
+            var backups = Directory.CreateDirectory(Path.Combine(profile, "backups")).FullName;
+            File.WriteAllText(Path.Combine(backups, "20260101-120000-000-restore.json"), "{}");
+            await account.PrepareForCaptureAsync(default);
+            check(File.ReadAllText(path).Contains("\"account\"") && await reject(() => account.ImportAsync()) && imports == 0,
+                "a newer profile restore allows binding the original v1 identity without replaying its stale capture");
+        }
+        else
+        {
+            File.Delete(seal);
+            check(await reject(Resync) && captures == 0, "missing original capture blocks legacy resync");
+            File.WriteAllText(seal, original.Replace("\"1\"", "\"2\""));
+            check(await reject(Resync) && captures == 0 && imports == 0, "different owner cannot replace the original legacy snapshot");
+            File.WriteAllText(seal, original);
+        }
         await Resync();
         check(captures == 1 && imports == 1 && (await account.ReadAsync()).Imported &&
-            File.ReadAllText(path + ".v1.bak") == legacy.ToJsonString(), "legacy receipt binds before replacement and the fresh capture merges once");
+            File.ReadAllText(path + ".v1.bak") == legacy.ToJsonString(), $"legacy receipt binds before replacement and the fresh capture merges once (restored={restored})");
     }
 
     static async Task AccountLifecycleTests(string install, Action<bool, string> check, Func<Func<Task>, Task<bool>> reject)
@@ -1969,12 +1983,25 @@ static class HellForgeTests
         File.Copy(sources[selection.Files[1].Sha256], target, true);
         File.SetCreationTimeUtc(target, aged.AddSeconds(10));
         File.SetLastWriteTimeUtc(target, aged.AddSeconds(10));
-        await Verify(1);
+        await Verify(3); // external replacement invalidates the entire installed layout
         await Verify(0);
-        File.SetLastWriteTimeUtc(target, DateTime.UtcNow.AddMinutes(1));
-        await Verify(1);
-        await Verify(1);
         var prior = File.ReadAllText(stamp);
+        var creation = File.GetCreationTimeUtc(paths[0]);
+        var modified = File.GetLastWriteTimeUtc(paths[0]);
+        File.WriteAllBytes(paths[0], new byte[4096]);
+        File.SetLastWriteTimeUtc(paths[0], modified);
+        File.SetLastWriteTimeUtc(target, aged.AddSeconds(20));
+        check(File.GetCreationTimeUtc(paths[0]) == creation && File.GetLastWriteTimeUtc(paths[0]) == modified &&
+            new FileInfo(paths[0]).Length == 4096, "metadata-preserving corruption keeps the aged artifact's original stamps");
+        await Reject("metadata-preserving corruption alongside a normal change to another artifact");
+        File.Copy(sources[selection.Files[0].Sha256], paths[0], true);
+        File.SetCreationTimeUtc(paths[0], creation);
+        File.SetLastWriteTimeUtc(paths[0], modified);
+        File.SetLastWriteTimeUtc(target, DateTime.UtcNow.AddMinutes(1));
+        await Verify(3);
+        await Verify(1); // only the racy file on a known, unchanged layout
+        await Verify(1);
+        prior = File.ReadAllText(stamp);
         async Task Reject(string reason, Action? change = null)
         {
             bool refused = false;

@@ -102,7 +102,14 @@ internal static class ForgeFlowRegressionTests
         await player.RefreshAsync();
         check(connection.Imports == 1 && !player.RequestedAccountSync && player.CanLaunch, "explicit resync imports exactly once and restores Launch");
         await host.SyncAccountFromSettingsAsync();
+        connection.StatusGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var poll = (Task)typeof(LinuxForgeHost).GetMethod("RefreshPlayerAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(host, [true])!;
+        check(!poll.IsCompleted, "resync status is outstanding before cancellation");
         await host.TriggerSecondaryActionAsync();
+        connection.StatusGate.SetResult();
+        await poll;
+        check(host.GetHomeState().ToastNotice?.StartsWith("Stopped waiting for sync") == true,
+            "a late poll with the old receipt preserves the Stop waiting notice");
         check(!player.RequestedAccountSync && player.CanLaunch && connection.Imports == 1, "stop waiting leaves the previous import intact");
     }
 
@@ -159,12 +166,14 @@ internal static class ForgeFlowRegressionTests
         internal Guid? ActiveRunId;
         internal int Imports, Managers, Selections;
         internal string? LastFailure, LastNotice;
-        public Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default)
+        internal TaskCompletionSource? StatusGate;
+        public async Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default)
         {
             object result = new { fixture = true };
             switch (args[0])
             {
                 case "player-status":
+                    if (StatusGate != null) await StatusGate.Task;
                     result = new {
                         status = new HellForgeStatus("/fixture", "0.5.0-beta", "25480438", true, true, Running, true, true, "observed", LastFailure, LastNotice),
                         ready = Account.Imported && !Running, detail = "Fixture ready", account = Account, mods = (object?)null,
@@ -184,7 +193,7 @@ internal static class ForgeFlowRegressionTests
                     if (FailCleanup) { LastFailure = "sandboxCopyBackError: fixture copy-back failed"; throw new ForgeCommandException(LastFailure); }
                     result = new { @event = "ended" }; break;
             }
-            return Task.FromResult(JsonSerializer.SerializeToElement(result));
+            return JsonSerializer.SerializeToElement(result);
         }
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }

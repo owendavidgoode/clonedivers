@@ -525,6 +525,32 @@ internal static class PlayerReviewTests
         prior = previews;
         check((await Status()).Contains("Warbond verification failed") && imports == 2 && previews == prior,
             "failed Warbond outcome does not replay import or retry corruption on an unchanged status");
+
+        // The retry enters with A's cached review. Switch to B after the bridge
+        // owner check, before the real unlock acquires the account lease.
+        var before = File.ReadAllBytes(character);
+        var backups = Path.Combine(profile, "backups");
+        var backupCount = Directory.GetFiles(backups, "*-warbonds.json").Length;
+        File.WriteAllText(catalogue, """{"seasonPassDetails":{"other":{"id32":11,"premiumTokenMixIds":[303]}}}""");
+        string user = "active:1";
+        int attempts = 0;
+        async Task<int?> Retry(CancellationToken ct)
+        {
+            if (++attempts == 1) return null;
+            user = "active:2";
+            var other = inventory.Replace("202", "303");
+            File.WriteAllText(Path.Combine(snapshot, "real-inventory.json"), other);
+            File.WriteAllText(seal, JsonSerializer.Serialize(new { steamAccount = "2", capturedUtc = "2026-01-03T00:00:00Z",
+                inventorySha256 = Hash(other), progressionSha256 = Hash("{}") }));
+            return await warbonds.OpenAsync(ct);
+        }
+        var retry = new PlayerCommands(root, official, backend: Backend, reviewWarbondsWithStatus: Retry)
+            { CaptureBlockCheck = () => null, SteamUserProbe = () => user };
+        await retry.RunAsync(["player-status"], default);
+        var swapped = await retry.RunAsync(["player-status"], default);
+        check(attempts == 2 && !swapped.GetProperty("account").GetProperty("Imported").GetBoolean() &&
+            File.ReadAllBytes(character).SequenceEqual(before) && Directory.GetFiles(backups, "*-warbonds.json").Length == backupCount,
+            "cross-user retry never writes B's Warbond to A's character or creates a backup");
     }
 
     static async Task StarterRequiresCleanAccountState(string root, Commands official,
@@ -588,6 +614,17 @@ internal static class PlayerReviewTests
         File.Delete(receipt + ".v1.bak");
         Directory.Delete(snapshot, true);
         await AssertPlay("first-time starter", true);
+        var plays = official.PlayCalls;
+        official.BeforeMods = () =>
+        {
+            using var lease = new HellForgeAccount(root, backend).Lease();
+            File.WriteAllText(pending, "{");
+        };
+        bool blocked = false;
+        try { await player.RunAsync(["play", "--profile", "default"], default); }
+        catch (InvalidOperationException error) when (error.Message.Contains("changed while preparing")) { blocked = true; }
+        check(blocked && File.Exists(pending) && official.PlayCalls == plays,
+            "starter launch rechecks a competing import journal under the launch lease after loadout checks");
     }
 
     sealed class Commands(string root) : IHellForgeCommands
@@ -597,6 +634,7 @@ internal static class PlayerReviewTests
         internal int FailModPackRemaining;
         internal readonly List<string> ModPackCalls = [];
         internal int Calls, StatusCalls, PlayCalls, StatusRunningOnCall;
+        internal Action? BeforeMods;
         public Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default)
         {
             Calls++;
@@ -656,6 +694,7 @@ internal static class PlayerReviewTests
                 StatusCalls++;
                 if (StatusRunningOnCall > 0 && --StatusRunningOnCall == 0) statusRunning = true;
             }
+            if (args[0] == "mods") BeforeMods?.Invoke();
             object result = args[0] == "mods"
                 ? new { mods = IncludeGameplayMods ? ReadyMods() : Array.Empty<object>(), problems = Array.Empty<string>(), modlist = (string?)null }
                 : new { install = root, gameBuild = "25480438", hellforge = "0.5.0-beta", engine = "0.1.58", modSdk = 20,

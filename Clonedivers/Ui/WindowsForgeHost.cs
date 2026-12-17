@@ -644,16 +644,10 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                         account = reviewedState;
                         if (reviewed && account.Imported && block == null)
                         {
-                            var opened = await HellForgeForm.TryOpenWarbondsAction(client, lifetime.Token);
+                            var outcome = await HellForgeForm.TryOpenWarbondsAction(client, lifetime.Token);
                             if (!StillCurrent()) return;
-                            if (opened > 0) { warbondsPending = false; toastNotice = $"Opened {opened} owned Warbonds."; }
-                            else if (client.LastWarbondOutcome is { Status: WarbondStatus.Failed } failed)
-                            {
-                                warbondsPending = false;
-                                toastNotice = failed.Message;
-                            }
-                            else if (client.LastWarbondOutcome?.Status == WarbondStatus.Deferred || HellForgeWarbonds.ManagerWindowOpen()) warbondsPending = true;
-                            else warbondsPending = false;
+                            warbondsPending = outcome.Status == WarbondStatus.Deferred;
+                            if (outcome.Status is WarbondStatus.Opened or WarbondStatus.Failed) toastNotice = outcome.Message;
                         }
                         else if (reviewed && !account.Imported) warbondsPending = false;
                         accountReviewFailed = !reviewed;
@@ -668,7 +662,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                     if (!StillCurrent()) return;
                     warbondsPending = outcome.Status == WarbondStatus.Deferred;
                     if (!warbondsPending) toastNotice = outcome.Message;
-                    if (outcome.Count > 0) lastAccountFingerprint = null;
+                    if (outcome.Status == WarbondStatus.Opened) lastAccountFingerprint = null;
                 }
             }
             if (root != preferences.InstallRoot) return;
@@ -1425,7 +1419,10 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         TrySyncHostMutatorFile(preferences.InstallRoot);
         await client.SyncUltrakillCompanionOptionsAsync(HostMutatorConfig.IsUltrakillTheater(preferences.HostTheaterPreset, preferences.HostChaosIntensity), ct);
 
-        if (warbondsPending)
+        var (profile, starter) = lastAccount?.Imported != true && CanPlayWithoutSync
+            ? await client.EnsureStarterOrImportedAccountAsync(ct)
+            : (await HellForgeForm.EnsureAccountAction(client, ct), false);
+        if (!starter && warbondsPending)
         {
             SetProgress(new("Unlocking owned Warbonds", null, IsIndeterminate: true, CanCancel: false));
             await HellForgeForm.OpenWarbondsAction(client, ct);
@@ -1442,14 +1439,11 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         {
             await client.SetGalacticWarAsync(war, ct);
         }
-        var profile = lastAccount?.Imported != true && CanPlayWithoutSync
-            ? await client.EnsureStarterOrImportedAccountAsync(ct)
-            : await HellForgeForm.EnsureAccountAction(client, ct);
         System.Text.Json.JsonElement started;
         if (preferences.IsRegular)
         {
             SetProgress(new(ForgeTacticalCopy.LaunchingHeadline, ForgeTacticalCopy.LaunchingDetail, IsIndeterminate: true, CanCancel: false));
-            started = await Task.Run(() => client.PlayRegularAsync(ct, profile), ct);
+            started = await Task.Run(() => client.PlayRegularAsync(ct, profile, starter), ct);
         }
         else
         {
@@ -1467,7 +1461,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                 else
                     SetProgress(new(msg, null, IsIndeterminate: true, CanCancel: false));
             });
-            started = await Task.Run(() => client.PlayAsync(preferences.Selection(), ct, profile, statusReport, bytes), ct);
+            started = await Task.Run(() => client.PlayAsync(preferences.Selection(), ct, profile, statusReport, bytes, starter: starter), ct);
         }
 
         var launchedNow = IsGameProcessRunning();
@@ -2208,17 +2202,16 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             var ct = lifetime.Token;
             var review = await Task.Run(async () =>
             {
-                if (!alreadyImported) await HellForgeForm.ImportAccountAction(client, ct);
+                if (!alreadyImported) warbonds = await HellForgeForm.ImportAccountAction(client, ct);
                 return await client.ReviewAfterImportAsync(CreateAccount(root), HellForgeForm.ReviewUser, ct);
             }, ct);
             lastAccount = review.State;
             if (!lastAccount.Imported) throw new InvalidOperationException(lastAccount.Message);
-            warbonds = client.LastWarbondOutcome;
             lastAccountOwner = review.Owner;
             lastAccountFingerprint = review.Fingerprint == null || alreadyImported ? null : review.Owner + "\n" + review.Fingerprint;
             lastAccountReadUtc = DateTime.UtcNow;
             accountReviewFailed = false;
-            warbondsPending = warbonds?.Status == WarbondStatus.Deferred || HellForgeWarbonds.ManagerWindowOpen();
+            warbondsPending = warbonds?.Status == WarbondStatus.Deferred;
         }
         catch (Exception e) { setupDetail = e.Message; return; }
         finally
