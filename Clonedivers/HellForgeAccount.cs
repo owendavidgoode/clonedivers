@@ -416,13 +416,15 @@ public sealed class HellForgeAccount
             var time = ObservedTime(seal);
             if (time == null || highestTime > time) time = highestTime;
             if (observed != null) samples.Remove(observed);
+            var finished = account.UtcNow();
+            var written = DateTime.UtcNow;
             return pending with
             {
                 ObservedCapture = observed, ObservedCapturedUtc = time,
                 TransientCaptures = samples.Count == 0 ? null : samples.ToArray(),
-                // The final capture need not be the one consumed. Preserve both the
-                // seal cutoff and local file ordering across byte-for-byte rollback.
-                UncertainSealFloorUtc = account.UtcNow(), UncertainWriteUtc = DateTime.UtcNow
+                // A clock rollback during import must not lower the dispatch cutoffs.
+                UncertainSealFloorUtc = pending.UncertainSealFloorUtc > finished ? pending.UncertainSealFloorUtc : finished,
+                UncertainWriteUtc = pending.UncertainWriteUtc > written ? pending.UncertainWriteUtc : written
             };
         }
 
@@ -573,10 +575,11 @@ public sealed class HellForgeAccount
     static bool RestoredSince(Pending pending, RestorePoint? restore)
     {
         if (restore == null || restore.Utc <= pending.RestoreAtStartUtc) return false;
-        // A clock rollback can put a new restore before the start of import.
-        // Only accept local ordering with the additional seal checks below.
-        if (pending.UncertainWriteUtc is { } order) return restore.WrittenUtc > order;
-        return restore.Utc > pending.Receipt.ImportedUtc || restore.WrittenUtc > pending.UncertainSealFloorUtc?.UtcDateTime;
+        if (pending.Phase == "committed") return restore.Utc > pending.Receipt.ImportedUtc;
+        // Older started journals may have only the import time. Never use the
+        // journal file's modification time, which changes on pre-commit rollback.
+        var order = pending.UncertainWriteUtc ?? (pending.UncertainSealFloorUtc ?? pending.Receipt.ImportedUtc).UtcDateTime;
+        return restore.WrittenUtc > order && (pending.UncertainSealFloorUtc != null || restore.Utc > pending.Receipt.ImportedUtc);
     }
 
     static bool RecoveredAfterRestore(Pending pending, VerifiedCapture capture, RestorePoint? restore) =>
@@ -585,15 +588,14 @@ public sealed class HellForgeAccount
     HellForgeAccountState State(VerifiedCapture capture, Receipt? receipt, Pending? pending, bool forSync = false) =>
         State(capture, receipt, pending, LatestRestore(), forSync);
 
-    bool UnprovenAfterSwap(Pending pending, VerifiedCapture capture, RestorePoint? restore)
+    bool UnprovenAfterInterruption(Pending pending, VerifiedCapture capture, RestorePoint? restore)
     {
-        if (pending.UncertainSealFloorUtc == null && pending.ObservedCapture == null) return false;
-        // Older swap journals only have the seal cutoff or import start time.
-        var order = pending.UncertainWriteUtc ?? (pending.UncertainSealFloorUtc ?? pending.Receipt.ImportedUtc).UtcDateTime;
+        // A crash can leave only the dispatch record, with no observed replacement.
+        // Without a restore the interrupted-import branch below blocks recovery.
+        if (pending.Phase != "started" || restore == null) return false;
         // Moving an old seal preserves its write time. Copying the bytes changes
         // that time, but cannot advance the verified seal timestamp.
-        return restore == null || capture.SealWrittenUtc <= restore.WrittenUtc ||
-            capture.SealWrittenUtc <= order ||
+        return capture.SealWrittenUtc <= restore.WrittenUtc ||
             capture.CapturedUtc <= pending.Receipt.ImportedUtc || capture.CapturedUtc <= pending.UncertainSealFloorUtc ||
             capture.CapturedUtc > UtcNow();
     }
@@ -613,7 +615,7 @@ public sealed class HellForgeAccount
         if (capture.CapturedUtc <= restored || receipt != null && Superseded(receipt, capture) ||
             pending != null && (Superseded(pending.Receipt, capture) || pending.ObservedCapture == capture.Key ||
                 pending.TransientCaptures?.Contains(capture.Key) == true || capture.CapturedUtc <= pending.ObservedCapturedUtc ||
-                UnprovenAfterSwap(pending, capture, restore)))
+                UnprovenAfterInterruption(pending, capture, restore)))
         {
             const string stale = "This capture predates a restore or a newer import. Sync a fresh HD2 capture. Check your system clock if this persists.";
             if (forSync && (pending == null || RestoredSince(pending, restore)))
@@ -781,7 +783,10 @@ public sealed class HellForgeAccount
         var prior = File.Exists(settings) ? File.ReadAllText(settings) : null;
         var beforeHash = ProfileHash();
         var nextReceipt = new Receipt("one-way-v1", key, UtcNow(), capture.Account, capture.CapturedUtc);
-        var pending = new Pending("started", nextReceipt, beforeHash, restored);
+        // This may be the only record that survives a backend commit. Publish
+        // both cutoffs before dispatch, independently of the later observations.
+        var pending = new Pending("started", nextReceipt, beforeHash, restored,
+            UncertainSealFloorUtc: nextReceipt.ImportedUtc, UncertainWriteUtc: DateTime.UtcNow);
         bool rollbackAllowed = true, policyInstalled = false;
         WriteJson(PendingName, pending);
         try
@@ -806,22 +811,31 @@ public sealed class HellForgeAccount
                 // Reopen the live paths, not the pinned inodes. Even an error exit
                 // is uncertain if the backend could have consumed a different seal.
                 rollbackAllowed = false;
+                void RecordUncertainty(string? digest, byte[]? seal)
+                {
+                    var evidence = pinned.Uncertain(pending, digest, seal);
+                    try { WriteJson(PendingName, evidence); }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+                    {
+                        throw new IOException("The import outcome is unknown and the capture change could not be recorded. Restore a reviewed profile backup in HellForge, then sync a fresh capture.", error);
+                    }
+                }
                 string? observed;
                 byte[]? observedSeal;
                 try { observed = CaptureKey(out observedSeal); }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
                 {
-                    WriteJson(PendingName, pinned.Uncertain(pending, null, null));
+                    RecordUncertainty(null, null);
                     throw;
                 }
                 if (observed != key || pinned.Changed())
                 {
-                    WriteJson(PendingName, pinned.Uncertain(pending, observed, observedSeal));
+                    RecordUncertainty(observed, observedSeal);
                     throw new InvalidDataException("The capture changed during import. Restore a reviewed profile backup in HellForge, then sync a fresh capture before retrying.");
                 }
                 rollbackAllowed = !succeeded;
             }
-            WriteJson(PendingName, pending with { Phase = "committed" });
+            WriteJson(PendingName, new Pending("committed", nextReceipt, beforeHash, restored));
             WriteJson(ReceiptName, nextReceipt);
             File.Delete(Checked(profile, PendingName, 64 * 1024));
         }

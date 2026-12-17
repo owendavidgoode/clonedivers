@@ -1426,6 +1426,7 @@ static class HellForgeTests
         await ImportJournalTests(Path.Combine(area, "journal-round-trip"), check, Reject, recovering: false, swap: CaptureSwap.RoundTrip);
         await ImportJournalTests(Path.Combine(area, "journal-sampled"), check, Reject, recovering: true, swap: CaptureSwap.RoundTrip);
         await ImportJournalTests(Path.Combine(area, "journal-three-way"), check, Reject, recovering: true, swap: CaptureSwap.ThreeWay);
+        await ObstructedUncertaintyWrite(Path.Combine(area, "journal-obstructed"), check, Reject);
         await ResyncBindsLegacyBeforeReplacement(Path.Combine(area, "legacy-resync"), check, Reject);
         await ResyncBindsLegacyBeforeReplacement(Path.Combine(area, "legacy-restore"), check, Reject, restored: true);
         await NativeAccountMigrationTests(Path.Combine(area, "native-account-migration"), check, Reject);
@@ -1762,6 +1763,72 @@ static class HellForgeTests
         }
     }
 
+    static async Task ObstructedUncertaintyWrite(string root, Action<bool, string> check, Func<Func<Task>, Task<bool>> reject)
+    {
+        var profile = Directory.CreateDirectory(Path.Combine(root, "profiles", "default")).FullName;
+        var backups = Directory.CreateDirectory(Path.Combine(profile, "backups")).FullName;
+        var snapshot = Directory.CreateDirectory(Path.Combine(root, "account-snapshot", "default")).FullName;
+        var journal = Path.Combine(profile, HellForgeAccount.PendingName);
+        var receipt = Path.Combine(profile, HellForgeAccount.ReceiptName);
+        var character = Path.Combine(profile, "profile.json");
+        var seal = Path.Combine(snapshot, "seal.json");
+        const string spent = """{"currencies":0}""", credited = """{"currencies":100}""";
+        File.WriteAllText(character, spent);
+        File.WriteAllText(Path.Combine(snapshot, "snapshot.json"), """{"progression":true}""");
+        File.WriteAllText(Path.Combine(snapshot, "real-inventory.json"), """{"items":[]}""");
+        File.WriteAllText(Path.Combine(snapshot, "progression.json"), "{}");
+        static DateTimeOffset Day(int day) => new(2099, 1, day, 0, 0, 0, TimeSpan.Zero);
+        void Capture(int day) => File.WriteAllText(seal, JsonSerializer.Serialize(new { steamAccount = "1", capturedUtc = Day(day) }));
+        Capture(3); // A
+        var now = Day(3);
+        byte[] dispatched = [];
+        int imports = 0;
+        Task<string> Backend(IReadOnlyList<string> args, CancellationToken ct)
+        {
+            if (args[1] == "import-preview") return Task.FromResult("""{"categories":{"level":{"vanilla":"1,000 XP"}}}""");
+            if (++imports == 1)
+            {
+                dispatched = File.ReadAllBytes(journal);
+                File.Move(seal, Path.Combine(root, "original.json"));
+                Capture(4); // B replaces A before the backend reads it.
+                now = Day(4);
+                Directory.CreateDirectory(journal + ".tmp");
+            }
+            File.WriteAllText(character, credited);
+            return Task.FromResult("fixture import committed");
+        }
+        var renameAllowed = new HellForgeAccount(root, Backend)
+            { ImportSnapshotShare = FileShare.Read | FileShare.Delete, UtcNow = () => now };
+        bool writeFailed = false;
+        try { await renameAllowed.ImportAsync(); }
+        catch (IOException e) when (e.InnerException is IOException or UnauthorizedAccessException) { writeFailed = true; }
+        finally { Directory.Delete(journal + ".tmp"); }
+        check(writeFailed && imports == 1 && File.ReadAllText(character) == credited && !File.Exists(receipt) &&
+            File.ReadAllBytes(journal).SequenceEqual(dispatched), "obstructed uncertainty write leaves the dispatch journal byte for byte");
+        using var json = JsonDocument.Parse(dispatched);
+        var initial = json.RootElement;
+        var order = initial.GetProperty("UncertainWriteUtc").GetDateTime();
+        check(initial.GetProperty("Phase").GetString() == "started" && initial.GetProperty("UncertainSealFloorUtc").GetDateTimeOffset() == Day(3) &&
+            order.Kind == DateTimeKind.Utc, "the initial journal contains both recovery cutoffs before backend dispatch");
+
+        var restore = Path.Combine(backups, "20990103-120000-000-restore.json");
+        File.WriteAllText(restore, credited);
+        File.WriteAllText(character, spent);
+        File.SetLastWriteTimeUtc(seal, order.AddMinutes(1));
+        File.SetLastWriteTimeUtc(restore, order.AddMinutes(2));
+        now = Day(6);
+        var restarted = new HellForgeAccount(root, Backend) { UtcNow = () => now };
+        check(await reject(() => restarted.ImportAsync()) && !(await restarted.ReadAsync(forSync: true)).Captured &&
+            imports == 1 && !File.Exists(receipt) && File.ReadAllBytes(journal).SequenceEqual(dispatched) && File.ReadAllText(character) == spent,
+            "a January 3 noon restore cannot replay January 4 B when the uncertainty update failed");
+        Capture(6);
+        File.SetLastWriteTimeUtc(seal, order.AddMinutes(3));
+        await restarted.ImportAsync();
+        await restarted.ImportAsync();
+        check(imports == 2 && (await restarted.ReadAsync()).Imported && !File.Exists(journal) && File.ReadAllText(character) == credited,
+            "January 6 fresh capture recovers exactly once after an obstructed uncertainty write");
+    }
+
     enum CaptureSwap { Direct, RoundTrip, ThreeWay }
 
     static async Task ImportJournalTests(string root, Action<bool, string> check, Func<Func<Task>, Task<bool>> reject,
@@ -1802,7 +1869,8 @@ static class HellForgeTests
             onImport();
             return "fixture import committed";
         }
-        var account = new HellForgeAccount(root, Backend);
+        var now = new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var account = new HellForgeAccount(root, Backend) { UtcNow = () => now };
         if (recovering)
         {
             Capture("1", 1);
@@ -1812,9 +1880,14 @@ static class HellForgeTests
             File.AppendAllText(journal, "\n"); // Ensure rollback preserves the actual bytes.
             var original = File.ReadAllBytes(journal);
             // Simulate a clock rollback. The dated restore may authorize only one uncertain attempt.
-            File.WriteAllText(Path.Combine(backups, "20990102-000000-000-restore.json"), credited);
+            var firstRestore = Path.Combine(backups, "20990102-000000-000-restore.json");
+            File.WriteAllText(firstRestore, credited);
+            var firstOrder = DateTime.UtcNow.AddSeconds(1);
+            File.SetLastWriteTimeUtc(firstRestore, firstOrder);
             File.WriteAllText(character, spent);
+            now = now.AddDays(2);
             Capture("1", 3);
+            File.SetLastWriteTimeUtc(seal, firstOrder.AddMinutes(1));
             var blocked = Directory.CreateDirectory(Path.Combine(profile, "account-import.json.tmp")).FullName;
             check(await reject(() => account.ImportAsync()) && calls == 1 && File.ReadAllBytes(journal).SequenceEqual(original),
                 "failed policy staging during recovery preserves the prior journal byte for byte");
@@ -1831,10 +1904,11 @@ static class HellForgeTests
         Capture("1", 4);
         var expectedB = Digest();
         Capture("1", 3); // A passes preview and the pre-dispatch digest check.
+        if (recovering) File.SetLastWriteTimeUtc(seal, DateTime.UtcNow.AddSeconds(2));
         var a = Digest();
         string? b = null;
         var before = calls;
-        var now = new DateTimeOffset(2099, 1, recovering && roundTrip ? 4 : 3, 0, 0, 0, TimeSpan.Zero);
+        now = new DateTimeOffset(2099, 1, recovering && roundTrip ? 4 : 3, 0, 0, 0, TimeSpan.Zero);
         var savedB = Path.Combine(root, "saved-b.json");
         using var sampled = new ManualResetEventSlim();
         var renameAllowed = new HellForgeAccount(root, Backend)
@@ -2093,6 +2167,8 @@ static class HellForgeTests
         // The replacement must be later than both the restore and the consumed seal (+2s above).
         recoveryTime = recoveryTime.AddSeconds(3);
         Capture(1, recoveryTime.AddSeconds(1));
+        account = new HellForgeAccount(install, Backend) { UtcNow = () => recoveryTime.AddSeconds(2) };
+        File.SetLastWriteTimeUtc(Path.Combine(snapshot, "seal.json"), recoveryTime.UtcDateTime);
         await account.ImportAsync();
         check(imports == before + 1 && (await account.ReadAsync()).Imported && !File.Exists(pendingPath),
             "a reviewed official restore followed by a fresh same-account capture recovers an interrupted import without deleting bookkeeping by hand");
