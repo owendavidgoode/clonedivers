@@ -81,15 +81,26 @@ internal static class LinuxBootstrapTests
                 string suffix = ",[" + Repeat(copy, count - 1);
                 return (copy + suffix, masked + suffix);
             }
-            if (shape == "deep")
-                return (string.Join(",[", Enumerable.Repeat(copy, count)),
-                        string.Concat(Enumerable.Repeat(masked + ",[", count - 1)) + copy);
+            if (shape.StartsWith("deep", StringComparison.Ordinal))
+            {
+                // A successful pop before the mismatch leaves two messages
+                // outside the failing opener. The other tails leave just one.
+                var (suffix, preserved) = shape switch
+                {
+                    "deep mismatch" => (copy + "}", 1),
+                    "deep pop mismatch" => (copy + ",[" + copy + "]}", 2),
+                    "deep inner colon" => (copy[..^1] + ":1]", 1),
+                    _ => (copy, 1)
+                };
+                string Prefix(string value) => string.Concat(Enumerable.Repeat(value + ",[", count - preserved));
+                return (Prefix(copy) + suffix, Prefix(masked) + suffix);
+            }
             string input = shape == "nested" ? Repeat("[" + copy + "," + copy + "]", count / 2) : Repeat(copy, count);
             return (input, input);
         }
 
         // Interleave sizes and shapes so each gets timed after JIT warmup.
-        string[] shapes = { "flat", "nested", "unclosed", "deep" };
+        string[] shapes = { "flat", "nested", "unclosed", "deep", "deep mismatch", "deep pop mismatch", "deep inner colon" };
         var times = new Dictionary<(string Shape, int Count), double>();
         for (int round = 0; round < 4; round++)
         foreach (string shape in shapes)
@@ -107,7 +118,7 @@ internal static class LinuxBootstrapTests
         {
             double t1 = times[(shape, 1000)], t2 = times[(shape, 2000)];
             double t4 = times[(shape, 4000)], t8 = times[(shape, 8000)];
-            check(t4 <= t1 * 7 + 2 && t8 <= t2 * 7 + 2,
+            check(t4 < 15 && t4 <= t1 * 7 + 2 && t8 <= t2 * 7 + 2,
                 $"JSON container benchmark {shape} scales linearly (1000/2000/4000/8000 in {t1:F2}/{t2:F2}/{t4:F2}/{t8:F2} ms)");
         }
 

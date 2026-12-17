@@ -973,10 +973,12 @@ public sealed class SquadReportClient
     static bool IsValidJsonTail(string text, int pos, int len, int wrapperQuoteLen, ref ContainerScanState scanState, bool atValue = false)
     {
         if (scanState.JsonTails?.TryGetValue((pos, len, wrapperQuoteLen), out bool cached) == true) return cached;
-        List<(int Pos, int Len)>? visited = null;
+        var visited = new List<(int Pos, int Len)>();
+        // A split value starts at its opener, which the scanner records itself.
+        if (!atValue) visited.Add((pos, len));
         bool valid = ScanJsonTail(text, atValue ? pos : pos + len, len, wrapperQuoteLen,
-            atValue ? JsonTail.Value : JsonTail.AfterString, ref scanState, ref visited, out int cacheBefore);
-        if (visited != null && visited[0].Pos < cacheBefore)
+            atValue ? JsonTail.Value : JsonTail.AfterString, ref scanState, visited, out int cacheBefore);
+        if (visited.Count > 0 && visited[0].Pos < cacheBefore)
         {
             // Entries are in source order. Only share failures that are independent
             // of the container stack at the point where a later scan would begin.
@@ -1011,9 +1013,11 @@ public sealed class SquadReportClient
     // The opening containers may precede this log fragment. Match containers
     // opened in the tail and validate every remaining token on this line.
     static bool ScanJsonTail(string text, int pos, int len, int wrapperQuoteLen, JsonTail state,
-        ref ContainerScanState scanState, ref List<(int Pos, int Len)>? visited, out int cacheBefore)
+        ref ContainerScanState scanState, List<(int Pos, int Len)> visited, out int cacheBefore)
     {
         Stack<(char Closer, int OpenPos)>? closers = null;
+        // Every scan starting before the innermost active opener will encounter
+        // the same stack-dependent failure. A later start can have a different stack.
         cacheBefore = int.MaxValue;
         while (pos < text.Length && text[pos] is not ('\r' or '\n'))
         {
@@ -1026,8 +1030,9 @@ public sealed class SquadReportClient
                 if (!complete && state != JsonTail.EmptyContainer) return false;
                 if (inContainer)
                 {
-                    if (closers!.Pop().Closer != c) return false;
-                    if (closers.Count == 0) cacheBefore = int.MaxValue;
+                    if (closers!.Peek().Closer != c) return false;
+                    closers.Pop();
+                    cacheBefore = closers.Count > 0 ? closers.Peek().OpenPos : int.MaxValue;
                 }
                 state = JsonTail.AfterContainer;
                 pos++;
@@ -1067,7 +1072,7 @@ public sealed class SquadReportClient
                 if (HasOddWrapperQuotes(text.AsSpan(pos + len, close - pos - len), wrapperQuoteLen)) return false;
                 if (!inContainer && scanState.JsonTails?.TryGetValue((close, len, wrapperQuoteLen), out bool hit) == true)
                     return hit;
-                (visited ??= new()).Add((close, len));
+                visited.Add((close, len));
                 state = key ? JsonTail.Colon : JsonTail.AfterString;
                 pos = end;
                 continue;
@@ -1075,15 +1080,11 @@ public sealed class SquadReportClient
             if (key) return false;
             if (c is '{' or '[')
             {
-                if (!inContainer)
-                {
-                    if (scanState.JsonTails?.TryGetValue((pos, len, wrapperQuoteLen), out bool hit) == true)
-                        return hit;
-                    // A syntax error inside this container may depend on its opening delimiter.
-                    cacheBefore = pos;
-                }
-                (visited ??= new()).Add((pos, len));
+                if (!inContainer && scanState.JsonTails?.TryGetValue((pos, len, wrapperQuoteLen), out bool hit) == true)
+                    return hit;
+                visited.Add((pos, len));
                 (closers ??= new()).Push((c == '{' ? '}' : ']', pos));
+                cacheBefore = pos;
                 state = JsonTail.EmptyContainer;
                 pos++;
                 continue;
@@ -1093,12 +1094,7 @@ public sealed class SquadReportClient
             if (!JsonScalarToken.IsMatch(text.AsSpan(start, pos - start))) return false;
             state = JsonTail.AfterValue;
         }
-        if (closers is { Count: > 0 })
-        {
-            // Every earlier start must encounter this unmatched opener.
-            cacheBefore = closers.Peek().OpenPos;
-            return false;
-        }
+        if (closers is { Count: > 0 }) return false;
         // A gap ending in a comma or colon can continue at a JSON value
         // already separated for redaction. Validate it and the rest of its line.
         if (pos == text.Length && scanState.FollowingJson is { } followingJson)
