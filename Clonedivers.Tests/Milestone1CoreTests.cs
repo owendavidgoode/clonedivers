@@ -1920,6 +1920,14 @@ internal static class Milestone1CoreTests
               "Nested credential masking preserves arrays, keys, nulls and the next diagnostic field");
         check(SquadReportClient.ScrubSensitiveText(@"\\host\c$\Users\FuzzUser\logs") == @"\\host\c$\Users\<user>\logs",
               "UNC administrative shares hide the profile name and retain the log directory");
+        foreach (var (source, expected) in new[]
+        {
+            (@"\\home\Users\SampleUser\logs", @"\\home\Users\<user>\logs"),
+            ("//home/Users/SampleUser/logs", "//home/Users/<user>/logs"),
+            (@"\\host\Users\Jane Doe\logs", @"\\host\Users\<user>\logs"),
+            ("/home/SampleUser/logs", "/home/<user>/logs")
+        })
+            check(SquadReportClient.ScrubSensitiveText(source) == expected, $"Core masks the full profile in {source}");
 
         const int seed = 0x51A7, cases = 5120;
         const string id = "76561198012345678";
@@ -1927,8 +1935,8 @@ internal static class Milestone1CoreTests
         string Pick(params string[] choices) => choices[random.Next(choices.Length)];
         static bool Safe(string text) => !text.Contains("FuzzKey") && !text.Contains("FuzzUser") && !text.Contains(id);
 
-        // Walk both trees in order, including duplicate keys. Redacted scalar types can change.
-        static bool Matches(JsonElement before, JsonElement after)
+        // Walk both trees in order. Only the generated sensitive leaves may change.
+        static bool Matches(JsonElement before, JsonElement after, string profile)
         {
             if (before.ValueKind == JsonValueKind.Object)
             {
@@ -1936,7 +1944,7 @@ internal static class Milestone1CoreTests
                 var fields = after.EnumerateObject();
                 foreach (var field in before.EnumerateObject())
                     if (!fields.MoveNext() || !fields.Current.NameEquals(field.Name) ||
-                        !Matches(field.Value, fields.Current.Value)) return false;
+                        !Matches(field.Value, fields.Current.Value, profile)) return false;
                 return !fields.MoveNext();
             }
             if (before.ValueKind == JsonValueKind.Array)
@@ -1944,19 +1952,26 @@ internal static class Milestone1CoreTests
                 if (after.ValueKind != JsonValueKind.Array) return false;
                 var items = after.EnumerateArray();
                 foreach (var item in before.EnumerateArray())
-                    if (!items.MoveNext() || !Matches(item, items.Current)) return false;
+                    if (!items.MoveNext() || !Matches(item, items.Current, profile)) return false;
                 return !items.MoveNext();
             }
-            return after.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array) &&
-                   (after.ValueKind != JsonValueKind.String || Safe(after.GetString()!));
+            if (before.ValueKind == JsonValueKind.Number && before.GetRawText() == id)
+                return after.ValueKind == JsonValueKind.String && after.ValueEquals("<steam-id>");
+            if (before.ValueKind != JsonValueKind.String) return after.GetRawText() == before.GetRawText();
+            string value = before.GetString()!;
+            string expected = value.StartsWith("FuzzKey", StringComparison.Ordinal) ? "[redacted-credential]" :
+                value.StartsWith("https://", StringComparison.Ordinal) ? "<url-redacted>" :
+                value.Replace(profile, "<user>");
+            return after.ValueKind == JsonValueKind.String && after.ValueEquals(expected);
         }
 
         var clock = System.Diagnostics.Stopwatch.StartNew();
         double worst = 0;
         for (int i = 0; i < cases; i++)
         {
-            string path = Pick(@"C:\Users\", @"\\server\Users\", @"\\host\c$\Users\", "/c/Users/", "/mnt/c/Users/", "/home/", "/Users/") +
-                          "FuzzUser" + i + "/logs";
+            string profile = "FuzzUser" + i + (i % 3 == 0 ? " Doe" : "");
+            string path = Pick(@"C:\Users\", @"\\server\Users\", @"\\host\c$\Users\", "/c/Users/", "/mnt/c/Users/", "/home/", "/Users/",
+                               @"\\home\Users\", "//home/Users/") + profile + "/logs";
             string quote = Pick("\"", "'", "\\\"", "\\u0022");
             string run = new('\\', random.Next(1, 65));
             string key = Pick("password", "sessionid", "api_key", "ticket", "access_token");
@@ -2022,7 +2037,7 @@ internal static class Milestone1CoreTests
             {
                 using var source = JsonDocument.Parse(input);
                 using var result = JsonDocument.Parse(output);
-                ok &= Matches(source.RootElement, result.RootElement);
+                ok &= Matches(source.RootElement, result.RootElement, profile);
             }
             if (!ok || worst >= 50)
             {
@@ -2030,9 +2045,42 @@ internal static class Milestone1CoreTests
                 return;
             }
         }
+        // Each generated number is tested as a root, an array element and an object field.
+        const int numericSamples = 128;
+        bool CheckNumber(string number, bool steam)
+        {
+            string replacement = steam ? "\"<steam-id>\"" : number;
+            foreach (string format in new[] { "#", "[#]", "{\"id\":#}" })
+            {
+                string input = format.Replace("#", number);
+                string expected = format.Replace("#", replacement);
+                long start = System.Diagnostics.Stopwatch.GetTimestamp();
+                string actual = SquadReportClient.ScrubSensitiveText(input);
+                worst = Math.Max(worst, System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+                using var parsed = JsonDocument.Parse(actual);
+                if (parsed.RootElement.GetRawText() != expected) return false;
+            }
+            return true;
+        }
+        check(CheckNumber(id, true), "Core JSON Steam ID is a quoted marker at every depth");
+        check(CheckNumber("12345678901234567", false), "Core JSON preserves unrelated 17-digit numbers at every depth");
+        check(SquadReportClient.ScrubSensitiveText("""["76561198012345678","12345678901234567",123456789012345678]""") ==
+              """["<steam-id>","12345678901234567",123456789012345678]""",
+              "Core JSON string IDs are masked once and ordinary strings and counters retain their types");
+        for (int i = 0; i < numericSamples; i++)
+        {
+            bool steam = i % 2 == 0;
+            long number = steam ? random.NextInt64(76561190000000000L, 76561200000000000L)
+                                : random.NextInt64(10000000000000000L, 70000000000000000L);
+            if (!CheckNumber(number.ToString(System.Globalization.CultureInfo.InvariantCulture), steam) || worst >= 50)
+            {
+                check(false, $"Core numeric sanitizer fuzz seed {seed} input {number} ({worst:F2} ms peak)");
+                return;
+            }
+        }
         clock.Stop();
         check(clock.ElapsedMilliseconds < 1500,
-            $"Core sanitizer fuzz {cases} cases in {clock.Elapsed.TotalMilliseconds:F2} ms, slowest call {worst:F2} ms");
+            $"Core sanitizer fuzz {cases + 3 * numericSamples} cases in {clock.Elapsed.TotalMilliseconds:F2} ms, slowest call {worst:F2} ms");
     }
 
     internal static void TestDiscordReportFormatter(Action<bool, string> check)

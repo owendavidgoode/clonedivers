@@ -14,21 +14,20 @@ public static class LinuxSupport
     static readonly Regex SensitiveKeywordRegex = new(
         @"authorization|bearer[^\S\r\n]|password|steamloginsecure|sessionid|access[_-]?token|refresh[_-]?token|\btoken\b|api[_-]?key|invitation",
         RegexOptions.IgnoreCase | FastRegex);
-    static readonly Regex SteamId17Regex = new(@"\b[0-9]{17}\b", FastRegex);
     static readonly Regex EmailRegex = new(@"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", RegexOptions.IgnoreCase | FastRegex);
     static readonly Regex ControlCharRegex = new(@"[\p{C}-[\r\n\t]]", FastRegex);
 
     public static string Redact(string value, string? home = null) =>
         RedactCore(value, home, omitSensitiveLines: true);
 
-    static string RedactCore(string value, string? home, bool omitSensitiveLines)
+    static string RedactCore(string value, string? home, bool omitSensitiveLines, bool decodedString = false)
     {
         home ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (!string.IsNullOrEmpty(home)) value = value.Replace(home, "$HOME", StringComparison.Ordinal);
-        value = SquadReportClient.ScrubCredentials(value);
+        value = SquadReportClient.ScrubCredentials(value, decodedString);
         if (omitSensitiveLines)
             value = OmitSensitiveLines(value);
-        value = SteamId17Regex.Replace(value, "[Steam ID]");
+        value = SquadReportClient.SupportIdRegex.Replace(value, "[Steam ID]");
         value = SquadReportClient.ScrubUserPaths(value, "[user]");
         if (value.Contains('@'))
             value = EmailRegex.Replace(value, "[email]");
@@ -171,32 +170,10 @@ public static class LinuxSupport
     internal static string RedactJsonDocument(string content, string? home)
     {
         using var doc = JsonDocument.Parse(content);
-        ValidateStrings(doc.RootElement);
         using var ms = new MemoryStream();
         using (var jw = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = true }))
             WriteRedactedElement(jw, doc.RootElement, home);
         return Encoding.UTF8.GetString(ms.ToArray());
-    }
-
-    static void ValidateStrings(JsonElement el)
-    {
-        switch (el.ValueKind)
-        {
-            case JsonValueKind.Object:
-                foreach (var prop in el.EnumerateObject())
-                {
-                    _ = prop.Name;
-                    ValidateStrings(prop.Value);
-                }
-                break;
-            case JsonValueKind.Array:
-                foreach (var item in el.EnumerateArray())
-                    ValidateStrings(item);
-                break;
-            case JsonValueKind.String:
-                _ = el.GetString();
-                break;
-        }
     }
 
     static void WriteRedactedElement(Utf8JsonWriter jw, JsonElement el, string? home, bool secret = false)
@@ -207,8 +184,9 @@ public static class LinuxSupport
                 jw.WriteStartObject();
                 foreach (var prop in el.EnumerateObject())
                 {
-                    bool secretProp = SquadReportClient.IsSecretKeyName(prop.Name);
-                    jw.WritePropertyName(RedactCore(prop.Name, home, omitSensitiveLines: !secretProp));
+                    string name = prop.Name;
+                    bool secretProp = SquadReportClient.IsSecretKeyName(name);
+                    jw.WritePropertyName(RedactCore(name, home, omitSensitiveLines: !secretProp, decodedString: true));
                     WriteRedactedElement(jw, prop.Value, home, secret || secretProp);
                 }
                 jw.WriteEndObject();
@@ -219,14 +197,17 @@ public static class LinuxSupport
                     WriteRedactedElement(jw, item, home, secret);
                 jw.WriteEndArray();
                 break;
+            case JsonValueKind.String:
+                // Decode even masked strings so invalid surrogate pairs reject the document.
+                string value = el.GetString()!;
+                jw.WriteStringValue(secret ? "[redacted-credential]" :
+                    RedactCore(value, home, omitSensitiveLines: true, decodedString: true));
+                break;
             case not JsonValueKind.Null when secret:
                 jw.WriteStringValue("[redacted-credential]");
                 break;
-            case JsonValueKind.String:
-                jw.WriteStringValue(Redact(el.GetString()!, home));
-                break;
-            case JsonValueKind.Number when SteamId17Regex.IsMatch(el.GetRawText()):
-                jw.WriteStringValue("[Steam ID]");
+            case JsonValueKind.Number when SquadReportClient.JsonNumberMarker(el.GetRawText(), fullSensitive: false) is string marker:
+                jw.WriteStringValue(marker);
                 break;
             default:
                 el.WriteTo(jw);

@@ -12,6 +12,14 @@ internal static class LinuxBootstrapTests
               "Linux logs mask drive, UNC and WSL profile names without losing the remaining path");
         check(LinuxSupport.Redact("""{"id":76561198012345678,"status":401}""") == """{"id":"[Steam ID]","status":401}""",
               "Linux log redaction quotes a numeric Steam ID replacement inside JSON");
+        foreach (var (source, expected) in new[]
+        {
+            (@"\\home\Users\SampleUser\logs", @"\\home\Users\[user]\logs"),
+            ("//home/Users/SampleUser/logs", "//home/Users/[user]/logs"),
+            (@"\\host\Users\Jane Doe\logs", @"\\host\Users\[user]\logs"),
+            ("/home/SampleUser/logs", "/home/[user]/logs")
+        })
+            check(LinuxSupport.Redact(source) == expected, $"Linux masks the full profile in {source}");
         using (var json = JsonDocument.Parse(LinuxSupport.RedactJsonDocument(
                    """{"token":[{"secret":[123,false,null]}],"status":401}""", null)))
         {
@@ -34,8 +42,9 @@ internal static class LinuxBootstrapTests
         double worst = 0;
         for (int i = 0; i < cases; i++)
         {
-            string path = Pick(@"C:\Users\", @"\\share\Users\", "/c/Users/", "/mnt/d/Users/", "/home/", "/Users/") +
-                          "FuzzUser" + i + "/reports";
+            string profile = "FuzzUser" + i + (i % 4 == 0 ? " Doe" : "");
+            string path = Pick(@"C:\Users\", @"\\share\Users\", "/c/Users/", "/mnt/d/Users/", "/home/", "/Users/",
+                               @"\\home\Users\", "//home/Users/") + profile + "/reports";
             string quote = Pick("\"", "'", "\\\"", "\\u0022");
             string slashes = new('\\', random.Next(1, 65));
             string tail = Pick("]", "}", ")", quote, ",", ";");
@@ -111,15 +120,25 @@ internal static class LinuxBootstrapTests
                         && el.GetProperty("token")[0].EnumerateObject().Single().NameEquals("value")
                         && el.GetProperty("token")[0].GetProperty("value").GetString() == "[redacted-credential]";
                 }
-                foreach (string field in new[] { "path", "url", "id", "detail" })
-                    ok &= a.GetProperty(field).GetString() == Canonical(b.GetProperty(field).GetString()!);
+                ok &= a.GetProperty("id").ValueEquals("<steam-id>") && b.GetProperty("id").ValueEquals("[Steam ID]")
+                    && a.GetProperty("path").ValueEquals(path.Replace(profile, "<user>"))
+                    && b.GetProperty("path").ValueEquals(path.Replace(profile, "[user]"))
+                    && a.GetProperty("url").ValueEquals("<url-redacted>")
+                    && b.GetProperty("url").ValueEquals(origin + "?[query omitted]")
+                    && a.GetProperty("detail").ValueEquals(prose + slashes + quote)
+                    && b.GetProperty("detail").ValueEquals(prose + slashes + quote);
             }
             else if (jsonLog)
             {
                 using var source = JsonDocument.Parse(input);
                 using var windows = JsonDocument.Parse(core);
                 using var log = JsonDocument.Parse(linux);
-                ok &= core == Canonical(linux) && source.RootElement.EnumerateObject().Select(p => p.Name)
+                ok &= core == Canonical(linux) && windows.RootElement.GetProperty("id").ValueEquals("<steam-id>")
+                    && log.RootElement.GetProperty("id").ValueEquals("[Steam ID]")
+                    && log.RootElement.GetProperty("status").GetInt32() == i
+                    && log.RootElement.GetProperty("path").ValueEquals(path.Replace(profile, "[user]"))
+                    && log.RootElement.GetProperty("url").ValueEquals(origin + "?[query omitted]")
+                    && source.RootElement.EnumerateObject().Select(p => p.Name)
                     .SequenceEqual(log.RootElement.EnumerateObject().Select(p => p.Name));
             }
             else
@@ -139,9 +158,53 @@ internal static class LinuxBootstrapTests
                 return;
             }
         }
+        // Each generated number is tested as a root, an array element and an object field.
+        const int numericSamples = 128;
+        bool CheckNumber(string number, bool steam)
+        {
+            const string replacement = "\"[Steam ID]\"";
+            foreach (string format in new[] { "#", "[#]", "{\"id\":#}" })
+            {
+                string input = format.Replace("#", number);
+                string expected = format.Replace("#", replacement);
+                long start = System.Diagnostics.Stopwatch.GetTimestamp();
+                string actual = LinuxSupport.Redact(input);
+                worst = Math.Max(worst, System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+                using var parsed = JsonDocument.Parse(actual);
+                if (parsed.RootElement.GetRawText() != expected) return false;
+                start = System.Diagnostics.Stopwatch.GetTimestamp();
+                string json = LinuxSupport.RedactJsonDocument(input, null);
+                worst = Math.Max(worst, System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+                using var report = JsonDocument.Parse(json);
+                if (JsonSerializer.Serialize(report.RootElement) != expected) return false;
+                start = System.Diagnostics.Stopwatch.GetTimestamp();
+                string core = SquadReportClient.ScrubSensitiveText(input);
+                worst = Math.Max(worst, System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+                if (core != (steam ? Canonical(expected) : input)) return false;
+            }
+            return true;
+        }
+        check(CheckNumber(id, true), "Linux JSON Steam ID is a quoted marker at every depth");
+        check(CheckNumber("12345678901234567", false), "Linux JSON masks unrelated 17-digit numbers at every depth");
+        const string stringIds = """["76561198012345678","12345678901234567",123456789012345678]""";
+        const string maskedIds = """["[Steam ID]","[Steam ID]",123456789012345678]""";
+        using (var report = JsonDocument.Parse(LinuxSupport.RedactJsonDocument(stringIds, null)))
+            check(LinuxSupport.Redact(stringIds) == maskedIds && JsonSerializer.Serialize(report.RootElement) == maskedIds,
+                  "Linux JSON string IDs are masked once and ordinary counters retain their numeric type");
+        for (int i = 0; i < numericSamples; i++)
+        {
+            bool steam = i % 2 == 0;
+            long number = steam ? random.NextInt64(76561190000000000L, 76561200000000000L)
+                                : random.NextInt64(10000000000000000L, 70000000000000000L);
+            if (!CheckNumber(number.ToString(System.Globalization.CultureInfo.InvariantCulture), steam) || worst >= 50)
+            {
+                check(false, $"Linux numeric sanitizer fuzz seed {seed} input {number} ({worst:F2} ms peak)");
+                return;
+            }
+        }
         clock.Stop();
         check(clock.ElapsedMilliseconds < 1500,
-            $"Linux sanitizer fuzz {cases} cases in {clock.Elapsed.TotalMilliseconds:F2} ms, slowest call {worst:F2} ms");
+            $"Linux sanitizer fuzz {cases + 3 * numericSamples} cases in {clock.Elapsed.TotalMilliseconds:F2} ms, slowest call {worst:F2} ms");
     }
 
     internal static async Task Run(string root, Action<bool, string> check)
@@ -719,6 +782,7 @@ internal static class LinuxBootstrapTests
         {
             "{\"bad\":\"\\uD800\",\"token\":\"CanarySurrogate\"}",
             "{\"token\":\"\\uD800\",\"ok\":true}",
+            "{\"token\":[{\"value\":\"\\uD800\"}],\"ok\":true}",
             "{\"token\":oops,\"ok\":true}"
         })
         {

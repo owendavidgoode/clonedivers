@@ -255,11 +255,16 @@ public sealed class SquadReportClient
     ];
 
     static readonly Regex ExactSteamIdRegex = new(@"^7656119\d{10}$", RegexOptions.Compiled, RegexTimeout);
+    internal static readonly Regex SupportIdRegex = new(@"\b[0-9]{17}\b", RegexOptions.NonBacktracking);
     static readonly Regex ExactLongDigitsRegex = new(@"^-?[0-9]{40,}$", RegexOptions.Compiled, RegexTimeout);
 
     static readonly Regex HexSecretRegex = new(@"\b[0-9a-fA-F]{40,}\b", RegexOptions.Compiled, RegexTimeout);
     static readonly Regex SteamIdRegex = new(@"\b7656119\d{10}\b", RegexOptions.Compiled, RegexTimeout);
-    static readonly Regex UserPathRegex = new(@"(?i)([\\/](?:Users|home)[\\/]+)[^\\/\s""']+", RegexOptions.Compiled | RegexOptions.NonBacktracking);
+    // Prefer a UNC host plus share over interpreting the host as a profile root.
+    // A following path separator bounds multi-word profiles in unquoted log text.
+    static readonly Regex UserPathRegex = new(
+        @"(?i)((?:[\\/]{2,}(?:home|Users))?[\\/]+(?:Users|home)[\\/]+)[^\\/\s""']+(?:(?: +[^\\/\s""':;,=]+)+([\\/]))?",
+        RegexOptions.NonBacktracking);
     static readonly Regex DiscordMentionRegex = new(@"(?i)@(?:everyone|here)\b", RegexOptions.Compiled, RegexTimeout);
     static readonly Regex AccountFileRegex = new(@"(?i)(?:real-inventory\.json|progression\.json|seal\.json|account-snapshot)", RegexOptions.Compiled, RegexTimeout);
 
@@ -496,8 +501,8 @@ public sealed class SquadReportClient
 
     readonly record struct JsonSpan(int Start, int End, char Kind, string? DecodedString = null);
 
-    internal static string ScrubCredentials(string text) =>
-        ScrubStructuredOrPlain(text, fullSensitive: false, depth: 0);
+    internal static string ScrubCredentials(string text, bool decodedString = false) =>
+        ScrubStructuredOrPlain(text, fullSensitive: false, depth: decodedString ? 1 : 0);
 
     static string ScrubStructuredOrPlain(string text, bool fullSensitive, int depth, List<JsonSpan>? jsonSpans = null)
     {
@@ -563,6 +568,15 @@ public sealed class SquadReportClient
         }
     }
 
+    // Apply the same ID policy as the subsequent text pass, before emitting a
+    // bare number that could otherwise be replaced with an unquoted marker.
+    internal static string? JsonNumberMarker(string number, bool fullSensitive)
+    {
+        if (fullSensitive ? ExactSteamIdRegex.IsMatch(number) : SupportIdRegex.IsMatch(number))
+            return fullSensitive ? "<steam-id>" : "[Steam ID]";
+        return ExactLongDigitsRegex.IsMatch(number) ? "<hex-redacted>" : null;
+    }
+
     static bool TryScrubJsonPrimitiveScalar(string trimmed, bool fullSensitive, out string scrubbedJson, out JsonSpan span)
     {
         scrubbedJson = "";
@@ -579,15 +593,10 @@ public sealed class SquadReportClient
         {
             if (!reader.Read() || reader.TokenType != JsonTokenType.Number || (int)reader.BytesConsumed != utf8.Length)
                 return false;
-            if (fullSensitive && ExactSteamIdRegex.IsMatch(trimmed))
+            if (JsonNumberMarker(trimmed, fullSensitive) is string marker)
             {
-                scrubbedJson = "\"<steam-id>\"";
-                span = new JsonSpan(0, scrubbedJson.Length, '"', "<steam-id>");
-            }
-            else if (ExactLongDigitsRegex.IsMatch(trimmed))
-            {
-                scrubbedJson = "\"<hex-redacted>\"";
-                span = new JsonSpan(0, scrubbedJson.Length, '"', "<hex-redacted>");
+                scrubbedJson = "\"" + marker + "\"";
+                span = new JsonSpan(0, scrubbedJson.Length, '"', marker);
             }
             else
             {
@@ -708,12 +717,8 @@ public sealed class SquadReportClient
                     case JsonTokenType.Number:
                         BeforeValue(hadNewline);
                         var rawNum = Encoding.UTF8.GetString(reader.ValueSpan);
-                        // Quote the placeholder here, before the Linux plain-log
-                        // pass could replace a bare number with invalid JSON.
-                        if (ExactSteamIdRegex.IsMatch(rawNum))
-                            AppendJsonString(sb, fullSensitive ? "<steam-id>" : "[Steam ID]");
-                        else if (ExactLongDigitsRegex.IsMatch(rawNum))
-                            AppendJsonString(sb, "<hex-redacted>");
+                        if (JsonNumberMarker(rawNum, fullSensitive) is string marker)
+                            AppendJsonString(sb, marker);
                         else
                             sb.Append(rawNum);
                         break;
@@ -3092,7 +3097,7 @@ public sealed class SquadReportClient
 
     internal static string ScrubUserPaths(string s, string marker) =>
         s.Contains("users", StringComparison.OrdinalIgnoreCase) || s.Contains("home", StringComparison.OrdinalIgnoreCase)
-            ? UserPathRegex.Replace(s, "$1" + marker) : s;
+            ? UserPathRegex.Replace(s, "$1" + marker + "$2") : s;
 
     static string ApplyNonCredentialScrubs(string s)
     {
