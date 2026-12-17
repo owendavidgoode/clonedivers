@@ -1,6 +1,6 @@
 namespace Clonedivers;
 
-internal enum ForgeAction { None, Setup, Connect, EndSession, Launch, Manager, Prepare, Sync, Refresh, Update }
+internal enum ForgeAction { None, Setup, Connect, EndSession, Launch, Manager, Prepare, Sync, Import, Refresh, Update }
 internal sealed record ForgePresentation(string Headline, string Detail, string Button, ForgeAction Action)
 {
     internal const string SyncInstructions = "In HellForge choose Profile > Account sync > Sync Inventory (default is selected). Approve the Linux helper, pass HD2's title screen, then quit HD2 yourself. " +
@@ -29,7 +29,8 @@ internal sealed record ForgePresentation(string Headline, string Detail, string 
         if (canLaunch) return new(state?.Status.LastFailure != null ? "Last session needs attention" : "Ready to play", state?.Status.LastFailure ?? state?.Status.LastNotice ?? "Your selected appearance and required gameplay mods are ready.", "Launch", ForgeAction.Launch);
         if (syncing) return new("Finish account sync", "Follow the account instructions in Session details, then close HD2 to finish the verified import.", "Check account sync", ForgeAction.Refresh);
         if (state?.Account is { NeedsFreshCapture: true }) return new("Sync a fresh HD2 capture", state.Account.Message, "Sync account", ForgeAction.Sync);
-        if (state?.Account is { Imported: false }) return new("Bring your HD2 account", "Sync your inventory through HellForge. Forge rewards stay local.", state.Account.Captured ? "Finish account sync" : "Sync account", ForgeAction.Sync);
+        if (state?.Account is { Imported: false }) return new("Bring your HD2 account", "Sync your inventory through HellForge. Forge rewards stay local.",
+            state.Account.Captured ? "Finish account sync" : "Sync account", state.Account.Captured ? ForgeAction.Import : ForgeAction.Sync);
         return new("Prepare your selected mode", "Install the verified appearance and required gameplay mods before playing.", "Set up mode", ForgeAction.Prepare);
     }
 

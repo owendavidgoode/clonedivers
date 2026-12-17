@@ -823,6 +823,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
                         requestAttention?.Invoke();
                     }
                     break;
+                case ForgeAction.Import: await FinishAccountAsync(ct, importOnly: true); break;
                 case ForgeAction.Sync: await FinishAccountAsync(ct); break;
                 case ForgeAction.Refresh:
                     if (player == null) await ConnectAsync(ct);
@@ -971,7 +972,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
         }
     }
 
-    async Task FinishAccountAsync(CancellationToken ct, bool explicitResync = false)
+    async Task FinishAccountAsync(CancellationToken ct, bool explicitResync = false, bool importOnly = false)
     {
         if (player == null) return;
         if (player.State?.Account is { Captured: true, Imported: false })
@@ -981,7 +982,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
             toastNotice = player.State?.Account?.Message;
             UiSoundEffects.PlayCompletion();
         }
-        else if (explicitResync || player.State?.Account?.Imported != true)
+        else if (!importOnly && (explicitResync || player.State?.Account?.Imported != true))
         {
             SetProgress(new("Starting HD2 sync", "Selecting your Forge profile and opening Account sync…", IsIndeterminate: true));
             await player.BeginAccountSyncAsync(ct);

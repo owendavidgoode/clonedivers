@@ -15,6 +15,8 @@ public sealed class HellForgeForm : Form
     internal static Func<string, HellForgeAccount> CreateAccount = root => new HellForgeAccount(root);
     internal static Func<HellForgeClient, CancellationToken, Task<WarbondOutcome>> ImportAccountAction = (client, ct) => client.ImportAccountAsync(ct, ReviewUser);
     internal static Func<HellForgeClient, CancellationToken, Task> SelectAccountAction = (client, ct) => client.SelectAccountAsync(ct, reviewCapture: false);
+    internal Func<string, IProgress<HellForgeAccountSync.Update>, CancellationToken, Task> CaptureAccountAsync { get; set; } =
+        HellForgeAccountSync.RunTrackedAsync;
     internal static Func<HellForgeClient, CancellationToken, Task<WarbondOutcome>> TryOpenWarbondsAction = (client, ct) => client.TryOpenOwnedWarbondsAsync(ct);
     internal static Func<HellForgeClient, CancellationToken, Task<int>> OpenWarbondsAction = (client, ct) => client.OpenOwnedWarbondsAsync(ct);
     internal static Func<HellForgeClient, CancellationToken, Task<string>> EnsureAccountAction = (client, ct) => client.EnsureAccountAsync(ct);
@@ -192,6 +194,7 @@ public sealed class HellForgeForm : Form
     DateTime lastAccountReadUtc;
     string? captureBlock;
     SetupSyncAction displayedCleanup;
+    bool displayedImportOnly;
     bool captureBlockUnreadable, warbondsPending;
     bool syncRequested;
     bool working, refreshing, initializing = true, resourcesDisposed, retryStatus, detailsAction;
@@ -679,7 +682,8 @@ public sealed class HellForgeForm : Form
         activity.Visible = working || !string.IsNullOrWhiteSpace(message.Text) || Cancellable;
         updates.Enabled = !working && !checkingUpdates && lastStatus?.Running != true && (preview || !Game.IsRunning()) && captureBlock == null;
         accountSync.Enabled = !working && (preview ? previewState != "running" : preferences.InstallRoot != null && lastStatus?.Running != true && !Game.IsRunning());
-        accountSync.Text = lastAccount is { Captured: true, Imported: false } ? "APPLY HD2 IMPORT" : "SYNC HD2 ACCOUNT";
+        displayedImportOnly = lastAccount is { Captured: true, Imported: false };
+        accountSync.Text = displayedImportOnly ? "APPLY HD2 IMPORT" : "SYNC HD2 ACCOUNT";
         regular.Selected = preferences.IsRegular;
         clone.Selected = preferences.Mode == "clonedivers"; empire.Selected = preferences.Mode == "empire";
         appearance.Visible = !working;
@@ -846,21 +850,15 @@ public sealed class HellForgeForm : Form
             EnableModeSetup(install: true); return;
         }
         if (lastMods != null && HellForgeClient.ModConflict(lastMods) != null) { state.Text = "Resolve the mod overlap"; detail.Text = "Review overlapping mods in More > Setup & mods before continuing."; EnableDetails(); return; }
-        if (lastMods?.HostingProblem != null) {
-            state.Text = "Confirm your mod-sharing setting"; detail.Text = "Apply the required mod-sharing setting before launching.";
-            EnableModeSetup(install: true); return;
-        }
         if (!preferences.IsRegular && preferences.AppliedSelection != preferences.SelectionKey) { state.Text = "Prepare your Star Wars pack"; detail.Text = "Apply your selected universe and texture options to HellForge."; EnableModeSetup(); return; }
         var our = lastMods?.Mods.Where(m => m.Enabled && HellForgePack.IsStarWarsOverhaulMod(m)).ToList() ?? [];
         if (preferences.IsRegular && our.Count != 0) { state.Text = "Apply Regular mode"; detail.Text = "Disable the Star Wars appearance packs. Your selected HellForge gameplay mods remain active."; EnableModeSetup(); return; }
         if (!preferences.IsRegular && (our.Count != 1 || our[0].Id != HellForgePack.PackId(preferences.PackMode))) { state.Text = "Prepare your Star Wars pack"; detail.Text = "Apply your selected universe and texture options to HellForge."; EnableModeSetup(); return; }
-        if (lastMods?.Mods.Any(m => m.Id == HellForgeClient.DifficultyId && m.Enabled) != true) { state.Text = "Enable Hell Forge Difficulty"; detail.Text = "Restore the bundled difficulty through guided setup."; EnableModeSetup(install: true); return; }
-        if (lastMods != null && HellForgePreset.Problem(lastMods, checkOrder: true) != null) { state.Text = "Finish the gameplay preset"; detail.Text = "Restore the pinned gameplay preset before launching."; EnableModeSetup(install: true); return; }
         if (!lastStatus.Multiplayer || !lastStatus.LocalBackend) { state.Text = "Enable Steam co-op"; detail.Text = "Set up your selected mode to apply the local backend and Steam multiplayer automatically."; EnableModeSetup(); return; }
         if (lastAccount?.Imported != true) {
             state.Text = lastAccount?.Captured == true ? "Apply your account import" : "Import your HD2 account";
             detail.Text = accountReviewFailed ? FailureSummary(lastAccount?.Message ?? "") : "Sync your HD2 account to finish setup with local Forge progress.";
-            launch.Text = lastAccount?.Captured == true ? "FINISH ACCOUNT SYNC" : "SYNC HD2 ACCOUNT"; launch.Enabled = true; return;
+            launch.Text = displayedImportOnly ? "FINISH ACCOUNT SYNC" : "SYNC HD2 ACCOUNT"; launch.Enabled = true; return;
         }
         // Candidate readiness verifies setup; it does not qualify live gameplay.
         state.Text = "Ready to launch";
@@ -965,7 +963,7 @@ public sealed class HellForgeForm : Form
         // in-flight mod/account operation; those were never started by this path.
         working = false; Close();
     }
-    bool NeedsGameplaySetup() => lastMods != null && HellForgePreset.Problem(lastMods, checkOrder: true) != null;
+    bool NeedsGameplaySetup() => lastMods == null || HellForgePreset.Problem(lastMods, checkOrder: true) != null;
     async Task UpgradeForgeAsync() => await OperationAsync(async () => {
         var speed = new SpeedTracker();
         var throttled = new ProgressThrottler(p => {
@@ -1208,8 +1206,13 @@ public sealed class HellForgeForm : Form
         lastStatus = await Client().EndSessionAndReadAsync(displayedRun, WorkToken);
         message.Text = "Your session ended and HellForge cleanup is complete.";
     });
-    Task SyncAccountAsync() => OperationAsync(() => SyncAccountCoreAsync(Client()));
-    async Task SyncAccountCoreAsync(HellForgeClient client, bool skipImported = false, bool allowCapture = true)
+    Task SyncAccountAsync()
+    {
+        // OperationAsync repaints and drains any pending refresh before running the delegate.
+        bool allowCapture = !displayedImportOnly;
+        return OperationAsync(() => SyncAccountCoreAsync(Client(), allowCapture));
+    }
+    async Task SyncAccountCoreAsync(HellForgeClient client, bool allowCapture, bool skipImported = false)
     {
         syncRequested = false;
         lastAccount = await CreateAccount(client.Root).ReadAsync(WorkToken, forSync: true);
@@ -1227,7 +1230,7 @@ public sealed class HellForgeForm : Form
             }
             // Direct capture writes to a private stage. Only the later import needs to select default.
             await client.RequireAccountProfileAsync(WorkToken);
-            await HellForgeAccountSync.RunTrackedAsync(client.Root, new Progress<HellForgeAccountSync.Update>(update =>
+            await CaptureAccountAsync(client.Root, new Progress<HellForgeAccountSync.Update>(update =>
             {
                 if (!IsDisposed && working) message.Text = update.Detail;
             }), WorkToken);

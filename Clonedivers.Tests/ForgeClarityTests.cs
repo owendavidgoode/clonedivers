@@ -223,6 +223,7 @@ static class ForgeClarityTests
             Task.Run(() => ReviewHandoffTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => SetupHandoffTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => SetupButtonIntentTests(area, check)).GetAwaiter().GetResult();
+            Task.Run(() => HomeImportIntentTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => DirectSyncTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => ClassicSetupRetryTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => RetryAfterPromotionDoesNotRecapture(area, check)).GetAwaiter().GetResult();
@@ -466,6 +467,67 @@ static class ForgeClarityTests
         {
             finish.TrySetResult();
             (HellForgeForm.CreateCommands, HellForgeForm.ImportAccountAction, HellForgeForm.CaptureBlockCheck) = original;
+        }
+    }
+
+    static async Task HomeImportIntentTests(string area, Action<bool, string> check)
+    {
+        HellForgeForm.CaptureBlockCheck = () => null;
+        HellForgeWarbonds.AnyProcessNamed = _ => false;
+        foreach (var surface in new[] { "Modern Home", "Classic Home", "Classic menu" })
+        {
+            var root = CreateForgeRoot(Path.Combine(area, surface));
+            SeedWarbondFixture(root, createReceipt: false);
+            Directory.CreateDirectory(Path.Combine(root, "app", "capture"));
+            File.WriteAllText(HellForgeAccountSync.ProxyPath(root), "fixture only");
+            var commands = new FakeCommands(root);
+            var ready = await commands.RunAsync(["status"]);
+            int captures = 0, managers = 0, imports = 0;
+            Task Capture(string path, IProgress<HellForgeAccountSync.Update> progress, CancellationToken ct)
+            {
+                captures++;
+                throw new InvalidOperationException("Unexpected retail capture");
+            }
+            HellForgeForm.CreateCommands = _ => commands;
+            HellForgeForm.CreateAccount = path => new HellForgeAccount(path, (_, _) =>
+                Task.FromResult("""{"categories":{"level":{"vanilla":"1,000 XP"}}}"""));
+            HellForgeForm.OpenManager = _ => managers++;
+            HellForgeForm.ImportAccountAction = (_, _) => { imports++; throw new IOException("Unexpected import"); };
+            var prefs = new HellForgePreferences { InstallRoot = root, Mode = "regular", AutoPerformanceTier = false, DiscordRpcEnabled = false };
+            await using var host = surface == "Modern Home" ? new WindowsForgeHost(prefs)
+                { IsGameProcessRunning = () => false, CaptureAccountAsync = Capture } : null;
+            using var form = host == null ? new HellForgeForm(prefs) { CaptureAccountAsync = Capture } : null;
+            SynchronizationContext.SetSynchronizationContext(null);
+            object ui = (object?)host ?? form!;
+            Task Refresh() => (Task)ui.GetType().GetMethod("RefreshAsync", Members)!.Invoke(ui, null)!;
+            await Refresh();
+            var launch = form == null ? null : Field<Button>(form, "launch");
+            var menu = form == null ? null : Field<ToolStripMenuItem>(form, "accountSync");
+            check((host?.GetHomeState().PrimaryActionLabel ?? launch!.Text) == "FINISH ACCOUNT SYNC" &&
+                (menu == null || menu.Text == "APPLY HD2 IMPORT"), surface + " renders import only");
+
+            var gate = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+            commands.PendingStatus = gate.Task;
+            var poll = Refresh();
+            Task click;
+            if (host != null) click = host.TriggerPrimaryActionAsync();
+            else
+            {
+                var rendered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                launch!.TextChanged += (_, _) => {
+                    if (!Field<bool>(form!, "working") && launch.Text == "SYNC HD2 ACCOUNT") rendered.TrySetResult();
+                };
+                if (surface == "Classic menu") menu!.PerformClick();
+                else typeof(Button).GetMethod("OnClick", Members)!.Invoke(launch, [EventArgs.Empty]);
+                click = rendered.Task;
+            }
+            check(!poll.IsCompleted && !click.IsCompleted, surface + " waits for the outstanding refresh");
+            File.Delete(Path.Combine(root, "account-snapshot", "default", "seal.json"));
+            gate.SetResult(ready);
+            await Task.WhenAll(poll, click).WaitAsync(TimeSpan.FromSeconds(10));
+            check(captures == 0 && managers == 0 && imports == 0 && commands.PlayCalls == 0 &&
+                (host?.GetSetupState().PrimaryActionLabel ?? launch!.Text) == "SYNC HD2 ACCOUNT",
+                surface + " losing the seal during refresh requires a separate capture click");
         }
     }
 

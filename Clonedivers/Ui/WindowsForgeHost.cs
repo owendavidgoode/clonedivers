@@ -43,6 +43,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
     bool retryImport;
     SetupSyncAction displayedSyncAction;
     SetupSyncAction? homeCleanupAction;
+    bool homeImportOnly;
     Task<HellForgeAccountState?>? setupAccountReview;
     AccountSyncPhase? syncPhase;
     internal Func<string, IProgress<HellForgeAccountSync.Update>, CancellationToken, Task> CaptureAccountAsync { get; set; } =
@@ -880,10 +881,12 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
 
         // #32 True 1-Click UPDATE & LAUNCH when account is already imported (or Play Now, Sync Later is active)!
         bool accountReady = lastAccount?.Imported == true || CanPlayWithoutSync;
-        if (accountReady && (NeedsGameplaySetup() || lastMods?.HostingProblem != null || NeedsModeSetup()))
+        homeImportOnly = lastAccount is { Captured: true, Imported: false };
+        bool needsGameplay = NeedsGameplaySetup();
+        if (accountReady && (needsGameplay || NeedsModeSetup()))
         {
             var modeName = preferences.IsRegular ? "Regular" : preferences.Mode == "empire" ? "EmpireDivers" : "Clonedivers";
-            var headline = NeedsGameplaySetup() || lastMods?.HostingProblem != null
+            var headline = needsGameplay
                 ? "Update mods & launch"
                 : $"Switch to {modeName} & launch";
             var bytes = cachedSizePreview.DownloadBytes;
@@ -894,7 +897,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                 bytes > 0 ? $"SET UP & LAUNCH ({Pack.FormatBytes(bytes)})" : "APPLY & LAUNCH", true, ForgeHeroTone.Action, null);
         }
 
-        if (NeedsGameplaySetup() || lastMods?.HostingProblem != null)
+        if (needsGameplay)
             return ("Mods Required", ForgeHeroTone.Action, "Install required gameplay mods",
                 $"Installs the pinned {HellForgeGameplayCatalog.Pinned.Artifacts.Count}-mod gameplay preset, then starts HD2 account sync.",
                 "INSTALL MODS & SYNC HD2", true, ForgeHeroTone.Action, null);
@@ -912,10 +915,10 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         }
         if (!accountReady)
             return ("Sync Account", ForgeHeroTone.Action,
-                lastAccount?.Captured == true ? "Apply verified HD2 import" : "Sync your HD2 account",
+                homeImportOnly ? "Apply verified HD2 import" : "Sync your HD2 account",
                 accountReviewFailed ? HellForgeForm.FailureSummary(lastAccount?.Message ?? "")
                     : "One-time guided sync brings your HD2 inventory into Forge (Forge progress stays local).",
-                lastAccount?.Captured == true ? "FINISH ACCOUNT SYNC" : "SYNC HD2 ACCOUNT", true, ForgeHeroTone.Action, null);
+                homeImportOnly ? "FINISH ACCOUNT SYNC" : "SYNC HD2 ACCOUNT", true, ForgeHeroTone.Action, null);
 
         var playLabel = "LAUNCH " + (preferences.IsRegular ? "REGULAR HELLFORGE" : preferences.Mode == "empire" ? "EMPIREDIVERS" : "CLONEDIVERS");
         var syncLaterSecondary = CanPlayWithoutSync && lastAccount?.Imported != true ? "Sync HD2 Warbonds" : null;
@@ -1210,19 +1213,21 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             return;
         }
         if (lastMods?.Problems.Length > 0) { await OpenManagerAsync(); return; }
-        if (NeedsGameplaySetup() || lastMods?.HostingProblem != null || NeedsModeSetup())
+        // Preserve the rendered intent through both loadout work and the pending Home refresh.
+        bool importOnly = homeImportOnly;
+        if (NeedsGameplaySetup() || NeedsModeSetup())
         {
             if (lastAccount?.Imported == true || CanPlayWithoutSync)
                 await PrepareAndLaunchAsync(cachedSizePreview.EstimatedDownloadBytes);
             else if (await PrepareSelectedModeAsync() && lastError == null && !accountReviewFailed &&
                 lastAccount?.Imported != true && !CanPlayWithoutSync && captureBlock == null &&
-                !NeedsGameplaySetup() && lastMods is { HostingProblem: null, Problems.Length: 0 } && !NeedsModeSetup())
-                await SyncAccountFromSettingsAsync();
+                !NeedsGameplaySetup() && lastMods is { Problems.Length: 0 } && !NeedsModeSetup())
+                await SyncAccountAsync(importOnly);
             return;
         }
         if (lastAccount?.Imported != true && !CanPlayWithoutSync)
         {
-            await SyncAccountFromSettingsAsync();
+            await SyncAccountAsync(importOnly);
             return;
         }
         await LaunchGameAsync();
@@ -2538,7 +2543,9 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         return Task.CompletedTask;
     }
 
-    public async Task SyncAccountFromSettingsAsync()
+    public Task SyncAccountFromSettingsAsync() => SyncAccountAsync(importOnly: false);
+
+    async Task SyncAccountAsync(bool importOnly)
     {
         if (working || inSetup || disposed) return;
         if (refreshCompletion != null) await refreshCompletion.Task;
@@ -2571,7 +2578,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             return;
         }
         await EnterSetupAsync(!installationMissing && root != null &&
-            lastStatus is { GameCopyReady: true, RunnerReady: true, CompatibilityProblem: null });
+            lastStatus is { GameCopyReady: true, RunnerReady: true, CompatibilityProblem: null }, importOnly);
     }
 
     public Task CheckUpdatesAsync() => CheckLauncherUpdateCoreAsync(interactive: true);

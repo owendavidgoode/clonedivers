@@ -69,9 +69,38 @@ internal static class ForgeFlowRegressionTests
             await player.DisposeAsync();
 
             await ImportedAccountExplicitResync(check);
+            await HomeImportDuringPoll(check);
             await VerifyRunHandoff(check);
         }
         finally { Game.IsRunningCheck = wasRunning; }
+    }
+
+    static async Task HomeImportDuringPoll(Action<bool, string> check)
+    {
+        var prefs = new LinuxForgePreferences { DiscordRpcEnabled = false };
+        var connection = new Connection { Account = new(true, false, "Verified capture") };
+        var player = new LinuxForgePlayer(connection, prefs);
+        await player.RefreshAsync();
+        await using var host = new LinuxForgeHost(["--forge"], prefs);
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        typeof(LinuxForgeHost).GetField("player", fields)!.SetValue(host, player);
+        var operations = (ForgeOperations)typeof(LinuxForgeHost).GetField("operations", fields)!.GetValue(host)!;
+        check(host.GetHomeState().PrimaryActionLabel == "FINISH ACCOUNT SYNC", "Linux Home offers import only");
+        connection.StatusGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var poll = operations.RefreshAsync(() => player.RefreshAsync(allowImport: false), () => { });
+        var click = host.TriggerPrimaryActionAsync();
+        check(!poll.IsCompleted && !click.IsCompleted, "Linux import click waits for background status");
+        connection.Account = new(false, false, "Missing capture");
+        connection.StatusGate.SetResult();
+        await Task.WhenAll(poll, click);
+        check(connection.Imports == 0 && connection.Managers == 0 && connection.Selections == 0 &&
+            !player.RequestedAccountSync && host.GetHomeState().PrimaryActionLabel == "SYNC ACCOUNT",
+            "Linux Home requires a new click to open sync after losing the seal");
+        connection.Account = new(true, false, "Verified capture");
+        await player.RefreshAsync();
+        _ = host.GetHomeState();
+        await host.TriggerPrimaryActionAsync();
+        check(connection.Imports == 1 && connection.Managers == 0, "Linux Home still imports a verified capture once");
     }
 
     static async Task ImportedAccountExplicitResync(Action<bool, string> check)
