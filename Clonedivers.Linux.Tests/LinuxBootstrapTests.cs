@@ -70,6 +70,30 @@ internal static class LinuxBootstrapTests
                   LinuxSupport.Redact($"msg={q}foo ticket={q} status=SampleVal {q}{q} status=401") == "[sensitive line omitted]" &&
                   LinuxSupport.Redact($"msg={q}foo ticket={q} status=401 detail={q} SampleVal{q} failed{q}") == "[sensitive line omitted]",
                   $"Linux support rejects ambiguous {q} padding, stray quotes and trailing prose");
+            foreach (string padded in new[] { "abc=", "abcdabc=", "abcdefghijk=", "abcdefghijklmno=", "Message=" })
+                check(LinuxSupport.Redact($"msg={q}foo ticket={q} status=401 {padded}{q} failed{q} status=401") == "[sensitive line omitted]" &&
+                      LinuxSupport.Redact($"msg={q}Negotiate ticket={q} {padded}{q} failed{q} status=401") == "[sensitive line omitted]" &&
+                      LinuxSupport.Redact($"msg={q}Negotiate ticket={q} status=401 {padded}{q} failed{q} status=401") == "[sensitive line omitted]",
+                      $"Linux support distinguishes {padded} from a diagnostic field in {q} messages");
+            foreach (string suffix in new[] { ". failed", "! failed", "? failed", ", failed", "; failed", ": failed", " failed", ", crash: failed", "; error: connection failed" })
+                check(LinuxSupport.Redact($"msg={q}foo ticket={q} status=401 detail={q} SampleVal{q}{suffix}{q} status=401") == "[sensitive line omitted]" &&
+                      LinuxSupport.Redact($"msg={q}foo ticket={q} status=401 detail={q} YWI={q}{suffix}{q} status=401") == "[sensitive line omitted]" &&
+                      LinuxSupport.Redact($"msg={q}foo ticket={q} status=401 retry=0 {q}detail{q}: {q} YWI={q}{suffix}{q} status=401") == "[sensitive line omitted]",
+                      $"Linux support hides nested {q} values before {suffix}");
+            foreach (string fields in new[] { "status=401", "status=401 retry=0" })
+            {
+                foreach (string tail in new[] { ", crash: disk full", "; error: connection reset", ", crash: disk full; retry=1",
+                    ". All retries exhausted.", "! Try again", "? No response", $". status=401 detail={q}ok{q}",
+                    $"! retry=0 reason={q}offline{q}? All retries exhausted." })
+                {
+                    string message = $"msg={q}foo ticket={q} {fields} detail={q}offline{q}" + tail;
+                    check(LinuxSupport.Redact(message) == message, $"Linux support preserves {q} fields {fields} before {tail}");
+                }
+            }
+            check(LinuxSupport.Redact($"msg={q}foo ticket={q} status=401 message={q} failed{q} status=401") == "[sensitive line omitted]" &&
+                  LinuxSupport.Redact($"msg={q}Negotiate ticket={q} url={q}! failed{q} status=401") == "[sensitive line omitted]" &&
+                  LinuxSupport.Redact($"msg={q}foo ticket={q} status=401 detail={q} YWI={q}. retry=0 failed{q} status=401") == "[sensitive line omitted]",
+                  $"Linux support keeps ambiguous {q} diagnostic names and nested padding private before wrapper prose");
             foreach (string prefix in new[] { "", "status=401 ", "status=401, ", "status=401,\t" })
                 check(LinuxSupport.Redact($"msg={q}foo ticket={q} {prefix}YWI={q}, failed{q} status=401") == "[sensitive line omitted]" &&
                       LinuxSupport.Redact($"msg={q}foo ticket={q} {prefix}dG9rZW4={q} failed{q} status=401") == "[sensitive line omitted]" &&

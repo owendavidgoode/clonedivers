@@ -826,6 +826,12 @@ public sealed class SquadReportClient
         word.Equals("Negotiate", StringComparison.OrdinalIgnoreCase) ||
         word.Equals("ApiKey", StringComparison.OrdinalIgnoreCase);
 
+    // Only these exact names can be diagnostics when the key plus '=' is valid Base64.
+    static bool IsKnownPaddedFieldName(ReadOnlySpan<char> name) => name is
+        "msg" or "err" or "url" or "uri" or "env" or "app" or "pid" or "tid" or "uid" or "tag" or "log" or "src" or "dst" or "cmd" or
+        "message" or "details" or "context" or "service" or "summary" or "version" or "request" or "outcome" or
+        "handler" or "backend" or "process" or "channel" or "command" or "warning" or "problem" or "failure";
+
     static int SkipFieldSeparator(string text, int pos)
     {
         while (pos < text.Length && IsHorizontalWhitespace(text[pos])) pos++;
@@ -843,6 +849,7 @@ public sealed class SquadReportClient
         // result at each field start so later quotes don't rescan the same line.
         List<int>? visited = null;
         bool valid = false;
+        int nextQuote = -1;
         while (true)
         {
             // A colon or parenthesis can also introduce wrapper prose before its final quote.
@@ -856,8 +863,19 @@ public sealed class SquadReportClient
             }
             if (text[pos] is '.' or '!' or '?')
             {
-                valid = pos + 1 == text.Length || char.IsWhiteSpace(text[pos + 1]);
-                break;
+                pos++;
+                if (pos < text.Length && !char.IsWhiteSpace(text[pos])) break;
+                while (pos < text.Length && IsHorizontalWhitespace(text[pos])) pos++;
+                // Plain prose can finish the line. If another quote remains it
+                // must belong to a balanced sibling, not to the message wrapper.
+                nextQuote = Math.Max(nextQuote, pos);
+                while (nextQuote < text.Length && text[nextQuote] is not ('\r' or '\n') &&
+                       !TryMatchQuoteToken(text, nextQuote, out _, allowSingleQuote: true)) nextQuote++;
+                if (nextQuote == text.Length || text[nextQuote] is '\r' or '\n')
+                {
+                    valid = true;
+                    break;
+                }
             }
             if (pos == end) break;
             // A joined JSON object may already have been split out of this gap.
@@ -884,8 +902,10 @@ public sealed class SquadReportClient
             }
             else
             {
+                // A colon followed by whitespace introduces a multi-word diagnostic.
+                bool prose = text[sep] == ':' && value > sep + 1;
                 end = value;
-                while (end < text.Length && !IsFieldSeparator(text[end]) &&
+                while (end < text.Length && (prose ? text[end] != ';' : !IsFieldSeparator(text[end])) &&
                        text[end] is not ('\r' or '\n' or '}' or ']' or ')') &&
                        !TryMatchQuoteToken(text, end, out _, allowSingleQuote: true)) end++;
                 if (end == value) break;
@@ -954,16 +974,18 @@ public sealed class SquadReportClient
         if (!secretPrefix) return true;
 
         if (text[quote + quoteLen] is ',' or ';') return false;
-        // A padded value can look like a field name. Lowercase names such as
-        // "message" are credible after a scalar unless joined to it by a comma.
+        // Lowercase text alone is not evidence that a padded token is a key.
         int field = laterKey < 0 ? next : laterKey;
         if (field < innerClosePos && text[innerClosePos - 1] == '=' &&
             System.Buffers.Text.Base64.IsValid(text.AsSpan(field, innerClosePos - field)))
         {
             int before = field;
             while (before > next && IsHorizontalWhitespace(text[before - 1])) before--;
-            if (text[before - 1] == ',' ||
-                text.AsSpan(field, innerClosePos - field - 1).ContainsAnyExceptInRange('a', 'z')) return false;
+            char first = text[quote + quoteLen];
+            if (text[before - 1] == ',' || char.IsWhiteSpace(first) ||
+                (char.IsPunctuation(first) && quote + quoteLen + 1 < end - quoteLen &&
+                 IsHorizontalWhitespace(text[quote + quoteLen + 1])) ||
+                !IsKnownPaddedFieldName(text.AsSpan(field, innerClosePos - field - 1))) return false;
             if (field == next)
             {
                 // A direct lowercase sibling like url= also needs evidence that
@@ -972,7 +994,7 @@ public sealed class SquadReportClient
                 while (schemeEnd > 0 && IsHorizontalWhitespace(text[schemeEnd - 1])) schemeEnd--;
                 int start = schemeEnd;
                 while (start > 0 && (char.IsAsciiLetterOrDigit(text[start - 1]) || text[start - 1] == '_')) start--;
-                if (schemeEnd == key || text[candidate - 1] != '=' ||
+                if (schemeEnd == key || text[candidate - 1] != '=' || char.IsPunctuation(first) ||
                     !IsBareAuthScheme(text.AsSpan(start, schemeEnd - start))) return false;
             }
         }
@@ -1885,6 +1907,11 @@ public sealed class SquadReportClient
         return true;
     }
 
+    static bool IsQuotedAssignmentBoundary(string text, int end, int quoteLen) =>
+        IsImmediateClosingBoundary(text, end, quoteLen > 1, quoteLen == 6) ||
+        IsHorizontalWhitespace(text[end]) || text[end] == '.' ||
+        (text[end] is '!' or '?' && (end + 1 == text.Length || char.IsWhiteSpace(text[end + 1])));
+
     static bool TryReadUnquotedAssignmentSeparator(string text, int pos, out int sepPos, bool atFoldedLineStart = false)
     {
         sepPos = pos;
@@ -1914,7 +1941,7 @@ public sealed class SquadReportClient
                 if (TryMatchQuoteToken(text, valStart, out int vqLen, allowSingleQuote: true))
                 {
                     int vqEnd = ScanPastQuotedLiteral(text, valStart, vqLen, out bool vqClosed);
-                    if (!vqClosed || (vqEnd < text.Length && !IsHorizontalWhitespace(text[vqEnd]) && !IsImmediateClosingBoundary(text, vqEnd, allowClosingRawQuote: vqLen > 1, allowClosingBsQuote: vqLen == 6) && text[vqEnd] != '.'))
+                    if (!vqClosed || !IsQuotedAssignmentBoundary(text, vqEnd, vqLen))
                         return false;
                     if (IsInterQuoteDelimiterGap(text, valStart + vqLen, vqEnd - vqLen))
                     {
@@ -1923,8 +1950,7 @@ public sealed class SquadReportClient
                         if (valStart == pos + 1)
                         {
                             int secondEnd = ScanPastQuotedLiteral(text, vqEnd - vqLen, vqLen, out bool secondClosed);
-                            if (secondClosed &&
-                                (secondEnd >= text.Length || IsHorizontalWhitespace(text[secondEnd]) || IsImmediateClosingBoundary(text, secondEnd, allowClosingRawQuote: vqLen > 1, allowClosingBsQuote: vqLen == 6) || text[secondEnd] == '.'))
+                            if (secondClosed && IsQuotedAssignmentBoundary(text, secondEnd, vqLen))
                             {
                                 _ = ScanPastQuotedLiteral(text, secondEnd - vqLen, vqLen, out bool thirdClosed);
                                 if (!thirdClosed)
@@ -2339,9 +2365,17 @@ public sealed class SquadReportClient
                 int nestedEnd = ScanPastQuotedLiteral(text, nestedQuote, vqLen, out bool nestedClosed, stopAtDouble);
                 if (nestedClosed && nestedEnd < text.Length &&
                     !IsSiblingFieldEnd(text, nestedEnd, vqLen, ref scanState) &&
-                    !TryMatchQuotedKeyAssignment(text, nestedEnd - vqLen, out _) &&
-                    FindPrecedingField(text, nestedQuote + vqLen, nestedEnd - vqLen, requireSeparator: false) < 0)
-                    return nestedEnd;
+                    !TryMatchQuotedKeyAssignment(text, nestedEnd - vqLen, out _))
+                {
+                    // Keep a genuine gap between quoted assignments intact, but
+                    // don't treat padding inside a nested value as another key.
+                    int close = nestedEnd - vqLen;
+                    int field = FindPrecedingField(text, nestedQuote + vqLen, close, requireSeparator: false);
+                    if (field < 0 || (text[close - 1] == '=' && !StartsUnquotedSecretAssignment(text, field) &&
+                        System.Buffers.Text.Base64.IsValid(text.AsSpan(field, close - field)) &&
+                        !IsKnownPaddedFieldName(text.AsSpan(field, close - field - 1))))
+                        return nestedEnd;
+                }
             }
             return end;
         }

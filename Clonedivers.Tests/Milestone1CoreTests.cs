@@ -1324,6 +1324,43 @@ internal static class Milestone1CoreTests
                     $"msg={q}foo [redacted-credential]{suffix}{q} status=401");
             Expect($"msg={q}foo ticket={q} status=401,YWI={q}{q} status=401",
                 $"msg={q}foo [redacted-credential]{q} status=401");
+            foreach (string padded in new[] { "abc=", "abcdabc=", "abcdefghijk=", "abcdefghijklmno=", "Message=" })
+            {
+                Expect($"msg={q}foo ticket={q} status=401 {padded}{q} failed{q} status=401",
+                    $"msg={q}foo [redacted-credential] failed{q} status=401");
+                foreach (string prefix in new[] { "", "status=401 ", "status=401 retry=0 " })
+                    Expect($"msg={q}Negotiate ticket={q} {prefix}{padded}{q} failed{q} status=401",
+                        $"msg={q}Negotiate [redacted-credential] failed{q} status=401");
+            }
+            foreach (string suffix in new[] { ". failed", "! failed", "? failed", ", failed", "; failed", ": failed", " failed", ", crash: failed", "; error: connection failed" })
+            {
+                foreach (string secret in new[] { "SampleVal", "YWI=", "abcdabc=" })
+                    Expect($"msg={q}foo ticket={q} status=401 detail={q} {secret}{q}{suffix}{q} status=401",
+                        $"msg={q}foo [redacted-credential]{suffix}{q} status=401");
+                Expect($"msg={q}foo ticket={q} status=401 retry=0 {q}detail{q}: {q} YWI={q}{suffix}{q} status=401",
+                    $"msg={q}foo [redacted-credential]{suffix}{q} status=401");
+            }
+            foreach (string fields in new[] { "status=401", "status=401 retry=0" })
+            {
+                foreach (string tail in new[] { ", crash: disk full", "; error: connection reset", ", crash: disk full; retry=1",
+                    ". All retries exhausted.", "! Try again", "? No response", $". status=401 detail={q}ok{q}",
+                    $"! retry=0 reason={q}offline{q}? All retries exhausted." })
+                {
+                    string message = $"msg={q}foo ticket={q} {fields} detail={q}offline{q}" + tail;
+                    Expect(message, message);
+                }
+            }
+            Expect($"ticket={q} YWI={q} password={q} Canary{q}", "[redacted-credential] [redacted-credential]");
+            Expect($"ticket={q} YWI={q} detail={q}offline{q}", $"[redacted-credential] detail={q}offline{q}");
+            Expect($"msg={q}foo ticket={q} status=401 message={q} failed{q} status=401",
+                $"msg={q}foo [redacted-credential] failed{q} status=401");
+            Expect($"msg={q}Negotiate ticket={q} url={q}! failed{q} status=401",
+                $"msg={q}Negotiate [redacted-credential]! failed{q} status=401");
+            Expect($"msg={q}foo ticket={q} status=401 detail={q} YWI={q}. retry=0 failed{q} status=401",
+                $"msg={q}foo [redacted-credential]. retry=0 failed{q} status=401");
+            Expect($"msg={q}foo ticket={q} status=401 detail={q}offline{q}. All done.\r\nfailed{q}",
+                $"msg={q}foo ticket={q} status=401 detail={q}offline{q}. All done. failed{q}",
+                $"msg={q}foo ticket={q} status=401 detail={q}offline{q}. All done.\r\nfailed{q}");
             foreach (string prefix in new[] { "", "status=401 ", "status=401, ", "status=401,\t" })
             {
                 foreach (string token in new[] { "YWI=", "dG9rZW4=", "abc1234=" })
@@ -1345,7 +1382,9 @@ internal static class Milestone1CoreTests
                 string chain = message + $", retry=0; {q}reason{q}={q}no network{q} code=401";
                 Expect(chain, chain);
             }
-            foreach (string name in new[] { "details", "message", "service", "err", "url" })
+            foreach (string name in new[] { "msg", "err", "url", "uri", "env", "app", "pid", "tid", "uid", "tag", "log", "src", "dst", "cmd",
+                "message", "details", "context", "service", "summary", "version", "request", "outcome", "handler", "backend",
+                "process", "channel", "command", "warning", "problem", "failure" })
             {
                 string message = $"msg={q}foo ticket={q} status=401 {name}={q}offline{q}";
                 Expect(message, message);
