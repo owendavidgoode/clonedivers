@@ -975,22 +975,46 @@ public sealed class SquadReportClient
         if (scanState.JsonTails?.TryGetValue((pos, len, wrapperQuoteLen), out bool cached) == true) return cached;
         List<(int Pos, int Len)>? visited = null;
         bool valid = ScanJsonTail(text, atValue ? pos : pos + len, len, wrapperQuoteLen,
-            atValue ? JsonTail.Value : JsonTail.AfterString, scanState.FollowingJson, ref visited);
-        if (visited != null)
+            atValue ? JsonTail.Value : JsonTail.AfterString, ref scanState, ref visited, out int cacheBefore);
+        if (visited != null && visited[0].Pos < cacheBefore)
         {
-            // Sibling strings and split containers at this depth share the suffix.
+            // Entries are in source order. Only share failures that are independent
+            // of the container stack at the point where a later scan would begin.
             var tails = scanState.JsonTails ??= new(visited.Count);
-            foreach (var entry in visited) tails[(entry.Pos, entry.Len, wrapperQuoteLen)] = valid;
+            foreach (var entry in visited)
+            {
+                if (entry.Pos >= cacheBefore) break;
+                tails[(entry.Pos, entry.Len, wrapperQuoteLen)] = valid;
+            }
         }
         return valid;
+    }
+
+    static bool HasOddWrapperQuotes(ReadOnlySpan<char> content, int wrapperQuoteLen)
+    {
+        bool odd = false;
+        int start;
+        while ((start = content.IndexOf('\\')) >= 0)
+        {
+            int end = start + 1;
+            while (end < content.Length && content[end] == '\\') end++;
+            int count = end - start;
+            content = content[end..];
+            if (wrapperQuoteLen == 2
+                ? count % 4 == 1 && !content.IsEmpty && content[0] == '"'
+                : (count & 1) != 0 && content.StartsWith("u0022", StringComparison.OrdinalIgnoreCase))
+                odd = !odd;
+        }
+        return odd;
     }
 
     // The opening containers may precede this log fragment. Match containers
     // opened in the tail and validate every remaining token on this line.
     static bool ScanJsonTail(string text, int pos, int len, int wrapperQuoteLen, JsonTail state,
-        JsonContinuation? followingJson, ref List<(int Pos, int Len)>? visited)
+        ref ContainerScanState scanState, ref List<(int Pos, int Len)>? visited, out int cacheBefore)
     {
-        Stack<char>? closers = null;
+        Stack<(char Closer, int OpenPos)>? closers = null;
+        cacheBefore = int.MaxValue;
         while (pos < text.Length && text[pos] is not ('\r' or '\n'))
         {
             char c = text[pos];
@@ -1000,7 +1024,11 @@ public sealed class SquadReportClient
             if (c is '}' or ']')
             {
                 if (!complete && state != JsonTail.EmptyContainer) return false;
-                if (inContainer && closers!.Pop() != c) return false;
+                if (inContainer)
+                {
+                    if (closers!.Pop().Closer != c) return false;
+                    if (closers.Count == 0) cacheBefore = int.MaxValue;
+                }
                 state = JsonTail.AfterContainer;
                 pos++;
                 continue;
@@ -1023,24 +1051,23 @@ public sealed class SquadReportClient
             if (c == ',')
             {
                 if (!complete) return false;
-                state = inContainer && closers!.Peek() == '}' ? JsonTail.Key : JsonTail.Value;
+                state = inContainer && closers!.Peek().Closer == '}' ? JsonTail.Key : JsonTail.Value;
                 pos++;
                 continue;
             }
             if (complete || state == JsonTail.Colon) return false;
-            bool key = state == JsonTail.Key || (state == JsonTail.EmptyContainer && closers!.Peek() == '}');
+            bool key = state == JsonTail.Key || (state == JsonTail.EmptyContainer && closers!.Peek().Closer == '}');
             if (TryMatchQuoteToken(text, pos, out int nextLen))
             {
                 if (nextLen != len) return false;
                 int end = ScanPastQuotedLiteral(text, pos, len, out bool closed);
                 if (!closed) return false;
                 // A stray message close cannot hide inside a putative JSON sibling.
-                bool odd = false;
-                for (int i = pos + len; i < end - len; i++)
-                    if (text[i] == '\\' && TryMatchQuoteToken(text, i, out int innerLen) && innerLen == wrapperQuoteLen)
-                        odd = !odd;
-                if (odd) return false;
-                if (!inContainer) (visited ??= new()).Add((end - len, len));
+                int close = end - len;
+                if (HasOddWrapperQuotes(text.AsSpan(pos + len, close - pos - len), wrapperQuoteLen)) return false;
+                if (!inContainer && scanState.JsonTails?.TryGetValue((close, len, wrapperQuoteLen), out bool hit) == true)
+                    return hit;
+                (visited ??= new()).Add((close, len));
                 state = key ? JsonTail.Colon : JsonTail.AfterString;
                 pos = end;
                 continue;
@@ -1048,8 +1075,15 @@ public sealed class SquadReportClient
             if (key) return false;
             if (c is '{' or '[')
             {
-                if (!inContainer) (visited ??= new()).Add((pos, len));
-                (closers ??= new()).Push(c == '{' ? '}' : ']');
+                if (!inContainer)
+                {
+                    if (scanState.JsonTails?.TryGetValue((pos, len, wrapperQuoteLen), out bool hit) == true)
+                        return hit;
+                    // A syntax error inside this container may depend on its opening delimiter.
+                    cacheBefore = pos;
+                }
+                (visited ??= new()).Add((pos, len));
+                (closers ??= new()).Push((c == '{' ? '}' : ']', pos));
                 state = JsonTail.EmptyContainer;
                 pos++;
                 continue;
@@ -1059,10 +1093,15 @@ public sealed class SquadReportClient
             if (!JsonScalarToken.IsMatch(text.AsSpan(start, pos - start))) return false;
             state = JsonTail.AfterValue;
         }
-        if (closers is { Count: > 0 }) return false;
+        if (closers is { Count: > 0 })
+        {
+            // Every earlier start must encounter this unmatched opener.
+            cacheBefore = closers.Peek().OpenPos;
+            return false;
+        }
         // A gap ending in a comma or colon can continue at a JSON value
         // already separated for redaction. Validate it and the rest of its line.
-        if (pos == text.Length && followingJson != null)
+        if (pos == text.Length && scanState.FollowingJson is { } followingJson)
             return state == JsonTail.Value && followingJson.IsValidJsonValue(len, wrapperQuoteLen);
         return state is JsonTail.AfterString or JsonTail.AfterValue or JsonTail.AfterContainer;
     }

@@ -1362,6 +1362,69 @@ internal static class Milestone1CoreTests
             Expect(Outer(Log(input)), Outer(Log(expected)));
         }
 
+        const string copy = "[\\\"msg=\\u0022foo ticket=\\u0022 status=401 detail=\\u0022offline\\u0022\\\"]";
+        const string masked = "[\\\"msg=\\u0022foo [redacted-credential]\\\"]";
+        // A mismatched closer only invalidates scans that saw its opener.
+        check(SquadReportClient.ScrubCredentials(copy + ",[" + copy + "}") == masked + ",[" + copy + "}",
+            "JSON tail syntax errors stay local to the enclosing array");
+
+        static (string Input, string Expected) ContainerSeries(string shape, int count)
+        {
+            static string Repeat(string value, int n) => string.Join(",", Enumerable.Repeat(value, n));
+            if (shape == "unclosed")
+            {
+                string suffix = ",[" + Repeat(copy, count - 1);
+                return (copy + suffix, masked + suffix);
+            }
+            if (shape == "deep")
+                return (string.Join(",[", Enumerable.Repeat(copy, count)),
+                        string.Concat(Enumerable.Repeat(masked + ",[", count - 1)) + copy);
+            string input = shape == "nested" ? Repeat("[" + copy + "," + copy + "]", count / 2) : Repeat(copy, count);
+            return (input, input);
+        }
+
+        // Interleave sizes and shapes so each gets timed after JIT warmup.
+        string[] shapes = { "flat", "nested", "unclosed", "deep" };
+        var times = new Dictionary<(string Shape, int Count), double>();
+        for (int round = 0; round < 4; round++)
+        foreach (string shape in shapes)
+        foreach (int count in new[] { 1000, 2000, 4000, 8000 })
+        {
+            var (input, expected) = ContainerSeries(shape, count);
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            string output = SquadReportClient.ScrubCredentials(input);
+            timer.Stop();
+            var key = (shape, count);
+            double best = times.GetValueOrDefault(key, double.MaxValue);
+            times[key] = output == expected ? Math.Min(best, timer.Elapsed.TotalMilliseconds) : double.NaN;
+        }
+        foreach (string shape in shapes)
+        {
+            double t1 = times[(shape, 1000)], t2 = times[(shape, 2000)];
+            double t4 = times[(shape, 4000)], t8 = times[(shape, 8000)];
+            check(t4 <= t1 * 7 + 2 && t8 <= t2 * 7 + 2,
+                $"JSON container benchmark {shape} scales linearly (1000/2000/4000/8000 in {t1:F2}/{t2:F2}/{t4:F2}/{t8:F2} ms)");
+        }
+
+        // Partial records reach the JSON tail scanner before any escape decoding.
+        const string logPrefix = "{\"log\":\"msg=\\\"foo ticket=\\\" status=401 detail=\\\"offline\\\"\",\"dir\":\"";
+        foreach (string path in new[] { @"C:\\temp\\", @"C:\\\\temp\\\\", "literal" + new string('\\', 3) + "\"end" })
+        {
+            string fragment = logPrefix + path + "\"";
+            ExpectLog(fragment, fragment);
+            ExpectLog(fragment + "}", fragment + "}");
+        }
+        foreach (var (outerQuote, wrapper) in new[] { ("\"", "\\\""), ("\"", "\\u0022"), ("\\\"", "\\u0022") })
+        {
+            string start = "{\"log\":\"msg=".Replace("\"", outerQuote) + wrapper + "foo ";
+            string dir = "\",\"dir\":\"".Replace("\"", outerQuote);
+            string message = start + "ticket=" + wrapper + " status=401 detail=" + wrapper;
+            string literalEscape = message + "offline" + wrapper + dir + @"\\u0022" + outerQuote;
+            ExpectLog(literalEscape, literalEscape);
+            string suffix = dir + " failed" + wrapper + " status=401" + outerQuote;
+            ExpectLog(message + " SampleVal" + wrapper + suffix, start + "[redacted-credential]" + suffix);
+        }
+
         foreach (var (tail, secret) in new[]
         {
             ("", false),
