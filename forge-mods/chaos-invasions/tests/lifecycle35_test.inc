@@ -131,6 +131,7 @@ static void TestLifecycle35RetainedCorpseProof(void){
     uint32_t buckets[32][2]={{0}};uint8_t health[0x1b8]={0};uintptr_t bp=(uintptr_t)buckets;uint32_t cap=32,empty=0,mult=1,life=0;int32_t hp=125;
     buckets[949%32][0]=949;memcpy(g_hm_mem+0x1030,&bp,8);memcpy(g_hm_mem+0x1038,&cap,4);memcpy(g_hm_mem+0x103c,&empty,4);memcpy(g_hm_mem+0x1040,&mult,4);
     memcpy(health+0x14,&hp,4);memcpy(health+0x19c,&life,4);ctx.hm_ok=1;ctx.hm=(uintptr_t)g_hm_mem;ctx.hm_records=(uintptr_t)health;ctx.hm_cap=1;
+    memcpy(ctx.health_header,g_hm_mem+0x1030,sizeof ctx.health_header);
     CHECK(EntityAlive(949,&ctx) && CdAliasKnown(&g_owned_alias,0)==1);hp=0;life=2;memcpy(health+0x14,&hp,4);memcpy(health+0x19c,&life,4);CHECK(!EntityAlive(949,&ctx) && CdAliasKnown(&g_owned_alias,0)==0);
     ChaosTrackerPrune(&g_tracker,EntityAlive,&ctx);CHECK(!g_tracker.total_live);g_mock.alive_override=alive_saved;
     ChaosRefreshEmSnapshot((uintptr_t)g_arena_game,clock_state.age);int planned[3],descriptors[3];CHECK(ChaosReadPlannedPopulation(planned) && OwnedAliasDescriptors(descriptors));CHECK(planned[0]==1 && descriptors[0]==1 && !OwnedAliasDebt(0));

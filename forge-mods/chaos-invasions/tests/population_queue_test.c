@@ -1179,11 +1179,15 @@ static void TestFailClosedPinsAndResidencyGate(void)
 
     /* Clear mission state -> verify parts == 1025 and state != 4 fail residency even when idle=1 */
     ResetMissionState();
+    for(int k=0;k<32 && g_ship_release_retries;k++)ReleaseChaosOwnedPackages((uintptr_t)g_arena_game);
+    CHECK(!g_chaos_owned_pkg_count);
     AddExeResidentPkg(kBaseFactionPackages[CHAOS_BOTS][0], 1025u, 4u);
     PreloadForeignFactionPackages((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 1.0f, HF_STATE_MISSION);
     CHECK(!g_faction_resident[CHAOS_BOTS] && g_faction_resident[CHAOS_SQUIDS]);
 
     ResetMissionState();
+    for(int k=0;k<32 && g_ship_release_retries;k++)ReleaseChaosOwnedPackages((uintptr_t)g_arena_game);
+    CHECK(!g_chaos_owned_pkg_count);
     AddExeResidentPkg(kBaseFactionPackages[CHAOS_BOTS][0], 4u, 3u);
     PreloadForeignFactionPackages((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 1.0f, HF_STATE_MISSION);
     CHECK(!g_faction_resident[CHAOS_BOTS]);
@@ -6584,11 +6588,11 @@ static void D12HealthMap38(void);
 static void QueueRatioFollowup(void){
  const HfApi* saved=hf;uintptr_t game;float a[3]={250,250,20},t[3]={100,100,20};unsigned calls;
  D12Setup38(80);game=(uintptr_t)g_arena_game;Ratio41View(0,0,80);CHECK(FixtureEnqueuePlatoonEx(1,12,10,0x3c,a,t,0)==10);
- calls=g_roster_calls;for(int i=0;i<5;++i)DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);
+ clock_state.age+=14;Ratio41View(0,0,80);calls=g_roster_calls;for(int i=0;i<5;++i)DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);
  CHECK(g_roster_calls==calls+10 && !g_spawn_queue.count && g_owned_alias.pending[1]==10);
  printf("QUEUE_RATIO own_promise10 drains10 with pending transfer PASS\n");
  D12Setup38(80);Ratio41View(0,0,80);CHECK(FixtureEnqueuePlatoonEx(1,12,10,0x3c,a,t,0)==10);Ratio41View(0,0,0);
- CdAliasPool debt=g_owned_alias;calls=g_roster_calls;unsigned issued=g_d12_mission_issued;
+ clock_state.age+=14;Ratio41View(0,0,0);CdAliasPool debt=g_owned_alias;calls=g_roster_calls;unsigned issued=g_d12_mission_issued;
  for(int i=0;i<8;++i)DrainTheaterSpawnQueue(game,(uintptr_t)g_director_mem);
  CHECK(g_roster_calls==calls && g_spawn_queue.count==10 && !memcmp(&debt,&g_owned_alias,sizeof debt) && g_d12_mission_issued==issued);
  printf("QUEUE_RATIO primary_loss beforeconstructor zero_requests debt_byteexact PASS\n");

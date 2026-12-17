@@ -1298,11 +1298,15 @@ static void TestFailClosedPinsAndResidencyGate(void)
 
     /* Clear mission state -> verify parts == 1025 and state != 4 fail residency even when idle=1 */
     ResetMissionState();
+    for(int k=0;k<32 && g_ship_release_retries;k++)ReleaseChaosOwnedPackages((uintptr_t)g_arena_game);
+    CHECK(!g_chaos_owned_pkg_count);
     AddExeResidentPkg(kBaseFactionPackages[CHAOS_BOTS][0], 1025u, 4u);
     PreloadForeignFactionPackages((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 1.0f, HF_STATE_MISSION);
     CHECK(!g_faction_resident[CHAOS_BOTS] && g_faction_resident[CHAOS_SQUIDS]);
 
     ResetMissionState();
+    for(int k=0;k<32 && g_ship_release_retries;k++)ReleaseChaosOwnedPackages((uintptr_t)g_arena_game);
+    CHECK(!g_chaos_owned_pkg_count);
     AddExeResidentPkg(kBaseFactionPackages[CHAOS_BOTS][0], 4u, 3u);
     PreloadForeignFactionPackages((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 1.0f, HF_STATE_MISSION);
     CHECK(!g_faction_resident[CHAOS_BOTS]);
@@ -5550,7 +5554,7 @@ static void TestV231PlaytestDeliverables(HfApi* api)
     Tick(self, 0.1f, NULL);
     CHECK(g_transport_calls == 2u && g_last_ship == CHAOS_ENTITY_DROPSHIP);
     CHECK(g_pending.active == 1 && g_pending.is_transport == 1 && g_pending.squad_size == 12);
-    CHECK(g_spawn_queue.count == 12u); /* Remainder (24 - 12 = 12) queued as touchdown drop-zone escort! */
+    CHECK(g_spawn_queue.count == 8u); /* Four paced escorts per hull. */
 
     role=pacing_role;
     /* Also verify D12 Co-op native Bot dropship wave on Attempt 3 (safe with remote peers because faction == native!) */
@@ -5611,6 +5615,9 @@ static void TestV231PlaytestDeliverables(HfApi* api)
     CHECK(g_em_snap.walking_ai_slots == 6u && g_em_snap.free_slots >= UK_EM_RESERVE_SLOTS + 24u);
     CHECK(ChoosePhysicalTheaterPopulationFaction((uintptr_t)g_arena_game, CHAOS_BOTS, 12, 24) == CHAOS_BOTS);
     CHECK(D12HostRatioAdmission((uintptr_t)g_arena_game, CHAOS_BOTS, 24) == 24);
+    /* Isolate the timer from independent surge and perimeter promotions. */
+    g_ultrakill.surge_accum_s=0;
+    memset(g_ultrakill.battalions,0,sizeof g_ultrakill.battalions);
     clock_state.attempts = 2u;
     clock_state.next = clock_state.age;
     g_transport_calls = 0u;
@@ -6139,6 +6146,7 @@ static void TestV231PlaytestDeliverables(HfApi* api)
             g_spawn_queue.jobs[(g_spawn_queue.head + q) % UK_SPAWN_QUEUE_CAP].row_slot = 0u;
 
         unsigned r_before_mix = g_roster_calls;
+        clock_state.age+=8; /* Both staggered groups are now eligible. */
         g_recent_frame_dt = 0.016f;
         /* Keep snapshot live across frames without overwriting with mock descriptors mid-drain */
         g_em_snap.valid = 0;

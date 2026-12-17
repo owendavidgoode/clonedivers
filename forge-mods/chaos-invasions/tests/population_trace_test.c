@@ -1181,11 +1181,15 @@ static void TestFailClosedPinsAndResidencyGate(void)
 
     /* Clear mission state -> verify parts == 1025 and state != 4 fail residency even when idle=1 */
     ResetMissionState();
+    for(int k=0;k<32 && g_ship_release_retries;k++)ReleaseChaosOwnedPackages((uintptr_t)g_arena_game);
+    CHECK(!g_chaos_owned_pkg_count);
     AddExeResidentPkg(kBaseFactionPackages[CHAOS_BOTS][0], 1025u, 4u);
     PreloadForeignFactionPackages((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 1.0f, HF_STATE_MISSION);
     CHECK(!g_faction_resident[CHAOS_BOTS] && g_faction_resident[CHAOS_SQUIDS]);
 
     ResetMissionState();
+    for(int k=0;k<32 && g_ship_release_retries;k++)ReleaseChaosOwnedPackages((uintptr_t)g_arena_game);
+    CHECK(!g_chaos_owned_pkg_count);
     AddExeResidentPkg(kBaseFactionPackages[CHAOS_BOTS][0], 4u, 3u);
     PreloadForeignFactionPackages((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 1.0f, HF_STATE_MISSION);
     CHECK(!g_faction_resident[CHAOS_BOTS]);

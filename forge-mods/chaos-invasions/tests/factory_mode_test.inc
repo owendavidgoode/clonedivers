@@ -30,7 +30,11 @@ static void TestFactoryModeActualAir(HfApi* api) {
     CdActiveMode mode=CD_MODE_AUTO;
     CHECK(cd_parse_hellforge_mods_mode(kActualC2ModeArrays,strlen(kActualC2ModeArrays),&mode)==1 && mode==CD_MODE_CLONES);
     CHECK(cd_is_sw_overhaul_pack_id_("pack.e9f12495-c8e7-49f8-89d3-53538a9e9939"));
-    CHECK(!cd_is_sw_overhaul_pack_id_("pack.e9f12495-c8e7-49f8-89d3-53538a9e9938"));
+    CHECK(cd_is_sw_overhaul_pack_id_("pack.e9f12495-c8e7-49f8-89d3-53538a9e9938"));
+    CHECK(!cd_is_sw_overhaul_pack_id_("pack.e9f12494-c8e7-49f8-89d3-53538a9e9938"));
+    CHECK(!cd_is_sw_overhaul_pack_id_("pack.e9f12495xc8e7"));
+    const char* alternate="{\"disabled\":[],\"order\":[\"pack.e9f12495-repacked\"]}";
+    CHECK(cd_parse_hellforge_mods_mode(alternate,strlen(alternate),&mode)==1 && mode==CD_MODE_CLONES);
     const char* modern_disabled="{\"disabled\":[\"pack.e9f12495-c8e7-49f8-89d3-53538a9e9939\"],\"order\":[\"pack.e9f12495-c8e7-49f8-89d3-53538a9e9939\"]}";
     const char* empire="{\"disabled\":[\"pack.e9f12495-c8e7-49f8-89d3-53538a9e9939\"],\"order\":[\"pack.e9f12495-c8e7-49f8-89d3-53538a9e9939\",\"pack.ef3458f5-f409-4f24-8933-05fdc10a0061\"]}";
     const char* mixed="{\"disabled\":[],\"order\":[\"pack.e9f12495-c8e7-49f8-89d3-53538a9e9939\",\"pack.ef3458f5-f409-4f24-8933-05fdc10a0061\"]}";
@@ -47,6 +51,12 @@ static void TestFactoryModeActualAir(HfApi* api) {
     snprintf(g_hellforge_mods_path,sizeof g_hellforge_mods_path,"%s/mods/hellforge-mods.json",fixture);
     const char* host="{\"format\":1,\"activeMode\":\"clonedivers\",\"chaosIntensity\":\"clone-wars\",\"theaterPreset\":\"clone-wars\"}";
     CHECK(cd_parse_host_options_json(host,strlen(host),&g_host_opts)==1 && g_host_opts.active_mode==CD_MODE_CLONES);
+    g_host_opts.active_mode=CD_MODE_EMPIRE;
+    RefreshActivePackMode(0);
+    CHECK(g_detected_mods_mode==CD_MODE_AUTO && g_empire_mode_active);
+    g_host_opts.active_mode=CD_MODE_CLONES;
+    RefreshActivePackMode(0);
+    CHECK(g_detected_mods_mode==CD_MODE_AUTO && !g_empire_mode_active);
     float players[4][3]={{100,200,10}};
     for(int diff=11;diff<=12;diff++) {
         ModeAirSetupCase(kActualC2ModeArrays,diff);

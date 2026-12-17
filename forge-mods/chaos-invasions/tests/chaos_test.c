@@ -241,7 +241,7 @@ static void Log(HfMod* m, const char* format, ...)
     if (strstr(buf, "CHAOS_BEACON_INTERCEPT:")) ++beacon_intercept_logs;
     if (strstr(buf, "CHAOS_BEACON_PIN_REFUSED:")) ++beacon_refused_logs;
     if (strstr(buf, "CHAOS_BEACON_HOOK: live=1")) ++beacon_hook_live_logs;
-    if (strstr(buf, "CHAOS_INIT: version=0.5.93 ")) ++chaos_init_0551_logs;
+    if (strstr(buf, "CHAOS_INIT: version=0.5.94 ")) ++chaos_init_0551_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=complete")) ++wave_complete_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=timeout")) ++wave_timeout_logs;
     if (strstr(buf, "CHAOS_PEER_OBSERVE:")) ++peer_observe_logs;
@@ -1167,6 +1167,11 @@ static void InitMockGameArenas(uint32_t native_director_mask, uint32_t difficult
 static void ResetMockCountersAndModState(void)
 {
     ResetMissionState();
+    while(g_ship_release_retries && g_chaos_owned_pkg_count){
+        unsigned before=g_chaos_owned_pkg_count;
+        ReleaseChaosOwnedPackages((uintptr_t)g_arena_game);
+        if(g_chaos_owned_pkg_count>=before)break;
+    }
     /* This helper creates a clean owned-mission fixture. Hotload tests call the
      * real mod initializer afterward, which must erase this precondition. */
     g_normal_ownership_known=1;
@@ -1407,11 +1412,14 @@ static void TestFailClosedPinsAndResidencyGate(void)
 
     /* Clear mission state -> verify parts == 1025 and state != 4 fail residency even when idle=1 */
     ResetMissionState();
+    for(int k=0;k<32 && g_ship_release_retries;k++)ReleaseChaosOwnedPackages((uintptr_t)g_arena_game);
+    CHECK(!g_chaos_owned_pkg_count);
     AddExeResidentPkg(kBaseFactionPackages[CHAOS_BOTS][0], 1025u, 4u);
     PreloadForeignFactionPackages((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 1.0f, HF_STATE_MISSION);
     CHECK(!g_faction_resident[CHAOS_BOTS] && g_faction_resident[CHAOS_SQUIDS]);
 
     ResetMissionState();
+    for(int k=0;k<32 && g_ship_release_retries;k++)ReleaseChaosOwnedPackages((uintptr_t)g_arena_game);
     AddExeResidentPkg(kBaseFactionPackages[CHAOS_BOTS][0], 4u, 3u);
     PreloadForeignFactionPackages((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize, 1.0f, HF_STATE_MISSION);
     CHECK(!g_faction_resident[CHAOS_BOTS]);
@@ -2234,7 +2242,7 @@ static void TestNormalAdaptiveAcceptedQueueShrinkAndSafety(void)
     DrainTheaterSpawnQueue((uintptr_t)g_arena_game,(uintptr_t)g_arena_game+CHAOS_DIRECTOR_RVA);
     CHECK(g_spawn_queue.count==3u && g_roster_calls==0u); /* Existing constructor gate remains hard. */
     g_mock_headroom=1;
-    for(int i=0;i<4;++i)DrainTheaterSpawnQueue((uintptr_t)g_arena_game,(uintptr_t)g_arena_game+CHAOS_DIRECTOR_RVA);
+    for(int i=0;i<4;++i){clock_state.age+=1.5;DrainTheaterSpawnQueue((uintptr_t)g_arena_game,(uintptr_t)g_arena_game+CHAOS_DIRECTOR_RVA);}
     CHECK(g_spawn_queue.count==0u && g_tracker.total_live==3 && g_tracker.mission_spawned==3);
     int unknown[3]={1,1,1};g_em_snap.valid=0;
     CHECK(!ChaosReadPlannedPopulation(unknown));
@@ -4780,6 +4788,16 @@ static void TestWalkerDispatch(HfApi* api)
     printf("WALKER ownership replacement/load, exit, reentry, mixed and bounded WAITING PASS\n");
 }
 
+static void FinishPacedRelease(void)
+{
+    for(int i=0;i<32 && g_chaos_owned_pkg_count;i++){
+        unsigned before=g_chaos_owned_pkg_count;
+        Tick(self,.1f,NULL);
+        CHECK(before>g_chaos_owned_pkg_count && before-g_chaos_owned_pkg_count<=12);
+    }
+    CHECK(!g_chaos_owned_pkg_count);
+}
+
 static void TestV230OvernightDeliverables(HfApi* api)
 {
     /* 1. Co-op UltrakillTargetRealAiCap high density (no 420 slash!) & <= 560 GwNav::Bot Director valve */
@@ -5050,7 +5068,10 @@ static void TestV230OvernightDeliverables(HfApi* api)
     g_pkg_double_free_errors = 0u;
     CHECK(g_load_package_calls == 0u); /* Zero hf->load_package calls across entire PREPARE + MISSION run! */
     game_state = HF_STATE_SHIP;
+    unsigned held=g_chaos_owned_pkg_count;
     Tick(self, 0.2f, NULL);
+    CHECK(held>12 && held-g_chaos_owned_pkg_count==12);
+    FinishPacedRelease();
     CHECK(g_chaos_owned_pkg_count == 0u && g_pkg_double_free_errors == 0u);
     for (uint32_t s = 0; s < 256u; ++s) {
         if (g_ref_slots[s].key != 0ULL) CHECK(g_ref_slots[s].ref == 0ULL);
@@ -5246,7 +5267,8 @@ static void TestV230OvernightDeliverables(HfApi* api)
         /* Direct HF_STATE_MISSION -> HF_STATE_PREPARE_MISSION transition releases Mission 1's owned packages (3 -> 2 on ext_held_pkg)! */
         g_pkg_double_free_errors = 0u;
         game_state = HF_STATE_PREPARE_MISSION;
-        Tick(self, 0.016f, NULL); /* settles in PREPARE_MISSION after ResetMissionState */
+        Tick(self,.016f,NULL);
+        FinishPacedRelease();
         CHECK(g_chaos_owned_pkg_count == 0u && g_pkg_double_free_errors == 0u);
         CHECK(g_ref_slots[eh_slot].ref == 2ULL); /* External 2 refs preserved! */
 
@@ -5264,6 +5286,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
         g_mock_on_mission_end(self, (const HfEventInfo*)&mend_ev, NULL);
         CHECK(!g_probe_nested_end && !g_ready_in_release && ReadyPhase());
         CHECK(g_mission_epoch == pre_end_epoch + 1u);
+        FinishPacedRelease();
         CHECK(g_chaos_owned_pkg_count == 0u && g_pkg_double_free_errors == 0u);
         CHECK(g_ref_slots[eh_slot].ref == 2ULL);
 
@@ -5302,7 +5325,11 @@ static void TestV230OvernightDeliverables(HfApi* api)
         uint32_t before_stop = g_chaos_owned_pkg_count;
         FILE* sf = fopen(stop_file, "wb"); CHECK(sf != NULL); fclose(sf);
         CHECK(ReadyPhase() && !stopped && g_chaos_owned_pkg_count == before_stop);
-        Tick(self, 0.1f, NULL);
+        next_stop_check=GetTickCount64()+1000;
+        CHECK(!Killed());
+        next_stop_check=0;
+        Tick(self,.1f,NULL);
+        FinishPacedRelease();
         CHECK(!ReadyPhase());
         CHECK(stopped == 1 && g_chaos_owned_pkg_count == 0u && g_atte.active == 0 && g_atte.entity == 0u &&
               g_ultrakill.director_valve_closed == 0);
@@ -5414,6 +5441,17 @@ static void TestV230OvernightDeliverables(HfApi* api)
         ReleaseChaosOwnedPackages((uintptr_t)g_arena_game);
         CHECK(g_pkg_release_calls == 3u && g_chaos_owned_pkg_count == 0u && g_pkg_double_free_errors == 0u);
 
+        uint64_t paced[26];
+        for(unsigned k=0;k<26;k++){paced[k]=0x7777111100000000ull+k;CHECK(ChaosRecordOwnedPkg(paced[k]));}
+        MockPkgRequest(NULL,paced,26);
+        for(unsigned k=0;k<3;k++){
+            unsigned prior=g_pkg_release_calls;
+            ReleaseChaosOwnedPackages((uintptr_t)g_arena_game);
+            CHECK(g_pkg_release_calls-prior==(k==2?2:12));
+            CHECK(g_chaos_owned_pkg_count==(k==0?14:k==1?2:0));
+        }
+        CHECK(!g_pkg_double_free_errors);
+
         /* Any replacement during a callback must stop the old iteration.
          * Every surviving reference can be reconciled once its owner returns. */
         {
@@ -5450,7 +5488,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
                 ReleaseChaosOwnedPackages((uintptr_t)g_arena_game);
                 CHECK(g_pkg_release_calls==before+3 && !g_chaos_owned_pkg_count && !g_pkg_double_free_errors);
             }
-            /* Read failure at return. A stable ship gets at most three
+            /* Read failure at return. A stable ship gets paced
              * delayed attempts, including a nested end during successful retry. */
             for(int mode=0;mode<3;++mode) {
                 unsigned before=g_pkg_release_calls;
@@ -5473,7 +5511,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
                 Tick(self,0.25f,NULL);
                 Seconds(7);
                 if(mode==2) {
-                    if (ref_failures!=4 || g_pkg_release_calls!=before || g_chaos_owned_pkg_count!=3u) ++bad_ship;
+                    if (ref_failures!=9 || g_pkg_release_calls!=before || g_chaos_owned_pkg_count!=3u) ++bad_ship;
                 } else if (g_pkg_release_calls!=before+3 || g_chaos_owned_pkg_count ||
                            g_probe_nested_end || g_ready_in_release || !ReadyPhase()) ++bad_ship;
                 printf("PKG_SHIP mode=%d failed_reads=%u released=%u retained=%u\n",mode,ref_failures,
@@ -6461,7 +6499,7 @@ static void TestV231PlaytestDeliverables(HfApi* api)
     Tick(self, 0.1f, NULL);
     CHECK(g_transport_calls == 2u && g_last_ship == CHAOS_ENTITY_DROPSHIP);
     CHECK(g_pending.active == 1 && g_pending.is_transport == 1 && g_pending.squad_size == 12);
-    CHECK(g_spawn_queue.count == 12u); /* Remainder (24 - 12 = 12) queued as touchdown drop-zone escort! */
+    CHECK(g_spawn_queue.count == 8u); /* Four escorts per hull. */
 
     role=pacing_role;
     /* Also verify D12 Co-op native Bot dropship wave on Attempt 3 (safe with remote peers because faction == native!) */
@@ -6522,6 +6560,9 @@ static void TestV231PlaytestDeliverables(HfApi* api)
     CHECK(g_em_snap.walking_ai_slots == 6u && g_em_snap.free_slots >= UK_EM_RESERVE_SLOTS + 24u);
     CHECK(ChoosePhysicalTheaterPopulationFaction((uintptr_t)g_arena_game, CHAOS_BOTS, 12, 24) == CHAOS_BOTS);
     CHECK(D12HostRatioAdmission((uintptr_t)g_arena_game, CHAOS_BOTS, 24) == 24);
+    /* Isolate the timer from independent surge and perimeter promotions. */
+    g_ultrakill.surge_accum_s=0;
+    memset(g_ultrakill.battalions,0,sizeof g_ultrakill.battalions);
     clock_state.attempts = 2u;
     clock_state.next = clock_state.age;
     g_transport_calls = 0u;
@@ -7004,6 +7045,7 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         snprintf(moved,sizeof moved,"session=%lu\ngeneration=7\nf=-510,660,860,venator,1\ncomplete=1\n",token);
         CHECK(WriteTextWithMtime(sky_file,moved,ChaosHullFileTime()-5));
         g_skybox_orbitals.file_mtime=0;
+        LoadSkyboxOriginsFile();
         ChaosOrbitalSalvoRound* rd=g_skybox_orbitals.rounds;
         memset(rd,0,sizeof *rd);
         rd->active=1; rd->is_friendly=1; rd->generation=7; rd->hull_id=1; rd->fire_delay_s=5;
@@ -7073,10 +7115,17 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         CHECK(!rd->active);
         *rd=saved_round;
         unsigned before_lost=g_mock_explosion_calls, shots_before_lost=g_recent_proj_count;
-        CHECK(WriteTextWithMtime(sky_file,moved,ChaosHullFileTime()-20000000ULL));
+        CHECK(WriteTextWithMtime(sky_file,moved,ChaosHullFileTime()-60000000ULL));
+        LoadSkyboxOriginsFile();
         ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game,12,live_players,1,0.1f);
         CHECK(!rd->active && !g_skybox_orbitals.live_friendly_count);
         CHECK(before_lost==g_mock_explosion_calls && shots_before_lost==g_recent_proj_count);
+        *rd=saved_round;
+        rd->bolts_fired=1;
+        rd->impact_delay_s=1;
+        ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game,12,live_players,1,.1f);
+        CHECK(rd->active && rd->bolts_fired==1);
+        ChaosClearSkyboxRounds("test_reset");
         CHECK(WriteTextWithMtime(sky_file,moved,ChaosHullFileTime()+100000000ULL));
         LoadSkyboxOriginsFile();
         CHECK(!g_skybox_orbitals.live_friendly_count);
@@ -7196,6 +7245,7 @@ static void TestV231PlaytestDeliverables(HfApi* api)
             g_spawn_queue.jobs[(g_spawn_queue.head + q) % UK_SPAWN_QUEUE_CAP].row_slot = 0u;
 
         unsigned r_before_mix = g_roster_calls;
+        clock_state.age+=8; /* Both staggered groups are now eligible. */
         g_recent_frame_dt = 0.016f;
         /* Keep snapshot live across frames without overwriting with mock descriptors mid-drain */
         g_em_snap.valid = 0;
@@ -8366,7 +8416,7 @@ int main(int argc, char** argv)
 
     /* Visual-only air markers, D12 quota, cargo expiry and gunship cap. */
     {
-        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.93") == 0);
+        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.94") == 0);
         CHECK(chaos_init_0551_logs >= 2u);
 
         InitMockGameArenas(CHAOS_NATIVE_SQUIDS_BIT, 12u);
@@ -8497,6 +8547,9 @@ int main(int argc, char** argv)
     CHECK(config.enabled == 1); /* wrong PID token ignored */
 
     f = fopen(stop_file, "wb"); CHECK(f != NULL); fclose(f);
+    next_stop_check=GetTickCount64()+1000;
+    CHECK(!Killed());
+    next_stop_check=0;
     Seconds(1);
     CHECK(stopped == 1);
     CHECK(DeleteFileA(stop_file));

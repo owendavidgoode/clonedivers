@@ -2862,7 +2862,8 @@ static void Tick(HfMod* mod, float dt, void* user)
              * Its deadline, requested squad count, landing gate and caps stay intact. */
             if (g_have_beacon && (drop_stop || (!armed && tries>=8))) HeavyAbandonCalls("service unavailable");
             if (!eff_constant || drop_stop || !armed || gate != 1) HeavyResetWaveSearch();
-            else if (!eff_clone_wars || eff_squads != 2) HeavyForgetFollowTiming();
+            else if (eff_squads != 2 || (!eff_clone_wars &&
+                     !(live_diff == 11 && eff_interval_ms == 54000 && eff_ceiling == 36))) HeavyForgetFollowTiming();
             const int used_turn=armed && !drop_stop && game!=0 &&
                 HeavyTryFollowup(now,game,bot_admit_ok,eff_support_squads);
             if (!used_turn && armed && !drop_stop && game != 0 && eff_constant && gate == 1) {
@@ -3194,7 +3195,7 @@ static void OnSessionEnd(HfMod* mod, HfEvent event, void* user)
 #ifdef HEAVY_SEAF_UNIT_TEST
     (void)Worker;
 #endif
-    HeavyLaatOnSessionEnd();
+    /* Process shutdown can hold the loader lock. World teardown belongs to CombatTick. */
     InterlockedExchange(&g_worker_stop, 1);
 }
 
@@ -3214,7 +3215,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     HeavyClearRecentSeafSpawns();
     build = hf->build_id();
     OptionsMenuStart(hf, mod);
-    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.39: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
+    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.40: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
         MODIFIER, MARKER, SquadStep(), OptionsConstant(), OptionsWaveCeiling(), build != NULL ? build : "?");
     g_squads_tick_joined = (heavy_seaf_squads_init(hf, mod) == 0) ? 1 : 0;
     if (!g_squads_tick_joined) Log("custom squad delivery did not initialize; waves will use regular SEAF");

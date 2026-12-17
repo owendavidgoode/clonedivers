@@ -439,7 +439,6 @@ struct Engine {
     std::vector<Body> troop_kept, near_bodies;
     uint8_t record[layout::pc_read];
     std::vector<double> reach;
-    std::vector<uint32_t> listed;
 
     /* ---- logging ---- */
     void say(const char* format, ...)
@@ -1553,15 +1552,21 @@ struct Engine {
         if (!mgr || !map_head(r, mgr + sp_map, 65536, head) || !clock_now(&now)) return;
         uintptr_t rows = soft_ptr(&host, mgr + sp_rows);
         if (!rows) return;
-        listed.clear();
+        // A zero slot is unused. Store id+1 in 64 bits to include both sentinel IDs.
+        static_assert(max_soldiers * max_cand < 4096);
+        uint64_t seen[4096] = {};
+        auto slot = [&](uint32_t id) -> uint64_t& {
+            unsigned i = (id * 2654435761u) >> 20;
+            while (seen[i] && seen[i] != (uint64_t)id + 1) i = (i+1) & 4095;
+            return seen[i];
+        };
         for (auto& s : soldiers) {
             if (s.state != Soldier::live || !s.has_sight || !me_at || dist2(s.st.base, me_at) > 2500) continue;
             for (int i = 0; i < s.st.n; i++) {
                 uint32_t id = s.st.c[i].id;
-                bool dup = false;
-                for (uint32_t other : listed) if (other == id) { dup = true; break; }
-                if (dup) continue;
-                listed.push_back(id);
+                auto& entry = slot(id);
+                if (entry) continue;
+                entry = (uint64_t)id + 1;
                 Rd q(&host);
                 int64_t index = map_probe(q, head, id, true);
                 uint8_t row[sp_size];
@@ -1587,7 +1592,7 @@ struct Engine {
         for (auto& p : pinged) {
             if (!p.used) continue;
             bool still = t - p.t <= 20;
-            if (still) { still = false; for (uint32_t id : listed) if (id == p.id) { still = true; break; } }
+            if (still) still = slot(p.id) != 0;
             if (!still) p.used = false;
         }
     }

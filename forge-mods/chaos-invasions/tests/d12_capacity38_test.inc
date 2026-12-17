@@ -26,8 +26,8 @@ static void TestD12CapacityDelayed38(void){
 }
 static void TestD12CargoAndRefusal38(void){
  /*197known native licenses24total:12cargo+12queue;98 now licenses12 only. */
- const HfApi* saved=hf;D12Setup38(197);uintptr_t game=(uintptr_t)g_arena_game;float a[3]={250,250,20},t[3]={100,100,20};g_transport_calls=0;DispatchChaosWave(game,(uintptr_t)g_director_mem,0,12,24,a,t);CHECK(g_transport_calls==2 && g_d12_cargo_calls[0]==2 && g_d12_cargo_troops[0]==12 && g_spawn_queue.count==12);
- unsigned ships=g_transport_calls;DispatchChaosWave(game,(uintptr_t)g_director_mem,0,12,24,a,t);CHECK(g_transport_calls==ships && g_spawn_queue.count==12);CHECK(g_d12_cargo_troops[0]==12);
+ const HfApi* saved=hf;D12Setup38(197);uintptr_t game=(uintptr_t)g_arena_game;float a[3]={250,250,20},t[3]={100,100,20};g_transport_calls=0;DispatchChaosWave(game,(uintptr_t)g_director_mem,0,12,24,a,t);CHECK(g_transport_calls==2 && g_d12_cargo_calls[0]==2 && g_d12_cargo_troops[0]==12 && g_spawn_queue.count==8);
+ unsigned ships=g_transport_calls;DispatchChaosWave(game,(uintptr_t)g_director_mem,0,12,24,a,t);CHECK(g_transport_calls==ships && g_spawn_queue.count==8);CHECK(g_d12_cargo_troops[0]==12);
  unsigned debt=g_d12_cargo_troops[0];HfSpawnEvent e={0};e.info.size=sizeof e;e.entity=777777;e.resource=g_rosters[0][0].entity_hash;e.authority=1;OnSpawn(self,(const HfEventInfo*)&e,NULL);ResetMissionState();CHECK(g_d12_cargo_troops[0]==debt);
  memset(&g_owned_alias,0,sizeof g_owned_alias);hf=saved;ResetMissionState();D12Setup38(98);ChaosSpawnQueueReset(&g_spawn_queue);
  /* Missing supported alias waits; another ready species progresses. */

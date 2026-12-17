@@ -3100,6 +3100,18 @@ int main(int argc, char** argv)
         CHECK(ecw == 1 && econ == 1 && esq == 2 && eiv == 75000 && eceil == 48 &&
               OptionsEffectiveCloneWars(12) == 1 && SquadStepForDifficulty(12) == 0,
               "Difficulty 12 activates Clone Wars (ceiling=48, SquadStep=0) while preserving explicit 75s session interval edit");
+        const CdHostOptions saved = g_last_host_opts;
+        const unsigned edits = g_session_edit_mask;
+        g_session_edit_mask=0;
+        g_last_host_opts.heavy_seaf=CD_HEAVY_SEAF_CONSTANT;
+        g_last_host_opts.theater_preset=CD_THEATER_CLONE_WARS;
+        for(int d=10; d<=12; d++){
+            OptionsResolveForDifficulty(d,&ecw,&econ,&esq,&eiv,&eceil);
+            CHECK(econ && esq==(d==10?1:2) && eiv==(d==10?90000:d==11?54000:24000)
+                  && eceil==24+12*(d-10), "launcher tier cadence and ceiling");
+        }
+        g_last_host_opts=saved;
+        g_session_edit_mask=edits;
     }
 
     /* 4e. HellForge 0.5.0-beta relocated 4,096-record EntityManager: independent AI and descriptor reserves

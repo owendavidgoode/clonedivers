@@ -200,6 +200,7 @@ static void BridgeWrite(void)
     snprintf(g_bridge_seen, sizeof g_bridge_seen,
         "constant=%d\nsupport_squads=%d\ntank_hunters=%d\ninterval_seconds=%d\nsquads_per_wave=%d\nsmarter_seaf=%d\n",
         g_constant ? 1 : 0, g_support_squads ? 1 : 0, g_tank_hunters ? 1 : 0, g_interval, g_squads, g_smarter_seaf);
+    if (cd_get_file_mtime_100ns(g_bridge_path, NULL) < 0) return;
     file = fopen(g_bridge_path, "wb");
     if (file == NULL) return;
     fputs(g_bridge_seen, file);
@@ -218,25 +219,25 @@ static void BridgePoll(void)
     int prev[5];
     int smart = g_smarter_seaf;
     if (g_bridge_path[0] == 0) return;
+    static uint64_t seen_mtime;
+    uint64_t stamp;
+    if (cd_get_file_mtime_100ns(g_bridge_path, &stamp) != 1 || (stamp && stamp == seen_mtime)) return;
     file = fopen(g_bridge_path, "rb");
     if (file == NULL) return;
     n = fread(text, 1, sizeof text - 1, file);
-    fclose(file);
+    int failed = ferror(file);
+    if (fclose(file) || failed) return;
     text[n] = 0;
-    if (n == 0 || strcmp(text, g_bridge_seen) == 0) return;
+    if (!n) return;
+    if (!strcmp(text, g_bridge_seen)) { seen_mtime = stamp; return; }
     if (sscanf(text,
             "constant=%d\nsupport_squads=%d\ntank_hunters=%d\ninterval_seconds=%d\nsquads_per_wave=%d\nsmarter_seaf=%d",
             &constant, &support, &tank, &interval, &squads, &smart) < 5)
         return;
     memcpy(prev, g_bridge_vals, sizeof prev);
     memcpy(g_bridge_seen, text, n + 1);
-    {
-        uint64_t bm = 0ULL;
-        if (cd_get_file_mtime_100ns(g_bridge_path, &bm) == 1 && bm != 0ULL)
-            g_session_edit_mtime = bm;
-        else
-            g_session_edit_mtime = MenuNowFileTime100ns();
-    }
+    seen_mtime = stamp;
+    g_session_edit_mtime = stamp ? stamp : MenuNowFileTime100ns();
     if ((constant ? 1 : 0) != prev[0]) RecordSessionBoolEdit(0, constant != 0);
     if ((support ? 1 : 0) != prev[1]) RecordSessionBoolEdit(1, support != 0);
     if ((tank ? 1 : 0) != prev[2]) RecordSessionBoolEdit(2, tank != 0);
@@ -264,10 +265,9 @@ static void LoadHostOptions(int is_poll)
     if (is_poll && !MenuIsHostOrSolo()) return;
     if (cd_get_file_mtime_100ns(g_host_opts_path, &hm) != 1) return;
     if (is_poll && hm == g_host_opts_mtime) return;
-    g_host_opts_mtime = hm;
     if (is_poll && cd_session_override_is_newer(hm, g_session_edit_mtime)) return;
     if (cd_load_host_options_file(g_host_opts_path, &ho) != 1) return;
-
+    g_host_opts_mtime = ho.mtime_100ns;
     g_host_opts_loaded = 1;
     g_last_host_opts = ho;
     /* Host presets do not expose the independent targeting toggle. */
@@ -728,6 +728,12 @@ static void OptionsComputeEffective(
             ceiling = cw ? g_last_host_opts.seaf_wave_ceiling : 24;
         } else {
             ceiling = cw ? HEAVY_MAX_BOT_SAFE_SEAF_CEILING : 24;
+        }
+        if (live_diff == 11 && mode == CD_HEAVY_SEAF_CONSTANT &&
+            g_last_host_opts.theater_preset == CD_THEATER_CLONE_WARS) {
+            iv = 54;
+            squads = 2;
+            ceiling = 36;
         }
         if (ceiling > HEAVY_MAX_BOT_SAFE_SEAF_CEILING) ceiling = HEAVY_MAX_BOT_SAFE_SEAF_CEILING;
     } else if (live_diff >= 12) {

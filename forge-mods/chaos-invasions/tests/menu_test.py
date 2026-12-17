@@ -80,6 +80,7 @@ end
 local e=env()
 e.shutdown=function() end
 local chunk=assert(loadstring(SOURCE,'chaos-menu')); setfenv(chunk,e); chunk()
+local once=e.update; chunk(); check(e.update==once)
 e.update()
 local n=0; for _ in pairs(specs) do n=n+1 end
 check(n==12); check(old_calls==1)
@@ -137,6 +138,11 @@ local function fleet_fixture()
         friendly_caps={{origin=v,kind=v.kind,row={unit=42}}},enemy_caps={{origin=l,kind=l.kind,row={unit=43}}}}
 end
 fleet_fixture()
+other.stingray=e.stingray
+other.ClonediversCisFleet=e.ClonediversCisFleet
+other.update()
+check(skybox_writes==1 and skybox_text:find('session=456',1,true))
+skybox_writes=0
 e.update()
 check(skybox_writes==1 and skybox_text:find('session=123\ngeneration=1\n',1,true))
 check(skybox_text:find('f=-560.00,620.00,820.00,venator,1\n',1,true))
@@ -144,10 +150,11 @@ check(skybox_text:find('e=760.00,-720.00,980.00,lucrehulk,2\ncomplete=2\n',1,tru
 -- Deliberately stale formation coordinates must lose to the actual world pose.
 e.ClonediversCisFleet.orbital_origins.friendly[1][1]=-300
 poses[42][1]=-610
-e.update(0.25)
+for _=1,3 do e.update(.25);check(skybox_writes==1) end
+e.update(.25)
 check(skybox_writes==2 and skybox_text:find('f=-610.00,620.00,820.00,venator,1\n',1,true))
 alive=false
-e.update(0.25)
+for _=1,4 do e.update(.25) end
 check(skybox_writes==3 and skybox_text=='session=123\n')
 alive=true
 fleet_fixture()
@@ -155,13 +162,13 @@ e.update()
 check(skybox_writes==4 and skybox_text:find('generation=2\n',1,true))
 check(skybox_text:find('venator,3\n',1,true))
 e.ClonediversCisFleet.friendly_caps[1].row.unit=44
-e.update(.25)
+for _=1,4 do e.update(.25) end
 check(skybox_text:find('f=-611.00,621.00,821.00,venator,5\n',1,true))
 poses[44]=nil
-e.update(.25)
+for _=1,4 do e.update(.25) end
 check(not skybox_text:find('venator',1,true) and skybox_text:find('lucrehulk,4',1,true))
 e.ClonediversCisFleet.friendly_caps[1].row.unit=43
-e.update(.25)
+for _=1,4 do e.update(.25) end
 check(skybox_text=='session=123\n')
 e.ClonediversCisFleet.friendly_caps[1].row.unit=42
 e.ClonediversCisFleet.world='new_world'
@@ -169,7 +176,7 @@ e.stingray.Application={worlds=function() return {'new_world'} end,main_world=fu
 e.update(.01)
 check(skybox_text:find('generation=3\n',1,true) and skybox_text:find('venator,6',1,true))
 e.stingray.Unit.world_position=nil
-e.update(.25)
+for _=1,4 do e.update(.25) end
 check(skybox_text=='session=123\n')
 local skybox_before_clear=skybox_writes
 e.ClonediversCisFleet=nil
@@ -255,11 +262,17 @@ e.stingray.LineObject={
     end
 }
 allow_sortie_io=true
--- Pre-registration (active_session == nil): must NOT open ChaosAirSorties.values or fall back to disk read()
+-- Session handshake, skybox and aircraft work with no options menu.
 other.stingray=e.stingray
+other.io.open=e.io.open
 sortie_text='session=456\nstate=4\ns=1,arc170,-170.0,0.0,66.0,0.0,0.0,42.0,150.0,0.0,68.0,1.75\n'
 for _=1,6 do other.update(1/60) end
-check(#spawned==0 and sortie_opens==0)
+check(#spawned==1 and sortie_opens>0)
+sortie_text='session=456\nstate=0\n'
+other.update(1/60)
+check(destroyed==1)
+spawned,destroyed,moves,rotations,live,sortie_opens={},0,0,0,{},0
+markers={created=0,freed=0,blue=0,red=0,delivered=0}
 sortie_text=nil
 e.update(1/60)
 check(#spawned==0)
@@ -852,7 +865,7 @@ return checks
     proof = {
         'passed': True,
         'checks': count,
-        'version': '0.5.93',
+        'version': '0.5.94',
         'runtime': str(DLL),
         'runtime_sha256': hashlib.sha256(DLL.read_bytes()).hexdigest(),
         'source_sha256': hashlib.sha256(source.encode()).hexdigest(),
@@ -860,7 +873,7 @@ return checks
         'game_launched': False,
     }
     (out_dir / 'menu-tests.json').write_text(json.dumps(proof, indent=2) + '\n', encoding='utf-8')
-    print(f'PASS {count} LuaJIT menu checks (0.5.93); mocked IO; no game launch')
+    print(f'PASS {count} LuaJIT menu checks (0.5.94); mocked IO; no game launch')
     return 0
 
 

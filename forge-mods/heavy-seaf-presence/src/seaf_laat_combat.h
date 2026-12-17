@@ -1592,7 +1592,12 @@ static inline int HeavyLaatEnrollEntity(uintptr_t game, uint32_t eid, uint64_t r
     return 1;
 }
 
-static inline unsigned HeavyLaatGatherNearbyEnemies(uintptr_t game, const float ref_pos[3],
+struct HeavyAaSnapshot {
+    struct Enemy { uint32_t id; float pos[3]; uint64_t resource; };
+    Enemy rows[CD_EM_MAX_CAPACITY];
+    uint32_t capacity;
+};
+static inline unsigned HeavyLaatGatherNearbyEnemies(HeavyAaSnapshot& scan, uint64_t epoch, uintptr_t game, const float ref_pos[3],
                                                     float out_origins[6][3], unsigned max_origins,
                                                     unsigned* out_stored_origins,uint32_t out_entities[6],uint64_t out_resources[6])
 {
@@ -1601,6 +1606,8 @@ static inline unsigned HeavyLaatGatherNearbyEnemies(uintptr_t game, const float 
     }
     if (out_stored_origins) *out_stored_origins = 0u;
 
+    if (epoch != g_wave_epoch || !Finite3(ref_pos)) return 0;
+    if (!scan.capacity) {
     static uint8_t s_aa_em_buf[CD_EM_MAX_CAPACITY * CD_EM_RECORD_STRIDE];
     uintptr_t factory = 0u;
     uint32_t invalid = 0xFFFFFFFFu;
@@ -1610,11 +1617,9 @@ static inline unsigned HeavyLaatGatherNearbyEnemies(uintptr_t game, const float 
     uintptr_t desc_base = cd_em_records_base(factory, layout.records_offset);
     if (!desc_base || !ApiRd(desc_base, s_aa_em_buf, (size_t)layout.bounded_capacity * CD_EM_RECORD_STRIDE)) return 0u;
 
-    unsigned nearby_count = 0u;
-    unsigned stored = 0u;
-    uint32_t start_off = HeavyLaatNextRng() % layout.bounded_capacity;
-    for (uint32_t n = 0u; n < layout.bounded_capacity; ++n) {
-        uint32_t i = (start_off + n) % layout.bounded_capacity;
+    if (epoch != g_wave_epoch || !layout.bounded_capacity) return 0;
+    for (uint32_t i = 0; i < layout.bounded_capacity; ++i) {
+        scan.rows[i].id=0;
         uint64_t res = 0ULL;
         uint32_t eid = 0u;
         const uint8_t* d = s_aa_em_buf + (size_t)i * CD_EM_RECORD_STRIDE;
@@ -1624,10 +1629,26 @@ static inline unsigned HeavyLaatGatherNearbyEnemies(uintptr_t game, const float 
         if (!HeavyIsKnownEnemyResource(res)) continue;
 
         float epos[3] = {0};
-        if (!HeavyLaatReadMotion(game, eid, epos, NULL, NULL, NULL)) continue;
+        bool read=HeavyLaatReadMotion(game, eid, epos, NULL, NULL, NULL);
+        if (epoch != g_wave_epoch) return 0;
+        if (!read) continue;
         uintptr_t ehrec = 0u;
         int32_t ehp = 1;
-        if (HeavyLaatAccessHealthRecord(game, eid, &ehrec, &ehp) && ehp <= 0) continue;
+        bool hp=HeavyLaatAccessHealthRecord(game, eid, &ehrec, &ehp);
+        if (epoch != g_wave_epoch) return 0;
+        if (hp && ehp <= 0) continue;
+        scan.rows[i]={eid,{epos[0],epos[1],epos[2]},res};
+    }
+    scan.capacity=layout.bounded_capacity;
+    }
+    unsigned nearby_count=0, stored=0;
+    uint32_t start_off=HeavyLaatNextRng()%scan.capacity;
+    for(uint32_t n=0;n<scan.capacity;n++){
+        const auto& enemy=scan.rows[(start_off+n)%scan.capacity];
+        if(!enemy.id)continue;
+        const float* epos=enemy.pos;
+        uint32_t eid=enemy.id;
+        uint64_t res=enemy.resource;
 
         float dx = epos[0] - ref_pos[0];
         float dy = epos[1] - ref_pos[1];
@@ -1705,7 +1726,7 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
     if (!active_now) {
         uintptr_t g = g_api->module_base ? g_api->module_base("game.dll", NULL) : 0u;
         if (s_was_active_mission_host || InterlockedCompareExchange(&g_laat_crash_pub_active, 0, 0) != 0) {
-            HeavyLaatResetAll(g);
+            HeavyLaatOnSessionEnd();
             s_was_active_mission_host = 0;
         } else {
             /* A host can lose authority between a spawn callback and its
@@ -1727,6 +1748,8 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
     // Engine callbacks may synchronously retire this mission. Stop before
     // using a slot, motion record or factory from the outgoing generation.
     const uint64_t epoch = g_wave_epoch;
+    HeavyAaSnapshot scan;
+    scan.capacity=0;
     if (!s_was_active_mission_host) {
         memset(g_heavy_auto_sources,0,sizeof g_heavy_auto_sources);
         HeavyLaatUnpublishCrashTable();
@@ -1937,8 +1960,9 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
                         uint32_t aa_entities[6] = {0};
                         uint64_t aa_resources[6] = {0};
                         unsigned stored_origins = 0u;
-                        unsigned nearby_enemies = HeavyLaatGatherNearbyEnemies(
+                        unsigned nearby_enemies = HeavyLaatGatherNearbyEnemies(scan,epoch,
                             game, pos, aa_origins, 6u, &stored_origins, aa_entities, aa_resources);
+                        if (epoch != g_wave_epoch) return;
                         if (nearby_enemies >= 4u && stored_origins > 0u) {
                             unsigned bolts = (nearby_enemies >= 16u) ? 2u : 1u;
                             if (bolts > stored_origins) bolts = stored_origins;
@@ -1975,8 +1999,9 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
                     uint32_t aa_entities[6] = {0};
                     uint64_t aa_resources[6] = {0};
                     unsigned stored_origins = 0u;
-                    unsigned nearby_enemies = HeavyLaatGatherNearbyEnemies(
+                    unsigned nearby_enemies = HeavyLaatGatherNearbyEnemies(scan,epoch,
                         game, pos, aa_origins, 6u, &stored_origins, aa_entities, aa_resources);
+                        if (epoch != g_wave_epoch) return;
                     if (nearby_enemies >= 4u) {
                         if (stored_origins > 0u) {
                             unsigned bolts = (nearby_enemies >= 24u) ? 3u : ((nearby_enemies >= 10u) ? 2u : 1u);
@@ -2093,7 +2118,8 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
                     float aa_origins[6][3] = {{0}};
                     uint32_t aa_entities[6]={0};uint64_t aa_resources[6]={0};
                     unsigned stored_origins = 0u;
-                    unsigned nearby_enemies = HeavyLaatGatherNearbyEnemies(game,pos,aa_origins,6u,&stored_origins,aa_entities,aa_resources);
+                    unsigned nearby_enemies = HeavyLaatGatherNearbyEnemies(scan,epoch,game,pos,aa_origins,6u,&stored_origins,aa_entities,aa_resources);
+                    if (epoch != g_wave_epoch) return;
                     if (nearby_enemies >= 4u) {
                         if (stored_origins > 0u) {
                             unsigned bolts = (nearby_enemies >= 28u) ? 3u : ((nearby_enemies >= 12u) ? 2u : 1u);

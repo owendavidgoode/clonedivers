@@ -1,4 +1,10 @@
-# Chaos Invasions 0.5.93
+# Chaos Invasions 0.5.94
+
+## Launcher Total War with Clone Wars theater
+
+At D10 the timer offers ten units every 25 seconds with a mission budget of 3,600. D11 rotates its opening drops between living players, then offers ten units every ten seconds with a budget of 10,000. D12 retains the 25,000 budget and shifts more arrivals to carriers, breach portals and outpost doors. The D12 director patrol setting is 60 with a 24-second interval. See src/chaos_invasions.c (ChaosScaleDefaults and ChaosTierChoice) and src/ultrakill_d12.h.
+
+Physical delivery remains conditional on source availability and capacity. A ship can mount six passengers. A low hovering hull releases escorts individually, at least 0.45 seconds apart. On steep terrain a stable hull up to 22 m above the landing point can qualify after 6.5 seconds. A factory dispatch queues at most eight units on the far side, 1.5 seconds apart. The native director still creates ground patrols.
 
 ## Verified same-mission owned-alias DestroyEntity retirement
 

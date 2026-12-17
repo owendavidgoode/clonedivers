@@ -1,14 +1,14 @@
-/* Chaos Invasions 0.5.93 policy, native pins, geometry/cap/map guards, co-op sync packets, and faction helpers.
+/* Chaos Invasions 0.5.94 policy, native pins, geometry/cap/map guards, co-op sync packets, and faction helpers.
  * Pure C helpers have no engine dependencies and are directly unit-tested offline. */
 #ifndef CHAOS_POLICY_H
 #define CHAOS_POLICY_H
 
-#define CHAOS_MOD_VERSION "0.5.93"
+#define CHAOS_MOD_VERSION "0.5.94"
 #define CHAOS_HAS_CLONE_WARS_D12_RATIO 1
 #define CHAOS_D12_CW_FOREIGN_DIVISOR 2
-#define CHAOS_D12_CW_FOREIGN_FLOOR 20
+#define CHAOS_D12_CW_FOREIGN_FLOOR 74
 #define CHAOS_D12_CW_WALKING_SOFT_CEIL 460
-#define CHAOS_D12_CW_NATIVE_STARVATION_FLOOR 70
+#define CHAOS_D12_CW_NATIVE_STARVATION_FLOOR 150
 #define CHAOS_D12_CW_NATIVE_REINFORCE_BATCH 12
 #define CHAOS_D12_CW_MIN_TRANSPORT_SQ 4
 #define CHAOS_D12_CW_TRANSPORT_CD_S 8.0
@@ -247,12 +247,25 @@ static inline int ChaosHoldNativeBotTransport(int native, int faction, int solo_
  * its own starvation floor. Above the soft ceiling the floor is disabled
  * and each foreign target falls to one third of the known native count.
  * Formation size is a separate decision and never creates quota. */
-static inline int ChaosD12CloneWarsRatioRoom(int native, const int known[3], const int possible[3],
+static inline int ChaosD12CloneWarsRatioRoomTier(int scaled, int native, const int known[3], const int possible[3],
                                              const int deferred[3], int faction, int walking_plus_unseen)
 {
     if (native < 0 || native >= 3 || faction < 0 || faction >= 3 || !known || !possible || !deferred) return 0;
     for (int f = 0; f < 3; ++f) {
         if (known[f] < 0 || possible[f] < known[f] || deferred[f] < 0) return 0;
+    }
+    /* Solo Bug fronts have two foreign carrier lanes sharing three hulls
+     * per minute. Use native breaches for relief without leasing extra cargo.
+     * Larger squads share the same map, with more allied walkers. */
+    int floor_native=scaled ? CHAOS_D12_CW_NATIVE_STARVATION_FLOOR : 70;
+    int floor_foreign=scaled ? CHAOS_D12_CW_FOREIGN_FLOOR : 20;
+    if(scaled==1){
+        if(native==CHAOS_BUGS)floor_native=212;
+        else floor_foreign+=8;
+    }
+    if(scaled>=2){
+        floor_native-=10*(scaled-1);
+        floor_foreign-=scaled+2;
     }
     int64_t target = 0;
     if (faction == native) {
@@ -260,15 +273,15 @@ static inline int ChaosD12CloneWarsRatioRoom(int native, const int known[3], con
             if (f != native) target += (int64_t)possible[f] + deferred[f];
         }
         if (walking_plus_unseen <= CHAOS_D12_CW_WALKING_SOFT_CEIL &&
-            known[native] + deferred[native] < CHAOS_D12_CW_NATIVE_STARVATION_FLOOR &&
-            target < CHAOS_D12_CW_NATIVE_STARVATION_FLOOR) {
-            target = CHAOS_D12_CW_NATIVE_STARVATION_FLOOR;
+            known[native] + deferred[native] < floor_native &&
+            target < floor_native) {
+            target = floor_native;
         }
     } else {
         if (walking_plus_unseen <= CHAOS_D12_CW_WALKING_SOFT_CEIL) {
             int64_t cw = known[native] / CHAOS_D12_CW_FOREIGN_DIVISOR;
-            if ((known[native] > 0 || deferred[native] > 0) && cw < CHAOS_D12_CW_FOREIGN_FLOOR) {
-                cw = CHAOS_D12_CW_FOREIGN_FLOOR;
+            if ((known[native] > 0 || deferred[native] > 0) && cw < floor_foreign) {
+                cw = floor_foreign;
             }
             if (cw > 110) cw = 110;
             target = cw;
@@ -285,30 +298,30 @@ static inline int ChaosD12CloneWarsRatioRoom(int native, const int known[3], con
  * native floor can offer more native ships even with a native majority.
  * Only yield that opportunity when Bugs are short and the other foreign
  * faction cannot assemble even its smallest dry-spell ship. */
-static inline int ChaosD12DryBreachAllowed(int native, const int known[3], const int possible[3],
+static inline int ChaosD12DryBreachAllowedTier(int scaled, int native, const int known[3], const int possible[3],
                                           const int deferred[3], int load, int room)
 {
     if (!known || !possible || !deferred || (native != CHAOS_BOTS && native != CHAOS_SQUIDS) ||
         load < 0 ||
         room < CHAOS_DIEGETIC_DRY_BREACH_BATCH || room >= CHAOS_DIEGETIC_MIN_BREACH_BATCH ||
         known[native] < 30 || deferred[CHAOS_BUGS] != 0) return 0;
-    if (room != ChaosD12CloneWarsRatioRoom(native,known,possible,deferred,CHAOS_BUGS,load)) return 0;
+    if (room != ChaosD12CloneWarsRatioRoomTier(scaled, native,known,possible,deferred,CHAOS_BUGS,load)) return 0;
     int other = 1 - native;
     if (load <= CHAOS_D12_CW_WALKING_SOFT_CEIL) {
         int64_t foreign = (int64_t)possible[other] + deferred[other] + possible[CHAOS_BUGS];
         return known[native] > foreign &&
                3LL * known[CHAOS_BUGS] < (int64_t)known[native] + known[other] &&
-               ChaosD12CloneWarsRatioRoom(native,known,possible,deferred,other,load) <
+               ChaosD12CloneWarsRatioRoomTier(scaled, native,known,possible,deferred,other,load) <
                    CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH;
     }
     if (2LL * known[native] <= 3LL * ((int64_t)possible[other] + possible[CHAOS_BUGS])) return 0;
     for (int f = CHAOS_BOTS; f <= CHAOS_SQUIDS; ++f)
-        if (ChaosD12CloneWarsRatioRoom(native,known,possible,deferred,f,load) >=
+        if (ChaosD12CloneWarsRatioRoomTier(scaled, native,known,possible,deferred,f,load) >=
             CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH) return 0;
     return 1;
 }
 
-static inline int ChaosD12CloneWarsRatioChoose(int native, const int known[3], const int possible[3],
+static inline int ChaosD12CloneWarsRatioChooseTier(int scaled, int native, const int known[3], const int possible[3],
                                                const int deferred[3], unsigned ready, int last,
                                                int walking_plus_unseen)
 {
@@ -316,7 +329,7 @@ static inline int ChaosD12CloneWarsRatioChoose(int native, const int known[3], c
     /* Prioritize off-planet foreign factions whenever they have >= 4 units of room (or >= 1 if native is healthy) */
     for (int f = 0; f < 3; ++f) {
         if (f == native || !(ready & (1u << f))) continue;
-        int room = ChaosD12CloneWarsRatioRoom(native, known, possible, deferred, f, walking_plus_unseen);
+        int room = ChaosD12CloneWarsRatioRoomTier(scaled, native, known, possible, deferred, f, walking_plus_unseen);
         if (room > best) {
             best = room;
             chosen = f;
@@ -325,16 +338,16 @@ static inline int ChaosD12CloneWarsRatioChoose(int native, const int known[3], c
     if (chosen >= 0 && chosen != native && chosen == last) {
         int other = 3 - native - chosen;
         if (other >= 0 && other < 3 && (ready & (1u << other))) {
-            int oroom = ChaosD12CloneWarsRatioRoom(native, known, possible, deferred, other, walking_plus_unseen);
+            int oroom = ChaosD12CloneWarsRatioRoomTier(scaled, native, known, possible, deferred, other, walking_plus_unseen);
             if (oroom == best || (oroom >= CHAOS_D12_CW_MIN_TRANSPORT_SQ && best >= CHAOS_D12_CW_MIN_TRANSPORT_SQ)) {
                 chosen = other;
                 best = oroom;
             }
         }
     }
-    /* When native population drops below starvation floor (58) and foreign deficits are small (< 4), reinforce native! */
+    /* Reinforce a native deficit when neither foreign lane has a full squad. */
     if ((ready & (1u << native)) && best < CHAOS_D12_CW_MIN_TRANSPORT_SQ) {
-        int nroom = ChaosD12CloneWarsRatioRoom(native, known, possible, deferred, native, walking_plus_unseen);
+        int nroom = ChaosD12CloneWarsRatioRoomTier(scaled, native, known, possible, deferred, native, walking_plus_unseen);
         if (nroom > best) {
             chosen = native;
             best = nroom;
@@ -342,6 +355,14 @@ static inline int ChaosD12CloneWarsRatioChoose(int native, const int known[3], c
     }
     return (chosen >= 0 && (ready & (1u << chosen))) ? chosen : -1;
 }
+/* Explicit Clone Wars and legacy policy callers retain their original floors. */
+static inline int ChaosD12CloneWarsRatioRoom(int n,const int k[3],const int p[3],const int d[3],int f,int w)
+{return ChaosD12CloneWarsRatioRoomTier(0,n,k,p,d,f,w);}
+static inline int ChaosD12CloneWarsRatioChoose(int n,const int k[3],const int p[3],const int d[3],unsigned r,int l,int w)
+{return ChaosD12CloneWarsRatioChooseTier(0,n,k,p,d,r,l,w);}
+static inline int ChaosD12DryBreachAllowed(int n,const int k[3],const int p[3],const int d[3],int w,int r)
+{return ChaosD12DryBreachAllowedTier(0,n,k,p,d,w,r);}
+
 
 /* Anti-repeat foreign faction selector: boosts the alternate foreign faction 2.5x after a wave of `last_foreign`
  * so both off-planet Chaos factions rotate consistently throughout the entire mission. */

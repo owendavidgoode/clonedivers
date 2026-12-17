@@ -69,8 +69,8 @@
 #define UK_D12_ENCOUNTER_POINTS         2800.0f
 #define UK_D12_GUARDFORCE_POINTS        1600.0f
 #define UK_D12_SPAWNER_COOLDOWN_S       1.5f
-#define UK_D12_PATROL_INTERVAL_S        12.0f
-#define UK_D12_PATROL_CAP               136u
+#define UK_D12_PATROL_INTERVAL_S        24.0f
+#define UK_D12_PATROL_CAP               60u
 #define UK_D12_REINFORCE_CAP            160u
 
 #define UK_SPAWN_QUEUE_CAP          256u
@@ -215,6 +215,8 @@ typedef struct ChaosActiveDropZone {
     double opened_age;
     double touchdown_age;
     double expires_age;
+    double next_escort_age, last_ship_age;
+    float last_ship_z;
 } ChaosActiveDropZone;
 
 typedef struct ChaosDeliveryTelemetry {
@@ -288,7 +290,8 @@ static inline int ChaosSpawnQueuePopEligible(ChaosSpawnQueue* q, int allow_backg
     if (!q || !out || q->count == 0u) return 0;
     for (uint32_t k = 0u; k < q->count; ++k) {
         uint32_t idx = (q->head + k) % UK_SPAWN_QUEUE_CAP;
-        if ((q->jobs[idx].breach_id || q->jobs[idx].drop_zone_id) && now_age < q->jobs[idx].not_before) continue;
+        if ((q->jobs[idx].breach_id || q->jobs[idx].drop_zone_id || q->jobs[idx].outpost_eid) &&
+            now_age < q->jobs[idx].not_before) continue;
         if (allow_background || q->jobs[idx].is_wave_overflow != 0u) {
             *out = q->jobs[idx];
             for (uint32_t m = k; m > 0u; --m) {

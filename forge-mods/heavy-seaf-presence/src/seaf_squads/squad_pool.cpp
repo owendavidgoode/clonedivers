@@ -3,6 +3,7 @@
  * that already carry the SEAF tag it appends roster entries to the mission
  * director, then equips the six troopers of each squad the game drops.
  * Shuttles of a player-called delivery belong to seaf_squads.cpp, not to it. */
+#include <cmath>
 #include "engine.h"
 #include "equipment.h"
 #include "maintenance.h"
@@ -74,7 +75,7 @@ static const char* name_of_index(int n) {
 static bool assets_ready, assets_failed;
 static float assets_elapsed, assets_wait;
 static void AssetsStep(float dt) {
-    if (assets_ready || assets_failed) return;
+    if (assets_ready || assets_failed || !std::isfinite(dt) || dt < 0) return;
     assets_elapsed += dt;
     assets_wait -= dt;
     if (assets_wait > 0) return;
@@ -401,6 +402,7 @@ struct Tracked {
     Soldier soldier; unsigned squad; unsigned id; const Loadout* spec; unsigned reapplied;
     bool unconfirmed = false;
     unsigned failures = 0;
+    float elapsed = 0;
 };
 static std::vector<Tracked> tracked;
 extern "C" int heavy_pool_role(uint32_t id) {
@@ -738,9 +740,10 @@ static void MaintainTracked(float dt) {
     static unsigned maint_slice = 0;
     unsigned bucket = (++maint_slice) & 3u;
     bool slice_frames = dt < 0.20f;
-    float eff_dt = slice_frames ? (dt * 4.0f) : dt;
+    if (!std::isfinite(dt) || dt < 0) return;
     for (size_t n = 0; n < tracked.size();) {
         if (pool_retired) return;
+        tracked[n].elapsed += dt;
         if (slice_frames && ((n & 3u) != bucket)) { ++n; continue; }
         auto& t = tracked[n];
         try {
@@ -754,7 +757,8 @@ static void MaintainTracked(float dt) {
                     continue;
                 }
             } else if (reconcile(t)) {
-                maintain(t.soldier, eff_dt);
+                maintain(t.soldier, t.elapsed);
+                t.elapsed = 0;
                 if (pool_retired) return;
                 t.failures = 0;
                 ++n;
@@ -776,6 +780,7 @@ static void MaintainTracked(float dt) {
 }
 static void Tick(HfMod*, float dt, void*) {
     if (squad_tick_busy) return;
+    if (!std::isfinite(dt) || dt < 0) dt=0;
     SquadTickScope scope;
     auto state = api->game_state(mod);
     static unsigned previous = HF_STATE_NONE;

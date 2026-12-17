@@ -1,6 +1,8 @@
 -- HD2-Addon: mods/clonedivers/chaos_invasions
 -- Session menu bridge via ModOptionsMenu + %LOCALAPPDATA%/Clonedivers/ChaosInvasions.values
 -- Plus crash-proof Stingray World.spawn_unit 3D low-altitude aircraft dive sorties (ChaosAirSorties.values)
+if rawget(_G,'ClonediversChaosBridgeLoaded') then return end
+rawset(_G,'ClonediversChaosBridgeLoaded',true)
 local rows = {
     {'enabled','ENABLE CHAOS INVASIONS',1,0,1,'Toggle cross-faction Chaos waves during missions (150s default cooldown, 45s landing grace).'},
     {'cooldown_seconds','EVENT COOLDOWN (SECONDS)',150,10,900,'Seconds between foreign Chaos waves after landing grace expires.'},
@@ -31,7 +33,7 @@ local skybox_tick = 0
 local last_skybox_payload = nil
 local sortie_poll_tick = 0
 local last_sortie_seq = 0
-local last_sortie_session = nil
+local last_sortie_session,last_sortie_raw
 local active_sortie_world = nil
 local active_sorties = {}
 -- Each surface spawn creates a distinct origins table and one persistent
@@ -106,7 +108,7 @@ local function sync_skybox_origins(dt)
         return
     end
     skybox_tick=skybox_tick+dt
-    if origin_set==origins and origin_world==fleet.world and skybox_tick<0.25 then return end
+    if origin_set==origins and origin_world==fleet.world and skybox_tick<1.0 then return end
     skybox_tick=0
     if not world_exists(s,fleet.world) or s.Application.main_world()~=fleet.world then
         clear_origins()
@@ -508,43 +510,47 @@ local function service_air_sorties(dt)
             destroy_all_sortie_units(s)
             last_sortie_session=active_session
             last_sortie_seq=0
+            last_sortie_raw=nil
         end
         local f=(active_session~=nil) and io.open(air_sorties_path,'rb') or nil
         if f then
             local raw=f:read(4096) or ''
             f:close()
-            local f_sess=tonumber(raw:match('^session=(%d+)\n'))
-            local f_state=tonumber(raw:match('\nstate=(%d+)\n'))
-            -- Only a complete header with a matching registered session token and an explicit state= line is authoritative.
-            if f_sess and f_state and f_sess==active_session then
-                if f_state~=4 then
-                    destroy_all_sortie_units(s)
-                else
-                    for serial in raw:gmatch('\ncancel=(%d+)%f[%D]') do
-                        local id=tonumber(serial)
-                        for _,a in ipairs(active_sorties) do
-                            if a.seq==id then a.cancelled=true end
+            if raw~=last_sortie_raw then
+                local f_sess=tonumber(raw:match('^session=(%d+)\n'))
+                local f_state=tonumber(raw:match('\nstate=(%d+)\n'))
+                -- Only a complete header with a matching registered session token and an explicit state= line is authoritative.
+                if f_sess and f_state and f_sess==active_session then
+                    if f_state~=4 then
+                        destroy_all_sortie_units(s)
+                    else
+                        for serial in raw:gmatch('\ncancel=(%d+)%f[%D]') do
+                            local id=tonumber(serial)
+                            for _,a in ipairs(active_sorties) do
+                                if a.seq==id then a.cancelled=true end
+                            end
                         end
-                    end
-                    for seq_s,kind,x0,y0,z0,xm,ym,zm,x1,y1,z1,dur in raw:gmatch(
-                        's=(%d+),([%w_]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+)') do
-                        local seq=tonumber(seq_s)
-                        local d=tonumber(dur)
-                        if seq and d and d>=0.4 and d<=8.0 and seq>last_sortie_seq then
-                            last_sortie_seq=seq
-                            if #active_sorties+#retiring<8 then
-                                local spawned=spawn_sortie_aircraft(s,w,{
-                                    seq=seq,kind=kind,
-                                    x0=tonumber(x0) or 0,y0=tonumber(y0) or 0,z0=tonumber(z0) or 60,
-                                    xm=tonumber(xm) or 0,ym=tonumber(ym) or 0,zm=tonumber(zm) or 35,
-                                    x1=tonumber(x1) or 0,y1=tonumber(y1) or 0,z1=tonumber(z1) or 60,
-                                    dur=d,
-                                })
-                                if spawned then active_sorties[#active_sorties+1]=spawned end
+                        for seq_s,kind,x0,y0,z0,xm,ym,zm,x1,y1,z1,dur in raw:gmatch(
+                            's=(%d+),([%w_]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+)') do
+                            local seq=tonumber(seq_s)
+                            local d=tonumber(dur)
+                            if seq and d and d>=0.4 and d<=8.0 and seq>last_sortie_seq then
+                                last_sortie_seq=seq
+                                if #active_sorties+#retiring<8 then
+                                    local spawned=spawn_sortie_aircraft(s,w,{
+                                        seq=seq,kind=kind,
+                                        x0=tonumber(x0) or 0,y0=tonumber(y0) or 0,z0=tonumber(z0) or 60,
+                                        xm=tonumber(xm) or 0,ym=tonumber(ym) or 0,zm=tonumber(zm) or 35,
+                                        x1=tonumber(x1) or 0,y1=tonumber(y1) or 0,z1=tonumber(z1) or 60,
+                                        dur=d,
+                                    })
+                                    if spawned then active_sorties[#active_sorties+1]=spawned end
+                                end
                             end
                         end
                     end
                 end
+                last_sortie_raw=raw
             end
         end
     end
@@ -601,13 +607,14 @@ local registered=false
 local function step()
     if registered then return end
     local menu=rawget(_G,'ModOptionsMenu')
-    if type(menu)~='table' or type(menu.register_option)~='function' or
-       type(menu.on_change)~='function' or type(menu.set)~='function' then return end
+    local ready=type(menu)=='table' and type(menu.register_option)=='function' and
+                type(menu.on_change)=='function' and type(menu.set)=='function'
+    if active_session and not ready then return end
     local initial=read()
     if not initial then return end
-    -- All closures retain this session token; stale UI cannot change another session.
     local session=initial.session
     active_session=session
+    if not ready then return end
     registered=true
     for _,row in ipairs(rows) do
         local key,label,default,lo,hi,description=unpack(row)
