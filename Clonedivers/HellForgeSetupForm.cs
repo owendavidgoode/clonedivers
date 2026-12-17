@@ -568,6 +568,8 @@ internal sealed class HellForgeSetupForm : Form
             catch (Exception e) when (e is not OperationCanceledException)
             {
                 accountState = new(false, false, e.Message);
+                if (retryImport && await HellForgeAccount.UnusableCaptureAfterFailureAsync(InstallationRoot) is { } unusable)
+                    ApplyAccountReview(unusable);
             }
         }
         captureBlock = block;
@@ -579,6 +581,7 @@ internal sealed class HellForgeSetupForm : Form
     async Task RunStep3ActionAsync(SetupSyncAction action)
     {
         if (InstallationRoot == null) return;
+        if (action == SetupSyncAction.Import) retryImport = true;
         busy = true;
         UpdateView();
         try
@@ -613,9 +616,8 @@ internal sealed class HellForgeSetupForm : Form
             }
             if (action is not (SetupSyncAction.Capture or SetupSyncAction.OpenManager))
             {
-                retryImport = false;
                 progress.Visible = false;
-                detail.Text = "No verified capture is available to import. " + accountState?.Message;
+                if (retryImport) detail.Text = "Could not verify your capture. Retry import. " + accountState?.Message;
                 return;
             }
             if (action == SetupSyncAction.Capture && HellForgeAccountSync.Available(InstallationRoot))
@@ -660,10 +662,11 @@ internal sealed class HellForgeSetupForm : Form
             var outcome = await HellForgeForm.ImportAccountAction(client, ct);
             ApplyAccountReview((await client.ReviewAfterImportAsync(CreateAccount(client.Root), HellForgeForm.ReviewUser, ct, outcome)).State);
         }
-        catch (Exception e) when (e is not OperationCanceledException &&
-            HellForgeAccount.MissingCaptureAfterFailure(client.Root) is { } missing)
+        catch (Exception e) when (e is not OperationCanceledException)
         {
-            ApplyAccountReview(missing);
+            progress.Visible = false;
+            if (await HellForgeAccount.UnusableCaptureAfterFailureAsync(client.Root) is not { } unusable) throw;
+            ApplyAccountReview(unusable);
             return;
         }
         if (accountState?.Imported == true)

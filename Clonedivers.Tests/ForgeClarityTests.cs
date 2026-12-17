@@ -225,6 +225,8 @@ static class ForgeClarityTests
             Task.Run(() => SetupButtonIntentTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => HomeImportIntentTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => MissingSealClearsRetry(area, check)).GetAwaiter().GetResult();
+            Task.Run(() => LocalCaptureUsabilityTests(area, check)).GetAwaiter().GetResult();
+            Task.Run(() => SetupRetryUsabilityTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => DirectSyncTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => ClassicSetupRetryTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => RetryAfterPromotionDoesNotRecapture(area, check)).GetAwaiter().GetResult();
@@ -590,6 +592,111 @@ static class ForgeClarityTests
                 typeof(WindowsForgeHost).GetField("retryImport", Members)!.GetValue(host) is false &&
                 imports == 1 && captures == 0 && managers == 0 && commands.PlayCalls == 0,
                 "missing seal " + whenMissing + " clears retry and requires explicit sync without recapture");
+        }
+    }
+
+    static async Task LocalCaptureUsabilityTests(string area, Action<bool, string> check)
+    {
+        var root = CreateForgeRoot(Path.Combine(area, "local-capture-check"));
+        var snapshot = Path.Combine(root, "account-snapshot", "default");
+        var seal = Path.Combine(snapshot, "seal.json");
+        SeedWarbondFixture(root, false);
+        async Task Check(bool unusable, string reason) =>
+            check((await HellForgeAccount.UnusableCaptureAfterFailureAsync(root) != null) == unusable,
+                "local retry check " + reason);
+        await Check(false, "keeps an intact capture");
+        using (File.Open(seal, FileMode.Open, FileAccess.Read, FileShare.None))
+            await Check(true, "rejects an unreadable seal");
+        File.WriteAllText(seal, "");
+        using (new HellForgeAccount(root).Lease())
+            await Check(false, "defers to the active account operation");
+        await Check(true, "rejects an empty seal");
+        foreach (var field in new[] { "steamAccount", "capturedUtc", "inventorySha256", "progressionSha256" })
+        {
+            SeedWarbondFixture(root, false);
+            var fields = JsonNode.Parse(File.ReadAllText(seal))!.AsObject();
+            fields.Remove(field);
+            File.WriteAllText(seal, fields.ToJsonString());
+            await Check(true, "rejects a seal without " + field);
+        }
+        foreach (var (name, text, hashField) in new[]
+        {
+            ("snapshot.json", """{"progression":false}""", ""),
+            ("real-inventory.json", """{"items":[]}""", ""),
+            ("progression.json", """{"experience":999}""", ""),
+            ("real-inventory.json", """{"items":{}}""", "inventorySha256"),
+            ("progression.json", "[]", "progressionSha256"),
+            ("progression.json", "{", "progressionSha256")
+        })
+        {
+            SeedWarbondFixture(root, false);
+            var path = Path.Combine(snapshot, name);
+            File.WriteAllText(path, text);
+            if (hashField != "")
+            {
+                var fields = JsonNode.Parse(File.ReadAllText(seal))!;
+                fields[hashField] = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
+                File.WriteAllText(seal, fields.ToJsonString());
+            }
+            await Check(true, "rejects invalid " + name + " with " + text);
+        }
+    }
+
+    static async Task SetupRetryUsabilityTests(string area, Action<bool, string> check)
+    {
+        HellForgeForm.CaptureBlockCheck = () => null;
+        HellForgeWarbonds.AnyProcessNamed = _ => false;
+        foreach (var classic in new[] { false, true })
+        foreach (var poll in new[] { false, true })
+        {
+            var label = (classic ? "Classic" : "Modern") + (poll ? " poll" : " retry click");
+            var root = CreateForgeRoot(Path.Combine(area, label));
+            SeedWarbondFixture(root, createReceipt: false);
+            Directory.CreateDirectory(Path.Combine(root, "app", "capture"));
+            File.WriteAllText(HellForgeAccountSync.ProxyPath(root), "fixture only");
+            var commands = new FakeCommands(root);
+            int imports = 0, captures = 0, managers = 0, previews = 0;
+            bool timeout = false;
+            HellForgeForm.CreateCommands = _ => commands;
+            HellForgeForm.CreateAccount = path => new HellForgeAccount(path, (_, _) =>
+            {
+                previews++;
+                if (timeout) throw new TimeoutException("Fixture preview timed out");
+                return Task.FromResult("""{"categories":{"level":{"vanilla":"1,000 XP"}}}""");
+            });
+            HellForgeForm.ImportAccountAction = (_, _) => { imports++; throw new IOException("Profile busy"); };
+            HellForgeForm.OpenManager = _ => managers++;
+            var prefs = new HellForgePreferences { InstallRoot = root, Mode = "regular", AutoPerformanceTier = false, DiscordRpcEnabled = false };
+            await using var host = classic ? null : new WindowsForgeHost(prefs)
+            {
+                IsGameProcessRunning = () => false,
+                CaptureAccountAsync = (_, _, _) => { captures++; throw new IOException("Unexpected capture"); }
+            };
+            using var wizard = classic ? new HellForgeSetupForm(root, preferences: prefs) : null;
+            SynchronizationContext.SetSynchronizationContext(null);
+            string Button() => host?.GetSetupState().PrimaryActionLabel ??
+                ((Control)typeof(HellForgeSetupForm).GetField("next", Members)!.GetValue(wizard)!).Text;
+            Task Review() => wizard != null ? (poll ? wizard.PollAsync() : wizard.ContinueAsync()) :
+                poll ? (Task)typeof(WindowsForgeHost).GetMethod("PollSetupAsync", Members)!.Invoke(host, null)! :
+                host!.TriggerSetupPrimaryActionAsync();
+            if (wizard != null) await wizard.PollAsync();
+            else
+            {
+                await (Task)typeof(WindowsForgeHost).GetMethod("RefreshAsync", Members)!.Invoke(host, null)!;
+                _ = host!.GetHomeState();
+                await host.TriggerPrimaryActionAsync();
+            }
+            check(Button() == "RETRY IMPORT" && imports == 1, label + " starts with a retryable import");
+            int before = previews;
+            timeout = true;
+            await Review();
+            check(Button() == "RETRY IMPORT" && previews == before + 1 && imports == 1,
+                label + " preserves retry after a transient preview timeout without another preview");
+            timeout = false;
+            File.WriteAllText(Path.Combine(root, "account-snapshot", "default", "seal.json"), "{");
+            await Review();
+            check(Button() == "SYNC HD2 ACCOUNT" && imports == 1 && captures == 0 && managers == 0 && commands.PlayCalls == 0,
+                label + " requires an explicit fresh sync for a corrupt seal");
         }
     }
 

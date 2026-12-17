@@ -2001,6 +2001,8 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         var account = CreateAccount(root);
         var owner = account.TryReviewOwner(HellForgeForm.ReviewUser());
         var (review, reviewed) = await HellForgeForm.ReviewAccountAsync(account, ct);
+        if (!reviewed && retryImport && await HellForgeAccount.UnusableCaptureAfterFailureAsync(root) is { } unusable)
+            (review, reviewed) = (unusable, true);
         ct.ThrowIfCancellationRequested();
         if (!OwnsSetup(generation, root)) return null;
         if (owner == account.TryReviewOwner(HellForgeForm.ReviewUser()))
@@ -2202,8 +2204,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
     void ApplySetupAccountReview(HellForgeAccountState state, bool reviewed = true)
     {
         lastAccount = state;
-        // An unsuccessful preview also reports Captured=false. Only a completed
-        // review can retire the retry and offer a separate fresh sync click.
+        // An unsuccessful preview alone cannot retire the retry.
         if (!retryImport || !reviewed || state.Captured) return;
         retryImport = syncRequested = warbondsPending = false;
         lastAccountOwner = lastAccountFingerprint = null;
@@ -2225,8 +2226,8 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         {
             setupDetail = e.Message;
             if (retryImport && e is not OperationCanceledException &&
-                HellForgeAccount.MissingCaptureAfterFailure(root) is { } missing)
-                ApplySetupAccountReview(missing);
+                await HellForgeAccount.UnusableCaptureAfterFailureAsync(root) is { } unusable)
+                ApplySetupAccountReview(unusable);
             return;
         }
         finally

@@ -285,12 +285,14 @@ public sealed class HellForgeAccount
     {
         sealBytes = null;
         using var info = JsonDocument.Parse(metadata);
-        if (info.RootElement.ValueKind != JsonValueKind.Object ||
-            !info.RootElement.TryGetProperty("progression", out var flag) || flag.ValueKind != JsonValueKind.True) return null;
+        if (!HasProgression(info.RootElement)) return null;
         // This identifies a capture; it never substitutes for the official backend's account/PC seal verification.
         sealBytes = ReadSeal(seal);
         return CaptureKeyFromHashes(SHA256.HashData(inventory), SHA256.HashData(progression), SHA256.HashData(sealBytes));
     }
+
+    static bool HasProgression(JsonElement metadata) => metadata.ValueKind == JsonValueKind.Object &&
+        metadata.TryGetProperty("progression", out var flag) && flag.ValueKind == JsonValueKind.True;
 
     static byte[] ReadSeal(Stream seal)
     {
@@ -406,6 +408,17 @@ public sealed class HellForgeAccount
         return JsonDocument.Parse(reader.ReadToEnd());
     }
 
+    static (ulong Id, DateTimeOffset Utc) SealIdentity(JsonElement seal)
+    {
+        if (seal.ValueKind != JsonValueKind.Object ||
+            !seal.TryGetProperty("steamAccount", out var owner) || owner.ValueKind != JsonValueKind.String ||
+            !ulong.TryParse(owner.GetString(), NumberStyles.None, CultureInfo.InvariantCulture, out var id) || id == 0 ||
+            !seal.TryGetProperty("capturedUtc", out var captured) || captured.ValueKind != JsonValueKind.String ||
+            !captured.TryGetDateTimeOffset(out var utc) || utc == default)
+            throw new InvalidDataException("The verified account capture has incomplete identity metadata. Sync again.");
+        return (id, utc);
+    }
+
     async Task<VerifiedCapture?> InspectAsync(CancellationToken ct, Stage? import = null)
     {
         Checked(profile, "profile.json");
@@ -423,10 +436,7 @@ public sealed class HellForgeAccount
             throw new InvalidDataException("HellForge returned an incomplete account review. Sync again to capture progression.");
         // The identity and timestamp must come from the same bytes as the reviewed digest.
         using var seal = ParseSeal(bytes);
-        if (!seal.RootElement.TryGetProperty("steamAccount", out var owner) || owner.ValueKind != JsonValueKind.String ||
-            !ulong.TryParse(owner.GetString(), NumberStyles.None, CultureInfo.InvariantCulture, out var id) || id == 0 ||
-            !seal.RootElement.TryGetProperty("capturedUtc", out var captured) || !captured.TryGetDateTimeOffset(out var utc) || utc == default)
-            throw new InvalidDataException("The verified account capture has incomplete identity metadata. Sync again.");
+        var (id, utc) = SealIdentity(seal.RootElement);
         if (CaptureKey() != key || CaptureKey(stage.SnapshotPath, out _) != key)
             throw new InvalidDataException("The account capture changed during verification. Retry after sync finishes.");
         var account = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("Clonedivers account v1:" + id.ToString(CultureInfo.InvariantCulture)))).ToLowerInvariant();
@@ -665,18 +675,48 @@ public sealed class HellForgeAccount
         var state = State(capture, ReadReceipt(), pending);
         if (!state.Imported) throw new InvalidOperationException(state.Message);
     }
-    // After a failed import, distinguish a vanished capture from a busy profile or
-    // uncertain commit without launching another backend preview.
-    internal static HellForgeAccountState? MissingCaptureAfterFailure(string root)
+
+    // Retry routing only. Intact files still require official verification. If another
+    // operation holds the lease, leave retry available until we can inspect the files.
+    internal static Task<HellForgeAccountState?> UnusableCaptureAfterFailureAsync(string root) => Task.Run<HellForgeAccountState?>(() =>
     {
         try
         {
             var account = new HellForgeAccount(root);
             using var review = account.Lease(review: true);
-            return SnapshotFiles.Any(name => Absent(FileSafety.Child(account.snapshot, name)))
-                ? new(false, false, account.MissingCaptureMessage()) : null;
+            if (account.LocalCaptureIntact()) return null;
+            return new(false, false, "No verified capture is available to import. Start a new sync to continue.");
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { return null; }
+    });
+
+    bool LocalCaptureIntact()
+    {
+        try
+        {
+            using var metadata = JsonDocument.Parse(File.ReadAllBytes(Checked(snapshot, "snapshot.json", 64 * 1024)));
+            if (!HasProgression(metadata.RootElement)) return false;
+            using var seal = ParseSeal(File.ReadAllBytes(Checked(snapshot, "seal.json", 64 * 1024)));
+            SealIdentity(seal.RootElement);
+            return Matches("real-inventory.json", "inventorySha256", inventory: true) &&
+                   Matches("progression.json", "progressionSha256", inventory: false);
+
+            bool Matches(string name, string hashField, bool inventory)
+            {
+                if (!seal.RootElement.TryGetProperty(hashField, out var hash) || hash.ValueKind != JsonValueKind.String)
+                    return false;
+                var bytes = File.ReadAllBytes(Checked(snapshot, name));
+                if (!Convert.ToHexString(SHA256.HashData(bytes)).Equals(hash.GetString(), StringComparison.OrdinalIgnoreCase))
+                    return false;
+                using var payload = JsonDocument.Parse(bytes);
+                return payload.RootElement.ValueKind == JsonValueKind.Object &&
+                       (!inventory || payload.RootElement.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array);
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
+        {
+            return false;
+        }
     }
 
     string MissingCaptureMessage()
