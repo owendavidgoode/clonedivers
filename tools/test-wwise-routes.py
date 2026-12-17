@@ -174,6 +174,57 @@ class RoutingCases(unittest.TestCase):
         self.assertEqual(result["counts"]["silentVoEvents"], 1)
         self.assertEqual(result["counts"]["deadEvents"], 1)
 
+    def test_stock_silent_action_cannot_become_a_random_choice(self):
+        media = {98: T.wem(pcm=True), 99: T.silent_wem(pcm=True)}
+
+        def bank(moved, keep_direct=False):
+            nodes = [
+                T.make_container_node(5, 11, child_ids=(12, 13) if moved else (12,)),
+                T.make_sound_node(12, 98, len(media[98]), plugin=T.B.PLUGIN_PCM, parent_id=11),
+                T.make_sound_node(13, 99, len(media[99]), plugin=T.B.PLUGIN_PCM,
+                                  parent_id=11 if moved else 0),
+                T.make_play_action_node(20, 11),
+            ]
+            actions = [20]
+            if not moved or keep_direct:
+                nodes.append(T.make_play_action_node(21, 13))
+                actions.append(21)
+            return T.build_graph_bank(nodes + [T.make_event_node(30, actions)], media)
+
+        audit = T.AudibilityGateTests().audit
+        stock = bank(False)
+        self.assertTrue(audit(stock, stock)["passed"])
+        for keep_direct in (False, True):
+            with self.subTest(keep_direct=keep_direct):
+                moved = bank(True, keep_direct)
+                self.assertTrue(audit(moved, moved)["passed"])
+                result = audit(stock, moved)
+                self.assertFalse(result["passed"])
+                self.assertEqual(result["counts"]["mutedBranches"], 1)
+                self.assertEqual(result["samples"]["mutedBranches"][0]["child"], 13)
+                self.assertEqual(result["counts"]["silentVoEvents"], 1)
+
+    def test_stock_silence_tracks_intermediate_switch_branch(self):
+        media = {98: T.wem(pcm=True), 99: T.silent_wem(pcm=True)}
+
+        def bank(branch):
+            return T.build_graph_bank([
+                T.make_container_node(6, 11, child_ids=(12, branch)),
+                T.make_sound_node(12, 98, len(media[98]), plugin=T.B.PLUGIN_PCM, parent_id=11),
+                T.make_container_node(7, branch, parent_id=11, child_ids=(14,)),
+                T.make_container_node(7, 14, parent_id=branch, child_ids=(13,)),
+                T.make_sound_node(13, 99, len(media[99]), plugin=T.B.PLUGIN_PCM, parent_id=14),
+                T.make_play_action_node(20, 11), T.make_event_node(30, [20]),
+                T.make_play_action_node(21, 14), T.make_event_node(31, [21])], media)
+
+        # Only event 30 crosses the changed branch. Event 31 still plays 14 directly.
+        result = T.AudibilityGateTests().audit(bank(15), bank(16))
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["counts"]["mutedBranches"], 1)
+        self.assertEqual(result["samples"]["mutedBranches"][0]["child"], 16)
+        self.assertEqual(result["counts"]["silentVoEvents"], 1)
+        self.assertEqual(result["samples"]["silentVoEvents"][0]["event"], "0x0000001e")
+
     def test_random_vo_redirect_to_silent_native_stream(self):
         audible = T.wem(pcm=True, payload=struct.pack("<h", 4096) * 16)
         silent = T.silent_wem(pcm=True)

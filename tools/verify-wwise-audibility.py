@@ -344,16 +344,38 @@ def resolve_blob_index(needed: dict[str, int], blob_roots: list[Path]) -> dict[s
     return resolved
 
 
+def event_media_paths(graph, event):
+    """Retain each Play action and typed branch chain, even for a shared leaf."""
+    paths = defaultdict(set)
+    for action in graph["events"].get(event, ()):
+        target = graph["play_actions"].get(action)
+        if target is None:
+            continue
+        # v154 children have one direct parent. Guard cycles per action,
+        # never across actions that independently reach the same sound.
+        seen = set()
+        stack = [(target, ())]
+        while stack:
+            node, prefix = stack.pop()
+            if node in seen:
+                continue
+            seen.add(node)
+            path = prefix + ((node, graph["kinds"].get(node)),)
+            sound = graph["sounds_by_oid"].get(node)
+            if sound is None:
+                stack.extend((child, path) for child in reversed(graph["children_of"].get(node, ())))
+            elif sound["plugin"] & 15 == 1:
+                paths[node].add((action, path))
+    return paths
+
+
 def unresolved_plays(graph, event):
     """Keep opaque Play branches visible even alongside resolved siblings."""
     unresolved = {}
     for action in graph["events"].get(event, ()):
         target = graph["play_actions"].get(action)
-        if action in graph["kinds"]:
-            if graph["kinds"][action] != 3:
-                raise ValueError(f"Event {event} references non-action {action}")
-            if target is None:  # Non-Play or bus action validated during HIRC parsing.
-                continue
+        if target is None and action in graph["kinds"]:
+            continue  # Non-Play or bus action validated during HIRC parsing.
         if target is None or not B.subtree_media_sounds(target, graph["children_of"], graph["sounds_by_oid"]):
             unresolved[action] = tuple(
                 (key, graph["kinds"].get(key), graph["payloads"].get(key))
@@ -691,28 +713,24 @@ def audit_audio_stack(
                         {"sound": oid, "stype": s["stype"], "media": s["src_id"], "state": sound_state.get(oid)}
                     )
 
-        # A healthy sibling must not hide a dead choice inside an active
-        # random/switch container. Entire parallel layers may be muted.
-        for parent, children in ng["children_of"].items():
-            if ng["kinds"].get(parent) not in (5, 6):
-                continue
-            branches = {
-                child: {sound_state[leaf] for leaf in B.subtree_media_sounds(
-                    child, ng["children_of"], ng["sounds_by_oid"]
-                )}
-                for child in children
-            }
-            if not any(states & {"CUST_AUD", "VAN_AUD"} for states in branches.values()):
-                continue
-            for child, states in branches.items():
-                if "SILENT_MUTE" in states and "CUST_AUD" not in states:
-                    muted_branches.append({"bank": bname, "patch": pname, "container": parent, "child": child})
-
+        # Silence belongs to a route, not globally to a sound. A direct Play
+        # can coexist with a newly silent random choice on the same event.
         event_rows = {}
+        moved_choices = set()
         for ev_id in sorted(ng["events"].keys() | sg["events"].keys()):
-            lvs = B.event_media_sounds(ev_id, ng["events"], ng["play_actions"], ng["children_of"], ng["sounds_by_oid"])
+            current = event_media_paths(ng, ev_id)
+            stock = event_media_paths(sg, ev_id)
+            lvs = event_rows[ev_id] = list(current)
+            moved_silence = set()
+            for leaf, paths in current.items():
+                if sound_state[leaf] != "STOCK_SILENT":
+                    continue
+                for _, path in paths.difference(stock.get(leaf, ())):
+                    moved_silence.add(leaf)
+                    for (parent, kind), (child, _) in zip(path, path[1:]):
+                        if kind in (5, 6):
+                            moved_choices.add((parent, child))
 
-            event_rows[ev_id] = lvs
             opaque = unresolved_plays(ng, ev_id)
             previous = unresolved_plays(sg, ev_id)
             if opaque or previous:
@@ -722,14 +740,12 @@ def audit_audio_stack(
                 else:
                     native_opaque.append(record)
             # Native silence is exempt only on the original event routes.
-            stock_leaves = set()
+            n_sil = len(moved_silence) + sum(sound_state[x] == "SILENT_MUTE" for x in lvs)
             if ev_id in sg["events"]:
-                c_lvs = B.event_media_sounds(ev_id, sg["events"], sg["play_actions"], sg["children_of"], sg["sounds_by_oid"])
-                stock_leaves.update(c_lvs)
                 stk_audible = False
-                for cs_oid in c_lvs:
+                for cs_oid in stock:
                     if sound_state.get(cs_oid) == "STOCK_SILENT":
-                        continue  # Same stock event, sound and verified silent media route.
+                        continue  # The original media was silent. Changed paths count in n_sil.
                     cs = sg["sounds_by_oid"][cs_oid]
                     if cs["stype"] != 0:
                         stk_audible = True
@@ -738,16 +754,13 @@ def audit_audio_stack(
                     if cek not in sm or not B.is_silent_wem(sm[cek], peaks):
                         stk_audible = True
                         break
-                if (not stk_audible and stock_leaves.issuperset(lvs)
-                        and not any(sound_state.get(x) == "SILENT_MUTE" for x in lvs)):
+                if not stk_audible and stock.keys() >= current.keys() and not n_sil:
                     continue
             elif not lvs:
                 continue
 
             n_cust = sum(1 for x in lvs if sound_state.get(x) == "CUST_AUD")
             n_van = sum(1 for x in lvs if sound_state.get(x) == "VAN_AUD")
-            n_sil = sum(1 for x in lvs if sound_state.get(x) == "SILENT_MUTE" or
-                        (x not in stock_leaves and sound_state.get(x) == "STOCK_SILENT"))
 
             if n_cust + n_van == 0:
                 rec = {"bank": bname, "patch": pname, "event": f"0x{ev_id:08x}", "leaves": len(lvs), "silent": n_sil}
@@ -763,6 +776,23 @@ def audit_audio_stack(
                     silent_vo_events.append(
                         {"bank": bname, "patch": pname, "event": f"0x{ev_id:08x}", "leaves": len(lvs), "silent": n_sil}
                     )
+
+        # A healthy sibling must not hide a dead choice inside an active
+        # random/switch container. Entire parallel layers may be muted.
+        for parent, children in ng["children_of"].items():
+            if ng["kinds"].get(parent) not in (5, 6):
+                continue
+            branches = {
+                child: {sound_state[leaf] for leaf in B.subtree_media_sounds(
+                    child, ng["children_of"], ng["sounds_by_oid"]
+                )}
+                for child in children
+            }
+            audible = any(states & {"CUST_AUD", "VAN_AUD"} for states in branches.values())
+            for child, states in branches.items():
+                if ((parent, child) in moved_choices or
+                        (audible and "SILENT_MUTE" in states and "CUST_AUD" not in states)):
+                    muted_branches.append({"bank": bname, "patch": pname, "container": parent, "child": child})
 
         routing.bank(bid, bname, pname, ng, sound_routes, sound_state, event_rows)
 
