@@ -1305,6 +1305,27 @@ internal static class Milestone1CoreTests
             redacted + " " + redacted + "]", omitted + " " + next + "[query omitted]]");
         foreach (string q in new[] { "\"", "'", "\\\"", "\\u0022" })
         {
+            Expect($"msg={q}foo password={q} status=Canary YWI={q}{q}", $"msg={q}foo [redacted-credential]{q}");
+            Expect($"msg={q}password={q} status=Canary YWI={q}{q}", $"msg={q}[redacted-credential]{q}");
+            Expect($"msg={q}error Negotiate password= YWI={q} status=401,detail={q}{q}",
+                $"msg={q}error Negotiate [redacted-credential]{q} status=401,detail={q}{q}");
+            Expect($"msg={q}foo token:{q} code: Canary YWI={q}{q} status=401", $"msg={q}foo [redacted-credential]{q} status=401");
+            foreach (string separator in new[] { ",", ";", " ", ", ", "; " })
+            {
+                string tail = $"{q} status=401{separator}detail={q}offline{q}";
+                Expect($"msg={q}error Negotiate password= YWI=" + tail, $"msg={q}error Negotiate [redacted-credential]" + tail);
+                Expect($"msg={q}error Negotiate token=" + tail, $"msg={q}error Negotiate [redacted]" + tail);
+            }
+            Expect(url + $"ids=[{q}see https://b/p YWI={q}]&code=Canary", redacted, omitted);
+            Expect(url + $"filter={{{q}ids{q}:[{q}see https://b/p YWI={q}, {q}other{q}]}}&code=Canary", redacted, omitted);
+            Expect(url + $"ids=[{q}see https://b/p?x=1 YWI={q}]&code=Canary", redacted, omitted);
+            Expect(url + $"ids=[{q}see https://b/p?x={q}]&code=Canary", redacted, omitted);
+            Expect(url + $"ids=[{q}private crash: retained https://b/?ids=[{q}]{q}]&code=Canary",
+                redacted + " crash: retained " + redacted, omitted + " crash: retained https://b/?[query omitted]");
+            Expect(url + $"ids=[{q}private crash: retained https://b/?ids=[{q}]text{q}]&code=Canary",
+                redacted + " crash: retained " + redacted, omitted + " crash: retained https://b/?[query omitted]");
+            Expect(url + $"ids=[{q}private crash: retained https://b/?ids=[{q},two{q}]&code=Canary",
+                redacted + " crash: retained " + redacted, omitted + " crash: retained https://b/?[query omitted]");
             foreach (string sibling in new[] { "status=401", "code: 401", "status=401 retry=0" })
             {
                 string tail = $"{q} {sibling} detail={q}offline{q}";
@@ -1352,6 +1373,11 @@ internal static class Milestone1CoreTests
         }
         Expect(url + "ids=[\"Canary crash: still private\"] error: boom", redacted + " error: boom", omitted + " error: boom");
         Expect(url + "name=\"Canary crash: still private\" error: boom", redacted + " error: boom", omitted + " error: boom");
+        foreach (string suffix in new[] { ".", "!", "?", ",", ";", ")", ")." })
+        {
+            Expect(url + "name='SampleVal msg=''" + suffix, redacted + " msg=''" + suffix, omitted + " msg=''" + suffix);
+            Expect(url + "name='SampleVal still private'" + suffix, redacted + suffix, omitted + suffix);
+        }
         foreach (string suffix in new[] { ",", ";", ":", "!", "?", ")", "]", "}", ").", "\"", "'", "\\\"", "\\u0022" })
             Expect(url + "name=\"SampleVal crash: still private\"" + suffix, redacted + suffix, omitted + suffix);
         Expect(url + "name=\"SampleVal crash: still private\"&code=SampleVal", redacted, omitted);

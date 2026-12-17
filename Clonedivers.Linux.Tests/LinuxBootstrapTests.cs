@@ -43,8 +43,28 @@ internal static class LinuxBootstrapTests
               LinuxSupport.Redact(callback + "filter={ \"name\":\"Canary Two") == omitted &&
               LinuxSupport.Redact(callback + "filter={\"id\":1, error: boom") == omitted + ", error: boom",
               "Linux support keeps diagnostics outside incomplete query containers");
+        foreach (string suffix in new[] { ".", "!", "?", ",", ";", ")", ")." })
+            check(LinuxSupport.Redact(callback + "name='SampleVal msg=''" + suffix) == omitted + " msg=''" + suffix &&
+                  LinuxSupport.Redact(callback + "name='SampleVal still private'" + suffix) == omitted + suffix,
+                  $"Linux support distinguishes empty diagnostic fields from quoted query values before {suffix}");
         foreach (string q in new[] { "\"", "'", "\\\"", "\\u0022" })
         {
+            check(LinuxSupport.Redact($"msg={q}foo password={q} status=Canary YWI={q}{q}\ncrash: retained") ==
+                      "[sensitive line omitted]\ncrash: retained" &&
+                  LinuxSupport.Redact($"msg={q}foo ticket={q} status=Canary YWI={q}{q}") == "[sensitive line omitted]",
+                  $"Linux support consumes inner {q} secrets containing assignment-like text");
+            foreach (string separator in new[] { ",", ";", " " })
+            {
+                string tail = $"{q} status=401{separator}detail={q}offline{q}";
+                check(LinuxSupport.Redact($"msg={q}error Negotiate password= YWI=" + tail) == "[sensitive line omitted]" &&
+                      LinuxSupport.Redact($"msg={q}error Negotiate token=" + tail) == $"msg={q}error Negotiate [redacted]" + tail,
+                      $"Linux support preserves {q} sibling fields separated by '{separator}' after padded credentials");
+            }
+            check(LinuxSupport.Redact(callback + $"ids=[{q}see https://b/p YWI={q}]&code=Canary") == omitted &&
+                  LinuxSupport.Redact(callback + $"filter={{{q}ids{q}:[{q}see https://b/p?x=1 YWI={q}]}}&code=Canary") == omitted &&
+                  LinuxSupport.Redact(callback + $"ids=[{q}private crash: retained https://b/?ids=[{q}]{q}]&code=Canary") ==
+                      omitted + " crash: retained https://b/?[query omitted]",
+                  $"Linux support keeps URLs inside balanced {q} query elements private and separates a later query");
             check(LinuxSupport.Redact($"msg={q}error Negotiate password= YWI={q} status=401 detail={q}offline{q}\ncrash: retained") ==
                       "[sensitive line omitted]\ncrash: retained",
                   $"Linux support removes a padded credential before unquoted and {q} sibling fields");
