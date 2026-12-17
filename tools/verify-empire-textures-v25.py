@@ -50,6 +50,23 @@ def stats(parts: tuple) -> list:
     return result
 
 
+def verify_streamed_cap(source, candidate, cap, floor, codec):
+    """Check an overlay against the original uncapped surface and its sampler format."""
+    before = V.check(source)
+    actual = V.check(candidate)
+    long_edge = max(before["width"], before["height"])
+    dims = tuple(max(1, round(before[d]*cap/long_edge)) for d in ("width", "height"))
+    V.require(long_edge > cap and (actual["width"], actual["height"]) == dims, "wrong cap")
+    V.require(actual["mips"] == cap.bit_length() and max(actual["resident"]) == floor,
+              "wrong resident floor or mip count")
+    V.require(actual["streamBytes"] and candidate[0][:4] == source[0][:4], "stream identity")
+    V.require(before["dxgi"] == actual["dxgi"] or
+              (before["dxgi"] in (71, 77) and actual["dxgi"] == 98), "changed sampler")
+    expected = builder.exact_cap(source, cap, codec)
+    V.require(candidate[1] == expected[2], "resampled mip bytes")
+    return actual
+
+
 def inspect_triplet(path: Path, original: dict, tier: str, records: dict, actions: dict,
                     totals: Counter, codec) -> None:
     rows = V.archive(path)

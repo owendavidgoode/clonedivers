@@ -61,6 +61,30 @@ def encode_chain(raw, image, target, proc):
     return V.resident(raw, w, h, count, target, bytes(output))
 
 
+def stream_chain(parts, floor):
+    """Emit a full single-layer chain plus its duplicate resident GPU tail."""
+    raw, stream, gpu = parts
+    meta = V.check(parts)
+    V.require(not stream and meta["layers"] == 1 and floor > 0, "expected resident single surface")
+    levels = V.levels(raw)
+    first = next((j for j, (w, h, _) in enumerate(levels) if max(w, h) <= floor), None)
+    V.require(first is not None, "incomplete resident tail")
+    if not first:
+        return parts
+    head = bytearray(raw)
+    head[4:192] = bytes(188)
+    struct.pack_into("<II", head, 4, 1 if V.u(raw, 0) else 2, first)
+    offset = 0
+    for j, (w, h, size) in enumerate(levels):
+        struct.pack_into("<IHHI", head, 16+12*j, len(gpu)-offset, w, h,
+                         offset+size if j+1 < len(levels) else 0)
+        offset += size
+    if meta["dxgi"] in V.BLOCK:
+        struct.pack_into("<I", head, 200, V.u(raw, 200) & ~0x80000)
+        struct.pack_into("<I", head, 212, 0)
+    return bytes(head), gpu, gpu[sum(level[2] for level in levels[:first]):]
+
+
 def exact_cap(parts, limit, proc):
     raw, stream, gpu = parts
     w, h, _, fmt, layers = V.dimensions(raw)

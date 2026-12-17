@@ -59,6 +59,19 @@ class TextureTests(unittest.TestCase):
         self.assertEqual((blue, alpha), (90, 128))
         self.assertEqual(B.scale(image, (1, 1), False).getpixel((0, 0)), (192, 128, 90, 128))
 
+    def test_streamed_overlay_readback(self):
+        verify = importlib.import_module("verify-empire-textures-v25")
+        original = B.encode_chain(fixture()[0], Image.new("RGBA", (19, 19), (0, 3, 9, 4)), 28, None)
+        parts = B.stream_chain(B.exact_cap(original, 8, None), 2)
+        self.assertEqual(verify.verify_streamed_cap(original, parts, 8, 2, None)["resident"], (2, 2))
+        bad = (parts[0], b"x"+parts[1][1:], parts[2])
+        with self.assertRaisesRegex(ValueError, "mip bytes"):
+            verify.verify_streamed_cap(original, bad, 8, 2, None)
+        with self.assertRaisesRegex(ValueError, "resident floor"):
+            verify.verify_streamed_cap(original, parts, 8, 4, None)
+        with self.assertRaisesRegex(ValueError, "single surface"):
+            B.stream_chain(fixture(2), 2)
+
     def test_array_tail_is_layer_local(self):
         raw,stream,gpu = V.cap(fixture(2),4)
         self.assertEqual(gpu,bytes(range(64,112))+bytes(range(176,224)))
