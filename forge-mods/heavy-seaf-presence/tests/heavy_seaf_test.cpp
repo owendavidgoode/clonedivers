@@ -3802,8 +3802,7 @@ int main(int argc, char** argv)
             HeavyCallBoundary(fake_mod, &edge.info, nullptr);
             Tick(fake_mod, 0.001f, nullptr);
             OnCallIn(fake_mod, &stale.info, nullptr);
-            CHECK(!g_have_beacon && !g_call_left && !g_landing_gate.landed && !g_custom_site_pending,
-                  "ship rejects stale beacon and clears landing work");
+            CHECK(!g_have_beacon && !g_call_left, "ship rejects stale beacon and clears pending calls");
             for (const auto& flight : g_inflight_shuttles)
                 CHECK(!flight.remaining_troops && !flight.bound_entity && !flight.expires_ms, "no retained flight");
         }

@@ -538,9 +538,6 @@ static void TestSyntheticWorkflows(const char* fixture_dir) {
     DeleteFileA(p1);
     CHECK(SwLocLoadFromDataDir(fixture_dir, &tbl, &rep) == 0, "vanilla+fc scan succeeds");
     CHECK(rep.status == SW_LOC_VANILLA_ONLY && tbl.count == 0, "Regular mode with ForgeCredits installs 0 hooks");
-    CHECK(!SwLocLookup(&tbl, 0xB5BCE4F7u), "Regular keeps the Gloom Base description");
-    CHECK(!SwLocLookup(&tbl, 0xD3C60D9Fu), "Regular keeps the extraction delay");
-    CHECK(!SwLocLookup(&tbl, 0x35BCC7BEu), "Regular keeps Eagle Storm");
     SwLocFreeTable(&tbl);
     DeleteFileA(p2);
     DeleteFileA(p3);

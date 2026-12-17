@@ -21,6 +21,9 @@
 static int g_tests_run = 0;
 static int g_tests_failed = 0;
 
+/* SpawnReqDetour tries the largest read first. */
+enum { MOCK_SPAWN_INFO_SIZE = 0x2000 };
+
 #define TEST_CHECK(cond, msg) do { \
     g_tests_run++; \
     if (!(cond)) { \
@@ -351,7 +354,10 @@ static void InitHashHeader(uint8_t* hdr, uint8_t* buckets, uint32_t cap)
 static void PutHashEntry(uint8_t* buckets, uint32_t cap, uint32_t key, uint32_t val)
 {
     uint32_t slot = key % cap;
-    while (*(uint32_t*)(buckets + slot * 8u) != 0xFFFFFFFFu && *(uint32_t*)(buckets + slot * 8u) != key) {
+    for (;;) {
+        uint32_t current;
+        memcpy(&current, buckets + slot * 8u, sizeof current);
+        if (current == UINT32_MAX || current == key) break;
         slot = (slot + 1u) % cap;
     }
     memcpy(buckets + slot * 8u, &key, 4);
@@ -535,7 +541,7 @@ static void test_coop_hotjoin_authority_netid_attach_and_swap(const char* dir, s
     TEST_CHECK(g_avatar == 0x7001u, "resolved true Helldiver avatar 0x7001 in co-op slot 2, ignoring Player entity 0x9999");
 
     /* 2. Remote teammate spawns a P-4 Senator (authority == 0) -> MUST BE IGNORED! */
-    uint8_t remote_info[0x200];
+    uint8_t remote_info[MOCK_SPAWN_INFO_SIZE];
     memset(remote_info, 0, sizeof(remote_info));
     remote_info[0] = 0; /* remote authority */
     uint32_t remote_net = 0x111u, out_id = 0u;
@@ -544,7 +550,7 @@ static void test_coop_hotjoin_authority_netid_attach_and_swap(const char* dir, s
     TEST_CHECK(g_spawn_calls == 1 && g_probeEntity == 0u, "remote teammate secondary spawn ignored");
 
     /* 3. Local primary weapon spawns (authority == 1, AR-23 Liberator) -> MUST BE IGNORED! */
-    uint8_t local_info[0x200];
+    uint8_t local_info[MOCK_SPAWN_INFO_SIZE];
     memset(local_info, 0, sizeof(local_info));
     local_info[0] = 1;
     uint32_t pistol_net = 0x333u;
@@ -763,7 +769,7 @@ static void test_pending_copy_lifetime(const char* dir)
         SetupHarness(dir, "machete");
         HfPlayerEvent ev = {{sizeof(ev), HF_ON_PLAYER_SPAWN, 1}, 0xAABBCCDDEEFF0011ULL, 0x9999u, 1u};
         if (fault != 4) g_ls_pspawn(mod, (const HfEventInfo*)&ev, NULL);
-        uint8_t info[0x200] = {1};
+        uint8_t info[MOCK_SPAWN_INFO_SIZE] = {1};
         uint32_t net = 0x333u, out = 0;
         memcpy(info + 4, &net, 4);
         SpawnReqDetour((uintptr_t)&out, 0x8D3D52A3B2F19402ULL, (uintptr_t)info, 0, 0, 0);
@@ -812,7 +818,7 @@ static void test_h3c_h3d_failed_spawn_and_failed_attach_recovery(const char* dir
     g_ls_pspawn((HfMod*)&g_mod_inst, (const HfEventInfo*)&pev, NULL);
     TEST_CHECK(g_avatar == 0x7001u, "resolved initial avatar");
 
-    uint8_t local_info[0x200];
+    uint8_t local_info[MOCK_SPAWN_INFO_SIZE];
     memset(local_info, 0, sizeof(local_info));
     local_info[0] = 1;
     uint32_t pistol_net = 0x333u, out_id = 0u;
@@ -1014,10 +1020,9 @@ static void test_wilderness_preload_and_residency_gated_deferred_spawn(const cha
     g_ls_pspawn((HfMod*)&g_mod_inst, (const HfEventInfo*)&pev, NULL);
     TEST_CHECK(g_avatar == 0x7001u, "avatar 0x7001 spawned on wilderness map");
 
-    /* Stack-allocated SpawnInfo + 0x900-byte stack context that we will WIPE right after SpawnReqDetour returns
-     * to prove deferred spawn never reads dangling caller stack memory! */
-    uint8_t stack_ctx[0x900];
-    uint8_t stack_info[0x200];
+    /* Wipe both buffers after the hook returns to check the deferred copy. */
+    uint8_t stack_ctx[0x1000];
+    uint8_t stack_info[MOCK_SPAWN_INFO_SIZE];
     memset(stack_ctx, 0x5Au, sizeof(stack_ctx));
     memset(stack_info, 0, sizeof(stack_info));
     stack_info[0] = 1u;
@@ -1160,7 +1165,7 @@ static void test_finding2_multimission_external_ref_unload_recovery(const char* 
     SetMockEnginePkgPartState(machete_pkgs[0], 0u, 2u);
     g_auto_resident_on_req = 0; /* g_pkgReq will start streaming (state = 2) */
 
-    uint8_t stack_info[0x200];
+    uint8_t stack_info[MOCK_SPAWN_INFO_SIZE];
     memset(stack_info, 0, sizeof(stack_info));
     stack_info[0] = 1u;
     uint32_t pistol_net = 0x444u, out_id = 0u;
@@ -1601,7 +1606,7 @@ static void test_melee_mission_soak(const char* dir)
         TEST_CHECK(g_armed && g_avatar == 0x7001 && g_pkgDone, "rearmed on reused avatar");
         TEST_CHECK(g_sessionHeldCount == 9 && g_pkg_calls == 9, "one session hold per machete package");
         g_next_spawn_id = 501;
-        uint8_t info[0x200] = {0};
+        uint8_t info[MOCK_SPAWN_INFO_SIZE] = {0};
         uint32_t out = 0, net = 0x333;
         memcpy(info + 4, &net, sizeof net);
         SpawnReqDetour((uintptr_t)&out, 0x8D3D52A3B2F19402ULL, (uintptr_t)info, 0, 0, 0);
