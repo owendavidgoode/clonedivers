@@ -61,13 +61,14 @@ public static class HellForgeAccountSync
             !AccountSyncTracker.CleanupPending(HellForgeAccount.CaptureBlock()))
             throw new InvalidOperationException("Cleanup requires an idle game and an interrupted capture.");
         var handles = new List<FileStream>();
+        Process? process = null;
         try
         {
-            using var process = StartElevated(root, CleanupStartInfo(proxy), VerifyProxy(root, handles), ct);
+            process = StartElevated(root, CleanupStartInfo(proxy), VerifyProxy(root, handles), ct);
             await WaitForProxyAsync(() => process.HasExited, CleanupTimeout);
             VerifyCleanup(process.ExitCode, HellForgeAccount.CaptureBlock());
         }
-        finally { foreach (var handle in handles) handle.Dispose(); }
+        finally { _ = DisposeOrRetainProxy(process, handles); }
     }, ct);
 
     internal static void VerifyCleanup(int exitCode, string? block)
@@ -253,27 +254,30 @@ public static class HellForgeAccountSync
         }
         finally
         {
-            bool proxyAlive = process != null;
-            int? proxyPid = null;
-            if (process != null)
-            {
-                try { proxyPid = process.Id; }
-                catch (Exception e) when (e is InvalidOperationException or Win32Exception) { }
-                try { proxyAlive = !process.HasExited; }
-                catch (Exception e) when (e is InvalidOperationException or Win32Exception) { proxyAlive = true; }
-            }
-            if (proxyAlive && process != null)
-            {
-                _ = RetainUntilProxyExit(process, proxyPid, handles);
-                CleanAttempts(snapshots, logs, name, exitCode, keepEvidence: true, keepStage: true);
-            }
-            else
-            {
-                process?.Dispose();
-                foreach (var handle in handles) handle.Dispose();
-                CleanAttempts(snapshots, logs, name, exitCode, keepEvidence);
-            }
+            bool retained = DisposeOrRetainProxy(process, handles) != null;
+            CleanAttempts(snapshots, logs, name, exitCode, keepEvidence: retained || keepEvidence, keepStage: retained);
         }
+    }
+
+    internal static Task? DisposeOrRetainProxy(Process? process, IReadOnlyList<IDisposable> handles,
+        Func<int, bool>? pidProbe = null, Func<string?>? blockProbe = null)
+    {
+        if (process == null)
+        {
+            foreach (var handle in handles) handle.Dispose();
+            return null;
+        }
+        bool proxyAlive = true;
+        int? proxyPid = null;
+        try { proxyPid = process.Id; }
+        catch (Exception e) when (e is InvalidOperationException or Win32Exception) { }
+        try { proxyAlive = !process.HasExited; }
+        catch (Exception e) when (e is InvalidOperationException or Win32Exception) { proxyAlive = true; }
+        if (proxyAlive)
+            return RetainUntilProxyExit(process, proxyPid, handles, pidProbe, blockProbe);
+        process.Dispose();
+        foreach (var handle in handles) handle.Dispose();
+        return null;
     }
 
     internal static bool IsPidRunning(int pid)

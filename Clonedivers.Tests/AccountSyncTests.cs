@@ -250,6 +250,22 @@ internal static class AccountSyncTests
             blockProbe: () => null);
         retainTask.GetAwaiter().GetResult();
         check(pidPolls == 3 && !lockStream.CanRead, "RetainUntilProxyExit falls back to PID liveness polling when WaitForExitAsync throws and disposes handles only after exit");
+
+        var cleanupLockStream = File.OpenRead(lockProbePath);
+        var holdCleanupBlock = true;
+        var retainedCleanup = HellForgeAccountSync.DisposeOrRetainProxy(
+            new System.Diagnostics.Process(),
+            [cleanupLockStream],
+            pidProbe: _ => false,
+            blockProbe: () => holdCleanupBlock ? "hosts active" : null);
+        check(retainedCleanup != null && cleanupLockStream.CanRead, "DisposeOrRetainProxy keeps capture file locks open when cleanup/capture proxy exit cannot yet be confirmed");
+        holdCleanupBlock = false;
+        retainedCleanup!.GetAwaiter().GetResult();
+        check(!cleanupLockStream.CanRead, "DisposeOrRetainProxy releases capture file locks after proxy exit and block clear");
+
+        var nullProcStream = File.OpenRead(lockProbePath);
+        check(HellForgeAccountSync.DisposeOrRetainProxy(null, [nullProcStream]) == null && !nullProcStream.CanRead,
+              "DisposeOrRetainProxy disposes capture file locks immediately when proxy never started");
         try
         {
             check(StorageTests.TryCreateJunction(alias, target), "capture directory link fixture");

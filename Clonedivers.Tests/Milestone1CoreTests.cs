@@ -1269,22 +1269,34 @@ internal static class Milestone1CoreTests
         var fwdDiscord2 = DiscordReportFormatter.Format(
             "2.0.3", "r7-a9c4", "clonedivers", "mixed-droids", true, true, "auto", "full", hw,
             "/Users/MacBob/HellForge", null);
-        static bool ValidJsonWithout(string rawJson, params string[] forbidden)
+        static bool ValidJsonWithout(string rawJson, int? expectedCode, params string[] forbidden)
         {
             foreach (var scrubbed in new[] { SquadReportClient.ScrubCredentials(rawJson), SquadReportClient.ScrubSensitiveText(rawJson, 1000) })
             {
                 if (forbidden.Any(f => scrubbed.Contains(f, StringComparison.OrdinalIgnoreCase))) return false;
-                using var _ = System.Text.Json.JsonDocument.Parse(scrubbed);
+                using var doc = System.Text.Json.JsonDocument.Parse(scrubbed);
+                if (expectedCode is int code &&
+                    (!doc.RootElement.TryGetProperty("code", out var codeEl) || codeEl.ValueKind != JsonValueKind.Number || codeEl.GetInt32() != code))
+                {
+                    return false;
+                }
             }
             return true;
         }
-        foreach (var key in new[] { "token", "ticket", "steamLoginSecure", "sessionid", "password", "secret", "api_key", "authorization" })
+        foreach (var key in new[] { "token", "access_token", "ticket", "steamLoginSecure", "sessionid", "password", "secret", "api_key", "authorization" })
         {
-            check(ValidJsonWithout($"{{\"{key}\": \"private value\"}}", "value") &&
+            check(ValidJsonWithout($"{{\"{key}\": \"private value\", \"code\": 401}}", 401, "value") &&
+                  ValidJsonWithout($"{{\"{key}\": [\"Canary42\"], \"code\": 401}}", 401, "Canary42") &&
+                  ValidJsonWithout($"{{\"{key}\": {{\"nested\": \"Canary42\"}}, \"code\": 401}}", 401, "Canary42") &&
+                  ValidJsonWithout($"{{\"{key}\": 987654, \"code\": 401}}", 401, "987654") &&
+                  !SquadReportClient.ScrubCredentials($"{key}:\"Canary42\"").Contains("Canary42") &&
+                  !SquadReportClient.ScrubCredentials($"{key}=Canary42").Contains("Canary42") &&
+                  !SquadReportClient.ScrubCredentials($"Prefix {{\"{key}\":12345,\"code\":401}}").Contains("12345") &&
+                  SquadReportClient.ScrubCredentials($"Prefix {{\"{key}\":12345,\"code\":401}}").Contains("\"code\":401") &&
                   !SquadReportClient.ScrubCredentials($"{{\\\"{key}\\\":\\\"Canary42\\\"}}").Contains("Canary42") &&
                   !SquadReportClient.ScrubSensitiveText($"{{\\u0022{key}\\u0022:\\u0022Canary42\\u0022}}", 1000).Contains("Canary42") &&
-                  ValidJsonWithout(System.Text.Json.JsonSerializer.Serialize(new { payload = $"{{\"{key}\":\"Canary42\"}}", code = 401 }), "Canary42"),
-                  $"redacts JSON, escaped-JSON, and \\u0022 {key} while preserving valid JSON");
+                  ValidJsonWithout(System.Text.Json.JsonSerializer.Serialize(new { payload = $"{{\"{key}\":\"Canary42\"}}", code = 401 }), 401, "Canary42"),
+                  $"redacts JSON, container, numeric, plain, escaped-JSON, and \\u0022 {key} while preserving sibling properties and valid JSON");
         }
         foreach (var scheme in new[] { "Bearer", "Basic", "Negotiate" })
         {
@@ -1292,14 +1304,15 @@ internal static class Milestone1CoreTests
             var rawSibling = $"{{\"message\":\"Authorization: {scheme} plainSecret99\",\"code\":401}}";
             check(!SquadReportClient.ScrubSensitiveText($"{scheme} \"quotedSecret99\"").Contains("quotedSecret99") &&
                   !SquadReportClient.ScrubCredentials($"Prefix {rawSibling}").Contains("plainSecret99") &&
-                  ValidJsonWithout($"{{\"authorization\": \"{scheme} secretToken99\"}}", "secretToken99") &&
-                  ValidJsonWithout($"{{\"msg\": \"{scheme} \\\"quotedSecret99\\\"\"}}", "quotedSecret99") &&
-                  ValidJsonWithout(serHeader, "quotedSecret99") &&
-                  ValidJsonWithout(rawSibling, "plainSecret99"),
-                  $"redacts quoted, \\u0022, and sibling-property JSON {scheme} credentials while preserving valid JSON");
+                  SquadReportClient.ScrubCredentials($"Prefix {rawSibling}").Contains("\"code\":401") &&
+                  ValidJsonWithout($"{{\"authorization\": \"{scheme} secretToken99\", \"code\": 401}}", 401, "secretToken99") &&
+                  ValidJsonWithout($"{{\"msg\": \"{scheme} \\\"quotedSecret99\\\"\", \"code\": 401}}", 401, "quotedSecret99") &&
+                  ValidJsonWithout(serHeader, 401, "quotedSecret99") &&
+                  ValidJsonWithout(rawSibling, 401, "plainSecret99"),
+                  $"redacts quoted, \\u0022, and sibling-property JSON {scheme} credentials while preserving code=401 and valid JSON");
         }
         const string digestSample = "Authorization: Digest username=\"alice\", realm=\"api\", uri=\"/dir;v=1/index.html\", nonce=\"dcd98b7102dd2f0e8b11d0f600bfb0c093\", response=\"6629fae49393a05397450978507c4ef1\"";
-        const string jsonDigestSample = "{\"authorization\": \"Digest username=\\\"alice\\\", uri=\\\"/dir;v=1\\\", nonce=\\\"dcd98b7102dd2f0e8b11d0f600bfb0c093\\\", response=\\\"6629fae49393a05397450978507c4ef1\\\"\"}";
+        const string jsonDigestSample = "{\"authorization\": \"Digest username=\\\"alice\\\", uri=\\\"/dir;v=1\\\", nonce=\\\"dcd98b7102dd2f0e8b11d0f600bfb0c093\\\", response=\\\"6629fae49393a05397450978507c4ef1\\\"\", \"code\": 401}";
         const string embeddedJsonDigest = "{\"message\":\"Authorization: Digest uri=\\\"/a;b\\\", nonce=\\\"testnonce\\\", response=\\\"0123456789abcdef0123456789abcdef\\\"\",\"code\":401}";
         var u0022Digest = System.Text.Json.JsonSerializer.Serialize(new { message = "Authorization: Digest uri=\"/a;b\", nonce=\"testnonce\", response=\"0123456789abcdef0123456789abcdef\"", code = 401 });
         check(!SquadReportClient.ScrubSensitiveText(digestSample).Contains("dcd98b71") &&
@@ -1308,10 +1321,38 @@ internal static class Milestone1CoreTests
               !SquadReportClient.ScrubCredentials(digestSample).Contains("6629fae4") &&
               !SquadReportClient.ScrubCredentials("Prefix " + u0022Digest).Contains("testnonce") &&
               !SquadReportClient.ScrubCredentials("Prefix " + u0022Digest).Contains("0123456789abcdef") &&
-              ValidJsonWithout(jsonDigestSample, "dcd98b71", "6629fae4") &&
-              ValidJsonWithout(embeddedJsonDigest, "testnonce", "0123456789abcdef") &&
-              ValidJsonWithout(u0022Digest, "testnonce", "0123456789abcdef"),
-              "redacts multi-parameter quoted, JSON-escaped, \\u0022, and sibling-property Digest authorization while preserving valid JSON");
+              SquadReportClient.ScrubCredentials("Prefix " + u0022Digest).Contains("\"code\":401") &&
+              ValidJsonWithout(jsonDigestSample, 401, "dcd98b71", "6629fae4") &&
+              ValidJsonWithout(embeddedJsonDigest, 401, "testnonce", "0123456789abcdef") &&
+              ValidJsonWithout(u0022Digest, 401, "testnonce", "0123456789abcdef"),
+              "redacts multi-parameter quoted, JSON-escaped, \\u0022, and sibling-property Digest authorization while preserving code=401 and valid JSON");
+
+        var numericSteamAndUrlJson = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            steamId = 76561198012345678L,
+            url = "https://example.com/callback?state=ok&secretParam=Canary42",
+            code = 401
+        });
+        var scrubbedSteamUrlJson = SquadReportClient.ScrubSensitiveText(numericSteamAndUrlJson, 1000);
+        using (var parsedSteamUrl = System.Text.Json.JsonDocument.Parse(scrubbedSteamUrlJson))
+        {
+            check(!scrubbedSteamUrlJson.Contains("76561198012345678") &&
+                  !scrubbedSteamUrlJson.Contains("Canary42") &&
+                  parsedSteamUrl.RootElement.GetProperty("code").GetInt32() == 401,
+                  "ScrubSensitiveText preserves valid JSON on numeric Steam IDs and \\u0026-escaped URL query strings");
+        }
+        check(!SquadReportClient.ScrubSensitiveText("Prefix {\"url\":\"https://example.com/cb?a=1\\u0026token=Canary42\"}", 1000).Contains("Canary42"),
+              "ScrubSensitiveText redacts \\u0026 URL query tails in non-JSON prefixed log lines");
+        var truncatedJson = SquadReportClient.ScrubSensitiveText("{\"message\":\"" + new string('x', 500) + "\"}", 60);
+        using (var _ = System.Text.Json.JsonDocument.Parse(truncatedJson))
+        {
+            check(truncatedJson.Length <= 60, "ScrubSensitiveText keeps top-level JSON parseable even when exceeding maxLength");
+        }
+        var redosSw = System.Diagnostics.Stopwatch.StartNew();
+        var adversarial = "token=\"" + new string('\\', 4000) + " Bearer \"" + new string('a', 4000);
+        _ = SquadReportClient.ScrubSensitiveText(adversarial, 500);
+        redosSw.Stop();
+        check(redosSw.ElapsedMilliseconds < 200, $"ScrubSensitiveText handles 8 KB unclosed backslash/quote input linearly ({redosSw.ElapsedMilliseconds} ms)");
         check(SquadReportClient.ScrubSensitiveText(new string('a', 160)).Contains("<hex-redacted>"), "redacts a 160-character Steam ticket");
         check(!DiscordRpcClient.CandidateLinuxSocketPaths("/run/user/1", "/tmp").Any(p => p.StartsWith("/tmp")) &&
               DiscordRpcClient.CandidateLinuxSocketPaths(" ", "/tmp").Count == 10, "temp IPC only without XDG");
