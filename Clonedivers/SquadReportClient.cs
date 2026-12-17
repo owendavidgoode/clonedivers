@@ -260,10 +260,10 @@ public sealed class SquadReportClient
 
     static readonly Regex HexSecretRegex = new(@"\b[0-9a-fA-F]{40,}\b", RegexOptions.Compiled, RegexTimeout);
     static readonly Regex SteamIdRegex = new(@"\b7656119\d{10}\b", RegexOptions.Compiled, RegexTimeout);
-    // Prefer a UNC host plus share over interpreting the host as a profile root.
-    // A following path separator bounds multi-word profiles in unquoted log text.
-    static readonly Regex UserPathRegex = new(
-        @"(?i)((?:[\\/]{2,}(?:home|Users))?[\\/]+(?:Users|home)[\\/]+)[^\\/\s""']+(?:(?: +[^\\/\s""':;,=]+)+([\\/]))?",
+    // Start at the drive letter so doubled JSON separators cannot turn a drive
+    // into a UNC host. Include the host for UNC paths, even when named "home".
+    static readonly Regex ProfileRootRegex = new(
+        @"(?i)(?:[a-z]:|[\\/]{2,}[^\\/\s""':]+(?:[\\/]+[a-z]\$)?|/(?:mnt/)?[a-z])?[\\/]+(?:Users|home)[\\/]+",
         RegexOptions.NonBacktracking);
     static readonly Regex DiscordMentionRegex = new(@"(?i)@(?:everyone|here)\b", RegexOptions.Compiled, RegexTimeout);
     static readonly Regex AccountFileRegex = new(@"(?i)(?:real-inventory\.json|progression\.json|seal\.json|account-snapshot)", RegexOptions.Compiled, RegexTimeout);
@@ -3095,9 +3095,52 @@ public sealed class SquadReportClient
         return sb.ToString();
     }
 
-    internal static string ScrubUserPaths(string s, string marker) =>
-        s.Contains("users", StringComparison.OrdinalIgnoreCase) || s.Contains("home", StringComparison.OrdinalIgnoreCase)
-            ? UserPathRegex.Replace(s, "$1" + marker + "$2") : s;
+    internal static string ScrubUserPaths(string s, string marker)
+    {
+        if (!s.Contains("users", StringComparison.OrdinalIgnoreCase) && !s.Contains("home", StringComparison.OrdinalIgnoreCase))
+            return s;
+
+        StringBuilder? output = null;
+        int copied = 0;
+        foreach (var root in ProfileRootRegex.EnumerateMatches(s))
+        {
+            int start = root.Index + root.Length;
+            int end = ProfileEnd(s, root.Index, start);
+            if (end == start) continue;
+            (output ??= new StringBuilder(s.Length)).Append(s, copied, start - copied).Append(marker);
+            copied = end;
+        }
+        return output?.Append(s, copied, s.Length - copied).ToString() ?? s;
+    }
+
+    static int ProfileEnd(string text, int root, int start)
+    {
+        static bool InWord(char c) => !char.IsWhiteSpace(c) &&
+            c is not ('/' or '\\' or '"' or '\'' or ':' or ';' or ',' or '=' or '|' or ')' or ']' or '}');
+        int end = start;
+        while (end < text.Length && InWord(text[end])) end++;
+        // Keep an already masked Linux [user] segment intact on repeated passes.
+        if (end < text.Length && text[start] == '[' && text[end] == ']') return end + 1;
+        if (end == start || end == text.Length || text[end] != ' ') return end;
+
+        int firstEnd = end;
+        while (end < text.Length && text[end] == ' ')
+        {
+            int word = end + 1;
+            while (word < text.Length && text[word] == ' ') word++;
+            int next = word;
+            while (next < text.Length && InWord(text[next])) next++;
+            if (next == word || (next < text.Length && text[next] is '=' or ':')) break;
+            end = next;
+        }
+
+        // A child path confirms the segment. At a terminal boundary, allow
+        // spaces in standalone paths and field values, but retain inline prose.
+        if (end < text.Length && text[end] is '/' or '\\') return end;
+        while (root > 0 && IsHorizontalWhitespace(text[root - 1])) root--;
+        return root == 0 || text[root - 1] is '\r' or '\n' or '"' or '\'' or '=' or ':' or '(' or '[' or '{' or ',' or ';' or '|'
+            ? end : firstEnd;
+    }
 
     static string ApplyNonCredentialScrubs(string s)
     {

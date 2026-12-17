@@ -1925,6 +1925,23 @@ internal static class Milestone1CoreTests
             (@"\\home\Users\SampleUser\logs", @"\\home\Users\<user>\logs"),
             ("//home/Users/SampleUser/logs", "//home/Users/<user>/logs"),
             (@"\\host\Users\Jane Doe\logs", @"\\host\Users\<user>\logs"),
+            (@"\\host\Users\Jane Doe", @"\\host\Users\<user>"),
+            (@"C:\Users\Jane Doe", @"C:\Users\<user>"),
+            (@"path='\\host\Users\Jane Doe' failed", @"path='\\host\Users\<user>' failed"),
+            (@"open ""C:\Users\Jane Doe"" failed", @"open ""C:\Users\<user>"" failed"),
+            (@"dir=\\host\Users\Jane Doe, status=401", @"dir=\\host\Users\<user>, status=401"),
+            (@"dir=C:\Users\Jane Doe status=401", @"dir=C:\Users\<user> status=401"),
+            (@"[C:\Users\Jane Doe] failed", @"[C:\Users\<user>] failed"),
+            (@"C:\Users\<user>\logs", @"C:\Users\<user>\logs"),
+            (@"Path C:\Users\Alice failed", @"Path C:\Users\<user> failed"),
+            (@"at C:\Users\Alice failed to open", @"at C:\Users\<user> failed to open"),
+            (@"C:\\Users\\home\\logs", @"C:\\Users\\<user>\\logs"),
+            (@"D:\\Users\\Users\\logs", @"D:\\Users\\<user>\\logs"),
+            (@"C:\\Users\\Jane Doe\\logs", @"C:\\Users\\<user>\\logs"),
+            ("""{"dir":"C:\\Users\\Jane Doe"}""", """{"dir":"C:\\Users\\<user>"}"""),
+            ("""{"profileDir":"\\\\host\\Users\\Jane Doe"}""", """{"profileDir":"\\\\host\\Users\\<user>"}"""),
+            ("""{"dir":"C:\\Users\\home\\logs"}""", """{"dir":"C:\\Users\\<user>\\logs"}"""),
+            ("""{"dir":"D:\\Users\\Users\\logs"}""", """{"dir":"D:\\Users\\<user>\\logs"}"""),
             ("/home/SampleUser/logs", "/home/<user>/logs")
         })
             check(SquadReportClient.ScrubSensitiveText(source) == expected, $"Core masks the full profile in {source}");
@@ -1971,7 +1988,7 @@ internal static class Milestone1CoreTests
         {
             string profile = "FuzzUser" + i + (i % 3 == 0 ? " Doe" : "");
             string path = Pick(@"C:\Users\", @"\\server\Users\", @"\\host\c$\Users\", "/c/Users/", "/mnt/c/Users/", "/home/", "/Users/",
-                               @"\\home\Users\", "//home/Users/") + profile + "/logs";
+                               @"\\home\Users\", "//home/Users/") + profile + (i % 7 == 0 ? "" : "/logs");
             string quote = Pick("\"", "'", "\\\"", "\\u0022");
             string run = new('\\', random.Next(1, 65));
             string key = Pick("password", "sessionid", "api_key", "ticket", "access_token");
@@ -2006,7 +2023,8 @@ internal static class Milestone1CoreTests
             {
                 string assignment = key + Pick("=", ": ", " = ") + quote + marker + run + quote;
                 string partial = Pick("{\"log\":", "[{\"broken\":", "{\"status\":401,", "trace: ");
-                input = partial + $" crash: {prose}, {path} {id} {url}" + Pick(" ", ", ", "; ", "\r\n") +
+                string pathField = i % 7 == 0 ? $"'{path}'" : path;
+                input = partial + $" crash: {prose}, {pathField} {id} {url}" + Pick(" ", ", ", "; ", "\r\n") +
                         assignment + Pick("", "]", "},", " retry=0", " failed" + quote);
             }
 
@@ -2020,7 +2038,7 @@ internal static class Milestone1CoreTests
             }
 
             Measure(input, out string output);
-            bool ok = Safe(output);
+            bool ok = Safe(output) && !output.Contains(" Doe");
             // Sample each grammar twice at 8x size, outside generation and oracle time.
             if (i < 8)
             {

@@ -17,6 +17,23 @@ internal static class LinuxBootstrapTests
             (@"\\home\Users\SampleUser\logs", @"\\home\Users\[user]\logs"),
             ("//home/Users/SampleUser/logs", "//home/Users/[user]/logs"),
             (@"\\host\Users\Jane Doe\logs", @"\\host\Users\[user]\logs"),
+            (@"\\host\Users\Jane Doe", @"\\host\Users\[user]"),
+            (@"C:\Users\Jane Doe", @"C:\Users\[user]"),
+            (@"path='\\host\Users\Jane Doe' failed", @"path='\\host\Users\[user]' failed"),
+            (@"open ""C:\Users\Jane Doe"" failed", @"open ""C:\Users\[user]"" failed"),
+            (@"dir=\\host\Users\Jane Doe, status=401", @"dir=\\host\Users\[user], status=401"),
+            (@"dir=C:\Users\Jane Doe status=401", @"dir=C:\Users\[user] status=401"),
+            (@"[C:\Users\Jane Doe] failed", @"[C:\Users\[user]] failed"),
+            (@"C:\Users\[user]\logs", @"C:\Users\[user]\logs"),
+            (@"Path C:\Users\Alice failed", @"Path C:\Users\[user] failed"),
+            (@"at C:\Users\Alice failed to open", @"at C:\Users\[user] failed to open"),
+            (@"C:\\Users\\home\\logs", @"C:\\Users\\[user]\\logs"),
+            (@"D:\\Users\\Users\\logs", @"D:\\Users\\[user]\\logs"),
+            (@"C:\\Users\\Jane Doe\\logs", @"C:\\Users\\[user]\\logs"),
+            ("""{"dir":"C:\\Users\\Jane Doe"}""", """{"dir":"C:\\Users\\[user]"}"""),
+            ("""{"profileDir":"\\\\host\\Users\\Jane Doe"}""", """{"profileDir":"\\\\host\\Users\\[user]"}"""),
+            ("""{"dir":"C:\\Users\\home\\logs"}""", """{"dir":"C:\\Users\\[user]\\logs"}"""),
+            ("""{"dir":"D:\\Users\\Users\\logs"}""", """{"dir":"D:\\Users\\[user]\\logs"}"""),
             ("/home/SampleUser/logs", "/home/[user]/logs")
         })
             check(LinuxSupport.Redact(source) == expected, $"Linux masks the full profile in {source}");
@@ -42,9 +59,11 @@ internal static class LinuxBootstrapTests
         double worst = 0;
         for (int i = 0; i < cases; i++)
         {
-            string profile = "FuzzUser" + i + (i % 4 == 0 ? " Doe" : "");
+            // Both cycles are coprime to the six log variants and to each other.
+            string profile = "FuzzUser" + i + (i % 5 == 0 ? " Doe" : "");
+            bool terminal = i % 7 == 0;
             string path = Pick(@"C:\Users\", @"\\share\Users\", "/c/Users/", "/mnt/d/Users/", "/home/", "/Users/",
-                               @"\\home\Users\", "//home/Users/") + profile + "/reports";
+                               @"\\home\Users\", "//home/Users/") + profile + (terminal ? "" : "/reports");
             string quote = Pick("\"", "'", "\\\"", "\\u0022");
             string slashes = new('\\', random.Next(1, 65));
             string tail = Pick("]", "}", ")", quote, ",", ";");
@@ -65,8 +84,11 @@ internal static class LinuxBootstrapTests
             else if (jsonLog)
                 input = JsonSerializer.Serialize(new { status = i, id = 76561198012345678L, path, url });
             else
+            {
+                string pathField = terminal ? $"'{path}'" : path;
                 input = Pick("crash: ", "{\"log\":", "[error: ", "msg=" + quote) +
-                        $"{prose} status={i} {path} {id} {url}{tail} again{slashes}{quote}";
+                        $"{prose} status={i} {pathField} {id} {url}{tail} again{slashes}{quote}";
+            }
 
             if (credentialLine)
                 input += "\n" + Pick("password=", "ticket: ", "api_key = ") + quote + marker + slashes + quote;
@@ -83,7 +105,7 @@ internal static class LinuxBootstrapTests
             string core = SquadReportClient.ScrubSensitiveText(input, int.MaxValue);
             worst = Math.Max(worst, System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds);
             Measure(input, out string linux);
-            bool ok = Safe(core) && Safe(linux);
+            bool ok = Safe(core) && Safe(linux) && !core.Contains(" Doe") && !linux.Contains(" Doe");
             if (i < 12)
             {
                 double Best(int n)
