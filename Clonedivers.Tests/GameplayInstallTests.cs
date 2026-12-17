@@ -161,9 +161,9 @@ internal static class GameplayInstallTests
             using var stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Tests.ChaosInvasions.json")!;
             using var manifest = JsonDocument.Parse(stream);
             check(manifest.RootElement.GetProperty("id").GetString() == chaos.Id &&
-                manifest.RootElement.GetProperty("version").GetString() == r8Chaos.Version &&
+                r8Chaos.Version == "0.5.93" && manifest.RootElement.GetProperty("version").GetString() == "0.5.94" &&
                 manifest.RootElement.GetProperty("gameplay").GetBoolean(),
-                "Chaos Invasions source manifest matches staged r8 version and declares gameplay true as a host-driven optional gameplay mod");
+                "Chaos Invasions source 0.5.94 targets the r25 (0.5.93) upgrade and declares gameplay true as a host-driven optional gameplay mod");
         }
         var clone = JsonSerializer.Deserialize<HellForgeGameplayCatalog>(JsonSerializer.Serialize(catalog, HellForgePack.Json), HellForgePack.Json)!;
         clone.Artifacts[clone.Artifacts.FindIndex(a => a.Id == yoda.Id)] = yoda with { Optional = false };

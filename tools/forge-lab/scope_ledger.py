@@ -113,10 +113,11 @@ def baseline_scope() -> dict:
 # Entries are intentionally explicit for all code linked into the three launchers.
 SOURCE_RULES = {
     "R08": "AccountSyncRequests.cs HellForgeAccount.cs HellForgeAccountSync.cs",
-    "R08 R03 L01a L02a": "HellForgeForm.cs HellForgeSetupForm.cs Ui/WindowsForgeHost.cs ForgeVerifier.cs",
-    "R08 R03 L01a": "HellForgeClient.cs",
+    "R08 R03 L01a L02a": "Program.cs HellForgeForm.cs HellForgeSetupForm.cs Ui/WindowsForgeHost.cs ForgeVerifier.cs",
+    "R08 R03 L01a": "HellForgeClient.cs FpvDefaults.cs",
+    "R07 R03 L01a": "ForgeDiskManager.cs",
     "L01a A07": "HellForgeGameplayCatalog.cs HellForgeGameplayInstall.cs HellForgePreset.cs",
-    "R08 A07": "SquadFingerprint.cs HostMutatorConfig.cs SquadReportClient.cs",
+    "R08 A07": "SquadFingerprint.cs HostMutatorConfig.cs SquadReportClient.cs DiscordReportFormatter.cs",
     "R03 R04": "CrashTriage.cs ForgeExitEvidence.cs",
     "R03 R08": "HellForgeModels.cs",
     "L01a R08": "HellForgeRecovery.cs HellForgeGameSetup.cs HellForgeUpgrade.cs",
@@ -130,6 +131,7 @@ SOURCE_RULES = {
 CLIENT = {"Clonedivers/" + k: tasks for tasks, paths in SOURCE_RULES.items() for k in paths.split()}
 CLIENT.update({
     "Clonedivers.Linux/ForgeWindow.cs": "L02a R03",
+    "Clonedivers.Linux/LinuxForgeBootstrap.cs": "L01a R03 R08",
     "Clonedivers.Linux/LinuxForgeHost.cs": "L02a R03 R04",
     "Clonedivers.Linux/LinuxSupport.cs": "R03 R04 Q02",
     "Clonedivers.Linux/LinuxForgePlayer.cs": "R08 L02a",
@@ -312,7 +314,11 @@ def describe(path: str) -> tuple[str, list[str]]:
         extra = {
             "Clonedivers/HellForgeRecovery.cs": "Clonedivers.Tests/ModeRollbackTests.cs",
             "Clonedivers/DiscordRpcClient.cs": "Clonedivers.Tests/AccessibilityIntegrationTests.cs",
+            "Clonedivers/DiscordReportFormatter.cs": "Clonedivers.Tests/Milestone1CoreTests.cs",
+            "Clonedivers/ForgeDiskManager.cs": "Clonedivers.Tests/StorageTests.cs",
+            "Clonedivers/FpvDefaults.cs": "Clonedivers.Tests/Milestone1CoreTests.cs",
             "Clonedivers/Ui/UiSoundEffects.cs": "Clonedivers.Tests/Milestone1CoreTests.cs",
+            "Clonedivers.Linux/LinuxForgeBootstrap.cs": "Clonedivers.Linux.Tests/LinuxBootstrapTests.cs",
             "Clonedivers.ForgeBridge/BridgeSession.cs": "Clonedivers.ForgeBridge.Tests/CleanupFlowTests.cs",
             "Clonedivers.ForgeBridge/PlayerCommands.cs": "Clonedivers.ForgeBridge.Tests/CleanupFlowTests.cs",
         }.get(path)

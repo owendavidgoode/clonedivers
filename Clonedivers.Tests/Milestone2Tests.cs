@@ -562,7 +562,7 @@ internal static class Milestone2Tests
               }),
               "forge-gameplay-build25480438-r25.json updates six 2.5.1 components on forge-mods-2026-12-16-r25, preserves the other thirteen rows and order, and computes r25-4e1d");
 
-        // Keep the released r25 catalog pinned separately from the four local upgrades.
+        // Keep the released r25 catalog pinned separately from the nine local 2.5.2 upgrades.
         var expectedMods = new (string Resource, string Id, bool ExpectedGameplay, bool ExpectedOptional)[]
         {
             ("Clonedivers.Tests.CleanExit.json", HellForgePreset.CleanExit, false, true),
@@ -594,6 +594,8 @@ internal static class Milestone2Tests
                 (HellForgePreset.EmpireAtstWriter, "0.2.11") => "0.2.12",
                 (HellForgePreset.StarWarsLocalization, "0.2.20") => "0.2.21",
                 (HellForgePreset.FasterCorpseCleanup, "1.0.6-clonedivers.18") => "1.0.6-clonedivers.19",
+                (HellForgePreset.ChaosInvasions, "0.5.93") => "0.5.94",
+                ("local.heavy-seaf-presence", "1.2.0-clonedivers.39") => "1.2.0-clonedivers.40",
                 _ => art.Version
             };
             check(rootEl.GetProperty("id").GetString() == id &&
