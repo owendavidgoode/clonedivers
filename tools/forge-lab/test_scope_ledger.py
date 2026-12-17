@@ -41,6 +41,8 @@ class Scope(unittest.TestCase):
                              "Clonedivers/DiscordRpcClient.cs"):
             _, lb_tests = scope.describe(loopback_src)
             self.assertIn("Clonedivers.Tests/LauncherLoopbackFixture.cs", lb_tests)
+        _, chaos_tests = scope.describe("forge-mods/chaos-invasions/build-offline.ps1")
+        self.assertIn("forge-mods/chaos-invasions/tools/verify-deterministic-package.ps1", chaos_tests)
 
     def test_evidence_paths_include_the_tests_that_review_their_outputs(self) -> None:
         lab = "tools/forge-lab/"

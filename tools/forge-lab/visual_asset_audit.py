@@ -54,10 +54,24 @@ def table(blob, field):
     base = u32(blob, field)
     if not base:
         return []
-    count = u32(blob, base)
-    if count > 10000:
+    if base + 4 > len(blob):
         raise ValueError('invalid table size')
-    return [base + u32(blob, base+4+4*i) for i in range(count)]
+    count = u32(blob, base)
+    table_end = base + 4 + 4 * count
+    if count > 10000 or table_end > len(blob):
+        raise ValueError('invalid table size')
+    offsets = [base + u32(blob, base+4+4*i) for i in range(count)]
+    if len(set(offsets)) != count or any(off < table_end or off >= len(blob) for off in offsets):
+        raise ValueError('duplicate or out-of-bounds table entry')
+    return offsets
+
+
+def check_disjoint(spans, limit, message):
+    prev_end = 0
+    for lo, hi in sorted(spans):
+        if lo < prev_end or hi > limit:
+            raise ValueError(message)
+        prev_end = hi
 
 
 def weapon_errors(blob, base, nodes, meshes):
@@ -96,19 +110,27 @@ def weapon_errors(blob, base, nodes, meshes):
         else:
             if max(widths) <= 1e-6:
                 errors.append(f'mesh {i} collapsed transformed weapon bounds')
+    lod_spans = []
+    lod_bytes = 0
     for i, start in enumerate(table(blob, 48)):
+        if start + 20 > len(blob):
+            raise ValueError('truncated weapon LOD table')
         count, levels = struct.unpack_from('<II', blob, start+12)
         end = 20 + 4*(levels+count)
-        if start+end > len(blob):
-            raise ValueError('truncated weapon LOD table')
+        lod_bytes += end + 40 * count
+        if start+end > len(blob) or lod_bytes > len(blob):
+            raise ValueError('truncated or overlapping weapon LOD table')
+        lod_spans.append((start, start+end))
         for j in range(count):
             relative = u32(blob, start+20+4*(levels+j))
             if relative < end or start+relative+40 > len(blob):
                 raise ValueError('invalid weapon LOD footer')
+            lod_spans.append((start+relative, start+relative+40))
             bounds(start+relative, f'LOD {i}/{j}')
             scale, = struct.unpack_from('<f', blob, start+relative+32)
             if not math.isfinite(scale) or scale <= 1e-6:
                 errors.append(f'LOD {i}/{j} invalid weapon scale')
+    check_disjoint(lod_spans, len(blob), 'overlapping weapon LOD footer')
 
     for node in range(nodes):
         offset = base+16+64*node
@@ -131,12 +153,21 @@ def unit(blob, *, weapon=False):
     skeleton = blob[base+16+128*size:base+16+136*size]
     parents = [struct.unpack_from('<H', skeleton, 4*i+2)[0] for i in range(size)]
     maps = []
+    bone_spans = []
+    bone_bytes = 0
     for start in table(blob, 88):
+        if start + 16 > len(blob):
+            raise ValueError('truncated bone map')
         bones, _, relative, _ = struct.unpack_from('<4I', blob, start)
-        if bones > 65535:
+        bone_bytes += 16 + 4 * bones
+        if bones > 65535 or relative < 16 or start + relative + 4 * bones > len(blob) or bone_bytes > len(blob):
             raise ValueError('bad bone count')
+        bone_spans.append((start, start + 16))
+        bone_spans.append((start + relative, start + relative + 4 * bones))
         maps.append(list(struct.unpack_from(f'<{bones}I', blob, start+relative)))
+    check_disjoint(bone_spans, len(blob), 'overlapping bone map')
     meshes = table(blob, 100)
+    check_disjoint([(start, start + 52) for start in meshes], len(blob), 'overlapping mesh header')
     refs = [list(struct.unpack_from('<2I', blob, start+44)) for start in meshes]
     errors = weapon_errors(blob, base, size, meshes) if weapon else []
     if any(node >= size for node in parents):

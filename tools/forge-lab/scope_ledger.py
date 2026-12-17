@@ -183,6 +183,7 @@ MOD_EXTRA_TESTS = {
         "forge-mods/chaos-invasions/tests/population_factory_test.c",
         "forge-mods/chaos-invasions/tests/population_queue_test.c",
         "forge-mods/chaos-invasions/tests/population_trace_test.c",
+        "forge-mods/chaos-invasions/tools/verify-deterministic-package.ps1",
         "tools/forge-lab/test_population_d10_d12_scale.py",
     ],
     "clean-exit": [

@@ -83,3 +83,43 @@ class WeaponTests(unittest.TestCase):
         for at, value in [(176, 0), (192, 1e-12), (400, 0), (400, float('nan'))]:
             with self.subTest(at=at):
                 self.assertIn('scale', self.weapon(at, value)[0])
+
+    def test_rejects_duplicate_or_overlapping_lod_and_bone_tables(self):
+        from visual_asset_audit import unit
+        # Duplicate LOD table entries referencing the same footer
+        dup_lod = bytearray(460)
+        struct.pack_into('<II', dup_lod, 48, 336, 112)
+        struct.pack_into('<I', dup_lod, 112, 1)
+        struct.pack_into('<16f', dup_lod, 128, 1,0,0,0,1,0,0,0,1,0,0,0,1,1,1,0)
+        struct.pack_into('<16f', dup_lod, 192, 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1)
+        struct.pack_into('<III', dup_lod, 336, 2, 12, 12)
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            unit(bytes(dup_lod), weapon=True)
+
+        # Two distinct LOD table entries whose footers overlap at offset 416
+        overlap_lod = bytearray(460)
+        struct.pack_into('<II', overlap_lod, 48, 336, 112)
+        struct.pack_into('<I', overlap_lod, 112, 1)
+        struct.pack_into('<16f', overlap_lod, 128, 1,0,0,0,1,0,0,0,1,0,0,0,1,1,1,0)
+        struct.pack_into('<16f', overlap_lod, 192, 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1)
+        struct.pack_into('<III', overlap_lod, 336, 2, 12, 36)
+        struct.pack_into('<III', overlap_lod, 348 + 12, 1, 0, 68)
+        struct.pack_into('<III', overlap_lod, 372 + 12, 1, 0, 44)
+        struct.pack_into('<7ff', overlap_lod, 416, 0, 0, 0, 1, 1, 1, 1, 1)
+        with self.assertRaisesRegex(ValueError, 'overlapping weapon LOD'):
+            unit(bytes(overlap_lod), weapon=True)
+
+        # Overlapping bone maps
+        overlap_bone = bytearray(360)
+        struct.pack_into('<I', overlap_bone, 52, 112)
+        struct.pack_into('<I', overlap_bone, 112, 1)
+        struct.pack_into('<I', overlap_bone, 88, 264)
+        struct.pack_into('<III', overlap_bone, 264, 2, 12, 28)
+        struct.pack_into('<4I', overlap_bone, 276, 4, 0, 32, 0)
+        struct.pack_into('<4I', overlap_bone, 292, 4, 0, 16, 0)
+        with self.assertRaisesRegex(ValueError, 'overlapping bone map|bad bone count'):
+            unit(bytes(overlap_bone), weapon=False)
+
+
+if __name__ == '__main__':
+    unittest.main()
