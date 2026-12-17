@@ -11,6 +11,32 @@ internal static class LinuxBootstrapTests
         foreach (var key in new[] { "token", "ticket", "steamLoginSecure", "sessionid", "password", "secret", "api_key", "authorization" })
             check(!LinuxSupport.Redact($"\"{key}\": \"private value\"").Contains("value"), $"redacts JSON {key}");
         check(LinuxSupport.Redact(new string('a', 160)).Contains("<hex-redacted>"), "redacts a 160-character Steam ticket");
+        foreach (string credential in new[]
+        {
+            "Negotiate CanaryToken=", "Negotiate CanaryToken==", "Bearer MySecret=", "Bearer MyToken=abc",
+            "Negotiate token=CanaryVal", "Bearer password=\"Canary Val\"", "Negotiate password=\"CanarySecret\"",
+            "Bearer \"\n  [123]Canary\"", "Negotiate '\r\n  {\"k\":1}Canary'", "Bearer \"\n  {\"k\":1}Canary\"",
+            "Digest username=\"alice\", response=\"\n  [123]Canary\"", "Authorization: Bearer \"\n  [123]Canary\""
+        })
+        {
+            string output = LinuxSupport.Redact(credential + "\ncrash: retained");
+            check(output is "Negotiate [redacted]\ncrash: retained" or "Digest [redacted]\ncrash: retained" or
+                "[sensitive line omitted]\ncrash: retained", $"Linux support removes whole credential {credential.Replace("\r", "").Replace("\n", "\\n")}");
+        }
+        const string callback = "https://example.org/cb?";
+        const string nextUrl = "https://example.org/next?";
+        const string omitted = callback + "[query omitted]";
+        check(LinuxSupport.Redact(callback + "ids=first,[A],[B],[ \"Canary") == omitted &&
+              LinuxSupport.Redact(callback + "filter={ \"name\":\"Canary Two") == omitted &&
+              LinuxSupport.Redact(callback + "filter={\"id\":1, error: boom") == omitted + ", error: boom",
+              "Linux support keeps diagnostics outside incomplete query containers");
+        foreach (string q in new[] { "\"", "'", "\\\"", "\\u0022" })
+        {
+            check(LinuxSupport.Redact(callback + $"filter={{\"id\":1, {q}name{q}:{q}Canary") == omitted &&
+                  LinuxSupport.Redact(callback + $"ids=first,[A],[B],[\"one\", {q}CanaryC crash: retained " + nextUrl + "x=1") ==
+                      omitted + " crash: retained " + nextUrl + "[query omitted]",
+                  $"Linux support removes incomplete {q} query members and preserves the next URL separately");
+        }
         var linuxUrlOut = LinuxSupport.Redact("Redirect 'https://user:O'Brien@example.org/cb?ids=[1,2]&code=Secret99' and https://example.org/cb?x=1,token=\"CanaryUrlAdj\" and https://example.org/cb?x=1;password='private CanaryLinuxMultiPw' and https://user:Canary42@[::1]/cb?state=a)b&code=Secret99\r\npassword=correct horse CanaryHorse\r\ninvitation=CanaryInvite\r\nok=1");
         var linuxUrlKeepLine = LinuxSupport.Redact("Redirect https://user:Canary42@[::1]/cb?state=a)b&code=Secret99");
         var linuxEscapedJsonUrl = LinuxSupport.Redact("{\"url\":\"https:\\/\\/user:CanaryJsonUser@example.org\\/cb?code=CanaryJsonUrl\",\"u2\":\"https://example.org/cb\\u003fcode=CanaryJsonU3f\"}");

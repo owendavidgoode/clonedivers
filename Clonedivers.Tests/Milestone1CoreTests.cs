@@ -1221,8 +1221,60 @@ internal static class Milestone1CoreTests
         }
     }
 
+    static void TestCredentialBoundaries(Action<bool, string> check)
+    {
+        void Expect(string input, string sensitive, string? credentials = null)
+        {
+            string label = input.Replace("\r", "").Replace("\n", "\\n");
+            check(SquadReportClient.ScrubSensitiveText(input) == sensitive, $"sensitive text boundaries for {label}");
+            check(SquadReportClient.ScrubCredentials(input) == (credentials ?? sensitive), $"credential boundaries for {label}");
+        }
+
+        Expect("Negotiate CanaryToken=", "Negotiate [redacted]");
+        Expect("Negotiate CanaryToken==", "Negotiate [redacted]");
+        Expect("Negotiate\r\n  CanaryToken==", "Negotiate [redacted]");
+        Expect("Negotiate CanaryToken= crash: retained", "Negotiate [redacted] crash: retained");
+        Expect("Bearer MySecret=", "Bearer [redacted]");
+        Expect("Basic CanaryToken==, crash: retained", "Basic [redacted], crash: retained");
+        Expect("ApiKey CanarySecret=; error: boom", "ApiKey [redacted]; error: boom");
+        Expect("Bearer MyToken=abc", "Bearer [redacted-credential]");
+        Expect("Negotiate token=CanaryVal", "Negotiate [redacted-credential]");
+        Expect("Bearer password=\"Canary Val\"", "Bearer [redacted-credential]");
+        Expect("Negotiate password= \"Canary Secret\"", "Negotiate [redacted-credential]");
+        Expect("Bearer \"\n  [123]Canary\"", "Bearer [redacted]");
+        Expect("Bearer \"\n  {\\\"k\\\":1}Canary\"", "Bearer [redacted]");
+        Expect("Bearer \"\n  {\"k\":1}Canary\"", "Bearer [redacted]");
+        Expect("Bearer \"\n  {\"k\":1}Canary", "Bearer [redacted]");
+        Expect("message=\"Bearer '\n  [123]Canary'\" error: boom", "message=\"Bearer [redacted]\" error: boom");
+        Expect("Negotiate '\r\n  {\"k\":1}Canary' {\"code\":401}", "Negotiate [redacted] {\"code\":401}");
+        Expect("Digest username=\"alice\", response=\"\n  [123]Canary\" crash: retained", "Digest [redacted] crash: retained");
+        Expect("Authorization: Bearer \"\n  [123]Canary\" crash: retained", "[redacted-credential] crash: retained");
+
+        const string url = "https://example.org/cb?";
+        const string omitted = url + "[query omitted]";
+        const string redacted = "<url-redacted>";
+        const string next = "https://example.org/next?";
+        Expect(url + "ids=first,[A],[B],[ \"Canary", redacted, omitted);
+        Expect(url + "ids=first,[A],[B],[\"one\", \"Canary Two", redacted, omitted);
+        Expect(url + "filter={ \"name\":\"Canary", redacted, omitted);
+        Expect(url + "filter={ \"id\" : 1 , \"name\" : \"Canary", redacted, omitted);
+        Expect(url + "filter={\t'name':\t'Canary Two error: boom", redacted + " error: boom", omitted + " error: boom");
+        Expect(url + "filter={\"id\":1, error: boom", redacted + ", error: boom", omitted + ", error: boom");
+        Expect(url + "ids=[ " + next + "x=1", redacted + " " + redacted, omitted + " " + next + "[query omitted]");
+        foreach (string q in new[] { "\"", "'", "\\\"", "\\u0022" })
+        {
+            Expect(url + $"filter={{\"id\":1, {q}name{q}: {q}Canary", redacted, omitted);
+            Expect(url + $"ids=first,[A],[B],[\"one\", {q}CanaryC crash: retained " + next + "x=1",
+                redacted + " crash: retained " + redacted, omitted + " crash: retained " + next + "[query omitted]");
+            Expect(url + $"ids=[{q}Canary Two " + next + "x=1",
+                redacted + " " + redacted, omitted + " " + next + "[query omitted]");
+        }
+        Expect(url + "ids=[\"Canary crash: still private\"] error: boom", redacted + " error: boom", omitted + " error: boom");
+    }
+
     internal static void TestDiscordReportFormatter(Action<bool, string> check)
     {
+        TestCredentialBoundaries(check);
         var hw = new HardwarePerformanceRecommendation("NVIDIA GeForce RTX 4070", 12.0, 32.0, "ultra", "12 GB VRAM");
 
         // Case 1: Clean session (0 error lines)
