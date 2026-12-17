@@ -1535,7 +1535,7 @@ internal static class Milestone1CoreTests
         var quotedAssignLikeValues = SquadReportClient.ScrubCredentials("\"token\": abc=CanaryEqVal, \"password\": abc:CanaryColonVal");
         var unquotedAuthContainers = SquadReportClient.ScrubCredentials("Authorization: [\"CanaryAuthArr\"]\nAuthorization: {\"v\":\"CanaryAuthObj\"}\nAuthorization: Bearer [\"CanaryBearerArr\"]\nAuthorization: Hawk [\"CanaryHawkArr\"]");
         var semiUrlQuerySuffix = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;token=abc;code=CanarySemiSuffix", 500);
-        var semiBracketUrlQuerySuffix = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;ids=[1,2]&code=CanarySemiBracketSuffix and https://example.org/cb?x=1;ids=[]&code=CanaryEmptyBracketSuffix and https://example.org/cb?x=1;ids=['a']&code=CanaryQuotedBracketSuffix and https://example.org/cb?ids=[\"a\"]&code=CanaryDoubleQuotedBracketSuffix and https://example.org/cb?x=1;ids=[\"a\",\"b\"]&code=CanarySemiDoubleQuotedBracketSuffix and https://example.org/cb?scope=read,urn:example&code=CanaryUrnScopeSuffix and https://example.org/cb?ids=[[1,2]]&code=CanaryNestedBracketSuffix and https://example.org/cb?x=1;ids=[[1,2]]&code=CanarySemiNestedBracketSuffix and https://example.org/cb?ids=[O'Brien] crash: retained_after_bracket_apostrophe and https://example.org/cb?x=1;ids=[O'Brien]&code=CanarySemiBracketApostrophe crash: retained_after_semi_bracket_apostrophe", 900);
+        var semiBracketUrlQuerySuffix = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;ids=[1,2]&code=CanarySemiBracketSuffix and https://example.org/cb?x=1;ids=[]&code=CanaryEmptyBracketSuffix and https://example.org/cb?x=1;ids=['a']&code=CanaryQuotedBracketSuffix and https://example.org/cb?ids=[\"a\"]&code=CanaryDoubleQuotedBracketSuffix and https://example.org/cb?x=1;ids=[\"a\",\"b\"]&code=CanarySemiDoubleQuotedBracketSuffix and https://example.org/cb?scope=read,urn:example&code=CanaryUrnScopeSuffix and https://example.org/cb?ids=[[1,2]]&code=CanaryNestedBracketSuffix and https://example.org/cb?x=1;ids=[[1,2]]&code=CanarySemiNestedBracketSuffix and https://example.org/cb?ids=[O'Brien] crash: retained_after_bracket_apostrophe and https://example.org/cb?x=1;ids=[O'Brien]&code=CanarySemiBracketApostrophe crash: retained_after_semi_bracket_apostrophe and https://example.org/cb?filter=[name='Jane Doe']&code=CanaryBracketAssignTail crash: retained_after_bracket_assign and https://example.org/cb?x=1;filter=[name='Jane Doe']&code=CanarySemiBracketAssignTail crash: retained_after_semi_bracket_assign", 1200);
         var swUnclosedUrlBrackets = System.Diagnostics.Stopwatch.StartNew();
         var manyUnclosedUrlBrackets = SquadReportClient.ScrubSensitiveText(
             string.Concat(Enumerable.Repeat("https://e/p?x=1;ids=[", 4000)) + " https://example.org/cb?code=CanaryUrlBatchTail crash: survived_url_bracket_batch", 200_000);
@@ -1583,17 +1583,11 @@ internal static class Milestone1CoreTests
               !unquotedAuthContainers.Contains("CanaryAuthArr") && !unquotedAuthContainers.Contains("CanaryAuthObj") &&
               !unquotedAuthContainers.Contains("CanaryBearerArr") && !unquotedAuthContainers.Contains("CanaryHawkArr") &&
               !semiUrlQuerySuffix.Contains("CanarySemiSuffix") &&
-              !semiBracketUrlQuerySuffix.Contains("CanarySemiBracketSuffix") &&
-              !semiBracketUrlQuerySuffix.Contains("CanaryEmptyBracketSuffix") &&
-              !semiBracketUrlQuerySuffix.Contains("CanaryQuotedBracketSuffix") &&
-              !semiBracketUrlQuerySuffix.Contains("CanaryDoubleQuotedBracketSuffix") &&
-              !semiBracketUrlQuerySuffix.Contains("CanarySemiDoubleQuotedBracketSuffix") &&
-              !semiBracketUrlQuerySuffix.Contains("CanaryUrnScopeSuffix") &&
-              !semiBracketUrlQuerySuffix.Contains("CanaryNestedBracketSuffix") &&
-              !semiBracketUrlQuerySuffix.Contains("CanarySemiNestedBracketSuffix") &&
-              !semiBracketUrlQuerySuffix.Contains("CanarySemiBracketApostrophe") &&
+              !semiBracketUrlQuerySuffix.Contains("Canary") &&
               semiBracketUrlQuerySuffix.Contains("crash: retained_after_bracket_apostrophe") &&
               semiBracketUrlQuerySuffix.Contains("crash: retained_after_semi_bracket_apostrophe") &&
+              semiBracketUrlQuerySuffix.Contains("crash: retained_after_bracket_assign") &&
+              semiBracketUrlQuerySuffix.Contains("crash: retained_after_semi_bracket_assign") &&
               !manyUnclosedUrlBrackets.Contains("CanaryUrlBatchTail") &&
               manyUnclosedUrlBrackets.Contains("crash: survived_url_bracket_batch") &&
               swUnclosedUrlBrackets.Elapsed.TotalMilliseconds < 200 &&

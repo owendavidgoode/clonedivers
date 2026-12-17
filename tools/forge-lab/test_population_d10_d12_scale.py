@@ -1,12 +1,19 @@
 """Run with python -B -m unittest test_population_d10_d12_scale from forge-lab."""
 
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
+import subprocess
 import unittest
 
 import population_d10_d12_scale as sim
+
+SDK_HEADERS = frozenset({"hellforge_mod.h", "hellforge_components.h", "hellforge_content.h"})
+INCLUDE_RE = re.compile(r'^\s*#\s*include\s+"([^"]+)"', re.MULTILINE)
 
 
 class Statistics(unittest.TestCase):
@@ -70,8 +77,22 @@ class Accounting(unittest.TestCase):
             sim.parse(self.record(), self.case[:-1] + (9,))
 
     def test_provenance_verifies_production_sources(self) -> None:
+        unrecorded = unrecorded_transitive_includes()
+        self.assertIn("forge-mods/chaos-invasions/tests/chaos_test.c", unrecorded)
+        self.assertIn("forge-mods/chaos-invasions/tests/physical_sources.inc", unrecorded)
+        self.assertIn("forge-mods/shared/clonedivers_em_layout.h", unrecorded)
         current = current_source_provenance()
         assert_source_provenance(self, current)
+        for dep in ("forge-mods/chaos-invasions/tests/chaos_test.c",
+                    "forge-mods/chaos-invasions/tests/physical_sources.inc",
+                    "forge-mods/shared/clonedivers_em_layout.h"):
+            drifted_inc = {rel: ("0" * 64 if rel == dep else sim.digest(sim.ROOT / rel)) for rel in unrecorded}
+            with self.subTest(dep=dep), self.assertRaises(AssertionError):
+                assert_source_provenance(self, current, include_digests=drifted_inc)
+        with self.assertRaises(AssertionError):
+            assert_source_provenance(self, dict(current, git="0" * 40))
+        with self.assertRaises(AssertionError):
+            assert_source_provenance(self, {k: v for k, v in current.items() if k != "git"})
         drifted = dict(current, production=dict(current["production"], **{"policy.h": "0" * 64}))
         with self.assertRaises(AssertionError):
             assert_source_provenance(self, drifted)
@@ -86,8 +107,55 @@ class Accounting(unittest.TestCase):
             assert_source_provenance(self, missing_section)
 
 
+def transitive_local_includes() -> set[str]:
+    roots = (sim.MOD / "tests", sim.MOD / "src", sim.MOD.parent / "shared")
+    seen: set[str] = set()
+    queue = [sim.C_SOURCE.resolve(), sim.LOCK[0].resolve()]
+    while queue:
+        cur = queue.pop()
+        rel = cur.relative_to(sim.ROOT).as_posix()
+        if rel in seen:
+            continue
+        seen.add(rel)
+        for inc in INCLUDE_RE.findall(cur.read_text(encoding="utf-8", errors="replace")):
+            if Path(inc).name in SDK_HEADERS:
+                continue
+            cand = next((base / inc for base in (cur.parent, *roots) if (base / inc).is_file()), None)
+            if cand is None:
+                raise AssertionError(f"unresolved local #include {inc!r} in {rel}")
+            queue.append(cand.resolve())
+    return seen
+
+
+def unrecorded_transitive_includes() -> list[str]:
+    recorded = {
+        sim.C_SOURCE.resolve().relative_to(sim.ROOT).as_posix(),
+        *(p.resolve().relative_to(sim.ROOT).as_posix() for p in sim.LOCK),
+        *(p.resolve().relative_to(sim.ROOT).as_posix() for p in (sim.MOD / "src").iterdir() if p.is_file()),
+    }
+    return sorted(transitive_local_includes() - recorded)
+
+
+def git_checked_out_digests(case: unittest.TestCase, git_rev: object, rel_paths: list[str]) -> dict[str, str]:
+    case.assertIsInstance(git_rev, str)
+    case.assertRegex(git_rev, r"^[0-9a-f]{40}$")
+    anc = subprocess.run(["git", "merge-base", "--is-ancestor", git_rev, "HEAD"], cwd=sim.ROOT, capture_output=True)
+    case.assertEqual(anc.returncode, 0, f"run git {git_rev} is not an ancestor of HEAD")
+
+    def fetch_one(rel: str) -> tuple[str, str]:
+        proc = subprocess.run(["git", "cat-file", "--filters", f"{git_rev}:{rel}"], cwd=sim.ROOT, capture_output=True)
+        if proc.returncode != 0:
+            raise AssertionError(f"{rel} missing at {git_rev}")
+        return rel, sha256(proc.stdout).hexdigest()
+
+    with ThreadPoolExecutor(min(8, max(1, len(rel_paths)))) as pool:
+        return dict(pool.map(fetch_one, rel_paths))
+
+
 def current_source_provenance() -> dict[str, object]:
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=sim.ROOT, text=True).strip()
     return {
+        "git": head,
         "simulator_sha256": sim.digest(sim.C_SOURCE),
         "runner_sha256": sim.digest(Path(sim.__file__)),
         "locked": {str(p.relative_to(sim.ROOT)): sim.digest(p) for p in sim.LOCK},
@@ -95,11 +163,23 @@ def current_source_provenance() -> dict[str, object]:
     }
 
 
-def assert_source_provenance(case: unittest.TestCase, run: dict[str, object]) -> None:
+def assert_source_provenance(
+    case: unittest.TestCase,
+    run: dict[str, object],
+    include_digests: dict[str, str] | None = None,
+) -> None:
     expected = current_source_provenance()
-    for key, value in expected.items():
+    for key in ("simulator_sha256", "runner_sha256", "locked", "production"):
         case.assertIn(key, run)
-        case.assertEqual(run[key], value)
+        case.assertEqual(run[key], expected[key])
+    case.assertIn("git", run)
+    unrecorded = unrecorded_transitive_includes()
+    actual_includes = (
+        include_digests
+        if include_digests is not None
+        else {rel: sim.digest(sim.ROOT / rel) for rel in unrecorded}
+    )
+    case.assertEqual(actual_includes, git_checked_out_digests(case, run["git"], unrecorded))
 
 
 @unittest.skipUnless(os.getenv("SCALE_RESULTS"), "set SCALE_RESULTS for compiled integration tests")

@@ -998,7 +998,7 @@ public sealed class SquadReportClient
         {
             char c = text[end];
             bool atQuotedValueStart = inQuery && end > minEnd &&
-                (openBrackets == 0 ? text[end - 1] == '=' : text[end - 1] is '[' or ',' or ';');
+                (openBrackets == 0 ? text[end - 1] == '=' : text[end - 1] is '[' or ',' or ';' or '=' or ':');
             if (atQuotedValueStart)
             {
                 if (c == '"' && !outerRawDoubleQuoted && !outerEscapedDoubleQuoted)
@@ -1218,7 +1218,7 @@ public sealed class SquadReportClient
                 if (openStack.Count == 0) return true;
                 continue;
             }
-            bool atElementStart = text[j - 1] is '[' or ',' or ';';
+            bool atElementStart = text[j - 1] is '[' or ',' or ';' or '=' or ':';
             if (atElementStart)
             {
                 if (c == '"' && !outerRawDoubleQuoted && !outerEscapedDoubleQuoted)
