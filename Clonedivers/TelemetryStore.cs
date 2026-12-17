@@ -27,15 +27,28 @@ public static class TelemetryStore
     public const long MaxQueueBytes = 512L * 1024 * 1024;
     public static bool ValidEndpoint(string text) => Uri.TryCreate(text, UriKind.Absolute, out var uri) && uri.Scheme == "https" && uri.UserInfo == "" && uri.Query == "" && uri.Fragment == "" && uri.AbsolutePath == "/";
     internal static bool ValidId(string? id) => id is { Length: 32 } && Regex.IsMatch(id, "^[a-f0-9]{32}$");
+    static readonly string[] ReplacementMarkers =
+    [
+        "[redacted]", "[redacted-credential]", "[account-redacted]", "[query omitted]",
+        "[user]", "[url]", "[Steam ID]", "[email]", "[sensitive line omitted]", "$HOME",
+        "<user>", "<url-redacted>", "<steam-id>", "<hex-redacted>", "at-mention"
+    ];
+
     public static string SafeText(string? text, int limit = 1024)
     {
         if (limit <= 0) return "";
         var safe = SquadReportClient.ScrubDiagnosticText(text, int.MaxValue);
         if (safe.Length <= limit) return safe;
-        // Keep a replacement whole, or omit it entirely when it straddles the collector limit.
-        int marker = safe.LastIndexOf('[', limit - 1);
-        if (marker >= 0 && safe.AsSpan(marker).StartsWith("[redacted", StringComparison.OrdinalIgnoreCase) &&
-            safe.IndexOf(']', marker) >= limit) limit = marker;
+        // Only search the small window where a marker could straddle the cut.
+        foreach (string marker in ReplacementMarkers)
+        {
+            int start = Math.Max(0, limit - marker.Length + 1);
+            int end = limit + Math.Min(safe.Length - limit, marker.Length - 1);
+            int crossing = safe.IndexOf(marker, start, end - start, StringComparison.OrdinalIgnoreCase);
+            if (crossing < 0) continue;
+            limit = crossing;
+            break;
+        }
         if (limit > 0 && char.IsHighSurrogate(safe[limit - 1])) limit--;
         return safe[..limit];
     }

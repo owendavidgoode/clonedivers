@@ -24,12 +24,10 @@ public static class LinuxSupport
         home ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         value = SquadReportClient.CleanControls(value);
         home = SquadReportClient.CleanControls(home);
-        if (home.Length > 0) value = value.Replace(home, "$HOME", StringComparison.Ordinal);
-        value = SquadReportClient.ScrubCredentials(value, decodedString);
+        value = SquadReportClient.ScrubCredentials(value, decodedString, supportHome: home);
         if (omitSensitiveLines)
             value = OmitSensitiveLines(value);
         value = SquadReportClient.SupportIdRegex.Replace(value, "[Steam ID]");
-        value = SquadReportClient.ScrubUserPaths(value, "[user]");
         if (value.Contains('@'))
             value = EmailRegex.Replace(value, "[email]");
         return value;

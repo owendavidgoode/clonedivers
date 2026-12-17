@@ -54,6 +54,28 @@ static class TelemetryTests
 
     static void TestFieldBoundaries(TelemetryStore.Chunk template, string folder, Action<bool, string> check)
     {
+        foreach (var (raw, before, marker) in new[]
+        {
+            ("seal.json", "", "[account-redacted]"),
+            (@"C:\Users\SampleUser\logs", @"C:\Users\", "<user>"),
+            ("https://example.org/cb?x=SampleVal", "", "<url-redacted>"),
+            ("76561198012345678", "", "<steam-id>"),
+            (new string('a', 64), "", "<hex-redacted>"),
+            ("@everyone", "", "at-mention"),
+            ("[user]", "", "[user]"),
+            ("[url]", "", "[url]"),
+            ("[redacted]", "", "[redacted]")
+        })
+        {
+            // Exercise both exact edges and every possible split of the replacement.
+            for (int kept = 0; kept <= marker.Length; kept++)
+            {
+                string pad = new string('x', 1023 - before.Length - kept) + " ";
+                var expected = pad + before + (kept == marker.Length ? marker : "");
+                check(TelemetryStore.SafeText(pad + raw) == expected,
+                    $"Telemetry keeps {marker} whole at the 1024-character limit ({kept} characters available)");
+            }
+        }
         const string suffix = " SampleApiKey=x";
         var input = new string('x', 1024 - suffix.Length) + suffix;
         var expanded = SquadReportClient.ScrubSensitiveText(input, int.MaxValue);

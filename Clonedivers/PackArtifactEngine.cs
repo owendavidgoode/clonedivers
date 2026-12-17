@@ -226,7 +226,6 @@ public static class PackArtifactEngine
         {
             ct.ThrowIfCancellationRequested();
             var path = FileSafety.Child(folder, file.Name);
-            FileSafety.RejectLink(path);
             var info = new FileInfo(path);
             if (!info.Exists || info.Length != file.Size)
                 throw new InvalidDataException($"Pack file changed: {file.Name}. Prepare the pack again.");

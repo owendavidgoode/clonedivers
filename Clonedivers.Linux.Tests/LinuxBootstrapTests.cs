@@ -14,6 +14,39 @@ internal static class LinuxBootstrapTests
             "Linux masks supplementary HOME and preserves valid pairs, tabs and line breaks");
         check(LinuxSupport.Redact("a\u0001\u009F\u200B" + supplementary + "/home/" + supplementary + "/logs", "/srv/none") ==
             "a" + supplementary + "/home/[user]/logs", "Linux removes controls without damaging non-BMP text and profiles");
+        foreach (char separator in "\v\f\u0085\u001C\u001D\u001E\u001F")
+        {
+            string row = $"HeaderKey{separator}SampleVal";
+            string record = JsonSerializer.Serialize(new { message = row });
+            using var linux = JsonDocument.Parse(LinuxSupport.Redact(record));
+            using var core = JsonDocument.Parse(SquadReportClient.ScrubSensitiveText(record));
+            check(LinuxSupport.Redact(row) == "HeaderKey SampleVal" &&
+                LinuxSupport.Redact(row) == SquadReportClient.ScrubSensitiveText(row) &&
+                linux.RootElement.GetProperty("message").GetString() == "HeaderKey SampleVal" &&
+                core.RootElement.GetProperty("message").GetString() == "HeaderKey SampleVal" &&
+                LinuxSupport.Redact($"Bearer{separator}SampleToken") == "[sensitive line omitted]",
+                $"Linux preserves token boundaries at U+{(int)separator:X4}");
+        }
+
+        const string rocketHome = "/home/\U0001F680Alice";
+        var encoded = JsonSerializer.Serialize(new { dir = rocketHome + "/log", other = "/home/\U00020000Bob/log" });
+        foreach (var source in new[] { encoded, encoded.Replace("\\uD83D\\uDE80", "\U0001F680") })
+        {
+            const string prefix = "info $HOME/log ";
+            var output = LinuxSupport.Redact("info " + rocketHome + "/log " + source + " done", rocketHome);
+            using var embedded = JsonDocument.Parse(output[prefix.Length..^5]);
+            using var standalone = JsonDocument.Parse(LinuxSupport.Redact(source, rocketHome));
+            check(output.StartsWith(prefix) && output.EndsWith(" done") && !output.Contains("Alice") && !output.Contains("Bob") &&
+                embedded.RootElement.GetProperty("dir").GetString() == "$HOME/log" &&
+                embedded.RootElement.GetProperty("other").GetString() == "/home/[user]/log" &&
+                standalone.RootElement.GetProperty("dir").GetString() == "$HOME/log",
+                "Linux masks literal and escaped supplementary homes before emitting standalone and embedded JSON");
+        }
+        using (var outer = JsonDocument.Parse(LinuxSupport.Redact(JsonSerializer.Serialize(new { log = encoded }), rocketHome)))
+        using (var inner = JsonDocument.Parse(outer.RootElement.GetProperty("log").GetString()!))
+            check(inner.RootElement.GetProperty("dir").GetString() == "$HOME/log" &&
+                inner.RootElement.GetProperty("other").GetString() == "/home/[user]/log",
+                "Linux masks supplementary profiles in nested JSON strings");
         check(LinuxSupport.Redact(@"C:\Users\FuzzUser\logs \\host\Users\FuzzUser\data /mnt/c/Users/FuzzUser/logs") ==
               @"C:\Users\[user]\logs \\host\Users\[user]\data /mnt/c/Users/[user]/logs",
               "Linux logs mask drive, UNC and WSL profile names without losing the remaining path");

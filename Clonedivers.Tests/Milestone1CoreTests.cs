@@ -446,6 +446,13 @@ internal static class Milestone1CoreTests
             "ok " + nonBmp + "\uFFFD! C:\\Users\\<user>\\logs", "Windows preserves supplementary text and masks non-BMP profiles");
         check(SquadReportClient.ScrubSensitiveText("to\u200Bken=SampleVal " + nonBmp) == "[redacted-credential] " + nonBmp,
             "Format controls cannot hide a credential or strip adjacent supplementary text");
+        foreach (char separator in "\v\f\u0085\u001C\u001D\u001E\u001F")
+        {
+            string row = $"HeaderKey{separator}SampleVal Bearer{separator}SampleToken";
+            const string expected = "HeaderKey SampleVal Bearer [redacted]";
+            check(SquadReportClient.ScrubSensitiveText(row) == expected && CrashTriage.SanitizeLogLine(row) == expected,
+                $"Support and crash logs retain token boundaries at U+{(int)separator:X4}");
+        }
         var timer = System.Diagnostics.Stopwatch.StartNew();
         for (int i = 0; i < 40; i++)
         {

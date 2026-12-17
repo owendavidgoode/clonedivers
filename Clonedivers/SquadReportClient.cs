@@ -227,7 +227,7 @@ public sealed class SquadReportClient
         if (lines == null || lines.Count == 0) return [];
         var normalized = NormalizeControlChars(string.Join("\n", lines));
         if (normalized.Length == 0) return [];
-        return ScrubStructuredOrPlain(normalized, fullSensitive: false, depth: 0)
+        return ScrubStructuredOrPlain(normalized, default, depth: 0)
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
     }
 
@@ -236,7 +236,7 @@ public sealed class SquadReportClient
         if (string.IsNullOrWhiteSpace(logTail)) return null;
         var normalized = NormalizeControlChars(logTail);
         if (normalized.Length == 0) return null;
-        var multilineScrubbed = ScrubStructuredOrPlain(normalized, fullSensitive: true, depth: 0);
+        var multilineScrubbed = ScrubStructuredOrPlain(normalized, new(FullSensitive: true), depth: 0);
         var allLines = multilineScrubbed
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var cleanedLines = CrashTriage.SelectDiagnosticLines(allLines, 8, preserveAllNonFrames)
@@ -501,21 +501,23 @@ public sealed class SquadReportClient
 
     readonly record struct JsonSpan(int Start, int End, char Kind, string? DecodedString = null);
 
-    internal static string ScrubCredentials(string text, bool decodedString = false) =>
-        ScrubStructuredOrPlain(text, fullSensitive: false, depth: decodedString ? 1 : 0);
+    readonly record struct ScrubPolicy(bool FullSensitive, string? SupportHome = null);
 
-    static string ScrubStructuredOrPlain(string text, bool fullSensitive, int depth, List<JsonSpan>? jsonSpans = null)
+    internal static string ScrubCredentials(string text, bool decodedString = false, string? supportHome = null) =>
+        ScrubStructuredOrPlain(text, new(FullSensitive: false, supportHome), depth: decodedString ? 1 : 0);
+
+    static string ScrubStructuredOrPlain(string text, ScrubPolicy policy, int depth, List<JsonSpan>? jsonSpans = null)
     {
         if (string.IsNullOrEmpty(text)) return text;
         if (depth >= 4)
-            return ScrubPlainGap(text, fullSensitive);
+            return ScrubPlainGap(text, policy);
 
         bool preserveLineBreaks = depth == 0 && jsonSpans == null;
         var trimmed = text.Trim();
         if ((trimmed.StartsWith('{') && trimmed.EndsWith('}')) || (trimmed.StartsWith('[') && trimmed.EndsWith(']')))
         {
             var trimmedUtf8 = Encoding.UTF8.GetBytes(trimmed);
-            if (TryScrubLeadingJson(trimmedUtf8, fullSensitive, depth, out int consumed, out var fullJson, preserveLineBreaks) &&
+            if (TryScrubLeadingJson(trimmedUtf8, policy, depth, out int consumed, out var fullJson, preserveLineBreaks) &&
                 consumed == trimmedUtf8.Length)
             {
                 jsonSpans?.Add(new JsonSpan(0, fullJson.Length, fullJson[0]));
@@ -526,7 +528,7 @@ public sealed class SquadReportClient
         if (trimmed.Length >= 2 && trimmed[0] == '"' && trimmed[^1] == '"')
         {
             var trimmedUtf8 = Encoding.UTF8.GetBytes(trimmed);
-            if (TryScrubJsonStringScalar(trimmedUtf8, fullSensitive, depth, out var strJson, out var decodedInner))
+            if (TryScrubJsonStringScalar(trimmedUtf8, policy, depth, out var strJson, out var decodedInner))
             {
                 jsonSpans?.Add(new JsonSpan(0, strJson.Length, '"', decodedInner));
                 return strJson;
@@ -535,19 +537,19 @@ public sealed class SquadReportClient
 
         if (depth == 0 && trimmed.Length > 0 &&
             (trimmed[0] is '-' or (>= '0' and <= '9') || trimmed is "true" or "false" or "null") &&
-            TryScrubJsonPrimitiveScalar(trimmed, fullSensitive, out var primJson, out var primSpan))
+            TryScrubJsonPrimitiveScalar(trimmed, policy.FullSensitive, out var primJson, out var primSpan))
         {
             jsonSpans?.Add(primSpan);
             return primJson;
         }
 
         if (text.IndexOfAny(['{', '[']) < 0)
-            return ScrubPlainGap(text, fullSensitive);
+            return ScrubPlainGap(text, policy);
 
-        return ScrubMixedText(text, fullSensitive, depth, jsonSpans);
+        return ScrubMixedText(text, policy, depth, jsonSpans);
     }
 
-    static bool TryScrubJsonStringScalar(ReadOnlySpan<byte> utf8, bool fullSensitive, int depth, out string scrubbedJson, out string decodedInner)
+    static bool TryScrubJsonStringScalar(ReadOnlySpan<byte> utf8, ScrubPolicy policy, int depth, out string scrubbedJson, out string decodedInner)
     {
         scrubbedJson = "";
         decodedInner = "";
@@ -556,7 +558,7 @@ public sealed class SquadReportClient
         {
             if (!reader.Read() || reader.TokenType != JsonTokenType.String || (int)reader.BytesConsumed != utf8.Length)
                 return false;
-            decodedInner = ScrubStructuredOrPlain(reader.GetString()!, fullSensitive, depth + 1);
+            decodedInner = ScrubStructuredOrPlain(CleanControls(reader.GetString()!), policy, depth + 1);
             var sb = new StringBuilder(decodedInner.Length + 8);
             AppendJsonString(sb, decodedInner);
             scrubbedJson = sb.ToString();
@@ -640,7 +642,7 @@ public sealed class SquadReportClient
         return true;
     }
 
-    static bool TryScrubLeadingJson(ReadOnlySpan<byte> utf8, bool fullSensitive, int depth, out int consumedBytes, out string scrubbed, bool preserveLineBreaks)
+    static bool TryScrubLeadingJson(ReadOnlySpan<byte> utf8, ScrubPolicy policy, int depth, out int consumedBytes, out string scrubbed, bool preserveLineBreaks)
     {
         scrubbed = "";
         consumedBytes = 1;
@@ -706,18 +708,18 @@ public sealed class SquadReportClient
                         if (hasItem[^1]) sb.Append(',');
                         if (hadNewline) sb.Append('\n');
                         hasItem[^1] = true;
-                        AppendJsonString(sb, ScrubStructuredOrPlain(propName, fullSensitive, depth + 1));
+                        AppendJsonString(sb, ScrubStructuredOrPlain(propName, policy, depth + 1));
                         sb.Append(':');
                         afterPropName = true;
                         break;
                     case JsonTokenType.String:
                         BeforeValue(hadNewline);
-                        AppendJsonString(sb, ScrubStructuredOrPlain(reader.GetString()!, fullSensitive, depth + 1));
+                        AppendJsonString(sb, ScrubStructuredOrPlain(CleanControls(reader.GetString()!), policy, depth + 1));
                         break;
                     case JsonTokenType.Number:
                         BeforeValue(hadNewline);
                         var rawNum = Encoding.UTF8.GetString(reader.ValueSpan);
-                        if (JsonNumberMarker(rawNum, fullSensitive) is string marker)
+                        if (JsonNumberMarker(rawNum, policy.FullSensitive) is string marker)
                             AppendJsonString(sb, marker);
                         else
                             sb.Append(rawNum);
@@ -2823,7 +2825,7 @@ public sealed class SquadReportClient
         return p;
     }
 
-    static string ScrubMixedText(string text, bool fullSensitive, int depth, List<JsonSpan>? jsonSpans)
+    static string ScrubMixedText(string text, ScrubPolicy policy, int depth, List<JsonSpan>? jsonSpans)
     {
         JsonContinuation? continuation = null;
         byte[]? utf8 = null;
@@ -2892,7 +2894,7 @@ public sealed class SquadReportClient
                 prevCharIdx = i;
             }
 
-            if (TryScrubLeadingJson(utf8.AsSpan(bytePos), fullSensitive, depth, out int consumedBytes, out var scrubbedSpan, preserveLineBreaks: depth == 0 && jsonSpans == null))
+            if (TryScrubLeadingJson(utf8.AsSpan(bytePos), policy, depth, out int consumedBytes, out var scrubbedSpan, preserveLineBreaks: depth == 0 && jsonSpans == null))
             {
                 int spanChars = Encoding.UTF8.GetCharCount(utf8, bytePos, consumedBytes);
                 sb ??= new StringBuilder(text.Length);
@@ -2901,7 +2903,7 @@ public sealed class SquadReportClient
                     continuation ??= new JsonContinuation(text);
                     continuation.Start = i;
                     continuation.End = i + spanChars;
-                    sb.Append(ScrubPlainGap(text.Substring(lastEnd, i - lastEnd), fullSensitive, continuation));
+                    sb.Append(ScrubPlainGap(text.Substring(lastEnd, i - lastEnd), policy, continuation));
                 }
                 int spanStart = sb.Length;
                 sb.Append(scrubbedSpan);
@@ -2918,17 +2920,21 @@ public sealed class SquadReportClient
             }
         }
 
-        if (sb == null) return ScrubPlainGap(text, fullSensitive);
+        if (sb == null) return ScrubPlainGap(text, policy);
         if (lastEnd < text.Length)
-            sb.Append(ScrubPlainGap(text[lastEnd..], fullSensitive));
+            sb.Append(ScrubPlainGap(text[lastEnd..], policy));
         return sb.ToString();
     }
 
-    static string ScrubPlainGap(string text, bool fullSensitive, JsonContinuation? followingJson = null)
+    static string ScrubPlainGap(string text, ScrubPolicy policy, JsonContinuation? followingJson = null)
     {
-        text = RedactUrlQueries(text, keepOriginAndPath: !fullSensitive);
+        text = RedactUrlQueries(text, keepOriginAndPath: !policy.FullSensitive);
         var s = ScrubPlainCredentials(text, followingJson);
-        return fullSensitive ? ApplyNonCredentialScrubs(s) : s;
+        if (policy.FullSensitive) return ApplyNonCredentialScrubs(s);
+        // Mask paths in decoded JSON strings and plain gaps, never across JSON escape sequences.
+        if (policy.SupportHome is not { } home) return s;
+        if (home.Length > 0) s = s.Replace(home, "$HOME", StringComparison.Ordinal);
+        return ScrubUserPaths(s, "[user]");
     }
 
     static readonly string[] AuthSchemePrefixes = ["Bearer", "Basic", "Digest", "Negotiate", "Token", "ApiKey"];
@@ -3049,6 +3055,8 @@ public sealed class SquadReportClient
                 if (normalizeLines && c == '\r' && i + 1 < text.Length && text[i + 1] == '\n') i++;
                 text[used++] = normalizeLines ? (c == '\t' ? ' ' : '\n') : c;
             }
+            else if (c is '\v' or '\f' or '\u0085' or (>= '\u001C' and <= '\u001F'))
+                text[used++] = ' ';
             else if (char.IsSurrogate(c))
             {
                 if (i + 1 < text.Length && char.IsSurrogatePair(c, text[i + 1]))
@@ -3266,7 +3274,7 @@ public sealed class SquadReportClient
         var normalized = NormalizeControlChars(value);
         if (normalized.Length == 0) return "";
         var jsonSpans = new List<JsonSpan>(2);
-        var s = FlattenNewlines(ScrubStructuredOrPlain(normalized, fullSensitive: true, depth: 0, jsonSpans), jsonSpans);
+        var s = FlattenNewlines(ScrubStructuredOrPlain(normalized, new(FullSensitive: true), depth: 0, jsonSpans), jsonSpans);
         return s.Length <= maxLength ? s : TruncatePreservingJson(s, maxLength, jsonSpans);
     }
 
