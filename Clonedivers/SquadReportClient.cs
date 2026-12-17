@@ -2868,6 +2868,12 @@ public sealed class SquadReportClient
         return p;
     }
 
+    static char RootSeparator(ReadOnlySpan<char> path)
+    {
+        if (path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':') path = path[2..];
+        return !path.IsEmpty && path[0] is '/' or '\\' ? path[0] : '\0';
+    }
+
     // At the decoding limit keep a literal file index only within a path.
     // A space before the index also needs a path continuation (file [1] copy.log).
     static bool TryFileIndexEnd(string text, int start, ref int cursor, ref int tokenStart, out int end)
@@ -2878,22 +2884,33 @@ public sealed class SquadReportClient
 
         int before = start;
         while (before > 0 && text[before - 1] == ' ') before--;
-        // Walk each token once even when it contains many adjacent indices.
+        // A space is provisional until a matching separator confirms a
+        // multiword directory. Keep scanning forward across adjacent indices.
+        int wordStart = tokenStart;
         while (cursor < before)
         {
             char c = text[cursor++];
-            if (char.IsWhiteSpace(c) || c is '"' or '\'' or '=' or '|' or ',' or ';') tokenStart = cursor;
+            if (c == ' ') wordStart = cursor;
+            else if (char.IsWhiteSpace(c) || c is '"' or '\'' or '=' or '|' or ',' or ';')
+                tokenStart = wordStart = cursor;
+            else if (c == ':') tokenStart = wordStart;
+            else if (c is '/' or '\\' && wordStart > tokenStart)
+            {
+                if (RootSeparator(text.AsSpan(wordStart, cursor - wordStart)) != '\0' ||
+                    RootSeparator(text.AsSpan(tokenStart, cursor - tokenStart)) != c)
+                    tokenStart = wordStart;
+                wordStart = tokenStart;
+            }
         }
+        tokenStart = wordStart;
         if (tokenStart >= before) return false;
-        var prefix = text.AsSpan(tokenStart, before - tokenStart);
-        if (!(prefix[0] is '/' or '\\' ||
-            (prefix.Length >= 3 && char.IsAsciiLetter(prefix[0]) && prefix[1] == ':' && prefix[2] is '/' or '\\')))
-            return false;
+        char separator = RootSeparator(text.AsSpan(tokenStart, before - tokenStart));
+        if (separator == '\0') return false;
         if (before == start) return true;
         int suffix = end;
         while (suffix < text.Length && text[suffix] == ' ') suffix++;
         while (suffix < text.Length && (char.IsLetterOrDigit(text[suffix]) || text[suffix] is '-' or '_')) suffix++;
-        return suffix < text.Length && (text[suffix] is '/' or '\\' ||
+        return suffix < text.Length && (text[suffix] == separator ||
             (text[suffix] == '.' && suffix + 1 < text.Length && char.IsLetterOrDigit(text[suffix + 1])));
     }
 
@@ -3297,11 +3314,25 @@ public sealed class SquadReportClient
         "level", "category", "context", "info", "note", "warning", "warn", "fatal", "exception", "crash"
     };
 
-    static bool IsProfileField(string text, int word, int end)
+    static bool StartsSeparateProfileToken(string text, int word, int end, char? labelSeparator)
     {
-        if (end == text.Length || text[end] is not ('=' or ':')) return false;
-        bool drive = end == word + 1 && end + 1 < text.Length && text[end + 1] is '/' or '\\';
-        return text[end] == '=' || drive || ProfileDiagnosticLabels.Contains(text[word..end]);
+        if (end == text.Length) return false;
+        if (text[end] == '=') return true;
+        // ProfileWordEnd stops at the colon in any scheme:// or drive prefix.
+        if (text[end] == ':')
+            return (end + 1 < text.Length && text[end + 1] is '/' or '\\') ||
+                ProfileDiagnosticLabels.Contains(text[word..end]);
+        if (text[end] is not ('/' or '\\')) return false;
+        // Require a matching separator to join an ambiguous bracketed label.
+        // Ordinary Windows profiles also occur with forward-slash children.
+        if (labelSeparator.HasValue && text[end] != labelSeparator) return true;
+        if (text[end] != '/' || end + 1 >= text.Length || !char.IsAsciiDigit(text[end + 1])) return false;
+
+        // Dates and protocol versions are separate tokens (12/17, TLS/1.3).
+        if (!text.AsSpan(word, end - word).ContainsAnyExceptInRange('0', '9')) return true;
+        int dot = end + 2;
+        while (dot < text.Length && char.IsAsciiDigit(text[dot])) dot++;
+        return char.IsAsciiLetter(text[word]) && dot + 1 < text.Length && text[dot] == '.' && char.IsAsciiDigit(text[dot + 1]);
     }
 
     enum ProfileLabel { Name, NeedsChild, Separate }
@@ -3309,7 +3340,7 @@ public sealed class SquadReportClient
     static bool IsShortIndex(ReadOnlySpan<char> index) =>
         index.Length is > 0 and <= MaxShortNumberDigits && !index.ContainsAnyExceptInRange('0', '9');
 
-    static ProfileLabel ClassifyProfileLabel(string text, int start, int end)
+    static ProfileLabel ClassifyProfileLabel(string text, int start, int end, char separator)
     {
         // Validate just the bracketed token, leaving sentence punctuation outside.
         var utf8 = Encoding.UTF8.GetBytes(text, start, end - start);
@@ -3328,12 +3359,11 @@ public sealed class SquadReportClient
         while (word < text.Length && text[word] == ' ') word++;
         if (word == text.Length) return ProfileLabel.Separate;
         if (text[word] is '[' or '{') return ProfileLabel.NeedsChild;
-        if (!char.IsLetter(text[word]) || TryMatchHttpScheme(text, word, out _, out _)) return ProfileLabel.Separate;
+        if (!char.IsLetterOrDigit(text[word])) return ProfileLabel.Separate;
         int next = ProfileWordEnd(text, word);
         var name = text.AsSpan(word, next - word);
-        if (!char.IsLetter(text[next - 1]) || IsProfileField(text, word, next) ||
-            name.Equals("failed", StringComparison.OrdinalIgnoreCase) ||
-            (next < text.Length && text[next] == '/' && name.Equals("HTTP", StringComparison.OrdinalIgnoreCase)))
+        if (!char.IsLetterOrDigit(text[next - 1]) || StartsSeparateProfileToken(text, word, next, separator) ||
+            name.Equals("failed", StringComparison.OrdinalIgnoreCase))
             return ProfileLabel.Separate;
         return ProfileLabel.Name;
     }
@@ -3347,27 +3377,23 @@ public sealed class SquadReportClient
         while (root > 0 && IsHorizontalWhitespace(text[root - 1])) root--;
         bool quoted = root > 0 && text[root - 1] is '"' or '\'';
         int terminalEnd = -1;
-        bool bracketedContinuation = false;
+        char? labelSeparator = null;
         while (end < text.Length && text[end] == ' ')
         {
             int word = end + 1;
             while (word < text.Length && text[word] == ' ') word++;
             if (word < text.Length && text[word] is '[' or '{' && TryPathLabelEnd(text, word, out int labelEnd))
             {
-                var label = ClassifyProfileLabel(text, word, labelEnd);
+                labelSeparator = text[start - 1];
+                var label = ClassifyProfileLabel(text, word, labelEnd, labelSeparator.Value);
                 if (label == ProfileLabel.Separate) return terminalEnd >= 0 ? terminalEnd : end;
                 if (label == ProfileLabel.NeedsChild && terminalEnd < 0) terminalEnd = end;
-                bracketedContinuation = true;
             }
             int next = ProfileWordEnd(text, word, lookingForChild: terminalEnd >= 0);
             if (next == word) break;
-            if (next < text.Length && text[next] is '=' or ':')
-            {
-                // Keep known labels intact. An unknown word before a colon
-                // may be part of the profile, regardless of capitalization.
-                if (terminalEnd >= 0) return terminalEnd;
-                return IsProfileField(text, word, next) ? end : next;
-            }
+            if (StartsSeparateProfileToken(text, word, next, labelSeparator)) return terminalEnd >= 0 ? terminalEnd : end;
+            // An unknown word before a colon may be part of the profile.
+            if (next < text.Length && text[next] == ':') return terminalEnd >= 0 ? terminalEnd : next;
             if (terminalEnd < 0 && !quoted && text.AsSpan(word, next - word) is "failed") terminalEnd = end;
             end = next;
         }
@@ -3376,7 +3402,7 @@ public sealed class SquadReportClient
         // spaces in standalone paths and field values, but retain inline prose.
         if (end < text.Length && text[end] is '/' or '\\') return end;
         if (terminalEnd >= 0) return terminalEnd;
-        return bracketedContinuation || root == 0 || text[root - 1] is '\r' or '\n' or '"' or '\'' or '=' or ':' or '(' or '[' or '{' or ',' or ';' or '|'
+        return labelSeparator.HasValue || root == 0 || text[root - 1] is '\r' or '\n' or '"' or '\'' or '=' or ':' or '(' or '[' or '{' or ',' or ';' or '|'
             ? end : firstEnd;
     }
 

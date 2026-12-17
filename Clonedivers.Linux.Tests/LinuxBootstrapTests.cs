@@ -60,10 +60,25 @@ internal static class LinuxBootstrapTests
             (@"C:\Users\Jane [1] doe: Access denied", @"C:\Users\[user]: Access denied"),
             ("at /home/Jane [1] doe failed", "at /home/[user] failed"),
             ("/home/Alice [1] HTTP/1.1", "/home/[user] [1] HTTP/1.1"),
+            ("/home/Alice [1] TLS/1.3", "/home/[user] [1] TLS/1.3"),
+            (@"C:\Users\Alice [1] HTTP/1.1", @"C:\Users\[user] [1] HTTP/1.1"),
+            (@"C:\Users\Alice [1] 12/17/2026", @"C:\Users\[user] [1] 12/17/2026"),
+            (@"C:\Users\Alice [1] other/path", @"C:\Users\[user] [1] other/path"),
+            ("/home/Alice [1] steam://run/12345", "/home/[user] [1] steam://run/12345"),
+            ("/home/Alice [1] discord://channels/123", "/home/[user] [1] discord://channels/123"),
+            ("/home/Alice [1] file:///tmp/log", "/home/[user] [1] file:///tmp/log"),
+            ("/home/Alice [1] x+v2.test-3://host/log", "/home/[user] [1] x+v2.test-3://host/log"),
+            ("/home/Alice steam://run/12345", "/home/[user] steam://run/12345"),
             ("/home/Alice [1] 12/17/2026", "/home/[user] [1] 12/17/2026"),
             ("/home/Alice [1,2] foo/bar", "/home/[user] [1,2] foo/bar"),
             ("/home/Jane [1]/logs", "/home/[user]/logs"),
             ("/home/Jane [1] doe/logs", "/home/[user]/logs"),
+            (@"C:\Users\Jane [1] Doe2\logs", @"C:\Users\[user]\logs"),
+            (@"\\server\Users\Jane [1] Admin1\data", @"\\server\Users\[user]\data"),
+            (@"\\host\c$\Users\Jane Doe/logs", @"\\host\c$\Users\[user]/logs"),
+            ("C:/Users/Jane [1] User99/logs", "C:/Users/[user]/logs"),
+            ("/home/Jane [1] Doe2/logs", "/home/[user]/logs"),
+            ("/home/Jane [1] user2/files", "/home/[user]/files"),
             ("/home/Jane [12345678901234] Doe", "/home/[user]"),
             ("/home/Alice [123456789012345] Doe", "/home/[user] [123456789012345] Doe"),
             ("/home/Alice [1,2] Doe", "/home/[user] [1,2] Doe"),
@@ -124,6 +139,11 @@ internal static class LinuxBootstrapTests
             child = "/Users/Alice/{}/[1].log", spaced = @"C:\Users\Alice\file [1] copy.log",
             repeated = "/home/Jane Doe/session[1][2]/log", protocol = "/home/Alice [1] HTTP/1.1",
             prose = "info [1] copy.log", absolute = "/tmp/captures/file [1] copy.log",
+            captures = "/tmp/My Captures/file [1] copy.log",
+            program = @"C:\Program Files\App\file [1] copy.log",
+            saved = @"C:\Users\Alice\Saved Games\file [1] copy.log",
+            share = @"\\server\Shared Data\My Captures\file [1] copy.log",
+            detached = "/tmp/run.log info [1] copy.log",
             arrays = """[12, 34] [true,null] [12345678901234] [123456789012345] [12345678901234567] ["SampleVal"] [[1]] {"x":1}"""
         });
         for (int depth = 1; depth <= 17; depth++)
@@ -146,6 +166,11 @@ internal static class LinuxBootstrapTests
                     leaf.RootElement.GetProperty("protocol").GetString() == "/home/[user] null HTTP/1.1" &&
                     leaf.RootElement.GetProperty("prose").GetString() == "info null copy.log" &&
                     leaf.RootElement.GetProperty("absolute").GetString() == "/tmp/captures/file [1] copy.log" &&
+                    leaf.RootElement.GetProperty("captures").GetString() == "/tmp/My Captures/file [1] copy.log" &&
+                    leaf.RootElement.GetProperty("program").GetString() == @"C:\Program Files\App\file [1] copy.log" &&
+                    leaf.RootElement.GetProperty("saved").GetString() == @"C:\Users\[user]\Saved Games\file [1] copy.log" &&
+                    leaf.RootElement.GetProperty("share").GetString() == @"\\server\Shared Data\My Captures\file [1] copy.log" &&
+                    leaf.RootElement.GetProperty("detached").GetString() == "/tmp/run.log info null copy.log" &&
                     leaf.RootElement.GetProperty("arrays").GetString() == "null null null null null null null null",
                     $"Linux preserves path brackets and omits only excess JSON at wrapper depth {depth}");
             }
