@@ -159,6 +159,8 @@ static void TestCoopAndSoloWaveCoalescerAndVariety53(void)
     g_pending.active = 0;
     ChaosTrackerReleaseUnusedReservations(&g_tracker, CHAOS_BOTS);
 
+    /* Exercise legacy overflow and its deferred cargo accounting without a host file. */
+    g_host_opts.loaded_from_file = 0;
     /* Hull A still consumes 60s capacity after its planning window.
      * A second ship cannot recreate those six old planning promises. */
     clock_state.age=234.0;
@@ -1814,8 +1816,8 @@ static int TestSingleWarpFit(int tech)
     static const struct { int kind, room, count, ships, mounted, queued, entitlement; } cases[]={
         {FIT_RECENT,19,12,0,0,0}, {FIT_AUTO,20,6,1,6,0}, {FIT_AUTO,20,4,1,4,0},
         {FIT_AUTO,32,10,0,0,0}, {FIT_AUTO,32,11,0,0,0}, {FIT_AUTO,40,12,2,12,0},
-        {FIT_AUTO,50,18,2,12,6}, {FIT_ORDER,32,12}, {FIT_TIMER,32,12}, {FIT_PAIR,32,12},
-        {FIT_VARIETY,32,12,1,4,4},
+        {FIT_AUTO,50,18,2,12,0}, {FIT_ORDER,32,12}, {FIT_TIMER,32,12}, {FIT_PAIR,32,12},
+        {FIT_VARIETY,32,12,1,4,2},
         {FIT_WORLD,32,12}, {FIT_BOT,32,12}, {FIT_PRESET,32,12}, {FIT_BLOCKED,32,12},
         {FIT_TRACKER,32,12}, {FIT_QUOTA,32,12}, {FIT_COOLDOWN,32,12}, {FIT_MIXED,32,12,1,6,0},
         {FIT_QUEUE,32,12}, {FIT_DEBT,32,12}, {FIT_MISSING,32,12}, {FIT_BUSY,32,12},
@@ -2378,8 +2380,11 @@ static void TestWarpEscortArrival(void)
         g_test_enemy_cache64=table;
         int rows[24]={0};
         unsigned ships=g_transport_calls;
+        /* Keep legacy jobs across a host file reload. New ships cannot queue this many. */
+        g_host_opts.loaded_from_file=0;
         CHECK(ChaosDispatchDiegeticPlatoonCore(game,director,1,12,24,c==2?rows:NULL,0,
               players,NULL,1,anchor,players[0],0,c!=3)==10);
+        g_host_opts.loaded_from_file=1;
         CHECK(g_transport_calls==ships+1 && g_spawn_queue.count==4 && g_d12_mission_issued==6);
         ChaosSpawnJob* first=&g_spawn_queue.jobs[g_spawn_queue.head];
         ChaosActiveDropZone* dz=ChaosFindDropZone(first->drop_zone_id);
@@ -3514,6 +3519,46 @@ static void TestPromotedBugMarchProjectsGroundAnchor(void)
     ResetMissionState();
 }
 
+static void TestLauncherTiersAndSeats(void)
+{
+    CdHostOptions saved=g_host_opts;
+    int previous=g_d12_config_active;
+    ChaosActiveDropZone zone=g_drop_zones[0];
+    g_drop_zones[0]=(ChaosActiveDropZone){.id=73};
+    for (int p=CD_THEATER_STANDARD;p<=CD_THEATER_CLONE_WARS;++p) {
+        g_host_opts=cd_host_options_defaults();
+        g_host_opts.loaded_from_file=1;
+        g_host_opts.theater_preset=(CdTheaterPreset)p;
+        if (p!=CD_THEATER_STANDARD) g_host_opts.target_active_units=p==CD_THEATER_CLONE_WARS?820:720;
+        for (int m=CD_CHAOS_STANDARD;m<=CD_CHAOS_CLONE_WARS;++m) {
+            g_host_opts.chaos_intensity=(CdChaosIntensity)m;
+            for (int seats=2;seats<=6;++seats) {
+                g_drop_zones[0].expected_passengers=seats;
+                CHECK(ChaosRemainingEscortSeats(73)==6-seats);
+            }
+            CHECK(!ChaosScaledTier(9) && !ChaosScaledTier(12));
+            CHECK(ChaosScaledTier(10)==(m!=CD_CHAOS_OFF) && ChaosScaledTier(11)==(m!=CD_CHAOS_OFF));
+            if (m==CD_CHAOS_OFF) continue;
+            ChaosConfig a,b;
+            ChaosApplyHostIntensity(&a,NULL,cd_effective_chaos_for_difficulty(&g_host_opts,10));
+            b=a;
+            ChaosScaleDefaults(&a,10);
+            ChaosScaleDefaults(&b,11);
+            CHECK(a.cooldown==25 && b.cooldown==10 && a.total_cap==64 && b.total_cap==156);
+            CHECK(a.squad_size==10 && b.squad_size==10 && a.mission_budget<b.mission_budget);
+            g_d12_config_active=1;
+            CHECK(ChaosMountedLimit(1,0)==6 && ChaosMountedLimit(2,3)==10);
+            CHECK(ChaosDrawGroup(11)==4 && ChaosDrawGroup(12)==4);
+            CHECK(ChaosHullLimit(1,CHAOS_BUGS)==1 && ChaosHullLimit(0,CHAOS_BUGS)==2);
+        }
+        g_host_opts.loaded_from_file=0;
+        CHECK(ChaosRemainingEscortSeats(73)==4 && !ChaosScaledTier(10) && !ChaosScaledTier(11));
+    }
+    g_drop_zones[0]=zone;
+    g_host_opts=saved;
+    g_d12_config_active=previous;
+}
+
 static void TestHoverAndDefaults(void)
 {
     ChaosActiveDropZone dz={0};
@@ -3610,6 +3655,7 @@ int main(void)
 
     InitMockGameArenas(CHAOS_NATIVE_BOTS_BIT, 12u);
     ResetMockCountersAndModState();
+    TestLauncherTiersAndSeats();
     TestHoverAndDefaults();
     TestCoopAndSoloWaveCoalescerAndVariety53();
     TestD12NullPlanning53();

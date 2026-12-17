@@ -274,8 +274,8 @@ static int ship_batch(int f,int n,int available,const float* p){
         else ground[e++]=rows[k];
     }
     if(!m){e--;cargo[m++]=0;}
-    int count=(n>=7 && m>=7 && available>=2)?2:1;
-    m=least(m,6*count);
+    int count=(n>=7 && m>=7 && available>=2)?ChaosHullLimit(w.solo12,w.c.native):1;
+    m=least(m,ChaosMountedLimit(count,e));
     e=least(e,least(4*count,6*count-m));
     n=m+e;
     int offset=0;

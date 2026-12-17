@@ -1863,13 +1863,13 @@ static void TestHostOptionsPresetsAndPrecedence(HfApi* api)
           config.total_cap == 64 && config.faction_cap == 40 &&
           config.squad_size == 20 && config.mission_budget == 960 &&
           config.squids_weight == 100);
-    /* Verify 8s grace triggers a 20-unit Bot assault wave (2x 6-troop CIS HMP Dropships + 8 queued outer platoon)! */
+    /* Two full launcher ships leave no room for escorts. */
     config.bots_weight = 100; config.squids_weight = 0; Publish();
     g_bridge_user_edit_mtime = 0ULL;
     ChaosReset(&clock_state, &config);
     Seconds(8);
     CHECK(g_transport_calls == 2u && g_pending.is_transport == 1 &&
-          g_pending.squad_size == 12 && (g_spawn_queue.count + g_roster_calls) == 8u);
+          g_pending.squad_size == 12 && (g_spawn_queue.count + g_roster_calls) == 0u);
 
     /* 3. Verify mtime precedence: newer in-game Mod Options Menu edit in ChaosInvasions.values wins */
     char bridge_edit[512];
