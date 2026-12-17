@@ -170,6 +170,24 @@ MOD_TEST = {
     "titanfall-walker-hud": "titanfall_hud_test.c", "vpm-compat": "colors_disable_test.c",
     "doubled-stratagems": "doubled_test.c",
 }
+CIS_FLEET_TESTS = (
+    "forge-mods/cis-fleet/tests/bridge_fleet_reference_probe.lua",
+    "forge-mods/cis-fleet/tests/bridge_fleet_reference_probe_test.lua",
+    "forge-mods/cis-fleet/tests/bridge_lifecycle_test.lua",
+    "forge-mods/cis-fleet/tests/bridge_scene_probe.lua",
+    "forge-mods/cis-fleet/tests/bridge_scene_probe_test.lua",
+    "forge-mods/cis-fleet/tests/bridge_transit_minimal_probe.lua",
+    "forge-mods/cis-fleet/tests/bridge_transit_minimal_probe_test.lua",
+    "forge-mods/cis-fleet/tests/fleet_test.lua",
+    "forge-mods/cis-fleet/tests/walker_entry_probe.lua",
+)
+CIS_FLEET_FILES = frozenset({
+    "forge-mods/cis-fleet/README.md",
+    "forge-mods/cis-fleet/src/cis_fleet.lua",
+    "forge-mods/cis-fleet/repackage.py",
+    "tools/clonewars_v23/run_fleet_test.py",
+    *CIS_FLEET_TESTS,
+})
 MOD_EXTRA_TESTS = {
     "chaos-invasions": [
         "forge-mods/chaos-invasions/tests/air_notifications_test.c",
@@ -552,11 +570,8 @@ def describe(path: str) -> tuple[str, list[str]]:
     if path in V25_FILES:
         owners, tests = V25_FILES[path]
         return owners, list(tests)
-    if path in {"forge-mods/cis-fleet/README.md", "forge-mods/cis-fleet/src/cis_fleet.lua",
-                "forge-mods/cis-fleet/tests/bridge_lifecycle_test.lua", "forge-mods/cis-fleet/tests/fleet_test.lua",
-                "forge-mods/cis-fleet/repackage.py", "tools/clonewars_v23/run_fleet_test.py"}:
-        return "W03 W03b R02 R04", ["forge-mods/cis-fleet/tests/bridge_lifecycle_test.lua",
-                                    "forge-mods/cis-fleet/tests/fleet_test.lua"]
+    if path in CIS_FLEET_FILES:
+        return "W03 W03b R02 R04", list(CIS_FLEET_TESTS)
     if path.startswith("forge-mods/") and len(parts) >= 3 and parts[1] in COMPONENTS:
         folder = parts[1]
         if folder == "shared":

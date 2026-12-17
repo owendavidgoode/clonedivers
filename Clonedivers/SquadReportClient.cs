@@ -240,8 +240,8 @@ public sealed class SquadReportClient
     const string EscapedQuoted = """\\"(?:\\\\\\\\|\\\\\\"|\\\\\\(?:(?=\r|\n|$)|(?![\\"\r\n]))|\\\\(?:(?=\r|\n|$)|(?![\\"\r\n]))|\\(?:(?=\r|\n|$)|(?![\\"\r\n]))|[^"\\\r\n])*(?:\\"|(?=\r|\n|$))""";
     const string UnicodeQuoted = """(?i:\\u0022(?:\\(?!u0022)[^\r\n]|[^\\\r\n])*(?:\\u0022|(?=\r|\n|$)))""";
     const string QuotedAtom = $"(?:{DoubleQuoted}|{SingleQuoted}|{EscapedQuoted}|{UnicodeQuoted})";
-    const string FoldedWs = @"(?:[ \t]+|(?:\r?\n[ \t]+)+(?!at [^\r\n]*[.()/\\:]|--- |File ""|#[0-9]+[ \t]|[A-Za-z0-9_.-]+[ \t]*:))";
-    const string OptionalFoldedWs = @"(?:[ \t]*|(?:\r?\n[ \t]+)+(?!at [^\r\n]*[.()/\\:]|--- |File ""|#[0-9]+[ \t]|[A-Za-z0-9_.-]+[ \t]*:))";
+    const string FoldedWs = @"(?:(?>[ \t]*)(?:\r?\n(?>[ \t]+))+(?!at [^\r\n]*[.()/\\:]|--- |File ""|#[0-9]+[ \t]|[A-Za-z0-9_.-]+[ \t]*:)|[ \t]+)";
+    const string OptionalFoldedWs = $"{FoldedWs}?";
 
     static readonly Regex ExactSteamIdRegex = new(@"^7656119\d{10}$", RegexOptions.Compiled, RegexTimeout);
     static readonly Regex ExactLongDigitsRegex = new(@"^-?[0-9]{40,}$", RegexOptions.Compiled, RegexTimeout);

@@ -1513,7 +1513,7 @@ internal static class Milestone1CoreTests
         var schemelessPaddedStack = SquadReportClient.ScrubSensitiveText("Authorization: CanaryRawPadded==\r\n  at Clonedivers.Program.SchemelessFrame()", 500);
         var foldedPaddedPw = SquadReportClient.ScrubCredentials("password =\r\n  CanaryPaddedPw==");
         var escapedSlashUrlSens = SquadReportClient.ScrubSensitiveText("{\"url\":\"https:\\/\\/user:CanaryEscUser@example.org\\/cb?code=CanaryEscQuery\", oops}", 500);
-        var digestFoldDiag = SquadReportClient.ScrubSensitiveText("Authorization: Digest\r\n  username=\"alice\",\r\n  response=\"CanaryDigestFold==\"\r\n  at Clonedivers.Program.DigestFrame()\r\ncrash: survived_digest_fold", 500);
+        var digestFoldDiag = SquadReportClient.ScrubSensitiveText("Authorization: Digest\r\n  username=\"alice\",  \r\n  response=\"CanaryDigestFold==\"\r\n  at Clonedivers.Program.DigestFrame()\r\ncrash: survived_digest_fold", 500);
         var digestEmptyDiag = SquadReportClient.ScrubSensitiveText("Authorization: Digest\r\ncrash: survived_empty_digest", 500);
         var digestInlineStack = SquadReportClient.ScrubCredentials("Authorization: Digest username=\"alice\", response=\"CanaryDigestInline==\"\r\n  at Clonedivers.Program.DigestInlineFrame()");
         var emptyPwDiag = SquadReportClient.ScrubSensitiveText("password=\r\ncrash: survived_empty_pw", 500);

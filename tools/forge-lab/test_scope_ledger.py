@@ -48,10 +48,18 @@ class Scope(unittest.TestCase):
         tracked_mod_tests = [
             line for line in scope.git("ls-files", "forge-mods/*/tests/*").decode("utf-8").splitlines() if line
         ]
+        self.assertGreaterEqual(len(tracked_mod_tests), 100)
         for mod_test_file in tracked_mod_tests:
             folder = mod_test_file.split("/")[1]
-            if folder in scope.MOD_TEST:
-                self.assertIn(mod_test_file, scope.mod_tests(folder))
+            _, self_tests = scope.describe(mod_test_file)
+            self.assertIn(mod_test_file, self_tests)
+            primary_src = (
+                "forge-mods/cis-fleet/src/cis_fleet.lua"
+                if folder == "cis-fleet"
+                else f"forge-mods/{folder}/hellforge-mod.json"
+            )
+            _, src_tests = scope.describe(primary_src)
+            self.assertIn(mod_test_file, src_tests)
 
     def test_evidence_paths_include_the_tests_that_review_their_outputs(self) -> None:
         lab = "tools/forge-lab/"
