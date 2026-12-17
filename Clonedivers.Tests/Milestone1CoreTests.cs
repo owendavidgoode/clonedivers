@@ -1538,8 +1538,22 @@ internal static class Milestone1CoreTests
         var semiBracketUrlQuerySuffix = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1;ids=[1,2]&code=CanarySemiBracketSuffix and https://example.org/cb?x=1;ids=[]&code=CanaryEmptyBracketSuffix and https://example.org/cb?x=1;ids=['a']&code=CanaryQuotedBracketSuffix and https://example.org/cb?ids=[\"a\"]&code=CanaryDoubleQuotedBracketSuffix and https://example.org/cb?x=1;ids=[\"a\",\"b\"]&code=CanarySemiDoubleQuotedBracketSuffix and https://example.org/cb?scope=read,urn:example&code=CanaryUrnScopeSuffix and https://example.org/cb?ids=[[1,2]]&code=CanaryNestedBracketSuffix and https://example.org/cb?x=1;ids=[[1,2]]&code=CanarySemiNestedBracketSuffix and https://example.org/cb?ids=[O'Brien] crash: retained_after_bracket_apostrophe and https://example.org/cb?x=1;ids=[O'Brien]&code=CanarySemiBracketApostrophe crash: retained_after_semi_bracket_apostrophe and https://example.org/cb?filter=[name='Jane Doe']&code=CanaryBracketAssignTail crash: retained_after_bracket_assign and https://example.org/cb?x=1;filter=[name='Jane Doe']&code=CanarySemiBracketAssignTail crash: retained_after_semi_bracket_assign and https://example.org/cb?x=1;'field'=value&code=CanarySingleQuotedFieldTail and https://example.org/cb?x=1;'field'='Jane Doe'&code=CanarySingleQuotedFieldValTail and https://example.org/cb?x=1;'field'=[1, 2]&code=CanarySpacedBracketTail crash: retained_after_spaced_bracket", 1600);
         var swUnclosedUrlBrackets = System.Diagnostics.Stopwatch.StartNew();
         var manyUnclosedUrlBrackets = SquadReportClient.ScrubSensitiveText(
-            string.Concat(Enumerable.Repeat("https://e/p?x=1;ids=[", 4000)) + " https://example.org/cb?code=CanaryUrlBatchTail crash: survived_url_bracket_batch", 200_000);
+            string.Concat(Enumerable.Repeat("https://e/p?x=1;ids=[", 2000))
+            + string.Concat(Enumerable.Repeat("https://e/p?filter={", 2000))
+            + " https://example.org/cb?code=CanaryUrlBatchTail crash: survived_url_bracket_batch", 200_000);
         swUnclosedUrlBrackets.Stop();
+        var inlineJsonUrlQuery = SquadReportClient.ScrubSensitiveText(
+            "https://example.org/cb?filter={\"id\":1}&code=CanaryJsonUrl1 crash: retained_json_url1 and " +
+            "https://example.org/cb?filter={\"id\": 1, \"tags\": [\"a\", \"b\"]}&code=CanaryJsonUrl2 and " +
+            "https://example.org/cb?filters=[{\"id\":1},{\"id\":2}]&code=CanaryJsonUrl3 and " +
+            "https://example.org/cb?x=1;filter={\"id\":1}&code=CanaryJsonUrl4 and " +
+            "{https://example.org/cb?filter={\"id\":1}&code=CanaryJsonUrl5}", 1200);
+        var inlineJsonUrlKeepPath = SquadReportClient.ScrubCredentials(
+            "Redirect https://example.org/cb?filter={\"id\":1}&code=CanaryKeepPathJson and {https://example.org/cb?code=CanaryWrappedBrace}");
+        var nbspSecrets = SquadReportClient.ScrubSensitiveText(
+            "token=\u00A0CanaryNbsp1 token\u00A0=\u00A0CanaryNbsp2 \"token\":\u00A0\"CanaryNbsp3\" \"token\":\u00A0CanaryNbsp4 Authorization:\u00A0Bearer\u00A0CanaryNbsp5 Bearer\u00A0CanaryNbsp6", 600);
+        var nbspCredentials = SquadReportClient.ScrubCredentials(
+            "token=\u00A0CanaryNbsp7\nAuthorization:\u00A0Digest\u00A0username=\"alice\",\u00A0response=\"CanaryNbsp8\"");
         var commaUrlQuerySuffix = SquadReportClient.ScrubSensitiveText("https://example.org/cb?x=1,token=abc,code=CanaryCommaSuffix", 500);
         var pathAdjUnquoted = SquadReportClient.ScrubCredentials("https://example.org/path,token=CanaryPathAdj");
         var emptyBearerStack = SquadReportClient.ScrubSensitiveText("Authorization: Bearer\r\n  at Clonedivers.Program.EmptyBearerFrame()", 500);
@@ -1592,6 +1606,13 @@ internal static class Milestone1CoreTests
               !manyUnclosedUrlBrackets.Contains("CanaryUrlBatchTail") &&
               manyUnclosedUrlBrackets.Contains("crash: survived_url_bracket_batch") &&
               swUnclosedUrlBrackets.Elapsed.TotalMilliseconds < 200 &&
+              !inlineJsonUrlQuery.Contains("Canary") &&
+              inlineJsonUrlQuery.Contains("crash: retained_json_url1") &&
+              inlineJsonUrlQuery.EndsWith("{<url-redacted>}", StringComparison.Ordinal) &&
+              !inlineJsonUrlKeepPath.Contains("Canary") &&
+              inlineJsonUrlKeepPath == "Redirect https://example.org/cb?[query omitted] and {https://example.org/cb?[query omitted]}" &&
+              !nbspSecrets.Contains("Canary") &&
+              !nbspCredentials.Contains("Canary") &&
               !commaUrlQuerySuffix.Contains("CanaryCommaSuffix") &&
               !pathAdjUnquoted.Contains("CanaryPathAdj") &&
               emptyBearerStack.Contains("at Clonedivers.Program.EmptyBearerFrame()") &&
@@ -1723,7 +1744,8 @@ internal static class Milestone1CoreTests
                       outText.Contains("at Clonedivers.Program.Main()", StringComparison.Ordinal)),
                   "diagnostic line prioritization retains adjacent stack frames across triage, Discord, and crash uploads");
 
-            var deepFrames = string.Join("\n", Enumerable.Range(1, 10).Select(i => $"  at Clonedivers.Program.Step{i}()"));
+            var deepFrames = "  at Example.ThrowException()\n" +
+                string.Join("\n", Enumerable.Range(1, 10).Select(i => $"  at Clonedivers.Program.Step{i}()"));
             var deepStackLog = $"Loading default settings\nSystem.InvalidOperationException: deep boom\n{deepFrames}\n";
             File.WriteAllText(Path.Combine(sessionDir, "game", "modloader.log"), deepStackLog);
             var deepTriage = CrashTriage.AnalyzeLastSession(triageRoot, null, "auto");
@@ -1735,8 +1757,34 @@ internal static class Milestone1CoreTests
                   deepDirectCrash.LogTail != null &&
                   new[] { deepTriageJoined, deepDiscord, deepDirectCrash.LogTail }.All(outText =>
                       outText.Contains("System.InvalidOperationException: deep boom", StringComparison.Ordinal) &&
+                      outText.Contains("at Example.ThrowException()", StringComparison.Ordinal) &&
                       outText.Contains("at Clonedivers.Program.Step1()", StringComparison.Ordinal)),
-                  "deep stack traces fill the line budget without evicting the matched exception header or top frame");
+                  "deep stack traces with exception-named frames fill the line budget without evicting the matched exception header");
+
+            var twoDiagLog =
+                "System.InvalidOperationException: first failure\n" +
+                "  at First.Step1()\n" +
+                "  at First.Step2()\n" +
+                "  at First.Step3()\n" +
+                "  at First.Step4()\n" +
+                "  at First.Step5()\n" +
+                "System.IO.IOException: second failure\n" +
+                "  at Second.Step1()\n" +
+                "  at Second.Step2()\n";
+            File.WriteAllText(Path.Combine(sessionDir, "game", "modloader.log"), twoDiagLog);
+            var twoTriage = CrashTriage.AnalyzeLastSession(triageRoot, null, "auto");
+            var twoDiscord = DiscordReportFormatter.Format("2.5.2", "r25-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, twoTriage);
+            var twoDirectCrash = SquadReportClient.SanitizeCrashReport(new SquadCrashReport(
+                "Rex", "2.5.2", 1, "crash", "second failure", LogTail: twoDiagLog));
+            check(twoTriage.RelevantLogLines.Count == 8 &&
+                  twoTriage.RelevantLogLines[0] == "System.InvalidOperationException: first failure" &&
+                  twoDiscord.Contains("System.InvalidOperationException: first failure", StringComparison.Ordinal) &&
+                  !twoDiscord.Contains("at First.", StringComparison.Ordinal) &&
+                  twoDiscord.Contains("System.IO.IOException: second failure", StringComparison.Ordinal) &&
+                  twoDiscord.Contains("at Second.Step1()", StringComparison.Ordinal) &&
+                  twoDirectCrash.LogTail != null &&
+                  twoDirectCrash.LogTail.StartsWith("System.InvalidOperationException: first failure\n", StringComparison.Ordinal),
+                  "multiple independent diagnostics retain earlier exception headers and never leave orphaned stack frames");
         }
         finally
         {
@@ -1842,14 +1890,18 @@ internal static class Milestone1CoreTests
         var mixedUrlPipeJson = SquadReportClient.ScrubSensitiveText("https://example.org?q=x|{\"code\":401,\"token\":\"Canary42\"}", 240);
         var mixedUrlPipeTrunc = SquadReportClient.ScrubSensitiveText("https://example.org?q=x|{\"code\":401,\"msg\":\"longtail\"}", 20);
         var mixedUrlCommaArr = SquadReportClient.ScrubSensitiveText("https://example.org?fields=a,b&code=Canary42,[1,2]", 240);
+        var mixedUrlCommaObj = SquadReportClient.ScrubSensitiveText("https://example.org?fields=a,b&code=Canary42,{\"x\":1,\"token\":\"CanaryObj42\"}", 240);
         using (var _10 = System.Text.Json.JsonDocument.Parse(mixedUrlPipeJson["<url-redacted>|".Length..]))
         using (var _11 = System.Text.Json.JsonDocument.Parse(mixedUrlPipeTrunc["<url-redacted>|".Length..]))
         using (var _12 = System.Text.Json.JsonDocument.Parse(mixedUrlCommaArr["<url-redacted>,".Length..]))
+        using (var _13 = System.Text.Json.JsonDocument.Parse(mixedUrlCommaObj["<url-redacted>,".Length..]))
         {
             check(!mixedUrlPipeJson.Contains("Canary42") &&
                   mixedUrlPipeJson.StartsWith("<url-redacted>|{", StringComparison.Ordinal) &&
                   mixedUrlPipeTrunc == "<url-redacted>|{}" &&
-                  mixedUrlCommaArr == "<url-redacted>,[1,2]",
+                  mixedUrlCommaArr == "<url-redacted>,[1,2]" &&
+                  !mixedUrlCommaObj.Contains("Canary") &&
+                  mixedUrlCommaObj.StartsWith("<url-redacted>,{\"x\":1,", StringComparison.Ordinal),
                   "ScrubSensitiveText stops URL query redaction before delimiter-separated adjacent JSON and tracks its JsonSpan");
         }
         static string BuildAdversarialPayload(int unit) =>

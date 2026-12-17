@@ -28,7 +28,7 @@ DEFAULT_SDK_DIRS = (
     Path(r"C:\Users\goode\Clonedivers-QA\project\HellForge\app\sdk"),
     Path(r"D:\ClaudeWork\hellforge-0.5-probe\hf05\app\sdk"),
 )
-INCLUDE_RE = re.compile(r'^\s*#\s*include\s+"([^"]+)"', re.MULTILINE)
+INCLUDE_RE = re.compile(r'^[ \t]*#[ \t]*include[ \t]+"([^"\r\n]+)"', re.MULTILINE)
 
 
 class Statistics(unittest.TestCase):
@@ -111,13 +111,16 @@ class Accounting(unittest.TestCase):
         assert_source_provenance(self, current, sdk_dir=None)
         with self.assertRaises(AssertionError):
             assert_source_provenance(self, current, sdk_dir=None, require_sdk=True)
-        for mode_sdk_dir, expected_sdk in ((sdk_dir, sdk_names), (None, sdk_without_sdk)):
+        modes = ((sdk_dir, sdk_names), (None, sdk_without_sdk)) if sdk_dir is not None else ((None, sdk_without_sdk),)
+        for mode_sdk_dir, expected_sdk in modes:
             baseline_sdk = {name: SDK_HEADER_SHA256[name] for name in expected_sdk}
             assert_source_provenance(self, current, sdk_digests=baseline_sdk, sdk_dir=mode_sdk_dir)
             for sdk_hdr in sorted(expected_sdk):
                 drifted_sdk = dict(baseline_sdk, **{sdk_hdr: "0" * 64})
                 with self.subTest(has_sdk=mode_sdk_dir is not None, sdk_hdr=sdk_hdr), self.assertRaises(AssertionError):
                     assert_source_provenance(self, current, sdk_digests=drifted_sdk, sdk_dir=mode_sdk_dir)
+        blank_flood = ("\n" * 50_000) + '  #  include "policy.h"\n'
+        self.assertEqual(INCLUDE_RE.findall(blank_flood), ["policy.h"])
         with self.assertRaises(AssertionError):
             assert_source_provenance(
                 self,

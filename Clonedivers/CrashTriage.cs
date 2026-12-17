@@ -701,27 +701,45 @@ public static class CrashTriage
     internal static IReadOnlyList<string> SelectDiagnosticLines(IReadOnlyList<string> lines, int maxLines)
     {
         if (maxLines <= 0 || lines.Count == 0) return [];
-        var selected = new List<string>(lines.Count);
-        int frameBudget = 0;
+        var blocks = new List<List<string>>();
+        List<string>? currentBlock = null;
         foreach (var line in lines)
         {
-            if (IsRelevantDiagnosticLine(line))
+            if (currentBlock != null && SquadReportClient.IsDiagnosticFrameLine(line))
             {
-                selected.Add(line);
-                frameBudget = maxLines - 1;
+                currentBlock.Add(line);
             }
-            else if (frameBudget > 0 && SquadReportClient.IsDiagnosticFrameLine(line))
+            else if (!SquadReportClient.IsDiagnosticFrameLine(line) && IsRelevantDiagnosticLine(line))
             {
-                selected.Add(line);
-                frameBudget--;
+                currentBlock = [line];
+                blocks.Add(currentBlock);
             }
             else
             {
-                frameBudget = 0;
+                currentBlock = null;
             }
         }
-        var source = selected.Count > 0 ? selected : lines;
-        return source.Count <= maxLines ? source : source.TakeLast(maxLines).ToList();
+
+        if (blocks.Count == 0)
+            return lines.Count <= maxLines ? lines : lines.TakeLast(maxLines).ToList();
+
+        var chosen = new List<(List<string> Block, int Count)>();
+        int remaining = maxLines;
+        for (int i = blocks.Count - 1; i >= 0 && remaining > 0; i--)
+        {
+            int take = Math.Min(blocks[i].Count, remaining);
+            chosen.Add((blocks[i], take));
+            remaining -= take;
+        }
+
+        var result = new List<string>(maxLines - remaining);
+        for (int i = chosen.Count - 1; i >= 0; i--)
+        {
+            var (block, count) = chosen[i];
+            for (int j = 0; j < count; j++)
+                result.Add(block[j]);
+        }
+        return result;
     }
 
     static IReadOnlyList<string> ExtractRelevantLines(IReadOnlyList<string> allLines, int maxLines = 8)

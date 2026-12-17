@@ -138,7 +138,7 @@ public sealed class SquadReportClient
             PerfTier: session.PerfTier,
             Gpu: session.Gpu,
             RamGb: session.RamGb,
-            LogTail: triage.RelevantLogLines.Count == 0 ? null : string.Join("\n", ScrubMultilineLines(triage.RelevantLogLines).TakeLast(8)));
+            LogTail: triage.RelevantLogLines.Count == 0 ? null : string.Join("\n", CrashTriage.SelectDiagnosticLines(ScrubMultilineLines(triage.RelevantLogLines), 8)));
 
     async Task<bool> PostJsonSafeAsync<T>(string relativePath, T payload, CancellationToken ct)
     {
@@ -240,15 +240,15 @@ public sealed class SquadReportClient
     const string EscapedQuoted = """\\"(?:\\\\\\\\|\\\\\\"|\\\\\\(?:(?=\r|\n|$)|(?![\\"\r\n]))|\\\\(?:(?=\r|\n|$)|(?![\\"\r\n]))|\\(?:(?=\r|\n|$)|(?![\\"\r\n]))|[^"\\\r\n])*(?:\\"|(?=\r|\n|$))""";
     const string UnicodeQuoted = """(?i:\\u0022(?:\\(?!u0022)[^\r\n]|[^\\\r\n])*(?:\\u0022|(?=\r|\n|$)))""";
     const string QuotedAtom = $"(?:{DoubleQuoted}|{SingleQuoted}|{EscapedQuoted}|{UnicodeQuoted})";
-    const string FoldedWs = @"(?:(?>[ \t]*)(?:\r?\n(?>[ \t]+))+(?!at [^\r\n]*[.()/\\:]|--- |File ""|#[0-9]+[ \t]|[A-Za-z0-9_.-]+[ \t]*:)|[ \t]+)";
+    const string FoldedWs = @"(?:(?>[^\S\r\n]*)(?:\r?\n(?>[^\S\r\n]+))+(?!at [^\r\n]*[.()/\\:]|--- |File ""|#[0-9]+[^\S\r\n]|[A-Za-z0-9_.-]+[^\S\r\n]*:)|[^\S\r\n]+)";
     const string OptionalFoldedWs = $"{FoldedWs}?";
 
     static readonly Regex ExactSteamIdRegex = new(@"^7656119\d{10}$", RegexOptions.Compiled, RegexTimeout);
     static readonly Regex ExactLongDigitsRegex = new(@"^-?[0-9]{40,}$", RegexOptions.Compiled, RegexTimeout);
 
-    static readonly string DigestParamPattern = $"""[A-Za-z0-9_.*-]+[ \t]*={OptionalFoldedWs}(?:{QuotedAtom}|[^,\r\n\s;"\\]+)""";
+    static readonly string DigestParamPattern = $"""[A-Za-z0-9_.*-]+[^\S\r\n]*={OptionalFoldedWs}(?:{QuotedAtom}|[^,\r\n\s;"\\]+)""";
     static readonly Regex DigestSchemeRegex = new(
-        $"""(?i)\bDigest{FoldedWs}{DigestParamPattern}(?:[ \t]*,{OptionalFoldedWs}{DigestParamPattern})*""",
+        $"""(?i)\bDigest{FoldedWs}{DigestParamPattern}(?:[^\S\r\n]*,{OptionalFoldedWs}{DigestParamPattern})*""",
         RegexOptions.Compiled,
         RegexTimeout);
 
@@ -662,7 +662,7 @@ public sealed class SquadReportClient
         var keySpan = text.AsSpan(start, keyEnd - start);
         if (!IsSecretKeyName(keySpan)) return false;
         int sep = SkipBracketSubscripts(text, keyEnd);
-        while (sep < text.Length && text[sep] is ' ' or '\t') sep++;
+        while (sep < text.Length && IsHorizontalWhitespace(text[sep])) sep++;
         if (sep >= text.Length || text[sep] is not (':' or '=')) return false;
         int valStart = SkipFoldedWhitespace(text, sep + 1);
         valEnd = ScanPastPlainSecretValue(text, keySpan, valStart, ref scanState, keyQuoteLen: 0);
@@ -819,10 +819,10 @@ public sealed class SquadReportClient
         while (lineEnd < limit)
         {
             int nl = lineEnd + (text[lineEnd] == '\r' && lineEnd + 1 < limit && text[lineEnd + 1] == '\n' ? 2 : 1);
-            if (nl >= limit || text[nl] is not (' ' or '\t'))
+            if (nl >= limit || !IsHorizontalWhitespace(text[nl]))
                 break;
             int content = nl;
-            while (content < limit && text[content] is ' ' or '\t') content++;
+            while (content < limit && IsHorizontalWhitespace(text[content])) content++;
             if (content >= limit || IsDiagnosticFrameLine(text, content) || StartsNextAssignment(text, content))
                 break;
             lineEnd = ClampToLineEnd(text, content, limit);
@@ -1004,11 +1004,12 @@ public sealed class SquadReportClient
         int openParens = 0;
         int excessClosingParens = 0;
         int openBrackets = 0;
+        int openBraces = 0;
         while (end < text.Length)
         {
             char c = text[end];
             bool atQuotedValueStart = inQuery && end > minEnd &&
-                (openBrackets == 0 ? text[end - 1] == '=' : text[end - 1] is '[' or ',' or ';' or '=' or ':');
+                (openBrackets + openBraces == 0 ? text[end - 1] == '=' : text[end - 1] is '[' or '{' or ',' or ';' or '=' or ':');
             if (atQuotedValueStart)
             {
                 if (c == '"' && !outerRawDoubleQuoted && !outerEscapedDoubleQuoted)
@@ -1016,10 +1017,10 @@ public sealed class SquadReportClient
                     end = ScanPastQuotedLiteral(text, end, 1, out _);
                     continue;
                 }
-                if (c == '\'' && !(openBrackets == 0 && stopAtSingleQuote && IsClosingUrlSingleQuote(text, end)))
+                if (c == '\'' && !(openBrackets + openBraces == 0 && stopAtSingleQuote && IsClosingUrlSingleQuote(text, end)))
                 {
                     int sqEnd = ScanPastQuotedLiteral(text, end, 1, out bool sqClosed, stopAtDoubleQuote: outerRawDoubleQuoted);
-                    if (openBrackets > 0 && stopAtSingleQuote && !sqClosed && IsClosingUrlSingleQuote(text, end))
+                    if (openBrackets + openBraces > 0 && stopAtSingleQuote && !sqClosed && IsClosingUrlSingleQuote(text, end))
                         break;
                     end = sqEnd;
                     continue;
@@ -1030,7 +1031,7 @@ public sealed class SquadReportClient
                     continue;
                 }
             }
-            if (char.IsWhiteSpace(c) || c is '"' or '{' or '}' or '<' or '>' or '|' or '`' or '^' ||
+            if (char.IsWhiteSpace(c) || c is '"' or '<' or '>' or '|' or '`' or '^' ||
                 (stopAtSingleQuote && c == '\'' && IsClosingUrlSingleQuote(text, end)))
             {
                 break;
@@ -1062,7 +1063,7 @@ public sealed class SquadReportClient
                     }
                 }
             }
-            else if (!inAuthority && openBrackets == 0 && c is ',' or ';' && StartsUrlAdjacentAssignment(text, end + 1, inQuery, stopAtSingleQuote, outerRawDoubleQuoted, outerEscapedDoubleQuoted, ref bracketMemos))
+            else if (!inAuthority && openBrackets == 0 && openBraces == 0 && c is ',' or ';' && StartsUrlAdjacentAssignment(text, end + 1, inQuery, stopAtSingleQuote, outerRawDoubleQuoted, outerEscapedDoubleQuoted, ref bracketMemos))
             {
                 break;
             }
@@ -1078,17 +1079,17 @@ public sealed class SquadReportClient
             else if (c == '[')
             {
                 const string OmittedQueryMarker = "[query omitted]";
-                if (inQuery && openBrackets == 0 && end + OmittedQueryMarker.Length <= text.Length &&
+                if (inQuery && openBrackets + openBraces == 0 && end + OmittedQueryMarker.Length <= text.Length &&
                     text.AsSpan(end, OmittedQueryMarker.Length).Equals(OmittedQueryMarker, StringComparison.Ordinal))
                 {
                     end += OmittedQueryMarker.Length;
                     continue;
                 }
                 bool ipv6Host = inAuthority && (end == minEnd || text[end - 1] == '@');
-                bool paramSubscript = !inAuthority && end > minEnd && (openBrackets > 0 || char.IsAsciiLetterOrDigit(text[end - 1]) || text[end - 1] is '_' or '-' or '.' or ']' or '=');
+                bool paramSubscript = !inAuthority && end > minEnd && (openBrackets + openBraces > 0 || char.IsAsciiLetterOrDigit(text[end - 1]) || text[end - 1] is '_' or '-' or '.' or ']' or '=');
                 if (!ipv6Host && !paramSubscript) break;
-                if (paramSubscript && openBrackets == 0 &&
-                    TryGetSimpleUrlBracketEnd(text, end, stopAtSingleQuote, outerRawDoubleQuoted, outerEscapedDoubleQuoted, ref bracketMemos, out int bracketCloseEnd))
+                if (paramSubscript && openBrackets + openBraces == 0 &&
+                    TryGetClosedUrlContainerEnd(text, end, stopAtSingleQuote, outerRawDoubleQuoted, outerEscapedDoubleQuoted, ref bracketMemos, out int bracketCloseEnd))
                 {
                     end = bracketCloseEnd;
                     continue;
@@ -1099,6 +1100,25 @@ public sealed class SquadReportClient
             {
                 if (openBrackets == 0) break;
                 openBrackets--;
+            }
+            else if (c == '{')
+            {
+                bool pathTemplate = !inAuthority && !inQuery && openBrackets + openBraces == 0 && end > minEnd && text[end - 1] == '/';
+                bool queryObject = inQuery && end > minEnd && (openBrackets + openBraces > 0 || text[end - 1] is '=' or '?' or '&');
+                if (!pathTemplate && !queryObject) break;
+                if (openBrackets + openBraces == 0 &&
+                    TryGetClosedUrlContainerEnd(text, end, stopAtSingleQuote, outerRawDoubleQuoted, outerEscapedDoubleQuoted, ref bracketMemos, out int braceCloseEnd))
+                {
+                    end = braceCloseEnd;
+                    continue;
+                }
+                if (!inQuery) break;
+                openBraces++;
+            }
+            else if (c == '}')
+            {
+                if (openBraces == 0) break;
+                openBraces--;
             }
             end++;
         }
@@ -1118,7 +1138,7 @@ public sealed class SquadReportClient
             int nameStart = pos;
             while (pos < text.Length && (char.IsAsciiLetterOrDigit(text[pos]) || text[pos] is '_' or '-' or '.' or '*')) pos++;
             if (pos == nameStart) break;
-            while (pos < text.Length && text[pos] is ' ' or '\t') pos++;
+            while (pos < text.Length && IsHorizontalWhitespace(text[pos])) pos++;
             if (pos >= text.Length || text[pos] != '=') break;
             pos = SkipFoldedWhitespace(text, pos + 1);
             if (pos >= text.Length) break;
@@ -1171,7 +1191,7 @@ public sealed class SquadReportClient
         var keySpan = text.AsSpan(idStart, pos - idStart);
         int afterSubscripts = SkipBracketSubscripts(text, pos);
         pos = afterSubscripts;
-        while (pos < text.Length && text[pos] is ' ' or '\t') pos++;
+        while (pos < text.Length && IsHorizontalWhitespace(text[pos])) pos++;
         if (pos >= text.Length || text[pos] is not (':' or '=')) return false;
         if (text[pos] == '=' && pos == afterSubscripts && !IsSecretKeyName(keySpan))
         {
@@ -1197,10 +1217,10 @@ public sealed class SquadReportClient
             dict[openPos] = -1;
     }
 
-    static bool TryGetSimpleUrlBracketEnd(string text, int pos, bool stopAtSingleQuote, bool outerRawDoubleQuoted, bool outerEscapedDoubleQuoted, ref Dictionary<int, int>?[]? bracketMemos, out int closeEnd)
+    static bool TryGetClosedUrlContainerEnd(string text, int pos, bool stopAtSingleQuote, bool outerRawDoubleQuoted, bool outerEscapedDoubleQuoted, ref Dictionary<int, int>?[]? bracketMemos, out int closeEnd)
     {
         closeEnd = pos;
-        if (pos >= text.Length || text[pos] != '[') return false;
+        if (pos >= text.Length || text[pos] is not ('[' or '{')) return false;
         int bMode = (stopAtSingleQuote ? 3 : 0) + (outerEscapedDoubleQuoted ? 2 : (outerRawDoubleQuoted ? 1 : 0));
         var dict = bracketMemos?[bMode];
         if (dict != null && dict.TryGetValue(pos, out int cached))
@@ -1210,13 +1230,13 @@ public sealed class SquadReportClient
         }
 
         var openStack = new List<int>(8) { pos };
-        char prevNonSpace = '[';
+        char prevNonSpace = text[pos];
         for (int j = pos + 1; j < text.Length; j++)
         {
             char c = text[j];
-            if (c is ' ' or '\t')
+            if (IsHorizontalWhitespace(c))
                 continue;
-            if (c == '[')
+            if (c is '[' or '{')
             {
                 if (dict != null && dict.TryGetValue(j, out int innerCached))
                 {
@@ -1226,15 +1246,18 @@ public sealed class SquadReportClient
                         return false;
                     }
                     j = innerCached - 1;
-                    prevNonSpace = ']';
+                    prevNonSpace = c == '[' ? ']' : '}';
                     continue;
                 }
                 openStack.Add(j);
-                prevNonSpace = '[';
+                prevNonSpace = c;
                 continue;
             }
-            if (c == ']')
+            if (c is ']' or '}')
             {
+                char expectedCloser = text[openStack[^1]] == '[' ? ']' : '}';
+                if (c != expectedCloser)
+                    break;
                 int popped = openStack[^1];
                 openStack.RemoveAt(openStack.Count - 1);
                 bracketMemos ??= new Dictionary<int, int>?[6];
@@ -1245,10 +1268,10 @@ public sealed class SquadReportClient
                     closeEnd = j + 1;
                     return true;
                 }
-                prevNonSpace = ']';
+                prevNonSpace = c;
                 continue;
             }
-            bool atElementStart = prevNonSpace is '[' or ',' or ';' or '=' or ':';
+            bool atElementStart = prevNonSpace is '[' or '{' or ',' or ';' or '=' or ':';
             if (atElementStart)
             {
                 if (c == '"' && !outerRawDoubleQuoted && !outerEscapedDoubleQuoted)
@@ -1259,7 +1282,7 @@ public sealed class SquadReportClient
                     prevNonSpace = '"';
                     continue;
                 }
-                if (c == '\'')
+                if (c == '\'' && !(stopAtSingleQuote && IsClosingUrlSingleQuote(text, j)))
                 {
                     int sqEnd = ScanPastQuotedLiteral(text, j, 1, out bool sqClosed, stopAtDoubleQuote: outerRawDoubleQuoted);
                     if (!sqClosed) break;
@@ -1275,8 +1298,16 @@ public sealed class SquadReportClient
                     prevNonSpace = '"';
                     continue;
                 }
+                if (c == '\\' && j + 6 <= text.Length && text.AsSpan(j, 6).Equals("\\u0022", StringComparison.OrdinalIgnoreCase))
+                {
+                    int uqEnd = ScanPastQuotedLiteral(text, j, 6, out bool uqClosed);
+                    if (!uqClosed) break;
+                    j = uqEnd - 1;
+                    prevNonSpace = '"';
+                    continue;
+                }
             }
-            if (char.IsWhiteSpace(c) || c is '"' or '{' or '}' or '\\' or '<' or '>' ||
+            if (char.IsWhiteSpace(c) || c is '"' or '\\' or '<' or '>' ||
                 (stopAtSingleQuote && c == '\'' && IsClosingUrlSingleQuote(text, j)))
             {
                 break;
@@ -1307,10 +1338,11 @@ public sealed class SquadReportClient
         if (text[sepPos] == ':' && (!inQuery || valPos > sepPos + 1))
             return true;
         if (valPos >= text.Length) return false;
-        if (text[valPos] == '{')
-            return true;
-        if (text[valPos] == '[')
-            return !TryGetSimpleUrlBracketEnd(text, valPos, stopAtSingleQuote, outerRawDoubleQuoted, outerEscapedDoubleQuoted, ref bracketMemos, out _);
+        if (text[valPos] is '{' or '[')
+        {
+            return !(inQuery && text[sepPos] == '=' && sepPos + 1 == valPos &&
+                     TryGetClosedUrlContainerEnd(text, valPos, stopAtSingleQuote, outerRawDoubleQuoted, outerEscapedDoubleQuoted, ref bracketMemos, out _));
+        }
         if (!TryMatchQuoteToken(text, valPos, out int qLen, allowSingleQuote: true))
             return false;
         bool canConsumeInQuery = inQuery && text[sepPos] == '=' && sepPos + 1 == valPos &&
@@ -1327,9 +1359,11 @@ public sealed class SquadReportClient
                TryReadUnquotedAssignmentSeparator(text, pos, out _);
     }
 
+    static bool IsHorizontalWhitespace(char c) => c is not ('\r' or '\n') && char.IsWhiteSpace(c);
+
     internal static bool IsDiagnosticFrameLine(string text, int pos = 0)
     {
-        while (pos < text.Length && text[pos] is ' ' or '\t') pos++;
+        while (pos < text.Length && IsHorizontalWhitespace(text[pos])) pos++;
         if (pos + 2 >= text.Length || text[pos] is not ('a' or '-' or 'F' or '#'))
             return false;
         int lineEnd = text.AsSpan(pos).IndexOfAny('\r', '\n');
@@ -1342,22 +1376,22 @@ public sealed class SquadReportClient
         {
             int d = 2;
             while (d < line.Length && char.IsAsciiDigit(line[d])) d++;
-            return d < line.Length && line[d] is ' ' or '\t';
+            return d < line.Length && IsHorizontalWhitespace(line[d]);
         }
         return false;
     }
 
     static int SkipFoldedWhitespace(string text, int pos, bool allowEqualsAssignment = false)
     {
-        while (pos < text.Length && text[pos] is ' ' or '\t') pos++;
+        while (pos < text.Length && IsHorizontalWhitespace(text[pos])) pos++;
         int scan = pos;
         while (scan < text.Length && text[scan] is '\r' or '\n')
         {
             int nl = scan + (text[scan] == '\r' && scan + 1 < text.Length && text[scan + 1] == '\n' ? 2 : 1);
-            if (nl >= text.Length || text[nl] is not (' ' or '\t'))
+            if (nl >= text.Length || !IsHorizontalWhitespace(text[nl]))
                 break;
             int content = nl;
-            while (content < text.Length && text[content] is ' ' or '\t') content++;
+            while (content < text.Length && IsHorizontalWhitespace(text[content])) content++;
             if (content < text.Length && text[content] is '\r' or '\n')
             {
                 scan = content;
@@ -1381,14 +1415,14 @@ public sealed class SquadReportClient
         if (idEnd == pos || !IsSecretKeyName(text.AsSpan(pos, idEnd - pos)))
             return false;
         int sep = SkipBracketSubscripts(text, idEnd);
-        while (sep < text.Length && text[sep] is ' ' or '\t') sep++;
+        while (sep < text.Length && IsHorizontalWhitespace(text[sep])) sep++;
         return sep < text.Length && text[sep] is ':' or '=';
     }
 
     static bool TryFindQuotedValueStart(string text, int pos, out int valStart)
     {
         int inline = pos;
-        while (inline < text.Length && text[inline] is ' ' or '\t') inline++;
+        while (inline < text.Length && IsHorizontalWhitespace(text[inline])) inline++;
         if (inline < text.Length && text[inline] is not ('\r' or '\n'))
         {
             valStart = inline;
@@ -1495,7 +1529,7 @@ public sealed class SquadReportClient
                 }
                 if (c == '\\' && ((k + 1 < text.Length && text[k + 1] == '"') || (k + 6 <= text.Length && text.AsSpan(k, 6).Equals("\\u0022", StringComparison.OrdinalIgnoreCase))))
                     break;
-                if (c is ' ' or '\t')
+                if (IsHorizontalWhitespace(c))
                 {
                     inToken = false;
                 }
