@@ -3135,6 +3135,15 @@ public sealed class SquadReportClient
         return end;
     }
 
+    static readonly HashSet<string> ProfileDiagnosticLabels = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "status", "reason", "detail", "details", "error", "err", "code", "message", "msg", "cause",
+        "result", "exit", "exitcode", "state", "phase", "step", "mode", "retry", "attempt", "timeout",
+        "duration", "elapsed", "count", "bytes", "size", "hash", "sha256", "pid", "tid", "line", "errno",
+        "hresult", "http", "url", "host", "port", "source", "target", "action", "event", "type", "kind",
+        "level", "category", "context", "info", "note", "warning", "warn", "fatal", "exception", "crash"
+    };
+
     static int ProfileEnd(string text, int root, int start)
     {
         int end = ProfileWordEnd(text, start);
@@ -3152,11 +3161,11 @@ public sealed class SquadReportClient
             if (next == word) break;
             if (next < text.Length && text[next] is '=' or ':')
             {
-                // "Doe: Access denied" ends the profile at the colon. A field
-                // such as "reason: timeout" or a new drive starts at the word.
+                // Keep known labels intact. An unknown word before a colon
+                // may be part of the profile, regardless of capitalization.
                 if (proseStart >= 0) return proseStart;
                 bool drive = next == word + 1 && next + 1 < text.Length && text[next + 1] is '/' or '\\';
-                return text[next] == '=' || drive || char.IsLower(text[word]) ? end : next;
+                return text[next] == '=' || drive || ProfileDiagnosticLabels.Contains(text[word..next]) ? end : next;
             }
             // Defer a possible "path failed ..." diagnostic until we know
             // whether a child separator or quotes confirm the full segment.
