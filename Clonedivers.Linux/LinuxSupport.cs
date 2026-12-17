@@ -14,7 +14,6 @@ public static class LinuxSupport
     static readonly Regex SensitiveKeywordRegex = new(
         @"authorization|bearer[^\S\r\n]|password|steamloginsecure|sessionid|access[_-]?token|refresh[_-]?token|\btoken\b|api[_-]?key|invitation",
         RegexOptions.IgnoreCase | FastRegex);
-    static readonly Regex EmailRegex = new(@"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", RegexOptions.IgnoreCase | FastRegex);
 
     public static string Redact(string value, string? home = null) =>
         RedactCore(value, home, omitSensitiveLines: true);
@@ -28,8 +27,6 @@ public static class LinuxSupport
             wrappedScalar: writerDepth == 0);
         if (omitSensitiveLines)
             value = OmitSensitiveLines(value);
-        if (value.Contains('@'))
-            value = EmailRegex.Replace(value, "[email]");
         return value;
     }
 

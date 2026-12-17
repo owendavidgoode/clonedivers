@@ -345,6 +345,24 @@ internal static class SanitizerControlFixtures
         var key = keys.RootElement.EnumerateObject().Single();
         check(key.Name == "id" + marker && key.Value.GetInt32() == 1,
             $"{label} cleans decoded property names before masking IDs");
+
+        if (marker == "[Steam ID]")
+        {
+            foreach (var (json, expected) in new[]
+            {
+                ("""{"log":"\u2028alice@example.org"}""", "\u2028[email]"),
+                ("""{"log":"alice76561198012345678@example.org"}""", "[email]")
+            })
+            {
+                using var mailDoc = JsonDocument.Parse(scrub(json));
+                check(mailDoc.RootElement.GetProperty("log").GetString() == expected,
+                    $"{label} masks decoded emails before IDs without corrupting JSON escapes in {json}");
+            }
+            using var mailKeys = JsonDocument.Parse(scrub("""{"\u2028alice76561198012345678@example.org":1}"""));
+            var mailKey = mailKeys.RootElement.EnumerateObject().Single();
+            check(mailKey.Name == "\u2028[email]" && mailKey.Value.GetInt32() == 1,
+                $"{label} masks decoded email property names without corrupting JSON escapes");
+        }
     }
 
     internal static IEnumerable<(string Input, string Expected, string Decoded)> Cases(bool linux)
@@ -353,6 +371,11 @@ internal static class SanitizerControlFixtures
         string secret = linux ? "[sensitive line omitted]" : "[redacted-credential]";
         // Reassembling a standalone numeric JSON document requires a quoted marker.
         yield return ("7656\0\u200c1198012345678", $"\"{id}\"", id);
+        if (linux)
+        {
+            yield return ("alice76561198012345678@example.org", "[email]", "[email]");
+            yield return ("alice@example.org\076561198012345678", "[email][Steam ID]", "[email][Steam ID]");
+        }
         foreach (var (input, expected) in new[]
         {
             ("id\0\u200c76561198012345678", "id" + id),

@@ -257,6 +257,8 @@ public sealed class SquadReportClient
     static readonly Regex ExactSteamIdRegex = new(@"^7656119\d{10}$", RegexOptions.Compiled, RegexTimeout);
     // Control removal can join IDs to labels. Only adjacent digits extend the number.
     internal static readonly Regex SupportIdRegex = new(@"(?<![0-9])[0-9]{17}(?![0-9])", RegexOptions.Compiled, RegexTimeout);
+    static readonly Regex SupportEmailRegex = new(@"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.NonBacktracking);
     static readonly Regex ExactLongDigitsRegex = new(@"^-?[0-9]{40,}$", RegexOptions.Compiled, RegexTimeout);
 
     static readonly Regex HexSecretRegex = new(@"[0-9a-fA-F]{40,}", RegexOptions.Compiled, RegexTimeout);
@@ -3078,11 +3080,13 @@ public sealed class SquadReportClient
         if (policy.FullSensitive) s = ApplyNonCredentialScrubs(s);
         else if (policy.Diagnostic && policy.MaskPaths) s = ScrubUserPaths(s, "<user>");
         if (policy.Diagnostic) return SupportIdRegex.Replace(s, "<steam-id>");
-        // Mask paths and IDs before encoding. Digits in JSON escapes are not part of an ID.
+        // Mask paths, emails and IDs before encoding. JSON escapes must never be matched as text.
         if (policy.SupportHome is not { } home) return s;
         if (home.Length > 0) s = s.Replace(home, "$HOME", StringComparison.Ordinal);
         s = ScrubUserPaths(s, "[user]");
-        return SupportIdRegex.Replace(s, "[Steam ID]");
+        if (s.Contains('@')) s = SupportEmailRegex.Replace(s, "[email]");
+        s = SupportIdRegex.Replace(s, "[Steam ID]");
+        return s.Contains('@') ? SupportEmailRegex.Replace(s, "[email]") : s;
     }
 
     static readonly string[] AuthSchemePrefixes = ["Bearer", "Basic", "Digest", "Negotiate", "Token", "ApiKey"];
@@ -3490,7 +3494,7 @@ public sealed class SquadReportClient
 
     static bool IsMediaProseTail(string text, int name, int end, bool singleQuoted)
     {
-        if (end == text.Length) return true;
+        if (end == text.Length || text[end] is '\r' or '\n') return true;
         if (end == name)
             return singleQuoted && text[end] == '\'' && (end + 1 == text.Length || text[end + 1] != '\'');
         if (!char.IsWhiteSpace(text[end]) && !IsDiagnosticPunctuation(text[end])) return false;

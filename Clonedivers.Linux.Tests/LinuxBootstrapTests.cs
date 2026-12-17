@@ -52,6 +52,15 @@ internal static class LinuxBootstrapTests
         foreach (string tail in new[] { " https://example.org/next", "\nnext/path" })
             check(LinuxSupport.Redact("/home/Alice [1]" + tail, otherHome) == "/home/[user] [1]" + tail,
                 "A separator inside a later URL or line cannot extend the profile");
+        foreach (string suffix in new[] { "\nnext", "\nnext/path", " \r\nnext/path" })
+        {
+            string raw = "/home/Alice HTTP/2 200 OK text/plain;" + suffix;
+            string expected = "/home/[user] HTTP/2 200 OK text/plain;" + suffix;
+            using var doc = JsonDocument.Parse(LinuxSupport.RedactJsonDocument(JsonSerializer.Serialize(new { dir = raw }), otherHome));
+            check(LinuxSupport.Redact(raw, otherHome) == expected &&
+                doc.RootElement.GetProperty("dir").GetString() == expected,
+                "Linux preserves unwrapped media type before a semicolon and line break");
+        }
         SanitizerControlFixtures.CheckJsonEscapes(check, s => LinuxSupport.Redact(s, otherHome), "[Steam ID]", "Linux text");
         SanitizerControlFixtures.CheckJsonEscapes(check, s => LinuxSupport.RedactJsonDocument(s, otherHome), "[Steam ID]", "Linux document");
         foreach (var (input, expected, field) in SanitizerControlFixtures.Cases(linux: true))

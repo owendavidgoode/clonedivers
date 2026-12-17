@@ -2245,6 +2245,15 @@ internal static class Milestone1CoreTests
         foreach (string tail in new[] { " https://example.org/next", "\nnext/path" })
             check(SquadReportClient.ScrubUserPaths("/home/Alice [1]" + tail, "<user>") == "/home/<user> [1]" + tail,
                 "A separator inside a later URL or line cannot extend the profile");
+        foreach (string suffix in new[] { "\nnext", "\nnext/path", " \r\nnext/path" })
+        {
+            string raw = "/home/Alice HTTP/2 200 OK text/plain;" + suffix;
+            string expected = "/home/<user> HTTP/2 200 OK text/plain;" + suffix;
+            using var doc = JsonDocument.Parse(SquadReportClient.ScrubDiagnosticText(JsonSerializer.Serialize(new { dir = raw }), 240));
+            check(SquadReportClient.ScrubUserPaths(raw, "<user>") == expected &&
+                doc.RootElement.GetProperty("dir").GetString() == expected,
+                "Windows preserves unwrapped media type before a semicolon and line break");
+        }
         SanitizerControlFixtures.CheckJsonEscapes(check, s => SquadReportClient.ScrubSensitiveText(s), "<steam-id>", "Sensitive text");
         SanitizerControlFixtures.CheckJsonEscapes(check, s => SquadReportClient.ScrubDiagnosticText(s, 240), "<steam-id>", "Diagnostic text");
         foreach (var (input, expected, field) in SanitizerControlFixtures.Cases(linux: false))
