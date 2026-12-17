@@ -381,16 +381,16 @@ public sealed class SquadReportClient
         return text.Length;
     }
 
-    static bool HasPrecedingSpacedAssignment(string text, int lineContentStart, int quotePos)
+    static int FindPrecedingSpacedAssignment(string text, int lineContentStart, int quotePos)
     {
         int p = quotePos - 1;
         while (p >= lineContentStart && IsHorizontalWhitespace(text[p])) p--;
-        if (p <= lineContentStart || text[p] is not ('=' or ':')) return false;
+        if (p <= lineContentStart || text[p] is not ('=' or ':')) return -1;
         p--;
         while (p >= lineContentStart && IsHorizontalWhitespace(text[p])) p--;
         int idEnd = p;
         while (p >= lineContentStart && (char.IsAsciiLetterOrDigit(text[p]) || text[p] is '_' or '-' or '.' or '[' or ']')) p--;
-        return p < idEnd && p >= lineContentStart && IsHorizontalWhitespace(text[p]);
+        return p < idEnd && p >= lineContentStart && IsHorizontalWhitespace(text[p]) ? p + 1 : -1;
     }
 
     static bool CanContinueFoldedQuotedLiteral(string text, int nlPos, char quoteChar, int quoteLen, bool stopAtDoubleQuote, out int nextPos)
@@ -407,7 +407,7 @@ public sealed class SquadReportClient
         int scanFrom = content;
         Dictionary<int, int>?[]? memos = null;
         while (scanFrom < text.Length && text[scanFrom] is '{' or '[' &&
-               TryGetClosedUrlContainerEnd(text, scanFrom, false, false, false, false, ref memos, out int containerEnd))
+               TryGetClosedContainerEnd(text, scanFrom, ref memos, out int containerEnd, inUrl: false))
         {
             scanFrom = containerEnd;
             while (scanFrom < text.Length && IsHorizontalWhitespace(text[scanFrom])) scanFrom++;
@@ -478,7 +478,7 @@ public sealed class SquadReportClient
 
         if (lastPairClosed ||
             (firstCloseEnd - quoteLen > content &&
-             !HasPrecedingSpacedAssignment(text, content, firstCloseEnd - quoteLen)))
+             FindPrecedingSpacedAssignment(text, content, firstCloseEnd - quoteLen) < 0))
         {
             nextPos = scanFrom;
             return true;
@@ -818,18 +818,22 @@ public sealed class SquadReportClient
 
     static bool OpensSiblingQuotedAssignment(string text, int next, int innerClosePos, int quoteLen)
     {
-        int sepPos;
-        if (!TryMatchQuotedKeyAssignment(text, next, out sepPos) &&
-            !TryReadUnquotedAssignmentSeparator(text, next, out sepPos))
+        bool firstField = TryMatchQuotedKeyAssignment(text, next, out int sepPos) ||
+                          TryReadUnquotedAssignmentSeparator(text, next, out sepPos);
+        bool laterField = FindPrecedingSpacedAssignment(text, next, innerClosePos) >= 0;
+        if (!firstField && !laterField) return false;
+        if (firstField)
         {
-            return false;
+            int valPos = sepPos + 1;
+            while (valPos < text.Length && IsHorizontalWhitespace(text[valPos])) valPos++;
+            // A complete scalar such as status=401 can precede a quoted key or value.
+            if (valPos < innerClosePos && (laterField || IsHorizontalWhitespace(text[innerClosePos - 1])))
+                return true;
+            if (valPos != innerClosePos) return false;
         }
-        int valPos = sepPos + 1;
-        while (valPos < text.Length && IsHorizontalWhitespace(text[valPos])) valPos++;
-        if (valPos != innerClosePos)
-            return false;
-        _ = ScanPastQuotedLiteral(text, innerClosePos, quoteLen, out bool thirdClosed);
-        return thirdClosed;
+        int end = ScanPastQuotedLiteral(text, innerClosePos, quoteLen, out bool thirdClosed);
+        // Without a leading field, adjacent quotes can close a padded inner secret and its wrapper.
+        return thirdClosed && (firstField || end > innerClosePos + 2 * quoteLen);
     }
 
     static bool IsClosingOuterQuoteBoundary(string text, int afterCloseQuote, int quoteLen, bool allowClosingRawQuote = false, bool allowClosingBsQuote = false)
@@ -1423,6 +1427,17 @@ public sealed class SquadReportClient
         return TryMatchHttpScheme(text, pos, out _, out _);
     }
 
+    static bool StartsQueryBoundary(string text, int pos, bool inObject, bool allowBareKey = false)
+    {
+        if (StartsNextUrl(text, pos)) return true;
+        if (allowBareKey) return false;
+        if (TryMatchQuoteToken(text, pos, out _, allowSingleQuote: true))
+            return !inObject && StartsColonAssignment(text, pos);
+        // A compact member or URN (name:value) is still part of the query.
+        return TryReadUnquotedAssignmentSeparator(text, pos, out int sep) && text[sep] == ':' &&
+               (sep + 1 == text.Length || char.IsWhiteSpace(text[sep + 1]));
+    }
+
     static int ScanQueryQuote(string text, int start, int quoteLen, bool outerRawDoubleQuoted, out bool closed)
     {
         int limit = ScanPastQuotedLiteral(text, start, quoteLen, out closed,
@@ -1437,8 +1452,16 @@ public sealed class SquadReportClient
             int before = limit - quoteLen - 1;
             if (before < pos || (!IsHorizontalWhitespace(text[before]) && text[before] is not ('=' or '[' or '{' or '(' or ',' or ':')))
                 return limit;
-            // In msg=".ok" the period starts the next value.
-            if (limit < text.Length && text[limit] is '.' or '!' or '?' &&
+            // In msg="" both quotes belong to the diagnostic field. A padded value alone
+            // (e.g. tok="YWI=") has no such pair.
+            int field = text.AsSpan(limit).StartsWith(text.AsSpan(start, quoteLen), StringComparison.OrdinalIgnoreCase)
+                ? FindPrecedingSpacedAssignment(text, pos, limit - quoteLen) : -1;
+            if (field >= 0)
+            {
+                limit = field;
+                atBoundary = false;
+            }
+            else if (limit < text.Length && text[limit] is '.' or '!' or '?' &&
                 !IsUrlTerminalAfterPunctuation(text, limit, allowClosingParen: true, stopAtSingleQuote: true))
                 atBoundary = false;
         }
@@ -1513,9 +1536,7 @@ public sealed class SquadReportClient
                 while (nextNonWs < text.Length && IsHorizontalWhitespace(text[nextNonWs])) nextNonWs++;
                 if (nextNonWs < text.Length && text[nextNonWs] is not ('\r' or '\n') &&
                     (prevContainerNonWs is '[' or '{' or ',' or ':' || text[nextNonWs] is ',' or ':') &&
-                    !StartsNextUrl(text, nextNonWs) &&
-                    ((openBraces > 0 && TryMatchQuoteToken(text, nextNonWs, out _, allowSingleQuote: true)) ||
-                     !StartsColonAssignment(text, nextNonWs)))
+                    !StartsQueryBoundary(text, nextNonWs, openBraces > 0))
                 {
                     end = nextNonWs;
                     continue;
@@ -1860,7 +1881,12 @@ public sealed class SquadReportClient
             dict[openPos] = -1;
     }
 
-    static bool TryGetClosedUrlContainerEnd(string text, int pos, bool stopAtSingleQuote, bool outerRawDoubleQuoted, bool outerEscapedDoubleQuoted, bool outerUnicodeDoubleQuoted, ref Dictionary<int, int>?[]? bracketMemos, out int closeEnd)
+    static bool TryGetClosedUrlContainerEnd(string text, int pos, bool stopAtSingleQuote, bool outerRawDoubleQuoted, bool outerEscapedDoubleQuoted, bool outerUnicodeDoubleQuoted, ref Dictionary<int, int>?[]? bracketMemos, out int closeEnd) =>
+        TryGetClosedContainerEnd(text, pos, ref bracketMemos, out closeEnd, inUrl: true,
+            stopAtSingleQuote, outerRawDoubleQuoted, outerEscapedDoubleQuoted, outerUnicodeDoubleQuoted);
+
+    static bool TryGetClosedContainerEnd(string text, int pos, ref Dictionary<int, int>?[]? bracketMemos, out int closeEnd,
+        bool inUrl, bool stopAtSingleQuote = false, bool outerRawDoubleQuoted = false, bool outerEscapedDoubleQuoted = false, bool outerUnicodeDoubleQuoted = false)
     {
         closeEnd = pos;
         if (pos >= text.Length || text[pos] is not ('[' or '{')) return false;
@@ -1879,7 +1905,14 @@ public sealed class SquadReportClient
         {
             char c = text[j];
             if (IsHorizontalWhitespace(c))
+            {
+                while (j + 1 < text.Length && IsHorizontalWhitespace(text[j + 1])) j++;
+                bool inObject = text[openStack[^1]] == '{';
+                if (inUrl && j + 1 < text.Length &&
+                    StartsQueryBoundary(text, j + 1, inObject, allowBareKey: inObject && prevNonSpace is '{' or ','))
+                    break;
                 continue;
+            }
             if (c is '[' or '{')
             {
                 if (dict != null && dict.TryGetValue(j, out int innerCached))
@@ -1920,9 +1953,10 @@ public sealed class SquadReportClient
                 TryMatchInnerQuoteToken(text, j, outerRawDoubleQuoted || outerEscapedDoubleQuoted || outerUnicodeDoubleQuoted,
                     outerEscapedDoubleQuoted, outerUnicodeDoubleQuoted, out int quoteLen))
             {
-                // Shared with folded credentials. Only ScanPastUrlToken recovers broken URL quotes.
-                int quoteEnd = ScanPastQuotedLiteral(text, j, quoteLen, out bool closed,
-                    stopAtDoubleQuote: c == '\'' && outerRawDoubleQuoted);
+                // Folded credentials can contain literal URLs. Only query containers stop at a second URL.
+                int quoteEnd = inUrl
+                    ? ScanQueryQuote(text, j, quoteLen, outerRawDoubleQuoted, out bool closed)
+                    : ScanPastQuotedLiteral(text, j, quoteLen, out closed);
                 if (!closed) break;
                 while (quoteEnd < text.Length && IsHorizontalWhitespace(text[quoteEnd])) quoteEnd++;
                 if (quoteEnd >= text.Length || text[quoteEnd] is not (',' or ';' or ':' or '=' or ']' or '}')) break;

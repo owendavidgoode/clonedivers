@@ -32,6 +32,11 @@ internal static class LinuxBootstrapTests
         const string callback = "https://example.org/cb?";
         const string nextUrl = "https://example.org/next?";
         const string omitted = callback + "[query omitted]";
+        check(LinuxSupport.Redact(callback + "ids=[private crash: retained " + nextUrl + "code=Canary]") ==
+                  omitted + " crash: retained " + nextUrl + "[query omitted]]" &&
+              LinuxSupport.Redact(callback + "filter={ id: 1, name: SampleVal }&code=Canary") == omitted &&
+              LinuxSupport.Redact(callback + "ids=[one, urn:SampleVal]&code=Canary") == omitted,
+              "Linux support separates unquoted diagnostics from query object members and URNs");
         check(LinuxSupport.Redact(callback + "x=1,[1,2]") == omitted + ",[1,2]",
               "Linux support preserves closed adjacent JSON after a scalar query");
         check(LinuxSupport.Redact(callback + "ids=first,[A],[B],[ \"Canary") == omitted &&
@@ -40,6 +45,19 @@ internal static class LinuxBootstrapTests
               "Linux support keeps diagnostics outside incomplete query containers");
         foreach (string q in new[] { "\"", "'", "\\\"", "\\u0022" })
         {
+            check(LinuxSupport.Redact($"msg={q}error Negotiate password= YWI={q} status=401 detail={q}offline{q}\ncrash: retained") ==
+                      "[sensitive line omitted]\ncrash: retained",
+                  $"Linux support removes a padded credential before unquoted and {q} sibling fields");
+            string diagnostic = $" crash: retained msg={q}{q}";
+            check(LinuxSupport.Redact(callback + $"name={q}SampleVal" + diagnostic) == omitted + diagnostic &&
+                  LinuxSupport.Redact(callback + $"tok={q}YWI={q}") == omitted &&
+                  LinuxSupport.Redact(callback + $"tok={q}SampleVal crash: still private={q}") == omitted,
+                  $"Linux support preserves empty {q} diagnostic fields outside padded query values");
+            check(LinuxSupport.Redact(callback + $"ids=[{q}private crash: retained " + nextUrl + $"ids=[{q}]{q}]&code=Canary") ==
+                      omitted + " crash: retained " + nextUrl + "[query omitted]" &&
+                  LinuxSupport.Redact(callback + $"filter={{{q}ids{q}:[{q}private crash: retained " + nextUrl + $"ids=[{q}]}}{q}]&code=Canary") ==
+                      omitted + " crash: retained " + nextUrl + "[query omitted]",
+                  $"Linux support separates {q} query containers when the next URL contains quoted closing brackets");
             check(LinuxSupport.Redact($"msg={q}Negotiate password= YWI={q}\ncrash: retained") ==
                       "[sensitive line omitted]\ncrash: retained" &&
                   LinuxSupport.Redact($"Negotiate SampleToken= status={q}offline{q}") == $"Negotiate [redacted] status={q}offline{q}",

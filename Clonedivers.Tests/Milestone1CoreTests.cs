@@ -1289,8 +1289,38 @@ internal static class Milestone1CoreTests
         Expect(url + "filter={\t'name':\t'Canary Two error: boom", redacted + " error: boom", omitted + " error: boom");
         Expect(url + "filter={\"id\":1, error: boom", redacted + ", error: boom", omitted + ", error: boom");
         Expect(url + "ids=[ " + next + "x=1", redacted + " " + redacted, omitted + " " + next + "[query omitted]");
+        Expect("msg=\"foo password=\"bar\"\"", "msg=\"foo [redacted-credential]\"");
+        Expect("msg=\"foo password=\" status=SampleVal\"\"", "msg=\"foo [redacted-credential]\"");
+        Expect("msg=\"foo password=\" private YWI=\"\"", "msg=\"foo [redacted-credential]\"");
+        Expect("msg=\"error Negotiate password= YWI=\" status=401 \"detail\":\"offline\"",
+            "msg=\"error Negotiate [redacted-credential]\" status=401 \"detail\":\"offline\"");
+        Expect("msg=\"error Negotiate password= YWI=\" status=401 detail=\"truncated",
+            "msg=\"error Negotiate [redacted-credential]\" status=401 detail=\"truncated");
+        Expect(url + "filter={id:1, name:SampleVal}&code=Canary", redacted, omitted);
+        Expect(url + "filter={ id: 1, name: SampleVal }&code=Canary", redacted, omitted);
+        Expect(url + "ids=[one, urn:SampleVal]&code=Canary", redacted, omitted);
+        Expect(url + "ids=[private crash: retained " + next + "code=Canary]",
+            redacted + " crash: retained " + redacted + "]", omitted + " crash: retained " + next + "[query omitted]]");
+        Expect(url + "ids=[private " + next + "code=Canary]",
+            redacted + " " + redacted + "]", omitted + " " + next + "[query omitted]]");
         foreach (string q in new[] { "\"", "'", "\\\"", "\\u0022" })
         {
+            foreach (string sibling in new[] { "status=401", "code: 401", "status=401 retry=0" })
+            {
+                string tail = $"{q} {sibling} detail={q}offline{q}";
+                Expect($"msg={q}error Negotiate password= YWI=" + tail, $"msg={q}error Negotiate [redacted-credential]" + tail);
+            }
+            Expect(url + $"tok={q}YWI={q}", redacted, omitted);
+            Expect(url + $"tok={q}SampleVal crash: still private={q}", redacted, omitted);
+            string diagnostic = $" crash: retained msg={q}{q}";
+            Expect(url + $"name={q}SampleVal msg={q}{q}", redacted + $" msg={q}{q}", omitted + $" msg={q}{q}");
+            Expect(url + $"name={q}SampleVal" + diagnostic, redacted + diagnostic, omitted + diagnostic);
+            Expect(url + $"ids=[{q}SampleVal" + diagnostic + " status=401",
+                redacted + diagnostic + " status=401", omitted + diagnostic + " status=401");
+            Expect(url + $"ids=[{q}private crash: retained " + next + $"ids=[{q}]{q}]&code=Canary",
+                redacted + " crash: retained " + redacted, omitted + " crash: retained " + next + "[query omitted]");
+            Expect(url + $"filter={{{q}ids{q}:[{q}private crash: retained " + next + $"ids=[{q}]}}{q}]&code=Canary",
+                redacted + " crash: retained " + redacted, omitted + " crash: retained " + next + "[query omitted]");
             Expect($"msg={q}Negotiate password= YWI={q}", $"msg={q}Negotiate [redacted-credential]{q}");
             Expect($"msg={q}error Negotiate password= YWI={q}.", $"msg={q}error Negotiate [redacted-credential]{q}.");
             Expect($"msg={q}error Negotiate password= YWI={q} status={q}offline{q}",
