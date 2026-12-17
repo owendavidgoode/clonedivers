@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
@@ -23,7 +22,7 @@ internal static class ForgeExitEvidence
     internal static string? CleanupProblem(JsonElement result)
     {
         foreach (var key in new[] { "cleanupError", "jobStopTimeout", "jobStopError", "releaseHoldsError", "sdkShimRestoreFailure", "sandboxCopyBackError" })
-            if (result.TryGetProperty(key, out var value)) return value.ValueKind == JsonValueKind.String ? key + ": " + value.GetString() : key;
+            if (result.TryGetProperty(key, out var value)) return value.ValueKind == JsonValueKind.String ? key + ": " + SquadReportClient.ScrubDiagnosticText(value.GetString(), 240) : key;
         foreach (var key in new[] { "jobEmpty", "sdkShimOriginalsRestored" })
             if (result.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.False) return key + " = false";
         return null;
@@ -103,12 +102,9 @@ internal static class ForgeExitEvidence
             DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out time);
     }
 
-    static string ReadTail(string path) => ReadTail(path, static bytes => Encoding.UTF8.GetString(bytes));
+    static string ReadTail(string path) => ReadTail(path, static text => text.ToString());
 
-    // Consume the exact snapshot before returning the buffer. Status polling
-    // must see replacements and appends, even at an unchanged file length.
-    delegate T TailReader<T>(ReadOnlySpan<byte> bytes);
-    static T ReadTail<T>(string path, TailReader<T> parse)
+    static T ReadTail<T>(string path, CrashTriage.ReadOnlySpanFunc<T> parse)
     {
         if (!File.Exists(path)) return parse([]);
         for (int attempt = 0; ; attempt++)
@@ -116,16 +112,7 @@ internal static class ForgeExitEvidence
             try
             {
                 using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                var length = file.Length;
-                int count = (int)Math.Min(length, CrashTriage.MaxLogTailBytes);
-                file.Seek(length - count, SeekOrigin.Begin);
-                var bytes = ArrayPool<byte>.Shared.Rent(count);
-                try
-                {
-                    file.ReadExactly(bytes.AsSpan(0, count));
-                    return parse(bytes.AsSpan(0, count));
-                }
-                finally { ArrayPool<byte>.Shared.Return(bytes, clearArray: true); }
+                return CrashTriage.ReadLogTail(file, CrashTriage.MaxLogTailBytes, parse);
             }
             catch (IOException) when (attempt < 3) { Thread.Sleep(15 << attempt); }
         }
@@ -226,18 +213,6 @@ internal static class ForgeExitEvidence
         }
     }
 
-    static (bool Assisted, bool Fault) GuardFlags(ReadOnlySpan<byte> bytes, int pid, DateTimeOffset start, DateTimeOffset end)
-    {
-        if (bytes.IsEmpty) return default;
-        // UTF-8 with replacement decoding produces at most one UTF-16 unit per byte.
-        var chars = ArrayPool<char>.Shared.Rent(bytes.Length);
-        try
-        {
-            var length = Encoding.UTF8.GetChars(bytes, chars);
-            return GuardFlags(chars.AsSpan(0, length), pid, start, end);
-        }
-        finally { ArrayPool<char>.Shared.Return(chars, clearArray: true); }
-    }
 
     static (bool Assisted, bool Fault) GuardFlags(ReadOnlySpan<char> tail, int pid, DateTimeOffset start, DateTimeOffset end)
     {
@@ -246,7 +221,7 @@ internal static class ForgeExitEvidence
         Span<Range> fields = stackalloc Range[3];
         while (!tail.IsEmpty)
         {
-            var lf = tail.IndexOf('\n');
+            var lf = tail.IndexOfAny('\r', '\n');
             var line = lf < 0 ? tail : tail[..lf];
             tail = lf < 0 ? default : tail[(lf + 1)..];
             if (line.Split(fields, ' ') != 3 || !line[fields[1]].SequenceEqual(owner)) continue;
@@ -361,7 +336,7 @@ internal static class ForgeExitEvidence
             void ReadGuard(string parent, string name)
             {
                 (bool Assisted, bool Fault) flags;
-                try { flags = ReadTail(FileSafety.Child(parent, name), bytes => GuardFlags(bytes, pid, start, end)); }
+                try { flags = ReadTail(FileSafety.Child(parent, name), text => GuardFlags(text, pid, start, end)); }
                 catch (Exception err) when (Recoverable(err)) { return; }
                 assisted |= flags.Assisted;
                 fault |= flags.Fault;

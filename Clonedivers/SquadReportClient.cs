@@ -184,16 +184,16 @@ public sealed class SquadReportClient
         {
             Player = NormalizePlayer(r.Player),
             LauncherVersion = SanitizeToken(r.LauncherVersion, 32),
-            HostLabel = string.IsNullOrWhiteSpace(r.HostLabel) ? null : ScrubSensitiveText(r.HostLabel, 40),
+            HostLabel = string.IsNullOrWhiteSpace(r.HostLabel) ? null : ScrubDiagnosticText(r.HostLabel, 40),
             MatchHash = string.IsNullOrWhiteSpace(r.MatchHash) ? null : SanitizeToken(r.MatchHash, 24),
             Mode = string.IsNullOrWhiteSpace(r.Mode) ? null : SanitizeToken(r.Mode, 24),
             PerfTier = string.IsNullOrWhiteSpace(r.PerfTier) ? null : SanitizeToken(r.PerfTier, 24),
-            Gpu = string.IsNullOrWhiteSpace(r.Gpu) ? null : ScrubSensitiveText(r.Gpu, 120),
+            Gpu = string.IsNullOrWhiteSpace(r.Gpu) ? null : ScrubDiagnosticText(r.Gpu, 120),
             RamGb = CleanFinite(r.RamGb),
             DurationSec = CleanFinite(r.DurationSec),
             AvgFps = CleanFinite(r.AvgFps),
             Low1Fps = CleanFinite(r.Low1Fps),
-            StatusSummary = string.IsNullOrWhiteSpace(r.StatusSummary) ? null : ScrubSensitiveText(r.StatusSummary, 240)
+            StatusSummary = string.IsNullOrWhiteSpace(r.StatusSummary) ? null : ScrubDiagnosticText(r.StatusSummary, 240)
         };
 
     public static SquadCrashReport SanitizeCrashReport(SquadCrashReport r)
@@ -205,11 +205,11 @@ public sealed class SquadReportClient
             Player = NormalizePlayer(r.Player),
             LauncherVersion = SanitizeToken(r.LauncherVersion, 32),
             CrashClass = SanitizeToken(r.CrashClass, 32),
-            Summary = ScrubSensitiveText(string.IsNullOrWhiteSpace(r.Summary) ? "Unexpected game exit." : r.Summary, 240),
+            Summary = ScrubDiagnosticText(string.IsNullOrWhiteSpace(r.Summary) ? "Unexpected game exit." : r.Summary, 240),
             MatchHash = string.IsNullOrWhiteSpace(r.MatchHash) ? null : SanitizeToken(r.MatchHash, 24),
             Mode = string.IsNullOrWhiteSpace(r.Mode) ? null : SanitizeToken(r.Mode, 24),
             PerfTier = string.IsNullOrWhiteSpace(r.PerfTier) ? null : SanitizeToken(r.PerfTier, 24),
-            Gpu = string.IsNullOrWhiteSpace(r.Gpu) ? null : ScrubSensitiveText(r.Gpu, 120),
+            Gpu = string.IsNullOrWhiteSpace(r.Gpu) ? null : ScrubDiagnosticText(r.Gpu, 120),
             RamGb = CleanFinite(r.RamGb),
             LogTail = logTail,
             PreselectedLogTail = logTail
@@ -218,7 +218,7 @@ public sealed class SquadReportClient
 
     static string NormalizePlayer(string? player)
     {
-        var scrubbed = ScrubSensitiveText(player, 40).Trim();
+        var scrubbed = ScrubDiagnosticText(player, 40).Trim();
         return string.IsNullOrWhiteSpace(scrubbed) ? "Anonymous" : scrubbed;
     }
 
@@ -240,7 +240,7 @@ public sealed class SquadReportClient
         var allLines = multilineScrubbed
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var cleanedLines = CrashTriage.SelectDiagnosticLines(allLines, 8, preserveAllNonFrames)
-            .Select(l => ScrubSensitiveText(l, 220))
+            .Select(l => ScrubDiagnosticText(l, 220))
             .Where(l => l.Length > 0)
             .ToList();
         return cleanedLines.Count == 0 ? null : string.Join("\n", cleanedLines);
@@ -3050,6 +3050,11 @@ public sealed class SquadReportClient
                 sb.Append('\n');
                 inControlRun = false;
             }
+            else if (char.IsControl(c) && !char.IsWhiteSpace(c)) continue;
+            else if (char.IsSurrogate(c) &&
+                !(char.IsHighSurrogate(c) ? i + 1 < value.Length && char.IsLowSurrogate(value[i + 1]) :
+                  i > 0 && char.IsHighSurrogate(value[i - 1])))
+                sb.Append('\uFFFD');
             else if (char.IsControl(c))
             {
                 if (!inControlRun)
@@ -3261,10 +3266,28 @@ public sealed class SquadReportClient
         return s.Length <= maxLength ? s : TruncatePreservingJson(s, maxLength, jsonSpans);
     }
 
+    // Human-readable exports also mask non-Steam 17-digit identifiers.
+    internal static string ScrubDiagnosticText(string? value, int maxLength, bool keepUrl = false, bool maskPaths = true)
+    {
+        if (string.IsNullOrWhiteSpace(value) || maxLength <= 0) return "";
+        string safe;
+        if (keepUrl)
+        {
+            safe = ScrubCredentials(NormalizeControlChars(value)).Replace('\n', ' ');
+            if (maskPaths) safe = ScrubUserPaths(safe, "<user>");
+        }
+        else safe = ScrubSensitiveText(value, int.MaxValue);
+        safe = SupportIdRegex.Replace(safe, "<steam-id>");
+        if (safe.Length <= maxLength) return safe;
+        int cut = maxLength;
+        if (cut > 0 && char.IsHighSurrogate(safe[cut - 1])) cut--;
+        return safe[..cut];
+    }
+
     static string SanitizeToken(string? value, int maxLength)
     {
         if (string.IsNullOrWhiteSpace(value)) return "unknown";
-        var clean = Regex.Replace(value.Trim(), @"[^A-Za-z0-9._+-]", "");
+        var clean = Regex.Replace(ScrubDiagnosticText(value, int.MaxValue), @"[^A-Za-z0-9._+-]", "");
         return string.IsNullOrEmpty(clean) ? "unknown" : clean[..Math.Min(clean.Length, maxLength)];
     }
 

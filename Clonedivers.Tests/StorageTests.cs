@@ -11,11 +11,51 @@ internal static class StorageTests
     internal static async Task Run(string root, Action<bool, string> check)
     {
         var area = Path.Combine(root, "storage"); Directory.CreateDirectory(area);
+        await StateFuzz(area, check);
         Space(check);
         await Installers(Path.Combine(area, "installers"), check);
         await Appearance(Path.Combine(area, "appearance"), check);
         await ToggleReuse(Path.Combine(area, "toggle"), check);
     }
+    static async Task StateFuzz(string area, Action<bool, string> check)
+    {
+        var random = new Random(23003);
+        var path = Path.Combine(area, "probe.json");
+        const string leaf = "9ba626afa44a3aa3.patch_0";
+        string Metadata(string name) => JsonSerializer.Serialize(new { format = 2, pack = new {
+            version = "1", files = new[] { new { name, size = 0 } }
+        } });
+        var good = Metadata(leaf);
+        var timer = Stopwatch.StartNew();
+        File.WriteAllText(path, good, Encoding.UTF8);
+        check(ManifestStore.Load(path)?.Pack?.Files.Single().Name == leaf, "BOM-prefixed manifest retains valid metadata");
+        File.WriteAllText(path, """[{"Event":"verified","Pack":"76561198012345678","Profile":"full"}]""", Encoding.UTF8);
+        check(SupportHistory.Read(path).Single().Pack == null, "History masks account numbers even in version labels");
+        string[] malformed = ["", "null", "[]", """{"pack":{"files":[null]}}""", """{"pack":{"files":null}}""",
+            """[{"Event":"verified","Pack":"\uD800"}]""", """{"entries":{"x":null}}"""];
+        string[] attacks = ["../", @"..\", "C:", @"C:\", @"\\host\share\", "/root/", "logs/", @"a\b\", ":", ".", " "];
+        for (int i = 0; i < 44; i++)
+        {
+            var bad = i < malformed.Length ? malformed[i] : good[..random.Next(good.Length)];
+            File.WriteAllText(path, bad, i % 2 == 0 ? Encoding.UTF8 : new UTF8Encoding(false));
+            check(ManifestStore.Load(path) == null && SupportHistory.Read(path).Count == 0 && SessionLog.Read(path).Count == 0 &&
+                PackArtifactEngine.LoadHashCache(path).IsEmpty && File.ReadAllText(path) == bad,
+                $"Corrupt metadata is ignored without modifying source {i}");
+
+            var part = attacks[i % attacks.Length];
+            var name = part is "." or " " ? leaf + part : part == ":" ? leaf + ":stream" : part + leaf;
+            File.WriteAllText(path, Metadata(name));
+            bool rejected = false;
+            try { PackArtifactEngine.ValidateArtifactName(name); }
+            catch (InvalidDataException) { rejected = true; }
+            bool verified = true;
+            try { await PackArtifactEngine.VerifyPackFilesAsync(area, [new PackFile { Name = name, Size = 0, Sha256 = PackFile.EmptySha }]); }
+            catch (InvalidDataException) { verified = false; }
+            check(rejected && !verified && ManifestStore.Load(path) == null, $"Unsafe relative artifact names rejected {i}");
+        }
+        check(timer.ElapsedMilliseconds < 1500, $"Wave 23 state fuzz 90 cases in {timer.Elapsed.TotalMilliseconds:F2} ms");
+    }
+
     static void Space(Action<bool, string> check)
     {
         foreach (var free in new[] { 50L << 30, (70L << 30) - 1 })

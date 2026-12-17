@@ -26,17 +26,29 @@ public sealed partial class HellForgeClient
         try { return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
         catch (IOException error) { throw new IOException("Another launcher is changing or recovering this appearance. Wait for it to finish before retrying.", error); }
     }
+    static T ParseRecovery<T>(string json) where T : class
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<T>(json, HellForgePack.Json)
+                ?? throw new InvalidDataException("Empty appearance recovery record.");
+        }
+        catch (JsonException ex) { throw new InvalidDataException("Invalid appearance recovery record.", ex); }
+    }
+
     PackIntent? ReadPackIntent()
     {
         var path = PackIntentPath;
         RejectAncestors(path);
         if (!File.Exists(path)) return null;
         if (new FileInfo(path).Length > 16384) throw new InvalidDataException("Appearance recovery record is oversized.");
-        var intent = JsonSerializer.Deserialize<PackIntent>(File.ReadAllText(path), HellForgePack.Json) ?? throw new InvalidDataException("Appearance recovery record is empty.");
+        var intent = ParseRecovery<PackIntent>(File.ReadAllText(path));
         if (intent.Format != 1 || !Root.Equals(intent.Root, RecoveryPathComparison) || intent.Mode is not ("regular" or "clonedivers" or "commandos" or "empire") ||
-            intent.State is not ("pending" or "applied" or "restored") || intent.BeforeSha256.Length != 64 || !intent.BeforeSha256.All(Uri.IsHexDigit))
+            intent.State is not ("pending" or "applied" or "restored") || !FileSafety.IsSha256(intent.BeforeSha256) ||
+            string.IsNullOrWhiteSpace(intent.Backup) || !Path.IsPathFullyQualified(intent.Backup) || intent.Backup.Contains('\0'))
             throw new InvalidDataException("Appearance recovery record does not match this installation or format.");
         var backup = Path.GetFullPath(intent.Backup);
+        PackArtifactEngine.ValidateArtifactName(Path.GetFileName(backup));
         var backupsRoot = Path.Combine(CacheRoot, "backups");
         if (!backup.Equals(intent.Backup, RecoveryPathComparison))
             throw new InvalidDataException("Appearance recovery backup is outside this installation's cache.");
@@ -82,7 +94,7 @@ public sealed partial class HellForgeClient
             return ReadPackIntent() is { State: "pending" } intent
                 ? "An appearance change was interrupted. Use Recover previous appearance before preparing or launching. Backup: " + intent.Backup : null;
         }
-        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or ArgumentException or NullReferenceException)
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         { return "Appearance recovery needs review before preparing or launching: " + error.Message + " Record: " + PackIntentPath; }
     }
     void RequireNoInterruptedPack()
@@ -129,13 +141,21 @@ public sealed partial class HellForgeClient
         var beforePath = Path.Combine(intent.Backup, "before.json");
         if (!File.Exists(beforePath) || new FileInfo(beforePath).Length > 4 * 1024 * 1024 || await HellForgePack.HashAsync(beforePath, ct) != intent.BeforeSha256)
             throw new InvalidDataException("The saved appearance recovery metadata changed. No recovery was attempted.");
-        var snapshot = JsonSerializer.Deserialize<PackSnapshot>(await File.ReadAllTextAsync(beforePath, ct), HellForgePack.Json)
-            ?? throw new InvalidDataException("The saved appearance recovery metadata is empty.");
-        if (!Root.Equals(snapshot.Status.Root, RecoveryPathComparison) || snapshot.Status.Build != HellForgePack.SupportedBuild || snapshot.Status.Running ||
-            snapshot.Mods.Problems.Length != 0 || snapshot.Mods.Mods.Select(m => m.Id).Distinct().Count() != snapshot.Mods.Mods.Count || snapshot.Files.Count > 4096)
+        var snapshot = ParseRecovery<PackSnapshot>(await File.ReadAllTextAsync(beforePath, ct));
+        if (snapshot.Status == null || !Root.Equals(snapshot.Status.Root, RecoveryPathComparison) ||
+            snapshot.Status.Build != HellForgePack.SupportedBuild || snapshot.Status.Running ||
+            snapshot.Mods?.Problems is not { Length: 0 } || snapshot.Mods.Mods == null ||
+            snapshot.Mods.Mods.Any(m => m == null || string.IsNullOrWhiteSpace(m.Id) || string.IsNullOrWhiteSpace(m.Folder)) ||
+            snapshot.Mods.Mods.Select(m => m.Id).Distinct().Count() != snapshot.Mods.Mods.Count ||
+            snapshot.Files == null || snapshot.Files.Count > 4096)
             throw new InvalidDataException("The saved appearance selection is not a valid idle snapshot of this installation.");
-        if (snapshot.Files.Any(f => string.IsNullOrWhiteSpace(f.Relative) || Path.GetFileName(f.Relative) != f.Relative || f.Relative is "." or ".." ||
-            f.Bytes < 0 || f.Sha256.Length != 64 || !f.Sha256.All(Uri.IsHexDigit)) || snapshot.Files.Select(f => f.Relative).Distinct(StringComparer.OrdinalIgnoreCase).Count() != snapshot.Files.Count)
+        foreach (var file in snapshot.Files)
+        {
+            if (file == null || file.Bytes < 0 || !FileSafety.IsSha256(file.Sha256))
+                throw new InvalidDataException("The saved appearance file inventory is invalid.");
+            PackArtifactEngine.ValidateArtifactName(file.Relative);
+        }
+        if (snapshot.Files.Select(f => f.Relative).Distinct(StringComparer.OrdinalIgnoreCase).Count() != snapshot.Files.Count)
             throw new InvalidDataException("The saved appearance file inventory is invalid.");
         var old = intent.Mode == "regular" ? null : snapshot.Mods.Mods.SingleOrDefault(m => m.Id == HellForgePack.PackId(intent.Mode));
         if (old != null)

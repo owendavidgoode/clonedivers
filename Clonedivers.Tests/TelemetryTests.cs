@@ -20,5 +20,34 @@ static class TelemetryTests
         check(rejected,"oversized queue entries are rejected before writing");
         TelemetryStore.Prune(folder,1);check(!File.Exists(path),"offline queue enforces a hard storage limit");
         var disabled=new TelemetrySettings();check(TelemetryStore.Upload(disabled,CancellationToken.None,folder).GetAwaiter().GetResult()==0,"disabled sharing never uploads queued records");
+        var queueTimer = System.Diagnostics.Stopwatch.StartNew();
+        var sample = chunk with { Nickname = "token=SampleVal", Records = [
+            new("context", DateTimeOffset.UnixEpoch, new() {
+                ["token"] = "SampleVal", ["cpu"] = @"C:\Users\SampleUser\log 12345678901234567",
+                ["gpu"] = "error token=SampleVal", ["account"] = 76561198012345678L, ["logicalProcessors"] = 8 })] };
+        var stored = File.ReadAllText(TelemetryStore.Save(sample, folder));
+        check(!stored.Contains("Sample") && !stored.Contains("76561198012345678") && !stored.Contains("12345678901234567") &&
+            stored.Contains(chunk.SessionId) && stored.Contains("\"logicalProcessors\":8"),
+            "Telemetry masks free text while retaining protocol IDs and numeric measurements");
+
+        // Different device, so even an intact file must stay local.
+        var other = new TelemetrySettings { Enabled = true, Endpoint = "https://collector.invalid/",
+            DeviceId = new string('d', 32), Token = new string('e', 64) };
+        File.WriteAllText(path, stored, System.Text.Encoding.UTF8);
+        var random = new Random(23004);
+        string[] corrupt = ["", "null", "{}", """{"deviceId":"\uD800","chunkId":"broken"}""",
+            stored.Replace("\"logicalProcessors\":8", "\"logicalProcessors\":\"\\uD800\"")];
+        var badPaths = new List<string>();
+        for (int i = 0; i < 24; i++)
+        {
+            var badPath = Path.Combine(folder, i.ToString("x32") + ".json");
+            var data = i < corrupt.Length ? corrupt[i] : stored[..random.Next(stored.Length)];
+            File.WriteAllText(badPath, data.Replace(chunk.ChunkId, i.ToString("x32")));
+            badPaths.Add(badPath);
+        }
+        check(Task.Run(() => TelemetryStore.Upload(other, CancellationToken.None, folder)).GetAwaiter().GetResult() == 0 &&
+            File.ReadAllText(path) == stored && badPaths.All(f => !File.Exists(f) && File.Exists(Path.ChangeExtension(f, "invalid"))),
+            "Only malformed chunks quarantined, BOM-prefixed foreign chunk preserved without upload");
+        check(queueTimer.ElapsedMilliseconds < 1500, $"Wave 23 queue fuzz 26 cases in {queueTimer.Elapsed.TotalMilliseconds:F2} ms");
     }
 }

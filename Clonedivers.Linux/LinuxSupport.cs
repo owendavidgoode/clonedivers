@@ -23,6 +23,7 @@ public static class LinuxSupport
     static string RedactCore(string value, string? home, bool omitSensitiveLines, bool decodedString = false)
     {
         home ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        value = ControlCharRegex.Replace(value, "");
         if (!string.IsNullOrEmpty(home)) value = value.Replace(home, "$HOME", StringComparison.Ordinal);
         value = SquadReportClient.ScrubCredentials(value, decodedString);
         if (omitSensitiveLines)
@@ -31,7 +32,7 @@ public static class LinuxSupport
         value = SquadReportClient.ScrubUserPaths(value, "[user]");
         if (value.Contains('@'))
             value = EmailRegex.Replace(value, "[email]");
-        return ControlCharRegex.Replace(value, "");
+        return value;
     }
 
     static string OmitSensitiveLines(string text)
@@ -87,12 +88,16 @@ public static class LinuxSupport
         return false;
     }
 
-    internal static string Tail(string path, int limit = 256 * 1024)
+    internal static string Tail(string path, int limit = 256 * 1024, bool raw = false)
     {
         try
         {
             FileSafety.RejectLink(path);
             using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            // Recording markers and script signatures require byte-exact UTF-8 reads.
+            if (!raw)
+                return (file.Length > limit ? "[Only the end of this file is included.]\n" : "") +
+                    CrashTriage.ReadLogTail(file, limit, static text => text.ToString());
             var length = (int)Math.Min(file.Length, limit);
             var truncated = file.Length > length;
             if (truncated) file.Seek(-length, SeekOrigin.End);
@@ -109,7 +114,7 @@ public static class LinuxSupport
             var directory = configDirectory ?? PlatformPaths.ConfigDirectory;
             var path = FileSafety.Child(directory, "linux-history.json");
             var safe = Redact(detail);
-            var history = ReadHistory(directory).Append(new Observation(DateTimeOffset.UtcNow, kind, safe[..Math.Min(safe.Length, 2000)])).TakeLast(40).ToArray();
+            var history = ReadHistory(directory).Append(new Observation(DateTimeOffset.UtcNow, Redact(kind), safe[..Math.Min(safe.Length, 2000)])).TakeLast(40).ToArray();
             Directory.CreateDirectory(directory);
             WritePrivate(path, JsonSerializer.Serialize(history, Json));
         }
@@ -125,7 +130,7 @@ public static class LinuxSupport
             if (!File.Exists(path) || new FileInfo(path).Length > 256 * 1024) return Array.Empty<Observation>();
             return (JsonSerializer.Deserialize<List<Observation>>(File.ReadAllText(path)) ?? new()).Where(x => x is not null).TakeLast(40).ToArray();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException) { return Array.Empty<Observation>(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException or InvalidDataException) { return Array.Empty<Observation>(); }
     }
 
     public static object Selection(string? gameDir, Settings settings)
@@ -137,16 +142,18 @@ public static class LinuxSupport
             Launcher = AppInfo.Version,
             GameFound = GameLocator.IsGameDir(gameDir),
             ModState = ModFiles.GetState(gameDir).ToString(),
-            GameBuild = SteamAcf.Read(gameDir)?.BuildId,
+            GameBuild = SafeLabel(SteamAcf.Read(gameDir)?.BuildId),
             SteamRouting = SteamRouting(gameDir),
-            Pack = receipt?.PackVersion ?? settings.InstalledPackVersion,
-            PackGameBuild = receipt?.GameBuild ?? settings.InstalledGameBuild,
-            TextureProfile = receipt?.TextureProfile ?? settings.InstalledTextureProfile,
+            Pack = SafeLabel(receipt?.PackVersion ?? settings.InstalledPackVersion),
+            PackGameBuild = SafeLabel(receipt?.GameBuild ?? settings.InstalledGameBuild),
+            TextureProfile = SafeLabel(receipt?.TextureProfile ?? settings.InstalledTextureProfile),
             Options = (receipt?.Options ?? settings.Options).Where(p => p.Key is "droids" or "covenant" or "commandos" or "aimpoints" or "empire" or "skinny").ToDictionary(p => p.Key, p => p.Value),
             ReceiptMatchesLayout = receipt is not null && gameDir is not null && receipt.MatchesLayout(gameDir),
             Note = "Selection is observed from launcher metadata and file layout, not a fresh content hash check."
         };
     }
+
+    static string? SafeLabel(string? label) => label is null ? null : Redact(label);
 
     static object SteamRouting(string? gameDir)
     {
@@ -154,10 +161,10 @@ public static class LinuxSupport
         try
         {
             var target = LinuxPlatform.SteamLaunchForGame(gameDir);
-            return new { target.Client, target.SteamRoot };
+            return new { target.Client, SteamRoot = Redact(target.SteamRoot) };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
-        { return new { Unavailable = ex.Message }; }
+        { return new { Unavailable = Redact(ex.Message) }; }
     }
 
     static object SafeSelection(string? gameDir, Settings settings)

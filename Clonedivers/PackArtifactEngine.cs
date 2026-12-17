@@ -207,7 +207,16 @@ public static class PackArtifactEngine
         ConcurrentDictionary<string, CachedArtifactStamp>? cache = null,
         Action<string, long>? payloadRead = null)
     {
-        long total = expectedFiles.Sum(f => f.Size);
+        long total = 0;
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in expectedFiles)
+        {
+            FileSafety.ValidateFile(file, named: false);
+            ValidateArtifactName(file.Name);
+            if (!names.Add(file.Name) || file.Size > long.MaxValue - total)
+                throw new InvalidDataException("Invalid pack inventory.");
+            total += file.Size;
+        }
         bytes?.Report((0, total));
         if (expectedFiles.Count == 0) return;
 
@@ -284,6 +293,14 @@ public static class PackArtifactEngine
         bytes?.Report((total, total));
     }
 
+    // Metadata can be produced on another OS. Linux accepts backslashes and ADS colons in leaf names.
+    internal static void ValidateArtifactName(string name)
+    {
+        FileSafety.ValidateLeaf(name);
+        if (name.IndexOfAny(['/', '\\', ':']) >= 0)
+            throw new InvalidDataException("Invalid artifact file name.");
+    }
+
     public static ConcurrentDictionary<string, CachedArtifactStamp> LoadHashCache(string? cacheFilePath)
     {
         var map = new ConcurrentDictionary<string, CachedArtifactStamp>(PlatformPaths.Comparer);
@@ -304,7 +321,7 @@ public static class PackArtifactEngine
                     map[k] = v;
             }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or ArgumentException or NotSupportedException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException or InvalidDataException or ArgumentException or NotSupportedException)
         {
         }
         return map;

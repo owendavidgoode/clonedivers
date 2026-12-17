@@ -14,7 +14,7 @@ public static class LinuxRecording
         Directory.CreateDirectory(root);
         var sessions = FileSafety.Child(root, "sessions"); Directory.CreateDirectory(sessions);
         var script = FileSafety.Child(root, "steam-capture.sh");
-        if (File.Exists(script) && !LinuxSupport.Tail(script, 32768).StartsWith(Header, StringComparison.Ordinal))
+        if (File.Exists(script) && !LinuxSupport.Tail(script, 32768, raw: true).StartsWith(Header, StringComparison.Ordinal))
             throw new IOException("A custom steam-capture.sh already exists. Move it aside before setting up recording.");
         LinuxSupport.WritePrivate(script, Script.Replace("\r\n", "\n"));
         if (OperatingSystem.IsLinux()) File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
@@ -27,7 +27,7 @@ public static class LinuxRecording
     {
         var marker = FileSafety.Child(Root(gameDir), "record-next");
         if (!File.Exists(marker)) return null;
-        var id = LinuxSupport.Tail(marker, 128).Trim();
+        var id = LinuxSupport.Tail(marker, 128, raw: true).Trim();
         if (!Regex.IsMatch(id, "^[a-f0-9]{32}$")) throw new InvalidDataException("Invalid recording request. Cancel it and arm a new recording.");
         var session = FileSafety.Child(Path.Combine(Root(gameDir), "sessions"), id);
         FileSafety.RejectLink(Path.GetDirectoryName(session)!);

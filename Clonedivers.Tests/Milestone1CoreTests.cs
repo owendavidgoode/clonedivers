@@ -427,8 +427,54 @@ internal static class Milestone1CoreTests
               "runtime skyeshade.vanilla-plus version 0.2.0 normalizes identically to catalog match code");
     }
 
+    static void TestEncodedLogTails(string dir, Action<bool, string> check)
+    {
+        var root = Path.Combine(dir, "encoded");
+        var run = Guid.NewGuid().ToString("N");
+        var session = Directory.CreateDirectory(Path.Combine(root, "logs", "sessions", run)).FullName;
+        var engine = Directory.CreateDirectory(Path.Combine(session, "engine-logs")).FullName;
+        var guard = Directory.CreateDirectory(Path.Combine(root, "userdata", "environment", "Local", "Clonedivers")).FullName;
+        using var result = JsonDocument.Parse(JsonSerializer.Serialize(new {
+            runId = run, gamePid = 123, startedUtc = "2026-01-01T00:00:00Z", completedUtc = "2026-01-01T00:01:00Z", exitCode = 0
+        }));
+        File.WriteAllText(Path.Combine(session, "result.json"), result.RootElement.GetRawText());
+        var random = new Random(23001);
+        Encoding[] formats = [new UTF8Encoding(true), Encoding.Unicode, Encoding.BigEndianUnicode,
+            new UnicodeEncoding(false, false), new UTF8Encoding(false)];
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        for (int i = 0; i < 40; i++)
+        {
+            var encoding = formats[i % formats.Length];
+            // Move the byte cut through an emoji and its adjacent code units.
+            var row = "worker cr\0as\u0002h: [Crash] \U0001F680 token=SampleVal C:\\Users\\SampleUser\\logs 12345678901234567";
+            var padding = i < 5 ? 0 : (CrashTriage.MaxLogTailBytes - encoding.GetByteCount("\n" + row)) /
+                encoding.GetByteCount("x") - random.Next(4);
+            var text = i < 5 ? row : new string('x', 32) + "\U0001F680" + new string('a', padding) + "\n" + row;
+            File.WriteAllText(Path.Combine(session, "modloader.log"), text, encoding);
+            File.WriteAllText(Path.Combine(engine, "console.txt"), text, encoding);
+            var signal = i % 2 == 0 ? "guard_interven\0tion=1" : "unhandled fa\u0001ult";
+            File.WriteAllText(Path.Combine(guard, "clean-exit.log"),
+                (i < 5 ? "" : new string('a', 66000) + "\r\n") + "2026-01-01T00:00:30Z pid=123 " + signal, encoding);
+            var evidence = ForgeExitEvidence.Read(session, result.RootElement);
+            var logs = CrashTriage.ReadBoundedModloaderTail(session);
+            var engines = CrashTriage.ReadBoundedEngineLogTail(session);
+            check(evidence.Assisted == (i % 2 == 0) && evidence.Fault == (i % 2 != 0) &&
+                engines.Count == 1 && engines[0].Contains("crash: [Crash] \U0001F680") &&
+                logs.Count == 1 && logs[0].Contains("crash: [Crash] \U0001F680") &&
+                !logs[0].Contains("Sample") && !logs[0].Contains("12345678901234567"),
+                $"Encoded modloader, engine and PID-bound exit evidence {i}");
+        }
+        var path = Path.Combine(session, "modloader.log");
+        File.WriteAllText(path, new string('x', 3 * 1024 * 1024) + " SampleVal", Encoding.Unicode);
+        check(CrashTriage.ReadBoundedModloaderTail(session).Count == 0, "A cut single-line credential fragment is never exported");
+        File.WriteAllText(path, new string('a', 80000) + "\n" + new string('b', CrashTriage.MaxLogTailBytes - 6) + " error");
+        check(CrashTriage.ReadBoundedModloaderEvidence(session).Single().EndsWith(" error"), "An exact tail boundary keeps the complete line");
+        check(timer.ElapsedMilliseconds < 1500, $"Wave 23 log fuzz 42 cases in {timer.Elapsed.TotalMilliseconds:F2} ms");
+    }
+
     internal static void TestCrashTriage(string dir, Action<bool, string> check)
     {
+        TestEncodedLogTails(dir, check);
         static HellForgeStatus MakeStatus(string root, string? failure = null, string? notice = null) =>
             new(root, HellForgeRelease.Version, HellForgePack.SupportedBuild, true, true, false, true, true, "observed", failure, notice);
 

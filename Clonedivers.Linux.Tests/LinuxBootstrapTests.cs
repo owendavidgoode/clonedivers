@@ -836,6 +836,17 @@ internal static class LinuxBootstrapTests
         var reportGameDir = Path.Combine(root, "linux-report-game");
         var reportSessionDir = Path.Combine(reportGameDir, "mods_diagnostics", "sessions", "0123456789abcdef0123456789abcdef");
         Directory.CreateDirectory(Path.Combine(reportSessionDir, "proton"));
+        var bundleRandom = new Random(23005);
+        var bundleTimer = System.Diagnostics.Stopwatch.StartNew();
+        string[] probes = ["token=SampleVal", "tok\0en=SampleVal", @"C:\Users\SampleUser\log", "/home/SampleUser/log",
+            "12345678901234567", "76561198012345678", "Bearer SampleVal", @"\\host\Users\SampleUser\log"];
+        var log = new System.Text.StringBuilder();
+        for (int i = 0; i < 96; i++)
+            log.AppendLine($"capture-{i} {new string('x', bundleRandom.Next(40))} {probes[i % probes.Length]}");
+        string status = Path.Combine(reportSessionDir, "status.txt");
+        File.WriteAllText(status, log + "capture-end", System.Text.Encoding.Unicode);
+        LinuxSupport.Record("token=SampleVal", "76561198012345678", Path.Combine(root, "linux-report-cfg"));
+        check(bundleTimer.ElapsedMilliseconds < 1500, $"Wave 23 bundle fixture 96 rows in {bundleTimer.Elapsed.TotalMilliseconds:F2} ms");
         foreach (var badJsonCase in new[]
         {
             "{\"bad\":\"\\uD800\",\"token\":\"CanarySurrogate\"}",
@@ -857,6 +868,7 @@ internal static class LinuxBootstrapTests
                 "password =\n  correct horse CanaryMultilinePlain\n" +
                 protonFoldedBlock +
                 "Authorization: Digest username=\"alice\",\r\n  response=\"CanaryMultilineDigest==\"\n  at Clonedivers.Program.DigestFrame()\ncrash: diag_after_digest\nAuthorization: Digest\r\ncrash: diag_after_empty_digest\nAuthorization: Bearer\r\n  at Clonedivers.Program.EmptyBearerProtonFrame()\nAuthorization: CanaryRawProton==\r\n  at Clonedivers.Program.RawProtonFrame()\nAuthorization: [\"CanaryProtonAuthArr\"]\n\"token\": abc=CanaryProtonEqVal\n{\"url\":\"https:\\/\\/example.org\\/cb?code=CanaryProtonJsonUrl\"}\n\"Authorization\":\r\n  \"token\": \"CanaryAfterEmptyQuotedAuth\"\n\"token\":\r\n  password=\"CanaryAfterEmptyQuotedToken\"\n\"token\": password=\"CanarySameLineProtonPw\"\npassword=[abc]CanaryProtonBracketPrefix\npassword=abc[CanaryProtonUnclosed\ncrash: diag_after_unclosed_proton\npassword=\"CanaryProtonUnclosedQuote1\npassword=\"CanaryProtonQuote2\"\nAuthorization: Digest username=\"CanaryProtonUnclosedDigest\ncrash: diag_after_unclosed_digest_proton\nDigest username=\"CanaryProtonBareDigest\ncrash: diag_after_bare_digest_proton\nBearer \"CanaryProtonBareBearer\ncrash: diag_after_bare_bearer_proton\nproton_semi_diag https://example.org/semi-cb?x=1;password='private CanaryProtonUrlMultiPw';code=CanaryProtonAfterUrlMultiPw\nproton_comma_diag https://example.org/comma-cb?x=1,token=\"private CanaryProtonCommaPw\",code=CanaryProtonAfterCommaPw\nproton_esc_diag {\"url\":\"https://example.org/esc-cb?x=1;password=\\\"private CanaryProtonEscPw\\\";code=CanaryProtonAfterEscPw\", oops}\nproton_apostrophe_bracket https://example.org/apostrophe-cb?ids=[O'Brien] crash: proton_retained_bracket_apostrophe\nproton_semi_apostrophe https://example.org/semi-ap-cb?x=1;ids=[O'Brien]&code=CanaryProtonSemiAp crash: proton_retained_semi_bracket_apostrophe\nproton_filter_assign https://example.org/filter-cb?filter=[name='Jane Doe']&code=CanaryProtonFilterTail crash: proton_retained_bracket_assign\nproton_semi_filter_assign https://example.org/semi-filter-cb?x=1;filter=[name='Jane Doe']&code=CanaryProtonSemiFilterTail crash: proton_retained_semi_bracket_assign\nproton_sq_field https://example.org/sq-field-cb?x=1;'field'=value&code=CanaryProtonSqField crash: proton_retained_sq_field\nproton_spaced_bracket https://example.org/spaced-cb?x=1;'field'=[1, 2]&code=CanaryProtonSpacedBracket crash: proton_retained_spaced_bracket\nproton_json_obj https://example.org/json-cb?filter={\"id\":1}&code=CanaryProtonJsonObj crash: proton_retained_json_obj\ntoken=\u00A0CanaryProtonNbsp\npassword=abc\"CanaryProtonEmbQuote\ncrash: diag_after_proton_combined_url\n{\n  \"access_token\":\n    \"CanaryMultilineJson\"\n}\nok\n");
+            var scan = System.Diagnostics.Stopwatch.StartNew();
             var exportedZip = LinuxSupport.SaveReport(
                 reportGameDir,
                 new Settings(),
@@ -864,6 +876,20 @@ internal static class LinuxBootstrapTests
                 configDirectory: Path.Combine(root, "linux-report-cfg"),
                 home: Path.Combine(root, "linux-home"));
             using var za = ZipFile.OpenRead(exportedZip);
+            bool privateBundle = true, retained = false;
+            foreach (var entry in za.Entries)
+            {
+                using var input = new StreamReader(entry.Open(), new System.Text.UTF8Encoding(false, true));
+                var content = input.ReadToEnd();
+                if (entry.Name.EndsWith(".json", StringComparison.Ordinal))
+                    using (JsonDocument.Parse(content)) { }
+                privateBundle &= !content.Contains("SampleVal") && !content.Contains("SampleUser") &&
+                    !content.Contains("12345678901234567") && !content.Contains("76561198012345678");
+                if (entry.FullName == "session/status.txt")
+                    retained = content.Contains("capture-end") && content.Contains("capture-2") && !content.Contains('\0');
+            }
+            check(privateBundle && retained && scan.ElapsedMilliseconds < 1500,
+                $"Wave 23 bundle fuzz validates every entry and UTF-16 capture in {scan.Elapsed.TotalMilliseconds:F2} ms");
             using var sr = new StreamReader(za.GetEntry("session/selection.json")!.Open());
             using var srBad = new StreamReader(za.GetEntry("session/selection-at-launch.json")!.Open());
             using var srLog = new StreamReader(za.GetEntry("session/proton.log")!.Open());

@@ -268,7 +268,7 @@ public static class ForgeVerifier
                             .OrderByDescending(d => d.LastWriteTimeUtc).Take(32).Select(d => d.FullName));
                         foreach (var cand in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
                         {
-                            try { await HellForgePack.VerifyAsync(cand, expectedSelection, ct); reusedExport = cand; break; }
+                            try { FileSafety.RejectLink(cand); await HellForgePack.VerifyAsync(cand, expectedSelection, ct); reusedExport = cand; break; }
                             catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or KeyNotFoundException) { }
                         }
                     }
@@ -364,7 +364,8 @@ public static class ForgeVerifier
         if (!File.Exists(marker) || new FileInfo(marker).Length > 64 * 1024)
             throw new InvalidDataException("Choose the HellForge installation folder containing hellforge-install.json.");
         using var doc = JsonDocument.Parse(File.ReadAllText(marker));
-        if (doc.RootElement.GetProperty("schemaVersion").GetInt32() != 1)
+        if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("schemaVersion", out var schema) ||
+            schema.ValueKind != JsonValueKind.Number || !schema.TryGetInt32(out var version) || version != 1)
             throw new InvalidDataException("Unsupported HellForge installation format.");
         return root;
     }
@@ -372,12 +373,12 @@ public static class ForgeVerifier
     static ForgeVerifyReport FailEarly(List<ForgeVerifyStepResult> steps, string reason, int gameplayRepaired = 0) =>
         new(
             Healthy: false,
-            Steps: steps,
+            Steps: steps.Select(step => step with { Detail = SquadReportClient.ScrubDiagnosticText(step.Detail, 360) }).ToArray(),
             GameplayModsRepaired: gameplayRepaired,
             PackVerified: false,
             PackRepaired: false,
             BytesReclaimed: 0,
-            Summary: reason);
+            Summary: SquadReportClient.ScrubDiagnosticText(reason, 360));
 
     static string BuildHealthySummary(bool step1Repaired, int gameplayRepaired, bool packRepaired, long bytesReclaimed)
     {

@@ -14,7 +14,7 @@ public sealed class TelemetrySettings
     public string Nickname { get; set; } = "";
     public string DeviceId { get; set; } = "";
     public string Token { get; set; } = "";
-    public bool Ready => Enabled && TelemetryStore.ValidEndpoint(Endpoint) && Regex.IsMatch(DeviceId, "^[a-f0-9]{32}$") && Regex.IsMatch(Token, "^[a-f0-9]{64}$");
+    public bool Ready => Enabled && TelemetryStore.ValidEndpoint(Endpoint) && TelemetryStore.ValidId(DeviceId) && Token is { Length: 64 } && Regex.IsMatch(Token, "^[a-f0-9]{64}$");
 }
 
 public static class TelemetryStore
@@ -26,10 +26,53 @@ public static class TelemetryStore
     public const int MaxChunkBytes = 480 * 1024;
     public const long MaxQueueBytes = 512L * 1024 * 1024;
     public static bool ValidEndpoint(string text) => Uri.TryCreate(text, UriKind.Absolute, out var uri) && uri.Scheme == "https" && uri.UserInfo == "" && uri.Query == "" && uri.Fragment == "" && uri.AbsolutePath == "/";
-    public static string SafeText(string? text, int limit = 1024)
+    internal static bool ValidId(string? id) => id is { Length: 32 } && Regex.IsMatch(id, "^[a-f0-9]{32}$");
+    public static string SafeText(string? text, int limit = 1024) => SquadReportClient.ScrubDiagnosticText(text, limit);
+
+    // Rebuild queued data from the same scalar-only schema used by the recorder.
+    // Device/session/chunk identifiers are protocol fields, never free-form log text.
+    static bool IsIdentifier(double value) => value is >= 1e16 and < 1e17 && Math.Truncate(value) == value;
+
+    static byte[] Encode(Chunk chunk)
     {
-        var value = Regex.Replace(text ?? "", @"[\p{C}]", " ");
-        return value[..Math.Min(value.Length, limit)];
+        if (chunk.Version != 1 || !ValidId(chunk.ChunkId) || !ValidId(chunk.DeviceId) || !ValidId(chunk.SessionId) ||
+            chunk.Records == null || chunk.Records.Count > 2000)
+            throw new InvalidDataException("Invalid telemetry chunk.");
+
+        var rows = new List<Row>(chunk.Records.Count);
+        foreach (var row in chunk.Records)
+        {
+            if (row?.Fields == null || row.Kind is not ("event" or "context" or "resource" or "crash" or "frame"))
+                throw new InvalidDataException("Invalid telemetry record.");
+            var fields = new Dictionary<string, object?>(row.Fields.Count);
+            foreach (var (key, raw) in row.Fields)
+            {
+                if (!Regex.IsMatch(key, @"\A[A-Za-z0-9_.-]{1,128}\z") || SquadReportClient.IsSecretKeyName(key) ||
+                    SquadReportClient.SupportIdRegex.IsMatch(key)) continue;
+                object? value = raw;
+                if (raw is JsonElement el)
+                    value = el.ValueKind switch
+                    {
+                        JsonValueKind.String => el.GetString(),
+                        JsonValueKind.Number when el.TryGetDouble(out var n) && IsIdentifier(n) => null,
+                        JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null => el,
+                        _ => throw new InvalidDataException("Invalid telemetry field.")
+                    };
+                fields[key] = value switch
+                {
+                    string s => SafeText(s, MaxChunkBytes),
+                    long l when IsIdentifier(l) => null,
+                    ulong u when IsIdentifier(u) => null,
+                    double d when IsIdentifier(d) => null,
+                    null or JsonElement or bool or byte or int or uint or long or ulong or float or double or decimal => value,
+                    _ => throw new InvalidDataException("Invalid telemetry field.")
+                };
+            }
+            rows.Add(row with { Fields = fields });
+        }
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(chunk with { Nickname = SafeText(chunk.Nickname, 40), Records = rows }, Json);
+        if (bytes.Length > MaxChunkBytes) throw new InvalidDataException("Telemetry chunk exceeded its bound.");
+        return bytes;
     }
     public static Dictionary<string, object?> ParseFrame(string[] header, string line)
     {
@@ -49,8 +92,7 @@ public static class TelemetryStore
     public static string Save(Chunk chunk, string? root = null)
     {
         root ??= Root;
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(chunk, Json);
-        if (bytes.Length > MaxChunkBytes || chunk.Records.Count > 2000 || !Regex.IsMatch(chunk.ChunkId, "^[a-f0-9]{32}$")) throw new InvalidDataException("Telemetry chunk exceeded its bound.");
+        var bytes = Encode(chunk);
         FileSafety.RejectLink(root); Directory.CreateDirectory(root);
         var path = FileSafety.Child(root, chunk.ChunkId + ".json");
         FileSafety.RejectLink(path + ".tmp");
@@ -104,11 +146,20 @@ public static class TelemetryStore
             if (!Regex.IsMatch(file.Name, "^[a-f0-9]{32}\\.json$") || file.Length > MaxChunkBytes) continue;
             FileSafety.RejectLink(file.FullName);
             var bytes = await File.ReadAllBytesAsync(file.FullName, cancel);
-            JsonDocument parsed;
-            try { parsed=JsonDocument.Parse(bytes); if(parsed.RootElement.ValueKind!=JsonValueKind.Object || !parsed.RootElement.TryGetProperty("deviceId",out var device) || device.ValueKind!=JsonValueKind.String || !parsed.RootElement.TryGetProperty("chunkId",out var chunkId) || chunkId.ValueKind!=JsonValueKind.String){parsed.Dispose();throw new JsonException();} }
-            catch(JsonException){Quarantine(file.FullName);continue;}
-            using var doc = parsed;
-            if (doc.RootElement.GetProperty("deviceId").GetString() != settings.DeviceId) continue;
+            Chunk chunk;
+            try
+            {
+                int offset = bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? 3 : 0;
+                chunk = JsonSerializer.Deserialize<Chunk>(bytes.AsSpan(offset), Json) ?? throw new JsonException();
+                if (file.Name != chunk.ChunkId + ".json") throw new JsonException();
+                bytes = Encode(chunk);
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidDataException or InvalidOperationException)
+            {
+                Quarantine(file.FullName);
+                continue;
+            }
+            if (chunk.DeviceId != settings.DeviceId) continue;
             using var request = new HttpRequestMessage(HttpMethod.Post, settings.Endpoint.TrimEnd('/') + "/chunks");
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.Token); request.Headers.Add("X-Device-Id", settings.DeviceId);
             using var compressed = new MemoryStream();
@@ -118,13 +169,16 @@ public static class TelemetryStore
             if(response.StatusCode is System.Net.HttpStatusCode.BadRequest or System.Net.HttpStatusCode.Conflict){Quarantine(file.FullName);continue;}
             response.EnsureSuccessStatusCode();
             using var acknowledgment = JsonDocument.Parse(await ReadSmall(response.Content, cancel));
-            if (!acknowledgment.RootElement.GetProperty("ok").GetBoolean() || acknowledgment.RootElement.GetProperty("id").GetString() != doc.RootElement.GetProperty("chunkId").GetString()) throw new InvalidDataException("Missing upload acknowledgment.");
+            if (!acknowledgment.RootElement.GetProperty("ok").GetBoolean() || acknowledgment.RootElement.GetProperty("id").GetString() != chunk.ChunkId) throw new InvalidDataException("Missing upload acknowledgment.");
             File.Delete(file.FullName); count++;
         }
         return count;
     }
     static void Quarantine(string path)
     {
-        var target=Path.ChangeExtension(path,"invalid");FileSafety.RejectLink(target);File.Move(path,target,true);
+        var target = Path.ChangeExtension(path, "invalid");
+        FileSafety.RejectLink(target);
+        if (File.Exists(target)) target = Path.Combine(Path.GetDirectoryName(path)!, Guid.NewGuid().ToString("N") + ".invalid");
+        File.Move(path, target);
     }
 }

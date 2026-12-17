@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -44,6 +45,68 @@ public sealed record CrashTriageResult(
 public static class CrashTriage
 {
     public const int MaxLogTailBytes = 64 * 1024;
+
+    // Probe before seeking. Decode only a bounded snapshot, never a growing file.
+    // Include one preceding code unit so a cut exactly at a line boundary keeps that line.
+    internal static T ReadLogTail<T>(FileStream file, int limit, ReadOnlySpanFunc<T> consume)
+    {
+        long length = file.Length;
+        Span<byte> head = stackalloc byte[(int)Math.Min(length, 512)];
+        file.ReadExactly(head);
+        Encoding encoding = Encoding.UTF8;
+        int bom = 0;
+        if (head.StartsWith(Encoding.Unicode.Preamble)) { encoding = Encoding.Unicode; bom = 2; }
+        else if (head.StartsWith(Encoding.BigEndianUnicode.Preamble)) { encoding = Encoding.BigEndianUnicode; bom = 2; }
+        else if (head.StartsWith(Encoding.UTF8.Preamble)) bom = 3;
+        else
+        {
+            int even = 0, odd = 0;
+            for (int i = 1; i < head.Length; i += 2)
+            {
+                if (head[i - 1] == 0) even++;
+                if (head[i] == 0) odd++;
+            }
+            if (odd > head.Length / 4 && odd > 2 * even) encoding = Encoding.Unicode;
+            if (even > head.Length / 4 && even > 2 * odd) encoding = Encoding.BigEndianUnicode;
+        }
+
+        int unit = encoding == Encoding.UTF8 ? 1 : 2;
+        long start = Math.Max(bom, length - limit);
+        start -= (start - bom) % unit;
+        bool partial = start > bom;
+        if (partial) start -= unit;
+        int count = (int)(length - start);
+        file.Position = start;
+        var bytes = ArrayPool<byte>.Shared.Rent(count);
+        var chars = ArrayPool<char>.Shared.Rent(count);
+        try
+        {
+            file.ReadExactly(bytes.AsSpan(0, count));
+            int n = encoding.GetChars(bytes.AsSpan(0, count), chars);
+            int first = 0;
+            if (partial)
+            {
+                // A fragment may start in a credential, UTF-8 sequence or surrogate pair.
+                int newline = chars.AsSpan(0, n).IndexOfAny('\r', '\n');
+                first = newline < 0 ? n : newline + 1;
+            }
+            int used = 0;
+            for (int i = first; i < n; i++)
+                if (!char.IsControl(chars[i]) || chars[i] is '\r' or '\n' or '\t')
+                    chars[used++] = chars[i];
+            return consume(chars.AsSpan(0, used));
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(bytes, clearArray: true);
+            ArrayPool<char>.Shared.Return(chars, clearArray: true);
+        }
+    }
+
+    internal delegate T ReadOnlySpanFunc<T>(ReadOnlySpan<char> text);
+
+    static StringReader LogReader(FileStream file) =>
+        new(ReadLogTail(file, MaxLogTailBytes, static text => text.ToString()));
     public const int HellForgeStopExitCode = unchecked((int)0xB7520003);
     public const double LowFpsThreshold = 35.0;
     public const string HarmlessQuitMessage = "Known game-exit fault — check the mission result.";
@@ -494,9 +557,9 @@ public static class CrashTriage
 
     // Status polls re-read the last session. Keep BOM detection and replacement
     // decoding, but don't allocate a large UTF-16 string for every result.
-    internal static JsonDocument ReadSessionResult(string path)
+    internal static JsonDocument ReadSessionResult(string path, FileShare share = FileShare.Read)
     {
-        using var reader = new StreamReader(path);
+        using var reader = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read, share));
         var length = reader.BaseStream.Length;
         if (length > 1024 * 1024) throw new JsonException("Session result is too large.");
         // Supported encodings produce at most one UTF-16 unit per source byte.
@@ -548,7 +611,7 @@ public static class CrashTriage
             return (exitCode, completedUtc, summaryBuilder.ToString(), evidence,
                 ForgeExitEvidence.CleanupProblem(doc.RootElement) != null);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or InvalidDataException)
         {
             resultLocked = OperatingSystem.IsWindows() && e is IOException &&
                 e.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021);
@@ -592,10 +655,7 @@ public static class CrashTriage
             if (logPath == null) return [];
 
             using var stream = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            var start = Math.Max(0L, stream.Length - MaxLogTailBytes);
-            stream.Position = start;
-            using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-            if (start > 0) _ = reader.ReadLine(); // Discard partial leading line
+            using var reader = LogReader(stream);
 
             var lines = new List<string>();
             while (reader.ReadLine() is { } line)
@@ -671,10 +731,7 @@ public static class CrashTriage
             {
                 FileSafety.RejectLink(file);
                 using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                var start = Math.Max(0L, stream.Length - MaxLogTailBytes);
-                stream.Position = start;
-                using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-                if (start > 0) _ = reader.ReadLine();
+                using var reader = LogReader(stream);
                 while (reader.ReadLine() is { } line)
                 {
                     if (!string.IsNullOrWhiteSpace(line) && matches(line)) return true;
@@ -738,12 +795,6 @@ public static class CrashTriage
 
     public static string SanitizeLogLine(string line)
     {
-        if (string.IsNullOrWhiteSpace(line)) return "";
-        var clean = Regex.Replace(line, @"[\r\n\t\p{C}]+", " ").Trim();
-        clean = SquadReportClient.ScrubCredentials(clean);
-        clean = Regex.Replace(clean, @"(?i)([A-Z]:[\\/]+Users[\\/]+)[^\\/\s""']+", "$1<user>");
-        clean = Regex.Replace(clean, @"(?i)(/(?:home|Users)/)[^/\s""']+", "$1<user>");
-        clean = Regex.Replace(clean, @"\b7656119\d{10}\b", "<steam-id>");
-        return clean.Length > 240 ? clean[..240] + "…" : clean;
+        return SquadReportClient.ScrubDiagnosticText(line, 240, keepUrl: true);
     }
 }

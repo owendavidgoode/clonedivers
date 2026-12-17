@@ -1,6 +1,5 @@
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 
 namespace Clonedivers;
 
@@ -36,19 +35,19 @@ public static class DiscordReportFormatter
     {
         ArgumentNullException.ThrowIfNull(input);
 
-        var version = string.IsNullOrWhiteSpace(input.AppVersion) ? AppInfo.Version : input.AppVersion.Trim();
+        var version = string.IsNullOrWhiteSpace(input.AppVersion) ? AppInfo.Version : SingleLine(input.AppVersion, 48);
         var platform = string.IsNullOrWhiteSpace(input.Platform)
             ? (OperatingSystem.IsLinux() ? "Linux" : "Windows")
-            : input.Platform.Trim();
-        var build = string.IsNullOrWhiteSpace(input.GameBuild) ? HellForgePack.SupportedBuild : input.GameBuild.Trim();
+            : SingleLine(input.Platform, 48);
+        var build = string.IsNullOrWhiteSpace(input.GameBuild) ? HellForgePack.SupportedBuild : SingleLine(input.GameBuild, 48);
         var matchCode = string.IsNullOrWhiteSpace(input.SquadMatchCode)
             ? SquadFingerprint.Compute(HellForgeGameplayCatalog.Current)
-            : input.SquadMatchCode.Trim();
+            : SingleLine(input.SquadMatchCode, 64);
 
         var hw = input.Hardware ?? PerformanceTierAdvisor.ScanHardware();
         var gpuLabel = string.IsNullOrWhiteSpace(hw.GpuName) ? "Unknown GPU" : SingleLine(hw.GpuName, 64);
-        var vramText = hw.VramGb > 0 ? $"{hw.VramGb:0.#} GB VRAM" : "VRAM n/a";
-        var ramText = hw.RamGb > 0 ? $"{hw.RamGb:0.#} GB RAM" : "RAM n/a";
+        var vramText = hw.VramGb is > 0 and < 1e12 ? $"{hw.VramGb:0.#} GB VRAM" : "VRAM n/a";
+        var ramText = hw.RamGb is > 0 and < 1e12 ? $"{hw.RamGb:0.#} GB RAM" : "RAM n/a";
 
         var modeSummary = FormatModeSummary(input.Mode, input.EnemySkin, input.Covenant, input.DeltaSquad, input.SquidSkin, input.HostTheaterPreset);
         var tierSummary = FormatTierSummary(input.PerformanceTier, input.PackTexture, hw);
@@ -76,7 +75,7 @@ public static class DiscordReportFormatter
         bool preselected = input.Triage?.RelevantLogLines is CrashTriage.PreselectedLogLines;
         var scrubbedLines = SquadReportClient.ScrubMultilineLines(input.Triage?.RelevantLogLines);
         var errorLines = CrashTriage.SelectDiagnosticLines(scrubbedLines, MaxTailErrorLines - collectionSlots, preserveAllNonFrames: preselected)
-            .Select(l => SquadReportClient.ScrubSensitiveText(l, 140))
+            .Select(l => SingleLine(l, 140))
             .Where(l => !string.IsNullOrWhiteSpace(l))
             .ToList();
         if (collectionLines.Count > 0)
@@ -95,8 +94,7 @@ public static class DiscordReportFormatter
         }
         else
         {
-            foreach (var err in errorLines)
-                lines.Add(err.Replace("```", "'''", StringComparison.Ordinal));
+            lines.AddRange(errorLines);
         }
 
         lines.Add("```");
@@ -120,21 +118,13 @@ public static class DiscordReportFormatter
         try
         {
             // Reject either platform's separators, and every existing ancestor link.
-            if (sessionId.IndexOfAny(['/', '\\']) >= 0) return [];
+            if (sessionId.IndexOfAny(['/', '\\', ':']) >= 0) return [];
             FileSafety.ValidateLeaf(sessionId);
             var root = Path.GetFullPath(input.InstallRoot);
             var path = Path.Combine(root, "logs", "sessions", sessionId, "result.json");
             for (var current = path; current != null; current = Path.GetDirectoryName(current))
                 FileSafety.RejectLink(current);
-            const int maxBytes = 1024 * 1024;
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            if (stream.Length > maxBytes) return [];
-            // Bounded even if an unfinished result grows between length/read checks.
-            var bytes = new byte[maxBytes + 1];
-            var count = stream.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false);
-            if (count > maxBytes) return [];
-            var offset = count >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf ? 3 : 0;
-            using var doc = JsonDocument.Parse(bytes.AsMemory(offset, count - offset));
+            using var doc = CrashTriage.ReadSessionResult(path, FileShare.ReadWrite | FileShare.Delete);
             var record = doc.RootElement;
             if (record.ValueKind != JsonValueKind.Object ||
                 !record.TryGetProperty("completedUtc", out var stamp) || stamp.ValueKind != JsonValueKind.String ||
@@ -144,10 +134,10 @@ public static class DiscordReportFormatter
             foreach (var key in new[] { "engineLogError", "networkCensusError" })
                 if (record.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String &&
                     !string.IsNullOrWhiteSpace(value.GetString()))
-                    lines.Add(SquadReportClient.ScrubSensitiveText($"{key}: {value.GetString()}", 140));
+                    lines.Add(SingleLine($"{key}: {value.GetString()}", 140));
             return lines;
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or ArgumentException or NotSupportedException)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException or JsonException or ArgumentException or NotSupportedException)
         {
             // Local diagnostics must not prevent copying the remaining support report.
             return [];
@@ -219,7 +209,7 @@ public static class DiscordReportFormatter
 
     static string FormatTierSummary(string performanceTier, string packTexture, HardwarePerformanceRecommendation hw)
     {
-        var tex = string.IsNullOrWhiteSpace(packTexture) ? "full" : packTexture.Trim();
+        var tex = string.IsNullOrWhiteSpace(packTexture) ? "full" : SingleLine(packTexture, 48);
         if (string.IsNullOrWhiteSpace(performanceTier) || string.Equals(performanceTier, PerformanceTierAdvisor.Auto, StringComparison.OrdinalIgnoreCase))
         {
             var resolved = PerformanceTierAdvisor.GetTier(hw.RecommendedTierId, hw);
@@ -234,13 +224,8 @@ public static class DiscordReportFormatter
         if (string.IsNullOrWhiteSpace(installRoot))
             return "not configured";
 
-        var clean = SingleLine(installRoot, 120).Replace('`', '\'');
-        if (!redactUserPaths)
-            return clean;
-
-        clean = Regex.Replace(clean, @"(?i)([A-Z]:[\\/]+Users[\\/]+)[^\\/\s""']+", "$1<user>");
-        clean = Regex.Replace(clean, @"(?i)(/(?:home|Users)/)[^/\s""']+", "$1<user>");
-        return clean;
+        if (redactUserPaths) return SingleLine(installRoot, 120);
+        return SquadReportClient.ScrubDiagnosticText(installRoot, 120, keepUrl: true, maskPaths: false).Replace('`', '\'');
     }
 
     static string FormatTriageSummary(CrashTriageResult? triage)
@@ -249,14 +234,10 @@ public static class DiscordReportFormatter
             return "No session record is available yet.";
 
         var exitPart = triage.ExitCode is { } code ? $"exit {code}" : "no exit code";
-        var summary = SingleLine(SquadReportClient.ScrubSensitiveText(triage.Summary, 110), 110);
+        var summary = SingleLine(triage.Summary, 110);
         return $"{triage.Kind} ({exitPart}) — {summary}";
     }
 
-    static string SingleLine(string? value, int maxLen)
-    {
-        if (string.IsNullOrWhiteSpace(value)) return "";
-        var s = Regex.Replace(SquadReportClient.ScrubCredentials(value), @"[\r\n\t\p{C}]+", " ").Trim();
-        return s.Length <= maxLen ? s : s[..maxLen] + "…";
-    }
+    static string SingleLine(string? value, int maxLen) =>
+        SquadReportClient.ScrubDiagnosticText(value, maxLen).Replace('`', '\'');
 }

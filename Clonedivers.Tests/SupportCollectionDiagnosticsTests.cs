@@ -66,7 +66,40 @@ static class SupportCollectionDiagnosticsTests
             File.WriteAllText(path, JsonSerializer.Serialize(new { exitCode = 0, completedUtc = completed }));
             check(Report(triage).Contains("No error lines recorded (clean session).", StringComparison.Ordinal),
                 "Ordinary zero exit without collection failures keeps its existing report");
+            File.WriteAllText(path, "{\"completedUtc\":\"" + completed + "\",\"engineLogError\":\"\\uD800\"}");
+            check(!Report(triage).Contains("collection incomplete"), "Invalid UTF-16 in result metadata cannot break Discord copy");
+            File.WriteAllText(path, JsonSerializer.Serialize(new { completedUtc = completed, engineLogError = "locked token=SampleVal" }),
+                System.Text.Encoding.Unicode);
+            var utf16 = Report(triage);
+            check(utf16.Contains("engineLogError: locked") && !utf16.Contains("SampleVal"), "Discord reads and masks UTF-16 result metadata");
+            PipelineFuzz(check);
         }
         finally { area.Delete(recursive: true); }
+    }
+    static void PipelineFuzz(Action<bool, string> check)
+    {
+        var rng = new Random(23002);
+        var strict = new System.Text.UTF8Encoding(false, true);
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        string[] samples = [@"C:\Users\SampleUser\logs", "/home/SampleUser/logs", @"\\host\Users\SampleUser\log",
+            "token=SampleVal", "tok\0en=SampleVal", "tok\u0001en=SampleVal", "Bearer SampleVal", "76561198012345678", "12345678901234567"];
+        for (int i = 0; i < 128; i++)
+        {
+            string payload = samples[i % samples.Length] + " \n```\r\n" + new string('x', rng.Next(0, 384)) + "\U0001F680";
+            var triage = new CrashTriageResult(CrashKind.UnexpectedCrash, 1, payload, null, false, null, true,
+                ["error: " + payload, "error: " + payload, "error: " + payload, "error: " + new string('x', 132) + "\U0001F680"]);
+            var report = DiscordReportFormatter.Format(new DiscordReportInput(payload, payload, payload, payload,
+                "clonedivers", "mixed-droids", true, true, "auto", payload, new(payload, i % 2 == 0 ? double.MaxValue : 12, i % 2 == 0 ? double.MaxValue : 32, "high", ""), payload, triage));
+            var lines = report.Split('\n');
+            var hardware = Diagnostics.FormatHardware(new(payload, 4, null, payload, [payload], [new(payload, 0, false)]));
+            var crash = SquadReportClient.SanitizeCrashReport(new(payload, payload, 1, payload, payload,
+                payload, payload, payload, payload, LogTail: "error: " + payload));
+            var all = report + hardware + JsonSerializer.Serialize(crash);
+            check(report.Length < 1900 && lines.Length == 14 && lines[8] == "```text" && lines[^1] == "```" &&
+                report.Split("```").Length == 3 && strict.GetByteCount(report) > 0 &&
+                !all.Contains("Sample") && !all.Contains("76561198012345678") && !all.Contains("12345678901234567"),
+                $"Discord fields, fences, Unicode and hardware privacy {i}");
+        }
+        check(timer.ElapsedMilliseconds < 1500, $"Wave 23 pipeline fuzz 128 cases in {timer.Elapsed.TotalMilliseconds:F2} ms");
     }
 }

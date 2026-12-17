@@ -42,12 +42,13 @@ public static class ManifestStore
     {
         try
         {
+            FileSafety.RejectLink(Path.GetDirectoryName(Path.GetFullPath(path))!);
             FileSafety.RejectLink(path);
             if (!File.Exists(path) || new FileInfo(path).Length > 16 * 1024 * 1024) return null;
             var manifest = Manifest.Parse(File.ReadAllText(path));
             return manifest.Pack is { IsPublished: true, IsPerFile: true } ? manifest : null;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or ArgumentException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or JsonException or ArgumentException)
         { return null; }
     }
 
@@ -57,7 +58,9 @@ public static class ManifestStore
         var checkedManifest = Manifest.Parse(json);
         ValidateForUse(checkedManifest);
         FileSafety.RejectLink(path); FileSafety.RejectLink(path + ".tmp");
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
+        FileSafety.RejectLink(directory);
+        Directory.CreateDirectory(directory);
         File.WriteAllText(path + ".tmp", json);
         File.Move(path + ".tmp", path, overwrite: true);
     }

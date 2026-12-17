@@ -7,6 +7,7 @@ internal static class ModeRollbackTests
 {
     internal static async Task Run(string area, Action<bool, string> check)
     {
+        await InvalidSnapshots(Path.Combine(area, "invalid-snapshot"), check);
         foreach (var mode in new[] { "clonedivers", "empire", "regular" })
         {
             var root = Path.Combine(area, mode, "Forge");
@@ -223,6 +224,40 @@ internal static class ModeRollbackTests
         await File.WriteAllTextAsync(Path.Combine(commands.Mods[0].Folder, file.Name), "IMMUTABLE FIXTURE");
         check(!await client.ActivateInstalledPackAsync(clones) && commands.Writes == writes,
             "changed installed bytes invalidate the per-pack cache before any switches");
+    }
+
+    static async Task InvalidSnapshots(string root, Action<bool, string> check)
+    {
+        var commands = new Commands(root, "clonedivers");
+        var client = new HellForgeClient(root, commands) { RequireCliQuiescent = () => { } };
+        var backup = Directory.CreateDirectory(Path.Combine(client.CacheRoot, "backups", "fixture")).FullName;
+        Directory.CreateDirectory(Path.GetDirectoryName(client.PackIntentPath)!);
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        foreach (var invalid in new[] { "", "{", "null", "{}", """{"Format":1,"BeforeSha256":null}""" })
+        {
+            File.WriteAllText(client.PackIntentPath, invalid);
+            check(client.InterruptedPackProblem() != null && File.ReadAllText(client.PackIntentPath) == invalid,
+                "Corrupt intent blocks launch and remains available for recovery");
+        }
+        foreach (var data in new[] { "", "{", "null", "{}", """{"Status":null,"Files":[null]}""",
+            JsonSerializer.Serialize(new {
+                Status = new { Root = root, Build = HellForgePack.SupportedBuild },
+                Mods = new { Mods = commands.Mods, Problems = Array.Empty<string>() },
+                Files = new[] { new { Relative = "bad:stream", Bytes = 1, Sha256 = new string('a', 64) } }
+            }) })
+        {
+            var path = Path.Combine(backup, "before.json");
+            File.WriteAllText(path, data);
+            var intent = JsonSerializer.Serialize(new { Format = 1, Root = root, Mode = "clonedivers", State = "pending",
+                Backup = backup, BeforeSha256 = await HellForgePack.HashAsync(path, default) });
+            File.WriteAllText(client.PackIntentPath, intent, System.Text.Encoding.UTF8);
+            bool rejected = false;
+            try { await client.RecoverInterruptedPackAsync(); }
+            catch (InvalidDataException) { rejected = true; }
+            check(rejected && commands.Writes == 0 && File.ReadAllText(client.PackIntentPath) == intent &&
+                File.ReadAllText(path) == data, "Invalid snapshot fails before any restore command or state transition");
+        }
+        check(timer.ElapsedMilliseconds < 1500, $"Wave 23 recovery 11 cases in {timer.Elapsed.TotalMilliseconds:F2} ms");
     }
 
     sealed class Commands : IHellForgeCommands
