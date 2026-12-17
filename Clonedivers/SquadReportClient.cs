@@ -255,11 +255,12 @@ public sealed class SquadReportClient
     ];
 
     static readonly Regex ExactSteamIdRegex = new(@"^7656119\d{10}$", RegexOptions.Compiled, RegexTimeout);
-    internal static readonly Regex SupportIdRegex = new(@"\b[0-9]{17}\b", RegexOptions.NonBacktracking);
+    // Control removal can join IDs to labels. Only adjacent digits extend the number.
+    internal static readonly Regex SupportIdRegex = new(@"(?<![0-9])[0-9]{17}(?![0-9])", RegexOptions.Compiled, RegexTimeout);
     static readonly Regex ExactLongDigitsRegex = new(@"^-?[0-9]{40,}$", RegexOptions.Compiled, RegexTimeout);
 
     static readonly Regex HexSecretRegex = new(@"\b[0-9a-fA-F]{40,}\b", RegexOptions.Compiled, RegexTimeout);
-    static readonly Regex SteamIdRegex = new(@"\b7656119\d{10}\b", RegexOptions.Compiled, RegexTimeout);
+    static readonly Regex SteamIdRegex = new(@"(?<![0-9])7656119[0-9]{10}(?![0-9])", RegexOptions.Compiled, RegexTimeout);
     // Start at the drive letter so doubled JSON separators cannot turn a drive
     // into a UNC host. Include the host for UNC paths, even when named "home".
     static readonly Regex ProfileRootRegex = new(
@@ -3192,14 +3193,7 @@ public sealed class SquadReportClient
     // Compact in place so log polling can reuse its pooled character buffer.
     internal static int CleanControls(Span<char> text, bool normalizeLines = false)
     {
-        static bool IsWordNonDigit(UnicodeCategory category) => category is
-            UnicodeCategory.UppercaseLetter or UnicodeCategory.LowercaseLetter or UnicodeCategory.TitlecaseLetter or
-            UnicodeCategory.ModifierLetter or UnicodeCategory.OtherLetter or UnicodeCategory.NonSpacingMark or
-            UnicodeCategory.ConnectorPunctuation;
-
         int used = 0;
-        bool skipped = false;
-        UnicodeCategory previous = UnicodeCategory.OtherNotAssigned;
         for (int i = 0; i < text.Length;)
         {
             Rune.DecodeFromUtf16(text[i..], out var rune, out int consumed);
@@ -3212,22 +3206,11 @@ public sealed class SquadReportClient
             else if (rune.Value is '\v' or '\f' or '\u0085' or (>= '\u001C' and <= '\u001F'))
                 rune = new Rune(' ');
 
-            var category = Rune.GetUnicodeCategory(rune);
-            if (category is UnicodeCategory.Control or UnicodeCategory.Format && rune.Value is not ('\r' or '\n' or '\t'))
-            {
-                skipped = true;
+            // Keep credentials and hex strings intact across non-separator controls.
+            if (rune.Value is not ('\r' or '\n' or '\t') &&
+                Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format)
                 continue;
-            }
-
-            // Rejoin split words and IDs, but keep a regex word boundary between them.
-            // Each skipped run freed at least one code unit for the space.
-            if (skipped && used > 0 &&
-                ((previous == UnicodeCategory.DecimalDigitNumber && IsWordNonDigit(category)) ||
-                 (category == UnicodeCategory.DecimalDigitNumber && IsWordNonDigit(previous))))
-                text[used++] = ' ';
             used += rune.EncodeToUtf16(text[used..]);
-            previous = category;
-            skipped = false;
         }
         return used;
     }
@@ -3518,7 +3501,9 @@ public sealed class SquadReportClient
             while (end < text.Length && IsDiagnosticFieldChar(text[end])) end++;
             if (end == name || end == text.Length || text[end] != '=')
             {
-                // An outer prose clause is allowed only outside a required closing delimiter.
+                // Only a complete word or an empty tail can start an outer prose clause.
+                if (end < text.Length && (end == name || (!char.IsWhiteSpace(text[end]) && !IsDiagnosticPunctuation(text[end]))))
+                    return false;
                 end = semi;
                 return true;
             }
