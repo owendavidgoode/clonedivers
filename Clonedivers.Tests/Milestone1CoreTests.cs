@@ -1282,6 +1282,26 @@ internal static class Milestone1CoreTests
         check(siblingOutput == siblings && siblingTimer.Elapsed.TotalMilliseconds < 500,
             $"long sibling chains preserve 4000 quoted messages without repeated suffix scans ({siblingTimer.Elapsed.TotalMilliseconds:F2} ms)");
 
+        double MeasureColonClauses(int count)
+        {
+            string input = "msg=\"foo ticket=\" status=401 detail=\"offline\", " +
+                string.Concat(Enumerable.Repeat("crash: disk full, reason=\"timeout\", ", count)) + "code=12";
+            double best = double.MaxValue;
+            for (int i = 0; i < 3; i++)
+            {
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                string output = SquadReportClient.ScrubCredentials(input);
+                timer.Stop();
+                if (output != input) return double.PositiveInfinity;
+                best = Math.Min(best, timer.Elapsed.TotalMilliseconds);
+            }
+            return best;
+        }
+        double shortChain = MeasureColonClauses(4000);
+        double longChain = MeasureColonClauses(16000);
+        check(double.IsFinite(shortChain) && longChain <= shortChain * 7 + 2,
+            $"colon clauses preserve comma-separated fields and scale linearly (4000 in {shortChain:F2} ms, 16000 in {longChain:F2} ms)");
+
         const string url = "https://example.org/cb?";
         const string omitted = url + "[query omitted]";
         const string redacted = "<url-redacted>";
@@ -1324,6 +1344,36 @@ internal static class Milestone1CoreTests
                     $"msg={q}foo [redacted-credential]{suffix}{q} status=401");
             Expect($"msg={q}foo ticket={q} status=401,YWI={q}{q} status=401",
                 $"msg={q}foo [redacted-credential]{q} status=401");
+            foreach (string padded in new[] { "abcdabc= ", "abcdabc=\t", "Z/8=", "Y+I=", "YWI= ", "Zg==", "Zg== ", "Z/8= \t", "Y+I= " })
+            {
+                Expect($"msg={q}foo ticket={q} status=401 {padded}{q} failed{q} status=401",
+                    $"msg={q}foo [redacted-credential] failed{q} status=401");
+                Expect($"msg={q}Negotiate ticket={q} status=401 {padded}{q} failed{q} status=401",
+                    $"msg={q}Negotiate [redacted-credential] failed{q} status=401");
+                foreach (string tail in new[] { ", failed", ". failed", ", crash: write error, failed" })
+                    Expect($"msg={q}foo ticket={q} status=401 detail={q} {padded}{q}{tail}{q} status=401",
+                        $"msg={q}foo [redacted-credential]{tail}{q} status=401");
+            }
+            Expect($"msg={q}Negotiate ticket={q} abcdabc= {q} failed{q} status=401",
+                $"msg={q}Negotiate [redacted-credential] failed{q} status=401");
+            Expect($"ticket={q} Z/8= {q} password= {q} Canary{q}", "[redacted-credential] [redacted-credential]");
+            Expect($"ticket={q} YWI={q} api_key={q} Canary{q}", "[redacted-credential] [redacted-credential]");
+            Expect($"msg={q}foo ticket={q} status=401 detail={q} Z/token={q}, failed{q} status=401",
+                $"msg={q}foo [redacted-credential], failed{q} status=401");
+            string spacedField = $"msg={q}foo ticket={q} status=401 message= {q}offline{q}";
+            Expect(spacedField, spacedField);
+            foreach (string tail in new[] { ". Couldn't connect", "! Server's socket closed", "? Retry didn't work",
+                ", crash: write error, disk full", ", crash: disk full, code=12", $", crash: disk full, reason={q}timeout{q}",
+                $", error: Couldn't connect, {q}reason{q}: {q}timeout{q}", $", crash: write error, disk full, retry=0, reason={q}timeout{q}" })
+            {
+                string message = $"msg={q}foo ticket={q} status=401 detail={q}offline{q}" + tail;
+                Expect(message, message);
+            }
+            foreach (string tail in new[] { ". Couldn't connect", ". Server's socket closed", ", crash: write error, failed" })
+                Expect($"msg={q}foo ticket={q} status=401 detail={q} SampleVal{q}{tail}{q} status=401",
+                    $"msg={q}foo [redacted-credential]{tail}{q} status=401");
+            Expect($"msg={q}foo ticket={q} status=401 detail={q} SampleVal{q}. failed{q}.",
+                $"msg={q}foo [redacted-credential]. failed{q}.");
             foreach (string padded in new[] { "abc=", "abcdabc=", "abcdefghijk=", "abcdefghijklmno=", "Message=" })
             {
                 Expect($"msg={q}foo ticket={q} status=401 {padded}{q} failed{q} status=401",

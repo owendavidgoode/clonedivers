@@ -70,6 +70,32 @@ internal static class LinuxBootstrapTests
                   LinuxSupport.Redact($"msg={q}foo ticket={q} status=SampleVal {q}{q} status=401") == "[sensitive line omitted]" &&
                   LinuxSupport.Redact($"msg={q}foo ticket={q} status=401 detail={q} SampleVal{q} failed{q}") == "[sensitive line omitted]",
                   $"Linux support rejects ambiguous {q} padding, stray quotes and trailing prose");
+            string spacedField = $"msg={q}foo ticket={q} status=401 message= {q}offline{q}";
+            check(LinuxSupport.Redact(spacedField) == spacedField &&
+                  LinuxSupport.Redact($"msg={q}Negotiate ticket={q} abcdabc= {q} failed{q} status=401") == "[sensitive line omitted]" &&
+                  LinuxSupport.Redact($"msg={q}foo ticket={q} status=401 detail={q} Z/token={q}, failed{q} status=401") == "[sensitive line omitted]",
+                  $"Linux support distinguishes spaced {q} diagnostic names from padded credentials");
+            foreach (string padded in new[] { "abcdabc= ", "abcdabc=\t", "Z/8=", "Y+I=", "YWI= ", "Zg==", "Zg== ", "Z/8= \t", "Y+I= " })
+            {
+                check(LinuxSupport.Redact($"msg={q}foo ticket={q} status=401 {padded}{q} failed{q} status=401") == "[sensitive line omitted]" &&
+                      LinuxSupport.Redact($"msg={q}Negotiate ticket={q} status=401 {padded}{q} failed{q} status=401") == "[sensitive line omitted]",
+                      $"Linux support protects padded {q} ticket values ending in '{padded}'");
+                foreach (string tail in new[] { ", failed", ". failed", ", crash: write error, failed" })
+                    check(LinuxSupport.Redact($"msg={q}foo ticket={q} status=401 detail={q} {padded}{q}{tail}{q} status=401\nok=1") ==
+                              "[sensitive line omitted]\nok=1",
+                          $"Linux support hides nested {q} padding '{padded}' before {tail}");
+            }
+            foreach (string tail in new[] { ". Couldn't connect", "! Server's socket closed", "? Retry didn't work",
+                ", crash: write error, disk full", ", crash: disk full, code=12", $", crash: disk full, reason={q}timeout{q}",
+                $", error: Couldn't connect, {q}reason{q}: {q}timeout{q}", $", crash: write error, disk full, retry=0, reason={q}timeout{q}" })
+            {
+                string message = $"msg={q}foo ticket={q} status=401 detail={q}offline{q}" + tail;
+                check(LinuxSupport.Redact(message) == message, $"Linux support preserves {q} diagnostics before {tail}");
+            }
+            foreach (string tail in new[] { ". Couldn't connect", ". Server's socket closed", ", crash: write error, failed" })
+                check(LinuxSupport.Redact($"msg={q}foo ticket={q} status=401 detail={q} SampleVal{q}{tail}{q} status=401") ==
+                          "[sensitive line omitted]",
+                      $"Linux support distinguishes a {q} wrapper close from prose in {tail}");
             foreach (string padded in new[] { "abc=", "abcdabc=", "abcdefghijk=", "abcdefghijklmno=", "Message=" })
                 check(LinuxSupport.Redact($"msg={q}foo ticket={q} status=401 {padded}{q} failed{q} status=401") == "[sensitive line omitted]" &&
                       LinuxSupport.Redact($"msg={q}Negotiate ticket={q} {padded}{q} failed{q} status=401") == "[sensitive line omitted]" &&
