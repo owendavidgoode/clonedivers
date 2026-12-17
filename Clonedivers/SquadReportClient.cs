@@ -3352,22 +3352,32 @@ public sealed class SquadReportClient
         if (!TryReadProfileDiagnostic(text, word, end, out int tail)) return false;
 
         // A spaced suffix can still be part of the child directory (10.0 (old)/log).
-        // Inspect only the first separator, stopping at a new field or rooted path.
+        // Skip complete diagnostic tokens, but keep looking for a child separator.
         int nextWord = tail;
         for (int i = tail; i < text.Length; i++)
         {
             char c = text[i];
             if (c is '=' or ';' or '|' or '\r' or '\n' or '"' or ':') break;
             // Allow O'Brien and Users' Data, but stop at the path's closing quote.
-            if (c == '\'' && (i == nextWord || !char.IsLetterOrDigit(text[i - 1]) ||
-                (singleQuoted && (i + 1 == text.Length || !char.IsLetterOrDigit(text[i + 1]))))) break;
+            if (c == '\'')
+            {
+                if (i == nextWord || !char.IsLetterOrDigit(text[i - 1])) break;
+                if (singleQuoted && i + 1 < text.Length && text[i + 1] == '\'') i++;
+                else if (singleQuoted && (i + 1 == text.Length || !char.IsLetterOrDigit(text[i + 1]))) break;
+                continue;
+            }
             if (char.IsWhiteSpace(c)) nextWord = i + 1;
             else if (c is '/' or '\\')
             {
                 if (i == nextWord || (labelSeparator.HasValue && c != labelSeparator)) return true;
                 while (nextWord < i && text[nextWord] is '(' or '[' or '{') nextWord++;
-                return nextWord < i && (TryReadProfileDiagnostic(text, nextWord, i, out _) ||
-                    IsDiagnosticRatio(text, nextWord, i));
+                if (nextWord == i) return false;
+                bool diagnostic = TryReadProfileDiagnostic(text, nextWord, i, out int after) ||
+                    TryReadDiagnosticRatio(text, nextWord, i, out after) ||
+                    (text.AsSpan(word, end - word) is "HTTP" or "HTTPS" &&
+                     TryReadHttpErrorReason(text, tail, nextWord, i, out after));
+                if (!diagnostic) return false;
+                i = after - 1;
             }
         }
         return true;
@@ -3376,23 +3386,71 @@ public sealed class SquadReportClient
     static bool IsDiagnosticPunctuation(char c) =>
         c is ',' or ';' or ':' or '.' or '!' or '?' or ')' or ']' or '}' or '"' or '\'';
 
-    static bool IsDiagnosticRatio(string text, int word, int slash)
+    static readonly HashSet<string> RateUnits = new(StringComparer.OrdinalIgnoreCase)
     {
-        if (text[slash] != '/') return false;
-        int end = slash + 1;
-        while (end < text.Length && char.IsAsciiLetter(text[end])) end++;
-        var unit = text.AsSpan(slash + 1, end - slash - 1);
-        if (unit is "s" or "sec" or "ms" or "us" or "ns" or "min" or "hr" or "h" or "op" or "req" or "frame" or "tick")
-        {
-            for (int i = word; i < slash; i++)
-                if (!char.IsAsciiLetterOrDigit(text[i])) return false;
-        }
-        else if (text.AsSpan(word, end - word) is not ("N/A" or "n/a" or "I/O" or "i/o" or "R/W" or "r/w" or
-                 "R/O" or "r/o" or "W/O" or "w/o" or "C/O" or "c/o")) return false;
+        "B", "KB", "MB", "GB", "TB", "PB", "KiB", "MiB", "GiB", "TiB", "Kbit", "Mbit", "Gbit",
+        "kbps", "mbps", "gbps", "op", "ops", "req", "reqs", "pkt", "pkts", "msg", "msgs", "tx", "rx",
+        "ms", "us", "ns", "s", "m", "km", "mi", "ft", "px", "fps", "frame", "frames", "tick", "ticks",
+        "call", "calls", "row", "rows", "item", "items", "byte", "bytes", "bit", "bits", "err", "errs", "ev", "events"
+    };
 
-        // KB/s/child still confirms a path.
+    static bool IsRateNumerator(string text, int word, int slash)
+    {
+        int unit = word;
+        while (unit < slash && char.IsAsciiDigit(text[unit])) unit++;
+        if (unit > word && unit + 1 < slash && text[unit] == '.' && char.IsAsciiDigit(text[unit + 1]))
+        {
+            unit++;
+            while (unit < slash && char.IsAsciiDigit(text[unit])) unit++;
+        }
+        return RateUnits.Contains(text[unit..slash]);
+    }
+
+    static bool TryReadDiagnosticRatio(string text, int word, int slash, out int end)
+    {
+        end = slash + 1;
+        if (text[slash] != '/' || end == text.Length) return false;
+        if (char.IsAsciiDigit(text[end]))
+        {
+            if (slash - word > 9 || text.AsSpan(word, slash - word).ContainsAnyExceptInRange('0', '9')) return false;
+            while (end < text.Length && char.IsAsciiDigit(text[end])) end++;
+            if (end - slash - 1 > 9) return false;
+        }
+        else
+        {
+            while (end < text.Length && char.IsAsciiLetter(text[end])) end++;
+            var unit = text.AsSpan(slash + 1, end - slash - 1);
+            if (unit is "s" or "sec" or "ms" or "us" or "ns" or "min" or "hr" or "h" or "op" or "req" or "frame" or "tick")
+            {
+                if (!IsRateNumerator(text, word, slash)) return false;
+            }
+            else if (text.AsSpan(word, end - word) is not ("N/A" or "n/a" or "I/O" or "i/o" or "R/W" or "r/w" or
+                     "R/O" or "r/o" or "W/O" or "w/o" or "C/O" or "c/o")) return false;
+        }
+        return TryFinishDiagnostic(text, ref end);
+    }
+
+    // Preserve a complete HTTP reason such as "404 missing/page". A status
+    // alone cannot establish that the rest of the line is diagnostic prose.
+    static bool TryReadHttpErrorReason(string text, int tail, int word, int slash, out int end)
+    {
+        end = slash + 1;
+        var status = text.AsSpan(tail, word - tail).Trim();
+        if (text[slash] != '/' || status.Length != 3 || status[0] is not ('4' or '5') ||
+            status.ContainsAnyExceptInRange('0', '9')) return false;
+        for (int i = word; i < slash; i++)
+            if (!char.IsAsciiLetter(text[i])) return false;
+        while (end < text.Length && char.IsAsciiLetter(text[end])) end++;
+        return end > slash + 1 && TryFinishDiagnostic(text, ref end);
+    }
+
+    static bool TryFinishDiagnostic(string text, ref int end)
+    {
+        int marks = end;
         while (end < text.Length && IsDiagnosticPunctuation(text[end])) end++;
-        return end == text.Length || char.IsWhiteSpace(text[end]);
+        if (end < text.Length && !char.IsWhiteSpace(text[end])) return false;
+        if (text.AsSpan(marks, end - marks).ContainsAny(';', '"', '\'')) end = text.Length;
+        return true;
     }
 
     static bool TryReadProfileDiagnostic(string text, int word, int end, out int tail)
@@ -3420,26 +3478,16 @@ public sealed class SquadReportClient
                 return false;
             while (after < text.Length && (char.IsAsciiDigit(text[after]) ||
                 (text[after] == '.' && after + 1 < text.Length && char.IsAsciiDigit(text[after + 1])))) after++;
-            // A response status ends path lookahead before any slashes in its reason phrase.
-            int status = after;
-            while (status < text.Length && IsHorizontalWhitespace(text[status])) status++;
-            if (status > after && text.Length - status >= 3 &&
-                !text.AsSpan(status, 3).ContainsAnyExceptInRange('0', '9') &&
-                (status + 3 == text.Length || char.IsWhiteSpace(text[status + 3]) ||
-                 IsDiagnosticPunctuation(text[status + 3]))) return true;
         }
         int marks = after;
-        while (after < text.Length && IsDiagnosticPunctuation(text[after])) after++;
-        if (after == text.Length) return true;
-        var punctuation = text.AsSpan(marks, after - marks);
-        if (char.IsWhiteSpace(text[after]))
+        if (TryFinishDiagnostic(text, ref after))
         {
-            if (!punctuation.ContainsAny(';', '"', '\'')) tail = after;
+            tail = after;
             return true;
         }
 
         // A compact field can follow a closing delimiter without whitespace.
-        if (!punctuation.ContainsAny(",;:)]}\"'")) return false;
+        if (!text.AsSpan(marks, after - marks).ContainsAny(",;:)]}\"'")) return false;
         int key = after;
         while (after < text.Length && (char.IsAsciiLetterOrDigit(text[after]) || text[after] is '_' or '-' or '.')) after++;
         return after > key && after < text.Length && text[after] == '=';
