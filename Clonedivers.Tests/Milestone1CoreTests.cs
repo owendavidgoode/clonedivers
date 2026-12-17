@@ -1705,6 +1705,38 @@ internal static class Milestone1CoreTests
                       !outText.Contains("Loading default settings", StringComparison.Ordinal) &&
                       outText.Contains("Access violation at game.dll", StringComparison.Ordinal)),
                   "diagnostic line prioritization recognizes engine crash evidence and does not false-match 'default' on substring 'fault'");
+
+            var stackLog = "Loading default settings\nSystem.InvalidOperationException: boom\n  at Clonedivers.Program.Main()\n";
+            File.WriteAllText(Path.Combine(sessionDir, "game", "modloader.log"), stackLog);
+            var stackTriage = CrashTriage.AnalyzeLastSession(triageRoot, null, "auto");
+            var stackDiscord = DiscordReportFormatter.Format("2.5.2", "r25-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, stackTriage);
+            var stackCrash = SquadReportClient.SanitizeCrashReport(SquadReportClient.BuildCrashReportFromSession(
+                new SquadSessionReport("Rex", "2.5.2", 1), stackTriage));
+            var stackDirectCrash = SquadReportClient.SanitizeCrashReport(new SquadCrashReport(
+                "Rex", "2.5.2", 1, "crash", "boom", LogTail: stackLog));
+            var stackTriageJoined = string.Join("\n", stackTriage.RelevantLogLines);
+            check(stackCrash.LogTail != null &&
+                  stackDirectCrash.LogTail != null &&
+                  new[] { stackTriageJoined, stackDiscord, stackCrash.LogTail, stackDirectCrash.LogTail }.All(outText =>
+                      !outText.Contains("Loading default settings", StringComparison.Ordinal) &&
+                      outText.Contains("System.InvalidOperationException: boom", StringComparison.Ordinal) &&
+                      outText.Contains("at Clonedivers.Program.Main()", StringComparison.Ordinal)),
+                  "diagnostic line prioritization retains adjacent stack frames across triage, Discord, and crash uploads");
+
+            var deepFrames = string.Join("\n", Enumerable.Range(1, 10).Select(i => $"  at Clonedivers.Program.Step{i}()"));
+            var deepStackLog = $"Loading default settings\nSystem.InvalidOperationException: deep boom\n{deepFrames}\n";
+            File.WriteAllText(Path.Combine(sessionDir, "game", "modloader.log"), deepStackLog);
+            var deepTriage = CrashTriage.AnalyzeLastSession(triageRoot, null, "auto");
+            var deepDiscord = DiscordReportFormatter.Format("2.5.2", "r25-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, deepTriage);
+            var deepDirectCrash = SquadReportClient.SanitizeCrashReport(new SquadCrashReport(
+                "Rex", "2.5.2", 1, "crash", "deep boom", LogTail: deepStackLog));
+            var deepTriageJoined = string.Join("\n", deepTriage.RelevantLogLines);
+            check(deepTriage.RelevantLogLines.Count == 8 &&
+                  deepDirectCrash.LogTail != null &&
+                  new[] { deepTriageJoined, deepDiscord, deepDirectCrash.LogTail }.All(outText =>
+                      outText.Contains("System.InvalidOperationException: deep boom", StringComparison.Ordinal) &&
+                      outText.Contains("at Clonedivers.Program.Step1()", StringComparison.Ordinal)),
+                  "deep stack traces fill the line budget without evicting the matched exception header or top frame");
         }
         finally
         {

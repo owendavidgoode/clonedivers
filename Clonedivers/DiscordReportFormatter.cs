@@ -74,11 +74,9 @@ public static class DiscordReportFormatter
         var collectionLines = ReadCollectionDiagnostics(input);
         var collectionSlots = collectionLines.Count == 0 ? 0 : collectionLines.Count + 1;
         var scrubbedLines = SquadReportClient.ScrubMultilineLines(input.Triage?.RelevantLogLines);
-        var prioritizedLines = scrubbedLines.Where(CrashTriage.IsRelevantDiagnosticLine).ToList();
-        var errorLines = (prioritizedLines.Count > 0 ? prioritizedLines : scrubbedLines)
+        var errorLines = CrashTriage.SelectDiagnosticLines(scrubbedLines, MaxTailErrorLines - collectionSlots)
             .Select(l => SquadReportClient.ScrubSensitiveText(l, 140))
             .Where(l => !string.IsNullOrWhiteSpace(l))
-            .TakeLast(MaxTailErrorLines - collectionSlots)
             .ToList();
         if (collectionLines.Count > 0)
         {

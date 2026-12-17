@@ -698,21 +698,37 @@ public static class CrashTriage
         MissingPastaPattern.IsMatch(line) ||
         RelevantDiagnosticRegex.IsMatch(line);
 
+    internal static IReadOnlyList<string> SelectDiagnosticLines(IReadOnlyList<string> lines, int maxLines)
+    {
+        if (maxLines <= 0 || lines.Count == 0) return [];
+        var selected = new List<string>(lines.Count);
+        int frameBudget = 0;
+        foreach (var line in lines)
+        {
+            if (IsRelevantDiagnosticLine(line))
+            {
+                selected.Add(line);
+                frameBudget = maxLines - 1;
+            }
+            else if (frameBudget > 0 && SquadReportClient.IsDiagnosticFrameLine(line))
+            {
+                selected.Add(line);
+                frameBudget--;
+            }
+            else
+            {
+                frameBudget = 0;
+            }
+        }
+        var source = selected.Count > 0 ? selected : lines;
+        return source.Count <= maxLines ? source : source.TakeLast(maxLines).ToList();
+    }
+
     static IReadOnlyList<string> ExtractRelevantLines(IReadOnlyList<string> allLines, int maxLines = 8)
     {
         if (allLines.Count == 0) return [];
         var scrubbed = SquadReportClient.ScrubMultilineLines(allLines);
-        if (scrubbed.Count == 0) return [];
-
-        var prioritized = scrubbed
-            .Where(IsRelevantDiagnosticLine)
-            .TakeLast(maxLines)
-            .ToList();
-
-        if (prioritized.Count > 0)
-            return prioritized.Select(SanitizeLogLine).ToList();
-
-        return scrubbed.TakeLast(maxLines).Select(SanitizeLogLine).ToList();
+        return SelectDiagnosticLines(scrubbed, maxLines).Select(SanitizeLogLine).ToList();
     }
 
     public static string SanitizeLogLine(string line)

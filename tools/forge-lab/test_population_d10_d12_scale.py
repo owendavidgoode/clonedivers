@@ -111,12 +111,20 @@ class Accounting(unittest.TestCase):
         assert_source_provenance(self, current, sdk_dir=None)
         with self.assertRaises(AssertionError):
             assert_source_provenance(self, current, sdk_dir=None, require_sdk=True)
-        for sdk_hdr in ("hellforge_mod.h", "hellforge_components.h", "hellforge_content.h"):
-            drifted_sdk = dict(SDK_HEADER_SHA256, **{sdk_hdr: "0" * 64})
-            with self.subTest(sdk_hdr=sdk_hdr), self.assertRaises(AssertionError):
-                assert_source_provenance(self, current, sdk_digests=drifted_sdk)
+        for mode_sdk_dir, expected_sdk in ((sdk_dir, sdk_names), (None, sdk_without_sdk)):
+            baseline_sdk = {name: SDK_HEADER_SHA256[name] for name in expected_sdk}
+            assert_source_provenance(self, current, sdk_digests=baseline_sdk, sdk_dir=mode_sdk_dir)
+            for sdk_hdr in sorted(expected_sdk):
+                drifted_sdk = dict(baseline_sdk, **{sdk_hdr: "0" * 64})
+                with self.subTest(has_sdk=mode_sdk_dir is not None, sdk_hdr=sdk_hdr), self.assertRaises(AssertionError):
+                    assert_source_provenance(self, current, sdk_digests=drifted_sdk, sdk_dir=mode_sdk_dir)
         with self.assertRaises(AssertionError):
-            assert_source_provenance(self, current, sdk_digests=dict.fromkeys(direct_sdk, "0" * 64), require_sdk=True)
+            assert_source_provenance(
+                self,
+                current,
+                sdk_digests={name: SDK_HEADER_SHA256[name] for name in direct_sdk},
+                require_sdk=True,
+            )
         for dep in ("forge-mods/chaos-invasions/tests/chaos_test.c",
                     "forge-mods/chaos-invasions/tests/physical_sources.inc",
                     "forge-mods/shared/clonedivers_em_layout.h"):
@@ -250,9 +258,8 @@ def assert_source_provenance(
         actual_sdk = {name: sim.digest(resolved_sdk / name) for name in needed_sdk}
     else:
         actual_sdk = None
-    if require_sdk or actual_sdk is not None:
-        expected_keys = set(SDK_HEADER_SHA256) if require_sdk else needed_sdk
-        case.assertEqual(actual_sdk, {name: SDK_HEADER_SHA256[name] for name in expected_keys})
+    if actual_sdk is not None:
+        case.assertEqual(actual_sdk, {name: SDK_HEADER_SHA256[name] for name in needed_sdk})
     unrecorded = unrecorded_transitive_includes(local_deps)
     actual_includes = (
         include_digests

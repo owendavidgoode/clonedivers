@@ -220,9 +220,7 @@ public sealed class SquadReportClient
         var multilineScrubbed = ScrubStructuredOrPlain(normalized, fullSensitive: true, depth: 0);
         var allLines = multilineScrubbed
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var prioritizedLines = allLines.Where(CrashTriage.IsRelevantDiagnosticLine).ToArray();
-        var cleanedLines = (prioritizedLines.Length > 0 ? prioritizedLines : allLines)
-            .TakeLast(8)
+        var cleanedLines = CrashTriage.SelectDiagnosticLines(allLines, 8)
             .Select(l => ScrubSensitiveText(l, 220))
             .Where(l => l.Length > 0)
             .ToList();
@@ -1329,8 +1327,9 @@ public sealed class SquadReportClient
                TryReadUnquotedAssignmentSeparator(text, pos, out _);
     }
 
-    static bool IsDiagnosticFrameLine(string text, int pos)
+    internal static bool IsDiagnosticFrameLine(string text, int pos = 0)
     {
+        while (pos < text.Length && text[pos] is ' ' or '\t') pos++;
         if (pos + 2 >= text.Length || text[pos] is not ('a' or '-' or 'F' or '#'))
             return false;
         int lineEnd = text.AsSpan(pos).IndexOfAny('\r', '\n');
