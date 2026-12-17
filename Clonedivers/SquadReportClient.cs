@@ -3351,6 +3351,10 @@ public sealed class SquadReportClient
         if (labelSeparator.HasValue && text[end] != labelSeparator) return true;
         if (!TryReadProfileDiagnostic(text, word, end, singleQuoted, out int tail)) return false;
 
+        int httpCursor = tail;
+        int status = text.AsSpan(word, end - word) is "HTTP" or "HTTPS" ? ReadHttpStatus(text, ref httpCursor) : 0;
+        bool allowErrorPair = status >= 400;
+
         // A spaced suffix can still be part of the child directory (10.0 (old)/log).
         // Skip complete diagnostic tokens, but keep looking for a child separator.
         int nextWord = tail;
@@ -3361,9 +3365,13 @@ public sealed class SquadReportClient
             // Allow O'Brien and Users' Data, but stop at the path's closing quote.
             if (c == '\'')
             {
+                if (singleQuoted && i + 1 < text.Length && text[i + 1] == '\'')
+                {
+                    i++;
+                    continue;
+                }
                 if (i == nextWord || !char.IsLetterOrDigit(text[i - 1])) break;
-                if (singleQuoted && i + 1 < text.Length && text[i + 1] == '\'') i++;
-                else if (singleQuoted && (i + 1 == text.Length || !char.IsLetterOrDigit(text[i + 1]))) break;
+                if (singleQuoted && (i + 1 == text.Length || !char.IsLetterOrDigit(text[i + 1]))) break;
                 continue;
             }
             if (char.IsWhiteSpace(c)) nextWord = i + 1;
@@ -3372,11 +3380,16 @@ public sealed class SquadReportClient
                 if (i == nextWord || (labelSeparator.HasValue && c != labelSeparator)) return true;
                 while (nextWord < i && text[nextWord] is '(' or '[' or '{') nextWord++;
                 if (nextWord == i) return false;
-                bool diagnostic = TryReadProfileDiagnostic(text, nextWord, i, singleQuoted, out int after) ||
-                    TryReadDiagnosticRatio(text, nextWord, i, singleQuoted, out after) ||
-                    (text.AsSpan(word, end - word) is "HTTP" or "HTTPS" &&
-                     TryReadHttpErrorReason(text, tail, nextWord, i, singleQuoted, out after));
-                if (!diagnostic) return false;
+                if (!TryReadProfileDiagnostic(text, nextWord, i, singleQuoted, out int after) &&
+                    !TryReadDiagnosticRatio(text, nextWord, i, singleQuoted, out after))
+                {
+                    if (status == 0 || !TryReadHttpToken(text, httpCursor, nextWord, i, allowErrorPair, singleQuoted, out after))
+                        return false;
+                    // Only the first HTTP token can be a free-form error pair.
+                    // A media type may still follow it, but a child path may not.
+                    allowErrorPair = false;
+                    httpCursor = after;
+                }
                 i = after - 1;
             }
         }
@@ -3435,17 +3448,25 @@ public sealed class SquadReportClient
         "application", "audio", "example", "font", "haptics", "image", "message", "model", "multipart", "text", "video"
     };
 
-    static bool TryReadHttpErrorReason(string text, int tail, int word, int slash, bool singleQuoted, out int end)
+    static int ReadHttpStatus(string text, ref int cursor)
+    {
+        while (cursor < text.Length && IsHorizontalWhitespace(text[cursor])) cursor++;
+        if (text.Length - cursor < 4 || !IsHorizontalWhitespace(text[cursor + 3]) ||
+            !int.TryParse(text.AsSpan(cursor, 3), NumberStyles.None, CultureInfo.InvariantCulture, out int status) ||
+            status is < 100 or > 599) return 0;
+        cursor += 3;
+        return status;
+    }
+
+    static bool TryReadHttpToken(string text, int cursor, int word, int slash, bool allowErrorPair,
+        bool singleQuoted, out int end)
     {
         end = slash + 1;
-        var prefix = text.AsSpan(tail, word - tail).TrimStart();
-        if (text[slash] != '/' || prefix.Length < 4 || prefix[0] is < '1' or > '5' ||
-            prefix[..3].ContainsAnyExceptInRange('0', '9') || !IsHorizontalWhitespace(prefix[3])) return false;
-
-        // Only reason words may separate the status and the first slash token.
+        if (text[slash] != '/' || word <= cursor) return false;
+        var prefix = text.AsSpan(cursor, word - cursor);
         char close = prefix[^1] switch { '(' => ')', '[' => ']', '{' => '}', _ => '\0' };
         if (close != '\0') prefix = prefix[..^1];
-        foreach (char c in prefix[3..])
+        foreach (char c in prefix)
             if (!IsHorizontalWhitespace(c) && !char.IsAsciiLetter(c)) return false;
         for (int i = word; i < slash; i++)
             if (!char.IsAsciiLetter(text[i])) return false;
@@ -3454,11 +3475,12 @@ public sealed class SquadReportClient
         {
             if (end == text.Length || !char.IsAsciiLetterOrDigit(text[end])) return false;
             while (end < text.Length && (char.IsAsciiLetterOrDigit(text[end]) || text[end] is '.' or '+' or '-')) end++;
+            if (close != '\0' && !TrySkipMediaParameters(text, ref end)) return false;
         }
         else
         {
             // A free-form pair such as missing/page is only diagnostic for errors.
-            if (prefix[0] < '4') return false;
+            if (!allowErrorPair) return false;
             while (end < text.Length && char.IsAsciiLetter(text[end])) end++;
             if (end == slash + 1) return false;
         }
@@ -3466,17 +3488,44 @@ public sealed class SquadReportClient
         return TryFinishDiagnostic(text, singleQuoted, ref end);
     }
 
+    static bool IsDiagnosticFieldChar(char c) => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.';
+
+    static bool TrySkipMediaParameters(string text, ref int end)
+    {
+        while (true)
+        {
+            while (end < text.Length && IsHorizontalWhitespace(text[end])) end++;
+            if (end == text.Length || text[end] != ';') return true;
+            end++;
+            while (end < text.Length && IsHorizontalWhitespace(text[end])) end++;
+            int name = end;
+            while (end < text.Length && IsDiagnosticFieldChar(text[end])) end++;
+            if (end == name || end == text.Length || text[end] != '=') return false;
+            end++;
+            if (end < text.Length && text[end] == '"')
+            {
+                end++;
+                while (end < text.Length && text[end] is not ('"' or '/' or '\\' or '\r' or '\n')) end++;
+                if (end == text.Length || text[end] != '"') return false;
+                end++;
+            }
+            else
+            {
+                int value = end;
+                while (end < text.Length && (IsDiagnosticFieldChar(text[end]) || text[end] is ':' or '+')) end++;
+                if (end == value) return false;
+            }
+        }
+    }
+
     static bool TryFinishDiagnostic(string text, bool singleQuoted, ref int end)
     {
         bool fieldDelimiter = false, stopLookahead = false;
         while (end < text.Length && IsDiagnosticPunctuation(text[end]))
         {
-            char c = text[end++];
-            if (singleQuoted && c == '\'' && end < text.Length && text[end] == '\'')
-            {
-                end++;
-                continue;
-            }
+            char c = text[end];
+            if (singleQuoted && c == '\'' && end + 1 < text.Length && text[end + 1] == '\'') break;
+            end++;
             fieldDelimiter |= c is ',' or ';' or ':' or ')' or ']' or '}' or '"' or '\'';
             stopLookahead |= c is ';' or '"' or '\'';
         }
@@ -3485,7 +3534,7 @@ public sealed class SquadReportClient
             // A compact field can follow a closing delimiter without whitespace.
             if (!fieldDelimiter) return false;
             int key = end;
-            while (end < text.Length && (char.IsAsciiLetterOrDigit(text[end]) || text[end] is '_' or '-' or '.')) end++;
+            while (end < text.Length && IsDiagnosticFieldChar(text[end])) end++;
             if (end == key || end == text.Length || text[end] != '=') return false;
             stopLookahead = true;
         }
