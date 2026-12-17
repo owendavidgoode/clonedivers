@@ -17,11 +17,8 @@ int main(int argc,char **argv){
  /* Writer capture ignores ONLY old diagnostic lifetime/quota controls. */
  logicalTotal=READ_TOTAL_LIMIT;readTotal=READ_TOTAL_LIMIT;byteTotal=BYTE_TOTAL_LIMIT;armedAt=GetTickCount64()-ARM_MS-1;se_stop(&invocationEnvelope);
  for(unsigned i=0;i<37;i++){
-  unsigned t=U32(retained[i]+28),ordinal=U32(retained[i]+32),count=nodeCounts[t];
-  SetActive(t,ordinal,1);
-  memcpy(ivArrays[t][0]->bytes,retained[i]+256+1024,count*48);memcpy(ivArrays[t][1]->bytes,retained[i]+256+7168,count*48);
-  memcpy(ivArrays[7][0]->bytes,retained[i]+256+13312,107*48);memcpy(ivArrays[7][1]->bytes,retained[i]+256+18448,107*48);
-  activeCsr=U32(retained[i]+108);
+  SelectTarget(U32(retained[i]+28),U32(retained[i]+32),1);
+  LoadPose(retained[i]);
   Invoke();logsTick=0;CHECK(InvocationDrainOne(&mod));
  }
  CHECK(writer.corrected==37&&outerCount==37&&leafCount>0&&shadowOk==19&&!shadowFail&&invocationMask==0x7f);

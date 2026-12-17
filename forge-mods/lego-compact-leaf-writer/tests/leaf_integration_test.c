@@ -43,11 +43,20 @@ static void FillSkins(void){
   Put(m,0x80,s->address+1024,8);Put(m,0x90,a->groups,4);Put(m,0x98,s->address+3072,8);Put(m,0xc8,out,4);
  }
 }
-static void SetActive(unsigned t,unsigned ordinal,unsigned grouped){
+static void SelectTarget(unsigned t,unsigned ordinal,unsigned grouped){
+ CHECK(t<7 && ordinal>=1 && ordinal<=4);
  activeTarget=t;activeOrdinal=ordinal;activeMode=grouped;activeMesh=meshes[t][ordinal]->address;activePool=rw->address+0x318;activeGraph=graphs[t]->address;
+}
+static void LoadPose(const unsigned char *record){
+ unsigned t=activeTarget;
+ memcpy(ivArrays[t][0]->bytes,record+256+1024,nodeCounts[t]*48);memcpy(ivArrays[t][1]->bytes,record+256+7168,nodeCounts[t]*48);
+ memcpy(ivArrays[7][0]->bytes,record+256+13312,107*48);memcpy(ivArrays[7][1]->bytes,record+256+18448,107*48);
+ activeCsr=U32(record+108);
+}
+static void SetActive(unsigned t,unsigned ordinal,unsigned grouped){
+ SelectTarget(t,ordinal,grouped);
  unsigned index=37;for(unsigned i=0;i<37;i++)if(U32(retained[i]+28)==t){index=i;break;}CHECK(index<37);
- memcpy(ivArrays[t][0]->bytes,retained[index]+256+1024,nodeCounts[t]*48);memcpy(ivArrays[t][1]->bytes,retained[index]+256+7168,nodeCounts[t]*48);
- memcpy(ivArrays[7][0]->bytes,retained[index]+256+13312,107*48);memcpy(ivArrays[7][1]->bytes,retained[index]+256+18448,107*48);activeCsr=U32(retained[index]+108);
+ LoadPose(retained[index]);
 }
 static void Invoke(void){_mm_setcsr(activeCsr);SetLastError(0x2468);CHECK(gw_dispatch(&writer,(void*)activeMesh,(void*)activePool,activeMode?(void*)activeGraph:NULL,engine+(activeMode?0x258aab:0x258e19))==1234);
  CHECK(_mm_getcsr()==0x5f81&&GetLastError()==0x13579&&!writer.fatal);}

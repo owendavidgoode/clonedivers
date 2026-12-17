@@ -2054,6 +2054,8 @@ static void test_mounted_pilot_cab_lift_and_lower_body_hide(
         w_u64(avatar.scene_graph, 0x18u, (uintptr_t)walker_sg_holder.world_poses);
         at_writer_step_pilots(ws, (uintptr_t)rs->world);
         TEST_ASSERT(ws->pilot.active_mount_count == 1 && ws->fast.pilot_mesh_count == 3, "fresh pilot mask");
+        TEST_ASSERT(fabsf(lifted_pose[11]) > 1e-4f && fabsf(avatar.local_poses[0][11] - lifted_pose[11]) < 1e-4f,
+                    "pilot reaches cab height before unlink");
         w_u64(walker_padded, 0x1D8u, 0);
         w_u64(avatar.hdr, 0x1D0u, 0);
         w_u64(avatar.scene_graph, 0x18u, 0);
