@@ -1,9 +1,149 @@
 using System.Formats.Tar;
 using System.IO.Compression;
+using System.Text.Json;
 using Clonedivers;
 
 internal static class LinuxBootstrapTests
 {
+    static void TestSanitizerParity(Action<bool, string> check)
+    {
+        check(LinuxSupport.Redact(@"C:\Users\FuzzUser\logs \\host\Users\FuzzUser\data /mnt/c/Users/FuzzUser/logs") ==
+              @"C:\Users\[user]\logs \\host\Users\[user]\data /mnt/c/Users/[user]/logs",
+              "Linux logs mask drive, UNC and WSL profile names without losing the remaining path");
+        check(LinuxSupport.Redact("""{"id":76561198012345678,"status":401}""") == """{"id":"[Steam ID]","status":401}""",
+              "Linux log redaction quotes a numeric Steam ID replacement inside JSON");
+        using (var json = JsonDocument.Parse(LinuxSupport.RedactJsonDocument(
+                   """{"token":[{"secret":[123,false,null]}],"status":401}""", null)))
+        {
+            var leaves = json.RootElement.GetProperty("token")[0].GetProperty("secret");
+            check(leaves[0].GetString() == "[redacted-credential]" && leaves[1].GetString() == "[redacted-credential]" &&
+                  leaves[2].ValueKind == JsonValueKind.Null && json.RootElement.GetProperty("status").GetInt32() == 401,
+                  "Linux JSON reports preserve nested credential structure and mask non-null leaves");
+        }
+
+        const int seed = 0x51A8, cases = 5120;
+        const string id = "76561198012345678", origin = "https://example.org/cb";
+        var random = new Random(seed);
+        string Pick(params string[] choices) => choices[random.Next(choices.Length)];
+        static bool Safe(string s) => !s.Contains("FuzzKey") && !s.Contains("FuzzUser") && !s.Contains(id);
+        // The two formatters deliberately use different placeholders and retain different URL parts.
+        static string Canonical(string s) => s.Replace(origin + "?[query omitted]", "<url-redacted>")
+            .Replace("[Steam ID]", "<steam-id>").Replace("[user]", "<user>");
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        double worst = 0;
+        for (int i = 0; i < cases; i++)
+        {
+            string path = Pick(@"C:\Users\", @"\\share\Users\", "/c/Users/", "/mnt/d/Users/", "/home/", "/Users/") +
+                          "FuzzUser" + i + "/reports";
+            string quote = Pick("\"", "'", "\\\"", "\\u0022");
+            string slashes = new('\\', random.Next(1, 65));
+            string tail = Pick("]", "}", ")", quote, ",", ";");
+            string prose = Pick("Clients' sockets", "Process' exit", "Server's disk", "Couldn't connect");
+            string marker = "FuzzKey" + i;
+            string url = origin + "?filter=" + Pick("ok", "[0]", "{\"a\":1}") + Pick("&", @"\u0026") + "code=" + marker;
+            int depth = random.Next(1, 56);
+            bool structured = i % 3 == 0;
+            bool jsonLog = i % 6 == 1;
+            bool credentialLine = i % 6 == 5;
+            string input;
+            if (structured)
+                input = new string('[', depth) + JsonSerializer.Serialize(new
+                {
+                    status = i, path, url, id = 76561198012345678L, detail = prose + slashes + quote,
+                    token = new[] { new { value = marker } }
+                }) + new string(']', depth);
+            else if (jsonLog)
+                input = JsonSerializer.Serialize(new { status = i, id = 76561198012345678L, path, url });
+            else
+                input = Pick("crash: ", "{\"log\":", "[error: ", "msg=" + quote) +
+                        $"{prose} status={i} {path} {id} {url}{tail} again{slashes}{quote}";
+
+            if (credentialLine)
+                input += "\n" + Pick("password=", "ticket: ", "api_key = ") + quote + marker + slashes + quote;
+
+            double Measure(string sample, out string output)
+            {
+                long begin = System.Diagnostics.Stopwatch.GetTimestamp();
+                output = structured ? LinuxSupport.RedactJsonDocument(sample, null) : LinuxSupport.Redact(sample);
+                double ms = System.Diagnostics.Stopwatch.GetElapsedTime(begin).TotalMilliseconds;
+                worst = Math.Max(worst, ms);
+                return ms;
+            }
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            string core = SquadReportClient.ScrubSensitiveText(input, int.MaxValue);
+            worst = Math.Max(worst, System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+            Measure(input, out string linux);
+            bool ok = Safe(core) && Safe(linux);
+            if (i < 12)
+            {
+                double Best(int n)
+                {
+                    string batch = structured || jsonLog ? "[" + string.Join(",", Enumerable.Repeat(input, n)) + "]"
+                                                         : string.Join("\n", Enumerable.Repeat(input, n));
+                    return Math.Min(Measure(batch, out _), Measure(batch, out _));
+                }
+                double small = Best(8), large = Best(64);
+                check(large <= small * 16 + 2, $"Linux fuzz scaling case {i}, 8/64 copies in {small:F2}/{large:F2} ms");
+            }
+            if (structured)
+            {
+                using var source = JsonDocument.Parse(input);
+                using var windows = JsonDocument.Parse(core);
+                using var report = JsonDocument.Parse(linux);
+                JsonElement Leaf(JsonElement el)
+                {
+                    for (int level = 0; level < depth; level++)
+                    {
+                        if (el.GetArrayLength() != 1) throw new InvalidDataException($"Changed array at case {i}, level {level}");
+                        el = el[0];
+                    }
+                    return el;
+                }
+                var original = Leaf(source.RootElement);
+                var a = Leaf(windows.RootElement);
+                var b = Leaf(report.RootElement);
+                foreach (var el in new[] { a, b })
+                {
+                    ok &= original.EnumerateObject().Select(p => p.Name).SequenceEqual(el.EnumerateObject().Select(p => p.Name))
+                        && el.GetProperty("status").GetInt32() == i
+                        && el.GetProperty("token").GetArrayLength() == 1
+                        && el.GetProperty("token")[0].EnumerateObject().Single().NameEquals("value")
+                        && el.GetProperty("token")[0].GetProperty("value").GetString() == "[redacted-credential]";
+                }
+                foreach (string field in new[] { "path", "url", "id", "detail" })
+                    ok &= a.GetProperty(field).GetString() == Canonical(b.GetProperty(field).GetString()!);
+            }
+            else if (jsonLog)
+            {
+                using var source = JsonDocument.Parse(input);
+                using var windows = JsonDocument.Parse(core);
+                using var log = JsonDocument.Parse(linux);
+                ok &= core == Canonical(linux) && source.RootElement.EnumerateObject().Select(p => p.Name)
+                    .SequenceEqual(log.RootElement.EnumerateObject().Select(p => p.Name));
+            }
+            else
+            {
+                // Linux drops whole credential lines. Core flattens newlines and masks the assignment.
+                string expected = Canonical(linux);
+                if (credentialLine)
+                {
+                    ok &= expected.EndsWith("\n[sensitive line omitted]", StringComparison.Ordinal);
+                    expected = expected.Replace("\n[sensitive line omitted]", " [redacted-credential]");
+                }
+                ok &= core == expected && core.Contains("status=" + i);
+            }
+            if (!ok || worst >= 50)
+            {
+                check(false, $"Linux sanitizer fuzz seed {seed} case {i} ({worst:F2} ms peak) {input} => {core} vs {linux}");
+                return;
+            }
+        }
+        clock.Stop();
+        check(clock.ElapsedMilliseconds < 1500,
+            $"Linux sanitizer fuzz {cases} cases in {clock.Elapsed.TotalMilliseconds:F2} ms, slowest call {worst:F2} ms");
+    }
+
     internal static async Task Run(string root, Action<bool, string> check)
     {
         check(LinuxForgeBootstrap.Installer.Size == 451363890 && LinuxForgeBootstrap.Installer.Sha256 == "2688d0382086839f540046cce68c1d16dd44ccf5b476f4b5d3ee80de7cf06532",
@@ -122,6 +262,7 @@ internal static class LinuxBootstrapTests
                 $"JSON container benchmark {shape} scales linearly (1000/2000/4000/8000 in {t1:F2}/{t2:F2}/{t4:F2}/{t8:F2} ms)");
         }
 
+        TestSanitizerParity(check);
         // Partial records reach the JSON tail scanner before any escape decoding.
         const string logPrefix = "{\"log\":\"msg=\\\"foo ticket=\\\" status=401 detail=\\\"offline\\\"\",\"dir\":\"";
         foreach (string path in new[] { @"C:\\temp\\", @"C:\\\\temp\\\\", "literal" + new string('\\', 3) + "\"end" })

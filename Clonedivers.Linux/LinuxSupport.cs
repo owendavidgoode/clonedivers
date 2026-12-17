@@ -15,7 +15,6 @@ public static class LinuxSupport
         @"authorization|bearer[^\S\r\n]|password|steamloginsecure|sessionid|access[_-]?token|refresh[_-]?token|\btoken\b|api[_-]?key|invitation",
         RegexOptions.IgnoreCase | FastRegex);
     static readonly Regex SteamId17Regex = new(@"\b[0-9]{17}\b", FastRegex);
-    static readonly Regex HomeUserRegex = new(@"/home/[^/\s""']+", FastRegex);
     static readonly Regex EmailRegex = new(@"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", RegexOptions.IgnoreCase | FastRegex);
     static readonly Regex ControlCharRegex = new(@"[\p{C}-[\r\n\t]]", FastRegex);
 
@@ -30,7 +29,7 @@ public static class LinuxSupport
         if (omitSensitiveLines)
             value = OmitSensitiveLines(value);
         value = SteamId17Regex.Replace(value, "[Steam ID]");
-        value = HomeUserRegex.Replace(value, "/home/[user]");
+        value = SquadReportClient.ScrubUserPaths(value, "[user]");
         if (value.Contains('@'))
             value = EmailRegex.Replace(value, "[email]");
         return ControlCharRegex.Replace(value, "");
@@ -169,7 +168,7 @@ public static class LinuxSupport
         { return new { Unavailable = ex.Message }; }
     }
 
-    static string RedactJsonDocument(string content, string? home)
+    internal static string RedactJsonDocument(string content, string? home)
     {
         using var doc = JsonDocument.Parse(content);
         ValidateStrings(doc.RootElement);
@@ -200,7 +199,7 @@ public static class LinuxSupport
         }
     }
 
-    static void WriteRedactedElement(Utf8JsonWriter jw, JsonElement el, string? home)
+    static void WriteRedactedElement(Utf8JsonWriter jw, JsonElement el, string? home, bool secret = false)
     {
         switch (el.ValueKind)
         {
@@ -210,18 +209,18 @@ public static class LinuxSupport
                 {
                     bool secretProp = SquadReportClient.IsSecretKeyName(prop.Name);
                     jw.WritePropertyName(RedactCore(prop.Name, home, omitSensitiveLines: !secretProp));
-                    if (secretProp && prop.Value.ValueKind != JsonValueKind.Null)
-                        jw.WriteStringValue("[redacted-credential]");
-                    else
-                        WriteRedactedElement(jw, prop.Value, home);
+                    WriteRedactedElement(jw, prop.Value, home, secret || secretProp);
                 }
                 jw.WriteEndObject();
                 break;
             case JsonValueKind.Array:
                 jw.WriteStartArray();
                 foreach (var item in el.EnumerateArray())
-                    WriteRedactedElement(jw, item, home);
+                    WriteRedactedElement(jw, item, home, secret);
                 jw.WriteEndArray();
+                break;
+            case not JsonValueKind.Null when secret:
+                jw.WriteStringValue("[redacted-credential]");
                 break;
             case JsonValueKind.String:
                 jw.WriteStringValue(Redact(el.GetString()!, home));

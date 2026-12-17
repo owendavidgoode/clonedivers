@@ -1912,6 +1912,129 @@ internal static class Milestone1CoreTests
             redacted + " crash: retained " + redacted, omitted + " crash: retained " + next + "[query omitted]");
     }
 
+    static void TestSanitizerFuzz(Action<bool, string> check)
+    {
+        const string secretTree = """{"token":[{"n":17,"data":[true,"FuzzKey",null]}],"status":401}""";
+        check(SquadReportClient.ScrubSensitiveText(secretTree) ==
+              """{"token":[{"n":"[redacted-credential]","data":["[redacted-credential]","[redacted-credential]",null]}],"status":401}""",
+              "Nested credential masking preserves arrays, keys, nulls and the next diagnostic field");
+        check(SquadReportClient.ScrubSensitiveText(@"\\host\c$\Users\FuzzUser\logs") == @"\\host\c$\Users\<user>\logs",
+              "UNC administrative shares hide the profile name and retain the log directory");
+
+        const int seed = 0x51A7, cases = 5120;
+        const string id = "76561198012345678";
+        var random = new Random(seed);
+        string Pick(params string[] choices) => choices[random.Next(choices.Length)];
+        static bool Safe(string text) => !text.Contains("FuzzKey") && !text.Contains("FuzzUser") && !text.Contains(id);
+
+        // Walk both trees in order, including duplicate keys. Redacted scalar types can change.
+        static bool Matches(JsonElement before, JsonElement after)
+        {
+            if (before.ValueKind == JsonValueKind.Object)
+            {
+                if (after.ValueKind != JsonValueKind.Object) return false;
+                var fields = after.EnumerateObject();
+                foreach (var field in before.EnumerateObject())
+                    if (!fields.MoveNext() || !fields.Current.NameEquals(field.Name) ||
+                        !Matches(field.Value, fields.Current.Value)) return false;
+                return !fields.MoveNext();
+            }
+            if (before.ValueKind == JsonValueKind.Array)
+            {
+                if (after.ValueKind != JsonValueKind.Array) return false;
+                var items = after.EnumerateArray();
+                foreach (var item in before.EnumerateArray())
+                    if (!items.MoveNext() || !Matches(item, items.Current)) return false;
+                return !items.MoveNext();
+            }
+            return after.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array) &&
+                   (after.ValueKind != JsonValueKind.String || Safe(after.GetString()!));
+        }
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        double worst = 0;
+        for (int i = 0; i < cases; i++)
+        {
+            string path = Pick(@"C:\Users\", @"\\server\Users\", @"\\host\c$\Users\", "/c/Users/", "/mnt/c/Users/", "/home/", "/Users/") +
+                          "FuzzUser" + i + "/logs";
+            string quote = Pick("\"", "'", "\\\"", "\\u0022");
+            string run = new('\\', random.Next(1, 65));
+            string key = Pick("password", "sessionid", "api_key", "ticket", "access_token");
+            string marker = "FuzzKey" + i;
+            string url = "https://example.org/cb?ids=" + Pick("[1,2]", "{\"v\":1}", "ok") +
+                         Pick("&", @"\u0026") + "code=" + marker;
+            string prose = Pick("Clients' sockets", "Process' exit", "Server's disk", "Couldn't connect");
+            string input;
+            bool structured = i % 2 == 0;
+            if (structured)
+            {
+                string payload = JsonSerializer.Serialize(new { path, url, trace = prose + run + quote });
+                string secret = Pick($"\"{marker}\"", $"[\"{marker}\",{{\"v\":\"{marker}\"}}]", $"{{\"data\":[\"{marker}\"]}}");
+                var prefix = new StringBuilder();
+                var suffix = new char[random.Next(1, 60)];
+                for (int level = suffix.Length - 1; level >= 0; level--)
+                {
+                    bool array = random.Next(2) == 0;
+                    prefix.Append(array ? "[" : "{\"node\":");
+                    suffix[level] = array ? ']' : '}';
+                }
+                input = prefix.Append($"{{\"{key}\":{secret},\"event\":{payload},\"id\":{id},\"status\":401}}")
+                    .Append(suffix).ToString();
+            }
+            else if (i % 4 == 1)
+            {
+                // Cut through the escape run or closing delimiters after the last secret.
+                string json = JsonSerializer.Serialize(new { path, url, id, log = prose, token = marker + run });
+                input = json[..^random.Next(1, run.Length * 2 + 3)];
+            }
+            else
+            {
+                string assignment = key + Pick("=", ": ", " = ") + quote + marker + run + quote;
+                string partial = Pick("{\"log\":", "[{\"broken\":", "{\"status\":401,", "trace: ");
+                input = partial + $" crash: {prose}, {path} {id} {url}" + Pick(" ", ", ", "; ", "\r\n") +
+                        assignment + Pick("", "]", "},", " retry=0", " failed" + quote);
+            }
+
+            double Measure(string sample, out string output)
+            {
+                long start = System.Diagnostics.Stopwatch.GetTimestamp();
+                output = SquadReportClient.ScrubSensitiveText(sample, int.MaxValue);
+                double ms = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+                worst = Math.Max(worst, ms);
+                return ms;
+            }
+
+            Measure(input, out string output);
+            bool ok = Safe(output);
+            // Sample each grammar twice at 8x size, outside generation and oracle time.
+            if (i < 8)
+            {
+                double Best(int n)
+                {
+                    string batch = structured ? "[" + string.Join(",", Enumerable.Repeat(input, n)) + "]"
+                                              : string.Join("\n", Enumerable.Repeat(input, n));
+                    return Math.Min(Measure(batch, out _), Measure(batch, out _));
+                }
+                double small = Best(8), large = Best(64);
+                check(large <= small * 16 + 2, $"Core fuzz scaling case {i}, 8/64 copies in {small:F2}/{large:F2} ms");
+            }
+            if (structured)
+            {
+                using var source = JsonDocument.Parse(input);
+                using var result = JsonDocument.Parse(output);
+                ok &= Matches(source.RootElement, result.RootElement);
+            }
+            if (!ok || worst >= 50)
+            {
+                check(false, $"Core sanitizer fuzz seed {seed} case {i} ({worst:F2} ms peak) {input} => {output}");
+                return;
+            }
+        }
+        clock.Stop();
+        check(clock.ElapsedMilliseconds < 1500,
+            $"Core sanitizer fuzz {cases} cases in {clock.Elapsed.TotalMilliseconds:F2} ms, slowest call {worst:F2} ms");
+    }
+
     internal static void TestDiscordReportFormatter(Action<bool, string> check)
     {
         TestCredentialBoundaries(check);
@@ -2817,6 +2940,7 @@ internal static class Milestone1CoreTests
               outLarge.Contains("a.b.", StringComparison.Ordinal),
               $"ScrubSensitiveText scales linearly from 1x ({swSmall.Elapsed.TotalMilliseconds:F2} ms) to 4x ({largeMs:F2} ms) malformed input without timeout fallback");
         check(SquadReportClient.ScrubSensitiveText(new string('a', 160)).Contains("<hex-redacted>"), "redacts a 160-character Steam ticket");
+        TestSanitizerFuzz(check);
         var scrubbedSquad = SquadReportClient.ScrubSensitiveText("Failed loading C:/Users/ForwardAlice/AppData and /Users/MacBob/Library");
         var scrubbedTriage = CrashTriage.SanitizeLogLine("Fault at C:/Users/ForwardAlice/HellForge and /Users/MacBob/HellForge");
         check(fwdDiscord1.Contains("C:/Users/<user>/HellForge", StringComparison.Ordinal) &&

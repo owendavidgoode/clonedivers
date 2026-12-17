@@ -259,8 +259,7 @@ public sealed class SquadReportClient
 
     static readonly Regex HexSecretRegex = new(@"\b[0-9a-fA-F]{40,}\b", RegexOptions.Compiled, RegexTimeout);
     static readonly Regex SteamIdRegex = new(@"\b7656119\d{10}\b", RegexOptions.Compiled, RegexTimeout);
-    static readonly Regex WindowsUserPathRegex = new(@"(?i)([A-Z]:[\\/]+Users[\\/]+)[^\\/\s""']+", RegexOptions.Compiled, RegexTimeout);
-    static readonly Regex PosixUserPathRegex = new(@"(?i)(/(?:home|Users)/)[^/\s""']+", RegexOptions.Compiled, RegexTimeout);
+    static readonly Regex UserPathRegex = new(@"(?i)([\\/](?:Users|home)[\\/]+)[^\\/\s""']+", RegexOptions.Compiled | RegexOptions.NonBacktracking);
     static readonly Regex DiscordMentionRegex = new(@"(?i)@(?:everyone|here)\b", RegexOptions.Compiled, RegexTimeout);
     static readonly Regex AccountFileRegex = new(@"(?i)(?:real-inventory\.json|progression\.json|seal\.json|account-snapshot)", RegexOptions.Compiled, RegexTimeout);
 
@@ -648,6 +647,7 @@ public sealed class SquadReportClient
 
             var sb = new StringBuilder(Math.Min(utf8.Length, 256));
             var hasItem = new List<bool>(16);
+            int secretDepth = -1;
             bool afterPropName = false;
             int prevTokenEnd = 0;
 
@@ -670,6 +670,11 @@ public sealed class SquadReportClient
 
                 switch (reader.TokenType)
                 {
+                    // Preserve the shape of a secret subtree, masking every non-null leaf.
+                    case JsonTokenType.String or JsonTokenType.Number or JsonTokenType.True or JsonTokenType.False when secretDepth >= 0:
+                        BeforeValue(hadNewline);
+                        AppendJsonString(sb, "[redacted-credential]");
+                        break;
                     case JsonTokenType.StartObject or JsonTokenType.StartArray:
                         BeforeValue(hadNewline);
                         sb.Append(reader.TokenType == JsonTokenType.StartObject ? '{' : '[');
@@ -688,33 +693,13 @@ public sealed class SquadReportClient
                         break;
                     case JsonTokenType.PropertyName:
                         var propName = reader.GetString()!;
-                        bool isSecretProp = IsSecretKeyName(propName);
+                        if (secretDepth < 0 && IsSecretKeyName(propName)) secretDepth = hasItem.Count;
                         if (hasItem[^1]) sb.Append(',');
                         if (hadNewline) sb.Append('\n');
                         hasItem[^1] = true;
                         AppendJsonString(sb, ScrubStructuredOrPlain(propName, fullSensitive, depth + 1));
                         sb.Append(':');
-                        if (isSecretProp)
-                        {
-                            if (!reader.Read()) { consumedBytes = utf8.Length; return false; }
-                            if (reader.TokenType == JsonTokenType.Null)
-                            {
-                                sb.Append("null");
-                            }
-                            else
-                            {
-                                if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray && !reader.TrySkip())
-                                {
-                                    consumedBytes = utf8.Length;
-                                    return false;
-                                }
-                                AppendJsonString(sb, "[redacted-credential]");
-                            }
-                        }
-                        else
-                        {
-                            afterPropName = true;
-                        }
+                        afterPropName = true;
                         break;
                     case JsonTokenType.String:
                         BeforeValue(hadNewline);
@@ -723,8 +708,10 @@ public sealed class SquadReportClient
                     case JsonTokenType.Number:
                         BeforeValue(hadNewline);
                         var rawNum = Encoding.UTF8.GetString(reader.ValueSpan);
-                        if (fullSensitive && ExactSteamIdRegex.IsMatch(rawNum))
-                            AppendJsonString(sb, "<steam-id>");
+                        // Quote the placeholder here, before the Linux plain-log
+                        // pass could replace a bare number with invalid JSON.
+                        if (ExactSteamIdRegex.IsMatch(rawNum))
+                            AppendJsonString(sb, fullSensitive ? "<steam-id>" : "[Steam ID]");
                         else if (ExactLongDigitsRegex.IsMatch(rawNum))
                             AppendJsonString(sb, "<hex-redacted>");
                         else
@@ -743,6 +730,7 @@ public sealed class SquadReportClient
                         sb.Append("null");
                         break;
                 }
+                if (!afterPropName && hasItem.Count == secretDepth) secretDepth = -1;
                 prevTokenEnd = (int)reader.BytesConsumed;
                 if (!reader.Read())
                 {
@@ -3102,21 +3090,17 @@ public sealed class SquadReportClient
         return sb.ToString();
     }
 
+    internal static string ScrubUserPaths(string s, string marker) =>
+        s.Contains("users", StringComparison.OrdinalIgnoreCase) || s.Contains("home", StringComparison.OrdinalIgnoreCase)
+            ? UserPathRegex.Replace(s, "$1" + marker) : s;
+
     static string ApplyNonCredentialScrubs(string s)
     {
         try
         {
             if (s.Contains("7656119", StringComparison.Ordinal))
                 s = SteamIdRegex.Replace(s, "<steam-id>");
-            if (s.Contains("users", StringComparison.OrdinalIgnoreCase))
-            {
-                s = WindowsUserPathRegex.Replace(s, "$1<user>");
-                s = PosixUserPathRegex.Replace(s, "$1<user>");
-            }
-            else if (s.Contains("/home/", StringComparison.OrdinalIgnoreCase))
-            {
-                s = PosixUserPathRegex.Replace(s, "$1<user>");
-            }
+            s = ScrubUserPaths(s, "<user>");
             if (s.Contains('@'))
                 s = DiscordMentionRegex.Replace(s, "at-mention");
             if (s.Contains(".json", StringComparison.OrdinalIgnoreCase) || s.Contains("account-snapshot", StringComparison.OrdinalIgnoreCase))
