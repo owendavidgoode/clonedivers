@@ -415,15 +415,13 @@ public sealed class HellForgeCommands : IHellForgeCommands
     {
         ct.ThrowIfCancellationRequested();
         using var process = Process.Start(start) ?? throw new IOException("HellForge CLI did not start.");
-        // Match an optional UTF-8 preamble without letting a BOM select a different decoder.
-        using var stdout = new StreamReader(process.StandardOutput.BaseStream,
-            new System.Text.UTF8Encoding(true, true), detectEncodingFromByteOrderMarks: false);
+        using var stdout = process.StandardOutput;
         using var stderr = process.StandardError;
         using var pipes = CancellationTokenSource.CreateLinkedTokenSource(ct);
         // 'play' emits one JSON line and exits, but its runner can inherit the output
         // handles. EOF then arrives only when the game ends. Wait for the CLI and its
         // acknowledgement, never for the lifetime of that independent session.
-        var output = ReadBoundedOutputAsync(stdout, 4 * 1024 * 1024, singleLine, pipes.Token);
+        var output = ReadBoundedOutputAsync(new ForgeFrameReader(stdout.BaseStream), 4 * 1024 * 1024, singleLine, pipes.Token);
         var error = ReadBoundedOutputAsync(stderr, 64 * 1024, false, pipes.Token);
         var readFailure = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
         async Task ObserveAsync(Task read)

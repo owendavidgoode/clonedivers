@@ -29,7 +29,6 @@ internal static class CliTests
                 check(accepted == (mode == "utf8"), "CLI accepts only well-formed UTF-8 on a BOM-prefixed pipe: " + mode);
             }
             start.RedirectStandardInput = true;
-            start.StandardOutputEncoding = new System.Text.UTF8Encoding(false, true);
             using var child = Process.Start(start)!;
             var transport = new LinuxForgeTransport(child);
             try
@@ -51,6 +50,28 @@ internal static class CliTests
     internal static async Task OutputAsync(Action<bool, string> check)
     {
         await RedirectedEncodingAsync(check);
+        foreach (var delivery in new[] { "together", "split" })
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var start = FixtureStart();
+            start.ArgumentList.Add("--pipe-frame-fixture");
+            start.ArgumentList.Add(delivery);
+            start.ArgumentList.Add("cli");
+            var launch = await HellForgeCommands.ReadJsonProcessAsync(start, true, deadline.Token);
+            check(launch.GetProperty("event").GetString() == "started", "CLI launch ignores invalid bytes after acknowledgement: " + delivery);
+            try { await HellForgeCommands.ReadJsonProcessAsync(start, false, deadline.Token); throw new Exception("FAIL: malformed multiline output accepted"); }
+            catch (System.Text.DecoderFallbackException) { check(true, "ordinary CLI output is validated to EOF: " + delivery); }
+
+            start.ArgumentList[^1] = "bridge";
+            start.RedirectStandardInput = true;
+            await using var transport = new LinuxForgeTransport(Process.Start(start)!);
+            await transport.ConnectAsync(deadline.Token);
+            var reply = await transport.RunAsync(["play", "--profile", "default"]).WaitAsync(deadline.Token);
+            check(reply.GetProperty("event").GetString() == "started" && !transport.Faulted,
+                "bridge launch acknowledgement survives malformed subsequent frame: " + delivery);
+            try { await transport.RunAsync(["status"]).WaitAsync(deadline.Token); throw new Exception("FAIL: malformed following frame accepted"); }
+            catch (System.Text.DecoderFallbackException) { check(transport.Faulted, "next request detects malformed frame and faults the bridge: " + delivery); }
+        }
         check(await HellForgeCommands.ReadBoundedOutputAsync(new StringReader("12345678"), 8, false, CancellationToken.None) == "12345678", "output exactly at the bound remains valid");
         check(await HellForgeCommands.ReadBoundedOutputAsync(new StringReader("{\"ok\":1}\r\nignored independent session text"), 8, true, CancellationToken.None) == "{\"ok\":1}",
             "a single acknowledgement stops at its first newline and removes CR");

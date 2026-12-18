@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 
 namespace Clonedivers;
@@ -224,3 +225,45 @@ public sealed record HellForgeOption(string Name, bool On);
 public sealed record HellForgeMod(string Id, string Name, bool Enabled, string Folder, string[] Tags, string Version = "", HellForgeOption[]? Options = null, string? Archive = null);
 public sealed record HellForgeMods(List<HellForgeMod> Mods, string[] Problems, string? Code, string? HostingProblem = null);
 public sealed class HellForgeCommandOutcomeUnknownException(string message, Exception? inner = null) : IOException(message, inner);
+
+// The process owns the pipe. Buffer bytes across reads, but never decode beyond the
+// current line: a malformed later frame must not invalidate a completed acknowledgement.
+internal sealed class ForgeFrameReader(Stream pipe) : TextReader
+{
+    readonly Decoder decoder = new UTF8Encoding(false, true).GetDecoder();
+    readonly byte[] bytes = new byte[4096];
+    readonly char[] chars = new char[Encoding.UTF8.GetMaxCharCount(4096)];
+    ReadOnlyMemory<byte> pending;
+    ReadOnlyMemory<char> decoded;
+    bool first = true;
+
+    public override async ValueTask<int> ReadAsync(Memory<char> buffer, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (buffer.IsEmpty) return 0;
+        while (decoded.IsEmpty)
+        {
+            if (pending.IsEmpty)
+            {
+                var count = await pipe.ReadAsync(bytes.AsMemory(), cancellationToken);
+                pending = bytes.AsMemory(0, count);
+            }
+            int newline = pending.Span.IndexOfAny((byte)'\r', (byte)'\n');
+            int take = newline < 0 ? pending.Length : newline + 1;
+            // Retain an incomplete scalar only when a pipe read split the frame.
+            int length = decoder.GetChars(pending.Span[..take], chars, flush: newline >= 0 || take == 0);
+            if (take == 0) return 0;
+            pending = pending[take..];
+            decoded = chars.AsMemory(0, length);
+            if (first && length > 0)
+            {
+                first = false;
+                if (chars[0] == '\uFEFF') decoded = decoded[1..];
+            }
+        }
+        int copied = Math.Min(buffer.Length, decoded.Length);
+        decoded[..copied].CopyTo(buffer);
+        decoded = decoded[copied..];
+        return copied;
+    }
+}

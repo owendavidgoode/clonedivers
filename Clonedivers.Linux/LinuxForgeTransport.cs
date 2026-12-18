@@ -128,7 +128,6 @@ internal sealed class ForgeProtocol(TextReader input, TextWriter output, Action<
 internal sealed class LinuxForgeTransport : IForgeConnection
 {
     readonly Process process;
-    readonly StreamReader stdout;
     readonly ForgeProtocol protocol;
     readonly Queue<string> diagnostics = new();
     readonly CancellationTokenSource readers = new();
@@ -142,10 +141,7 @@ internal sealed class LinuxForgeTransport : IForgeConnection
     {
         NativePaths = nativePaths;
         this.process = process;
-        // Allow the UTF-8 preamble, but never switch decoders based on pipe contents.
-        stdout = new StreamReader(process.StandardOutput.BaseStream, new UTF8Encoding(true, true),
-            detectEncodingFromByteOrderMarks: false, leaveOpen: true);
-        protocol = new(stdout, process.StandardInput, Record);
+        protocol = new(new ForgeFrameReader(process.StandardOutput.BaseStream), process.StandardInput, Record);
         errorReader = DrainAsync(process.StandardError, record: true);
     }
     void Record(string value)
@@ -212,7 +208,7 @@ internal sealed class LinuxForgeTransport : IForgeConnection
         // Frontend must await pending commands and confirm End session before disposing.
         // EOF is an additional bridge-side official cleanup safeguard after a frontend failure.
         using var cleanup = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-        var drains = Task.WhenAll(DrainAsync(stdout, record: false), errorReader);
+        var drains = Task.WhenAll(DrainAsync(process.StandardOutput, record: false), errorReader);
         try
         {
             try { process.StandardInput.Close(); } catch (IOException) { } catch (ObjectDisposedException) { }
@@ -234,7 +230,6 @@ internal sealed class LinuxForgeTransport : IForgeConnection
                 await drains;
             }
             readers.Dispose();
-            stdout.Dispose();
             process.StandardOutput.Dispose();
             process.StandardError.Dispose();
             process.Dispose();

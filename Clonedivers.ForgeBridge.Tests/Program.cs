@@ -50,6 +50,26 @@ if (args.Contains("--cli-only"))
     await Clonedivers.ForgeBridge.Tests.CliTests.RunAsync(Check);
     Console.WriteLine($"{passed} CLI quiescence fixtures passed; only the owned fixture process was stopped."); return;
 }
+if (args is ["--pipe-frame-fixture", var delivery, var channel])
+{
+    using var pipe = Console.OpenStandardOutput();
+    var bridge = channel == "bridge";
+    if (bridge)
+    {
+        pipe.Write("{\"bridge\":\"clonedivers-forge\",\"format\":1}\n"u8);
+        if (await Console.In.ReadLineAsync() == null) return;
+    }
+    var started = bridge ? "{\"id\":1,\"ok\":true,\"result\":{\"event\":\"started\"}}" : "{\"event\":\"started\"}";
+    // End the split CLI line at the read buffer boundary even if the OS combines writes.
+    if (!bridge && delivery == "split") started = started.PadRight(4095);
+    var frame = System.Text.Encoding.UTF8.GetBytes(started + "\n");
+    if (delivery == "together") pipe.Write([.. frame, 0xff, 10]);
+    else pipe.Write(frame);
+    // Keep stdin open for the next command, gating the split write on that request.
+    if (bridge && await Console.In.ReadLineAsync() == null) return;
+    if (delivery == "split") pipe.Write([0xff, 10]);
+    return;
+}
 if (args is ["--pipe-encoding-fixture", var encodingMode])
 {
     using var pipe = Console.OpenStandardOutput();
@@ -246,6 +266,10 @@ foreach (var split in new[] { 1, 2, 3 })
     var text = new string('x', 128 - split) + "🚀\n";
     using var reader = new StreamReader(new MemoryStream(utf8.GetBytes(text)), utf8, false, 128);
     Check(await ForgeProtocol.ReadLineAsync(reader, 130, default) == text.TrimEnd(), "split UTF-8 scalar decoded across buffer boundary " + split);
+    var splitFrame = new string('x', 4096 - split) + "🚀";
+    using var framed = new ForgeFrameReader(new MemoryStream(utf8.GetBytes(splitFrame + "\r\nnext\n")));
+    Check(await ForgeProtocol.ReadLineAsync(framed, 4097, default) == splitFrame &&
+          await ForgeProtocol.ReadLineAsync(framed, 4, default) == "next", "production reader preserves split UTF-8 and the next buffered frame " + split);
 }
 using (var reader = new StreamReader(new MemoryStream([0xf0, 0x9f]), utf8, false))
 {
