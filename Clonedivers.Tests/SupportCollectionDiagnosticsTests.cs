@@ -267,6 +267,11 @@ static class SupportCollectionDiagnosticsTests
             "DRED breadcrumbs enabled", "DRED page fault detection active", "D3D12 page fault telemetry ready",
             "DX12: Device Removed Extended Data (DRED) enabled", "DRED: device removed reporting active",
             "DRED: page fault auto breadcrumbs ready",
+            "DRED: no page fault detected", "DRED: page fault count: 0", "DRED: 0 page faults",
+            "GPU: No crash detected", "DX12: no GPU crash dump found", "GPU: no crash report found",
+            "DRED: zero page faults", "GPU: without a crash", "DX12: GPU crash detected: 0",
+            "DRED: page fault total=0", "GPU crash dumps: 0", "DRED: page faults: none",
+            "GPU crash events = 0", "GPU crash found: 0", "DRED: page fault count=00",
             "GPU crash report available", "DX12: GPU crash reporting supported", "DX12: using default adapter" })
         {
             File.WriteAllText(console, config);
@@ -274,6 +279,9 @@ static class SupportCollectionDiagnosticsTests
                 "Engine crash collection settings alone are not failures " + config);
         }
         File.Delete(console);
+        File.WriteAllText(log, "GPU crash: 0");
+        check(CrashTriage.AnalyzeLastSession(root, null) is { Kind: CrashKind.Clean, ShouldUploadCrash: false },
+            "A zero GPU crash count in the modloader is not a native crash marker");
         foreach (int pad in new[] { 510, 511, 512, 513 })
         {
             File.WriteAllBytes(log, [.. new byte[pad], .. Encoding.UTF8.GetBytes("DXGI_ERROR_DEVICE_HUNG")]);
@@ -305,6 +313,9 @@ static class SupportCollectionDiagnosticsTests
             "GPU crash dump captured", "GPU crash dump generated", "DRED page fault reporting enabled; PageFaultVA: 0x1234",
             "DXGI_ERROR_DEVICE_RESET", "out of video memory", "GPU: 0x8007000E",
             "DX12: device removed", "DX12: Device Removed Extended Data enabled; DXGI_ERROR_DEVICE_REMOVED",
+            "DRED: page fault count: 1", "DRED: page fault detected", "DRED: 2 page faults",
+            "DRED: page fault count: 0; DXGI_ERROR_DEVICE_HUNG", "GPU: no crash detected; GPU crash detected",
+            "DRED: no page fault detected\nDX12: GPU crash dump written to logs",
             "DX12: GPU crash dumps enabled; DXGI_ERROR_DEVICE_HUNG", "DX12: GPU crash reporting initialized; GPU crash detected" })
         {
             File.WriteAllText(log, fault);

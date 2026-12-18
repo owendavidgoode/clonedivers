@@ -251,8 +251,9 @@ public sealed class SquadReportClient
     static readonly string[] SecretKeySuffixes =
     [
         "steamLoginSecure", "sessionid", "token", "ticket", "password", "secret",
-        "apikey", "api_key", "api-key", "authorization", "invitation"
+        "apikey", "api_key", "api-key", "api.key", "authorization", "invitation"
     ];
+    static readonly int MaxSecretSuffix = SecretKeySuffixes.Max(key => key.Length);
 
     static readonly Regex ExactSteamIdRegex = new(@"^7656119\d{10}$", RegexOptions.Compiled, RegexTimeout);
     // Control removal can join IDs and emails to adjacent text. Use character-class boundaries.
@@ -847,7 +848,7 @@ public sealed class SquadReportClient
 
     // Only recognize flags in decoded text. Rewriting the serialized form can
     // mistake a JSON escape between the key and '=' for a command argument.
-    static readonly Regex CommandOption = new(@"\A(?:--?|/)[a-zA-Z](?:[a-zA-Z0-9_]|-(?!-))*[ \t]+(?![\s=:]|\z)",
+    static readonly Regex CommandOption = new(@"\A(?:--?|/)[a-zA-Z0-9_](?:[a-zA-Z0-9_.]|-(?!-))*[ \t]+(?![\s=:]|\z)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     static bool TryMatchPlainSecretAssignment(string text, int start, ref ContainerScanState scanState, out int keyEnd, out int valEnd, bool stopAtRawQuote = false, bool stopAtBsQuote = false, bool stopAtU0022Quote = false, bool afterAuthScheme = false, bool singleQuoted = false)
@@ -3225,18 +3226,26 @@ public sealed class SquadReportClient
         @"(?:\x1B[PX^_]|\u0090|\u0098|\u009E|\u009F)[^\r\n\x1B\u009C]*(?:\x1B\\|\u009C)|\x1B[!#$%()*+.\-]+[0-~]",
         RegexOptions.NonBacktracking);
 
-    // Also recognize a two-byte command embedded in a sensitive key (e.g.
-    // tok ESC 7 en). Only discard its second byte if that restores the key.
-    static bool RestoresSecretKey(ReadOnlySpan<char> before, ReadOnlySpan<char> after)
+    // Compare both interpretations of an ambiguous ESC final. Only the last
+    // MaxSecretSuffix characters can affect the suffix-based key detector.
+    static bool RestoresSecretKey(ReadOnlySpan<char> before, char final, ReadOnlySpan<char> after)
     {
-        if (before.IsEmpty || after.IsEmpty || !char.IsAsciiLetter(before[^1]) || !char.IsAsciiLetter(after[0]))
-            return false;
         int n = 0;
-        while (n < after.Length && (char.IsAsciiLetterOrDigit(after[n]) || after[n] is '_' or '-' or '.')) n++;
-        foreach (var key in SecretKeySuffixes)
-            if (n < key.Length && before.EndsWith(key.AsSpan(0, key.Length - n), StringComparison.OrdinalIgnoreCase) &&
-                key.AsSpan().EndsWith(after[..n], StringComparison.OrdinalIgnoreCase)) return true;
-        return false;
+        while (n < after.Length && (char.IsAsciiLetterOrDigit(after[n]) || after[n] is '_' or '-' or '.'))
+            if (++n >= MaxSecretSuffix) return false;
+        if (n < after.Length && after[n] is not ('=' or ':' or '\'' or '"' or '[' or '\\' or '\x1B') &&
+            !char.IsWhiteSpace(after[n])) return false;
+        // Never reinterpret the assignment itself as a keypad switch.
+        if (final == '=' && (n == 0 || IsSecretKeyName(before))) return false;
+
+        int left = Math.Min(before.Length, MaxSecretSuffix - n);
+        Span<char> candidate = stackalloc char[left + 1 + n];
+        before[^left..].CopyTo(candidate);
+        candidate[left] = final;
+        after[..n].CopyTo(candidate[(left + 1)..]);
+        if (IsSecretKeyName(candidate)) return false;
+        after[..n].CopyTo(candidate[left..]);
+        return IsSecretKeyName(candidate[..^1]);
     }
 
     static int StripTerminalEscapes(Span<char> text)
@@ -3260,7 +3269,7 @@ public sealed class SquadReportClient
             start = match.Index + match.Length;
             // A keypad-mode switch immediately followed by terminal decoration
             // can split a key. Never consume a standalone assignment separator.
-            if (text[..used].EndsWith("\x1B=") && RestoresSecretKey(text[..(used - 2)], text[start..]))
+            if (text[..used].EndsWith("\x1B=") && RestoresSecretKey(text[..(used - 2)], '=', text[start..]))
                 used -= 2;
         }
         text[start..].CopyTo(text[used..]);
@@ -3272,7 +3281,7 @@ public sealed class SquadReportClient
         {
             if (text[i] != '\x1B') text[used++] = text[i];
             else if (i + 1 < text.Length && (char.IsAsciiLetter(text[i + 1]) || text[i + 1] is '7' or '8') &&
-                     RestoresSecretKey(text[..used], text[(i + 2)..])) i++;
+                     RestoresSecretKey(text[..used], text[i + 1], text[(i + 2)..])) i++;
         }
         return used;
     }

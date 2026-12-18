@@ -130,7 +130,7 @@ public static class CrashTriage
 
     internal static bool HasEngineCrashLine(string line) =>
         line.Contains("Access violation", StringComparison.OrdinalIgnoreCase) ||
-        EngineCrashReport.IsMatch(line) ||
+        HasIncident(EngineCrashReport, line) ||
         line.Contains("[Crash]", StringComparison.OrdinalIgnoreCase) ||
         line.Contains("c0000005", StringComparison.OrdinalIgnoreCase);
 
@@ -159,7 +159,21 @@ public static class CrashTriage
     const string NotFeature = @"(?![ \t-]+(?:dumps?|report(?:s|ing)?|telemetry|handler|tracking|diagnostics|detection|" +
         @"(?:auto[ \t-]?)?breadcrumbs?|extended[ \t]+data|feature)\b)" + NotFeatureState;
     const string DumpCaptured = @"\bcrash[ \t-]+(?:dumps?|reports?)[ \t:=]+(?:(?:was|has been)[ \t]+)?(?:written|saved|created|captured|generated)\b";
-    const string GraphicsIncident = @"\b(?:crash|fault|hung|oom|out\s+of\s+memory)\b" + NotFeature;
+    const string GraphicsIncident = @"\b(?:crash(?:es)?|faults?|hung|oom|out\s+of\s+memory)\b" + NotFeature;
+    // Suppress only the absent incident, not independent evidence in the same
+    // line. In particular a zero counter must not hide a later device error.
+    const string IncidentName = @"(?:crash(?:es)?(?:[ \t-]+(?:dumps?|reports?))?|(?:page[ \t-]+)?faults?|PageFaultVA|hangs?|oom)";
+    static readonly Regex AbsentIncident = new(
+        @"\b(?:no|none|zero|without|(?<!\.)0+)[ \t]+(?:(?:a|any|GPU|DRED|DX12|D3D12|device)[ \t]+){0,3}" + IncidentName + @"\b|" +
+        @"\b" + IncidentName + @"\b(?:[ \t]+(?:count|total|detected|found|events?))?[ \t]*[:=][ \t]*(?:0+|none|zero)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    static bool HasIncident(Regex pattern, string text)
+    {
+        if (!pattern.IsMatch(text)) return false;
+        string reported = AbsentIncident.Replace(text, " ");
+        return ReferenceEquals(text, reported) || pattern.IsMatch(reported);
+    }
     static readonly Regex AllocationHResult = new(@"\b0x8007000e\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     static readonly Regex VramFaultPattern = new(
         @"\bdevice[ \t]+(?:hung|removed)\b" + NotFeature + "|" +
@@ -225,7 +239,7 @@ public static class CrashTriage
             {
                 if (ModMismatchPattern.IsMatch(failure))
                     return BuildModMismatch(null, [failure], null, null);
-                if (VramFaultPattern.IsMatch(failure))
+                if (HasIncident(VramFaultPattern, failure))
                     return BuildOutOfVram(null, currentTierId, [failure], null, null);
 
                 return new(
@@ -260,7 +274,8 @@ public static class CrashTriage
             : (logLines.Count > 0 ? logLines : engineLines);
         bool hasCrashDump = HasCrashDumpFile(sessionDir);
         bool hasEngineCrashLine = engineLines.Any(HasEngineCrashLine);
-        bool hasModloaderCrashLine = logLines.Any(l => l.Contains(" crash: ", StringComparison.OrdinalIgnoreCase));
+        bool hasModloaderCrashLine = logLines.Any(l => l.Contains(" crash: ", StringComparison.OrdinalIgnoreCase) &&
+            AbsentIncident.Replace(l, " ").Contains(" crash: ", StringComparison.OrdinalIgnoreCase));
         bool hasNativeCrash = evidence?.Fault == true || hasCrashDump || hasEngineCrashLine || hasModloaderCrashLine ||
             (exitCode is { } nativeExit && (uint)nativeExit >= 0xC0000000u);
         var combinedText = string.Join("\n", new[] { statusHints, resultText, string.Join("\n", allSessionLines) }
@@ -289,7 +304,7 @@ public static class CrashTriage
         }
 
         // 3. Out of VRAM / D3D12 device hung / 700AFB (check before exitCode==0 so sandboxed GPU hangs with wrapper exit 0 are caught)
-        if (VramFaultPattern.IsMatch(combinedText))
+        if (HasIncident(VramFaultPattern, combinedText))
         {
             return BuildOutOfVram(exitCode, currentTierId, allSessionLines.Count > 0 ? allSessionLines : [combinedText], sessionId, completedUtc);
         }
@@ -804,7 +819,7 @@ public static class CrashTriage
         HasEngineCrashLine(line) ||
         HasKnownQuitLocation(line) ||
         NativeExceptionCode.IsMatch(line) ||
-        VramFaultPattern.IsMatch(line) ||
+        HasIncident(VramFaultPattern, line) ||
         ModMismatchPattern.IsMatch(line) ||
         RelevantDiagnosticRegex.IsMatch(line);
 

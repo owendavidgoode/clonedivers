@@ -323,8 +323,26 @@ internal static class SanitizerPathFixtures
 
 internal static class SanitizerControlFixtures
 {
-    internal static void CheckJsonEscapes(Action<bool, string> check, Func<string, string> scrub, string marker, string label)
+    static IEnumerable<string> DecoratedKeys()
     {
+        foreach (string name in new[] { "api-key", "api_key", "api.key", "token" })
+            foreach (string escape in new[] { "\u001b7", "\u001b8", "\u001bM", "\u001b7\u001b[31m" })
+                for (int i = 0; i <= name.Length; i++)
+                    yield return name.Insert(i, escape);
+    }
+
+    internal static void CheckJsonEscapes(Action<bool, string> check, Func<string, string> scrub, string marker, string label,
+        bool omitSensitiveLines = false)
+    {
+        foreach (string name in DecoratedKeys())
+        {
+            string json = JsonSerializer.Serialize(new Dictionary<string, string> { [name] = "SampleVal" });
+            string safe = scrub(json);
+            using var doc = omitSensitiveLines ? null : JsonDocument.Parse(safe);
+            check(doc == null ? safe == "[sensitive line omitted]" :
+                doc.RootElement.EnumerateObject().Single().Value.GetString() == "[redacted-credential]",
+                $"{label} masks ESC-decorated JSON property in {json}");
+        }
         // The four digits of a JSON escape must never count toward a 17-digit ID.
         foreach (var (json, expected) in new[]
         {
@@ -371,6 +389,8 @@ internal static class SanitizerControlFixtures
         string secret = linux ? "[sensitive line omitted]" : "[redacted-credential]";
         const string steam = "76561198012345678";
         const string hex = "78abcdef0123456789abcdef0123456789abcdef";
+        foreach (string name in DecoratedKeys())
+            yield return (name + "=SampleVal", secret, secret);
         for (int i = 0; i < steam.Length; i++)
             yield return ("id=" + steam.Insert(i, "\u001b"), "id=" + id, "id=" + id);
         for (int i = 0; i < hex.Length; i++)
@@ -414,6 +434,10 @@ internal static class SanitizerControlFixtures
             ("to\u001bken\u001b:SampleVal", secret),
             ("tok\u001b7en=SampleVal", secret),
             ("tok\u001b8en=SampleVal", secret),
+            ("--api.\u001b7key SampleVal", secret),
+            ("--\u001b7token SampleVal", secret),
+            ("--token\u001b8 SampleVal", secret),
+            ("api_\u001b8key: SampleVal", secret),
             ("args:--secret SampleVal", linux ? secret : "args:" + secret),
             ("env:--password SampleVal", linux ? secret : "env:" + secret),
             ("cmd=--secret SampleVal", linux ? secret : "cmd=" + secret),

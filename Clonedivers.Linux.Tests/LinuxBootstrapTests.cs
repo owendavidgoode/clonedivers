@@ -61,7 +61,8 @@ internal static class LinuxBootstrapTests
                 doc.RootElement.GetProperty("dir").GetString() == expected,
                 "Linux preserves unwrapped media type before a semicolon and line break");
         }
-        SanitizerControlFixtures.CheckJsonEscapes(check, s => LinuxSupport.Redact(s, otherHome), "[Steam ID]", "Linux text");
+        SanitizerControlFixtures.CheckJsonEscapes(check, s => LinuxSupport.Redact(s, otherHome), "[Steam ID]", "Linux text",
+            omitSensitiveLines: true);
         SanitizerControlFixtures.CheckJsonEscapes(check, s => LinuxSupport.RedactJsonDocument(s, otherHome), "[Steam ID]", "Linux document");
         foreach (var (input, expected, field) in SanitizerControlFixtures.Cases(linux: true))
         {
