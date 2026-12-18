@@ -348,6 +348,8 @@ internal static class SanitizerControlFixtures
         yield return "api_key\u001b B";
         yield return "password\u001b 7";
         yield return "secret\u001b B";
+        yield return "secret\u001b B\u001b7";
+        yield return "password\u001b B\u001bM\u001b C";
         yield return "tok\u001b Ben\u001b B\u001b 7";
         yield return "tok\u001b]decoration\u0007e\u034Fn";
         yield return "tok\u001b7e\uFE0Fn\u001b";
@@ -475,18 +477,18 @@ internal static class SanitizerControlFixtures
         yield return ("--to\u034Fken\u001b SampleVal", secret, secret);
         yield return ("--token\u001b SampleVal=OtherVal", secret, secret);
         foreach (string key in new[] { "api_key", "password", "secret", "--access-token" })
-        foreach (string escape in new[] { "\u001b B", "\u001b 7", "\u001b B\u001b 7" })
+        foreach (string escape in new[] { "\u001b B", "\u001b 7", "\u001b B\u001b 7", "\u001b B\u001b7", "\u001b B\u001bM\u001b C" })
         foreach (string delimiter in new[] { "=", ": ", " = " })
             yield return (key + escape + delimiter + "SampleVal", secret, secret);
         foreach (string flag in new[] { "--secret", "-password", "--client-secret", "--tok\u001b Ben" })
-        foreach (string suffix in new[] { "\u001b B ", "\u001b 7\t", "\u001b B\u001b 7  " })
+        foreach (string suffix in new[] { "\u001b B ", "\u001b 7\t", "\u001b B\u001b 7  ", "\u001b B\u001b7 " })
             yield return (flag + suffix + "SampleVal", secret, secret);
         foreach (string flag in new[] { "--format", "-f", "/format" })
             yield return (flag + "\u001b e-ticket ready", flag + " e-ticket ready", flag + " e-ticket ready");
         foreach (string flag in new[] { "--format", "--file", "--mode", "--output", "--sort", "--filter", "--type", "--status" })
-        foreach (string argument in new[] { "123.ticket", "e-ticket", "e_ticket", "B-report.ticket", "Bfoo_ticket", "B.ticket" })
+        foreach (string argument in new[] { "123.ticket", "e-ticket", "e_ticket", "B-report.ticket", "Bfoo_ticket", "B.ticket", "e_\u001b7ticket" })
         {
-            string expected = $"{flag} {argument} ready";
+            string expected = $"{flag} {argument.Replace("\u001b", "")} ready";
             yield return ($"{flag}\u001b {argument} ready", expected, expected);
         }
         foreach (string qualifier in new[] { "client", "api", "auth", "private", "secret", "bearer", "session",
@@ -494,7 +496,11 @@ internal static class SanitizerControlFixtures
                      "admin", "encryption", "csrf", "sync", "reset", "deploy", "upload", "invite", "verify",
                      "registry", "steam", "discord", "github", "CLIENT" })
             yield return ($"--{qualifier}\u001b B-secret SampleVal", secret, secret);
-        foreach (string split in new[] { "cli\u001b7ent\u001b B-secret", "cli\u001b7\u001b8ent\u001b B_secret",
+        foreach (string split in new[] { "oauth2\u001b B_secret", "oauth2\u001b B-token", "OAUTH2\u001b B_\u001b7secret",
+                     "oauth2\u001b B\u001b7_secret", "clien\u001bt\u001b B-secret", "client\u001b B\u001b_secret",
+                     "client\u001b B-\u001b7secret", "client\u001b B_\u001bM\u001b7secret",
+                     "client\u001b B-\u001b7\u001b Csecret", "client-\u001b B\u001b7secret",
+                     "cli\u001b7ent\u001b B-secret", "cli\u001b7\u001b8ent\u001b B_secret",
                      "cl\u001bi\u001bMent\u001b B-secret", "cli\u001b7e\u0301nt\u001b B-secret",
                      "client\u001b B_secret", "client-\u001b 7secret", "client\u001b B-se\u001b Bcret",
                      "api_\u001b Bkey", "auth\u001b B-ticket", "access\u001b B\u001b C-token",

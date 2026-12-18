@@ -296,6 +296,9 @@ static class SupportCollectionDiagnosticsTests
             "GPU: no out of memory errors", "GPU: out of memory errors: 0", "GPU: no out of video memory errors",
             "DX12: device removed: false", "DX12: device removed detected=false", "DXGI: device hung: no",
             "DX12: no device removed errors", "GPU: no DXGI_ERROR_DEVICE_HUNG", "GPU: no 0x8007000E",
+            "DX12: device not removed", "DX12: device was not removed", "GPU: device never hung",
+            "GPU: No crash or page fault detected", "DRED: no page fault or GPU crash detected",
+            "GPU: neither crash nor page fault detected", "GPU: no crash or hang or page fault detected",
             "GPU crash report available", "DX12: GPU crash reporting supported", "DX12: using default adapter" })
         {
             File.WriteAllText(console, config);
@@ -325,6 +328,20 @@ static class SupportCollectionDiagnosticsTests
             check(CrashTriage.ReadBoundedModloaderEvidence(folder).SequenceEqual(new[] { header.Replace("\0", ""), "DXGI_ERROR_DEVICE_HUNG" }),
                 "UTF-8 line boundaries survive localized text and NULs " + header.Length);
         }
+        foreach (string first in new[] { "OK\0\n", "OK\n\0", "OK\0\r\n", "OK\0\nOK\0\nOK\0\nOK\0\n" })
+        {
+            File.WriteAllBytes(log, Encoding.UTF8.GetBytes(first + "GPU crash detected"));
+            check(CrashTriage.ReadBoundedModloaderEvidence(folder).LastOrDefault() == "GPU crash detected" &&
+                CrashTriage.AnalyzeLastSession(root, null).Kind == CrashKind.OutOfVram,
+                "NUL next to a UTF-8 line break preserves crash evidence " + JsonSerializer.Serialize(first));
+        }
+        foreach (int split in new[] { 1, 2 })
+        {
+            string header = "OK\0\n" + new string('x', 508 - split) + "界";
+            File.WriteAllBytes(log, Encoding.UTF8.GetBytes(header + "\nGPU crash detected"));
+            check(CrashTriage.ReadBoundedModloaderEvidence(folder).LastOrDefault() == "GPU crash detected",
+                $"UTF-8 head probe ending {split} bytes into a scalar preserves crash evidence");
+        }
         foreach (var encoding in new Encoding[] { new UnicodeEncoding(false, false), new UnicodeEncoding(true, false) })
         {
             string cjk = new string('界', 18) + "上" + new string('故', 18) + "上";
@@ -348,6 +365,8 @@ static class SupportCollectionDiagnosticsTests
                 "BOM-less Latin-1 UTF-16 retains text and GPU diagnosis " + encoding.WebName);
         }
         foreach (string fault in new[] { "GPU: no out of memory errors; DXGI_ERROR_DEVICE_HUNG", "GPU: out of memory",
+            "GPU: no crash or page fault detected; GPU crash detected", "DX12: device not removed; DXGI_ERROR_DEVICE_HUNG",
+            "GPU: no crash detected, page fault detected", "DX12: device removed", "GPU: crash or page fault detected",
             "DX12: device removed: false; GPU crash detected", "DX12: device removed: true",
             "DX12: page fault", "D3D12 OOM", "DXGI: device removed", "DX12: fa\u001b(Bult",
             "DX\u001b\0[31mGI_ERROR_DEVICE_HUNG", "D3D12CreateDevice failed: E_OUTOFMEMORY",

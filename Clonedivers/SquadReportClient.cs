@@ -3318,12 +3318,15 @@ public sealed class SquadReportClient
         return starts[^1];
     }
 
+    static bool IsShortKeyFinal(char c) => char.IsAsciiLetterOrDigit(c) || c == '_';
+
     static int SkipOptionEscapes(ReadOnlySpan<char> text, int offset)
     {
         while (offset < text.Length && text[offset] == '\x1B')
         {
+            if (IsDesignation(text, offset)) { offset += 3; continue; }
             offset++;
-            if (offset < text.Length && (char.IsAsciiLetterOrDigit(text[offset]) || text[offset] == '_'))
+            if (offset < text.Length && IsShortKeyFinal(text[offset]))
                 offset++;
         }
         return offset;
@@ -3431,12 +3434,36 @@ public sealed class SquadReportClient
     static bool IsDesignation(ReadOnlySpan<char> text, int i) =>
         i >= 0 && i + 2 < text.Length && text[i] == '\x1B' && text[i + 1] == ' ' && text[i + 2] is >= '0' and <= '~';
 
+    // Match the same mixed run as SkipOptionEscapes, working backwards
+    // from a confirmed suffix. Never cross a literal space or a delimiter.
+    static int BeforeOptionEscapes(ReadOnlySpan<char> prefix)
+    {
+        int end = prefix.Length;
+        while (end > 0)
+        {
+            if (IsDesignation(prefix, end - 3)) end -= 3;
+            else if (end >= 2 && prefix[end - 2] == '\x1B' && IsShortKeyFinal(prefix[end - 1])) end -= 2;
+            else if (prefix[end - 1] == '\x1B') end--;
+            else break;
+        }
+        return end;
+    }
+
     static int QualifierStart(ReadOnlySpan<char> prefix)
     {
         // Read only the component adjoining the separator. Ignore the same
         // decorations as in the suffix, without enumerating escape combinations.
         Span<char> name = prefix.Length <= 128 ? stackalloc char[prefix.Length] : new char[prefix.Length];
         int start = prefix.Length, used = name.Length;
+        // A version belongs to the qualifier (OAuth2), never to a separate
+        // filename after ESC SP. Otherwise retain ambiguous short commands
+        // for the matcher: the final letter in "clien ESC t" may be literal.
+        int version = BeforeOptionEscapes(prefix);
+        if (version > 0 && char.IsAsciiDigit(prefix[version - 1]))
+        {
+            start = version;
+            while (start > 0 && char.IsAsciiDigit(prefix[start - 1])) start--;
+        }
         while (start > 0)
         {
             if (IsDesignation(prefix, start - 3)) { start -= 3; continue; }
@@ -3464,12 +3491,17 @@ public sealed class SquadReportClient
     // (e.g. "23." in "--file ESC 123.ticket") to reach a later match.
     static int SplitKeyStart(ReadOnlySpan<char> prefix, bool option)
     {
-        int right = prefix.Length;
-        while (IsDesignation(prefix, right - 3)) right -= 3;
+        int right = BeforeOptionEscapes(prefix);
         if (right == 0) return option ? 0 : prefix.Length; // '/' lies outside the token.
-        if (prefix[right - 1] is not ('-' or '_' or '.')) return prefix.Length;
-        int qualifier = QualifierStart(prefix[..(right - 1)]);
-        return qualifier >= 0 ? qualifier : right;
+        if (prefix[right - 1] is '-' or '_' or '.')
+        {
+            int qualifier = QualifierStart(prefix[..(right - 1)]);
+            return qualifier >= 0 ? qualifier : right;
+        }
+        // ESC _ can also be a bare ESC before a literal key separator.
+        if (prefix[right..].IndexOf("\x1B_") < 0) return prefix.Length;
+        int start = QualifierStart(prefix[..right]);
+        return start >= 0 ? start : prefix.Length;
     }
 
     // Delay joining incomplete fragments until they form a credential. Each
@@ -3498,9 +3530,7 @@ public sealed class SquadReportClient
                 offset += starts.Length;
             }
 
-            int tail = boundary;
-            if (match >= 0)
-                while (IsDesignation(word, tail)) tail += 3;
+            int tail = match >= 0 ? SkipOptionEscapes(word, boundary) : boundary;
             // A qualifier can itself be a credential ("--secret ESC B-token").
             // Give the next fragment a chance to complete the compound name.
             if (match >= 0 && option && tail < word.Length && word[tail] is '-' or '_' or '.' &&

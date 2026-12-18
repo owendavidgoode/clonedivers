@@ -46,6 +46,22 @@ public static class CrashTriage
 {
     public const int MaxLogTailBytes = 64 * 1024;
 
+    static bool IsUtf8Probe(ReadOnlySpan<byte> sample, bool tail)
+    {
+        // The bounded tail may start inside a scalar, and either probe may
+        // end before the writer has supplied the final continuation byte.
+        if (tail)
+            for (int i = 0; i < 3 && !sample.IsEmpty && (sample[0] & 0xc0) == 0x80; i++)
+                sample = sample[1..];
+        while (!sample.IsEmpty)
+        {
+            var status = Rune.DecodeFromUtf8(sample, out _, out int width);
+            if (status != OperationStatus.Done) return status == OperationStatus.NeedMoreData;
+            sample = sample[width..];
+        }
+        return true;
+    }
+
     static Encoding LogEncoding(FileStream file, long length, out int bom)
     {
         file.Position = 0;
@@ -61,9 +77,14 @@ public static class CrashTriage
         {
             int even = 0, odd = 0, pairs = 0;
             int leCjk = 0, beCjk = 0, leBreaks = 0, beBreaks = 0;
+            int leRun = 0, beRun = 0, leLongest = 0, beLongest = 0;
             for (int i = 1; i < head.Length; i += 2)
             {
                 byte a = head[i - 1], b = head[i];
+                leRun = b == 0 && a is >= 32 and <= 126 ? leRun + 1 : 0;
+                beRun = a == 0 && b is >= 32 and <= 126 ? beRun + 1 : 0;
+                leLongest = Math.Max(leLongest, leRun);
+                beLongest = Math.Max(beLongest, beRun);
                 if (a == 0 && b == 0) continue;
                 pairs++;
                 if (a == 0) even++;
@@ -75,15 +96,16 @@ public static class CrashTriage
             }
             // A low byte of 0x0A in 上 is not a newline. Localized logs can
             // have just one real line break or a short ASCII error code.
-            // Ordinary UTF-8 letters can also look like CJK high bytes, so
-            // require a clear lane preference for ambiguous samples.
+            // Ordinary UTF-8 letters can also look like CJK high bytes. If the
+            // sample is valid UTF-8, require a run of aligned UTF-16 text too:
+            // an isolated NUL beside a line break is not enough.
             if (pairs >= 8 && Math.Max(leCjk, beCjk) >= pairs / 2)
             {
-                bool utf8 = System.Text.Unicode.Utf8.IsValid(head);
+                bool utf8 = IsUtf8Probe(head, probe != 0);
                 if (leCjk >= pairs / 2 && (leBreaks > beBreaks || (odd >= 4 && odd > 2 * even)) &&
-                    (!utf8 || leCjk + odd > beCjk + even + pairs / 4)) return Encoding.Unicode;
+                    (!utf8 || (leLongest >= 4 && leCjk + odd > beCjk + even + pairs / 4))) return Encoding.Unicode;
                 if (beCjk >= pairs / 2 && (beBreaks > leBreaks || (even >= 4 && even > 2 * odd)) &&
-                    (!utf8 || beCjk + even > leCjk + odd + pairs / 4)) return Encoding.BigEndianUnicode;
+                    (!utf8 || (beLongest >= 4 && beCjk + even > leCjk + odd + pairs / 4))) return Encoding.BigEndianUnicode;
             }
             // Require consistent page-zero code units, not one byte at the edge of a NUL pad.
             if (odd >= 4 && odd > pairs / 2 && odd > 2 * even) return Encoding.Unicode;
@@ -193,9 +215,12 @@ public static class CrashTriage
     const string StatusEnd = @"(?=[ \t]*(?:$|\.(?!\d)|[\r\n,;|)\]}!]))";
     const string NegativeValue = @"(?:0+|false|no|none|null|n/a|off|disabled|zero)" + StatusEnd;
     const string NegatedVerb = @"(?:(?:was|is)[ \t]+)?(?:not|never)[ \t]+" + IncidentVerb;
+    const string QualifiedIncident = @"(?:(?:a|any|GPU|DRED|DX12|D3D12|device|" + IndexPrefix +
+        @"[0-9]+)[ \t]+){0,3}" + IncidentName + @"\b";
     static readonly Regex AbsentIncident = new(
-        @"\b(?:no|none|zero|without|(?<!\.|" + IndexPrefix + @")0+)[ \t]+" +
-        @"(?:(?:a|any|GPU|DRED|DX12|D3D12|device|" + IndexPrefix + @"[0-9]+)[ \t]+){0,3}" + IncidentName + @"\b|" +
+        // Negation applies to coordinated incidents, not a later clause.
+        @"\b(?:no|none|zero|without|not|never|neither|(?<!\.|" + IndexPrefix + @")0+)[ \t]+" +
+        QualifiedIncident + @"(?:[ \t]+(?:or|nor)[ \t]+" + QualifiedIncident + @")*|" +
         // A predicate takes an explicit value. "detected, no dump" is affirmative.
         @"\b" + IncidentName + @"\b(?:[ \t]+" + IncidentVerb + @"[ \t]*[:=][ \t]*" + NegativeValue + "|" +
         @"(?:[ \t]+(?:count|total|events?))?(?:(?:[ \t]*[:=-][ \t]*|[ \t]+)(?:" + NegatedVerb + "|" + NegativeValue +
