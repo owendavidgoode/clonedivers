@@ -19,6 +19,25 @@ internal static class CrashTriageTests
                 && result.ShouldUploadCrash == crash, label);
         }
 
+        var console = Path.Combine(session.CreateSubdirectory("engine-logs").FullName, "console.txt");
+        foreach (string line in new[] { "[Crash] stack exhausted", "[Crash]", "Access violation", "Crash report", "c0000005" })
+        foreach (string ending in new[] { "\n\0", "\r\n\0", "\n\0\0\0", "\n\0O\0K\0" })
+        {
+            File.WriteAllBytes(console, Encoding.UTF8.GetBytes("\n" + line + ending));
+            var result = CrashTriage.AnalyzeLastSession(root.FullName, null);
+            check(CrashTriage.ReadBoundedEngineLogTail(session.FullName).FirstOrDefault() == line &&
+                result.Kind == CrashKind.UnexpectedCrash && result.ShouldUploadCrash,
+                $"Padded UTF-8 engine crash {line} before {JsonSerializer.Serialize(ending)}");
+        }
+        File.Delete(console);
+        foreach (string line in new[] { "custom plugin failed", "all clear", "system tasks ready", "x y ok", "plugin unloaded",
+                     "helldivers2.exe+0x626296", "c0000409", "freeze: thread blocked", "pasta required", "ALAMO041" })
+        {
+            File.WriteAllBytes(log, Encoding.UTF8.GetBytes("\n" + line + "\n\0"));
+            check(CrashTriage.ReadBoundedModloaderEvidence(session.FullName).SequenceEqual([line]),
+                $"Padded UTF-8 log line {line}");
+        }
+
         foreach (string text in new[] { "INFO\nGPU OOM\nexiting\n", "exiting\n", "GPU OOM\n", "GPU crash\r\n",
                      "INFO\nGPU OOM\nexiting\r\n", "INFO\nGPU OOM\nexiting\nfinished\n",
                      "A\0B\0C\0D\0E\0\nGPU OOM", "A\0B\0C\0D\0E\0\nGPU OOM\nexiting\n" })
@@ -98,7 +117,8 @@ internal static class CrashTriageTests
             CheckIncident(line + " (count: 0); DXGI_ERROR_DEVICE_HUNG", true);
             CheckIncident($"GPU: no crash{separator}DRED page faults (count: 0)", false);
             CheckIncident($"GPU: no crash{separator}DRED page faults (count: 3)", true);
-            foreach (string field in new[] { ", count=", ",count: ", " ,\ttotal = ", ", events:" })
+            foreach (string field in new[] { ", count=", ",count: ", " ,\ttotal = ", ", events:",
+                         " count=", " count: ", "\ttotal=", " events = ", " count ", " count-" })
             {
                 CheckIncident(line + field + "2", true);
                 CheckIncident(line + field + "0", false);
@@ -107,6 +127,19 @@ internal static class CrashTriageTests
                 CheckIncident($"GPU: no crash{separator}DRED page faults{field}0", false);
             }
         }
+        CheckIncident("GPU: no crash and DRED page faults were detected count=3", true);
+        CheckIncident("GPU: no crash, and DRED page faults were detected count=0", false);
+        foreach (string qualifier in new[] { "", "DRED ", "GPU " })
+        foreach (string auxiliary in new[] { "were", "are", "have been" })
+        {
+            string series = $"GPU: no crashes, hangs, and {qualifier}page faults {auxiliary} detected";
+            CheckIncident(series, false);
+            CheckIncident(series + " during this session.", false);
+            CheckIncident(series + " count=3", true);
+            CheckIncident(series + " count=0", false);
+            CheckIncident(series + " (count=0); DXGI_ERROR_DEVICE_HUNG", true);
+        }
+        CheckIncident("GPU: crash detected, DRED page faults were detected count=0", true);
         CheckIncident("GPU: no crash, page faults, count=2", true);
         CheckIncident("GPU: no crash, page faults, count=0", false);
         CheckIncident("GPU: no crashes, hangs, and page faults were detected, count=2", true);

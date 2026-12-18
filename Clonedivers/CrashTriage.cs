@@ -143,16 +143,22 @@ public static class CrashTriage
     static readonly Regex LogLevel = new(@"\b(?:trace|debug|info|notice|warn(?:ing)?|error|fatal|critical)\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    static bool HasLogEvidence(ReadOnlySpan<byte> sample)
+    // With just a trailing NUL, actual word spacing is stronger evidence
+    // than punctuation between printable bytes of CJK characters.
+    static readonly Regex AsciiProse = new(
+        @"\b[A-Za-z]{2,}[ \t]+[A-Za-z]{2,}\b|\b[A-Za-z0-9]+(?:[ \t]+[A-Za-z0-9]+){2}\b",
+        RegexOptions.CultureInvariant);
+
+    static bool HasLogEvidence(ReadOnlySpan<byte> sample, bool paddedAscii = false)
     {
         // In an otherwise consistent CJK line, even two ASCII-looking
         // fields can be accidental (上海为界 reads as LF + "Nwm:NLu").
         // Break the tie with log syntax, including bracketed GPU labels.
         // Keep NULs intact so the UTF-16 suffix cannot supply a match.
-        Span<char> buffer = stackalloc char[sample.Length]; // at most 512 bytes of input
-        var text = buffer[..Encoding.UTF8.GetChars(sample, buffer)];
-        return LogLevel.IsMatch(text) || VramFaultPattern.IsMatch(text) ||
-            RelevantDiagnosticRegex.IsMatch(text) || ModMismatchPattern.IsMatch(text);
+        string text = Encoding.UTF8.GetString(sample); // at most 512 bytes
+        // Even a negated GPU incident identifies the encoding of a log.
+        return LogLevel.IsMatch(text) || HasDiagnosticMarker(text) ||
+            VramFaultPattern.IsMatch(text) || (paddedAscii && AsciiProse.IsMatch(text));
     }
 
     static Encoding LogEncoding(FileStream file, long length, out int bom)
@@ -220,7 +226,7 @@ public static class CrashTriage
             if (length - file.Position <= 1 && IsNulPaddedAscii(head))
             {
                 if (leBreaks == 1 && leEmbeddedBreaks > 0 && leCjk >= 2 && leCjk == pairs - 1 &&
-                    !HasLogEvidence(head))
+                    !HasLogEvidence(head, paddedAscii: true))
                     return Encoding.Unicode;
                 return Encoding.UTF8;
             }
@@ -378,7 +384,8 @@ public static class CrashTriage
     // A named predicate with its own value is a separate field even after
     // a conjunction. NegativePredicate handles its value independently.
     const string CountLabel = @"(?:count|total|events?)";
-    const string StatusField = @"[ \t]*(?:[(,][ \t]*" + CountLabel + @"[ \t]*)?[:=]";
+    const string CountField = @"(?:[ \t]*[(,][ \t]*|[ \t]+)" + CountLabel + @"\b(?:[ \t]*[:=-]|(?=[ \t]+[0-9]))";
+    const string StatusField = @"(?:[ \t]*[:=]|" + CountField + ")";
     const string JoinedNoun = "(?>" + QualifiedIncident + @")(?![ \t]+" + CountLabel + @"\b|(?:[ \t]+" +
         Predicate + ")?" + StatusField + ")";
     // "or/nor" closes a shared negative list, including standalone codes
@@ -389,8 +396,11 @@ public static class CrashTriage
     // found"), but a new subject with its own verb starts an affirmative clause.
     const string And = @"(?:,[ \t]*|[ \t]+)and[ \t]+";
     const string SharedObservation = IncidentVerb + @"\b(?!" + StatusField + ")";
-    const string NounSeries = @"(?:,[ \t]*" + ListedNoun + ")+" + And + IncidentNoun +
-        @"(?=[ \t]+" + Auxiliary + SharedObservation + ")";
+    // A qualified final noun shares the observation only in the plural.
+    // "and DRED page fault detected" is an independent report.
+    const string SeriesEnd = "(?:" + IncidentNoun + @"(?=[ \t]+" + Auxiliary + SharedObservation + ")|" +
+        IncidentQualifier + IncidentNoun + @"(?<=s)(?=[ \t]+" + PluralAuxiliary + SharedObservation + "))";
+    const string NounSeries = @"(?:,[ \t]*" + ListedNoun + ")+" + And + SeriesEnd;
     // With two nouns a plural verb can link them, but a comma before
     // "and" separates clauses. Only a longer list has an Oxford comma.
     const string SharedPair = @"[ \t]+and[ \t]+" + JoinedNoun + @"(?=[ \t]+" + PluralAuxiliary + SharedObservation + ")";
@@ -1057,13 +1067,15 @@ public static class CrashTriage
         @"(\bcrash:|freeze: (?:the game's clock has not moved|thread\b)|(?<![A-Za-z])(?:errors?|faults?|fail(?:ed|ure|s|ing)?|hung)(?![A-Za-z])|exceptions?(?![A-Za-z])|\bout\s+of\s+memory\b|\b(?:E_OUTOFMEMORY|0x8007000e)\b|\b(?:pasta|passt)\b)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
-    internal static bool IsRelevantDiagnosticLine(string line) =>
+    static bool HasDiagnosticMarker(string line) =>
         HasEngineCrashLine(line) ||
         HasKnownQuitLocation(line) ||
         NativeExceptionCode.IsMatch(line) ||
-        HasIncident(VramFaultPattern, line) ||
         ModMismatchPattern.IsMatch(line) ||
         RelevantDiagnosticRegex.IsMatch(line);
+
+    internal static bool IsRelevantDiagnosticLine(string line) =>
+        HasDiagnosticMarker(line) || HasIncident(VramFaultPattern, line);
 
     internal sealed class PreselectedLogLines(IEnumerable<string> items) : List<string>(items);
 
