@@ -478,10 +478,13 @@ internal static class SanitizerControlFixtures
         foreach (string escape in new[] { "\u001b B", "\u001b 7", "\u001b B\u001b 7" })
         foreach (string delimiter in new[] { "=", ": ", " = " })
             yield return (key + escape + delimiter + "SampleVal", secret, secret);
+        foreach (string flag in new[] { "--secret", "-password", "--client-secret", "--tok\u001b Ben" })
+        foreach (string suffix in new[] { "\u001b B ", "\u001b 7\t", "\u001b B\u001b 7  " })
+            yield return (flag + suffix + "SampleVal", secret, secret);
         foreach (string flag in new[] { "--format", "-f", "/format" })
             yield return (flag + "\u001b e-ticket ready", flag + " e-ticket ready", flag + " e-ticket ready");
         foreach (string flag in new[] { "--format", "--file", "--mode", "--output", "--sort", "--filter", "--type", "--status" })
-        foreach (string argument in new[] { "123.ticket", "e-ticket", "B-report.ticket", "Bfoo_ticket", "B.ticket" })
+        foreach (string argument in new[] { "123.ticket", "e-ticket", "e_ticket", "B-report.ticket", "Bfoo_ticket", "B.ticket" })
         {
             string expected = $"{flag} {argument} ready";
             yield return ($"{flag}\u001b {argument} ready", expected, expected);
@@ -491,7 +494,9 @@ internal static class SanitizerControlFixtures
                      "admin", "encryption", "csrf", "sync", "reset", "deploy", "upload", "invite", "verify",
                      "registry", "steam", "discord", "github", "CLIENT" })
             yield return ($"--{qualifier}\u001b B-secret SampleVal", secret, secret);
-        foreach (string split in new[] { "client\u001b B_secret", "client-\u001b 7secret", "client\u001b B-se\u001b Bcret",
+        foreach (string split in new[] { "cli\u001b7ent\u001b B-secret", "cli\u001b7\u001b8ent\u001b B_secret",
+                     "cl\u001bi\u001bMent\u001b B-secret", "cli\u001b7e\u0301nt\u001b B-secret",
+                     "client\u001b B_secret", "client-\u001b 7secret", "client\u001b B-se\u001b Bcret",
                      "api_\u001b Bkey", "auth\u001b B-ticket", "access\u001b B\u001b C-token",
                      "client\u001b B-\u001b Csecret", "cli\u001b Bent-secret", "cli\u0301ent\u001b B-secret",
                      "client\u001b B\u0301-secret", "client\u001b B\u0301-se\u001b Bcret" })

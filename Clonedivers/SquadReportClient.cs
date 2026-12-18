@@ -3435,21 +3435,29 @@ public sealed class SquadReportClient
     {
         // Read only the component adjoining the separator. Ignore the same
         // decorations as in the suffix, without enumerating escape combinations.
-        Span<char> name = stackalloc char[32];
+        Span<char> name = prefix.Length <= 128 ? stackalloc char[prefix.Length] : new char[prefix.Length];
         int start = prefix.Length, used = name.Length;
         while (start > 0)
         {
             if (IsDesignation(prefix, start - 3)) { start -= 3; continue; }
             Rune.DecodeLastFromUtf16(prefix[..start], out var rune, out int width);
-            if (rune.IsAscii && char.IsAsciiLetterOrDigit((char)rune.Value))
-            {
-                if (used == 0) return -1;
+            if (rune.Value == '\x1B' || (rune.IsAscii && char.IsAsciiLetterOrDigit((char)rune.Value)))
                 name[--used] = (char)rune.Value;
-            }
-            else if (!IsKeyMark(rune) && rune.Value != '\x1B') break;
+            else if (!IsKeyMark(rune)) break;
             start -= width;
         }
-        return CredentialQualifiers.Contains(name[used..].ToString()) ? start : -1;
+        name = name[used..];
+        if (!name.Contains('\x1B')) return CredentialQualifiers.Contains(name.ToString()) ? start : -1;
+        // Resolve short commands independently at each site, just as for
+        // the credential suffix. Require the entire component to match.
+        foreach (string qualifier in CredentialQualifiers)
+        {
+            int end = name.Length;
+            int found = FindEscapedSuffix(name, qualifier, ref end);
+            if (found >= 0 && end == name.Length && SkipOptionEscapes(name[..found], 0) == found)
+                return start;
+        }
+        return -1;
     }
 
     // Work backwards from the actual suffix. Never bridge arbitrary text
@@ -3460,15 +3468,8 @@ public sealed class SquadReportClient
         while (IsDesignation(prefix, right - 3)) right -= 3;
         if (right == 0) return option ? 0 : prefix.Length; // '/' lies outside the token.
         if (prefix[right - 1] is not ('-' or '_' or '.')) return prefix.Length;
-        int left = right - 1;
-        int qualifier = QualifierStart(prefix[..left]);
-        if (qualifier >= 0) return qualifier;
-        if (prefix[left] == '_')
-        {
-            while (IsDesignation(prefix, left - 3)) left -= 3;
-            return left;
-        }
-        return right;
+        int qualifier = QualifierStart(prefix[..(right - 1)]);
+        return qualifier >= 0 ? qualifier : right;
     }
 
     // Delay joining incomplete fragments until they form a credential. Each
@@ -3511,9 +3512,9 @@ public sealed class SquadReportClient
 
             if (match >= 0 || gap < 0)
             {
-                // A run of designations immediately before '=' or ':' (or
-                // the end of a JSON key) belongs to the completed key.
-                bool last = gap < 0 || (assignment && tail == word.Length);
+                // Drop trailing designations only when an assignment, JSON
+                // property boundary or separate CLI argument follows them.
+                bool last = gap < 0 || (tail == word.Length && (assignment || (option && hasArgument)));
                 bool key = match >= 0 && (last ? assignment || (option && hasArgument) : option);
                 if (key && marked)
                 {

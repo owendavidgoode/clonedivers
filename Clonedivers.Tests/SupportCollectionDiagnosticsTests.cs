@@ -293,6 +293,9 @@ static class SupportCollectionDiagnosticsTests
             "GPU crash occurred: no)", "GPU crash: null]", "GPU crash: off}",
             "GPU crash: no.", "DRED: page fault count: 0.", "GPU crash detected: false!",
             "DRED: page fault = false", "GPU crash, n/a", "GPU crash false", "GPU crash count: not reported",
+            "GPU: no out of memory errors", "GPU: out of memory errors: 0", "GPU: no out of video memory errors",
+            "DX12: device removed: false", "DX12: device removed detected=false", "DXGI: device hung: no",
+            "DX12: no device removed errors", "GPU: no DXGI_ERROR_DEVICE_HUNG", "GPU: no 0x8007000E",
             "GPU crash report available", "DX12: GPU crash reporting supported", "DX12: using default adapter" })
         {
             File.WriteAllText(console, config);
@@ -316,15 +319,37 @@ static class SupportCollectionDiagnosticsTests
             File.WriteAllText(log, benign);
             check(CrashTriage.AnalyzeLastSession(root, null).Kind == CrashKind.Clean, "GPU substring stays benign " + benign);
         }
+        foreach (string header in new[] { "上报错误上报", "ordinary lowercase message\0", "a\0b\0c\0d\0e\0f\0" })
+        {
+            File.WriteAllBytes(log, Encoding.UTF8.GetBytes(header + "\nDXGI_ERROR_DEVICE_HUNG"));
+            check(CrashTriage.ReadBoundedModloaderEvidence(folder).SequenceEqual(new[] { header.Replace("\0", ""), "DXGI_ERROR_DEVICE_HUNG" }),
+                "UTF-8 line boundaries survive localized text and NULs " + header.Length);
+        }
         foreach (var encoding in new Encoding[] { new UnicodeEncoding(false, false), new UnicodeEncoding(true, false) })
         {
+            string cjk = new string('界', 18) + "上" + new string('故', 18) + "上";
+            const string failure = "DXGI_ERROR_DEVICE_HUNG";
+            foreach (int pad in new[] { 0, 40000 })
+            {
+                string prefix = pad == 0 ? "" : new string('界', pad) + "\n";
+                File.WriteAllBytes(log, [.. encoding.GetBytes(prefix + cjk + "\n" + failure), 0]);
+                check(CrashTriage.ReadBoundedModloaderEvidence(folder).SequenceEqual(new[] { cjk, failure }) &&
+                    CrashTriage.AnalyzeLastSession(root, null).Kind == CrashKind.OutOfVram,
+                    $"CJK-dominated {encoding.WebName} retains only real line breaks at padding {pad}");
+            }
+            string localized = "显卡初始化成功，应用程序已启动。";
+            File.WriteAllBytes(log, encoding.GetBytes(cjk + "\n" + localized));
+            check(CrashTriage.ReadBoundedModloaderEvidence(folder).SequenceEqual(new[] { cjk, localized }),
+                "CJK-only log recognizes its aligned newline " + encoding.WebName);
             var text = new string('\u00e9', 40) + "\nDX\u001b[31mGI_ERROR_DEVICE_HUNG";
             File.WriteAllBytes(log, encoding.GetBytes(text));
             check(CrashTriage.ReadBoundedModloaderTail(folder).First() == text[..40] &&
                 CrashTriage.AnalyzeLastSession(root, null).Kind == CrashKind.OutOfVram,
                 "BOM-less Latin-1 UTF-16 retains text and GPU diagnosis " + encoding.WebName);
         }
-        foreach (string fault in new[] { "DX12: page fault", "D3D12 OOM", "DXGI: device removed", "DX12: fa\u001b(Bult",
+        foreach (string fault in new[] { "GPU: no out of memory errors; DXGI_ERROR_DEVICE_HUNG", "GPU: out of memory",
+            "DX12: device removed: false; GPU crash detected", "DX12: device removed: true",
+            "DX12: page fault", "D3D12 OOM", "DXGI: device removed", "DX12: fa\u001b(Bult",
             "DX\u001b\0[31mGI_ERROR_DEVICE_HUNG", "D3D12CreateDevice failed: E_OUTOFMEMORY",
             "ID3D12Device::CreateCommittedResource failed with 0x8007000E",
             "E_OUTOFMEMORY calling ID3D12Device::CreateHeap", "IDXGISwapChain::Present failed",

@@ -60,12 +60,30 @@ public static class CrashTriage
         for (int probe = 0; ; probe++)
         {
             int even = 0, odd = 0, pairs = 0;
+            int leCjk = 0, beCjk = 0, leBreaks = 0, beBreaks = 0;
             for (int i = 1; i < head.Length; i += 2)
             {
-                if (head[i - 1] == 0 && head[i] == 0) continue;
+                byte a = head[i - 1], b = head[i];
+                if (a == 0 && b == 0) continue;
                 pairs++;
-                if (head[i - 1] == 0) even++;
-                if (head[i] == 0) odd++;
+                if (a == 0) even++;
+                if (b == 0) odd++;
+                if (b is >= 0x4e and <= 0x9f) leCjk++;
+                if (a is >= 0x4e and <= 0x9f) beCjk++;
+                if (b == 0 && a is 10 or 13) leBreaks++;
+                if (a == 0 && b is 10 or 13) beBreaks++;
+            }
+            // A low byte of 0x0A in 上 is not a newline. Localized logs can
+            // have just one real line break or a short ASCII error code.
+            // Ordinary UTF-8 letters can also look like CJK high bytes, so
+            // require a clear lane preference for ambiguous samples.
+            if (pairs >= 8 && Math.Max(leCjk, beCjk) >= pairs / 2)
+            {
+                bool utf8 = System.Text.Unicode.Utf8.IsValid(head);
+                if (leCjk >= pairs / 2 && (leBreaks > beBreaks || (odd >= 4 && odd > 2 * even)) &&
+                    (!utf8 || leCjk + odd > beCjk + even + pairs / 4)) return Encoding.Unicode;
+                if (beCjk >= pairs / 2 && (beBreaks > leBreaks || (even >= 4 && even > 2 * odd)) &&
+                    (!utf8 || beCjk + even > leCjk + odd + pairs / 4)) return Encoding.BigEndianUnicode;
             }
             // Require consistent page-zero code units, not one byte at the edge of a NUL pad.
             if (odd >= 4 && odd > pairs / 2 && odd > 2 * even) return Encoding.Unicode;
@@ -154,15 +172,21 @@ public static class CrashTriage
     const string GraphicsApi = @"(?:D3D12|DX12|DXGI)";
     const string GraphicsContext = @"(?:" + GraphicsApi + @"|\b(?:DRED|GPU|(?:adapter|device|card)[ \t]+#?[0-9]+)\b)";
     const string AllocationError = @"(?:E_OUTOFMEMORY|0x8007000e(?![0-9a-f]))";
+    const string MemoryFailure = @"out[ \t]+of[ \t]+memory";
+    const string VideoMemoryFailure = @"(?:out[ \t]+of[ \t]+(?:video[ \t]+memory|vram)|insufficient[ \t]+vram)";
+    const string DeviceFailure = @"device[ \t]+(?:hung|removed)";
+    const string GraphicsError = @"(?:\bDXGI_ERROR_(?:DEVICE_(?:HUNG|REMOVED|RESET)|DRIVER_INTERNAL_ERROR)\b|0x887a00(?:05|06|07|20)(?![0-9a-f]))";
     // Exclude feature names locally, never the entire line. A completed dump
     // or another independent error on a configuration line is still evidence.
     const string NotFeature = @"(?![ \t-]+(?:dumps?|report(?:s|ing)?|telemetry|handler|tracking|diagnostics|detection|" +
         @"(?:auto[ \t-]?)?breadcrumbs?|extended[ \t]+data|feature)\b)" + NotFeatureState;
     const string DumpCaptured = @"\bcrash[ \t-]+(?:dumps?|reports?)[ \t:=]+(?:(?:was|has been)[ \t]+)?(?:written|saved|created|captured|generated)\b";
-    const string GraphicsIncident = @"\b(?:crash(?:es)?|faults?|hung|oom|out\s+of\s+memory)\b" + NotFeature;
+    const string GraphicsIncident = @"\b(?:crash(?:es)?|faults?|hung|oom|" + MemoryFailure + @")\b" + NotFeature;
     // Suppress only the absent incident, not independent evidence in the same
     // line. In particular a zero counter must not hide a later device error.
-    const string IncidentName = @"(?:crash(?:es)?(?:[ \t-]+(?:dumps?|reports?))?|(?:page[ \t-]+)?faults?|PageFaultVA|hangs?|hung|oom)";
+    const string IncidentName = @"(?:crash(?:es)?(?:[ \t-]+(?:dumps?|reports?))?|(?:page[ \t-]+)?faults?|PageFaultVA|hangs?|hung|oom|" +
+        MemoryFailure + "|" + VideoMemoryFailure + "|" + DeviceFailure + "|" + GraphicsError + "|" + AllocationError +
+        @"|failed|removed)(?:[ \t]+errors?)?";
     // In "GPU 0 crash", 0 identifies hardware. In "GPU: 0 crashes" it counts events.
     const string IndexPrefix = @"\b(?:gpu|adapter|device|card|node|queue|engine|display|index|slot|id)[ \t]+#?";
     const string IncidentVerb = @"(?:detected|found|observed|present|recorded|occurred|reported|seen)";
@@ -186,9 +210,8 @@ public static class CrashTriage
     }
     static readonly Regex AllocationHResult = new(@"\b0x8007000e\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     static readonly Regex VramFaultPattern = new(
-        @"\bdevice[ \t]+(?:hung|removed)\b" + NotFeature + "|" +
-        @"\b(?:DXGI_ERROR_(?:DEVICE_(?:HUNG|REMOVED|RESET)|DRIVER_INTERNAL_ERROR)|" +
-        @"out\s+of\s+video\s+memory|out\s+of\s+vram|insufficient\s+vram)\b|0x887a00(?:05|06|07|20)(?![0-9a-f])|" +
+        @"\b" + DeviceFailure + @"\b" + NotFeature + "|" +
+        GraphicsError + @"|\b" + VideoMemoryFailure + @"\b|" +
         @"\bPageFaultVA\b" + NotFeature + "|" +
         GraphicsContext + @"[^\r\n]{0,80}(?:" + GraphicsIncident + "|" + DumpCaptured + "|" + AllocationError + ")|" +
         GraphicsApi + @"[^\r\n]{0,80}\b(?:failed|removed)\b" + NotFeature + "|" +
@@ -339,8 +362,8 @@ public static class CrashTriage
         }
         // E_OUTOFMEMORY alone is not GPU-specific, but its HRESULT in the
         // session evidence still contradicts a successful wrapper exit.
-        if (exitCode == 0 && !hasNativeCrash && !AllocationHResult.IsMatch(resultText) &&
-            !allSessionLines.Any(line => AllocationHResult.IsMatch(line)))
+        if (exitCode == 0 && !hasNativeCrash && !HasIncident(AllocationHResult, resultText) &&
+            !allSessionLines.Any(line => HasIncident(AllocationHResult, line)))
         {
             return new(
                 Kind: CrashKind.Clean,
