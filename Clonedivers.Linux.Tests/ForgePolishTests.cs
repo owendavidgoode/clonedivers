@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Clonedivers;
 
@@ -294,6 +295,34 @@ internal static class ForgePolishTests
         File.WriteAllText(Path.Combine(install, "app", "app-build.json"), """{"version":"0.5.0-beta","engine":"0.1.58"}""");
         var bridge = Path.Combine(area, "bridge"); File.WriteAllText(bridge, "fixture, never executed");
         var hash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(bridge)));
+
+        var marker = Path.Combine(install, "hellforge-install.json");
+        var original = File.ReadAllBytes(marker);
+        var cache = Path.Combine(prefix, "pfx", "drive_c", "ClonediversLauncher");
+        foreach (var invalid in new[] { "{", """{"schemaVersion":1,"buildId":"other"}""", new string(' ', 65537) + Encoding.UTF8.GetString(original) })
+        {
+            File.WriteAllText(marker, invalid);
+            bool blocked = false;
+            try { LinuxForgePlan.StageNative(install, bridge, hash); }
+            catch (InvalidDataException) { blocked = true; }
+            check(blocked && !Directory.Exists(cache), "Invalid native build marker rejected before staging, size " + invalid.Length);
+        }
+        File.WriteAllBytes(marker, original);
+        bool mismatch = false;
+        try { LinuxForgePlan.StageNative(install, bridge, new string('0', 64)); }
+        catch (InvalidDataException) { mismatch = true; }
+        check(mismatch && !Directory.Exists(cache), "Native staging rejects a changed bridge before cache publication");
+        var staged = LinuxForgePlan.StageNative(install, bridge, hash);
+        check(LinuxForgePlan.StageNative(install, bridge, hash.ToLowerInvariant()) == staged &&
+            File.ReadAllBytes(staged.Bridge).SequenceEqual(File.ReadAllBytes(bridge)), "Native cache identity uses digest bytes independently of hexadecimal case");
+        var invalidTarget = new byte[] { 1, 2 };
+        File.WriteAllBytes(staged.Bridge, invalidTarget);
+        bool damaged = false;
+        try { LinuxForgePlan.StageNative(install, bridge, hash); }
+        catch (InvalidDataException) { damaged = true; }
+        check(damaged && File.ReadAllBytes(staged.Bridge).SequenceEqual(invalidTarget),
+            "Truncated native cache entries fail closed without being overwritten");
+        File.Delete(staged.Bridge);
 
         var aliasUncond = Path.Combine(area, "alias-prefix", "pfx", "drive_c", "Forge");
         var uncondPrefs = new LinuxForgePreferences { InstallRoot = aliasUncond, Mode = "regular" };

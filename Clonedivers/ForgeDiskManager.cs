@@ -19,6 +19,9 @@ public sealed record ForgeDiskAnalysis(
 /// </summary>
 public static class ForgeDiskManager
 {
+    // A volume may report more logical bytes than a signed 64-bit total can represent.
+    internal static long ReportBytes(Int128 bytes) => (long)Int128.Clamp(bytes, 0, long.MaxValue);
+
     static readonly Regex ZipHashPartial = new(@"^\.zip-hashes\.json\.[0-9a-f]{8}\.partial$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     static readonly Regex LauncherExportName = new(@"^(clonedivers|commandos|empire|linux)-[0-9a-f]{32}$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
@@ -37,7 +40,7 @@ public static class ForgeDiskManager
 
     public static ForgeDiskAnalysis Analyze(string? installRoot)
     {
-        if (string.IsNullOrWhiteSpace(installRoot))
+        if (string.IsNullOrWhiteSpace(installRoot) || !Path.IsPathFullyQualified(installRoot))
             return new(0, 0, 0, 0, 0, 0, 0);
 
         string root;
@@ -50,7 +53,11 @@ public static class ForgeDiskManager
         if (IsReparsePoint(root))
             return new(0, 0, 0, 0, 0, 0, 0);
 
-        var cacheRoot = GetCacheRoot(root);
+        string? cacheRoot;
+        try { cacheRoot = GetCacheRoot(installRoot); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
+        { return new(0, 0, 0, 0, 0, 0, 0); }
+        if (cacheRoot == null) return new(0, 0, 0, 0, 0, 0, 0);
         HashSet<string> protectedBackups = [];
         HashSet<string> completedBackups = [];
         bool backupsReadable = cacheRoot != null && TryGetBackupStates(cacheRoot, out protectedBackups, out completedBackups);
@@ -62,10 +69,7 @@ public static class ForgeDiskManager
         long gameCopyBytes = SumDirectoryBytes(Path.Combine(root, "game"));
         long logsBytes = SumDirectoryBytes(Path.Combine(root, "logs"));
 
-        long activePackBytes = 0;
-        long oldBackupsBytes = 0;
-        long downloadCacheBytes = 0;
-        long reclaimableBytes = 0;
+        Int128 activePackBytes = 0, oldBackupsBytes = 0, downloadCacheBytes = 0, reclaimableBytes = 0;
 
         // 1. Inspect <installRoot>/mods (separate active mods from .zip-hashes.*.partial and unregistered *.bak* leftovers)
         var modsRoot = Path.Combine(root, "mods");
@@ -146,7 +150,7 @@ public static class ForgeDiskManager
                         else if (entry is FileInfo bFile)
                         {
                             oldBackupsBytes += bFile.Length;
-                            if (canCleanBackups)
+                            if (canCleanBackups && !protectedBackups.Contains(bFile.FullName))
                                 reclaimableBytes += bFile.Length;
                         }
                     }
@@ -278,15 +282,15 @@ public static class ForgeDiskManager
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
 
-        long totalBytes = checked(gameCopyBytes + activePackBytes + downloadCacheBytes + oldBackupsBytes + logsBytes);
+        long totalBytes = ReportBytes(gameCopyBytes + activePackBytes + downloadCacheBytes + oldBackupsBytes + logsBytes);
         return new ForgeDiskAnalysis(
             GameCopyBytes: gameCopyBytes,
-            ActivePackBytes: activePackBytes,
-            DownloadCacheBytes: downloadCacheBytes,
-            OldBackupsBytes: oldBackupsBytes,
+            ActivePackBytes: ReportBytes(activePackBytes),
+            DownloadCacheBytes: ReportBytes(downloadCacheBytes),
+            OldBackupsBytes: ReportBytes(oldBackupsBytes),
             LogsBytes: logsBytes,
             TotalBytes: totalBytes,
-            ReclaimableBytes: reclaimableBytes);
+            ReclaimableBytes: ReportBytes(reclaimableBytes));
     }
 
     public static Task<long> CleanSafeFilesAsync(string? installRoot, CancellationToken ct = default) =>
@@ -360,9 +364,9 @@ public static class ForgeDiskManager
             return preservedFiles.Any(f => f.StartsWith(prefix, pathComp));
         }
 
+        var cacheRoot = HellForgeCacheLocation.Resolve(installRoot);
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installRoot));
-        FileSafety.RejectLink(root);
-        var cacheRoot = GetCacheRoot(root);
+        FileSafety.RejectLinkedAncestors(root);
         HashSet<string> protectedBackups = [];
         HashSet<string> completedBackups = [];
         bool backupsReadable = cacheRoot != null && TryGetBackupStates(cacheRoot, out protectedBackups, out completedBackups);
@@ -372,7 +376,7 @@ public static class ForgeDiskManager
         var registeredModFolders = GetRegisteredModFolders(root);
         var staleCutoffUtc = DateTime.UtcNow.AddMinutes(-15);
 
-        long freed = 0L;
+        Int128 freed = 0;
 
         // 1. Clean <installRoot>/mods/.unpacked/.zip-hashes.json.*.partial and unregistered *.bak* / *.tmp in mods/
         var modsRoot = Path.Combine(root, "mods");
@@ -414,7 +418,7 @@ public static class ForgeDiskManager
         }
 
         if (cacheRoot == null || !Directory.Exists(cacheRoot) || IsReparsePoint(cacheRoot))
-            return freed;
+            return ReportBytes(freed);
 
         // 2. Clean completed/superseded backups (never non-terminal or transaction-referenced backups; fail-closed on corrupt tx JSON!)
         var backupsDir = Path.Combine(cacheRoot, "backups");
@@ -435,7 +439,7 @@ public static class ForgeDiskManager
                     }
                     else if (entry is FileInfo bFile)
                     {
-                        if (preservedFiles.Contains(Path.GetFullPath(bFile.FullName))) continue;
+                        if (protectedBackups.Contains(bFile.FullName) || preservedFiles.Contains(Path.GetFullPath(bFile.FullName))) continue;
                         if (staleOnly && bFile.LastWriteTimeUtc >= staleCutoffUtc) continue;
                         freed += TryDeleteFile(bFile);
                     }
@@ -593,7 +597,7 @@ public static class ForgeDiskManager
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
 
-        return freed;
+        return ReportBytes(freed);
     }
 
     static HashSet<string> FindReclaimableExports(
@@ -661,8 +665,9 @@ public static class ForgeDiskManager
         protectedPaths = new HashSet<string>(PlatformPaths.Comparer);
         completedPaths = new HashSet<string>(PlatformPaths.Comparer);
         var txDir = Path.Combine(cacheRoot, "transactions");
+        // Exists alone also returns false for inaccessible folders, files and dangling links.
+        if (IsReparsePoint(txDir) || File.Exists(txDir)) return false;
         if (!Directory.Exists(txDir)) return true;
-        if (IsReparsePoint(txDir)) return false;
 
         try
         {
@@ -686,17 +691,17 @@ public static class ForgeDiskManager
                     {
                         if (prop.Name.Equals("Backup", StringComparison.OrdinalIgnoreCase))
                         {
-                            if (prop.Value.ValueKind != JsonValueKind.String) return false;
+                            if (backup != null || prop.Value.ValueKind != JsonValueKind.String) return false;
                             backup = prop.Value.GetString();
                         }
                         else if (prop.Name.Equals("State", StringComparison.OrdinalIgnoreCase))
                         {
-                            if (prop.Value.ValueKind != JsonValueKind.String) return false;
+                            if (state != null || prop.Value.ValueKind != JsonValueKind.String) return false;
                             state = prop.Value.GetString();
                         }
                     }
 
-                    if (string.IsNullOrWhiteSpace(backup)) return false;
+                    if (string.IsNullOrWhiteSpace(backup) || !Path.IsPathFullyQualified(backup)) return false;
                     var normBackup = Path.TrimEndingDirectorySeparator(Path.GetFullPath(backup));
                     // Terminal completed records ("applied" / "restored") provide positive completion evidence;
                     // non-terminal states ("pending", "outcome-unknown", "recovery-needed", missing) — including
@@ -704,7 +709,13 @@ public static class ForgeDiskManager
                     if (state is "applied" or "restored")
                         completedPaths.Add(normBackup);
                     else
+                    {
                         protectedPaths.Add(normBackup);
+                        // An offline cache move retains absolute paths in pending records.
+                        // Protect the corresponding local backup even if an outcome exists.
+                        if (string.Equals(Path.GetFileName(Path.GetDirectoryName(normBackup)), "backups", PlatformPaths.Comparison))
+                            protectedPaths.Add(Path.Combine(cacheRoot, "backups", Path.GetFileName(normBackup)));
+                    }
                 }
                 catch
                 {
@@ -723,8 +734,8 @@ public static class ForgeDiskManager
     static bool IsAnyTransactionLockHeld(string cacheRoot, string? callerOwnedLockPath = null)
     {
         var txDir = Path.Combine(cacheRoot, "transactions");
+        if (IsReparsePoint(txDir) || File.Exists(txDir)) return true;
         if (!Directory.Exists(txDir)) return false;
-        if (IsReparsePoint(txDir)) return true;
         string? normalizedOwned = null;
         if (!string.IsNullOrWhiteSpace(callerOwnedLockPath))
         {
@@ -848,13 +859,15 @@ public static class ForgeDiskManager
     static bool IsReparsePoint(string path)
     {
         try { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
-        catch { return false; }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return true; }
     }
 
     static IEnumerable<FileInfo> EnumerateSafeFiles(string folder)
     {
         if (!Directory.Exists(folder) || IsReparsePoint(folder)) yield break;
-        IEnumerable<FileInfo> files;
+        IEnumerator<FileInfo> files;
         try
         {
             files = new DirectoryInfo(folder).EnumerateFiles("*", new EnumerationOptions
@@ -862,12 +875,17 @@ public static class ForgeDiskManager
                 RecurseSubdirectories = true,
                 AttributesToSkip = FileAttributes.ReparsePoint,
                 IgnoreInaccessible = true
-            });
+            }).GetEnumerator();
         }
         catch { yield break; }
 
-        foreach (var file in files)
-            yield return file;
+        using (files)
+            while (true)
+            {
+                try { if (!files.MoveNext()) yield break; }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { yield break; }
+                yield return files.Current;
+            }
     }
 
     static IReadOnlyList<FileInfo> SafeGetFiles(string folder)
@@ -887,13 +905,13 @@ public static class ForgeDiskManager
 
     static long SumDirectoryBytes(string folder)
     {
-        long sum = 0;
+        Int128 sum = 0;
         foreach (var file in EnumerateSafeFiles(folder))
         {
-            try { sum = checked(sum + file.Length); }
-            catch (IOException) { }
+            try { sum += file.Length; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
-        return sum;
+        return ReportBytes(sum);
     }
 
     static long TryDeleteFile(FileInfo file)
@@ -926,7 +944,7 @@ public static class ForgeDiskManager
             FileSafety.RejectLink(folder);
             if (!Directory.Exists(folder)) return 0L;
 
-            long bytes = 0L;
+            Int128 bytes = 0;
             var dirs = new List<string>();
             var files = new List<FileInfo>();
             var queue = new Queue<string>();
@@ -953,7 +971,7 @@ public static class ForgeDiskManager
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
             }
 
-            return bytes;
+            return ReportBytes(bytes);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
         {

@@ -11,12 +11,154 @@ internal static class StorageTests
     internal static async Task Run(string root, Action<bool, string> check)
     {
         var area = Path.Combine(root, "storage"); Directory.CreateDirectory(area);
+        HostSettings(Path.Combine(area, "host"), check);
+        await InterruptedPack(Path.Combine(area, "pack"), check);
         await StateFuzz(area, check);
         Space(check);
         await Installers(Path.Combine(area, "installers"), check);
         await Appearance(Path.Combine(area, "appearance"), check);
         await ToggleReuse(Path.Combine(area, "toggle"), check);
     }
+    static bool Refuses<T>(Action operation) where T : Exception
+    {
+        try { operation(); return false; }
+        catch (T) { return true; }
+    }
+
+    static void HostSettings(string root, Action<bool, string> check)
+    {
+        var path = HostMutatorConfig.GetFilePath(root);
+        var mods = Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var options = new HostMutatorOptions { HeavySeaf = "heavy" };
+        void Save() => HostMutatorConfig.Write(root, options);
+        foreach (var corrupt in new[] { "", "{", """{"format":1,"Format":1}""", "null", "{}\0", """{"heavySeaf":"bad"}""", new string(' ', 65537) })
+        {
+            File.WriteAllText(path, corrupt);
+            check(Refuses<InvalidDataException>(Save) && File.ReadAllText(path) == corrupt, "Invalid host snapshot preserved, length " + corrupt.Length);
+        }
+        byte[] malformed = [.. "{\"future\":\""u8, 0xff, .. "\"}"u8];
+        File.WriteAllBytes(path, malformed);
+        check(Refuses<InvalidDataException>(Save) && File.ReadAllBytes(path).SequenceEqual(malformed),
+            "Malformed UTF-8 cannot be silently replaced inside an unknown host setting");
+        File.WriteAllText(path, """{"format":1,"heavySeaf":"constant","future":{"level":42}}""", Encoding.UTF8);
+        check(HostMutatorConfig.Read(root).HeavySeaf == "constant", "Host settings accept a UTF-8 BOM");
+        var original = File.ReadAllBytes(path);
+        using (File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            check(Refuses<IOException>(Save), "A locked host file is never treated as missing");
+        File.SetAttributes(path, FileAttributes.ReadOnly);
+        try { check(Refuses<UnauthorizedAccessException>(Save), "Read-only host settings block atomic replacement"); }
+        finally { File.SetAttributes(path, FileAttributes.Normal); }
+        check(original.SequenceEqual(File.ReadAllBytes(path)) && !mods.EnumerateFiles("*.tmp").Any(),
+            "Failed host updates preserve exact bytes and leave no partial files");
+
+        Parallel.For(0, 24, new ParallelOptions { MaxDegreeOfParallelism = 4 }, i =>
+        {
+            HostMutatorConfig.Write(root, options with { HeavySeaf = i % 2 == 0 ? "constant" : "heavy" });
+            if (HostMutatorConfig.Read(root).HeavySeaf is not ("constant" or "heavy"))
+                throw new IOException("Reader observed an incomplete host update");
+        });
+        using var json = JsonDocument.Parse(File.ReadAllBytes(path));
+        check(json.RootElement.GetProperty("future").GetProperty("level").GetInt32() == 42 && !mods.EnumerateFiles("*.tmp").Any(),
+            "Concurrent host snapshots retain unknown nested settings and expose only complete versions");
+    }
+
+    sealed class FailingRead(byte[] source) : MemoryStream(source)
+    {
+        public override int Read(byte[] buffer, int offset, int count) => Position == 0
+            ? base.Read(buffer, offset, Math.Min(count, 3)) : throw new IOException("Injected after three bytes");
+    }
+
+    static async Task InterruptedPack(string area, Action<bool, string> check)
+    {
+        var game = Path.Combine(area, "common", "fixture");
+        var data = Directory.CreateDirectory(Path.Combine(game, "data")).FullName;
+        var planPath = Path.Combine(area, "plan.json");
+        var receipt = Path.Combine(area, "receipt.json");
+        var acf = SteamAcf.AcfPath(game);
+        File.WriteAllText(acf, "\"buildid\" \"101\"");
+        var stamp = File.GetLastWriteTimeUtc(acf);
+        byte[] bytes = Encoding.UTF8.GetBytes("fixture payload");
+        var sha = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        const string name = "a.patch_0";
+        PackFile[] wanted = [
+            new() { Name = name, Size = bytes.Length, Sha256 = sha },
+            new() { Name = name + ".stream", Size = bytes.Length, Sha256 = sha },
+            new() { Name = name + ".gpu_resources", Size = 0, Sha256 = PackFile.EmptySha }
+        ];
+        var donor = Path.Combine(data, name);
+        var stream = donor + ".stream";
+        var gpu = donor + ".gpu_resources";
+        File.WriteAllBytes(donor, bytes);
+        async Task<UpdatePlan> Plan(bool active = true) => Pack.Plan(game, wanted,
+            await Pack.InventoryAsync(game, wanted, new HashCache(), true, null, default), new HashSet<string>(), active);
+        ApplyResult Apply(UpdatePlan plan) => Pack.Apply(game, plan, planPath, "fixture", null, null, "101", verified: true, receiptPath: receipt);
+        ApplyResult? Replay() => Pack.Replay(game, planPath, null, null, receipt);
+        var first = await Plan();
+        var copy = first.Actions.Single(a => a.Op == PlanOp.Copy);
+        using (var failing = new FailingRead(bytes))
+            check(Refuses<IOException>(() => Pack.CopyStaged(failing, copy.To, copy.Size, copy.Sha)) && new FileInfo(copy.To).Length == 3,
+                "Mid-stream failure writes only a staged prefix");
+        var failed = Apply(first);
+        check(failed.Interrupted && failed.VerifiedUtc == null && File.Exists(planPath) && !File.Exists(receipt) &&
+            !File.Exists(stream) && !File.Exists(gpu), "A staged collision prevents publication of every companion");
+        File.WriteAllBytes(copy.To, new byte[bytes.Length]);
+        check(Replay() is { Interrupted: false } && File.ReadAllBytes(stream).SequenceEqual(bytes) && new FileInfo(gpu).Length == 0 &&
+            InstallReceipt.Load(receipt, game)?.MatchesLayout(game) == true, "Replay rejects same-length damaged stages and restores exact zero/nonzero companions");
+
+        var park = await Plan(false);
+        File.WriteAllBytes(stream, bytes[..2]);
+        check(Apply(park).Interrupted && File.Exists(planPath) && !File.Exists(Path.Combine(game, "mods_off", name)),
+            "A companion truncated after inventory cannot be finalized");
+        check(Replay() is { Interrupted: false, TargetActive: false } && !File.Exists(donor),
+            "Park replay uses the verified surviving twin");
+        var restore = await Plan();
+        var oldCheck = Game.IsRunningCheck;
+        int calls = 0;
+        try
+        {
+            Game.IsRunningCheck = () =>
+            {
+                if (++calls == 2)
+                {
+                    File.WriteAllText(acf, "\"buildid\" \"102\"");
+                    File.SetLastWriteTimeUtc(acf, stamp);
+                }
+                return false;
+            };
+            check(Refuses<InvalidOperationException>(() => Apply(restore)) && File.Exists(planPath) && !File.Exists(donor),
+                "A same-timestamp Steam build change before finalization leaves recovery pending");
+        }
+        finally { Game.IsRunningCheck = oldCheck; }
+        var pending = File.ReadAllBytes(planPath);
+        File.Delete(acf);
+        check(Refuses<InvalidOperationException>(() => Replay()) && File.ReadAllBytes(planPath).SequenceEqual(pending),
+            "A missing previously observed Steam manifest is not an offline installation");
+        foreach (var badBuild in new[] { "\"buildid\" \"102\"", "\"buildid\" \"101\"\n\"TargetBuildID\" \"102\"", "truncated" })
+        {
+            File.WriteAllText(acf, badBuild);
+            check(Refuses<InvalidOperationException>(() => Replay()) && pending.SequenceEqual(File.ReadAllBytes(planPath)),
+                "Replay refuses an incompatible Steam build without rewriting the plan");
+        }
+        File.WriteAllText(acf, "\"buildid\" \"101\"");
+        File.SetAttributes(receipt, FileAttributes.ReadOnly);
+        try { check(Refuses<UnauthorizedAccessException>(() => Replay()) && File.Exists(planPath), "A failed receipt commit retains the recovery plan"); }
+        finally { File.SetAttributes(receipt, FileAttributes.Normal); }
+        check(Replay() is { Interrupted: false } && Replay() == null && File.ReadAllBytes(stream).SequenceEqual(bytes) &&
+            new FileInfo(gpu).Length == 0 && !ModFiles.HasStagedFiles(game), "Restore replay commits once after the receipt becomes writable");
+        var noop = await Plan();
+        File.WriteAllText(gpu, "unexpected");
+        check(Apply(noop).Interrupted && File.Exists(planPath) && InstallReceipt.Load(receipt, game)?.MatchesLayout(game) == false,
+            "An empty GPU companion that grew after planning invalidates even a no-op update");
+        check(Replay() is { Interrupted: false } && new FileInfo(gpu).Length == 0,
+            "Replay replaces an unexpected nonempty GPU file with a genuine empty companion");
+        var vanilla = Path.Combine(data, "original.bin");
+        File.WriteAllText(vanilla, "untouched");
+        var invalid = await Plan();
+        invalid.Actions.Add(new(PlanOp.Park, vanilla, Path.Combine(game, "mods_old", "original.bin"), "", 9));
+        check(Refuses<InvalidDataException>(() => Apply(invalid)) && !File.Exists(planPath) && File.ReadAllText(vanilla) == "untouched",
+            "A plan cannot park unrelated files even within a managed folder");
+    }
+
     static async Task StateFuzz(string area, Action<bool, string> check)
     {
         var random = new Random(23003);

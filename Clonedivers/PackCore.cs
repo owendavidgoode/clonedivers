@@ -20,7 +20,7 @@ public static class FileSafety
     public static void ValidateLeaf(string? name)
     {
         if (string.IsNullOrWhiteSpace(name) || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
-            name is "." or ".." || name.EndsWith('.') || name.EndsWith(' ') || Path.IsPathRooted(name) ||
+            name is "." or ".." || name.EndsWith('.') || name.EndsWith(' ') || Path.IsPathRooted(name) || name.IndexOfAny([':', '/', '\\']) >= 0 ||
             Regex.IsMatch(name, @"^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
             throw new InvalidDataException("Invalid file name in pack metadata.");
     }
@@ -40,6 +40,41 @@ public static class FileSafety
         }
         catch (FileNotFoundException) { }
         catch (DirectoryNotFoundException) { }
+    }
+
+    internal static void RejectLinkedAncestors(string directory)
+    {
+        for (var dir = new DirectoryInfo(directory); dir != null; dir = dir.Parent)
+            RejectLink(dir.FullName);
+    }
+
+    internal static void WriteAtomic(string path, byte[] bytes)
+    {
+        var parent = Path.GetDirectoryName(Path.GetFullPath(path))!;
+        RejectLinkedAncestors(parent);
+        RejectLink(path);
+        Directory.CreateDirectory(parent);
+        var temp = Child(parent, $".{Guid.NewGuid():N}.tmp");
+        bool owned = false;
+        try
+        {
+            using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                owned = true;
+                stream.Write(bytes);
+                stream.Flush(flushToDisk: true);
+            }
+            RejectLinkedAncestors(parent);
+            RejectLink(path);
+            if (File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReadOnly) != 0)
+                throw new UnauthorizedAccessException($"Read-only settings or recovery file: {path}");
+            File.Move(temp, path, overwrite: true);
+            owned = false;
+        }
+        finally
+        {
+            if (owned) File.Delete(temp);
+        }
     }
 
     public static string Child(string folder, string name)
@@ -66,9 +101,15 @@ public static class FileSafety
     {
         if (files is null || files.Count == 0) throw new InvalidDataException("The recovery target contains no files.");
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var sizes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        long total = 0;
         foreach (var file in files)
         {
             ValidateFile(file);
+            if (file.Size > long.MaxValue - total) throw new InvalidDataException("Recovery target is too large.");
+            total += file.Size;
+            if (!sizes.TryAdd(file.Sha256, file.Size) && sizes[file.Sha256] != file.Size)
+                throw new InvalidDataException("Conflicting sizes for the same pack digest.");
             if (!seen.Add(file.Name)) throw new InvalidDataException("Duplicate file name in recovery target.");
         }
     }
@@ -574,10 +615,7 @@ public sealed class HashCache
     {
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            var tmp = path + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(this));
-            File.Move(tmp, path, overwrite: true);
+            FileSafety.WriteAtomic(path, JsonSerializer.SerializeToUtf8Bytes(this));
         }
         catch { /* the cache is a convenience; losing it costs one re-hash */ }
     }
@@ -625,10 +663,13 @@ public sealed class ApplyResult
 
 sealed class PlanFile
 {
+    [System.Text.Json.Serialization.JsonRequired]
     public int Format { get; set; } = 2;
     public string PackVersion { get; set; } = "";
     public string? GameBuild { get; set; }
+    public string? ObservedSteamBuild { get; set; }
     public Dictionary<string, bool>? Options { get; set; }
+    [System.Text.Json.Serialization.JsonRequired]
     public bool TargetActive { get; set; } = true;
     public string? TextureProfile { get; set; }
     public bool Verified { get; set; }
@@ -1022,7 +1063,7 @@ public static class Pack
         var off = Path.Combine(gameDir, ModFiles.OffFolder);
         var old = Path.Combine(gameDir, OldFolder);
         var wantedSizes = wanted.Where(f => f.Size > 0).Select(f => f.Size).ToHashSet();
-        var need = wanted.GroupBy(f => f.Sha256).ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+        var need = wanted.GroupBy(f => f.Sha256, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
 
         var found = new List<LocalFile>();
         var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1105,7 +1146,7 @@ public static class Pack
         await HashBatch(first, wantedSizes.Contains);
 
         // Lazy mods_old: only sizes of shas that data\ / mods_off\ could not fully cover.
-        var have = found.Where(f => f.Sha is not null).GroupBy(f => f.Sha!).ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+        var have = found.Where(f => f.Sha is not null).GroupBy(f => f.Sha!, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
         var shortSizes = wanted.Where(f => f.Size > 0 && need[f.Sha256] > (have.TryGetValue(f.Sha256, out var h) ? h : 0)).Select(f => f.Size).ToHashSet();
         if (shortSizes.Count > 0)
         {
@@ -1148,7 +1189,7 @@ public static class Pack
         // 1. In place: right name, right bytes, already in data\.
         var byName = local.Where(l => l.Where == (targetActive ? LocalWhere.Data : LocalWhere.Off)).GroupBy(l => l.Name, PlatformPaths.Comparer).ToDictionary(g => g.Key, g => g.First(), PlatformPaths.Comparer);
         foreach (var e in wanted)
-            if (byName.TryGetValue(e.Name, out var l) && string.Equals(l.Sha, e.Sha256, StringComparison.OrdinalIgnoreCase) && !used.Contains(l))
+            if (byName.TryGetValue(e.Name, out var l) && l.Size == e.Size && string.Equals(l.Sha, e.Sha256, StringComparison.OrdinalIgnoreCase) && !used.Contains(l))
             { used.Add(l); source[e] = l.Path; inPlace.Add(e); plan.InPlaceCount++; }
 
         // 2. Keep by rename: any other local copy of the same bytes, preferring data\, then mods_off\, mods_old\, staged.
@@ -1158,7 +1199,7 @@ public static class Pack
         {
             if (!candidates.TryGetValue(e.Sha256, out var q)) continue;
             LocalFile? pick = null;
-            while (q.Count > 0) { var c = q.Dequeue(); if (!used.Contains(c)) { pick = c; break; } }
+            while (q.Count > 0) { var c = q.Dequeue(); if (c.Size == e.Size && !used.Contains(c)) { pick = c; break; } }
             if (pick is null) continue;
             used.Add(pick);
             var to = Staged(e.Name);
@@ -1226,19 +1267,19 @@ public static class Pack
         string? gameBuild = null, Dictionary<string, bool>? options = null, string? textureProfile = null, bool verified = false, string? receiptPath = null)
     {
         FileSafety.ValidateTargets(plan.TargetFiles);
+        FileSafety.RejectLinkedAncestors(gameDir);
+        var installedBuild = SteamAcf.CheckForApply(gameDir, gameBuild);
         foreach (var action in plan.Actions) ValidateActionPaths(gameDir, action.Op, action.From, action.To);
         FileSafety.RejectLink(planPath); FileSafety.RejectLink(planPath + ".tmp");
-        var pf = new PlanFile { PackVersion = packVersion, GameBuild = gameBuild, Options = options, TargetFiles = plan.TargetFiles,
+        var pf = new PlanFile { PackVersion = packVersion, GameBuild = gameBuild, ObservedSteamBuild = installedBuild, Options = options, TargetFiles = plan.TargetFiles,
             TargetActive = plan.TargetActive, TextureProfile = textureProfile, Verified = verified,
             GameDir = gameDir, Actions = plan.Actions.Select(a => new PlanFileAction { Op = a.Op.ToString(), From = a.From, To = a.To, Sha = a.Sha, Size = a.Size }).ToList() };
-        Directory.CreateDirectory(Path.GetDirectoryName(planPath)!);
-        File.WriteAllText(planPath + ".tmp", JsonSerializer.Serialize(pf, PlanJson));
-        File.Move(planPath + ".tmp", planPath, overwrite: true);
+        FileSafety.WriteAtomic(planPath, JsonSerializer.SerializeToUtf8Bytes(pf, PlanJson));
         if (Game.IsRunning()) throw new InvalidOperationException("Helldivers 2 started while installing. Close it and try again.");
-        var result = Execute(gameDir, pf.Actions, planPath, cache, cachePath);
+        var result = Execute(gameDir, pf, cache, cachePath);
         result.PackVersion = packVersion; result.GameBuild = gameBuild; result.Options = options;
         result.TargetActive = plan.TargetActive; result.TextureProfile = textureProfile; result.GameDir = gameDir;
-        result.VerifiedUtc = verified ? DateTimeOffset.UtcNow : null;
+        result.VerifiedUtc = verified && !result.Interrupted ? DateTimeOffset.UtcNow : null;
         if (!result.Interrupted)
         {
             // Commit durable installed metadata before dropping the recovery target. A crash
@@ -1255,32 +1296,27 @@ public static class Pack
         if (!File.Exists(planPath)) return false;
         try
         {
-            var pf = JsonSerializer.Deserialize<PlanFile>(File.ReadAllText(planPath));
-            return pf is not null && gameDir is not null && SameGame(pf.GameDir, gameDir);
+            FileSafety.RejectLinkedAncestors(Path.GetDirectoryName(Path.GetFullPath(planPath))!);
+            FileSafety.RejectLink(planPath);
+            using var doc = JsonDocument.Parse(File.ReadAllText(planPath));
+            return gameDir != null && doc.RootElement.GetProperty(nameof(PlanFile.GameDir)).GetString() is { } saved &&
+                RecoveryTarget.SameGame(saved, gameDir);
         }
         catch { return false; }
     }
-
-    static bool SameGame(string a, string b) => string.Equals(PlatformPaths.Identity(a), PlatformPaths.Identity(b), StringComparison.Ordinal);
 
     /// <summary>Reconcile the saved target against actual bytes, including already finalized and parked files.
     /// Old action-only plans and missing bytes return null for a fresh manifest-based repair; no old action is replayed blindly.</summary>
     public static ApplyResult? Replay(string gameDir, string planPath, HashCache? cache, string? cachePath, string? receiptPath = null)
     {
-        PlanFile? pf;
-        try { pf = File.Exists(planPath) ? JsonSerializer.Deserialize<PlanFile>(File.ReadAllText(planPath)) : null; }
-        catch { pf = null; }
-        if (pf is null || pf.Format != 2) return null;
-        try
-        {
-            if (!SameGame(pf.GameDir, gameDir)) return null;
-            FileSafety.ValidateTargets(pf.TargetFiles);
-        }
-        catch (Exception ex) when (ex is InvalidDataException or ArgumentException or NotSupportedException) { return null; }
+        var pf = RecoveryTarget.Read(gameDir, planPath);
+        if (pf is null) return null;
+        FileSafety.RejectLinkedAncestors(gameDir);
+        SteamAcf.CheckForApply(gameDir, pf.GameBuild, pf.ObservedSteamBuild);
         if (Game.IsRunning()) throw new InvalidOperationException("Helldivers 2 is running. Close it, then click Finish update.");
-        var local = InventoryAsync(gameDir, pf.TargetFiles, cache ?? new HashCache(), true, null, CancellationToken.None).GetAwaiter().GetResult();
-        var complete = VerifiedDownloadsAsync(Path.Combine(gameDir, DownloadFolder), pf.TargetFiles, CancellationToken.None).GetAwaiter().GetResult();
-        var plan = Plan(gameDir, pf.TargetFiles, local, complete, pf.TargetActive);
+        var local = InventoryAsync(gameDir, pf.Files, cache ?? new HashCache(), true, null, CancellationToken.None).GetAwaiter().GetResult();
+        var complete = VerifiedDownloadsAsync(Path.Combine(gameDir, DownloadFolder), pf.Files, CancellationToken.None).GetAwaiter().GetResult();
+        var plan = Plan(gameDir, pf.Files, local, complete, pf.TargetActive);
         if (plan.Downloads.Count > 0) return null;
         return Apply(gameDir, plan, planPath, pf.PackVersion, cache, cachePath, pf.GameBuild, pf.Options, pf.TextureProfile, true, receiptPath);
     }
@@ -1305,13 +1341,38 @@ public static class Pack
         else InFolder(to, op == PlanOp.Park ? OldFolder : ModFiles.DataFolder);
         if (op == PlanOp.Finalize) FileSafety.ValidatePatchName(Path.GetFileName(to));
         else if (op != PlanOp.Park && !ModFiles.IsStagedFile(to)) throw new InvalidDataException("Update writes must use staged file names.");
-        if (op != PlanOp.Create) InFolder(from, ModFiles.DataFolder, ModFiles.OffFolder, OldFolder, DownloadFolder);
+        if (op == PlanOp.Create) return;
+        InFolder(from, ModFiles.DataFolder, ModFiles.OffFolder, OldFolder, DownloadFolder);
+        if (op == PlanOp.Finalize && !ModFiles.IsStagedFile(from))
+            throw new InvalidDataException("Only staged files can be finalized.");
+        if (!ModFiles.IsPatchFile(from) && !ModFiles.IsStagedFile(from) && !ModFiles.TryParseParkedName(from, out _) &&
+            !(op == PlanOp.Stage && FileSafety.IsSha256(Path.GetFileName(from)) &&
+                string.Equals(Path.GetDirectoryName(from), Path.Combine(gameDir, DownloadFolder), PlatformPaths.Comparison)))
+            throw new InvalidDataException("Update source is not a managed pack file.");
     }
 
-    static ApplyResult Execute(string gameDir, List<PlanFileAction> actions, string planPath, HashCache? cache, string? cachePath)
+    internal static void CopyStaged(Stream source, string destination, long size, string sha)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        // If interrupted, only a staged file remains. Replay inventories and rehashes it.
+        var buffer = new byte[81920];
+        int count;
+        while ((count = source.Read(buffer, 0, buffer.Length)) != 0)
+        {
+            if (count > size - output.Position) throw new IOException("Pack copy exceeds expected size.");
+            output.Write(buffer, 0, count);
+            hash.AppendData(buffer, 0, count);
+        }
+        if (output.Position != size || !Convert.ToHexString(hash.GetHashAndReset()).Equals(sha, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Pack copy does not match its expected bytes.");
+        output.Flush(flushToDisk: true);
+    }
+
+    static ApplyResult Execute(string gameDir, PlanFile plan, HashCache? cache, string? cachePath)
     {
         var r = new ApplyResult();
-        var data = Path.Combine(gameDir, ModFiles.DataFolder);
+        var actions = plan.Actions;
         bool abort = false;
 
         void Try(PlanFileAction a, Action work)
@@ -1331,32 +1392,49 @@ public static class Pack
                     Try(a, () => { Directory.CreateDirectory(Path.GetDirectoryName(a.To)!); File.Move(a.From, FreeName(a.To)); r.Parked++; });
                     break;
                 case nameof(PlanOp.Stage):
-                    if (!File.Exists(a.From)) { if (File.Exists(a.To)) break; abort = true; r.Reason = $"missing {Path.GetFileName(a.From)}"; break; }
+                    if (!File.Exists(a.From)) { abort = true; r.Reason = $"missing {Path.GetFileName(a.From)}"; break; }
                     if (File.Exists(a.To)) { abort = true; r.Reason = $"both {Path.GetFileName(a.From)} and its staged copy exist"; break; }
-                    Try(a, () => { File.Move(a.From, a.To); r.Renamed++; });
+                    Try(a, () => {
+                        if (new FileInfo(a.From).Length != a.Size) throw new IOException("Pack source changed size.");
+                        File.Move(a.From, a.To);
+                        r.Renamed++;
+                    });
                     break;
                 case nameof(PlanOp.Copy):
-                    if (File.Exists(a.To) && new FileInfo(a.To).Length == a.Size) break;
-                    if (!File.Exists(a.From)) { abort = true; r.Reason = $"missing {Path.GetFileName(a.From)}"; break; }
-                    Try(a, () => { File.Copy(a.From, a.To, overwrite: true); r.Copied++; });
+                    Try(a, () => {
+                        using var source = File.OpenRead(a.From);
+                        CopyStaged(source, a.To, a.Size, a.Sha);
+                        r.Copied++;
+                    });
                     break;
                 case nameof(PlanOp.Create):
-                    if (File.Exists(a.To)) break;
-                    Try(a, () => { File.Create(a.To).Dispose(); r.Created++; });
+                    Try(a, () => { using var empty = File.Open(a.To, FileMode.CreateNew, FileAccess.Write, FileShare.None); r.Created++; });
                     break;
             }
         }
-        if (abort) return r;
+        if (r.Interrupted) return r;
         if (Game.IsRunning()) { r.Reason = "Helldivers 2 started during the update"; return r; }
+        SteamAcf.CheckForApply(gameDir, plan.GameBuild, plan.ObservedSteamBuild);
+
+        // Do not publish any staged file if even one companion is missing, short or occupied.
+        var pending = actions.Where(a => a.Op == nameof(PlanOp.Finalize)).ToDictionary(a => a.To, PlatformPaths.Comparer);
+        var destination = Path.Combine(gameDir, plan.TargetActive ? ModFiles.DataFolder : ModFiles.OffFolder);
+        foreach (var file in plan.TargetFiles)
+        {
+            var target = FileSafety.Child(destination, file.Name);
+            var staged = pending.GetValueOrDefault(target);
+            var source = new FileInfo(staged?.From ?? target);
+            if (!source.Exists || source.Length != file.Size || (staged != null && (File.Exists(target) || Directory.Exists(target))))
+                r.Failed.Add(file.Name + " (missing, changed size or occupied)");
+        }
+        if (r.Interrupted) return r;
 
         // Finalizes: a still-occupied target (a locked old file that failed to move) is skipped, never overwritten.
         foreach (var a in actions.Where(a => a.Op == nameof(PlanOp.Finalize)))
         {
-            if (!File.Exists(a.From)) { if (File.Exists(a.To)) continue; r.Failed.Add(Path.GetFileName(a.To) + " (staged copy missing)"); continue; }
-            if (File.Exists(a.To)) { r.Failed.Add(Path.GetFileName(a.To) + " (an old file with that name could not be moved)"); continue; }
             Try(a, () => { Directory.CreateDirectory(Path.GetDirectoryName(a.To)!); File.Move(a.From, a.To); });
+            if (r.Interrupted) return r;
         }
-        if (r.Interrupted) return r;
 
         // Success: remember the hashes under the final names, forget the plan, tidy the download folder.
         if (cache is not null && cachePath is not null)
@@ -1427,6 +1505,24 @@ public static class SteamAcf
         StateRx.Match(text) is { Success: true } s ? s.Groups[1].Value : null);
 
     static string? cachedPath; static DateTime cachedWrite; static Info? cached;
+
+    // Mutations must not depend on the refresh timer's timestamp cache. Offline copies may lack an ACF.
+    internal static string? CheckForApply(string gameDir, string? expected, string? previous = null)
+    {
+        var path = AcfPath(gameDir);
+        FileSafety.RejectLink(path);
+        Info info;
+        try { info = Parse(File.ReadAllText(path)); }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        {
+            if (previous != null) throw new InvalidOperationException("Steam metadata disappeared during the update.", e);
+            return null;
+        }
+        if (info.BuildId == null || info.UpdatePending || (previous != null && info.BuildId != previous) ||
+            (!string.IsNullOrWhiteSpace(expected) && expected != info.BuildId))
+            throw new InvalidOperationException("Steam build changed, is unreadable or has an update pending. Refresh the pack before continuing.");
+        return info.BuildId;
+    }
 
     /// <summary>Reads the acf, re-parsing only when its timestamp changed (this runs on the 1.5 s refresh tick).</summary>
     public static Info? Read(string? gameDir)

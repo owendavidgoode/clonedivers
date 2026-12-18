@@ -7,6 +7,7 @@ public sealed class RecoveryTarget
 {
     public string PackVersion { get; set; } = "";
     public string? GameBuild { get; set; }
+    internal string? ObservedSteamBuild { get; init; }
     public Dictionary<string, bool> Options { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public string? TextureProfile { get; set; }
     public bool TargetActive { get; set; } = true;
@@ -17,10 +18,12 @@ public sealed class RecoveryTarget
         try
         {
             if (!File.Exists(planPath)) return null;
+            FileSafety.RejectLinkedAncestors(Path.GetDirectoryName(Path.GetFullPath(planPath))!);
+            FileSafety.RejectLink(planPath);
             var plan = JsonSerializer.Deserialize<PlanFile>(File.ReadAllText(planPath));
             if (plan is null || plan.Format != 2 || !SameGame(gameDir, plan.GameDir)) return null;
             FileSafety.ValidateTargets(plan.TargetFiles);
-            return new() { PackVersion = plan.PackVersion, GameBuild = plan.GameBuild,
+            return new() { PackVersion = plan.PackVersion, GameBuild = plan.GameBuild, ObservedSteamBuild = plan.ObservedSteamBuild,
                 Options = new(plan.Options ?? new(), StringComparer.OrdinalIgnoreCase), TextureProfile = plan.TextureProfile,
                 TargetActive = plan.TargetActive, Files = plan.TargetFiles.Select(f => f.Clone()).ToList() };
         }
@@ -28,7 +31,8 @@ public sealed class RecoveryTarget
         { return null; }
     }
 
-    internal static bool SameGame(string a, string b) => string.Equals(PlatformPaths.Identity(a), PlatformPaths.Identity(b), StringComparison.Ordinal);
+    internal static bool SameGame(string a, string b) => Path.IsPathFullyQualified(a) && Path.IsPathFullyQualified(b) &&
+        string.Equals(PlatformPaths.Identity(a), PlatformPaths.Identity(b), StringComparison.Ordinal);
 }
 
 public sealed class InstalledFile
@@ -56,6 +60,8 @@ public sealed class InstallReceipt
         try
         {
             if (!File.Exists(path)) return null;
+            FileSafety.RejectLinkedAncestors(Path.GetDirectoryName(Path.GetFullPath(path))!);
+            FileSafety.RejectLink(path);
             var r = JsonSerializer.Deserialize<InstallReceipt>(File.ReadAllText(path));
             if (r is null || r.Format != 1 || !RecoveryTarget.SameGame(r.GameDir, gameDir) || r.Options is null || r.Files is null || r.Files.Any(f => f is null)) return null;
             FileSafety.ValidateTargets(r.Files.Select(f => f.File).ToList());
@@ -98,6 +104,8 @@ public sealed class InstallReceipt
 
     public static void Write(string path, string gameDir, IReadOnlyList<PackFile> wanted, ApplyResult result)
     {
+        if (result.Interrupted) throw new InvalidOperationException("Cannot commit an interrupted update.");
+        FileSafety.ValidateTargets(wanted);
         FileSafety.RejectLink(path); FileSafety.RejectLink(path + ".tmp");
         var previous = Load(path, gameDir);
         if (result.VerifiedUtc is null && previous is not null && previous.PackVersion == result.PackVersion &&
@@ -109,8 +117,7 @@ public sealed class InstallReceipt
             Options = new(result.Options ?? new(), StringComparer.OrdinalIgnoreCase), TextureProfile = result.TextureProfile,
             TargetActive = result.TargetActive, InstalledUtc = DateTimeOffset.UtcNow, VerifiedUtc = result.VerifiedUtc,
             Files = wanted.Select(f => new InstalledFile { File = f.Clone(), LastWriteUtcTicks = new FileInfo(FileSafety.Child(destination, f.Name)).LastWriteTimeUtc.Ticks }).ToList() };
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        File.WriteAllText(path + ".tmp", JsonSerializer.Serialize(r, new JsonSerializerOptions { WriteIndented = true }));
-        File.Move(path + ".tmp", path, overwrite: true);
+        if (!r.MatchesLayout(gameDir)) throw new IOException("Pack layout changed before the receipt could be committed.");
+        FileSafety.WriteAtomic(path, JsonSerializer.SerializeToUtf8Bytes(r, new JsonSerializerOptions { WriteIndented = true }));
     }
 }

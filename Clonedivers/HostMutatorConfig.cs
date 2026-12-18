@@ -61,6 +61,9 @@ public sealed record HostMutatorOptions
     [JsonPropertyName("updatedUtc")]
     public DateTimeOffset UpdatedUtc { get; init; } = DateTimeOffset.UtcNow;
 
+    [JsonInclude, JsonExtensionData]
+    internal Dictionary<string, JsonElement>? Extra { get; init; }
+
     public bool IsUltrakillTheater =>
         HostMutatorConfig.IsUltrakillTheater(TheaterPreset, ChaosIntensity);
 
@@ -99,7 +102,9 @@ public static class HostMutatorConfig
         PropertyNameCaseInsensitive = true
     };
 
-    static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+    const int MaxBytes = 64 * 1024;
+    static readonly object WriteGate = new();
+    static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     public static bool IsValidChaosIntensity(string? value) =>
         value is "standard" or "off" or "total-war" or "ultrakill" or "clone-wars";
@@ -183,8 +188,7 @@ public static class HostMutatorConfig
             throw new ArgumentException("Install root is required.", nameof(installRoot));
 
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installRoot));
-        for (var dir = new DirectoryInfo(root); dir != null; dir = dir.Parent)
-            FileSafety.RejectLink(dir.FullName);
+        FileSafety.RejectLinkedAncestors(root);
 
         var mods = FileSafety.Child(root, "mods");
         return FileSafety.Child(mods, FileName);
@@ -193,17 +197,27 @@ public static class HostMutatorConfig
     public static HostMutatorOptions Read(string installRoot)
     {
         var path = GetFilePath(installRoot);
-        if (!File.Exists(path))
-            return new HostMutatorOptions();
-
-        if (new FileInfo(path).Length > 64 * 1024)
-            throw new InvalidDataException("Host mutator options file is oversized.");
-
-        var raw = File.ReadAllText(path, Encoding.UTF8);
-        var parsed = JsonSerializer.Deserialize<HostMutatorOptions>(raw, WriteJson)
-            ?? throw new InvalidDataException("Host mutator options file is empty.");
-        parsed.Validate();
-        return parsed;
+        try
+        {
+            // Read a single snapshot. A concurrent atomic rename may replace its name, never its bytes.
+            using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            long length = input.Length;
+            if (length > MaxBytes) throw new InvalidDataException("Host mutator options file is oversized.");
+            var bytes = new byte[length];
+            input.ReadExactly(bytes);
+            var raw = StrictUtf8.GetString(bytes);
+            using var doc = JsonDocument.Parse(raw.AsMemory(raw.StartsWith('\uFEFF') ? 1 : 0));
+            var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                doc.RootElement.EnumerateObject().Any(p => !keys.Add(p.Name)))
+                throw new InvalidDataException("Expected unique host option names.");
+            var parsed = doc.RootElement.Deserialize<HostMutatorOptions>(WriteJson)!;
+            parsed.Validate();
+            return parsed;
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return new(); }
+        catch (Exception e) when (e is JsonException or DecoderFallbackException)
+        { throw new InvalidDataException("Invalid host options. The existing file was preserved.", e); }
     }
 
     public static void Write(string installRoot, HostMutatorOptions options)
@@ -211,29 +225,13 @@ public static class HostMutatorConfig
         ArgumentNullException.ThrowIfNull(options);
         options.Validate();
 
-        var path = GetFilePath(installRoot);
-        var modsDir = Path.GetDirectoryName(path)!;
-        Directory.CreateDirectory(modsDir);
-        FileSafety.RejectLink(modsDir);
-        FileSafety.RejectLink(path);
-
-        var temp = FileSafety.Child(modsDir, $"{FileName}.{Guid.NewGuid():N}.tmp");
-        try
+        lock (WriteGate)
         {
-            var payload = JsonSerializer.Serialize(options, WriteJson);
-            var bytes = Utf8NoBom.GetBytes(payload);
-            using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                stream.Write(bytes, 0, bytes.Length);
-                stream.Flush(flushToDisk: true);
-            }
-            FileSafety.RejectLink(path);
-            File.Move(temp, path, overwrite: true);
-        }
-        finally
-        {
-            try { if (File.Exists(temp)) File.Delete(temp); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            // Callers rebuild the known settings. Preserve extensions from the latest valid file.
+            var current = Read(installRoot);
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(options with { Extra = current.Extra }, WriteJson);
+            if (bytes.Length > MaxBytes) throw new InvalidDataException("Host mutator options file is oversized.");
+            FileSafety.WriteAtomic(GetFilePath(installRoot), bytes);
         }
     }
 

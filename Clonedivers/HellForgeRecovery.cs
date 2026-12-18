@@ -88,13 +88,7 @@ public sealed partial class HellForgeClient
     {
         var path = PackIntentPath; var temp = path + ".tmp";
         RejectAncestors(path); RejectAncestors(temp);
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        using (var file = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
-        {
-            JsonSerializer.Serialize(file, intent, HellForgePack.Json);
-            file.Flush(flushToDisk: true);
-        }
-        File.Move(temp, path, overwrite: true);
+        FileSafety.WriteAtomic(path, JsonSerializer.SerializeToUtf8Bytes(intent, HellForgePack.Json));
     }
     async Task<PackIntent> BeginPackIntentAsync(string backup, string mode, CancellationToken ct)
     {

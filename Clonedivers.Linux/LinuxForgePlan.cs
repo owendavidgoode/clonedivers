@@ -38,6 +38,8 @@ internal sealed record LinuxForgePlan(string Install, string Prefix, string Wind
         RejectLinks(buildPath);
         try
         {
+            if (new FileInfo(markerPath).Length > 65536 || new FileInfo(buildPath).Length > 65536)
+                throw new InvalidDataException("Forge installation metadata is oversized.");
             using var marker = JsonDocument.Parse(File.ReadAllText(markerPath));
             if (marker.RootElement.GetProperty("schemaVersion").GetInt32() != 1 || marker.RootElement.GetProperty("buildId").GetString() != GameBuild)
                 throw new InvalidDataException("Unsupported Forge installation/build.");
@@ -62,13 +64,14 @@ internal sealed record LinuxForgePlan(string Install, string Prefix, string Wind
     internal static LinuxForgePlan StageNative(string install, string bridgeSource, string expectedBridgeHash)
     {
         var (root, drive, prefix) = ValidateNativeInstall(install);
-        try { HellForgeRelease.PatchLinuxInnerWrapper(root); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
         VerifyFile(bridgeSource, expectedBridgeHash);
-        var cache = Path.Combine(drive.FullName, "ClonediversLauncher", "native-" + expectedBridgeHash[..16]);
+        var cache = Path.Combine(drive.FullName, "ClonediversLauncher", "native-" + expectedBridgeHash[..16].ToLowerInvariant());
+        if (Within(cache, root) || Within(root, cache)) throw new InvalidDataException("Launcher cache must be separate from the Forge installation.");
         RejectLinks(cache); Directory.CreateDirectory(cache);
         var bridge = Path.Combine(cache, NativeBridgeName); CopyVerified(bridgeSource, bridge, expectedBridgeHash);
         if (OperatingSystem.IsLinux()) File.SetUnixFileMode(bridge, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        try { HellForgeRelease.PatchLinuxInnerWrapper(root); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
         return new(root, prefix.FullName, root, bridge, "") { NativeControl = true };
     }
 
@@ -145,7 +148,8 @@ internal sealed record LinuxForgePlan(string Install, string Prefix, string Wind
         return start;
     }
 
-    static bool Within(string child, string root) => child == root || child.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+    static bool Within(string child, string root) => child.Equals(root, PlatformPaths.Comparison) ||
+        child.StartsWith(root + Path.DirectorySeparatorChar, PlatformPaths.Comparison);
     // A moved prefix (or a linked /home) is normal on Linux. Resolve only its parents and the prefix itself;
     // pfx/drive_c, the install, packaged helpers and writable cache still must not contain links.
     internal static string ResolveInstall(string install)
@@ -197,8 +201,14 @@ internal sealed record LinuxForgePlan(string Install, string Prefix, string Wind
         var temporary = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.Copy(source, temporary, false);
+            using (var input = File.OpenRead(source))
+            using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                input.CopyTo(output);
+                output.Flush(flushToDisk: true);
+            }
             VerifyFile(temporary, hash);
+            RejectLinks(target);
             File.Move(temporary, target, false);
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
