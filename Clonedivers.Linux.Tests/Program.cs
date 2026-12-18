@@ -330,13 +330,14 @@ try
         {
             var staged = ModFiles.ListStagedFiles(game).Single(p => new FileInfo(p).Length == empireBytes.Length);
             File.WriteAllBytes(staged + ".replacement", new byte[empireBytes.Length]);
+            File.SetLastWriteTimeUtc(staged + ".replacement", File.GetLastWriteTimeUtc(staged));
             File.Move(staged + ".replacement", staged, overwrite: true);
         }
         return false;
     };
     try { result = Pack.Replay(game, planPath, null, null, receiptPath)!; }
     finally { Game.IsRunningCheck = () => false; }
-    Check(observations == 4 && result.Interrupted && result.Failed.Any(s => s.Contains("SHA-256")) &&
+    Check(observations == 4 && result.Interrupted && result.Failed.Any(s => s.Contains("changed since SHA-256")) &&
         !File.Exists(Path.Combine(game, "data", empire.Name)) && File.Exists(planPath) &&
         File.ReadAllBytes(receiptPath).SequenceEqual(beforeReplay),
         "Replacing a staged path during the last game check blocks publication and preserves recovery");

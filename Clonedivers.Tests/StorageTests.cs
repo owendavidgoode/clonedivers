@@ -187,7 +187,7 @@ internal static class StorageTests
             };
             var result = Pack.Apply(game, plan, planPath, "full", null, null, verified: true, receiptPath: receipt);
             check(atLastCheck >= 0 && atLastCheck < baseline + 128,
-                "Final preflight holds no batch of open target handles");
+                "Post-verification game check holds no batch of open target handles");
             check(!result.Interrupted && result.Created == files.Length && result.VerifiedUtc != null &&
                 InstallReceipt.Load(receipt, game)?.Files.Count == files.Length && !File.Exists(planPath) &&
                 !ModFiles.HasStagedFiles(game), "Verified 1,104-file pack publishes every companion beyond the 1,024 descriptor limit");
@@ -235,9 +235,24 @@ internal static class StorageTests
         finally { Game.IsRunningCheck = prior; }
         check(Refuses<InvalidOperationException>(() => Pack.Replay(game, planPath, null, null)) && File.Exists(planPath),
             "Offline recovery cannot adopt newly appearing Steam metadata");
-        File.Delete(acf);
-        File.Move(ModFiles.ListStagedFiles(game).Single(), donor);
-        File.Delete(planPath);
+        var savedOffline = File.ReadAllBytes(planPath);
+        var online = await Plan();
+        check(RecoveryTarget.Read(game, planPath) is { ObservedSteamBuildRecorded: true, ObservedSteamBuild: null } &&
+            Refuses<InvalidOperationException>(() => Apply(online)) && savedOffline.SequenceEqual(File.ReadAllBytes(planPath)) &&
+            !File.Exists(target) && !File.Exists(receipt), "Launcher re-planning cannot replace a recorded offline observation");
+
+        var oldPlan = JsonSerializer.Deserialize<System.Text.Json.Nodes.JsonObject>(savedOffline)!;
+        oldPlan.Remove("ObservedSteamBuild");
+        oldPlan["GameBuild"] = HellForgePack.SupportedBuild;
+        File.WriteAllText(planPath, oldPlan.ToJsonString());
+        check(RecoveryTarget.Read(game, planPath) is { ObservedSteamBuildRecorded: false } &&
+            Refuses<InvalidOperationException>(() => Pack.Replay(game, planPath, null, null)) && !File.Exists(target),
+            "A legacy recovery plan does not approve an untested Steam build");
+        File.WriteAllText(acf, $"\"buildid\" \"{HellForgePack.SupportedBuild}\"");
+        check(Pack.Replay(game, planPath, null, null) is { Interrupted: false, VerifiedUtc: not null } &&
+            File.ReadAllBytes(target).SequenceEqual(payload) && !File.Exists(planPath),
+            "Direct replay accepts the tested Steam build when the legacy plan omitted the observation");
+        File.Move(target, donor);
         File.WriteAllText(acf, approved);
         var prepared = await Plan();
         File.WriteAllText(acf, "\"buildid\" \"203\"");
@@ -289,6 +304,16 @@ internal static class StorageTests
         }
         finally { Game.IsRunningCheck = running; }
         File.WriteAllText(acf, approved);
+        var beforeStart = await Plan();
+        calls = 0;
+        try
+        {
+            Game.IsRunningCheck = () => ++calls == 3;
+            check(Apply(beforeStart) is { Interrupted: true, VerifiedUtc: null, Reason: "Helldivers 2 started during verification" } &&
+                calls == 3 && File.Exists(planPath) && !File.Exists(target) && !File.Exists(receipt) && cache.Entries.Count == 0,
+                "A game start during hashing stops publication before the first rename");
+        }
+        finally { Game.IsRunningCheck = running; }
         foreach (bool replace in new[] { false, true })
         {
             var ready = await Plan();
@@ -311,7 +336,7 @@ internal static class StorageTests
                 };
                 var failed = Apply(ready);
                 check(calls == 3 && failed.Interrupted && failed.VerifiedUtc == null &&
-                    failed.Failed.Any(s => s.Contains("SHA-256")) && File.Exists(planPath) && File.Exists(stage) &&
+                    failed.Failed.Any(s => s.Contains("changed since SHA-256")) && File.Exists(planPath) && File.Exists(stage) &&
                     !File.Exists(target) && !File.Exists(receipt) && !File.Exists(cachePath) && cache.Entries.Count == 0,
                     $"Final game check {(replace ? "replacement" : "write")} cannot publish or cache same-size damaged bytes");
             }
@@ -327,6 +352,26 @@ internal static class StorageTests
         var beforeReceipt = File.ReadAllBytes(receipt);
         var beforeCache = File.ReadAllBytes(cachePath);
         var targetStamp = File.GetLastWriteTimeUtc(target);
+        calls = 0;
+        try
+        {
+            Game.IsRunningCheck = () =>
+            {
+                if (++calls == 3)
+                {
+                    File.WriteAllText(target + ".replacement", "damaged");
+                    File.SetLastWriteTimeUtc(target + ".replacement", targetStamp);
+                    File.Move(target + ".replacement", target, overwrite: true);
+                }
+                return false;
+            };
+            var swapped = Apply(noOp);
+            check(calls == 3 && swapped.Interrupted && swapped.VerifiedUtc == null &&
+                swapped.Failed.Any(s => s.Contains("changed since SHA-256")) && File.Exists(planPath) &&
+                File.ReadAllBytes(receipt).SequenceEqual(beforeReceipt) && File.ReadAllBytes(cachePath).SequenceEqual(beforeCache),
+                "Same-size in-place replacement after hashing cannot refresh a receipt or cache");
+        }
+        finally { Game.IsRunningCheck = running; }
         File.WriteAllText(target, "damaged");
         File.SetLastWriteTimeUtc(target, targetStamp);
         var rejected = Apply(noOp);

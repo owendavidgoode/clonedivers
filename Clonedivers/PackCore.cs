@@ -2,10 +2,12 @@ using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 
 namespace Clonedivers;
 
@@ -688,7 +690,14 @@ sealed class PlanFile
     public int Format { get; set; } = 2;
     public string PackVersion { get; set; } = "";
     public string? GameBuild { get; set; }
-    public string? ObservedSteamBuild { get; set; }
+    // Older format-2 plans omit this member. An explicit null records an offline install.
+    string? observedSteamBuild;
+    internal bool ObservedSteamBuildRecorded { get; private set; }
+    public string? ObservedSteamBuild
+    {
+        get => observedSteamBuild;
+        init { observedSteamBuild = value; ObservedSteamBuildRecorded = true; }
+    }
     public Dictionary<string, bool>? Options { get; set; }
     [System.Text.Json.Serialization.JsonRequired]
     public bool TargetActive { get; set; } = true;
@@ -1290,8 +1299,8 @@ public static class Pack
         FileSafety.RejectLinkedAncestors(gameDir);
         // Both launchers re-plan on recovery. Keep the original observation even when
         // Steam metadata disappeared before that new inventory was taken.
-        var savedBuild = RecoveryTarget.ReadForApply(gameDir, planPath)?.ObservedSteamBuild;
-        if (savedBuild != null && savedBuild != plan.ObservedSteamBuild)
+        var saved = RecoveryTarget.ReadForApply(gameDir, planPath);
+        if (saved is { ObservedSteamBuildRecorded: true } && saved.ObservedSteamBuild != plan.ObservedSteamBuild)
             throw new InvalidOperationException("The Steam build at preparation differs from the interrupted update.");
         SteamAcf.CheckForApply(gameDir, plan.ObservedSteamBuild);
         foreach (var action in plan.Actions) ValidateActionPaths(gameDir, action.Op, action.From, action.To);
@@ -1337,11 +1346,15 @@ public static class Pack
         var pf = RecoveryTarget.Read(gameDir, planPath);
         if (pf is null) return null;
         FileSafety.RejectLinkedAncestors(gameDir);
-        SteamAcf.CheckForApply(gameDir, pf.ObservedSteamBuild);
+        // Direct replay has no compatibility prompt. Only the tested build is
+        // eligible when the original plan predates recorded observations.
+        var observed = SteamAcf.CheckForApply(gameDir, pf.ObservedSteamBuild,
+            pf.ObservedSteamBuildRecorded ? null : pf.GameBuild ?? HellForgePack.SupportedBuild);
         if (Game.IsRunning()) throw new InvalidOperationException("Helldivers 2 is running. Close it, then click Finish update.");
         var local = InventoryAsync(gameDir, pf.Files, cache ?? new HashCache(), true, null, CancellationToken.None).GetAwaiter().GetResult();
         var complete = VerifiedDownloadsAsync(Path.Combine(gameDir, DownloadFolder), pf.Files, CancellationToken.None).GetAwaiter().GetResult();
         var plan = Plan(gameDir, pf.Files, local, complete, pf.TargetActive);
+        plan.RequireApprovedBuild(observed);
         if (plan.Downloads.Count > 0) return null;
         return Apply(gameDir, plan, planPath, pf.PackVersion, cache, cachePath, pf.GameBuild, pf.Options, pf.TextureProfile, true, receiptPath);
     }
@@ -1389,6 +1402,89 @@ public static class Pack
         }
         if (output.Position != size) throw new IOException("Pack copy is shorter than expected.");
         output.Flush(flushToDisk: true);
+    }
+
+    // Change time also detects an in-place rewrite that restored the original last-write time.
+    readonly record struct FileSnapshot(ulong Volume, ulong IdLow, ulong IdHigh, long Length,
+        long Created, long Written, long Changed, uint WriteNanos = 0, uint ChangeNanos = 0, long Usn = 0)
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        struct FileIdInfo { public ulong Volume, Low, High; }
+
+        [StructLayout(LayoutKind.Sequential, Size = 40)]
+        struct FileBasicInfo { public long Created, Accessed, Written, Changed; }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, out FileIdInfo info, int size);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, out FileBasicInfo info, int size);
+
+        // NTFS can give two writes the same change timestamp within one clock tick.
+        // Use the file's update sequence number as well on volumes with a journal.
+        [StructLayout(LayoutKind.Explicit, Size = 1024)]
+        struct UsnRecord
+        {
+            [FieldOffset(4)] public ushort Major;
+            [FieldOffset(24)] public long UsnV2;
+            [FieldOffset(40)] public long UsnV3;
+        }
+
+        [DllImport("kernel32.dll")]
+        static extern bool DeviceIoControl(SafeFileHandle file, uint code, IntPtr input, int inputSize,
+            out UsnRecord record, int size, out int returned, IntPtr overlapped);
+
+        // Linux statx has a fixed kernel layout across architectures, unlike struct stat.
+        // AT_EMPTY_PATH queries the open descriptor itself without opening /proc files.
+        [StructLayout(LayoutKind.Explicit, Size = 256)]
+        struct LinuxStat
+        {
+            [FieldOffset(0)] public uint Mask;
+            [FieldOffset(16)] public uint Links;
+            [FieldOffset(32)] public ulong Inode;
+            [FieldOffset(40)] public long Length;
+            [FieldOffset(96)] public long Changed;
+            [FieldOffset(104)] public uint ChangeNanos;
+            [FieldOffset(112)] public long Written;
+            [FieldOffset(120)] public uint WriteNanos;
+            [FieldOffset(136)] public uint DeviceMajor;
+            [FieldOffset(140)] public uint DeviceMinor;
+            [FieldOffset(144)] public ulong MountId;
+        }
+
+        [DllImport("libc", EntryPoint = "statx", SetLastError = true)]
+        static extern int Statx(int fd, string path, int flags, uint mask, out LinuxStat info);
+
+        public void RequireUnchanged(string path)
+        {
+            FileSafety.RejectLink(path);
+            using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.None);
+            if (Read(handle) != this) throw new IOException("Pack file changed since SHA-256 verification.");
+        }
+
+        public static FileSnapshot Read(SafeFileHandle handle)
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                if (!GetFileInformationByHandleEx(handle, 18, out FileIdInfo id, Marshal.SizeOf<FileIdInfo>()) ||
+                    !GetFileInformationByHandleEx(handle, 0, out FileBasicInfo times, Marshal.SizeOf<FileBasicInfo>()))
+                    throw new IOException("Cannot identify pack file.", new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError()));
+                const uint readFileUsnData = 0x900eb;
+                long usn = 0;
+                if (DeviceIoControl(handle, readFileUsnData, IntPtr.Zero, 0, out var record, Marshal.SizeOf<UsnRecord>(), out _, IntPtr.Zero))
+                    usn = record.Major switch { 2 => record.UsnV2, 3 => record.UsnV3, _ => 0 };
+                return new(id.Volume, id.Low, id.High, RandomAccess.GetLength(handle), times.Created, times.Written, times.Changed, Usn: usn);
+            }
+            if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException("Pack verification requires Windows or Linux.");
+            const int atEmptyPath = 0x1000;
+            const uint required = 0x004 | 0x040 | 0x080 | 0x100 | 0x200; // nlink, mtime, ctime, inode, size
+            const uint mountId = 0x1000;
+            int result = Statx(handle.DangerousGetHandle().ToInt32(), "", atEmptyPath, required | mountId, out var stat);
+            GC.KeepAlive(handle);
+            if (result != 0 || (stat.Mask & required) != required || stat.Links == 0)
+                throw new IOException("Cannot identify linked pack file.");
+            ulong device = ((ulong)stat.DeviceMajor << 32) | stat.DeviceMinor;
+            return new(device, stat.Inode, stat.MountId, stat.Length, 0, stat.Written, stat.Changed, stat.WriteNanos, stat.ChangeNanos);
+        }
     }
 
     static ApplyResult Execute(string gameDir, PlanFile plan, HashCache? cache, string? cachePath)
@@ -1441,10 +1537,7 @@ public static class Pack
         var verified = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var destination = Path.Combine(gameDir, plan.TargetActive ? ModFiles.DataFolder : ModFiles.OffFolder);
 
-        // Run the last callbacks before opening the paths: a rename can replace an
-        // open file on Unix. Verify the entire batch one handle at a time before publishing.
-        if ((pending.Count != 0 || plan.Verified) && Game.IsRunning()) { r.Reason = "Helldivers 2 started before verification"; return r; }
-        SteamAcf.CheckForApply(gameDir, plan.ObservedSteamBuild);
+        var snapshots = new Dictionary<string, FileSnapshot>(PlatformPaths.Comparer);
         foreach (var file in plan.TargetFiles)
         {
             var target = FileSafety.Child(destination, file.Name);
@@ -1463,10 +1556,12 @@ public static class Pack
                 }
                 string path = staged?.From ?? target;
                 using var input = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
-                if (input.Length != file.Size) throw new IOException("Pack file changed size.");
+                var snapshot = FileSnapshot.Read(input.SafeFileHandle);
+                if (snapshot.Length != file.Size) throw new IOException("Pack file changed size.");
                 var digest = Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
                 if (!digest.Equals(file.Sha256, StringComparison.OrdinalIgnoreCase))
                     throw new IOException("Pack file failed SHA-256 verification.");
+                snapshots.Add(path, snapshot);
                 verified[HashCache.Key(file.Name, file.Size, File.GetLastWriteTimeUtc(input.SafeFileHandle))] = digest;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -1477,11 +1572,28 @@ public static class Pack
         }
         if (pending.Count != 0) throw new InvalidDataException("Finalization does not match the pack target.");
 
+        if (snapshots.Count != 0 && Game.IsRunning()) { r.Reason = "Helldivers 2 started during verification"; return r; }
+        SteamAcf.CheckForApply(gameDir, plan.ObservedSteamBuild);
+
+        // Check the whole batch before moving any companion. Reopen by name because
+        // a rename on Unix can replace a path while its original handle stays valid.
+        foreach (var (path, snapshot) in snapshots)
+        {
+            try { snapshot.RequireUnchanged(path); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                r.Failed.Add(Path.GetFileName(path) + " (" + ex.Message + ")");
+                return r;
+            }
+        }
+
         foreach (var a in actions.Where(a => a.Op == nameof(PlanOp.Finalize)))
         {
             Try(a, () =>
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(a.To)!);
+                // Earlier moves can take time. Narrow the final close-to-rename window.
+                snapshots[a.From].RequireUnchanged(a.From);
                 File.Move(a.From, a.To);
             });
             if (r.Interrupted) return r;
@@ -1559,18 +1671,19 @@ public static class SteamAcf
 
     // Compatibility with the pack's tested build is confirmed by the launcher. Only
     // compare Steam to the actual build observed at preparation or saved in the plan.
-    internal static void CheckForApply(string gameDir, string? previous)
+    internal static string? CheckForApply(string gameDir, string? previous, string? legacyTestedBuild = null)
     {
         Info info;
         try { info = ReadManifest(gameDir); }
         catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
         {
             if (previous != null) throw new InvalidOperationException("Steam metadata disappeared during the update.", e);
-            return;
+            return null;
         }
         // An offline observation cannot authorize a build that appeared later.
-        if (info.BuildId == null || info.UpdatePending || info.BuildId != previous)
+        if (info.BuildId == null || info.UpdatePending || info.BuildId != (previous ?? legacyTestedBuild))
             throw new InvalidOperationException("Steam build changed, is unreadable or has an update pending. Refresh the pack before continuing.");
+        return info.BuildId;
     }
 
     /// <summary>Best-effort display and preparation snapshot. A timestamp alone cannot identify a Steam build.</summary>

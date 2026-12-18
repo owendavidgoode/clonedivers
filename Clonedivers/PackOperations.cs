@@ -8,6 +8,7 @@ public sealed class RecoveryTarget
     public string PackVersion { get; set; } = "";
     public string? GameBuild { get; set; }
     internal string? ObservedSteamBuild { get; init; }
+    internal bool ObservedSteamBuildRecorded { get; init; }
     public Dictionary<string, bool> Options { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public string? TextureProfile { get; set; }
     public bool TargetActive { get; set; } = true;
@@ -32,6 +33,7 @@ public sealed class RecoveryTarget
             if (plan.ObservedSteamBuild is { } build && (build.Length == 0 || !build.All(char.IsAsciiDigit))) return null;
             FileSafety.ValidateTargets(plan.TargetFiles);
             return new() { PackVersion = plan.PackVersion, GameBuild = plan.GameBuild, ObservedSteamBuild = plan.ObservedSteamBuild,
+                ObservedSteamBuildRecorded = plan.ObservedSteamBuildRecorded,
                 Options = new(plan.Options ?? new(), StringComparer.OrdinalIgnoreCase), TextureProfile = plan.TextureProfile,
                 TargetActive = plan.TargetActive, Files = plan.TargetFiles.Select(f => f.Clone()).ToList() };
         }

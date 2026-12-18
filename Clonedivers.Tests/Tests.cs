@@ -1153,12 +1153,22 @@ static class TestProgram
         var game = MakeGame(root, "Security Game"); var data = Path.Combine(game, "data");
         var outside = Path.Combine(root, "outside.patch_0"); File.WriteAllText(outside, "sentinel");
         Put(data, "A.patch_0", "installed"); var pp = Path.Combine(game, "plan.json");
+        void WriteInvalidPlan(PackFile[] targets, string reason)
+        {
+            var json = System.Text.Json.JsonSerializer.Serialize(new { Format = 2, GameDir = game, TargetActive = true, TargetFiles = targets });
+            File.WriteAllText(pp, json);
+            var decoded = System.Text.Json.JsonSerializer.Deserialize<PlanFile>(json)!;
+            Check(decoded.TargetActive && decoded.Format == 2 && RecoveryTarget.SameGame(decoded.GameDir, game),
+                "invalid-target fixture passes recovery header checks");
+            Rejects(() => FileSafety.ValidateTargets(decoded.TargetFiles), reason);
+        }
         foreach (var bad in new[] { F(outside, "sentinel"), negative, new PackFile { Name = "A.patch_0", Size = 1, Sha256 = new string('z', 64) } })
         {
-            File.WriteAllText(pp, System.Text.Json.JsonSerializer.Serialize(new { Format = 2, GameDir = game, TargetFiles = new[] { bad } }));
+            WriteInvalidPlan([bad], "target validation rejects unsafe names, negative sizes or malformed digests");
             Check(Pack.Replay(game, pp, null, null) is null && File.ReadAllText(outside) == "sentinel" && File.ReadAllText(Path.Combine(data, "A.patch_0")) == "installed", "untrusted recovery targets are rejected before files move");
         }
-        File.WriteAllText(pp, System.Text.Json.JsonSerializer.Serialize(new { Format = 2, GameDir = game, TargetFiles = new[] { F("A.patch_0", "installed"), F("A.PATCH_0", "installed") } }));
+        WriteInvalidPlan([F("A.patch_0", "installed"), F("A.PATCH_0", "installed")],
+            "target validation rejects case-insensitive duplicate names");
         Check(Pack.Replay(game, pp, null, null) is null, "recovery rejects duplicate target names");
         var plan = new UpdatePlan(); plan.TargetFiles.Add(F("A.patch_0", "installed"));
         plan.Actions.Add(new PlanAction(PlanOp.Create, "", outside, 0));
