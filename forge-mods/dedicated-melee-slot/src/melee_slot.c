@@ -1,4 +1,4 @@
-/* Dedicated Melee Slot 1.5.2-clonedivers.16 (vibeslacker.dedicated-melee-slot).
+/* Dedicated Melee Slot 1.5.2-clonedivers.17 (vibeslacker.dedicated-melee-slot).
  * Original work Copyright (c) 2026 vibeslacker (MIT License, tag v1.5.2 + LoadSlotKeys from v1.6.3).
  * Clonedivers 4-player co-op & SDK-16/20 patches Copyright (c) 2026 Clonedivers Contributors (MIT License).
  *
@@ -131,8 +131,8 @@ static volatile ULONGLONG g_swapDeadline;
 static volatile ULONGLONG g_swapAt;
 static volatile ULONGLONG g_lastPress;
 static volatile ULONGLONG g_swapStarted;
-static volatile uint32_t g_swapTarget;
-static uint32_t g_swapSource, g_swapOwner, g_swapOriginal, g_swapCopy;
+static _Atomic uint32_t g_swapTarget, g_swapSource, g_swapOwner;
+static uint32_t g_swapOriginal, g_swapCopy;
 static volatile uint64_t g_copyResource;
 static volatile uint64_t g_secondaryRes;
 
@@ -414,6 +414,9 @@ static void DropAttachedMeleeForRespawn(const char* reason)
 
 static void SyncLocalAvatarAndRespawn(uintptr_t game)
 {
+    /* Only consume events that preceded this roster sample. */
+    uint32_t lost = (uint32_t)InterlockedCompareExchange(&g_lostAvatar, 0, 0);
+    uint32_t latest = (uint32_t)InterlockedCompareExchange(&g_weaponEventAvatar, 0, 0);
     uint32_t resolved = 0u;
     int status = QueryLocalPlayerAvatar(game, &resolved);
     uint32_t prev = (uint32_t)InterlockedCompareExchange(&g_avatar, 0, 0);
@@ -425,11 +428,7 @@ static void SyncLocalAvatarAndRespawn(uintptr_t game)
     /* The SDK can report a missing local avatar before PLAYER_DOWN.
      * An authoritative roster or newer fallback wins. Only consume a loss
      * against the owner it named, never a different reinforcement. */
-    uint32_t lost = (uint32_t)InterlockedExchange(&g_lostAvatar, 0);
-    if (lost && status < 0 && g_missionOn) {
-        uint32_t latest = (uint32_t)InterlockedCompareExchange(&g_weaponEventAvatar, 0, 0);
-        if (lost == (latest ? latest : prev)) status = 0;
-    }
+    if (lost && status < 0 && g_missionOn && lost == (latest ? latest : prev)) status = 0;
 
     /* A cached weapon event can bridge a missing roster, but it must never
      * replace newer local state on the next unresolved frame. */
@@ -437,13 +436,12 @@ static void SyncLocalAvatarAndRespawn(uintptr_t game)
         if (lost && status == 0) InterlockedExchange(&g_retiredAvatar, (LONG)lost);
         else if (prev && prev != resolved) InterlockedExchange(&g_retiredAvatar, (LONG)prev);
         if (resolved) InterlockedCompareExchange(&g_retiredAvatar, 0, (LONG)resolved);
-        InterlockedExchange(&g_weaponEventAvatar, 0);
     }
 
     /* During a roster gap, apply the same owner-change cleanup as on
      * an authoritative update. A fresh local event can bridge the gap. */
     if (status < 0 && g_missionOn) {
-        resolved = (uint32_t)InterlockedCompareExchange(&g_weaponEventAvatar, 0, 0);
+        resolved = latest;
         if (resolved && prev && prev != resolved) InterlockedExchange(&g_retiredAvatar, (LONG)prev);
     }
 
@@ -481,6 +479,10 @@ static void SyncLocalAvatarAndRespawn(uintptr_t game)
             }
         }
     }
+
+    /* Keep the key request blocked until the swap or owner change is visible. */
+    if (lost) InterlockedCompareExchange(&g_lostAvatar, 0, (LONG)lost);
+    if (status >= 0 && latest) InterlockedCompareExchange(&g_weaponEventAvatar, 0, (LONG)latest);
 }
 
 /* ---- Config & Melee Definitions ----------------------------------------------------------------------------------- */
@@ -1514,6 +1516,7 @@ static void SwapStages(HfMod* mod)
         (uint32_t)InterlockedCompareExchange(&g_probeEntity, 0, 0) != g_swapCopy ||
         !InterlockedCompareExchange(&g_regDone, 0, 0) || !InvRecord(game, avatar, &inv, &rec) ||
         hf->read(rec + 0x1Cu, &selection, 4) != 0 ||
+        (selection != 1u && selection != 2u) ||
         hf->read(rec + 4u, &current, 4) != 0 ||
         current != ((g_swapStage == 1 || g_swapStage == 3) ? g_swapSource : g_swapTarget)) {
         EndSwap();
@@ -1892,8 +1895,25 @@ static int DmsIsVkDown(int vk)
 /* A pending selection may have been cancelled during a key release wait. */
 static int SelectionCurrent(LONG sel, LONG epoch)
 {
-    LONG stage = InterlockedCompareExchange(&g_swapStage, 0, 0);
-    return ((sel == 1 && stage == 1) || (sel == 2 && stage == 4)) &&
+    LONG stage = sel == 1 ? 1 : 4;
+    if ((sel != 1 && sel != 2) || InterlockedCompareExchange(&g_swapStage, 0, 0) != stage ||
+        InterlockedCompareExchange(&g_swapEpoch, 0, 0) != epoch ||
+        !InterlockedCompareExchange(&g_missionOn, 0, 0)) return 0;
+
+    /* Holster only from secondary, draw only from primary. */
+    uint32_t owner = g_swapOwner, item = sel == 1 ? g_swapSource : g_swapTarget;
+    uintptr_t game = g_hf->module_base("game.dll", NULL), inv, rec;
+    uint32_t current, selection;
+    if (!game || !owner || !item || !InvRecord(game, owner, &inv, &rec) ||
+        g_hf->read(rec + 4u, &current, 4) || current != item ||
+        g_hf->read(rec + 0x1Cu, &selection, 4) || selection != (sel == 1 ? 2u : 1u)) return 0;
+    /* Weapon callbacks can report a new owner before the next roster tick. */
+    uint32_t latest = (uint32_t)InterlockedCompareExchange(&g_weaponEventAvatar, 0, 0);
+    return (!latest || latest == owner) &&
+           (uint32_t)InterlockedCompareExchange(&g_lostAvatar, 0, 0) != owner &&
+           (uint32_t)InterlockedCompareExchange(&g_avatar, 0, 0) == owner &&
+           InterlockedCompareExchange(&g_regDone, 0, 0) &&
+           InterlockedCompareExchange(&g_swapStage, 0, 0) == stage &&
            InterlockedCompareExchange(&g_missionOn, 0, 0) &&
            InterlockedCompareExchange(&g_swapEpoch, 0, 0) == epoch;
 }
@@ -2022,7 +2042,7 @@ static void GameLoaded(HfMod* mod, HfEvent event, void* user)
             EnsureMeleePackagesRequested(mod, 1);
         }
     }
-    hf->log(mod, "Dedicated Melee Slot 1.5.2-clonedivers.16 hooks ready");
+    hf->log(mod, "Dedicated Melee Slot 1.5.2-clonedivers.17 hooks ready");
 }
 
 HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
@@ -2060,7 +2080,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     /* H3a: No InvThread! SyncLocalAvatarAndRespawn runs strictly on the game thread via Tick & OnPlayer. */
     g_keyThread = CreateThread(NULL, 0, KeyThread, NULL, 0, NULL);
 #endif
-    hf->log(mod, "Dedicated Melee Slot 1.5.2-clonedivers.16 loaded (weapon=%d, tick=%d)", ok, tick);
+    hf->log(mod, "Dedicated Melee Slot 1.5.2-clonedivers.17 loaded (weapon=%d, tick=%d)", ok, tick);
     return 0;
 }
 

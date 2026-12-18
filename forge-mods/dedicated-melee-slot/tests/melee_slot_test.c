@@ -16,7 +16,42 @@
  *      game-thread copy spawning once all package parts reach state == 4 (eliminating wilderness purple '?'). */
 
 #define DMS_UNIT_TEST 1
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+/* Run the key check immediately after a pending avatar indicator clears. */
+static void ObserveClear(volatile LONG* slot);
+static LONG TestExchange(volatile LONG* slot, LONG value)
+{
+    LONG old = InterlockedExchange(slot, value);
+    if (!value && old) ObserveClear(slot);
+    return old;
+}
+static LONG TestCompareExchange(volatile LONG* slot, LONG value, LONG expected)
+{
+    LONG old = InterlockedCompareExchange(slot, value, expected);
+    if (!value && expected && old == expected) ObserveClear(slot);
+    return old;
+}
+#pragma push_macro("InterlockedExchange")
+#pragma push_macro("InterlockedCompareExchange")
+#undef InterlockedExchange
+#undef InterlockedCompareExchange
+#define InterlockedExchange TestExchange
+#define InterlockedCompareExchange TestCompareExchange
 #include "../src/melee_slot.c"
+#pragma pop_macro("InterlockedCompareExchange")
+#pragma pop_macro("InterlockedExchange")
+
+static volatile LONG* watchedSlot;
+static LONG watchedEpoch;
+static int clearBlocked;
+static void ObserveClear(volatile LONG* slot)
+{
+    if (slot != watchedSlot) return;
+    watchedSlot = NULL;
+    clearBlocked = !SelectionCurrent(1, watchedEpoch) && !g_swapStage && g_swapEpoch != watchedEpoch;
+}
 
 static int g_tests_run = 0;
 static int g_tests_failed = 0;
@@ -737,12 +772,17 @@ static void test_keybind_parser_and_clean_thread_shutdown(const char* dir)
     InterlockedExchange(&g_testSentKeyDowns, 0);
     InterlockedExchange(&g_testSentKeyUps, 0);
     g_missionOn = 1;
-    g_swapStage = 1;
+    g_avatar=0x7001; g_probeOriginal=502; g_probeEntity=503; g_regDone=1;
+    uint32_t item=502, selection=2;
+    PutHashEntry(g_mock_inv_buckets,64u,0x7001u,0u);
+    memcpy(g_mock_inv_records + 4u, &item, 4);
+    memcpy(g_mock_inv_records + 0x1Cu, &selection, 4);
+    DoSwap((HfMod*)&g_mod_inst);
+    TEST_CHECK(g_swapStage==1 && g_injectSel==1, "live holster pending before key thread starts");
     g_testForceFocused = 1; /* Safe: DMS_UNIT_TEST mocks DmsSendInputKey without calling Win32 SendInput! */
     g_keyThread = CreateThread(NULL, 0, KeyThread, NULL, 0, NULL);
     TEST_CHECK(g_keyThread != NULL, "KeyThread started (H3a: no InvThread)");
 
-    InterlockedExchange(&g_injectSel, 1);
     for (int wait_i = 0; wait_i < 50 && InterlockedCompareExchange(&g_testSentKeyDowns, 0, 0) == 0; wait_i++) {
         Sleep(5);
     }
@@ -1249,7 +1289,7 @@ static void test_package_owner_transition(const char* dir)
 
 /* Same event order as 0.1.58 event_sources.c. No OS inputs, real profiles,
  * player inventory or mission access. Test rows are local mock records. */
-static void test_transition_races(const char* dir, int scenario)
+static void test_transition_races(const char* dir, int scenario, int consume)
 {
     SetupHarnessEx(dir, "machete", 1, 0);
     HfMod* mod = (HfMod*)&g_mod_inst;
@@ -1277,13 +1317,36 @@ static void test_transition_races(const char* dir, int scenario)
             TEST_CHECK(!SelectionCurrent(1,before), "old selection cannot resume on the next avatar");
             EndSwap();
         } else {
-            if(scenario==2) current=812;
+            if (scenario >= 8) {
+                /* Another item took over before the holster retry or draw. */
+                if (scenario == 9) {
+                    sel = 1;
+                    memcpy(g_mock_inv_records + 0x1Cu, &sel, 4);
+                    SwapStages(mod);
+                    TEST_CHECK(g_swapStage == 4 && g_injectSel == 2, "draw pending");
+                    current = 503;
+                }
+                sel = scenario == 10 ? 0u : 3u;
+                if (consume) {
+                    LONG epoch = g_swapEpoch;
+                    TEST_CHECK(SelectionCurrent(g_injectSel, epoch), "valid request before takeover");
+                    memcpy(g_mock_inv_records + 0x1Cu, &sel, 4);
+                    LONG key = InterlockedExchange(&g_injectSel, 0);
+                    TEST_CHECK(key == (scenario == 9 ? 2 : 1) && !SelectionCurrent(key, epoch),
+                               "takeover blocks injection before the next tick");
+                }
+                g_lastPress = GetTickCount64() - 601ULL;
+            } else {
+                sel = 1;
+            }
+            if (scenario == 2) {
+                current = 812;
+                memcpy(g_mock_inv_records + 4u, &current, 4);
+            }
             if(scenario==3) g_probeEntity=614;
             if(scenario==6) g_avatar=0x7002;
             if(scenario==7) g_probeOriginal=997;
             if(scenario==4) g_swapDeadline=0;
-            sel=1;
-            memcpy(g_mock_inv_records + 4u, &current, 4);
             memcpy(g_mock_inv_records + 0x1Cu, &sel, 4);
             SwapStages(mod);
             if(scenario==5) {
@@ -1473,18 +1536,27 @@ static void test_avatar_disappearance(const char* dir, size_t choice, int scenar
     g_armed = 0;
     DoSwap(mod);
     TEST_CHECK(g_swapStage == 1 && g_swapOwner == 0x7001u, "old selection pending before local loss");
-    if (scenario != 2) memcpy(g_mock_pm + PLAYERS_COUNT_OFF, &zero, 4);
+    if (scenario == 10) {
+        uint32_t next = 0x23u;
+        memcpy(g_mock_pm + PLAYERS_NET_OFF + 2 * PLAYERS_NET_STRIDE, &next, 4);
+    } else if (scenario != 2) memcpy(g_mock_pm + PLAYERS_COUNT_OFF, &zero, 4);
     HfWeaponEvent held = {0}, gone = {0};
     held.info.kind = gone.info.kind = HF_ON_WEAPON;
     held.avatar = gone.previous_avatar = 0x7001u;
     held.entity = gone.previous = 502;
+    LONG epoch = g_swapEpoch;
+    TEST_CHECK(SelectionCurrent(1, epoch), "readable inventory permits the original request");
     if (scenario != 1) g_ls_weapon(mod, &held.info, NULL);
     if (scenario == 3) gone.previous_avatar = 0x7002u; /* stale other owner */
     if (scenario == 4) gone.avatar = held.avatar; /* only the held item changed */
-    if (scenario == 5 || scenario == 6) held.avatar = 0x7002u;
+    if (scenario == 5 || scenario == 6 || scenario == 10) held.avatar = 0x7002u;
     if (scenario == 9) gone.previous_avatar = 0; /* no evidence for the active owner */
-    if (scenario == 5) g_ls_weapon(mod, &held.info, NULL);
+    if (scenario == 5 || scenario == 10) g_ls_weapon(mod, &held.info, NULL);
     g_ls_weapon(mod, &gone.info, NULL);
+    /* The old inventory is still readable before the next roster tick. */
+    int keep = scenario == 3 || scenario == 4 || scenario == 9;
+    TEST_CHECK(g_avatar == 0x7001 && g_injectSel == 1 && SelectionCurrent(1, epoch) == keep,
+               "pending loss or replacement vetoes only the stale owner before injection");
     if (scenario == 8) {
         HfEventInfo end = {sizeof(HfStateEvent), HF_ON_MISSION_END, 1};
         HfEventInfo start = {sizeof(HfStateEvent), HF_ON_MISSION_START, 1};
@@ -1492,14 +1564,21 @@ static void test_avatar_disappearance(const char* dir, size_t choice, int scenar
         g_ls_mstart(mod, &start, NULL);
     }
     if (scenario == 6 || scenario == 7 || scenario == 8) g_ls_weapon(mod, &held.info, NULL);
+    if (scenario == 0 || scenario == 10) {
+        watchedEpoch = epoch;
+        clearBlocked = 0;
+        watchedSlot = scenario == 0 ? &g_lostAvatar : &g_weaponEventAvatar;
+    }
     SyncLocalAvatarAndRespawn(game);
+    if (scenario == 0 || scenario == 10)
+        TEST_CHECK(clearBlocked && !watchedSlot, "swap cancelled before pending indicator clears");
     if (scenario == 8) {
         TEST_CHECK(g_avatar == 0x7001 && !g_swapStage && !g_probeEntity,
                    "new mission can reuse a prior identity without stale pending loss");
     } else if (scenario == 2 || scenario == 3 || scenario == 4 || scenario == 9) {
         TEST_CHECK(g_avatar == 0x7001 && g_swapStage == 1 && g_probeEntity == 503,
                    "positive roster, unrelated loss or item release preserves owner");
-    } else if (scenario == 5 || scenario == 6) {
+    } else if (scenario == 5 || scenario == 6 || scenario == 10) {
         TEST_CHECK(g_avatar == 0x7002 && !g_swapStage && !g_probeEntity && g_armed,
                    "newer owner survives stale disappearance on either side of its event");
     } else {
@@ -1641,13 +1720,14 @@ int main(int argc, char** argv)
     for (size_t i = 0; i < sizeof(kMelee) / sizeof(kMelee[0]); ++i)
         for (int scenario = 0; scenario < 10; ++scenario) test_retired_event(temp_dir, i, scenario);
     for (size_t i = 0; i < sizeof(kMelee) / sizeof(kMelee[0]); ++i)
-        for (int scenario = 0; scenario < 10; ++scenario) test_avatar_disappearance(temp_dir, i, scenario);
+        for (int scenario = 0; scenario < 11; ++scenario) test_avatar_disappearance(temp_dir, i, scenario);
     test_offline_game_dll_pins_if_present();
     test_secondary_table_and_modded_weapons(temp_dir);
     for (size_t i = 0; i < sizeof(kMelee)/sizeof(kMelee[0]); ++i)
         for (int streamed=0;streamed<2;++streamed)
             test_coop_hotjoin_authority_netid_attach_and_swap(temp_dir, i, streamed);
-    for (int scenario=0;scenario<8;scenario++) test_transition_races(temp_dir, scenario);
+    for (int scenario=0;scenario<11;scenario++) test_transition_races(temp_dir, scenario, 0);
+    for (int scenario=8;scenario<11;scenario++) test_transition_races(temp_dir, scenario, 1);
     test_keybind_parser_and_clean_thread_shutdown(temp_dir);
     test_pending_copy_lifetime(temp_dir);
     test_h3c_h3d_failed_spawn_and_failed_attach_recovery(temp_dir);

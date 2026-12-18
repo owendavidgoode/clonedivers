@@ -769,8 +769,44 @@ static int cc_queue_contains_row(uintptr_t queue,uintptr_t row)
     return idx<CC_MAX_WRECK_ROWS&&cc_memory(queue+0x818u,&n,4)&&n<=65536u&&idx<n;
 }
 
-/* Executes full health stability sandwich + live descriptor/queue/pending
- * revalidation before invoking native_remove_entity(root, entity). */
+/* Native teardown can remove a wreck's health record before the queue row. */
+static int cc_removal_health(CcFactoryLife *life,CcHealthSnapshot *sample)
+{
+    *sample=cc_health_removal_snapshot(hf,self,life->entity,life->identity);
+    if(cc_stopped()||pending_state<0||!life->used)return 0;
+    if(sample->identity_valid)
+    {
+        if(sample->absent_valid||(sample->current_valid&&sample->current<=0&&
+           sample->life_valid&&sample->life>=2u))return 1;
+    }
+    else if(!sample->recovered)
+    {
+        life->retry_at=life->elapsed+.25f;
+        life->next_check=life->retry_at;
+        return 0;
+    }
+
+    /* A recovered actor must settle again before a later removal. */
+    cc_release_life(life);
+    s_unit_ht_dirty=1;
+    return 0;
+}
+
+static int cc_removal_authorized(const CcFactoryLife *life,uint32_t stamp,uint32_t entity,uint32_t unit,int final_check)
+{
+    if(cc_stopped()||pending_state<0)return 0;
+    int enabled=final_check ? config.enabled&&config.extra_cleanup&&cc_in_mission_now()&&cc_is_host_or_solo()
+                            : cc_extra_enabled();
+    if(enabled)
+        return !cc_stopped()&&pending_state>=0&&life->used&&life->stamp==stamp&&
+               life->entity==entity&&life->unit==unit;
+    pending_state=-1;
+    removal_budget=0;
+    cc_clear_factory_lives();
+    factory_credit=0;
+    return 0;
+}
+
 static void cc_factory_try_evict(uintptr_t root,uintptr_t queue,CcFactoryLife *life)
 {
     if(cc_stopped()||!life||!life->row_ptr||!life->row_at)return;
@@ -794,15 +830,8 @@ static void cc_factory_try_evict(uintptr_t root,uintptr_t queue,CcFactoryLife *l
     int queued=cc_factory_pending(root,index);
     if(queued){life->retry_at=life->elapsed+(queued>0?1.f:.25f);life->next_check=life->retry_at;return;}
 
-    CcHealthSnapshot health_before_request=cc_health_removal_snapshot(hf,self,entity,life->identity);
-    /* Phase2 + stable absent record is expected after native health teardown.
-     * Any observed positive/nonterminal record or uncertain sample vetoes removal. */
-    if(!health_before_request.identity_valid||
-       (health_before_request.current_valid&&health_before_request.current>0)||
-       (health_before_request.life_valid&&health_before_request.life<2u)||
-       (!health_before_request.absent_valid&&
-        (!health_before_request.current_valid||!health_before_request.life_valid)))
-    {life->retry_at=life->elapsed+.25f;life->next_check=life->retry_at;return;}
+    CcHealthSnapshot health_before_request;
+    if(!cc_removal_health(life,&health_before_request))return;
 
     uint8_t again[24],current[64];uint32_t count;
     if(!cc_memory(descriptor,again,24)||memcmp(again,life->identity,24)||
@@ -825,15 +854,13 @@ static void cc_factory_try_evict(uintptr_t root,uintptr_t queue,CcFactoryLife *l
     CcKillSnapshot kill_before_request=cc_kill_snapshot(entity);
     const float request_age=life->elapsed;
     const uint32_t request_stamp=life->stamp;
+    /* The queue_update hook runs this synchronously on factory_thread.
+     * HfApi has no transaction across reads, session checks and removal.
+     * Finish difficulty and health reads before the read-free mission and host check. */
+    if(!cc_removal_authorized(life,request_stamp,entity,unit,0))return;
+    if(!cc_removal_health(life,&health_before_request))return;
+    if(!cc_removal_authorized(life,request_stamp,entity,unit,1))return;
     uint64_t request_tick_ms=GetTickCount64();
-    if(!cc_extra_enabled()) {
-        pending_state=-1;
-        removal_budget=0;
-        cc_clear_factory_lives();
-        factory_credit=0;
-        return;
-    }
-    if(cc_stopped()||pending_state<0)return;
     --removal_budget;
     factory_credit=fmaxf(0.f,factory_credit-1.f);
     ++s_removals_this_frame;
