@@ -385,13 +385,18 @@ public static class CrashTriage
     const string TimeUnit = @"(?:ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?|h|hours?)";
     const string ThresholdAmount = @"[0-9]+(?:\.[0-9]+)?(?:[ \t]*" + TimeUnit + "|" +
         @"[ \t]+" + QualifiedNoun + "(?!" + StatusField + @"))?\b";
+    static readonly Regex ThresholdSetting = new(@"\b(" + ThresholdLabel + @")(?:(?:[ \t]+of[ \t]+|[ \t]*[:=][ \t]*)" +
+        ThresholdAmount + @"|[ \t]*\([ \t]*" + ThresholdAmount + @"[ \t]*\))",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     // Remove the allowance as a unit so a bare "failure" or "hang" cannot
-    // fire independently of its count. Keep later observations on the line.
+    // fire independently of its count. "Up to" alone can describe an observation.
+    const string OptionalUpperBound = @"(?:[ \t]+up[ \t]+to)?";
     const string Allowance = @"(?:configure[ds]?[ \t]+(?:with|for)|(?:allow|tolerate|permit|ignore|accept|expect)s?|" +
-        @"cap(?:ped)?[ \t]+at|up[ \t]+to)";
-    static readonly Regex HangSettings = new(@"(?<=\b" + ThresholdLabel + @")(?:(?:[ \t]+of[ \t]+|[ \t]*[:=][ \t]*)" +
-        ThresholdAmount + @"|[ \t]*\([ \t]*" + ThresholdAmount + @"[ \t]*\))|(?<=\b" + Allowance +
-        @"[ \t]+)" + CountedResult + "(?:" + IncidentSeparator + CountedResult + ")*",
+        @"cap(?:ped)?[ \t]+at)" + OptionalUpperBound;
+    // A later count with its own predicate starts a new report.
+    const string AllowedResult = CountedResult + "(?!" + IncidentLocation + @"[ \t]+(?:" + ActiveImpact + "|" + Predicate + @"\b))";
+    static readonly Regex HangAllowance = new(@"(?<=\b" + Allowance + @"[ \t]+)" + CountedResult +
+        "(?:" + IncidentSeparator + AllowedResult + ")*",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     const string TimeoutDuration = @"(?:(?:[ \t]+(?:of|set(?:[ \t]+to)?|at|is|was)\b|[ \t]*[:=])[ \t]*[0-9]|" +
         @"[ \t]+[0-9]+(?:\.[0-9]+)?[ \t]*(?:ms|s|sec|m|min)|" + ThresholdKind + ")";
@@ -402,15 +407,18 @@ public static class CrashTriage
     // A comma can continue a list of results. Don't import a separate
     // diagnostic ("1 error, login failed") from the next clause.
     const string ErrorCount = "(?:error" + CountedField + @"|(?:(?<![,;][ \t]*)|(?<=" + PreviousResult +
-        @"[ \t]*[,;][ \t]*)(?![0-9]+[ \t]+errors?[ \t]*,[ \t]*[a-z]+[ \t]+failed\b))(?:" +
+        @"[ \t]*[,;][ \t]*)(?![0-9]+[ \t]+errors?[ \t]*,[ \t]*(?:[a-z][a-z0-9_-]*[ \t]+)+failed\b))(?:" +
         PositiveResult + @"errors?\b|(?:an?|one)[ \t]+" + IncidentQualifier + @"error\b)(?!" + ThresholdKind + "))";
     const string UnrelatedAction = @"[ \t]+to[ \t]+(?:log[ \t]*in|sign[ \t]*in|authenticate|connect|reach|resolve|upload|download|sync|fetch|send)\b";
     const string PassiveReport = @"(?:[ \t]+(?!(?:and|or|but|then)\b)[a-z0-9_-]+){0,4}[ \t]+" +
         @"(?:was|were|is|are|has[ \t]+been|have[ \t]+been)[ \t]+" + ObservationVerb + @"\b";
     // Decide whether a connector continues the counter list before testing
     // the value. All result types share both "1 GPU error" and "errors=1".
-    const string HangCount = "(?:" + CountedResult + "|" + QualifiedNoun + @"\b" + StatusField +
-        ")(?!" + ThresholdKind + "|" + UnrelatedAction + "|" + PassiveReport + ")";
+    // An explicit number directly tied to an observation belongs to the
+    // counter list. A separate passive report ("a failure was reported") doesn't.
+    const string CountedObservation = PositiveResult + IncidentNoun + @"(?=[ \t]+" + Auxiliary + ObservationVerb + @"\b)";
+    const string HangCount = "(?:" + CountedObservation + "|(?:" + CountedResult + "|" + QualifiedNoun + @"\b" + StatusField +
+        ")(?!" + ThresholdKind + "|" + UnrelatedAction + "|" + PassiveReport + "))";
     // Only continue the hang subject through verb modifiers. A new subject
     // ("then the network timed out") ends the report.
     const string VerbModifiers = @"(?>(?:(?:it|was|is|were|are|has|have|had|been|got|became|eventually|later|" +
@@ -469,8 +477,11 @@ public static class CrashTriage
         @"(?![ \t]+" + ThresholdName + ")|" +
         TimeoutCount + "|" + ErrorCount + "|" + HangOutcome + @")\b" +
         NotFeature + "(?!(?:" + IncidentModifierPhrase + ")?" + AbsentPredicate + ")";
+    // A threshold name is a setting until the log reports a breach.
+    const string ThresholdBreach = ThresholdKind + @"[ \t]+" + VerbModifiers +
+        @"(?:exceeded|triggered|tripped)\b(?!" + AbsentPredicate + ")";
     const string GraphicsIncident = @"\b(?:crash(?:es)?|faults?|hangs?(?!" + HangMechanism + @")|hung|oom|" +
-        MemoryFailure + @")\b(?!" + ThresholdKind + ")" + NotFeature;
+        MemoryFailure + @")\b(?:" + ThresholdBreach + "|(?!" + ThresholdKind + ")" + NotFeature + ")";
     // Suppress only the absent incident, not independent evidence in the same
     // line. In particular a zero counter must not hide a later device error.
     // These results participate in negation, but aren't graphics failures on
@@ -484,7 +495,7 @@ public static class CrashTriage
     const string IndexLabel = @"\b(?:gpu|adapter|device|card|node|queue|engine|display|index|slot|id)";
     const string IndexPrefix = IndexLabel + IndexSeparator;
     const string ObservationVerb = @"(?:detected|found|observed|recorded|reported)";
-    const string ActiveObservation = "(?:" + ObservationVerb + @"|saw)[ \t]+";
+    const string ActiveObservation = "(?:" + ObservationVerb + "|saw)" + OptionalUpperBound + @"[ \t]+";
     const string NegatedObservation = @"(?:not|never|[a-z]+n['’]t)[ \t]+(?:" + ObservationVerb +
         @"|detect|find|observe|record|report|see|seen)[ \t]+(?:either[ \t]+)?";
     const string IncidentVerb = "(?:" + ObservationVerb + "|present|occurred|seen)";
@@ -549,7 +560,8 @@ public static class CrashTriage
     // "or/nor" closes a shared negative list, including standalone codes
     // like OOM that would be independent evidence after a bare comma.
     const string Or = @"(?:,[ \t]*|[ \t]+)(?:or|nor)[ \t]+";
-    const string Alternative = Or + NoNewCount + JoinedNoun;
+    // "Nor a fault" shares the leading "neither", unlike "0 errors or a fault".
+    const string Alternative = @"(?:,[ \t]*|[ \t]+)(?:nor[ \t]+|or[ \t]+" + NoNewCount + ")" + JoinedNoun;
     // "and" may close a plain noun series ("no crash, hang and page fault
     // found"), but a new subject with its own verb starts an affirmative clause.
     const string And = @"(?:,[ \t]*|[ \t]+)and[ \t]+";
@@ -683,9 +695,11 @@ public static class CrashTriage
 
     internal static bool HasGraphicsIncident(string text)
     {
-        // Removing an empty observation can expose a coordinated hang result.
+        // Keep the threshold label next to its outcome, and preserve the
+        // counter position of an allowance for any independent report after it.
+        text = ThresholdSetting.Replace(text, "$1");
         if (text.Contains("hang", StringComparison.OrdinalIgnoreCase))
-            return VramFaultPattern.IsMatch(WithoutAbsentIncidents(HangSettings.Replace(text, ""), OmittedIncident));
+            return VramFaultPattern.IsMatch(WithoutAbsentIncidents(HangAllowance.Replace(text, OmittedIncident), OmittedIncident));
         return HasIncident(VramFaultPattern, text, OmittedIncident);
     }
 
