@@ -2105,10 +2105,22 @@ static void test_walker_mission_soak(void)
         EcpStepDetour(NULL);
         TEST_CHECK(!g_watchdog.tripped && g_set_pose_calls == writes + 1 &&
                    g_rt.active_profile == ECP_PROFILE_WALKER, "new pilot activates camera");
+        /* The rider and chassis persist while the roster drops the local slot. */
+        uint32_t peers = i % 4;
+        memcpy(g_mock_player_mgr + ECP_PLAYERS_COUNT_OFFSET, &peers, sizeof peers);
+        InitLocalPoseLookingPlusY(g_cam_unit.local_poses[0], 0, -2.5f, 2.4f);
+        EcpStepDetour(NULL);
+        TEST_CHECK(g_rt.active_profile == ECP_PROFILE_NONE && g_set_pose_calls == writes + 1,
+                   "spectating cannot move the previous pilot's camera");
+        peers = 4;
+        memcpy(g_mock_player_mgr + ECP_PLAYERS_COUNT_OFFSET, &peers, sizeof peers);
+        EcpStepDetour(NULL);
+        TEST_CHECK(g_rt.active_profile == ECP_PROFILE_WALKER && g_set_pose_calls == writes + 2,
+                   "roster recovery revalidates the rider");
         g_diver_unit.graph.link_parent = 0;
         g_walker_unit.ref = 0;
         EcpStepDetour(NULL);
-        TEST_CHECK(g_set_pose_calls == writes + 1, "no dismounted camera write");
+        TEST_CHECK(g_set_pose_calls == writes + 2, "no dismounted camera write");
         g_testSyntheticUs = 1500;
         for (int j = 0; j < 8; ++j) EcpStepDetour(NULL);
         g_testSyntheticUs = 0;

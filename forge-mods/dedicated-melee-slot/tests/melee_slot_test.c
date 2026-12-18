@@ -1277,13 +1277,28 @@ static void test_transition_races(const char* dir, int scenario)
             TEST_CHECK(!SelectionCurrent(1,before), "old selection cannot resume on the next avatar");
             EndSwap();
         } else {
-            if(scenario==2) current=812;
+            if (scenario >= 8) {
+                /* Another item took over before the holster retry or draw. */
+                if (scenario == 9) {
+                    sel = 1;
+                    memcpy(g_mock_inv_records + 0x1Cu, &sel, 4);
+                    SwapStages(mod);
+                    TEST_CHECK(g_swapStage == 4 && g_injectSel == 2, "draw pending");
+                    current = 503;
+                }
+                sel = scenario == 10 ? 0u : 3u;
+                g_lastPress = GetTickCount64() - 601ULL;
+            } else {
+                sel = 1;
+            }
+            if (scenario == 2) {
+                current = 812;
+                memcpy(g_mock_inv_records + 4u, &current, 4);
+            }
             if(scenario==3) g_probeEntity=614;
             if(scenario==6) g_avatar=0x7002;
             if(scenario==7) g_probeOriginal=997;
             if(scenario==4) g_swapDeadline=0;
-            sel=1;
-            memcpy(g_mock_inv_records + 4u, &current, 4);
             memcpy(g_mock_inv_records + 0x1Cu, &sel, 4);
             SwapStages(mod);
             if(scenario==5) {
@@ -1647,7 +1662,7 @@ int main(int argc, char** argv)
     for (size_t i = 0; i < sizeof(kMelee)/sizeof(kMelee[0]); ++i)
         for (int streamed=0;streamed<2;++streamed)
             test_coop_hotjoin_authority_netid_attach_and_swap(temp_dir, i, streamed);
-    for (int scenario=0;scenario<8;scenario++) test_transition_races(temp_dir, scenario);
+    for (int scenario=0;scenario<11;scenario++) test_transition_races(temp_dir, scenario);
     test_keybind_parser_and_clean_thread_shutdown(temp_dir);
     test_pending_copy_lifetime(temp_dir);
     test_h3c_h3d_failed_spawn_and_failed_attach_recovery(temp_dir);

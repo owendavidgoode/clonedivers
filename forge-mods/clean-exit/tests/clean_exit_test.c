@@ -471,8 +471,12 @@ int main(int argc, char** argv)
             MSG m;
             while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
             assert(wmCloseMs != 0 && IsWindow(hwnd));
-            /* Continuing gameplay ticks disarm the unaccepted WM_CLOSE request. */
-            for (int i = 0; i < WM_CLOSE_RESUME_TICKS + 1; i++) Tick(&testMod, 0.016f, NULL);
+            /* Aborting a deployment can resume ticks on a different scene. */
+            for (int i = 0; i < WM_CLOSE_RESUME_TICKS + 1; i++) {
+                gameState = i % 2 ? HF_STATE_SHIP : HF_STATE_MISSION;
+                Tick(&testMod, 0.016f, NULL);
+                assert((wmCloseMs != 0) == (i + 1 < WM_CLOSE_RESUME_TICKS));
+            }
             assert(wmCloseMs == 0 && quitMs == 0 && crashPassed == 0);
             lastTickMs = (LONGLONG)GetTickCount64() - 10000;
             Sleep(QUIT_GRACE_MS + 500); /* disarmed WM_CLOSE must NOT terminate even if ticks later pause */

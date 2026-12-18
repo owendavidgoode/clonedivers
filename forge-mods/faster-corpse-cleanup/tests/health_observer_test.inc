@@ -26,6 +26,13 @@ static int h7_read(uintptr_t at,void* out,size_t n){
     if(at==(uintptr_t)(h7_gens+0x202u)&&++h7_gen_reads==2u&&h7_mode==3)h7_gens[0x202u]=1;
     if(at==(uintptr_t)h7_desc&&++h7_desc_reads==2u&&h7_mode==4)h7_desc[12]^=1;
     if(at==(uintptr_t)(h7_ext+0x14u)&&h7_mode==5)return 1;
+    /* The same actor recovers while its manager and descriptor stay put. */
+    if(at==(uintptr_t)(h7_ext+0x14u)&&h7_mode==9){
+        int32_t hp=100;
+        uint32_t alive=0;
+        memcpy(h7_record+0x14,&hp,4);
+        memcpy(h7_record+0x19c,&alive,4);
+    }
     const void* bases[]={&h7_engine,&h7_manager,&h7_engine_cell,&h7_manager_cell,h7_desc_ptrs,h7_gens,h7_desc,h7_record,h7_ext,h7_buckets};
     const size_t sizes[]={sizeof h7_engine,sizeof h7_manager,sizeof h7_engine_cell,sizeof h7_manager_cell,sizeof h7_desc_ptrs,sizeof h7_gens,sizeof h7_desc,sizeof h7_record,sizeof h7_ext,sizeof h7_buckets};
     for(unsigned i=0;i<CC_COUNT(bases);++i)if(h7_region(at,n,bases[i],sizes[i])){if(h7_mode==2)return 1;memcpy(out,(const void*)at,n);return 0;}

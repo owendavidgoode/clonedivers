@@ -577,6 +577,21 @@ for _,u in ipairs(retired) do
 end
 fresh()
 
+-- Abort during transit or arrival and reuse the same bridge world immediately.
+for cycle=1,64 do
+    local before_abort=spawned
+    native=replacement(4);camera_identity=true;run(1,0.25)
+    if cycle%2==0 then
+        camera_identity=false;native=replacement(4);run(2,0.25)
+        check(mode()=='settling','arrival did not start')
+    end
+    check(count()==0 and spawned==before_abort,'formation survived transit')
+    game=0;run(1)
+    native=replacement(4);camera_identity=false;game=3;run(45)
+    check(count()==41 and mode()=='tracking' and spawned==before_abort+41,
+          'redeployment did not produce exactly one bridge formation')
+end
+
 -- Shutdown during retirement stays stopped and preserves original return values.
 native=replacement(4);camera_identity=true;run(5);check(count()==0,'shutdown precondition')
 local spawns_before=spawned

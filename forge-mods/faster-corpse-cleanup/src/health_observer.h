@@ -119,6 +119,15 @@ static CcHealthSnapshot cc_health_snapshot_impl(const HfApi* api,HfMod* mod,uint
        descriptors_after!=descriptors||descriptor_after!=descriptor||ext_after!=ext||count_after!=count){s.reason="manager_changed";return s;}
     if(s.generation_last!=generation){s.reason="generation_mismatch_after";return s;}
     if(memcmp(first,last,sizeof first)||memcmp(last,expected_identity,16)){s.reason="health_descriptor_mismatch_after";return s;}
+    /* A unit can recover without changing its descriptor or generation. */
+    if(s.current<=0 && s.life>=2u){
+        uintptr_t record=records+(uintptr_t)s.index*0x1b8u;
+        int32_t current;
+        uint32_t life;
+        if(!cc_health_read(api,record+0x19cu,&life,4,&s)||
+           !cc_health_read(api,record+0x14u,&current,4,&s))return s;
+        if(life!=s.life||current!=s.current){s.reason="health_changed";return s;}
+    }
     s.identity_valid=1;s.finish_tick_ms=GetTickCount64();
     if(s.current>0&&s.life<2u){s.status="observed_live";s.reason="validated_positive_health";}
     else if(s.life>=2u){s.status="observed_terminal";s.reason="validated_native_terminal_state";}

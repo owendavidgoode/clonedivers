@@ -1607,6 +1607,19 @@ static void TestWalkerMissionSoak(void)
         g_testSimulatedVkDown = 0;
         CHECK(g_fpCameraActive && g_activeWalkerEntity && g_cam.has_last_written, "canopy rearmed");
         int poses = g_set_pose_calls;
+        if (i % 4 == 0) {
+            /* The player list shrinks before the linked avatar disappears. */
+            InitLocalPosePlusY(g_u_cam.local_poses[0], 7.0f, -2.0f, 4.0f);
+            uint32_t count = 1;
+            memcpy(g_mock_pm + TFH_PLAYERS_COUNT_OFFSET, &count, sizeof count);
+            g_gt_tick(mod, 0.016f, NULL);
+            TfhStepDetour(NULL);
+            g_gt_tick(mod, 0.016f, NULL);
+            CHECK(!g_cam.walker_linked && !g_screen_open_state && !g_fpCameraActive &&
+                  poses == g_set_pose_calls, "lost rider cannot keep spectator optics");
+            count = 2;
+            memcpy(g_mock_pm + TFH_PLAYERS_COUNT_OFFSET, &count, sizeof count);
+        }
         if (i & 1) {
             g_turn_mission_during_tick = 1;
             g_gt_tick(mod, 0.016f, NULL);

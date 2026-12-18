@@ -134,6 +134,13 @@ int main(void)
         event();Probe(NULL,0);patch_status=0;event();Probe(NULL,5000);
         CHECK(attempted && patches==1 && !colors && !starts);
     }
+    /* Replayed load notifications after a successful bind must stay inert. */
+    attempted=0;wait_count=0;next_check=0;patches=starts=colors=0;
+    for(unsigned i=0;i<64;++i){
+        event();
+        Probe(NULL,5000u+i*WAIT_INTERVAL_MS);
+        CHECK(attempted && patches==1 && colors==1 && starts==1);
+    }
     printf("startup_retry_test: %u checks, 0 failed\n",checks);
     return 0;
 }

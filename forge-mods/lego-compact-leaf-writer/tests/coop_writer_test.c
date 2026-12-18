@@ -1330,12 +1330,13 @@ int main(int argc, char **argv) {
     /* Reuse the remote slot and mesh through successive player generations. */
     unsigned soakStart = testChecks;
     for (unsigned cycle = 0; cycle < 64; ++cycle) {
-        uint8_t gen = (uint8_t)(3u + cycle);
+        /* Reuse the same mesh through a full 8-bit generation rollover. */
+        uint8_t gen = (uint8_t)(224u + cycle);
         uint64_t peer = cycle & 1u ? 0x3003ULL : 0x5005ULL;
         if (cycle) {
             InvokeActorMesh(&squad[2], 4, 2, 0, 1);
             afterAba = coop_find_mesh(&coopReg, reusedMeshAddr);
-            TCHECK(afterAba && afterAba->parent_gen == gen - 1u);
+            TCHECK(afterAba && afterAba->parent_gen == (uint8_t)(gen - 1u));
         }
         epochBefore = afterAba->admit_epoch;
         PutU8(sGens, squad[2].parentUnitIdx, gen);

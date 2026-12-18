@@ -618,7 +618,21 @@ static void TestMissionSoak(void)
         unsigned bonus=difficulty==10 ? 0 : 4;
         CHECK(sample.count==7+bonus && uses==bonus);
         Loadout local=sample;
-        if (bonus) Picks(79,2);
+        if (bonus) {
+            Picks(79,2);
+            unsigned char spectator[sizeof sample];
+            memcpy(spectator,&sample,sizeof sample);
+            FillHud(200,-50,0);
+            CHECK(Hud((uintptr_t)widgets,1,2,1)==17 && moved==6);
+            /* Spectator swap temporarily hides a bonus in the shorter list. */
+            FillHud(200,-50,0);
+            Entry hidden;
+            memcpy(&hidden,(void*)(Card(6)+DISPLAY),sizeof hidden);
+            hidden.visible=0;
+            memcpy((void*)(Card(6)+DISPLAY),&hidden,sizeof hidden);
+            CHECK(Hud((uintptr_t)widgets,1,2,0.5f)==17 && !moved);
+            CHECK(!memcmp(spectator,&sample,sizeof sample));
+        }
         sample=local;
         FillHud(200,-50,0);
         Hud((uintptr_t)widgets,1,2,1);

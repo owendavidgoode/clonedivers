@@ -209,8 +209,16 @@ static bool build_entry(const unsigned char* base, const Composition& squad, uns
     memcpy(entry + 0xc0, &one, 4);
     return true;
 }
-static bool write_entry(uintptr_t ai, unsigned n, const unsigned char* entry) {
-    uintptr_t at = ai + ROSTER_RVA + (uintptr_t)n * ENTRY_SIZE;
+/* The game can replace or extend the roster while we inspect its squads. */
+static bool roster_current(const Director& original) {
+    Director now{};
+    return !pool_retired && read_director(now) && now.ai == original.ai &&
+           now.count == original.count && now.tag && api->game_state(mod) == HF_STATE_MISSION &&
+           host() && !pool_retired;
+}
+static bool write_entry(const Director& d, unsigned n, const unsigned char* entry) {
+    if (n >= MAX_ENTRIES || !roster_current(d)) return false;
+    uintptr_t at = d.ai + ROSTER_RVA + (uintptr_t)n * ENTRY_SIZE;
     unsigned char back[ENTRY_SIZE];
     if (api->write(at, entry, ENTRY_SIZE)) return false;
     return !api->read(at, back, sizeof back) && !memcmp(back, entry, ENTRY_SIZE);
@@ -291,19 +299,20 @@ static void PoolStep(bool mission_running) {
     unsigned added = 0;
     /* With an empty roster the native patrol entry joins as well. */
     if (!d.count) {
-        if (!write_entry(d.ai, next, base)) { pool.decided = pool.refused = true; api->log(mod, "POOL: could not write the patrol entry"); return; }
+        if (!write_entry(d, next, base)) { pool.decided = pool.refused = true; api->log(mod, "POOL: could not write the patrol entry"); return; }
         next++; added++;
     }
     for (unsigned n = 0; n < 3; n++) {
         if (have[n]) continue;
         unsigned char entry[ENTRY_SIZE];
-        if (!build_entry(base, squads[n], entry) || !write_entry(d.ai, next, entry)) {
+        if (!build_entry(base, squads[n], entry) || !write_entry(d, next, entry)) {
             pool.decided = pool.refused = true;
             api->log(mod, "POOL: could not write the %s entry", squads[n].key);
             return;
         }
         next++; added++;
     }
+    if (!roster_current(d)) return;
     if (api->write(d.ai + ROSTER_COUNT_RVA, &next, 4)) { pool.decided = pool.refused = true; api->log(mod, "POOL: could not publish the roster count"); return; }
     pool.decided = true; pool.done = true;
     api->log(mod, "POOL: roster %u -> %u entries (%u added): %s%s%s%s", d.count, next, added,

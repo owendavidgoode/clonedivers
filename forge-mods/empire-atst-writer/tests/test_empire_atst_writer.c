@@ -2047,7 +2047,7 @@ static void test_mounted_pilot_cab_lift_and_lower_body_hide(
     LONG before = assertion_count;
     for (unsigned cycle = 0; cycle < 64; ++cycle) {
         __atomic_store_n(&ws->pilot.mounts_armed, 1u, __ATOMIC_RELEASE);
-        register_sim_child_in_um(um, 4u, (uint8_t)(6u + cycle), &avatar);
+        register_sim_child_in_um(um, 4u, (uint8_t)(224u + cycle), &avatar);
         memcpy(avatar.local_poses[0], base_id, sizeof base_id);
         w_u64(walker_padded, 0x1D8u, (uintptr_t)avatar.hdr);
         w_u64(avatar.hdr, 0x1D0u, (uintptr_t)walker_padded);
@@ -2059,7 +2059,9 @@ static void test_mounted_pilot_cab_lift_and_lower_body_hide(
         w_u64(walker_padded, 0x1D8u, 0);
         w_u64(avatar.hdr, 0x1D0u, 0);
         w_u64(avatar.scene_graph, 0x18u, 0);
+        /* Include the 255 -> 0 generation rollover on a retired seat. */
         if (cycle & 1u) um->gens[4]++;
+        if (cycle == 31u) TEST_ASSERT(!um->gens[4], "pilot generation wrapped");
         g_pilot_set_pose_calls = g_pilot_update_calls = 0;
         at_writer_step_pilots(ws, (uintptr_t)rs->world);
         if (cycle & 1u) {

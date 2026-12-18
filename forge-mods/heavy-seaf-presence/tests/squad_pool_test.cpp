@@ -1,7 +1,7 @@
 // Drive the actual roster publisher with a single stock entry and no other mod.
 #include "../src/seaf_squads/squad_pool.cpp"
 #include <cstdio>
-static unsigned checks, writes;
+static unsigned checks, writes, interrupt_roster, role;
 #define CHECK(c) do { ++checks; if (!(c)) { fprintf(stderr, "pool line %d: %s\n", __LINE__, #c); return 1; } } while (0)
 static unsigned char director[0x52000];
 static uintptr_t ai = (uintptr_t)director;
@@ -14,6 +14,15 @@ static unsigned char entities[0xF33000];
 static uintptr_t em = (uintptr_t)entities;
 static void log_stub(HfMod*,const char*,...) {}
 static int read_stub(uintptr_t at,void *out,size_t n) {
+    if (at == ai + seaf::ROSTER_RVA && n == seaf::ENTRY_SIZE) {
+        if (interrupt_roster == 1) role = HF_SESSION_JOINER;
+        if (interrupt_roster == 2) {
+            uint32_t full = seaf::MAX_ENTRIES;
+            memcpy(director + seaf::ROSTER_COUNT_RVA, &full, sizeof full);
+        }
+    }
+    if (interrupt_roster == 3 && at == ai + seaf::ROSTER_RVA + 3 * seaf::ENTRY_SIZE)
+        seaf::heavy_squad_pool_exit();
     if (at == seaf::game + CD_EM_SITE_REC8_RVA) return 1; // default layout
     if (++reads == fault) { memset(out,0xAB,n/2); return 1; }
     if (at == seaf::game + 0x346BF98 && n == sizeof em) { memcpy(out,&em,n); return 0; }
@@ -44,7 +53,6 @@ static int write_stub(uintptr_t at,const void *p,size_t n) {
     if (n > sizeof director || at-ai > sizeof director-n) return 1;
     memcpy((void*)at,p,n); ++writes; return 0;
 }
-static unsigned role;
 int main() {
     using namespace seaf;
     HfApi hf{};
@@ -59,6 +67,38 @@ int main() {
     mission_at=GetTickCount64()-2000;
     role=HF_SESSION_JOINER; PoolStep(true); CHECK(!writes);
     role=HF_SESSION_HOST; PoolStep(false); CHECK(!writes);
+    hf.game_state=[](HfMod*) -> uint32_t { return HF_STATE_MISSION; };
+    for (interrupt_roster=1; interrupt_roster<=3; ++interrupt_roster) {
+        PoolStep(true);
+        unsigned count;
+        memcpy(&count,director+ROSTER_COUNT_RVA,sizeof count);
+        CHECK(!pool.done && writes==(interrupt_roster==3 ? 3u : 0u));
+        CHECK(count==(interrupt_roster==2 ? MAX_ENTRIES : one));
+        memcpy(director+ROSTER_COUNT_RVA,&one,sizeof one);
+        role=HF_SESSION_HOST;
+        ResetMission(true, true);
+        mission_at=GetTickCount64()-2000;
+        writes=0;
+    }
+    interrupt_roster=0;
+    for (unsigned i=1; i<MAX_ENTRIES; ++i) memcpy(base+i*ENTRY_SIZE,base,ENTRY_SIZE);
+    uint32_t almost_full=MAX_ENTRIES-3;
+    memcpy(director+ROSTER_COUNT_RVA,&almost_full,sizeof almost_full);
+    PoolStep(true);
+    Director filled{};
+    CHECK(pool.done && writes==4 && read_director(filled) && filled.count==MAX_ENTRIES);
+    writes=0;
+    pool={};
+    for (unsigned i=almost_full; i<MAX_ENTRIES; ++i) memcpy(base+i*ENTRY_SIZE,base,ENTRY_SIZE);
+    for (uint32_t n : {MAX_ENTRIES, MAX_ENTRIES + 1u}) {
+        memcpy(director+ROSTER_COUNT_RVA,&n,sizeof n);
+        Director current{};
+        CHECK(read_director(current)==(n==MAX_ENTRIES));
+        PoolStep(true);
+        CHECK(!writes && !pool.done);
+        pool={};
+    }
+    memcpy(director+ROSTER_COUNT_RVA,&one,sizeof one);
     refuse_write=true;
     PoolStep(true); CHECK(pool.decided && pool.refused && !pool.done && !writes);
     pool.last=0; refuse_write=false;

@@ -842,6 +842,14 @@ int wmain(int argc, wchar_t** argv)
         Put32(players, 0x2E0 + 0x38 * s, 2);
         Put32(healthRecord, 0x19C, 2);
         HfPlayerEvent localEv = {{sizeof localEv, HF_ON_PLAYER_DOWN, 1}, 42ull, 100u + s, 1};
+        /* A delayed local event can name the previous occupant or avatar. */
+        HfPlayerEvent stale = localEv;
+        stale.peer = 1000ull + s;
+        Down((HfMod*)&mod, &stale, NULL);
+        stale = localEv;
+        stale.entity = 100u + remoteSlot;
+        Down((HfMod*)&mod, &stale, NULL);
+        CHECK(calls == cycle && saved.avatar == 210u + s);
         Down((HfMod*)&mod, &localEv, NULL);
         CHECK(calls == cycle + 1);
         Down((HfMod*)&mod, &localEv, NULL);

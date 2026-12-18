@@ -3794,6 +3794,15 @@ int main(int argc, char** argv)
                 g_mock_role = HF_SESSION_JOINER;
                 Tick(fake_mod, 0.001f, nullptr);
                 CHECK(!g_have_beacon && !g_call_left && g_inflight_last_living == -1, "demotion cancels host work");
+                OnCallIn(fake_mod, &stale.info, nullptr);
+                CHECK(!g_have_beacon && !g_call_left, "joiner cannot queue a call");
+                g_mock_role = HF_SESSION_HOST;
+                Tick(fake_mod, 0.001f, nullptr);
+                OnCallIn(fake_mod, &stale.info, nullptr);
+                CHECK(!g_have_beacon && !g_call_left, "promotion cannot replay a cancelled call");
+                ++stale.info.update;
+                OnCallIn(fake_mod, &stale.info, nullptr);
+                CHECK(g_have_beacon && g_call_left == 2, "promoted host accepts a fresh call");
             }
             g_mock_state = HF_STATE_SHIP;
             edge.from = HF_STATE_MISSION;

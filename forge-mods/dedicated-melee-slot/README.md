@@ -1,4 +1,6 @@
-# Dedicated Melee Slot (`1.5.2-clonedivers.16` candidate)
+# Dedicated Melee Slot (`1.5.2-clonedivers.17` candidate)
+
+Selecting another slot cancels pending holster and draw requests.
 
 Changing cards or leaving the menu cancels a pending picker action. If the game temporarily cannot list worlds, the picker keeps one surface until cleanup is safe. If the game rejects a cleanup with an error, the picker stops for the session.
 
