@@ -449,15 +449,19 @@ public static class CrashTriage
         @"|detect|find|observe|record|report|see|seen)[ \t]+(?:either[ \t]+)?";
     const string IncidentVerb = "(?:" + ObservationVerb + "|present|occurred|seen)";
     const string PredicateVerb = "(?:" + IncidentVerb + "|" + CaptureVerb + ")";
-    const string Predicate = Auxiliary + PredicateVerb;
+    // Occurrences take "has occurred", unlike passive "has been detected".
+    const string Perfect = @"(?:has|have|had)";
+    const string PerfectOccurrence = Perfect + @"[ \t]+(?:(?:already|just|now|since|recently)[ \t]+)?occurred";
+    const string IncidentPredicate = "(?:" + Auxiliary + IncidentVerb + "|" + PerfectOccurrence + ")";
+    const string Predicate = "(?:" + IncidentPredicate + "|" + Auxiliary + CaptureVerb + ")";
     const string StatusEnd = @"(?=[ \t]*(?:$|\.(?!\d)|[\r\n,;|)\]}!]))";
     const string NegativeScalar = @"(?:0+|false|no|none|null|n/a|off|disabled|zero)";
     // A new field or coordinated clause ends a status value ("failures: 0 and login failed").
     const string FieldEnd = "(?:" + StatusEnd + @"|(?=[ \t]+(?:[a-z_][a-z0-9_.-]*[ \t]*=|" + CounterJoin + ")))";
     const string NegativeValue = NegativeScalar + FieldEnd;
-    // Negation can precede "been" as well as follow it.
-    const string NegatedVerb = "(?:" + Auxiliary + @"(?:not|never)[ \t]+|" +
-        @"(?:has|have|had)(?:[ \t]+(?:not|never)|n['’]t)[ \t]+(?:yet[ \t]+)?been[ \t]+)" + PredicateVerb;
+    const string NegativePerfect = Perfect + @"(?:[ \t]+(?:not|never)|n['’]t)[ \t]+(?:yet[ \t]+)?";
+    const string NegatedVerb = "(?:" + Auxiliary + @"(?:not|never)[ \t]+" + PredicateVerb + "|" +
+        NegativePerfect + @"(?:occurred|been[ \t]+" + PredicateVerb + "))";
     const string IncidentQualifier = @"(?:(?:an?|any|other|fatal|critical|severe|unrecoverable|" +
         @"GPU|DRED|DX12|D3D12|device|" + IndexPrefix + @"[0-9]+)[ \t]+){0,3}";
     // Each noun in a shared observation may name its own device.
@@ -511,14 +515,18 @@ public static class CrashTriage
     const string SharedObservation = IncidentVerb + @"\b(?!" + StatusField + ")";
     // A qualified final noun shares the observation only in the plural.
     // "and DRED page fault detected" is an independent report.
-    const string LocatedPlural = IncidentNoun + @"(?<=s)" + IncidentLocation;
+    const string PluralNoun = IncidentNoun + @"(?<=s)";
+    const string LocatedPlural = PluralNoun + IncidentLocation;
+    // "No crashes and hangs have occurred" shares one predicate. A separately
+    // located subject ("and hangs on GPU 1 have occurred") starts a new report.
+    const string SharedOccurrence = @"(?=[ \t]+" + PerfectOccurrence + @"\b(?!" + StatusField + "))";
     const string SeriesEnd = "(?:" + LocatedNoun + @"(?=[ \t]+" + Auxiliary + SharedObservation + ")|" +
-        IncidentQualifier + LocatedPlural + @"(?=[ \t]+" + PluralAuxiliary + SharedObservation + "))";
+        IncidentQualifier + LocatedPlural + "(?:" + SharedOccurrence + @"|(?=[ \t]+" + PluralAuxiliary + SharedObservation + ")))";
     const string NounSeries = @"(?:,[ \t]*" + ListedNoun + ")+" + And + NoNewCount + SeriesEnd;
     // A shared plural verb can be implicit in "no errors and hangs detected".
     // A new qualified subject or a comma before "and" still separates clauses.
     const string SharedPair = @"[ \t]+and[ \t]+" + NoNewCount + "(?:" + JoinedNoun + @"(?=[ \t]+" + PluralAuxiliary + SharedObservation +
-        ")|" + LocatedPlural + @"(?=[ \t]+" + SharedObservation + "))";
+        ")|" + PluralNoun + SharedOccurrence + "|" + LocatedPlural + @"(?=[ \t]+" + SharedObservation + "))";
     // "0 errors and a failure" introduces a new count after the zero.
     const string AdditionalIncident = And + NoNewCount + @"(?!failed\b)" + JoinedNoun + @"(?![ \t]+" + Predicate + @"\b)";
     // The same final conjunction rules apply with or without a comma list.
@@ -526,7 +534,7 @@ public static class CrashTriage
     const string ClosedList = @"(?:,[ \t]*" + JoinedNoun + ")+" + ListEnd;
     // Remove the observation verb with its empty result in either word order.
     // Otherwise "watchdog detected no hangs" leaves "watchdog detected".
-    const string EmptyObservation = "(?:" + ActiveObservation + @"nothing|nothing[ \t]+" + Auxiliary + IncidentVerb +
+    const string EmptyObservation = "(?:" + ActiveObservation + @"nothing|nothing[ \t]+" + IncidentPredicate +
         "|(?:" + ActiveObservation + @")?(?:(?:an?|one)[ \t]+)?" + IncidentNoun + @"-free)\b";
     // In a recovery summary, errors are inputs when the recovery itself
     // reports zero failures. An explicit observation remains independent.
@@ -556,12 +564,13 @@ public static class CrashTriage
         QualifiedIncident + ")(?:" + NounSeries + "|" + SharedPair + ")?";
     // Strip the passive action and its observation together. Retain the
     // source ("by the GPU") as context for independent evidence on the line.
+    const string SourceWord = @"(?!(?:and|or|nor|but|then)\b)[a-z0-9_-]+(?:\.[a-z0-9_-]+)*";
     const string AbsentImpact = @"[ \t]+" + Auxiliary + ImpactVerb + @"[ \t]+by\b" +
-        @"(?:(?<location>(?:[ \t]+(?!(?:and|or|nor|but|then)\b)[a-z0-9_-]+){1,4})[ \t]+" + Auxiliary + IncidentVerb + @"\b)?";
+        @"(?:(?<location>(?:[ \t]+" + SourceWord + @"){1,4})[ \t]+" + IncidentPredicate + @"\b)?";
     const string AbsentList = "(?:" + ActiveObservation + AbsentCount + "|" + NegatedObservation + QualifiedIncident +
         "|" + AbsentSubject + ")(?:" + ClosedList + ")?(?:" +
         ListEnd + @"|(?<!\b" + ResultNoun + @"),[ \t]*" + ListedNoun +
-        @")*(?:" + AbsentImpact + @"|[ \t]+" + Auxiliary + IncidentVerb + @"\b)?";
+        @")*(?:" + AbsentImpact + @"|[ \t]+" + IncidentPredicate + @"\b)?";
     // Read outwards from the negation so a long affirmative list is not
     // scanned again at every noun. An intervening verb ends the list.
     static readonly Regex NegativePrefix = new(@"\b(?:" + EmptyObservation + "|" + SuccessfulRecovery + "|" +
