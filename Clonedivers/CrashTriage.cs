@@ -145,11 +145,12 @@ public static class CrashTriage
 
     // When every pair also encodes CJK, even word spacing can be accidental:
     // 上海传奇 reads as LF + "Nwm OGY", 上海嘉兴 as LF + "Nwm\tVtQ".
-    // Check casing from the start of the line, so a pair of capitalized
-    // fragments later in an otherwise mixed run cannot decide the encoding.
-    // Explicit diagnostic markers below are independent of this tie-breaker.
+    // Look for log tags or prose at the start of the line. An acronym can
+    // introduce a message ("TCP ready"), but a trailing acronym needs a
+    // uniform-case prefix so "Nwm OGY" still favors UTF-16.
     static readonly Regex AsciiProse = new(
-        @"(?:^|[\r\n\0])[ \t]*(?:[A-Za-z][a-z]+[ \t]+[A-Za-z][a-z]+|[A-Z]{2,}[ \t]+[A-Z]{2,}|" +
+        @"(?:^|[\r\n\0])[ \t]*(?:(?:\[[A-Za-z0-9_.:-]+\][ \t]+)+[A-Za-z0-9]+|" +
+        @"(?:[A-Z]{2,}|[A-Za-z][a-z]+)[ \t]+[A-Za-z][a-z]+|(?:[A-Z]{2,}|[a-z]{2,})[ \t]+[A-Z]{2,}|" +
         @"[A-Za-z0-9][a-z0-9]*(?:[ \t]+[A-Za-z0-9][a-z0-9]*){2}|[A-Z0-9]+(?:[ \t]+[A-Z0-9]+){2})\b",
         RegexOptions.CultureInvariant);
 

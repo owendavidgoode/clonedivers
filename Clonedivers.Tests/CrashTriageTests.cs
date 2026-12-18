@@ -43,6 +43,11 @@ internal static class CrashTriageTests
         foreach (string line in new[] { "Now ready", "Now Ready", "now ready", "NOW RUN", "now\tready", "X Y OK" })
             CheckLog(Encoding.UTF8.GetBytes("\n" + line + "\n\0"), [line], false,
                 $"Padded UTF-8 prose {JsonSerializer.Serialize(line)}");
+        foreach (string line in new[] { "TCP ready", "TCP Ready", "UDP\tready", "TLS timeout", "net TLS",
+                     "[net] login timeout", "[network] login pending", "[net]\tready", "[net] TCP ready", "[net] [tcp] ready" })
+        foreach (int padding in new[] { 1, 3 })
+            CheckLog(Encoding.UTF8.GetBytes("\n" + line + "\n" + new string('\0', padding)), [line], false,
+                $"UTF-8 log label {JsonSerializer.Serialize(line)} with {padding} trailing NULs");
         CheckLog(Encoding.UTF8.GetBytes("\nGpu OOM\n\0"), ["Gpu OOM"], true, "Mixed-case GPU marker takes priority over prose");
         foreach (string line in new[] { "custom plugin failed", "all clear", "system tasks ready", "x y ok", "plugin unloaded",
                      "helldivers2.exe+0x626296", "c0000409", "freeze: thread blocked", "pasta required", "ALAMO041" })
