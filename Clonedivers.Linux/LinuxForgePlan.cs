@@ -34,8 +34,6 @@ internal sealed record LinuxForgePlan(string Install, string Prefix, string Wind
         foreach (var relative in components) RejectLinks(Path.Combine(root, relative));
         var markerPath = Path.Combine(root, "hellforge-install.json");
         var buildPath = Path.Combine(root, "app", "app-build.json");
-        RejectLinks(markerPath);
-        RejectLinks(buildPath);
         try
         {
             const int maxMetadataBytes = 64 * 1024;
