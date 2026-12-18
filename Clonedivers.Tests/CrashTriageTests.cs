@@ -206,6 +206,39 @@ internal static class CrashTriageTests
                      "GPU hang timeout: 60s; network timeout expired", "Network hang watchdog triggered" })
             CheckIncident(line, false);
 
+        foreach (string outcome in new[] { "detected", "occurred" })
+        {
+            CheckIncident($"GPU hang timeout {outcome}=true", true);
+            CheckIncident($"GPU hang timeout {outcome} on adapter 0", true);
+            CheckIncident($"GPU hang timeout {outcome}=false adapter=0", false);
+            CheckIncident($"GPU hang timeout {outcome}: 0", false);
+            CheckIncident($"GPU hang timeout not {outcome}", false);
+            CheckIncident($"GPU hang timeout has never {outcome}", false);
+        }
+        foreach (string prefix in new[] { "GPU hang recovery: on", "DX12: GPU hang recovery enabled" })
+        foreach (string separator in new[] { ". ", "! ", "? ", "; ", ", ", " | " })
+        {
+            CheckIncident(prefix + separator + "Login failed.", false);
+            CheckIncident(prefix + separator + "DXGI_ERROR_DEVICE_REMOVED", true);
+        }
+        foreach (string count in new[] { "0", "00", "no", "zero" })
+        {
+            CheckIncident($"GPU hang recovery: {count} failures", false);
+            CheckIncident($"GPU hang recovery: {count} failures detected", false);
+            CheckIncident($"GPU hang recovery: {count} failures; GPU hang detected", true);
+        }
+        foreach (string line in new[] { "GPU hang recovery: 1 failure", "GPU hang recovery: 2 failures detected",
+                     "GPU hang recovery: adapter: 0 failure", "GPU hang timeout=0.5s adapter=0 expired",
+                     "DX12: GPU hang recovery enabled; CreateCommittedResource failed (0x80004005)",
+                     "DX12: GPU hang recovery enabled. CreatePlacedResource(heap, desc) failed",
+                     "DX12: GPU hang recovery enabled; Present failed", "D3D12: hang timeout=30s, CreateGraphicsPipelineState failed" })
+            CheckIncident(line, true);
+        foreach (string line in new[] { "GPU hang recovery: 0 failures were detected",
+                     "DX12: GPU hang recovery enabled; CreateCommittedResource failed=false",
+                     "DX12: GPU hang recovery enabled; CreateCommittedResource succeeded; login failed",
+                     "GPU hang recovery: on. Network timeout expired.", "GPU hang timeout: 0.5s (default)" })
+            CheckIncident(line, false);
+
         // A field or index owns its zero even when the next token is an incident.
         foreach (string field in new[] { "adapter=0", "adapter: 0", "gpu=0", "device=#0", "card-0", "node : 0",
                      "queue 0", "engine #0", "display-0", "slot=0", "index: 0", "id=0", "code=0", "rc = 00",

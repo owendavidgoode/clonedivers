@@ -367,9 +367,12 @@ public static class CrashTriage
     const string HangMechanism = @"[ \t-]+(?:(?:recover|polic)(?:y|ies)|" +
         @"(?:timeout|monitor(?:ing)?|watchdog|prevention|protection|threshold|limit|interval|check)s?)\b";
     const string HangSubject = @"\bhangs?" + HangMechanism;
-    const string HangFailure = HangSubject + @"[^,;|\r\n]{0,80}?\b" +
+    // Preserve decimal durations, but never borrow a verb from the next sentence.
+    // In "0 failures were detected" the count governs the whole observation.
+    const string HangFailure = HangSubject + @"(?:[^.,;|!?\r\n]|\.(?=\d)){0,80}?\b" +
         @"(?<!(?:\b(?:no|not|never|without|zero)|n['’]t)[ \t]+(?:been[ \t]+)?)" +
-        @"(?:(?<!\b" + ZeroCount + @")failures?|failed|expired|timed[ \t-]+out|exceeded|triggered|tripped|elapsed|unresponsive|aborted)\b" +
+        @"(?:(?<!\b" + ZeroCount + @")failures?|(?<!\bfailures?[ \t]+" + Auxiliary + @")(?:detected|occurred)|" +
+        @"failed|expired|timed[ \t-]+out|exceeded|triggered|tripped|elapsed|unresponsive|aborted)\b" +
         NotFeature + "(?!" + AbsentPredicate + ")";
     const string GraphicsIncident = @"\b(?:crash(?:es)?|faults?|hangs?(?!" + HangMechanism + @")|hung|oom|" +
         MemoryFailure + @")\b" + NotFeature;
@@ -394,7 +397,7 @@ public static class CrashTriage
     // An index or assigned zero belongs to the preceding field. A section
     // header can introduce a count ("GPU: 0 crashes"), never a count of a bare HRESULT.
     const string ZeroCount = @"(?:(?<![.#]|[:=][ \t]*|" + IndexPrefix + @")|(?<=\b(?:GPU|DRED|" +
-        GraphicsApi + @")[ \t]*:[ \t]*))0+[ \t]+";
+        GraphicsApi + "|" + HangSubject + @")[ \t]*:[ \t]*))0+[ \t]+";
     const string ZeroIncidents = ZeroCount + IncidentQualifier +
         "(?:" + IncidentType + @"[ \t]+(?:errors?|events?)|" + IncidentNoun + @")\b";
     const string Coordination = @"(?:or|nor|and)[ \t]+";
@@ -459,13 +462,17 @@ public static class CrashTriage
         return ReferenceEquals(text, reported) || pattern.IsMatch(reported);
     }
     static readonly Regex AllocationHResult = new(@"\b0x8007000e\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    // A named graphics operation can report its own failure after a setting.
+    // Require the failure on that call, not an unrelated later "login failed".
+    const string GraphicsCallFailure = @"(?:Create[a-z0-9]*(?:Resource|PipelineState|Device|SwapChain|Heap|CommandQueue|CommandList|Fence)|" +
+        @"Present|ResizeBuffers|ExecuteCommandLists)[0-9]*\b(?:[ \t]*\([^\r\n;|)]{0,80}\))?[ \t:]+failed";
     static readonly Regex VramFaultPattern = new(
         @"\b" + DeviceFailure + @"\b" + NotFeature + "|" +
         GraphicsError + @"|\b" + VideoMemoryFailure + @"\b|" +
         @"\bPageFaultVA\b" + NotFeature + "|" +
         GraphicsContext + @"[^\r\n]{0,80}(?:" + GraphicsIncident + "|" + HangFailure + "|" + DumpCaptured + "|" + AllocationError + ")|" +
-        // Once a hang mechanism starts, only HangFailure may attribute "failed" to it.
-        GraphicsApi + @"(?:[^\r\n]{0,80}\bremoved|(?:(?!" + HangSubject + @")[^\r\n]){0,80}\bfailed)\b" + NotFeature + "|" +
+        GraphicsApi + @"(?:[^\r\n]{0,80}\b(?:removed|" + GraphicsCallFailure + ")|(?:(?!" + HangSubject +
+        @")[^\r\n]){0,80}\bfailed)\b" + NotFeature + "|" +
         AllocationError + @"[^\r\n]{0,80}" + GraphicsContext + "|" +
         @"(?:\+0x0*|\b)700AFB\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
