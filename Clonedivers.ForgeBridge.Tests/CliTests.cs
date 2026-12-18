@@ -47,11 +47,28 @@ internal static class CliTests
         }
     }
 
+    sealed class RequestStream(byte[] bytes, int chunk) : MemoryStream(bytes)
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) =>
+            base.ReadAsync(buffer[..Math.Min(chunk, buffer.Length)], ct);
+    }
+
     internal static async Task OutputAsync(Action<bool, string> check)
     {
         await RedirectedEncodingAsync(check);
         foreach (var delivery in new[] { "together", "split" })
         {
+            var request = "{\"id\":1,\"args\":[\"status\"]}\n"u8.ToArray();
+            using var input = new RequestStream([.. request, 0xff, 10], delivery == "split" ? request.Length : int.MaxValue);
+            var output = new StringWriter();
+            var fake = new Fake();
+            try { await new BridgeSession(fake.Execute).ServeAsync(new ForgeFrameReader(input), output); throw new Exception("FAIL: invalid bridge stdin accepted"); }
+            catch (System.Text.DecoderFallbackException)
+            {
+                check(fake.Calls.Count == 1 && fake.Calls[0].SequenceEqual(new[] { "status" }) &&
+                      output.ToString().Contains("\"id\":1,\"ok\":true"), "bridge dispatches and acknowledges exactly one valid request before malformed UTF-8: " + delivery);
+            }
+
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             var start = FixtureStart();
             start.ArgumentList.Add("--pipe-frame-fixture");
@@ -82,7 +99,7 @@ internal static class CliTests
             try { await HellForgeCommands.ReadBoundedOutputAsync(new StringReader(new string('x', 9)), 8, single, CancellationToken.None); } catch (InvalidDataException) { refused = true; }
             check(refused, "oversized output is refused during reading: " + (single ? "acknowledgement" : "ordinary JSON"));
         }
-        foreach (var mode in new[] { "stdout-json", "stdout-line", "stderr", "partial", "close" })
+        foreach (var mode in new[] { "stdout-json", "stdout-line", "stderr", "partial", "close", "started" })
         {
             var root = Path.Combine(Path.GetTempPath(), "clonedivers-cli-flood-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
             var probe = Path.Combine(root, "pid.txt"); Process? child = null; Process? sentinel = null;
@@ -93,7 +110,12 @@ internal static class CliTests
                 start.ArgumentList.Add("--cli-flood-fixture"); start.ArgumentList.Add(probe); start.ArgumentList.Add(mode.StartsWith("stdout") ? "stdout" : mode);
                 var timer = Stopwatch.StartNew();
                 bool verified = false;
-                if (mode == "close")
+                if (mode == "started")
+                {
+                    var reply = await HellForgeCommands.ReadJsonProcessAsync(start, true, limit.Token);
+                    verified = reply.GetProperty("event").GetString() == "started";
+                }
+                else if (mode == "close")
                 {
                     start.RedirectStandardInput = true;
                     var transport = new LinuxForgeTransport(Process.Start(start)!);

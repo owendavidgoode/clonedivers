@@ -34,6 +34,26 @@ internal static class StorageTests
         var mods = Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var options = new HostMutatorOptions { HeavySeaf = "heavy" };
         void Save() => HostMutatorConfig.Write(root, options);
+        const string legacy = """{"theaterPreset":"clone-wars","corpseTurboReaper":true,"corpseDelaySeconds":0}""";
+        File.WriteAllText(path, legacy);
+        check(HostMutatorConfig.Read(root) is { TheaterPreset: "clone-wars", CorpseDelaySeconds: null, CorpseTurboReaper: false }
+            && File.ReadAllText(path) == legacy, "Legacy Clone Wars reads match native natural decay without rewriting the file");
+        foreach (var selector in new[] { "\"theaterPreset\":\"level12-ultrakill\"", "\"chaosIntensity\":\"clone-wars\"", "\"chaosIntensity\":\"ultrakill\"" })
+        {
+            File.WriteAllText(path, "{" + selector + ",\"corpseDelaySeconds\":0,\"corpseTurboReaper\":true}");
+            check(HostMutatorConfig.Read(root) is { CorpseDelaySeconds: null, CorpseTurboReaper: false }, "Legacy native theater normalization via " + selector);
+        }
+        foreach (var control in new[] {
+            options with { TheaterPreset = "standard", CorpseDelaySeconds = 0, CorpseTurboReaper = true },
+            options with { TheaterPreset = "clone-wars", CorpseDelaySeconds = 1, CorpseTurboReaper = true },
+            options with { TheaterPreset = "clone-wars", CorpseDelaySeconds = 0, CorpseTurboReaper = false },
+            options with { TheaterPreset = "clone-wars", CorpseDelaySeconds = 0 } })
+        {
+            File.WriteAllText(path, JsonSerializer.Serialize(control));
+            check(HostMutatorConfig.Read(root) == control, "Non-legacy corpse overrides round-trip unchanged");
+        }
+        File.WriteAllText(path, legacy[..^1] + ",\"updatedUtc\":\"invalid\"}");
+        check(Refuses<InvalidDataException>(() => HostMutatorConfig.Read(root)), "Legacy normalization cannot bypass timestamp validation");
         foreach (var corrupt in new[] { "", "{", """{"format":1,"Format":1}""", "null", "{}\0", """{"heavySeaf":"bad"}""", new string(' ', 65537) })
         {
             File.WriteAllText(path, corrupt);

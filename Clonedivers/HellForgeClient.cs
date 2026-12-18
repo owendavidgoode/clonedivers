@@ -424,11 +424,19 @@ public sealed class HellForgeCommands : IHellForgeCommands
         var output = ReadBoundedOutputAsync(new ForgeFrameReader(stdout.BaseStream), 4 * 1024 * 1024, singleLine, pipes.Token);
         var error = ReadBoundedOutputAsync(stderr, 64 * 1024, false, pipes.Token);
         var readFailure = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
-        async Task ObserveAsync(Task read)
+        async Task ObserveAsync(Task read, Stream? trailing = null)
         {
-            try { await read; } catch (Exception failure) { readFailure.TrySetResult(failure); }
+            try
+            {
+                await read;
+                // The CLI may still write after 'started'. Keep its pipe flowing until exit,
+                // without decoding runner output or waiting for inherited handles to close.
+                if (trailing != null) await trailing.CopyToAsync(Stream.Null, pipes.Token);
+            }
+            catch (Exception failure) { readFailure.TrySetResult(failure); }
         }
-        var observeOutput = ObserveAsync(output); var observeError = ObserveAsync(error);
+        var observeOutput = ObserveAsync(output, singleLine ? stdout.BaseStream : null);
+        var observeError = ObserveAsync(error);
         try
         {
             var exited = process.WaitForExitAsync(ct);

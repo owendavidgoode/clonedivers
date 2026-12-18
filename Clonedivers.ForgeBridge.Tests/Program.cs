@@ -103,7 +103,7 @@ if (args is ["--cli-flood-fixture", var probe, var stream])
 {
     var folder = Path.GetFullPath(Path.GetDirectoryName(probe)!);
     if (!folder.StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath())) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
-        !Path.GetFileName(folder).StartsWith("clonedivers-cli-flood-", StringComparison.Ordinal) || stream is not ("stdout" or "stderr" or "partial" or "close")) throw new IOException("Invalid flood fixture.");
+        !Path.GetFileName(folder).StartsWith("clonedivers-cli-flood-", StringComparison.Ordinal) || stream is not ("stdout" or "stderr" or "partial" or "close" or "started")) throw new IOException("Invalid flood fixture.");
     await File.WriteAllTextAsync(probe, Environment.ProcessId.ToString());
     var start = new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true };
     if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase)) start.ArgumentList.Add(System.Reflection.Assembly.GetExecutingAssembly().Location);
@@ -112,6 +112,14 @@ if (args is ["--cli-flood-fixture", var probe, var stream])
     for (var i = 0; i < 500 && !File.Exists(probe + ".sentinel"); i++) await Task.Delay(10);
     if (!File.Exists(probe + ".sentinel")) throw new IOException("Independent child fixture did not start.");
     if (stream == "partial") { Console.Write("{"); return; }
+    if (stream == "started")
+    {
+        using var pipe = Console.OpenStandardOutput();
+        pipe.Write("{\"event\":\"started\"}\r\n"u8);
+        pipe.WriteByte(0xff);
+        await pipe.WriteAsync(new byte[1024 * 1024]);
+        return;
+    }
     if (stream == "close")
     {
         await Console.In.ReadToEndAsync();

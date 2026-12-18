@@ -211,6 +211,9 @@ public static class HostMutatorConfig
                 throw new InvalidDataException("Expected unique host option names.");
             var parsed = doc.RootElement.Deserialize<HostMutatorOptions>(WriteJson)!;
             parsed.Validate();
+            // v2.2.0–v2.3.5 hardcoded this pair for both theaters. Match native natural decay.
+            if (parsed.IsUltrakillTheater && parsed.CorpseDelaySeconds == 0 && parsed.CorpseTurboReaper == true)
+                return parsed with { CorpseDelaySeconds = null, CorpseTurboReaper = false };
             return parsed;
         }
         catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return new(); }
