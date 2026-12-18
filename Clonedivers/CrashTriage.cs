@@ -140,28 +140,28 @@ public static class CrashTriage
         return false;
     }
 
-    static bool HasAsciiWords(ReadOnlySpan<byte> sample)
+    static bool HasAsciiWords(ReadOnlySpan<byte> sample, bool allowLeadingLabel = false)
     {
-        // ASCII letters can occupy every apparent CJK high byte. Prefer
-        // two alphabetic words on a line, or a leading word and a second
-        // line of text. Don't combine fragments after repeated low-byte LFs.
-        int letters = 0, words = 0;
-        bool firstLine = true;
-        foreach (byte b in sample)
+        // Count complete words, including diagnostic fields like gpu:oom.
+        // Punctuation within a field can be a low byte of a CJK character.
+        int start = 0, words = 0;
+        for (int i = 0; i <= sample.Length; i++)
         {
-            if (b is 10 or 13)
+            byte b = i < sample.Length ? sample[i] : (byte)0;
+            if (b is not (0 or 9 or 10 or 13 or 32 or (byte)':' or (byte)'=')) continue;
+            bool word = i - start >= 2;
+            for (int j = start; word && j < i; j++)
+                word = char.IsAsciiLetter((char)sample[j]);
+            if (word && ++words == 2) return true;
+            if (b is 0 or 10 or 13)
             {
-                words = firstLine && letters >= 2 ? 1 : 0;
-                firstLine = false;
+                // Only a terminal ASCII-only sample can carry a label
+                // across a line break. With an aligned suffix, require two
+                // fields on the same line since LF may be the low byte of 上.
+                words = allowLeadingLabel && b != 0 && word ? 1 : 0;
+                allowLeadingLabel = false;
             }
-            // Punctuation within a token (e.g. the low byte of 大) does
-            // not start another word. Require an actual word separator.
-            if (b is 9 or 10 or 13 or 32) letters = 0;
-            else if (char.IsAsciiLetter((char)b))
-            {
-                if (++letters == 2 && ++words == 2) return true;
-            }
-            else if (letters < 2) letters = 0;
+            start = i + 1;
         }
         return false;
     }
@@ -212,12 +212,16 @@ public static class CrashTriage
                 if (b == 0 && a is 10 or 13) leBreaks++;
                 if (a == 0 && b is 10 or 13) beBreaks++;
             }
-            // An aligned newline followed by even one printable page-zero
-            // unit confirms a CJK header when every pair fits that byte order.
-            if (leEmbeddedBreaks > 0 && even == 0 && leCjk + odd == pairs && HasPageZeroTail(head, 0))
-                return Encoding.Unicode;
-            if (beEmbeddedBreaks > 0 && odd == 0 && beCjk + even == pairs && HasPageZeroTail(head, 1))
-                return Encoding.BigEndianUnicode;
+            // A NUL-padded suffix can follow a readable UTF-8 log. Give
+            // complete diagnostic fields priority over that suffix.
+            bool utf8 = IsUtf8Probe(head, probe != 0);
+            bool leTail = leEmbeddedBreaks > 0 && even == 0 && leCjk + odd == pairs && HasPageZeroTail(head, 0);
+            bool beTail = beEmbeddedBreaks > 0 && odd == 0 && beCjk + even == pairs && HasPageZeroTail(head, 1);
+            if (leTail || beTail)
+            {
+                if (utf8 && HasAsciiWords(head)) return Encoding.UTF8;
+                return leTail ? Encoding.Unicode : Encoding.BigEndianUnicode;
+            }
 
             // Even alignment can leave the last byte outside the tail probe.
             // Trim padding only for the ASCII test, never for byte pairing.
@@ -226,7 +230,8 @@ public static class CrashTriage
             // apparent extra line break (the low byte of 上).
             if (length - file.Position <= 1 && IsNulPaddedAscii(head))
             {
-                if (leBreaks == 1 && leEmbeddedBreaks > 0 && leCjk >= 2 && leCjk == pairs - 1 && !HasAsciiWords(head))
+                if (leBreaks == 1 && leEmbeddedBreaks > 0 && leCjk >= 2 && leCjk == pairs - 1 &&
+                    !HasAsciiWords(head.Trim((byte)0), allowLeadingLabel: true))
                     return Encoding.Unicode;
                 return Encoding.UTF8;
             }
@@ -237,7 +242,6 @@ public static class CrashTriage
             // Trust a printable UTF-8 tail over a NUL-interleaved header. A
             // consistent page-zero run after a UTF-16 newline likewise wins
             // over ASCII-looking header bytes (including spaces in 张).
-            bool utf8 = IsUtf8Probe(head, probe != 0);
             if (utf8 && odd + even + leControls + beControls > 0 &&
                 HasAsciiLine(head[Math.Max(leLineEnd, beLineEnd)..], leBreaks + beBreaks != 0)) return Encoding.UTF8;
             if (leLineEnd > 0 && odd > 2 * even) return Encoding.Unicode;
@@ -384,8 +388,10 @@ public static class CrashTriage
         @"(?=" + IncidentSeparator + "|" + StatusEnd + ")";
     // A named predicate with its own value is a separate field even after
     // a conjunction. NegativePredicate handles its value independently.
-    const string JoinedNoun = "(?>" + QualifiedIncident + @")(?![ \t]+(?:count|total|events?)\b|(?:[ \t]+" +
-        Predicate + @")?[ \t]*[:=])";
+    const string CountLabel = @"(?:count|total|events?)";
+    const string StatusField = @"[ \t]*(?:\([ \t]*" + CountLabel + @"[ \t]*)?[:=]";
+    const string JoinedNoun = "(?>" + QualifiedIncident + @")(?![ \t]+" + CountLabel + @"\b|(?:[ \t]+" +
+        Predicate + ")?" + StatusField + ")";
     // "or/nor" closes a shared negative list, including standalone codes
     // like OOM that would be independent evidence after a bare comma.
     const string Alternative = @"(?:,[ \t]*|[ \t]+)(?:or|nor)[ \t]+" + JoinedNoun;
@@ -393,11 +399,12 @@ public static class CrashTriage
     // "and" may close a plain noun series ("no crash, hang and page fault
     // found"), but a new subject with its own verb starts an affirmative clause.
     const string And = @"(?:,[ \t]*|[ \t]+)and[ \t]+";
-    const string SharedObservation = IncidentVerb + @"\b(?![ \t]*[:=])";
+    const string SharedObservation = IncidentVerb + @"\b(?!" + StatusField + ")";
     const string NounSeries = @"(?:,[ \t]*" + ListedNoun + ")+" + And + IncidentNoun +
         @"(?=[ \t]+" + Auxiliary + SharedObservation + ")";
-    // With just two nouns, a plural verb links both to the same observation.
-    const string SharedPair = And + JoinedNoun + @"(?=[ \t]+" + PluralAuxiliary + SharedObservation + ")";
+    // With two nouns a plural verb can link them, but a comma before
+    // "and" separates clauses. Only a longer list has an Oxford comma.
+    const string SharedPair = @"[ \t]+and[ \t]+" + JoinedNoun + @"(?=[ \t]+" + PluralAuxiliary + SharedObservation + ")";
     const string AdditionalIncident = And + JoinedNoun + @"(?![ \t]+" + Predicate + @"\b)";
     // Read outwards from the negation so a long affirmative list is not
     // scanned again at every noun. An intervening verb ends the list.
@@ -408,8 +415,8 @@ public static class CrashTriage
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     static readonly Regex NegativePredicate = new(
         // A predicate takes an explicit value. "detected, no dump" is affirmative.
-        @"\b" + PredicateSubject + @"\b(?:[ \t]+" + Predicate + @"[ \t]*[:=][ \t]*" + NegativeValue + "|" +
-        @"(?:[ \t]+(?:count|total|events?))?(?:(?:[ \t]*[:=-][ \t]*|[ \t]+)(?:" + NegatedVerb + "|" + NegativeValue +
+        @"\b" + PredicateSubject + @"\b(?:(?:[ \t]+" + Predicate + ")?" + StatusField + @"[ \t]*" + NegativeValue + "|" +
+        @"(?:[ \t]+" + CountLabel + @")?(?:(?:[ \t]*[:=-][ \t]*|[ \t]+)(?:" + NegatedVerb + "|" + NegativeValue +
         @")|[ \t]*,[ \t]*(?:" + NegatedVerb + StatusEnd + "|" + NegativeValue + @")))\b",
         RegexOptions.RightToLeft | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 

@@ -125,6 +125,7 @@ static class TestProgram
             {
                 HellForgeTests.CrashDiagnosticsTests(fixtures.FullName, Check).GetAwaiter().GetResult();
                 Milestone1CoreTests.TestCrashTriage(Path.Combine(fixtures.FullName, "existing-triage"), Check);
+                CrashTriageTests.Run(fixtures.CreateSubdirectory("log-evidence"), Check);
             }
             finally { fixtures.Delete(recursive: true); }
             Console.WriteLine(failures == 0 ? "ALL CRASH DIAGNOSTICS TESTS PASSED" : $"{failures} CRASH DIAGNOSTICS TEST(S) FAILED");
