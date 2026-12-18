@@ -127,6 +127,24 @@ internal static class CrashTriageTests
         void CheckIncident(string line, bool crash) =>
             CheckLog(Encoding.UTF8.GetBytes(line), [line], crash, $"GPU evidence {crash}: {line}");
 
+        CheckIncident("GPU: crash at frame 0 count=0", false);
+        CheckIncident("GPU: crash on GPU 0 with DRED enabled was not detected", false);
+        CheckIncident("GPU: crash on GPU 0 with recovery enabled during the current session was not detected", false);
+        CheckIncident("GPU: crash on GPU 0 telemetry disabled", true);
+        CheckIncident("GPU: crash at frame 0 count=1", true);
+        CheckIncident("GPU: crash on GPU 0 with DRED enabled was detected", true);
+        CheckIncident("GPU: crash on GPU 0 with recovery enabled during the current session was detected", true);
+        CheckIncident("GPU: crash on GPU 0 with telemetry disabled was not detected", false);
+        CheckIncident("GPU: crash on GPU 0 driver service disabled", true);
+        CheckIncident("GPU: crash on GPU 0 with DRED enabled at frame 0 with validation off during this session count=0", false);
+        CheckIncident("GPU hang timeout -- detected at frame 0 count=0", false);
+        CheckIncident("GPU hang timeout -- detected on GPU 0 telemetry disabled", true);
+        CheckIncident("GPU hang timeout -- detected with DRED enabled on GPU 0", true);
+        CheckIncident("GPU hang timeout -- detected with DRED enabled on GPU 0 count=0", false);
+        CheckIncident("GPU hang monitor -- detected with login failed", false);
+        CheckIncident("GPU: crash at frame 0 with dump file not found", true);
+        CheckIncident("GPU: crash on GPU 0 with DRED enabled during this session; no page faults", true);
+
         CheckIncident("GPU: crash during the current session false", false);
         CheckIncident("GPU: crash on GPU 0 with crash reporting disabled was not detected", false);
         CheckIncident("GPU: crash on GPU 0 with dump file not found", true);
@@ -1436,6 +1454,54 @@ internal static class CrashTriageTests
         string[] qualifiers = ["", "GPU ", "DRED ", "DX12 ", "D3D12 ", "device ", "fatal ", "critical "];
         string[] joins = [" and ", " or ", ", ", "; ", " then ", " -- "];
         const string monitor = "GPU hang monitor ";
+        foreach (string position in new[] { "at frame", "at step", "at tick", "in pass", "in stage", "in phase",
+                     "on attempt", "on retry", "in run", "in round", "in match", "in mission", "in level", "in wave",
+                     "in batch", "at draw", "at dispatch", "at call", "at line", "on GPU", "on adapter" })
+        foreach (string index in new[] { "0", "#0", "00", "1" })
+        foreach (string incident in new[] { "crash", "DRED page fault", "critical hang" })
+        {
+            string report = $"GPU: {incident} {position} {index}";
+            Probe(report, true);
+            Probe(report + " count=0", false);
+            Probe(report + " count=1", true);
+            Probe(report + " was not detected", false);
+            Probe(report + " background service disabled", true);
+            Probe(report + " on GPU 0 during this session count=0", false);
+            Probe(report + " count=0; GPU crash detected", true);
+        }
+        foreach (string feature in new[] { "DRED", "DX12", "D3D12", "DXGI", "validation", "debug", "debugging",
+                     "page fault reporting", "crash dumps", "telemetry", "logging", "reporting", "breadcrumbs",
+                     "diagnostics", "tracking", "handler", "recovery", "watchdog", "monitoring", "detection",
+                     "feature", "overlay", "vsync", "HDR" })
+        foreach (string state in new[] { "enabled", "disabled", "is off", "was configured" })
+        foreach (string incident in new[] { "crash", "fatal page fault", "GPU hang" })
+        foreach (string location in new[] { "at startup", "on GPU 0", "during the current session", "at frame 0" })
+        {
+            string subject = $"GPU: {incident} on GPU 0";
+            string setting = $"{feature} {state}";
+            Probe($"GPU: {incident} {location} {setting}", true);
+            Probe($"GPU: {incident} {location} with {setting} was not detected", false);
+            Probe($"{subject} with {setting} {location} was not detected", false);
+            Probe($"{subject} with {setting} {location} was detected", true);
+            Probe($"{subject} with {setting} {location} count=0", false);
+            Probe($"{subject} with {setting} {location} count=1", true);
+            Probe($"{subject} {location} with {setting} was not detected", false);
+        }
+        foreach (string feature in new[] { "DRED", "DXGI", "GPU validation", "page-fault reporting", "crash-dump" })
+        foreach (string place in new[] { "on GPU 0", "at frame #0", "during the current session" })
+        foreach (string state in new[] { "on", "was disabled", "is active" })
+        foreach (string modifier in new[] { $"with {feature} {state} {place}", $"{place} with {feature} {state} at startup" })
+        {
+            string timeout = $"GPU hang timeout -- detected {modifier}";
+            Probe(timeout, true);
+            Probe(timeout + " count=0", false);
+            Probe(timeout + " count=1", true);
+            string source = $"{monitor}no hangs caused by driver.dll or crash.dll {modifier}";
+            Probe(source, false);
+            Probe(source + " 0 errors", false);
+            Probe(source + " 1 failure", true);
+            Probe(source + "; GPU crash detected", true);
+        }
         foreach (string qualifier in qualifiers)
         foreach (string noun in nouns)
         {

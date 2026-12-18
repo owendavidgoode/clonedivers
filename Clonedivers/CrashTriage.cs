@@ -440,8 +440,9 @@ public static class CrashTriage
     const string ThresholdReport = ActiveObservation + ThresholdName + @"[ \t]+" + VerbModifiers;
     // Require a separate preposition: "in session" modifies "detected",
     // whereas "in-game overlay" is the object that was detected.
-    const string ModifierStart = @"[ \t]+(?:on|at|in|for|during|by|after|before|within|under)[ \t]+";
-    const string PassiveDetection = @"detected(?:" + StatusEnd + "|(?=" + StatusField + "|" + ModifierStart + "))";
+    const string Preposition = @"(?:on|at|in|for|during|by|after|before|within|under)";
+    const string ModifierStart = @"[ \t]+" + Preposition + @"[ \t]+";
+    const string PassiveDetection = @"detected(?:" + StatusEnd + "|(?=" + StatusField + "|" + ModifierStart + "|" + WithSetting + "))";
     const string JoinedOutcome = "(?:(?:" + CounterJoin + VerbModifiers + ")?" + ThresholdReport + HangOutcome +
         "|" + OutcomeJoin + VerbModifiers + "(?:" + HangOutcome + "|occurred|" + PassiveDetection + @"))\b";
     // Preserve the position of a removed observation ("detected 0 errors").
@@ -467,14 +468,20 @@ public static class CrashTriage
         "(?=" + ModifierHead + @"[ \t]*[:=])(?<=" + ModifierStart + "(?:(?!" + ModifierHead +
         @")[a-z-]+[ \t]+)*(?:" + CompoundModifier + ")?)";
     const string CountedResult = @"(?:[0-9]+|no|none|zero|one|an?)[ \t]+" + QualifiedNoun + @"\b";
-    const string ModifierWord = "(?>" + AfterPreposition + ModifierIndex + "|" + HardwareIndex + "|" + ClockTime +
-        @"|[0-9]+(?:\.[0-9]+)?[ \t]*" +
-        TimeUnit + @"\b|""[^""\r\n]+""|'[^'\r\n]+'|" +
-        "(?:(?!" + FieldAssignment + ")|" + ModifierObject + ")" +
-        "(?!" + CountedResult + "|" + NegativeValue + @"|(?:with|and|or|nor|but|then|" +
+    const string PositionIndex = @"\b(?:frame|step|tick|pass|stage|phase|attempt|retry|run|round|match|mission|" +
+        @"level|wave|batch|draw|dispatch|call|line)[ \t]+#?[0-9]+\b";
+    const string ModifierUnit = "(?>" + AfterPreposition + ModifierIndex + "|" + HardwareIndex + "|" + PositionIndex +
+        "|" + ClockTime + @"|[0-9]+(?:\.[0-9]+)?[ \t]*" + TimeUnit + @"\b|""[^""\r\n]+""|'[^'\r\n]+')";
+    const string ModifierWord = "(?>(?:(?!" + FieldAssignment + ")|" + ModifierObject + ")" +
+        "(?!" + HardwareIndex + "|" + PositionIndex + "|" + Setting + "|" + CountedResult + "|" +
+        NegativeValue + "|(?:" + Preposition + @"|with|and|or|nor|but|then|" +
         CountLabel + "|" + IncidentPredicate + "|" + IncidentType + "|" + HangOutcome + "|" + ImpactVerb +
-        @")\b)[a-z0-9_]+(?:[.-][a-z0-9_]+)*)";
-    const string IncidentModifierPhrase = "(?=" + ModifierStart + @")(?>(?:[ \t]+" + ModifierWord + ")+)";
+        @")\b)[a-z_][a-z0-9_]*(?:[.-][a-z0-9_]+)*)";
+    // An index completes its object. Only a new preposition can continue
+    // "on GPU 0", so an adjacent setting cannot supply the crash verdict.
+    const string ModifierWords = @"(?>(?:[ \t]+" + ModifierWord + ")+)";
+    const string IncidentModifierPhrase = @"(?>(?:[ \t]+" + Preposition + "(?>" + ModifierWords +
+        @"?[ \t]+" + ModifierUnit + "|" + ModifierWords + "))+)";
     const string ResultField = "(?:" + QualifiedNoun + @"[ \t]*[:=][ \t]*[0-9]+|" + CountedResult + ")";
     const string PreviousResult = "(?:" + OmittedIncident + "|" + ResultField + @")(?:[ \t]+" + HardwareLocation + @")*";
     const string CounterContext = @"(?<=(?:[,;:]|" + HangSubject + "|" + PreviousResult + @")[ \t]*|" + CounterJoin + ")";
@@ -650,7 +657,7 @@ public static class CrashTriage
     const string SourceField = "(?:" + CountedResult + "|" + NotFailedCall +
         FieldAssignment + @"[ \t]*[^ \t\r\n,;|]+)";
     const string SourceFields = @"(?>(?:[ \t]+" + SourceField + "(?:" + IncidentModifierPhrase + ")?)*)";
-    const string SourceEnd = "(?<location>" + IncidentModifierPhrase + ")?(?:" + WithSetting + ")?(?=" + SourceFields +
+    const string SourceEnd = "(?>(?:" + Location + "|" + WithSetting + ")*)(?=" + SourceFields +
         "(?:" + StatusEnd + "|" + NegativeStatus + @"\b|[ \t]+(?:" + CounterJoin + "|" + ResultNoun + StatusField +
         "|" + NotFailedCall + "(?:nor|" + IncidentPredicate + @")\b)))";
     const string SourceFiles = SourceFile + "(?:" + IncidentSeparator + "(?>" + SourceFile + ")" + SourceEnd + ")*";
@@ -702,13 +709,16 @@ public static class CrashTriage
     // "With" introduces a different subject. Only skip a complete setting
     // before a later incident verdict. "With dump file not found" reports
     // a missing file, whereas "during this session false" denies the crash.
-    const string WithSetting = @"[ \t]+with[ \t]+(?:(?:the|automatic|GPU|crash|hang|page|fault)[ \t-]+)*" +
-        "(?:" + FeatureName + @"|recovery|monitor(?:ing)?|logging)[ \t:=]+(?:(?:is|was|turned)[ \t]+)?(?:" +
-        FeatureState + @"|disabled|on|off|true|false)\b";
+    const string Setting = @"(?:(?:the|automatic|GPU|crash|hang|page|fault)[ \t-]+)*" +
+        "(?:" + FeatureName + "|" + GraphicsApi + @"|DRED|validation|debug(?:ging)?|recovery|watchdog|" +
+        @"monitor(?:ing)?|logging|overlay|vsync|HDR)[ \t:=-]+(?:(?:is|was|turned)[ \t]+)?(?:" +
+        FeatureState + "|" + NegativeScalar + @"|on|true)\b";
+    const string WithSetting = @"[ \t]+with[ \t]+" + Setting;
     // Don't split an index or clock time when reading backwards from a status.
-    const string PredicateModifier = "(?:(?<location>" + IncidentModifierPhrase +
-        @")(?![ \t]+[0-9]|(?<=[0-9]):[0-9]{2}\b|(?<=" +
-        IndexLabel + ")" + IndexSeparator + @"[0-9]))?(?:" + WithSetting + ")?";
+    const string Location = "(?<location>" + IncidentModifierPhrase + ")";
+    const string PredicateLocation = Location + @"(?![ \t]+[0-9]|(?<=[0-9]):[0-9]{2}\b|(?<=" +
+        IndexLabel + ")" + IndexSeparator + @"[0-9])";
+    const string PredicateModifier = "(?>(?:" + PredicateLocation + "|" + WithSetting + ")*)";
     static readonly Regex NegativePredicate = new(@"\b(?:" +
         PredicateSubject + PredicateModifier + SharedNegation + "|" + StatusSubject + PredicateModifier + ListStatus + "|" +
         "(?:" + ActiveObservation + ")?" + LocatedIncident + PredicateModifier + AbsentPredicate + ")",
