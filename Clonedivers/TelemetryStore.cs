@@ -37,7 +37,7 @@ public static class TelemetryStore
     public static string SafeText(string? text, int limit = 1024)
     {
         if (limit <= 0) return "";
-        var safe = SquadReportClient.ScrubDiagnosticText(CrashTriage.CleanLogText(text ?? ""), int.MaxValue);
+        var safe = SquadReportClient.ScrubDiagnosticText(text, int.MaxValue);
         if (safe.Length <= limit) return safe;
         // Only search the small window where a marker could straddle the cut.
         foreach (string marker in ReplacementMarkers)

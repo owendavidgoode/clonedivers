@@ -197,7 +197,8 @@ static class SupportCollectionDiagnosticsTests
         }
         check(!SquadReportClient.ScrubSensitiveText("""{"to\u001bken":"SampleVal"}""").Contains("SampleVal"),
             "An isolated ESC before a key letter cannot defeat control-only classification");
-        foreach (string key in new[] { "to\u001bken", "se\u001bcret", "tok\u001b\0[31men" })
+        foreach (string key in new[] { "to\u001bken", "se\u001bcret", "tok\u001b\0[31men", "tok\u001b7\u001b[31men",
+            "tok\u001b8\u001b(Ben", "to\u001bk\u001b[0men", "tok\u001bM\u001b[31men", "tok\u001b=\u001b[31men" })
         {
             var plain = key + "=SampleVal";
             var json = JsonSerializer.Serialize(new Dictionary<string, string> { [key] = "SampleVal" });
@@ -208,14 +209,20 @@ static class SupportCollectionDiagnosticsTests
                     "Bare ESC or padded CSI cannot conceal a credential in " + JsonSerializer.Serialize(value));
         }
         check(CrashTriage.CleanLogText("to\u001bken a\u001b7b") == "token a7b", "Bare ESC preserves identifier bytes");
-        foreach (string argument in new[] { "--pass\u001b[31mword SampleVal", "--pass\u001b(Bword SampleVal", "--to\u001bken SampleVal" })
+        foreach (var assignment in new[] { "access-token = SampleVal", "--access-token = SampleVal",
+            "--access-token : SampleVal", "--access-token \t = SampleVal", "access-token SampleVal" })
+            check(CrashTriage.CleanLogText(assignment) == assignment, "Only standalone flags with values are normalized " + assignment);
+        foreach (string argument in new[] { "--pass\u001b[31mword SampleVal", "--pass\u001b(Bword SampleVal", "--to\u001bken SampleVal",
+            "access-token = SampleVal", "--access-token = SampleVal", "--access-token : SampleVal", "--access-token \t = SampleVal",
+            "start -token SampleVal", "start /password SampleVal", "--tok\u001b7\u001b[31men SampleVal",
+            "tok\u001b[31men\u001b=SampleVal" })
         {
             var json = JsonSerializer.Serialize(new { message = argument });
             foreach (var value in new[] { argument, json, JsonSerializer.Serialize(argument), JsonSerializer.Serialize(json) })
             {
                 var safe = SquadReportClient.ScrubSensitiveText(value);
                 check(safe.Contains("[redacted-credential]") && !safe.Contains("SampleVal") &&
-                    !CrashTriage.SanitizeLogLine(value).Contains("SampleVal"),
+                    !CrashTriage.SanitizeLogLine(value).Contains("SampleVal") && !TelemetryStore.SafeText(value).Contains("SampleVal"),
                     "Clean decoded command flags before masking " + JsonSerializer.Serialize(value));
             }
         }
@@ -249,6 +256,16 @@ static class SupportCollectionDiagnosticsTests
         File.Delete(Path.Combine(engine, "console.txt"));
         File.WriteAllText(resultPath, """{"exitCode":0}""");
         var log = Path.Combine(folder, "modloader.log");
+        var console = Path.Combine(engine, "console.txt");
+        foreach (string config in new[] { "DX12: GPU crash dumps enabled", "DX12: crash dump disabled",
+            "GPU crash reporting initialized", "D3D12: GPU crash telemetry configured", "DXGI crash dump dir: logs",
+            "DX12: crash dump path = logs", "DX12: crash report enabled" })
+        {
+            File.WriteAllText(console, config);
+            check(CrashTriage.AnalyzeLastSession(root, null) is { Kind: CrashKind.Clean, ShouldUploadCrash: false },
+                "Engine crash collection settings alone are not failures " + config);
+        }
+        File.Delete(console);
         foreach (int pad in new[] { 510, 511, 512, 513 })
         {
             File.WriteAllBytes(log, [.. new byte[pad], .. Encoding.UTF8.GetBytes("DXGI_ERROR_DEVICE_HUNG")]);
@@ -274,7 +291,9 @@ static class SupportCollectionDiagnosticsTests
             "DX\u001b\0[31mGI_ERROR_DEVICE_HUNG", "D3D12CreateDevice failed: E_OUTOFMEMORY",
             "ID3D12Device::CreateCommittedResource failed with 0x8007000E",
             "E_OUTOFMEMORY calling ID3D12Device::CreateHeap", "IDXGISwapChain::Present failed",
-            "DXGI_E_OUTOFMEMORY", "ID3D12Device HRESULT_0x8007000E", "0x887A0007", "0x887A0020" })
+            "DXGI_E_OUTOFMEMORY", "ID3D12Device HRESULT_0x8007000E", "0x887A0007", "0x887A0020",
+            "GPU crash detected", "DX12: GPU crash detected", "DRED: page fault", "DXGI_ERROR_DEVICE_REMOVED",
+            "DX12: GPU crash dumps enabled; DXGI_ERROR_DEVICE_HUNG", "DX12: GPU crash reporting initialized; GPU crash detected" })
         {
             File.WriteAllText(log, fault);
             check(CrashTriage.AnalyzeLastSession(root, null).Kind == CrashKind.OutOfVram, "Standalone GPU failure " + fault);

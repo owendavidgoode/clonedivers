@@ -22,7 +22,7 @@ internal static class ForgeExitEvidence
     internal static string? CleanupProblem(JsonElement result)
     {
         foreach (var key in new[] { "cleanupError", "jobStopTimeout", "jobStopError", "releaseHoldsError", "sdkShimRestoreFailure", "sandboxCopyBackError" })
-            if (result.TryGetProperty(key, out var value)) return value.ValueKind == JsonValueKind.String ? key + ": " + SquadReportClient.ScrubDiagnosticText(CrashTriage.CleanLogText(value.GetString()!), 240) : key;
+            if (result.TryGetProperty(key, out var value)) return value.ValueKind == JsonValueKind.String ? key + ": " + SquadReportClient.ScrubDiagnosticText(value.GetString(), 240) : key;
         foreach (var key in new[] { "jobEmpty", "sdkShimOriginalsRestored" })
             if (result.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.False) return key + " = false";
         return null;

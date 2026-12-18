@@ -115,7 +115,9 @@ try
     Check(!LinuxSupport.RedactJsonDocument("""{"to\u001bken":"SampleVal"}""", supportHome).Contains("SampleVal"),
         "Linux JSON retains control-only secret detection for an isolated ESC");
     foreach (string secret in new[] { "to\u001bken=SampleVal", "tok\u001b\0[31men=SampleVal",
-        "--pass\u001b[31mword SampleVal", "--pass\u001b(Bword SampleVal", "--to\u001bken SampleVal" })
+        "--pass\u001b[31mword SampleVal", "--pass\u001b(Bword SampleVal", "--to\u001bken SampleVal",
+        "access-token = SampleVal", "--access-token = SampleVal", "--access-token : SampleVal", "--access-token \t = SampleVal",
+        "--tok\u001b7\u001b[31men SampleVal", "to\u001bk\u001b[0men=SampleVal" })
     {
         var json = JsonSerializer.Serialize(new { message = secret });
         Check(!LinuxSupport.Redact(secret).Contains("SampleVal"), "Linux cleans decorated flags in plain logs " + json);
@@ -126,7 +128,8 @@ try
                 "Linux cleans decoded flags before redaction " + input);
         }
     }
-    foreach (var escape in new[] { "\u001b[31m", "\u001b(B", "\u001b)0", "\u001b7", "\u001bM", "\u001bc", "\u001bPdata\u001b\\" })
+    foreach (var escape in new[] { "\u001b[31m", "\u001b(B", "\u001b)0", "\u001b7", "\u001bM", "\u001bc", "\u001bPdata\u001b\\",
+        "\u001b7\u001b[31m", "\u001b8\u001b(B", "\u001bM\u001b[31m", "\u001b=\u001b[31m" })
     {
         var key = "tok" + escape + "en";
         var payload = JsonSerializer.Serialize(new Dictionary<string, string> { [key] = "SampleVal" });

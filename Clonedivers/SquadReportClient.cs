@@ -845,6 +845,11 @@ public sealed class SquadReportClient
         public readonly int VisitedStart = visitedStart;
     }
 
+    // Only recognize flags in decoded text. Rewriting the serialized form can
+    // mistake a JSON escape between the key and '=' for a command argument.
+    static readonly Regex CommandOption = new(@"\A(?:--?|/)[a-zA-Z][a-zA-Z0-9_-]*[ \t]+(?![\s=:]|\z)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
     static bool TryMatchPlainSecretAssignment(string text, int start, ref ContainerScanState scanState, out int keyEnd, out int valEnd, bool stopAtRawQuote = false, bool stopAtBsQuote = false, bool stopAtU0022Quote = false, bool afterAuthScheme = false, bool singleQuoted = false)
     {
         keyEnd = start + 1;
@@ -856,8 +861,18 @@ public sealed class SquadReportClient
         // Reject padding before an authorization value scan can consume the rest of the line.
         if (afterAuthScheme && IsAuthPadding(text, keyEnd, stopAtRawQuote, stopAtBsQuote, stopAtU0022Quote, singleQuoted))
             return false;
-        if (!TryFindAssignmentSeparator(text, keyEnd, out int sep, out _)) return false;
-        int valStart = SkipFoldedWhitespace(text, sep + 1);
+        int valStart;
+        if (TryFindAssignmentSeparator(text, keyEnd, out int sep, out _))
+            valStart = SkipFoldedWhitespace(text, sep + 1);
+        else
+        {
+            // The key scanner includes '-' but leaves a Windows '/' prefix outside.
+            int flag = start > 0 && text[start - 1] == '/' ? start - 1 : start;
+            if (flag > 0 && !char.IsWhiteSpace(text[flag - 1]) &&
+                text[flag - 1] is not ('"' or '\'' or '(' or '[' or '{' or ',' or ';' or '|' or '=')) return false;
+            if (!CommandOption.IsMatch(text.AsSpan(flag))) return false;
+            valStart = sep; // first non-whitespace character after the option
+        }
         if (singleQuoted && valStart < text.Length && text[valStart] == '\'') return false;
         valEnd = ScanPastPlainSecretValue(text, keySpan, valStart, ref scanState, keyQuoteLen: 0, stopAtRawQuote, stopAtBsQuote, stopAtU0022Quote, singleQuoted);
         return valEnd > valStart;
@@ -3207,7 +3222,7 @@ public sealed class SquadReportClient
     // not by itself establish that the next identifier character is a command.
     static readonly Regex TerminalEscape = new(
         @"(?:\x1B\[|\u009B)[0-?]*[ -/]*[@-~]|(?:\x1B\]|\u009D)[^\r\n\x07\x1B\u009C]*(?:\x07|\x1B\\|\u009C)?|" +
-        @"(?:\x1B[PX^_]|\u0090|\u0098|\u009E|\u009F)[^\r\n\x1B\u009C]*(?:\x1B\\|\u009C)|\x1B[ -/]+[0-~]|\x1B",
+        @"(?:\x1B[PX^_]|\u0090|\u0098|\u009E|\u009F)[^\r\n\x1B\u009C]*(?:\x1B\\|\u009C)|\x1B[ -/]+[0-~]|\x1B[78=>]",
         RegexOptions.NonBacktracking);
 
     // Also recognize a two-byte command embedded in a sensitive key (e.g.
@@ -3233,18 +3248,36 @@ public sealed class SquadReportClient
                 if (text[i] != '\0') text[nul++] = text[i];
             text = text[..nul];
         }
+        // Remove structured sequences before inspecting ambiguous ESC + word
+        // bytes. Otherwise a following color reset hides the end of the key.
         int start = 0, used = 0;
         foreach (var match in TerminalEscape.EnumerateMatches(text))
         {
             text[start..match.Index].CopyTo(text[used..]);
             used += match.Index - start;
             start = match.Index + match.Length;
-            if (match.Length == 1 && text[match.Index] == '\x1B' && start < text.Length &&
-                char.IsAsciiLetterOrDigit(text[start]) && RestoresSecretKey(text[..used], text[(start + 1)..]))
-                start++;
+            if (match.Length == 2 && text[match.Index] == '\x1B')
+            {
+                // A bare ESC can also precede a digit in an identifier or the
+                // actual '=' of an assignment. Preserve those for the next pass.
+                int pos = match.Index;
+                if (text[pos + 1] is '7' or '8' && used > 0 && char.IsLetterOrDigit(text[used - 1]) &&
+                    start < text.Length && char.IsLetterOrDigit(text[start])) start = pos;
+                if (text[pos + 1] == '=' && IsSecretKeyName(text[..used].TrimEnd())) start = pos;
+            }
         }
         text[start..].CopyTo(text[used..]);
-        return used + text.Length - start;
+        text = text[..(used + text.Length - start)];
+        int escape = text.IndexOf('\x1B');
+        if (escape < 0) return text.Length;
+        used = escape;
+        for (int i = escape; i < text.Length; i++)
+        {
+            if (text[i] != '\x1B') text[used++] = text[i];
+            else if (i + 1 < text.Length && char.IsAsciiLetterOrDigit(text[i + 1]) &&
+                     RestoresSecretKey(text[..used], text[(i + 2)..])) i++;
+        }
+        return used;
     }
 
     // Compact in place so log polling can reuse its pooled character buffer.
