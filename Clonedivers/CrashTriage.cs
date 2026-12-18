@@ -369,8 +369,9 @@ public static class CrashTriage
     const string HangSubject = @"\bhangs?" + HangMechanism;
     // Only cross commas within a counter list. Removed zero-valued fields
     // can leave adjacent commas when HasIncident checks the remaining text.
+    const string CounterField = @"(?:[a-z_][a-z0-9_.-]*[ \t]*[:=][ \t]*[0-9]+|[0-9]+[ \t]+" + ResultNoun + ")";
     const string CounterSeparator = @",(?=[ \t]*(?:,|failures?\b" + StatusField +
-        @"|[a-z_][a-z0-9_.-]*[ \t]*[:=][ \t]*[0-9]+[ \t]*,))";
+        @"|[0-9]+[ \t]+failures?\b|" + CounterField + @"[ \t]*,))";
     // Keep periods inside decimals and dotted field names, not sentence breaks.
     // In "0 failures were detected" the count governs the whole observation.
     const string HangFailure = HangSubject + @"(?:[^.,;|!?\r\n]|\.(?=\d)|(?<=\w)\.(?=[a-z_])|" + CounterSeparator + @"){0,80}?\b" +
@@ -434,7 +435,6 @@ public static class CrashTriage
     // "or/nor" closes a shared negative list, including standalone codes
     // like OOM that would be independent evidence after a bare comma.
     const string Alternative = @"(?:,[ \t]*|[ \t]+)(?:or|nor)[ \t]+" + JoinedNoun;
-    const string ClosedList = @"(?:,[ \t]*" + JoinedNoun + ")+" + Alternative;
     // "and" may close a plain noun series ("no crash, hang and page fault
     // found"), but a new subject with its own verb starts an affirmative clause.
     const string And = @"(?:,[ \t]*|[ \t]+)and[ \t]+";
@@ -449,6 +449,9 @@ public static class CrashTriage
     const string SharedPair = @"[ \t]+and[ \t]+(?:" + JoinedNoun + @"(?=[ \t]+" + PluralAuxiliary + SharedObservation +
         ")|" + IncidentNoun + @"(?<=s)(?=[ \t]+" + SharedObservation + "))";
     const string AdditionalIncident = And + JoinedNoun + @"(?![ \t]+" + Predicate + @"\b)";
+    // The same final conjunction rules apply with or without a comma list.
+    const string ListEnd = "(?:" + Alternative + "|" + AdditionalIncident + ")";
+    const string ClosedList = @"(?:,[ \t]*" + JoinedNoun + ")+" + ListEnd;
     // Remove the observation verb with its empty result in either word order.
     // Otherwise "watchdog detected no hangs" leaves "watchdog detected".
     const string AbsentCount = @"(?:(?:no|none|zero)[ \t]+" + QualifiedIncident + "|" + ZeroIncidents + ")";
@@ -457,7 +460,7 @@ public static class CrashTriage
     const string AbsentSubject = "(?:" + AbsentCount + @"|(?:without|not|never|neither)[ \t]+" +
         QualifiedIncident + ")(?:" + NounSeries + "|" + SharedPair + ")?";
     const string AbsentList = "(?:" + ActiveObservation + AbsentCount + "|" + AbsentSubject + ")(?:" + ClosedList + ")?(?:" +
-        Alternative + "|" + AdditionalIncident + @"|(?<!\b" + ResultNoun + @"),[ \t]*" + ListedNoun +
+        ListEnd + @"|(?<!\b" + ResultNoun + @"),[ \t]*" + ListedNoun +
         @")*(?:[ \t]+" + Auxiliary + IncidentVerb + @"\b)?";
     // Read outwards from the negation so a long affirmative list is not
     // scanned again at every noun. An intervening verb ends the list.
@@ -484,11 +487,15 @@ public static class CrashTriage
     // in prose. Keep "failed" bound to that operation so login failures stay unrelated.
     const string GraphicsObject = @"(?:SwapChain|Adapter|Output|Factory|Buffer|Texture|Shader|View|Query|Fence|Heap|" +
         @"Resource|Pipeline|Device|Command|RootSignature)";
-    // Match the operation through its last graphics noun or known API suffix.
-    // Only numeric interface versions can follow a complete method name.
-    const string GraphicsTarget = "(?:" + GraphicsObject + @"s?|SwapChainFor(?:Hwnd|CoreWindow|Composition(?:SurfaceHandle)?)|" +
-        @"AdapterBy(?:Luid|GpuPreference)|DeviceRemovedReason|Command(?:Queue|List|Allocator|Signature)|Pipeline(?:State|Library))";
-    const string GraphicsMethod = @"(?:(?:Create|Get|Set|Enum|Open|Check)[a-z0-9_]{0,32}" + GraphicsTarget +
+    // Match complete API families. A generic verb and a suffix like Device
+    // or View are also common in unrelated audio, UI and database calls.
+    const string GraphicsCreate = @"Create(?:Device|(?:DXGI)?Factory|SwapChain(?:For(?:Hwnd|CoreWindow|Composition(?:SurfaceHandle)?))?|" +
+        @"(?:Committed|Placed|Reserved)?Resource|(?:Graphics|Compute)?PipelineState|PipelineLibrary|Command(?:Queue|List|Allocator|Signature)|" +
+        @"RootSignature|(?:Descriptor|Query)?Heap|Fence|Buffer|Texture(?:[123]D)?|Query|(?:Vertex|Pixel|Geometry|Hull|Domain|Compute)Shader|" +
+        @"(?:ConstantBuffer|ShaderResource|UnorderedAccess|RenderTarget|DepthStencil)View)";
+    const string GraphicsMethod = "(?:" + GraphicsCreate +
+        @"|Enum(?:Adapters|AdapterBy(?:Luid|GpuPreference)|WarpAdapter|Outputs)|Get(?:Adapter|Buffer|Device(?:RemovedReason)?|ContainingOutput)|" +
+        @"OpenSharedResource|Set(?:GraphicsRootSignature|ComputeRootSignature|PipelineState|DescriptorHeaps)" +
         @"|Present|Resize(?:Buffers|Target)|Execute(?:CommandLists|Indirect|Bundle|MetaCommand)|" +
         @"Map|Unmap|Signal|MakeWindowAssociation|CheckFeatureSupport|OpenSharedHandle(?:ByName)?)[0-9]*\b";
     const string GraphicsCallFailure = @"\b" + GraphicsMethod + @"(?:[ \t]*\([^\r\n;|)]{0,80}\))?[ \t:]+failed";

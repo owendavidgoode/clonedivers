@@ -357,6 +357,44 @@ internal static class CrashTriageTests
         CheckIncident("GPU hang recovery errors=0, login failures=1", false);
         CheckIncident("GPU hang recovery errors=0, login=failed", false);
 
+        foreach (string verb in new[] { "found", "detected", "observed", "reported", "recorded", "saw" })
+        foreach (string join in new[] { ", and ", " and ", ", or ", " or " })
+        {
+            string report = $"GPU hang monitor {verb} no issues, hangs{join}failures";
+            CheckIncident(report, false);
+            CheckIncident(report + "; DXGI_ERROR_DEVICE_HUNG", true);
+            CheckIncident($"GPU hang monitor {verb} 0 errors, timeouts, hangs{join}failures", false);
+        }
+        CheckIncident("GPU hang monitor found no issues, hangs, and GPU crashes were recorded", true);
+        CheckIncident("GPU hang monitor found no issues, hangs, and failures count=2", true);
+        CheckIncident("GPU hang monitor found no issues, GPU crash detected", true);
+
+        foreach (string separator in new[] { ", ", ",", ",\t" })
+        foreach (string failure in new[] { "1 failure", "2 failures", "01 failure" })
+        {
+            CheckIncident($"GPU hang monitor detected 0 errors{separator}{failure}", true);
+            CheckIncident($"GPU hang monitor detected {failure}{separator}0 errors", true);
+            CheckIncident($"GPU hang recovery 0 errors{separator}2 timeouts{separator}{failure}", true);
+            CheckIncident($"GPU hang recovery errors=0{separator}0 timeouts{separator}{failure}", true);
+        }
+        foreach (string tail in new[] { "0 failures", "00 failures", "1 login failure", "1 failure not detected",
+                     "1 download failed", "1 error, login failed" })
+            CheckIncident($"GPU hang monitor detected 0 errors, {tail}", false);
+
+        foreach (string method in new[] { "OpenAudioDevice", "CreateLoginView", "CreateSqlCommand",
+                     "OpenBluetoothDevice", "GetNetworkAdapter", "SetConsoleOutput", "CreateDatabaseQuery",
+                     "CreatePreviewTexture", "CreateMailCommandQueue", "GetAudioDeviceRemovedReason" })
+        {
+            CheckIncident($"DXGI: GPU hang recovery enabled; {method} failed", false);
+            CheckIncident($"D3D12: hang watchdog=on, {method}(options) failed", false);
+            CheckIncident($"DX12: hang monitor enabled; {method} failed; GPU crash detected", true);
+        }
+        foreach (string method in new[] { "CreateDevice", "CreateDepthStencilView", "CreateRenderTargetView",
+                     "CreateConstantBufferView", "CreateUnorderedAccessView", "CreateDescriptorHeap",
+                     "CreateCommandList1", "CreateCommandQueue", "GetDevice", "GetAdapter", "EnumOutputs",
+                     "GetBuffer", "OpenSharedResource1", "CreateTexture2D" })
+            CheckIncident($"DXGI: GPU hang recovery enabled; {method} failed", true);
+
         // A field or index owns its zero even when the next token is an incident.
         foreach (string field in new[] { "adapter=0", "adapter: 0", "gpu=0", "device=#0", "card-0", "node : 0",
                      "queue 0", "engine #0", "display-0", "slot=0", "index: 0", "id=0", "code=0", "rc = 00",
