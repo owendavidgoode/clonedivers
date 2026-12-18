@@ -376,6 +376,11 @@ internal static class SanitizerControlFixtures
     internal static void CheckJsonEscapes(Action<bool, string> check, Func<string, string> scrub, string marker, string label,
         bool omitSensitiveLines = false)
     {
+        for (char literal = '0'; literal <= '?'; literal++)
+            check(SquadReportClient.CleanControls($"--tok\u001b {literal}en SampleVal") == $"--tok {literal}en SampleVal",
+                $"{label} keeps literal U+{(int)literal:X4} after ESC SP before credential masking");
+        check(SquadReportClient.CleanControls("--token\u001b info-\u001b Bticket arrived") == "--token info- Bticket arrived",
+            $"{label} a completed option does not make its argument a key");
         foreach (string name in DecoratedKeys())
         {
             string json = JsonSerializer.Serialize(new Dictionary<string, string> { [name] = "SampleVal" });
@@ -433,6 +438,19 @@ internal static class SanitizerControlFixtures
         const string hex = "78abcdef0123456789abcdef0123456789abcdef";
         yield return ("status\u001b]52;c;SampleVal", "status", "status");
         yield return ("status\u009d52;c;SampleVal", "status", "status");
+        yield return ("id=\u001b " + steam + ".ticket", $"id= {id}.ticket", $"id= {id}.ticket");
+        foreach (string prose in new[] { "info e-ticket", "info- e-ticket", "info e-ticket arrived",
+                     "info- e-ticket arrived", "id= e-ticket", "tok Ben", "--tok Ben", "--access- Btoken" })
+            yield return (prose.Replace(" ", "\u001b "), prose, prose);
+        foreach (char digit in "0123456789")
+        {
+            string expected = $"id= {digit}123456789012345.ticket";
+            yield return (expected.Replace(" ", "\u001b "), expected, expected);
+        }
+        yield return ("info\u001b e-ticket=SampleVal", linux ? secret : "info " + secret,
+            linux ? secret : "info " + secret);
+        yield return ("api-\u001b Bkey=SampleVal", secret, secret);
+        yield return ("--\u001b Btoken SampleVal", secret, secret);
         foreach (var prose in new[] { "Cafe\u0301 \u2764\uFE0F", "no\u0308te=op\u0301en", "a\u0301-ticket remained",
                      "message=to\u0301ken", "cafe\u0301; status=ok", "\u0915\u0903 \u20DD \U00020000\U000E0100" })
             yield return (prose, prose, prose);
