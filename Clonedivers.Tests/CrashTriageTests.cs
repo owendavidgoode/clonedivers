@@ -127,6 +127,22 @@ internal static class CrashTriageTests
         void CheckIncident(string line, bool crash) =>
             CheckLog(Encoding.UTF8.GetBytes(line), [line], crash, $"GPU evidence {crash}: {line}");
 
+        CheckIncident("GPU: at frame 0 crash count=1", true);
+        CheckIncident("GPU: crash at 10:30 UTC-0000 count=1", true);
+        CheckIncident("GPU: crash at 10:30 AM was not detected", false);
+        CheckIncident("GPU: crash on GPU 0 while idle was not detected", false);
+        CheckIncident("GPU: at frame 0 crash count=0", false);
+        CheckIncident("GPU: crash at 10:30 UTC-0000 count=0", false);
+        CheckIncident("GPU: crash at 10:30 AM was detected", true);
+        CheckIncident("GPU: crash on GPU 0 while idle was detected", true);
+        CheckIncident("GPU: crash while idle was not detected; DRED page fault detected", true);
+        CheckIncident("GPU: crash on GPU 0 while dump file not found", true);
+        CheckIncident("GPU: crash while the driver was not detected", true);
+        CheckIncident("GPU: crash while under load was not detected", false);
+        CheckIncident("GPU: at 10:30 UTC-0000 crash count=1", true);
+        CheckIncident("GPU: during this session 0 crashes were detected", false);
+        CheckIncident("GPU hang monitor reported during this session 0 failures", false);
+
         CheckIncident("GPU: crash on thread 1 count=0", false);
         CheckIncident("GPU: crash in session 1 was not detected", false);
         CheckIncident("GPU: crash at 10:30 UTC was not detected", false);
@@ -1480,22 +1496,33 @@ internal static class CrashTriageTests
             Probe(report + " background service disabled", true);
             Probe(report + " on GPU 0 during this session count=0", false);
             Probe(report + " count=0; GPU crash detected", true);
+            string prefix = $"GPU: {position} {index} {incident}";
+            Probe(prefix + " count=1", true);
+            Probe(prefix + " count=0", false);
+            Probe(prefix + " was detected", true);
+            Probe(prefix + " was not detected", false);
         }
         foreach (string time in new[] { "10:30 UTC", "12:00 GMT", "10:30:00.125 UTC", "12:00 UTC+01:00",
-                     "10:30:00-0500", "10:30 PST", "2026-12-18T12:00:00Z" })
-        foreach (string subject in new[] { "GPU: crash", "GPU hang timeout -- detected" })
+                     "10:30:00-0500", "10:30 PST", "2026-12-18T12:00:00Z", "10:30 UTC-0000", "10:30 GMT-00:00",
+                     "10:30-0000", "10:30 -0000", "10:30 AM", "10:30pm", "1:00:00 PM UTC-0000" })
         {
-            string report = $"{subject} at {time}";
-            Probe(report, true);
-            Probe(report + " count=0", false);
-            Probe(report + " count=1", true);
-            Probe(report + " telemetry disabled", true);
-            Probe(report + " on thread 1 count=0", false);
+            Probe($"GPU: at {time} crash count=1", true);
+            Probe($"GPU: at {time} crash count=0", false);
+            Probe($"GPU: at {time} 0 crashes", false);
+            foreach (string subject in new[] { "GPU: crash", "GPU hang timeout -- detected" })
+            {
+                string report = $"{subject} at {time}";
+                Probe(report, true);
+                Probe(report + " count=0", false);
+                Probe(report + " count=1", true);
+                Probe(report + " telemetry disabled", true);
+                Probe(report + " on thread 1 count=0", false);
+            }
         }
         foreach (string join in new[] { " and ", " or ", ", ", ", and " })
         foreach (string first in new[] { "DRED enabled", "recovery on", "GPU validation disabled" })
         foreach (string last in new[] { "telemetry disabled", "crash reporting off", "DX12 enabled" })
-        foreach (string suffix in new[] { "", " during session 1", " at 10:30 UTC" })
+        foreach (string suffix in new[] { "", " during session 1", " at 10:30 UTC", " while idle", " at 10:30 AM" })
         {
             string report = $"GPU: crash on GPU 0 with {first}{join}{last}{suffix}";
             Probe(report, true);
@@ -1512,7 +1539,8 @@ internal static class CrashTriageTests
         foreach (string state in new[] { "enabled", "disabled", "is off", "was configured" })
         foreach (string incident in new[] { "crash", "fatal page fault", "GPU hang" })
         foreach (string location in new[] { "at startup", "on GPU 0", "during the current session", "at frame 0",
-                     "on thread 1", "in session 0", "at 10:30 UTC" })
+                     "on thread 1", "in session 0", "at 10:30 UTC", "at 10:30 AM", "at 10:30 UTC-0000",
+                     "while idle", "while loading the game", "while under load" })
         {
             string subject = $"GPU: {incident} on GPU 0";
             string setting = $"{feature} {state}";

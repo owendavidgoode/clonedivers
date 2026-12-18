@@ -440,7 +440,10 @@ public static class CrashTriage
     const string ThresholdReport = ActiveObservation + ThresholdName + @"[ \t]+" + VerbModifiers;
     // Require a separate preposition: "in session" modifies "detected",
     // whereas "in-game overlay" is the object that was detected.
-    const string Preposition = @"(?:on|at|in|for|during|by|after|before|within|under)";
+    // "While idle" and "while under load" describe the incident. A new
+    // subject in "while the driver was not detected" owns its own verdict.
+    const string Preposition = @"(?:(?:while[ \t]+)?(?:on|at|in|for|during|by|after|before|within|under)|" +
+        @"while(?=[ \t]+(?:idle|active|busy|online|offline|[a-z]+(?:ing|ed))\b))";
     const string ModifierStart = @"[ \t]+" + Preposition + @"[ \t]+";
     const string PassiveDetection = @"detected(?:" + StatusEnd + "|(?=" + StatusField + "|" + ModifierStart + "|" + WithSetting + "))";
     const string JoinedOutcome = "(?:(?:" + CounterJoin + VerbModifiers + ")?" + ThresholdReport + HangOutcome +
@@ -453,7 +456,7 @@ public static class CrashTriage
     // Consume the whole time before interpreting a colon as a status delimiter.
     const string ClockOffset = @"[ \t]*[+-][0-9]{2}:?[0-5][0-9]";
     const string ClockTime = @"(?:[0-9]{4}-[0-9]{2}-[0-9]{2}T)?[0-9]{1,2}:[0-5][0-9]" +
-        @"(?::[0-5][0-9])?(?:\.[0-9]+)?(?:Z|[ \t]+(?:UTC|GMT)(?:" + ClockOffset +
+        @"(?::[0-5][0-9])?(?:\.[0-9]+)?(?:[ \t]*[ap]m)?(?:Z|[ \t]+(?:UTC|GMT)(?:" + ClockOffset +
         ")?|" + ClockOffset + @"|[ \t]+[ECMP][DS]T)?\b";
     // A status may end a description ("under heavy load: false"). Stop at
     // the first complete object so "at shutdown session=0" starts a new field.
@@ -472,14 +475,14 @@ public static class CrashTriage
     const string CountedResult = @"(?:[0-9]+|no|none|zero|one|an?)[ \t]+" + QualifiedNoun + @"\b";
     // "In session 1" names a location, but "during this session 1 failure"
     // leaves the number attached to the following incident.
-    const string PositionIndex = @"\b(?:thread|worker|process|core|context|session|frame|step|tick|pass|stage|phase|" +
-        @"attempt|retry|run|round|match|mission|level|wave|batch|draw|dispatch|call|line)[ \t]+" +
-        "(?!" + CountedResult + @")#?[0-9]+\b";
+    const string PositionPrefix = @"\b(?:thread|worker|process|core|context|session|frame|step|tick|pass|stage|phase|" +
+        @"attempt|retry|run|round|match|mission|level|wave|batch|draw|dispatch|call|line)[ \t]+";
+    const string PositionIndex = PositionPrefix + "(?!" + CountedResult + @")#?[0-9]+\b";
     const string ModifierUnit = "(?>" + AfterPreposition + ModifierIndex + "|" + HardwareIndex + "|" + PositionIndex +
         "|" + ClockTime + @"|[0-9]+(?:\.[0-9]+)?[ \t]*" + TimeUnit + @"\b|""[^""\r\n]+""|'[^'\r\n]+')";
     const string ModifierWord = "(?>(?:(?!" + FieldAssignment + ")|" + ModifierObject + ")" +
         "(?!" + HardwareIndex + "|" + PositionIndex + "|" + Setting + "|" + CountedResult + "|" +
-        NegativeValue + "|(?:" + Preposition + @"|with|and|or|nor|but|then|" +
+        NegativeValue + "|(?:" + Preposition + @"|while|with|and|or|nor|but|then|" +
         CountLabel + "|" + IncidentPredicate + "|" + IncidentType + "|" + HangOutcome + "|" + ImpactVerb +
         @")\b)[a-z_][a-z0-9_]*(?:[.-][a-z0-9_]+)*)";
     // An index completes its object. Only a new preposition can continue
@@ -557,11 +560,15 @@ public static class CrashTriage
     // header can introduce a count ("GPU: 0 crashes"), never a count of a bare HRESULT.
     const string GraphicsHeading = "(?:" + GraphicsContext + @"|\bGPU" + IndexSeparator + @"[0-9]+\b)";
     const string MonitorHeading = HangSubject + @"(?:[ \t]+" + HardwareLocation + ")?";
-    const string CountPrefix = @"(?:(?<![.#]|[:=][ \t]*|" + IndexPrefix + @")|(?<=\b(?:" +
+    const string CountPrefix = @"(?:(?<![.#]|[:=][ \t]*|" + IndexPrefix + "|" + ClockTime + @"[ \t]*[+-])|(?<=\b(?:" +
         GraphicsHeading + "|" + MonitorHeading + @")[ \t]*:[ \t]*))";
     const string ZeroCount = CountPrefix + @"0+[ \t]+";
+    // In "at frame 0 crash" the index belongs to the location. Keep ordinary
+    // result counters ("during this session 0 errors") eligible for negation.
     const string ZeroIncidents = ZeroCount + IncidentQualifier +
-        "(?:" + IncidentType + @"[ \t]+(?:errors?|events?)|" + IncidentNoun + @")\b" + IncidentLocation;
+        "(?:" + IncidentType + @"[ \t]+(?:errors?|events?)|" + ResultNoun +
+        @"|(?<!\b" + Preposition + @"[ \t]+" + PositionPrefix + @"0+[ \t]+" + IncidentQualifier + ")" +
+        GraphicsNoun + @")\b" + IncidentLocation;
     const string Coordination = @"(?:or|nor|and)[ \t]+";
     const string IncidentSeparator = @"(?:,[ \t]*(?:" + Coordination + @")?|[ \t]+" + Coordination + ")";
     // After a bare comma only continue a list of nouns. A diagnostic code
@@ -722,7 +729,7 @@ public static class CrashTriage
     // Don't split an index or clock time when reading backwards from a status.
     const string Location = "(?<location>" + IncidentModifierPhrase + ")";
     const string PredicateLocation = Location + @"(?![ \t]+[0-9]|(?<=[0-9]):[0-9]{2}\b|(?<=" +
-        IndexLabel + ")" + IndexSeparator + @"[0-9])";
+        ClockTime + ")" + ClockOffset + @"\b|(?<=" + IndexLabel + ")" + IndexSeparator + @"[0-9])";
     const string PredicateModifier = "(?>(?:" + PredicateLocation + "|" + WithSetting + ")*)";
     static readonly Regex NegativePredicate = new(@"\b(?:" +
         PredicateSubject + PredicateModifier + SharedNegation + "|" + StatusSubject + PredicateModifier + ListStatus + "|" +
