@@ -118,12 +118,46 @@ internal static class ForgeSetupTests
             {
                 check(scenario == "unknown" && calls == 1, "unknown installer outcome keeps recovery pending without a blind rollback");
                 var intentPath = Directory.EnumerateFiles(Path.Combine(cache, "updates"), "*.json").Single(file => File.ReadAllText(file).Contains("upgrade-" + tag));
+                var originalRecord = File.ReadAllBytes(intentPath);
+                // The installer may already report 0.5 when acknowledgement was lost.
+                try { await HellForgeSetup.UpdateAsync(root, null, default, cache, artifact, artifact, Unpack, Status, _ => { }); check(false, "pending upgrade accepted"); }
+                catch (IOException e) { check(e.Message.Contains("Restore") && calls == 1, "pending recovery takes priority over apparent 0.5 readiness"); }
+                foreach (var bad in new[] { "null", "{}", "{" })
+                {
+                    File.WriteAllText(intentPath, bad);
+                    try { await HellForgeSetup.UpdateAsync(root, null, default, cache, artifact, artifact, Unpack, Status, _ => { }); check(false, "damaged record accepted"); }
+                    catch (InvalidDataException) { check(File.ReadAllText(intentPath) == bad && calls == 1, "upgrade leaves damaged recovery evidence untouched"); }
+                }
+                File.WriteAllBytes(intentPath, originalRecord);
+                using (File.Open(intentPath + ".lock", FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    try { await HellForgeSetup.RecoverUpgradeAsync(root, default, cache, artifact, Unpack, Status, _ => { }); check(false, "concurrent upgrade accepted"); }
+                    catch (IOException e) { check(e.Message.Contains("Another launcher") && calls == 1, "locked recovery gives a wait-and-retry action"); }
+                }
                 using var intent = System.Text.Json.JsonDocument.Parse(File.ReadAllText(intentPath));
                 var backup = Path.Combine(intent.RootElement.GetProperty("Backup").GetString()!, "protected.json");
                 var bytes = File.ReadAllBytes(backup); File.WriteAllText(backup, "damaged");
                 try { await HellForgeSetup.RecoverUpgradeAsync(root, CancellationToken.None, cache, artifact, Unpack, Status, _ => { }); check(false, "changed recovery metadata must fail"); }
                 catch (InvalidDataException) { check(calls == 1, "changed account backup metadata is rejected before recovery executes an installer"); }
                 File.WriteAllBytes(backup, bytes);
+                if (prevVer == "0.4.0-beta")
+                {
+                    // A legacy record without the 0.3 installer hash selects the 0.4 rollback.
+                    var legacy = System.Text.Json.Nodes.JsonNode.Parse(originalRecord)!.AsObject();
+                    legacy.Remove("PreviousVersion");
+                    File.WriteAllText(intentPath, legacy.ToJsonString());
+                    version = "0.3.0-beta";
+                    try
+                    {
+                        await HellForgeSetup.RecoverUpgradeAsync(root, default, cache, artifact, (_, _) => Task.CompletedTask, Status, _ => { });
+                        check(false, "legacy rollback accepted a different supported runtime");
+                    }
+                    catch (IOException e)
+                    {
+                        check(e.Message.Contains("not restored") && File.ReadAllText(intentPath) == legacy.ToJsonString(),
+                            "a legacy 0.4 rollback reporting a valid 0.3 runtime stays pending for retry");
+                    }
+                }
                 await HellForgeSetup.RecoverUpgradeAsync(root, CancellationToken.None, cache, artifact, Unpack, Status, _ => { });
                 check(calls == 2 && version == prevVer && File.ReadAllText(character) == "existing owner progress" &&
                       File.ReadAllBytes(modListPath).SequenceEqual(origModListBytes),

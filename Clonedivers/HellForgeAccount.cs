@@ -707,12 +707,26 @@ public sealed class HellForgeAccount
     public Task<HellForgeAccountState> ReadAsync(CancellationToken ct = default, bool forSync = false) =>
         ReadAsync(ct, forSync, null);
 
-    internal async Task<HellForgeAccountState> ReadAsync(CancellationToken ct, bool forSync, IProgress<OperationProgress>? progress)
+    // Only an explicit fresh-sync click may replace a damaged local capture.
+    // A failed verifier with intact files must never launch Steam instead.
+    internal Task<HellForgeAccountState> ReviewBeforeCaptureAsync(CancellationToken ct) =>
+        ReadAsync(ct, forSync: true, progress: null, allowDamagedCapture: true);
+
+    internal async Task<HellForgeAccountState> ReadAsync(CancellationToken ct, bool forSync, IProgress<OperationProgress>? progress,
+        bool allowDamagedCapture = false)
     {
         await SwitchToWorker();
         ct.ThrowIfCancellationRequested();
         using var review = Lease(review: true);
-        return await InspectAsync(ct, progress: progress) is { } capture ? State(capture, ReadReceipt(), ReadPending(), forSync)
+        VerifiedCapture? capture;
+        try { capture = await InspectAsync(ct, progress: progress); }
+        catch (Exception e) when (allowDamagedCapture && e is (JsonException or InvalidDataException))
+        {
+            foreach (var name in SnapshotFiles) FileSafety.Child(snapshot, name);
+            if (LocalCaptureIntact()) throw;
+            return new(false, false, "The saved capture is incomplete. Sync your HD2 account again.");
+        }
+        return capture != null ? State(capture, ReadReceipt(), ReadPending(), forSync)
             : new(false, false, MissingCaptureMessage());
     }
 

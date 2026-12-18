@@ -47,8 +47,13 @@ internal static partial class HellForgeSetup
         if (!before.GameCopyReady)
         {
             var game = FileSafety.Child(root, "game");
-            RejectGameLinks(game, ct);
-            (spaceCheck ?? RequireGameSpace)(game);
+            var saved = await Task.Run(() => InspectGameCopy(game, ct), ct);
+            if (spaceCheck != null) spaceCheck(game);
+            else
+            {
+                var drive = new DriveInfo(Path.GetPathRoot(game)!);
+                CheckGameSpace(LocalDriveCatalog.TestFreeBytesOverride() ?? drive.AvailableFreeSpace, saved, drive.Name);
+            }
             await Idle();
             string? source = null;
             steamRoot ??= GameLocator.SteamPath();
@@ -59,12 +64,15 @@ internal static partial class HellForgeSetup
                 try
                 {
                     var manifests = await run(["discover", "--steam-root", steamRoot], null, ct);
-                    foreach (var manifest in manifests.EnumerateArray().Take(16))
+                    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var manifest in manifests.EnumerateArray())
                     {
-                        var path = manifest.GetString();
-                        if (string.IsNullOrWhiteSpace(path)) continue;
+                        ct.ThrowIfCancellationRequested();
+                        if (seen.Count >= 16) break;
                         try
                         {
+                            var path = manifest.GetString();
+                            if (string.IsNullOrWhiteSpace(path) || !seen.Add(path)) continue;
                             var inspected = await run(["inspect", "--manifest", path], null, ct);
                             if (inspected.TryGetProperty("pin", out var pin) &&
                                 pin.TryGetProperty("buildId", out var bid) &&
@@ -81,7 +89,8 @@ internal static partial class HellForgeSetup
             }
             await Idle();
             progress?.Report(new(source == null ? "Getting the supported game build from Steam. Approve the QR sign-in with Steam Guard on your phone." : "Copying the supported build from Steam…", CanCancel: true));
-            RejectGameLinks(game, ct);
+            await Task.Run(() => InspectGameCopy(game, ct), ct);
+            ct.ThrowIfCancellationRequested();
             var result = await run(source == null ? ["steam-download", "--out", game, "--sign-in", "qr"] : ["install-game", "--manifest", source, "--destination", game], progress, ct);
             if (!result.TryGetProperty("buildId", out var build) || build.GetString() != HellForgePack.SupportedBuild ||
                 !result.TryGetProperty("destination", out var destination) ||
@@ -100,10 +109,12 @@ internal static partial class HellForgeSetup
         return after;
     }
 
-    internal static void RejectGameLinks(string game, CancellationToken ct)
+    internal static long InspectGameCopy(string game, CancellationToken ct)
     {
         HellForgeGameplayCatalog.RejectLinks(game);
-        if (!Directory.Exists(game)) return;
+        if (File.Exists(game)) throw new InvalidDataException("A file blocks the Forge game folder. Move it aside, then retry game setup.");
+        if (!Directory.Exists(game)) return 0;
+        long saved = 0;
         // Inspect every entry before descending: the CLI opens even .partial files
         // with FileMode.Create, and a dangling link must not be mistaken for absence.
         var pending = new Stack<DirectoryInfo>(); pending.Push(new(game));
@@ -118,20 +129,12 @@ internal static partial class HellForgeSetup
                 if ((attributes & FileAttributes.ReparsePoint) != 0)
                     throw new InvalidDataException($"Forge game setup refuses a linked file or folder: {entry.FullName}. Remove the link from the game folder, then continue.");
                 if ((attributes & FileAttributes.Directory) != 0) pending.Push(new(entry.FullName));
+                // The downloader recreates partial files. Never credit them as completed bytes.
+                else if (saved < SetupBudget && !entry.Name.EndsWith(".partial", StringComparison.OrdinalIgnoreCase))
+                    saved += Math.Min(SetupBudget - saved, ((FileInfo)entry).Length);
             }
         }
-    }
-
-    internal static void RequireGameSpace(string game)
-    {
-        // Completed files count towards the 70 GB budget on a resumed download.
-        // The official downloader additionally checks its exact chunk plan.
-        long saved = 0;
-        if (Directory.Exists(game))
-            foreach (var path in Directory.EnumerateFiles(game, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint }))
-                saved = Math.Min(SetupBudget, saved + new FileInfo(path).Length);
-        var drive = new DriveInfo(Path.GetPathRoot(game)!);
-        CheckGameSpace(LocalDriveCatalog.TestFreeBytesOverride() ?? drive.AvailableFreeSpace, saved, drive.Name);
+        return saved;
     }
     internal static void CheckGameSpace(long free, long saved, string drive = "Forge")
     {

@@ -768,6 +768,17 @@ static class ForgeClarityTests
             await Review();
             check(Button() == "SYNC HD2 ACCOUNT" && imports == 1 && captures == 0 && managers == 0 && commands.PlayCalls == 0,
                 label + " requires an explicit fresh sync for a corrupt seal");
+            SeedWarbondFixture(root, false);
+            timeout = true;
+            if (wizard != null) await wizard.ContinueAsync();
+            else await host!.TriggerSetupPrimaryActionAsync();
+            check(Button() == "SYNC HD2 ACCOUNT" && imports == 1 && captures == 0 && managers == 0,
+                label + " a fresh-sync click cannot bypass transient verification of a replacement capture");
+            timeout = false;
+            if (wizard != null) await wizard.ContinueAsync();
+            else await host!.TriggerSetupPrimaryActionAsync();
+            check(imports == 2 && captures == 0 && managers == 0 && Button() == "RETRY IMPORT",
+                label + " rechecks and imports a capture that appeared between polls without another Steam launch");
         }
     }
 
@@ -923,6 +934,12 @@ static class ForgeClarityTests
         void Put(string field, object? value) => typeof(WindowsForgeHost).GetField(field, Members)!.SetValue(host, value);
         Put("lastStatus", status);
         Put("refreshing", true); // No background discovery after the fixture exits.
+        Task RunWork(Func<CancellationToken, Task> work) =>
+            (Task)typeof(WindowsForgeHost).GetMethod("RunWorkAsync", Members)!.Invoke(host, [work])!;
+        await RunWork(_ => throw new OperationCanceledException());
+        check(host.GetHomeState().ToastNotice?.StartsWith("Operation cancelled") == true, "Windows reports a cancelled operation");
+        await RunWork(_ => Task.CompletedTask);
+        check(host.GetHomeState().ToastNotice == null, "successful Windows retry clears cancellation without a replacement toast");
         var visibility = new List<bool>();
         host.SetupVisibilityChanged += visibility.Add;
         Put("lastStatus", status with { RecoveryProblem = "Interrupted pack" });
@@ -1080,6 +1097,19 @@ static class ForgeClarityTests
             check(calls.SequenceEqual(["cleanup"]) && visibility.SequenceEqual([true, false]) &&
                 host.GetSetupState() is { Step: 4, PackReady: true } && commands.PlayCalls == 0,
                 "cleanup of an already imported account finishes Step 4 without a poll, recapture or reimport");
+
+            HellForgeForm.CaptureBlockCheck = () => "Account sync cleanup is pending.";
+            await host.EnterSetupAsync();
+            check(host.GetSetupState() is { Step: 3, PrimaryActionLabel: "CLEAN UP SYNC" },
+                "cached import success cannot skip newly pending cleanup");
+            await host.TriggerSetupPrimaryActionAsync();
+
+            calls.Clear(); visibility.Clear();
+            Put("lastAccount", new HellForgeAccountState(true, true, "Imported at last poll"));
+            File.Delete(receiptPath);
+            await host.SyncAccountFromSettingsAsync();
+            check(calls.SequenceEqual(["import"]) && visibility.SequenceEqual([true, false]),
+                "Settings uses the live import state when a receipt changed between Home polls");
 
             // A saved capture needs neither a new proxy nor an Import click.
             File.Delete(receiptPath);

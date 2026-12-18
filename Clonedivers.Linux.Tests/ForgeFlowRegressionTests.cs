@@ -126,6 +126,26 @@ internal static class ForgeFlowRegressionTests
         _ = host.GetHomeState();
         await host.TriggerPrimaryActionAsync();
         check(connection.Imports == 1 && connection.Managers == 0, "Linux Home still imports a verified capture once");
+
+        connection.Account = new(false, false, "Missing capture");
+        await player.RefreshAsync();
+        check(host.GetHomeState().PrimaryActionLabel == "SYNC ACCOUNT", "Home offers sync before the new seal arrives");
+        var reads = connection.StatusReads;
+        connection.Account = new(true, false, "Sealed between Home polls");
+        await host.TriggerPrimaryActionAsync();
+        check(connection.StatusReads == reads + 2 && connection.Imports == 2 && connection.Managers == 0 &&
+            connection.Selections == 0 && player.CanLaunch, "Home discovers and confirms a new capture without reopening HellForge");
+
+        connection.OnSelect = () => ((CancellationTokenSource)typeof(LinuxForgeHost).GetField("workCts", fields)!.GetValue(host)!).Cancel();
+        await host.SyncAccountFromSettingsAsync();
+        check(host.GetHomeState().ToastNotice?.StartsWith("Operation cancelled") == true, "cancelled sync reports cancellation");
+        connection.StatusGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var next = host.OpenManagerAsync();
+        check(!next.IsCompleted && host.GetHomeState().ToastNotice == null, "a new operation clears cancellation before status completes");
+        connection.StatusGate.SetResult();
+        await next;
+        check(connection.Managers == 1 && player.CanLaunch && host.GetHomeState().ToastNotice == null,
+            "a successful operation without a success toast leaves no stale cancellation");
     }
 
     static async Task ImportedAccountExplicitResync(Action<bool, string> check)
@@ -175,6 +195,29 @@ internal static class ForgeFlowRegressionTests
         await host.TriggerPrimaryActionAsync();
         check(player.CanLaunch && connection.Imports == 2 && !player.RequestedAccountSync,
             "manual Linux sync completion also imports exactly once");
+        var opened = connection.Managers;
+        connection.Account = new(true, false, "Sealed between polls");
+        await host.SyncAccountFromSettingsAsync();
+        check(connection.Managers == opened && connection.Imports == 3 && player.CanLaunch,
+            "Settings imports a capture sealed since the last poll instead of reopening the manager");
+        var work = typeof(LinuxForgeHost).GetField("workCts", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        connection.OnSelect = () => ((CancellationTokenSource)work.GetValue(host)!).Cancel();
+        await host.SyncAccountFromSettingsAsync();
+        check(!player.RequestedAccountSync && connection.Managers == opened && work.GetValue(host) == null &&
+            host.GetHomeState() is { IsBusy: false, PrimaryActionEnabled: true } cancelled &&
+            cancelled.ToastNotice?.StartsWith("Operation cancelled") == true,
+            "cancellation during profile selection prevents manager handoff and frees the UI for retry");
+        connection.OnSelect = null;
+        await host.SyncAccountFromSettingsAsync();
+        check(host.GetHomeState().ToastNotice == ForgePresentation.SyncInstructions, "retry replaces the cancellation notice");
+        connection.Account = new(true, false, "Sealed during a mode change");
+        await player.ApplySelectionAsync();
+        check(connection.Managers == opened + 1 && connection.Imports == 3 && player.NeedsAccountImport,
+            "immediate retry starts a new request and selection leaves import to foreground sync");
+        await host.TriggerSecondaryActionAsync();
+        await player.RefreshAsync();
+        check(connection.Imports == 3 && !player.RequestedAccountSync,
+            "Stop waiting after mode selection prevents the next refresh importing in the background");
     }
 
     static async Task VerifyRunHandoff(Action<bool, string> check)
@@ -231,6 +274,7 @@ internal static class ForgeFlowRegressionTests
         internal int Imports, Managers, Selections, StatusReads, ModeWrites;
         internal string? LastFailure, LastNotice;
         internal TaskCompletionSource? StatusGate;
+        internal Action? OnSelect;
         public async Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default)
         {
             object result = new { fixture = true };
@@ -246,7 +290,7 @@ internal static class ForgeFlowRegressionTests
                     }; break;
                 case "select-mode": ModeWrites++; break;
                 case "activate-pack": result = new { activated = false }; break;
-                case "select-account": Selections++; break;
+                case "select-account": Selections++; OnSelect?.Invoke(); break;
                 case "open-manager": Managers++; break;
                 case "account-import": Imports++; Account = new(true, true, "Opened 1 owned Warbonds."); break;
                 case "play":

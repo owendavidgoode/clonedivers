@@ -96,7 +96,8 @@ public sealed class HellForgeForm : Form
 
     internal static string FailureSummary(string diagnostic)
     {
-        foreach (var hint in new[] { AccountSyncTracker.ImportBusy, AccountSyncTracker.CloseForImport, AccountSyncTracker.CleanupBusy })
+        foreach (var hint in new[] { AccountSyncTracker.ImportBusy, AccountSyncTracker.CloseForImport, AccountSyncTracker.CleanupBusy,
+            HellForgeAccountSync.IncompleteCapture, HellForgeAccountSync.CaptureBusy, HellForgeSetup.UpgradeBusy })
             if (diagnostic.Contains(hint, StringComparison.Ordinal)) return hint;
         if (diagnostic.Contains("Steam ownership was not confirmed", StringComparison.OrdinalIgnoreCase))
             return "Sign in to Steam with the account that owns HD2 and review Session details to confirm ownership.";
@@ -1200,7 +1201,9 @@ public sealed class HellForgeForm : Form
     async Task SyncAccountCoreAsync(HellForgeClient client, bool allowCapture, bool skipImported = false)
     {
         syncRequested = false;
-        lastAccount = await CreateAccount(client.Root).ReadAsync(WorkToken, forSync: true);
+        var account = CreateAccount(client.Root);
+        lastAccount = allowCapture ? await account.ReviewBeforeCaptureAsync(WorkToken)
+            : await account.ReadAsync(WorkToken, forSync: true);
         if (skipImported && lastAccount.Imported) return;
         if (lastAccount is not { Captured: true, Imported: false })
         {

@@ -124,10 +124,37 @@ internal static class AccountSyncTests
         File.WriteAllText(Path.Combine(stage, "real-inventory.json"), "{\"items\":[]}");
         File.WriteAllText(Path.Combine(stage, "progression.json"), "{\"experience\":42}");
         File.WriteAllText(Path.Combine(stage, "seal.json"), "{}");
-        File.WriteAllText(Path.Combine(stage, "capture-state.json"), "{\"pid\":123,\"sealed\":false}");
+        var readiness = Path.Combine(stage, "capture-state.json");
+        foreach (var pendingState in new[] { "", "{", "null", "[]", """{"pid":null}""", """{"pid":"123"}""" })
+        {
+            File.WriteAllText(readiness, pendingState);
+            check(!HellForgeAccountSync.IsListening(stage, 123), "incomplete proxy readiness keeps waiting: " + pendingState);
+        }
+        using (File.Open(readiness, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            check(!HellForgeAccountSync.IsListening(stage, 123), "a locked readiness record does not interrupt proxy supervision");
+        File.WriteAllText(readiness, "{\"pid\":123,\"sealed\":false}");
         check(HellForgeAccountSync.IsListening(stage, 123) && !HellForgeAccountSync.IsListening(stage, 456), "Steam opens only for this capture process's readiness record");
         File.Delete(Path.Combine(stage, "capture-state.json"));
         check(!HellForgeAccountSync.IsListening(stage, 123), "deleted capture state is not a readiness record");
+        foreach (var name in files.Take(3))
+        {
+            var path = Path.Combine(stage, name);
+            var original = File.ReadAllBytes(path);
+            foreach (var broken in new[] { "", "{", "[]" })
+            {
+                File.WriteAllText(path, broken);
+                bool refused = false;
+                try { await HellForgeAccountSync.PromoteAsync(root, stage, (_, _, _) => throw new Exception("partial verified"), default); }
+                catch (InvalidDataException e) { refused = HellForgeForm.FailureSummary(e.ToString()) == HellForgeAccountSync.IncompleteCapture; }
+                check(refused && files.All(f => File.ReadAllText(Path.Combine(target, f)) == "previous:" + f),
+                    "incomplete " + name + " cannot replace the prior capture");
+            }
+            File.WriteAllBytes(path, original);
+            using var lockedPart = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            try { await HellForgeAccountSync.PromoteAsync(root, stage, (_, _, _) => throw new Exception("locked capture verified"), default); check(false, "locked capture accepted"); }
+            catch (IOException e) { check(HellForgeForm.FailureSummary(e.ToString()) == HellForgeAccountSync.CaptureBusy,
+                "locked " + name + " offers a retry without replacing the previous capture"); }
+        }
         bool rejected = false;
         try { await HellForgeAccountSync.PromoteAsync(root, stage, (_, _, _) => throw new InvalidDataException("seal rejected"), default); }
         catch (InvalidDataException) { rejected = true; }
@@ -162,16 +189,75 @@ internal static class AccountSyncTests
         var locked = Directory.CreateDirectory(Path.Combine(snapshots, "clonedivers-sync-" + id));
         foreach (var file in files.Take(3)) File.Copy(Path.Combine(stage, file), Path.Combine(locked.FullName, file));
         var recovery = Path.Combine(snapshots, "clonedivers-restore-" + id);
+        foreach (var file in files)
+        {
+            using var reader = File.Open(Path.Combine(target, file), FileMode.Open, FileAccess.Read, FileShare.Read);
+            bool busy = false;
+            try { await HellForgeAccountSync.PromoteAsync(root, locked.FullName, Verify, default); }
+            catch (IOException e) { busy = e.Message == HellForgeAccountSync.CaptureBusy; }
+            check(busy && !Directory.Exists(recovery) && !Directory.Exists(Path.Combine(locked.FullName, "previous-snapshot")) &&
+                !Directory.EnumerateFileSystemEntries(target, "*.sync-tmp").Any() &&
+                files.All(f => File.ReadAllText(Path.Combine(target, f)) == "previous:" + f),
+                "a shared reader of " + file + " blocks publication before backup or replacement, without recovery");
+        }
+        // Force a real rollback failure separately. File.Copy carries the read-only attribute
+        // onto the first replacement, then a blocked second file forces rollback over it.
         bool warned = false;
-        using (File.Open(Path.Combine(target, "seal.json"), FileMode.Open, FileAccess.Read, FileShare.Read))
+        var first = Path.Combine(target, files[0]);
+        var source = Path.Combine(locked.FullName, files[0]);
+        var obstruction = Path.Combine(target, files[1] + ".sync-tmp");
+        Directory.CreateDirectory(obstruction);
+        File.SetAttributes(source, FileAttributes.ReadOnly);
+        try
         {
             try { await HellForgeAccountSync.PromoteAsync(root, locked.FullName, Verify, default); }
             catch (IOException e) { warned = e.Message.Contains(recovery); }
+        }
+        finally
+        {
+            File.SetAttributes(source, FileAttributes.Normal);
+            File.SetAttributes(first, FileAttributes.Normal);
+            Directory.Delete(obstruction);
         }
         HellForgeAccountSync.CleanAttempts(snapshots, Path.Combine(root, "logs"), locked.Name, 0);
         check(warned && !Directory.Exists(locked.FullName) &&
             files.All(f => File.ReadAllText(Path.Combine(recovery, f)) == "previous:" + f),
             "failed rollback keeps the previous snapshot outside disposable staging and reports its path");
+        if (warned) File.Copy(Path.Combine(recovery, files[0]), first, true);
+
+        // Reuse the same attempt name so the existing recovery directory blocks relocation.
+        // A shared reader on the second temporary file forces a sharing violation after the first move.
+        locked.Create();
+        foreach (var file in files.Take(3)) File.Copy(Path.Combine(stage, file), Path.Combine(locked.FullName, file));
+        var retained = Path.Combine(locked.FullName, "previous-snapshot");
+        File.WriteAllText(obstruction, "busy");
+        File.SetAttributes(source, FileAttributes.ReadOnly);
+        IOException? failure = null;
+        try
+        {
+            using var reader = File.OpenRead(obstruction);
+            await HellForgeAccountSync.PromoteAsync(root, locked.FullName, Verify, default);
+        }
+        catch (IOException e) { failure = e; }
+        finally
+        {
+            File.SetAttributes(source, FileAttributes.Normal);
+            File.SetAttributes(first, FileAttributes.Normal);
+            File.Delete(obstruction);
+        }
+        check(failure?.InnerException is AggregateException { InnerExceptions.Count: 3 } errors &&
+            errors.InnerExceptions[0] is IOException write && HellForgeAccount.IsSharingViolation(write) &&
+            failure.Message.Contains(retained) && !failure.Message.Contains("unchanged") &&
+            File.ReadAllText(first) != "previous:" + files[0],
+            "failed publication, rollback and relocation report the retained backup rather than ordinary contention");
+        bool BackupIntact() => files.All(f => File.Exists(Path.Combine(retained, f)) &&
+            File.ReadAllText(Path.Combine(retained, f)) == "previous:" + f);
+        HellForgeAccountSync.CleanAttempts(snapshots, Path.Combine(root, "logs"), locked.Name, 0);
+        check(BackupIntact(), "immediate attempt cleanup preserves every unrecovered snapshot file");
+        if (Directory.Exists(locked.FullName)) Directory.SetLastWriteTimeUtc(locked.FullName, DateTime.UtcNow.AddDays(-2));
+        HellForgeAccountSync.CleanAttempts(snapshots, Path.Combine(root, "logs"), "clonedivers-sync-" + Guid.NewGuid().ToString("N"), 0);
+        check(BackupIntact(), "later stale-attempt pruning preserves the unresolved rollback backup");
+        File.Copy(Path.Combine(recovery, files[0]), first, true);
         var next = Path.Combine(snapshots, "clonedivers-sync-next"); Directory.CreateDirectory(next);
         foreach (var file in files.Take(3)) File.Copy(Path.Combine(stage, file), Path.Combine(next, file));
         var updates = new List<HellForgeAccountSync.Update>();

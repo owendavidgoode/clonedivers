@@ -362,6 +362,7 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
             }
             if (keepForegroundError && Error == null) { Error = previousError; errorFromPoll = false; }
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception error)
         {
             if (!preserveError || Error == null || errorFromPoll) { Error = error.Message; errorFromPoll = preserveError; }
@@ -373,7 +374,8 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
         Preferences.Validate();
         if (SessionActive) throw new InvalidOperationException("End the current Forge session before changing its selection.");
         State = null;
-        try { await SelectAsync(ct); await RefreshAsync(ct); }
+        // Selecting a card must not consume a capture behind the loadout progress UI.
+        try { await SelectAsync(ct); await RefreshAsync(ct, allowImport: false); }
         catch (Exception error) { Error = error.Message; errorFromPoll = false; throw; }
     }
     // The bridge keeps its own selection; re-send ours so an earlier refused select-mode can never play or apply a stale mode.
@@ -495,7 +497,10 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
         if (RequestedAccountSync) return;
         var request = new SyncRequest(false, State?.Account?.Imported == true, ResolvedInstallRoot);
         await connection.RunAsync(["select-account"], ct);
+        ct.ThrowIfCancellationRequested();
         await connection.RunAsync(["open-manager"], ct);
+        Error = null;
+        errorFromPoll = false;
         ResumeAccountSync(request);
     }
     internal async Task<bool> ActivateInstalledAsync(CancellationToken ct, Action<OperationProgress>? progress = null)

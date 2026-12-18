@@ -415,6 +415,7 @@ public static class HellForgeAccountSync
     }
 
     const string StagePrefix = "clonedivers-sync-";
+    const string PendingSnapshot = ".snapshot-pending";
 
     internal static void CleanAttempts(string snapshots, string logs, string name, int? exitCode, bool keepEvidence = false, bool keepStage = false)
     {
@@ -448,7 +449,12 @@ public static class HellForgeAccountSync
                         retained++;
                         continue;
                     }
-                    try { Directory.Delete(FileSafety.Child(parent, dir.Name), recursive: true); }
+                    try
+                    {
+                        var path = FileSafety.Child(parent, dir.Name);
+                        if (parent == snapshots && Directory.EnumerateFileSystemEntries(path, PendingSnapshot).Any()) continue;
+                        Directory.Delete(path, recursive: true);
+                    }
                     catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
                 }
             }
@@ -475,14 +481,19 @@ public static class HellForgeAccountSync
         return start;
     }
 
+    internal const string IncompleteCapture = "The HD2 capture is incomplete. Retry account sync.";
+    internal const string CaptureBusy = "Close HellForge and HD2, then retry sync. Your previous capture is unchanged.";
+
     internal static bool IsListening(string evidence, int pid)
     {
-        var file = FileSafety.Child(evidence, "capture-state.json");
         try
         {
+            var file = FileSafety.Child(evidence, "capture-state.json");
             if (!File.Exists(file) || new FileInfo(file).Length > 64 * 1024) return false;
             using var doc = JsonDocument.Parse(File.ReadAllText(file));
-            return doc.RootElement.TryGetProperty("pid", out var value) && value.TryGetInt32(out var seen) && seen == pid;
+            return doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("pid", out var value) && value.ValueKind == JsonValueKind.Number &&
+                value.TryGetInt32(out var seen) && seen == pid;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return false; }
     }
@@ -496,27 +507,39 @@ public static class HellForgeAccountSync
             !string.Equals(Path.GetFullPath(stage), FileSafety.Child(parent, name), StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("The captured account must be staged inside this installation.");
         foreach (var dir in Ancestors(stage)) FileSafety.RejectLink(dir);
-        foreach (var file in SnapshotFiles.Take(3))
-        {
-            var path = FileSafety.Child(stage, file);
-            var limit = file == "seal.json" ? 64 * 1024 : 64 * 1024 * 1024;
-            if (!File.Exists(path) || new FileInfo(path).Length > limit) throw new InvalidDataException("The capture is incomplete or oversized. Sync again.");
-        }
         var verifiedHashes = new Dictionary<string, string>();
         long checkedBytes = 0;
+        int itemCount = 0;
         foreach (var part in SnapshotFiles.Take(3))
         {
-            var path = FileSafety.Child(stage, part);
-            using var stream = File.OpenRead(path);
-            verifiedHashes[part] = Convert.ToHexString(SHA256.HashData(stream));
-            checkedBytes += stream.Length;
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                using var stream = File.OpenRead(FileSafety.Child(stage, part));
+                var limit = part == "seal.json" ? 64 * 1024 : 64 * 1024 * 1024;
+                if (stream.Length == 0 || stream.Length > limit)
+                    throw new InvalidDataException(IncompleteCapture);
+                verifiedHashes[part] = Convert.ToHexString(SHA256.HashData(stream));
+                checkedBytes += stream.Length;
+                stream.Position = 0;
+                using var data = JsonDocument.Parse(stream);
+                if (data.RootElement.ValueKind != JsonValueKind.Object)
+                    throw new InvalidDataException(IncompleteCapture);
+                if (part == "real-inventory.json")
+                {
+                    if (!data.RootElement.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
+                        throw new InvalidDataException(IncompleteCapture);
+                    itemCount = items.GetArrayLength();
+                }
+            }
+            catch (Exception e) when (e is JsonException or FileNotFoundException or DirectoryNotFoundException)
+            { throw new InvalidDataException(IncompleteCapture, e); }
+            catch (Exception e) when (e is UnauthorizedAccessException || e is IOException io && HellForgeAccount.IsSharingViolation(io))
+            { throw new IOException(CaptureBusy, e); }
             progress?.Report(new(AccountSyncPhase.VerifySeal,
                 $"Checked {verifiedHashes.Count} of 3 capture files · {Pack.FormatBytes(checkedBytes)}", verifiedHashes.Count, 3));
         }
-        using var inventory = JsonDocument.Parse(File.ReadAllText(FileSafety.Child(stage, "real-inventory.json")));
-        using var progression = JsonDocument.Parse(File.ReadAllText(FileSafety.Child(stage, "progression.json")));
-        if (!inventory.RootElement.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array || progression.RootElement.ValueKind != JsonValueKind.Object)
-            throw new InvalidDataException("The capture is missing inventory or progression.");
+        ct.ThrowIfCancellationRequested();
         // A temporary profile name points the official verifier at this sibling snapshot and the SAME installation seal key.
         // No default snapshot or player profile is changed before this succeeds.
         progress?.Report(new(AccountSyncPhase.VerifySeal, "Confirming the account seal with HellForge…"));
@@ -524,33 +547,57 @@ public static class HellForgeAccountSync
         if (verifiedHashes.Any(pair => Hash(FileSafety.Child(stage, pair.Key)) != pair.Value))
             throw new InvalidDataException("The capture changed during verification. Sync again.");
         File.WriteAllText(FileSafety.Child(stage, "snapshot.json"), JsonSerializer.Serialize(new
-        { capturedUtc = DateTimeOffset.UtcNow, items = items.GetArrayLength(), progression = true }));
+        { capturedUtc = DateTimeOffset.UtcNow, items = itemCount, progression = true }));
         verifiedHashes["snapshot.json"] = Hash(FileSafety.Child(stage, "snapshot.json"));
         ct.ThrowIfCancellationRequested();
         var target = FileSafety.Child(parent, HellForgeAccount.Profile);
         var backup = FileSafety.Child(stage, "previous-snapshot");
+        try { PublishSnapshot(stage, target, backup, verifiedHashes); }
+        catch (Exception e) when (e is UnauthorizedAccessException || e is IOException io && HellForgeAccount.IsSharingViolation(io))
+        { throw new IOException(CaptureBusy, e); }
+    }
+
+    static void PublishSnapshot(string stage, string target, string backup, Dictionary<string, string> verifiedHashes)
+    {
         Directory.CreateDirectory(target);
+        // A shared reader permits backup but can block replacement. Check all four before changing any.
+        foreach (var file in SnapshotFiles)
+        {
+            var old = FileSafety.Child(target, file);
+            if (File.Exists(old)) File.Open(old, FileMode.Open, FileAccess.ReadWrite, FileShare.None).Dispose();
+        }
         Directory.CreateDirectory(backup);
         foreach (var file in SnapshotFiles)
         {
             var old = FileSafety.Child(target, file);
             if (File.Exists(old)) File.Copy(old, FileSafety.Child(backup, file), false);
         }
+        // Protect the rollback copy before the first destructive write. Cleanup may run in a later process.
+        var pending = FileSafety.Child(stage, PendingSnapshot);
+        File.Open(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None).Dispose();
+        bool retainBackup = false;
+        int replaced = 0;
         try
         {
             foreach (var file in SnapshotFiles)
             {
                 var temporary = FileSafety.Child(target, file + ".sync-tmp");
-                File.Copy(FileSafety.Child(stage, file), temporary, true);
-                if (Hash(temporary) != verifiedHashes[file]) throw new InvalidDataException("The capture changed before installation. Sync again.");
-                File.Move(temporary, FileSafety.Child(target, file), true);
+                try
+                {
+                    File.Copy(FileSafety.Child(stage, file), temporary, true);
+                    if (Hash(temporary) != verifiedHashes[file]) throw new InvalidDataException("The capture changed before installation. Sync again.");
+                    File.Move(temporary, FileSafety.Child(target, file), true);
+                    replaced++;
+                }
+                finally { if (File.Exists(temporary)) File.Delete(temporary); }
             }
         }
         catch (Exception writeError)
         {
             try
             {
-                foreach (var file in SnapshotFiles)
+                // A reader can arrive after the probe. Never roll back an untouched, locked target.
+                foreach (var file in SnapshotFiles.Take(replaced))
                 {
                     var old = FileSafety.Child(backup, file);
                     if (File.Exists(old)) File.Copy(old, FileSafety.Child(target, file), true);
@@ -559,13 +606,32 @@ public static class HellForgeAccountSync
             }
             catch (Exception restoreError)
             {
-                // Never prune the only rollback copy if restoring it failed.
-                var recovery = FileSafety.Child(parent, "clonedivers-restore-" + name[StagePrefix.Length..]);
-                Directory.Move(backup, recovery);
+                // Keep relocation errors inside the recovery failure, never classify them as ordinary contention.
+                retainBackup = true;
+                string recovery;
+                try
+                {
+                    recovery = FileSafety.Child(Path.GetDirectoryName(stage)!, "clonedivers-restore-" + Path.GetFileName(stage)[StagePrefix.Length..]);
+                    Directory.Move(backup, recovery);
+                    retainBackup = false;
+                }
+                catch (Exception moveError)
+                {
+                    throw new IOException("Account snapshot restore failed. Keep this backup for recovery before syncing again: " + backup,
+                        new AggregateException(writeError, restoreError, moveError));
+                }
                 throw new IOException("Account snapshot restore needs attention. Backup: " + recovery,
                     new AggregateException(writeError, restoreError));
             }
             throw;
+        }
+        finally
+        {
+            if (!retainBackup)
+            {
+                try { File.Delete(pending); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } // Retain the stage if cleanup is blocked.
+            }
         }
     }
 
