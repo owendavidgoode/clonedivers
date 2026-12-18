@@ -440,12 +440,11 @@ public static class CrashTriage
     const string ThresholdReport = ActiveObservation + ThresholdName + @"[ \t]+" + VerbModifiers;
     // Require a separate preposition: "in session" modifies "detected",
     // whereas "in-game overlay" is the object that was detected.
-    // "While idle" and "while under load" describe the incident. A new
-    // subject in "while the driver was not detected" owns its own verdict.
-    const string Preposition = @"(?:(?:while[ \t]+)?(?:on|at|in|for|during|by|after|before|within|under)|" +
-        @"while(?=[ \t]+(?:idle|active|busy|online|offline|[a-z]+(?:ing|ed))\b))";
+    const string Preposition = @"(?:while[ \t]+)?(?:on|at|in|for|during|by|after|before|within|under)";
     const string ModifierStart = @"[ \t]+" + Preposition + @"[ \t]+";
-    const string PassiveDetection = @"detected(?:" + StatusEnd + "|(?=" + StatusField + "|" + ModifierStart + "|" + WithSetting + "))";
+    const string WhileStart = @"[ \t]+while[ \t]+";
+    const string PassiveDetection = @"detected(?:" + StatusEnd + "|(?=" + StatusField + "|" + ModifierStart +
+        "|" + WhileStart + "|" + WithSetting + "))";
     const string JoinedOutcome = "(?:(?:" + CounterJoin + VerbModifiers + ")?" + ThresholdReport + HangOutcome +
         "|" + OutcomeJoin + VerbModifiers + "(?:" + HangOutcome + "|occurred|" + PassiveDetection + @"))\b";
     // Preserve the position of a removed observation ("detected 0 errors").
@@ -488,8 +487,14 @@ public static class CrashTriage
     // An index completes its object. Only a new preposition can continue
     // "on GPU 0", so an adjacent setting cannot supply the crash verdict.
     const string ModifierWords = @"(?>(?:[ \t]+" + ModifierWord + ")+)";
-    const string IncidentModifierPhrase = @"(?>(?:[ \t]+" + Preposition + "(?>" + ModifierWords +
-        @"?[ \t]+" + ModifierUnit + "|" + ModifierWords + "))+)";
+    // A state ends at "while idle". An activity can take an object ("while
+    // loading the game"), but a setting or another subject owns its verdict.
+    const string ActivityObject = @"[ \t]+(?!(?:is|was|were|are)\b|(?:files?|" + FeatureName +
+        @")[ \t]+" + Auxiliary + @"(?:not|never)[ \t]+(?:found|present)\b)" + ModifierWord;
+    const string WhileCondition = WhileStart + @"(?:idle|active|busy|online|offline|[a-z]+ed|" +
+        @"[a-z]+ing(?![ \t:=-]+(?:(?:is|was)[ \t]+)?(?:disabled|off)\b)(?:" + ActivityObject + @")*)\b";
+    const string IncidentModifierPhrase = "(?>(?:" + WhileCondition + @"|[ \t]+" + Preposition + "(?>" +
+        ModifierWords + @"?[ \t]+" + ModifierUnit + "|" + ModifierWords + "))+)";
     const string ResultField = "(?:" + QualifiedNoun + @"[ \t]*[:=][ \t]*[0-9]+|" + CountedResult + ")";
     const string PreviousResult = "(?:" + OmittedIncident + "|" + ResultField + @")(?:[ \t]+" + HardwareLocation + @")*";
     const string CounterContext = @"(?<=(?:[,;:]|" + HangSubject + "|" + PreviousResult + @")[ \t]*|" + CounterJoin + ")";
@@ -563,12 +568,11 @@ public static class CrashTriage
     const string CountPrefix = @"(?:(?<![.#]|[:=][ \t]*|" + IndexPrefix + "|" + ClockTime + @"[ \t]*[+-])|(?<=\b(?:" +
         GraphicsHeading + "|" + MonitorHeading + @")[ \t]*:[ \t]*))";
     const string ZeroCount = CountPrefix + @"0+[ \t]+";
-    // In "at frame 0 crash" the index belongs to the location. Keep ordinary
-    // result counters ("during this session 0 errors") eligible for negation.
-    const string ZeroIncidents = ZeroCount + IncidentQualifier +
-        "(?:" + IncidentType + @"[ \t]+(?:errors?|events?)|" + ResultNoun +
-        @"|(?<!\b" + Preposition + @"[ \t]+" + PositionPrefix + @"0+[ \t]+" + IncidentQualifier + ")" +
-        GraphicsNoun + @")\b" + IncidentLocation;
+    // "Frame 0" labels a position even before "crash events". Plain monitor
+    // results ("0 errors") and summaries ("this session 0 crashes") are counts.
+    const string IndexedZero = @"(?<!\b(?:this|that|the|current|last|previous)[ \t]+)" + PositionPrefix + @"0+[ \t]+";
+    const string ZeroIncidents = ZeroCount + "(?:" + IncidentQualifier + ResultNoun + "|(?<!" + IndexedZero + ")" +
+        IncidentQualifier + "(?:" + IncidentType + @"[ \t]+(?:errors?|events?)|" + GraphicsNoun + @"))\b" + IncidentLocation;
     const string Coordination = @"(?:or|nor|and)[ \t]+";
     const string IncidentSeparator = @"(?:,[ \t]*(?:" + Coordination + @")?|[ \t]+" + Coordination + ")";
     // After a bare comma only continue a list of nouns. A diagnostic code

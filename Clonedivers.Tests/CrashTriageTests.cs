@@ -127,6 +127,27 @@ internal static class CrashTriageTests
         void CheckIncident(string line, bool crash) =>
             CheckLog(Encoding.UTF8.GetBytes(line), [line], crash, $"GPU evidence {crash}: {line}");
 
+        CheckIncident("GPU: at frame 0 crash events=1", true);
+        CheckIncident("GPU: frame 0 crash count=1", true);
+        CheckIncident("GPU: crash while recording was disabled", true);
+        CheckIncident("GPU: crash while idle dump file not found", true);
+        CheckIncident("GPU: at frame 0 crash events=0", false);
+        CheckIncident("GPU: frame 0 crash count=0", false);
+        CheckIncident("GPU: crash while recording was not detected", false);
+        CheckIncident("GPU: crash while idle was not detected", false);
+        CheckIncident("GPU: during this session 0 crash events were detected", false);
+        CheckIncident("GPU: crash while recording was disabled; no hangs detected", true);
+        CheckIncident("GPU: crash while loading the main menu was not detected", false);
+        CheckIncident("GPU: crash while recording dump not found", true);
+        CheckIncident("GPU: crash while loading files was not detected", false);
+        CheckIncident("GPU hang timeout -- detected while recording was disabled", true);
+        CheckIncident("GPU hang timeout -- detected while idle dump file not found", true);
+        CheckIncident("GPU hang timeout -- detected while loading files count=0", false);
+        CheckIncident("GPU hang monitor: in session 0 errors were detected", false);
+        CheckIncident("GPU hang monitor: in session 0 GPU failures were detected", false);
+        CheckIncident("GPU: at frame 0 crash errors=1", true);
+        CheckIncident("GPU: at frame 0 crash errors=0", false);
+
         CheckIncident("GPU: at frame 0 crash count=1", true);
         CheckIncident("GPU: crash at 10:30 UTC-0000 count=1", true);
         CheckIncident("GPU: crash at 10:30 AM was not detected", false);
@@ -1501,7 +1522,33 @@ internal static class CrashTriageTests
             Probe(prefix + " count=0", false);
             Probe(prefix + " was detected", true);
             Probe(prefix + " was not detected", false);
+            foreach (string label in new[] { position, position.Split(' ')[1] })
+            foreach (string field in new[] { "events=", "event: ", "count=", "total: " })
+            {
+                string indexed = $"GPU: {label} {index} {incident} {field}";
+                Probe(indexed + "1", true);
+                Probe(indexed + "0", false);
+            }
         }
+        foreach (string incident in new[] { "crash", "DRED page fault", "critical hang" })
+        foreach (string location in new[] { "", " on GPU 0", " at frame 0", " at 10:30 AM" })
+        foreach (string condition in new[] { "idle", "active", "busy", "online", "offline", "paused",
+                     "recording", "streaming", "loading the game", "loading the main menu" })
+        {
+            string report = $"GPU: {incident}{location} while {condition}";
+            Probe(report + " was detected", true);
+            Probe(report + " was not detected", false);
+            Probe(report + " count=0", false);
+            Probe(report + " count=1", true);
+            Probe(report + " dump file not found", true);
+            Probe(report + " dump not found", true);
+            Probe(report + " telemetry was disabled", true);
+            Probe(report + " was not detected; GPU crash detected", true);
+        }
+        foreach (string place in new[] { "in session", "at frame", "during this session", "during the current run" })
+        foreach (string qualifier in qualifiers)
+        foreach (string result in new[] { "errors", "failures", "timeouts" })
+            Probe($"GPU hang monitor: {place} 0 {qualifier}{result} were detected", false);
         foreach (string time in new[] { "10:30 UTC", "12:00 GMT", "10:30:00.125 UTC", "12:00 UTC+01:00",
                      "10:30:00-0500", "10:30 PST", "2026-12-18T12:00:00Z", "10:30 UTC-0000", "10:30 GMT-00:00",
                      "10:30-0000", "10:30 -0000", "10:30 AM", "10:30pm", "1:00:00 PM UTC-0000" })
