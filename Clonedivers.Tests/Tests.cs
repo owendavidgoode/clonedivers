@@ -1161,9 +1161,9 @@ static class TestProgram
         File.WriteAllText(pp, System.Text.Json.JsonSerializer.Serialize(new { Format = 2, GameDir = game, TargetFiles = new[] { F("A.patch_0", "installed"), F("A.PATCH_0", "installed") } }));
         Check(Pack.Replay(game, pp, null, null) is null, "recovery rejects duplicate target names");
         var plan = new UpdatePlan(); plan.TargetFiles.Add(F("A.patch_0", "installed"));
-        plan.Actions.Add(new PlanAction(PlanOp.Create, "", outside, PackFile.EmptySha, 0));
+        plan.Actions.Add(new PlanAction(PlanOp.Create, "", outside, 0));
         Rejects(() => Pack.Apply(game, plan, pp, "v", null, null), "apply refuses destinations outside managed game folders");
-        plan.Actions.Clear(); plan.Actions.Add(new PlanAction(PlanOp.Finalize, Path.Combine(data, "A.patch_0"), Path.Combine(data, "game.exe"), ShaOf("installed"), 9));
+        plan.Actions.Clear(); plan.Actions.Add(new PlanAction(PlanOp.Finalize, Path.Combine(data, "A.patch_0"), Path.Combine(data, "game.exe"), 9));
         Rejects(() => Pack.Apply(game, plan, pp, "v", null, null), "apply refuses a non-patch final destination inside data");
         var dl = Path.Combine(game, "mods_download");
         var badDownload = F("A.patch_0", "good"); badDownload.Sha256 = "../" + new string('a', 61);

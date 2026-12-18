@@ -321,23 +321,27 @@ try
     var observations = 0; Game.IsRunningCheck = () => ++observations >= 2;
     result = Pack.Apply(game, plan, planPath, "empire", null, null, "25480438", new() { ["empire"] = true }, "full", true, receiptPath);
     Check(result.Interrupted && File.Exists(planPath), "game starting during apply preserves a durable recovery target");
-    Game.IsRunningCheck = () => false;
     observations = 0;
-    var protectedStage = false;
+    var beforeReplay = File.ReadAllBytes(receiptPath);
     Game.IsRunningCheck = () =>
     {
         // Replay checks once before Apply, which checks three more times.
         if (++observations == 4)
         {
             var staged = ModFiles.ListStagedFiles(game).Single(p => new FileInfo(p).Length == empireBytes.Length);
-            try { using var writer = File.Open(staged, FileMode.Open, FileAccess.Write, FileShare.ReadWrite); }
-            catch (IOException) { protectedStage = true; }
+            File.WriteAllBytes(staged + ".replacement", new byte[empireBytes.Length]);
+            File.Move(staged + ".replacement", staged, overwrite: true);
         }
         return false;
     };
     try { result = Pack.Replay(game, planPath, null, null, receiptPath)!; }
     finally { Game.IsRunningCheck = () => false; }
-    Check(protectedStage, "verified Linux staged bytes deny a writer during the last game check");
+    Check(observations == 4 && result.Interrupted && result.Failed.Any(s => s.Contains("SHA-256")) &&
+        !File.Exists(Path.Combine(game, "data", empire.Name)) && File.Exists(planPath) &&
+        File.ReadAllBytes(receiptPath).SequenceEqual(beforeReplay),
+        "Replacing a staged path during the last game check blocks publication and preserves recovery");
+    File.WriteAllBytes(ModFiles.ListStagedFiles(game).Single(p => new FileInfo(p).Length == empireBytes.Length), empireBytes);
+    result = Pack.Replay(game, planPath, null, null, receiptPath)!;
     Check(!result.Interrupted && File.ReadAllBytes(Path.Combine(game, "data", empire.Name)).SequenceEqual(empireBytes), "interrupted mode change replays to the exact saved Empire target");
     Check(File.ReadAllBytes(Path.Combine(game, Pack.OldFolder, clone.Name)).SequenceEqual(cloneBytes), "mode change keeps replaced Republic bytes for recovery/reuse");
     var requests = server.Requests;

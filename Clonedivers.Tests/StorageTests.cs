@@ -14,6 +14,7 @@ internal static class StorageTests
         HostSettings(Path.Combine(area, "host"), check);
         await InterruptedPack(Path.Combine(area, "pack"), check);
         await RecoveryGuards(Path.Combine(area, "recovery-guards"), check);
+        FullPackVerification(Path.Combine(area, "full-pack"), check);
         await StateFuzz(area, check);
         Space(check);
         await Installers(Path.Combine(area, "installers"), check);
@@ -158,9 +159,40 @@ internal static class StorageTests
         var vanilla = Path.Combine(data, "original.bin");
         File.WriteAllText(vanilla, "untouched");
         var invalid = await Plan();
-        invalid.Actions.Add(new(PlanOp.Park, vanilla, Path.Combine(game, "mods_old", "original.bin"), "", 9));
+        invalid.Actions.Add(new(PlanOp.Park, vanilla, Path.Combine(game, "mods_old", "original.bin"), 9));
         check(Refuses<InvalidDataException>(() => Apply(invalid)) && !File.Exists(planPath) && File.ReadAllText(vanilla) == "untouched",
             "A plan cannot park unrelated files even within a managed folder");
+    }
+
+    static void FullPackVerification(string area, Action<bool, string> check)
+    {
+        var game = Path.Combine(area, "common", "fixture");
+        Directory.CreateDirectory(Path.Combine(game, "data"));
+        var planPath = Path.Combine(area, "plan.json");
+        var receipt = Path.Combine(area, "receipt.json");
+        var files = Enumerable.Range(0, 1104).Select(i => new PackFile
+            { Name = $"a.patch_{i}.stream", Sha256 = PackFile.EmptySha, Size = 0 }).ToArray();
+        var plan = Pack.Plan(game, files, [], new HashSet<string>());
+
+        // Detect the old per-target handle buildup even on hosts with a high descriptor limit.
+        using var process = Process.GetCurrentProcess();
+        int baseline = process.HandleCount, calls = 0, atLastCheck = -1;
+        var running = Game.IsRunningCheck;
+        try
+        {
+            Game.IsRunningCheck = () =>
+            {
+                if (++calls == 3) { process.Refresh(); atLastCheck = process.HandleCount; }
+                return false;
+            };
+            var result = Pack.Apply(game, plan, planPath, "full", null, null, verified: true, receiptPath: receipt);
+            check(atLastCheck >= 0 && atLastCheck < baseline + 128,
+                "Final preflight holds no batch of open target handles");
+            check(!result.Interrupted && result.Created == files.Length && result.VerifiedUtc != null &&
+                InstallReceipt.Load(receipt, game)?.Files.Count == files.Length && !File.Exists(planPath) &&
+                !ModFiles.HasStagedFiles(game), "Verified 1,104-file pack publishes every companion beyond the 1,024 descriptor limit");
+        }
+        finally { Game.IsRunningCheck = running; }
     }
 
     static async Task RecoveryGuards(string area, Action<bool, string> check)
@@ -185,6 +217,28 @@ internal static class StorageTests
         ApplyResult Apply(UpdatePlan plan) => Pack.Apply(game, plan, planPath, "approved", cache, cachePath,
             gameBuild: "101", verified: true, receiptPath: receipt);
 
+        File.Delete(acf);
+        var offline = await Plan();
+        var prior = Game.IsRunningCheck;
+        int checks = 0;
+        try
+        {
+            Game.IsRunningCheck = () =>
+            {
+                if (++checks == 3) File.WriteAllText(acf, "\"buildid\" \"303\"");
+                return false;
+            };
+            check(Refuses<InvalidOperationException>(() => Apply(offline)) && checks == 3 && File.Exists(planPath) &&
+                !File.Exists(target) && !File.Exists(receipt) && !File.Exists(cachePath) && cache.Entries.Count == 0,
+                "Steam appearing during offline staging cannot authorize an untested build");
+        }
+        finally { Game.IsRunningCheck = prior; }
+        check(Refuses<InvalidOperationException>(() => Pack.Replay(game, planPath, null, null)) && File.Exists(planPath),
+            "Offline recovery cannot adopt newly appearing Steam metadata");
+        File.Delete(acf);
+        File.Move(ModFiles.ListStagedFiles(game).Single(), donor);
+        File.Delete(planPath);
+        File.WriteAllText(acf, approved);
         var prepared = await Plan();
         File.WriteAllText(acf, "\"buildid\" \"203\"");
         var afterPrompt = await Plan();
@@ -201,6 +255,16 @@ internal static class StorageTests
             !File.Exists(cachePath) && cache.Entries.Count == 0 && File.Exists(planPath),
             "Equal-length, equal-timestamp donor mutation cannot publish, verify or cache a renamed companion");
         var saved = File.ReadAllBytes(planPath);
+        using (var json = JsonDocument.Parse(saved))
+            check(json.RootElement.GetProperty("Actions").EnumerateArray().All(a => !a.TryGetProperty("Sha", out _)) &&
+                json.RootElement.GetProperty("TargetFiles")[0].GetProperty("Sha256").GetString() == file.Sha256,
+                "Recovery records digests on target files only");
+        var legacy = JsonSerializer.Deserialize<System.Text.Json.Nodes.JsonObject>(saved)!;
+        legacy["Actions"]![0]!["Sha"] = new string('0', 64);
+        File.WriteAllText(planPath, legacy.ToJsonString());
+        check(RecoveryTarget.Read(game, planPath)?.Files.Single().Sha256 == file.Sha256,
+            "Legacy per-action hashes cannot override the saved target digest");
+        File.WriteAllBytes(planPath, saved);
         check(RecoveryTarget.Read(game, planPath) is { GameBuild: "101", ObservedSteamBuild: "202" },
             "Interrupted plan retains the approved Steam build separately from the tested build");
         File.WriteAllBytes(ModFiles.ListStagedFiles(game).Single(), payload);
@@ -225,29 +289,36 @@ internal static class StorageTests
         }
         finally { Game.IsRunningCheck = running; }
         File.WriteAllText(acf, approved);
-        var ready = await Plan();
-        ready.RequireApprovedBuild("202");
-        var stage = ready.Actions.Single(a => a.Op == PlanOp.Finalize).From;
-        calls = 0;
-        bool denied = false;
-        ApplyResult result;
-        try
+        foreach (bool replace in new[] { false, true })
         {
-            Game.IsRunningCheck = () =>
+            var ready = await Plan();
+            ready.RequireApprovedBuild("202");
+            var stage = ready.Actions.Single(a => a.Op == PlanOp.Finalize).From;
+            calls = 0;
+            try
             {
-                if (++calls == 3)
-                    denied = Refuses<IOException>(() =>
+                Game.IsRunningCheck = () =>
+                {
+                    if (++calls == 3)
                     {
-                        using var writer = File.Open(stage, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
-                        writer.Write("damaged"u8);
-                    });
-                return false;
-            };
-            result = Apply(ready);
+                        var originalStamp = File.GetLastWriteTimeUtc(stage);
+                        var path = replace ? stage + ".replacement" : stage;
+                        File.WriteAllText(path, "damaged");
+                        File.SetLastWriteTimeUtc(path, originalStamp);
+                        if (replace) File.Move(path, stage, overwrite: true);
+                    }
+                    return false;
+                };
+                var failed = Apply(ready);
+                check(calls == 3 && failed.Interrupted && failed.VerifiedUtc == null &&
+                    failed.Failed.Any(s => s.Contains("SHA-256")) && File.Exists(planPath) && File.Exists(stage) &&
+                    !File.Exists(target) && !File.Exists(receipt) && !File.Exists(cachePath) && cache.Entries.Count == 0,
+                    $"Final game check {(replace ? "replacement" : "write")} cannot publish or cache same-size damaged bytes");
+            }
+            finally { Game.IsRunningCheck = running; }
+            File.WriteAllBytes(stage, payload);
         }
-        finally { Game.IsRunningCheck = running; }
-        check(denied && !result.Interrupted && File.ReadAllBytes(target).SequenceEqual(payload) && !File.Exists(stage),
-            "Final game check cannot modify hashed staged bytes and the subsequent rename succeeds");
+        var result = Apply(await Plan());
         check(!result.Interrupted && File.ReadAllBytes(target).SequenceEqual(payload) &&
             InstallReceipt.Load(receipt, game)?.GameBuild == "101" && HashCache.Load(cachePath).Entries.Values.Contains(file.Sha256),
             "Unchanged approved build can recover a pack tested on another build and cache verified bytes");

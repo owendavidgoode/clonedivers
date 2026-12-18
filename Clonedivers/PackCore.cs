@@ -641,7 +641,7 @@ public enum PlanOp { Park, Stage, Copy, Create, Finalize }
 /// <summary>One file operation. Park: → mods_old\ (a free ".N" name is picked when the target exists).
 /// Stage: rename/move into data\&lt;name&gt;.clonedivers-staged. Copy: duplicate a local file into a staged name.
 /// Create: zero-byte file at a staged name. Finalize: staged → final name (never overwrites).</summary>
-public sealed record PlanAction(PlanOp Op, string From, string To, string Sha, long Size);
+public sealed record PlanAction(PlanOp Op, string From, string To, long Size);
 
 /// <summary>Everything an update will do, computed before anything moves. Downloads are one per unique sha.</summary>
 public sealed class UpdatePlan
@@ -703,7 +703,6 @@ sealed class PlanFileAction
     public string Op { get; set; } = "";
     public string From { get; set; } = "";
     public string To { get; set; } = "";
-    public string Sha { get; set; } = "";
     public long Size { get; set; }
 }
 
@@ -1224,7 +1223,7 @@ public static class Pack
             if (pick is null) continue;
             used.Add(pick);
             var to = Staged(e.Name);
-            if (!string.Equals(pick.Path, to, PlatformPaths.Comparison)) stages.Add(new PlanAction(PlanOp.Stage, pick.Path, to, e.Sha256, e.Size));
+            if (!string.Equals(pick.Path, to, PlatformPaths.Comparison)) stages.Add(new PlanAction(PlanOp.Stage, pick.Path, to, e.Size));
             source[e] = to;
             plan.RenameCount++;
         }
@@ -1238,7 +1237,7 @@ public static class Pack
             int start = 0;
             if (entries[0].Size == 0)
             {
-                foreach (var e in entries) { var to = Staged(e.Name); creates.Add(new PlanAction(PlanOp.Create, "", to, e.Sha256, 0)); source[e] = to; plan.CreateCount++; }
+                foreach (var e in entries) { var to = Staged(e.Name); creates.Add(new PlanAction(PlanOp.Create, "", to, 0)); source[e] = to; plan.CreateCount++; }
                 continue;
             }
             if (donorPath is null)
@@ -1247,13 +1246,13 @@ public static class Pack
                 var from = Path.Combine(dl, first.Sha256);
                 if (!completeDownloads.Contains(first.Sha256)) { plan.Downloads.Add(first.Clone()); plan.BytesToDownload += first.Size; }
                 var to = Staged(first.Name);
-                stages.Add(new PlanAction(PlanOp.Stage, from, to, first.Sha256, first.Size));
+                stages.Add(new PlanAction(PlanOp.Stage, from, to, first.Size));
                 source[first] = to; donorPath = to; start = 1;
             }
             for (int i = start; i < entries.Count; i++)
             {
                 var e = entries[i]; var to = Staged(e.Name);
-                copies.Add(new PlanAction(PlanOp.Copy, donorPath, to, e.Sha256, e.Size));
+                copies.Add(new PlanAction(PlanOp.Copy, donorPath, to, e.Size));
                 source[e] = to; plan.CopyCount++; plan.BytesToCopy += e.Size;
             }
         }
@@ -1262,7 +1261,7 @@ public static class Pack
         var parks = new List<PlanAction>();
         foreach (var l in local.Where(l => !used.Contains(l) && l.Where != LocalWhere.Old))
         {
-            parks.Add(new PlanAction(PlanOp.Park, l.Path, Path.Combine(old, l.Name), l.Sha ?? "", l.Size));
+            parks.Add(new PlanAction(PlanOp.Park, l.Path, Path.Combine(old, l.Name), l.Size));
             plan.ParkCount++;
         }
 
@@ -1274,7 +1273,7 @@ public static class Pack
         plan.Actions.AddRange(creates);
         plan.Actions.AddRange(wanted.Where(e => !inPlace.Contains(e))
             .OrderBy(e => ModFiles.TryParsePatchName(e.Name, out _, out var i, out _) ? i : int.MaxValue).ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(e => new PlanAction(PlanOp.Finalize, source[e], Path.Combine(destination, e.Name), e.Sha256, e.Size)));
+            .Select(e => new PlanAction(PlanOp.Finalize, source[e], Path.Combine(destination, e.Name), e.Size)));
         return plan;
     }
 
@@ -1292,14 +1291,13 @@ public static class Pack
         // Both launchers re-plan on recovery. Keep the original observation even when
         // Steam metadata disappeared before that new inventory was taken.
         var savedBuild = RecoveryTarget.ReadForApply(gameDir, planPath)?.ObservedSteamBuild;
-        if (savedBuild != null && plan.ObservedSteamBuild != null && savedBuild != plan.ObservedSteamBuild)
+        if (savedBuild != null && savedBuild != plan.ObservedSteamBuild)
             throw new InvalidOperationException("The Steam build at preparation differs from the interrupted update.");
-        var installedBuild = SteamAcf.CheckForApply(gameDir, savedBuild ?? plan.ObservedSteamBuild);
-        plan.RequireApprovedBuild(installedBuild);
+        SteamAcf.CheckForApply(gameDir, plan.ObservedSteamBuild);
         foreach (var action in plan.Actions) ValidateActionPaths(gameDir, action.Op, action.From, action.To);
-        var pf = new PlanFile { PackVersion = packVersion, GameBuild = gameBuild, ObservedSteamBuild = installedBuild, Options = options, TargetFiles = plan.TargetFiles,
+        var pf = new PlanFile { PackVersion = packVersion, GameBuild = gameBuild, ObservedSteamBuild = plan.ObservedSteamBuild, Options = options, TargetFiles = plan.TargetFiles,
             TargetActive = plan.TargetActive, TextureProfile = textureProfile, Verified = verified,
-            GameDir = gameDir, Actions = plan.Actions.Select(a => new PlanFileAction { Op = a.Op.ToString(), From = a.From, To = a.To, Sha = a.Sha, Size = a.Size }).ToList() };
+            GameDir = gameDir, Actions = plan.Actions.Select(a => new PlanFileAction { Op = a.Op.ToString(), From = a.From, To = a.To, Size = a.Size }).ToList() };
         var bytes = JsonSerializer.SerializeToUtf8Bytes(pf, PlanJson);
         if (bytes.Length > FileSafety.MaxPackMetadataBytes) throw new InvalidDataException("Recovery plan is oversized.");
         FileSafety.WriteAtomic(planPath, bytes);
@@ -1439,64 +1437,54 @@ public static class Pack
         if (r.Interrupted) return r;
         if (Game.IsRunning()) { r.Reason = "Helldivers 2 started during the update"; return r; }
 
-        // Check the whole batch before publishing any companion. Keep writers out
-        // through the final game/build checks, including on verified no-op repairs.
         var pending = actions.Where(a => a.Op == nameof(PlanOp.Finalize)).ToDictionary(a => Path.GetFullPath(a.To), PlatformPaths.Comparer);
         var verified = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var destination = Path.Combine(gameDir, plan.TargetActive ? ModFiles.DataFolder : ModFiles.OffFolder);
-        var held = new Dictionary<string, FileStream>(PlatformPaths.Comparer);
-        try
-        {
-            foreach (var file in plan.TargetFiles)
-            {
-                var target = FileSafety.Child(destination, file.Name);
-                pending.Remove(target, out var staged);
-                try
-                {
-                    if (staged != null)
-                    {
-                        ValidateActionPaths(gameDir, PlanOp.Finalize, staged.From, staged.To);
-                        if (File.Exists(target) || Directory.Exists(target)) throw new IOException("Target is occupied.");
-                    }
-                    else if (!plan.Verified)
-                    {
-                        if (new FileInfo(target).Length != file.Size) throw new IOException("Installed file changed size.");
-                        continue;
-                    }
-                    string path = staged?.From ?? target;
-                    var input = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
-                    held.Add(path, input);
-                    if (input.Length != file.Size) throw new IOException("Pack file changed size.");
-                    var digest = Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
-                    if (!digest.Equals(file.Sha256, StringComparison.OrdinalIgnoreCase))
-                        throw new IOException("Pack file failed SHA-256 verification.");
-                    verified[HashCache.Key(file.Name, file.Size, File.GetLastWriteTimeUtc(input.SafeFileHandle))] = digest;
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    r.Failed.Add(file.Name + " (" + ex.Message + ")");
-                    return r;
-                }
-            }
-            if (pending.Count != 0) throw new InvalidDataException("Finalization does not match the pack target.");
-            if (held.Count != 0 && Game.IsRunning()) { r.Reason = "Helldivers 2 started during verification"; return r; }
-            SteamAcf.CheckForApply(gameDir, plan.ObservedSteamBuild);
 
-            foreach (var a in actions.Where(a => a.Op == nameof(PlanOp.Finalize)))
+        // Run the last callbacks before opening the paths: a rename can replace an
+        // open file on Unix. Verify the entire batch one handle at a time before publishing.
+        if ((pending.Count != 0 || plan.Verified) && Game.IsRunning()) { r.Reason = "Helldivers 2 started before verification"; return r; }
+        SteamAcf.CheckForApply(gameDir, plan.ObservedSteamBuild);
+        foreach (var file in plan.TargetFiles)
+        {
+            var target = FileSafety.Child(destination, file.Name);
+            pending.Remove(target, out var staged);
+            try
             {
-                Try(a, () =>
+                if (staged != null)
                 {
-                    Directory.CreateDirectory(Path.GetDirectoryName(a.To)!);
-                    // Windows requires closing the non-shareable handle for the rename.
-                    held[a.From].Dispose();
-                    File.Move(a.From, a.To);
-                });
-                if (r.Interrupted) return r;
+                    ValidateActionPaths(gameDir, PlanOp.Finalize, staged.From, staged.To);
+                    if (File.Exists(target) || Directory.Exists(target)) throw new IOException("Target is occupied.");
+                }
+                else if (!plan.Verified)
+                {
+                    if (new FileInfo(target).Length != file.Size) throw new IOException("Installed file changed size.");
+                    continue;
+                }
+                string path = staged?.From ?? target;
+                using var input = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
+                if (input.Length != file.Size) throw new IOException("Pack file changed size.");
+                var digest = Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
+                if (!digest.Equals(file.Sha256, StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("Pack file failed SHA-256 verification.");
+                verified[HashCache.Key(file.Name, file.Size, File.GetLastWriteTimeUtc(input.SafeFileHandle))] = digest;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                r.Failed.Add(file.Name + " (" + ex.Message + ")");
+                return r;
             }
         }
-        finally
+        if (pending.Count != 0) throw new InvalidDataException("Finalization does not match the pack target.");
+
+        foreach (var a in actions.Where(a => a.Op == nameof(PlanOp.Finalize)))
         {
-            foreach (var input in held.Values) input.Dispose();
+            Try(a, () =>
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(a.To)!);
+                File.Move(a.From, a.To);
+            });
+            if (r.Interrupted) return r;
         }
 
         // Success: remember the hashes under the final names, forget the plan, tidy the download folder.
@@ -1571,18 +1559,18 @@ public static class SteamAcf
 
     // Compatibility with the pack's tested build is confirmed by the launcher. Only
     // compare Steam to the actual build observed at preparation or saved in the plan.
-    internal static string? CheckForApply(string gameDir, string? previous)
+    internal static void CheckForApply(string gameDir, string? previous)
     {
         Info info;
         try { info = ReadManifest(gameDir); }
         catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
         {
             if (previous != null) throw new InvalidOperationException("Steam metadata disappeared during the update.", e);
-            return null;
+            return;
         }
-        if (info.BuildId == null || info.UpdatePending || (previous != null && info.BuildId != previous))
+        // An offline observation cannot authorize a build that appeared later.
+        if (info.BuildId == null || info.UpdatePending || info.BuildId != previous)
             throw new InvalidOperationException("Steam build changed, is unreadable or has an update pending. Refresh the pack before continuing.");
-        return info.BuildId;
     }
 
     /// <summary>Best-effort display and preparation snapshot. A timestamp alone cannot identify a Steam build.</summary>
