@@ -381,6 +381,50 @@ internal static class CrashTriageTests
                      "1 download failed", "1 error, login failed" })
             CheckIncident($"GPU hang monitor detected 0 errors, {tail}", false);
 
+        foreach (string join in new[] { ", and ", ", or ", ", but ", ",\tAND\t", "; " })
+        {
+            const string monitor = "GPU hang monitor detected 0 errors";
+            CheckIncident(monitor + join + "1 failure", true);
+            CheckIncident(monitor + ", 0 timeouts" + join + "1 failure", true);
+            CheckIncident(monitor + ", 2 timeouts" + join + "1 failure", true);
+            CheckIncident(monitor + ", 0 timeouts" + join + "failures=1", true);
+            CheckIncident(monitor + join + "2 timeouts, failures: 1", true);
+            CheckIncident(monitor + join + "0 timeouts, 2 failures", true);
+            CheckIncident(monitor + join + "0 failures", false);
+            CheckIncident(monitor + join + "failures=0", false);
+            CheckIncident(monitor + join + "1 failure not detected", false);
+            CheckIncident(monitor + join + "login failed", false);
+        }
+        CheckIncident("GPU hang monitor detected 0 errors, 2 timeouts and 1 failure", true);
+        CheckIncident("GPU hang recovery: 0 errors, 2 timeouts but 1 failure", true);
+        CheckIncident("GPU hang monitor detected nothing, crash", true);
+        CheckIncident("GPU hang monitor detected nothing, but 1 failure", true);
+        foreach (string outcome in new[] { "failed", "timed out", "expired" })
+        {
+            CheckIncident($"GPU hang monitor detected 0 errors, and {outcome}", true);
+            CheckIncident($"GPU hang monitor detected 0 errors, but {outcome}=false", false);
+            CheckIncident($"GPU hang monitor detected 0 errors, and never {outcome}", false);
+        }
+
+        foreach (string verb in new[] { "detected", "found", "observed", "reported", "recorded", "saw" })
+        {
+            string watchdog = $"GPU hang watchdog {verb}";
+            CheckIncident(watchdog + " neither errors nor hangs", false);
+            CheckIncident(watchdog + " neither crashes nor faults", false);
+            CheckIncident(watchdog + " neither hangs nor timeouts", false);
+            CheckIncident(watchdog + " neither errors nor hangs, but 1 failure", true);
+            CheckIncident(watchdog + " neither errors nor hangs; DXGI_ERROR_DEVICE_HUNG", true);
+            CheckIncident(watchdog + " neither errors nor hangs and GPU crashes were recorded", true);
+        }
+        foreach (string result in new[] { "did not detect any errors or hangs", "did not detect either crashes or faults",
+                     "didn't find any hangs", "never observed either failures or hangs", "has not detected any hangs",
+                     "did not see a crash", "reported neither errors, hangs, nor failures", "detected nothing",
+                     "nothing was detected" })
+        {
+            CheckIncident("GPU hang monitor " + result, false);
+            CheckIncident("GPU hang monitor " + result + "; GPU crash detected", true);
+        }
+
         foreach (string method in new[] { "OpenAudioDevice", "CreateLoginView", "CreateSqlCommand",
                      "OpenBluetoothDevice", "GetNetworkAdapter", "SetConsoleOutput", "CreateDatabaseQuery",
                      "CreatePreviewTexture", "CreateMailCommandQueue", "GetAudioDeviceRemovedReason" })
