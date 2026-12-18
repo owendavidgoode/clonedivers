@@ -58,10 +58,8 @@ public static class ForgeDiskManager
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
         { return new(0, 0, 0, 0, 0, 0, 0); }
         if (cacheRoot == null) return new(0, 0, 0, 0, 0, 0, 0);
-        HashSet<string> protectedBackups = [];
-        HashSet<string> completedBackups = [];
-        bool backupsReadable = cacheRoot != null && TryGetBackupStates(cacheRoot, out protectedBackups, out completedBackups);
-        bool txLockHeld = cacheRoot != null && IsAnyTransactionLockHeld(cacheRoot);
+        bool backupsReadable = TryGetBackupStates(cacheRoot, out var protectedBackups, out var completedBackups);
+        bool txLockHeld = IsAnyTransactionLockHeld(cacheRoot);
         bool canCleanBackups = backupsReadable && !txLockHeld;
         var installedSelections = GetInstalledPackIdentities(root);
         var registeredModFolders = GetRegisteredModFolders(root);
@@ -128,7 +126,7 @@ public static class ForgeDiskManager
         }
 
         // 2. Inspect sibling Clonedivers-HellForge-cache
-        if (cacheRoot != null && Directory.Exists(cacheRoot) && !IsReparsePoint(cacheRoot))
+        if (Directory.Exists(cacheRoot) && !IsReparsePoint(cacheRoot))
         {
             // 2a. Backups
             var backupsDir = Path.Combine(cacheRoot, "backups");
@@ -367,10 +365,8 @@ public static class ForgeDiskManager
         var cacheRoot = HellForgeCacheLocation.Resolve(installRoot);
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installRoot));
         FileSafety.RejectLinkedAncestors(root);
-        HashSet<string> protectedBackups = [];
-        HashSet<string> completedBackups = [];
-        bool backupsReadable = cacheRoot != null && TryGetBackupStates(cacheRoot, out protectedBackups, out completedBackups);
-        bool txLockHeld = cacheRoot != null && IsAnyTransactionLockHeld(cacheRoot, callerOwnedLockPath);
+        bool backupsReadable = TryGetBackupStates(cacheRoot, out var protectedBackups, out var completedBackups);
+        bool txLockHeld = IsAnyTransactionLockHeld(cacheRoot, callerOwnedLockPath);
         bool canCleanBackups = backupsReadable && !txLockHeld;
         var installedSelections = GetInstalledPackIdentities(root);
         var registeredModFolders = GetRegisteredModFolders(root);
@@ -417,7 +413,7 @@ public static class ForgeDiskManager
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
 
-        if (cacheRoot == null || !Directory.Exists(cacheRoot) || IsReparsePoint(cacheRoot))
+        if (!Directory.Exists(cacheRoot) || IsReparsePoint(cacheRoot))
             return ReportBytes(freed);
 
         // 2. Clean completed/superseded backups (never non-terminal or transaction-referenced backups; fail-closed on corrupt tx JSON!)

@@ -48,6 +48,21 @@ public static class FileSafety
             RejectLink(dir.FullName);
     }
 
+    internal const int MaxPackMetadataBytes = 16 * 1024 * 1024;
+
+    internal static ReadOnlyMemory<byte> ReadMetadata(string path, int maxBytes = MaxPackMetadataBytes)
+    {
+        RejectLinkedAncestors(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        RejectLink(path);
+        // Check and read the same handle. A subsequent append cannot increase this allocation.
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        long length = stream.Length;
+        if (length > maxBytes) throw new InvalidDataException($"Metadata file is oversized: {path}");
+        var bytes = new byte[length];
+        stream.ReadExactly(bytes);
+        return bytes.AsSpan().StartsWith(System.Text.Encoding.UTF8.Preamble) ? bytes.AsMemory(3) : bytes;
+    }
+
     internal static void WriteAtomic(string path, byte[] bytes)
     {
         var parent = Path.GetDirectoryName(Path.GetFullPath(path))!;
@@ -631,6 +646,7 @@ public sealed record PlanAction(PlanOp Op, string From, string To, string Sha, l
 /// <summary>Everything an update will do, computed before anything moves. Downloads are one per unique sha.</summary>
 public sealed class UpdatePlan
 {
+    internal string? ObservedSteamBuild { get; init; }
     public bool TargetActive { get; set; } = true;
     public List<PackFile> TargetFiles { get; } = new();
     public List<PlanAction> Actions { get; } = new();
@@ -1163,7 +1179,7 @@ public static class Pack
 
     // ---------------------------------------------------------------- plan
 
-    /// <summary>Decides every move without touching disk. Matching is by sha as a multiset: K manifest entries sharing one sha
+    /// <summary>Decides every move without modifying disk. Matching is by sha as a multiset: K manifest entries sharing one sha
     /// need K local copies; the shortfall is copied from a local twin when one exists, downloaded once otherwise.
     /// Local files that match nothing are parked. Zero-byte entries are created, never downloaded.</summary>
     public static UpdatePlan Plan(string gameDir, IReadOnlyList<PackFile> wanted, IReadOnlyList<LocalFile> local, IReadOnlySet<string> completeDownloads, bool targetActive = true)
@@ -1173,7 +1189,7 @@ public static class Pack
         var destination = Path.Combine(gameDir, targetActive ? ModFiles.DataFolder : ModFiles.OffFolder);
         var old = Path.Combine(gameDir, OldFolder);
         var dl = Path.Combine(gameDir, DownloadFolder);
-        var plan = new UpdatePlan { TargetActive = targetActive };
+        var plan = new UpdatePlan { TargetActive = targetActive, ObservedSteamBuild = SteamAcf.Read(gameDir)?.BuildId };
         plan.TargetFiles.AddRange(wanted.Select(f => f.Clone()));
         // Fresh names never overwrite leftovers from an interrupted plan, including a renumbering cycle.
         var stageId = Guid.NewGuid().ToString("N") + "-";
@@ -1268,13 +1284,19 @@ public static class Pack
     {
         FileSafety.ValidateTargets(plan.TargetFiles);
         FileSafety.RejectLinkedAncestors(gameDir);
-        var installedBuild = SteamAcf.CheckForApply(gameDir, gameBuild);
+        // Both launchers re-plan on recovery. Keep the original observation even when
+        // Steam metadata disappeared before that new inventory was taken.
+        TryReadPendingBuild(gameDir, planPath, out var savedBuild);
+        if (savedBuild != null && plan.ObservedSteamBuild != null && savedBuild != plan.ObservedSteamBuild)
+            throw new InvalidOperationException("The Steam build at preparation differs from the interrupted update.");
+        var installedBuild = SteamAcf.CheckForApply(gameDir, savedBuild ?? plan.ObservedSteamBuild);
         foreach (var action in plan.Actions) ValidateActionPaths(gameDir, action.Op, action.From, action.To);
-        FileSafety.RejectLink(planPath); FileSafety.RejectLink(planPath + ".tmp");
         var pf = new PlanFile { PackVersion = packVersion, GameBuild = gameBuild, ObservedSteamBuild = installedBuild, Options = options, TargetFiles = plan.TargetFiles,
             TargetActive = plan.TargetActive, TextureProfile = textureProfile, Verified = verified,
             GameDir = gameDir, Actions = plan.Actions.Select(a => new PlanFileAction { Op = a.Op.ToString(), From = a.From, To = a.To, Sha = a.Sha, Size = a.Size }).ToList() };
-        FileSafety.WriteAtomic(planPath, JsonSerializer.SerializeToUtf8Bytes(pf, PlanJson));
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(pf, PlanJson);
+        if (bytes.Length > FileSafety.MaxPackMetadataBytes) throw new InvalidDataException("Recovery plan is oversized.");
+        FileSafety.WriteAtomic(planPath, bytes);
         if (Game.IsRunning()) throw new InvalidOperationException("Helldivers 2 started while installing. Close it and try again.");
         var result = Execute(gameDir, pf, cache, cachePath);
         result.PackVersion = packVersion; result.GameBuild = gameBuild; result.Options = options;
@@ -1290,17 +1312,24 @@ public static class Pack
         return result;
     }
 
+    static bool TryReadPendingBuild(string gameDir, string planPath, out string? build)
+    {
+        build = null;
+        if (!File.Exists(planPath)) return false;
+        using var doc = JsonDocument.Parse(FileSafety.ReadMetadata(planPath));
+        var plan = doc.RootElement;
+        if (!plan.TryGetProperty(nameof(PlanFile.GameDir), out var directory) ||
+            directory.GetString() is not { } saved || !RecoveryTarget.SameGame(saved, gameDir)) return false;
+        if (plan.TryGetProperty(nameof(PlanFile.ObservedSteamBuild), out var observed)) build = observed.GetString();
+        return true;
+    }
+
     public static bool HasPendingUpdate(string? gameDir, string planPath)
     {
         if (ModFiles.HasStagedFiles(gameDir)) return true;
-        if (!File.Exists(planPath)) return false;
         try
         {
-            FileSafety.RejectLinkedAncestors(Path.GetDirectoryName(Path.GetFullPath(planPath))!);
-            FileSafety.RejectLink(planPath);
-            using var doc = JsonDocument.Parse(File.ReadAllText(planPath));
-            return gameDir != null && doc.RootElement.GetProperty(nameof(PlanFile.GameDir)).GetString() is { } saved &&
-                RecoveryTarget.SameGame(saved, gameDir);
+            return gameDir != null && TryReadPendingBuild(gameDir, planPath, out _);
         }
         catch { return false; }
     }
@@ -1312,7 +1341,7 @@ public static class Pack
         var pf = RecoveryTarget.Read(gameDir, planPath);
         if (pf is null) return null;
         FileSafety.RejectLinkedAncestors(gameDir);
-        SteamAcf.CheckForApply(gameDir, pf.GameBuild, pf.ObservedSteamBuild);
+        SteamAcf.CheckForApply(gameDir, pf.ObservedSteamBuild);
         if (Game.IsRunning()) throw new InvalidOperationException("Helldivers 2 is running. Close it, then click Finish update.");
         var local = InventoryAsync(gameDir, pf.Files, cache ?? new HashCache(), true, null, CancellationToken.None).GetAwaiter().GetResult();
         var complete = VerifiedDownloadsAsync(Path.Combine(gameDir, DownloadFolder), pf.Files, CancellationToken.None).GetAwaiter().GetResult();
@@ -1414,20 +1443,36 @@ public static class Pack
         }
         if (r.Interrupted) return r;
         if (Game.IsRunning()) { r.Reason = "Helldivers 2 started during the update"; return r; }
-        SteamAcf.CheckForApply(gameDir, plan.GameBuild, plan.ObservedSteamBuild);
 
-        // Do not publish any staged file if even one companion is missing, short or occupied.
-        var pending = actions.Where(a => a.Op == nameof(PlanOp.Finalize)).ToDictionary(a => a.To, PlatformPaths.Comparer);
+        // A move preserves the source timestamp and size even if its content changed
+        // after inventory. Check every staged digest before publishing the first file.
+        var pending = actions.Where(a => a.Op == nameof(PlanOp.Finalize)).ToDictionary(a => Path.GetFullPath(a.To), PlatformPaths.Comparer);
+        var verified = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var destination = Path.Combine(gameDir, plan.TargetActive ? ModFiles.DataFolder : ModFiles.OffFolder);
         foreach (var file in plan.TargetFiles)
         {
             var target = FileSafety.Child(destination, file.Name);
-            var staged = pending.GetValueOrDefault(target);
-            var source = new FileInfo(staged?.From ?? target);
-            if (!source.Exists || source.Length != file.Size || (staged != null && (File.Exists(target) || Directory.Exists(target))))
-                r.Failed.Add(file.Name + " (missing, changed size or occupied)");
+            if (!pending.Remove(target, out var staged))
+            {
+                var existing = new FileInfo(target);
+                if (!existing.Exists || existing.Length != file.Size) r.Failed.Add(file.Name + " (missing or changed size)");
+                continue;
+            }
+            Try(staged, () =>
+            {
+                if (File.Exists(target) || Directory.Exists(target)) throw new IOException("Target is occupied.");
+                using var input = File.OpenRead(staged.From);
+                if (input.Length != file.Size) throw new IOException("Staged file changed size.");
+                var digest = Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
+                if (!digest.Equals(file.Sha256, StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("Staged file failed SHA-256 verification.");
+                verified[HashCache.Key(file.Name, file.Size, File.GetLastWriteTimeUtc(staged.From))] = digest;
+            });
         }
+        if (pending.Count != 0) throw new InvalidDataException("Finalization does not match the pack target.");
         if (r.Interrupted) return r;
+        if (verified.Count != 0 && Game.IsRunning()) { r.Reason = "Helldivers 2 started during verification"; return r; }
+        SteamAcf.CheckForApply(gameDir, plan.ObservedSteamBuild);
 
         // Finalizes: a still-occupied target (a locked old file that failed to move) is skipped, never overwritten.
         foreach (var a in actions.Where(a => a.Op == nameof(PlanOp.Finalize)))
@@ -1439,10 +1484,7 @@ public static class Pack
         // Success: remember the hashes under the final names, forget the plan, tidy the download folder.
         if (cache is not null && cachePath is not null)
         {
-            foreach (var a in actions.Where(a => a.Op == nameof(PlanOp.Finalize) && a.Sha.Length == 64))
-            {
-                try { var fi = new FileInfo(a.To); if (fi.Exists) cache.Entries[HashCache.Key(fi.Name, fi.Length, fi.LastWriteTimeUtc)] = a.Sha; } catch { }
-            }
+            foreach (var (key, digest) in verified) cache.Entries[key] = digest;
             cache.Save(cachePath);
         }
         var dl = Path.Combine(gameDir, DownloadFolder);
@@ -1504,40 +1546,34 @@ public static class SteamAcf
         TargetRx.Match(text) is { Success: true } t ? t.Groups[1].Value : null,
         StateRx.Match(text) is { Success: true } s ? s.Groups[1].Value : null);
 
-    static string? cachedPath; static DateTime cachedWrite; static Info? cached;
+    internal const int MaxBytes = 1024 * 1024;
+    static readonly System.Text.UTF8Encoding StrictUtf8 = new(false, true);
+    static Info ReadManifest(string gameDir) =>
+        Parse(StrictUtf8.GetString(FileSafety.ReadMetadata(AcfPath(gameDir), MaxBytes).Span));
 
-    // Mutations must not depend on the refresh timer's timestamp cache. Offline copies may lack an ACF.
-    internal static string? CheckForApply(string gameDir, string? expected, string? previous = null)
+    // Compatibility with the pack's tested build is confirmed by the launcher. Only
+    // compare Steam to the actual build observed at preparation or saved in the plan.
+    internal static string? CheckForApply(string gameDir, string? previous)
     {
-        var path = AcfPath(gameDir);
-        FileSafety.RejectLink(path);
         Info info;
-        try { info = Parse(File.ReadAllText(path)); }
+        try { info = ReadManifest(gameDir); }
         catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
         {
             if (previous != null) throw new InvalidOperationException("Steam metadata disappeared during the update.", e);
             return null;
         }
-        if (info.BuildId == null || info.UpdatePending || (previous != null && info.BuildId != previous) ||
-            (!string.IsNullOrWhiteSpace(expected) && expected != info.BuildId))
+        if (info.BuildId == null || info.UpdatePending || (previous != null && info.BuildId != previous))
             throw new InvalidOperationException("Steam build changed, is unreadable or has an update pending. Refresh the pack before continuing.");
         return info.BuildId;
     }
 
-    /// <summary>Reads the acf, re-parsing only when its timestamp changed (this runs on the 1.5 s refresh tick).</summary>
+    /// <summary>Best-effort display and preparation snapshot. A timestamp alone cannot identify a Steam build.</summary>
     public static Info? Read(string? gameDir)
     {
         if (gameDir is null) return null;
-        try
-        {
-            var path = AcfPath(gameDir);
-            if (!File.Exists(path)) return null;
-            var write = File.GetLastWriteTimeUtc(path);
-            if (cached is not null && path == cachedPath && write == cachedWrite) return cached;
-            cached = Parse(File.ReadAllText(path)); cachedPath = path; cachedWrite = write;
-            return cached;
-        }
-        catch { return null; }
+        try { return ReadManifest(gameDir); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or NotSupportedException)
+        { return null; }
     }
 }
 

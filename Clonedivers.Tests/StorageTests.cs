@@ -13,6 +13,7 @@ internal static class StorageTests
         var area = Path.Combine(root, "storage"); Directory.CreateDirectory(area);
         HostSettings(Path.Combine(area, "host"), check);
         await InterruptedPack(Path.Combine(area, "pack"), check);
+        await RecoveryGuards(Path.Combine(area, "recovery-guards"), check);
         await StateFuzz(area, check);
         Space(check);
         await Installers(Path.Combine(area, "installers"), check);
@@ -133,6 +134,9 @@ internal static class StorageTests
         File.Delete(acf);
         check(Refuses<InvalidOperationException>(() => Replay()) && File.ReadAllBytes(planPath).SequenceEqual(pending),
             "A missing previously observed Steam manifest is not an offline installation");
+        var replanned = await Plan();
+        check(Refuses<InvalidOperationException>(() => Apply(replanned)) && File.ReadAllBytes(planPath).SequenceEqual(pending) &&
+            !File.Exists(donor), "Direct launcher Apply cannot overwrite the observed build when recovery re-plans without Steam metadata");
         foreach (var badBuild in new[] { "\"buildid\" \"102\"", "\"buildid\" \"101\"\n\"TargetBuildID\" \"102\"", "truncated" })
         {
             File.WriteAllText(acf, badBuild);
@@ -157,6 +161,99 @@ internal static class StorageTests
         invalid.Actions.Add(new(PlanOp.Park, vanilla, Path.Combine(game, "mods_old", "original.bin"), "", 9));
         check(Refuses<InvalidDataException>(() => Apply(invalid)) && !File.Exists(planPath) && File.ReadAllText(vanilla) == "untouched",
             "A plan cannot park unrelated files even within a managed folder");
+    }
+
+    static async Task RecoveryGuards(string area, Action<bool, string> check)
+    {
+        var game = Path.Combine(area, "common", "fixture");
+        var data = Directory.CreateDirectory(Path.Combine(game, "data")).FullName;
+        var planPath = Path.Combine(area, "plan.json");
+        var receipt = Path.Combine(area, "receipt.json");
+        var cachePath = Path.Combine(area, "hashes.json");
+        var cache = new HashCache();
+        var acf = SteamAcf.AcfPath(game);
+        const string approved = "\"buildid\" \"202\"";
+        File.WriteAllText(acf, approved, Encoding.UTF8);
+        var payload = "correct"u8.ToArray();
+        var file = new PackFile { Name = "a.patch_1.stream", Size = payload.Length,
+            Sha256 = Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant() };
+        var donor = Path.Combine(data, "a.patch_0.stream");
+        var target = Path.Combine(data, file.Name);
+        File.WriteAllBytes(donor, payload);
+        async Task<UpdatePlan> Plan() => Pack.Plan(game, [file],
+            await Pack.InventoryAsync(game, [file], new HashCache(), true, null, default), new HashSet<string>());
+        ApplyResult Apply(UpdatePlan plan) => Pack.Apply(game, plan, planPath, "approved", cache, cachePath,
+            gameBuild: "101", verified: true, receiptPath: receipt);
+
+        var prepared = await Plan();
+        File.WriteAllText(acf, "\"buildid\" \"203\"");
+        check(Refuses<InvalidOperationException>(() => Apply(prepared)) && !File.Exists(planPath) && File.Exists(donor),
+            "A build change after approval blocks Apply before writing the plan");
+        File.WriteAllText(acf, approved);
+        var stamp = File.GetLastWriteTimeUtc(donor);
+        File.WriteAllText(donor, "damaged");
+        File.SetLastWriteTimeUtc(donor, stamp);
+        var interrupted = Apply(prepared);
+        check(interrupted.Interrupted && interrupted.VerifiedUtc == null && !File.Exists(target) && !File.Exists(receipt) &&
+            !File.Exists(cachePath) && cache.Entries.Count == 0 && File.Exists(planPath),
+            "Equal-length, equal-timestamp donor mutation cannot publish, verify or cache a renamed companion");
+        var saved = File.ReadAllBytes(planPath);
+        check(RecoveryTarget.Read(game, planPath) is { GameBuild: "101", ObservedSteamBuild: "202" },
+            "Interrupted plan retains the approved Steam build separately from the tested build");
+        File.WriteAllBytes(ModFiles.ListStagedFiles(game).Single(), payload);
+        File.WriteAllText(acf, "\"buildid\" \"203\"");
+        var changed = await Plan();
+        check(Refuses<InvalidOperationException>(() => Apply(changed)) && saved.SequenceEqual(File.ReadAllBytes(planPath)),
+            "New inventory on a different Steam build cannot replace the original recovery observation");
+        File.WriteAllText(acf, approved);
+        var recovering = await Plan();
+        var running = Game.IsRunningCheck;
+        int calls = 0;
+        try
+        {
+            Game.IsRunningCheck = () =>
+            {
+                if (++calls == 2) File.WriteAllText(acf, "\"buildid\" \"203\"");
+                return false;
+            };
+            check(Refuses<InvalidOperationException>(() => Apply(recovering)) && !File.Exists(target) &&
+                RecoveryTarget.Read(game, planPath)?.ObservedSteamBuild == "202" && cache.Entries.Count == 0,
+                "A compatibility override does not authorize a Steam change during recovery");
+        }
+        finally { Game.IsRunningCheck = running; }
+        File.WriteAllText(acf, approved);
+        var result = Apply(await Plan());
+        check(!result.Interrupted && File.ReadAllBytes(target).SequenceEqual(payload) &&
+            InstallReceipt.Load(receipt, game)?.GameBuild == "101" && HashCache.Load(cachePath).Entries.Values.Contains(file.Sha256),
+            "Unchanged approved build can recover a pack tested on another build and cache verified bytes");
+
+        // Append legal whitespace so the only reason for rejection is the byte budget.
+        static void Pad(string path, int limit)
+        {
+            using var writer = new FileStream(path, FileMode.Append, FileAccess.Write);
+            var spaces = new byte[65536];
+            Array.Fill(spaces, (byte)' ');
+            while (writer.Position <= limit)
+                writer.Write(spaces, 0, (int)Math.Min(spaces.Length, limit + 1L - writer.Position));
+        }
+        File.WriteAllBytes(planPath, saved);
+        check(Pack.HasPendingUpdate(game, planPath) && RecoveryTarget.Read(game, planPath) != null,
+            "Valid saved recovery metadata is visible without staged files");
+        var current = await Plan();
+        Pad(planPath, FileSafety.MaxPackMetadataBytes);
+        check(RecoveryTarget.Read(game, planPath) == null && Pack.Replay(game, planPath, null, null) == null,
+            "Oversized recovery target cannot be loaded or replayed");
+        check(!Pack.HasPendingUpdate(game, planPath) && Refuses<InvalidDataException>(() => Apply(current)) &&
+              new FileInfo(planPath).Length == FileSafety.MaxPackMetadataBytes + 1L,
+            "Oversized pending header is not parsed or overwritten during Apply");
+        File.Delete(planPath);
+        Pad(receipt, FileSafety.MaxPackMetadataBytes);
+        check(InstallReceipt.Load(receipt, game) == null, "Oversized valid receipt is refused");
+        var acfStamp = File.GetLastWriteTimeUtc(acf);
+        Pad(acf, SteamAcf.MaxBytes);
+        File.SetLastWriteTimeUtc(acf, acfStamp);
+        check(SteamAcf.Read(game) == null && Refuses<InvalidDataException>(() => Apply(current)) && !File.Exists(planPath),
+            "Oversized Steam metadata cannot reuse a cached timestamp or start Apply");
     }
 
     static async Task StateFuzz(string area, Action<bool, string> check)

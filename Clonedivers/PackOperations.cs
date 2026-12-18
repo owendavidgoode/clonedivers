@@ -18,9 +18,7 @@ public sealed class RecoveryTarget
         try
         {
             if (!File.Exists(planPath)) return null;
-            FileSafety.RejectLinkedAncestors(Path.GetDirectoryName(Path.GetFullPath(planPath))!);
-            FileSafety.RejectLink(planPath);
-            var plan = JsonSerializer.Deserialize<PlanFile>(File.ReadAllText(planPath));
+            var plan = JsonSerializer.Deserialize<PlanFile>(FileSafety.ReadMetadata(planPath).Span);
             if (plan is null || plan.Format != 2 || !SameGame(gameDir, plan.GameDir)) return null;
             FileSafety.ValidateTargets(plan.TargetFiles);
             return new() { PackVersion = plan.PackVersion, GameBuild = plan.GameBuild, ObservedSteamBuild = plan.ObservedSteamBuild,
@@ -60,9 +58,7 @@ public sealed class InstallReceipt
         try
         {
             if (!File.Exists(path)) return null;
-            FileSafety.RejectLinkedAncestors(Path.GetDirectoryName(Path.GetFullPath(path))!);
-            FileSafety.RejectLink(path);
-            var r = JsonSerializer.Deserialize<InstallReceipt>(File.ReadAllText(path));
+            var r = JsonSerializer.Deserialize<InstallReceipt>(FileSafety.ReadMetadata(path).Span);
             if (r is null || r.Format != 1 || !RecoveryTarget.SameGame(r.GameDir, gameDir) || r.Options is null || r.Files is null || r.Files.Any(f => f is null)) return null;
             FileSafety.ValidateTargets(r.Files.Select(f => f.File).ToList());
             r.Options = new(r.Options, StringComparer.OrdinalIgnoreCase);
@@ -106,7 +102,6 @@ public sealed class InstallReceipt
     {
         if (result.Interrupted) throw new InvalidOperationException("Cannot commit an interrupted update.");
         FileSafety.ValidateTargets(wanted);
-        FileSafety.RejectLink(path); FileSafety.RejectLink(path + ".tmp");
         var previous = Load(path, gameDir);
         if (result.VerifiedUtc is null && previous is not null && previous.PackVersion == result.PackVersion &&
             previous.MatchesLayout(gameDir) && previous.Files.Count == wanted.Count &&
@@ -118,6 +113,8 @@ public sealed class InstallReceipt
             TargetActive = result.TargetActive, InstalledUtc = DateTimeOffset.UtcNow, VerifiedUtc = result.VerifiedUtc,
             Files = wanted.Select(f => new InstalledFile { File = f.Clone(), LastWriteUtcTicks = new FileInfo(FileSafety.Child(destination, f.Name)).LastWriteTimeUtc.Ticks }).ToList() };
         if (!r.MatchesLayout(gameDir)) throw new IOException("Pack layout changed before the receipt could be committed.");
-        FileSafety.WriteAtomic(path, JsonSerializer.SerializeToUtf8Bytes(r, new JsonSerializerOptions { WriteIndented = true }));
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(r, new JsonSerializerOptions { WriteIndented = true });
+        if (bytes.Length > FileSafety.MaxPackMetadataBytes) throw new InvalidDataException("Install receipt is oversized.");
+        FileSafety.WriteAtomic(path, bytes);
     }
 }

@@ -86,9 +86,7 @@ public sealed partial class HellForgeClient
     }
     void WritePackIntent(PackIntent intent)
     {
-        var path = PackIntentPath; var temp = path + ".tmp";
-        RejectAncestors(path); RejectAncestors(temp);
-        FileSafety.WriteAtomic(path, JsonSerializer.SerializeToUtf8Bytes(intent, HellForgePack.Json));
+        FileSafety.WriteAtomic(PackIntentPath, JsonSerializer.SerializeToUtf8Bytes(intent, HellForgePack.Json));
     }
     async Task<PackIntent> BeginPackIntentAsync(string backup, string mode, CancellationToken ct)
     {
