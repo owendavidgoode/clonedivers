@@ -457,11 +457,17 @@ public static class CrashTriage
         @"|session|mission|run|match|round|game|launch|startup|shutdown|exit|load|pressure|stress|driver|init|initialization)\b";
     const string CompoundModifier = @"(?:game[ \t]+(?=(?:session|startup|launch|shutdown|exit|run|match|round)\b)|" +
         @"(?:GPU|mission|level)[ \t]+(?=load\b)|driver[ \t]+(?=init(?:ialization)?\b))";
-    const string ModifierObject = "(?<=" + ModifierStart + @"(?:(?:the|this|that|an?)[ \t]+)?)|" +
+    const string AfterPreposition = "(?<=" + ModifierStart + @"(?:(?:the|this|that|an?)[ \t]+)?)";
+    // Keep a numeric field such as "at frame.id=0" intact in either scan
+    // direction. A known object ("at exit=0") can instead carry a status.
+    const string ModifierIndex = "(?!(?:" + CountLabel + @"\b|" + ModifierHead +
+        @")[ \t]*[:=])" + FieldAssignment + @"[ \t]*[0-9]+\b";
+    const string ModifierObject = AfterPreposition + "(?!" + ModifierIndex + ")|" +
         "(?=" + ModifierHead + @"[ \t]*[:=])(?<=" + ModifierStart + "(?:(?!" + ModifierHead +
         @")[a-z-]+[ \t]+)*(?:" + CompoundModifier + ")?)";
     const string CountedResult = @"(?:[0-9]+|no|none|zero|one|an?)[ \t]+" + QualifiedNoun + @"\b";
-    const string ModifierWord = "(?>" + HardwareIndex + "|" + ClockTime + @"|[0-9]+(?:\.[0-9]+)?[ \t]*" +
+    const string ModifierWord = "(?>" + AfterPreposition + ModifierIndex + "|" + HardwareIndex + "|" + ClockTime +
+        @"|[0-9]+(?:\.[0-9]+)?[ \t]*" +
         TimeUnit + @"\b|""[^""\r\n]+""|'[^'\r\n]+'|" +
         "(?:(?!" + FieldAssignment + ")|" + ModifierObject + ")" +
         "(?!" + CountedResult + @"|(?:and|or|nor|but|then|" +
@@ -489,7 +495,7 @@ public static class CrashTriage
         @"(?:detected|occurred)(?!(?:[ \t]+(?:a|one|[0-9]+))?[ \t]+failures?" + UnrelatedAction + ")" +
         @"(?![ \t]+" + ThresholdName + ")|" +
         TimeoutCount + "|" + ErrorCount + "|" + HangOutcome + @")\b" +
-        NotFeature + "(?!(?:" + IncidentModifierPhrase + ")?" + AbsentPredicate + ")";
+        NotFeature + "(?!" + PredicateModifier + AbsentPredicate + ")";
     // A threshold name is a setting until the log reports a breach.
     const string ThresholdBreach = ThresholdKind + ThresholdOutcome + "(?!" + AbsentPredicate + ")";
     const string GraphicsIncident = @"\b(?:crash(?:es)?|faults?|hangs?(?!" + HangMechanism + @")|hung|oom|" +
@@ -567,8 +573,8 @@ public static class CrashTriage
     // "has caused a reset" asserts an impact. "caused by the driver"
     // describes the incidents covered by the same negative observation.
     const string ActiveImpact = VerbModifiers + ImpactVerb + @"\b(?![ \t]+by\b)";
-    const string JoinedNoun = "(?>" + QualifiedIncident + @")(?![ \t]+(?:" + CountLabel + @"\b|" +
-        ActiveImpact + @")|(?:[ \t]+" + Predicate + ")?" + StatusField + ")";
+    const string JoinedNoun = "(?>" + QualifiedIncident + ")(?!(?:" + IncidentModifierPhrase + @")?(?:[ \t]+(?:" +
+        CountLabel + @"\b|" + ActiveImpact + @")|(?:[ \t]+" + Predicate + ")?" + StatusField + "))";
     // "or/nor" closes a shared negative list, including standalone codes
     // like OOM that would be independent evidence after a bare comma.
     const string Or = @"(?:,[ \t]*|[ \t]+)(?:or|nor)[ \t]+";
@@ -658,10 +664,10 @@ public static class CrashTriage
         IncidentPredicate + "|" + SourceResult + "|" + HangOutcome + @")\b)[a-z0-9_][a-z0-9_-]*))";
     const string AbsentImpact = @"[ \t]+" + Auxiliary + ImpactVerb + @"[ \t]+by\b" +
         SourceWord + @"*(?:[ \t]+" + IncidentPredicate + @"\b)?";
-    // Only a closing "or/nor" extends a negated verb across comma-separated
-    // objects. An independent report after a comma retains its own predicate.
+    // The closing "or/nor" confirms that the preceding objects share the
+    // negation, even if the final noun has its own count or consequence.
     const string AbsentObjects = NegatedObservation + QualifiedIncident +
-        @"(?:(?:,[ \t]*" + JoinedNoun + ")*" + Or + JoinedNoun + ")*";
+        @"(?:(?:,[ \t]*" + JoinedNoun + ")+(?=" + Or + QualifiedIncident + ")|" + Or + JoinedNoun + ")*";
     const string AbsentList = "(?:" + ActiveObservation + AbsentCount + "|" + AbsentObjects +
         "|" + AbsentSubject + ")(?:" + ClosedList + ")?(?:" +
         ListEnd + @"|(?<!\b" + ResultNoun + @"),[ \t]*" + NoNewCount + ListedNoun +
@@ -692,10 +698,12 @@ public static class CrashTriage
     const string StatusSubject = "(?:" + Uncounted + @"(?<!\ban?[ \t]+" + BeforeNoun + ")(?:" + LocatedIncident + Or + "|" + LocatedNoun +
         "(?:" + And + @"|,[ \t]*)(?!" + IncidentQualifier + ResultNoun + @"\b" + IncidentLocation + ListStatus + "))" +
         IncidentQualifier + ")+" + LocatedIncident;
-    // Right-to-left matching must not detach a zero index ("on GPU 0")
-    // or minutes ("at 12:00") from a modifier as a negative status.
+    // After a modifier, a bare scalar may describe a setting ("with recovery
+    // disabled"). Don't split an index, numeric assignment or clock time
+    // when reading backwards from a possible negative predicate.
     const string PredicateModifier = "(?:(?<location>" + IncidentModifierPhrase +
-        @")(?![ \t]+[0-9]|(?<=[0-9]):[0-9]{2}\b|(?<=" + IndexLabel + ")" + IndexSeparator + @"[0-9]))?";
+        @")(?![ \t]+" + NegativeScalar + @"\b|(?<=[0-9]):[0-9]{2}\b|(?<=" +
+        IndexLabel + ")" + IndexSeparator + @"[0-9]))?";
     static readonly Regex NegativePredicate = new(@"\b(?:" +
         PredicateSubject + PredicateModifier + SharedNegation + "|" + StatusSubject + PredicateModifier + ListStatus + "|" +
         "(?:" + ActiveObservation + ")?" + LocatedIncident + PredicateModifier + AbsentPredicate + ")",

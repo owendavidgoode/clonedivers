@@ -127,6 +127,27 @@ internal static class CrashTriageTests
         void CheckIncident(string line, bool crash) =>
             CheckLog(Encoding.UTF8.GetBytes(line), [line], crash, $"GPU evidence {crash}: {line}");
 
+        CheckIncident("GPU: crash at frame=0 caused a reset", true);
+        CheckIncident("GPU: crash on GPU 0 with recovery disabled", true);
+        CheckIncident("GPU: did not detect a crash, a hang, or a page fault on the primary adapter caused a reset", true);
+        CheckIncident("GPU: crash at frame=0 was not detected", false);
+        CheckIncident("GPU: crash on GPU 0 with recovery disabled was not detected", false);
+        CheckIncident("GPU: did not detect a crash, a hang, or a page fault on the primary adapter", false);
+        CheckIncident("GPU: did not detect a crash, a hang, or a page fault on the primary adapter caused by the driver", false);
+        foreach (string place in new[] { "on the primary adapter", "on GPU 0", "at frame=0" })
+        {
+            string series = $"GPU: did not detect a crash, a hang, or a page fault {place}";
+            CheckIncident(series + " count=0", false);
+            CheckIncident(series + " count=1", true);
+            CheckIncident(series + " detected=false", false);
+            CheckIncident(series + " detected=true", true);
+        }
+        CheckIncident("GPU hang timeout -- detected at frame=0", true);
+        CheckIncident("GPU hang timeout -- detected at frame=0 count=0", false);
+        CheckIncident("GPU hang timeout -- detected at exit=0", false);
+        CheckIncident("GPU hang timeout -- detected during the current session: 0", false);
+        CheckIncident("GPU hang timeout -- detected on GPU 0 with recovery disabled", true);
+
         CheckIncident("GPU hang monitor configured with a fixed threshold=2 GPU failures", false);
         CheckIncident("GPU: frame limit=60 GPU crash on the primary adapter was not detected", false);
         CheckIncident("GPU hang monitor detected 0 errors, 1 error, user login timed out", false);
@@ -1496,6 +1517,22 @@ internal static class CrashTriageTests
         foreach (string qualifier in qualifiers)
         {
             foreach (string incident in new[] { "crash", "page fault", "hang" })
+            {
+                foreach (string field in new[] { "frame=0", "frame = 0", "frame:0", "tick=0", "frame.id=0",
+                             "frame=10", "session.id=0", "the frame=0" })
+                {
+                    string report = $"GPU: {qualifier}{incident} at {field}";
+                    Probe(report, true);
+                    Probe(report + " caused a reset", true);
+                    Probe(report + " was not detected", false);
+                    Probe(report + " count=0", false);
+                }
+                foreach (string place in new[] { "on GPU 0", "on the primary adapter", "during the current session" })
+                foreach (string feature in new[] { "recovery", "monitoring", "crash reporting" })
+                foreach (string state in new[] { "disabled", "off", "enabled" })
+                    Probe($"GPU: {qualifier}{incident} {place} with {feature} {state}", true);
+            }
+            foreach (string incident in new[] { "crash", "page fault", "hang" })
             foreach (string location in new[] { "", " on GPU 1", " on the primary adapter",
                          " during the current session", " at game startup" })
             {
@@ -1534,6 +1571,17 @@ internal static class CrashTriageTests
                     string series = $"GPU: {verb} {either}a crash, {middle}{join}a {qualifier}{second}";
                     Probe(series, false);
                     Probe(series + "; DXGI_ERROR_DEVICE_HUNG", true);
+                    if (second != "failure")
+                    {
+                        foreach (string place in new[] { "on GPU 0", "on the primary adapter", "during the current session", "at frame=0" })
+                        {
+                            string last = $"{series} {place}";
+                            Probe(last, false);
+                            Probe(last + " caused by the driver", false);
+                            Probe(last + " caused a reset", true);
+                            Probe(last + " has triggered recovery", true);
+                        }
+                    }
                 }
             }
             foreach (string duration in new[] { "60", "60s", "60000ms" })
