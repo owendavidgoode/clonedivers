@@ -663,6 +663,20 @@ internal static class CrashTriageTests
         }
         CheckIncident("GPU: crash and errors were not detected", false);
         CheckIncident("GPU: crash, errors were not detected", false);
+        foreach (string first in new[] { "1 crash", "02 crashes", "one hang", "1 page fault", "2 GPU crashes" })
+        foreach (string status in new[] { ": 0", " - none", " were not detected" })
+            CheckIncident($"GPU: {first} on GPU 0 and page faults on GPU 1{status}", true);
+        CheckIncident("GPU: 0 crashes on GPU 0 and page faults on GPU 1: 0", false);
+        CheckIncident("GPU 1 crashes and page faults: 0", false);
+        CheckIncident("GPU: crash and errors - none", true);
+        CheckIncident("GPU: crash, hang, or page fault - 1", true);
+        CheckIncident("GPU: crash, hang, or page fault - 0.5", true);
+        foreach (string suffix in new[] { " - none", " - 0", "\t-\tfalse" })
+        {
+            CheckIncident("GPU: crash, hang, or page fault" + suffix, false);
+            CheckIncident("GPU: crashes on GPU 0 and faults on GPU 1" + suffix, false);
+            CheckIncident("GPU: crash, hang, or page fault" + suffix + "; DXGI_ERROR_DEVICE_HUNG", true);
+        }
         foreach (string summary in new[] { "GPU: crash, page fault count: 0",
                      "GPU: crash, hang, or GPU page fault count: 0", "GPU: crash, hang, or page fault detected=false" })
         {
@@ -673,6 +687,23 @@ internal static class CrashTriageTests
         CheckIncident("GPU: crash on GPU 0, page fault count: 0", true);
         CheckIncident("GPU: crash, errors count: 0", true);
         CheckIncident("GPU: crash and page fault count: 0", true);
+        foreach (string heading in new[] { "GPU 0", "GPU #1", "GPU=2", "GPU-3", "adapter 4" })
+        {
+            CheckIncident($"{heading}: crash, hang, or page fault detected=false", false);
+            CheckIncident($"{heading}: crash, hang, or page fault detected=true", true);
+            CheckIncident($"{heading}: crash, page fault count: 0", false);
+            CheckIncident($"{heading}: crash, page fault count: 0; DXGI_ERROR_DEVICE_HUNG", true);
+            CheckIncident($"{heading}: 0 crashes", false);
+            CheckIncident($"{heading}: 1 crash and page faults: 0", true);
+        }
+        foreach (string location in new[] { "on adapter 0", "for GPU #1", "at device=2", "in queue-3" })
+        {
+            string heading = $"GPU hang monitor {location}: ";
+            CheckIncident(heading + "hangs and failures count=0", false);
+            CheckIncident(heading + "hangs and failures count=1", true);
+            CheckIncident(heading + "hangs and failures=0", true);
+            CheckIncident(heading + "hangs and failures count=0; DXGI_ERROR_DEVICE_HUNG", true);
+        }
         foreach (string prefix in new[] { "GPU hang monitor: ", "GPU hang monitor reported " })
         {
             CheckIncident(prefix + "hangs and failures count=0", false);

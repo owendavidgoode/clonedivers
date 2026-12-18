@@ -464,8 +464,10 @@ public static class CrashTriage
     const string QualifiedIncident = IncidentQualifier + LocatedIncident;
     // An index or assigned number belongs to the preceding field. A section
     // header can introduce a count ("GPU: 0 crashes"), never a count of a bare HRESULT.
-    const string CountPrefix = @"(?:(?<![.#]|[:=][ \t]*|" + IndexPrefix + @")|(?<=\b(?:GPU|DRED|" +
-        GraphicsApi + "|" + HangSubject + @")[ \t]*:[ \t]*))";
+    const string GraphicsHeading = "(?:" + GraphicsContext + @"|\bGPU" + IndexSeparator + @"[0-9]+\b)";
+    const string MonitorHeading = HangSubject + @"(?:[ \t]+" + HardwareLocation + ")?";
+    const string CountPrefix = @"(?:(?<![.#]|[:=][ \t]*|" + IndexPrefix + @")|(?<=\b(?:" +
+        GraphicsHeading + "|" + MonitorHeading + @")[ \t]*:[ \t]*))";
     const string ZeroCount = CountPrefix + @"0+[ \t]+";
     const string ZeroIncidents = ZeroCount + IncidentQualifier +
         "(?:" + IncidentType + @"[ \t]+(?:errors?|events?)|" + IncidentNoun + @")\b" + IncidentLocation;
@@ -527,13 +529,13 @@ public static class CrashTriage
     // A monitor can label one total with a list of plural result categories
     // ("hangs and failures count=0"). Device errors and assignments are separate.
     const string ResultCategory = @"(?:other[ \t]+)?(?:hangs|errors|failures|timeouts|issues|problems)\b";
-    const string EmptyMonitorTotal = @"(?<=" + HangSubject + @"[ \t:]+)(?:" + ActiveObservation +
+    const string EmptyMonitorTotal = @"(?<=" + MonitorHeading + @"[ \t:]+)(?:" + ActiveObservation +
         @")?(?:(?:no|zero|0+)[ \t]+)?" + ResultCategory + @"(?:,[ \t]*" + ResultCategory +
         @")*(?:,[ \t]*|[ \t]+)" + Coordination + ResultCategory + "(?:" + CountField +
         @"[ \t]*" + NegativeScalar + @"\b(?!\.\d)|[ \t]*:[ \t]*" + NegativeValue + ")";
     // A section heading can introduce one collection summary, as in
     // "GPU: crash, hang, page fault count: 0". Only bare categories qualify.
-    const string EmptyGraphicsSummary = @"(?<=" + GraphicsContext + @"[ \t]*:[ \t]*)(?:" +
+    const string EmptyGraphicsSummary = @"(?<=" + GraphicsHeading + @"[ \t]*:[ \t]*)(?:" +
         GraphicsNoun + @",[ \t]*)+(?:(?:or|nor)[ \t]+)?(?:GPU[ \t]+)?" + GraphicsNoun +
         @"[ \t]+(?:" + CountLabel + @"[ \t]*:[ \t]*" + NegativeValue + "|" + Predicate + NegativeStatus + @")\b";
     const string AbsentCount = @"(?:(?:no|none|zero|neither)[ \t]+" + QualifiedIncident + "|" + ZeroIncidents + ")";
@@ -554,18 +556,21 @@ public static class CrashTriage
     const string AbsentPredicate = @"(?:(?:[ \t]+" + Predicate + ")?" + NegativeStatus + "|" +
         @"(?:[ \t]+" + CountLabel + @")?(?:(?:[ \t]*[:=-][ \t]*|[ \t]+)(?:" + NegatedVerb + "|" + NegativeValue +
         @")|[ \t]*,[ \t]*(?:" + NegatedVerb + StatusEnd + "|" + NegativeValue + @")))\b";
-    // Read a list backwards only for a shared verb or a collective colon status.
-    // Assignments and count fields belong to the last incident alone.
-    const string PredicateSubject = "(?:(?:" + LocatedNoun + @",[ \t]*|" + LocatedIncident +
+    // A shared predicate cannot reach back past an explicit positive count.
+    // Also guard "fault" when the matcher retries inside "1 page fault".
+    const string Uncounted = @"(?<!\b" + CountPrefix + "(?:" + PositiveCount + @"|one)[ \t]+" +
+        IncidentQualifier + @"(?:page[ \t-]+)?)";
+    const string PredicateSubject = "(?:" + Uncounted + "(?:" + LocatedNoun + @",[ \t]*|" + LocatedIncident +
         @"(?:,[ \t]*|[ \t]+)" + Coordination + ")" + IncidentQualifier + ")+" + LocatedIncident;
     const string SharedNegation = @"(?:(?:[ \t]*[:=-][ \t]*|[ \t]+)" + NegatedVerb +
         @"|[ \t]*,[ \t]*" + NegatedVerb + StatusEnd + @")\b";
     // "crash or fault: none" shares a status. "crash and errors: 0" reports a crash.
-    const string StatusSubject = "(?:(?:" + LocatedIncident + Or + "|" + LocatedNoun +
-        "(?:" + And + @"|,[ \t]*)(?!" + IncidentQualifier + ResultNoun + @"\b" + IncidentLocation + @"[ \t]*:))" +
+    const string StatusSeparator = @"[ \t]*[:-][ \t]*";
+    const string StatusSubject = "(?:" + Uncounted + "(?:" + LocatedIncident + Or + "|" + LocatedNoun +
+        "(?:" + And + @"|,[ \t]*)(?!" + IncidentQualifier + ResultNoun + @"\b" + IncidentLocation + StatusSeparator + "))" +
         IncidentQualifier + ")+" + LocatedIncident;
     static readonly Regex NegativePredicate = new(@"\b(?:" + ActiveObservation + ")?(?:" +
-        PredicateSubject + SharedNegation + "|" + StatusSubject + @"[ \t]*:[ \t]*" + NegativeValue + "|" +
+        PredicateSubject + SharedNegation + "|" + StatusSubject + StatusSeparator + NegativeValue + "|" +
         LocatedIncident + AbsentPredicate + ")",
         RegexOptions.RightToLeft | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
