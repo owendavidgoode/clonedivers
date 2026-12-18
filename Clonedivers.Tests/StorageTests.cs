@@ -14,6 +14,7 @@ internal static class StorageTests
         HostSettings(Path.Combine(area, "host"), check);
         await InterruptedPack(Path.Combine(area, "pack"), check);
         await RecoveryGuards(Path.Combine(area, "recovery-guards"), check);
+        await FinishAfterSteamUpdate(Path.Combine(area, "finish"), check);
         FullPackVerification(Path.Combine(area, "full-pack"), check);
         await StateFuzz(area, check);
         Space(check);
@@ -42,6 +43,15 @@ internal static class StorageTests
         File.WriteAllBytes(path, malformed);
         check(Refuses<InvalidDataException>(Save) && File.ReadAllBytes(path).SequenceEqual(malformed),
             "Malformed UTF-8 cannot be silently replaced inside an unknown host setting");
+        static string Extended(int depth) => "{\"future\":" + new string('[', depth) + "42" + new string(']', depth) + "}";
+        File.WriteAllText(path, Extended(16));
+        check(Refuses<InvalidDataException>(() => HostMutatorConfig.Read(root)) && Refuses<InvalidDataException>(Save) &&
+            File.ReadAllText(path) == Extended(16), "Native depth 17 extension blocks reads and writes without losing settings");
+        File.WriteAllText(path, Extended(15));
+        Save();
+        var leaf = HostMutatorConfig.Read(root).Extra!["future"];
+        for (int i = 0; i < 15; i++) leaf = leaf[0];
+        check(leaf.GetInt32() == 42, "Native depth 16 extension survives host settings round-trip");
         File.WriteAllText(path, """{"format":1,"heavySeaf":"constant","future":{"level":42}}""", Encoding.UTF8);
         check(HostMutatorConfig.Read(root).HeavySeaf == "constant", "Host settings accept a UTF-8 BOM");
         var original = File.ReadAllBytes(path);
@@ -193,6 +203,68 @@ internal static class StorageTests
                 !ModFiles.HasStagedFiles(game), "Verified 1,104-file pack publishes every companion beyond the 1,024 descriptor limit");
         }
         finally { Game.IsRunningCheck = running; }
+    }
+
+    static async Task FinishAfterSteamUpdate(string area, Action<bool, string> check)
+    {
+        var game = Path.Combine(area, "common", "fixture");
+        Directory.CreateDirectory(Path.Combine(game, "data"));
+        var path = Path.Combine(area, "plan.json");
+        var receipt = Path.Combine(area, "receipt.json");
+        var acf = SteamAcf.AcfPath(game);
+        PackFile[] files = [new() { Name = "a.patch_0.stream", Size = 0, Sha256 = PackFile.EmptySha }];
+        async Task<UpdatePlan> Plan() => Pack.Plan(game, files,
+            await Pack.InventoryAsync(game, files, new HashCache(), true, null, default), new HashSet<string>());
+        ApplyResult Apply(UpdatePlan plan, string? approval = null) => Pack.Apply(game, plan, path, "fixture", null, null,
+            gameBuild: "101", verified: true, receiptPath: receipt, approvedRecoveryBuild: approval);
+
+        File.WriteAllText(acf, "\"buildid\" \"101\"");
+        var first = await Plan();
+        var prior = Game.IsRunningCheck;
+        try
+        {
+            int calls = 0;
+            Game.IsRunningCheck = () => ++calls == 3;
+            check(Apply(first).Interrupted && RecoveryTarget.Read(game, path)?.ObservedSteamBuild == "101",
+                "Interrupted Classic install retains its original Steam observation");
+        }
+        finally { Game.IsRunningCheck = prior; }
+
+        var original = File.ReadAllBytes(path);
+        File.WriteAllText(acf, "\"buildid\" \"202\"");
+        var finish = await Plan();
+        var saved = RecoveryTarget.Read(game, path)!;
+        check(Refuses<InvalidOperationException>(() => Pack.Replay(game, path, null, null)) &&
+            Refuses<InvalidOperationException>(() => Apply(finish)) && Refuses<IOException>(() => Apply(finish, "101")) &&
+            original.SequenceEqual(File.ReadAllBytes(path)) && !File.Exists(receipt),
+            "Direct replay, re-inventory and stale consent cannot approve a permanent Steam update");
+
+        var legacy = JsonSerializer.Deserialize<System.Text.Json.Nodes.JsonObject>(original)!;
+        legacy.Remove("ObservedSteamBuild");
+        File.WriteAllText(path, legacy.ToJsonString());
+        var classic = RecoveryTarget.Read(game, path)!;
+        check(!classic.ObservedSteamBuildRecorded && Refuses<InvalidOperationException>(() => Apply(finish)) &&
+            Refuses<OperationCanceledException>(() => finish.ConfirmRecoveryBuild(classic, classic.GameBuild, _ => false)) &&
+            Refuses<OperationCanceledException>(() => finish.ConfirmRecoveryBuild(null, "101", _ => false)) &&
+            File.ReadAllText(path) == legacy.ToJsonString() && !File.Exists(receipt),
+            "Classic legacy and manifest fallback Finish require consent before adopting an untested build");
+
+        File.WriteAllBytes(path, original);
+        var approval = finish.ConfirmRecoveryBuild(saved, saved.GameBuild, build => build == "202");
+        File.WriteAllText(acf, "\"buildid\" \"303\"");
+        check(Refuses<InvalidOperationException>(() => Apply(finish, approval)) && original.SequenceEqual(File.ReadAllBytes(path)),
+            "A second Steam update after Classic confirmation preserves the interrupted plan");
+        File.WriteAllText(acf, "\"buildid\" \"202\"");
+        check(approval == "202" && !Apply(finish, approval).Interrupted && !File.Exists(path) &&
+            InstallReceipt.Load(receipt, game) is { GameBuild: "101", VerifiedUtc: not null } installed && installed.MatchesLayout(game),
+            "Fresh Classic approval finishes the saved target without relabeling its tested build");
+
+        legacy["ObservedSteamBuild"] = "202";
+        File.WriteAllText(path, legacy.ToJsonString());
+        File.WriteAllText(acf, "\"buildid\" \"101\"");
+        var tested = await Plan();
+        check(tested.ConfirmRecoveryBuild(RecoveryTarget.Read(game, path), "101", _ => throw new Exception("unexpected prompt")) == null &&
+            !Apply(tested).Interrupted && !File.Exists(path), "Returning to the tested build allows verified Finish without a prompt");
     }
 
     static async Task RecoveryGuards(string area, Action<bool, string> check)

@@ -416,6 +416,7 @@ CLIENT_EXTRA_TESTS = {
                                               "Clonedivers.Linux.Tests/LinuxForgePlayerTests.cs"],
     "Clonedivers/ForgeExitEvidence.cs": ["Clonedivers.Tests/Milestone1CoreTests.cs",
                                          "Clonedivers.Tests/SupportCollectionDiagnosticsTests.cs"],
+    "Clonedivers/HostMutatorConfig.cs": ["Clonedivers.Tests/StorageTests.cs"],
     "Clonedivers/ManifestStore.cs": ["Clonedivers.Tests/StorageTests.cs",
                                      "Clonedivers.Linux.Tests/LinuxBootstrapTests.cs"],
     "Clonedivers/SessionLog.cs": ["Clonedivers.Tests/Milestone1CoreTests.cs",

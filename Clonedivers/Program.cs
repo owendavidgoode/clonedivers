@@ -1088,7 +1088,7 @@ public sealed partial class MainForm : Form
     /// <summary>The per-file flow: inventory → plan → confirm → download what is missing → apply. <paramref name="verify"/> re-hashes
     /// everything (the "Pack up to date" click); <paramref name="optionChange"/> names the toggle that triggered it, for the dialog.</summary>
     async Task RunPackAsync(PackManifest pack, bool verify, (PackOption option, bool on)? optionChange, LauncherMode? modeChange = null,
-        string? textureProfileChange = null, RecoveryTarget? savedTarget = null)
+        string? textureProfileChange = null, RecoveryTarget? savedTarget = null, bool finishing = false)
     {
         var dlDir = Path.Combine(gameDir!, Pack.DownloadFolder);
         var targetOptions = savedTarget?.Options ?? (modeChange is { } mode ? LauncherModes.OptionsFor(settings, pack, mode)
@@ -1105,6 +1105,7 @@ public sealed partial class MainForm : Form
         SetBusy(BusyKind.Inventory);
         var cts = opCts = new CancellationTokenSource();
         UpdatePlan plan;
+        string? approvedRecoveryBuild = null;
         try
         {
             wanted = savedTarget?.Files.Select(f => f.Clone()).ToList() ?? Pack.EffectiveFiles(pack, id => targetOptions[id], targetProfile);
@@ -1116,6 +1117,10 @@ public sealed partial class MainForm : Form
             var local = await Task.Run(() => Pack.InventoryAsync(gameDir!, wanted, hashCache, verify, reporter, cts.Token), cts.Token);
             hashCache.Save(Settings.HashCachePath);
             plan = Pack.Plan(gameDir!, wanted, local, complete, targetActive);
+            if (finishing)
+                approvedRecoveryBuild = plan.ConfirmRecoveryBuild(savedTarget, targetBuild, build =>
+                    MessageBox.Show(this, $"Your game build: {build}\nPack tested against: {targetBuild ?? "unknown"}\n\nCompatibility with this build is unverified. Finish the update?",
+                        "Game compatibility", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes);
         }
         catch (OperationCanceledException) { ShowProgressDone("Cancelled. Nothing was changed."); SetBusy(BusyKind.None); return; }
         catch (Exception ex) { lastOperationError = ex.Message; SupportHistory.Record("error", targetVersion, targetProfile, ex.Message); ShowProgressDone("Update failed."); SetBusy(BusyKind.None); MessageBox.Show(this, ex.Message, "Clonedivers", MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
@@ -1127,7 +1132,7 @@ public sealed partial class MainForm : Form
             {
                 SetBusy(BusyKind.Apply);
                 // An old recovery record may remain even when all target files are already in place.
-                var result = await Task.Run(() => Pack.Apply(gameDir!, plan, planPath, targetVersion, hashCache, Settings.HashCachePath, targetBuild, targetOptions, targetProfile, verify, receiptPath));
+                var result = await Task.Run(() => Pack.Apply(gameDir!, plan, planPath, targetVersion, hashCache, Settings.HashCachePath, targetBuild, targetOptions, targetProfile, verify, receiptPath, approvedRecoveryBuild));
                 if (result.Interrupted) { ReportApply(result, 0); return; }
                 settings.RecordInstall(result, preserveTexturePreference: !targetActive && textureProfileChange is null);
                 settings.Save();
@@ -1192,7 +1197,7 @@ public sealed partial class MainForm : Form
                 await Pack.DownloadPlanAsync(plan, dlDir, dl, cts.Token);
             }
             SetBusy(BusyKind.Apply);
-            var result = await Task.Run(() => Pack.Apply(gameDir!, plan, planPath, targetVersion, hashCache, Settings.HashCachePath, targetBuild, targetOptions, targetProfile, verify, receiptPath));
+            var result = await Task.Run(() => Pack.Apply(gameDir!, plan, planPath, targetVersion, hashCache, Settings.HashCachePath, targetBuild, targetOptions, targetProfile, verify, receiptPath, approvedRecoveryBuild));
             ReportApply(result, plan.Downloads.Count, preserveTexturePreference: !targetActive && textureProfileChange is null);
         }
         catch (OperationCanceledException) { ShowProgressDone("Cancelled. Downloaded files stay in mods_download\\ and resume next time."); }
@@ -1234,7 +1239,7 @@ public sealed partial class MainForm : Form
             var savedPack = new PackManifest { Version = target.PackVersion, GameBuild = target.GameBuild,
                 Files = target.Files.Select(f => f.Clone()).ToList(),
                 Options = target.Options.Select(o => new PackOption { Id = o.Key, Default = o.Value }).ToList() };
-            await RunPackAsync(savedPack, verify: true, optionChange: null, savedTarget: target);
+            await RunPackAsync(savedPack, verify: true, optionChange: null, savedTarget: target, finishing: true);
             return;
         }
         // Old action-only plans did not record a trustworthy target. Only these require a
@@ -1247,7 +1252,7 @@ public sealed partial class MainForm : Form
             ShowProgressDone("Can't finish offline: the saved plan is unusable and the manifest is not available. Connect and click Finish update again.");
             return;
         }
-        await RunPackAsync(pack, verify: true, optionChange: null);
+        await RunPackAsync(pack, verify: true, optionChange: null, finishing: true);
     }
 
     // ---- self-update

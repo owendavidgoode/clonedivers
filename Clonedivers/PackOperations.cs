@@ -14,6 +14,9 @@ public sealed class RecoveryTarget
     public bool TargetActive { get; set; } = true;
     public List<PackFile> Files { get; set; } = new();
 
+    internal bool AcceptsBuild(string? current) =>
+        current == ObservedSteamBuild || (current != null && current == GameBuild);
+
     public static RecoveryTarget? Read(string gameDir, string planPath)
     {
         try { return ReadForApply(gameDir, planPath); }

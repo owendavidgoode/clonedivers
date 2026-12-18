@@ -38,12 +38,11 @@ internal sealed record LinuxForgePlan(string Install, string Prefix, string Wind
         RejectLinks(buildPath);
         try
         {
-            if (new FileInfo(markerPath).Length > 65536 || new FileInfo(buildPath).Length > 65536)
-                throw new InvalidDataException("Forge installation metadata is oversized.");
-            using var marker = JsonDocument.Parse(File.ReadAllText(markerPath));
+            const int maxMetadataBytes = 64 * 1024;
+            using var marker = JsonDocument.Parse(FileSafety.ReadMetadata(markerPath, maxMetadataBytes));
             if (marker.RootElement.GetProperty("schemaVersion").GetInt32() != 1 || marker.RootElement.GetProperty("buildId").GetString() != GameBuild)
                 throw new InvalidDataException("Unsupported Forge installation/build.");
-            using var build = JsonDocument.Parse(File.ReadAllText(buildPath));
+            using var build = JsonDocument.Parse(FileSafety.ReadMetadata(buildPath, maxMetadataBytes));
             var version = build.RootElement.GetProperty("version").GetString();
             var engine = build.RootElement.GetProperty("engine").GetString();
             // Missing native files alone cannot identify a supported upgrade.

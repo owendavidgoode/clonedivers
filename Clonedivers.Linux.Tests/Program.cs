@@ -291,6 +291,27 @@ try
     Check(badRepair.Interrupted && badRepair.VerifiedUtc == null && File.Exists(planPath) &&
         File.ReadAllBytes(receiptPath).SequenceEqual(originalReceipt), "post-inventory in-place corruption prevents a verified Linux receipt");
     File.WriteAllBytes(installedClone, cloneBytes);
+    var pending = RecoveryTarget.Read(game, planPath)!;
+    var pendingBytes = File.ReadAllBytes(planPath);
+    File.WriteAllText(SteamAcf.AcfPath(game), "\"buildid\" \"88888888\"");
+    Throws<InvalidOperationException>(() => Pack.Replay(game, planPath, null, null, receiptPath),
+        "Unattended Linux replay refuses a permanent change to an untested Steam build");
+    try
+    {
+        await LinuxInstaller.ApplyAsync(game, pending, planPath, receiptPath, _ => true, null, default);
+        throw new Exception("download consent approved a changed Steam build");
+    }
+    catch (InvalidOperationException)
+    {
+        Check(File.ReadAllBytes(planPath).SequenceEqual(pendingBytes) && File.ReadAllBytes(receiptPath).SequenceEqual(originalReceipt),
+            "Linux re-planning without compatibility approval preserves the pending plan and receipt");
+    }
+    var finished = await LinuxInstaller.ApplyWithConfirmationAsync(game, pending, planPath, receiptPath,
+        _ => Task.FromResult(true), null, default, "88888888");
+    Check(!finished.Interrupted && !File.Exists(planPath) &&
+        InstallReceipt.Load(receiptPath, game) is { GameBuild: "123", VerifiedUtc: not null } recovered && recovered.MatchesLayout(game),
+        "Linux Finish with fresh approval commits the original target on the new Steam build");
+    File.WriteAllText(SteamAcf.AcfPath(game), "\"buildid\" \"25480438\"");
     File.WriteAllText(planPath, "{");
     Check(Pack.Replay(game, planPath, null, null) == null, "truncated Linux plan requires a fresh target");
     var freshRepair = await LinuxInstaller.ApplyWithConfirmationAsync(game, approvedTarget, planPath, receiptPath,

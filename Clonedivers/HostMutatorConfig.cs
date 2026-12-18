@@ -96,8 +96,11 @@ public static class HostMutatorConfig
 {
     public const string FileName = "clonedivers-host-options.json";
 
+    // cd_json_skip_value_ starts each extension at depth 1 and rejects depth > 16.
+    const int NativeMaxDepth = 16;
     static readonly JsonSerializerOptions WriteJson = new()
     {
+        MaxDepth = NativeMaxDepth,
         WriteIndented = true,
         PropertyNameCaseInsensitive = true
     };
@@ -199,14 +202,9 @@ public static class HostMutatorConfig
         var path = GetFilePath(installRoot);
         try
         {
-            // Read a single snapshot. A concurrent atomic rename may replace its name, never its bytes.
-            using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            long length = input.Length;
-            if (length > MaxBytes) throw new InvalidDataException("Host mutator options file is oversized.");
-            var bytes = new byte[length];
-            input.ReadExactly(bytes);
-            var raw = StrictUtf8.GetString(bytes);
-            using var doc = JsonDocument.Parse(raw.AsMemory(raw.StartsWith('\uFEFF') ? 1 : 0));
+            var bytes = FileSafety.ReadMetadata(path, MaxBytes);
+            StrictUtf8.GetCharCount(bytes.Span); // Validate even strings in otherwise unexamined extensions.
+            using var doc = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = NativeMaxDepth });
             var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (doc.RootElement.ValueKind != JsonValueKind.Object ||
                 doc.RootElement.EnumerateObject().Any(p => !keys.Add(p.Name)))

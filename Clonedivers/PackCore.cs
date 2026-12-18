@@ -654,6 +654,16 @@ public sealed class UpdatePlan
         if (ObservedSteamBuild != approvedSteamBuild)
             throw new IOException("Steam changed the game build during preparation. Retry to review compatibility with the new build; installed mods were left untouched.");
     }
+
+    internal string? ConfirmRecoveryBuild(RecoveryTarget? saved, string? testedBuild, Func<string, bool> confirm)
+    {
+        if (saved?.AcceptsBuild(ObservedSteamBuild) ?? (ObservedSteamBuild == null || ObservedSteamBuild == testedBuild))
+            return null;
+        if (ObservedSteamBuild is not { } build)
+            throw new InvalidOperationException("Steam metadata disappeared during the update.");
+        if (!confirm(build)) throw new OperationCanceledException();
+        return build;
+    }
     public bool TargetActive { get; set; } = true;
     public List<PackFile> TargetFiles { get; } = new();
     public List<PlanAction> Actions { get; } = new();
@@ -1293,15 +1303,17 @@ public static class Pack
     /// <summary>Runs the plan. The plan is written to <paramref name="planPath"/> before anything moves, so an interrupted run can be
     /// reconciled after interruption. Never cancellable once started: every step is a same-volume rename or a copy.</summary>
     public static ApplyResult Apply(string gameDir, UpdatePlan plan, string planPath, string packVersion, HashCache? cache, string? cachePath,
-        string? gameBuild = null, Dictionary<string, bool>? options = null, string? textureProfile = null, bool verified = false, string? receiptPath = null)
+        string? gameBuild = null, Dictionary<string, bool>? options = null, string? textureProfile = null, bool verified = false, string? receiptPath = null,
+        string? approvedRecoveryBuild = null)
     {
         FileSafety.ValidateTargets(plan.TargetFiles);
         FileSafety.RejectLinkedAncestors(gameDir);
-        // Both launchers re-plan on recovery. Keep the original observation even when
-        // Steam metadata disappeared before that new inventory was taken.
+        // Re-inventory alone cannot approve a changed build. Bind fresh consent to
+        // the exact build shown, then recheck it on disk before replacing the plan.
         var saved = RecoveryTarget.ReadForApply(gameDir, planPath);
-        if (saved is { ObservedSteamBuildRecorded: true } && saved.ObservedSteamBuild != plan.ObservedSteamBuild)
-            throw new InvalidOperationException("The Steam build at preparation differs from the interrupted update.");
+        if (approvedRecoveryBuild != null) plan.RequireApprovedBuild(approvedRecoveryBuild);
+        else if (saved != null && !saved.AcceptsBuild(plan.ObservedSteamBuild))
+            throw new InvalidOperationException("The Steam build changed. Review compatibility before finishing the interrupted update.");
         SteamAcf.CheckForApply(gameDir, plan.ObservedSteamBuild);
         foreach (var action in plan.Actions) ValidateActionPaths(gameDir, action.Op, action.From, action.To);
         var pf = new PlanFile { PackVersion = packVersion, GameBuild = gameBuild, ObservedSteamBuild = plan.ObservedSteamBuild, Options = options, TargetFiles = plan.TargetFiles,

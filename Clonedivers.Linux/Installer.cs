@@ -44,8 +44,12 @@ public static class LinuxInstaller
 
     public static Task<ApplyResult> ApplyAsync(string gameDir, RecoveryTarget target, string planPath, string receiptPath,
         Func<UpdatePlan, bool> confirm, IProgress<(long done, long total, int file, int files)>? progress, CancellationToken ct)
-        => ApplyWithConfirmationAsync(gameDir, target, planPath, receiptPath, p => Task.FromResult(confirm(p)), progress, ct,
-            SteamAcf.Read(gameDir)?.BuildId);
+    {
+        var build = SteamAcf.Read(gameDir)?.BuildId;
+        if (!target.AcceptsBuild(build))
+            throw new InvalidOperationException("Review compatibility with this Steam build before installing.");
+        return ApplyWithConfirmationAsync(gameDir, target, planPath, receiptPath, p => Task.FromResult(confirm(p)), progress, ct, build);
+    }
 
     public static async Task<ApplyResult> ApplyWithConfirmationAsync(string gameDir, RecoveryTarget target, string planPath, string receiptPath,
         Func<UpdatePlan, Task<bool>> confirm, IProgress<(long done, long total, int file, int files)>? progress, CancellationToken ct,
@@ -73,6 +77,6 @@ public static class LinuxInstaller
         plan.RequireApprovedBuild(approvedSteamBuild);
         preparation?.Report(("Finishing update — please wait", 0, 0));
         return Pack.Apply(gameDir, plan, planPath, target.PackVersion, null, null,
-            target.GameBuild, target.Options, target.TextureProfile, true, receiptPath);
+            target.GameBuild, target.Options, target.TextureProfile, true, receiptPath, approvedSteamBuild);
     }
 }

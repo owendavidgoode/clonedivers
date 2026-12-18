@@ -308,6 +308,20 @@ internal static class ForgePolishTests
             check(blocked && !Directory.Exists(cache), "Invalid native build marker rejected before staging, size " + invalid.Length);
         }
         File.WriteAllBytes(marker, original);
+        foreach (var metadata in new[] { marker, Path.Combine(install, "app", "app-build.json") })
+        {
+            var valid = File.ReadAllBytes(metadata);
+            byte[] bounded = [.. Encoding.UTF8.GetPreamble(), .. valid, .. new byte[65536 - valid.Length - 3]];
+            Array.Fill(bounded, (byte)' ', valid.Length + 3, bounded.Length - valid.Length - 3);
+            File.WriteAllBytes(metadata, bounded);
+            LinuxForgePlan.ValidateNativeInstall(install);
+            File.WriteAllBytes(metadata, [.. bounded, (byte)' ']);
+            bool refused = false;
+            try { LinuxForgePlan.ValidateNativeInstall(install); }
+            catch (InvalidDataException) { refused = true; }
+            check(refused && !Directory.Exists(cache), $"{Path.GetFileName(metadata)} permits 64 KiB including BOM and refuses one extra byte");
+            File.WriteAllBytes(metadata, valid);
+        }
         bool mismatch = false;
         try { LinuxForgePlan.StageNative(install, bridge, new string('0', 64)); }
         catch (InvalidDataException) { mismatch = true; }
