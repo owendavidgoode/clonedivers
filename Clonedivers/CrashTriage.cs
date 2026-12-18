@@ -380,12 +380,23 @@ public static class CrashTriage
     const string ThresholdKind = @"[ \t-]+" + ThresholdLabel;
     const string QualifiedNoun = IncidentQualifier + IncidentNoun;
     const string ThresholdName = @"(?:that[ \t]+)?(?:the[ \t]+)?" + QualifiedNoun + ThresholdKind;
+    // A noun with its own observation or consequence starts a report, even
+    // when a location separates it from the verb ("on the primary adapter").
+    const string IndependentReport = "(?:" + IncidentModifierPhrase + @")?[ \t]+(?:" + ActiveImpact + "|" + Predicate + @"\b)";
+    const string ThresholdOutcome = @"[ \t]+" + VerbModifiers + @"(?:exceeded|triggered|tripped)\b";
     // Remove the whole setting value before looking for incident counts.
-    // "2 failures" can be a limit, but "2 timeout count=1" starts a new field.
+    // "5 faults was exceeded" describes the limit. "60 GPU crash detected"
+    // ends the setting at 60, as does a separate field like "timeout count=1".
     const string TimeUnit = @"(?:ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?|h|hours?)";
     const string ThresholdAmount = @"[0-9]+(?:\.[0-9]+)?(?:[ \t]*" + TimeUnit + "|" +
-        @"[ \t]+" + QualifiedNoun + "(?!" + StatusField + @"))?\b";
-    static readonly Regex ThresholdSetting = new(@"\b(" + ThresholdLabel + @")(?:(?:[ \t]+of[ \t]+|[ \t]*[:=][ \t]*)" +
+        @"[ \t]+(?>" + QualifiedNoun + ")(?!" + StatusField + "|(?!" + ThresholdOutcome + ")" + IndependentReport + @"))?\b";
+    // "Of" and parentheses introduce an explicit quantity. For assignments
+    // require an incident or standalone label so unrelated fields such as
+    // "frame limit=60" cannot absorb even a bare "GPU crash" after them.
+    const string IncidentLimit = @"(?:(?<![\w-][ \t-]+)|(?<=\b(?:" + IncidentNoun + "|" + HangSubject +
+        @"|an?|the)[ \t-]+))" + ThresholdLabel;
+    static readonly Regex ThresholdSetting = new(@"\b(" + ThresholdLabel + @"(?=[ \t]+of\b|[ \t]*\()|" +
+        IncidentLimit + @")(?:(?:[ \t]+of[ \t]+|[ \t]*[:=][ \t]*)" +
         ThresholdAmount + @"|[ \t]*\([ \t]*" + ThresholdAmount + @"[ \t]*\))",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     // Remove the allowance as a unit so a bare "failure" or "hang" cannot
@@ -394,7 +405,7 @@ public static class CrashTriage
     const string Allowance = @"(?:configure[ds]?[ \t]+(?:with|for)|(?:allow|tolerate|permit|ignore|accept|expect)s?|" +
         @"cap(?:ped)?[ \t]+at)" + OptionalUpperBound;
     // A later count with its own predicate starts a new report.
-    const string AllowedResult = CountedResult + "(?!" + IncidentLocation + @"[ \t]+(?:" + ActiveImpact + "|" + Predicate + @"\b))";
+    const string AllowedResult = "(?>" + CountedResult + ")(?!" + IndependentReport + ")";
     static readonly Regex HangAllowance = new(@"(?<=\b" + Allowance + @"[ \t]+)" + CountedResult +
         "(?:" + IncidentSeparator + AllowedResult + ")*",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -404,10 +415,12 @@ public static class CrashTriage
     const string PositiveResult = CountPrefix + PositiveCount + @"[ \t]+" + IncidentQualifier;
     const string TimeoutCount = "(?:timeout" + CountedField + @"|(?<!\b" + TimeoutSetting + ")(?:" +
         PositiveResult + @"timeouts?\b|(?:a|one)[ \t]+" + IncidentQualifier + @"timeout\b)(?!" + TimeoutDuration + "))";
-    // A comma can continue a list of results. Don't import a separate
-    // diagnostic ("1 error, login failed") from the next clause.
+    // A generic error can belong to the next clause ("1 error, login failed").
+    // A graphics failure in that clause still belongs to the monitor.
+    const string UnrelatedFailure = @"[0-9]+[ \t]+errors?[ \t]*,[ \t]*(?:(?!" + GraphicsContext +
+        @")[a-z][a-z0-9_-]*[ \t]+)+failed\b";
     const string ErrorCount = "(?:error" + CountedField + @"|(?:(?<![,;][ \t]*)|(?<=" + PreviousResult +
-        @"[ \t]*[,;][ \t]*)(?![0-9]+[ \t]+errors?[ \t]*,[ \t]*(?:[a-z][a-z0-9_-]*[ \t]+)+failed\b))(?:" +
+        @"[ \t]*[,;][ \t]*)(?!" + UnrelatedFailure + "))(?:" +
         PositiveResult + @"errors?\b|(?:an?|one)[ \t]+" + IncidentQualifier + @"error\b)(?!" + ThresholdKind + "))";
     const string UnrelatedAction = @"[ \t]+to[ \t]+(?:log[ \t]*in|sign[ \t]*in|authenticate|connect|reach|resolve|upload|download|sync|fetch|send)\b";
     const string PassiveReport = @"(?:[ \t]+(?!(?:and|or|but|then)\b)[a-z0-9_-]+){0,4}[ \t]+" +
@@ -478,8 +491,7 @@ public static class CrashTriage
         TimeoutCount + "|" + ErrorCount + "|" + HangOutcome + @")\b" +
         NotFeature + "(?!(?:" + IncidentModifierPhrase + ")?" + AbsentPredicate + ")";
     // A threshold name is a setting until the log reports a breach.
-    const string ThresholdBreach = ThresholdKind + @"[ \t]+" + VerbModifiers +
-        @"(?:exceeded|triggered|tripped)\b(?!" + AbsentPredicate + ")";
+    const string ThresholdBreach = ThresholdKind + ThresholdOutcome + "(?!" + AbsentPredicate + ")";
     const string GraphicsIncident = @"\b(?:crash(?:es)?|faults?|hangs?(?!" + HangMechanism + @")|hung|oom|" +
         MemoryFailure + @")\b(?:" + ThresholdBreach + "|(?!" + ThresholdKind + ")" + NotFeature + ")";
     // Suppress only the absent incident, not independent evidence in the same
@@ -646,7 +658,10 @@ public static class CrashTriage
         IncidentPredicate + "|" + SourceResult + "|" + HangOutcome + @")\b)[a-z0-9_][a-z0-9_-]*))";
     const string AbsentImpact = @"[ \t]+" + Auxiliary + ImpactVerb + @"[ \t]+by\b" +
         SourceWord + @"*(?:[ \t]+" + IncidentPredicate + @"\b)?";
-    const string AbsentList = "(?:" + ActiveObservation + AbsentCount + "|" + NegatedObservation + QualifiedIncident +
+    // A negated verb governs both objects of "detect a crash or a fault".
+    // Keep the separate count rule for "0 errors or a failure".
+    const string AbsentObjects = NegatedObservation + QualifiedIncident + "(?:" + Or + JoinedNoun + ")*";
+    const string AbsentList = "(?:" + ActiveObservation + AbsentCount + "|" + AbsentObjects +
         "|" + AbsentSubject + ")(?:" + ClosedList + ")?(?:" +
         ListEnd + @"|(?<!\b" + ResultNoun + @"),[ \t]*" + NoNewCount + ListedNoun +
         @")*(?:" + AbsentImpact + @"|[ \t]+" + IncidentPredicate + @"\b)?";

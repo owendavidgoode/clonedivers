@@ -127,6 +127,15 @@ internal static class CrashTriageTests
         void CheckIncident(string line, bool crash) =>
             CheckLog(Encoding.UTF8.GetBytes(line), [line], crash, $"GPU evidence {crash}: {line}");
 
+        CheckIncident("GPU: frame limit=60 GPU crash detected", true);
+        CheckIncident("GPU hang monitor configured to allow 0 errors, 1 GPU crash on the primary adapter caused a reset", true);
+        CheckIncident("GPU hang monitor detected 0 errors, 1 error, GPU recovery failed", true);
+        CheckIncident("GPU: did not detect either a crash or a page fault", false);
+        CheckIncident("GPU: frame limit=60 GPU crash was not detected", false);
+        CheckIncident("GPU hang monitor configured to allow 0 errors, 1 GPU crash on the primary adapter", false);
+        CheckIncident("GPU hang monitor detected 0 errors, 1 error, user login failed; GPU recovery enabled", false);
+        CheckIncident("GPU: did not detect either a crash or a page fault; DXGI_ERROR_DEVICE_HUNG", true);
+
         CheckIncident("GPU hang monitor reported up to 3 GPU failures per minute", true);
         CheckIncident("GPU hang monitor configured to allow 0 errors, 1 GPU crash caused a reset", true);
         CheckIncident("GPU hang monitor detected 0 errors, 1 error, user login failed", false);
@@ -1382,6 +1391,8 @@ internal static class CrashTriageTests
         {
             string name = qualifier + noun;
             string article = name == "error" ? "an" : "a";
+            Probe($"{monitor}configured with a fixed threshold of 2 {name}s", false);
+            Probe($"{monitor}configured with a maximum limit (2 {name}s)", false);
             foreach (string rate in new[] { "per minute", "during the session", "on adapter 0" })
             foreach (int amount in new[] { 0, 1, 3 })
             {
@@ -1458,6 +1469,37 @@ internal static class CrashTriageTests
         }
         foreach (string qualifier in qualifiers)
         {
+            foreach (string incident in new[] { "crash", "page fault", "hang" })
+            foreach (string location in new[] { "", " on GPU 1", " on the primary adapter",
+                         " during the current session", " at game startup" })
+            {
+                string subject = qualifier + incident + location;
+                foreach (string setting in new[] { "frame limit=60", "frame budget: 16.7", "render threshold=5" })
+                {
+                    string report = $"GPU: {setting} {subject}";
+                    Probe(report, true);
+                    Probe(report + " detected", true);
+                    Probe(report + " was observed", true);
+                    Probe(report + " caused a reset", true);
+                    Probe(report + " triggered a reset", true);
+                }
+                foreach (string setting in new[] { "configured to allow", "allows up to", "set to tolerate" })
+                foreach (string join in new[] { ", ", " and ", ", and ", " or " })
+                {
+                    string allowance = $"{monitor}{setting} 0 errors{join}1 {subject}";
+                    Probe(allowance, false);
+                    Probe(allowance + " was detected", true);
+                    Probe(allowance + " has caused a reset", true);
+                }
+            }
+            foreach (string verb in new[] { "did not detect", "didn't see", "never observed", "has not found" })
+            foreach (string either in new[] { "", "either " })
+            foreach (string second in new[] { "crash", "page fault", "hang", "failure" })
+            {
+                string list = $"GPU: {verb} {either}a crash or a {qualifier}{second}";
+                Probe(list, false);
+                Probe(list + "; GPU crash detected", true);
+            }
             foreach (string duration in new[] { "60", "60s", "60000ms" })
                 Probe($"{monitor}{qualifier}timeout={duration}", false);
             foreach (string plural in new[] { "", "s" })
@@ -1483,6 +1525,7 @@ internal static class CrashTriageTests
             Probe(threshold + " was not exceeded", false);
             Probe(threshold + " was exceeded=false", false);
             Probe(threshold + " was configured", false);
+            Probe(threshold + " was configured; GPU crash detected", true);
         }
         foreach (string action in new[] { "login", "user login", "account sign-in", "the network connection" })
         foreach (string separator in new[] { ", ", "; " })
@@ -1492,6 +1535,10 @@ internal static class CrashTriageTests
             Probe($"{previous}1 GPU error, {action} failed", true);
             Probe($"{previous}1 error, {action} failed; GPU crash detected", true);
         }
+        foreach (string action in new[] { "GPU recovery", "the GPU reset", "DRED initialization", "DX12 setup" })
+        foreach (string separator in new[] { ", ", "; " })
+        foreach (string count in new[] { "1 error", "2 errors" })
+            Probe($"{monitor}detected 0 errors{separator}{count}, {action} failed", true);
         foreach (string phrase in new[] { "on adapter 0", "during the current session", "under heavy load",
                      "at game startup", "at game launch", "at game shutdown", "at game exit", "in the last game run",
                      "during the game match", "during this game round", "at application startup", "at driver init",
