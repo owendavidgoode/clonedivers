@@ -276,26 +276,30 @@ public sealed class SquadReportClient
     {
         if (!key.AsSpan().ContainsAnyExceptInRange(' ', '~')) return IsSecretKeyName(key);
         var buffer = key.ToCharArray();
-        int end = StripTerminalEscapes(buffer);
+        int length = CompactKey(key, buffer, keepTerminal: true);
+        int end = StripTerminalEscapes(buffer.AsSpan(0, length));
         // A stray ESC before a letter can also look like a two-byte command.
         // Keep the control-only interpretation if it identifies a secret.
-        return MatchesSecretKey(buffer.AsSpan(0, end), buffer) ||
-            (end != key.Length && MatchesSecretKey(key, buffer));
+        if (IsSecretKeyName(buffer.AsSpan(0, end))) return true;
+        if (end == length) return false;
+        length = CompactKey(key, buffer, keepTerminal: false);
+        return IsSecretKeyName(buffer.AsSpan(0, length));
     }
 
-    static bool MatchesSecretKey(ReadOnlySpan<char> name, Span<char> buffer)
+    static int CompactKey(ReadOnlySpan<char> name, Span<char> buffer, bool keepTerminal)
     {
         int length = 0;
         foreach (var rune in name.EnumerateRunes())
         {
-            if (Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format or
-                UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark) continue;
+            if (!(keepTerminal && IsTerminalControl(rune.Value)) &&
+                Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format or
+                    UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark) continue;
             // Default-ignorable Hangul fillers and reserved code points outside those categories.
             if (rune.Value is 0x115F or 0x1160 or 0x3164 or 0xFFA0 or 0x2065 or
                 (>= 0xFFF0 and <= 0xFFF8) or (>= 0xE0000 and <= 0xE0FFF)) continue;
             length += rune.EncodeToUtf16(buffer[length..]);
         }
-        return IsSecretKeyName(buffer[..length]);
+        return length;
     }
 
     internal static bool IsSecretKeyName(ReadOnlySpan<char> key)
@@ -850,6 +854,9 @@ public sealed class SquadReportClient
     static readonly Regex CommandOption = new(@"\A(?:--?|/)[a-zA-Z0-9_](?:[a-zA-Z0-9_.]|-(?!-))*[ \t]+(?![\s=:]|\z)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
+    static bool IsOptionBoundary(ReadOnlySpan<char> before) => before.IsEmpty ||
+        (!char.IsLetterOrDigit(before[^1]) && before[^1] is not ('_' or '-' or '.' or '/' or '\\'));
+
     static bool TryMatchPlainSecretAssignment(string text, int start, ref ContainerScanState scanState, out int keyEnd, out int valEnd, bool stopAtRawQuote = false, bool stopAtBsQuote = false, bool stopAtU0022Quote = false, bool afterAuthScheme = false, bool singleQuoted = false)
     {
         keyEnd = start + 1;
@@ -868,8 +875,7 @@ public sealed class SquadReportClient
         {
             // The key scanner includes '-' but leaves a Windows '/' prefix outside.
             int flag = start > 0 && text[start - 1] == '/' ? start - 1 : start;
-            if (flag > 0 && (char.IsLetterOrDigit(text[flag - 1]) ||
-                text[flag - 1] is '_' or '-' or '.' or '/' or '\\')) return false;
+            if (!IsOptionBoundary(text.AsSpan(0, flag))) return false;
             if (!CommandOption.IsMatch(text.AsSpan(flag))) return false;
             valStart = sep; // first non-whitespace character after the option
         }
@@ -3218,12 +3224,16 @@ public sealed class SquadReportClient
         return sb.ToString();
     }
 
+    static bool IsTerminalControl(int value) => value is '\x1B' or '\x07' or '\u0090' or '\u0098' or (>= '\u009B' and <= '\u009F');
+
     // Truncated OSC titles/clipboard data are private through end of line.
     // Other control strings need a terminator: ESC P may start Password.
-    static readonly Regex TerminalEscape = new(
-        @"(?:\x1B\[|\u009B)[0-?]*[ -/]*[@-~]|" +
+    static readonly Regex TerminalString = new(
         @"(?:\x1B\]|\u009D)[^\r\n\x07\x1B\u009C]*(?:\x07|\x1B\\|\u009C)?|" +
         @"(?:\x1B[PX^_]|\u0090|\u0098|\u009E|\u009F)[^\r\n\x07\x1B\u009C]*(?:\x07|\x1B\\|\u009C)|" +
+        @"[\x07\u0090\u0098\u009C-\u009F]", RegexOptions.NonBacktracking);
+    static readonly Regex TerminalEscape = new(
+        @"(?:\x1B\[|\u009B)[0-?]*[ -/]*[@-~]|\u009B|" +
         @"\x1B[!#$%()*+][\x20-\x2C/]*[0-~]",
         RegexOptions.NonBacktracking);
 
@@ -3280,7 +3290,18 @@ public sealed class SquadReportClient
         return starts[^1];
     }
 
-    static int ResolveEscapedToken(Span<char> token)
+    static int SkipOptionEscapes(ReadOnlySpan<char> text, int offset)
+    {
+        while (offset < text.Length && text[offset] == '\x1B')
+        {
+            offset++;
+            if (offset < text.Length && (char.IsAsciiLetterOrDigit(text[offset]) || text[offset] == '_'))
+                offset++;
+        }
+        return offset;
+    }
+
+    static int ResolveEscapedToken(Span<char> token, int flag, char following)
     {
         int end = token.Length, start = -1;
         string? match = null;
@@ -3292,8 +3313,18 @@ public sealed class SquadReportClient
             match = key;
         }
 
-        int used = 0, prefix = 0;
-        for (int i = 0; i < end; i++)
+        int used = 0, prefix = 0, from = 0;
+        // A literal short-command final before '--' would hide the option
+        // even though the token still ends in a recognized secret suffix.
+        char separator = end < token.Length ? token[end] : following;
+        if (flag >= 0 && flag < start && separator is '=' or ':' or ' ' or '\t')
+        {
+            int width = token[flag..].StartsWith("--") ? 2 : 1;
+            token.Slice(flag, width).CopyTo(token);
+            used = width;
+            from = SkipOptionEscapes(token[..start], flag + width);
+        }
+        for (int i = from; i < end; i++)
         {
             if (i == start) prefix = used;
             if (token[i] != '\x1B') token[used++] = token[i];
@@ -3308,39 +3339,43 @@ public sealed class SquadReportClient
         return used;
     }
 
-    static int StripTerminalEscapes(Span<char> text)
+    static int RemoveTerminalSequences(Span<char> text, Regex pattern)
     {
-        if (!text.ContainsAny("\x1B\u0090\u0098\u009B\u009D\u009E\u009F")) return text.Length;
-        // NUL padding can interrupt the introducer, parameters or terminator.
-        int nul = text.IndexOf('\0');
-        if (nul >= 0)
-        {
-            for (int i = nul + 1; i < text.Length; i++)
-                if (text[i] != '\0') text[nul++] = text[i];
-            text = text[..nul];
-        }
-        // Remove structured sequences before inspecting ambiguous ESC + word
-        // bytes. Otherwise a following color reset hides the end of the key.
         int start = 0, used = 0;
-        foreach (var match in TerminalEscape.EnumerateMatches(text))
+        foreach (var match in pattern.EnumerateMatches(text))
         {
             text[start..match.Index].CopyTo(text[used..]);
             used += match.Index - start;
             start = match.Index + match.Length;
         }
         text[start..].CopyTo(text[used..]);
-        text = text[..(used + text.Length - start)];
-        start = used = 0;
+        return used + text.Length - start;
+    }
+
+    static int StripTerminalEscapes(Span<char> text)
+    {
+        // Preserve BEL/ST long enough to terminate strings, then remove any
+        // stray controls before they can split CSI sequences or key tokens.
+        if (!text.ContainsAny("\x1B\x07\u0090\u0098\u009B\u009C\u009D\u009E\u009F")) return text.Length;
+        text = text[..RemoveTerminalSequences(text, TerminalString)];
+        if (!text.ContainsAny('\x1B', '\u009B')) return text.Length;
+        text = text[..RemoveTerminalSequences(text, TerminalEscape)];
+        int start = 0, used = 0;
         int offset;
         while ((offset = text[start..].IndexOf('\x1B')) >= 0)
         {
             int first = start + offset, end = first;
             while (first > start && IsTokenChar(text[first - 1])) first--;
+            if (first > start && text[first - 1] == '/') first--;
             text[start..first].CopyTo(text[used..]);
             used += first - start;
+            int flag = SkipOptionEscapes(text, first);
+            if (flag >= text.Length || text[flag] is not ('-' or '/') || !IsOptionBoundary(text[..used]))
+                flag = -1;
+            if (flag > end && text[flag] == '/') end = flag + 1;
             while (end < text.Length && (IsTokenChar(text[end]) || text[end] == '\x1B'))
                 end = text[end] == '\x1B' ? EscapeEnd(text, end) : end + 1;
-            int length = ResolveEscapedToken(text[first..end]);
+            int length = ResolveEscapedToken(text[first..end], flag - first, end < text.Length ? text[end] : '\0');
             text.Slice(first, length).CopyTo(text[used..]);
             used += length;
             start = end;
@@ -3354,7 +3389,6 @@ public sealed class SquadReportClient
     // Compact in place so log polling can reuse its pooled character buffer.
     internal static int CleanControls(Span<char> text, bool normalizeLines = false)
     {
-        text = text[..StripTerminalEscapes(text)];
         int used = 0;
         for (int i = 0; i < text.Length;)
         {
@@ -3369,12 +3403,12 @@ public sealed class SquadReportClient
                 rune = new Rune(' ');
 
             // Keep credentials and hex strings intact across non-separator controls.
-            if (rune.Value is not ('\r' or '\n' or '\t') &&
+            if (rune.Value is not ('\r' or '\n' or '\t') && !IsTerminalControl(rune.Value) &&
                 Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format)
                 continue;
             used += rune.EncodeToUtf16(text[used..]);
         }
-        return used;
+        return StripTerminalEscapes(text[..used]);
     }
 
     internal static string CleanControls(string value, bool normalizeLines = false)

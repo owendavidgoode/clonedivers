@@ -325,6 +325,12 @@ internal static class SanitizerControlFixtures
 {
     static IEnumerable<string> DecoratedKeys()
     {
+        foreach (string invisible in new[] { "\u200c", "\u200b", "\u200d", "\ufeff", "\u00ad", "\U000E0001",
+                     "\0", "\u0001", "\u0007", "\u007f", "\u0081", "\u009c", "\u009f" })
+        {
+            yield return "tok\u001b7e" + invisible + "n";
+            yield return "tok\u001b" + invisible + "[31men";
+        }
         foreach (string name in new[] { "tok\u001b$Ben", "tok\u001b$(Cen", "se\u001bc\u001bMret",
             "tok\u001b-Aen", "tok\u001b..Aen", "se\u001bM\u001bcret", "api\u001b-key\u001b7",
             "tok" + string.Concat(Enumerable.Repeat("\u001bM", 64)) + "en" })
@@ -408,6 +414,16 @@ internal static class SanitizerControlFixtures
         yield return ("status\u009d52;c;SampleVal", "status", "status");
         foreach (string name in DecoratedKeys())
             yield return (name + "=SampleVal", secret, secret);
+        foreach (string flag in new[] { "--", "-", "/" })
+        {
+            // Windows keeps the slash outside the masked key. Linux omits the whole line.
+            string masked = !linux && flag == "/" ? "/" + secret : secret;
+            foreach (string option in new[] { "\u001b7" + flag + "secret", flag + "\u001b7secret",
+                         "\u001b7\u001bM" + flag + "se\u001bc\u001bMret", "\u001b\u200c7" + flag + "secret",
+                         "\u001b7\u001b" + flag + "secret", "\u001b_" + flag + "secret" })
+                foreach (string separator in new[] { " ", "=", ":" })
+                    yield return (option + separator + "SampleVal", masked, masked);
+        }
         for (int i = 0; i < steam.Length; i++)
             yield return ("id=" + steam.Insert(i, "\u001b"), "id=" + id, "id=" + id);
         for (int i = 0; i < hex.Length; i++)
@@ -452,6 +468,7 @@ internal static class SanitizerControlFixtures
             ("se\u001bc\u001bMret\u001b:SampleVal", secret),
             ("se\u001bc\u001bMret\u001b=SampleVal", secret),
             ("--se\u001bc\u001bMret\u001b SampleVal", secret),
+            ("\u001b7--secret\u001b SampleVal", secret),
             ("--to\u001bk\u001b7\u001b(Ben SampleVal", secret),
             ("id=\u001b7\u001b81234", "id=781234"),
             ("to\u001bken\u001b:SampleVal", secret),

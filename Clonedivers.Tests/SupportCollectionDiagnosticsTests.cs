@@ -281,6 +281,7 @@ static class SupportCollectionDiagnosticsTests
             "GPU: 0 crashes", "GPU 0 crash not detected", "DRED: no GPU 0 page fault detected",
             "GPU crash: not detected", "DRED: page fault: not detected", "GPU crash - not found",
             "DRED: page fault = not found", "GPU crash, never seen", "GPU crash: no", "GPU crash - none",
+            "DRED: page fault: none", "GPU crash: no; telemetry active",
             "DRED: page fault = false", "GPU crash, n/a", "GPU crash false", "GPU crash count: not reported",
             "GPU crash report available", "DX12: GPU crash reporting supported", "DX12: using default adapter" })
         {
@@ -328,6 +329,11 @@ static class SupportCollectionDiagnosticsTests
             "DRED: no page fault detected; DXGI_ERROR_DEVICE_HUNG", "GPU crash not detected; GPU 0 crash detected",
             "DRED: page fault: false; DX12: GPU crash dump written to logs",
             "GPU crash: not detected; DXGI_ERROR_DEVICE_HUNG", "DRED: page fault - not found; GPU 0 crash detected",
+            "GPU crash detected, no dump available", "DRED: page fault detected, no breadcrumbs available",
+            "GPU crash occurred; no dump", "GPU crash detected: no dump available",
+            "GPU crash found, not recorded", "DRED: page fault observed, none saved",
+            "GPU crash triggered, no telemetry", "GPU crash dump captured, no report",
+            "GPU crash dump written, no file available", "GPU crash dump saved, no trace",
             "DRED: page fault count: 0; DXGI_ERROR_DEVICE_HUNG", "GPU: no crash detected; GPU crash detected",
             "DRED: no page fault detected\nDX12: GPU crash dump written to logs",
             "DX12: GPU crash dumps enabled; DXGI_ERROR_DEVICE_HUNG", "DX12: GPU crash reporting initialized; GPU crash detected" })

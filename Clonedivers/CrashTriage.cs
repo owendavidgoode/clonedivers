@@ -166,12 +166,18 @@ public static class CrashTriage
     // In "GPU 0 crash", 0 identifies hardware. In "GPU: 0 crashes" it counts events.
     const string IndexPrefix = @"\b(?:gpu|adapter|device|card|node|queue|engine|display|index|slot|id)[ \t]+#?";
     const string IncidentVerb = @"(?:detected|found|observed|present|recorded|occurred|reported|seen)";
-    const string StatusSeparator = @"(?:[ \t]*[:=,-][ \t]*|[ \t]+)";
+    const string StatusSeparator = @"(?:[ \t]*[:=-][ \t]*|[ \t]+)";
+    const string NegativeStatus = @"(?:(?:(?:was|is)[ \t]+)?(?:not|never)[ \t]+" + IncidentVerb + @"|0+|none|zero|false|null|n/a)";
+    const string StatusEnd = @"(?=[ \t]*(?:$|[\r\n,;.!?)\]}]))";
     static readonly Regex AbsentIncident = new(
         @"\b(?:no|none|zero|without|(?<!\.|" + IndexPrefix + @")0+)[ \t]+" +
         @"(?:(?:a|any|GPU|DRED|DX12|D3D12|device|" + IndexPrefix + @"[0-9]+)[ \t]+){0,3}" + IncidentName + @"\b|" +
-        @"\b" + IncidentName + @"\b(?:[ \t]+(?:count|total|events?|" + IncidentVerb + @"))?" + StatusSeparator +
-        @"(?:(?:(?:was|is)[ \t]+)?(?:not|never)[ \t]+" + IncidentVerb + @"|0+|no|none|zero|false|null|n/a)\b",
+        // "detected: 0" is a counter. "detected, no dump" confirms a crash.
+        @"\b" + IncidentName + @"\b(?:[ \t]+" + IncidentVerb + @"[ \t]*[:=][ \t]*0+|" +
+        @"(?:[ \t]+(?:count|total|events?))?(?:" + StatusSeparator + NegativeStatus +
+        @"|[ \t]*[:=][ \t]*no" + StatusEnd +
+        // A comma can introduce a complete status cell ("crash, never seen").
+        @"|[ \t]*,[ \t]*" + NegativeStatus + StatusEnd + @"))\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     static bool HasIncident(Regex pattern, string text)
