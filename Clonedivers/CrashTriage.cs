@@ -382,7 +382,7 @@ public static class CrashTriage
     // A separate prose clause ("1 error, login failed") needs its own
     // observation. Named counters can follow a comma directly.
     const string ErrorCount = "(?:error" + CountedField + @"|(?<![,;][ \t]*)(?:" + CountPrefix + PositiveCount +
-        @"[ \t]+errors?\b|(?:an|one)[ \t]+error\b))";
+        @"[ \t]+errors?\b|(?:an|one)[ \t]+error\b)(?![ \t-]+(?:threshold|limit|budget|tolerance)s?\b))";
     const string UnrelatedAction = @"[ \t]+to[ \t]+(?:log[ \t]*in|sign[ \t]*in|authenticate|connect|reach|resolve|upload|download|sync|fetch|send)\b";
     const string PassiveReport = @"(?:[ \t]+(?!(?:and|or|but|then)\b)[a-z0-9_-]+){0,4}[ \t]+" +
         @"(?:was|were|is|are|has[ \t]+been|have[ \t]+been)[ \t]+" + ObservationVerb + @"\b";
@@ -393,9 +393,10 @@ public static class CrashTriage
     const string VerbModifiers = @"(?>(?:(?:it|was|is|were|are|has|have|had|been|got|became|eventually|later|" +
         @"subsequently|immediately|soon|finally|unexpectedly|repeatedly|quickly|suddenly|still|already|again|ultimately|shortly)[ \t]+)*)";
     const string JoinedOutcome = OutcomeJoin + VerbModifiers + HangOutcome + @"\b";
-    // After an unrelated predicate such as "enabled", require a new
-    // observation. Empty observations may already have been stripped.
-    const string CounterContext = @"(?<=(?:[,;:]|" + HangSubject + "|" + CounterField + @")[ \t]*|" + CounterJoin + ")";
+    // Removing "detected 0 errors" can leave a device index immediately
+    // before the next counter. Use the same index syntax as CountPrefix.
+    const string CounterContext = @"(?<=(?:[,;:]|" + HangSubject + "|" + CounterField + "|" +
+        IndexPrefix + @"[0-9]+)[ \t]*|" + CounterJoin + ")";
     const string JoinedCounter = "(?:" + CounterJoin + VerbModifiers + ActiveObservation + "|" +
         CounterContext + CounterJoin + VerbModifiers + ")";
     const string CounterTail = @"(?:[ \t]*[,;]|[ \t]+(?:" + JoinedCounter + HangCount + "|" + JoinedOutcome + "))";
@@ -498,8 +499,11 @@ public static class CrashTriage
         "|(?:" + ActiveObservation + @")?(?:(?:an?|one)[ \t]+)?" + IncidentNoun + @"-free)\b";
     // In a recovery summary, errors are inputs when the recovery itself
     // reports zero failures. An explicit observation remains independent.
-    const string SuccessfulRecovery = @"(?<=\bhang[ \t-]+recovery[ \t]+)errors[ \t]*[:=][ \t]*[0-9]+" +
-        @"(?:[ \t]*,[ \t]*|[ \t]+)failures?\b" + NegativeStatus + @"\b";
+    const string RecoveryErrors = @"errors[ \t]*[:=][ \t]*[0-9]+\b(?!\.[0-9])";
+    const string NoFailures = @"failures?\b" + NegativeStatus + @"\b";
+    const string FieldSeparator = @"(?:[ \t]*,[ \t]*|[ \t]+)";
+    const string SuccessfulRecovery = @"(?<=\bhang[ \t-]+recovery(?:[ \t]*:[ \t]*|[ \t]+))(?:" +
+        RecoveryErrors + FieldSeparator + NoFailures + "|" + NoFailures + FieldSeparator + RecoveryErrors + ")";
     const string AbsentCount = @"(?:(?:no|none|zero|neither)[ \t]+" + QualifiedIncident + "|" + ZeroIncidents + ")";
     // "Found no issues" already has a verb. A following "and ... were
     // recorded" starts a separate report, unlike "no issues and hangs were recorded".

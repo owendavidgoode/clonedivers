@@ -582,6 +582,37 @@ internal static class CrashTriageTests
         CheckIncident("GPU hang monitor detected a failure to log in; GPU crash detected", true);
         CheckIncident(reportPrefix + " and a failure to recover the GPU", true);
 
+        foreach (string index in new[] { "adapter 0", "adapter=0", "adapter: 1", "device #2", "GPU 0", "queue-3" })
+        {
+            string monitor = $"GPU hang monitor on {index} detected 0 errors and ";
+            CheckIncident(monitor + "1 failure", true);
+            CheckIncident(monitor + "a timeout", true);
+            CheckIncident(monitor + "0 failures", false);
+            CheckIncident(monitor + "login failed", false);
+        }
+
+        foreach (string heading in new[] { "GPU hang recovery ", "GPU hang recovery: ", "GPU hang recovery:", "GPU hang recovery :\t" })
+        foreach (string separator in new[] { ", ", ",", "\t" })
+        {
+            CheckIncident(heading + "errors=2" + separator + "failures=0", false);
+            CheckIncident(heading + "failures=0" + separator + "errors=2", false);
+            CheckIncident(heading + "failures: 00" + separator + "errors: 2", false);
+            CheckIncident(heading + "errors=2" + separator + "failures=1", true);
+            CheckIncident(heading + "failures=1" + separator + "errors=2", true);
+            CheckIncident(heading + "failures=0" + separator + "errors=2; DXGI_ERROR_DEVICE_HUNG", true);
+        }
+        CheckIncident("GPU hang recovery: reported errors=2, failures=0", true);
+        CheckIncident("GPU hang monitor: failures=0, errors=2", true);
+
+        foreach (string setting in new[] { "configured with an error threshold of 5", "using an error limit of 10",
+                     "with a 1 error threshold", "configured with one error threshold", "with an error-threshold of 2" })
+        {
+            CheckIncident("GPU hang monitor " + setting, false);
+            CheckIncident("GPU hang monitor " + setting + "; GPU crash detected", true);
+        }
+        CheckIncident("GPU hang monitor error threshold exceeded", true);
+        CheckIncident("GPU hang monitor configured with an error threshold of 5 and reported an error", true);
+
         foreach (string join in new[] { ", or ", " or ", ", and ", " and " })
         foreach (string qualifier in new[] { "other", "any other", "other GPU" })
         {
