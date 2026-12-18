@@ -3463,11 +3463,10 @@ public sealed class SquadReportClient
         return end;
     }
 
-    static int QualifierStart(ReadOnlySpan<char> prefix)
+    static int QualifierStart(ReadOnlySpan<char> prefix, Span<char> name)
     {
         // Read only the component adjoining the separator. Ignore the same
         // decorations as in the suffix, without enumerating escape combinations.
-        Span<char> name = prefix.Length <= 128 ? stackalloc char[prefix.Length] : new char[prefix.Length];
         int start = prefix.Length, used = name.Length;
         // A version belongs to the qualifier (OAuth2), never to a separate
         // filename after ESC SP. Otherwise retain ambiguous short commands
@@ -3503,19 +3502,22 @@ public sealed class SquadReportClient
 
     // Work backwards from the actual suffix. Never bridge arbitrary text
     // (e.g. "23." in "--file ESC 123.ticket") to reach a later match.
-    static int SplitKeyStart(ReadOnlySpan<char> prefix, bool option)
+    static int SplitKeyStart(ReadOnlySpan<char> prefix, bool option, Span<char> scratch)
     {
-        int right = BeforeOptionEscapes(prefix);
-        if (right == 0) return option ? 0 : prefix.Length; // '/' lies outside the token.
-        if (prefix[right - 1] is '-' or '_' or '.')
+        // Consume only contiguous recognized components (e.g. oauth2-client).
+        // Reuse the suffix buffer rather than allocating each shrinking prefix.
+        while (!prefix.IsEmpty)
         {
-            int qualifier = QualifierStart(prefix[..(right - 1)]);
-            return qualifier >= 0 ? qualifier : right;
+            int right = BeforeOptionEscapes(prefix);
+            if (right == 0) return option ? 0 : prefix.Length; // '/' lies outside the token.
+            bool separator = prefix[right - 1] is '-' or '_' or '.';
+            // ESC _ can also be a bare ESC before a literal key separator.
+            if (!separator && prefix[right..].IndexOf("\x1B_") < 0) break;
+            int start = QualifierStart(prefix[..(separator ? right - 1 : right)], scratch);
+            if (start < 0) return separator ? right : prefix.Length;
+            prefix = prefix[..start];
         }
-        // ESC _ can also be a bare ESC before a literal key separator.
-        if (prefix[right..].IndexOf("\x1B_") < 0) return prefix.Length;
-        int start = QualifierStart(prefix[..right]);
-        return start >= 0 ? start : prefix.Length;
+        return prefix.Length;
     }
 
     // Delay joining incomplete fragments until they form a credential. Each
@@ -3549,7 +3551,7 @@ public sealed class SquadReportClient
             // A qualifier can itself be a credential ("--secret ESC B-token").
             // Give the next fragment a chance to complete the compound name.
             if (match >= 0 && option && tail < word.Length && word[tail] is '-' or '_' or '.' &&
-                QualifierStart(word[raw..boundary]) >= 0)
+                QualifierStart(word[raw..boundary], buffer) >= 0)
             {
                 states.Fill(-1);
                 match = -1;
@@ -3573,7 +3575,7 @@ public sealed class SquadReportClient
                         i += width;
                     }
                 }
-                int joinFrom = key ? pending + SplitKeyStart(word[pending..match], option) : boundary;
+                int joinFrom = key ? pending + SplitKeyStart(word[pending..match], option, buffer) : boundary;
                 // Only discard decoration before a confirmed leading flag. A
                 // designation after an ordinary option still separates its argument.
                 int first = key && option ? optionStart : pending;

@@ -64,10 +64,22 @@ public static class CrashTriage
 
     static bool HasAsciiLine(ReadOnlySpan<byte> sample, bool alignedBreak)
     {
-        int run = 0;
-        bool separator = false;
+        int run = 0, wordLength = 0, words = 0;
+        bool separator = false, afterBreak = false;
         foreach (byte b in sample)
         {
+            // Two words after a line break are stronger than a printable
+            // fragment. Ignore isolated printable bytes inside CJK units.
+            if (afterBreak && b is 9 or >= 32 and <= 126)
+            {
+                wordLength = char.IsAsciiLetterOrDigit((char)b) ? wordLength + 1 : 0;
+                if (wordLength == 2 && ++words == 2) return true;
+            }
+            else
+            {
+                afterBreak = b is 10 or 13;
+                wordLength = words = 0;
+            }
             if (b is >= 32 and <= 126)
             {
                 separator |= b is 32 or (byte)'_';
@@ -263,7 +275,10 @@ public static class CrashTriage
     const string QualifiedIncident = IncidentQualifier + IncidentName + @"\b";
     const string Coordination = @"(?:or|nor|and)[ \t]+";
     const string IncidentSeparator = @"(?:,[ \t]*(?:" + Coordination + @")?|[ \t]+" + Coordination + ")";
-    const string MoreIncidents = "(?:" + IncidentSeparator + QualifiedIncident + ")*";
+    // A bare comma can group nouns, but a standalone diagnosis needs an
+    // explicit conjunction to share the following incident's predicate.
+    const string PredicateSubject = "(?:(?:" + IncidentNoun + @"\b,[ \t]*|" + IncidentName +
+        @"\b(?:,[ \t]*|[ \t]+)" + Coordination + ")" + IncidentQualifier + ")*" + IncidentName;
     // After a bare comma only continue a list of nouns. A diagnostic code
     // or an incident with its own predicate starts independent evidence.
     const string ListedNoun = IncidentQualifier + IncidentNoun + @"\b" +
@@ -277,7 +292,7 @@ public static class CrashTriage
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     static readonly Regex NegativePredicate = new(
         // A predicate takes an explicit value. "detected, no dump" is affirmative.
-        @"\b" + IncidentName + @"\b" + MoreIncidents + @"(?:[ \t]+" + IncidentVerb + @"[ \t]*[:=][ \t]*" + NegativeValue + "|" +
+        @"\b" + PredicateSubject + @"\b(?:[ \t]+" + IncidentVerb + @"[ \t]*[:=][ \t]*" + NegativeValue + "|" +
         @"(?:[ \t]+(?:count|total|events?))?(?:(?:[ \t]*[:=-][ \t]*|[ \t]+)(?:" + NegatedVerb + "|" + NegativeValue +
         @")|[ \t]*,[ \t]*(?:" + NegatedVerb + StatusEnd + "|" + NegativeValue + @")))\b",
         RegexOptions.RightToLeft | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);

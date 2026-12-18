@@ -522,6 +522,20 @@ internal static class SanitizerControlFixtures
             string prose = $"--format{mark} e-ticket ready";
             yield return ($"--format{mark}\u001b e-ticket ready", prose, prose);
         }
+        foreach (string first in new[] { "-", "_", "." })
+        foreach (string second in new[] { "-", "_", "." })
+        {
+            foreach (string split in new[] { $"oauth2\u001b B{first}client{second}secret",
+                         $"OAUTH2{first}\u001b 7client{second}secret",
+                         $"oauth2{first}client\u001b B{second}secret",
+                         $"oauth2\u001b B{first}cli\u001b7ent{second}\u034F\u001b Csecret",
+                         $"github\u001b B{first}oauth2{second}client\u001b C-secret" })
+                yield return ($"--{split} SampleVal", secret, secret);
+            string argument = $"B{first}client{second}ticket";
+            string expected = $"--format {argument} ready";
+            yield return ($"--format\u001b {argument} ready", expected, expected);
+        }
+        yield return ("--oauth2\u001b B-" + string.Concat(Enumerable.Repeat("client-", 256)) + "secret SampleVal", secret, secret);
         foreach (string split in new[] { "oauth2\u001b B_secret", "oauth2\u001b B-token", "OAUTH2\u001b B_\u001b7secret",
                      "oauth2\u001b B\u001b7_secret", "clien\u001bt\u001b B-secret", "client\u001b B\u001b_secret",
                      "client\u001b B-\u001b7secret", "client\u001b B_\u001bM\u001b7secret",

@@ -306,6 +306,10 @@ static class SupportCollectionDiagnosticsTests
             "GPU: no crash, hang, or page fault detected, no dump available",
             "GPU: no crash, page fault count: 0", "GPU: no crash, page fault not detected",
             "GPU: no crash, DXGI_ERROR_DEVICE_HUNG: false", "DRED: no crash, hang, page fault",
+            "GPU: DXGI_ERROR_DEVICE_HUNG: false, page fault count: 0",
+            "GPU: crash or DRED page fault not detected", "GPU: crash, hang, or GPU page fault count: 0",
+            "GPU: crash, page fault count: 0", "GPU: device removed: false, crash not detected",
+            "GPU: device removed or page fault not detected", "DRED: crash or device hung not detected",
             "GPU crash report available", "DX12: GPU crash reporting supported", "DX12: using default adapter" })
         {
             File.WriteAllText(console, config);
@@ -367,6 +371,16 @@ static class SupportCollectionDiagnosticsTests
                 CrashTriage.AnalyzeLastSession(root, null).Kind == CrashKind.OutOfVram,
                 $"UTF-8 crash line after interleaved NULs {JsonSerializer.Serialize(prefix)} at padding {pad}");
         }
+        foreach (string prefix in new[] { "A\0B\0C\0D\0E\0", "\0A\0B\0C\0D\0E", "A\0B\0C\0D\0E\0F\0G\0H\0" })
+        foreach (string line in new[] { "\nGPU OOM", "\r\nGPU OOM\r\n", "\rGPU\tOOM", "\nGPU OOM\nOK",
+                     "\nGPU:OOM", "\nGPU\t\tOOM", "\nGPU OOM\0" })
+        foreach (int pad in new[] { 0, 70001 })
+        {
+            File.WriteAllBytes(log, Encoding.UTF8.GetBytes(new string('\0', pad) + prefix + line));
+            check(CrashTriage.ReadBoundedModloaderEvidence(folder).Contains(line.Trim('\r', '\n', '\0').Split('\n')[0]) &&
+                  CrashTriage.AnalyzeLastSession(root, null).Kind == CrashKind.OutOfVram,
+                $"Short UTF-8 line {JsonSerializer.Serialize(line)} survives {JsonSerializer.Serialize(prefix)} at {pad}");
+        }
         foreach (var encoding in new Encoding[] { new UnicodeEncoding(false, false), new UnicodeEncoding(true, false) })
         {
             foreach (string header in new[] { "上海张三", "上海张三上海张三", "上海张三\r", "上海张三\n上海市" })
@@ -382,7 +396,8 @@ static class SupportCollectionDiagnosticsTests
             }
             foreach (string sample in new[] { "上海市\n上海市\nOK", "上海市\n東京都\n", "上海市", "上海市OK",
                          "上海\n上海\nOK", "上海市\n上海市\n", "東京都", "café", "Done", "上海张三\nOK",
-                         "上海市\r\n上海市\r\nOK", "上海市\nGPU crash detected", "東京都\n上海市" })
+                         "上海市\r\n上海市\r\nOK", "上海市\nGPU crash detected", "東京都\n上海市",
+                         "ABCDE\nGPU OOM", "上海张三\nGPU OOM", "ABCDE\n上海市\nOK" })
             {
                 File.WriteAllBytes(log, encoding.GetBytes(sample));
                 check(CrashTriage.ReadBoundedModloaderEvidence(folder).SequenceEqual(
@@ -408,6 +423,15 @@ static class SupportCollectionDiagnosticsTests
             check(CrashTriage.ReadBoundedModloaderTail(folder).First() == text[..40] &&
                 CrashTriage.AnalyzeLastSession(root, null).Kind == CrashKind.OutOfVram,
                 "BOM-less Latin-1 UTF-16 retains text and GPU diagnosis " + encoding.WebName);
+        }
+        foreach (string evidence in new[] { "DXGI_ERROR_DEVICE_HUNG", "DXGI_ERROR_DEVICE_REMOVED", "0x887A0005",
+                     "device removed", "out of video memory", "PageFaultVA", "E_OUTOFMEMORY", "GPU crash detected" })
+        foreach (string absent in new[] { "page fault count: 0", "crash not detected", "hang or page fault: none" })
+        {
+            string line = $"GPU: {evidence}, {absent}";
+            File.WriteAllText(log, line);
+            check(CrashTriage.AnalyzeLastSession(root, null).Kind == CrashKind.OutOfVram,
+                "Independent GPU evidence survives a trailing negative status " + line);
         }
         foreach (string fault in new[] { "GPU: no out of memory errors; DXGI_ERROR_DEVICE_HUNG", "GPU: out of memory",
             "GPU crash detected, page fault not detected", "GPU crash detected, no dump",
