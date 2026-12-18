@@ -1,6 +1,6 @@
-# Doubled Stratagems 0.1.5
+# Doubled Stratagems 0.1.6
 
-D11 and D12 mission stratagem bonuses and a two-column stratagem HUD for HellForge
+D11 and D12 mission stratagem bonuses and a single-column vertical stratagem HUD for HellForge
 SDK 20 and build 25480438. Difficulties 1-10 are untouched.
 
 This is a gameplay mod: every player in the lobby needs the same version. Turn it
@@ -20,9 +20,9 @@ native list unchanged.
 
 The HUD matches its type sequence against one remembered grant per peer (eight
 peers at most) and takes the longest match, so a teammate whose shorter list is a
-prefix of yours cannot change your layout. With Ctrl held, picks stack in Column 1
-under the mission grants. Dependent grants follow the picks in Column 1.
-The four bonuses form Column 2 and align with the last pick. With Ctrl released, revealed grants, picks and bonuses stack
+prefix of yours cannot change your layout. With Ctrl held, mission grants, player picks, the four bonuses and any dependent
+or objective grants stack vertically in a single column at the stock left margin.
+With Ctrl released, revealed grants, picks and bonuses stack
 continuously at the stock left margin in loadout order. The hook moves current
 widget positions only; the game owns animation endpoints, labels, icons and timers.
 

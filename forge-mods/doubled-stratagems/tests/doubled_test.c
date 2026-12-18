@@ -325,10 +325,9 @@ static void TestHud(void)
     {
         uintptr_t w=Card(i);
         if (i<3 || i>=12) CHECK(!memcmp((void*)w,before+(w-menu),STRIDE));
-        else if (i==11) CHECK(Current(i).x==403 && Current(i).y==-350);
         else {
             Point pos=Current(i);
-            CHECK(pos.x==(i<7 ? 403 : 615.5f) && pos.y==-150-50*(float)((i-3)%4));
+            CHECK(pos.x==403 && pos.y==-50*(float)i);
             CHECK(!memcmp((void*)(w+DISPLAY),before+(w-menu)+DISPLAY,sizeof(Entry)));
         }
     }
@@ -341,18 +340,18 @@ static void TestHud(void)
     MakeHud(4,0,200,0,0); Hud(menu,1,2,1); CHECK(!moved);
     MakeHud(4,0,NAN,50,0); Hud(menu,1,2,1); CHECK(!moved);
     MakeHud(1,0,270,-58,0);
-    /* Native SOS hidden: prefix=2, picks=1 -> col1_rows=3 (<4), so bonus_row0 clamps to 0. */
+    /* Native SOS hidden: prefix=2 (rows 0..1), pick=1 (row 2), bonuses=4 (rows 3..6), all at x=403. */
     widgets[FIRST+STRIDE+DISPLAY]=0;
     Anchors second={{403,-58},{0,-58}};
     memcpy((void*)(Card(2)+DISPLAY+offsetof(Entry,anchors)),&second,sizeof second);
     Hud(menu,1,2,1);
-    CHECK(moved==5 && Current(3).y==-116 && Current(4).y==0 && Current(6).y==-116 && Current(7).y==-174);
-    CHECK(Current(3).x==403 && Current(4).x==687.5f);
-    /* With prefix=5 and picks=1 -> col1_rows=6 -> bonus_row0=2 (flush bottom row 5 == -290). */
+    CHECK(moved==5 && Current(3).y==-116 && Current(4).y==-174 && Current(6).y==-290 && Current(7).y==-348);
+    CHECK(Current(3).x==403 && Current(4).x==403 && Current(7).x==403);
+    /* With prefix=5, pick=1 (row 5), bonuses=4 (rows 6..9), trailing=1 (row 10), all at x=403. */
     MakeHud(1,5,270,-58,0);
     Hud(menu,1,2,1);
-    CHECK(moved==6 && Current(5).y==-290 && Current(6).y==-116 && Current(9).y==-290 && Current(10).y==-348);
-    CHECK(Current(5).x==403 && Current(6).x==687.5f && Current(9).x==687.5f);
+    CHECK(moved==6 && Current(5).y==-290 && Current(6).y==-348 && Current(9).y==-522 && Current(10).y==-580);
+    CHECK(Current(5).x==403 && Current(6).x==403 && Current(9).x==403 && Current(10).x==403);
 }
 
 static void SetReveal(unsigned idx, float rev)
@@ -365,14 +364,12 @@ static void TestSlide(void)
     for (unsigned p=0; p<=4; ++p)
     for (int sign=-1; sign<=1; sign+=2)
     {
-        float step=sign*58.0f, tucked=sign<0 ? 0 : -403, pitch=270+14.5f;
+        float step=sign*58.0f, tucked=sign<0 ? 0 : -403;
         MakeHud(p,8,270,step,tucked);
         CHECK(sample.slots[4].type==HF_STRATAGEM_CALL_IN_DESTROYER);
         unsigned prefix=5;
         unsigned added = BUILD_CAP - (prefix + p);
         if (added > 4) added = 4;
-        unsigned col1_rows=prefix+p;
-        unsigned bonus_row0=col1_rows>=added ? col1_rows-added : 0;
         unsigned first=prefix, bonus=first+p, lastB=bonus+added-1;
         /* Five grants include Call In Star Destroyer. Four picks grant 3 bonuses (12 total). */
         SetReveal(0,1);
@@ -385,13 +382,11 @@ static void TestSlide(void)
         Hud((uintptr_t)widgets,1,2,0);
         CHECK(Current(lastB).x==403 && Current(lastB).y==2*step);
 
-        /* The last bonus shares its open row with the last pick (or grant). */
+        /* All rows stack monotonically in one vertical column without crossing. */
         SetReveal(bonus-1,1);
         for (int frame=0; frame<=32; ++frame)
         {
             float blend=(frame<=16 ? frame : 32-frame)/16.0f;
-            /* NativeHud is a stub. Restore the grant positions the original
-             * supplies at full open, where Layout leaves them untouched. */
             if (blend==1)
                 for (unsigned i=0; i<prefix; ++i)
                     memcpy((void*)(Card(i)+4),(void*)(Card(i)+DISPLAY+offsetof(Entry,anchors)),sizeof(Point));
@@ -399,13 +394,10 @@ static void TestSlide(void)
             for (unsigned i=0; i<bonus+added; ++i)
             {
                 Point pos=Current(i);
-                unsigned r=i<bonus ? i : bonus_row0+i-bonus;
                 unsigned closed=(i>0)+(i>=bonus)+(i>bonus+1);
-                float rows=fmaxf(0,2*blend-1);
-                float t=(i==0 || i==bonus-1 || i==bonus+1 || i==lastB) ? 1 : rows;
-                float x=403+(i>=bonus ? fminf(1,2*blend)*pitch : 0);
-                CHECK(pos.x==t*x+(1-t)*tucked);
-                CHECK(pos.y==step*(closed*(1-rows)+r*rows));
+                float t=(i==0 || i==bonus-1 || i==bonus+1 || i==lastB) ? 1.0f : blend;
+                CHECK(pos.x==t*403+(1-t)*tucked);
+                CHECK(pos.y==((1-blend)*(float)closed+blend*(float)i)*step);
             }
         }
         for (int f=0; f<=16; ++f)
@@ -435,18 +427,17 @@ static void TestTrailingGrant(void)
         Hud((uintptr_t)widgets,1,2,0);
         CHECK(Current(bonus-1).y==0 && Current(grant).y==-50 && Current(grant).x==403);
         Hud((uintptr_t)widgets,1,2,1);
-        CHECK(Current(grant).y==Current(bonus-1).y-50 && Current(grant).x==403);
+        CHECK(Current(grant).y==Current(bonus-1).y-250 && Current(grant).x==403);
         Hud((uintptr_t)widgets,1,2,0.5f);
-        CHECK(Current(grant).x==403 && Current(grant).y==-25*(float)(bonus+1));
+        CHECK(Current(grant).x==403 && Current(grant).y==-25*(float)(grant+1));
         SetReveal(bonus,1);
         for (int f=0; f<=16; ++f)
         {
             Hud((uintptr_t)widgets,1,2,f/16.0f);
             Point pick=Current(bonus-1), extra=Current(bonus), tail=Current(grant);
-            CHECK(tail.x==403 && pick.y-tail.y>=50);
-            CHECK(extra.x-pick.x>=200 || fabsf(extra.y-pick.y)>=50);
-            CHECK(extra.x-tail.x>=200 || fabsf(extra.y-tail.y)>=50);
-            if (f==12) CHECK(tail.y==-25*(float)(bonus+2));
+            CHECK(pick.x==403 && extra.x==403 && tail.x==403);
+            CHECK(pick.y-extra.y>=50 && extra.y-tail.y>=50);
+            if (f==12) CHECK(tail.y==(0.25f*2.0f+0.75f*(float)grant)*(-50.0f));
         }
     }
 }
@@ -473,7 +464,7 @@ static void TestPeerPlans(void)
     for (unsigned i=0; i<9; ++i) CHECK(sample.slots[i].type==local.slots[i].type);
     FillHud(200,-50,0);
     Hud(menu,1,2,1);
-    CHECK(moved==6 && Current(4).x==403 && Current(5).x==615.5f && Current(8).y==-200);
+    CHECK(moved==6 && Current(4).x==403 && Current(5).x==403 && Current(8).y==-400);
     sample=local;
     FillHud(200,-50,0);
     Hud(menu,1,2,1);
@@ -481,7 +472,7 @@ static void TestPeerPlans(void)
     for (unsigned i=3; i<11; ++i)
     {
         Point pos=Current(i);
-        CHECK(pos.x==(i<7 ? 403 : 615.5f) && pos.y==-150-50*(float)((i-3)%4));
+        CHECK(pos.x==403 && pos.y==-50*(float)i);
     }
     Picks(77,0);
     Reset();
@@ -595,14 +586,10 @@ static void TestMixedMissionObjectiveHeadroom(void)
     CHECK(sample.count==16 && !memcmp(sample.mid, "players[31].", 12));
     FillHud(240,-50,0);
     Hud((uintptr_t)widgets,1,2,1);
-    /* 5 prefix + 4 picks = 9 col1 rows; 2 bonuses align to rows 7..8 (-350, -400);
-     * 5 trailing native+objective entries stack at rows 9..13 (-450 .. -650) in col1. */
+    /* 5 prefix + 4 picks + 2 bonuses + 5 trailing native+objective entries stack at rows 0..15 in one column. */
     CHECK(moved==11);
-    CHECK(Current(8).x==403 && Current(8).y==-400);
-    CHECK(Current(9).x==655.5f && Current(9).y==-350);
-    CHECK(Current(10).x==655.5f && Current(10).y==-400);
-    CHECK(Current(11).x==403 && Current(11).y==-450);
-    CHECK(Current(15).x==403 && Current(15).y==-650);
+    for (unsigned i=5; i<16; ++i)
+        CHECK(Current(i).x==403 && Current(i).y==-50*(float)i);
 }
 
 static void TestMissionSoak(void)
@@ -661,7 +648,7 @@ int main(void)
     TestMixedMissionObjectiveHeadroom();
     TestMissionSoak();
     CHECK(diagnostics==4);
-    printf("PASS: %u checks, %zu pins, D1-D10 unchanged, D11/D12 bonuses and two-column HUD\n",
+    printf("PASS: %u checks, %zu pins, D1-D10 unchanged, D11/D12 bonuses and vertical HUD\n",
            checks, sizeof pins / sizeof *pins);
     return 0;
 }

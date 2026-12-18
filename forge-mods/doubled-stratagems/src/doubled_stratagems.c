@@ -1,4 +1,4 @@
-/* D11/D12 mission stratagem bonuses and two-column HUD for build 25480438.
+/* D11/D12 mission stratagem bonuses and single-column vertical HUD for build 25480438.
  * Use the SDK hook chain; never replace the mission grant site shared by HellForge and Chaos. */
 #include "hellforge_mod.h"
 #include "hellforge_content.h"
@@ -312,29 +312,18 @@ static int Grid(const Entry entries[MAX_SLOTS], unsigned count, const LayoutPlan
         plan->bonus - plan->start > 4 || plan->bonus + added > count) return 0;
     /* Native 1834DD0 skips inactive grants (e.g. SOS on a full squad). */
     unsigned prefix = 0;
-    float first = 0, step = 0;
+    float first = 0, step = 0, left = 0;
     for (unsigned i=0; i<plan->start; ++i)
     {
         const Entry* pe = &entries[i];
         if (!pe->visible) continue;
         if (!ValidPoint(pe->anchors.open) || !(pe->reveal >= 0 && pe->reveal <= 1)) return 0;
-        if (!prefix) first = pe->anchors.open.y;
+        if (!prefix) { first = pe->anchors.open.y; left = pe->anchors.open.x; }
         if (prefix == 1) step = pe->anchors.open.y - first;
         ++prefix;
     }
     if (prefix < 2 || !(fabsf(step) > 0 && fabsf(step) < 1024)) return 0;
-    float pitch = width + fabsf(step) * 0.25f;
-    unsigned picks = plan->bonus - plan->start;
-    unsigned col1_rows = prefix + picks;
-    unsigned bonus_row0 = (col1_rows >= added) ? (col1_rows - added) : 0;
-    float left = entries[plan->start].anchors.open.x;
-    /* Separate revealed bonuses horizontally before their rows cross picks.
-     * Reverse the same path on close. Native cooldown reveals still work at rest. */
-    int separate = 0;
-    for (unsigned i=plan->bonus; i<plan->bonus+added; ++i)
-        if (entries[i].reveal > 0) separate = 1;
-    float spread = separate ? fminf(1, 2*blend) : blend;
-    float rows = separate ? fmaxf(0, 2*blend-1) : blend;
+    (void)width;
     float compact = 0;
     unsigned row = 0;
     for (unsigned i=0; i<count; ++i)
@@ -343,12 +332,10 @@ static int Grid(const Entry entries[MAX_SLOTS], unsigned count, const LayoutPlan
         if (!e->visible && (i < plan->start || i >= plan->bonus+added)) continue;
         if (!e->visible || !ValidPoint(e->anchors.open) || !ValidPoint(e->anchors.closed) ||
             !(e->reveal >= 0 && e->reveal <= 1)) return 0;
-        int bonus = i >= plan->bonus && i < plan->bonus+added;
-        unsigned openRow = bonus ? bonus_row0 + i - plan->bonus : row++;
-        float x = bonus ? left + spread*pitch : left;
-        float t = fmaxf(rows, e->reveal);
-        out[i].x = t*x + (1-t)*e->anchors.closed.x;
-        out[i].y = first + ((1-rows)*compact + rows*(float)openRow)*step;
+        unsigned openRow = row++;
+        float t = fmaxf(blend, e->reveal);
+        out[i].x = t*left + (1-t)*e->anchors.closed.x;
+        out[i].y = first + ((1-blend)*compact + blend*(float)openRow)*step;
         if (!ValidPoint(out[i])) return 0;
         compact += e->reveal;
     }
@@ -387,7 +374,7 @@ static void Layout(uintptr_t menu, float blend)
     if (!InterlockedExchange(&loggedHud, 1))
     {
         float stepY = plan.added > 1 ? (grid[plan.bonus+1].y - grid[plan.bonus].y) : 0.0f;
-        api->log(self, "two-column HUD first=%u bonus=%u added=%u width=%.2f step=%.2f", plan.start,
+        api->log(self, "vertical HUD first=%u bonus=%u added=%u width=%.2f step=%.2f", plan.start,
                  plan.bonus, plan.added, width, stepY);
     }
 }
@@ -422,7 +409,7 @@ static void Loaded(HfMod* mod, HfEvent event, void* user)
         goto off;
     }
     InterlockedExchange(&armed, 1);
-    api->set_status(mod, "D11/D12 mission bonuses and two-column HUD armed");
+    api->set_status(mod, "D11/D12 mission bonuses and vertical HUD armed");
     return;
 off:
     api->set_status(mod, "off: unverified code or unavailable hook");
