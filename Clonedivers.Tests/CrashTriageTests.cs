@@ -697,6 +697,10 @@ internal static class CrashTriageTests
             CheckIncident(first + "one crash on GPU 1", true);
             CheckIncident(first + "2 hangs on GPU 1", true);
             CheckIncident(first + "a fatal page fault on GPU 1 was not detected", false);
+            CheckIncident(first + "fatal page fault on GPU 1 has caused a reset", true);
+            CheckIncident(first + "fatal page faults on GPU 1 have triggered recovery", true);
+            CheckIncident(first + "fatal page fault on GPU 1 had already forced a restart", true);
+            CheckIncident(first + "fatal page fault on GPU 1 has not caused a reset", false);
             CheckIncident(first + "no hangs on GPU 1", false);
             CheckIncident("GPU hang monitor detected no hangs" + join + "an error", true);
         }
@@ -706,6 +710,38 @@ internal static class CrashTriageTests
                      "timed out", "tripped the watchdog", "corrupted memory", "stalled rendering", "blocked the queue" })
         foreach (string join in new[] { " and ", " or " })
             CheckIncident("GPU: no crash" + join + "fatal page fault on GPU 1 " + impact, true);
+
+        foreach (string attribution in new[] { "caused by the driver", "triggered by a shader", "produced by the GPU" })
+        {
+            string summary = $"no crashes or hangs {attribution} were detected";
+            CheckIncident("GPU: " + summary, false);
+            CheckIncident("GPU hang monitor: " + summary, false);
+            CheckIncident("GPU: " + summary + "; DXGI_ERROR_DEVICE_HUNG", true);
+            CheckIncident("GPU: " + summary + ", but a page fault caused a reset", true);
+        }
+        CheckIncident("GPU: no crashes or hangs have been caused by the driver", false);
+        CheckIncident("GPU hang monitor: no crashes or hangs were triggered by the driver", false);
+        CheckIncident("No crashes or hangs caused by the GPU were detected; page fault on adapter 1", true);
+        CheckIncident("GPU: no crashes or hangs caused by the driver and a fatal page fault was detected", true);
+        CheckIncident("GPU: no crashes or hangs caused the driver to reset", true);
+        CheckIncident("GPU: no crashes or hangs have caused a reset", true);
+        foreach (string negative in new[] { "has not been detected", "had never been observed",
+                     "has not yet been reported", "hasn't been recorded", "hasn’t been found" })
+        {
+            string clause = "a fatal page fault on GPU 1 " + negative;
+            CheckIncident("GPU: " + clause, false);
+            CheckIncident("GPU: no crash on GPU 0, and " + clause, false);
+            CheckIncident("GPU: 1 crash on GPU 0, and " + clause, true);
+            CheckIncident("GPU: no crash on GPU 0, and " + clause + "; DXGI_ERROR_DEVICE_RESET", true);
+        }
+        foreach (string negative in new[] { "have not been detected", "have never been seen", "hadn't been reported" })
+        {
+            CheckIncident("GPU: crashes or hangs " + negative, false);
+            CheckIncident("GPU: crashes on GPU 0 and page faults on GPU 1 " + negative, false);
+            CheckIncident("GPU: detected a crash on GPU 0 and page faults on GPU 1 " + negative, true);
+        }
+        CheckIncident("GPU: no crash on GPU 0, and a fatal page fault on GPU 1 has been detected", true);
+        CheckIncident("GPU: no crash on GPU 0, and a fatal page fault on GPU 1 has occurred", true);
 
         foreach (string verb in new[] { "detected", "found", "observed", "recorded", "reported", "saw" })
         {

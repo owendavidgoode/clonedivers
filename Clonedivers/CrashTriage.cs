@@ -455,7 +455,9 @@ public static class CrashTriage
     // A new field or coordinated clause ends a status value ("failures: 0 and login failed").
     const string FieldEnd = "(?:" + StatusEnd + @"|(?=[ \t]+(?:[a-z_][a-z0-9_.-]*[ \t]*=|" + CounterJoin + ")))";
     const string NegativeValue = NegativeScalar + FieldEnd;
-    const string NegatedVerb = Auxiliary + @"(?:not|never)[ \t]+" + PredicateVerb;
+    // Negation can precede "been" as well as follow it.
+    const string NegatedVerb = "(?:" + Auxiliary + @"(?:not|never)[ \t]+|" +
+        @"(?:has|have|had)(?:[ \t]+(?:not|never)|n['’]t)[ \t]+(?:yet[ \t]+)?been[ \t]+)" + PredicateVerb;
     const string IncidentQualifier = @"(?:(?:an?|any|other|fatal|critical|severe|unrecoverable|" +
         @"GPU|DRED|DX12|D3D12|device|" + IndexPrefix + @"[0-9]+)[ \t]+){0,3}";
     // Each noun in a shared observation may name its own device.
@@ -493,8 +495,11 @@ public static class CrashTriage
     // observation such as "no crash or page fault detected" remains negative.
     const string ImpactVerb = @"(?:caused|triggered|forced|produced|resulted|led|crashed|hung|reset|terminated|" +
         @"killed|aborted|exceeded|expired|timed|tripped|corrupted|stalled|blocked)";
-    const string JoinedNoun = "(?>" + QualifiedIncident + @")(?![ \t]+(?:" + CountLabel + "|" + ImpactVerb + @")\b|(?:[ \t]+" +
-        Predicate + ")?" + StatusField + ")";
+    // "has caused a reset" asserts an impact. "caused by the driver"
+    // describes the incidents covered by the same negative observation.
+    const string ActiveImpact = VerbModifiers + ImpactVerb + @"\b(?![ \t]+by\b)";
+    const string JoinedNoun = "(?>" + QualifiedIncident + @")(?![ \t]+(?:" + CountLabel + @"\b|" +
+        ActiveImpact + @")|(?:[ \t]+" + Predicate + ")?" + StatusField + ")";
     // "or/nor" closes a shared negative list, including standalone codes
     // like OOM that would be independent evidence after a bare comma.
     const string Or = @"(?:,[ \t]*|[ \t]+)(?:or|nor)[ \t]+";
@@ -502,7 +507,7 @@ public static class CrashTriage
     // "and" may close a plain noun series ("no crash, hang and page fault
     // found"), but a new subject with its own verb starts an affirmative clause.
     const string And = @"(?:,[ \t]*|[ \t]+)and[ \t]+";
-    const string NoNewCount = @"(?!(?:an?|one|[0-9]+)[ \t]+)";
+    const string NoNewCount = @"(?!an?[ \t]+)";
     const string SharedObservation = IncidentVerb + @"\b(?!" + StatusField + ")";
     // A qualified final noun shares the observation only in the plural.
     // "and DRED page fault detected" is an independent report.
@@ -549,10 +554,14 @@ public static class CrashTriage
     // recorded" starts a separate report, unlike "no issues and hangs were recorded".
     const string AbsentSubject = "(?:" + AbsentCount + @"|(?:without|not|never)[ \t]+" +
         QualifiedIncident + ")(?:" + NounSeries + "|" + SharedPair + ")?";
+    // Strip the passive action and its observation together. Retain the
+    // source ("by the GPU") as context for independent evidence on the line.
+    const string AbsentImpact = @"[ \t]+" + Auxiliary + ImpactVerb + @"[ \t]+by\b" +
+        @"(?:(?<location>(?:[ \t]+(?!(?:and|or|nor|but|then)\b)[a-z0-9_-]+){1,4})[ \t]+" + Auxiliary + IncidentVerb + @"\b)?";
     const string AbsentList = "(?:" + ActiveObservation + AbsentCount + "|" + NegatedObservation + QualifiedIncident +
         "|" + AbsentSubject + ")(?:" + ClosedList + ")?(?:" +
         ListEnd + @"|(?<!\b" + ResultNoun + @"),[ \t]*" + ListedNoun +
-        @")*(?:[ \t]+" + Auxiliary + IncidentVerb + @"\b)?";
+        @")*(?:" + AbsentImpact + @"|[ \t]+" + Auxiliary + IncidentVerb + @"\b)?";
     // Read outwards from the negation so a long affirmative list is not
     // scanned again at every noun. An intervening verb ends the list.
     static readonly Regex NegativePrefix = new(@"\b(?:" + EmptyObservation + "|" + SuccessfulRecovery + "|" +
