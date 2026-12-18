@@ -595,11 +595,11 @@ internal static class Milestone2Tests
                 (HellForgePreset.EmpireCameraPullback, "0.1.11") => "0.1.12",
                 (HellForgePreset.TitanfallWalkerHud, "0.1.11") => "0.1.12",
                 (HellForgePreset.StarWarsLocalization, "0.2.20") => "0.2.22",
-                (HellForgePreset.DedicatedMeleeSlot, "1.5.2-clonedivers.15") => "1.5.2-clonedivers.16",
-                (HellForgePreset.FasterCorpseCleanup, "1.0.6-clonedivers.18") => "1.0.6-clonedivers.19",
+                (HellForgePreset.DedicatedMeleeSlot, "1.5.2-clonedivers.15") => "1.5.2-clonedivers.17",
+                (HellForgePreset.FasterCorpseCleanup, "1.0.6-clonedivers.18") => "1.0.6-clonedivers.20",
                 (HellForgePreset.ChaosInvasions, "0.5.93") => "0.5.99",
                 (HellForgePreset.DoubledStratagems, "0.1.4") => "0.1.5",
-                ("local.heavy-seaf-presence", "1.2.0-clonedivers.39") => "1.2.0-clonedivers.40",
+                ("local.heavy-seaf-presence", "1.2.0-clonedivers.39") => "1.2.0-clonedivers.41",
                 _ => art.Version
             };
             check(rootEl.GetProperty("id").GetString() == id &&
