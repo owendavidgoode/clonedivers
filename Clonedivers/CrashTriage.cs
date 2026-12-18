@@ -356,8 +356,9 @@ public static class CrashTriage
     const string GraphicsError = @"(?:\bDXGI_ERROR_(?:DEVICE_(?:HUNG|REMOVED|RESET)|DRIVER_INTERNAL_ERROR)\b|0x887a00(?:05|06|07|20)(?![0-9a-f]))";
     // Exclude feature names locally, never the entire line. A completed dump
     // or another independent error on a configuration line is still evidence.
-    const string NotFeature = @"(?![ \t-]+(?:dumps?|report(?:s|ing)?|telemetry|handler|tracking|diagnostics|detection|" +
-        @"(?:auto[ \t-]?)?breadcrumbs?|extended[ \t]+data|feature)\b)" + NotFeatureState;
+    const string FeatureName = @"(?:dumps?|report(?:s|ing)?|telemetry|handler|tracking|diagnostics|detection|" +
+        @"(?:auto[ \t-]?)?breadcrumbs?|extended[ \t]+data|feature)";
+    const string NotFeature = @"(?![ \t-]+" + FeatureName + @"\b)" + NotFeatureState;
     const string PluralAuxiliary = @"(?:were|are|have[ \t]+been)[ \t]+";
     const string Auxiliary = @"(?:(?:was|is|has[ \t]+been)[ \t]+|" + PluralAuxiliary + ")?";
     const string CaptureVerb = @"(?:written|saved|created|captured|generated)";
@@ -382,7 +383,7 @@ public static class CrashTriage
     const string ThresholdName = @"(?:that[ \t]+)?(?:the[ \t]+)?" + QualifiedNoun + ThresholdKind;
     // A noun with its own observation or consequence starts a report, even
     // when a location separates it from the verb ("on the primary adapter").
-    const string IndependentReport = "(?:" + IncidentModifierPhrase + @")?[ \t]+(?:" + ActiveImpact + "|" + Predicate + @"\b)";
+    const string IndependentReport = PredicateModifier + @"[ \t]+(?:" + ActiveImpact + "|" + Predicate + @"\b)";
     const string ThresholdOutcome = @"[ \t]+" + VerbModifiers + @"(?:exceeded|triggered|tripped)\b";
     // Remove the whole setting value before looking for incident counts.
     // "5 faults was exceeded" describes the limit. "60 GPU crash detected"
@@ -470,7 +471,7 @@ public static class CrashTriage
         @"|[0-9]+(?:\.[0-9]+)?[ \t]*" +
         TimeUnit + @"\b|""[^""\r\n]+""|'[^'\r\n]+'|" +
         "(?:(?!" + FieldAssignment + ")|" + ModifierObject + ")" +
-        "(?!" + CountedResult + @"|(?:and|or|nor|but|then|" +
+        "(?!" + CountedResult + "|" + NegativeValue + @"|(?:with|and|or|nor|but|then|" +
         CountLabel + "|" + IncidentPredicate + "|" + IncidentType + "|" + HangOutcome + "|" + ImpactVerb +
         @")\b)[a-z0-9_]+(?:[.-][a-z0-9_]+)*)";
     const string IncidentModifierPhrase = "(?=" + ModifierStart + @")(?>(?:[ \t]+" + ModifierWord + ")+)";
@@ -573,7 +574,7 @@ public static class CrashTriage
     // "has caused a reset" asserts an impact. "caused by the driver"
     // describes the incidents covered by the same negative observation.
     const string ActiveImpact = VerbModifiers + ImpactVerb + @"\b(?![ \t]+by\b)";
-    const string JoinedNoun = "(?>" + QualifiedIncident + ")(?!(?:" + IncidentModifierPhrase + @")?(?:[ \t]+(?:" +
+    const string JoinedNoun = "(?>" + QualifiedIncident + ")(?!" + PredicateModifier + @"(?:[ \t]+(?:" +
         CountLabel + @"\b|" + ActiveImpact + @")|(?:[ \t]+" + Predicate + ")?" + StatusField + "))";
     // "or/nor" closes a shared negative list, including standalone codes
     // like OOM that would be independent evidence after a bare comma.
@@ -649,7 +650,7 @@ public static class CrashTriage
     const string SourceField = "(?:" + CountedResult + "|" + NotFailedCall +
         FieldAssignment + @"[ \t]*[^ \t\r\n,;|]+)";
     const string SourceFields = @"(?>(?:[ \t]+" + SourceField + "(?:" + IncidentModifierPhrase + ")?)*)";
-    const string SourceEnd = "(?<location>" + IncidentModifierPhrase + ")?(?=" + SourceFields +
+    const string SourceEnd = "(?<location>" + IncidentModifierPhrase + ")?(?:" + WithSetting + ")?(?=" + SourceFields +
         "(?:" + StatusEnd + "|" + NegativeStatus + @"\b|[ \t]+(?:" + CounterJoin + "|" + ResultNoun + StatusField +
         "|" + NotFailedCall + "(?:nor|" + IncidentPredicate + @")\b)))";
     const string SourceFiles = SourceFile + "(?:" + IncidentSeparator + "(?>" + SourceFile + ")" + SourceEnd + ")*";
@@ -698,12 +699,16 @@ public static class CrashTriage
     const string StatusSubject = "(?:" + Uncounted + @"(?<!\ban?[ \t]+" + BeforeNoun + ")(?:" + LocatedIncident + Or + "|" + LocatedNoun +
         "(?:" + And + @"|,[ \t]*)(?!" + IncidentQualifier + ResultNoun + @"\b" + IncidentLocation + ListStatus + "))" +
         IncidentQualifier + ")+" + LocatedIncident;
-    // After a modifier, a bare scalar may describe a setting ("with recovery
-    // disabled"). Don't split an index, numeric assignment or clock time
-    // when reading backwards from a possible negative predicate.
+    // "With" introduces a different subject. Only skip a complete setting
+    // before a later incident verdict. "With dump file not found" reports
+    // a missing file, whereas "during this session false" denies the crash.
+    const string WithSetting = @"[ \t]+with[ \t]+(?:(?:the|automatic|GPU|crash|hang|page|fault)[ \t-]+)*" +
+        "(?:" + FeatureName + @"|recovery|monitor(?:ing)?|logging)[ \t:=]+(?:(?:is|was|turned)[ \t]+)?(?:" +
+        FeatureState + @"|disabled|on|off|true|false)\b";
+    // Don't split an index or clock time when reading backwards from a status.
     const string PredicateModifier = "(?:(?<location>" + IncidentModifierPhrase +
-        @")(?![ \t]+" + NegativeScalar + @"\b|(?<=[0-9]):[0-9]{2}\b|(?<=" +
-        IndexLabel + ")" + IndexSeparator + @"[0-9]))?";
+        @")(?![ \t]+[0-9]|(?<=[0-9]):[0-9]{2}\b|(?<=" +
+        IndexLabel + ")" + IndexSeparator + @"[0-9]))?(?:" + WithSetting + ")?";
     static readonly Regex NegativePredicate = new(@"\b(?:" +
         PredicateSubject + PredicateModifier + SharedNegation + "|" + StatusSubject + PredicateModifier + ListStatus + "|" +
         "(?:" + ActiveObservation + ")?" + LocatedIncident + PredicateModifier + AbsentPredicate + ")",

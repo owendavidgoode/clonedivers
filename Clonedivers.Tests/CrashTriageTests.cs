@@ -127,6 +127,17 @@ internal static class CrashTriageTests
         void CheckIncident(string line, bool crash) =>
             CheckLog(Encoding.UTF8.GetBytes(line), [line], crash, $"GPU evidence {crash}: {line}");
 
+        CheckIncident("GPU: crash during the current session false", false);
+        CheckIncident("GPU: crash on GPU 0 with crash reporting disabled was not detected", false);
+        CheckIncident("GPU: crash on GPU 0 with dump file not found", true);
+        CheckIncident("GPU: crash during the current session false; page fault detected", true);
+        CheckIncident("GPU: crash on GPU 0 with crash reporting disabled was detected", true);
+        CheckIncident("GPU: crash with crash reporting disabled was not detected", false);
+        CheckIncident("GPU: crash on GPU 0 with crash dump not found", true);
+        CheckIncident("GPU hang timeout -- detected during the current session false", false);
+        CheckIncident("GPU hang timeout -- detected on GPU 0 with dump file not found", true);
+        CheckIncident("GPU hang monitor: no hangs caused by driver.dll or crash.dll on GPU 0 with recovery disabled", false);
+
         CheckIncident("GPU: crash at frame=0 caused a reset", true);
         CheckIncident("GPU: crash on GPU 0 with recovery disabled", true);
         CheckIncident("GPU: did not detect a crash, a hang, or a page fault on the primary adapter caused a reset", true);
@@ -1528,9 +1539,30 @@ internal static class CrashTriageTests
                     Probe(report + " count=0", false);
                 }
                 foreach (string place in new[] { "on GPU 0", "on the primary adapter", "during the current session" })
-                foreach (string feature in new[] { "recovery", "monitoring", "crash reporting" })
-                foreach (string state in new[] { "disabled", "off", "enabled" })
-                    Probe($"GPU: {qualifier}{incident} {place} with {feature} {state}", true);
+                {
+                    string report = $"GPU: {qualifier}{incident} {place}";
+                    foreach (string status in new[] { "false", "none", "no", "off", "disabled", "n/a" })
+                    {
+                        Probe($"{report} {status}", false);
+                        Probe($"{report} {status}; DXGI_ERROR_DEVICE_HUNG", true);
+                    }
+                    foreach (string feature in new[] { "recovery", "monitoring", "crash reporting", "crash dumps", "telemetry" })
+                    foreach (string state in new[] { "disabled", "off", "enabled" })
+                    {
+                        string configured = $"{report} with {feature} {state}";
+                        Probe(configured, true);
+                        Probe(configured + " was not detected", false);
+                        Probe(configured + " has not occurred", false);
+                        Probe(configured + " was detected", true);
+                        Probe(configured + " count=0", false);
+                        string subject = $"{qualifier}{incident} {place} with {feature} {state}";
+                        Probe($"GPU: did not detect a crash or a {subject} caused a reset", true);
+                        Probe($"{monitor}configured to allow 0 errors, 1 {subject} caused a reset", true);
+                    }
+                    foreach (string artifact in new[] { "dump file", "crash dump", "report", "log file" })
+                    foreach (string missing in new[] { "not found", "was not found", "not present", "not recorded" })
+                        Probe($"{report} with {artifact} {missing}", true);
+                }
             }
             foreach (string incident in new[] { "crash", "page fault", "hang" })
             foreach (string location in new[] { "", " on GPU 1", " on the primary adapter",
