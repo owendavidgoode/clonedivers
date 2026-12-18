@@ -224,6 +224,40 @@ internal static class AccountSyncTests
             files.All(f => File.ReadAllText(Path.Combine(recovery, f)) == "previous:" + f),
             "failed rollback keeps the previous snapshot outside disposable staging and reports its path");
         if (warned) File.Copy(Path.Combine(recovery, files[0]), first, true);
+
+        // Reuse the same attempt name so the existing recovery directory blocks relocation.
+        // A shared reader on the second temporary file forces a sharing violation after the first move.
+        locked.Create();
+        foreach (var file in files.Take(3)) File.Copy(Path.Combine(stage, file), Path.Combine(locked.FullName, file));
+        var retained = Path.Combine(locked.FullName, "previous-snapshot");
+        File.WriteAllText(obstruction, "busy");
+        File.SetAttributes(source, FileAttributes.ReadOnly);
+        IOException? failure = null;
+        try
+        {
+            using var reader = File.OpenRead(obstruction);
+            await HellForgeAccountSync.PromoteAsync(root, locked.FullName, Verify, default);
+        }
+        catch (IOException e) { failure = e; }
+        finally
+        {
+            File.SetAttributes(source, FileAttributes.Normal);
+            File.SetAttributes(first, FileAttributes.Normal);
+            File.Delete(obstruction);
+        }
+        check(failure?.InnerException is AggregateException { InnerExceptions.Count: 3 } errors &&
+            errors.InnerExceptions[0] is IOException write && HellForgeAccount.IsSharingViolation(write) &&
+            failure.Message.Contains(retained) && !failure.Message.Contains("unchanged") &&
+            File.ReadAllText(first) != "previous:" + files[0],
+            "failed publication, rollback and relocation report the retained backup rather than ordinary contention");
+        bool BackupIntact() => files.All(f => File.Exists(Path.Combine(retained, f)) &&
+            File.ReadAllText(Path.Combine(retained, f)) == "previous:" + f);
+        HellForgeAccountSync.CleanAttempts(snapshots, Path.Combine(root, "logs"), locked.Name, 0);
+        check(BackupIntact(), "immediate attempt cleanup preserves every unrecovered snapshot file");
+        if (Directory.Exists(locked.FullName)) Directory.SetLastWriteTimeUtc(locked.FullName, DateTime.UtcNow.AddDays(-2));
+        HellForgeAccountSync.CleanAttempts(snapshots, Path.Combine(root, "logs"), "clonedivers-sync-" + Guid.NewGuid().ToString("N"), 0);
+        check(BackupIntact(), "later stale-attempt pruning preserves the unresolved rollback backup");
+        File.Copy(Path.Combine(recovery, files[0]), first, true);
         var next = Path.Combine(snapshots, "clonedivers-sync-next"); Directory.CreateDirectory(next);
         foreach (var file in files.Take(3)) File.Copy(Path.Combine(stage, file), Path.Combine(next, file));
         var updates = new List<HellForgeAccountSync.Update>();

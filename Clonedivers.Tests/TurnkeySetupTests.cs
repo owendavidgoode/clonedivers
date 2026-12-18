@@ -962,11 +962,26 @@ internal static class TurnkeySetupTests
             SynchronizationContext.SetSynchronizationContext(null); // no message pump in this isolated fixture
             using (wiz)
             {
-                typeof(HellForgeSetupForm).GetField("step", fields)!.SetValue(wiz, Enum.ToObject(typeof(HellForgeSetupForm).GetNestedType("WizardStep", System.Reflection.BindingFlags.NonPublic)!, 4));
+                var step = typeof(HellForgeSetupForm).GetField("step", fields)!;
                 var nextBtn = (Button)typeof(HellForgeSetupForm).GetField("next", fields)!.GetValue(wiz)!;
                 var cancelBtn = (Button)typeof(HellForgeSetupForm).GetField("cancel", fields)!.GetValue(wiz)!;
                 var detailLbl = (Label)typeof(HellForgeSetupForm).GetField("detail", fields)!.GetValue(wiz)!;
 
+                step.SetValue(wiz, Enum.ToObject(step.FieldType, 2));
+                fake.StatusOverride = Task.FromCanceled<JsonElement>(new CancellationToken(true));
+                await wiz.ContinueAsync();
+                check(detailLbl.Text.Contains("Download paused") && nextBtn.Text == "RETRY GAME SETUP",
+                    "Step 2 cancellation offers game setup retry");
+                var gameStatus = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+                fake.StatusOverride = gameStatus.Task;
+                var gameRetry = wiz.ContinueAsync();
+                check(!gameRetry.IsCompleted && !nextBtn.Enabled && detailLbl.Text == "Checking HellForge and the game copy…",
+                    "Step 2 replaces the pause notice while the first retry status is still pending");
+                gameStatus.SetCanceled();
+                await gameRetry;
+                fake.StatusOverride = null;
+
+                step.SetValue(wiz, Enum.ToObject(step.FieldType, 4));
                 await wiz.PollAsync();
                 await wiz.PollAsync();
                 check(stageCalls == 1 && sawPauseEnabledDuringGameplayStage &&
@@ -974,7 +989,15 @@ internal static class TurnkeySetupTests
                     nextBtn.Text == "INSTALL PACK & FINISH" && cancelBtn.Enabled && cancelBtn.Text == "Close",
                     "Step 4 gameplay-stage pause sets INSTALL PACK & FINISH pause notice and halts PollAsync auto-restart");
 
-                await wiz.ContinueAsync();
+                var readyStatus = await fake.RunAsync(["status"]);
+                var packStatus = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+                fake.StatusOverride = packStatus.Task;
+                var packRetry = wiz.ContinueAsync();
+                check(!packRetry.IsCompleted && !nextBtn.Enabled && detailLbl.Text == "Checking HellForge and your selected loadout…",
+                    "Step 4 replaces the pause notice while the first retry status is still pending");
+                fake.StatusOverride = null;
+                packStatus.SetResult(readyStatus);
+                await packRetry;
                 await wiz.PollAsync();
                 check(stageCalls == 2 && detailLbl.Text == "Simulated gameplay mirror error" && nextBtn.Text == "INSTALL PACK & FINISH",
                     "Step 4 gameplay-stage failure preserves error notice and halts PollAsync auto-restart");
@@ -999,7 +1022,15 @@ internal static class TurnkeySetupTests
                     "Step 4 enables Pause download with matching AccessibleName during export and preserves pause notice + partial export folder");
 
                 // Second attempt: replans into a fresh output folder reusing verified patch_0, finishes export, then hits simulated InstallPackAsync failure.
-                await wiz.ContinueAsync();
+                var pollStatus = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+                fake.StatusOverride = pollStatus.Task;
+                var poll = wiz.PollAsync();
+                var exportRetry = wiz.ContinueAsync();
+                check(!poll.IsCompleted && !exportRetry.IsCompleted && !nextBtn.Enabled && detailLbl.Text == "Checking setup status…",
+                    "Step 4 clears the export pause notice even while draining an earlier poll");
+                fake.StatusOverride = null;
+                pollStatus.SetResult(readyStatus);
+                await Task.WhenAll(poll, exportRetry);
                 check(exportCalls == 2 && observedSecondPlan != null && observedSecondPlan.Output != firstPlan.Output &&
                     observedSecondPlan.Local.Count == 1 && observedSecondPlan.Missing.Count == 1 &&
                     sawWorkingDisabledDuringImport && detailLbl.Text.Contains("appearance change did not finish", StringComparison.Ordinal),
@@ -1023,6 +1054,7 @@ internal static class TurnkeySetupTests
         public bool FailPackOnce, LoseFirstModAdd, FailAppearanceImportOnce;
         public string? DriftedContentId;
         public Action? OnAppearanceAdd;
+        public Task<JsonElement>? StatusOverride;
         public List<HellForgeMod> Mods = [];
         public List<string[]> Calls = [];
         static (string Id, string Version) ReadModOrPackTarget(string path)
@@ -1054,6 +1086,7 @@ internal static class TurnkeySetupTests
             ct.ThrowIfCancellationRequested(); Calls.Add(args.ToArray()); object result = new { ok = true };
             switch (args[0])
             {
+                case "status" when StatusOverride != null: return StatusOverride;
                 case "status": result = new { install = root, hellforge = HellForgeRelease.Version, engine = Engine, modSdk = HellForgeRelease.Sdk, gameBuild = HellForgePack.SupportedBuild, networkBlock = "firewall",
                     ready = new { gameCopy = Ready, sessionRunner = Runner }, session = new { running = Running }, settings = new { multiplayer = true, localPlayFab = true, sandbox = Sandbox } }; break;
                 case "mods": result = new { mods = Mods.Select(m => new { id = m.Id, name = m.Name, enabled = m.Enabled, folder = m.Folder, archive = m.Archive, tags = m.Tags, version = m.Version, options = m.Options?.Select(o => new { name = o.Name, on = o.On }) }), problems = Array.Empty<string>() }; break;

@@ -381,6 +381,8 @@ internal sealed class HellForgeSetupForm : Form
         if (pollCompletion is { } pendingPoll)
         {
             busy = true;
+            if (!pendingPoll.Task.IsCompleted && step is WizardStep.ForgeAndGame or WizardStep.PackAndReady)
+                detail.Text = "Checking setup status…";
             UpdateView();
             try { await pendingPoll.Task; }
             finally { busy = false; }
@@ -466,6 +468,7 @@ internal sealed class HellForgeSetupForm : Form
     async Task RunStep2ForgeAndGameAsync()
     {
         busy = true;
+        detail.Text = "Checking HellForge and the game copy…";
         Power.KeepAwake(true);
         UpdateView();
         try
@@ -717,6 +720,7 @@ internal sealed class HellForgeSetupForm : Form
     {
         if (InstallationRoot == null || busy || IsDisposed) return;
         step4Notice = null;
+        detail.Text = "Checking HellForge and your selected loadout…";
         busy = true;
         Power.KeepAwake(true);
         UpdateView();

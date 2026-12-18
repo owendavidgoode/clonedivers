@@ -415,6 +415,7 @@ public static class HellForgeAccountSync
     }
 
     const string StagePrefix = "clonedivers-sync-";
+    const string PendingSnapshot = ".snapshot-pending";
 
     internal static void CleanAttempts(string snapshots, string logs, string name, int? exitCode, bool keepEvidence = false, bool keepStage = false)
     {
@@ -448,7 +449,12 @@ public static class HellForgeAccountSync
                         retained++;
                         continue;
                     }
-                    try { Directory.Delete(FileSafety.Child(parent, dir.Name), recursive: true); }
+                    try
+                    {
+                        var path = FileSafety.Child(parent, dir.Name);
+                        if (parent == snapshots && Directory.EnumerateFileSystemEntries(path, PendingSnapshot).Any()) continue;
+                        Directory.Delete(path, recursive: true);
+                    }
                     catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
                 }
             }
@@ -566,6 +572,10 @@ public static class HellForgeAccountSync
             var old = FileSafety.Child(target, file);
             if (File.Exists(old)) File.Copy(old, FileSafety.Child(backup, file), false);
         }
+        // Protect the rollback copy before the first destructive write. Cleanup may run in a later process.
+        var pending = FileSafety.Child(stage, PendingSnapshot);
+        File.Open(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None).Dispose();
+        bool retainBackup = false;
         int replaced = 0;
         try
         {
@@ -596,13 +606,32 @@ public static class HellForgeAccountSync
             }
             catch (Exception restoreError)
             {
-                // Never prune the only rollback copy if restoring it failed.
-                var recovery = FileSafety.Child(Path.GetDirectoryName(stage)!, "clonedivers-restore-" + Path.GetFileName(stage)[StagePrefix.Length..]);
-                Directory.Move(backup, recovery);
+                // Keep relocation errors inside the recovery failure, never classify them as ordinary contention.
+                retainBackup = true;
+                string recovery;
+                try
+                {
+                    recovery = FileSafety.Child(Path.GetDirectoryName(stage)!, "clonedivers-restore-" + Path.GetFileName(stage)[StagePrefix.Length..]);
+                    Directory.Move(backup, recovery);
+                    retainBackup = false;
+                }
+                catch (Exception moveError)
+                {
+                    throw new IOException("Account snapshot restore failed. Keep this backup for recovery before syncing again: " + backup,
+                        new AggregateException(writeError, restoreError, moveError));
+                }
                 throw new IOException("Account snapshot restore needs attention. Backup: " + recovery,
                     new AggregateException(writeError, restoreError));
             }
             throw;
+        }
+        finally
+        {
+            if (!retainBackup)
+            {
+                try { File.Delete(pending); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } // Retain the stage if cleanup is blocked.
+            }
         }
     }
 
