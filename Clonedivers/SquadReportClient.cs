@@ -3420,7 +3420,10 @@ public sealed class SquadReportClient
         return used + text.Length - start;
     }
 
-    static readonly int SuffixStateSize = SecretKeySuffixes.Sum(key => key.Length + 1);
+    // A full compound match can span a dash that would otherwise start a
+    // separate argument. Keep these alternatives local to split-key parsing.
+    static readonly string[] SplitKeySuffixes = [.. SecretKeySuffixes, "access-token", "refresh-token"];
+    static readonly int SuffixStateSize = SplitKeySuffixes.Sum(key => key.Length + 1);
 
     // Delay joining incomplete fragments until they form a credential. Each
     // complete prefix ends its own scan, even if another key follows the space.
@@ -3439,19 +3442,25 @@ public sealed class SquadReportClient
             int from = raw == pending ? raw : raw - 2;
             int end = raw + CompactKey(word[raw..boundary], buffer[raw..], keepTerminal: true);
             int offset = 0, match = -1;
-            foreach (string key in SecretKeySuffixes)
+            foreach (string key in SplitKeySuffixes)
             {
                 int limit = end;
                 var starts = states.Slice(offset, key.Length + 1);
-                match = Math.Max(match, AdvanceEscapedSuffix(buffer[..end], key, starts, from, ref limit));
+                int found = AdvanceEscapedSuffix(buffer[..end], key, starts, from, ref limit);
+                if (found >= 0 && (match < 0 || found < match)) match = found;
                 offset += starts.Length;
             }
 
             if (match >= 0 || gap < 0)
             {
-                // An internal gap can introduce a CLI argument. Only the
-                // final fragment can be followed by an assignment delimiter.
-                bool key = match >= 0 && (gap < 0 ? assignment || (option && hasArgument) : option);
+                // A run of designations immediately before '=' or ':' (or
+                // the end of a JSON key) belongs to the completed key.
+                int tail = boundary;
+                if (assignment && match >= 0)
+                    while (tail + 2 < word.Length && word[tail] == '\x1B' && word[tail + 1] == ' ' &&
+                           word[tail + 2] is >= '0' and <= '~') tail += 3;
+                bool last = tail == word.Length;
+                bool key = match >= 0 && (last ? assignment || (option && hasArgument) : option);
                 int fragment = used;
                 for (int j = pending; j < boundary; j++)
                 {
@@ -3462,12 +3471,15 @@ public sealed class SquadReportClient
                         bool label = key && !option && j + 2 < match &&
                             DiagnosticLabels.Contains(word[fragment..used].ToString());
                         fragment = used;
-                        if (key && j + 2 != match && !label) j += 2;
+                        // "--format ESC e-ticket" has a separate argument;
+                        // "--access ESC B-token" matches across the split.
+                        bool separate = option && j + 3 < match && word[j + 3] == '-';
+                        if (key && j + 2 != match && !label && !separate) j += 2;
                         continue;
                     }
                     word[used++] = word[j];
                 }
-                if (gap < 0) return used;
+                if (last) return used;
                 word[used++] = ' ';
                 pending = boundary + 2;
                 option = false;

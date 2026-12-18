@@ -753,11 +753,10 @@ public static class CrashTriage
     {
         try
         {
-            FileSafety.RejectLinkedAncestors(sessionDir);
             foreach (var sub in new[] { sessionDir, Path.Combine(sessionDir, "game"), Path.Combine(sessionDir, "game", "userdata") })
             {
-                if (!Directory.Exists(sub)) continue;
                 FileSafety.RejectLinkedAncestors(sub);
+                if (!Directory.Exists(sub)) continue;
                 foreach (var dmp in Directory.EnumerateFiles(sub, "crash-*.dmp"))
                 {
                     FileSafety.RejectLink(dmp);

@@ -345,6 +345,10 @@ internal static class SanitizerControlFixtures
         yield return "tok\u001b 7en";
         yield return "api\u001b 7_key";
         yield return "access\u001b B_token";
+        yield return "api_key\u001b B";
+        yield return "password\u001b 7";
+        yield return "secret\u001b B";
+        yield return "tok\u001b Ben\u001b B\u001b 7";
         yield return "tok\u001b]decoration\u0007e\u034Fn";
         yield return "tok\u001b7e\uFE0Fn\u001b";
         for (char intermediate = ' '; intermediate <= '/'; intermediate++)
@@ -388,6 +392,12 @@ internal static class SanitizerControlFixtures
         }
         check(SquadReportClient.CleanControls("--token\u001b info-\u001b Bticket arrived") == "--token info- Bticket arrived",
             $"{label} a completed option does not make its argument a key");
+        foreach (string argument in new[] { "--format e-ticket ready", "-f e-ticket ready", "--mode B-token ok" })
+            check(SquadReportClient.CleanControls(argument.Insert(argument.IndexOf(' '), "\u001b")) == argument,
+                $"{label} preserves the separate argument in {argument}");
+        foreach (string compound in new[] { "access", "refresh" })
+            check(SquadReportClient.CleanControls($"--{compound}\u001b B-token SampleVal") == $"--{compound}-token SampleVal",
+                $"{label} recognizes the full {compound}-token option across ESC SP");
         foreach (string name in DecoratedKeys())
         {
             string json = JsonSerializer.Serialize(new Dictionary<string, string> { [name] = "SampleVal" });
@@ -464,6 +474,15 @@ internal static class SanitizerControlFixtures
         yield return ("--to\u034Fken SampleVal", secret, secret);
         yield return ("--to\u034Fken\u001b SampleVal", secret, secret);
         yield return ("--token\u001b SampleVal=OtherVal", secret, secret);
+        foreach (string key in new[] { "api_key", "password", "secret", "--access-token" })
+        foreach (string escape in new[] { "\u001b B", "\u001b 7", "\u001b B\u001b 7" })
+        foreach (string delimiter in new[] { "=", ": ", " = " })
+            yield return (key + escape + delimiter + "SampleVal", secret, secret);
+        foreach (string flag in new[] { "--format", "-f", "/format" })
+            yield return (flag + "\u001b e-ticket ready", flag + " e-ticket ready", flag + " e-ticket ready");
+        // Linux omits lines containing the standalone keyword "token" even without ESC.
+        string mode = linux ? secret : "--mode B-token ok";
+        yield return ("--mode\u001b B-token ok", mode, mode);
         foreach (string prefix in new[] { "ticket", "info", "--flag" })
         foreach (string next in new[] { "tok\u001b7en=SampleVal", "to\u034Fk\u001b7en=SampleVal",
                      "tok\u001b Ben=SampleVal", "--tok\u001b7en SampleVal" })
@@ -497,7 +516,7 @@ internal static class SanitizerControlFixtures
             // Windows keeps the slash outside the masked key. Linux omits the whole line.
             string masked = !linux && flag == "/" ? "/" + secret : secret;
             foreach (string split in new[] { "access-\u001b Btoken", "access_\u001b Btoken", "access.\u001b Btoken",
-                         "access\u001b B_token", "access\u001b B-token", "access\u001b 7.token", "access-\u001b 7token",
+                         "access\u001b B_token", "access\u001b B-token", "refresh\u001b B-token", "access\u001b 7.token", "access-\u001b 7token",
                          "access-\u001b Bto\u034Fken", "access-\u001b Btok\u001b7en", "access-\u001b B\u001b Ctoken" })
                 foreach (string separator in new[] { " ", "=", ":" })
                     yield return (flag + split + separator + "SampleVal", masked, masked);
