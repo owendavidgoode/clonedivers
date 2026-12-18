@@ -756,6 +756,47 @@ internal static class CrashTriageTests
         }
         CheckIncident("No hangs caused by \"GPU #0.dll\" were detected; page fault on adapter 1", false);
         CheckIncident("No hangs were caused by crash.dll -- \"DXGI_ERROR_DEVICE_HUNG\"", true);
+        foreach (string separator in new[] { " -- ", "\t--\t", " - ", " — ", "; ", " | ", ", ", " and ", " but " })
+        {
+            string first = "No hangs were caused by driver.dll" + separator;
+            CheckIncident(first + "dxgi.dll failed to create swap chain", true);
+            CheckIncident(first + "\"dxgi.dll\" failed to create swap chain", true);
+            CheckIncident(first + "login failed", false);
+        }
+        foreach (string files in new[] { "driver.dll or crash.dll", "crash.dll or driver.dll",
+                     "driver.dll and hang.sys", "driver.dll nor 'crash.dll'", "driver.dll, crash.dll",
+                     "driver.dll, hang.sys, or crash.dll", @"C:\GPU\driver.dll or /lib/gpu/hang.so.1",
+                     "\"display driver.dll\" or \"GPU crash.dll\"" })
+        {
+            CheckIncident($"GPU hang monitor: no hangs were caused by {files}", false);
+            CheckIncident($"GPU hang monitor: no hangs caused by {files} were detected", false);
+            CheckIncident($"GPU hang monitor: no hangs caused by {files} were detected; GPU crash detected", true);
+            CheckIncident($"No hangs were caused by {files} -- dxgi.dll failed", true);
+        }
+        foreach (string source in new[] { "the AMD Radeon graphics driver", "the vendor-specific Windows display driver",
+                     "the latest available version of the discrete graphics adapter driver",
+                     "the installed GPU #0 display driver on this machine" })
+        {
+            string summary = $"GPU hang monitor: no hangs caused by {source} were detected";
+            CheckIncident(summary, false);
+            CheckIncident(summary + "; DXGI_ERROR_DEVICE_HUNG", true);
+            CheckIncident($"No hangs caused by {source} -- dxgi.dll failed", true);
+            CheckIncident($"GPU hang monitor: no hangs caused by {source} and a crash was detected", true);
+        }
+        foreach (string detail in new[] { "0 failures", "no crashes", "0 page faults", "errors=0" })
+            CheckIncident($"GPU hang monitor: no hangs were caused by driver.dll {detail}", false);
+        CheckIncident("GPU hang monitor: no hangs were caused by driver.dll or crash.dll during this session", false);
+        CheckIncident("GPU hang monitor: no hangs caused by driver.dll or crash.dll on GPU 0 were detected", false);
+        CheckIncident("GPU hang monitor: no hangs were caused by driver.dll or crash.dll -- login failed", false);
+        CheckIncident("GPU hang monitor: no hangs were caused by driver.dll -- the network timed out", false);
+        CheckIncident("GPU hang monitor: no hangs were caused by driver.dll -- failed", true);
+        CheckIncident("GPU hang monitor: no hangs were caused by driver.dll -- then timed out", true);
+        CheckIncident("GPU hang timeout -- detected=true", true);
+        CheckIncident("GPU hang timeout -- detected=false", false);
+        CheckIncident("GPU hang timeout -- detected", true);
+        CheckIncident("GPU hang timeout -- occurred on adapter 1", true);
+        CheckIncident("No hangs were caused by driver.dll -- dxgi.dll failed, no crashes", true);
+        CheckIncident("No hangs were caused by driver.dll and dxgi.dll later failed", true);
         CheckIncident("No hangs caused by \"GPU #0\" and a page fault on adapter 1 was detected", true);
         CheckIncident("GPU hang monitor: no hangs caused by \"driver.sys\". GPU hang watchdog triggered", true);
         CheckIncident("GPU hang monitor: no hangs caused by \"C:\\Drivers\\crash.dll\" were detected", false);

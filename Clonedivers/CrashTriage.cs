@@ -369,7 +369,7 @@ public static class CrashTriage
     const string HangSubject = @"\bhangs?" + HangMechanism;
     const string HangOutcome = @"(?:failed|expired|timed[ \t-]+out|exceeded|triggered|tripped|elapsed|unresponsive|aborted)";
     const string CounterField = @"(?:[a-z_][a-z0-9_.-]*[ \t]*[:=][ \t]*[0-9]+|[0-9]+[ \t]+" + ResultNoun + ")";
-    const string OutcomeJoin = @"(?:(?:and|but)[ \t]+(?:then[ \t]+)?|then[ \t]+)";
+    const string OutcomeJoin = @"(?:(?:and|but|--)[ \t]+(?:then[ \t]+)?|then[ \t]+)";
     const string CounterJoin = "(?:" + OutcomeJoin + @"|or[ \t]+)";
     const string PositiveCount = @"0*[1-9][0-9]*\b(?!\.[0-9])";
     // A singular field needs an explicit count label. "timeout=60" is a setting.
@@ -403,7 +403,8 @@ public static class CrashTriage
     const string VerbModifiers = @"(?>(?:(?:it|was|is|were|are|has|have|had|been|got|became|eventually|later|" +
         @"subsequently|immediately|soon|finally|unexpectedly|repeatedly|quickly|suddenly|still|already|again|ultimately|shortly)[ \t]+)*)";
     const string ThresholdReport = ActiveObservation + ThresholdName + @"[ \t]+" + VerbModifiers;
-    const string JoinedOutcome = OutcomeJoin + VerbModifiers + "(?:" + ThresholdReport + ")?" + HangOutcome + @"\b";
+    const string JoinedOutcome = OutcomeJoin + VerbModifiers + "(?:" + ThresholdReport + ")?(?:" +
+        HangOutcome + @"|occurred|detected(?:" + StatusEnd + "|(?=" + StatusField + @")))\b";
     // Preserve the position of a removed observation ("detected 0 errors").
     // A device index by itself supplies no context for a following count.
     const string OmittedIncident = "\u001f";
@@ -572,12 +573,21 @@ public static class CrashTriage
     // with a file extension, so "GPU #0" survives but "GPU #0.dll" does not.
     const string SourceFile = @"(?:""[^""\r\n]*\.[a-z0-9_-]+""|'[^'\r\n]*\.[a-z0-9_-]+'|" +
         @"(?:[a-z]:)?[a-z0-9_/\\-]+(?:\.[a-z0-9_/\\-]+)+)";
-    const string SourceWord = @"(?:[ \t]+" + SourceFile + @"|(?<location>[ \t]+(?!(?:and|or|nor|but|then|" +
-        IncidentPredicate + @")\b)(?:" + IndexLabel + "(?:" + IndexSeparator + @"|#)[0-9]+\b|""[^""\r\n]+""|'[^'\r\n]+'|[a-z0-9_-]+)))";
-    // Consume the source in both "no hangs were caused by crash.dll" and
-    // "no hangs caused by crash.dll were detected", stopping before the verb.
+    // A conjunction can join files, but "and dxgi.dll failed" starts a
+    // separate report. Require a list boundary or a shared observation.
+    const string SourceEnd = "(?:" + StatusEnd + @"|(?=[ \t]+(?:" + CounterJoin +
+        @"|(?:nor|during|on|at|in|for|by|before|after|" + IncidentPredicate + @")\b)))";
+    const string SourceFiles = SourceFile + "(?:" + IncidentSeparator + "(?>" + SourceFile + ")" + SourceEnd + ")*";
+    // Read whole source tokens up to a clause boundary or predicate. Retain
+    // device context but don't let long descriptions push the next incident
+    // outside the graphics match window. A standalone dash isn't a word.
+    const string SourceWord = @"(?>[ \t]+" + SourceFiles + @"|(?<location>[ \t]+(?:" +
+        IndexLabel + "(?:" + IndexSeparator + @"|#)[0-9]+\b|""[^""\r\n]+""|'[^'\r\n]+'|" + GraphicsContext + @"))|" +
+        @"[ \t]+(?!(?:and|or|nor|but|then|no|none|zero|0+|not|never|neither|without|" +
+        IncidentPredicate + "|" + IncidentType + "|" + HangOutcome +
+        @")\b)[a-z0-9_][a-z0-9_-]*)";
     const string AbsentImpact = @"[ \t]+" + Auxiliary + ImpactVerb + @"[ \t]+by\b" +
-        SourceWord + @"{0,4}(?:[ \t]+" + IncidentPredicate + @"\b)?";
+        SourceWord + @"*(?:[ \t]+" + IncidentPredicate + @"\b)?";
     const string AbsentList = "(?:" + ActiveObservation + AbsentCount + "|" + NegatedObservation + QualifiedIncident +
         "|" + AbsentSubject + ")(?:" + ClosedList + ")?(?:" +
         ListEnd + @"|(?<!\b" + ResultNoun + @"),[ \t]*" + ListedNoun +
