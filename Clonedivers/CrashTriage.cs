@@ -316,8 +316,9 @@ public static class CrashTriage
     public const double LowFpsThreshold = 35.0;
     public const string HarmlessQuitMessage = "Known game-exit fault — check the mission result.";
 
-    const string FeatureState = @"(?:enabled|disabled" + StatusEnd + @"|initialized|configured|active|ready|available|supported|dir(?:ectory)?|path)";
-    const string NotFeatureState = @"(?![ \t:=-]+(?:(?:is|was)[ \t]+)?" + FeatureState + @"\b)";
+    const string FeatureState = @"(?:enabled|initialized|configured|active|ready|available|supported)";
+    const string NotFeatureState = @"(?![ \t:=-]+(?:(?:is|was)[ \t]+)?(?:" + FeatureState +
+        "|disabled" + StatusEnd + @"|dir(?:ectory)?|path)\b)";
     static readonly Regex EngineCrashReport = new(
         @"\bcrash[ \t]+report\b" + NotFeatureState,
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -361,7 +362,13 @@ public static class CrashTriage
     const string Auxiliary = @"(?:(?:was|is|has[ \t]+been)[ \t]+|" + PluralAuxiliary + ")?";
     const string CaptureVerb = @"(?:written|saved|created|captured|generated)";
     const string DumpCaptured = @"\bcrash[ \t-]+(?:dumps?|reports?)[ \t:=]+" + Auxiliary + CaptureVerb + @"\b";
-    const string GraphicsIncident = @"\b(?:crash(?:es)?|faults?|hangs?|hung|oom|" + MemoryFailure + @")\b" + NotFeature;
+    // Only a setting or state makes "hang recovery" or "hang timeout" benign.
+    // Recovery failures and expired timeouts are still evidence of a hang.
+    const string HangSetting = @"[ \t-]+(?:recovery|timeout|monitor(?:ing)?|watchdog|prevention|protection)" +
+        @"(?:[ \t-]+(?:mode|policy|interval|timeout))?[ \t:=-]+" + Auxiliary +
+        @"(?:[0-9]|(?:set|on|off|disabled|" + FeatureState + @")\b)";
+    const string GraphicsIncident = @"\b(?:crash(?:es)?|faults?|hangs?(?!" + HangSetting + @")|hung|oom|" +
+        MemoryFailure + @")\b" + NotFeature;
     // Suppress only the absent incident, not independent evidence in the same
     // line. In particular a zero counter must not hide a later device error.
     const string IncidentNoun = @"(?:crash(?:es)?(?:[ \t-]+(?:dumps?|reports?))?|(?:page[ \t-]+)?faults?|hangs?)";
@@ -382,8 +389,8 @@ public static class CrashTriage
     // An index or assigned zero belongs to the preceding field. A section
     // header can introduce a count ("GPU: 0 crashes"), never a count of a bare HRESULT.
     const string ZeroIncidents = @"(?:(?<![.#]|[:=][ \t]*|" + IndexPrefix + @")|(?<=\b(?:GPU|DRED|" +
-        GraphicsApi + @")[ \t]*:[ \t]+))0+[ \t]+" + IncidentQualifier +
-        "(?:" + IncidentNoun + "|" + IncidentType + @"[ \t]+errors?)\b";
+        GraphicsApi + @")[ \t]*:[ \t]*))0+[ \t]+" + IncidentQualifier +
+        "(?:" + IncidentType + @"[ \t]+(?:errors?|events?)|" + IncidentNoun + @")\b";
     const string Coordination = @"(?:or|nor|and)[ \t]+";
     const string IncidentSeparator = @"(?:,[ \t]*(?:" + Coordination + @")?|[ \t]+" + Coordination + ")";
     // A bare comma can group nouns, but a standalone diagnosis needs an

@@ -127,6 +127,35 @@ internal static class CrashTriageTests
         void CheckIncident(string line, bool crash) =>
             CheckLog(Encoding.UTF8.GetBytes(line), [line], crash, $"GPU evidence {crash}: {line}");
 
+        foreach (string section in new[] { "DRED", "GPU", "DX12", "D3D12", "DXGI" })
+        foreach (string separator in new[] { ":", ": ", " :\t" })
+        {
+            string header = section + separator;
+            CheckIncident(header + "0 page faults", false);
+            CheckIncident(header + "1 page fault", true);
+            CheckIncident(header + "0 DXGI_ERROR_DEVICE_HUNG", true);
+        }
+        foreach (string incident in new[] { "OOM", "out of memory", "out of video memory", "device removed" })
+        {
+            CheckIncident($"GPU: 0 {incident} events", false);
+            CheckIncident($"GPU:00 {incident} event", false);
+            CheckIncident($"GPU: 2 {incident} events", true);
+            CheckIncident($"GPU: 0 {incident} events; DXGI_ERROR_DEVICE_HUNG", true);
+            CheckIncident($"GPU: adapter=0 {incident} events", true);
+        }
+        foreach (string setting in new[] { "GPU hang recovery enabled", "GPU hang timeout set to 60 seconds",
+                     "GPU hang recovery is disabled", "GPU hang recovery configured", "GPU hang timeout=60s",
+                     "GPU hang timeout was set to 30 seconds", "GPU hang monitoring initialized",
+                     "GPU hang recovery disabled by default", "GPU hang recovery mode: on", "GPU hang watchdog active" })
+        {
+            CheckIncident(setting, false);
+            CheckIncident(setting + "; DXGI_ERROR_DEVICE_HUNG", true);
+            CheckIncident(setting + "; GPU hang detected", true);
+        }
+        foreach (string line in new[] { "GPU hang recovery failed", "GPU hang timeout expired",
+                     "GPU hang detected", "GPU:0 hangs; device=0 hung", "GPU: adapter:0 crash" })
+            CheckIncident(line, true);
+
         // A field or index owns its zero even when the next token is an incident.
         foreach (string field in new[] { "adapter=0", "adapter: 0", "gpu=0", "device=#0", "card-0", "node : 0",
                      "queue 0", "engine #0", "display-0", "slot=0", "index: 0", "id=0", "code=0", "rc = 00",
