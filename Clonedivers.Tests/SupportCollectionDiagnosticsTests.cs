@@ -291,6 +291,7 @@ static class SupportCollectionDiagnosticsTests
             "DRED: page fault: none", "GPU crash: no; telemetry active",
             "GPU crash detected: false | status=ok", "DRED: page fault detected=false, telemetry active",
             "GPU crash occurred: no)", "GPU crash: null]", "GPU crash: off}",
+            "GPU crash: no.", "DRED: page fault count: 0.", "GPU crash detected: false!",
             "DRED: page fault = false", "GPU crash, n/a", "GPU crash false", "GPU crash count: not reported",
             "GPU crash report available", "DX12: GPU crash reporting supported", "DX12: using default adapter" })
         {

@@ -333,6 +333,9 @@ internal static class SanitizerControlFixtures
         }
         yield return "to\u034Fk\u001b[31me\uFE0Fn";
         yield return "tok\u001b\u034F[31men";
+        yield return "tok\u001b[38:2::255:0:0me\u034Fn";
+        yield return "tok\u009b38:2::255:0:0me\uFE0Fn";
+        yield return "to\u001b Bk\u001b Be\u034Fn";
         yield return "tok\u001b]decoration\u0007e\u034Fn";
         yield return "tok\u001b7e\uFE0Fn\u001b";
         for (char intermediate = ' '; intermediate <= '/'; intermediate++)
@@ -428,6 +431,15 @@ internal static class SanitizerControlFixtures
                      "message=to\u0301ken", "cafe\u0301; status=ok", "\u0915\u0903 \u20DD \U00020000\U000E0100" })
             yield return (prose, prose, prose);
         yield return ("--to\u034Fken SampleVal", secret, secret);
+        yield return ("--to\u034Fken\u001b SampleVal", secret, secret);
+        yield return ("--to\u034Fken\u001b\tSampleVal", secret, secret);
+        yield return ("\u001b7--to\u034Fken SampleVal", secret, secret);
+        yield return ("\u001b[31ma\u0301-ticket remained", "a\u0301-ticket remained", "a\u0301-ticket remained");
+        yield return ("\u001b7a\u0301-ticket remained", "7a\u0301-ticket remained", "7a\u0301-ticket remained");
+        yield return ("info\u001b ready", "info ready", "info ready");
+        string info = linux ? secret : "info " + secret;
+        yield return ("info\u001b to\u034Fken=SampleVal", info, info);
+        yield return ("info\u001b token=SampleVal", info, info);
         yield return ("tok\u001b7e\uFE0Fn: SampleVal", secret, secret);
         foreach (string name in DecoratedKeys())
             yield return (name + "=SampleVal", secret, secret);

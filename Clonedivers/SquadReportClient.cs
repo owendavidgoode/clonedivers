@@ -306,6 +306,9 @@ public sealed class SquadReportClient
         {
             if (IsKeyMark(rune) || (!(keepTerminal && IsTerminalControl(rune.Value)) &&
                 Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format)) continue;
+            // A split assignment name can still match (e.g. tok ESC-space Ben).
+            // This comparison never extends a flag past its argument separator.
+            if (keepTerminal && rune.Value == ' ' && length > 0 && buffer[length - 1] == '\x1B') continue;
             length += rune.EncodeToUtf16(buffer[length..]);
         }
         return length;
@@ -3252,7 +3255,9 @@ public sealed class SquadReportClient
         @"[\x07\u0090\u0098\u009C-\u009F]", RegexOptions.NonBacktracking);
     static readonly Regex TerminalEscape = new(
         @"(?:\x1B\[|\u009B)[0-?]*[ -/]*[@-~]|\u009B|" +
-        @"\x1B[!#$%()*+][\x20-\x2C/]*[0-~]",
+        // A leading quote, comma, ampersand or slash may be a real field
+        // delimiter. Resolve those ambiguous designations with the key below.
+        @"\x1B[!#$%()*+][\x21-\x2C/]*[0-~]",
         RegexOptions.NonBacktracking);
 
     // An intermediate can also be a real key character or field delimiter.
@@ -3260,7 +3265,7 @@ public sealed class SquadReportClient
     static int EscapeEnd(ReadOnlySpan<char> text, int escape)
     {
         int i = escape + 1;
-        while (i < text.Length && text[i] is >= ' ' and <= '/') i++;
+        while (i < text.Length && text[i] is >= '!' and <= '/') i++;
         return i < text.Length && text[i] is >= '0' and <= '~' ? i + 1 : escape + 1;
     }
 
@@ -3377,10 +3382,14 @@ public sealed class SquadReportClient
         // Preserve BEL/ST long enough to terminate strings, then remove any
         // stray controls before they can split CSI sequences or key tokens.
         bool terminal = text.ContainsAny("\x1B\x07\u0090\u0098\u009B\u009C\u009D\u009E\u009F");
-        if (terminal) text = text[..RemoveTerminalSequences(text, TerminalString)];
-        if (hasMarks) text = text[..CompactMarkedKeys(text)];
-        if (!terminal || !text.ContainsAny('\x1B', '\u009B')) return text.Length;
-        text = text[..RemoveTerminalSequences(text, TerminalEscape)];
+        if (terminal)
+        {
+            text = text[..RemoveTerminalSequences(text, TerminalString)];
+            text = text[..RemoveTerminalSequences(text, TerminalEscape)];
+        }
+        if (hasMarks || (terminal && text.IndexOf("\x1B ") >= 0))
+            text = text[..CompactMarkedKeys(text)];
+        if (!terminal || !text.Contains('\x1B')) return text.Length;
         int start = 0, used = 0;
         int offset;
         while ((offset = text[start..].IndexOf('\x1B')) >= 0)
@@ -3409,7 +3418,7 @@ public sealed class SquadReportClient
     // Keep the original ESC bytes for the option-aware pass over the full line.
     static int CompactMarkedKeys(Span<char> text)
     {
-        int used = 0, copied = 0, start = 0;
+        int used = 0, copied = 0, start = 0, splitStart = -1;
         bool marked = false, escape = false;
         for (int i = 0; i < text.Length;)
         {
@@ -3421,26 +3430,42 @@ public sealed class SquadReportClient
                 escape = true;
                 // Include an entire ISO designation, even when it contains
                 // punctuation which would otherwise terminate an identifier.
-                if (text[i] == '\x1B' && i + 1 < text.Length && text[i + 1] is >= ' ' and <= '/')
+                if (text[i] == '\x1B' && i + 1 < text.Length && text[i + 1] is >= '!' and <= '/')
                     width = EscapeEnd(text, i) - i;
             }
             else if (!IsTokenChar(text[i]) && !(escape && text[i] is '[' or ';'))
             {
-                if (marked)
+                int prefix = start > 0 && text[start - 1] == '/' ? start - 1 : start;
+                int flag = SkipOptionEscapes(text[..i], prefix);
+                bool option = IsHorizontalWhitespace(text[i]) && flag < i && text[flag] is '-' or '/' &&
+                    IsOptionBoundary(text[..prefix]);
+                // Only consider a split assignment spelling if this isn't
+                // the separator between an option and its argument.
+                if (!option && text[i] == ' ' && i > start && text[i - 1] == '\x1B' &&
+                    i + 1 < text.Length && char.IsAsciiLetter(text[i + 1]))
                 {
-                    var word = text[start..i];
-                    int after = text[i] is '"' or '\'' ? i + 1 : i;
-                    bool option = IsHorizontalWhitespace(text[i]) &&
-                        (word[0] is '-' or '\x1B' || (start > 0 && text[start - 1] == '/'));
-                    if ((option || TryFindAssignmentSeparator(text, after, out _, out _)) && IsDecoratedSecretKey(word))
+                    if (splitStart < 0) splitStart = start;
+                    start = ++i;
+                    escape = false;
+                    continue;
+                }
+                int after = text[i] is '"' or '\'' ? i + 1 : i;
+                if ((marked || splitStart >= 0) && (option || TryFindAssignmentSeparator(text, after, out _, out _)))
+                {
+                    // Prefer a complete key after the space to joining it to prose.
+                    int key = IsDecoratedSecretKey(text[start..i]) ? start : splitStart;
+                    if (key >= 0 && (key == start || IsDecoratedSecretKey(text[key..i])))
                     {
-                        text[copied..start].CopyTo(text[used..]);
-                        used += start - copied;
-                        used += CompactKey(word, text[used..], keepTerminal: true);
+                        text[copied..key].CopyTo(text[used..]);
+                        used += key - copied;
+                        int length = CompactKey(text[key..i], text[used..], keepTerminal: true);
+                        // Folding a mark between ESC and '[' can complete a CSI.
+                        used += RemoveTerminalSequences(text.Slice(used, length), TerminalEscape);
                         copied = i;
                     }
                 }
                 start = i + width;
+                splitStart = -1;
                 marked = escape = false;
             }
             i += width;
