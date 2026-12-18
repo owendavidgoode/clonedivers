@@ -275,18 +275,27 @@ public sealed class SquadReportClient
     internal static bool IsSecretJsonKey(string key)
     {
         if (!key.AsSpan().ContainsAnyExceptInRange(' ', '~')) return IsSecretKeyName(key);
-        var buffer = new char[key.Length];
+        var buffer = key.ToCharArray();
+        int end = StripTerminalEscapes(buffer);
+        // A stray ESC before a letter can also look like a two-byte command.
+        // Keep the control-only interpretation if it identifies a secret.
+        return MatchesSecretKey(buffer.AsSpan(0, end), buffer) ||
+            (end != key.Length && MatchesSecretKey(key, buffer));
+    }
+
+    static bool MatchesSecretKey(ReadOnlySpan<char> name, Span<char> buffer)
+    {
         int length = 0;
-        foreach (var rune in key.EnumerateRunes())
+        foreach (var rune in name.EnumerateRunes())
         {
             if (Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format or
                 UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark) continue;
             // Default-ignorable Hangul fillers and reserved code points outside those categories.
             if (rune.Value is 0x115F or 0x1160 or 0x3164 or 0xFFA0 or 0x2065 or
                 (>= 0xFFF0 and <= 0xFFF8) or (>= 0xE0000 and <= 0xE0FFF)) continue;
-            length += rune.EncodeToUtf16(buffer.AsSpan(length));
+            length += rune.EncodeToUtf16(buffer[length..]);
         }
-        return IsSecretKeyName(buffer.AsSpan(0, length));
+        return IsSecretKeyName(buffer[..length]);
     }
 
     internal static bool IsSecretKeyName(ReadOnlySpan<char> key)
@@ -3194,9 +3203,31 @@ public sealed class SquadReportClient
         return sb.ToString();
     }
 
+    // Match CSI, OSC and terminated control strings before the shorter ISO-2022
+    // escape form. A lone C1 control must not eat the rest of a diagnostic.
+    static readonly Regex TerminalEscape = new(
+        @"(?:\x1B\[|\u009B)[0-?]*[ -/]*[@-~]|(?:\x1B\]|\u009D)[^\r\n\x07\x1B\u009C]*(?:\x07|\x1B\\|\u009C)?|" +
+        @"(?:\x1B[PX^_]|\u0090|\u0098|\u009E|\u009F)[^\r\n\x1B\u009C]*(?:\x1B\\|\u009C)|\x1B[ -/]*[0-~]",
+        RegexOptions.NonBacktracking);
+
+    static int StripTerminalEscapes(Span<char> text)
+    {
+        if (!text.ContainsAny("\x1B\u0090\u0098\u009B\u009D\u009E\u009F")) return text.Length;
+        int start = 0, used = 0;
+        foreach (var match in TerminalEscape.EnumerateMatches(text))
+        {
+            text[start..match.Index].CopyTo(text[used..]);
+            used += match.Index - start;
+            start = match.Index + match.Length;
+        }
+        text[start..].CopyTo(text[used..]);
+        return used + text.Length - start;
+    }
+
     // Compact in place so log polling can reuse its pooled character buffer.
     internal static int CleanControls(Span<char> text, bool normalizeLines = false)
     {
+        text = text[..StripTerminalEscapes(text)];
         int used = 0;
         for (int i = 0; i < text.Length;)
         {

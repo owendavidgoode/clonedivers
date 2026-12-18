@@ -132,9 +132,11 @@ public static class DiscordReportFormatter
                 return [];
             var lines = new List<string>(2);
             foreach (var key in new[] { "engineLogError", "networkCensusError" })
-                if (record.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String &&
-                    !string.IsNullOrWhiteSpace(value.GetString()))
-                    lines.Add(SingleLine($"{key}: {value.GetString()}", 140));
+            {
+                if (!record.TryGetProperty(key, out var value) || value.ValueKind != JsonValueKind.String) continue;
+                var message = CrashTriage.CleanLogText(value.GetString()!);
+                if (!string.IsNullOrWhiteSpace(message)) lines.Add(SingleLine($"{key}: {message}", 140));
+            }
             return lines;
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException or JsonException or ArgumentException or NotSupportedException)

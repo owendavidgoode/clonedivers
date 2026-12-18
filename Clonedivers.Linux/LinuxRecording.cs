@@ -31,8 +31,9 @@ public static class LinuxRecording
     {
         var marker = FileSafety.Child(Root(gameDir), "record-next");
         if (!File.Exists(marker)) return null;
-        var id = LinuxSupport.Tail(marker, 128, raw: true).Trim();
-        if (!Regex.IsMatch(id, "^[a-f0-9]{32}$")) throw new InvalidDataException("Invalid recording request. Cancel it and arm a new recording.");
+        var request = LinuxSupport.Tail(marker, 128, raw: true);
+        if (!Regex.IsMatch(request, @"\A[a-f0-9]{32}(?:\r?\n)?\z")) throw new InvalidDataException("Invalid recording request. Cancel it and arm a new recording.");
+        var id = request[..32];
         var session = FileSafety.Child(Path.Combine(Root(gameDir), "sessions"), id);
         FileSafety.RejectLink(Path.GetDirectoryName(session)!);
         return session;
@@ -86,8 +87,8 @@ public static class LinuxRecording
         request="$root/record-next"
         [ -f "$request" ] && [ ! -L "$request" ] || exec "$@"
         # Keep NULs and excess newlines visible across shell command substitution.
-        id=$(head -c 129 "$request" | LC_ALL=C tr -c '0-9a-f\n' '?' | tr '\n' ':') || exec "$@"
-        id=${id%:}
+        id=$(head -c 129 "$request" | LC_ALL=C tr -c '0-9a-f\r\n' '?' | tr '\r\n' ',:') || exec "$@"
+        case "$id" in *,:) id=${id%,:};; *:) id=${id%:};; esac
         case "$id" in *[!a-f0-9]*|'') echo 'Invalid recording request; launching normally.' >&2; exec "$@";; esac
         [ "${#id}" -eq 32 ] || exec "$@"
         session="$root/sessions/$id"

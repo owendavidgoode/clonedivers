@@ -99,6 +99,30 @@ try
     var recordingGame = Directory.CreateDirectory(Path.Combine(root, "recording-game")).FullName;
     var recordings = Path.Combine(LinuxRecording.Root(recordingGame), "sessions");
     var capture = Directory.CreateDirectory(Path.Combine(recordings, new string('a', 32))).FullName;
+    var markerPath = Path.Combine(LinuxRecording.Root(recordingGame), "record-next");
+    foreach (var ending in new[] { "", "\n", "\r\n" })
+    {
+        File.WriteAllText(markerPath, Path.GetFileName(capture) + ending);
+        Check(LinuxRecording.ArmedSession(recordingGame) == capture, $"Recording ID accepts {ending.Length} line-ending bytes");
+    }
+    foreach (var ending in new[] { "\n\n", "\r\n\r\n", "\r", "\t", " ", "\0" })
+    {
+        File.WriteAllText(markerPath, Path.GetFileName(capture) + ending);
+        Throws<InvalidDataException>(() => LinuxRecording.ArmedSession(recordingGame),
+            "Recording ID rejects trailing " + JsonSerializer.Serialize(ending));
+    }
+    File.Delete(markerPath);
+    Check(!LinuxSupport.RedactJsonDocument("""{"to\u001bken":"SampleVal"}""", supportHome).Contains("SampleVal"),
+        "Linux JSON retains control-only secret detection for an isolated ESC");
+    foreach (var escape in new[] { "\u001b[31m", "\u001b(B", "\u001b)0", "\u001b7", "\u001bM", "\u001bc", "\u001bPdata\u001b\\" })
+    {
+        var key = "tok" + escape + "en";
+        var payload = JsonSerializer.Serialize(new Dictionary<string, string> { [key] = "SampleVal" });
+        using var doc = JsonDocument.Parse(LinuxSupport.RedactJsonDocument(payload, supportHome));
+        Check(doc.RootElement.GetProperty("token").GetString() == "[redacted-credential]" &&
+            !LinuxSupport.Redact(payload).Contains("SampleVal") && !LinuxSupport.Redact(key + "=SampleVal").Contains("SampleVal"),
+            "Terminal escapes cannot hide Linux document or log credentials " + payload);
+    }
     Directory.CreateDirectory(Path.Combine(recordings, new string('b', 32)));
     File.WriteAllText(Path.Combine(capture, "status.txt"), "started");
     Check(LinuxRecording.LatestSession(recordingGame) == capture, "A started capture outranks a newer empty request");
@@ -687,7 +711,11 @@ try
             Check(File.Exists(requestPath) && !File.Exists(Path.Combine(armed, "status.txt")),
                 $"Oversized recording marker with U+{(int)padding:X4} padding cannot arm a capture");
         }
-        File.WriteAllBytes(requestPath, requestBytes);
+        File.WriteAllBytes(requestPath, [.. requestBytes, (byte)'\n']);
+        await RunWrapper(0);
+        Check(File.Exists(requestPath) && !File.Exists(Path.Combine(armed, "status.txt")),
+            "The wrapper also rejects a second newline after a valid recording ID");
+        File.WriteAllText(requestPath, Path.GetFileName(armed) + "\r\n");
         await RunWrapper(7);
         Check(File.ReadAllLines(environmentCapture).SequenceEqual(new[] { "1", "1", "unset" }), "armed launch enables MangoHud and Proton logs only in the child command");
         Check(LinuxRecording.ArmedSession(cliGame) is null && File.Exists(Path.Combine(armed, "mangohud", "fixture.csv")), "recording is consumed once and creates session-local metrics");

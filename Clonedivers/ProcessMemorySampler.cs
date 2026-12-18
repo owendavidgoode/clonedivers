@@ -212,11 +212,13 @@ public static class ProcessMemorySampler
         var clients = new Dictionary<(string Device, ulong Client), DrmUsage>();
         try
         {
+            FileSafety.RejectLinkedAncestors(fdInfoDirectory);
             IEnumerable<string> candidateFdInfos;
             var parentDir = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(fdInfoDirectory));
             var fdDir = !string.IsNullOrEmpty(parentDir) ? Path.Combine(parentDir, "fd") : "";
             if (!string.IsNullOrEmpty(fdDir) && Directory.Exists(fdDir))
             {
+                FileSafety.RejectLink(fdDir);
                 var targetResolver = resolveFdTarget ?? (static entry => entry.LinkTarget);
                 var driFiles = new List<string>();
                 foreach (var fdEntry in new DirectoryInfo(fdDir).EnumerateFileSystemInfos())
@@ -253,7 +255,7 @@ public static class ProcessMemorySampler
                     Greater(prior.TotalGtt, ParseDrmSizeBytes(text, "drm-total-gtt")));
             }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             return default;
         }
@@ -369,6 +371,7 @@ public static class ProcessMemorySampler
             {
                 try
                 {
+                    FileSafety.RejectLinkedAncestors(linuxProcRoot);
                     foreach (var dir in Directory.EnumerateDirectories(linuxProcRoot))
                     {
                         if (!int.TryParse(Path.GetFileName(dir), NumberStyles.None, CultureInfo.InvariantCulture, out var pid))
@@ -378,7 +381,7 @@ public static class ProcessMemorySampler
                         if (candidate != null) samples.Add(candidate);
                     }
                 }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
             }
             else
             {
@@ -459,6 +462,7 @@ public static class ProcessMemorySampler
         try
         {
             if (!File.Exists(path)) return "";
+            FileSafety.RejectLinkedAncestors(Path.GetDirectoryName(Path.GetFullPath(path))!);
             FileSafety.RejectLink(path);
             using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             // procfs can return short reads and reports length zero. Never turn a

@@ -354,7 +354,7 @@ internal static class ForgeExitEvidence
                 ReadGuard(owner, "clean-exit.journal");
                 if (Text(result, "engineLogError", out var error))
                 {
-                    var retry = RetryCollection(local, folder, error, pid, start, end);
+                    var retry = RetryCollection(local, folder, CrashTriage.CleanLogText(error), pid, start, end);
                     assisted |= retry.Assisted;
                     fault |= retry.Fault;
                 }

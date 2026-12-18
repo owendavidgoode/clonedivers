@@ -78,6 +78,14 @@ static class SupportCollectionDiagnosticsTests
             var decorated = Report(triage);
             check(decorated.Contains("locked") && decorated.Contains("networkCensusError: failed") && !decorated.Contains("SampleVal"),
                 "Decoded terminal sequences and command options cannot leak through Discord collection fields");
+            File.WriteAllText(path, "{\"completedUtc\":\"" + completed +
+                "\",\"engineLogError\":\"first --token SampleVal\",\"engineLogError\":\"last tok\\u001b(Ben=SampleVal\"}");
+            using (var raw = CrashTriage.ReadSessionResult(path))
+                check(raw.RootElement.EnumerateObject().Count(p => p.NameEquals("engineLogError")) == 2,
+                    "Reading the session retains duplicate fields until the consumer selects the last value");
+            var last = Report(triage);
+            check(last.Contains("engineLogError: last") && !last.Contains("first") && !last.Contains("SampleVal"),
+                "Discord cleans the effective collection error without exporting earlier duplicates");
             PipelineFuzz(check);
             LogFaults(area.FullName, check);
             MetadataFaults(area.FullName, check);
@@ -115,6 +123,15 @@ static class SupportCollectionDiagnosticsTests
             SupportHistory.Record("verified", "1", "full", path: history);
             SessionLog.Record(new(DateTimeOffset.UnixEpoch, "launcher-opened", new(null, null, null, null, null, null, null)), history);
             check(File.ReadAllText(history) == original, "History writes cannot replace files through a junction");
+            var pid = Directory.CreateDirectory(Path.Combine(source, "42")).FullName;
+            File.WriteAllText(Path.Combine(pid, "status"), "Name: game\nVmRSS: 32 kB\n");
+            var fd = Directory.CreateDirectory(Path.Combine(pid, "fdinfo")).FullName;
+            File.WriteAllText(Path.Combine(fd, "4"), "drm-client-id: 1\ndrm-resident-vram: 1 KiB\n");
+            check(ProcessMemorySampler.ParseLinuxProcProcess(42, source)?.DrmResidentVramBytes == 1024 &&
+                ProcessMemorySampler.ParseLinuxProcProcess(42, redirected) == null,
+                "A linked ancestor cannot supply otherwise valid process samples");
+            check(ProcessMemorySampler.ReadLinuxDrmFdInfo(Path.Combine(redirected, "42", "fdinfo")).ResidentVramBytes == null,
+                "Direct fdinfo reads also reject linked ancestors");
         }
         finally { Directory.Delete(link); }
     }
@@ -169,6 +186,17 @@ static class SupportCollectionDiagnosticsTests
             check(ForgeExitEvidence.Read(folder, doc.RootElement) is { Unconfirmed: true, FinalCode: null },
                 "Oversize sidecar cannot assert a final game exit");
         }
+        var retryLog = Path.Combine(guard, "clean-exit.log");
+        File.SetLastWriteTimeUtc(retryLog, new DateTime(2026, 1, 1, 0, 0, 30, DateTimeKind.Utc));
+        var retryError = JsonSerializer.Serialize("IO_Sharing\u001b(BViolation_File, /Local/Clonedivers/clean-exit.log");
+        using (var doc = JsonDocument.Parse(result[..^1] + ",\"engineLogError\":" + retryError + "}"))
+        {
+            _ = ForgeExitEvidence.Read(folder, doc.RootElement);
+            check(File.Exists(Path.Combine(folder, "clonedivers-log-retry.json")),
+                "Exit evidence normalizes the decoded sharing error before retrying a known log");
+        }
+        check(!SquadReportClient.ScrubSensitiveText("""{"to\u001bken":"SampleVal"}""").Contains("SampleVal"),
+            "An isolated ESC before a key letter cannot defeat control-only classification");
         foreach (var secret in new[] { "--password \"SampleVal extra\"", "--access-token SampleVal", "tok\u001b[31men=SampleVal",
                      "\u001b]52;c;SampleVal\a", "to\u009b0mken=SampleVal" })
         {
@@ -179,8 +207,43 @@ static class SupportCollectionDiagnosticsTests
         }
         check(Diagnostics.ErrorCategory("Easy Anti-\u001b[1mCheat") == "Easy Anti-Cheat reported",
             "Color sequences do not split anti-cheat categories");
+        foreach (var escape in new[] { "\u001b[31m", "\u001b(B", "\u001b)0", "\u001b*B", "\u001b+A", "\u001b#8",
+            "\u001b%G", "\u001b7", "\u001b8", "\u001bM", "\u001bc", "\u001bPdata\u001b\\", "\u001b^data\u001b\\",
+            "\u001b_data\u001b\\", "\u001bXdata\u001b\\", "\u0090data\u009c", "\u009fdata\u009c" })
+        {
+            var key = "tok" + escape + "en";
+            var json = JsonSerializer.Serialize(new Dictionary<string, string> { [key] = "SampleVal" });
+            var plain = key + "=SampleVal";
+            check(CrashTriage.CleanLogText(key) == "token" && !CrashTriage.SanitizeLogLine(plain).Contains("SampleVal") &&
+                !SquadReportClient.ScrubSensitiveText(plain).Contains("SampleVal"), "Terminal decoration cannot split a plain secret key " + json);
+            foreach (var output in new[] { SquadReportClient.ScrubSensitiveText(json), SquadReportClient.ScrubDiagnosticText(json, 512) })
+            {
+                using var parsed = JsonDocument.Parse(output);
+                check(parsed.RootElement.GetProperty("token").GetString() == "[redacted-credential]",
+                    "Decoded terminal decoration cannot split a JSON secret key " + json);
+            }
+        }
         File.Delete(Path.Combine(folder, "modloader.log"));
         File.Delete(Path.Combine(engine, "console.txt"));
+        File.WriteAllText(resultPath, """{"exitCode":0}""");
+        var log = Path.Combine(folder, "modloader.log");
+        foreach (int pad in new[] { 510, 511, 512, 513 })
+        {
+            File.WriteAllBytes(log, [.. new byte[pad], .. Encoding.UTF8.GetBytes("DXGI_ERROR_DEVICE_HUNG")]);
+            check(CrashTriage.AnalyzeLastSession(root, null).Kind == CrashKind.OutOfVram,
+                $"UTF-8 crash signature survives {pad} leading NULs");
+        }
+        foreach (string benign in new[] { "DX12: using default adapter", "DXGI: zoom", "D3D12: crashpad enabled",
+            "DX12: prefailed", "DX12: unchanged", "DXGI_ERROR_DEVICE_HUNGARY", "DX12: unremoved", "0x887a00050" })
+        {
+            File.WriteAllText(log, benign);
+            check(CrashTriage.AnalyzeLastSession(root, null).Kind == CrashKind.Clean, "GPU substring stays benign " + benign);
+        }
+        foreach (string fault in new[] { "DX12: page fault", "D3D12 OOM", "DXGI: device removed", "DX12: fa\u001b(Bult" })
+        {
+            File.WriteAllText(log, fault);
+            check(CrashTriage.AnalyzeLastSession(root, null).Kind == CrashKind.OutOfVram, "Standalone GPU failure " + fault);
+        }
         File.WriteAllBytes(Path.Combine(folder, "modloader.log"),
             [.. new byte[384], .. Encoding.BigEndianUnicode.GetBytes("DX12 E_OUTOFMEMORY")]);
         check(CrashTriage.AnalyzeLastSession(root, null).Kind == CrashKind.OutOfVram,

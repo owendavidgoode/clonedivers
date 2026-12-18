@@ -64,28 +64,22 @@ public static class CrashTriage
             {
                 if (head[i - 1] == 0 && head[i] == 0) continue;
                 pairs++;
-                if (head[i - 1] == 0) even++;
-                if (head[i] == 0) odd++;
+                if (head[i - 1] == 0 && head[i] < 128) even++;
+                if (head[i] == 0 && head[i - 1] < 128) odd++;
             }
-            if (odd > pairs / 2 && odd > 2 * even) return Encoding.Unicode;
-            if (even > pairs / 2 && even > 2 * odd) return Encoding.BigEndianUnicode;
+            // A single NUL/ASCII pair at the edge of a pad is not evidence of UTF-16.
+            if (odd >= 4 && odd > pairs / 2 && odd > 2 * even) return Encoding.Unicode;
+            if (even >= 4 && even > pairs / 2 && even > 2 * odd) return Encoding.BigEndianUnicode;
             if (probe != 0 || length <= head.Length) return Encoding.UTF8;
             file.Position = (length - head.Length) & ~1L;
             file.ReadExactly(head);
         }
     }
 
-    // Strip terminal decoration before matching signatures and credential names.
-    static readonly Regex TerminalEscape = new(
-        @"(?:\x1B\[|\u009B)[0-?]*[ -/]*[@-~]|(?:\x1B\]|\u009D)[^\r\n\x07\x1B\u009C]*(?:\x07|\x1B\\|\u009C)?",
-        RegexOptions.NonBacktracking);
-
     static readonly Regex CommandOption = new(@"(--?[a-zA-Z][a-zA-Z0-9_-]*)[ \t]+", RegexOptions.NonBacktracking);
 
     internal static string CleanLogText(string text)
     {
-        if (text.AsSpan().IndexOfAny('\x1B', '\u009B', '\u009D') >= 0)
-            text = TerminalEscape.Replace(text, "");
         text = SquadReportClient.CleanControls(text);
         // Reuse the existing quoted/unquoted assignment scrubber for "--token value".
         return text.Contains('-') ? CommandOption.Replace(text, m =>
@@ -120,8 +114,6 @@ public static class CrashTriage
                 first = newline < 0 ? n : newline + 1;
             }
             var tail = chars.AsSpan(first, n - first);
-            if (tail.IndexOfAny('\x1B', '\u009B', '\u009D') >= 0)
-                return consume(CleanLogText(tail.ToString()));
             int used = SquadReportClient.CleanControls(tail);
             return consume(tail[..used]);
         }
@@ -162,11 +154,11 @@ public static class CrashTriage
             !match.Groups[1].Value.Equals("c0000005", StringComparison.OrdinalIgnoreCase));
 
     static readonly Regex VramFaultPattern = new(
-        @"(DXGI_ERROR_DEVICE_HUNG|DXGI_ERROR_DEVICE_REMOVED|DXGI_ERROR_DEVICE_RESET|device\s+hung|device\s+removed|" +
+        @"\b(?:DXGI_ERROR_DEVICE_HUNG|DXGI_ERROR_DEVICE_REMOVED|DXGI_ERROR_DEVICE_RESET|device\s+hung|device\s+removed|" +
         @"out\s+of\s+video\s+memory|out\s+of\s+vram|insufficient\s+vram|0x887a0005|0x887a0006|" +
-        @"(?:D3D12|DX12|DXGI)[^\r\n]{0,80}(?:hung|oom|E_OUTOFMEMORY|0x8007000e|out\s+of\s+memory|failed|fault|removed|crash)|" +
-        @"(?:E_OUTOFMEMORY|0x8007000e)[^\r\n]{0,80}(?:D3D12|DX12|DXGI)|" +
-        @"(?:\+0x0*|\b)700AFB\b)",
+        @"(?:D3D12|DX12|DXGI)\b[^\r\n]{0,80}\b(?:hung|oom|E_OUTOFMEMORY|0x8007000e|out\s+of\s+memory|failed|fault|removed|crash)|" +
+        @"(?:E_OUTOFMEMORY|0x8007000e)\b[^\r\n]{0,80}\b(?:D3D12|DX12|DXGI))\b|" +
+        @"(?:\+0x0*|\b)700AFB\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     static readonly Regex ModMismatchPattern = new(
@@ -618,33 +610,8 @@ public static class CrashTriage
         finally { ArrayPool<char>.Shared.Return(chars, clearArray: true); }
     }
 
-    internal static JsonDocument ReadSessionResult(string path, FileShare share = FileShare.Read)
-    {
-        var doc = ReadDiagnosticJson(path, 1024 * 1024, share);
-        // The report formatter reads these fields directly. Normalize decoded
-        // strings, never the escaped JSON syntax or the session identity.
-        try
-        {
-            if (doc.RootElement.ValueKind != JsonValueKind.Object) return doc;
-            Dictionary<string, JsonElement>? updated = null;
-            foreach (var field in doc.RootElement.EnumerateObject())
-            {
-                if (field.Value.ValueKind != JsonValueKind.String ||
-                    (!field.NameEquals("engineLogError") && !field.NameEquals("networkCensusError"))) continue;
-                string raw;
-                try { raw = field.Value.GetString()!; }
-                catch (InvalidOperationException) { continue; } // Invalid text cannot erase independent exit evidence.
-                string clean = CleanLogText(raw);
-                if (clean == raw) continue;
-                updated ??= doc.RootElement.Deserialize<Dictionary<string, JsonElement>>()!;
-                updated[field.Name] = JsonSerializer.SerializeToElement(clean);
-            }
-            if (updated == null) return doc;
-            doc.Dispose();
-            return JsonSerializer.SerializeToDocument(updated);
-        }
-        catch { doc.Dispose(); throw; }
-    }
+    internal static JsonDocument ReadSessionResult(string path, FileShare share = FileShare.Read) =>
+        ReadDiagnosticJson(path, 1024 * 1024, share);
 
     static (int? ExitCode, DateTimeOffset? CompletedUtc, string RawSummary, ForgeExitEvidence.Evidence? Exit,
         bool CleanupFailed) ReadResultJson(string sessionDir, out bool resultLocked)
