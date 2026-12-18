@@ -393,8 +393,8 @@ public sealed class PreviewForgeHost : IForgeUiHost
         [
             "EmpireDivers Difficulty 12 ('LEVEL 12: STORMTROOPER') + Clonedivers ('LEVEL 12: CLONE WARS') armed by default right after D11.",
             "Clonedivers & EmpireDivers: broader enemy variety, faction-balanced reinforcements, more frequent air support, and incoming stratagem notices.",
-            "Clonedivers r49 and EmpireDivers r67 repair DX12 proxy shaders, Ultra-Potato armor/Jumptrooper geometry, walker/CIS bounds, and voice onset trims.",
-            "HellForge 0.5.0-beta (Engine 0.1.58 / Mod SDK 20): Automated Steam Account Sync, instant warm mode switching, and 'Play Now, Sync Later' onboarding (Squad Code r25)."
+            "EmpireDivers fixes lighting on TIE fighters, bombers and officer uniforms. Clonedivers restores the glow on fleet ships.",
+            "Reduced texture tiers keep more detail on armor and vehicles."
         ],
         IsFallback: false,
         ReleaseUrl: $"https://github.com/owendavidgoode/clonedivers/releases/tag/v{AppInfo.Version}"));

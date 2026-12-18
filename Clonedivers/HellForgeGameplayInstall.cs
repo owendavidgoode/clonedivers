@@ -22,7 +22,7 @@ public sealed partial class HellForgeClient
             if (!string.IsNullOrEmpty(id)) applied.Add(id);
         if (intent.OptionalDefaults == null && (intent.State == "applied" || intent.OptionalDefaultsApplied))
         {
-            if (intent.Catalog == HellForgeGameplayCatalog.Pinned.Id || intent.Catalog == "build25480438-r24")
+            if (intent.Catalog == HellForgeGameplayCatalog.Pinned.Id || intent.Catalog is "build25480438-r25" or "build25480438-r24")
                 foreach (var artifact in HellForgeGameplayCatalog.Pinned.Artifacts.Where(a => a.Optional))
                     applied.Add(artifact.Id);
             else if (intent.Catalog is "build25480438-r23" or "build25480438-r22" or "build25480438-r21" or "build25480438-r20" or "build25480438-r19" or "build25480438-r18" or "build25480438-r17")
