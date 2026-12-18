@@ -342,6 +342,9 @@ internal static class SanitizerControlFixtures
         foreach (string end in new[] { "\u009c", "\u001b\\", "\u001b\u034F\\", "\u0007" })
             yield return "tok" + osc + "0;title" + end + "en";
         yield return "to\u001b Bk\u001b Be\u034Fn";
+        yield return "tok\u001b 7en";
+        yield return "api\u001b 7_key";
+        yield return "access\u001b B_token";
         yield return "tok\u001b]decoration\u0007e\u034Fn";
         yield return "tok\u001b7e\uFE0Fn\u001b";
         for (char intermediate = ' '; intermediate <= '/'; intermediate++)
@@ -376,9 +379,13 @@ internal static class SanitizerControlFixtures
     internal static void CheckJsonEscapes(Action<bool, string> check, Func<string, string> scrub, string marker, string label,
         bool omitSensitiveLines = false)
     {
-        for (char literal = '0'; literal <= '?'; literal++)
-            check(SquadReportClient.CleanControls($"--tok\u001b {literal}en SampleVal") == $"--tok {literal}en SampleVal",
-                $"{label} keeps literal U+{(int)literal:X4} after ESC SP before credential masking");
+        for (char final = '0'; final <= '?'; final++)
+        {
+            check(SquadReportClient.CleanControls($"id=\u001b {final}1234567890123456.ticket") == $"id= {final}1234567890123456.ticket",
+                $"{label} keeps literal U+{(int)final:X4} in an ID value");
+            check(SquadReportClient.CleanControls($"--tok\u001b {final}en SampleVal") == "--token SampleVal",
+                $"{label} joins U+{(int)final:X4} inside a credential option");
+        }
         check(SquadReportClient.CleanControls("--token\u001b info-\u001b Bticket arrived") == "--token info- Bticket arrived",
             $"{label} a completed option does not make its argument a key");
         foreach (string name in DecoratedKeys())
@@ -465,6 +472,8 @@ internal static class SanitizerControlFixtures
             yield return (prefix + "\u001b " + next, expected, expected);
         }
         yield return ("access-\u001b Btoken=SampleVal", secret, secret);
+        yield return ("tok\u001b 7en=SampleVal", secret, secret);
+        yield return ("api\u001b 7_key: SampleVal", secret, secret);
         yield return ("--access-\u001b Btoken\u001b SampleVal", secret, secret);
         yield return ("--to\u0301ken\u001b SampleVal", secret, secret);
         yield return ("--to\u0301" + string.Concat(Enumerable.Repeat("\u001b B", 256)) +
@@ -488,6 +497,7 @@ internal static class SanitizerControlFixtures
             // Windows keeps the slash outside the masked key. Linux omits the whole line.
             string masked = !linux && flag == "/" ? "/" + secret : secret;
             foreach (string split in new[] { "access-\u001b Btoken", "access_\u001b Btoken", "access.\u001b Btoken",
+                         "access\u001b B_token", "access\u001b B-token", "access\u001b 7.token", "access-\u001b 7token",
                          "access-\u001b Bto\u034Fken", "access-\u001b Btok\u001b7en", "access-\u001b B\u001b Ctoken" })
                 foreach (string separator in new[] { " ", "=", ":" })
                     yield return (flag + split + separator + "SampleVal", masked, masked);

@@ -875,30 +875,6 @@ public sealed class SquadReportClient
         return before.IsEmpty || (!char.IsAsciiLetterOrDigit(before[^1]) && before[^1] is not ('_' or '-' or '.' or '/' or '\\'));
     }
 
-    // A digit or punctuation after ESC SP is literal data, not a terminal
-    // command. Still redact malformed options like "--tok 7en value" when
-    // the two fragments spell an entire credential name. Never edit the data.
-    static bool TrySplitCredentialOption(string text, int start, ref int end)
-    {
-        if (text.Length - end < 4 || text[end] != ' ' || text[end + 1] is < '0' or > '?') return false;
-        int flag = start > 0 && text[start - 1] == '/' ? start - 1 : start;
-        if (text[flag] is not ('-' or '/') || !IsOptionBoundary(text.AsSpan(0, flag))) return false;
-        int name = flag + (text.AsSpan(flag).StartsWith("--") ? 2 : 1);
-        if (name >= end) return false;
-        var left = text.AsSpan(name, end - name);
-        foreach (var key in SecretKeySuffixes)
-        {
-            if (left.Length >= key.Length || !key.AsSpan().StartsWith(left, StringComparison.OrdinalIgnoreCase)) continue;
-            var right = key.AsSpan(left.Length);
-            if (!text.AsSpan(end + 2).StartsWith(right, StringComparison.OrdinalIgnoreCase)) continue;
-            int after = end + 2 + right.Length;
-            if (after >= text.Length || text[after] is not (' ' or '\t' or '=' or ':')) continue;
-            end = after;
-            return true;
-        }
-        return false;
-    }
-
     static bool TryMatchPlainSecretAssignment(string text, int start, ref ContainerScanState scanState, out int keyEnd, out int valEnd, bool stopAtRawQuote = false, bool stopAtBsQuote = false, bool stopAtU0022Quote = false, bool afterAuthScheme = false, bool singleQuoted = false)
     {
         keyEnd = start + 1;
@@ -906,8 +882,7 @@ public sealed class SquadReportClient
             keyEnd++;
         valEnd = keyEnd;
         var keySpan = text.AsSpan(start, keyEnd - start);
-        bool splitOption = !IsSecretKeyName(keySpan);
-        if (splitOption && !TrySplitCredentialOption(text, start, ref keyEnd)) return false;
+        if (!IsSecretKeyName(keySpan)) return false;
         // Reject padding before an authorization value scan can consume the rest of the line.
         if (afterAuthScheme && IsAuthPadding(text, keyEnd, stopAtRawQuote, stopAtBsQuote, stopAtU0022Quote, singleQuoted))
             return false;
@@ -919,7 +894,7 @@ public sealed class SquadReportClient
             // The key scanner includes '-' but leaves a Windows '/' prefix outside.
             int flag = start > 0 && text[start - 1] == '/' ? start - 1 : start;
             if (!IsOptionBoundary(text.AsSpan(0, flag))) return false;
-            if (!splitOption && !CommandOption.IsMatch(text.AsSpan(flag))) return false;
+            if (!CommandOption.IsMatch(text.AsSpan(flag))) return false;
             valStart = sep; // first non-whitespace character after the option
         }
         if (singleQuoted && valStart < text.Length && text[valStart] == '\'') return false;
@@ -3288,7 +3263,7 @@ public sealed class SquadReportClient
     {
         int i = escape + 1;
         // ResolveSplitKeys decides whether this designation joins a key.
-        if (i + 1 < text.Length && text[i] == ' ' && text[i + 1] is >= '@' and <= '~')
+        if (i + 1 < text.Length && text[i] == ' ' && text[i + 1] is >= '0' and <= '~')
             return i + 2;
         while (i < text.Length && text[i] is >= '!' and <= '/') i++;
         return i < text.Length && text[i] is >= '0' and <= '~' ? i + 1 : escape + 1;
@@ -3477,14 +3452,17 @@ public sealed class SquadReportClient
                 // An internal gap can introduce a CLI argument. Only the
                 // final fragment can be followed by an assignment delimiter.
                 bool key = match >= 0 && (gap < 0 ? assignment || (option && hasArgument) : option);
+                int fragment = used;
                 for (int j = pending; j < boundary; j++)
                 {
                     if (word[j] == '\x1B' && j + 1 < boundary && word[j + 1] == ' ')
                     {
-                        // Before the suffix, only bridge a dangling separator
-                        // ("access- ESC Btoken"). Never drop the suffix's first letter.
-                        bool compound = j + 2 < match && used > 0 && word[used - 1] is '-' or '_' or '.';
-                        if (key && (j >= match || compound)) j += 2;
+                        // Preserve an intact key start and a separate log label
+                        // before a credential ("info ESC e-ticket=...").
+                        bool label = key && !option && j + 2 < match &&
+                            DiagnosticLabels.Contains(word[fragment..used].ToString());
+                        fragment = used;
+                        if (key && j + 2 != match && !label) j += 2;
                         continue;
                     }
                     word[used++] = word[j];
@@ -3694,7 +3672,7 @@ public sealed class SquadReportClient
         return end;
     }
 
-    static readonly HashSet<string> ProfileDiagnosticLabels = new(StringComparer.OrdinalIgnoreCase)
+    static readonly HashSet<string> DiagnosticLabels = new(StringComparer.OrdinalIgnoreCase)
     {
         "status", "reason", "detail", "details", "error", "err", "code", "message", "msg", "cause",
         "result", "exit", "exitcode", "state", "phase", "step", "mode", "retry", "attempt", "timeout",
@@ -3721,7 +3699,7 @@ public sealed class SquadReportClient
         // ProfileWordEnd stops at the colon in any scheme:// or drive prefix.
         if (text[end] == ':')
             return (end + 1 < text.Length && text[end + 1] is '/' or '\\') ||
-                ProfileDiagnosticLabels.Contains(text[word..end]);
+                DiagnosticLabels.Contains(text[word..end]);
         if (text[end] is not ('/' or '\\')) return false;
         if (labelSeparator.HasValue && text[end] != labelSeparator) return true;
         if (!TryReadProfileDiagnostic(text, word, end, singleQuoted, out int tail)) return false;
