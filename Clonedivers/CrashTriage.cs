@@ -68,10 +68,10 @@ public static class CrashTriage
         bool separator = false;
         foreach (byte b in sample)
         {
-            if (b is >= 32 and <= 126 or 9 or 10 or 13)
+            if (b is >= 32 and <= 126)
             {
-                separator |= b is 32 or 9 || (!alignedBreak && b is 10 or 13);
-                if (++run >= 8 && separator) return true;
+                separator |= b is 32 or (byte)'_';
+                if (++run >= 8 && (separator || !alignedBreak)) return true;
             }
             else
             {
@@ -99,6 +99,7 @@ public static class CrashTriage
             int leCjk = 0, beCjk = 0, leBreaks = 0, beBreaks = 0;
             int leControls = 0, beControls = 0, leEmbeddedBreaks = 0, beEmbeddedBreaks = 0;
             int leRun = 0, beRun = 0, leLongest = 0, beLongest = 0;
+            int leLineEnd = 0, beLineEnd = 0;
             for (int i = 1; i < head.Length; i += 2)
             {
                 byte a = head[i - 1], b = head[i];
@@ -106,6 +107,8 @@ public static class CrashTriage
                 beRun = a == 0 && b is >= 32 and <= 126 ? beRun + 1 : 0;
                 leLongest = Math.Max(leLongest, leRun);
                 beLongest = Math.Max(beLongest, beRun);
+                if (leBreaks > 0 && leRun >= 4) leLineEnd = i + 1;
+                if (beBreaks > 0 && beRun >= 4) beLineEnd = i + 1;
                 if (a == 0 && b == 0) continue;
                 pairs++;
                 if (a == 0) even++;
@@ -125,10 +128,14 @@ public static class CrashTriage
                 if (b == 0 && a is 10 or 13) leBreaks++;
                 if (a == 0 && b is 10 or 13) beBreaks++;
             }
-            // English words also look like CJK high bytes. Prefer intact UTF-8
-            // lines over a NUL-interleaved header, even on the majority path.
+            // Trust a printable UTF-8 tail over a NUL-interleaved header. A
+            // consistent page-zero run after a UTF-16 newline likewise wins
+            // over ASCII-looking header bytes (including spaces in 张).
             bool utf8 = IsUtf8Probe(head, probe != 0);
-            if (utf8 && HasAsciiLine(head, leBreaks + beBreaks != 0)) return Encoding.UTF8;
+            if (utf8 && odd + even + leControls + beControls > 0 &&
+                HasAsciiLine(head[Math.Max(leLineEnd, beLineEnd)..], leBreaks + beBreaks != 0)) return Encoding.UTF8;
+            if (leLineEnd > 0 && odd > 2 * even) return Encoding.Unicode;
+            if (beLineEnd > 0 && even > 2 * odd) return Encoding.BigEndianUnicode;
 
             // Short localized lines may have no ASCII run. The low bytes of
             // 上 and 市 look like LF and STX. Count an embedded LF/CR only
@@ -243,24 +250,31 @@ public static class CrashTriage
     const string GraphicsIncident = @"\b(?:crash(?:es)?|faults?|hung|oom|" + MemoryFailure + @")\b" + NotFeature;
     // Suppress only the absent incident, not independent evidence in the same
     // line. In particular a zero counter must not hide a later device error.
-    const string IncidentName = @"(?:crash(?:es)?(?:[ \t-]+(?:dumps?|reports?))?|(?:page[ \t-]+)?faults?|PageFaultVA|hangs?|hung|oom|" +
-        MemoryFailure + "|" + VideoMemoryFailure + "|" + DeviceFailure + "|" + GraphicsError + "|" + AllocationError +
-        @"|failed|removed)(?:[ \t]+errors?)?";
+    const string IncidentNoun = @"(?:crash(?:es)?(?:[ \t-]+(?:dumps?|reports?))?|(?:page[ \t-]+)?faults?|hangs?|oom)";
+    const string IncidentName = "(?:" + IncidentNoun + "|PageFaultVA|hung|" + MemoryFailure + "|" +
+        VideoMemoryFailure + "|" + DeviceFailure + "|" + GraphicsError + "|" + AllocationError + @"|failed|removed)(?:[ \t]+errors?)?";
     // In "GPU 0 crash", 0 identifies hardware. In "GPU: 0 crashes" it counts events.
     const string IndexPrefix = @"\b(?:gpu|adapter|device|card|node|queue|engine|display|index|slot|id)[ \t]+#?";
     const string IncidentVerb = @"(?:detected|found|observed|present|recorded|occurred|reported|seen)";
     const string StatusEnd = @"(?=[ \t]*(?:$|\.(?!\d)|[\r\n,;|)\]}!]))";
     const string NegativeValue = @"(?:0+|false|no|none|null|n/a|off|disabled|zero)" + StatusEnd;
     const string NegatedVerb = @"(?:(?:was|is)[ \t]+)?(?:not|never)[ \t]+" + IncidentVerb;
-    const string QualifiedIncident = @"(?:(?:a|any|GPU|DRED|DX12|D3D12|device|" + IndexPrefix +
-        @"[0-9]+)[ \t]+){0,3}" + IncidentName + @"\b";
-    const string IncidentSeparator = @"(?:,[ \t]*(?:(?:or|nor|and)[ \t]+)?|[ \t]+(?:or|nor|and)[ \t]+)";
+    const string IncidentQualifier = @"(?:(?:a|any|GPU|DRED|DX12|D3D12|device|" + IndexPrefix + @"[0-9]+)[ \t]+){0,3}";
+    const string QualifiedIncident = IncidentQualifier + IncidentName + @"\b";
+    const string Coordination = @"(?:or|nor|and)[ \t]+";
+    const string IncidentSeparator = @"(?:,[ \t]*(?:" + Coordination + @")?|[ \t]+" + Coordination + ")";
     const string MoreIncidents = "(?:" + IncidentSeparator + QualifiedIncident + ")*";
+    // After a bare comma only continue a list of nouns. A diagnostic code
+    // or an incident with its own predicate starts independent evidence.
+    const string ListedNoun = IncidentQualifier + IncidentNoun + @"\b" +
+        @"(?=" + IncidentSeparator + "|" + StatusEnd + ")";
+    const string JoinedNoun = "(?>" + QualifiedIncident + @")(?![ \t]+(?:count|total|events?)\b|[ \t]*[:=])";
     // Read outwards from the negation so a long affirmative list is not
     // scanned again at every noun. An intervening verb ends the list.
     static readonly Regex NegativePrefix = new(
         @"\b(?:no|none|zero|without|not|never|neither|(?<!\.|" + IndexPrefix + @")0+)[ \t]+" +
-        QualifiedIncident + MoreIncidents, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        QualifiedIncident + @"(?:(?:,[ \t]*|[ \t]+)" + Coordination + JoinedNoun + @"|,[ \t]*" + ListedNoun + ")*",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     static readonly Regex NegativePredicate = new(
         // A predicate takes an explicit value. "detected, no dump" is affirmative.
         @"\b" + IncidentName + @"\b" + MoreIncidents + @"(?:[ \t]+" + IncidentVerb + @"[ \t]*[:=][ \t]*" + NegativeValue + "|" +

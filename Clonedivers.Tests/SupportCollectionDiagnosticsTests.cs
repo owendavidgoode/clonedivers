@@ -303,6 +303,9 @@ static class SupportCollectionDiagnosticsTests
             "GPU: crash or page fault not detected", "GPU: crash, hang, or page fault never observed",
             "DRED: crash and page fault: none", "GPU: crash, hang, page fault count: 0",
             "GPU: crash, hang, or page fault detected=false", "GPU: neither crash, hang, nor page fault",
+            "GPU: no crash, hang, or page fault detected, no dump available",
+            "GPU: no crash, page fault count: 0", "GPU: no crash, page fault not detected",
+            "GPU: no crash, DXGI_ERROR_DEVICE_HUNG: false", "DRED: no crash, hang, page fault",
             "GPU crash report available", "DX12: GPU crash reporting supported", "DX12: using default adapter" })
         {
             File.WriteAllText(console, config);
@@ -313,6 +316,15 @@ static class SupportCollectionDiagnosticsTests
         File.WriteAllText(log, "GPU crash: 0");
         check(CrashTriage.AnalyzeLastSession(root, null) is { Kind: CrashKind.Clean, ShouldUploadCrash: false },
             "A zero GPU crash count in the modloader is not a native crash marker");
+        const string hung = "DXGI_ERROR_DEVICE_HUNG";
+        foreach (char control in new[] { '\a', '\u0001', '\u0002', '\u0010', '\0' })
+        foreach (int at in new[] { 1, 4, 9, 12, hung.Length - 1 })
+        {
+            File.WriteAllBytes(log, Encoding.UTF8.GetBytes(hung.Insert(at, control.ToString())));
+            check(CrashTriage.ReadBoundedModloaderEvidence(folder).SequenceEqual(new[] { hung }) &&
+                CrashTriage.AnalyzeLastSession(root, null).Kind == CrashKind.OutOfVram,
+                $"UTF-8 device error survives control U+{(int)control:X4} at {at}");
+        }
         foreach (int pad in new[] { 510, 511, 512, 513 })
         {
             File.WriteAllBytes(log, [.. new byte[pad], .. Encoding.UTF8.GetBytes("DXGI_ERROR_DEVICE_HUNG")]);
@@ -346,7 +358,8 @@ static class SupportCollectionDiagnosticsTests
             check(CrashTriage.ReadBoundedModloaderEvidence(folder).LastOrDefault() == "GPU crash detected",
                 $"UTF-8 head probe ending {split} bytes into a scalar preserves crash evidence");
         }
-        foreach (string prefix in new[] { "A\0B\0C\0D\0", "\0A\0B\0C\0D", "A\0B\0C\0D\0E\0F\0G\0H\0I\0J\0" })
+        foreach (string prefix in new[] { "A\0B\0C\0D\0", "\0A\0B\0C\0D", "A\0B\0C\0D\0E\0F\0G\0H\0I\0J\0",
+                     "\n\0A\0B\0C\0D\0", "\0\n\0A\0B\0C\0D" })
         foreach (int pad in new[] { 0, 513, 70000 })
         {
             File.WriteAllBytes(log, Encoding.UTF8.GetBytes(new string('\0', pad) + prefix + "\nGPU crash detected"));
@@ -356,8 +369,19 @@ static class SupportCollectionDiagnosticsTests
         }
         foreach (var encoding in new Encoding[] { new UnicodeEncoding(false, false), new UnicodeEncoding(true, false) })
         {
+            foreach (string header in new[] { "上海张三", "上海张三上海张三", "上海张三\r", "上海张三\n上海市" })
+            foreach (int pad in new[] { 0, 40000 })
+            {
+                string prefix = pad == 0 ? "" : new string('界', pad) + "\n";
+                string sample = header + "\nGPU crash detected";
+                File.WriteAllBytes(log, encoding.GetBytes(prefix + sample));
+                check(CrashTriage.ReadBoundedModloaderEvidence(folder).SequenceEqual(
+                          sample.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)) &&
+                      CrashTriage.AnalyzeLastSession(root, null).Kind == CrashKind.OutOfVram,
+                    $"BOM-less {encoding.WebName} keeps CJK header {JsonSerializer.Serialize(header)} and GPU evidence at {pad}");
+            }
             foreach (string sample in new[] { "上海市\n上海市\nOK", "上海市\n東京都\n", "上海市", "上海市OK",
-                         "上海\n上海\nOK", "上海市\n上海市\n", "東京都", "café", "Done",
+                         "上海\n上海\nOK", "上海市\n上海市\n", "東京都", "café", "Done", "上海张三\nOK",
                          "上海市\r\n上海市\r\nOK", "上海市\nGPU crash detected", "東京都\n上海市" })
             {
                 File.WriteAllBytes(log, encoding.GetBytes(sample));
@@ -387,6 +411,13 @@ static class SupportCollectionDiagnosticsTests
         }
         foreach (string fault in new[] { "GPU: no out of memory errors; DXGI_ERROR_DEVICE_HUNG", "GPU: out of memory",
             "GPU crash detected, page fault not detected", "GPU crash detected, no dump",
+            "GPU: no crash, page fault count: 1", "GPU: no crash, DXGI_ERROR_DEVICE_HUNG",
+            "GPU: no crash, GPU DXGI_ERROR_DEVICE_HUNG", "GPU: no crash, device removed",
+            "DRED: no crash, PageFaultVA", "GPU: no crash, out of video memory",
+            "GPU: no crash, page fault detected", "GPU: no crash, page fault total=2",
+            "GPU: no crash, hang, or page fault count: 3", "GPU: no crash, DXGI_ERROR_DEVICE_RESET",
+            "GPU: no crash, 0x887A0005", "DRED: no page fault, GPU crash dump written to logs",
+            "GPU: no crash, hang, or page fault detected, DXGI_ERROR_DEVICE_REMOVED",
             "GPU: no crash, hang, or page fault detected; DXGI_ERROR_DEVICE_HUNG",
             "DRED: crash or page fault not detected; GPU crash dump written",
             "GPU: crash, hang, or page fault detected", "GPU: crash and page fault count: 1",

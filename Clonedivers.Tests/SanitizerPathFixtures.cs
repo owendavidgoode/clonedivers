@@ -511,6 +511,17 @@ internal static class SanitizerControlFixtures
                      "admin", "encryption", "csrf", "sync", "reset", "deploy", "upload", "invite", "verify",
                      "registry", "steam", "discord", "github", "CLIENT" })
             yield return ($"--{qualifier}\u001b B-secret SampleVal", secret, secret);
+        foreach (string mark in new[] { "\u034F", "\u0301", "\u0903", "\u20DD", "\U000E0100", "\u034F\u0301" })
+        {
+            foreach (string separator in new[] { "-", "_", "." })
+            {
+                yield return ($"--client{separator}{mark}\u001b Bsecret SampleVal", secret, secret);
+                yield return ($"--oauth2{separator}\u001b B{mark}\u001b7secret SampleVal", secret, secret);
+                yield return ($"--client{separator}{mark}\u001b B{mark}\u001b Csecret=SampleVal", secret, secret);
+            }
+            string prose = $"--format{mark} e-ticket ready";
+            yield return ($"--format{mark}\u001b e-ticket ready", prose, prose);
+        }
         foreach (string split in new[] { "oauth2\u001b B_secret", "oauth2\u001b B-token", "OAUTH2\u001b B_\u001b7secret",
                      "oauth2\u001b B\u001b7_secret", "clien\u001bt\u001b B-secret", "client\u001b B\u001b_secret",
                      "client\u001b B-\u001b7secret", "client\u001b B_\u001bM\u001b7secret",

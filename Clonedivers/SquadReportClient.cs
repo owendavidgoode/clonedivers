@@ -3452,6 +3452,12 @@ public sealed class SquadReportClient
             if (IsDesignation(prefix, end - 3)) end -= 3;
             else if (end >= 2 && prefix[end - 2] == '\x1B' && IsShortKeyFinal(prefix[end - 1])) end -= 2;
             else if (prefix[end - 1] == '\x1B') end--;
+            else if (!char.IsAscii(prefix[end - 1]))
+            {
+                Rune.DecodeLastFromUtf16(prefix[..end], out var rune, out int width);
+                if (!IsKeyMark(rune)) break;
+                end -= width;
+            }
             else break;
         }
         return end;
