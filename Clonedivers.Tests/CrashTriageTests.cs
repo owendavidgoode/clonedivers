@@ -425,7 +425,8 @@ internal static class CrashTriageTests
             CheckIncident("GPU hang monitor " + result + "; GPU crash detected", true);
         }
 
-        foreach (string join in new[] { " then ", ", then ", ",\tTHEN\t", ", and then ", ", but then " })
+        foreach (string join in new[] { " then ", ", then ", ",\tTHEN\t", ", and then ", ", but then ",
+                     "\tTHEN\t", "  then  ", " and then ", " but then ", " and ", " but " })
         {
             string monitor = "GPU hang monitor detected 0 errors" + join;
             CheckIncident(monitor + "timed out", true);
@@ -435,9 +436,13 @@ internal static class CrashTriageTests
             CheckIncident(monitor + "timed out=false", false);
             CheckIncident(monitor + "never timed out", false);
             CheckIncident("GPU hang recovery errors=0, timeouts=0" + join + "expired", true);
+            foreach (string tail in new[] { "login failed", "the network timed out", "1 login failure", "0 failures" })
+                CheckIncident(monitor + tail, false);
+            CheckIncident(monitor + "login failed; DXGI_ERROR_DEVICE_HUNG", true);
+            CheckIncident("DX12: hang recovery enabled" + join + "the network timed out", false);
         }
-        foreach (string tail in new[] { "login failed", "the network timed out", "1 login failure", "0 failures" })
-            CheckIncident("GPU hang monitor detected 0 errors, then " + tail, false);
+        CheckIncident("GPU hang monitor detected 0 errors then 2 timeouts, failures=1", true);
+        CheckIncident("GPU hang monitor detected 0 errors then the network timed out; GPU crash detected", true);
 
         foreach (string join in new[] { ", or ", " or ", ", and ", " and " })
         foreach (string qualifier in new[] { "other", "any other", "other GPU" })

@@ -368,8 +368,6 @@ public static class CrashTriage
         @"(?:timeout|monitor(?:ing)?|watchdog|prevention|protection|threshold|limit|interval|check)s?)\b";
     const string HangSubject = @"\bhangs?" + HangMechanism;
     const string HangOutcome = @"(?:failed|expired|timed[ \t-]+out|exceeded|triggered|tripped|elapsed|unresponsive|aborted)";
-    // Only cross punctuation into another counter or a coordinated outcome.
-    // Removing zero-valued fields can leave adjacent separators.
     const string CounterField = @"(?:[a-z_][a-z0-9_.-]*[ \t]*[:=][ \t]*[0-9]+|[0-9]+[ \t]+" + ResultNoun + ")";
     const string OutcomeJoin = @"(?:(?:and|but)[ \t]+(?:then[ \t]+)?|then[ \t]+)";
     const string CounterJoin = "(?:" + OutcomeJoin + @"|or[ \t]+)";
@@ -378,11 +376,15 @@ public static class CrashTriage
     // not "then the network timed out"), including after the last counter.
     const string JoinedOutcome = OutcomeJoin + HangOutcome + @"\b";
     const string CounterTail = @"(?:[ \t]*[,;]|[ \t]+(?:" + CounterJoin + FailureCount + "|" + JoinedOutcome + "))";
-    const string CounterSeparator = @"[,;](?=[ \t]*(?:" + JoinedOutcome + "|(?:" + CounterJoin +
+    // A space before a connector has the same boundary as a comma. Removing
+    // zero-valued fields can leave adjacent separators.
+    const string CounterSeparator = @"(?:[,;]|[ \t](?=" + CounterJoin + @"))(?=[ \t]*(?:" + JoinedOutcome + "|(?:" + CounterJoin +
         ")?(?:[,;]|" + FailureCount + "|" + CounterField + CounterTail + ")))";
     // Keep periods inside decimals and dotted field names, not sentence breaks.
+    const string HangDetail = @"(?:[^ \t.,;|!?\r\n]|[ \t](?!" + CounterJoin +
+        @")|\.(?=\d)|(?<=\w)\.(?=[a-z_])|" + CounterSeparator + ")";
     // In "0 failures were detected" the count governs the whole observation.
-    const string HangFailure = HangSubject + @"(?:[^.,;|!?\r\n]|\.(?=\d)|(?<=\w)\.(?=[a-z_])|" + CounterSeparator + @"){0,80}?\b" +
+    const string HangFailure = HangSubject + HangDetail + @"{0,80}?\b" +
         @"(?<!(?:\b(?:no|not|never|without|zero)|n['’]t)[ \t]+(?:been[ \t]+)?)" +
         @"(?:(?<!\b" + ZeroCount + @")failures?|(?<!\bfailures?[ \t]+" + Auxiliary + @")(?:detected|occurred)|" +
         HangOutcome + @")\b" +
