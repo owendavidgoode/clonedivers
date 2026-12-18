@@ -122,12 +122,25 @@ internal static class ForgeSetupTests
                 // The installer may already report 0.5 when acknowledgement was lost.
                 try { await HellForgeSetup.UpdateAsync(root, null, default, cache, artifact, artifact, Unpack, Status, _ => { }); check(false, "pending upgrade accepted"); }
                 catch (IOException e) { check(e.Message.Contains("Restore") && calls == 1, "pending recovery takes priority over apparent 0.5 readiness"); }
-                foreach (var bad in new[] { "null", "{}", "{" })
+                var oversized = Encoding.UTF8.GetString(originalRecord).PadRight(16 * 1024 + 1);
+                foreach (var bad in new[] { "null", "{}", "{", oversized })
                 {
                     File.WriteAllText(intentPath, bad);
                     try { await HellForgeSetup.UpdateAsync(root, null, default, cache, artifact, artifact, Unpack, Status, _ => { }); check(false, "damaged record accepted"); }
                     catch (InvalidDataException) { check(File.ReadAllText(intentPath) == bad && calls == 1, "upgrade leaves damaged recovery evidence untouched"); }
                 }
+                File.Delete(intentPath);
+                try { await HellForgeSetup.RecoverUpgradeAsync(root, default, cache, artifact, Unpack, Status, _ => { }); check(false, "missing record accepted"); }
+                catch (InvalidDataException e) { check(e.Message.Contains("Missing") && calls == 1, "missing recovery record cannot start a rollback"); }
+                var linked = Directory.CreateDirectory(Path.Combine(area, "linked-record-target")).FullName;
+                check(StorageTests.TryCreateJunction(intentPath, linked), "create a linked upgrade record fixture");
+                try
+                {
+                    await HellForgeSetup.RecoverUpgradeAsync(root, default, cache, artifact, Unpack, Status, _ => { });
+                    check(false, "linked record accepted");
+                }
+                catch (InvalidDataException e) { check(e.Message.Contains("linked") && calls == 1, "linked recovery record is rejected before rollback"); }
+                finally { if (Directory.Exists(intentPath)) Directory.Delete(intentPath); }
                 File.WriteAllBytes(intentPath, originalRecord);
                 using (File.Open(intentPath + ".lock", FileMode.Open, FileAccess.ReadWrite, FileShare.None))
                 {
@@ -159,9 +172,29 @@ internal static class ForgeSetupTests
                     }
                 }
                 await HellForgeSetup.RecoverUpgradeAsync(root, CancellationToken.None, cache, artifact, Unpack, Status, _ => { });
+                var saved = File.ReadAllBytes(intentPath);
+                using var restored = System.Text.Json.JsonDocument.Parse(saved);
+                check(intent.RootElement.GetProperty("State").GetString() == "pending" &&
+                    restored.RootElement.GetProperty("State").GetString() == "restored" &&
+                    !Directory.EnumerateFiles(Path.GetDirectoryName(intentPath)!, "*.tmp").Any(),
+                    "atomic recovery record replacement publishes the restored state without leaving temporary files");
                 check(calls == 2 && version == prevVer && File.ReadAllText(character) == "existing owner progress" &&
                       File.ReadAllBytes(modListPath).SequenceEqual(origModListBytes),
                     $"fresh recovery call restores {prevVer} and byte-identical hellforge-mods.json without replaying profile data");
+
+                // Allow in-place writes but block replacement. An atomic writer must fail without changing the record.
+                using var reader = File.Open(intentPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                try
+                {
+                    await HellForgeSetup.UpdateAsync(root, null, default, cache, artifact, artifact, Unpack, Status, _ => { });
+                    check(false, "upgrade replaced a locked recovery record");
+                }
+                catch (Exception e) when (e is UnauthorizedAccessException || e is IOException io && HellForgeAccount.IsSharingViolation(io))
+                {
+                    check(calls == 2 && File.ReadAllBytes(intentPath).SequenceEqual(saved) &&
+                        !Directory.EnumerateFiles(Path.GetDirectoryName(intentPath)!, "*.tmp").Any(),
+                        "failed atomic overwrite leaves the recovery record intact and never starts the installer");
+                }
             }
             catch (IOException)
             {

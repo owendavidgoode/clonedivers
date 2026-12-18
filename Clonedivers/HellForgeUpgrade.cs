@@ -31,12 +31,11 @@ internal static partial class HellForgeSetup
 
     static UpgradeIntent? ReadUpgrade(string root, string file)
     {
-        HellForgeGameplayCatalog.RejectLinks(file);
-        if (Directory.Exists(file)) throw new InvalidDataException("A folder blocks the Forge recovery record. Move it aside before continuing.");
-        if (!File.Exists(file)) return null;
-        if (new FileInfo(file).Length > 16384) throw new InvalidDataException("Oversized Forge recovery record.");
         UpgradeIntent? intent;
-        try { intent = JsonSerializer.Deserialize<UpgradeIntent>(File.ReadAllText(file), HellForgePack.Json); }
+        try { intent = JsonSerializer.Deserialize<UpgradeIntent>(FileSafety.ReadMetadata(file, 16 * 1024).Span, HellForgePack.Json); }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return null; }
+        catch (UnauthorizedAccessException e) when (Directory.Exists(file))
+        { throw new InvalidDataException("A folder blocks the Forge recovery record. Move it aside before continuing.", e); }
         catch (JsonException e) { throw new InvalidDataException("Unreadable Forge recovery record. Review the retained backup.", e); }
         if (intent == null || !Path.GetFullPath(root).Equals(intent.Root, StringComparison.OrdinalIgnoreCase) ||
             intent.State is not ("pending" or "applied" or "restored") || !FileSafety.IsSha256(intent.ProtectedSha256) ||
@@ -67,22 +66,8 @@ internal static partial class HellForgeSetup
         { throw new IOException(UpgradeBusy, e); }
     }
 
-    static void SaveUpgrade(string file, UpgradeIntent intent)
-    {
-        HellForgeGameplayCatalog.RejectLinks(file); Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-        var temporary = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        try
-        {
-            using (output)
-            {
-                JsonSerializer.Serialize(output, intent, HellForgePack.Json);
-                output.Flush(flushToDisk: true);
-            }
-            File.Move(temporary, file, true);
-        }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
-    }
+    static void SaveUpgrade(string file, UpgradeIntent intent) =>
+        FileSafety.WriteAtomic(file, JsonSerializer.SerializeToUtf8Bytes(intent, HellForgePack.Json));
 
     static void RequireUpgradeIdle(string root)
     {

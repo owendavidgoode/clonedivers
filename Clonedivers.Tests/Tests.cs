@@ -298,6 +298,7 @@ static class TestProgram
             AppearanceCatalogTests.Run(Check);
             Task.Run(() => HellForgeTests.Run(root, Check)).GetAwaiter().GetResult();
             Task.Run(() => HellForgeTests.CrashDiagnosticsTests(root, Check)).GetAwaiter().GetResult();
+            CrashTriageTests.Run(Directory.CreateDirectory(Path.Combine(root, "log-evidence")), Check);
             Task.Run(() => ForgeFormRecoveryTests.Run(root, Check)).GetAwaiter().GetResult();
             ForgeClarityTests.Run(root, Check);
             Task.Run(() => AccountSyncTests.Run(root, Check)).GetAwaiter().GetResult();

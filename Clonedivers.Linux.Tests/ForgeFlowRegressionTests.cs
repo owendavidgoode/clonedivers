@@ -86,6 +86,7 @@ internal static class ForgeFlowRegressionTests
             await player.DisposeAsync();
 
             await ImportedAccountExplicitResync(check);
+            await SettingsSyncBetweenPolls(check);
             await HomeImportDuringPoll(check);
             await VerifyRunHandoff(check);
         }
@@ -146,6 +147,37 @@ internal static class ForgeFlowRegressionTests
         await next;
         check(connection.Managers == 1 && player.CanLaunch && host.GetHomeState().ToastNotice == null,
             "a successful operation without a success toast leaves no stale cancellation");
+    }
+
+    static async Task SettingsSyncBetweenPolls(Action<bool, string> check)
+    {
+        var prefs = new LinuxForgePreferences { DiscordRpcEnabled = false };
+        var connection = new Connection();
+        var player = new LinuxForgePlayer(connection, prefs);
+        await player.RefreshAsync();
+        await using var host = new LinuxForgeHost(["--forge"], prefs);
+        typeof(LinuxForgeHost).GetField("player", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(host, player);
+        for (int attempt = 1; attempt <= 2; attempt++)
+        {
+            var scenario = attempt == 1 ? "first sync" : "resync";
+            await host.SyncAccountFromSettingsAsync();
+            check(player.RequestedAccountSync && connection.Managers == attempt, $"Settings starts one request for {scenario}");
+            var reads = connection.StatusReads;
+            connection.Account = new(true, false, "Sealed since the last poll");
+            await host.SyncAccountFromSettingsAsync();
+            check(player.CanLaunch && !player.RequestedAccountSync && connection.Imports == attempt &&
+                connection.Selections == attempt && connection.Managers == attempt && connection.StatusReads == reads + 2 &&
+                host.GetHomeState().ToastNotice == connection.Account.Message,
+                $"Settings checks and confirms a pending capture in one click without reopening the manager during {scenario}");
+        }
+        connection.Account = new(false, false, "Missing capture");
+        await player.RefreshAsync();
+        await host.SyncAccountFromSettingsAsync();
+        connection.Account = new(true, true, "Import completed elsewhere");
+        await host.SyncAccountFromSettingsAsync();
+        check(player.CanLaunch && connection.Managers == 3 && connection.Imports == 2 &&
+            host.GetHomeState().ToastNotice == connection.Account.Message,
+            "a receipt completing an outstanding request does not start another resync");
     }
 
     static async Task ImportedAccountExplicitResync(Action<bool, string> check)

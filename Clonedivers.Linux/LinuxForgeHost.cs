@@ -1004,7 +1004,8 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
         if (player == null) return;
         ct.ThrowIfCancellationRequested();
         // Home and Settings can be a poll behind. Preparation already ends with a status read.
-        if (action == ForgeAction.Sync && !player.RequestedAccountSync && player.State?.Account is not { Captured: true, Imported: false })
+        var waiting = player.RequestedAccountSync;
+        if (action == ForgeAction.Sync && (waiting || player.State?.Account is not { Captured: true, Imported: false }))
             await player.RefreshAsync(ct, allowImport: false);
         ct.ThrowIfCancellationRequested();
         if (player.SessionActive || IsGameProcessRunning())
@@ -1014,6 +1015,11 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
             await player.ImportAsync(ct, SetProgress);
             toastNotice = player.State?.Account?.Message;
             if (player.State?.Account?.Imported == true) UiSoundEffects.PlayCompletion();
+        }
+        else if (waiting)
+        {
+            // A status read can also finish the outstanding request. Don't start another one.
+            toastNotice = player.RequestedAccountSync ? ForgePresentation.SyncInstructions : player.State?.Account?.Message;
         }
         else if (action != ForgeAction.Import && (explicitResync || player.State?.Account?.Imported != true))
         {
