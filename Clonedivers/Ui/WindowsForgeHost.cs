@@ -1769,7 +1769,8 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         setupGameReady = setupInstallRoot != null &&
             lastStatus is { GameCopyReady: true, RunnerReady: true, Running: false, CompatibilityProblem: null } &&
             string.Equals(lastStatus.Root, setupInstallRoot, StringComparison.OrdinalIgnoreCase);
-        bool setupAccountReady = lastAccount?.Imported == true || CanPlayWithoutSync;
+        (captureBlock, captureBlockUnreadable) = ReadCaptureBlock();
+        bool setupAccountReady = captureBlock == null && (lastAccount?.Imported == true || CanPlayWithoutSync);
         setupStep = syncOnly ? 3 : (setupInstallRoot == null ? 1 : !setupGameReady ? 2 : !setupAccountReady ? 3 : 4);
         inSetup = true;
         ScheduleSizeEstimate();
@@ -2012,13 +2013,16 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
     async Task<HellForgeAccountState?> ReviewSetupAccountAsync(long generation, string root, CancellationToken ct)
     {
         var account = CreateAccount(root);
-        var owner = account.TryReviewOwner(HellForgeForm.ReviewUser());
+        var user = HellForgeForm.ReviewUser();
+        var owner = await Task.Run(() => account.TryReviewOwner(user), ct);
         var (review, reviewed) = await HellForgeForm.ReviewAccountAsync(account, ct);
         if (!reviewed && retryImport && await HellForgeAccount.UnusableCaptureAfterFailureAsync(root) is { } unusable)
             (review, reviewed) = (unusable, true);
         ct.ThrowIfCancellationRequested();
         if (!OwnsSetup(generation, root)) return null;
-        if (owner == account.TryReviewOwner(HellForgeForm.ReviewUser()))
+        var currentOwner = await Task.Run(() => account.TryReviewOwner(user), ct);
+        if (!OwnsSetup(generation, root)) return null;
+        if (user == HellForgeForm.ReviewUser() && owner == currentOwner)
         {
             accountReviewFailed = !reviewed;
             return review;
@@ -2185,10 +2189,13 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             if (setupGameReady)
             {
                 setupQrRows = null;
-                var reviewed = await ReviewSetupAccountAsync(generation, root, ct);
+                (captureBlock, captureBlockUnreadable) = ReadCaptureBlock();
+                var reviewed = captureBlock == null && !IsGameProcessRunning()
+                    ? await ReviewSetupAccountAsync(generation, root, ct) : null;
                 if (!OwnsSetup(generation, root)) return;
+                (captureBlock, captureBlockUnreadable) = ReadCaptureBlock();
                 lastAccount = reviewed;
-                setupStep = reviewed?.Imported == true ? 4 : 3;
+                setupStep = reviewed?.Imported == true && captureBlock == null && !IsGameProcessRunning() ? 4 : 3;
                 setupDetail = null;
                 UiSoundEffects.PlayCompletion();
                 requestAttention?.Invoke();
@@ -2210,7 +2217,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             SetProgress(null, forSetup: true);
         }
         if (setupStep == 4 && !disposed) await RunSetupStep4Async();
-        else if (setupStep == 3 && !disposed && lastAccount is { Captured: true, Imported: false })
+        else if (setupStep == 3 && !disposed && captureBlock == null && lastAccount is { Captured: true, Imported: false })
             await RunSetupStep3ActionAsync(SetupSyncAction.Import, importOnly: true);
     }
 
@@ -2304,6 +2311,20 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             var client = CreateClient(root);
             var ct = lifetime.Token;
             (HellForgeAccountState State, string? Owner, string? Fingerprint) review = default;
+            if (!retryImport && action is (SetupSyncAction.DirectSync or SetupSyncAction.Capture or SetupSyncAction.OpenManager)
+                && lastAccount is not { Captured: true, Imported: false })
+            {
+                // Settings may run between polls, just after the manager sealed a capture.
+                var account = CreateAccount(root);
+                var user = HellForgeForm.ReviewUser();
+                var unchanged = lastAccount?.Imported == true && lastAccountFingerprint != null &&
+                    await Task.Run(() => account.TryReviewOwner(user) is { } owner &&
+                        owner + "\n" + client.AccountFingerprint() == lastAccountFingerprint, ct);
+                if (!unchanged) ApplySetupAccountReview(await account.ReviewBeforeCaptureAsync(ct));
+                (captureBlock, captureBlockUnreadable) = ReadCaptureBlock();
+                if (captureBlock != null || IsGameProcessRunning()) return false;
+                if (lastAccount?.Imported == true && !syncOnly) return true;
+            }
             if (retryImport)
             {
                 SetProgress(new("Checking previous import", "Verifying the saved receipt and account…", IsIndeterminate: true), forSetup: true);
@@ -2405,7 +2426,9 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         }
         catch (OperationCanceledException)
         {
-            setupDetail = "Download paused. Verified files are saved — click Download Pack to resume.";
+            setupDetail = setupPendingPlan is { Missing.Count: > 0 }
+                ? "Download paused. Click Download Pack to resume."
+                : "Setup paused. Click Install Mods & Finish to resume.";
         }
         catch (Exception e) { setupDetail = e.Message; }
         finally

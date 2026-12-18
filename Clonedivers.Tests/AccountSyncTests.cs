@@ -124,10 +124,37 @@ internal static class AccountSyncTests
         File.WriteAllText(Path.Combine(stage, "real-inventory.json"), "{\"items\":[]}");
         File.WriteAllText(Path.Combine(stage, "progression.json"), "{\"experience\":42}");
         File.WriteAllText(Path.Combine(stage, "seal.json"), "{}");
-        File.WriteAllText(Path.Combine(stage, "capture-state.json"), "{\"pid\":123,\"sealed\":false}");
+        var readiness = Path.Combine(stage, "capture-state.json");
+        foreach (var pendingState in new[] { "", "{", "null", "[]", """{"pid":null}""", """{"pid":"123"}""" })
+        {
+            File.WriteAllText(readiness, pendingState);
+            check(!HellForgeAccountSync.IsListening(stage, 123), "incomplete proxy readiness keeps waiting: " + pendingState);
+        }
+        using (File.Open(readiness, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            check(!HellForgeAccountSync.IsListening(stage, 123), "a locked readiness record does not interrupt proxy supervision");
+        File.WriteAllText(readiness, "{\"pid\":123,\"sealed\":false}");
         check(HellForgeAccountSync.IsListening(stage, 123) && !HellForgeAccountSync.IsListening(stage, 456), "Steam opens only for this capture process's readiness record");
         File.Delete(Path.Combine(stage, "capture-state.json"));
         check(!HellForgeAccountSync.IsListening(stage, 123), "deleted capture state is not a readiness record");
+        foreach (var name in files.Take(3))
+        {
+            var path = Path.Combine(stage, name);
+            var original = File.ReadAllBytes(path);
+            foreach (var broken in new[] { "", "{", "[]" })
+            {
+                File.WriteAllText(path, broken);
+                bool refused = false;
+                try { await HellForgeAccountSync.PromoteAsync(root, stage, (_, _, _) => throw new Exception("partial verified"), default); }
+                catch (InvalidDataException e) { refused = HellForgeForm.FailureSummary(e.ToString()) == HellForgeAccountSync.IncompleteCapture; }
+                check(refused && files.All(f => File.ReadAllText(Path.Combine(target, f)) == "previous:" + f),
+                    "incomplete " + name + " cannot replace the prior capture");
+            }
+            File.WriteAllBytes(path, original);
+            using var lockedPart = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            try { await HellForgeAccountSync.PromoteAsync(root, stage, (_, _, _) => throw new Exception("locked capture verified"), default); check(false, "locked capture accepted"); }
+            catch (IOException e) { check(HellForgeForm.FailureSummary(e.ToString()) == HellForgeAccountSync.CaptureBusy,
+                "locked " + name + " offers a retry without replacing the previous capture"); }
+        }
         bool rejected = false;
         try { await HellForgeAccountSync.PromoteAsync(root, stage, (_, _, _) => throw new InvalidDataException("seal rejected"), default); }
         catch (InvalidDataException) { rejected = true; }

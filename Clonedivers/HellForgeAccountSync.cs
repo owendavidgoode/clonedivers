@@ -475,14 +475,19 @@ public static class HellForgeAccountSync
         return start;
     }
 
+    internal const string IncompleteCapture = "The HD2 capture is incomplete. Retry account sync.";
+    internal const string CaptureBusy = "Close HellForge and HD2, then retry sync. Your previous capture is unchanged.";
+
     internal static bool IsListening(string evidence, int pid)
     {
-        var file = FileSafety.Child(evidence, "capture-state.json");
         try
         {
+            var file = FileSafety.Child(evidence, "capture-state.json");
             if (!File.Exists(file) || new FileInfo(file).Length > 64 * 1024) return false;
             using var doc = JsonDocument.Parse(File.ReadAllText(file));
-            return doc.RootElement.TryGetProperty("pid", out var value) && value.TryGetInt32(out var seen) && seen == pid;
+            return doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("pid", out var value) && value.ValueKind == JsonValueKind.Number &&
+                value.TryGetInt32(out var seen) && seen == pid;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return false; }
     }
@@ -496,27 +501,39 @@ public static class HellForgeAccountSync
             !string.Equals(Path.GetFullPath(stage), FileSafety.Child(parent, name), StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("The captured account must be staged inside this installation.");
         foreach (var dir in Ancestors(stage)) FileSafety.RejectLink(dir);
-        foreach (var file in SnapshotFiles.Take(3))
-        {
-            var path = FileSafety.Child(stage, file);
-            var limit = file == "seal.json" ? 64 * 1024 : 64 * 1024 * 1024;
-            if (!File.Exists(path) || new FileInfo(path).Length > limit) throw new InvalidDataException("The capture is incomplete or oversized. Sync again.");
-        }
         var verifiedHashes = new Dictionary<string, string>();
         long checkedBytes = 0;
+        int itemCount = 0;
         foreach (var part in SnapshotFiles.Take(3))
         {
-            var path = FileSafety.Child(stage, part);
-            using var stream = File.OpenRead(path);
-            verifiedHashes[part] = Convert.ToHexString(SHA256.HashData(stream));
-            checkedBytes += stream.Length;
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                using var stream = File.OpenRead(FileSafety.Child(stage, part));
+                var limit = part == "seal.json" ? 64 * 1024 : 64 * 1024 * 1024;
+                if (stream.Length == 0 || stream.Length > limit)
+                    throw new InvalidDataException(IncompleteCapture);
+                verifiedHashes[part] = Convert.ToHexString(SHA256.HashData(stream));
+                checkedBytes += stream.Length;
+                stream.Position = 0;
+                using var data = JsonDocument.Parse(stream);
+                if (data.RootElement.ValueKind != JsonValueKind.Object)
+                    throw new InvalidDataException(IncompleteCapture);
+                if (part == "real-inventory.json")
+                {
+                    if (!data.RootElement.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
+                        throw new InvalidDataException(IncompleteCapture);
+                    itemCount = items.GetArrayLength();
+                }
+            }
+            catch (Exception e) when (e is JsonException or FileNotFoundException or DirectoryNotFoundException)
+            { throw new InvalidDataException(IncompleteCapture, e); }
+            catch (Exception e) when (e is UnauthorizedAccessException || e is IOException io && HellForgeAccount.IsSharingViolation(io))
+            { throw new IOException(CaptureBusy, e); }
             progress?.Report(new(AccountSyncPhase.VerifySeal,
                 $"Checked {verifiedHashes.Count} of 3 capture files · {Pack.FormatBytes(checkedBytes)}", verifiedHashes.Count, 3));
         }
-        using var inventory = JsonDocument.Parse(File.ReadAllText(FileSafety.Child(stage, "real-inventory.json")));
-        using var progression = JsonDocument.Parse(File.ReadAllText(FileSafety.Child(stage, "progression.json")));
-        if (!inventory.RootElement.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array || progression.RootElement.ValueKind != JsonValueKind.Object)
-            throw new InvalidDataException("The capture is missing inventory or progression.");
+        ct.ThrowIfCancellationRequested();
         // A temporary profile name points the official verifier at this sibling snapshot and the SAME installation seal key.
         // No default snapshot or player profile is changed before this succeeds.
         progress?.Report(new(AccountSyncPhase.VerifySeal, "Confirming the account seal with HellForge…"));
@@ -524,7 +541,7 @@ public static class HellForgeAccountSync
         if (verifiedHashes.Any(pair => Hash(FileSafety.Child(stage, pair.Key)) != pair.Value))
             throw new InvalidDataException("The capture changed during verification. Sync again.");
         File.WriteAllText(FileSafety.Child(stage, "snapshot.json"), JsonSerializer.Serialize(new
-        { capturedUtc = DateTimeOffset.UtcNow, items = items.GetArrayLength(), progression = true }));
+        { capturedUtc = DateTimeOffset.UtcNow, items = itemCount, progression = true }));
         verifiedHashes["snapshot.json"] = Hash(FileSafety.Child(stage, "snapshot.json"));
         ct.ThrowIfCancellationRequested();
         var target = FileSafety.Child(parent, HellForgeAccount.Profile);

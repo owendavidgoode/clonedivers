@@ -29,29 +29,59 @@ internal static partial class HellForgeSetup
     static string UpgradeRecord(string root, string? cache = null) => Path.Combine(cache ?? CacheRoot, "updates",
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(root).ToUpperInvariant()))).ToLowerInvariant() + ".json");
 
+    static UpgradeIntent? ReadUpgrade(string root, string file)
+    {
+        HellForgeGameplayCatalog.RejectLinks(file);
+        if (Directory.Exists(file)) throw new InvalidDataException("A folder blocks the Forge recovery record. Move it aside before continuing.");
+        if (!File.Exists(file)) return null;
+        if (new FileInfo(file).Length > 16384) throw new InvalidDataException("Oversized Forge recovery record.");
+        UpgradeIntent? intent;
+        try { intent = JsonSerializer.Deserialize<UpgradeIntent>(File.ReadAllText(file), HellForgePack.Json); }
+        catch (JsonException e) { throw new InvalidDataException("Unreadable Forge recovery record. Review the retained backup.", e); }
+        if (intent == null || !Path.GetFullPath(root).Equals(intent.Root, StringComparison.OrdinalIgnoreCase) ||
+            intent.State is not ("pending" or "applied" or "restored") || !FileSafety.IsSha256(intent.ProtectedSha256) ||
+            string.IsNullOrWhiteSpace(intent.Backup) || string.IsNullOrWhiteSpace(intent.PreviousInstaller) ||
+            intent.PreviousVersion != null && !IsPrevious(intent.PreviousVersion) ||
+            intent.ModListSha256 != null && !FileSafety.IsSha256(intent.ModListSha256))
+            throw new InvalidDataException("Forge recovery record does not match this installation.");
+        return intent;
+    }
+
     internal static string? UpgradeProblem(string root)
     {
         try
         {
-            var file = UpgradeRecord(root); HellForgeGameplayCatalog.RejectLinks(file);
-            if (!File.Exists(file)) return null;
-            if (new FileInfo(file).Length > 16384) return "Forge upgrade recovery record needs review.";
-            var intent = JsonSerializer.Deserialize<UpgradeIntent>(File.ReadAllText(file), HellForgePack.Json) ?? throw new InvalidDataException("Empty Forge recovery record.");
-            if (!Path.GetFullPath(root).Equals(intent.Root, StringComparison.OrdinalIgnoreCase) || intent.State is not ("pending" or "applied" or "restored") || !FileSafety.IsSha256(intent.ProtectedSha256) ||
-                intent.ModListSha256 != null && !FileSafety.IsSha256(intent.ModListSha256))
-                throw new InvalidDataException("Forge recovery record does not match this installation.");
-            return intent.State == "pending"
+            return ReadUpgrade(root, UpgradeRecord(root))?.State == "pending"
                 ? "A Forge upgrade was interrupted. Restore the previous Forge application before continuing." : null;
         }
         catch (Exception error) when (error is IOException or InvalidDataException or JsonException or UnauthorizedAccessException) { return "Forge upgrade recovery needs review: " + error.Message; }
     }
 
+    internal const string UpgradeBusy = "Another launcher is updating HellForge. Wait for it to finish, then retry.";
+    static FileStream LockUpgrade(string record)
+    {
+        HellForgeGameplayCatalog.RejectLinks(record + ".lock");
+        Directory.CreateDirectory(Path.GetDirectoryName(record)!);
+        try { return new FileStream(record + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+        catch (IOException e) when (HellForgeAccount.IsSharingViolation(e))
+        { throw new IOException(UpgradeBusy, e); }
+    }
+
     static void SaveUpgrade(string file, UpgradeIntent intent)
     {
         HellForgeGameplayCatalog.RejectLinks(file); Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-        using (var output = new FileStream(file + ".tmp", FileMode.Create, FileAccess.Write, FileShare.None))
-        { JsonSerializer.Serialize(output, intent, HellForgePack.Json); output.Flush(flushToDisk: true); }
-        File.Move(file + ".tmp", file, true);
+        var temporary = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try
+        {
+            using (output)
+            {
+                JsonSerializer.Serialize(output, intent, HellForgePack.Json);
+                output.Flush(flushToDisk: true);
+            }
+            File.Move(temporary, file, true);
+        }
+        finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
 
     static void RequireUpgradeIdle(string root)
@@ -253,16 +283,15 @@ internal static partial class HellForgeSetup
         root = HellForgeCommands.ValidateRoot(root); cache ??= CacheRoot; unpack ??= UnpackAsync; idle ??= RequireUpgradeIdle;
         status ??= token => new HellForgeClient(root).StatusAsync(token);
         idle(root);
+        var record = UpgradeRecord(root, cache);
+        using var lease = LockUpgrade(record);
+        if (ReadUpgrade(root, record)?.State == "pending")
+            throw new IOException("Restore the interrupted Forge upgrade before retrying.");
         var before = await status(ct);
         if (before.Running) throw new InvalidOperationException("End the current Forge session before upgrading.");
         if (SupportsVersion(before.Version) && before.CompatibilityProblem == null) return;
         if (!MatchesPreviousRuntime(before))
             throw new InvalidDataException("This upgrade supports verified 0.4.0-beta (engine 0.1.47 / SDK 16) or 0.3.0-beta (engine 0.1.41 / SDK 15) installations only; review another runtime before changing it.");
-        var record = UpgradeRecord(root, cache); HellForgeGameplayCatalog.RejectLinks(record);
-        Directory.CreateDirectory(Path.GetDirectoryName(record)!);
-        using var lease = new FileStream(record + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        if (File.Exists(record) && JsonSerializer.Deserialize<UpgradeIntent>(File.ReadAllText(record), HellForgePack.Json)?.State == "pending")
-            throw new IOException("Restore the interrupted Forge upgrade before retrying.");
         nextArtifact ??= Installer; previousArtifact ??= PreviousInstallerFor(before.Version);
         foreach (var artifact in new[] { nextArtifact, previousArtifact }.DistinctBy(a => a.Sha256))
             await ReuseKeptInstallerInRootAsync(root, cache, artifact, ct, cacheAvailableBytes);
@@ -311,7 +340,7 @@ internal static partial class HellForgeSetup
                 await RestoreOriginalModListAsync(root, backup, modListSha);
                 await VerifyProtected(root, files, CancellationToken.None);
                 var restored = await status(CancellationToken.None);
-                if (!IsPrevious(restored.Version) || (Is030(before.Version) ? !Is030(restored.Version) : !Is040(restored.Version)))
+                if (!MatchesPreviousRuntime(restored) || Is030(before.Version) != Is030(restored.Version))
                     throw new IOException("Previous application version was not restored.");
                 SaveUpgrade(record, intent with { State = "restored" });
             }
@@ -326,35 +355,34 @@ internal static partial class HellForgeSetup
         root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)); cache ??= CacheRoot;
         unpack ??= UnpackAsync; idle ??= RequireUpgradeIdle; status ??= token => new HellForgeClient(root).StatusAsync(token);
         idle(root);
-        var record = UpgradeRecord(root, cache); HellForgeGameplayCatalog.RejectLinks(record);
-        if (new FileInfo(record).Length > 16384) throw new InvalidDataException("Oversized Forge recovery record.");
-        using var lease = new FileStream(record + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        var intent = JsonSerializer.Deserialize<UpgradeIntent>(File.ReadAllText(record), HellForgePack.Json) ?? throw new InvalidDataException("Empty upgrade recovery record.");
+        var record = UpgradeRecord(root, cache);
+        using var lease = LockUpgrade(record);
+        var intent = ReadUpgrade(root, record) ?? throw new InvalidDataException("Missing Forge upgrade recovery record.");
         previousArtifact ??= intent.PreviousVersion != null
             ? PreviousInstallerFor(intent.PreviousVersion)
             : intent.PreviousInstaller.EndsWith(PreviousInstaller030.Sha256 + ".exe", StringComparison.OrdinalIgnoreCase)
                 ? PreviousInstaller030
                 : PreviousInstaller040;
         var expectedInstaller = Path.Combine(cache, "HellForge-Setup-" + previousArtifact.Sha256 + ".exe");
-        if (!root.Equals(intent.Root, StringComparison.OrdinalIgnoreCase) || intent.State != "pending" || intent.PreviousInstaller != expectedInstaller ||
-            Path.GetDirectoryName(Path.GetFullPath(intent.Backup)) != Path.Combine(cache, "backups") || !FileSafety.IsSha256(intent.ProtectedSha256) ||
-            intent.ModListSha256 != null && !FileSafety.IsSha256(intent.ModListSha256))
+        if (intent.State != "pending" || intent.PreviousInstaller != expectedInstaller ||
+            Path.GetDirectoryName(Path.GetFullPath(intent.Backup)) != Path.Combine(cache, "backups"))
             throw new InvalidDataException("Forge recovery does not match this installation.");
         HellForgeGameplayCatalog.RejectLinks(intent.Backup); HellForgeGameplayCatalog.RejectLinks(expectedInstaller);
         var metadata = Path.Combine(intent.Backup, "protected.json");
+        FileSafety.RejectLink(metadata);
         if (new FileInfo(metadata).Length > 4 * 1024 * 1024 || await HellForgePack.HashAsync(metadata, ct) != intent.ProtectedSha256)
             throw new InvalidDataException("Forge recovery metadata changed. Review the retained backup.");
         var files = JsonSerializer.Deserialize<List<ProtectedFile>>(await File.ReadAllTextAsync(metadata, ct), HellForgePack.Json) ?? throw new InvalidDataException("Empty protected account inventory.");
-        if (new FileInfo(expectedInstaller).Length != previousArtifact.Size || await HellForgePack.HashAsync(expectedInstaller, ct) != previousArtifact.Sha256)
-            throw new InvalidDataException("Retained previous official installer failed verification.");
         using var pinned = File.Open(expectedInstaller, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (pinned.Length != previousArtifact.Size || await HellForgePack.HashAsync(expectedInstaller, ct) != previousArtifact.Sha256)
+            throw new InvalidDataException("Retained previous official installer failed verification.");
         ct.ThrowIfCancellationRequested();
         await unpack(expectedInstaller, root);
         HellForgeRelease.SyncShippedBundledMods(root);
         await RestoreOriginalModListAsync(root, intent.Backup, intent.ModListSha256);
         await VerifyProtected(root, files, CancellationToken.None);
         var restored = await status(CancellationToken.None);
-        if (!IsPrevious(restored.Version) || (intent.PreviousVersion != null && (Is030(intent.PreviousVersion) ? !Is030(restored.Version) : !Is040(restored.Version))))
+        if (!MatchesPreviousRuntime(restored) || intent.PreviousVersion != null && Is030(intent.PreviousVersion) != Is030(restored.Version))
             throw new IOException("Previous Forge version was not restored.");
         SaveUpgrade(record, intent with { State = "restored" });
     }

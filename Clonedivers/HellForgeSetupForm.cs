@@ -453,6 +453,16 @@ internal sealed class HellForgeSetupForm : Form
         }
     }
 
+    // Posted WinForms callbacks may arrive after a pause or during the next attempt.
+    IProgress<T> WorkProgress<T>(Action<T> apply)
+    {
+        var owner = workCts;
+        return new Progress<T>(value =>
+        {
+            if (!IsDisposed && owner != null && owner == workCts && !owner.IsCancellationRequested) apply(value);
+        });
+    }
+
     async Task RunStep2ForgeAndGameAsync()
     {
         busy = true;
@@ -461,9 +471,8 @@ internal sealed class HellForgeSetupForm : Form
         try
         {
             workCts = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-            var updates = new Progress<ForgeSetupProgress>(p =>
+            var updates = WorkProgress<ForgeSetupProgress>(p =>
             {
-                if (IsDisposed) return;
                 SetCanPause(p.CanCancel);
                 progress.Visible = true;
                 progress.Style = p.Total > 0 ? ProgressBarStyle.Continuous : ProgressBarStyle.Marquee;
@@ -494,21 +503,17 @@ internal sealed class HellForgeSetupForm : Form
             if (ManagerRunning(InstallationRoot!))
                 throw new InvalidOperationException("Close the HellForge window before downloading here, or finish with Official setup.");
             status = await HellForgeSetup.PrepareGameAsync(InstallationRoot!, updates, workCts.Token, client: CreateClient(InstallationRoot!));
+            workCts.Token.ThrowIfCancellationRequested();
             gameReady = status.GameCopyReady && status.RunnerReady && !status.Running && status.CompatibilityProblem == null;
             if (gameReady)
             {
                 step = WizardStep.AccountSync;
                 detail.Text = "";
-                SetApproval(null);
-                progress.Visible = false;
-                busy = false;
-                await AdvanceStep3Or4Async();
-                return;
             }
         }
         catch (OperationCanceledException)
         {
-            detail.Text = "Download paused. Continue to resume the saved files. Steam may ask for a fresh QR approval.";
+            detail.Text = "Download paused. Click Retry Game Setup to resume. Steam may ask for a fresh QR approval.";
         }
         catch (Exception e) { detail.Text = e.Message; }
         finally
@@ -518,6 +523,7 @@ internal sealed class HellForgeSetupForm : Form
             SetApproval(null); progress.Visible = false;
             if (!IsDisposed) UpdateView();
         }
+        if (step == WizardStep.AccountSync) await AdvanceStep3Or4Async();
     }
 
     void CapQrWindowHeight()
@@ -556,7 +562,7 @@ internal sealed class HellForgeSetupForm : Form
         }
     }
 
-    async Task RefreshAccountAndCaptureAsync(CancellationToken ct)
+    async Task RefreshAccountAndCaptureAsync(CancellationToken ct, bool freshSync = false)
     {
         string? block;
         try
@@ -571,8 +577,12 @@ internal sealed class HellForgeSetupForm : Form
         }
         if (block == null && InstallationRoot != null)
         {
-            try { ApplyAccountReview(await CreateAccount(InstallationRoot).ReadAsync(ct)); }
-            catch (Exception e) when (e is not OperationCanceledException)
+            try
+            {
+                var account = CreateAccount(InstallationRoot);
+                ApplyAccountReview(freshSync ? await account.ReviewBeforeCaptureAsync(ct) : await account.ReadAsync(ct));
+            }
+            catch (Exception e) when (!freshSync && e is not OperationCanceledException)
             {
                 accountState = new(false, false, e.Message);
                 if (retryImport && await HellForgeAccount.UnusableCaptureAfterFailureAsync(InstallationRoot) is { } unusable)
@@ -593,7 +603,7 @@ internal sealed class HellForgeSetupForm : Form
         UpdateView();
         try
         {
-            await RefreshAccountAndCaptureAsync(lifetime.Token);
+            await RefreshAccountAndCaptureAsync(lifetime.Token, action is SetupSyncAction.Capture or SetupSyncAction.OpenManager);
             if (captureBlock != null)
             {
                 if (!captureBlockUnreadable && AccountSyncTracker.CleanupPending(captureBlock) &&
@@ -604,6 +614,7 @@ internal sealed class HellForgeSetupForm : Form
                 }
                 return;
             }
+            if (Game.IsRunning() || HellForgeForm.CaptureBlockCheck() != null) return;
             if (accountState?.Imported == true)
             {
                 step = WizardStep.PackAndReady;
@@ -680,7 +691,9 @@ internal sealed class HellForgeSetupForm : Form
             ApplyAccountReview(unusable);
             return;
         }
-        finally { client.ImportProgress = null; }
+        finally { client.ImportProgress = null; progress.Visible = false; }
+        if (retryImport && accountState?.Imported != true)
+            detail.Text = "The import could not be confirmed. Click Retry Import to check the saved capture.";
         if (accountState?.Imported == true)
         {
             retryImport = false;
@@ -736,10 +749,10 @@ internal sealed class HellForgeSetupForm : Form
                 progress.Visible = true;
                 progress.Style = ProgressBarStyle.Continuous;
                 progress.Value = 0;
-                var gpText = new Progress<string>(msg => { if (!IsDisposed) detail.Text = msg; });
-                var gpBytes = new Progress<(long done, long total)>(p =>
+                var gpText = WorkProgress<string>(msg => detail.Text = msg);
+                var gpBytes = WorkProgress<(long done, long total)>(p =>
                 {
-                    if (IsDisposed || !busy) return;
+                    if (!canPause) return;
                     progress.Value = p.total > 0 ? (int)Math.Clamp(p.done * 100d / p.total, 0, 100) : 0;
                     detail.Text = $"Downloading gameplay mods · {Pack.FormatBytes(p.done)} / {Pack.FormatBytes(p.total)} · {progress.Value}%";
                 });
@@ -748,10 +761,11 @@ internal sealed class HellForgeSetupForm : Form
                 else
                     await HellForgeGameplayCatalog.StageAsync(client.GameplayCache, missingGameplay, gpText, ct, gpBytes);
             }
+            ct.ThrowIfCancellationRequested();
             SetCanPause(false);
             progress.Visible = true;
             progress.Style = ProgressBarStyle.Marquee;
-            IProgress<string> installReport = new Progress<string>(msg => { if (!IsDisposed) detail.Text = msg; });
+            var installReport = WorkProgress<string>(msg => detail.Text = msg);
             await client.InstallGameplayAsync(client.GameplayCache, installReport, ct, activeMode);
 
             if (preferences.IsRegular)
@@ -766,9 +780,8 @@ internal sealed class HellForgeSetupForm : Form
             }
 
             var consentedBytes = allowDownload && pendingPackPlan != null ? pendingPackPlan.Missing.Sum(f => f.Size) : 0L;
-            var packBytes = new Progress<(long Done, long Total)>(p =>
+            var packBytes = WorkProgress<(long Done, long Total)>(p =>
             {
-                if (IsDisposed || !busy) return;
                 progress.Style = ProgressBarStyle.Continuous;
                 progress.Value = p.Total > 0 ? (int)Math.Clamp(p.Done * 100d / p.Total, 0, 100) : 0;
                 detail.Text = $"Preparing Star Wars pack · {Pack.FormatBytes(p.Done)} / {Pack.FormatBytes(p.Total)} · {progress.Value}%";
@@ -824,6 +837,7 @@ internal sealed class HellForgeSetupForm : Form
                 await client.EnsureExportAndInstallCapacityAsync(plan, ct);
                 await Task.Run(() => HellForgePack.ExportAsync(plan, true, installReport, ct, packBytes), ct);
             }
+            ct.ThrowIfCancellationRequested();
             SetCanPause(false);
             try
             {

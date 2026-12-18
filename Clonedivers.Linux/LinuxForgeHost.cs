@@ -433,7 +433,15 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
         workCts = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         try
         {
-            await operations.RunAsync(() => action(workCts.Token), Notify);
+            var token = workCts.Token;
+            await operations.RunAsync(async () =>
+            {
+                try { await action(token); }
+                catch (OperationCanceledException) when (token.IsCancellationRequested && !disposed)
+                {
+                    toastNotice = "Operation cancelled. Verified downloads are kept for retry.";
+                }
+            }, Notify);
         }
         finally
         {
@@ -993,11 +1001,17 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
     async Task FinishAccountAsync(CancellationToken ct, bool explicitResync = false, bool importOnly = false)
     {
         if (player == null) return;
+        ct.ThrowIfCancellationRequested();
+        // A capture can finish between the last poll and a Settings click.
+        if (explicitResync && !player.RequestedAccountSync && player.State?.Account is not { Captured: true, Imported: false })
+            await player.RefreshAsync(ct, allowImport: false);
+        if (player.SessionActive || IsGameProcessRunning())
+            throw new InvalidOperationException(AccountSyncTracker.CloseForImport);
         if (player.State?.Account is { Captured: true, Imported: false })
         {
             await player.ImportAsync(ct, SetProgress);
             toastNotice = player.State?.Account?.Message;
-            UiSoundEffects.PlayCompletion();
+            if (player.State?.Account?.Imported == true) UiSoundEffects.PlayCompletion();
         }
         else if (!importOnly && (explicitResync || player.State?.Account?.Imported != true))
         {

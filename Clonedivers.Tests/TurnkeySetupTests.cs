@@ -94,6 +94,27 @@ internal static class TurnkeySetupTests
             check(fake.Ready && downloads == previousDownloads + (source == "25480438" ? 0 : 1) && copies == previousCopies + (source == "25480438" ? 1 : 0),
                 source + " Steam build selects direct copy or the resumable QR download automatically");
         }
+        fake.Ready = false;
+        int inspections = 0;
+        Task<JsonElement> MixedLibraries(IReadOnlyList<string> args, IProgress<ForgeSetupProgress>? report, CancellationToken ct)
+        {
+            if (args[0] == "discover") return Task.FromResult(JsonSerializer.SerializeToElement(
+                new object[] { 42 }.Concat(Enumerable.Repeat("locked.acf", 20)).Append(localManifest)));
+            if (args[0] == "inspect")
+            {
+                inspections++;
+                if (args[2] == "locked.acf") throw new UnauthorizedAccessException();
+            }
+            return Run(args, report, ct);
+        }
+        localSource = HellForgePack.SupportedBuild;
+        var copiesBefore = copies;
+        await HellForgeSetup.PrepareGameAsync(root, null, default, Client(), MixedLibraries, _ => { }, Path.Combine(area, "Steam"));
+        check(copies == copiesBefore + 1 && inspections == 2, "a malformed entry and duplicate locked manifests cannot crowd out a usable Steam library");
+        var resume = Directory.CreateDirectory(Path.Combine(area, "resume-space")).FullName;
+        File.WriteAllBytes(Path.Combine(resume, "ready.bin"), new byte[70]);
+        File.WriteAllBytes(Path.Combine(resume, "unfinished.PARTIAL"), new byte[123]);
+        check(HellForgeSetup.InspectGameCopy(resume, default) == 70, "recreated partial files cannot inflate the game's completed space credit");
         await LinkTests(root, fake, Client(), check);
         foreach (var free in new[] { 1L << 30, 49L << 30 })
         {
@@ -879,6 +900,7 @@ internal static class TurnkeySetupTests
             bool pauseFirstExport = true;
             bool sawPauseEnabledDuringGameplayStage = false;
             bool sawPauseEnabledDuringDownload = false;
+            Progress<string>? pausedReport = null;
             bool sawWorkingDisabledDuringImport = false;
             HellForgePack.Plan? observedSecondPlan = null;
             HellForgeSetupForm? wiz = null;
@@ -893,13 +915,14 @@ internal static class TurnkeySetupTests
             wiz = new HellForgeSetupForm(wizRoot, preview: false, preferences: prefs)
             {
                 SelectionOverride = () => fixtureSelection,
-                StageGameplayOverride = (_, missing, _, ct, _) =>
+                StageGameplayOverride = (_, missing, report, ct, _) =>
                 {
                     stageCalls++;
                     var cancelBtn = (Button)typeof(HellForgeSetupForm).GetField("cancel", fields)!.GetValue(wiz!)!;
                     sawPauseEnabledDuringGameplayStage = missing.Count == 1 && cancelBtn.Enabled && cancelBtn.Text == "Pause download" && cancelBtn.AccessibleName == "Pause download";
                     if (stageCalls == 1)
                     {
+                        pausedReport = (Progress<string>)report!;
                         if (cancelBtn.Enabled)
                             typeof(Control).GetMethod("OnClick", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(cancelBtn, [EventArgs.Empty]);
                         ct.ThrowIfCancellationRequested();
@@ -955,6 +978,12 @@ internal static class TurnkeySetupTests
                 await wiz.PollAsync();
                 check(stageCalls == 2 && detailLbl.Text == "Simulated gameplay mirror error" && nextBtn.Text == "INSTALL PACK & FINISH",
                     "Step 4 gameplay-stage failure preserves error notice and halts PollAsync auto-restart");
+                var delivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                pausedReport!.ProgressChanged += (_, _) => delivered.TrySetResult();
+                ((IProgress<string>)pausedReport).Report("Late status from the paused download");
+                await delivered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                check(detailLbl.Text == "Simulated gameplay mirror error",
+                    "a queued progress callback from the paused attempt cannot hide the retry result");
 
                 await wiz.ContinueAsync();
                 var firstPlan = (HellForgePack.Plan)typeof(HellForgeSetupForm).GetField("pendingPackPlan", fields)!.GetValue(wiz)!;
