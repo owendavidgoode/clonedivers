@@ -631,6 +631,57 @@ internal static class CrashTriageTests
         CheckIncident("Neither crashes in queue 1 nor hangs on GPU 0 were detected, but a page fault occurred", true);
         CheckIncident("GPU: crashes on GPU 0 or page faults on GPU 1 were not detected", false);
         CheckIncident("GPU: crash on GPU 0 detected, page faults on GPU 1 were not detected", true);
+        foreach (string field in new[] { "errors=0", "failures=0", "errors: 0", "failures: 0", "timeouts=0",
+                     "crashes=0", "page_faults=0", "faults=false", "fault count=0", "errors count: 0",
+                     "page faults on GPU 1 (count=0)", "hangs on GPU 1 were detected count=0" })
+        {
+            CheckIncident("GPU: " + field, false);
+            foreach (string join in new[] { " and ", ", and ", ", " })
+            {
+                CheckIncident("DXGI_ERROR_DEVICE_HUNG on GPU 0" + join + field, true);
+                CheckIncident("GPU crash" + join + field, true);
+            }
+        }
+        CheckIncident("GPU: OOM and failures: 0", true);
+        CheckIncident("GPU: crash or page fault count=0", true);
+        CheckIncident("GPU: crash and fault detected=false", true);
+        CheckIncident("GPU: crash and errors on adapter 1: 0", true);
+        foreach (string join in new[] { ", or ", ", and ", " or ", " and ", ", " })
+        {
+            string list = "GPU: crashes on GPU 0, hangs on GPU 1" + join + "page faults on GPU 2";
+            CheckIncident(list + " were not detected", false);
+            CheckIncident(list + " were never observed", false);
+            CheckIncident(list + " were detected", true);
+            CheckIncident(list + " were not detected; DXGI_ERROR_DEVICE_HUNG", true);
+            CheckIncident(list + " count=0", true);
+        }
+        foreach (string suffix in new[] { ": none", ": 0", " not found" })
+        {
+            CheckIncident("GPU: crash or page fault" + suffix, false);
+            CheckIncident("GPU: crash, hang, or page fault" + suffix, false);
+            CheckIncident("GPU: crashes on GPU 0 and faults on GPU 1" + suffix, false);
+        }
+        CheckIncident("GPU: crash and errors were not detected", false);
+        CheckIncident("GPU: crash, errors were not detected", false);
+        foreach (string summary in new[] { "GPU: crash, page fault count: 0",
+                     "GPU: crash, hang, or GPU page fault count: 0", "GPU: crash, hang, or page fault detected=false" })
+        {
+            CheckIncident(summary, false);
+            CheckIncident(summary + "; DXGI_ERROR_DEVICE_HUNG", true);
+        }
+        CheckIncident("GPU: crash, page fault count: 1", true);
+        CheckIncident("GPU: crash on GPU 0, page fault count: 0", true);
+        CheckIncident("GPU: crash, errors count: 0", true);
+        CheckIncident("GPU: crash and page fault count: 0", true);
+        foreach (string prefix in new[] { "GPU hang monitor: ", "GPU hang monitor reported " })
+        {
+            CheckIncident(prefix + "hangs and failures count=0", false);
+            CheckIncident(prefix + "hangs and failures count=1", true);
+            CheckIncident(prefix + "hangs and failures=0", true);
+            CheckIncident(prefix + "hangs on GPU 0 and failures count=0", true);
+            CheckIncident(prefix + "DXGI_ERROR_DEVICE_HUNG and errors: 0", true);
+            CheckIncident(prefix + "hangs and failures count=0; DXGI_ERROR_DEVICE_HUNG", true);
+        }
         CheckIncident("GPU hang monitor detected neither errors on GPU 0 nor timeouts in queue 1, but 1 failure", true);
         CheckIncident("No crashes on GPU 0, but page faults on GPU 1 were detected count=0", false);
         CheckIncident("No crashes on GPU 0, but page faults on GPU 1 were detected count=1", true);
