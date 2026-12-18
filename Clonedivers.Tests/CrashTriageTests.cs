@@ -1,0 +1,149 @@
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.Json;
+
+namespace Clonedivers.Tests;
+
+internal static class CrashTriageTests
+{
+    // The console runner has no test discovery. Register only for its crash suite.
+    [ModuleInitializer]
+    internal static void RunCrashSuite()
+    {
+        if (Environment.GetCommandLineArgs() is not [_, "--crash-diagnostics-only"]) return;
+        var root = Directory.CreateTempSubdirectory("clonedivers-triage-");
+        int failures = 0;
+        void Check(bool ok, string label)
+        {
+            Console.WriteLine((ok ? "  PASS  " : "  FAIL  ") + label);
+            if (!ok) failures++;
+        }
+
+        try
+        {
+            var session = root.CreateSubdirectory(Path.Combine("logs", "sessions", Guid.NewGuid().ToString("N")));
+            File.WriteAllText(Path.Combine(session.FullName, "result.json"), """{"exitCode":0}""");
+            var log = Path.Combine(session.FullName, "modloader.log");
+            void CheckLog(byte[] bytes, string[] lines, bool crash, string label)
+            {
+                File.WriteAllBytes(log, bytes);
+                var actual = CrashTriage.ReadBoundedModloaderEvidence(session.FullName);
+                var result = CrashTriage.AnalyzeLastSession(root.FullName, null);
+                Check(actual.SequenceEqual(lines) && result.Kind == (crash ? CrashKind.OutOfVram : CrashKind.Clean)
+                    && result.ShouldUploadCrash == crash, label);
+            }
+
+            foreach (string text in new[] { "INFO\nGPU OOM\nexiting\n", "exiting\n", "GPU OOM\n", "GPU crash\r\n",
+                         "INFO\nGPU OOM\nexiting\r\n", "INFO\nGPU OOM\nexiting\nfinished\n",
+                         "A\0B\0C\0D\0E\0\nGPU OOM", "A\0B\0C\0D\0E\0\nGPU OOM\nexiting\n" })
+            foreach (int padding in new[] { 0, 1, 3 })
+            {
+                var bytes = Encoding.UTF8.GetBytes(text + new string('\0', padding));
+                CheckLog(bytes, text.Replace("\0", "").Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries),
+                    text.Contains("GPU"), $"UTF-8 {JsonSerializer.Serialize(text)} with {padding} trailing NULs");
+            }
+            foreach (int leading in new[] { 1, 2, 3, 511, 512, 513 })
+            foreach (int trailing in new[] { 0, 1, 2, 3 })
+            {
+                string text = new string('\0', leading) + "GPU OOM\nexiting\n" + new string('\0', trailing);
+                CheckLog(Encoding.UTF8.GetBytes(text), ["GPU OOM", "exiting"], true,
+                    $"UTF-8 GPU OOM between {leading} and {trailing} NULs");
+            }
+            foreach (string text in new[] { "INFO\ngpu oom\nexiting\n", "INFO\ngpu oom\n", "INFO\nexiting\n",
+                         "\ngpu oom\n", "INFO\ngpu:oom\nexiting\n", "INFO\ngpu\toom\nexiting\n" })
+            foreach (int leading in new[] { 0, 1, 2, 512 })
+            foreach (int trailing in new[] { 1, 2, 3 })
+            {
+                var bytes = Encoding.UTF8.GetBytes(new string('\0', leading) + text + new string('\0', trailing));
+                CheckLog(bytes, text.Split('\n', StringSplitOptions.RemoveEmptyEntries), text.Contains("gpu"),
+                    $"UTF-8 {JsonSerializer.Serialize(text)} between {leading} and {trailing} NULs");
+            }
+            foreach (string header in new[] { "A\0B\0C\0D\0E\0", "INFO\0\0", "INFO\0\0\0" })
+            foreach (string footer in new[] { "\n\0", "\nexiting\n\0" })
+            {
+                string text = header + "\ngpu oom" + footer;
+                CheckLog(Encoding.UTF8.GetBytes(text), text.Replace("\0", "").Split('\n', StringSplitOptions.RemoveEmptyEntries),
+                    true, $"UTF-8 with interior padding {JsonSerializer.Serialize(text)}");
+            }
+            foreach (string header in new[] { "\n\0A\0B\0C\0D\0", "\0\n\0A\0B\0C\0D" })
+            foreach (string footer in new[] { "", "\n\0" })
+                CheckLog(Encoding.UTF8.GetBytes(header + "\ngpu oom" + footer), ["ABCD", "gpu oom"], true,
+                    $"UTF-8 follows aligned header {JsonSerializer.Serialize(header + footer)}");
+            foreach (var encoding in new[] { new UnicodeEncoding(false, false), new UnicodeEncoding(true, false) })
+            foreach (string header in new[] { "上海大学", "上海张大学", "上海大学\n上海大学", "在上海大学" })
+            foreach (string ending in new[] { "\nOK", "\nX", "\r\nOK\r\n", "\nGPU OOM" })
+            {
+                string text = header + ending;
+                CheckLog(encoding.GetBytes(text), text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries),
+                    text.Contains("GPU"), $"Aligned {encoding.WebName} after CJK {JsonSerializer.Serialize(text)}");
+            }
+            foreach (var encoding in new[] { new UnicodeEncoding(false, false), new UnicodeEncoding(true, false) })
+            foreach (string text in new[] { "上海张三丰\nOK", "上海市\n上海市\nOK", "上海张三丰\n", "上海市\n上海市\n",
+                         "上海大学\n", "上海大学\r\n", "上海大学\n上海市\nOK",
+                         "上海\n", "上海\r\n", "上海\nOK", "上海\nGPU OOM", "上海上海\n",
+                         "在上海\n", "在上海\r\n", "在上海\nOK", "在上海\nGPU OOM", "在上海张三丰\n",
+                         "上海张三丰\n上海市\nOK", "上海张三丰\nGPU OOM", "ABCDE\nGPU OOM" })
+            {
+                CheckLog(encoding.GetBytes(text), text.Replace("\r\n", "\n").Split('\n', StringSplitOptions.RemoveEmptyEntries),
+                    text.Contains("GPU"), $"BOM-less {encoding.WebName} {JsonSerializer.Serialize(text)}");
+            }
+
+            void CheckIncident(string line, bool crash) =>
+                CheckLog(Encoding.UTF8.GetBytes(line), [line], crash, $"GPU evidence {crash}: {line}");
+
+            foreach (string separator in new[] { " and ", ", and ", ",and " })
+            {
+                CheckIncident($"GPU: no crashes, hangs{separator}page faults were detected during this session.", false);
+                CheckIncident($"GPU: no crash, hang{separator}page fault found in this run", false);
+                CheckIncident($"GPU: no crash, hang{separator}page fault was observed on GPU 0", false);
+                CheckIncident($"GPU: no crash, hang{separator}page fault were detected: 1", true);
+                CheckIncident($"GPU: no crash, hang{separator}page fault were detected during this run; DXGI_ERROR_DEVICE_HUNG", true);
+                CheckIncident($"GPU: no crash, hang{separator}page fault found", false);
+                CheckIncident($"GPU: no crash, hang, fault{separator}page fault detected.", false);
+                CheckIncident($"GPU: no crash, hang{separator}page fault detected=true", true);
+                CheckIncident($"GPU: no crash, hang{separator}DRED page fault detected", true);
+                CheckIncident($"GPU: no crash, hang{separator}GPU crash dump saved", true);
+                CheckIncident($"GPU: no crash, hang{separator}page fault found; DXGI_ERROR_DEVICE_HUNG", true);
+                foreach (string auxiliary in new[] { "were", "was", "are", "is", "have been", "has been" })
+                {
+                    CheckIncident($"GPU: no crash, hang{separator}page fault {auxiliary} found", false);
+                    CheckIncident($"GPU: no crash, hang{separator}page fault {auxiliary} observed.", false);
+                    CheckIncident($"GPU: no crash, hang{separator}page fault {auxiliary} found; DXGI_ERROR_DEVICE_HUNG", true);
+                    CheckIncident($"GPU: no crash, hang{separator}DRED page fault {auxiliary} detected", true);
+                    CheckIncident($"GPU: no crash, hang{separator}GPU crash dump {auxiliary} saved", true);
+                }
+            }
+            foreach (string auxiliary in new[] { "were", "are", "have been" })
+            {
+                CheckIncident($"GPU: no crash and page fault {auxiliary} detected during this session.", false);
+                CheckIncident($"GPU: no crash and DRED page fault {auxiliary} detected during this session.", false);
+                CheckIncident($"GPU: no crash and DRED page fault {auxiliary} detected: 1", true);
+                CheckIncident($"GPU: no crashes and page faults {auxiliary} observed on GPU 0", false);
+                CheckIncident($"GPU: no crash and page fault {auxiliary} detected=true", true);
+                CheckIncident($"GPU: no crash and page fault {auxiliary} detected in this run, GPU crash detected", true);
+            }
+            foreach (string item in new[] { "OOM", "out of memory", "out of video memory", "device removed",
+                         "DXGI_ERROR_DEVICE_HUNG", "hang, OOM", "OOM, hang" })
+            {
+                CheckIncident($"GPU: no crash, {item}, or page fault detected", false);
+                CheckIncident($"GPU: no crash, {item} or page fault detected", false);
+                CheckIncident($"GPU: neither crash, {item}, nor page fault reported", false);
+            }
+            foreach (string line in new[] { "GPU: no crash, OOM", "GPU: OOM, crash dump: none",
+                         "GPU: no crash, out of memory", "GPU: no crash, OOM, page fault count: 0",
+                         "GPU: no crash, OOM, or page fault detected; DXGI_ERROR_DEVICE_HUNG",
+                         "GPU: no crash and DRED page fault detected", "GPU: no crash and page fault was observed",
+                         "GPU: no crash, and DRED page fault has been recorded" })
+                CheckIncident(line, true);
+            foreach (string line in new[] { "GPU: no crash or page fault detected", "GPU: no crash, hang and page fault found",
+                         "GPU: no crash and DRED page fault detected=false", "GPU: no crash and page fault not detected",
+                         "DRED: no page fault and GPU crash dump written: false" })
+                CheckIncident(line, false);
+            foreach (string verb in new[] { "written", "saved", "created", "captured", "generated" })
+            foreach (string auxiliary in new[] { "", "was ", "is ", "has been ", "were ", "are ", "have been " })
+                CheckIncident($"DRED: no page fault and GPU crash dump {auxiliary}{verb} to logs", true);
+        }
+        finally { root.Delete(recursive: true); }
+        if (failures != 0) Environment.Exit(1);
+    }
+}

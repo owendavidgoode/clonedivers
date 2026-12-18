@@ -126,6 +126,20 @@ public static class CrashTriage
         return !sample.IsEmpty;
     }
 
+    // Look back only through the final aligned page-zero run. An earlier
+    // NUL-interleaved header says nothing about a later UTF-8 line.
+    static bool HasPageZeroTail(ReadOnlySpan<byte> sample, int low)
+    {
+        bool printable = false;
+        for (int i = (sample.Length & ~1) - 2; i >= 0 && sample[i + 1 - low] == 0; i -= 2)
+        {
+            byte b = sample[i + low];
+            if (printable && b is 10 or 13) return true;
+            printable |= b is >= 32 and <= 126;
+        }
+        return false;
+    }
+
     static bool HasAsciiWords(ReadOnlySpan<byte> sample)
     {
         // ASCII letters can occupy every apparent CJK high byte. Prefer
@@ -140,8 +154,14 @@ public static class CrashTriage
                 words = firstLine && letters >= 2 ? 1 : 0;
                 firstLine = false;
             }
-            letters = char.IsAsciiLetter((char)b) ? letters + 1 : 0;
-            if (letters == 2 && ++words == 2) return true;
+            // Punctuation within a token (e.g. the low byte of 大) does
+            // not start another word. Require an actual word separator.
+            if (b is 9 or 10 or 13 or 32) letters = 0;
+            else if (char.IsAsciiLetter((char)b))
+            {
+                if (++letters == 2 && ++words == 2) return true;
+            }
+            else if (letters < 2) letters = 0;
         }
         return false;
     }
@@ -192,6 +212,13 @@ public static class CrashTriage
                 if (b == 0 && a is 10 or 13) leBreaks++;
                 if (a == 0 && b is 10 or 13) beBreaks++;
             }
+            // An aligned newline followed by even one printable page-zero
+            // unit confirms a CJK header when every pair fits that byte order.
+            if (leEmbeddedBreaks > 0 && even == 0 && leCjk + odd == pairs && HasPageZeroTail(head, 0))
+                return Encoding.Unicode;
+            if (beEmbeddedBreaks > 0 && odd == 0 && beCjk + even == pairs && HasPageZeroTail(head, 1))
+                return Encoding.BigEndianUnicode;
+
             // Even alignment can leave the last byte outside the tail probe.
             // Trim padding only for the ASCII test, never for byte pairing.
             // A line like 在上海 + LF is also printable as bytes. Prefer LE
@@ -325,7 +352,8 @@ public static class CrashTriage
     // or another independent error on a configuration line is still evidence.
     const string NotFeature = @"(?![ \t-]+(?:dumps?|report(?:s|ing)?|telemetry|handler|tracking|diagnostics|detection|" +
         @"(?:auto[ \t-]?)?breadcrumbs?|extended[ \t]+data|feature)\b)" + NotFeatureState;
-    const string Auxiliary = @"(?:(?:was|is|were|are|(?:has|have)[ \t]+been)[ \t]+)?";
+    const string PluralAuxiliary = @"(?:were|are|have[ \t]+been)[ \t]+";
+    const string Auxiliary = @"(?:(?:was|is|has[ \t]+been)[ \t]+|" + PluralAuxiliary + ")?";
     const string CaptureVerb = @"(?:written|saved|created|captured|generated)";
     const string DumpCaptured = @"\bcrash[ \t-]+(?:dumps?|reports?)[ \t:=]+" + Auxiliary + CaptureVerb + @"\b";
     const string GraphicsIncident = @"\b(?:crash(?:es)?|faults?|hung|oom|" + MemoryFailure + @")\b" + NotFeature;
@@ -364,14 +392,18 @@ public static class CrashTriage
     const string ClosedList = @"(?:,[ \t]*" + JoinedNoun + ")+" + Alternative;
     // "and" may close a plain noun series ("no crash, hang and page fault
     // found"), but a new subject with its own verb starts an affirmative clause.
-    const string NounSeries = @"(?:,[ \t]*" + ListedNoun + @")+(?:,[ \t]*|[ \t]+)and[ \t]+" + IncidentNoun +
-        @"(?=[ \t]+" + Auxiliary + IncidentVerb + StatusEnd + ")";
-    const string AdditionalIncident = @"(?:,[ \t]*|[ \t]+)and[ \t]+" + JoinedNoun + @"(?![ \t]+" + Predicate + @"\b)";
+    const string And = @"(?:,[ \t]*|[ \t]+)and[ \t]+";
+    const string SharedObservation = IncidentVerb + @"\b(?![ \t]*[:=])";
+    const string NounSeries = @"(?:,[ \t]*" + ListedNoun + ")+" + And + IncidentNoun +
+        @"(?=[ \t]+" + Auxiliary + SharedObservation + ")";
+    // With just two nouns, a plural verb links both to the same observation.
+    const string SharedPair = And + JoinedNoun + @"(?=[ \t]+" + PluralAuxiliary + SharedObservation + ")";
+    const string AdditionalIncident = And + JoinedNoun + @"(?![ \t]+" + Predicate + @"\b)";
     // Read outwards from the negation so a long affirmative list is not
     // scanned again at every noun. An intervening verb ends the list.
     static readonly Regex NegativePrefix = new(
         @"\b(?:no|none|zero|without|not|never|neither|(?<!\.|" + IndexPrefix + @")0+)[ \t]+" +
-        QualifiedIncident + "(?:" + ClosedList + "|" + NounSeries + ")?(?:" +
+        QualifiedIncident + "(?:" + ClosedList + "|" + NounSeries + "|" + SharedPair + ")?(?:" +
         Alternative + "|" + AdditionalIncident + @"|,[ \t]*" + ListedNoun + ")*",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     static readonly Regex NegativePredicate = new(
