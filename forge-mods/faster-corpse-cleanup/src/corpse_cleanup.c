@@ -175,7 +175,10 @@ static int cc_stopped(void){return InterlockedCompareExchange(&stopped,0,0)!=0;}
 static int cc_in_mission_now(void)
 {return hf&&hf->game_state&&self&&hf->game_state(self)==HF_STATE_MISSION;}
 static int cc_cleanup_enabled(void)
-{return cc_in_mission_now()&&cc_is_host_or_solo()&&config.enabled&&cc_effective_decay_seconds()<(float)CC_DEFAULT_ENDPOINT;}
+{
+    return config.enabled&&cc_effective_decay_seconds()<(float)CC_DEFAULT_ENDPOINT&&
+           cc_in_mission_now()&&cc_is_host_or_solo();
+}
 static int cc_extra_enabled(void)
 {return cc_cleanup_enabled()&&config.extra_cleanup;}
 

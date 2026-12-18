@@ -792,10 +792,12 @@ static int cc_removal_health(CcFactoryLife *life,CcHealthSnapshot *sample)
     return 0;
 }
 
-static int cc_removal_authorized(const CcFactoryLife *life,uint32_t stamp,uint32_t entity,uint32_t unit)
+static int cc_removal_authorized(const CcFactoryLife *life,uint32_t stamp,uint32_t entity,uint32_t unit,int final_check)
 {
     if(cc_stopped()||pending_state<0)return 0;
-    if(cc_extra_enabled())
+    int enabled=final_check ? config.enabled&&config.extra_cleanup&&cc_in_mission_now()&&cc_is_host_or_solo()
+                            : cc_extra_enabled();
+    if(enabled)
         return !cc_stopped()&&pending_state>=0&&life->used&&life->stamp==stamp&&
                life->entity==entity&&life->unit==unit;
     pending_state=-1;
@@ -852,9 +854,12 @@ static void cc_factory_try_evict(uintptr_t root,uintptr_t queue,CcFactoryLife *l
     CcKillSnapshot kill_before_request=cc_kill_snapshot(entity);
     const float request_age=life->elapsed;
     const uint32_t request_stamp=life->stamp;
-    if(!cc_removal_authorized(life,request_stamp,entity,unit))return;
+    /* The queue_update hook runs this synchronously on factory_thread.
+     * HfApi has no transaction across reads, session checks and removal.
+     * Finish difficulty and health reads before the read-free mission and host check. */
+    if(!cc_removal_authorized(life,request_stamp,entity,unit,0))return;
     if(!cc_removal_health(life,&health_before_request))return;
-    if(!cc_removal_authorized(life,request_stamp,entity,unit))return;
+    if(!cc_removal_authorized(life,request_stamp,entity,unit,1))return;
     uint64_t request_tick_ms=GetTickCount64();
     --removal_budget;
     factory_credit=fmaxf(0.f,factory_credit-1.f);

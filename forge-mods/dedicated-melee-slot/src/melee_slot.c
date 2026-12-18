@@ -414,6 +414,9 @@ static void DropAttachedMeleeForRespawn(const char* reason)
 
 static void SyncLocalAvatarAndRespawn(uintptr_t game)
 {
+    /* Only consume events that preceded this roster sample. */
+    uint32_t lost = (uint32_t)InterlockedCompareExchange(&g_lostAvatar, 0, 0);
+    uint32_t latest = (uint32_t)InterlockedCompareExchange(&g_weaponEventAvatar, 0, 0);
     uint32_t resolved = 0u;
     int status = QueryLocalPlayerAvatar(game, &resolved);
     uint32_t prev = (uint32_t)InterlockedCompareExchange(&g_avatar, 0, 0);
@@ -425,11 +428,7 @@ static void SyncLocalAvatarAndRespawn(uintptr_t game)
     /* The SDK can report a missing local avatar before PLAYER_DOWN.
      * An authoritative roster or newer fallback wins. Only consume a loss
      * against the owner it named, never a different reinforcement. */
-    uint32_t lost = (uint32_t)InterlockedExchange(&g_lostAvatar, 0);
-    if (lost && status < 0 && g_missionOn) {
-        uint32_t latest = (uint32_t)InterlockedCompareExchange(&g_weaponEventAvatar, 0, 0);
-        if (lost == (latest ? latest : prev)) status = 0;
-    }
+    if (lost && status < 0 && g_missionOn && lost == (latest ? latest : prev)) status = 0;
 
     /* A cached weapon event can bridge a missing roster, but it must never
      * replace newer local state on the next unresolved frame. */
@@ -437,13 +436,12 @@ static void SyncLocalAvatarAndRespawn(uintptr_t game)
         if (lost && status == 0) InterlockedExchange(&g_retiredAvatar, (LONG)lost);
         else if (prev && prev != resolved) InterlockedExchange(&g_retiredAvatar, (LONG)prev);
         if (resolved) InterlockedCompareExchange(&g_retiredAvatar, 0, (LONG)resolved);
-        InterlockedExchange(&g_weaponEventAvatar, 0);
     }
 
     /* During a roster gap, apply the same owner-change cleanup as on
      * an authoritative update. A fresh local event can bridge the gap. */
     if (status < 0 && g_missionOn) {
-        resolved = (uint32_t)InterlockedCompareExchange(&g_weaponEventAvatar, 0, 0);
+        resolved = latest;
         if (resolved && prev && prev != resolved) InterlockedExchange(&g_retiredAvatar, (LONG)prev);
     }
 
@@ -481,6 +479,10 @@ static void SyncLocalAvatarAndRespawn(uintptr_t game)
             }
         }
     }
+
+    /* Keep the key request blocked until the swap or owner change is visible. */
+    if (lost) InterlockedCompareExchange(&g_lostAvatar, 0, (LONG)lost);
+    if (status >= 0 && latest) InterlockedCompareExchange(&g_weaponEventAvatar, 0, (LONG)latest);
 }
 
 /* ---- Config & Melee Definitions ----------------------------------------------------------------------------------- */
