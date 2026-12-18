@@ -456,7 +456,8 @@ public static class CrashTriage
     const string FieldEnd = "(?:" + StatusEnd + @"|(?=[ \t]+(?:[a-z_][a-z0-9_.-]*[ \t]*=|" + CounterJoin + ")))";
     const string NegativeValue = NegativeScalar + FieldEnd;
     const string NegatedVerb = Auxiliary + @"(?:not|never)[ \t]+" + PredicateVerb;
-    const string IncidentQualifier = @"(?:(?:a|any|other|GPU|DRED|DX12|D3D12|device|" + IndexPrefix + @"[0-9]+)[ \t]+){0,3}";
+    const string IncidentQualifier = @"(?:(?:a|any|other|fatal|critical|severe|unrecoverable|" +
+        @"GPU|DRED|DX12|D3D12|device|" + IndexPrefix + @"[0-9]+)[ \t]+){0,3}";
     // Each noun in a shared observation may name its own device.
     const string IncidentLocation = @"(?<location>[ \t]+" + HardwareLocation + @")?";
     const string LocatedIncident = IncidentName + @"\b" + IncidentLocation;
@@ -564,13 +565,14 @@ public static class CrashTriage
         @"(?:,[ \t]*|[ \t]+)" + Coordination + ")" + IncidentQualifier + ")+" + LocatedIncident;
     const string SharedNegation = @"(?:(?:[ \t]*[:=-][ \t]*|[ \t]+)" + NegatedVerb +
         @"|[ \t]*,[ \t]*" + NegatedVerb + StatusEnd + @")\b";
-    // "crash or fault: none" shares a status. "crash and errors: 0" reports a crash.
-    const string StatusSeparator = @"[ \t]*[:-][ \t]*";
+    // A comma can separate nouns or introduce a status. Check the value
+    // before treating a result such as "errors, 0" as an independent field.
+    const string ListStatus = @"[ \t]*[,:-][ \t]*" + NegativeValue;
     const string StatusSubject = "(?:" + Uncounted + "(?:" + LocatedIncident + Or + "|" + LocatedNoun +
-        "(?:" + And + @"|,[ \t]*)(?!" + IncidentQualifier + ResultNoun + @"\b" + IncidentLocation + StatusSeparator + "))" +
+        "(?:" + And + @"|,[ \t]*)(?!" + IncidentQualifier + ResultNoun + @"\b" + IncidentLocation + ListStatus + "))" +
         IncidentQualifier + ")+" + LocatedIncident;
     static readonly Regex NegativePredicate = new(@"\b(?:" + ActiveObservation + ")?(?:" +
-        PredicateSubject + SharedNegation + "|" + StatusSubject + StatusSeparator + NegativeValue + "|" +
+        PredicateSubject + SharedNegation + "|" + StatusSubject + ListStatus + "|" +
         LocatedIncident + AbsentPredicate + ")",
         RegexOptions.RightToLeft | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
