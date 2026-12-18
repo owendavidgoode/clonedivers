@@ -1070,6 +1070,7 @@ public sealed class ForgeShellWindow : Window
 
     Control BuildHomeView()
     {
+        var viewport = new Grid();
         var stack = new StackPanel { Spacing = 13, Margin = new Thickness(28, 2, 28, 0) };
 
         // 1. Three Hero Universe Cards with Star Wars holoterminal faction bars & 150ms hover transitions
@@ -1116,9 +1117,9 @@ public sealed class ForgeShellWindow : Window
             };
             var emblem = ForgeTheme.FactionEmblem(id, 60);
             var slogan = ForgeTheme.Label(tag, 10, accent, FontWeight.Bold, TextAlignment.Center, wrap: false);
-            SizeChanged += (_, e) =>
+            viewport.SizeChanged += (_, e) =>
             {
-                var compact = e.NewSize.Height < 600;
+                var compact = e.NewSize.Height < 450;
                 emblem.IsVisible = slogan.IsVisible = !compact;
                 body.Margin = compact ? new Thickness(10, 6) : new Thickness(14, 13);
                 body.Spacing = compact ? 3 : 6;
@@ -1299,13 +1300,12 @@ public sealed class ForgeShellWindow : Window
         });
         Grid.SetRow(actions, 1);
         home.Children.Add(actions);
-        var viewport = new Grid();
         viewport.Children.Add(home);
         // Measure the host, whose height changes with the banners. Measuring
         // the shrunken stack instead would keep the compact state after resize.
         viewport.SizeChanged += (_, e) =>
         {
-            bool tight = e.NewSize.Height < 340;
+            bool tight = e.NewSize.Height < 520;
             stack.Spacing = tight ? 8 : 13;
             customizeStrip.Padding = new Thickness(16, tight ? 6 : 10);
             statusDeck.MinHeight = tight ? 0 : 92;
@@ -1465,6 +1465,11 @@ public sealed class ForgeShellWindow : Window
             tierListStack.Children.Add(rowBorder);
         }
 
+        var perfStack = new StackPanel
+        {
+            Spacing = 8,
+            Children = { hwRow, ForgeTheme.HoloAccentLine(margin: new Thickness(0)), autoSwitchRow, tierListStack }
+        };
         var perfCard = new Border
         {
             Background = ForgeTheme.BgElevated,
@@ -1472,11 +1477,7 @@ public sealed class ForgeShellWindow : Window
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(10),
             Padding = new Thickness(12, 10),
-            Child = new StackPanel
-            {
-                Spacing = 8,
-                Children = { hwRow, ForgeTheme.HoloAccentLine(margin: new Thickness(0)), autoSwitchRow, tierListStack }
-            }
+            Child = perfStack
         };
         drawerPerfSection.Children.Add(ForgeTheme.Label("PERFORMANCE PRESET", 10.5, ForgeTheme.TextMuted, FontWeight.Bold));
         drawerPerfSection.Children.Add(perfCard);
@@ -1728,6 +1729,17 @@ public sealed class ForgeShellWindow : Window
             Content = drawerScrollBody,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        };
+        drawerScrollViewer.SizeChanged += (_, e) =>
+        {
+            var compact = e.NewSize.Height < 430;
+            drawerScrollBody.Margin = new Thickness(0, compact ? 4 : 10, 12, 10);
+            drawerScrollBody.Spacing = compact ? 4 : 10;
+            perfCard.Padding = new Thickness(12, compact ? 4 : 10);
+            perfStack.Spacing = compact ? 4 : 8;
+            tierListStack.Spacing = compact ? 2 : 4;
+            foreach (var row in tierRows.Values)
+                row.Padding = new Thickness(10, compact ? 2 : 6);
         };
         drawerDock.Children.Add(drawerScrollViewer);
 
@@ -2100,7 +2112,15 @@ public sealed class ForgeShellWindow : Window
         setupViewport.Content = middleStages;
         setupViewport.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
         setupViewport.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-        setupViewport.SizeChanged += (_, _) => RevealSetupQr();
+        setupViewport.SizeChanged += (_, e) =>
+        {
+            // Allow for the pinned progress and action rows on short displays.
+            var height = e.NewSize.Height;
+            setupStage3Panel.Spacing = height < 380 ? 4 : 8;
+            foreach (var card in syncStepCards)
+                card.Padding = new Thickness(12, height < 320 ? 2 : height < 380 ? 6 : 9);
+            RevealSetupQr();
+        };
         setupDock.Children.Add(setupViewport);
         return setupDock;
     }

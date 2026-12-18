@@ -30,6 +30,12 @@ internal sealed class ForgeProtocol(TextReader input, TextWriter output, Action<
     bool connected, faulted;
     internal bool Faulted => faulted;
     long nextId;
+    static void CheckEnvelope(JsonElement root)
+    {
+        var fields = new HashSet<string>(StringComparer.Ordinal);
+        if (root.EnumerateObject().Any(field => !fields.Add(field.Name)))
+            throw new InvalidDataException("Duplicate Forge bridge field.");
+    }
     internal async Task ConnectAsync(CancellationToken ct)
     {
         if (connected || faulted) throw new InvalidOperationException("Forge protocol already initialized or closed.");
@@ -43,7 +49,9 @@ internal sealed class ForgeProtocol(TextReader input, TextWriter output, Action<
                     using var doc = JsonDocument.Parse(line);
                     if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("bridge", out var name) && name.GetString() == "clonedivers-forge")
                     {
-                        if (doc.RootElement.GetProperty("format").GetInt32() != 1) throw new InvalidDataException("Unsupported Forge bridge protocol.");
+                        CheckEnvelope(doc.RootElement);
+                        if (!doc.RootElement.TryGetProperty("format", out var format) || format.ValueKind != JsonValueKind.Number ||
+                            !format.TryGetInt32(out var version) || version != 1) throw new InvalidDataException("Unsupported Forge bridge protocol.");
                         connected = true; return;
                     }
                 }
@@ -80,10 +88,19 @@ internal sealed class ForgeProtocol(TextReader input, TextWriter output, Action<
                     using (doc)
                     {
                         if (doc.RootElement.ValueKind != JsonValueKind.Object || !doc.RootElement.TryGetProperty("id", out var key)) { diagnostic(response); continue; }
-                        if (key.ValueKind != JsonValueKind.Number || key.GetInt64() != id) throw new InvalidDataException("Forge response id does not match the pending request.");
-                        if (!doc.RootElement.GetProperty("ok").GetBoolean())
-                            throw new ForgeCommandException(doc.RootElement.GetProperty("error").GetString() ?? "Official Forge command failed.");
-                        return doc.RootElement.GetProperty("result").Clone();
+                        var root = doc.RootElement;
+                        CheckEnvelope(root);
+                        if (key.ValueKind != JsonValueKind.Number || !key.TryGetInt64(out var replyId) || replyId != id)
+                            throw new InvalidDataException("Forge response id does not match the pending request.");
+                        var hasResult = root.TryGetProperty("result", out var result);
+                        var hasError = root.TryGetProperty("error", out var error);
+                        if (root.TryGetProperty("ok", out var ok))
+                        {
+                            if (ok.ValueKind == JsonValueKind.True && hasResult && !hasError) return result.Clone();
+                            if (ok.ValueKind == JsonValueKind.False && !hasResult && hasError && error.ValueKind == JsonValueKind.String)
+                                throw new ForgeCommandException(error.GetString()!);
+                        }
+                        throw new InvalidDataException("Incomplete or conflicting Forge command result.");
                     }
                 }
                 throw new InvalidDataException("Forge result was not found within the diagnostic limit.");
@@ -100,10 +117,10 @@ internal sealed class ForgeProtocol(TextReader input, TextWriter output, Action<
         while (await input.ReadAsync(one.AsMemory(), ct) > 0)
         {
             if (one[0] == '\n') return result.ToString().TrimEnd('\r');
-            if (result.Length >= limit) throw new InvalidDataException("Forge protocol line exceeds the size limit.");
+            if (result.Length >= limit && !(result.Length == limit && one[0] == '\r')) throw new InvalidDataException("Forge protocol line exceeds the size limit.");
             result.Append(one[0]);
         }
-        return result.Length > 0 ? result.ToString() : null;
+        return result.Length == 0 ? null : throw new EndOfStreamException("Forge bridge closed mid-frame. Check the outcome before retrying.");
     }
 }
 
@@ -113,35 +130,44 @@ internal sealed class LinuxForgeTransport : IForgeConnection
     readonly Process process;
     readonly ForgeProtocol protocol;
     readonly Queue<string> diagnostics = new();
+    readonly CancellationTokenSource readers = new();
     readonly Task errorReader;
-    bool disposed;
+    volatile bool disposed;
+    Task? closeTask;
     public bool NativePaths { get; }
     public string InstanceId { get; private init; } = "";
     public bool Faulted => disposed || protocol.Faulted;
-    LinuxForgeTransport(Process process, bool nativePaths = false)
+    internal LinuxForgeTransport(Process process, bool nativePaths = false)
     {
         NativePaths = nativePaths;
         this.process = process;
         protocol = new(process.StandardOutput, process.StandardInput, Record);
-        errorReader = DrainErrorsAsync(process.StandardError);
+        errorReader = DrainAsync(process.StandardError, record: true);
     }
     void Record(string value)
     {
         lock (diagnostics) { diagnostics.Enqueue(value.Length > 1024 ? value[..1024] : value); while (diagnostics.Count > 40) diagnostics.Dequeue(); }
     }
     internal string Diagnostics { get { lock (diagnostics) return string.Join("\n", diagnostics); } }
-    async Task DrainErrorsAsync(TextReader errors)
+    async Task DrainAsync(TextReader pipe, bool record)
     {
         var buffer = new char[1024]; int count;
-        try { while ((count = await errors.ReadAsync(buffer)) > 0) Record(new string(buffer, 0, count)); }
-        catch (Exception e) when (e is IOException or ObjectDisposedException) { }
+        try
+        {
+            while ((count = await pipe.ReadAsync(buffer.AsMemory(), readers.Token)) > 0)
+                if (record) Record(new string(buffer, 0, count));
+        }
+        catch (OperationCanceledException) when (readers.IsCancellationRequested) { }
+        catch (Exception e) when (e is IOException or ObjectDisposedException or DecoderFallbackException) { }
     }
     internal static async Task<LinuxForgeTransport> StartAsync(LinuxForgePlan plan, CancellationToken ct = default)
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException("The official Forge namespace wrapper runs on Linux.");
         var start = plan.StartInfo();
+        start.StandardOutputEncoding = new UTF8Encoding(false, true);
         var instance = Guid.NewGuid().ToString("N");
         start.Environment[LinuxStaleSessionGuard.InstanceVariable] = instance;
+        ct.ThrowIfCancellationRequested();
         var process = Process.Start(start) ?? throw new IOException("Official Forge Linux script did not start.");
         var transport = new LinuxForgeTransport(process, plan.NativeControl) { InstanceId = instance };
         using var startup = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -158,33 +184,42 @@ internal sealed class LinuxForgeTransport : IForgeConnection
         ObjectDisposedException.ThrowIf(disposed, this);
         return protocol.SendAsync(args, ct);
     }
-    public ValueTask DisposeAsync() => CloseAsync(checkExitCode: true);
-    async ValueTask CloseAsync(bool checkExitCode)
+    public ValueTask DisposeAsync()
     {
-        if (disposed) return;
+        lock (process) return new(closeTask ??= CloseAsync(checkExitCode: true));
+    }
+    async Task CloseAsync(bool checkExitCode)
+    {
         disposed = true;
         await protocol.DrainRequestsAsync();
         // Frontend must await pending commands and confirm End session before disposing.
         // EOF is an additional bridge-side official cleanup safeguard after a frontend failure.
         using var cleanup = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        var drains = Task.WhenAll(DrainAsync(process.StandardOutput, record: false), errorReader);
         try
         {
             try { process.StandardInput.Close(); } catch (IOException) { } catch (ObjectDisposedException) { }
-            var drain = DrainOutputAsync(cleanup.Token);
             await process.WaitForExitAsync(cleanup.Token);
-            await drain;
-            await errorReader.WaitAsync(cleanup.Token);
+            // A separate runner can inherit the pipes even after the wrapper has exited.
+            readers.CancelAfter(TimeSpan.FromSeconds(2));
+            await drains;
             if (checkExitCode && process.ExitCode != 0) throw new IOException("Official Linux wrapper ended abnormally; review its logs. " + Diagnostics);
         }
         catch (OperationCanceledException)
         {
             throw new TimeoutException("Official Forge wrapper cleanup is not confirmed. Keep the logs and check the session before starting another instance. " + Diagnostics);
         }
-        finally { process.StandardOutput.Dispose(); process.StandardError.Dispose(); process.Dispose(); }
-    }
-    async Task DrainOutputAsync(CancellationToken ct)
-    {
-        var buffer = new char[4096];
-        while (await process.StandardOutput.ReadAsync(buffer.AsMemory(), ct) > 0) { }
+        finally
+        {
+            if (!drains.IsCompleted)
+            {
+                readers.Cancel();
+                await drains;
+            }
+            readers.Dispose();
+            process.StandardOutput.Dispose();
+            process.StandardError.Dispose();
+            process.Dispose();
+        }
     }
 }

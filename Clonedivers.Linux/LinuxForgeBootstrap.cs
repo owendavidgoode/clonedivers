@@ -97,7 +97,7 @@ internal static class LinuxForgeBootstrap
             await InstallToolsAsync(ct);
         }
         var cache = Path.Combine(PlatformPaths.ConfigDirectory, "installers", "forge-0.5.0"); HellForgeGameplayCatalog.RejectLinks(cache); Directory.CreateDirectory(cache);
-        using var lease = new FileStream(Path.Combine(cache, "setup.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        using var lease = new FileStream(FileSafety.Child(cache, "setup.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         SweepStaging(cache);
         var archive = Path.Combine(cache, Installer.Name);
         progress?.Report("Downloading and verifying official native Forge 0.5.0 setup…");
@@ -121,9 +121,8 @@ internal static class LinuxForgeBootstrap
             var existingModListPath = Path.Combine(existing, "mods", "hellforge-mods.json");
             try
             {
-                HellForgeGameplayCatalog.RejectLinks(existingModListPath);
-                if (File.Exists(existingModListPath) && new FileInfo(existingModListPath).Length <= 4 * 1024 * 1024)
-                    existingModListBytes = await File.ReadAllBytesAsync(existingModListPath, ct);
+                if (File.Exists(existingModListPath))
+                    existingModListBytes = FileSafety.ReadMetadata(existingModListPath, 4 * 1024 * 1024).ToArray();
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
         }
@@ -137,9 +136,11 @@ internal static class LinuxForgeBootstrap
                 "In official setup, keep your existing prefix: " + PrefixFor(existing) + ". The installer keeps your game, account and mods.";
             progress?.Report(instruction);
             richProgress?.Report(new("Official HellForge setup open", instruction, IsIndeterminate: true, CanCancel: false));
+            ct.ThrowIfCancellationRequested();
             process = Process.Start(new ProcessStartInfo(program) { WorkingDirectory = Path.GetDirectoryName(program)!, UseShellExecute = false })
                 ?? throw new IOException("Official native setup did not open.");
-            await process.WaitForExitAsync(ct);
+            // Setup owns the prefix once started. Keep the lease and payload until it exits.
+            await process.WaitForExitAsync();
             if (process.ExitCode != 0) throw new IOException("Official native setup ended with exit " + process.ExitCode + ". Existing profiles were not reset.");
         }
         finally
@@ -161,23 +162,18 @@ internal static class LinuxForgeBootstrap
         try
         {
             var appBuild = Path.Combine(root, "app", "app-build.json");
-            HellForgeGameplayCatalog.RejectLinks(appBuild);
             if (!File.Exists(appBuild)) return;
-            using var buildDoc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(appBuild));
+            using var buildDoc = System.Text.Json.JsonDocument.Parse(FileSafety.ReadMetadata(appBuild, 65536));
             if (!HellForgeRelease.Supports(buildDoc.RootElement.GetProperty("version").GetString())) return;
             HellForgeRelease.SyncShippedBundledMods(root);
             var modListPath = Path.Combine(root, "mods", "hellforge-mods.json");
-            var temp = modListPath + ".linux-upgrade.tmp";
-            HellForgeGameplayCatalog.RejectLinks(modListPath);
-            HellForgeGameplayCatalog.RejectLinks(temp);
-            var text = System.Text.Encoding.UTF8.GetString(savedModListBytes).TrimStart('\uFEFF');
-            if (System.Text.Json.Nodes.JsonNode.Parse(text) is not System.Text.Json.Nodes.JsonObject savedObj) return;
+            var bytes = savedModListBytes.AsSpan();
+            if (bytes.StartsWith(System.Text.Encoding.UTF8.Preamble)) bytes = bytes[3..];
+            if (System.Text.Json.Nodes.JsonNode.Parse(bytes) is not System.Text.Json.Nodes.JsonObject savedObj) return;
             savedObj["importDone"] = true;
-            Directory.CreateDirectory(Path.GetDirectoryName(modListPath)!);
-            File.WriteAllBytes(temp, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(savedObj, HellForgePack.Json));
-            File.Move(temp, modListPath, overwrite: true);
+            FileSafety.WriteAtomic(modListPath, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(savedObj, HellForgePack.Json));
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException or KeyNotFoundException) { }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or System.Text.Json.JsonException or KeyNotFoundException or InvalidOperationException or ArgumentException) { }
     }
     internal static string PrefixFor(string root)
     {

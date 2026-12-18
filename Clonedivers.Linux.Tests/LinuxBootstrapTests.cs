@@ -1298,6 +1298,27 @@ internal static class LinuxBootstrapTests
         File.WriteAllText(Path.Combine(upgLinuxRoot, "app", "bundled-mods", "hell-forge", "hellforge-mod.json"), """{"id":"skyeshade.hell-forge","version":"0.16.1"}""");
         File.WriteAllText(Path.Combine(upgLinuxRoot, "mods", "hellforge-mods.json"), """{"format":1,"share":true,"order":["hellforge.editor"]}""");
         var bomSaved = new byte[] { 0xEF, 0xBB, 0xBF }.Concat(System.Text.Encoding.UTF8.GetBytes("""{"format":1,"share":false,"order":["clonedivers.chaos-invasions"]}""")).ToArray();
+        var buildMarker = Path.Combine(upgLinuxRoot, "app", "app-build.json");
+        var validMarker = File.ReadAllText(buildMarker);
+        var modList = Path.Combine(upgLinuxRoot, "mods", "hellforge-mods.json");
+        var original = File.ReadAllBytes(modList);
+        foreach (var invalid in new[] { "[", "[]", """{"version":false}""", """{"version":"\uD800"}""", validMarker + new string(' ', 65536) })
+        {
+            File.WriteAllText(buildMarker, invalid);
+            LinuxForgeBootstrap.TryRestoreModListAfter05Upgrade(upgLinuxRoot, bomSaved);
+            check(File.ReadAllBytes(modList).SequenceEqual(original), "invalid build metadata leaves the official mod list intact");
+        }
+        File.WriteAllText(buildMarker, validMarker);
+        LinuxForgeBootstrap.TryRestoreModListAfter05Upgrade(upgLinuxRoot, [(byte)'{', (byte)'"', 0xff, (byte)'"', (byte)':', (byte)'1', (byte)'}']);
+        check(File.ReadAllBytes(modList).SequenceEqual(original), "malformed UTF-8 is never silently restored as replacement characters");
+        File.SetAttributes(modList, FileAttributes.ReadOnly);
+        try
+        {
+            LinuxForgeBootstrap.TryRestoreModListAfter05Upgrade(upgLinuxRoot, bomSaved);
+            check(File.ReadAllBytes(modList).SequenceEqual(original) &&
+                !Directory.EnumerateFiles(Path.GetDirectoryName(modList)!, "*.tmp").Any(), "failed replacement leaves no upgrade temporary files");
+        }
+        finally { File.SetAttributes(modList, FileAttributes.Normal); }
         LinuxForgeBootstrap.TryRestoreModListAfter05Upgrade(upgLinuxRoot, bomSaved);
         using var restoredLinuxDoc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(upgLinuxRoot, "mods", "hellforge-mods.json")));
         check(!restoredLinuxDoc.RootElement.GetProperty("share").GetBoolean() &&

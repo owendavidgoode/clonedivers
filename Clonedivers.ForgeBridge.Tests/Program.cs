@@ -66,7 +66,7 @@ if (args is ["--cli-flood-fixture", var probe, var stream])
 {
     var folder = Path.GetFullPath(Path.GetDirectoryName(probe)!);
     if (!folder.StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath())) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
-        !Path.GetFileName(folder).StartsWith("clonedivers-cli-flood-", StringComparison.Ordinal) || stream is not ("stdout" or "stderr")) throw new IOException("Invalid flood fixture.");
+        !Path.GetFileName(folder).StartsWith("clonedivers-cli-flood-", StringComparison.Ordinal) || stream is not ("stdout" or "stderr" or "partial" or "close")) throw new IOException("Invalid flood fixture.");
     await File.WriteAllTextAsync(probe, Environment.ProcessId.ToString());
     var start = new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true };
     if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase)) start.ArgumentList.Add(System.Reflection.Assembly.GetExecutingAssembly().Location);
@@ -74,6 +74,13 @@ if (args is ["--cli-flood-fixture", var probe, var stream])
     using var sentinel = System.Diagnostics.Process.Start(start)!; // inherits these pipe handles, like an independent session
     for (var i = 0; i < 500 && !File.Exists(probe + ".sentinel"); i++) await Task.Delay(10);
     if (!File.Exists(probe + ".sentinel")) throw new IOException("Independent child fixture did not start.");
+    if (stream == "partial") { Console.Write("{"); return; }
+    if (stream == "close")
+    {
+        await Console.In.ReadToEndAsync();
+        await Console.Error.WriteAsync(new string('x', 65536) + "cleanup complete");
+        return;
+    }
     var writer = stream == "stderr" ? Console.Error : Console.Out;
     for (var i = 0; i < (stream == "stderr" ? 24 : 640); i++) await writer.WriteAsync(new string('x', 8192));
     await writer.FlushAsync();
@@ -112,7 +119,8 @@ Check(ForgeEntryPolicy.Normalize(["--steam", "--forge", "--gui"], true).Sequence
 foreach (var command in new[] { new[] { "play", "--profile", "clonedivers-armory" }, ["profiles", "--create", "default", "--template", "unlock-all"],
     ["settings", "--sandbox", "no"], ["settings", "--game-options", "--unsafe"], ["settings", "--profile", "other"],
     ["settings", "--multiplayer", "no"], ["settings", "--profile", "default", "--profile", "other"],
-    ["mod-add", "--file", "Z:\\home\\user\\mod.zip"], ["mod-switch", "--install", "C:\\Other", "--on", "yes"] })
+    ["mod-add", "--file", "Z:\\home\\user\\mod.zip"], ["mod-add", "--file", "C:\\cache/../mod.zip"],
+    ["mod-add", "--file", "/cache/../mod.zip"], ["mod-switch", "--install", "C:\\Other", "--on", "yes"] })
     Reject(() => BridgeSession.Validate(command), "restricted command: " + string.Join(" ", command));
 BridgeSession.Validate(["mod-pack", "--id", "guard-dogs", "--option", "Targeting Marker", "--on", "no"]);
 BridgeSession.Validate(["settings", "--profile", "default", "--multiplayer", "yes", "--local-playfab", "yes"]);
@@ -189,6 +197,49 @@ fake = new Fake(); output = new StringWriter();
 try { await new BridgeSession(fake.Execute).ServeAsync(new StringReader(Request(1, "play", "--profile", "default") + new string('x', BridgeSession.MaxRequest + 1)), output); throw new Exception("FAIL: oversized bridge input was accepted"); }
 catch (InvalidDataException) { Check(!fake.Running && fake.Calls.Any(c => c[0] == "stop"),"oversized input is bounded and still cleans up the owned session"); }
 const string hello = "{\"bridge\":\"clonedivers-forge\",\"format\":1}\n";
+fake = new Fake(); output = new StringWriter();
+var ambiguous = "{\"id\":1,\"args\":[\"mods\"],\"args\":[\"status\"]}\n";
+try
+{
+    await new BridgeSession(fake.Execute).ServeAsync(new StringReader(ambiguous + Request(2, "mod-switch", "--id", "a\0b", "--on", "yes")
+        + Request(3, "play", "--profile", "default").TrimEnd()), output);
+    throw new Exception("FAIL: unterminated command dispatched");
+}
+catch (EndOfStreamException)
+{
+    Check(fake.Calls.Count == 0 && output.ToString().Split("\"ok\":false").Length == 3,
+        "ambiguous fields, embedded NUL and EOF before the frame terminator never dispatch a command");
+}
+Check(await BridgeSession.ReadLineAsync(new StringReader("abc\r\n"), 3, default) == "abc" &&
+      await ForgeProtocol.ReadLineAsync(new StringReader("abc\r\n"), 3, default) == "abc", "CRLF does not reduce the frame budget");
+const string ack = "{\"id\":1,\"ok\":true,\"result\":{}}";
+foreach (var frame in new[] { "", "{", ack, ack + "\0\n", ack.Replace("\"id\":1", "\"id\":9,\"id\":1") + "\n",
+    ack.Replace(":1,", ":1.5,") + "\n", ack.Replace("\"result\"", "\"error\":\"failed\",\"result\"") + "\n",
+    "{\"id\":1,\"ok\":false}\n", new string('x', 4 * 1024 * 1024 + 1) + "\n" })
+{
+    var broken = new ForgeProtocol(new StringReader(hello + frame), new StringWriter(), _ => { });
+    await broken.ConnectAsync(default);
+    try { await broken.SendAsync(["account-import"]); throw new Exception("FAIL: incomplete or ambiguous acknowledgement accepted"); }
+    catch (Exception e) when (e is EndOfStreamException or InvalidDataException)
+    { Check(broken.Faulted, "broken reply poisons stream without authorizing retry, frame length " + frame.Length); }
+}
+var utf8 = new System.Text.UTF8Encoding(false, true);
+foreach (var split in new[] { 1, 2, 3 })
+{
+    var text = new string('x', 128 - split) + "🚀\n";
+    using var reader = new StreamReader(new MemoryStream(utf8.GetBytes(text)), utf8, false, 128);
+    Check(await ForgeProtocol.ReadLineAsync(reader, 130, default) == text.TrimEnd(), "split UTF-8 scalar decoded across buffer boundary " + split);
+}
+using (var reader = new StreamReader(new MemoryStream([0xf0, 0x9f]), utf8, false))
+{
+    try { await BridgeSession.ReadLineAsync(reader, 32, default); throw new Exception("FAIL: incomplete UTF-8 accepted"); }
+    catch (System.Text.DecoderFallbackException) { Check(true, "EOF in a UTF-8 scalar fails closed"); }
+}
+var stalled = new ForgeProtocol(new StalledReply(hello), new StringWriter(), _ => { });
+await stalled.ConnectAsync(default);
+try { await stalled.SendAsync(["status"], limit: TimeSpan.FromMilliseconds(50)); throw new Exception("FAIL: stalled reply accepted"); }
+catch (OperationCanceledException) { Check(stalled.Faulted, "reply timeout closes the protocol"); }
+await stalled.DrainRequestsAsync().WaitAsync(TimeSpan.FromSeconds(2));
 var diagnostics = new List<string>(); var writes = new StringWriter();
 var protocol = new ForgeProtocol(new StringReader("Steam bridge ready\n{\"war\":true}\n" + hello + "Proton diagnostic\n{\"id\":1,\"ok\":true,\"result\":{\"running\":false}}\n"), writes, diagnostics.Add);
 await protocol.ConnectAsync(CancellationToken.None);
@@ -437,6 +488,15 @@ finally
 }
 
 Console.WriteLine($"{passed} bridge/plan/protocol assertions passed (fixtures only; no Linux/game qualification).");
+
+sealed class StalledReply(string hello) : StringReader(hello)
+{
+    public override async ValueTask<int> ReadAsync(Memory<char> buffer, CancellationToken cancellationToken = default)
+    {
+        if (Peek() == -1) await Task.Delay(Timeout.Infinite, cancellationToken);
+        return await base.ReadAsync(buffer, cancellationToken);
+    }
+}
 
 sealed class CancelOnWrite(CancellationTokenSource source) : StringWriter
 {

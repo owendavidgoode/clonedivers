@@ -144,6 +144,7 @@ CLIENT.update({
     "Clonedivers.Linux/LauncherWindow.cs": "L02a L01a R03",
     "Clonedivers.Linux/Program.cs": "L01a L02a R03",
     "Clonedivers.ForgeBridge/PlayerCommands.cs": "R08 L01a R03",
+    "Clonedivers.ForgeBridge/OfficialCommands.cs": "R08 L01a R03",
     "Clonedivers.ForgeBridge/BridgeSession.cs": "R03 R08",
     "Clonedivers.ForgeBridge/Program.cs": "R03 R08",
 })
@@ -478,6 +479,11 @@ CLIENT_EXTRA_TESTS = {
                                            "Clonedivers.ForgeBridge.Tests/Program.cs"],
     "Clonedivers.ForgeBridge/PlayerCommands.cs": ["Clonedivers.ForgeBridge.Tests/CleanupFlowTests.cs",
                                                   "Clonedivers.ForgeBridge.Tests/Program.cs"],
+    "Clonedivers.ForgeBridge/OfficialCommands.cs": ["Clonedivers.ForgeBridge.Tests/CliTests.cs",
+                                                    "Clonedivers.ForgeBridge.Tests/CleanupFlowTests.cs",
+                                                    "Clonedivers.ForgeBridge.Tests/ImportTests.cs",
+                                                    "Clonedivers.ForgeBridge.Tests/NativeControlTests.cs",
+                                                    "Clonedivers.ForgeBridge.Tests/Program.cs"],
 }
 RELEASE_CHECKS = ["tools/forge-lab/test_scope_ledger.py", "tools/qa-forge-package.sh"]
 APPEARANCE_OWNERS = "R07 C01 C02 C03 C04 C05 C06 C07 C08 C09 W01 W02 W03 W05 W06"

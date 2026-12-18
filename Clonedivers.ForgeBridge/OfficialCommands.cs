@@ -16,9 +16,7 @@ internal sealed class OfficialCommands : Clonedivers.IHellForgeCommands
             if (folder.Name.Equals("steamapps", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Use a separate Forge installation outside Steam.");
         }
         var marker = Path.Combine(root, "hellforge-install.json");
-        RejectLink(marker);
-        if (!File.Exists(marker) || new FileInfo(marker).Length > 65536) throw new InvalidDataException("HellForge installation marker is missing or oversized.");
-        using var document = JsonDocument.Parse(File.ReadAllText(marker));
+        using var document = JsonDocument.Parse(FileSafety.ReadMetadata(marker, 65536));
         if (document.RootElement.GetProperty("schemaVersion").GetInt32() != 1 || document.RootElement.GetProperty("buildId").GetString() != BridgeSession.Build)
             throw new InvalidDataException("Unsupported Forge installation.");
         var native = OperatingSystem.IsLinux();

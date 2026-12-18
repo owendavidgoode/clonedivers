@@ -413,13 +413,17 @@ public sealed class HellForgeCommands : IHellForgeCommands
 
     internal static async Task<JsonElement> ReadJsonProcessAsync(ProcessStartInfo start, bool singleLine, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
+        start.StandardOutputEncoding = new System.Text.UTF8Encoding(false, true);
         using var process = Process.Start(start) ?? throw new IOException("HellForge CLI did not start.");
+        using var stdout = process.StandardOutput;
+        using var stderr = process.StandardError;
         using var pipes = CancellationTokenSource.CreateLinkedTokenSource(ct);
         // 'play' emits one JSON line and exits, but its runner can inherit the output
         // handles. EOF then arrives only when the game ends. Wait for the CLI and its
         // acknowledgement, never for the lifetime of that independent session.
-        var output = ReadBoundedOutputAsync(process.StandardOutput, 4 * 1024 * 1024, singleLine, pipes.Token);
-        var error = ReadBoundedOutputAsync(process.StandardError, 64 * 1024, false, pipes.Token);
+        var output = ReadBoundedOutputAsync(stdout, 4 * 1024 * 1024, singleLine, pipes.Token);
+        var error = ReadBoundedOutputAsync(stderr, 64 * 1024, false, pipes.Token);
         var readFailure = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
         async Task ObserveAsync(Task read)
         {
@@ -434,6 +438,8 @@ public sealed class HellForgeCommands : IHellForgeCommands
             if (await Task.WhenAny(exited, readFailure.Task) == readFailure.Task)
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(await readFailure.Task).Throw();
             await exited;
+            // A child can exit mid-JSON while an independent runner still holds both pipes.
+            pipes.CancelAfter(TimeSpan.FromSeconds(2));
             var text = await output;
             if (singleLine && process.ExitCode == 0) pipes.Cancel();
             string why;
@@ -443,6 +449,10 @@ public sealed class HellForgeCommands : IHellForgeCommands
             if (string.IsNullOrWhiteSpace(text)) throw new InvalidDataException("HellForge CLI returned no JSON acknowledgement.");
             using var doc = JsonDocument.Parse(text);
             return doc.RootElement.Clone();
+        }
+        catch (OperationCanceledException e) when (!ct.IsCancellationRequested && process.HasExited)
+        {
+            throw new InvalidDataException("HellForge exited without closing its response. Check session status before retrying.", e);
         }
         catch
         {

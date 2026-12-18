@@ -19,7 +19,7 @@ try
     var bridge = new BridgeSession(player);
     Console.WriteLine(JsonSerializer.Serialize(new { bridge = "clonedivers-forge", format = 1 }));
     await Console.Out.FlushAsync();
-    await bridge.ServeAsync(Console.In, Console.Out);
+    await bridge.ServeAsync(new StreamReader(Console.OpenStandardInput(), new System.Text.UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: false), Console.Out);
     return 0;
 }
 catch (Exception error)

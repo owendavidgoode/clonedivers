@@ -33,6 +33,9 @@ internal sealed class BridgeSession(Func<IReadOnlyList<string>, CancellationToke
                 try
                 {
                     using var request = JsonDocument.Parse(line);
+                    var fields = new HashSet<string>(StringComparer.Ordinal);
+                    if (request.RootElement.EnumerateObject().Any(field => !fields.Add(field.Name)))
+                        throw new InvalidDataException("Duplicate bridge request field.");
                     id = request.RootElement.GetProperty("id").GetInt64();
                     if (id <= 0) throw new InvalidDataException("Request id must be positive.");
                     var args = request.RootElement.GetProperty("args").EnumerateArray().Select(a => a.GetString()
@@ -156,9 +159,7 @@ internal sealed class BridgeSession(Func<IReadOnlyList<string>, CancellationToke
             if (!string.Equals(Path.GetDirectoryName(folder), sessions, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) ||
                 !Guid.TryParseExact(Path.GetFileName(folder), "N", out _)) return null;
             var path = Path.Combine(folder, "result.json");
-            foreach (var entry in new[] { root, Path.Combine(root, "logs"), sessions, folder, path }) FileSafety.RejectLink(entry);
-            if (!File.Exists(path) || new FileInfo(path).Length > 1024 * 1024) return null;
-            using var result = JsonDocument.Parse(File.ReadAllText(path));
+            using var result = JsonDocument.Parse(FileSafety.ReadMetadata(path, 1024 * 1024));
             return result.RootElement.ValueKind == JsonValueKind.Object ? ForgeExitEvidence.CleanupProblem(result.RootElement) : null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or ArgumentException or InvalidOperationException) { return null; }
@@ -177,10 +178,10 @@ internal sealed class BridgeSession(Func<IReadOnlyList<string>, CancellationToke
         while (await reader.ReadAsync(one.AsMemory(), ct) != 0)
         {
             if (one[0] == '\n') return line.ToString().TrimEnd('\r');
-            if (line.Length >= limit) throw new InvalidDataException("Bridge input exceeds the request limit.");
+            if (line.Length >= limit && !(line.Length == limit && one[0] == '\r')) throw new InvalidDataException("Bridge input exceeds the request limit.");
             line.Append(one[0]);
         }
-        return line.Length == 0 ? null : line.ToString();
+        return line.Length == 0 ? null : throw new EndOfStreamException("Bridge closed mid-request.");
     }
 
     internal static void RequirePinnedIsolation(JsonElement status)
@@ -231,7 +232,7 @@ internal sealed class BridgeSession(Func<IReadOnlyList<string>, CancellationToke
         if (args[0] == "mod-switch" && (!values.ContainsKey("--id") || !values.ContainsKey("--on"))) throw new ArgumentException("Missing mod switch options.");
         if (args[0] == "mod-pack" && (!values.ContainsKey("--id") || (!values.ContainsKey("--all") && !values.ContainsKey("--option")))) throw new ArgumentException("Missing pack options.");
         if (args[0] is "mod-add" or "prepare-pack" or "install-gameplay" && (!values.TryGetValue("--file", out var file) ||
-            (OperatingSystem.IsLinux() ? !Path.IsPathFullyQualified(file) || file.Split('/').Contains("..") : !file.StartsWith("C:\\", StringComparison.OrdinalIgnoreCase) || file.Split('\\').Contains(".."))))
+            (OperatingSystem.IsLinux() ? !Path.IsPathFullyQualified(file) || file.Split('/').Contains("..") : !file.StartsWith("C:\\", StringComparison.OrdinalIgnoreCase) || file.Split('\\', '/').Contains(".."))))
             throw new ArgumentException("Import the verified artifact from this platform's staging cache.");
         if (args[0] == "select-mode" && (values.Count is < 5 or > 9 ||
             values.GetValueOrDefault("--mode") is not ("regular" or "clonedivers" or "empire") ||

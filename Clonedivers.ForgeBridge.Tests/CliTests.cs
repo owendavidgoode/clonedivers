@@ -18,7 +18,7 @@ internal static class CliTests
             try { await HellForgeCommands.ReadBoundedOutputAsync(new StringReader(new string('x', 9)), 8, single, CancellationToken.None); } catch (InvalidDataException) { refused = true; }
             check(refused, "oversized output is refused during reading: " + (single ? "acknowledgement" : "ordinary JSON"));
         }
-        foreach (var mode in new[] { "stdout-json", "stdout-line", "stderr" })
+        foreach (var mode in new[] { "stdout-json", "stdout-line", "stderr", "partial", "close" })
         {
             var root = Path.Combine(Path.GetTempPath(), "clonedivers-cli-flood-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
             var probe = Path.Combine(root, "pid.txt"); Process? child = null; Process? sentinel = null;
@@ -27,16 +27,29 @@ internal static class CliTests
             {
                 var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
                 if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase)) start.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
-                start.ArgumentList.Add("--cli-flood-fixture"); start.ArgumentList.Add(probe); start.ArgumentList.Add(mode == "stderr" ? "stderr" : "stdout");
+                start.ArgumentList.Add("--cli-flood-fixture"); start.ArgumentList.Add(probe); start.ArgumentList.Add(mode.StartsWith("stdout") ? "stdout" : mode);
                 var timer = Stopwatch.StartNew();
-                bool refused = false;
-                try { await HellForgeCommands.ReadJsonProcessAsync(start, mode == "stdout-line", limit.Token); } catch (InvalidDataException error) { refused = error.Message.Contains("limit"); }
+                bool verified = false;
+                if (mode == "close")
+                {
+                    start.RedirectStandardInput = true;
+                    var transport = new LinuxForgeTransport(Process.Start(start)!);
+                    var first = transport.DisposeAsync().AsTask();
+                    var second = transport.DisposeAsync().AsTask();
+                    await Task.WhenAll(first, second).WaitAsync(limit.Token);
+                    verified = first == second && transport.Diagnostics.Replace("\n", "").EndsWith("cleanup complete") && transport.Diagnostics.Length < 42000;
+                }
+                else
+                {
+                    try { await HellForgeCommands.ReadJsonProcessAsync(start, mode is "stdout-line" or "partial", limit.Token); }
+                    catch (InvalidDataException error) { verified = error.Message.Contains(mode == "partial" ? "without closing" : "limit"); }
+                }
                 var pid = int.Parse(await File.ReadAllTextAsync(probe));
                 bool exited;
                 try { child = Process.GetProcessById(pid); exited = child.HasExited; } catch (ArgumentException) { exited = true; }
-                check(refused && exited && timer.Elapsed < TimeSpan.FromSeconds(10), "a live pipe flood aborts before deadline and confirms only its owned CLI exited: " + mode);
+                check(verified && exited && timer.Elapsed < TimeSpan.FromSeconds(10), "pipe cleanup completes before deadline and confirms only its owned CLI exited: " + mode);
                 sentinel = Process.GetProcessById(int.Parse(await File.ReadAllTextAsync(probe + ".sentinel")));
-                check(!sentinel.HasExited, "independent session-like descendants keep running after oversized CLI output: " + mode);
+                check(!sentinel.HasExited, "independent session-like descendants keep running after broken CLI output: " + mode);
             }
             finally
             {
