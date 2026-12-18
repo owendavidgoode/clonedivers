@@ -439,6 +439,15 @@ internal static class SanitizerControlFixtures
         yield return ("--to\u034Fken SampleVal", secret, secret);
         yield return ("--to\u034Fken\u001b SampleVal", secret, secret);
         yield return ("--token\u001b SampleVal=OtherVal", secret, secret);
+        foreach (string prefix in new[] { "ticket", "info", "--flag" })
+        foreach (string next in new[] { "tok\u001b7en=SampleVal", "to\u034Fk\u001b7en=SampleVal",
+                     "tok\u001b Ben=SampleVal", "--tok\u001b7en SampleVal" })
+        {
+            string expected = linux ? secret : prefix + " " + secret;
+            yield return (prefix + "\u001b " + next, expected, expected);
+        }
+        yield return ("access-\u001b Btoken=SampleVal", secret, secret);
+        yield return ("--access-\u001b Btoken\u001b SampleVal", secret, secret);
         yield return ("--to\u0301ken\u001b SampleVal", secret, secret);
         yield return ("--to\u0301" + string.Concat(Enumerable.Repeat("\u001b B", 256)) +
             "ken\u001b SampleVal", secret, secret);
@@ -460,6 +469,10 @@ internal static class SanitizerControlFixtures
         {
             // Windows keeps the slash outside the masked key. Linux omits the whole line.
             string masked = !linux && flag == "/" ? "/" + secret : secret;
+            foreach (string split in new[] { "access-\u001b Btoken", "access_\u001b Btoken", "access.\u001b Btoken",
+                         "access-\u001b Bto\u034Fken", "access-\u001b Btok\u001b7en", "access-\u001b B\u001b Ctoken" })
+                foreach (string separator in new[] { " ", "=", ":" })
+                    yield return (flag + split + separator + "SampleVal", masked, masked);
             foreach (string split in new[] { "tok\u001b Ben", "to\u001b Bk\u001b Ben", "tok\u001b 7en", "to\u0301k\u001b @en" })
                 foreach (string separator in new[] { " ", "=", ":" })
                     yield return (flag + split + separator + "SampleVal", masked, masked);

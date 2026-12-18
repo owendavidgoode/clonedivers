@@ -3262,8 +3262,7 @@ public sealed class SquadReportClient
     static int EscapeEnd(ReadOnlySpan<char> text, int escape)
     {
         int i = escape + 1;
-        // ESC SP final is optional only during key matching. A completed
-        // option keeps its space in FindEscapedSuffix, as does ordinary prose.
+        // ResolveSplitKeys decides whether this designation joins a key.
         if (i + 1 < text.Length && text[i] == ' ' && text[i + 1] is >= '0' and <= '~')
             return i + 2;
         while (i < text.Length && text[i] is >= '!' and <= '/') i++;
@@ -3276,9 +3275,14 @@ public sealed class SquadReportClient
     static int FindEscapedSuffix(ReadOnlySpan<char> token, string key, ref int end)
     {
         Span<int> starts = stackalloc int[key.Length + 1];
-        Span<int> skipped = stackalloc int[starts.Length];
         starts.Fill(-1);
-        for (int i = 0; i < end;)
+        return AdvanceEscapedSuffix(token, key, starts, 0, ref end);
+    }
+
+    static int AdvanceEscapedSuffix(ReadOnlySpan<char> token, string key, Span<int> starts, int i, ref int end)
+    {
+        Span<int> skipped = stackalloc int[starts.Length];
+        while (i < end)
         {
             bool optional = token[i] == '\x1B';
             int next;
@@ -3388,7 +3392,9 @@ public sealed class SquadReportClient
             text = text[..RemoveTerminalSequences(text, TerminalString)];
             text = text[..RemoveTerminalSequences(text, TerminalEscape)];
         }
-        if (hasMarks) text = text[..CompactMarkedKeys(text)];
+        if (terminal && text.IndexOf("\x1B ") >= 0)
+            text = text[..NormalizeKeySpans(text, split: true)];
+        if (hasMarks) text = text[..NormalizeKeySpans(text, split: false)];
         if (!terminal || !text.Contains('\x1B')) return text.Length;
         int start = 0, used = 0;
         int offset;
@@ -3414,26 +3420,63 @@ public sealed class SquadReportClient
         return used + text.Length - start;
     }
 
-    // Test all possible ESC SP boundaries in one pass per fixed suffix.
-    // Return the original position so marks on the argument stay untouched.
-    static int MarkedOptionEnd(ReadOnlySpan<char> word)
+    static readonly int SuffixStateSize = SecretKeySuffixes.Sum(key => key.Length + 1);
+
+    // Delay joining incomplete fragments until they form a credential. Each
+    // complete prefix ends its own scan, even if another key follows the space.
+    static int ResolveSplitKeys(Span<char> word)
     {
-        if (!word.Contains(' ')) return word.Length;
         Span<char> buffer = word.Length <= 256 ? stackalloc char[word.Length] : new char[word.Length];
-        int length = CompactKey(word, buffer, keepTerminal: true), end = length;
-        foreach (var key in SecretKeySuffixes)
-            FindEscapedSuffix(buffer[..length], key, ref end);
-        if (end == length || buffer[end] != ' ') return word.Length;
-        // CompactKey removes marks but preserves every space.
-        int spaces = buffer[..end].Count(' ');
-        for (int i = 0; i < word.Length; i++)
-            if (word[i] == ' ' && spaces-- == 0) return i;
-        return word.Length;
+        Span<int> states = stackalloc int[SuffixStateSize];
+        states.Fill(-1);
+        int used = 0, pending = 0, raw = 0;
+        while (true)
+        {
+            int gap = word[raw..].IndexOf("\x1B ");
+            int boundary = gap < 0 ? word.Length : raw + gap;
+            // Keep fragment starts aligned with the source even if removing
+            // marks shortens a fragment. Only pending joins replay ESC SP.
+            int from = raw == pending ? raw : raw - 2;
+            int end = raw + CompactKey(word[raw..boundary], buffer[raw..], keepTerminal: true);
+            int offset = 0, match = -1;
+            foreach (string key in SecretKeySuffixes)
+            {
+                int limit = end;
+                var starts = states.Slice(offset, key.Length + 1);
+                match = Math.Max(match, AdvanceEscapedSuffix(buffer[..end], key, starts, from, ref limit));
+                offset += starts.Length;
+            }
+
+            if (match >= 0 || gap < 0)
+            {
+                // If the final itself starts the key ("info ESC token"),
+                // it is literal. Otherwise drop the whole designation,
+                // including one immediately before a suffix such as token.
+                int joinFrom = match < 0 ? boundary : pending;
+                if (match >= pending + 2 && word[match - 2] == '\x1B' && word[match - 1] == ' ')
+                    joinFrom = match;
+                for (int j = pending; j < boundary; j++)
+                {
+                    if (word[j] == '\x1B' && j + 1 < boundary && word[j + 1] == ' ')
+                    {
+                        if (j >= joinFrom) j += 2;
+                        continue;
+                    }
+                    word[used++] = word[j];
+                }
+                if (gap < 0) return used;
+                word[used++] = ' ';
+                pending = boundary + 2;
+                states.Fill(-1);
+            }
+            else word.Slice(boundary, 2).CopyTo(buffer[boundary..]);
+            raw = boundary + 2;
+        }
     }
 
-    // Only commit the mark-free spelling of a confirmed credential key.
-    // Keep the original ESC bytes for the option-aware pass over the full line.
-    static int CompactMarkedKeys(Span<char> text)
+    // Resolve spaces before folding marks so that the next key after a
+    // retained separator gets its own option boundary and escape scan.
+    static int NormalizeKeySpans(Span<char> text, bool split)
     {
         int used = 0, copied = 0, start = 0;
         bool marked = false, escape = false;
@@ -3455,25 +3498,31 @@ public sealed class SquadReportClient
             }
             else if (i == text.Length || (!IsTokenChar(text[i]) && !(escape && text[i] is '[' or ';')))
             {
-                int prefix = start > 0 && text[start - 1] == '/' ? start - 1 : start;
-                int flag = SkipOptionEscapes(text[..i], prefix);
-                bool option = marked && flag < i && text[flag] is '-' or '/' && IsOptionBoundary(text[..prefix]);
-                int end = option ? start + MarkedOptionEnd(text[start..i]) : i;
-                int after = end < text.Length && text[end] is '"' or '\'' ? end + 1 : end;
-                if (marked && end < text.Length && ((option && IsHorizontalWhitespace(text[end])) ||
-                    TryFindAssignmentSeparator(text, after, out _, out _)))
+                if (split && escape && text[start..i].IndexOf("\x1B ") >= 0)
                 {
-                    // Prefer a complete key after the space to joining it to prose.
-                    int key = text[start..end].LastIndexOf(' ') + start + 1;
-                    if (key > start && !IsDecoratedSecretKey(text[key..end])) key = start;
-                    if (key > start || IsDecoratedSecretKey(text[key..end]))
+                    text[copied..start].CopyTo(text[used..]);
+                    used += start - copied;
+                    int length = ResolveSplitKeys(text[start..i]);
+                    text.Slice(start, length).CopyTo(text[used..]);
+                    used += length;
+                    copied = i;
+                }
+                else if (!split && marked && i < text.Length)
+                {
+                    int prefix = start > 0 && text[start - 1] == '/' ? start - 1 : start;
+                    int flag = SkipOptionEscapes(text[..i], prefix);
+                    bool option = IsHorizontalWhitespace(text[i]) && flag < i && text[flag] is '-' or '/' &&
+                        IsOptionBoundary(text[..prefix]);
+                    int after = text[i] is '"' or '\'' ? i + 1 : i;
+                    if ((option || TryFindAssignmentSeparator(text, after, out _, out _)) &&
+                        IsDecoratedSecretKey(text[start..i]))
                     {
-                        text[copied..key].CopyTo(text[used..]);
-                        used += key - copied;
-                        int length = CompactKey(text[key..end], text[used..], keepTerminal: true);
+                        text[copied..start].CopyTo(text[used..]);
+                        used += start - copied;
+                        int length = CompactKey(text[start..i], text[used..], keepTerminal: true);
                         // Folding a mark between ESC and '[' can complete a CSI.
                         used += RemoveTerminalSequences(text.Slice(used, length), TerminalEscape);
-                        copied = end;
+                        copied = i;
                     }
                 }
                 start = i + width;
