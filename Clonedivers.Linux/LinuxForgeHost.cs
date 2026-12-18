@@ -263,7 +263,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
         if (starting) UpdateDiscordPresence(running: true);
     }
 
-    void HandleSessionEnded(string? installRoot, HellForgeStatus? status)
+    async Task HandleSessionEndedAsync(string? installRoot, HellForgeStatus? status)
     {
         if (!preview)
         {
@@ -282,7 +282,8 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
         UpdateDiscordPresence(running: false);
 
         var currentTier = CurrentConcreteTier();
-        var triage = CrashTriage.AnalyzeLastSession(installRoot, status, currentTier);
+        var triage = await Task.Run(() => CrashTriage.AnalyzeLastSession(installRoot, status, currentTier));
+        if (disposed || sessionWasActive) return;
         lastTriage = triage;
         if (!SquadReportClient.ShouldReportSessionCompletion(triage))
         {
@@ -348,15 +349,19 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
 
     public async Task InitializeAsync()
     {
-        ScheduleSizeEstimate();
-        if (preview) return;
-        preferences.InstallRoot = LinuxForgeBootstrap.StartupRoot(preferences.InstallRoot);
-        if (preferences.InstallRoot != null)
+        if (preview) { ScheduleSizeEstimate(); return; }
+        await RunOpAsync(async ct =>
         {
-            retryAction = ForgeAction.Connect;
-            await RunOpAsync(ConnectAsync);
-            var root = player?.ResolvedInstallRoot ?? preferences.InstallRoot;
-            if (!disposed && root != null && player?.SessionActive != true)
+            SetProgress(new(OperationProgress.Startup, IsIndeterminate: true));
+            preferences.InstallRoot = await Task.Run(() => LinuxForgeBootstrap.StartupRoot(preferences.InstallRoot), ct);
+            if (preferences.InstallRoot != null) await ConnectAsync(ct);
+            else ScheduleSizeEstimate();
+        });
+        if (disposed) return;
+        if (player != null)
+        {
+            var root = player.ResolvedInstallRoot ?? preferences.InstallRoot;
+            if (root != null && !player.SessionActive)
                 _ = ForgeDiskManager.AutoCleanStaleAsync(root, lifetime.Token);
         }
         timer.Start();
@@ -382,7 +387,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
         return true;
     }
 
-    void ScheduleSizeEstimate()
+    void ScheduleSizeEstimate(string? checkingMode = null)
     {
         var isRegular = preferences.Mode == "regular";
         var root = player?.ResolvedInstallRoot ?? preferences.InstallRoot;
@@ -401,7 +406,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
             catch { selection = null; }
         }
         var applied = player?.CanLaunch == true;
-        var ver = sizePreview.Begin(root, isRegular, selection, applied);
+        var ver = sizePreview.Begin(root, isRegular, selection, applied, checkingMode);
         Task.Run(() =>
         {
             PackSizePreview est;
@@ -575,7 +580,9 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
                 IsFailed: updateFailed || (preview && previewState == "update-failed"));
         }
 
-        var prog = activeProgress ?? (preview && previewState == "installing"
+        var prog = pendingMode != null && working
+            ? new OperationProgress(OperationProgress.CheckingLoadout(pendingMode), IsIndeterminate: true)
+            : activeProgress ?? (preview && previewState == "installing"
             ? new OperationProgress("Downloading Star Wars pack", "9ba626afa44a3aa3.patch_0", 142, 378, 5_798_205_849, 10_952_166_604, 44_354_764, TimeSpan.FromSeconds(116), CanCancel: true)
             : isPreWindowLaunch
                 ? new OperationProgress(ForgeTacticalCopy.LaunchingHeadline, ForgeTacticalCopy.LaunchingDetail, IsIndeterminate: true, CanCancel: false)
@@ -591,7 +598,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
         return new ForgeHomeState(
             PlatformTag: "HellForge · Linux",
             AppVersion: AppInfo.Version,
-            Mode: preferences.Mode,
+            Mode: pendingMode ?? preferences.Mode,
             EnemySkin: preferences.EnemySkin,
             DeltaSquad: preferences.DeltaSquad,
             Covenant: preferences.Covenant,
@@ -619,7 +626,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
             HasInstallation: player != null || !string.IsNullOrWhiteSpace(preferences.InstallRoot),
             InstallRoot: player?.ResolvedInstallRoot ?? preferences.InstallRoot,
             AccountImported: viewState?.Account?.Imported == true,
-            IsModeAppliedOnDisk: view.Action == ForgeAction.Launch,
+            IsModeAppliedOnDisk: pendingMode == null && view.Action == ForgeAction.Launch,
             Progress: prog,
             UpdateBanner: banner,
             SizePreview: cachedSizePreview,
@@ -638,17 +645,24 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
 
     public ForgeSetupState GetSetupState() => throw new NotSupportedException("Linux uses native official setup.");
 
+    string? pendingMode;
+
     public async Task SelectModeAsync(string mode)
     {
-        if (preview || operations.Busy || player?.SessionActive == true) return;
-        await RunOpAsync(async ct =>
+        if (preview || operations.Busy || player?.SessionActive == true || mode == preferences.Mode) return;
+        pendingMode = mode;
+        try
         {
-            preferences.Mode = mode;
-            preferences.Save();
-            SyncHostMutatorFile();
-            if (player != null) await player.ApplySelectionAsync(ct);
-            ScheduleSizeEstimate();
-        });
+            await RunOpAsync(async ct =>
+            {
+                preferences.Mode = mode;
+                preferences.Save();
+                SyncHostMutatorFile();
+                if (player != null) await player.ApplySelectionAsync(ct);
+                ScheduleSizeEstimate(mode);
+            });
+        }
+        finally { pendingMode = null; Notify(); }
     }
 
     public async Task UpdateCustomizationAsync(string enemySkin, bool deltaSquad, bool covenant, string texture, string? squidSkin = null)
@@ -861,7 +875,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
             toastNotice = "Another Forge session is active.";
             return;
         }
-        HandleSessionEnded(player.ResolvedInstallRoot ?? preferences.InstallRoot, player.State?.Status);
+        await HandleSessionEndedAsync(player.ResolvedInstallRoot ?? preferences.InstallRoot, player.State?.Status);
         if (cancelledLaunch) toastNotice = "Launch cancelled and Forge cleanup is complete.";
     }
 
@@ -926,7 +940,11 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
             timer.Interval = TimeSpan.FromSeconds(5);
             UpdateDiscordPresence(running: false);
             if (player?.State?.Status is { HasRun: true } st)
-                lastTriage = CrashTriage.AnalyzeLastSession(player.ResolvedInstallRoot ?? preferences.InstallRoot, st, CurrentConcreteTier());
+            {
+                var root = player.ResolvedInstallRoot ?? preferences.InstallRoot;
+                var tier = CurrentConcreteTier();
+                lastTriage = await Task.Run(() => CrashTriage.AnalyzeLastSession(root, st, tier), ct);
+            }
         }
         ScheduleSizeEstimate();
     }
@@ -952,8 +970,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
         // owner and seal at the bridge, then refreshes the resulting player state.
         if (!background && player.NeedsAccountImport)
         {
-            SetProgress(new("Importing HD2 account", "Merging the sealed capture and checking owned Warbonds…", IsIndeterminate: true));
-            await player.ImportAsync(lifetime.Token);
+            await player.ImportAsync(lifetime.Token, SetProgress);
         }
         else await player.RefreshAsync(lifetime.Token, preserveError: background, allowImport: !background);
         if (player.CompletedImports != completed && player.State?.Account is { Imported: true } synced)
@@ -962,7 +979,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
             ObserveRunningSession();
         else if (sessionWasActive)
         {
-            HandleSessionEnded(player.ResolvedInstallRoot ?? preferences.InstallRoot, player.State?.Status);
+            await HandleSessionEndedAsync(player.ResolvedInstallRoot ?? preferences.InstallRoot, player.State?.Status);
         }
 
         if (!background && ForgeWindowFlow.ShouldPrepareAfterSetup(requestedSetup, player))
@@ -977,8 +994,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
         if (player == null) return;
         if (player.State?.Account is { Captured: true, Imported: false })
         {
-            SetProgress(new("Importing HD2 account", "Merging sealed capture into Forge…", IsIndeterminate: true));
-            await player.ImportAsync(ct);
+            await player.ImportAsync(ct, SetProgress);
             toastNotice = player.State?.Account?.Message;
             UiSoundEffects.PlayCompletion();
         }
@@ -1017,8 +1033,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
             return true;
         }
 
-        SetProgress(new("Checking installed pack", IsIndeterminate: true, CanCancel: true));
-        if (await player.ActivateInstalledAsync(ct))
+        if (await player.ActivateInstalledAsync(ct, SetProgress))
         {
             await FinishAccountAsync(ct);
             ScheduleSizeEstimate();
@@ -1205,7 +1220,10 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
         if (context != GetHomeState().DiagnosticsContext)
             throw new InvalidOperationException("Settings changed while the disk report was loading.");
         var matchHash = ComputeSquadMatchHash();
-        var triage = lastTriage ?? (hasInstall ? CrashTriage.AnalyzeLastSession(installRoot, st, CurrentConcreteTier()) : null);
+        var tier = CurrentConcreteTier();
+        var triage = lastTriage ?? (hasInstall ? await Task.Run(() => CrashTriage.AnalyzeLastSession(installRoot, st, tier), ct) : null);
+        if (context != GetHomeState().DiagnosticsContext)
+            throw new InvalidOperationException("Settings changed while the session report was loading.");
         var discordReport = DiscordReportFormatter.Format(new DiscordReportInput(
             AppVersion: AppInfo.Version,
             Platform: "Linux",

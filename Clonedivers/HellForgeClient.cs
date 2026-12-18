@@ -703,6 +703,41 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             .OrderBy(p => p, StringComparer.Ordinal));
     }
     static readonly System.Text.RegularExpressions.Regex HashPartial = new(@"^\.zip-hashes\.json\.[0-9a-f]{8}\.partial$");
+    internal Task<string?> FindPreparedAsync(string? saved, HellForgePack.Selection selection,
+        IProgress<OperationProgress> progress, CancellationToken ct) => Task.Run(async () =>
+    {
+        var candidates = new List<string>();
+        if (saved != null && Directory.Exists(saved)) candidates.Add(saved);
+        var exports = Path.Combine(CacheRoot, "exports");
+        FileSafety.RejectLink(exports);
+        if (Directory.Exists(exports))
+            candidates.AddRange(new DirectoryInfo(exports).EnumerateDirectories().OrderByDescending(d => d.LastWriteTimeUtc).Take(32).Select(d => d.FullName));
+        var folders = candidates.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var report = new ProgressThrottler(progress.Report);
+        for (int i = 0; i < folders.Length; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var stage = $"Checking cached pack {i + 1} of {folders.Length}";
+            report.Report(new(stage, IsIndeterminate: true, CanCancel: true));
+            var bytes = new SyncProgress<(long Done, long Total)>(p =>
+                report.Report(new(stage, BytesDone: p.Done, BytesTotal: p.Total, CanCancel: true)));
+            try { await HellForgePack.VerifyExportAsync(folders[i], selection, bytes, ct, CacheRoot); return folders[i]; }
+            catch (Exception e) when (e is IOException or InvalidDataException or JsonException or KeyNotFoundException) { }
+        }
+        return null;
+    }, ct);
+
+    internal Task<bool> CheckIdleForReviewAsync(bool sweep, CancellationToken ct) => Task.Run(() =>
+    {
+        if (Game.IsRunning() || HellForgeAccount.SessionShimsActive(Root)) return false;
+        if (sweep)
+        {
+            try { SweepHashPartials(DateTime.UtcNow.AddMinutes(-10)); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
+        }
+        return true;
+    }, ct);
+
     internal int SweepHashPartials(DateTime olderThanUtc)
     {
         var cache = Path.Combine(Root, "mods", ".unpacked");
@@ -948,9 +983,12 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
     internal Task<WarbondOutcome> TryOpenOwnedWarbondsAsync(CancellationToken ct = default) =>
         WarbondOutcome.ReviewAsync(async token => await OpenOwnedWarbondsAsync(token), ct);
 
+    internal IProgress<OperationProgress>? ImportProgress { get; set; }
+
     internal async Task<WarbondOutcome> ImportAccountAsync(CancellationToken ct = default, Func<string?>? user = null)
     {
         await ImportProfileAsync(ct);
+        ImportProgress?.Report(new("Checking owned Warbonds", "Keep the launcher open while HellForge finishes.", IsIndeterminate: true));
         return await ReviewImportedWarbondsAsync(user, ct);
     }
 
@@ -968,7 +1006,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
     internal async Task ImportProfileAsync(CancellationToken ct, JsonElement? preflight = null)
     {
         await SelectAccountAsync(ct, true, preflight);
-        await CreateAccount(Root).ImportAsync(ct);
+        await CreateAccount(Root).ImportAsync(ct, ImportProgress);
     }
 
     // Cache only a display review bracketed by the same user, sealed bytes and profile stamps.

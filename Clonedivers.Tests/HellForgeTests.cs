@@ -652,6 +652,13 @@ static class HellForgeTests
         check(File.ReadAllText(Path.Combine(output, "9ba626afa44a3aa3.patch_0")) == "clone" && plan.Missing.Count == 0,
             "shared exporter reuses hash-verified local bytes and verifies the complete output");
 
+        var checks = new List<OperationProgress>();
+        var finder = new HellForgeClient(area, null!);
+        var found = await finder.FindPreparedAsync(output, selection, new SyncProgress<OperationProgress>(checks.Add), default);
+        check(found == output && checks.First().Stage.StartsWith("Checking cached pack 1 of ") &&
+            checks.Last().BytesTotal > 0 && checks.Last().Percent == 100 && checks.All(p => !p.FormatSummary().Contains(output)),
+            "cached export verification shows the candidate and verified bytes without exposing the folder");
+
         var cacheReuseRoot = Path.Combine(area, "cache-reuse");
         var downloadCache = Path.Combine(cacheReuseRoot, "appearance-downloads");
         Directory.CreateDirectory(downloadCache);

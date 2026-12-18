@@ -236,8 +236,23 @@ public sealed class HellForgeAccount
     }
 
     // Take after Lease(). The staged backend locks only its private profile.
-    FileStream LockProfile() => new(FileSafety.Child(profile, "profile.lock"),
-        FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    FileStream LockProfile(bool importing = false)
+    {
+        try
+        {
+            return new(FileSafety.Child(profile, "profile.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (IOException error) when (IsSharingViolation(error))
+        {
+            // The caller holds the account lease. Only promise a saved capture after checking it.
+            var message = importing ? LocalCaptureIntact() ? AccountSyncTracker.ImportBusy : AccountSyncTracker.CloseForImport
+                : "Close HellForge and Helldivers 2, then retry account sync.";
+            throw new IOException(message, error);
+        }
+    }
+
+    internal static bool IsSharingViolation(IOException error) =>
+        (error.HResult & 0xffff) is 32 or 33 || OperatingSystem.IsLinux() && error.HResult == 11;
 
     string Checked(string folder, string name, long limit = 64 * 1024 * 1024)
     {
@@ -371,13 +386,15 @@ public sealed class HellForgeAccount
         readonly List<FileStream> pins = [];
         const UnixFileMode Private = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
 
-        public void Prepare()
+        public void Prepare(IProgress<OperationProgress>? progress)
         {
             foreach (var folder in new[] { ProfilePath, SnapshotPath })
             {
                 if (OperatingSystem.IsWindows()) Directory.CreateDirectory(folder);
                 else Directory.CreateDirectory(folder, Private);
             }
+            long copied = 0;
+            int index = 0;
             foreach (var name in SnapshotFiles)
             {
                 var limit = name is "seal.json" or "snapshot.json" ? 64 * 1024 : 64 * 1024 * 1024;
@@ -387,6 +404,9 @@ public sealed class HellForgeAccount
                 using (var target = new FileStream(copy, FileMode.CreateNew, FileAccess.Write)) source.CopyTo(target);
                 if (OperatingSystem.IsWindows()) pins.Add(File.OpenRead(copy));
                 else File.SetUnixFileMode(copy, UnixFileMode.UserRead);
+                copied += source.Position;
+                progress?.Report(new("Preparing account files", $"{Pack.FormatBytes(copied)} copied for verification",
+                    ++index, SnapshotFiles.Length));
             }
             if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(SnapshotPath, Private & ~UnixFileMode.UserWrite);
             var character = account.Checked(account.profile, "profile.json");
@@ -431,13 +451,14 @@ public sealed class HellForgeAccount
         }
     }
 
-    async Task<VerifiedCapture?> InspectAsync(CancellationToken ct, Stage? import = null)
+    async Task<VerifiedCapture?> InspectAsync(CancellationToken ct, Stage? import = null, IProgress<OperationProgress>? progress = null)
     {
         Checked(profile, "profile.json");
         if (SnapshotFiles.Any(name => !File.Exists(Checked(snapshot, name)))) return null;
         using var previewStage = import == null ? new Stage(this, false) : null;
         var stage = import ?? previewStage!;
-        stage.Prepare();
+        stage.Prepare(progress);
+        progress?.Report(new("Verifying account", "Checking the sealed inventory and progression…", IsIndeterminate: true));
         var key = CaptureKey(stage.SnapshotPath, out var bytes);
         if (key == null || bytes == null) return null;
         var template = ReadProfileTemplate();
@@ -873,11 +894,13 @@ public sealed class HellForgeAccount
         RemoveStage(staged);
     }
 
-    public async Task ImportAsync(CancellationToken ct = default)
+    public Task ImportAsync(CancellationToken ct = default) => ImportAsync(ct, null);
+
+    internal async Task ImportAsync(CancellationToken ct, IProgress<OperationProgress>? progress)
     {
         ct.ThrowIfCancellationRequested();
         using var operation = Lease();
-        using var native = LockProfile();
+        using var native = LockProfile(importing: true);
         var pendingBefore = ReadPending();
         var restore = LatestRestore(pendingBefore);
         pendingBefore = CleanStaged(pendingBefore, restore);
@@ -888,7 +911,7 @@ public sealed class HellForgeAccount
             return;
         }
         using var stage = new Stage(this, true);
-        var capture = await InspectAsync(ct, stage) ?? throw new InvalidOperationException("Sync your complete HD2 account before importing.");
+        var capture = await InspectAsync(ct, stage, progress) ?? throw new InvalidOperationException("Sync your complete HD2 account before importing.");
         var receiptBefore = ReadReceipt();
         var restored = restore?.Utc;
         var state = State(capture, receiptBefore, pendingBefore, restore);
@@ -940,6 +963,7 @@ public sealed class HellForgeAccount
             ct.ThrowIfCancellationRequested();
             if (ProfileHash() != stage.BeforeHash || ProfileHash(stage.ProfilePath) != stage.BeforeHash || CaptureKey() != key)
                 throw new InvalidDataException("The character or capture changed before import. Retry after sync finishes.");
+            progress?.Report(new("Importing HD2 account", "Merging verified progress with your Forge character…", IsIndeterminate: true));
             await backend(["profile", "import", stage.ProfilePath, ReadProfileTemplate()], ct);
             var result = File.ReadAllBytes(Checked(stage.ProfilePath, "profile.json"));
             using var json = JsonDocument.Parse(new MemoryStream(result, writable: false));

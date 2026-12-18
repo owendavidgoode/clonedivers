@@ -73,6 +73,10 @@ internal static class AccountSyncTests
         var pending = AccountSyncTracker.Evaluate(false, "Account sync cleanup is pending.", false, false, false, false, false, true);
         check(!running.NeedsCleanupAction && running.Steps[1].Active && pending.NeedsCleanupAction &&
             pending.PrimaryActionLabel == "CLEAN UP SYNC", "a running capture mentioning cleanup never offers premature cleanup");
+        var manager = AccountSyncTracker.Evaluate(false, "Account sync cleanup is pending.", false, false, false, false, false);
+        check(pending.Steps[2] is { Active: true, Completed: false } && pending.Steps[2].Subtitle.Contains("administrator") &&
+            manager.Steps[2].Active && manager.Steps[2].Subtitle.Contains("Profile") && manager.Steps[2].Title.Contains("HellForge"),
+            "active cleanup row gives the specific elevated or manager action");
         var elapsed = TimeSpan.FromSeconds(69);
         var waitingUpdate = HellForgeAccountSync.WaitingUpdate(elapsed, false, false, false);
         check(waitingUpdate.Detail.Contains("1:09") && waitingUpdate.Detail.Contains("Steam") &&
@@ -159,7 +163,12 @@ internal static class AccountSyncTests
             "failed rollback keeps the previous snapshot outside disposable staging and reports its path");
         var next = Path.Combine(snapshots, "clonedivers-sync-next"); Directory.CreateDirectory(next);
         foreach (var file in files.Take(3)) File.Copy(Path.Combine(stage, file), Path.Combine(next, file));
-        await HellForgeAccountSync.PromoteAsync(root, next, (_, _, _) => Task.CompletedTask, default);
+        var updates = new List<HellForgeAccountSync.Update>();
+        await HellForgeAccountSync.PromoteAsync(root, next, (_, _, _) => Task.CompletedTask, default,
+            new SyncProgress<HellForgeAccountSync.Update>(updates.Add));
+        check(updates.Select(u => u.FileIndex).SequenceEqual(new[] { 1, 2, 3, 0 }) &&
+            updates[2].Detail.Contains(Pack.FormatBytes(files.Take(3).Sum(f => new FileInfo(Path.Combine(next, f)).Length))) &&
+            updates[3].Detail.Contains("seal"), "capture verification reports actual bytes per file before the independent seal check");
         check(files.Take(3).All(f => File.ReadAllText(Path.Combine(target, f)) == File.ReadAllText(Path.Combine(next, f))) &&
             File.ReadAllText(Path.Combine(target, "snapshot.json")).Contains("\"progression\":true") &&
             files.All(f => File.ReadAllText(Path.Combine(next, "previous-snapshot", f)) == "previous:" + f),

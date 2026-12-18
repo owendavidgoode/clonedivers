@@ -96,6 +96,8 @@ public sealed class HellForgeForm : Form
 
     internal static string FailureSummary(string diagnostic)
     {
+        foreach (var hint in new[] { AccountSyncTracker.ImportBusy, AccountSyncTracker.CloseForImport, AccountSyncTracker.CleanupBusy })
+            if (diagnostic.Contains(hint, StringComparison.Ordinal)) return hint;
         if (diagnostic.Contains("Steam ownership was not confirmed", StringComparison.OrdinalIgnoreCase))
             return "Sign in to Steam with the account that owns HD2 and review Session details to confirm ownership.";
         if (diagnostic.Contains("HellForge programs are missing", StringComparison.OrdinalIgnoreCase))
@@ -117,7 +119,7 @@ public sealed class HellForgeForm : Form
             diagnostic.Contains("access a socket", StringComparison.OrdinalIgnoreCase))
             return "GitHub didn't respond. Try again in a few minutes.";
         if (diagnostic.Contains("denied", StringComparison.OrdinalIgnoreCase) || diagnostic.Contains("permission", StringComparison.OrdinalIgnoreCase))
-            return "Review folder permissions in More > Session details before trying again.";
+            return "Review folder permissions in More options > Session details before trying again.";
         if (System.Text.RegularExpressions.Regex.IsMatch(diagnostic, @"(?i)(?:\b(?:http|status(?:\s+code)?)\D{0,48}\b(5\d\d|408|429)\b|^\s*(5\d\d|408|429)\s*$)") ||
             diagnostic.Contains("connection", StringComparison.OrdinalIgnoreCase) ||
             diagnostic.Contains("responding", StringComparison.OrdinalIgnoreCase))
@@ -125,8 +127,8 @@ public sealed class HellForgeForm : Form
         if (diagnostic.Contains("SHA", StringComparison.OrdinalIgnoreCase) || diagnostic.Contains("integrity", StringComparison.OrdinalIgnoreCase))
             return "Download again because the file could not be verified.";
         if (diagnostic.Contains("timed out", StringComparison.OrdinalIgnoreCase))
-            return "Review More > Session details before retrying the timed-out HellForge step.";
-        return "Open More > Session details to review why this step couldn't finish.";
+            return "Review More options > Session details before retrying the timed-out HellForge step.";
+        return "Open More options > Session details to review why this step couldn't finish.";
     }
     readonly HellForgePreferences preferences;
     readonly bool preview;
@@ -412,7 +414,7 @@ public sealed class HellForgeForm : Form
         if (!PreviewStates.Contains(value)) throw new ArgumentException("Unknown Forge preview state.", nameof(value));
         previewState = value; UpdateView();
     }
-    void ChangeMode(string mode) { if (working) return; operationFailure = null; preferences.Mode = mode; Save(); UpdateView(); }
+    void ChangeMode(string mode) { if (working || preferences.Mode == mode) return; operationFailure = null; preferences.Mode = mode; UpdateView(); Save(); }
     void ChangeTexture(string texture) { if (working || preferences.Texture == texture) return; preferences.Texture = texture; ChangeOptions(); }
     void ChangeEnemySkin(string enemySkin) { if (working || preferences.EnemySkin == enemySkin) return; preferences.EnemySkin = enemySkin; ChangeOptions(); }
     void ChangeOptions()
@@ -491,18 +493,14 @@ public sealed class HellForgeForm : Form
             // Keep the official runner state even if a later mods/account read fails.
             // End session must remain available during an unrelated catalog error.
             if (root != preferences.InstallRoot) return;
+            if (lastStatus == null && !status.Running && startupNotice == null)
+                detail.Text = "Checking gameplay mods and your HD2 account…";
             lastStatus = status;
             var previousRead = lastModsRead;
             var previousMods = lastMods;
             var modsRead = await client.PollModsAsync(
                 ReferenceEquals(previousRead?.Value, previousMods) ? previousRead : null, status.Running, refreshToken);
             if (refreshToken.IsCancellationRequested || root != preferences.InstallRoot) return;
-            if (!status.Running && !Game.IsRunning() && DateTime.UtcNow - lastPartialSweepUtc > TimeSpan.FromMinutes(10))
-            {
-                lastPartialSweepUtc = DateTime.UtcNow;
-                try { client.SweepHashPartials(DateTime.UtcNow.AddMinutes(-10)); }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
-            }
             // Recheck the installation and session after the file comparison
             // and before using account results, including transient errors.
             bool ReviewStale() => refreshToken.IsCancellationRequested || IsDisposed || Disposing || working ||
@@ -510,7 +508,9 @@ public sealed class HellForgeForm : Form
             var canReview = !status.Running && !Game.IsRunning();
             if (canReview)
             {
-                canReview = !await Task.Run(() => HellForgeAccount.SessionShimsActive(root), refreshToken);
+                var sweep = DateTime.UtcNow - lastPartialSweepUtc > TimeSpan.FromMinutes(10);
+                canReview = await client.CheckIdleForReviewAsync(sweep, refreshToken);
+                if (canReview && sweep) lastPartialSweepUtc = DateTime.UtcNow;
                 if (ReviewStale()) return;
             }
             var (block, blockUnreadable) = ReadCaptureBlock();
@@ -789,7 +789,7 @@ public sealed class HellForgeForm : Form
         if (lastStatus?.CompatibilityProblem != null) {
             if (HellForgeSetup.SupportsVersion(lastStatus.Version) && lastStatus.Engine == HellForgeRelease.Engine && lastStatus.ModSdk == HellForgeRelease.Sdk) {
                 state.Text = "Check HellForge compatibility";
-                detail.Text = "Review your HellForge installation in More > Session details.";
+                detail.Text = "Review your HellForge installation in More options > Session details.";
                 launch.Text = "CONTINUE GUIDED SETUP";
             } else {
                 state.Text = "Unsupported HellForge installation";
@@ -819,7 +819,7 @@ public sealed class HellForgeForm : Form
             state.Text = "Let’s get you ready"; detail.Text = "We'll guide you through the separate game copy and your chosen mode.";
             launch.Text = "SET UP CLONEDIVERS"; launch.Enabled = true; return;
         }
-        if (lastStatus == null) { state.Text = "Checking HellForge…"; detail.Text = "Reading installation and pack information."; return; }
+        if (lastStatus == null) { state.Text = "Checking HellForge…"; detail.Text = OperationProgress.Startup; return; }
         if (captureBlock != null) {
             accountSync.Enabled = false; prepare.Enabled = false;
             if (captureBlockUnreadable) {
@@ -849,7 +849,7 @@ public sealed class HellForgeForm : Form
             detail.Text = "Install the pinned gameplay preset and apply its required mod settings.";
             EnableModeSetup(install: true); return;
         }
-        if (lastMods != null && HellForgeClient.ModConflict(lastMods) != null) { state.Text = "Resolve the mod overlap"; detail.Text = "Review overlapping mods in More > Setup & mods before continuing."; EnableDetails(); return; }
+        if (lastMods != null && HellForgeClient.ModConflict(lastMods) != null) { state.Text = "Resolve the mod overlap"; detail.Text = "Review overlapping mods in More options > Setup & mods before continuing."; EnableDetails(); return; }
         if (!preferences.IsRegular && preferences.AppliedSelection != preferences.SelectionKey) { state.Text = "Prepare your Star Wars pack"; detail.Text = "Apply your selected universe and texture options to HellForge."; EnableModeSetup(); return; }
         var our = lastMods?.Mods.Where(m => m.Enabled && HellForgePack.IsStarWarsOverhaulMod(m)).ToList() ?? [];
         if (preferences.IsRegular && our.Count != 0) { state.Text = "Apply Regular mode"; detail.Text = "Disable the Star Wars appearance packs. Your selected HellForge gameplay mods remain active."; EnableModeSetup(); return; }
@@ -1071,7 +1071,7 @@ public sealed class HellForgeForm : Form
         }
         var selection = preferences.Selection();
         Cancellable = true;
-        var report = new Progress<string>(text => { if (!IsDisposed) message.Text = text; });
+        IProgress<string> report = new Progress<string>(text => { if (!IsDisposed) message.Text = text; });
         message.Text = "Checking installed pack…";
         bool checking = true;
         var verifyBytes = CreateByteProgress("Checking installed pack", () => checking);
@@ -1084,7 +1084,8 @@ public sealed class HellForgeForm : Form
             return;
         }
         HellForgePack.Plan? freshPlan = null;
-        var folder = await FindPreparedAsync(client, selection, report);
+        var folder = await client.FindPreparedAsync(preferences.PreparedPack, selection,
+            new SyncProgress<OperationProgress>(p => report.Report(p.FormatSummary())), WorkToken);
         if (folder == null)
         {
             freshPlan = await PlanAndExportAsync(client, selection, report);
@@ -1114,22 +1115,6 @@ public sealed class HellForgeForm : Form
         }
         preferences.AppliedSelection = preferences.SelectionKey; Save();
         message.Text = "Your Star Wars pack is installed.";
-    }
-    async Task<string?> FindPreparedAsync(HellForgeClient client, HellForgePack.Selection selection, IProgress<string> report)
-    {
-        var candidates = new List<string>();
-        if (preferences.PreparedPack is { } saved && Directory.Exists(saved)) candidates.Add(saved);
-        var exports = Path.Combine(client.CacheRoot, "exports");
-        FileSafety.RejectLink(exports);
-        if (Directory.Exists(exports)) candidates.AddRange(new DirectoryInfo(exports).EnumerateDirectories()
-            .OrderByDescending(d => d.LastWriteTimeUtc).Take(32).Select(d => d.FullName));
-        foreach (var candidate in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
-        {
-            report.Report("Checking previously prepared pack files…");
-            try { await Task.Run(() => HellForgePack.VerifyExportAsync(candidate, selection, null, WorkToken, client.CacheRoot), WorkToken); return candidate; }
-            catch (Exception e) when (e is IOException or InvalidDataException or JsonException or KeyNotFoundException) { }
-        }
-        return null;
     }
     async Task<HellForgePack.Plan> PlanAndExportAsync(HellForgeClient client, HellForgePack.Selection selection, IProgress<string> report)
     {
@@ -1242,7 +1227,13 @@ public sealed class HellForgeForm : Form
         syncRequested = false;
         message.Text = "Importing your HD2 account with a local backup…";
         var managerWasOpen = HellForgeWarbonds.ManagerWindowOpen();
-        var outcome = await ImportAccountAction(client, WorkToken);
+        WarbondOutcome outcome;
+        client.ImportProgress = new Progress<OperationProgress>(p =>
+        {
+            if (!IsDisposed && client.ImportProgress != null) message.Text = p.FormatSummary();
+        });
+        try { outcome = await ImportAccountAction(client, WorkToken); }
+        finally { client.ImportProgress = null; }
         if (outcome.Status == WarbondStatus.Deferred && managerWasOpen && !HellForgeWarbonds.ManagerWindowOpen())
             outcome = await TryOpenWarbondsAction(client, WorkToken);
         var review = await client.ReviewAfterImportAsync(CreateAccount(client.Root), ReviewUser, WorkToken, outcome);

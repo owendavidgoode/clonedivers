@@ -20,6 +20,7 @@ internal sealed class ForgeWindow : Window
     LinuxForgePlayer? player;
     readonly ForgeOperations operations = new();
     bool busy => operations.Busy;
+    string? pendingMode;
     string? lastError => operations.Error;
     bool closing, closed, updating, requestedSetup;
     readonly ForgeSyncHandoff syncHandoff = new();
@@ -91,7 +92,14 @@ internal sealed class ForgeWindow : Window
             var button = new Button { Content = content, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Center,
                 Padding = new Thickness(10, 12), Margin = new Thickness(4), BorderThickness = new Thickness(2), CornerRadius = new CornerRadius(10) };
             AutomationProperties.SetName(button, label);
-            button.Click += (_, _) => Begin(async () => { preferences.Mode = id; await ChangedAsync(); }); Modes[id] = button; cards.Children.Add(button);
+            button.Click += async (_, _) =>
+            {
+                if (preview || busy || id == preferences.Mode) return;
+                pendingMode = id;
+                try { await (Operation = RunAsync(async () => { preferences.Mode = id; await ChangedAsync(); })); }
+                finally { pendingMode = null; if (!closed) UpdateView(); }
+            };
+            Modes[id] = button; cards.Children.Add(button);
         }
         panel.Children.Add(cards);
         var choices = new WrapPanel { Orientation = Orientation.Horizontal, Children = { delta, covenant } };
@@ -211,8 +219,14 @@ internal sealed class ForgeWindow : Window
             UpdateView();
             if (renderOutput != null) { await GuiSmoke.RenderForgeAsync(this, renderOutput); return; }
             if (!preview) {
-                preferences.InstallRoot = LinuxForgeBootstrap.StartupRoot(preferences.InstallRoot); folder.Text = preferences.InstallRoot ?? "";
-                if (preferences.InstallRoot != null) { retryAction = ForgeAction.Connect; await RunAsync(ConnectAsync); }
+                await RunAsync(async () =>
+                {
+                    state.Text = OperationProgress.Startup;
+                    preferences.InstallRoot = await Task.Run(() => LinuxForgeBootstrap.StartupRoot(preferences.InstallRoot), lifetime.Token);
+                    folder.Text = preferences.InstallRoot ?? "";
+                    if (preferences.InstallRoot != null) await ConnectAsync();
+                });
+                if (closed) return;
                 timer.Start(); await CheckLauncherUpdateAsync(false);
             }
         };
@@ -303,9 +317,11 @@ internal sealed class ForgeWindow : Window
     }
     Task ImportCaptureAsync(LinuxForgePlayer current)
     {
-        state.Text = "Importing HD2 account";
-        detail.Text = "Merging the sealed capture and checking owned Warbonds…";
-        return current.ImportAsync(lifetime.Token);
+        return current.ImportAsync(lifetime.Token, p =>
+        {
+            state.Text = $"{p.Stage} · {p.FormatMetrics()}";
+            detail.Text = p.SubStep;
+        });
     }
     async Task FinishAccountAsync(bool importOnly = false)
     {
@@ -335,7 +351,10 @@ internal sealed class ForgeWindow : Window
         var progress = new Progress<string>(text => message.Text = text);
         await player.InstallGameplayAsync(progress, lifetime.Token);
         if (preferences.Mode == "regular") { await player.PrepareAppearanceAsync(null, false, ct: lifetime.Token); await FinishAccountAsync(); return; }
-        if (await player.ActivateInstalledAsync(lifetime.Token)) { await FinishAccountAsync(); return; }
+        if (await player.ActivateInstalledAsync(lifetime.Token, p =>
+            { state.Text = p.Stage; detail.Text = p.SubStep; })) { await FinishAccountAsync(); return; }
+        state.Text = "Checking local pack files";
+        detail.Text = "Finding verified files to reuse…";
         var plan = await Task.Run(() => player.PlanAppearanceAsync(progress, lifetime.Token));
         if (plan.Missing.Count > 0 && !await ConfirmAsync("Prepare Star Wars appearance?", $"Download {Pack.FormatBytes(plan.Missing.Sum(f => f.Size))} of verified appearance assets? Existing local files are reused. Required gameplay mods were handled by this setup flow.")) return;
         await Task.Run(() => player.PrepareAppearanceAsync(plan, true, progress, lifetime.Token));
@@ -365,7 +384,8 @@ internal sealed class ForgeWindow : Window
         var working = busy || preview && previewState == "installing";
         var checking = checkingLauncherUpdate || preview && previewState == "update-checking";
         updates.IsEnabled = !preview && !busy && !active && !checking;
-        foreach (var (id, button) in Modes) { button.Background = Brush.Parse(id == preferences.Mode ? "#1D3457" : "#111A2D"); button.BorderBrush = id == preferences.Mode ? Blue : Brush.Parse("#263047"); button.IsEnabled = !working && !active && !checking; selectedModes[id].Text = id == preferences.Mode ? "SELECTED" : ""; }
+        var displayedMode = pendingMode ?? preferences.Mode;
+        foreach (var (id, button) in Modes) { button.Background = Brush.Parse(id == displayedMode ? "#1D3457" : "#111A2D"); button.BorderBrush = id == displayedMode ? Blue : Brush.Parse("#263047"); button.IsEnabled = !working && !active && !checking; selectedModes[id].Text = id == displayedMode ? "SELECTED" : ""; }
         foreach (var control in new Control[] { delta, covenant, allDroids, mixedDroids, nativeAutomatons, fullTextures, lighterTextures, potatoTextures }) control.IsEnabled = !working && !active && !checking;
         foreach (var segment in new[] { allDroids, mixedDroids, nativeAutomatons, fullTextures, lighterTextures, potatoTextures }) segment.Background = segment.IsChecked == true ? Brush.Parse("#1D3457") : Navy;
         packChoices.IsVisible = preferences.Mode != "regular"; appearanceInfo.IsVisible = !packChoices.IsVisible;
@@ -398,6 +418,7 @@ internal sealed class ForgeWindow : Window
             updateVersion: version, updateFailed: updateFailed || preview && previewState == "update-failed", syncing: player?.RequestedAccountSync == true, retryAction: player == null ? retryAction : ForgeAction.Refresh,
             connectionFailure: retryAction == ForgeAction.Connect ? operations.Failure : null);
         primaryAction = view.Action; state.Text = view.Headline; detail.Text = view.Detail; Launch.Content = view.Button;
+        if (working && pendingMode != null) state.Text = OperationProgress.CheckingLoadout(pendingMode);
         if (!working && !active && lastError == null && updateHeadline != null) { state.Text = updateHeadline; detail.Text = updateDetail; }
         if (checking) { state.Text = "Checking launcher updates…"; detail.Text = "Looking for a compatible Linux package."; Launch.Content = "Checking…"; }
         Launch.IsEnabled = !working && !checking && view.Action != ForgeAction.None;

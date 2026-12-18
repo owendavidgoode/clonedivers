@@ -20,7 +20,7 @@ public static class HellForgeAccountSync
     static readonly HashSet<string> ActiveProxyStages = new(StringComparer.Ordinal);
     static readonly object PruneSync = new();
 
-    internal sealed record Update(AccountSyncPhase Phase, string Detail);
+    internal sealed record Update(AccountSyncPhase Phase, string Detail, int FileIndex = 0, int FileCount = 0);
     const int TimeoutMinutes = 5;
     internal static readonly TimeSpan CleanupTimeout = TimeSpan.FromSeconds(90);
     internal static readonly TimeSpan CaptureTimeout = TimeSpan.FromMinutes(TimeoutMinutes) + CleanupTimeout;
@@ -70,8 +70,9 @@ public static class HellForgeAccountSync
         var proxy = ProxyPath(root);
         var status = await new HellForgeClient(root, HellForgeForm.CreateCommands(root)).StatusAsync(ct);
         using var lease = new HellForgeAccount(root).Lease();
-        if (status.Running || Game.IsRunning() || HellForgeAccount.SessionShimsActive(root) ||
-            !AccountSyncTracker.CleanupPending(HellForgeAccount.CaptureBlock()))
+        if (status.Running || Game.IsRunning() || HellForgeAccount.SessionShimsActive(root) || HellForgeWarbonds.ManagerWindowOpen())
+            throw new InvalidOperationException(AccountSyncTracker.CleanupBusy);
+        if (!AccountSyncTracker.CleanupPending(HellForgeAccount.CaptureBlock()))
             throw new InvalidOperationException("Cleanup requires an idle game and an interrupted capture.");
         var handles = new List<FileStream>();
         Process? process = null;
@@ -80,6 +81,10 @@ public static class HellForgeAccountSync
             process = StartElevated(root, CleanupStartInfo(proxy), VerifyProxy(root, handles), ct);
             await WaitForProxyAsync(() => process.HasExited, CleanupTimeout);
             VerifyCleanup(process.ExitCode, HellForgeAccount.CaptureBlock());
+        }
+        catch (IOException error) when (HellForgeAccount.IsSharingViolation(error))
+        {
+            throw new IOException(AccountSyncTracker.CleanupBusy, error);
         }
         finally { _ = DisposeOrRetainProxy(process, handles, proxy); }
     }, ct);
@@ -264,7 +269,7 @@ public static class HellForgeAccountSync
             if (ActiveAccount() != id) throw new InvalidOperationException("The active Steam account changed during sync. Start sync again.");
             progress.Report(new(AccountSyncPhase.VerifySeal, "Verifying your captured account with HellForge…"));
             CheckCapturePaths(root, entries, stage, evidence);
-            await PromoteAsync(root, stage, VerifyStagedAsync, CancellationToken.None);
+            await PromoteAsync(root, stage, VerifyStagedAsync, CancellationToken.None, progress);
             progress.Report(new(AccountSyncPhase.ReadyToImport, "Importing your account and opening owned Warbonds…"));
         }
         finally
@@ -482,7 +487,8 @@ public static class HellForgeAccountSync
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return false; }
     }
 
-    internal static async Task PromoteAsync(string root, string stage, Func<string, string, CancellationToken, Task> verify, CancellationToken ct)
+    internal static async Task PromoteAsync(string root, string stage, Func<string, string, CancellationToken, Task> verify, CancellationToken ct,
+        IProgress<Update>? progress = null)
     {
         var parent = FileSafety.Child(root, "account-snapshot");
         var name = Path.GetFileName(stage);
@@ -496,13 +502,24 @@ public static class HellForgeAccountSync
             var limit = file == "seal.json" ? 64 * 1024 : 64 * 1024 * 1024;
             if (!File.Exists(path) || new FileInfo(path).Length > limit) throw new InvalidDataException("The capture is incomplete or oversized. Sync again.");
         }
-        var verifiedHashes = SnapshotFiles.Take(3).ToDictionary(f => f, f => Hash(FileSafety.Child(stage, f)));
+        var verifiedHashes = new Dictionary<string, string>();
+        long checkedBytes = 0;
+        foreach (var part in SnapshotFiles.Take(3))
+        {
+            var path = FileSafety.Child(stage, part);
+            using var stream = File.OpenRead(path);
+            verifiedHashes[part] = Convert.ToHexString(SHA256.HashData(stream));
+            checkedBytes += stream.Length;
+            progress?.Report(new(AccountSyncPhase.VerifySeal,
+                $"Checked {verifiedHashes.Count} of 3 capture files · {Pack.FormatBytes(checkedBytes)}", verifiedHashes.Count, 3));
+        }
         using var inventory = JsonDocument.Parse(File.ReadAllText(FileSafety.Child(stage, "real-inventory.json")));
         using var progression = JsonDocument.Parse(File.ReadAllText(FileSafety.Child(stage, "progression.json")));
         if (!inventory.RootElement.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array || progression.RootElement.ValueKind != JsonValueKind.Object)
             throw new InvalidDataException("The capture is missing inventory or progression.");
         // A temporary profile name points the official verifier at this sibling snapshot and the SAME installation seal key.
         // No default snapshot or player profile is changed before this succeeds.
+        progress?.Report(new(AccountSyncPhase.VerifySeal, "Confirming the account seal with HellForge…"));
         await verify(root, FileSafety.Child(FileSafety.Child(root, "profiles"), name), ct);
         if (verifiedHashes.Any(pair => Hash(FileSafety.Child(stage, pair.Key)) != pair.Value))
             throw new InvalidDataException("The capture changed during verification. Sync again.");

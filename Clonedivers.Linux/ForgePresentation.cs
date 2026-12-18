@@ -36,6 +36,8 @@ internal sealed record ForgePresentation(string Headline, string Detail, string 
 
     internal static string FailureSummary(string diagnostic)
     {
+        foreach (var hint in new[] { AccountSyncTracker.ImportBusy, AccountSyncTracker.CloseForImport, AccountSyncTracker.CleanupBusy })
+            if (diagnostic.Contains(hint, StringComparison.Ordinal)) return hint;
         if (diagnostic.Contains("ownership", StringComparison.OrdinalIgnoreCase)) return "Sign in to Steam with the account that owns HD2, then try again.";
         if (diagnostic.Contains("End HD2/account sync before upgrading", StringComparison.OrdinalIgnoreCase)) return "Close Helldivers 2 and finish account sync before upgrading Forge.";
         if (diagnostic.Contains("Wait for the Forge session/CLI", StringComparison.OrdinalIgnoreCase)) return "Wait for the running Forge session to finish before upgrading.";
