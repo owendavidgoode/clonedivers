@@ -375,33 +375,39 @@ public static class CrashTriage
     // A singular field needs an explicit count label. "timeout=60" is a setting.
     const string CountedField = @"(?:s\b(?=" + StatusField + @"[ \t]*" + PositiveCount +
         @")|\b(?=" + CountField + @"[ \t]*" + PositiveCount + "))";
+    // A threshold's name and value are settings. Only the outcome is evidence.
+    const string ThresholdKind = @"[ \t-]+(?:threshold|limit|budget|tolerance)s?\b";
+    const string ThresholdName = @"(?:that[ \t]+)?(?:(?:an?|the)[ \t]+)?(?:error|failure|timeout|hang)" + ThresholdKind;
+    const string ThresholdAmount = @"[0-9]+(?:[ \t]+errors?)?";
+    const string ThresholdValue = @"(?:[ \t]+of[ \t]+" + ThresholdAmount + @"|[ \t]*\([ \t]*" +
+        ThresholdAmount + @"[ \t]*\)|[ \t]*[:=][ \t]*[0-9]+)";
     const string TimeoutDuration = @"(?:(?:[ \t]+(?:of|set(?:[ \t]+to)?|at|is|was)\b|[ \t]*[:=])[ \t]*[0-9]|" +
-        @"[ \t]+[0-9]+(?:\.[0-9]+)?[ \t]*(?:ms|s|sec|m|min))";
+        @"[ \t]+[0-9]+(?:\.[0-9]+)?[ \t]*(?:ms|s|sec|m|min)|" + ThresholdKind + ")";
     const string TimeoutCount = "(?:timeout" + CountedField + @"|(?<!\b(?:with|set|setting|configure[ds]?|using|has|have)[ \t]+)(?:" +
         CountPrefix + PositiveCount + @"[ \t]+timeouts?\b|(?:a|one)[ \t]+timeout\b)(?!" + TimeoutDuration + "))";
     // A separate prose clause ("1 error, login failed") needs its own
     // observation. Named counters can follow a comma directly.
-    const string ErrorSetting = @"[ \t-]+(?:threshold|limit|budget|tolerance)s?\b";
-    const string ErrorCount = "(?:error" + CountedField + @"|(?<![,;][ \t]*)(?:" + CountPrefix + PositiveCount +
-        @"[ \t]+errors?\b|(?:an|one)[ \t]+error\b)(?!" + ErrorSetting + "))";
+    const string ErrorCount = "(?:error" + CountedField + @"|(?<![,;][ \t]*|" + ThresholdKind +
+        @"(?:[ \t]+of[ \t]+|[ \t]*\([ \t]*))(?:" + CountPrefix + PositiveCount +
+        @"[ \t]+errors?\b|(?:an|one)[ \t]+error\b)(?!" + ThresholdKind + "))";
     const string UnrelatedAction = @"[ \t]+to[ \t]+(?:log[ \t]*in|sign[ \t]*in|authenticate|connect|reach|resolve|upload|download|sync|fetch|send)\b";
     const string PassiveReport = @"(?:[ \t]+(?!(?:and|or|but|then)\b)[a-z0-9_-]+){0,4}[ \t]+" +
         @"(?:was|were|is|are|has[ \t]+been|have[ \t]+been)[ \t]+" + ObservationVerb + @"\b";
     const string HangCount = "(?:" + TimeoutCount + "|" + ErrorCount + @"|failures?\b" + StatusField +
-        @"|[0-9]+[ \t]+failures?\b|(?:a|one)[ \t]+failure\b)(?!" + UnrelatedAction + "|" + PassiveReport + ")";
+        @"|[0-9]+[ \t]+failures?\b|(?:a|one)[ \t]+failure\b)(?!" + ThresholdKind + "|" + UnrelatedAction + "|" + PassiveReport + ")";
     // Only continue the hang subject through verb modifiers. A new subject
     // ("then the network timed out") ends the report.
     const string VerbModifiers = @"(?>(?:(?:it|was|is|were|are|has|have|had|been|got|became|eventually|later|" +
         @"subsequently|immediately|soon|finally|unexpectedly|repeatedly|quickly|suddenly|still|already|again|ultimately|shortly)[ \t]+)*)";
-    const string ThresholdName = @"(?:(?:an|the)[ \t]+)?error" + ErrorSetting;
-    const string ThresholdReport = ActiveObservation + ThresholdName + @"[ \t]+" + VerbModifiers;
+    const string ThresholdReport = ActiveObservation + ThresholdName + ThresholdValue + @"?[ \t]+" + VerbModifiers;
     const string JoinedOutcome = OutcomeJoin + VerbModifiers + "(?:" + ThresholdReport + ")?" + HangOutcome + @"\b";
     // Preserve the position of a removed observation ("detected 0 errors").
     // A device index by itself supplies no context for a following count.
     const string OmittedIncident = "\u001f";
-    const string ResultField = "(?:" + ResultNoun + @"[ \t]*[:=][ \t]*[0-9]+|[0-9]+[ \t]+" + ResultNoun + ")";
-    const string CounterContext = @"(?<=(?:[,;:" + OmittedIncident + "]|" + HangSubject + "|" +
-        ResultField + @")[ \t]*|" + CounterJoin + ")";
+    const string HardwareLocation = @"(?:on|for|at|in)[ \t]+" + IndexPrefix + @"[0-9]+\b";
+    const string ResultField = "(?:" + ResultNoun + @"[ \t]*[:=][ \t]*[0-9]+|(?:[0-9]+|no|none|zero)[ \t]+" + ResultNoun + ")";
+    const string CounterContext = @"(?<=(?:[,;:]|" + HangSubject + "|(?:" + OmittedIncident + "|" +
+        ResultField + @")(?:[ \t]+" + HardwareLocation + @")?)[ \t]*|" + CounterJoin + ")";
     const string JoinedCounter = "(?:" + CounterJoin + VerbModifiers + ActiveObservation + "|" +
         CounterContext + CounterJoin + VerbModifiers + ")";
     const string CounterTail = @"(?:[ \t]*[,;]|[ \t]+(?:" + JoinedCounter + HangCount + "|" + JoinedOutcome + "))";
@@ -416,7 +422,7 @@ public static class CrashTriage
     // In "0 failures were detected" the count governs the whole observation.
     const string HangFailure = HangSubject + HangDetail + @"{0,80}?\b" +
         @"(?<!(?:\b(?:no|not|never|without|zero)|n['’]t)[ \t]+(?:been[ \t]+)?)" +
-        @"(?:(?<!\b" + ZeroCount + @")failures?(?!" + UnrelatedAction + @")|(?<!\bfailures?[ \t]+" + Auxiliary + @")" +
+        @"(?:(?<!\b" + ZeroCount + @")failures?(?!" + ThresholdKind + "|" + UnrelatedAction + @")|(?<!\bfailures?[ \t]+" + Auxiliary + @")" +
         @"(?:detected|occurred)(?!(?:[ \t]+(?:a|one|[0-9]+))?[ \t]+failures?" + UnrelatedAction + ")" +
         @"(?![ \t]+" + ThresholdName + ")|" +
         TimeoutCount + "|" + ErrorCount + "|" + HangOutcome + @")\b" +
@@ -506,7 +512,8 @@ public static class CrashTriage
         "|(?:" + ActiveObservation + @")?(?:(?:an?|one)[ \t]+)?" + IncidentNoun + @"-free)\b";
     // In a recovery summary, errors are inputs when the recovery itself
     // reports zero failures. An explicit observation remains independent.
-    const string RecoveryField = @"(?:errors[ \t]*[:=][ \t]*[0-9]+\b(?!\.[0-9])|" +
+    const string RecoveryField = "(?:" + HardwareLocation + "|" + IndexPrefix + @"[0-9]+\b|" +
+        @"(?:errors|attempts?|retr(?:y|ies)|recovered)[ \t]*[:=][ \t]*[0-9]+\b(?!\.[0-9])|" +
         @"(?:timeouts?|issues?|problems?)\b(?>" + NegativeStatus + @")\b)";
     const string NoFailures = @"failures?\b" + NegativeStatus + @"\b";
     const string FieldSeparator = @"(?:[ \t]*,[ \t]*|[ \t]+)";
@@ -520,7 +527,7 @@ public static class CrashTriage
     const string AbsentList = "(?:" + ActiveObservation + AbsentCount + "|" + NegatedObservation + QualifiedIncident +
         "|" + AbsentSubject + ")(?:" + ClosedList + ")?(?:" +
         ListEnd + @"|(?<!\b" + ResultNoun + @"),[ \t]*" + ListedNoun +
-        @")*(?:[ \t]+" + Auxiliary + IncidentVerb + @"\b)?";
+        @")*(?:[ \t]+" + HardwareLocation + @")?(?:[ \t]+" + Auxiliary + IncidentVerb + @"\b)?";
     // Read outwards from the negation so a long affirmative list is not
     // scanned again at every noun. An intervening verb ends the list.
     static readonly Regex NegativePrefix = new(@"\b(?:" + EmptyObservation + "|" + SuccessfulRecovery + "|" + AbsentList + ")",
@@ -537,6 +544,9 @@ public static class CrashTriage
 
     static bool HasIncident(Regex pattern, string text)
     {
+        // Removing an empty observation can expose a coordinated hang result.
+        if (pattern == VramFaultPattern && text.Contains("hang", StringComparison.OrdinalIgnoreCase))
+            return pattern.IsMatch(WithoutAbsentIncidents(text, OmittedIncident));
         if (!pattern.IsMatch(text)) return false;
         string reported = WithoutAbsentIncidents(text, pattern == VramFaultPattern ? OmittedIncident : " ");
         return ReferenceEquals(text, reported) || pattern.IsMatch(reported);

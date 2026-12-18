@@ -599,6 +599,18 @@ internal static class CrashTriageTests
         CheckIncident("GPU hang monitor enabled on adapter 0 detected 0 errors and 1 failure", true);
         CheckIncident("GPU hang monitor detected 0 errors, adapter=0, failures=1", true);
         CheckIncident("GPU hang monitor detected 0 errors, adapter=0, failures=0", false);
+        foreach (string empty in new[] { "detected 0 errors", "reported no errors", "found zero errors",
+                     "observed none errors", "reported errors=0" })
+        foreach (string location in new[] { "", " on adapter 0", " for GPU #1", " at device=2", " in queue-3" })
+        {
+            string monitor = $"GPU hang monitor {empty}{location} and ";
+            CheckIncident(monitor + "1 failure on adapter 1", true);
+            CheckIncident(monitor + "0 failures on adapter 1", false);
+            CheckIncident(monitor + "login failed", false);
+        }
+        CheckIncident("GPU hang monitor reported no errors and 1 failure", true);
+        CheckIncident("GPU hang monitor: 0 errors on adapter 0 were detected", false);
+        CheckIncident("GPU hang monitor: 2 issues on adapter 0 and 1 failure", true);
 
         foreach (string heading in new[] { "GPU hang recovery ", "GPU hang recovery: ", "GPU hang recovery:", "GPU hang recovery :\t" })
         foreach (string separator in new[] { ", ", ",", "\t" })
@@ -627,6 +639,16 @@ internal static class CrashTriageTests
         CheckIncident("GPU hang recovery: errors=2, timeouts=0, issues=0, failures=0", false);
         CheckIncident("GPU hang recovery: failures=0, errors=2, timeouts=1", true);
         CheckIncident("GPU hang recovery reported errors=2, timeouts=0, failures=0", true);
+        foreach (string field in new[] { "adapter=0", "gpu=0", "device=0", "card=0", "slot=0", "node=0",
+                     "queue=0", "id=0", "on adapter 0", "attempts=2", "retries=2", "recovered=2" })
+        {
+            CheckIncident($"GPU hang recovery: errors=2, {field}, failures=0", false);
+            CheckIncident($"GPU hang recovery: failures=0, {field}, errors=2", false);
+            CheckIncident($"GPU hang recovery: errors=2, {field}, failures=1", true);
+            CheckIncident($"GPU hang recovery: errors=2, {field}, failures=0; DXGI_ERROR_DEVICE_HUNG", true);
+        }
+        CheckIncident("GPU hang recovery: adapter=0, errors=2, attempts=2, timeouts=0, failures=0", false);
+        CheckIncident("GPU hang recovery: errors=2, adapter=0, timeouts=1, failures=0", true);
 
         foreach (string setting in new[] { "configured with an error threshold of 5", "using an error limit of 10",
                      "with a 1 error threshold", "configured with one error threshold", "with an error-threshold of 2" })
@@ -636,6 +658,18 @@ internal static class CrashTriageTests
         }
         CheckIncident("GPU hang monitor error threshold exceeded", true);
         CheckIncident("GPU hang monitor configured with an error threshold of 5 and reported an error", true);
+        foreach (string name in new[] { "the error threshold of 5", "that the error threshold of 5 errors",
+                     "an error limit (5)", "the error threshold (5 errors)", "the error limit=5",
+                     "the error threshold: 5", "the timeout limit of 3", "a failure threshold of 2",
+                     "a timeout threshold of 3", "the hang limit of 4" })
+        {
+            string threshold = reportPrefix + " then reported " + name;
+            CheckIncident(threshold + " was exceeded", true);
+            CheckIncident(threshold + " was not exceeded", false);
+            CheckIncident(threshold + " was configured", false);
+            CheckIncident("GPU hang monitor reported " + name + " was not exceeded", false);
+            CheckIncident("GPU hang monitor detected " + name + " was configured", false);
+        }
         foreach (string verb in new[] { "reported", "detected", "observed" })
         {
             string threshold = reportPrefix + " then " + verb + " an error threshold";
