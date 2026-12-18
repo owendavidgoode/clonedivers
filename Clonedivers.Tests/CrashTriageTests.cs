@@ -425,6 +425,35 @@ internal static class CrashTriageTests
             CheckIncident("GPU hang monitor " + result + "; GPU crash detected", true);
         }
 
+        foreach (string join in new[] { " then ", ", then ", ",\tTHEN\t", ", and then ", ", but then " })
+        {
+            string monitor = "GPU hang monitor detected 0 errors" + join;
+            CheckIncident(monitor + "timed out", true);
+            CheckIncident(monitor + "failed", true);
+            CheckIncident(monitor + "1 failure", true);
+            CheckIncident(monitor + "failures=0", false);
+            CheckIncident(monitor + "timed out=false", false);
+            CheckIncident(monitor + "never timed out", false);
+            CheckIncident("GPU hang recovery errors=0, timeouts=0" + join + "expired", true);
+        }
+        foreach (string tail in new[] { "login failed", "the network timed out", "1 login failure", "0 failures" })
+            CheckIncident("GPU hang monitor detected 0 errors, then " + tail, false);
+
+        foreach (string join in new[] { ", or ", " or ", ", and ", " and " })
+        foreach (string qualifier in new[] { "other", "any other", "other GPU" })
+        {
+            string report = $"GPU hang monitor detected no errors, hangs{join}{qualifier} failures";
+            CheckIncident(report, false);
+            CheckIncident(report + ", then timed out", true);
+            CheckIncident(report + "; DXGI_ERROR_DEVICE_HUNG", true);
+        }
+        CheckIncident("GPU hang watchdog detected neither hangs nor other failures", false);
+        CheckIncident("GPU hang monitor found no other errors, hangs, or timeouts", false);
+        CheckIncident("GPU hang monitor: hangs or other failures were not detected", false);
+        CheckIncident("GPU hang monitor found no errors and other GPU crashes were recorded", true);
+        CheckIncident("GPU hang monitor detected no errors, hangs, or other failures count=2", true);
+        CheckIncident("GPU hang monitor detected no errors, hangs, or other failures count=0", false);
+
         foreach (string method in new[] { "OpenAudioDevice", "CreateLoginView", "CreateSqlCommand",
                      "OpenBluetoothDevice", "GetNetworkAdapter", "SetConsoleOutput", "CreateDatabaseQuery",
                      "CreatePreviewTexture", "CreateMailCommandQueue", "GetAudioDeviceRemovedReason" })

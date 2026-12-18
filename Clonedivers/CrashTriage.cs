@@ -371,10 +371,15 @@ public static class CrashTriage
     // Only cross punctuation into another counter or a coordinated outcome.
     // Removing zero-valued fields can leave adjacent separators.
     const string CounterField = @"(?:[a-z_][a-z0-9_.-]*[ \t]*[:=][ \t]*[0-9]+|[0-9]+[ \t]+" + ResultNoun + ")";
-    const string CounterJoin = @"(?:and|or|but)[ \t]+";
+    const string OutcomeJoin = @"(?:(?:and|but)[ \t]+(?:then[ \t]+)?|then[ \t]+)";
+    const string CounterJoin = "(?:" + OutcomeJoin + @"|or[ \t]+)";
     const string FailureCount = @"(?:failures?\b" + StatusField + @"|[0-9]+[ \t]+failures?\b)";
-    const string CounterSeparator = @"[,;](?=[ \t]*(?:" + CounterJoin + ")?(?:[,;]|" + FailureCount + "|" +
-        CounterField + @"(?:[ \t]*[,;]|[ \t]+" + CounterJoin + FailureCount + @")))|,(?=[ \t]*(?:and|but)[ \t]+" + HangOutcome + @"\b)";
+    // Require the outcome immediately after the connector ("then timed out",
+    // not "then the network timed out"), including after the last counter.
+    const string JoinedOutcome = OutcomeJoin + HangOutcome + @"\b";
+    const string CounterTail = @"(?:[ \t]*[,;]|[ \t]+(?:" + CounterJoin + FailureCount + "|" + JoinedOutcome + "))";
+    const string CounterSeparator = @"[,;](?=[ \t]*(?:" + JoinedOutcome + "|(?:" + CounterJoin +
+        ")?(?:[,;]|" + FailureCount + "|" + CounterField + CounterTail + ")))";
     // Keep periods inside decimals and dotted field names, not sentence breaks.
     // In "0 failures were detected" the count governs the whole observation.
     const string HangFailure = HangSubject + @"(?:[^.,;|!?\r\n]|\.(?=\d)|(?<=\w)\.(?=[a-z_])|" + CounterSeparator + @"){0,80}?\b" +
@@ -407,7 +412,7 @@ public static class CrashTriage
     const string FieldEnd = "(?:" + StatusEnd + @"|(?=[ \t]+[a-z_][a-z0-9_.-]*[ \t]*=))";
     const string NegativeValue = NegativeScalar + FieldEnd;
     const string NegatedVerb = Auxiliary + @"(?:not|never)[ \t]+" + PredicateVerb;
-    const string IncidentQualifier = @"(?:(?:a|any|GPU|DRED|DX12|D3D12|device|" + IndexPrefix + @"[0-9]+)[ \t]+){0,3}";
+    const string IncidentQualifier = @"(?:(?:a|any|other|GPU|DRED|DX12|D3D12|device|" + IndexPrefix + @"[0-9]+)[ \t]+){0,3}";
     const string QualifiedIncident = IncidentQualifier + IncidentName + @"\b";
     // An index or assigned zero belongs to the preceding field. A section
     // header can introduce a count ("GPU: 0 crashes"), never a count of a bare HRESULT.
