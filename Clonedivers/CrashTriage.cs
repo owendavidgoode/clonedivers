@@ -404,10 +404,10 @@ public static class CrashTriage
     const string VerbModifiers = @"(?>(?:(?:it|was|is|were|are|has|have|had|been|got|became|eventually|later|" +
         @"subsequently|immediately|soon|finally|unexpectedly|repeatedly|quickly|suddenly|still|already|again|ultimately|shortly)[ \t]+)*)";
     const string ThresholdReport = ActiveObservation + ThresholdName + @"[ \t]+" + VerbModifiers;
-    // "Detected on adapter 1" describes the timeout. "Detected a login
-    // issue" instead introduces an object with its own diagnosis.
-    const string PassiveDetection = @"detected(?:" + StatusEnd + "|(?=" + StatusField +
-        @"|[ \t]+(?:on|at|in|for|during|by|after|before|within|under)\b))";
+    // Require a separate preposition: "in session" modifies "detected",
+    // whereas "in-game overlay" is the object that was detected.
+    const string ModifierStart = @"[ \t]+(?:on|at|in|for|during|by|after|before|within|under)[ \t]+";
+    const string PassiveDetection = @"detected(?:" + StatusEnd + "|(?=" + StatusField + "|" + ModifierStart + "))";
     const string JoinedOutcome = OutcomeJoin + VerbModifiers + "(?:" + ThresholdReport + ")?(?:" +
         HangOutcome + "|occurred|" + PassiveDetection + @")\b";
     // Preserve the position of a removed observation ("detected 0 errors").
@@ -415,6 +415,16 @@ public static class CrashTriage
     const string OmittedIncident = "\u001f";
     const string HardwareIndex = IndexLabel + "(?:" + IndexSeparator + @"|#)[0-9]+\b";
     const string HardwareLocation = @"(?:on|for|at|in)[ \t]+" + HardwareIndex;
+    // Read a location or time phrase as one unit, stopping before the next
+    // predicate, count or clause. "at exit=false" qualifies the observation,
+    // but "at exit retries=0" starts an independent field after "exit".
+    const string FieldAssignment = @"[a-z_][a-z0-9_.-]*[ \t]*=";
+    const string ModifierWord = "(?>" + HardwareIndex + @"|""[^""\r\n]+""|'[^'\r\n]+'|" +
+        "(?:(?<=" + ModifierStart + ")|(?!" + FieldAssignment + "))" +
+        @"(?!(?:and|or|nor|but|then|" +
+        CountLabel + "|" + IncidentPredicate + "|" + IncidentType + "|" + HangOutcome + "|" + ImpactVerb +
+        @")\b)[a-z0-9_]+(?:[.-][a-z0-9_]+)*)";
+    const string IncidentModifierPhrase = "(?=" + ModifierStart + @")(?>(?:[ \t]+" + ModifierWord + ")+)";
     const string ResultField = "(?:" + ResultNoun + @"[ \t]*[:=][ \t]*[0-9]+|(?:[0-9]+|no|none|zero)[ \t]+" + ResultNoun + ")";
     const string CounterContext = @"(?<=(?:[,;:]|" + HangSubject + "|(?:" + OmittedIncident + "|" +
         ResultField + @")(?:[ \t]+" + HardwareLocation + @")*)[ \t]*|" + CounterJoin + ")";
@@ -436,7 +446,7 @@ public static class CrashTriage
         @"(?:detected|occurred)(?!(?:[ \t]+(?:a|one|[0-9]+))?[ \t]+failures?" + UnrelatedAction + ")" +
         @"(?![ \t]+" + ThresholdName + ")|" +
         TimeoutCount + "|" + ErrorCount + "|" + HangOutcome + @")\b" +
-        NotFeature + @"(?!(?:[ \t]+" + HardwareLocation + ")*" + AbsentPredicate + ")";
+        NotFeature + "(?!(?:" + IncidentModifierPhrase + ")?" + AbsentPredicate + ")";
     const string GraphicsIncident = @"\b(?:crash(?:es)?|faults?|hangs?(?!" + HangMechanism + @")|hung|oom|" +
         MemoryFailure + @")\b" + NotFeature;
     // Suppress only the absent incident, not independent evidence in the same
@@ -466,7 +476,7 @@ public static class CrashTriage
     const string StatusEnd = @"(?=[ \t]*(?:$|\.(?!\d)|[\r\n,;|)\]}!]))";
     const string NegativeScalar = @"(?:0+|false|no|none|null|n/a|off|disabled|zero)";
     // A new field or coordinated clause ends a status value ("failures: 0 and login failed").
-    const string FieldEnd = "(?:" + StatusEnd + @"|(?=[ \t]+(?:[a-z_][a-z0-9_.-]*[ \t]*=|" + CounterJoin + ")))";
+    const string FieldEnd = "(?:" + StatusEnd + @"|(?=[ \t]+(?:" + FieldAssignment + "|" + CounterJoin + ")))";
     const string NegativeValue = NegativeScalar + FieldEnd;
     const string AuxiliaryNegation = @"(?:[ \t]+(?:not|never)|n['’]t)[ \t]+(?:yet[ \t]+)?";
     const string NegatedVerb = "(?:" + Auxiliary + @"(?:not|never)[ \t]+" + PredicateVerb + "|" +
@@ -579,11 +589,11 @@ public static class CrashTriage
     // with a file extension, so "GPU #0" survives but "GPU #0.dll" does not.
     const string SourceFile = @"(?:""[^""\r\n]*\.[a-z0-9_-]+""|'[^'\r\n]*\.[a-z0-9_-]+'|" +
         @"(?:[a-z]:)?[a-z0-9_/\\-]+(?:\.[a-z0-9_/\\-]+)+)";
-    // Decide after the entire location. Backtracking to "on" in "dxgi.dll
-    // on GPU 0 failed" would hide the module that failed.
-    const string SourceEnd = @"(?>(?<location>[ \t]+" + HardwareLocation + ")*)(?:" +
-        StatusEnd + @"|(?=[ \t]+(?:" + CounterJoin +
-        @"|(?:nor|during|on|at|in|for|by|before|after|" + IncidentPredicate + @")\b)))";
+    // A zero result can close the source list. A failure after the location
+    // belongs to the second module ("dxgi.dll on the primary adapter failed").
+    const string SourceEnd = "(?<location>" + IncidentModifierPhrase + ")?(?:" + StatusEnd +
+        "|(?=" + NegativeStatus + @"\b|[ \t]+(?:" + CounterJoin + "|" + ResultNoun + StatusField +
+        @"|(?:nor|" + IncidentPredicate + @")\b)))";
     const string SourceFiles = SourceFile + "(?:" + IncidentSeparator + "(?>" + SourceFile + ")" + SourceEnd + ")*";
     // Leave the whole count or setting for the incident matcher, including
     // the distinction between "a timeout" and "with a timeout".
