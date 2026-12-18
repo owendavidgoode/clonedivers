@@ -362,11 +362,14 @@ public static class CrashTriage
     const string Auxiliary = @"(?:(?:was|is|has[ \t]+been)[ \t]+|" + PluralAuxiliary + ")?";
     const string CaptureVerb = @"(?:written|saved|created|captured|generated)";
     const string DumpCaptured = @"\bcrash[ \t-]+(?:dumps?|reports?)[ \t:=]+" + Auxiliary + CaptureVerb + @"\b";
-    // Only a setting or state makes "hang recovery" or "hang timeout" benign.
-    // Recovery failures and expired timeouts are still evidence of a hang.
+    // A bare "on" can introduce a location ("on adapter 0 failed"). A duration
+    // is a setting only if the value ends there ("60s expired" is a failure).
+    const string HangDuration = @"[0-9]+(?:\.[0-9]+)?(?:[ \t]*(?:ms|msecs?|milliseconds?|s|secs?|seconds?|m|mins?|minutes?))?";
+    const string HangState = @"(?:(?:set|true|false|off|disabled|" + FeatureState + @")\b|" +
+        "on" + StatusEnd + "|" + HangDuration + FieldEnd + ")";
     const string HangSetting = @"[ \t-]+(?:recovery|timeout|monitor(?:ing)?|watchdog|prevention|protection)" +
-        @"(?:[ \t-]+(?:mode|policy|interval|timeout))?[ \t:=-]+" + Auxiliary +
-        @"(?:[0-9]|(?:set|on|off|disabled|" + FeatureState + @")\b)";
+        @"(?:[ \t-]+(?:mode|policy|interval|timeout))?(?:[ \t]*[:=][ \t]*on" + FieldEnd +
+        @"|[ \t:=-]+(?:on[ \t]+" + IndexPrefix + @"[0-9]+[ \t]+)?" + Auxiliary + HangState + ")";
     const string GraphicsIncident = @"\b(?:crash(?:es)?|faults?|hangs?(?!" + HangSetting + @")|hung|oom|" +
         MemoryFailure + @")\b" + NotFeature;
     // Suppress only the absent incident, not independent evidence in the same
@@ -382,7 +385,8 @@ public static class CrashTriage
     const string StatusEnd = @"(?=[ \t]*(?:$|\.(?!\d)|[\r\n,;|)\]}!]))";
     const string NegativeScalar = @"(?:0+|false|no|none|null|n/a|off|disabled|zero)";
     // A new key terminates a value, but not a noun ("page fault detected=true").
-    const string NegativeValue = NegativeScalar + "(?:" + StatusEnd + @"|(?=[ \t]+[a-z_][a-z0-9_.-]*[ \t]*=))";
+    const string FieldEnd = "(?:" + StatusEnd + @"|(?=[ \t]+[a-z_][a-z0-9_.-]*[ \t]*=))";
+    const string NegativeValue = NegativeScalar + FieldEnd;
     const string NegatedVerb = Auxiliary + @"(?:not|never)[ \t]+" + PredicateVerb;
     const string IncidentQualifier = @"(?:(?:a|any|GPU|DRED|DX12|D3D12|device|" + IndexPrefix + @"[0-9]+)[ \t]+){0,3}";
     const string QualifiedIncident = IncidentQualifier + IncidentName + @"\b";

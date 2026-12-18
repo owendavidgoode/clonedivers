@@ -146,15 +146,29 @@ internal static class CrashTriageTests
         foreach (string setting in new[] { "GPU hang recovery enabled", "GPU hang timeout set to 60 seconds",
                      "GPU hang recovery is disabled", "GPU hang recovery configured", "GPU hang timeout=60s",
                      "GPU hang timeout was set to 30 seconds", "GPU hang monitoring initialized",
-                     "GPU hang recovery disabled by default", "GPU hang recovery mode: on", "GPU hang watchdog active" })
+                     "GPU hang recovery disabled by default", "GPU hang recovery mode: on", "GPU hang watchdog active",
+                     "GPU hang recovery=true", "GPU hang recovery=false", "GPU hang recovery = FALSE adapter=0",
+                     "GPU hang monitoring: True", "GPU hang recovery on", "GPU hang recovery=off",
+                     "GPU hang recovery=on adapter=0", "GPU hang recovery on adapter 0 is enabled",
+                     "GPU hang recovery on device #1 disabled", "GPU hang recovery on adapter=0 configured",
+                     "GPU hang watchdog interval=500ms adapter=1", "GPU hang timeout: 1.5 seconds." })
         {
             CheckIncident(setting, false);
             CheckIncident(setting + "; DXGI_ERROR_DEVICE_HUNG", true);
             CheckIncident(setting + "; GPU hang detected", true);
         }
         foreach (string line in new[] { "GPU hang recovery failed", "GPU hang timeout expired",
+                     "GPU hang recovery on adapter 0 failed", "GPU hang recovery on device #1 failed",
+                     "GPU hang recovery: on adapter 0 failed", "GPU hang timeout 0.5s expired",
+                     "GPU hang recovery on GPU 0 timed out", "GPU hang recovery on adapter=0 failed",
                      "GPU hang detected", "GPU:0 hangs; device=0 hung", "GPU: adapter:0 crash" })
             CheckIncident(line, true);
+        foreach (string duration in new[] { "60s", "60 seconds", "500ms", "1.5 sec", "30" })
+        {
+            CheckIncident($"GPU hang timeout {duration}", false);
+            CheckIncident($"GPU hang timeout {duration} expired", true);
+            CheckIncident($"GPU hang timeout={duration} exceeded", true);
+        }
 
         // A field or index owns its zero even when the next token is an incident.
         foreach (string field in new[] { "adapter=0", "adapter: 0", "gpu=0", "device=#0", "card-0", "node : 0",
