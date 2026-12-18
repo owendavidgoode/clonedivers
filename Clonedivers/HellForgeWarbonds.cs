@@ -31,16 +31,12 @@ internal sealed record WarbondOutcome(WarbondStatus Status, int Count = 0, strin
             };
         }
         catch (Exception e) when (e is HellForgeWarbonds.BusyException or TimeoutException ||
-            e is IOException io && IsSharingViolation(io.InnerException as IOException ?? io))
+            e is IOException io && HellForgeAccount.IsSharingViolation(io.InnerException as IOException ?? io))
         { return new(WarbondStatus.Deferred); }
         catch (Exception e) when (e is InvalidOperationException or IOException or UnauthorizedAccessException or
             InvalidDataException or JsonException or KeyNotFoundException or FormatException)
         { return new(WarbondStatus.Failed, Error: e.Message); }
     }
-
-    static bool IsSharingViolation(IOException error) => OperatingSystem.IsWindows()
-        ? (error.HResult & 0xffff) is 32 or 33
-        : error.HResult == 11; // EAGAIN on Linux
 }
 
 /// <summary>Opens only sealed-account-owned premium Warbonds under the backend's profile lease.</summary>
