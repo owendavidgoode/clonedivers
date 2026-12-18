@@ -270,6 +270,54 @@ internal static class CrashTriageTests
             CheckIncident(prefix + " succeeded; login failed", false);
         }
 
+        foreach (string result in new[] { "errors", "failures", "timeouts", "issues", "problems",
+                     "hangs or failures", "errors and hangs", "hangs and failures", "failures, hangs, or timeouts" })
+        {
+            CheckIncident($"GPU hang watchdog: no {result} detected", false);
+            CheckIncident($"GPU hang monitor: 0 {result} were detected", false);
+            CheckIncident($"GPU hang monitor detected no {result}", false);
+            CheckIncident($"GPU hang monitor detected zero {result}; GPU crash detected", true);
+            CheckIncident($"GPU hang monitor: {result} were not detected", false);
+            CheckIncident($"GPU hang monitor: {result} count=0", false);
+            CheckIncident($"GPU hang monitor: {result}: none", false);
+            CheckIncident($"GPU hang monitor detected {result}: 0", false);
+        }
+        foreach (string verb in new[] { "detected", "found", "observed", "reported", "recorded", "saw" })
+        {
+            CheckIncident($"GPU hang monitor {verb} no failures or hangs", false);
+            CheckIncident($"GPU hang monitor {verb} 0 errors and failures", false);
+            CheckIncident($"GPU hang monitor {verb} 1 failure", true);
+        }
+        foreach (string line in new[] { "GPU hang watchdog without errors or failures", "GPU hang monitor: failures: false",
+                     "GPU hang monitor: errors=0 failures=0", "GPU hang timeout=0; GPU hang watchdog detected no errors" })
+            CheckIncident(line, false);
+        foreach (string line in new[] { "GPU hang monitor detected no errors, crash", "GPU hang recovery failure, errors: 0",
+                     "GPU hang monitor detected no hangs or failures; DXGI_ERROR_DEVICE_RESET",
+                     "GPU hang recovery: no errors and GPU crash detected", "GPU hang timeout=0 adapter=0 expired",
+                     "GPU hang timeout detected without errors", "GPU hang monitor: no errors and DRED page fault detected" })
+            CheckIncident(line, true);
+
+        foreach (string call in new[] { "CreateSwapChainForHwnd", "CreateSwapChainForCoreWindow", "CreateSwapChainForComposition",
+                     "CreateCommittedResource", "CreatePlacedResource1", "CreateReservedResource", "CreateGraphicsPipelineState",
+                     "CreateComputePipelineState", "EnumAdapters1", "MakeWindowAssociation", "GetDeviceRemovedReason",
+                     "Map", "Signal", "OpenSharedHandle", "CheckFeatureSupport", "CreateShaderResourceView", "ResizeBuffers1" })
+        {
+            string prefix = $"DXGI: GPU hang recovery enabled; {call}";
+            CheckIncident(prefix + " failed", true);
+            CheckIncident(prefix + "(device, options) failed (0x80004005)", true);
+            CheckIncident(prefix + " failed=false", false);
+            CheckIncident(prefix + " succeeded; login failed", false);
+        }
+        foreach (string separator in new[] { "; ", ", ", " | " })
+        {
+            CheckIncident($"DXGI: GPU hang recovery enabled{separator}swapchain creation failed", true);
+            CheckIncident($"D3D12: hang watchdog=on{separator}buffer map failed", true);
+            CheckIncident($"DX12: hang timeout=60s{separator}texture upload failed", true);
+            CheckIncident($"DXGI: GPU hang recovery enabled{separator}swapchain creation failed=false", false);
+            CheckIncident($"DXGI: GPU hang recovery enabled{separator}account creation failed", false);
+            CheckIncident($"DXGI: GPU hang recovery enabled{separator}buffer map succeeded; login failed", false);
+        }
+
         // A field or index owns its zero even when the next token is an incident.
         foreach (string field in new[] { "adapter=0", "adapter: 0", "gpu=0", "device=#0", "card-0", "node : 0",
                      "queue 0", "engine #0", "display-0", "slot=0", "index: 0", "id=0", "code=0", "rc = 00",

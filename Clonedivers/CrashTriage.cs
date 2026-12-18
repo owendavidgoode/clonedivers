@@ -378,12 +378,17 @@ public static class CrashTriage
         MemoryFailure + @")\b" + NotFeature;
     // Suppress only the absent incident, not independent evidence in the same
     // line. In particular a zero counter must not hide a later device error.
-    const string IncidentNoun = @"(?:crash(?:es)?(?:[ \t-]+(?:dumps?|reports?))?|(?:page[ \t-]+)?faults?|hangs?)";
+    // These results participate in negation, but aren't graphics failures on
+    // their own. Leave "hang timeout" intact when it names a configured timer.
+    const string ResultNoun = @"(?:errors?|failures?|issues?|problems?|(?<!\bhangs?[ \t-]+)timeouts?)";
+    const string IncidentNoun = @"(?:crash(?:es)?(?:[ \t-]+(?:dumps?|reports?))?|(?:page[ \t-]+)?faults?|hangs?|" + ResultNoun + ")";
     const string IncidentType = "(?:" + IncidentNoun + "|PageFaultVA|hung|oom|" + MemoryFailure + "|" +
         VideoMemoryFailure + "|" + DeviceFailure + "|" + GraphicsError + "|" + AllocationError + @"|failed|removed)";
     const string IncidentName = IncidentType + @"(?:[ \t]+errors?)?";
     const string IndexPrefix = @"\b(?:gpu|adapter|device|card|node|queue|engine|display|index|slot|id)" + IndexSeparator;
-    const string IncidentVerb = @"(?:detected|found|observed|present|recorded|occurred|reported|seen)";
+    const string ObservationVerb = @"(?:detected|found|observed|recorded|reported)";
+    const string ActiveObservation = @"(?:(?:" + ObservationVerb + @"|saw)[ \t]+)?";
+    const string IncidentVerb = "(?:" + ObservationVerb + "|present|occurred|seen)";
     const string PredicateVerb = "(?:" + IncidentVerb + "|" + CaptureVerb + ")";
     const string Predicate = Auxiliary + PredicateVerb;
     const string StatusEnd = @"(?=[ \t]*(?:$|\.(?!\d)|[\r\n,;|)\]}!]))";
@@ -402,9 +407,10 @@ public static class CrashTriage
         "(?:" + IncidentType + @"[ \t]+(?:errors?|events?)|" + IncidentNoun + @")\b";
     const string Coordination = @"(?:or|nor|and)[ \t]+";
     const string IncidentSeparator = @"(?:,[ \t]*(?:" + Coordination + @")?|[ \t]+" + Coordination + ")";
-    // A bare comma can group nouns, but a standalone diagnosis needs an
-    // explicit conjunction to share the following incident's predicate.
-    const string PredicateSubject = "(?:(?:" + IncidentNoun + @"\b,[ \t]*|" + IncidentName +
+    // A generic result with its own status starts a new field after a comma.
+    // "failure, errors: 0" still reports a failure.
+    const string PredicateSubject = "(?:(?:" + IncidentNoun + @"\b,[ \t]*(?!" + ResultNoun +
+        @"\b" + AbsentPredicate + ")|" + IncidentName +
         @"\b(?:,[ \t]*|[ \t]+)" + Coordination + ")" + IncidentQualifier + ")*" + IncidentName;
     // After a bare comma only continue a list of nouns. A diagnostic code
     // or an incident with its own predicate starts independent evidence.
@@ -434,26 +440,27 @@ public static class CrashTriage
     const string SeriesEnd = "(?:" + IncidentNoun + @"(?=[ \t]+" + Auxiliary + SharedObservation + ")|" +
         IncidentQualifier + IncidentNoun + @"(?<=s)(?=[ \t]+" + PluralAuxiliary + SharedObservation + "))";
     const string NounSeries = @"(?:,[ \t]*" + ListedNoun + ")+" + And + SeriesEnd;
-    // With two nouns a plural verb can link them, but a comma before
-    // "and" separates clauses. Only a longer list has an Oxford comma.
-    const string SharedPair = @"[ \t]+and[ \t]+" + JoinedNoun + @"(?=[ \t]+" + PluralAuxiliary + SharedObservation + ")";
+    // A shared plural verb can be implicit in "no errors and hangs detected".
+    // A new qualified subject or a comma before "and" still separates clauses.
+    const string SharedPair = @"[ \t]+and[ \t]+(?:" + JoinedNoun + @"(?=[ \t]+" + PluralAuxiliary + SharedObservation +
+        ")|" + IncidentNoun + @"(?<=s)(?=[ \t]+" + SharedObservation + "))";
     const string AdditionalIncident = And + JoinedNoun + @"(?![ \t]+" + Predicate + @"\b)";
     // Remove the observation verb with its empty result in either word order.
     // Otherwise "watchdog detected no hangs" leaves "watchdog detected".
     const string AbsentCount = @"(?:(?:no|none|zero)[ \t]+" + QualifiedIncident + "|" + ZeroIncidents + ")";
-    const string AbsentList = @"(?:(?:detected[ \t]+)?" + AbsentCount + @"|(?:without|not|never|neither)[ \t]+" +
+    const string AbsentList = "(?:" + ActiveObservation + AbsentCount + @"|(?:without|not|never|neither)[ \t]+" +
         QualifiedIncident + ")(?:" + ClosedList + "|" + NounSeries + "|" + SharedPair + ")?(?:" +
-        Alternative + "|" + AdditionalIncident + @"|,[ \t]*" + ListedNoun + @")*(?:[ \t]+" + Auxiliary + @"detected\b)?";
+        Alternative + "|" + AdditionalIncident + @"|(?<!\b" + ResultNoun + @"),[ \t]*" + ListedNoun +
+        @")*(?:[ \t]+" + Auxiliary + IncidentVerb + @"\b)?";
     // Read outwards from the negation so a long affirmative list is not
     // scanned again at every noun. An intervening verb ends the list.
-    static readonly Regex NegativePrefix = new(
-        @"\b(?:detected[ \t]+(?:no|zero|0+)[ \t]+(?:failures?|errors?)\b|" + AbsentList + ")",
+    static readonly Regex NegativePrefix = new(@"\b" + AbsentList,
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     // A predicate takes an explicit value. "detected, no dump" is affirmative.
     const string AbsentPredicate = @"(?:(?:[ \t]+" + Predicate + ")?" + NegativeStatus + "|" +
         @"(?:[ \t]+" + CountLabel + @")?(?:(?:[ \t]*[:=-][ \t]*|[ \t]+)(?:" + NegatedVerb + "|" + NegativeValue +
         @")|[ \t]*,[ \t]*(?:" + NegatedVerb + StatusEnd + "|" + NegativeValue + @")))\b";
-    static readonly Regex NegativePredicate = new(@"\b" + PredicateSubject + @"\b" + AbsentPredicate,
+    static readonly Regex NegativePredicate = new(@"\b" + ActiveObservation + PredicateSubject + @"\b" + AbsentPredicate,
         RegexOptions.RightToLeft | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     static string WithoutAbsentIncidents(string text) =>
@@ -466,16 +473,21 @@ public static class CrashTriage
         return ReferenceEquals(text, reported) || pattern.IsMatch(reported);
     }
     static readonly Regex AllocationHResult = new(@"\b0x8007000e\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    // A named graphics operation can report its own failure after a setting.
-    // Require the failure on that call, not an unrelated later "login failed".
-    const string GraphicsCallFailure = @"(?:Create[a-z0-9]*(?:Resource|PipelineState|Device|SwapChain|Heap|Command(?:Queue|List|Allocator)|RootSignature|Fence)|" +
-        @"Present|ResizeBuffers|ExecuteCommandLists)[0-9]*\b(?:[ \t]*\([^\r\n;|)]{0,80}\))?[ \t:]+failed";
+    // A later clause can name its own graphics call or describe the operation
+    // in prose. Keep "failed" bound to that operation so login failures stay unrelated.
+    const string GraphicsObject = @"(?:SwapChain|Adapter|Output|Factory|Buffer|Texture|Shader|View|Query|Fence|Heap|" +
+        @"Resource|Pipeline|Device|Command|RootSignature)";
+    const string GraphicsMethod = @"(?:(?:Create|Get|Set|Enum|Open|Check)[a-z0-9_]{0,32}" + GraphicsObject +
+        @"|Present|Resize|Execute|Map|Unmap|Signal|MakeWindowAssociation|CheckFeatureSupport|OpenSharedHandle)[a-z0-9_]*";
+    const string GraphicsCallFailure = @"\b" + GraphicsMethod + @"(?:[ \t]*\([^\r\n;|)]{0,80}\))?[ \t:]+failed";
+    const string GraphicsClauseFailure = @"[,;|][ \t]*(?:" + GraphicsObject + @"|swap[ \t-]+chain|root[ \t-]+signature)" +
+        @"(?:[ \t-]+(?:creation|allocation|initialization|setup|resize|map|upload|copy|compilation|submission|execution))?[ \t:]+failed";
     static readonly Regex VramFaultPattern = new(
         @"\b" + DeviceFailure + @"\b" + NotFeature + "|" +
         GraphicsError + @"|\b" + VideoMemoryFailure + @"\b|" +
         @"\bPageFaultVA\b" + NotFeature + "|" +
         GraphicsContext + @"[^\r\n]{0,80}(?:" + GraphicsIncident + "|" + HangFailure + "|" + DumpCaptured + "|" + AllocationError + ")|" +
-        GraphicsApi + @"(?:[^\r\n]{0,80}\b(?:removed|" + GraphicsCallFailure + ")|(?:(?!" + HangSubject +
+        GraphicsApi + @"(?:[^\r\n]{0,80}(?:\bremoved|" + GraphicsCallFailure + "|" + GraphicsClauseFailure + ")|(?:(?!" + HangSubject +
         @")[^\r\n]){0,80}\bfailed)\b" + NotFeature + "|" +
         AllocationError + @"[^\r\n]{0,80}" + GraphicsContext + "|" +
         @"(?:\+0x0*|\b)700AFB\b",
