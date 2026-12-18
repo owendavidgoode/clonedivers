@@ -1349,7 +1349,7 @@ public static class Pack
         // Direct replay has no compatibility prompt. Only the tested build is
         // eligible when the original plan predates recorded observations.
         var observed = SteamAcf.CheckForApply(gameDir, pf.ObservedSteamBuild,
-            pf.ObservedSteamBuildRecorded ? null : pf.GameBuild ?? HellForgePack.SupportedBuild);
+            pf.ObservedSteamBuildRecorded || string.IsNullOrWhiteSpace(pf.GameBuild) ? null : pf.GameBuild);
         if (Game.IsRunning()) throw new InvalidOperationException("Helldivers 2 is running. Close it, then click Finish update.");
         var local = InventoryAsync(gameDir, pf.Files, cache ?? new HashCache(), true, null, CancellationToken.None).GetAwaiter().GetResult();
         var complete = VerifiedDownloadsAsync(Path.Combine(gameDir, DownloadFolder), pf.Files, CancellationToken.None).GetAwaiter().GetResult();

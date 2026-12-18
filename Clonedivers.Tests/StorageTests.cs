@@ -249,6 +249,26 @@ internal static class StorageTests
             Refuses<InvalidOperationException>(() => Pack.Replay(game, planPath, null, null)) && !File.Exists(target),
             "A legacy recovery plan does not approve an untested Steam build");
         File.WriteAllText(acf, $"\"buildid\" \"{HellForgePack.SupportedBuild}\"");
+        var staged = ModFiles.ListStagedFiles(game).Single();
+        void CheckUntestedReplay(string label)
+        {
+            var untested = JsonSerializer.SerializeToUtf8Bytes(oldPlan);
+            File.WriteAllBytes(planPath, untested);
+            check(RecoveryTarget.Read(game, planPath) is { ObservedSteamBuildRecorded: false } &&
+                Refuses<InvalidOperationException>(() => Pack.Replay(game, planPath, null, null, receipt)) &&
+                File.ReadAllBytes(planPath).SequenceEqual(untested) && File.ReadAllBytes(staged).SequenceEqual(payload) &&
+                !File.Exists(target) && !File.Exists(receipt),
+                $"Legacy Classic replay with {label} GameBuild cannot inherit HellForge compatibility");
+        }
+        oldPlan.Remove("GameBuild");
+        CheckUntestedReplay("missing");
+        foreach (var (label, build) in new[] { ("null", (string?)null), ("empty", ""), ("whitespace", " \t ") })
+        {
+            oldPlan["GameBuild"] = build;
+            CheckUntestedReplay(label);
+        }
+        oldPlan["GameBuild"] = HellForgePack.SupportedBuild;
+        File.WriteAllText(planPath, oldPlan.ToJsonString());
         check(Pack.Replay(game, planPath, null, null) is { Interrupted: false, VerifiedUtc: not null } &&
             File.ReadAllBytes(target).SequenceEqual(payload) && !File.Exists(planPath),
             "Direct replay accepts the tested Steam build when the legacy plan omitted the observation");
