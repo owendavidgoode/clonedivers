@@ -442,6 +442,7 @@ public static class CrashTriage
     // Keep "logged in" together even when reading back from "dump not found".
     const string WhileStart = @"[ \t]+while[ \t]+";
     const string SignIn = @"(?:logged|signed)[ \t]+";
+    const string SignedIn = SignIn + @"(?:in|on)";
     const string Preposition = @"(?:while[ \t]+)?(?:(?<!" + WhileStart + SignIn +
         @")(?:on|in)|at|for|during|by|after|before|within|under)";
     const string ModifierStart = @"[ \t]+" + Preposition + @"[ \t]+";
@@ -491,13 +492,18 @@ public static class CrashTriage
     const string ModifierWords = @"(?>(?:[ \t]+" + ModifierWord + ")+)";
     // Only activities and explicit complements ("connected to Steam") take
     // objects. A bare state ("idle") ends before a new subject such as "dump file".
-    const string ActivityObject = @"[ \t]+(?!(?:is|was|were|are)\b|(?:files?|" + FeatureName +
-        @")[ \t]+" + Auxiliary + @"(?:not|never)[ \t]+(?:found|present)\b)" + ModifierWord;
+    // Keep a missing resource and its optional identifier ("audio device 0
+    // not found") together. A standalone frame index still belongs to the activity.
+    const string ActivityUnit = @"(?:[ \t]+" + ModifierUnit + ")?";
+    const string ActivityObject = @"[ \t]+(?!(?:is|was|were|are)\b)" + ModifierWord +
+        "(?!" + ActivityUnit + @"[ \t]+" + Auxiliary + @"(?:not|never)[ \t]+(?:found|present)\b)";
+    const string SignInComplement = SignedIn + "(?!" + WithSetting +
+        @")[ \t]+(?:via|as|to|with|through|using)\b";
     const string Activity = @"(?:[a-z]+ing(?![ \t:=-]+(?:(?:is|was)[ \t]+)?(?:disabled|off)\b)|" +
-        @"[a-z]+ed(?=[ \t]+(?:to|from|into|via|out[ \t]+of|(?:in|on)[ \t]+to)\b))" +
-        "(?:" + ActivityObject + @")*(?:[ \t]+" + ModifierUnit + ")?";
+        @"[a-z]+ed(?=[ \t]+(?:to|from|into|via|out[ \t]+of)\b)|" + SignInComplement + ")" +
+        "(?:" + ActivityObject + ")*" + ActivityUnit;
     const string WhileCondition = WhileStart + "(?:" + Activity +
-        @"|idle|active|busy|online|offline|" + SignIn + @"(?:in|on)|[a-z]+ed(?:[ \t]+(?:out|off|up|down))?)\b";
+        @"|idle|active|busy|online|offline|" + SignedIn + @"|[a-z]+ed(?:[ \t]+(?:out|off|up|down))?)(?!\w)";
     const string IncidentModifierPhrase = "(?>(?:" + WhileCondition + @"|[ \t]+" + Preposition + "(?>" +
         ModifierWords + @"?[ \t]+" + ModifierUnit + "|" + ModifierWords + "))+)";
     const string ResultField = "(?:" + QualifiedNoun + @"[ \t]*[:=][ \t]*[0-9]+|" + CountedResult + ")";

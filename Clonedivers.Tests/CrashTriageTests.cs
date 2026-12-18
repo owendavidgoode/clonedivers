@@ -127,6 +127,23 @@ internal static class CrashTriageTests
         void CheckIncident(string line, bool crash) =>
             CheckLog(Encoding.UTF8.GetBytes(line), [line], crash, $"GPU evidence {crash}: {line}");
 
+        CheckIncident("GPU: crash while signed in via Steam was not detected", false);
+        CheckIncident("GPU: crash while logged in as a guest count=0", false);
+        CheckIncident("GPU: crash while connected to Steam audio device not found", true);
+        CheckIncident("GPU: crash while signed in to PlayFab was not detected", false);
+        CheckIncident("GPU: crash while signed in via Steam was detected", true);
+        CheckIncident("GPU: crash while logged in as a guest count=1", true);
+        CheckIncident("GPU: crash while signed in with DRED enabled was not detected", false);
+        CheckIncident("GPU: crash while signed in via Steam endpoint was not present", true);
+        CheckIncident("GPU: crash while logged in as a guest shader never found", true);
+        CheckIncident("GPU: crash while connected to Steam audio device 0 not found", true);
+        CheckIncident("GPU: crash while signed in as a guest \"audio.dll\" was not present", true);
+        CheckIncident("GPU: crash while signed in via \"Steam\" was not detected", false);
+        CheckIncident("GPU: crash while connected to 'Steam' count=0", false);
+        CheckIncident("GPU: crash while rendering frame 0 was not found", false);
+        CheckIncident("GPU: crash while connected to Steam device 0 was not detected", false);
+        CheckIncident("GPU: crash while connected to Steam was not detected; GPU hang detected", true);
+
         CheckIncident("GPU: during this game session 0 crashes were detected", false);
         CheckIncident("GPU: crash while rendering frame 0 was not detected", false);
         CheckIncident("GPU: crash while loading level 1 count=0", false);
@@ -1583,6 +1600,38 @@ internal static class CrashTriageTests
             Probe(report + " telemetry was disabled", true);
             Probe(report + " was not detected; GPU crash detected", true);
         }
+        foreach (string verb in new[] { "signed in", "logged in", "signed on", "logged on" })
+        foreach (string complement in new[] { "via Steam", "as a guest", "to PlayFab", "with a local account",
+                     "through the launcher", "using cached credentials", "with telemetry disabled", "via \"Steam\"" })
+        foreach (string suffix in new[] { "", " on adapter 1", " at 10:30 AM", " during the current session" })
+        {
+            string condition = $"while {verb} {complement}{suffix}";
+            foreach (string incident in new[] { "crash", "DRED page fault", "critical hang" })
+            {
+                string report = $"GPU: {incident} {condition}";
+                Probe(report, true);
+                Probe(report + " was not detected", false);
+                Probe(report + " was detected", true);
+                Probe(report + " count=0", false);
+                Probe(report + " count=1", true);
+                Probe(report + " was not detected; GPU crash detected", true);
+            }
+            foreach (string mechanism in new[] { "timeout", "monitor", "watchdog" })
+            {
+                string detected = $"GPU hang {mechanism} -- detected {condition}";
+                Probe(detected + " count=0", false);
+                Probe(detected + " count=1", true);
+            }
+        }
+        foreach (string activity in new[] { "connected to Steam", "signed in via Steam", "logged in as a guest",
+                     "logged on with a local account", "loading the game", "recording" })
+        foreach (string resource in new[] { "audio device", "sound device", "endpoint", "cache", "shader", "module",
+                     "output stream", "dump file", "texture pack", "audio.dll", "audio device 0", "sound device #1",
+                     "module 'audio.dll'" })
+        foreach (string auxiliary in new[] { "", "was ", "is ", "has been " })
+        foreach (string status in new[] { "not found", "never found", "not present", "never present" })
+        foreach (string incident in new[] { "GPU: crash", "DRED: page fault", "GPU hang timeout -- detected" })
+            Probe($"{incident} while {activity} {resource} {auxiliary}{status}", true);
         foreach (string action in new[] { "rendering frame 0", "loading level 1", "processing batch #2",
                      "logged out", "logged in", "connected to Steam", "paused on GPU 0" })
         foreach (string suffix in new[] { "", " during this session", " at 10:30 AM", " with DRED enabled" })
