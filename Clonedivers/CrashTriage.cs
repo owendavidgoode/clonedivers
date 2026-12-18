@@ -390,12 +390,13 @@ public static class CrashTriage
     const string TimeoutDuration = @"(?:(?:[ \t]+(?:of|set(?:[ \t]+to)?|at|is|was)\b|[ \t]*[:=])[ \t]*[0-9]|" +
         @"[ \t]+[0-9]+(?:\.[0-9]+)?[ \t]*(?:ms|s|sec|m|min)|" + ThresholdKind + ")";
     const string TimeoutSetting = @"(?:with|set|setting|configure[ds]?|using|has|have)[ \t]+";
+    const string PositiveResult = CountPrefix + PositiveCount + @"[ \t]+" + IncidentQualifier;
     const string TimeoutCount = "(?:timeout" + CountedField + @"|(?<!\b" + TimeoutSetting + ")(?:" +
-        CountPrefix + PositiveCount + @"[ \t]+timeouts?\b|(?:a|one)[ \t]+timeout\b)(?!" + TimeoutDuration + "))";
+        PositiveResult + @"timeouts?\b|(?:a|one)[ \t]+" + IncidentQualifier + @"timeout\b)(?!" + TimeoutDuration + "))";
     // A separate prose clause ("1 error, login failed") needs its own
     // observation. Named counters can follow a comma directly.
-    const string ErrorCount = "(?:error" + CountedField + @"|(?<![,;][ \t]*)(?:" + CountPrefix + PositiveCount +
-        @"[ \t]+errors?\b|(?:an|one)[ \t]+error\b)(?!" + ThresholdKind + "))";
+    const string ErrorCount = "(?:error" + CountedField + @"|(?<![,;][ \t]*)(?:" + PositiveResult +
+        @"errors?\b|(?:an?|one)[ \t]+" + IncidentQualifier + @"error\b)(?!" + ThresholdKind + "))";
     const string UnrelatedAction = @"[ \t]+to[ \t]+(?:log[ \t]*in|sign[ \t]*in|authenticate|connect|reach|resolve|upload|download|sync|fetch|send)\b";
     const string PassiveReport = @"(?:[ \t]+(?!(?:and|or|but|then)\b)[a-z0-9_-]+){0,4}[ \t]+" +
         @"(?:was|were|is|are|has[ \t]+been|have[ \t]+been)[ \t]+" + ObservationVerb + @"\b";
@@ -420,12 +421,14 @@ public static class CrashTriage
     // Consume the whole time before interpreting a colon as a status delimiter.
     const string ClockTime = @"(?:[0-9]{4}-[0-9]{2}-[0-9]{2}T)?[0-9]{1,2}:[0-5][0-9]" +
         @"(?::[0-5][0-9])?(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})?\b";
-    // The status can follow a whole phrase ("during the current session: false").
-    // Stop at a separate field or count ("retries: 0", "0 errors").
-    const string ModifierObject = @"(?<=" + ModifierStart + @"(?:(?:the|this|that|an?)[ \t]+)?)|" +
-        "(?=" + IndexLabel + @"[ \t]*:)|(?<=[a-z][ \t]+)" +
-        @"(?=(?:session|mission|run|match|round|game|launch|startup|shutdown|exit)[ \t]*[:=])";
-    const string CountedResult = @"(?:[0-9]+|no|none|zero|one|an?)[ \t]+" + IncidentNoun + @"\b";
+    // A status may end a description ("under heavy load: false"). Stop at
+    // the first complete object so "at shutdown session=0" starts a new field.
+    const string ModifierHead = "(?:" + IndexLabel +
+        @"|session|mission|run|match|round|game|launch|startup|shutdown|exit|load|pressure|stress|driver)\b";
+    const string ModifierObject = "(?<=" + ModifierStart + @"(?:(?:the|this|that|an?)[ \t]+)?)|" +
+        "(?=" + ModifierHead + @"[ \t]*[:=])(?<=" + ModifierStart + "(?:(?!" + ModifierHead +
+        @")[a-z-]+[ \t]+)*(?:game[ \t]+(?=session\b)|GPU[ \t]+(?=load\b))?)";
+    const string CountedResult = @"(?:[0-9]+|no|none|zero|one|an?)[ \t]+" + IncidentQualifier + IncidentNoun + @"\b";
     const string ModifierWord = "(?>" + HardwareIndex + "|" + ClockTime + @"|[0-9]+(?:\.[0-9]+)?[ \t]*" +
         TimeUnit + @"\b|""[^""\r\n]+""|'[^'\r\n]+'|" +
         "(?:(?!" + FieldAssignment + ")|" + ModifierObject + ")" +
@@ -610,7 +613,7 @@ public static class CrashTriage
     const string SourceFiles = SourceFile + "(?:" + IncidentSeparator + "(?>" + SourceFile + ")" + SourceEnd + ")*";
     // Leave the whole count or setting for the incident matcher, including
     // the distinction between "a timeout" and "with a timeout".
-    const string SourceResult = "(?:(?:" + TimeoutSetting + @")?(?:[0-9]+|an?|one)[ \t]+)?" + IncidentType;
+    const string SourceResult = "(?:(?:" + TimeoutSetting + @")?(?:[0-9]+|an?|one)[ \t]+" + IncidentQualifier + ")?" + IncidentType;
     // Don't strip a following field name and leave its value attached to the
     // previous location ("GPU 0 retries: 0 failures=1" is not "GPU 0: 0 failures").
     const string SourceWord = @"(?>(?:(?<=\bby)|(?![ \t]+" + FieldAssignment + @"))(?:[ \t]+" + SourceFiles + @"|(?<location>[ \t]+(?:" +
