@@ -325,6 +325,13 @@ internal static class SanitizerControlFixtures
 {
     static IEnumerable<string> DecoratedKeys()
     {
+        foreach (string name in new[] { "api\u001b-key", "api\u001b.key", "api\u001b_key", "\u001bPassword",
+            "\u001bPRIVATE_KEY", "tok\u001b7\u001b8en", "to\u001bk\u001b7\u001b(Ben", "tok\u001b(B\u001b7en",
+            "tok\u001b7e\u001b8n", "tok\u001bM\u001b7en", "to\u001bken\u001b", "se\u001bc\u001b7ret" })
+            yield return name;
+        foreach (var intro in new[] { ']', 'P', 'X', '^', '_' })
+            foreach (var terminator in new[] { "\u0007", "\u001b\\", "\u009c" })
+                yield return "tok\u001b" + intro + "decoration" + terminator + "en";
         foreach (string name in new[] { "api-key", "api_key", "api.key", "token" })
             foreach (string escape in new[] { "\u001b7", "\u001b8", "\u001bM", "\u001b7\u001b[31m" })
                 for (int i = 0; i <= name.Length; i++)
@@ -431,6 +438,9 @@ internal static class SanitizerControlFixtures
             ("count=176561198012345678", "count=176561198012345678"),
             ("tok\0en=SampleVal", secret),
             ("to\u001bken\u001b=SampleVal", secret),
+            ("tok\u001b7\u001b8en\u001b=SampleVal", secret),
+            ("--to\u001bk\u001b7\u001b(Ben SampleVal", secret),
+            ("id=\u001b7\u001b81234", "id=781234"),
             ("to\u001bken\u001b:SampleVal", secret),
             ("tok\u001b7en=SampleVal", secret),
             ("tok\u001b8en=SampleVal", secret),

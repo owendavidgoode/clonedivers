@@ -251,9 +251,8 @@ public sealed class SquadReportClient
     static readonly string[] SecretKeySuffixes =
     [
         "steamLoginSecure", "sessionid", "token", "ticket", "password", "secret",
-        "apikey", "api_key", "api-key", "api.key", "authorization", "invitation"
+        "apikey", "api_key", "api-key", "api.key", "private_key", "authorization", "invitation"
     ];
-    static readonly int MaxSecretSuffix = SecretKeySuffixes.Max(key => key.Length);
 
     static readonly Regex ExactSteamIdRegex = new(@"^7656119\d{10}$", RegexOptions.Compiled, RegexTimeout);
     // Control removal can join IDs and emails to adjacent text. Use character-class boundaries.
@@ -3219,34 +3218,52 @@ public sealed class SquadReportClient
         return sb.ToString();
     }
 
-    // Strip structured sequences first. Preserve ambiguous separators such as
-    // a quote, space or slash after ESC rather than consuming the next byte.
+    // Require a terminator for control strings: ESC P and ESC _ can also be
+    // stray controls in Password and api_key. '-' and '.' belong to keys.
     static readonly Regex TerminalEscape = new(
-        @"(?:\x1B\[|\u009B)[0-?]*[ -/]*[@-~]|(?:\x1B\]|\u009D)[^\r\n\x07\x1B\u009C]*(?:\x07|\x1B\\|\u009C)?|" +
-        @"(?:\x1B[PX^_]|\u0090|\u0098|\u009E|\u009F)[^\r\n\x1B\u009C]*(?:\x1B\\|\u009C)|\x1B[!#$%()*+.\-]+[0-~]",
+        @"(?:\x1B\[|\u009B)[0-?]*[ -/]*[@-~]|" +
+        @"(?:\x1B[PX^_\]]|[\u0090\u0098\u009D-\u009F])[^\r\n\x07\x1B\u009C]*(?:\x07|\x1B\\|\u009C)|" +
+        @"\x1B[()*+#%][0-9A-Za-z@]",
         RegexOptions.NonBacktracking);
 
-    // Compare both interpretations of an ambiguous ESC final. Only the last
-    // MaxSecretSuffix characters can affect the suffix-based key detector.
-    static bool RestoresSecretKey(ReadOnlySpan<char> before, char final, ReadOnlySpan<char> after)
+    // Resolve all short commands in one token together. Prefer the literal
+    // bytes unless dropping command finals is necessary to recover a key.
+    static int ResolveEscapedToken(Span<char> token)
     {
-        int n = 0;
-        while (n < after.Length && (char.IsAsciiLetterOrDigit(after[n]) || after[n] is '_' or '-' or '.'))
-            if (++n >= MaxSecretSuffix) return false;
-        if (n < after.Length && after[n] is not ('=' or ':' or '\'' or '"' or '[' or '\\' or '\x1B') &&
-            !char.IsWhiteSpace(after[n])) return false;
-        // Never reinterpret the assignment itself as a keypad switch.
-        if (final == '=' && (n == 0 || IsSecretKeyName(before))) return false;
+        Span<char> candidate = token.Length <= 256 ? stackalloc char[token.Length] : new char[token.Length];
+        // A letter final can be literal even alongside a cursor command
+        // (e.g. se ESC c ESC 7 ret). Try that spelling before removing letters.
+        foreach (string finals in ShortCommandFinals)
+        {
+            int length = 0;
+            for (int i = 0; i < token.Length; i++)
+            {
+                char c = token[i];
+                if (c == '\x1B') continue;
+                // Once a key is complete ESC = is the assignment itself.
+                if (c is '=' or '>' && IsSecretKeyName(candidate[..length]))
+                {
+                    candidate[..length].CopyTo(token);
+                    return length + StripBareEscapes(token[i..], token[length..]);
+                }
+                if (i == 0 || token[i - 1] != '\x1B' || !finals.Contains(c)) candidate[length++] = c;
+            }
+            if (!IsSecretKeyName(candidate[..length])) continue;
+            candidate[..length].CopyTo(token);
+            return length;
+        }
+        return StripBareEscapes(token, token);
 
-        int left = Math.Min(before.Length, MaxSecretSuffix - n);
-        Span<char> candidate = stackalloc char[left + 1 + n];
-        before[^left..].CopyTo(candidate);
-        candidate[left] = final;
-        after[..n].CopyTo(candidate[(left + 1)..]);
-        if (IsSecretKeyName(candidate)) return false;
-        after[..n].CopyTo(candidate[left..]);
-        return IsSecretKeyName(candidate[..^1]);
+        static int StripBareEscapes(ReadOnlySpan<char> source, Span<char> target)
+        {
+            int length = 0;
+            foreach (char c in source)
+                if (c != '\x1B') target[length++] = c;
+            return length;
+        }
     }
+
+    static readonly string[] ShortCommandFinals = ["", "78=>", "78cDEHM=>"];
 
     static int StripTerminalEscapes(Span<char> text)
     {
@@ -3267,23 +3284,28 @@ public sealed class SquadReportClient
             text[start..match.Index].CopyTo(text[used..]);
             used += match.Index - start;
             start = match.Index + match.Length;
-            // A keypad-mode switch immediately followed by terminal decoration
-            // can split a key. Never consume a standalone assignment separator.
-            if (text[..used].EndsWith("\x1B=") && RestoresSecretKey(text[..(used - 2)], '=', text[start..]))
-                used -= 2;
         }
         text[start..].CopyTo(text[used..]);
         text = text[..(used + text.Length - start)];
-        int escape = text.IndexOf('\x1B');
-        if (escape < 0) return text.Length;
-        used = escape;
-        for (int i = escape; i < text.Length; i++)
+        start = used = 0;
+        int offset;
+        while ((offset = text[start..].IndexOf('\x1B')) >= 0)
         {
-            if (text[i] != '\x1B') text[used++] = text[i];
-            else if (i + 1 < text.Length && (char.IsAsciiLetter(text[i + 1]) || text[i + 1] is '7' or '8') &&
-                     RestoresSecretKey(text[..used], text[i + 1], text[(i + 2)..])) i++;
+            int first = start + offset, end = first;
+            while (first > start && IsTokenChar(text[first - 1])) first--;
+            text[start..first].CopyTo(text[used..]);
+            used += first - start;
+            while (end < text.Length && (IsTokenChar(text[end]) || text[end] == '\x1B' ||
+                (text[end] is '=' or '>' && text[end - 1] == '\x1B'))) end++;
+            int length = ResolveEscapedToken(text[first..end]);
+            text.Slice(first, length).CopyTo(text[used..]);
+            used += length;
+            start = end;
         }
-        return used;
+        text[start..].CopyTo(text[used..]);
+        return used + text.Length - start;
+
+        static bool IsTokenChar(char c) => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.';
     }
 
     // Compact in place so log polling can reuse its pooled character buffer.

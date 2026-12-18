@@ -152,7 +152,7 @@ public static class CrashTriage
     // API names can be fragments of COM types and function names. Keep
     // individual failure words bounded and require GPU context for generic OOMs.
     const string GraphicsApi = @"(?:D3D12|DX12|DXGI)";
-    const string GraphicsContext = @"(?:" + GraphicsApi + @"|\b(?:DRED|GPU)\b)";
+    const string GraphicsContext = @"(?:" + GraphicsApi + @"|\b(?:DRED|GPU|(?:adapter|device|card)[ \t]+#?[0-9]+)\b)";
     const string AllocationError = @"(?:E_OUTOFMEMORY|0x8007000e(?![0-9a-f]))";
     // Exclude feature names locally, never the entire line. A completed dump
     // or another independent error on a configuration line is still evidence.
@@ -162,10 +162,15 @@ public static class CrashTriage
     const string GraphicsIncident = @"\b(?:crash(?:es)?|faults?|hung|oom|out\s+of\s+memory)\b" + NotFeature;
     // Suppress only the absent incident, not independent evidence in the same
     // line. In particular a zero counter must not hide a later device error.
-    const string IncidentName = @"(?:crash(?:es)?(?:[ \t-]+(?:dumps?|reports?))?|(?:page[ \t-]+)?faults?|PageFaultVA|hangs?|oom)";
+    const string IncidentName = @"(?:crash(?:es)?(?:[ \t-]+(?:dumps?|reports?))?|(?:page[ \t-]+)?faults?|PageFaultVA|hangs?|hung|oom)";
+    // In "GPU 0 crash", 0 identifies hardware. In "GPU: 0 crashes" it counts events.
+    const string IndexPrefix = @"\b(?:gpu|adapter|device|card|node|queue|engine|display|index|slot|id)[ \t]+#?";
+    const string IncidentVerb = @"(?:detected|found|observed|present|recorded|occurred|reported|seen)";
     static readonly Regex AbsentIncident = new(
-        @"\b(?:no|none|zero|without|(?<!\.)0+)[ \t]+(?:(?:a|any|GPU|DRED|DX12|D3D12|device)[ \t]+){0,3}" + IncidentName + @"\b|" +
-        @"\b" + IncidentName + @"\b(?:[ \t]+(?:count|total|detected|found|events?))?[ \t]*[:=][ \t]*(?:0+|none|zero)\b",
+        @"\b(?:no|none|zero|without|(?<!\.|" + IndexPrefix + @")0+)[ \t]+" +
+        @"(?:(?:a|any|GPU|DRED|DX12|D3D12|device|" + IndexPrefix + @"[0-9]+)[ \t]+){0,3}" + IncidentName + @"\b|" +
+        @"\b" + IncidentName + @"\b(?:[ \t]+(?:was[ \t]+|is[ \t]+)?(?:not|never)[ \t]+" + IncidentVerb +
+        @"|(?:[ \t]+(?:count|total|events?|" + IncidentVerb + @"))?[ \t]*[:=][ \t]*(?:0+|no|none|zero|false|null|n/a))\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     static bool HasIncident(Regex pattern, string text)

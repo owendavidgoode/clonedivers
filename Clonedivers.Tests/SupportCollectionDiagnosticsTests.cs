@@ -272,6 +272,11 @@ static class SupportCollectionDiagnosticsTests
             "DRED: zero page faults", "GPU: without a crash", "DX12: GPU crash detected: 0",
             "DRED: page fault total=0", "GPU crash dumps: 0", "DRED: page faults: none",
             "GPU crash events = 0", "GPU crash found: 0", "DRED: page fault count=00",
+            "GPU: crash not detected", "DRED: page fault not detected", "GPU crash: none", "GPU crash not found",
+            "DRED: page faults: false", "GPU crash = no", "GPU crash: null", "DRED: page fault: n/a",
+            "GPU: crash never observed", "DRED: page fault not present", "GPU: crash was not recorded",
+            "GPU: crash never occurred", "DRED: page fault not reported", "GPU crash not seen",
+            "GPU: 0 crashes", "GPU 0 crash not detected", "DRED: no GPU 0 page fault detected",
             "GPU crash report available", "DX12: GPU crash reporting supported", "DX12: using default adapter" })
         {
             File.WriteAllText(console, config);
@@ -314,6 +319,9 @@ static class SupportCollectionDiagnosticsTests
             "DXGI_ERROR_DEVICE_RESET", "out of video memory", "GPU: 0x8007000E",
             "DX12: device removed", "DX12: Device Removed Extended Data enabled; DXGI_ERROR_DEVICE_REMOVED",
             "DRED: page fault count: 1", "DRED: page fault detected", "DRED: 2 page faults",
+            "GPU 0 crash detected", "Adapter 0 page fault detected", "Device 0 hung", "GPU #0 crash detected",
+            "DRED: no page fault detected; DXGI_ERROR_DEVICE_HUNG", "GPU crash not detected; GPU 0 crash detected",
+            "DRED: page fault: false; DX12: GPU crash dump written to logs",
             "DRED: page fault count: 0; DXGI_ERROR_DEVICE_HUNG", "GPU: no crash detected; GPU crash detected",
             "DRED: no page fault detected\nDX12: GPU crash dump written to logs",
             "DX12: GPU crash dumps enabled; DXGI_ERROR_DEVICE_HUNG", "DX12: GPU crash reporting initialized; GPU crash detected" })
