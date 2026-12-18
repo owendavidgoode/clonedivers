@@ -325,6 +325,14 @@ internal static class SanitizerControlFixtures
 {
     static IEnumerable<string> DecoratedKeys()
     {
+        foreach (string name in new[] { "tok\u001b$Ben", "tok\u001b$(Cen", "se\u001bc\u001bMret",
+            "tok\u001b-Aen", "tok\u001b..Aen", "se\u001bM\u001bcret", "api\u001b-key\u001b7",
+            "tok" + string.Concat(Enumerable.Repeat("\u001bM", 64)) + "en" })
+            yield return name;
+        // Each possible intermediate can interrupt a key, including punctuation
+        // that must remain literal in ordinary prose.
+        for (char intermediate = ' '; intermediate <= '/'; intermediate++)
+            yield return "tok\u001b" + intermediate + "Ben";
         foreach (string name in new[] { "api\u001b-key", "api\u001b.key", "api\u001b_key", "\u001bPassword",
             "\u001bPRIVATE_KEY", "tok\u001b7\u001b8en", "to\u001bk\u001b7\u001b(Ben", "tok\u001b(B\u001b7en",
             "tok\u001b7e\u001b8n", "tok\u001bM\u001b7en", "to\u001bken\u001b", "se\u001bc\u001b7ret" })
@@ -396,6 +404,8 @@ internal static class SanitizerControlFixtures
         string secret = linux ? "[sensitive line omitted]" : "[redacted-credential]";
         const string steam = "76561198012345678";
         const string hex = "78abcdef0123456789abcdef0123456789abcdef";
+        yield return ("status\u001b]52;c;SampleVal", "status", "status");
+        yield return ("status\u009d52;c;SampleVal", "status", "status");
         foreach (string name in DecoratedKeys())
             yield return (name + "=SampleVal", secret, secret);
         for (int i = 0; i < steam.Length; i++)
@@ -439,6 +449,9 @@ internal static class SanitizerControlFixtures
             ("tok\0en=SampleVal", secret),
             ("to\u001bken\u001b=SampleVal", secret),
             ("tok\u001b7\u001b8en\u001b=SampleVal", secret),
+            ("se\u001bc\u001bMret\u001b:SampleVal", secret),
+            ("se\u001bc\u001bMret\u001b=SampleVal", secret),
+            ("--se\u001bc\u001bMret\u001b SampleVal", secret),
             ("--to\u001bk\u001b7\u001b(Ben SampleVal", secret),
             ("id=\u001b7\u001b81234", "id=781234"),
             ("to\u001bken\u001b:SampleVal", secret),

@@ -209,6 +209,8 @@ static class SupportCollectionDiagnosticsTests
                     "Bare ESC or padded CSI cannot conceal a credential in " + JsonSerializer.Serialize(value));
         }
         check(SquadReportClient.CleanControls("to\u001bken a\u001b7b") == "token a7b", "Bare ESC preserves identifier bytes");
+        check(SquadReportClient.CleanControls("\u001b]52;c;SampleVal\nok") == "\nok",
+            "Truncated OSC consumes its payload only through the end of the line");
         foreach (var sep in "=:;,'\"&?/\\ \t")
             check(SquadReportClient.CleanControls("key\u001b" + sep + "value") == "key" + sep + "value",
                 $"Bare ESC preserves delimiter U+{(int)sep:X4}");
@@ -277,6 +279,9 @@ static class SupportCollectionDiagnosticsTests
             "GPU: crash never observed", "DRED: page fault not present", "GPU: crash was not recorded",
             "GPU: crash never occurred", "DRED: page fault not reported", "GPU crash not seen",
             "GPU: 0 crashes", "GPU 0 crash not detected", "DRED: no GPU 0 page fault detected",
+            "GPU crash: not detected", "DRED: page fault: not detected", "GPU crash - not found",
+            "DRED: page fault = not found", "GPU crash, never seen", "GPU crash: no", "GPU crash - none",
+            "DRED: page fault = false", "GPU crash, n/a", "GPU crash false", "GPU crash count: not reported",
             "GPU crash report available", "DX12: GPU crash reporting supported", "DX12: using default adapter" })
         {
             File.WriteAllText(console, config);
@@ -322,6 +327,7 @@ static class SupportCollectionDiagnosticsTests
             "GPU 0 crash detected", "Adapter 0 page fault detected", "Device 0 hung", "GPU #0 crash detected",
             "DRED: no page fault detected; DXGI_ERROR_DEVICE_HUNG", "GPU crash not detected; GPU 0 crash detected",
             "DRED: page fault: false; DX12: GPU crash dump written to logs",
+            "GPU crash: not detected; DXGI_ERROR_DEVICE_HUNG", "DRED: page fault - not found; GPU 0 crash detected",
             "DRED: page fault count: 0; DXGI_ERROR_DEVICE_HUNG", "GPU: no crash detected; GPU crash detected",
             "DRED: no page fault detected\nDX12: GPU crash dump written to logs",
             "DX12: GPU crash dumps enabled; DXGI_ERROR_DEVICE_HUNG", "DX12: GPU crash reporting initialized; GPU crash detected" })

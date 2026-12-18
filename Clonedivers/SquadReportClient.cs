@@ -3218,52 +3218,95 @@ public sealed class SquadReportClient
         return sb.ToString();
     }
 
-    // Require a terminator for control strings: ESC P and ESC _ can also be
-    // stray controls in Password and api_key. '-' and '.' belong to keys.
+    // Truncated OSC titles/clipboard data are private through end of line.
+    // Other control strings need a terminator: ESC P may start Password.
     static readonly Regex TerminalEscape = new(
         @"(?:\x1B\[|\u009B)[0-?]*[ -/]*[@-~]|" +
-        @"(?:\x1B[PX^_\]]|[\u0090\u0098\u009D-\u009F])[^\r\n\x07\x1B\u009C]*(?:\x07|\x1B\\|\u009C)|" +
-        @"\x1B[()*+#%][0-9A-Za-z@]",
+        @"(?:\x1B\]|\u009D)[^\r\n\x07\x1B\u009C]*(?:\x07|\x1B\\|\u009C)?|" +
+        @"(?:\x1B[PX^_]|\u0090|\u0098|\u009E|\u009F)[^\r\n\x07\x1B\u009C]*(?:\x07|\x1B\\|\u009C)|" +
+        @"\x1B[!#$%()*+][\x20-\x2C/]*[0-~]",
         RegexOptions.NonBacktracking);
 
-    // Resolve all short commands in one token together. Prefer the literal
-    // bytes unless dropping command finals is necessary to recover a key.
-    static int ResolveEscapedToken(Span<char> token)
+    // An intermediate can also be a real key character or field delimiter.
+    // Include the entire possible designation in the keep/drop decision.
+    static int EscapeEnd(ReadOnlySpan<char> text, int escape)
     {
-        Span<char> candidate = token.Length <= 256 ? stackalloc char[token.Length] : new char[token.Length];
-        // A letter final can be literal even alongside a cursor command
-        // (e.g. se ESC c ESC 7 ret). Try that spelling before removing letters.
-        foreach (string finals in ShortCommandFinals)
-        {
-            int length = 0;
-            for (int i = 0; i < token.Length; i++)
-            {
-                char c = token[i];
-                if (c == '\x1B') continue;
-                // Once a key is complete ESC = is the assignment itself.
-                if (c is '=' or '>' && IsSecretKeyName(candidate[..length]))
-                {
-                    candidate[..length].CopyTo(token);
-                    return length + StripBareEscapes(token[i..], token[length..]);
-                }
-                if (i == 0 || token[i - 1] != '\x1B' || !finals.Contains(c)) candidate[length++] = c;
-            }
-            if (!IsSecretKeyName(candidate[..length])) continue;
-            candidate[..length].CopyTo(token);
-            return length;
-        }
-        return StripBareEscapes(token, token);
-
-        static int StripBareEscapes(ReadOnlySpan<char> source, Span<char> target)
-        {
-            int length = 0;
-            foreach (char c in source)
-                if (c != '\x1B') target[length++] = c;
-            return length;
-        }
+        int i = escape + 1;
+        while (i < text.Length && text[i] is >= ' ' and <= '/') i++;
+        return i < text.Length && text[i] is >= '0' and <= '~' ? i + 1 : escape + 1;
     }
 
-    static readonly string[] ShortCommandFinals = ["", "78=>", "78cDEHM=>"];
+    // starts[n] is the latest start of a matching n-character prefix. Merge
+    // keep/drop paths after each ESC. Space depends only on the fixed key
+    // list, and the number of combinations never enters the running time.
+    static int FindEscapedSuffix(ReadOnlySpan<char> token, string key, ref int end)
+    {
+        Span<int> starts = stackalloc int[key.Length + 1];
+        Span<int> skipped = stackalloc int[starts.Length];
+        starts.Fill(-1);
+        for (int i = 0; i < end;)
+        {
+            bool optional = token[i] == '\x1B';
+            int next;
+            if (optional)
+            {
+                next = EscapeEnd(token[..end], i);
+                i++;
+                // Preserve the separator if the key is already complete.
+                if (i < end && token[i] is '=' or ':' or '>' or ' ' or '"' or '\'' && starts[^1] >= 0)
+                {
+                    end = i;
+                    break;
+                }
+                starts.CopyTo(skipped);
+            }
+            else
+            {
+                int offset = token[i..end].IndexOf('\x1B');
+                next = offset < 0 ? end : i + offset;
+                // A long literal run (e.g. a hex ID) replaces all prior prefixes.
+                i = Math.Max(i, next - key.Length);
+            }
+            for (; i < next; i++)
+            {
+                starts[0] = i;
+                char current = char.ToLowerInvariant(token[i]);
+                for (int n = key.Length; n > 0; n--)
+                    starts[n] = starts[n - 1] >= 0 && current == char.ToLowerInvariant(key[n - 1]) ? starts[n - 1] : -1;
+            }
+            if (optional)
+                for (int n = 1; n < starts.Length; n++) starts[n] = Math.Max(starts[n], skipped[n]);
+        }
+        return starts[^1];
+    }
+
+    static int ResolveEscapedToken(Span<char> token)
+    {
+        int end = token.Length, start = -1;
+        string? match = null;
+        foreach (var key in SecretKeySuffixes)
+        {
+            int found = FindEscapedSuffix(token, key, ref end);
+            if (found < 0) continue;
+            start = found;
+            match = key;
+        }
+
+        int used = 0, prefix = 0;
+        for (int i = 0; i < end; i++)
+        {
+            if (i == start) prefix = used;
+            if (token[i] != '\x1B') token[used++] = token[i];
+        }
+        if (match != null && !IsSecretKeyName(token[..used]))
+        {
+            match.AsSpan().CopyTo(token[prefix..]);
+            used = prefix + match.Length;
+        }
+        for (int i = end; i < token.Length; i++)
+            if (token[i] != '\x1B') token[used++] = token[i];
+        return used;
+    }
 
     static int StripTerminalEscapes(Span<char> text)
     {
@@ -3295,8 +3338,8 @@ public sealed class SquadReportClient
             while (first > start && IsTokenChar(text[first - 1])) first--;
             text[start..first].CopyTo(text[used..]);
             used += first - start;
-            while (end < text.Length && (IsTokenChar(text[end]) || text[end] == '\x1B' ||
-                (text[end] is '=' or '>' && text[end - 1] == '\x1B'))) end++;
+            while (end < text.Length && (IsTokenChar(text[end]) || text[end] == '\x1B'))
+                end = text[end] == '\x1B' ? EscapeEnd(text, end) : end + 1;
             int length = ResolveEscapedToken(text[first..end]);
             text.Slice(first, length).CopyTo(text[used..]);
             used += length;
