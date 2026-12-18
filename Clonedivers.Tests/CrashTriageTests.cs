@@ -462,6 +462,10 @@ internal static class CrashTriageTests
         {
             string prefix = reportPrefix + join;
             CheckIncident(prefix + verb + " 1 failure", true);
+            CheckIncident(prefix + verb + " a failure", true);
+            CheckIncident(prefix + "later " + verb + " one failure", true);
+            CheckIncident(prefix + verb + " a login failure", false);
+            CheckIncident(prefix + verb + " failures: 0 and login failed", false);
             CheckIncident(prefix + "later " + verb + " failures=1", true);
             CheckIncident(prefix + verb + " 0 timeouts and 1 failure", true);
             CheckIncident(prefix + verb + " 2 timeouts and subsequently reported failures=1", true);
@@ -472,6 +476,18 @@ internal static class CrashTriageTests
         CheckIncident(reportPrefix + " and has reported failures=1", true);
         CheckIncident(reportPrefix + " then detected 0 timeouts and 0 failures", false);
         CheckIncident(reportPrefix + " then detected 0 timeouts and login failed", false);
+        CheckIncident(reportPrefix + " then observed 2 timeouts and reported a failure", true);
+        CheckIncident(reportPrefix + " then reported a failure not detected", false);
+        foreach (string field in new[] { "failures: 0", "failures=0", "failures:\t00", "failures: none" })
+        {
+            string report = reportPrefix + " then reported " + field;
+            CheckIncident(report + " but the network timed out", false);
+            CheckIncident(report + " then auth failed", false);
+            CheckIncident(report + " and then timed out", true);
+            CheckIncident(report + " and login failed; DXGI_ERROR_DEVICE_HUNG", true);
+        }
+        CheckIncident(reportPrefix + " then reported failures: 1 and login failed", true);
+        CheckIncident(reportPrefix + " then reported failures: 0.5 and login failed", true);
 
         foreach (string join in new[] { ", or ", " or ", ", and ", " and " })
         foreach (string qualifier in new[] { "other", "any other", "other GPU" })

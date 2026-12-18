@@ -371,7 +371,7 @@ public static class CrashTriage
     const string CounterField = @"(?:[a-z_][a-z0-9_.-]*[ \t]*[:=][ \t]*[0-9]+|[0-9]+[ \t]+" + ResultNoun + ")";
     const string OutcomeJoin = @"(?:(?:and|but)[ \t]+(?:then[ \t]+)?|then[ \t]+)";
     const string CounterJoin = "(?:" + OutcomeJoin + @"|or[ \t]+)";
-    const string FailureCount = @"(?:failures?\b" + StatusField + @"|[0-9]+[ \t]+failures?\b)";
+    const string FailureCount = @"(?:failures?\b" + StatusField + @"|[0-9]+[ \t]+failures?\b|(?:a|one)[ \t]+failure\b)";
     // Only continue the hang subject through verb modifiers. A new subject
     // ("then the network timed out") ends the report.
     const string VerbModifiers = @"(?>(?:(?:it|was|is|were|are|has|have|had|been|got|became|eventually|later|" +
@@ -413,8 +413,8 @@ public static class CrashTriage
     const string Predicate = Auxiliary + PredicateVerb;
     const string StatusEnd = @"(?=[ \t]*(?:$|\.(?!\d)|[\r\n,;|)\]}!]))";
     const string NegativeScalar = @"(?:0+|false|no|none|null|n/a|off|disabled|zero)";
-    // A new key terminates a value, but not a noun ("page fault detected=true").
-    const string FieldEnd = "(?:" + StatusEnd + @"|(?=[ \t]+[a-z_][a-z0-9_.-]*[ \t]*=))";
+    // A new field or coordinated clause ends a status value ("failures: 0 and login failed").
+    const string FieldEnd = "(?:" + StatusEnd + @"|(?=[ \t]+(?:[a-z_][a-z0-9_.-]*[ \t]*=|" + CounterJoin + ")))";
     const string NegativeValue = NegativeScalar + FieldEnd;
     const string NegatedVerb = Auxiliary + @"(?:not|never)[ \t]+" + PredicateVerb;
     const string IncidentQualifier = @"(?:(?:a|any|other|GPU|DRED|DX12|D3D12|device|" + IndexPrefix + @"[0-9]+)[ \t]+){0,3}";
