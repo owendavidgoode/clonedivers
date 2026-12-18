@@ -15,17 +15,27 @@ public sealed class RecoveryTarget
 
     public static RecoveryTarget? Read(string gameDir, string planPath)
     {
+        try { return ReadForApply(gameDir, planPath); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or NotSupportedException)
+        { return null; }
+    }
+
+    // A fresh plan may replace malformed content, but never bypass link, size or I/O failures.
+    internal static RecoveryTarget? ReadForApply(string gameDir, string planPath)
+    {
+        if (!File.Exists(planPath)) return null;
+        var bytes = FileSafety.ReadMetadata(planPath);
         try
         {
-            if (!File.Exists(planPath)) return null;
-            var plan = JsonSerializer.Deserialize<PlanFile>(FileSafety.ReadMetadata(planPath).Span);
+            var plan = JsonSerializer.Deserialize<PlanFile>(bytes.Span);
             if (plan is null || plan.Format != 2 || !SameGame(gameDir, plan.GameDir)) return null;
+            if (plan.ObservedSteamBuild is { } build && (build.Length == 0 || !build.All(char.IsAsciiDigit))) return null;
             FileSafety.ValidateTargets(plan.TargetFiles);
             return new() { PackVersion = plan.PackVersion, GameBuild = plan.GameBuild, ObservedSteamBuild = plan.ObservedSteamBuild,
                 Options = new(plan.Options ?? new(), StringComparer.OrdinalIgnoreCase), TextureProfile = plan.TextureProfile,
                 TargetActive = plan.TargetActive, Files = plan.TargetFiles.Select(f => f.Clone()).ToList() };
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or ArgumentException or NotSupportedException)
+        catch (Exception ex) when (ex is JsonException or InvalidDataException or ArgumentException or NotSupportedException)
         { return null; }
     }
 

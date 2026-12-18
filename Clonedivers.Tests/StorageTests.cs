@@ -97,7 +97,7 @@ internal static class StorageTests
         var first = await Plan();
         var copy = first.Actions.Single(a => a.Op == PlanOp.Copy);
         using (var failing = new FailingRead(bytes))
-            check(Refuses<IOException>(() => Pack.CopyStaged(failing, copy.To, copy.Size, copy.Sha)) && new FileInfo(copy.To).Length == 3,
+            check(Refuses<IOException>(() => Pack.CopyStaged(failing, copy.To, copy.Size)) && new FileInfo(copy.To).Length == 3,
                 "Mid-stream failure writes only a staged prefix");
         var failed = Apply(first);
         check(failed.Interrupted && failed.VerifiedUtc == null && File.Exists(planPath) && !File.Exists(receipt) &&
@@ -187,6 +187,9 @@ internal static class StorageTests
 
         var prepared = await Plan();
         File.WriteAllText(acf, "\"buildid\" \"203\"");
+        var afterPrompt = await Plan();
+        check(Refuses<IOException>(() => afterPrompt.RequireApprovedBuild("202")) && !File.Exists(planPath) && File.Exists(donor),
+            "A plan sampled after a compatibility prompt must still match the build the user approved");
         check(Refuses<InvalidOperationException>(() => Apply(prepared)) && !File.Exists(planPath) && File.Exists(donor),
             "A build change after approval blocks Apply before writing the plan");
         File.WriteAllText(acf, approved);
@@ -222,10 +225,56 @@ internal static class StorageTests
         }
         finally { Game.IsRunningCheck = running; }
         File.WriteAllText(acf, approved);
-        var result = Apply(await Plan());
+        var ready = await Plan();
+        ready.RequireApprovedBuild("202");
+        var stage = ready.Actions.Single(a => a.Op == PlanOp.Finalize).From;
+        calls = 0;
+        bool denied = false;
+        ApplyResult result;
+        try
+        {
+            Game.IsRunningCheck = () =>
+            {
+                if (++calls == 3)
+                    denied = Refuses<IOException>(() =>
+                    {
+                        using var writer = File.Open(stage, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
+                        writer.Write("damaged"u8);
+                    });
+                return false;
+            };
+            result = Apply(ready);
+        }
+        finally { Game.IsRunningCheck = running; }
+        check(denied && !result.Interrupted && File.ReadAllBytes(target).SequenceEqual(payload) && !File.Exists(stage),
+            "Final game check cannot modify hashed staged bytes and the subsequent rename succeeds");
         check(!result.Interrupted && File.ReadAllBytes(target).SequenceEqual(payload) &&
             InstallReceipt.Load(receipt, game)?.GameBuild == "101" && HashCache.Load(cachePath).Entries.Values.Contains(file.Sha256),
             "Unchanged approved build can recover a pack tested on another build and cache verified bytes");
+
+        var noOp = await Plan();
+        var beforeReceipt = File.ReadAllBytes(receipt);
+        var beforeCache = File.ReadAllBytes(cachePath);
+        var targetStamp = File.GetLastWriteTimeUtc(target);
+        File.WriteAllText(target, "damaged");
+        File.SetLastWriteTimeUtc(target, targetStamp);
+        var rejected = Apply(noOp);
+        check(noOp.IsNoOp && rejected.Interrupted && rejected.VerifiedUtc == null && File.Exists(planPath) &&
+            rejected.Failed.Any(s => s.Contains("SHA-256")) && File.ReadAllBytes(receipt).SequenceEqual(beforeReceipt) &&
+            File.ReadAllBytes(cachePath).SequenceEqual(beforeCache),
+            "A no-op repair rehashes equal-length in-place bytes even when the timestamp is unchanged");
+        File.WriteAllBytes(target, payload);
+
+        foreach (var corrupt in new[] { "", "{", "[]", JsonSerializer.Serialize(new { GameDir = game, ObservedSteamBuild = 42 }),
+            Encoding.UTF8.GetString(saved).Replace("\"202\"", "\"corrupt\"") })
+        {
+            File.WriteAllText(planPath, corrupt);
+            check(RecoveryTarget.Read(game, planPath) == null && Pack.Replay(game, planPath, null, null) == null &&
+                File.ReadAllText(planPath) == corrupt, "Direct replay leaves an unreadable recovery target untouched");
+            check(Apply(await Plan()) is { Interrupted: false, VerifiedUtc: not null } && !File.Exists(planPath) &&
+                InstallReceipt.Load(receipt, game)?.MatchesLayout(game) == true,
+                "Fresh manifest repair replaces a corrupt plan and commits a verified receipt");
+        }
 
         // Append legal whitespace so the only reason for rejection is the byte budget.
         static void Pad(string path, int limit)

@@ -196,7 +196,7 @@ internal static partial class LinuxProgram
             TextureProfile = profile, TargetActive = true, Files = Pack.EffectiveFiles(pack, id => options.GetValueOrDefault(id), profile) });
     }
 
-    static async Task CheckBuildAsync(string? tested)
+    static async Task<string?> CheckBuildAsync(string? tested)
     {
         var actual = SteamAcf.Read(gameDir);
         LinuxInstaller.RequireNoSteamUpdate(gameDir!);
@@ -207,11 +207,12 @@ internal static partial class LinuxProgram
             if (!accepted)
                 throw new OperationCanceledException();
         }
+        return actual?.BuildId;
     }
 
     static async Task Apply(RecoveryTarget target)
     {
-        await CheckBuildAsync(target.GameBuild);
+        var approvedBuild = await CheckBuildAsync(target.GameBuild);
         var last = Stopwatch.StartNew();
         var transfer = new TerminalTransfer();
         var progress = new SyncProgress<(long done, long total, int file, int files)>(p =>
@@ -225,7 +226,7 @@ internal static partial class LinuxProgram
         {
             var summary = $"Pack {target.PackVersion}, textures {target.TextureProfile}.\nDownload {Pack.FormatBytes(plan.BytesToDownload)}, copy {Pack.FormatBytes(plan.BytesToCopy)}, park {plan.ParkCount} files.\nReplaced files are kept in mods_old.";
             return terminal is not null && !yes ? terminal.ConfirmAsync("REVIEW DOWNLOAD", summary, cancellation.Token) : Task.FromResult(Confirm(summary));
-        }, progress, cancellation.Token, preparation);
+        }, progress, cancellation.Token, approvedBuild, preparation);
         if (result.Interrupted) throw new IOException($"Update interrupted: {result.Reason} {string.Join(", ", result.Failed)}. Close the game and run finish.");
         settings.RecordInstall(result);
         settings.Save();

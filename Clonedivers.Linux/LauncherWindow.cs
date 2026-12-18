@@ -257,15 +257,17 @@ internal sealed class LauncherWindow : Window
         Dispatcher.UIThread.Post(async () => { try { result.TrySetResult(await ConfirmAsync(title, body)); } catch (Exception ex) { result.TrySetException(ex); } });
         return result.Task;
     }
-    async Task CheckBuildAsync(string? tested)
+    async Task<string?> CheckBuildAsync(string? tested)
     {
         LinuxInstaller.RequireNoSteamUpdate(gameDir!); var actual = SteamAcf.Read(gameDir)?.BuildId;
         if (tested is null || actual != tested)
             if (!await ConfirmAsync("Game compatibility", $"Your game build: {actual ?? "unknown"}\nPack tested against: {tested ?? "unknown"}\n\nCompatibility with this build is unverified. Continue?")) throw new OperationCanceledException();
+        return actual;
     }
     async Task ApplyTargetAsync(RecoveryTarget target)
     {
-        await CheckBuildAsync(target.GameBuild); progressText.Text = "Checking local files…";
+        var approvedBuild = await CheckBuildAsync(target.GameBuild);
+        progressText.Text = "Checking local files…";
         var watch = Stopwatch.StartNew();
         var reporter = new SyncProgress<(long done, long total, int file, int files)>(p =>
         {
@@ -274,7 +276,7 @@ internal sealed class LauncherWindow : Window
         });
         var token = operationCancellation!.Token;
         var result = await Task.Run(() => LinuxInstaller.ApplyWithConfirmationAsync(gameDir!, target, LinuxInstaller.PlanPathFor(gameDir!), Settings.ReceiptPathFor(gameDir!),
-            plan => ConfirmFromWorker("Apply pack", $"Pack {target.PackVersion}\nDownload: {Pack.FormatBytes(plan.BytesToDownload)}\nLocal copies: {Pack.FormatBytes(plan.BytesToCopy)}\nReplaced files are kept in mods_old for recovery.\n\nContinue?"), reporter, token));
+            plan => ConfirmFromWorker("Apply pack", $"Pack {target.PackVersion}\nDownload: {Pack.FormatBytes(plan.BytesToDownload)}\nLocal copies: {Pack.FormatBytes(plan.BytesToCopy)}\nReplaced files are kept in mods_old for recovery.\n\nContinue?"), reporter, token, approvedBuild));
         if (result.Interrupted) throw new IOException("Update interrupted. Use Finish update. " + result.Reason + " " + string.Join(", ", result.Failed));
         settings.RecordInstall(result); settings.Save(); RefreshRecordingSelection();
         LinuxSupport.Record("installed", $"Pack {result.PackVersion}, texture profile {result.TextureProfile}.");

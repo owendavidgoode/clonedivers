@@ -263,6 +263,40 @@ try
     Check(new FileInfo(Path.Combine(game, "data", empty.Name)).Length == 0 && !File.Exists(planPath), "zero-byte companions finalize and recovery plan clears");
     var receipt = InstallReceipt.Load(receiptPath, game)!;
     Check(receipt.MatchesLayout(game), "successful install writes a matching receipt");
+    var approvedTarget = Target(clone, "clone");
+    approvedTarget.GameBuild = "123";
+    var approvedBuild = SteamAcf.Read(game)!.BuildId;
+    var originalReceipt = File.ReadAllBytes(receiptPath);
+    File.WriteAllText(SteamAcf.AcfPath(game), "\"buildid\" \"88888888\"");
+    try
+    {
+        await LinuxInstaller.ApplyWithConfirmationAsync(game, approvedTarget, planPath, receiptPath,
+            _ => throw new Exception("reached download confirmation on a different build"), null, default, approvedBuild);
+        throw new Exception("accepted a new build while the compatibility prompt was open");
+    }
+    catch (IOException ex)
+    {
+        Check(ex.Message.Contains("changed the game build") && !File.Exists(planPath) &&
+            File.ReadAllBytes(receiptPath).SequenceEqual(originalReceipt), "compatibility approval is bound to the exact build shown");
+    }
+    finally { File.WriteAllText(SteamAcf.AcfPath(game), "\"buildid\" \"25480438\""); }
+
+    var installedClone = Path.Combine(game, "data", clone.Name);
+    var changeInPlace = new SyncProgress<(string phase, long done, long total)>(p =>
+    {
+        if (p.phase.StartsWith("Finishing update")) File.WriteAllBytes(installedClone, new byte[cloneBytes.Length]);
+    });
+    var badRepair = await LinuxInstaller.ApplyWithConfirmationAsync(game, approvedTarget, planPath, receiptPath,
+        _ => Task.FromResult(true), null, default, approvedBuild, changeInPlace);
+    Check(badRepair.Interrupted && badRepair.VerifiedUtc == null && File.Exists(planPath) &&
+        File.ReadAllBytes(receiptPath).SequenceEqual(originalReceipt), "post-inventory in-place corruption prevents a verified Linux receipt");
+    File.WriteAllBytes(installedClone, cloneBytes);
+    File.WriteAllText(planPath, "{");
+    Check(Pack.Replay(game, planPath, null, null) == null, "truncated Linux plan requires a fresh target");
+    var freshRepair = await LinuxInstaller.ApplyWithConfirmationAsync(game, approvedTarget, planPath, receiptPath,
+        _ => Task.FromResult(true), null, default, approvedBuild);
+    Check(!freshRepair.Interrupted && freshRepair.VerifiedUtc != null && !File.Exists(planPath),
+        "fresh Linux repair replaces a corrupt plan on the approved untested build");
     var beforeDecline = server.Requests;
     try { await LinuxInstaller.ApplyAsync(game, Target(empire, "empire"), planPath, receiptPath, _ => false, null, default); throw new Exception("declined install accepted"); }
     catch (OperationCanceledException) { Check(server.Requests == beforeDecline && !File.Exists(planPath), "declining a plan leaves downloads and installed files untouched"); }
@@ -288,7 +322,22 @@ try
     result = Pack.Apply(game, plan, planPath, "empire", null, null, "25480438", new() { ["empire"] = true }, "full", true, receiptPath);
     Check(result.Interrupted && File.Exists(planPath), "game starting during apply preserves a durable recovery target");
     Game.IsRunningCheck = () => false;
-    result = Pack.Replay(game, planPath, null, null, receiptPath)!;
+    observations = 0;
+    var protectedStage = false;
+    Game.IsRunningCheck = () =>
+    {
+        // Replay checks once before Apply, which checks three more times.
+        if (++observations == 4)
+        {
+            var staged = ModFiles.ListStagedFiles(game).Single(p => new FileInfo(p).Length == empireBytes.Length);
+            try { using var writer = File.Open(staged, FileMode.Open, FileAccess.Write, FileShare.ReadWrite); }
+            catch (IOException) { protectedStage = true; }
+        }
+        return false;
+    };
+    try { result = Pack.Replay(game, planPath, null, null, receiptPath)!; }
+    finally { Game.IsRunningCheck = () => false; }
+    Check(protectedStage, "verified Linux staged bytes deny a writer during the last game check");
     Check(!result.Interrupted && File.ReadAllBytes(Path.Combine(game, "data", empire.Name)).SequenceEqual(empireBytes), "interrupted mode change replays to the exact saved Empire target");
     Check(File.ReadAllBytes(Path.Combine(game, Pack.OldFolder, clone.Name)).SequenceEqual(cloneBytes), "mode change keeps replaced Republic bytes for recovery/reuse");
     var requests = server.Requests;

@@ -647,6 +647,11 @@ public sealed record PlanAction(PlanOp Op, string From, string To, string Sha, l
 public sealed class UpdatePlan
 {
     internal string? ObservedSteamBuild { get; init; }
+    internal void RequireApprovedBuild(string? approvedSteamBuild)
+    {
+        if (ObservedSteamBuild != approvedSteamBuild)
+            throw new IOException("Steam changed the game build during preparation. Retry to review compatibility with the new build; installed mods were left untouched.");
+    }
     public bool TargetActive { get; set; } = true;
     public List<PackFile> TargetFiles { get; } = new();
     public List<PlanAction> Actions { get; } = new();
@@ -1286,10 +1291,11 @@ public static class Pack
         FileSafety.RejectLinkedAncestors(gameDir);
         // Both launchers re-plan on recovery. Keep the original observation even when
         // Steam metadata disappeared before that new inventory was taken.
-        TryReadPendingBuild(gameDir, planPath, out var savedBuild);
+        var savedBuild = RecoveryTarget.ReadForApply(gameDir, planPath)?.ObservedSteamBuild;
         if (savedBuild != null && plan.ObservedSteamBuild != null && savedBuild != plan.ObservedSteamBuild)
             throw new InvalidOperationException("The Steam build at preparation differs from the interrupted update.");
         var installedBuild = SteamAcf.CheckForApply(gameDir, savedBuild ?? plan.ObservedSteamBuild);
+        plan.RequireApprovedBuild(installedBuild);
         foreach (var action in plan.Actions) ValidateActionPaths(gameDir, action.Op, action.From, action.To);
         var pf = new PlanFile { PackVersion = packVersion, GameBuild = gameBuild, ObservedSteamBuild = installedBuild, Options = options, TargetFiles = plan.TargetFiles,
             TargetActive = plan.TargetActive, TextureProfile = textureProfile, Verified = verified,
@@ -1312,24 +1318,16 @@ public static class Pack
         return result;
     }
 
-    static bool TryReadPendingBuild(string gameDir, string planPath, out string? build)
-    {
-        build = null;
-        if (!File.Exists(planPath)) return false;
-        using var doc = JsonDocument.Parse(FileSafety.ReadMetadata(planPath));
-        var plan = doc.RootElement;
-        if (!plan.TryGetProperty(nameof(PlanFile.GameDir), out var directory) ||
-            directory.GetString() is not { } saved || !RecoveryTarget.SameGame(saved, gameDir)) return false;
-        if (plan.TryGetProperty(nameof(PlanFile.ObservedSteamBuild), out var observed)) build = observed.GetString();
-        return true;
-    }
-
     public static bool HasPendingUpdate(string? gameDir, string planPath)
     {
         if (ModFiles.HasStagedFiles(gameDir)) return true;
         try
         {
-            return gameDir != null && TryReadPendingBuild(gameDir, planPath, out _);
+            // Legacy action-only plans also signal a pending update, but cannot be replayed.
+            if (gameDir == null || !File.Exists(planPath)) return false;
+            using var doc = JsonDocument.Parse(FileSafety.ReadMetadata(planPath));
+            return doc.RootElement.TryGetProperty(nameof(PlanFile.GameDir), out var directory) &&
+                directory.GetString() is { } saved && RecoveryTarget.SameGame(saved, gameDir);
         }
         catch { return false; }
     }
@@ -1380,9 +1378,8 @@ public static class Pack
             throw new InvalidDataException("Update source is not a managed pack file.");
     }
 
-    internal static void CopyStaged(Stream source, string destination, long size, string sha)
+    internal static void CopyStaged(Stream source, string destination, long size)
     {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         // If interrupted, only a staged file remains. Replay inventories and rehashes it.
         var buffer = new byte[81920];
@@ -1391,10 +1388,8 @@ public static class Pack
         {
             if (count > size - output.Position) throw new IOException("Pack copy exceeds expected size.");
             output.Write(buffer, 0, count);
-            hash.AppendData(buffer, 0, count);
         }
-        if (output.Position != size || !Convert.ToHexString(hash.GetHashAndReset()).Equals(sha, StringComparison.OrdinalIgnoreCase))
-            throw new IOException("Pack copy does not match its expected bytes.");
+        if (output.Position != size) throw new IOException("Pack copy is shorter than expected.");
         output.Flush(flushToDisk: true);
     }
 
@@ -1432,7 +1427,7 @@ public static class Pack
                 case nameof(PlanOp.Copy):
                     Try(a, () => {
                         using var source = File.OpenRead(a.From);
-                        CopyStaged(source, a.To, a.Size, a.Sha);
+                        CopyStaged(source, a.To, a.Size);
                         r.Copied++;
                     });
                     break;
@@ -1444,41 +1439,64 @@ public static class Pack
         if (r.Interrupted) return r;
         if (Game.IsRunning()) { r.Reason = "Helldivers 2 started during the update"; return r; }
 
-        // A move preserves the source timestamp and size even if its content changed
-        // after inventory. Check every staged digest before publishing the first file.
+        // Check the whole batch before publishing any companion. Keep writers out
+        // through the final game/build checks, including on verified no-op repairs.
         var pending = actions.Where(a => a.Op == nameof(PlanOp.Finalize)).ToDictionary(a => Path.GetFullPath(a.To), PlatformPaths.Comparer);
         var verified = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var destination = Path.Combine(gameDir, plan.TargetActive ? ModFiles.DataFolder : ModFiles.OffFolder);
-        foreach (var file in plan.TargetFiles)
+        var held = new Dictionary<string, FileStream>(PlatformPaths.Comparer);
+        try
         {
-            var target = FileSafety.Child(destination, file.Name);
-            if (!pending.Remove(target, out var staged))
+            foreach (var file in plan.TargetFiles)
             {
-                var existing = new FileInfo(target);
-                if (!existing.Exists || existing.Length != file.Size) r.Failed.Add(file.Name + " (missing or changed size)");
-                continue;
+                var target = FileSafety.Child(destination, file.Name);
+                pending.Remove(target, out var staged);
+                try
+                {
+                    if (staged != null)
+                    {
+                        ValidateActionPaths(gameDir, PlanOp.Finalize, staged.From, staged.To);
+                        if (File.Exists(target) || Directory.Exists(target)) throw new IOException("Target is occupied.");
+                    }
+                    else if (!plan.Verified)
+                    {
+                        if (new FileInfo(target).Length != file.Size) throw new IOException("Installed file changed size.");
+                        continue;
+                    }
+                    string path = staged?.From ?? target;
+                    var input = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
+                    held.Add(path, input);
+                    if (input.Length != file.Size) throw new IOException("Pack file changed size.");
+                    var digest = Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
+                    if (!digest.Equals(file.Sha256, StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("Pack file failed SHA-256 verification.");
+                    verified[HashCache.Key(file.Name, file.Size, File.GetLastWriteTimeUtc(input.SafeFileHandle))] = digest;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    r.Failed.Add(file.Name + " (" + ex.Message + ")");
+                    return r;
+                }
             }
-            Try(staged, () =>
-            {
-                if (File.Exists(target) || Directory.Exists(target)) throw new IOException("Target is occupied.");
-                using var input = File.OpenRead(staged.From);
-                if (input.Length != file.Size) throw new IOException("Staged file changed size.");
-                var digest = Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
-                if (!digest.Equals(file.Sha256, StringComparison.OrdinalIgnoreCase))
-                    throw new IOException("Staged file failed SHA-256 verification.");
-                verified[HashCache.Key(file.Name, file.Size, File.GetLastWriteTimeUtc(staged.From))] = digest;
-            });
-        }
-        if (pending.Count != 0) throw new InvalidDataException("Finalization does not match the pack target.");
-        if (r.Interrupted) return r;
-        if (verified.Count != 0 && Game.IsRunning()) { r.Reason = "Helldivers 2 started during verification"; return r; }
-        SteamAcf.CheckForApply(gameDir, plan.ObservedSteamBuild);
+            if (pending.Count != 0) throw new InvalidDataException("Finalization does not match the pack target.");
+            if (held.Count != 0 && Game.IsRunning()) { r.Reason = "Helldivers 2 started during verification"; return r; }
+            SteamAcf.CheckForApply(gameDir, plan.ObservedSteamBuild);
 
-        // Finalizes: a still-occupied target (a locked old file that failed to move) is skipped, never overwritten.
-        foreach (var a in actions.Where(a => a.Op == nameof(PlanOp.Finalize)))
+            foreach (var a in actions.Where(a => a.Op == nameof(PlanOp.Finalize)))
+            {
+                Try(a, () =>
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(a.To)!);
+                    // Windows requires closing the non-shareable handle for the rename.
+                    held[a.From].Dispose();
+                    File.Move(a.From, a.To);
+                });
+                if (r.Interrupted) return r;
+            }
+        }
+        finally
         {
-            Try(a, () => { Directory.CreateDirectory(Path.GetDirectoryName(a.To)!); File.Move(a.From, a.To); });
-            if (r.Interrupted) return r;
+            foreach (var input in held.Values) input.Dispose();
         }
 
         // Success: remember the hashes under the final names, forget the plan, tidy the download folder.
