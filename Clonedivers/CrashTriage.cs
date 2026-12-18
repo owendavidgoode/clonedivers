@@ -381,8 +381,9 @@ public static class CrashTriage
         CountPrefix + PositiveCount + @"[ \t]+timeouts?\b|(?:a|one)[ \t]+timeout\b)(?!" + TimeoutDuration + "))";
     // A separate prose clause ("1 error, login failed") needs its own
     // observation. Named counters can follow a comma directly.
+    const string ErrorSetting = @"[ \t-]+(?:threshold|limit|budget|tolerance)s?\b";
     const string ErrorCount = "(?:error" + CountedField + @"|(?<![,;][ \t]*)(?:" + CountPrefix + PositiveCount +
-        @"[ \t]+errors?\b|(?:an|one)[ \t]+error\b)(?![ \t-]+(?:threshold|limit|budget|tolerance)s?\b))";
+        @"[ \t]+errors?\b|(?:an|one)[ \t]+error\b)(?!" + ErrorSetting + "))";
     const string UnrelatedAction = @"[ \t]+to[ \t]+(?:log[ \t]*in|sign[ \t]*in|authenticate|connect|reach|resolve|upload|download|sync|fetch|send)\b";
     const string PassiveReport = @"(?:[ \t]+(?!(?:and|or|but|then)\b)[a-z0-9_-]+){0,4}[ \t]+" +
         @"(?:was|were|is|are|has[ \t]+been|have[ \t]+been)[ \t]+" + ObservationVerb + @"\b";
@@ -392,18 +393,23 @@ public static class CrashTriage
     // ("then the network timed out") ends the report.
     const string VerbModifiers = @"(?>(?:(?:it|was|is|were|are|has|have|had|been|got|became|eventually|later|" +
         @"subsequently|immediately|soon|finally|unexpectedly|repeatedly|quickly|suddenly|still|already|again|ultimately|shortly)[ \t]+)*)";
-    const string JoinedOutcome = OutcomeJoin + VerbModifiers + HangOutcome + @"\b";
-    // Removing "detected 0 errors" can leave a device index immediately
-    // before the next counter. Use the same index syntax as CountPrefix.
-    const string CounterContext = @"(?<=(?:[,;:]|" + HangSubject + "|" + CounterField + "|" +
-        IndexPrefix + @"[0-9]+)[ \t]*|" + CounterJoin + ")";
+    const string ThresholdName = @"(?:(?:an|the)[ \t]+)?error" + ErrorSetting;
+    const string ThresholdReport = ActiveObservation + ThresholdName + @"[ \t]+" + VerbModifiers;
+    const string JoinedOutcome = OutcomeJoin + VerbModifiers + "(?:" + ThresholdReport + ")?" + HangOutcome + @"\b";
+    // Preserve the position of a removed observation ("detected 0 errors").
+    // A device index by itself supplies no context for a following count.
+    const string OmittedIncident = "\u001f";
+    const string ResultField = "(?:" + ResultNoun + @"[ \t]*[:=][ \t]*[0-9]+|[0-9]+[ \t]+" + ResultNoun + ")";
+    const string CounterContext = @"(?<=(?:[,;:" + OmittedIncident + "]|" + HangSubject + "|" +
+        ResultField + @")[ \t]*|" + CounterJoin + ")";
     const string JoinedCounter = "(?:" + CounterJoin + VerbModifiers + ActiveObservation + "|" +
         CounterContext + CounterJoin + VerbModifiers + ")";
     const string CounterTail = @"(?:[ \t]*[,;]|[ \t]+(?:" + JoinedCounter + HangCount + "|" + JoinedOutcome + "))";
     // Removing zero-valued observations can leave adjacent separators or
     // connectors ("then ... and 1 failure"). Each connector is checked in turn.
     const string CounterSeparator = @"(?:[,;]|[ \t](?=" + CounterJoin + @"))(?=[ \t]*(?:" + JoinedOutcome + "|" +
-        JoinedCounter + CounterJoin + "|(?:" + JoinedCounter + ")?(?:[,;]|" + HangCount + "|" + CounterField + CounterTail + ")))";
+        JoinedCounter + CounterJoin + "|(?:" + JoinedCounter + ")?(?:[,;" + OmittedIncident + "]|" +
+        HangCount + "|" + CounterField + CounterTail + ")))";
     // Keep periods inside decimals and dotted field names, not sentence breaks.
     const string HangDetail = @"(?:[^ \t.,;|!?\r\n]|[ \t](?!" + CounterJoin +
         @")|\.(?=\d)|(?<=\w)\.(?=[a-z_])|" + CounterSeparator + ")";
@@ -411,7 +417,8 @@ public static class CrashTriage
     const string HangFailure = HangSubject + HangDetail + @"{0,80}?\b" +
         @"(?<!(?:\b(?:no|not|never|without|zero)|n['’]t)[ \t]+(?:been[ \t]+)?)" +
         @"(?:(?<!\b" + ZeroCount + @")failures?(?!" + UnrelatedAction + @")|(?<!\bfailures?[ \t]+" + Auxiliary + @")" +
-        @"(?:detected|occurred)(?!(?:[ \t]+(?:a|one|[0-9]+))?[ \t]+failures?" + UnrelatedAction + ")|" +
+        @"(?:detected|occurred)(?!(?:[ \t]+(?:a|one|[0-9]+))?[ \t]+failures?" + UnrelatedAction + ")" +
+        @"(?![ \t]+" + ThresholdName + ")|" +
         TimeoutCount + "|" + ErrorCount + "|" + HangOutcome + @")\b" +
         NotFeature + "(?!" + AbsentPredicate + ")";
     const string GraphicsIncident = @"\b(?:crash(?:es)?|faults?|hangs?(?!" + HangMechanism + @")|hung|oom|" +
@@ -499,11 +506,12 @@ public static class CrashTriage
         "|(?:" + ActiveObservation + @")?(?:(?:an?|one)[ \t]+)?" + IncidentNoun + @"-free)\b";
     // In a recovery summary, errors are inputs when the recovery itself
     // reports zero failures. An explicit observation remains independent.
-    const string RecoveryErrors = @"errors[ \t]*[:=][ \t]*[0-9]+\b(?!\.[0-9])";
+    const string RecoveryField = @"(?:errors[ \t]*[:=][ \t]*[0-9]+\b(?!\.[0-9])|" +
+        @"(?:timeouts?|issues?|problems?)\b(?>" + NegativeStatus + @")\b)";
     const string NoFailures = @"failures?\b" + NegativeStatus + @"\b";
     const string FieldSeparator = @"(?:[ \t]*,[ \t]*|[ \t]+)";
-    const string SuccessfulRecovery = @"(?<=\bhang[ \t-]+recovery(?:[ \t]*:[ \t]*|[ \t]+))(?:" +
-        RecoveryErrors + FieldSeparator + NoFailures + "|" + NoFailures + FieldSeparator + RecoveryErrors + ")";
+    const string SuccessfulRecovery = @"(?<=\bhang[ \t-]+recovery(?:[ \t]*:[ \t]*|[ \t]+))" +
+        "(?:" + RecoveryField + FieldSeparator + ")*" + NoFailures + "(?:" + FieldSeparator + RecoveryField + ")*";
     const string AbsentCount = @"(?:(?:no|none|zero|neither)[ \t]+" + QualifiedIncident + "|" + ZeroIncidents + ")";
     // "Found no issues" already has a verb. A following "and ... were
     // recorded" starts a separate report, unlike "no issues and hangs were recorded".
@@ -524,13 +532,13 @@ public static class CrashTriage
     static readonly Regex NegativePredicate = new(@"\b(?:" + ActiveObservation + ")?" + PredicateSubject + @"\b" + AbsentPredicate,
         RegexOptions.RightToLeft | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    static string WithoutAbsentIncidents(string text) =>
-        NegativePredicate.Replace(NegativePrefix.Replace(text, " "), " ");
+    static string WithoutAbsentIncidents(string text, string replacement = " ") =>
+        NegativePredicate.Replace(NegativePrefix.Replace(text, replacement), replacement);
 
     static bool HasIncident(Regex pattern, string text)
     {
         if (!pattern.IsMatch(text)) return false;
-        string reported = WithoutAbsentIncidents(text);
+        string reported = WithoutAbsentIncidents(text, pattern == VramFaultPattern ? OmittedIncident : " ");
         return ReferenceEquals(text, reported) || pattern.IsMatch(reported);
     }
     static readonly Regex AllocationHResult = new(@"\b0x8007000e\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);

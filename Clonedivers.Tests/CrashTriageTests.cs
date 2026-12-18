@@ -589,7 +589,16 @@ internal static class CrashTriageTests
             CheckIncident(monitor + "a timeout", true);
             CheckIncident(monitor + "0 failures", false);
             CheckIncident(monitor + "login failed", false);
+            string feature = $"GPU hang recovery enabled on {index} and ";
+            CheckIncident(feature + "a timeout occurred during login", false);
+            CheckIncident(feature + "1 error", false);
+            CheckIncident(feature + "reported a timeout", true);
+            CheckIncident(feature + "failed", true);
         }
+        CheckIncident("GPU hang recovery enabled and a timeout occurred during login", false);
+        CheckIncident("GPU hang monitor enabled on adapter 0 detected 0 errors and 1 failure", true);
+        CheckIncident("GPU hang monitor detected 0 errors, adapter=0, failures=1", true);
+        CheckIncident("GPU hang monitor detected 0 errors, adapter=0, failures=0", false);
 
         foreach (string heading in new[] { "GPU hang recovery ", "GPU hang recovery: ", "GPU hang recovery:", "GPU hang recovery :\t" })
         foreach (string separator in new[] { ", ", ",", "\t" })
@@ -603,6 +612,21 @@ internal static class CrashTriageTests
         }
         CheckIncident("GPU hang recovery: reported errors=2, failures=0", true);
         CheckIncident("GPU hang monitor: failures=0, errors=2", true);
+        foreach (var (first, second) in new[] { ("errors=2", "failures=0"), ("failures=0", "errors=2") })
+        foreach (string separator in new[] { ", ", " ", ",\t" })
+        {
+            string Summary(params string[] fields) => "GPU hang recovery: " + string.Join(separator, fields);
+            CheckIncident(Summary(first, "timeouts=0", second), false);
+            CheckIncident(Summary("timeouts=0", first, second), false);
+            CheckIncident(Summary(first, second, "timeouts=0"), false);
+            CheckIncident(Summary(first, "timeouts: 00", second), false);
+            CheckIncident(Summary(first, "timeouts=1", second), true);
+            CheckIncident(Summary(first, "timeouts=0", second) + "; DXGI_ERROR_DEVICE_HUNG", true);
+        }
+        CheckIncident("GPU hang recovery: errors=2, timeouts=0, failures=1", true);
+        CheckIncident("GPU hang recovery: errors=2, timeouts=0, issues=0, failures=0", false);
+        CheckIncident("GPU hang recovery: failures=0, errors=2, timeouts=1", true);
+        CheckIncident("GPU hang recovery reported errors=2, timeouts=0, failures=0", true);
 
         foreach (string setting in new[] { "configured with an error threshold of 5", "using an error limit of 10",
                      "with a 1 error threshold", "configured with one error threshold", "with an error-threshold of 2" })
@@ -612,6 +636,17 @@ internal static class CrashTriageTests
         }
         CheckIncident("GPU hang monitor error threshold exceeded", true);
         CheckIncident("GPU hang monitor configured with an error threshold of 5 and reported an error", true);
+        foreach (string verb in new[] { "reported", "detected", "observed" })
+        {
+            string threshold = reportPrefix + " then " + verb + " an error threshold";
+            CheckIncident(threshold + " was exceeded", true);
+            CheckIncident(threshold + " exceeded", true);
+            CheckIncident(threshold + " has been exceeded", true);
+            CheckIncident(threshold + " was not exceeded", false);
+            CheckIncident(threshold + " was exceeded=false", false);
+            CheckIncident(threshold + " of 5", false);
+            CheckIncident(threshold + " was configured; login failed", false);
+        }
 
         foreach (string join in new[] { ", or ", " or ", ", and ", " and " })
         foreach (string qualifier in new[] { "other", "any other", "other GPU" })
