@@ -189,16 +189,41 @@ internal static class AccountSyncTests
         var locked = Directory.CreateDirectory(Path.Combine(snapshots, "clonedivers-sync-" + id));
         foreach (var file in files.Take(3)) File.Copy(Path.Combine(stage, file), Path.Combine(locked.FullName, file));
         var recovery = Path.Combine(snapshots, "clonedivers-restore-" + id);
+        foreach (var file in files)
+        {
+            using var reader = File.Open(Path.Combine(target, file), FileMode.Open, FileAccess.Read, FileShare.Read);
+            bool busy = false;
+            try { await HellForgeAccountSync.PromoteAsync(root, locked.FullName, Verify, default); }
+            catch (IOException e) { busy = e.Message == HellForgeAccountSync.CaptureBusy; }
+            check(busy && !Directory.Exists(recovery) && !Directory.Exists(Path.Combine(locked.FullName, "previous-snapshot")) &&
+                !Directory.EnumerateFileSystemEntries(target, "*.sync-tmp").Any() &&
+                files.All(f => File.ReadAllText(Path.Combine(target, f)) == "previous:" + f),
+                "a shared reader of " + file + " blocks publication before backup or replacement, without recovery");
+        }
+        // Force a real rollback failure separately. File.Copy carries the read-only attribute
+        // onto the first replacement, then a blocked second file forces rollback over it.
         bool warned = false;
-        using (File.Open(Path.Combine(target, "seal.json"), FileMode.Open, FileAccess.Read, FileShare.Read))
+        var first = Path.Combine(target, files[0]);
+        var source = Path.Combine(locked.FullName, files[0]);
+        var obstruction = Path.Combine(target, files[1] + ".sync-tmp");
+        Directory.CreateDirectory(obstruction);
+        File.SetAttributes(source, FileAttributes.ReadOnly);
+        try
         {
             try { await HellForgeAccountSync.PromoteAsync(root, locked.FullName, Verify, default); }
             catch (IOException e) { warned = e.Message.Contains(recovery); }
+        }
+        finally
+        {
+            File.SetAttributes(source, FileAttributes.Normal);
+            File.SetAttributes(first, FileAttributes.Normal);
+            Directory.Delete(obstruction);
         }
         HellForgeAccountSync.CleanAttempts(snapshots, Path.Combine(root, "logs"), locked.Name, 0);
         check(warned && !Directory.Exists(locked.FullName) &&
             files.All(f => File.ReadAllText(Path.Combine(recovery, f)) == "previous:" + f),
             "failed rollback keeps the previous snapshot outside disposable staging and reports its path");
+        if (warned) File.Copy(Path.Combine(recovery, files[0]), first, true);
         var next = Path.Combine(snapshots, "clonedivers-sync-next"); Directory.CreateDirectory(next);
         foreach (var file in files.Take(3)) File.Copy(Path.Combine(stage, file), Path.Combine(next, file));
         var updates = new List<HellForgeAccountSync.Update>();

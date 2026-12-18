@@ -546,28 +546,48 @@ public static class HellForgeAccountSync
         ct.ThrowIfCancellationRequested();
         var target = FileSafety.Child(parent, HellForgeAccount.Profile);
         var backup = FileSafety.Child(stage, "previous-snapshot");
+        try { PublishSnapshot(stage, target, backup, verifiedHashes); }
+        catch (Exception e) when (e is UnauthorizedAccessException || e is IOException io && HellForgeAccount.IsSharingViolation(io))
+        { throw new IOException(CaptureBusy, e); }
+    }
+
+    static void PublishSnapshot(string stage, string target, string backup, Dictionary<string, string> verifiedHashes)
+    {
         Directory.CreateDirectory(target);
+        // A shared reader permits backup but can block replacement. Check all four before changing any.
+        foreach (var file in SnapshotFiles)
+        {
+            var old = FileSafety.Child(target, file);
+            if (File.Exists(old)) File.Open(old, FileMode.Open, FileAccess.ReadWrite, FileShare.None).Dispose();
+        }
         Directory.CreateDirectory(backup);
         foreach (var file in SnapshotFiles)
         {
             var old = FileSafety.Child(target, file);
             if (File.Exists(old)) File.Copy(old, FileSafety.Child(backup, file), false);
         }
+        int replaced = 0;
         try
         {
             foreach (var file in SnapshotFiles)
             {
                 var temporary = FileSafety.Child(target, file + ".sync-tmp");
-                File.Copy(FileSafety.Child(stage, file), temporary, true);
-                if (Hash(temporary) != verifiedHashes[file]) throw new InvalidDataException("The capture changed before installation. Sync again.");
-                File.Move(temporary, FileSafety.Child(target, file), true);
+                try
+                {
+                    File.Copy(FileSafety.Child(stage, file), temporary, true);
+                    if (Hash(temporary) != verifiedHashes[file]) throw new InvalidDataException("The capture changed before installation. Sync again.");
+                    File.Move(temporary, FileSafety.Child(target, file), true);
+                    replaced++;
+                }
+                finally { if (File.Exists(temporary)) File.Delete(temporary); }
             }
         }
         catch (Exception writeError)
         {
             try
             {
-                foreach (var file in SnapshotFiles)
+                // A reader can arrive after the probe. Never roll back an untouched, locked target.
+                foreach (var file in SnapshotFiles.Take(replaced))
                 {
                     var old = FileSafety.Child(backup, file);
                     if (File.Exists(old)) File.Copy(old, FileSafety.Child(target, file), true);
@@ -577,7 +597,7 @@ public static class HellForgeAccountSync
             catch (Exception restoreError)
             {
                 // Never prune the only rollback copy if restoring it failed.
-                var recovery = FileSafety.Child(parent, "clonedivers-restore-" + name[StagePrefix.Length..]);
+                var recovery = FileSafety.Child(Path.GetDirectoryName(stage)!, "clonedivers-restore-" + Path.GetFileName(stage)[StagePrefix.Length..]);
                 Directory.Move(backup, recovery);
                 throw new IOException("Account snapshot restore needs attention. Backup: " + recovery,
                     new AggregateException(writeError, restoreError));

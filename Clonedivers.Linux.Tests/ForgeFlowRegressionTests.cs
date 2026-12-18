@@ -126,6 +126,26 @@ internal static class ForgeFlowRegressionTests
         _ = host.GetHomeState();
         await host.TriggerPrimaryActionAsync();
         check(connection.Imports == 1 && connection.Managers == 0, "Linux Home still imports a verified capture once");
+
+        connection.Account = new(false, false, "Missing capture");
+        await player.RefreshAsync();
+        check(host.GetHomeState().PrimaryActionLabel == "SYNC ACCOUNT", "Home offers sync before the new seal arrives");
+        var reads = connection.StatusReads;
+        connection.Account = new(true, false, "Sealed between Home polls");
+        await host.TriggerPrimaryActionAsync();
+        check(connection.StatusReads == reads + 2 && connection.Imports == 2 && connection.Managers == 0 &&
+            connection.Selections == 0 && player.CanLaunch, "Home discovers and confirms a new capture without reopening HellForge");
+
+        connection.OnSelect = () => ((CancellationTokenSource)typeof(LinuxForgeHost).GetField("workCts", fields)!.GetValue(host)!).Cancel();
+        await host.SyncAccountFromSettingsAsync();
+        check(host.GetHomeState().ToastNotice?.StartsWith("Operation cancelled") == true, "cancelled sync reports cancellation");
+        connection.StatusGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var next = host.OpenManagerAsync();
+        check(!next.IsCompleted && host.GetHomeState().ToastNotice == null, "a new operation clears cancellation before status completes");
+        connection.StatusGate.SetResult();
+        await next;
+        check(connection.Managers == 1 && player.CanLaunch && host.GetHomeState().ToastNotice == null,
+            "a successful operation without a success toast leaves no stale cancellation");
     }
 
     static async Task ImportedAccountExplicitResync(Action<bool, string> check)

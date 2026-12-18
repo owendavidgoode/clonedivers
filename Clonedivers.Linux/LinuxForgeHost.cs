@@ -356,7 +356,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
             preferences.InstallRoot = await Task.Run(() => LinuxForgeBootstrap.StartupRoot(preferences.InstallRoot), ct);
             if (preferences.InstallRoot != null) await ConnectAsync(ct);
             else ScheduleSizeEstimate();
-        });
+        }, preserveNotice: true); // Keep the initial hardware recommendation visible.
         if (disposed) return;
         if (player != null)
         {
@@ -426,9 +426,10 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
         });
     }
 
-    async Task RunOpAsync(Func<CancellationToken, Task> action)
+    async Task RunOpAsync(Func<CancellationToken, Task> action, bool preserveNotice = false)
     {
         if (disposed || operations.Busy || preview) return;
+        if (!preserveNotice) toastNotice = null;
         failureDetail = null;
         workCts = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         try
@@ -845,8 +846,8 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
                         requestAttention?.Invoke();
                     }
                     break;
-                case ForgeAction.Import: await FinishAccountAsync(ct, importOnly: true); break;
-                case ForgeAction.Sync: await FinishAccountAsync(ct); break;
+                case ForgeAction.Import:
+                case ForgeAction.Sync: await FinishAccountAsync(ct, action); break;
                 case ForgeAction.Refresh:
                     if (player == null) await ConnectAsync(ct);
                     else await RefreshPlayerAsync(background: false);
@@ -998,13 +999,14 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
         }
     }
 
-    async Task FinishAccountAsync(CancellationToken ct, bool explicitResync = false, bool importOnly = false)
+    async Task FinishAccountAsync(CancellationToken ct, ForgeAction action = ForgeAction.Prepare, bool explicitResync = false)
     {
         if (player == null) return;
         ct.ThrowIfCancellationRequested();
-        // A capture can finish between the last poll and a Settings click.
-        if (explicitResync && !player.RequestedAccountSync && player.State?.Account is not { Captured: true, Imported: false })
+        // Home and Settings can be a poll behind. Preparation already ends with a status read.
+        if (action == ForgeAction.Sync && !player.RequestedAccountSync && player.State?.Account is not { Captured: true, Imported: false })
             await player.RefreshAsync(ct, allowImport: false);
+        ct.ThrowIfCancellationRequested();
         if (player.SessionActive || IsGameProcessRunning())
             throw new InvalidOperationException(AccountSyncTracker.CloseForImport);
         if (player.State?.Account is { Captured: true, Imported: false })
@@ -1013,7 +1015,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
             toastNotice = player.State?.Account?.Message;
             if (player.State?.Account?.Imported == true) UiSoundEffects.PlayCompletion();
         }
-        else if (!importOnly && (explicitResync || player.State?.Account?.Imported != true))
+        else if (action != ForgeAction.Import && (explicitResync || player.State?.Account?.Imported != true))
         {
             SetProgress(new("Starting HD2 sync", "Selecting your Forge profile and opening Account sync…", IsIndeterminate: true));
             await player.BeginAccountSyncAsync(ct);
@@ -1191,7 +1193,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
     public async Task SyncAccountFromSettingsAsync()
     {
         if (preview || operations.Busy || player == null) return;
-        await RunOpAsync(ct => FinishAccountAsync(ct, explicitResync: true));
+        await RunOpAsync(ct => FinishAccountAsync(ct, ForgeAction.Sync, explicitResync: true));
     }
 
     public Task CheckUpdatesAsync() => CheckUpdatesCoreAsync(interactive: true);

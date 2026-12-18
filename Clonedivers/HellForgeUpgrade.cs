@@ -358,11 +358,9 @@ internal static partial class HellForgeSetup
         var record = UpgradeRecord(root, cache);
         using var lease = LockUpgrade(record);
         var intent = ReadUpgrade(root, record) ?? throw new InvalidDataException("Missing Forge upgrade recovery record.");
-        previousArtifact ??= intent.PreviousVersion != null
-            ? PreviousInstallerFor(intent.PreviousVersion)
-            : intent.PreviousInstaller.EndsWith(PreviousInstaller030.Sha256 + ".exe", StringComparison.OrdinalIgnoreCase)
-                ? PreviousInstaller030
-                : PreviousInstaller040;
+        var restore030 = intent.PreviousVersion != null ? Is030(intent.PreviousVersion)
+            : intent.PreviousInstaller.EndsWith(PreviousInstaller030.Sha256 + ".exe", StringComparison.OrdinalIgnoreCase);
+        previousArtifact ??= restore030 ? PreviousInstaller030 : PreviousInstaller040;
         var expectedInstaller = Path.Combine(cache, "HellForge-Setup-" + previousArtifact.Sha256 + ".exe");
         if (intent.State != "pending" || intent.PreviousInstaller != expectedInstaller ||
             Path.GetDirectoryName(Path.GetFullPath(intent.Backup)) != Path.Combine(cache, "backups"))
@@ -382,7 +380,7 @@ internal static partial class HellForgeSetup
         await RestoreOriginalModListAsync(root, intent.Backup, intent.ModListSha256);
         await VerifyProtected(root, files, CancellationToken.None);
         var restored = await status(CancellationToken.None);
-        if (!MatchesPreviousRuntime(restored) || intent.PreviousVersion != null && Is030(intent.PreviousVersion) != Is030(restored.Version))
+        if (!MatchesPreviousRuntime(restored) || restore030 != Is030(restored.Version))
             throw new IOException("Previous Forge version was not restored.");
         SaveUpgrade(record, intent with { State = "restored" });
     }

@@ -934,6 +934,12 @@ static class ForgeClarityTests
         void Put(string field, object? value) => typeof(WindowsForgeHost).GetField(field, Members)!.SetValue(host, value);
         Put("lastStatus", status);
         Put("refreshing", true); // No background discovery after the fixture exits.
+        Task RunWork(Func<CancellationToken, Task> work) =>
+            (Task)typeof(WindowsForgeHost).GetMethod("RunWorkAsync", Members)!.Invoke(host, [work])!;
+        await RunWork(_ => throw new OperationCanceledException());
+        check(host.GetHomeState().ToastNotice?.StartsWith("Operation cancelled") == true, "Windows reports a cancelled operation");
+        await RunWork(_ => Task.CompletedTask);
+        check(host.GetHomeState().ToastNotice == null, "successful Windows retry clears cancellation without a replacement toast");
         var visibility = new List<bool>();
         host.SetupVisibilityChanged += visibility.Add;
         Put("lastStatus", status with { RecoveryProblem = "Interrupted pack" });

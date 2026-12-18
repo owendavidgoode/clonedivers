@@ -1265,7 +1265,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         var pending = refreshCompletion?.Task ?? Task.CompletedTask;
         workCts = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         working = true;
-        lastError = failureDetail = operationFailure = null;
+        lastError = failureDetail = operationFailure = toastNotice = null;
         lastAccountFingerprint = null;
         Power.KeepAwake(true);
         SetProgress(new("Working…", "Please wait while this step finishes.", IsIndeterminate: true, CanCancel: false));
@@ -1745,6 +1745,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
     async Task EnterSetupAsync(bool accountOnly, bool importOnly = false)
     {
         if (working || setupBusy || disposed) return;
+        toastNotice = null;
         AdvanceSetup();
         syncOnly = accountOnly;
         setupDrives = syncOnly ? [] : LocalDriveCatalog.EnumerateLocalDrives();

@@ -699,7 +699,6 @@ internal sealed class HellForgeSetupForm : Form
             retryImport = false;
             step = WizardStep.PackAndReady;
             detail.Text = "";
-            progress.Visible = false;
             busy = false;
             await RunStep4PackAsync(allowDownload: false);
         }
