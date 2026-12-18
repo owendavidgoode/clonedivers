@@ -442,7 +442,8 @@ public static class CrashTriage
     const string IncidentType = "(?:" + IncidentNoun + "|PageFaultVA|hung|oom|" + MemoryFailure + "|" +
         VideoMemoryFailure + "|" + DeviceFailure + "|" + GraphicsError + "|" + AllocationError + @"|failed|removed)";
     const string IncidentName = IncidentType + @"(?:[ \t]+errors?)?";
-    const string IndexPrefix = @"\b(?:gpu|adapter|device|card|node|queue|engine|display|index|slot|id)" + IndexSeparator;
+    const string IndexLabel = @"\b(?:gpu|adapter|device|card|node|queue|engine|display|index|slot|id)";
+    const string IndexPrefix = IndexLabel + IndexSeparator;
     const string ObservationVerb = @"(?:detected|found|observed|recorded|reported)";
     const string ActiveObservation = "(?:" + ObservationVerb + @"|saw)[ \t]+";
     const string NegatedObservation = @"(?:not|never|[a-z]+n['’]t)[ \t]+(?:" + ObservationVerb +
@@ -451,19 +452,21 @@ public static class CrashTriage
     const string PredicateVerb = "(?:" + IncidentVerb + "|" + CaptureVerb + ")";
     // Occurrences take "has occurred", unlike passive "has been detected".
     const string Perfect = @"(?:has|have|had)";
+    const string DoAuxiliary = @"(?:do|does|did)";
     const string PerfectOccurrence = Perfect + @"[ \t]+(?:(?:already|just|now|since|recently)[ \t]+)?occurred";
-    const string IncidentPredicate = "(?:" + Auxiliary + IncidentVerb + "|" + PerfectOccurrence + ")";
+    const string IncidentPredicate = "(?:" + Auxiliary + IncidentVerb + "|" + PerfectOccurrence + "|" + DoAuxiliary + @"[ \t]+occur)";
     const string Predicate = "(?:" + IncidentPredicate + "|" + Auxiliary + CaptureVerb + ")";
     const string StatusEnd = @"(?=[ \t]*(?:$|\.(?!\d)|[\r\n,;|)\]}!]))";
     const string NegativeScalar = @"(?:0+|false|no|none|null|n/a|off|disabled|zero)";
     // A new field or coordinated clause ends a status value ("failures: 0 and login failed").
     const string FieldEnd = "(?:" + StatusEnd + @"|(?=[ \t]+(?:[a-z_][a-z0-9_.-]*[ \t]*=|" + CounterJoin + ")))";
     const string NegativeValue = NegativeScalar + FieldEnd;
-    const string NegativePerfect = Perfect + @"(?:[ \t]+(?:not|never)|n['’]t)[ \t]+(?:yet[ \t]+)?";
+    const string AuxiliaryNegation = @"(?:[ \t]+(?:not|never)|n['’]t)[ \t]+(?:yet[ \t]+)?";
     const string NegatedVerb = "(?:" + Auxiliary + @"(?:not|never)[ \t]+" + PredicateVerb + "|" +
-        NegativePerfect + @"(?:occurred|been[ \t]+" + PredicateVerb + "))";
-    const string IncidentQualifier = @"(?:(?:an?|any|other|fatal|critical|severe|unrecoverable|" +
-        @"GPU|DRED|DX12|D3D12|device|" + IndexPrefix + @"[0-9]+)[ \t]+){0,3}";
+        Perfect + AuxiliaryNegation + @"(?:occurred|been[ \t]+" + PredicateVerb + ")|" +
+        DoAuxiliary + AuxiliaryNegation + "occur)";
+    const string IncidentModifier = @"(?:an?|any|other|fatal|critical|severe|unrecoverable|GPU|DRED|DX12|D3D12|device)[ \t]+";
+    const string IncidentQualifier = "(?:" + IncidentModifier + "|" + IndexPrefix + @"[0-9]+[ \t]+){0,3}";
     // Each noun in a shared observation may name its own device.
     const string IncidentLocation = @"(?<location>[ \t]+" + HardwareLocation + @")?";
     const string LocatedIncident = IncidentName + @"\b" + IncidentLocation;
@@ -524,9 +527,12 @@ public static class CrashTriage
         IncidentQualifier + LocatedPlural + "(?:" + SharedOccurrence + @"|(?=[ \t]+" + PluralAuxiliary + SharedObservation + ")))";
     const string NounSeries = @"(?:,[ \t]*" + ListedNoun + ")+" + And + NoNewCount + SeriesEnd;
     // A shared plural verb can be implicit in "no errors and hangs detected".
-    // A new qualified subject or a comma before "and" still separates clauses.
-    const string SharedPair = @"[ \t]+and[ \t]+" + NoNewCount + "(?:" + JoinedNoun + @"(?=[ \t]+" + PluralAuxiliary + SharedObservation +
-        ")|" + PluralNoun + SharedOccurrence + "|" + LocatedPlural + @"(?=[ \t]+" + SharedObservation + "))";
+    // A category such as DRED can share "have occurred". An explicit
+    // device index or a comma before "and" still separates the clauses.
+    const string SharedPair = @"[ \t]+and[ \t]+" + NoNewCount + "(?:" +
+        JoinedNoun + @"(?=[ \t]+" + PluralAuxiliary + SharedObservation + ")|" +
+        @"(?<location>(?:" + IncidentModifier + "){1,3})?" + PluralNoun + SharedOccurrence + "|" +
+        LocatedPlural + @"(?=[ \t]+" + SharedObservation + "))";
     // "0 errors and a failure" introduces a new count after the zero.
     const string AdditionalIncident = And + NoNewCount + @"(?!failed\b)" + JoinedNoun + @"(?![ \t]+" + Predicate + @"\b)";
     // The same final conjunction rules apply with or without a comma list.
@@ -562,11 +568,13 @@ public static class CrashTriage
     // recorded" starts a separate report, unlike "no issues and hangs were recorded".
     const string AbsentSubject = "(?:" + AbsentCount + @"|(?:without|not|never)[ \t]+" +
         QualifiedIncident + ")(?:" + NounSeries + "|" + SharedPair + ")?";
-    // Strip the passive action and its observation together. Retain the
-    // source ("by the GPU") as context for independent evidence on the line.
-    const string SourceWord = @"(?!(?:and|or|nor|but|then)\b)[a-z0-9_-]+(?:\.[a-z0-9_-]+)*";
+    // Retain hardware context, but don't rescan a filename like "hang.sys"
+    // as an independent incident after removing the passive observation.
+    const string SourceFile = @"(?:""[^""\r\n]+""|'[^'\r\n]+'|[a-z0-9_-]+(?:\.[a-z0-9_-]+)+)";
+    const string SourceWord = @"(?:[ \t]+" + SourceFile + @"|(?<location>[ \t]+(?!(?:and|or|nor|but|then)\b)(?:" +
+        IndexLabel + "(?:" + IndexSeparator + @"|#)[0-9]+\b|[a-z0-9_-]+)))";
     const string AbsentImpact = @"[ \t]+" + Auxiliary + ImpactVerb + @"[ \t]+by\b" +
-        @"(?:(?<location>(?:[ \t]+" + SourceWord + @"){1,4})[ \t]+" + IncidentPredicate + @"\b)?";
+        "(?:" + SourceWord + @"{1,4}[ \t]+" + IncidentPredicate + @"\b)?";
     const string AbsentList = "(?:" + ActiveObservation + AbsentCount + "|" + NegatedObservation + QualifiedIncident +
         "|" + AbsentSubject + ")(?:" + ClosedList + ")?(?:" +
         ListEnd + @"|(?<!\b" + ResultNoun + @"),[ \t]*" + ListedNoun +

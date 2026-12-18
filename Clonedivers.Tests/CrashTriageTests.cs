@@ -720,7 +720,9 @@ internal static class CrashTriageTests
             CheckIncident("GPU: " + summary + ", but a page fault caused a reset", true);
         }
         CheckIncident("GPU: no crashes or hangs have been caused by the driver", false);
-        foreach (string driver in new[] { "nvlddmkm.sys", "the amdkmdag.sys driver", "vendor-gpu.31.0.1.dll" })
+        foreach (string driver in new[] { "nvlddmkm.sys", "the amdkmdag.sys driver", "vendor-gpu.31.0.1.dll",
+                     "GPU #0", "GPU#1", "adapter #12", "device=#2", "\"nvlddmkm.sys\"", "'amdkmdag.sys'",
+                     "the \"vendor display.31.0.dll\" driver", "\"C:\\Program Files\\GPU\\display.sys\"" })
         {
             string summary = $"GPU hang monitor: no hangs caused by {driver} were detected";
             CheckIncident(summary, false);
@@ -729,6 +731,13 @@ internal static class CrashTriageTests
             CheckIncident($"GPU hang monitor: no crashes or hangs triggered by {driver} have been detected", false);
         }
         CheckIncident("GPU hang monitor: no hangs caused by nvlddmkm.sys. GPU crash detected", true);
+        CheckIncident("No hangs caused by GPU #0 were detected; page fault on adapter 1", true);
+        CheckIncident("GPU hang monitor: no hangs caused by \"driver.sys\". GPU hang watchdog triggered", true);
+        CheckIncident("GPU hang monitor: no hangs caused by \"C:\\Drivers\\crash.dll\" were detected", false);
+        CheckIncident("GPU hang monitor: no hangs caused by 'hang.sys' were detected", false);
+        CheckIncident("GPU hang monitor: no hangs caused by crash.dll were detected", false);
+        CheckIncident("GPU hang monitor: no hangs caused by crash.dll were detected; GPU crash detected", true);
+        CheckIncident("GPU hang monitor: no hangs caused by GPU #0 and a fatal page fault was detected", true);
         CheckIncident("GPU hang monitor: no hangs caused by nvlddmkm.sys and a page fault was detected", true);
         CheckIncident("GPU hang monitor: no crashes or hangs were triggered by the driver", false);
         CheckIncident("No crashes or hangs caused by the GPU were detected; page fault on adapter 1", true);
@@ -753,13 +762,19 @@ internal static class CrashTriageTests
         CheckIncident("GPU: no crash on GPU 0, and a fatal page fault on GPU 1 has been detected", true);
         CheckIncident("GPU: no crash on GPU 0, and a fatal page fault on GPU 1 has occurred", true);
         foreach (string negative in new[] { "has not occurred", "hasn't occurred", "has not yet occurred",
-                     "had never occurred", "hadn’t occurred" })
+                     "had never occurred", "hadn’t occurred", "did not occur", "didn't occur", "didn’t occur",
+                     "does not occur", "doesn't occur" })
         {
             CheckIncident("GPU: a crash " + negative, false);
             CheckIncident("GPU: a crash or page fault " + negative, false);
             CheckIncident("GPU: no crash on GPU 0, and a page fault on GPU 1 " + negative, false);
             CheckIncident("GPU: 1 crash on GPU 0 and a page fault on GPU 1 " + negative, true);
         }
+        CheckIncident("GPU: crashes and hangs do not occur", false);
+        CheckIncident("GPU: crashes on GPU 0 and hangs on GPU 1 didn't occur", false);
+        CheckIncident("GPU: a crash didn't occur, but a GPU hang was detected", true);
+        CheckIncident("GPU: a crash did occur", true);
+        CheckIncident("GPU: no crashes on GPU 0, and page faults on GPU 1 did occur", true);
         foreach (string join in new[] { " and ", ", and " })
         {
             string faults = $"GPU: no crashes on GPU 0{join}page faults on GPU 1 ";
@@ -772,6 +787,19 @@ internal static class CrashTriageTests
             CheckIncident(faults + "haven't occurred; DXGI_ERROR_DEVICE_RESET", true);
         }
         CheckIncident("GPU: no crashes and hangs have occurred", false);
+        foreach (string qualifier in new[] { "DRED", "GPU", "DX12", "critical GPU" })
+        {
+            string pair = $"GPU: no crashes and {qualifier} page faults have occurred";
+            CheckIncident(pair, false);
+            CheckIncident(pair + " count=0", false);
+            CheckIncident(pair + " count=1", true);
+            CheckIncident(pair + "; DXGI_ERROR_DEVICE_REMOVED", true);
+            CheckIncident($"GPU: no crashes, and {qualifier} page faults have occurred", true);
+            CheckIncident($"GPU: no crashes and {qualifier} page faults on GPU 1 have occurred", true);
+        }
+        CheckIncident("GPU: no crashes on GPU 0 and GPU 1 page faults have occurred", true);
+        CheckIncident("No crashes and DRED page faults have occurred; a crash was detected", true);
+        CheckIncident("No crashes and DRED page faults have occurred; no crash was detected", false);
         CheckIncident("GPU hang monitor: no crashes or hangs have occurred", false);
         CheckIncident("GPU: no crashes, hangs, and page faults have occurred", false);
         CheckIncident("GPU: no crashes, hangs, and DRED page faults have occurred", false);
