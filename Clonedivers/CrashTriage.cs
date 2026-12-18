@@ -362,15 +362,16 @@ public static class CrashTriage
     const string Auxiliary = @"(?:(?:was|is|has[ \t]+been)[ \t]+|" + PluralAuxiliary + ")?";
     const string CaptureVerb = @"(?:written|saved|created|captured|generated)";
     const string DumpCaptured = @"\bcrash[ \t-]+(?:dumps?|reports?)[ \t:=]+" + Auxiliary + CaptureVerb + @"\b";
-    // A bare "on" can introduce a location ("on adapter 0 failed"). A duration
-    // is a setting only if the value ends there ("60s expired" is a failure).
-    const string HangDuration = @"[0-9]+(?:\.[0-9]+)?(?:[ \t]*(?:ms|msecs?|milliseconds?|s|secs?|seconds?|m|mins?|minutes?))?";
-    const string HangState = @"(?:(?:set|true|false|off|disabled|" + FeatureState + @")\b|" +
-        "on" + StatusEnd + "|" + HangDuration + FieldEnd + ")";
-    const string HangSetting = @"[ \t-]+(?:recovery|timeout|monitor(?:ing)?|watchdog|prevention|protection)" +
-        @"(?:[ \t-]+(?:mode|policy|interval|timeout))?(?:[ \t]*[:=][ \t]*on" + FieldEnd +
-        @"|[ \t:=-]+(?:on[ \t]+" + IndexPrefix + @"[0-9]+[ \t]+)?" + Auxiliary + HangState + ")";
-    const string GraphicsIncident = @"\b(?:crash(?:es)?|faults?|hangs?(?!" + HangSetting + @")|hung|oom|" +
+    // A mechanism name alone describes a feature. Require a reported outcome
+    // in the same clause, allowing intervening fields such as "adapter=0".
+    const string HangMechanism = @"[ \t-]+(?:(?:recover|polic)(?:y|ies)|" +
+        @"(?:timeout|monitor(?:ing)?|watchdog|prevention|protection|threshold|limit|interval|check)s?)\b";
+    const string HangSubject = @"\bhangs?" + HangMechanism;
+    const string HangFailure = HangSubject + @"[^,;|\r\n]{0,80}?\b" +
+        @"(?<!(?:\b(?:no|not|never|without|zero)|n['’]t)[ \t]+(?:been[ \t]+)?)" +
+        @"(?:(?<!\b" + ZeroCount + @")failures?|failed|expired|timed[ \t-]+out|exceeded|triggered|tripped|elapsed|unresponsive|aborted)\b" +
+        NotFeature + "(?!" + AbsentPredicate + ")";
+    const string GraphicsIncident = @"\b(?:crash(?:es)?|faults?|hangs?(?!" + HangMechanism + @")|hung|oom|" +
         MemoryFailure + @")\b" + NotFeature;
     // Suppress only the absent incident, not independent evidence in the same
     // line. In particular a zero counter must not hide a later device error.
@@ -392,8 +393,9 @@ public static class CrashTriage
     const string QualifiedIncident = IncidentQualifier + IncidentName + @"\b";
     // An index or assigned zero belongs to the preceding field. A section
     // header can introduce a count ("GPU: 0 crashes"), never a count of a bare HRESULT.
-    const string ZeroIncidents = @"(?:(?<![.#]|[:=][ \t]*|" + IndexPrefix + @")|(?<=\b(?:GPU|DRED|" +
-        GraphicsApi + @")[ \t]*:[ \t]*))0+[ \t]+" + IncidentQualifier +
+    const string ZeroCount = @"(?:(?<![.#]|[:=][ \t]*|" + IndexPrefix + @")|(?<=\b(?:GPU|DRED|" +
+        GraphicsApi + @")[ \t]*:[ \t]*))0+[ \t]+";
+    const string ZeroIncidents = ZeroCount + IncidentQualifier +
         "(?:" + IncidentType + @"[ \t]+(?:errors?|events?)|" + IncidentNoun + @")\b";
     const string Coordination = @"(?:or|nor|and)[ \t]+";
     const string IncidentSeparator = @"(?:,[ \t]*(?:" + Coordination + @")?|[ \t]+" + Coordination + ")";
@@ -440,11 +442,11 @@ public static class CrashTriage
         ")(?:" + ClosedList + "|" + NounSeries + "|" + SharedPair + ")?(?:" +
         Alternative + "|" + AdditionalIncident + @"|,[ \t]*" + ListedNoun + ")*",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    static readonly Regex NegativePredicate = new(
-        // A predicate takes an explicit value. "detected, no dump" is affirmative.
-        @"\b" + PredicateSubject + @"\b(?:(?:[ \t]+" + Predicate + ")?" + NegativeStatus + "|" +
+    // A predicate takes an explicit value. "detected, no dump" is affirmative.
+    const string AbsentPredicate = @"(?:(?:[ \t]+" + Predicate + ")?" + NegativeStatus + "|" +
         @"(?:[ \t]+" + CountLabel + @")?(?:(?:[ \t]*[:=-][ \t]*|[ \t]+)(?:" + NegatedVerb + "|" + NegativeValue +
-        @")|[ \t]*,[ \t]*(?:" + NegatedVerb + StatusEnd + "|" + NegativeValue + @")))\b",
+        @")|[ \t]*,[ \t]*(?:" + NegatedVerb + StatusEnd + "|" + NegativeValue + @")))\b";
+    static readonly Regex NegativePredicate = new(@"\b" + PredicateSubject + @"\b" + AbsentPredicate,
         RegexOptions.RightToLeft | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     static string WithoutAbsentIncidents(string text) =>
@@ -461,8 +463,9 @@ public static class CrashTriage
         @"\b" + DeviceFailure + @"\b" + NotFeature + "|" +
         GraphicsError + @"|\b" + VideoMemoryFailure + @"\b|" +
         @"\bPageFaultVA\b" + NotFeature + "|" +
-        GraphicsContext + @"[^\r\n]{0,80}(?:" + GraphicsIncident + "|" + DumpCaptured + "|" + AllocationError + ")|" +
-        GraphicsApi + @"[^\r\n]{0,80}\b(?:failed|removed)\b" + NotFeature + "|" +
+        GraphicsContext + @"[^\r\n]{0,80}(?:" + GraphicsIncident + "|" + HangFailure + "|" + DumpCaptured + "|" + AllocationError + ")|" +
+        // Once a hang mechanism starts, only HangFailure may attribute "failed" to it.
+        GraphicsApi + @"(?:[^\r\n]{0,80}\bremoved|(?:(?!" + HangSubject + @")[^\r\n]){0,80}\bfailed)\b" + NotFeature + "|" +
         AllocationError + @"[^\r\n]{0,80}" + GraphicsContext + "|" +
         @"(?:\+0x0*|\b)700AFB\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
