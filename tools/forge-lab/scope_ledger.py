@@ -490,10 +490,10 @@ V25 = [
      " ".join([*APPEARANCE_CHECKS, "tools/test_frv_package_source.py"])),
     (APPEARANCE_OWNERS + " C07b", "tools/build-lego-stud-blaster-production.py",
      " ".join([*APPEARANCE_CHECKS, "tools/test_lego_stud_production.py"])),
-    # New one-shot builders without unit tests of their own. Their archives
-    # are reviewed through the appearance catalog checks when composed.
     (APPEARANCE_OWNERS + " W03b", "tools/clonewars_v23/build_skybox_units.py tools/clonewars_v23/test_capital_art.py",
      " ".join([*APPEARANCE_CHECKS, "tools/clonewars_v23/test_capital_art.py"])),
+    # New one-shot builders without unit tests of their own. Their archives
+    # are reviewed through the appearance catalog checks when composed.
     (APPEARANCE_OWNERS, "tools/build-death-star-v25.py", " ".join(APPEARANCE_CHECKS)),
     (APPEARANCE_OWNERS + " C04b", "tools/build-frv-v25.py", " ".join(APPEARANCE_CHECKS)),
     (APPEARANCE_OWNERS + " C07b", "tools/build-lego-stud-blaster-v25.py", " ".join(APPEARANCE_CHECKS)),
