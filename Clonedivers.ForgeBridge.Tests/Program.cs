@@ -268,21 +268,17 @@ foreach (var frame in new[] { "", "{", ack, ack + "\0\n", ack.Replace("\"id\":1"
     catch (Exception e) when (e is EndOfStreamException or InvalidDataException)
     { Check(broken.Faulted, "broken reply poisons stream without authorizing retry, frame length " + frame.Length); }
 }
-var utf8 = new System.Text.UTF8Encoding(false, true);
 foreach (var split in new[] { 1, 2, 3 })
 {
-    var text = new string('x', 128 - split) + "🚀\n";
-    using var reader = new StreamReader(new MemoryStream(utf8.GetBytes(text)), utf8, false, 128);
-    Check(await ForgeProtocol.ReadLineAsync(reader, 130, default) == text.TrimEnd(), "split UTF-8 scalar decoded across buffer boundary " + split);
     var splitFrame = new string('x', 4096 - split) + "🚀";
-    using var framed = new ForgeFrameReader(new MemoryStream(utf8.GetBytes(splitFrame + "\r\nnext\n")));
+    var bytes = System.Text.Encoding.UTF8.GetBytes(splitFrame + "\r\nnext\n");
+    using var framed = new ForgeFrameReader(new MemoryStream(bytes));
     Check(await ForgeProtocol.ReadLineAsync(framed, 4097, default) == splitFrame &&
           await ForgeProtocol.ReadLineAsync(framed, 4, default) == "next", "production reader preserves split UTF-8 and the next buffered frame " + split);
-}
-using (var reader = new StreamReader(new MemoryStream([0xf0, 0x9f]), utf8, false))
-{
-    try { await BridgeSession.ReadLineAsync(reader, 32, default); throw new Exception("FAIL: incomplete UTF-8 accepted"); }
-    catch (System.Text.DecoderFallbackException) { Check(true, "EOF in a UTF-8 scalar fails closed"); }
+
+    using var truncated = new ForgeFrameReader(new MemoryStream(bytes, 0, 4096, writable: false));
+    try { await BridgeSession.ReadLineAsync(truncated, 4097, default); throw new Exception("FAIL: incomplete UTF-8 accepted"); }
+    catch (System.Text.DecoderFallbackException) { Check(true, "production reader rejects EOF after UTF-8 scalar byte " + split); }
 }
 var stalled = new ForgeProtocol(new StalledReply(hello), new StringWriter(), _ => { });
 await stalled.ConnectAsync(default);
