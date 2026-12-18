@@ -480,6 +480,27 @@ internal static class SanitizerControlFixtures
             yield return (key + escape + delimiter + "SampleVal", secret, secret);
         foreach (string flag in new[] { "--format", "-f", "/format" })
             yield return (flag + "\u001b e-ticket ready", flag + " e-ticket ready", flag + " e-ticket ready");
+        foreach (string flag in new[] { "--format", "--file", "--mode", "--output", "--sort", "--filter", "--type", "--status" })
+        foreach (string argument in new[] { "123.ticket", "e-ticket", "B-report.ticket", "Bfoo_ticket", "B.ticket" })
+        {
+            string expected = $"{flag} {argument} ready";
+            yield return ($"{flag}\u001b {argument} ready", expected, expected);
+        }
+        foreach (string qualifier in new[] { "client", "api", "auth", "private", "secret", "bearer", "session",
+                     "webhook", "oauth", "id", "app", "bot", "user", "service", "account", "signing", "master",
+                     "admin", "encryption", "csrf", "sync", "reset", "deploy", "upload", "invite", "verify",
+                     "registry", "steam", "discord", "github", "CLIENT" })
+            yield return ($"--{qualifier}\u001b B-secret SampleVal", secret, secret);
+        foreach (string split in new[] { "client\u001b B_secret", "client-\u001b 7secret", "client\u001b B-se\u001b Bcret",
+                     "api_\u001b Bkey", "auth\u001b B-ticket", "access\u001b B\u001b C-token",
+                     "client\u001b B-\u001b Csecret", "cli\u001b Bent-secret", "cli\u0301ent\u001b B-secret",
+                     "client\u001b B\u0301-secret", "client\u001b B\u0301-se\u001b Bcret" })
+            yield return ($"--{split} SampleVal", secret, secret);
+        foreach (string next in new[] { "--secret", "--client-secret", "--tok\u001b Ben" })
+        {
+            string expected = linux ? secret : "--format " + secret;
+            yield return ($"--format\u001b e{next} SampleVal", expected, expected);
+        }
         // Linux omits lines containing the standalone keyword "token" even without ESC.
         string mode = linux ? secret : "--mode B-token ok";
         yield return ("--mode\u001b B-token ok", mode, mode);
@@ -520,7 +541,7 @@ internal static class SanitizerControlFixtures
                          "access-\u001b Bto\u034Fken", "access-\u001b Btok\u001b7en", "access-\u001b B\u001b Ctoken" })
                 foreach (string separator in new[] { " ", "=", ":" })
                     yield return (flag + split + separator + "SampleVal", masked, masked);
-            foreach (string split in new[] { "tok\u001b Ben", "to\u001b Bk\u001b Ben", "tok\u001b 7en", "to\u0301k\u001b @en" })
+            foreach (string split in new[] { "\u001b Btoken", "tok\u001b Ben", "to\u001b Bk\u001b Ben", "tok\u001b 7en", "to\u0301k\u001b @en" })
                 foreach (string separator in new[] { " ", "=", ":" })
                     yield return (flag + split + separator + "SampleVal", masked, masked);
             foreach (string option in new[] { "\u001b7" + flag + "secret", flag + "\u001b7secret",

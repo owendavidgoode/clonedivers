@@ -3263,7 +3263,7 @@ public sealed class SquadReportClient
     {
         int i = escape + 1;
         // ResolveSplitKeys decides whether this designation joins a key.
-        if (i + 1 < text.Length && text[i] == ' ' && text[i + 1] is >= '0' and <= '~')
+        if (IsDesignation(text, escape))
             return i + 2;
         while (i < text.Length && text[i] is >= '!' and <= '/') i++;
         return i < text.Length && text[i] is >= '0' and <= '~' ? i + 1 : escape + 1;
@@ -3420,14 +3420,60 @@ public sealed class SquadReportClient
         return used + text.Length - start;
     }
 
-    // A full compound match can span a dash that would otherwise start a
-    // separate argument. Keep these alternatives local to split-key parsing.
-    static readonly string[] SplitKeySuffixes = [.. SecretKeySuffixes, "access-token", "refresh-token"];
-    static readonly int SuffixStateSize = SplitKeySuffixes.Sum(key => key.Length + 1);
+    static readonly int SuffixStateSize = SecretKeySuffixes.Sum(key => key.Length + 1);
+    static readonly HashSet<string> CredentialQualifiers = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "access", "refresh", "client", "api", "auth", "private", "secret", "bearer", "session", "webhook",
+        "oauth", "id", "app", "bot", "user", "service", "account", "signing", "master", "admin", "encryption",
+        "csrf", "sync", "reset", "deploy", "upload", "invite", "verify", "registry", "steam", "discord", "github"
+    };
+
+    static bool IsDesignation(ReadOnlySpan<char> text, int i) =>
+        i >= 0 && i + 2 < text.Length && text[i] == '\x1B' && text[i + 1] == ' ' && text[i + 2] is >= '0' and <= '~';
+
+    static int QualifierStart(ReadOnlySpan<char> prefix)
+    {
+        // Read only the component adjoining the separator. Ignore the same
+        // decorations as in the suffix, without enumerating escape combinations.
+        Span<char> name = stackalloc char[32];
+        int start = prefix.Length, used = name.Length;
+        while (start > 0)
+        {
+            if (IsDesignation(prefix, start - 3)) { start -= 3; continue; }
+            Rune.DecodeLastFromUtf16(prefix[..start], out var rune, out int width);
+            if (rune.IsAscii && char.IsAsciiLetterOrDigit((char)rune.Value))
+            {
+                if (used == 0) return -1;
+                name[--used] = (char)rune.Value;
+            }
+            else if (!IsKeyMark(rune) && rune.Value != '\x1B') break;
+            start -= width;
+        }
+        return CredentialQualifiers.Contains(name[used..].ToString()) ? start : -1;
+    }
+
+    // Work backwards from the actual suffix. Never bridge arbitrary text
+    // (e.g. "23." in "--file ESC 123.ticket") to reach a later match.
+    static int SplitKeyStart(ReadOnlySpan<char> prefix, bool option)
+    {
+        int right = prefix.Length;
+        while (IsDesignation(prefix, right - 3)) right -= 3;
+        if (right == 0) return option ? 0 : prefix.Length; // '/' lies outside the token.
+        if (prefix[right - 1] is not ('-' or '_' or '.')) return prefix.Length;
+        int left = right - 1;
+        int qualifier = QualifierStart(prefix[..left]);
+        if (qualifier >= 0) return qualifier;
+        if (prefix[left] == '_')
+        {
+            while (IsDesignation(prefix, left - 3)) left -= 3;
+            return left;
+        }
+        return right;
+    }
 
     // Delay joining incomplete fragments until they form a credential. Each
     // complete prefix ends its own scan, even if another key follows the space.
-    static int ResolveSplitKeys(Span<char> word, bool assignment, bool option, bool hasArgument)
+    static int ResolveSplitKeys(Span<char> word, bool assignment, bool option, bool hasArgument, bool marked)
     {
         Span<char> buffer = word.Length <= 256 ? stackalloc char[word.Length] : new char[word.Length];
         Span<int> states = stackalloc int[SuffixStateSize];
@@ -3442,7 +3488,7 @@ public sealed class SquadReportClient
             int from = raw == pending ? raw : raw - 2;
             int end = raw + CompactKey(word[raw..boundary], buffer[raw..], keepTerminal: true);
             int offset = 0, match = -1;
-            foreach (string key in SplitKeySuffixes)
+            foreach (string key in SecretKeySuffixes)
             {
                 int limit = end;
                 var starts = states.Slice(offset, key.Length + 1);
@@ -3451,30 +3497,48 @@ public sealed class SquadReportClient
                 offset += starts.Length;
             }
 
+            int tail = boundary;
+            if (match >= 0)
+                while (IsDesignation(word, tail)) tail += 3;
+            // A qualifier can itself be a credential ("--secret ESC B-token").
+            // Give the next fragment a chance to complete the compound name.
+            if (match >= 0 && option && tail < word.Length && word[tail] is '-' or '_' or '.' &&
+                QualifierStart(word[raw..boundary]) >= 0)
+            {
+                states.Fill(-1);
+                match = -1;
+            }
+
             if (match >= 0 || gap < 0)
             {
                 // A run of designations immediately before '=' or ':' (or
                 // the end of a JSON key) belongs to the completed key.
-                int tail = boundary;
-                if (assignment && match >= 0)
-                    while (tail + 2 < word.Length && word[tail] == '\x1B' && word[tail + 1] == ' ' &&
-                           word[tail + 2] is >= '0' and <= '~') tail += 3;
-                bool last = tail == word.Length;
+                bool last = gap < 0 || (assignment && tail == word.Length);
                 bool key = match >= 0 && (last ? assignment || (option && hasArgument) : option);
-                int fragment = used;
+                if (key && marked)
+                {
+                    // The matcher uses compacted offsets. Restore the source offset
+                    // within the matching fragment before inspecting its separator.
+                    int gapAt = word[pending..match].LastIndexOf("\x1B ");
+                    for (int i = gapAt < 0 ? pending : pending + gapAt + 2; i < match;)
+                    {
+                        Rune.DecodeFromUtf16(word[i..], out var rune, out int width);
+                        if (IsKeyMark(rune)) match += width;
+                        i += width;
+                    }
+                }
+                int joinFrom = key ? pending + SplitKeyStart(word[pending..match], option) : boundary;
                 for (int j = pending; j < boundary; j++)
                 {
-                    if (word[j] == '\x1B' && j + 1 < boundary && word[j + 1] == ' ')
+                    if (IsDesignation(word[..boundary], j))
                     {
-                        // Preserve an intact key start and a separate log label
-                        // before a credential ("info ESC e-ticket=...").
-                        bool label = key && !option && j + 2 < match &&
-                            DiagnosticLabels.Contains(word[fragment..used].ToString());
-                        fragment = used;
-                        // "--format ESC e-ticket" has a separate argument;
-                        // "--access ESC B-token" matches across the split.
-                        bool separate = option && j + 3 < match && word[j + 3] == '-';
-                        if (key && j + 2 != match && !label && !separate) j += 2;
+                        if (j >= joinFrom) j += 2;
+                        // A second long option must start at its own boundary.
+                        else if (key && option && j + 5 <= match && word[(j + 3)..].StartsWith("--"))
+                        {
+                            word[used++] = ' ';
+                            j += 2;
+                        }
                         continue;
                     }
                     word[used++] = word[j];
@@ -3530,7 +3594,7 @@ public sealed class SquadReportClient
                         used += start - copied;
                         if (split)
                         {
-                            int length = ResolveSplitKeys(text[start..i], assignment, option, hasArgument);
+                            int length = ResolveSplitKeys(text[start..i], assignment, option, hasArgument, marked);
                             text.Slice(start, length).CopyTo(text[used..]);
                             used += length;
                         }
