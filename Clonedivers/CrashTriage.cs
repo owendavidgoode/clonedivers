@@ -367,9 +367,9 @@ public static class CrashTriage
     const string HangMechanism = @"[ \t-]+(?:(?:recover|polic)(?:y|ies)|" +
         @"(?:timeout|monitor(?:ing)?|watchdog|prevention|protection|threshold|limit|interval|check)s?)\b";
     const string HangSubject = @"\bhangs?" + HangMechanism;
-    // Preserve decimal durations, but never borrow a verb from the next sentence.
+    // Keep periods inside decimals and dotted field names, not sentence breaks.
     // In "0 failures were detected" the count governs the whole observation.
-    const string HangFailure = HangSubject + @"(?:[^.,;|!?\r\n]|\.(?=\d)){0,80}?\b" +
+    const string HangFailure = HangSubject + @"(?:[^.,;|!?\r\n]|\.(?=\d)|(?<=\w)\.(?=[a-z_])){0,80}?\b" +
         @"(?<!(?:\b(?:no|not|never|without|zero)|n['’]t)[ \t]+(?:been[ \t]+)?)" +
         @"(?:(?<!\b" + ZeroCount + @")failures?|(?<!\bfailures?[ \t]+" + Auxiliary + @")(?:detected|occurred)|" +
         @"failed|expired|timed[ \t-]+out|exceeded|triggered|tripped|elapsed|unresponsive|aborted)\b" +
@@ -438,12 +438,16 @@ public static class CrashTriage
     // "and" separates clauses. Only a longer list has an Oxford comma.
     const string SharedPair = @"[ \t]+and[ \t]+" + JoinedNoun + @"(?=[ \t]+" + PluralAuxiliary + SharedObservation + ")";
     const string AdditionalIncident = And + JoinedNoun + @"(?![ \t]+" + Predicate + @"\b)";
+    // Remove the observation verb with its empty result in either word order.
+    // Otherwise "watchdog detected no hangs" leaves "watchdog detected".
+    const string AbsentCount = @"(?:(?:no|none|zero)[ \t]+" + QualifiedIncident + "|" + ZeroIncidents + ")";
+    const string AbsentList = @"(?:(?:detected[ \t]+)?" + AbsentCount + @"|(?:without|not|never|neither)[ \t]+" +
+        QualifiedIncident + ")(?:" + ClosedList + "|" + NounSeries + "|" + SharedPair + ")?(?:" +
+        Alternative + "|" + AdditionalIncident + @"|,[ \t]*" + ListedNoun + @")*(?:[ \t]+" + Auxiliary + @"detected\b)?";
     // Read outwards from the negation so a long affirmative list is not
     // scanned again at every noun. An intervening verb ends the list.
     static readonly Regex NegativePrefix = new(
-        @"\b(?:(?:no|none|zero|without|not|never|neither)[ \t]+" + QualifiedIncident + "|" + ZeroIncidents +
-        ")(?:" + ClosedList + "|" + NounSeries + "|" + SharedPair + ")?(?:" +
-        Alternative + "|" + AdditionalIncident + @"|,[ \t]*" + ListedNoun + ")*",
+        @"\b(?:detected[ \t]+(?:no|zero|0+)[ \t]+(?:failures?|errors?)\b|" + AbsentList + ")",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     // A predicate takes an explicit value. "detected, no dump" is affirmative.
     const string AbsentPredicate = @"(?:(?:[ \t]+" + Predicate + ")?" + NegativeStatus + "|" +
@@ -464,7 +468,7 @@ public static class CrashTriage
     static readonly Regex AllocationHResult = new(@"\b0x8007000e\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     // A named graphics operation can report its own failure after a setting.
     // Require the failure on that call, not an unrelated later "login failed".
-    const string GraphicsCallFailure = @"(?:Create[a-z0-9]*(?:Resource|PipelineState|Device|SwapChain|Heap|CommandQueue|CommandList|Fence)|" +
+    const string GraphicsCallFailure = @"(?:Create[a-z0-9]*(?:Resource|PipelineState|Device|SwapChain|Heap|Command(?:Queue|List|Allocator)|RootSignature|Fence)|" +
         @"Present|ResizeBuffers|ExecuteCommandLists)[0-9]*\b(?:[ \t]*\([^\r\n;|)]{0,80}\))?[ \t:]+failed";
     static readonly Regex VramFaultPattern = new(
         @"\b" + DeviceFailure + @"\b" + NotFeature + "|" +

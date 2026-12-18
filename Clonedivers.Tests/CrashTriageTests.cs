@@ -239,6 +239,37 @@ internal static class CrashTriageTests
                      "GPU hang recovery: on. Network timeout expired.", "GPU hang timeout: 0.5s (default)" })
             CheckIncident(line, false);
 
+        foreach (string monitor in new[] { "GPU hang watchdog", "GPU hang monitor" })
+        {
+            foreach (string absent in new[] { "no hangs", "0 hangs", "zero GPU hangs", "00 page faults", "no failures",
+                         "no device removed errors", "0 out of memory events" })
+            {
+                CheckIncident($"{monitor} detected {absent}", false);
+                CheckIncident($"{monitor}: {absent} detected", false);
+                CheckIncident($"{monitor} detected {absent}; DXGI_ERROR_DEVICE_HUNG", true);
+            }
+            CheckIncident($"{monitor} detected 2 hangs", true);
+            CheckIncident($"{monitor} detected 0 failures, crash", true);
+            CheckIncident($"{monitor} detected 0 DXGI_ERROR_DEVICE_HUNG", true);
+            CheckIncident($"{monitor} detected no hangs, GPU crash detected", true);
+            CheckIncident($"{monitor} triggered; {monitor} detected 0 hangs", true);
+        }
+        foreach (string field in new[] { "adapter.id=0", "gpu.adapter.id=1", "adapter_0.queue.index=0" })
+        {
+            CheckIncident($"GPU hang timeout=60s {field} expired", true);
+            CheckIncident($"GPU hang timeout=0.5s {field} expired=false", false);
+            CheckIncident($"GPU hang recovery {field} failed", true);
+            CheckIncident($"GPU hang recovery {field} enabled. Login failed.", false);
+        }
+        foreach (string call in new[] { "CreateCommandAllocator", "CreateRootSignature" })
+        {
+            string prefix = $"DX12: GPU hang recovery enabled; {call}";
+            CheckIncident(prefix + " failed", true);
+            CheckIncident(prefix + "(device, options) failed (0x80004005)", true);
+            CheckIncident(prefix + " failed=false", false);
+            CheckIncident(prefix + " succeeded; login failed", false);
+        }
+
         // A field or index owns its zero even when the next token is an incident.
         foreach (string field in new[] { "adapter=0", "adapter: 0", "gpu=0", "device=#0", "card-0", "node : 0",
                      "queue 0", "engine #0", "display-0", "slot=0", "index: 0", "id=0", "code=0", "rc = 00",
