@@ -617,7 +617,23 @@ internal static class CrashTriageTests
             CheckIncident($"No crashes {location} were detected, but 1 page fault was reported", true);
             CheckIncident($"No crashes {location}, and no page faults were detected", false);
             CheckIncident($"No crashes {location} were detected", false);
+            string neither = $"Neither crashes {location} nor page faults on GPU 1 were detected";
+            CheckIncident(neither, false);
+            CheckIncident(neither + ", but a hang was reported", true);
+            CheckIncident($"No crashes {location} or page faults on GPU 1 were reported", false);
+            CheckIncident($"No crashes {location} and page faults on GPU 1 were detected", false);
+            CheckIncident($"No crashes {location} and a page fault on GPU 1 was detected", true);
+            CheckIncident($"GPU hang watchdog detected neither errors {location} nor failures on GPU 1", false);
         }
+        CheckIncident("Neither crashes on GPU 0 nor page faults were detected, but a hang occurred", true);
+        CheckIncident("Neither crashes on GPU 0, hangs on GPU 1, nor page faults on GPU 2 were detected", false);
+        CheckIncident("Neither crashes on GPU 0 nor hangs in queue 1 were detected, but a page fault occurred", true);
+        CheckIncident("Neither crashes in queue 1 nor hangs on GPU 0 were detected, but a page fault occurred", true);
+        CheckIncident("GPU: crashes on GPU 0 or page faults on GPU 1 were not detected", false);
+        CheckIncident("GPU: crash on GPU 0 detected, page faults on GPU 1 were not detected", true);
+        CheckIncident("GPU hang monitor detected neither errors on GPU 0 nor timeouts in queue 1, but 1 failure", true);
+        CheckIncident("No crashes on GPU 0, but page faults on GPU 1 were detected count=0", false);
+        CheckIncident("No crashes on GPU 0, but page faults on GPU 1 were detected count=1", true);
 
         foreach (string heading in new[] { "GPU hang recovery ", "GPU hang recovery: ", "GPU hang recovery:", "GPU hang recovery :\t" })
         foreach (string separator in new[] { ", ", ",", "\t" })
@@ -668,6 +684,14 @@ internal static class CrashTriageTests
         CheckIncident("GPU hang monitor configured with a threshold of 2 failures", false);
         CheckIncident("GPU hang monitor: failure limit=2 failures=1", true);
         CheckIncident("GPU hang monitor: failure limit=2 failures=0", false);
+        foreach (string noun in new[] { "timeout", "timeouts", "error", "failure", "hangs" })
+        foreach (string count in new[] { " count=", " total: ", " events=", " count ", " (count=", ", count=" })
+        {
+            string counter = $"GPU hang monitor: error limit=5 {noun}{count}";
+            string close = count.Contains('(') ? ")" : "";
+            CheckIncident(counter + "1" + close, true);
+            CheckIncident(counter + "0" + close, false);
+        }
         foreach (string name in new[] { "the error threshold of 5", "that the error threshold of 5 errors",
                      "an error limit (5)", "the error threshold (5 errors)", "the error limit=5",
                      "the error threshold: 5", "the timeout limit of 3", "a failure threshold of 2",

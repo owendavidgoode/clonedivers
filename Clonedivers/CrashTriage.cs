@@ -379,9 +379,9 @@ public static class CrashTriage
     const string ThresholdKind = @"[ \t-]+" + ThresholdLabel;
     const string ThresholdName = @"(?:that[ \t]+)?(?:(?:an?|the)[ \t]+)?(?:error|failure|timeout|hang)" + ThresholdKind;
     // Remove the whole setting value before looking for incident counts.
-    // In "threshold of 2 failures was not exceeded", 2 is the limit.
+    // "2 failures" can be a limit, but "2 timeout count=1" starts a new field.
     const string ThresholdAmount = @"[0-9]+(?:\.[0-9]+)?(?:[ \t]*(?:ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?|h|hours?)|" +
-        @"[ \t]+(?:errors?|failures?|timeouts?|hangs?)(?![ \t]*[:=]))?\b";
+        @"[ \t]+(?:errors?|failures?|timeouts?|hangs?)(?!" + StatusField + @"))?\b";
     static readonly Regex ThresholdValue = new(@"(?<=\b" + ThresholdLabel + @")(?:(?:[ \t]+of[ \t]+|[ \t]*[:=][ \t]*)" +
         ThresholdAmount + @"|[ \t]*\([ \t]*" + ThresholdAmount + @"[ \t]*\))",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -410,7 +410,7 @@ public static class CrashTriage
     const string HardwareLocation = @"(?:on|for|at|in)[ \t]+" + IndexPrefix + @"[0-9]+\b";
     const string ResultField = "(?:" + ResultNoun + @"[ \t]*[:=][ \t]*[0-9]+|(?:[0-9]+|no|none|zero)[ \t]+" + ResultNoun + ")";
     const string CounterContext = @"(?<=(?:[,;:]|" + HangSubject + "|(?:" + OmittedIncident + "|" +
-        ResultField + @")(?:[ \t]+" + HardwareLocation + @")?)[ \t]*|" + CounterJoin + ")";
+        ResultField + @")(?:[ \t]+" + HardwareLocation + @")*)[ \t]*|" + CounterJoin + ")";
     const string JoinedCounter = "(?:" + CounterJoin + VerbModifiers + ActiveObservation + "|" +
         CounterContext + CounterJoin + VerbModifiers + ")";
     const string CounterTail = @"(?:[ \t]*[,;]|[ \t]+(?:" + JoinedCounter + HangCount + "|" + JoinedOutcome + "))";
@@ -456,24 +456,26 @@ public static class CrashTriage
     const string NegativeValue = NegativeScalar + FieldEnd;
     const string NegatedVerb = Auxiliary + @"(?:not|never)[ \t]+" + PredicateVerb;
     const string IncidentQualifier = @"(?:(?:a|any|other|GPU|DRED|DX12|D3D12|device|" + IndexPrefix + @"[0-9]+)[ \t]+){0,3}";
-    const string QualifiedIncident = IncidentQualifier + IncidentName + @"\b";
+    // Each noun in a shared observation may name its own device.
+    const string IncidentLocation = @"(?<location>[ \t]+" + HardwareLocation + @")?";
+    const string QualifiedIncident = IncidentQualifier + IncidentName + @"\b" + IncidentLocation;
     // An index or assigned number belongs to the preceding field. A section
     // header can introduce a count ("GPU: 0 crashes"), never a count of a bare HRESULT.
     const string CountPrefix = @"(?:(?<![.#]|[:=][ \t]*|" + IndexPrefix + @")|(?<=\b(?:GPU|DRED|" +
         GraphicsApi + "|" + HangSubject + @")[ \t]*:[ \t]*))";
     const string ZeroCount = CountPrefix + @"0+[ \t]+";
     const string ZeroIncidents = ZeroCount + IncidentQualifier +
-        "(?:" + IncidentType + @"[ \t]+(?:errors?|events?)|" + IncidentNoun + @")\b";
+        "(?:" + IncidentType + @"[ \t]+(?:errors?|events?)|" + IncidentNoun + @")\b" + IncidentLocation;
     const string Coordination = @"(?:or|nor|and)[ \t]+";
     const string IncidentSeparator = @"(?:,[ \t]*(?:" + Coordination + @")?|[ \t]+" + Coordination + ")";
     // A generic result with its own status starts a new field after a comma.
     // "failure, errors: 0" still reports a failure.
     const string PredicateSubject = "(?:(?:" + IncidentNoun + @"\b,[ \t]*(?!" + ResultNoun +
         @"\b" + AbsentPredicate + ")|" + IncidentName +
-        @"\b(?:,[ \t]*|[ \t]+)" + Coordination + ")" + IncidentQualifier + ")*" + IncidentName;
+        @"\b" + IncidentLocation + @"(?:,[ \t]*|[ \t]+)" + Coordination + ")" + IncidentQualifier + ")*" + IncidentName;
     // After a bare comma only continue a list of nouns. A diagnostic code
     // or an incident with its own predicate starts independent evidence.
-    const string ListedNoun = IncidentQualifier + IncidentNoun + @"\b(?!" + StatusField + ")" +
+    const string ListedNoun = IncidentQualifier + IncidentNoun + @"\b" + IncidentLocation + "(?!" + StatusField + ")" +
         @"(?=" + IncidentSeparator + "|" + StatusEnd + ")";
     // A named predicate with its own value is a separate field even after
     // a conjunction. NegativePredicate handles its value independently.
@@ -497,13 +499,14 @@ public static class CrashTriage
     const string SharedObservation = IncidentVerb + @"\b(?!" + StatusField + ")";
     // A qualified final noun shares the observation only in the plural.
     // "and DRED page fault detected" is an independent report.
-    const string SeriesEnd = "(?:" + IncidentNoun + @"(?=[ \t]+" + Auxiliary + SharedObservation + ")|" +
-        IncidentQualifier + IncidentNoun + @"(?<=s)(?=[ \t]+" + PluralAuxiliary + SharedObservation + "))";
+    const string LocatedPlural = IncidentNoun + @"(?<=s)" + IncidentLocation;
+    const string SeriesEnd = "(?:" + IncidentNoun + IncidentLocation + @"(?=[ \t]+" + Auxiliary + SharedObservation + ")|" +
+        IncidentQualifier + LocatedPlural + @"(?=[ \t]+" + PluralAuxiliary + SharedObservation + "))";
     const string NounSeries = @"(?:,[ \t]*" + ListedNoun + ")+" + And + SeriesEnd;
     // A shared plural verb can be implicit in "no errors and hangs detected".
     // A new qualified subject or a comma before "and" still separates clauses.
     const string SharedPair = @"[ \t]+and[ \t]+(?:" + JoinedNoun + @"(?=[ \t]+" + PluralAuxiliary + SharedObservation +
-        ")|" + IncidentNoun + @"(?<=s)(?=[ \t]+" + SharedObservation + "))";
+        ")|" + LocatedPlural + @"(?=[ \t]+" + SharedObservation + "))";
     // "0 errors and a failure" introduces a new count after the zero.
     const string AdditionalIncident = And + @"(?!failed\b|a[ \t]+(?:failure|timeout)\b)" + JoinedNoun + @"(?![ \t]+" + Predicate + @"\b)";
     // The same final conjunction rules apply with or without a comma list.
@@ -530,7 +533,7 @@ public static class CrashTriage
     const string AbsentList = "(?:" + ActiveObservation + AbsentCount + "|" + NegatedObservation + QualifiedIncident +
         "|" + AbsentSubject + ")(?:" + ClosedList + ")?(?:" +
         ListEnd + @"|(?<!\b" + ResultNoun + @"),[ \t]*" + ListedNoun +
-        @")*(?<location>[ \t]+" + HardwareLocation + @")?(?:[ \t]+" + Auxiliary + IncidentVerb + @"\b)?";
+        @")*(?:[ \t]+" + Auxiliary + IncidentVerb + @"\b)?";
     // Read outwards from the negation so a long affirmative list is not
     // scanned again at every noun. An intervening verb ends the list.
     static readonly Regex NegativePrefix = new(@"\b(?:" + EmptyObservation + "|" + SuccessfulRecovery + "|" + AbsentList + ")",
@@ -539,12 +542,20 @@ public static class CrashTriage
     const string AbsentPredicate = @"(?:(?:[ \t]+" + Predicate + ")?" + NegativeStatus + "|" +
         @"(?:[ \t]+" + CountLabel + @")?(?:(?:[ \t]*[:=-][ \t]*|[ \t]+)(?:" + NegatedVerb + "|" + NegativeValue +
         @")|[ \t]*,[ \t]*(?:" + NegatedVerb + StatusEnd + "|" + NegativeValue + @")))\b";
-    static readonly Regex NegativePredicate = new(@"\b(?:" + ActiveObservation + ")?" + PredicateSubject + @"\b" + AbsentPredicate,
+    static readonly Regex NegativePredicate = new(@"\b(?:" + ActiveObservation + ")?" + PredicateSubject + @"\b" + IncidentLocation + AbsentPredicate,
         RegexOptions.RightToLeft | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    // A later incident can still refer to the device named in an empty observation.
-    static string WithoutAbsentIncidents(string text, string replacement = " ") =>
-        NegativePredicate.Replace(NegativePrefix.Replace(text, replacement + "${location}"), replacement);
+    // Retain every location. The last noun may name a queue rather than the GPU
+    // that gives a later affirmative incident its graphics context.
+    static string WithoutAbsentIncidents(string text, string replacement = " ")
+    {
+        string PreserveLocations(Match match)
+        {
+            Group location = match.Groups["location"];
+            return location.Success ? replacement + string.Concat(location.Captures) : replacement;
+        }
+        return NegativePredicate.Replace(NegativePrefix.Replace(text, PreserveLocations), PreserveLocations);
+    }
 
     static bool HasIncident(Regex pattern, string text)
     {
