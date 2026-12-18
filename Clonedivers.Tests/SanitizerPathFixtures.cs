@@ -325,6 +325,18 @@ internal static class SanitizerControlFixtures
 {
     static IEnumerable<string> DecoratedKeys()
     {
+        foreach (var mark in ("\u034F\uFE0F\u0301\u0903\u20DD\u180B\u115F\u1160\u3164\uFFA0\u2065\uFFF0\uFFF8" +
+                 "\U000E0100\U000E0FFF").EnumerateRunes())
+        {
+            yield return "tok\u001b7e" + mark + "n";
+            yield return "to" + mark + "ken";
+        }
+        yield return "to\u034Fk\u001b[31me\uFE0Fn";
+        yield return "tok\u001b\u034F[31men";
+        yield return "tok\u001b]decoration\u0007e\u034Fn";
+        yield return "tok\u001b7e\uFE0Fn\u001b";
+        for (char intermediate = ' '; intermediate <= '/'; intermediate++)
+            yield return "tok\u001b" + intermediate + "Be\u034Fn";
         foreach (string invisible in new[] { "\u200c", "\u200b", "\u200d", "\ufeff", "\u00ad", "\U000E0001",
                      "\0", "\u0001", "\u0007", "\u007f", "\u0081", "\u009c", "\u009f" })
         {
@@ -412,6 +424,11 @@ internal static class SanitizerControlFixtures
         const string hex = "78abcdef0123456789abcdef0123456789abcdef";
         yield return ("status\u001b]52;c;SampleVal", "status", "status");
         yield return ("status\u009d52;c;SampleVal", "status", "status");
+        foreach (var prose in new[] { "Cafe\u0301 \u2764\uFE0F", "no\u0308te=op\u0301en", "a\u0301-ticket remained",
+                     "message=to\u0301ken", "cafe\u0301; status=ok", "\u0915\u0903 \u20DD \U00020000\U000E0100" })
+            yield return (prose, prose, prose);
+        yield return ("--to\u034Fken SampleVal", secret, secret);
+        yield return ("tok\u001b7e\uFE0Fn: SampleVal", secret, secret);
         foreach (string name in DecoratedKeys())
             yield return (name + "=SampleVal", secret, secret);
         foreach (string flag in new[] { "--", "-", "/" })

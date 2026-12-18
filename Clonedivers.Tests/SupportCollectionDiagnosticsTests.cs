@@ -263,6 +263,13 @@ static class SupportCollectionDiagnosticsTests
         File.WriteAllText(resultPath, """{"exitCode":0}""");
         var log = Path.Combine(folder, "modloader.log");
         var console = Path.Combine(engine, "console.txt");
+        foreach (string label in new[] { "GPU crash: ", "GPU crash detected: ", "DRED: page fault detected=", "GPU crash occurred: " })
+        foreach (string value in new[] { "0", "false", "no", "none", "null", "n/a", "off", "disabled" })
+        {
+            File.WriteAllText(console, label + value);
+            check(CrashTriage.AnalyzeLastSession(root, null) is { Kind: CrashKind.Clean, ShouldUploadCrash: false },
+                "A standalone negative GPU status suppresses upload " + label + value);
+        }
         foreach (string config in new[] { "DX12: GPU crash dumps enabled", "DX12: crash dump disabled",
             "GPU crash reporting initialized", "D3D12: GPU crash telemetry configured", "DXGI crash dump dir: logs",
             "DX12: crash dump path = logs", "DX12: crash report enabled", "DRED: page fault reporting enabled",
@@ -282,6 +289,8 @@ static class SupportCollectionDiagnosticsTests
             "GPU crash: not detected", "DRED: page fault: not detected", "GPU crash - not found",
             "DRED: page fault = not found", "GPU crash, never seen", "GPU crash: no", "GPU crash - none",
             "DRED: page fault: none", "GPU crash: no; telemetry active",
+            "GPU crash detected: false | status=ok", "DRED: page fault detected=false, telemetry active",
+            "GPU crash occurred: no)", "GPU crash: null]", "GPU crash: off}",
             "DRED: page fault = false", "GPU crash, n/a", "GPU crash false", "GPU crash count: not reported",
             "GPU crash report available", "DX12: GPU crash reporting supported", "DX12: using default adapter" })
         {
@@ -330,6 +339,9 @@ static class SupportCollectionDiagnosticsTests
             "DRED: page fault: false; DX12: GPU crash dump written to logs",
             "GPU crash: not detected; DXGI_ERROR_DEVICE_HUNG", "DRED: page fault - not found; GPU 0 crash detected",
             "GPU crash detected, no dump available", "DRED: page fault detected, no breadcrumbs available",
+            "GPU crash: null pointer dereference", "GPU crash: no free VRAM descriptors",
+            "GPU crash detected: false alarm ruled out", "GPU crash: disabled driver caused a reset",
+            "GPU crash: 0 free bytes", "DRED: page fault detected=false; DXGI_ERROR_DEVICE_HUNG",
             "GPU crash occurred; no dump", "GPU crash detected: no dump available",
             "GPU crash found, not recorded", "DRED: page fault observed, none saved",
             "GPU crash triggered, no telemetry", "GPU crash dump captured, no report",

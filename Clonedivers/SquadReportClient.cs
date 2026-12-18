@@ -275,28 +275,37 @@ public sealed class SquadReportClient
     internal static bool IsSecretJsonKey(string key)
     {
         if (!key.AsSpan().ContainsAnyExceptInRange(' ', '~')) return IsSecretKeyName(key);
-        var buffer = key.ToCharArray();
+        return IsDecoratedSecretKey(key);
+    }
+
+    static bool IsDecoratedSecretKey(ReadOnlySpan<char> key)
+    {
+        Span<char> buffer = key.Length <= 256 ? stackalloc char[key.Length] : new char[key.Length];
         int length = CompactKey(key, buffer, keepTerminal: true);
-        int end = StripTerminalEscapes(buffer.AsSpan(0, length));
+        int end = StripTerminalEscapes(buffer[..length]);
         // A stray ESC before a letter can also look like a two-byte command.
         // Keep the control-only interpretation if it identifies a secret.
-        if (IsSecretKeyName(buffer.AsSpan(0, end))) return true;
+        if (IsSecretKeyName(buffer[..end])) return true;
         if (end == length) return false;
         length = CompactKey(key, buffer, keepTerminal: false);
-        return IsSecretKeyName(buffer.AsSpan(0, length));
+        return IsSecretKeyName(buffer[..length]);
     }
+
+    // Include default-ignorable Hangul fillers and reserved code points outside
+    // the mark categories. These are insignificant only when comparing keys.
+    static bool IsKeyMark(Rune rune) =>
+        Rune.GetUnicodeCategory(rune) is UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark or
+            UnicodeCategory.EnclosingMark ||
+        rune.Value is 0x115F or 0x1160 or 0x3164 or 0xFFA0 or 0x2065 or
+            (>= 0xFFF0 and <= 0xFFF8) or (>= 0xE0000 and <= 0xE0FFF);
 
     static int CompactKey(ReadOnlySpan<char> name, Span<char> buffer, bool keepTerminal)
     {
         int length = 0;
         foreach (var rune in name.EnumerateRunes())
         {
-            if (!(keepTerminal && IsTerminalControl(rune.Value)) &&
-                Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format or
-                    UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark) continue;
-            // Default-ignorable Hangul fillers and reserved code points outside those categories.
-            if (rune.Value is 0x115F or 0x1160 or 0x3164 or 0xFFA0 or 0x2065 or
-                (>= 0xFFF0 and <= 0xFFF8) or (>= 0xE0000 and <= 0xE0FFF)) continue;
+            if (IsKeyMark(rune) || (!(keepTerminal && IsTerminalControl(rune.Value)) &&
+                Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format)) continue;
             length += rune.EncodeToUtf16(buffer[length..]);
         }
         return length;
@@ -812,7 +821,7 @@ public sealed class SquadReportClient
         }
     }
 
-    static bool TryFindAssignmentSeparator(string text, int pos, out int sep, out int afterSubscripts)
+    static bool TryFindAssignmentSeparator(ReadOnlySpan<char> text, int pos, out int sep, out int afterSubscripts)
     {
         while (pos < text.Length && text[pos] == '[')
         {
@@ -854,8 +863,17 @@ public sealed class SquadReportClient
     static readonly Regex CommandOption = new(@"\A(?:--?|/)[a-zA-Z0-9_](?:[a-zA-Z0-9_.]|-(?!-))*[ \t]+(?![\s=:]|\z)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-    static bool IsOptionBoundary(ReadOnlySpan<char> before) => before.IsEmpty ||
-        (!char.IsLetterOrDigit(before[^1]) && before[^1] is not ('_' or '-' or '.' or '/' or '\\'));
+    static bool IsOptionBoundary(ReadOnlySpan<char> before)
+    {
+        // A combining mark on the preceding word cannot introduce a flag.
+        while (!before.IsEmpty && !char.IsAscii(before[^1]))
+        {
+            Rune.DecodeLastFromUtf16(before, out var rune, out int width);
+            if (!IsKeyMark(rune)) return !Rune.IsLetterOrDigit(rune);
+            before = before[..^width];
+        }
+        return before.IsEmpty || (!char.IsAsciiLetterOrDigit(before[^1]) && before[^1] is not ('_' or '-' or '.' or '/' or '\\'));
+    }
 
     static bool TryMatchPlainSecretAssignment(string text, int start, ref ContainerScanState scanState, out int keyEnd, out int valEnd, bool stopAtRawQuote = false, bool stopAtBsQuote = false, bool stopAtU0022Quote = false, bool afterAuthScheme = false, bool singleQuoted = false)
     {
@@ -3352,13 +3370,16 @@ public sealed class SquadReportClient
         return used + text.Length - start;
     }
 
-    static int StripTerminalEscapes(Span<char> text)
+    static bool IsTokenChar(char c) => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.';
+
+    static int StripTerminalEscapes(Span<char> text, bool hasMarks = false)
     {
         // Preserve BEL/ST long enough to terminate strings, then remove any
         // stray controls before they can split CSI sequences or key tokens.
-        if (!text.ContainsAny("\x1B\x07\u0090\u0098\u009B\u009C\u009D\u009E\u009F")) return text.Length;
-        text = text[..RemoveTerminalSequences(text, TerminalString)];
-        if (!text.ContainsAny('\x1B', '\u009B')) return text.Length;
+        bool terminal = text.ContainsAny("\x1B\x07\u0090\u0098\u009B\u009C\u009D\u009E\u009F");
+        if (terminal) text = text[..RemoveTerminalSequences(text, TerminalString)];
+        if (hasMarks) text = text[..CompactMarkedKeys(text)];
+        if (!terminal || !text.ContainsAny('\x1B', '\u009B')) return text.Length;
         text = text[..RemoveTerminalSequences(text, TerminalEscape)];
         int start = 0, used = 0;
         int offset;
@@ -3382,14 +3403,57 @@ public sealed class SquadReportClient
         }
         text[start..].CopyTo(text[used..]);
         return used + text.Length - start;
+    }
 
-        static bool IsTokenChar(char c) => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.';
+    // Only commit the mark-free spelling of a confirmed credential key.
+    // Keep the original ESC bytes for the option-aware pass over the full line.
+    static int CompactMarkedKeys(Span<char> text)
+    {
+        int used = 0, copied = 0, start = 0;
+        bool marked = false, escape = false;
+        for (int i = 0; i < text.Length;)
+        {
+            Rune.DecodeFromUtf16(text[i..], out var rune, out int width);
+            if (!rune.IsAscii && IsKeyMark(rune))
+                marked = true;
+            else if (IsTerminalControl(rune.Value))
+            {
+                escape = true;
+                // Include an entire ISO designation, even when it contains
+                // punctuation which would otherwise terminate an identifier.
+                if (text[i] == '\x1B' && i + 1 < text.Length && text[i + 1] is >= ' ' and <= '/')
+                    width = EscapeEnd(text, i) - i;
+            }
+            else if (!IsTokenChar(text[i]) && !(escape && text[i] is '[' or ';'))
+            {
+                if (marked)
+                {
+                    var word = text[start..i];
+                    int after = text[i] is '"' or '\'' ? i + 1 : i;
+                    bool option = IsHorizontalWhitespace(text[i]) &&
+                        (word[0] is '-' or '\x1B' || (start > 0 && text[start - 1] == '/'));
+                    if ((option || TryFindAssignmentSeparator(text, after, out _, out _)) && IsDecoratedSecretKey(word))
+                    {
+                        text[copied..start].CopyTo(text[used..]);
+                        used += start - copied;
+                        used += CompactKey(word, text[used..], keepTerminal: true);
+                        copied = i;
+                    }
+                }
+                start = i + width;
+                marked = escape = false;
+            }
+            i += width;
+        }
+        text[copied..].CopyTo(text[used..]);
+        return used + text.Length - copied;
     }
 
     // Compact in place so log polling can reuse its pooled character buffer.
     internal static int CleanControls(Span<char> text, bool normalizeLines = false)
     {
         int used = 0;
+        bool hasMarks = false;
         for (int i = 0; i < text.Length;)
         {
             Rune.DecodeFromUtf16(text[i..], out var rune, out int consumed);
@@ -3406,9 +3470,10 @@ public sealed class SquadReportClient
             if (rune.Value is not ('\r' or '\n' or '\t') && !IsTerminalControl(rune.Value) &&
                 Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format)
                 continue;
+            if (!rune.IsAscii && IsKeyMark(rune)) hasMarks = true;
             used += rune.EncodeToUtf16(text[used..]);
         }
-        return StripTerminalEscapes(text[..used]);
+        return StripTerminalEscapes(text[..used], hasMarks);
     }
 
     internal static string CleanControls(string value, bool normalizeLines = false)

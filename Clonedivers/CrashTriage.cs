@@ -122,7 +122,7 @@ public static class CrashTriage
     public const double LowFpsThreshold = 35.0;
     public const string HarmlessQuitMessage = "Known game-exit fault — check the mission result.";
 
-    const string FeatureState = @"(?:enabled|disabled|initialized|configured|active|ready|available|supported|dir(?:ectory)?|path)";
+    const string FeatureState = @"(?:enabled|disabled" + StatusEnd + @"|initialized|configured|active|ready|available|supported|dir(?:ectory)?|path)";
     const string NotFeatureState = @"(?![ \t:=-]+(?:(?:is|was)[ \t]+)?" + FeatureState + @"\b)";
     static readonly Regex EngineCrashReport = new(
         @"\bcrash[ \t]+report\b" + NotFeatureState,
@@ -166,18 +166,16 @@ public static class CrashTriage
     // In "GPU 0 crash", 0 identifies hardware. In "GPU: 0 crashes" it counts events.
     const string IndexPrefix = @"\b(?:gpu|adapter|device|card|node|queue|engine|display|index|slot|id)[ \t]+#?";
     const string IncidentVerb = @"(?:detected|found|observed|present|recorded|occurred|reported|seen)";
-    const string StatusSeparator = @"(?:[ \t]*[:=-][ \t]*|[ \t]+)";
-    const string NegativeStatus = @"(?:(?:(?:was|is)[ \t]+)?(?:not|never)[ \t]+" + IncidentVerb + @"|0+|none|zero|false|null|n/a)";
-    const string StatusEnd = @"(?=[ \t]*(?:$|[\r\n,;.!?)\]}]))";
+    const string StatusEnd = @"(?=[ \t]*(?:$|[\r\n,;|)\]}]))";
+    const string NegativeValue = @"(?:0+|false|no|none|null|n/a|off|disabled|zero)" + StatusEnd;
+    const string NegatedVerb = @"(?:(?:was|is)[ \t]+)?(?:not|never)[ \t]+" + IncidentVerb;
     static readonly Regex AbsentIncident = new(
         @"\b(?:no|none|zero|without|(?<!\.|" + IndexPrefix + @")0+)[ \t]+" +
         @"(?:(?:a|any|GPU|DRED|DX12|D3D12|device|" + IndexPrefix + @"[0-9]+)[ \t]+){0,3}" + IncidentName + @"\b|" +
-        // "detected: 0" is a counter. "detected, no dump" confirms a crash.
-        @"\b" + IncidentName + @"\b(?:[ \t]+" + IncidentVerb + @"[ \t]*[:=][ \t]*0+|" +
-        @"(?:[ \t]+(?:count|total|events?))?(?:" + StatusSeparator + NegativeStatus +
-        @"|[ \t]*[:=][ \t]*no" + StatusEnd +
-        // A comma can introduce a complete status cell ("crash, never seen").
-        @"|[ \t]*,[ \t]*" + NegativeStatus + StatusEnd + @"))\b",
+        // A predicate takes an explicit value. "detected, no dump" is affirmative.
+        @"\b" + IncidentName + @"\b(?:[ \t]+" + IncidentVerb + @"[ \t]*[:=][ \t]*" + NegativeValue + "|" +
+        @"(?:[ \t]+(?:count|total|events?))?(?:(?:[ \t]*[:=-][ \t]*|[ \t]+)(?:" + NegatedVerb + "|" + NegativeValue +
+        @")|[ \t]*,[ \t]*(?:" + NegatedVerb + StatusEnd + "|" + NegativeValue + @")))\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     static bool HasIncident(Regex pattern, string text)
