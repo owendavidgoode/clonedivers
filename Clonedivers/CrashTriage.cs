@@ -420,12 +420,16 @@ public static class CrashTriage
     // Consume the whole time before interpreting a colon as a status delimiter.
     const string ClockTime = @"(?:[0-9]{4}-[0-9]{2}-[0-9]{2}T)?[0-9]{1,2}:[0-5][0-9]" +
         @"(?::[0-5][0-9])?(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})?\b";
-    // "at exit: false" qualifies the observation. After the object of the
-    // preposition, "retries: 0" and "retries=0" both start independent fields.
+    // The status can follow a whole phrase ("during the current session: false").
+    // Stop at a separate field or count ("retries: 0", "0 errors").
+    const string ModifierObject = @"(?<=" + ModifierStart + @"(?:(?:the|this|that|an?)[ \t]+)?)|" +
+        "(?=" + IndexLabel + @"[ \t]*:)|(?<=[a-z][ \t]+)" +
+        @"(?=(?:session|mission|run|match|round|game|launch|startup|shutdown|exit)[ \t]*[:=])";
+    const string CountedResult = @"(?:[0-9]+|no|none|zero|one|an?)[ \t]+" + IncidentNoun + @"\b";
     const string ModifierWord = "(?>" + HardwareIndex + "|" + ClockTime + @"|[0-9]+(?:\.[0-9]+)?[ \t]*" +
         TimeUnit + @"\b|""[^""\r\n]+""|'[^'\r\n]+'|" +
-        "(?:(?<=" + ModifierStart + @"(?:(?:the|this|that|an?)[ \t]+)?)|(?=" + IndexLabel + @"[ \t]*:)|(?!" + FieldAssignment + "))" +
-        @"(?!(?:and|or|nor|but|then|" +
+        "(?:(?!" + FieldAssignment + ")|" + ModifierObject + ")" +
+        "(?!" + CountedResult + @"|(?:and|or|nor|but|then|" +
         CountLabel + "|" + IncidentPredicate + "|" + IncidentType + "|" + HangOutcome + "|" + ImpactVerb +
         @")\b)[a-z0-9_]+(?:[.-][a-z0-9_]+)*)";
     const string IncidentModifierPhrase = "(?=" + ModifierStart + @")(?>(?:[ \t]+" + ModifierWord + ")+)";
@@ -595,11 +599,14 @@ public static class CrashTriage
         @"(?:[a-z]:)?[a-z0-9_/\\-]+(?:\.[a-z0-9_/\\-]+)+)";
     // Look past fields and locations to distinguish a source list from
     // "dxgi.dll retries=0 on GPU 0 failed". Leave the counts for triage.
-    const string SourceFields = @"(?>(?:[ \t]+" + FieldAssignment + @"[ \t]*[^ \t\r\n,;|]+(?:" +
-        IncidentModifierPhrase + ")?)*)";
+    // A failed call can look like a field or an observation ("Present: failed").
+    const string NotFailedCall = "(?!" + GraphicsCallFailure + @"\b)";
+    const string SourceField = "(?:" + CountedResult + "|" + NotFailedCall +
+        FieldAssignment + @"[ \t]*[^ \t\r\n,;|]+)";
+    const string SourceFields = @"(?>(?:[ \t]+" + SourceField + "(?:" + IncidentModifierPhrase + ")?)*)";
     const string SourceEnd = "(?<location>" + IncidentModifierPhrase + ")?(?=" + SourceFields +
         "(?:" + StatusEnd + "|" + NegativeStatus + @"\b|[ \t]+(?:" + CounterJoin + "|" + ResultNoun + StatusField +
-        @"|(?:nor|" + IncidentPredicate + @")\b)))";
+        "|" + NotFailedCall + "(?:nor|" + IncidentPredicate + @")\b)))";
     const string SourceFiles = SourceFile + "(?:" + IncidentSeparator + "(?>" + SourceFile + ")" + SourceEnd + ")*";
     // Leave the whole count or setting for the incident matcher, including
     // the distinction between "a timeout" and "with a timeout".
@@ -684,7 +691,7 @@ public static class CrashTriage
         @"OpenSharedResource|Set(?:GraphicsRootSignature|ComputeRootSignature|PipelineState|DescriptorHeaps)" +
         @"|Present|Resize(?:Buffers|Target)|Execute(?:CommandLists|Indirect|Bundle|MetaCommand)|" +
         @"Map|Unmap|Signal|MakeWindowAssociation|CheckFeatureSupport|OpenSharedHandle(?:ByName)?)[0-9]*\b";
-    const string GraphicsCallFailure = @"\b" + GraphicsMethod + @"(?:[ \t]*\([^\r\n;|)]{0,80}\))?[ \t:]+failed";
+    const string GraphicsCallFailure = @"\b" + GraphicsMethod + @"(?:[ \t]*\([^\r\n;|)]{0,80}\))?[ \t:=]+failed";
     const string GraphicsClauseFailure = @"[,;|][ \t]*(?:" + GraphicsObject + @"|swap[ \t-]+chain|root[ \t-]+signature)" +
         @"(?:[ \t-]+(?:creation|allocation|initialization|setup|resize|map|upload|copy|compilation|submission|execution))?[ \t:]+failed";
     static readonly Regex VramFaultPattern = new(
