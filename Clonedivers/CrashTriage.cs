@@ -166,7 +166,7 @@ public static class CrashTriage
     // In "GPU 0 crash", 0 identifies hardware. In "GPU: 0 crashes" it counts events.
     const string IndexPrefix = @"\b(?:gpu|adapter|device|card|node|queue|engine|display|index|slot|id)[ \t]+#?";
     const string IncidentVerb = @"(?:detected|found|observed|present|recorded|occurred|reported|seen)";
-    const string StatusEnd = @"(?=[ \t]*(?:$|[\r\n.,;|)\]}!]))";
+    const string StatusEnd = @"(?=[ \t]*(?:$|\.(?!\d)|[\r\n,;|)\]}!]))";
     const string NegativeValue = @"(?:0+|false|no|none|null|n/a|off|disabled|zero)" + StatusEnd;
     const string NegatedVerb = @"(?:(?:was|is)[ \t]+)?(?:not|never)[ \t]+" + IncidentVerb;
     static readonly Regex AbsentIncident = new(

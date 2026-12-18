@@ -306,9 +306,6 @@ public sealed class SquadReportClient
         {
             if (IsKeyMark(rune) || (!(keepTerminal && IsTerminalControl(rune.Value)) &&
                 Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format)) continue;
-            // A split assignment name can still match (e.g. tok ESC-space Ben).
-            // This comparison never extends a flag past its argument separator.
-            if (keepTerminal && rune.Value == ' ' && length > 0 && buffer[length - 1] == '\x1B') continue;
             length += rune.EncodeToUtf16(buffer[length..]);
         }
         return length;
@@ -3265,6 +3262,10 @@ public sealed class SquadReportClient
     static int EscapeEnd(ReadOnlySpan<char> text, int escape)
     {
         int i = escape + 1;
+        // ESC SP final is optional only during key matching. A completed
+        // option keeps its space in FindEscapedSuffix, as does ordinary prose.
+        if (i + 1 < text.Length && text[i] == ' ' && text[i + 1] is >= '0' and <= '~')
+            return i + 2;
         while (i < text.Length && text[i] is >= '!' and <= '/') i++;
         return i < text.Length && text[i] is >= '0' and <= '~' ? i + 1 : escape + 1;
     }
@@ -3387,8 +3388,7 @@ public sealed class SquadReportClient
             text = text[..RemoveTerminalSequences(text, TerminalString)];
             text = text[..RemoveTerminalSequences(text, TerminalEscape)];
         }
-        if (hasMarks || (terminal && text.IndexOf("\x1B ") >= 0))
-            text = text[..CompactMarkedKeys(text)];
+        if (hasMarks) text = text[..CompactMarkedKeys(text)];
         if (!terminal || !text.Contains('\x1B')) return text.Length;
         int start = 0, used = 0;
         int offset;
@@ -3414,15 +3414,35 @@ public sealed class SquadReportClient
         return used + text.Length - start;
     }
 
+    // Test all possible ESC SP boundaries in one pass per fixed suffix.
+    // Return the original position so marks on the argument stay untouched.
+    static int MarkedOptionEnd(ReadOnlySpan<char> word)
+    {
+        if (!word.Contains(' ')) return word.Length;
+        Span<char> buffer = word.Length <= 256 ? stackalloc char[word.Length] : new char[word.Length];
+        int length = CompactKey(word, buffer, keepTerminal: true), end = length;
+        foreach (var key in SecretKeySuffixes)
+            FindEscapedSuffix(buffer[..length], key, ref end);
+        if (end == length || buffer[end] != ' ') return word.Length;
+        // CompactKey removes marks but preserves every space.
+        int spaces = buffer[..end].Count(' ');
+        for (int i = 0; i < word.Length; i++)
+            if (word[i] == ' ' && spaces-- == 0) return i;
+        return word.Length;
+    }
+
     // Only commit the mark-free spelling of a confirmed credential key.
     // Keep the original ESC bytes for the option-aware pass over the full line.
     static int CompactMarkedKeys(Span<char> text)
     {
-        int used = 0, copied = 0, start = 0, splitStart = -1;
+        int used = 0, copied = 0, start = 0;
         bool marked = false, escape = false;
-        for (int i = 0; i < text.Length;)
+        for (int i = 0; i <= text.Length;)
         {
-            Rune.DecodeFromUtf16(text[i..], out var rune, out int width);
+            // Flush a final candidate that may contain its argument separator.
+            Rune rune = default;
+            int width = 1;
+            if (i < text.Length) Rune.DecodeFromUtf16(text[i..], out rune, out width);
             if (!rune.IsAscii && IsKeyMark(rune))
                 marked = true;
             else if (IsTerminalControl(rune.Value))
@@ -3430,42 +3450,33 @@ public sealed class SquadReportClient
                 escape = true;
                 // Include an entire ISO designation, even when it contains
                 // punctuation which would otherwise terminate an identifier.
-                if (text[i] == '\x1B' && i + 1 < text.Length && text[i + 1] is >= '!' and <= '/')
+                if (text[i] == '\x1B' && i + 1 < text.Length && text[i + 1] is >= ' ' and <= '/')
                     width = EscapeEnd(text, i) - i;
             }
-            else if (!IsTokenChar(text[i]) && !(escape && text[i] is '[' or ';'))
+            else if (i == text.Length || (!IsTokenChar(text[i]) && !(escape && text[i] is '[' or ';')))
             {
                 int prefix = start > 0 && text[start - 1] == '/' ? start - 1 : start;
                 int flag = SkipOptionEscapes(text[..i], prefix);
-                bool option = IsHorizontalWhitespace(text[i]) && flag < i && text[flag] is '-' or '/' &&
-                    IsOptionBoundary(text[..prefix]);
-                // Only consider a split assignment spelling if this isn't
-                // the separator between an option and its argument.
-                if (!option && text[i] == ' ' && i > start && text[i - 1] == '\x1B' &&
-                    i + 1 < text.Length && char.IsAsciiLetter(text[i + 1]))
-                {
-                    if (splitStart < 0) splitStart = start;
-                    start = ++i;
-                    escape = false;
-                    continue;
-                }
-                int after = text[i] is '"' or '\'' ? i + 1 : i;
-                if ((marked || splitStart >= 0) && (option || TryFindAssignmentSeparator(text, after, out _, out _)))
+                bool option = marked && flag < i && text[flag] is '-' or '/' && IsOptionBoundary(text[..prefix]);
+                int end = option ? start + MarkedOptionEnd(text[start..i]) : i;
+                int after = end < text.Length && text[end] is '"' or '\'' ? end + 1 : end;
+                if (marked && end < text.Length && ((option && IsHorizontalWhitespace(text[end])) ||
+                    TryFindAssignmentSeparator(text, after, out _, out _)))
                 {
                     // Prefer a complete key after the space to joining it to prose.
-                    int key = IsDecoratedSecretKey(text[start..i]) ? start : splitStart;
-                    if (key >= 0 && (key == start || IsDecoratedSecretKey(text[key..i])))
+                    int key = text[start..end].LastIndexOf(' ') + start + 1;
+                    if (key > start && !IsDecoratedSecretKey(text[key..end])) key = start;
+                    if (key > start || IsDecoratedSecretKey(text[key..end]))
                     {
                         text[copied..key].CopyTo(text[used..]);
                         used += key - copied;
-                        int length = CompactKey(text[key..i], text[used..], keepTerminal: true);
+                        int length = CompactKey(text[key..end], text[used..], keepTerminal: true);
                         // Folding a mark between ESC and '[' can complete a CSI.
                         used += RemoveTerminalSequences(text.Slice(used, length), TerminalEscape);
-                        copied = i;
+                        copied = end;
                     }
                 }
                 start = i + width;
-                splitStart = -1;
                 marked = escape = false;
             }
             i += width;
@@ -3478,7 +3489,7 @@ public sealed class SquadReportClient
     internal static int CleanControls(Span<char> text, bool normalizeLines = false)
     {
         int used = 0;
-        bool hasMarks = false;
+        bool hasMarks = false, terminalPrefix = false;
         for (int i = 0; i < text.Length;)
         {
             Rune.DecodeFromUtf16(text[i..], out var rune, out int consumed);
@@ -3495,6 +3506,12 @@ public sealed class SquadReportClient
             if (rune.Value is not ('\r' or '\n' or '\t') && !IsTerminalControl(rune.Value) &&
                 Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format)
                 continue;
+            // Selectors can change the appearance of ordinary text, but are
+            // never part of a terminal introducer, parameter or terminator.
+            if (terminalPrefix && rune.Value is 0x034F or (>= 0x180B and <= 0x180F) or
+                (>= 0xFE00 and <= 0xFE0F) or (>= 0xE0000 and <= 0xE0FFF)) continue;
+            terminalPrefix = rune.Value is '\x1B' or '\u009B' ||
+                (terminalPrefix && rune.Value is '[' or (>= ' ' and <= '?'));
             if (!rune.IsAscii && IsKeyMark(rune)) hasMarks = true;
             used += rune.EncodeToUtf16(text[used..]);
         }

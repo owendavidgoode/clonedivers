@@ -343,6 +343,7 @@ static class SupportCollectionDiagnosticsTests
             "GPU crash: null pointer dereference", "GPU crash: no free VRAM descriptors",
             "GPU crash detected: false alarm ruled out", "GPU crash: disabled driver caused a reset",
             "GPU crash: 0 free bytes", "DRED: page fault detected=false; DXGI_ERROR_DEVICE_HUNG",
+            "GPU crash: 0.5 GB free", "DRED: page fault at 0.25s", "GPU crash detected: 0.25s after startup",
             "GPU crash occurred; no dump", "GPU crash detected: no dump available",
             "GPU crash found, not recorded", "DRED: page fault observed, none saved",
             "GPU crash triggered, no telemetry", "GPU crash dump captured, no report",

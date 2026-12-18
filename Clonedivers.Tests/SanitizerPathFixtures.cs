@@ -335,6 +335,12 @@ internal static class SanitizerControlFixtures
         yield return "tok\u001b\u034F[31men";
         yield return "tok\u001b[38:2::255:0:0me\u034Fn";
         yield return "tok\u009b38:2::255:0:0me\uFE0Fn";
+        foreach (string csi in new[] { "\u009b", "\u001b[" })
+        foreach (string invisible in new[] { "\u034F", "\u200C", "\u180B", "\u180E", "\uFE0F", "\U000E0100", "\U000E0001", "\0", "\u0081" })
+            yield return "tok" + csi + "3" + invisible + "1men";
+        foreach (string osc in new[] { "\u009d", "\u001b]" })
+        foreach (string end in new[] { "\u009c", "\u001b\\", "\u001b\u034F\\", "\u0007" })
+            yield return "tok" + osc + "0;title" + end + "en";
         yield return "to\u001b Bk\u001b Be\u034Fn";
         yield return "tok\u001b]decoration\u0007e\u034Fn";
         yield return "tok\u001b7e\uFE0Fn\u001b";
@@ -432,6 +438,13 @@ internal static class SanitizerControlFixtures
             yield return (prose, prose, prose);
         yield return ("--to\u034Fken SampleVal", secret, secret);
         yield return ("--to\u034Fken\u001b SampleVal", secret, secret);
+        yield return ("--token\u001b SampleVal=OtherVal", secret, secret);
+        yield return ("--to\u0301ken\u001b SampleVal", secret, secret);
+        yield return ("--to\u0301" + string.Concat(Enumerable.Repeat("\u001b B", 256)) +
+            "ken\u001b SampleVal", secret, secret);
+        for (char final = '0'; final <= '~'; final++)
+            yield return ("--tok\u001b " + final + "en SampleVal", secret, secret);
+        yield return ("\u009b3\u034F1ma\u0301-ticket \u2764\uFE0F", "a\u0301-ticket \u2764\uFE0F", "a\u0301-ticket \u2764\uFE0F");
         yield return ("--to\u034Fken\u001b\tSampleVal", secret, secret);
         yield return ("\u001b7--to\u034Fken SampleVal", secret, secret);
         yield return ("\u001b[31ma\u0301-ticket remained", "a\u0301-ticket remained", "a\u0301-ticket remained");
@@ -447,6 +460,9 @@ internal static class SanitizerControlFixtures
         {
             // Windows keeps the slash outside the masked key. Linux omits the whole line.
             string masked = !linux && flag == "/" ? "/" + secret : secret;
+            foreach (string split in new[] { "tok\u001b Ben", "to\u001b Bk\u001b Ben", "tok\u001b 7en", "to\u0301k\u001b @en" })
+                foreach (string separator in new[] { " ", "=", ":" })
+                    yield return (flag + split + separator + "SampleVal", masked, masked);
             foreach (string option in new[] { "\u001b7" + flag + "secret", flag + "\u001b7secret",
                          "\u001b7\u001bM" + flag + "se\u001bc\u001bMret", "\u001b\u200c7" + flag + "secret",
                          "\u001b7\u001b" + flag + "secret", "\u001b_" + flag + "secret" })
