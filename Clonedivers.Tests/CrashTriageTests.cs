@@ -807,7 +807,9 @@ internal static class CrashTriageTests
             CheckIncident("GPU hang monitor -- detected " + observation, false);
         foreach (string location in new[] { "on adapter 1", "on GPU 0 in queue 2", "at exit", "during mission",
                      "in this session", "by the driver", "within 5 seconds", "under load", "after startup",
-                     "before shutdown", "on the primary adapter", "during the mission on GPU #0" })
+                     "before shutdown", "on the primary adapter", "during the mission on GPU #0",
+                     "at 12:00", "at 0:00", "at 12:34:00", "at 12:00:00.000", "on adapter 1 at 08:00",
+                     "at 2026-12-18T12:00:00Z", "at 12:00 on adapter 1" })
         {
             string timeout = "GPU hang timeout -- detected " + location;
             CheckIncident(timeout + " count=0", false);
@@ -818,6 +820,11 @@ internal static class CrashTriageTests
             CheckIncident(timeout + ", errors=0", true);
             CheckIncident(timeout + " errors=0", true);
             CheckIncident(timeout + " retries=0", true);
+            CheckIncident(timeout + " retries: 0", true);
+            CheckIncident(timeout + " retries : false", true);
+            CheckIncident(timeout + " frame.id:0", true);
+            CheckIncident(timeout + " adapter.id=0", true);
+            CheckIncident(timeout + ": false retries: 0", false);
             CheckIncident(timeout + " frame.id=0", true);
             CheckIncident(timeout + " and no crash was detected", true);
             CheckIncident(timeout + " count=0; DXGI_ERROR_DEVICE_HUNG", true);
@@ -849,6 +856,25 @@ internal static class CrashTriageTests
         CheckIncident("GPU hang monitor: no hangs were caused by driver.dll or crash.dll on GPU 0 errors=0", false);
         CheckIncident("GPU hang monitor: no hangs were caused by driver.dll or crash.dll on GPU 0 errors=2", true);
         CheckIncident("GPU hang monitor: no hangs were caused by driver.dll or crash.dll on GPU 0 count=0 adapter=1", false);
+        foreach (string files in new[] { "driver.dll or crash.dll", "crash.dll or driver.dll", "driver.dll and hang.sys" })
+        foreach (string field in new[] { "retries=0", "retries: 0", "retries=1", "frame.id : 0", "debug-mode=false" })
+        {
+            string summary = $"GPU hang monitor: no hangs were caused by {files} on GPU 0 {field}";
+            CheckIncident(summary, false);
+            CheckIncident(summary + " failures=1", true);
+            CheckIncident(summary + "; DXGI_ERROR_DEVICE_HUNG", true);
+        }
+        CheckIncident("GPU hang monitor: no hangs were caused by driver.dll or crash.dll at 12:00 retries=0", false);
+        CheckIncident("No hangs were caused by driver.dll and dxgi.dll at 12:00 failed to create swap chain", true);
+        CheckIncident("No hangs were caused by driver.dll and dxgi.dll on GPU 0 retries=0 failed to create swap chain", true);
+        CheckIncident("No hangs were caused by driver.dll and dxgi.dll on GPU 0 retries: 0 failed to create swap chain", true);
+        CheckIncident("GPU hang monitor: no hangs were caused by crash.dll: 0", false);
+        foreach (string details in new[] { "count=0 during this session", "retries=0 on GPU 0",
+                     "retries: 0 on the primary adapter", "on GPU 0 retries=0 at 12:00" })
+        {
+            CheckIncident($"GPU hang monitor: no hangs were caused by driver.dll or crash.dll {details}", false);
+            CheckIncident($"No hangs were caused by driver.dll and dxgi.dll {details} failed to create swap chain", true);
+        }
         const string monitorSummary = "GPU hang monitor: no hangs were caused by driver.dll ";
         foreach (string result in new[] { "2 errors", "1 timeout", "1 failure", "an error", "a timeout", "a failure",
                      "one error", "one timeout", "one failure", "errors=2", "timeout count=1", "failures: 1" })

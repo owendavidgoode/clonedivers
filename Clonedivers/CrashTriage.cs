@@ -368,7 +368,8 @@ public static class CrashTriage
         @"(?:timeout|monitor(?:ing)?|watchdog|prevention|protection|threshold|limit|interval|check)s?)\b";
     const string HangSubject = @"\bhangs?" + HangMechanism;
     const string HangOutcome = @"(?:failed|expired|timed[ \t-]+out|exceeded|triggered|tripped|elapsed|unresponsive|aborted)";
-    const string CounterField = @"(?:[a-z_][a-z0-9_.-]*[ \t]*[:=][ \t]*[0-9]+|[0-9]+[ \t]+" + ResultNoun + ")";
+    const string FieldAssignment = @"[a-z_][a-z0-9_.-]*[ \t]*[:=]";
+    const string CounterField = "(?:" + FieldAssignment + @"[ \t]*[0-9]+|[0-9]+[ \t]+" + ResultNoun + ")";
     const string OutcomeJoin = @"(?:(?:and|but|--)[ \t]+(?:then[ \t]+)?|then[ \t]+)";
     const string CounterJoin = "(?:" + OutcomeJoin + @"|or[ \t]+)";
     const string PositiveCount = @"0*[1-9][0-9]*\b(?!\.[0-9])";
@@ -380,7 +381,8 @@ public static class CrashTriage
     const string ThresholdName = @"(?:that[ \t]+)?(?:(?:an?|the)[ \t]+)?(?:error|failure|timeout|hang)" + ThresholdKind;
     // Remove the whole setting value before looking for incident counts.
     // "2 failures" can be a limit, but "2 timeout count=1" starts a new field.
-    const string ThresholdAmount = @"[0-9]+(?:\.[0-9]+)?(?:[ \t]*(?:ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?|h|hours?)|" +
+    const string TimeUnit = @"(?:ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?|h|hours?)";
+    const string ThresholdAmount = @"[0-9]+(?:\.[0-9]+)?(?:[ \t]*" + TimeUnit + "|" +
         @"[ \t]+(?:errors?|failures?|timeouts?|hangs?)(?!" + StatusField + @"))?\b";
     static readonly Regex ThresholdValue = new(@"(?<=\b" + ThresholdLabel + @")(?:(?:[ \t]+of[ \t]+|[ \t]*[:=][ \t]*)" +
         ThresholdAmount + @"|[ \t]*\([ \t]*" + ThresholdAmount + @"[ \t]*\))",
@@ -415,12 +417,14 @@ public static class CrashTriage
     const string OmittedIncident = "\u001f";
     const string HardwareIndex = IndexLabel + "(?:" + IndexSeparator + @"|#)[0-9]+\b";
     const string HardwareLocation = @"(?:on|for|at|in)[ \t]+" + HardwareIndex;
-    // Read a location or time phrase as one unit, stopping before the next
-    // predicate, count or clause. "at exit=false" qualifies the observation,
-    // but "at exit retries=0" starts an independent field after "exit".
-    const string FieldAssignment = @"[a-z_][a-z0-9_.-]*[ \t]*=";
-    const string ModifierWord = "(?>" + HardwareIndex + @"|""[^""\r\n]+""|'[^'\r\n]+'|" +
-        "(?:(?<=" + ModifierStart + ")|(?!" + FieldAssignment + "))" +
+    // Consume the whole time before interpreting a colon as a status delimiter.
+    const string ClockTime = @"(?:[0-9]{4}-[0-9]{2}-[0-9]{2}T)?[0-9]{1,2}:[0-5][0-9]" +
+        @"(?::[0-5][0-9])?(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})?\b";
+    // "at exit: false" qualifies the observation. After the object of the
+    // preposition, "retries: 0" and "retries=0" both start independent fields.
+    const string ModifierWord = "(?>" + HardwareIndex + "|" + ClockTime + @"|[0-9]+(?:\.[0-9]+)?[ \t]*" +
+        TimeUnit + @"\b|""[^""\r\n]+""|'[^'\r\n]+'|" +
+        "(?:(?<=" + ModifierStart + @"(?:(?:the|this|that|an?)[ \t]+)?)|(?=" + IndexLabel + @"[ \t]*:)|(?!" + FieldAssignment + "))" +
         @"(?!(?:and|or|nor|but|then|" +
         CountLabel + "|" + IncidentPredicate + "|" + IncidentType + "|" + HangOutcome + "|" + ImpactVerb +
         @")\b)[a-z0-9_]+(?:[.-][a-z0-9_]+)*)";
@@ -589,19 +593,23 @@ public static class CrashTriage
     // with a file extension, so "GPU #0" survives but "GPU #0.dll" does not.
     const string SourceFile = @"(?:""[^""\r\n]*\.[a-z0-9_-]+""|'[^'\r\n]*\.[a-z0-9_-]+'|" +
         @"(?:[a-z]:)?[a-z0-9_/\\-]+(?:\.[a-z0-9_/\\-]+)+)";
-    // A zero result can close the source list. A failure after the location
-    // belongs to the second module ("dxgi.dll on the primary adapter failed").
-    const string SourceEnd = "(?<location>" + IncidentModifierPhrase + ")?(?:" + StatusEnd +
-        "|(?=" + NegativeStatus + @"\b|[ \t]+(?:" + CounterJoin + "|" + ResultNoun + StatusField +
+    // Look past fields and locations to distinguish a source list from
+    // "dxgi.dll retries=0 on GPU 0 failed". Leave the counts for triage.
+    const string SourceFields = @"(?>(?:[ \t]+" + FieldAssignment + @"[ \t]*[^ \t\r\n,;|]+(?:" +
+        IncidentModifierPhrase + ")?)*)";
+    const string SourceEnd = "(?<location>" + IncidentModifierPhrase + ")?(?=" + SourceFields +
+        "(?:" + StatusEnd + "|" + NegativeStatus + @"\b|[ \t]+(?:" + CounterJoin + "|" + ResultNoun + StatusField +
         @"|(?:nor|" + IncidentPredicate + @")\b)))";
     const string SourceFiles = SourceFile + "(?:" + IncidentSeparator + "(?>" + SourceFile + ")" + SourceEnd + ")*";
     // Leave the whole count or setting for the incident matcher, including
     // the distinction between "a timeout" and "with a timeout".
     const string SourceResult = "(?:(?:" + TimeoutSetting + @")?(?:[0-9]+|an?|one)[ \t]+)?" + IncidentType;
-    const string SourceWord = @"(?>[ \t]+" + SourceFiles + @"|(?<location>[ \t]+(?:" +
+    // Don't strip a following field name and leave its value attached to the
+    // previous location ("GPU 0 retries: 0 failures=1" is not "GPU 0: 0 failures").
+    const string SourceWord = @"(?>(?:(?<=\bby)|(?![ \t]+" + FieldAssignment + @"))(?:[ \t]+" + SourceFiles + @"|(?<location>[ \t]+(?:" +
         HardwareIndex + @"|""[^""\r\n]+""|'[^'\r\n]+'|" + GraphicsContext + @"))|" +
         @"[ \t]+(?!(?:and|or|nor|but|then|no|none|zero|0+|not|never|neither|without|" +
-        IncidentPredicate + "|" + SourceResult + "|" + HangOutcome + @")\b)[a-z0-9_][a-z0-9_-]*)";
+        IncidentPredicate + "|" + SourceResult + "|" + HangOutcome + @")\b)[a-z0-9_][a-z0-9_-]*))";
     const string AbsentImpact = @"[ \t]+" + Auxiliary + ImpactVerb + @"[ \t]+by\b" +
         SourceWord + @"*(?:[ \t]+" + IncidentPredicate + @"\b)?";
     const string AbsentList = "(?:" + ActiveObservation + AbsentCount + "|" + NegatedObservation + QualifiedIncident +
