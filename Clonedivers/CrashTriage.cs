@@ -371,18 +371,22 @@ public static class CrashTriage
     const string CounterField = @"(?:[a-z_][a-z0-9_.-]*[ \t]*[:=][ \t]*[0-9]+|[0-9]+[ \t]+" + ResultNoun + ")";
     const string OutcomeJoin = @"(?:(?:and|but)[ \t]+(?:then[ \t]+)?|then[ \t]+)";
     const string CounterJoin = "(?:" + OutcomeJoin + @"|or[ \t]+)";
-    const string FailureCount = @"(?:failures?\b" + StatusField + @"|[0-9]+[ \t]+failures?\b|(?:a|one)[ \t]+failure\b)";
+    // Count timeout incidents, not a configured duration such as "timeout=60s".
+    const string TimeoutCount = "(?:" + CountPrefix + @"0*[1-9][0-9]*[ \t]+timeouts?\b|(?:a|one)[ \t]+timeout\b|" +
+        @"timeouts\b(?=" + StatusField + @"[ \t]*[0-9]+\b))";
+    const string HangCount = "(?:" + TimeoutCount + @"|failures?\b" + StatusField +
+        @"|[0-9]+[ \t]+failures?\b|(?:a|one)[ \t]+failure\b)";
     // Only continue the hang subject through verb modifiers. A new subject
     // ("then the network timed out") ends the report.
     const string VerbModifiers = @"(?>(?:(?:it|was|is|were|are|has|have|had|been|got|became|eventually|later|" +
         @"subsequently|immediately|soon|finally|unexpectedly|repeatedly|quickly|suddenly|still|already|again|ultimately|shortly)[ \t]+)*)";
     const string JoinedOutcome = OutcomeJoin + VerbModifiers + HangOutcome + @"\b";
     const string JoinedCounter = CounterJoin + VerbModifiers + "(?:" + ActiveObservation + ")?";
-    const string CounterTail = @"(?:[ \t]*[,;]|[ \t]+(?:" + JoinedCounter + FailureCount + "|" + JoinedOutcome + "))";
+    const string CounterTail = @"(?:[ \t]*[,;]|[ \t]+(?:" + JoinedCounter + HangCount + "|" + JoinedOutcome + "))";
     // Removing zero-valued observations can leave adjacent separators or
     // connectors ("then ... and 1 failure"). Each connector is checked in turn.
     const string CounterSeparator = @"(?:[,;]|[ \t](?=" + CounterJoin + @"))(?=[ \t]*(?:" + JoinedOutcome + "|" +
-        JoinedCounter + CounterJoin + "|(?:" + JoinedCounter + ")?(?:[,;]|" + FailureCount + "|" + CounterField + CounterTail + ")))";
+        JoinedCounter + CounterJoin + "|(?:" + JoinedCounter + ")?(?:[,;]|" + HangCount + "|" + CounterField + CounterTail + ")))";
     // Keep periods inside decimals and dotted field names, not sentence breaks.
     const string HangDetail = @"(?:[^ \t.,;|!?\r\n]|[ \t](?!" + CounterJoin +
         @")|\.(?=\d)|(?<=\w)\.(?=[a-z_])|" + CounterSeparator + ")";
@@ -390,7 +394,7 @@ public static class CrashTriage
     const string HangFailure = HangSubject + HangDetail + @"{0,80}?\b" +
         @"(?<!(?:\b(?:no|not|never|without|zero)|n['’]t)[ \t]+(?:been[ \t]+)?)" +
         @"(?:(?<!\b" + ZeroCount + @")failures?|(?<!\bfailures?[ \t]+" + Auxiliary + @")(?:detected|occurred)|" +
-        HangOutcome + @")\b" +
+        TimeoutCount + "|" + HangOutcome + @")\b" +
         NotFeature + "(?!" + AbsentPredicate + ")";
     const string GraphicsIncident = @"\b(?:crash(?:es)?|faults?|hangs?(?!" + HangMechanism + @")|hung|oom|" +
         MemoryFailure + @")\b" + NotFeature;
@@ -419,10 +423,11 @@ public static class CrashTriage
     const string NegatedVerb = Auxiliary + @"(?:not|never)[ \t]+" + PredicateVerb;
     const string IncidentQualifier = @"(?:(?:a|any|other|GPU|DRED|DX12|D3D12|device|" + IndexPrefix + @"[0-9]+)[ \t]+){0,3}";
     const string QualifiedIncident = IncidentQualifier + IncidentName + @"\b";
-    // An index or assigned zero belongs to the preceding field. A section
+    // An index or assigned number belongs to the preceding field. A section
     // header can introduce a count ("GPU: 0 crashes"), never a count of a bare HRESULT.
-    const string ZeroCount = @"(?:(?<![.#]|[:=][ \t]*|" + IndexPrefix + @")|(?<=\b(?:GPU|DRED|" +
-        GraphicsApi + "|" + HangSubject + @")[ \t]*:[ \t]*))0+[ \t]+";
+    const string CountPrefix = @"(?:(?<![.#]|[:=][ \t]*|" + IndexPrefix + @")|(?<=\b(?:GPU|DRED|" +
+        GraphicsApi + "|" + HangSubject + @")[ \t]*:[ \t]*))";
+    const string ZeroCount = CountPrefix + @"0+[ \t]+";
     const string ZeroIncidents = ZeroCount + IncidentQualifier +
         "(?:" + IncidentType + @"[ \t]+(?:errors?|events?)|" + IncidentNoun + @")\b";
     const string Coordination = @"(?:or|nor|and)[ \t]+";
@@ -442,9 +447,11 @@ public static class CrashTriage
     const string CountField = @"(?:[ \t]*[(,][ \t]*|[ \t]+)" + CountLabel + @"\b(?:[ \t]*[:=-]|(?=[ \t]+[0-9]))";
     const string AssignedField = @"(?:[ \t]*=|" + CountField + ")";
     const string StatusField = @"(?:[ \t]*:|" + AssignedField + ")";
-    // Counts and assignments end at the scalar. A colon can introduce prose
-    // ("crash: no dump"), so require a clause boundary or the next field.
-    const string NegativeStatus = "(?:" + AssignedField + @"[ \t]*" + NegativeScalar + @"(?!\.\d)|[ \t]*:[ \t]*" + NegativeValue + ")";
+    // Treat "failures: 0 on adapter 1" as a counter. Other colons may
+    // introduce prose ("crash: no dump") and need a field boundary.
+    const string ResultCounter = @"(?<=\b" + ResultNoun + @")(?<=s)[ \t]*:";
+    const string NegativeStatus = "(?:(?:" + AssignedField + "|" + ResultCounter + @")[ \t]*" + NegativeScalar +
+        @"(?!\.\d)|[ \t]*:[ \t]*" + NegativeValue + ")";
     const string JoinedNoun = "(?>" + QualifiedIncident + @")(?![ \t]+" + CountLabel + @"\b|(?:[ \t]+" +
         Predicate + ")?" + StatusField + ")";
     // "or/nor" closes a shared negative list, including standalone codes
@@ -470,7 +477,8 @@ public static class CrashTriage
     const string ClosedList = @"(?:,[ \t]*" + JoinedNoun + ")+" + ListEnd;
     // Remove the observation verb with its empty result in either word order.
     // Otherwise "watchdog detected no hangs" leaves "watchdog detected".
-    const string EmptyObservation = "(?:" + ActiveObservation + @"nothing|nothing[ \t]+" + Auxiliary + IncidentVerb + @")\b";
+    const string EmptyObservation = "(?:" + ActiveObservation + @"nothing|nothing[ \t]+" + Auxiliary + IncidentVerb +
+        "|(?:" + ActiveObservation + @")?(?:(?:an?|one)[ \t]+)?" + IncidentNoun + @"-free)\b";
     const string AbsentCount = @"(?:(?:no|none|zero|neither)[ \t]+" + QualifiedIncident + "|" + ZeroIncidents + ")";
     // "Found no issues" already has a verb. A following "and ... were
     // recorded" starts a separate report, unlike "no issues and hangs were recorded".

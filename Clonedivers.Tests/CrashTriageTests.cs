@@ -489,6 +489,41 @@ internal static class CrashTriageTests
         CheckIncident(reportPrefix + " then reported failures: 1 and login failed", true);
         CheckIncident(reportPrefix + " then reported failures: 0.5 and login failed", true);
 
+        foreach (string verb in new[] { "detected", "reported", "found", "observed", "recorded", "saw" })
+        {
+            string report = reportPrefix + " then " + verb + " ";
+            CheckIncident(report + "a failure-free session", false);
+            CheckIncident(report + "a failure-free session; GPU crash detected", true);
+            CheckIncident(report + "a failure on adapter 1", true);
+            CheckIncident(report + "failures: 0 on adapter 1", false);
+            CheckIncident(report + "failures: 1 on adapter 1", true);
+            foreach (string tail in new[] { "", ", 0 failures", " on adapter 1" })
+            {
+                CheckIncident(report + "1 timeout" + tail, true);
+                CheckIncident(report + "2 timeouts" + tail, true);
+                CheckIncident(report + "0 timeouts" + tail, false);
+                CheckIncident(report + "1 login timeout" + tail, false);
+            }
+        }
+        foreach (string field in new[] { "failures: 0", "failures=0", "failures: none", "timeouts: 00" })
+        {
+            string report = reportPrefix + " then reported " + field;
+            CheckIncident(report + " during this session", false);
+            CheckIncident(report + " on adapter 1; DXGI_ERROR_DEVICE_HUNG", true);
+        }
+        CheckIncident("GPU hang monitor detected a failure-free session", false);
+        CheckIncident("GPU hang recovery was failure-free", false);
+        CheckIncident("GPU hang monitor detected a timeout-free session", false);
+        CheckIncident("GPU hang monitor detected an error-free session", false);
+        CheckIncident("GPU hang monitor timeout=60s", false);
+        CheckIncident("GPU hang monitor on adapter 1 timeout=60s", false);
+        CheckIncident("GPU hang monitor adapter=2 timeout: 60 seconds", false);
+        CheckIncident("GPU hang monitor: 1 timeout", true);
+        CheckIncident(reportPrefix + " then reported a timeout", true);
+        CheckIncident(reportPrefix + " then reported timeouts=1", true);
+        CheckIncident(reportPrefix + " then reported 1 timeout not detected", false);
+        CheckIncident(reportPrefix + " then reported 1 timeout not detected; GPU crash detected", true);
+
         foreach (string join in new[] { ", or ", " or ", ", and ", " and " })
         foreach (string qualifier in new[] { "other", "any other", "other GPU" })
         {
