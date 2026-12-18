@@ -99,19 +99,32 @@ public static class CrashTriage
     // just a sample-wide count of English letters in the high byte lane.
     static int CjkLineEnd(ReadOnlySpan<byte> sample, int low)
     {
-        int run = 0, end = 0;
+        int end = 0;
         for (int i = 0; i + 1 < sample.Length; i += 2)
         {
-            byte lo = sample[i + low], hi = sample[i + 1 - low];
-            if (hi is >= 0x4e and <= 0x9f)
-            {
-                if (run > 0 || lo is 10 or 13) run++;
-                continue;
-            }
-            if (run >= 3 && hi == 0 && lo is 10 or 13) end = i + 2;
-            run = 0;
+            if (sample[i + low] is not (10 or 13)) continue;
+            int start = i;
+            while (i + 1 < sample.Length && sample[i + 1 - low] is >= 0x4e and <= 0x9f) i += 2;
+            if (i - start < 6) continue;
+            bool atEnd = i + 1 >= sample.Length;
+            if (!atEnd && (sample[i + 1 - low] != 0 || sample[i + low] is not (10 or 13))) continue;
+
+            // A later candidate (e.g. LF + "exiting") cannot erase an
+            // earlier printable line. Check each intervening span once.
+            if (HasAsciiLine(sample[end..start], alignedBreak: true)) break;
+            end = atEnd ? sample.Length : i + 2;
         }
-        return run >= 3 ? sample.Length : end;
+        return end;
+    }
+
+    static bool IsNulTerminatedAscii(ReadOnlySpan<byte> sample)
+    {
+        // A lone LF + NUL terminator is weak byte-order evidence. Leave
+        // leading control bytes (including the low LF of 上) to the lane probe.
+        if (sample.IsEmpty || sample[^1] != 0 || sample[0] < 32) return false;
+        foreach (byte b in sample.TrimEnd((byte)0))
+            if (b is not (9 or 10 or 13 or >= 32 and <= 126)) return false;
+        return true;
     }
 
     static Encoding LogEncoding(FileStream file, long length, out int bom)
@@ -127,6 +140,7 @@ public static class CrashTriage
         // on an even file offset even if the writer is halfway through a unit.
         for (int probe = 0; ; probe++)
         {
+            if (file.Position == length && IsNulTerminatedAscii(head)) return Encoding.UTF8;
             int even = 0, odd = 0, pairs = 0;
             int leCjk = 0, beCjk = 0, leBreaks = 0, beBreaks = 0;
             int leControls = 0, beControls = 0, leEmbeddedBreaks = 0, beEmbeddedBreaks = 0;
@@ -282,7 +296,9 @@ public static class CrashTriage
     // or another independent error on a configuration line is still evidence.
     const string NotFeature = @"(?![ \t-]+(?:dumps?|report(?:s|ing)?|telemetry|handler|tracking|diagnostics|detection|" +
         @"(?:auto[ \t-]?)?breadcrumbs?|extended[ \t]+data|feature)\b)" + NotFeatureState;
-    const string DumpCaptured = @"\bcrash[ \t-]+(?:dumps?|reports?)[ \t:=]+(?:(?:was|has been)[ \t]+)?(?:written|saved|created|captured|generated)\b";
+    const string Auxiliary = @"(?:(?:was|is|were|are|(?:has|have)[ \t]+been)[ \t]+)?";
+    const string CaptureVerb = @"(?:written|saved|created|captured|generated)";
+    const string DumpCaptured = @"\bcrash[ \t-]+(?:dumps?|reports?)[ \t:=]+" + Auxiliary + CaptureVerb + @"\b";
     const string GraphicsIncident = @"\b(?:crash(?:es)?|faults?|hung|oom|" + MemoryFailure + @")\b" + NotFeature;
     // Suppress only the absent incident, not independent evidence in the same
     // line. In particular a zero counter must not hide a later device error.
@@ -292,9 +308,11 @@ public static class CrashTriage
     // In "GPU 0 crash", 0 identifies hardware. In "GPU: 0 crashes" it counts events.
     const string IndexPrefix = @"\b(?:gpu|adapter|device|card|node|queue|engine|display|index|slot|id)[ \t]+#?";
     const string IncidentVerb = @"(?:detected|found|observed|present|recorded|occurred|reported|seen)";
+    const string PredicateVerb = "(?:" + IncidentVerb + "|" + CaptureVerb + ")";
+    const string Predicate = Auxiliary + PredicateVerb;
     const string StatusEnd = @"(?=[ \t]*(?:$|\.(?!\d)|[\r\n,;|)\]}!]))";
     const string NegativeValue = @"(?:0+|false|no|none|null|n/a|off|disabled|zero)" + StatusEnd;
-    const string NegatedVerb = @"(?:(?:was|is)[ \t]+)?(?:not|never)[ \t]+" + IncidentVerb;
+    const string NegatedVerb = Auxiliary + @"(?:not|never)[ \t]+" + PredicateVerb;
     const string IncidentQualifier = @"(?:(?:a|any|GPU|DRED|DX12|D3D12|device|" + IndexPrefix + @"[0-9]+)[ \t]+){0,3}";
     const string QualifiedIncident = IncidentQualifier + IncidentName + @"\b";
     const string Coordination = @"(?:or|nor|and)[ \t]+";
@@ -310,16 +328,26 @@ public static class CrashTriage
     // A named predicate with its own value is a separate field even after
     // a conjunction. NegativePredicate handles its value independently.
     const string JoinedNoun = "(?>" + QualifiedIncident + @")(?![ \t]+(?:count|total|events?)\b|(?:[ \t]+" +
-        IncidentVerb + @")?[ \t]*[:=])";
+        Predicate + @")?[ \t]*[:=])";
+    // "or/nor" closes a shared negative list, including standalone codes
+    // like OOM that would be independent evidence after a bare comma.
+    const string Alternative = @"(?:,[ \t]*|[ \t]+)(?:or|nor)[ \t]+" + JoinedNoun;
+    const string ClosedList = @"(?:,[ \t]*" + JoinedNoun + ")+" + Alternative;
+    // "and" may close a plain noun series ("no crash, hang and page fault
+    // found"), but a new subject with its own verb starts an affirmative clause.
+    const string NounSeries = @"(?:,[ \t]*" + ListedNoun + @")+[ \t]+and[ \t]+" + IncidentNoun +
+        @"(?=[ \t]+" + IncidentVerb + StatusEnd + ")";
+    const string AdditionalIncident = @"(?:,[ \t]*|[ \t]+)and[ \t]+" + JoinedNoun + @"(?![ \t]+" + Predicate + @"\b)";
     // Read outwards from the negation so a long affirmative list is not
     // scanned again at every noun. An intervening verb ends the list.
     static readonly Regex NegativePrefix = new(
         @"\b(?:no|none|zero|without|not|never|neither|(?<!\.|" + IndexPrefix + @")0+)[ \t]+" +
-        QualifiedIncident + @"(?:(?:,[ \t]*|[ \t]+)" + Coordination + JoinedNoun + @"|,[ \t]*" + ListedNoun + ")*",
+        QualifiedIncident + "(?:" + ClosedList + "|" + NounSeries + ")?(?:" +
+        Alternative + "|" + AdditionalIncident + @"|,[ \t]*" + ListedNoun + ")*",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     static readonly Regex NegativePredicate = new(
         // A predicate takes an explicit value. "detected, no dump" is affirmative.
-        @"\b" + PredicateSubject + @"\b(?:[ \t]+" + IncidentVerb + @"[ \t]*[:=][ \t]*" + NegativeValue + "|" +
+        @"\b" + PredicateSubject + @"\b(?:[ \t]+" + Predicate + @"[ \t]*[:=][ \t]*" + NegativeValue + "|" +
         @"(?:[ \t]+(?:count|total|events?))?(?:(?:[ \t]*[:=-][ \t]*|[ \t]+)(?:" + NegatedVerb + "|" + NegativeValue +
         @")|[ \t]*,[ \t]*(?:" + NegatedVerb + StatusEnd + "|" + NegativeValue + @")))\b",
         RegexOptions.RightToLeft | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
