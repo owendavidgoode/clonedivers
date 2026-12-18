@@ -390,11 +390,11 @@ public static class CrashTriage
     const string TimeUnit = @"(?:ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?|h|hours?)";
     const string ThresholdAmount = @"[0-9]+(?:\.[0-9]+)?(?:[ \t]*" + TimeUnit + "|" +
         @"[ \t]+(?>" + QualifiedNoun + ")(?!" + StatusField + "|(?!" + ThresholdOutcome + ")" + IndependentReport + @"))?\b";
-    // "Of" and parentheses introduce an explicit quantity. For assignments
-    // require an incident or standalone label so unrelated fields such as
-    // "frame limit=60" cannot absorb even a bare "GPU crash" after them.
+    // "Of" and parentheses introduce an explicit quantity. A descriptor
+    // such as "fixed" still names a setting, whereas "frame limit=60"
+    // cannot absorb a separate "GPU crash" after the value.
     const string IncidentLimit = @"(?:(?<![\w-][ \t-]+)|(?<=\b(?:" + IncidentNoun + "|" + HangSubject +
-        @"|an?|the)[ \t-]+))" + ThresholdLabel;
+        @"|an?|the|fixed|default|configured|minimum|maximum|min|max|hard|soft)[ \t-]+))" + ThresholdLabel;
     static readonly Regex ThresholdSetting = new(@"\b(" + ThresholdLabel + @"(?=[ \t]+of\b|[ \t]*\()|" +
         IncidentLimit + @")(?:(?:[ \t]+of[ \t]+|[ \t]*[:=][ \t]*)" +
         ThresholdAmount + @"|[ \t]*\([ \t]*" + ThresholdAmount + @"[ \t]*\))",
@@ -417,8 +417,8 @@ public static class CrashTriage
         PositiveResult + @"timeouts?\b|(?:a|one)[ \t]+" + IncidentQualifier + @"timeout\b)(?!" + TimeoutDuration + "))";
     // A generic error can belong to the next clause ("1 error, login failed").
     // A graphics failure in that clause still belongs to the monitor.
-    const string UnrelatedFailure = @"[0-9]+[ \t]+errors?[ \t]*,[ \t]*(?:(?!" + GraphicsContext +
-        @")[a-z][a-z0-9_-]*[ \t]+)+failed\b";
+    const string UnrelatedFailure = @"(?:[0-9]+|an?|one)[ \t]+errors?[ \t]*,[ \t]*(?:(?!" + GraphicsContext +
+        @")[a-z][a-z0-9_-]*[ \t]+)+" + HangOutcome + @"\b";
     const string ErrorCount = "(?:error" + CountedField + @"|(?:(?<![,;][ \t]*)|(?<=" + PreviousResult +
         @"[ \t]*[,;][ \t]*)(?!" + UnrelatedFailure + "))(?:" +
         PositiveResult + @"errors?\b|(?:an?|one)[ \t]+" + IncidentQualifier + @"error\b)(?!" + ThresholdKind + "))";
@@ -658,9 +658,10 @@ public static class CrashTriage
         IncidentPredicate + "|" + SourceResult + "|" + HangOutcome + @")\b)[a-z0-9_][a-z0-9_-]*))";
     const string AbsentImpact = @"[ \t]+" + Auxiliary + ImpactVerb + @"[ \t]+by\b" +
         SourceWord + @"*(?:[ \t]+" + IncidentPredicate + @"\b)?";
-    // A negated verb governs both objects of "detect a crash or a fault".
-    // Keep the separate count rule for "0 errors or a failure".
-    const string AbsentObjects = NegatedObservation + QualifiedIncident + "(?:" + Or + JoinedNoun + ")*";
+    // Only a closing "or/nor" extends a negated verb across comma-separated
+    // objects. An independent report after a comma retains its own predicate.
+    const string AbsentObjects = NegatedObservation + QualifiedIncident +
+        @"(?:(?:,[ \t]*" + JoinedNoun + ")*" + Or + JoinedNoun + ")*";
     const string AbsentList = "(?:" + ActiveObservation + AbsentCount + "|" + AbsentObjects +
         "|" + AbsentSubject + ")(?:" + ClosedList + ")?(?:" +
         ListEnd + @"|(?<!\b" + ResultNoun + @"),[ \t]*" + NoNewCount + ListedNoun +
@@ -691,9 +692,13 @@ public static class CrashTriage
     const string StatusSubject = "(?:" + Uncounted + @"(?<!\ban?[ \t]+" + BeforeNoun + ")(?:" + LocatedIncident + Or + "|" + LocatedNoun +
         "(?:" + And + @"|,[ \t]*)(?!" + IncidentQualifier + ResultNoun + @"\b" + IncidentLocation + ListStatus + "))" +
         IncidentQualifier + ")+" + LocatedIncident;
+    // Right-to-left matching must not detach a zero index ("on GPU 0")
+    // or minutes ("at 12:00") from a modifier as a negative status.
+    const string PredicateModifier = "(?:(?<location>" + IncidentModifierPhrase +
+        @")(?![ \t]+[0-9]|(?<=[0-9]):[0-9]{2}\b|(?<=" + IndexLabel + ")" + IndexSeparator + @"[0-9]))?";
     static readonly Regex NegativePredicate = new(@"\b(?:" +
-        PredicateSubject + SharedNegation + "|" + StatusSubject + ListStatus + "|" +
-        "(?:" + ActiveObservation + ")?" + LocatedIncident + AbsentPredicate + ")",
+        PredicateSubject + PredicateModifier + SharedNegation + "|" + StatusSubject + PredicateModifier + ListStatus + "|" +
+        "(?:" + ActiveObservation + ")?" + LocatedIncident + PredicateModifier + AbsentPredicate + ")",
         RegexOptions.RightToLeft | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     // Retain every location. The last noun may name a queue rather than the GPU

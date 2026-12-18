@@ -127,6 +127,24 @@ internal static class CrashTriageTests
         void CheckIncident(string line, bool crash) =>
             CheckLog(Encoding.UTF8.GetBytes(line), [line], crash, $"GPU evidence {crash}: {line}");
 
+        CheckIncident("GPU hang monitor configured with a fixed threshold=2 GPU failures", false);
+        CheckIncident("GPU: frame limit=60 GPU crash on the primary adapter was not detected", false);
+        CheckIncident("GPU hang monitor detected 0 errors, 1 error, user login timed out", false);
+        CheckIncident("GPU: did not detect a crash, a hang, or a page fault", false);
+        CheckIncident("GPU hang monitor configured with a fixed threshold=2 GPU failures; GPU crash detected", true);
+        CheckIncident("GPU: frame limit=60 GPU crash on the primary adapter was detected", true);
+        CheckIncident("GPU hang monitor detected 0 errors, 1 error, GPU recovery timed out", true);
+        CheckIncident("GPU: did not detect a crash, a hang, or a page fault; GPU crash detected", true);
+        CheckIncident("GPU: did not detect a crash, a page fault caused a reset", true);
+        CheckIncident("GPU: crash and page fault on the primary adapter were not detected", false);
+        foreach (string place in new[] { "on GPU 0", "on GPU=0", "on GPU:0", "on GPU-0", "on GPU = 0", "at 12:00",
+                     "on the primary adapter", "on the secondary GPU", "during the current session" })
+        {
+            CheckIncident($"GPU: crash {place}", true);
+            CheckIncident($"GPU: crash {place} was not detected", false);
+            CheckIncident($"GPU: crash {place} was not detected; page fault detected", true);
+        }
+
         CheckIncident("GPU: frame limit=60 GPU crash detected", true);
         CheckIncident("GPU hang monitor configured to allow 0 errors, 1 GPU crash on the primary adapter caused a reset", true);
         CheckIncident("GPU hang monitor detected 0 errors, 1 error, GPU recovery failed", true);
@@ -1393,6 +1411,14 @@ internal static class CrashTriageTests
             string article = name == "error" ? "an" : "a";
             Probe($"{monitor}configured with a fixed threshold of 2 {name}s", false);
             Probe($"{monitor}configured with a maximum limit (2 {name}s)", false);
+            foreach (string setting in new[] { "fixed threshold", "maximum limit", "default budget", "configured tolerance" })
+            foreach (string separator in new[] { "=", ": ", " of " })
+            foreach (int count in new[] { 0, 1, 2 })
+            {
+                string config = $"{monitor}configured with a {setting}{separator}{count} {name}" + (count == 1 ? "" : "s");
+                Probe(config, false);
+                Probe(config + "; GPU crash detected", true);
+            }
             foreach (string rate in new[] { "per minute", "during the session", "on adapter 0" })
             foreach (int amount in new[] { 0, 1, 3 })
             {
@@ -1482,6 +1508,9 @@ internal static class CrashTriageTests
                     Probe(report + " was observed", true);
                     Probe(report + " caused a reset", true);
                     Probe(report + " triggered a reset", true);
+                    Probe(report + " was not detected", false);
+                    Probe(report + " has not occurred", false);
+                    Probe(report + " was not detected; GPU crash occurred", true);
                 }
                 foreach (string setting in new[] { "configured to allow", "allows up to", "set to tolerate" })
                 foreach (string join in new[] { ", ", " and ", ", and ", " or " })
@@ -1499,6 +1528,13 @@ internal static class CrashTriageTests
                 string list = $"GPU: {verb} {either}a crash or a {qualifier}{second}";
                 Probe(list, false);
                 Probe(list + "; GPU crash detected", true);
+                foreach (string join in new[] { " or ", ", or " })
+                foreach (string middle in new[] { "a hang", "an error", "a hang, a fatal crash" })
+                {
+                    string series = $"GPU: {verb} {either}a crash, {middle}{join}a {qualifier}{second}";
+                    Probe(series, false);
+                    Probe(series + "; DXGI_ERROR_DEVICE_HUNG", true);
+                }
             }
             foreach (string duration in new[] { "60", "60s", "60000ms" })
                 Probe($"{monitor}{qualifier}timeout={duration}", false);
@@ -1534,11 +1570,21 @@ internal static class CrashTriageTests
             Probe($"{previous}1 error, {action} failed", false);
             Probe($"{previous}1 GPU error, {action} failed", true);
             Probe($"{previous}1 error, {action} failed; GPU crash detected", true);
+            foreach (string count in new[] { "1", "one", "an" })
+            foreach (string outcome in new[] { "timed out", "timed-out", "was aborted", "expired" })
+            {
+                string qualified = count == "an" ? "a" : count;
+                Probe($"{previous}{count} error, {action} {outcome}", false);
+                Probe($"{previous}{qualified} GPU error, {action} {outcome}", true);
+            }
         }
         foreach (string action in new[] { "GPU recovery", "the GPU reset", "DRED initialization", "DX12 setup" })
         foreach (string separator in new[] { ", ", "; " })
         foreach (string count in new[] { "1 error", "2 errors" })
             Probe($"{monitor}detected 0 errors{separator}{count}, {action} failed", true);
+        foreach (string count in new[] { "1 error", "one error", "an error", "2 errors" })
+        foreach (string outcome in new[] { "timed out", "expired", "was aborted" })
+            Probe($"{monitor}detected 0 errors, {count}, GPU recovery {outcome}", true);
         foreach (string phrase in new[] { "on adapter 0", "during the current session", "under heavy load",
                      "at game startup", "at game launch", "at game shutdown", "at game exit", "in the last game run",
                      "during the game match", "during this game round", "at application startup", "at driver init",
