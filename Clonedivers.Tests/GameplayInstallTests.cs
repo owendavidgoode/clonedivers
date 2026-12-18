@@ -487,6 +487,26 @@ internal static class GameplayInstallTests
             check((await freshRecoveryClient.MissingGameplayAsync("empire")).Count == 0,
                 "once offered on r25, removing Doubled Stratagems 0.1.4 is respected as an opt-out without reinstalling");
 
+            // Legacy r25 receipts recorded the offer without listing each optional default.
+            var chaos = cli.Mods.FindIndex(m => m.Id == HellForgePreset.ChaosInvasions);
+            cli.Mods[chaos] = cli.Mods[chaos] with { Enabled = false };
+            File.WriteAllText(existingIntent, JsonSerializer.Serialize(new
+            {
+                Root = freshRecoveryClient.Root,
+                Catalog = "build25480438-r25",
+                Backup = r23Backup,
+                SnapshotSha256 = new string('a', 64),
+                State = "applied",
+                OptionalDefaults = (string[]?)null
+            }));
+            var missing = await freshRecoveryClient.MissingGameplayAsync("empire");
+            await freshRecoveryClient.InstallGameplayAsync(freshRecoveryClient.GameplayCache, activeMode: "empire");
+            check(missing.Count == 0 &&
+                cli.Mods.All(m => m.Id is not (HellForgePreset.DoubledStratagems or HellForgePreset.CleanExit)) &&
+                !cli.Mods.Single(m => m.Id == HellForgePreset.ChaosInvasions).Enabled &&
+                cli.Mods.Single(m => m.Id == HellForgePreset.DedicatedMeleeSlot).Enabled,
+                "legacy applied r25 preserves removed Doubled Stratagems and Clean Exit, disabled Chaos and enabled Melee");
+
             // 6. InstallGameplayAsync automatically disables enabled standalone Smarter SEAF 1.0.4 via mod-switch --on no,
             // and RestoreGameplayAsync rollback re-enables it if configuration fails mid-transaction.
             var smarterDir = Path.Combine(install, "mods", HellForgePreset.SmarterSeaf);
