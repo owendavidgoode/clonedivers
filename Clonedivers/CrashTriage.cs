@@ -451,8 +451,10 @@ public static class CrashTriage
     const string HardwareIndex = IndexLabel + "(?:" + IndexSeparator + @"|#)[0-9]+\b";
     const string HardwareLocation = @"(?:on|for|at|in)[ \t]+" + HardwareIndex;
     // Consume the whole time before interpreting a colon as a status delimiter.
+    const string ClockOffset = @"[ \t]*[+-][0-9]{2}:?[0-5][0-9]";
     const string ClockTime = @"(?:[0-9]{4}-[0-9]{2}-[0-9]{2}T)?[0-9]{1,2}:[0-5][0-9]" +
-        @"(?::[0-5][0-9])?(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})?\b";
+        @"(?::[0-5][0-9])?(?:\.[0-9]+)?(?:Z|[ \t]+(?:UTC|GMT)(?:" + ClockOffset +
+        ")?|" + ClockOffset + @"|[ \t]+[ECMP][DS]T)?\b";
     // A status may end a description ("under heavy load: false"). Stop at
     // the first complete object so "at shutdown session=0" starts a new field.
     const string ModifierHead = "(?:" + IndexLabel +
@@ -468,8 +470,11 @@ public static class CrashTriage
         "(?=" + ModifierHead + @"[ \t]*[:=])(?<=" + ModifierStart + "(?:(?!" + ModifierHead +
         @")[a-z-]+[ \t]+)*(?:" + CompoundModifier + ")?)";
     const string CountedResult = @"(?:[0-9]+|no|none|zero|one|an?)[ \t]+" + QualifiedNoun + @"\b";
-    const string PositionIndex = @"\b(?:frame|step|tick|pass|stage|phase|attempt|retry|run|round|match|mission|" +
-        @"level|wave|batch|draw|dispatch|call|line)[ \t]+#?[0-9]+\b";
+    // "In session 1" names a location, but "during this session 1 failure"
+    // leaves the number attached to the following incident.
+    const string PositionIndex = @"\b(?:thread|worker|process|core|context|session|frame|step|tick|pass|stage|phase|" +
+        @"attempt|retry|run|round|match|mission|level|wave|batch|draw|dispatch|call|line)[ \t]+" +
+        "(?!" + CountedResult + @")#?[0-9]+\b";
     const string ModifierUnit = "(?>" + AfterPreposition + ModifierIndex + "|" + HardwareIndex + "|" + PositionIndex +
         "|" + ClockTime + @"|[0-9]+(?:\.[0-9]+)?[ \t]*" + TimeUnit + @"\b|""[^""\r\n]+""|'[^'\r\n]+')";
     const string ModifierWord = "(?>(?:(?!" + FieldAssignment + ")|" + ModifierObject + ")" +
@@ -713,7 +718,7 @@ public static class CrashTriage
         "(?:" + FeatureName + "|" + GraphicsApi + @"|DRED|validation|debug(?:ging)?|recovery|watchdog|" +
         @"monitor(?:ing)?|logging|overlay|vsync|HDR)[ \t:=-]+(?:(?:is|was|turned)[ \t]+)?(?:" +
         FeatureState + "|" + NegativeScalar + @"|on|true)\b";
-    const string WithSetting = @"[ \t]+with[ \t]+" + Setting;
+    const string WithSetting = @"[ \t]+with[ \t]+" + Setting + "(?:" + IncidentSeparator + Setting + ")*";
     // Don't split an index or clock time when reading backwards from a status.
     const string Location = "(?<location>" + IncidentModifierPhrase + ")";
     const string PredicateLocation = Location + @"(?![ \t]+[0-9]|(?<=[0-9]):[0-9]{2}\b|(?<=" +

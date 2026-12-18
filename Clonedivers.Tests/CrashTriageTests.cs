@@ -127,6 +127,17 @@ internal static class CrashTriageTests
         void CheckIncident(string line, bool crash) =>
             CheckLog(Encoding.UTF8.GetBytes(line), [line], crash, $"GPU evidence {crash}: {line}");
 
+        CheckIncident("GPU: crash on thread 1 count=0", false);
+        CheckIncident("GPU: crash in session 1 was not detected", false);
+        CheckIncident("GPU: crash at 10:30 UTC was not detected", false);
+        CheckIncident("GPU: crash on GPU 0 with DRED enabled and telemetry disabled was not detected", false);
+        CheckIncident("GPU: crash on thread 1 count=1", true);
+        CheckIncident("GPU: crash in session 1 was detected", true);
+        CheckIncident("GPU: crash at 10:30 UTC was detected", true);
+        CheckIncident("GPU: crash on GPU 0 with DRED enabled and telemetry disabled", true);
+        CheckIncident("GPU: crash with DRED enabled and dump file not found", true);
+        CheckIncident("GPU: crash with DRED enabled and telemetry disabled was not detected; GPU hang detected", true);
+
         CheckIncident("GPU: crash at frame 0 count=0", false);
         CheckIncident("GPU: crash on GPU 0 with DRED enabled was not detected", false);
         CheckIncident("GPU: crash on GPU 0 with recovery enabled during the current session was not detected", false);
@@ -1454,7 +1465,8 @@ internal static class CrashTriageTests
         string[] qualifiers = ["", "GPU ", "DRED ", "DX12 ", "D3D12 ", "device ", "fatal ", "critical "];
         string[] joins = [" and ", " or ", ", ", "; ", " then ", " -- "];
         const string monitor = "GPU hang monitor ";
-        foreach (string position in new[] { "at frame", "at step", "at tick", "in pass", "in stage", "in phase",
+        foreach (string position in new[] { "on thread", "on worker", "in process", "on core", "in context", "in session",
+                     "at frame", "at step", "at tick", "in pass", "in stage", "in phase",
                      "on attempt", "on retry", "in run", "in round", "in match", "in mission", "in level", "in wave",
                      "in batch", "at draw", "at dispatch", "at call", "at line", "on GPU", "on adapter" })
         foreach (string index in new[] { "0", "#0", "00", "1" })
@@ -1469,13 +1481,38 @@ internal static class CrashTriageTests
             Probe(report + " on GPU 0 during this session count=0", false);
             Probe(report + " count=0; GPU crash detected", true);
         }
+        foreach (string time in new[] { "10:30 UTC", "12:00 GMT", "10:30:00.125 UTC", "12:00 UTC+01:00",
+                     "10:30:00-0500", "10:30 PST", "2026-12-18T12:00:00Z" })
+        foreach (string subject in new[] { "GPU: crash", "GPU hang timeout -- detected" })
+        {
+            string report = $"{subject} at {time}";
+            Probe(report, true);
+            Probe(report + " count=0", false);
+            Probe(report + " count=1", true);
+            Probe(report + " telemetry disabled", true);
+            Probe(report + " on thread 1 count=0", false);
+        }
+        foreach (string join in new[] { " and ", " or ", ", ", ", and " })
+        foreach (string first in new[] { "DRED enabled", "recovery on", "GPU validation disabled" })
+        foreach (string last in new[] { "telemetry disabled", "crash reporting off", "DX12 enabled" })
+        foreach (string suffix in new[] { "", " during session 1", " at 10:30 UTC" })
+        {
+            string report = $"GPU: crash on GPU 0 with {first}{join}{last}{suffix}";
+            Probe(report, true);
+            Probe(report + " was not detected", false);
+            Probe(report + " was detected", true);
+            Probe(report + " count=0", false);
+            Probe(report + " count=1", true);
+            Probe(report + " was not detected; DXGI_ERROR_DEVICE_HUNG", true);
+        }
         foreach (string feature in new[] { "DRED", "DX12", "D3D12", "DXGI", "validation", "debug", "debugging",
                      "page fault reporting", "crash dumps", "telemetry", "logging", "reporting", "breadcrumbs",
                      "diagnostics", "tracking", "handler", "recovery", "watchdog", "monitoring", "detection",
                      "feature", "overlay", "vsync", "HDR" })
         foreach (string state in new[] { "enabled", "disabled", "is off", "was configured" })
         foreach (string incident in new[] { "crash", "fatal page fault", "GPU hang" })
-        foreach (string location in new[] { "at startup", "on GPU 0", "during the current session", "at frame 0" })
+        foreach (string location in new[] { "at startup", "on GPU 0", "during the current session", "at frame 0",
+                     "on thread 1", "in session 0", "at 10:30 UTC" })
         {
             string subject = $"GPU: {incident} on GPU 0";
             string setting = $"{feature} {state}";
@@ -1488,7 +1525,8 @@ internal static class CrashTriageTests
             Probe($"{subject} {location} with {setting} was not detected", false);
         }
         foreach (string feature in new[] { "DRED", "DXGI", "GPU validation", "page-fault reporting", "crash-dump" })
-        foreach (string place in new[] { "on GPU 0", "at frame #0", "during the current session" })
+        foreach (string place in new[] { "on GPU 0", "at frame #0", "during the current session", "in session 1",
+                     "on thread #1", "at 10:30 UTC" })
         foreach (string state in new[] { "on", "was disabled", "is active" })
         foreach (string modifier in new[] { $"with {feature} {state} {place}", $"{place} with {feature} {state} at startup" })
         {
@@ -1499,6 +1537,7 @@ internal static class CrashTriageTests
             string source = $"{monitor}no hangs caused by driver.dll or crash.dll {modifier}";
             Probe(source, false);
             Probe(source + " 0 errors", false);
+            Probe(source + " 0 GPU errors", false);
             Probe(source + " 1 failure", true);
             Probe(source + "; GPU crash detected", true);
         }
