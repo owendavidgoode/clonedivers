@@ -105,13 +105,13 @@ public static class CrashTriage
             if (sample[i + low] is not (10 or 13)) continue;
             int start = i;
             while (i + 1 < sample.Length && sample[i + 1 - low] is >= 0x4e and <= 0x9f) i += 2;
-            if (i - start < 6) continue;
+            if (i - start < 4) continue;
             bool atEnd = i + 1 >= sample.Length;
             if (!atEnd && (sample[i + 1 - low] != 0 || sample[i + low] is not (10 or 13))) continue;
 
             // A later candidate (e.g. LF + "exiting") cannot erase an
             // earlier printable line. Check each intervening span once.
-            if (HasAsciiLine(sample[end..start], alignedBreak: true)) break;
+            if (HasAsciiLine(sample[end..start], alignedBreak: true) || HasAsciiWords(sample[start..i])) break;
             end = atEnd ? sample.Length : i + 2;
         }
         return end;
@@ -124,6 +124,26 @@ public static class CrashTriage
         foreach (byte b in sample)
             if (b is not (9 or 10 or 13 or >= 32 and <= 126)) return false;
         return !sample.IsEmpty;
+    }
+
+    static bool HasAsciiWords(ReadOnlySpan<byte> sample)
+    {
+        // ASCII letters can occupy every apparent CJK high byte. Prefer
+        // two alphabetic words on a line, or a leading word and a second
+        // line of text. Don't combine fragments after repeated low-byte LFs.
+        int letters = 0, words = 0;
+        bool firstLine = true;
+        foreach (byte b in sample)
+        {
+            if (b is 10 or 13)
+            {
+                words = firstLine && letters >= 2 ? 1 : 0;
+                firstLine = false;
+            }
+            letters = char.IsAsciiLetter((char)b) ? letters + 1 : 0;
+            if (letters == 2 && ++words == 2) return true;
+        }
+        return false;
     }
 
     static Encoding LogEncoding(FileStream file, long length, out int bom)
@@ -179,7 +199,7 @@ public static class CrashTriage
             // apparent extra line break (the low byte of 上).
             if (length - file.Position <= 1 && IsNulPaddedAscii(head))
             {
-                if (leBreaks == 1 && leEmbeddedBreaks > 0 && leCjk >= 3 && leCjk == pairs - 1)
+                if (leBreaks == 1 && leEmbeddedBreaks > 0 && leCjk >= 2 && leCjk == pairs - 1 && !HasAsciiWords(head))
                     return Encoding.Unicode;
                 return Encoding.UTF8;
             }
@@ -345,7 +365,7 @@ public static class CrashTriage
     // "and" may close a plain noun series ("no crash, hang and page fault
     // found"), but a new subject with its own verb starts an affirmative clause.
     const string NounSeries = @"(?:,[ \t]*" + ListedNoun + @")+(?:,[ \t]*|[ \t]+)and[ \t]+" + IncidentNoun +
-        @"(?=[ \t]+" + IncidentVerb + StatusEnd + ")";
+        @"(?=[ \t]+" + Auxiliary + IncidentVerb + StatusEnd + ")";
     const string AdditionalIncident = @"(?:,[ \t]*|[ \t]+)and[ \t]+" + JoinedNoun + @"(?![ \t]+" + Predicate + @"\b)";
     // Read outwards from the negation so a long affirmative list is not
     // scanned again at every noun. An intervening verb ends the list.
