@@ -40,7 +40,13 @@ internal static class ForgeFlowRegressionTests
             await player.RefreshAsync();
             check(player.RequestedAccountSync && connection.Imports == 0, "idle refresh between retry and capture keeps the pending request despite the old refusal");
             Game.IsRunningCheck = () => true; await player.RefreshAsync(); Game.IsRunningCheck = () => false;
-            connection.Account = new(true, false, "Fresh capture ready."); await player.RefreshAsync();
+            connection.Account = new(true, false, "Fresh capture ready.");
+            var reads = connection.StatusReads;
+            progress.Clear();
+            await player.RefreshAsync(allowImport: true, progress: progress.Add);
+            check(progress.Select(p => p.Stage).SequenceEqual(new[] { "Importing HD2 account", "Checking saved progress" }) &&
+                progress.Select(p => p.ItemIndex).SequenceEqual(new[] { 1, 2 }) && connection.StatusReads == reads + 2,
+                "foreground Check Account Sync discovers a seal and reports both phases with only discovery and confirmation reads");
             check(!player.RequestedAccountSync && player.State?.Account?.Imported == true && connection.Imports == 1,
                 "fresh capture after refusal completes exactly one launcher import and leaves waiting");
             await player.RefreshAsync();

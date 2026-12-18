@@ -310,23 +310,21 @@ internal sealed class ForgeWindow : Window
     async Task RefreshPlayerAsync(bool background)
     {
         if (player == null) return;
-        if (!background && player.NeedsAccountImport) await ImportCaptureAsync(player);
-        else await player.RefreshAsync(lifetime.Token, preserveError: background, allowImport: !background);
+        if (!background && player.NeedsAccountImport) await player.ImportAsync(lifetime.Token, ShowImportProgress);
+        else await player.RefreshAsync(lifetime.Token, preserveError: background, allowImport: !background,
+            progress: background ? null : ShowImportProgress);
         if (!background && ForgeWindowFlow.ShouldPrepareAfterSetup(requestedSetup, player))
         { requestedSetup = false; await PrepareAsync(); }
     }
-    Task ImportCaptureAsync(LinuxForgePlayer current)
+    void ShowImportProgress(OperationProgress p)
     {
-        return current.ImportAsync(lifetime.Token, p =>
-        {
-            state.Text = $"{p.Stage} · {p.FormatMetrics()}";
-            detail.Text = p.SubStep;
-        });
+        state.Text = $"{p.Stage} · {p.FormatMetrics()}";
+        detail.Text = p.SubStep;
     }
     async Task FinishAccountAsync(bool importOnly = false)
     {
         if (player == null) return;
-        if (player.State?.Account is { Captured: true, Imported: false }) await ImportCaptureAsync(player);
+        if (player.State?.Account is { Captured: true, Imported: false }) await player.ImportAsync(lifetime.Token, ShowImportProgress);
         else if (!importOnly && player.State?.Account?.Imported != true)
         {
             await player.BeginAccountSyncAsync(lifetime.Token);

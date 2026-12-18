@@ -331,7 +331,8 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
     }
     internal static string MissingToolsMessage(IReadOnlyList<string> missing) => "Linux components needed: " + string.Join(", ", missing) +
         ". Use Set up / update Forge to install them with desktop approval." + (missing.Contains("pasta") ? " " + PastaGuidance : "");
-    internal async Task RefreshAsync(CancellationToken ct = default, bool preserveError = false, bool allowImport = true)
+    internal async Task RefreshAsync(CancellationToken ct = default, bool preserveError = false, bool allowImport = true,
+        Action<OperationProgress>? progress = null)
     {
         var previousError = Error;
         var keepForegroundError = preserveError && previousError != null && !errorFromPoll;
@@ -357,7 +358,7 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
                 if (State.Account is { Imported: true } && syncRequest?.RefreshImported != true ||
                     State.Account is { NeedsFreshCapture: true } && syncRequest?.SawAttempt == true) ResumeAccountSync(null);
                 else if (allowImport && State.Account is { Captured: true, Imported: false })
-                    await ImportAsync(ct);
+                    await ImportAsync(ct, progress);
             }
             if (keepForegroundError && Error == null) { Error = previousError; errorFromPoll = false; }
         }

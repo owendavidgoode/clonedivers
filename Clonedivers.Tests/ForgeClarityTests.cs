@@ -233,6 +233,7 @@ static class ForgeClarityTests
             Task.Run(() => WarbondProcessTests(area, check)).GetAwaiter().GetResult();
             States(area, check);
             Task.Run(() => ClassicResyncAfterRestore(area, check)).GetAwaiter().GetResult();
+            Task.Run(() => MissingInstallEstimate(area, check)).GetAwaiter().GetResult();
             Task.Run(() => WindowsImportBudget(area, check)).GetAwaiter().GetResult();
             Task.Run(() => AsyncFlowTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => ReviewHandoffTests(area, check)).GetAwaiter().GetResult();
@@ -375,6 +376,26 @@ static class ForgeClarityTests
         check(detState.Text == "Ready to launch" && detDetail.Text == "Forge is now the default launcher.",
             "startup notice also survives initial Detect transition from Let's get you ready to first live headline");
     }
+    static async Task MissingInstallEstimate(string area, Action<bool, string> check)
+    {
+        await using var host = new WindowsForgeHost(new HellForgePreferences
+        {
+            InstallRoot = Path.Combine(area, "missing-install"), Mode = "empire",
+            AutoPerformanceTier = false, DiscordRpcEnabled = false
+        });
+        var estimated = new TaskCompletionSource<PackSizePreview>(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.StateChanged += () =>
+        {
+            var home = host.GetHomeState();
+            if (home.ShowLocateMissing && home.SizePreview.BadgeText != "Estimating size…")
+                estimated.TrySetResult(home.SizePreview);
+        };
+        await (Task)typeof(WindowsForgeHost).GetMethod("RefreshAsync", Members)!.Invoke(host, null)!;
+        var preview = await estimated.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        check(!preview.IsRegular && preview.TotalFiles > 0 && preview.TotalBytes > 0,
+            "Modern Home resolves the catalog size on first refresh even with a missing installation");
+    }
+
     static async Task RetryAfterPromotionDoesNotRecapture(string area, Action<bool, string> check)
     {
         var root = CreateForgeRoot(Path.Combine(area, "retry-import"));
@@ -404,6 +425,8 @@ static class ForgeClarityTests
         await host.SyncAccountFromSettingsAsync();
         check(host.GetSetupState() is { PrimaryActionLabel: "RETRY IMPORT", Detail: "profile busy" },
             "successful promotion offers import retry without another proxy");
+        check(host.GetSetupState().AccountSync.Steps.Single(step => step.Active) is { Number: 5, Title: "Import verified account" },
+            "a busy profile after promotion highlights import despite stale capture status");
         gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         var poll = (Task)typeof(WindowsForgeHost).GetMethod("PollSetupAsync", Members)!.Invoke(host, null)!;
         var retry = host.TriggerSetupPrimaryActionAsync();
@@ -735,6 +758,9 @@ static class ForgeClarityTests
             await Review();
             check(Button() == "RETRY IMPORT" && previews == before + 1 && imports == 1,
                 label + " preserves retry after a transient preview timeout without another preview");
+            if (host != null)
+                check(host.GetSetupState().AccountSync.Steps.Single(step => step.Active).Number == 5,
+                    label + " keeps the checklist on import after a transient preview timeout");
             timeout = false;
             var seal = Path.Combine(root, "account-snapshot", "default", "seal.json");
             if (damage == "truncated JSON") File.WriteAllText(seal, "{");

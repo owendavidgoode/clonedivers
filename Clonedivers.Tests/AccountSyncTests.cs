@@ -173,7 +173,24 @@ internal static class AccountSyncTests
             File.ReadAllText(Path.Combine(target, "snapshot.json")).Contains("\"progression\":true") &&
             files.All(f => File.ReadAllText(Path.Combine(next, "previous-snapshot", f)) == "previous:" + f),
             "successful verified promotion works after capture-state removal and backs up all previous files");
-        var account = new HellForgeAccount(root);
+        Directory.CreateDirectory(Path.Combine(root, "profiles", HellForgeAccount.Profile));
+        var account = new HellForgeAccount(root, (_, _) => throw new Exception("Cancelled staging must not dispatch preview"));
+        using var cancelStaging = new CancellationTokenSource();
+        int callerThread = 0, stagingThread = 0, reports = 0;
+        var staging = Task.Factory.StartNew(() =>
+        {
+            callerThread = Environment.CurrentManagedThreadId;
+            return account.ImportAsync(cancelStaging.Token, new SyncProgress<OperationProgress>(p =>
+            {
+                stagingThread = Environment.CurrentManagedThreadId;
+                reports++;
+                if (p.ItemIndex == 1) cancelStaging.Cancel();
+            }));
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
+        try { await staging; } catch (OperationCanceledException) { }
+        check(staging.IsCanceled && reports == 1 && stagingThread != callerThread &&
+            !Directory.EnumerateDirectories(snapshots, ".clonedivers-*").Any(),
+            "import stages off the dedicated caller thread and cancels between file reports before preview");
         var previousOwner = account.ReviewOwner("user-a");
         var inventory = Path.Combine(target, "real-inventory.json");
         var stamp = File.GetLastWriteTimeUtc(inventory);

@@ -518,14 +518,18 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             {
                 ApplySessionStatus(null); lastMods = null; lastAccount = null;
                 lastModsRead = null; lastAccountFingerprint = null;
-                syncRequested = false; warbondsPending = false; lastError = null;
+                syncRequested = false; warbondsPending = false;
                 sessionWasActive = false; gameProcessObserved = false;
                 homeTimer.Interval = TimeSpan.FromSeconds(5);
                 UpdateDiscordPresence(running: false);
                 (captureBlock, captureBlockUnreadable) = ReadCaptureBlock();
+            }
+            if (installationMissing || root == null)
+            {
+                lastError = null;
+                ScheduleSizeEstimate();
                 return;
             }
-            if (root == null) { lastError = null; return; }
 
             var client = CreateClient(root);
             // Completing a status read may scan the previous game's logs and
@@ -1871,13 +1875,15 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             : "Space: 70 GB required";
 
         bool directSync = setupInstallRoot != null && HellForgeAccountSync.Available(setupInstallRoot);
+        // A promoted capture can be awaiting import before the next successful account review.
+        bool showRetry = retryImport && !setupBusy && captureBlock == null;
         var syncSnap = AccountSyncTracker.Evaluate(
-            managerOpen: syncPhase == null && HellForgeWarbonds.ManagerWindowOpen(),
+            managerOpen: !showRetry && syncPhase == null && HellForgeWarbonds.ManagerWindowOpen(),
             captureBlock: captureBlock,
             captureBlockUnreadable: captureBlockUnreadable,
             gameRunning: syncPhase == null && IsGameProcessRunning(),
-            accountCaptured: lastAccount?.Captured == true,
-            accountImported: lastAccount?.Imported == true,
+            accountCaptured: showRetry || lastAccount?.Captured == true,
+            accountImported: !showRetry && lastAccount?.Imported == true,
             syncRequested: syncRequested,
             directSync: directSync,
             activePhase: syncPhase, syncOnly: syncOnly);
@@ -1916,8 +1922,8 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                     : cachedSizePreview.DownloadBytes > 0
                         ? $" Setup then downloads ~{Pack.FormatBytes(cachedSizePreview.DownloadBytes)} and applies the pack."
                         : " Setup then verifies local files and downloads missing assets.";
-            cta = retryImport && !setupBusy && captureBlock == null ? "RETRY IMPORT" : syncSnap.PrimaryActionLabel;
-            if (retryImport && !setupBusy && captureBlock == null)
+            cta = showRetry ? "RETRY IMPORT" : syncSnap.PrimaryActionLabel;
+            if (showRetry)
                 headline = "Finish importing your HD2 account";
             ctaEnabled = !setupBusy && (captureBlock == null || captureBlockUnreadable || syncSnap.NeedsCleanupAction);
         }

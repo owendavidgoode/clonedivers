@@ -386,7 +386,7 @@ public sealed class HellForgeAccount
         readonly List<FileStream> pins = [];
         const UnixFileMode Private = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
 
-        public void Prepare(IProgress<OperationProgress>? progress)
+        public void Prepare(CancellationToken ct, IProgress<OperationProgress>? progress)
         {
             foreach (var folder in new[] { ProfilePath, SnapshotPath })
             {
@@ -397,6 +397,7 @@ public sealed class HellForgeAccount
             int index = 0;
             foreach (var name in SnapshotFiles)
             {
+                ct.ThrowIfCancellationRequested();
                 var limit = name is "seal.json" or "snapshot.json" ? 64 * 1024 : 64 * 1024 * 1024;
                 using var source = File.OpenRead(account.Checked(account.snapshot, name, limit));
                 if (name == "seal.json") SealWrittenUtc = File.GetLastWriteTimeUtc(source.SafeFileHandle);
@@ -457,8 +458,9 @@ public sealed class HellForgeAccount
         if (SnapshotFiles.Any(name => !File.Exists(Checked(snapshot, name)))) return null;
         using var previewStage = import == null ? new Stage(this, false) : null;
         var stage = import ?? previewStage!;
-        stage.Prepare(progress);
+        stage.Prepare(ct, progress);
         progress?.Report(new("Verifying account", "Checking the sealed inventory and progression…", IsIndeterminate: true));
+        ct.ThrowIfCancellationRequested();
         var key = CaptureKey(stage.SnapshotPath, out var bytes);
         if (key == null || bytes == null) return null;
         var template = ReadProfileTemplate();
@@ -896,7 +898,13 @@ public sealed class HellForgeAccount
 
     public Task ImportAsync(CancellationToken ct = default) => ImportAsync(ct, null);
 
-    internal async Task ImportAsync(CancellationToken ct, IProgress<OperationProgress>? progress)
+    // Classic calls from the UI thread. Modern already runs the import on a worker.
+    internal Task ImportAsync(CancellationToken ct, IProgress<OperationProgress>? progress) =>
+        Thread.CurrentThread.IsThreadPoolThread
+            ? ImportCoreAsync(ct, progress)
+            : Task.Run(() => ImportCoreAsync(ct, progress), ct);
+
+    async Task ImportCoreAsync(CancellationToken ct, IProgress<OperationProgress>? progress)
     {
         ct.ThrowIfCancellationRequested();
         using var operation = Lease();

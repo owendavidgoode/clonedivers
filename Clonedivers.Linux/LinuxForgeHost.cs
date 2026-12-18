@@ -972,7 +972,8 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
         {
             await player.ImportAsync(lifetime.Token, SetProgress);
         }
-        else await player.RefreshAsync(lifetime.Token, preserveError: background, allowImport: !background);
+        else await player.RefreshAsync(lifetime.Token, preserveError: background, allowImport: !background,
+            progress: background ? null : SetProgress);
         if (player.CompletedImports != completed && player.State?.Account is { Imported: true } synced)
             toastNotice = synced.Message;
         if (player.SessionActive)
