@@ -127,6 +127,22 @@ internal static class CrashTriageTests
         void CheckIncident(string line, bool crash) =>
             CheckLog(Encoding.UTF8.GetBytes(line), [line], crash, $"GPU evidence {crash}: {line}");
 
+        CheckIncident("GPU: during this game session 0 crashes were detected", false);
+        CheckIncident("GPU: crash while rendering frame 0 was not detected", false);
+        CheckIncident("GPU: crash while loading level 1 count=0", false);
+        CheckIncident("GPU: crash while connected to Steam was not detected", false);
+        CheckIncident("GPU: crash while logged out count=0", false);
+        CheckIncident("GPU: during this game session 1 crash was detected", true);
+        CheckIncident("GPU: during this game session at frame 0 crash events=1", true);
+        CheckIncident("GPU: crash while rendering frame 0 was detected", true);
+        CheckIncident("GPU: crash while loading level 1 count=1", true);
+        CheckIncident("GPU: crash while connected to Steam was detected", true);
+        CheckIncident("GPU: crash while logged out count=1", true);
+        CheckIncident("GPU: crash while logged in dump file not found", true);
+        CheckIncident("GPU: crash while connected to Steam was not detected; DRED page fault detected", true);
+        CheckIncident("GPU: at frame 0 crash events count=0", false);
+        CheckIncident("GPU: crash and page fault events: 0", true);
+
         CheckIncident("GPU: at frame 0 crash events=1", true);
         CheckIncident("GPU: frame 0 crash count=1", true);
         CheckIncident("GPU: crash while recording was disabled", true);
@@ -1522,7 +1538,15 @@ internal static class CrashTriageTests
             Probe(prefix + " count=0", false);
             Probe(prefix + " was detected", true);
             Probe(prefix + " was not detected", false);
-            foreach (string label in new[] { position, position.Split(' ')[1] })
+            string noun = position.Split(' ')[1];
+            string activity = $"GPU: {incident} while processing {noun} {index}";
+            Probe(activity + " was detected", true);
+            Probe(activity + " was not detected", false);
+            Probe(activity + " count=0", false);
+            Probe(activity + " count=1", true);
+            Probe(activity + " telemetry disabled", true);
+            Probe(activity + " dump file not found", true);
+            foreach (string label in new[] { position, noun })
             foreach (string field in new[] { "events=", "event: ", "count=", "total: " })
             {
                 string indexed = $"GPU: {label} {index} {incident} {field}";
@@ -1530,10 +1554,24 @@ internal static class CrashTriageTests
                 Probe(indexed + "0", false);
             }
         }
+        foreach (string period in new[] { "this game session", "the current game session", "that multiplayer match",
+                     "the previous test run", "last play session", "this entire mission" })
+        foreach (string incident in new[] { "crashes", "DRED page faults", "critical hangs", "GPU crash events" })
+        {
+            string summary = $"GPU: during {period}";
+            Probe($"{summary} 0 {incident} were detected", false);
+            Probe($"{summary} 2 {incident} were detected", true);
+            Probe($"{summary} 0 {incident} were detected; GPU hang detected", true);
+            Probe($"{summary} at frame 0 {incident} count=1", true);
+            Probe($"{summary} at frame 0 {incident} count=0", false);
+        }
         foreach (string incident in new[] { "crash", "DRED page fault", "critical hang" })
         foreach (string location in new[] { "", " on GPU 0", " at frame 0", " at 10:30 AM" })
         foreach (string condition in new[] { "idle", "active", "busy", "online", "offline", "paused",
-                     "recording", "streaming", "loading the game", "loading the main menu" })
+                     "recording", "streaming", "loading the game", "loading the main menu", "rendering frame 0",
+                     "rendering the current frame #0", "loading level 1", "processing batch 2", "using GPU 0",
+                     "connected to Steam", "disconnected from Steam", "logged in", "logged out", "signed out of Steam",
+                     "signed on", "logged in to Steam", "signed into Steam", "paused on GPU 0" })
         {
             string report = $"GPU: {incident}{location} while {condition}";
             Probe(report + " was detected", true);
@@ -1544,6 +1582,16 @@ internal static class CrashTriageTests
             Probe(report + " dump not found", true);
             Probe(report + " telemetry was disabled", true);
             Probe(report + " was not detected; GPU crash detected", true);
+        }
+        foreach (string action in new[] { "rendering frame 0", "loading level 1", "processing batch #2",
+                     "logged out", "logged in", "connected to Steam", "paused on GPU 0" })
+        foreach (string suffix in new[] { "", " during this session", " at 10:30 AM", " with DRED enabled" })
+        {
+            string timeout = $"GPU hang timeout -- detected while {action}{suffix}";
+            Probe(timeout, true);
+            Probe(timeout + " count=0", false);
+            Probe(timeout + " count=1", true);
+            Probe(timeout + " count=0; GPU crash detected", true);
         }
         foreach (string place in new[] { "in session", "at frame", "during this session", "during the current run" })
         foreach (string qualifier in qualifiers)

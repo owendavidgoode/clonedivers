@@ -438,11 +438,13 @@ public static class CrashTriage
     const string VerbModifiers = @"(?>(?:(?:it|was|is|were|are|has|have|had|been|got|became|eventually|later|" +
         @"subsequently|immediately|soon|finally|unexpectedly|repeatedly|quickly|suddenly|still|already|again|ultimately|shortly)[ \t]+)*)";
     const string ThresholdReport = ActiveObservation + ThresholdName + @"[ \t]+" + VerbModifiers;
-    // Require a separate preposition: "in session" modifies "detected",
-    // whereas "in-game overlay" is the object that was detected.
-    const string Preposition = @"(?:while[ \t]+)?(?:on|at|in|for|during|by|after|before|within|under)";
-    const string ModifierStart = @"[ \t]+" + Preposition + @"[ \t]+";
+    // Require a separate preposition ("in session" vs "in-game overlay").
+    // Keep "logged in" together even when reading back from "dump not found".
     const string WhileStart = @"[ \t]+while[ \t]+";
+    const string SignIn = @"(?:logged|signed)[ \t]+";
+    const string Preposition = @"(?:while[ \t]+)?(?:(?<!" + WhileStart + SignIn +
+        @")(?:on|in)|at|for|during|by|after|before|within|under)";
+    const string ModifierStart = @"[ \t]+" + Preposition + @"[ \t]+";
     const string PassiveDetection = @"detected(?:" + StatusEnd + "|(?=" + StatusField + "|" + ModifierStart +
         "|" + WhileStart + "|" + WithSetting + "))";
     const string JoinedOutcome = "(?:(?:" + CounterJoin + VerbModifiers + ")?" + ThresholdReport + HangOutcome +
@@ -487,12 +489,15 @@ public static class CrashTriage
     // An index completes its object. Only a new preposition can continue
     // "on GPU 0", so an adjacent setting cannot supply the crash verdict.
     const string ModifierWords = @"(?>(?:[ \t]+" + ModifierWord + ")+)";
-    // A state ends at "while idle". An activity can take an object ("while
-    // loading the game"), but a setting or another subject owns its verdict.
+    // Only activities and explicit complements ("connected to Steam") take
+    // objects. A bare state ("idle") ends before a new subject such as "dump file".
     const string ActivityObject = @"[ \t]+(?!(?:is|was|were|are)\b|(?:files?|" + FeatureName +
         @")[ \t]+" + Auxiliary + @"(?:not|never)[ \t]+(?:found|present)\b)" + ModifierWord;
-    const string WhileCondition = WhileStart + @"(?:idle|active|busy|online|offline|[a-z]+ed|" +
-        @"[a-z]+ing(?![ \t:=-]+(?:(?:is|was)[ \t]+)?(?:disabled|off)\b)(?:" + ActivityObject + @")*)\b";
+    const string Activity = @"(?:[a-z]+ing(?![ \t:=-]+(?:(?:is|was)[ \t]+)?(?:disabled|off)\b)|" +
+        @"[a-z]+ed(?=[ \t]+(?:to|from|into|via|out[ \t]+of|(?:in|on)[ \t]+to)\b))" +
+        "(?:" + ActivityObject + @")*(?:[ \t]+" + ModifierUnit + ")?";
+    const string WhileCondition = WhileStart + "(?:" + Activity +
+        @"|idle|active|busy|online|offline|" + SignIn + @"(?:in|on)|[a-z]+ed(?:[ \t]+(?:out|off|up|down))?)\b";
     const string IncidentModifierPhrase = "(?>(?:" + WhileCondition + @"|[ \t]+" + Preposition + "(?>" +
         ModifierWords + @"?[ \t]+" + ModifierUnit + "|" + ModifierWords + "))+)";
     const string ResultField = "(?:" + QualifiedNoun + @"[ \t]*[:=][ \t]*[0-9]+|" + CountedResult + ")";
@@ -530,7 +535,7 @@ public static class CrashTriage
     const string IncidentNoun = "(?:" + GraphicsNoun + "|" + ResultNoun + ")";
     const string IncidentType = "(?:" + IncidentNoun + "|PageFaultVA|hung|oom|" + MemoryFailure + "|" +
         VideoMemoryFailure + "|" + DeviceFailure + "|" + GraphicsError + "|" + AllocationError + @"|failed|removed)";
-    const string IncidentName = IncidentType + @"(?:[ \t]+errors?)?";
+    const string IncidentName = IncidentType + @"(?:(?!" + CountField + @")[ \t]+(?:errors?|events?))?";
     const string IndexLabel = @"\b(?:gpu|adapter|device|card|node|queue|engine|display|index|slot|id)";
     const string IndexPrefix = IndexLabel + IndexSeparator;
     const string ObservationVerb = @"(?:detected|found|observed|recorded|reported)";
@@ -568,9 +573,11 @@ public static class CrashTriage
     const string CountPrefix = @"(?:(?<![.#]|[:=][ \t]*|" + IndexPrefix + "|" + ClockTime + @"[ \t]*[+-])|(?<=\b(?:" +
         GraphicsHeading + "|" + MonitorHeading + @")[ \t]*:[ \t]*))";
     const string ZeroCount = CountPrefix + @"0+[ \t]+";
-    // "Frame 0" labels a position even before "crash events". Plain monitor
-    // results ("0 errors") and summaries ("this session 0 crashes") are counts.
-    const string IndexedZero = @"(?<!\b(?:this|that|the|current|last|previous)[ \t]+)" + PositionPrefix + @"0+[ \t]+";
+    // "Frame 0" labels a position, but "this game session 0 crashes" is
+    // a summary. Stop the description at a new location or clause.
+    const string PositionDescription = @"\b(?:this|that|the|current|last|previous)[ \t]+" +
+        "(?:(?!" + PositionPrefix + ")" + ModifierWord + @"[ \t]+)*";
+    const string IndexedZero = "(?<!" + PositionDescription + ")" + PositionPrefix + @"0+[ \t]+";
     const string ZeroIncidents = ZeroCount + "(?:" + IncidentQualifier + ResultNoun + "|(?<!" + IndexedZero + ")" +
         IncidentQualifier + "(?:" + IncidentType + @"[ \t]+(?:errors?|events?)|" + GraphicsNoun + @"))\b" + IncidentLocation;
     const string Coordination = @"(?:or|nor|and)[ \t]+";
