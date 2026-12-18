@@ -76,9 +76,6 @@ public static class CrashTriage
         }
     }
 
-    internal static string CleanLogText(string text, bool normalizeLines = false) =>
-        SquadReportClient.CleanControls(text, normalizeLines);
-
     // Include one preceding code unit so a cut exactly at a line boundary keeps that line.
     internal static T ReadLogTail<T>(FileStream file, int limit, ReadOnlySpanFunc<T> consume)
     {
@@ -125,8 +122,10 @@ public static class CrashTriage
     public const double LowFpsThreshold = 35.0;
     public const string HarmlessQuitMessage = "Known game-exit fault — check the mission result.";
 
+    const string FeatureState = @"(?:enabled|disabled|initialized|configured|active|ready|available|supported|dir(?:ectory)?|path)";
+    const string NotFeatureState = @"(?![ \t:=-]+(?:(?:is|was)[ \t]+)?" + FeatureState + @"\b)";
     static readonly Regex EngineCrashReport = new(
-        @"\bcrash[ \t]+report\b(?![ \t:=]*(?:enabled|disabled|initialized|configured|dir(?:ectory)?|path)\b)",
+        @"\bcrash[ \t]+report\b" + NotFeatureState,
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     internal static bool HasEngineCrashLine(string line) =>
@@ -153,16 +152,23 @@ public static class CrashTriage
     // API names can be fragments of COM types and function names. Keep
     // individual failure words bounded and require GPU context for generic OOMs.
     const string GraphicsApi = @"(?:D3D12|DX12|DXGI)";
+    const string GraphicsContext = @"(?:" + GraphicsApi + @"|\b(?:DRED|GPU)\b)";
     const string AllocationError = @"(?:E_OUTOFMEMORY|0x8007000e(?![0-9a-f]))";
-    // "Crash" can name a configured facility. Exclude just that mention,
-    // so a separate device failure on the same line still counts.
-    const string GraphicsCrash = @"\bcrash\b(?![ \t-]+(?:dumps?|report(?:s|ing)?|telemetry|handler|tracking|diagnostics)\b)";
+    // Exclude feature names locally, never the entire line. A completed dump
+    // or another independent error on a configuration line is still evidence.
+    const string NotFeature = @"(?![ \t-]+(?:dumps?|report(?:s|ing)?|telemetry|handler|tracking|diagnostics|detection|" +
+        @"(?:auto[ \t-]?)?breadcrumbs?|extended[ \t]+data|feature)\b)" + NotFeatureState;
+    const string DumpCaptured = @"\bcrash[ \t-]+(?:dumps?|reports?)[ \t:=]+(?:(?:was|has been)[ \t]+)?(?:written|saved|created|captured|generated)\b";
+    const string GraphicsIncident = @"\b(?:crash|fault|hung|oom|out\s+of\s+memory)\b" + NotFeature;
+    static readonly Regex AllocationHResult = new(@"\b0x8007000e\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     static readonly Regex VramFaultPattern = new(
-        @"\b(?:DXGI_ERROR_(?:DEVICE_(?:HUNG|REMOVED|RESET)|DRIVER_INTERNAL_ERROR)|device\s+hung|device\s+removed|" +
+        @"\bdevice[ \t]+(?:hung|removed)\b" + NotFeature + "|" +
+        @"\b(?:DXGI_ERROR_(?:DEVICE_(?:HUNG|REMOVED|RESET)|DRIVER_INTERNAL_ERROR)|" +
         @"out\s+of\s+video\s+memory|out\s+of\s+vram|insufficient\s+vram)\b|0x887a00(?:05|06|07|20)(?![0-9a-f])|" +
-        @"\bGPU[ \t]+" + GraphicsCrash + @"|\bDRED\b[^\r\n]{0,80}\bpage[ \t-]+fault\b|" +
-        GraphicsApi + @"[^\r\n]{0,80}(?:\b(?:hung|oom|out\s+of\s+memory|failed|fault|removed)\b|" + GraphicsCrash + "|" + AllocationError + ")|" +
-        AllocationError + @"[^\r\n]{0,80}" + GraphicsApi + "|" +
+        @"\bPageFaultVA\b" + NotFeature + "|" +
+        GraphicsContext + @"[^\r\n]{0,80}(?:" + GraphicsIncident + "|" + DumpCaptured + "|" + AllocationError + ")|" +
+        GraphicsApi + @"[^\r\n]{0,80}\b(?:failed|removed)\b" + NotFeature + "|" +
+        AllocationError + @"[^\r\n]{0,80}" + GraphicsContext + "|" +
         @"(?:\+0x0*|\b)700AFB\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
@@ -194,9 +200,9 @@ public static class CrashTriage
 
     public static CrashTriageResult AnalyzeLastSession(string? installRoot, HellForgeStatus? status, string? currentTierId = null)
     {
-        var failure = CleanLogText(status?.LastFailure ?? "");
-        var statusHints = string.Join("\n", new[] { failure, CleanLogText(status?.LastNotice ?? ""),
-            CleanLogText(status?.CompatibilityProblem ?? "") }.Where(s => !string.IsNullOrWhiteSpace(s)));
+        var failure = SquadReportClient.CleanControls(status?.LastFailure ?? "");
+        var statusHints = string.Join("\n", new[] { failure, SquadReportClient.CleanControls(status?.LastNotice ?? ""),
+            SquadReportClient.CleanControls(status?.CompatibilityProblem ?? "") }.Where(s => !string.IsNullOrWhiteSpace(s)));
 
         var sessionDir = FindSessionDirectory(installRoot, status?.RunFolder);
         // A startup prerequisite notice is useful when no session evidence exists yet.
@@ -306,7 +312,10 @@ public static class CrashTriage
                 exitCode, evidence.Assisted ? ForgeExitEvidence.AssistedMessage : ForgeExitEvidence.UnconfirmedMessage,
                 null, false, null, false, [], sessionId, completedUtc);
         }
-        if (exitCode == 0 && !hasNativeCrash)
+        // E_OUTOFMEMORY alone is not GPU-specific, but its HRESULT in the
+        // session evidence still contradicts a successful wrapper exit.
+        if (exitCode == 0 && !hasNativeCrash && !AllocationHResult.IsMatch(resultText) &&
+            !allSessionLines.Any(line => AllocationHResult.IsMatch(line)))
         {
             return new(
                 Kind: CrashKind.Clean,
@@ -649,7 +658,7 @@ public static class CrashTriage
             foreach (var key in new[] { "error", "failure", "message", "status", "cleanupError", "gameExitCode", "sandboxDomainState" })
             {
                 if (doc.RootElement.TryGetProperty(key, out var val) && val.ValueKind == JsonValueKind.String && val.GetString() is { Length: > 0 } str)
-                    summaryBuilder.AppendLine($"{key}: {CleanLogText(str)}");
+                    summaryBuilder.AppendLine($"{key}: {SquadReportClient.CleanControls(str)}");
             }
 
             return (exitCode, completedUtc, summaryBuilder.ToString(), evidence,

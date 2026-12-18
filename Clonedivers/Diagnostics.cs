@@ -76,7 +76,7 @@ public static class Diagnostics
     public static string ErrorCategory(string? error)
     {
         if (string.IsNullOrWhiteSpace(error)) return "none reported";
-        error = CrashTriage.CleanLogText(error);
+        error = SquadReportClient.CleanControls(error);
         // Never reproduce arbitrary exception messages: they can contain paths, URLs or account names.
         const RegexOptions match = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
         if (error.Contains("access", StringComparison.OrdinalIgnoreCase) || error.Contains("permission", StringComparison.OrdinalIgnoreCase)) return "file access";

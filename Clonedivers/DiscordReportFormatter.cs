@@ -132,7 +132,7 @@ public static class DiscordReportFormatter
             foreach (var key in new[] { "engineLogError", "networkCensusError" })
             {
                 if (!record.TryGetProperty(key, out var value) || value.ValueKind != JsonValueKind.String) continue;
-                var message = CrashTriage.CleanLogText(value.GetString()!);
+                var message = SquadReportClient.CleanControls(value.GetString()!);
                 if (!string.IsNullOrWhiteSpace(message)) lines.Add(SingleLine($"{key}: {message}", 140));
             }
             return lines;

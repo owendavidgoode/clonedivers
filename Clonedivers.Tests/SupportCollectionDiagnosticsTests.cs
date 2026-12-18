@@ -208,14 +208,18 @@ static class SupportCollectionDiagnosticsTests
                     !SquadReportClient.ScrubDiagnosticText(value, 512).Contains("SampleVal"),
                     "Bare ESC or padded CSI cannot conceal a credential in " + JsonSerializer.Serialize(value));
         }
-        check(CrashTriage.CleanLogText("to\u001bken a\u001b7b") == "token a7b", "Bare ESC preserves identifier bytes");
+        check(SquadReportClient.CleanControls("to\u001bken a\u001b7b") == "token a7b", "Bare ESC preserves identifier bytes");
+        foreach (var sep in "=:;,'\"&?/\\ \t")
+            check(SquadReportClient.CleanControls("key\u001b" + sep + "value") == "key" + sep + "value",
+                $"Bare ESC preserves delimiter U+{(int)sep:X4}");
         foreach (var assignment in new[] { "access-token = SampleVal", "--access-token = SampleVal",
             "--access-token : SampleVal", "--access-token \t = SampleVal", "access-token SampleVal" })
-            check(CrashTriage.CleanLogText(assignment) == assignment, "Only standalone flags with values are normalized " + assignment);
+            check(SquadReportClient.CleanControls(assignment) == assignment, "Control cleanup preserves assignment separators " + assignment);
         foreach (string argument in new[] { "--pass\u001b[31mword SampleVal", "--pass\u001b(Bword SampleVal", "--to\u001bken SampleVal",
             "access-token = SampleVal", "--access-token = SampleVal", "--access-token : SampleVal", "--access-token \t = SampleVal",
             "start -token SampleVal", "start /password SampleVal", "--tok\u001b7\u001b[31men SampleVal",
-            "tok\u001b[31men\u001b=SampleVal" })
+            "tok\u001b[31men\u001b=SampleVal", "to\u001bken\u001b=SampleVal", "args:--secret SampleVal",
+            "cmd=--secret SampleVal", "[--secret SampleVal]", "env:--password SampleVal" })
         {
             var json = JsonSerializer.Serialize(new { message = argument });
             foreach (var value in new[] { argument, json, JsonSerializer.Serialize(argument), JsonSerializer.Serialize(json) })
@@ -243,7 +247,7 @@ static class SupportCollectionDiagnosticsTests
             var key = "tok" + escape + "en";
             var json = JsonSerializer.Serialize(new Dictionary<string, string> { [key] = "SampleVal" });
             var plain = key + "=SampleVal";
-            check(CrashTriage.CleanLogText(key) == "token" && !CrashTriage.SanitizeLogLine(plain).Contains("SampleVal") &&
+            check(SquadReportClient.CleanControls(key) == "token" && !CrashTriage.SanitizeLogLine(plain).Contains("SampleVal") &&
                 !SquadReportClient.ScrubSensitiveText(plain).Contains("SampleVal"), "Terminal decoration cannot split a plain secret key " + json);
             foreach (var output in new[] { SquadReportClient.ScrubSensitiveText(json), SquadReportClient.ScrubDiagnosticText(json, 512) })
             {
@@ -259,7 +263,11 @@ static class SupportCollectionDiagnosticsTests
         var console = Path.Combine(engine, "console.txt");
         foreach (string config in new[] { "DX12: GPU crash dumps enabled", "DX12: crash dump disabled",
             "GPU crash reporting initialized", "D3D12: GPU crash telemetry configured", "DXGI crash dump dir: logs",
-            "DX12: crash dump path = logs", "DX12: crash report enabled" })
+            "DX12: crash dump path = logs", "DX12: crash report enabled", "DRED: page fault reporting enabled",
+            "DRED breadcrumbs enabled", "DRED page fault detection active", "D3D12 page fault telemetry ready",
+            "DX12: Device Removed Extended Data (DRED) enabled", "DRED: device removed reporting active",
+            "DRED: page fault auto breadcrumbs ready",
+            "GPU crash report available", "DX12: GPU crash reporting supported", "DX12: using default adapter" })
         {
             File.WriteAllText(console, config);
             check(CrashTriage.AnalyzeLastSession(root, null) is { Kind: CrashKind.Clean, ShouldUploadCrash: false },
@@ -293,11 +301,18 @@ static class SupportCollectionDiagnosticsTests
             "E_OUTOFMEMORY calling ID3D12Device::CreateHeap", "IDXGISwapChain::Present failed",
             "DXGI_E_OUTOFMEMORY", "ID3D12Device HRESULT_0x8007000E", "0x887A0007", "0x887A0020",
             "GPU crash detected", "DX12: GPU crash detected", "DRED: page fault", "DXGI_ERROR_DEVICE_REMOVED",
+            "DX12: GPU crash dump written to logs", "GPU crash dump saved", "GPU crash dump created",
+            "GPU crash dump captured", "GPU crash dump generated", "DRED page fault reporting enabled; PageFaultVA: 0x1234",
+            "DXGI_ERROR_DEVICE_RESET", "out of video memory", "GPU: 0x8007000E",
+            "DX12: device removed", "DX12: Device Removed Extended Data enabled; DXGI_ERROR_DEVICE_REMOVED",
             "DX12: GPU crash dumps enabled; DXGI_ERROR_DEVICE_HUNG", "DX12: GPU crash reporting initialized; GPU crash detected" })
         {
             File.WriteAllText(log, fault);
             check(CrashTriage.AnalyzeLastSession(root, null).Kind == CrashKind.OutOfVram, "Standalone GPU failure " + fault);
         }
+        File.WriteAllText(log, "0x8007000E");
+        check(CrashTriage.AnalyzeLastSession(root, null) is { Kind: CrashKind.UnexpectedCrash, SuggestStepDown: false },
+            "An unattributed memory HRESULT contradicts a zero exit without assigning GPU blame");
         File.WriteAllBytes(Path.Combine(folder, "modloader.log"),
             [.. new byte[384], .. Encoding.BigEndianUnicode.GetBytes("DX12 E_OUTOFMEMORY")]);
         check(CrashTriage.AnalyzeLastSession(root, null).Kind == CrashKind.OutOfVram,

@@ -604,7 +604,7 @@ public sealed class SquadReportClient
                 scrubbedJson = "\"null\"";
                 return true;
             }
-            decodedInner = ScrubStructuredOrPlain(CrashTriage.CleanLogText(reader.GetString()!), policy, depth + 1, wrappedScalar: true);
+            decodedInner = ScrubStructuredOrPlain(CleanControls(reader.GetString()!), policy, depth + 1, wrappedScalar: true);
             var sb = new StringBuilder(decodedInner.Length + 8);
             AppendJsonString(sb, decodedInner);
             scrubbedJson = sb.ToString();
@@ -769,7 +769,7 @@ public sealed class SquadReportClient
                         break;
                     case JsonTokenType.String:
                         BeforeValue(hadNewline);
-                        AppendJsonString(sb, ScrubStructuredOrPlain(CrashTriage.CleanLogText(reader.GetString()!), policy, depth + 1));
+                        AppendJsonString(sb, ScrubStructuredOrPlain(CleanControls(reader.GetString()!), policy, depth + 1));
                         break;
                     case JsonTokenType.Number:
                         BeforeValue(hadNewline);
@@ -847,7 +847,7 @@ public sealed class SquadReportClient
 
     // Only recognize flags in decoded text. Rewriting the serialized form can
     // mistake a JSON escape between the key and '=' for a command argument.
-    static readonly Regex CommandOption = new(@"\A(?:--?|/)[a-zA-Z][a-zA-Z0-9_-]*[ \t]+(?![\s=:]|\z)",
+    static readonly Regex CommandOption = new(@"\A(?:--?|/)[a-zA-Z](?:[a-zA-Z0-9_]|-(?!-))*[ \t]+(?![\s=:]|\z)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     static bool TryMatchPlainSecretAssignment(string text, int start, ref ContainerScanState scanState, out int keyEnd, out int valEnd, bool stopAtRawQuote = false, bool stopAtBsQuote = false, bool stopAtU0022Quote = false, bool afterAuthScheme = false, bool singleQuoted = false)
@@ -868,8 +868,8 @@ public sealed class SquadReportClient
         {
             // The key scanner includes '-' but leaves a Windows '/' prefix outside.
             int flag = start > 0 && text[start - 1] == '/' ? start - 1 : start;
-            if (flag > 0 && !char.IsWhiteSpace(text[flag - 1]) &&
-                text[flag - 1] is not ('"' or '\'' or '(' or '[' or '{' or ',' or ';' or '|' or '=')) return false;
+            if (flag > 0 && (char.IsLetterOrDigit(text[flag - 1]) ||
+                text[flag - 1] is '_' or '-' or '.' or '/' or '\\')) return false;
             if (!CommandOption.IsMatch(text.AsSpan(flag))) return false;
             valStart = sep; // first non-whitespace character after the option
         }
@@ -3218,17 +3218,19 @@ public sealed class SquadReportClient
         return sb.ToString();
     }
 
-    // ISO-2022 designations require an intermediate byte. A bare ESC does
-    // not by itself establish that the next identifier character is a command.
+    // Strip structured sequences first. Preserve ambiguous separators such as
+    // a quote, space or slash after ESC rather than consuming the next byte.
     static readonly Regex TerminalEscape = new(
         @"(?:\x1B\[|\u009B)[0-?]*[ -/]*[@-~]|(?:\x1B\]|\u009D)[^\r\n\x07\x1B\u009C]*(?:\x07|\x1B\\|\u009C)?|" +
-        @"(?:\x1B[PX^_]|\u0090|\u0098|\u009E|\u009F)[^\r\n\x1B\u009C]*(?:\x1B\\|\u009C)|\x1B[ -/]+[0-~]|\x1B[78=>]",
+        @"(?:\x1B[PX^_]|\u0090|\u0098|\u009E|\u009F)[^\r\n\x1B\u009C]*(?:\x1B\\|\u009C)|\x1B[!#$%()*+.\-]+[0-~]",
         RegexOptions.NonBacktracking);
 
     // Also recognize a two-byte command embedded in a sensitive key (e.g.
     // tok ESC 7 en). Only discard its second byte if that restores the key.
     static bool RestoresSecretKey(ReadOnlySpan<char> before, ReadOnlySpan<char> after)
     {
+        if (before.IsEmpty || after.IsEmpty || !char.IsAsciiLetter(before[^1]) || !char.IsAsciiLetter(after[0]))
+            return false;
         int n = 0;
         while (n < after.Length && (char.IsAsciiLetterOrDigit(after[n]) || after[n] is '_' or '-' or '.')) n++;
         foreach (var key in SecretKeySuffixes)
@@ -3256,15 +3258,10 @@ public sealed class SquadReportClient
             text[start..match.Index].CopyTo(text[used..]);
             used += match.Index - start;
             start = match.Index + match.Length;
-            if (match.Length == 2 && text[match.Index] == '\x1B')
-            {
-                // A bare ESC can also precede a digit in an identifier or the
-                // actual '=' of an assignment. Preserve those for the next pass.
-                int pos = match.Index;
-                if (text[pos + 1] is '7' or '8' && used > 0 && char.IsLetterOrDigit(text[used - 1]) &&
-                    start < text.Length && char.IsLetterOrDigit(text[start])) start = pos;
-                if (text[pos + 1] == '=' && IsSecretKeyName(text[..used].TrimEnd())) start = pos;
-            }
+            // A keypad-mode switch immediately followed by terminal decoration
+            // can split a key. Never consume a standalone assignment separator.
+            if (text[..used].EndsWith("\x1B=") && RestoresSecretKey(text[..(used - 2)], text[start..]))
+                used -= 2;
         }
         text[start..].CopyTo(text[used..]);
         text = text[..(used + text.Length - start)];
@@ -3274,7 +3271,7 @@ public sealed class SquadReportClient
         for (int i = escape; i < text.Length; i++)
         {
             if (text[i] != '\x1B') text[used++] = text[i];
-            else if (i + 1 < text.Length && char.IsAsciiLetterOrDigit(text[i + 1]) &&
+            else if (i + 1 < text.Length && (char.IsAsciiLetter(text[i + 1]) || text[i + 1] is '7' or '8') &&
                      RestoresSecretKey(text[..used], text[(i + 2)..])) i++;
         }
         return used;
@@ -3314,7 +3311,7 @@ public sealed class SquadReportClient
         return new string(buffer, 0, length);
     }
 
-    static string NormalizeControlChars(string value) => CrashTriage.CleanLogText(value, normalizeLines: true).Trim();
+    static string NormalizeControlChars(string value) => CleanControls(value, normalizeLines: true).Trim();
 
     static string FlattenNewlines(string s, List<JsonSpan> jsonSpans)
     {

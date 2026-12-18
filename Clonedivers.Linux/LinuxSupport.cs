@@ -21,7 +21,7 @@ public static class LinuxSupport
     static string RedactCore(string value, string? home, bool omitSensitiveLines, int? writerDepth = null)
     {
         home ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        value = CrashTriage.CleanLogText(value);
+        value = SquadReportClient.CleanControls(value);
         home = SquadReportClient.CleanControls(home);
         value = SquadReportClient.ScrubCredentials(value, decodedString: writerDepth.HasValue, supportHome: home,
             wrappedScalar: writerDepth == 0);

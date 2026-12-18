@@ -117,7 +117,8 @@ try
     foreach (string secret in new[] { "to\u001bken=SampleVal", "tok\u001b\0[31men=SampleVal",
         "--pass\u001b[31mword SampleVal", "--pass\u001b(Bword SampleVal", "--to\u001bken SampleVal",
         "access-token = SampleVal", "--access-token = SampleVal", "--access-token : SampleVal", "--access-token \t = SampleVal",
-        "--tok\u001b7\u001b[31men SampleVal", "to\u001bk\u001b[0men=SampleVal" })
+        "--tok\u001b7\u001b[31men SampleVal", "to\u001bk\u001b[0men=SampleVal", "to\u001bken\u001b=SampleVal",
+        "args:--secret SampleVal", "cmd=--secret SampleVal", "[--secret SampleVal]", "env:--password SampleVal" })
     {
         var json = JsonSerializer.Serialize(new { message = secret });
         Check(!LinuxSupport.Redact(secret).Contains("SampleVal"), "Linux cleans decorated flags in plain logs " + json);

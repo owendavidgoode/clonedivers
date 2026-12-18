@@ -369,6 +369,12 @@ internal static class SanitizerControlFixtures
     {
         string id = linux ? "[Steam ID]" : "<steam-id>";
         string secret = linux ? "[sensitive line omitted]" : "[redacted-credential]";
+        const string steam = "76561198012345678";
+        const string hex = "78abcdef0123456789abcdef0123456789abcdef";
+        for (int i = 0; i < steam.Length; i++)
+            yield return ("id=" + steam.Insert(i, "\u001b"), "id=" + id, "id=" + id);
+        for (int i = 0; i < hex.Length; i++)
+            yield return ("hash=" + hex.Insert(i, "\u001b"), "hash=<hex-redacted>", "hash=<hex-redacted>");
         // Reassembling a standalone numeric JSON document requires a quoted marker.
         yield return ("7656\0\u200c1198012345678", $"\"{id}\"", id);
         if (linux)
@@ -404,6 +410,15 @@ internal static class SanitizerControlFixtures
             ("count=765611980123456789", "count=765611980123456789"),
             ("count=176561198012345678", "count=176561198012345678"),
             ("tok\0en=SampleVal", secret),
+            ("to\u001bken\u001b=SampleVal", secret),
+            ("to\u001bken\u001b:SampleVal", secret),
+            ("tok\u001b7en=SampleVal", secret),
+            ("tok\u001b8en=SampleVal", secret),
+            ("args:--secret SampleVal", linux ? secret : "args:" + secret),
+            ("env:--password SampleVal", linux ? secret : "env:" + secret),
+            ("cmd=--secret SampleVal", linux ? secret : "cmd=" + secret),
+            ("--foo--secret output", "--foo--secret output"),
+            ("https://example.org/--secret output", "https://example.org/--secret output"),
             ("to\u200Bken=SampleVal", secret),
             ("worker cr\0as\u0002h", "worker crash"),
             ("guard_interven\0tion=1", "guard_intervention=1"),
