@@ -127,6 +127,21 @@ internal static class CrashTriageTests
         void CheckIncident(string line, bool crash) =>
             CheckLog(Encoding.UTF8.GetBytes(line), [line], crash, $"GPU evidence {crash}: {line}");
 
+        CheckIncident("GPU hang timeout -- detected at game startup: false", false);
+        CheckIncident("GPU hang monitor configured to allow 3 GPU errors", false);
+        CheckIncident("GPU hang monitor detected 0 GPU errors and 1 GPU failure", true);
+        CheckIncident("GPU hang monitor detected 0 GPU timeouts, 1 GPU error", true);
+        CheckIncident("GPU hang monitor detected 0 errors then reported the GPU error threshold of 5 was exceeded", true);
+        CheckIncident("GPU hang monitor detected 0 errors then reported the DRED page fault threshold of 5 was exceeded", true);
+        CheckIncident("GPU hang monitor detected 0 errors then reported the DRED page fault threshold of 5 was not exceeded", false);
+        CheckIncident("GPU hang monitor configured to allow 3 GPU errors and reported 1 GPU failure", true);
+        CheckIncident("GPU hang monitor configured to allow 3 GPU errors and 1 GPU failure", false);
+        CheckIncident("GPU hang recovery enabled, 1 error", false);
+        CheckIncident("GPU hang monitor detected 0 errors, 1 error, login failed", false);
+        CheckIncident("GPU hang monitor detected 0 errors, 1 GPU error, login failed", true);
+        CheckIncident("GPU hang monitor reported 1 error, login failed", true);
+        CheckGraphicsMatrix(check);
+
         foreach (string section in new[] { "DRED", "GPU", "DX12", "D3D12", "DXGI" })
         foreach (string separator in new[] { ":", ": ", " :\t" })
         {
@@ -1332,5 +1347,99 @@ internal static class CrashTriageTests
         foreach (string verb in new[] { "written", "saved", "created", "captured", "generated" })
         foreach (string auxiliary in new[] { "", "was ", "is ", "has been ", "were ", "are ", "have been " })
             CheckIncident($"DRED: no page fault and GPU crash dump {auxiliary}{verb} to logs", true);
+    }
+
+    // Exercise the same production classifier without a file round trip per combination.
+    static void CheckGraphicsMatrix(Action<bool, string> check)
+    {
+        int cases = 0, failures = 0;
+        void Probe(string line, bool expected)
+        {
+            cases++;
+            if (CrashTriage.HasGraphicsIncident(line) == expected) return;
+            failures++;
+            check(false, $"GPU probe {expected}: {line}");
+        }
+
+        string[] nouns = ["error", "failure", "timeout", "hang"];
+        string[] qualifiers = ["", "GPU ", "DRED ", "DX12 ", "D3D12 ", "device ", "fatal ", "critical "];
+        string[] joins = [" and ", " or ", ", ", "; ", " then ", " -- "];
+        const string monitor = "GPU hang monitor ";
+        foreach (string qualifier in qualifiers)
+        foreach (string noun in nouns)
+        {
+            string name = qualifier + noun;
+            string article = name == "error" ? "an" : "a";
+            foreach (string count in new[] { "0", "no", "1", article, "2" })
+            {
+                bool positive = count is not ("0" or "no");
+                string result = $"{count} {name}" + (count is "0" or "no" or "2" ? "s" : "");
+                foreach (string first in nouns)
+                foreach (string join in joins)
+                {
+                    Probe($"{monitor}detected 0 {qualifier}{first}s{join}{result}", positive);
+                    Probe($"{monitor}reported no {first}s{join}reported {result}", positive);
+                }
+                foreach (string join in joins)
+                {
+                    Probe($"{monitor}detected 0 DRED timeouts on adapter 0{join}{result}", positive);
+                    Probe($"{monitor}reported {result}{join}0 critical failures", positive);
+                }
+                foreach (string source in new[] { "driver.dll or crash.dll", "crash.dll or driver.dll" })
+                    Probe($"{monitor}no hangs were caused by {source} on GPU 0 {result}", positive);
+            }
+            foreach (string setting in new[] { "configured with", "configured to allow", "set to tolerate",
+                         "permits", "ignores", "accepts", "expects", "capped at", "allows up to" })
+            foreach (string amount in new[] { $"{article} {name}", $"3 {name}s" })
+            {
+                Probe($"{monitor}{setting} {amount}", false);
+                Probe($"{monitor}{setting} {amount}; DXGI_ERROR_DEVICE_HUNG", true);
+                Probe($"{monitor}{setting} {amount} but reported 1 GPU failure", true);
+            }
+            foreach (string label in new[] { name, name + "s" })
+            {
+                Probe($"{monitor}{label} count=0", false);
+                Probe($"{monitor}{label} count=1", true);
+                foreach (string join in joins)
+                {
+                    string field = $"{monitor}detected 0 errors{join}{label} count=";
+                    Probe(field + "0", false);
+                    Probe(field + "1", true);
+                    string threshold = $"{monitor}detected 0 errors{join}reported the {label} threshold of 5 {name}s";
+                    Probe(threshold + " was exceeded", true);
+                    Probe(threshold + " was not exceeded", false);
+                }
+            }
+        }
+        foreach (string qualifier in qualifiers)
+        {
+            foreach (string duration in new[] { "60", "60s", "60000ms" })
+                Probe($"{monitor}{qualifier}timeout={duration}", false);
+            foreach (string plural in new[] { "", "s" })
+            foreach (string separator in new[] { ", ", " " })
+            {
+                string inputs = $"{qualifier}error{plural} count=2";
+                string success = $"{qualifier}failure{plural} count=0";
+                string recovery = "GPU hang recovery: ";
+                Probe(recovery + inputs + separator + success, false);
+                Probe(recovery + success + separator + inputs, false);
+                Probe(recovery + inputs + separator + $"{qualifier}timeout{plural} count=0" + separator + success, false);
+                Probe(recovery + inputs + separator + $"{qualifier}timeout{plural} count=1" + separator + success, true);
+                Probe(recovery + inputs + separator + $"{qualifier}failure{plural} count=1", true);
+            }
+        }
+        foreach (string phrase in new[] { "on adapter 0", "during the current session", "under heavy load",
+                     "at game startup", "at game launch", "at game shutdown", "at game exit", "in the last game run",
+                     "during the game match", "during this game round", "at application startup", "at driver init",
+                     "during mission load", "at level load", "at system exit" })
+        foreach (string join in new[] { " -- ", " and ", " then " })
+        {
+            string report = $"GPU hang timeout{join}detected {phrase}";
+            foreach (string status in new[] { ": false", "=false", " count=0", " (total: 0)" })
+                Probe(report + status, false);
+            foreach (string status in new[] { " retries=0", " session.id=0", ": true", " count=2" })
+                Probe(report + status, true);
+        }
+        check(failures == 0, $"GPU matrix: {cases} cases, {failures} failures");
     }
 }

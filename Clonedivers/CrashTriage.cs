@@ -369,7 +369,7 @@ public static class CrashTriage
     const string HangSubject = @"\bhangs?" + HangMechanism;
     const string HangOutcome = @"(?:failed|expired|timed[ \t-]+out|exceeded|triggered|tripped|elapsed|unresponsive|aborted)";
     const string FieldAssignment = @"[a-z_][a-z0-9_.-]*[ \t]*[:=]";
-    const string CounterField = "(?:" + FieldAssignment + @"[ \t]*[0-9]+|[0-9]+[ \t]+" + ResultNoun + ")";
+    const string CounterField = "(?:" + FieldAssignment + @"[ \t]*[0-9]+|" + CountedResult + ")";
     const string OutcomeJoin = @"(?:(?:and|but|--)[ \t]+(?:then[ \t]+)?|then[ \t]+)";
     const string CounterJoin = "(?:" + OutcomeJoin + @"|or[ \t]+)";
     const string PositiveCount = @"0*[1-9][0-9]*\b(?!\.[0-9])";
@@ -378,14 +378,20 @@ public static class CrashTriage
         @")|\b(?=" + CountField + @"[ \t]*" + PositiveCount + "))";
     const string ThresholdLabel = @"(?:threshold|limit|budget|tolerance)s?\b";
     const string ThresholdKind = @"[ \t-]+" + ThresholdLabel;
-    const string ThresholdName = @"(?:that[ \t]+)?(?:(?:an?|the)[ \t]+)?(?:error|failure|timeout|hang)" + ThresholdKind;
+    const string QualifiedNoun = IncidentQualifier + IncidentNoun;
+    const string ThresholdName = @"(?:that[ \t]+)?(?:the[ \t]+)?" + QualifiedNoun + ThresholdKind;
     // Remove the whole setting value before looking for incident counts.
     // "2 failures" can be a limit, but "2 timeout count=1" starts a new field.
     const string TimeUnit = @"(?:ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?|h|hours?)";
     const string ThresholdAmount = @"[0-9]+(?:\.[0-9]+)?(?:[ \t]*" + TimeUnit + "|" +
-        @"[ \t]+(?:errors?|failures?|timeouts?|hangs?)(?!" + StatusField + @"))?\b";
-    static readonly Regex ThresholdValue = new(@"(?<=\b" + ThresholdLabel + @")(?:(?:[ \t]+of[ \t]+|[ \t]*[:=][ \t]*)" +
-        ThresholdAmount + @"|[ \t]*\([ \t]*" + ThresholdAmount + @"[ \t]*\))",
+        @"[ \t]+" + QualifiedNoun + "(?!" + StatusField + @"))?\b";
+    // Remove the allowance as a unit so a bare "failure" or "hang" cannot
+    // fire independently of its count. Keep later observations on the line.
+    const string Allowance = @"(?:configure[ds]?[ \t]+(?:with|for)|(?:allow|tolerate|permit|ignore|accept|expect)s?|" +
+        @"cap(?:ped)?[ \t]+at|up[ \t]+to)";
+    static readonly Regex HangSettings = new(@"(?<=\b" + ThresholdLabel + @")(?:(?:[ \t]+of[ \t]+|[ \t]*[:=][ \t]*)" +
+        ThresholdAmount + @"|[ \t]*\([ \t]*" + ThresholdAmount + @"[ \t]*\))|(?<=\b" + Allowance +
+        @"[ \t]+)" + CountedResult + "(?:" + IncidentSeparator + CountedResult + ")*",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     const string TimeoutDuration = @"(?:(?:[ \t]+(?:of|set(?:[ \t]+to)?|at|is|was)\b|[ \t]*[:=])[ \t]*[0-9]|" +
         @"[ \t]+[0-9]+(?:\.[0-9]+)?[ \t]*(?:ms|s|sec|m|min)|" + ThresholdKind + ")";
@@ -393,15 +399,18 @@ public static class CrashTriage
     const string PositiveResult = CountPrefix + PositiveCount + @"[ \t]+" + IncidentQualifier;
     const string TimeoutCount = "(?:timeout" + CountedField + @"|(?<!\b" + TimeoutSetting + ")(?:" +
         PositiveResult + @"timeouts?\b|(?:a|one)[ \t]+" + IncidentQualifier + @"timeout\b)(?!" + TimeoutDuration + "))";
-    // A separate prose clause ("1 error, login failed") needs its own
-    // observation. Named counters can follow a comma directly.
-    const string ErrorCount = "(?:error" + CountedField + @"|(?<![,;][ \t]*)(?:" + PositiveResult +
-        @"errors?\b|(?:an?|one)[ \t]+" + IncidentQualifier + @"error\b)(?!" + ThresholdKind + "))";
+    // A comma can continue a list of results. Don't import a separate
+    // diagnostic ("1 error, login failed") from the next clause.
+    const string ErrorCount = "(?:error" + CountedField + @"|(?:(?<![,;][ \t]*)|(?<=" + PreviousResult +
+        @"[ \t]*[,;][ \t]*)(?![0-9]+[ \t]+errors?[ \t]*,[ \t]*[a-z]+[ \t]+failed\b))(?:" +
+        PositiveResult + @"errors?\b|(?:an?|one)[ \t]+" + IncidentQualifier + @"error\b)(?!" + ThresholdKind + "))";
     const string UnrelatedAction = @"[ \t]+to[ \t]+(?:log[ \t]*in|sign[ \t]*in|authenticate|connect|reach|resolve|upload|download|sync|fetch|send)\b";
     const string PassiveReport = @"(?:[ \t]+(?!(?:and|or|but|then)\b)[a-z0-9_-]+){0,4}[ \t]+" +
         @"(?:was|were|is|are|has[ \t]+been|have[ \t]+been)[ \t]+" + ObservationVerb + @"\b";
-    const string HangCount = "(?:" + TimeoutCount + "|" + ErrorCount + @"|failures?\b" + StatusField +
-        @"|[0-9]+[ \t]+failures?\b|(?:a|one)[ \t]+failure\b)(?!" + ThresholdKind + "|" + UnrelatedAction + "|" + PassiveReport + ")";
+    // Decide whether a connector continues the counter list before testing
+    // the value. All result types share both "1 GPU error" and "errors=1".
+    const string HangCount = "(?:" + CountedResult + "|" + QualifiedNoun + @"\b" + StatusField +
+        ")(?!" + ThresholdKind + "|" + UnrelatedAction + "|" + PassiveReport + ")";
     // Only continue the hang subject through verb modifiers. A new subject
     // ("then the network timed out") ends the report.
     const string VerbModifiers = @"(?>(?:(?:it|was|is|were|are|has|have|had|been|got|became|eventually|later|" +
@@ -411,8 +420,8 @@ public static class CrashTriage
     // whereas "in-game overlay" is the object that was detected.
     const string ModifierStart = @"[ \t]+(?:on|at|in|for|during|by|after|before|within|under)[ \t]+";
     const string PassiveDetection = @"detected(?:" + StatusEnd + "|(?=" + StatusField + "|" + ModifierStart + "))";
-    const string JoinedOutcome = OutcomeJoin + VerbModifiers + "(?:" + ThresholdReport + ")?(?:" +
-        HangOutcome + "|occurred|" + PassiveDetection + @")\b";
+    const string JoinedOutcome = "(?:(?:" + CounterJoin + VerbModifiers + ")?" + ThresholdReport + HangOutcome +
+        "|" + OutcomeJoin + VerbModifiers + "(?:" + HangOutcome + "|occurred|" + PassiveDetection + @"))\b";
     // Preserve the position of a removed observation ("detected 0 errors").
     // A device index by itself supplies no context for a following count.
     const string OmittedIncident = "\u001f";
@@ -424,11 +433,13 @@ public static class CrashTriage
     // A status may end a description ("under heavy load: false"). Stop at
     // the first complete object so "at shutdown session=0" starts a new field.
     const string ModifierHead = "(?:" + IndexLabel +
-        @"|session|mission|run|match|round|game|launch|startup|shutdown|exit|load|pressure|stress|driver)\b";
+        @"|session|mission|run|match|round|game|launch|startup|shutdown|exit|load|pressure|stress|driver|init|initialization)\b";
+    const string CompoundModifier = @"(?:game[ \t]+(?=(?:session|startup|launch|shutdown|exit|run|match|round)\b)|" +
+        @"(?:GPU|mission|level)[ \t]+(?=load\b)|driver[ \t]+(?=init(?:ialization)?\b))";
     const string ModifierObject = "(?<=" + ModifierStart + @"(?:(?:the|this|that|an?)[ \t]+)?)|" +
         "(?=" + ModifierHead + @"[ \t]*[:=])(?<=" + ModifierStart + "(?:(?!" + ModifierHead +
-        @")[a-z-]+[ \t]+)*(?:game[ \t]+(?=session\b)|GPU[ \t]+(?=load\b))?)";
-    const string CountedResult = @"(?:[0-9]+|no|none|zero|one|an?)[ \t]+" + IncidentQualifier + IncidentNoun + @"\b";
+        @")[a-z-]+[ \t]+)*(?:" + CompoundModifier + ")?)";
+    const string CountedResult = @"(?:[0-9]+|no|none|zero|one|an?)[ \t]+" + QualifiedNoun + @"\b";
     const string ModifierWord = "(?>" + HardwareIndex + "|" + ClockTime + @"|[0-9]+(?:\.[0-9]+)?[ \t]*" +
         TimeUnit + @"\b|""[^""\r\n]+""|'[^'\r\n]+'|" +
         "(?:(?!" + FieldAssignment + ")|" + ModifierObject + ")" +
@@ -436,16 +447,16 @@ public static class CrashTriage
         CountLabel + "|" + IncidentPredicate + "|" + IncidentType + "|" + HangOutcome + "|" + ImpactVerb +
         @")\b)[a-z0-9_]+(?:[.-][a-z0-9_]+)*)";
     const string IncidentModifierPhrase = "(?=" + ModifierStart + @")(?>(?:[ \t]+" + ModifierWord + ")+)";
-    const string ResultField = "(?:" + ResultNoun + @"[ \t]*[:=][ \t]*[0-9]+|(?:[0-9]+|no|none|zero)[ \t]+" + ResultNoun + ")";
-    const string CounterContext = @"(?<=(?:[,;:]|" + HangSubject + "|(?:" + OmittedIncident + "|" +
-        ResultField + @")(?:[ \t]+" + HardwareLocation + @")*)[ \t]*|" + CounterJoin + ")";
+    const string ResultField = "(?:" + QualifiedNoun + @"[ \t]*[:=][ \t]*[0-9]+|" + CountedResult + ")";
+    const string PreviousResult = "(?:" + OmittedIncident + "|" + ResultField + @")(?:[ \t]+" + HardwareLocation + @")*";
+    const string CounterContext = @"(?<=(?:[,;:]|" + HangSubject + "|" + PreviousResult + @")[ \t]*|" + CounterJoin + ")";
     const string JoinedCounter = "(?:" + CounterJoin + VerbModifiers + ActiveObservation + "|" +
         CounterContext + CounterJoin + VerbModifiers + ")";
     const string CounterTail = @"(?:[ \t]*[,;]|[ \t]+(?:" + JoinedCounter + HangCount + "|" + JoinedOutcome + "))";
     // Removing zero-valued observations can leave adjacent separators or
     // connectors ("then ... and 1 failure"). Each connector is checked in turn.
     const string CounterSeparator = @"(?:[,;]|[ \t](?=" + CounterJoin + @"))(?=[ \t]*(?:" + JoinedOutcome + "|" +
-        JoinedCounter + CounterJoin + "|(?:" + JoinedCounter + ")?(?:[,;" + OmittedIncident + "]|" +
+        JoinedCounter + CounterJoin + "|(?:" + JoinedCounter + "|" + ActiveObservation + ")?(?:[,;" + OmittedIncident + "]|" +
         HangCount + "|" + CounterField + CounterTail + ")))";
     // Keep periods inside decimals and dotted field names, not sentence breaks.
     const string HangDetail = @"(?:[^ \t.,;|!?\r\n]|[ \t](?!" + CounterJoin +
@@ -459,7 +470,7 @@ public static class CrashTriage
         TimeoutCount + "|" + ErrorCount + "|" + HangOutcome + @")\b" +
         NotFeature + "(?!(?:" + IncidentModifierPhrase + ")?" + AbsentPredicate + ")";
     const string GraphicsIncident = @"\b(?:crash(?:es)?|faults?|hangs?(?!" + HangMechanism + @")|hung|oom|" +
-        MemoryFailure + @")\b" + NotFeature;
+        MemoryFailure + @")\b(?!" + ThresholdKind + ")" + NotFeature;
     // Suppress only the absent incident, not independent evidence in the same
     // line. In particular a zero counter must not hide a later device error.
     // These results participate in negation, but aren't graphics failures on
@@ -538,7 +549,7 @@ public static class CrashTriage
     // "or/nor" closes a shared negative list, including standalone codes
     // like OOM that would be independent evidence after a bare comma.
     const string Or = @"(?:,[ \t]*|[ \t]+)(?:or|nor)[ \t]+";
-    const string Alternative = Or + JoinedNoun;
+    const string Alternative = Or + NoNewCount + JoinedNoun;
     // "and" may close a plain noun series ("no crash, hang and page fault
     // found"), but a new subject with its own verb starts an affirmative clause.
     const string And = @"(?:,[ \t]*|[ \t]+)and[ \t]+";
@@ -573,9 +584,10 @@ public static class CrashTriage
     // In a recovery summary, errors are inputs when the recovery itself
     // reports zero failures. An explicit observation remains independent.
     const string RecoveryField = "(?:" + HardwareLocation + "|" + IndexPrefix + @"[0-9]+\b|" +
-        @"(?:errors|attempts?|retr(?:y|ies)|recovered)[ \t]*[:=][ \t]*[0-9]+\b(?!\.[0-9])|" +
-        @"(?:timeouts?|issues?|problems?)\b(?>" + NegativeStatus + @")\b)";
-    const string NoFailures = @"failures?\b" + NegativeStatus + @"\b";
+        @"(?:(?:attempts?|retr(?:y|ies)|recovered)[ \t]*[:=]|" + IncidentQualifier + @"errors?\b" + StatusField +
+        @")[ \t]*[0-9]+\b(?!\.[0-9])|" + IncidentQualifier +
+        @"(?:timeouts?|issues?|problems?|hangs?)\b(?>" + NegativeStatus + @")\b)";
+    const string NoFailures = IncidentQualifier + @"failures?\b" + NegativeStatus + @"\b";
     const string FieldSeparator = @"(?:[ \t]*,[ \t]*|[ \t]+)";
     const string SuccessfulRecovery = @"(?<=\bhang[ \t-]+recovery(?:[ \t]*:[ \t]*|[ \t]+))" +
         "(?:" + RecoveryField + FieldSeparator + ")*" + NoFailures + "(?:" + FieldSeparator + RecoveryField + ")*";
@@ -624,7 +636,7 @@ public static class CrashTriage
         SourceWord + @"*(?:[ \t]+" + IncidentPredicate + @"\b)?";
     const string AbsentList = "(?:" + ActiveObservation + AbsentCount + "|" + NegatedObservation + QualifiedIncident +
         "|" + AbsentSubject + ")(?:" + ClosedList + ")?(?:" +
-        ListEnd + @"|(?<!\b" + ResultNoun + @"),[ \t]*" + ListedNoun +
+        ListEnd + @"|(?<!\b" + ResultNoun + @"),[ \t]*" + NoNewCount + ListedNoun +
         @")*(?:" + AbsentImpact + @"|[ \t]+" + IncidentPredicate + @"\b)?";
     // Read outwards from the negation so a long affirmative list is not
     // scanned again at every noun. An intervening verb ends the list.
@@ -669,13 +681,18 @@ public static class CrashTriage
         return NegativePredicate.Replace(NegativePrefix.Replace(text, PreserveLocations), PreserveLocations);
     }
 
-    static bool HasIncident(Regex pattern, string text)
+    internal static bool HasGraphicsIncident(string text)
     {
         // Removing an empty observation can expose a coordinated hang result.
-        if (pattern == VramFaultPattern && text.Contains("hang", StringComparison.OrdinalIgnoreCase))
-            return pattern.IsMatch(WithoutAbsentIncidents(ThresholdValue.Replace(text, ""), OmittedIncident));
+        if (text.Contains("hang", StringComparison.OrdinalIgnoreCase))
+            return VramFaultPattern.IsMatch(WithoutAbsentIncidents(HangSettings.Replace(text, ""), OmittedIncident));
+        return HasIncident(VramFaultPattern, text, OmittedIncident);
+    }
+
+    static bool HasIncident(Regex pattern, string text, string replacement = " ")
+    {
         if (!pattern.IsMatch(text)) return false;
-        string reported = WithoutAbsentIncidents(text, pattern == VramFaultPattern ? OmittedIncident : " ");
+        string reported = WithoutAbsentIncidents(text, replacement);
         return ReferenceEquals(text, reported) || pattern.IsMatch(reported);
     }
     static readonly Regex AllocationHResult = new(@"\b0x8007000e\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -761,7 +778,7 @@ public static class CrashTriage
             {
                 if (ModMismatchPattern.IsMatch(failure))
                     return BuildModMismatch(null, [failure], null, null);
-                if (HasIncident(VramFaultPattern, failure))
+                if (HasGraphicsIncident(failure))
                     return BuildOutOfVram(null, currentTierId, [failure], null, null);
 
                 return new(
@@ -826,7 +843,7 @@ public static class CrashTriage
         }
 
         // 3. Out of VRAM / D3D12 device hung / 700AFB (check before exitCode==0 so sandboxed GPU hangs with wrapper exit 0 are caught)
-        if (HasIncident(VramFaultPattern, combinedText))
+        if (HasGraphicsIncident(combinedText))
         {
             return BuildOutOfVram(exitCode, currentTierId, allSessionLines.Count > 0 ? allSessionLines : [combinedText], sessionId, completedUtc);
         }
@@ -1344,7 +1361,7 @@ public static class CrashTriage
         RelevantDiagnosticRegex.IsMatch(line);
 
     internal static bool IsRelevantDiagnosticLine(string line) =>
-        HasDiagnosticMarker(line) || HasIncident(VramFaultPattern, line);
+        HasDiagnosticMarker(line) || HasGraphicsIncident(line);
 
     internal sealed class PreselectedLogLines(IEnumerable<string> items) : List<string>(items);
 
