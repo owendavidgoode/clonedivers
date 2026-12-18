@@ -30,7 +30,8 @@ internal static class LauncherRedesignTests
         check(folders.SequenceEqual(new[] { assets.FullName }), "pack estimate sees the planner's adjacent assets");
 
         var state = new PackSizePreviewState(regular);
-        var first = state.Begin(area, false, selection, false);
+        var first = state.Begin(area, false, selection, false, "clonedivers");
+        check(state.Current.BadgeText == "Checking Clones loadout…", "switching modes immediately shows the selected loadout check");
         check(state.Current.EstimatedDownloadBytes == null && WindowsForgeHost.ConfirmDownload(state.Current.EstimatedDownloadBytes, 50),
             "a pending estimate requires confirmation even for a small download");
         check(!state.Current.IsRegular && state.Current.TotalFiles == 0,

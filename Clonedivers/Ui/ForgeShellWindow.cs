@@ -1172,11 +1172,11 @@ public sealed class ForgeShellWindow : Window
             AutomationProperties.SetName(btn, title);
             btn.Click += async (_, _) =>
             {
-                var prev = host.GetHomeState().Mode;
-                if (!string.Equals(prev, id, StringComparison.OrdinalIgnoreCase))
-                    UiSoundEffects.PlayModeSwitch();
-                else
-                    UiSoundEffects.PlayButtonBlip();
+                var before = host.GetHomeState();
+                if (before.ControlsLocked || string.Equals(before.Mode, id, StringComparison.OrdinalIgnoreCase)) return;
+                UiSoundEffects.PlayModeSwitch();
+                ApplyModeCardVisuals(before with { Mode = id, IsModeAppliedOnDisk = false });
+                statusHeadline.Text = OperationProgress.CheckingLoadout(id);
                 await host.SelectModeAsync(id);
             };
             modeButtons[id] = btn;

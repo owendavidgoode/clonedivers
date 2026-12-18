@@ -47,6 +47,17 @@ internal static class AccountSyncTests
             check(refused, "cleanup requires both successful exit and a clear capture probe");
         }
         HellForgeAccountSync.VerifyCleanup(0, null);
+        foreach (var (code, expected) in new[] {
+            (unchecked((int)0x80070020), OperatingSystem.IsWindows()),
+            (unchecked((int)0x80070021), OperatingSystem.IsWindows()),
+            (11, OperatingSystem.IsLinux()), (unchecked((int)0x80070005), false) })
+        {
+            var error = new IOException("fixture", code);
+            var outcome = await WarbondOutcome.ReviewAsync(_ => throw new IOException("profile.lock", error), default);
+            check(HellForgeAccount.IsSharingViolation(error) == expected &&
+                outcome.Status == (expected ? WarbondStatus.Deferred : WarbondStatus.Failed),
+                $"account and Warbond recovery agree on platform lock code {code:x8}");
+        }
         check(HellForgeAccountSync.CleanupTimeout == TimeSpan.FromSeconds(90) &&
             HellForgeAccountSync.CaptureTimeout == TimeSpan.FromSeconds(390), "cleanup and five-minute capture have bounded grace periods");
         bool timedOut = false;
@@ -73,6 +84,10 @@ internal static class AccountSyncTests
         var pending = AccountSyncTracker.Evaluate(false, "Account sync cleanup is pending.", false, false, false, false, false, true);
         check(!running.NeedsCleanupAction && running.Steps[1].Active && pending.NeedsCleanupAction &&
             pending.PrimaryActionLabel == "CLEAN UP SYNC", "a running capture mentioning cleanup never offers premature cleanup");
+        var manager = AccountSyncTracker.Evaluate(false, "Account sync cleanup is pending.", false, false, false, false, false);
+        check(pending.Steps[2] is { Active: true, Completed: false } && pending.Steps[2].Subtitle.Contains("administrator") &&
+            manager.Steps[2].Active && manager.Steps[2].Subtitle.Contains("Profile") && manager.Steps[2].Title.Contains("HellForge"),
+            "active cleanup row gives the specific elevated or manager action");
         var elapsed = TimeSpan.FromSeconds(69);
         var waitingUpdate = HellForgeAccountSync.WaitingUpdate(elapsed, false, false, false);
         check(waitingUpdate.Detail.Contains("1:09") && waitingUpdate.Detail.Contains("Steam") &&
@@ -159,12 +174,53 @@ internal static class AccountSyncTests
             "failed rollback keeps the previous snapshot outside disposable staging and reports its path");
         var next = Path.Combine(snapshots, "clonedivers-sync-next"); Directory.CreateDirectory(next);
         foreach (var file in files.Take(3)) File.Copy(Path.Combine(stage, file), Path.Combine(next, file));
-        await HellForgeAccountSync.PromoteAsync(root, next, (_, _, _) => Task.CompletedTask, default);
+        var updates = new List<HellForgeAccountSync.Update>();
+        await HellForgeAccountSync.PromoteAsync(root, next, (_, _, _) => Task.CompletedTask, default,
+            new SyncProgress<HellForgeAccountSync.Update>(updates.Add));
+        check(updates.Select(u => u.FileIndex).SequenceEqual(new[] { 1, 2, 3, 0 }) &&
+            updates[2].Detail.Contains(Pack.FormatBytes(files.Take(3).Sum(f => new FileInfo(Path.Combine(next, f)).Length))) &&
+            updates[3].Detail.Contains("seal"), "capture verification reports actual bytes per file before the independent seal check");
         check(files.Take(3).All(f => File.ReadAllText(Path.Combine(target, f)) == File.ReadAllText(Path.Combine(next, f))) &&
             File.ReadAllText(Path.Combine(target, "snapshot.json")).Contains("\"progression\":true") &&
             files.All(f => File.ReadAllText(Path.Combine(next, "previous-snapshot", f)) == "previous:" + f),
             "successful verified promotion works after capture-state removal and backs up all previous files");
-        var account = new HellForgeAccount(root);
+        var profiles = Path.Combine(root, "profiles");
+        Directory.CreateDirectory(Path.Combine(profiles, HellForgeAccount.Profile));
+        var account = new HellForgeAccount(root, (_, _) => throw new Exception("Cancelled staging must not dispatch preview"));
+        foreach (bool review in new[] { true, false })
+        {
+            using var cancelStaging = new CancellationTokenSource();
+            using var callerFree = new ManualResetEventSlim();
+            int callerThread = 0, stagingThread = 0, reports = 0;
+            bool writerBlocked = false;
+            var staging = Task.Factory.StartNew(() =>
+            {
+                SynchronizationContext.SetSynchronizationContext(new SynchronizationContext());
+                callerThread = Environment.CurrentManagedThreadId;
+                var progress = new SyncProgress<OperationProgress>(p =>
+                {
+                    stagingThread = Environment.CurrentManagedThreadId;
+                    reports++;
+                    if (p.ItemIndex != 1) return;
+                    if (!callerFree.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Staging blocked the caller.");
+                    try { using var writer = account.Lease(); }
+                    catch (IOException) { writerBlocked = true; }
+                    cancelStaging.Cancel();
+                });
+                var operation = review ? account.ReadAsync(cancelStaging.Token, forSync: true, progress)
+                    : account.ImportAsync(cancelStaging.Token, progress);
+                callerFree.Set();
+                return operation;
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
+            try { await staging; } catch (OperationCanceledException) { }
+            var action = review ? "preflight" : "import";
+            check(staging.IsCanceled && reports == 1 && stagingThread != callerThread && writerBlocked,
+                action + " stages off the dedicated caller thread and cancels between file reports before preview");
+            using var released = account.Lease();
+            check(!Directory.EnumerateDirectories(snapshots, ".clonedivers-*").Any() &&
+                !Directory.EnumerateDirectories(profiles, ".clonedivers-*").Any(),
+                action + " removes both staging directories and releases the lease on cancellation");
+        }
         var previousOwner = account.ReviewOwner("user-a");
         var inventory = Path.Combine(target, "real-inventory.json");
         var stamp = File.GetLastWriteTimeUtc(inventory);

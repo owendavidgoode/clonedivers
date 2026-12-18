@@ -17,6 +17,10 @@ public sealed record OperationProgress(
     bool CanCancel = false,
     string[]? QrRows = null)
 {
+    internal const string Startup = "Checking installation and saved progress…";
+    internal static string CheckingLoadout(string mode) =>
+        $"Checking {(mode == "regular" ? "Regular" : mode == "empire" ? "Empire" : "Clones")} loadout…";
+
     public double? Fraction =>
         IsIndeterminate ? null
         : BytesTotal > 0 ? Math.Clamp((double)BytesDone / BytesTotal, 0d, 1d)
@@ -309,6 +313,9 @@ public sealed record AccountSyncSnapshot(
 /// <summary>Computes live 5-step Account Sync progress from existing HellForge/process probes.</summary>
 public static class AccountSyncTracker
 {
+    internal const string ImportBusy = "Close HellForge and Helldivers 2, then retry import. Your capture is saved.";
+    internal const string CloseForImport = "Close HellForge and Helldivers 2, then retry import.";
+    internal const string CleanupBusy = "Close HellForge and Helldivers 2, then retry cleanup to restore networking.";
     internal const string ManagerCleanup = "Open HellForge → Profile → Account sync → Clean up so normal Steam networking is restored.";
     public static bool CleanupPending(string? block) =>
         block?.Contains("cleanup is pending", StringComparison.OrdinalIgnoreCase) == true;
@@ -452,8 +459,8 @@ public static class AccountSyncTracker
             new AccountSyncStepState(2, "Pass HD2 title screen",
                 directSync ? "Pass the normal HD2 title screen; HellForge closes the game after capture." : "Wait until you load onto your ship, then quit Helldivers 2 normally.",
                 completedCount >= 2, phase == AccountSyncPhase.LaunchHd2AndPassTitle),
-            new AccountSyncStepState(3, "Wait for capture cleanup",
-                "HellForge restores normal networking automatically after HD2 exits.",
+            new AccountSyncStepState(3, cleanupPending || captureBlockUnreadable ? headline : "Wait for capture cleanup",
+                cleanupPending || captureBlockUnreadable ? detail : "HellForge restores normal networking automatically after HD2 exits.",
                 completedCount >= 3, phase == AccountSyncPhase.WaitingForCleanup),
             new AccountSyncStepState(4, directSync ? "Verify captured account" : "Close HellForge window",
                 directSync ? "HellForge verifies the account seal before your previous snapshot is replaced." : "Closing HellForge lets Clonedivers safely import your profile and unlock Warbonds.",
@@ -495,7 +502,7 @@ internal sealed class PackSizePreviewState
     internal PackSizePreviewState(PackSizePreview initial) => current = initial;
     internal PackSizePreview Current { get { lock (gate) return current; } }
 
-    internal long Begin(string? root, bool regular, HellForgePack.Selection? selection, bool applied)
+    internal long Begin(string? root, bool regular, HellForgePack.Selection? selection, bool applied, string? checkingMode = null)
     {
         var options = selection == null ? "" : string.Join('|', selection.Options
             .OrderBy(x => x.Key, StringComparer.Ordinal).Select(x => $"{x.Key}={x.Value}"));
@@ -510,6 +517,8 @@ internal sealed class PackSizePreviewState
                     ? PackSizeEstimator.Estimate(true, null, [], applied)
                     : new PackSizePreview(false, 0, 0, 0, 0, 0, 0, applied, "Estimating size…", "Checking local cache…");
             }
+            if (checkingMode != null)
+                current = current with { BadgeText = OperationProgress.CheckingLoadout(checkingMode) };
             return ++revision;
         }
     }

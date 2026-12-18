@@ -200,7 +200,7 @@ static class ForgeClarityTests
             Instructions(check);
             foreach (var error in new[] { "Not enough disk space: need 512 MB", "disk full: HTTP 503", "Access denied: HTTP 500", "Permission denied: 502" })
                 check(HellForgeForm.FailureSummary(error) == (error.Contains("denied", StringComparison.OrdinalIgnoreCase)
-                    ? "Review folder permissions in More > Session details before trying again." : "Free some disk space before trying again."),
+                    ? "Review folder permissions in More options > Session details before trying again." : "Free some disk space before trying again."),
                     "local storage/permission error takes priority over server-like numbers: " + error);
             check(HellForgeForm.FailureSummary("HTTP 503 Service Unavailable").StartsWith("GitHub"), "actual server failures still offer a network retry");
             var socketError = new HttpRequestException("An attempt was made to access a socket in a way forbidden by its access permissions.", new SocketException(10013));
@@ -214,10 +214,26 @@ static class ForgeClarityTests
                 "missing HellForge programs map to official repair or locating another folder");
             check(HellForgeWarbonds.WindowsProcessNames.SequenceEqual(new[] { "helldivers2", "HellForge", "HellForge.Launcher" }),
                 "Warbond idle checks include both Windows Forge processes and the game");
+            var sweepRoot = CreateForgeRoot(Path.Combine(area, "idle-sweep"));
+            var partial = Path.Combine(Directory.CreateDirectory(Path.Combine(sweepRoot, "mods", ".unpacked")).FullName,
+                ".zip-hashes.json.01234567.partial");
+            File.WriteAllText(partial, "stale");
+            File.SetLastWriteTimeUtc(partial, DateTime.UtcNow.AddHours(-1));
+            var idle = new HellForgeClient(sweepRoot, new FakeCommands(sweepRoot));
+            var uiThread = Environment.CurrentManagedThreadId;
+            int probeThread = 0;
+            Game.IsRunningCheck = () => true;
+            check(!idle.CheckIdleForReviewAsync(true, default).GetAwaiter().GetResult() && File.Exists(partial),
+                "an active game prevents the idle file sweep");
+            Game.IsRunningCheck = () => { probeThread = Environment.CurrentManagedThreadId; return false; };
+            check(idle.CheckIdleForReviewAsync(true, default).GetAwaiter().GetResult() &&
+                probeThread != 0 && probeThread != uiThread && !File.Exists(partial), "idle check and sweep run off the UI thread");
+            Game.IsRunningCheck = () => false;
             WindowActivationTests(check);
             Task.Run(() => WarbondProcessTests(area, check)).GetAwaiter().GetResult();
             States(area, check);
             Task.Run(() => ClassicResyncAfterRestore(area, check)).GetAwaiter().GetResult();
+            Task.Run(() => MissingInstallEstimate(area, check)).GetAwaiter().GetResult();
             Task.Run(() => WindowsImportBudget(area, check)).GetAwaiter().GetResult();
             Task.Run(() => AsyncFlowTests(area, check)).GetAwaiter().GetResult();
             Task.Run(() => ReviewHandoffTests(area, check)).GetAwaiter().GetResult();
@@ -304,6 +320,14 @@ static class ForgeClarityTests
         // Detach this label so Visible reflects its own flag without showing the form (which starts live polling).
         message.Parent!.Controls.Remove(message);
         using var detached = message;
+        using var initial = new HellForgeForm(new HellForgePreferences { InstallRoot = root, Mode = "regular" });
+        check(Field<Label>(initial, "detail").Text == OperationProgress.Startup &&
+            Children(initial).OfType<Button>().Any(b => b.Text.Contains("More options")) &&
+            HellForgeForm.FailureSummary("fixture").Contains("More options > Session details"),
+            "Classic shows immediate startup guidance and names the visible More options button");
+        Set(initial, "operationFailure", "preserved");
+        typeof(HellForgeForm).GetMethod("ChangeMode", Members)!.Invoke(initial, ["regular"]);
+        check(OptionalField<string>(initial, "operationFailure") == "preserved", "repeat Classic mode click skips the save and redraw");
         var mods = BuildReadyMods(root);
         var ready = new HellForgeStatus(root, HellForgeRelease.Version, HellForgePack.SupportedBuild, true, true, false, true, true, null, null);
         check(state.Text == "Checking HellForge…" && detail.Text == "Updated to the new launcher.",
@@ -352,6 +376,26 @@ static class ForgeClarityTests
         check(detState.Text == "Ready to launch" && detDetail.Text == "Forge is now the default launcher.",
             "startup notice also survives initial Detect transition from Let's get you ready to first live headline");
     }
+    static async Task MissingInstallEstimate(string area, Action<bool, string> check)
+    {
+        await using var host = new WindowsForgeHost(new HellForgePreferences
+        {
+            InstallRoot = Path.Combine(area, "missing-install"), Mode = "empire",
+            AutoPerformanceTier = false, DiscordRpcEnabled = false
+        });
+        var estimated = new TaskCompletionSource<PackSizePreview>(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.StateChanged += () =>
+        {
+            var home = host.GetHomeState();
+            if (home.ShowLocateMissing && home.SizePreview.BadgeText != "Estimating size…")
+                estimated.TrySetResult(home.SizePreview);
+        };
+        await (Task)typeof(WindowsForgeHost).GetMethod("RefreshAsync", Members)!.Invoke(host, null)!;
+        var preview = await estimated.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        check(!preview.IsRegular && preview.TotalFiles > 0 && preview.TotalBytes > 0,
+            "Modern Home resolves the catalog size on first refresh even with a missing installation");
+    }
+
     static async Task RetryAfterPromotionDoesNotRecapture(string area, Action<bool, string> check)
     {
         var root = CreateForgeRoot(Path.Combine(area, "retry-import"));
@@ -381,6 +425,8 @@ static class ForgeClarityTests
         await host.SyncAccountFromSettingsAsync();
         check(host.GetSetupState() is { PrimaryActionLabel: "RETRY IMPORT", Detail: "profile busy" },
             "successful promotion offers import retry without another proxy");
+        check(host.GetSetupState().AccountSync.Steps.Single(step => step.Active) is { Number: 5, Title: "Import verified account" },
+            "a busy profile after promotion highlights import despite stale capture status");
         gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         var poll = (Task)typeof(WindowsForgeHost).GetMethod("PollSetupAsync", Members)!.Invoke(host, null)!;
         var retry = host.TriggerSetupPrimaryActionAsync();
@@ -712,6 +758,9 @@ static class ForgeClarityTests
             await Review();
             check(Button() == "RETRY IMPORT" && previews == before + 1 && imports == 1,
                 label + " preserves retry after a transient preview timeout without another preview");
+            if (host != null)
+                check(host.GetSetupState().AccountSync.Steps.Single(step => step.Active).Number == 5,
+                    label + " keeps the checklist on import after a transient preview timeout");
             timeout = false;
             var seal = Path.Combine(root, "account-snapshot", "default", "seal.json");
             if (damage == "truncated JSON") File.WriteAllText(seal, "{");
@@ -1439,6 +1488,7 @@ static class ForgeClarityTests
         SeedWarbondFixture(root, createReceipt: false);
         var commands = new FakeCommands(root);
         var backend = new List<string>();
+        var progressLog = new List<OperationProgress>();
         var account = new HellForgeAccount(root, (args, _) =>
         {
             backend.Add(args[1]);
@@ -1447,13 +1497,31 @@ static class ForgeClarityTests
         var client = new HellForgeClient(root, commands) { CreateAccount = _ => account };
         HellForgeWarbonds.AnyProcessNamed = _ => false;
         var seal = Path.Combine(root, "account-snapshot", "default", "seal.json");
+        client.ImportProgress = new SyncProgress<OperationProgress>(progressLog.Add);
+        await using var home = new WindowsForgeHost(new HellForgePreferences { InstallRoot = root, Mode = "regular",
+            DiscordRpcEnabled = false, AutoPerformanceTier = false }) { IsGameProcessRunning = () => false };
+        int notifications = 0;
+        home.StateChanged += () => notifications++;
+        await home.SelectModeAsync("regular");
+        check(notifications == 0 && home.GetHomeState().Detail == OperationProgress.Startup,
+            "Modern displays startup guidance and repeat mode selection schedules no estimate");
+        using (File.Open(Path.Combine(root, "profiles", "default", "profile.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+        {
+            string? hint = null;
+            try { await account.ImportAsync(); } catch (IOException error) { hint = HellForgeForm.FailureSummary(error.ToString()); }
+            check(hint == AccountSyncTracker.ImportBusy && backend.Count == 0, "profile lock gives actionable recovery for a saved capture before dispatch");
+        }
         foreach (var expected in new[] { WarbondStatus.Opened, WarbondStatus.Unchanged })
         {
             bool writes = expected == WarbondStatus.Opened;
             if (!writes) File.WriteAllText(seal, File.ReadAllText(seal).Replace("11-01", "11-02"));
             commands.StatusReads = commands.ProfileReads = commands.ProfileSelections = 0;
             backend.Clear();
+            progressLog.Clear();
             var outcome = await client.ImportAccountAsync(default, HellForgeForm.ReviewUser);
+            check(progressLog.Where(p => p.ItemCount == 4).Select(p => p.ItemIndex).SequenceEqual(new[] { 1, 2, 3, 4 }) &&
+                progressLog.Any(p => p.Stage == "Verifying account") && progressLog.Last().Stage.Contains("Warbonds"),
+                "import progress covers all four sealed files, verification and Warbonds");
             var review = await client.ReviewAfterImportAsync(account, HellForgeForm.ReviewUser, default, outcome);
             check(outcome.Status == expected && review.State.Imported && review.Fingerprint != null &&
                 commands.StatusReads == (writes ? 4 : 3) && commands.ProfileReads == 1 && commands.ProfileSelections == 1 &&

@@ -322,6 +322,7 @@ internal sealed class HellForgeSetupForm : Form
                 bool cleanup = AccountSyncTracker.CleanupPending(captureBlock);
                 if (cleanup) displayedSyncAction = HellForgeAccountSync.CleanupAction(direct);
                 next.Text = !cleanup ? "CHECK SYNC STATUS" : direct ? "CLEAN UP SYNC" : "OPEN HELLFORGE TO CLEAN UP";
+                if (cleanup) syncGuide.Text = direct ? AccountSyncTracker.CleanupBusy : AccountSyncTracker.ManagerCleanup;
                 detail.Text = cleanup && direct ? "Approve administrator access to restore networking." : cleanup
                     ? "An interrupted sync left a hosts redirect behind. Click OPEN HELLFORGE TO CLEAN UP, then in HellForge choose Profile > Account sync > Clean up."
                     : "Account sync capture is running. Pass HD2's title screen, wait for HD2 to exit, then close HellForge.";
@@ -385,7 +386,13 @@ internal sealed class HellForgeSetupForm : Form
             finally { busy = false; }
             if (IsDisposed) return;
         }
-        if (Game.IsRunning() || status?.Running == true) { UpdateView(); return; }
+        if (Game.IsRunning() || status?.Running == true)
+        {
+            UpdateView();
+            if (syncAction == SetupSyncAction.Import) detail.Text = AccountSyncTracker.CloseForImport;
+            else if (syncAction == SetupSyncAction.ElevatedCleanup) detail.Text = AccountSyncTracker.CleanupBusy;
+            return;
+        }
 
         if (step == WizardStep.Preflight)
         {
@@ -659,6 +666,10 @@ internal sealed class HellForgeSetupForm : Form
         progress.Style = ProgressBarStyle.Marquee;
         try
         {
+            client.ImportProgress = new Progress<OperationProgress>(p =>
+            {
+                if (!IsDisposed && client.ImportProgress != null) detail.Text = p.FormatSummary();
+            });
             var outcome = await HellForgeForm.ImportAccountAction(client, ct);
             ApplyAccountReview((await client.ReviewAfterImportAsync(CreateAccount(client.Root), HellForgeForm.ReviewUser, ct, outcome)).State);
         }
@@ -669,6 +680,7 @@ internal sealed class HellForgeSetupForm : Form
             ApplyAccountReview(unusable);
             return;
         }
+        finally { client.ImportProgress = null; }
         if (accountState?.Imported == true)
         {
             retryImport = false;
@@ -739,7 +751,7 @@ internal sealed class HellForgeSetupForm : Form
             SetCanPause(false);
             progress.Visible = true;
             progress.Style = ProgressBarStyle.Marquee;
-            var installReport = new Progress<string>(msg => { if (!IsDisposed) detail.Text = msg; });
+            IProgress<string> installReport = new Progress<string>(msg => { if (!IsDisposed) detail.Text = msg; });
             await client.InstallGameplayAsync(client.GameplayCache, installReport, ct, activeMode);
 
             if (preferences.IsRegular)
@@ -772,7 +784,8 @@ internal sealed class HellForgeSetupForm : Form
                     packReady = step4Checked = true;
                     return;
                 }
-                var reused = await FindPreparedAsync(client, selection, installReport, ct);
+                var reused = await client.FindPreparedAsync(preferences.PreparedPack, selection,
+                    new SyncProgress<OperationProgress>(p => installReport.Report(p.FormatSummary())), ct);
                 if (reused != null)
                 {
                     pendingPackPlan = null;
@@ -859,22 +872,6 @@ internal sealed class HellForgeSetupForm : Form
         step4Checked = true;
     }
 
-    async Task<string?> FindPreparedAsync(HellForgeClient client, HellForgePack.Selection selection, IProgress<string> report, CancellationToken ct)
-    {
-        var candidates = new List<string>();
-        if (preferences.PreparedPack is { } saved && Directory.Exists(saved)) candidates.Add(saved);
-        var exports = Path.Combine(client.CacheRoot, "exports");
-        FileSafety.RejectLink(exports);
-        if (Directory.Exists(exports))
-            candidates.AddRange(new DirectoryInfo(exports).EnumerateDirectories().OrderByDescending(d => d.LastWriteTimeUtc).Take(32).Select(d => d.FullName));
-        foreach (var candidate in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
-        {
-            report.Report("Checking previously prepared pack files…");
-            try { await Task.Run(() => HellForgePack.VerifyExportAsync(candidate, selection, null, ct, client.CacheRoot), ct); return candidate; }
-            catch (Exception e) when (e is IOException or InvalidDataException or JsonException or KeyNotFoundException) { }
-        }
-        return null;
-    }
 
     static List<string> CollectLocalSources(HellForgeClient client)
     {

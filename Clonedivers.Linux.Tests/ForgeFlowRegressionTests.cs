@@ -11,8 +11,19 @@ internal static class ForgeFlowRegressionTests
         try
         {
             Game.IsRunningCheck = () => false;
+            var progress = new List<OperationProgress>();
+            var staged = new Connection { Account = new(true, false, "Sealed") };
+            await using (var importing = new LinuxForgePlayer(staged, new()))
+                await importing.ImportAsync(default, progress.Add);
+            check(progress.Select(p => p.ItemIndex).SequenceEqual(new[] { 1, 2 }) &&
+                progress.All(p => p.ItemCount == 2 && p.Percent == null) && staged.StatusReads == 1 && staged.Imports == 1,
+                "Linux shows the import and confirmation phases without synthetic percentages or additional bridge requests");
             var connection = new Connection();
             var player = new LinuxForgePlayer(connection, new());
+            progress.Clear();
+            check(!await player.ActivateInstalledAsync(default, progress.Add) &&
+                progress.Single() is { Stage: "Checking installed pack", IsIndeterminate: true } && connection.ModeWrites == 1,
+                "installed check starts immediately and reports no fictitious percent or extra selection");
             await player.RefreshAsync(); await player.BeginAccountSyncAsync(); await player.RefreshAsync();
             check(player.RequestedAccountSync && ForgePresentation.Resolve(player.State, connected: true, syncing: player.RequestedAccountSync).Action == ForgeAction.Refresh,
                 "a requested sync waits while no verified capture is available");
@@ -29,7 +40,13 @@ internal static class ForgeFlowRegressionTests
             await player.RefreshAsync();
             check(player.RequestedAccountSync && connection.Imports == 0, "idle refresh between retry and capture keeps the pending request despite the old refusal");
             Game.IsRunningCheck = () => true; await player.RefreshAsync(); Game.IsRunningCheck = () => false;
-            connection.Account = new(true, false, "Fresh capture ready."); await player.RefreshAsync();
+            connection.Account = new(true, false, "Fresh capture ready.");
+            var reads = connection.StatusReads;
+            progress.Clear();
+            await player.RefreshAsync(allowImport: true, progress: progress.Add);
+            check(progress.Select(p => p.Stage).SequenceEqual(new[] { "Importing HD2 account", "Checking saved progress" }) &&
+                progress.Select(p => p.ItemIndex).SequenceEqual(new[] { 1, 2 }) && connection.StatusReads == reads + 2,
+                "foreground Check Account Sync discovers a seal and reports both phases with only discovery and confirmation reads");
             check(!player.RequestedAccountSync && player.State?.Account?.Imported == true && connection.Imports == 1,
                 "fresh capture after refusal completes exactly one launcher import and leaves waiting");
             await player.RefreshAsync();
@@ -86,6 +103,14 @@ internal static class ForgeFlowRegressionTests
         typeof(LinuxForgeHost).GetField("player", fields)!.SetValue(host, player);
         var operations = (ForgeOperations)typeof(LinuxForgeHost).GetField("operations", fields)!.GetValue(host)!;
         check(host.GetHomeState().PrimaryActionLabel == "FINISH ACCOUNT SYNC", "Linux Home offers import only");
+        int updates = 0;
+        host.StateChanged += () => updates++;
+        await host.SelectModeAsync(prefs.Mode);
+        check(updates == 0 && connection.StatusReads == 1 && connection.ModeWrites == 0,
+            "reselecting the active Linux card skips work, bridge selection and status");
+        check(ForgePresentation.FailureSummary(AccountSyncTracker.ImportBusy) == AccountSyncTracker.ImportBusy &&
+            ForgePresentation.FailureSummary(AccountSyncTracker.CleanupBusy) == AccountSyncTracker.CleanupBusy,
+            "Linux preserves specific capture and cleanup recovery guidance from the bridge");
         connection.StatusGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         var poll = operations.RefreshAsync(() => player.RefreshAsync(allowImport: false), () => { });
         var click = host.TriggerPrimaryActionAsync();
@@ -203,7 +228,7 @@ internal static class ForgeFlowRegressionTests
         internal bool Running, FailCleanup, ReplaceAfterStop;
         internal int Stops;
         internal Guid? ActiveRunId;
-        internal int Imports, Managers, Selections, StatusReads;
+        internal int Imports, Managers, Selections, StatusReads, ModeWrites;
         internal string? LastFailure, LastNotice;
         internal TaskCompletionSource? StatusGate;
         public async Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default)
@@ -219,6 +244,8 @@ internal static class ForgeFlowRegressionTests
                         ready = Account.Imported && !Running, detail = "Fixture ready", account = Account, mods = (object?)null,
                         activeRunId = Running ? ActiveRunId : null
                     }; break;
+                case "select-mode": ModeWrites++; break;
+                case "activate-pack": result = new { activated = false }; break;
                 case "select-account": Selections++; break;
                 case "open-manager": Managers++; break;
                 case "account-import": Imports++; Account = new(true, true, "Opened 1 owned Warbonds."); break;

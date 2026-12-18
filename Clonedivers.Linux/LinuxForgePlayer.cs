@@ -331,7 +331,8 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
     }
     internal static string MissingToolsMessage(IReadOnlyList<string> missing) => "Linux components needed: " + string.Join(", ", missing) +
         ". Use Set up / update Forge to install them with desktop approval." + (missing.Contains("pasta") ? " " + PastaGuidance : "");
-    internal async Task RefreshAsync(CancellationToken ct = default, bool preserveError = false, bool allowImport = true)
+    internal async Task RefreshAsync(CancellationToken ct = default, bool preserveError = false, bool allowImport = true,
+        Action<OperationProgress>? progress = null)
     {
         var previousError = Error;
         var keepForegroundError = preserveError && previousError != null && !errorFromPoll;
@@ -357,7 +358,7 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
                 if (State.Account is { Imported: true } && syncRequest?.RefreshImported != true ||
                     State.Account is { NeedsFreshCapture: true } && syncRequest?.SawAttempt == true) ResumeAccountSync(null);
                 else if (allowImport && State.Account is { Captured: true, Imported: false })
-                    await ImportAsync(ct);
+                    await ImportAsync(ct, progress);
             }
             if (keepForegroundError && Error == null) { Error = previousError; errorFromPoll = false; }
         }
@@ -430,14 +431,16 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
             Error = error.Message; errorFromPoll = false; throw;
         }
     }
-    internal async Task ImportAsync(CancellationToken ct = default)
+    internal async Task ImportAsync(CancellationToken ct = default, Action<OperationProgress>? progress = null)
     {
         try
         {
-        if (SessionActive) throw new InvalidOperationException("End the current session before importing your account.");
-        ResumeAccountSync(null);
-        await connection.RunAsync(["account-import"], ct);
-        await RefreshAsync(ct);
+            if (SessionActive) throw new InvalidOperationException("End the current session before importing your account.");
+            ResumeAccountSync(null);
+            progress?.Invoke(new("Importing HD2 account", "Verifying the capture and checking owned Warbonds…", 1, 2, IsIndeterminate: true));
+            await connection.RunAsync(["account-import"], ct);
+            progress?.Invoke(new("Checking saved progress", "Confirming the imported account…", 2, 2, IsIndeterminate: true));
+            await RefreshAsync(ct);
             if (State?.Account?.Imported == true) CompletedImports++;
         }
         catch (Exception error) { Error = error.Message; errorFromPoll = false; throw; }
@@ -495,11 +498,21 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
         await connection.RunAsync(["open-manager"], ct);
         ResumeAccountSync(request);
     }
-    internal async Task<bool> ActivateInstalledAsync(CancellationToken ct)
+    internal async Task<bool> ActivateInstalledAsync(CancellationToken ct, Action<OperationProgress>? progress = null)
     {
         if (SessionActive) throw new InvalidOperationException("End the current session before applying this mode.");
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        progress?.Invoke(new("Checking installed pack", "Verifying the selected loadout…", IsIndeterminate: true, CanCancel: true));
         await SelectAsync(ct);
-        var result = await connection.RunAsync(["activate-pack"], ct);
+        var activation = connection.RunAsync(["activate-pack"], ct);
+        // The bridge returns a final verdict only. Keep awaiting it even during cancellation.
+        while (progress != null && !activation.IsCompleted && !ct.IsCancellationRequested)
+        {
+            if (await Task.WhenAny(activation, Task.Delay(1000)) == activation) break;
+            progress(new("Checking installed pack", $"Verifying files · {clock.Elapsed:m\\:ss} elapsed",
+                IsIndeterminate: true, CanCancel: true));
+        }
+        var result = await activation;
         if (!result.GetProperty("activated").GetBoolean()) return false;
         await RefreshAsync(ct);
         return true;
