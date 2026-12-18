@@ -117,14 +117,13 @@ public static class CrashTriage
         return end;
     }
 
-    static bool IsNulTerminatedAscii(ReadOnlySpan<byte> sample)
+    static bool IsNulPaddedAscii(ReadOnlySpan<byte> sample)
     {
-        // A lone LF + NUL terminator is weak byte-order evidence. Leave
-        // leading control bytes (including the low LF of 上) to the lane probe.
-        if (sample.IsEmpty || sample[^1] != 0 || sample[0] < 32) return false;
-        foreach (byte b in sample.TrimEnd((byte)0))
+        if (sample.IsEmpty || sample[^1] != 0) return false;
+        sample = sample.Trim((byte)0);
+        foreach (byte b in sample)
             if (b is not (9 or 10 or 13 or >= 32 and <= 126)) return false;
-        return true;
+        return !sample.IsEmpty;
     }
 
     static Encoding LogEncoding(FileStream file, long length, out int bom)
@@ -140,7 +139,6 @@ public static class CrashTriage
         // on an even file offset even if the writer is halfway through a unit.
         for (int probe = 0; ; probe++)
         {
-            if (file.Position == length && IsNulTerminatedAscii(head)) return Encoding.UTF8;
             int even = 0, odd = 0, pairs = 0;
             int leCjk = 0, beCjk = 0, leBreaks = 0, beBreaks = 0;
             int leControls = 0, beControls = 0, leEmbeddedBreaks = 0, beEmbeddedBreaks = 0;
@@ -173,6 +171,17 @@ public static class CrashTriage
                 }
                 if (b == 0 && a is 10 or 13) leBreaks++;
                 if (a == 0 && b is 10 or 13) beBreaks++;
+            }
+            // Even alignment can leave the last byte outside the tail probe.
+            // Trim padding only for the ASCII test, never for byte pairing.
+            // A line like 在上海 + LF is also printable as bytes. Prefer LE
+            // only if every pair before the newline is CJK, including the
+            // apparent extra line break (the low byte of 上).
+            if (length - file.Position <= 1 && IsNulPaddedAscii(head))
+            {
+                if (leBreaks == 1 && leEmbeddedBreaks > 0 && leCjk >= 3 && leCjk == pairs - 1)
+                    return Encoding.Unicode;
+                return Encoding.UTF8;
             }
             if (leBreaks > 0 && leEmbeddedBreaks > 0 && leCjk > beCjk)
                 leLineEnd = Math.Max(leLineEnd, CjkLineEnd(head, 0));
@@ -335,7 +344,7 @@ public static class CrashTriage
     const string ClosedList = @"(?:,[ \t]*" + JoinedNoun + ")+" + Alternative;
     // "and" may close a plain noun series ("no crash, hang and page fault
     // found"), but a new subject with its own verb starts an affirmative clause.
-    const string NounSeries = @"(?:,[ \t]*" + ListedNoun + @")+[ \t]+and[ \t]+" + IncidentNoun +
+    const string NounSeries = @"(?:,[ \t]*" + ListedNoun + @")+(?:,[ \t]*|[ \t]+)and[ \t]+" + IncidentNoun +
         @"(?=[ \t]+" + IncidentVerb + StatusEnd + ")";
     const string AdditionalIncident = @"(?:,[ \t]*|[ \t]+)and[ \t]+" + JoinedNoun + @"(?![ \t]+" + Predicate + @"\b)";
     // Read outwards from the negation so a long affirmative list is not
