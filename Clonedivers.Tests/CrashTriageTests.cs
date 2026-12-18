@@ -688,6 +688,40 @@ internal static class CrashTriageTests
         CheckIncident("GPU: crash, errors, or page fault, none", false);
         CheckIncident("GPU: crash, errors, or page fault: none", false);
         CheckIncident("GPU: detected 1 fatal crash on GPU 0, hangs on GPU 1, or page faults on GPU 2, none", true);
+        foreach (string join in new[] { " and ", ", and " })
+        {
+            string first = "GPU: no crash on GPU 0" + join;
+            CheckIncident(first + "a fatal page fault on GPU 1 caused a reset", true);
+            CheckIncident(first + "a severe page fault on GPU 1", true);
+            CheckIncident(first + "an unrecoverable hang on GPU 1", true);
+            CheckIncident(first + "one crash on GPU 1", true);
+            CheckIncident(first + "2 hangs on GPU 1", true);
+            CheckIncident(first + "a fatal page fault on GPU 1 was not detected", false);
+            CheckIncident(first + "no hangs on GPU 1", false);
+            CheckIncident("GPU hang monitor detected no hangs" + join + "an error", true);
+        }
+        foreach (string impact in new[] { "caused a reset", "triggered recovery", "forced a restart", "produced a dump",
+                     "resulted in a reset", "led to a crash", "crashed the driver", "hung the queue", "reset the device",
+                     "terminated the game", "killed the process", "aborted the frame", "exceeded the limit", "expired",
+                     "timed out", "tripped the watchdog", "corrupted memory", "stalled rendering", "blocked the queue" })
+        foreach (string join in new[] { " and ", " or " })
+            CheckIncident("GPU: no crash" + join + "fatal page fault on GPU 1 " + impact, true);
+
+        foreach (string verb in new[] { "detected", "found", "observed", "recorded", "reported", "saw" })
+        {
+            string first = "GPU: " + verb + " ";
+            CheckIncident(first + "a fatal crash on GPU 0 and page faults on GPU 1, none", true);
+            CheckIncident(first + "crashes and page faults: 0", true);
+            CheckIncident(first + "a severe page fault and crashes were not detected", true);
+            CheckIncident(first + "GPU hangs, faults on GPU 1 - none", true);
+            CheckIncident(first + "no crashes or page faults", false);
+        }
+        foreach (string first in new[] { "a crash", "a fatal crash", "a GPU page fault", "an unrecoverable hang" })
+        {
+            CheckIncident($"GPU: {first} on GPU 0 and page faults on GPU 1: none", true);
+            CheckIncident($"GPU: {first} or page fault was not detected", false);
+            CheckIncident($"GPU: {first} and hangs were never observed", false);
+        }
         foreach (string summary in new[] { "GPU: crash, page fault count: 0",
                      "GPU: crash, hang, or GPU page fault count: 0", "GPU: crash, hang, or page fault detected=false" })
         {

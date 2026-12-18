@@ -456,7 +456,7 @@ public static class CrashTriage
     const string FieldEnd = "(?:" + StatusEnd + @"|(?=[ \t]+(?:[a-z_][a-z0-9_.-]*[ \t]*=|" + CounterJoin + ")))";
     const string NegativeValue = NegativeScalar + FieldEnd;
     const string NegatedVerb = Auxiliary + @"(?:not|never)[ \t]+" + PredicateVerb;
-    const string IncidentQualifier = @"(?:(?:a|any|other|fatal|critical|severe|unrecoverable|" +
+    const string IncidentQualifier = @"(?:(?:an?|any|other|fatal|critical|severe|unrecoverable|" +
         @"GPU|DRED|DX12|D3D12|device|" + IndexPrefix + @"[0-9]+)[ \t]+){0,3}";
     // Each noun in a shared observation may name its own device.
     const string IncidentLocation = @"(?<location>[ \t]+" + HardwareLocation + @")?";
@@ -489,7 +489,11 @@ public static class CrashTriage
     const string ResultCounter = @"(?<=\b" + ResultNoun + @")(?<=s)[ \t]*:";
     const string NegativeStatus = "(?:(?:" + AssignedField + "|" + ResultCounter + @")[ \t]*" + NegativeScalar +
         @"(?!\.\d)|[ \t]*:[ \t]*" + NegativeValue + ")";
-    const string JoinedNoun = "(?>" + QualifiedIncident + @")(?![ \t]+" + CountLabel + @"\b|(?:[ \t]+" +
+    // A consequence belongs to a new clause even after "or". A shared
+    // observation such as "no crash or page fault detected" remains negative.
+    const string ImpactVerb = @"(?:caused|triggered|forced|produced|resulted|led|crashed|hung|reset|terminated|" +
+        @"killed|aborted|exceeded|expired|timed|tripped|corrupted|stalled|blocked)";
+    const string JoinedNoun = "(?>" + QualifiedIncident + @")(?![ \t]+(?:" + CountLabel + "|" + ImpactVerb + @")\b|(?:[ \t]+" +
         Predicate + ")?" + StatusField + ")";
     // "or/nor" closes a shared negative list, including standalone codes
     // like OOM that would be independent evidence after a bare comma.
@@ -498,19 +502,20 @@ public static class CrashTriage
     // "and" may close a plain noun series ("no crash, hang and page fault
     // found"), but a new subject with its own verb starts an affirmative clause.
     const string And = @"(?:,[ \t]*|[ \t]+)and[ \t]+";
+    const string NoNewCount = @"(?!(?:an?|one|[0-9]+)[ \t]+)";
     const string SharedObservation = IncidentVerb + @"\b(?!" + StatusField + ")";
     // A qualified final noun shares the observation only in the plural.
     // "and DRED page fault detected" is an independent report.
     const string LocatedPlural = IncidentNoun + @"(?<=s)" + IncidentLocation;
     const string SeriesEnd = "(?:" + LocatedNoun + @"(?=[ \t]+" + Auxiliary + SharedObservation + ")|" +
         IncidentQualifier + LocatedPlural + @"(?=[ \t]+" + PluralAuxiliary + SharedObservation + "))";
-    const string NounSeries = @"(?:,[ \t]*" + ListedNoun + ")+" + And + SeriesEnd;
+    const string NounSeries = @"(?:,[ \t]*" + ListedNoun + ")+" + And + NoNewCount + SeriesEnd;
     // A shared plural verb can be implicit in "no errors and hangs detected".
     // A new qualified subject or a comma before "and" still separates clauses.
-    const string SharedPair = @"[ \t]+and[ \t]+(?:" + JoinedNoun + @"(?=[ \t]+" + PluralAuxiliary + SharedObservation +
+    const string SharedPair = @"[ \t]+and[ \t]+" + NoNewCount + "(?:" + JoinedNoun + @"(?=[ \t]+" + PluralAuxiliary + SharedObservation +
         ")|" + LocatedPlural + @"(?=[ \t]+" + SharedObservation + "))";
     // "0 errors and a failure" introduces a new count after the zero.
-    const string AdditionalIncident = And + @"(?!failed\b|a[ \t]+(?:failure|timeout)\b)" + JoinedNoun + @"(?![ \t]+" + Predicate + @"\b)";
+    const string AdditionalIncident = And + NoNewCount + @"(?!failed\b)" + JoinedNoun + @"(?![ \t]+" + Predicate + @"\b)";
     // The same final conjunction rules apply with or without a comma list.
     const string ListEnd = "(?:" + Alternative + "|" + AdditionalIncident + ")";
     const string ClosedList = @"(?:,[ \t]*" + JoinedNoun + ")+" + ListEnd;
@@ -557,10 +562,11 @@ public static class CrashTriage
     const string AbsentPredicate = @"(?:(?:[ \t]+" + Predicate + ")?" + NegativeStatus + "|" +
         @"(?:[ \t]+" + CountLabel + @")?(?:(?:[ \t]*[:=-][ \t]*|[ \t]+)(?:" + NegatedVerb + "|" + NegativeValue +
         @")|[ \t]*,[ \t]*(?:" + NegatedVerb + StatusEnd + "|" + NegativeValue + @")))\b";
-    // A shared predicate cannot reach back past an explicit positive count.
-    // Also guard "fault" when the matcher retries inside "1 page fault".
-    const string Uncounted = @"(?<!\b" + CountPrefix + "(?:" + PositiveCount + @"|one)[ \t]+" +
-        IncidentQualifier + @"(?:page[ \t-]+)?)";
+    // A shared predicate cannot reach back past a count or an observation.
+    // Include "page" so retrying at "fault" cannot bypass the guard.
+    const string BeforeNoun = IncidentQualifier + @"(?:page[ \t-]+)?";
+    const string Uncounted = @"(?<!\b(?:" + ActiveObservation + "|" + CountPrefix +
+        "(?:" + PositiveCount + @"|one)[ \t]+)" + BeforeNoun + ")";
     const string PredicateSubject = "(?:" + Uncounted + "(?:" + LocatedNoun + @",[ \t]*|" + LocatedIncident +
         @"(?:,[ \t]*|[ \t]+)" + Coordination + ")" + IncidentQualifier + ")+" + LocatedIncident;
     const string SharedNegation = @"(?:(?:[ \t]*[:=-][ \t]*|[ \t]+)" + NegatedVerb +
@@ -568,12 +574,14 @@ public static class CrashTriage
     // A comma can separate nouns or introduce a status. Check the value
     // before treating a result such as "errors, 0" as an independent field.
     const string ListStatus = @"[ \t]*[,:-][ \t]*" + NegativeValue;
-    const string StatusSubject = "(?:" + Uncounted + "(?:" + LocatedIncident + Or + "|" + LocatedNoun +
+    // An article establishes a singular count before a status field, but
+    // still allows "a crash or page fault was not detected".
+    const string StatusSubject = "(?:" + Uncounted + @"(?<!\ban?[ \t]+" + BeforeNoun + ")(?:" + LocatedIncident + Or + "|" + LocatedNoun +
         "(?:" + And + @"|,[ \t]*)(?!" + IncidentQualifier + ResultNoun + @"\b" + IncidentLocation + ListStatus + "))" +
         IncidentQualifier + ")+" + LocatedIncident;
-    static readonly Regex NegativePredicate = new(@"\b(?:" + ActiveObservation + ")?(?:" +
+    static readonly Regex NegativePredicate = new(@"\b(?:" +
         PredicateSubject + SharedNegation + "|" + StatusSubject + ListStatus + "|" +
-        LocatedIncident + AbsentPredicate + ")",
+        "(?:" + ActiveObservation + ")?" + LocatedIncident + AbsentPredicate + ")",
         RegexOptions.RightToLeft | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     // Retain every location. The last noun may name a queue rather than the GPU
