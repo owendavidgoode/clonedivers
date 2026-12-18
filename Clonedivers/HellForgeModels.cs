@@ -237,6 +237,20 @@ internal sealed class ForgeFrameReader(Stream pipe) : TextReader
     ReadOnlyMemory<char> decoded;
     bool first = true;
 
+    internal static async Task<string?> ReadLineAsync(TextReader input, int limit, CancellationToken ct)
+    {
+        var line = new StringBuilder();
+        var one = new char[1];
+        while (await input.ReadAsync(one.AsMemory(), ct) > 0)
+        {
+            if (one[0] == '\n') return line.ToString().TrimEnd('\r');
+            if (line.Length >= limit && !(line.Length == limit && one[0] == '\r'))
+                throw new InvalidDataException("Forge protocol line exceeds the size limit.");
+            line.Append(one[0]);
+        }
+        return line.Length == 0 ? null : throw new EndOfStreamException("Forge bridge closed mid-frame. Check the outcome before retrying.");
+    }
+
     public override async ValueTask<int> ReadAsync(Memory<char> buffer, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();

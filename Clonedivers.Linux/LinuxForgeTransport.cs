@@ -43,7 +43,7 @@ internal sealed class ForgeProtocol(TextReader input, TextWriter output, Action<
         {
             for (var i = 0; i < 256; i++)
             {
-                var line = await ReadLineAsync(input, 4 * 1024 * 1024, ct) ?? throw new EndOfStreamException("Forge bridge closed before its handshake.");
+                var line = await ForgeFrameReader.ReadLineAsync(input, 4 * 1024 * 1024, ct) ?? throw new EndOfStreamException("Forge bridge closed before its handshake.");
                 try
                 {
                     using var doc = JsonDocument.Parse(line);
@@ -81,7 +81,7 @@ internal sealed class ForgeProtocol(TextReader input, TextWriter output, Action<
                 await output.FlushAsync(timeout.Token);
                 for (var i = 0; i < 256; i++)
                 {
-                    var response = await ReadLineAsync(input, 4 * 1024 * 1024, timeout.Token) ?? throw new EndOfStreamException("Forge bridge closed before the command result; do not retry mutations blindly.");
+                    var response = await ForgeFrameReader.ReadLineAsync(input, 4 * 1024 * 1024, timeout.Token) ?? throw new EndOfStreamException("Forge bridge closed before the command result; do not retry mutations blindly.");
                     JsonDocument doc;
                     try { doc = JsonDocument.Parse(response); }
                     catch (JsonException) { diagnostic(response); continue; }
@@ -109,18 +109,6 @@ internal sealed class ForgeProtocol(TextReader input, TextWriter output, Action<
             catch { faulted = true; throw; } // an unknown outcome must never reuse/replay this stream
         }
         finally { requests.Release(); }
-    }
-
-    internal static async Task<string?> ReadLineAsync(TextReader input, int limit, CancellationToken ct)
-    {
-        var result = new StringBuilder(); var one = new char[1];
-        while (await input.ReadAsync(one.AsMemory(), ct) > 0)
-        {
-            if (one[0] == '\n') return result.ToString().TrimEnd('\r');
-            if (result.Length >= limit && !(result.Length == limit && one[0] == '\r')) throw new InvalidDataException("Forge protocol line exceeds the size limit.");
-            result.Append(one[0]);
-        }
-        return result.Length == 0 ? null : throw new EndOfStreamException("Forge bridge closed mid-frame. Check the outcome before retrying.");
     }
 }
 

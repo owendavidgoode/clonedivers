@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using Clonedivers.ForgeBridge;
 
@@ -128,9 +129,17 @@ internal static class CleanupFlowTests
         var run = Path.Combine(root, "logs", "sessions", Guid.NewGuid().ToString("N")); Directory.CreateDirectory(run);
         try
         {
-            foreach (var cleanup in new[] { "\"sandboxCopyBackError\":\"fixture copy-back failed\"", "\"sdkShimRestoreFailure\":\"fixture restore failed\"", "\"sdkShimOriginalsRestored\":false" })
+            foreach (var encoding in new Encoding[] { new UTF8Encoding(false), Encoding.Unicode, Encoding.BigEndianUnicode })
+            foreach (var (json, expected) in new (string, string?)[]
             {
-                File.WriteAllText(Path.Combine(run, "result.json"), "{\"status\":\"observed\"," + cleanup + "}");
+                ("""{"status":"observed","sandboxCopyBackError":"fixture copy-back failed"}""", "sandboxCopyBackError"),
+                ("""{"status":"observed","sdkShimRestoreFailure":"fixture restore failed"}""", "sdkShimRestoreFailure"),
+                ("""{"status":"observed","sdkShimOriginalsRestored":false}""", "sdkShimOriginalsRestored"),
+                ("""{"status":"observed","cleanupError":""", "Could not verify result.json"),
+                ("""{"status":"observed","sdkShimOriginalsRestored":true}""", null)
+            })
+            {
+                File.WriteAllText(Path.Combine(run, "result.json"), json, encoding);
                 var running = false; var stops = 0; var statusesAfterStop = 0;
                 Task<JsonElement> Execute(IReadOnlyList<string> args, CancellationToken ct)
                 {
@@ -148,11 +157,14 @@ internal static class CleanupFlowTests
                 var output = new StringWriter();
                 await new BridgeSession(Execute).ServeAsync(new StringReader(Request(1, "play", "--profile", "default") + Request(2, "stop") + Request(3, "stop") + Request(4, "status")), output);
                 var replies = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
-                var key = cleanup.Split('"')[1];
-                check(!replies[1].GetProperty("ok").GetBoolean() && replies[1].GetProperty("error").GetString()!.Contains(key), "observed stop rejects retained result.json cleanup error: " + key);
+                var key = encoding.WebName + " " + (expected ?? "clean");
+                bool ok = replies[1].GetProperty("ok").GetBoolean();
+                check(expected == null ? ok && replies[1].GetProperty("result").GetProperty("event").GetString() == "ended"
+                    : !ok && replies[1].GetProperty("error").GetString()!.Contains(expected),
+                    "observed stop checks retained result.json cleanup evidence: " + key);
                 check(!replies[2].GetProperty("ok").GetBoolean() && replies[2].GetProperty("error").GetString()!.Contains("does not own the running session") && stops == 1,
-                    "failed completed cleanup releases ownership even when another session reuses the same run: " + key);
-                check(replies[3].GetProperty("ok").GetBoolean() && !running && stops == 1, "failed completed cleanup keeps diagnostics available without another stop at EOF: " + key);
+                    "completed cleanup releases ownership even when another session reuses the same run: " + key);
+                check(replies[3].GetProperty("ok").GetBoolean() && !running && stops == 1, "completed cleanup keeps diagnostics available without another stop at EOF: " + key);
             }
         }
         finally { Directory.Delete(root, true); }

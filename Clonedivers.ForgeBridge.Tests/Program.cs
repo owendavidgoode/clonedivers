@@ -255,8 +255,10 @@ catch (EndOfStreamException)
     Check(fake.Calls.Count == 0 && output.ToString().Split("\"ok\":false").Length == 3,
         "ambiguous fields, embedded NUL and EOF before the frame terminator never dispatch a command");
 }
-Check(await BridgeSession.ReadLineAsync(new StringReader("abc\r\n"), 3, default) == "abc" &&
-      await ForgeProtocol.ReadLineAsync(new StringReader("abc\r\n"), 3, default) == "abc", "CRLF does not reduce the frame budget");
+using (var lines = new StringReader("abc\r\nabc\n"))
+    Check(await ForgeFrameReader.ReadLineAsync(lines, 3, default) == "abc" &&
+          await ForgeFrameReader.ReadLineAsync(lines, 3, default) == "abc" &&
+          await ForgeFrameReader.ReadLineAsync(lines, 3, default) == null, "CRLF and LF preserve the frame budget and allow EOF between frames");
 const string ack = "{\"id\":1,\"ok\":true,\"result\":{}}";
 foreach (var frame in new[] { "", "{", ack, ack + "\0\n", ack.Replace("\"id\":1", "\"id\":9,\"id\":1") + "\n",
     ack.Replace(":1,", ":1.5,") + "\n", ack.Replace("\"result\"", "\"error\":\"failed\",\"result\"") + "\n",
@@ -273,11 +275,11 @@ foreach (var split in new[] { 1, 2, 3 })
     var splitFrame = new string('x', 4096 - split) + "🚀";
     var bytes = System.Text.Encoding.UTF8.GetBytes(splitFrame + "\r\nnext\n");
     using var framed = new ForgeFrameReader(new MemoryStream(bytes));
-    Check(await ForgeProtocol.ReadLineAsync(framed, 4097, default) == splitFrame &&
-          await ForgeProtocol.ReadLineAsync(framed, 4, default) == "next", "production reader preserves split UTF-8 and the next buffered frame " + split);
+    Check(await ForgeFrameReader.ReadLineAsync(framed, 4097, default) == splitFrame &&
+          await ForgeFrameReader.ReadLineAsync(framed, 4, default) == "next", "production reader preserves split UTF-8 and the next buffered frame " + split);
 
     using var truncated = new ForgeFrameReader(new MemoryStream(bytes, 0, 4096, writable: false));
-    try { await BridgeSession.ReadLineAsync(truncated, 4097, default); throw new Exception("FAIL: incomplete UTF-8 accepted"); }
+    try { await ForgeFrameReader.ReadLineAsync(truncated, 4097, default); throw new Exception("FAIL: incomplete UTF-8 accepted"); }
     catch (System.Text.DecoderFallbackException) { Check(true, "production reader rejects EOF after UTF-8 scalar byte " + split); }
 }
 var stalled = new ForgeProtocol(new StalledReply(hello), new StringWriter(), _ => { });
@@ -313,7 +315,7 @@ using (var cancelled = new CancellationTokenSource())
     Check((await protocol.SendAsync(["mod-switch", "--id", "fixture", "--on", "no"], cancelled.Token)).GetProperty("committed").GetBoolean() && cancelled.IsCancellationRequested,
         "cancellation after send waits for the authoritative commit result");
 }
-try { await ForgeProtocol.ReadLineAsync(new StringReader(new string('x', 33)), 32, CancellationToken.None); throw new Exception("FAIL: oversized native line was accepted"); }
+try { await ForgeFrameReader.ReadLineAsync(new StringReader(new string('x', 33)), 32, CancellationToken.None); throw new Exception("FAIL: oversized native line was accepted"); }
 catch (InvalidDataException) { Check(true, "native protocol rejects an oversized line before accumulating unbounded output"); }
 
 var fixture = Path.Combine(Path.GetTempPath(), "clonedivers-forge-plan-" + Guid.NewGuid().ToString("N"));

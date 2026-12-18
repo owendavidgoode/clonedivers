@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json;
 
 namespace Clonedivers.ForgeBridge;
@@ -26,7 +25,7 @@ internal sealed class BridgeSession(Func<IReadOnlyList<string>, CancellationToke
         await using var ownedOutput = output;
         try
         {
-            while (await ReadLineAsync(input, MaxRequest, ct) is { } line)
+            while (await ForgeFrameReader.ReadLineAsync(input, MaxRequest, ct) is { } line)
             {
                 long? id = null;
                 object reply;
@@ -159,29 +158,20 @@ internal sealed class BridgeSession(Func<IReadOnlyList<string>, CancellationToke
             if (!string.Equals(Path.GetDirectoryName(folder), sessions, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) ||
                 !Guid.TryParseExact(Path.GetFileName(folder), "N", out _)) return null;
             var path = Path.Combine(folder, "result.json");
-            using var result = JsonDocument.Parse(FileSafety.ReadMetadata(path, 1024 * 1024));
-            return result.RootElement.ValueKind == JsonValueKind.Object ? ForgeExitEvidence.CleanupProblem(result.RootElement) : null;
+            using var result = CrashTriage.ReadSessionResult(path, FileShare.Read | FileShare.Delete);
+            return ForgeExitEvidence.CleanupProblem(result.RootElement);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or ArgumentException or InvalidOperationException) { return null; }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return null; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or ArgumentException or InvalidOperationException)
+        {
+            return "Could not verify result.json. Check Session details before launching again.";
+        }
     }
 
     static async Task WriteAsync(TextWriter output, object reply, CancellationToken ct)
     {
         await output.WriteLineAsync(JsonSerializer.Serialize(reply).AsMemory(), ct);
         await output.FlushAsync(ct);
-    }
-
-    internal static async Task<string?> ReadLineAsync(TextReader reader, int limit, CancellationToken ct)
-    {
-        var line = new StringBuilder();
-        var one = new char[1];
-        while (await reader.ReadAsync(one.AsMemory(), ct) != 0)
-        {
-            if (one[0] == '\n') return line.ToString().TrimEnd('\r');
-            if (line.Length >= limit && !(line.Length == limit && one[0] == '\r')) throw new InvalidDataException("Bridge input exceeds the request limit.");
-            line.Append(one[0]);
-        }
-        return line.Length == 0 ? null : throw new EndOfStreamException("Bridge closed mid-request.");
     }
 
     internal static void RequirePinnedIsolation(JsonElement status)
