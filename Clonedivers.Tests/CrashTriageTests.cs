@@ -611,6 +611,13 @@ internal static class CrashTriageTests
         CheckIncident("GPU hang monitor reported no errors and 1 failure", true);
         CheckIncident("GPU hang monitor: 0 errors on adapter 0 were detected", false);
         CheckIncident("GPU hang monitor: 2 issues on adapter 0 and 1 failure", true);
+        foreach (string location in new[] { "on GPU 0", "for adapter #1", "at device=2", "on card-3" })
+        {
+            CheckIncident($"No crashes {location}, but 1 page fault was detected", true);
+            CheckIncident($"No crashes {location} were detected, but 1 page fault was reported", true);
+            CheckIncident($"No crashes {location}, and no page faults were detected", false);
+            CheckIncident($"No crashes {location} were detected", false);
+        }
 
         foreach (string heading in new[] { "GPU hang recovery ", "GPU hang recovery: ", "GPU hang recovery:", "GPU hang recovery :\t" })
         foreach (string separator in new[] { ", ", ",", "\t" })
@@ -658,10 +665,18 @@ internal static class CrashTriageTests
         }
         CheckIncident("GPU hang monitor error threshold exceeded", true);
         CheckIncident("GPU hang monitor configured with an error threshold of 5 and reported an error", true);
+        CheckIncident("GPU hang monitor configured with a threshold of 2 failures", false);
+        CheckIncident("GPU hang monitor: failure limit=2 failures=1", true);
+        CheckIncident("GPU hang monitor: failure limit=2 failures=0", false);
         foreach (string name in new[] { "the error threshold of 5", "that the error threshold of 5 errors",
                      "an error limit (5)", "the error threshold (5 errors)", "the error limit=5",
                      "the error threshold: 5", "the timeout limit of 3", "a failure threshold of 2",
-                     "a timeout threshold of 3", "the hang limit of 4" })
+                     "a timeout threshold of 3", "the hang limit of 4",
+                     "the timeout limit of 30 seconds", "the timeout threshold of 1.5s",
+                     "the timeout limit (250 ms)", "that the timeout limit=2 minutes",
+                     "the failure threshold of 2 failures", "the failure threshold (1 failure)",
+                     "the failure limit: 3 failures", "the timeout limit of 2 timeouts",
+                     "the hang threshold of 2 hangs" })
         {
             string threshold = reportPrefix + " then reported " + name;
             CheckIncident(threshold + " was exceeded", true);
@@ -669,6 +684,8 @@ internal static class CrashTriageTests
             CheckIncident(threshold + " was configured", false);
             CheckIncident("GPU hang monitor reported " + name + " was not exceeded", false);
             CheckIncident("GPU hang monitor detected " + name + " was configured", false);
+            CheckIncident("GPU hang monitor reported " + name + " was exceeded", true);
+            CheckIncident("GPU hang monitor reported " + name + " was not exceeded; DXGI_ERROR_DEVICE_HUNG", true);
         }
         foreach (string verb in new[] { "reported", "detected", "observed" })
         {
