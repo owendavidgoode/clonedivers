@@ -568,13 +568,16 @@ public static class CrashTriage
     // recorded" starts a separate report, unlike "no issues and hangs were recorded".
     const string AbsentSubject = "(?:" + AbsentCount + @"|(?:without|not|never)[ \t]+" +
         QualifiedIncident + ")(?:" + NounSeries + "|" + SharedPair + ")?";
-    // Retain hardware context, but don't rescan a filename like "hang.sys"
-    // as an independent incident after removing the passive observation.
-    const string SourceFile = @"(?:""[^""\r\n]+""|'[^'\r\n]+'|[a-z0-9_-]+(?:\.[a-z0-9_-]+)+)";
-    const string SourceWord = @"(?:[ \t]+" + SourceFile + @"|(?<location>[ \t]+(?!(?:and|or|nor|but|then)\b)(?:" +
-        IndexLabel + "(?:" + IndexSeparator + @"|#)[0-9]+\b|[a-z0-9_-]+)))";
+    // Quotes can enclose a device ID or a driver path. Only discard sources
+    // with a file extension, so "GPU #0" survives but "GPU #0.dll" does not.
+    const string SourceFile = @"(?:""[^""\r\n]*\.[a-z0-9_-]+""|'[^'\r\n]*\.[a-z0-9_-]+'|" +
+        @"(?:[a-z]:)?[a-z0-9_/\\-]+(?:\.[a-z0-9_/\\-]+)+)";
+    const string SourceWord = @"(?:[ \t]+" + SourceFile + @"|(?<location>[ \t]+(?!(?:and|or|nor|but|then|" +
+        IncidentPredicate + @")\b)(?:" + IndexLabel + "(?:" + IndexSeparator + @"|#)[0-9]+\b|""[^""\r\n]+""|'[^'\r\n]+'|[a-z0-9_-]+)))";
+    // Consume the source in both "no hangs were caused by crash.dll" and
+    // "no hangs caused by crash.dll were detected", stopping before the verb.
     const string AbsentImpact = @"[ \t]+" + Auxiliary + ImpactVerb + @"[ \t]+by\b" +
-        "(?:" + SourceWord + @"{1,4}[ \t]+" + IncidentPredicate + @"\b)?";
+        SourceWord + @"{0,4}(?:[ \t]+" + IncidentPredicate + @"\b)?";
     const string AbsentList = "(?:" + ActiveObservation + AbsentCount + "|" + NegatedObservation + QualifiedIncident +
         "|" + AbsentSubject + ")(?:" + ClosedList + ")?(?:" +
         ListEnd + @"|(?<!\b" + ResultNoun + @"),[ \t]*" + ListedNoun +

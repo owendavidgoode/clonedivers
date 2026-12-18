@@ -732,6 +732,31 @@ internal static class CrashTriageTests
         }
         CheckIncident("GPU hang monitor: no hangs caused by nvlddmkm.sys. GPU crash detected", true);
         CheckIncident("No hangs caused by GPU #0 were detected; page fault on adapter 1", true);
+        foreach (string hardware in new[] { "\"GPU #0\"", "'GPU#1'", "\"GPU 2\"", "'adapter #12'", "\"device=#2\"",
+                     "\"GPU\"", "\"GPU #0 (primary)\"" })
+        {
+            string attribution = $"No hangs caused by {hardware} were detected";
+            CheckIncident(attribution, false);
+            CheckIncident(attribution + "; page fault on adapter 1", true);
+            CheckIncident(attribution + "; no page fault on adapter 1", false);
+            CheckIncident($"GPU hang monitor: {attribution}", false);
+            CheckIncident($"No hangs were caused by {hardware}; page fault on adapter 1", true);
+        }
+        foreach (string file in new[] { "crash.dll", "hang.sys", "page-fault.1.dll", "'crash.dll'",
+                     @"C:\Drivers\crash.dll", "/lib/gpu/hang.so.1",
+                     "the \"GPU crash.dll\" driver", "\"C:\\Drivers\\hang.sys\"" })
+        {
+            string summary = $"GPU hang monitor: no hangs were caused by {file}";
+            CheckIncident(summary, false);
+            CheckIncident(summary + ".", false);
+            CheckIncident(summary + "; GPU crash detected", true);
+            CheckIncident(summary + " and a page fault occurred", true);
+            CheckIncident($"GPU hang monitor: no crashes or hangs have been triggered by {file}", false);
+            CheckIncident($"GPU hang monitor: no hangs caused by {file} were detected", false);
+        }
+        CheckIncident("No hangs caused by \"GPU #0.dll\" were detected; page fault on adapter 1", false);
+        CheckIncident("No hangs were caused by crash.dll -- \"DXGI_ERROR_DEVICE_HUNG\"", true);
+        CheckIncident("No hangs caused by \"GPU #0\" and a page fault on adapter 1 was detected", true);
         CheckIncident("GPU hang monitor: no hangs caused by \"driver.sys\". GPU hang watchdog triggered", true);
         CheckIncident("GPU hang monitor: no hangs caused by \"C:\\Drivers\\crash.dll\" were detected", false);
         CheckIncident("GPU hang monitor: no hangs caused by 'hang.sys' were detected", false);
