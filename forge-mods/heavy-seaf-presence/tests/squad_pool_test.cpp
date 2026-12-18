@@ -1,7 +1,7 @@
 // Drive the actual roster publisher with a single stock entry and no other mod.
 #include "../src/seaf_squads/squad_pool.cpp"
 #include <cstdio>
-static unsigned checks, writes, interrupt_roster, role;
+static unsigned checks, writes, interrupt_roster, role, template_reads;
 #define CHECK(c) do { ++checks; if (!(c)) { fprintf(stderr, "pool line %d: %s\n", __LINE__, #c); return 1; } } while (0)
 static unsigned char director[0x52000];
 static uintptr_t ai = (uintptr_t)director;
@@ -15,6 +15,7 @@ static uintptr_t em = (uintptr_t)entities;
 static void log_stub(HfMod*,const char*,...) {}
 static int read_stub(uintptr_t at,void *out,size_t n) {
     if (at == ai + seaf::ROSTER_RVA && n == seaf::ENTRY_SIZE) {
+        ++template_reads;
         if (interrupt_roster == 1) role = HF_SESSION_JOINER;
         if (interrupt_roster == 2) {
             uint32_t full = seaf::MAX_ENTRIES;
@@ -29,7 +30,14 @@ static int read_stub(uintptr_t at,void *out,size_t n) {
     if (n <= sizeof entities && at-em <= sizeof entities-n) { memcpy(out,(void*)at,n); return 0; }
     if (at == seaf::game + seaf::DIRECTOR_RVA && n == sizeof ai) memcpy(out,&ai,n);
     else if (at == seaf::game + 53634696 && n == sizeof hp) memcpy(out,&hp,n);
-    else if (n <= sizeof director && at-ai <= sizeof director-n) memcpy(out,(void*)at,n);
+    else if (n <= sizeof director && at-ai <= sizeof director-n) {
+        memcpy(out,(void*)at,n);
+        // Replace a row after the scan or during the last append readback.
+        if (interrupt_roster == 4 && at == ai + seaf::ROSTER_RVA + seaf::ENTRY_SIZE && !writes)
+            director[seaf::ROSTER_RVA + seaf::ENTRY_SIZE + 0xa8] = 77;
+        if (interrupt_roster == 5 && writes == 3 && at == ai + seaf::ROSTER_RVA + 4 * seaf::ENTRY_SIZE)
+            director[seaf::ROSTER_RVA + 0xa8] = 78;
+    }
     else if (n <= sizeof health && at-hp <= sizeof health-n) memcpy(out,(void*)at,n);
     else return 1;
     return 0;
@@ -78,6 +86,20 @@ int main() {
         role=HF_SESSION_HOST;
         ResetMission(true, true);
         mission_at=GetTickCount64()-2000;
+        writes=0;
+    }
+    for (interrupt_roster=4; interrupt_roster<=5; ++interrupt_roster) {
+        uint32_t count=2;
+        memcpy(director+ROSTER_COUNT_RVA,&count,sizeof count);
+        memcpy(base+ENTRY_SIZE,base,ENTRY_SIZE);
+        template_reads=0;
+        PoolStep(true);
+        CHECK(template_reads==1);
+        memcpy(&count,director+ROSTER_COUNT_RVA,sizeof count);
+        CHECK(count==2 && !pool.done && writes==(interrupt_roster==4 ? 0u : 3u));
+        CHECK(interrupt_roster==4 ? base[ENTRY_SIZE+0xa8]==77 : base[0xa8]==78);
+        base[0xa8]=123;
+        pool={};
         writes=0;
     }
     interrupt_roster=0;

@@ -131,8 +131,8 @@ static volatile ULONGLONG g_swapDeadline;
 static volatile ULONGLONG g_swapAt;
 static volatile ULONGLONG g_lastPress;
 static volatile ULONGLONG g_swapStarted;
-static volatile uint32_t g_swapTarget;
-static uint32_t g_swapSource, g_swapOwner, g_swapOriginal, g_swapCopy;
+static _Atomic uint32_t g_swapTarget, g_swapSource, g_swapOwner;
+static uint32_t g_swapOriginal, g_swapCopy;
 static volatile uint64_t g_copyResource;
 static volatile uint64_t g_secondaryRes;
 
@@ -1893,8 +1893,21 @@ static int DmsIsVkDown(int vk)
 /* A pending selection may have been cancelled during a key release wait. */
 static int SelectionCurrent(LONG sel, LONG epoch)
 {
-    LONG stage = InterlockedCompareExchange(&g_swapStage, 0, 0);
-    return ((sel == 1 && stage == 1) || (sel == 2 && stage == 4)) &&
+    LONG stage = sel == 1 ? 1 : 4;
+    if ((sel != 1 && sel != 2) || InterlockedCompareExchange(&g_swapStage, 0, 0) != stage ||
+        InterlockedCompareExchange(&g_swapEpoch, 0, 0) != epoch ||
+        !InterlockedCompareExchange(&g_missionOn, 0, 0)) return 0;
+
+    /* Holster only from secondary, draw only from primary. */
+    uint32_t owner = g_swapOwner, item = sel == 1 ? g_swapSource : g_swapTarget;
+    uintptr_t game = g_hf->module_base("game.dll", NULL), inv, rec;
+    uint32_t current, selection;
+    if (!game || !owner || !item || !InvRecord(game, owner, &inv, &rec) ||
+        g_hf->read(rec + 4u, &current, 4) || current != item ||
+        g_hf->read(rec + 0x1Cu, &selection, 4) || selection != (sel == 1 ? 2u : 1u)) return 0;
+    return (uint32_t)InterlockedCompareExchange(&g_avatar, 0, 0) == owner &&
+           InterlockedCompareExchange(&g_regDone, 0, 0) &&
+           InterlockedCompareExchange(&g_swapStage, 0, 0) == stage &&
            InterlockedCompareExchange(&g_missionOn, 0, 0) &&
            InterlockedCompareExchange(&g_swapEpoch, 0, 0) == epoch;
 }

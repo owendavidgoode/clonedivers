@@ -737,12 +737,17 @@ static void test_keybind_parser_and_clean_thread_shutdown(const char* dir)
     InterlockedExchange(&g_testSentKeyDowns, 0);
     InterlockedExchange(&g_testSentKeyUps, 0);
     g_missionOn = 1;
-    g_swapStage = 1;
+    g_avatar=0x7001; g_probeOriginal=502; g_probeEntity=503; g_regDone=1;
+    uint32_t item=502, selection=2;
+    PutHashEntry(g_mock_inv_buckets,64u,0x7001u,0u);
+    memcpy(g_mock_inv_records + 4u, &item, 4);
+    memcpy(g_mock_inv_records + 0x1Cu, &selection, 4);
+    DoSwap((HfMod*)&g_mod_inst);
+    TEST_CHECK(g_swapStage==1 && g_injectSel==1, "live holster pending before key thread starts");
     g_testForceFocused = 1; /* Safe: DMS_UNIT_TEST mocks DmsSendInputKey without calling Win32 SendInput! */
     g_keyThread = CreateThread(NULL, 0, KeyThread, NULL, 0, NULL);
     TEST_CHECK(g_keyThread != NULL, "KeyThread started (H3a: no InvThread)");
 
-    InterlockedExchange(&g_injectSel, 1);
     for (int wait_i = 0; wait_i < 50 && InterlockedCompareExchange(&g_testSentKeyDowns, 0, 0) == 0; wait_i++) {
         Sleep(5);
     }
@@ -1249,7 +1254,7 @@ static void test_package_owner_transition(const char* dir)
 
 /* Same event order as 0.1.58 event_sources.c. No OS inputs, real profiles,
  * player inventory or mission access. Test rows are local mock records. */
-static void test_transition_races(const char* dir, int scenario)
+static void test_transition_races(const char* dir, int scenario, int consume)
 {
     SetupHarnessEx(dir, "machete", 1, 0);
     HfMod* mod = (HfMod*)&g_mod_inst;
@@ -1287,6 +1292,14 @@ static void test_transition_races(const char* dir, int scenario)
                     current = 503;
                 }
                 sel = scenario == 10 ? 0u : 3u;
+                if (consume) {
+                    LONG epoch = g_swapEpoch;
+                    TEST_CHECK(SelectionCurrent(g_injectSel, epoch), "valid request before takeover");
+                    memcpy(g_mock_inv_records + 0x1Cu, &sel, 4);
+                    LONG key = InterlockedExchange(&g_injectSel, 0);
+                    TEST_CHECK(key == (scenario == 9 ? 2 : 1) && !SelectionCurrent(key, epoch),
+                               "takeover blocks injection before the next tick");
+                }
                 g_lastPress = GetTickCount64() - 601ULL;
             } else {
                 sel = 1;
@@ -1662,7 +1675,8 @@ int main(int argc, char** argv)
     for (size_t i = 0; i < sizeof(kMelee)/sizeof(kMelee[0]); ++i)
         for (int streamed=0;streamed<2;++streamed)
             test_coop_hotjoin_authority_netid_attach_and_swap(temp_dir, i, streamed);
-    for (int scenario=0;scenario<11;scenario++) test_transition_races(temp_dir, scenario);
+    for (int scenario=0;scenario<11;scenario++) test_transition_races(temp_dir, scenario, 0);
+    for (int scenario=8;scenario<11;scenario++) test_transition_races(temp_dir, scenario, 1);
     test_keybind_parser_and_clean_thread_shutdown(temp_dir);
     test_pending_copy_lifetime(temp_dir);
     test_h3c_h3d_failed_spawn_and_failed_attach_recovery(temp_dir);
