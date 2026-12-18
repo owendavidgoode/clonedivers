@@ -127,6 +127,44 @@ internal static class CrashTriageTests
         void CheckIncident(string line, bool crash) =>
             CheckLog(Encoding.UTF8.GetBytes(line), [line], crash, $"GPU evidence {crash}: {line}");
 
+        // A field or index owns its zero even when the next token is an incident.
+        foreach (string field in new[] { "adapter=0", "adapter: 0", "gpu=0", "device=#0", "card-0", "node : 0",
+                     "queue 0", "engine #0", "display-0", "slot=0", "index: 0", "id=0", "code=0", "rc = 00",
+                     "err=0", "status=0", "frame=0", "flags=0", "flags: 0" })
+        {
+            CheckIncident($"GPU: {field} DXGI_ERROR_DEVICE_HUNG", true);
+            CheckIncident($"GPU: {field} crash detected", true);
+            CheckIncident($"GPU: {field} page faults: 0", false);
+        }
+        foreach (string line in new[] { "adapter: 0 crash", "device=0 hung", "device=#0 hung", "adapter-0 hang",
+                     "card-0 page fault", "GPU 0 crash", "GPU=0 crashes", "GPU: flags=0 OOM",
+                     "DX12: rc=0 failed", "GPU: code=0 E_OUTOFMEMORY", "GPU: 0 DXGI_ERROR_DEVICE_HUNG" })
+            CheckIncident(line, true);
+        foreach (string line in new[] { "GPU: 0 crashes", "DRED: 0 page faults", "DX12: 0 GPU crashes",
+                     "GPU: 0 out of memory errors", "GPU: 0 crashes or page faults", "GPU: no adapter=0 crash",
+                     "GPU: crashes: 0", "GPU: 0 hangs", "GPU: hang detection enabled" })
+            CheckIncident(line, false);
+
+        const string observed = "GPU: no crash, and DRED page faults were detected";
+        foreach (string field in new[] { " count=0", " count: 0", " total=00", " events=0", ", count=0", "=false" })
+        {
+            CheckIncident(observed + field + " adapter=1", false);
+            CheckIncident(observed + field + " on adapter 1", false);
+            CheckIncident(observed + field + " during session", false);
+            CheckIncident(observed + field + " adapter=0 DXGI_ERROR_DEVICE_HUNG", true);
+        }
+        foreach (string line in new[] { "DRED: page faults=0 during session", "GPU crash=none on adapter 1",
+                     "GPU crash detected=false adapter=1", "GPU crash: false adapter=1", "DRED: page faults: 0 adapter=1",
+                     "GPU crash: no\tdevice.id = 0", "GPU crash detected: false gpu-index=0" })
+            CheckIncident(line, false);
+        foreach (string line in new[] { "GPU crash: no dump", "GPU crash: null pointer dereference", "GPU crash: 0 free bytes",
+                     "GPU crash: false alarm ruled out", "GPU crash=0.5 GB free", "GPU crash=0x10 adapter=1",
+                     "GPU crash detected=falsehood", "DRED: page faults: 0.25 adapter=1", observed + " count=0.5 adapter=1",
+                     observed + " count=0x10 adapter=1", observed + " count=3 adapter=1",
+                     "GPU: no crash, DRED page fault detected=true adapter=0", "GPU: no crash, page fault observed=1",
+                     "GPU: page faults=0 crash detected", "GPU: crash: false adapter=0 DXGI_ERROR_DEVICE_HUNG" })
+            CheckIncident(line, true);
+
         foreach (string separator in new[] { " and ", ", and ", ",and " })
         {
             string line = $"GPU: no crash{separator}DRED page faults were detected";

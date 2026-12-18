@@ -346,7 +346,8 @@ public static class CrashTriage
     // API names can be fragments of COM types and function names. Keep
     // individual failure words bounded and require GPU context for generic OOMs.
     const string GraphicsApi = @"(?:D3D12|DX12|DXGI)";
-    const string GraphicsContext = @"(?:" + GraphicsApi + @"|\b(?:DRED|GPU|(?:adapter|device|card)[ \t]+#?[0-9]+)\b)";
+    const string IndexSeparator = @"(?:[ \t]+|[ \t]*[:=-][ \t]*)#?";
+    const string GraphicsContext = @"(?:" + GraphicsApi + @"|\b(?:DRED|GPU|(?:adapter|device|card)" + IndexSeparator + @"[0-9]+)\b)";
     const string AllocationError = @"(?:E_OUTOFMEMORY|0x8007000e(?![0-9a-f]))";
     const string MemoryFailure = @"out[ \t]+of[ \t]+memory";
     const string VideoMemoryFailure = @"(?:out[ \t]+of[ \t]+(?:video[ \t]+memory|vram)|insufficient[ \t]+vram)";
@@ -360,22 +361,29 @@ public static class CrashTriage
     const string Auxiliary = @"(?:(?:was|is|has[ \t]+been)[ \t]+|" + PluralAuxiliary + ")?";
     const string CaptureVerb = @"(?:written|saved|created|captured|generated)";
     const string DumpCaptured = @"\bcrash[ \t-]+(?:dumps?|reports?)[ \t:=]+" + Auxiliary + CaptureVerb + @"\b";
-    const string GraphicsIncident = @"\b(?:crash(?:es)?|faults?|hung|oom|" + MemoryFailure + @")\b" + NotFeature;
+    const string GraphicsIncident = @"\b(?:crash(?:es)?|faults?|hangs?|hung|oom|" + MemoryFailure + @")\b" + NotFeature;
     // Suppress only the absent incident, not independent evidence in the same
     // line. In particular a zero counter must not hide a later device error.
     const string IncidentNoun = @"(?:crash(?:es)?(?:[ \t-]+(?:dumps?|reports?))?|(?:page[ \t-]+)?faults?|hangs?)";
-    const string IncidentName = "(?:" + IncidentNoun + "|PageFaultVA|hung|oom|" + MemoryFailure + "|" +
-        VideoMemoryFailure + "|" + DeviceFailure + "|" + GraphicsError + "|" + AllocationError + @"|failed|removed)(?:[ \t]+errors?)?";
-    // In "GPU 0 crash", 0 identifies hardware. In "GPU: 0 crashes" it counts events.
-    const string IndexPrefix = @"\b(?:gpu|adapter|device|card|node|queue|engine|display|index|slot|id)[ \t]+#?";
+    const string IncidentType = "(?:" + IncidentNoun + "|PageFaultVA|hung|oom|" + MemoryFailure + "|" +
+        VideoMemoryFailure + "|" + DeviceFailure + "|" + GraphicsError + "|" + AllocationError + @"|failed|removed)";
+    const string IncidentName = IncidentType + @"(?:[ \t]+errors?)?";
+    const string IndexPrefix = @"\b(?:gpu|adapter|device|card|node|queue|engine|display|index|slot|id)" + IndexSeparator;
     const string IncidentVerb = @"(?:detected|found|observed|present|recorded|occurred|reported|seen)";
     const string PredicateVerb = "(?:" + IncidentVerb + "|" + CaptureVerb + ")";
     const string Predicate = Auxiliary + PredicateVerb;
     const string StatusEnd = @"(?=[ \t]*(?:$|\.(?!\d)|[\r\n,;|)\]}!]))";
-    const string NegativeValue = @"(?:0+|false|no|none|null|n/a|off|disabled|zero)" + StatusEnd;
+    const string NegativeScalar = @"(?:0+|false|no|none|null|n/a|off|disabled|zero)";
+    // A new key terminates a value, but not a noun ("page fault detected=true").
+    const string NegativeValue = NegativeScalar + "(?:" + StatusEnd + @"|(?=[ \t]+[a-z_][a-z0-9_.-]*[ \t]*=))";
     const string NegatedVerb = Auxiliary + @"(?:not|never)[ \t]+" + PredicateVerb;
     const string IncidentQualifier = @"(?:(?:a|any|GPU|DRED|DX12|D3D12|device|" + IndexPrefix + @"[0-9]+)[ \t]+){0,3}";
     const string QualifiedIncident = IncidentQualifier + IncidentName + @"\b";
+    // An index or assigned zero belongs to the preceding field. A section
+    // header can introduce a count ("GPU: 0 crashes"), never a count of a bare HRESULT.
+    const string ZeroIncidents = @"(?:(?<![.#]|[:=][ \t]*|" + IndexPrefix + @")|(?<=\b(?:GPU|DRED|" +
+        GraphicsApi + @")[ \t]*:[ \t]+))0+[ \t]+" + IncidentQualifier +
+        "(?:" + IncidentNoun + "|" + IncidentType + @"[ \t]+errors?)\b";
     const string Coordination = @"(?:or|nor|and)[ \t]+";
     const string IncidentSeparator = @"(?:,[ \t]*(?:" + Coordination + @")?|[ \t]+" + Coordination + ")";
     // A bare comma can group nouns, but a standalone diagnosis needs an
@@ -390,7 +398,11 @@ public static class CrashTriage
     // a conjunction. NegativePredicate handles its value independently.
     const string CountLabel = @"(?:count|total|events?)";
     const string CountField = @"(?:[ \t]*[(,][ \t]*|[ \t]+)" + CountLabel + @"\b(?:[ \t]*[:=-]|(?=[ \t]+[0-9]))";
-    const string StatusField = @"(?:[ \t]*[:=]|" + CountField + ")";
+    const string AssignedField = @"(?:[ \t]*=|" + CountField + ")";
+    const string StatusField = @"(?:[ \t]*:|" + AssignedField + ")";
+    // Counts and assignments end at the scalar. A colon can introduce prose
+    // ("crash: no dump"), so require a clause boundary or the next field.
+    const string NegativeStatus = "(?:" + AssignedField + @"[ \t]*" + NegativeScalar + @"(?!\.\d)|[ \t]*:[ \t]*" + NegativeValue + ")";
     const string JoinedNoun = "(?>" + QualifiedIncident + @")(?![ \t]+" + CountLabel + @"\b|(?:[ \t]+" +
         Predicate + ")?" + StatusField + ")";
     // "or/nor" closes a shared negative list, including standalone codes
@@ -413,13 +425,13 @@ public static class CrashTriage
     // Read outwards from the negation so a long affirmative list is not
     // scanned again at every noun. An intervening verb ends the list.
     static readonly Regex NegativePrefix = new(
-        @"\b(?:no|none|zero|without|not|never|neither|(?<!\.|" + IndexPrefix + @")0+)[ \t]+" +
-        QualifiedIncident + "(?:" + ClosedList + "|" + NounSeries + "|" + SharedPair + ")?(?:" +
+        @"\b(?:(?:no|none|zero|without|not|never|neither)[ \t]+" + QualifiedIncident + "|" + ZeroIncidents +
+        ")(?:" + ClosedList + "|" + NounSeries + "|" + SharedPair + ")?(?:" +
         Alternative + "|" + AdditionalIncident + @"|,[ \t]*" + ListedNoun + ")*",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     static readonly Regex NegativePredicate = new(
         // A predicate takes an explicit value. "detected, no dump" is affirmative.
-        @"\b" + PredicateSubject + @"\b(?:(?:[ \t]+" + Predicate + ")?" + StatusField + @"[ \t]*" + NegativeValue + "|" +
+        @"\b" + PredicateSubject + @"\b(?:(?:[ \t]+" + Predicate + ")?" + NegativeStatus + "|" +
         @"(?:[ \t]+" + CountLabel + @")?(?:(?:[ \t]*[:=-][ \t]*|[ \t]+)(?:" + NegatedVerb + "|" + NegativeValue +
         @")|[ \t]*,[ \t]*(?:" + NegatedVerb + StatusEnd + "|" + NegativeValue + @")))\b",
         RegexOptions.RightToLeft | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
