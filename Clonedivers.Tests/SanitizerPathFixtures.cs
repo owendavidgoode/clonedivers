@@ -349,6 +349,9 @@ internal static class SanitizerControlFixtures
         yield return "password\u001b 7";
         yield return "secret\u001b B";
         yield return "secret\u001b B\u001b7";
+        yield return "secret\u001b B\u034F";
+        yield return "secret\u034F\u001b B";
+        yield return "secret\u001b B\u0301\u001b7\U000E0100\u001b C\u0903";
         yield return "password\u001b B\u001bM\u001b C";
         yield return "tok\u001b Ben\u001b B\u001b 7";
         yield return "tok\u001b]decoration\u0007e\u034Fn";
@@ -476,6 +479,18 @@ internal static class SanitizerControlFixtures
         yield return ("--to\u034Fken SampleVal", secret, secret);
         yield return ("--to\u034Fken\u001b SampleVal", secret, secret);
         yield return ("--token\u001b SampleVal=OtherVal", secret, secret);
+        foreach (string prefix in new[] { "", "args: ", "run\t" })
+        foreach (string flag in new[] { "-secret", "-token", "--secret", "/secret", "-client-secret", "-tok\u001b Ben" })
+        {
+            string expected = linux ? secret : prefix + (flag[0] == '/' ? "/" : "") + secret;
+            // Windows flattens literal tabs only in the single-line export.
+            yield return (prefix + "\u001b B" + flag + " SampleVal", expected.Replace('\t', ' '), expected);
+        }
+        foreach (string tail in new[] { "\u001b B\u034F", "\u034F\u001b B", "\u001b B\u0301\u001b7\U000E0100\u001b C\u0903" })
+        {
+            yield return ("secret" + tail + ": SampleVal", secret, secret);
+            yield return ("--secret" + tail + " SampleVal", secret, secret);
+        }
         foreach (string key in new[] { "api_key", "password", "secret", "--access-token" })
         foreach (string escape in new[] { "\u001b B", "\u001b 7", "\u001b B\u001b 7", "\u001b B\u001b7", "\u001b B\u001bM\u001b C" })
         foreach (string delimiter in new[] { "=", ": ", " = " })

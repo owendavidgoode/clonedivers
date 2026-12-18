@@ -3322,8 +3322,16 @@ public sealed class SquadReportClient
 
     static int SkipOptionEscapes(ReadOnlySpan<char> text, int offset)
     {
-        while (offset < text.Length && text[offset] == '\x1B')
+        while (offset < text.Length)
         {
+            if (text[offset] != '\x1B')
+            {
+                if (char.IsAscii(text[offset])) break;
+                Rune.DecodeFromUtf16(text[offset..], out var rune, out int width);
+                if (!IsKeyMark(rune)) break;
+                offset += width;
+                continue;
+            }
             if (IsDesignation(text, offset)) { offset += 3; continue; }
             offset++;
             if (offset < text.Length && IsShortKeyFinal(text[offset]))
@@ -3506,8 +3514,9 @@ public sealed class SquadReportClient
 
     // Delay joining incomplete fragments until they form a credential. Each
     // complete prefix ends its own scan, even if another key follows the space.
-    static int ResolveSplitKeys(Span<char> word, bool assignment, bool option, bool hasArgument, bool marked)
+    static int ResolveSplitKeys(Span<char> word, bool assignment, int optionStart, bool hasArgument, bool marked)
     {
+        bool option = optionStart >= 0;
         Span<char> buffer = word.Length <= 256 ? stackalloc char[word.Length] : new char[word.Length];
         Span<int> states = stackalloc int[SuffixStateSize];
         states.Fill(-1);
@@ -3559,7 +3568,10 @@ public sealed class SquadReportClient
                     }
                 }
                 int joinFrom = key ? pending + SplitKeyStart(word[pending..match], option) : boundary;
-                for (int j = pending; j < boundary; j++)
+                // Only discard decoration before a confirmed leading flag. A
+                // designation after an ordinary option still separates its argument.
+                int first = key && option ? optionStart : pending;
+                for (int j = first; j < boundary; j++)
                 {
                     if (IsDesignation(word[..boundary], j))
                     {
@@ -3607,6 +3619,13 @@ public sealed class SquadReportClient
                 if (text[i] == '\x1B' && i + 1 < text.Length && text[i + 1] is >= ' ' and <= '/')
                     width = EscapeEnd(text, i) - i;
             }
+            else if (split && escape && i < text.Length && text[i] == '/' &&
+                     SkipOptionEscapes(text[..i], start) == i && IsOptionBoundary(text[..start]))
+            {
+                // Keep a Windows option prefix with its leading escapes.
+                i++;
+                continue;
+            }
             else if (i == text.Length || (!IsTokenChar(text[i]) && !(escape && text[i] is '[' or ';')))
             {
                 if (split ? escape && text[start..i].IndexOf("\x1B ") >= 0 : marked && i < text.Length)
@@ -3625,7 +3644,8 @@ public sealed class SquadReportClient
                         used += start - copied;
                         if (split)
                         {
-                            int length = ResolveSplitKeys(text[start..i], assignment, option, hasArgument, marked);
+                            int optionStart = option ? Math.Max(0, flag - start) : -1;
+                            int length = ResolveSplitKeys(text[start..i], assignment, optionStart, hasArgument, marked);
                             text.Slice(start, length).CopyTo(text[used..]);
                             used += length;
                         }

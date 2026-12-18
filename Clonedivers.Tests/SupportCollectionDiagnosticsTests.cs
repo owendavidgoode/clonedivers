@@ -299,6 +299,10 @@ static class SupportCollectionDiagnosticsTests
             "DX12: device not removed", "DX12: device was not removed", "GPU: device never hung",
             "GPU: No crash or page fault detected", "DRED: no page fault or GPU crash detected",
             "GPU: neither crash nor page fault detected", "GPU: no crash or hang or page fault detected",
+            "GPU: no crash, hang, or page fault detected", "GPU: no crash, hang and page fault found",
+            "GPU: crash or page fault not detected", "GPU: crash, hang, or page fault never observed",
+            "DRED: crash and page fault: none", "GPU: crash, hang, page fault count: 0",
+            "GPU: crash, hang, or page fault detected=false", "GPU: neither crash, hang, nor page fault",
             "GPU crash report available", "DX12: GPU crash reporting supported", "DX12: using default adapter" })
         {
             File.WriteAllText(console, config);
@@ -342,8 +346,25 @@ static class SupportCollectionDiagnosticsTests
             check(CrashTriage.ReadBoundedModloaderEvidence(folder).LastOrDefault() == "GPU crash detected",
                 $"UTF-8 head probe ending {split} bytes into a scalar preserves crash evidence");
         }
+        foreach (string prefix in new[] { "A\0B\0C\0D\0", "\0A\0B\0C\0D", "A\0B\0C\0D\0E\0F\0G\0H\0I\0J\0" })
+        foreach (int pad in new[] { 0, 513, 70000 })
+        {
+            File.WriteAllBytes(log, Encoding.UTF8.GetBytes(new string('\0', pad) + prefix + "\nGPU crash detected"));
+            check(CrashTriage.ReadBoundedModloaderEvidence(folder).LastOrDefault() == "GPU crash detected" &&
+                CrashTriage.AnalyzeLastSession(root, null).Kind == CrashKind.OutOfVram,
+                $"UTF-8 crash line after interleaved NULs {JsonSerializer.Serialize(prefix)} at padding {pad}");
+        }
         foreach (var encoding in new Encoding[] { new UnicodeEncoding(false, false), new UnicodeEncoding(true, false) })
         {
+            foreach (string sample in new[] { "上海市\n上海市\nOK", "上海市\n東京都\n", "上海市", "上海市OK",
+                         "上海\n上海\nOK", "上海市\n上海市\n", "東京都", "café", "Done",
+                         "上海市\r\n上海市\r\nOK", "上海市\nGPU crash detected", "東京都\n上海市" })
+            {
+                File.WriteAllBytes(log, encoding.GetBytes(sample));
+                check(CrashTriage.ReadBoundedModloaderEvidence(folder).SequenceEqual(
+                    sample.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)),
+                    $"Short BOM-less {encoding.WebName} preserves CJK text {JsonSerializer.Serialize(sample)}");
+            }
             string cjk = new string('界', 18) + "上" + new string('故', 18) + "上";
             const string failure = "DXGI_ERROR_DEVICE_HUNG";
             foreach (int pad in new[] { 0, 40000 })
@@ -365,6 +386,10 @@ static class SupportCollectionDiagnosticsTests
                 "BOM-less Latin-1 UTF-16 retains text and GPU diagnosis " + encoding.WebName);
         }
         foreach (string fault in new[] { "GPU: no out of memory errors; DXGI_ERROR_DEVICE_HUNG", "GPU: out of memory",
+            "GPU crash detected, page fault not detected", "GPU crash detected, no dump",
+            "GPU: no crash, hang, or page fault detected; DXGI_ERROR_DEVICE_HUNG",
+            "DRED: crash or page fault not detected; GPU crash dump written",
+            "GPU: crash, hang, or page fault detected", "GPU: crash and page fault count: 1",
             "GPU: no crash or page fault detected; GPU crash detected", "DX12: device not removed; DXGI_ERROR_DEVICE_HUNG",
             "GPU: no crash detected, page fault detected", "DX12: device removed", "GPU: crash or page fault detected",
             "DX12: device removed: false; GPU crash detected", "DX12: device removed: true",

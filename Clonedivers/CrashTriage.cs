@@ -62,6 +62,26 @@ public static class CrashTriage
         return true;
     }
 
+    static bool HasAsciiLine(ReadOnlySpan<byte> sample, bool alignedBreak)
+    {
+        int run = 0;
+        bool separator = false;
+        foreach (byte b in sample)
+        {
+            if (b is >= 32 and <= 126 or 9 or 10 or 13)
+            {
+                separator |= b is 32 or 9 || (!alignedBreak && b is 10 or 13);
+                if (++run >= 8 && separator) return true;
+            }
+            else
+            {
+                run = 0;
+                separator = false;
+            }
+        }
+        return false;
+    }
+
     static Encoding LogEncoding(FileStream file, long length, out int bom)
     {
         file.Position = 0;
@@ -77,6 +97,7 @@ public static class CrashTriage
         {
             int even = 0, odd = 0, pairs = 0;
             int leCjk = 0, beCjk = 0, leBreaks = 0, beBreaks = 0;
+            int leControls = 0, beControls = 0, leEmbeddedBreaks = 0, beEmbeddedBreaks = 0;
             int leRun = 0, beRun = 0, leLongest = 0, beLongest = 0;
             for (int i = 1; i < head.Length; i += 2)
             {
@@ -89,22 +110,38 @@ public static class CrashTriage
                 pairs++;
                 if (a == 0) even++;
                 if (b == 0) odd++;
-                if (b is >= 0x4e and <= 0x9f) leCjk++;
-                if (a is >= 0x4e and <= 0x9f) beCjk++;
+                if (a != 0 && b is >= 0x4e and <= 0x9f)
+                {
+                    leCjk++;
+                    if (a is 10 or 13) leEmbeddedBreaks++;
+                    else if (a < 32 && a is not (9 or 27)) leControls++;
+                }
+                if (b != 0 && a is >= 0x4e and <= 0x9f)
+                {
+                    beCjk++;
+                    if (b is 10 or 13) beEmbeddedBreaks++;
+                    else if (b < 32 && b is not (9 or 27)) beControls++;
+                }
                 if (b == 0 && a is 10 or 13) leBreaks++;
                 if (a == 0 && b is 10 or 13) beBreaks++;
             }
-            // A low byte of 0x0A in 上 is not a newline. Localized logs can
-            // have just one real line break or a short ASCII error code.
-            // Ordinary UTF-8 letters can also look like CJK high bytes. If the
-            // sample is valid UTF-8, require a run of aligned UTF-16 text too:
-            // an isolated NUL beside a line break is not enough.
-            if (pairs >= 8 && Math.Max(leCjk, beCjk) >= pairs / 2)
+            // English words also look like CJK high bytes. Prefer intact UTF-8
+            // lines over a NUL-interleaved header, even on the majority path.
+            bool utf8 = IsUtf8Probe(head, probe != 0);
+            if (utf8 && HasAsciiLine(head, leBreaks + beBreaks != 0)) return Encoding.UTF8;
+
+            // Short localized lines may have no ASCII run. The low bytes of
+            // 上 and 市 look like LF and STX. Count an embedded LF/CR only
+            // when a genuine UTF-16 line break confirms the same byte order.
+            if (pairs >= 3)
             {
-                bool utf8 = IsUtf8Probe(head, probe != 0);
-                if (leCjk >= pairs / 2 && (leBreaks > beBreaks || (odd >= 4 && odd > 2 * even)) &&
+                if (leBreaks > beBreaks) leControls += leEmbeddedBreaks;
+                if (beBreaks > leBreaks) beControls += beEmbeddedBreaks;
+                if (leCjk * 2 >= pairs && leCjk > beCjk && (leControls > beControls || !utf8)) return Encoding.Unicode;
+                if (beCjk * 2 >= pairs && beCjk > leCjk && (beControls > leControls || !utf8)) return Encoding.BigEndianUnicode;
+                if (leCjk * 2 >= pairs && (leBreaks > beBreaks || (odd >= 4 && odd > 2 * even)) &&
                     (!utf8 || (leLongest >= 4 && leCjk + odd > beCjk + even + pairs / 4))) return Encoding.Unicode;
-                if (beCjk >= pairs / 2 && (beBreaks > leBreaks || (even >= 4 && even > 2 * odd)) &&
+                if (beCjk * 2 >= pairs && (beBreaks > leBreaks || (even >= 4 && even > 2 * odd)) &&
                     (!utf8 || (beLongest >= 4 && beCjk + even > leCjk + odd + pairs / 4))) return Encoding.BigEndianUnicode;
             }
             // Require consistent page-zero code units, not one byte at the edge of a NUL pad.
@@ -217,20 +254,27 @@ public static class CrashTriage
     const string NegatedVerb = @"(?:(?:was|is)[ \t]+)?(?:not|never)[ \t]+" + IncidentVerb;
     const string QualifiedIncident = @"(?:(?:a|any|GPU|DRED|DX12|D3D12|device|" + IndexPrefix +
         @"[0-9]+)[ \t]+){0,3}" + IncidentName + @"\b";
-    static readonly Regex AbsentIncident = new(
-        // Negation applies to coordinated incidents, not a later clause.
+    const string IncidentSeparator = @"(?:,[ \t]*(?:(?:or|nor|and)[ \t]+)?|[ \t]+(?:or|nor|and)[ \t]+)";
+    const string MoreIncidents = "(?:" + IncidentSeparator + QualifiedIncident + ")*";
+    // Read outwards from the negation so a long affirmative list is not
+    // scanned again at every noun. An intervening verb ends the list.
+    static readonly Regex NegativePrefix = new(
         @"\b(?:no|none|zero|without|not|never|neither|(?<!\.|" + IndexPrefix + @")0+)[ \t]+" +
-        QualifiedIncident + @"(?:[ \t]+(?:or|nor)[ \t]+" + QualifiedIncident + @")*|" +
+        QualifiedIncident + MoreIncidents, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    static readonly Regex NegativePredicate = new(
         // A predicate takes an explicit value. "detected, no dump" is affirmative.
-        @"\b" + IncidentName + @"\b(?:[ \t]+" + IncidentVerb + @"[ \t]*[:=][ \t]*" + NegativeValue + "|" +
+        @"\b" + IncidentName + @"\b" + MoreIncidents + @"(?:[ \t]+" + IncidentVerb + @"[ \t]*[:=][ \t]*" + NegativeValue + "|" +
         @"(?:[ \t]+(?:count|total|events?))?(?:(?:[ \t]*[:=-][ \t]*|[ \t]+)(?:" + NegatedVerb + "|" + NegativeValue +
         @")|[ \t]*,[ \t]*(?:" + NegatedVerb + StatusEnd + "|" + NegativeValue + @")))\b",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        RegexOptions.RightToLeft | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    static string WithoutAbsentIncidents(string text) =>
+        NegativePredicate.Replace(NegativePrefix.Replace(text, " "), " ");
 
     static bool HasIncident(Regex pattern, string text)
     {
         if (!pattern.IsMatch(text)) return false;
-        string reported = AbsentIncident.Replace(text, " ");
+        string reported = WithoutAbsentIncidents(text);
         return ReferenceEquals(text, reported) || pattern.IsMatch(reported);
     }
     static readonly Regex AllocationHResult = new(@"\b0x8007000e\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -333,7 +377,7 @@ public static class CrashTriage
         bool hasCrashDump = HasCrashDumpFile(sessionDir);
         bool hasEngineCrashLine = engineLines.Any(HasEngineCrashLine);
         bool hasModloaderCrashLine = logLines.Any(l => l.Contains(" crash: ", StringComparison.OrdinalIgnoreCase) &&
-            AbsentIncident.Replace(l, " ").Contains(" crash: ", StringComparison.OrdinalIgnoreCase));
+            WithoutAbsentIncidents(l).Contains(" crash: ", StringComparison.OrdinalIgnoreCase));
         bool hasNativeCrash = evidence?.Fault == true || hasCrashDump || hasEngineCrashLine || hasModloaderCrashLine ||
             (exitCode is { } nativeExit && (uint)nativeExit >= 0xC0000000u);
         var combinedText = string.Join("\n", new[] { statusHints, resultText, string.Join("\n", allSessionLines) }
