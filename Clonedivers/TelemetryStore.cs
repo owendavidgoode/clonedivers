@@ -37,7 +37,7 @@ public static class TelemetryStore
     public static string SafeText(string? text, int limit = 1024)
     {
         if (limit <= 0) return "";
-        var safe = SquadReportClient.ScrubDiagnosticText(text, int.MaxValue);
+        var safe = SquadReportClient.ScrubDiagnosticText(CrashTriage.CleanLogText(text ?? ""), int.MaxValue);
         if (safe.Length <= limit) return safe;
         // Only search the small window where a marker could straddle the cut.
         foreach (string marker in ReplacementMarkers)
@@ -80,7 +80,8 @@ public static class TelemetryStore
                     {
                         JsonValueKind.String => el.GetString(),
                         JsonValueKind.Number when el.TryGetDecimal(out var n) && IsIdentifier(n) => null,
-                        JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null => el,
+                        JsonValueKind.Number when double.IsFinite(el.GetDouble()) => el,
+                        JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null => el,
                         _ => throw new InvalidDataException("Invalid telemetry field.")
                     };
                 fields[key] = value switch
@@ -90,8 +91,8 @@ public static class TelemetryStore
                     long l when IsIdentifier(l) => null,
                     ulong u when IsIdentifier(u) => null,
                     decimal m when IsIdentifier(m) => null,
-                    double d when d is >= 1e16 and < 1e17 => null,
-                    float f when f is >= 1e16f and < 1e17f => null,
+                    double d when !double.IsFinite(d) || d is >= 1e16 and < 1e17 => null,
+                    float f when !float.IsFinite(f) || f is >= 1e16f and < 1e17f => null,
                     null or JsonElement or bool or byte or int or uint or long or ulong or float or double or decimal => value,
                     _ => throw new InvalidDataException("Invalid telemetry field.")
                 };
@@ -121,15 +122,13 @@ public static class TelemetryStore
     {
         root ??= Root;
         var bytes = Encode(chunk);
-        FileSafety.RejectLink(root); Directory.CreateDirectory(root);
         var path = FileSafety.Child(root, chunk.ChunkId + ".json");
-        FileSafety.RejectLink(path + ".tmp");
-        File.WriteAllBytes(path + ".tmp", bytes); File.Move(path + ".tmp", path, true);
+        FileSafety.WriteAtomic(path, bytes);
         Prune(root); return path;
     }
     public static void Prune(string root, long limit = MaxQueueBytes)
     {
-        FileSafety.RejectLink(root);
+        FileSafety.RejectLinkedAncestors(root);
         var files = new DirectoryInfo(root).GetFiles().Where(f => Regex.IsMatch(f.Name, "^[a-f0-9]{32}\\.(json|invalid)$")).OrderBy(f=>f.LastWriteTimeUtc).ToArray();
         var size = files.Sum(f=>f.Length);
         foreach (var f in files)
@@ -165,20 +164,20 @@ public static class TelemetryStore
     {
         if (!settings.Ready) return 0;
         root ??= Root; if (!Directory.Exists(root)) return 0;
-        FileSafety.RejectLink(root); using var http = CreateHttp(); var count = 0;
+        FileSafety.RejectLinkedAncestors(root); using var http = CreateHttp(); var count = 0;
         foreach (var file in new DirectoryInfo(root).GetFiles("*.json").OrderBy(f=>f.LastWriteTimeUtc))
         {
             if(count>=50)break;
             cancel.ThrowIfCancellationRequested();
             if (!settings.Enabled) break;
-            if (!Regex.IsMatch(file.Name, "^[a-f0-9]{32}\\.json$") || file.Length > MaxChunkBytes) continue;
+            if (!Regex.IsMatch(file.Name, "^[a-f0-9]{32}\\.json$")) continue;
             FileSafety.RejectLink(file.FullName);
-            var bytes = await File.ReadAllBytesAsync(file.FullName, cancel);
+            byte[] bytes;
             Chunk chunk;
             try
             {
-                int offset = bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble) ? 3 : 0;
-                chunk = JsonSerializer.Deserialize<Chunk>(bytes.AsSpan(offset), Json) ?? throw new JsonException();
+                var raw = FileSafety.ReadMetadata(file.FullName, MaxChunkBytes);
+                chunk = JsonSerializer.Deserialize<Chunk>(raw.Span, Json) ?? throw new JsonException();
                 if (file.Name != chunk.ChunkId + ".json") throw new JsonException();
                 bytes = Encode(chunk);
             }

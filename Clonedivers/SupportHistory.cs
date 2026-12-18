@@ -12,10 +12,7 @@ public static class SupportHistory
         try
         {
             path ??= DefaultPath;
-            FileSafety.RejectLink(Path.GetDirectoryName(Path.GetFullPath(path))!);
-            FileSafety.RejectLink(path);
-            if (!File.Exists(path) || new FileInfo(path).Length > 128 * 1024) return Array.Empty<Entry>();
-            var entries = JsonSerializer.Deserialize<List<Entry>>(File.ReadAllText(path)) ?? new();
+            var entries = CrashTriage.ReadHistory<Entry>(path, 128 * 1024);
             return entries.Where(e => e is not null && e.Event is "installed" or "verified" or "error")
                 .TakeLast(20).Select(e => e with { Pack = Token(e.Pack), Profile = Token(e.Profile), ErrorCategory = SafeCategory(e.ErrorCategory) }).ToArray();
         }
@@ -29,12 +26,7 @@ public static class SupportHistory
         try
         {
             var entries = Read(path).Append(new Entry(DateTimeOffset.UtcNow, kind, Token(pack), Token(profile), Diagnostics.ErrorCategory(error))).TakeLast(20).ToArray();
-            FileSafety.RejectLink(path); FileSafety.RejectLink(path + ".tmp");
-            var directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
-            FileSafety.RejectLink(directory);
-            Directory.CreateDirectory(directory);
-            File.WriteAllText(path + ".tmp", JsonSerializer.Serialize(entries));
-            File.Move(path + ".tmp", path, overwrite: true);
+            FileSafety.WriteAtomic(path, JsonSerializer.SerializeToUtf8Bytes(entries));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { /* Support history is not required to apply a pack. */ }
     }

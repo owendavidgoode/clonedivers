@@ -12,6 +12,16 @@ internal static class SessionMemoryTests
         Directory.CreateDirectory(fd);
 
         const string head = "MemTotal: 128 kB\nMemFree: 32 kB\n";
+        var impossible = ProcessMemorySampler.ParseLinuxMemInfo("MemTotal: 128 kB\nMemFree: 129 kB\n");
+        check(!impossible.AvailableRamObserved && impossible.AvailableRamBytes == 0,
+            "An impossible free counter cannot inflate available RAM");
+        const string suffix = "\nVmRSS: 19 kB";
+        File.WriteAllText(Path.Combine(pid, "status"), "Name: test".PadRight(16384 - suffix.Length) + suffix + "invalid\n");
+        check(ProcessMemorySampler.ParseLinuxProcProcess(27182, proc)?.WorkingSetBytes == 0,
+            "A truncated procfs line cannot turn an invalid unit into a valid RSS counter");
+        File.WriteAllText(Path.Combine(pid, "status"), "Name:\nOther: SampleVal\nThreads: 19bad\n");
+        var damaged = ProcessMemorySampler.ParseLinuxProcProcess(27182, proc)!;
+        check(damaged.Name == "unknown" && damaged.Threads == 0, "Process labels and thread counts stay within a complete field");
         var zero = ProcessMemorySampler.ParseLinuxMemInfo(head + "MemAvailable: 0 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n");
         check(zero.AvailableRamBytes == 0, "zero available RAM is distinct from free RAM");
         var partial = ProcessMemorySampler.ParseLinuxMemInfo(head + "SwapTotal: 16 kB\n");

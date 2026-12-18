@@ -96,6 +96,29 @@ try
             "a report without a Forge tracker cannot claim a session history");
     }
     Throws<IOException>(() => LinuxSupport.SaveReport(null, supportSettings, supportZip, supportConfig, supportHome), "support export never overwrites an existing report");
+    var recordingGame = Directory.CreateDirectory(Path.Combine(root, "recording-game")).FullName;
+    var recordings = Path.Combine(LinuxRecording.Root(recordingGame), "sessions");
+    var capture = Directory.CreateDirectory(Path.Combine(recordings, new string('a', 32))).FullName;
+    Directory.CreateDirectory(Path.Combine(recordings, new string('b', 32)));
+    File.WriteAllText(Path.Combine(capture, "status.txt"), "started");
+    Check(LinuxRecording.LatestSession(recordingGame) == capture, "A started capture outranks a newer empty request");
+    var proton = Directory.CreateDirectory(Path.Combine(capture, "proton")).FullName;
+    var encodedLog = Path.Combine(proton, "steam-553850.log");
+    var encoded = new string('\0', 512) + new string('p', 140000) +
+        "\nDX\u001b[31mGI_ERROR_DEVICE_HUNG\napi\u009b0mkey=SampleVal\n--password SampleVal\n/home/SampleUser/log 76561198012345678";
+    File.WriteAllBytes(encodedLog, [.. Encoding.BigEndianUnicode.GetBytes(encoded), 0]);
+    var badConfig = Directory.CreateDirectory(Path.Combine(root, "malformed-history")).FullName;
+    File.WriteAllText(Path.Combine(badConfig, "linux-history.json"), """[{"Event":"SampleVal"}]""".PadRight(262145));
+    var recordingZip = LinuxSupport.SaveReport(recordingGame, supportSettings, Path.Combine(root, "recording.zip"), badConfig, supportHome);
+    using (var zip = ZipFile.OpenRead(recordingZip))
+    {
+        using var log = new StreamReader(zip.GetEntry("session/proton.log")!.Open());
+        var excerpt = log.ReadToEnd();
+        Check(excerpt.Contains("DXGI_ERROR_DEVICE_HUNG") && !excerpt.Contains("Sample") &&
+              !excerpt.Contains("76561198012345678"), "Odd UTF-16BE Proton tail preserves the fault without decorated credentials or identities");
+        using var history = JsonDocument.Parse(zip.GetEntry("launcher-history.json")!.Open());
+        Check(history.RootElement.GetArrayLength() == 0, "Oversized Linux history is excluded even with valid JSON");
+    }
     var memoryFixture = new SessionMemoryTracker();
     memoryFixture.Ingest(new(DateTimeOffset.UnixEpoch, new SystemMemorySnapshot(2048, 0, 0, 0, 0, 0),
         [new ProcessMemorySample(45, "helldivers2.exe", 123, 456, 0, 0, DrmResidentVramBytes: 0)]));
@@ -654,6 +677,17 @@ try
         var armed = LinuxRecording.ArmedSession(cliGame)!;
         await Cli("record", 1);
         Check(LinuxRecording.ArmedSession(cliGame) == armed, "duplicate recording request preserves the already-armed session");
+        var requestPath = Path.Combine(LinuxRecording.Root(cliGame), "record-next");
+        var requestBytes = File.ReadAllBytes(requestPath);
+        foreach (var padding in new[] { 'x', '\n', '\0' })
+        {
+            File.WriteAllBytes(requestPath, requestBytes);
+            File.AppendAllText(requestPath, new string(padding, 4096));
+            await RunWrapper(0);
+            Check(File.Exists(requestPath) && !File.Exists(Path.Combine(armed, "status.txt")),
+                $"Oversized recording marker with U+{(int)padding:X4} padding cannot arm a capture");
+        }
+        File.WriteAllBytes(requestPath, requestBytes);
         await RunWrapper(7);
         Check(File.ReadAllLines(environmentCapture).SequenceEqual(new[] { "1", "1", "unset" }), "armed launch enables MangoHud and Proton logs only in the child command");
         Check(LinuxRecording.ArmedSession(cliGame) is null && File.Exists(Path.Combine(armed, "mangohud", "fixture.csv")), "recording is consumed once and creates session-local metrics");

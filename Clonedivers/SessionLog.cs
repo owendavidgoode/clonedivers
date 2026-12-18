@@ -28,10 +28,7 @@ public static class SessionLog
             try
             {
                 path ??= DefaultPath;
-                FileSafety.RejectLink(Path.GetDirectoryName(Path.GetFullPath(path))!);
-                FileSafety.RejectLink(path);
-                if (!File.Exists(path) || new FileInfo(path).Length > 512 * 1024) return Array.Empty<Entry>();
-                return (JsonSerializer.Deserialize<List<Entry>>(File.ReadAllText(path)) ?? new())
+                return CrashTriage.ReadHistory<Entry>(path, 512 * 1024)
                     .Where(e => e is not null && Events.Contains(e.Event)).TakeLast(Limit).Select(Clean).ToArray();
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException or InvalidDataException)
@@ -47,12 +44,8 @@ public static class SessionLog
             try
             {
                 path ??= DefaultPath;
-                var directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
-                FileSafety.RejectLink(directory); FileSafety.RejectLink(path); FileSafety.RejectLink(path + ".tmp");
                 var entries = Read(path).Append(Clean(entry)).TakeLast(Limit).ToArray();
-                Directory.CreateDirectory(directory);
-                File.WriteAllText(path + ".tmp", JsonSerializer.Serialize(entries));
-                File.Move(path + ".tmp", path, overwrite: true);
+                FileSafety.WriteAtomic(path, JsonSerializer.SerializeToUtf8Bytes(entries));
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException)
             { /* Diagnostics must never prevent launch or installation. */ }

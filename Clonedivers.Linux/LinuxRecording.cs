@@ -6,7 +6,11 @@ namespace Clonedivers;
 public static class LinuxRecording
 {
     const string Header = "#!/bin/sh\n# Clonedivers capture wrapper";
-    public static string Root(string gameDir) => FileSafety.Child(gameDir, "mods_diagnostics");
+    public static string Root(string gameDir)
+    {
+        FileSafety.RejectLinkedAncestors(gameDir);
+        return FileSafety.Child(gameDir, "mods_diagnostics");
+    }
     public static string Setup(string gameDir, Settings settings)
     {
         var root = Root(gameDir);
@@ -67,10 +71,9 @@ public static class LinuxRecording
     {
         var root = FileSafety.Child(Root(gameDir), "sessions");
         if (!Directory.Exists(root)) return null;
-        var sessions = Directory.EnumerateDirectories(root).Where(p => Regex.IsMatch(Path.GetFileName(p), "^[a-f0-9]{32}$")).ToList();
-        foreach (var session in sessions) FileSafety.RejectLink(session);
         // Prefer an actually started capture over a request that has not run yet.
-        return sessions.OrderByDescending(p => File.Exists(Path.Combine(p, "status.txt"))).ThenByDescending(Directory.GetLastWriteTimeUtc).FirstOrDefault();
+        return Directory.EnumerateDirectories(root).Where(p => Regex.IsMatch(Path.GetFileName(p), @"\A[a-f0-9]{32}\z"))
+            .MaxBy(p => (File.Exists(FileSafety.Child(p, "status.txt")), Directory.GetLastWriteTimeUtc(p)));
     }
 
     // Kept in the game library so Flatpak Steam can execute it without needing the host .NET binary.
@@ -82,7 +85,9 @@ public static class LinuxRecording
         root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || exit 1
         request="$root/record-next"
         [ -f "$request" ] && [ ! -L "$request" ] || exec "$@"
-        IFS= read -r id < "$request"
+        # Keep NULs and excess newlines visible across shell command substitution.
+        id=$(head -c 129 "$request" | LC_ALL=C tr -c '0-9a-f\n' '?' | tr '\n' ':') || exec "$@"
+        id=${id%:}
         case "$id" in *[!a-f0-9]*|'') echo 'Invalid recording request; launching normally.' >&2; exec "$@";; esac
         [ "${#id}" -eq 32 ] || exec "$@"
         session="$root/sessions/$id"
@@ -93,9 +98,9 @@ public static class LinuxRecording
         rmdir "$root/claim-$id"
         umask 077
         printf 'Capture started: %s\nSteam environment: %s\n' "$(date -u +%FT%TZ)" "${FLATPAK_ID:-${SNAP_NAME:-native or unspecified}}" > "$session/status.txt"
-        if [ -f "$root/selection.json" ] && [ ! -L "$root/selection.json" ]; then cp "$root/selection.json" "$session/selection-at-launch.json"; fi
+        if [ -f "$root/selection.json" ] && [ ! -L "$root/selection.json" ]; then head -c 32769 "$root/selection.json" > "$session/selection-at-launch.json"; fi
         for argument in "$@"; do
-          case "$argument" in */proton) version="$(dirname -- "$argument")/version"; if [ -f "$version" ]; then head -c 4096 "$version" > "$session/proton-version.txt"; fi;; esac
+          case "$argument" in */proton) version="$(dirname -- "$argument")/version"; if [ -f "$version" ] && [ ! -L "$version" ]; then head -c 4096 "$version" > "$session/proton-version.txt"; fi;; esac
         done
         # Existing user overrides are unchanged on ordinary launches. This opt-in capture uses its own config.
         unset MANGOHUD_CONFIG MANGOHUD_PRESETSFILE

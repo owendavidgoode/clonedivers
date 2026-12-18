@@ -104,6 +104,13 @@ static class TestProgram
             Console.WriteLine(failures == 0 ? "ALL NO-SESSION CONSUMER TESTS PASSED" : $"{failures} NO-SESSION TEST(S) FAILED");
             return failures == 0 ? 0 : 1;
         }
+        if (args is ["--session-memory-only"])
+        {
+            var fixtures = Directory.CreateTempSubdirectory("clonedivers-memory-");
+            try { SessionMemoryTests.Run(fixtures.FullName, Check); }
+            finally { fixtures.Delete(recursive: true); }
+            return failures == 0 ? 0 : 1;
+        }
         if (args is ["--support-collection-only"])
         {
             SupportCollectionDiagnosticsTests.Run(Check);
@@ -276,6 +283,14 @@ static class TestProgram
             SecurityBoundaryTests(root).GetAwaiter().GetResult();
             HashCacheAndCleanupTests(root);
             OperationTests.Run(root).GetAwaiter().GetResult();
+            if (args is ["--core-only"])
+            {
+                SessionLogTests.Run(root, Check);
+                TelemetryTests.Run(root, Check);
+                Task.Run(() => Milestone1CoreTests.Run(root, Check)).GetAwaiter().GetResult();
+                SelfUpdateAndAcfTests(root);
+                return failures == 0 ? 0 : 1;
+            }
             ExperienceTests.Run(root, Check);
             SessionLogTests.Run(root, Check);
             TelemetryTests.Run(root, Check);

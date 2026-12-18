@@ -22,7 +22,7 @@ internal static class ForgeExitEvidence
     internal static string? CleanupProblem(JsonElement result)
     {
         foreach (var key in new[] { "cleanupError", "jobStopTimeout", "jobStopError", "releaseHoldsError", "sdkShimRestoreFailure", "sandboxCopyBackError" })
-            if (result.TryGetProperty(key, out var value)) return value.ValueKind == JsonValueKind.String ? key + ": " + SquadReportClient.ScrubDiagnosticText(value.GetString(), 240) : key;
+            if (result.TryGetProperty(key, out var value)) return value.ValueKind == JsonValueKind.String ? key + ": " + SquadReportClient.ScrubDiagnosticText(CrashTriage.CleanLogText(value.GetString()!), 240) : key;
         foreach (var key in new[] { "jobEmpty", "sdkShimOriginalsRestored" })
             if (result.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.False) return key + " = false";
         return null;
@@ -51,8 +51,7 @@ internal static class ForgeExitEvidence
                 !PathEquals(folder, FileSafety.Child(FileSafety.Child(logs, "sessions"), id))) return;
             lock (Gate) if (current != null && PathEquals(folder, current.Directory)) return;
             var path = FileSafety.Child(logs, "play-session.json");
-            if (!Small(path)) return;
-            using var doc = JsonDocument.Parse(File.ReadAllBytes(path));
+            using var doc = JsonDocument.Parse(FileSafety.ReadMetadata(path, MaxReceiptBytes));
             var launch = doc.RootElement;
             if (!Text(launch, "runId", out var token) || token != id ||
                 !Text(launch, "run", out var observedPath) || !PathEquals(folder, observedPath) ||
@@ -84,7 +83,7 @@ internal static class ForgeExitEvidence
         string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(a)),
                       Path.TrimEndingDirectorySeparator(Path.GetFullPath(b)), PlatformPaths.Comparison);
 
-    static bool Small(string file) => File.Exists(file) && new FileInfo(file).Length is > 0 and <= 16 * 1024;
+    const int MaxReceiptBytes = 16 * 1024;
 
     static bool Text(JsonElement obj, string key, out string value)
     {
@@ -107,6 +106,7 @@ internal static class ForgeExitEvidence
     static T ReadTail<T>(string path, CrashTriage.ReadOnlySpanFunc<T> parse)
     {
         if (!File.Exists(path)) return parse([]);
+        FileSafety.RejectLinkedAncestors(Path.GetDirectoryName(path)!);
         for (int attempt = 0; ; attempt++)
         {
             try
@@ -169,19 +169,16 @@ internal static class ForgeExitEvidence
             var path = FileSafety.Child(folder, name);
             if (!File.Exists(path)) return null;
             pending = true;
-            if (Small(path))
-            {
-                using var doc = JsonDocument.Parse(File.ReadAllBytes(path));
-                var row = doc.RootElement;
-                if (row.ValueKind == JsonValueKind.Object && row.EnumerateObject().Count() == 5 &&
-                    Text(row, nameof(Receipt.Run), out var id) && id == Path.GetFileName(folder) &&
-                    row.TryGetProperty(nameof(Receipt.Pid), out var p) && p.TryGetInt32(out var savedPid) && savedPid == pid &&
-                    row.TryGetProperty(nameof(Receipt.StartedTicks), out var s) && s.TryGetInt64(out var begin) && begin == start.UtcTicks &&
-                    row.TryGetProperty(nameof(Receipt.CreatedTicks), out var c) && c.TryGetInt64(out var created) &&
-                    created >= start.UtcTicks && created <= end.UtcTicks &&
-                    row.TryGetProperty(nameof(Receipt.FinalCode), out var f) && f.TryGetInt32(out var codeOnDisk))
-                    return codeOnDisk;
-            }
+            using var doc = JsonDocument.Parse(FileSafety.ReadMetadata(path, MaxReceiptBytes));
+            var row = doc.RootElement;
+            if (row.ValueKind == JsonValueKind.Object && row.EnumerateObject().Count() == 5 &&
+                Text(row, nameof(Receipt.Run), out var id) && id == Path.GetFileName(folder) &&
+                row.TryGetProperty(nameof(Receipt.Pid), out var p) && p.TryGetInt32(out var savedPid) && savedPid == pid &&
+                row.TryGetProperty(nameof(Receipt.StartedTicks), out var s) && s.TryGetInt64(out var begin) && begin == start.UtcTicks &&
+                row.TryGetProperty(nameof(Receipt.CreatedTicks), out var c) && c.TryGetInt64(out var created) &&
+                created >= start.UtcTicks && created <= end.UtcTicks &&
+                row.TryGetProperty(nameof(Receipt.FinalCode), out var f) && f.TryGetInt32(out var codeOnDisk))
+                return codeOnDisk;
         }
         catch (Exception error) when (Recoverable(error)) { }
         return null;
@@ -226,7 +223,7 @@ internal static class ForgeExitEvidence
             tail = lf < 0 ? default : tail[(lf + 1)..];
             if (line.Split(fields, ' ') != 3 || !line[fields[1]].SequenceEqual(owner)) continue;
             var message = line[fields[2]];
-            var intervention = message.Contains("guard_intervention=1", StringComparison.Ordinal) ||
+            var intervention = Regex.IsMatch(message, @"(?<!\w)guard_intervention=1(?!\w)", RegexOptions.CultureInvariant) ||
                 message.Contains("TerminateProcess(", StringComparison.Ordinal);
             var failure = message.Contains("teardown fault", StringComparison.Ordinal) ||
                 message.Contains("unhandled fault", StringComparison.Ordinal) ||
@@ -260,8 +257,8 @@ internal static class ForgeExitEvidence
         var scope = FormattableString.Invariant($"{Path.GetFileName(folder)}/{pid}/{start.UtcTicks}/{end.UtcTicks}");
         if (File.Exists(receipt))
         {
-            if (!guard || !Small(receipt)) return default;
-            using var doc = JsonDocument.Parse(File.ReadAllBytes(receipt));
+            if (!guard) return default;
+            using var doc = JsonDocument.Parse(FileSafety.ReadMetadata(receipt, MaxReceiptBytes));
             var row = doc.RootElement;
             if (row.ValueKind != JsonValueKind.Object || row.EnumerateObject().Count() != 8 ||
                 !Text(row, "File", out var sourceName) || sourceName != name ||

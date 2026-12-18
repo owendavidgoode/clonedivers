@@ -46,31 +46,59 @@ public static class CrashTriage
 {
     public const int MaxLogTailBytes = 64 * 1024;
 
-    // Probe before seeking. Decode only a bounded snapshot, never a growing file.
+    static Encoding LogEncoding(FileStream file, long length, out int bom)
+    {
+        file.Position = 0;
+        Span<byte> head = stackalloc byte[(int)Math.Min(length, 512)];
+        file.ReadExactly(head);
+        if (head.StartsWith(Encoding.Unicode.Preamble)) { bom = 2; return Encoding.Unicode; }
+        if (head.StartsWith(Encoding.BigEndianUnicode.Preamble)) { bom = 2; return Encoding.BigEndianUnicode; }
+        if (head.StartsWith(Encoding.UTF8.Preamble)) { bom = 3; return Encoding.UTF8; }
+        bom = 0;
+        // A NUL-padded or non-Latin header can be inconclusive. Probe the end
+        // on an even file offset even if the writer is halfway through a unit.
+        for (int probe = 0; ; probe++)
+        {
+            int even = 0, odd = 0, pairs = 0;
+            for (int i = 1; i < head.Length; i += 2)
+            {
+                if (head[i - 1] == 0 && head[i] == 0) continue;
+                pairs++;
+                if (head[i - 1] == 0) even++;
+                if (head[i] == 0) odd++;
+            }
+            if (odd > pairs / 2 && odd > 2 * even) return Encoding.Unicode;
+            if (even > pairs / 2 && even > 2 * odd) return Encoding.BigEndianUnicode;
+            if (probe != 0 || length <= head.Length) return Encoding.UTF8;
+            file.Position = (length - head.Length) & ~1L;
+            file.ReadExactly(head);
+        }
+    }
+
+    // Strip terminal decoration before matching signatures and credential names.
+    static readonly Regex TerminalEscape = new(
+        @"(?:\x1B\[|\u009B)[0-?]*[ -/]*[@-~]|(?:\x1B\]|\u009D)[^\r\n\x07\x1B\u009C]*(?:\x07|\x1B\\|\u009C)?",
+        RegexOptions.NonBacktracking);
+
+    static readonly Regex CommandOption = new(@"(--?[a-zA-Z][a-zA-Z0-9_-]*)[ \t]+", RegexOptions.NonBacktracking);
+
+    internal static string CleanLogText(string text)
+    {
+        if (text.AsSpan().IndexOfAny('\x1B', '\u009B', '\u009D') >= 0)
+            text = TerminalEscape.Replace(text, "");
+        text = SquadReportClient.CleanControls(text);
+        // Reuse the existing quoted/unquoted assignment scrubber for "--token value".
+        return text.Contains('-') ? CommandOption.Replace(text, m =>
+            SquadReportClient.IsSecretKeyName(m.Groups[1].ValueSpan) ? m.Groups[1].Value + "=" : m.Value) : text;
+    }
+
     // Include one preceding code unit so a cut exactly at a line boundary keeps that line.
     internal static T ReadLogTail<T>(FileStream file, int limit, ReadOnlySpanFunc<T> consume)
     {
         long length = file.Length;
-        Span<byte> head = stackalloc byte[(int)Math.Min(length, 512)];
-        file.ReadExactly(head);
-        Encoding encoding = Encoding.UTF8;
-        int bom = 0;
-        if (head.StartsWith(Encoding.Unicode.Preamble)) { encoding = Encoding.Unicode; bom = 2; }
-        else if (head.StartsWith(Encoding.BigEndianUnicode.Preamble)) { encoding = Encoding.BigEndianUnicode; bom = 2; }
-        else if (head.StartsWith(Encoding.UTF8.Preamble)) bom = 3;
-        else
-        {
-            int even = 0, odd = 0;
-            for (int i = 1; i < head.Length; i += 2)
-            {
-                if (head[i - 1] == 0) even++;
-                if (head[i] == 0) odd++;
-            }
-            if (odd > head.Length / 4 && odd > 2 * even) encoding = Encoding.Unicode;
-            if (even > head.Length / 4 && even > 2 * odd) encoding = Encoding.BigEndianUnicode;
-        }
-
+        Encoding encoding = LogEncoding(file, length, out int bom);
         int unit = encoding == Encoding.UTF8 ? 1 : 2;
+        length -= length % unit;
         long start = Math.Max(bom, length - limit);
         start -= (start - bom) % unit;
         bool partial = start > bom;
@@ -82,7 +110,8 @@ public static class CrashTriage
         try
         {
             file.ReadExactly(bytes.AsSpan(0, count));
-            int n = encoding.GetChars(bytes.AsSpan(0, count), chars);
+            // A live writer may still be appending the last scalar.
+            encoding.GetDecoder().Convert(bytes.AsSpan(0, count), chars, flush: false, out _, out int n, out _);
             int first = 0;
             if (partial)
             {
@@ -91,6 +120,8 @@ public static class CrashTriage
                 first = newline < 0 ? n : newline + 1;
             }
             var tail = chars.AsSpan(first, n - first);
+            if (tail.IndexOfAny('\x1B', '\u009B', '\u009D') >= 0)
+                return consume(CleanLogText(tail.ToString()));
             int used = SquadReportClient.CleanControls(tail);
             return consume(tail[..used]);
         }
@@ -133,8 +164,8 @@ public static class CrashTriage
     static readonly Regex VramFaultPattern = new(
         @"(DXGI_ERROR_DEVICE_HUNG|DXGI_ERROR_DEVICE_REMOVED|DXGI_ERROR_DEVICE_RESET|device\s+hung|device\s+removed|" +
         @"out\s+of\s+video\s+memory|out\s+of\s+vram|insufficient\s+vram|0x887a0005|0x887a0006|" +
-        @"(?:D3D12|DXGI)[^\r\n]{0,80}(?:hung|oom|E_OUTOFMEMORY|0x8007000e|out\s+of\s+memory|failed|fault|removed|crash)|" +
-        @"(?:E_OUTOFMEMORY|0x8007000e)[^\r\n]{0,80}(?:D3D12|DXGI)|" +
+        @"(?:D3D12|DX12|DXGI)[^\r\n]{0,80}(?:hung|oom|E_OUTOFMEMORY|0x8007000e|out\s+of\s+memory|failed|fault|removed|crash)|" +
+        @"(?:E_OUTOFMEMORY|0x8007000e)[^\r\n]{0,80}(?:D3D12|DX12|DXGI)|" +
         @"(?:\+0x0*|\b)700AFB\b)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
@@ -166,8 +197,9 @@ public static class CrashTriage
 
     public static CrashTriageResult AnalyzeLastSession(string? installRoot, HellForgeStatus? status, string? currentTierId = null)
     {
-        var statusHints = string.Join("\n", new[] { status?.LastFailure, status?.LastNotice, status?.CompatibilityProblem }
-            .Where(s => !string.IsNullOrWhiteSpace(s)));
+        var failure = CleanLogText(status?.LastFailure ?? "");
+        var statusHints = string.Join("\n", new[] { failure, CleanLogText(status?.LastNotice ?? ""),
+            CleanLogText(status?.CompatibilityProblem ?? "") }.Where(s => !string.IsNullOrWhiteSpace(s)));
 
         var sessionDir = FindSessionDirectory(installRoot, status?.RunFolder);
         // A startup prerequisite notice is useful when no session evidence exists yet.
@@ -186,12 +218,12 @@ public static class CrashTriage
 
         if (sessionDir == null)
         {
-            if (!string.IsNullOrWhiteSpace(status?.LastFailure))
+            if (!string.IsNullOrWhiteSpace(failure))
             {
-                if (ModMismatchPattern.IsMatch(status.LastFailure))
-                    return BuildModMismatch(null, [status.LastFailure], null, null);
-                if (VramFaultPattern.IsMatch(status.LastFailure))
-                    return BuildOutOfVram(null, currentTierId, [status.LastFailure], null, null);
+                if (ModMismatchPattern.IsMatch(failure))
+                    return BuildModMismatch(null, [failure], null, null);
+                if (VramFaultPattern.IsMatch(failure))
+                    return BuildOutOfVram(null, currentTierId, [failure], null, null);
 
                 return new(
                     Kind: CrashKind.UnexpectedCrash,
@@ -201,7 +233,7 @@ public static class CrashTriage
                     SuggestStepDown: false,
                     SuggestedTierId: null,
                     ShouldUploadCrash: true,
-                    RelevantLogLines: ExtractRelevantLines([status.LastFailure]));
+                    RelevantLogLines: ExtractRelevantLines([failure]));
             }
 
             return new(
@@ -216,6 +248,7 @@ public static class CrashTriage
         }
 
         var sessionId = Path.GetFileName(sessionDir);
+        if (SanitizeLogLine(sessionId) != sessionId) sessionId = null;
         var (exitCode, completedUtc, resultText, evidence, cleanupFailed) = ReadResultJson(sessionDir, out bool resultLocked);
         var logLines = ReadBoundedModloaderEvidence(sessionDir);
         var engineLines = ReadBoundedEngineLogTail(sessionDir);
@@ -429,7 +462,7 @@ public static class CrashTriage
             var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installRoot));
             var logs = Path.Combine(root, "logs");
             var sessions = Path.Combine(logs, "sessions");
-            FileSafety.RejectLink(root);
+            FileSafety.RejectLinkedAncestors(root);
             FileSafety.RejectLink(logs);
             FileSafety.RejectLink(sessions);
             if (!Directory.Exists(sessions)) return null;
@@ -553,13 +586,26 @@ public static class CrashTriage
         return false;
     }
 
+    internal static List<T> ReadHistory<T>(string path, int maxBytes)
+    {
+        if (!File.Exists(path)) return [];
+        using var doc = ReadDiagnosticJson(path, maxBytes, FileShare.Read | FileShare.Delete);
+        return doc.RootElement.Deserialize<List<T>>() ?? [];
+    }
+
     // Status polls re-read the last session. Keep BOM detection and replacement
     // decoding, but don't allocate a large UTF-16 string for every result.
-    internal static JsonDocument ReadSessionResult(string path, FileShare share = FileShare.Read)
+    static JsonDocument ReadDiagnosticJson(string path, int maxBytes, FileShare share)
     {
-        using var reader = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read, share));
-        var length = reader.BaseStream.Length;
-        if (length > 1024 * 1024) throw new JsonException("Session result is too large.");
+        FileSafety.RejectLinkedAncestors(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        FileSafety.RejectLink(path);
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, share);
+        var length = stream.Length;
+        if (length > maxBytes) throw new JsonException("Diagnostic metadata is too large.");
+        var encoding = LogEncoding(stream, length, out int bom);
+        stream.Position = 0;
+        // Let StreamReader disambiguate BOMs (UTF-32LE starts with the UTF-16LE BOM).
+        using var reader = new StreamReader(stream, bom == 0 ? encoding : Encoding.UTF8);
         // Supported encodings produce at most one UTF-16 unit per source byte.
         var chars = System.Buffers.ArrayPool<char>.Shared.Rent((int)length);
         try
@@ -569,7 +615,35 @@ public static class CrashTriage
             // The character overload copies into the document's own UTF-8 storage.
             return JsonDocument.Parse(chars.AsMemory(0, count));
         }
-        finally { System.Buffers.ArrayPool<char>.Shared.Return(chars, clearArray: true); }
+        finally { ArrayPool<char>.Shared.Return(chars, clearArray: true); }
+    }
+
+    internal static JsonDocument ReadSessionResult(string path, FileShare share = FileShare.Read)
+    {
+        var doc = ReadDiagnosticJson(path, 1024 * 1024, share);
+        // The report formatter reads these fields directly. Normalize decoded
+        // strings, never the escaped JSON syntax or the session identity.
+        try
+        {
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return doc;
+            Dictionary<string, JsonElement>? updated = null;
+            foreach (var field in doc.RootElement.EnumerateObject())
+            {
+                if (field.Value.ValueKind != JsonValueKind.String ||
+                    (!field.NameEquals("engineLogError") && !field.NameEquals("networkCensusError"))) continue;
+                string raw;
+                try { raw = field.Value.GetString()!; }
+                catch (InvalidOperationException) { continue; } // Invalid text cannot erase independent exit evidence.
+                string clean = CleanLogText(raw);
+                if (clean == raw) continue;
+                updated ??= doc.RootElement.Deserialize<Dictionary<string, JsonElement>>()!;
+                updated[field.Name] = JsonSerializer.SerializeToElement(clean);
+            }
+            if (updated == null) return doc;
+            doc.Dispose();
+            return JsonSerializer.SerializeToDocument(updated);
+        }
+        catch { doc.Dispose(); throw; }
     }
 
     static (int? ExitCode, DateTimeOffset? CompletedUtc, string RawSummary, ForgeExitEvidence.Evidence? Exit,
@@ -603,7 +677,7 @@ public static class CrashTriage
             foreach (var key in new[] { "error", "failure", "message", "status", "cleanupError", "gameExitCode", "sandboxDomainState" })
             {
                 if (doc.RootElement.TryGetProperty(key, out var val) && val.ValueKind == JsonValueKind.String && val.GetString() is { Length: > 0 } str)
-                    summaryBuilder.AppendLine($"{key}: {str}");
+                    summaryBuilder.AppendLine($"{key}: {CleanLogText(str)}");
             }
 
             return (exitCode, completedUtc, summaryBuilder.ToString(), evidence,
@@ -627,7 +701,7 @@ public static class CrashTriage
         string? logPath = null;
         try
         {
-            FileSafety.RejectLink(sessionDir);
+            FileSafety.RejectLinkedAncestors(sessionDir);
             var gameDir = Path.Combine(sessionDir, "game");
             if (Directory.Exists(gameDir))
             {
@@ -673,11 +747,11 @@ public static class CrashTriage
     {
         try
         {
-            FileSafety.RejectLink(sessionDir);
+            FileSafety.RejectLinkedAncestors(sessionDir);
             foreach (var sub in new[] { sessionDir, Path.Combine(sessionDir, "game"), Path.Combine(sessionDir, "game", "userdata") })
             {
                 if (!Directory.Exists(sub)) continue;
-                FileSafety.RejectLink(sub);
+                FileSafety.RejectLinkedAncestors(sub);
                 foreach (var dmp in Directory.EnumerateFiles(sub, "crash-*.dmp"))
                 {
                     FileSafety.RejectLink(dmp);
@@ -691,21 +765,22 @@ public static class CrashTriage
 
     internal static IReadOnlyList<string> FindEngineLogCandidates(string sessionDir)
     {
-        FileSafety.RejectLink(sessionDir);
-        var candidates = new List<string>();
-        var engineDir = Path.Combine(sessionDir, "engine-logs");
-        if (Directory.Exists(engineDir))
+        FileSafety.RejectLinkedAncestors(sessionDir);
+        // Keep the same last two names without materializing a whole log archive.
+        var candidates = new SortedSet<string>(StringComparer.Ordinal);
+        void Include(string directory, string pattern)
         {
-            FileSafety.RejectLink(engineDir);
-            candidates.AddRange(Directory.EnumerateFiles(engineDir, "*.txt").OrderBy(p => p, StringComparer.Ordinal));
+            if (!Directory.Exists(directory)) return;
+            FileSafety.RejectLinkedAncestors(directory);
+            foreach (var path in Directory.EnumerateFiles(directory, pattern))
+            {
+                candidates.Add(path);
+                if (candidates.Count > 2) candidates.Remove(candidates.Min!);
+            }
         }
-        var userLogs = Path.Combine(sessionDir, "game", "userdata", "logs");
-        if (candidates.Count == 0 && Directory.Exists(userLogs))
-        {
-            FileSafety.RejectLink(userLogs);
-            candidates.AddRange(Directory.EnumerateFiles(userLogs, "*console*.txt").OrderBy(p => p, StringComparer.Ordinal));
-        }
-        return candidates;
+        Include(Path.Combine(sessionDir, "engine-logs"), "*.txt");
+        if (candidates.Count == 0) Include(Path.Combine(sessionDir, "game", "userdata", "logs"), "*console*.txt");
+        return candidates.ToArray();
     }
 
     internal static IReadOnlyList<string> ReadBoundedEngineLogTail(string sessionDir)
@@ -723,7 +798,7 @@ public static class CrashTriage
         try { candidates = FindEngineLogCandidates(sessionDir); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { return false; }
 
-        foreach (var file in candidates.TakeLast(2))
+        foreach (var file in candidates)
         {
             try
             {
@@ -793,6 +868,6 @@ public static class CrashTriage
 
     public static string SanitizeLogLine(string line)
     {
-        return SquadReportClient.ScrubDiagnosticText(line, 240, keepUrl: true);
+        return SquadReportClient.ScrubDiagnosticText(CleanLogText(line), 240, keepUrl: true);
     }
 }

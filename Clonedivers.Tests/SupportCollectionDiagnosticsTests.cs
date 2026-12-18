@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using Clonedivers;
 
@@ -72,10 +73,159 @@ static class SupportCollectionDiagnosticsTests
                 System.Text.Encoding.Unicode);
             var utf16 = Report(triage);
             check(utf16.Contains("engineLogError: locked") && !utf16.Contains("SampleVal"), "Discord reads and masks UTF-16 result metadata");
+            File.WriteAllText(path, JsonSerializer.Serialize(new { completedUtc = completed,
+                engineLogError = "locked tok\u001b[31men=SampleVal", networkCensusError = "failed --password SampleVal" }));
+            var decorated = Report(triage);
+            check(decorated.Contains("locked") && decorated.Contains("networkCensusError: failed") && !decorated.Contains("SampleVal"),
+                "Decoded terminal sequences and command options cannot leak through Discord collection fields");
             PipelineFuzz(check);
+            LogFaults(area.FullName, check);
+            MetadataFaults(area.FullName, check);
+            LinkedAncestors(area.FullName, check);
         }
         finally { area.Delete(recursive: true); }
     }
+    static void LinkedAncestors(string root, Action<bool, string> check)
+    {
+        var source = Directory.CreateDirectory(Path.Combine(root, "source", "userdata", "logs")).FullName;
+        var link = Path.Combine(root, "game");
+        if (OperatingSystem.IsWindows())
+        {
+            // Directory junctions need no symlink privilege. Both leaves are fixed fixture names.
+            using var create = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d /c mklink /J game source")
+                { WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true })!;
+            create.WaitForExit();
+            if (create.ExitCode != 0) throw new IOException("Could not create the junction fixture.");
+        }
+        else Directory.CreateSymbolicLink(link, Path.Combine(root, "source"));
+        try
+        {
+            File.WriteAllText(Path.Combine(source, "console.txt"), "crash: SampleVal");
+            File.WriteAllText(Path.Combine(source, "modloader.log"), "crash: SampleVal");
+            var redirected = Path.Combine(link, "userdata", "logs");
+            check(CrashTriage.ReadBoundedEngineLogTail(root).Count == 0 &&
+                CrashTriage.ReadBoundedModloaderTail(redirected).Count == 0,
+                "A redirected grandparent cannot import unrelated game or engine logs");
+            File.WriteAllText(Path.Combine(source, "history.json"), """[{"Event":"error"},{"Event":"launcher-opened"}]""");
+            var history = Path.Combine(redirected, "history.json");
+            check(SessionLog.Read(history).Count == 0 && SupportHistory.Read(history).Count == 0,
+                "Linked history ancestors are refused before decoding");
+            var original = File.ReadAllText(history);
+            SupportHistory.Record("verified", "1", "full", path: history);
+            SessionLog.Record(new(DateTimeOffset.UnixEpoch, "launcher-opened", new(null, null, null, null, null, null, null)), history);
+            check(File.ReadAllText(history) == original, "History writes cannot replace files through a junction");
+        }
+        finally { Directory.Delete(link); }
+    }
+
+    static void LogFaults(string root, Action<bool, string> check)
+    {
+        var run = Guid.NewGuid().ToString("N");
+        root = Path.Combine(root, "encoding");
+        var folder = Directory.CreateDirectory(Path.Combine(root, "logs", "sessions", run)).FullName;
+        var engine = Directory.CreateDirectory(Path.Combine(folder, "engine-logs")).FullName;
+        var guard = Directory.CreateDirectory(Path.Combine(root, "userdata", "environment", "Local", "Clonedivers")).FullName;
+        var resultPath = Path.Combine(folder, "result.json");
+        var result = JsonSerializer.Serialize(new { runId = run, gamePid = 75, exitCode = 0,
+            startedUtc = "2026-01-01T00:00:00Z", completedUtc = "2026-01-01T00:01:00Z" });
+        const string row = "error DXGI_ERROR_DEV\u001b[31mICE_REMOVED\u001b[0m \U0001f680 tok\u009b32men=SampleVal /home/PrivateUser/log 76561198012345678";
+        foreach (var enc in new Encoding[] { new UnicodeEncoding(false, false), new UnicodeEncoding(true, false),
+                     Encoding.Unicode, Encoding.BigEndianUnicode, new UTF8Encoding(true), new UTF8Encoding(false) })
+        {
+            var tag = $"{enc.WebName}, BOM {enc.Preamble.Length}";
+            File.WriteAllText(resultPath, result, enc);
+            using var doc = CrashTriage.ReadSessionResult(resultPath);
+            void Write(string path, string line)
+            {
+                // Neither a NUL pad nor a localized header identifies byte order.
+                var text = new string('\0', 512) + new string('界', 24000) + new string('a', 32000) + "\r\n" + line;
+                File.WriteAllBytes(path, [.. enc.GetPreamble(), .. enc.GetBytes(text), 0]);
+            }
+            Write(Path.Combine(folder, "modloader.log"), row);
+            Write(Path.Combine(engine, "console.txt"), row);
+            Write(Path.Combine(guard, "clean-exit.log"), "2026-01-01T00:00:30Z pid=75 guard_inter\u001b[1mven\0tion=1");
+            var triage = CrashTriage.AnalyzeLastSession(root, null);
+            var safe = CrashTriage.ReadBoundedModloaderTail(folder).Single();
+            check(triage.Kind == CrashKind.OutOfVram && triage.ExitCode == 0 && safe.Contains("DXGI_ERROR_DEVICE_REMOVED \U0001f680") &&
+                CrashTriage.ReadBoundedEngineLogTail(folder).Single().Contains("DXGI_ERROR_DEVICE_REMOVED") &&
+                !safe.Contains("SampleVal") && !safe.Contains("PrivateUser") && !safe.Contains("76561198012345678") &&
+                ForgeExitEvidence.Read(folder, doc.RootElement).Assisted, "Odd bounded tail with neutral header and terminal escapes " + tag);
+            var prefix = enc.GetBytes("error: DX12 E_OUTOFMEMORY \U0001f680");
+            File.WriteAllBytes(Path.Combine(folder, "modloader.log"), [.. enc.GetPreamble(), .. prefix[..^1]]);
+            check(CrashTriage.ReadBoundedModloaderTail(folder).Single().TrimEnd() == "error: DX12 E_OUTOFMEMORY",
+                "A partial final scalar is deferred until the next log read " + tag);
+        }
+        File.WriteAllText(Path.Combine(guard, "clean-exit.log"), "2026-01-01T00:00:30Z pid=75 guard_intervention=10");
+        using (var doc = JsonDocument.Parse(result))
+        {
+            var receipt = Path.Combine(folder, "clonedivers-process-exit.json");
+            var stamp = DateTimeOffset.Parse("2026-01-01T00:00:00Z").UtcTicks;
+            var saved = JsonSerializer.Serialize(new { Run = run, Pid = 75, StartedTicks = stamp, CreatedTicks = stamp, FinalCode = 5 });
+            File.WriteAllText(receipt, saved, Encoding.UTF8);
+            check(ForgeExitEvidence.Read(folder, doc.RootElement) is { Assisted: false, FinalCode: 5 },
+                "BOM exit sidecar binds to the process and a malformed guard flag never becomes an intervention");
+            File.WriteAllText(receipt, saved.PadRight(16385));
+            check(ForgeExitEvidence.Read(folder, doc.RootElement) is { Unconfirmed: true, FinalCode: null },
+                "Oversize sidecar cannot assert a final game exit");
+        }
+        foreach (var secret in new[] { "--password \"SampleVal extra\"", "--access-token SampleVal", "tok\u001b[31men=SampleVal",
+                     "\u001b]52;c;SampleVal\a", "to\u009b0mken=SampleVal" })
+        {
+            var text = "error " + secret;
+            var output = CrashTriage.SanitizeLogLine(text) + TelemetryStore.SafeText(text) +
+                Diagnostics.FormatHardware(new(text, 1, null, text, [], []));
+            check(!output.Contains("SampleVal") && output.Contains("error"), "Diagnostic exports strip terminal and argument secrets " + secret.Length);
+        }
+        check(Diagnostics.ErrorCategory("Easy Anti-\u001b[1mCheat") == "Easy Anti-Cheat reported",
+            "Color sequences do not split anti-cheat categories");
+        File.Delete(Path.Combine(folder, "modloader.log"));
+        File.Delete(Path.Combine(engine, "console.txt"));
+        File.WriteAllBytes(Path.Combine(folder, "modloader.log"),
+            [.. new byte[384], .. Encoding.BigEndianUnicode.GetBytes("DX12 E_OUTOFMEMORY")]);
+        check(CrashTriage.AnalyzeLastSession(root, null).Kind == CrashKind.OutOfVram,
+            "NUL-padded short UTF-16BE logs preserve DX12 memory failures");
+        File.Delete(Path.Combine(folder, "modloader.log"));
+        File.WriteAllText(resultPath, JsonSerializer.Serialize(new { exitCode = 0, error = "out of vi\0deo mem\u001b[0mory" }));
+        check(CrashTriage.AnalyzeLastSession(root, null).Kind == CrashKind.OutOfVram, "Decoded JSON error text receives log normalization");
+        foreach (var broken in new[] { "{", "[]", "{\"exitCode\":NaN}", "{\"exitCode\":1e999}", "{\"exitCode\":\"\\ud800\"}" })
+        {
+            File.WriteAllText(resultPath, broken);
+            check(CrashTriage.AnalyzeLastSession(root, null).ExitCode == null, "Malformed session result cannot invent a successful exit " + broken);
+        }
+    }
+
+    static void MetadataFaults(string root, Action<bool, string> check)
+    {
+        var path = Path.Combine(root, "history.json");
+        File.WriteAllText(path, """[{"Event":"launcher-opened","Seconds":1e999}]""", Encoding.UTF8);
+        check(SessionLog.Read(path).Single().Seconds == null, "Nonfinite session duration omitted from BOM history");
+        foreach (var encoding in new[] { Encoding.Unicode, new UnicodeEncoding(true, false) })
+        {
+            File.WriteAllText(path, """[{"Event":"launcher-opened"},{"Event":"verified"}]""", encoding);
+            check(SessionLog.Read(path).Single().Event == "launcher-opened" && SupportHistory.Read(path).Single().Event == "verified",
+                "Shared bounded history decoding retains valid records in " + encoding.WebName);
+        }
+        File.WriteAllText(path, """[{"Event":"error","ErrorCategory":"token=SampleVal"}]""", Encoding.UTF8);
+        check(!Diagnostics.FormatHistory(SupportHistory.Read(path)).Contains("SampleVal"), "BOM history retains only safe error categories");
+        File.WriteAllText(path, File.ReadAllText(path).PadRight(128 * 1024 + 1));
+        check(SupportHistory.Read(path).Count == 0, "Oversize but parseable operation history rejected");
+        var queue = Path.Combine(root, "queue");
+        var chunk = new TelemetryStore.Chunk(1, new('a', 32), new('b', 32), new('c', 32), "Fixture",
+            [new("resource", DateTimeOffset.UnixEpoch, new() { ["cpu"] = double.NaN, ["gpu"] = float.PositiveInfinity })]);
+        var file = TelemetryStore.Save(chunk, queue);
+        var json = File.ReadAllText(file);
+        check(json.Contains("\"cpu\":null") && json.Contains("\"gpu\":null"), "Invalid live samples do not discard the telemetry batch");
+        var other = new TelemetrySettings { Enabled = true, Endpoint = "https://collector.invalid/",
+            DeviceId = new string('d', 32), Token = new string('e', 64) };
+        foreach (var malformed in new[] { json.Replace("\"cpu\":null", "\"cpu\":1e999"), json.PadRight(TelemetryStore.MaxChunkBytes + 1) })
+        {
+            File.WriteAllText(file, malformed);
+            check(TelemetryStore.Upload(other, default, queue).GetAwaiter().GetResult() == 0 &&
+                !File.Exists(file) && File.Exists(Path.ChangeExtension(file, "invalid")), "Invalid local telemetry quarantined before network use " + malformed.Length);
+        }
+    }
+
     static void PipelineFuzz(Action<bool, string> check)
     {
         var rng = new Random(23002);

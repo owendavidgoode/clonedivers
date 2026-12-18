@@ -76,6 +76,7 @@ public static class Diagnostics
     public static string ErrorCategory(string? error)
     {
         if (string.IsNullOrWhiteSpace(error)) return "none reported";
+        error = CrashTriage.CleanLogText(error);
         // Never reproduce arbitrary exception messages: they can contain paths, URLs or account names.
         const RegexOptions match = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
         if (error.Contains("access", StringComparison.OrdinalIgnoreCase) || error.Contains("permission", StringComparison.OrdinalIgnoreCase)) return "file access";
@@ -111,7 +112,7 @@ public static class Diagnostics
         "reduced1024" or "reduced-1024" => "Reduced 1024", "reduced512" or "reduced-512" => "Reduced 512", "potato256" or "reduced256" or "reduced-256" => "Ultra-Potato 256", null or "" => "not recorded (legacy options may apply)", _ => "unrecognized profile"
     };
     public static string GiB(ulong bytes) => (bytes / 1073741824d).ToString("0.00", CultureInfo.InvariantCulture) + " GiB";
-    static string OneLine(string text) => SquadReportClient.ScrubDiagnosticText(text, 240);
+    static string OneLine(string text) => SquadReportClient.ScrubDiagnosticText(CrashTriage.CleanLogText(text), 240);
 
     public static string FormatHardware(Hardware hw)
     {

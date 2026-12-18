@@ -422,6 +422,7 @@ CLIENT_EXTRA_TESTS = {
     "Clonedivers/SessionLog.cs": ["Clonedivers.Tests/Milestone1CoreTests.cs",
                                   "Clonedivers.Tests/SupportCollectionDiagnosticsTests.cs"],
     "Clonedivers/TelemetryStore.cs": ["Clonedivers.Tests/TelemetryTests.cs",
+                                      "Clonedivers.Tests/SupportCollectionDiagnosticsTests.cs",
                                       "Clonedivers.Linux.Tests/LinuxBootstrapTests.cs"],
     "Clonedivers/SquadReportClient.cs": ["Clonedivers.Tests/ForgeClarityTests.cs",
                                          "Clonedivers.Tests/LauncherLoopbackFixture.cs",
@@ -483,7 +484,7 @@ APPEARANCE_OWNERS = "R07 C01 C02 C03 C04 C05 C06 C07 C08 C09 W01 W02 W03 W05 W06
 FORGE = "tools/empire-forge/"
 V25 = [
     ("R03 L02a", "Clonedivers/Diagnostics.cs Clonedivers/SupportHistory.cs",
-     "Clonedivers.Tests/Tests.cs Clonedivers.Tests/LauncherRedesignTests.cs"),
+     "Clonedivers.Tests/Tests.cs Clonedivers.Tests/LauncherRedesignTests.cs Clonedivers.Tests/SupportCollectionDiagnosticsTests.cs"),
     ("L01a R03", "Clonedivers/PackCore.cs Clonedivers/PackOperations.cs",
      "Clonedivers.Tests/Tests.cs Clonedivers.Tests/StorageTests.cs"),
     ("L01a C06", "tools/Hd2Compatibility.Select/Hd2Compatibility.Select.csproj tools/Hd2Compatibility.Select/Select.cs",

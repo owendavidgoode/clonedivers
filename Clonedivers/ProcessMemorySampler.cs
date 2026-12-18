@@ -110,7 +110,7 @@ public static class ProcessMemorySampler
         bool knownAvailable = total > 0 && available.HasValue && available <= total;
         // Keep the existing free-RAM fallback for callers of the numeric property.
         // Free and available RAM have different meanings in the diagnostic series.
-        return new(total, knownAvailable ? available.GetValueOrDefault() : free ?? 0, swap ?? 0,
+        return new(total, knownAvailable ? available.GetValueOrDefault() : free <= total ? free.GetValueOrDefault() : 0, swap ?? 0,
             knownSwap ? (swap - swapFree).GetValueOrDefault() : 0,
             Read("Committed_AS") ?? 0, Read("CommitLimit") ?? 0, unattributed)
         {
@@ -130,7 +130,7 @@ public static class ProcessMemorySampler
         if (string.IsNullOrWhiteSpace(statusText)) return null;
 
         string name = "unknown";
-        var nameMatch = Regex.Match(statusText, @"^Name:\s*(.+)$", RegexOptions.Multiline);
+        var nameMatch = Regex.Match(statusText, @"^Name:[ \t]*([^\r\n]+)", RegexOptions.Multiline);
         if (nameMatch.Success) name = nameMatch.Groups[1].Value.Trim();
 
         var cmdline = ReadCmdlineSafe(Path.Combine(procDir, "cmdline"), 4096);
@@ -166,7 +166,7 @@ public static class ProcessMemorySampler
             ? anon + (vmSwap ?? 0)
             : FieldBytes("VmData") ?? 0;
         int threads = 0;
-        var threadsMatch = Regex.Match(statusText, @"^Threads:\s*(\d+)", RegexOptions.Multiline);
+        var threadsMatch = Regex.Match(statusText, @"^Threads:[ \t]*([0-9]+)[ \t]*\r?$", RegexOptions.Multiline);
         if (threadsMatch.Success) _ = int.TryParse(threadsMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out threads);
 
         var drm = ReadDrm(Path.Combine(procDir, "fdinfo"));
@@ -459,12 +459,17 @@ public static class ProcessMemorySampler
         try
         {
             if (!File.Exists(path)) return "";
+            FileSafety.RejectLink(path);
             using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            var buf = new byte[maxBytes];
-            int read = fs.Read(buf, 0, buf.Length);
+            // procfs can return short reads and reports length zero. Never turn a
+            // counter or command argument cut at the budget into a complete one.
+            var buf = new byte[maxBytes + 1];
+            int read = fs.ReadAtLeast(buf, buf.Length, throwOnEndOfStream: false);
+            if (read > maxBytes)
+                read = buf.AsSpan(0, maxBytes).LastIndexOfAny((byte)'\n', (byte)'\0') + 1;
             return read <= 0 ? "" : Encoding.UTF8.GetString(buf, 0, read);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or InvalidDataException)
         {
             return "";
         }

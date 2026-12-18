@@ -21,7 +21,7 @@ public static class LinuxSupport
     static string RedactCore(string value, string? home, bool omitSensitiveLines, int? writerDepth = null)
     {
         home ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        value = SquadReportClient.CleanControls(value);
+        value = CrashTriage.CleanLogText(value);
         home = SquadReportClient.CleanControls(home);
         value = SquadReportClient.ScrubCredentials(value, decodedString: writerDepth.HasValue, supportHome: home,
             wrappedScalar: writerDepth == 0);
@@ -87,6 +87,7 @@ public static class LinuxSupport
     {
         try
         {
+            FileSafety.RejectLinkedAncestors(Path.GetDirectoryName(Path.GetFullPath(path))!);
             FileSafety.RejectLink(path);
             using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             // Recording markers and script signatures require byte-exact UTF-8 reads.
@@ -112,6 +113,7 @@ public static class LinuxSupport
             int end = Math.Min(safe.Length, 2000);
             if (end > 0 && char.IsHighSurrogate(safe[end - 1])) end--;
             var history = ReadHistory(directory).Append(new Observation(DateTimeOffset.UtcNow, Redact(kind), safe[..end])).TakeLast(40).ToArray();
+            FileSafety.RejectLinkedAncestors(directory);
             Directory.CreateDirectory(directory);
             WritePrivate(path, JsonSerializer.Serialize(history, Json));
         }
@@ -123,9 +125,8 @@ public static class LinuxSupport
         var path = Path.Combine(directory, "linux-history.json");
         try
         {
-            FileSafety.RejectLink(path);
-            if (!File.Exists(path) || new FileInfo(path).Length > 256 * 1024) return Array.Empty<Observation>();
-            return (JsonSerializer.Deserialize<List<Observation>>(File.ReadAllText(path)) ?? new()).Where(x => x is not null).TakeLast(40).ToArray();
+            return CrashTriage.ReadHistory<Observation>(path, 256 * 1024)
+                .Where(x => x is not null).TakeLast(40).ToArray();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException or InvalidDataException) { return Array.Empty<Observation>(); }
     }
@@ -168,7 +169,7 @@ public static class LinuxSupport
     {
         try { return Selection(gameDir, settings); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
-        { return new { Unavailable = ex.Message }; }
+        { return new { Unavailable = ex.GetType().Name }; }
     }
 
     internal static string RedactJsonDocument(string content, string? home)
@@ -231,7 +232,7 @@ public static class LinuxSupport
         var config = configDirectory ?? PlatformPaths.ConfigDirectory;
         output ??= Path.Combine(config, "reports", $"clonedivers-linux-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.zip");
         output = Path.GetFullPath(output);
-        FileSafety.RejectLink(Path.GetDirectoryName(output)!); FileSafety.RejectLink(output);
+        FileSafety.RejectLinkedAncestors(Path.GetDirectoryName(output)!); FileSafety.RejectLink(output);
         Directory.CreateDirectory(Path.GetDirectoryName(output)!);
         using (var stream = new FileStream(output, FileMode.CreateNew, FileAccess.Write))
         {
@@ -300,7 +301,7 @@ public static class LinuxSupport
             }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
-            { Add("collection-note.txt", "Some session files were unavailable: " + ex.Message); }
+            { Add("collection-note.txt", "Some session files were unavailable: " + ex.GetType().Name); }
             Add("README.txt", "Support report saved locally. Log excerpts are size-limited and redacted on a best-effort basis. Review before sharing. Missing metrics or a missing Proton log mean they were unavailable; they are not evidence of a successful capture. Full recordings remain in the game's mods_diagnostics/sessions folder.");
         }
         return output;
@@ -308,7 +309,7 @@ public static class LinuxSupport
 
     internal static void WritePrivate(string path, string text)
     {
-        FileSafety.RejectLink(Path.GetDirectoryName(path)!); FileSafety.RejectLink(path);
+        FileSafety.RejectLinkedAncestors(Path.GetDirectoryName(path)!); FileSafety.RejectLink(path);
         var temporary = FileSafety.Child(Path.GetDirectoryName(path)!, Guid.NewGuid().ToString("N") + ".tmp");
         try
         {
