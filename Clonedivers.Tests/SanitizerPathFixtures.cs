@@ -536,6 +536,16 @@ internal static class SanitizerControlFixtures
             yield return ($"--format\u001b {argument} ready", expected, expected);
         }
         yield return ("--oauth2\u001b B-" + string.Concat(Enumerable.Repeat("client-", 256)) + "secret SampleVal", secret, secret);
+        foreach (string qualifier in new[] { "se\u001b Bcret", "s\u001b 7ec\u001b Cret", "se\u034F\u001b Bcr\u001b7et",
+                     "oauth2-client-se\u001b Bcret", "oauth2\u001b B-se\u001b Ccret" })
+        foreach (string suffix in new[] { "-token", "_secret", ".password", "-client-secret", "-to\u001b Cken" })
+        {
+            yield return ($"--{qualifier}\u001b B{suffix} SampleVal", secret, secret);
+            yield return ($"--{qualifier}\u001b B{suffix}=SampleVal", secret, secret);
+        }
+        yield return ("--se\u001b Bcret\u001b SampleVal", secret, secret);
+        foreach (string separator in new[] { "-", "_", "." })
+            yield return ($"--se\u001b Bcret\u001b B{separator}SampleVal", secret, secret);
         foreach (string split in new[] { "oauth2\u001b B_secret", "oauth2\u001b B-token", "OAUTH2\u001b B_\u001b7secret",
                      "oauth2\u001b B\u001b7_secret", "clien\u001bt\u001b B-secret", "client\u001b B\u001b_secret",
                      "client\u001b B-\u001b7secret", "client\u001b B_\u001bM\u001b7secret",

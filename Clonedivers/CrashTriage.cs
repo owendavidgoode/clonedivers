@@ -83,7 +83,7 @@ public static class CrashTriage
             if (b is >= 32 and <= 126)
             {
                 separator |= b is 32 or (byte)'_';
-                if (++run >= 8 && (separator || !alignedBreak)) return true;
+                if (++run >= 8 && (afterBreak || separator || !alignedBreak)) return true;
             }
             else
             {
@@ -92,6 +92,26 @@ public static class CrashTriage
             }
         }
         return false;
+    }
+
+    // A low-byte LF (上) can start two apparent ASCII words inside a CJK
+    // line. Require consecutive CJK units up to a real line boundary, not
+    // just a sample-wide count of English letters in the high byte lane.
+    static int CjkLineEnd(ReadOnlySpan<byte> sample, int low)
+    {
+        int run = 0, end = 0;
+        for (int i = 0; i + 1 < sample.Length; i += 2)
+        {
+            byte lo = sample[i + low], hi = sample[i + 1 - low];
+            if (hi is >= 0x4e and <= 0x9f)
+            {
+                if (run > 0 || lo is 10 or 13) run++;
+                continue;
+            }
+            if (run >= 3 && hi == 0 && lo is 10 or 13) end = i + 2;
+            run = 0;
+        }
+        return run >= 3 ? sample.Length : end;
     }
 
     static Encoding LogEncoding(FileStream file, long length, out int bom)
@@ -140,6 +160,10 @@ public static class CrashTriage
                 if (b == 0 && a is 10 or 13) leBreaks++;
                 if (a == 0 && b is 10 or 13) beBreaks++;
             }
+            if (leBreaks > 0 && leEmbeddedBreaks > 0 && leCjk > beCjk)
+                leLineEnd = Math.Max(leLineEnd, CjkLineEnd(head, 0));
+            if (beBreaks > 0 && beEmbeddedBreaks > 0 && beCjk > leCjk)
+                beLineEnd = Math.Max(beLineEnd, CjkLineEnd(head, 1));
             // Trust a printable UTF-8 tail over a NUL-interleaved header. A
             // consistent page-zero run after a UTF-16 newline likewise wins
             // over ASCII-looking header bytes (including spaces in 张).
@@ -262,8 +286,8 @@ public static class CrashTriage
     const string GraphicsIncident = @"\b(?:crash(?:es)?|faults?|hung|oom|" + MemoryFailure + @")\b" + NotFeature;
     // Suppress only the absent incident, not independent evidence in the same
     // line. In particular a zero counter must not hide a later device error.
-    const string IncidentNoun = @"(?:crash(?:es)?(?:[ \t-]+(?:dumps?|reports?))?|(?:page[ \t-]+)?faults?|hangs?|oom)";
-    const string IncidentName = "(?:" + IncidentNoun + "|PageFaultVA|hung|" + MemoryFailure + "|" +
+    const string IncidentNoun = @"(?:crash(?:es)?(?:[ \t-]+(?:dumps?|reports?))?|(?:page[ \t-]+)?faults?|hangs?)";
+    const string IncidentName = "(?:" + IncidentNoun + "|PageFaultVA|hung|oom|" + MemoryFailure + "|" +
         VideoMemoryFailure + "|" + DeviceFailure + "|" + GraphicsError + "|" + AllocationError + @"|failed|removed)(?:[ \t]+errors?)?";
     // In "GPU 0 crash", 0 identifies hardware. In "GPU: 0 crashes" it counts events.
     const string IndexPrefix = @"\b(?:gpu|adapter|device|card|node|queue|engine|display|index|slot|id)[ \t]+#?";
@@ -283,7 +307,10 @@ public static class CrashTriage
     // or an incident with its own predicate starts independent evidence.
     const string ListedNoun = IncidentQualifier + IncidentNoun + @"\b" +
         @"(?=" + IncidentSeparator + "|" + StatusEnd + ")";
-    const string JoinedNoun = "(?>" + QualifiedIncident + @")(?![ \t]+(?:count|total|events?)\b|[ \t]*[:=])";
+    // A named predicate with its own value is a separate field even after
+    // a conjunction. NegativePredicate handles its value independently.
+    const string JoinedNoun = "(?>" + QualifiedIncident + @")(?![ \t]+(?:count|total|events?)\b|(?:[ \t]+" +
+        IncidentVerb + @")?[ \t]*[:=])";
     // Read outwards from the negation so a long affirmative list is not
     // scanned again at every noun. An intervening verb ends the list.
     static readonly Regex NegativePrefix = new(

@@ -3529,6 +3529,7 @@ public sealed class SquadReportClient
         Span<int> states = stackalloc int[SuffixStateSize];
         states.Fill(-1);
         int used = 0, pending = 0, raw = 0;
+        int savedBoundary = -1, savedMatch = -1;
         while (true)
         {
             int gap = word[raw..].IndexOf("\x1B ");
@@ -3549,10 +3550,13 @@ public sealed class SquadReportClient
 
             int tail = match >= 0 ? SkipOptionEscapes(word, boundary) : boundary;
             // A qualifier can itself be a credential ("--secret ESC B-token").
-            // Give the next fragment a chance to complete the compound name.
+            // The qualifier may itself span designations. Check the whole
+            // pending component before treating the next fragment as a value.
             if (match >= 0 && option && tail < word.Length && word[tail] is '-' or '_' or '.' &&
-                QualifierStart(word[raw..boundary], buffer) >= 0)
+                QualifierStart(word[pending..boundary], buffer) >= 0)
             {
+                savedBoundary = boundary;
+                savedMatch = match;
                 states.Fill(-1);
                 match = -1;
             }
@@ -3562,6 +3566,15 @@ public sealed class SquadReportClient
                 // Drop trailing designations only when an assignment, JSON
                 // property boundary or separate CLI argument follows them.
                 bool last = gap < 0 || (tail == word.Length && (assignment || (option && hasArgument)));
+                // If the compound option did not materialize, the text after
+                // the last complete key is its argument. Replay it separately.
+                if (savedBoundary >= 0 && last && (match < 0 || !(assignment || hasArgument)))
+                {
+                    boundary = savedBoundary;
+                    match = savedMatch;
+                    last = false;
+                }
+                savedBoundary = -1;
                 bool key = match >= 0 && (last ? assignment || (option && hasArgument) : option);
                 if (key && marked)
                 {

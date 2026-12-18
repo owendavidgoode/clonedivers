@@ -310,6 +310,10 @@ static class SupportCollectionDiagnosticsTests
             "GPU: crash or DRED page fault not detected", "GPU: crash, hang, or GPU page fault count: 0",
             "GPU: crash, page fault count: 0", "GPU: device removed: false, crash not detected",
             "GPU: device removed or page fault not detected", "DRED: crash or device hung not detected",
+            "GPU: OOM: false, crash dump: none", "GPU: no OOM, crash dump: none",
+            "GPU: OOM or page fault not detected", "GPU: OOM count: 0",
+            "GPU: no crash and DRED page fault detected=false", "GPU: no crash and page fault found: 0",
+            "GPU: no crash, hang, or page fault observed: no",
             "GPU crash report available", "DX12: GPU crash reporting supported", "DX12: using default adapter" })
         {
             File.WriteAllText(console, config);
@@ -348,6 +352,13 @@ static class SupportCollectionDiagnosticsTests
             check(CrashTriage.ReadBoundedModloaderEvidence(folder).SequenceEqual(new[] { header.Replace("\0", ""), "DXGI_ERROR_DEVICE_HUNG" }),
                 "UTF-8 line boundaries survive localized text and NULs " + header.Length);
         }
+        foreach (string failure in new[] { "out of video memory", "PageFaultVA", "WARNING: GPU crash detected" })
+        {
+            File.WriteAllBytes(log, Encoding.UTF8.GetBytes("INFO\n" + failure + "\n\0"));
+            check(CrashTriage.ReadBoundedModloaderEvidence(folder).SequenceEqual(new[] { "INFO", failure }) &&
+                CrashTriage.AnalyzeLastSession(root, null).Kind == CrashKind.OutOfVram,
+                "Trailing NUL after UTF-8 newline keeps graphics evidence " + failure);
+        }
         foreach (string first in new[] { "OK\0\n", "OK\n\0", "OK\0\r\n", "OK\0\nOK\0\nOK\0\nOK\0\n" })
         {
             File.WriteAllBytes(log, Encoding.UTF8.GetBytes(first + "GPU crash detected"));
@@ -383,7 +394,7 @@ static class SupportCollectionDiagnosticsTests
         }
         foreach (var encoding in new Encoding[] { new UnicodeEncoding(false, false), new UnicodeEncoding(true, false) })
         {
-            foreach (string header in new[] { "上海张三", "上海张三上海张三", "上海张三\r", "上海张三\n上海市" })
+            foreach (string header in new[] { "上海张三", "上海张三上海张三", "上海张三\r", "上海张三\n上海市", "上海张三丰" })
             foreach (int pad in new[] { 0, 40000 })
             {
                 string prefix = pad == 0 ? "" : new string('界', pad) + "\n";
@@ -397,7 +408,10 @@ static class SupportCollectionDiagnosticsTests
             foreach (string sample in new[] { "上海市\n上海市\nOK", "上海市\n東京都\n", "上海市", "上海市OK",
                          "上海\n上海\nOK", "上海市\n上海市\n", "東京都", "café", "Done", "上海张三\nOK",
                          "上海市\r\n上海市\r\nOK", "上海市\nGPU crash detected", "東京都\n上海市",
-                         "ABCDE\nGPU OOM", "上海张三\nGPU OOM", "ABCDE\n上海市\nOK" })
+                         "ABCDE\nGPU OOM", "上海张三\nGPU OOM", "ABCDE\n上海市\nOK",
+                         "上海张三丰\nOK", "上海张三丰\r\nOK", "上海张三丰\nX", "上海张三丰\n",
+                         "上海张三丰\n上海市", "上海张三丰\n上海张三丰\nOK", "ABCDE\n上海张三丰\nOK",
+                         "上海市\n上海张三丰", "ABCDE\n上海张三丰" })
             {
                 File.WriteAllBytes(log, encoding.GetBytes(sample));
                 check(CrashTriage.ReadBoundedModloaderEvidence(folder).SequenceEqual(
@@ -424,14 +438,23 @@ static class SupportCollectionDiagnosticsTests
                 CrashTriage.AnalyzeLastSession(root, null).Kind == CrashKind.OutOfVram,
                 "BOM-less Latin-1 UTF-16 retains text and GPU diagnosis " + encoding.WebName);
         }
-        foreach (string evidence in new[] { "DXGI_ERROR_DEVICE_HUNG", "DXGI_ERROR_DEVICE_REMOVED", "0x887A0005",
+        foreach (string evidence in new[] { "DXGI_ERROR_DEVICE_HUNG", "DXGI_ERROR_DEVICE_REMOVED", "0x887A0005", "OOM",
                      "device removed", "out of video memory", "PageFaultVA", "E_OUTOFMEMORY", "GPU crash detected" })
-        foreach (string absent in new[] { "page fault count: 0", "crash not detected", "hang or page fault: none" })
+        foreach (string absent in new[] { "page fault count: 0", "crash not detected", "hang or page fault: none",
+                     "crash dump: none", "crash report=false" })
         {
             string line = $"GPU: {evidence}, {absent}";
             File.WriteAllText(log, line);
             check(CrashTriage.AnalyzeLastSession(root, null).Kind == CrashKind.OutOfVram,
                 "Independent GPU evidence survives a trailing negative status " + line);
+        }
+        foreach (string join in new[] { " and ", ", and ", " or ", ", " })
+        foreach (string status in new[] { "detected=true", "found : yes", "observed=1", "reported: true", "count: 2" })
+        {
+            string line = $"GPU: no crash{join}DRED page fault {status}";
+            File.WriteAllText(log, line);
+            check(CrashTriage.AnalyzeLastSession(root, null).Kind == CrashKind.OutOfVram,
+                "Explicit affirmative GPU status survives a preceding negative " + line);
         }
         foreach (string fault in new[] { "GPU: no out of memory errors; DXGI_ERROR_DEVICE_HUNG", "GPU: out of memory",
             "GPU crash detected, page fault not detected", "GPU crash detected, no dump",
