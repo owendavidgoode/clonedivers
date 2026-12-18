@@ -111,7 +111,7 @@ public static class CrashTriage
 
             // A later candidate (e.g. LF + "exiting") cannot erase an
             // earlier printable line. Check each intervening span once.
-            if (HasAsciiLine(sample[end..start], alignedBreak: true) || HasAsciiWords(sample[start..i])) break;
+            if (HasAsciiLine(sample[end..start], alignedBreak: true) || HasLogEvidence(sample[start..i])) break;
             end = atEnd ? sample.Length : i + 2;
         }
         return end;
@@ -140,30 +140,19 @@ public static class CrashTriage
         return false;
     }
 
-    static bool HasAsciiWords(ReadOnlySpan<byte> sample, bool allowLeadingLabel = false)
+    static readonly Regex LogLevel = new(@"\b(?:trace|debug|info|notice|warn(?:ing)?|error|fatal|critical)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    static bool HasLogEvidence(ReadOnlySpan<byte> sample)
     {
-        // Count complete words, including diagnostic fields like gpu:oom.
-        // Punctuation within a field can be a low byte of a CJK character.
-        int start = 0, words = 0;
-        for (int i = 0; i <= sample.Length; i++)
-        {
-            byte b = i < sample.Length ? sample[i] : (byte)0;
-            if (b is not (0 or 9 or 10 or 13 or 32 or (byte)':' or (byte)'=')) continue;
-            bool word = i - start >= 2;
-            for (int j = start; word && j < i; j++)
-                word = char.IsAsciiLetter((char)sample[j]);
-            if (word && ++words == 2) return true;
-            if (b is 0 or 10 or 13)
-            {
-                // Only a terminal ASCII-only sample can carry a label
-                // across a line break. With an aligned suffix, require two
-                // fields on the same line since LF may be the low byte of 上.
-                words = allowLeadingLabel && b != 0 && word ? 1 : 0;
-                allowLeadingLabel = false;
-            }
-            start = i + 1;
-        }
-        return false;
+        // In an otherwise consistent CJK line, even two ASCII-looking
+        // fields can be accidental (上海为界 reads as LF + "Nwm:NLu").
+        // Break the tie with log syntax, including bracketed GPU labels.
+        // Keep NULs intact so the UTF-16 suffix cannot supply a match.
+        Span<char> buffer = stackalloc char[sample.Length]; // at most 512 bytes of input
+        var text = buffer[..Encoding.UTF8.GetChars(sample, buffer)];
+        return LogLevel.IsMatch(text) || VramFaultPattern.IsMatch(text) ||
+            RelevantDiagnosticRegex.IsMatch(text) || ModMismatchPattern.IsMatch(text);
     }
 
     static Encoding LogEncoding(FileStream file, long length, out int bom)
@@ -219,7 +208,7 @@ public static class CrashTriage
             bool beTail = beEmbeddedBreaks > 0 && odd == 0 && beCjk + even == pairs && HasPageZeroTail(head, 1);
             if (leTail || beTail)
             {
-                if (utf8 && HasAsciiWords(head)) return Encoding.UTF8;
+                if (utf8 && HasLogEvidence(head)) return Encoding.UTF8;
                 return leTail ? Encoding.Unicode : Encoding.BigEndianUnicode;
             }
 
@@ -231,7 +220,7 @@ public static class CrashTriage
             if (length - file.Position <= 1 && IsNulPaddedAscii(head))
             {
                 if (leBreaks == 1 && leEmbeddedBreaks > 0 && leCjk >= 2 && leCjk == pairs - 1 &&
-                    !HasAsciiWords(head.Trim((byte)0), allowLeadingLabel: true))
+                    !HasLogEvidence(head))
                     return Encoding.Unicode;
                 return Encoding.UTF8;
             }
@@ -384,12 +373,12 @@ public static class CrashTriage
         @"\b(?:,[ \t]*|[ \t]+)" + Coordination + ")" + IncidentQualifier + ")*" + IncidentName;
     // After a bare comma only continue a list of nouns. A diagnostic code
     // or an incident with its own predicate starts independent evidence.
-    const string ListedNoun = IncidentQualifier + IncidentNoun + @"\b" +
+    const string ListedNoun = IncidentQualifier + IncidentNoun + @"\b(?!" + StatusField + ")" +
         @"(?=" + IncidentSeparator + "|" + StatusEnd + ")";
     // A named predicate with its own value is a separate field even after
     // a conjunction. NegativePredicate handles its value independently.
     const string CountLabel = @"(?:count|total|events?)";
-    const string StatusField = @"[ \t]*(?:\([ \t]*" + CountLabel + @"[ \t]*)?[:=]";
+    const string StatusField = @"[ \t]*(?:[(,][ \t]*" + CountLabel + @"[ \t]*)?[:=]";
     const string JoinedNoun = "(?>" + QualifiedIncident + @")(?![ \t]+" + CountLabel + @"\b|(?:[ \t]+" +
         Predicate + ")?" + StatusField + ")";
     // "or/nor" closes a shared negative list, including standalone codes

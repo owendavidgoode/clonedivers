@@ -37,6 +37,7 @@ internal static class CrashTriageTests
         }
         foreach (string text in new[] { "INFO\ngpu oom\nexiting\n", "INFO\ngpu oom\n", "INFO\nexiting\n",
                      "\ngpu:oom\n", "\ngpu=oom\n", "\ngpu:oom\nexiting\n",
+                     "\n[gpu] oom\n", "\n[gpu]:oom\n", "\n(gpu) oom\n", "\ngpu [oom]\n",
                      "\ngpu oom\n", "INFO\ngpu:oom\nexiting\n", "INFO\ngpu\toom\nexiting\n" })
         foreach (int leading in new[] { 0, 1, 2, 512 })
         foreach (int trailing in new[] { 1, 2, 3 })
@@ -45,7 +46,8 @@ internal static class CrashTriageTests
             CheckLog(bytes, text.Split('\n', StringSplitOptions.RemoveEmptyEntries), text.Contains("gpu"),
                 $"UTF-8 {JsonSerializer.Serialize(text)} between {leading} and {trailing} NULs");
         }
-        foreach (string header in new[] { "INFO\ngpu oom", "INFO\ngpu:oom", "\ngpu oom", "\ngpu:oom" })
+        foreach (string header in new[] { "INFO\ngpu oom", "INFO\ngpu:oom", "\ngpu oom", "\ngpu:oom",
+                     "\n[gpu] oom", "\n[gpu]:oom" })
         foreach (string trailer in new[] { "X", "OK", "Done", "exiting\n" })
         {
             var bytes = Encoding.UTF8.GetBytes(header + "\n\0").Concat(Encoding.Unicode.GetBytes(trailer)).ToArray();
@@ -64,7 +66,8 @@ internal static class CrashTriageTests
             CheckLog(Encoding.UTF8.GetBytes(header + "\ngpu oom" + footer), ["ABCD", "gpu oom"], true,
                 $"UTF-8 follows aligned header {JsonSerializer.Serialize(header + footer)}");
         foreach (var encoding in new[] { new UnicodeEncoding(false, false), new UnicodeEncoding(true, false) })
-        foreach (string header in new[] { "上海大学", "上海张大学", "上海大学\n上海大学", "在上海大学", "界界上故故上" })
+        foreach (string header in new[] { "上海大学", "上海张大学", "上海大学\n上海大学", "在上海大学", "界界上故故上",
+                     "上海为界", "上海张界", "上海为海", "上海为界\n上海为界" })
         foreach (string ending in new[] { "\nOK", "\nX", "\r\nOK\r\n", "\nGPU OOM" })
         {
             string text = header + ending;
@@ -73,6 +76,7 @@ internal static class CrashTriageTests
         }
         foreach (var encoding in new[] { new UnicodeEncoding(false, false), new UnicodeEncoding(true, false) })
         foreach (string text in new[] { "上海张三丰\nOK", "上海市\n上海市\nOK", "上海张三丰\n", "上海市\n上海市\n",
+                     "上海为界\n", "上海为界\r\n", "上海为界\n上海市\nOK",
                      "上海大学\n", "上海大学\r\n", "上海大学\n上海市\nOK",
                      "上海\n", "上海\r\n", "上海\nOK", "上海\nGPU OOM", "上海上海\n",
                      "在上海\n", "在上海\r\n", "在上海\nOK", "在上海\nGPU OOM", "在上海张三丰\n",
@@ -94,7 +98,22 @@ internal static class CrashTriageTests
             CheckIncident(line + " (count: 0); DXGI_ERROR_DEVICE_HUNG", true);
             CheckIncident($"GPU: no crash{separator}DRED page faults (count: 0)", false);
             CheckIncident($"GPU: no crash{separator}DRED page faults (count: 3)", true);
+            foreach (string field in new[] { ", count=", ",count: ", " ,\ttotal = ", ", events:" })
+            {
+                CheckIncident(line + field + "2", true);
+                CheckIncident(line + field + "0", false);
+                CheckIncident(line + field + "0; DXGI_ERROR_DEVICE_HUNG", true);
+                CheckIncident($"GPU: no crash{separator}DRED page faults{field}2", true);
+                CheckIncident($"GPU: no crash{separator}DRED page faults{field}0", false);
+            }
         }
+        CheckIncident("GPU: no crash, page faults, count=2", true);
+        CheckIncident("GPU: no crash, page faults, count=0", false);
+        CheckIncident("GPU: no crashes, hangs, and page faults were detected, count=2", true);
+        CheckIncident("GPU: no crashes, hangs, and page faults were detected, count=0", false);
+        CheckIncident("GPU: no crash and DRED page faults were detected, no dump available", false);
+        CheckIncident("GPU: crash detected, no dump available", true);
+        CheckIncident("GPU: crash detected, page faults, count=0", true);
         CheckIncident("GPU: no crash, and DRED page faults were detected", true);
         CheckIncident("GPU: no crash, and GPU crashes were reported in the driver", true);
         CheckIncident("GPU: no crashes and page faults were detected during this session.", false);
