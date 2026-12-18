@@ -318,6 +318,45 @@ internal static class CrashTriageTests
             CheckIncident($"DXGI: GPU hang recovery enabled{separator}buffer map succeeded; login failed", false);
         }
 
+        foreach (string verb in new[] { "found", "detected", "observed", "reported", "recorded", "saw" })
+        {
+            string prefix = $"GPU hang monitor {verb} no issues";
+            CheckIncident(prefix + " and GPU crashes were recorded", true);
+            CheckIncident(prefix + " and DRED page faults were detected", true);
+            CheckIncident(prefix + " and GPU crashes were not recorded", false);
+            CheckIncident(prefix + " and GPU crashes were recorded count=0", false);
+            CheckIncident(prefix + " and failures", false);
+            CheckIncident(prefix + " or hangs", false);
+        }
+        CheckIncident("GPU hang monitor found no hangs and GPU crashes were recorded", true);
+        CheckIncident("GPU hang monitor: no issues and hangs were detected", false);
+        CheckIncident("GPU hang monitor found no issues, hangs, or failures", false);
+        foreach (string method in new[] { "ExecuteLogin", "MapDownload", "SignalR", "UnmapDrive", "Presentation",
+                     "ResizePhoto", "CheckFeatureSupportLogin", "OpenSharedHandleDownload", "CreateDeviceLogin",
+                     "EnumAdaptersCache", "CreateCommandAllocatorBackup", "ExecuteCommandListsDownload" })
+        {
+            CheckIncident($"DXGI: GPU hang recovery enabled; {method} failed", false);
+            CheckIncident($"DX12: hang recovery enabled, {method}(user) failed; DXGI_ERROR_DEVICE_REMOVED", true);
+        }
+        foreach (string method in new[] { "ExecuteCommandLists", "ExecuteIndirect", "ExecuteBundle", "ExecuteMetaCommand",
+                     "Map", "Unmap", "Signal", "Present1", "ResizeBuffers1", "ResizeTarget", "OpenSharedHandleByName",
+                     "EnumAdapterByGpuPreference", "CreateCommandQueue1", "CreateCommandSignature", "CreatePipelineLibrary" })
+            CheckIncident($"DXGI: GPU hang recovery enabled; {method} failed", true);
+
+        foreach (string separator in new[] { ", ", ",", ",\t", " " })
+        foreach (string counter in new[] { "errors=0", "errors=2", "timeouts=0", "adapter.id=0" })
+        {
+            CheckIncident($"GPU hang recovery {counter}{separator}failures=1", true);
+            CheckIncident($"GPU hang recovery failures=1{separator}{counter}", true);
+            CheckIncident($"GPU hang recovery {counter}{separator}failures=0", false);
+        }
+        CheckIncident("GPU hang recovery errors=0, timeouts=0, failures=2", true);
+        CheckIncident("GPU hang recovery errors=0, failures: 1", true);
+        CheckIncident("GPU hang recovery errors=0, failures: 0", false);
+        CheckIncident("GPU hang recovery errors=0, login failed", false);
+        CheckIncident("GPU hang recovery errors=0, login failures=1", false);
+        CheckIncident("GPU hang recovery errors=0, login=failed", false);
+
         // A field or index owns its zero even when the next token is an incident.
         foreach (string field in new[] { "adapter=0", "adapter: 0", "gpu=0", "device=#0", "card-0", "node : 0",
                      "queue 0", "engine #0", "display-0", "slot=0", "index: 0", "id=0", "code=0", "rc = 00",

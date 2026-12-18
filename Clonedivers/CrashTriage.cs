@@ -367,9 +367,13 @@ public static class CrashTriage
     const string HangMechanism = @"[ \t-]+(?:(?:recover|polic)(?:y|ies)|" +
         @"(?:timeout|monitor(?:ing)?|watchdog|prevention|protection|threshold|limit|interval|check)s?)\b";
     const string HangSubject = @"\bhangs?" + HangMechanism;
+    // Only cross commas within a counter list. Removed zero-valued fields
+    // can leave adjacent commas when HasIncident checks the remaining text.
+    const string CounterSeparator = @",(?=[ \t]*(?:,|failures?\b" + StatusField +
+        @"|[a-z_][a-z0-9_.-]*[ \t]*[:=][ \t]*[0-9]+[ \t]*,))";
     // Keep periods inside decimals and dotted field names, not sentence breaks.
     // In "0 failures were detected" the count governs the whole observation.
-    const string HangFailure = HangSubject + @"(?:[^.,;|!?\r\n]|\.(?=\d)|(?<=\w)\.(?=[a-z_])){0,80}?\b" +
+    const string HangFailure = HangSubject + @"(?:[^.,;|!?\r\n]|\.(?=\d)|(?<=\w)\.(?=[a-z_])|" + CounterSeparator + @"){0,80}?\b" +
         @"(?<!(?:\b(?:no|not|never|without|zero)|n['’]t)[ \t]+(?:been[ \t]+)?)" +
         @"(?:(?<!\b" + ZeroCount + @")failures?|(?<!\bfailures?[ \t]+" + Auxiliary + @")(?:detected|occurred)|" +
         @"failed|expired|timed[ \t-]+out|exceeded|triggered|tripped|elapsed|unresponsive|aborted)\b" +
@@ -387,7 +391,7 @@ public static class CrashTriage
     const string IncidentName = IncidentType + @"(?:[ \t]+errors?)?";
     const string IndexPrefix = @"\b(?:gpu|adapter|device|card|node|queue|engine|display|index|slot|id)" + IndexSeparator;
     const string ObservationVerb = @"(?:detected|found|observed|recorded|reported)";
-    const string ActiveObservation = @"(?:(?:" + ObservationVerb + @"|saw)[ \t]+)?";
+    const string ActiveObservation = "(?:" + ObservationVerb + @"|saw)[ \t]+";
     const string IncidentVerb = "(?:" + ObservationVerb + "|present|occurred|seen)";
     const string PredicateVerb = "(?:" + IncidentVerb + "|" + CaptureVerb + ")";
     const string Predicate = Auxiliary + PredicateVerb;
@@ -448,8 +452,11 @@ public static class CrashTriage
     // Remove the observation verb with its empty result in either word order.
     // Otherwise "watchdog detected no hangs" leaves "watchdog detected".
     const string AbsentCount = @"(?:(?:no|none|zero)[ \t]+" + QualifiedIncident + "|" + ZeroIncidents + ")";
-    const string AbsentList = "(?:" + ActiveObservation + AbsentCount + @"|(?:without|not|never|neither)[ \t]+" +
-        QualifiedIncident + ")(?:" + ClosedList + "|" + NounSeries + "|" + SharedPair + ")?(?:" +
+    // "Found no issues" already has a verb. A following "and ... were
+    // recorded" starts a separate report, unlike "no issues and hangs were recorded".
+    const string AbsentSubject = "(?:" + AbsentCount + @"|(?:without|not|never|neither)[ \t]+" +
+        QualifiedIncident + ")(?:" + NounSeries + "|" + SharedPair + ")?";
+    const string AbsentList = "(?:" + ActiveObservation + AbsentCount + "|" + AbsentSubject + ")(?:" + ClosedList + ")?(?:" +
         Alternative + "|" + AdditionalIncident + @"|(?<!\b" + ResultNoun + @"),[ \t]*" + ListedNoun +
         @")*(?:[ \t]+" + Auxiliary + IncidentVerb + @"\b)?";
     // Read outwards from the negation so a long affirmative list is not
@@ -460,7 +467,7 @@ public static class CrashTriage
     const string AbsentPredicate = @"(?:(?:[ \t]+" + Predicate + ")?" + NegativeStatus + "|" +
         @"(?:[ \t]+" + CountLabel + @")?(?:(?:[ \t]*[:=-][ \t]*|[ \t]+)(?:" + NegatedVerb + "|" + NegativeValue +
         @")|[ \t]*,[ \t]*(?:" + NegatedVerb + StatusEnd + "|" + NegativeValue + @")))\b";
-    static readonly Regex NegativePredicate = new(@"\b" + ActiveObservation + PredicateSubject + @"\b" + AbsentPredicate,
+    static readonly Regex NegativePredicate = new(@"\b(?:" + ActiveObservation + ")?" + PredicateSubject + @"\b" + AbsentPredicate,
         RegexOptions.RightToLeft | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     static string WithoutAbsentIncidents(string text) =>
@@ -477,8 +484,13 @@ public static class CrashTriage
     // in prose. Keep "failed" bound to that operation so login failures stay unrelated.
     const string GraphicsObject = @"(?:SwapChain|Adapter|Output|Factory|Buffer|Texture|Shader|View|Query|Fence|Heap|" +
         @"Resource|Pipeline|Device|Command|RootSignature)";
-    const string GraphicsMethod = @"(?:(?:Create|Get|Set|Enum|Open|Check)[a-z0-9_]{0,32}" + GraphicsObject +
-        @"|Present|Resize|Execute|Map|Unmap|Signal|MakeWindowAssociation|CheckFeatureSupport|OpenSharedHandle)[a-z0-9_]*";
+    // Match the operation through its last graphics noun or known API suffix.
+    // Only numeric interface versions can follow a complete method name.
+    const string GraphicsTarget = "(?:" + GraphicsObject + @"s?|SwapChainFor(?:Hwnd|CoreWindow|Composition(?:SurfaceHandle)?)|" +
+        @"AdapterBy(?:Luid|GpuPreference)|DeviceRemovedReason|Command(?:Queue|List|Allocator|Signature)|Pipeline(?:State|Library))";
+    const string GraphicsMethod = @"(?:(?:Create|Get|Set|Enum|Open|Check)[a-z0-9_]{0,32}" + GraphicsTarget +
+        @"|Present|Resize(?:Buffers|Target)|Execute(?:CommandLists|Indirect|Bundle|MetaCommand)|" +
+        @"Map|Unmap|Signal|MakeWindowAssociation|CheckFeatureSupport|OpenSharedHandle(?:ByName)?)[0-9]*\b";
     const string GraphicsCallFailure = @"\b" + GraphicsMethod + @"(?:[ \t]*\([^\r\n;|)]{0,80}\))?[ \t:]+failed";
     const string GraphicsClauseFailure = @"[,;|][ \t]*(?:" + GraphicsObject + @"|swap[ \t-]+chain|root[ \t-]+signature)" +
         @"(?:[ \t-]+(?:creation|allocation|initialization|setup|resize|map|upload|copy|compilation|submission|execution))?[ \t:]+failed";
