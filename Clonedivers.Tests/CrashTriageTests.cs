@@ -524,6 +524,64 @@ internal static class CrashTriageTests
         CheckIncident(reportPrefix + " then reported 1 timeout not detected", false);
         CheckIncident(reportPrefix + " then reported 1 timeout not detected; GPU crash detected", true);
 
+        foreach (string setting in new[] { "monitor configured with a timeout of 60 seconds",
+                     "watchdog using a timeout of 30s", "recovery has a timeout of 10s",
+                     "monitor set a timeout", "monitor with one timeout", "monitor: a timeout of 30s",
+                     "monitor: one timeout set to 10", "monitor: a timeout 500ms", "monitor: timeout=60s",
+                     "monitor: timeout: 60s", "monitor: timeout=60" })
+        {
+            CheckIncident("GPU hang " + setting, false);
+            CheckIncident("GPU hang " + setting + "; DXGI_ERROR_DEVICE_HUNG", true);
+        }
+        CheckIncident("GPU hang monitor detected a timeout", true);
+        CheckIncident("GPU hang monitor reported one timeout", true);
+        CheckIncident("GPU hang recovery error count=1", true);
+        CheckIncident("GPU hang recovery errors=1", true);
+        CheckIncident("GPU hang recovery errors=1, failures=0; DXGI_ERROR_DEVICE_HUNG", true);
+        CheckIncident("GPU hang recovery reported errors=1, failures=0", true);
+        CheckIncident("GPU hang monitor detected 0 errors, errors=1", true);
+        foreach (string noun in new[] { "timeout", "timeouts", "error", "errors" })
+        foreach (string field in new[] { " count=", " total: ", " events=", " (count=" })
+        {
+            string counter = "GPU hang monitor: " + noun + field;
+            string end = field.Contains('(') ? ")" : "";
+            CheckIncident(counter + "1" + end, true);
+            CheckIncident(counter + "0" + end, false);
+        }
+        foreach (string result in new[] { "1 error", "2 errors", "an error", "one error", "errors=1",
+                     "errors: 1", "error count=1", "timeout count=1" })
+        foreach (string tail in new[] { "", ", 0 failures" })
+        {
+            CheckIncident(reportPrefix + " then detected " + result + tail, true);
+            CheckIncident(reportPrefix + " then reported " + result + tail, true);
+            CheckIncident("GPU hang monitor: " + result + tail, true);
+        }
+        foreach (string result in new[] { "0 errors", "no errors", "errors=0", "error count=0", "an error-free session",
+                     "1 login error", "error count=0.5", "timeout count=0.5" })
+            CheckIncident(reportPrefix + " then reported " + result, false);
+
+        foreach (string state in new[] { "enabled", "disabled", "configured", "initialized", "active", "ready" })
+        {
+            string feature = "GPU hang recovery " + state + " and ";
+            CheckIncident(feature + "a failure to log in was reported", false);
+            CheckIncident(feature + "a failure was reported", false);
+            CheckIncident(feature + "1 error", false);
+            CheckIncident(feature + "failed", true);
+            CheckIncident(feature + "reported 1 error", true);
+        }
+        CheckIncident("GPU hang monitor detected 0 errors and 1 failure", true);
+        CheckIncident("GPU hang monitor: 0 errors and a failure", true);
+        CheckIncident("GPU hang monitor: 0 errors and a timeout", true);
+        CheckIncident("GPU hang recovery started and was aborted", true);
+        foreach (string action in new[] { "log in", "sign in", "authenticate", "connect", "reach", "resolve",
+                     "upload", "download", "sync", "fetch", "send" })
+            CheckIncident(reportPrefix + " and a failure to " + action + " was reported", false);
+        CheckIncident(reportPrefix + " and a failure was reported", false);
+        CheckIncident(reportPrefix + " and a failure on the server was reported", false);
+        CheckIncident("GPU hang monitor detected a failure to log in", false);
+        CheckIncident("GPU hang monitor detected a failure to log in; GPU crash detected", true);
+        CheckIncident(reportPrefix + " and a failure to recover the GPU", true);
+
         foreach (string join in new[] { ", or ", " or ", ", and ", " and " })
         foreach (string qualifier in new[] { "other", "any other", "other GPU" })
         {

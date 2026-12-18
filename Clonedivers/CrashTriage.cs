@@ -371,17 +371,33 @@ public static class CrashTriage
     const string CounterField = @"(?:[a-z_][a-z0-9_.-]*[ \t]*[:=][ \t]*[0-9]+|[0-9]+[ \t]+" + ResultNoun + ")";
     const string OutcomeJoin = @"(?:(?:and|but)[ \t]+(?:then[ \t]+)?|then[ \t]+)";
     const string CounterJoin = "(?:" + OutcomeJoin + @"|or[ \t]+)";
-    // Count timeout incidents, not a configured duration such as "timeout=60s".
-    const string TimeoutCount = "(?:" + CountPrefix + @"0*[1-9][0-9]*[ \t]+timeouts?\b|(?:a|one)[ \t]+timeout\b|" +
-        @"timeouts\b(?=" + StatusField + @"[ \t]*[0-9]+\b))";
-    const string HangCount = "(?:" + TimeoutCount + @"|failures?\b" + StatusField +
-        @"|[0-9]+[ \t]+failures?\b|(?:a|one)[ \t]+failure\b)";
+    const string PositiveCount = @"0*[1-9][0-9]*\b(?!\.[0-9])";
+    // A singular field needs an explicit count label. "timeout=60" is a setting.
+    const string CountedField = @"(?:s\b(?=" + StatusField + @"[ \t]*" + PositiveCount +
+        @")|\b(?=" + CountField + @"[ \t]*" + PositiveCount + "))";
+    const string TimeoutDuration = @"(?:(?:[ \t]+(?:of|set(?:[ \t]+to)?|at|is|was)\b|[ \t]*[:=])[ \t]*[0-9]|" +
+        @"[ \t]+[0-9]+(?:\.[0-9]+)?[ \t]*(?:ms|s|sec|m|min))";
+    const string TimeoutCount = "(?:timeout" + CountedField + @"|(?<!\b(?:with|set|setting|configure[ds]?|using|has|have)[ \t]+)(?:" +
+        CountPrefix + PositiveCount + @"[ \t]+timeouts?\b|(?:a|one)[ \t]+timeout\b)(?!" + TimeoutDuration + "))";
+    // A separate prose clause ("1 error, login failed") needs its own
+    // observation. Named counters can follow a comma directly.
+    const string ErrorCount = "(?:error" + CountedField + @"|(?<![,;][ \t]*)(?:" + CountPrefix + PositiveCount +
+        @"[ \t]+errors?\b|(?:an|one)[ \t]+error\b))";
+    const string UnrelatedAction = @"[ \t]+to[ \t]+(?:log[ \t]*in|sign[ \t]*in|authenticate|connect|reach|resolve|upload|download|sync|fetch|send)\b";
+    const string PassiveReport = @"(?:[ \t]+(?!(?:and|or|but|then)\b)[a-z0-9_-]+){0,4}[ \t]+" +
+        @"(?:was|were|is|are|has[ \t]+been|have[ \t]+been)[ \t]+" + ObservationVerb + @"\b";
+    const string HangCount = "(?:" + TimeoutCount + "|" + ErrorCount + @"|failures?\b" + StatusField +
+        @"|[0-9]+[ \t]+failures?\b|(?:a|one)[ \t]+failure\b)(?!" + UnrelatedAction + "|" + PassiveReport + ")";
     // Only continue the hang subject through verb modifiers. A new subject
     // ("then the network timed out") ends the report.
     const string VerbModifiers = @"(?>(?:(?:it|was|is|were|are|has|have|had|been|got|became|eventually|later|" +
         @"subsequently|immediately|soon|finally|unexpectedly|repeatedly|quickly|suddenly|still|already|again|ultimately|shortly)[ \t]+)*)";
     const string JoinedOutcome = OutcomeJoin + VerbModifiers + HangOutcome + @"\b";
-    const string JoinedCounter = CounterJoin + VerbModifiers + "(?:" + ActiveObservation + ")?";
+    // After an unrelated predicate such as "enabled", require a new
+    // observation. Empty observations may already have been stripped.
+    const string CounterContext = @"(?<=(?:[,;:]|" + HangSubject + "|" + CounterField + @")[ \t]*|" + CounterJoin + ")";
+    const string JoinedCounter = "(?:" + CounterJoin + VerbModifiers + ActiveObservation + "|" +
+        CounterContext + CounterJoin + VerbModifiers + ")";
     const string CounterTail = @"(?:[ \t]*[,;]|[ \t]+(?:" + JoinedCounter + HangCount + "|" + JoinedOutcome + "))";
     // Removing zero-valued observations can leave adjacent separators or
     // connectors ("then ... and 1 failure"). Each connector is checked in turn.
@@ -393,8 +409,9 @@ public static class CrashTriage
     // In "0 failures were detected" the count governs the whole observation.
     const string HangFailure = HangSubject + HangDetail + @"{0,80}?\b" +
         @"(?<!(?:\b(?:no|not|never|without|zero)|n['’]t)[ \t]+(?:been[ \t]+)?)" +
-        @"(?:(?<!\b" + ZeroCount + @")failures?|(?<!\bfailures?[ \t]+" + Auxiliary + @")(?:detected|occurred)|" +
-        TimeoutCount + "|" + HangOutcome + @")\b" +
+        @"(?:(?<!\b" + ZeroCount + @")failures?(?!" + UnrelatedAction + @")|(?<!\bfailures?[ \t]+" + Auxiliary + @")" +
+        @"(?:detected|occurred)(?!(?:[ \t]+(?:a|one|[0-9]+))?[ \t]+failures?" + UnrelatedAction + ")|" +
+        TimeoutCount + "|" + ErrorCount + "|" + HangOutcome + @")\b" +
         NotFeature + "(?!" + AbsentPredicate + ")";
     const string GraphicsIncident = @"\b(?:crash(?:es)?|faults?|hangs?(?!" + HangMechanism + @")|hung|oom|" +
         MemoryFailure + @")\b" + NotFeature;
@@ -470,8 +487,8 @@ public static class CrashTriage
     // A new qualified subject or a comma before "and" still separates clauses.
     const string SharedPair = @"[ \t]+and[ \t]+(?:" + JoinedNoun + @"(?=[ \t]+" + PluralAuxiliary + SharedObservation +
         ")|" + IncidentNoun + @"(?<=s)(?=[ \t]+" + SharedObservation + "))";
-    // "And failed" reports a new outcome, not another absent noun.
-    const string AdditionalIncident = And + @"(?!failed\b)" + JoinedNoun + @"(?![ \t]+" + Predicate + @"\b)";
+    // "0 errors and a failure" introduces a new count after the zero.
+    const string AdditionalIncident = And + @"(?!failed\b|a[ \t]+(?:failure|timeout)\b)" + JoinedNoun + @"(?![ \t]+" + Predicate + @"\b)";
     // The same final conjunction rules apply with or without a comma list.
     const string ListEnd = "(?:" + Alternative + "|" + AdditionalIncident + ")";
     const string ClosedList = @"(?:,[ \t]*" + JoinedNoun + ")+" + ListEnd;
@@ -479,6 +496,10 @@ public static class CrashTriage
     // Otherwise "watchdog detected no hangs" leaves "watchdog detected".
     const string EmptyObservation = "(?:" + ActiveObservation + @"nothing|nothing[ \t]+" + Auxiliary + IncidentVerb +
         "|(?:" + ActiveObservation + @")?(?:(?:an?|one)[ \t]+)?" + IncidentNoun + @"-free)\b";
+    // In a recovery summary, errors are inputs when the recovery itself
+    // reports zero failures. An explicit observation remains independent.
+    const string SuccessfulRecovery = @"(?<=\bhang[ \t-]+recovery[ \t]+)errors[ \t]*[:=][ \t]*[0-9]+" +
+        @"(?:[ \t]*,[ \t]*|[ \t]+)failures?\b" + NegativeStatus + @"\b";
     const string AbsentCount = @"(?:(?:no|none|zero|neither)[ \t]+" + QualifiedIncident + "|" + ZeroIncidents + ")";
     // "Found no issues" already has a verb. A following "and ... were
     // recorded" starts a separate report, unlike "no issues and hangs were recorded".
@@ -490,7 +511,7 @@ public static class CrashTriage
         @")*(?:[ \t]+" + Auxiliary + IncidentVerb + @"\b)?";
     // Read outwards from the negation so a long affirmative list is not
     // scanned again at every noun. An intervening verb ends the list.
-    static readonly Regex NegativePrefix = new(@"\b(?:" + EmptyObservation + "|" + AbsentList + ")",
+    static readonly Regex NegativePrefix = new(@"\b(?:" + EmptyObservation + "|" + SuccessfulRecovery + "|" + AbsentList + ")",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     // A predicate takes an explicit value. "detected, no dump" is affirmative.
     const string AbsentPredicate = @"(?:(?:[ \t]+" + Predicate + ")?" + NegativeStatus + "|" +
