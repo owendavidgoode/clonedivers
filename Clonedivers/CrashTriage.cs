@@ -143,10 +143,14 @@ public static class CrashTriage
     static readonly Regex LogLevel = new(@"\b(?:trace|debug|info|notice|warn(?:ing)?|error|fatal|critical)\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    // With just a trailing NUL, actual word spacing is stronger evidence
-    // than punctuation between printable bytes of CJK characters.
+    // When every pair also encodes CJK, even word spacing can be accidental:
+    // 上海传奇 reads as LF + "Nwm OGY", 上海嘉兴 as LF + "Nwm\tVtQ".
+    // Check casing from the start of the line, so a pair of capitalized
+    // fragments later in an otherwise mixed run cannot decide the encoding.
+    // Explicit diagnostic markers below are independent of this tie-breaker.
     static readonly Regex AsciiProse = new(
-        @"\b[A-Za-z]{2,}[ \t]+[A-Za-z]{2,}\b|\b[A-Za-z0-9]+(?:[ \t]+[A-Za-z0-9]+){2}\b",
+        @"(?:^|[\r\n\0])[ \t]*(?:[A-Za-z][a-z]+[ \t]+[A-Za-z][a-z]+|[A-Z]{2,}[ \t]+[A-Z]{2,}|" +
+        @"[A-Za-z0-9][a-z0-9]*(?:[ \t]+[A-Za-z0-9][a-z0-9]*){2}|[A-Z0-9]+(?:[ \t]+[A-Z0-9]+){2})\b",
         RegexOptions.CultureInvariant);
 
     static bool HasLogEvidence(ReadOnlySpan<byte> sample, bool paddedAscii = false)

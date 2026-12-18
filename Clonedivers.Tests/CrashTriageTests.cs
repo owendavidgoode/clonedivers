@@ -30,6 +30,20 @@ internal static class CrashTriageTests
                 $"Padded UTF-8 engine crash {line} before {JsonSerializer.Serialize(ending)}");
         }
         File.Delete(console);
+        // Both the CJK headers and ordinary NUL-terminated UTF-8 lines can
+        // look like printable ASCII words with a space or tab between them.
+        foreach (var encoding in new[] { Encoding.Unicode, Encoding.BigEndianUnicode })
+        foreach (string header in new[] { "上海传奇", "上海嘉兴", "上海传奇嘉兴", "上海传奇传奇", "在上海传奇" })
+        foreach (string ending in new[] { "\n", "\r\n", "\nOK", "\nGPU OOM" })
+        {
+            string text = header + ending;
+            CheckLog(encoding.GetBytes(text), text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries),
+                text.Contains("GPU"), $"BOM-less {encoding.WebName} word-like bytes {JsonSerializer.Serialize(text)}");
+        }
+        foreach (string line in new[] { "Now ready", "Now Ready", "now ready", "NOW RUN", "now\tready", "X Y OK" })
+            CheckLog(Encoding.UTF8.GetBytes("\n" + line + "\n\0"), [line], false,
+                $"Padded UTF-8 prose {JsonSerializer.Serialize(line)}");
+        CheckLog(Encoding.UTF8.GetBytes("\nGpu OOM\n\0"), ["Gpu OOM"], true, "Mixed-case GPU marker takes priority over prose");
         foreach (string line in new[] { "custom plugin failed", "all clear", "system tasks ready", "x y ok", "plugin unloaded",
                      "helldivers2.exe+0x626296", "c0000409", "freeze: thread blocked", "pasta required", "ALAMO041" })
         {
