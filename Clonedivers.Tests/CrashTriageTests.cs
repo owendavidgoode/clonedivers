@@ -444,6 +444,35 @@ internal static class CrashTriageTests
         CheckIncident("GPU hang monitor detected 0 errors then 2 timeouts, failures=1", true);
         CheckIncident("GPU hang monitor detected 0 errors then the network timed out; GPU crash detected", true);
 
+        const string recovery = "GPU hang recovery started ";
+        foreach (string continuation in new[] { "but eventually failed", "and was aborted", "and was eventually aborted",
+                     "but it failed", "then it suddenly became unresponsive", "and has unexpectedly been aborted",
+                     "but later timed out", "and then got aborted", "but it had already expired" })
+            CheckIncident(recovery + continuation, true);
+        foreach (string continuation in new[] { "and was not aborted", "and did not fail", "but it never failed",
+                     "but eventually login failed", "and then the network timed out", "and was aborted=false" })
+            CheckIncident(recovery + continuation, false);
+        CheckIncident("GPU hang recovery enabled, then login failed", false);
+        CheckIncident("GPU hang monitor started then the network timed out", false);
+        CheckIncident("GPU hang watchdog ready and auth failed", false);
+
+        const string reportPrefix = "GPU hang monitor detected 0 errors";
+        foreach (string join in new[] { " then ", ", then ", " and ", " but then " })
+        foreach (string verb in new[] { "detected", "found", "observed", "recorded", "reported", "saw" })
+        {
+            string prefix = reportPrefix + join;
+            CheckIncident(prefix + verb + " 1 failure", true);
+            CheckIncident(prefix + "later " + verb + " failures=1", true);
+            CheckIncident(prefix + verb + " 0 timeouts and 1 failure", true);
+            CheckIncident(prefix + verb + " 2 timeouts and subsequently reported failures=1", true);
+            CheckIncident(prefix + verb + " 0 failures", false);
+            CheckIncident(prefix + verb + " failures=0", false);
+            CheckIncident(prefix + verb + " 1 login failure", false);
+        }
+        CheckIncident(reportPrefix + " and has reported failures=1", true);
+        CheckIncident(reportPrefix + " then detected 0 timeouts and 0 failures", false);
+        CheckIncident(reportPrefix + " then detected 0 timeouts and login failed", false);
+
         foreach (string join in new[] { ", or ", " or ", ", and ", " and " })
         foreach (string qualifier in new[] { "other", "any other", "other GPU" })
         {

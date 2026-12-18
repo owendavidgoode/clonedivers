@@ -372,14 +372,17 @@ public static class CrashTriage
     const string OutcomeJoin = @"(?:(?:and|but)[ \t]+(?:then[ \t]+)?|then[ \t]+)";
     const string CounterJoin = "(?:" + OutcomeJoin + @"|or[ \t]+)";
     const string FailureCount = @"(?:failures?\b" + StatusField + @"|[0-9]+[ \t]+failures?\b)";
-    // Require the outcome immediately after the connector ("then timed out",
-    // not "then the network timed out"), including after the last counter.
-    const string JoinedOutcome = OutcomeJoin + HangOutcome + @"\b";
-    const string CounterTail = @"(?:[ \t]*[,;]|[ \t]+(?:" + CounterJoin + FailureCount + "|" + JoinedOutcome + "))";
-    // A space before a connector has the same boundary as a comma. Removing
-    // zero-valued fields can leave adjacent separators.
-    const string CounterSeparator = @"(?:[,;]|[ \t](?=" + CounterJoin + @"))(?=[ \t]*(?:" + JoinedOutcome + "|(?:" + CounterJoin +
-        ")?(?:[,;]|" + FailureCount + "|" + CounterField + CounterTail + ")))";
+    // Only continue the hang subject through verb modifiers. A new subject
+    // ("then the network timed out") ends the report.
+    const string VerbModifiers = @"(?>(?:(?:it|was|is|were|are|has|have|had|been|got|became|eventually|later|" +
+        @"subsequently|immediately|soon|finally|unexpectedly|repeatedly|quickly|suddenly|still|already|again|ultimately|shortly)[ \t]+)*)";
+    const string JoinedOutcome = OutcomeJoin + VerbModifiers + HangOutcome + @"\b";
+    const string JoinedCounter = CounterJoin + VerbModifiers + "(?:" + ActiveObservation + ")?";
+    const string CounterTail = @"(?:[ \t]*[,;]|[ \t]+(?:" + JoinedCounter + FailureCount + "|" + JoinedOutcome + "))";
+    // Removing zero-valued observations can leave adjacent separators or
+    // connectors ("then ... and 1 failure"). Each connector is checked in turn.
+    const string CounterSeparator = @"(?:[,;]|[ \t](?=" + CounterJoin + @"))(?=[ \t]*(?:" + JoinedOutcome + "|" +
+        JoinedCounter + CounterJoin + "|(?:" + JoinedCounter + ")?(?:[,;]|" + FailureCount + "|" + CounterField + CounterTail + ")))";
     // Keep periods inside decimals and dotted field names, not sentence breaks.
     const string HangDetail = @"(?:[^ \t.,;|!?\r\n]|[ \t](?!" + CounterJoin +
         @")|\.(?=\d)|(?<=\w)\.(?=[a-z_])|" + CounterSeparator + ")";
