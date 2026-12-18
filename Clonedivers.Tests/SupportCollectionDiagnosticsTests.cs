@@ -197,6 +197,28 @@ static class SupportCollectionDiagnosticsTests
         }
         check(!SquadReportClient.ScrubSensitiveText("""{"to\u001bken":"SampleVal"}""").Contains("SampleVal"),
             "An isolated ESC before a key letter cannot defeat control-only classification");
+        foreach (string key in new[] { "to\u001bken", "se\u001bcret", "tok\u001b\0[31men" })
+        {
+            var plain = key + "=SampleVal";
+            var json = JsonSerializer.Serialize(new Dictionary<string, string> { [key] = "SampleVal" });
+            foreach (var value in new[] { plain, json })
+                check(!CrashTriage.SanitizeLogLine(value).Contains("SampleVal") &&
+                    !SquadReportClient.ScrubSensitiveText(value).Contains("SampleVal") &&
+                    !SquadReportClient.ScrubDiagnosticText(value, 512).Contains("SampleVal"),
+                    "Bare ESC or padded CSI cannot conceal a credential in " + JsonSerializer.Serialize(value));
+        }
+        check(CrashTriage.CleanLogText("to\u001bken a\u001b7b") == "token a7b", "Bare ESC preserves identifier bytes");
+        foreach (string argument in new[] { "--pass\u001b[31mword SampleVal", "--pass\u001b(Bword SampleVal", "--to\u001bken SampleVal" })
+        {
+            var json = JsonSerializer.Serialize(new { message = argument });
+            foreach (var value in new[] { argument, json, JsonSerializer.Serialize(argument), JsonSerializer.Serialize(json) })
+            {
+                var safe = SquadReportClient.ScrubSensitiveText(value);
+                check(safe.Contains("[redacted-credential]") && !safe.Contains("SampleVal") &&
+                    !CrashTriage.SanitizeLogLine(value).Contains("SampleVal"),
+                    "Clean decoded command flags before masking " + JsonSerializer.Serialize(value));
+            }
+        }
         foreach (var secret in new[] { "--password \"SampleVal extra\"", "--access-token SampleVal", "tok\u001b[31men=SampleVal",
                      "\u001b]52;c;SampleVal\a", "to\u009b0mken=SampleVal" })
         {
@@ -234,12 +256,25 @@ static class SupportCollectionDiagnosticsTests
                 $"UTF-8 crash signature survives {pad} leading NULs");
         }
         foreach (string benign in new[] { "DX12: using default adapter", "DXGI: zoom", "D3D12: crashpad enabled",
-            "DX12: prefailed", "DX12: unchanged", "DXGI_ERROR_DEVICE_HUNGARY", "DX12: unremoved", "0x887a00050" })
+            "DX12: prefailed", "DX12: unchanged", "DXGI_ERROR_DEVICE_HUNGARY", "DX12: unremoved", "0x887a00050",
+            "DX12: 0x8007000EF", "0x887a0020A", "E_OUTOFMEMORY without graphics context" })
         {
             File.WriteAllText(log, benign);
             check(CrashTriage.AnalyzeLastSession(root, null).Kind == CrashKind.Clean, "GPU substring stays benign " + benign);
         }
-        foreach (string fault in new[] { "DX12: page fault", "D3D12 OOM", "DXGI: device removed", "DX12: fa\u001b(Bult" })
+        foreach (var encoding in new Encoding[] { new UnicodeEncoding(false, false), new UnicodeEncoding(true, false) })
+        {
+            var text = new string('\u00e9', 40) + "\nDX\u001b[31mGI_ERROR_DEVICE_HUNG";
+            File.WriteAllBytes(log, encoding.GetBytes(text));
+            check(CrashTriage.ReadBoundedModloaderTail(folder).First() == text[..40] &&
+                CrashTriage.AnalyzeLastSession(root, null).Kind == CrashKind.OutOfVram,
+                "BOM-less Latin-1 UTF-16 retains text and GPU diagnosis " + encoding.WebName);
+        }
+        foreach (string fault in new[] { "DX12: page fault", "D3D12 OOM", "DXGI: device removed", "DX12: fa\u001b(Bult",
+            "DX\u001b\0[31mGI_ERROR_DEVICE_HUNG", "D3D12CreateDevice failed: E_OUTOFMEMORY",
+            "ID3D12Device::CreateCommittedResource failed with 0x8007000E",
+            "E_OUTOFMEMORY calling ID3D12Device::CreateHeap", "IDXGISwapChain::Present failed",
+            "DXGI_E_OUTOFMEMORY", "ID3D12Device HRESULT_0x8007000E", "0x887A0007", "0x887A0020" })
         {
             File.WriteAllText(log, fault);
             check(CrashTriage.AnalyzeLastSession(root, null).Kind == CrashKind.OutOfVram, "Standalone GPU failure " + fault);

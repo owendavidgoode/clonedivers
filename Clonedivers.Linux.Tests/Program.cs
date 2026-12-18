@@ -114,6 +114,18 @@ try
     File.Delete(markerPath);
     Check(!LinuxSupport.RedactJsonDocument("""{"to\u001bken":"SampleVal"}""", supportHome).Contains("SampleVal"),
         "Linux JSON retains control-only secret detection for an isolated ESC");
+    foreach (string secret in new[] { "to\u001bken=SampleVal", "tok\u001b\0[31men=SampleVal",
+        "--pass\u001b[31mword SampleVal", "--pass\u001b(Bword SampleVal", "--to\u001bken SampleVal" })
+    {
+        var json = JsonSerializer.Serialize(new { message = secret });
+        Check(!LinuxSupport.Redact(secret).Contains("SampleVal"), "Linux cleans decorated flags in plain logs " + json);
+        foreach (var input in new[] { json, JsonSerializer.Serialize(secret), JsonSerializer.Serialize(json) })
+        {
+            using var doc = JsonDocument.Parse(LinuxSupport.RedactJsonDocument(input, supportHome));
+            Check(!doc.RootElement.GetRawText().Contains("SampleVal") && !LinuxSupport.Redact(input).Contains("SampleVal"),
+                "Linux cleans decoded flags before redaction " + input);
+        }
+    }
     foreach (var escape in new[] { "\u001b[31m", "\u001b(B", "\u001b)0", "\u001b7", "\u001bM", "\u001bc", "\u001bPdata\u001b\\" })
     {
         var key = "tok" + escape + "en";

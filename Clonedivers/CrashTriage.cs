@@ -64,10 +64,10 @@ public static class CrashTriage
             {
                 if (head[i - 1] == 0 && head[i] == 0) continue;
                 pairs++;
-                if (head[i - 1] == 0 && head[i] < 128) even++;
-                if (head[i] == 0 && head[i - 1] < 128) odd++;
+                if (head[i - 1] == 0) even++;
+                if (head[i] == 0) odd++;
             }
-            // A single NUL/ASCII pair at the edge of a pad is not evidence of UTF-16.
+            // Require consistent page-zero code units, not one byte at the edge of a NUL pad.
             if (odd >= 4 && odd > pairs / 2 && odd > 2 * even) return Encoding.Unicode;
             if (even >= 4 && even > pairs / 2 && even > 2 * odd) return Encoding.BigEndianUnicode;
             if (probe != 0 || length <= head.Length) return Encoding.UTF8;
@@ -78,9 +78,9 @@ public static class CrashTriage
 
     static readonly Regex CommandOption = new(@"(--?[a-zA-Z][a-zA-Z0-9_-]*)[ \t]+", RegexOptions.NonBacktracking);
 
-    internal static string CleanLogText(string text)
+    internal static string CleanLogText(string text, bool normalizeLines = false)
     {
-        text = SquadReportClient.CleanControls(text);
+        text = SquadReportClient.CleanControls(text, normalizeLines);
         // Reuse the existing quoted/unquoted assignment scrubber for "--token value".
         return text.Contains('-') ? CommandOption.Replace(text, m =>
             SquadReportClient.IsSecretKeyName(m.Groups[1].ValueSpan) ? m.Groups[1].Value + "=" : m.Value) : text;
@@ -153,11 +153,15 @@ public static class CrashTriage
         !NativeExceptionCode.Matches(line).Any(match =>
             !match.Groups[1].Value.Equals("c0000005", StringComparison.OrdinalIgnoreCase));
 
+    // API names can be fragments of COM types and function names. Keep
+    // individual failure words bounded and require GPU context for generic OOMs.
+    const string GraphicsApi = @"(?:D3D12|DX12|DXGI)";
+    const string AllocationError = @"(?:E_OUTOFMEMORY|0x8007000e(?![0-9a-f]))";
     static readonly Regex VramFaultPattern = new(
-        @"\b(?:DXGI_ERROR_DEVICE_HUNG|DXGI_ERROR_DEVICE_REMOVED|DXGI_ERROR_DEVICE_RESET|device\s+hung|device\s+removed|" +
-        @"out\s+of\s+video\s+memory|out\s+of\s+vram|insufficient\s+vram|0x887a0005|0x887a0006|" +
-        @"(?:D3D12|DX12|DXGI)\b[^\r\n]{0,80}\b(?:hung|oom|E_OUTOFMEMORY|0x8007000e|out\s+of\s+memory|failed|fault|removed|crash)|" +
-        @"(?:E_OUTOFMEMORY|0x8007000e)\b[^\r\n]{0,80}\b(?:D3D12|DX12|DXGI))\b|" +
+        @"\b(?:DXGI_ERROR_(?:DEVICE_(?:HUNG|REMOVED|RESET)|DRIVER_INTERNAL_ERROR)|device\s+hung|device\s+removed|" +
+        @"out\s+of\s+video\s+memory|out\s+of\s+vram|insufficient\s+vram)\b|0x887a00(?:05|06|07|20)(?![0-9a-f])|" +
+        GraphicsApi + @"[^\r\n]{0,80}(?:\b(?:hung|oom|out\s+of\s+memory|failed|fault|removed|crash)\b|" + AllocationError + ")|" +
+        AllocationError + @"[^\r\n]{0,80}" + GraphicsApi + "|" +
         @"(?:\+0x0*|\b)700AFB\b",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 

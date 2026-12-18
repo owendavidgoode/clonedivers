@@ -117,13 +117,11 @@ public static class DiscordReportFormatter
             return [];
         try
         {
-            // Reject either platform's separators, and every existing ancestor link.
+            // ReadSessionResult checks the path for links. Reject either platform's separators here.
             if (sessionId.IndexOfAny(['/', '\\', ':']) >= 0) return [];
             FileSafety.ValidateLeaf(sessionId);
             var root = Path.GetFullPath(input.InstallRoot);
             var path = Path.Combine(root, "logs", "sessions", sessionId, "result.json");
-            for (var current = path; current != null; current = Path.GetDirectoryName(current))
-                FileSafety.RejectLink(current);
             using var doc = CrashTriage.ReadSessionResult(path, FileShare.ReadWrite | FileShare.Delete);
             var record = doc.RootElement;
             if (record.ValueKind != JsonValueKind.Object ||

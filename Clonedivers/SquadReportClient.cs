@@ -604,7 +604,7 @@ public sealed class SquadReportClient
                 scrubbedJson = "\"null\"";
                 return true;
             }
-            decodedInner = ScrubStructuredOrPlain(CleanControls(reader.GetString()!), policy, depth + 1, wrappedScalar: true);
+            decodedInner = ScrubStructuredOrPlain(CrashTriage.CleanLogText(reader.GetString()!), policy, depth + 1, wrappedScalar: true);
             var sb = new StringBuilder(decodedInner.Length + 8);
             AppendJsonString(sb, decodedInner);
             scrubbedJson = sb.ToString();
@@ -769,7 +769,7 @@ public sealed class SquadReportClient
                         break;
                     case JsonTokenType.String:
                         BeforeValue(hadNewline);
-                        AppendJsonString(sb, ScrubStructuredOrPlain(CleanControls(reader.GetString()!), policy, depth + 1));
+                        AppendJsonString(sb, ScrubStructuredOrPlain(CrashTriage.CleanLogText(reader.GetString()!), policy, depth + 1));
                         break;
                     case JsonTokenType.Number:
                         BeforeValue(hadNewline);
@@ -3203,22 +3203,45 @@ public sealed class SquadReportClient
         return sb.ToString();
     }
 
-    // Match CSI, OSC and terminated control strings before the shorter ISO-2022
-    // escape form. A lone C1 control must not eat the rest of a diagnostic.
+    // ISO-2022 designations require an intermediate byte. A bare ESC does
+    // not by itself establish that the next identifier character is a command.
     static readonly Regex TerminalEscape = new(
         @"(?:\x1B\[|\u009B)[0-?]*[ -/]*[@-~]|(?:\x1B\]|\u009D)[^\r\n\x07\x1B\u009C]*(?:\x07|\x1B\\|\u009C)?|" +
-        @"(?:\x1B[PX^_]|\u0090|\u0098|\u009E|\u009F)[^\r\n\x1B\u009C]*(?:\x1B\\|\u009C)|\x1B[ -/]*[0-~]",
+        @"(?:\x1B[PX^_]|\u0090|\u0098|\u009E|\u009F)[^\r\n\x1B\u009C]*(?:\x1B\\|\u009C)|\x1B[ -/]+[0-~]|\x1B",
         RegexOptions.NonBacktracking);
+
+    // Also recognize a two-byte command embedded in a sensitive key (e.g.
+    // tok ESC 7 en). Only discard its second byte if that restores the key.
+    static bool RestoresSecretKey(ReadOnlySpan<char> before, ReadOnlySpan<char> after)
+    {
+        int n = 0;
+        while (n < after.Length && (char.IsAsciiLetterOrDigit(after[n]) || after[n] is '_' or '-' or '.')) n++;
+        foreach (var key in SecretKeySuffixes)
+            if (n < key.Length && before.EndsWith(key.AsSpan(0, key.Length - n), StringComparison.OrdinalIgnoreCase) &&
+                key.AsSpan().EndsWith(after[..n], StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
 
     static int StripTerminalEscapes(Span<char> text)
     {
         if (!text.ContainsAny("\x1B\u0090\u0098\u009B\u009D\u009E\u009F")) return text.Length;
+        // NUL padding can interrupt the introducer, parameters or terminator.
+        int nul = text.IndexOf('\0');
+        if (nul >= 0)
+        {
+            for (int i = nul + 1; i < text.Length; i++)
+                if (text[i] != '\0') text[nul++] = text[i];
+            text = text[..nul];
+        }
         int start = 0, used = 0;
         foreach (var match in TerminalEscape.EnumerateMatches(text))
         {
             text[start..match.Index].CopyTo(text[used..]);
             used += match.Index - start;
             start = match.Index + match.Length;
+            if (match.Length == 1 && text[match.Index] == '\x1B' && start < text.Length &&
+                char.IsAsciiLetterOrDigit(text[start]) && RestoresSecretKey(text[..used], text[(start + 1)..]))
+                start++;
         }
         text[start..].CopyTo(text[used..]);
         return used + text.Length - start;
@@ -3258,7 +3281,7 @@ public sealed class SquadReportClient
         return new string(buffer, 0, length);
     }
 
-    static string NormalizeControlChars(string value) => CleanControls(value, normalizeLines: true).Trim();
+    static string NormalizeControlChars(string value) => CrashTriage.CleanLogText(value, normalizeLines: true).Trim();
 
     static string FlattenNewlines(string s, List<JsonSpan> jsonSpans)
     {
