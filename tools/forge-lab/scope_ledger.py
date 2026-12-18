@@ -634,9 +634,9 @@ def describe(path: str) -> tuple[str, list[str]]:
         if parts[2] == "hellforge-mod.json":
             tests = [*tests, *CATALOG_CHECKS]
         return COMPONENTS[folder], tests
-    if re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r2[2345]\.json", path):
+    if re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r2[23456]\.json", path):
         return "L01a A07 R08", CATALOG_CHECKS
-    if re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones-r(?:30|31|41|42|44|45|46|47|48|49)|empire-r(?:59|60|64|65|66|67))\.json", path):
+    if re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones-r(?:30|31|41|42|44|45|46|47|48|49|50)|empire-r(?:59|60|64|65|66|67|68))\.json", path):
         return APPEARANCE_OWNERS, APPEARANCE_CHECKS
     if path in {"README.md", "manifest.json", "manifest-v3.json", "manifest-v3-current.json",
                 ".gitattributes", ".github/workflows/forge-packages.yml",
@@ -646,6 +646,7 @@ def describe(path: str) -> tuple[str, list[str]]:
                 "docs/releases/linux-v2.4.0.md", "docs/releases/v2.4.0.md",
                 "docs/releases/linux-v2.5.0.md", "docs/releases/v2.5.0.md",
                 "docs/releases/linux-v2.5.1.md", "docs/releases/v2.5.1.md",
+                "docs/releases/linux-v2.5.2.md", "docs/releases/v2.5.2.md",
                 "tools/qa-forge-package.sh"}:
         return "Q03 A07", RELEASE_CHECKS
     if path.startswith(("tools/forge-lab/", "docs/maintenance/")) or parts[0] in {

@@ -161,11 +161,13 @@ class Scope(unittest.TestCase):
         self.assertTrue(data["mods"]["clonedivers.empire-atst-writer"]["fromControl"])
         self.assertTrue(data["mods"]["clonedivers.empire-atst-writer"]["fromProduction"])
         for mode, version, added, removed, digest in (
-            ("commandos", "2026.12.20-r49", 47, 32, "f05e8d52acaf75f9128160a56b6228993d65435b7f059bb24ee58f82373a6a45"),
-            ("empire", "2026.12.20-r67", 583, 551, "23ec844e4f414e3df1d46f1e46d30fe4d602d78214b6688dde78cc29d0a9fab9"),
+            ("commandos", "2026.12.20-r50", 83, 32, "22f84828d80a50b1418f717fc7f7c1d589bb06cb9127e55a4d58ffc57ff3fed4"),
+            ("empire", "2026.12.20-r68", 613, 551, "641670b255e30469ea84cc56e85b07e19d071a1311ac6c5889c589d310401ef8"),
         ):
             with self.subTest(mode=mode):
                 pack = data["packs"][mode]
+                catalog = self.versions[-1]["appearance"][mode]
+                self.assertEqual(catalog["totalSize"], sum(f["size"] for f in catalog["files"]))
                 self.assertEqual((pack["version"], pack["content"]), (version, digest))
                 self.assertEqual(len(pack["fromControl"]), added)
                 self.assertEqual(len(pack["removedSinceControl"]), removed)

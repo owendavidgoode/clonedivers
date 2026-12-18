@@ -453,14 +453,14 @@ internal static class TurnkeySetupTests
                 (await postRecovery.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(expectedR4Upgrade),
                 "RecoverGameplayAsync after an interrupted r4->r8 upgrade restores 0.0.9/0.2.0 and still offers the enabled retired-default upgrades on retry");
             fake.Calls.Clear(); await postRecovery.InstallGameplayAsync(postRecovery.GameplayCache);
-            check(fake.Mods.Single(m => m.Id == leafWriter.Id) is { Enabled: true, Version: "0.2.12" } &&
-                fake.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.93" } &&
-                fake.Mods.Single(m => m.Id == atst.Id) is { Enabled: true, Version: "0.2.11" } &&
+            check(fake.Mods.Single(m => m.Id == leafWriter.Id) is { Enabled: true, Version: "0.2.13" } &&
+                fake.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.99" } &&
+                fake.Mods.Single(m => m.Id == atst.Id) is { Enabled: true, Version: "0.2.12" } &&
                 newInR5.All(id => fake.Mods.Single(m => m.Id == id).Enabled) &&
                 fake.Mods.Single(m => m.Id == yoda.Id) is { Enabled: false, Version: "0.1.2" } &&
                 fake.Mods.All(m => m.Id != cleanExit.Id) &&
                 fake.Calls.Count(c => c[0] == "mod-add") == expectedR4Upgrade.Count,
-                "r4->r25 retry after RecoverGameplayAsync imports 0.2.12/0.2.20/0.5.93 upgrades and new AT-ST/TIE Switch/Camera Pullback/Walker HUD/Star Wars Localization/Dedicated Melee defaults while leaving disabled Yoda 0.1.2 and removed Clean Exit untouched");
+                "r4->r26 retry after RecoverGameplayAsync imports 0.2.13/0.2.22/0.5.99 upgrades and new AT-ST/TIE Switch/Camera Pullback/Walker HUD/Star Wars Localization/Dedicated Melee defaults while leaving disabled Yoda 0.1.2 and removed Clean Exit untouched");
 
             // Upgrading from r5 upgrades enabled 0.1.0 LEGO leaf writer and AT-ST writer while offering Camera Pullback + Walker HUD + Star Wars Localization + Dedicated Melee and preserving disabled/removed optionals.
             var r5OptionalIds = new[] { cleanExit.Id, leafWriter.Id, yoda.Id, atst.Id, tieSwitch.Id, chaos.Id };
@@ -590,10 +590,10 @@ internal static class TurnkeySetupTests
                 (await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(expectedSameR17Upgrade),
                 "intra-r17 upgrade rollback restores retired intra-r17 versions and still offers all four upgrades on retry while keeping disabled/removed optionals opted out");
             fake.Calls.Clear(); await restarted.InstallGameplayAsync(restarted.GameplayCache);
-            check(fake.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.93" } &&
-                fake.Mods.Single(m => m.Id == dedicatedMelee.Id) is { Enabled: true, Version: "1.5.2-clonedivers.15" } &&
-                fake.Mods.Single(m => m.Id == leafWriter.Id) is { Enabled: true, Version: "0.2.12" } &&
-                fake.Mods.Single(m => m.Id == swLoc.Id) is { Enabled: true, Version: "0.2.20" } &&
+            check(fake.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.99" } &&
+                fake.Mods.Single(m => m.Id == dedicatedMelee.Id) is { Enabled: true, Version: "1.5.2-clonedivers.17" } &&
+                fake.Mods.Single(m => m.Id == leafWriter.Id) is { Enabled: true, Version: "0.2.13" } &&
+                fake.Mods.Single(m => m.Id == swLoc.Id) is { Enabled: true, Version: "0.2.22" } &&
                 fake.Mods.Single(m => m.Id == yoda.Id) is { Enabled: false, Version: "0.2.2" } &&
                 fake.Mods.All(m => m.Id != walkerHud.Id) &&
                 fake.Calls.Count(c => c[0] == "mod-add") == expectedSameR17Upgrade.Count &&
@@ -747,10 +747,10 @@ internal static class TurnkeySetupTests
                 WriteRecord("build25480438-r23", "applied", true);
                 check((await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal)
                         .SetEquals(previous.Where(_ => enabled).Select(pair => pair.Item1.Id).Append(doubled.Id)),
-                    $"r23 to r24/r25 upgrades only enabled 0.2.8/0.2.17 defaults, offers Doubled Stratagems, and preserves opt-outs and removals (enabled={enabled})");
+                    $"r23 to r26 upgrades only enabled 0.2.8/0.2.17 defaults, offers Doubled Stratagems, and preserves opt-outs and removals (enabled={enabled})");
             }
 
-            // r24 to r25 upgrades enabled r24 optional defaults (including Doubled Stratagems 0.1.3 -> 0.1.4) while preserving disabled/removed Doubled Stratagems opt-outs.
+            // r24 to r26 upgrades enabled r24 optional defaults (including Doubled Stratagems 0.1.3 -> 0.1.5) while preserving disabled/removed Doubled Stratagems opt-outs.
             foreach (var enabled in new[] { true, false })
             {
                 fake.Mods.RemoveAll(m => HellForgePreset.Optional.Contains(m.Id));
@@ -760,7 +760,21 @@ internal static class TurnkeySetupTests
                 WriteRecord("build25480438-r24", "applied", true);
                 check((await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal)
                         .SetEquals(previous.Where(_ => enabled).Select(pair => pair.Item1.Id)),
-                    $"r24 to r25 upgrades only enabled r24 optional defaults and does not re-offer disabled/removed Doubled Stratagems (enabled={enabled})");
+                    $"r24 to r26 upgrades only enabled r24 optional defaults and does not re-offer disabled/removed Doubled Stratagems (enabled={enabled})");
+            }
+
+            foreach (var enabled in new[] { true, false })
+            {
+                fake.Mods.RemoveAll(m => HellForgePreset.Optional.Contains(m.Id));
+                var previous = new[] { (cleanExit, "0.3.2"), (leafWriter, "0.2.12"), (yoda, "0.3.2"),
+                    (atst, "0.2.11"), (tieSwitch, "0.4.6"), (cameraPullback, "0.1.11"), (walkerHud, "0.1.11"),
+                    (swLoc, "0.2.20"), (dedicatedMelee, "1.5.2-clonedivers.15"), (chaos, "0.5.93"), (doubled, "0.1.4") };
+                foreach (var (mod, version) in previous)
+                    fake.Mods.Add(new(mod.Id, mod.Name, enabled, MakeOldDir(mod, version), ["code"], version));
+                WriteRecord("build25480438-r25", "applied", true);
+                check((await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal)
+                        .SetEquals(previous.Where(_ => enabled).Select(pair => pair.Item1.Id)),
+                    $"r25 to r26 upgrades only enabled defaults across all eleven optional mods (enabled={enabled})");
             }
 
             // A recorded r21 install may contain a mix of enabled, disabled, removed and custom versions.

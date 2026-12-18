@@ -1,0 +1,11 @@
+# Clonedivers Forge Linux 2.5.2 — prerelease
+
+Install the complete x86-64 Debian package (`Clonedivers-linux-x64.deb`) or extract the full portable archive (`Clonedivers-linux-x64.tar.gz`, keeping its `forge/` directory beside `clonedivers`). Replace both the launcher (`2.5.2`) and `HellForge.Launcher.ClonediversBridge` (`0.5.0`) together so both use gameplay catalog `build25480438-r26` (Squad Match Code **`r26-eba6`**), Clones **`2026.12.20-r50`**, and Empire **`2026.12.20-r68`**.
+
+## Highlights
+
+- **Automated Linux Steam Account Sync, Bridge Framing & Upgrade Recovery (`2.5.2`)**: Automates Linux Steam HD2 → Forge account sync end-to-end with live status refresh, hardens `Clonedivers.ForgeBridge` strict UTF-8 frame-boundary stdin handling and concurrent transport disposal, parks unmanaged local files cleanly when switching to `Regular`, and preserves prior optional opt-outs when upgrading `r25`/`r24`/`r23` presets to `build25480438-r26`.
+- **Diegetic Drops & Monotonic `D10 < D11 < D12` Theater Scaling (`build25480438-r26`)**: Ships `Chaos Invasions 0.5.99` (diegetic transport delivery, difficulty-outage hold, and passenger hook confirmation), `Heavy SEAF Presence 1.2.0-clonedivers.41`, `Doubled Stratagems 0.1.5`, `Faster Corpse Cleanup 1.0.6-clonedivers.20`, `Empire TIE Switch 0.4.9`, `Clean Exit 0.3.3`, `Empire AT-ST Writer 0.2.12`, `LEGO Compact Leaf Writer 0.2.13`, `Empire LEGO Yoda 0.3.3`, `Camera Pullback 0.1.12`, `AT-TE Cockpit HUD 0.1.12`, `Dedicated Melee Slot 1.5.2-clonedivers.17`, and `Star Wars Localization 0.2.22`.
+- **Empire `r68` & Clones `r50` Visual and Audio Repairs**: Repairs Officer torso BC5 normal gutters, five TIE Fighter/Bomber BC7 normal XY maps, and Ultra-Potato `128x256` mip pyramids in Empire `r68` (`patch_1063`..`1066`), plus Acclamator bridge and Lucrehulk hangar/flash material slot bindings and Clone/Commando Wwise voice routing in Clones `r50`.
+
+See [Clonedivers 2.5.2 release notes](v2.5.2.md), the [upgrade guide](../FORGE-MIGRATION.md#upgrading-from-240-250-or-251), and [project status](../STATUS.md) for shared gameplay changes, downgrade notes, and open limits. The legacy Steam edition remains separate. Native Linux and Proton gameplay still require live human verification.

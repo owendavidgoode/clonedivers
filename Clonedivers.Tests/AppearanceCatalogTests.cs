@@ -14,10 +14,11 @@ internal static class AppearanceCatalogTests
                 ?? throw new InvalidDataException("Missing appearance resource: " + name);
             using var output = new MemoryStream(); stream.CopyTo(output); return output.ToArray();
         }
-        // Keep the previous releases' exact delta checks as historical regressions, plus verify pinned r49/r67.
+        // Keep the previous releases' exact delta checks as historical regressions, plus verify pinned r50/r68.
         CandidateSelections(check, Read("Clonedivers.Tests.Clones.R31.Manifest.json"), Read("Clonedivers.Tests.Empire.R60.Manifest.json"),
             Read("Clonedivers.Tests.Clones.R47.Manifest.json"), Read("Clonedivers.Tests.Empire.R65.Manifest.json"),
-            Read("Clonedivers.Tests.Clones.R48.Manifest.json"), Read("Clonedivers.Tests.Empire.R66.Manifest.json"));
+            Read("Clonedivers.Tests.Clones.R48.Manifest.json"), Read("Clonedivers.Tests.Empire.R66.Manifest.json"),
+            Read("Clonedivers.Tests.Clones.R49.Manifest.json"), Read("Clonedivers.Tests.Empire.R67.Manifest.json"));
         var currentBytes = Read("Clonedivers.Tests.Clones.R28.Manifest.json");
         var r27Bytes = Read("Clonedivers.Tests.Clones.R27.Manifest.json");
         var oldBytes = Read("Clonedivers.Tests.Clones.R26.Manifest.json");
@@ -128,24 +129,27 @@ internal static class AppearanceCatalogTests
         };
         var upgradedEmpire = new HellForgePreferences { Mode = "empire", Texture = "lighter",
             AppliedSelection = $"r55/{HellForgePack.SupportedBuild}/empire/lighter/True/True" };
-        check(upgradedEmpire.SelectionKey.StartsWith($"r67/{HellForgePack.SupportedBuild}/empire/", StringComparison.Ordinal) &&
+        check(upgradedEmpire.SelectionKey.StartsWith($"r68/{HellForgePack.SupportedBuild}/empire/", StringComparison.Ordinal) &&
             upgradedEmpire.SelectionKey != upgradedEmpire.AppliedSelection,
-            "Empire r67 selection identity invalidates an applied r55 preparation without rewriting historical receipts");
-        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r67/", "r59/", StringComparison.Ordinal);
+            "Empire r68 selection identity invalidates an applied r55 preparation without rewriting historical receipts");
+        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r68/", "r59/", StringComparison.Ordinal);
         check(upgradedEmpire.AppliedSelection != upgradedEmpire.SelectionKey && upgradedEmpire.Texture == "lighter",
-            "Empire r59 users must verify r67 while their selected tier is retained");
-        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r67/", "r60/", StringComparison.Ordinal);
+            "Empire r59 users must verify r68 while their selected tier is retained");
+        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r68/", "r60/", StringComparison.Ordinal);
         check(upgradedEmpire.AppliedSelection != upgradedEmpire.SelectionKey && upgradedEmpire.Texture == "lighter",
-            "Empire r60 preparation expires on r67");
-        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r67/", "r64/", StringComparison.Ordinal);
+            "Empire r60 preparation expires on r68");
+        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r68/", "r64/", StringComparison.Ordinal);
         check(upgradedEmpire.AppliedSelection != upgradedEmpire.SelectionKey && upgradedEmpire.Texture == "lighter",
             "Empire r64 preparation expires when the relay shell is added and keeps the selected tier");
-        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r67/", "r65/", StringComparison.Ordinal);
+        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r68/", "r65/", StringComparison.Ordinal);
         check(upgradedEmpire.AppliedSelection != upgradedEmpire.SelectionKey && upgradedEmpire.Texture == "lighter",
-            "Empire r65 preparation expires on r67 while keeping the selected tier");
-        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r67/", "r66/", StringComparison.Ordinal);
+            "Empire r65 preparation expires on r68 while keeping the selected tier");
+        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r68/", "r66/", StringComparison.Ordinal);
         check(upgradedEmpire.AppliedSelection != upgradedEmpire.SelectionKey && upgradedEmpire.Texture == "lighter",
-            "Empire r66 preparation expires on r67 while keeping the selected tier");
+            "Empire r66 preparation expires on r68 while keeping the selected tier");
+        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r68/", "r67/", StringComparison.Ordinal);
+        check(upgradedEmpire.AppliedSelection != upgradedEmpire.SelectionKey && upgradedEmpire.Texture == "lighter",
+            "Empire r67 preparation expires on r68 while keeping the selected tier");
         int empireCombinations = 0;
         foreach (var tier in new[] { "full", "lighter", "reduced1024", "reduced512", "potato256" })
         foreach (var enemy in new[] { "native", "all", "mixed" })
@@ -179,7 +183,8 @@ internal static class AppearanceCatalogTests
         check(empireCombinations == 90, "all90 Empire r56 selections compared with exact preserved r55");
     }
 
-    static void CandidateSelections(Action<bool, string> check, byte[] clones31, byte[] empire60, byte[] clones47, byte[] empire65, byte[] clones48, byte[] empire66)
+    static void CandidateSelections(Action<bool, string> check, byte[] clones31, byte[] empire60, byte[] clones47, byte[] empire65, byte[] clones48, byte[] empire66,
+        byte[] clones49, byte[] empire67)
     {
         int combinations = 0;
         foreach (var mode in new[] { "clonedivers", "commandos", "empire" })
@@ -198,7 +203,27 @@ internal static class AppearanceCatalogTests
             var selected = HellForgePack.ResolveSelection(empire ? empire60 : clones31, null, mode, tier, options);
             var candidate = HellForgePack.ResolveSelection(empire ? empire65 : clones47, null, mode, tier, options);
             var prev25 = HellForgePack.ResolveSelection(empire ? empire66 : clones48, null, mode, tier, options);
-            var pinned = HellForgePack.PinnedSelection(mode, tier, options);
+            var pinned = HellForgePack.ResolveSelection(empire ? empire67 : clones49, null, mode, tier, options);
+            var current = HellForgePack.PinnedSelection(mode, tier, options);
+            var reduced = tier is "reduced1024" or "reduced512" or "potato256";
+            var extra = empire ? 2 : 0;
+            if (reduced)
+            {
+                extra++;
+                if (enemy != "native") extra++;
+                if (!empire && enemy == "all") extra++;
+                if (!empire && squid == "all") extra++;
+            }
+            var digest = empire ? "fb04fcdec6034460e5189a56fc55cc95810ff915a6980adb50fcbed1cb54213e" :
+                "0e4cf663d3849a0298a09197a2900714bec5b93a70de6fa6fa1e3c056848fcf5";
+            check(current.Version == (empire ? "2026.12.20-r68" : "2026.12.20-r50") &&
+                current.ManifestSha256 == digest && current.Files.Count == pinned.Files.Count + extra * 3 &&
+                pinned.Files.All(before => {
+                    var after = current.Files.Single(f => f.Name == before.Name);
+                    return !empire && enemy != "native" && before.Name == "9ba626afa44a3aa3.patch_35"
+                        ? after.Sha256 != before.Sha256
+                        : after.Sha256 == before.Sha256 && after.Size == before.Size;
+                }), $"2.5.2 {mode}/{tier}/{enemy}/{squid}/aim={aimpoints} checks overlays and droid fleet replacement");
             var expectedRevision = empire ? "2026.12.13-r65" : "2026.12.13-r47";
             var expectedHash = empire ? "2f3ba1d2bf3f4ebb287607762c3e354f590a62f48939181f4ccf3194a5aff913" : "f5d08504b75e554f154c6a63e28176dc0a70df5f2b016a01ecc7470a91e203e1";
             var pinnedRevision = empire ? "2026.12.20-r67" : "2026.12.20-r49";

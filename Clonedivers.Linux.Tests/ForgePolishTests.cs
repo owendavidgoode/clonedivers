@@ -162,9 +162,9 @@ internal static class ForgePolishTests
         check(ForgePresentation.FailureSummary("UnauthorizedAccessException: Access to '/home/pasta/forge' is denied").Contains("folder permissions"),
             "permission errors still map to folder permissions even if a path mentions pasta");
 
-        // QA Bugfix #2 & #4 + Unified Version 2.5.1 checks on Linux
-        check(AppInfo.Version == (ForgeEntryPolicy.ForgeEdition ? "2.5.1" : "0.5.0"),
-            "Linux Forge assembly version is unified to 2.5.1 (0.5.0 when ForgeEdition=false)");
+        // QA Bugfix #2 & #4 + Unified Version 2.5.2 checks on Linux
+        check(AppInfo.Version == (ForgeEntryPolicy.ForgeEdition ? "2.5.2" : "0.5.0"),
+            "Linux Forge assembly version is unified to 2.5.2 (0.5.0 when ForgeEdition=false)");
         using (var linuxIco = typeof(LinuxForgePlayer).Assembly.GetManifestResourceStream("Clonedivers.Icon.ico"))
         {
             check(linuxIco != null, "Clonedivers.Icon.ico is embedded in Clonedivers.Linux assembly");
