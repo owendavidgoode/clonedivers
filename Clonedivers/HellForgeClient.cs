@@ -414,9 +414,10 @@ public sealed class HellForgeCommands : IHellForgeCommands
     internal static async Task<JsonElement> ReadJsonProcessAsync(ProcessStartInfo start, bool singleLine, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        start.StandardOutputEncoding = new System.Text.UTF8Encoding(false, true);
         using var process = Process.Start(start) ?? throw new IOException("HellForge CLI did not start.");
-        using var stdout = process.StandardOutput;
+        // Match an optional UTF-8 preamble without letting a BOM select a different decoder.
+        using var stdout = new StreamReader(process.StandardOutput.BaseStream,
+            new System.Text.UTF8Encoding(true, true), detectEncodingFromByteOrderMarks: false);
         using var stderr = process.StandardError;
         using var pipes = CancellationTokenSource.CreateLinkedTokenSource(ct);
         // 'play' emits one JSON line and exits, but its runner can inherit the output

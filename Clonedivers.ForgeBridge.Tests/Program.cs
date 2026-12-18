@@ -50,6 +50,23 @@ if (args.Contains("--cli-only"))
     await Clonedivers.ForgeBridge.Tests.CliTests.RunAsync(Check);
     Console.WriteLine($"{passed} CLI quiescence fixtures passed; only the owned fixture process was stopped."); return;
 }
+if (args is ["--pipe-encoding-fixture", var encodingMode])
+{
+    using var pipe = Console.OpenStandardOutput();
+    var encoding = encodingMode == "utf16" ? System.Text.Encoding.Unicode : System.Text.Encoding.UTF8;
+    var bytes = encoding.GetBytes("{\"bridge\":\"clonedivers-forge\",\"format\":1,\"note\":\"x\"}\n");
+    if (encodingMode == "invalid") bytes[Array.IndexOf(bytes, (byte)'x')] = 0xff;
+    pipe.Write(encoding.GetPreamble());
+    pipe.Write(bytes);
+    if (encodingMode == "drain")
+    {
+        await Console.In.ReadToEndAsync();
+        pipe.WriteByte(0xff);
+        await pipe.WriteAsync(new byte[1024 * 1024]);
+        Console.Error.Write("drained");
+    }
+    return;
+}
 if (args is ["--cli-sentinel-fixture", var sentinelProbe])
 {
     var folder = Path.GetFullPath(Path.GetDirectoryName(sentinelProbe)!);

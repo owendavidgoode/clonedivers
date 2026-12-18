@@ -115,14 +115,14 @@ internal static class LinuxForgeBootstrap
         if (pinned.Length != Installer.Size ||
             !Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(pinned, ct)).Equals(Installer.Sha256, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Native installer verification failed.");
         pinned.Position = 0;
-        byte[]? existingModListBytes = null;
+        ReadOnlyMemory<byte> existingModListBytes = default;
         if (existing != null)
         {
             var existingModListPath = Path.Combine(existing, "mods", "hellforge-mods.json");
             try
             {
                 if (File.Exists(existingModListPath))
-                    existingModListBytes = FileSafety.ReadMetadata(existingModListPath, 4 * 1024 * 1024).ToArray();
+                    existingModListBytes = FileSafety.ReadMetadata(existingModListPath, 4 * 1024 * 1024);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
         }
@@ -150,26 +150,29 @@ internal static class LinuxForgeBootstrap
         }
         var root = Detect(existing);
         if (root == null) throw new IOException("Setup did not leave a discoverable installation. Use Locate to select the folder containing hellforge-install.json.");
-        try { HellForgeRelease.SyncShippedBundledMods(root); HellForgeRelease.PatchLinuxInnerWrapper(root); }
+        var sameInstall = existing != null && string.Equals(Path.GetFullPath(root), Path.GetFullPath(existing), StringComparison.Ordinal);
+        TryRestoreModListAfter05Upgrade(root, sameInstall ? existingModListBytes : default);
+        try { HellForgeRelease.PatchLinuxInnerWrapper(root); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
-        if (existing != null && existingModListBytes != null && string.Equals(Path.GetFullPath(root), Path.GetFullPath(existing), StringComparison.Ordinal))
-            TryRestoreModListAfter05Upgrade(root, existingModListBytes);
         return root;
     }
 
-    internal static void TryRestoreModListAfter05Upgrade(string root, byte[] savedModListBytes)
+    internal static void TryRestoreModListAfter05Upgrade(string root, ReadOnlyMemory<byte> savedModListBytes)
     {
         try
         {
-            var appBuild = Path.Combine(root, "app", "app-build.json");
-            if (!File.Exists(appBuild)) return;
-            using var buildDoc = System.Text.Json.JsonDocument.Parse(FileSafety.ReadMetadata(appBuild, 65536));
-            if (!HellForgeRelease.Supports(buildDoc.RootElement.GetProperty("version").GetString())) return;
+            if (!savedModListBytes.IsEmpty)
+            {
+                var appBuild = Path.Combine(root, "app", "app-build.json");
+                if (!File.Exists(appBuild)) return;
+                using var buildDoc = System.Text.Json.JsonDocument.Parse(FileSafety.ReadMetadata(appBuild, 65536));
+                if (!HellForgeRelease.Supports(buildDoc.RootElement.GetProperty("version").GetString())) return;
+            }
             HellForgeRelease.SyncShippedBundledMods(root);
+            // JsonNode can defer decoding nested strings until serialization replaces invalid bytes.
+            if (savedModListBytes.IsEmpty || !System.Text.Unicode.Utf8.IsValid(savedModListBytes.Span)) return;
             var modListPath = Path.Combine(root, "mods", "hellforge-mods.json");
-            var bytes = savedModListBytes.AsSpan();
-            if (bytes.StartsWith(System.Text.Encoding.UTF8.Preamble)) bytes = bytes[3..];
-            if (System.Text.Json.Nodes.JsonNode.Parse(bytes) is not System.Text.Json.Nodes.JsonObject savedObj) return;
+            if (System.Text.Json.Nodes.JsonNode.Parse(savedModListBytes.Span) is not System.Text.Json.Nodes.JsonObject savedObj) return;
             savedObj["importDone"] = true;
             FileSafety.WriteAtomic(modListPath, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(savedObj, HellForgePack.Json));
         }

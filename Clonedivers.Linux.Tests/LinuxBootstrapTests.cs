@@ -1297,20 +1297,29 @@ internal static class LinuxBootstrapTests
         File.WriteAllText(Path.Combine(upgLinuxRoot, "app", "app-build.json"), """{"version":"0.5.0-beta","engine":"0.1.58"}""");
         File.WriteAllText(Path.Combine(upgLinuxRoot, "app", "bundled-mods", "hell-forge", "hellforge-mod.json"), """{"id":"skyeshade.hell-forge","version":"0.16.1"}""");
         File.WriteAllText(Path.Combine(upgLinuxRoot, "mods", "hellforge-mods.json"), """{"format":1,"share":true,"order":["hellforge.editor"]}""");
-        var bomSaved = new byte[] { 0xEF, 0xBB, 0xBF }.Concat(System.Text.Encoding.UTF8.GetBytes("""{"format":1,"share":false,"order":["clonedivers.chaos-invasions"]}""")).ToArray();
+        var savedList = Path.Combine(upgLinuxRoot, "saved-list.json");
+        File.WriteAllText(savedList, """{"format":1,"share":false,"order":["clonedivers.chaos-invasions"]}""", System.Text.Encoding.UTF8);
+        var bomSaved = FileSafety.ReadMetadata(savedList, 4 * 1024 * 1024);
         var buildMarker = Path.Combine(upgLinuxRoot, "app", "app-build.json");
         var validMarker = File.ReadAllText(buildMarker);
         var modList = Path.Combine(upgLinuxRoot, "mods", "hellforge-mods.json");
+        var bundledMod = Path.Combine(upgLinuxRoot, "mods", "hell-forge", "hellforge-mod.json");
         var original = File.ReadAllBytes(modList);
         foreach (var invalid in new[] { "[", "[]", """{"version":false}""", """{"version":"\uD800"}""", validMarker + new string(' ', 65536) })
         {
             File.WriteAllText(buildMarker, invalid);
             LinuxForgeBootstrap.TryRestoreModListAfter05Upgrade(upgLinuxRoot, bomSaved);
-            check(File.ReadAllBytes(modList).SequenceEqual(original), "invalid build metadata leaves the official mod list intact");
+            check(File.ReadAllBytes(modList).SequenceEqual(original) && !File.Exists(bundledMod), "invalid build metadata leaves the official mod list and bundled mods intact");
         }
         File.WriteAllText(buildMarker, validMarker);
-        LinuxForgeBootstrap.TryRestoreModListAfter05Upgrade(upgLinuxRoot, [(byte)'{', (byte)'"', 0xff, (byte)'"', (byte)':', (byte)'1', (byte)'}']);
+        LinuxForgeBootstrap.TryRestoreModListAfter05Upgrade(upgLinuxRoot, default);
+        check(File.Exists(bundledMod) && File.ReadAllBytes(modList).SequenceEqual(original), "fresh setup syncs bundled mods without replacing the official list");
+        LinuxForgeBootstrap.TryRestoreModListAfter05Upgrade(upgLinuxRoot, new byte[] { (byte)'{', (byte)'"', 0xff, (byte)'"', (byte)':', (byte)'1', (byte)'}' });
         check(File.ReadAllBytes(modList).SequenceEqual(original), "malformed UTF-8 is never silently restored as replacement characters");
+        var damagedOrder = """{"format":1,"order":["mod.x"]}"""u8.ToArray();
+        damagedOrder[Array.IndexOf(damagedOrder, (byte)'x')] = 0xff;
+        LinuxForgeBootstrap.TryRestoreModListAfter05Upgrade(upgLinuxRoot, damagedOrder);
+        check(File.ReadAllBytes(modList).SequenceEqual(original), "malformed UTF-8 in a saved mod ID leaves the installed list byte-for-byte intact");
         File.SetAttributes(modList, FileAttributes.ReadOnly);
         try
         {
@@ -1319,12 +1328,13 @@ internal static class LinuxBootstrapTests
                 !Directory.EnumerateFiles(Path.GetDirectoryName(modList)!, "*.tmp").Any(), "failed replacement leaves no upgrade temporary files");
         }
         finally { File.SetAttributes(modList, FileAttributes.Normal); }
+        File.Delete(bundledMod); // The standalone recovery call must also sync shipped mods.
         LinuxForgeBootstrap.TryRestoreModListAfter05Upgrade(upgLinuxRoot, bomSaved);
         using var restoredLinuxDoc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(upgLinuxRoot, "mods", "hellforge-mods.json")));
         check(!restoredLinuxDoc.RootElement.GetProperty("share").GetBoolean() &&
               restoredLinuxDoc.RootElement.GetProperty("importDone").GetBoolean() &&
               restoredLinuxDoc.RootElement.GetProperty("order")[0].GetString() == "clonedivers.chaos-invasions" &&
-              File.Exists(Path.Combine(upgLinuxRoot, "mods", "hell-forge", "hellforge-mod.json")),
+              File.Exists(bundledMod),
               "LinuxForgeBootstrap.TryRestoreModListAfter05Upgrade restores BOM-prefixed mod list with importDone=true and syncs app/bundled-mods on 0.5.0-beta");
 
         // Issue #44: Idempotent hf-inner.sh self_cmdline subshell-exclusion patch against verbatim 0.5.0-beta hf-inner.sh + LinuxStaleSessionGuard orphan cleanup

@@ -6,8 +6,51 @@ namespace Clonedivers.ForgeBridge.Tests;
 
 internal static class CliTests
 {
+    static ProcessStartInfo FixtureStart()
+    {
+        var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase)) start.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
+        return start;
+    }
+
+    static async Task RedirectedEncodingAsync(Action<bool, string> check)
+    {
+        foreach (var mode in new[] { "utf8", "invalid", "utf16", "drain" })
+        {
+            var start = FixtureStart();
+            start.ArgumentList.Add("--pipe-encoding-fixture");
+            start.ArgumentList.Add(mode);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            if (mode != "drain")
+            {
+                bool accepted;
+                try { accepted = (await HellForgeCommands.ReadJsonProcessAsync(start, false, deadline.Token)).GetProperty("format").GetInt32() == 1; }
+                catch (System.Text.DecoderFallbackException) { accepted = false; }
+                check(accepted == (mode == "utf8"), "CLI accepts only well-formed UTF-8 on a BOM-prefixed pipe: " + mode);
+            }
+            start.RedirectStandardInput = true;
+            start.StandardOutputEncoding = new System.Text.UTF8Encoding(false, true);
+            using var child = Process.Start(start)!;
+            var transport = new LinuxForgeTransport(child);
+            try
+            {
+                try { await transport.ConnectAsync(deadline.Token); }
+                catch (System.Text.DecoderFallbackException) { }
+                check(transport.Faulted == (mode is "invalid" or "utf16"), "bridge accepts only well-formed UTF-8 on a BOM-prefixed pipe: " + mode);
+            }
+            finally
+            {
+                var cleanup = transport.DisposeAsync().AsTask();
+                try { await cleanup.WaitAsync(deadline.Token); }
+                catch (OperationCanceledException) { child.Kill(); await cleanup; throw; }
+            }
+            if (mode == "drain") check(transport.Diagnostics == "drained", "an invalid byte followed by 1 MiB of stdout drains fully on wrapper shutdown");
+        }
+    }
+
     internal static async Task OutputAsync(Action<bool, string> check)
     {
+        await RedirectedEncodingAsync(check);
         check(await HellForgeCommands.ReadBoundedOutputAsync(new StringReader("12345678"), 8, false, CancellationToken.None) == "12345678", "output exactly at the bound remains valid");
         check(await HellForgeCommands.ReadBoundedOutputAsync(new StringReader("{\"ok\":1}\r\nignored independent session text"), 8, true, CancellationToken.None) == "{\"ok\":1}",
             "a single acknowledgement stops at its first newline and removes CR");
@@ -25,8 +68,7 @@ internal static class CliTests
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             try
             {
-                var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
-                if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase)) start.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
+                var start = FixtureStart();
                 start.ArgumentList.Add("--cli-flood-fixture"); start.ArgumentList.Add(probe); start.ArgumentList.Add(mode.StartsWith("stdout") ? "stdout" : mode);
                 var timer = Stopwatch.StartNew();
                 bool verified = false;
@@ -77,8 +119,7 @@ internal static class CliTests
         var root = Path.Combine(Path.GetTempPath(), "clonedivers-cli-exit-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
         var probe = Path.Combine(root, "pid.txt");
         using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
-        if (Path.GetFileNameWithoutExtension(start.FileName).Equals("dotnet", StringComparison.OrdinalIgnoreCase)) start.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
+        var start = FixtureStart();
         start.ArgumentList.Add("--cli-wait-fixture"); start.ArgumentList.Add(probe);
         Task? request = null; Process? child = null;
         try

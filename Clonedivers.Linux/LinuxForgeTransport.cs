@@ -128,6 +128,7 @@ internal sealed class ForgeProtocol(TextReader input, TextWriter output, Action<
 internal sealed class LinuxForgeTransport : IForgeConnection
 {
     readonly Process process;
+    readonly StreamReader stdout;
     readonly ForgeProtocol protocol;
     readonly Queue<string> diagnostics = new();
     readonly CancellationTokenSource readers = new();
@@ -141,7 +142,10 @@ internal sealed class LinuxForgeTransport : IForgeConnection
     {
         NativePaths = nativePaths;
         this.process = process;
-        protocol = new(process.StandardOutput, process.StandardInput, Record);
+        // Allow the UTF-8 preamble, but never switch decoders based on pipe contents.
+        stdout = new StreamReader(process.StandardOutput.BaseStream, new UTF8Encoding(true, true),
+            detectEncodingFromByteOrderMarks: false, leaveOpen: true);
+        protocol = new(stdout, process.StandardInput, Record);
         errorReader = DrainAsync(process.StandardError, record: true);
     }
     void Record(string value)
@@ -149,35 +153,48 @@ internal sealed class LinuxForgeTransport : IForgeConnection
         lock (diagnostics) { diagnostics.Enqueue(value.Length > 1024 ? value[..1024] : value); while (diagnostics.Count > 40) diagnostics.Dequeue(); }
     }
     internal string Diagnostics { get { lock (diagnostics) return string.Join("\n", diagnostics); } }
-    async Task DrainAsync(TextReader pipe, bool record)
+    async Task DrainAsync(StreamReader pipe, bool record)
     {
-        var buffer = new char[1024]; int count;
         try
         {
-            while ((count = await pipe.ReadAsync(buffer.AsMemory(), readers.Token)) > 0)
-                if (record) Record(new string(buffer, 0, count));
+            if (record)
+            {
+                var buffer = new char[1024]; int count;
+                try
+                {
+                    while ((count = await pipe.ReadAsync(buffer.AsMemory(), readers.Token)) > 0)
+                        Record(new string(buffer, 0, count));
+                    return;
+                }
+                catch (DecoderFallbackException) { } // Still drain the remaining bytes.
+            }
+            // Once commands finish, malformed stdout must not block the wrapper's exit.
+            await pipe.BaseStream.CopyToAsync(Stream.Null, readers.Token);
         }
         catch (OperationCanceledException) when (readers.IsCancellationRequested) { }
-        catch (Exception e) when (e is IOException or ObjectDisposedException or DecoderFallbackException) { }
+        catch (Exception e) when (e is IOException or ObjectDisposedException) { }
     }
     internal static async Task<LinuxForgeTransport> StartAsync(LinuxForgePlan plan, CancellationToken ct = default)
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException("The official Forge namespace wrapper runs on Linux.");
         var start = plan.StartInfo();
-        start.StandardOutputEncoding = new UTF8Encoding(false, true);
         var instance = Guid.NewGuid().ToString("N");
         start.Environment[LinuxStaleSessionGuard.InstanceVariable] = instance;
         ct.ThrowIfCancellationRequested();
         var process = Process.Start(start) ?? throw new IOException("Official Forge Linux script did not start.");
         var transport = new LinuxForgeTransport(process, plan.NativeControl) { InstanceId = instance };
-        using var startup = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        startup.CancelAfter(TimeSpan.FromMinutes(20)); // official script may obtain pinned mod tools on first start
-        try { await transport.protocol.ConnectAsync(startup.Token); return transport; }
+        try { await transport.ConnectAsync(ct); return transport; }
         catch (Exception error)
         {
             try { await transport.CloseAsync(checkExitCode: false); } catch (Exception cleanup) { throw new IOException("Forge startup failed and wrapper cleanup is unconfirmed. " + transport.Diagnostics, new AggregateException(error, cleanup)); }
             throw new IOException("Forge startup did not complete. " + transport.Diagnostics, error);
         }
+    }
+    internal async Task ConnectAsync(CancellationToken ct)
+    {
+        using var startup = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        startup.CancelAfter(TimeSpan.FromMinutes(20)); // official script may obtain pinned mod tools on first start
+        await protocol.ConnectAsync(startup.Token);
     }
     public Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default)
     {
@@ -195,7 +212,7 @@ internal sealed class LinuxForgeTransport : IForgeConnection
         // Frontend must await pending commands and confirm End session before disposing.
         // EOF is an additional bridge-side official cleanup safeguard after a frontend failure.
         using var cleanup = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-        var drains = Task.WhenAll(DrainAsync(process.StandardOutput, record: false), errorReader);
+        var drains = Task.WhenAll(DrainAsync(stdout, record: false), errorReader);
         try
         {
             try { process.StandardInput.Close(); } catch (IOException) { } catch (ObjectDisposedException) { }
@@ -217,6 +234,7 @@ internal sealed class LinuxForgeTransport : IForgeConnection
                 await drains;
             }
             readers.Dispose();
+            stdout.Dispose();
             process.StandardOutput.Dispose();
             process.StandardError.Dispose();
             process.Dispose();
