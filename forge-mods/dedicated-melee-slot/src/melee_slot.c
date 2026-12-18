@@ -1905,7 +1905,11 @@ static int SelectionCurrent(LONG sel, LONG epoch)
     if (!game || !owner || !item || !InvRecord(game, owner, &inv, &rec) ||
         g_hf->read(rec + 4u, &current, 4) || current != item ||
         g_hf->read(rec + 0x1Cu, &selection, 4) || selection != (sel == 1 ? 2u : 1u)) return 0;
-    return (uint32_t)InterlockedCompareExchange(&g_avatar, 0, 0) == owner &&
+    /* Weapon callbacks can report a new owner before the next roster tick. */
+    uint32_t latest = (uint32_t)InterlockedCompareExchange(&g_weaponEventAvatar, 0, 0);
+    return (!latest || latest == owner) &&
+           (uint32_t)InterlockedCompareExchange(&g_lostAvatar, 0, 0) != owner &&
+           (uint32_t)InterlockedCompareExchange(&g_avatar, 0, 0) == owner &&
            InterlockedCompareExchange(&g_regDone, 0, 0) &&
            InterlockedCompareExchange(&g_swapStage, 0, 0) == stage &&
            InterlockedCompareExchange(&g_missionOn, 0, 0) &&

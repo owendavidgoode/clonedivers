@@ -8,7 +8,7 @@
 typedef struct CcHealthSnapshot {
     const char* status;const char* reason;
     int32_t current,maximum;uint32_t life,index;
-    unsigned current_valid,maximum_valid,life_valid,identity_valid,absent_valid,ops;
+    unsigned current_valid,maximum_valid,life_valid,identity_valid,absent_valid,recovered,ops;
     uint8_t generation_first,generation_last;
     uint64_t sample_tick_ms,finish_tick_ms;
 } CcHealthSnapshot;
@@ -124,9 +124,14 @@ static CcHealthSnapshot cc_health_snapshot_impl(const HfApi* api,HfMod* mod,uint
         uintptr_t record=records+(uintptr_t)s.index*0x1b8u;
         int32_t current;
         uint32_t life;
-        if(!cc_health_read(api,record+0x19cu,&life,4,&s)||
-           !cc_health_read(api,record+0x14u,&current,4,&s))return s;
-        if(life!=s.life||current!=s.current){s.reason="health_changed";return s;}
+        if(!cc_health_read(api,record+0x19cu,&life,4,&s))return s;
+        s.recovered=life<2u;
+        if(!cc_health_read(api,record+0x14u,&current,4,&s))return s;
+        if(life!=s.life||current!=s.current){
+            if(current>0)s.recovered=1;
+            s.reason="health_changed";
+            return s;
+        }
     }
     s.identity_valid=1;s.finish_tick_ms=GetTickCount64();
     if(s.current>0&&s.life<2u){s.status="observed_live";s.reason="validated_positive_health";}

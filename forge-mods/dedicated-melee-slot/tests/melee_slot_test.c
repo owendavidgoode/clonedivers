@@ -1506,6 +1506,8 @@ static void test_avatar_disappearance(const char* dir, size_t choice, int scenar
     held.info.kind = gone.info.kind = HF_ON_WEAPON;
     held.avatar = gone.previous_avatar = 0x7001u;
     held.entity = gone.previous = 502;
+    LONG epoch = g_swapEpoch;
+    TEST_CHECK(SelectionCurrent(1, epoch), "readable inventory permits the original request");
     if (scenario != 1) g_ls_weapon(mod, &held.info, NULL);
     if (scenario == 3) gone.previous_avatar = 0x7002u; /* stale other owner */
     if (scenario == 4) gone.avatar = held.avatar; /* only the held item changed */
@@ -1513,6 +1515,10 @@ static void test_avatar_disappearance(const char* dir, size_t choice, int scenar
     if (scenario == 9) gone.previous_avatar = 0; /* no evidence for the active owner */
     if (scenario == 5) g_ls_weapon(mod, &held.info, NULL);
     g_ls_weapon(mod, &gone.info, NULL);
+    /* The old inventory is still readable before the next roster tick. */
+    int keep = scenario == 3 || scenario == 4 || scenario == 9;
+    TEST_CHECK(g_avatar == 0x7001 && g_injectSel == 1 && SelectionCurrent(1, epoch) == keep,
+               "pending loss or replacement vetoes only the stale owner before injection");
     if (scenario == 8) {
         HfEventInfo end = {sizeof(HfStateEvent), HF_ON_MISSION_END, 1};
         HfEventInfo start = {sizeof(HfStateEvent), HF_ON_MISSION_START, 1};

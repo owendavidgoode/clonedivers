@@ -1,6 +1,11 @@
 #define main original_cleanup_main
 #include "corpse_cleanup_test.c"
 #undef main
+static int demote_during_confirmation(uintptr_t at,void* out,size_t n){
+ int result=h7_read(at,out,n);
+ if(h7_manager_reads==4 && at==(uintptr_t)(h7_record+0x14u))g_mock_role=HF_SESSION_JOINER;
+ return result;
+}
 static int recovered;
 static void recover_at_authority_check(HfMod* mod,HfSession* session){
  mock_session(mod,session);
@@ -16,7 +21,7 @@ static void recover_at_authority_check(HfMod* mod,HfSession* session){
 int main(void){
  HfApi api={0};api.size=sizeof api;api.version=16;api.global=h7_global;api.read=h7_read;api.build_id=mock_build_id;api.mod_id=mock_mod_id;api.mod_folder=mock_mod_folder;api.mods=mock_mods;api.component_record=mock_component_record;api.write=mock_write;api.on=mock_on;api.on_game_thread=mock_on_game_thread;api.hook=mock_hook;api.code_matches=mock_code_matches;api.module_base=mock_module_base;const HfApi* ap=&api;self=(HfMod*)&ap;
  /* Actual factory removal path, original native phase2, authority and age gates. */
- for(int mode=0;mode<24;++mode){
+ for(int mode=0;mode<25;++mode){
   h7_setup();g_mock_reloc_em_enabled=0;g_fake_registry_override=0;g_mock_fail_em_bulk_snapshot=0;g_mock_role=HF_SESSION_HOST;g_mock_state=HF_STATE_MISSION;
   config.enabled=1;config.extra_cleanup=1;config.seconds=5;g_corpse_explicit_delay=5;g_session_menu_edit_mtime=0;g_last_host_opts=cd_host_options_defaults();g_last_host_opts_init=1;
   setup_corpse_in_queue(0x101u,0x202u,2u,1u);cc_clear_factory_lives();factory_registry=0;factory_game=g_fake_game_base;s_em_desc_base=0;factory_time=0;factory_credit=0;factory_stamp=0;
@@ -24,7 +29,9 @@ int main(void){
   cc_removal_diagnostic_count=120;cc_health_attempts_total=256;g_mock_remove_calls=0;g_last_removed_entity=0;native_remove_entity=mock_remove_entity;g_remove_emits_kill=0;
   api.game_state=mock_game_state;api.session=mock_session;api.log=mock_log;hf=&api;
   int32_t zero=0;uint32_t terminal=2;
-  if(mode>=22){recovered=0;api.session=recover_at_authority_check;}
+  recovered=0;
+  if(mode==22||mode==23)api.session=recover_at_authority_check;
+  if(mode==24)api.read=demote_during_confirmation;
   if(mode==1||mode>=21){memcpy(h7_record+0x14,&zero,4);memcpy(h7_record+0x19c,&terminal,4);}
   if(mode==2)memcpy(h7_record+0x14,&zero,4);
   if(mode==3)h7_mode=2;
@@ -67,8 +74,12 @@ int main(void){
    if(mode==11)h9_map_reads=0;
    if(mode==12){h9_bucket_reads=0;h7_buckets[0x202u%64u][0]=UINT32_MAX;}
    cc_factory_update((uintptr_t)g_fake_queue,.25f);
-   if(mode>=22 && recovered==1){
-    CHECK(!g_mock_remove_calls,"recovery at final authority check prevents removal");
+   if(mode==21 && h7_mode==9 && h7_manager_reads>=2){
+    h7_mode=0;
+    recovered=1;
+   }
+   if(recovered==1){
+    CHECK(!g_mock_remove_calls,"recovery before removal prevents the request");
     CHECK(cc_next_life(0)==CC_MAX_LIVES,"recovery clears the settled queue entry");
     /* A second death cannot borrow the previous corpse's queue age. */
     memcpy(h7_record+0x14,&zero,4);
@@ -78,8 +89,14 @@ int main(void){
    if((mode==17||mode==19)&&frame==25)
     CHECK(!g_mock_remove_calls,"wrapper still protected 2.25s after handoff");
   }
-  if(mode>=22)CHECK(recovered==2&&!g_mock_remove_calls,"new terminal state requires fresh settling");
-  if(mode==21)CHECK(h7_manager_reads>=2&&!g_mock_remove_calls,"recovery during terminal sample cancels removal");
+  if(mode==24)CHECK(g_mock_role==HF_SESSION_JOINER&&!g_mock_remove_calls,"demotion during final health confirmation blocks removal");
+  if(mode>=21&&mode<=23)CHECK(recovered==2&&!g_mock_remove_calls,"new terminal state requires fresh settling");
+  if(mode==21){
+   CHECK(h7_manager_reads>=2&&!g_mock_remove_calls,"recovery during terminal sample cancels removal");
+   unsigned fresh=cc_next_life(0);
+   CHECK(fresh<CC_MAX_LIVES&&factory_lives[fresh].entity==0x202u&&factory_lives[fresh].elapsed<5.f,
+         "second death starts a fresh queue timer");
+  }
   printf("mode%d calls%u ops%u\n",mode,g_mock_remove_calls,cc_health_ops_left);CHECK((mode==1||mode==8||mode==17||mode==19||mode==20)?g_mock_remove_calls>0:g_mock_remove_calls==0,"phase2 removes terminal or verified absent only; positive/nonterminal/mutation/error/phase1 refused");
   CHECK(cc_health_attempts_total==256,"functional policy never renews/consumes process diagnostic allowance");
  }
