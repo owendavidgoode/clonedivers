@@ -3,6 +3,7 @@ import importlib
 from pathlib import Path
 import struct
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 import numpy as np
@@ -40,6 +41,31 @@ class BankTests(unittest.TestCase):
         restored = Bank(base.rebuild({}, orphan_media={9: replacement}))
         self.assertEqual(restored.chunks[b"HIRC"], base.chunks[b"HIRC"])
         self.assertEqual(restored.media[9], replacement)
+
+    def test_relocated_source_requires_exact_didx_and_hirc(self):
+        w, new = dsp.encode(tone()), dsp.encode(tone(620, 6000))
+        base = Bank(fixtures.build_graph_bank([sound(1, 8, w, cache_id=12), sound(2, 9, w)],
+                                              {8: w, 9: w}))
+        moved = Bank(base.rebuild({1: new}, relocate={1: 80}))
+        self.assertEqual(moved.media, {80: new, 9: w})
+        self.assertEqual(moved.sounds[1]["cache_id"], 80)
+        self.assertEqual(moved.sounds[1]["src_id"], 80)
+        self.assertEqual(verify.check_bank(base, moved, None, None, None, {}, relocate={1: 80}),
+                         ({1}, 2, 0))
+        with self.assertRaisesRegex(ValueError, "Bank shape"):
+            verify.check_bank(base, moved, None, None, None, {})
+        for target in (0, 8, 9, 12, 2**32):
+            with self.assertRaisesRegex(ValueError, "destination"):
+                base.rebuild({1: new}, relocate={1: target})
+        with self.assertRaisesRegex(ValueError, "destination"):
+            base.rebuild({1: new, 2: new}, relocate={1: 80, 2: 80})
+
+    def test_relocation_refuses_dangling_aliases(self):
+        w, new = dsp.encode(tone()), dsp.encode(tone(650))
+        for node in (sound(2, 8, w), sound(2, 8, w, cache_id=9)):
+            base = Bank(fixtures.build_graph_bank([sound(1, 8, w), node], {8: w, 9: w}))
+            with self.assertRaisesRegex(ValueError, "shared media relocation"):
+                base.rebuild({1: new}, relocate={1: 80})
 
     def test_localized_stream_refreshes_exact_cache(self):
         w, new = dsp.encode(tone()), dsp.encode(tone(660))
@@ -89,6 +115,31 @@ class BankTests(unittest.TestCase):
         right = bank(["CUST_AUD"] * 5)
         self.assertEqual(build.compare(left, right)["01"]["port"], [2, 3, 4])
 
+    def test_non_media_wwise_silence_stays_in_playlist(self):
+        payload = struct.pack("<HBBBBI2IH4I", 1, 0, 1, 0, 18, 2, 20, 30, 2, 30, 50000, 20, 50000)
+        extra = dict(plugin=0x650002, mem_size=0)
+        bank = SimpleNamespace(graph=dict(children_of={1: [20]}, kinds={1: 5}, payloads={1: payload},
+                                          sounds_by_oid={30: extra}))
+        self.assertEqual(build.ranseq(bank, 1)["members"], 2)
+        extra["plugin"] = rebase.PLUGIN_PCM
+        with self.assertRaisesRegex(ValueError, "non-media child"):
+            build.ranseq(bank, 1)
+
+    def test_shared_winners_and_unrelated_donor_gap(self):
+        def bank(state, sha):
+            return dict(name="example", events={}, sounds={"1": dict(state=state, sha256=sha)})
+        shared = {f"{k:016x}": bank("CUST_AUD", "same") for k in
+                  (build.CHARGER, build.BROOD, build.TITAN, build.IMPALER, *build.PROTECTED)}
+        target = dict(shared, other=bank("CUST_AUD", "empire"))
+        source = dict(shared, other=bank("CUST_AUD", "clones"))
+        for mode, size in (("off", 4), ("mixed", 7), ("full", 9)):
+            self.assertEqual(verify.check_shared(source, source, target, mode), size)
+        with self.assertRaisesRegex(ValueError, "Unrelated Clones audio"):
+            verify.check_shared(source, target, target, "full")
+        target["other"] = bank("VAN_AUD", "vanilla")
+        with self.assertRaisesRegex(ValueError, "donor gaps"):
+            verify.check_shared(source, source, target, "full")
+
 
 class RenderTests(unittest.TestCase):
     def test_helmet_level_duration_and_repeatability(self):
@@ -124,7 +175,7 @@ class RenderTests(unittest.TestCase):
 
     def test_twin_gun_master(self):
         x = np.stack((tone(560), tone(715)), axis=1)
-        for kind in ("near", "far", "echo", "cycling", "burst", "rocket"):
+        for kind in ("near", "far", "echo", "cycling", "burst"):
             y = dsp.cannon(x, kind, 10)
             self.assertTrue(-14 <= dsp.lufs(y) <= -11)
             self.assertLess(dsp.true_peak(y), .95)

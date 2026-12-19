@@ -89,10 +89,15 @@ def check_manifest(out):
     return summaries
 
 
-def check_bank(base, bank, overlay, original, work, decoded, restored=None):
+def check_bank(base, bank, overlay, original, work, decoded, restored=None, relocate=None):
     """Reverse the only permitted HIRC edits and compare every remaining byte."""
+    relocate = relocate or {}
+    moved = {base.key(o): mid for o, mid in relocate.items()}
+    require(len(moved) == len(set(moved.values())) == len(relocate) and
+            set(moved.values()).isdisjoint(base.media), "Invalid relocation")
     require(base.chunks.keys() == bank.chunks.keys() and base.raw[:4] == bank.raw[:4] and
-            base.raw[8:16] == bank.raw[8:16] and base.media.keys() == bank.media.keys(), "Bank shape")
+            base.raw[8:16] == bank.raw[8:16] and
+            [moved.get(k, k) for k in base.media] == list(bank.media), "Bank shape")
     for tag, chunk in base.chunks.items():
         if tag not in (b"HIRC", b"DIDX", b"DATA"):
             require(bank.chunks[tag] == chunk, f"Changed bank chunk {tag}")
@@ -117,6 +122,10 @@ def check_bank(base, bank, overlay, original, work, decoded, restored=None):
                 prefixes.add(key)
         require(rebase.wem_plugin_for_payload(w) == sound["plugin"], f"Codec {oid}")
         off = sound["offset"]
+        if oid in relocate:
+            require(oid in changed and sound["src_id"] == sound["cache_id"] == key == relocate[oid],
+                    f"Unexpected source/cache ID {oid}")
+            hirc[off+14:off+22] = base.chunks[b"HIRC"][off+14:off+22]
         for field in (9, 22):
             if field == 22 and sound["stype"] != 0:
                 continue
@@ -128,6 +137,7 @@ def check_bank(base, bank, overlay, original, work, decoded, restored=None):
     restored = restored or {}
     referenced = {j[k] for j in bank.sounds.values() for k in ("src_id", "cache_id")}
     require(not referenced & restored.keys(), "Restored orphan has live references")
+    require(not referenced & moved.keys(), "Stale relocated reference")
     for mid, wem in whole.items():
         if mid in restored:
             require(sha(base.media[mid]) == build.OLD_MUTE and wem == restored[mid],
@@ -149,6 +159,61 @@ def check_media(whole, work, decoded):
             require(np.isfinite(peak) and peak * 32768 > rebase.SILENT_PEAK_THRESHOLD,
                     f"Silent media {key}")
             decoded[key] = peak
+
+
+def check_relocations(baseline, emp, donor, full, overlay, records):
+    """Derive permitted ID moves from actual cross-bank use, independent of the builder's pool list."""
+    originals, edited, rendered = {}, {}, {}
+    for label, roles in records["walker"].items():
+        bid = int(label, 16)
+        bank = Bank(emp.get(bid))
+        originals[bid] = {int(o): bank.key(int(o)) for o in roles}
+        final = Bank(overlay.get(bid))
+        for oid, mid in originals[bid].items():
+            edited.setdefault(mid, set()).add(bid)
+            content = final.key(oid), sha(final.wem(oid))
+            require(rendered.setdefault(mid, content) == content, f"Conflicting walker layers {mid}")
+        require(not any(bank.graph["parent_of"].get(o) == 289823011 for o in originals[bid]),
+                "Shared FRV rocket sound selected")
+    owners = {mid: set() for mid in edited}
+    reserved = set()
+
+    def inspect(bid, raw, donor_only=False):
+        chunks = audit.A.chunks(raw)
+        ids = {mid for mid, _, _ in struct.iter_unpack("<III", chunks.get(b"DIDX", b""))}
+        graph = rebase.parse_hirc_v154(chunks.get(b"HIRC", bytes(4)))
+        for sound in graph["sounds_by_oid"].values():
+            if sound["plugin"] & 15 == 1:
+                ids.update((sound["src_id"], sound["cache_id"]))
+        reserved.update(ids)
+        if not donor_only:
+            for mid in ids & owners.keys():
+                owners[mid].add(bid)
+
+    native_count = 0
+    for key, locations in baseline.index.items():
+        bid, kind = (int(k, 16) for k in key.split("."))
+        if kind == BANK:
+            for item in locations:
+                row = item["row"]
+                inspect(bid, baseline.native.read(item["archive"], row[2], row[7]))
+                native_count += 1
+    for source in (emp, full, donor):
+        for bid, kind in source.rows:
+            if kind == BANK:
+                inspect(bid, source.get(bid), source is donor)
+    moves = {bid: {oid: build.walker_media_id(oid) for oid, mid in group.items() if owners[mid] - edited[mid]}
+             for bid, group in originals.items()}
+    fresh = [mid for group in moves.values() for mid in group.values()]
+    require(len(set(fresh)) == len(fresh) == 36 and reserved.isdisjoint(fresh), "Walker ID collision")
+    other = Bank(emp.get(build.INTERCEPTOR))
+    bots = Bank(donor.get(build.BOT_WEAPONS))
+    shared = set(records["bank-diff"][f"{build.BOT_WEAPONS:016x}"]["port"]) & other.sounds.keys()
+    require(len(shared) == 13 and all(bots.key(o) == other.key(o) and bots.wem(o) == other.wem(o)
+                                      for o in shared), "Conflicting interceptor audio")
+    moves[build.BOT_WEAPONS] = {oid: other.key(oid) for oid in shared}
+    return moves, dict(nativeBankCopies=native_count, reservedIds=len(reserved), isolated=len(fresh),
+                       sharedIdentical=len(shared), destinations={f"{b:016x}": m for b, m in moves.items() if m})
 
 
 def extent(values):
@@ -215,6 +280,7 @@ def check_effects(bid, base, bank, edits, records, donor, work):
         require(edits == {o for rec in groups.values() for o in rec["ids"]}, "Creature coverage")
         for parent, rec in groups.items():
             pool = bank.graph["children_of"][int(parent)]
+            require(build.ranseq(bank, int(parent))["members"] == len(pool), "Unknown creature child")
             require(len({bank.wem(o) for o in pool}) == len(pool), f"Duplicate take {parent}")
             require(rec["avoid"] >= 1 and len(set(rec["leadIds"])) == len(rec["ids"]), "Roar selection")
         result.update(randomPools=len(groups), edited=len(edits))
@@ -223,9 +289,19 @@ def check_effects(bid, base, bank, edits, records, donor, work):
         clicks, lower = set(rec["clicks"]), set(rec["lower"])
         require(not clicks & lower and edits == clicks | lower, "Chatter coverage")
         require(len(clicks) == (len(edits)*7+5)//10, "Chatter percentage")
+        parents = set()
         for oid in edits:
             require(not bank.events[oid] & build.PROTECTED[bid] and bank.bus(oid) in build.COV_BUSES[bid],
                     "Combat telegraph or unrelated bus changed")
+            parents.add(bank.graph["parent_of"][oid])
+        non_media = 0
+        for parent in parents:
+            pool = set(bank.graph["children_of"][parent])
+            desc = build.ranseq(bank, parent)
+            require(pool <= edits and len(desc["weights"]) == 1, f"Unexpected vocal pool {parent}")
+            require(abs(10 * len(pool & clicks) - 7 * len(pool)) < 10, f"Unbalanced pool {parent}")
+            non_media += desc["members"] - len(pool)
+        require(non_media == (12 if bid == build.CORRUPTED else 0), "Non-media source drift")
         ms = [len(pcm(bank.wem(o))[1])/48 for o in clicks]
         require(min(ms) >= 70 and max(ms) <= 150, "Click duration")
         samples = decode_many({o: base.wem(o) for o in lower}, work)
@@ -235,6 +311,7 @@ def check_effects(bid, base, bank, edits, records, donor, work):
             level.append(10 * np.log10(np.mean(y*y) / np.mean(x*x)))
         require(max(abs(v+4) for v in level) < .01, "Bark attenuation")
         result.update(clicks=len(clicks), lower=len(lower), protected=len(rec["protected"]),
+                      vocalPools=len(parents), preservedSilenceObjects=non_media,
                       attenuationDB=extent(level), clickMs=extent(ms))
     return result
 
@@ -258,17 +335,66 @@ def proof_by_options(report, version, expected=()):
         key = tuple(sorted(stack["selectors"]))
         route = stack["routing"]
         require(Path(route["file"]).name == route["sha256"] + ".json.gz", "Stale route receipt")
-        result[key] = build.routing(Path(route["file"]))
+        result[key] = build.routing(Path(route["file"]), complete=True)
     return result
 
 
-def verify_routes(before, after, records, manifest):
+def covenant_mode(selector):
+    opts = selector.split("/")[-1].split(",")
+    return "mixed" if "mixed-covenant" in opts else "full" if "covenant" in opts else "off"
+
+
+def check_shared(left, right, empire, mode):
+    """Match the winning shared banks, including all protected takes, in both factions."""
+    bids = {build.CHARGER, build.BROOD, build.TITAN, build.IMPALER}
+    if mode != "off":
+        bids.update(build.CHAMPIONS)
+    if mode == "full":
+        bids.update((build.CORRUPTED, build.OBSERVER))
+    shared = {f"{b:016x}" for b in bids}
+    require(left.keys() <= right.keys() and right.keys() - left.keys() <= shared, "Clones bank drift")
+    for key in shared:
+        require(right[key]["sounds"] == empire[key]["sounds"] and
+                right[key]["events"] == empire[key]["events"], f"Unmatched shared bank {key}")
+    for key, bank in left.items():
+        require(bank["events"] == right[key]["events"], f"Clones event drift {key}")
+        if key not in shared:
+            require(bank["sounds"] == right[key]["sounds"], f"Unrelated Clones audio changed {key}")
+    gaps = {k: v["port"] for k, v in build.compare(empire, left).items() if v["port"]}
+    require(not gaps, f"Remaining Clones donor gaps {gaps}")
+    return len(shared)
+
+
+def verify_clones(before, after, empire, manifest):
+    old = proof_by_options(before, manifest["bases"]["clones"])
+    new = proof_by_options(after, manifest["versions"]["clones"], manifest["files"]["clones"])
+    original = {selector: key for key in old for selector in key}
+    counterparts = {covenant_mode(key[0]): report["banks"] for key, report in empire.items()}
+    require(len(original) == 180 and original.keys() == {s for key in new for s in key},
+            "Incomplete Clones selector coverage")
+    results = []
+    for key, report in new.items():
+        matches = Counter((original[s], covenant_mode(s)) for s in key)
+        for (previous, mode), count in matches.items():
+            total = check_shared(old[previous]["banks"], report["banks"], counterparts[mode], mode)
+            results.append(dict(combos=count, mode=mode, matchedBanks=total))
+    return results
+
+
+def verify_routes(before, after, records, manifest, moves):
     old = proof_by_options(before, manifest["bases"]["empire"])
     new = proof_by_options(after, manifest["versions"]["empire"], manifest["files"]["empire"])
     require(old.keys() == new.keys(), "Selector grouping changed")
     output = []
     for key in old:
-        left, right = old[key], new[key]
+        left, right = old[key]["banks"], new[key]["banks"]
+        collisions = {}
+        for issue in ("mixedSilence", "differentEmbeddedMedia"):
+            a, b = old[key][issue], new[key][issue]
+            require(b.keys() <= a.keys(), f"New {issue} IDs {sorted(b.keys() - a.keys())[:5]}")
+            for mid, owners in b.items():
+                require(all(a[mid].get(k) == v for k, v in owners.items()), f"New {issue} owner {mid}")
+            collisions[issue] = dict(before=len(a), after=len(b))
         require(left.keys() <= right.keys() and right.keys() - left.keys() ==
                 {"3543b29a8a90b1be", "8b232bacf26726e4", "96c79e5f5c1cf3aa"}, "Unexpected bank set")
         changed, preserved = {}, 0
@@ -290,8 +416,12 @@ def verify_routes(before, after, records, manifest):
             actual = set()
             for oid, row in bank["sounds"].items():
                 updated = result["sounds"][oid]
+                destination = moves.get(bid, {}).get(int(oid))
                 for field in ("bus", "type", "source", "cache", "stream", "embedded"):
-                    require(row.get(field) == updated.get(field), f"Route drift {label}/{oid}/{field}")
+                    value = row.get(field)
+                    if destination and field in ("source", "cache", "embedded"):
+                        value = destination
+                    require(value == updated.get(field), f"Route drift {label}/{oid}/{field}")
                 if row.get("sha256") != updated.get("sha256"):
                     actual.add(int(oid))
                     require(updated["state"] == "CUST_AUD", f"Inaudible change {label}/{oid}")
@@ -300,8 +430,9 @@ def verify_routes(before, after, records, manifest):
             require(actual == expected, f"Unexpected edits {label} {sorted(actual ^ expected)[:5]}")
             if actual:
                 changed[bank["name"]] = len(actual)
-        output.append(dict(selector=key[0], combos=len(key), unchangedSoundHashes=preserved, changes=changed))
-    return output
+        output.append(dict(selector=key[0], combos=len(key), unchangedSoundHashes=preserved,
+                           changes=changed, collisions=collisions))
+    return output, new
 
 
 def package(out, cli):
@@ -365,6 +496,7 @@ def verify(args):
     overlay = Sources.folder(out / "public-patches" / "empire")
     records = {name: read(checks / (name + ".json"))
                for name in ("helmet", "creatures", "walker", "bank-diff", "chatter")}
+    moves, summary["mediaIds"] = check_relocations(baseline, emp, donor, full, overlay, records)
     whole, prefixes, decoded = 0, 0, {}
     for bid, kind in sorted(overlay.rows):
         if kind != BANK:
@@ -375,7 +507,7 @@ def verify(args):
         if bid == build.CORRUPTED:
             stock = Bank(baseline.resource(bid, BANK))
             restored = {k: stock.media[k] for k in build.ORPHANS}
-        edits, count, prefetched = check_bank(base, bank, overlay, emp, checks, decoded, restored)
+        edits, count, prefetched = check_bank(base, bank, overlay, emp, checks, decoded, restored, moves.get(bid))
         whole += count
         prefixes += prefetched
         data = check_effects(bid, base, bank, edits, records, donor, checks)
@@ -394,7 +526,12 @@ def verify(args):
     summary.update(wholeEmbedded=whole, prefixes=prefixes, streams=len(streams), uniqueDecoded=len(decoded),
                    silent=0, truncated=0, missingOffsets=0, minimumPeak=min(decoded.values()))
     summary["radio"] = verify_radio(overlay, emp, records["helmet"])
-    summary["routeComparison"] = verify_routes(args.before, args.after, records, read(out / "audio-manifest.json"))
+    manifest = read(out / "audio-manifest.json")
+    summary["routeComparison"], empire = verify_routes(args.before, args.after, records, manifest, moves)
+    require(bool(args.clones_before) == bool(args.clones_after), "Supply both Clones catalog proofs")
+    summary["clonesCatalogComparison"] = None
+    if args.clones_before:
+        summary["clonesCatalogComparison"] = verify_clones(args.clones_before, args.clones_after, empire, manifest)
     summary["passed"] = True
     build.save(checks / "verified-public.json", summary)
     print(f"Verified {len(decoded)} distinct WEMs and {prefixes} prefixes", flush=True)
@@ -405,6 +542,8 @@ def verify(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", type=Path, help="Package the verified public files and record offline mod-hash")
+    parser.add_argument("--clones-before", type=Path, help="Full verify-wwise-audibility r51 catalog report")
+    parser.add_argument("--clones-after", type=Path, help="Full verify-wwise-audibility r52 catalog report")
     for name in ("native-data", "native-index", "empire", "clones", "covenant", "out", "before", "after"):
         parser.add_argument("--" + name, type=Path, required=True)
     verify(parser.parse_args())

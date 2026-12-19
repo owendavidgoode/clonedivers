@@ -119,13 +119,20 @@ class Bank:
     def bus(self, oid):
         return audit.R.bus_route(self.graph, oid).get("override")
 
-    def rebuild(self, edits, streams=None, resolve=None, *, orphan_media=None):
-        """Edit whole embedded WEMs by sound ID, refreshing cache prefixes by stream ID."""
+    def rebuild(self, edits, streams=None, resolve=None, *, orphan_media=None, relocate=None):
+        """Edit whole WEMs, optionally moving isolated embedded sources to unused IDs."""
         streams = streams or {}
+        relocate = relocate or {}
         updates = dict(orphan_media or {})
         referenced = {j[k] for j in self.sounds.values() for k in ("src_id", "cache_id")}
         require(updates.keys() <= self.media.keys() and not referenced & updates.keys(),
                 "Orphan cleanup would affect a referenced media ID")
+        destinations = set(relocate.values())
+        require(relocate.keys() <= edits.keys() and len(destinations) == len(relocate)
+                and all(0 < k < 2**32 for k in destinations)
+                and destinations.isdisjoint(self.media) and destinations.isdisjoint(referenced),
+                "Invalid or occupied relocation destination")
+        moved = {self.key(o): mid for o, mid in relocate.items()}
         for oid, wem in edits.items():
             key = self.key(oid)
             require(self.sounds[oid]["stype"] == 0 and key in self.media, f"Not embedded {oid}")
@@ -134,6 +141,10 @@ class Bank:
         hirc = bytearray(chunks[b"HIRC"])
         for oid, sound in self.sounds.items():
             key = self.key(oid)
+            if sound["src_id"] in moved or sound["cache_id"] in moved:
+                require(key in moved and relocate.get(oid) == moved[key],
+                        f"Unapproved shared media relocation {oid}")
+                struct.pack_into("<II", hirc, sound["offset"] + 14, moved[key], moved[key])
             if key in updates:
                 require(oid in edits, f"Unapproved shared media edit {oid}")
                 wem = updates[key]
@@ -147,7 +158,7 @@ class Bank:
             table, data = bytearray(), bytearray()
             for key, wem in (self.media | updates).items():
                 data.extend(bytes(-len(data) % 16))
-                table.extend(struct.pack("<III", key, len(data), len(wem)))
+                table.extend(struct.pack("<III", moved.get(key, key), len(data), len(wem)))
                 data.extend(wem)
             chunks[b"DIDX"], chunks[b"DATA"] = bytes(table), bytes(data)
         body = b"".join(struct.pack("<4sI", tag, len(raw)) + raw for tag, raw in chunks.items())

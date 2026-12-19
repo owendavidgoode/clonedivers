@@ -170,8 +170,8 @@ def stride(classic, motor, seed):
 def cannon(classic, kind, seed):
     """Shape near, distant and mechanical layers independently of event routing."""
     rng = np.random.default_rng(seed)
-    cents = {"near": 0, "far": -165, "echo": -260, "cycling": 170, "burst": 70,
-             "rocket": -30}[kind] + rng.uniform(-75, 75)
+    cents = {"near": 0, "far": -165, "echo": -260, "cycling": 170, "burst": 70}[kind]
+    cents += rng.uniform(-75, 75)
     x = pitched(classic, cents)
     x = band(x, (55, 11700 if kind != "far" else 4700), 2)
     if kind in ("cycling", "echo", "burst"):
@@ -186,5 +186,5 @@ def cannon(classic, kind, seed):
     t = np.arange(round(RATE * .18)) / RATE
     transient = np.sin(2 * np.pi * (78*t + 2.3*(1 - np.exp(-t*67))))
     y[:len(transient)] += (.29 * transient * np.exp(-t*25))[:len(y), None]
-    target = -12.15 if kind in ("near", "rocket") else -13.5
+    target = -12.15 if kind == "near" else -13.5
     return master(fade(y, .00035, .016), target + rng.uniform(-.22, .22))

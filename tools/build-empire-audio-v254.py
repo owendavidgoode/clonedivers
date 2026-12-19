@@ -32,7 +32,9 @@ LUMBERER = 0x060523EB94ED119F
 STANDARD = 0xB7CC016F2537E3D3
 HELMET = (STANDARD, 0x53A22F7DBF2BD5EC, 0xF7BC312CED087BDF, 0x6C91A47B88D26638,
           0x0A39096A51AE9E86, 0x498646C6A1FFBA95, 0x017F8B366AF141F8)
-PARITY = {0x2F052F3AD5A1D42B: 63, 0x4D19345D84E25BEB: 1,
+BOT_WEAPONS = 0x2F052F3AD5A1D42B
+INTERCEPTOR = 0x4BAFB87E5BDFE2DA
+PARITY = {BOT_WEAPONS: 63, 0x4D19345D84E25BEB: 1,
           0x3543B29A8A90B1BE: 1, 0x55C14C4B194BCE0F: 32}
 CHARGER = 0xFAFD5068DF5226EA
 BROOD = 0x8E60678F8EA7F27B
@@ -60,7 +62,7 @@ COV_BUSES = {
 }
 
 
-def routing(path):
+def routing(path, *, complete=False):
     with gzip.open(path, "rt", encoding="utf-8") as f:
         proof = json.load(f)
 
@@ -77,7 +79,7 @@ def routing(path):
         for k, v in proof["banks"].items()
     }
     require(path.name == audit.R.fingerprint(normalized) + ".json.gz", "Routing proof drift")
-    return proof["banks"]
+    return proof if complete else proof["banks"]
 
 
 def compare(empire, clones):
@@ -122,7 +124,17 @@ def port_sfx(emp, clo, before, donor, diff):
             else:
                 require(src.sid(oid) == base.sid(oid), "Incompatible donor stream")
                 bank_streams[base.sid(oid)] = source
-        banks[bid] = base.rebuild(edits, bank_streams, emp)
+        moves = {}
+        if bid == BOT_WEAPONS:
+            # These exact sounds are also loaded by the interceptor bank.
+            # Reuse its authored IDs only when the donor agrees on both ID and bytes.
+            interceptor = Bank(emp.get(INTERCEPTOR))
+            for oid in edits.keys() & interceptor.sounds.keys():
+                require(src.key(oid) == interceptor.key(oid) and edits[oid] == interceptor.wem(oid),
+                        f"Inconsistent interceptor sound {oid}")
+                moves[oid] = src.key(oid)
+            require(len(moves) == 13, "Shared interceptor coverage drift")
+        banks[bid] = base.rebuild(edits, bank_streams, emp, relocate=moves)
         streams.update(bank_streams)
     require(len(streams) == 28, "Cutscene stream coverage drift")
     return banks, streams
@@ -156,6 +168,11 @@ def radio(emp, before):
     return banks, streams, stats
 
 
+def walker_media_id(oid):
+    key = hashlib.sha256(f"walker-v254/{oid}".encode()).digest()
+    return 0x30000000 | (int.from_bytes(key[:4], "little") & 0x0FFFFFFF)
+
+
 def walkers(emp, historical, work):
     base = Bank(emp.get(WALKER))
     old = Bank(historical.get(WALKER))
@@ -166,49 +183,64 @@ def walkers(emp, historical, work):
     steps = {o for o in base.sounds if base.graph["parent_of"].get(o) in (291966728, 210442576)}
     require(len(steps) == 36, "Walker stride coverage drift")
     # Never import r58's muted secondary layers. Only use its audible recordings.
-    originals = decode_many({o: old.wem(o) for o in steps | {54378840, 16742999, 341231535}}, work)
+    originals = decode_many({o: old.wem(o) for o in steps | {54378840, 16742999}}, work)
     motors = decode_many({o: base.wem(o) for o in steps}, work)
     layers = {345304010: "near", 788343173: "near", 205190163: "far", 587145691: "cycling",
-              977111876: "echo", 883401063: "burst", 744338063: "burst", 289823011: "rocket",
+              977111876: "echo", 883401063: "burst", 744338063: "burst",
               857692956: "echo", 111028941: "echo"}
     shared, banks, ledger = {}, {}, {}
-    for bid, count in ((WALKER, 101), (BREACHER, 45), (FLAK, 5), (LUMBERER, 5)):
+    for bid, count in ((WALKER, 97), (BREACHER, 41), (FLAK, 5), (LUMBERER, 5)):
         bank = Bank(emp.get(bid))
-        edits, roles = {}, {}
+        edits, roles, moves = {}, {}, {}
         for oid in sorted(bank.sounds):
-            role = "stride" if oid in steps else layers.get(bank.graph["parent_of"].get(oid))
+            parent = bank.graph["parent_of"].get(oid)
+            role = "stride" if oid in steps else layers.get(parent)
             if not role:
                 continue
             if oid not in shared:
                 if role == "stride":
                     y = dsp.stride(originals[oid], motors[oid], oid)
                 else:
-                    anchor = {"rocket": 341231535, "burst": 16742999}.get(role, 54378840)
+                    anchor = 16742999 if role == "burst" else 54378840
                     y = dsp.cannon(originals[anchor], role, oid)
                 shared[oid] = dsp.encode(y)
             edits[oid] = shared[oid]
             roles[oid] = role
+            # Keep the shared FRV rocket event unchanged. Isolate only walker
+            # media IDs also used by unrelated banks, including muted layers.
+            if parent in (883401063, 587145691, 205190163, 977111876) or oid == 1034348183:
+                moves[oid] = walker_media_id(oid)
         require(len(edits) == count, f"Walker coverage drift {bid:016x}")
-        banks[bid] = bank.rebuild(edits)
+        banks[bid] = bank.rebuild(edits, relocate=moves)
         ledger[f"{bid:016x}"] = roles
     return banks, ledger
 
 
 def ranseq(bank, parent):
     """Read the fixed tail of a v154 CAkRanSeqCntr with a complete playlist."""
-    children = bank.graph["children_of"][parent]
+    children = set(bank.graph["children_of"][parent])
     payload = bank.graph["payloads"][parent]
-    n = len(children)
-    start = len(payload) - 12 - n * 12
-    require(bank.graph["kinds"][parent] == 5 and start >= 0, f"Invalid pool {parent}")
-    avoid, transition, random, mode, flags, count = struct.unpack_from("<HBBBBI", payload, start)
-    members = struct.unpack_from(f"<{n}I", payload, start + 10)
-    playlist = list(struct.iter_unpack("<II", payload[start + 12 + 4*n:]))
-    require(count == n and set(members) == set(children) == {i for i, _ in playlist} and
-            all(weight > 0 for _, weight in playlist) and mode == 0 and random in (0, 1),
-            f"Unknown random/sequence playlist {parent}")
-    return dict(avoid=avoid, shuffle=bool(random), transition=transition, flags=flags,
-                members=n, weights=sorted({weight for _, weight in playlist}))
+    require(bank.graph["kinds"][parent] == 5 and children, f"Invalid pool {parent}")
+    # The graph omits non-media children. Two corrupted pools also schedule
+    # authored silence sources (plugin 0x650002), which must stay in the playlist.
+    for n in range(len(children), len(payload) // 12):
+        start = len(payload) - 12 - n * 12
+        avoid, transition, random, mode, flags, count = struct.unpack_from("<HBBBBI", payload, start)
+        if count != n or struct.unpack_from("<H", payload, start + 10 + 4*n)[0] != n:
+            continue
+        members = set(struct.unpack_from(f"<{n}I", payload, start + 10))
+        playlist = list(struct.iter_unpack("<II", payload[start + 12 + 4*n:]))
+        if len(members) != n or not children <= members or members != {i for i, _ in playlist}:
+            continue
+        for oid in members - children:
+            sound = bank.graph["sounds_by_oid"][oid]
+            require(sound["plugin"] == 0x650002 and sound["mem_size"] == 0,
+                    f"Unknown non-media child {oid}")
+        require(all(weight > 0 for _, weight in playlist) and mode == 0 and random in (0, 1),
+                f"Unexpected random mode or weight {parent}")
+        return dict(avoid=avoid, shuffle=bool(random), transition=transition, flags=flags,
+                    members=n, weights=sorted({weight for _, weight in playlist}))
+    raise ValueError(f"Unknown random/sequence playlist {parent}")
 
 
 def creatures(emp, work):
