@@ -15,7 +15,11 @@
 
 /* The native scratch array is 0x600 bytes (18966DD). History, its network
  * representation and the HUD can publish only its first 16 records. */
-enum { MAX_SLOTS = 16, PICK_LIMIT = 8, NATIVE_STORAGE = 32 };
+enum {
+    MAX_SLOTS = 16, NATIVE_STORAGE = 32,
+    CORE_GRANTS = 3, BUILD_CAP = 12, PICK_LIMIT = BUILD_CAP - CORE_GRANTS
+};
+_Static_assert(MAX_SLOTS - BUILD_CAP >= 4, "leave room for four objective commands");
 typedef struct { uint32_t type, uses; uint8_t state[40]; } Slot;
 typedef struct {
     uint8_t prefix[0x188];
@@ -73,6 +77,7 @@ static void StateChanged(HfMod* mod, const HfStateEvent* event, void* user)
     AcquireSRWLockExclusive(&planLock);
     memset(plans, 0, sizeof plans);
     planClock = 0;
+    InterlockedExchange(&loggedHud, 0);
     ReleaseSRWLockExclusive(&planLock);
 }
 
@@ -97,13 +102,13 @@ static void Remember(const Loadout* list, unsigned start, unsigned picks)
 static unsigned FindPicks(const Loadout* list, const Loadout* before)
 {
     if (!before->count || before->count > PICK_LIMIT || list->count > NATIVE_STORAGE ||
-        list->count < 3 + before->count ||
+        list->count < CORE_GRANTS + before->count ||
         list->slots[0].type != HF_STRATAGEM_REINFORCEMENT_BEACON ||
         list->slots[1].type != HF_STRATAGEM_SOSBEACON ||
         list->slots[2].type != HF_STRATAGEM_RESUPPLY) return 0;
     for (unsigned i=0; i<list->count; ++i) if (!list->slots[i].type) return 0;
     unsigned match = 0;
-    for (unsigned i=3; i+before->count<=list->count; ++i)
+    for (unsigned i=CORE_GRANTS; i+before->count<=list->count; ++i)
     {
         unsigned j=0;
         while (j < before->count && list->slots[i+j].type == before->slots[j].type) ++j;
@@ -114,10 +119,9 @@ static unsigned FindPicks(const Loadout* list, const Loadout* before)
     return match;
 }
 
-/* Only on overflow. Keep all player records and prefer to give back a
- * redundant mission grant, the free FRV, then Upload Discovery. In the
- * 18-entry Geological Survey case this retains all four objective actions,
- * Eagle Rearm, Reinforce, SOS and Resupply alongside all eight picks. */
+/* BUILD_CAP reserves the first three grants and up to nine picks. Let
+ * optional grants use any spare space after all providers finish. In a
+ * 19-record Survey the fourth objective outranks manual Eagle Rearm. */
 static unsigned Fit(Loadout* list, unsigned start, unsigned picks)
 {
     if (!start)
@@ -128,11 +132,11 @@ static unsigned Fit(Loadout* list, unsigned start, unsigned picks)
     while (list->count > MAX_SLOTS)
     {
         unsigned drop = 0, best = 100;
-        for (unsigned i=3; i<list->count; ++i)
+        for (unsigned i=CORE_GRANTS; i<list->count; ++i)
         {
             if (i >= start && i < start+picks) continue;
             uint32_t type = list->slots[i].type;
-            unsigned rank = type == HF_STRATAGEM_EAGLE_REARM ? 5 : 4;
+            unsigned rank = type == HF_STRATAGEM_EAGLE_REARM ? 4 : 5;
             if (i < start)
             {
                 rank = type == HF_STRATAGEM_M102_GUNNER_FRV ? 1 :
@@ -214,7 +218,7 @@ static void Build(Loadout* live)
         native = live->count;
     }
     if (start) Remember(live, start, before.count);
-    else if (live->count >= before.count+3)
+    else if (live->count >= before.count+CORE_GRANTS)
     {
         AcquireSRWLockExclusive(&planLock);
         for (unsigned k=0; k<8; ++k)
@@ -329,11 +333,11 @@ static void Layout(uintptr_t menu, float blend)
         if (!entries[i].visible || (i < plan.start && blend == 1)) continue;
         position(Widget(menu,i), XY(grid[i].x, grid[i].y));
     }
-    if (!InterlockedExchange(&loggedHud, 1))
+    if (blend == 1 && !InterlockedExchange(&loggedHud, 1))
     {
         float stepY = plan.picks > 1 ? (grid[plan.start+1].y - grid[plan.start].y) : 0.0f;
-        api->log(self, "vertical HUD first=%u picks=%u width=%.2f step=%.2f",
-                 plan.start, plan.picks, width, stepY);
+        api->log(self, "vertical HUD first=%u picks=%u total=%u width=%.2f step=%.2f",
+                 plan.start, plan.picks, count, width, stepY);
     }
 }
 
@@ -393,7 +397,7 @@ static void Loaded(HfMod* mod, HfEvent event, void* user)
         goto off;
     }
     InterlockedExchange(&armed, 1);
-    api->set_status(mod, "D11/D12 2x4 Drop Prep and vertical HUD armed");
+    api->set_status(mod, "D11/D12 5+4 Drop Prep and vertical HUD armed");
     return;
 off:
     api->set_status(mod, "off: unverified code or unavailable hook");

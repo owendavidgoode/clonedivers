@@ -2,13 +2,13 @@
   "format": 1,
   "id": "vibeslacker.dedicated-melee-slot",
   "name": "Dedicated Melee Slot",
-  "version": "1.5.2-clonedivers.17",
-  "description": "Carry a pistol and a melee weapon at once (Clonedivers 4-player co-op & HellForge 0.4/0.5 hardened build of v1.5.2). Preloads melee packages at mission prep/start and gates extra melee spawn on engine package residency to reduce missing meshes on outdoor maps. Pick machete, stun-lance, saber, stun-baton, hatchet or shovel from the loadout card box (patch_920; requires Bingus Shared Loader v15+) or melee-slot-weapon.txt; tap your secondary key again while drawn to toggle.",
+  "version": "1.5.2-clonedivers.18",
+  "description": "Carry a pistol and an extra melee weapon. In Drop Prep, click MELEE below Ready Up or press F6, move with I/K and confirm with F6 (patch_920, Bingus Shared Loader v15+). In missions, F6 equips melee from primary or pistol. Tap secondary again while drawn to toggle. Use normal fire to swing.",
   "gameplay": false,
   "coop": "per-player",
   "code": {
     "dll": "melee_weapon_slot.dll",
-    "sdk": 16,
+    "sdk": 20,
     "game": "25480438"
   }
 }

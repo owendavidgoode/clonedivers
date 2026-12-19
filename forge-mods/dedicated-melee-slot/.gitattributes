@@ -1,0 +1,5 @@
+build-offline.ps1 text eol=crlf
+picker/*.py text eol=crlf
+picker/check.lua text eol=crlf
+picker/data/sigs.json text eol=crlf
+tests/* text eol=crlf

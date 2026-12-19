@@ -1,12 +1,12 @@
-/* Dedicated Melee Slot 1.5.2-clonedivers.17 (vibeslacker.dedicated-melee-slot).
+/* Dedicated Melee Slot 1.5.2-clonedivers.18 (vibeslacker.dedicated-melee-slot).
  * Original work Copyright (c) 2026 vibeslacker (MIT License, tag v1.5.2 + LoadSlotKeys from v1.6.3).
- * Clonedivers 4-player co-op & SDK-16/20 patches Copyright (c) 2026 Clonedivers Contributors (MIT License).
+ * Clonedivers 4-player co-op & SDK-20 patches Copyright (c) 2026 Clonedivers Contributors (MIT License).
  *
- * How it works on Helldivers 2 build 25480438 (HellForge Mod SDK 16+):
+ * How it works on Helldivers 2 build 25480438 (HellForge Mod SDK 20):
  *  - Pre-requests all required melee model/material packages immediately during HF_STATE_PREPARE_MISSION,
  *    HF_ON_MISSION_START, and loadout selection (holding catalogue packages via hf->load_package when available
  *    plus bounded <75%-headroom RefcountedPackageSystem requests, without waiting for avatar spawn).
- *  - Right after the game spawns the local Helldiver's authoritative secondary weapon (matched against all 25
+ *  - Right after the game spawns the local Helldiver's authoritative secondary weapon (matched against all 27
  *    build-25480438 secondary weapon entities and HfContent modded secondaries, across initial drop, mid-mission
  *    hot-join, and reinforcements), the mod checks engine package residency (helldivers2.exe+0x1A10208 resource
  *    manager part->state == 4). If already resident, it spawns ONE local extra melee weapon immediately; if still
@@ -14,7 +14,8 @@
  *    are resident so Stingray never binds the purple '?' missing-unit fallback mesh.
  *  - Spawns with network_id = 0x7FFF sentinel so EntityManager's network map keeps the real pistol's slot intact,
  *    attaches it to the local Helldiver (RVA 0x8BF870, preserving all 4 player slots' +0x2E8 renderer words), and
- *    toggles secondary slot (+4) between the real secondary and extra melee when tapping the secondary key while drawn. */
+ *    toggles secondary slot (+4) between the real secondary and extra melee when tapping the secondary key while drawn.
+ *  - F6 equips melee from primary or pistol. The game handles attacks normally. */
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -122,6 +123,7 @@ static ULONGLONG g_nextPkgCheckTick;
 static int g_loggedPkgMapFull;
 static int g_loggedHoldLimit;
 
+enum { TAP_TOGGLE = 1, TAP_MELEE = 2 };
 static volatile LONG g_tapFlag;
 static volatile LONG g_swapStage;
 static volatile LONG g_swapEpoch;
@@ -134,7 +136,6 @@ static volatile ULONGLONG g_swapStarted;
 static _Atomic uint32_t g_swapTarget, g_swapSource, g_swapOwner;
 static uint32_t g_swapOriginal, g_swapCopy;
 static volatile uint64_t g_copyResource;
-static volatile uint64_t g_secondaryRes;
 
 static uint8_t* g_spawnScratch;
 static HANDLE g_stopEvent;
@@ -154,13 +155,15 @@ static volatile LONG g_testSentKeyDowns = 0;
 static volatile LONG g_testSentKeyUps = 0;
 #endif
 
-/* Sorted table of all 25 build-25480438 armory-type-3 secondary weapon entity resource IDs (hellforge_content.h). */
-static const uint64_t kVanillaSecondaryEntities[25] = {
+/* Build 25480438 arsenal.tsv, type 3. The SDK constants omit two rows. */
+#define CQC72_SECONDARY 0x7E1F76163C667E4BULL
+static const uint64_t kVanillaSecondaryEntities[] = {
     0x05E4E5C2DB6E44A2ULL, /* HF_ENTITY_P2_PEACEMAKER */
     0x0B882808C6F498E8ULL, /* HF_ENTITY_P35_REEDUCATOR */
     0x14D5D4506056C7A4ULL, /* HF_ENTITY_P33_MISSILE_PISTOL */
     0x1A437158E1B8D2A1ULL, /* HF_ENTITY_P113_VERDICT */
     0x2B28E17FFED05F7CULL, /* HF_ENTITY_SG22_BUSHWHACKER */
+    0x2EC9CD598E31930FULL, /* unnamed secondary b6ad8730 */
     0x3575AABC5F1F9326ULL, /* HF_ENTITY_P19_REDEEMER */
     0x3F92BA65EF65CCA9ULL, /* HF_ENTITY_P72_CRISPER */
     0x416D053372C4E433ULL, /* HF_ENTITY_LAS58 */
@@ -170,6 +173,7 @@ static const uint64_t kVanillaSecondaryEntities[25] = {
     0x75816077C139C850ULL, /* HF_ENTITY_CQC5 */
     0x792D5D2A340FD6E6ULL, /* HF_ENTITY_CQC42 */
     0x7B06196E90154C88ULL, /* HF_ENTITY_LAS7_DAGGER */
+    CQC72_SECONDARY,       /* 818a2931, not the type-2 support tool f662d295 */
     0x8D3D52A3B2F19402ULL, /* HF_ENTITY_P4_SENATOR */
     0x9EB160830321BFD6ULL, /* HF_ENTITY_GP20_ULTIMATUM */
     0xAA69A60D74A3EC54ULL, /* HF_ENTITY_PLAS15_LOYALIST */
@@ -197,41 +201,31 @@ static int IsVanillaSecondaryEntity(uint64_t res)
     return 0;
 }
 
-static uint64_t g_customSecondaries[64];
+/* ArmoryRoom in engine 0.1.58 limits each weapon type to 256 cards.
+ * content() also enumerates non-weapons before those cards. */
+static uint64_t g_customSecondaries[256];
 static uint32_t g_customSecondaryCount;
-static int g_customSecondariesCached;
-
-static void RefreshCustomSecondaries(void)
-{
-    g_customSecondaryCount = 0u;
-    g_customSecondariesCached = 0;
-    if (g_hf != NULL && g_mod != NULL &&
-        g_hf->size >= offsetof(HfApi, content) + sizeof(void*) && g_hf->content != NULL) {
-        for (uint32_t i = 0; i < 512u; i++) {
-            HfContent c;
-            memset(&c, 0, sizeof(c));
-            c.size = (uint32_t)sizeof(c);
-            if (!g_hf->content(g_mod, i, &c)) break;
-            if (c.kind == HF_KIND_ITEM && c.entity != 0ULL && IsVanillaSecondaryEntity(c.base_entity)) {
-                if (g_customSecondaryCount < 64u) {
-                    g_customSecondaries[g_customSecondaryCount++] = c.entity;
-                }
-            }
-        }
-        g_customSecondariesCached = 1;
-    }
-}
 
 static int IsSecondaryWeaponResource(uint64_t res)
 {
-    if (res == 0ULL) return 0;
     if (IsVanillaSecondaryEntity(res)) return 1;
-    if (res == g_secondaryRes) return 1;
-    if (!g_customSecondariesCached) RefreshCustomSecondaries();
-    for (uint32_t i = 0; i < g_customSecondaryCount; i++) {
+    for (uint32_t i = 0; i < g_customSecondaryCount; i++)
         if (g_customSecondaries[i] == res) return 1;
-    }
     return 0;
+}
+
+static void RefreshCustomSecondaries(HfMod* mod, HfEvent event, void* user)
+{
+    (void)event;
+    (void)user;
+    g_customSecondaryCount = 0;
+    const uint32_t capacity = sizeof g_customSecondaries / sizeof g_customSecondaries[0];
+    for (uint32_t i = 0; g_customSecondaryCount < capacity; ++i) {
+        HfContent c = {.size = sizeof(c)};
+        if (g_hf->content(mod, i, &c) != 1) break;
+        if (c.kind == HF_KIND_ITEM && c.entity && IsSecondaryWeaponResource(c.base_entity))
+            g_customSecondaries[g_customSecondaryCount++] = c.entity;
+    }
 }
 
 /* ---- Safe Memory & Hash-Map Helpers ------------------------------------------------------------------------------- */
@@ -534,9 +528,9 @@ static int ReadConfig(const char* name, char* text, DWORD size)
     }
     DWORD got = 0;
     memset(text, 0, size);
-    ReadFile(h, text, size - 1u, &got, NULL);
+    BOOL ok = ReadFile(h, text, size - 1u, &got, NULL);
     CloseHandle(h);
-    return 1;
+    return ok != FALSE;
 }
 
 typedef struct {
@@ -558,10 +552,11 @@ static const MeleeInfo kMelee[] = {
     { "hatchet",    "cqc-5",  0x75816077C139C850ull, "1982853d15d996da 055f887c3bc616fe 17c3fae85b906d79 2be8dbbfc211e97f 473b8f1e3b759384 "
                                                        "681275af9e93cb2c 69a0588d8634765b 93b8833ac9229a55 a68c0263a22a26dd ac1950d1411393f2 "
                                                        "b6e4fb7620b72aee c98cdbe584ec4dfa" },
-    { "shovel",     "cqc-72", 0xE85E623F93F96FB3ull, "49de16e1343250e4" },
+    { "shovel",     "cqc-72", CQC72_SECONDARY, "49de16e1343250e4" },
 };
 static const char* g_meleeName = "";
 static const char* g_meleePackages = "";
+static const char* g_choiceReason;
 
 static uint64_t ReadMeleeResource(void)
 {
@@ -569,7 +564,9 @@ static uint64_t ReadMeleeResource(void)
     size_t n = 0;
     g_meleeName = "";
     g_meleePackages = "";
+    g_choiceReason = "missing or unreadable";
     if (!ReadConfig("melee-slot-weapon.txt", text, sizeof(text))) return 0ULL;
+    g_choiceReason = "none";
     const char* t = text;
     while (*t == ' ' || *t == '\t' || *t == '\r' || *t == '\n') t++;
     for (; *t && *t != '\r' && *t != '\n' && n + 1u < sizeof(word); t++, n++) {
@@ -585,8 +582,10 @@ static uint64_t ReadMeleeResource(void)
             return kMelee[i].resource;
         }
     }
+    g_choiceReason = "invalid";
     t = word;
     if (t[0] == '0' && t[1] == 'x') t += 2;
+    if (!*t || strlen(t) > 16 || strspn(t, "0123456789abcdef") != strlen(t)) return 0ULL;
     char* end = NULL;
     uint64_t v = strtoull(t, &end, 16);
     return (end && end != t && *end == '\0') ? v : 0ULL;
@@ -973,15 +972,16 @@ static void ResetMissionState(int arm_mission)
     EndSwap();
     g_probeTick = 0ULL;
     g_copySpawnTick = 0ULL;
-    g_secondaryRes = 0ULL;
-    g_customSecondariesCached = 0;
+    /* Refresh on mission entry as well as entity reloads. Never enumerate
+     * the catalog from the spawn hook itself. */
+    if (arm_mission) RefreshCustomSecondaries(g_mod, HF_EVENT_ENTITIES_READY, NULL);
+    else g_customSecondaryCount = 0;
     InterlockedExchange(&g_armed, arm_mission ? 1 : 0);
     InterlockedExchange(&g_missionOn, arm_mission ? 1 : 0);
 }
 
 static void OnWeapon(HfMod* mod, const HfEventInfo* info, void* user)
 {
-    (void)mod;
     (void)user;
     const HfWeaponEvent* w = (const HfWeaponEvent*)info;
     if (!w || !g_missionOn) return;
@@ -997,6 +997,11 @@ static void OnWeapon(HfMod* mod, const HfEventInfo* info, void* user)
         w->avatar != (uint32_t)InterlockedCompareExchange(&g_retiredAvatar, 0, 0)) {
         /* Releasing the last held item on the same avatar is not a new owner. */
         if (!w->entity && w->previous && w->avatar == w->previous_avatar) return;
+        if (w->selection == 2u && w->avatar == (uint32_t)g_avatar && g_regDone &&
+            w->entity && w->entity == (uint32_t)g_probeEntity && w->resource == g_copyResource) {
+            HF_API(mod)->log(mod, "HF_ON_WEAPON confirms melee equipped: avatar=%u entity=%u resource=%016llx",
+                w->avatar, w->entity, (unsigned long long)w->resource);
+        }
         InterlockedExchange(&g_weaponEventAvatar, (LONG)w->avatar);
         LONG prev = InterlockedCompareExchange(&g_avatar, (LONG)w->avatar, 0);
         if ((!prev || prev == (LONG)w->avatar) && (g_probeEntity || g_pendingSpawn))
@@ -1013,7 +1018,8 @@ static void OnMission(HfMod* mod, const HfEventInfo* info, void* user)
          * registrations acquired in between. A standalone start still arms. */
         if (!g_missionOn) ResetMissionState(1);
         EnsureMeleePackagesRequested(mod, 1);
-        HF_API(mod)->log(mod, "mission start: preloaded melee packages & armed for local secondary weapon spawn");
+        HF_API(mod)->log(mod, "mission start: watching secondary spawns (27 native, %u registered)",
+            g_customSecondaryCount);
     } else {
         ResetMissionState(0);
         HF_API(mod)->log(mod, "mission end: disarmed");
@@ -1087,8 +1093,7 @@ static void OnSessionEnd(HfMod* mod, HfEvent event, void* user)
 
 static uint64_t SpawnReqDetour(uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f)
 {
-    /* Ultra-fast register-only reject: 100% of enemy, SEAF, corpse, projectile, and primary spawns
-     * exit immediately in ~4 ns with ZERO ReadProcessMemory syscalls and ZERO TEB/MXCSR serializations. */
+    /* Reject unrelated spawns before reading SpawnInfo. */
     if (InterlockedCompareExchange(&g_armed, 0, 0) == 0 ||
         InterlockedCompareExchange(&g_missionOn, 0, 0) == 0 ||
         InterlockedCompareExchange(&g_spawningClone, 0, 0) != 0 ||
@@ -1120,7 +1125,6 @@ static uint64_t SpawnReqDetour(uint64_t a, uint64_t b, uint64_t c, uint64_t d, u
 
     InterlockedExchange(&g_armed, 0);
     CancelPendingSpawn();
-    g_secondaryRes = resource;
     InterlockedExchange(&g_probeAvatar, InterlockedCompareExchange(&g_avatar, 0, 0));
 
     uint64_t req_pkgs[DMS_MAX_REQ_PACKAGES];
@@ -1129,7 +1133,7 @@ static uint64_t SpawnReqDetour(uint64_t a, uint64_t b, uint64_t c, uint64_t d, u
     uint64_t melee = ReadConfiguredMeleeAndPackages(req_pkgs, DMS_MAX_REQ_PACKAGES, &req_pkg_count, req_key, sizeof(req_key));
     if (melee == 0ULL) {
         InterlockedExchange(&g_armed, 1);
-        g_hf->log(g_mod, "no melee set in melee-slot-weapon.txt; staying armed for next respawn");
+        g_hf->log(g_mod, "melee-slot-weapon.txt: %s. No extra melee on this spawn", g_choiceReason);
         _mm_setcsr(saved_csr);
         SetLastError(saved_err);
         return r;
@@ -1386,6 +1390,13 @@ static int UnitOfEntity(uintptr_t game, uint32_t entity, uint64_t* resource, uin
     return 1;
 }
 
+static int MeleeUnitMatches(uintptr_t game, uint32_t copy)
+{
+    uint64_t resource;
+    uint32_t unit;
+    return UnitOfEntity(game, copy, &resource, &unit) && unit && resource == g_copyResource;
+}
+
 static void AttachCopy(HfMod* mod)
 {
     const HfApi* hf = HF_API(mod);
@@ -1416,9 +1427,7 @@ static void AttachCopy(HfMod* mod)
 
     /* H3c: Validate UnitOfEntity BEFORE setting g_regDone = 1, and clear g_probeEntity = 0 on failure so DoSwap
      * can NEVER write an unattached/invalid entity ID into the player's secondary weapon slot! */
-    uint64_t have = 0ULL;
-    uint32_t unit = 0u;
-    if (!UnitOfEntity(game, copy, &have, &unit) || have != g_copyResource || !unit) {
+    if (!MeleeUnitMatches(game, copy)) {
         InterlockedExchange(&g_probeEntity, 0);
         InterlockedExchange(&g_probeOriginal, 0);
         InterlockedExchange(&g_regDone, 1);
@@ -1448,13 +1457,16 @@ static void AttachCopy(HfMod* mod)
             uintptr_t waddr = pm + (uintptr_t)s * PLAYERS_SLOT_STRIDE + PLAYERS_WORD_OFF;
             uint32_t after = 0u;
             if (hf->read(waddr, &after, 4) == 0 && after != words_before[s]) {
-                hf->write(waddr, &words_before[s], 4);
-                restored++;
+                if (!hf->write(waddr, &words_before[s], 4)) restored++;
+                else hf->log(mod, "failed to restore player %u renderer word", s);
             }
         }
     }
 
-    hf->write(recs + (uintptr_t)index * 0x30u, &state, 4);
+    if (hf->write(recs + (uintptr_t)index * 0x30u, &state, 4)) {
+        DropAttachedMeleeForRespawn("attachment state write failed");
+        return;
+    }
     InterlockedExchange(&g_regDone, 1);
     hf->log(mod, "melee entity %u attached to local Helldiver avatar %u (%d player word(s) restored)",
         copy, avatar, restored);
@@ -1462,7 +1474,7 @@ static void AttachCopy(HfMod* mod)
 
 /* ---- Secondary <-> Extra Melee Swap State Machine ----------------------------------------------------------------- */
 
-static void DoSwap(HfMod* mod)
+static void DoSwap(HfMod* mod, LONG request)
 {
     const HfApi* hf = HF_API(mod);
     uintptr_t game = hf->module_base("game.dll", NULL), inv = 0, rec = 0;
@@ -1470,7 +1482,8 @@ static void DoSwap(HfMod* mod)
     uint32_t clone = (uint32_t)InterlockedCompareExchange(&g_probeEntity, 0, 0);
     uint32_t orig = (uint32_t)InterlockedCompareExchange(&g_probeOriginal, 0, 0);
     uint32_t cur = 0u, selection = 0u;
-    if (!g_missionOn || !game || !avatar || !clone || !orig ||
+    if (!g_missionOn || !game || !avatar || !clone || !orig || g_lostAvatar ||
+        (g_weaponEventAvatar && (uint32_t)g_weaponEventAvatar != avatar) ||
         InterlockedCompareExchange(&g_regDone, 0, 0) == 0 || g_swapStage) {
         return;
     }
@@ -1479,20 +1492,29 @@ static void DoSwap(HfMod* mod)
         hf->read(rec + 0x1Cu, &selection, 4) != 0) {
         return;
     }
-    if (selection != 2u) return;
+    if (request != TAP_MELEE && request != TAP_TOGGLE) return;
+    if (selection != 2u && !(request == TAP_MELEE && selection == 1u)) return;
     if (cur != clone && cur != orig) return;
+    if (request == TAP_MELEE && selection == 2u && cur == clone) return;
+    if (request == TAP_MELEE && !MeleeUnitMatches(game, clone)) return;
 
     g_swapOwner = avatar;
     g_swapSource = cur;
     g_swapOriginal = orig;
     g_swapCopy = clone;
-    g_swapTarget = (cur == clone) ? orig : clone;
+    g_swapTarget = (request == TAP_TOGGLE && cur == clone) ? orig : clone;
     g_swapStarted = GetTickCount64();
     g_swapDeadline = g_swapStarted + SWAP_WAIT_MS + 1500ULL;
     g_retries = 0;
     g_lastPress = g_swapStarted;
-    g_swapStage = 1;
-    InterlockedExchange(&g_injectSel, 1);
+    if (selection == 1u) {
+        /* Already holstered. Use the same guarded write, draw and readback. */
+        g_swapAt = g_swapStarted;
+        g_swapStage = 3;
+    } else {
+        g_swapStage = 1;
+        InterlockedExchange(&g_injectSel, 1);
+    }
 }
 
 static void SwapStages(HfMod* mod)
@@ -1503,6 +1525,10 @@ static void SwapStages(HfMod* mod)
     uintptr_t game = hf->module_base("game.dll", NULL), inv = 0, rec = 0;
     uint32_t avatar = (uint32_t)InterlockedCompareExchange(&g_avatar, 0, 0), selection = 0u;
     uint32_t current = 0u;
+    if (!GameWindowFocused()) {
+        EndSwap();
+        return;
+    }
     if (now > g_swapDeadline) {
         hf->log(mod, "slot change timed out at stage %ld", (long)g_swapStage);
         EndSwap();
@@ -1511,7 +1537,8 @@ static void SwapStages(HfMod* mod)
     /* The selected avatar and either item can change while the UI catches
      * up. Before changing the slot, require its original contents. After
      * that change, wait only while the expected target is still selected. */
-    if (!g_missionOn || !game || !avatar || avatar != g_swapOwner ||
+    if (!g_missionOn || !game || !avatar || avatar != g_swapOwner || g_lostAvatar ||
+        (g_weaponEventAvatar && (uint32_t)g_weaponEventAvatar != avatar) ||
         (uint32_t)InterlockedCompareExchange(&g_probeOriginal, 0, 0) != g_swapOriginal ||
         (uint32_t)InterlockedCompareExchange(&g_probeEntity, 0, 0) != g_swapCopy ||
         !InterlockedCompareExchange(&g_regDone, 0, 0) || !InvRecord(game, avatar, &inv, &rec) ||
@@ -1542,7 +1569,10 @@ static void SwapStages(HfMod* mod)
             return;
         }
         uint32_t target = g_swapTarget;
-        if (!target || hf->write(rec + 4u, &target, 4) != 0) {
+        /* A holster can span several frames. An entity ID may have been
+         * recycled without changing the slot or the recorded probe. */
+        if (!target || (target == g_swapCopy && !MeleeUnitMatches(game, target)) ||
+            (current != target && hf->write(rec + 4u, &target, 4) != 0)) {
             EndSwap();
             return;
         }
@@ -1580,7 +1610,7 @@ static void Tick(HfMod* mod, float dt, void* user)
                        (g_lostAvatar != 0) ||
                        (InterlockedCompareExchange(&g_pendingSpawn, 0, 0) != 0) ||
                        (InterlockedCompareExchange(&g_regDone, 0, 0) == 0) ||
-                       (g_swapStage != 0) ||
+                       (g_tapFlag != 0) || (g_swapStage != 0) ||
                        (((++s_syncDiv) & 7u) == 0u);
     if (game && needFastSync) SyncLocalAvatarAndRespawn(game);
 #else
@@ -1591,7 +1621,8 @@ static void Tick(HfMod* mod, float dt, void* user)
     if (InterlockedCompareExchange(&g_pendingSpawn, 0, 0)) ProcessPendingSpawn(mod);
     else EnsureMeleePackagesRequested(mod, 0);
     AttachCopy(mod);
-    if (InterlockedExchange(&g_tapFlag, 0)) DoSwap(mod);
+    LONG request = InterlockedExchange(&g_tapFlag, 0);
+    if (request && GameWindowFocused()) DoSwap(mod, request);
     SwapStages(mod);
 }
 
@@ -1918,10 +1949,35 @@ static int SelectionCurrent(LONG sel, LONG epoch)
            InterlockedCompareExchange(&g_swapEpoch, 0, 0) == epoch;
 }
 
+/* Require a released frame on entry, focus regain and after a synthetic
+ * draw. Check the slot again on the game thread before changing anything. */
+static void PollSlotKeys(int* released, int focused, int secondary, int f6)
+{
+    if (!focused || !g_missionOn || !g_avatar || !g_probeEntity || !g_regDone || g_swapStage) {
+        *released = 0;
+        return;
+    }
+    if (!secondary && !f6) {
+        *released = 1;
+        return;
+    }
+    if (!*released) return;
+    *released = 0;
+    if (f6 && g_keyVk[1] != VK_F6 && g_keyVk[2] != VK_F6 && !secondary) {
+        InterlockedExchange(&g_tapFlag, TAP_MELEE);
+    } else if (secondary) {
+        uintptr_t game = g_hf->module_base("game.dll", NULL), inv, rec;
+        uint32_t selection;
+        if (game && InvRecord(game, (uint32_t)g_avatar, &inv, &rec) &&
+            !g_hf->read(rec + 0x1Cu, &selection, 4) && selection == 2u)
+            InterlockedExchange(&g_tapFlag, TAP_TOGGLE);
+    }
+}
+
 static DWORD WINAPI KeyThread(LPVOID unused)
 {
     (void)unused;
-    int was2 = 0;
+    int released = 0;
     ULONGLONG nextKeys = 0ULL;
     while (InterlockedCompareExchange(&g_stopThreads, 0, 0) == 0) {
         if (WaitStopMs(16)) break;
@@ -1953,24 +2009,8 @@ static DWORD WINAPI KeyThread(LPVOID unused)
             }
         }
 
-        if (!focused) {
-            was2 = 0;
-            continue;
-        }
         int vk_sec = (int)InterlockedCompareExchange(&g_keyVk[2], 0, 0);
-        int down2 = DmsIsVkDown(vk_sec);
-        uint32_t avatar = (uint32_t)InterlockedCompareExchange(&g_avatar, 0, 0);
-        uint32_t probe = (uint32_t)InterlockedCompareExchange(&g_probeEntity, 0, 0);
-        LONG reg_done = InterlockedCompareExchange(&g_regDone, 0, 0);
-        if (down2 && !was2 && g_missionOn && avatar != 0u && probe != 0u && reg_done != 0) {
-            uintptr_t game = g_hf->module_base("game.dll", NULL), inv = 0, rec = 0;
-            uint32_t selection = 0u;
-            if (game && InvRecord(game, avatar, &inv, &rec) &&
-                g_hf->read(rec + 0x1Cu, &selection, 4) == 0 && selection == 2u) {
-                InterlockedExchange(&g_tapFlag, 1);
-            }
-        }
-        was2 = down2;
+        PollSlotKeys(&released, focused && !sel, focused && DmsIsVkDown(vk_sec), focused && DmsIsVkDown(VK_F6));
     }
     return 0;
 }
@@ -2008,12 +2048,12 @@ static void GameLoaded(HfMod* mod, HfEvent event, void* user)
         hf->log(mod, "spawn function 0xFD9710 is not the reviewed one; staying idle");
         return;
     }
-    int rc = 1;
-    if (hf->size >= offsetof(HfApi, hook_ex) + sizeof(void*) && hf->hook_ex != NULL) {
-        rc = hf->hook_ex(mod, game + SPAWN_REQ_RVA, (void*)SpawnReqDetour, (void**)&g_spawnReq, 0);
-    } else {
-        rc = hf->hook(mod, game + SPAWN_REQ_RVA, (void*)SpawnReqDetour, (void**)&g_spawnReq);
+    if (!hf->code_matches(game + ATTACH_RVA, "4c 8b dc 55 53 41 56 49 8d 6b a8 48 81 ec 40 01 00 00") ||
+        !hf->code_matches(game + 0xFDC263, "81 fa ff 7f 00 00 74 35")) {
+        hf->log(mod, "attach function or network sentinel mismatch. Staying idle");
+        return;
     }
+    int rc = hf->hook_ex(mod, game + SPAWN_REQ_RVA, (void*)SpawnReqDetour, (void**)&g_spawnReq, 0);
     if (rc != 0) {
         hf->log(mod, "spawn hook: FAILED");
         return;
@@ -2026,12 +2066,8 @@ static void GameLoaded(HfMod* mod, HfEvent event, void* user)
         hf->log(mod, "package function 0x12FE350 mismatch; package requests disabled");
     }
 
-    g_regOk = hf->code_matches(game + ATTACH_RVA, "4c 8b dc 55 53 41 56 49 8d 6b a8 48 81 ec 40 01 00 00");
-    if (g_regOk) {
-        g_attachFn = (AttachFn)(game + ATTACH_RVA);
-    } else {
-        hf->log(mod, "attach function 0x8BF870 mismatch; melee attach disabled");
-    }
+    g_regOk = 1;
+    g_attachFn = (AttachFn)(game + ATTACH_RVA);
 
     if (hf->size >= offsetof(HfApi, game_state) + sizeof(void*) && hf->game_state != NULL) {
         uint32_t st = hf->game_state(mod);
@@ -2042,15 +2078,20 @@ static void GameLoaded(HfMod* mod, HfEvent event, void* user)
             EnsureMeleePackagesRequested(mod, 1);
         }
     }
-    hf->log(mod, "Dedicated Melee Slot 1.5.2-clonedivers.17 hooks ready");
+    hf->log(mod, "Dedicated Melee Slot 1.5.2-clonedivers.18 hooks ready");
 }
 
 HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
 {
-    if (!hf || !mod || hf->version < 13u) return 1;
+    if (!hf || !mod || hf->version < 20u || hf->size < sizeof(HfApi) ||
+        !hf->log || !hf->read || !hf->write || !hf->module_base || !hf->content ||
+        !hf->subscribe || !hf->on || !hf->on_game_thread || !hf->code_matches || !hf->hook_ex) return 1;
     g_mod = mod;
     g_hf = hf;
     g_hookInstalled = 0;
+    g_regOk = 0;
+    g_attachFn = NULL;
+    g_pkgReq = NULL;
     memset(&g_lastKeysWhen, 0, sizeof(g_lastKeysWhen));
     g_lastKeysPath[0] = '\0';
     ResetSessionPackageCache();
@@ -2062,25 +2103,32 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     g_stopEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
     ResetMissionState(0);
 
-    int ok = hf->subscribe(mod, HF_ON_WEAPON, OnWeapon, NULL, 0);
-    hf->subscribe(mod, HF_ON_STATE, OnState, NULL, 100);
-    hf->subscribe(mod, HF_ON_MISSION_START, OnMission, NULL, 100);
-    hf->subscribe(mod, HF_ON_MISSION_END, OnMission, NULL, 100);
-    hf->subscribe(mod, HF_ON_PLAYER_SPAWN, OnPlayer, NULL, 0);
-    hf->subscribe(mod, HF_ON_PLAYER_DOWN, OnPlayer, NULL, 0);
-    if (hf->version >= 16u) {
-        hf->on(mod, HF_EVENT_SESSION_END, OnSessionEnd, NULL);
+    if (!g_stopEvent ||
+        !hf->subscribe(mod, HF_ON_WEAPON, OnWeapon, NULL, 0) ||
+        !hf->subscribe(mod, HF_ON_STATE, OnState, NULL, 100) ||
+        !hf->subscribe(mod, HF_ON_MISSION_START, OnMission, NULL, 100) ||
+        !hf->subscribe(mod, HF_ON_MISSION_END, OnMission, NULL, 100) ||
+        !hf->subscribe(mod, HF_ON_PLAYER_SPAWN, OnPlayer, NULL, 0) ||
+        !hf->subscribe(mod, HF_ON_PLAYER_DOWN, OnPlayer, NULL, 0) ||
+        !hf->on_game_thread(mod, Tick, NULL) ||
+        hf->on(mod, HF_EVENT_SESSION_END, OnSessionEnd, NULL) ||
+        hf->on(mod, HF_EVENT_ENTITIES_READY, RefreshCustomSecondaries, NULL) ||
+        hf->on(mod, HF_EVENT_GAME_LOADED, GameLoaded, NULL)) {
+        hf->log(mod, "Dedicated Melee Slot could not register required SDK 20 callbacks");
+        if (g_stopEvent) CloseHandle(g_stopEvent);
+        g_stopEvent = NULL;
+        return 1;
     }
-    hf->on(mod, HF_EVENT_GAME_LOADED, GameLoaded, NULL);
-
-    int tick = (hf->size >= offsetof(HfApi, on_game_thread) + sizeof(void*) && hf->on_game_thread != NULL)
-                   ? hf->on_game_thread(mod, Tick, NULL)
-                   : 0;
 #ifndef DMS_UNIT_TEST
-    /* H3a: No InvThread! SyncLocalAvatarAndRespawn runs strictly on the game thread via Tick & OnPlayer. */
     g_keyThread = CreateThread(NULL, 0, KeyThread, NULL, 0, NULL);
+    if (!g_keyThread) {
+        CloseHandle(g_stopEvent);
+        g_stopEvent = NULL;
+        hf->log(mod, "Dedicated Melee Slot key thread failed to start");
+        return 1;
+    }
 #endif
-    hf->log(mod, "Dedicated Melee Slot 1.5.2-clonedivers.17 loaded (weapon=%d, tick=%d)", ok, tick);
+    hf->log(mod, "Dedicated Melee Slot 1.5.2-clonedivers.18 loaded (SDK 20, F6 equips melee)");
     return 0;
 }
 
