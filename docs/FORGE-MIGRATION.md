@@ -25,7 +25,7 @@ For a new installation, run `Clonedivers.exe`, pick your mode (**Regular**, **Cl
 1. **Step 1 · Preflight Check**: confirms Steam is signed in and at least **70 GB (`70 GiB`)** is free on your chosen local folder outside OneDrive and Steam (for example `D:\HellForge`).
 2. **Step 2 · Forge & Game Copy**: downloads and verifies the official HellForge installer and copies build `25480438` from Steam if present or downloads it via the in-app **Steam Mobile QR** flow (with **Official setup (fallback)** available). Steam sign-in and Windows UAC prompts remain player actions.
 3. **Step 3 · Automated Steam Account Sync (or Play Now, Sync Later)**: automatically validates your Steam proxy, launches Helldivers 2 via Steam, polls for the sealed HD2 → Forge capture, cleanly closes HD2, and imports your real Warbonds, unlocks, and XP locally (or choose **Play Now, Sync Later** to start immediately on HellForge `0.5`'s built-in `live-like` starter profile and sync your Warbonds later from Home or Settings). *(Never share account captures, seal keys, profiles, or import receipts.)*
-4. **Step 4 · Pack Download & Ready**: previews exact download size (skipping redundant modals when files are already cached) and downloads/verifies the `build25480438-r27` gameplay preset (`19` archives, ~`8.41 MB`, Squad Match Code `r27-f58f`) and your selected Star Wars pack (`Clonedivers 2026.12.20-r51` or `EmpireDivers 2026.12.20-r69`) with resumable `.partial` byte progress (`1 MiB` pooled streaming I/O), automatic completed-backup disk reclamation, and multi-volume space checks.
+4. **Step 4 · Pack Download & Ready**: previews exact download size (skipping redundant modals when files are already cached) and downloads/verifies the `build25480438-r27` gameplay preset (`19` archives, ~`8.41 MB`, Squad Match Code `r27-a1bd`) and your selected Star Wars pack (`Clonedivers 2026.12.20-r51` or `EmpireDivers 2026.12.20-r69`) with resumable `.partial` byte progress (`1 MiB` pooled streaming I/O), automatic completed-backup disk reclamation, and multi-volume space checks.
 
 An existing HellForge `0.4.0-beta` or `0.3.0-beta` installation offers **Upgrade HellForge**, snapshotting
 profile/settings and preserving your enabled mod list (`importDone: true`) across the supported `--unpack` upgrade with automatic
@@ -48,7 +48,7 @@ installations can be chosen with **Locate** and are never silently replaced.
 
 **Set up selected mode** installs the pinned **`build25480438-r27`** catalog (`8` required
 gameplay/author archives + `11` optional SDK-16/20 defaults enabled once on fresh setup, zero
-`hf-mod.com` URLs; ~`8.41 MB`, `22` load-order entries, Squad Match Code `r27-f58f`) alongside HellForge's `3` bundled baseline mods and your chosen Star Wars
+`hf-mod.com` URLs; ~`8.41 MB`, `22` load-order entries, Squad Match Code `r27-a1bd`) alongside HellForge's `3` bundled baseline mods and your chosen Star Wars
 pack (`23` active mods in Clones/Empire, `22` in Regular). Both **Clones (`2026.12.20-r51`)**
 and **Empire (`2026.12.20-r69`)** provide all **5 texture tiers**, **3 Enemy Skins** (`All CIS
 Droids`, `Mixed Bots + CIS Droids` default, `Native Automatons`), and **3-way Covenant + Squids**
@@ -67,7 +67,7 @@ host mod sharing `OFF` so every squad member runs their own verified setup.
 
 Run **Set up selected mode** once after updating. From `2.5.2`, setup replaces six archives, keeps your optional opt-outs and updates the selected pack to Clones `2026.12.20-r51` or Empire `2026.12.20-r69`. All five texture tiers use the new audio. Other tiers and the other faction can be updated when you select them.
 
-Before joining a squad, compare the Squad Match Code. The default `build25480438-r27` preset shows **`r27-f58f`**. Everyone needs the same enabled gameplay mods and versions. Restart the game after changing Doubled Stratagems.
+Before joining a squad, compare the Squad Match Code. The default `build25480438-r27` preset shows **`r27-a1bd`**. Everyone needs the same enabled gameplay mods and versions. Restart the game after changing Doubled Stratagems.
 
 - **D11 and D12 loadouts.** Pick up to eight unique stratagems in Drop Prep. When the first row fills, select the second row to continue. These picks replace the four automatic bonuses. In mission the HUD uses one vertical column.
 - **Reinforcements and cleanup.** Chaos pauses new requests during a squad wipe. Heavy SEAF checks landing clearance and friendly fire. Corpse cleanup pauses during wipes and mission changes.

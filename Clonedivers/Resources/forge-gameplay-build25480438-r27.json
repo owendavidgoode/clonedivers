@@ -8,9 +8,9 @@
       "Name": "Clonedivers Clean Exit",
       "Version": "0.3.4",
       "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-18-r27/clean-exit-0.3.4.zip",
-      "Bytes": 24325,
-      "Sha256": "c85af45175b24e14a06ea35e27bdaa08a109fb9faa23367e773d9a6728734062",
-      "ContentHash": "4c106764f08b28dc412bde6ba6877571f637b47d175e7eddb46dba04f671d07d",
+      "Bytes": 23528,
+      "Sha256": "3ed13c9a1c6ebb3bd3c0af193907a00ed743478766a84207bc5a2445b2f43f0c",
+      "ContentHash": "4631f8e34efaa81a199c509ff9e722ac2a808b77580a0356bb95c91ee39c19b5",
       "Source": "Wake stalled workers, reject reciprocal task dependencies and guard shutdown (0.3.4, gameplay false, per-player)",
       "Optional": true
     },
@@ -158,9 +158,9 @@
       "Name": "Heavy SEAF Presence Everywhere",
       "Version": "1.2.0-clonedivers.42",
       "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-18-r27/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.42.zip",
-      "Bytes": 210134,
-      "Sha256": "d21d8ef6ce679a5ca0b0c06be62b3bcf6c177261173f7b9b10c082d989180d52",
-      "ContentHash": "1604bb87698322cab4420cfec4bc58c2c7400ae6c60003eedad1624a9ff41399",
+      "Bytes": 210224,
+      "Sha256": "bb8c53df2a7949ec7c3eb292becf0aeda261dff1bbd8a97a447d8dab6ca53341",
+      "ContentHash": "100d200620d9f3bcdb72d1bb9a2b75fc068e108600ea112522f6c5497a205d15",
       "Source": "Check shuttle landing sites and guard against friendly fire in both Star Wars modes (1.2.0-clonedivers.42, gameplay true)"
     },
     {
@@ -198,9 +198,9 @@
       "Name": "Doubled Stratagems",
       "Version": "0.2.0",
       "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-18-r27/doubled-stratagems-0.2.0.zip",
-      "Bytes": 38793,
-      "Sha256": "4816c7fdfd7b732cc1da17b3baf5d08c65bc911a707cc655c0c9aed437aa0945",
-      "ContentHash": "511c5005cc80470079a87c4ca3f6e6b61f63500fe54a072c88eac28fda7faeb0",
+      "Bytes": 38961,
+      "Sha256": "fbb34c5465ef63aa7dfe3d7f5f9dbaa9ce4d08bfacca6fc534fba212ea000a6d",
+      "ContentHash": "57567938c33741a7cc85413d06986b561e98c6e17c2667127b04ba65fbaeb7b7",
       "Source": "Choose up to eight unique stratagems in two Drop Prep rows on D11 and D12 and use a vertical mission HUD (0.2.0, gameplay true)",
       "Optional": true
     }

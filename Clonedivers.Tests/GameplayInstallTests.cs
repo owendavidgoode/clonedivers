@@ -15,9 +15,9 @@ internal static class GameplayInstallTests
         check(catalog.Artifacts.Where(a => !a.Optional).All(a =>
                 HellForgePreset.Required.Any(required => required.Id == a.Id && required.Version == a.Version)),
             "every required downloadable artifact matches the launcher's required preset version");
-        check(catalog.Id == "build25480438-r27" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8408165 &&
-            SquadFingerprint.Compute(catalog) == "r27-f58f",
-            "the r27 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r27-f58f");
+        check(catalog.Id == "build25480438-r27" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8407626 &&
+            SquadFingerprint.Compute(catalog) == "r27-a1bd",
+            "the r27 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r27-a1bd");
         check(catalog.Artifacts.Count(a => a.Url.Contains("/owendavidgoode/clonedivers/")) == 17 && catalog.Artifacts.Count(a => !a.Url.Contains("/owendavidgoode/clonedivers/")) == 2 &&
             catalog.Artifacts.All(a => !a.Url.Contains("hf-mod.com", StringComparison.OrdinalIgnoreCase)) &&
             catalog.Artifacts.All(a => !a.FileName.Contains("clear-skies", StringComparison.OrdinalIgnoreCase)) &&
@@ -44,8 +44,8 @@ internal static class GameplayInstallTests
         var heavySeaf = catalog.Artifacts.Single(a => a.Id == "local.heavy-seaf-presence");
         check(catalog.Artifacts.Where(a => a.Optional).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(HellForgePreset.Optional) &&
             HellForgePreset.Required.All(r => !HellForgePreset.Optional.Contains(r.Id)) &&
-            cleanExit.Version == "0.3.4" && cleanExit.Bytes == 24325 && cleanExit.Sha256 == "c85af45175b24e14a06ea35e27bdaa08a109fb9faa23367e773d9a6728734062" &&
-            cleanExit.ContentHash == "4c106764f08b28dc412bde6ba6877571f637b47d175e7eddb46dba04f671d07d" &&
+            cleanExit.Version == "0.3.4" && cleanExit.Bytes == 23528 && cleanExit.Sha256 == "3ed13c9a1c6ebb3bd3c0af193907a00ed743478766a84207bc5a2445b2f43f0c" &&
+            cleanExit.ContentHash == "4631f8e34efaa81a199c509ff9e722ac2a808b77580a0356bb95c91ee39c19b5" &&
             cleanExit.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-18-r27/clean-exit-0.3.4.zip",
             "Clean Exit stays optional with the exact 0.3.4 task pool guard pins");
         check(leafWriter.Name == "LEGO Compact Leaf Writer" && leafWriter.Version == "0.2.13" && leafWriter.Bytes == 300128 &&
@@ -99,9 +99,9 @@ internal static class GameplayInstallTests
             chaos.ContentHash == "8423ab521a7b68c3555bf89735fcff5fbc9fd47e8213687afdcc36a605029c5a" &&
             chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-18-r27/chaos-invasions-0.5.100.zip",
             "Chaos Invasions is optional with the exact 0.5.100 reinforcement and mission transition pins");
-        check(doubled.Name == "Doubled Stratagems" && doubled.Optional && doubled.Version == "0.2.0" && doubled.Bytes == 38793 &&
-            doubled.Sha256 == "4816c7fdfd7b732cc1da17b3baf5d08c65bc911a707cc655c0c9aed437aa0945" &&
-            doubled.ContentHash == "511c5005cc80470079a87c4ca3f6e6b61f63500fe54a072c88eac28fda7faeb0" &&
+        check(doubled.Name == "Doubled Stratagems" && doubled.Optional && doubled.Version == "0.2.0" && doubled.Bytes == 38961 &&
+            doubled.Sha256 == "fbb34c5465ef63aa7dfe3d7f5f9dbaa9ce4d08bfacca6fc534fba212ea000a6d" &&
+            doubled.ContentHash == "57567938c33741a7cc85413d06986b561e98c6e17c2667127b04ba65fbaeb7b7" &&
             doubled.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-18-r27/doubled-stratagems-0.2.0.zip" &&
             !doubled.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal),
             "Doubled Stratagems 0.2.0 is optional and default-enabled in r27 with exact archive and content-hash pins");
@@ -113,9 +113,9 @@ internal static class GameplayInstallTests
             vpm.Sha256 == "6a45bda5218560d0b528d96f22340fb210fd6ecfb806ad354cc9b684e3aa1c2a" &&
             vpm.ContentHash == "ff2b3de37d5b096005a6b2d86f19bffb76dbf72a69bf2dcc4254dc71caaabacd" &&
             vpm.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/vpm-compat-0.2.1-clonedivers.5.zip" &&
-            !heavySeaf.Optional && heavySeaf.Version == "1.2.0-clonedivers.42" && heavySeaf.Bytes == 210134 &&
-            heavySeaf.Sha256 == "d21d8ef6ce679a5ca0b0c06be62b3bcf6c177261173f7b9b10c082d989180d52" &&
-            heavySeaf.ContentHash == "1604bb87698322cab4420cfec4bc58c2c7400ae6c60003eedad1624a9ff41399" &&
+            !heavySeaf.Optional && heavySeaf.Version == "1.2.0-clonedivers.42" && heavySeaf.Bytes == 210224 &&
+            heavySeaf.Sha256 == "bb8c53df2a7949ec7c3eb292becf0aeda261dff1bbd8a97a447d8dab6ca53341" &&
+            heavySeaf.ContentHash == "100d200620d9f3bcdb72d1bb9a2b75fc068e108600ea112522f6c5497a205d15" &&
             heavySeaf.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-18-r27/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.42.zip" &&
             !heavySeaf.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal) &&
             !heavySeaf.Source.Contains("Distribution held", StringComparison.Ordinal),

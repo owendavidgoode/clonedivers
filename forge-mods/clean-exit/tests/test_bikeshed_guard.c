@@ -1,4 +1,4 @@
-/* C11 unit & binary-capture verification suite for Clonedivers Clean Exit v0.3.0:
+/* C11 unit & binary-capture verification suite for Clonedivers Clean Exit v0.3.4:
  *   1. Fast path + channel calculation (queue_group + priority * 3, e.g. 1 + 3*3 = 10) + OOB channel safety.
  *   2. Transient 8,192-slot Bikeshed exhaustion rescued via worker wake (+0x625F80) + Channel 10 ExecuteOne
  *      drain (+0x624D00), both live (active_workers > 0 after 15 ms) and teardown (active_workers == 0
@@ -8,7 +8,7 @@
  *      AddDependencies, and is_task_complete.
  *   4. Prologue & singleton witness pin verification against unpacked Build 25480438
  *      capture-helldivers2.exe-00001000.bin (both SDK 13+ code_matches and hf->read fallback), fail-open
- *      single-byte mismatch checks across all 10 pins, Optional Hook #6 max_tasks 8192 -> 32768 widening,
+ *      single-byte mismatch checks across all eight pins, rollback on failed registration,
  *      and 3s Main-Gameplay-Thread Stall Stack Sampler verification.
  *
  * Build with:
@@ -87,9 +87,6 @@ static uint32_t g_mock_executed_tasks;
 static uint32_t g_mock_ready_calls;
 static uint32_t g_mock_add_dep_calls;
 static uint32_t g_mock_force_fail_creates;
-static uint32_t g_mock_tm_init_observed_max;
-static uint8_t  g_mock_tm_init_observed_lp;
-static uintptr_t g_mock_tm_init_observed_r9;
 
 static char g_last_hf_log[1024];
 static uint32_t g_hf_log_count;
@@ -420,17 +417,6 @@ static void __fastcall MockHelper_WakeAllWorkers(void* tm)
     ++g_mock_wake_calls;
 }
 
-static void* __fastcall MockOrig_TaskManager_Init(
-    void* tm, uint32_t num_workers, void* thread_mgr, uintptr_t unused_r9, uint32_t max_tasks, uint8_t use_lp_workers)
-{
-    (void)num_workers;
-    (void)thread_mgr;
-    g_mock_tm_init_observed_r9  = unused_r9;
-    g_mock_tm_init_observed_max = max_tasks;
-    g_mock_tm_init_observed_lp  = use_lp_workers;
-    return tm;
-}
-
 static int __fastcall DummyResourceReleaseTask(void* shed, uint32_t task_id, uint32_t channel, void* context)
 {
     (void)shed;
@@ -491,7 +477,6 @@ static void SetupMockGuardEnvironment(int32_t active_workers)
     g_orig_add_dependencies  = MockOrig_Bikeshed_AddDependencies;
     g_orig_ready_tasks       = MockOrig_Bikeshed_ReadyTasks;
     g_orig_is_task_complete  = MockOrig_TaskManager_IsTaskComplete;
-    g_orig_tm_init           = MockOrig_TaskManager_Init;
     g_fn_wake_workers        = MockHelper_WakeAllWorkers;
     g_fn_execute_one         = MockHelper_Bikeshed_ExecuteOne;
     g_tm_singleton_addr      = (uintptr_t)&g_mock_tm_singleton;
@@ -898,13 +883,13 @@ static void TestMissionBarrier(void)
     printf("  PASS mission barrier, dependency safety and read-only pool sampler\n");
 }
 
-/* ---- Test 4: Unpacked Build 25480438 Capture Pin Verification, Fail-Open, Hook #6 ---- */
+/* ---- Test 4: Unpacked Build 25480438 Capture Pin Verification and Rollback ---- */
 
 static uint8_t* g_fake_exe_image;
 static size_t   g_fake_exe_hooks_count;
 static size_t   g_fail_registration;
 static int      g_reenter_registration;
-static uint32_t g_fake_exe_hooked_rvas[16];
+static uint32_t g_fake_exe_hooked_rvas[5];
 
 static int MockApiRead(uintptr_t address, void* buffer, size_t size)
 {
@@ -958,12 +943,9 @@ static int MockApiHook(HfMod* mod, uintptr_t target, void* detour, void** origin
         OnGameLoaded(mod, HF_EVENT_GAME_LOADED, NULL);
     }
     if (g_fake_exe_hooks_count + 1 == g_fail_registration) return 1;
-    assert(g_fake_exe_hooks_count < 16u);
+    assert(g_fake_exe_hooks_count < ARRAYSIZE(g_fake_exe_hooked_rvas));
     g_fake_exe_hooked_rvas[g_fake_exe_hooks_count++] = rva;
-    if (rva == BIKESHED_RVA_TM_INIT)
-        *original = (void*)(uintptr_t)MockOrig_TaskManager_Init;
-    else
-        *original = (void*)target;
+    *original = (void*)target;
     return 0;
 }
 
@@ -1013,7 +995,7 @@ static __attribute__((noinline)) DWORD WINAPI DummyStalledMainGameplayThread(voi
 
 static void Test4_CapturePinVerification(const char* capture_arg)
 {
-    printf("[Test 4] Unpacked capture-helldivers2.exe-00001000.bin pin check, fail-open, Hook #6 & 3s stall sampler...\n");
+    printf("[Test 4] Unpacked capture-helldivers2.exe-00001000.bin pin check, fail-open and rollback...\n");
     const char* bin_path = FindCaptureBinPath(capture_arg);
     assert(bin_path != NULL && "capture-helldivers2.exe-00001000.bin not found!");
 
@@ -1053,7 +1035,8 @@ static void Test4_CapturePinVerification(const char* capture_arg)
     exeBase = (uintptr_t)g_fake_exe_image;
     exeSize = MOCK_HD2_IMAGE_SIZE;
 
-    /* 4A: Verify all 10 pins via SDK 13+ code_matches AND via hf->read fallback */
+    /* 4A: Verify both the SDK code matcher and the read fallback. */
+    assert(ARRAYSIZE(kBikeshedPins) == 8u);
     const BikeshedPinSpec* failed = NULL;
     assert(BikeshedVerifyAllPins(&mock_api, exeBase, exeSize, &failed) == 1 && failed == NULL);
 
@@ -1062,11 +1045,13 @@ static void Test4_CapturePinVerification(const char* capture_arg)
     read_fallback_api.code_matches = NULL;
     assert(BikeshedVerifyAllPins(&read_fallback_api, exeBase, exeSize, &failed) == 1 && failed == NULL);
 
-    /* 4B: Single-byte corruption on EVERY ONE of the 10 pins must fail open with exact RVA & 0 hooks! */
-    for (size_t i = 0u; i < 10u; ++i)
+    /* 4B: A mismatch in any active pin must leave the guard uninstalled. */
+    for (size_t i = 0u; i < ARRAYSIZE(kBikeshedPins); ++i)
     {
         uint32_t rva = kBikeshedPins[i].rva;
         g_fake_exe_image[rva] ^= 0xFFu;
+        assert(!BikeshedVerifyAllPins(&read_fallback_api, exeBase, exeSize, &failed));
+        assert(failed == &kBikeshedPins[i]);
         g_fake_exe_hooks_count = 0u;
         InterlockedExchange(&g_bikeshed_guard_installed, 0);
         g_last_hf_log[0] = '\0';
@@ -1092,34 +1077,16 @@ static void Test4_CapturePinVerification(const char* capture_arg)
         assert(g_bikeshed_guard_installed == 0 && g_fake_exe_hooks_count == 0u);
         assert(strstr(g_last_hf_log, "reason=hook_failed") != NULL);
     }
-    g_fail_registration = 6;
+    g_fail_registration = 0;
+
+    /* A missing singleton is safe to report without touching the constructor. */
     PutMockAddress(g_fake_exe_image + BIKESHED_RVA_TM_SINGLETON, 0u);
     OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
     assert(g_bikeshed_guard_installed == 1 && g_fake_exe_hooks_count == 5u);
-    assert(strstr(g_last_hf_log, "reason=hook_failed symbol=TaskManager::Init widening=disabled"));
-    g_fail_registration = 0;
+    assert(strstr(g_last_hf_log, "installed=1 pins=8 hooks=5 tm_present=0 initial_max_tasks=0"));
+
+    /* 4C: The live manager already owns an 8192-slot pool at GAME_LOADED. */
     g_reenter_registration = 1;
-
-    /* 4C: OnGameLoaded when [exeBase + 0x23B0CF8] == 0 -> installs 6 hooks (including Hook #6 +0x625500)
-     *     and Detour_TaskManager_Init widens max_tasks 8192 -> 32768 while preserving all 6 args! */
-    PutMockAddress(g_fake_exe_image + BIKESHED_RVA_TM_SINGLETON, 0u);
-    g_fake_exe_hooks_count = 0u;
-    InterlockedExchange(&g_bikeshed_guard_installed, 0);
-    OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
-    assert(g_bikeshed_guard_installed == 1);
-    assert(g_fake_exe_hooks_count == 6u);
-    assert(strstr(g_last_hf_log, "installed=1 pins=10 hooks=6 tm_present=0 target_max_tasks=32768") != NULL);
-
-    g_mock_tm_init_observed_max = 0u;
-    g_mock_tm_init_observed_lp  = 0u;
-    g_mock_tm_init_observed_r9  = 0u;
-    void* init_ret = Detour_TaskManager_Init(&g_mock_tm, 12u, (void*)0x1234u, (uintptr_t)0xCAFEBABEULL, 8192u, 1u);
-    assert(init_ret == &g_mock_tm);
-    assert(g_mock_tm_init_observed_max == 32768u);
-    assert(g_mock_tm_init_observed_lp == 1u);
-    assert(g_mock_tm_init_observed_r9 == (uintptr_t)0xCAFEBABEULL);
-
-    /* 4D: OnGameLoaded when [exeBase + 0x23B0CF8] != 0 -> installs 5 hooks & logs initial_max_tasks=8192 */
     MockBikeshedInit(&g_arena, 8192u);
     g_mock_tm.bikeshed = g_arena.shed;
     PutMockAddress(g_fake_exe_image + BIKESHED_RVA_TM_SINGLETON, (uintptr_t)&g_mock_tm);
@@ -1128,7 +1095,8 @@ static void Test4_CapturePinVerification(const char* capture_arg)
     OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
     assert(g_bikeshed_guard_installed == 1);
     assert(g_fake_exe_hooks_count == 5u);
-    assert(strstr(g_last_hf_log, "installed=1 pins=10 hooks=5 tm_present=1 initial_max_tasks=8192") != NULL);
+    assert(!g_reenter_registration);
+    assert(strstr(g_last_hf_log, "installed=1 pins=8 hooks=5 tm_present=1 initial_max_tasks=8192") != NULL);
 
     /* Idempotency check: second OnGameLoaded without resetting g_bikeshed_guard_installed must be a no-op */
     OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
@@ -1147,7 +1115,7 @@ static void Test4_CapturePinVerification(const char* capture_arg)
 
     g_hf=NULL;
     self=NULL;
-    printf("  PASS Test 4 (10 Build 25480438 pins + 10 fail-open checks + Hook #6 32768)\n");
+    printf("  PASS Test 4 (8 Build 25480438 pins, 8 fail-open checks, 5 hook rollbacks)\n");
 }
 
 static void Test5_StallSampler(void)

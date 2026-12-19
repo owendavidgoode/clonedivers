@@ -198,7 +198,11 @@ static void Build(Loadout* live)
         native = list.count;
         start = Fit(&list, FindPicks(&list, &before), before.count);
         if (live->count != before.count || live->peer != before.peer || list.peer != before.peer ||
-            memcmp(live->slots, before.slots, before.count*sizeof(Slot))) return;
+            memcmp(live->slots, before.slots, before.count*sizeof(Slot)))
+        {
+            if (trace) LogBuild(before.count, native, live, diff, 0);
+            return;
+        }
         memcpy(live->slots, list.slots, MAX_SLOTS*sizeof(Slot));
         live->count = list.count;
         int after = cd_read_live_mission_difficulty(api->read, game);
@@ -262,9 +266,9 @@ static int ValidPoint(Point p)
     return isfinite(p.x) && isfinite(p.y) && fabsf(p.x) < 16384 && fabsf(p.y) < 16384;
 }
 
-static int Grid(const Entry entries[MAX_SLOTS], unsigned count, const LayoutPlan* plan, float width, float blend, Point out[MAX_SLOTS])
+static int Grid(const Entry entries[MAX_SLOTS], unsigned count, const LayoutPlan* plan, float blend, Point out[MAX_SLOTS])
 {
-    if (!(blend >= 0 && blend <= 1 && width > 0 && width < 4096)) return 0;
+    if (!(blend >= 0 && blend <= 1)) return 0;
     if (count > MAX_SLOTS || !plan->picks || plan->picks > PICK_LIMIT ||
         plan->start > count || plan->picks > count-plan->start) return 0;
     /* Native 1834DD0 skips inactive grants (e.g. SOS on a full squad). */
@@ -280,7 +284,6 @@ static int Grid(const Entry entries[MAX_SLOTS], unsigned count, const LayoutPlan
         ++prefix;
     }
     if (prefix < 2 || !(fabsf(step) > 0 && fabsf(step) < 1024)) return 0;
-    (void)width;
     float compact = 0;
     unsigned row = 0;
     for (unsigned i=0; i<count; ++i)
@@ -318,7 +321,7 @@ static void Layout(uintptr_t menu, float blend)
     }
     LayoutPlan plan;
     Point grid[MAX_SLOTS];
-    if (!FindGrid(entries, count, &plan) || !Grid(entries, count, &plan, width, blend, grid)) return;
+    if (!FindGrid(entries, count, &plan) || !Grid(entries, count, &plan, blend, grid)) return;
     /* Change only this frame's positions. Native endpoints stay pristine for
      * subsequent updates, mission changes and any failed layout check. */
     for (unsigned i=0; i<count; ++i)

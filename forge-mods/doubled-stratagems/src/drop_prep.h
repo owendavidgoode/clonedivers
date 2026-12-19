@@ -304,8 +304,8 @@ static int Navigate(Panel* panel, uintptr_t input, uintptr_t arg, uint8_t enable
         int step = dir == 3 ? -1 : 1;
         do col += step;
         while ((unsigned)col < COLUMNS && (panel->cards[col].flags & DISABLED));
-        ui.focus(panel, col);
         if (col < 0) return 4;
+        ui.focus(panel, col);
     }
     return 3;
 }

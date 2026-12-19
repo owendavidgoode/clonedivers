@@ -16,8 +16,6 @@
  *   - Hooks #3-#5 (+0x624650 Bikeshed_AddDependencies, +0x6249D0 Bikeshed_ReadyTasks,
  *     +0x626860 TaskManager::is_task_complete): reject 0xFFFFFFFFu, out-of-range indices, and
  *     stale task generations against [m_Tasks .. m_DependencyIndexes).
- *   - Optional Hook #6 (+0x625500 TaskManager::TaskManager): if [exeBase + 0x23B0CF8] == 0 when
- *     HF_EVENT_GAME_LOADED fires, widens max_tasks 8192 -> 32768 (matching max_num_jobs_data_dir).
  */
 #ifndef CLONEDIVERS_BIKESHED_GUARD_H
 #define CLONEDIVERS_BIKESHED_GUARD_H
@@ -30,19 +28,17 @@
 #define BIKESHED_TASK_INDEX_MASK        0x007FFFFFu
 #define BIKESHED_INVALID_TASK_ID        0xFFFFFFFFu
 #define BIKESHED_READY_BIAS             0x20000000u
-#define BIKESHED_MIN_UPGRADED_JOBS      32768u
+#define BIKESHED_TRACKED_SLOTS          32768u
 #define BIKESHED_MAX_SAFE_INVALID_FILL  256u
 
 #define BIKESHED_RVA_CREATE_TASKS     0x00623E50u
 #define BIKESHED_RVA_ADD_DEPENDENCIES 0x00624650u
 #define BIKESHED_RVA_READY_TASKS      0x006249D0u
 #define BIKESHED_RVA_EXECUTE_ONE      0x00624D00u
-#define BIKESHED_RVA_TM_INIT          0x00625500u
 #define BIKESHED_RVA_TM_WITNESS       0x006255EAu
 #define BIKESHED_RVA_WAKE_WORKERS     0x00625F80u
 #define BIKESHED_RVA_TM_CREATE_TASKS  0x00626020u
 #define BIKESHED_RVA_TM_IS_COMPLETE   0x00626860u
-#define BIKESHED_RVA_TM_DO_WORK       0x00626900u
 #define BIKESHED_RVA_TM_SINGLETON     0x023B0CF8u
 
 #define BIKESHED_DRAIN_LIVE_MS        1500ULL
@@ -79,9 +75,6 @@ typedef int     (__fastcall *TaskManagerCreateTasksFn)(void* tm, const TaskSpec*
 typedef int     (__fastcall *BikeshedAddDependenciesFn)(void* shed, uint32_t count, const uint32_t* ids, uint32_t dep_count, const uint32_t* dep_ids);
 typedef void    (__fastcall *BikeshedReadyTasksFn)(void* shed, uint32_t count, const uint32_t* ids);
 typedef uint8_t (__fastcall *TaskManagerIsTaskCompleteFn)(void* tm, uint32_t task_id);
-/* Disassembly-verified 6-parameter x64 ABI (+0x07D74D..+0x07D756, +0x625580 [rsp+0x180], +0x6257FB [rsp+0x188]):
- *   rcx = tm, edx = num_workers, r8 = thread_mgr, r9 = unused_r9, [rsp+0x28] = max_tasks, [rsp+0x30] = use_lp_workers */
-typedef void*   (__fastcall *TaskManagerInitFn)(void* tm, uint32_t num_workers, void* thread_mgr, uintptr_t unused_r9, uint32_t max_tasks, uint8_t use_lp_workers);
 typedef void    (__fastcall *TaskManagerWakeAllWorkersFn)(void* tm);
 typedef int     (__fastcall *BikeshedExecuteOneFn)(void* shed, uint8_t channel);
 
@@ -92,15 +85,13 @@ typedef struct BikeshedPinSpec
     const char* pattern;
 } BikeshedPinSpec;
 
-static const BikeshedPinSpec kBikeshedPins[10] = {
+static const BikeshedPinSpec kBikeshedPins[] = {
     { "Bikeshed_CreateTasks",        BIKESHED_RVA_CREATE_TASKS,     "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 41 56 41 57" },
     { "TaskManager::create_tasks",   BIKESHED_RVA_TM_CREATE_TASKS,  "40 55 57 41 54 41 55 41 57 48 8D AC 24 30 E0 FF FF B8 D0 20" },
     { "Bikeshed_AddDependencies",    BIKESHED_RVA_ADD_DEPENDENCIES, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 41 54 41 55" },
     { "Bikeshed_ReadyTasks",         BIKESHED_RVA_READY_TASKS,      "40 57 41 54 41 55 48 83 EC 30 4D 8B E8 44 8B E2 48 8B" },
     { "TaskManager::is_task_complete", BIKESHED_RVA_TM_IS_COMPLETE, "48 83 EC 28 4C 8B 81 F8 00 00 00 4D 85 C0 75 2C" },
-    { "TaskManager::TaskManager",    BIKESHED_RVA_TM_INIT,          "48 89 5C 24 08 4C 89 44 24 18 55 56 57 41 54 41 55 41 56 41" },
     { "TaskManager::wake_all_workers", BIKESHED_RVA_WAKE_WORKERS,   "40 53 48 83 EC 20 8B 81 E8 00 00 00 48 8B D9 48" },
-    { "TaskManager::do_work",        BIKESHED_RVA_TM_DO_WORK,       "48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 20 55 41 56 41 57" },
     { "Bikeshed_ExecuteOne",         BIKESHED_RVA_EXECUTE_ONE,      "48 89 5C 24 08 48 89 74 24 10 48 89 7C 24 18 41 56 48 83 EC" },
     { "g_TaskManagerSingleton_witness", BIKESHED_RVA_TM_WITNESS,    "48 89 35 07 B7 D8 01" }
 };
@@ -223,7 +214,7 @@ static inline int BikeshedPinMatches(const HfApi* hf, uintptr_t base, size_t ima
 static inline int BikeshedVerifyAllPins(const HfApi* hf, uintptr_t base, size_t image_size, const BikeshedPinSpec** out_failed_pin)
 {
     if (out_failed_pin != NULL) *out_failed_pin = NULL;
-    for (size_t i = 0u; i < sizeof(kBikeshedPins) / sizeof(kBikeshedPins[0]); ++i)
+    for (size_t i = 0u; i < ARRAYSIZE(kBikeshedPins); ++i)
     {
         if (!BikeshedPinMatches(hf, base, image_size, &kBikeshedPins[i]))
         {

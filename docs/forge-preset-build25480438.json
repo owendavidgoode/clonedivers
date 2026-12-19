@@ -112,10 +112,10 @@
       "Id": "clonedivers.clean-exit",
       "Name": "Clonedivers Clean Exit",
       "Version": "0.3.4",
-      "ArchiveSha256": "c85af45175b24e14a06ea35e27bdaa08a109fb9faa23367e773d9a6728734062",
+      "ArchiveSha256": "3ed13c9a1c6ebb3bd3c0af193907a00ed743478766a84207bc5a2445b2f43f0c",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-18-r27/clean-exit-0.3.4.zip",
       "License": "MIT. Client-only task pool exhaustion handling, invalid task rejection and stall diagnostics (0.3.4, gameplay false)",
-      "NativeContentHash": "4c106764f08b28dc412bde6ba6877571f637b47d175e7eddb46dba04f671d07d",
+      "NativeContentHash": "4631f8e34efaa81a199c509ff9e722ac2a808b77580a0356bb95c91ee39c19b5",
       "Optional": true,
       "Options": [],
       "ChangeSummary": "Wake stalled workers, reject reciprocal task dependencies and guard shutdown (0.3.4, gameplay false, per-player)"
@@ -232,10 +232,10 @@
       "Id": "clonedivers.doubled-stratagems",
       "Name": "Doubled Stratagems",
       "Version": "0.2.0",
-      "ArchiveSha256": "4816c7fdfd7b732cc1da17b3baf5d08c65bc911a707cc655c0c9aed437aa0945",
+      "ArchiveSha256": "fbb34c5465ef63aa7dfe3d7f5f9dbaa9ce4d08bfacca6fc534fba212ea000a6d",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-18-r27/doubled-stratagems-0.2.0.zip",
       "License": "MIT. D11 and D12 Drop Prep picks and vertical stratagem HUD (0.2.0, gameplay true)",
-      "NativeContentHash": "511c5005cc80470079a87c4ca3f6e6b61f63500fe54a072c88eac28fda7faeb0",
+      "NativeContentHash": "57567938c33741a7cc85413d06986b561e98c6e17c2667127b04ba65fbaeb7b7",
       "Optional": true,
       "Options": [],
       "ChangeSummary": "Choose up to eight unique stratagems in two Drop Prep rows on D11 and D12 and use a vertical mission HUD (0.2.0, gameplay true)"
@@ -286,10 +286,10 @@
       "Id": "local.heavy-seaf-presence",
       "Name": "Heavy SEAF Presence Everywhere",
       "Version": "1.2.0-clonedivers.42",
-      "ArchiveSha256": "d21d8ef6ce679a5ca0b0c06be62b3bcf6c177261173f7b9b10c082d989180d52",
+      "ArchiveSha256": "bb8c53df2a7949ec7c3eb292becf0aeda261dff1bbd8a97a447d8dab6ca53341",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-18-r27/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.42.zip",
       "License": "MP-hardened compatibility distribution; project owner confirmed written author permission (NontoxicKappa, 2026-11-05). NontoxicKappa; MP-hardened SDK-20 host-gated compatibility package (1.2.0-clonedivers.42 RideManager/PassengerComponent seated-ramp protection preventing pad-unload kills, 3-cohort approach/takeoff/survivor LAAT AA fate split with takeoff crash window after passengers_cleared==0, uncredited SEAF trooper emitter fallback for Stratagem-116 LAAT hull explosions, and current Clones pack mode detection); gameplay true",
-      "NativeContentHash": "1604bb87698322cab4420cfec4bc58c2c7400ae6c60003eedad1624a9ff41399",
+      "NativeContentHash": "100d200620d9f3bcdb72d1bb9a2b75fc068e108600ea112522f6c5497a205d15",
       "Options": [],
       "ChangeSummary": "Check shuttle landing sites and guard against friendly fire in both Star Wars modes (1.2.0-clonedivers.42, gameplay true)"
     },
@@ -442,7 +442,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 8,408,165 B, r27-f58f). Every archive has independent SHA-256 and official HellForge content-hash pins.",
+  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 8,407,626 B, r27-a1bd). Every archive has independent SHA-256 and official HellForge content-hash pins.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",

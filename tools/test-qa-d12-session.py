@@ -23,8 +23,10 @@ class SmokeEvidence(unittest.TestCase):
             "CHAOS_TRACE_SUMMARY: birth=96 suppressed_birth=10\n")
         self.cleanup.write_text("CC_REMOVE_REQUEST: queue_age=20.000 requested=1\n"
                                 "Cleanup templates: writes=142 restores=142 conflicts=0\n")
-        (self.root / "mod-clonedivers.clean-exit.log").write_text(
-            "BIKESHED_POOL_GUARD: installed=1 pins=10 hooks=5\n")
+        self.guard = self.root / "mod-clonedivers.clean-exit.log"
+        self.guard.write_text(
+            "22:41:53.825 clean exit 0.3.4 loaded\n"
+            "BIKESHED_POOL_GUARD: installed=1 pins=8 hooks=5 tm_present=1 initial_max_tasks=8192\n")
         (self.root / "result.json").write_text(json.dumps(dict(
             exitCode=0, gameExitCode="0x00000000", copyExeUnchanged=True,
             installedExeUnchanged=True, copyDllUnchanged=True, installedDllUnchanged=True)))
@@ -33,6 +35,18 @@ class SmokeEvidence(unittest.TestCase):
         result = inspect(self.root)
         self.assertEqual((result["errors"], result["births"]), ([], 106))
         self.assertEqual(sum(result["dispatches"].values()), 111)
+
+    def test_guard_pins_match_the_loaded_version(self):
+        current = self.guard.read_text()
+        previous = current.replace("0.3.4", "0.3.3").replace("pins=8", "pins=10")
+        self.guard.write_text(previous)
+        self.assertEqual(inspect(self.root)["errors"], [])
+        for invalid in (current.replace("pins=8", "pins=10"), previous.replace("pins=10", "pins=8"),
+                        current.replace("hooks=5", "hooks=4"), current.replace("installed=1", "installed=0"),
+                        current.replace("0.3.4", "unknown"), current + previous):
+            with self.subTest(log=invalid):
+                self.guard.write_text(invalid)
+                self.assertIn("Task pool guard was not fully active", inspect(self.root)["errors"])
 
     def test_reserved_cargo_is_not_a_birth(self):
         data = self.chaos.read_text().replace("mission_spawned=106", "mission_spawned=112")

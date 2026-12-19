@@ -1,7 +1,7 @@
-/* Clonedivers Clean Exit v0.3.0, game build 25480438, SDK 16.
+/* Clonedivers Clean Exit v0.3.4, game build 25480438, SDK 16.
  *
  * 1. Stingray Bikeshed Task Pool Guard & Bounds Validator (HF_EVENT_GAME_LOADED):
- *    - Verifies all 10 Build 25480438 prologue/witness pins before hooking; fails open cleanly
+ *    - Verifies the build 25480438 prologue and witness pins before hooking. Fails open
  *      (preserving the 0.2.1 shutdown watchdog + teardown VEH) if any pin mismatches.
  *    - Prevents helldivers2.exe+0x626296 crashes during mid-mission host leave (#53), post-migration
  *      ship load (#50), mission load (#228), and native C++ Esc-menu Quit teardown (#51) via
@@ -85,7 +85,6 @@ static TaskManagerCreateTasksFn    g_orig_tm_create;
 static BikeshedAddDependenciesFn   g_orig_add_dependencies;
 static BikeshedReadyTasksFn        g_orig_ready_tasks;
 static TaskManagerIsTaskCompleteFn g_orig_is_task_complete;
-static TaskManagerInitFn           g_orig_tm_init;
 static TaskManagerWakeAllWorkersFn g_fn_wake_workers;
 static BikeshedExecuteOneFn        g_fn_execute_one;
 static uintptr_t                   g_tm_singleton_addr;
@@ -271,7 +270,7 @@ static void WakeStalledWorkers(void *shed, uint32_t cap)
  * either slot invalidates that proof, even on a nine-bit generation wrap.
  * Overlapping links may evict this hint. Never infer a dependency from an
  * address, a task name or a wait duration. No graph lock in engine hooks. */
-static _Atomic uint64_t g_last_link[BIKESHED_MIN_UPGRADED_JOBS];
+static _Atomic uint64_t g_last_link[BIKESHED_TRACKED_SLOTS];
 static volatile LONG g_reciprocal_cycles;
 
 static void ForgetTaskLinks(const uint32_t *ids, uint32_t count)
@@ -279,7 +278,7 @@ static void ForgetTaskLinks(const uint32_t *ids, uint32_t count)
     if (!ids || count>BIKESHED_TASK_INDEX_MASK) return;
     for (uint32_t i=0;i<count;++i) {
         uint32_t k=(ids[i]&BIKESHED_TASK_INDEX_MASK)-1u;
-        if (k<BIKESHED_MIN_UPGRADED_JOBS && atomic_load_explicit(g_last_link+k,memory_order_relaxed))
+        if (k<BIKESHED_TRACKED_SLOTS && atomic_load_explicit(g_last_link+k,memory_order_relaxed))
             atomic_store_explicit(g_last_link+k,0,memory_order_relaxed);
     }
 }
@@ -332,8 +331,8 @@ static int __fastcall Detour_Bikeshed_CreateTasks(
     uint32_t spins = 0u;
     uint32_t direct_drained = 0u;
     /* Strict Stingray TLS[0x1D8] thread-affinity safety:
-     *   - Never call TaskManager::do_work (+0x626900) here, because it executes dedicated Main-only
-     *     (15..17) or Render-only (18..20) channels re-entrantly inside CreateTasks.
+     *   - Do not run dedicated Main-only (15..17) or Render-only (18..20) channels
+     *     re-entrantly inside CreateTasks.
      *   - Restrict direct Bikeshed_ExecuteOne draining strictly to Channel 10 (D3D12 async resource
      *     context release, whose submitters +0x108FCC/+0x10BF7F/+0x10C05F do not hold [ctx+0x3C8]
      *     during create_tasks) and Stingray's any-thread shared channels {0, 1, 2}. Never touch
@@ -507,8 +506,8 @@ static __declspec(noinline) int LargeBatchOverlap(const uint32_t *a, uint32_t n,
                                                  const uint32_t *b, uint32_t m,
                                                  uint32_t cap)
 {
-    uint64_t bits[BIKESHED_MIN_UPGRADED_JOBS/64u];
-    if (cap>BIKESHED_MIN_UPGRADED_JOBS) return 1;
+    uint64_t bits[BIKESHED_TRACKED_SLOTS/64u];
+    if (cap>BIKESHED_TRACKED_SLOTS) return 1;
     memset(bits,0,((cap+63u)/64u)*sizeof(bits[0]));
     for (uint32_t i=0;i<n;++i) {
         uint32_t k=(a[i]&BIKESHED_TASK_INDEX_MASK)-1u;
@@ -528,7 +527,7 @@ static int SharesTaskSlot(const uint32_t *a, uint32_t n,
                           const uint32_t *b, uint32_t m, uint32_t cap)
 {
     /* The usual single-task call should not probe a 4 KiB stack page. */
-    if (n>8u && (!b || m>8u) && cap<=BIKESHED_MIN_UPGRADED_JOBS)
+    if (n>8u && (!b || m>8u) && cap<=BIKESHED_TRACKED_SLOTS)
         return LargeBatchOverlap(a,n,b,m,cap);
     const uint32_t *other=b ? b : a;
     for (uint32_t i=0;i<n;++i)
@@ -571,7 +570,7 @@ static int __fastcall Detour_Bikeshed_AddDependencies(
         return 0;
     }
     void *owner=NULL;
-    if (count!=1 || dep_count!=1 || max_tasks>BIKESHED_MIN_UPGRADED_JOBS ||
+    if (count!=1 || dep_count!=1 || max_tasks>BIKESHED_TRACKED_SLOTS ||
         !(owner=ReadTaskManagerForShed(shed)))
         return g_orig_add_dependencies(shed,count,ids,dep_count,dep_ids);
 
@@ -646,26 +645,6 @@ static uint8_t __fastcall Detour_TaskManager_IsTaskComplete(void* tm, uint32_t t
     return done;
 }
 
-static void* __fastcall Detour_TaskManager_Init(
-    void* tm, uint32_t num_workers, void* thread_mgr, uintptr_t unused_r9, uint32_t max_tasks, uint8_t use_lp_workers)
-{
-    uint32_t prev_max = max_tasks;
-    if (max_tasks > 0u && max_tasks < BIKESHED_MIN_UPGRADED_JOBS)
-    {
-        max_tasks = BIKESHED_MIN_UPGRADED_JOBS;
-    }
-    void* result = g_orig_tm_init(tm, num_workers, thread_mgr, unused_r9, max_tasks, use_lp_workers);
-    if (max_tasks != prev_max)
-    {
-        char msg[192];
-        snprintf(msg, sizeof(msg),
-                 "BIKESHED_POOL_GUARD: action=widened_max_tasks prev=%u new=%u",
-                 (unsigned)prev_max, (unsigned)max_tasks);
-        LogBoth(msg);
-    }
-    return result;
-}
-
 /* Install as a unit. A load callback can re-enter while a registration is in flight.
  * Refuse a host without rollback support before installing any task callbacks. */
 static void TryInstallBikeshedPoolGuard(const HfApi* hf, HfMod* mod)
@@ -731,7 +710,7 @@ static void TryInstallBikeshedPoolGuard(const HfApi* hf, HfMod* mod)
         void**      orig;
     } HookEntry;
 
-    const HookEntry required_hooks[5] = {
+    const HookEntry required_hooks[] = {
         { "Bikeshed_CreateTasks",          BIKESHED_RVA_CREATE_TASKS,     (void*)(uintptr_t)Detour_Bikeshed_CreateTasks,        (void**)(void*)&g_orig_bikeshed_create },
         { "TaskManager::create_tasks",     BIKESHED_RVA_TM_CREATE_TASKS,  (void*)(uintptr_t)Detour_TaskManager_CreateTasks,     (void**)(void*)&g_orig_tm_create },
         { "Bikeshed_AddDependencies",      BIKESHED_RVA_ADD_DEPENDENCIES, (void*)(uintptr_t)Detour_Bikeshed_AddDependencies,    (void**)(void*)&g_orig_add_dependencies },
@@ -739,14 +718,12 @@ static void TryInstallBikeshedPoolGuard(const HfApi* hf, HfMod* mod)
         { "TaskManager::is_task_complete", BIKESHED_RVA_TM_IS_COMPLETE,   (void*)(uintptr_t)Detour_TaskManager_IsTaskComplete,  (void**)(void*)&g_orig_is_task_complete }
     };
 
-    uint32_t installed_rvas[6];
-    size_t installed_count = 0u;
-    for (size_t i = 0u; i < 5u; ++i)
+    for (size_t i = 0u; i < ARRAYSIZE(required_hooks); ++i)
     {
         if (hf->hook(mod, exeBase + (uintptr_t)required_hooks[i].rva, required_hooks[i].detour, required_hooks[i].orig) != 0)
         {
-            while (installed_count > 0u)
-                (void)hf->unhook(mod, exeBase + (uintptr_t)installed_rvas[--installed_count]);
+            for (size_t j = i; j > 0u; --j)
+                (void)hf->unhook(mod, exeBase + (uintptr_t)required_hooks[j - 1].rva);
             char msg[224];
             snprintf(msg, sizeof(msg),
                      "ERROR BIKESHED_POOL_GUARD: installed=0 reason=hook_failed symbol=%s rva=+0x%06X",
@@ -754,38 +731,19 @@ static void TryInstallBikeshedPoolGuard(const HfApi* hf, HfMod* mod)
             LogBoth(msg);
             return;
         }
-        installed_rvas[installed_count++] = required_hooks[i].rva;
     }
 
     uintptr_t tm_ptr = *(const uintptr_t*)g_tm_singleton_addr;
-    if (tm_ptr == 0u)
-    {
-        if (hf->hook(mod, exeBase + (uintptr_t)BIKESHED_RVA_TM_INIT,
-                     (void*)(uintptr_t)Detour_TaskManager_Init,
-                     (void**)(void*)&g_orig_tm_init) == 0)
-        {
-            installed_rvas[installed_count++] = BIKESHED_RVA_TM_INIT;
-        }
-        InterlockedExchange(&g_bikeshed_guard_installed, 1);
-        char msg[224];
-        snprintf(msg, sizeof(msg),
-                 "BIKESHED_POOL_GUARD: installed=1 pins=10 hooks=%u tm_present=0 target_max_tasks=%u%s",
-                 (unsigned)installed_count, installed_count == 6u ? (unsigned)BIKESHED_MIN_UPGRADED_JOBS : 0u,
-                 installed_count == 6u ? "" : " WARNING reason=hook_failed symbol=TaskManager::Init widening=disabled");
-        LogBoth(msg);
-    }
-    else
-    {
-        void* shed = *(void* const*)(tm_ptr + 0xF8u);
-        uint32_t initial_max_tasks = 0u;
-        (void)BikeshedValidateAndGetMaxTasks(shed, &initial_max_tasks, NULL);
-        InterlockedExchange(&g_bikeshed_guard_installed, 1);
-        char msg[224];
-        snprintf(msg, sizeof(msg),
-                 "BIKESHED_POOL_GUARD: installed=1 pins=10 hooks=%u tm_present=1 initial_max_tasks=%u",
-                 (unsigned)installed_count, (unsigned)initial_max_tasks);
-        LogBoth(msg);
-    }
+    void* shed = tm_ptr ? *(void* const*)(tm_ptr + 0xF8u) : NULL;
+    uint32_t initial_max_tasks = 0u;
+    (void)BikeshedValidateAndGetMaxTasks(shed, &initial_max_tasks, NULL);
+    InterlockedExchange(&g_bikeshed_guard_installed, 1);
+    char msg[224];
+    snprintf(msg, sizeof(msg),
+             "BIKESHED_POOL_GUARD: installed=1 pins=%u hooks=%u tm_present=%d initial_max_tasks=%u",
+             (unsigned)ARRAYSIZE(kBikeshedPins), (unsigned)ARRAYSIZE(required_hooks),
+             tm_ptr != 0u, (unsigned)initial_max_tasks);
+    LogBoth(msg);
 }
 
 static void InstallBikeshedPoolGuard(const HfApi* hf, HfMod* mod)

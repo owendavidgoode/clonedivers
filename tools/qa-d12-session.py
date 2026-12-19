@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check one finished r22 three-faction D12 smoke mission in a HellForge session directory.
+"""Check one finished three-faction D12 smoke mission in a HellForge session directory.
 
 Run with the untouched default cleanup settings. This checks mod telemetry only.
 Source counters count dispatches, not successful births. Detailed birth traces
@@ -49,7 +49,9 @@ def inspect(root: Path, minimum_age: float = 20.0) -> dict:
             stream.seek(-1, 2)
             if stream.read() != b"\n":
                 raise ValueError(f"Truncated trace {path.name}")
-    guards = rows(root / "mod-clonedivers.clean-exit.log", "BIKESHED_POOL_GUARD:")
+    guard_log = root / "mod-clonedivers.clean-exit.log"
+    guards = [g for g in rows(guard_log, "BIKESHED_POOL_GUARD:") if "installed" in g]
+    versions = re.findall(r"\bclean exit (\S+) loaded\b", guard_log.read_text(encoding="utf-8-sig"))
     result = json.loads((root / "result.json").read_text(encoding="utf-8-sig"))
     if "runId" in result and (result["runId"] != root.name or not re.fullmatch("[a-f0-9]{32}", root.name)):
         raise ValueError("Session identity mismatch")
@@ -81,8 +83,11 @@ def inspect(root: Path, minimum_age: float = 20.0) -> dict:
     if not all(result[k] is True for k in ("copyExeUnchanged", "copyDllUnchanged",
                                            "installedExeUnchanged", "installedDllUnchanged")):
         errors.append("Game file verification failed")
-    if not guards or any(guards[-1][k] != v for k, v in
-                         (("installed", "1"), ("pins", "10"), ("hooks", "5"))):
+    # Clean Exit 0.3.4 dropped two prologue checks. Historical controls still require ten.
+    pins = {"0.3.0": "10", "0.3.1": "10", "0.3.2": "10", "0.3.3": "10", "0.3.4": "8"}
+    expected = pins.get(versions[0]) if len(versions) == 1 else None
+    if not expected or len(guards) != 1 or any(guards[0].get(k) != v for k, v in
+                                               (("installed", "1"), ("pins", expected), ("hooks", "5"))):
         errors.append("Task pool guard was not fully active")
     reserved = int(waves[-1]["mission_spawned"]) - trace
     if trace != sum(totals.values()) or any(

@@ -156,7 +156,8 @@ static void HeavyRealizePellet(void* manager, uint32_t index, uint32_t type, con
 {
     const auto world = HeavyCurrentWorld();
     const auto shooter = world.Current() ? world.Actor(owner, false, true) : HeavySide::unknown;
-    if (shooter == HeavySide::trooper || shooter == HeavySide::transport || shooter == HeavySide::air) {
+    // Pelican-1 shares the air turret. LAAT bursts already check the lane at dispatch.
+    if (shooter == HeavySide::trooper || shooter == HeavySide::transport) {
         float from[3], dir[3];
         double unit[3];
         bool clear = false;

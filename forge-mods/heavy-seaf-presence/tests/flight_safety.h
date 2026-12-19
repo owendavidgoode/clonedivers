@@ -446,8 +446,8 @@ static void verify_damage_safety(HfApi& api, HfMod* mod)
     memcpy(mock_shot+0x30,from,12);
     memcpy(mock_shot+0x10,along,12);
     pellet(0x556);
-    pellet(0x55b); pellet(0x55c); pellet(0x560); pellet(0x55e);
-    CHECK(!realized, "SEAF, child guns, shuttles and native air turrets cannot shoot into the relay");
+    pellet(0x55b); pellet(0x55c); pellet(0x55e);
+    CHECK(!realized, "SEAF, child guns and troop shuttles cannot shoot into the relay");
     const float inside[]={155,200,16};
     memcpy(mock_shot+0x30,inside,12);
     pellet(0x556);
@@ -472,6 +472,7 @@ static void verify_damage_safety(HfApi& api, HfMod* mod)
           "deployments force a fresh scene even inside the normal 100ms interval");
     pellet(0x556);
     CHECK(realized==3,"the updated relay position now prevents shooting along that lane");
+    verify_pelican_turret(realized);
 
     g_last_host_opts.chaos_intensity=CD_CHAOS_OFF;
     deny_restore=true;
@@ -490,6 +491,8 @@ static void verify_damage_safety(HfApi& api, HfMod* mod)
     modifiers[4]=700;
     HeavyProtectionTick(true,false,.1f);
     CHECK(!HeavyCurrentWorld().forgive, "joiners cannot impose their local chaos preset");
+    g_gun_scene_valid = false;
+    verify_pelican_turret(realized);
     verify_hit(0x556,0x33,0x7fff,local,4,false);
     CHECK(restores==10 && modifiers[4]==700 && !modifiers[3], "demotion never rolls back another owner's value");
     verify_hit(0x555,0,0x7fff,0,4,true);

@@ -2558,6 +2558,23 @@ static void verify_site_report_cap()
     g_test_now_ms_override = before_time;
 }
 
+// The damage fixture binds the Pelican-1 chin gun to local ID 0x560 and network ID 11.
+static void verify_pelican_turret(const unsigned& realized)
+{
+    const auto world = HeavyCurrentWorld();
+    CHECK(world.Actor(0x560, false, true) == HeavySide::air, "native Pelican turret resolves as air");
+    const unsigned before = realized;
+    HeavyRealizePellet(nullptr,45,17,mock_shot,0x560,1,2,3,4,5,6,7);
+    CHECK(realized == before + 1, "Pelican-1 keeps its native shot even without a clear SEAF lane");
+
+    HfDamageEvent hit{};
+    hit.dealer = hit.owner = 11;
+    hit.target = 0x555;
+    CHECK(world.Prevent(hit), "Pelican-1 cannot damage a Helldiver");
+    hit.target = 0x55a;
+    CHECK(!world.Prevent(hit), "Pelican-1 can damage an enemy");
+}
+
 #include "flight_safety.h"
 
 int main(int argc, char** argv)

@@ -42,13 +42,13 @@ All six rows appear when a menu loads. **Universal Mod Menu** (the MODS page ins
 
 ## Shuttle fire and landing safety
 
-Republic LAAT/i and Imperial troop shuttles fire short bursts of blue or green bolts at identified ground enemies near the landing zone. The host checks the full flight path, including the area behind the target, before firing. A blocked lane, missing damage protection or an unverified emitter keeps the guns silent. The shuttles no longer draw random shootdown assignments. Real hits can still bring one down.
+Republic LAAT/i and Imperial troop shuttles fire short bursts of blue or green bolts at identified ground enemies near the landing zone. The host checks the full flight path, including the area behind the target, before firing. A blocked lane, missing damage protection or an unverified emitter keeps the guns silent. The shuttles no longer draw random shootdown assignments. Real hits can still bring one down. Pelican-1 keeps its native chin gun at extraction. Friendly damage protection still applies.
 
 The director and custom squad queue require 28 m of horizontal clearance from living Helldivers, deployed equipment, vehicles, known objective markers and civilians. A lone SEAF soldier needs 12 m and three or more need 24 m. The host checks arriving troop shuttles again during descent, including native patrols. A blocked shuttle requests another ground point and holds above the landing zone if the search fails. Extraction and cargo ships keep their own flight plans.
 
 SEAF gunners check for shield bubbles and manned emplacements. Recognized friendly support hits against players and their equipment are suppressed. In Clone Wars and Total War, the host also cancels player hits against friendly SEAF before they can cause a kill. Player versus player rules and the game's penalty counters stay unchanged.
 
-In those two presets the host raises stock FX-12 durability from 4,000 to 12,000 and SH-32 durability from 150 to 300. Recharge rates double and the delays after a break fall to 12 and 8 seconds respectively. The mod skips fields another mod has changed and releases its own edits on preset change, host loss or mission exit.
+In Clone Wars and Total War, only the session host applies the shield buffs. FX-12 durability rises from 4,000 to 12,000 and SH-32 durability from 150 to 300. Recharge rates double and the delays after a break fall to 12 and 8 seconds respectively. The mod skips fields another mod has changed and releases its own edits on preset change, host loss or mission exit.
 
 ## Custom squads
 

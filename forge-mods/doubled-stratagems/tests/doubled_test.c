@@ -208,9 +208,23 @@ static void TestGates(void)
     position=Position;
 }
 
+static void ChangeLiveDuringBuild(Loadout* staged)
+{
+    Original(staged);
+    sample.slots[0].type=183;
+}
+
 static void TestDiagnostics(void)
 {
     difficulty=12;
+    Reset();
+    dispatchOriginal=ChangeLiveDuringBuild;
+    Run(0,&sample);
+    dispatchOriginal=Original;
+    CHECK(sample.count==4 && sample.slots[0].type==183);
+    CHECK(diagnostics==1 && strstr(lines[0],"before=4 native=7 after=4 live_diff=12 first=0 types=[183,19,20,21]"));
+
+    loggedBuilds=diagnostics=0;
     Reset(); sample.count=1; sample.slots[0].type=183;
     Run(0,&sample);
     CHECK(strstr(lines[0],"before=1 native=4 after=4 live_diff=12 first=3 types=[124,145,33,183]"));
@@ -341,6 +355,8 @@ static void TestHud(void)
     Hud(menu,1,2,1); CHECK(!moved);
     MakeHud(8,0,200,0,0); Hud(menu,1,2,1); CHECK(!moved);
     MakeHud(8,0,NAN,50,0); Hud(menu,1,2,1); CHECK(!moved);
+    MakeHud(8,0,0,50,0); Hud(menu,1,2,1); CHECK(!moved);
+    MakeHud(8,0,4096,50,0); Hud(menu,1,2,1); CHECK(!moved);
     MakeHud(5,0,270,-58,0);
     /* Native SOS hidden: prefix=2 (rows 0..1), picks=5 (rows 2..6), all at x=403. */
     widgets[FIRST+STRIDE+DISPLAY]=0;
@@ -701,9 +717,11 @@ static uint32_t Resolve(uint32_t id)
 {
     return id>1000 && id<1000+typeLimit ? id-1000 : 0;
 }
+static unsigned focusCalls;
 static void Focus(Panel* p, int col)
 {
-    CHECK(p==panel && col>=-1 && col<12);
+    ++focusCalls;
+    CHECK(p==panel && col>=(p->local ? 0 : -1) && col<12);
     if ((unsigned)p->focus<COLUMNS) p->cards[p->focus].flags&=~2;
     p->previous=p->focus;
     p->focus=col;
@@ -905,6 +923,9 @@ static void TestNavigation(void)
         int firstPack=packedRows;
         for (unsigned row=0; row<2; ++row)
         {
+            unsigned beforeFocus=focusCalls;
+            CHECK(prep.row==row && panel->focus==0 && MoveCursor(3)==4);
+            CHECK(focusCalls==beforeFocus && panel->focus==0 && prep.row==row);
             for (unsigned i=0; i<4; ++i)
             {
                 CHECK(panel->focus==(int)i && (panel->cards[i].flags & 2));
@@ -926,7 +947,7 @@ static void TestNavigation(void)
         CHECK(MoveCursor(1)==3 && prep.row==0 && panel->focus==3);
         CHECK(MoveCursor(1)==3 && panel->focus==5);
         CHECK(MoveCursor(2)==3 && panel->focus==0);
-        CHECK(MoveCursor(3)==4 && panel->focus==-1);
+        CHECK(MoveCursor(3)==4 && panel->focus==0);
         Focus(panel,3);
         CHECK(MoveCursor(4)==3 && panel->focus==4);
         CHECK(MoveCursor(3)==3 && panel->focus==3);
