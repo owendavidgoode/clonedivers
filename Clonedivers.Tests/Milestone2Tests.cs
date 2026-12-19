@@ -211,7 +211,7 @@ internal static class Milestone2Tests
                   $"ResolveSelection({mode}) falls back seamlessly on r20/r48: reduced1024 -> lighter and potato256 -> reduced512");
         }
 
-        // Live embedded r50 & r68 matrix (90 Clones r50 + 45 Empire r68 + 45 Empire legacy deathtrooper=true stripped/forced-false check = 180)
+        // Live embedded r51 & r69 matrix (90 Clones r51 + 45 Empire r69 + 45 Empire legacy deathtrooper=true stripped/forced-false check = 180)
         int matrixChecked = 0;
         foreach (var mode in new[] { "clonedivers", "commandos", "empire" })
         foreach (var tex in allFive)
@@ -228,10 +228,10 @@ internal static class Milestone2Tests
             };
             if (mode == "empire" && dtCallerFlag) opts["deathtrooper"] = true;
             var sel = HellForgePack.PinnedSelection(mode, tex, opts);
-            var expectedVer = mode == "empire" ? "2026.12.20-r68" : "2026.12.20-r50";
+            var expectedVer = mode == "empire" ? "2026.12.20-r69" : "2026.12.20-r51";
             var expectedCount = mode == "empire"
-                ? (enemy == "native-automatons" ? 180 : 195)
-                : (enemy == "native-automatons" ? 141 : 159);
+                ? (enemy == "native-automatons" ? 183 : 198)
+                : (enemy == "native-automatons" ? 144 : 162);
             if (tex is "reduced1024" or "reduced512" or "potato256")
             {
                 expectedCount += enemy == "native-automatons" ? 3 : 6;
@@ -243,7 +243,7 @@ internal static class Milestone2Tests
                 check(false, $"PinnedSelection {mode}/{tex}/{enemy}/{squid}/dt={dtCallerFlag} mismatch");
             matrixChecked++;
         }
-        check(matrixChecked == 180, "PinnedSelection resolves all 180 r50/r68 combinations natively and strips/disables deathtrooper even if caller passes true");
+        check(matrixChecked == 180, "PinnedSelection resolves all 180 r51/r69 combinations natively and strips/disables deathtrooper even if caller passes true");
 
         // r19 / r47 fallback: both reduced1024 and potato256 fall back to lighter when reduced512 is absent
         var r19Bytes = ReadResourceBytes("Clonedivers.Tests.Clones.R19.Manifest.json");

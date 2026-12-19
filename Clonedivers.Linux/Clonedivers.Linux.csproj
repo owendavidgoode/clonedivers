@@ -42,8 +42,8 @@
     <Compile Include="../Clonedivers/Ui/ForgeShellWindow.cs" Link="Ui/ForgeShellWindow.cs" />
     <Compile Include="../Clonedivers/Ui/WindowsTaskbar.cs" Link="Ui/WindowsTaskbar.cs" />
     <Compile Include="../Clonedivers/Ui/PreviewForgeHost.cs" Link="Ui/PreviewForgeHost.cs" />
-    <EmbeddedResource Include="../Clonedivers/Resources/hellforge-clones-r50.json" LogicalName="Clonedivers.HellForge.Manifest.json" />
-    <EmbeddedResource Include="../Clonedivers/Resources/hellforge-empire-r68.json" LogicalName="Clonedivers.HellForge.Empire.Manifest.json" />
+    <EmbeddedResource Include="../Clonedivers/Resources/hellforge-clones-r51.json" LogicalName="Clonedivers.HellForge.Manifest.json" />
+    <EmbeddedResource Include="../Clonedivers/Resources/hellforge-empire-r69.json" LogicalName="Clonedivers.HellForge.Empire.Manifest.json" />
     <EmbeddedResource Include="../Clonedivers/Resources/forge-gameplay-build25480438-r26.json" LogicalName="Clonedivers.Forge.Gameplay.json" />
     <Compile Include="../Clonedivers/PackArtifactEngine.cs" Link="Core/PackArtifactEngine.cs" />
     <Compile Include="../Clonedivers/UltrakillRuntimeProfile.cs" Link="Core/UltrakillRuntimeProfile.cs" />

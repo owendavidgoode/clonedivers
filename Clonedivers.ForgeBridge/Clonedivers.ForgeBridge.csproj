@@ -28,8 +28,8 @@
     <Compile Include="../Clonedivers/HellForgeRecovery.cs" Link="Core/HellForgeRecovery.cs" />
     <Compile Include="../Clonedivers/HellForgeModels.cs" Link="Core/HellForgeModels.cs" />
     <Compile Include="../Clonedivers/HellForgePreset.cs" Link="Core/HellForgePreset.cs" />
-    <EmbeddedResource Include="../Clonedivers/Resources/hellforge-clones-r50.json" LogicalName="Clonedivers.HellForge.Manifest.json" />
-    <EmbeddedResource Include="../Clonedivers/Resources/hellforge-empire-r68.json" LogicalName="Clonedivers.HellForge.Empire.Manifest.json" />
+    <EmbeddedResource Include="../Clonedivers/Resources/hellforge-clones-r51.json" LogicalName="Clonedivers.HellForge.Manifest.json" />
+    <EmbeddedResource Include="../Clonedivers/Resources/hellforge-empire-r69.json" LogicalName="Clonedivers.HellForge.Empire.Manifest.json" />
     <EmbeddedResource Include="../Clonedivers/Resources/forge-gameplay-build25480438-r26.json" LogicalName="Clonedivers.Forge.Gameplay.json" />
     <Compile Include="../Clonedivers/PackArtifactEngine.cs" Link="Core/PackArtifactEngine.cs" />
     <Compile Include="../Clonedivers/UltrakillRuntimeProfile.cs" Link="Core/UltrakillRuntimeProfile.cs" />
