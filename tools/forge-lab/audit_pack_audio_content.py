@@ -265,7 +265,7 @@ def shell_payload(revision, tier):
             return R65_LOW_PINS, R65_LOW_MAIN
         require(tier in ("full", "lighter", "reduced1024"), "Unknown r65 texture profile")
         revision = "r63"
-    elif revision in ("r66", "r67", "r68"):
+    elif revision in ("r66", "r67", "r68", "r69"):
         if tier == "potato256":
             return R65_LOW_PINS, R65_LOW_MAIN
         require(tier in ("full", "lighter", "reduced1024", "reduced512"), f"Unknown {revision} texture profile")
@@ -328,7 +328,7 @@ def catalog_content(entry, roots, peaks, out):
     wanted.update(SHELL_KEYS)
     wanted.update(RELAY_R61)
     revision = pack["version"].rsplit("-", 1)[-1]
-    has_shell = empire and (revision in SHELL_PINS or revision in ("r65", "r66", "r67", "r68"))
+    has_shell = empire and (revision in SHELL_PINS or revision in ("r65", "r66", "r67", "r68", "r69"))
     tables = {}
     for sha in mains:
         p = paths[sha]
