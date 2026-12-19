@@ -112,10 +112,10 @@
       "Id": "clonedivers.clean-exit",
       "Name": "Clonedivers Clean Exit",
       "Version": "0.3.4",
-      "ArchiveSha256": "3ed13c9a1c6ebb3bd3c0af193907a00ed743478766a84207bc5a2445b2f43f0c",
+      "ArchiveSha256": "5cd7221c9876788e19ed2d3190b134af26c2ee731af31831157cd934c805ff86",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-18-r27/clean-exit-0.3.4.zip",
       "License": "MIT. Client-only task pool exhaustion handling, invalid task rejection and stall diagnostics (0.3.4, gameplay false)",
-      "NativeContentHash": "4631f8e34efaa81a199c509ff9e722ac2a808b77580a0356bb95c91ee39c19b5",
+      "NativeContentHash": "91d859bcd421b27424b32d714ca79aa8701dcbea92f2907320ac0afe04abc1a0",
       "Optional": true,
       "Options": [],
       "ChangeSummary": "Wake stalled workers, reject reciprocal task dependencies and guard shutdown (0.3.4, gameplay false, per-player)"
@@ -442,7 +442,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 8,407,626 B, r27-a1bd). Every archive has independent SHA-256 and official HellForge content-hash pins.",
+  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 8,407,619 B, r27-a1bd). Every archive has independent SHA-256 and official HellForge content-hash pins.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",

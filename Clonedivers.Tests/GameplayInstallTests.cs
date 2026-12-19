@@ -15,7 +15,7 @@ internal static class GameplayInstallTests
         check(catalog.Artifacts.Where(a => !a.Optional).All(a =>
                 HellForgePreset.Required.Any(required => required.Id == a.Id && required.Version == a.Version)),
             "every required downloadable artifact matches the launcher's required preset version");
-        check(catalog.Id == "build25480438-r27" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8407626 &&
+        check(catalog.Id == "build25480438-r27" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8407619 &&
             SquadFingerprint.Compute(catalog) == "r27-a1bd",
             "the r27 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r27-a1bd");
         check(catalog.Artifacts.Count(a => a.Url.Contains("/owendavidgoode/clonedivers/")) == 17 && catalog.Artifacts.Count(a => !a.Url.Contains("/owendavidgoode/clonedivers/")) == 2 &&
@@ -44,8 +44,8 @@ internal static class GameplayInstallTests
         var heavySeaf = catalog.Artifacts.Single(a => a.Id == "local.heavy-seaf-presence");
         check(catalog.Artifacts.Where(a => a.Optional).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(HellForgePreset.Optional) &&
             HellForgePreset.Required.All(r => !HellForgePreset.Optional.Contains(r.Id)) &&
-            cleanExit.Version == "0.3.4" && cleanExit.Bytes == 23528 && cleanExit.Sha256 == "3ed13c9a1c6ebb3bd3c0af193907a00ed743478766a84207bc5a2445b2f43f0c" &&
-            cleanExit.ContentHash == "4631f8e34efaa81a199c509ff9e722ac2a808b77580a0356bb95c91ee39c19b5" &&
+            cleanExit.Version == "0.3.4" && cleanExit.Bytes == 23521 && cleanExit.Sha256 == "5cd7221c9876788e19ed2d3190b134af26c2ee731af31831157cd934c805ff86" &&
+            cleanExit.ContentHash == "91d859bcd421b27424b32d714ca79aa8701dcbea92f2907320ac0afe04abc1a0" &&
             cleanExit.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-18-r27/clean-exit-0.3.4.zip",
             "Clean Exit stays optional with the exact 0.3.4 task pool guard pins");
         check(leafWriter.Name == "LEGO Compact Leaf Writer" && leafWriter.Version == "0.2.13" && leafWriter.Bytes == 300128 &&

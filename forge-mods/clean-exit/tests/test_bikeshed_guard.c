@@ -214,7 +214,8 @@ static int __fastcall MockOrig_Bikeshed_CreateTasks(
         WriteMockHead(g_arena.shed + 0x40u, next);
 
         BikeshedTask* t = &g_arena.tasks[head - 1u];
-        t->child_dep_count = 1u;
+        /* Match helldivers2.exe+0x62403d: mov [r9], ebp (0u pending child dependencies on creation). */
+        t->child_dep_count = 0u;
         t->channel = 0u;
         t->parent_dep_hi[0] = 0u;
         t->parent_dep_hi[1] = 0u;
@@ -315,10 +316,10 @@ static void __fastcall MockOrig_Bikeshed_ReadyTasks(void* shed, uint32_t count, 
         assert(idx1 >= 1u && idx1 <= g_arena.max_tasks);
         BikeshedTask* t = &g_arena.tasks[idx1 - 1u];
         assert(t->task_id == id);
-        /* Add READY_BIAS and subtract initial 1 count */
+        /* Match helldivers2.exe+0x624ae9: lock xadd dword ptr [rcx], 0x20000000 */
         uint32_t prev = t->child_dep_count;
-        assert(prev >= 1u && prev < BIKESHED_READY_BIAS);
-        uint32_t next_cnt = (prev - 1u) + BIKESHED_READY_BIAS;
+        assert(prev < BIKESHED_READY_BIAS);
+        uint32_t next_cnt = prev + BIKESHED_READY_BIAS;
         t->child_dep_count = next_cnt;
         if (next_cnt == BIKESHED_READY_BIAS)
         {
@@ -523,6 +524,7 @@ static void Test1_FastPathAndChannelCalculation(void)
 
     BikeshedTask* t = BikeshedResolveValidTask(g_arena.shed, out_id);
     assert(t != NULL);
+    assert(t->child_dep_count == 0u); /* 0 child dependencies before ReadyTasks */
     assert(t->channel == 10u); /* 1 + 3*3 == 10 */
     assert(Detour_TaskManager_IsTaskComplete(&g_mock_tm, out_id) == 0u);
 

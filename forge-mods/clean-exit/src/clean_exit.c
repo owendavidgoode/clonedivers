@@ -581,7 +581,7 @@ static int __fastcall Detour_Bikeshed_AddDependencies(
     if (atomic_load_explicit(g_last_link+c,memory_order_acquire)==reverse &&
         atomic_load_explicit(g_last_link+p,memory_order_acquire)==reverse) {
         uint32_t pending=tasks[c].child_dep_count;
-        if (pending>1 && pending!=BIKESHED_READY_BIAS &&
+        if ((pending & (BIKESHED_READY_BIAS - 1u)) != 0u &&
             tasks[c].task_id==child && tasks[p].task_id==parent) {
             InterlockedIncrement(&g_reciprocal_cycles);
             return 0;
@@ -589,7 +589,7 @@ static int __fastcall Detour_Bikeshed_AddDependencies(
     }
     int added=g_orig_add_dependencies(shed,count,ids,dep_count,dep_ids);
     if (added && ReadTaskManagerForShed(shed)==owner && tasks[p].task_id==parent && tasks[c].task_id==child &&
-        tasks[p].child_dep_count>1 && tasks[c].child_dep_count) {
+        (tasks[p].child_dep_count & (BIKESHED_READY_BIAS - 1u)) != 0u) {
         uint64_t edge=((uint64_t)parent<<32)|child;
         atomic_store_explicit(g_last_link+p,edge,memory_order_release);
         atomic_store_explicit(g_last_link+c,edge,memory_order_release);
@@ -612,7 +612,7 @@ static void __fastcall Detour_Bikeshed_ReadyTasks(void* shed, uint32_t count, co
     uint32_t i=0;
     for (;i<count;++i) {
         BikeshedTask *t=BikeshedResolveValidTaskFast(tasks,max_tasks,ids[i]);
-        if (!t || !t->child_dep_count || t->child_dep_count>=BIKESHED_READY_BIAS) break;
+        if (!t || t->child_dep_count>=BIKESHED_READY_BIAS) break;
     }
     if (i==count && (count==1u || !SharesTaskSlot(ids,count,NULL,0,max_tasks)))
         g_orig_ready_tasks(shed,count,ids);
@@ -620,7 +620,7 @@ static void __fastcall Detour_Bikeshed_ReadyTasks(void* shed, uint32_t count, co
         for (i=0;i<count;++i) {
             uint32_t id=ids[i];
             BikeshedTask *t=BikeshedResolveValidTask(shed,id);
-            if (t && t->child_dep_count && t->child_dep_count<BIKESHED_READY_BIAS)
+            if (t && t->child_dep_count<BIKESHED_READY_BIAS)
                 g_orig_ready_tasks(shed,1u,&id);
             else InterlockedIncrement(&g_rejected_task_ids);
         }

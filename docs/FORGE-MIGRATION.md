@@ -9,7 +9,7 @@ game copy). Account progression imports one-way (**HD2 → Forge**) only, or you
 immediately on HellForge `0.5`'s built-in `live-like` starter profile (**Play Now, Sync Later**)
 and sync your owned HD2 Warbonds whenever you want.
 
-See the [Windows notes](releases/v2.5.3.md), [Linux notes](releases/linux-v2.5.3.md), and [project status](STATUS.md). This build has offline checks only. Gameplay, audio playback and co-op still need live verification.
+See the [Windows notes](releases/v2.5.3.md), [Linux notes](releases/linux-v2.5.3.md), and [project status](STATUS.md). Single-PC Windows Direct3D 12 and WASAPI D12 gameplay, `2 x 4` Drop Prep picks, vertical `Ctrl` HUD, audio playback, and ship return are verified across Clones `r51` and Empire `r69`; multi-PC co-op and native Linux/Proton gameplay remain open for human verification.
 
 ## Windows
 

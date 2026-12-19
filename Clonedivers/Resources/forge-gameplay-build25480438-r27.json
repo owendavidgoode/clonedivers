@@ -8,9 +8,9 @@
       "Name": "Clonedivers Clean Exit",
       "Version": "0.3.4",
       "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-18-r27/clean-exit-0.3.4.zip",
-      "Bytes": 23528,
-      "Sha256": "3ed13c9a1c6ebb3bd3c0af193907a00ed743478766a84207bc5a2445b2f43f0c",
-      "ContentHash": "4631f8e34efaa81a199c509ff9e722ac2a808b77580a0356bb95c91ee39c19b5",
+      "Bytes": 23521,
+      "Sha256": "5cd7221c9876788e19ed2d3190b134af26c2ee731af31831157cd934c805ff86",
+      "ContentHash": "91d859bcd421b27424b32d714ca79aa8701dcbea92f2907320ac0afe04abc1a0",
       "Source": "Wake stalled workers, reject reciprocal task dependencies and guard shutdown (0.3.4, gameplay false, per-player)",
       "Optional": true
     },
