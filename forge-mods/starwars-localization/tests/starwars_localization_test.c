@@ -337,13 +337,18 @@ static void TestCaptionMarkers(void) {
         for (size_t i = 0; i < lengths[empire]; ++i) {
             const char* value = tables[empire][i].text;
             if (!strstr(value, "->")) continue;
+            CHECK(!SwLocContainsCI(value, "liberty") && !SwLocContainsCI(value, "democra") &&
+                  !SwLocContainsCI(value, "super earth") && !SwLocContainsCI(value, "freedom") &&
+                  !SwLocContainsCI(value, "SEAF") && !SwLocContainsCI(value, "S-E-A-F") &&
+                  !SwLocContainsCI(value, "Super Ea"),
+                  "curated dialogue contains no Super Earth slogans");
             int n = CaptionSegments(value);
             CHECK(n > 0, "caption contains ordered non-empty ranges");
             ++entries;
             segments += n;
         }
-        CHECK(entries == (empire ? 95 : 76), "timed dialogue entry coverage");
-        CHECK(segments == (empire ? 138 : 91), "complete caption segment coverage");
+        CHECK(entries == (empire ? 894 : 879), "timed dialogue entry coverage");
+        CHECK(segments == (empire ? 1006 : 965), "complete caption segment coverage");
     }
 }
 
@@ -545,7 +550,59 @@ static void TestSyntheticWorkflows(const char* fixture_dir) {
 
 /* Pin the full current text and marker sequence. Actual synchronization must
  * still be checked against the selected recording in a running client. */
+static void TestTrooperCaptions(const SwLocTable* table, int empire) {
+    static const struct { uint32_t id; const char* republic; const char* imperial; } variants[] = {
+        {0x04689029u, "{0.03->3.81}Smells like victory to me.",
+                      "{0.03->3.81}Smells like Imperial order to me."},
+        {0x1A4FEBBDu, "{0.06->3.05}Stars above, here we go again...",
+                      "{0.06->3.05}By the Emperor, here we go again..."},
+        {0x1C7F8AEBu, "{0.00->0.56}Trooper. {1.19->2.37}Hail the Republic.",
+                      "{0.00->0.56}Commander.{1.19->2.37}Hail Imperial order."},
+        {0x231970D9u, "{0.01->3.14}Here's your payback! Keep the change!",
+                      "{0.01->3.14}Price of Imperial order! Keep the change!"},
+        {0x2E5068ADu, "{0.28->2.91}Stars above - a Clone Trooper!",
+                      "{0.28->2.91}By the Emperor, a Commander!"},
+        {0x36284E46u, "{0.00->2.51}Those who fall for the Republic {2.96->5.37}will never be forgotten.",
+                      "{0.00->2.51}Those who sacrifice for Imperial glory {2.96->5.37}live forever in our memory."},
+        {0x3DE10503u, "{0.02->3.24}FOR THE REPUBLIC!", "{0.02->3.24}FOR THE EMPIRE!"},
+        {0x4BE8DFFFu, "{0.00->2.40}Who holds the line? The clones!",
+                      "{0.00->2.40}Who holds the line? The Empire!"},
+        {0x5AE9F960u, "{0.01->3.57}FOR THE REPUBLIC!", "{0.01->3.57}FOR THE EMPIRE!"},
+        {0x732E41FAu, "{0.00->4.57}FOR THE REPUBLIC!", "{0.00->4.57}FOR THE EMPIRE!"},
+        {0xAE83A860u, "{0.02->2.42}FOR THE REPUBLIC!", "{0.02->2.42}FOR THE EMPIRE!"},
+        {0xCFFF7ECBu, "{0.05->2.74}Who holds the line? The clones!",
+                      "{0.05->2.74}Who holds the line? The Empire!"},
+    };
+    for (size_t i = 0; i < sizeof variants / sizeof variants[0]; ++i) {
+        const char* actual = SwLocLookup(table, variants[i].id);
+        CHECK(actual && !strcmp(actual, empire ? variants[i].imperial : variants[i].republic),
+              "each faction keeps its own timed dialogue");
+    }
+    const char* sample = SwLocLookup(table, 0xB8D34847u);
+    CHECK(sample && !strcmp(sample, empire ?
+          "{0.00->4.15}This little piece of tech could make a big difference for the Empire." :
+          "{0.00->4.15}This little piece of tech could make a big difference for the Republic."),
+          "the long sample pickup cue uses the current faction");
+    const char* distress = SwLocLookup(table, 0x4F9B681Bu);
+    const char* alternate = SwLocLookup(table, 0x82875039u);
+    const char* rally = SwLocLookup(table, 0x0108E2A7u);
+    const char* split = SwLocLookup(table, 0x2A19C238u);
+    CHECK(distress && !strcmp(distress, empire ?
+          "{0.03->3.04}Troopers, get me out of here..." :
+          "{0.03->3.04}Brothers, get me out of here..."), "long trooper distress cue");
+    CHECK(alternate && !strcmp(alternate, empire ?
+          "{0.00->2.19}Troopers, get me out of here..." :
+          "{0.00->2.19}Brothers, get me out of here..."), "short trooper distress cue");
+    CHECK(rally && !strcmp(rally, empire ? "{0.03->2.10}For the Empire!" :
+          "{0.03->2.10}For the Republic!"), "faction rally cue");
+    CHECK(split && !strcmp(split, empire ?
+          "{0.00->0.32}You know {1.22->2.47}the Empire cares when you see one of these." :
+          "{0.00->0.32}You know {1.22->2.47}the Republic cares when you see one of these."),
+          "a faction name spanning two cues preserves the pause");
+}
+
 static void TestSpokenLines(const SwLocTable* table, int empire) {
+    TestTrooperCaptions(table, empire);
     const char* replacement = SwLocLookup(table, 0x682C08BAu);
     CHECK(replacement && !strcmp(replacement, empire ?
           "{0.00->1.90}Trooper lost. Sending replacement." :
@@ -584,13 +641,8 @@ static void TestSpokenLines(const SwLocTable* table, int empire) {
         {0xB885C8DFu, 1, "{0.00->3.08}The Rebel will wish they had remained in exile."},
         {0xA1E8318Fu, 1, "{0.00->1.87}The Rebel must be stopped."},
         {0x1B07C37Fu, 1, "{0.00->0.93}A Commander!"},
-        {0x04689029u, 1, "{0.03->3.81}Smells like Imperial order to me."},
         {0x083421BDu, 1, "{0.00->1.87}You inspire me, Commander!"},
-        {0x1C7F8AEBu, 1, "{0.00->0.56}Commander.{1.19->2.37}Hail Imperial order."},
-        {0x231970D9u, 1, "{0.01->3.14}Price of Imperial order! Keep the change!"},
         {0x261E3F03u, 1, "{0.00->1.53}All in good fun, eh, Commander?"},
-        {0x1A4FEBBDu, 2, "{0.06->3.05}By the Emperor, here we go again..."},
-        {0x2E5068ADu, 2, "{0.28->2.91}By the Emperor, a Commander!"},
         {0x69288F98u, 1, "{0.00->1.95}All in good fun, eh, Commander?"},
         {0x77FD28A1u, 1, "{0.00->3.11}What the--?! They took out a Commander!"},
         {0x961EC6D6u, 1, "{0.00->1.70}Great shot, Commander!"},
@@ -620,15 +672,10 @@ static void TestSpokenLines(const SwLocTable* table, int empire) {
         {0x211B3EA5u, 1, "{0.06->3.04}TIE-1, ready to unleash Imperial order on your command."},
         {0x218A257Bu, 1, "{0.01->3.96}Proton Bomb secured. Give the troopers space to work."},
         {0xF196A9A3u, 1, "{0.00->3.13}Proton Bomb secured. Give the troopers space to work."},
-        {0x36284E46u, 1, "{0.00->2.51}Those who sacrifice for Imperial glory "
-                           "{2.96->5.37}live forever in our memory."},
     };
     for (size_t i = 0; i < sizeof lines / sizeof lines[0]; ++i) {
         const char* text = SwLocLookup(table, lines[i].id);
-        if (lines[i].empire == 2) {
-            const char* want = empire ? lines[i].caption : (lines[i].id == 0x1A4FEBBDu ? "{0.06->3.05}Stars above, here we go again..." : "{0.28->2.91}Stars above - a Clone Trooper!");
-            CHECK(text && !strcmp(text, want), "both modes replace Sweet Liberty / Democracy Above exclamations");
-        } else if (lines[i].empire == empire) {
+        if (lines[i].empire == empire) {
             CHECK(text && !strcmp(text, lines[i].caption), "complete current speech caption and markers");
         } else {
             CHECK(!text, "other mode keeps its own dialogue");
@@ -748,6 +795,7 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     CHECK(WriteSyntheticTextPatch(p_fc, fc_base, 4u, 1) == 0, "wrote forge-credits patch_99 above Clones");
     CHECK(SwLocLoadFromDataDir(fixture_dir, &tbl, &rep) == 0, "Clonedivers clobbered scan succeeds");
     CHECK(rep.status == SW_LOC_DIFF_LOADED && rep.mode == SW_LOC_MODE_CLONES, "Clonedivers clobbered loads diff + curated");
+    TestTrooperCaptions(&tbl, 0);
     CHECK(SwLocLookup(&tbl, SW_LOC_MODE_PROBE_ID) != NULL &&
           strcmp(SwLocLookup(&tbl, SW_LOC_MODE_PROBE_ID), "Republic Artillery: Explosive") == 0,
           "Clones pack diff restored alongside curated overrides");
@@ -818,6 +866,7 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     CHECK(WriteSyntheticTextPatch(p_pack, empire_ui, 4u, 1) == 0, "wrote EmpireDivers patch_38");
     CHECK(SwLocLoadFromDataDir(fixture_dir, &tbl, &rep) == 0, "EmpireDivers clobbered scan succeeds");
     CHECK(rep.status == SW_LOC_DIFF_LOADED && rep.mode == SW_LOC_MODE_EMPIRE, "EmpireDivers clobbered loads diff + curated");
+    TestTrooperCaptions(&tbl, 1);
     artillery = SwLocLookup(&tbl, 0x0DDB82A0u);
     CHECK(artillery && strstr(artillery, "Imperial artillery") &&
           strstr(artillery, "(Replaces SEAF Artillery)"), "Empire type 28 description");

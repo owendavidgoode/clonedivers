@@ -1,4 +1,4 @@
-# Star Wars Localization Bridge 0.2.22
+# Star Wars Localization Bridge 0.2.23
 
 Per-player runtime localization bridge `clonedivers.starwars-localization` (`gameplay: false`,
 `coop: per-player`, SDK 16-20, build `25480438`) for Clonedivers, Commandos and EmpireDivers.
@@ -28,6 +28,10 @@ It installs no hooks in Regular Helldivers 2.
 7. **Intro caption.** Suppresses the vanilla recruitment caption (`0xE7E443A0`) only when the
    highest-priority startup movie is the verified Venator or Empire film for the current mode.
 8. **Empire voice picker.** Shows Imperial Voice 4 for the clean Imperial slot.
+9. **Trooper dialogue.** Replaces battlefield slogans, distress calls and orders in the US English
+   caption table (`1c978e745545d8ae`). Both timings of the same distress call (`0x4F9B681B` and
+   `0x82875039`) get Republic or Imperial wording. Each line keeps its original timing markers.
+   The captions convey combat intent, so wording can vary between voice takes.
 
 ## Fail-safe behaviour
 
