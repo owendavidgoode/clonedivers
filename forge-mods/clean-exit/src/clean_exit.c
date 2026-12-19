@@ -1,5 +1,7 @@
-/* Clonedivers Clean Exit v0.3.4, game build 25480438, SDK 16.
+/* Clonedivers Clean Exit v0.3.5, game build 25480438, SDK 20.
  *
+ * Short Bink streams fall back to native direct IO on alignment underflow.
+ * The renderer shutdown poll may wake only verified, runnable shared work.
  * 1. Stingray Bikeshed Task Pool Guard & Bounds Validator (HF_EVENT_GAME_LOADED):
  *    - Verifies the build 25480438 prologue and witness pins before hooking. Fails open
  *      (preserving the 0.2.1 shutdown watchdog + teardown VEH) if any pin mismatches.
@@ -9,7 +11,7 @@
  *      inlined channel loop in TaskManager::create_tasks, and 0xFFFFFFFFu / bounds guards across
  *      Bikeshed_AddDependencies, Bikeshed_ReadyTasks, and TaskManager::is_task_complete.
  * 2. Non-Destructive 3s Main-Gameplay-Thread Stall Stack Sampler (#49 / #52 Diagnostics):
- *    - Captures a single read-only RIP + 16-slot exe/game return-address sample per >= 3000 ms
+ *    - Captures a single read-only RIP + 16-slot exe/game stack-word sample per >= 3000 ms
  *      in-play main-thread stall episode without terminating or perturbing gameplay.
  * 3. Clean Shutdown Watchdog & Last-Resort Teardown VEH (0.2.1 preserved):
  *    - Lua stingray.Application.quit wrapper, native Esc-menu HWND destruction (!IsWindow) monitor,
@@ -243,27 +245,134 @@ static int ReadyChannelHasWork(const void *shed, uint8_t channel, uint32_t cap)
  * readied. Only inside an engine call, on the matching active manager,
  * give its own workers a bounded nudge. Never execute a job from a wait
  * predicate or the watchdog, signal a fence, or manufacture completion. */
-static void WakeStalledWorkers(void *shed, uint32_t cap)
+static int WakeStalledWorkers(void *shed, uint32_t cap, int shutdown_poll)
 {
     if (!g_fn_wake_workers || !g_tm_singleton_addr ||
-        (lastState!=HF_STATE_MISSION && lastState!=HF_STATE_PREPARE_SHIP)) return;
+        (shutdown_poll ? lastState!=HF_STATE_SHIP :
+         (lastState!=HF_STATE_MISSION && lastState!=HF_STATE_PREPARE_SHIP))) return 0;
     void *tm=ReadTaskManagerForShed(shed);
-    if (!tm) return;
+    if (!tm) return 0;
     LONGLONG now=(LONGLONG)GetTickCount64(), last=lastTickMs, previous=g_last_pressure_wake;
     if (now-previous<50 || ((!last || now-last<250) && !g_pool_waiters &&
-        (*(volatile const uint32_t*)((uintptr_t)shed+0x40u)&BIKESHED_TASK_INDEX_MASK))) return;
+        (*(volatile const uint32_t*)((uintptr_t)shed+0x40u)&BIKESHED_TASK_INDEX_MASK))) return 0;
     for (unsigned i=0; i<4; ++i) {
         if (!ReadyChannelHasWork(shed,kSafeDrainChannels[i],cap)) continue;
         if (ReadTaskManagerForShed(shed)!=tm || *(volatile int32_t*)((uintptr_t)tm+0xF4u)<=0 ||
-            InterlockedCompareExchange64(&g_last_pressure_wake,now,previous)!=previous) return;
+            InterlockedCompareExchange64(&g_last_pressure_wake,now,previous)!=previous) return 0;
         if (ReadTaskManagerForShed(shed)==tm && *(volatile int32_t*)((uintptr_t)tm+0xF4u)>0) {
             DWORD error=GetLastError();
             g_fn_wake_workers(tm);
             InterlockedIncrement(&g_pressure_wakes);
             SetLastError(error);
+            return 1;
         }
+        return 0;
+    }
+    return 0;
+}
+
+/* Bink calls SetInfo with either an allocation or the (NULL,0) direct
+ * read mode. For the 2,408-byte logos Bink caps its allocation at 2,416.
+ * The game subtracts the leading 4 KiB alignment gap BEFORE rounding
+ * down to 128 KiB blocks. If the gap exceeds the allocation the ring
+ * ends one block BEFORE its start. Use the native empty ring instead.
+ * Do not edit the movie, the Bink instance or any plane tasks. */
+typedef void (__fastcall *BinkSetInfoFn)(void*, void*, uint64_t, uint64_t, uint32_t);
+static BinkSetInfoFn g_orig_bink_set_info;
+static volatile LONG g_bink_direct_reads;
+
+static void __fastcall Detour_BinkSetInfo(void *io, void *buffer, uint64_t bytes,
+                                         uint64_t file_bytes, uint32_t simulate)
+{
+    uintptr_t padding = (0u - (uintptr_t)buffer) & 0xfffu;
+    if (padding <= bytes) {
+        g_orig_bink_set_info(io, buffer, bytes, file_bytes, simulate);
         return;
     }
+    g_orig_bink_set_info(io, NULL, 0, file_bytes, simulate);
+    DWORD error = GetLastError();
+    if (InterlockedIncrement(&g_bink_direct_reads) <= 4) {
+        char msg[176];
+        snprintf(msg, sizeof(msg), "BINK_IO_GUARD: direct=1 file_bytes=%llu allocation=%llu alignment_gap=%llu",
+                 (unsigned long long)file_bytes, (unsigned long long)bytes, (unsigned long long)padding);
+        LogBoth(msg);
+    }
+    SetLastError(error);
+}
+
+/* The caller at +FBF3D submits a shutdown barrier on the game thread.
+ * On the consumer side, opcode 0x10 drains device jobs at +10BB30
+ * before setting the event. Only wake shared workers after a matching
+ * native poll has released its queue lock. Never synthesize completion. */
+#define RENDER_CLOSE_RETURN 0xFBF42u
+#define RENDER_POLL_RETURN  0x10BB9Au
+#define RENDER_WAKE_LIMIT   4u
+typedef uint8_t (__fastcall *RenderWaitFn)(void*, uint32_t);
+typedef uint8_t (__fastcall *RenderPollFn)(void*, void*);
+static RenderWaitFn g_orig_render_wait;
+static RenderPollFn g_orig_render_poll;
+static _Atomic(void*) g_render_device; /* identity only, never dereferenced */
+static _Atomic ULONGLONG g_render_next;
+static atomic_uint g_render_wakes, g_render_idle_poll;
+
+static uint8_t RenderWait(void *renderer, uint32_t ticket, uintptr_t caller)
+{
+    if (caller != exeBase + RENDER_CLOSE_RETURN || !renderer || lastState != HF_STATE_SHIP ||
+        (DWORD)gameThread != GetCurrentThreadId() || g_render_device ||
+        crashPassed || inplayFaultPending)
+        return g_orig_render_wait(renderer, ticket);
+
+    ULONGLONG start = GetTickCount64();
+    g_render_next = start + 250;
+    g_render_wakes = g_render_idle_poll = 0;
+    g_render_device = *(void *const *)((uintptr_t)renderer + 0x1168u);
+    uint8_t result = g_orig_render_wait(renderer, ticket);
+    DWORD error = GetLastError();
+    g_render_device = NULL;
+    ULONGLONG elapsed = GetTickCount64() - start;
+    if (elapsed >= 250) {
+        char msg[176];
+        snprintf(msg, sizeof(msg),
+                 "RENDER_CLOSE_WAIT: ticket=%u elapsed_ms=%llu idle_poll=%u shared_wakes=%u native_result=%u",
+                 ticket, (unsigned long long)elapsed, g_render_idle_poll, g_render_wakes, (unsigned)result);
+        LogBoth(msg);
+    }
+    SetLastError(error);
+    return result;
+}
+
+static uint8_t __fastcall Detour_RenderWait(void *renderer, uint32_t ticket)
+{
+    return RenderWait(renderer, ticket, (uintptr_t)__builtin_return_address(0));
+}
+
+static uint8_t RenderPoll(void *device, void *tm, uintptr_t caller)
+{
+    uint8_t progressed = g_orig_render_poll(device, tm);
+    if (progressed || caller != exeBase + RENDER_POLL_RETURN || !device || device != g_render_device ||
+        g_render_wakes >= RENDER_WAKE_LIMIT || !tm || lastState != HF_STATE_SHIP ||
+        crashPassed || inplayFaultPending || g_bikeshed_guard_installed != 1 || !g_tm_singleton_addr)
+        return progressed;
+
+    if (!g_render_idle_poll) g_render_idle_poll = 1;
+    ULONGLONG due = g_render_next, now = GetTickCount64();
+    if (now < due || !atomic_compare_exchange_strong(&g_render_next, &due, now + 50))
+        return progressed;
+    DWORD error = GetLastError();
+    if (device == g_render_device && tm == *(void *volatile const *)g_tm_singleton_addr &&
+        *(volatile int32_t*)((uintptr_t)tm + 0xF4u) > 0) {
+        void *shed = *(void *const *)((uintptr_t)tm + 0xF8u);
+        uint32_t cap = 0;
+        if (BikeshedValidateAndGetMaxTasks(shed, &cap, NULL) && WakeStalledWorkers(shed, cap, 1))
+            ++g_render_wakes;
+    }
+    SetLastError(error);
+    return progressed;
+}
+
+static uint8_t __fastcall Detour_RenderPoll(void *device, void *tm)
+{
+    return RenderPoll(device, tm, (uintptr_t)__builtin_return_address(0));
 }
 
 /* Remember a successful one-to-one dependency at BOTH endpoints. Reusing
@@ -625,7 +734,7 @@ static void __fastcall Detour_Bikeshed_ReadyTasks(void* shed, uint32_t count, co
             else InterlockedIncrement(&g_rejected_task_ids);
         }
     }
-    WakeStalledWorkers(shed,max_tasks);
+    WakeStalledWorkers(shed,max_tasks,0);
 }
 
 static uint8_t __fastcall Detour_TaskManager_IsTaskComplete(void* tm, uint32_t task_id)
@@ -641,7 +750,7 @@ static uint8_t __fastcall Detour_TaskManager_IsTaskComplete(void* tm, uint32_t t
         return 1u;
     }
     uint8_t done=g_orig_is_task_complete(tm,task_id);
-    if (!done && ReadTaskManagerForShed(shed)==tm) WakeStalledWorkers(shed,cap);
+    if (!done && ReadTaskManagerForShed(shed)==tm) WakeStalledWorkers(shed,cap,0);
     return done;
 }
 
@@ -654,7 +763,7 @@ static void TryInstallBikeshedPoolGuard(const HfApi* hf, HfMod* mod)
         LogBoth("ERROR BIKESHED_POOL_GUARD: installed=0 reason=missing_host_or_executable");
         return;
     }
-    if (hf->version < 16u || hf->size < offsetof(HfApi, unhook) + sizeof(hf->unhook) ||
+    if (hf->version < 20u || hf->size < offsetof(HfApi, unhook) + sizeof(hf->unhook) ||
         hf->hook == NULL || hf->unhook == NULL)
     {
         LogBoth("ERROR BIKESHED_POOL_GUARD: installed=0 reason=incomplete_api");
@@ -754,12 +863,66 @@ static void InstallBikeshedPoolGuard(const HfApi* hf, HfMod* mod)
     (void)InterlockedCompareExchange(&g_bikeshed_guard_installed, 0, -1);
 }
 
+/* Keep the movie and shutdown guards independent. Pin both the entry
+ * points and the instructions establishing each argument/branch. */
+static const BikeshedPinSpec kBinkPins[] = {
+    { "BinkSetInfo",    0x13F5770, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20" },
+    { "AlignBuffer",    0x13F579B, "48 8D 87 FF 0F 00 00 33 C9 48 25 00 F0 FF FF 48 89 83 08 01 00 00 48 2B F8" },
+    { "RingSize",       0x13F57BB, "48 03 FD 48 89 83 40 01 00 00 48 81 E7 00 00 FE FF 48 03 C7 48 89 83 10 01 00 00" },
+    { "IdleCapacity",   0x13F597D, "48 3D 00 00 02 00 0F 82 59 02 00 00" },
+    { "DirectRead",     0x13F55DB, "48 8B 8B F8 00 00 00 4C 8D 4C 24 20 4D 8B C4 49 8B D5 E8 3E FA FF FF" }
+};
+static const BikeshedPinSpec kRenderPins[] = {
+    { "RenderWait",    0x106030, "48 89 5C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 20" },
+    { "RenderPoll",    0x528210, "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 48 83 EC 20" },
+    { "CloseBarrier",  RENDER_CLOSE_RETURN - 17, "B2 01 E8 08 9F 00 00 8B D0 48 8B CB E8 EE A0 00 00" },
+    { "BarrierDrain",  0x1132E6, "49 8B 18 80 7B 48 00 74 08 49 8B CE E8 39 88 FF FF 48 8B CB E8 61 67 51 00" },
+    { "DrainPoll",     RENDER_POLL_RETURN - 26, "48 8B 95 30 12 00 00 48 8B 8D 68 11 00 00 48 8B 92 80 00 00 00 E8 76 C6 41 00 84 C0 75 12" },
+    { "PollUnlock",    0x52827F, "FF 15 C3 E4 EC 00 48 8B 6C 24 40 0F B6 C3 48 8B 5C 24 38 48 8B 74 24 48 48 83 C4 20 5F C3" }
+};
+static volatile LONG g_bink_installed, g_render_installed;
+
+static void InstallGuard(const HfApi *hf, HfMod *mod, volatile LONG *state,
+                         const BikeshedPinSpec *pins, size_t count,
+                         void *detour, void **original, void *second, void **next)
+{
+    if (InterlockedCompareExchange(state, -1, 0) != 0) return;
+    const char *failed = NULL;
+    for (size_t i = 0; i < count; ++i) {
+        if (!BikeshedPinMatches(hf, exeBase, exeSize, &pins[i])) {
+            failed = pins[i].symbol;
+            break;
+        }
+    }
+    if (!failed) {
+        if (hf->hook(mod, exeBase + pins[0].rva, detour, original))
+            failed = pins[0].symbol;
+        else if (second && hf->hook(mod, exeBase + pins[1].rva, second, next)) {
+            hf->unhook(mod, exeBase + pins[0].rva);
+            failed = pins[1].symbol;
+        }
+    }
+    char msg[160];
+    snprintf(msg, sizeof(msg), "%s guard installed=%d pins=%u failed=%s",
+             pins[0].symbol, !failed, (unsigned)count, failed ? failed : "none");
+    LogBoth(msg);
+    InterlockedExchange(state, failed ? 0 : 1);
+}
+
 static void OnGameLoaded(HfMod* mod, HfEvent event, void* user)
 {
     (void)event;
     (void)user;
     const HfApi* hf = g_hf != NULL ? g_hf : (mod != NULL ? HF_API(mod) : NULL);
     InstallBikeshedPoolGuard(hf, mod);
+    if (!hf || !mod || hf->version < 20 || hf->size < offsetof(HfApi, unhook) + sizeof(hf->unhook) ||
+        !hf->hook || !hf->unhook) return;
+    InstallGuard(hf, mod, &g_bink_installed, kBinkPins, ARRAYSIZE(kBinkPins),
+                 (void*)Detour_BinkSetInfo, (void**)&g_orig_bink_set_info, NULL, NULL);
+    if (g_bikeshed_guard_installed == 1)
+        InstallGuard(hf, mod, &g_render_installed, kRenderPins, ARRAYSIZE(kRenderPins),
+                     (void*)Detour_RenderWait, (void**)&g_orig_render_wait,
+                     (void*)Detour_RenderPoll, (void**)&g_orig_render_poll);
 }
 
 /* ---- Non-Destructive 3s Main-Gameplay-Thread Stall Stack Sampler (#49 / #52 Diagnostics) ------------------------ */
@@ -926,7 +1089,7 @@ static void SampleMainThreadStall(DWORD tid, ULONGLONG gap_ms, LONG state)
 
     InterlockedIncrement(&g_stall_samples_taken);
     char msg[640];
-    if ((state==HF_STATE_MISSION || state==HF_STATE_PREPARE_SHIP) && SnapshotBikeshed(msg,sizeof(msg))) LogBoth(msg);
+    if (SnapshotBikeshed(msg,sizeof(msg))) LogBoth(msg);
     snprintf(msg, sizeof(msg),
              "MAIN_THREAD_STALL_SAMPLE: gap_ms=%lu state=%ld tid=%lu rip=%s stack=%s",
              (unsigned long)gap_ms, (long)state, (unsigned long)tid, rip_buf, stack_buf);
@@ -1396,7 +1559,7 @@ static int OpenLog(void)
 
 HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
 {
-    if (hf->version < 16 || hf->size < offsetof(HfApi, game_state) + sizeof hf->game_state) return 1;
+    if (hf->version < 20 || hf->size < offsetof(HfApi, game_state) + sizeof hf->game_state) return 1;
     if (hf->build_id() == NULL || lstrcmpA(hf->build_id(), "25480438") != 0) return 1;
     g_hf = hf;
     self = mod;
@@ -1437,8 +1600,8 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
         }
     }
     InterlockedExchange(&enabled, 1);
-    Record("loaded v0.3.4: Bikeshed task pool guard armed for GAME_LOADED; monitoring quit binding, WM_CLOSE, window destruction, and 3s stalls");
-    hf->log(mod, "clean exit 0.3.4 loaded; Bikeshed pool guard armed for HF_EVENT_GAME_LOADED + shutdown watchdog & 3s stall sampler active");
+    Record("loaded v0.3.5: Bikeshed task pool guard armed for GAME_LOADED; monitoring quit binding, WM_CLOSE, window destruction, and 3s stalls");
+    hf->log(mod, "clean exit 0.3.5 loaded; Bikeshed pool guard armed for HF_EVENT_GAME_LOADED + shutdown watchdog & 3s stall sampler active");
     return 0;
 
 failed:

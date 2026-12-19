@@ -1,4 +1,4 @@
-/* C11 unit & binary-capture verification suite for Clonedivers Clean Exit v0.3.4:
+/* C11 unit & binary-capture verification suite for Clonedivers Clean Exit v0.3.5:
  *   1. Fast path + channel calculation (queue_group + priority * 3, e.g. 1 + 3*3 = 10) + OOB channel safety.
  *   2. Transient 8,192-slot Bikeshed exhaustion rescued via worker wake (+0x625F80) + Channel 10 ExecuteOne
  *      drain (+0x624D00), both live (active_workers > 0 after 15 ms) and teardown (active_workers == 0
@@ -885,13 +885,156 @@ static void TestMissionBarrier(void)
     printf("  PASS mission barrier, dependency safety and read-only pool sampler\n");
 }
 
+/* Replay the two rounding operations in the native IO callback.
+ * Synthetic pointers are values only. No decoder or game code is run. */
+typedef struct Ring {
+    uintptr_t start, end;
+    uint64_t bytes, file_bytes;
+    uint32_t simulate, calls;
+} Ring;
+
+static void __fastcall MockSetInfo(void *io, void *buffer, uint64_t bytes,
+                                   uint64_t file_bytes, uint32_t simulate)
+{
+    Ring *r = io;
+    uintptr_t p = (uintptr_t)buffer;
+    r->start = (p + 4095) & ~(uintptr_t)4095;
+    r->bytes = (p - r->start + bytes) & ~UINT64_C(0x1ffff);
+    r->end = r->start + r->bytes;
+    r->file_bytes = file_bytes;
+    r->simulate = simulate;
+    ++r->calls;
+    SetLastError(ERROR_BUSY);
+}
+
+static void TestBinkRing(void)
+{
+    Ring r = {0};
+    g_orig_bink_set_info = MockSetInfo;
+    /* With 2,416 bytes this alignment reproduces the dump's -128 KiB. */
+    MockSetInfo(&r, (void*)0x200200, 2416, 2408, 0);
+    assert(r.end + 0x20000 == r.start && r.bytes >= 0x20000);
+    g_bink_direct_reads = 0;
+    for (unsigned i = 0; i < 4096; ++i) {
+        uintptr_t p = 0x200000 + i;
+        r.calls = 0;
+        Detour_BinkSetInfo(&r, (void*)p, 2416, 2408, 7);
+        assert(GetLastError() == ERROR_BUSY);
+        assert(r.calls == 1 && r.simulate == 7 && r.file_bytes == 2408);
+        assert(!r.bytes && r.start == r.end);
+        assert(r.start == (i && i < 1680 ? 0u : (i ? 0x201000u : 0x200000u)));
+        Detour_BinkSetInfo(&r, (void*)p, 0x41000, 75998476, 0);
+        assert(r.calls == 2 && r.bytes == 0x40000 && r.start >= p && r.end <= p + 0x41000);
+    }
+    Detour_BinkSetInfo(&r, NULL, 0, 2408, 1);
+    assert(!r.start && !r.end && r.simulate == 1);
+    assert(g_bink_direct_reads == 1679);
+    puts("  PASS Bink IO (4096 alignments, 1679 underflows prevented, full streams unchanged)");
+}
+
+static unsigned render_calls, poll_calls;
+static uint8_t poll_result;
+static void *test_renderer[0x1168 / sizeof(void*) + 1];
+
+static uint8_t __fastcall MockRenderPoll(void *device, void *tm)
+{
+    (void)device;
+    (void)tm;
+    ++poll_calls;
+    SetLastError(ERROR_RETRY);
+    return poll_result;
+}
+
+static DWORD WINAPI RenderConsumer(void *unused)
+{
+    (void)unused;
+    assert(GetCurrentThreadId() != (DWORD)gameThread && g_render_device == &g_arena);
+    uintptr_t caller = exeBase + RENDER_POLL_RETURN;
+    assert(!RenderPoll(&g_arena, &g_mock_tm, caller)); /* early */
+    assert(g_render_idle_poll && !g_mock_wake_calls);
+    Sleep(260);
+    poll_result = 1;
+    assert(RenderPoll(&g_arena, &g_mock_tm, caller) == 1);
+    poll_result = 0;
+    assert(!RenderPoll(&g_arena, &g_mock_tm, caller + 1));
+    assert(!RenderPoll(&test_renderer, &g_mock_tm, caller));
+    assert(!RenderPoll(&g_arena, NULL, caller));
+    assert(!RenderPoll(&g_arena, &test_renderer, caller));
+    g_mock_tm.active_workers = 0;
+    g_render_next = 0;
+    assert(!RenderPoll(&g_arena, &g_mock_tm, caller));
+    g_mock_tm.active_workers = 6;
+    inplayFaultPending = 1;
+    g_render_next = 0;
+    assert(!RenderPoll(&g_arena, &g_mock_tm, caller));
+    inplayFaultPending = 0;
+    assert(!g_mock_wake_calls && poll_calls == 8);
+    for (unsigned i = 0; i < 8; ++i) {
+        g_last_pressure_wake = 0;
+        g_render_next = 0;
+        assert(!RenderPoll(&g_arena, &g_mock_tm, caller));
+        assert(GetLastError() == ERROR_RETRY);
+        assert(!RenderPoll(&g_arena, &g_mock_tm, caller)); /* same interval */
+        assert(g_mock_wake_calls == (i < 4 ? i+1 : 4));
+    }
+    assert(poll_calls == 24);
+    return 0;
+}
+
+static uint8_t __fastcall MockRenderWait(void *renderer, uint32_t ticket)
+{
+    assert(renderer == test_renderer && ticket == 12);
+    if (++render_calls == 1) {
+        assert(!g_render_device);
+        return 0;
+    }
+    assert(g_render_device == &g_arena && !g_render_idle_poll);
+    HANDLE thread = CreateThread(NULL, 0, RenderConsumer, NULL, 0, NULL);
+    assert(thread && WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0);
+    CloseHandle(thread);
+    SetLastError(ERROR_BUSY);
+    return 1;
+}
+
+static void TestRenderWait(void)
+{
+    SetupMockGuardEnvironment(6);
+    lastTickMs = (LONGLONG)GetTickCount64() - 3047;
+    lastState = HF_STATE_SHIP;
+    gameThread = (LONG)GetCurrentThreadId();
+    g_bikeshed_guard_installed = 1;
+    g_orig_render_wait = MockRenderWait;
+    g_orig_render_poll = MockRenderPoll;
+    test_renderer[0x1168 / sizeof(void*)] = &g_arena;
+    uint32_t ran = 0, ids[4];
+    TaskSpec specs[4];
+    for (int i = 0; i < 4; ++i)
+        specs[i] = (TaskSpec){DummyResourceReleaseTask, &ran, "shared_job"};
+    assert(Detour_TaskManager_CreateTasks(&g_mock_tm, specs, 4, 1, 3, ids));
+    Detour_Bikeshed_ReadyTasks(g_arena.shed, 4, ids);
+    assert(g_mock_ready_calls == 1 && !g_mock_wake_calls && !ran);
+    assert(!RenderWait(test_renderer, 12, exeBase + 0xB3FF5)); /* Bink ticket */
+    assert(RenderWait(test_renderer, 12, exeBase + RENDER_CLOSE_RETURN) == 1);
+    assert(GetLastError() == ERROR_BUSY);
+    assert(!g_render_device && g_render_idle_poll && g_mock_wake_calls == 4 && !ran && !g_mock_execute_one_calls);
+    g_last_pressure_wake = 0;
+    g_render_next = 0;
+    assert(!RenderPoll(&g_arena, &g_mock_tm, exeBase + RENDER_POLL_RETURN));
+    assert(g_mock_wake_calls == 4 && poll_calls == 25);
+    for (int i = 0; i < 4; ++i) assert(MockHelper_Bikeshed_ExecuteOne(g_arena.shed, 10));
+    assert(ran == 4);
+    g_bikeshed_guard_installed = 0;
+    MockBikeshedFree(&g_arena);
+    puts("  PASS ship renderer barrier (bounded shared wakes, all four native jobs preserved)");
+}
+
 /* ---- Test 4: Unpacked Build 25480438 Capture Pin Verification and Rollback ---- */
 
 static uint8_t* g_fake_exe_image;
 static size_t   g_fake_exe_hooks_count;
 static size_t   g_fail_registration;
 static int      g_reenter_registration;
-static uint32_t g_fake_exe_hooked_rvas[5];
+static uint32_t g_fake_exe_hooked_rvas[8];
 
 static int MockApiRead(uintptr_t address, void* buffer, size_t size)
 {
@@ -942,7 +1085,8 @@ static int MockApiHook(HfMod* mod, uintptr_t target, void* detour, void** origin
     if (g_reenter_registration)
     {
         g_reenter_registration = 0;
-        OnGameLoaded(mod, HF_EVENT_GAME_LOADED, NULL);
+        if (g_bikeshed_guard_installed == -1) InstallBikeshedPoolGuard(g_hf, mod);
+        else OnGameLoaded(mod, HF_EVENT_GAME_LOADED, NULL);
     }
     if (g_fake_exe_hooks_count + 1 == g_fail_registration) return 1;
     assert(g_fake_exe_hooks_count < ARRAYSIZE(g_fake_exe_hooked_rvas));
@@ -1022,7 +1166,7 @@ static void Test4_CapturePinVerification(const char* capture_arg)
 
     HfApi mock_api;
     memset(&mock_api, 0, sizeof(mock_api));
-    mock_api.version      = 16u;
+    mock_api.version      = 20u;
     mock_api.size         = sizeof(mock_api);
     mock_api.log          = MockHfLog;
     mock_api.module_base  = MockApiModuleBase;
@@ -1058,7 +1202,7 @@ static void Test4_CapturePinVerification(const char* capture_arg)
         InterlockedExchange(&g_bikeshed_guard_installed, 0);
         g_last_hf_log[0] = '\0';
 
-        OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
+        InstallBikeshedPoolGuard(&mock_api, &mock_mod);
         assert(g_bikeshed_guard_installed == 0);
         assert(g_fake_exe_hooks_count == 0u);
         assert(strstr(g_last_hf_log, "installed=0 reason=pin_mismatch") != NULL);
@@ -1069,13 +1213,13 @@ static void Test4_CapturePinVerification(const char* capture_arg)
 
     /* Every failure in the required set must unwind in reverse order and allow retry. */
     mock_api.unhook = NULL;
-    OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
+    InstallBikeshedPoolGuard(&mock_api, &mock_mod);
     assert(g_bikeshed_guard_installed == 0 && g_fake_exe_hooks_count == 0u);
     assert(strstr(g_last_hf_log, "reason=incomplete_api") != NULL);
     mock_api.unhook = MockApiUnhook;
     for (g_fail_registration = 1; g_fail_registration <= 5; ++g_fail_registration)
     {
-        OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
+        InstallBikeshedPoolGuard(&mock_api, &mock_mod);
         assert(g_bikeshed_guard_installed == 0 && g_fake_exe_hooks_count == 0u);
         assert(strstr(g_last_hf_log, "reason=hook_failed") != NULL);
     }
@@ -1083,7 +1227,7 @@ static void Test4_CapturePinVerification(const char* capture_arg)
 
     /* A missing singleton is safe to report without touching the constructor. */
     PutMockAddress(g_fake_exe_image + BIKESHED_RVA_TM_SINGLETON, 0u);
-    OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
+    InstallBikeshedPoolGuard(&mock_api, &mock_mod);
     assert(g_bikeshed_guard_installed == 1 && g_fake_exe_hooks_count == 5u);
     assert(strstr(g_last_hf_log, "installed=1 pins=8 hooks=5 tm_present=0 initial_max_tasks=0"));
 
@@ -1094,16 +1238,55 @@ static void Test4_CapturePinVerification(const char* capture_arg)
     PutMockAddress(g_fake_exe_image + BIKESHED_RVA_TM_SINGLETON, (uintptr_t)&g_mock_tm);
     g_fake_exe_hooks_count = 0u;
     InterlockedExchange(&g_bikeshed_guard_installed, 0);
-    OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
+    InstallBikeshedPoolGuard(&mock_api, &mock_mod);
     assert(g_bikeshed_guard_installed == 1);
     assert(g_fake_exe_hooks_count == 5u);
     assert(!g_reenter_registration);
     assert(strstr(g_last_hf_log, "installed=1 pins=8 hooks=5 tm_present=1 initial_max_tasks=8192") != NULL);
 
     /* Idempotency check: second OnGameLoaded without resetting g_bikeshed_guard_installed must be a no-op */
-    OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
+    InstallBikeshedPoolGuard(&mock_api, &mock_mod);
     assert(g_fake_exe_hooks_count == 5u);
     MockBikeshedFree(&g_arena);
+
+    /* The IO callbacks live in the next executable section, not .text. */
+    const char *filename = strrchr(bin_path, '\\');
+    if (!filename) filename = strrchr(bin_path, '/');
+    char io_path[MAX_PATH];
+    int len = snprintf(io_path, sizeof(io_path), "%.*scapture-helldivers2.exe-013F5000.bin",
+                       filename ? (int)(filename + 1 - bin_path) : 0, bin_path);
+    assert(len > 0 && (size_t)len < sizeof(io_path));
+    fp = fopen(io_path, "rb");
+    assert(fp && "missing build 25480438 movie IO capture");
+    assert(fread(g_fake_exe_image + 0x13F5000, 1, 0xD00, fp) == 0xD00);
+    fclose(fp);
+
+    for (unsigned group = 0; group < 2; ++group) {
+        const BikeshedPinSpec *pins = group ? kRenderPins : kBinkPins;
+        size_t count = group ? ARRAYSIZE(kRenderPins) : ARRAYSIZE(kBinkPins);
+        for (size_t i = 0; i < count; ++i) {
+            assert(BikeshedPinMatches(&mock_api, exeBase, exeSize, &pins[i]));
+            g_fake_exe_image[pins[i].rva] ^= 1;
+            OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
+            assert(g_bink_installed == (int)group && g_render_installed == (int)!group);
+            assert(g_fake_exe_hooks_count == (group ? 6u : 7u));
+            g_fake_exe_image[pins[i].rva] ^= 1;
+            g_bink_installed = g_render_installed = 0;
+            g_fake_exe_hooks_count = 5;
+        }
+    }
+    g_fail_registration = 8;
+    OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
+    assert(g_bink_installed == 1 && !g_render_installed && g_fake_exe_hooks_count == 6);
+    g_fail_registration = 0;
+    g_reenter_registration = 1;
+    OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
+    OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
+    assert(g_bink_installed && g_render_installed && g_fake_exe_hooks_count == 8);
+    assert(g_fake_exe_hooked_rvas[5] == 0x13F5770 && g_fake_exe_hooked_rvas[6] == 0x106030 &&
+           g_fake_exe_hooked_rvas[7] == 0x528210);
+    g_bikeshed_guard_installed = g_bink_installed = g_render_installed = 0;
+    puts("  PASS IO and renderer pins, independent failures, rollback and re-entry");
 
     /* DllMain TLS cleanup check: process exit (lpvReserved != NULL) keeps index; dynamic FreeLibrary (NULL) frees it */
     assert(g_drain_tls_index != TLS_OUT_OF_INDEXES);
@@ -1196,6 +1379,8 @@ int main(int argc, char** argv)
     Test2_Transient8192ExhaustionRescue();
     Test3_HardExhaustionAndGarbageBoundsGuards();
     TestMissionBarrier();
+    TestBinkRing();
+    TestRenderWait();
     Test4_CapturePinVerification(capture_arg);
     Test5_StallSampler();
 

@@ -89,11 +89,19 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'clean_exit_test.c build failed' }
     & $cleanExitTestExe --private-desktop window_churn
     if ($LASTEXITCODE -ne 0) { throw 'Window churn regression failed' }
+    Write-Host "PASS clean_exit_test window_churn"
     $luaDll = if ($env:CLEAN_EXIT_LUA51_DLL) { $env:CLEAN_EXIT_LUA51_DLL } else { 'C:\Users\goode\Clonedivers-QA\project\HellForge\game\bin\lua51.dll' }
     if (!(Test-Path -LiteralPath $luaDll -PathType Leaf)) { throw "Missing Lua test runtime $luaDll" }
-    foreach ($mode in @('normal', 'collector', 'slow_normal', 'fault', 'menu_fault', 'crash_before_window_close', 'crash_before_wm_close')) {
+    foreach ($mode in @(
+        'normal', 'collector', 'slow_normal', 'fault', 'menu_fault',
+        'crash_before_window_close', 'crash_before_wm_close', 'logic', 'inplay',
+        'window_open_inplay', 'hidden_window_inplay', 'surviving_popup_after_destroy',
+        'menu_hang', 'caught_probe_then_menu_quit', 'wm_close_hang', 'wm_close_ignored',
+        'nonzero', 'hang'
+    )) {
         & $cleanExitTestExe --private-desktop $mode | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "clean_exit_test.exe failed in mode '$mode' ($LASTEXITCODE)" }
+        Write-Host "PASS clean_exit_test $mode"
     }
 
     # 4. Deterministic ZIP package & ModSets.ContentHash (byte-identical across consecutive runs)

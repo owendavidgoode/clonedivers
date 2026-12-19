@@ -34,7 +34,11 @@ static unsigned FamilyCount38(const CdAliasPool* pool,int f){
 #define CHAOS_LIST_FIXTURE 1
 #define HeapAlloc ListFixtureAlloc
 #define HeapFree ListFixtureFree
+/* Every real init mixes its process token into the PRNG. Give isolated
+ * fixtures a stable token, including on hot reload and co-op reinit. */
+#define GetCurrentProcessId() ((DWORD)25480u)
 #include "../src/chaos_invasions.c"
+#undef GetCurrentProcessId
 #undef CdAliasKnown
 #undef CdAliasD12Counts
 #undef HeapFree
@@ -241,7 +245,7 @@ static void Log(HfMod* m, const char* format, ...)
     if (strstr(buf, "CHAOS_BEACON_INTERCEPT:")) ++beacon_intercept_logs;
     if (strstr(buf, "CHAOS_BEACON_PIN_REFUSED:")) ++beacon_refused_logs;
     if (strstr(buf, "CHAOS_BEACON_HOOK: live=1")) ++beacon_hook_live_logs;
-    if (strstr(buf, "CHAOS_INIT: version=0.5.100 ")) ++chaos_init_0551_logs;
+    if (strstr(buf, "CHAOS_INIT: version=0.5.101 ")) ++chaos_init_0551_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=complete")) ++wave_complete_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=timeout")) ++wave_timeout_logs;
     if (strstr(buf, "CHAOS_PEER_OBSERVE:")) ++peer_observe_logs;
@@ -7421,6 +7425,19 @@ static void TestV231PlaytestDeliverables(HfApi* api)
             if (g_preload_pkgs[CHAOS_BOTS][pi] == 0xAA77000100000002ULL) found_gs1 = 1;
         }
         CHECK(found_gs0 == 1 && found_gs1 == 1);
+        int prior_mode = g_client_host_empire_mode;
+        int count = g_preload_count[CHAOS_BOTS];
+        uint64_t preload[sizeof g_preload_pkgs[0] / sizeof(uint64_t)];
+        memcpy(preload, g_preload_pkgs[CHAOS_BOTS], sizeof preload);
+        g_client_host_empire_mode = 1;
+        g_preload_count[CHAOS_BOTS] = g_preload_built[CHAOS_BOTS] = 0;
+        BuildPreloadList((uintptr_t)g_arena_game, CHAOS_BOTS);
+        CHECK(g_preload_count[CHAOS_BOTS] == count - 2);
+        for (int i=0, j=0; i<count; ++i) {
+            if (preload[i] == 0xAA77000100000001ULL || preload[i] == 0xAA77000100000002ULL) continue;
+            CHECK(g_preload_pkgs[CHAOS_BOTS][j++] == preload[i]);
+        }
+        g_client_host_empire_mode = prior_mode;
 
         /* Verify Joiner preloads foreign + aux bundles unconditionally in HF_STATE_MISSION EVEN when joiner-local
          * config.enabled, air_runs_enabled, and atte_walker_support are all 0, advertising 0x08 | 0x10 | 0x20! */
@@ -8325,6 +8342,7 @@ static void TestUnissuedConstructorReservation(void){
 #include "portal_pressure64.inc"
 #include "population_handoff54.inc"
 #include "release253_test.inc"
+#include "combat_floor_test.inc"
 
 int main(int argc, char** argv)
 {
@@ -8457,7 +8475,7 @@ int main(int argc, char** argv)
     fail_subscription = 1; CHECK(hellforge_mod_init(&api, (HfMod*)&ownership_test_api) == 1 && !ticks);
     subscriptions = 0; fail_subscription = 2; CHECK(hellforge_mod_init(&api, (HfMod*)&ownership_test_api) == 1 && !ticks);
     subscriptions = fail_subscription = 0;
-    CHECK(hellforge_mod_init(&api, (HfMod*)&ownership_test_api) == 0 && subscriptions == 4 && ticks == 1);
+    CHECK(hellforge_mod_init(&api, (HfMod*)&ownership_test_api) == 0 && subscriptions == 5 && ticks == 1);
 
     TestFailClosedPinsAndResidencyGate();
     TestSpawnersFallbacksAndJoiner();
@@ -8471,7 +8489,7 @@ int main(int argc, char** argv)
     api.share_get = MockShareGet;
     api.share_row = MockShareRow;
     subscriptions = ticks = 0;
-    CHECK(hellforge_mod_init(&api, (HfMod*)&ownership_test_api) == 0 && subscriptions == 6 && ticks == 1);
+    CHECK(hellforge_mod_init(&api, (HfMod*)&ownership_test_api) == 0 && subscriptions == 7 && ticks == 1);
     game_state=HF_STATE_SHIP;Tick(self,1,NULL);game_state=HF_STATE_MISSION;
     if(getenv("CHAOS_PORTAL64_ONLY")){TestPortalPressure();printf("PASS %u setup+portal checks\n",checks);return 0;}
     if(getenv("CHAOS_UNISSUED_ONLY")){TestUnissuedConstructorReservation();printf("PASS %u setup+unissued checks\n",checks);return 0;}
@@ -8552,11 +8570,12 @@ int main(int argc, char** argv)
     TestDirectorRosterExhaustion();
     TestOwnedAliasSameMissionDestroyRetire();
     TestOpening253();
+    TestCombatFloor();
     TestRelease253();
 
     /* Visual-only air markers, D12 quota, cargo expiry and gunship cap. */
     {
-        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.100") == 0);
+        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.101") == 0);
         CHECK(chaos_init_0551_logs >= 2u);
 
         InitMockGameArenas(CHAOS_NATIVE_SQUIDS_BIT, 12u);

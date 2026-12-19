@@ -209,7 +209,7 @@ int main(int argc, char** argv)
     RESOLVE(toInteger, "lua_tointeger");
     RESOLVE(luaError, "lua_error");
 #undef RESOLVE
-    api.version = 16; api.size = sizeof api;
+    api.version = 20; api.size = sizeof api;
     api.log = TestLog; api.build_id = BuildId; api.module_base = ModuleBase;
     api.on_game_thread = OnTick; api.game_state = State; api.hook = Hook;
     testMod.api = &api;

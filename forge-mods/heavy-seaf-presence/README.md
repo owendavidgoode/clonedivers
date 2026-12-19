@@ -1,6 +1,6 @@
-Heavy SEAF Presence 1.2.0-clonedivers.42
+Heavy SEAF Presence 1.2.0-clonedivers.43
 
-Clonedivers and EmpireDivers **v2.5.3** for build **25480438**, HellForge 0.5.0-beta, engine 0.1.58 and SDK 20. Modifier **1401** is what makes Pelicans bring SEAF squads into a mission. Effect **1400** is the galactic-map name. HellForge's backend serves an empty galactic-effect catalog, so the mission never learns what 1401 does. This mod gives the game that catalog at startup, adds both ids to every planet when the war status is parsed, and writes them again if the game rebuilds the planet table.
+Clonedivers and EmpireDivers **v2.5.4** for build **25480438**, HellForge 0.5.0-beta, engine 0.1.58 and SDK 20. Modifier **1401** is what makes Pelicans bring SEAF squads into a mission. Effect **1400** is the galactic-map name. HellForge's backend serves an empty galactic-effect catalog, so the mission never learns what 1401 does. This mod gives the game that catalog at startup, adds both ids to every planet when the war status is parsed, and writes them again if the game rebuilds the planet table.
 
 On a mission, SEAF arrive with the game's own Heavy SEAF Presence patrols and when **SEAF Reinforcement** is called. Automatic waves are off by default; with **CONSTANT DROPS** on, a wave is called in once the player is on the ground and another every 120 seconds after that, one squad per wave by default. The host preset sets the wave ceiling.
 
@@ -19,9 +19,19 @@ On a mission, SEAF arrive with the game's own Heavy SEAF Presence patrols and wh
 
 On a host or solo game the Clonedivers launcher's host options (`mods/clonedivers-host-options.json`) override `options.ini`; between those and an edit on the MODS page, the newer one wins. A new value applies to the next wave; a change to `options.ini` needs a new session.
 
-## Squad cap
+## Automatic waves
 
-The battlefield cap stays at the game's default (about 18 SEAF) unless the launcher's host options raise it. Each step adds one squad of six:
+Clone Wars and the D12 Empire preset use two six-seat shuttles every 24 seconds after a seven-second landing grace. The host reads `seafWaveCeiling` from `mods/clonedivers-host-options.json`, defaults to 78 and clamps to 48 through 96. The ordinary and D11 launcher profiles retain 24 and 36. Each admission includes in-flight seats, the walking AI limit and the entity reserve.
+
+When the field is within six troops of the ceiling, the host can retire one distant soldier per director service. Every living player must be more than 220 m away and terrain or other cover must block both sightlines for at least 25 seconds of observations. Unknown players, missing physics queries and breaks in sampling cancel eligibility. The count falls only after removal. The separate emergency overflow guard still protects the entity and navigation pools.
+
+After all 165 native terrain probes miss, a second pass checks up to 32 points at 45 to 115 m from the host. It projects onto the ground, repeats native placement and checks the centre and four edges for level footing. The same clearance rules and flight checks apply. Manual beacon placement stays local to the beacon.
+
+The log reports `HEAVY_SEAF_RETIRE` for each straggler and `outer` on sampled `SEAF_SITE` lines for second-pass probes.
+
+## Native patrol template
+
+The native patrol template cap stays at the game's default (about 18 SEAF) unless the launcher's host options raise it. Each step adds one squad of six:
 
 | Step | SEAF on the field at once |
 | --- | --- |
@@ -83,7 +93,7 @@ Do not run this beside **SEAF Squad Pool**; the roster integration is bundled he
 - `SEAF_LAAT_HOLD` records a climb request. `SEAF_LAAT_DIVERT` shows old and new landing coordinates. `SEAF_LAAT_CAS` identifies the first shot per shuttle. `SEAF_LAAT_ARRIVAL` includes the bolt count.
 - STEER reports the entity capacity and steering activity. STEER_WAIT indicates missing or unverified ownership.
 - `STEER_PLAYERS: N soldier(s) steered but no Helldiver was found` at most once a mission; expected while every Helldiver is dead, a fault if it appears with players on the ground
-- `SEAF field holds N living troops; the next wave waits for casualties` when the wave timer is paused at the 24-SEAF ceiling, and `SEAF field down to N living troops; waves resume` when it lifts
+- `SEAF field holds N living troops; the next wave waits for casualties` when the wave timer is paused at the effective ceiling, and `SEAF field down to N living troops; waves resume` when it lifts
 - `SEAF call-in: squad N took M ms (sent|no landing site|…)` only when a call-in held the game thread for 200 ms or more
 - `MODS page rows 6 of 6 ready (Universal Mod Menu …)` when Universal Mod Menu serves the rows, or `Universal Mod Menu not found. The Lua bridge shows the rows when a menu serves ModOptionsMenu …` once when the bridge is the path
 - `rows added to the MODS page (Heavy SEAF Presence Everywhere).` in `HeavySeafMenu.log`, from the Lua addon, when the native megapack's Mod Options Menu takes the rows

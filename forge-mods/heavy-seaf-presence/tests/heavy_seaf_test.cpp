@@ -2046,8 +2046,18 @@ static void verify_lead_scope()
 }
 
 static int OwnershipRead(uintptr_t at,void* out,size_t size);
+static HeavyRay test_ray;
+static uint32_t test_query_hash = 0x2315515D;
 static int mock_read(uintptr_t at, void* out, size_t n)
 {
+    if (test_ray) {
+        uintptr_t physics = (uintptr_t)g_settings_obj, slot = (uintptr_t)test_ray;
+        if (at == g_fake_game + 0x3326328 && n == 8) { memcpy(out, &physics, 8); return 0; }
+        if (at == physics + 0x68 && n == 8) { memcpy(out, &slot, 8); return 0; }
+        if (at == slot - 0x77DEC0 + 0x27B9440 + 4*20 + 12 && n == 4) {
+            memcpy(out, &test_query_hash, 4); return 0;
+        }
+    }
     if(OwnershipRead(at,out,n))return 0;
     if (at == g_fake_game + 0x3326730 && n == 8) { uintptr_t p = (uintptr_t)&mock_weapons; memcpy(out,&p,8); return 0; }
     if (g_mock_reloc_em_enabled && n == 7u) {
@@ -2307,6 +2317,7 @@ static void mock_session(HfMod*, HfSession* out) { memset(out, 0, sizeof *out); 
 static uint32_t mock_game_state(HfMod*) { return g_mock_state; }
 static uintptr_t mock_module_base(const char* name, size_t* sz)
 {
+    if (test_ray && !strcmp(name, "helldivers2.exe")) return (uintptr_t)test_ray - 0x77DEC0;
     if (strcmp(name, "game.dll") == 0) { if (sz) *sz = 74727424u; return g_fake_game; }
     return 0;
 }
@@ -2577,6 +2588,178 @@ static void verify_pelican_turret(const unsigned& realized)
 
 #include "flight_safety.h"
 
+static bool cliff, clear_remote, self_hit;
+static uint32_t mock_density_ray(uint32_t query, const float* eye, const float* dir, float length,
+                                 uint32_t filter, void* out, uint32_t capacity)
+{
+    CHECK(query == 0x80000004u && !filter && capacity == 1, "closest damage LOS query");
+    float* hit = (float*)out;
+    if (dir[2] == -1) {
+        hit[0] = eye[0]; hit[1] = eye[1];
+        hit[2] = cliff && eye[2] < 60.f ? -25.f : -15.f;
+    } else {
+        if (clear_remote && eye[1] > 210) return 0;
+        for (unsigned i = 0; i < 3; ++i) hit[i] = eye[i] + dir[i] * (self_hit ? 1.f : length/2);
+    }
+    return 1;
+}
+
+static void verify_mesa_and_recycling()
+{
+    g_mock_role = HF_SESSION_HOST;
+    g_mock_player_life = 3;
+    g_mock_state = HF_STATE_MISSION;
+    g_mock_avatar_hp = 100;
+    g_mock_mission_mode = 3;
+    init_mock_world();
+    g_settings_obj[CD_LG_DIFFICULTY_OFF] = 12;
+    test_ray = mock_density_ray;
+    const unsigned calls = g_activate_calls;
+    test_site_reset(165);
+    test_probe_us = 7;
+    CHECK(TimedCallSeaf(g_fake_game, 0, 116, nullptr) == HEAVY_SITE_DEFER &&
+          test_landing_n == 165 && g_wave_plan.Outer() && g_wave_plan.limit == 197 &&
+          g_activate_calls == calls, "165 genuine misses defer a finite player-centred pass");
+    CHECK(TimedCallSeaf(g_fake_game, 0, 116, nullptr) == 0 && g_activate_calls == calls+1 &&
+          g_last_site_sample.outer == 1 && g_last_seaf_landing[2] == -15.f,
+          "flat outer site 30 m below the original probe plane dispatches one shuttle");
+    const float x = g_last_seaf_landing[0]-100, y = g_last_seaf_landing[1]-200;
+    CHECK(x*x+y*y >= 45*45 && x*x+y*y <= 115*115, "actual touchdown in player annulus");
+
+    for (int blocked = 0; blocked < 5; ++blocked) {
+        init_mock_world();
+        g_settings_obj[CD_LG_DIFFICULTY_OFF] = 12;
+        test_site_reset(165);
+        test_probe_us = 500;
+        int rc = HEAVY_SITE_DEFER;
+        for (unsigned turn=0; turn<50 && rc==HEAVY_SITE_DEFER && !g_wave_plan.Outer(); ++turn)
+            rc = TimedCallSeaf(g_fake_game, 0, 116, nullptr);
+        CHECK(rc == HEAVY_SITE_DEFER && g_wave_plan.Outer() && test_landing_n == 165,
+              "165 misses accumulated across separately budgeted turns");
+        float point[3] = {100+x,200+y,-15};
+        cliff = blocked == 0;
+        if (blocked == 1) put_actor(7,0x706,HF_ENTITY_FX12_SHIELD_GENERATOR_RELAY,100+x,200+y+14,-15);
+        if (blocked == 2) put_actor(7,0x706,0x2b11c9e4980ec479ULL,100+x,200+y+27.9f,10);
+        if (blocked == 3) {
+            point[0] = 215.1f; point[1] = 200;
+            test_manual_site = point;
+        }
+        if (blocked == 4) {
+            CHECK(TimedCallSeaf(g_fake_game, 0, 116, nullptr, nullptr, true) == HEAVY_SITE_RECHECK,
+                  "a survey cannot dispatch an outer hit");
+            put_actor(7,0x706,HF_ENTITY_FX12_SHIELD_GENERATOR_RELAY,100+x,200+y,-15);
+            test_landing_success = 166;
+        }
+        for (int turn = 0; turn < 10 && rc == HEAVY_SITE_DEFER; ++turn)
+            rc = TimedCallSeaf(g_fake_game, 0, 116, nullptr);
+        CHECK(rc == 3 && test_landing_n == (blocked==4 ? 198u : 197u) && g_activate_calls == calls+1,
+              "cliff, dome, equipment, displaced site and late relay cannot pass outer validation");
+        test_manual_site = nullptr;
+        cliff = false;
+    }
+    init_mock_world();
+    g_settings_obj[CD_LG_DIFFICULTY_OFF] = 12;
+    test_site_reset(-2); test_probe_us = 7;
+    CHECK(TimedCallSeaf(g_fake_game, 0, 116, nullptr) == 3 && test_landing_n == 165,
+          "rejected primary terrain is not a 165/165 miss");
+    test_query_hash = 0;
+    test_site_reset(-1); test_probe_us = 7;
+    CHECK(TimedCallSeaf(g_fake_game, 0, 116, nullptr) == 3 && test_landing_n == 165,
+          "unknown physics query cannot authorize a fallback");
+    test_query_hash = 0x2315515D;
+    g_test_site_clock_us = 0;
+    g_test_search_override = mock_search_site;
+
+    static unsigned removed;
+    static uint32_t last_id;
+    g_test_remove_entity_override = [](void*,uint32_t id) {
+        ++removed;
+        last_id = id;
+        CHECK(id >= 0x7000 && id < 0x7006, "only a distant soldier is retired");
+        if (id >= 0x7000 && id < 0x7006)
+            memset(g_factory_obj + 0xF32F18 + (10+id-0x7000)*24,0,24);
+    };
+    auto populate = [](unsigned count) {
+        HeavyClearInflightSeaf();
+        init_mock_world();
+        removed = last_id = 0;
+        for (unsigned i = 0; i < count; ++i)
+            put_actor(10+i, 0x7000+i, g_seaf_soldier_hashes[0], i<6 ? 400.f : 120.f, 200, 15);
+        put_actor(6,0x600,steer::avatar_type,100,250,15,0);
+        mock_map_put(g_net_map_buckets,16,0,6);
+        uint32_t life = 3, net = 0;
+        memcpy(g_players_obj+0x2E0+3*0x38,&life,4);
+        memcpy(g_players_obj+0x3A8+3*0x20,&net,4);
+    };
+    auto run = [](unsigned first, unsigned end) {
+        for (unsigned i=first; i<end; ++i) {
+            g_test_now_ms_override = 1000000ULL + i*250;
+            int n = HeavyCullExcessSeafOnGameThread(g_fake_game,78,true);
+            CHECK(n >= 0 && n <= 1, "one retirement per director turn");
+        }
+    };
+    populate(78);
+    run(0,100);
+    CHECK(!removed && !HeavyCanAdmitSeafSpawn(g_fake_game,78,nullptr,nullptr,nullptr),
+          "24.75 seconds of cover cannot free a seat");
+    run(100,140);
+    fprintf(stderr, "SEAF43 starting=78 retired=%u last=%x\n", removed, last_id);
+    CHECK(removed == 6 && HeavyCanAdmitSeafSpawn(g_fake_game,78,nullptr,nullptr,nullptr),
+          "full field recovers a complete six-seat wave through actual removals");
+    populate(71);
+    run(0,110);
+    CHECK(!removed,"do not retire below ceiling minus six");
+    populate(72);
+    run(0,110);
+    CHECK(removed==1,"retire once at ceiling minus six");
+    populate(78);
+    clear_remote = true;
+    run(0,115);
+    CHECK(!removed, "one living remote with LOS prevents removal");
+    clear_remote = false;
+    run(115,185);
+    self_hit = true;
+    run(185,195);
+    self_hit = false;
+    run(195,235);
+    CHECK(!removed, "self intersections reset the timer");
+    put_actor(6,0x600,steer::avatar_type,180,200,15,0);
+    run(235,350);
+    CHECK(!removed, "220 metres from the remote is protected");
+    put_actor(6,0x600,steer::avatar_type,100,250,15,0);
+    run(350,430);
+    test_query_hash = 0;
+    run(430,431);
+    test_query_hash = 0x2315515D;
+    run(431,500);
+    run(600,660);
+    CHECK(!removed,"an unreadable query or an observation gap discards old cover");
+    HeavyClearInflightSeaf();
+    run(660,715);
+    CHECK(!removed,"a fresh mission cannot inherit eligibility");
+    populate(78);
+    memset(g_ride_mgr + 0x18, 0, 8);
+    run(0,115);
+    CHECK(!removed,"an unreadable ride map never proves a soldier is on foot");
+    populate(78);
+    for (unsigned i=0;i<6;i++) {
+        if (i<3) mock_map_put(g_ride_buckets,256,0x7000+i,i); // zero is an occupied seat
+        else g_health_rows[(10+i)*0x1B8 + 0x19C]=2;
+    }
+    run(0,115);
+    CHECK(!removed,"mounted and dying soldiers are ineligible");
+    populate(78);
+    run(0,80);
+    for (unsigned i=0;i<6;i++)
+        put_actor(10+i,0x00700000+i,g_seaf_soldier_hashes[0],400,200,15);
+    run(80,140);
+    CHECK(!removed,"a replacement soldier at the same slot cannot inherit the old timer");
+    test_ray = nullptr;
+    g_test_remove_entity_override = nullptr;
+    HeavyClearInflightSeaf();
+    fprintf(stderr,"SEAF43 primary=165 outer=32 clearance=28 dome=15 hidden_ms=25000 radius=220 cap=78\n");
+}
+
 int main(int argc, char** argv)
 {
     if (argc != 2 || !argv[1][0]) {
@@ -2691,14 +2874,14 @@ int main(int argc, char** argv)
 
     CHECK(!OptionsTankHunters() && !g_bridge_vals[2], "session targeting opt-out survives newer launcher preset");
 
-    /* Verify Clone Wars Grand Army preset ("heavySeaf":"clone-wars") -> 1-slot native 116u squads (support=0), 24s cadence, ceiling clamped <= 48, extra_squads=0 (SquadStep=0) */
+    /* Verify Clone Wars Grand Army preset ("heavySeaf":"clone-wars") -> 1-slot native 116u squads (support=0), 24s cadence, ceiling clamped <= 96, extra_squads=0 (SquadStep=0) */
     CHECK(write_file_mtime(host_json, "{\"format\":1,\"theaterPreset\":\"clone-wars\",\"chaosIntensity\":\"clone-wars\",\"heavySeaf\":\"clone-wars\",\"fasterCorpseCleanup\":true,\"seafWaveCeiling\":200}", t0 + 900000000ULL),
           "write clone-wars host options");
     OptionsMenuPoll(1.5f);
     CHECK(OptionsConstant() == 1 && OptionsSupportSquads() == 0 && OptionsCloneWars() == 1 &&
           OptionsSquadsPerWave() == 2 && OptionsWaveIntervalMs() == 24000 &&
-          OptionsWaveCeiling() == 48 && OptionsExtraSquads() == 0 && SquadStep() == 0,
-          "clone-wars preset configures 24s 2-squad native 116u Clone Trooper drops with GwNav-safe ceiling=48 and extra_squads=0");
+          OptionsWaveCeiling() == 96 && OptionsExtraSquads() == 0 && SquadStep() == 0,
+          "clone-wars preset configures 24s 2-squad native 116u Clone Trooper drops with bounded ceiling=96 and extra_squads=0");
     {
         unsigned saved_mask = g_session_edit_mask;
         g_session_edit_mask = 0u;
@@ -3154,9 +3337,9 @@ int main(int argc, char** argv)
 
         /* Switching to Difficulty 12 still activates Clone Wars waves while honoring explicit 75s interval edit! */
         OptionsResolveForDifficulty(12, &ecw, &econ, &esq, &eiv, &eceil);
-        CHECK(ecw == 1 && econ == 1 && esq == 2 && eiv == 75000 && eceil == 48 &&
+        CHECK(ecw == 1 && econ == 1 && esq == 2 && eiv == 75000 && eceil == 78 &&
               OptionsEffectiveCloneWars(12) == 1 && SquadStepForDifficulty(12) == 0,
-              "Difficulty 12 activates Clone Wars (ceiling=48, SquadStep=0) while preserving explicit 75s session interval edit");
+              "Difficulty 12 activates Clone Wars (ceiling=78, SquadStep=0) while preserving explicit 75s session interval edit");
         const CdHostOptions saved = g_last_host_opts;
         const unsigned edits = g_session_edit_mask;
         g_session_edit_mask=0;
@@ -3165,8 +3348,18 @@ int main(int argc, char** argv)
         for(int d=10; d<=12; d++){
             OptionsResolveForDifficulty(d,&ecw,&econ,&esq,&eiv,&eceil);
             CHECK(econ && esq==(d==10?1:2) && eiv==(d==10?90000:d==11?54000:24000)
-                  && eceil==24+12*(d-10), "launcher tier cadence and ceiling");
+                  && eceil==(d==10?24:d==11?36:78), "launcher tier cadence and ceiling");
         }
+        for (int requested : {-1, 6, 48, 61, 78, 96, 200}) {
+            g_last_host_opts.seaf_wave_ceiling = requested;
+            OptionsResolveForDifficulty(12,&ecw,&econ,&esq,&eiv,&eceil);
+            CHECK(ecw && eceil == (requested < 0 ? 78 : requested < 48 ? 48 : requested > 96 ? 96 : requested),
+                  "D12 Clone Wars and Empire use the bounded launcher ceiling");
+        }
+        g_host_opts_loaded = 0;
+        OptionsResolveForDifficulty(12,&ecw,&econ,&esq,&eiv,&eceil);
+        CHECK(ecw && eceil == 78, "D12 defaults to 78 without a host file");
+        g_host_opts_loaded = 1;
         g_last_host_opts=saved;
         g_session_edit_mask=edits;
     }
@@ -3672,11 +3865,16 @@ int main(int argc, char** argv)
         /* Under low population (1 player entity), native 1401 Pelican drop is allowed */
         Native1401SpawnDetour(0x1234u, 0u, 0u, 0u);
         CHECK(g_mock_orig_1401_calls == 1u && g_native_1401_blocked_drops == 0u,
-              "native 1401 Pelican drop allowed when living_seaf < 48 and walking_ai < 660");
+              "native 1401 Pelican drop allowed when living_seaf < 78 and walking_ai < 510");
 
-        /* Populate 48 living SEAF soldiers in EntityManager -> blocks native 1401 Pelican AND zeroes template admission! */
+        /* The old 48-troop clamp would block an otherwise legal D12 call here. */
         HeavyEnsureSeafSoldierHashes();
-        for (uint32_t i = 0; i < 48u; ++i) {
+        for (uint32_t i = 0; i < 78u; ++i) {
+            if (i == 48u) {
+                CHECK(OptionsWaveCeiling() == 78 &&
+                      HeavyCanAdmitSeafSpawn(g_fake_game, 78, nullptr, nullptr, nullptr),
+                      "48 living SEAF still leave room for a full D12 shuttle");
+            }
             uint64_t sres = g_seaf_soldier_hashes[i % 11u];
             uint32_t eid = 0x7000u + i;
             memcpy(g_factory_obj + 0xF32F18u + (size_t)(10u + i) * 24u + 0u, &sres, 8u);
@@ -3684,14 +3882,14 @@ int main(int argc, char** argv)
         }
         Native1401SpawnDetour(0x1234u, 0u, 0u, 0u);
         CHECK(g_mock_orig_1401_calls == 1u && g_native_1401_blocked_drops == 1u,
-              "native 1401 Pelican drop blocked synchronously at 48 living SEAF");
+              "native 1401 Pelican drop blocked synchronously at 78 living SEAF");
         g_test_now_ms_override = 518000ULL;
         Tick(fake_mod, 0.5f, NULL);
         {
             uint32_t adm[2] = {99u, 99u};
             memcpy(&adm[0], g_seaf_template + 40u, 4u);
             memcpy(&adm[1], g_seaf_template + 44u, 4u);
-            CHECK(adm[0] == 0u && adm[1] == 0u, "template admission (+40/+44) dynamically clamped to 0/0 at 48 SEAF");
+            CHECK(adm[0] == 0u && adm[1] == 0u, "template admission (+40/+44) dynamically clamped to 0/0 at 78 SEAF");
         }
 
         /* Reproduce tonight's exact crash scenario: 0 SEAF alive, real_em_live = 896 (>= 660 walking AI) -> BLOCKED! */
@@ -3738,7 +3936,7 @@ int main(int argc, char** argv)
                   "350 walking AI + 200 corpses permits native 1401 Pelican and caps per_drop to 6/6 (1 shuttle) with 22/30 admission");
         }
         /* Restore clone-wars (ceiling=48) for 4g in-flight cargo reservation & #82 excess SEAF culling tests below */
-        CHECK(write_file_mtime(host_json, "{\"format\":1,\"theaterPreset\":\"clone-wars\",\"chaosIntensity\":\"clone-wars\",\"heavySeaf\":\"clone-wars\",\"fasterCorpseCleanup\":true}", MenuNowFileTime100ns() + 300000000ULL),
+        CHECK(write_file_mtime(host_json, "{\"format\":1,\"theaterPreset\":\"clone-wars\",\"chaosIntensity\":\"clone-wars\",\"heavySeaf\":\"clone-wars\",\"seafWaveCeiling\":48,\"fasterCorpseCleanup\":true}", MenuNowFileTime100ns() + 300000000ULL),
               "restore clone-wars for 4g & #82 culling tests"); g_settings_obj[CD_LG_DIFFICULTY_OFF] = 12u;
         OptionsMenuPoll(1.5f);
 
@@ -5624,6 +5822,9 @@ int main(int argc, char** argv)
     CHECK(write_file_mtime(host_json, "{\"format\":1,\"heavySeaf\":\"clone-wars\"}", restart + 40000000ULL), "clone-wars on restart");
     OptionsMenuStart(&api, fake_mod);
     CHECK(OptionsTankHunters() && g_bridge_vals[2], "clone-wars startup enables default targeting");
+
+    CHECK(OptionsWaveCeiling() == 78, "Clone Wars startup default without an override");
+    verify_mesa_and_recycling();
 
     /* 5. Session end stops worker flag */
     if (g_session_end_cb) g_session_end_cb(fake_mod, HF_EVENT_SESSION_END, NULL);

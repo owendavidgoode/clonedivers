@@ -6,10 +6,10 @@
 
 enum { MOUNTED, ESCORT_RISK, PORTAL, APRON_OPEN, DOOR, BARE_OPEN,
        ESCORT_LOW, APRON_HIDDEN, BARE_HIDDEN, CATEGORIES };
-enum { TIMER, SURGE, MARCH };
+enum { TIMER, SURGE, MARCH, RELIEF };
 enum { LIMIT=2400, SHIPS=CHAOS_MAX_DROP_ZONES };
 typedef struct {
-    int pack,d,native,urban,players,split,duration,seed;
+    int pack,d,native,urban,players,split,duration,seed,sparse;
 } Case;
 typedef struct {
     int n, mounted, unload, lost, escort_done;
@@ -28,6 +28,8 @@ typedef struct {
     int t, solo12, host12, allies, last, serial, cap, director, total, pending, issued;
     int live[3],owned[3],booked[3],mounted[3],dead[3],next[3],global_next;
     int peak_walk,peak_commit;
+    int combat_delta[LIMIT+2][3], active[3], native_delta[LIMIT+2];
+    int active_sum, relief, retry, deficit, nearby;
     ChaosSpawnJob doors[128];
     int door_count;
     int expiry[LIMIT+24][4], gaps[3], longest[3], over90[3], over120[3];
@@ -41,6 +43,7 @@ typedef struct {
     HfDifficultySettings row;
 } World;
 static World w;
+static int benchmark, without_floor;
 static uintptr_t game;
 static int least(int x,int y){return x<y?x:y;}
 static int sum(const int* a){return a[0]+a[1]+a[2];}
@@ -81,9 +84,17 @@ static int ring(float pos[3],float lo,float hi,float clearance,int stream,int id
 /* Straight paths end at the nearest stationary viewer. Intersect the path
  * with each viewer's disks analytically, then prefix-sum the time intervals.
  * Splits are farther apart than the longest possible approach plus 120m. */
-static void approach(const float* p,int end,float speed){
+static void approach(int f,const float* p,int end,float speed){
     int lane=closest(p);
     float dx=w.pos[lane][0]-p[0],dy=w.pos[lane][1]-p[1],len=sqrtf(dx*dx+dy*dy);
+    /* The nearest viewer is also the destination. Count each hostile
+     * once on entry into the union of the squad's 260m disks. */
+    int begin=w.t+(int)ceilf(fmaxf(len-CHAOS_COMBAT_RADIUS_M,0.f)/speed);
+    if(begin<end){w.combat_delta[begin][f]++;w.combat_delta[end][f]--;}
+    if(f==w.c.native){
+        int local=w.t+(int)ceilf(fmaxf(len-185.f,0.f)/speed);
+        if(local<end){w.native_delta[local]++;w.native_delta[end]--;}
+    }
     if(len>0){dx/=len;dy/=len;}
     for(int i=0;i<w.c.players;i++){
         if(w.c.split && i!=lane)continue;
@@ -103,7 +114,7 @@ static void birth(int f,int row,const float* pos,int category,int key){
     int owned=row>=0;
     float ttl=(w.c.pack?103.f:89.f)/(1.f+.14f*(w.c.players-1));
     int end=least(w.c.duration+1,w.t+8+(int)(-logf(.0001f+.9999f*uniform(15,key))*ttl));
-    approach(pos,end,1.5f+2.8f*uniform(16,key));
+    approach(f,pos,end,1.5f+2.8f*uniform(16,key));
     w.expiry[end][owned?f:3]++;
     w.total++;w.live[f]++;w.births++;
     if(owned){
@@ -134,6 +145,12 @@ static void environment(void){
     }
     const float rates[]={.48f,.52f,.58f};
     int n=w.t==1?40:(uniform(1,0)<rates[f])+8*(w.t%interval==0);
+    if(w.c.sparse){
+        /* Sparse desert control: at most 12 director troops anywhere
+         * on the map. All three difficulties receive identical draws. */
+        cap=least(cap,12);
+        n=w.t==1?12:(uniform(1,0)<.18f);
+    }
     float scale=ChaosCurrentMapScale(game);
     for(int i=0;i<n && w.director<cap && w.total+w.allies+w.pending<w.cap;i++){
         float p[3];
@@ -159,7 +176,8 @@ static Census census(void){
     return v;
 }
 static int quota(const Census* v,int f){
-    return ChaosD12CloneWarsRatioRoomTier(ChaosWarTier(),w.c.native,v->raw,v->raw,v->deferred,f,v->load);
+    int n=ChaosD12CloneWarsRatioRoomTier(ChaosWarTier(),w.c.native,v->raw,v->raw,v->deferred,f,v->load);
+    return D12OpeningRoom(w.c.native,f,v->raw[w.c.native],v->raw[f],v->deferred[f],n);
 }
 
 /* Manifests wait in the model. On delivery use production offsets, queue,
@@ -336,7 +354,7 @@ static int offer(int f,int n,int route,const float* anchor,const Census* v){
     if(f<0 || n<=0)return 0;
     int d12=w.c.d==12;
     if(d12){
-        n=least(n,quota(v,f));
+        if(route!=RELIEF)n=least(n,quota(v,f));
         n=least(n,config.faction_cap-w.owned[f]-w.booked[f]);
         n=least(n,w.cap-v->load);
     }
@@ -375,6 +393,7 @@ static int offer(int f,int n,int route,const float* anchor,const Census* v){
     int available=0;
     for(int z=0;z<SHIPS;z++)available+=!g_drop_zones[z].id;
     spare=least(spare,available);
+    if(route==RELIEF && available!=SHIPS)return 0; /* pending passenger manifest */
     if(!small && spare>0){
         if(route==SURGE && !FindDiegeticRingAnchor(game,w.pos,w.c.players,85,175,65,0,p,target))return 0;
         if(p[0]*p[0]+p[1]*p[1]>w.radius*w.radius || NextRand()%100<(w.c.urban?4:2))return 0;
@@ -397,7 +416,8 @@ static int offer(int f,int n,int route,const float* anchor,const Census* v){
     }
     /* As in G04, a live native facility is available on 35% of attempts.
      * The door releases individual jobs at 1.5 s intervals. */
-    if(small)return 0;
+    /* A remote desert front has no nearby factory doors to borrow. */
+    if(small || route==RELIEF || w.c.sparse)return 0;
     if(f!=w.c.native || NextRand()%100>=35){
         if(route==TIMER)clock_state.next=fmin(clock_state.next,clock_state.age+2);
         return 0;
@@ -421,6 +441,40 @@ static int dispatch(int f,int n,int route,const float* p,const Census* v){
     }
     return accepted;
 }
+/* Same production target/choice and squad limits as ServiceCombatFloor.
+ * Arrival still requires a successful flight or portal in this world. */
+static int relieve(void){
+    if(without_floor || w.retry>w.t || w.pending>=128 || ChaosD12GroundGraceActive(game))return 0;
+    Census v=census();
+    int n=ChaosCombatRoom(w.c.d,clock_state.age,3150,sum(w.active),v.deferred);
+    if(!n)return 0;
+    n=least(n,least(w.cap,CHAOS_D12_CW_WALKING_SOFT_CEIL)-v.load);
+    ChaosEvidence ev={.host=1,.mission=1,.players=1,.closure=1,.resident=1,.peers=1,
+        .placement=1,.constructor=1,.arrival=1,.population_known=1,.native_faction=w.c.native,
+        .difficulty=w.c.d,.total_live=sum(w.owned)+w.pending,.mission_spawned=w.arrived+w.pending};
+    for(int i=0;i<3;i++)ev.live[i]=w.owned[i]+w.booked[i];
+    unsigned lanes=7;
+    while(lanes){
+        int f=ChaosCombatChoice(w.c.native,w.active,lanes);
+        CHECK(f>=0 && f<3);
+        lanes&=~(1u<<f);
+        int min_batch=f==CHAOS_BUGS?CHAOS_DIEGETIC_MIN_BREACH_BATCH:CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH;
+        if(ChaosRefuseSizedEx(&config,&ev,f,1,min_batch))continue;
+        int size=least(n,ChaosEffectiveSquadSize(&config,&ev,f));
+        if(f==w.c.native)size=least(size,CHAOS_D12_CW_NATIVE_REINFORCE_BATCH);
+        float p[3];
+        if(size<min_batch || !ring(p,85,175,65,25,f))continue;
+        int made=dispatch(f,size,RELIEF,p,&v);
+        if(made){
+            CHECK(w.t>=60 && w.c.d>=11 && made<=n);
+            w.relief+=made;
+            w.retry=(int)ChaosCombatPace(&clock_state,w.c.d);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void timer(void){
     Census v={0};
     int f;
@@ -496,6 +550,12 @@ static void sample(void){
     int walk=w.total+w.allies,commit=walk+w.pending;
     if(w.solo12)commit+=2*(g_d12_cargo_troops[0]+g_d12_cargo_troops[1]);
     CHECK(commit<=w.cap && w.cap<=546);
+    CHECK(sum(w.active)<=w.total);
+    if(w.t>=60){
+        int gap=ChaosCombatFloor(w.c.d)-sum(w.active);
+        w.active_sum+=sum(w.active);
+        if(gap>0)w.deficit+=gap;
+    }
     if(walk>w.peak_walk)w.peak_walk=walk;
     if(commit>w.peak_commit)w.peak_commit=commit;
     w.sum+=w.total;w.foreign+=w.total-w.live[w.c.native];
@@ -512,7 +572,7 @@ static void sample(void){
         CHECK(close>=0 && nearby>=close && nearby<=w.total);
         a->near60+=close;a->near120+=nearby;
         if(close){
-            if(a->quiet && a->seen)printf(" %d",a->quiet);
+            if(!benchmark && a->quiet && a->seen)printf(" %d",a->quiet);
             a->quiet=0;a->seen=1;a->contact++;
         }else a->quiet++;
     }
@@ -566,6 +626,9 @@ static void episode(Case c){
     CdHeavySeafMode mode=cd_effective_heavy_seaf_for_difficulty(&g_host_opts,c.d);
     CHECK(mode==(c.d==12?CD_HEAVY_SEAF_CLONE_WARS:CD_HEAVY_SEAF_CONSTANT));
     w.allies=0;
+    landed=1;g_last_mission_live_diff=c.d;
+    memset(&g_front,0,sizeof g_front);
+    g_front.native=c.native;g_front.epoch=g_mission_epoch;
     w.radius=c.d==10?390:780;
     g_ultrakill.live_radius_factor=w.radius/1024;
     float scale=c.split?w.radius/390:.025f;
@@ -574,19 +637,27 @@ static void episode(Case c){
         w.pos[i][2]=5;
     }
     g_prng_state=draw(50,0)|1;
-    printf("%d %d %d %d %d %d %d %d",c.pack,c.d,c.native,c.urban,c.players,c.split,c.duration,c.seed);
+    if(!benchmark)printf("%d %d %d %d %d %d %d %d",c.pack,c.d,c.native,c.urban,c.players,c.split,c.duration,c.seed);
     for(w.t=1;w.t<=c.duration;w.t++){
-        int due=ChaosDue(&clock_state,&config,1,1);
+        clock_state.age+=1;
         int interval=c.d==10?90:c.d==11?54:24;
-        int ceiling=c.d==10?24:c.d==11?36:48;
-        if(!c.pack && w.t>=15)w.allies=least(ceiling,((w.t-15)/interval+1)*(c.d==10?6:12));
+        int ceiling=c.d==10?24:c.d==11?36:g_host_opts.seaf_wave_ceiling;
+        if(w.t>=15)w.allies=least(ceiling,((w.t-15)/interval+1)*(c.d==10?6:12));
         environment();
         if(w.solo12)ChaosExpireD12CargoWindows(clock_state.age);
         if(w.pending)unload();
+        for(int f=0;f<3;f++){
+            w.active[f]+=w.combat_delta[w.t][f];
+            CHECK(w.active[f]>=0 && w.active[f]<=w.live[f]);
+        }
+        w.nearby+=w.native_delta[w.t];
+        g_front.nearby=least(80,w.nearby);g_front.sampled=clock_state.age;
         if(c.d==12)theater();
-        if(due && !ChaosD12GroundGraceActive(game))timer();
+        relieve();
+        if(ChaosDue(&clock_state,&config,0,1) && !ChaosD12GroundGraceActive(game))timer();
         sample();
     }
+    if(benchmark)return;
     printf(" | %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %u",
         w.sum,w.foreign,w.peak,w.births,w.arrived,w.deaths,w.total,w.issued,w.lost,w.pending,
         w.pop_visible,w.high,w.overflow,w.promoted,w.closed,clock_state.attempts);
@@ -600,6 +671,42 @@ static void episode(Case c){
     printf(" %d %d %d 0",w.peak_walk,w.peak_commit,w.cap);
     puts("");
 }
+static void combat_benchmark(int first, int count, int duration){
+    benchmark=1;
+    int comparisons=0;
+    for(int sparse=0;sparse<2;sparse++)for(int pack=0;pack<2;pack++)
+    for(int native=0;native<3;native++)for(int split=0;split<2;split++){
+        int local[3]={0},relief[3]={0},control[3]={0},gap[3]={0},before[3]={0};
+        for(int d=10;d<=12;d++)for(int seed=first;seed<first+count;seed++){
+            Case c={pack,d,native,0,split?4:1,split,duration,seed,sparse};
+            if(sparse && d>10){
+                without_floor=1;episode(c);control[d-10]+=w.active_sum;before[d-10]+=w.deficit;
+            }
+            without_floor=0;episode(c);
+            local[d-10]+=w.active_sum;relief[d-10]+=w.relief;gap[d-10]+=w.deficit;
+            CHECK(!sparse || w.director<=12);
+        }
+        double units=count*(duration-59);
+        printf("COMBAT_%s pack=%d native=%d split=%d seeds=%d local_260=%.2f,%.2f,%.2f relief=%d,%d,%d",
+            sparse?"SPARSE":"DENSE",pack,native,split,count,
+            local[0]/units,local[1]/units,local[2]/units,relief[0],relief[1],relief[2]);
+        if(sparse)printf(" no_floor_11_12=%.2f,%.2f deficit_11=%d->%d deficit_12=%d->%d",
+            control[1]/units,control[2]/units,before[1],gap[1],before[2],gap[2]);
+        puts("");
+        CHECK(!relief[0]);
+        CHECK(local[0]<local[1] && local[1]<local[2]);
+        if(sparse)for(int i=1;i<=2;i++){
+            /* Native Bug portals can keep the entire episode above target.
+             * Require exact noninterference there, and a strictly smaller
+             * deficit AND higher local mean in every undersupplied cell. */
+            if(!before[i])CHECK(!relief[i] && !gap[i] && local[i]==control[i]);
+            else CHECK(relief[i]>0 && gap[i]<before[i] && local[i]>control[i]);
+        }
+        comparisons++;
+    }
+    printf("PASS %d desert D10 < D11 < D12 comparisons, %u checks\n",comparisons,checks);
+}
+
 int main(int argc,char** argv){
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     HfApi api={0};
@@ -638,8 +745,10 @@ int main(int argc,char** argv){
         puts("PASS closed and restored D12 patrol valve");
         return 0;
     }
+    if(argc==2 && !strcmp(argv[1],"--combat-floor")){combat_benchmark(1,16,900);return 0;}
+    if(argc==2 && !strcmp(argv[1],"--endurance")){combat_benchmark(17,32,2400);return 0;}
     CHECK(argc==1);
-    Case c;
+    Case c={0};
     int n;
     while((n=scanf("%d%d%d%d%d%d%d%d",&c.pack,&c.d,&c.native,&c.urban,&c.players,&c.split,&c.duration,&c.seed))==8){
         CHECK((unsigned)c.pack<2 && c.d>=10 && c.d<=12 && (unsigned)c.native<3 && (unsigned)c.urban<2);
