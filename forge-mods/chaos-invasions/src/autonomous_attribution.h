@@ -7,14 +7,15 @@ typedef struct CaPayload { uint32_t kind,type,count; uint64_t packages[2]; } CaP
 #define CA_DIAGNOSTIC_CONTEXT 1
 typedef struct CaDiagnostic { const char* stage; const char* phase; const char* last_candidate; int creditor_observation; } CaDiagnostic;
 static void CaDiagnosticInit(CaDiagnostic* d){d->stage="begin";d->phase="selection";d->last_candidate="none";d->creditor_observation=-1;}
-/* Game-thread use only. HellForge keeps resident packages for the session.
- * Remember completed rows only for the current module and mission. */
+/* A mission provider owns its references and must revalidate residency.
+ * Only a session provider may cache a completed row. Game thread only. */
 typedef struct CaPackageScope {
     uint64_t (*current_epoch)(void);
     uint64_t epoch;
     const HfApi* api;
     HfMod* mod;
     uint32_t resident;
+    int (*mission_package)(uint64_t id);
 } CaPackageScope;
 typedef struct CaContext {
     const HfApi* api; HfMod* mod;
@@ -49,7 +50,8 @@ static int CaAvailable(const CaContext* c)
     return c && c->api && c->api->version>=20u && c->mod && HF_API(c->mod)==c->api && c->alive &&
       c->api->size>=offsetof(HfApi,entity_of_network)+sizeof(c->api->entity_of_network) &&
       c->api->read && c->api->game_state && c->api->session && c->api->build_id &&
-      c->api->global && c->api->function && c->api->get_live && c->api->load_package &&
+      c->api->global && c->api->function && c->api->get_live &&
+      ((c->packages && c->packages->mission_package) || c->api->load_package) &&
       c->api->is_authority && c->api->entity_of_network && c->resource;
 }
 static int CaMission(const CaContext* c)
@@ -152,7 +154,8 @@ static int CaReady(const CaContext* c,uint32_t kind,uint32_t type)
     CaStage(c,"payload_live_row");
     if(!c->api->get_live(c->mod,type,kind==1u?&projectile:&explosion,&v) ||
        v.now.type!=HF_TYPE_U32 || !isfinite(v.now.number) || v.now.number<0 || v.now.number>4294967295.0 ||
-       (kind==1u && v.now.number!=(double)type))return 0;
+       (kind==1u && v.now.number!=(double)type) ||
+       (kind==2u && CaOrbitalImpact(type) && v.now.number<1.0))return 0;
     if (!CaCurrent(c)) return 0;
     CaPackageScope* scope = c->packages;
     unsigned index = (unsigned)(payload - ca_payloads);
@@ -164,15 +167,16 @@ static int CaReady(const CaContext* c,uint32_t kind,uint32_t type)
         scope->resident = 0;
     }
     int waiting = 0;
-    if (!scope || !(scope->resident & bit)) {
+    if (!scope || scope->mission_package || !(scope->resident & bit)) {
         for (uint32_t i = 0; i < payload->count; ++i) {
-            int state = c->api->load_package(c->mod, payload->packages[i]);
+            int state = scope && scope->mission_package ? scope->mission_package(payload->packages[i]) :
+                                                         c->api->load_package(c->mod,payload->packages[i]);
             if (!CaCurrent(c)) return 0;
             CaStage(c, "payload_package_refused");
             if (!state) return 0;
             if (state != HF_PACKAGE_RESIDENT) waiting = 1;
         }
-        if (!waiting && scope && scope->api == c->api && scope->mod == c->mod &&
+        if (!waiting && scope && !scope->mission_package && scope->api == c->api && scope->mod == c->mod &&
             scope->epoch == c->epoch) scope->resident |= bit;
     }
     CaStage(c,waiting?"payload_package_waiting":"payload_ready");return waiting?HF_ACT_WAITING:HF_ACT_DONE;
@@ -202,6 +206,20 @@ static int CaExplosion(const CaContext* c,uint32_t entity,int friendly,uint32_t 
     CaStage(c,"explosion_queue_capacity");if(!CaRead(c,(uintptr_t)queue+offsetof(HfExplosionQueue,count),&count,4) || count>=256u)return 0;
     CaPhase(c,"final_emitter");if(!CaEmitter(c,entity,friendly))return 0;
     if (!CaCurrent(c)) return 0;
-    (void)fn(queue,p,type,entity,entity,0,0,0,1,0,0,0,0,0,0);CaPhase(c,"complete");CaStage(c,"requested");return HF_ACT_REQUESTED;
+    /* RequestExplosion has no documented success return. For orbital
+     * strikes require one new entry on the same SDK queue in this call.
+     * Ambiguous outcomes must neither draw a bolt nor retry damage. */
+    int orbital=CaOrbitalImpact(type);
+    if (orbital && (queue!=hf_global_ExplosionQueue(c->mod) ||
+        !CaRead(c,(uintptr_t)queue+offsetof(HfExplosionQueue,count),&count,4) ||
+        count>=256u || !CaCurrent(c)))return 0;
+    (void)fn(queue,p,type,entity,entity,0,0,0,1,0,0,0,0,0,0);
+    if (orbital) {
+        uint32_t after=0;
+        CaStage(c,"impact_unconfirmed");
+        if (!CaCurrent(c) || queue!=hf_global_ExplosionQueue(c->mod) ||
+            !CaRead(c,(uintptr_t)queue+offsetof(HfExplosionQueue,count),&after,4) || after!=count+1u)return 0;
+    }
+    CaPhase(c,"complete");CaStage(c,"requested");return HF_ACT_REQUESTED;
 }
 #endif

@@ -8,11 +8,21 @@ static struct Stats Draw(int faction,int diff,int intensity,unsigned seed,int mo
  for(int f=0;f<3;++f)for(int r=0;r<12;++r){g_rosters[f][r].valid=!(mode==1&&r<3);g_rosters[f][r].entity_hash=(r<3&&mode!=4)?resources[r]:100u+(unsigned)r;
  float w=(mode==3||(mode==2&&r<3))?0.f:1.f;for(int k=0;k<10;++k)memcpy(g_rosters[f][r].row_bytes+0x30u+k*4u,&w,4);}
  struct Stats s={0};s.hash=2166136261u;g_prng_state=seed;
- for(int n=0;n<6000;++n){uint32_t roles[6];int rows[6];unsigned heavy=0;PickRoleArrayAndRowsEx(faction,diff,6,roles,rows,allow);
+ for(int n=0;n<6000;++n){uint32_t roles[6]={0};int rows[6]={-1,-1,-1,-1,-1,-1};unsigned heavy=0;
+        int picked=PickRoleArrayAndRowsEx(faction,diff,6,roles,rows,allow);
+        CHECK(picked==(mode!=3));
+        if (!picked) {
+            for (int k=0;k<6;++k) CHECK(rows[k]==-1 && roles[k]==0);
+            continue;
+        }
  for(int k=0;k<6;++k){CHECK(rows[k]>=0&&rows[k]<12);unsigned r=(unsigned)rows[k];s.voteless+=r<3;s.overseer+=r>=3&&r<6;s.heavy+=r>=6;heavy+=r>=6;s.seen|=1u<<r;s.hash=(s.hash^r)*16777619u;}CHECK(heavy<=1);if(!allow||diff<7)CHECK(!heavy);}
  return s;
 }
-int main(void){
+int main(void) {
+    HfApi weight_api={.read=MockRead,.module_base=MockModuleBase};
+    InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT,5u);
+    hf=&weight_api;
+
  struct Stats base=Draw(1,11,CD_CHAOS_STANDARD,17,0,1),boost=Draw(1,11,CD_CHAOS_CLONE_WARS,17,0,1);
  printf("VOTELESS baseline=%u overseer=%u heavy=%u; boosted=%u overseer=%u heavy=%u; draws36000\n",base.voteless,base.overseer,base.heavy,boost.voteless,boost.overseer,boost.heavy);
  CHECK(boost.voteless>base.voteless*12u/10u && boost.overseer<base.overseer*85u/100u);CHECK(boost.seen==0xfffu&&base.seen==0xfffu);

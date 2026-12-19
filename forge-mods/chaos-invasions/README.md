@@ -1,4 +1,14 @@
-# Chaos Invasions 0.5.99
+# Chaos Invasions 0.5.100
+
+## Mission transitions and reinforcements in both packs
+
+Chaos checks the mission and squad before issuing work. The SDK `ChangeState` hook closes admission before the old state exits. Mission events and world checks remain active if the hook is unavailable. A wipe suspends requests, retires warnings and cancels unsent orders. A living squad can resume. Mission end detaches issued identities and drains owned package references in batches of up to 12. A failed read or changed manager keeps the remaining claims charged to their original owner. A new mission cannot borrow them. `CHAOS_MEMORY` reports process-wide private commit alongside package and alias counts at transitions and once a minute.
+
+With the Clones or Empire presets, the first minute of D12 reserves Chaos arrivals for the planet faction, subject to landing grace. Through minute six each supporting faction gets at most one place per four confirmed nearby defenders, including outstanding orders. The approach still requires a real dropship, warp ship, breach or outpost. On solo Bot planets, spare places follow an observed native drop instead of requesting the extra Bot hull implicated in previous crashes. D11 gives the native faction the first minute and then two of every three opening choices.
+
+On solo D11 and D12, an existing nest or flying cohort can support up to two Shriekers within the shared process budget for native variants. This requires a positive roster weight, a cached unit and resident packages. The stalled-unit check is limited to owned solo infantry more than 260 m away. It needs 90 seconds of negligible movement and unchanged health, with the actor behind the avatar for at least eight seconds. A removal request alone gives no spawn credit.
+
+Venators and Imperial Star Destroyers now use terrain-projected 120 mm impacts and an orbital precision finisher. `CHAOS_SKYBOX_FIRE` records one new explosion queue entry for the round. Check the actual blast and damage in game. The brief bolt follows the live hull direction. An invalid target, unavailable payload or refused queue entry produces no bolt. Air passes use a grounded beam and closing ring. Inbound text updates silently.
 
 ## Launcher Total War with Clone Wars theater
 
@@ -32,7 +42,7 @@ A Bug breach with two inconclusive first attempts waits for an existing pair of 
 
 On solo Clone Wars D12 Bot worlds with all three factions present and ready, extra Bot orders can wait when Bots hold at least 60% of a population of 30 or more. The opening minute and existing orders stay unchanged. Autonomous walkers retry only unresolved support slots and stop on vehicle or mission changes.
 
-Package callbacks recheck ownership and the reference table. A temporary release failure at mission end gets up to three retries back on the ship. A partial release leaves the remaining claims with their original owner.
+Package callbacks recheck ownership and the reference table. Failed releases retry once a second on the game thread, including a direct return to mission preparation. A partial release leaves the remaining claims with their original owner.
 
 When the live D12 director reports tier 11 and the private unit cache is crowded, ordinary Bug breaches and Squid escorts prefer eligible entries already in that cache. Transport manifests still use their original roster.
 

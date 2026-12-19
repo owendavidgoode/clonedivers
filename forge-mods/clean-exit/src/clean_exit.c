@@ -17,6 +17,7 @@
  */
 #include "bikeshed_guard.h"
 #include <inttypes.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -98,6 +99,8 @@ static volatile LONG               g_pool_reentrant_bails;
 static volatile LONG               g_tm_invalid_calls;
 static volatile LONG               g_rejected_task_ids;
 static volatile LONG               g_stall_samples_taken;
+static volatile LONG               g_pool_waiters, g_pressure_wakes, g_dependency_cycles;
+static volatile LONGLONG           g_last_pressure_wake;
 
 /* Fault reporting uses only Win32 and the pre-opened emergency handle. */
 static void RecordInto(HANDLE file, const char* message)
@@ -216,17 +219,79 @@ static inline void* ReadTaskManagerForShed(const void* shed)
 {
     uintptr_t cell = g_tm_singleton_addr;
     if (cell == 0u || shed == NULL) return NULL;
-    void* tm = *(void* const*)cell;
+    void* tm = *(void* volatile const*)cell;
     if (tm == NULL) return NULL;
-    if (*(void* const*)((uintptr_t)tm + 0xF8u) != shed) return NULL;
+    if (*(void* volatile const*)((uintptr_t)tm + 0xF8u) != shed) return NULL;
     return tm;
+}
+
+/* The low 23 bits of the cache-line head are a one-based slot. Head
+ * values are only hints. ExecuteOne still owns the actual atomic pop. */
+static const uint8_t kSafeDrainChannels[4] = {10u,0u,1u,2u};
+
+static int ReadyChannelHasWork(const void *shed, uint8_t channel, uint32_t cap)
+{
+    uintptr_t heads=*(const uintptr_t*)((uintptr_t)shed+0x140u);
+    uintptr_t end=*(const uintptr_t*)((uintptr_t)shed+0x148u);
+    uintptr_t offset=(uintptr_t)channel<<6;
+    if (!heads || end<=heads || end-heads<offset+sizeof(uint32_t)) return 0;
+    uint32_t slot=*(volatile const uint32_t*)(heads+offset) & BIKESHED_TASK_INDEX_MASK;
+    return slot && slot<=cap;
+}
+
+/* A failed allocation is not the only way to strand runnable work.
+ * A thread can already be polling completion when the final task is
+ * readied. Only inside an engine call, on the matching active manager,
+ * give its own workers a bounded nudge. Never execute a job from a wait
+ * predicate or the watchdog, signal a fence, or manufacture completion. */
+static void WakeStalledWorkers(void *shed, uint32_t cap)
+{
+    if (!g_fn_wake_workers || !g_tm_singleton_addr ||
+        (lastState!=HF_STATE_MISSION && lastState!=HF_STATE_PREPARE_SHIP)) return;
+    void *tm=ReadTaskManagerForShed(shed);
+    if (!tm) return;
+    LONGLONG now=(LONGLONG)GetTickCount64(), last=lastTickMs, previous=g_last_pressure_wake;
+    if (now-previous<50 || ((!last || now-last<250) && !g_pool_waiters &&
+        (*(volatile const uint32_t*)((uintptr_t)shed+0x40u)&BIKESHED_TASK_INDEX_MASK))) return;
+    for (unsigned i=0; i<4; ++i) {
+        if (!ReadyChannelHasWork(shed,kSafeDrainChannels[i],cap)) continue;
+        if (ReadTaskManagerForShed(shed)!=tm || *(volatile int32_t*)((uintptr_t)tm+0xF4u)<=0 ||
+            InterlockedCompareExchange64(&g_last_pressure_wake,now,previous)!=previous) return;
+        if (ReadTaskManagerForShed(shed)==tm && *(volatile int32_t*)((uintptr_t)tm+0xF4u)>0) {
+            DWORD error=GetLastError();
+            g_fn_wake_workers(tm);
+            InterlockedIncrement(&g_pressure_wakes);
+            SetLastError(error);
+        }
+        return;
+    }
+}
+
+/* Remember a successful one-to-one dependency at BOTH endpoints. Reusing
+ * either slot invalidates that proof, even on a nine-bit generation wrap.
+ * Overlapping links may evict this hint. Never infer a dependency from an
+ * address, a task name or a wait duration. No graph lock in engine hooks. */
+static _Atomic uint64_t g_last_link[BIKESHED_MIN_UPGRADED_JOBS];
+static volatile LONG g_reciprocal_cycles;
+
+static void ForgetTaskLinks(const uint32_t *ids, uint32_t count)
+{
+    if (!ids || count>BIKESHED_TASK_INDEX_MASK) return;
+    for (uint32_t i=0;i<count;++i) {
+        uint32_t k=(ids[i]&BIKESHED_TASK_INDEX_MASK)-1u;
+        if (k<BIKESHED_MIN_UPGRADED_JOBS && atomic_load_explicit(g_last_link+k,memory_order_relaxed))
+            atomic_store_explicit(g_last_link+k,0,memory_order_relaxed);
+    }
 }
 
 static int __fastcall Detour_Bikeshed_CreateTasks(
     void* shed, uint32_t count, BikeshedTaskFunc* fns, void** ctxs, const char** names, uint32_t* out_ids)
 {
     int ok = g_orig_bikeshed_create(shed, count, fns, ctxs, names, out_ids);
-    if (ok != 0) return ok;
+    if (ok != 0) {
+        ForgetTaskLinks(out_ids,count);
+        return ok;
+    }
 
     DWORD saved_err = GetLastError();
     if (count == 0u || out_ids == NULL)
@@ -248,14 +313,16 @@ static int __fastcall Detour_Bikeshed_CreateTasks(
     }
 
     /* Per-thread recursion guard via Win32 TlsAlloc/TlsGetValue/TlsSetValue (Proton/Wine dynamic-DLL safe). */
-    if (g_drain_tls_index == TLS_OUT_OF_INDEXES || TlsGetValue(g_drain_tls_index) != NULL)
+    if (g_drain_tls_index == TLS_OUT_OF_INDEXES || TlsGetValue(g_drain_tls_index) != NULL ||
+        !TlsSetValue(g_drain_tls_index, (LPVOID)(uintptr_t)1u))
     {
         for (uint32_t i = 0u; i < count; ++i) out_ids[i] = BIKESHED_INVALID_TASK_ID;
         InterlockedIncrement(&g_pool_reentrant_bails);
         SetLastError(saved_err);
         return 0;
     }
-    TlsSetValue(g_drain_tls_index, (LPVOID)(uintptr_t)1u);
+    void *owner=ReadTaskManagerForShed(shed);
+    InterlockedIncrement(&g_pool_waiters);
 
     ULONGLONG budget_ms = g_drain_budget_override_ms != 0ULL
                               ? g_drain_budget_override_ms
@@ -271,99 +338,71 @@ static int __fastcall Detour_Bikeshed_CreateTasks(
      *     context release, whose submitters +0x108FCC/+0x10BF7F/+0x10C05F do not hold [ctx+0x3C8]
      *     during create_tasks) and Stingray's any-thread shared channels {0, 1, 2}. Never touch
      *     role-restricted channels 3..8, 9, 11, or 12..20. */
-    static const uint8_t kSafeDrainChannels[4] = { 10u, 0u, 1u, 2u };
-
+    uint32_t cursor=0;
+    ULONGLONG next_wake=0;
     for (;;)
     {
         ++spins;
-        void* tm = ReadTaskManagerForShed(shed);
-        int32_t active_workers = (tm != NULL) ? *(volatile int32_t*)((uintptr_t)tm + 0xF4u) : 0;
-        /* TaskManager::~TaskManager (+0x625DF0) frees semaphores [tm+0xD0..0xE0] after active_workers
-         * reaches 0 without clearing g_TaskManagerSingleton; only wake workers while active_workers > 0. */
-        if (tm != NULL && active_workers > 0 && g_fn_wake_workers != NULL)
-        {
-            g_fn_wake_workers(tm);
+        if (ReadTaskManagerForShed(shed)!=owner) break;
+        int32_t active=owner ? *(volatile int32_t*)((uintptr_t)owner+0xF4u) : 0;
+        ULONGLONG elapsed=GetTickCount64()-start_ms;
+        if (budget_ms>BIKESHED_DRAIN_QUIT_MS && IsCleanExitQuitting())
+            budget_ms=BIKESHED_DRAIN_QUIT_MS;
+        if (elapsed>=budget_ms) break;
+        /* The destructor retires the semaphores before clearing the
+         * singleton. Never signal a manager with no active workers. */
+        if (active>0 && g_fn_wake_workers && elapsed>=next_wake) {
+            next_wake=elapsed+10;
+            g_fn_wake_workers(owner);
+            if (ReadTaskManagerForShed(shed)!=owner) break;
         }
-
-        ok = g_orig_bikeshed_create(shed, count, fns, ctxs, names, out_ids);
-        if (ok != 0)
-        {
-            TlsSetValue(g_drain_tls_index, NULL);
-            ULONGLONG elapsed_ms = GetTickCount64() - start_ms;
-            LONG rescues = InterlockedIncrement(&g_pool_rescues);
-            if (IsPowerOfTwoOrSmall(rescues))
-            {
-                char msg[256];
-                snprintf(msg, sizeof(msg),
-                         "BIKESHED_POOL_GUARD: action=rescued rescues=%ld count=%u spins=%u direct_drained=%u elapsed_ms=%lu",
-                         (long)rescues, (unsigned)count, (unsigned)spins, (unsigned)direct_drained, (unsigned long)elapsed_ms);
-                LogBoth(msg);
-            }
-            SetLastError(saved_err);
-            return ok;
-        }
-
-        ULONGLONG now_ms = GetTickCount64();
-        ULONGLONG elapsed_ms = now_ms - start_ms;
-        /* A live drain can overlap a quit. Never extend a shorter deadline. */
-        if (budget_ms > BIKESHED_DRAIN_QUIT_MS && IsCleanExitQuitting())
-            budget_ms = BIKESHED_DRAIN_QUIT_MS;
-        if (elapsed_ms >= budget_ms) break;
-        if (g_fn_execute_one != NULL && (elapsed_ms >= direct_delay_ms || tm == NULL || active_workers <= 0))
-        {
-            uintptr_t ready_heads = *(const uintptr_t*)((uintptr_t)shed + 0x140u);
-            uintptr_t ready_idx   = *(const uintptr_t*)((uintptr_t)shed + 0x148u);
-            uint32_t drained_this_pass = 0u;
-            if (ready_heads != 0u && ready_idx > ready_heads)
-            {
-                uintptr_t heads_span = ready_idx - ready_heads;
-                for (uint32_t ci = 0u; ci < 4u && drained_this_pass < BIKESHED_DIRECT_DRAIN_BATCH; ++ci)
-                {
-                    uint8_t ch = kSafeDrainChannels[ci];
-                    if (((uintptr_t)ch << 6) >= heads_span) continue;
-                    while (drained_this_pass < BIKESHED_DIRECT_DRAIN_BATCH &&
-                           GetTickCount64() - start_ms < budget_ms && g_fn_execute_one(shed, ch) != 0)
-                    {
-                        ++drained_this_pass;
-                        ++direct_drained;
-                    }
+        ok=g_orig_bikeshed_create(shed,count,fns,ctxs,names,out_ids);
+        if (ok) break;
+        if (owner && g_fn_execute_one && (elapsed>=direct_delay_ms || active<=0)) {
+            /* Rotate after each attempt. A continuous stream of resource
+             * releases must not starve a shared job which unblocks them. */
+            unsigned empty=0, drained=0;
+            while (empty<4 && drained<BIKESHED_DIRECT_DRAIN_BATCH) {
+                uint8_t ch=kSafeDrainChannels[cursor++ & 3u];
+                if (ReadTaskManagerForShed(shed)!=owner || GetTickCount64()-start_ms>=budget_ms) break;
+                if (!ReadyChannelHasWork(shed,ch,max_tasks) || !g_fn_execute_one(shed,ch)) {
+                    ++empty;
+                    continue;
                 }
+                empty=0;
+                ++drained;
+                ++direct_drained;
             }
-            if (drained_this_pass > 0u)
-            {
-                ok = g_orig_bikeshed_create(shed, count, fns, ctxs, names, out_ids);
-                if (ok != 0)
-                {
-                    TlsSetValue(g_drain_tls_index, NULL);
-                    elapsed_ms = GetTickCount64() - start_ms;
-                    LONG rescues = InterlockedIncrement(&g_pool_rescues);
-                    if (IsPowerOfTwoOrSmall(rescues))
-                    {
-                        char msg[256];
-                        snprintf(msg, sizeof(msg),
-                                 "BIKESHED_POOL_GUARD: action=rescued rescues=%ld count=%u spins=%u direct_drained=%u elapsed_ms=%lu",
-                                 (long)rescues, (unsigned)count, (unsigned)spins, (unsigned)direct_drained, (unsigned long)elapsed_ms);
-                        LogBoth(msg);
-                    }
-                    SetLastError(saved_err);
-                    return ok;
-                }
+            if (drained) {
+                if (ReadTaskManagerForShed(shed)!=owner) break;
+                ok=g_orig_bikeshed_create(shed,count,fns,ctxs,names,out_ids);
+                if (ok) break;
             }
         }
+        if (spins<=16u) (void)SwitchToThread();
+        else Sleep(1);
+    }
 
-        now_ms = GetTickCount64();
-        if (now_ms - start_ms >= budget_ms) break;
-
-        if (spins <= 16u)
-            (void)SwitchToThread();
-        else
-            Sleep(1);
+    InterlockedDecrement(&g_pool_waiters);
+    TlsSetValue(g_drain_tls_index,NULL);
+    if (ok) {
+        ForgetTaskLinks(out_ids,count);
+        LONG rescues=InterlockedIncrement(&g_pool_rescues);
+        if (IsPowerOfTwoOrSmall(rescues)) {
+            char msg[256];
+            snprintf(msg,sizeof(msg),
+                     "BIKESHED_POOL_GUARD: action=rescued rescues=%ld count=%u spins=%u direct_drained=%u elapsed_ms=%lu",
+                     (long)rescues,(unsigned)count,(unsigned)spins,(unsigned)direct_drained,
+                     (unsigned long)(GetTickCount64()-start_ms));
+            LogBoth(msg);
+        }
+        SetLastError(saved_err);
+        return ok;
     }
 
     /* No task was allocated. Callers ignoring failure may enqueue the sentinel:
      * ReadyTasks rejects it and IsTaskComplete treats it as retired. Existing
      * Main/Render jobs remain queued for their owner, never run recursively. */
-    TlsSetValue(g_drain_tls_index, NULL);
     for (uint32_t i = 0u; i < count; ++i) out_ids[i] = BIKESHED_INVALID_TASK_ID;
     LONG timeouts = InterlockedIncrement(&g_pool_timeouts);
     if (IsPowerOfTwoOrSmall(timeouts))
@@ -461,6 +500,43 @@ static int __fastcall Detour_TaskManager_CreateTasks(
     return ok;
 }
 
+/* IDs have already passed the live generation check. Large batches
+ * use one bit per slot, local to this check (no allocation in a hook).
+ * An absent second list means check for repeats within the first. */
+static __declspec(noinline) int LargeBatchOverlap(const uint32_t *a, uint32_t n,
+                                                 const uint32_t *b, uint32_t m,
+                                                 uint32_t cap)
+{
+    uint64_t bits[BIKESHED_MIN_UPGRADED_JOBS/64u];
+    if (cap>BIKESHED_MIN_UPGRADED_JOBS) return 1;
+    memset(bits,0,((cap+63u)/64u)*sizeof(bits[0]));
+    for (uint32_t i=0;i<n;++i) {
+        uint32_t k=(a[i]&BIKESHED_TASK_INDEX_MASK)-1u;
+        if (k>=cap) return 1;
+        uint64_t bit=1ULL<<(k&63u);
+        if (!b && (bits[k>>6]&bit)) return 1;
+        bits[k>>6]|=bit;
+    }
+    for (uint32_t i=0;i<m;++i) {
+        uint32_t k=(b[i]&BIKESHED_TASK_INDEX_MASK)-1u;
+        if (k>=cap || (bits[k>>6]&(1ULL<<(k&63u)))) return 1;
+    }
+    return 0;
+}
+
+static int SharesTaskSlot(const uint32_t *a, uint32_t n,
+                          const uint32_t *b, uint32_t m, uint32_t cap)
+{
+    /* The usual single-task call should not probe a 4 KiB stack page. */
+    if (n>8u && (!b || m>8u) && cap<=BIKESHED_MIN_UPGRADED_JOBS)
+        return LargeBatchOverlap(a,n,b,m,cap);
+    const uint32_t *other=b ? b : a;
+    for (uint32_t i=0;i<n;++i)
+        for (uint32_t j=0;j<(b ? m : i);++j)
+            if (a[i]==other[j]) return 1;
+    return 0;
+}
+
 static int __fastcall Detour_Bikeshed_AddDependencies(
     void* shed, uint32_t count, const uint32_t* ids, uint32_t dep_count, const uint32_t* dep_ids)
 {
@@ -469,26 +545,57 @@ static int __fastcall Detour_Bikeshed_AddDependencies(
 
     uint32_t max_tasks = 0u;
     BikeshedTask* tasks = NULL;
-    if (!BikeshedValidateAndGetMaxTasks(shed, &max_tasks, &tasks))
+    if (!BikeshedValidateAndGetMaxTasks(shed, &max_tasks, &tasks) ||
+        count>max_tasks || dep_count>max_tasks || count>UINT32_MAX/dep_count)
         return 0;
 
-    for (uint32_t i = 0u; i < count; ++i)
-    {
-        if (BikeshedResolveValidTaskFast(tasks, max_tasks, ids[i]) == NULL)
-        {
+    /* Native AddDependencies forms the cross product. A single shared
+     * full ID creates a self-edge, permanently consuming the task and
+     * blocking every parent. Refuse the transaction before the first
+     * link. */
+    for (uint32_t i=0;i<count;++i) {
+        if (!BikeshedResolveValidTaskFast(tasks,max_tasks,ids[i])) {
             InterlockedIncrement(&g_rejected_task_ids);
             return 0;
         }
     }
-    for (uint32_t j = 0u; j < dep_count; ++j)
-    {
-        if (BikeshedResolveValidTaskFast(tasks, max_tasks, dep_ids[j]) == NULL)
-        {
+    for (uint32_t j=0;j<dep_count;++j) {
+        uint32_t dep=dep_ids[j];
+        if (!BikeshedResolveValidTaskFast(tasks,max_tasks,dep)) {
             InterlockedIncrement(&g_rejected_task_ids);
             return 0;
         }
     }
-    return g_orig_add_dependencies(shed, count, ids, dep_count, dep_ids);
+    if (SharesTaskSlot(ids,count,dep_ids,dep_count,max_tasks)) {
+        InterlockedIncrement(&g_dependency_cycles);
+        return 0;
+    }
+    void *owner=NULL;
+    if (count!=1 || dep_count!=1 || max_tasks>BIKESHED_MIN_UPGRADED_JOBS ||
+        !(owner=ReadTaskManagerForShed(shed)))
+        return g_orig_add_dependencies(shed,count,ids,dep_count,dep_ids);
+
+    uint32_t parent=ids[0], child=dep_ids[0];
+    uint32_t p=(parent&BIKESHED_TASK_INDEX_MASK)-1u, c=(child&BIKESHED_TASK_INDEX_MASK)-1u;
+    if (p>=max_tasks || c>=max_tasks) return 0;
+    uint64_t reverse=((uint64_t)child<<32)|parent;
+    if (atomic_load_explicit(g_last_link+c,memory_order_acquire)==reverse &&
+        atomic_load_explicit(g_last_link+p,memory_order_acquire)==reverse) {
+        uint32_t pending=tasks[c].child_dep_count;
+        if (pending>1 && pending!=BIKESHED_READY_BIAS &&
+            tasks[c].task_id==child && tasks[p].task_id==parent) {
+            InterlockedIncrement(&g_reciprocal_cycles);
+            return 0;
+        }
+    }
+    int added=g_orig_add_dependencies(shed,count,ids,dep_count,dep_ids);
+    if (added && ReadTaskManagerForShed(shed)==owner && tasks[p].task_id==parent && tasks[c].task_id==child &&
+        tasks[p].child_dep_count>1 && tasks[c].child_dep_count) {
+        uint64_t edge=((uint64_t)parent<<32)|child;
+        atomic_store_explicit(g_last_link+p,edge,memory_order_release);
+        atomic_store_explicit(g_last_link+c,edge,memory_order_release);
+    }
+    return added;
 }
 
 static void __fastcall Detour_Bikeshed_ReadyTasks(void* shed, uint32_t count, const uint32_t* ids)
@@ -498,49 +605,45 @@ static void __fastcall Detour_Bikeshed_ReadyTasks(void* shed, uint32_t count, co
 
     uint32_t max_tasks = 0u;
     BikeshedTask* tasks = NULL;
-    if (!BikeshedValidateAndGetMaxTasks(shed, &max_tasks, &tasks))
-        return;
+    if (!BikeshedValidateAndGetMaxTasks(shed, &max_tasks, &tasks) || count>max_tasks) return;
 
-    int all_valid = 1;
-    for (uint32_t i = 0u; i < count; ++i)
-    {
-        if (BikeshedResolveValidTaskFast(tasks, max_tasks, ids[i]) == NULL)
-        {
-            all_valid = 0;
-            break;
+    /* ReadyTasks subtracts the initial dependency exactly once. Repeating
+     * that operation can strand a ready task. Preserve the single native
+     * batch for the normal, distinct-ID path. */
+    uint32_t i=0;
+    for (;i<count;++i) {
+        BikeshedTask *t=BikeshedResolveValidTaskFast(tasks,max_tasks,ids[i]);
+        if (!t || !t->child_dep_count || t->child_dep_count>=BIKESHED_READY_BIAS) break;
+    }
+    if (i==count && (count==1u || !SharesTaskSlot(ids,count,NULL,0,max_tasks)))
+        g_orig_ready_tasks(shed,count,ids);
+    else {
+        for (i=0;i<count;++i) {
+            uint32_t id=ids[i];
+            BikeshedTask *t=BikeshedResolveValidTask(shed,id);
+            if (t && t->child_dep_count && t->child_dep_count<BIKESHED_READY_BIAS)
+                g_orig_ready_tasks(shed,1u,&id);
+            else InterlockedIncrement(&g_rejected_task_ids);
         }
     }
-    if (all_valid)
-    {
-        g_orig_ready_tasks(shed, count, ids);
-        return;
-    }
-
-    for (uint32_t i = 0u; i < count; ++i)
-    {
-        uint32_t id = ids[i];
-        if (BikeshedResolveValidTask(shed, id) != NULL)
-        {
-            g_orig_ready_tasks(shed, 1u, &id);
-        }
-        else
-        {
-            InterlockedIncrement(&g_rejected_task_ids);
-        }
-    }
+    WakeStalledWorkers(shed,max_tasks);
 }
 
 static uint8_t __fastcall Detour_TaskManager_IsTaskComplete(void* tm, uint32_t task_id)
 {
     if (tm == NULL) return 1u;
-    void* shed = *(void* const*)((uintptr_t)tm + 0xF8u);
-    if (BikeshedResolveValidTask(shed, task_id) == NULL)
-    {
+    void* shed=*(void* const*)((uintptr_t)tm+0xF8u);
+    uint32_t cap=0;
+    BikeshedTask *tasks=NULL;
+    if (!BikeshedValidateAndGetMaxTasks(shed,&cap,&tasks) ||
+        !BikeshedResolveValidTaskFast(tasks,cap,task_id)) {
         if (task_id == BIKESHED_INVALID_TASK_ID || task_id == 0u)
             InterlockedIncrement(&g_rejected_task_ids);
         return 1u;
     }
-    return g_orig_is_task_complete(tm, task_id);
+    uint8_t done=g_orig_is_task_complete(tm,task_id);
+    if (!done && ReadTaskManagerForShed(shed)==tm) WakeStalledWorkers(shed,cap);
+    return done;
 }
 
 static void* __fastcall Detour_TaskManager_Init(
@@ -745,6 +848,39 @@ static void FormatCodeAddress(uintptr_t addr, char* out, size_t cap)
     snprintf(out, cap, "0x%" PRIxPTR, addr);
 }
 
+/* The watchdog has no engine lifetime guarantee. Read copies only,
+ * after resuming the sampled thread, and discard a torn owner. Neither
+ * the list head nor its ABA tag is a count of free slots. */
+static int SnapshotBikeshed(char *msg, size_t size)
+{
+    if (g_bikeshed_guard_installed!=1 || !g_tm_singleton_addr) return 0;
+    HANDLE proc=GetCurrentProcess();
+    uintptr_t tm=0, check=0, shed=0;
+    uintptr_t header[0x170u/sizeof(uintptr_t)];
+    int32_t active=0;
+    uint32_t cap=0, mask=0;
+    if (!ReadProcessMemory(proc,(void*)g_tm_singleton_addr,&tm,sizeof(tm),NULL) || !tm ||
+        !ReadProcessMemory(proc,(void*)(tm+0xF4u),&active,sizeof(active),NULL) ||
+        !ReadProcessMemory(proc,(void*)(tm+0xF8u),&shed,sizeof(shed),NULL) || !shed ||
+        !ReadProcessMemory(proc,(void*)shed,header,sizeof(header),NULL) ||
+        !BikeshedValidateAndGetMaxTasks(header,&cap,NULL)) return 0;
+    uintptr_t heads=header[0x140u/sizeof(uintptr_t)], end=header[0x148u/sizeof(uintptr_t)];
+    uint32_t ready[21u*16u];
+    if (end-heads<sizeof(ready) ||
+        !ReadProcessMemory(proc,(void*)heads,ready,sizeof(ready),NULL)) return 0;
+    for (uint32_t i=0;i<21u;++i)
+        if (ready[16u*i]&BIKESHED_TASK_INDEX_MASK) mask|=1u<<i;
+    if (!ReadProcessMemory(proc,(void*)g_tm_singleton_addr,&check,sizeof(check),NULL) || check!=tm ||
+        !ReadProcessMemory(proc,(void*)(tm+0xF8u),&check,sizeof(check),NULL) || check!=shed) return 0;
+    snprintf(msg,size,"BIKESHED_STALL: cap=%u free_head=%u dep_head=%u ready_mask=0x%X workers=%d "
+             "waiters=%ld wakes=%ld rescues=%ld timeouts=%ld self_edges=%ld rejected=%ld reciprocal=%ld",
+             cap,(uint32_t)header[0x40u/sizeof(uintptr_t)]&BIKESHED_TASK_INDEX_MASK,
+             (uint32_t)header[0x80u/sizeof(uintptr_t)]&BIKESHED_TASK_INDEX_MASK,
+             mask,active,g_pool_waiters,g_pressure_wakes,g_pool_rescues,g_pool_timeouts,
+             g_dependency_cycles,g_rejected_task_ids,g_reciprocal_cycles);
+    return 1;
+}
+
 static void SampleMainThreadStall(DWORD tid, ULONGLONG gap_ms, LONG state)
 {
     if (tid == 0u || tid == GetCurrentThreadId()) return;
@@ -832,6 +968,7 @@ static void SampleMainThreadStall(DWORD tid, ULONGLONG gap_ms, LONG state)
 
     InterlockedIncrement(&g_stall_samples_taken);
     char msg[640];
+    if ((state==HF_STATE_MISSION || state==HF_STATE_PREPARE_SHIP) && SnapshotBikeshed(msg,sizeof(msg))) LogBoth(msg);
     snprintf(msg, sizeof(msg),
              "MAIN_THREAD_STALL_SAMPLE: gap_ms=%lu state=%ld tid=%lu rip=%s stack=%s",
              (unsigned long)gap_ms, (long)state, (unsigned long)tid, rip_buf, stack_buf);
@@ -1342,8 +1479,8 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
         }
     }
     InterlockedExchange(&enabled, 1);
-    Record("loaded v0.3.3: Bikeshed task pool guard armed for GAME_LOADED; monitoring quit binding, WM_CLOSE, window destruction, and 3s stalls");
-    hf->log(mod, "clean exit 0.3.3 loaded; Bikeshed pool guard armed for HF_EVENT_GAME_LOADED + shutdown watchdog & 3s stall sampler active");
+    Record("loaded v0.3.4: Bikeshed task pool guard armed for GAME_LOADED; monitoring quit binding, WM_CLOSE, window destruction, and 3s stalls");
+    hf->log(mod, "clean exit 0.3.4 loaded; Bikeshed pool guard armed for HF_EVENT_GAME_LOADED + shutdown watchdog & 3s stall sampler active");
     return 0;
 
 failed:

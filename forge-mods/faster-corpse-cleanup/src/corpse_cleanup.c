@@ -13,7 +13,7 @@
 #include "clonedivers_host_options.h"
 
 #define CC_BUILD "25480438"
-#define CC_VERSION "1.0.6-clonedivers.20"
+#define CC_VERSION "1.0.6-clonedivers.21"
 #define CC_DEFAULT_ENDPOINT 120
 #define CC_DEFAULT_NATURAL_DECAY_S 15
 #define CC_THEATER_NATURAL_DECAY_S 20.0f
@@ -174,6 +174,34 @@ static int cc_take_reload(void){return InterlockedExchange(&dirty,0)!=0;}
 static int cc_stopped(void){return InterlockedCompareExchange(&stopped,0,0)!=0;}
 static int cc_in_mission_now(void)
 {return hf&&hf->game_state&&self&&hf->game_state(self)==HF_STATE_MISSION;}
+
+/* HF_STATE_MISSION includes the elimination screen. Read the SDK's GameMode
+ * and PlayerManager independently of the optional spatial/visibility scan.
+ * Missing world, unspawned squad or a lost player table can't authorize work. */
+#define CC_PLAYERS_RVA 0x3326468u
+#define CC_PLAYER_LIFE_SPAWNED 3u
+static int cc_mission_ended,cc_player_change;
+static HfFn_ChangeState cc_change_state_original;
+static volatile LONG cc_changing_state;
+static int cc_live_world(uintptr_t game)
+{
+    uintptr_t mode=0,mission=0,pm=0;
+    uint32_t active=0,count=0;
+    if(!game||cc_stopped()||cc_changing_state||cc_mission_ended||cc_player_change||
+       hf->read(game+0x33266A0u,&mode,sizeof mode)||!mode||
+       hf->read(mode+8u,&active,4)||active!=1u||
+       hf->read(mode+0x38u,&mission,sizeof mission)||!mission||
+       hf->read(game+CC_PLAYERS_RVA,&pm,sizeof pm)||!pm||
+       hf->read(pm+0x84u,&count,4)||!count||count>4u)return 0;
+    for(unsigned i=0;i<count;++i)
+    {
+        uint32_t life,net;
+        if(!hf->read(pm+0x2E0u+0x38u*i,&life,4)&&life==CC_PLAYER_LIFE_SPAWNED&&
+           !hf->read(pm+0x3A8u+0x20u*i,&net,4)&&net!=0x7FFFu&&net!=UINT32_MAX)
+            return !cc_stopped()&&!cc_mission_ended&&!cc_player_change;
+    }
+    return 0;
+}
 static int cc_cleanup_enabled(void)
 {
     return config.enabled&&cc_effective_decay_seconds()<(float)CC_DEFAULT_ENDPOINT&&
@@ -191,6 +219,34 @@ static int cc_any_held(void)
 enum { CC_DISPATCH_INITIALIZING, CC_DISPATCH_PUBLISHED, CC_DISPATCH_STOPPED };
 static volatile LONG cc_dispatch_publication;
 #include "factory_cleanup.h"
+
+/* The old state exits before HF_ON_MISSION_END can see the new state.
+ * Stop the current batch here. Leave memory retirement to the next tick. */
+static void cc_change_state(void *game,uint32_t next,void *data)
+{
+    InterlockedIncrement(&cc_changing_state);
+    if(!cc_stopped()&&(factory_in_mission||next==HF_STATE_MISSION))
+    {
+        cc_mission_ended=next!=HF_STATE_MISSION;
+        cc_player_change=1;
+        pending_state=-1;
+    }
+    cc_change_state_original(game,next,data);
+    InterlockedDecrement(&cc_changing_state);
+}
+
+/* Events and the factory hook run on the game thread. Don't reclaim a
+ * candidate's storage under a nested native call. Its batch stops here. */
+static void cc_mission_event(HfMod *mod,const HfEventInfo *event,void *user)
+{
+    (void)mod;(void)user;
+    if(!event||cc_stopped())return;
+    if(event->kind!=HF_ON_PLAYER_DOWN)cc_mission_ended=event->kind==HF_ON_MISSION_END;
+    cc_player_change=1;
+    pending_state=-1;
+    removal_budget=0;
+    factory_credit=0;
+}
 
 static float cc_configured_decay_for_log(const CdHostOptions *ho)
 {
@@ -439,7 +495,8 @@ static void cc_apply(unsigned index)
     if(!memcmp(&live,&want,sizeof live)){edit->held=on;edit->expected=want;edit->settled=1;return;}
     /* Retain both possible outcomes until read-back resolves a failed write
      * or read. Never recapture our edited delay as the native baseline. */
-    if(cc_stopped())return;
+    if(cc_stopped()||cc_changing_state||cc_mission_ended||cc_player_change||
+       (on&&(!cc_live_world(factory_game)||!cc_in_mission_now()||!cc_is_host_or_solo())))return;
     edit->attempted=want;edit->pending=1;
     int failed=hf->write(at+offsetof(CcDecay,minimum),&want.minimum,2*sizeof(float));
     CcDecay after;if(cc_stopped()||!cc_read(at,&after))return;
@@ -467,11 +524,35 @@ static void cc_restore_all_now(void)
 static void cc_tick(HfMod *mod,float dt,void *user)
 {
     (void)mod;(void)dt;(void)user;
-    if(cc_stopped())return;
+    if(cc_stopped()||cc_changing_state)return;
     InterlockedExchange(&factory_thread,(LONG)GetCurrentThreadId());
     if(InterlockedCompareExchange(&factory_load_pending,0,0))cc_factory_consume_loaded();
     if(cc_stopped())return;
+    if(factory_observing)return; /* Never reset a row under a nested native callback. */
+    if(cc_player_change)
+    {
+        /* A direct retry can deliver END and START between ticks with
+         * identical backing addresses, without ever exposing ship state. */
+        cc_player_change=0;
+        cc_clear_factory_lives();
+        factory_in_mission=0;
+        factory_credit=0;
+        removal_budget=0;
+    }
     uint32_t state=hf->game_state(self);int mission=state==HF_STATE_MISSION;
+    if(!mission)cc_mission_ended=0;
+    if((mission&&!cc_live_world(factory_game))||state==HF_STATE_PREPARE_SHIP)
+    {
+        if(factory_in_mission)
+        {
+            factory_in_mission=0;
+            cc_clear_factory_lives();
+            hf->log(self,"CC_QUIESCE: state=%u end=%d",state,cc_mission_ended);
+        }
+        factory_credit=0;
+        removal_budget=0;
+        return; /* defer restoring owned templates until the transition finishes */
+    }
     if(!mission&&factory_in_mission)
     {
         factory_in_mission=0;
@@ -620,7 +701,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi *api,HfMod *mod)
     if(!api||!mod||api->version<16||api->size<offsetof(HfApi,code_matches)+sizeof api->code_matches||
        !api->log||!api->build_id||!api->mod_folder||!api->component_record||!api->read||!api->write||
        !api->on||!api->on_game_thread||!api->hook||!api->code_matches||!api->module_base||
-       !api->game_state||!api->session)return 1;
+       !api->game_state||!api->session||!api->subscribe)return 1;
     if(InterlockedCompareExchange(&cc_init_once,1,0))return 0;
     hf=api;self=mod;
     const char *build=api->build_id();
@@ -639,6 +720,10 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi *api,HfMod *mod)
        api->on(mod,HF_EVENT_SESSION_END,cc_session_end,NULL))
     {cc_dispatch_inactive("event-failed",HFD_REFUSED);return 0;}
     if(cc_stopped())return 0;
+    if(!api->subscribe(mod,HF_ON_MISSION_END,cc_mission_event,NULL,100)||
+       !api->subscribe(mod,HF_ON_MISSION_START,cc_mission_event,NULL,100)||
+       !api->subscribe(mod,HF_ON_PLAYER_DOWN,cc_mission_event,NULL,100))
+    {cc_dispatch_inactive("mission-events",HFD_REFUSED);return 0;}
     hf->log(self,"INIT Faster Corpse Cleanup " CC_VERSION "; build " CC_BUILD " sdk=16; host_gated=1 enabled=%d effective_delay=%.2fs explicit_delay=%d standard_delay=%d turbo=%d extra_cleanup=%d",
         config.enabled,cc_configured_decay_for_log(g_host_opts_loaded?&g_last_host_opts:NULL),g_corpse_explicit_delay,config.seconds,g_corpse_turbo_reaper,config.extra_cleanup);
     if(cc_stopped())return 0;
@@ -651,6 +736,11 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi *api,HfMod *mod)
      * no optional observer, and a stopped publication is never reopened. */
     if(InterlockedCompareExchange(&cc_dispatch_publication,
         CC_DISPATCH_PUBLISHED,CC_DISPATCH_INITIALIZING)==CC_DISPATCH_INITIALIZING&&!cc_stopped())
+    {
+        if(api->size<offsetof(HfApi,hook_function)+sizeof api->hook_function||!api->hook_function||
+           hf_hook_ChangeState(mod,cc_change_state,&cc_change_state_original,100))
+            api->log(mod,"CC_TRANSITION: ChangeState unavailable, using mission events and world checks");
         cc_kill_observer_start(api,mod);
+    }
     return 0;
 }

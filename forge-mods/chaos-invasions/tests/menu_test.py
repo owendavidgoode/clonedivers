@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Exercise the shipped Chaos 0.5.51 Lua bridge with the standalone LuaJIT DLL (zero game launch)."""
+"""Exercise the shipped Chaos 0.5.100 Lua bridge with the standalone LuaJIT DLL (zero game launch)."""
 from __future__ import annotations
 
 import ctypes
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 LAB_DLL = Path('D:/ClaudeWork/clonedivers-lab/hang-integration-reviewed-astra/inputs/lua-vm/lua51.dll')
-DLL = LAB_DLL if LAB_DLL.exists() else Path('D:/HellForge/game/bin/lua51.dll')
+DLL = (Path(os.environ['CHAOS_LUA51_PATH']) if os.environ.get('CHAOS_LUA51_PATH')
+       else LAB_DLL if LAB_DLL.exists() else Path('D:/HellForge/game/bin/lua51.dll'))
 
 
 def main() -> int:
@@ -248,10 +250,13 @@ e.stingray.LineObject={
             assert(c[2]==0 and c[3]==0 and c[4]==0 and a[3]==-5000 and b[3]==-5000)
             l.count=l.count+1;l.hide=true;return
         end
-        assert(c[1]==255);l.hide=false
-        if b[3]-a[3]>170 and l.count%25==0 then
+        assert(c[1]==255 or c[1]==210);l.hide=false
+        if l.count%25==0 then
+            assert(c[1]==255 and b[3]-a[3]>=86 and b[3]-a[3]<=90 and a[1]==b[1] and a[2]==b[2])
             if c[2]>c[4] then markers.red=markers.red+1;markers.rxyz=a
             else markers.blue=markers.blue+1;markers.bxyz=a end
+        else
+            assert(c[1]==210 and math.abs(b[3]-a[3])<=44.001)
         end
         l.count=l.count+1
     end,
@@ -841,6 +846,72 @@ do
     idle(10)
     check(attempts==5 and markers.freed==freed+5 and stale_touches==0)
 end
+-- Standalone Empire and native Venator providers. Observe existing
+-- units only. Only an accepted, current-hull pulse can draw a streak.
+do
+    text=text:gsub('session=%d+','session=123')
+    allow_sortie_io,allow_skybox_io=true,true
+    for _,kind in ipairs({'isd','venator'}) do
+        local t=env()
+        t.ModOptionsMenu=nil
+        local shutdowns=0
+        t.shutdown=function() shutdowns=shutdowns+1 end
+        local u={alive=true}
+        local lit,cleared,tip,last_z,scans=0,0,0,math.huge,0
+        local vec=setmetatable({x=function(p)return p[1]end,y=function(p)return p[2]end,z=function(p)return p[3]end},
+                               {__call=function(_,x,y,z)return {x,y,z}end})
+        t.stingray={Vector3=vec,Color=function(...)return {...}end,Quaternion={},
+            IdString64={from_hex=function(h)return {h}end},
+            Application={worlds=function()return {'surface'}end,main_world=function()return 'surface' end},
+            World={units_by_resource=function(w,h)
+                check(w=='surface' and (h[1]=='7dcb6f44af36ada1' or h[1]=='0c6567f9e37920e1'))
+                scans=scans+1
+                return {u,u}
+            end,create_line_object=function(w,through)check(w=='surface' and not through)return {}end,
+            destroy_line_object=function()end},
+            Unit={alive=function(a)return a.alive end,num_scene_graph_items=function()return 1 end,
+                  world_position=function(a,node)check(a==u and node==1)return vec(700,300,910)end},
+            LineObject={reset=function(l)l.n=0 end,add_line=function(l,c,a,b)
+                if c[1]==0 then l.hidden=true return end
+                l.n=l.n+1
+                if l.n==1 then
+                    check(a[3]<=last_z and a[3]>=10 and b[3]>=a[3] and b[3]-a[3]<25)
+                    check(math.abs((a[1]-100)*1.5-(a[3]-10))<0.001)
+                    last_z=a[3]
+                    if a[3]==10 then tip=tip+1 end
+                else
+                    check(c[1]==235 and ((kind=='isd' and c[3]>c[4]) or (kind=='venator' and c[4]>c[3])))
+                end
+            end,dispatch=function(w,l)
+                if l.hidden then cleared=cleared+1 else check(l.n==5) lit=lit+1 end
+            end}}
+        local function tick(n)for _=1,n do t.update(1/60) end end
+        local body='session=123\nstate=4\nhulls='..kind..'\n'
+        sortie_text=body
+        local f=assert(loadstring(SOURCE,'native-hulls'))
+        setfenv(f,t);f()
+        tick(8)
+        check(skybox_text:find('generation=1\nf=700.00,300.00,910.00,'..kind..',1\ncomplete=1\n',1,true))
+        check(scans==2 and lit==0)
+        sortie_text=body..'o=1,2,1,100,200,10\n'
+        tick(10)
+        check(lit==0)
+        sortie_text=body..'o=2,1,1,100,200,10\n'
+        tick(16)
+        check(lit>=4 and lit<=6 and tip>0 and cleared>0)
+        local seen=lit
+        sortie_text=body
+        tick(8)
+        sortie_text=body..'o=2,1,1,100,200,10\n'
+        tick(8)
+        u.alive=false
+        sortie_text=body..'o=3,1,1,100,200,10\n'
+        tick(80)
+        check(lit==seen and skybox_text=='session=123\n')
+        t.shutdown()
+        check(shutdowns==1)
+    end
+end
 return checks
 '''
     program = 'local SOURCE=' + json.dumps(source) + '\n' + harness
@@ -865,7 +936,7 @@ return checks
     proof = {
         'passed': True,
         'checks': count,
-        'version': '0.5.99',
+        'version': '0.5.100',
         'runtime': str(DLL),
         'runtime_sha256': hashlib.sha256(DLL.read_bytes()).hexdigest(),
         'source_sha256': hashlib.sha256(source.encode()).hexdigest(),
@@ -873,7 +944,7 @@ return checks
         'game_launched': False,
     }
     (out_dir / 'menu-tests.json').write_text(json.dumps(proof, indent=2) + '\n', encoding='utf-8')
-    print(f'PASS {count} LuaJIT menu checks (0.5.99); mocked IO; no game launch')
+    print(f'PASS {count} LuaJIT menu checks (0.5.100); mocked IO; no game launch')
     return 0
 
 

@@ -36,6 +36,16 @@ static uint32_t g_last_removed_entity = 0;
 /* Optional mock PlayerManager + TransformManager arena for Pass 2 spatial tests */
 static int g_mock_spatial_enabled = 0;
 static uint8_t g_fake_player_mgr[0x500];
+static uint32_t g_life=3,g_active_mode=1,g_player_count=1,g_net=123;
+static int g_player_read_error;
+static HfListener g_events[HF_ON_KILL+1];
+static int mock_subscribe(HfMod* mod,uint32_t kind,HfListener listener,void* user,int32_t priority)
+{
+    (void)mod;(void)user;(void)priority;
+    if(kind>HF_ON_KILL)return 0;
+    g_events[kind]=listener;
+    return 1;
+}
 static uint8_t g_fake_transform_mgr[0x100];
 static uint32_t g_fake_tm_buckets[512][2];
 static uint8_t g_fake_tm_records[256 * 0x308];
@@ -127,6 +137,19 @@ static unsigned demote_pending_read, session_calls;
 static int mock_read(uintptr_t at, void* out, size_t n)
 {
     ++journal_reads;
+    const uintptr_t mode=0x100000u,pm=0x200000u;
+    if(at==g_fake_game_base+0x33266A0u&&n==8){memcpy(out,&mode,n);return 0;}
+    if(at==mode+8u&&n==4){memcpy(out,&g_active_mode,n);return 0;}
+    if(at==mode+0x38u&&n==8){memcpy(out,&mode,n);return 0;}
+    /* Per-slot lifecycle data is independent of any camera transform. */
+    if(!g_mock_spatial_enabled){
+        if(at==g_fake_game_base+CC_PLAYERS_RVA&&n==8){memcpy(out,&pm,n);return g_player_read_error;}
+        if(at==pm+0x84u&&n==4){memcpy(out,&g_player_count,n);return 0;}
+        if(at==pm+0x2e0u&&n==4){memcpy(out,&g_life,n);return 0;}
+        if(at==pm+0x3a8u&&n==4){memcpy(out,&g_net,n);return 0;}
+        if(at==pm+0x318u&&n==4){uint32_t second=3;memcpy(out,&second,n);return 0;}
+        if(at==pm+0x3c8u&&n==4){uint32_t peer=321;memcpy(out,&peer,n);return 0;}
+    }
     if (demote_pending_read && at == (uintptr_t)g_fake_registry + 0xF3EF20u &&
         !--demote_pending_read) g_mock_role = HF_SESSION_JOINER;
     if (g_mock_fail_em_bulk_snapshot && (n == 2048u * 24u || n == 4096u * 24u)) {
@@ -286,6 +309,28 @@ static void noop_queue_update(uintptr_t q, float dt)
     (void)q; (void)dt;
 }
 
+static HfFn_ChangeState transition;
+static int transitions;
+static void enter_state(void *game,uint32_t next,void *data)
+{
+    CHECK(game==&g_mock_state&&next==HF_STATE_PREPARE_SHIP&&data==g_fake_queue,"ChangeState forwards arguments");
+    ++transitions;
+    unsigned before=g_terminal_forwards;
+    CHECK(!cc_live_world(factory_game)&&cc_changing_state,"stopped before the old mission exits");
+    cc_tick(self,0.25f,NULL);
+    cc_factory_update((uintptr_t)g_fake_queue,.25f);
+    CHECK(g_terminal_forwards==before+1&&cc_player_change&&cc_mission_ended,"only native queue callback runs");
+    g_mock_state=next;
+}
+static int mock_mapped_hook(HfMod *mod,const char *name,void *detour,void **original,int32_t priority)
+{
+    (void)mod;
+    if(strcmp(name,"ChangeState")||priority!=100)return 1;
+    transition=(HfFn_ChangeState)detour;
+    *original=(void*)enter_state;
+    return 0;
+}
+
 static int mock_hook(HfMod* m, uintptr_t target, void* detour, void** orig)
 {
     (void)m; (void)target; (void)detour;
@@ -438,6 +483,13 @@ static void ship_during_request(void)
     g_remove_side_effect=NULL;
     g_mock_state=HF_STATE_SHIP;
 }
+static void wipe_during_request(void)
+{
+    g_remove_side_effect=NULL;
+    g_life=2;
+    HfEventInfo down={sizeof down,HF_ON_PLAYER_DOWN,1};
+    g_events[down.kind](self,&down,NULL);
+}
 static void join_during_request(void)
 {
     g_remove_side_effect=NULL;
@@ -538,10 +590,12 @@ int main(int argc, char** argv)
     api.on = mock_on;
     api.on_game_thread = mock_on_game_thread;
     api.hook = mock_hook;
+    api.hook_function = mock_mapped_hook;
     api.code_matches = mock_code_matches;
     api.module_base = mock_module_base;
     api.game_state = mock_game_state;
     api.session = mock_session;
+    api.subscribe = mock_subscribe;
 
     const HfApi* api_ptr = &api;
     HfMod* fake_mod = (HfMod*)&api_ptr;
@@ -589,6 +643,8 @@ int main(int argc, char** argv)
         CHECK(g_terminal_hooks==1,"published replay consumed exactly once");
     }else g_on_loaded_cb(fake_mod, HF_EVENT_GAME_LOADED, NULL);
     CHECK(original_queue_update != NULL, "factory lifecycle hook installed");
+    CHECK(g_events[HF_ON_PLAYER_DOWN]&&g_events[HF_ON_MISSION_END]&&g_events[HF_ON_MISSION_START],
+          "lifecycle subscriptions armed");
 
     InterlockedExchange(&cc_kill_active,1);g_remove_emits_kill=1;
     setup_corpse_in_queue(0x101u, 0x202u, 2u, 1u);
@@ -610,6 +666,19 @@ int main(int argc, char** argv)
 
     /* 4. Promote to HF_SESSION_HOST -> applies HealthComponentData write (15.0s default) AND phase-2 entity removal! */
     g_mock_role = HF_SESSION_HOST;
+    g_life=2;
+    run_all_target_sweeps(160);
+    CHECK(!g_mock_write_calls&&!g_mock_remove_calls&&!factory_in_mission,"state 4 elimination suppresses all new writes");
+    g_player_count=2;
+    CHECK(cc_live_world(factory_game),"one surviving co-op player keeps cleanup available");
+    g_player_count=1;g_life=3;
+    g_player_read_error=1;
+    CHECK(!cc_live_world(factory_game),"unknown lifecycle fails closed");
+    g_player_read_error=0;g_active_mode=0;
+    CHECK(!cc_live_world(factory_game),"lost mission mode stops a stale state 4");
+    g_active_mode=1;g_net=0x7fffu;
+    CHECK(!cc_live_world(factory_game),"no avatar during extraction");
+    g_net=123;
     run_all_target_sweeps((int)CC_COUNT(cc_targets) + 4);
     CcDecay current_decay;
     memcpy(&current_decay, g_health_record + CC_DECAY_OFFSET, sizeof current_decay);
@@ -617,6 +686,11 @@ int main(int argc, char** argv)
     CHECK(current_decay.minimum == (float)CC_DEFAULT_NATURAL_DECAY_S &&
           current_decay.maximum == (float)CC_DEFAULT_NATURAL_DECAY_S, "decay set to 15.0s natural default");
     CHECK(edits[0].held == 1, "edit[0] marked held on host");
+    CHECK(transition==cc_change_state,"mapped state guard installed");
+    transition(&g_mock_state,HF_STATE_PREPARE_SHIP,g_fake_queue);
+    cc_tick(self,0.25f,NULL);
+    CHECK(transitions==1&&!cc_changing_state&&!factory_in_mission&&edits[0].held&&
+          g_mock_write_calls==1&&!g_mock_remove_calls,"no writes or removals during old state exit");
     {
         g_mock_state = HF_STATE_SHIP;
         cc_tick(self, 0.016f, NULL);
@@ -923,6 +997,41 @@ int main(int argc, char** argv)
             CHECK(g_mock_remove_calls==before+4u,
                   "RAPID freshly settled owners remain eligible after return");
         }
+
+        before=g_mock_remove_calls;
+        g_remove_side_effect=wipe_during_request;
+        cc_factory_update((uintptr_t)g_fake_queue,1.f);
+        CHECK(g_mock_remove_calls==before+1u&&cc_next_life(0)==CC_MAX_LIVES&&!factory_credit,
+              "player down inside a removal discards the other three and clears ages");
+        unsigned held_writes=g_mock_write_calls;
+        before=g_mock_remove_calls;
+        for(int i=0;i<10;i++){cc_tick(self,.1f,NULL);cc_factory_update((uintptr_t)g_fake_queue,1.f);}
+        CHECK(!factory_in_mission&&g_mock_remove_calls==before&&held_writes==g_mock_write_calls,
+              "wipe retains no active cleanup even while state remains mission");
+        HfEventInfo boundary={sizeof boundary,HF_ON_MISSION_END,2};
+        g_events[boundary.kind](self,&boundary,NULL);
+        g_life=3;
+        cc_tick(self,.1f,NULL);
+        CHECK(!factory_in_mission,"an old avatar cannot reopen the retired epoch");
+        boundary.kind=HF_ON_MISSION_START;
+        g_events[boundary.kind](self,&boundary,NULL);
+        cc_tick(self,.1f,NULL);
+        cc_factory_update((uintptr_t)g_fake_queue,1.f);
+        CHECK(factory_in_mission&&g_mock_remove_calls==before,"new mission restarts settling from zero");
+        cc_factory_update((uintptr_t)g_fake_queue,1.f);
+        CHECK(g_mock_remove_calls==before+4u,"newly settled rows can be reaped after a wipe");
+        before=g_mock_remove_calls;
+        boundary.kind=HF_ON_MISSION_END;
+        g_events[boundary.kind](self,&boundary,NULL);
+        boundary.kind=HF_ON_MISSION_START;
+        g_events[boundary.kind](self,&boundary,NULL);
+        cc_tick(self,.1f,NULL);
+        CHECK(factory_in_mission&&cc_next_life(0)==CC_MAX_LIVES&&!factory_credit,
+              "same-frame retry drops age, identity, and queued removal credit");
+        cc_factory_update((uintptr_t)g_fake_queue,1.f);
+        CHECK(g_mock_remove_calls==before,"retry cannot inherit settled corpses");
+        cc_factory_update((uintptr_t)g_fake_queue,1.f);
+        CHECK(g_mock_remove_calls==before+4,"retry requires two fresh observations");
 
         g_mock_role = HF_SESSION_HOST;
         before = g_mock_remove_calls;

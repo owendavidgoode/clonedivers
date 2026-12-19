@@ -71,7 +71,7 @@ int main(void)
     d.text_width=CaptionWidth;
     HfInput input = {0};
     assert(registered.draw(NULL, &d, &input, 0.016f) == 1);
-    assert(shows == 2 && texts == 2);
+    assert(shows == 1 && texts == 2); /* Persistent, silent HUD */
     assert(measurements==2 && backplates==2);
     assert(strcmp(rendered[0], "STRATAGEM INBOUND: Eagle 500kg Bomb") == 0);
     assert(strcmp(rendered[1], "ENEMY STRATAGEM INBOUND: Orbital barrage") == 0);
@@ -102,22 +102,24 @@ int main(void)
     assert(ChaosAirNoticeReceive(&api, NULL, &event, 77u) == 1 && g_air_notice_recv_sequence == 1u);
     assert(!strcmp(g_air_notice_text[1], "ENEMY STRATAGEM INBOUND: Orbital barrage"));
     int show_before = shows;
-    assert(ChaosAirNoticeReceive(&api, NULL, &event, 77u) == 1 && shows == show_before); /* duplicate */
+    assert(shows==1);
+    g_air_notice_until[1]=0; /* rejected packets cannot refresh the caption */
+    assert(ChaosAirNoticeReceive(&api, NULL, &event, 77u) == 1 && shows == show_before && !g_air_notice_until[1]); /* duplicate */
     event.from = 999u; sent.sequence = 2u; memcpy(event.data, &sent, sizeof sent);
-    assert(ChaosAirNoticeReceive(&api, NULL, &event, 77u) == 1 && shows == show_before); /* forged sender */
+    assert(ChaosAirNoticeReceive(&api, NULL, &event, 77u) == 1 && shows == show_before && !g_air_notice_until[1]); /* forged sender */
     event.from = 123u;
-    assert(ChaosAirNoticeReceive(&api, NULL, &event, 78u) == 1 && shows == show_before); /* stale mission */
+    assert(ChaosAirNoticeReceive(&api, NULL, &event, 78u) == 1 && shows == show_before && !g_air_notice_until[1]); /* stale mission */
     sent.ttl_ms = 2501u; memcpy(event.data, &sent, sizeof sent);
-    assert(ChaosAirNoticeReceive(&api, NULL, &event, 77u) == 1 && shows == show_before);
+    assert(ChaosAirNoticeReceive(&api, NULL, &event, 77u) == 1 && shows == show_before && !g_air_notice_until[1]);
     sent.ttl_ms = 2500u; sent.kind = 255u; memcpy(event.data, &sent, sizeof sent);
-    assert(ChaosAirNoticeReceive(&api, NULL, &event, 77u) == 1 && shows == show_before);
+    assert(ChaosAirNoticeReceive(&api, NULL, &event, 77u) == 1 && shows == show_before && !g_air_notice_until[1]);
     sent.kind = 0u; sent.sequence = 1u; sent.epoch = 2u; local_user.host_peer = event.from = 456u;
     local_epoch = 1000u; /* Divergent local migration counter exceeds the new host's epoch. */
     assert(!ChaosAirNoticeAdoptHostEpoch(&api, NULL, 123u, 78u, &local_epoch) && local_epoch == 1000u);
     assert(ChaosAirNoticeAdoptHostEpoch(&api, NULL, 456u, 2u, &local_epoch) && local_epoch == 2u);
     assert(!ChaosAirNoticeAdoptHostEpoch(&api, NULL, 456u, 1u, &local_epoch) && local_epoch == 2u);
     memcpy(event.data, &sent, sizeof sent);
-    assert(ChaosAirNoticeReceive(&api, NULL, &event, local_epoch) == 1 && shows == show_before + 1 && g_air_notice_recv_host == 456u);
+    assert(ChaosAirNoticeReceive(&api, NULL, &event, local_epoch) == 1 && shows == show_before && g_air_notice_recv_host == 456u && g_air_notice_recv_sequence==1u && g_air_notice_until[1]>0);
     role=HF_SESSION_HOST;
     ChaosAirNoticeCancel(&api,NULL,1,1,2);
     assert(sent.kind==10 && sent.sequence==1 && sent.ttl_ms==0);

@@ -126,15 +126,21 @@ static void ChaosAirNotice(const HfApi* api, HfMod* mod, int enemy, const char* 
              enemy ? "ENEMY STRATAGEM" : "STRATAGEM", name);
     g_air_notice_until[side] = GetTickCount64() + 2500u;
     ReleaseSRWLockExclusive(&g_air_notice_lock);
-    if (g_air_notice_screen > 0 && api && api->screen_show) api->screen_show(mod, g_air_notice_screen, 1);
+    (void)api; (void)mod; /* Text update only. No UI-open or audio event per inbound. */
 }
-static void ChaosAirNoticeClear(void)
+/* Keep the receipt sequence across a wipe so a delayed BEGIN cannot
+ * resurrect the warning after a player reinforces. */
+static void ChaosAirNoticeHide(void)
 {
-    ChaosAirTerminalClear();
     AcquireSRWLockExclusive(&g_air_notice_lock);
     memset(g_air_notice_until, 0, sizeof g_air_notice_until);
     memset(g_air_notice_current, 0, sizeof g_air_notice_current);
     ReleaseSRWLockExclusive(&g_air_notice_lock);
+}
+static void ChaosAirNoticeClear(void)
+{
+    ChaosAirTerminalClear();
+    ChaosAirNoticeHide();
     g_air_notice_send_sequence = g_air_notice_recv_sequence = 0;
     g_air_notice_recv_host = 0;
     g_air_notice_recv_epoch = 0;
@@ -307,4 +313,5 @@ static void ChaosAirNoticeInit(const HfApi* api, HfMod* mod)
         !api->add_screen || !api->screen_show) return;
     HfScreen s = {0}; s.size = sizeof s; s.name = "Chaos stratagem inbound"; s.draw = ChaosAirNoticeDraw;
     g_air_notice_screen = api->add_screen(mod, &s);
+    if (g_air_notice_screen>0) api->screen_show(mod,g_air_notice_screen,1);
 }

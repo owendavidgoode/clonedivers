@@ -14,10 +14,9 @@ import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-MIXING = Path('D:/ClaudeWork/mixing')
-VERSION = '0.5.99'
+VERSION = '0.5.100'
 ZIP = ROOT / f'dist/chaos-invasions-{VERSION}.zip'
-REFERENCE = MIXING / 'heavy-seaf-src/heavy-seaf-presence'
+REFERENCE = ROOT.parent / 'heavy-seaf-presence'
 ROW = struct.Struct('<7Q6I')
 LUA_TYPE = 0xa14e8dfa2cd117e2
 ARCHIVE = '9ba626afa44a3aa3.patch_910'

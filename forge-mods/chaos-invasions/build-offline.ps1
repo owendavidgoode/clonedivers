@@ -5,7 +5,7 @@ param(
 $ErrorActionPreference='Stop'
 $mod=$PSScriptRoot
 $zigRoot = if ($ZigRoot) { $ZigRoot } elseif (Test-Path -LiteralPath 'D:\HellForge\tools\zig\zig.exe') { 'D:\HellForge\tools\zig' } else { 'D:\ClaudeWork\workstreams-v21\code-mods\tools\zig' }
-$globalZigCache = Join-Path $mod 'build\zig-global'
+$globalZigCache = if ($env:ZIG_GLOBAL_CACHE_DIR) { $env:ZIG_GLOBAL_CACHE_DIR } else { Join-Path $mod 'build\zig-global' }
 $workspace=Join-Path $mod 'build\workspace'
 $stage=Join-Path $workspace 'mods\chaos-invasions'
 $sdk=Join-Path $workspace 'app\sdk'
@@ -62,7 +62,7 @@ try {
     $env:CHAOS_PORTAL64_ONLY=$null; $env:CHAOS_UNISSUED_ONLY=$null; $env:CHAOS_FACTORY_MODE_ONLY=$null; $env:CHAOS_RESPAWN_AIR_ONLY=$null; $env:CHAOS_HOST_CARDINALITY_ONLY=$null; $env:CHAOS_D12_RATIO_ONLY=$null; $env:CHAOS_D12_OBSERVATION_ONLY=$null; $env:CHAOS_CATCHUP_ONLY=$null; $env:CHAOS_ALIAS_ONLY=$null; $env:CHAOS_TELEMETRY_ONLY=$null; $env:CHAOS_RECYCLER_ONLY=$null; $env:CHAOS_RECYCLER_PRESSURE_ONLY=$null
     $env:TEMP=Join-Path $mod 'build'; $env:TMP=$env:TEMP
     $env:ZIG_GLOBAL_CACHE_DIR=$globalZigCache
-    $env:ZIG_LOCAL_CACHE_DIR=Join-Path $mod 'build\zig-local'
+    if (!$env:ZIG_LOCAL_CACHE_DIR) { $env:ZIG_LOCAL_CACHE_DIR=Join-Path $mod 'build\zig-local' }
 
     # 1. Explicit strict zig cc -O2 -Wall -Werror check
     & "$compiler\zig.exe" cc -std=c11 -target x86_64-windows-gnu -shared -O2 -Wall -Werror -Wno-unused-function -s -I $sdk -I "$stage\src" "$stage\src\chaos_invasions.c" -o "$mod\build\strict_chaos_invasions.dll"
@@ -181,7 +181,7 @@ try {
     # package-mod now scans both installed game trees. Package only this explicit
     # source stage offline instead; delivery.py verifies every byte against source.
     Add-Type -AssemblyName System.IO.Compression
-    $zipPath=Join-Path $out 'chaos-invasions-0.5.99.zip'
+    $zipPath=Join-Path $out 'chaos-invasions-0.5.100.zip'
     $partialZip=$zipPath+'.partial'
     $zipStream=[IO.File]::Open($partialZip,[IO.FileMode]::Create)
     $archive=[IO.Compression.ZipArchive]::new($zipStream,[IO.Compression.ZipArchiveMode]::Create,$false)
@@ -202,7 +202,7 @@ try {
     & 'C:\Users\goode\AppData\Local\Programs\Python\Python313\python.exe' "$mod\tools\delivery.py" verify | Tee-Object "$mod\build\verify.log"
     if ($LASTEXITCODE -ne 0) { throw 'Delivery verification failed' }
 
-    $zipPath=Join-Path $out 'chaos-invasions-0.5.99.zip'
+    $zipPath=Join-Path $out 'chaos-invasions-0.5.100.zip'
     $zipItem=Get-Item -LiteralPath $zipPath
     $zipSha=(Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $folderHashJson=& $CliPath mod-hash --mod $stage

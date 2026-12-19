@@ -241,7 +241,7 @@ static void Log(HfMod* m, const char* format, ...)
     if (strstr(buf, "CHAOS_BEACON_INTERCEPT:")) ++beacon_intercept_logs;
     if (strstr(buf, "CHAOS_BEACON_PIN_REFUSED:")) ++beacon_refused_logs;
     if (strstr(buf, "CHAOS_BEACON_HOOK: live=1")) ++beacon_hook_live_logs;
-    if (strstr(buf, "CHAOS_INIT: version=0.5.99 ")) ++chaos_init_0551_logs;
+    if (strstr(buf, "CHAOS_INIT: version=0.5.100 ")) ++chaos_init_0551_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=complete")) ++wave_complete_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=timeout")) ++wave_timeout_logs;
     if (strstr(buf, "CHAOS_PEER_OBSERVE:")) ++peer_observe_logs;
@@ -341,11 +341,31 @@ static uint64_t StompStackFrame(int depth)
     return depth > 0 ? (scrub[0] ^ StompStackFrame(depth - 1)) : scrub[31];
 }
 
+static HfFn_ChangeState mock_change;
+static unsigned state_entries;
+static void MockStateEntry(void *game,uint32_t next,void *data)
+{
+    CHECK(game==&game_state && data==&state_entries && !ChaosWorkOpen() && g_changing_state);
+    CHECK(next==HF_STATE_MISSION || next==HF_STATE_PREPARE_MISSION);
+    ++state_entries;
+    unsigned epoch=g_mission_epoch;
+    unsigned requests=g_pkg_request_calls;
+    Tick(self,.25f,NULL);
+    CHECK(!ChaosPayloadPackage(ca_payloads[0].packages[0]));
+    CHECK(epoch==g_mission_epoch && requests==g_pkg_request_calls && !ChaosWorkOpen());
+    game_state=next;
+}
+
 static int MockHookFunction(HfMod* m, const char* name, void* detour, void** original, int32_t priority)
 {
     (void)m; (void)priority;
     ++g_mock_hook_install_calls;
     if (g_mock_fail_hook_install || !name || !detour || !original) return 1;
+    if (strcmp(name, "ChangeState") == 0 && priority==100) {
+        mock_change=(HfFn_ChangeState)detour;
+        *original=(void*)MockStateEntry;
+        return 0;
+    }
     if (strcmp(name, "ActivateStratagemBeacon") == 0) {
         g_mock_installed_beacon_detour = (HfFn_ActivateStratagemBeacon)detour;
         g_mock_deferred_original_slot = original;
@@ -920,17 +940,19 @@ static void TestDirectorRosterExhaustion(void)
     CHECK(ChaosDirectorRosterFreeSlots((uintptr_t)director) == 512);
     for (unsigned i = 0; i < 512; ++i) director[0x6c0 + i * 24 + 0x12] = 1;
     CHECK(ChaosDirectorRosterFreeSlots((uintptr_t)director) == 0);
-    CallSpawnRosterRow(0, director, NULL, pos, 3, 0x3c, pos, 0);
+    CallSpawnRosterRow((uintptr_t)g_arena_game, director, g_bot_rows[3], pos, 3, 0x3c, pos, 0);
     CHECK(g_roster_calls == calls); /* Native would dereference NULL at game+0x953e44. */
     for (unsigned i = 0; i < 32; ++i) director[0x6c0 + i * 24 + 0x12] = 0;
-    CallSpawnRosterRow(0, director, NULL, pos, 3, 0x3c, pos, 0);
+    CallSpawnRosterRow((uintptr_t)g_arena_game, director, g_bot_rows[3], pos, 3, 0x3c, pos, 0);
     CHECK(g_roster_calls == calls); /* Reserved native capacity is never consumed. */
     director[0x6c0 + 32 * 24 + 0x12] = 0;
-    CallSpawnRosterRow(0, director, NULL, pos, 3, 0x3c, pos, 0);
+    CallSpawnRosterRow((uintptr_t)g_arena_game, director, NULL, pos, 3, 0x3c, pos, 0);
+    CHECK(g_roster_calls == calls); /* Never enter game+953580 with no selected row. */
+    CallSpawnRosterRow((uintptr_t)g_arena_game, director, g_bot_rows[3], pos, 3, 0x3c, pos, 0);
     CHECK(g_roster_calls == calls + 1);
     g_mock_fail_read_addr = (uintptr_t)director + 0x6c0;
     g_mock_fail_read_countdown = 0;
-    CallSpawnRosterRow(0, director, NULL, pos, 3, 0x3c, pos, 0);
+    CallSpawnRosterRow((uintptr_t)g_arena_game, director, g_bot_rows[3], pos, 3, 0x3c, pos, 0);
     CHECK(g_roster_calls == calls + 1); /* Unreadable admission state fails closed. */
     g_mock_fail_read_addr = 0;
     g_mock_fail_read_countdown = -1;
@@ -954,6 +976,7 @@ static void InitMockGameArenas(uint32_t native_director_mask, uint32_t difficult
 {
     if (!g_arena_game) g_arena_game = (uint8_t*)calloc(1, kArenaGameSize);
     else memset(g_arena_game, 0, kArenaGameSize);
+    g_arena_game[0x953220]=0x30; /* SelectRosterIndex, before HellForge moves the weight table. */
     if (!g_arena_exe) g_arena_exe = (uint8_t*)calloc(1, kArenaExeSize);
     else memset(g_arena_exe, 0, kArenaExeSize);
 
@@ -1106,6 +1129,10 @@ static void InitMockGameArenas(uint32_t native_director_mask, uint32_t difficult
     uint32_t pcount = 1u, plife = 3u, pnet = 1u, pslot = 0u, pavatar = 101u;
     memset(g_em_net_buckets, 0xFF, sizeof g_em_net_buckets);
     memset(g_tm_buckets, 0xFF, sizeof g_tm_buckets);
+    /* SDK GameMode is present in the active mission fixture. */
+    static HfGameMode active_mode;
+    active_mode.mode=1u;active_mode.mission=g_pm_mem;
+    p=&active_mode;memcpy(g_arena_game+0x33266A0u,&p,8);
     p = g_pm_mem; memcpy(g_arena_game + CHAOS_PLAYERS_RVA, &p, 8);
     memcpy(g_pm_mem + 0x84u, &pcount, 4);
     memcpy(g_pm_mem + 0x2E0u, &plife, 4);
@@ -1150,6 +1177,7 @@ static void InitMockGameArenas(uint32_t native_director_mask, uint32_t difficult
     g_mock.exe_size = kArenaExeSize;
     g_mock.lookup_entity_pkgs = MockLookupEntityPkgs;
     g_mock.pkg_request = MockPkgRequest;
+    g_auto_packages.mission_package=NULL; /* SDK provider simulation for emitter tests */
     g_mock.pkg_release = MockPkgRelease;
     g_mock.pkgs_idle = MockPkgsIdle;
     g_mock.has_headroom = MockHasHeadroom;
@@ -2897,6 +2925,7 @@ static void TestV035Mission2PreloadRearmAndCoopSafeRoster(void)
         if (g_ref_slots[s].key == saved_unloaded[1]) CHECK(g_ref_slots[s].ref == 2ULL);
         if (g_ref_slots[s].key == saved_unloaded[2]) CHECK(g_ref_slots[s].ref == 1ULL);
     }
+    unsigned eviction_releases=g_pkg_release_calls;
     /* Restore valid resources pointer: 5.0s watchdog catches eviction:
      *   - saved_unloaded[0] (Chaos-owned & ref==1) re-arms in-place (1 -> 0 -> 1)
      *   - saved_unloaded[1] (Chaos-owned & ref==2) preserves external ref==2 without deadlocking
@@ -2904,6 +2933,7 @@ static void TestV035Mission2PreloadRearmAndCoopSafeRoster(void)
     memcpy(g_exe_mgr_mem + 0x208u, &saved_res_ptr, 8);
     Seconds(6);
     CHECK(g_pkg_request_calls == 2u);
+    CHECK(g_pkg_release_calls==eviction_releases+1 && !g_pkg_double_free_errors);
     for (uint32_t s = 0; s < 256u; s++) {
         if (g_ref_slots[s].key == saved_unloaded[0]) CHECK(g_ref_slots[s].ref == 1ULL);
         if (g_ref_slots[s].key == saved_unloaded[1]) CHECK(g_ref_slots[s].ref == 2ULL);
@@ -3225,6 +3255,12 @@ static void TestV040UltrakillD12PoolsAndCloneWarsTheater(HfApi* api)
      * while CollectLivingPlayers still sees living_players == 1 and ChaosDue fires through full Tick()):
      * ALL population governors AND the due-wave scheduler (ev.constructor / bypass_hr) MUST fail closed! */
     memset(g_emgr_mem + UK_EM_DESCRIPTORS_OFF, 0, 2048u * 24u);
+    /* Clearing the descriptors also erased player slot 0. Exercise the
+     * intended snapshot-only failure, with a real living avatar. */
+    uint32_t restored_avatar=101u;
+    memcpy(g_emgr_mem+UK_EM_DESCRIPTORS_OFF+8u,&restored_avatar,4u);
+    float still_living[4][3];
+    CHECK(CollectLivingPlayers((uintptr_t)g_arena_game,still_living,NULL)==1);
     float low_budget = 100.0f;
     memcpy(g_director_mem + UK_DIR_REINFORCE_BUDGET_OFF, &low_budget, 4);
     g_ultrakill.budget_refresh_s = 0.0f;
@@ -5606,8 +5642,13 @@ static void TestV230OvernightDeliverables(HfApi* api)
             CHECK(!ChaosEnsureOwnedAuxBundle((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize,
                                              &extra, 1, &req, &res));
             CHECK(!req && !res && requests == g_pkg_request_calls && g_chaos_owned_pkg_count == CHAOS_MAX_OWNED_PKGS);
-            memset(g_chaos_owned_pkgs, 0, sizeof g_chaos_owned_pkgs);
-            g_chaos_owned_pkg_count = 0u;
+            /* Already evicted entries still cost a refmap lookup. Bound
+             * that work, keep unrelated owners and retire all 384. */
+            for (unsigned slice=1;slice<=32;++slice) {
+                ReleaseChaosOwnedPackages((uintptr_t)g_arena_game);
+                CHECK(g_chaos_owned_pkg_count==384u-12u*slice);
+                CHECK(g_pkg_release_calls==releases);
+            }
             (void)ChaosEnsureOwnedAuxBundle((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize,
                                             &extra, 1, &req, &res);
             CHECK(req && g_chaos_owned_pkg_count == 1u && g_pkg_request_calls == requests + 1u);
@@ -5619,7 +5660,9 @@ static void TestV230OvernightDeliverables(HfApi* api)
          * that pair only. Neither the old bundle nor its ready bits survive. */
         {
             unsigned mismatches=0;
+            const HfEventInfo start={.kind=HF_ON_MISSION_START};
             for (int when=1;when<=4;++when) {
+                OnPlayerChange(self,&start,NULL);
                 uint64_t ids[2]={0x6677889900100000ULL+when,0x6677889900200000ULL+when};
                 int req=0,res=0;
                 unsigned external=when==3;
@@ -5652,6 +5695,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
             }
             /* The external references keep both packages resident even
              * after the idle callback has retired this mission's bundle. */
+            OnPlayerChange(self,&start,NULL);
             MockPkgRequest(NULL,rpkgs,2);
             package_end_idle=1;
             int stale=ChaosEnsureOwnedAuxBundle((uintptr_t)g_arena_game,(uintptr_t)g_arena_exe,
@@ -5665,6 +5709,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
 
             /* No second bundle, foreign preload or ready bit from an old owner. */
             for (int lane=0;lane<2;++lane) {
+                OnPlayerChange(self,&start,NULL);
                 unsigned before=g_pkg_request_calls;
                 package_end_when=2;
                 if (!lane) ChaosWarmAirBundles((uintptr_t)g_arena_game,(uintptr_t)g_arena_exe,kArenaExeSize,0);
@@ -5677,6 +5722,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
             /* Nested stream entry cannot replace the outer owner, and even
              * the state refresh callback runs inside the reset gate. */
             for (int nested=0;nested<=1;++nested) {
+                OnPlayerChange(self,&start,NULL);
                 unsigned before=g_pkg_request_calls;
                 uint32_t epoch=g_mission_epoch;
                 package_end_invalid=reset_gate_open=0;
@@ -5693,6 +5739,9 @@ static void TestV230OvernightDeliverables(HfApi* api)
                     g_pkg_double_free_errors) ++mismatches;
             }
             CHECK(!mismatches);
+            /* State 4 alone cannot reopen a retired mission. */
+            CHECK(g_mission_closed && !ChaosWorkOpen());
+            OnPlayerChange(self,&start,NULL);
             /* A later independent load still succeeds. */
             int req=0,res=0;
             CHECK(ChaosEnsureOwnedAuxBundle((uintptr_t)g_arena_game,(uintptr_t)g_arena_exe,
@@ -7057,24 +7106,19 @@ static void TestV231PlaytestDeliverables(HfApi* api)
             ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game, 12, live_players, 1, 0.1f);
         }
         CHECK(g_mock_beacon_calls == beacons_before_orb && beacon_spawn_logs == native_beacons_before_orb); /* ZERO beacon calls! */
-        CHECK(g_recent_proj_count >= 3u);
-        /* Round 0 main bolt originates at exact Venator skybox coordinate (-610, 640, 850) along unit vector (imp0 - origin) */
-        CHECK(g_recent_projs[0].type == HF_PROJECTILE_PLAS39_ACCELERATOR_RIFLE);
-        CHECK(fabsf(g_recent_projs[0].pos[0] - (-610.0f)) < 0.05f &&
-              fabsf(g_recent_projs[0].pos[1] - 640.0f) < 0.05f &&
-              fabsf(g_recent_projs[0].pos[2] - 850.0f) < 0.05f);
-        {
-            float vx = imp0[0] - (-610.0f), vy = imp0[1] - 640.0f, vz = imp0[2] - 850.0f;
-            float vd = sqrtf(vx * vx + vy * vy + vz * vz);
-            CHECK(fabsf(g_recent_projs[0].dir[0] - vx / vd) < 1e-4f &&
-                  fabsf(g_recent_projs[0].dir[1] - vy / vd) < 1e-4f &&
-                  fabsf(g_recent_projs[0].dir[2] - vz / vd) < 1e-4f &&
-                  g_recent_projs[0].dir[2] < -0.6f);
+        CHECK(g_recent_proj_count==0u && g_mock_explosion_calls==CHAOS_MAX_ORBITAL_ROUNDS);
+        for(int i=0;i<CHAOS_MAX_ORBITAL_ROUNDS;++i){
+            const ChaosOrbitalSalvoRound* fired=&g_skybox_orbitals.rounds[i];
+            CHECK(!fired->active && fired->pulse && fired->hull_id==1u && fired->generation==7u);
+            CHECK(fired->origin[0]==-610 && fired->origin[1]==640 && fired->origin[2]==850);
+            CHECK(fired->impact[2]>imp0[2]-0.01f && fired->impact[2]<=imp0[2]+3.01f);
+            CHECK(fired->explosion_type==(i==2?343u:213u));
         }
+        CHECK(!memcmp(g_mock_explosion_pos,g_skybox_orbitals.rounds[2].impact,12));
         CHECK(g_mock_explosion_calls >= 3u &&
               g_mock_explosion_type == HF_EXPLOSION_ORBITAL_PRECISION_STRIKE_SHELL_IMPACT);
 
-        /* Trigger enemy Lucrehulk orbital salvo (zero beacon, red LAS-58 turbolasers from (790, -740, 1010)!) */
+        /* Trigger enemy Lucrehulk orbital salvo (zero beacon, accepted HE rounds from (790, -740, 1010)!) */
         g_skybox_orbitals.cooldown_s = 0.05f;
         g_recent_proj_count = 0u;
         g_mock_explosion_calls = 0u;
@@ -7092,10 +7136,13 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         for (int step = 0; step < 25; ++step) {
             ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game, 12, live_players, 1, 0.1f);
         }
-        CHECK(g_recent_proj_count >= 3u && g_recent_projs[0].type == HF_PROJECTILE_LAS58_TALON);
-        CHECK(fabsf(g_recent_projs[0].pos[0] - 790.0f) < 0.05f &&
-              fabsf(g_recent_projs[0].pos[1] - (-740.0f)) < 0.05f &&
-              fabsf(g_recent_projs[0].pos[2] - 1010.0f) < 0.05f);
+        CHECK(g_recent_proj_count==0u && g_mock_explosion_calls==CHAOS_MAX_ORBITAL_ROUNDS);
+        for(int i=0;i<CHAOS_MAX_ORBITAL_ROUNDS;++i){
+            const ChaosOrbitalSalvoRound* fired=&g_skybox_orbitals.rounds[i];
+            CHECK(!fired->active && fired->pulse && fired->hull_id==2u && fired->generation==7u);
+            CHECK(fired->origin[0]==790 && fired->origin[1]==-740 && fired->origin[2]==1010);
+            CHECK(fired->explosion_type==(i==2?343u:213u));
+        }
         CHECK(g_mock_explosion_calls >= 3u && skybox_orbital_logs >= 2u);
 
         ChaosSkyboxShipOrigin current_hull;
@@ -7117,13 +7164,13 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         strcpy(rd->hull_kind,"venator");
         ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game,12,live_players,1,0.1f);
         CHECK(rd->active && rd->origin[0]==-510 && rd->origin[1]==660 && rd->origin[2]==860);
-        /* A valid live hull cannot substitute for a rejected primary bolt. */
+        /* A valid live hull cannot substitute for a rejected impact. */
         ChaosOrbitalSalvoRound saved_round=*rd;
         {
             unsigned prior_bolts=g_recent_proj_count, prior_impacts=g_mock_explosion_calls;
             unsigned prior_beacons=g_mock_beacon_calls;
             for(int i=0;i<CHAOS_MAX_ORBITAL_ROUNDS;++i)rd[i]=saved_round;
-            rd[1].bolts_fired=1;
+            rd[1].pulse=1;rd[1].active=0;
             ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game,12,live_players,0,.1f);
             CHECK(orbital_no_living_pre==2 && orbital_no_living_post==1);
             for(int i=0;i<CHAOS_MAX_ORBITAL_ROUNDS;++i)CHECK(!rd[i].active);
@@ -7137,43 +7184,48 @@ static void TestV231PlaytestDeliverables(HfApi* api)
                   g_mock_explosion_calls==prior_impacts);
             printf("PASS orbital pre/post clear, idle repeat, authority cleanup, no payload and no marker\n");
         }
+        /* Nested cancellation on any round must retire the entire lease.
+         * The retiring native request cannot write a receipt into cleared state. */
+        saved_round.fire_delay_s=0;
+        saved_round.explosion_type=HF_EXPLOSION_ORBITAL_PRECISION_STRIKE_SHELL_IMPACT;
+        saved_round.impact[0]=180;saved_round.impact[1]=280;saved_round.impact[2]=10;
         for(int point=0;point<3;point++) {
-            *rd=saved_round;
-            rd->fire_delay_s=0;
-            rd->impact_delay_s=.01f;
-            rd->explosion_type=HF_EXPLOSION_ORBITAL_PRECISION_STRIKE_SHELL_IMPACT;
-            if(point==2)rd->bolts_fired=1;
-            nested_delay=(point==1);
-            rd->impact[0]=180;rd->impact[1]=280;rd->impact[2]=10;
-            unsigned shots=g_mock_proj_calls, blasts=g_mock_explosion_calls;
+            for(int j=0;j<3;++j)rd[j]=saved_round;
+            nested_delay=point;
+            unsigned shots=g_mock_proj_calls,blasts=g_mock_explosion_calls;
             g_nested_payload=MockRetireRound;
             ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game,12,live_players,1,.1f);
-            fprintf(stderr,"ORBIT92 fired=%d requests=%u retired_write=%d active=%d\n",
-                    !g_nested_payload,g_mock_proj_calls-shots,rd->bolts_fired,rd->active);
-            CHECK(!g_nested_payload);
-            stale_air+=g_mock_proj_calls!=shots+(point==2?0u:1u+(unsigned)point) || rd->active || rd->bolts_fired;
-            CHECK(g_mock_explosion_calls==blasts+(point==2));
+            CHECK(!g_nested_payload && g_mock_proj_calls==shots);
+            CHECK(g_mock_explosion_calls==blasts+1u+(unsigned)point);
+            for(int j=0;j<3;++j)CHECK(!rd[j].active && !rd[j].pulse);
         }
         CHECK(!stale_air);
-        int before_rc=g_mock_proj_result;
-        for(int failure=0;failure<3;++failure){
+        for(int failure=0;failure<6;++failure){
             *rd=saved_round;
-            rd->fire_delay_s=0;
-            rd->impact_delay_s=.01f;
-            rd->explosion_type=HF_EXPLOSION_ORBITAL_PRECISION_STRIKE_SHELL_IMPACT;
-            rd->impact[0]=180;rd->impact[1]=280;rd->impact[2]=10;
-            unsigned prior_impacts=g_mock_explosion_calls;
-            unsigned prior_bolts=g_recent_proj_count;
+            unsigned prior_impacts=g_mock_explosion_calls,prior_bolts=g_recent_proj_count;
+            unsigned previous_pulse=g_orbit_pulse;
             OwnershipColdPackages();
-            g_mock_proj_result=failure==0?0:HF_ACT_WAITING;
-            if(failure==2)api->spawn_projectile=NULL;
-            ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game,12,live_players,1,0.1f);
-            api->spawn_projectile=MockSpawnProjectile;
-            g_mock_proj_result=before_rc;
-            ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game,12,live_players,1,0.1f);
-            printf("ORBIT58 failure=%d bolts=%u impacts=%u active=%d\n",failure,g_recent_proj_count-prior_bolts,g_mock_explosion_calls-prior_impacts,rd->active);
-            CHECK(!rd->active && g_mock_explosion_calls==prior_impacts && g_recent_proj_count==prior_bolts);
+            g_force_anchor_missing=failure==0;
+            g_force_anchor_z_bad=failure==1;
+            own_zero_damage=failure==2;
+            own_refuse_queue=failure==3;
+            if(failure==4)rd->impact[0]=100,rd->impact[1]=200;
+            if(failure==5)g_mock_explosion_waits=-1;
+            for(int k=0;k<12;++k)ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game,12,live_players,1,.1f);
+            g_force_anchor_missing=g_force_anchor_z_bad=own_zero_damage=own_refuse_queue=g_mock_explosion_waits=0;
+            CHECK(!rd->active && !rd->pulse && g_orbit_pulse==previous_pulse);
+            CHECK(g_mock_explosion_calls==prior_impacts+(failure==3) && g_recent_proj_count==prior_bolts);
         }
+        *rd=saved_round;
+        g_mock_explosion_waits=2;
+        unsigned accepted_before=g_mock_explosion_calls;
+        OwnershipColdPackages();
+        for (int k=0;k<2;++k) {
+            ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game,12,live_players,1,.1f);
+            CHECK(rd->active && !rd->pulse && g_mock_explosion_calls==accepted_before);
+        }
+        ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game,12,live_players,1,.1f);
+        CHECK(!rd->active && rd->pulse && g_mock_explosion_calls==accepted_before+1);
         *rd=saved_round;
         strcpy(rd->hull_kind,"providence");
         ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game,12,live_players,1,.1f);
@@ -7186,10 +7238,9 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         CHECK(!rd->active && !g_skybox_orbitals.live_friendly_count);
         CHECK(before_lost==g_mock_explosion_calls && shots_before_lost==g_recent_proj_count);
         *rd=saved_round;
-        rd->bolts_fired=1;
-        rd->impact_delay_s=1;
+        /* A missing hull can no longer leave a second, delayed damage step. */
         ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game,12,live_players,1,.1f);
-        CHECK(rd->active && rd->bolts_fired==1);
+        CHECK(!rd->active && !rd->pulse && before_lost==g_mock_explosion_calls);
         ChaosClearSkyboxRounds("test_reset");
         CHECK(WriteTextWithMtime(sky_file,moved,ChaosHullFileTime()+100000000ULL));
         LoadSkyboxOriginsFile();
@@ -7206,6 +7257,22 @@ static void TestV231PlaytestDeliverables(HfApi* api)
         LoadSkyboxOriginsFile();
         CHECK(g_skybox_orbitals.live_friendly_count == 1 && g_skybox_orbitals.live_enemy_count == 1 &&
               g_skybox_orbitals.file_mtime != 0ULL);
+        g_client_host_empire_mode=1;
+        snprintf(moved,sizeof moved,"session=%lu\ngeneration=11\nf=500,700,900,isd,4\ncomplete=1\n",token);
+        CHECK(WriteTextWithMtime(sky_file,moved,ChaosHullFileTime()-10));
+        g_skybox_orbitals.file_mtime=0;
+        LoadSkyboxOriginsFile();
+        CHECK(ChaosFindLiveHull(1,11,4,&current_hull) && !strcmp(current_hull.kind,"isd"));
+        CHECK(!ChaosFindLiveHull(0,11,4,&current_hull));
+        g_skybox_orbitals.cooldown_s=.05f;
+        g_skybox_orbitals.next_side_friendly=0;
+        accepted_before=g_mock_explosion_calls;
+        unsigned pulse_before=g_orbit_pulse;
+        for (int k=0;k<40;++k)ServiceSkyboxOrbitalStrikes((uintptr_t)g_arena_game,12,live_players,1,.1f);
+        CHECK(g_mock_explosion_calls==accepted_before+3 && g_orbit_pulse==pulse_before+3);
+        CHECK(g_mock_explosion_type==343 && !g_recent_proj_count);
+        g_client_host_empire_mode=prev_mode;
+        CHECK(!ChaosFindLiveHull(1,11,4,&current_hull));
         DeleteFileA(sky_file);
     }
 
@@ -8229,16 +8296,16 @@ static void TestUnissuedConstructorReservation(void){
     for(unsigned i=0;i<512;i++)director[0x6c0+i*24+0x12]=1;
     CdAliasUnissuedCheckpoint c=CdAliasCheckpoint(&pool,2);CHECK(CdAliasReserveD12(&pool,2,560,420));
     unsigned native_calls=g_roster_calls;int entered=-1;
-    CHECK(!CallSpawnRosterRowTracked(0,director,NULL,pos,3,0x3c,pos,0,&entered));
+    CHECK(!CallSpawnRosterRowTracked((uintptr_t)g_arena_game,director,g_bot_rows[3],pos,3,0x3c,pos,0,&entered));
     CHECK(!entered&&g_roster_calls==native_calls);CHECK(CdAliasCancelUnissued(&pool,2,c,entered));
     CHECK(pool.pending[2]==4&&pool.planned_pending[2]==4&&pool.issued==4);
     CHECK(!CdAliasCancelUnissued(&pool,2,c,0));
     memset(director,0,sizeof director);g_mock_fail_read_addr=(uintptr_t)director+0x6c0;g_mock_fail_read_countdown=0;
     c=CdAliasCheckpoint(&pool,2);CHECK(CdAliasReserveD12(&pool,2,560,420));entered=-1;
-    CHECK(!CallSpawnRosterRowTracked(0,director,NULL,pos,3,0x3c,pos,0,&entered));CHECK(!entered&&g_roster_calls==native_calls);CHECK(CdAliasCancelUnissued(&pool,2,c,entered));CHECK(pool.pending[2]==4);
+    CHECK(!CallSpawnRosterRowTracked((uintptr_t)g_arena_game,director,g_bot_rows[3],pos,3,0x3c,pos,0,&entered));CHECK(!entered&&g_roster_calls==native_calls);CHECK(CdAliasCancelUnissued(&pool,2,c,entered));CHECK(pool.pending[2]==4);
     g_mock_fail_read_addr=0;g_mock_fail_read_countdown=-1;
     c=CdAliasCheckpoint(&pool,2);CHECK(CdAliasReserveD12(&pool,2,560,420));entered=-1;g_mock_return_roster_entities=0;
-    CHECK(!CallSpawnRosterRowTracked(0,director,NULL,pos,3,0x3c,pos,0,&entered));CHECK(entered&&g_roster_calls==native_calls+1);
+    CHECK(!CallSpawnRosterRowTracked((uintptr_t)g_arena_game,director,g_bot_rows[3],pos,3,0x3c,pos,0,&entered));CHECK(entered&&g_roster_calls==native_calls+1);
     CHECK(!CdAliasCancelUnissued(&pool,2,c,entered));CHECK(pool.pending[2]==5&&pool.issued==5);
     CHECK(CdAliasBirth(&pool,2,777,1)==1);CHECK(pool.pending[2]==4&&pool.planned_pending[2]==4&&CdAliasKnown(&pool,2)==1);
     CHECK(CdAliasBirth(&pool,2,777,2)==0&&pool.pending[2]==4);
@@ -8257,6 +8324,7 @@ static void TestUnissuedConstructorReservation(void){
 
 #include "portal_pressure64.inc"
 #include "population_handoff54.inc"
+#include "release253_test.inc"
 
 int main(int argc, char** argv)
 {
@@ -8303,6 +8371,9 @@ int main(int argc, char** argv)
         CHECK(ChaosChoosePopulationTarget(native, population, 24, 0u) == -1);
     }
     CHECK(argc == 2 && strlen(argv[1]) < sizeof fixture);
+    HfApi weight_api={.read=MockRead,.module_base=MockModuleBase};
+    InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT,5u);
+    hf=&weight_api;
     for (int f = 0; f < CHAOS_FACTIONS; ++f) {
         unsigned seen = 0u;
         for (int r = 0; r < CHAOS_CURATED_PER_FACTION; ++r) {
@@ -8345,6 +8416,7 @@ int main(int argc, char** argv)
         }
         CHECK((seen & 0xFC0u) == 0xFC0u); /* Every added challenging ground row is reachable. */
     }
+    hf=NULL;
     memset(g_rosters, 0, sizeof g_rosters);
     strcpy(fixture, argv[1]);
     CHECK(SetEnvironmentVariableA("LOCALAPPDATA", fixture));
@@ -8385,7 +8457,7 @@ int main(int argc, char** argv)
     fail_subscription = 1; CHECK(hellforge_mod_init(&api, (HfMod*)&ownership_test_api) == 1 && !ticks);
     subscriptions = 0; fail_subscription = 2; CHECK(hellforge_mod_init(&api, (HfMod*)&ownership_test_api) == 1 && !ticks);
     subscriptions = fail_subscription = 0;
-    CHECK(hellforge_mod_init(&api, (HfMod*)&ownership_test_api) == 0 && subscriptions == 2 && ticks == 1);
+    CHECK(hellforge_mod_init(&api, (HfMod*)&ownership_test_api) == 0 && subscriptions == 4 && ticks == 1);
 
     TestFailClosedPinsAndResidencyGate();
     TestSpawnersFallbacksAndJoiner();
@@ -8399,7 +8471,7 @@ int main(int argc, char** argv)
     api.share_get = MockShareGet;
     api.share_row = MockShareRow;
     subscriptions = ticks = 0;
-    CHECK(hellforge_mod_init(&api, (HfMod*)&ownership_test_api) == 0 && subscriptions == 4 && ticks == 1);
+    CHECK(hellforge_mod_init(&api, (HfMod*)&ownership_test_api) == 0 && subscriptions == 6 && ticks == 1);
     game_state=HF_STATE_SHIP;Tick(self,1,NULL);game_state=HF_STATE_MISSION;
     if(getenv("CHAOS_PORTAL64_ONLY")){TestPortalPressure();printf("PASS %u setup+portal checks\n",checks);return 0;}
     if(getenv("CHAOS_UNISSUED_ONLY")){TestUnissuedConstructorReservation();printf("PASS %u setup+unissued checks\n",checks);return 0;}
@@ -8479,10 +8551,12 @@ int main(int argc, char** argv)
     TestV231PlaytestDeliverables(&api);
     TestDirectorRosterExhaustion();
     TestOwnedAliasSameMissionDestroyRetire();
+    TestOpening253();
+    TestRelease253();
 
     /* Visual-only air markers, D12 quota, cargo expiry and gunship cap. */
     {
-        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.99") == 0);
+        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.100") == 0);
         CHECK(chaos_init_0551_logs >= 2u);
 
         InitMockGameArenas(CHAOS_NATIVE_SQUIDS_BIT, 12u);

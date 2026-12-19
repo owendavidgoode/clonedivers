@@ -104,7 +104,7 @@ static int retire_on_load(HfMod* m, uint64_t id)
 static void test_resident_packages(void)
 {
     const float p[3] = {1,2,3}, d[3] = {0,3,4};
-    CaPackageScope scope = {current_mission,0,NULL,NULL,0};
+    CaPackageScope scope = {.current_epoch=current_mission};
     CaContext c = reset();
     c.packages = &scope;
     c.epoch = ++mission_epoch;

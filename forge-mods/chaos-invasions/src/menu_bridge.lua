@@ -36,6 +36,7 @@ local last_sortie_seq = 0
 local last_sortie_session,last_sortie_raw
 local active_sortie_world = nil
 local active_sorties = {}
+local hull_request,last_pulse,bolts=nil,0,{}
 -- Each surface spawn creates a distinct origins table and one persistent
 -- entry per living capital. Neither array position nor mesh identifies a hull.
 local world_exists
@@ -96,12 +97,64 @@ local function write_skybox_payload(payload)
     f:close()
     last_skybox_payload=payload
 end
+-- Both packs replace these native Super Destroyer units. The Empire
+-- pack has no CIS formation script. Observe existing surface hulls only,
+-- never instantiate a skybox unit or keep a frame-local IdString64.
+local function native_origins(s,w,kind,header)
+    if origin_set~=kind or origin_world~=w then
+        clear_origins()
+        generation=generation+1
+        origin_set,origin_world=kind,w
+    end
+    local rows={header,'generation='..generation..'\n'}
+    local seen,found={},{}
+    for _,hex in ipairs({'7dcb6f44af36ada1','0c6567f9e37920e1'}) do
+        local units=s.World.units_by_resource(w,s.IdString64.from_hex(hex))
+        if type(units)=='table' and #units<=256 then
+            for _,u in ipairs(units) do
+                if not seen[u] then
+                    seen[u]=true
+                    local ok,x,y,z=pcall(read_hull_pose,s,u)
+                    if ok and type(x)=='number' and type(y)=='number' and type(z)=='number' and
+                       math.abs(x)<50000 and math.abs(y)<50000 and z>100 and z<20000 then
+                        local cap=hull_ids[u]
+                        if not cap then
+                            next_hull=next_hull+1
+                            cap={unit=u,id=next_hull,kind=kind,side='f'}
+                        end
+                        found[u]=cap
+                        rows[#rows+1]=string.format('f=%.2f,%.2f,%.2f,%s,%d\n',x,y,z,kind,cap.id)
+                    end
+                end
+                if #rows>=10 then break end
+            end
+        end
+        if #rows>=10 then break end
+    end
+    hull_ids=found
+    if #rows==2 then return header end
+    rows[#rows+1]='complete='..(#rows-2)..'\n'
+    return table.concat(rows)
+end
 local function sync_skybox_origins(dt)
     if not skybox_path or not active_session then return end
     local fleet=rawget(_G,'ClonediversCisFleet')
     local s=rawget(_G,'stingray')
     local origins=type(fleet)=='table' and fleet.scene=='surface' and fleet.orbital_origins
     local header='session='..tostring(active_session)..'\n'
+    if hull_request and (hull_request=='isd' or type(origins)~='table') then
+        skybox_tick=skybox_tick+dt
+        if origin_set==hull_request and origin_world==active_sortie_world and skybox_tick<1 then return end
+        skybox_tick=0
+        local w=active_sortie_world
+        if world_exists(s,w) and s.Application.main_world()==w then
+            local ok,payload=pcall(native_origins,s,w,hull_request,header)
+            if ok then write_skybox_payload(payload) return end
+        end
+        clear_origins()
+        if last_skybox_payload~=header then write_skybox_payload(header) end
+        return
+    end
     if type(origins)~='table' or not fleet.world then
         clear_origins()
         if last_skybox_payload and last_skybox_payload~=header then write_skybox_payload(header) end
@@ -235,9 +288,42 @@ for i=0,16 do
     local angle=i*math.pi/8
     ring_x[i],ring_y[i]=math.cos(angle),math.sin(angle)
 end
+-- A pulse exists only after the host observed one new orbital explosion.
+-- Revalidate its live hull, then retain scalars for at most 100 ms. The
+-- streak travels down the last part of the real hull-to-ground vector.
+local function read_pulses(s,w,raw)
+    for seq,gen,id,x,y,z in raw:gmatch('\no=(%d+),(%d+),(%d+),([%d%.%-]+),([%d%.%-]+),([%d%.%-]+)%f[%c]') do
+        seq,x,y,z=tonumber(seq),tonumber(x),tonumber(y),tonumber(z)
+        if seq and seq>last_pulse then
+            last_pulse=seq
+            if #bolts<3 and origin_world==w and generation==tonumber(gen) and
+               x and y and z and math.abs(x)<5000 and math.abs(y)<5000 and math.abs(z)<2000 then
+                for _,cap in pairs(hull_ids) do
+                    if cap.id==tonumber(id) then
+                        local ok,hx,hy,hz=pcall(read_hull_pose,s,cap.unit)
+                        if ok and hx and hy and hz and hz-z>=80 then
+                            local dx,dy,dz=hx-x,hy-y,hz-z
+                            local len=math.sqrt(dx*dx+dy*dy+dz*dz)
+                            if len<50000 and dx*dx+dy*dy>25 then
+                                bolts[#bolts+1]={x=x,y=y,z=z,dx=dx/len,dy=dy/len,dz=dz/len,
+                                    travel=math.min(225,len-12),age=0,kind=cap.kind}
+                            end
+                        end
+                        break
+                    end
+                end
+            end
+        end
+    end
+end
 local function draw_warnings(s,w,dt)
+    for i=#bolts,1,-1 do
+        local b=bolts[i]
+        b.age=b.age+dt
+        if b.age>0.10 or origin_world~=w then table.remove(bolts,i) end
+    end
     if lines and (release_unknown or lines_world~=w) then return #active_sorties==0 end
-    if #active_sorties==0 then
+    if #active_sorties==0 and #bolts==0 then
         -- A refused handoff may return this list to its owner without
         -- ever parking it. Finish the normal blank interval even when
         -- the destroy budget is exhausted. Never reset that budget here.
@@ -274,21 +360,40 @@ local function draw_warnings(s,w,dt)
     if not lines or lines_world~=w or L.reset(lines)==false then return false end
     -- A new same-world marker can reuse an explicitly refused list.
     release_tries,release_delay=0,0
+    for _,b in ipairs(bolts) do
+        local head=b.travel*math.max(0,1-b.age/0.08)
+        local tail=head+math.min(24,b.travel-head)*math.min(1,(0.10-b.age)*50)
+        local glow=b.kind=='isd' and s.Color(235,64,255,110) or
+            (b.kind=='venator' and s.Color(235,108,203,255) or s.Color(235,255,82,35))
+        for i=0,4 do
+            local dx,dy=0,0
+            if i>0 then dx,dy=ring_x[i*4]*0.11,ring_y[i*4]*0.11 end
+            local tip=s.Vector3(b.x+b.dx*head+dx,b.y+b.dy*head+dy,b.z+b.dz*head)
+            local rear=s.Vector3(b.x+b.dx*tail,b.y+b.dy*tail,b.z+b.dz*tail)
+            if L.add_line(lines,i==0 and s.Color(255,255,249,226) or glow,tip,rear)==false then return false end
+        end
+    end
     for _,a in ipairs(active_sorties) do
         local red=a.kind=='vulture'
-        local color=red and s.Color(255,255,48,26) or s.Color(255,25,142,255)
-        local core=red and s.Color(255,255,186,158) or s.Color(255,177,235,255)
+        local color=red and s.Color(210,255,49,17) or s.Color(210,46,159,255)
+        local core=red and s.Color(255,255,201,172) or s.Color(255,193,236,255)
         local x,y,z=a.tx,a.ty,a.tz
-        if L.add_line(lines,core,s.Vector3(x,y,z),s.Vector3(x,y,z+180))==false then return false end
-        local r=1+0.18*math.sin(7*a.elapsed)
-        local prev=s.Vector3(x+r,y,z+0.18)
+        -- Thin white-hot pin rooted at the projected terrain, tapered
+        -- halo near the beacon and a contracting arrival ring.
+        local pulse=0.5+0.5*math.sin(11*a.elapsed)
+        local top=s.Vector3(x,y,z+86+pulse*4)
+        if L.add_line(lines,core,s.Vector3(x,y,z),top)==false then return false end
+        local r=0.28+0.72*math.max(0,1-a.elapsed/a.dur)
+        local prev=s.Vector3(x+r,y,z+0.06)
         for i=0,15 do
-            local point=s.Vector3(x+ring_x[i+1]*r,y+ring_y[i+1]*r,z+0.18)
+            local point=s.Vector3(x+ring_x[i+1]*r,y+ring_y[i+1]*r,z+0.06)
             if L.add_line(lines,color,prev,point)==false then return false end
             prev=point
             if i%2==0 then
-                local sx,sy=x+ring_x[i]*0.12,y+ring_y[i]*0.12
-                if L.add_line(lines,color,s.Vector3(sx,sy,z),s.Vector3(sx,sy,z+180))==false then return false end
+                local radius=0.05+0.06*pulse
+                local foot=s.Vector3(x+ring_x[i]*radius,y+ring_y[i]*radius,z)
+                local apex=s.Vector3(x,y,z+(i%4==0 and 5+pulse or 38+6*pulse))
+                if L.add_line(lines,color,foot,apex)==false then return false end
             end
         end
     end
@@ -367,6 +472,8 @@ local function retry_releases(s,dt)
     end
 end
 local function destroy_all_sortie_units(s)
+    bolts={}
+    hull_request=nil
     if #active_sorties>0 then
         for i=1,#active_sorties do
             local a=active_sorties[i]
@@ -455,6 +562,7 @@ local function move_sortie(s,a)
     return type(s.World.update_unit)~='function' or s.World.update_unit(a.world,a.unit)~=false
 end
 local function suspend_sorties()
+    bolts={}
     parked_time=0
     for _,a in ipairs(active_sorties) do a.cancelled,a.visual=true,false end
     publish_air_receipt(0)
@@ -482,7 +590,7 @@ local function service_air_sorties(dt)
     end
     -- Between idle polls there is no handle to touch. Keep validating every
     -- active/parking frame, every poll and every main-world change.
-    if w and w==active_sortie_world and #active_sorties==0 and not lines
+    if w and w==active_sortie_world and #active_sorties==0 and #bolts==0 and not lines
        and receipt_rows==0 and not receipt_pending and sortie_poll_tick%6~=0 then
         sortie_poll_tick=sortie_poll_tick+1
         return
@@ -505,11 +613,11 @@ local function service_air_sorties(dt)
         return
     end
     sortie_poll_tick=sortie_poll_tick+1
-    if #active_sorties>0 or (sortie_poll_tick%6)==1 then
+    if #active_sorties>0 or #bolts>0 or (sortie_poll_tick%6)==1 then
         if active_session~=last_sortie_session then
             destroy_all_sortie_units(s)
             last_sortie_session=active_session
-            last_sortie_seq=0
+            last_sortie_seq,last_pulse=0,0
             last_sortie_raw=nil
         end
         local f=(active_session~=nil) and io.open(air_sorties_path,'rb') or nil
@@ -524,6 +632,9 @@ local function service_air_sorties(dt)
                     if f_state~=4 then
                         destroy_all_sortie_units(s)
                     else
+                        local feed=raw:match('\nhulls=([a-z]+)\n')
+                        hull_request=(feed=='venator' or feed=='isd') and feed or nil
+                        read_pulses(s,w,raw)
                         for serial in raw:gmatch('\ncancel=(%d+)%f[%D]') do
                             local id=tonumber(serial)
                             for _,a in ipairs(active_sorties) do

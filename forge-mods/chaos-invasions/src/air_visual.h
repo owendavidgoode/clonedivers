@@ -25,6 +25,8 @@ static void AirVisualReset(void)
 static int AirVisualSend(uint32_t op,uint32_t seq,const ChaosAirSortieCmd *cmd)
 {
     if(!HasChannelSend() || !seq || !g_mission_epoch)return 0;
+    /* Retiring a visual is valid during a wipe. Never start or renew one. */
+    if((op==AIR_VIS_BEGIN || op==AIR_VIS_READY) && !ChaosWorkOpen())return 0;
     AirVisualPacket p={0};
     p.magic=0x32564941u;p.epoch=g_mission_epoch;p.sequence=seq;p.op=op;
     if(cmd)p.cmd=*cmd;
@@ -35,7 +37,7 @@ static int AirVisualSend(uint32_t op,uint32_t seq,const ChaosAirSortieCmd *cmd)
 static int AirVisualStart(uintptr_t gbase,uint32_t seq)
 {
     AirVisualReset();
-    if(!seq || !g_air_runs.sortie_ring_count)return 0;
+    if(!ChaosWorkOpen() || !seq || !g_air_runs.sortie_ring_count)return 0;
     g_air_visual.active=seq;
     g_air_visual.epoch=g_mission_epoch;
     if(!IsCoopHost())return Host();
@@ -128,7 +130,7 @@ static int AirVisualReceive(const HfMessageEvent *m)
         if(p.sequence>g_air_visual.last)g_air_visual.last=p.sequence;
         return 1;
     }
-    if(p.op!=AIR_VIS_BEGIN || p.sequence<=g_air_visual.last || !AirVisualValid(&p))return 1;
+    if(!ChaosWorkOpen() || p.op!=AIR_VIS_BEGIN || p.sequence<=g_air_visual.last || !AirVisualValid(&p))return 1;
     g_air_visual.last=p.sequence;
     if(g_air_visual.active)AirVisualStopClient();
     if(g_air_notice_screen<=0 || !g_air_runs.eagle_pkg_resident)return 1;
@@ -152,7 +154,7 @@ static void AirVisualClientTick(void)
 {
     uint32_t seq=g_air_visual.active;
     ULONGLONG now=GetTickCount64();
-    if(!seq || now<g_air_visual.poll)return;
+    if(!ChaosWorkOpen() || !seq || now<g_air_visual.poll)return;
     g_air_visual.poll=now+150u;
     if(g_air_visual.host!=ChaosAirNoticeHostPeer(hf,self) || g_air_visual.epoch!=g_mission_epoch ||
        now-g_air_visual.started>5500u || !g_air_runs.eagle_pkg_resident){

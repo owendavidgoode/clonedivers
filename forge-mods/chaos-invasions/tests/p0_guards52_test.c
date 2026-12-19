@@ -1062,9 +1062,16 @@ static void TestUnguardedSpawnPathsAndQuirks52(void)
     for (int r = 0; r < 6; ++r) {
         g_rosters[CHAOS_BOTS][r].valid = 1;
         g_rosters[CHAOS_BOTS][r].entity_hash = 0xE100ULL + (uint64_t)r;
-        g_rosters[CHAOS_BOTS][r].row_addr = (uintptr_t)g_rosters[CHAOS_BOTS][r].row_bytes;
-        uint32_t rid = (uint32_t)(100 + r);
-        memcpy(g_rosters[CHAOS_BOTS][r].row_bytes, &rid, 4u);
+        /* Populate the actual backing roster, not just the cached copy.
+         * The carrier re-reads role, hash and level weight at submission. */
+        ChaosRosterUnit *u=&g_rosters[CHAOS_BOTS][r];
+        u->role_id=(uint32_t)(100+r);
+        memcpy(u->row_bytes,&u->role_id,4);
+        memcpy(u->row_bytes+8,&u->entity_hash,8);
+        float w=1.f;
+        memcpy(u->row_bytes+ChaosWeightOffset(game,10),&w,4);
+        memcpy((void*)u->row_addr,u->row_bytes,sizeof u->row_bytes);
+        CHECK(ChaosTransportRole(game,CHAOS_BOTS,r,ChaosWeightOffset(game,10)));
     }
     float anchor[3] = {200.0f, 200.0f, 10.0f}, target[3] = {100.0f, 100.0f, 10.0f};
     unsigned before_roster = g_roster_calls;

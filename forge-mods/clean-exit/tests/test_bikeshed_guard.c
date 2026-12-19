@@ -791,7 +791,114 @@ static void Test3_HardExhaustionAndGarbageBoundsGuards(void)
     printf("  PASS Test 3\n");
 }
 
-/* ---- Test 4: Unpacked Build 25480438 Capture Pin Verification, Fail-Open, Hook #6 & 3s Stall Sampler ------------ */
+static void __fastcall RetireManagerOnWake(void *tm)
+{
+    MockHelper_WakeAllWorkers(tm);
+    g_mock_tm_singleton=NULL;
+    SetLastError(ERROR_OPERATION_ABORTED);
+}
+
+static void TestMissionBarrier(void)
+{
+    SetupMockGuardEnvironment(6);
+    uint32_t ran=0, ids[128];
+    TaskSpec spec={DummyResourceReleaseTask,&ran,"async_release_resource_contexts"};
+    for (unsigned i=0;i<128;++i)
+        assert(Detour_TaskManager_CreateTasks(&g_mock_tm,&spec,1,1,3,&ids[i]));
+
+    /* A single overlap in a large cross product must not even partially
+     * mutate the graph. Distinct IDs with the same low bits are valid. */
+    uint32_t deps[]={ids[100],ids[87]};
+    assert(!SharesTaskSlot(ids,64,ids+64,64,8192));
+    assert(SharesTaskSlot(ids,65,ids+64,64,8192));
+    assert(!SharesTaskSlot(ids,128,NULL,0,8192));
+    uint32_t bad[10]={ids[0],ids[1],ids[2],ids[3],ids[4],ids[5],ids[6],ids[7],ids[8],0};
+    assert(SharesTaskSlot(bad,10,NULL,0,8192));
+    bad[9]=BIKESHED_INVALID_TASK_ID;
+    assert(SharesTaskSlot(ids+10,10,bad,10,8192));
+    bad[9]=ids[8];
+    assert(SharesTaskSlot(bad,10,NULL,0,8192));
+    uint32_t head=ReadMockHead(g_arena.shed+0x80u);
+    assert(!Detour_Bikeshed_AddDependencies(g_arena.shed,90,ids,2,deps));
+    assert(!Detour_Bikeshed_AddDependencies(g_arena.shed,1,ids,1,ids));
+    assert(g_dependency_cycles==2 && !g_mock_add_dep_calls);
+    assert(head==ReadMockHead(g_arena.shed+0x80u));
+    assert(Detour_Bikeshed_AddDependencies(g_arena.shed,1,ids,1,ids+64));
+    head=ReadMockHead(g_arena.shed+0x80u);
+    assert(!Detour_Bikeshed_AddDependencies(g_arena.shed,1,ids+64,1,ids));
+    assert(g_reciprocal_cycles==1 && g_mock_add_dep_calls==1);
+    assert(head==ReadMockHead(g_arena.shed+0x80u));
+    assert(Detour_Bikeshed_AddDependencies(g_arena.shed,10,ids+1,1,ids+65));
+    lastState=HF_STATE_MISSION;
+    lastTickMs=(LONGLONG)GetTickCount64()-3000;
+    g_last_pressure_wake=0;
+    Detour_Bikeshed_ReadyTasks(g_arena.shed,11,ids);
+    assert(g_mock_ready_calls==1 && !g_mock_wake_calls); /* All blocked by children. */
+    uint32_t repeated[]={ids[64],ids[64],ids[0]};
+    Detour_Bikeshed_ReadyTasks(g_arena.shed,3,repeated);
+    assert(g_mock_ready_calls==2 && g_rejected_task_ids==2);
+    assert(g_mock_wake_calls==1 && g_pressure_wakes==1 && !ran);
+    assert(!Detour_TaskManager_IsTaskComplete(&g_mock_tm,ids[0]));
+    assert(g_mock_wake_calls==1 && !g_mock_execute_one_calls);
+    char log[400];
+    assert(!SnapshotBikeshed(log,sizeof(log)));
+    g_bikeshed_guard_installed=1;
+    assert(SnapshotBikeshed(log,sizeof(log)));
+    assert(strstr(log,"cap=8192 ") && strstr(log,"ready_mask=0x400 workers=6"));
+    assert(strstr(log,"self_edges=2 rejected=2 reciprocal=1"));
+    g_last_pressure_wake=0;
+    g_mock_tm.active_workers=0;
+    assert(!Detour_TaskManager_IsTaskComplete(&g_mock_tm,ids[0]));
+    g_mock_tm.active_workers=6;
+    g_mock_tm_singleton=NULL;
+    assert(!SnapshotBikeshed(log,sizeof(log)));
+    assert(!Detour_TaskManager_IsTaskComplete(&g_mock_tm,ids[0]));
+    assert(g_mock_wake_calls==1 && !ran);
+    g_mock_tm_singleton=&g_mock_tm;
+    lastState=HF_STATE_PREPARE_SHIP;
+    assert(!Detour_TaskManager_IsTaskComplete(&g_mock_tm,ids[0]));
+    assert(g_mock_wake_calls==2 && !ran);
+    assert(MockHelper_Bikeshed_ExecuteOne(g_arena.shed,10u));
+    assert(!Detour_TaskManager_IsTaskComplete(&g_mock_tm,ids[0]));
+    assert(MockHelper_Bikeshed_ExecuteOne(g_arena.shed,10u));
+    assert(Detour_TaskManager_IsTaskComplete(&g_mock_tm,ids[0]) && ran==2);
+    Detour_Bikeshed_ReadyTasks(g_arena.shed,62,ids+65);
+    for (unsigned i=0;i<72;++i) assert(MockHelper_Bikeshed_ExecuteOne(g_arena.shed,10u));
+    assert(!MockHelper_Bikeshed_ExecuteOne(g_arena.shed,10u) && ran==74);
+
+    g_mock_force_fail_creates=1;
+    g_fn_wake_workers=RetireManagerOnWake;
+    uint32_t id=0;
+    SetLastError(ERROR_BUSY);
+    assert(!Detour_TaskManager_CreateTasks(&g_mock_tm,&spec,1,1,3,&id));
+    assert(GetLastError()==ERROR_BUSY);
+    assert(id==BIKESHED_INVALID_TASK_ID && !g_pool_waiters && !TlsGetValue(g_drain_tls_index));
+    assert(!g_mock_tm_singleton && g_pool_timeouts==1 && ran==74);
+    g_bikeshed_guard_installed=0;
+    lastTickMs=0;
+    lastState=HF_STATE_SHIP;
+    MockBikeshedFree(&g_arena);
+    /* The fresh arena reissues identical full IDs. An old link at either
+     * endpoint must not reject the new reverse, now acyclic, submission. */
+    SetupMockGuardEnvironment(6);
+    uint32_t new_ids[65];
+    for (unsigned i=0;i<65;++i) {
+        assert(Detour_TaskManager_CreateTasks(&g_mock_tm,&spec,1,1,3,&new_ids[i]));
+        assert(new_ids[i]==ids[i]);
+        assert(!atomic_load(&g_last_link[(ids[i]&BIKESHED_TASK_INDEX_MASK)-1]));
+    }
+    assert(Detour_Bikeshed_AddDependencies(g_arena.shed,1,ids,1,ids+1));
+    assert(Detour_Bikeshed_AddDependencies(g_arena.shed,1,ids+64,1,ids));
+    assert(!Detour_Bikeshed_AddDependencies(g_arena.shed,1,ids,1,ids+64));
+    Detour_Bikeshed_ReadyTasks(g_arena.shed,2,ids);
+    Detour_Bikeshed_ReadyTasks(g_arena.shed,1,ids+64);
+    for (unsigned i=0;i<3;++i) assert(MockHelper_Bikeshed_ExecuteOne(g_arena.shed,10u));
+    assert(ran==77 && !MockHelper_Bikeshed_ExecuteOne(g_arena.shed,10u));
+    MockBikeshedFree(&g_arena);
+    printf("  PASS mission barrier, dependency safety and read-only pool sampler\n");
+}
+
+/* ---- Test 4: Unpacked Build 25480438 Capture Pin Verification, Fail-Open, Hook #6 ---- */
 
 static uint8_t* g_fake_exe_image;
 static size_t   g_fake_exe_hooks_count;
@@ -880,6 +987,7 @@ static const char* FindCaptureBinPath(const char* explicit_arg)
     {
         FILE* f = fopen(explicit_arg, "rb");
         if (f != NULL) { fclose(f); return explicit_arg; }
+        return NULL; /* Never silently substitute a different capture. */
     }
     for (size_t i = 0u; i < sizeof(kCandidates) / sizeof(kCandidates[0]); ++i)
     {
@@ -903,7 +1011,7 @@ static __attribute__((noinline)) DWORD WINAPI DummyStalledMainGameplayThread(voi
     return 0;
 }
 
-static void Test4_CapturePinVerificationAndStallSampler(const char* capture_arg)
+static void Test4_CapturePinVerification(const char* capture_arg)
 {
     printf("[Test 4] Unpacked capture-helldivers2.exe-00001000.bin pin check, fail-open, Hook #6 & 3s stall sampler...\n");
     const char* bin_path = FindCaptureBinPath(capture_arg);
@@ -1037,7 +1145,19 @@ static void Test4_CapturePinVerificationAndStallSampler(const char* capture_arg)
     VirtualFree(g_fake_exe_image, 0u, MEM_RELEASE);
     g_fake_exe_image = NULL;
 
-    /* 4E: Non-destructive 3s Main-Gameplay-Thread Stall Stack Sampler (#49 / #52 Diagnostics) */
+    g_hf=NULL;
+    self=NULL;
+    printf("  PASS Test 4 (10 Build 25480438 pins + 10 fail-open checks + Hook #6 32768)\n");
+}
+
+static void Test5_StallSampler(void)
+{
+    HfApi mock_api={0};
+    mock_api.log=MockHfLog;
+    struct HfMod mock_mod={ &mock_api };
+    g_hf=&mock_api;
+    self=&mock_mod;
+    /* Non-destructive 3s Main-Gameplay-Thread Stall Stack Sampler (#49 / #52 Diagnostics) */
     uintptr_t own_base = (uintptr_t)GetModuleHandleW(NULL);
     IMAGE_DOS_HEADER* dos = (IMAGE_DOS_HEADER*)own_base;
     IMAGE_NT_HEADERS64* nt = (IMAGE_NT_HEADERS64*)(own_base + (uintptr_t)dos->e_lfanew);
@@ -1094,7 +1214,9 @@ static void Test4_CapturePinVerificationAndStallSampler(const char* capture_arg)
     CloseHandle(st.ready_event);
     CloseHandle(st.stop_event);
 
-    printf("  PASS Test 4 (10 Build 25480438 pins + 10 fail-open checks + Hook #6 32768 + 3s stall sampler)\n");
+    g_hf=NULL;
+    self=NULL;
+    printf("  PASS Test 5 (3s stall sampler)\n");
 }
 
 int main(int argc, char** argv)
@@ -1103,7 +1225,9 @@ int main(int argc, char** argv)
     Test1_FastPathAndChannelCalculation();
     Test2_Transient8192ExhaustionRescue();
     Test3_HardExhaustionAndGarbageBoundsGuards();
-    Test4_CapturePinVerificationAndStallSampler(capture_arg);
+    TestMissionBarrier();
+    Test4_CapturePinVerification(capture_arg);
+    Test5_StallSampler();
 
     if (g_drain_tls_index != TLS_OUT_OF_INDEXES)
     {

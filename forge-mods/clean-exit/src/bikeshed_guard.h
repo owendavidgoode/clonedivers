@@ -4,7 +4,7 @@
  * (max_num_jobs = 8192) experience massive D3D12 async_release_resource_contexts /
  * async_dispatch_and_release_resource_contexts bursts during mid-mission host leave, ship load,
  * mission load, or native C++ Esc-menu Quit teardown:
- *   - Hook #1 (+0x623E50 Bikeshed_CreateTasks): zero-overhead fast path; on 0 return (8,192-slot
+ *   - Hook #1 (+0x623E50 Bikeshed_CreateTasks): clear reused task links; on 0 return (8,192-slot
  *     exhaustion), uses Win32 TlsAlloc recursion guard, wakes worker semaphores (+0x625F80) when
  *     active_workers > 0, and after 15 ms (or immediately when active_workers <= 0) drains up to
  *     4 ready tasks per pass strictly from thread-affinity-safe channels {10, 0, 1, 2} via

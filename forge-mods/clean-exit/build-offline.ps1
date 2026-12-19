@@ -1,7 +1,8 @@
 param(
     [string]$CliPath = '',
     [string]$ZigRoot = '',
-    [string]$SdkRoot = ''
+    [string]$SdkRoot = '',
+    [string]$CapturePath = ''
 )
 $ErrorActionPreference = 'Stop'
 $mod = $PSScriptRoot
@@ -40,8 +41,8 @@ if (!(Test-Path -LiteralPath $zigExe)) { throw "Offline Zig compiler not found a
 $stage     = Join-Path $mod 'build\stage'
 $sdkStage  = Join-Path $mod 'build\sdk'
 $out       = Join-Path $mod 'dist'
-$zigGlobal = Join-Path $mod 'build\zig-global'
-$zigLocal  = Join-Path $mod 'build\zig-local'
+$zigGlobal = if ($env:ZIG_GLOBAL_CACHE_DIR) { $env:ZIG_GLOBAL_CACHE_DIR } else { Join-Path $mod 'build\zig-global' }
+$zigLocal  = if ($env:ZIG_LOCAL_CACHE_DIR) { $env:ZIG_LOCAL_CACHE_DIR } else { Join-Path $mod 'build\zig-local' }
 $tmpDir    = Join-Path $mod 'build\tmp'
 $fixture   = Join-Path $mod ('build\fixture-' + [guid]::NewGuid().ToString('N'))
 
@@ -76,7 +77,10 @@ try {
     $bikeshedTestExe = Join-Path $mod 'build\test_bikeshed_guard.exe'
     & $zigExe cc -std=c11 -target x86_64-windows-gnu -O2 -Wall -Wextra -Werror -I $sdkStage -I "$mod\src" "$mod\tests\test_bikeshed_guard.c" -o $bikeshedTestExe -luser32
     if ($LASTEXITCODE -ne 0) { throw 'test_bikeshed_guard.c build failed' }
-    & $bikeshedTestExe | Tee-Object "$mod\build\test_bikeshed_guard.log"
+    if ($CapturePath -and !(Test-Path -LiteralPath $CapturePath -PathType Leaf)) {
+        throw "Build 25480438 unpacked EXE capture unavailable at $CapturePath"
+    }
+    & $bikeshedTestExe $CapturePath | Tee-Object "$mod\build\test_bikeshed_guard.log"
     if ($LASTEXITCODE -ne 0) { throw 'test_bikeshed_guard.exe execution failed' }
 
     # 3. 0.2.1 Shutdown Watchdog & Teardown VEH Regression Suite
@@ -85,12 +89,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'clean_exit_test.c build failed' }
     & $cleanExitTestExe --private-desktop window_churn
     if ($LASTEXITCODE -ne 0) { throw 'Window churn regression failed' }
-    $luaDll = 'C:\Users\goode\Clonedivers-QA\project\HellForge\game\bin\lua51.dll'
-    if (Test-Path -LiteralPath $luaDll) {
-        foreach ($mode in @('normal', 'collector', 'slow_normal', 'fault', 'menu_fault', 'crash_before_window_close', 'crash_before_wm_close')) {
-            & $cleanExitTestExe --private-desktop $mode | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "clean_exit_test.exe failed in mode '$mode' ($LASTEXITCODE)" }
-        }
+    $luaDll = if ($env:CLEAN_EXIT_LUA51_DLL) { $env:CLEAN_EXIT_LUA51_DLL } else { 'C:\Users\goode\Clonedivers-QA\project\HellForge\game\bin\lua51.dll' }
+    if (!(Test-Path -LiteralPath $luaDll -PathType Leaf)) { throw "Missing Lua test runtime $luaDll" }
+    foreach ($mode in @('normal', 'collector', 'slow_normal', 'fault', 'menu_fault', 'crash_before_window_close', 'crash_before_wm_close')) {
+        & $cleanExitTestExe --private-desktop $mode | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "clean_exit_test.exe failed in mode '$mode' ($LASTEXITCODE)" }
     }
 
     # 4. Deterministic ZIP package & ModSets.ContentHash (byte-identical across consecutive runs)

@@ -63,11 +63,11 @@ static void __fastcall ChaosHookPassengerInitSlot(void* unused,void* desc,void* 
     ChaosNetPropInitDesc* props,uint32_t* nprops,void* scratch)
 {
     uintptr_t ctx=0;
-    int ours=g_tls_transport_init.active && creation && ReadPtr((uintptr_t)creation+0x48u,&ctx);
+    int ours=g_tls_transport_init.active && ChaosWorkOpen() && creation && ReadPtr((uintptr_t)creation+0x48u,&ctx);
     if (ours && !WriteU32(ctx+0x628u,g_tls_transport_init.cargo_faction)) g_tls_transport_init.curated_count=0;
     uint32_t first=nprops?ReadU32((uintptr_t)nprops,0):0;
     if (g_orig_passenger_init) g_orig_passenger_init(unused,desc,creation,props,nprops,scratch);
-    if (!ours) return;
+    if (!ours || !ChaosWorkOpen()) return;
     uintptr_t gb=GameBase(NULL),pc=0,descs=0,cargo=0;
     uint32_t eid=ReadU32((uintptr_t)desc+8,0);
     if (eid && eid != UINT32_MAX) g_tls_transport_init.spawned_ship_eid = eid;
@@ -92,6 +92,10 @@ static void __fastcall ChaosHookPassengerInitSlot(void* unused,void* desc,void* 
 }
 static void __fastcall ChaosHookPassengerSeatAttach(void* comp,uint32_t slot)
 {
+    if (!ChaosWorkOpen()) {
+        if (g_orig_passenger_attach) g_orig_passenger_attach(comp,slot);
+        return;
+    }
     uintptr_t pc=(uintptr_t)comp,descs=0,d=0,cargo=0,seats=0,gb=GameBase(NULL);
     uint32_t active=ReadU32(pc+0x10u,0);
     if (slot<active && active<=4096u && ReadPtr(pc+0x38,&descs) && ReadPtr(descs+slot*8u,&d) &&
@@ -114,16 +118,30 @@ static void __fastcall ChaosHookPassengerSeatAttach(void* comp,uint32_t slot)
             if (cf>=1 && cf<=4) {
                 uintptr_t hdr=gb+rosters[cf-1]; ReadPtr(hdr,&rows); total=ReadU32(hdr+8u,0);
             }
-            if (rows && total<=4096) for (uint32_t r=0;r<total;++r) {
-                uint64_t unit=0; ReadMem(rows+r*0x80u+8,&unit,8);
-                if (ChaosUnitCanMountTransport(gb,ship,unit)) { fallback=r; break; }
-            }
-            if (fallback==UINT32_MAX) cnt=0;
+            /* A repaired seat must be a mountable, unconditional role
+             * with positive weight at the live combat tier. Leave valid
+             * seats (including native event-only passengers) alone. */
+            uintptr_t director=0;
+            unsigned offset=ReadPtr(gb+CHAOS_DIRECTOR_RVA,&director)
+                ? ChaosWeightOffset(gb,(int)ReadU32(director+0x518C4u,0)) : 0;
+            if (!rows || total>4096) total=0;
             if (cnt>16) cnt=16;
             for (uint32_t i=0;i<cnt;++i) {
-                uintptr_t at=seats+0x80u+i*4u; uint32_t r=ReadU32(at,UINT32_MAX); uint64_t unit=0;
-                if (r<total) ReadMem(rows+r*0x80u+8,&unit,8);
-                if (r>=total || !ChaosUnitCanMountTransport(gb,ship,unit)) WriteU32(at,fallback);
+                uintptr_t at=seats+0x80u+i*4u;
+                uint32_t r=ReadU32(at,UINT32_MAX); uint64_t unit=0;
+                if (r<total && ReadMem(rows+r*0x80u+8,&unit,8) &&
+                    ChaosUnitCanMountTransport(gb,ship,unit)) continue;
+                if (fallback==UINT32_MAX && (cf==3 || cf==4)) {
+                    int f=cf==3 ? CHAOS_BOTS : CHAOS_SQUIDS;
+                    for (unsigned j=0;j<6;++j) {
+                        uint32_t candidate=kCuratedRows[f][j];
+                        uintptr_t row=rows+candidate*0x80u;
+                        if (candidate<total && ReadMem(row+8,&unit,8) &&
+                            ChaosLiveRole(row,offset,unit,0) &&
+                            ChaosUnitCanMountTransport(gb,ship,unit)) { fallback=candidate; break; }
+                    }
+                }
+                if (fallback==UINT32_MAX || !WriteU32(at,fallback)) { cnt=i; break; }
             }
             WriteU32(seats+0x3CC,cnt);
         }

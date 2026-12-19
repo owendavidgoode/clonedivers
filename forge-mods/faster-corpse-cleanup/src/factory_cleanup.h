@@ -39,9 +39,7 @@
 #define CC_CRITICAL_FREE_PCT     7u
 #define CC_REPORT_INTERVAL_S     30.0
 
-#define CC_PLAYERS_RVA           0x3326468u
 #define CC_TRANSFORM_RVA         0x3326508u
-#define CC_PLAYER_LIFE_SPAWNED   3u
 #define CC_NET_ID_NONE           0x7FFFu
 #define CC_NEAR_SHIELD_RADIUS_M  28.0f
 #define CC_FAR_PRIORITY_RADIUS_M 35.0f
@@ -796,9 +794,9 @@ static int cc_removal_authorized(const CcFactoryLife *life,uint32_t stamp,uint32
 {
     if(cc_stopped()||pending_state<0)return 0;
     int enabled=final_check ? config.enabled&&config.extra_cleanup&&cc_in_mission_now()&&cc_is_host_or_solo()
-                            : cc_extra_enabled();
+                            : cc_extra_enabled()&&cc_live_world(factory_game);
     if(enabled)
-        return !cc_stopped()&&pending_state>=0&&life->used&&life->stamp==stamp&&
+        return !cc_stopped()&&!cc_changing_state&&!cc_mission_ended&&!cc_player_change&&pending_state>=0&&life->used&&life->stamp==stamp&&
                life->entity==entity&&life->unit==unit;
     pending_state=-1;
     removal_budget=0;
@@ -1063,7 +1061,7 @@ static void cc_factory_before(uintptr_t queue,float dt)
     cc_queue_this_tick=0;
     factory_reads_left=2048u;factory_resolves_left=CC_RESOLVES_PER_UPDATE;pending_state=0;
     removal_budget=0;s_em_bulk_valid=0;s_removals_this_frame=0;
-    if(!cc_extra_enabled()||!isfinite(dt)||dt<0||dt>1||
+    if(!cc_extra_enabled()||!cc_live_world(factory_game)||!isfinite(dt)||dt<0||dt>1||
        !factory_game||cc_pointer(factory_game+0x346D500)!=queue)
     {cc_clear_factory_lives();factory_credit=0;return;}
     uintptr_t registry=cc_pointer(factory_game+0x346BF98);
@@ -1204,7 +1202,7 @@ static void cc_factory_before(uintptr_t queue,float dt)
 static void cc_factory_update(uintptr_t queue,float dt)
 {
     /* The original callback remains mandatory even when all mod work stops. */
-    if(cc_stopped()){original_queue_update(queue,dt);return;}
+    if(cc_stopped()||cc_changing_state){original_queue_update(queue,dt);return;}
     DWORD game_thread=(DWORD)InterlockedCompareExchange(&factory_thread,0,0);
     int own_thread=game_thread&&GetCurrentThreadId()==game_thread;
     int outer=own_thread&&!factory_observing;
@@ -1217,8 +1215,11 @@ static void cc_factory_update(uintptr_t queue,float dt)
     {
         if(!cc_stopped())
         {
-            if(factory_in_mission)
-            {cc_factory_before(queue,dt);}
+            if(factory_in_mission&&!cc_mission_ended&&!cc_player_change)
+            {
+                cc_factory_before(queue,dt);
+                if(!cc_stopped()&&(cc_player_change||cc_mission_ended))cc_clear_factory_lives();
+            }
             else
             {cc_clear_factory_lives();factory_credit=0;}
         }

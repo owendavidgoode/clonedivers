@@ -2,8 +2,8 @@
   "format": 1,
   "id": "local.faster-corpse-cleanup",
   "name": "Faster Corpse Cleanup",
-  "version": "1.0.6-clonedivers.20",
-  "description": "Host-gated enemy corpse cleanup for build 25480438. Natural 15s standard / 20s D12 theater persistence with >=4.0s template and >=3.5s total age plus >=2.5s in Phase 2 (1.75s total at critical capacity), >75% 4,096-EM occupancy pressure gate, oldest + off-screen/far (>35m) priority eviction with <28m forward view-cone shield through Tier 3, 36 Chaos owned aliases + 12 heavy Hulk/Charger/Impaler wrecks, and validated terminal/absent health guards.",
+  "version": "1.0.6-clonedivers.21",
+  "description": "Host-gated cleanup for Clonedivers and EmpireDivers on build 25480438. Pauses during squad wipes and mission transitions. Preserves natural 15s standard and 20s D12 decay, oldest and off-screen priority, view protection and terminal health guards.",
   "gameplay": true,
   "code": {
     "dll": "corpse_cleanup.dll",

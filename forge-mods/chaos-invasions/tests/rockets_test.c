@@ -13,7 +13,13 @@ static unsigned RocketDraws(int faction,int diff,int intensity,unsigned seed,int
     }
     if(mode==1)g_rosters[faction][2].valid=0;
     g_prng_state=seed;unsigned rockets=0;unsigned seen=0;
-    for(int n=0;n<12000;++n){uint32_t roles[6];int rows[6];PickRoleArrayAndRowsEx(faction,diff,6,roles,rows,1);unsigned heavy=0;
+    for(int n=0;n<12000;++n){uint32_t roles[6]={0};int rows[6]={-1,-1,-1,-1,-1,-1};unsigned heavy=0;
+        int picked=PickRoleArrayAndRowsEx(faction,diff,6,roles,rows,1);
+        CHECK(picked==(mode!=3));
+        if (!picked) {
+            for (int k=0;k<6;++k) CHECK(rows[k]==-1 && roles[k]==0);
+            continue;
+        }
         for(int k=0;k<6;++k){CHECK(rows[k]>=0&&rows[k]<12);if(rows[k]>=6)++heavy;if(rows[k]==2)++rockets;seen|=1u<<rows[k];}
         CHECK(heavy<=1);
     }
@@ -35,4 +41,8 @@ static void TestRocketsCandidate(void){
     printf("PASS %u actual rocket-picker checks\n",checks);
 }
 
-int main(void) { TestRocketsCandidate(); return 0; }
+int main(void) {
+    HfApi weight_api={.read=MockRead,.module_base=MockModuleBase};
+    InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT,5u);
+    hf=&weight_api;
+     TestRocketsCandidate(); return 0; }

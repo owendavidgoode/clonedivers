@@ -1,4 +1,6 @@
 /* Exact vanilla payload package whitelist from pinned build25480438 reference catalogue. */
+/* Only the two HE impact rows may produce a capital-ship strike. */
+static int CaOrbitalImpact(uint32_t type) {return type==213u || type==343u;}
 static const CaPayload ca_payloads[]={
     {2u,39u,0u,{0,0}}, {2u,43u,1u,{0xFB0EBE9BDEE158D6ULL,0}},
     {2u,81u,0u,{0,0}}, {2u,133u,0u,{0,0}}, {2u,153u,0u,{0,0}},
