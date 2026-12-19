@@ -172,6 +172,27 @@ class Scope(unittest.TestCase):
                 self.assertEqual(len(pack["fromControl"]), added)
                 self.assertEqual(len(pack["removedSinceControl"]), removed)
 
+    def test_r27_release_archives(self):
+        current = self.versions[-1]["catalog"]
+        previous = q.read(q.RESOURCES / "forge-gameplay-build25480438-r26.json")
+        self.assertEqual(q.identity(current)["match"], "r27-f58f")
+        self.assertEqual(current["Order"], previous["Order"])
+        artifacts = {a["Id"]: a for a in current["Artifacts"]}
+        self.assertEqual(sum(a["Bytes"] for a in artifacts.values()), 8_408_165)
+        moved = changed = 0
+        for old in previous["Artifacts"]:
+            new = artifacts[old["Id"]]
+            if old["Version"] != new["Version"]:
+                changed += 1
+                self.assertTrue(new["Url"].startswith(candidate_catalog.PLANNED))
+                self.assertNotEqual(old["Sha256"], new["Sha256"])
+                self.assertNotEqual(old["ContentHash"], new["ContentHash"])
+            else:
+                url = old["Url"].replace(candidate_catalog.RELEASE, candidate_catalog.PLANNED)
+                moved += url != old["Url"]
+                self.assertEqual(new, dict(old, Url=url))
+        self.assertEqual((changed, moved), (6, 7))
+
     def test_integrated_packages_have_a_matching_owner_and_source_test(self):
         plan = scope.changed_content(self.versions, self.flags)["mods"]
         self.assertEqual({mid for mid, item in plan.items() if item["fromControl"]}, set(candidate_catalog.CHANGES))

@@ -1,9 +1,9 @@
-"""Rebuild the r26 QA catalog from the published r25 catalog, checked source packages and official Forge content hashes.
+"""Rebuild the r27 QA catalog from the published r26 catalog, checked source packages and official Forge content hashes.
 
 This command never publishes, installs, downloads, or modifies a profile. Run from a
 clean source checkout after the component builds. Supply the previous catalog roots
 when checking unchanged offline release files with the separate scope verifier.
-Only components whose version differs from r25 are rebuilt; reviewed membership
+Only components whose version differs from r26 are rebuilt. Reviewed membership
 changes come from scope_ledger.MEMBERSHIP.
 """
 from __future__ import annotations
@@ -20,8 +20,8 @@ from qa_manifest import RESOURCES, check_identity, identity, policy, read, requi
 from scope_ledger import MEMBERSHIP
 
 REPO = RESOURCES.parents[1]
-RELEASE = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/"
-PLANNED = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-17-r26/"
+RELEASE = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-17-r26/"
+PLANNED = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-18-r27/"
 STATUS = ""
 HELD: dict[str, str] = {}
 # Changes relative to the r22 control baseline. IDs refer to the immutable execution
@@ -35,24 +35,24 @@ CHANGES = {
                                      "Support potato256 Stormtrooper Salute chest hashes and gate salute latch on verified SND_NOSTOP playback and cooldown"),
     "clonedivers.lego-compact-leaf-writer": ("lego-compact-leaf-writer", "0.2.13", "C06",
                                                "Refresh compact garment ownership during a local avatar handoff"),
-    "clonedivers.clean-exit": ("clean-exit", "0.3.3", "R01 R02 R03", "Task pool guard and auditable shutdown"),
+    "clonedivers.clean-exit": ("clean-exit", "0.3.4", "R01 R02 R03", "Wake stalled workers, reject reciprocal task dependencies and guard shutdown"),
     "clonedivers.empire-tie-switch": ("empire-tie-switch", "0.4.9", "C05 W01 R04",
                                       "Check base, repaired and legacy Empire profiles in order and retain Republic fallback"),
     "clonedivers.titanfall-walker-hud": ("titanfall-walker-hud", "0.1.12", "W05 W06", "Clear walker readings on a change of rider or mission during an update"),
-    "clonedivers.starwars-localization": ("starwars-localization", "0.2.22", "C03 C04 C08 C09 R06 R07",
-                                          "Localize SEAF and Super Earth dialogue leaks, align Republic air labels, and clean VPM counterpart titles"),
+    "clonedivers.starwars-localization": ("starwars-localization", "0.2.23", "C03 C04 C08 C09 R06 R07",
+                                          "Align US English trooper captions with the Clones and Empire voice packs"),
     "vibeslacker.dedicated-melee-slot": ("dedicated-melee-slot", "1.5.2-clonedivers.17", "C07 R02 R04",
                                         "Cancel stale picker actions and retain only one unresolved picker surface"),
-    "clonedivers.chaos-invasions": ("chaos-invasions", "0.5.99", "R01 R02 R04 R05 R06 G01a G02 G03 G04 G05 G06 W01 W03 W04 W05",
-                                   "Hold launcher waves during difficulty outages and require passenger hook confirmation for mounted species"),
-    "local.faster-corpse-cleanup": ("faster-corpse-cleanup", "1.0.6-clonedivers.20", "R02 R04 G03",
-                                    "Retire settled wreck queue ages on observed mission and host changes"),
+    "clonedivers.chaos-invasions": ("chaos-invasions", "0.5.100", "R01 R02 R04 R05 R06 G01a G02 G03 G04 G05 G06 W01 W03 W04 W05",
+                                   "Use physical carriers for reinforcements, ground orbital impacts and pause new requests during wipes"),
+    "local.faster-corpse-cleanup": ("faster-corpse-cleanup", "1.0.6-clonedivers.21", "R02 R04 G03",
+                                    "Pause cleanup during squad wipes and mission transitions while protecting visible wrecks"),
     "cowboybingus.vanilla-plus-megapack": ("vpm-compat", "0.2.1-clonedivers.5", "G08",
                                            "CowboyBingus compatibility adapter with bounded retries for unreadable startup data"),
-    "local.heavy-seaf-presence": ("heavy-seaf-presence", "1.2.0-clonedivers.41", "R01 R02 R04 R05 W01 W02 W05",
-                                  "Enable Tank Hunter heavy targeting in Clone Wars by default with session-persistent toggle, transient read-failure resilience, and remote vehicle look-ahead"),
-    "clonedivers.doubled-stratagems": ("doubled-stratagems", "0.1.5", "X01 R06 A07",
-                                       "D11 and D12 mission bonuses with 16-slot mixed-mission objective headroom and compacted two-column stratagem HUD"),
+    "local.heavy-seaf-presence": ("heavy-seaf-presence", "1.2.0-clonedivers.42", "R01 R02 R04 R05 W01 W02 W05",
+                                  "Check shuttle landing sites and guard against friendly fire in both Star Wars modes"),
+    "clonedivers.doubled-stratagems": ("doubled-stratagems", "0.2.0", "X01 R06 A07",
+                                       "Choose up to eight unique stratagems in two Drop Prep rows on D11 and D12 and use a vertical mission HUD"),
 }
 DEATH_WAVE = "audio/classic-lego-yoda-death.wav"
 DEATH_SHA = "f5f49f73e435113295fef77add8c4941b2b6fd7f0c1958ba1a8b3a9d038f4cef"
@@ -119,10 +119,10 @@ def content_hash(cli: Path, path: Path) -> str:
 
 def generate(cli: Path, root: Path = REPO) -> tuple[dict, dict]:
     resources = root / "Clonedivers/Resources"
-    bases = [read(resources/f"forge-gameplay-build25480438-r{v}.json") for v in (21, 22, 23, 24, 25)]
+    bases = [read(resources/f"forge-gameplay-build25480438-r{v}.json") for v in (21, 22, 23, 24, 25, 26)]
     result = deepcopy(bases[-1])
-    require(result["Id"] == "build25480438-r25", "wrong base")
-    result["Id"] = "build25480438-r26"
+    require(result["Id"] == "build25480438-r26", "wrong base")
+    result["Id"] = "build25480438-r27"
     existing_ids = {a["Id"] for a in result["Artifacts"]}
     removed = {k for k, v in MEMBERSHIP.items() if v["change"] == "removed"} & existing_ids
     result["Artifacts"] = [a for a in result["Artifacts"] if a["Id"] not in removed]
@@ -137,6 +137,8 @@ def generate(cli: Path, root: Path = REPO) -> tuple[dict, dict]:
     for art in result["Artifacts"]:
         mid = art["Id"]
         if mid not in CHANGES or art["Version"] == CHANGES[mid][1]:
+            if art["Url"].startswith(RELEASE):
+                art["Url"] = PLANNED + art["Url"].removeprefix(RELEASE)
             continue
         path = package_path(mid, root)
         name, version, owners, description = CHANGES[mid]
@@ -168,7 +170,7 @@ def main() -> None:
     args = parser.parse_args()
     result, witnesses = generate(args.cli)
     args.out.mkdir(parents=True, exist_ok=False)
-    for leaf, doc in (("forge-gameplay-build25480438-r26.json", result), ("sources.json", witnesses)):
+    for leaf, doc in (("forge-gameplay-build25480438-r27.json", result), ("sources.json", witnesses)):
         (args.out / leaf).write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
     print(identity(result), sum(a["Bytes"] for a in result["Artifacts"]))
 

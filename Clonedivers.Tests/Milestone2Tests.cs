@@ -455,10 +455,10 @@ internal static class Milestone2Tests
 
     static void TestR8CatalogDraftAndSources(Action<bool, string> check)
     {
-        check(HellForgeGameplayCatalog.Pinned.Id == "build25480438-r26" &&
-              HellForgeGameplayCatalog.Current.Id == "build25480438-r26" &&
+        check(HellForgeGameplayCatalog.Pinned.Id == "build25480438-r27" &&
+              HellForgeGameplayCatalog.Current.Id == "build25480438-r27" &&
               HellForgeGameplayCatalog.Pinned.Artifacts.Count == 19,
-              "HellForgeGameplayCatalog activates build25480438-r26 (19 artifacts) as the pinned default");
+              "HellForgeGameplayCatalog activates build25480438-r27 (19 artifacts) as the pinned default");
 
         var r22Json = Encoding.UTF8.GetString(ReadResourceBytes("Clonedivers.Tests.Gameplay.R22.json"));
         var r22 = JsonSerializer.Deserialize<HellForgeGameplayCatalog>(r22Json, HellForgePack.Json)!;
@@ -567,8 +567,8 @@ internal static class Milestone2Tests
               }),
               "forge-gameplay-build25480438-r25.json updates six 2.5.1 components on forge-mods-2026-12-16-r25, preserves the other thirteen rows and order, and computes r25-4e1d");
 
-        var r26 = HellForgeGameplayCatalog.Pinned;
-        r26.Validate();
+        var r26 = JsonSerializer.Deserialize<HellForgeGameplayCatalog>(
+            ReadResourceBytes("Clonedivers.Tests.Gameplay.R26.json"), HellForgePack.Json)!;
         r26.ValidateDraft();
         check(r26.Order.SequenceEqual(r25.Order) && SquadFingerprint.Compute(r26) == "r26-eba6" &&
             r26.Artifacts.Count(a => a.Url.Contains("/forge-mods-2026-12-17-r26/", StringComparison.Ordinal)) == 13 &&
@@ -578,6 +578,27 @@ internal static class Milestone2Tests
                     ? next.Version != old.Version && next.Sha256 != old.Sha256 && next.ContentHash != old.ContentHash
                     : next == old;
             }), "r26 upgrades thirteen packages and preserves six artifacts and load order");
+
+        var r27 = HellForgeGameplayCatalog.Pinned;
+        r27.Validate();
+        r27.ValidateDraft();
+        const string r27Release = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-18-r27/";
+        var changedR27 = new HashSet<string>(StringComparer.Ordinal)
+        {
+            HellForgePreset.CleanExit, HellForgePreset.StarWarsLocalization, HellForgePreset.ChaosInvasions,
+            HellForgePreset.DoubledStratagems, HellForgePreset.FasterCorpseCleanup, "local.heavy-seaf-presence"
+        };
+        check(r27.Order.SequenceEqual(r26.Order) && SquadFingerprint.Compute(r27) == "r27-f58f" &&
+              r27.Artifacts.Count(a => a.Url.StartsWith(r27Release, StringComparison.Ordinal)) == 13 &&
+              r26.Artifacts.All(old =>
+              {
+                  var next = r27.Artifacts.Single(a => a.Id == old.Id);
+                  if (changedR27.Contains(old.Id))
+                      return next.Name == old.Name && next.Optional == old.Optional && next.Version != old.Version &&
+                          next.Sha256 != old.Sha256 && next.ContentHash != old.ContentHash &&
+                          next.Url.StartsWith(r27Release, StringComparison.Ordinal);
+                  return next == (old with { Url = old.Url.Replace("forge-mods-2026-12-17-r26/", "forge-mods-2026-12-18-r27/") });
+              }), "r27 updates six packages, moves seven intact archives and preserves all six other rows and load order");
         var expectedMods = new (string Resource, string Id, bool ExpectedGameplay, bool ExpectedOptional)[]
         {
             ("Clonedivers.Tests.CleanExit.json", HellForgePreset.CleanExit, false, true),
@@ -597,7 +618,7 @@ internal static class Milestone2Tests
 
         foreach (var (resName, id, expectedGameplay, expectedOptional) in expectedMods)
         {
-            var art = r26.Artifacts.Single(a => a.Id == id);
+            var art = r27.Artifacts.Single(a => a.Id == id);
             using var doc = JsonDocument.Parse(ReadResourceBytes(resName));
             var rootEl = doc.RootElement;
             var sourceVersion = art.Version;
@@ -605,27 +626,14 @@ internal static class Milestone2Tests
                   rootEl.GetProperty("version").GetString() == sourceVersion &&
                   rootEl.GetProperty("gameplay").GetBoolean() == expectedGameplay &&
                   art.Optional == expectedOptional &&
-                  (art.Url.Contains("/releases/download/forge-mods-2026-11-22/", StringComparison.Ordinal) ||
-                   art.Url.Contains("/releases/download/forge-mods-2026-11-23/", StringComparison.Ordinal) ||
-                   art.Url.Contains("/releases/download/forge-mods-2026-11-25/", StringComparison.Ordinal) ||
-                   art.Url.Contains("/releases/download/forge-mods-2026-11-26/", StringComparison.Ordinal) ||
-                   art.Url.Contains("/releases/download/forge-mods-2026-11-27/", StringComparison.Ordinal) ||
-                   art.Url.Contains("/releases/download/forge-mods-2026-11-28/", StringComparison.Ordinal) ||
-                   art.Url.Contains("/releases/download/forge-mods-2026-12-04/", StringComparison.Ordinal) ||
-                   art.Url.Contains("/releases/download/forge-mods-2026-12-06/", StringComparison.Ordinal) ||
-                   art.Url.Contains("/releases/download/forge-mods-2026-12-07/", StringComparison.Ordinal) ||
-                   art.Url.Contains("/releases/download/forge-mods-2026-12-08/", StringComparison.Ordinal) ||
-                   art.Url.Contains("/releases/download/forge-mods-2026-12-11/", StringComparison.Ordinal) ||
-                   art.Url.Contains("/releases/download/forge-mods-2026-12-12/", StringComparison.Ordinal) ||
-                   art.Url.Contains("/releases/download/forge-mods-2026-12-16/", StringComparison.Ordinal) ||
-                   art.Url.Contains("/releases/download/forge-mods-2026-12-17-r26/", StringComparison.Ordinal)) &&
+                  art.Url.StartsWith(r27Release, StringComparison.Ordinal) &&
                   art.Bytes > 0 &&
                   FileSafety.IsSha256(art.Sha256) &&
                   FileSafety.IsSha256(art.ContentHash),
-                  $"r26 artifact '{id}' ({art.Version}) matches expected source {sourceVersion}, a reviewed or planned release tag and both digest formats");
+                  $"r27 artifact '{id}' ({art.Version}) matches expected source {sourceVersion}, the r27 release tag and both digest formats");
         }
 
-        // SquadFingerprint client-only vs gameplay classification for r26 mods
+        // SquadFingerprint client-only vs gameplay classification for r27 mods
         var camMod = new HellForgeMod(HellForgePreset.EmpireCameraPullback, "Empire & Clone Camera Pullback", true, "f", []);
         var hudMod = new HellForgeMod(HellForgePreset.TitanfallWalkerHud, "AT-TE Titanfall Tactical Cockpit HUD", true, "f", []);
         var meleeMod = new HellForgeMod(HellForgePreset.DedicatedMeleeSlot, "Dedicated Melee Slot", true, "f", []);
@@ -634,7 +642,7 @@ internal static class Milestone2Tests
               !SquadFingerprint.IsGameplayMod(hudMod) &&
               !SquadFingerprint.IsGameplayMod(meleeMod) &&
               SquadFingerprint.IsGameplayMod(corpseMod) &&
-              SquadFingerprint.Compute(r26) == "r26-eba6",
+              SquadFingerprint.Compute(r27) == "r27-f58f",
               "SquadFingerprint excludes per-player camera pullback, walker HUD & melee slot from squad hash while including gameplay corpse cleanup");
     }
 

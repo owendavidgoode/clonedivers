@@ -675,13 +675,13 @@ static int HashFindU32(uintptr_t header, uint32_t key, uint32_t* val_out)
     return ReadMem(header,h,sizeof h) && HashLookupU32(h,key,val_out);
 }
 static int ReadyPhase(void);
-/* SelectRosterIndex reads a displacement at game+95321B+5. HF moves
+/* SelectRosterIndex uses a one-byte displacement at game+95321B+5. HF moves
  * the 11-level array to +2c. Vanilla has ten floats at +30. The D12
  * difficulty row deliberately uses tech 11, never a twelfth float. */
 static unsigned ChaosWeightOffset(uintptr_t gb,int tech)
 {
-    uint32_t disp=0;
-    if (tech<1 || tech>12 || !gb || !ReadMem(gb+0x95321Bu+5u,&disp,4)) return 0;
+    uint8_t disp=0;
+    if (tech<1 || tech>12 || !gb || !ReadMem(gb+0x95321Bu+5u,&disp,sizeof disp)) return 0;
     if (disp==0x2Cu) return disp+4u*(unsigned)(tech>11?10:tech-1);
     if (disp==0x30u) return disp+4u*(unsigned)(tech>10?9:tech-1);
     return 0;

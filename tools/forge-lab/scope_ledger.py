@@ -235,6 +235,7 @@ MOD_EXTRA_TESTS = {
         "forge-mods/chaos-invasions/tests/portal_pressure64.inc",
         "forge-mods/chaos-invasions/tests/ray_window64.inc",
         "forge-mods/chaos-invasions/tests/recycler40_test.inc",
+        "forge-mods/chaos-invasions/tests/release253_test.inc",
         "forge-mods/chaos-invasions/tests/rockets_test.c",
         "forge-mods/chaos-invasions/tests/visual_checks.inc",
         "forge-mods/chaos-invasions/tests/voteless_test.c",
@@ -262,6 +263,7 @@ MOD_EXTRA_TESTS = {
     "heavy-seaf-presence": [
         "forge-mods/heavy-seaf-presence/tests/attribution_test.c",
         "forge-mods/heavy-seaf-presence/tests/diagnostic_test.c",
+        "forge-mods/heavy-seaf-presence/tests/flight_safety.h",
         "forge-mods/heavy-seaf-presence/tests/ownership_api_mock.h",
         "forge-mods/heavy-seaf-presence/tests/squad_pool_test.cpp",
         "forge-mods/heavy-seaf-presence/tests/steer_test.cpp",
@@ -634,7 +636,7 @@ def describe(path: str) -> tuple[str, list[str]]:
         if parts[2] == "hellforge-mod.json":
             tests = [*tests, *CATALOG_CHECKS]
         return COMPONENTS[folder], tests
-    if re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r2[23456]\.json", path):
+    if re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r2[234567]\.json", path):
         return "L01a A07 R08", CATALOG_CHECKS
     if re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones-r(?:30|31|41|42|44|45|46|47|48|49|50|51)|empire-r(?:59|60|64|65|66|67|68|69))\.json", path):
         return APPEARANCE_OWNERS, APPEARANCE_CHECKS
@@ -647,6 +649,7 @@ def describe(path: str) -> tuple[str, list[str]]:
                 "docs/releases/linux-v2.5.0.md", "docs/releases/v2.5.0.md",
                 "docs/releases/linux-v2.5.1.md", "docs/releases/v2.5.1.md",
                 "docs/releases/linux-v2.5.2.md", "docs/releases/v2.5.2.md",
+                "docs/releases/linux-v2.5.3.md", "docs/releases/v2.5.3.md",
                 "tools/qa-forge-package.sh"}:
         return "Q03 A07", RELEASE_CHECKS
     if path.startswith(("tools/forge-lab/", "docs/maintenance/")) or parts[0] in {

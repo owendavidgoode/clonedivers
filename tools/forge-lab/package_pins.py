@@ -51,10 +51,9 @@ def project_preset(before: dict, inputs: dict[str, Path]) -> dict:
     result["GameplayCatalog"] = catalog["Id"]
     code = identity(catalog)["match"]
     result["Qualification"] = (
-        "Clonedivers 2.5.2 Windows and Linux Forge gameplay and appearance preset targeting official "
-        "HellForge 0.5.0-beta, engine 0.1.58, SDK 20 and game build 25480438. Verified across Windows "
-        "Direct3D and WASAPI QA sessions; multi-PC co-op and native Linux/Proton gameplay require live "
-        "player verification."
+        "Clonedivers 2.5.3 Windows and Linux Forge gameplay and appearance preset targeting official "
+        "HellForge 0.5.0-beta, engine 0.1.58, SDK 20 and game build 25480438. Offline checks only. "
+        "Windows gameplay, audio playback, multi-PC co-op and Linux/Proton gameplay require live verification."
     )
     total = sum(a["Bytes"] for a in entries.values())
     optional = sum(a.get("Optional", False) for a in entries.values())

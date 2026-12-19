@@ -56,9 +56,9 @@ public static class HellForgePreset
         ("skyeshade.hell-forge", "Hell Forge Difficulty", "0.16.1"),
         ("local.hf-shared-dispatcher", "Shared Callback Manager", "0.1.0"),
         ("local.operation-reroller", "Operation Reroller", "0.1.6"),
-        (FasterCorpseCleanup, "Faster Corpse Cleanup", "1.0.6-clonedivers.20"),
+        (FasterCorpseCleanup, "Faster Corpse Cleanup", "1.0.6-clonedivers.21"),
         ("cowboybingus.vanilla-plus-megapack", "Vanilla Plus Megapack", "0.2.1-clonedivers.5"),
-        ("local.heavy-seaf-presence", "Heavy SEAF Presence Everywhere", "1.2.0-clonedivers.41"),
+        ("local.heavy-seaf-presence", "Heavy SEAF Presence Everywhere", "1.2.0-clonedivers.42"),
         ("local.mod-9fd7880666f6", "SEAF Squad Stratagems", "0.1.4-clonedivers.3"),
         (BingusSharedLoader, "Bingus Shared Loader - v20", ""),
         (GuardDogs, "Smarter Guard Dogs & Sentries 5.2.0", "")

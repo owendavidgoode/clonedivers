@@ -218,15 +218,18 @@ static void TestWeights253(void)
     CHECK(!ChaosRestoreDirector(gb,dir,CHAOS_NATIVE_BUGS_BIT,bugs,CHAOS_NATIVE_BOTS_BIT,bots));
     memcpy(g_arena_game+CHAOS_DIRECTOR_RVA,&dir,8);
     CHECK(ChaosDirectorPair(gb,dir,CHAOS_NATIVE_BUGS_BIT,bugs));
+    /* Build 25480438: movss uses disp8, followed immediately by test r14b,r14b. */
+    const uint8_t weight_read[]={0xF3,0x0F,0x10,0x44,0x87,0x30,0x45,0x84,0xF6};
+    memcpy(g_arena_game+0x95321B,weight_read,sizeof weight_read);
     CHECK(ChaosWeightOffset(gb,1)==0x30 && ChaosWeightOffset(gb,10)==0x54);
+    CHECK(ChaosWeightOffset(gb,12)==0x54);
     g_arena_game[0x953220]=0x34;
     CHECK(!ChaosWeightOffset(gb,11));
+    g_arena_game[0x953220]=0x2C;
     g_mock_fail_read_addr=gb+0x953220;
     g_mock_fail_read_countdown=0;
     CHECK(!ChaosWeightOffset(gb,11));
     g_mock_fail_read_addr=0;
-    uint32_t moved=0x2c;
-    memcpy(g_arena_game+0x953220,&moved,4);
     CHECK(ChaosWeightOffset(gb,1)==0x2c && ChaosWeightOffset(gb,10)==0x50);
     CHECK(ChaosWeightOffset(gb,11)==0x54 && ChaosWeightOffset(gb,12)==0x54);
     CHECK(!ChaosTransportRole(gb,0,0,0x54)); /* low-tier conscript */

@@ -935,7 +935,7 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
         "EmpireDivers topmost still serves DS-1 DEATH STAR");
     SwLocFreeTable(&tbl);
     /* A protected vanilla row alone does not identify a credits overlay. */
-    const KvPair picker[] = {
+    KvPair picker[] = {
         { SW_LOC_MODE_PROBE_ID, "Imperial Artillery: Explosive" },
         { 0x1FD64E46u, "DEATH TROOPER" },
         { 0xBBB4B0BEu, "Death Trooper" },
@@ -949,6 +949,15 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     CHECK(voice && !strcmp(voice, "Imperial Voice 4") && uppercase && !strcmp(uppercase, "IMPERIAL VOICE 4"),
           "standalone picker corrects both raw voice labels");
     CHECK(!SwLocLookup(&tbl, SW_LOC_WARBOND_LOCKED_ID), "warbond label stays native");
+    SwLocFreeTable(&tbl);
+
+    picker[1].text = "IMPERIAL VOICE 4";
+    picker[2].text = "Imperial Voice 4";
+    CHECK(!WriteSyntheticTextPatch(p_pack, picker, 4u, 1), "already corrected Empire picker");
+    CHECK(!SwLocLoadFromDataDir(fixture_dir, &tbl, &rep) && rep.mode == SW_LOC_MODE_EMPIRE,
+          "corrected picker retains Empire identity");
+    CHECK(!SwLocLookup(&tbl, 0xBBB4B0BEu) && !SwLocLookup(&tbl, 0x1FD64E46u),
+          "corrected picker needs no duplicate overrides");
     SwLocFreeTable(&tbl);
     DeleteFileA(p_pack);
 }
@@ -1096,8 +1105,20 @@ int main(int argc, char** argv) {
         if (i) {
             const char* voice = SwLocLookup(&tbl, 0xBBB4B0BEu);
             const char* upper = SwLocLookup(&tbl, 0x1FD64E46u);
+            /* Empire's topmost picker already contains both labels in patch 1063. */
+            SwRawTextView picker = {0};
+            if (rep.base_patch_index == 1063) {
+                char file[MAX_PATH];
+                int n = snprintf(file, sizeof file, "%s\\%s%d", path, SW_LOC_ARCHIVE_PREFIX, rep.base_patch_index);
+                CHECK(n > 0 && (size_t)n < sizeof file && SwLocReadUsTextFromPatch(file, &picker) == 1,
+                      "read the winning Empire picker");
+                CHECK(!voice && !upper, "no redundant overrides of corrected launcher labels");
+                voice = SwLocRawLookup(&picker, 0xBBB4B0BEu);
+                upper = SwLocRawLookup(&picker, 0x1FD64E46u);
+            }
             CHECK(voice && !strcmp(voice, "Imperial Voice 4"), "launcher Imperial slot 4 picker corrected");
             CHECK(upper && !strcmp(upper, "IMPERIAL VOICE 4"), "launcher Imperial uppercase picker corrected");
+            SwLocFreeView(&picker);
             CHECK(!SwLocLookup(&tbl, 0x83D0BBDCu) && !SwLocLookup(&tbl, 0x3DEB1116u), "unrelated armor labels preserved");
         }
         for (int j = 0; j < 3; ++j) {

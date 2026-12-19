@@ -227,7 +227,7 @@ internal static class AppearanceCatalogTests
                     return !empire && enemy != "native" && before.Name == "9ba626afa44a3aa3.patch_35"
                         ? after.Sha256 != before.Sha256
                         : after.Sha256 == before.Sha256 && after.Size == before.Size;
-                }), $"2.5.2 {mode}/{tier}/{enemy}/{squid}/aim={aimpoints} checks overlays and droid fleet replacement");
+                }), $"2.5.3 {mode}/{tier}/{enemy}/{squid}/aim={aimpoints} checks overlays and droid fleet replacement");
             var audio = HellForgePack.PinnedSelection(mode, tier, options);
             var v253Revision = empire ? "2026.12.20-r69" : "2026.12.20-r51";
             var audioDigest = empire ? "5572508444ccaad8630ef9e9854b2ca7373c68a7bf2fd6a6511753af0bd208d4" :
