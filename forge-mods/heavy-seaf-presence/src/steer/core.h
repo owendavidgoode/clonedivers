@@ -45,7 +45,7 @@ struct Config {
 };
 
 constexpr int max_cand = 51;     /* 3 groups of 16 and 3 singles */
-constexpr int max_soldiers = 64, max_troops = 128, max_posts = 64, max_mates = 8;
+constexpr int max_soldiers = 64, max_troops = 128, max_mates = 8;
 constexpr uint32_t blank_mask = 0x20202020u; /* ANDed with the soldier's own filter: matches no faction */
 
 /* ------------------------------------------------------------------------------------------------- reading */
@@ -399,7 +399,7 @@ struct Engine {
 
     /* everyone to keep out of the line of fire */
     struct Troop { uint32_t id, unit; bool civ, used, has_at, has_v; double at[3], t, v[3]; } troops[max_troops]{};
-    struct Post { uint32_t id, unit; const Sentry* def; bool used, has_body; double next, at[3], h; } posts[max_posts]{};
+    std::vector<uint8_t> post_rows;
     struct Player { bool ok = false, vehicle = false; uint32_t unit = 0; } me;
     struct Mate { uint32_t unit, network; bool vehicle, has, has_vel; double p[3], t, vel[3]; } mates[max_mates]{};
     int nmates = 0;
@@ -783,7 +783,7 @@ struct Engine {
         return true;
     }
 
-    /* every AI agent: the SEAF soldiers this game runs (steered), and every friendly NPC and sentry (bodies) */
+    /* every AI agent: the SEAF soldiers this game runs (steered), and every friendly NPC (bodies) */
     bool scan(int from)
     {
         using namespace layout;
@@ -802,7 +802,7 @@ struct Engine {
         rows.resize(used - first);
         if (used > first) r.get(r.ptr(targ + tg_rows, "targeting rows") + 8 * (uintptr_t)first, rows.data(), 8 * (size_t)(used - first), "targeting rows");
         if (!r.ok) { fail(r.why); return false; }
-        bool troop_seen[max_troops] = {}, post_seen[max_posts] = {}, soldier_seen[max_soldiers] = {};
+        bool troop_seen[max_troops] = {}, soldier_seen[max_soldiers] = {};
         for (uint32_t i = first; i < used; i++) {
             uint64_t at = rows[i - first];
             uint8_t row[row_size];
@@ -820,19 +820,6 @@ struct Engine {
                 if (k >= 0) {
                     if (!troops[k].used || troops[k].unit != unit) { troops[k] = Troop{}; troops[k].used = true; troops[k].id = id; troops[k].unit = unit; troops[k].civ = !kind; troops[k].t = -99; }
                     troop_seen[k] = true;
-                }
-            }
-            const Sentry* sentry = sentry_of(type);
-            if (sentry && !sentry->skip) {
-                int k = -1, free_k = -1;
-                for (int j = 0; j < max_posts; j++) {
-                    if (posts[j].used && posts[j].id == id) { k = j; break; }
-                    if (!posts[j].used && free_k < 0) free_k = j;
-                }
-                if (k < 0) k = free_k;
-                if (k >= 0) {
-                    if (!posts[k].used || posts[k].unit != unit || posts[k].def != sentry) { posts[k] = Post{}; posts[k].used = true; posts[k].id = id; posts[k].unit = unit; posts[k].def = sentry; }
-                    post_seen[k] = true;
                 }
             }
             const Def* def = def_of(kind);
@@ -895,7 +882,6 @@ struct Engine {
         }
         if (!full) return true;
         for (int k = 0; k < max_troops; k++) if (troops[k].used && !troop_seen[k]) troops[k].used = false;
-        for (int k = 0; k < max_posts; k++) if (posts[k].used && !post_seen[k]) posts[k].used = false;
         for (int k = 0; k < max_soldiers; k++) {
             Soldier& s = soldiers[k];
             if (s.state == Soldier::live && !soldier_seen[k]) drop(s);
@@ -961,7 +947,7 @@ struct Engine {
         *me_at = nullptr;
         if (me.ok && unit_position(me.unit, mine, nullptr, true)) {
             *me_at = mine;
-            people.push_back(me.vehicle ? body_at(mine, 0, 3.8, 1.0, who_you, 0) : body_at(mine, body_bottom, body_top, 0, who_you, 0));
+            people.push_back(me.vehicle ? body_at(mine, 0, 3.8, 1.0, who_you, 0) : body_at(mine, body_bottom, body_top, 1.3, who_you, 0));
         }
         for (int k = 0; k < nmates; k++) {
             Mate& m = mates[k];
@@ -969,7 +955,7 @@ struct Engine {
             if (!unit_position(m.unit, p, nullptr, true)) continue;
             const double bottom = m.vehicle ? 0 : body_bottom;
             const double top = m.vehicle ? 3.8 : body_top;
-            const double margin = m.vehicle ? 1.0 : 0.1;
+            const double margin = m.vehicle ? 1.0 : 1.3; // allow for an SH-32 on any living diver
             if (!m.has) { m.has = true; m.has_vel = false; memcpy(m.p, p, sizeof p); m.t = t; }
             else if (p[0] != m.p[0] || p[1] != m.p[1] || p[2] != m.p[2]) {
                 double dt = t - m.t;
@@ -1021,20 +1007,27 @@ struct Engine {
         }
         friends.insert(friends.end(), kept.begin(), kept.end());
     }
-    /* sentries stand still once landed: each one's place is read once a second */
+    /* Manned emplacements and the FX-12 have no reason to own a targeting
+     * record. Read the same bounded descriptor array as the director. Keep
+     * the previous bodies on a failed bulk read, never a partial snapshot. */
     void sentry_bodies()
     {
+        using namespace layout;
         if (t < posts_next) return;
-        posts_next = t + 0.25;
+        posts_next = t + 0.10;
+        uintptr_t em = soft_ptr(&host, g(entities));
+        if (!em || !cfg.rows) return;
+        post_rows.resize((size_t)cfg.rows * row_size);
+        if (!soft_read(&host, entity_rows(em), post_rows.data(), post_rows.size())) return;
         sentries.clear();
-        for (auto& q : posts) {
-            if (!q.used) continue;
-            if (t >= q.next) {
-                q.next = t + 1.0;
-                q.has_body = unit_position(q.unit, q.at);
-                q.h = q.def->height > 0 ? q.def->height : 1.8;
-            }
-            if (q.has_body) sentries.push_back(body_at(q.at, 0.3, q.h, 0.5, who_sentry, q.id));
+        for (uint32_t i = 0; i < cfg.rows; ++i) {
+            const auto* row = post_rows.data() + (size_t)i * row_size;
+            const uint32_t id = le32(row, 8);
+            if (!id || id == UINT32_MAX) continue;
+            const auto* def = sentry_of(le64(row, 0));
+            double p[3];
+            if (def && !def->skip && unit_position(le32(row, 12), p, nullptr, true))
+                sentries.push_back(body_at(p, 0, def->height ? def->height : 1.8, def->radius, who_sentry, id));
         }
     }
 
@@ -1114,7 +1107,7 @@ struct Engine {
             double low[3] = {c.pos[0], c.pos[1], c.pos[2] + aim_low}, high[3] = {c.pos[0], c.pos[1], c.pos[2] + aim_high};
             for (size_t i = 0; i < total && st.why[ci] == who_none; i++) {
                 const Body& b = body(i);
-                if ((b.entity && b.entity == s.id) || reach[i] >= to_enemy + 3) continue;
+                if ((b.entity && b.entity == s.id) || reach[i] >= to_enemy + 3 + b.extra) continue;
                 double margin = line_width + line_spread * reach[i] + b.extra;
                 double d = fmin(segment_distance(m, low, b.lo, b.hi), segment_distance(m, high, b.lo, b.hi));
                 if (c.id == st.target && st.has_aim) d = fmin(d, segment_distance(m, st.aim, b.lo, b.hi));
@@ -1503,7 +1496,7 @@ struct Engine {
             for (const Body& b : pass == 0 ? friends : sentries) {
                 if (b.entity && b.entity == s.id) continue;
                 double chest[3] = {b.at[0] - m[0], b.at[1] - m[1], b.at[2] + 1 - m[2]}, along = dot3(chest, barrel);
-                if (along > 0.3 && along < length && segment_distance(m, far_end, b.lo, b.hi) < 0.35 + b.extra) return true;
+                if ((pass || (along > 0.3 && along < length)) && segment_distance(m, far_end, b.lo, b.hi) < 0.35 + b.extra) return true;
             }
         return false;
     }
@@ -1521,7 +1514,7 @@ struct Engine {
             for (const Body& b : pass == 0 ? friends : sentries) {
                 if (pass == 0 && b.entity && b.entity == s.id) continue;
                 double chest[3] = {b.at[0] - m[0], b.at[1] - m[1], b.at[2] + 1 - m[2]}, along = dot3(chest, barrel);
-                if (along > -1 && along < 62 && segment_distance(m, far_end, b.lo, b.hi) < 1.35 + b.extra) return true;
+                if ((pass || (along > -1 && along < 62)) && segment_distance(m, far_end, b.lo, b.hi) < 1.35 + b.extra) return true;
             }
         return false;
     }
@@ -1822,7 +1815,6 @@ struct Engine {
             s = Soldier{};
         }
         memset(troops, 0, sizeof troops);
-        memset(posts, 0, sizeof posts);
         memset(units, 0, sizeof units);
         memset(pinged, 0, sizeof pinged);
         nping_dead = cursor = 0;
@@ -1919,7 +1911,7 @@ struct Engine {
                 for (const Body& b : friends)
                     if (!(b.entity && b.entity == s.id) && near_line(b.at[0], b.at[1], st.base[0], st.base[1], lx, ly, ll, b.who == who_seaf || b.who == who_civilian ? 2 : 8)) { distant = false; break; }
                 for (size_t i = 0; distant && i < sentries.size(); i++)
-                    if (near_line(sentries[i].at[0], sentries[i].at[1], st.base[0], st.base[1], lx, ly, ll, 8)) distant = false;
+                    if (near_line(sentries[i].at[0], sentries[i].at[1], st.base[0], st.base[1], lx, ly, ll, 8 + sentries[i].extra)) distant = false;
             }
             s.distant = distant;
             step(s, me_at);

@@ -257,6 +257,37 @@ static void player_recycling() {
     e.leave(false);
     CHECK(!e.me.ok && !e.nmates && e.people.empty());
 }
+static void emplacements() {
+    // Last relocated EM slot, absent from WeaponTargeting. A dome can
+    // enclose the shooter or overlap the target from beyond it.
+    auto check = [](uint64_t res, float x, float y, bool blocked, bool watch) {
+        World w({},0,rifleman,0,false,{{101,light,0,20}},101);
+        auto& e=*w.e;
+        auto post=e.entity_rows(le64(arena,entities))+4095*row_size;
+        put(post,res); put(post+8,77u); put(post+12,401u);
+        w.unit(401,x,y);
+        e.update(5,true);
+        CHECK(e.sentries.size()==1 && e.sentries[0].entity==77);
+        CHECK(w.mask(101)==(blocked?blank_mask:2));
+        w.unit(402,0,0);
+        auto pose=le64((uint8_t*)le64((uint8_t*)w.objects,8*402),un_pose);
+        put(pose,1.f); put(pose+20,1.f); put(pose+40,1.f); put(pose+56,1.4f);
+        Soldier s{};
+        s.id=42; s.st.target=101; s.st.cur=0; s.st.c[0].has_pos=true; s.st.c[0].pos[1]=20;
+        s.has_gun=true; s.gun=Gun{90,402,0,stock_weapons[0].type,true};
+        CHECK(e.gun_on_friend(s)==blocked);
+        CHECK(e.gun_watch(s)==watch);
+        put(post,uint64_t(0)); e.t+=0.11; e.sentry_bodies();
+        CHECK(e.sentries.empty());
+    };
+    check(0xed13ddc480ec6910ull,0,-10,true,true);
+    check(0xed13ddc480ec6910ull,0,32,true,true);
+    check(0xed13ddc480ec6910ull,14,10,true,true);
+    check(0xed13ddc480ec6910ull,18,10,false,false);
+    check(0x0e977c49db7604f9ull,1.7f,10,true,true);
+    check(0x2b11c9e4980ec479ull,0,10,true,true);
+    check(0x299c0d3dfd2f0994ull,0,10,true,true);
+}
 int main() {
     const uint8_t r8[]={0x48,0x8D,0x80,0,0xc0,0xff,0xff}, r1[]={0x49,0x8D,0x85,0,0,0xfe,0xff};
     const uint8_t c1[]={0x8b,0xd0,0xba,0,16,0,0}, c2[]={0xf3,0,0x3d,0,16,0,0};
@@ -358,6 +389,7 @@ int main() {
     CHECK(!e.any_live()); // foreign simulation owner
     coop();
     heavies();
+    emplacements();
     player_recycling();
     printf("PASS %u steering checks\n",checks);
 }

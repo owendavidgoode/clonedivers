@@ -55,6 +55,7 @@ static uint64_t g_host_opts_mtime;
 static uint64_t g_session_edit_mtime;
 static int g_host_opts_loaded;
 static CdHostOptions g_last_host_opts;
+static CdActiveMode g_pack_mode = CD_MODE_AUTO;
 
 static int MenuIsHostOrSolo(void)
 {
@@ -614,7 +615,11 @@ void OptionsMenuStart(const HfApi* api, HfMod* mod)
     Load();
     BridgeLocate();
     folder = g_hf ? g_hf->mod_folder(mod) : NULL;
+    g_pack_mode = CD_MODE_AUTO;
     if (folder != NULL) {
+        char order[CD_HOST_OPTIONS_MAX_PATH];
+        if (cd_resolve_hellforge_mods_path(folder, order, sizeof order))
+            cd_detect_hellforge_mods_mode_file(order, nullptr, &g_pack_mode);
         cd_resolve_host_options_path(folder, g_host_opts_path, sizeof g_host_opts_path);
         if (MenuIsHostOrSolo()) {
             LoadHostOptions(0);
@@ -788,6 +793,19 @@ int OptionsEffectiveSupportSquads(int live_diff)
     int sup = 0;
     OptionsComputeEffective(live_diff, NULL, NULL, &sup, NULL, NULL, NULL, NULL);
     return sup;
+}
+
+int OptionsEmpire(void)
+{
+    // A selected pack wins over an old launcher preference.
+    return (g_pack_mode == CD_MODE_AUTO ? g_last_host_opts.active_mode : g_pack_mode) == CD_MODE_EMPIRE;
+}
+
+int OptionsForgiveness(int live_diff)
+{
+    const auto chaos = cd_effective_chaos_for_difficulty(&g_last_host_opts, live_diff);
+    return chaos == CD_CHAOS_CLONE_WARS || chaos == CD_CHAOS_TOTAL_WAR ||
+        g_last_host_opts.chaos_intensity == CD_CHAOS_TOTAL_WAR;
 }
 
 int OptionsEffectiveCloneWars(int live_diff)

@@ -245,9 +245,13 @@ inline constexpr uint64_t civilian_types[] = {
     0xe515a723de95dc3dull,
     0xf903a153f47ad10full,
 };
-struct Sentry { uint64_t type; float height; uint8_t skip; };
+struct Sentry { uint64_t type; float height; uint8_t skip; float radius = 0.5f; };
 /* Sentries, as bodies to keep out of the line of fire. height 0: the default 1.8 m. skip: a gun on a pod or vehicle. */
 inline constexpr Sentry sentry_types[] = {
+    {0xed13ddc480ec6910ull, 1.8f, 0, 15.0f}, /* FX-12, include the entire dome */
+    {0x0e977c49db7604f9ull, 2.3f, 0, 2.0f},  /* E/MG-101 HMG Emplacement */
+    {0x2b11c9e4980ec479ull, 2.3f, 0, 2.0f},  /* E/AT-12 Anti-Tank Emplacement */
+    {0x299c0d3dfd2f0994ull, 1.8f, 0},       /* A/GM-17 Gas Mortar Sentry */
     {0x37cde43876ba26bbull, 0.0f, 0}, /* Machine Gun Sentry */
     {0xef85d6cf58e31d70ull, 0.0f, 0}, /* Gatling Sentry */
     {0x54d86057f5dacfb9ull, 0.0f, 0}, /* Autocannon Sentry */

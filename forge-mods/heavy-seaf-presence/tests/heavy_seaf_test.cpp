@@ -59,6 +59,9 @@ static int g_mock_fail_factory_read = 0;
 static int g_mock_fail_invalid_read = 0;
 static int g_mock_fail_desc_read = 0;
 static uint32_t g_net_map_buckets[16 * 2];
+static uint32_t mock_id_map[128 * 2], mock_wield_map[32 * 2], mock_wielders[32];
+static HfWieldableManager mock_weapons;
+static uint8_t mock_hit[0x118], mock_shot[0x40];
 static uint8_t g_user_obj[0xC000];
 static uint8_t g_transform_src[0x4900];
 static uint32_t g_transform_buckets[256 * 2];
@@ -1103,13 +1106,13 @@ static void verify_automatic_host_clearance()
               !g_have_last_seaf_landing && !g_wave_sites && g_activate_calls == prior,
               "automatic shuttle excludes near-host site even for an offset squad");
     }
-    fixed[0] = host[0] + 6.0f;
+    fixed[0] = host[0] + 28.0f;
     fixed[1] = host[1];
     test_landing_success = (int)test_landing_n;
     g_test_now_ms_override += 250u;
     CHECK(TimedCallSeaf(g_fake_game, 1, 116u, NULL) == 0 &&
           g_activate_calls == prior + 1 && g_wave_sites == 1,
-          "automatic retry accepts the six-metre boundary exactly once");
+          "automatic retry accepts the 28-metre boundary exactly once");
     test_manual_site = NULL;
     test_site_reset(-1);
 }
@@ -1342,6 +1345,10 @@ static void verify_between_services()
     }
     // Every possible survey hit, the last candidate and total exhaustion.
     // At 500 us per probe the first turn has room for four attempts.
+    // A candidate on the far side of a ring can project back onto the
+    // host. Keep the returned site legal at every ordinal in this sweep.
+    const float safe_survey_site[3] = {150, 235, 15};
+    test_manual_site = safe_survey_site;
     for (int hit = 4; hit <= 165; ++hit) {
         test_site_reset(hit);
         const unsigned prior = g_activate_calls;
@@ -1383,6 +1390,7 @@ static void verify_between_services()
             CHECK(!memcmp(test_landing_points[count], test_landing_points[count-1], sizeof(float)*3),
                   "a stationary host rechecks the same candidate");
     }
+    test_manual_site = nullptr;
     // The first provisional hit disappears. Retesting must resume from that
     // ordinal, using the current position rather than its previous result.
     test_site_reset(-1);
@@ -2041,6 +2049,7 @@ static int OwnershipRead(uintptr_t at,void* out,size_t size);
 static int mock_read(uintptr_t at, void* out, size_t n)
 {
     if(OwnershipRead(at,out,n))return 0;
+    if (at == g_fake_game + 0x3326730 && n == 8) { uintptr_t p = (uintptr_t)&mock_weapons; memcpy(out,&p,8); return 0; }
     if (g_mock_reloc_em_enabled && n == 7u) {
         if (at == g_fake_game + CD_EM_SITE_REC8_RVA) {
             uint8_t b[7] = {0x48u, 0x8Du, 0x80u, 0, 0, 0, 0};
@@ -2164,6 +2173,9 @@ static int mock_read(uintptr_t at, void* out, size_t n)
         { (uintptr_t)g_anchors_mgr, sizeof g_anchors_mgr },
         { (uintptr_t)g_anchor_buckets, sizeof g_anchor_buckets },
         { (uintptr_t)g_anchor_rows, sizeof g_anchor_rows },
+        { (uintptr_t)mock_id_map, sizeof mock_id_map }, { (uintptr_t)mock_wield_map, sizeof mock_wield_map },
+        { (uintptr_t)mock_wielders, sizeof mock_wielders }, { (uintptr_t)&mock_weapons, sizeof mock_weapons },
+        { (uintptr_t)mock_hit, sizeof mock_hit }, { (uintptr_t)mock_shot, sizeof mock_shot },
         { (uintptr_t)g_bhv_flags_mgr, sizeof g_bhv_flags_mgr },
         { (uintptr_t)g_bhv_flags_buckets, sizeof g_bhv_flags_buckets },
         { (uintptr_t)g_bhv_flags_vals, sizeof g_bhv_flags_vals },
@@ -2221,6 +2233,7 @@ static int mock_write(uintptr_t at, const void* src, size_t n)
     }
     struct WrRegion { uintptr_t base; size_t size; };
     const WrRegion wregions[] = {
+        { (uintptr_t)g_anchor_rows, sizeof g_anchor_rows },
         { (uintptr_t)g_strat_row_custom, sizeof g_strat_row_custom },
         { (uintptr_t)g_ai_director, sizeof g_ai_director },
         { (uintptr_t)g_transform_rows, sizeof g_transform_rows },
@@ -2300,7 +2313,11 @@ static uintptr_t mock_module_base(const char* name, size_t* sz)
 static int mock_code_matches(uintptr_t, const char*) { return 1; }
 static uint32_t mock_add_stratagem(HfMod*, const HfStratagem*) { return 501u; }
 static uintptr_t mock_stratagem_row(uint32_t id) { return id == 501u ? (uintptr_t)g_strat_row_custom : 0u; }
-static int mock_subscribe(HfMod*, uint32_t, HfListener, void*, int32_t) { return 1; }
+static HfDamagePreListener pre_listener;
+static int mock_subscribe(HfMod*, uint32_t kind, HfListener callback, void*, int32_t) {
+    if (kind==HF_ON_DAMAGE_PRE) pre_listener=(HfDamagePreListener)callback;
+    return 1;
+}
 static HfEventCallback g_session_end_cb = NULL;
 static HfEventCallback g_game_loaded_cb = NULL;
 static HfEventCallback g_entities_ready_cb = NULL;
@@ -2541,6 +2558,8 @@ static void verify_site_report_cap()
     g_test_now_ms_override = before_time;
 }
 
+#include "flight_safety.h"
+
 int main(int argc, char** argv)
 {
     if (argc != 2 || !argv[1][0]) {
@@ -2589,6 +2608,15 @@ int main(int argc, char** argv)
     api.hook = mock_hook;
     api.hook_ex = mock_hook_ex;
     api.add_stratagem = mock_add_stratagem;
+    api.add_projectile = [](HfMod*, const HfProjectile* p) {
+        CHECK(p->size == sizeof *p && p->base == HF_PROJECTILE_LAS12_SAI &&
+              p->visual_from == 83 && p->spawn_effect == 0x0534ff3653cc0ceeULL &&
+              !p->impact_explosion && !p->expiry_explosion, "private green bolt, same ballistics");
+        own_green.type = 351;
+        own_green.spawn_effect = p->spawn_effect;
+        return own_green.type;
+    };
+    api.projectile_row = [](uint32_t t) { return t == own_green.type ? (uintptr_t)&own_green : uintptr_t(0); };
     api.stratagem_row = mock_stratagem_row;
     api.subscribe = mock_subscribe;
     api.on = mock_on;
@@ -3276,6 +3304,9 @@ int main(int argc, char** argv)
             HeavyClearInflightSeaf();
             for (uint32_t i=0;i<42u;++i) {
                 uint32_t eid=0x7000u+i;
+                mock_map_put(g_transform_buckets, 256, eid, 10+i);
+                const float distant[3] = {800.f, 600.f + i, 10.f};
+                memcpy(g_transform_rows + (10+i)*0xA4, distant, 12);
                 unsigned char* d=g_factory_obj+0xF32F18u+(10u+i)*24u;
                 memcpy(d,&g_seaf_soldier_hashes[i%11u],8u);
                 memcpy(d+8,&eid,4u);
@@ -3956,6 +3987,9 @@ int main(int argc, char** argv)
         g_test_remove_entity_override = NULL;
     }
 
+    verify_flight_safety(api, fake_mod);
+    verify_damage_safety(api, fake_mod);
+
     /* 5a. Strict Non-Extraction & Vehicle Cargo Exclusion Guard:
      *     - Only 0x3EC790806D0B0540 (Stratagem 116) and 0xA56F9F7E8CD25D04 (Modifier 1401) are shootable.
      *     - Extraction Pelican (0xEF3A4136B21592CB / behaviour 202), Vehicle LAAT/c (0x75BE82ED8592A6B3),
@@ -4122,14 +4156,8 @@ int main(int argc, char** argv)
         g_test_mark_replicated_override = NULL;
     }
 
-    /* 5b. Airborne SEAF LAAT Vulnerability, Enemy AA Engagement, Multi-Stage Crash & Ordered Passenger Cleanup:
-     *     - Case 1 (0x3EC790806D0B0540 Stratagem 116): BHV_FLAGS bit 35 cleared while airborne, enemy AA fires
-     *       visible upward HF_PROJECTILE_LAS58_TALON (144u) bolts, mid-air HP drop <= 360 fires 43u ThrusterExplosion,
-     *       drives 1.5-2.2s spinning ballistic descent via SetVelocity (0x4A7550) + MoveObject (0x59FED0) +
-     *       MarkReplicated(0xE00), spawns 39u + 130u impact blasts, and removes 5 seated PassengerComponent troopers
-     *       strictly BEFORE RemoveEntity on the shuttle hull while preserving 1 already-unloaded ground trooper!
-     *     - Case 2 (0xA56F9F7E8CD25D04 Modifier 1401): 100% autonomous enemy-AA flak shootdown under heavy enemy
-     *       presence + fallback to catalogued 153u + 81u crash explosions when 130u returns 0! */
+    /* Both transport resources retain native AI protection. Real HP loss
+     * can still trigger the crash sequence and ordered passenger cleanup. */
     {
         g_mock_state = HF_STATE_SHIP;
         g_mock_role = HF_SESSION_SOLO;
@@ -4282,7 +4310,7 @@ int main(int argc, char** argv)
             g_transform_descs[2u] = sd;
 
             mock_map_put(g_anchor_buckets, 256u, shuttle_eid, 0u);
-            float anc[3] = { 102.0f, 202.0f, 15.0f };
+            float anc[3] = { 146.0f, 236.0f, 15.0f };
             memcpy(g_anchor_rows + 0u * 0x20u, anc, 12u);
 
             mock_map_put(g_bhv_buckets, 256u, shuttle_eid, 0u);
@@ -4450,7 +4478,7 @@ int main(int argc, char** argv)
             static unsigned first, second, exit_at;
             auto prior_loader = api.load_package;
             api.load_package = [](HfMod*, uint64_t id) -> int {
-                bool bolt = id == HEAVY_LAAT_PKG_TALON_BOLT;
+                bool bolt = id == CA_SAI_PACKAGE;
                 if (bolt) ++first;
                 else if (id == HEAVY_LAAT_PKG_THRUSTER_EXP) ++second;
                 else return HF_PACKAGE_RESIDENT;
@@ -4503,43 +4531,41 @@ int main(int argc, char** argv)
         OnSeafSpawnWatch(fake_mod, &laat_sp.info, NULL);
 
         g_test_now_ms_override = 575100ULL;
-        g_laat_rng = 1u; /* xorshift -> roll 69: survivor cohort */
+        g_laat_rng = 1u;
         Tick(fake_mod, 0.05f, NULL);
-        CHECK(g_tracked_laats[0].aa_doomed == 0 &&
+        CHECK(g_laat_rng == 1u &&
               (g_bhv_flags_vals[0] & HEAVY_LAAT_UNTARGETED_BIT) != 0ULL,
-              "survivor LAAT retains native approach protection against deliberate AI targeting");
-        g_tracked_laats[0].aa_doomed = 0; /* Test grazing AA + direct weapon HP threshold first */
+              "LAAT retains native approach protection and no preassigned fate");
+        // Exercise the legacy restoration ledger independently of enrollment.
         HeavyLaatClearUntargetedFlag(g_fake_game, g_tracked_laats[0]);
         CHECK(g_tracked_laats[0].state == HEAVY_LAAT_SLOT_AIRBORNE && g_tracked_laats[0].entity == shuttle_eid,
               "Stratagem-116 SEAF LAAT enrolled as airborne");
         CHECK((g_bhv_flags_vals[0] & HEAVY_LAAT_UNTARGETED_BIT) == 0ULL &&
               (g_bhv_flags_vals[0] & 0x77ULL) == 0x77ULL,
-              "BHV_FLAGS bit 35 cleared while airborne so enemy cannons/rockets can target SEAF LAAT");
+              "isolated flag edit saves only bit 35 and preserves the unrelated bits");
 
         for (unsigned step = 0u; step < 19u; ++step) {
             Tick(fake_mod, 0.05f, NULL);
         }
-        CHECK(g_mock_projectile_count >= 6u, "nearby enemies fire visible AA bolt volleys at airborne SEAF LAAT");
-        {
-            int all_talon_up = 1;
-            for (unsigned b = 0u; b < g_mock_projectile_count; ++b) {
-                if (g_mock_projectiles[b].type != HF_PROJECTILE_LAS58_TALON ||
-                    g_mock_projectiles[b].dir[2] <= 0.15f) {
-                    all_talon_up = 0;
-                    break;
-                }
-            }
-            CHECK(all_talon_up == 1, "all enemy AA bolts use HF_PROJECTILE_LAS58_TALON (144u) aimed upward at shuttle");
+        CHECK(g_mock_projectile_count == 3, "one three-round burst in the first second");
+        for (unsigned i = 0; i < g_mock_projectile_count; ++i) {
+            const auto& bolt = g_mock_projectiles[i];
+            const float* d = bolt.dir;
+            CHECK(bolt.type == HF_PROJECTILE_LAS12_SAI && d[2] < -.3f && d[0] > 0 && d[1] > 0 &&
+                  fabsf(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]-1) < .001f && fabsf(bolt.from[2]-73.2f)<.01f,
+                  "Republic bolts leave the chin and travel down to hostiles");
+            if (i) CHECK(fabsf(bolt.from[1] - g_mock_projectiles[i-1].from[1]) > 1,
+                         "alternate the two muzzles");
         }
-        CHECK(g_tracked_laats[0].combat_hp < HEAVY_LAAT_COMBAT_MAX_HP,
-              "enemy AA volleys inflict real combat HP damage on airborne SEAF LAAT");
-
-        /* A long approach must not exhaust the survivor's synthetic flak budget. */
+        CHECK(g_tracked_laats[0].combat_hp == HEAVY_LAAT_COMBAT_MAX_HP,
+              "a crowded LZ cannot inflict scripted damage");
         for (unsigned step = 0u; step < 2400u; ++step) Tick(fake_mod, 0.05f, NULL);
+        int32_t held_native_hp;
+        memcpy(&held_native_hp, g_health_rows + 2u * 0x1B8u + 0x14u, 4);
         CHECK(g_tracked_laats[0].state == HEAVY_LAAT_SLOT_AIRBORNE &&
-              g_tracked_laats[0].synthetic_aa_damage <= 480 &&
-              g_tracked_laats[0].combat_hp > HEAVY_LAAT_CRASH_THRESHOLD_HP,
-              "survivor LAAT survives 120 seconds of synthetic AA without healing real damage");
+              held_native_hp == HEAVY_LAAT_COMBAT_MAX_HP &&
+              g_tracked_laats[0].combat_hp == held_native_hp,
+              "120 seconds over hostiles without any automatic HP subtraction");
 
         /* Drop HealthManager HP below threshold (240 <= 360) -> Stage (a) mid-air ThrusterExplosion (43u) */
         int32_t hit_hp = 240;
@@ -4707,13 +4733,10 @@ int main(int argc, char** argv)
         CHECK(g_inflight_shuttles[0].remaining_troops == 0,
               "Stage (d): HeavyExpireOneInflightShuttle immediately reconciles in-flight cargo reservation on crash");
 
-        /* Case 2: Native Modifier-1401 SEAF shuttle (0xA56F9F7E8CD25D04) shot down autonomously by heavy enemy AA
-         *         + catalogued fallback (153u + 81u) when 130u returns 0! */
+        /* Native Modifier-1401 with real HP loss and catalogued fallback. */
         s_removed_count = 0u;
         g_mock_explosion_count = 0u;
         g_mock_refuse_exp130 = 1;
-
-        g_consecutive_laat_shootdowns = 0u;
 
         const uint32_t mod1401_eid = 0xE401u;
         {
@@ -4746,7 +4769,7 @@ int main(int argc, char** argv)
         }
         CHECK(g_tracked_laats[0].state == HEAVY_LAAT_SLOT_AIRBORNE && g_tracked_laats[0].entity == mod1401_eid,
               "0.30s EM sweep auto-enrolls Modifier-1401 SEAF dropship (0xA56F9F7E8CD25D04)");
-        g_tracked_laats[0].aa_doomed = 1;
+        memcpy(g_health_rows + 3u * 0x1B8u + 0x14u, &hit_hp, 4u);
 
         for (unsigned step = 0u; step < 120u && g_tracked_laats[0].state != HEAVY_LAAT_SLOT_FREE; ++step) {
             Tick(fake_mod, 0.05f, NULL);
@@ -4759,7 +4782,7 @@ int main(int argc, char** argv)
         }
         CHECK(s_removed_count == 1u && s_removed_order[0] == mod1401_eid &&
               saw_fb_39 == 1 && saw_fb_153 == 1 && saw_fb_81 == 1,
-              "Modifier-1401 SEAF shuttle shot down autonomously by heavy enemy AA and fires 39u + catalogued 153u/81u crash blasts");
+              "real damage to modifier-1401 still triggers 39u + catalogued 153u/81u crash blasts");
 
         g_mock_refuse_exp130 = 0;
         g_test_remove_entity_override = NULL;
@@ -4773,7 +4796,7 @@ int main(int argc, char** argv)
      *     - Pelican Turret shared-record guard + OnEntitiesReadyLaat pre-tick demotion & transient restore-write retry
      *     - Fail-closed missing BehaviorManager entry on allowlisted SEAF LAAT
      *     - Re-resolved BHV_FLAGS map address on restore after component row relocation
-     *     - d2 < 10m zero-origin AA (nearby_enemies >= 4, stored_origins == 0 -> zero uninitialized reads / zero bolts)
+     *     - No fire at enemies immediately under the landing point
      *     - Bound in-flight reservation isolation against unreserved & departing shuttle crashes */
     {
         g_mock_state = HF_STATE_SHIP;
@@ -4849,7 +4872,7 @@ int main(int argc, char** argv)
             memset(nd, 0, 24u);
         }
 
-        /* 4. d2 < 10m zero-origin AA + BHV_FLAGS row relocation on restore + bound reservation isolation */
+        /* 4. No close-range shots + BHV_FLAGS row relocation on restore + bound reservation isolation */
         static unsigned s_c5_removed = 0u;
         struct C5Rem {
             static void call(void* em_root, uint32_t eid) {
@@ -4865,7 +4888,7 @@ int main(int argc, char** argv)
         };
         g_test_remove_entity_override = C5Rem::call;
 
-        /* Place 8 enemies directly under x=102, y=202 (dx=2, dy=2 -> d2=8 < 100 -> stored_origins == 0!) */
+        /* Place 8 enemies directly under x=102, y=202 (dx=2, dy=2, inside the minimum engagement distance) */
         for (uint32_t e = 0u; e < 8u; ++e) {
             uint32_t eid = 0xD600u + e;
             uint64_t eres = 0x0002BA767DF856F3ULL;
@@ -4927,7 +4950,7 @@ int main(int argc, char** argv)
             Tick(fake_mod, 0.05f, NULL);
         }
         CHECK(g_mock_projectile_count == 0u,
-              "d2 < 10m enemies (stored_origins == 0) fire ZERO AA bolts and never read uninitialized origins");
+              "nearby enemies under the shuttle do not trigger any automatic shots");
         CHECK(g_inflight_shuttles[0].bound_entity == reloc_shuttle && g_inflight_shuttles[0].remaining_troops == 6,
               "Stratagem-116 reservation binds specifically to enrolled Stratagem-116 shuttle");
 
@@ -5228,12 +5251,8 @@ int main(int argc, char** argv)
         g_test_remove_entity_override = NULL;
     }
 
-    /* 5d. Heavy SEAF 1.2.0-clonedivers.15:
-     *     - 3-cohort fate split (APPROACH_SHOOTDOWN 18% streak<=1, TAKEOFF_SHOOTDOWN 24%, SURVIVOR 58%)
-     *     - Pad-unload crash bug protection (hm_hp >= 250 / >= 420 floor while seated in RideManager or alt < 14m)
-     *     - Active climb-out AA (HEAVY_LAAT_SLOT_DEPARTING: untargeted cleared at 10..65m, AA bolts fired,
-     *       crash at alt 18..42m with passengers_cleared == 0 and phase=takeoff logged)
-     *     - phase=approach logged on approach shootdowns */
+    /* 5d. Every seed retains native protection. Real damage may still
+     * destroy a shuttle above the ramp once its seats are proven empty. */
     {
         g_mock_state = HF_STATE_SHIP;
         g_mock_role = HF_SESSION_SOLO;
@@ -5277,7 +5296,7 @@ int main(int argc, char** argv)
         };
         g_test_remove_entity_override = DRem::call;
 
-        /* 1. Verify 3-cohort distribution & approach streak <= 1 cap over 2,000 enrollments */
+        /* No automatic losses or deliberate AI exposure. */
         {
             const uint32_t probe_eid = 0xE701u;
             uint64_t sres = HEAVY_LAAT_RES_STRAT116;
@@ -5329,42 +5348,27 @@ int main(int argc, char** argv)
                 memset(g_tracked_laats,0,sizeof g_tracked_laats);g_laat_rng=prior_rng;
                 puts("LAAT_ORIGIN tested reservation origin, retry ambiguity, stale identity and release controls");
             }
-            unsigned c_surv = 0u, c_app = 0u, c_tk = 0u, c_app_after_streak = 0u, c_tk_after_streak = 0u;
-            g_laat_rng = 0x13579BDFu;
-            for (unsigned n = 0u; n < 2000u; ++n) {
-                g_bhv_flags_vals[11] = HEAVY_LAAT_UNTARGETED_BIT | 0x11ULL;
-                memset(g_tracked_laats, 0, sizeof g_tracked_laats);
-                memset(g_laat_flag_restores, 0, sizeof g_laat_flag_restores);
-                g_consecutive_laat_shootdowns = 0u;
-                CHECK(HeavyLaatEnrollEntity(g_fake_game, probe_eid, sres, 15.0f, 0, 0ULL, 0, 0) == 1,
-                      "probe enrollment succeeds");
-                if (g_tracked_laats[0].cohort == HEAVY_LAAT_COHORT_APPROACH) ++c_app;
-                else if (g_tracked_laats[0].cohort == HEAVY_LAAT_COHORT_TAKEOFF) ++c_tk;
-                else ++c_surv;
-
-                g_bhv_flags_vals[11] = HEAVY_LAAT_UNTARGETED_BIT | 0x11ULL;
-                memset(g_tracked_laats, 0, sizeof g_tracked_laats);
-                memset(g_laat_flag_restores, 0, sizeof g_laat_flag_restores);
-                g_consecutive_laat_shootdowns = 1u;
-                (void)HeavyLaatEnrollEntity(g_fake_game, probe_eid, sres, 15.0f, 0, 0ULL, 0, 0);
-                if (g_tracked_laats[0].cohort == HEAVY_LAAT_COHORT_APPROACH || g_tracked_laats[0].aa_doomed != 0)
-                    ++c_app_after_streak;
-                if (g_tracked_laats[0].cohort == HEAVY_LAAT_COHORT_TAKEOFF)
-                    ++c_tk_after_streak;
+            for (uint32_t n = 1; n <= 2000; ++n) {
+                for (int released = 0; released < 2; ++released) {
+                    int32_t stage = released ? 7 : 2;
+                    memcpy(g_bhv_rows + 7u*0x1F8u + 8, &stage, 4);
+                    g_laat_rng = n;
+                    g_bhv_flags_vals[11] = HEAVY_LAAT_UNTARGETED_BIT | 0x11ULL;
+                    memset(g_tracked_laats, 0, sizeof g_tracked_laats);
+                    CHECK(HeavyLaatEnrollEntity(g_fake_game, probe_eid, sres, 15.f, 0, 0, 0, 0) == 1 &&
+                          g_tracked_laats[0].state == (released ? HEAVY_LAAT_SLOT_DEPARTING : HEAVY_LAAT_SLOT_AIRBORNE),
+                          "enrollment follows native flight stage");
+                    CHECK(g_laat_rng == n && g_bhv_flags_vals[11] == (HEAVY_LAAT_UNTARGETED_BIT | 0x11ULL) &&
+                          !g_tracked_laats[0].untargeted_cleared && !HeavyLaatAnyFlagRestorePending(),
+                          "neither approach nor takeoff rolls a loss or exposes the hull to enemy AI");
+                }
             }
-            CHECK(c_app >= 300u && c_app <= 430u &&
-                  c_tk >= 410u && c_tk <= 550u &&
-                  c_surv >= 1080u && c_surv <= 1250u,
-                  "3-cohort enrollment matches 18% approach / 24% takeoff / 58% survivor split");
-            CHECK(c_app_after_streak == 0u && c_tk_after_streak >= 410u && c_tk_after_streak <= 550u,
-                  "streak<=1 blocks consecutive approach shootdowns while preserving 24% takeoff shootdown probability");
             memset(dp, 0, 24u);
             memset(g_tracked_laats, 0, sizeof g_tracked_laats);
             memset(g_laat_flag_restores, 0, sizeof g_laat_flag_restores);
-            g_consecutive_laat_shootdowns = 0u;
         }
 
-        /* 2. Full lifecycle: Pad-unload ramp protection -> 0 seated Clones -> Climb-out AA -> Takeoff Crash (passengers_cleared=0, phase=takeoff) */
+        /* 2. Full ramp, safe climb and real takeoff hit. */
         {
             const uint32_t tk_eid = 0xE750u;
             uint64_t sres = HEAVY_LAAT_RES_STRAT116;
@@ -5413,14 +5417,6 @@ int main(int argc, char** argv)
                 memcpy(g_ride_rows + (size_t)(10u + c) * 8u, &rval, 4u);
             }
 
-            for (uint32_t seed = 1u; seed < 500u; ++seed) {
-                g_laat_rng = seed;
-                uint32_t preview = HeavyLaatNextRng() % 100u;
-                if (preview >= 18u && preview < 42u) {
-                    g_laat_rng = seed;
-                    break;
-                }
-            }
             g_mock_log_count = 0u;
             g_test_now_ms_override = 612000ULL;
             HfSpawnEvent sp_tk{};
@@ -5432,11 +5428,9 @@ int main(int argc, char** argv)
             OnSeafSpawnWatch(fake_mod, &sp_tk.info, NULL);
             Tick(fake_mod, 0.05f, NULL);
 
-            CHECK(g_tracked_laats[0].cohort == HEAVY_LAAT_COHORT_TAKEOFF &&
-                  g_tracked_laats[0].aa_doomed == 0 &&
-                  (g_bhv_flags_vals[12] & HEAVY_LAAT_UNTARGETED_BIT) != 0ULL &&
-                  mock_logs_contain("cohort=takeoff_shootdown"),
-                  "TAKEOFF_SHOOTDOWN shuttle retains approach protection (native_ai_exposed=0) and logs cohort=takeoff_shootdown");
+            CHECK(g_tracked_laats[0].state == HEAVY_LAAT_SLOT_AIRBORNE &&
+                  (g_bhv_flags_vals[12] & HEAVY_LAAT_UNTARGETED_BIT) && !mock_logs_contain("cohort="),
+                  "no scripted takeoff loss at enrollment");
 
             float pad_pos[3] = { 102.0f, 202.0f, 19.0f };
             memcpy(g_transform_rows + 31u * 0xA4u, pad_pos, 12u);
@@ -5446,7 +5440,7 @@ int main(int argc, char** argv)
             CHECK(g_tracked_laats[0].state == HEAVY_LAAT_SLOT_DEPARTING &&
                   mock_logs_contain("SEAF_LAAT_ARRIVAL:") &&
                   mock_logs_contain("outcome=cargo_released"),
-                  "touchdown transitions TAKEOFF_SHOOTDOWN shuttle to DEPARTING and logs SEAF_LAAT_ARRIVAL");
+                  "touchdown transitions to DEPARTING and logs SEAF_LAAT_ARRIVAL");
 
             int32_t near_dead_hp = 40;
             memcpy(g_health_rows + 31u * 0x1B8u + 0x14u, &near_dead_hp, 4u);
@@ -5513,17 +5507,21 @@ int main(int argc, char** argv)
             s_d_removed = 0u;
             g_mock_projectile_count = 0u;
             g_mock_log_count = 0u;
+            for (unsigned step = 0; step < 120; ++step) Tick(fake_mod, 0.05f, NULL);
+            CHECK(g_tracked_laats[0].state == HEAVY_LAAT_SLOT_DEPARTING &&
+                  g_tracked_laats[0].combat_hp == full_hp && g_mock_projectile_count == 0 && !s_d_removed,
+                  "no AA, fire or scripted damage on climb-out over enemies");
+            memcpy(g_health_rows + 31u * 0x1B8u + 0x14u, &near_dead_hp, 4u);
             int saw_crashing = 0;
             for (unsigned step = 0u; step < 90u && g_tracked_laats[0].state != HEAVY_LAAT_SLOT_FREE; ++step) {
                 Tick(fake_mod, 0.05f, NULL);
                 if (g_tracked_laats[0].state == HEAVY_LAAT_SLOT_CRASHING) saw_crashing = 1;
             }
-            CHECK(saw_crashing == 1 && g_mock_projectile_count >= 3u,
-                  "TAKEOFF_SHOOTDOWN shuttle draws visible climb-out AA volleys and enters ballistic crash at alt 18..42m");
+            CHECK(saw_crashing == 1 && g_mock_projectile_count == 0,
+                  "real climb-out damage still starts the empty hull crash");
             CHECK(s_d_removed == 1u && s_d_removed_eids[0] == tk_eid,
                   "takeoff crash removes ONLY the empty shuttle hull and leaves all 6 disembarked Clones alive");
-            CHECK(g_consecutive_laat_shootdowns == 0u,
-                  "takeoff shootdown does not penalize approach streak counter");
+            CHECK(!mock_logs_contain("aa_volleys="), "no scripted anti-air traffic");
             CHECK(mock_logs_contain("SEAF_LAAT_SHOTDOWN:") &&
                   mock_logs_contain("phase=takeoff") &&
                   mock_logs_contain("passengers_cleared=0"),
@@ -5565,10 +5563,6 @@ int main(int argc, char** argv)
             int32_t low_hp = 120;
             memcpy(g_health_rows + 40u * 0x1B8u + 0x14u, &low_hp, 4u);
 
-            for (uint32_t seed = 1u; seed < 500u; ++seed) {
-                g_laat_rng = seed;
-                if ((HeavyLaatNextRng() % 100u) < 18u) { g_laat_rng = seed; break; }
-            }
             g_mock_log_count = 0u;
             s_d_removed = 0u;
             g_test_now_ms_override = 615000ULL;
@@ -5583,10 +5577,8 @@ int main(int argc, char** argv)
                 Tick(fake_mod, 0.05f, NULL);
             }
             CHECK(s_d_removed == 1u &&
-                  mock_logs_contain("cohort=approach_shootdown") &&
-                  mock_logs_contain("phase=approach") &&
-                  g_consecutive_laat_shootdowns == 1u,
-                  "APPROACH_SHOOTDOWN logs cohort=approach_shootdown + phase=approach and increments streak to 1");
+                  !mock_logs_contain("cohort=") && mock_logs_contain("phase=approach"),
+                  "real approach hit logged without any scripted loss");
         }
 
         g_test_remove_entity_override = NULL;
