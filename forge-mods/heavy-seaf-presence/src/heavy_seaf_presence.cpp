@@ -1193,10 +1193,9 @@ static int FarFromWave(const float* g, const float* beacon, const float* host)
 {
     // A valid site can put the shuttle hull between the stationary host and
     // camera. Check the returned site, not the (possibly offset) search ring.
-    if (!beacon) {
-        const float x = g[0] - host[0], y = g[1] - host[1];
-        if (x * x + y * y < 36.0f) return 0;
-    } else {
+    const float hx = g[0] - host[0], hy = g[1] - host[1];
+    if (hx * hx + hy * hy < HeavyLandingRadius * HeavyLandingRadius) return 0;
+    if (beacon) {
         const float dx = g[0] - beacon[0], dy = g[1] - beacon[1];
         if (dx * dx + dy * dy < 400.0f) return 0;
         if (g_manual_landing_valid) {
@@ -1734,15 +1733,22 @@ static void HeavyClearRecentSeafSpawns(void)
 static inline int HeavyIsShootableSeafLaatResource(uint64_t res);
 static inline void HeavyLaatNotifySpawn(uint32_t entity, uint64_t resource);
 static inline void HeavyLaatMissionBoundary(bool entering);
+static bool HeavyVehicle(uint64_t type);
+static volatile LONG g_protection_revision;
 
 static void OnSeafSpawnWatch(HfMod* mod, const HfEventInfo* event, void* user)
 {
     (void)mod; (void)user;
     if (!g_api || !g_mod || !g_api->game_state || g_api->game_state(g_mod) != HF_STATE_MISSION) return;
-    if (!HeavyIsHostOrSolo()) return;
     if (event == NULL || event->size < sizeof(HfSpawnEvent) || event->kind != HF_ON_SPAWN) return;
     const HfSpawnEvent* sp = (const HfSpawnEvent*)event;
     if (!sp->entity || sp->entity == 0xffffffffu) return;
+    // A relay can appear between two ticks. Close the old lane immediately
+    // on every peer, without walking the engine tables inside a constructor.
+    if (sp->resource == steer::avatar_type || sp->resource == HF_ENTITY_SH32_SHIELD_GENERATOR_PACK ||
+        steer::sentry_of(sp->resource) || HeavyVehicle(sp->resource))
+        InterlockedIncrement(&g_protection_revision);
+    if (!HeavyIsHostOrSolo()) return;
     if (sp->authority != 0 && HeavyIsShootableSeafLaatResource(sp->resource)) {
         HeavyLaatNotifySpawn(sp->entity, sp->resource);
         return;
@@ -2021,29 +2027,75 @@ static uint64_t HeavySiteFrequency()
     return measured;
 }
 
+static bool HeavyCollectProtection(uintptr_t game, HeavyProtection& scene, bool posts_only = false);
+static bool HeavyClearOfFlights(const float* p, uint32_t self);
+static bool HeavyFireProtectionReady(uintptr_t game, uintptr_t factory);
+
+/* One native type-116 search, shared by the director, delayed custom
+ * deliveries and in-flight diversions. Own the scratch controller until
+ * dispatch. A nested call must never overwrite another flight's front. */
+struct HeavyTerrain {
+    alignas(16) unsigned char controller[0x8e8], mgr_copy[128];
+    uintptr_t manager;
+
+    bool Open(uintptr_t game) {
+        uintptr_t record, world;
+        unsigned char def[0x130];
+        uint32_t u;
+        static const unsigned char SEARCH[] = { 0x40,0x55,0x53,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x48,0x8d,0x6c,0x24,0x80,0x48,0x81,0xec,0x80,0x01,0x00,0x00,0x48,0x8b,0x05,0xf2,0x30,0xf9,0x01 };
+        static const unsigned char QUERY[] = { 0x48,0x8b,0xc4,0x48,0x89,0x58,0x20,0x55,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57,0x48,0x8d,0xa8,0x48,0xfe,0xff,0xff };
+        if (!CodeIs(game + 0x6a8f00u, SEARCH, sizeof SEARCH) || !CodeIs(game + 0x13caa80u, QUERY, sizeof QUERY)) return false;
+        if (!ApiRd(game + 0x37cb600u + 116u * 8u, &record, 8) || record == 0 || !ApiRd(record, def, sizeof def)) return false;
+        memcpy(&u, def + 0, 4); if (u != 116u) return false;
+        memcpy(&u, def + 0x3c, 4); if (u != 6u) return false;
+        memcpy(&u, def + 0x78, 4); if (u != 0xc0u) return false;
+        memcpy(&u, def + 0x12c, 4); if (u != 0) return false;
+        if (!ApiRd(game + 0x33266b0u, &manager, 8) || manager == 0 || !ApiRd(manager, mgr_copy, 128)) return false;
+        memcpy(&world, mgr_copy + 8, 8);
+        if (world == 0) return false;
+        return true;
+    }
+
+    bool Search(uintptr_t game, uint32_t invalid, uint32_t character, const float* o, float* approach) {
+        unsigned char src[60];
+        const uint32_t type = 116;
+        typedef unsigned char (*SearchFn)(void*, uint32_t, const void*, float*, int);
+        SearchFn search_fn = (SearchFn)(game + 0x6a8f00u);
+#ifdef HEAVY_SEAF_UNIT_TEST
+        if (g_test_search_override) search_fn = g_test_search_override;
+#endif
+        memset(controller, 0, sizeof controller);
+        if (!ApiRd(manager, mgr_copy, 128)) return false;
+        uintptr_t ctl = (uintptr_t)controller;
+        memcpy(mgr_copy + 0x68, &ctl, 8);
+        memcpy(controller + 0x30, o, 12);
+        memset(src, 0, sizeof src);
+        memcpy(src, &type, 4);
+        memcpy(src + 8, &invalid, 4);
+        memcpy(src + 12, &character, 4);
+        memcpy(src + 16, o, 12);
+        memcpy(src + 28, &invalid, 4);
+        memcpy(approach, o, 12);
+        return search_fn(mgr_copy, 0, src, approach, 1) != 0;
+    }
+};
+
 /* 0 sent, 1 waiting, 2 unsupported, 3 exhausted. Only a normal service
  * can dispatch. Deferred and provisional results consume no reservations. */
 static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* beacon, HeavySiteSample& sample, bool survey = false)
 {
-    static const unsigned char SEARCH[] = { 0x40,0x55,0x53,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x48,0x8d,0x6c,0x24,0x80,0x48,0x81,0xec,0x80,0x01,0x00,0x00,0x48,0x8b,0x05,0xf2,0x30,0xf9,0x01 };
-    static const unsigned char QUERY[] = { 0x48,0x8b,0xc4,0x48,0x89,0x58,0x20,0x55,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57,0x48,0x8d,0xa8,0x48,0xfe,0xff,0xff };
     static const unsigned char DISPATCH[] = { 0x48,0x89,0x5c,0x24,0x18,0x55,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57,0x48,0x8d,0xac,0x24,0xb0,0xfc,0xff,0xff,0x48,0x81,0xec,0x50,0x04,00,0x00,0x48,0x8b,0x05,0x3a,0x02,0xf9,0x01 };
     static const char DISPATCH_PAT[] = "48 89 5C 24 18 55 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 B0 FC FF FF 48 81 EC 50 04 00 00 48 8B 05 3A 02 F9 01";
-    static unsigned char controller[0x8e8];
-    static unsigned char front[0x8a0];
-    static unsigned char mgr_raw[144];
-    unsigned char* mgr_copy;
-    unsigned char src[60];
-    unsigned char def[0x130];
+    alignas(16) unsigned char front[0x8a0];
     unsigned char d[38];
-    uintptr_t record = 0, manager = 0, world = 0, ctl, ai = 0;
-    uint32_t owner = 0, character = 0, invalid = 0, type = 116, u, roster = 0;
+    uintptr_t ai = 0;
+    uint32_t owner = 0, character = 0, invalid = 0, roster = 0;
     float origin[3], approach[3];
     int ok = 0;
     int ring, ang, hz;
     if (call_type == CUSTOM_SQUAD_WAIT) return 1;
-    mgr_copy = (unsigned char*)(((uintptr_t)mgr_raw + 15u) & ~(uintptr_t)15u);
-    if (!CodeIs(game + 0x6a8f00u, SEARCH, sizeof SEARCH) || !CodeIs(game + 0x13caa80u, QUERY, sizeof QUERY)) return 2;
+    HeavyTerrain terrain;
+    if (!terrain.Open(game)) return 2;
     {
         int dispatch_ok = (g_api->size >= offsetof(HfApi, code_matches) + sizeof g_api->code_matches &&
                            g_api->code_matches != NULL && g_api->code_matches(game + 0x6abdb0u, DISPATCH_PAT));
@@ -2053,27 +2105,19 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
                 return 2;
         }
     }
-    if (!ApiRd(game + 0x37cb600u + 116u * 8u, &record, 8) || record == 0 || !ApiRd(record, def, sizeof def)) return 2;
-    memcpy(&u, def + 0, 4); if (u != 116u) return 2;
-    memcpy(&u, def + 0x3c, 4); if (u != 6u) return 2;
-    memcpy(&u, def + 0x78, 4); if (u != 0xc0u) return 2;
-    memcpy(&u, def + 0x12c, 4); if (u != 0) return 2;
     if (call_type == 116u && (!ApiRd(game + DIRECTOR_RVA, &ai, 8) || ai < 0x10000 || !ApiRd(ai + 0x518acu, &roster, 4) || roster == 0)) return 1;
     if (!ApiRd(game + 0x3483c34u, &invalid, 4)) return 2;
     if (!ResolveLivingHostMissionGround(game, &owner, &character, origin)) return 1;
     const float host_xy[2] = {origin[0], origin[1]};
     if (beacon != NULL && Finite3(beacon)) memcpy(origin, beacon, 12);
-    if (squad > 0) {
+    if (squad > 0 || !beacon) {
         int live_diff_cw = (g_api != NULL) ? cd_read_live_mission_difficulty(g_api->read, game) : 0;
         int cw = (beacon == NULL && OptionsEffectiveCloneWars(live_diff_cw));
-        float spread = cw ? 58.0f : 30.0f;
+        float spread = cw ? 58.0f : 44.0f;
         float step_ang = cw ? 1.5707963f : 2.0944f;
         origin[0] += spread * cosf((float)squad * step_ang);
         origin[1] += spread * sinf((float)squad * step_ang);
     }
-    if (!ApiRd(game + 0x33266b0u, &manager, 8) || manager == 0 || !ApiRd(manager, mgr_copy, 128)) return 2;
-    memcpy(&world, mgr_copy + 8, 8);
-    if (world == 0) return 2;
     {
         static const float dz[5] = { 0.0f, 3.0f, -3.0f, 6.0f, -6.0f };
         static const float ringd_std[3] = { 0.0f, 15.0f, 30.0f };
@@ -2081,11 +2125,6 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
         int live_diff_rings = (g_api != NULL) ? cd_read_live_mission_difficulty(g_api->read, game) : 0;
         int cw_rings = (beacon == NULL && OptionsEffectiveCloneWars(live_diff_rings));
         const float* ringd = cw_rings ? ringd_cw : ringd_std;
-        typedef unsigned char (*SearchFn)(void*, uint32_t, const void*, float*, int);
-        SearchFn search_fn = (SearchFn)(game + 0x6a8f00u);
-#ifdef HEAVY_SEAF_UNIT_TEST
-        if (g_test_search_override) search_fn = g_test_search_override;
-#endif
         HeavySiteCursor& plan = beacon ? g_manual_plan : g_wave_plan;
         if (!HeavySiteCanContinue(beacon != NULL, squad)) return HEAVY_SITE_INVALIDATED;
         const ULONGLONG started = HeavyNowMs();
@@ -2104,6 +2143,8 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
         sample.turn = plan.turns;
         sample.age = plan.last - plan.started;
         sample.generation = version;
+        HeavyProtection scene;
+        bool captured = false;
         while (plan.Pending() && !ok) {
             const HeavySitePoint candidate = HeavySiteAt(plan.Ordinal());
             ring = (int)candidate.ring;
@@ -2113,23 +2154,20 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
             o[0] = origin[0] + ringd[ring] * cosf((float)ang * 0.7853982f);
             o[1] = origin[1] + ringd[ring] * sinf((float)ang * 0.7853982f);
             o[2] = origin[2] + dz[hz];
-            memset(controller, 0, sizeof controller);
-            ApiRd(manager, mgr_copy, 128);
-            ctl = (uintptr_t)controller;
-            memcpy(mgr_copy + 0x68, &ctl, 8);
-            memcpy(controller + 0x30, o, 12);
-            memset(src, 0, sizeof src);
-            memcpy(src, &type, 4);
-            memcpy(src + 8, &invalid, 4);
-            memcpy(src + 12, &character, 4);
-            memcpy(src + 16, o, 12);
-            memcpy(src + 28, &invalid, 4);
-            memcpy(approach, o, 12);
             const uint64_t before = HeavySiteClock();
-            const bool found = search_fn(mgr_copy, 0, src, approach, 1) != 0;
+            const bool found = terrain.Search(game, invalid, character, o, approach);
             const uint64_t after = HeavySiteClock();
-            const bool finite = found && Finite3(approach) && Finite3((const float*)(controller + 0x650));
-            const bool separate = finite && FarFromWave((const float*)(controller + 0x650), beacon, host_xy);
+            const bool finite = found && Finite3(approach) && Finite3((const float*)(terrain.controller + 0x650));
+            const auto* ground = (const float*)(terrain.controller + 0x650);
+            if (finite && !captured) {
+                if (plan.generation != version || !HeavyCollectProtection(game, scene)) {
+                    sample.Probe(before, after, found, finite, false);
+                    return HEAVY_SITE_INVALIDATED;
+                }
+                captured = true;
+            }
+            const bool separate = finite && FarFromWave(ground, beacon, host_xy) &&
+                HeavyClearOfFlights(ground, 0) && scene.Clear(ground);
             sample.Probe(before, after, found, finite, separate);
             if (plan.generation != version || !HeavySiteCanContinue(beacon != NULL, squad))
                 return HEAVY_SITE_INVALIDATED;
@@ -2156,7 +2194,9 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
             uint32_t host_now = 0, actor_now = 0;
             if (!ResolveLivingHostMissionGround(game, &host_now, &actor_now, NULL) ||
                 host_now != owner || actor_now != character || plan.generation != version ||
-                !HeavySiteCanContinue(beacon != NULL, squad))
+                !HeavyCollectProtection(game, scene) || !scene.Clear((const float*)(terrain.controller + 0x650)) ||
+                !HeavyClearOfFlights((const float*)(terrain.controller + 0x650), 0) ||
+                plan.generation != version || !HeavySiteCanContinue(beacon != NULL, squad))
                 return HEAVY_SITE_INVALIDATED;
         }
     }
@@ -2164,12 +2204,12 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
     if (!ok) return 3;
     const bool custom = call_type >= CUSTOM_SQUAD_BASE;
     const auto commit_site = [&]() {
-        memcpy(g_last_seaf_landing, controller + 0x650, 12);
+        memcpy(g_last_seaf_landing, terrain.controller + 0x650, 12);
         g_have_last_seaf_landing = 1;
-        if (g_wave_sites < 6) memcpy(g_wave_site[g_wave_sites++], controller + 0x650, 12);
+        if (g_wave_sites < 6) memcpy(g_wave_site[g_wave_sites++], terrain.controller + 0x650, 12);
     };
     if (!custom) commit_site();
-    memcpy(front, controller + 0x40, sizeof front);
+    memcpy(front, terrain.controller + 0x40, sizeof front);
     memcpy(front + 0x3a4, &character, 4);
     memcpy(front + 0x3b4, &invalid, 4);
     memcpy(front + 0x3f8, &invalid, 4);
@@ -2179,7 +2219,7 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
         // landing available on the next turn, even for the same beacon.
         const uint64_t epoch = g_wave_epoch;
         g_custom_site_pending = true;
-        const int queued = heavy_seaf_spawn_squad(call_type - CUSTOM_SQUAD_BASE, (const float*)(controller + 0x650));
+        const int queued = heavy_seaf_spawn_squad(call_type - CUSTOM_SQUAD_BASE, (const float*)(terrain.controller + 0x650));
         g_custom_site_pending = false;
         if (!queued) return 1;
         if (epoch == g_wave_epoch) commit_site();
@@ -2196,7 +2236,7 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
         if (g_test_activate_override) dispatch_fn = g_test_activate_override;
 #endif
         unsigned bc = HeavyBreadcrumbEnter(HEAVY_BC_CALL_SEAF, 0u, character, call_type);
-        (void)dispatch_fn((void*)manager, -1, owner, approach, front, call_type, 0ULL, 0ULL, 0ULL, 0ULL);
+        (void)dispatch_fn((void*)terrain.manager, -1, owner, approach, front, call_type, 0ULL, 0ULL, 0ULL, 0ULL);
         HeavyBreadcrumbLeave(bc, 1);
     }
     return 0;
@@ -2521,6 +2561,7 @@ static int HeavyFirstCall(const HfStratagemEvent* call)
     return 1;
 }
 
+static void HeavyProtectionEnd();
 static void HeavyCallBoundary(HfMod*,const HfEventInfo* info,void*)
 {
     if (!info || info->kind!=HF_ON_STATE || info->size<sizeof(HfStateEvent)) return;
@@ -2534,6 +2575,7 @@ static void HeavyCallBoundary(HfMod*,const HfEventInfo* info,void*)
      * outgoing admissions here, never on entry when new callbacks can
      * already have supplied their own reservations and recent IDs. */
     if (!entering) {
+        HeavyProtectionEnd();
         SteeringTick(false);
         heavy_seaf_squads_exit();
         heavy_squad_pool_exit();
@@ -2570,6 +2612,7 @@ static int HeavyIsHostOrSolo(void)
 }
 
 #include "seaf_laat_combat.h"
+#include "seaf_squads/friendly_fire.h"
 
 static void OnCallIn(HfMod* mod, const HfEventInfo* event, void* user)
 {
@@ -2736,6 +2779,8 @@ static void Tick(HfMod* mod, float dt, void* user)
     static uint64_t current_wave_epoch;
     const uint64_t tick_epoch = g_wave_epoch;
     const int active = state == HF_STATE_MISSION && HeavyIsHostOrSolo();
+    HeavyProtectionTick(state == HF_STATE_MISSION, active, dt);
+    if (tick_epoch != g_wave_epoch) return;
     SteeringTick(active);
     if (tick_epoch != g_wave_epoch) return;
     if (g_wave_epoch != current_wave_epoch) {
@@ -3215,7 +3260,9 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     HeavyClearRecentSeafSpawns();
     build = hf->build_id();
     OptionsMenuStart(hf, mod);
-    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.41: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
+    HeavyInstallProtection(build);
+    if (build && !strcmp(build, "25480438")) HeavyRegisterBolt();
+    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.42: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
         MODIFIER, MARKER, SquadStep(), OptionsConstant(), OptionsWaveCeiling(), build != NULL ? build : "?");
     g_squads_tick_joined = (heavy_seaf_squads_init(hf, mod) == 0) ? 1 : 0;
     if (!g_squads_tick_joined) Log("custom squad delivery did not initialize; waves will use regular SEAF");

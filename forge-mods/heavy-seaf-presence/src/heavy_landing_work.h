@@ -3,6 +3,33 @@
 
 #include <stdint.h>
 
+/* Use horizontal clearance even on hills. Seated passengers travel with
+ * their ship and are excluded by the collector before testing ground troops. */
+constexpr float HeavyLandingRadius = 28.0f;
+struct HeavyProtection {
+    enum Kind { player, equipment, vehicle, objective, soldier, civilian };
+    struct Body { float p[3], radius; Kind kind; };
+    Body bodies[512];
+    unsigned count;
+
+    bool Add(Kind kind, const float* p, float radius) {
+        if (count == sizeof bodies / sizeof bodies[0]) return false;
+        bodies[count++] = {{p[0], p[1], p[2]}, radius, kind};
+        return true;
+    }
+    bool Clear(const float* ground) const {
+        unsigned troops = 0;
+        for (unsigned i = 0; i < count; ++i) {
+            const Body& b = bodies[i];
+            const float x = ground[0] - b.p[0], y = ground[1] - b.p[1], d2 = x*x + y*y;
+            if (b.kind == soldier) {
+                if (d2 < 12*12 || (d2 < 24*24 && ++troops >= 3)) return false;
+            } else if (d2 < HeavyLandingRadius * HeavyLandingRadius) return false;
+        }
+        return true;
+    }
+};
+
 /* One director turn, measured on the game thread. No per-probe logging, heap
  * allocation or retained reference to the engine. All times are QPC ticks
  * until the turn has finished. A missing clock is distinct from a fast call. */

@@ -172,6 +172,21 @@ int main(void){
     c=reset();c.resource=0xdeadbeef;CHECK(CaExplosion(&c,eid,1,194,p)==0);CHECK(!explosions);
     c=reset();{uint32_t dead=1;put(players,0x2e0,&dead,4);}CHECK(CaProjectile(&c,eid,1,236,p,d)==0);CHECK(!projectiles&&!legacy_calls);
     c=reset();{uint32_t none=0x7fff;put(players,0x3a8,&none,4);}CHECK(CaProjectile(&c,eid,1,236,p,d)==0);
+    c=reset();{
+        uint32_t empty=0,live=3,net=0;
+        put(players,0x2e0,&empty,4);
+        put(players,0x2e0+3*0x38,&live,4);
+        put(players,0x3a8+3*0x20,&net,4);
+        CHECK(CaProjectile(&c,eid,1,236,p,d)==HF_ACT_REQUESTED);
+        CHECK(projectiles==1 && legacy_calls==0);
+        player_entity=eid;
+        CHECK(!CaProjectile(&c,eid,1,236,p,d) && projectiles==1);
+    }
+    c=reset();{
+        uint32_t count=2;
+        put(players,offsetof(HfPlayerManager,count),&count,4);
+        CHECK(!CaProjectile(&c,eid,1,236,p,d) && !projectiles);
+    }
     c=reset();{int32_t hp=1;put(record,0x14,&hp,4);}CHECK(CaExplosion(&c,eid,1,194,p)==HF_ACT_REQUESTED);CHECK(last.source==eid&&last.owner==eid&&!last.creditor);
     c=reset();{uint32_t full[8][2];for(unsigned i=0;i<8;i++){full[i][0]=i+1000;full[i][1]=0;}memcpy(w_buckets,full,sizeof full);}CHECK(CaProjectile(&c,eid,1,236,p,d)==0);CHECK(!projectiles);
     c=reset();{CaSourceCache cache={0};CaContext selected={0};uint32_t chosen=0;

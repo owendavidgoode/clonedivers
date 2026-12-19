@@ -2,6 +2,7 @@
 #include "engine.h"
 #include "loadouts.h"
 #include <memory>
+extern "C" int heavy_seaf_safe_site(uintptr_t game, float* position, unsigned attempt);
 namespace seaf {
 constexpr uint64_t shuttle_resource=0x3EC790806D0B0540ull,cargo_resource=0x75F7E96AF7DCD303ull;
 struct BeaconTarget {uint32_t entity;std::array<float,3> position;};
@@ -59,7 +60,7 @@ struct Delivery {
   if(roster){for(unsigned n=0;n<6;n++)roles[n]=roster[n].role;put(0x638,roles+0);put(0x640,6u);}else context[0x648]=1;
   creation[0]=1;unsigned unit=0x7FFF;memcpy(creation+4,&unit,4);
   // Preserve the earlier working module's standoff entry. The landing anchor
-  // stays at the beacon, separately from the initial airborne transform.
+  // uses the cleared ground point, separate from the airborne transform.
   float transform[16]={1,0,0,0,0,1,0,0,0,0,1,0,target[0],target[1]-250,target[2]+80,1};memcpy(creation+8,transform,64);auto ctx=context+0;memcpy(creation+0x48,&ctx,8);
  }
 };
@@ -73,7 +74,11 @@ inline void prune_deliveries(){
  }
 }
 inline void clear_deliveries(){deliveries.clear();deliveries.shrink_to_fit();}
-inline uint32_t deliver(const float* position,const Loadout* roster,uint64_t shuttle,const bool& retired){
+inline uint32_t deliver(float* position,const Loadout* roster,uint64_t shuttle,const bool& retired,unsigned attempt){
+ // The queued beacon can be occupied by the time the constructor runs.
+ int clear=heavy_seaf_safe_site(game,position,attempt);
+ if(retired||!clear)return 0;
+ require(clear>0,"lost landing authority");
  require(api->game_state(mod)==HF_STATE_MISSION,"delivery outside mission");prune_deliveries();require(deliveries.size()<128,"delivery session capacity exhausted");
  auto root=ptr(game+0x346BF98);require(read<uint16_t>(root+0xF3F828)==1,"constructor busy");require(has_free_entity_slot(root,em_layout()),"no free shuttle slot");
  auto defaults=bytes(root+15986472,0x8A0);require(std::all_of(defaults.begin(),defaults.end(),[](unsigned char b){return b==0;}),"default spawn context changed");
@@ -83,7 +88,7 @@ inline uint32_t deliver(const float* position,const Loadout* roster,uint64_t shu
  auto desc=network_descriptor(p->out);
  require(desc.type==shuttle&&desc.unit!=0x7FFF&&desc.network!=0x7FFF&&(desc.flags&1),"shuttle ownership or identity not verified");
  auto anchors=ptr(game+53634648);auto ai=index(anchors+48,p->out);require(ai>=0&&ai<65536,"dropship destination missing");auto anchor=ptr(anchors+96)+(size_t)ai*32;
- for(unsigned n=0;n<3;n++)require(std::abs(read<float>(anchor+n*4)-position[n])<.01f,"dropship destination differs from beacon");
+ for(unsigned n=0;n<3;n++)require(std::abs(read<float>(anchor+n*4)-position[n])<.01f,"dropship destination differs from cleared site");
  if(roster){auto i=instance(0x3326CC0,0x20,0x38,0x50,0x54,p->out);owned(i);require(read<unsigned>(i.row)==1&&read<unsigned>(i.row+4)==6&&read<uint8_t>(i.row+0x50)==0,"explicit roster not accepted");auto table=ptr(game+0x21CB890);auto count=read<unsigned>(game+0x21CB898);require(count&&count<1024,"variant table invalid");
   for(unsigned n=0;n<6;n++){auto v=read<unsigned>(i.row+8+n*4);require(v<count&&read<unsigned>(table+v*0x80)==roster[n].role,"passenger role differs");}}
  return p->out;

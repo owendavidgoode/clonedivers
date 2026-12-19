@@ -1,8 +1,8 @@
-Heavy SEAF Presence 1.2.0-clonedivers.41
+Heavy SEAF Presence 1.2.0-clonedivers.42
 
-HellForge port for build **25480438**. Modifier **1401** is what makes Pelicans bring SEAF squads into a mission. Effect **1400** is the galactic-map name. HellForge's backend serves an empty galactic-effect catalog, so the mission never learns what 1401 does. This mod gives the game that catalog at startup, adds both ids to every planet when the war status is parsed, and writes them again if the game rebuilds the planet table.
+Clonedivers and EmpireDivers **v2.5.3** for build **25480438**, HellForge 0.5.0-beta, engine 0.1.58 and SDK 20. Modifier **1401** is what makes Pelicans bring SEAF squads into a mission. Effect **1400** is the galactic-map name. HellForge's backend serves an empty galactic-effect catalog, so the mission never learns what 1401 does. This mod gives the game that catalog at startup, adds both ids to every planet when the war status is parsed, and writes them again if the game rebuilds the planet table.
 
-On a mission, SEAF arrive with the game's own Heavy SEAF Presence patrols and when **SEAF Reinforcement** is called. Automatic waves are off by default; with **CONSTANT DROPS** on, a wave is called in once the player is on the ground and another every 120 seconds after that, one squad per wave by default. Waves pause while 24 SEAF are alive, so the field cannot pile up past what the game carries.
+On a mission, SEAF arrive with the game's own Heavy SEAF Presence patrols and when **SEAF Reinforcement** is called. Automatic waves are off by default; with **CONSTANT DROPS** on, a wave is called in once the player is on the ground and another every 120 seconds after that, one squad per wave by default. The host preset sets the wave ceiling.
 
 ## Defaults
 
@@ -40,6 +40,16 @@ SEAF Reinforcement is a supply stratagem, code `LRLRUD`. One throw starts a Heav
 
 All six rows appear when a menu loads. **Universal Mod Menu** (the MODS page inside giblett's megapack v42) is a code mod, and this mod registers with its C API. The native **Vanilla Plus Megapack** replaced that menu with its own Mod Options Menu, which only Lua addons can register into: this mod ships a small Lua addon (`data/9ba626afa44a3aa3.patch_900`) that adds the same six rows there and passes values back and forth through `HeavySeafMenu.values` beside the game's logs. With neither menu, `options.ini` is the only place.
 
+## Shuttle fire and landing safety
+
+Republic LAAT/i and Imperial troop shuttles fire short bursts of blue or green bolts at identified ground enemies near the landing zone. The host checks the full flight path, including the area behind the target, before firing. A blocked lane, missing damage protection or an unverified emitter keeps the guns silent. The shuttles no longer draw random shootdown assignments. Real hits can still bring one down.
+
+The director and custom squad queue require 28 m of horizontal clearance from living Helldivers, deployed equipment, vehicles, known objective markers and civilians. A lone SEAF soldier needs 12 m and three or more need 24 m. The host checks arriving troop shuttles again during descent, including native patrols. A blocked shuttle requests another ground point and holds above the landing zone if the search fails. Extraction and cargo ships keep their own flight plans.
+
+SEAF gunners check for shield bubbles and manned emplacements. Recognized friendly support hits against players and their equipment are suppressed. In Clone Wars and Total War, the host also cancels player hits against friendly SEAF before they can cause a kill. Player versus player rules and the game's penalty counters stay unchanged.
+
+In those two presets the host raises stock FX-12 durability from 4,000 to 12,000 and SH-32 durability from 150 to 300. Recharge rates double and the delays after a break fall to 12 and 8 seconds respectively. The mod skips fields another mod has changed and releases its own edits on preset change, host loss or mission exit.
+
 ## Custom squads
 
 Tagged host missions add Stealth, Riot Control and Tank Hunter squads alongside the ordinary patrol. JohnnyGrease's [SEAF Squad Stratagems](https://hf-mod.com/Mods/Details/59) 0.1.7 supplied the compositions and equipment routines, and the permission for bundling them requires that mod to be enabled. The Clonedivers preset therefore requires SEAF Squad Stratagems (`local.mod-9fd7880666f6`) and enables it alongside Heavy SEAF. Its four beacons dispatch through the delivery bundled here.
@@ -68,6 +78,9 @@ Do not run this beside **SEAF Squad Pool**; the roster integration is bundled he
 - `SEAF Squad Pool ready` and `POOL: roster 1 -> 4 entries` once per mission (the roster now carries patrol, stealth, riot and tank)
 - `POOL_PACKAGES: 22 weapon packages resident` before the first custom squad can be equipped
 - `SQUAD_EQUIPPED: SEAF … Squad; shuttle N; six passengers` for each custom squad the game drops
+- `SEAF_PROTECTION` reports damage and pellet hooks, active forgiveness, scene readiness and intercepted hits. The in-mission line should show `hit_hook=1 pre=1 pellet_hook=1`.
+- `SEAF_SHIELD` reports each applied field and its readback. Look for `readback=1`.
+- `SEAF_LAAT_HOLD` records a climb request. `SEAF_LAAT_DIVERT` shows old and new landing coordinates. `SEAF_LAAT_CAS` identifies the first shot per shuttle. `SEAF_LAAT_ARRIVAL` includes the bolt count.
 - STEER reports the entity capacity and steering activity. STEER_WAIT indicates missing or unverified ownership.
 - `STEER_PLAYERS: N soldier(s) steered but no Helldiver was found` at most once a mission; expected while every Helldiver is dead, a fault if it appears with players on the ground
 - `SEAF field holds N living troops; the next wave waits for casualties` when the wave timer is paused at the 24-SEAF ceiling, and `SEAF field down to N living troops; waves resume` when it lifts

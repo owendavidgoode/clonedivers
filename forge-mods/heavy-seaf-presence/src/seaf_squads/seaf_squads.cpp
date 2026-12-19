@@ -25,7 +25,7 @@ static constexpr size_t max_live_custom_troops=18;
 struct Job {unsigned squad;Descriptor shuttle;float elapsed{};bool grouped{},equipped{};unsigned next_slot{};std::vector<Soldier> troops;};
 static std::deque<Job> jobs;static std::vector<Soldier> soldiers;
 static std::vector<Descriptor> live_troops;
-struct PendingCall {unsigned squad;std::array<float,3> position;};
+struct PendingCall {unsigned squad;std::array<float,3> position;unsigned attempt;};
 static std::deque<PendingCall> pending_calls;
 static bool deliveries_retired;
 struct Arrival {unsigned squad;Descriptor identity;float elapsed{};};
@@ -109,8 +109,13 @@ static void DispatchCalls(){
  while(!deliveries_retired && !pending_calls.empty()){
   auto call=pending_calls.front();pending_calls.pop_front();auto& s=squads[call.squad];
   try{mission();prove();population();if(deliveries_retired)return;
-   auto id=deliver(call.position.data(),s.roster,s.shuttle,deliveries_retired);
+   auto id=deliver(call.position.data(),s.roster,s.shuttle,deliveries_retired,call.attempt);
    if(deliveries_retired)return;
+   if(!id){
+    require(++call.attempt<16,"no clear landing site");
+    pending_calls.push_back(call);
+    return; // one terrain retry per update
+   }
    auto d=descriptor(id);
    require(jobs.size()<128,"too many pending deliveries");jobs.push_back(Job{call.squad,d,0.0f,false,false,0u,{}});
    arrivals.push_back(Arrival{call.squad,d,0.0f});api->log(mod,"SQUAD_CALLED: %s; shuttle %u; network %u; target %.1f %.1f %.1f",s.title,id,d.network,call.position[0],call.position[1],call.position[2]);

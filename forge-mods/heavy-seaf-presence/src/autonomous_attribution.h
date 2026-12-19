@@ -78,13 +78,20 @@ static int CaEmitter(const CaContext* c,uint32_t entity,int friendly)
     HfPlayerManager* players=hf_global_PlayerManager(c->mod);uint32_t count=0;
     CaStage(c,"player_table");
     if(!players || !CaRead(c,(uintptr_t)players+offsetof(HfPlayerManager,count),&count,4) || !count || count>4u)return 0;
-    for(uint32_t i=0;i<count;++i){uint32_t network=0,player_life=0;
+    /* Slots can move during a leave. Require the full advertised count of
+     * resolved avatars and exclude the source from every occupied slot. */
+    uint32_t verified=0;
+    for(uint32_t i=0;i<4;++i){uint32_t network=0,player_life=0;
         CaStage(c,"player_lifecycle_or_network");
-        if(!CaRead(c,(uintptr_t)players+0x2e0u+0x38u*i,&player_life,4) || player_life!=3u ||
-           !CaRead(c,(uintptr_t)players+0x3a8u+0x20u*i,&network,4) || network==0x7fffu)return 0;
+        if(!CaRead(c,(uintptr_t)players+0x2e0u+0x38u*i,&player_life,4))return 0;
+        if(player_life!=3u)continue;
+        if(!CaRead(c,(uintptr_t)players+0x3a8u+0x20u*i,&network,4) ||
+           network==0x7fffu || network==UINT32_MAX)return 0;
         uint32_t avatar=c->api->entity_of_network(c->mod,network);
         CaStage(c,"player_avatar_unresolved_or_source");if(!avatar || avatar==UINT32_MAX || avatar==entity)return 0;
+        ++verified;
     }
+    CaStage(c,"player_lifecycle_or_network");if(verified<count)return 0;
     HfHealthManager* hm=hf_global_HealthManager(c->mod);uint32_t hi=0,hcount=0;
     uintptr_t descriptors=0,descriptor=0,records=0;uint8_t d[24];uint32_t named=0,life=0;int32_t health=0;uint64_t resource=0;
     CaStage(c,"health_descriptor_read");
@@ -145,6 +152,7 @@ static int CaReady(const CaContext* c,uint32_t kind,uint32_t type)
     const CaPayload* payload=NULL;
     for(unsigned i=0;i<sizeof ca_payloads/sizeof ca_payloads[0];++i)
         if(ca_payloads[i].kind==kind && ca_payloads[i].type==type){payload=&ca_payloads[i];break;}
+    if(kind==1u && type>=351u && type==ca_imperial_bolt.type)payload=&ca_imperial_bolt;
     CaStage(c,"payload_not_whitelisted");if(!payload)return 0;
     HfLiveValue v;memset(&v,0,sizeof v);
     const HfField projectile=HF_FIELD(ProjectileSettings,type);
@@ -155,7 +163,8 @@ static int CaReady(const CaContext* c,uint32_t kind,uint32_t type)
        (kind==1u && v.now.number!=(double)type))return 0;
     if (!CaCurrent(c)) return 0;
     CaPackageScope* scope = c->packages;
-    unsigned index = (unsigned)(payload - ca_payloads);
+    unsigned index = payload == &ca_imperial_bolt ? (unsigned)(sizeof ca_payloads / sizeof ca_payloads[0])
+                                                  : (unsigned)(payload - ca_payloads);
     uint32_t bit = index < 32 && payload->count ? 1u << index : 0u;
     if (scope && (scope->api != c->api || scope->mod != c->mod || scope->epoch != c->epoch)) {
         scope->api = c->api;
@@ -177,7 +186,9 @@ static int CaReady(const CaContext* c,uint32_t kind,uint32_t type)
     }
     CaStage(c,waiting?"payload_package_waiting":"payload_ready");return waiting?HF_ACT_WAITING:HF_ACT_DONE;
 }
-static int CaProjectile(const CaContext* c,uint32_t entity,int friendly,uint32_t type,const float* p,const float* direction)
+typedef int (*CaLineCheck)(void* shot);
+static int CaCheckedProjectile(const CaContext* c,uint32_t entity,int friendly,uint32_t type,const float* p,
+                               const float* direction,CaLineCheck clear,void* shot)
 {
     CaPhase(c,"arguments");CaStage(c,"payload_position_or_direction");if(!CaPosition(p) || !direction)return 0;
     CaPhase(c,"initial_emitter");if(!CaEmitter(c,entity,friendly))return 0;
@@ -190,7 +201,14 @@ static int CaProjectile(const CaContext* c,uint32_t entity,int friendly,uint32_t
     CaStage(c,"projectile_system_running");if(!CaRead(c,(uintptr_t)system+offsetof(HfProjectileSystem,running),&running,1) || running!=1u)return 0;
     CaPhase(c,"final_emitter");if(!CaEmitter(c,entity,friendly))return 0;
     if (!CaCurrent(c)) return 0;
+    /* Loading a package or resolving credit can synchronously change the
+     * mission, a target or a friendly's position. Recheck before dispatch. */
+    if(clear && (!clear(shot) || !CaCurrent(c)))return 0;
     fn(system,type,p,d,entity,0,0);CaPhase(c,"complete");CaStage(c,"requested");return HF_ACT_REQUESTED;
+}
+static inline int CaProjectile(const CaContext* c,uint32_t entity,int friendly,uint32_t type,const float* p,const float* direction)
+{
+    return CaCheckedProjectile(c,entity,friendly,type,p,direction,NULL,NULL);
 }
 static int CaExplosion(const CaContext* c,uint32_t entity,int friendly,uint32_t type,const float* p)
 {

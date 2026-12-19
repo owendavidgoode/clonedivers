@@ -9,6 +9,9 @@ static HfTagManager own_tags;
 static HfFactionManager own_factions;
 static HfExplosionQueue own_queue;
 static HfProjectileSystem own_projectiles;
+static HfProjectileSettings own_green;
+static uint32_t own_enemy_mask = 2;
+static uint32_t own_bad_credit;
 static uint8_t own_players[0x600];
 static uint32_t own_empty[8*2],own_tag_map[512*2],own_faction_map[512*2];
 static uint64_t own_tag_values[512];
@@ -48,7 +51,7 @@ static void OwnershipBuild()
             if(g_health_buckets[slot*2]==UINT32_MAX)break;
         }
         mock_map_put(own_tag_map,512,e,found);mock_map_put(own_faction_map,512,e,found);
-        own_tag_values[found]=0;own_faction_values[found]=HeavyIsKnownEnemyResource(r)?2u:1u;++found;
+        own_tag_values[found]=0;own_faction_values[found]=HeavyIsKnownEnemyResource(r)?own_enemy_mask:1u;++found;
     }
     memcpy(own_players,g_players_obj,sizeof own_players);
     /* Original suite intentionally has three slots with local player at slot2.
@@ -70,6 +73,7 @@ static int OwnershipRead(uintptr_t at,void* out,size_t size)
       {(uintptr_t)&own_health,sizeof own_health},{(uintptr_t)own_descriptors,sizeof own_descriptors},
       {(uintptr_t)&own_wield,sizeof own_wield},{(uintptr_t)&own_tags,sizeof own_tags},
       {(uintptr_t)&own_factions,sizeof own_factions},{(uintptr_t)&own_queue,sizeof own_queue},
+      {(uintptr_t)&own_green,sizeof own_green},
       {(uintptr_t)&own_projectiles,sizeof own_projectiles},{(uintptr_t)own_players,sizeof own_players},
       {(uintptr_t)own_empty,sizeof own_empty},{(uintptr_t)own_tag_map,sizeof own_tag_map},
       {(uintptr_t)own_faction_map,sizeof own_faction_map},{(uintptr_t)own_tag_values,sizeof own_tag_values},
@@ -79,7 +83,7 @@ static int OwnershipRead(uintptr_t at,void* out,size_t size)
 }
 static uintptr_t OwnershipGlobal(HfMod*,const char* name)
 {
-    if(!strcmp(name,"EngineEntityIndex"))OwnershipBuild();
+    if(!strcmp(name,"EngineEntityIndex") || !strcmp(name,"FactionManager"))OwnershipBuild();
     const char* names[]={"EngineEntityIndex","HealthManager","WieldableManager","TagManager","FactionManager","PlayerManager","ExplosionQueue","ProjectileSystem"};
     for(unsigned i=0;i<8;i++)if(!strcmp(name,names[i]))return(uintptr_t)&own_cells[i];
     return 0;
@@ -88,9 +92,20 @@ static int OwnershipAuthority(HfMod*,uint32_t e){auto d=OwnershipDescriptor(e);r
 static uint32_t OwnershipFromNetwork(HfMod*,uint32_t n){return n==0x33?0x555u:(n==0x31?0x556u:(n==0x32?0x557u:UINT32_MAX));}
 static int OwnershipLoad(HfMod*,uint64_t p){CHECK(p!=0,"native payload package identity");return HF_PACKAGE_RESIDENT;}
 static int OwnershipLive(HfMod*,HfRef target,const HfField* field,HfLiveValue* v)
-{v->now.type=HF_TYPE_U32;v->now.number=!strcmp(field->component,"ProjectileSettings")?(double)target:450.0;return HF_APPLIES_NOW;}
+{
+    v->now.type=field->type;
+    if(strcmp(field->component,"ProjectileSettings"))v->now.number=450.;
+    else switch(field->offset) {
+        case 0: v->now.number=(double)target; break;
+        case 0x1c: v->now.number=1; break;
+        case 0x20: v->now.number=100; break;
+        case 0x34: v->now.number=6; break;
+        default: v->now.number=0; break;
+    }
+    return HF_APPLIES_NOW;
+}
 static uint64_t OwnershipCredit(void* unused,uint32_t e)
-{CHECK(!unused&&e!=0x555u&&OwnershipDescriptor(e),"native creditor receives current nonplayer actor");return 0;}
+{CHECK(!unused&&e!=0x555u&&OwnershipDescriptor(e),"native creditor receives current nonplayer actor");return e == own_bad_credit ? 99 : 0;}
 static void OwnershipFire(void*,uint32_t type,const float* pos,const float* dir,uint32_t e,uint32_t zero,uint64_t zero2)
 {CHECK(e!=0x555u&&OwnershipDescriptor(e)&&zero==0&&zero2==0,"native projectile carries real NPC, not local avatar");(void)mock_spawn_projectile(NULL,type,pos,dir);}
 static uint64_t OwnershipBlast(void*,const float* pos,uint32_t type,uint32_t source,uint32_t owner,uint64_t credit,uint64_t a7,uint64_t a8,uint64_t a9,uint64_t a10,uint64_t a11,uint64_t a12,uint64_t a13,uint64_t a14,uint64_t a15)
