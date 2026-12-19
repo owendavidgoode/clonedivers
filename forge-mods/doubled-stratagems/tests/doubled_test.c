@@ -5,15 +5,15 @@
 
 struct HfMod { const HfApi* api; };
 static HfApi mock;
-static HfListener onState;
+static HfStateListener onState;
 static int Subscribe(HfMod* m, uint32_t kind, HfListener fn, void* user, int32_t priority)
 {
     if (kind!=HF_ON_STATE) return 0;
-    onState=fn;
+    onState=(HfStateListener)fn;
     return 1;
 }
 static struct HfMod mod = {&mock};
-static unsigned checks, hooks, refused, removed, moved, builds, uses, hudCalls;
+static unsigned checks, installed, refused, removed, moved, builds, hudCalls;
 static unsigned bad, state = HF_STATE_MISSION;
 static uint8_t difficulty;
 static const uintptr_t base = 0x180000000ull, world = 0x200000000ull, level = 0x300000000ull;
@@ -21,7 +21,8 @@ static uint8_t widgets[0x37720];
 static Loadout sample;
 static const char* id = "25480438";
 static int memFail, badSize;
-#define CHECK(x) do { assert(x); ++checks; } while (0)
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL %s:%d  %s\n", __FILE__, __LINE__, #x); exit(1); } ++checks; } while (0)
+#define COUNT(a) (sizeof(a)/sizeof(*(a)))
 
 static const char* BuildId(void) { return id; }
 static uint32_t State(HfMod* m) { return state; }
@@ -57,39 +58,94 @@ static int Matches(uintptr_t address, const char* expected)
         if (address == base + pins[i].rva && !strcmp(expected, pins[i].bytes)) return i+1 != bad;
     return 0;
 }
+/* The capture is game.dll's mapped code segment, starting at RVA 1000.
+ * Do not treat a packed file or the mock below as binary verification. */
+static void CheckText(const char* path)
+{
+    FILE* f = fopen(path, "rb");
+    CHECK(f && !fseek(f,0,SEEK_END) && ftell(f)==34667155);
+    unsigned bytes=0;
+    for (unsigned i=0; i<COUNT(pins); ++i)
+    {
+        CHECK(pins[i].rva>=0x1000 && fseek(f,pins[i].rva-0x1000,SEEK_SET)==0);
+        const char* p=pins[i].bytes;
+        for (unsigned j=0; *p; ++j)
+        {
+            char* end;
+            unsigned long expected=strtoul(p, &end, 16);
+            CHECK(end==p+2 && (!*end || *end==' ') && expected<=255);
+            int actual=fgetc(f);
+            if (actual!=(int)expected)
+                fprintf(stderr,"game.dll+%X expected %02lX read %02X\n",pins[i].rva+j,expected,actual);
+            CHECK(actual==(int)expected);
+            ++bytes;
+            p=*end ? end+1 : end;
+        }
+    }
+    uint32_t limit,lookupLimit;
+    CHECK(!fseek(f,0x189631B-0x1000,SEEK_SET) && fread(&limit,4,1,f)==1);
+    CHECK(!fseek(f,0x11F24C6-0x1000,SEEK_SET) && fread(&lookupLimit,4,1,f)==1);
+    CHECK(limit>=2 && limit<=4096 && limit==lookupLimit);
+    CHECK(!fclose(f));
+    printf("25480438 game.dll %zu windows, %u bytes, registry=%u verified against %s\n",
+           COUNT(pins), bytes, limit, path);
+}
+
+static int32_t selection[5]={-1,0,0,-1,0};
+static uint8_t mouse[2];
+static uint32_t typeLimit=256, lookupLimit=256;
 static int Read(uintptr_t address, void* out, size_t size)
 {
     if (memFail) return 1;
     if (address == base + CD_LG_CONTEXT_RVA) memcpy(out, &world, size);
     else if (address == world + CD_LG_CONTEXT_OFF) memcpy(out, &level, size);
     else if (address == level + CD_LG_DIFFICULTY_OFF) memcpy(out, &difficulty, size);
-    else if (address == base + 0x33264F8) memcpy(out, &world, size);
+    else if (address == base+0x347CEE8 || address == base+0x347CF18) memcpy(out, &world, size);
+    else if (address == world+0x17A298) memcpy(out, selection, size);
+    else if (address == world+0xE1AD4) memcpy(out, mouse, size);
+    else if (address == base+0x189631B) memcpy(out, &typeLimit, size);
+    else if (address == base+0x11F24C6) memcpy(out, &lookupLimit, size);
     else memcpy(out, (void*)address, size);
     return 0;
 }
-static uintptr_t Original(uintptr_t context, Loadout* l)
+
+static unsigned scenario;
+static const uint32_t objectives[4]={70,19,11,28};
+static void Original(Loadout* l)
 {
     ++builds;
-    if (l->count <= 4)
+    if (l->count > PICK_LIMIT || (l->count && l->slots[0].type==124)) return;
+    unsigned prefix = (scenario==5 || scenario==8 || scenario>=9) ? 5 : 3;
+    /* BUILD_LIST prepends native records, preserving all 0x30 bytes per pick. */
+    memmove(l->slots+prefix, l->slots, l->count*sizeof(Slot));
+    memset(l->slots, 0, prefix*sizeof(Slot));
+    l->slots[0].type=124; l->slots[1].type=145; l->slots[2].type=33;
+    if (prefix==5) l->slots[3].type=l->slots[4].type=128;
+    if (scenario==8) l->slots[4].type=HF_STRATAGEM_CALL_IN_DESTROYER;
+    if (scenario>=9) l->slots[4].type=105;
+    for (unsigned j=0; j<prefix; ++j) l->slots[j].state[1]=1;
+    l->count+=prefix;
+    if (scenario==1 || scenario==5) l->slots[l->count++]=(Slot){128,8,{0,1,22}};
+    if (scenario==2) l->count=13;
+    if (scenario==3) l->slots[1].type=0;
+    if (scenario==4) l->slots[4].type=11;
+    if (scenario==6)
+        while (l->count<12) { l->slots[l->count]=(Slot){5000+l->count,1,{0,1}}; ++l->count; }
+    if (scenario==7) ++difficulty;
+    if (scenario>=9)
     {
-        unsigned prefix = (context == 5 || context == 8) ? 5 : 3;
-        memmove(l->slots+prefix, l->slots, l->count*sizeof(Slot));
-        memset(l->slots, 0, prefix*sizeof(Slot));
-        l->slots[0].type = 124; l->slots[1].type = 145; l->slots[2].type = 33;
-        if (prefix == 5) l->slots[3].type = l->slots[4].type = 128;
-        if (context == 8) l->slots[4].type = HF_STRATAGEM_CALL_IN_DESTROYER;
-        for (unsigned j=0; j<prefix; ++j) l->slots[j].state[1] = 1;
-        l->count += prefix;
-        if (context == 1 || context == 5) l->slots[l->count++] = (Slot){128, 8, {0,1,22}};
-        if (context == 2) l->count = 13;
-        if (context == 3) l->slots[1].type = 0;
-        if (context == 4) l->slots[4].type = 11;
-        if (context == 6)
-            while (l->count < 12) { l->slots[l->count].type = 5000+l->count; ++l->count; }
-        if (context == 7) ++difficulty;
+        l->slots[l->count++]=(Slot){49,8,{0,1,22}};
+        /* Post-BUILD_LIST providers run before B4EEC0 returns. */
+        for (unsigned i=0; i<scenario-9 && i<4; ++i)
+            l->slots[l->count++]=(Slot){objectives[i],UINT32_MAX,{0,1}};
     }
-    return 42;
 }
+static void Run(unsigned context, Loadout* list)
+{
+    scenario=context;
+    Build(list);
+}
+
 static uintptr_t NativeHud(uintptr_t menu, float dt, uint32_t player, float blend)
 {
     CHECK(menu == (uintptr_t)widgets && dt == 1 && player == 2);
@@ -98,17 +154,21 @@ static uintptr_t NativeHud(uintptr_t menu, float dt, uint32_t player, float blen
 }
 static int Hook(HfMod* m, uintptr_t target, void* detour, void** original)
 {
-    if (++hooks == refused) return 1;
-    if (target == base + HUD && detour == Hud) *original = NativeHud;
-    else { CHECK(target == base + BUILD_LIST && detour == Build); *original = Original; }
+    unsigned i=installed++;
+    CHECK(i<COUNT(hooks) && target==base+hooks[i].rva && detour==hooks[i].detour);
+    unsigned pin=0;
+    while (pin<COUNT(pins) && pins[pin].rva!=hooks[i].rva) ++pin;
+    CHECK(pin<COUNT(pins) && strlen(pins[pin].bytes)>=14);
+    if (installed==refused) return 1;
+    if (target==base+HUD) *original=NativeHud;
+    else if (target==base+DISPATCH) *original=Original;
     return 0;
 }
-static int Remove(HfMod* m, uintptr_t target) { CHECK(target == base + HUD); ++removed; return 0; }
-static uint32_t Uses(uintptr_t mgr, int64_t peer, uint32_t type, char flag)
+static int Remove(HfMod* m, uintptr_t target)
 {
-    CHECK(mgr == world && peer == sample.peer && !flag);
-    ++uses;
-    return type + 1000;
+    CHECK(removed+1<installed && target==base+hooks[installed-2-removed].rva);
+    ++removed;
+    return 0;
 }
 static void Position(uintptr_t widget, uint64_t packed)
 {
@@ -120,9 +180,9 @@ static void Reset(void)
     memset(&sample, 0, sizeof sample);
     sample.count = 4;
     sample.peer = 77;
-    for (unsigned i = 0; i < 4; ++i) sample.slots[i] = (Slot){i+18, 10+i, {9}};
+    for (unsigned i = 0; i < PICK_LIMIT; ++i) sample.slots[i] = (Slot){i+18, 10+i, {9}};
     sample.slots[0].type = 118;
-    memcpy(sample.mid, "players[31].", 12);
+    memcpy(sample.slots+MAX_SLOTS, "players[31].", 12);
 }
 static void TestGates(void)
 {
@@ -130,145 +190,87 @@ static void TestGates(void)
         .on=On, .subscribe=Subscribe, .module_base=Module, .read=Read, .code_matches=Matches,
         .hook=Hook, .unhook=Remove, .log=Log, .set_status=Status};
     id = "27243501";
-    CHECK(hellforge_mod_init(&mock,&mod) && !hooks);
+    CHECK(hellforge_mod_init(&mock,&mod) && !installed);
     id = "25480438";
     badSize = 1;
-    CHECK(!hellforge_mod_init(&mock,&mod) && !armed && !hooks);
+    CHECK(!hellforge_mod_init(&mock,&mod) && !armed && !installed);
     badSize = 0;
     for (bad=1; bad <= sizeof pins / sizeof *pins; ++bad)
-        CHECK(!hellforge_mod_init(&mock,&mod) && !armed && !hooks);
+        CHECK(!hellforge_mod_init(&mock,&mod) && !armed && !installed);
     bad = 0;
-    for (refused=1; refused<=2; ++refused)
+    for (refused=1; refused<=COUNT(hooks); ++refused)
     {
-        hooks=0;
-        CHECK(!hellforge_mod_init(&mock,&mod) && !armed && hooks == refused);
+        installed=removed=0;
+        CHECK(!hellforge_mod_init(&mock,&mod) && !armed && installed == refused && removed==refused-1);
     }
-    CHECK(removed == 1);
-    refused=hooks=0;
-    CHECK(!hellforge_mod_init(&mock,&mod) && armed && hooks == 2);
-    usesFor=Uses;
+    refused=installed=0;
+    CHECK(!hellforge_mod_init(&mock,&mod) && armed && installed == COUNT(hooks));
     position=Position;
 }
-static void TestBuild(void)
-{
-    for (int d = 0; d <= 16; ++d)
-    {
-        difficulty = d;
-        Reset();
-        Loadout vanilla = sample;
-        Original(0, &vanilla);
-        uses=builds=0;
-        CHECK(Build(0,&sample)==42 && builds==1);
-        if (d==11 || d==12)
-        {
-            CHECK(sample.count==11 && uses==4);
-            CHECK(!memcmp(sample.slots, vanilla.slots, 7*sizeof(Slot)));
-            CHECK(sample.slots[7].type == 22 && !memcmp(sample.mid, "players[31].", 12));
-            for (int i=7; i<11; ++i)
-            {
-                CHECK(sample.slots[i].uses == sample.slots[i].type+1000 && sample.slots[i].state[1]);
-                for (int j=0; j<i; ++j) CHECK(sample.slots[i].type!=sample.slots[j].type);
-            }
-            Build(0,&sample);
-            CHECK(sample.count==11 && uses==4);
-        }
-        else CHECK(!memcmp(&sample,&vanilla,sizeof sample) && !uses);
-    }
-    difficulty=11;
-    for (unsigned i=2; i<=4; ++i)
-    {
-        Reset(); uses=0;
-        Build(i,&sample);
-        CHECK(!uses && sample.count==(i==2 ? 13 : 7));
-    }
-    Reset(); memFail=1;
-    Build(0,&sample);
-    CHECK(sample.count==7);
-    memFail=0;
-    uint32_t ids[13]={1,2,3,4,5,6,7,8,9,10,11,12}, out[4];
-    CHECK(Choose(ids,4,4,out) && Choose(ids,8,4,out) && Choose(ids,10,2,out) && Choose(ids,11,1,out));
-    CHECK(Choose(ids,3,4,out) && !Choose(ids,2,4,out) && !Choose(ids,12,1,out) && !Choose(ids,9,4,out) && !Choose(ids,UINT32_MAX,1,out));
-    ids[2]=150; CHECK(Choose(ids,4,4,out));
-    ids[2]=1; CHECK(Choose(ids,4,4,out));
-    ids[2]=0; CHECK(!Choose(ids,4,4,out));
-    Reset(); Build(1,&sample);
-    CHECK(sample.count==12 && sample.slots[11].type==128);
-}
+
 static void TestDiagnostics(void)
 {
     difficulty=12;
     Reset(); sample.count=1; sample.slots[0].type=183;
-    Build(0,&sample);
-    CHECK(strstr(lines[0],"before=1 after=4 live_diff=12 types=[124,145,33,183] granted at=4"));
-    CHECK(strstr(lines[0],"bonus=[118,22,101,121] total=8"));
-    Reset(); Build(2,&sample);
-    CHECK(strstr(lines[1],"before=4 after=13 live_diff=12") && strstr(lines[1],"skip: HUD capacity"));
-    Reset(); sample.count=5; Build(0,&sample);
-    CHECK(sample.count==5 && strstr(lines[2],"skip: pick count"));
+    Run(0,&sample);
+    CHECK(strstr(lines[0],"before=1 native=4 after=4 live_diff=12 first=3 types=[124,145,33,183]"));
+    Reset(); sample.count=8; Run(13,&sample);
+    CHECK(strstr(lines[1],"before=8 native=18 after=16 live_diff=12 first=3"));
+    CHECK(sample.slots[4].type==19 && sample.slots[13].type==19 && sample.slots[13].state[1]);
     Reset(); sample.count=32;
     for (int i=0; i<MAX_SLOTS; ++i) sample.slots[i].type=UINT32_MAX;
-    Build(0,&sample);
-    CHECK(strstr(lines[3],"4294967295] skip: pick count"));
-    for (int i=0; i<10; ++i) { Reset(); Build(0,&sample); }
+    Run(0,&sample);
+    CHECK(strstr(lines[2],"4294967295]"));
+    Reset(); memFail=1; Run(0,&sample); memFail=0;
+    CHECK(strstr(lines[3],"before=-1 native=0 after=-1"));
+    for (int i=0; i<10; ++i) { Reset(); Run(0,&sample); }
     CHECK(diagnostics==4);
 }
 
-static void TestPicks(void)
+static void TestBuild(void)
 {
-    for (difficulty=11; difficulty<=12; ++difficulty)
-    for (unsigned p=0; p<=4; ++p)
-    for (unsigned c=0; c<=6; ++c)
+    for (difficulty=0; difficulty<=16; ++difficulty)
+    for (unsigned n=0; n<=PICK_LIMIT; ++n)
+    for (scenario=0; scenario<=9; ++scenario)
     {
-        if (c>=2 && c<=4) continue;
-        Reset(); sample.count=p;
-        uint32_t ids[4]={150,10000,118,UINT32_MAX};
-        for (unsigned i=0; i<p; ++i) sample.slots[i].type=ids[i];
+        if (scenario==7) continue;
+        Reset(); sample.count=n;
+        uint32_t ids[PICK_LIMIT]={150,10000,118,UINT32_MAX,22,101,121,183};
+        for (unsigned i=0; i<n; ++i) sample.slots[i].type=ids[i];
         Loadout native=sample;
-        Original(c,&native);
-        uses=builds=0;
-        if (native.count >= BUILD_CAP)
+        Original(&native);
+        builds=0;
+        Build(&sample);
+        if (memcmp(&sample,&native,sizeof sample))
+            fprintf(stderr,"Mismatch D%u, %u picks, scenario %u\n", difficulty, n, scenario);
+        CHECK(builds==1 && !memcmp(&sample,&native,sizeof sample));
+        CHECK(!memcmp(sample.slots+MAX_SLOTS,"players[31].",12) && sample.peer==77);
+        /* No fallback grants, including empty picks and malformed prefixes. */
+        if (scenario==0)
         {
-            CHECK(Build(c,&sample)==42 && builds==1 && !uses && sample.count==native.count);
-            CHECK(!memcmp(sample.mid, "players[31].", 12));
-            continue;
-        }
-        unsigned want = BUILD_CAP - native.count;
-        if (want > 4) want = 4;
-        CHECK(Build(c,&sample)==42 && builds==1 && uses==want);
-        unsigned at=p ? (c==5 ? 5 : 3)+p : native.count;
-        CHECK(sample.count==native.count+want && sample.count<=BUILD_CAP);
-        CHECK(!memcmp(sample.slots,native.slots,at*sizeof(Slot)));
-        CHECK(!memcmp(sample.slots+at+want,native.slots+at,(native.count-at)*sizeof(Slot)));
-        CHECK(!memcmp(sample.mid, "players[31].", 12) && sample.peer==77);
-        for (unsigned k=at; k<at+want; ++k)
-        {
-            CHECK(sample.slots[k].uses==sample.slots[k].type+1000);
-            CHECK(sample.slots[k].state[1]==1 && !sample.slots[k].state[0]);
-            for (unsigned j=0; j<sample.count; ++j)
-                if (k!=j) CHECK(sample.slots[k].type!=sample.slots[j].type);
+            CHECK(sample.count==3+n);
+            for (unsigned i=0; i<n; ++i)
+            {
+                Slot* slot=sample.slots+3+i;
+                CHECK(slot->type==ids[i] && slot->uses==10+i && slot->state[0]==9 && !slot->state[1]);
+            }
+            Build(&sample);
+            CHECK(builds==2 && !memcmp(&sample,&native,sizeof sample));
         }
     }
-    /* Nine pool collisions with 3 slots free still leave 3 distinct choices; 8 collisions leave 4. */
-    uint32_t full8[8]={124,145,33,118,22,101,121,34}, out[4];
-    CHECK(Choose(full8,8,4,out));
-    for (unsigned k=0; k<4; ++k)
-        for (unsigned j=0; j<8; ++j) CHECK(out[k]!=full8[j]);
-    uint32_t full11[11]={124,145,33,118,22,101,121,34,134,74,44};
-    CHECK(Choose(full11,11,1,out) && out[0]!=124);
-    difficulty=11; Reset(); uses=0; Build(7,&sample);
-    CHECK(!uses && sample.count==7);
-    Reset(); sample.slots[0].type=0; Build(0,&sample);
-    CHECK(!uses && sample.count==7);
-}
-
-static void TestRepeatedGrant(void)
-{
-    Reset(); sample.count=1;
-    sample.slots[0].type=128;
-    Build(5,&sample);
-    CHECK(sample.count==11 && sample.slots[5].uses==10 && sample.slots[5].state[0]==9);
-    CHECK(sample.slots[3].type==128 && sample.slots[4].type==128);
-    CHECK(sample.slots[6].type==118 && sample.slots[10].state[2]==22);
+    difficulty=11;
+    Reset(); Run(7,&sample); CHECK(difficulty==12 && sample.count==7);
+    Reset(); sample.slots[0].type=0; Run(0,&sample); CHECK(sample.count==7);
+    Reset(); memFail=1; Run(0,&sample); memFail=0; CHECK(sample.count==7);
+    Reset(); sample.count=1; sample.slots[0].type=128;
+    Loadout picks=sample;
+    Run(5,&sample);
+    CHECK(FindPicks(&sample,&picks)==5 && sample.count==7 && sample.slots[5].uses==10);
+    CHECK(sample.slots[3].type==128 && sample.slots[4].type==128 && sample.slots[6].state[2]==22);
+    sample.slots[5].type=0;
+    CHECK(!FindPicks(&sample,&picks));
+    sample.count=UINT32_MAX;
+    CHECK(!FindPicks(&sample,&picks));
 }
 
 static uintptr_t Card(unsigned i) { return Widget((uintptr_t)widgets,i); }
@@ -302,7 +304,7 @@ static void MakeHud(unsigned picks, unsigned context, float width, float step, f
 {
     Reset(); sample.count=picks;
     sample.slots[0].type=183;
-    Build(context,&sample);
+    Run(context,&sample);
     FillHud(width,step,tucked);
 }
 
@@ -310,7 +312,7 @@ static void TestHud(void)
 {
     const uintptr_t menu=(uintptr_t)widgets;
     difficulty=12;
-    MakeHud(4,1,200,-50,0);
+    MakeHud(8,1,200,-50,0);
     static uint8_t before[sizeof widgets];
     memcpy(before,widgets,sizeof widgets);
     difficulty=10; CHECK(Hud(menu,1,2,1)==17 && !moved);
@@ -337,18 +339,18 @@ static void TestHud(void)
     Hud(menu,1,2,NAN); CHECK(!moved);
     widgets[FIRST+4*STRIDE+DISPLAY+offsetof(Entry,type)]^=1;
     Hud(menu,1,2,1); CHECK(!moved);
-    MakeHud(4,0,200,0,0); Hud(menu,1,2,1); CHECK(!moved);
-    MakeHud(4,0,NAN,50,0); Hud(menu,1,2,1); CHECK(!moved);
-    MakeHud(1,0,270,-58,0);
-    /* Native SOS hidden: prefix=2 (rows 0..1), pick=1 (row 2), bonuses=4 (rows 3..6), all at x=403. */
+    MakeHud(8,0,200,0,0); Hud(menu,1,2,1); CHECK(!moved);
+    MakeHud(8,0,NAN,50,0); Hud(menu,1,2,1); CHECK(!moved);
+    MakeHud(5,0,270,-58,0);
+    /* Native SOS hidden: prefix=2 (rows 0..1), picks=5 (rows 2..6), all at x=403. */
     widgets[FIRST+STRIDE+DISPLAY]=0;
     Anchors second={{403,-58},{0,-58}};
     memcpy((void*)(Card(2)+DISPLAY+offsetof(Entry,anchors)),&second,sizeof second);
     Hud(menu,1,2,1);
     CHECK(moved==5 && Current(3).y==-116 && Current(4).y==-174 && Current(6).y==-290 && Current(7).y==-348);
     CHECK(Current(3).x==403 && Current(4).x==403 && Current(7).x==403);
-    /* With prefix=5, pick=1 (row 5), bonuses=4 (rows 6..9), trailing=1 (row 10), all at x=403. */
-    MakeHud(1,5,270,-58,0);
+    /* With prefix=5, picks=5 (rows 5..9), trailing=1 (row 10), all at x=403. */
+    MakeHud(5,5,270,-58,0);
     Hud(menu,1,2,1);
     CHECK(moved==6 && Current(5).y==-290 && Current(6).y==-348 && Current(9).y==-522 && Current(10).y==-580);
     CHECK(Current(5).x==403 && Current(6).x==403 && Current(9).x==403 && Current(10).x==403);
@@ -365,25 +367,24 @@ static void TestSlide(void)
     for (int sign=-1; sign<=1; sign+=2)
     {
         float step=sign*58.0f, tucked=sign<0 ? 0 : -403;
-        MakeHud(p,8,270,step,tucked);
+        MakeHud(p+4,8,270,step,tucked);
         CHECK(sample.slots[4].type==HF_STRATAGEM_CALL_IN_DESTROYER);
         unsigned prefix=5;
-        unsigned added = BUILD_CAP - (prefix + p);
-        if (added > 4) added = 4;
-        unsigned first=prefix, bonus=first+p, lastB=bonus+added-1;
-        /* Five grants include Call In Star Destroyer. Four picks grant 3 bonuses (12 total). */
+        unsigned added=4, first=prefix, suffix=first+p, last=suffix+added-1;
+        /* Five grants include Call In Star Destroyer. Animate a four-card
+         * suffix with up to four other player choices ahead of it. */
         SetReveal(0,1);
-        SetReveal(bonus+1,1);
+        SetReveal(suffix+1,1);
         Hud((uintptr_t)widgets,1,2,0);
         CHECK(Current(0).x==403 && Current(0).y==0);
-        CHECK(Current(bonus+1).x==403 && Current(bonus+1).y==step);
-        CHECK(Current(bonus).x==tucked);
-        SetReveal(lastB,1);
+        CHECK(Current(suffix+1).x==403 && Current(suffix+1).y==step);
+        CHECK(Current(suffix).x==tucked);
+        SetReveal(last,1);
         Hud((uintptr_t)widgets,1,2,0);
-        CHECK(Current(lastB).x==403 && Current(lastB).y==2*step);
+        CHECK(Current(last).x==403 && Current(last).y==2*step);
 
         /* All rows stack monotonically in one vertical column without crossing. */
-        SetReveal(bonus-1,1);
+        SetReveal(suffix-1,1);
         for (int frame=0; frame<=32; ++frame)
         {
             float blend=(frame<=16 ? frame : 32-frame)/16.0f;
@@ -391,11 +392,11 @@ static void TestSlide(void)
                 for (unsigned i=0; i<prefix; ++i)
                     memcpy((void*)(Card(i)+4),(void*)(Card(i)+DISPLAY+offsetof(Entry,anchors)),sizeof(Point));
             Hud((uintptr_t)widgets,1,2,blend);
-            for (unsigned i=0; i<bonus+added; ++i)
+            for (unsigned i=0; i<suffix+added; ++i)
             {
                 Point pos=Current(i);
-                unsigned closed=(i>0)+(i>=bonus)+(i>bonus+1);
-                float t=(i==0 || i==bonus-1 || i==bonus+1 || i==lastB) ? 1.0f : blend;
+                unsigned closed=(i>0)+(i>=suffix)+(i>suffix+1);
+                float t=(i==0 || i==suffix-1 || i==suffix+1 || i==last) ? 1.0f : blend;
                 CHECK(pos.x==t*403+(1-t)*tucked);
                 CHECK(pos.y==((1-blend)*(float)closed+blend*(float)i)*step);
             }
@@ -406,10 +407,10 @@ static void TestSlide(void)
             SetReveal(first-1,reveal);
             Hud((uintptr_t)widgets,1,2,0);
             CHECK(Current(first-1).x==403*reveal+tucked*(1-reveal));
-            CHECK(Current(bonus+1).y==step*((p ? 2 : 1)+reveal));
-            CHECK(Current(lastB).y==Current(bonus+1).y+step);
+            CHECK(Current(suffix+1).y==step*((p ? 2 : 1)+reveal));
+            CHECK(Current(last).y==Current(suffix+1).y+step);
         }
-        SetReveal(bonus+2,NAN);
+        SetReveal(suffix+2,NAN);
         moved=0;
         Hud((uintptr_t)widgets,1,2,0.5f);
         CHECK(!moved);
@@ -420,21 +421,21 @@ static void TestTrailingGrant(void)
 {
     for (unsigned picks=1; picks<=4; ++picks)
     {
-        MakeHud(picks,1,200,-50,0);
-        unsigned bonus=3+picks, grant=bonus+4;
-        SetReveal(bonus-1,1);
+        MakeHud(picks+4,1,200,-50,0);
+        unsigned suffix=3+picks, grant=suffix+4;
+        SetReveal(suffix-1,1);
         SetReveal(grant,1);
         Hud((uintptr_t)widgets,1,2,0);
-        CHECK(Current(bonus-1).y==0 && Current(grant).y==-50 && Current(grant).x==403);
+        CHECK(Current(suffix-1).y==0 && Current(grant).y==-50 && Current(grant).x==403);
         Hud((uintptr_t)widgets,1,2,1);
-        CHECK(Current(grant).y==Current(bonus-1).y-250 && Current(grant).x==403);
+        CHECK(Current(grant).y==Current(suffix-1).y-250 && Current(grant).x==403);
         Hud((uintptr_t)widgets,1,2,0.5f);
         CHECK(Current(grant).x==403 && Current(grant).y==-25*(float)(grant+1));
-        SetReveal(bonus,1);
+        SetReveal(suffix,1);
         for (int f=0; f<=16; ++f)
         {
             Hud((uintptr_t)widgets,1,2,f/16.0f);
-            Point pick=Current(bonus-1), extra=Current(bonus), tail=Current(grant);
+            Point pick=Current(suffix-1), extra=Current(suffix), tail=Current(grant);
             CHECK(pick.x==403 && extra.x==403 && tail.x==403);
             CHECK(pick.y-extra.y>=50 && extra.y-tail.y>=50);
             if (f==12) CHECK(tail.y==(0.25f*2.0f+0.75f*(float)grant)*(-50.0f));
@@ -442,30 +443,33 @@ static void TestTrailingGrant(void)
     }
 }
 
-/* A teammate's two picks plus bonuses can be an exact prefix of the local
- * four picks plus bonuses. Each HUD must resolve to its own boundary. */
+/* One teammate can have the same first six picks. Regranting that
+ * peer cannot evict a longer plan or change its hidden-card checks. */
 static void Picks(int64_t peer, unsigned n)
 {
-    static const uint32_t picks[4]={19,20,118,22};
+    static const uint32_t picks[PICK_LIMIT]={19,20,118,22,101,121,34,183};
     Reset(); sample.count=n; sample.peer=peer;
     for (unsigned i=0; i<n; ++i) sample.slots[i].type=picks[i];
-    Build(0,&sample);
-    CHECK(sample.count==7+n);
+    Run(0,&sample);
+    CHECK(sample.count==3+n);
 }
 
 static void TestPeerPlans(void)
 {
     const uintptr_t menu=(uintptr_t)widgets;
     difficulty=12;
-    Picks(77,4);
+    Picks(77,8);
     Loadout local=sample;
-    /* The teammate is granted last, and again on eight later builds. */
-    for (unsigned i=0; i<9; ++i) Picks(78,2);
+    for (unsigned i=0; i<9; ++i) Picks(78,6);
     for (unsigned i=0; i<9; ++i) CHECK(sample.slots[i].type==local.slots[i].type);
     FillHud(200,-50,0);
     Hud(menu,1,2,1);
     CHECK(moved==6 && Current(4).x==403 && Current(5).x==403 && Current(8).y==-400);
     sample=local;
+    FillHud(200,-50,0);
+    widgets[FIRST+10*STRIDE+DISPLAY]=0;
+    Hud(menu,1,2,1);
+    CHECK(!moved);
     FillHud(200,-50,0);
     Hud(menu,1,2,1);
     CHECK(moved==8);
@@ -475,28 +479,26 @@ static void TestPeerPlans(void)
         CHECK(pos.x==403 && pos.y==-50*(float)i);
     }
     Picks(77,0);
-    Reset();
-    const uint32_t reroll[] = {118,22,101,121};
-    for (unsigned i=0; i<4; ++i) sample.slots[i].type=reroll[i];
-    Build(6,&sample);
-    CHECK(sample.count==12);
     FillHud(200,-50,0);
     Hud(menu,1,2,1);
     CHECK(!moved);
-    Picks(77,4);
-    /* Eight other peers do retire the oldest plan; the HUD then stays native. */
-    for (int64_t peer=79; peer<87; ++peer) Picks(peer,1);
+    Picks(77,8);
+    /* Eight other peers do retire the oldest plan. Use disjoint types. */
+    for (int64_t peer=79; peer<87; ++peer)
+    {
+        Reset(); sample.count=1; sample.peer=peer; Run(0,&sample);
+    }
     sample=local;
     FillHud(200,-50,0);
     Hud(menu,1,2,1);
     CHECK(!moved);
-    Picks(77,4);
+    Picks(77,8);
     FillHud(200,-50,0);
     Hud(menu,1,2,1);
     CHECK(moved==8);
 }
 
-/* SDK 20 bonus pool in selection order, plus the three mission grants. */
+/* SDK 20 example player picks, plus the three mission grants. */
 static void TestCodes(void)
 {
     static const struct { uint32_t type; const char* code; } table[] = {
@@ -505,13 +507,12 @@ static void TestCodes(void)
         {66,"DURL"}, {43,"DULRLR"}, {4,"RDLUU"}, {83,"RRR"},
         {137,"DURULU"}, {124,"UDRLU"}, {33,"DDUR"}, {145,"UDRU"}
     };
-    uint32_t types[12]={124,145,33}, out[4];
-    for (unsigned n=3; n<BUILD_CAP; ++n)
+    for (unsigned n=1; n<=PICK_LIMIT; ++n)
     {
-        unsigned want = BUILD_CAP - n > 4 ? 4 : BUILD_CAP - n;
-        CHECK(Choose(types,n,want,out));
-        for (unsigned k=0; k<want; ++k) CHECK(out[k]==table[n-3+k].type);
-        types[n]=out[0];
+        Reset(); sample.count=n;
+        for (unsigned k=0; k<n; ++k) sample.slots[k].type=table[k].type;
+        Run(0,&sample);
+        for (unsigned k=0; k<n; ++k) CHECK(sample.slots[k+3].type==table[k].type);
     }
     for (unsigned i=0; i<13; ++i)
     for (unsigned j=0; j<sizeof table / sizeof *table; ++j)
@@ -527,27 +528,24 @@ static void TestTransitions(void)
     const uintptr_t menu=(uintptr_t)widgets;
     HfStateEvent leave={.from=HF_STATE_MISSION,.to=HF_STATE_SHIP};
     for (unsigned low=1; low<=10; ++low)
-    for (unsigned picks=0; picks<=4; ++picks)
+    for (unsigned picks=0; picks<=PICK_LIMIT; ++picks)
     {
         difficulty=12;
         MakeHud(picks,0,240,-58,0);
         Hud(menu,1,2,1);
-        CHECK(moved==picks+4);
+        CHECK(moved==picks);
         CHECK(onState);
-        onState(&mod,&leave.info,NULL);
+        onState(&mod,&leave,NULL);
         difficulty=low;
         MakeHud(picks,0,240,-58,0);
         Hud(menu,1,2,1);
         CHECK(sample.count==3+picks && !moved);
-        onState(&mod,&leave.info,NULL);
+        onState(&mod,&leave,NULL);
         difficulty=12;
-        /* Same types in native grants before the new peer gets any bonuses. */
+        /* An identical sequence on reentry has no plan until dispatch. */
         Reset(); sample.count=picks; sample.slots[0].type=183;
-        Original(0,&sample);
-        uint32_t types[12], bonus[4];
-        for (unsigned j=0; j<sample.count; ++j) types[j]=sample.slots[j].type;
-        CHECK(Choose(types,sample.count,4,bonus));
-        for (unsigned j=0; j<4; ++j) sample.slots[sample.count++]=(Slot){bonus[j],1,{0,1}};
+        scenario=0;
+        Original(&sample);
         FillHud(240,-58,0);
         Hud(menu,1,2,1);
         CHECK(!moved);
@@ -560,36 +558,41 @@ static void TestTransitions(void)
             widgets[FIRST+i*STRIDE+DISPLAY]=1;
         }
         Hud(menu,1,2,1);
-        CHECK(moved==picks+4);
+        CHECK(moved==picks);
     }
 }
 
-/* Regression for E3-B DEERA D12 Geological Survey mixed mission crash (game.dll+0x11e83ab):
- * native BUILD_LIST has 10 slots [124,145,33,128,105, 105,10,126,150, 49], then post-BUILD_LIST
- * objective setup appends 4 objective stratagems [70, 19, 11, 28]. Grant() must cap BUILD_LIST
- * output at 12 (granting 2 bonuses) so post-BUILD_LIST objectives land in slots[12..15] (<=16)
- * without overflowing into Loadout.mid (+0x488) or dropping objective stratagems. */
+/* E3-B DEERA D12 Geological Survey, game.dll+11E83AB. Include a pick
+ * matching the free FRV and all four post-BUILD_LIST objectives. */
 static void TestMixedMissionObjectiveHeadroom(void)
 {
-    difficulty=12;
-    Reset();
-    sample.count=4;
-    const uint32_t picks4[4]={105,10,126,150};
-    for (unsigned i=0; i<4; ++i) sample.slots[i]=(Slot){picks4[i], 3, {0,0}};
-    /* context 5 prepends 5 mission globals [124,145,33,128,128] and appends 1 trailing [128] -> n=10 */
-    uses=builds=0;
-    CHECK(Build(5,&sample)==42 && builds==1 && uses==2 && sample.count==12);
-    CHECK(sample.slots[9].type==118 && sample.slots[10].type==22 && sample.slots[11].type==128);
-    /* Simulate post-BUILD_LIST D12 mixed Geological Survey appending 4 objective stratagems */
-    const uint32_t obj[4]={70, 19, 11, 28};
-    for (unsigned i=0; i<4; ++i) sample.slots[sample.count++]=(Slot){obj[i], 0xffffffffu, {0,1}};
-    CHECK(sample.count==16 && !memcmp(sample.mid, "players[31].", 12));
-    FillHud(240,-50,0);
-    Hud((uintptr_t)widgets,1,2,1);
-    /* 5 prefix + 4 picks + 2 bonuses + 5 trailing native+objective entries stack at rows 0..15 in one column. */
-    CHECK(moved==11);
-    for (unsigned i=5; i<16; ++i)
-        CHECK(Current(i).x==403 && Current(i).y==-50*(float)i);
+    for (difficulty=11; difficulty<=12; ++difficulty)
+    for (unsigned p=4; p<=8; ++p)
+    for (unsigned extras=0; extras<=4; ++extras)
+    for (unsigned duplicate=0; duplicate<2; ++duplicate)
+    {
+        Reset(); sample.count=p;
+        const uint32_t ids[]={duplicate ? 105u : 118u,10,126,150,22,121,101,183};
+        for (unsigned i=0; i<p; ++i) sample.slots[i]=(Slot){ids[i],3+i,{0,0}};
+        Loadout input=sample;
+        builds=0;
+        Run(9+extras,&sample);
+        unsigned requested=5+p+1+extras;
+        unsigned expected=requested>16 ? 16 : requested;
+        unsigned start=expected-p-1-extras;
+        CHECK(builds==1 && sample.count==expected && FindPicks(&sample,&input)==start);
+        CHECK(!memcmp(sample.slots+start,input.slots,p*sizeof(Slot)));
+        CHECK(!memcmp(sample.slots+MAX_SLOTS,input.slots+MAX_SLOTS,16*sizeof(Slot)));
+        CHECK(sample.slots[start+p].type==49 && sample.slots[start+p].state[2]==22);
+        for (unsigned i=0; i<extras; ++i)
+            CHECK(sample.slots[start+p+1+i].type==objectives[i] && sample.slots[start+p+1+i].uses==UINT32_MAX);
+        if (start>=4) CHECK(sample.slots[3].type==128);
+        if (start==5) CHECK(sample.slots[4].type==105);
+        FillHud(240,-50,0);
+        Hud((uintptr_t)widgets,1,2,1);
+        CHECK(moved==expected-start);
+        for (unsigned i=0; i<expected; ++i) CHECK(Current(i).x==403 && Current(i).y==-50*(float)i);
+    }
 }
 
 static void TestMissionSoak(void)
@@ -600,18 +603,20 @@ static void TestMissionSoak(void)
         difficulty=10+i%3;
         Reset();
         sample.peer=77+(i%2);
-        uses=0;
-        CHECK(Build(0,&sample)==42);
-        unsigned bonus=difficulty==10 ? 0 : 4;
-        CHECK(sample.count==7+bonus && uses==bonus);
+        sample.count=8;
+        Run(0,&sample);
+        int active=difficulty!=10;
+        CHECK(sample.count==11);
+        for (unsigned p=0; p<8; ++p)
+            CHECK(sample.slots[p+3].uses==10+p && sample.slots[p+3].state[0]==9);
         Loadout local=sample;
-        if (bonus) {
-            Picks(79,2);
+        if (active) {
+            Picks(79,6);
             unsigned char spectator[sizeof sample];
             memcpy(spectator,&sample,sizeof sample);
             FillHud(200,-50,0);
             CHECK(Hud((uintptr_t)widgets,1,2,1)==17 && moved==6);
-            /* Spectator swap temporarily hides a bonus in the shorter list. */
+            /* Spectator swap temporarily hides a pick in the shorter list. */
             FillHud(200,-50,0);
             Entry hidden;
             memcpy(&hidden,(void*)(Card(6)+DISPLAY),sizeof hidden);
@@ -623,8 +628,8 @@ static void TestMissionSoak(void)
         sample=local;
         FillHud(200,-50,0);
         Hud((uintptr_t)widgets,1,2,1);
-        CHECK(moved==(bonus ? 8 : 0));
-        onState(&mod,&leave.info,NULL);
+        CHECK(moved==(active ? 8 : 0));
+        onState(&mod,&leave,NULL);
         FillHud(200,-50,0);
         Hud((uintptr_t)widgets,1,2,1);
         CHECK(!moved);
@@ -632,13 +637,540 @@ static void TestMissionSoak(void)
     printf("Mission soak: %u checks\n", checks-before);
 }
 
-int main(void)
+/* A presenter, the native list/peer views, and the two independent input
+ * paths. Native mocks deliberately know only four columns. */
+static _Alignas(16) uint8_t presenter[0x273A00];
+static uintptr_t strip, root, wrapper;
+static Panel* panel;
+static Loadout* local;
+static uint8_t info[256][0x108];
+static int made, dropped, attached, refreshed, echoes, packedRows, sounds, bindings;
+static int unlocked, confirm, direction, mx, my, clicks, destroys;
+static uint32_t booster, mission;
+static Point At(uintptr_t p, unsigned off)
 {
+    Point xy;
+    memcpy(&xy,(void*)(p+off),sizeof xy);
+    return xy;
+}
+static void Size(uintptr_t p, uint64_t size)
+{
+    CHECK(p==root || p==wrapper || p==(uintptr_t)panel);
+    memcpy((void*)(p+12),&size,8);
+}
+static void Align(uintptr_t p, uint64_t alignment)
+{
+    CHECK(p>=(uintptr_t)prep.extra.cards && p<(uintptr_t)(prep.extra.cards+COLUMNS));
+    CHECK(!alignment);
+}
+static void Make(PickCard* c, uintptr_t arg, uint8_t small)
+{
+    CHECK(!small && !arg && c==&prep.extra.cards[made%4] && !c->type);
+    ++made;
+    uint64_t size=XY(80,80);
+    memcpy(c->node+12,&size,sizeof size);
+}
+static void Attach(Panel* parent, PickCard* c)
+{
+    CHECK(parent==panel && c==&prep.extra.cards[attached%4]);
+    memcpy(c->node+0xF0,&parent,sizeof parent);
+    ++attached;
+}
+static void Drop(PickCard* c)
+{
+    CHECK(c==&prep.extra.cards[3-dropped%4] && !memcmp(c->node+0xF0,&panel,sizeof panel));
+    ++dropped;
+}
+static void Destroy(uintptr_t p)
+{
+    if (p==root) CHECK(!prep.owner && made==dropped);
+    ++destroys;
+}
+static void Refresh(PickCard* c) { ++refreshed; }
+static void Set(PickCard* c, uint32_t type)
+{
+    CHECK(type<typeLimit && At((uintptr_t)c,12).x==80);
+    c->type=type;
+}
+static uintptr_t Info(uint32_t type)
+{
+    CHECK(type<typeLimit && type<COUNT(info));
+    return (uintptr_t)info[type];
+}
+static uint32_t Resolve(uint32_t id)
+{
+    return id>1000 && id<1000+typeLimit ? id-1000 : 0;
+}
+static void Focus(Panel* p, int col)
+{
+    CHECK(p==panel && col>=-1 && col<12);
+    if ((unsigned)p->focus<COLUMNS) p->cards[p->focus].flags&=~2;
+    p->previous=p->focus;
+    p->focus=col;
+    if ((unsigned)col<COLUMNS) p->cards[col].flags|=2;
+}
+static void NativeBind(Panel* p, Loadout* l, uint8_t editable, uint8_t force)
+{
+    ++bindings;
+    if (!force && p->list==l && p->local==editable) return;
+    p->list=l;
+    p->local=editable;
+    if (p==panel) Size((uintptr_t)p,XY(480,editable ? 253 : 140));
+    p->hover=-1;
+    for (unsigned i=0; i<4; ++i)
+    {
+        p->cards[i].type=l && i<l->count ? l->slots[i].type : 0;
+        p->cards[i].flags=i>=(unsigned)unlocked ? DISABLED : 0;
+    }
+    if (p==panel) Focus(p,editable ? 0 : -1);
+}
+static uint8_t Hit(PickCard* card)
+{
+    Point at=At((uintptr_t)card,4), size=At((uintptr_t)card,12);
+    int hit=!(card->flags & DISABLED) && mx>=at.x && my>=at.y &&
+            mx<at.x+size.x && my<at.y+size.y;
+    if (hit) card->flags|=HOVERED;
+    else card->flags&=~HOVERED;
+    return hit;
+}
+static void NativeTick(Panel* p, float dt, uint8_t busy)
+{
+    CHECK(dt==1);
+    p->hover=-1;
+    if (!busy && !mouse[1] && mouse[0])
+        for (unsigned i=0; i<4; ++i) if (Hit(&p->cards[i])) p->hover=i;
+}
+static int Direction(uintptr_t input)
+{
+    CHECK(input==71);
+    int d=direction;
+    direction=0; /* an analog repeat is consumed */
+    return d;
+}
+static int NativeNav(Panel* p, uintptr_t input, uintptr_t arg, uint8_t enabled)
+{
+    CHECK(input==71 && arg==23);
+    int d=enabled ? Direction(input) : 0;
+    if (d==2 && p->focus>=5) { Focus(p,0); return 3; }
+    if (d==3 && p->focus==4) { Focus(p,3); return 3; }
+    if (!confirm) return 0;
+    if (mouse[0] && (unsigned)p->hover<5) { Focus(p,p->hover); return 2; }
+    return !mouse[0] && (unsigned)p->focus<5;
+}
+static void Sound(uintptr_t unused, uint32_t sound)
+{
+    CHECK(sound==0xDD84AE45);
+    ++sounds;
+}
+static void NativeCommit(uintptr_t s, unsigned col, uint32_t id)
+{
+    if (s==strip && col<4)
+    {
+        Set(&panel->cards[col],Resolve(id));
+        ++echoes;
+    }
+}
+static void NativePack(Panel* p, Loadout* l)
+{
+    ++packedRows;
+    memset(l->slots,0,0x600);
+    l->count=0;
+    for (unsigned i=0; i<4; ++i)
+    {
+        uint32_t t=p->cards[i].type;
+        if (t) l->slots[l->count++]=(Slot){t,100+t+(unsigned)l->peer,{1,0,33}};
+    }
+}
+static int NativeReady(uintptr_t s, uintptr_t input)
+{
+    CHECK(s==strip && input==71);
+    unsigned required=4, have=0;
+    for (unsigned i=0; i<4; ++i)
+    {
+        if (panel->cards[i].type) ++have;
+        else if (panel->cards[i].flags & DISABLED) --required;
+    }
+    if (required>(unsigned)unlocked) required=unlocked;
+    ++clicks;
+    return have>=required ? 4 : 5;
+}
+
+static void MockUi(void)
+{
+    ui.make=Make; ui.attach=Attach; ui.drop=Drop;
+    ui.size=Size; ui.anchor=ui.pivot=Align;
+    ui.set=Set; ui.refresh=Refresh; ui.focus=Focus;
+    ui.resolve=Resolve; ui.info=Info; ui.sound=Sound;
+    ui.direction=Direction; ui.hit=Hit;
+    bindOriginal=NativeBind; teardownOriginal=Destroy; tickOriginal=NativeTick;
+    navOriginal=NativeNav; commitOriginal=NativeCommit; packOriginal=NativePack;
+    readyOriginal=NativeReady;
+    for (unsigned i=1; i<COUNT(info); ++i) info[i][0x80]=2;
+    strip=(uintptr_t)presenter+0x53A78;
+    root=strip+0x5958;
+    wrapper=root+0x110;
+    panel=(Panel*)(strip+0x5B78);
+    CHECK((uintptr_t)panel==(uintptr_t)presenter+0x595F0);
+}
+
+static void Prepare(unsigned peerIndex)
+{
+    CHECK(!prep.owner && made==dropped && attached==made);
+    local=(Loadout*)(presenter+0x10+peerIndex*0x9F0);
+    memset(local,0,sizeof *local);
+    memset(panel,0,sizeof *panel);
+    local->peer=100+peerIndex;
+    panel->focus=panel->hover=-1;
+    for (unsigned i=0; i<4; ++i)
+    {
+        uint64_t size=XY(80,80);
+        memcpy(panel->cards[i].node+12,&size,8);
+    }
+    Place(panel,1);
+    booster=0x1357BDF; mission=0xCAFE;
+    memcpy(panel->prefix+0x8EBC,&booster,4);
+    memcpy(panel->prefix+0x1AE4,&mission,4);
+    selection[0]=0; selection[3]=42; selection[4]=difficulty;
+    mx=my=-1;
+    mouse[0]=mouse[1]=confirm=direction=0;
+    unlocked=8;
+    presenter[0x273990]=0;
+    presenter[0x2818]=10;
+    presenter[0x27F9]=0;
+}
+static void Geometry(void)
+{
+    CHECK(prep.owner==panel && panel->local && panel->list==local);
+    CHECK(!memcmp(panel->prefix+0x8EBC,&booster,4) && !memcmp(panel->prefix+0x1AE4,&mission,4));
+    CHECK(At((uintptr_t)panel,12).x==480 && At((uintptr_t)panel,12).y==338);
+    CHECK(At(wrapper,12).y==338 && At(root,12).y==298);
+    for (unsigned i=0; i<8; ++i)
+    {
+        PickCard* c=&Row(i/4)->cards[i%4];
+        Point p=At((uintptr_t)c,4), size=At((uintptr_t)c,12);
+        CHECK(p.x==30+85*(i%4) && p.y==(i<4 ? 115 : 30));
+        CHECK(size.x==80 && size.y==80);
+    }
+}
+static void Close(void)
+{
+    Teardown(root);
+    CHECK(!prep.owner && made==dropped && made==attached);
+}
+
+static int MoveCursor(int d)
+{
+    mouse[0]=confirm=0;
+    direction=d;
+    int action=Navigate(panel,71,23,1);
+    CHECK(!direction);
+    return action;
+}
+static void Click(unsigned i)
+{
+    mouse[0]=1;
+    mx=70+85*(i%4);
+    my=i<4 ? 155 : 70;
+    Tick(panel,1,0);
+    CHECK(panel->hover==(int)(i%4) && prep.row==i/4);
+    CHECK(panel->cards[i%4].flags & HOVERED);
+    confirm=1;
+    CHECK(Navigate(panel,71,23,1)==2 && panel->focus==(int)(i%4));
+    confirm=0;
+}
+static void Pick(uint32_t type)
+{
+    CHECK((unsigned)panel->focus<4);
+    presenter[0x273990]=1;
+    Commit(strip,panel->focus,type+1000);
+    presenter[0x273990]=0;
+    /* 189D254/26C: both the peer snapshot and live loadout are packed. */
+    Loadout snapshot={.peer=local->peer};
+    Pack(panel,&snapshot);
+    Pack(panel,local);
+    CHECK(snapshot.count==local->count && snapshot.count<=8);
+    CHECK(!memcmp(snapshot.slots,local->slots,sizeof snapshot.slots));
+}
+static void TestNavigation(void)
+{
+    for (unsigned d=11; d<=12; ++d)
+    for (unsigned peerIndex=0; peerIndex<4; ++peerIndex)
+    {
+        difficulty=d;
+        Prepare(peerIndex);
+        Bind(panel,local,1,0);
+        Geometry();
+        CHECK(panel->focus==0 && !prep.row);
+        int firstEcho=echoes;
+        int firstPack=packedRows;
+        for (unsigned row=0; row<2; ++row)
+        {
+            for (unsigned i=0; i<4; ++i)
+            {
+                CHECK(panel->focus==(int)i && (panel->cards[i].flags & 2));
+                confirm=1;
+                CHECK(Navigate(panel,71,23,1)==1);
+                Pick(30+row*4+i);
+                CHECK(local->count==row*4+i+1);
+                CHECK(Ready(strip,71)==(local->count<4 ? 5 : 4));
+                if (i<3) CHECK(MoveCursor(4)==3);
+            }
+            if (!row)
+            {
+                for (int i=3; i; --i) CHECK(MoveCursor(3)==3);
+                CHECK(MoveCursor(2)==3 && prep.row==1 && panel->focus==0);
+            }
+        }
+        CHECK(echoes==firstEcho+4 && packedRows==firstPack+32);
+        CHECK(MoveCursor(2)==0); /* let 189BDC0 move to Ready */
+        CHECK(MoveCursor(1)==3 && prep.row==0 && panel->focus==3);
+        CHECK(MoveCursor(1)==3 && panel->focus==5);
+        CHECK(MoveCursor(2)==3 && panel->focus==0);
+        CHECK(MoveCursor(3)==4 && panel->focus==-1);
+        Focus(panel,3);
+        CHECK(MoveCursor(4)==3 && panel->focus==4);
+        CHECK(MoveCursor(3)==3 && panel->focus==3);
+        direction=2;
+        CHECK(!Navigate(panel,71,23,0) && !prep.row && direction==2);
+        direction=0;
+        for (unsigned i=0; i<4; ++i)
+        {
+            Focus(panel,i);
+            CHECK(MoveCursor(2)==3 && prep.row && panel->focus==(int)i);
+            CHECK(MoveCursor(1)==3 && !prep.row && panel->focus==(int)i);
+        }
+        Geometry();
+        for (unsigned i=0; i<8; ++i)
+        {
+            CHECK(local->slots[i].type==30+i && local->slots[i].uses==130+i+local->peer);
+            CHECK(local->slots[i].state[2]==33);
+        }
+        /* Duplicate actions across banks must not clear or alias the target. */
+        Loadout before=*local;
+        Click(7); Pick(30);
+        Click(1); Pick(36);
+        Click(5); Pick(999);
+        CHECK(!memcmp(&before,local,sizeof before));
+        Click(7); Pick(183);
+        CHECK(local->count==8 && local->slots[7].type==183 && local->slots[3].type==33);
+        Geometry();
+        /* Dispatch, native grants and the in-mission Ctrl list, end to end. */
+        sample=*local;
+        Close();
+        Run(13,&sample);
+        CHECK(sample.count==16 && !memcmp(sample.slots+3,local->slots,8*sizeof(Slot)));
+        FillHud(270,-48,0);
+        Hud((uintptr_t)widgets,1,2,1);
+        CHECK(moved==13);
+        for (unsigned i=0; i<16; ++i)
+            CHECK(Current(i).x==403 && Current(i).y==-48*(float)i);
+    }
+    CHECK(sounds && refreshed && destroys && clicks);
+}
+
+/* 66F0B2 resets the peer history. 66F28E would write excess records
+ * over index 15. Recreate the type and mission-group projection consumed
+ * by the HUD, including native use-count lookup for non-overrides. */
+static void ThroughHistory(void)
+{
+    sample=*local;
+    Run(13,&sample);
+    CHECK(sample.count<=16);
+    Loadout history={.peer=local->peer};
+    for (unsigned i=0; i<sample.count; ++i)
+    {
+        Slot* src=&sample.slots[i];
+        if (!src->type) continue;
+        unsigned index=history.count>=16 ? 15 : history.count;
+        Slot* dst=&history.slots[index];
+        dst->type=src->type;
+        dst->uses=src->state[0] ? src->uses : 1000+src->type;
+        dst->state[1]=src->state[1];
+        history.count=index+1;
+    }
+    CHECK(history.count==sample.count);
+    unsigned start=history.count-local->count-5;
+    CHECK(start>=3 && start<=5);
+    for (unsigned i=0; i<local->count; ++i)
+    {
+        Slot* pick=&history.slots[start+i];
+        CHECK(pick->type==local->slots[i].type && pick->uses==local->slots[i].uses);
+        CHECK(!pick->state[1]);
+    }
+    CHECK(history.slots[history.count-5].type==49);
+    for (unsigned i=0; i<4; ++i) CHECK(history.slots[history.count-4+i].type==objectives[i]);
+    sample=history;
+    FillHud(270,-48,0);
+    Hud((uintptr_t)widgets,1,2,1);
+    CHECK(moved==history.count-start);
+    for (unsigned i=0; i<history.count; ++i)
+        CHECK(Current(i).x==403 && Current(i).y==-48*(float)i);
+}
+
+static void TestMouseAndReady(void)
+{
+    unsigned before=checks;
+    static const unsigned order[8]={6,3,4,1,7,0,5,2};
+    for (difficulty=11; difficulty<=12; ++difficulty)
+    for (unsigned mask=0; mask<256; ++mask)
+    {
+        Prepare(0);
+        Bind(panel,local,1,0);
+        unsigned n=0;
+        for (unsigned i=0; i<8; ++i)
+        {
+            unsigned k=order[i];
+            if (!(mask & (1u<<k))) continue;
+            Click(k);
+            Pick(70+k);
+            CHECK(local->count==++n);
+        }
+        unsigned row=prep.row;
+        Bind(panel,local,1,1);
+        CHECK(prep.row==row);
+        Geometry();
+        for (int bank=0; bank<2; ++bank)
+        {
+            Loadout copy=*local;
+            CHECK(Ready(strip,71)==(n>=4 ? 4 : 5));
+            CHECK(!memcmp(&copy,local,sizeof copy));
+            unsigned j=0;
+            for (unsigned i=0; i<8; ++i)
+            {
+                uint32_t type=Row(i/4)->cards[i%4].type;
+                if (!(mask & (1u<<i))) { CHECK(!type); continue; }
+                CHECK(type==70+i && local->slots[j].type==type);
+                CHECK(local->slots[j++].uses==type+200);
+            }
+            CHECK(j==n);
+            SwitchRow();
+        }
+        if (n>=4) ThroughHistory();
+        Close();
+    }
+    printf("Mouse and Ready: 256 masks x 2 difficulties, %u checks\n",checks-before);
+}
+
+static void TestLifecycle(void)
+{
+    for (difficulty=0; difficulty<=15; ++difficulty)
+    {
+        Prepare(0);
+        Bind(panel,local,1,0);
+        CHECK(!!prep.owner==(difficulty==11 || difficulty==12));
+        int calls=bindings;
+        Tick(panel,1,0);
+        CHECK(calls==bindings);
+        if (!prep.owner)
+        {
+            int count=packedRows;
+            Pack(panel,local);
+            CHECK(packedRows==count+1);
+        }
+        Close();
+    }
+    difficulty=0;
+    Prepare(2);
+    Bind(panel,local,1,1); CHECK(!prep.owner);
+    selection[4]=11;
+    lookupLimit=100;
+    Tick(panel,1,0); CHECK(!prep.owner);
+    lookupLimit=typeLimit;
+    Tick(panel,1,0); Geometry();
+    Close();
+    Prepare(2);
+    selection[4]=12;
+    Bind(panel,local,0,1); CHECK(!prep.owner);
+    presenter[0x27F9]=1;
+    Bind(panel,local,1,1); CHECK(!prep.owner);
+    presenter[0x27F9]=0;
+    Bind(panel,&sample,1,1); CHECK(!prep.owner);
+    local->count=1;
+    local->slots[0].type=typeLimit;
+    Bind(panel,local,1,1); CHECK(!prep.owner);
+    local->slots[0].type=22; info[22][0x80]=0;
+    Bind(panel,local,1,1); CHECK(!prep.owner);
+    info[22][0x80]=2;
+    local->count=2; local->slots[1].type=22;
+    Bind(panel,local,1,1); CHECK(!prep.owner);
+    local->count=9;
+    Bind(panel,local,1,1); CHECK(!prep.owner);
+    local->count=8;
+    for (unsigned i=0; i<8; ++i) local->slots[i].type=20+i;
+    Bind(panel,local,1,1);
+    Geometry();
+    for (unsigned i=0; i<8; ++i) CHECK(Row(i/4)->cards[i%4].type==20+i);
+    int first=made;
+    Bind(panel,local,1,0);
+    CHECK(made==first);
+    Panel* other=(Panel*)((uintptr_t)panel+0x1EE18);
+    Bind(other,local,0,1);
+    Loadout remote={.peer=999};
+    Pack(other,&remote);
+    CHECK(remote.count==4 && local->count==8 && remote.peer==999);
+    Teardown((uintptr_t)other-0x220);
+    CHECK(prep.owner==panel && made==first);
+    /* LG can still refer to the prior D10 during D12's launch. */
+    difficulty=10;
+    sample=*local;
+    Run(13,&sample);
+    CHECK(sample.count==16 && !memcmp(sample.slots+3,local->slots,8*sizeof(Slot)));
+    difficulty=0;
+    Click(5); Pick(183);
+    Bind(panel,NULL,0,1);
+    CHECK(!prep.owner && made==dropped && At((uintptr_t)panel->cards,4).y==30);
+    Bind(panel,local,1,1);
+    CHECK(Row(1)->cards[1].type==183);
+    selection[4]=10;
+    Bind(panel,local,1,0);
+    CHECK(!prep.owner && At((uintptr_t)panel,12).y==253);
+    difficulty=11;
+    Prepare(1);
+    unlocked=2;
+    Bind(panel,local,1,1);
+    CHECK(prep.extra.cards[2].flags & DISABLED);
+    Click(0); Pick(44);
+    CHECK(Ready(strip,71)==5);
+    Click(5); Pick(66);
+    CHECK(Ready(strip,71)==4);
+    mouse[0]=1;
+    mx=200; my=150; Tick(panel,1,0);
+    CHECK(panel->hover==-1 && prep.row);
+    mx=115; Tick(panel,1,1);
+    CHECK(panel->hover==-1 && prep.row);
+    panel->cards[0].flags |= PICKING;
+    Tick(panel,1,0);
+    CHECK(panel->hover==-1 && prep.row && (prep.extra.cards[0].flags & PICKING));
+    panel->cards[0].flags &= ~PICKING;
+    mouse[1]=1; Tick(panel,1,0); CHECK(panel->hover==-1 && prep.row);
+    mouse[1]=0; mx=111; Tick(panel,1,0); CHECK(panel->hover==-1 && prep.row);
+    mx=115; Tick(panel,1,0); CHECK(panel->hover==1 && !prep.row);
+    CHECK(Ready(strip,71)==4);
+    Close();
+    Prepare(0);
+    Bind(panel,local,1,0);
+    for (unsigned group=0x100000; group<=0x400000; group<<=1)
+    {
+        memcpy(info[57]+0x104,&group,4);
+        memcpy(info[58]+0x104,&group,4);
+        Click(0); Pick(57);
+        Click(6); Pick(58); /* Replace the same exclusive class, across rows. */
+        CHECK(local->count==1 && Row(0)->cards[0].type==58 && !Row(1)->cards[2].type);
+    }
+    Click(6); Pick(62);
+    local->count=0;
+    for (unsigned i=0; i<4; ++i) Commit(strip,i,0);
+    Pack(panel,local);
+    CHECK(!local->count);
+    Close();
+}
+
+int main(int argc, char** argv)
+{
+    for (int i=1; i<argc; ++i) CheckText(argv[i]);
     TestGates();
     TestDiagnostics();
     TestBuild();
-    TestPicks();
-    TestRepeatedGrant();
     TestHud();
     TestSlide();
     TestTrailingGrant();
@@ -647,8 +1179,12 @@ int main(void)
     TestTransitions();
     TestMixedMissionObjectiveHeadroom();
     TestMissionSoak();
+    MockUi();
+    TestNavigation();
+    TestMouseAndReady();
+    TestLifecycle();
     CHECK(diagnostics==4);
-    printf("PASS: %u checks, %zu pins, D1-D10 unchanged, D11/D12 bonuses and vertical HUD\n",
-           checks, sizeof pins / sizeof *pins);
+    printf("PASS: %u checks, %zu pins, D1-D10 unchanged, D11/D12 2x4 Drop Prep and vertical HUD\n",
+           checks, COUNT(pins));
     return 0;
 }
