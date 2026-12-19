@@ -230,9 +230,9 @@ internal static class AppearanceCatalogTests
                 }), $"2.5.2 {mode}/{tier}/{enemy}/{squid}/aim={aimpoints} checks overlays and droid fleet replacement");
             var audio = HellForgePack.PinnedSelection(mode, tier, options);
             var v253Revision = empire ? "2026.12.20-r69" : "2026.12.20-r51";
-            var audioDigest = empire ? "a515731a8ae110abf68ebee894e2959c0da37ddbb3f5e6e08ec874fbbf36c2d5" :
+            var audioDigest = empire ? "5572508444ccaad8630ef9e9854b2ca7373c68a7bf2fd6a6511753af0bd208d4" :
                 "ac1acee4ff40e03b5bcf5e93fddb59d5cea85ee9d64fb4eec9d473e0d233fca7";
-            var audioMain = empire ? "67b09ab4b4f4423ea3cd1b3bffa7792d598469ca0432ce4a116677537e4969db" :
+            var audioMain = empire ? "78e16144c4ff800d110d0aeb3e16efd00165d546e8c35c22f773a34f932d062e" :
                 "0bf8410ecca502b364da7532930b1a90b46edb645b946aa64f3156f1deb909be";
             var audioStream = empire ? PackFile.EmptySha : "ceb5fac56653bd18dfdda8b7dbf46cbdc9ef4fb1c6b66f54d9dab889e583b85f";
             var audioUrl = $"https://github.com/owendavidgoode/clonedivers/releases/download/pack-{v253Revision}-files/";
@@ -240,7 +240,7 @@ internal static class AppearanceCatalogTests
             var added = audio.Files.Where(f => f.Name.StartsWith(audioSlot, StringComparison.Ordinal)).ToArray();
             check(audio.Version == v253Revision && audio.ManifestSha256 == audioDigest &&
                 audio.Files.Count == current.Files.Count + 3 && added.Length == 3 &&
-                added.Any(f => f.Name == audioSlot && f.Size == (empire ? 44640816L : 45751280L) && f.Sha256 == audioMain) &&
+                added.Any(f => f.Name == audioSlot && f.Size == (empire ? 45459312L : 45751280L) && f.Sha256 == audioMain) &&
                 added.Any(f => f.Name == audioSlot + ".stream" && f.Size == (empire ? 0L : 300228448L) && f.Sha256 == audioStream) &&
                 added.Any(f => f.Name == audioSlot + ".gpu_resources" && f.Size == 0 && f.Sha256 == PackFile.EmptySha) &&
                 added.All(f => f.Size == 0 ? string.IsNullOrEmpty(f.Url) : f.Url == audioUrl + f.Sha256) &&

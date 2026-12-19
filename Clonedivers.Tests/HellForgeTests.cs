@@ -1195,9 +1195,9 @@ static class HellForgeTests
         check(oldEmpire.SelectionKey == $"r69/{HellForgePack.SupportedBuild}/empire/lighter/False/True" &&
             !new HellForgePreferences { Mode = "empire", Texture = "lighter" }.SelectionKey.Contains("deathtrooper", StringComparison.OrdinalIgnoreCase) &&
             oldEmpire.AppliedSelection != oldEmpire.SelectionKey && newEmpire.Version == "2026.12.20-r69" &&
-            newEmpire.ManifestSha256 == "a515731a8ae110abf68ebee894e2959c0da37ddbb3f5e6e08ec874fbbf36c2d5" &&
+            newEmpire.ManifestSha256 == "5572508444ccaad8630ef9e9854b2ca7373c68a7bf2fd6a6511753af0bd208d4" &&
             newEmpire.Texture == "lighter" && !newEmpire.Options["droids"] && newEmpire.Options["covenant"] && !newEmpire.Options.GetValueOrDefault("deathtrooper") && newEmpire.Files.Count == 183 &&
-            newEmpire.Files.Sum(f => f.Size) == 14683437675L,
+            newEmpire.Files.Sum(f => f.Size) == 14684256171L,
             "Empire honors saved texture, droid, and Covenant choices with DeathTrooperVoice removed while requiring preparation of the r69 catalog");
         var empireFull = HellForgePack.PinnedSelection("empire", "full");
         var empireLighter = HellForgePack.PinnedSelection("empire", "lighter");
@@ -1319,14 +1319,14 @@ static class HellForgeTests
         check(fullNames.SequenceEqual(empireLighter.Files.Select(f => f.Name).Order(StringComparer.Ordinal)) &&
             new[] { empireReduced1024, empirePotato, empirePotato256 }.All(tier =>
                 reducedNames.SequenceEqual(tier.Files.Select(f => f.Name).Order(StringComparer.Ordinal))) &&
-            empireFull.Files.Sum(f => f.Size) == 16125265477L && empireLighter.Files.Sum(f => f.Size) == 16662281157L &&
-            empireReduced1024.Files.Sum(f => f.Size) == 8300737869L && empirePotato.Files.Sum(f => f.Size) == 6672557517L &&
-            empirePotato256.Files.Sum(f => f.Size) == 5108568797L &&
-            HellForgePack.PinnedSelection("empire", "full", new Dictionary<string, bool> { ["droids"] = true, ["mixed-droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 16528641813L &&
-            HellForgePack.PinnedSelection("empire", "reduced512", new Dictionary<string, bool> { ["droids"] = true, ["mixed-droids"] = true, ["covenant"] = false }).Files.Sum(f => f.Size) == 6604920765L &&
-            HellForgePack.PinnedSelection("empire", "full", new Dictionary<string, bool> { ["droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 13870551205L &&
-            HellForgePack.PinnedSelection("empire", "lighter", new Dictionary<string, bool> { ["droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 14358926053L &&
-            HellForgePack.PinnedSelection("empire", "reduced512", new Dictionary<string, bool> { ["droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 6057282457L &&
+            empireFull.Files.Sum(f => f.Size) == 16126083973L && empireLighter.Files.Sum(f => f.Size) == 16663099653L &&
+            empireReduced1024.Files.Sum(f => f.Size) == 8301556365L && empirePotato.Files.Sum(f => f.Size) == 6673376013L &&
+            empirePotato256.Files.Sum(f => f.Size) == 5109387293L &&
+            HellForgePack.PinnedSelection("empire", "full", new Dictionary<string, bool> { ["droids"] = true, ["mixed-droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 16529460309L &&
+            HellForgePack.PinnedSelection("empire", "reduced512", new Dictionary<string, bool> { ["droids"] = true, ["mixed-droids"] = true, ["covenant"] = false }).Files.Sum(f => f.Size) == 6605739261L &&
+            HellForgePack.PinnedSelection("empire", "full", new Dictionary<string, bool> { ["droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 13871369701L &&
+            HellForgePack.PinnedSelection("empire", "lighter", new Dictionary<string, bool> { ["droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 14359744549L &&
+            HellForgePack.PinnedSelection("empire", "reduced512", new Dictionary<string, bool> { ["droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 6058100953L &&
             empireLighter.Files.Any(f => f.Sha256 != empireFull.Files.Single(g => g.Name == f.Name).Sha256) &&
             empireLighter.Files.Any(f => f.Sha256 != empireReduced1024.Files.Single(g => g.Name == f.Name).Sha256) &&
             empirePotato.Files.Any(f => f.Sha256 != empireReduced1024.Files.Single(g => g.Name == f.Name).Sha256) &&
