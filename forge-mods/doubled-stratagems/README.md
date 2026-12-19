@@ -1,38 +1,58 @@
-# Doubled Stratagems 0.1.5
+# Doubled Stratagems 0.2.0
 
-D11 and D12 mission stratagem bonuses and a two-column stratagem HUD for HellForge
-SDK 20 and build 25480438. Difficulties 1-10 are untouched.
+On D11 and D12, pick up to eight unique stratagems in Drop Prep. Clonedivers
+and EmpireDivers use the same code. Difficulties 1 through 10 keep their
+stock loadout and HUD. Requires HellForge 0.5.0-beta, SDK 20 and Helldivers 2
+build 25480438. Every player needs the same mod version. Restart after
+changing the HellForge gameplay mod toggle.
 
-This is a gameplay mod: every player in the lobby needs the same version. Turn it
-on or off with the HellForge mod toggle and restart. There is no per-machine
-option file, so two players with the mod loaded always build the same slot list.
+## Drop Prep
 
-## Bonuses
+The two rows of four sit above Ready Up. The lower row and booster stay
+at the stock height. Mission Stratagems and Equipment move up by one
+85-pixel row, which may overlap the portrait.
 
-On D11 and D12 the player keeps zero to four picks, including modded stratagem IDs.
-Four bonuses follow the picks. The fixed priority pool starts with Orbital Precision
-Strike, Shield Generator Relay, Supply Pack and Machine Gun Sentry and skips types
-already in the native list. Native grants stay intact. Zero types, missing picks, a
-missing Reinforce/SOS/Resupply prefix or fewer than four free HUD slots leave the
-native list unchanged.
+Click a slot or use directional controls and confirm. Up and down switch
+rows in the same column. The picker closes when the current row fills.
+Select the other row to continue, or back out of the picker to stop early.
+Ready Up counts picks in either row. The normal minimum is four, reduced
+by native slot restrictions and unlocks. The game still checks the lobby.
 
-## HUD
+Slots pack in reading order, skipping gaps. Duplicate picks are rejected
+across both rows. Native mutually exclusive groups share a selection.
+The old automatic four bonuses are gone. Other players' preview strips
+keep their native size. Both the full peer snapshot and the local loadout
+use all selected records.
 
-The HUD matches its type sequence against one remembered grant per peer (eight
-peers at most) and takes the longest match, so a teammate whose shorter list is a
-prefix of yours cannot change your layout. With Ctrl held, picks stack in Column 1
-under the mission grants. Dependent grants follow the picks in Column 1.
-The four bonuses form Column 2 and align with the last pick. With Ctrl released, revealed grants, picks and bonuses stack
-continuously at the stock left margin in loadout order. The hook moves current
-widget positions only; the game owns animation endpoints, labels, icons and timers.
+## Mission and Ctrl HUD
 
-## Logs
+The game builds grants, dependencies and objectives on a temporary copy
+of the loadout. Only 16 records can reach PlayerHistory. When they fit,
+all native commands stay. On overflow, a redundant prefix grant goes
+first, then a free M-102 Gunner FRV and Upload Discovery. Further overflow
+uses remaining supplemental grants before trailing commands, keeping the
+picks and the first three grants. The D12 Geological Survey regression
+retains eight picks, Reinforce, SOS, Resupply, Eagle Rearm and four objectives.
 
-The first four builder calls log the input count, native count, live difficulty,
-native type IDs and the grant or skip reason. An unreadable count logs as -1.
+Holding Ctrl shows one vertical column at the stock left margin. On
+release, revealed cards close up in order. The game owns icons, text,
+timers and animation endpoints. The HUD matches the longest recorded
+sequence across up to eight peers and forgets the plans on mission exit.
 
-## Build
+## Verification
 
-`build-offline.ps1 -Cli <HellForge.Cli.exe> -Zig <zig folder> -BuildRoot <dir> -Out <dir>`
-compiles the DLL, runs `tests/doubled_test.c` and writes the source ZIP.
-In-game proof for 0.1.4: played through on D12 mixed-objective and Automaton missions (two-column HUD and 12-slot `BUILD_LIST` headroom verified live).
+The mod checks the build ID, module size and exact instruction bytes
+before installing hooks. A failed hook rolls back the chain. The log
+records the local 2x4 bind, the first four mission builds and the first
+vertical layout. `before` is the player count, `native` includes grants,
+`after` is the published count and `first` is the zero-based pick offset.
+
+Run `build-offline.ps1 -Cli <HellForge.Cli.exe> -Zig <zig folder> -BuildRoot <dir> -Out <dir>`.
+Add `-GameText <capture-game.dll-00001000.bin>` to compare all pins
+against a mapped build 25480438 code section starting at RVA 0x1000.
+The script compiles the DLL, runs the C host and verifies each member
+of the deterministic source ZIP. No captures or binaries ship in the ZIP.
+
+Offline tests simulate native input, packing and mission providers. Live
+QA must check both presets, mouse and controller, partial and full ready,
+co-op launch, and Ctrl on a mixed-objective mission.

@@ -2,10 +2,12 @@ param(
     [Parameter(Mandatory)][string]$Cli,
     [Parameter(Mandatory)][string]$Zig,
     [Parameter(Mandatory)][string]$BuildRoot,
-    [Parameter(Mandatory)][string]$Out
+    [Parameter(Mandatory)][string]$Out,
+    [string[]]$GameText = @()
 )
 $ErrorActionPreference = 'Stop'
 $mod = $PSScriptRoot
+$captures = @($GameText | ForEach-Object { (Resolve-Path -LiteralPath $_ -ErrorAction Stop).ProviderPath })
 # Junctions return absolute Windows paths even when the input used '/'.
 $Zig = (Resolve-Path -LiteralPath $Zig -ErrorAction Stop).ProviderPath.TrimEnd('\','/')
 $BuildRoot = [IO.Path]::GetFullPath($BuildRoot)
@@ -38,13 +40,14 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Test host compilation failed' }
     Push-Location $stage
     try {
-        & $test | Tee-Object -FilePath "$BuildRoot\test.log"
+        & $test @captures | Tee-Object -FilePath "$BuildRoot\test.log"
         if ($LASTEXITCODE -ne 0) { throw 'Offline regression checks failed' }
     } finally { Pop-Location }
     $modVer = (Get-Content -LiteralPath "$mod\hellforge-mod.json" -Raw | ConvertFrom-Json).version
     $zipPath = Join-Path $Out "doubled-stratagems-$modVer.zip"
     $members = @('README.md','build-offline.ps1','hellforge-mod.json',
-                 'src/clonedivers_host_options.h','src/doubled_stratagems.c','tests/doubled_test.c')
+                 'src/build_pins.h','src/clonedivers_host_options.h','src/doubled_stratagems.c',
+                 'src/drop_prep.h','tests/doubled_test.c')
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $partialZip = $zipPath + '.partial'
