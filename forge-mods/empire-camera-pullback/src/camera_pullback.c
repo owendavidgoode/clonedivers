@@ -1,5 +1,5 @@
-/* Empire & Clone Camera Pullback (clonedivers.empire-camera-pullback 0.1.12)
- * Target: Helldivers 2 Steam build 25480438, HellForge Mod SDK 16.
+/* Empire & Clone Camera Pullback (clonedivers.empire-camera-pullback 0.1.13)
+ * Target: Helldivers 2 Steam build 25480438, HellForge Mod SDK 20.
  *
  * Per-player third-person follow-camera pullback and dorsal-hull clearance for occupied
  * AT-TE / AT-ST combat walkers and Compact LEGO 3P armor kits, clamped against walls,
@@ -31,6 +31,7 @@
 #include "pullback_pins.h"
 #include "pullback_options.h"
 #include "pullback_math.h"
+#include "lambda_wings.h"
 
 typedef void (*EcpStepFn)(void* app);
 typedef uint64_t (*EcpSubStepFn)(void* rcx, void* rdx, void* r8, uint64_t r9, void* arg5);
@@ -79,13 +80,19 @@ typedef struct EcpEntityDescriptor {
     uint32_t flags;     /* +0x14 bit 0 = authority */
 } EcpEntityDescriptor;
 
-typedef struct EcpWalkerSlot {
+typedef struct EcpSpawnSlot {
     int valid;
     uint32_t generation;
     uint32_t entity;
     uint32_t network;
     uint64_t entity_res;
-} EcpWalkerSlot;
+} EcpSpawnSlot;
+
+typedef struct EcpLanding {
+    uint32_t generation, ref;
+    float ground_z;
+    int valid;
+} EcpLanding;
 
 typedef struct EcpWalkerRefCache {
     uint32_t entity;
@@ -119,7 +126,10 @@ static int g_hookInstalled;
 
 /* SRWLOCK-synchronized HF_ON_SPAWN walker registry & modded walker entity resource table. */
 static SRWLOCK g_walkerLock = SRWLOCK_INIT;
-static EcpWalkerSlot g_walkerSlots[ECP_MAX_TRACKED_WALKERS];
+static EcpSpawnSlot g_walkerSlots[ECP_MAX_TRACKED_WALKERS];
+static EcpSpawnSlot g_lambdaSlots[ECP_MAX_TRACKED_WALKERS];
+static uint32_t g_lambdaCursor;
+static volatile LONG g_lambdaPresent;
 static uint32_t g_walkerGeneration = 0u;
 static uint32_t g_walkerWriteCursor = 0u;
 static uint64_t g_customWalkerEntities[ECP_MAX_CUSTOM_WALKERS];
@@ -184,6 +194,12 @@ static struct {
     int walker_bg_sweep_done;
     EcpWalkerRefCache walker_slot_cache[ECP_MAX_TRACKED_WALKERS];
 
+    EcpLanding landings[ECP_MAX_TRACKED_WALKERS];
+    int lambda_logged;
+    int has_target;
+    DWORD target_thread;
+    ULONGLONG target_ms;
+    float target[3];
     int has_last_written;
     EcpCameraOwner last_owner;
     float last_base_pose[16];
@@ -308,6 +324,9 @@ static void EcpClearWalkerSlots(void)
         g_walkerSlots[i].entity_res = 0ULL;
     }
     g_walkerWriteCursor = 0u;
+    memset(g_lambdaSlots, 0, sizeof(g_lambdaSlots));
+    g_lambdaCursor = 0;
+    InterlockedExchange(&g_lambdaPresent, 0);
     ReleaseSRWLockExclusive(&g_walkerLock);
 }
 
@@ -589,6 +608,26 @@ HF_MOD_EXPORT int hellforge_ecp_peek_last_written_pos(
     return 0;
 }
 
+/* Called by the AT-ST writer on this thread after our -10 camera step.
+ * A parked vehicle, stale avatar, cockpit view or unowned camera cannot
+ * authorize steering a weapon. Keep the camera's unmodified base for HUD. */
+HF_MOD_EXPORT int hellforge_ecp_atst_aim(uintptr_t world, uintptr_t walker, float target[3])
+{
+    if (!target || !walker || !g_rt.has_target || g_rt.walker_unit != walker ||
+        g_rt.target_thread != GetCurrentThreadId() || EcpNowMs() - g_rt.target_ms > 100u ||
+        g_rt.active_profile != ECP_PROFILE_WALKER_ATST_SCALED || !g_rt.has_last_written ||
+        g_rt.last_bypass != ECP_BYPASS_NONE || !EcpCameraStillOwned(&g_rt.last_owner, world, g_rt.cam_ref) ||
+        !g_rt.walker_ref || g_lookupUnit(g_rt.walker_ref) != walker ||
+        EcpUnitRef(walker) != g_rt.walker_ref || EcpUnitResource(walker) != g_rt.walker_res ||
+        !g_rt.avatar_ref || !g_rt.avatar_unit || g_lookupUnit(g_rt.avatar_ref) != g_rt.avatar_unit ||
+        EcpIsPeerFirstPersonActive()) return 0;
+    uint32_t nodes;
+    uintptr_t poses = EcpUnitWorldPosesPtr(walker, &nodes);
+    if (!poses || nodes != 106u || EcpUnitLinkParentPoses(g_rt.avatar_unit) != poses) return 0;
+    memcpy(target, g_rt.target, sizeof(g_rt.target));
+    return 1;
+}
+
 /* ---- Bounded O(1) Engine Hash & EntityManager Lookups ----------------------------------------------------------- */
 
 static int EcpHashLookupU32(uintptr_t map_header, uint32_t key, uint32_t stride, uint32_t val_offset, uint32_t* out_val)
@@ -690,6 +729,75 @@ static int EcpReadDescriptorByEntity(uintptr_t em, uint32_t entity_id, EcpEntity
     if (d.entity != entity_id) return 0;
     *out_desc = d;
     return 1;
+}
+
+/* Use the same per-transport beacon as Heavy SEAF. Its record may retire
+ * before liftoff, so keep the last Z only for this exact spawn and unit. */
+static int EcpLambdaHeight(uintptr_t anchors, const EcpSpawnSlot* slot, uint32_t ref,
+                           EcpVec3 root, EcpLanding* landing, float* height)
+{
+    if (landing->generation != slot->generation || landing->ref != ref) {
+        *landing = (EcpLanding){ .generation = slot->generation, .ref = ref };
+    }
+    uint32_t index;
+    uintptr_t records;
+    if (anchors && EcpHashLookupU32(anchors + 0x30u, slot->entity, 8u, 4u, &index) &&
+        index < 65536u && EcpReadPtr(anchors + offsetof(HfDropAnchors, records), &records)) {
+        float p[3];
+        if (!EcpRead(records + (uintptr_t)index * 0x20u, p, sizeof(p)) ||
+            !isfinite(p[0]) || !isfinite(p[1]) || !isfinite(p[2])) return 0;
+        landing->ground_z = p[2];
+        landing->valid = 1;
+    }
+    if (!landing->valid) return 0;
+    *height = root.z - landing->ground_z;
+    return 1;
+}
+
+static void EcpUpdateLambdaWings(uintptr_t world, LONG epoch)
+{
+    EcpSpawnSlot slots[ECP_MAX_TRACKED_WALKERS];
+    AcquireSRWLockShared(&g_walkerLock);
+    memcpy(slots, g_lambdaSlots, sizeof(slots));
+    ReleaseSRWLockShared(&g_walkerLock);
+    uintptr_t em = EcpGetEntityManager();
+    uintptr_t anchors = g_hf->size >= offsetof(HfApi, global) + sizeof(g_hf->global) && g_hf->global
+        ? (uintptr_t)hf_global_DropAnchors(g_mod) : 0;
+    if (!anchors && g_gameBase) EcpReadPtr(g_gameBase + 0x3326658u, &anchors);
+    for (uint32_t i = 0; i < ECP_MAX_TRACKED_WALKERS; ++i) {
+        const EcpSpawnSlot* slot = &slots[i];
+        EcpEntityDescriptor d;
+        if (!slot->valid || !EcpReadDescriptorByEntity(em, slot->entity, &d) ||
+            d.resource != slot->entity_res || !ecp_seaf_transport(d.resource) ||
+            (slot->network && slot->network != ECP_NET_ID_NONE && slot->network != d.network) ||
+            !d.reference || d.reference == UINT32_MAX) continue;
+        uintptr_t u = g_lookupUnit(d.reference);
+        if (!u || EcpUnitRef(u) != d.reference || EcpUnitResource(u) != ECP_LAMBDA_UNIT) continue;
+        uintptr_t graph = EcpUnitGraph(u), names, locals;
+        uint32_t pair[2];
+        if (!graph || EcpGraphNodeCount(graph) != ECP_LAMBDA_NODES ||
+            !EcpReadPtr(graph + ECP_GRAPH_NODE_NAMES, &names) ||
+            !EcpRead(names + ECP_LAMBDA_PORT * 4u, pair, sizeof(pair)) ||
+            pair[0] != ECP_LAMBDA_PORT_ID || pair[1] != ECP_LAMBDA_STBD_ID ||
+            !EcpReadPtr(graph + ECP_GRAPH_LOCAL_POSES, &locals)) continue;
+        float root_pose[16], poses[2][16], height;
+        EcpVec3 root;
+        if (!EcpUnitWorldPose(u, 0, root_pose) || !ecp_world_pose_valid(root_pose, &root, NULL) ||
+            !EcpRead(locals + ECP_LAMBDA_PORT * 64u, poses, sizeof(poses)) ||
+            !EcpLambdaHeight(anchors, slot, d.reference, root, &g_rt.landings[i], &height) ||
+            !ecp_lambda_poses(height, poses)) continue;
+        if (InterlockedCompareExchange(&g_cacheEpoch, 0, 0) != epoch ||
+            InterlockedCompareExchange(&g_disarmed, 0, 0)) return;
+        if (g_mainWorld() != world) return;
+        if (g_lookupUnit(d.reference) != u || EcpUnitGraph(u) != graph) continue;
+        g_setLocalPose(d.reference, ECP_LAMBDA_PORT, poses[0]);
+        g_setLocalPose(d.reference, ECP_LAMBDA_STBD, poses[1]);
+        g_updateUnit(world, u);
+        if (!g_rt.lambda_logged && g_hf->log) {
+            g_rt.lambda_logged = 1;
+            g_hf->log(g_mod, "ECP_LAMBDA wing pair active entity=%u height=%.2f", d.entity, height);
+        }
+    }
 }
 
 static int EcpIsWalkerEntityResource(uint64_t res)
@@ -1232,7 +1340,7 @@ static void EcpResolveWalkerSubject(
 
     /* Tier 1: O(1) HF_ON_SPAWN walker table (SRWLOCK snapshot + render-thread-private unit_ref cache). */
     uintptr_t em = EcpGetEntityManager();
-    EcpWalkerSlot slots_snap[ECP_MAX_TRACKED_WALKERS];
+    EcpSpawnSlot slots_snap[ECP_MAX_TRACKED_WALKERS];
     AcquireSRWLockShared(&g_walkerLock);
     memcpy(slots_snap, g_walkerSlots, sizeof(slots_snap));
     ReleaseSRWLockShared(&g_walkerLock);
@@ -1646,6 +1754,7 @@ static int EcpStateAllowed(uint32_t state)
 
 static void EcpApplyFrame(void)
 {
+    g_rt.has_target = 0;
     if (!g_opts.enabled) return;
     LONG epoch = InterlockedCompareExchange(&g_cacheEpoch, 0, 0);
     if (InterlockedCompareExchange(&g_sessionEnded, 0, 0) != 0 ||
@@ -1688,6 +1797,16 @@ static void EcpApplyFrame(void)
         return;
     }
 
+    /* Wing articulation is independent of camera selection and the camera hotkey. */
+    uintptr_t world = 0;
+    if (state == HF_STATE_MISSION && InterlockedCompareExchange(&g_lambdaPresent, 0, 0)) {
+        world = g_mainWorld();
+        if (world && world != g_rt.world) {
+            EcpForgetRuntimeCache();
+            g_rt.world = world;
+        }
+        if (world) EcpUpdateLambdaWings(world, epoch);
+    }
     EcpPollToggleHotkey();
     if (InterlockedCompareExchange(&g_userToggledOff, 0, 0) != 0) {
         EcpRestoreBasePoseIfNeeded();
@@ -1713,7 +1832,7 @@ static void EcpApplyFrame(void)
         return;
     }
 
-    uintptr_t world = g_mainWorld();
+    if (!world) world = g_mainWorld();
     if (world == 0) {
         EcpForgetRuntimeCache();
         EcpFinishFrameTelemetry(frame_t0, ECP_BYPASS_NO_WORLD, "no_world");
@@ -2003,6 +2122,12 @@ static void EcpApplyFrame(void)
     g_rt.last_owner = (EcpCameraOwner){world, cam_unit, cam_graph, local_poses, g_rt.cam_ref};
     g_rt.has_last_written = 1;
     g_rt.applied_frames++;
+    if (is_atst_rig && has_wroot &&
+        ecp_atst_target(out_pose, active_wroot, ECP_RAYCAST_QUERY_ID, g_raycast, g_rt.target)) {
+        g_rt.target_ms = EcpNowMs();
+        g_rt.target_thread = GetCurrentThreadId();
+        g_rt.has_target = 1;
+    }
 
     EcpFinishFrameTelemetry(frame_t0, ECP_BYPASS_NONE, "applied");
 }
@@ -2047,37 +2172,24 @@ static void EcpOnSpawn(HfMod* mod, const HfSpawnEvent* ev, void* user)
 {
     (void)mod;
     (void)user;
-    if (!ev || ev->entity == 0u || !EcpIsWalkerEntityResource(ev->resource)) return;
+    if (!ev || !ev->entity || ev->entity == UINT32_MAX) return;
+    int shuttle = ecp_seaf_transport(ev->resource);
+    if (!shuttle && !EcpIsWalkerEntityResource(ev->resource)) return;
 
     AcquireSRWLockExclusive(&g_walkerLock);
-    for (uint32_t i = 0; i < ECP_MAX_TRACKED_WALKERS; i++) {
-        if (g_walkerSlots[i].valid && g_walkerSlots[i].entity == ev->entity) {
-            g_walkerSlots[i].generation = ++g_walkerGeneration;
-            g_walkerSlots[i].network = ev->network;
-            g_walkerSlots[i].entity_res = ev->resource;
-            ReleaseSRWLockExclusive(&g_walkerLock);
-            return;
+    EcpSpawnSlot* slots = shuttle ? g_lambdaSlots : g_walkerSlots;
+    uint32_t* cursor = shuttle ? &g_lambdaCursor : &g_walkerWriteCursor;
+    uint32_t index = ECP_MAX_TRACKED_WALKERS;
+    for (uint32_t i = 0; i < ECP_MAX_TRACKED_WALKERS; ++i) {
+        if (slots[i].valid && slots[i].entity == ev->entity) {
+            index = i;
+            break;
         }
+        if (!slots[i].valid && index == ECP_MAX_TRACKED_WALKERS) index = i;
     }
-
-    for (uint32_t i = 0; i < ECP_MAX_TRACKED_WALKERS; i++) {
-        if (!g_walkerSlots[i].valid) {
-            g_walkerSlots[i].valid = 1;
-            g_walkerSlots[i].generation = ++g_walkerGeneration;
-            g_walkerSlots[i].entity = ev->entity;
-            g_walkerSlots[i].network = ev->network;
-            g_walkerSlots[i].entity_res = ev->resource;
-            ReleaseSRWLockExclusive(&g_walkerLock);
-            return;
-        }
-    }
-
-    uint32_t victim = (g_walkerWriteCursor++) & (ECP_MAX_TRACKED_WALKERS - 1u);
-    g_walkerSlots[victim].valid = 1;
-    g_walkerSlots[victim].generation = ++g_walkerGeneration;
-    g_walkerSlots[victim].entity = ev->entity;
-    g_walkerSlots[victim].network = ev->network;
-    g_walkerSlots[victim].entity_res = ev->resource;
+    if (index == ECP_MAX_TRACKED_WALKERS) index = (*cursor)++ % ECP_MAX_TRACKED_WALKERS;
+    slots[index] = (EcpSpawnSlot){1, ++g_walkerGeneration, ev->entity, ev->network, ev->resource};
+    if (shuttle) InterlockedExchange(&g_lambdaPresent, 1);
     ReleaseSRWLockExclusive(&g_walkerLock);
 }
 
@@ -2240,10 +2352,10 @@ static void EcpOnGameLoaded(HfMod* mod, HfEvent event, void* user)
     EcpUpdateArmForState(cur_state);
 
     if (g_opts.allow_experimental_spring_arm && g_hf->log) {
-        g_hf->log(mod, "note: allow_experimental_spring_arm is set, but raw game.dll .data spring-arm writes remain disabled in 0.1.12; using verified post-solve Havok raycast clamp");
+        g_hf->log(mod, "note: allow_experimental_spring_arm is set, but raw game.dll .data spring-arm writes remain disabled in 0.1.13; using verified post-solve Havok raycast clamp");
     }
     if (g_hf->log) {
-        g_hf->log(mod, "ready v0.1.12 (active-cam re-validation + film-scale AT-ST rig + Proton fallback, watchdog=%lluus): walker=%.2fm/+%.2fm (AT-ST=%.2fm/+%.2fm/sh=%+.2fm/pitch=%+.1fdeg), lego=%s (%.2fm/%+.2fm), margin=%.2fm",
+        g_hf->log(mod, "ready v0.1.13 (AT-ST sight line + personnel Lambda hinges + Proton fallback, watchdog=%lluus): walker=%.2fm/+%.2fm (AT-ST=%.2fm/+%.2fm/sh=%+.2fm/pitch=%+.1fdeg), lego=%s (%.2fm/%+.2fm), margin=%.2fm",
             (unsigned long long)ECP_WATCHDOG_WARN_US,
             g_opts.walker_pullback_distance, g_opts.walker_lift_z,
             g_opts.atst_scaled_pullback_distance, g_opts.atst_scaled_lift_z,

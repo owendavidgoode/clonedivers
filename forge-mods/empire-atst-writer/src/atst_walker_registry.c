@@ -23,6 +23,57 @@ static uint64_t rd_u64(const unsigned char *p) {
     return v;
 }
 
+/* HealthManager is indexed by entity, while the render registry owns only
+ * UnitRefs. Match the full reference, including generation, even for a late
+ * join. Check a bounded slice until bound, then revalidate one row per step. */
+int at_health_dead(uintptr_t manager, uint32_t unit_ref, at_health_ref *cache,
+                   at_safe_read_fn read_fn, void *user) {
+    unsigned char header[0x40];
+    if (!cache || !read_fn || !unit_ref || unit_ref == UINT32_MAX ||
+        !valid_span(manager, 0x1060u) ||
+        read_fn(manager + 0x1020u, header, sizeof(header), user) != 0) return 0;
+    uint32_t count = rd_u32(header);
+    uintptr_t descriptors = (uintptr_t)rd_u64(header + 0x28);
+    uintptr_t records = (uintptr_t)rd_u64(header + 0x38);
+    if (!count || count > 65536 || !valid_span(descriptors, count*8u) ||
+        !valid_span(records, count*0x1B8u)) return 0;
+    for (unsigned tries = 0; tries < count && tries < 16; ++tries) {
+        uint32_t idx;
+        if (cache->index_plus_one && cache->index_plus_one <= count) {
+            idx = cache->index_plus_one - 1;
+        } else {
+            if (cache->cursor >= count) cache->cursor = 0;
+            idx = count - 1 - cache->cursor++;
+        }
+        cache->index_plus_one = 0;
+        uintptr_t desc;
+        uint32_t id_ref[2];
+        if (read_fn(descriptors + 8u*idx, &desc, sizeof(desc), user) != 0 ||
+            !valid_span(desc, 16) || read_fn(desc+8u, id_ref, sizeof(id_ref), user) != 0 ||
+            !id_ref[0] || id_ref[0] == UINT32_MAX || id_ref[1] != unit_ref) continue;
+        cache->index_plus_one = idx+1;
+        if (cache->entity != id_ref[0]) cache->seen_alive = 0;
+        cache->entity = id_ref[0];
+        uintptr_t row = records + idx*0x1B8u;
+        int32_t hp;
+        uint32_t life;
+        if (read_fn(row + 0x14u, &hp, sizeof(hp), user) != 0 ||
+            read_fn(row + 0x19Cu, &life, sizeof(life), user) != 0) return 0;
+        /* Spawn rows can still be zero-filled. An HP transition needs a
+         * prior live sample. A confirmed dead life state needs none. */
+        if (life < 2) {
+            if (hp > 0) cache->seen_alive = 1;
+            if (hp > 0 || !cache->seen_alive) return 0;
+        }
+        /* Reject compaction or recycling between the descriptor and HP reads. */
+        uintptr_t check;
+        uint32_t again[2];
+        return read_fn(descriptors + 8u*idx, &check, sizeof(check), user) == 0 && check == desc &&
+               read_fn(desc+8u, again, sizeof(again), user) == 0 && !memcmp(again, id_ref, sizeof(again));
+    }
+    return 0;
+}
+
 static void evict_slot(at_walker_registry *reg, at_walker_slot *slot) {
     if (reg && slot->occupied && slot->unit_index < AT_UNIT_CAP_LIMIT) {
         reg->scanned_slots[slot->unit_index] = 0u;

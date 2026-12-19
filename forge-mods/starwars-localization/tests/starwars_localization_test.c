@@ -233,6 +233,31 @@ static void TestFilenameParsing(void) {
     CHECK(SwLocParsePatchFilename("otherhash.patch_0") == -1, "other archive rejected");
 }
 
+static void TestWalkerTitles(const SwLocTable* tbl, int empire) {
+    /* Model code, all-caps stratagem title and mixed-case interaction label. */
+    const KvPair titles[] = {
+        { 0xA5BA4702u, "AT-TE" }, { 0x5C08ACECu, "HEAVY WALKER" }, { 0x0AF4407Cu, "Heavy Walker" },
+        { 0x251F0488u, "AT-TE" }, { 0xBEC9DDD0u, "SCOUT WALKER" }, { 0x2BCEAC30u, "Scout Walker" },
+        { 0x297D3AE2u, NULL }, { 0x318A2CE1u, NULL }, { 0xDA54CCA2u, NULL },
+        { 0x60AE1179u, NULL }, { 0x52A77F81u, NULL }, { 0x896FC827u, NULL },
+    };
+    for (size_t i = 0; i < sizeof titles / sizeof titles[0]; ++i) {
+        const char* expected = empire ? "AT-ST" : titles[i].text;
+        const char* actual = SwLocLookup(tbl, titles[i].id);
+        CHECK(expected ? actual && !strcmp(actual, expected) : !actual, "mode-specific walker title");
+    }
+    const uint32_t descriptions[] = {0xB7EA95AFu, 0x4A31736Du, 0x6D9D6876u, 0x3A956C28u};
+    for (size_t i = 0; i < sizeof descriptions / sizeof descriptions[0]; ++i) {
+        const char* text = SwLocLookup(tbl, descriptions[i]);
+        if (empire) {
+            CHECK(text && strstr(text, "AT-ST") && strstr(text, "[Vanilla: EXO-") &&
+                  !SwLocContainsCI(text, "heavy walker"), "Imperial variant retains vanilla reference");
+        } else {
+            CHECK(i < 2 ? text && strstr(text, "AT-TE") : !text, "Republic descriptions unchanged");
+        }
+    }
+}
+
 static void TestFrvCounterparts(const SwLocTable* tbl, int empire) {
     /* The model code, picker and interaction prompt are distinct TEXT keys. */
     const KvPair titles[] = {
@@ -245,8 +270,6 @@ static void TestFrvCounterparts(const SwLocTable* tbl, int empire) {
         { 0xEB49FBC1u, empire ? "CARGO TANK" : "SUPPLY TANK" },
         { 0xE2EB2F93u, empire ? "Cargo Tank" : "Supply Tank" },
         { 0x2FAC2673u, "FLAME TANK" }, { 0xF3DC6DF1u, "Flame Tank" },
-        { 0x5C08ACECu, "HEAVY WALKER" }, { 0x0AF4407Cu, "Heavy Walker" },
-        { 0xA5BA4702u, empire ? "AT-ST" : "AT-TE" },
         { 0x2904703Au, empire ? "TIE DIOXIS GAS STRIKE" : "LAAT/i GAS STRIKE" },
         { 0x6E1A76ABu, empire ? "TIE DIOXIS GAS STRIKE" : "LAAT/i GAS STRIKE" },
         { 0xC0E55784u, empire ? "TIE STRAFE" : "ARC-170 STRAFE" },
@@ -378,7 +401,7 @@ static void TestCuratedTablesInvariants(void) {
     CHECK(HasFactionLeak("AUTOMATONS!") && HasFactionLeak("Super Earth") &&
           HasFactionLeak("Federation") && HasFactionLeak("the light of Democracy") &&
           !HasFactionLeak("Flag (Replaces Super Earth Flag)"), "faction and counterpart controls");
-    CHECK(CountCitations(kSwEmpireCuratedOverrides, SW_EMPIRE_CURATED_COUNT, "Empire description cites its own title") == 66u,
+    CHECK(CountCitations(kSwEmpireCuratedOverrides, SW_EMPIRE_CURATED_COUNT, "Empire description cites its own title") == 68u,
         "Empire keeps every citation of a renamed counterpart");
     CHECK(CountCitations(kSwClonesCuratedOverrides, SW_CLONES_CURATED_COUNT, "Clones description cites its own title") == 33u,
         "Clones keeps every citation of a renamed counterpart");
@@ -543,6 +566,7 @@ static void TestSyntheticWorkflows(const char* fixture_dir) {
     DeleteFileA(p1);
     CHECK(SwLocLoadFromDataDir(fixture_dir, &tbl, &rep) == 0, "vanilla+fc scan succeeds");
     CHECK(rep.status == SW_LOC_VANILLA_ONLY && tbl.count == 0, "Regular mode with ForgeCredits installs 0 hooks");
+    CHECK(!SwLocLookup(&tbl, 0x5C08ACECu) && !SwLocLookup(&tbl, 0x0AF4407Cu), "regular walker labels untouched");
     SwLocFreeTable(&tbl);
     DeleteFileA(p2);
     DeleteFileA(p3);
@@ -723,6 +747,7 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     CHECK(WriteSyntheticTextPatch(p_pack, clones_ui, 4u, 1) == 0, "wrote Clonedivers topmost patch_38");
     CHECK(SwLocLoadFromDataDir(fixture_dir, &tbl, &rep) == 0, "Clonedivers topmost scan succeeds");
     CHECK(rep.status == SW_LOC_CURATED_LOADED && rep.mode == SW_LOC_MODE_CLONES, "Clonedivers topmost loads curated overrides");
+    TestWalkerTitles(&tbl, 0);
     CHECK(rep.curated_applied == SW_CLONES_CURATED_COUNT - 1, "text-only Clones omits movie override");
     TestGloomAndFleet(&tbl, 0);
     CHECK(SwLocLookup(&tbl, 0xBBB4B0BEu) == NULL && SwLocLookup(&tbl, 0x1FD64E46u) == NULL,
@@ -795,6 +820,7 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     CHECK(WriteSyntheticTextPatch(p_fc, fc_base, 4u, 1) == 0, "wrote forge-credits patch_99 above Clones");
     CHECK(SwLocLoadFromDataDir(fixture_dir, &tbl, &rep) == 0, "Clonedivers clobbered scan succeeds");
     CHECK(rep.status == SW_LOC_DIFF_LOADED && rep.mode == SW_LOC_MODE_CLONES, "Clonedivers clobbered loads diff + curated");
+    TestWalkerTitles(&tbl, 0);
     TestTrooperCaptions(&tbl, 0);
     CHECK(SwLocLookup(&tbl, SW_LOC_MODE_PROBE_ID) != NULL &&
           strcmp(SwLocLookup(&tbl, SW_LOC_MODE_PROBE_ID), "Republic Artillery: Explosive") == 0,
@@ -866,6 +892,7 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     CHECK(WriteSyntheticTextPatch(p_pack, empire_ui, 4u, 1) == 0, "wrote EmpireDivers patch_38");
     CHECK(SwLocLoadFromDataDir(fixture_dir, &tbl, &rep) == 0, "EmpireDivers clobbered scan succeeds");
     CHECK(rep.status == SW_LOC_DIFF_LOADED && rep.mode == SW_LOC_MODE_EMPIRE, "EmpireDivers clobbered loads diff + curated");
+    TestWalkerTitles(&tbl, 1);
     TestTrooperCaptions(&tbl, 1);
     artillery = SwLocLookup(&tbl, 0x0DDB82A0u);
     CHECK(artillery && strstr(artillery, "Imperial artillery") &&
@@ -930,6 +957,7 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     DeleteFileA(p_fc);
     CHECK(SwLocLoadFromDataDir(fixture_dir, &tbl, &rep) == 0, "EmpireDivers topmost scan succeeds");
     CHECK(rep.status == SW_LOC_CURATED_LOADED && rep.mode == SW_LOC_MODE_EMPIRE, "EmpireDivers topmost loads curated overrides");
+    TestWalkerTitles(&tbl, 1);
     TestGloomAndFleet(&tbl, 1);
     CHECK(SwLocLookup(&tbl, 0x130F2257u) != NULL && strcmp(SwLocLookup(&tbl, 0x130F2257u), "DS-1 DEATH STAR") == 0,
         "EmpireDivers topmost still serves DS-1 DEATH STAR");
@@ -1102,6 +1130,7 @@ int main(int argc, char** argv) {
         SwLocTable tbl;
         CHECK(SwLocLoadFromDataDir(path, &tbl, &rep) == 0, "launcher archive scan");
         CHECK(rep.mode == (i ? SW_LOC_MODE_EMPIRE : SW_LOC_MODE_CLONES), "launcher text identity");
+        TestWalkerTitles(&tbl, i);
         if (i) {
             const char* voice = SwLocLookup(&tbl, 0xBBB4B0BEu);
             const char* upper = SwLocLookup(&tbl, 0x1FD64E46u);

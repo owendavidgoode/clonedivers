@@ -70,7 +70,7 @@ static uint32_t at_hash_mesh_ptr(uintptr_t v) {
 static int mask_owned(const at_writer_state *s, const at_pilot_hide_entry *entry) {
     if (entry->walker_slot >= AT_MAX_WALKERS || !entry->walker_epoch) return 0;
     const at_walker_slot *slot = &s->reg.slots[entry->walker_slot];
-    return slot->occupied && slot->epoch == entry->walker_epoch;
+    return slot->occupied && !slot->wreck.active && slot->epoch == entry->walker_epoch;
 }
 
 static void at_fast_publish(at_writer_state *s) {
@@ -582,12 +582,15 @@ uint32_t at_writer_dispatch_512B80(
         return call_skin_passthrough(s, mesh, pool, opt_graph, entry_err, entry_csr);
     }
     at_leg_history legs = s->reg.slots[slot_idx].leg_history;
+    at_wreck wreck = s->reg.slots[slot_idx].wreck;
     const unsigned revision = legs.revision;
     ReleaseSRWLockExclusive(&s->lock);
 
     /* Perform S2c joint-aware evaluation into thread-private TLS stack frame outside lock (preserve FE_TONEAREST). */
     _mm_setcsr((entry_csr & ~0x6000u)); /* Ensure round-to-nearest during math without leaking to caller */
-    at_status eval_st = at_evaluate_s2c_tracked(&s->rig, raw_cur, raw_prev, AT_S2C_NODES, &frame.priv, &legs);
+    at_status eval_st = wreck.active
+        ? at_wreck_graph(&s->rig, &wreck, GetTickCount64(), raw_cur, raw_prev, &frame.priv)
+        : at_evaluate_s2c_tracked(&s->rig, raw_cur, raw_prev, AT_S2C_NODES, &frame.priv, &legs);
     _mm_setcsr(entry_csr);
     if (eval_st != AT_OK) {
         InterlockedIncrement((LONG *)&s->math_failures);
@@ -597,7 +600,7 @@ uint32_t at_writer_dispatch_512B80(
 
     /* Re-acquire lock to verify slot wasn't retired by 1E7CD0 or mutated during capture/eval! */
     AcquireSRWLockExclusive(&s->lock);
-    const at_walker_slot *slot = &s->reg.slots[slot_idx];
+    at_walker_slot *slot = &s->reg.slots[slot_idx];
     if (!slot->occupied || slot->epoch != captured_epoch || slot->normal_graph != rgraph.object) {
         ReleaseSRWLockExclusive(&s->lock);
         InterlockedIncrement((LONG *)&s->retired_mid_call);
@@ -611,8 +614,15 @@ uint32_t at_writer_dispatch_512B80(
         return call_skin_passthrough(s, mesh, pool, opt_graph, entry_err, entry_csr);
     }
     /* A concurrent render or recycled slot cannot overwrite a newer pose. */
-    if (slot->leg_history.revision == revision)
-        s->reg.slots[slot_idx].leg_history = legs;
+    if (!slot->wreck.active && slot->leg_history.revision == revision) {
+        slot->leg_history = legs;
+        slot->wreck.root = raw_cur[0];
+        for (unsigned i = 0; i < AT_SKIN_BONES_COUNT; ++i)
+            slot->wreck.bones[i] = frame.priv.graph[0][AT_SKIN_BONES[i]];
+        slot->wreck.valid = 1;
+    } else if (slot->wreck.active && !slot->wreck.valid) {
+        slot->wreck = wreck; /* first draw after a late join */
+    }
     ReleaseSRWLockExclusive(&s->lock);
 
     frame.active = 1;

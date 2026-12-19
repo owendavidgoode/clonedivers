@@ -2,9 +2,9 @@
   "format": 1,
   "id": "clonedivers.empire-camera-pullback",
   "name": "Empire & Clone Camera Pullback",
-  "version": "0.1.12",
-  "description": "Per-player third-person follow-camera pullback, active-viewport camera handoff re-acquisition, and film-scale 9.04m over-crown/over-shoulder AT-ST camera rig (12.50m pullback, +6.80m lift, +1.15m shoulder, -5.5 deg pitch) for occupied AT-TE / 2.28x AT-ST combat walkers and Compact LEGO 3P kits on build 25480438 (HellForge 0.4/0.5, Windows & Linux Proton).",
+  "version": "0.1.13",
+  "description": "Wall-clamped third-person camera for AT-TE, film-scale AT-ST and Compact LEGO kits. Supplies the final AT-ST sight line to the local pilot and folds the Empire personnel Lambda wings on approach with the matching UNIT patch.",
   "gameplay": false,
   "coop": "per-player",
-  "code": { "dll": "empire_camera_pullback.dll", "sdk": 16, "game": "25480438" }
+  "code": { "dll": "empire_camera_pullback.dll", "sdk": 20, "game": "25480438" }
 }

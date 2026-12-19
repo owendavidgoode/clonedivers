@@ -1,12 +1,19 @@
 param(
     [string]$ZigRoot = 'D:\ClaudeWork\empire-forge\tie-prerequisites-astra\source\tools\zig',
-    [string]$SdkRoot = 'D:\ClaudeWork\hellforge-0.5-probe\hf05\app\sdk'
+    [string]$SdkRoot = 'D:\ClaudeWork\hellforge-0.5-probe\hf05\app\sdk',
+    [string]$CliPath = '',
+    [string]$PythonPath = 'python.exe'
 )
 $ErrorActionPreference = 'Stop'
+if ($CliPath -and !$PSBoundParameters.ContainsKey('SdkRoot')) {
+    $SdkRoot = Join-Path (Split-Path (Split-Path $CliPath -Parent) -Parent) 'sdk'
+}
 $mod = $PSScriptRoot
 $zigExe = Join-Path $ZigRoot 'zig.exe'
 if (!(Test-Path -LiteralPath $zigExe)) { throw "Offline Zig compiler not found at $zigExe" }
-if (!(Test-Path -LiteralPath (Join-Path $SdkRoot 'hellforge_mod.h'))) { throw "SDK v20 headers not found at $SdkRoot" }
+if (!(Select-String -LiteralPath (Join-Path $SdkRoot 'hellforge_mod.h') -Pattern '^#define\s+HF_MOD_SDK_VERSION\s+20\b' -Quiet)) {
+    throw "SDK v20 headers not found at $SdkRoot"
+}
 
 $manifest = Get-Content -LiteralPath (Join-Path $mod 'hellforge-mod.json') -Raw | ConvertFrom-Json
 $version = $manifest.version
@@ -86,8 +93,14 @@ with zipfile.ZipFile(out_zip, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
 print(content_hash)
 '@ | Set-Content -LiteralPath $pyPack -Encoding utf8
 
-    $folderHash = (& uv run python $pyPack $stage $zipPath $manifest.id $version $dllName).Trim()
+    $folderHash = (& $PythonPath -B $pyPack $stage $zipPath $manifest.id $version $dllName).Trim()
     if ($LASTEXITCODE -ne 0 -or $folderHash.Length -ne 64) { throw 'Deterministic packaging failed' }
+    if ($CliPath) {
+        $receipt = & $CliPath mod-hash --mod $stage
+        if ($LASTEXITCODE -ne 0 -or ($receipt | ConvertFrom-Json).hash -ne $folderHash) {
+            throw 'HellForge.Cli mod-hash did not match the packaged sources'
+        }
+    }
 
     $zipItem = Get-Item -LiteralPath $zipPath
     $zipSha = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()

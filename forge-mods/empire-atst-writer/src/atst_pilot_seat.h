@@ -1,4 +1,4 @@
-/* AT-ST Pilot Cab Seat Lift, Child-Weapon Chin/Cheek Mount Solver & Mesh Suppression (v0.2.12).
+/* AT-ST Pilot Cab Seat Lift, Child-Weapon Chin/Cheek Mount Solver & Mesh Suppression (v0.2.13).
  *
  * Raises any Helldiver avatar (0x4D1C334D294DFA97) mounted in an admitted 106-node S2c AT-ST
  * from native attach_driver (s2c=39, Z=2.68m dangling between the walker shins) into the
@@ -61,6 +61,7 @@ typedef struct {
     float ox;
     float oy;
     float oz;
+    float muzzle[3];             /* Center of the weapon-local +Y bore(s). */
     uint8_t hide_skinned;        /* 1 for skinned EXO-51/55 buried weapon meshes (17c5, df51, 6548) */
     uint8_t zero_unskinned_0736; /* 1 for unskinned 0736 (zero-scale local_poses[3] & local_poses[22]) */
 } at_weapon_mount_pin;
@@ -102,7 +103,13 @@ typedef struct {
     float last_base_pose_22[16];
 } at_weapon_slot;
 
+typedef int (*at_camera_aim_fn)(uintptr_t world, uintptr_t walker, float target[3]);
+
 typedef struct {
+    uintptr_t (*health_manager)(void);
+    at_ground_ray_fn (*ground_query)(void);
+    uint32_t grounded_feet;
+    at_camera_aim_fn camera_aim;
     at_set_local_pose_fn set_local_pose;
     at_update_unit_fn update_unit;
     at_main_world_fn main_world;
@@ -116,6 +123,8 @@ typedef struct {
     volatile uint32_t camera_step_tid;
     uint32_t lifted_frames;
     uint32_t weapon_lifted_frames;
+    uint32_t converged_frames;
+    uint32_t wrecks;
     uint32_t hidden_leaf_calls;
 } at_pilot_state;
 
@@ -127,6 +136,9 @@ int at_is_any_lego_garment(uint64_t resource_id);
 
 /** Look up pinned s2c=32 cockpit mount offset & buried-mesh suppression rule for a child weapon Unit. */
 const at_weapon_mount_pin *at_find_weapon_mount_pin(uint64_t resource_id);
+
+int at_converge_weapon(const at_weapon_mount_pin *pin, const float parent[16],
+                       const float target[3], float pose[16]);
 
 /** Compute the lifted local pose[16] at s2c=32 cockpit local offset (ox, oy, oz) for a child mounted on walker_world_64[attach_node]. */
 int at_pilot_compute_cab_local_pose(

@@ -108,14 +108,14 @@ int at_is_any_lego_garment(uint64_t resource_id) {
  *   EXO-55 Breakthrough R(df51, s2c=85)  -> Right Chin Cannon  [ +0.137, +2.581, +6.453 ] (hide skinned buried mesh)
  *   EXO-55 Breakthrough L(6548, s2c=100) -> Left Cheek Pod     [ -1.450, +0.905, +7.264 ] (hide skinned buried mesh) */
 static const at_weapon_mount_pin AT_WEAPON_MOUNT_PINS[AT_WEAPON_PIN_COUNT] = {
-    { AT_WPN_EXO45_LEFT_GATLING_ID,  +0.2979f, +2.8369f, -0.1871f, 0u, 0u },
-    { AT_WPN_EXO45_RIGHT_ROCKET_ID,  +1.0294f, +0.1281f, +0.9788f, 0u, 0u },
-    { AT_WPN_EXO49_RIGHT_AC_ID,      -0.5262f, +1.8724f, +0.5590f, 0u, 0u },
-    { AT_WPN_EXO49_LEFT_AC_ID,       +0.5262f, +1.8724f, +0.5590f, 0u, 0u },
-    { AT_WPN_EXO51_RIGHT_FLAME_ID,   -0.4355f, +1.6003f, +0.6545f, 1u, 0u },
-    { AT_WPN_EXO51_LEFT_CANNON_ID,   -1.1418f, +0.8074f, +1.1170f, 0u, 1u },
-    { AT_WPN_EXO55_RIGHT_WPN_ID,     -0.2702f, +2.7893f, +0.2261f, 1u, 0u },
-    { AT_WPN_EXO55_LEFT_WPN_ID,      -1.0302f, +0.5941f, +1.3380f, 1u, 0u },
+    { AT_WPN_EXO45_LEFT_GATLING_ID,  +0.2979f, +2.8369f, -0.1871f, { -0.0312f, +0.8714f, +0.2979f }, 0u, 0u },
+    { AT_WPN_EXO45_RIGHT_ROCKET_ID,  +1.0294f, +0.1281f, +0.9788f, { +0.5096f, +1.6984f, +0.3359f }, 0u, 0u },
+    { AT_WPN_EXO49_RIGHT_AC_ID,      -0.5262f, +1.8724f, +0.5590f, { +0.7773f, +1.8359f, +0.6627f }, 0u, 0u },
+    { AT_WPN_EXO49_LEFT_AC_ID,       +0.5262f, +1.8724f, +0.5590f, { -0.7773f, +1.8359f, +0.6627f }, 0u, 0u },
+    { AT_WPN_EXO51_RIGHT_FLAME_ID,   -0.4355f, +1.6003f, +0.6545f, { +0.8728f, +2.1080f, +0.5720f }, 1u, 0u },
+    { AT_WPN_EXO51_LEFT_CANNON_ID,   -1.1418f, +0.8074f, +1.1170f, { -0.5244f, +1.2244f, +0.3080f }, 0u, 1u },
+    { AT_WPN_EXO55_RIGHT_WPN_ID,     -0.2702f, +2.7893f, +0.2261f, { +0.4444f, +0.9190f, +0.4067f }, 1u, 0u },
+    { AT_WPN_EXO55_LEFT_WPN_ID,      -1.0302f, +0.5941f, +1.3380f, { -0.7454f, +1.4377f, +0.4196f }, 1u, 0u },
 };
 
 const at_weapon_mount_pin *at_find_weapon_mount_pin(uint64_t resource_id) {
@@ -126,6 +126,60 @@ const at_weapon_mount_pin *at_find_weapon_mount_pin(uint64_t resource_id) {
         }
     }
     return NULL;
+}
+
+/* A weapon's +Y is the bore, even on the +/-90 degree rolled arm sockets.
+ * Solve in parent space and rotate around the lifted muzzle center, not
+ * around the child origin. This retains recoil, roll and multi-barrel spread. */
+int at_converge_weapon(const at_weapon_mount_pin *pin, const float parent[16],
+                       const float target[3], float pose[16]) {
+    if (!pin || !parent || !target || !pose) return 0;
+    /* SceneGraph stores padded float3s. Match measure_walker even when
+     * the final padding lane is zero rather than homogeneous W. */
+    at_mat4 p = {0}, inv;
+    for (int i = 0; i < 16; ++i) {
+        if (!isfinite(parent[i]) || !isfinite(pose[i])) return 0;
+        if (i < 12) p.v[i] = parent[(i % 4) * 4 + i / 4];
+    }
+    p.v[15] = 1;
+    if (at_inv_affine(&p, &inv) != AT_OK) return 0;
+    double pivot[3], f[3], r[3], u[3];
+    double dist2 = 0.0;
+    for (int i = 0; i < 3; ++i) {
+        pivot[i] = pose[9+i];
+        f[i] = inv.v[4*i+3];
+        for (int j = 0; j < 3; ++j) {
+            pivot[i] += (double)pose[3*j+i] * pin->muzzle[j];
+            f[i] += inv.v[4*i+j] * target[j];
+        }
+        f[i] -= pivot[i];
+        dist2 += f[i]*f[i];
+    }
+    if (!isfinite(dist2) || dist2 < 9.0 || dist2 > 165.0*165.0) return 0;
+    double norm = sqrt(dist2);
+    for (int i = 0; i < 3; ++i) f[i] /= norm;
+    /* Never turn a weapon backwards through the cab when the turret trails a pan. */
+    if (f[0]*pose[3] + f[1]*pose[4] + f[2]*pose[5] < 0.35) return 0;
+    for (int i = 0; i < 3; ++i) {
+        int j = (i+1)%3, k = (i+2)%3;
+        r[i] = f[j]*pose[6+k] - f[k]*pose[6+j];
+    }
+    norm = sqrt(r[0]*r[0] + r[1]*r[1] + r[2]*r[2]);
+    if (!isfinite(norm) || norm < 1e-6) return 0;
+    for (int i = 0; i < 3; ++i) r[i] /= norm;
+    for (int i = 0; i < 3; ++i) {
+        int j = (i+1)%3, k = (i+2)%3;
+        u[i] = r[j]*f[k] - r[k]*f[j];
+        pivot[i] -= r[i]*pin->muzzle[0] + f[i]*pin->muzzle[1] + u[i]*pin->muzzle[2];
+        if (!isfinite(pivot[i]) || fabs(pivot[i]) > 32) return 0;
+    }
+    for (int i = 0; i < 3; ++i) {
+        pose[i] = (float)r[i];
+        pose[3+i] = (float)f[i];
+        pose[6+i] = (float)u[i];
+        pose[9+i] = (float)pivot[i];
+    }
+    return 1;
 }
 
 static int p_span_ok(uintptr_t a, size_t n) {
@@ -177,31 +231,12 @@ static int get_mask_bit(uint64_t lo, uint64_t hi, uint32_t bit) {
     return 0;
 }
 
-int at_pilot_compute_cab_local_pose(
-    const at_rig *rig,
-    const float walker_world_64[AT_S2C_NODES][16],
-    uint32_t attach_node,
-    float ox,
-    float oy,
-    float oz,
-    const float base_local_pose[16],
-    float out_local_pose[16]) {
-    if (!rig || !walker_world_64 || !base_local_pose || !out_local_pose || attach_node >= AT_S2C_NODES) {
-        return 0;
-    }
-    if (!isfinite(ox) || !isfinite(oy) || !isfinite(oz)) {
-        return 0;
-    }
-    for (int i = 0; i < 16; i++) {
-        if (!isfinite(base_local_pose[i])) return 0;
-    }
-    /* Guard against corrupt/extreme base local offsets while preserving normal mount/seat local rotations. */
-    float bx = base_local_pose[9], by = base_local_pose[10], bz = base_local_pose[11];
-    if (fabsf(bx) > 3.5f || fabsf(by) > 3.5f || fabsf(bz) > 3.5f) return 0;
-
+/* The camera and game passes evaluate the shared skeleton once per walker,
+ * so the pilot, both weapons and ground probes use the same measured pose. */
+static int measure_walker(const at_rig *rig, const float walker_world_64[AT_S2C_NODES][16],
+                          at_render48 cur_s2c[AT_S2C_NODES], at_private_graph *priv) {
     /* Convert Stingray SceneGraph world_poses (row-vector 4x4: right=[0..2], fwd=[4..6], up=[8..10], pos=[12..14])
      * into column-vector row-major at_render48 so at_evaluate_s2c_pair computes the exact 2.28x retargeted cab! */
-    at_render48 cur_s2c[AT_S2C_NODES];
     for (unsigned k = 0; k < AT_S2C_NODES; k++) {
         const float *m = walker_world_64[k];
         for (unsigned j = 0; j < 16; j++) {
@@ -214,13 +249,35 @@ int at_pilot_compute_cab_local_pose(
 
     uint32_t saved_csr = _mm_getcsr();
     _mm_setcsr(saved_csr & ~0x6000u); /* FE_TONEAREST for at_evaluate_s2c_pair */
-    at_private_graph priv;
-    at_status st = at_evaluate_s2c_pair(rig, cur_s2c, cur_s2c, AT_S2C_NODES, &priv);
+    at_status st = at_evaluate_s2c_pair(rig, cur_s2c, cur_s2c, AT_S2C_NODES, priv);
     _mm_setcsr(saved_csr);
-    if (st != AT_OK) return 0;
+    return st == AT_OK;
+}
+
+static int mount_pose(
+    const at_private_graph *priv,
+    const at_render48 cur_s2c[AT_S2C_NODES],
+    uint32_t attach_node,
+    float ox,
+    float oy,
+    float oz,
+    const float base_local_pose[16],
+    float out_local_pose[16]) {
+    if (!base_local_pose || !out_local_pose || attach_node >= AT_S2C_NODES) {
+        return 0;
+    }
+    if (!isfinite(ox) || !isfinite(oy) || !isfinite(oz)) {
+        return 0;
+    }
+    for (int i = 0; i < 16; i++) {
+        if (!isfinite(base_local_pose[i])) return 0;
+    }
+    /* Guard against corrupt/extreme base local offsets while preserving normal mount/seat local rotations. */
+    float bx = base_local_pose[9], by = base_local_pose[10], bz = base_local_pose[11];
+    if (fabsf(bx) > 3.5f || fabsf(by) > 3.5f || fabsf(bz) > 3.5f) return 0;
 
     /* Desired world child root from retargeted s2c=32 cockpit + local offset (ox, oy, oz): */
-    const at_render48 *cab = &priv.graph[0][AT_S2C_COCKPIT_NODE];
+    const at_render48 *cab = &priv->graph[0][AT_S2C_COCKPIT_NODE];
     double target_wx = (double)cab->v[0] * (double)ox +
                        (double)cab->v[1] * (double)oy +
                        (double)cab->v[2] * (double)oz + (double)cab->v[3];
@@ -292,6 +349,21 @@ int at_pilot_compute_cab_local_pose(
     out_local_pose[14] = 1.0f;
     out_local_pose[15] = base_local_pose[15];
     return 1;
+}
+
+int at_pilot_compute_cab_local_pose(
+    const at_rig *rig,
+    const float walker_world_64[AT_S2C_NODES][16],
+    uint32_t attach_node,
+    float ox,
+    float oy,
+    float oz,
+    const float base_local_pose[16],
+    float out_local_pose[16]) {
+    at_render48 native[AT_S2C_NODES];
+    at_private_graph measured;
+    return rig && walker_world_64 && measure_walker(rig, walker_world_64, native, &measured) &&
+           mount_pose(&measured, native, attach_node, ox, oy, oz, base_local_pose, out_local_pose);
 }
 
 uint32_t at_pilot_collapse_leaf_output(
@@ -578,6 +650,29 @@ void at_writer_disarm_mounts(at_writer_state *s) {
     ReleaseSRWLockExclusive(&s->pilot_step_lock);
 }
 
+/* Called under s->lock. A wreck stays latched until the registry retires
+ * this handle. Invalidate any outstanding live leaf or pilot hide masks. */
+static void begin_wreck(at_writer_state *s, at_walker_slot *slot) {
+    if (slot->wreck.active) return;
+    slot->wreck.active = 1;
+    slot->wreck.start_ms = GetTickCount64();
+    if (!++slot->epoch) ++slot->epoch;
+    __atomic_fetch_add(&s->pilot.wrecks, 1u, __ATOMIC_RELAXED);
+    at_writer_republish_fast_locked(s);
+}
+
+void at_writer_on_kill(at_writer_state *s, uint32_t victim) {
+    if (!s || !victim || victim == UINT32_MAX ||
+        !__atomic_load_n(&s->pilot.mounts_armed, __ATOMIC_ACQUIRE) ||
+        !__atomic_load_n(&s->fast.count, __ATOMIC_ACQUIRE)) return;
+    AcquireSRWLockExclusive(&s->lock);
+    for (unsigned i = 0; i < AT_MAX_WALKERS; ++i) {
+        at_walker_slot *slot = &s->reg.slots[i];
+        if (slot->occupied && slot->health.entity == victim) begin_wreck(s, slot);
+    }
+    ReleaseSRWLockExclusive(&s->lock);
+}
+
 void at_writer_step_pilots(at_writer_state *s, uintptr_t explicit_world) {
     if (!s || !__atomic_load_n(&s->ready, __ATOMIC_ACQUIRE)) return;
 
@@ -620,17 +715,21 @@ void at_writer_step_pilots(at_writer_state *s, uintptr_t explicit_world) {
         uint8_t gen;
         uint8_t slot;
         uint32_t epoch;
+        at_health_ref health;
+        uint64_t floor_ms;
     } active_walkers[AT_MAX_WALKERS];
     uint32_t walker_cnt = 0u;
 
     AcquireSRWLockShared(&s->lock);
     for (unsigned i = 0; i < AT_MAX_WALKERS; i++) {
-        if (s->reg.slots[i].occupied && s->reg.slots[i].unit) {
+        if (s->reg.slots[i].occupied && s->reg.slots[i].unit && !s->reg.slots[i].wreck.active) {
             active_walkers[walker_cnt].unit = s->reg.slots[i].unit;
             active_walkers[walker_cnt].idx = s->reg.slots[i].unit_index;
             active_walkers[walker_cnt].gen = s->reg.slots[i].unit_gen;
             active_walkers[walker_cnt].slot = (uint8_t)i;
             active_walkers[walker_cnt].epoch = s->reg.slots[i].epoch;
+            active_walkers[walker_cnt].floor_ms = s->reg.slots[i].floor_ms;
+            active_walkers[walker_cnt].health = s->reg.slots[i].health;
             walker_cnt++;
         }
     }
@@ -643,6 +742,7 @@ void at_writer_step_pilots(at_writer_state *s, uintptr_t explicit_world) {
     at_pilot_hide_entry hide_list[AT_MAX_PILOT_HIDE_MESHES];
     uint32_t hide_count = 0u;
 
+    uintptr_t hm = walker_cnt && s->pilot.health_manager ? s->pilot.health_manager() : 0;
     for (uint32_t wi = 0; wi < walker_cnt && have_umgr; wi++) {
         uintptr_t wunit = active_walkers[wi].unit;
         uint32_t widx = active_walkers[wi].idx;
@@ -655,6 +755,22 @@ void at_writer_step_pilots(at_writer_state *s, uintptr_t explicit_world) {
             s->read_fn(umgr.generations + widx, &live_wgen, 1u, s->read_user) != 0 || live_wgen != wgen ||
             s->read_fn(umgr.slots + (uintptr_t)widx * 8u, &live_wptr, 8u, s->read_user) != 0 || live_wptr != wunit) {
             continue;
+        }
+        if (hm) {
+            uint32_t ref;
+            if (s->read_fn(wunit + AT_UNIT_REF_OFFSET, &ref, sizeof(ref), s->read_user) != 0 ||
+                (ref & 0x003FFFFFu) != widx || (uint8_t)(ref >> 22) != wgen) continue;
+            at_health_ref health = active_walkers[wi].health;
+            int dead = at_health_dead(hm, ref, &health, s->read_fn, s->read_user);
+            AcquireSRWLockExclusive(&s->lock);
+            at_walker_slot *current = &s->reg.slots[slot];
+            int valid = current->occupied && current->epoch == epoch && current->unit == wunit;
+            if (valid) {
+                current->health = health;
+                if (dead) begin_wreck(s, current);
+            }
+            ReleaseSRWLockExclusive(&s->lock);
+            if (!valid || dead) continue;
         }
         uintptr_t wgraph = unit_scene_graph(s, wunit);
         if (!p_span_ok(wgraph, 0x30u)) continue;
@@ -673,8 +789,40 @@ void at_writer_step_pilots(at_writer_state *s, uintptr_t explicit_world) {
 
         uintptr_t visited[AT_MAX_PILOT_CHILDREN];
         uint32_t n_vis = 0u;
-        int have_walker_poses = 0;
+        float target[3];
+        int aiming = s->pilot.camera_aim && s->pilot.camera_aim(world, wunit, target);
         float walker_w64[AT_S2C_NODES][16];
+        at_render48 native[AT_S2C_NODES];
+        at_private_graph measured;
+        uint64_t now = GetTickCount64();
+        int sample = s->pilot.ground_query &&
+                     (!active_walkers[wi].floor_ms || now-active_walkers[wi].floor_ms >= 30);
+        if (!child && !sample) continue;
+        if (s->read_fn(wwposes, walker_w64, sizeof(walker_w64), s->read_user) != 0) continue;
+        int measured_ok = measure_walker(&s->rig, walker_w64, native, &measured);
+        if (sample) {
+            uintptr_t link;
+            at_contact feet[2] = {0};
+            if (measured_ok &&
+                s->read_fn(wgraph + AT_GRAPH_LINK_PARENT_OFF, &link, sizeof(link), s->read_user) == 0 &&
+                !link) { /* Do not plant feet while attached to a transport. */
+                at_sample_floor(&s->rig, native, measured.graph[0], s->pilot.ground_query(), feet);
+            }
+            AcquireSRWLockExclusive(&s->lock);
+            at_walker_slot *live = &s->reg.slots[slot];
+            int owned = live->occupied && live->epoch == epoch && live->unit == wunit;
+            if (owned) {
+                at_leg_history *legs = &live->leg_history;
+                memcpy(legs->floor[1], live->floor_ms ? legs->floor[0] : feet, sizeof(feet));
+                memcpy(legs->floor[0], feet, sizeof(feet));
+                ++legs->revision;
+                live->floor_ms = now;
+                __atomic_fetch_add(&s->pilot.grounded_feet,
+                    (uint32_t)(feet[0].weight > 0) + (uint32_t)(feet[1].weight > 0), __ATOMIC_RELAXED);
+            }
+            ReleaseSRWLockExclusive(&s->lock);
+            if (!owned) continue;
+        }
 
         while (p_span_ok(child, 0x1E8u) && n_vis < AT_MAX_PILOT_CHILDREN) {
             int cycle = 0;
@@ -725,14 +873,6 @@ void at_writer_step_pilots(at_writer_state *s, uintptr_t explicit_world) {
                     if (is_pilot || wpin != NULL) {
                         float raw_local[16];
                         if (s->read_fn(alocal, raw_local, sizeof(raw_local), s->read_user) == 0) {
-                            if (!have_walker_poses) {
-                                if (s->read_fn(wwposes, walker_w64, sizeof(walker_w64), s->read_user) != 0) {
-                                    child = next_sib;
-                                    continue;
-                                }
-                                have_walker_poses = 1;
-                            }
-
                             if (is_pilot) {
                                 int pslot_idx = -1, free_idx = -1;
                                 for (unsigned ps = 0; ps < AT_MAX_PILOT_SLOTS; ps++) {
@@ -760,8 +900,8 @@ void at_writer_step_pilots(at_writer_state *s, uintptr_t explicit_world) {
                                     }
 
                                     float lifted[16];
-                                    if (at_pilot_compute_cab_local_pose(
-                                            &s->rig, walker_w64, root_topo.parent,
+                                    if (measured_ok && mount_pose(
+                                            &measured, native, root_topo.parent,
                                             AT_PILOT_CAB_OFFSET_X, AT_PILOT_CAB_OFFSET_Y, AT_PILOT_CAB_OFFSET_Z,
                                             base_pose, lifted)) {
                                         s->pilot.set_local_pose(cref, 0, lifted);
@@ -845,12 +985,15 @@ void at_writer_step_pilots(at_writer_state *s, uintptr_t explicit_world) {
                                         }
                                         animated[9 + k] -= rest;
                                     }
-                                    if (at_pilot_compute_cab_local_pose(
-                                            &s->rig, walker_w64, root_topo.parent,
+                                    if (measured_ok && mount_pose(
+                                            &measured, native, root_topo.parent,
                                             wpin->ox, wpin->oy, wpin->oz,
                                             animated, lifted)) {
                                         if (attaching) {
                                             memcpy(wslot->attached_translation, &base_pose[9], sizeof(wslot->attached_translation));
+                                        }
+                                        if (aiming && at_converge_weapon(wpin, walker_w64[root_topo.parent], target, lifted)) {
+                                            __atomic_fetch_add(&s->pilot.converged_frames, 1u, __ATOMIC_RELAXED);
                                         }
                                         s->pilot.set_local_pose(cref, 0, lifted);
 

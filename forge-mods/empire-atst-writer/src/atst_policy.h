@@ -74,6 +74,16 @@ typedef struct {
     at_render48 graph[2][AT_GRAPH_CAP];
 } at_private_graph;
 
+typedef struct {
+    uint64_t start_ms;
+    unsigned valid, active;
+    at_render48 root;
+    at_render48 bones[AT_SKIN_BONES_COUNT];
+} at_wreck;
+
+at_status at_wreck_graph(const at_rig *, at_wreck *, uint64_t, const at_render48 *,
+                         const at_render48 *, at_private_graph *);
+
 /** Initialize a 198-joint retargeting rig from explicit arrays (ratio[0] = AT_FILM_SCALE_STRIDE). */
 at_status at_rig_init(
     at_rig *out,
@@ -105,7 +115,17 @@ typedef struct {
     unsigned valid, adjusting;
 } at_leg_frame;
 
+#define AT_GROUND_QUERY_ID 0x80000004u
+typedef int (*at_ground_ray_fn)(uint32_t, const float[3], const float[3], float, int, float[16], int);
 typedef struct {
+    double normal[3], offset, weight;
+} at_contact;
+
+void at_sample_floor(const at_rig *, const at_render48[AT_S2C_NODES],
+                     const at_render48[AT_S2C_NODES], at_ground_ray_fn, at_contact[2]);
+
+typedef struct {
+    at_contact floor[2][2]; /* camera-thread samples, current/previous x right/left */
     at_leg_frame legs[2][2]; /* current/previous, right/left */
     unsigned revision;
 } at_leg_history;
