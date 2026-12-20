@@ -162,7 +162,7 @@ class Scope(unittest.TestCase):
         self.assertTrue(data["mods"]["clonedivers.empire-atst-writer"]["fromProduction"])
         for mode, version, added, removed, digest in (
             ("commandos", "2026.12.20-r53", 129, 32, "00e93822733ad4a0efbefd67afb79ae18a35a503f85c339f4a1ab62b77dc17e2"),
-            ("empire", "2026.12.20-r71", 698, 551, "9a4d7360a4e1c685bb05117bba3116fee3ba14bc5cda43038de15fd9bc0299c3"),
+            ("empire", "2026.12.20-r71", 701, 551, "32fd099ea2e2638ab58e2835ff6f2d766fafd8a388afe8431c91f3c2d45bf456"),
         ):
             with self.subTest(mode=mode):
                 pack = data["packs"][mode]

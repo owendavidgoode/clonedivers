@@ -31,6 +31,7 @@ check_archive = importlib.import_module("verify-empire-audio-v254").check_archiv
 PEAK = .89125
 CANDIDATE = "hellforge-empire-r71-audio-candidate.json"
 ROLES = ["laser-walkers", "weapons", "automaton", "voices", "cutscenes"]
+SHARDED_ROLES = [*ROLES, *(r for r, _ in v.WEAPONS_OVERFLOW)]
 BEAM_EVENTS = {649950616, 828944125, 1295456650, 4052169717}
 ORIGINAL_PCM = {19625795, 249513067, 257574760, 340517659, 371446860, 382251566, 459528178,
                 761045213, 767085837, 821218100, 876988183, 891282242, 979576664}
@@ -64,7 +65,8 @@ def verify_catalog(args) -> tuple[Sources, dict]:
     pack = v.load(root / "checks" / CANDIDATE)
     base = v.load(v.CATALOG)
     require(manifest["gameBuild"] == v.GAME and manifest["versions"] == {"empire": v.VERSION}
-            and manifest["bases"] == {"empire": v.OLD_VERSION} and manifest["roles"] == ROLES
+            and manifest["bases"] == {"empire": v.OLD_VERSION}
+            and manifest["roles"] in (ROLES, SHARDED_ROLES)
             and manifest["root"] == "public-patches" and manifest["textureProfiles"] == list(audit.PROFILES)
             and set(manifest["files"]) == {"empire"}, "Unexpected fragment")
     files = manifest["files"]["empire"]
@@ -73,7 +75,8 @@ def verify_catalog(args) -> tuple[Sources, dict]:
     target["version"] = v.VERSION
     target["totalSize"] = sum(r["size"] for r in target["files"])
     require(base == pack, "Non-additive candidate")
-    expected = [stem(args.empire_start+i)+suffix for i in range(len(ROLES)) for suffix in port.SUFFIXES]
+    offsets = [*range(len(ROLES)), *(off for _, off in v.WEAPONS_OVERFLOW)] if manifest["roles"] == SHARDED_ROLES else list(range(len(ROLES)))
+    expected = [stem(args.empire_start+off)+suffix for off in offsets for suffix in port.SUFFIXES]
     folder = root / "public-patches/empire"
     require([r["name"] for r in files] == expected and sorted(p.name for p in folder.iterdir()) ==
             sorted(expected) and args.empire_start >= 1076, "Wrong public triplets")
@@ -1495,7 +1498,8 @@ def peer_proof(src, current, reg, banks: dict, ledger: dict, levels: dict, exter
         label, name = f"{bid:016x}", src.names[bid]
         base, bank = Bank(src.emp.get(bid)), Bank(current.get(bid))
         record = ledger[label]
-        require(current.rows[bid, BANK][0].name == stem(src.args.empire_start+1)
+        weapon_stems = {stem(src.args.empire_start + off) for off in (1, *(o for _, o in v.WEAPONS_OVERFLOW))}
+        require(current.rows[bid, BANK][0].name in weapon_stems
                 and record["peerSync"] and record["input"] == sha(base.raw) and record["output"] == sha(bank.raw)
                 and not record["streams"] and not record["dropped"]
                 and set(map(int, record["roles"])) == synced.keys(), f"Invalid peer receipt {name}")

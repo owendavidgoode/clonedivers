@@ -28,6 +28,7 @@ AUDIO = A.STAGE.parent / "empire-audio-r71/audio-manifest.json"
 VISUAL = A.STAGE / "visual-manifest.json"
 CANDIDATE = A.STAGE / "hellforge-empire-r71.json"
 SHARDS = (1072, 1073, 1074, 1075, 1081, 1082, 1083)
+AUDIO_SLOTS = frozenset({1076, 1077, 1078, 1079, 1080, 1084, 1085, 1086})
 DOTNET = A.PROJECT.parent / "toolchains/dotnet8-sdk-8.0.428/sdk/dotnet.exe"
 CODEC = A.STAGE / "bc/EmpireBC.dll"
 # These kits own Empire units whose names are also used for unrelated compact
@@ -215,7 +216,7 @@ def manifests(files: list[dict], variants: list[dict]) -> None:
         try:
             manifest = P.read(AUDIO)
             rows_audio = manifest["files"]["empire"]
-            expected = {PACK + str(n) + suffix for n in range(1076, 1081) for suffix in P.SUFFIXES}
+            expected = {PACK + str(n) + suffix for n in AUDIO_SLOTS for suffix in P.SUFFIXES}
             require(manifest["bases"]["empire"] == pack["version"] and manifest["versions"]["empire"] == VERSION
                     and manifest["gameBuild"] == pack["gameBuild"]
                     and manifest["textureProfiles"] == list(finish.PROFILES)

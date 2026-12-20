@@ -152,9 +152,9 @@ class Readback(unittest.TestCase):
         self.assertEqual(len(handoff), 153)
         self.assertEqual([r for r in catalog["files"] if A.patch_number(r["name"]) <= 1071],
                          [r for r in base if A.patch_number(r["name"]) <= 1071])
-        audio_rows = [r for r in catalog["files"] if 1076 <= A.patch_number(r["name"]) <= 1080]
+        audio_rows = [r for r in catalog["files"] if A.patch_number(r["name"]) in build.AUDIO_SLOTS]
         if audio_rows:
-            self.assertEqual({A.patch_number(r["name"]) for r in audio_rows}, set(range(1076, 1081)))
+            self.assertEqual({A.patch_number(r["name"]) for r in audio_rows}, build.AUDIO_SLOTS)
         visual = [r for r in catalog["files"] if A.patch_number(r["name"]) in build.SHARDS]
         self.assertEqual(visual, [{k: v for k, v in row.items() if v is not None} for row in handoff])
         self.assertEqual([r for r in handoff if A.patch_number(r["name"]) == 1081],

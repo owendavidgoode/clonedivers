@@ -446,12 +446,12 @@ static class HellForgeTests
                         var applied = preferences.SelectionKey;
                         covenant.Checked = false; nativeAutomatons.Checked = true; Application.DoEvents();
                         check(!preferences.Droids && preferences.EnemySkin == "native-automatons" && !preferences.Selection().Options["droids"] && preferences.SelectionKey != applied &&
-                            preferences.SelectionKey == $"r71/{HellForgePack.SupportedBuild}/empire/full/False/False" && preferences.Selection().Files.Count == 219 && primaryAction.Enabled,
-                            "Empire Native Automatons option reaches native 219-file Automaton composition without blocking launch");
+                            preferences.SelectionKey == $"r71/{HellForgePack.SupportedBuild}/empire/full/False/False" && preferences.Selection().Files.Count == 228 && primaryAction.Enabled,
+                            "Empire Native Automatons option reaches native 228-file Automaton composition without blocking launch");
                         mixedDroids.Checked = true; Application.DoEvents();
                         check(preferences.Droids && preferences.EnemySkin == "mixed-droids" && preferences.Selection().Options["droids"] && preferences.Selection().Options["mixed-droids"] &&
-                            preferences.SelectionKey == $"r71/{HellForgePack.SupportedBuild}/empire/full/mixed-droids/False" && preferences.Selection().Files.Count == 240,
-                            "Empire Mixed Bots + CIS Droids selects dedicated 240-file mixed-droids composition on r71");
+                            preferences.SelectionKey == $"r71/{HellForgePack.SupportedBuild}/empire/full/mixed-droids/False" && preferences.Selection().Files.Count == 249,
+                            "Empire Mixed Bots + CIS Droids selects dedicated 249-file mixed-droids composition on r71");
                         potatoTextures.Checked = true; Application.DoEvents();
                         check(preferences.Texture == "reduced512" && preferences.Selection().Texture == "reduced512" && preferences.Selection().Options["mixed-droids"] &&
                             advisor.Text.Contains("Ultra-Potato (512px)"),
@@ -1200,9 +1200,9 @@ static class HellForgeTests
         check(oldEmpire.SelectionKey == $"r71/{HellForgePack.SupportedBuild}/empire/lighter/False/True" &&
             !new HellForgePreferences { Mode = "empire", Texture = "lighter" }.SelectionKey.Contains("deathtrooper", StringComparison.OrdinalIgnoreCase) &&
             oldEmpire.AppliedSelection != oldEmpire.SelectionKey && newEmpire.Version == "2026.12.20-r71" &&
-            newEmpire.ManifestSha256 == "2dab875402a2079fb94e5d8fa3744dda5a7bfe52bda7c59f7bd100d00f53b675" &&
-            newEmpire.Texture == "lighter" && !newEmpire.Options["droids"] && newEmpire.Options["covenant"] && !newEmpire.Options.GetValueOrDefault("deathtrooper") && newEmpire.Files.Count == 225 &&
-            newEmpire.Files.Sum(f => f.Size) == 20313559031L,
+            newEmpire.ManifestSha256 == "acefc8447d64b6481b2ffdd2350345761a78cbead42fa3cb66e0b53a70722ab9" &&
+            newEmpire.Texture == "lighter" && !newEmpire.Options["droids"] && newEmpire.Options["covenant"] && !newEmpire.Options.GetValueOrDefault("deathtrooper") && newEmpire.Files.Count == 234 &&
+            newEmpire.Files.Sum(f => f.Size) == 20313559779L,
             "Empire honors saved texture, droid, and Covenant choices with DeathTrooperVoice removed while requiring preparation of the r71 catalog");
         var empireFull = HellForgePack.PinnedSelection("empire", "full");
         var empireLighter = HellForgePack.PinnedSelection("empire", "lighter");
@@ -1221,7 +1221,7 @@ static class HellForgeTests
             select (texture, enemy, covenant, selection: HellForgePack.PinnedSelection("empire", texture,
                 new Dictionary<string, bool> { ["droids"] = droids, ["mixed-droids"] = mixed, ["covenant"] = covenant }))).ToList();
         check(r71Variants.Count == 30 && r71Variants.All(v => v.selection.Files.Count == (v.texture is "full" or "lighter"
-            ? (v.enemy == "native" ? 219 : 240) : (v.enemy == "native" ? 222 : 246)) + (v.covenant ? 3 : 0)),
+            ? (v.enemy == "native" ? 228 : 249) : (v.enemy == "native" ? 231 : 255)) + (v.covenant ? 3 : 0)),
             "Empire r71 resolves all 30 5-tier x enemy-skin x Covenant combinations with exact tier-dependent file counts");
         foreach (var variant in r71Variants)
         {
@@ -1259,10 +1259,10 @@ static class HellForgeTests
             var on = HellForgePack.PinnedSelection("empire", texture, new Dictionary<string, bool> { ["droids"] = true, ["mixed-droids"] = false });
             var mixedOn = HellForgePack.PinnedSelection("empire", texture, new Dictionary<string, bool> { ["droids"] = true, ["mixed-droids"] = true });
             var off = HellForgePack.PinnedSelection("empire", texture, new Dictionary<string, bool> { ["droids"] = false });
-            check(on.Files.Count == 243 && mixedOn.Files.Count == 243 && off.Files.Count == 222 &&
+            check(on.Files.Count == 252 && mixedOn.Files.Count == 252 && off.Files.Count == 231 &&
                 on.Files.Select(f => f.Name).SequenceEqual(mixedOn.Files.Select(f => f.Name)) &&
                 on.Files.Any(f => f.Sha256 != mixedOn.Files.Single(g => g.Name == f.Name).Sha256),
-                $"Empire r71 {texture} enemy-skin settings select distinct complete 243/222-file compositions");
+                $"Empire r71 {texture} enemy-skin settings select distinct complete 252/231-file compositions");
             var appliedR46 = new HellForgePreferences { Mode = "empire", Texture = texture,
                 AppliedSelection = $"r46/{HellForgePack.SupportedBuild}/empire/{texture}/True/False" };
             check(appliedR46.SelectionKey != appliedR46.AppliedSelection, "the old fixed r46 receipt requires preparing the selectable catalog");
@@ -1324,14 +1324,14 @@ static class HellForgeTests
         check(fullNames.SequenceEqual(empireLighter.Files.Select(f => f.Name).Order(StringComparer.Ordinal)) &&
             new[] { empireReduced1024, empirePotato, empirePotato256 }.All(tier =>
                 reducedNames.SequenceEqual(tier.Files.Select(f => f.Name).Order(StringComparer.Ordinal))) &&
-            empireFull.Files.Sum(f => f.Size) == 21892090920L && empireLighter.Files.Sum(f => f.Size) == 22449746952L &&
-            empireReduced1024.Files.Sum(f => f.Size) == 13877500976L && empirePotato.Files.Sum(f => f.Size) == 12187355760L &&
-            empirePotato256.Files.Sum(f => f.Size) == 10443336452L &&
-            HellForgePack.PinnedSelection("empire", "full", new Dictionary<string, bool> { ["droids"] = true, ["mixed-droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 22254852759L &&
-            HellForgePack.PinnedSelection("empire", "reduced512", new Dictionary<string, bool> { ["droids"] = true, ["mixed-droids"] = true, ["covenant"] = false }).Files.Sum(f => f.Size) == 12079104511L &&
-            HellForgePack.PinnedSelection("empire", "full", new Dictionary<string, bool> { ["droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 19337520039L &&
-            HellForgePack.PinnedSelection("empire", "lighter", new Dictionary<string, bool> { ["droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 19845836103L &&
-            HellForgePack.PinnedSelection("empire", "reduced512", new Dictionary<string, bool> { ["droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 11316220507L &&
+            empireFull.Files.Sum(f => f.Size) == 21892091668L && empireLighter.Files.Sum(f => f.Size) == 22449747700L &&
+            empireReduced1024.Files.Sum(f => f.Size) == 13877501724L && empirePotato.Files.Sum(f => f.Size) == 12187356508L &&
+            empirePotato256.Files.Sum(f => f.Size) == 10443337200L &&
+            HellForgePack.PinnedSelection("empire", "full", new Dictionary<string, bool> { ["droids"] = true, ["mixed-droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 22254853507L &&
+            HellForgePack.PinnedSelection("empire", "reduced512", new Dictionary<string, bool> { ["droids"] = true, ["mixed-droids"] = true, ["covenant"] = false }).Files.Sum(f => f.Size) == 12079105259L &&
+            HellForgePack.PinnedSelection("empire", "full", new Dictionary<string, bool> { ["droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 19337520787L &&
+            HellForgePack.PinnedSelection("empire", "lighter", new Dictionary<string, bool> { ["droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 19845836851L &&
+            HellForgePack.PinnedSelection("empire", "reduced512", new Dictionary<string, bool> { ["droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 11316221255L &&
             empireLighter.Files.Any(f => f.Sha256 != empireFull.Files.Single(g => g.Name == f.Name).Sha256) &&
             empireLighter.Files.Any(f => f.Sha256 != empireReduced1024.Files.Single(g => g.Name == f.Name).Sha256) &&
             empirePotato.Files.Any(f => f.Sha256 != empireReduced1024.Files.Single(g => g.Name == f.Name).Sha256) &&

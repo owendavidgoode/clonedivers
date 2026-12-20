@@ -708,7 +708,7 @@ def catalog_index(pack: dict) -> dict:
         slot, sha = A.patch_number(row["name"]), row["sha256"]
         if slot in build.SHARDS or not row["size"]:
             path = A.STAGE / "blobs" / sha
-        elif 1076 <= slot <= 1080:
+        elif slot in build.AUDIO_SLOTS:
             path = build.AUDIO.parent / "blobs" / sha
         else:
             path = base[sha]
@@ -752,13 +752,13 @@ def catalog_checks(native: A.Native, profiles: list[dict]) -> dict:
     require("0.2.25" in pack["notes"] and "2.5.5" in pack["statusNotes"], "Stale catalog release notes")
     files = pack["files"]
     base = P.read(A.R70)["pack"]["files"]
-    audio_in_cat = [r for r in files if 1076 <= A.patch_number(r["name"]) <= 1080]
+    audio_in_cat = [r for r in files if A.patch_number(r["name"]) in build.AUDIO_SLOTS]
     visual = P.read(build.VISUAL)["files"]["empire"]
     rows = [{k: v for k, v in r.items() if v is not None} for r in visual]
-    expected_slots = set(range(1000, 1084)) if audio_in_cat else (set(range(1000, 1076)) | {1081, 1082, 1083})
+    expected_slots = (set(range(1000, 1076)) | {1081, 1082, 1083} | build.AUDIO_SLOTS) if audio_in_cat else (set(range(1000, 1076)) | {1081, 1082, 1083})
     require(files == [r for r in base if A.patch_number(r["name"]) <= 1071]
             + sorted(rows + audio_in_cat, key=lambda r: A.patch_number(r["name"]))
-            and (not audio_in_cat or {A.patch_number(r["name"]) for r in audio_in_cat} == set(range(1076, 1081)))
+            and (not audio_in_cat or {A.patch_number(r["name"]) for r in audio_in_cat} == build.AUDIO_SLOTS)
             and {A.patch_number(r["name"]) for r in files} == expected_slots,
             "Base, visual or reserved audio row drift")
     # If empire-audio-r71/blobs is concurrently rebuilding, verify visual + base archives without racing W5's blob dir.
@@ -769,7 +769,7 @@ def catalog_checks(native: A.Native, profiles: list[dict]) -> dict:
             if not (ap.is_file() and ap.stat().st_size == row["size"] and V.digest(ap) == row["sha256"]):
                 audio_settled = False
                 break
-    scan_pack = pack if audio_settled else {**pack, "files": [r for r in files if not (1076 <= A.patch_number(r["name"]) <= 1080)]}
+    scan_pack = pack if audio_settled else {**pack, "files": [r for r in files if A.patch_number(r["name"]) not in build.AUDIO_SLOTS]}
     scan_files = scan_pack["files"]
     require([r for r in visual if A.patch_number(r["name"]) == 1081] == P.read(aat.OUT / "files-empire.json"),
             "Shared wreck selector drift")

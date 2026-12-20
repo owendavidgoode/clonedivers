@@ -209,7 +209,7 @@ internal static class LinuxForgePlayerTests
                 restored.SelectionCommand().Skip(1).Chunk(2).Any(p => p[0] == "--texture" && p[1] == texture),
                 "Linux Empire " + texture + " defaults CIS on, supports Mixed and Covenant, and persists/transmits all variant choices");
             var reduced = texture is "reduced1024" or "reduced512" or "potato256";
-            check(on.Files.Count == (reduced ? 252 : 246) && mixed.Files.Count == on.Files.Count && off.Files.Count == (reduced ? 228 : 225) &&
+            check(on.Files.Count == (reduced ? 261 : 255) && mixed.Files.Count == on.Files.Count && off.Files.Count == (reduced ? 237 : 234) &&
                 on.Files.Select(f => f.Name).SequenceEqual(mixed.Files.Select(f => f.Name)) &&
                 on.Files.Any(f => f.Sha256 != mixed.Files.Single(g => g.Name == f.Name).Sha256) &&
                 off.Files[0].Name == "9ba626afa44a3aa3.patch_1000",

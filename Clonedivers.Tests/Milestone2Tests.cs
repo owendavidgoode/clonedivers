@@ -230,7 +230,7 @@ internal static class Milestone2Tests
             var sel = HellForgePack.PinnedSelection(mode, tex, opts);
             var expectedVer = mode == "empire" ? "2026.12.20-r71" : "2026.12.20-r53";
             var expectedCount = mode == "empire"
-                ? (enemy == "native-automatons" ? 219 : 240)
+                ? (enemy == "native-automatons" ? 228 : 249)
                 : (enemy == "native-automatons" ? 153 : 177);
             if (squid != "native-squids") expectedCount += 3;
             if (squid == "all-covenant") expectedCount += 3;

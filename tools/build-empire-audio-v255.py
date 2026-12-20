@@ -1349,21 +1349,34 @@ def planned_url(h: str, size: int) -> str:
             f"pack-{VERSION}-files/{h}") if size else ""
 
 
+MAX_PATCH_BYTES = 700_000_000
+WEAPONS_OVERFLOW = (("weapons-2", 8), ("weapons-3", 9), ("weapons-4", 10))
+
+
+def partition_weapons(banks: dict, shard_count: int = 4) -> list[dict]:
+    """Balance oversized weapon bank bundles across deterministic <700 MB Stingray shards."""
+    shards: list[dict] = [{} for _ in range(shard_count)]
+    totals = [0] * shard_count
+    for bid, raw in sorted(banks.items()):
+        target = min(range(shard_count), key=totals.__getitem__)
+        shards[target][bid] = raw
+        totals[target] += len(raw)
+    return shards
+
+
 class Publisher:
     """Local patch writer. Every role is present on all r70 Empire selector stacks."""
 
-    def __init__(self, args: argparse.Namespace):
+    def __init__(self, args: argparse.Namespace, max_patch_bytes: int = MAX_PATCH_BYTES):
         self.args = args
         self.out = args.out
+        self.max_patch_bytes = max_patch_bytes
         self.entries = []
         self.roles = []
         self.written = set()
+        self.overflow: list[tuple[str, int, dict]] = []
 
-    def emit(self, role: str, banks: dict, streams: dict) -> None:
-        keys = {(bid, BANK) for bid in banks} | {(sid, STREAM) for sid in streams}
-        require(self.written.isdisjoint(keys) and role not in self.roles, "Duplicate delta provider")
-        self.written.update(keys)
-        slot = self.args.empire_start + len(self.roles)
+    def _write_slot(self, slot: int, role: str, banks: dict, streams: dict) -> None:
         main = self.out / "public-patches/empire" / stem(slot)
         # Detach any previous hard links before opening this triplet for writing.
         paths = [Path(str(main) + suffix) for suffix in port.SUFFIXES]
@@ -1388,7 +1401,24 @@ class Publisher:
         print(f"{slot} {role}: {len(banks)} banks, {len(streams)} streams, "
               f"{sum(f.stat().st_size for f in paths)} bytes", flush=True)
 
+    def emit(self, role: str, banks: dict, streams: dict) -> None:
+        keys = {(bid, BANK) for bid in banks} | {(sid, STREAM) for sid in streams}
+        require(self.written.isdisjoint(keys) and role not in self.roles, "Duplicate delta provider")
+        self.written.update(keys)
+        slot = self.args.empire_start + len(self.roles)
+        if role == "weapons" and sum(map(len, banks.values())) > self.max_patch_bytes:
+            require(not streams and not self.overflow, "Unexpected streams or duplicate weapons shard")
+            shards = partition_weapons(banks, 1 + len(WEAPONS_OVERFLOW))
+            self._write_slot(slot, role, shards[0], {})
+            for (extra_role, offset), extra_banks in zip(WEAPONS_OVERFLOW, shards[1:], strict=True):
+                self.overflow.append((extra_role, self.args.empire_start + offset, extra_banks))
+            return
+        self._write_slot(slot, role, banks, streams)
+
     def finish(self) -> None:
+        while self.overflow:
+            extra_role, extra_slot, extra_banks = self.overflow.pop(0)
+            self._write_slot(extra_slot, extra_role, extra_banks, {})
         fragment = dict(gameBuild=GAME, textureProfiles=list(audit.PROFILES), root="public-patches",
                         versions={"empire": VERSION}, bases={"empire": OLD_VERSION},
                         roles=self.roles, files={"empire": self.entries})

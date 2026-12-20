@@ -680,6 +680,25 @@ class PackagingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "extent|truncated|Invalid|Missing"):
                 verify.verify_catalog(one)
 
+    def test_oversized_weapons_shards_across_four_slots(self):
+        with tempfile.TemporaryDirectory() as folder:
+            args = build.options(["--out", folder, "--empire-start", "1076"])
+            writer = build.Publisher(args, max_patch_bytes=512)
+            banks = {100 + i: bytes([i + 1]) * (320 + i * 16) for i in range(8)}
+            for i, kind in enumerate(verify.ROLES):
+                if kind == "weapons":
+                    writer.emit(kind, banks, {})
+                else:
+                    writer.emit(kind, {}, {i + 21: dsp.encode(tone(220 + i * 25, 6200))})
+            writer.finish()
+            overlay, _ = verify.verify_catalog(args)
+            self.assertEqual(writer.roles, verify.SHARDED_ROLES)
+            self.assertEqual(
+                [r["name"] for r in writer.entries if build.port.MAIN.fullmatch(r["name"])],
+                [stem(s) for s in (1076, 1077, 1078, 1079, 1080, 1084, 1085, 1086)],
+            )
+            self.assertEqual({bid: overlay.get(bid, build.BANK) for bid in banks}, banks)
+
     def test_duplicate_resource_fails_before_new_slot(self):
         with tempfile.TemporaryDirectory() as folder:
             writer = build.Publisher(build.options(["--out", folder]))
