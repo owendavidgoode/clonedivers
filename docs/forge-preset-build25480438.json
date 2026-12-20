@@ -220,10 +220,10 @@
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
       "Version": "0.5.101",
-      "ArchiveSha256": "28628a34f5408a1d56edc532265475b1ad32a57386fa6895b4e3d77ad8cfd690",
+      "ArchiveSha256": "8cace16a4e8468a583cf754a9467654dcfd56868cfddecfd598ac18982a34d13",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/chaos-invasions-0.5.101.zip",
       "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.101, gameplay true)",
-      "NativeContentHash": "7082ed38c7027c9199456e6d6de61c612f8690e3e78f9ef5d6612fca8827629b",
+      "NativeContentHash": "73725328100f9f01116a2dca8edb7742d9b58fe36204743a05512e9100dea940",
       "Optional": true,
       "Options": [],
       "ChangeSummary": "Enforce D11 and D12 active walking-enemy density floor on sparse maps and stabilize sortie beacon columns (0.5.101, gameplay true)"
@@ -442,7 +442,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 8,471,590 B, r28-7fef). Every archive has independent SHA-256 and official HellForge content-hash pins.",
+  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 8,471,740 B, r28-7233). Every archive has independent SHA-256 and official HellForge content-hash pins.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",

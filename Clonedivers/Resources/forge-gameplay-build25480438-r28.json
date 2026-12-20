@@ -107,9 +107,9 @@
       "Name": "Chaos Invasions",
       "Version": "0.5.101",
       "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/chaos-invasions-0.5.101.zip",
-      "Bytes": 332101,
-      "Sha256": "28628a34f5408a1d56edc532265475b1ad32a57386fa6895b4e3d77ad8cfd690",
-      "ContentHash": "7082ed38c7027c9199456e6d6de61c612f8690e3e78f9ef5d6612fca8827629b",
+      "Bytes": 332251,
+      "Sha256": "8cace16a4e8468a583cf754a9467654dcfd56868cfddecfd598ac18982a34d13",
+      "ContentHash": "73725328100f9f01116a2dca8edb7742d9b58fe36204743a05512e9100dea940",
       "Source": "Enforce D11 and D12 active walking-enemy density floor on sparse maps and stabilize sortie beacon columns (0.5.101, gameplay true)",
       "Optional": true
     },

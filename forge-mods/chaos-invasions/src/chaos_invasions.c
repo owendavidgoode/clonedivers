@@ -3598,6 +3598,20 @@ static void D12SampleFront(uintptr_t gbase, int native, const float (*players)[3
     memcpy(g_front.active, active, sizeof active);
 }
 
+static int ChaosEntityInEmSnap(uint32_t eid)
+{
+    if (!g_em_snap.valid || !eid || eid == UINT32_MAX || eid == g_em_snap.invalid_entity) return 0;
+    for (uint32_t i = 0; i < g_em_snap.em_cap; ++i) {
+        uint64_t r = 0;
+        uint32_t e = 0;
+        const uint8_t* row = g_em_snap.raw + (size_t)i * UK_EM_DESCRIPTOR_STRIDE;
+        memcpy(&r, row, 8);
+        memcpy(&e, row + 8u, 4);
+        if (r && e == eid) return 1;
+    }
+    return 0;
+}
+
 static int ChaosFrontCommittedSlots(int owned, uint32_t* out)
 {
     if (!out || !g_em_snap.valid) return 0;
@@ -3621,12 +3635,14 @@ static int ChaosFrontCommittedSlots(int owned, uint32_t* out)
         if (owned_f > aliases[f]) constructors += (uint64_t)(owned_f - aliases[f]);
     }
     uint64_t unseen_after_snap = constructors > g_em_snap_local_spawns ? constructors - g_em_snap_local_spawns : 0u;
-    uint64_t pending_wave = 0;
-    if (g_pending.active) {
-        if (g_pending.squad_size > 0) pending_wave += (uint64_t)g_pending.squad_size;
-        if (g_pending.is_transport) pending_wave += g_pending.squad_size > 6 ? 2u : 1u;
+    /* g_pending.squad_size is already booked in g_tracker.reserved; count only active dropzones whose carrier hull is not yet in g_em_snap. */
+    uint64_t unseen_carriers = 0;
+    for (uint32_t zi = 0; zi < CHAOS_MAX_DROP_ZONES; ++zi) {
+        const ChaosActiveDropZone* dz = &g_drop_zones[zi];
+        if (!dz->id || dz->cancelled || (isfinite(clock_state.age) && clock_state.age >= dz->expires_age)) continue;
+        if (!dz->ship_bound || !ChaosEntityInEmSnap(dz->ship_eid)) ++unseen_carriers;
     }
-    uint64_t total = (uint64_t)g_spawn_queue.count + (uint64_t)reserved + unseen_after_snap + pending_wave;
+    uint64_t total = (uint64_t)g_spawn_queue.count + (uint64_t)reserved + unseen_after_snap + unseen_carriers;
     *out = total > UINT32_MAX ? UINT32_MAX : (uint32_t)total;
     return 1;
 }

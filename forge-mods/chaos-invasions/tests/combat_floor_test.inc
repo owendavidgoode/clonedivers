@@ -303,6 +303,57 @@ static void TestCombatFloor(void)
             clock_state.age += 1.2;
             D12SampleFront(game, 1, p, 1);
             CHECK(g_em_snap.free_slots == 2400u);
+
+            /* 3) Mixed visible carrier + D12 escort regression:
+             *    With 2,406 free slots, a visible carrier in g_em_snap, 5 reserved passengers (both g_tracker.reserved and
+             *    g_pending.squad_size == 5), and 1 eligible D12 combat_floor escort when ordinary ratio entitlement is
+             *    exhausted, ChaosFrontCommittedSlots charges 5 (not 11) after popping the escort, allowing it to drain! */
+            for (uint32_t free_idx = 0; free_idx < 6u; ++free_idx) {
+                memset(desc_base + (size_t)(900u + free_idx) * UK_EM_DESCRIPTOR_STRIDE, 0, UK_EM_DESCRIPTOR_STRIDE);
+            }
+            const float hover_pt[3] = {160.0f, 100.0f, 22.0f};
+            const float lz_pt[3] = {160.0f, 100.0f, 20.0f};
+            uint32_t vis_ship_eid = 77701u;
+            uint64_t vis_ship_res = CHAOS_ENTITY_DROPSHIP;
+            FixtureTransform(vis_ship_eid, hover_pt);
+            /* Reuse one occupied prop slot for the visible carrier so total free_slots becomes 2,406. */
+            memcpy(desc_base + 906u * UK_EM_DESCRIPTOR_STRIDE, &vis_ship_res, 8);
+            memcpy(desc_base + 906u * UK_EM_DESCRIPTOR_STRIDE + 8u, &vis_ship_eid, 4);
+            ChaosActiveDropZone* dz = ChaosOpenDropZone(CHAOS_BOTS, vis_ship_eid, 5u, lz_pt, p[0]);
+            CHECK(dz != NULL && dz->ship_bound == 1u);
+            dz->touchdown_verified = 1u;
+            dz->touchdown_age = clock_state.age;
+            ChaosTrackerReserveWave(&g_tracker, CHAOS_BOTS, 5);
+            memset(&g_pending, 0, sizeof g_pending);
+            g_pending.active = 1;
+            g_pending.is_transport = 1;
+            g_pending.faction = CHAOS_BOTS;
+            g_pending.difficulty = 12;
+            g_pending.squad_size = 5;
+            g_pending.drop_zone_ids[0] = dz->id;
+            g_pending.ship_entity = vis_ship_eid;
+
+            g_floor_dispatch = 1;
+            int escort_row = 0;
+            int eq = ChaosEnqueueSpecificDiegeticJobs(CHAOS_BOTS, &escort_row, 1, 0x3Cu, lz_pt, p[0],
+                                                      0u, 0u, CHAOS_DELIVERY_DROPZONE_ESCORT, 0u,
+                                                      dz->id, clock_state.age);
+            g_floor_dispatch = 0;
+            CHECK(eq == 1 && g_spawn_queue.count == 1u);
+
+            clock_state.age += 1.2;
+            g_em_snap.valid = 0;
+            D12SampleFront(game, 1, p, 1);
+            CHECK(g_em_snap.free_slots == 2406u);
+            uint32_t pre_pop_committed = 0u;
+            CHECK(ChaosFrontCommittedSlots(1, &pre_pop_committed) && pre_pop_committed == 6u);
+            unsigned before_escort = g_roster_calls;
+            DrainTheaterSpawnQueue(game, dir);
+            CHECK(g_spawn_queue.count == 0u && g_roster_calls == before_escort + 1u);
+            g_em_snap.valid = 0;
+            clock_state.age += 1.2;
+            D12SampleFront(game, 1, p, 1);
+            CHECK(g_em_snap.free_slots == 2405u);
         }
 
         g_mock_return_roster_entities = 0;

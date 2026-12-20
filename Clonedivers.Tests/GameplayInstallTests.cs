@@ -15,9 +15,9 @@ internal static class GameplayInstallTests
         check(catalog.Artifacts.Where(a => !a.Optional).All(a =>
                 HellForgePreset.Required.Any(required => required.Id == a.Id && required.Version == a.Version)),
             "every required downloadable artifact matches the launcher's required preset version");
-        check(catalog.Id == "build25480438-r28" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8471590 &&
-            SquadFingerprint.Compute(catalog) == "r28-7fef",
-            "the r28 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r28-7fef");
+        check(catalog.Id == "build25480438-r28" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8471740 &&
+            SquadFingerprint.Compute(catalog) == "r28-7233",
+            "the r28 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r28-7233");
         check(catalog.Artifacts.Count(a => a.Url.Contains("/owendavidgoode/clonedivers/")) == 17 && catalog.Artifacts.Count(a => !a.Url.Contains("/owendavidgoode/clonedivers/")) == 2 &&
             catalog.Artifacts.All(a => !a.Url.Contains("hf-mod.com", StringComparison.OrdinalIgnoreCase)) &&
             catalog.Artifacts.All(a => !a.FileName.Contains("clear-skies", StringComparison.OrdinalIgnoreCase)) &&
@@ -94,9 +94,9 @@ internal static class GameplayInstallTests
             swLoc.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/starwars-localization-0.2.24.zip" &&
             !swLoc.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal),
             "Star Wars Localization Bridge is optional with the exact 0.2.24 AT-ST and Empire r70 Armory caption pins");
-        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.101" && chaos.Bytes == 332101 &&
-            chaos.Sha256 == "28628a34f5408a1d56edc532265475b1ad32a57386fa6895b4e3d77ad8cfd690" &&
-            chaos.ContentHash == "7082ed38c7027c9199456e6d6de61c612f8690e3e78f9ef5d6612fca8827629b" &&
+        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.101" && chaos.Bytes == 332251 &&
+            chaos.Sha256 == "8cace16a4e8468a583cf754a9467654dcfd56868cfddecfd598ac18982a34d13" &&
+            chaos.ContentHash == "73725328100f9f01116a2dca8edb7742d9b58fe36204743a05512e9100dea940" &&
             chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/chaos-invasions-0.5.101.zip",
             "Chaos Invasions is optional with the exact 0.5.101 D11/D12 combat floor and sortie beacon pins");
         check(doubled.Name == "Doubled Stratagems" && doubled.Optional && doubled.Version == "0.2.1" && doubled.Bytes == 43542 &&
