@@ -312,10 +312,17 @@ public sealed partial class HellForgeClient
         var before = await ModsAsync(ct);
         var share = ReadSharing();
         var missing = await MissingGameplayAsync(before, activeMode, ct);
-        // PrepareRegularAsync disables mode companions after the gameplay install.
-        var companionMissing = !string.IsNullOrEmpty(activeMode) && activeMode != "regular" &&
-            HellForgePreset.ModeCompanionProblem(before, activeMode) != null;
-        if (missing.Count == 0 && !companionMissing && GameplayDefaultsApplied && HellForgePreset.Problem(before, checkOrder: true) == null) { progress?.Report("Required gameplay preset already verified."); return; }
+        var requestedMode = NormalizeCompanionMode(activeMode);
+        var liveMode = CurrentInstalledAppearanceMode(before);
+        // Defer destination-specific companion toggles during a mode transition until the
+        // appearance transaction owns their rollback snapshot; still repair companion drift
+        // when gameplay setup runs for the currently active appearance mode.
+        var effectiveCompanionMode = requestedMode != null && liveMode != null && liveMode != requestedMode
+            ? liveMode
+            : requestedMode;
+        var companionDrift = effectiveCompanionMode != null && (liveMode == null || liveMode == requestedMode) &&
+            HasInstalledCompanionDrift(before, effectiveCompanionMode);
+        if (missing.Count == 0 && !companionDrift && GameplayDefaultsApplied && HellForgePreset.Problem(before, checkOrder: true) == null) { progress?.Report("Required gameplay preset already verified."); return; }
         for (int i = 0; i < missing.Count; i++)
         {
             var artifact = missing[i];
@@ -383,7 +390,7 @@ public sealed partial class HellForgeClient
                 var mod = imported.Mods.SingleOrDefault(m => m.Id == artifact.Id) ?? throw new InvalidDataException("Forge did not import " + artifact.Name);
                 if (await InstalledGameplayHashAsync(mod, artifact, ct) != artifact.ContentHash) throw new InvalidDataException("Installed content differs for " + artifact.Name);
             }
-            await ConfigureGameplayAsync(missing, ct, richProgress, activeMode);
+            await ConfigureGameplayAsync(missing, ct, richProgress, effectiveCompanionMode);
             var after = await ModsAsync(ct);
             if (HellForgePreset.Problem(after with { HostingProblem = null }, checkOrder: true) is { } issue) throw new InvalidDataException(issue);
             WriteGameplayIntent(intent with
@@ -426,20 +433,43 @@ public sealed partial class HellForgeClient
             throw new InvalidOperationException("The mod selection changed while the backup was being prepared. Nothing was imported. Review the selection and try again.");
     }
 
-    async Task ConfigureGameplayAsync(List<GameplayArtifact> installed, CancellationToken ct, IProgress<OperationProgress>? richProgress = null, string? activeMode = null)
+    static string? CurrentInstalledAppearanceMode(HellForgeMods catalog)
+    {
+        var active = catalog.Mods.Where(m => m.Enabled && HellForgePack.IsStarWarsOverhaulMod(m)).ToList();
+        if (active.Count == 1)
+            return active[0].Id == HellForgePack.PackId("empire") ? "empire" : "commandos";
+        if (active.Count == 0 && catalog.Mods.Any(HellForgePack.IsStarWarsOverhaulMod))
+            return "regular";
+        return null;
+    }
+
+    static string? NormalizeCompanionMode(string? mode) => string.IsNullOrEmpty(mode)
+        ? null
+        : mode.Equals("empire", StringComparison.OrdinalIgnoreCase) ? "empire"
+        : mode.Equals("regular", StringComparison.OrdinalIgnoreCase) ? "regular"
+        : (mode.Equals("clonedivers", StringComparison.OrdinalIgnoreCase) || mode.Equals("commandos", StringComparison.OrdinalIgnoreCase)) ? "commandos"
+        : null;
+
+    static bool HasInstalledCompanionDrift(HellForgeMods catalog, string companionMode)
+    {
+        var needed = HellForgePreset.RequiredCompanionsForMode(companionMode).ToHashSet(StringComparer.Ordinal);
+        return catalog.Mods.Any(m => HellForgePreset.IsModeCompanion(m.Id) && m.Enabled != needed.Contains(m.Id));
+    }
+
+    async Task ConfigureGameplayAsync(List<GameplayArtifact> installed, CancellationToken ct, IProgress<OperationProgress>? richProgress = null, string? companionMode = null)
     {
         var catalog = await ModsAsync(ct);
         var wanted = HellForgeGameplayCatalog.Pinned.Order.ToHashSet(StringComparer.Ordinal);
-        bool hasActiveMode = !string.IsNullOrEmpty(activeMode);
-        var requiredForMode = hasActiveMode
-            ? HellForgePreset.RequiredCompanionsForMode(activeMode!).ToHashSet(StringComparer.Ordinal)
+        bool hasCompanionMode = !string.IsNullOrEmpty(companionMode);
+        var requiredForMode = hasCompanionMode
+            ? HellForgePreset.RequiredCompanionsForMode(companionMode!).ToHashSet(StringComparer.Ordinal)
             : new HashSet<string>(StringComparer.Ordinal);
         bool WantEnabled(string id) => wanted.Contains(id) &&
-            (!hasActiveMode || !HellForgePreset.IsModeCompanion(id) || requiredForMode.Contains(id));
+            (!hasCompanionMode || !HellForgePreset.IsModeCompanion(id) || requiredForMode.Contains(id));
         var switches = catalog.Mods.Where(mod =>
             !(HellForgeGameplayCatalog.Pinned.Artifacts.Any(a => a.Id == mod.Id && a.Optional) &&
-              !(hasActiveMode && HellForgePreset.IsModeCompanion(mod.Id)) &&
-              !requiredForMode.Contains(mod.Id) && installed.All(a => a.Id != mod.Id)) &&
+              !(hasCompanionMode && HellForgePreset.IsModeCompanion(mod.Id)) &&
+              installed.All(a => a.Id != mod.Id)) &&
             (wanted.Contains(mod.Id) || HellForgePreset.IsConflictingAlternative(mod)) &&
             mod.Enabled != WantEnabled(mod.Id)).ToList();
         var installedDogs = catalog.Mods.SingleOrDefault(m => m.Id == HellForgePreset.GuardDogs);

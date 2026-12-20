@@ -928,6 +928,58 @@ internal static class Milestone1CoreTests
             fake.Mods[idxAtst] = fake.Mods[idxAtst] with { Enabled = false };
         }
 
+        // Two-stage Empire -> Clones sequence (InstallGameplayAsync for Clones followed by cancelled or failed Clones pack activation):
+        // Stage 1 must NOT disable Empire's active AT-ST companion prematurely, so cancellation or rollback leaves Empire 100% launch-ready.
+        check(await overlayClient.ActivateInstalledPackAsync(empireSelection) &&
+              fake.Mods.Single(m => m.Id == HellForgePreset.EmpireAtstWriter).Enabled &&
+              fake.Mods.Single(m => m.Id == empireOverlayId).Enabled,
+              "Empire fixture starts healthy with Empire pack, AT-ST companion, and local voice overlay enabled");
+        await overlayClient.InstallGameplayAsync(overlayClient.GameplayCache, activeMode: "clonedivers");
+        var afterStage1 = await overlayClient.ModsAsync();
+        check(afterStage1.Mods.Single(m => m.Id == HellForgePack.PackId("empire")).Enabled &&
+              afterStage1.Mods.Single(m => m.Id == HellForgePreset.EmpireAtstWriter).Enabled &&
+              afterStage1.Mods.Single(m => m.Id == empireOverlayId).Enabled &&
+              HellForgePreset.ModeCompanionProblem(afterStage1, "empire") == null,
+              "Stage 1 InstallGameplayAsync(clonedivers) while Empire is active preserves Empire's AT-ST companion if the user cancels before appearance switch");
+        fake.FailSwitchId = empireOverlayId;
+        bool twoStageSwitchFailed = false;
+        try { await overlayClient.ActivateInstalledPackAsync(fixtureSelection); }
+        catch (IOException) { twoStageSwitchFailed = true; }
+        fake.FailSwitchId = null;
+        var afterFailedStage2 = await overlayClient.ModsAsync();
+        var startedEmpireAfterRollback = await overlayClient.PlayAsync(empireSelection);
+        check(twoStageSwitchFailed &&
+              afterFailedStage2.Mods.Single(m => m.Id == HellForgePack.PackId("empire")).Enabled &&
+              afterFailedStage2.Mods.Single(m => m.Id == HellForgePreset.EmpireAtstWriter).Enabled &&
+              afterFailedStage2.Mods.Single(m => m.Id == empireOverlayId).Enabled &&
+              HellForgePreset.ModeCompanionProblem(afterFailedStage2, "empire") == null &&
+              startedEmpireAfterRollback.GetProperty("event").GetString() == "started",
+              "failed Stage 2 Clones activation after Stage 1 gameplay check restores Empire pack, AT-ST writer, local overlay, and full PlayAsync launch readiness");
+        using (var cancelStage2 = new CancellationTokenSource())
+        {
+            fake.CancelOnSettings = cancelStage2;
+            bool stage2Cancelled = false;
+            try { await overlayClient.ActivateInstalledPackAsync(fixtureSelection, cancelStage2.Token); }
+            catch (OperationCanceledException) { stage2Cancelled = true; }
+            fake.CancelOnSettings = null;
+            var afterCancelledStage2 = await overlayClient.ModsAsync();
+            var startedAfterCancel = await overlayClient.PlayAsync(empireSelection);
+            check(stage2Cancelled &&
+                  afterCancelledStage2.Mods.Single(m => m.Id == HellForgePack.PackId("empire")).Enabled &&
+                  afterCancelledStage2.Mods.Single(m => m.Id == HellForgePreset.EmpireAtstWriter).Enabled &&
+                  afterCancelledStage2.Mods.Single(m => m.Id == empireOverlayId).Enabled &&
+                  HellForgePreset.ModeCompanionProblem(afterCancelledStage2, "empire") == null &&
+                  startedAfterCancel.GetProperty("event").GetString() == "started",
+                  "cancelled Stage 2 Clones activation after Stage 1 gameplay check restores Empire pack, AT-ST writer, local overlay, and PlayAsync launch readiness");
+        }
+        // Independent gameplay repair when Clones IS already the active pack still disables an accidentally enabled Empire-only AT-ST writer
+        check(await overlayClient.ActivateInstalledPackAsync(fixtureSelection), "switch cleanly to Clones before testing active-mode companion repair");
+        fake.Mods[idxAtst] = fake.Mods[idxAtst] with { Enabled = true };
+        await overlayClient.InstallGameplayAsync(overlayClient.GameplayCache, activeMode: "clonedivers");
+        check(!fake.Mods.Single(m => m.Id == HellForgePreset.EmpireAtstWriter).Enabled &&
+              HellForgePreset.ModeCompanionProblem(await overlayClient.ModsAsync(), "commandos") == null,
+              "independent InstallGameplayAsync(clonedivers) when Clones is already active repairs an unwanted enabled Empire-only companion");
+
         // Warm-switch error isolation: activation failure in ForgeVerifier reports failure + rollback recovery rather than falling back to export/reinstall
         await overlayClient.ActivateInstalledPackAsync(fixtureSelection);
         var idxOverlay = fake.Mods.FindIndex(m => m.Id == empireOverlayId);
@@ -3475,6 +3527,7 @@ internal static class Milestone1CoreTests
         public bool Multiplayer { get; set; } = true;
         public string? IgnoreSwitchId { get; set; }
         public string? FailSwitchId { get; set; }
+        public CancellationTokenSource? CancelOnSettings { get; set; }
         public int ModAddCount { get; private set; }
         public bool LocalPlayFab { get; set; } = true;
         readonly Dictionary<string, string> hashesByFolder = new(StringComparer.OrdinalIgnoreCase);
@@ -3690,9 +3743,19 @@ internal static class Milestone1CoreTests
                 }
 
                 case "settings":
+                    if (CancelOnSettings is { } cts)
+                    {
+                        CancelOnSettings = null;
+                        cts.Cancel();
+                        cts.Token.ThrowIfCancellationRequested();
+                    }
                     Multiplayer = true;
                     LocalPlayFab = true;
                     response = new { ok = true };
+                    break;
+
+                case "play":
+                    response = new { @event = "started" };
                     break;
 
                 default:

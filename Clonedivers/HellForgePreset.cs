@@ -65,7 +65,6 @@ public static class HellForgePreset
             fullFolder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(mod.Folder));
             if (!Directory.Exists(fullFolder)) return null;
             FileSafety.RejectLinkedAncestors(fullFolder);
-            FileSafety.RejectLink(fullFolder);
             var hfModJson = Path.Combine(fullFolder, "hellforge-mod.json");
             FileSafety.RejectLink(hfModJson);
             if (File.Exists(hfModJson)) return null;
