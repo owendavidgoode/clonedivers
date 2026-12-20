@@ -589,7 +589,7 @@ static void EcpRestoreBasePoseIfNeeded(void)
     const EcpCameraOwner owner = g_rt.last_owner;
     float cur_pose[16];
     if (g_setLocalPose && g_updateUnit && EcpCameraStillOwned(&owner, owner.world, owner.ref) &&
-        EcpRead(owner.poses, cur_pose, sizeof(cur_pose)) && EcpPoseMatches12(cur_pose, g_rt.last_written_pose)) {
+        EcpRead(owner.poses, cur_pose, sizeof(cur_pose)) && EcpWeaponPoseMatches(cur_pose, g_rt.last_written_pose)) {
         if (!EcpTrySetLocalPose(owner.unit, owner.ref, owner.graph, owner.poses, 0, g_rt.last_base_pose)) return;
         g_updateUnit(owner.world, owner.unit);
     }
@@ -2234,7 +2234,7 @@ static void EcpApplyFrame(void)
     float game_pose[16];
     if (g_rt.has_last_written &&
         EcpSameCamera(&g_rt.last_owner, world, g_rt.cam_ref, cam_unit, cam_graph, local_poses) &&
-        EcpPoseMatches12(raw_pose, g_rt.last_written_pose)) {
+        EcpWeaponPoseMatches(raw_pose, g_rt.last_written_pose)) {
         memcpy(game_pose, g_rt.last_base_pose, sizeof(game_pose));
     } else {
         memcpy(game_pose, raw_pose, sizeof(game_pose));

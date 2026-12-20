@@ -173,8 +173,8 @@ static inline int ecp_lambda_poses(float t, float poses[2][16])
 static inline void ecp_lambda_crash_clock(EcpLanding* s, uint64_t ms, int provider_present, int reported,
                                           float elapsed, float duration, float spin)
 {
-    if (reported || !provider_present) s->peer_vetoed = 0;
-    else if (s->reported_by_peer) s->peer_vetoed = 1;
+    if (reported) s->peer_vetoed = 0;
+    else if (provider_present && s->reported_by_peer) s->peer_vetoed = 1;
 
     int starting = !s->crashing_latched;
     if (starting || reported || !s->have_velocity)
@@ -184,7 +184,6 @@ static inline void ecp_lambda_crash_clock(EcpLanding* s, uint64_t ms, int provid
 
     if (s->peer_vetoed || s->recovery_samples >= 2) {
         s->crashing_latched = 0;
-        if (s->peer_vetoed) s->reported_by_peer = 0;
         s->plunge_samples = s->recovery_samples = 0;
         s->crash_elapsed_s = 0.0f;
         return;

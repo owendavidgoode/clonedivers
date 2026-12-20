@@ -213,13 +213,14 @@ static void verify_flight_safety(HfApi& api, HfMod* mod)
         behavior=202;
         memcpy(g_bhv_rows,&behavior,4);
         fly(180,150,56,0,18,10);
-        CHECK(faced==before_climb+1, "extraction behaviour forbids flight steering");
+        CHECK(faced==before_climb+1 && flight.state == HEAVY_LAAT_SLOT_FREE,
+              "extraction behaviour retires the flight without steering");
     }
-    auto& diverted = g_tracked_laats[0];
-    diverted.state = HEAVY_LAAT_SLOT_AIRBORNE;
-    diverted.ever_released_cargo = 0;
     const uint32_t before_move[3] = {667,0,3};
     memcpy(g_bhv_rows,before_move,sizeof before_move);
+    CHECK(HeavyLaatEnrollEntity(g_fake_game, 0xE116, HEAVY_LAAT_RES_MOD1401, 15, 1, 1, 0, 0) == 1,
+          "re-enroll the combat flight for the diversion callbacks");
+    auto& diverted = g_tracked_laats[0];
     const unsigned prior_faces = faced, prior_marks = marked;
     const float alternate[3] = {450,180,15};
     change_on_move = true;

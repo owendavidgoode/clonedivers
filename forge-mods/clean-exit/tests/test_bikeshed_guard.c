@@ -1260,6 +1260,13 @@ static int __fastcall NoisyExecuteOne(void *shed, uint8_t channel)
     return ran;
 }
 
+static void __fastcall NoisyWakeWorkers(void *tm)
+{
+    MockHelper_WakeAllWorkers(tm);
+    _mm_setcsr(_mm_getcsr() | _MM_FLUSH_ZERO_ON);
+    SetLastError(ERROR_INVALID_HANDLE);
+}
+
 static int __fastcall TaggedCreate(void *shed, uint32_t count, BikeshedTaskFunc *fns, void **ctxs,
                                    const char **names, uint32_t *out_ids)
 {
@@ -1291,6 +1298,23 @@ static void TestCreateTasksPreservesNativeState(void)
     assert(Detour_Bikeshed_CreateTasks(g_arena.shed, 1u, &fn, &ctx, &name, &out) == 1);
     assert(GetLastError() == ERROR_ALREADY_EXISTS && _mm_getcsr() == clean_csr);
     assert(released == 1u && out != BIKESHED_INVALID_TASK_ID);
+    MockBikeshedFree(&g_arena);
+
+    /* W1-R4-05: native create leaves LastError alone; noisy wakes and drained jobs must not leak theirs. */
+    SetupMockGuardEnvironment(6);
+    released = 0;
+    assert(Detour_TaskManager_CreateTasks(&g_mock_tm, &release, 1u, 1u, 3u, &ready_id));
+    for (uint32_t i = 1u; i < MOCK_MAX_TASKS; ++i)
+        assert(Detour_TaskManager_CreateTasks(&g_mock_tm, &hold, 1u, 1u, 3u, &id));
+    Detour_Bikeshed_ReadyTasks(g_arena.shed, 1u, &ready_id);
+    g_fn_wake_workers = NoisyWakeWorkers;
+    g_fn_execute_one = NoisyExecuteOne;
+    out = 0;
+    _mm_setcsr(clean_csr);
+    SetLastError(ERROR_RETRY);
+    assert(Detour_Bikeshed_CreateTasks(g_arena.shed, 1u, &fn, &ctx, &name, &out) == 1);
+    assert(GetLastError() == ERROR_RETRY && _mm_getcsr() == clean_csr);
+    assert(released == 1u && atomic_load(&g_mock_wake_calls) >= 1u && out != BIKESHED_INVALID_TASK_ID);
     MockBikeshedFree(&g_arena);
     puts("  PASS direct drain keeps the native create result's LastError and the caller's MXCSR (F14)");
 }
@@ -1556,6 +1580,17 @@ static void Test4_CapturePinVerification(const char* capture_arg)
     InstallBikeshedPoolGuard(&mock_api, &mock_mod);
     assert(g_bikeshed_guard_installed == 1 && g_fake_exe_hooks_count == 5u);
     assert(strstr(g_last_hf_log, "installed=1 pins=8 hooks=5 tm_present=0 initial_max_tasks=0"));
+
+    /* W1-R4-04: an unmapped non-null singleton is reported at install, never dereferenced. */
+    void *unmapped_tm = VirtualAlloc(NULL, 4096u, MEM_COMMIT | MEM_RESERVE, PAGE_NOACCESS);
+    assert(unmapped_tm);
+    PutMockAddress(g_fake_exe_image + BIKESHED_RVA_TM_SINGLETON, (uintptr_t)unmapped_tm);
+    g_fake_exe_hooks_count = 0u;
+    InterlockedExchange(&g_bikeshed_guard_installed, 0);
+    InstallBikeshedPoolGuard(&mock_api, &mock_mod);
+    assert(g_bikeshed_guard_installed == 1 && g_fake_exe_hooks_count == 5u);
+    assert(strstr(g_last_hf_log, "installed=1 pins=8 hooks=5 tm_present=1 initial_max_tasks=0"));
+    assert(VirtualFree(unmapped_tm, 0, MEM_RELEASE));
 
     /* 4C: The live manager already owns an 8192-slot pool at GAME_LOADED. */
     g_reenter_registration = 1;

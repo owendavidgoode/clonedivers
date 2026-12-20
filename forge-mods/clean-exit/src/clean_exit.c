@@ -1150,10 +1150,12 @@ static int __fastcall Detour_Bikeshed_CreateTasks(
             g_fn_wake_workers(owner);
             if (ReadTaskManagerForShed(shed)!=owner) break;
         }
-        /* Retry under the caller's FP state; keep the native call's error. */
+        /* Retry under the caller's FP and error state; keep what native leaves. */
         _mm_setcsr(saved_csr);
+        SetLastError(saved_err);
         ok=g_orig_bikeshed_create(shed,count,fns,ctxs,names,out_ids);
         saved_err=GetLastError();
+        saved_csr=_mm_getcsr();
         if (ok) break;
         if (owner && g_fn_execute_one && (elapsed>=direct_delay_ms || active<=0)) {
             /* Rotate after each attempt. A continuous stream of resource
@@ -1173,8 +1175,10 @@ static int __fastcall Detour_Bikeshed_CreateTasks(
             if (drained) {
                 if (ReadTaskManagerForShed(shed)!=owner) break;
                 _mm_setcsr(saved_csr);
+                SetLastError(saved_err);
                 ok=g_orig_bikeshed_create(shed,count,fns,ctxs,names,out_ids);
                 saved_err=GetLastError();
+                saved_csr=_mm_getcsr();
                 if (ok) break;
             }
         }
@@ -1535,10 +1539,15 @@ static void TryInstallBikeshedPoolGuard(const HfApi* hf, HfMod* mod)
         }
     }
 
-    uintptr_t tm_ptr = *(const uintptr_t*)g_tm_singleton_addr;
-    void* shed = tm_ptr ? *(void* const*)(tm_ptr + 0xF8u) : NULL;
+    /* Off-hook diagnostic: copy the chain so an unmapped pointer cannot fault. */
+    HANDLE proc = GetCurrentProcess();
+    uintptr_t tm_ptr = 0u, shed_ptr = 0u;
+    uintptr_t header[0x170u / sizeof(uintptr_t)];
     uint32_t initial_max_tasks = 0u;
-    (void)BikeshedValidateAndGetMaxTasks(shed, &initial_max_tasks, NULL);
+    if (!ReadProcessMemory(proc, (const void*)g_tm_singleton_addr, &tm_ptr, sizeof(tm_ptr), NULL)) tm_ptr = 0u;
+    if (tm_ptr && ReadProcessMemory(proc, (const void*)(tm_ptr + 0xF8u), &shed_ptr, sizeof(shed_ptr), NULL) && shed_ptr &&
+        ReadProcessMemory(proc, (const void*)shed_ptr, header, sizeof(header), NULL))
+        (void)BikeshedValidateAndGetMaxTasks(header, &initial_max_tasks, NULL);
     InterlockedExchange(&g_bikeshed_guard_installed, 1);
     char msg[224];
     snprintf(msg, sizeof(msg),

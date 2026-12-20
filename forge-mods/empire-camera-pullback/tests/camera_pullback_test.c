@@ -1516,7 +1516,8 @@ static void test_lambda_crash_withdrawal(void)
         if (held) memcpy(expected + 9, p + 9, 7 * sizeof(float));
         else memcpy(expected, p, sizeof(expected));
         LambdaFrame(0, 0, 26, 100);
-        TEST_CHECK(!s->crashing_latched && !s->reported_by_peer && !s->have_base_root_rot && !s->crash_elapsed_s,
+        TEST_CHECK(!s->crashing_latched && s->reported_by_peer && s->peer_vetoed &&
+                   !s->have_base_root_rot && !s->crash_elapsed_s,
                    "stationary withdrawal immediately revokes crash ownership");
         TEST_CHECK(g_crash_root_calls == 1 + held && !memcmp(p, expected, sizeof(expected)),
                    "restore only a held rotation, retaining live translation, scale and padding");
@@ -1541,7 +1542,7 @@ static void test_lambda_crash_withdrawal(void)
     LambdaFrame(0, 0, 176, 250);
     TEST_CHECK(g_loader.attempts == 2 && g_loader.releases == 2 && !g_loader.errors && !g_loader.refs,
                "both positive and negative queries use the available DLL export");
-    TEST_CHECK(s->vz == -16 && !s->crashing_latched && !s->reported_by_peer && s->peer_vetoed &&
+    TEST_CHECK(s->vz == -16 && !s->crashing_latched && s->reported_by_peer && s->peer_vetoed &&
                !s->plunge_samples && !s->crash_elapsed_s && !s->have_base_root_rot &&
                g_crash_root_calls == 2 && !memcmp(base, g_shuttle_unit.local_poses[0], sizeof(base)),
                "behavior 202 revokes a dive at -16 m/s and restores the engine basis immediately");
@@ -1550,7 +1551,24 @@ static void test_lambda_crash_withdrawal(void)
                "continued plunge cannot override a live peer veto");
     g_crash_entity = spawn.entity;
     LambdaFrame(0, 0, 152, 250);
-    TEST_CHECK(s->reported_by_peer && !s->peer_vetoed && g_crash_root_calls == 3, "new publication lifts veto");
+    TEST_CHECK(s->reported_by_peer && !s->peer_vetoed && s->crashing_latched && g_crash_root_calls == 3,
+               "new publication lifts veto");
+    g_crash_entity = 0;
+    LambdaFrame(0, 0, 148, 250);
+    TEST_CHECK(s->peer_vetoed && !s->crashing_latched && g_crash_root_calls == 4, "peer withdraws the new report");
+    g_loader.missing = 1;
+    LambdaFrame(0, 0, 144, 250);
+    TEST_CHECK(s->vz <= -16 && s->peer_vetoed && !s->crashing_latched && !s->plunge_samples && g_crash_root_calls == 4,
+               "one frame without the provider cannot clear a veto during descent");
+    g_loader.missing = 0;
+    LambdaFrame(0, 0, 140, 250);
+    TEST_CHECK(s->reported_by_peer && s->peer_vetoed && !s->crashing_latched &&
+               !s->plunge_samples && g_crash_root_calls == 4,
+               "returning provider with no report keeps the dive unlatched");
+    g_sub_spawn(g_mod, &spawn, NULL);
+    LambdaFrame(0, 0, 136, 250);
+    TEST_CHECK(!s->reported_by_peer && !s->peer_vetoed && !s->crashing_latched,
+               "a new spawn of the same entity inherits neither publication nor veto");
 
     g_crash_entity = InitMockLambda(1).entity;
     g_testPeerQueryCrashingShuttleOverride = MockQueryCrashingShuttle;
@@ -2251,6 +2269,15 @@ static void test_camera_pose_ownership(void)
 
     ResetHarnessScene();
     g_mutate_cam_pose_in_place = 1;
+    EcpStepDetour(NULL);
+    g_cam_unit.local_poses[0][13] = 1.25f;
+    memcpy(base, g_cam_unit.local_poses[0], sizeof(base));
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_set_pose_calls == 2 && !memcmp(base, g_rt.last_base_pose, sizeof(base)) &&
+               g_cam_unit.local_poses[0][13] == base[13], "scale-only update supplies a fresh camera base");
+
+    ResetHarnessScene();
+    g_mutate_cam_pose_in_place = 1;
     memcpy(base, g_cam_unit.local_poses[0], sizeof(base));
     EcpStepDetour(NULL);
     InitMockUnit(&g_drop_cam_unit, 0x400005u, 0x1111ULL, 1, 1);
@@ -2857,6 +2884,24 @@ static void test_pose_write_revalidation(void)
     EcpStepDetour(NULL);
     TEST_CHECK(!g_rt.has_last_written && !g_rt.weapon_count && g_update_unit_calls == 3,
                "new engine poses cancel pending restores before retry");
+
+    for (int axis = 12; axis <= 14; ++axis) {
+        ResetHarnessScene();
+        g_mutate_cam_pose_in_place = 1;
+        EcpStepDetour(NULL);
+        g_cam_unit.graph.dirty_words = 0;
+        InterlockedExchange(&g_userToggledOff, 1);
+        EcpStepDetour(NULL);
+        TEST_CHECK(g_rt.has_last_written && g_set_pose_calls == 1, "blocked camera restore stays pending");
+        float scaled[16];
+        g_cam_unit.local_poses[0][axis] = 1.000001f;
+        memcpy(scaled, g_cam_unit.local_poses[0], sizeof(scaled));
+        InitMockGraph(&g_cam_unit.graph, 1);
+        EcpStepDetour(NULL);
+        TEST_CHECK(!g_rt.has_last_written && g_set_pose_calls == 1 && g_update_unit_calls == 1 &&
+                   !memcmp(scaled, g_cam_unit.local_poses[0], sizeof(scaled)),
+                   "scale-only engine update cancels deferred camera restore without a write");
+    }
 
     g_crash_entity = InitMockLambda(1).entity;
     g_testPeerQueryCrashingShuttleOverride = MockQueryCrashingShuttle;
