@@ -20,6 +20,9 @@ int OptionsEffectiveExtraSquads(int live_diff);
 int OptionsEffectiveSupportSquads(int live_diff);
 int OptionsEffectiveCloneWars(int live_diff);
 int OptionsEmpire(void);
+bool OptionsClones(void);
+bool OptionsVerifiedClonesPack(void);
+bool OptionsVerifiedEmpirePack(void);
 int OptionsForgiveness(int live_diff);
 void OptionsResolveForDifficulty(
     int live_diff,

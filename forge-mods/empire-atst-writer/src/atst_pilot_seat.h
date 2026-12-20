@@ -1,4 +1,4 @@
-/* AT-ST Pilot Cab Seat Lift, Child-Weapon Chin/Cheek Mount Solver & Mesh Suppression (v0.2.13).
+/* AT-ST Pilot Cab Seat Lift, Child-Weapon Chin/Cheek Mount Solver & Mesh Suppression (v0.2.14).
  *
  * Raises any Helldiver avatar (0x4D1C334D294DFA97) mounted in an admitted 106-node S2c AT-ST
  * from native attach_driver (s2c=39, Z=2.68m dangling between the walker shins) into the
@@ -109,7 +109,7 @@ typedef struct {
     uintptr_t (*health_manager)(void);
     at_ground_ray_fn (*ground_query)(void);
     uint32_t grounded_feet;
-    at_camera_aim_fn camera_aim;
+    at_camera_aim_fn camera_aim; /* Writer-owned callback or test override, never a borrowed DLL export. */
     at_set_local_pose_fn set_local_pose;
     at_update_unit_fn update_unit;
     at_main_world_fn main_world;

@@ -1,4 +1,4 @@
-/* Tier 0 D11 16-thread, 262,144-slot C stress micro-benchmark for empire-atst-writer.
+/* Tier 0 D11 262,144-slot C stress micro-benchmark for empire-atst-writer.
  * Runs at BELOW_NORMAL_PRIORITY_CLASS so it does not interfere with active desktop work. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -265,8 +265,8 @@ static int run_case(const char *label, at_writer_state *ws, bench_render_sys *rs
     double kb_per_tick = ((double)g_tick_bytes / (double)tick_n) / 1024.0;
 
     int pass = (ns_p99 <= 150.0) && (tk_p99 <= 2000.0);
-    printf("ATST %-26s | fast_cnt=%u | 16T=%.2f Mcalls/s | rej_ns p50=%.1f p99=%.1f max=%.1f | tick_us p50=%.1f p99=%.1f max=%.1f | reads/tk=%.0f (%.1f KB) | %s\n",
-           label, ws->fast.count, mcalls, ns_p50, ns_p99, ns_max, tk_p50, tk_p99, tk_max, reads_per_tick, kb_per_tick,
+    printf("ATST %-26s | fast_cnt=%u | %uT=%.2f Mcalls/s | rej_ns p50=%.1f p99=%.1f max=%.1f | tick_us p50=%.1f p99=%.1f max=%.1f | reads/tk=%.0f (%.1f KB) | %s\n",
+           label, ws->fast.count, BENCH_THREADS, mcalls, ns_p50, ns_p99, ns_max, tk_p50, tk_p99, tk_max, reads_per_tick, kb_per_tick,
            pass ? "PASS" : "FAIL");
     free(all_ns);
     return pass;

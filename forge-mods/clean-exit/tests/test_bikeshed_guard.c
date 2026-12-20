@@ -1,4 +1,4 @@
-/* C11 unit & binary-capture verification suite for Clonedivers Clean Exit v0.3.5:
+/* C11 unit & binary-capture verification suite for Clonedivers Clean Exit v0.3.6:
  *   1. Fast path + channel calculation (queue_group + priority * 3, e.g. 1 + 3*3 = 10) + OOB channel safety.
  *   2. Transient 8,192-slot Bikeshed exhaustion rescued via worker wake (+0x625F80) + Channel 10 ExecuteOne
  *      drain (+0x624D00), both live (active_workers > 0 after 15 ms) and teardown (active_workers == 0
@@ -8,8 +8,8 @@
  *      AddDependencies, and is_task_complete.
  *   4. Prologue & singleton witness pin verification against unpacked Build 25480438
  *      capture-helldivers2.exe-00001000.bin (both SDK 13+ code_matches and hf->read fallback), fail-open
- *      single-byte mismatch checks across all eight pins, rollback on failed registration,
- *      and 3s Main-Gameplay-Thread Stall Stack Sampler verification.
+ *      single-byte mismatch checks, rollback on failed registration, and stall sampler verification.
+ *   5. SceneGraph recursion, read-only topology, invalid links, native close waits and window pumps.
  *
  * Build with:
  *   zig cc -std=c11 -target x86_64-windows-gnu -O2 -Wall -Wextra -Werror -I <sdk> -I src tests/test_bikeshed_guard.c -o build/test_bikeshed_guard.exe -luser32
@@ -79,17 +79,17 @@ static MockBikeshedArena g_arena;
 static MockTaskManager   g_mock_tm;
 static void*             g_mock_tm_singleton;
 
-static uint32_t g_mock_orig_create_calls;
-static uint32_t g_mock_wake_calls;
-static uint32_t g_mock_execute_one_calls;
-static uint32_t g_mock_execute_one_channel_mask;
-static uint32_t g_mock_executed_tasks;
-static uint32_t g_mock_ready_calls;
-static uint32_t g_mock_add_dep_calls;
-static uint32_t g_mock_force_fail_creates;
+static atomic_uint g_mock_orig_create_calls;
+static atomic_uint g_mock_wake_calls;
+static atomic_uint g_mock_execute_one_calls;
+static atomic_uint g_mock_execute_one_channel_mask;
+static atomic_uint g_mock_executed_tasks;
+static atomic_uint g_mock_ready_calls;
+static atomic_uint g_mock_add_dep_calls;
+static atomic_uint g_mock_force_fail_creates;
 
-static char g_last_hf_log[1024];
-static uint32_t g_hf_log_count;
+static char        g_last_hf_log[1024];
+static atomic_uint g_hf_log_count;
 
 static void MockHfLog(HfMod* mod, const char* fmt, ...)
 {
@@ -98,7 +98,7 @@ static void MockHfLog(HfMod* mod, const char* fmt, ...)
     va_start(ap, fmt);
     vsnprintf(g_last_hf_log, sizeof(g_last_hf_log), fmt, ap);
     va_end(ap);
-    ++g_hf_log_count;
+    atomic_fetch_add(&g_hf_log_count, 1u);
 }
 
 static uint32_t* ChannelHeadPtr(MockBikeshedArena* a, uint8_t ch)
@@ -185,10 +185,10 @@ static void MockBikeshedFree(MockBikeshedArena* a)
 static int __fastcall MockOrig_Bikeshed_CreateTasks(
     void* shed, uint32_t count, BikeshedTaskFunc* fns, void** ctxs, const char** names, uint32_t* out_ids)
 {
-    ++g_mock_orig_create_calls;
+    atomic_fetch_add(&g_mock_orig_create_calls, 1u);
     if (shed == NULL || count == 0u || fns == NULL || ctxs == NULL || names == NULL || out_ids == NULL)
         return 0;
-    if (g_mock_force_fail_creates)
+    if (atomic_load(&g_mock_force_fail_creates))
         return 0;
 
     assert(shed == g_arena.shed);
@@ -306,7 +306,7 @@ static void RetireTaskSlot(MockBikeshedArena* a, uint32_t idx1)
 
 static void __fastcall MockOrig_Bikeshed_ReadyTasks(void* shed, uint32_t count, const uint32_t* ids)
 {
-    ++g_mock_ready_calls;
+    atomic_fetch_add(&g_mock_ready_calls, 1u);
     assert(shed == g_arena.shed);
     for (uint32_t i = 0u; i < count; ++i)
     {
@@ -333,7 +333,7 @@ static void __fastcall MockOrig_Bikeshed_ReadyTasks(void* shed, uint32_t count, 
 static int __fastcall MockOrig_Bikeshed_AddDependencies(
     void* shed, uint32_t count, const uint32_t* ids, uint32_t dep_count, const uint32_t* dep_ids)
 {
-    ++g_mock_add_dep_calls;
+    atomic_fetch_add(&g_mock_add_dep_calls, 1u);
     assert(shed == g_arena.shed);
     for (uint32_t i = 0u; i < count; ++i)
     {
@@ -386,13 +386,13 @@ static uint8_t __fastcall MockOrig_TaskManager_IsTaskComplete(void* tm, uint32_t
 
 static int __fastcall MockHelper_Bikeshed_ExecuteOne(void* shed, uint8_t channel)
 {
-    ++g_mock_execute_one_calls;
+    atomic_fetch_add(&g_mock_execute_one_calls, 1u);
     assert(shed == g_arena.shed);
     assert(channel < MOCK_NUM_CHANNELS);
     /* Enforce Wave A P1 affinity rule: direct drain may ONLY ever poll {10, 0, 1, 2}! */
     if (channel < 32u)
     {
-        g_mock_execute_one_channel_mask |= (1u << channel);
+        atomic_fetch_or(&g_mock_execute_one_channel_mask, (1u << channel));
     }
     uint32_t* head = ChannelHeadPtr(&g_arena, channel);
     uint32_t idx1 = *head & BIKESHED_TASK_INDEX_MASK;
@@ -405,7 +405,7 @@ static int __fastcall MockHelper_Bikeshed_ExecuteOne(void* shed, uint8_t channel
     {
         (void)t->fn(shed, t->task_id, channel, t->ctx);
     }
-    ++g_mock_executed_tasks;
+    atomic_fetch_add(&g_mock_executed_tasks, 1u);
     RetireTaskSlot(&g_arena, idx1);
     return 1;
 }
@@ -415,7 +415,7 @@ static void __fastcall MockHelper_WakeAllWorkers(void* tm)
     assert(tm == &g_mock_tm);
     /* Enforce Wave A P2 UAF rule: wake_workers must NEVER be called when active_workers <= 0! */
     assert(g_mock_tm.active_workers > 0);
-    ++g_mock_wake_calls;
+    atomic_fetch_add(&g_mock_wake_calls, 1u);
 }
 
 static int __fastcall DummyResourceReleaseTask(void* shed, uint32_t task_id, uint32_t channel, void* context)
@@ -904,6 +904,7 @@ static void __fastcall MockSetInfo(void *io, void *buffer, uint64_t bytes,
     r->file_bytes = file_bytes;
     r->simulate = simulate;
     ++r->calls;
+    _mm_setcsr(_mm_getcsr() | _MM_FLUSH_ZERO_ON);
     SetLastError(ERROR_BUSY);
 }
 
@@ -912,37 +913,57 @@ static void TestBinkRing(void)
     Ring r = {0};
     g_orig_bink_set_info = MockSetInfo;
     /* With 2,416 bytes this alignment reproduces the dump's -128 KiB. */
+    unsigned int orig_csr = _mm_getcsr() & ~_MM_FLUSH_ZERO_ON;
+    _mm_setcsr(orig_csr);
     MockSetInfo(&r, (void*)0x200200, 2416, 2408, 0);
+    _mm_setcsr(orig_csr);
     assert(r.end + 0x20000 == r.start && r.bytes >= 0x20000);
     g_bink_direct_reads = 0;
     for (unsigned i = 0; i < 4096; ++i) {
         uintptr_t p = 0x200000 + i;
         r.calls = 0;
+        _mm_setcsr(orig_csr);
         Detour_BinkSetInfo(&r, (void*)p, 2416, 2408, 7);
-        assert(GetLastError() == ERROR_BUSY);
+        assert(GetLastError() == ERROR_BUSY && (_mm_getcsr() & _MM_FLUSH_ZERO_ON) != 0u);
+        _mm_setcsr(orig_csr);
         assert(r.calls == 1 && r.simulate == 7 && r.file_bytes == 2408);
         assert(!r.bytes && r.start == r.end);
         assert(r.start == (i && i < 1680 ? 0u : (i ? 0x201000u : 0x200000u)));
         Detour_BinkSetInfo(&r, (void*)p, 0x41000, 75998476, 0);
+        _mm_setcsr(orig_csr);
         assert(r.calls == 2 && r.bytes == 0x40000 && r.start >= p && r.end <= p + 0x41000);
     }
     Detour_BinkSetInfo(&r, NULL, 0, 2408, 1);
+    _mm_setcsr(orig_csr);
     assert(!r.start && !r.end && r.simulate == 1);
     assert(g_bink_direct_reads == 1679);
-    puts("  PASS Bink IO (4096 alignments, 1679 underflows prevented, full streams unchanged)");
+    puts("  PASS Bink IO (4096 alignments, 1679 underflows prevented, MXCSR preserved, full streams unchanged)");
 }
 
-static unsigned render_calls, poll_calls;
-static uint8_t poll_result;
-static void *test_renderer[0x1168 / sizeof(void*) + 1];
+#include "scenegraph_test.h"
+
+static atomic_uint render_calls, poll_calls, pump_calls;
+static _Atomic uint8_t poll_result;
+static void *test_renderer[0x1238 / sizeof(void*) + 1];
+static void *test_owner[0x88 / sizeof(void*) + 1];
+static HANDLE g_refund_paused_evt, g_refund_resume_evt;
+
+static void __fastcall MockWindowPump(void *window)
+{
+    (void)window;
+    atomic_fetch_add(&pump_calls, 1u);
+    _mm_setcsr(_mm_getcsr() | _MM_FLUSH_ZERO_ON);
+    SetLastError(ERROR_RETRY);
+}
 
 static uint8_t __fastcall MockRenderPoll(void *device, void *tm)
 {
     (void)device;
     (void)tm;
-    ++poll_calls;
+    atomic_fetch_add(&poll_calls, 1u);
+    _mm_setcsr(_mm_getcsr() | _MM_FLUSH_ZERO_ON);
     SetLastError(ERROR_RETRY);
-    return poll_result;
+    return atomic_load(&poll_result);
 }
 
 static DWORD WINAPI RenderConsumer(void *unused)
@@ -950,61 +971,368 @@ static DWORD WINAPI RenderConsumer(void *unused)
     (void)unused;
     assert(GetCurrentThreadId() != (DWORD)gameThread && g_render_device == &g_arena);
     uintptr_t caller = exeBase + RENDER_POLL_RETURN;
+    unsigned int orig_csr = _mm_getcsr() & ~_MM_FLUSH_ZERO_ON;
+    _mm_setcsr(orig_csr);
     assert(!RenderPoll(&g_arena, &g_mock_tm, caller)); /* early */
-    assert(g_render_idle_poll && !g_mock_wake_calls);
+    assert((_mm_getcsr() & _MM_FLUSH_ZERO_ON) != 0u);
+    _mm_setcsr(orig_csr);
+    assert(g_render_idle_poll && !atomic_load(&g_mock_wake_calls));
     Sleep(260);
-    poll_result = 1;
+    atomic_store(&poll_result, 1u);
     assert(RenderPoll(&g_arena, &g_mock_tm, caller) == 1);
-    poll_result = 0;
+    atomic_store(&poll_result, 0u);
     assert(!RenderPoll(&g_arena, &g_mock_tm, caller + 1));
     assert(!RenderPoll(&test_renderer, &g_mock_tm, caller));
     assert(!RenderPoll(&g_arena, NULL, caller));
     assert(!RenderPoll(&g_arena, &test_renderer, caller));
     g_mock_tm.active_workers = 0;
-    g_render_next = 0;
+    atomic_store(&g_render_next, 0);
     assert(!RenderPoll(&g_arena, &g_mock_tm, caller));
     g_mock_tm.active_workers = 6;
     inplayFaultPending = 1;
-    g_render_next = 0;
+    atomic_store(&g_render_next, 0);
     assert(!RenderPoll(&g_arena, &g_mock_tm, caller));
     inplayFaultPending = 0;
-    assert(!g_mock_wake_calls && poll_calls == 8);
+    assert(!atomic_load(&g_mock_wake_calls) && atomic_load(&poll_calls) == 8u);
     for (unsigned i = 0; i < 8; ++i) {
-        g_last_pressure_wake = 0;
-        g_render_next = 0;
+        InterlockedExchange64(&g_last_pressure_wake, 0);
+        atomic_store(&g_render_next, 0);
+        _mm_setcsr(orig_csr);
         assert(!RenderPoll(&g_arena, &g_mock_tm, caller));
-        assert(GetLastError() == ERROR_RETRY);
+        assert(GetLastError() == ERROR_RETRY && (_mm_getcsr() & _MM_FLUSH_ZERO_ON) != 0u);
+        _mm_setcsr(orig_csr);
         assert(!RenderPoll(&g_arena, &g_mock_tm, caller)); /* same interval */
-        assert(g_mock_wake_calls == (i < 4 ? i+1 : 4));
+        _mm_setcsr(orig_csr);
+        assert(atomic_load(&g_mock_wake_calls) == (i < 4 ? i + 1u : 4u));
     }
-    assert(poll_calls == 24);
+    assert(atomic_load(&poll_calls) == 24u);
     return 0;
+}
+
+static HANDLE g_race_start;
+static SRWLOCK g_race_throttle_lock = SRWLOCK_INIT;
+
+static void ResetRenderWakeThrottlesForTest(void)
+{
+    AcquireSRWLockExclusive(&g_race_throttle_lock);
+    InterlockedExchange64(&g_last_pressure_wake, 0);
+    atomic_store(&g_render_next, 0);
+    ReleaseSRWLockExclusive(&g_race_throttle_lock);
+}
+
+static DWORD WINAPI ConcurrentPollRacer(void *unused)
+{
+    (void)unused;
+    assert(WaitForSingleObject(g_race_start, 5000) == WAIT_OBJECT_0);
+    uintptr_t caller = exeBase + RENDER_POLL_RETURN;
+    for (unsigned i = 0; i < 64; ++i) {
+        ResetRenderWakeThrottlesForTest();
+        (void)RenderPoll(&g_arena, &g_mock_tm, caller);
+    }
+    return 0;
+}
+
+static void RefundPauseHook(void)
+{
+    SetEvent(g_refund_paused_evt);
+    assert(WaitForSingleObject(g_refund_resume_evt, 5000) == WAIT_OBJECT_0);
+}
+
+static DWORD WINAPI DelayedRefundThread(void *unused)
+{
+    (void)unused;
+    /* Reserve a wake slot in Wait #1 when active_workers == 0 so woke == 0 triggers refund! */
+    uintptr_t caller = exeBase + RENDER_POLL_RETURN;
+    (void)RenderPoll(&g_arena, &g_mock_tm, caller);
+    return 0;
+}
+
+static HANDLE g_delayed_refund_thread;
+
+/* A valid four-task Bikeshed whose ready heads live on a PAGE_NOACCESS page. */
+typedef struct SyntheticShed {
+    _Alignas(16) uint8_t header[0x180];
+    uint8_t *block;
+    MockTaskManager tm;
+    uint32_t task_id;
+} SyntheticShed;
+
+static void SyntheticShedInit(SyntheticShed *s)
+{
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    size_t page = si.dwPageSize;
+    memset(s, 0, sizeof(*s));
+    s->block = (uint8_t *)VirtualAlloc(NULL, 2 * page, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    assert(s->block);
+    uint8_t *heads = s->block;
+    uint8_t *ready_idx = s->block + page;
+    uint8_t *free_next = ready_idx + 4u * sizeof(uint32_t);
+    BikeshedTask *tasks = (BikeshedTask *)(ready_idx + 64u);
+    uint8_t *deps = (uint8_t *)(tasks + 4);
+    for (uint32_t i = 0; i < 4; ++i) tasks[i].task_id = (1u << 23) | (i + 1u);
+    s->task_id = tasks[0].task_id;
+    WriteMockHead(heads + (10u << 6), 1u); /* channel 10 would report runnable work */
+    PutMockAddress(s->header + 0x140u, (uintptr_t)heads);
+    PutMockAddress(s->header + 0x148u, (uintptr_t)ready_idx);
+    PutMockAddress(s->header + 0x150u, (uintptr_t)free_next);
+    PutMockAddress(s->header + 0x160u, (uintptr_t)tasks);
+    PutMockAddress(s->header + 0x168u, (uintptr_t)deps);
+    s->tm.active_workers = 6;
+    s->tm.bikeshed = s->header;
+    uint32_t cap = 0;
+    assert(BikeshedValidateAndGetMaxTasks(s->header, &cap, NULL) && cap == 4u);
+    DWORD old;
+    assert(VirtualProtect(heads, page, PAGE_NOACCESS, &old));
+}
+
+static void SyntheticShedFree(SyntheticShed *s)
+{
+    assert(VirtualFree(s->block, 0, MEM_RELEASE));
+    s->block = NULL;
 }
 
 static uint8_t __fastcall MockRenderWait(void *renderer, uint32_t ticket)
 {
     assert(renderer == test_renderer && ticket == 12);
-    if (++render_calls == 1) {
+    unsigned call_no = atomic_fetch_add(&render_calls, 1u) + 1u;
+    if (call_no == 1u) {
         assert(!g_render_device);
         return 0;
+    }
+    if (call_no == 3u) {
+        /* Exercise WindowPump owner/tm/shed/heads validation (R2-04) + concurrent wake budget (W1-10). */
+        uintptr_t pump_caller = exeBase + RENDER_PUMP_RETURN;
+        test_renderer[0x1230 / sizeof(void*)] = (void*)(uintptr_t)0x1234u; /* unreadable owner */
+        ResetRenderWakeThrottlesForTest();
+        WindowPump(NULL, pump_caller);
+        assert(atomic_load(&pump_calls) == 1u && !atomic_load(&g_mock_wake_calls) && GetLastError() == ERROR_RETRY);
+
+        /* R2-04: Readable owner pointing to unmapped PAGE_NOACCESS tm singleton, unmapped shed,
+         * and unmapped ready_heads must fail closed cleanly with 0 faults and 0 wakes. */
+        SYSTEM_INFO si;
+        GetSystemInfo(&si);
+        void *noaccess_page = VirtualAlloc(NULL, si.dwPageSize, MEM_COMMIT | MEM_RESERVE, PAGE_NOACCESS);
+        assert(noaccess_page);
+
+        void *saved_singleton = g_mock_tm_singleton;
+        g_mock_tm_singleton = noaccess_page;
+        test_owner[0x80 / sizeof(void*)] = noaccess_page;
+        test_renderer[0x1230 / sizeof(void*)] = test_owner;
+        ResetRenderWakeThrottlesForTest();
+        WindowPump(NULL, pump_caller);
+        assert(!atomic_load(&g_mock_wake_calls));
+
+        g_mock_tm_singleton = saved_singleton;
+        test_owner[0x80 / sizeof(void*)] = &g_mock_tm;
+        void *saved_shed = g_mock_tm.bikeshed;
+        g_mock_tm.bikeshed = noaccess_page; /* unmapped shed */
+        ResetRenderWakeThrottlesForTest();
+        WindowPump(NULL, pump_caller);
+        assert(!atomic_load(&g_mock_wake_calls));
+
+        uint8_t *bad_shed = (uint8_t *)calloc(1u, 0x180u);
+        assert(bad_shed);
+        memcpy(bad_shed, g_arena.shed, 0x180u);
+        PutMockAddress(bad_shed + 0x140u, (uintptr_t)noaccess_page); /* unmapped ready_heads */
+        PutMockAddress(bad_shed + 0x148u, (uintptr_t)noaccess_page + 0x3000u);
+        g_mock_tm.bikeshed = bad_shed;
+        ResetRenderWakeThrottlesForTest();
+        WindowPump(NULL, pump_caller);
+        assert(!atomic_load(&g_mock_wake_calls));
+        free(bad_shed);
+        g_mock_tm.bikeshed = saved_shed;
+        assert(VirtualFree(noaccess_page, 0, MEM_RELEASE));
+
+        /* A structurally valid shed owned by the live singleton whose ready heads are
+         * unmapped: the copied chain fails closed without a raw dereference. */
+        SyntheticShed syn;
+        SyntheticShedInit(&syn);
+        g_mock_tm_singleton = &syn.tm;
+        test_owner[0x80 / sizeof(void*)] = &syn.tm;
+        ResetRenderWakeThrottlesForTest();
+        WindowPump(NULL, pump_caller);
+        assert(!atomic_load(&g_mock_wake_calls));
+        g_mock_tm_singleton = saved_singleton;
+        test_owner[0x80 / sizeof(void*)] = &g_mock_tm;
+        SyntheticShedFree(&syn);
+
+        WindowPump(NULL, pump_caller + 1); /* wrong caller */
+        assert(atomic_load(&pump_calls) == 6u && !atomic_load(&g_mock_wake_calls));
+
+        g_race_start = CreateEventW(NULL, TRUE, FALSE, NULL);
+        assert(g_race_start);
+        HANDLE racers[3];
+        for (unsigned i = 0; i < 3; ++i) {
+            racers[i] = CreateThread(NULL, 0, ConcurrentPollRacer, NULL, 0, NULL);
+            assert(racers[i]);
+        }
+        SetEvent(g_race_start);
+        for (unsigned i = 0; i < 64; ++i) {
+            ResetRenderWakeThrottlesForTest();
+            WindowPump(NULL, pump_caller);
+        }
+        assert(WaitForMultipleObjects(3, racers, TRUE, 5000) == WAIT_OBJECT_0);
+        for (unsigned i = 0; i < 3; ++i) CloseHandle(racers[i]);
+        CloseHandle(g_race_start);
+        assert(atomic_load(&g_mock_wake_calls) == RENDER_WAKE_LIMIT &&
+               RenderWakeCount(atomic_load(&g_render_wake_state)) == RENDER_WAKE_LIMIT);
+        _mm_setcsr(_mm_getcsr() | _MM_FLUSH_ZERO_ON);
+        SetLastError(ERROR_BUSY);
+        return 1;
+    }
+    if (call_no == 4u) {
+        /* R2-09 Part 1: Start a failed poll reservation in Wait #4 and pause it right before refund! */
+        g_mock_tm.active_workers = 0;
+        ResetRenderWakeThrottlesForTest();
+        g_test_wake_refund_hook = RefundPauseHook;
+        g_delayed_refund_thread = CreateThread(NULL, 0, DelayedRefundThread, NULL, 0, NULL);
+        assert(g_delayed_refund_thread && WaitForSingleObject(g_refund_paused_evt, 5000) == WAIT_OBJECT_0);
+        assert(RenderWakeCount(atomic_load(&g_render_wake_state)) == 1u);
+        g_test_wake_refund_hook = NULL;
+        return 1; /* Exit Wait #4 while DelayedRefundThread is still paused before refund! */
+    }
+    if (call_no == 5u) {
+        /* R2-09 Part 2: Now inside Wait #5 (new generation!). Release Wait #4's refund thread and prove
+         * Wait #5's wake count stays 0 (zero underflow!) and still grants exactly RENDER_WAKE_LIMIT wakes! */
+        assert(RenderWakeCount(atomic_load(&g_render_wake_state)) == 0u);
+        SetEvent(g_refund_resume_evt);
+        assert(WaitForSingleObject(g_delayed_refund_thread, 5000) == WAIT_OBJECT_0);
+        CloseHandle(g_delayed_refund_thread);
+        g_delayed_refund_thread = NULL;
+        assert(RenderWakeCount(atomic_load(&g_render_wake_state)) == 0u);
+        g_mock_tm.active_workers = 6;
+        uintptr_t caller = exeBase + RENDER_POLL_RETURN;
+        for (unsigned i = 0; i < 6; ++i) {
+            ResetRenderWakeThrottlesForTest();
+            (void)RenderPoll(&g_arena, &g_mock_tm, caller);
+        }
+        assert(atomic_load(&g_mock_wake_calls) == RENDER_WAKE_LIMIT &&
+               RenderWakeCount(atomic_load(&g_render_wake_state)) == RENDER_WAKE_LIMIT);
+        return 1;
     }
     assert(g_render_device == &g_arena && !g_render_idle_poll);
     HANDLE thread = CreateThread(NULL, 0, RenderConsumer, NULL, 0, NULL);
     assert(thread && WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0);
     CloseHandle(thread);
+    _mm_setcsr(_mm_getcsr() | _MM_FLUSH_ZERO_ON);
     SetLastError(ERROR_BUSY);
     return 1;
+}
+
+/* F04: an unreadable ready-head page must not turn a pending task into a
+ * completed one, and the copied chain must refuse to wake its manager. */
+static uint8_t __fastcall PendingIsTaskComplete(void *tm, uint32_t task_id)
+{
+    (void)tm;
+    (void)task_id;
+    return 0u;
+}
+
+static void TestUnreadableReadyHeadsStayPending(void)
+{
+    SetupMockGuardEnvironment(6);
+    SyntheticShed syn;
+    SyntheticShedInit(&syn);
+    g_orig_is_task_complete = PendingIsTaskComplete;
+    g_mock_tm_singleton = &syn.tm;
+    lastState = HF_STATE_MISSION;
+    lastTickMs = (LONGLONG)GetTickCount64() - 3000;
+    InterlockedExchange64(&g_last_pressure_wake, 0);
+    assert(Detour_TaskManager_IsTaskComplete(&syn.tm, syn.task_id) == 0u);
+    assert(Detour_TaskManager_IsTaskComplete(&syn.tm, syn.task_id + 1u) == 0u);
+    assert(Detour_TaskManager_IsTaskComplete(&syn.tm, BIKESHED_INVALID_TASK_ID) == 1u);
+    assert(!atomic_load(&g_mock_wake_calls));
+    lastState = HF_STATE_SHIP;
+    lastTickMs = 0;
+    g_mock_tm_singleton = &g_mock_tm;
+    SyntheticShedFree(&syn);
+    MockBikeshedFree(&g_arena);
+    puts("  PASS unreadable ready heads keep pending tasks pending and never wake (F04)");
+}
+
+/* F14: job code run by the direct drain must not leak MXCSR or LastError. */
+static int __fastcall NoisyExecuteOne(void *shed, uint8_t channel)
+{
+    int ran = MockHelper_Bikeshed_ExecuteOne(shed, channel);
+    _mm_setcsr(_mm_getcsr() | _MM_FLUSH_ZERO_ON);
+    SetLastError(ERROR_OPERATION_ABORTED);
+    return ran;
+}
+
+static void __fastcall NoisyWakeWorkers(void *tm)
+{
+    MockHelper_WakeAllWorkers(tm);
+    _mm_setcsr(_mm_getcsr() | _MM_FLUSH_ZERO_ON);
+    SetLastError(ERROR_INVALID_HANDLE);
+}
+
+static int __fastcall TaggedCreate(void *shed, uint32_t count, BikeshedTaskFunc *fns, void **ctxs,
+                                   const char **names, uint32_t *out_ids)
+{
+    int ok = MockOrig_Bikeshed_CreateTasks(shed, count, fns, ctxs, names, out_ids);
+    assert((_mm_getcsr() & _MM_FLUSH_ZERO_ON) == 0u); /* native retries run under the caller's FP state */
+    SetLastError(ok ? ERROR_ALREADY_EXISTS : ERROR_NOT_ENOUGH_MEMORY);
+    return ok;
+}
+
+static void TestCreateTasksPreservesNativeState(void)
+{
+    SetupMockGuardEnvironment(0); /* teardown: immediate direct drain, no worker wakes */
+    uint32_t released = 0, ready_id = 0, id = 0;
+    TaskSpec release = {DummyResourceReleaseTask, &released, "async_release_resource_contexts"};
+    TaskSpec hold = {DummyResourceReleaseTask, NULL, "unreadied_pending_job"};
+    assert(Detour_TaskManager_CreateTasks(&g_mock_tm, &release, 1u, 1u, 3u, &ready_id));
+    for (uint32_t i = 1u; i < MOCK_MAX_TASKS; ++i)
+        assert(Detour_TaskManager_CreateTasks(&g_mock_tm, &hold, 1u, 1u, 3u, &id));
+    Detour_Bikeshed_ReadyTasks(g_arena.shed, 1u, &ready_id);
+    g_orig_bikeshed_create = TaggedCreate;
+    g_fn_execute_one = NoisyExecuteOne;
+    BikeshedTaskFunc fn = DummyResourceReleaseTask;
+    void *ctx = NULL;
+    const char *name = "burst";
+    uint32_t out = 0;
+    unsigned int clean_csr = _mm_getcsr() & ~_MM_FLUSH_ZERO_ON;
+    _mm_setcsr(clean_csr);
+    SetLastError(ERROR_RETRY);
+    assert(Detour_Bikeshed_CreateTasks(g_arena.shed, 1u, &fn, &ctx, &name, &out) == 1);
+    assert(GetLastError() == ERROR_ALREADY_EXISTS && _mm_getcsr() == clean_csr);
+    assert(released == 1u && out != BIKESHED_INVALID_TASK_ID);
+    MockBikeshedFree(&g_arena);
+
+    /* W1-R4-05: native create leaves LastError alone; noisy wakes and drained jobs must not leak theirs. */
+    SetupMockGuardEnvironment(6);
+    released = 0;
+    assert(Detour_TaskManager_CreateTasks(&g_mock_tm, &release, 1u, 1u, 3u, &ready_id));
+    for (uint32_t i = 1u; i < MOCK_MAX_TASKS; ++i)
+        assert(Detour_TaskManager_CreateTasks(&g_mock_tm, &hold, 1u, 1u, 3u, &id));
+    Detour_Bikeshed_ReadyTasks(g_arena.shed, 1u, &ready_id);
+    g_fn_wake_workers = NoisyWakeWorkers;
+    g_fn_execute_one = NoisyExecuteOne;
+    out = 0;
+    _mm_setcsr(clean_csr);
+    SetLastError(ERROR_RETRY);
+    assert(Detour_Bikeshed_CreateTasks(g_arena.shed, 1u, &fn, &ctx, &name, &out) == 1);
+    assert(GetLastError() == ERROR_RETRY && _mm_getcsr() == clean_csr);
+    assert(released == 1u && atomic_load(&g_mock_wake_calls) >= 1u && out != BIKESHED_INVALID_TASK_ID);
+    MockBikeshedFree(&g_arena);
+    puts("  PASS direct drain keeps the native create result's LastError and the caller's MXCSR (F14)");
 }
 
 static void TestRenderWait(void)
 {
     SetupMockGuardEnvironment(6);
+    atomic_store(&render_calls, 0u);
+    atomic_store(&poll_calls, 0u);
+    atomic_store(&pump_calls, 0u);
+    atomic_store(&poll_result, 0u);
     lastTickMs = (LONGLONG)GetTickCount64() - 3047;
     lastState = HF_STATE_SHIP;
     gameThread = (LONG)GetCurrentThreadId();
     g_bikeshed_guard_installed = 1;
     g_orig_render_wait = MockRenderWait;
     g_orig_render_poll = MockRenderPoll;
+    g_orig_window_pump = MockWindowPump;
     test_renderer[0x1168 / sizeof(void*)] = &g_arena;
     uint32_t ran = 0, ids[4];
     TaskSpec specs[4];
@@ -1012,20 +1340,42 @@ static void TestRenderWait(void)
         specs[i] = (TaskSpec){DummyResourceReleaseTask, &ran, "shared_job"};
     assert(Detour_TaskManager_CreateTasks(&g_mock_tm, specs, 4, 1, 3, ids));
     Detour_Bikeshed_ReadyTasks(g_arena.shed, 4, ids);
-    assert(g_mock_ready_calls == 1 && !g_mock_wake_calls && !ran);
+    assert(atomic_load(&g_mock_ready_calls) == 1u && !atomic_load(&g_mock_wake_calls) && !ran);
     assert(!RenderWait(test_renderer, 12, exeBase + 0xB3FF5)); /* Bink ticket */
+    unsigned int orig_csr = _mm_getcsr() & ~_MM_FLUSH_ZERO_ON;
+    _mm_setcsr(orig_csr);
     assert(RenderWait(test_renderer, 12, exeBase + RENDER_CLOSE_RETURN) == 1);
-    assert(GetLastError() == ERROR_BUSY);
-    assert(!g_render_device && g_render_idle_poll && g_mock_wake_calls == 4 && !ran && !g_mock_execute_one_calls);
-    g_last_pressure_wake = 0;
-    g_render_next = 0;
+    assert(GetLastError() == ERROR_BUSY && (_mm_getcsr() & _MM_FLUSH_ZERO_ON) != 0u);
+    _mm_setcsr(orig_csr);
+    assert(!g_render_device && g_render_idle_poll && atomic_load(&g_mock_wake_calls) == 4u &&
+           !ran && !atomic_load(&g_mock_execute_one_calls));
+    ResetRenderWakeThrottlesForTest();
     assert(!RenderPoll(&g_arena, &g_mock_tm, exeBase + RENDER_POLL_RETURN));
-    assert(g_mock_wake_calls == 4 && poll_calls == 25);
+    _mm_setcsr(orig_csr);
+    assert(atomic_load(&g_mock_wake_calls) == 4u && atomic_load(&poll_calls) == 25u);
+    atomic_store(&g_mock_wake_calls, 0u);
+    assert(RenderWait(test_renderer, 12, exeBase + RENDER_APP_BEGIN_RETURN) == 1);
+    _mm_setcsr(orig_csr);
+    assert(atomic_load(&g_mock_wake_calls) == RENDER_WAKE_LIMIT && atomic_load(&pump_calls) == 70u);
+
+    /* R2-09: Overlapping successive RenderWait delayed-refund proof. */
+    atomic_store(&g_mock_wake_calls, 0u);
+    g_refund_paused_evt = CreateEventW(NULL, TRUE, FALSE, NULL);
+    g_refund_resume_evt = CreateEventW(NULL, TRUE, FALSE, NULL);
+    assert(g_refund_paused_evt && g_refund_resume_evt);
+    assert(RenderWait(test_renderer, 12, exeBase + RENDER_APP_BEGIN_RETURN) == 1);
+    assert(RenderWait(test_renderer, 12, exeBase + RENDER_APP_END_RETURN) == 1);
+    CloseHandle(g_refund_paused_evt);
+    CloseHandle(g_refund_resume_evt);
+    g_refund_paused_evt = g_refund_resume_evt = NULL;
+    _mm_setcsr(orig_csr);
+
+    renderCloseActive = 0;
     for (int i = 0; i < 4; ++i) assert(MockHelper_Bikeshed_ExecuteOne(g_arena.shed, 10));
     assert(ran == 4);
     g_bikeshed_guard_installed = 0;
     MockBikeshedFree(&g_arena);
-    puts("  PASS ship renderer barrier (bounded shared wakes, all four native jobs preserved)");
+    puts("  PASS ship renderer barrier (bounded shared wakes, R2-04/R2-09/R2-18 verified)");
 }
 
 /* ---- Test 4: Unpacked Build 25480438 Capture Pin Verification and Rollback ---- */
@@ -1034,7 +1384,7 @@ static uint8_t* g_fake_exe_image;
 static size_t   g_fake_exe_hooks_count;
 static size_t   g_fail_registration;
 static int      g_reenter_registration;
-static uint32_t g_fake_exe_hooked_rvas[8];
+static uint32_t g_fake_exe_hooked_rvas[12];
 
 static int MockApiRead(uintptr_t address, void* buffer, size_t size)
 {
@@ -1231,6 +1581,17 @@ static void Test4_CapturePinVerification(const char* capture_arg)
     assert(g_bikeshed_guard_installed == 1 && g_fake_exe_hooks_count == 5u);
     assert(strstr(g_last_hf_log, "installed=1 pins=8 hooks=5 tm_present=0 initial_max_tasks=0"));
 
+    /* W1-R4-04: an unmapped non-null singleton is reported at install, never dereferenced. */
+    void *unmapped_tm = VirtualAlloc(NULL, 4096u, MEM_COMMIT | MEM_RESERVE, PAGE_NOACCESS);
+    assert(unmapped_tm);
+    PutMockAddress(g_fake_exe_image + BIKESHED_RVA_TM_SINGLETON, (uintptr_t)unmapped_tm);
+    g_fake_exe_hooks_count = 0u;
+    InterlockedExchange(&g_bikeshed_guard_installed, 0);
+    InstallBikeshedPoolGuard(&mock_api, &mock_mod);
+    assert(g_bikeshed_guard_installed == 1 && g_fake_exe_hooks_count == 5u);
+    assert(strstr(g_last_hf_log, "installed=1 pins=8 hooks=5 tm_present=1 initial_max_tasks=0"));
+    assert(VirtualFree(unmapped_tm, 0, MEM_RELEASE));
+
     /* 4C: The live manager already owns an 8192-slot pool at GAME_LOADED. */
     g_reenter_registration = 1;
     MockBikeshedInit(&g_arena, 8192u);
@@ -1261,32 +1622,58 @@ static void Test4_CapturePinVerification(const char* capture_arg)
     assert(fread(g_fake_exe_image + 0x13F5000, 1, 0xD00, fp) == 0xD00);
     fclose(fp);
 
-    for (unsigned group = 0; group < 2; ++group) {
-        const BikeshedPinSpec *pins = group ? kRenderPins : kBinkPins;
-        size_t count = group ? ARRAYSIZE(kRenderPins) : ARRAYSIZE(kBinkPins);
-        for (size_t i = 0; i < count; ++i) {
-            assert(BikeshedPinMatches(&mock_api, exeBase, exeSize, &pins[i]));
-            g_fake_exe_image[pins[i].rva] ^= 1;
+    const struct { const BikeshedPinSpec *pins; size_t count, hooks; } groups[] = {
+        {kBinkPins, ARRAYSIZE(kBinkPins), 1},
+        {kScenePins, ARRAYSIZE(kScenePins), 2},
+        {kRenderPins, ARRAYSIZE(kRenderPins), 3}
+    };
+    unsigned corruptions = 0;
+    for (unsigned group = 0; group < ARRAYSIZE(groups); ++group) {
+        for (size_t i = 0; i < groups[group].count; ++i) {
+            const BikeshedPinSpec *pin = &groups[group].pins[i];
+            uint8_t bytes[32], mask[32];
+            size_t size = BikeshedParsePattern(pin->pattern, bytes, mask, sizeof(bytes));
+            assert(size && BikeshedPinMatches(&mock_api, exeBase, exeSize, pin));
+            assert(BikeshedPinMatches(&read_fallback_api, exeBase, exeSize, pin));
+            assert(!BikeshedPinMatches(&mock_api, exeBase, pin->rva + size - 1, pin));
+            for (size_t j = 0; j < size; ++j) {
+                assert(mask[j] == 0xff);
+                g_fake_exe_image[pin->rva + j] ^= 1;
+                assert(!BikeshedPinMatches(&mock_api, exeBase, exeSize, pin));
+                assert(!BikeshedPinMatches(&read_fallback_api, exeBase, exeSize, pin));
+                g_fake_exe_image[pin->rva + j] ^= 1;
+                ++corruptions;
+            }
+            g_fake_exe_image[pin->rva] ^= 1;
             OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
-            assert(g_bink_installed == (int)group && g_render_installed == (int)!group);
-            assert(g_fake_exe_hooks_count == (group ? 6u : 7u));
-            g_fake_exe_image[pins[i].rva] ^= 1;
-            g_bink_installed = g_render_installed = 0;
+            assert(g_bink_installed == (group != 0) && g_scene_installed == (group != 1));
+            assert(g_render_installed == (group != 2));
+            assert(g_fake_exe_hooks_count == 11 - groups[group].hooks);
+            g_fake_exe_image[pin->rva] ^= 1;
+            g_bink_installed = g_scene_installed = g_render_installed = 0;
             g_fake_exe_hooks_count = 5;
         }
     }
-    g_fail_registration = 8;
-    OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
-    assert(g_bink_installed == 1 && !g_render_installed && g_fake_exe_hooks_count == 6);
+    for (g_fail_registration = 7; g_fail_registration <= 8; ++g_fail_registration) {
+        /* SceneGraph hook 1 or 2 fails -> unwinds cleanly, no stale registration on retry */
+        OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
+        assert(g_bink_installed && !g_scene_installed && !g_render_installed && g_fake_exe_hooks_count == 6);
+    }
+    for (g_fail_registration = 9; g_fail_registration <= 11; ++g_fail_registration) {
+        OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
+        assert(g_bink_installed && g_scene_installed && !g_render_installed && g_fake_exe_hooks_count == 8);
+    }
     g_fail_registration = 0;
     g_reenter_registration = 1;
     OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
     OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
-    assert(g_bink_installed && g_render_installed && g_fake_exe_hooks_count == 8);
-    assert(g_fake_exe_hooked_rvas[5] == 0x13F5770 && g_fake_exe_hooked_rvas[6] == 0x106030 &&
-           g_fake_exe_hooked_rvas[7] == 0x528210);
-    g_bikeshed_guard_installed = g_bink_installed = g_render_installed = 0;
-    puts("  PASS IO and renderer pins, independent failures, rollback and re-entry");
+    assert(g_bink_installed && g_scene_installed && g_render_installed && g_fake_exe_hooks_count == 11);
+    assert(g_fake_exe_hooked_rvas[5] == 0x13F5770 && g_fake_exe_hooked_rvas[6] == 0x5B3170 &&
+           g_fake_exe_hooked_rvas[7] == 0x596F80 && g_fake_exe_hooked_rvas[8] == 0x106030 &&
+           g_fake_exe_hooked_rvas[9] == 0x528210 && g_fake_exe_hooked_rvas[10] == 0x6156F0);
+    g_bikeshed_guard_installed = g_bink_installed = g_scene_installed = g_render_installed = 0;
+    printf("  PASS IO/SceneGraph/renderer pins (%u/%u/%u, %u single-byte corruptions, rollback and re-entry)\n",
+           (unsigned)ARRAYSIZE(kBinkPins), (unsigned)ARRAYSIZE(kScenePins), (unsigned)ARRAYSIZE(kRenderPins), corruptions);
 
     /* DllMain TLS cleanup check: process exit (lpvReserved != NULL) keeps index; dynamic FreeLibrary (NULL) frees it */
     assert(g_drain_tls_index != TLS_OUT_OF_INDEXES);
@@ -1380,6 +1767,9 @@ int main(int argc, char** argv)
     Test3_HardExhaustionAndGarbageBoundsGuards();
     TestMissionBarrier();
     TestBinkRing();
+    TestSceneGraph();
+    TestUnreadableReadyHeadsStayPending();
+    TestCreateTasksPreservesNativeState();
     TestRenderWait();
     Test4_CapturePinVerification(capture_arg);
     Test5_StallSampler();

@@ -25,6 +25,9 @@ if (!(Select-String -LiteralPath (Join-Path $SdkRoot 'hellforge_mod.h') -Pattern
 $Manifest = Get-Content -LiteralPath (Join-Path $ModRoot 'hellforge-mod.json') -Raw | ConvertFrom-Json
 $Version = $Manifest.version
 $DllName = $Manifest.code.dll
+if (!(Select-String -LiteralPath (Join-Path $ModRoot 'src\atst_mod_main.c') -SimpleMatch "ATST_WRITER ready version=$Version " -Quiet)) {
+    throw "AT-ST writer ready log does not match manifest version $Version"
+}
 
 $oldGlobal = $env:ZIG_GLOBAL_CACHE_DIR
 $oldLocal = $env:ZIG_LOCAL_CACHE_DIR
@@ -51,7 +54,7 @@ try {
     $TestExe = Join-Path $BuildDir 'test_empire_atst_writer.exe'
     & $ZigExe cc -std=c11 -target x86_64-windows-gnu -O2 -ffp-contract=off -fno-fast-math -Wall -Wextra -Werror -I $SdkRoot -I (Join-Path $ModRoot 'src') -I (Join-Path $ModRoot 'tests') (Join-Path $ModRoot 'tests\test_empire_atst_writer.c') @CoreSources -o $TestExe
     if ($LASTEXITCODE -ne 0) { throw "Unit test compile failed" }
-    Push-Location $BuildDir
+    Push-Location -LiteralPath $BuildDir
     try {
         & $TestExe | Tee-Object -FilePath (Join-Path $BuildDir 'tests.log')
         if ($LASTEXITCODE -ne 0) { throw "Unit test suite failed" }

@@ -25,6 +25,18 @@ static inline EcpVec3 ecp_v3(float x, float y, float z)
     return v;
 }
 
+static inline EcpVec3 ecp_load3(const float p[3])
+{
+    return ecp_v3(p[0], p[1], p[2]);
+}
+
+static inline void ecp_store3(float p[3], EcpVec3 v)
+{
+    p[0] = v.x;
+    p[1] = v.y;
+    p[2] = v.z;
+}
+
 static inline EcpVec3 ecp_add(EcpVec3 a, EcpVec3 b)
 {
     return ecp_v3(a.x + b.x, a.y + b.y, a.z + b.z);
@@ -108,18 +120,38 @@ static inline int ecp_world_pose_valid(const float m[16], EcpVec3* out_pos, EcpV
     return 1;
 }
 
+/* Gram-Schmidt on the rotation only. Keep translation, scale and padding. */
+static inline int ecp_rigid_local(float pose[16])
+{
+    for (int i = 0; i < 16; ++i) if (!isfinite(pose[i])) return 0;
+    for (int i = 12; i < 15; ++i) if (pose[i] < 0.05f || pose[i] > 20.0f) return 0;
+    EcpVec3 r = ecp_load3(pose), f = ecp_load3(pose + 3), up = ecp_load3(pose + 6);
+    float rl = ecp_len(r);
+    if (rl < 0.5f || rl > 2.0f) return 0;
+    r = ecp_scale(r, 1.0f / rl);
+    f = ecp_sub(f, ecp_scale(r, ecp_dot(r, f)));
+    float fl = ecp_len(f);
+    if (!isfinite(fl) || fl < 0.5f || fl > 2.0f) return 0;
+    f = ecp_scale(f, 1.0f / fl);
+    EcpVec3 u = ecp_cross(r, f);
+    if (ecp_dot(u, up) < 0.5f || ecp_len(up) > 2.0f) return 0;
+    ecp_store3(pose, r);
+    ecp_store3(pose + 3, f);
+    ecp_store3(pose + 6, u);
+    return 1;
+}
+
 /* Solve on the ACTUAL view after displacement, wall clearance, pitch and
  * blending. Start beyond the walker so the ray cannot select its own cab.
  * A clear ray converges at 120 m. Reject invalid or off-ray hit records. */
-static inline int ecp_atst_target(const float pose[16], EcpVec3 root,
-                                  uint32_t query, EcpRaycastFn cast, float target[3])
+static inline int ecp_walker_target(const float pose[16], EcpVec3 root, float center_z, float skip,
+                                    uint32_t query, EcpRaycastFn cast, float target[3])
 {
     EcpVec3 camera, forward;
     if (!cast || !query || !target || !ecp_local_pose_valid(pose, &camera, &forward)) return 0;
-    EcpVec3 center = ecp_add(root, ecp_v3(0, 0, 6.5f));
+    EcpVec3 center = ecp_add(root, ecp_v3(0, 0, center_z));
     float along = ecp_dot(ecp_sub(center, camera), forward);
     if (!isfinite(along) || along < -4.0f || along > 64.0f) return 0;
-    const float skip = 5.0f;
     EcpVec3 start = ecp_add(camera, ecp_scale(forward, along + skip));
     const float from[3] = {start.x, start.y, start.z};
     const float dir[3] = {forward.x, forward.y, forward.z};
@@ -138,6 +170,55 @@ static inline int ecp_atst_target(const float pose[16], EcpVec3 root,
     target[0] = point.x;
     target[1] = point.y;
     target[2] = point.z;
+    return 1;
+}
+
+static inline int ecp_atst_target(const float pose[16], EcpVec3 root,
+                                  uint32_t query, EcpRaycastFn cast, float target[3])
+{
+    return ecp_walker_target(pose, root, 6.5f, 5.0f, query, cast, target);
+}
+
+static inline EcpVec3 ecp_mount_offset(EcpVec3 r, EcpVec3 f, EcpVec3 u, const float muzzle[3])
+{
+    return ecp_add(ecp_add(ecp_scale(r, muzzle[0]), ecp_scale(f, muzzle[1])), ecp_scale(u, muzzle[2]));
+}
+
+/* Invert the padded world basis of the actual mount (including any scale).
+ * Swing +Y about the animated muzzle, preserving socket roll and recoil.
+ * Never translate a Clones mount to an AT-ST cockpit or touch the skeleton. */
+static inline int ecp_converge_weapon(const float muzzle[3], const float parent[16],
+                                      const float target[3], float pose[16])
+{
+    EcpVec3 origin;
+    float rigid[16];
+    memcpy(rigid, pose, sizeof(rigid));
+    if (!ecp_world_pose_valid(parent, &origin, NULL) || !ecp_rigid_local(rigid)) return 0;
+    EcpVec3 x = ecp_load3(parent), y = ecp_load3(parent + 4), z = ecp_load3(parent + 8);
+    EcpVec3 yz = ecp_cross(y, z);
+    float det = ecp_dot(x, yz);
+    if (!isfinite(det) || fabsf(det) < 1e-6f) return 0;
+    EcpVec3 d = ecp_sub(ecp_load3(target), origin);
+    EcpVec3 local = ecp_scale(ecp_v3(ecp_dot(yz, d), ecp_dot(ecp_cross(z, x), d),
+                                      ecp_dot(ecp_cross(x, y), d)), 1.0f / det);
+    /* Measure the animated pivot before orthonormalization, even with socket noise. */
+    const float scaled[3] = {muzzle[0] * pose[12], muzzle[1] * pose[13], muzzle[2] * pose[14]};
+    EcpVec3 offset = ecp_mount_offset(ecp_load3(pose), ecp_load3(pose + 3), ecp_load3(pose + 6), scaled);
+    EcpVec3 pivot = ecp_add(ecp_load3(pose + 9), offset);
+    EcpVec3 aim = ecp_sub(local, pivot);
+    float range = ecp_len(aim);
+    if (!isfinite(range) || range < 3.0f || range > 165.0f) return 0;
+    aim = ecp_scale(aim, 1.0f / range);
+    if (ecp_dot(aim, ecp_load3(rigid + 3)) < 0.35f) return 0;
+    EcpVec3 r = ecp_cross(aim, ecp_load3(rigid + 6));
+    if (!ecp_normalize(&r)) return 0;
+    EcpVec3 u = ecp_cross(r, aim);
+    EcpVec3 pos = ecp_sub(pivot, ecp_mount_offset(r, aim, u, scaled));
+    if (fabsf(pos.x) > 32 || fabsf(pos.y) > 32 || fabsf(pos.z) > 32) return 0;
+    ecp_store3(pose, r);
+    ecp_store3(pose + 3, aim);
+    ecp_store3(pose + 6, u);
+    ecp_store3(pose + 9, pos);
     return 1;
 }
 

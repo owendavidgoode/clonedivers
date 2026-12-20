@@ -1,21 +1,21 @@
-Heavy SEAF Presence 1.2.0-clonedivers.43
+Heavy SEAF Presence 1.2.0-clonedivers.44
 
-Clonedivers and EmpireDivers **v2.5.4** for build **25480438**, HellForge 0.5.0-beta, engine 0.1.58 and SDK 20. Modifier **1401** is what makes Pelicans bring SEAF squads into a mission. Effect **1400** is the galactic-map name. HellForge's backend serves an empty galactic-effect catalog, so the mission never learns what 1401 does. This mod gives the game that catalog at startup, adds both ids to every planet when the war status is parsed, and writes them again if the game rebuilds the planet table.
+Clonedivers and EmpireDivers **v2.5.5** for build **25480438**, HellForge 0.5.0-beta, engine 0.1.58 and SDK 20. Modifier **1401** is what makes Pelicans bring SEAF squads into a mission. Effect **1400** is the galactic-map name. HellForge's backend serves an empty galactic-effect catalog, so the mission never learns what 1401 does. This mod gives the game that catalog at startup, adds both ids to every planet when the war status is parsed, and writes them again if the game rebuilds the planet table.
 
 On a mission, SEAF arrive with the game's own Heavy SEAF Presence patrols and when **SEAF Reinforcement** is called. Automatic waves are off by default; with **CONSTANT DROPS** on, a wave is called in once the player is on the ground and another every 120 seconds after that, one squad per wave by default. The host preset sets the wave ceiling.
 
 ## Defaults
 
-`options.ini` in this folder ships these values; they are also the defaults on the MODS page.
+`options.ini` ships these defaults. Both in-game menus show them under **Allied Squad Presence**.
 
 | Key | Default | MODS page row |
 | --- | --- | --- |
 | `constant` | 0 | CONSTANT DROPS |
-| `support_squads` | 0 | CUSTOM SEAF SQUADS IN WAVES |
-| `tank_hunters` | 0 | TANK HUNTER SQUADS GO FOR HEAVIES |
-| `smarter_seaf` | 1 | SMARTER SEAF |
+| `support_squads` | 0 | CUSTOM SQUADS IN WAVES |
+| `tank_hunters` | 0 | TANK HUNTERS TARGET HEAVIES |
+| `smarter_seaf` | 1 | SMARTER ALLIES |
 | `interval_seconds` | 120 (10 to 900) | SECONDS BETWEEN WAVES |
-| `squads_per_wave` | 1 (1 to 3) | SQUADS PER WAVE |
+| `squads_per_wave` | 1 (1 to 6) | SQUADS PER WAVE |
 
 On a host or solo game the Clonedivers launcher's host options (`mods/clonedivers-host-options.json`) override `options.ini`; between those and an edit on the MODS page, the newer one wins. A new value applies to the next wave; a change to `options.ini` needs a new session.
 
@@ -52,9 +52,15 @@ All six rows appear when a menu loads. **Universal Mod Menu** (the MODS page ins
 
 ## Shuttle fire and landing safety
 
-Republic LAAT/i and Imperial troop shuttles fire short bursts of blue or green bolts at identified ground enemies near the landing zone. The host checks the full flight path, including the area behind the target, before firing. A blocked lane, missing damage protection or an unverified emitter keeps the guns silent. The shuttles no longer draw random shootdown assignments. Real hits can still bring one down. Pelican-1 keeps its native chin gun at extraction. Friendly damage protection still applies.
+Republic LAAT/i and Imperial Lambda chin guns fire short green bursts at identified ground enemies near the landing zone. `patch_900` adds the Republic effect to the stock LAS-12 SAI package. Clone Trooper blasters stay blue and Empire keeps its E-Web loadout from `patch_1050`. All peers register the Imperial bolt first and the Republic bolt second. If registration fails for the active pack, its shuttle guns stay silent and log the failure. Standalone games use the stock LAS-12 SAI.
 
-The director and custom squad queue require 28 m of horizontal clearance from living Helldivers, deployed equipment, vehicles, known objective markers and civilians. A lone SEAF soldier needs 12 m and three or more need 24 m. The host checks arriving troop shuttles again during descent, including native patrols. A blocked shuttle requests another ground point and holds above the landing zone if the search fails. Extraction and cargo ships keep their own flight plans.
+The host checks the full flight path, including the area behind the target, before firing. A blocked lane, missing damage protection or an unverified emitter keeps the guns silent. Pelican-1 keeps its native chin gun at extraction. Friendly damage protection still applies.
+
+Director waves and custom squad deliveries enter from varying bearings, 330–390 m out and 58–72 m above the cleared pad. Native modifier 1401 controls its own spawn. Once airborne, both troop shuttle types face their travel direction on approach and climb-out, turn toward replacement pads and hold steady over the ramp. Extraction and vehicle cargo craft keep their own flight plans.
+
+Only real damage can start a shootdown. The shuttle pitches down from 45° to 78° as it spins toward impact. The host calculates flight time from the terrain at the projected impact point, using the landing pad or host ground height if the terrain query fails. The host resolves passengers before removing the hull. Empire Camera Pullback 0.1.14 reads elapsed seconds, duration and spin in radians through `hellforge_hsp_query_crashing_shuttle` while the host has a verified crash.
+
+The director and custom squad queue require 28 m of horizontal clearance from living Helldivers, deployed equipment, vehicles, known objective markers and civilians. A lone SEAF soldier needs 12 m and three or more need 24 m. The host checks arriving troop shuttles again during descent, including native patrols. A blocked shuttle requests another ground point and holds above the landing zone if the search fails.
 
 SEAF gunners check for shield bubbles and manned emplacements. Recognized friendly support hits against players and their equipment are suppressed. In Clone Wars and Total War, the host also cancels player hits against friendly SEAF before they can cause a kill. Player versus player rules and the game's penalty counters stay unchanged.
 
@@ -64,9 +70,9 @@ In Clone Wars and Total War, only the session host applies the shield buffs. FX-
 
 Tagged host missions add Stealth, Riot Control and Tank Hunter squads alongside the ordinary patrol. JohnnyGrease's SEAF Squad Stratagems 0.1.7 supplied the compositions and equipment routines, and the permission for bundling them requires that mod to be enabled. The Clonedivers preset therefore requires SEAF Squad Stratagems (`local.mod-9fd7880666f6`) and enables it alongside Heavy SEAF. Its four beacons dispatch through the delivery bundled here.
 
-**CUSTOM SEAF SQUADS IN WAVES** selects bundled deliveries when ready (`support_squads=1`). With this off, ordinary drops still draw from the expanded roster.
+**CUSTOM SQUADS IN WAVES** selects bundled deliveries when ready (`support_squads=1`). With this off, ordinary drops still draw from the expanded roster.
 
-## Smarter SEAF
+## Smarter Allies
 
 The host or solo game runs native perception steering by default (`smarter_seaf=1`). Standalone Smarter SEAF, including the Lua version, must stay disabled: two steering loops must not run on the same soldiers. The integrated policy follows chef.smarter-seaf 1.1.0. It checks friendly lines of fire (every Helldiver in the squad, sentries, other SEAF and civilians), armor and nearby pings. Host presets enable Tank Hunter targeting when support squads are enabled. An explicit menu choice persists for the session, even after a preset reload. Without host options, the INI default is off.
 
@@ -90,13 +96,14 @@ Do not run this beside **SEAF Squad Pool**; the roster integration is bundled he
 - `SQUAD_EQUIPPED: SEAF … Squad; shuttle N; six passengers` for each custom squad the game drops
 - `SEAF_PROTECTION` reports damage and pellet hooks, active forgiveness, scene readiness and intercepted hits. The in-mission line should show `hit_hook=1 pre=1 pellet_hook=1`.
 - `SEAF_SHIELD` reports each applied field and its readback. Look for `readback=1`.
+- `SEAF_LAAT_ENROLL` reports the first observed stage, horizontal range and height above the pad in metres. An `entry_xy` of -1 means the initial pose or pad was unavailable.
 - `SEAF_LAAT_HOLD` records a climb request. `SEAF_LAAT_DIVERT` shows old and new landing coordinates. `SEAF_LAAT_CAS` identifies the first shot per shuttle. `SEAF_LAAT_ARRIVAL` includes the bolt count.
 - STEER reports the entity capacity and steering activity. STEER_WAIT indicates missing or unverified ownership.
 - `STEER_PLAYERS: N soldier(s) steered but no Helldiver was found` at most once a mission; expected while every Helldiver is dead, a fault if it appears with players on the ground
 - `SEAF field holds N living troops; the next wave waits for casualties` when the wave timer is paused at the effective ceiling, and `SEAF field down to N living troops; waves resume` when it lifts
 - `SEAF call-in: squad N took M ms (sent|no landing site|…)` only when a call-in held the game thread for 200 ms or more
 - `MODS page rows 6 of 6 ready (Universal Mod Menu …)` when Universal Mod Menu serves the rows, or `Universal Mod Menu not found. The Lua bridge shows the rows when a menu serves ModOptionsMenu …` once when the bridge is the path
-- `rows added to the MODS page (Heavy SEAF Presence Everywhere).` in `HeavySeafMenu.log`, from the Lua addon, when the native megapack's Mod Options Menu takes the rows
+- `rows added to the MODS page (Allied Squad Presence).` in `HeavySeafMenu.log`, from the Lua addon, when the native megapack's Mod Options Menu takes the rows
 - `SEAF cap configured …` or `SEAF native template gated …` only while the cap differs from the game's own, `SEAF cap restored to native defaults 12/18, admission 10/18` when it is put back, and `SEAF cap given up: native defaults … put back` if a template write was refused
 
 If the table is not found, nothing is written.

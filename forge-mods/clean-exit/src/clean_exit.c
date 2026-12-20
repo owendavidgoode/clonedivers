@@ -1,5 +1,6 @@
-/* Clonedivers Clean Exit v0.3.5, game build 25480438, SDK 20.
+/* Clonedivers Clean Exit v0.3.6, game build 25480438, SDK 20.
  *
+ * SceneGraph transforms isolate invalid links without editing the worker-shared topology.
  * Short Bink streams fall back to native direct IO on alignment underflow.
  * The renderer shutdown poll may wake only verified, runnable shared work.
  * 1. Stingray Bikeshed Task Pool Guard & Bounds Validator (HF_EVENT_GAME_LOADED):
@@ -22,6 +23,7 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+#include <xmmintrin.h>
 
 #define TEARDOWN_FAULT_RVA 0x626296u
 #define LOOP_STOPPED_MS 150u
@@ -67,6 +69,7 @@ static int (*originalPcall)(lua_State*, int, int, int);
 
 static volatile LONGLONG lastTickMs, quitMs, wmCloseMs, wmCloseTickSnap, tickCount, stallSampledTick = -1;
 static volatile LONG lastState, gameThread, gameThreadHooked, enabled, wrapped, crashPassed, shownCount, windowClosed, ownedPopupsOpen, inplayFaultPending, hookCount;
+static atomic_int renderCloseActive;
 static HWND volatile shownWindows[MAX_SHOWN_WINDOWS];
 static volatile LONG incompleteWindowHistory;
 static DWORD hookedThreads[MAX_HOOKED_THREADS];
@@ -208,6 +211,7 @@ static BOOL AllShownWindowsDestroyed(void)
 
 static BOOL IsCleanExitQuitting(void)
 {
+    if (renderCloseActive) return TRUE;
     if (InterlockedCompareExchange64(&quitMs, 0, 0) != 0) return TRUE;
     if (InterlockedCompareExchange64(&wmCloseMs, 0, 0) != 0) return TRUE;
     if (InterlockedCompareExchange(&windowClosed, 0, 0) != 0) return TRUE;
@@ -216,6 +220,39 @@ static BOOL IsCleanExitQuitting(void)
 
 /* ---- Stingray Bikeshed / TaskManager Detours (Build 25480438) --------------------------------------------------- */
 
+static int IsReadableSpan(uintptr_t start, size_t bytes)
+{
+    return BikeshedIsReadableSpan(start, bytes);
+}
+
+static int IsWritableSpan(uintptr_t start, size_t bytes)
+{
+    if (start < 0x10000u || !bytes || bytes > UINTPTR_MAX - start) return 0;
+    DWORD saved_err = GetLastError();
+    uintptr_t end = start + bytes;
+    int ok = 1;
+    while (start < end) {
+        MEMORY_BASIC_INFORMATION mbi;
+        if (VirtualQuery((const void*)start, &mbi, sizeof(mbi)) != sizeof(mbi) ||
+            mbi.State != MEM_COMMIT || (mbi.Protect & PAGE_GUARD) ||
+            !(mbi.Protect & (PAGE_READWRITE | PAGE_WRITECOPY |
+                             PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) {
+            ok = 0;
+            break;
+        }
+        uintptr_t next = (uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+        if (next <= start) {
+            ok = 0;
+            break;
+        }
+        start = next;
+    }
+    SetLastError(saved_err);
+    return ok;
+}
+
+/* Identity hint for engine hook paths only, where the native call is about to
+ * use the same manager. Nothing is woken without ReadVerifiedActiveShed. */
 static inline void* ReadTaskManagerForShed(const void* shed)
 {
     uintptr_t cell = g_tm_singleton_addr;
@@ -232,43 +269,561 @@ static const uint8_t kSafeDrainChannels[4] = {10u,0u,1u,2u};
 
 static int ReadyChannelHasWork(const void *shed, uint8_t channel, uint32_t cap)
 {
+    if (!shed || !IsReadableSpan((uintptr_t)shed, 0x150u)) return 0;
     uintptr_t heads=*(const uintptr_t*)((uintptr_t)shed+0x140u);
     uintptr_t end=*(const uintptr_t*)((uintptr_t)shed+0x148u);
     uintptr_t offset=(uintptr_t)channel<<6;
-    if (!heads || end<=heads || end-heads<offset+sizeof(uint32_t)) return 0;
+    if (!heads || end<=heads || end-heads<offset+sizeof(uint32_t) ||
+        !IsReadableSpan(heads+offset, sizeof(uint32_t))) return 0;
     uint32_t slot=*(volatile const uint32_t*)(heads+offset) & BIKESHED_TASK_INDEX_MASK;
     return slot && slot<=cap;
 }
+
+/* Copy and verify the singleton -> tm -> shed -> ready_heads chain via
+ * ReadProcessMemory so concurrent teardown unmapping never faults. */
+static int ReadVerifiedActiveShed(void *expected_tm, void **out_shed, uint32_t *out_cap, uint32_t *out_free_slot)
+{
+    if (!expected_tm || !g_tm_singleton_addr) return 0;
+    DWORD saved_err = GetLastError();
+    HANDLE proc = GetCurrentProcess();
+    uintptr_t singleton_tm = 0, check_tm = 0, shed = 0, check_shed = 0;
+    int32_t active = 0;
+    uintptr_t header[0x170u / sizeof(uintptr_t)];
+    uint32_t cap = 0;
+    if (!ReadProcessMemory(proc, (const void *)g_tm_singleton_addr, &singleton_tm, sizeof(singleton_tm), NULL) ||
+        singleton_tm != (uintptr_t)expected_tm ||
+        !ReadProcessMemory(proc, (const void *)(singleton_tm + 0xF4u), &active, sizeof(active), NULL) ||
+        active <= 0 ||
+        !ReadProcessMemory(proc, (const void *)(singleton_tm + 0xF8u), &shed, sizeof(shed), NULL) ||
+        !shed ||
+        !ReadProcessMemory(proc, (const void *)shed, header, sizeof(header), NULL) ||
+        !BikeshedValidateAndGetMaxTasks(header, &cap, NULL)) {
+        SetLastError(saved_err);
+        return 0;
+    }
+    uintptr_t heads = header[0x140u / sizeof(uintptr_t)];
+    uintptr_t end   = header[0x148u / sizeof(uintptr_t)];
+    int has_work = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        uintptr_t off = (uintptr_t)kSafeDrainChannels[i] << 6;
+        uint32_t raw_head = 0;
+        if (!heads || end <= heads || end - heads < off + sizeof(uint32_t) ||
+            !ReadProcessMemory(proc, (const void *)(heads + off), &raw_head, sizeof(raw_head), NULL)) {
+            SetLastError(saved_err);
+            return 0;
+        }
+        uint32_t slot = raw_head & BIKESHED_TASK_INDEX_MASK;
+        if (slot && slot <= cap) {
+            has_work = 1;
+            break;
+        }
+    }
+    if (!has_work ||
+        !ReadProcessMemory(proc, (const void *)g_tm_singleton_addr, &check_tm, sizeof(check_tm), NULL) ||
+        check_tm != singleton_tm ||
+        !ReadProcessMemory(proc, (const void *)(singleton_tm + 0xF8u), &check_shed, sizeof(check_shed), NULL) ||
+        check_shed != shed ||
+        !ReadProcessMemory(proc, (const void *)(singleton_tm + 0xF4u), &active, sizeof(active), NULL) ||
+        active <= 0) {
+        SetLastError(saved_err);
+        return 0;
+    }
+    if (out_shed) *out_shed = (void *)shed;
+    if (out_cap)  *out_cap  = cap;
+    if (out_free_slot) *out_free_slot = (uint32_t)header[0x40u / sizeof(uintptr_t)] & BIKESHED_TASK_INDEX_MASK;
+    SetLastError(saved_err);
+    return 1;
+}
+
+/* High 32 bits: render wait generation (odd = active RenderWait, even = idle);
+ * low 32 bits: reserved wakes for that generation. Atomic 64-bit CAS prevents
+ * delayed refunds from an earlier generation ever decrementing a newer wait. */
+static _Atomic uint64_t g_render_wake_state;
+static _Atomic(void*) g_render_device; /* identity only, never dereferenced */
 
 /* A failed allocation is not the only way to strand runnable work.
  * A thread can already be polling completion when the final task is
  * readied. Only inside an engine call, on the matching active manager,
  * give its own workers a bounded nudge. Never execute a job from a wait
- * predicate or the watchdog, signal a fence, or manufacture completion. */
-static int WakeStalledWorkers(void *shed, uint32_t cap, int shutdown_poll)
+ * predicate or the watchdog, signal a fence, or manufacture completion.
+ * Cheap checks run first: engine hooks call this on hot paths. The render
+ * poll passes its manager, wait generation and device, and reads the shed
+ * only through ReadVerifiedActiveShed copies. */
+static int WakeStalledWorkers(void *shed, uint32_t cap, int shutdown_poll,
+                              void *expected_tm, uint32_t expected_gen, void *expected_device)
 {
-    if (!g_fn_wake_workers || !g_tm_singleton_addr ||
-        (shutdown_poll ? lastState!=HF_STATE_SHIP :
-         (lastState!=HF_STATE_MISSION && lastState!=HF_STATE_PREPARE_SHIP))) return 0;
-    void *tm=ReadTaskManagerForShed(shed);
-    if (!tm) return 0;
+    if (!g_fn_wake_workers || !g_tm_singleton_addr || !shed ||
+        (shutdown_poll ? !renderCloseActive :
+         (renderCloseActive || (lastState!=HF_STATE_MISSION && lastState!=HF_STATE_PREPARE_SHIP)))) return 0;
     LONGLONG now=(LONGLONG)GetTickCount64(), last=lastTickMs, previous=g_last_pressure_wake;
-    if (now-previous<50 || ((!last || now-last<250) && !g_pool_waiters &&
-        (*(volatile const uint32_t*)((uintptr_t)shed+0x40u)&BIKESHED_TASK_INDEX_MASK))) return 0;
-    for (unsigned i=0; i<4; ++i) {
-        if (!ReadyChannelHasWork(shed,kSafeDrainChannels[i],cap)) continue;
-        if (ReadTaskManagerForShed(shed)!=tm || *(volatile int32_t*)((uintptr_t)tm+0xF4u)<=0 ||
-            InterlockedCompareExchange64(&g_last_pressure_wake,now,previous)!=previous) return 0;
-        if (ReadTaskManagerForShed(shed)==tm && *(volatile int32_t*)((uintptr_t)tm+0xF4u)>0) {
-            DWORD error=GetLastError();
-            g_fn_wake_workers(tm);
-            InterlockedIncrement(&g_pressure_wakes);
-            SetLastError(error);
-            return 1;
+    if (now-previous<50) return 0;
+    int main_ticking = (!last || now-last<250) && !g_pool_waiters;
+    /* An engine hook caller's shed is in use by the native call. */
+    if (!shutdown_poll && main_ticking &&
+        (*(volatile const uint32_t*)((uintptr_t)shed+0x40u)&BIKESHED_TASK_INDEX_MASK)) return 0;
+    void *tm = expected_tm ? expected_tm : ReadTaskManagerForShed(shed);
+    if (!tm) return 0;
+    void *verified_shed = NULL;
+    uint32_t verified_cap = 0, free_slot = 0;
+    if (!ReadVerifiedActiveShed(tm, &verified_shed, &verified_cap, &free_slot) ||
+        verified_shed != shed || verified_cap != cap) return 0;
+    if (main_ticking && free_slot) return 0;
+    if (InterlockedCompareExchange64(&g_last_pressure_wake,now,previous)!=previous) return 0;
+    if (!ReadVerifiedActiveShed(tm, &verified_shed, &verified_cap, NULL) || verified_shed != shed) return 0;
+    if (expected_gen && ((uint32_t)(atomic_load(&g_render_wake_state) >> 32) != expected_gen ||
+                         g_render_device != expected_device)) return 0;
+    DWORD error=GetLastError();
+    unsigned int csr=_mm_getcsr();
+    g_fn_wake_workers(tm);
+    InterlockedIncrement(&g_pressure_wakes);
+    _mm_setcsr(csr);
+    SetLastError(error);
+    return 1;
+}
+
+/* +5B546B passes SceneGraph + 0x10. TransformNode reads the 0x30-byte prefix;
+ * TransformBatch (+596F80) also reads +0x40/+0x48 (dirty BitArray) and clears
+ * it on exit (+1A4370) even when count == 0. */
+#define SCENE_NODE_LIMIT        4096u
+#define SCENE_MATRIX_BYTES      64u
+#define SCENE_MAX_ANCESTRY_HOPS 128u
+#define SCENE_MAX_DIRTY_BITS    65536u
+typedef struct SceneEntry { uint16_t type, parent; } SceneEntry;
+typedef struct SceneGraphCore {
+    uint32_t count, pad;
+    uintptr_t linked, local, world, previous;
+    const SceneEntry *topology;
+} SceneGraphCore;
+typedef struct SceneBitArray {
+    uint32_t *words;
+    uint32_t  num_bits, pad0C;
+    uintptr_t allocator;
+} SceneBitArray;
+typedef struct SceneGraphBatchCore {
+    SceneGraphCore base;
+    uintptr_t      extra30, extra38;
+    uint32_t      *dirty_words;
+    uint32_t       dirty_num_bits, dirty_pad;
+} SceneGraphBatchCore;
+typedef struct SceneBlendPose {
+    uint32_t  count, pad;
+    uintptr_t quats;
+    uintptr_t trans;
+    uintptr_t scales;
+} SceneBlendPose;
+HF_ASSERT_SIZE(SceneEntry, 4);
+HF_ASSERT_OFFSET(SceneGraphCore, linked, 0x08);
+HF_ASSERT_OFFSET(SceneGraphCore, local, 0x10);
+HF_ASSERT_OFFSET(SceneGraphCore, topology, 0x28);
+HF_ASSERT_SIZE(SceneGraphCore, 0x30);
+HF_ASSERT_SIZE(SceneBitArray, 0x18);
+HF_ASSERT_OFFSET(SceneGraphBatchCore, dirty_words, 0x40);
+HF_ASSERT_OFFSET(SceneGraphBatchCore, dirty_num_bits, 0x48);
+HF_ASSERT_SIZE(SceneGraphBatchCore, 0x50);
+HF_ASSERT_SIZE(SceneBlendPose, 0x20);
+typedef float *(__fastcall *SceneTransformFn)(float*, const void*, uint32_t, const int32_t*, const void*);
+typedef void (__fastcall *SceneBatchFn)(void*, const void*, const SceneEntry*, float*, void*);
+static SceneTransformFn g_orig_scene_transform;
+static SceneBatchFn g_orig_scene_batch;
+
+#define UNIT_VTABLE_RVA       0x1676D80u
+#define UNIT_INLINE_SG_OFFSET 0x70u
+#define UNIT_WORLD_OFFSET     0x88u
+#define UNIT_PARENT_OFFSET    0x1D0u
+
+/* Workers publish a single coherent sample. Leave formatting, file IO and
+ * host callbacks to Tick, even for a swarm of identical broken links. */
+enum SceneRepair { SCENE_IDENTITY = 1, SCENE_INTERNAL, SCENE_EXTERNAL, SCENE_DETACH, SCENE_UNKNOWN };
+static atomic_uint g_scene_repairs;
+static _Atomic uint64_t g_scene_sample;
+_Static_assert(ATOMIC_LLONG_LOCK_FREE == 2 && ATOMIC_INT_LOCK_FREE == 2, "worker diagnostics require lock-free atomics");
+
+static void NoteSceneRepair(uint32_t node, uint16_t parent, enum SceneRepair action)
+{
+    unsigned n = atomic_fetch_add_explicit(&g_scene_repairs, 1, memory_order_relaxed) + 1;
+    if (n <= 8 || !(n & (n - 1)))
+        atomic_store(&g_scene_sample, ((uint64_t)node << 32) | ((uint32_t)action << 16) | parent);
+}
+
+static void LogSceneRepair(void)
+{
+    if (!atomic_load_explicit(&g_scene_sample, memory_order_relaxed)) return;
+    uint64_t sample = atomic_exchange(&g_scene_sample, 0);
+    if (!sample) return;
+    static const char *const actions[] = {
+        "", "invalid_input_identity", "internal_to_local", "external_to_parent_root",
+        "external_to_local", "unknown_to_local"
+    };
+    char msg[160];
+    snprintf(msg, sizeof(msg), "SCENEGRAPH_BOUNDS_GUARD: total=%u node=%u parent=0x%04X action=%s",
+             atomic_load(&g_scene_repairs), (unsigned)(sample >> 32), (unsigned)(sample & 0xffffu),
+             actions[(sample >> 16) & 0xffffu]);
+    LogBoth(msg);
+}
+
+/* Require a verified inline Unit + matching parent Unit (vtable +0x1676D80,
+ * parent->world == linked) when core_addr belongs to an inline Unit. Check the
+ * Unit vtable FIRST so a confirmed Unit with an inaccessible/split +0x1D0
+ * parent field detaches locally (0u) rather than falling through as standalone.
+ * Legitimate standalone non-Unit graphs retain indexed external bounds up to
+ * SCENE_NODE_LIMIT (4096u), while caller IsReadableSpan checks prove exact
+ * matrix span readability and still reject 0xFFFF. */
+static uint32_t ResolveExternalNodeLimit(const void *core_addr, uintptr_t linked)
+{
+    if (!linked) return 0u;
+    if (exeBase && core_addr && (uintptr_t)core_addr >= 0x10000u + UNIT_INLINE_SG_OFFSET) {
+        uintptr_t unit = (uintptr_t)core_addr - UNIT_INLINE_SG_OFFSET;
+        uintptr_t vtable = exeBase + UNIT_VTABLE_RVA;
+        if (IsReadableSpan(unit, sizeof(uintptr_t)) && *(const uintptr_t *)unit == vtable) {
+            if (!IsReadableSpan(unit, UNIT_PARENT_OFFSET + sizeof(uintptr_t))) return 0u;
+            uintptr_t parent = *(const uintptr_t *)(unit + UNIT_PARENT_OFFSET);
+            if (!IsReadableSpan(parent, UNIT_WORLD_OFFSET + sizeof(uintptr_t)) ||
+                *(const uintptr_t *)parent != vtable ||
+                *(const uintptr_t *)(parent + UNIT_WORLD_OFFSET) != linked) return 0u;
+            uint32_t parent_nodes = *(const uint32_t *)(parent + UNIT_INLINE_SG_OFFSET);
+            return (parent_nodes > 0u && parent_nodes <= SCENE_NODE_LIMIT) ? parent_nodes : 0u;
         }
-        return 0;
+    }
+    return IsReadableSpan(linked, SCENE_MATRIX_BYTES) ? SCENE_NODE_LIMIT : 0u;
+}
+
+/* Walk an internal type==1 chain for up to max_hops edges, rejecting OOB
+ * indices, cycles (via tortoise-hare + start revisit), >max_hops chains,
+ * and unknown terminal types. O(1) stack space. */
+static int SceneInternalChainSafe(const SceneEntry *topo, uint32_t count, uint32_t start,
+                                  uint32_t first_parent, unsigned max_hops)
+{
+    if (!max_hops || first_parent >= count || first_parent == start) return 0;
+    uint32_t cur = first_parent;
+    int advance_slow = 0;
+    uint32_t slow = start;
+    for (unsigned hops = 1; hops <= max_hops; ++hops) {
+        if (cur >= count || cur == start) return 0;
+        SceneEntry entry = topo[cur];
+        if (entry.type != 1) return entry.type <= 2;
+        if (hops == max_hops || entry.parent >= count || entry.parent == cur) return 0;
+        cur = entry.parent;
+        if (advance_slow) {
+            SceneEntry se = topo[slow];
+            if (se.type == 1 && se.parent < count) slow = se.parent;
+        }
+        advance_slow = !advance_slow;
+        if (cur == slow) return 0;
     }
     return 0;
+}
+
+static int SceneBlendIndexValid(const SceneBlendPose *bp, int has_bp, int32_t idx)
+{
+    if (idx == 0 || idx == -1) return 1;
+    if (!has_bp || idx < 0) return 0;
+    uint32_t u = (uint32_t)idx;
+    if (bp->count == 0u || bp->count > SCENE_NODE_LIMIT || u >= bp->count) return 0;
+    size_t need = (size_t)u + 1u;
+    return bp->quats != 0u && bp->trans != 0u && bp->scales != 0u &&
+           IsReadableSpan(bp->quats, need * 16u) &&
+           IsReadableSpan(bp->trans, need * 12u) &&
+           IsReadableSpan(bp->scales, need * 12u);
+}
+
+typedef struct SceneNodeScratch {
+    _Alignas(16) uint8_t local_sg[0x60];
+    SceneEntry topo[SCENE_NODE_LIMIT];
+    int32_t remap[SCENE_NODE_LIMIT];
+    SceneBlendPose bp;
+    const void *orig_core;
+    const void *blend; /* &bp when the caller's pose header was readable, else NULL */
+    struct SceneNodeScratch *prev;
+    uint32_t count;
+    int busy;
+} SceneNodeScratch;
+
+static _Thread_local SceneNodeScratch g_tls_node_scratch;
+static _Thread_local SceneNodeScratch *g_tls_active_scratch;
+static _Thread_local SceneEntry g_tls_batch_topo[SCENE_NODE_LIMIT];
+static _Thread_local int g_tls_batch_busy;
+
+static float *__fastcall Detour_SceneGraph_TransformNode(float *out, const void *core, uint32_t node,
+                                                          const int32_t *remap, const void *blend)
+{
+    /* Fast O(1) pass-through for native recursion (+5B36AB) on active TLS or nested heap snapshots. */
+    const void *owner_core = core;
+    for (SceneNodeScratch *act = g_tls_active_scratch; act != NULL; act = act->prev) {
+        if (core == (const void *)act->local_sg) {
+            if (remap == act->remap && blend == act->blend) {
+                if (!out || node >= act->count) return out;
+                return g_orig_scene_transform(out, core, node, remap, blend);
+            }
+            owner_core = act->orig_core;
+            break;
+        }
+    }
+
+    DWORD error = GetLastError();
+    if (!out || !IsWritableSpan((uintptr_t)out, SCENE_MATRIX_BYTES)) {
+        SetLastError(error);
+        NoteSceneRepair(node, 0, SCENE_IDENTITY);
+        return out;
+    }
+    if (!core || !remap || !IsReadableSpan((uintptr_t)core, sizeof(SceneGraphCore))) {
+        static const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+        memcpy(out, identity, sizeof(identity));
+        SetLastError(error);
+        NoteSceneRepair(node, 0, SCENE_IDENTITY);
+        return out;
+    }
+
+    SceneGraphCore snap;
+    memcpy(&snap, core, sizeof(snap));
+    uint32_t count = snap.count;
+    if (!count || count > SCENE_NODE_LIMIT || node >= count || !snap.local || !snap.topology ||
+        !IsReadableSpan((uintptr_t)snap.topology, (size_t)count * sizeof(SceneEntry)) ||
+        !IsReadableSpan((uintptr_t)remap, (size_t)count * sizeof(int32_t)) ||
+        !IsReadableSpan(snap.local, (size_t)count * SCENE_MATRIX_BYTES)) {
+        static const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+        memcpy(out, identity, sizeof(identity));
+        SetLastError(error);
+        NoteSceneRepair(node, 0, SCENE_IDENTITY);
+        return out;
+    }
+
+    SceneNodeScratch *scratch = NULL;
+    int heap_owned = 0;
+    if (!g_tls_node_scratch.busy) {
+        scratch = &g_tls_node_scratch;
+        scratch->busy = 1;
+    } else {
+        scratch = (SceneNodeScratch *)HeapAlloc(GetProcessHeap(), 0, sizeof(SceneNodeScratch));
+        if (!scratch) {
+            static const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+            memcpy(out, identity, sizeof(identity));
+            SetLastError(error);
+            NoteSceneRepair(node, 0, SCENE_IDENTITY);
+            return out;
+        }
+        scratch->busy = 1;
+        heap_owned = 1;
+    }
+
+    /* Snapshot topology and remap once so concurrent worker mutations cannot
+     * invalidate our bounds/depth/cycle/blend proof before recursion finishes. */
+    memcpy(scratch->topo, snap.topology, (size_t)count * sizeof(SceneEntry));
+    memcpy(scratch->remap, remap, (size_t)count * sizeof(int32_t));
+    scratch->count = count;
+    scratch->orig_core = owner_core;
+    /* +5B3170 reads only blend+0x08/+0x10/+0x18. Native gets the private copy. */
+    int has_bp = blend && IsReadableSpan((uintptr_t)blend, sizeof(SceneBlendPose));
+    if (has_bp) memcpy(&scratch->bp, blend, sizeof(scratch->bp));
+    else memset(&scratch->bp, 0, sizeof(scratch->bp));
+    scratch->blend = has_bp ? (const void *)&scratch->bp : NULL;
+
+    uint32_t cur = node;
+    for (unsigned hops = 0; hops <= SCENE_MAX_ANCESTRY_HOPS; ++hops) {
+        int32_t r_idx = scratch->remap[cur];
+        if (!SceneBlendIndexValid(&scratch->bp, has_bp, r_idx)) {
+            scratch->remap[cur] = -1;
+            NoteSceneRepair(cur, (uint16_t)(uint32_t)r_idx, SCENE_INTERNAL);
+        }
+        SceneEntry e = scratch->topo[cur];
+        if (e.type == 0) {
+            break;
+        } else if (e.type == 2) {
+            uint32_t limit = ResolveExternalNodeLimit(owner_core, snap.linked);
+            if (e.parent < limit &&
+                IsReadableSpan(snap.linked, (e.parent + 1u) * SCENE_MATRIX_BYTES)) {
+                break;
+            }
+            int root_ok = limit > 0u && IsReadableSpan(snap.linked, SCENE_MATRIX_BYTES);
+            scratch->topo[cur] = (SceneEntry){root_ok ? 2u : 0u, 0u};
+            NoteSceneRepair(cur, e.parent, root_ok ? SCENE_EXTERNAL : SCENE_DETACH);
+            break;
+        } else if (e.type == 1) {
+            unsigned rem = SCENE_MAX_ANCESTRY_HOPS - hops;
+            if (!rem || e.parent >= count || e.parent == cur ||
+                (e.parent > cur && !SceneInternalChainSafe(scratch->topo, count, cur, e.parent, rem))) {
+                scratch->topo[cur] = (SceneEntry){0u, 0u};
+                NoteSceneRepair(cur, e.parent, SCENE_INTERNAL);
+                break;
+            }
+            cur = e.parent;
+        } else {
+            scratch->topo[cur] = (SceneEntry){0u, 0u};
+            NoteSceneRepair(cur, e.parent, SCENE_UNKNOWN);
+            break;
+        }
+    }
+
+    memset(scratch->local_sg, 0, sizeof(scratch->local_sg));
+    snap.topology = scratch->topo;
+    memcpy(scratch->local_sg, &snap, sizeof(snap));
+    scratch->prev = g_tls_active_scratch;
+    g_tls_active_scratch = scratch;
+    SetLastError(error);
+    float *res = g_orig_scene_transform(out, scratch->local_sg, node, scratch->remap, scratch->blend);
+    DWORD post_err = GetLastError();
+    unsigned int post_csr = _mm_getcsr();
+    g_tls_active_scratch = scratch->prev;
+    if (heap_owned) HeapFree(GetProcessHeap(), 0, scratch);
+    else scratch->busy = 0;
+    _mm_setcsr(post_csr);
+    SetLastError(post_err);
+    return res;
+}
+
+static void *ValidateSceneBatchListener(void *listener, uint32_t count)
+{
+    if (!listener || !IsWritableSpan((uintptr_t)listener, 0x10u)) return NULL;
+    if (!count) return listener;
+    uint32_t num_bits = *(const uint32_t *)((uintptr_t)listener + 0x08u);
+    uintptr_t words = *(const uintptr_t *)listener;
+    if (num_bits > count) {
+        uint32_t dst_words = num_bits >> 5;
+        uint32_t src_words = (count >> 5) + 1u;
+        uint32_t or_words = dst_words < src_words ? dst_words : src_words;
+        if (or_words == 0u || (words != 0u && IsWritableSpan(words, (size_t)or_words * sizeof(uint32_t))))
+            return listener;
+        return NULL;
+    }
+    if (!IsWritableSpan((uintptr_t)listener, sizeof(SceneBitArray))) return NULL;
+    SceneBitArray ba;
+    memcpy(&ba, listener, sizeof(ba));
+    uint32_t old_words = ba.num_bits >> 5;
+    if (old_words > 0u && (!ba.words || !IsWritableSpan((uintptr_t)ba.words, (size_t)old_words * sizeof(uint32_t))))
+        return NULL;
+    if (!ba.allocator || !IsReadableSpan(ba.allocator, sizeof(uintptr_t))) return NULL;
+    uintptr_t vtbl = *(const uintptr_t *)ba.allocator;
+    if (!IsReadableSpan(vtbl, 0x48u)) return NULL;
+    return listener;
+}
+
+/* Companion batch evaluator (+596F80 -> +5970C8..+597EB8): snapshots the full
+ * 0x50-byte core header (preventing live count/linked TOCTOU races), validates
+ * writable dirty BitArray (+0x40/+0x48) and optional listener BitArray, marks
+ * repaired nodes dirty so native recomputes worlds[i] and descendants, and
+ * delegates &local_sg + safe_topo. */
+static void __fastcall Detour_SceneGraph_TransformBatch(void *core, const void *locals, const SceneEntry *topo,
+                                                        float *worlds, void *listener)
+{
+    DWORD error = GetLastError();
+    if (!core || !IsReadableSpan((uintptr_t)core, sizeof(SceneGraphBatchCore))) {
+        SetLastError(error);
+        NoteSceneRepair(0, 0, SCENE_IDENTITY);
+        return;
+    }
+    _Alignas(16) SceneGraphBatchCore local_sg;
+    memcpy(&local_sg, core, sizeof(local_sg));
+    uint32_t count = local_sg.base.count;
+    uint32_t clear_words = local_sg.dirty_num_bits >> 5;
+    uint32_t need_words = count ? ((count >> 5) + 1u) : 0u;
+    uint32_t dirty_span_words = clear_words > need_words ? clear_words : need_words;
+    int dirty_ok = (local_sg.dirty_num_bits <= SCENE_MAX_DIRTY_BITS) &&
+                   (clear_words >= need_words) &&
+                   (dirty_span_words == 0u ||
+                    (local_sg.dirty_words != NULL &&
+                     IsWritableSpan((uintptr_t)local_sg.dirty_words,
+                                    (size_t)dirty_span_words * sizeof(uint32_t))));
+
+    void *safe_listener = ValidateSceneBatchListener(listener, count);
+    if (listener && !safe_listener) NoteSceneRepair(0, 0, SCENE_IDENTITY);
+
+    if (!count) {
+        if (!dirty_ok) {
+            SetLastError(error);
+            NoteSceneRepair(0, 0, SCENE_IDENTITY);
+            return;
+        }
+        SetLastError(error);
+        g_orig_scene_batch(&local_sg, locals, topo, worlds, safe_listener);
+        return;
+    }
+    if (count > SCENE_NODE_LIMIT || !dirty_ok || !locals || !topo || !worlds ||
+        !IsWritableSpan((uintptr_t)worlds, (size_t)count * SCENE_MATRIX_BYTES) ||
+        !IsReadableSpan((uintptr_t)topo, (size_t)count * sizeof(SceneEntry)) ||
+        !IsReadableSpan((uintptr_t)locals, (size_t)count * SCENE_MATRIX_BYTES)) {
+        if (worlds && count <= SCENE_NODE_LIMIT &&
+            IsWritableSpan((uintptr_t)worlds, (size_t)count * SCENE_MATRIX_BYTES)) {
+            static const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+            for (uint32_t i = 0; i < count; ++i)
+                memcpy(worlds + (size_t)i * 16u, identity, sizeof(identity));
+        }
+        SetLastError(error);
+        NoteSceneRepair(0, 0, SCENE_IDENTITY);
+        return;
+    }
+
+    SceneEntry *safe_topo = NULL;
+    int heap_owned = 0;
+    if (!g_tls_batch_busy) {
+        safe_topo = g_tls_batch_topo;
+        g_tls_batch_busy = 1;
+    } else {
+        safe_topo = (SceneEntry *)HeapAlloc(GetProcessHeap(), 0, SCENE_NODE_LIMIT * sizeof(SceneEntry));
+        if (!safe_topo) {
+            static const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+            for (uint32_t i = 0; i < count; ++i)
+                memcpy(worlds + (size_t)i * 16u, identity, sizeof(identity));
+            SetLastError(error);
+            NoteSceneRepair(0, 0, SCENE_IDENTITY);
+            return;
+        }
+        heap_owned = 1;
+    }
+
+    memcpy(safe_topo, topo, (size_t)count * sizeof(SceneEntry));
+    if (count < SCENE_NODE_LIMIT)
+        memset(safe_topo + count, 0, (size_t)(SCENE_NODE_LIMIT - count) * sizeof(SceneEntry));
+
+    int has_ext = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (safe_topo[i].type == 2) { has_ext = 1; break; }
+    }
+    uint32_t limit = has_ext ? ResolveExternalNodeLimit(core, local_sg.base.linked) : 0u;
+    int root_ok = has_ext && limit > 0u && IsReadableSpan(local_sg.base.linked, SCENE_MATRIX_BYTES);
+    uint32_t verified_readable_ext = 0u;
+
+    for (uint32_t i = 0; i < count; ++i) {
+        SceneEntry e = safe_topo[i];
+        int repaired = 0;
+        if (e.type == 0) {
+            continue;
+        } else if (e.type == 1) {
+            if (e.parent >= i || !SceneInternalChainSafe(safe_topo, count, i, e.parent, SCENE_MAX_ANCESTRY_HOPS)) {
+                safe_topo[i] = (SceneEntry){0u, 0u};
+                NoteSceneRepair(i, e.parent, SCENE_INTERNAL);
+                repaired = 1;
+            }
+        } else if (e.type == 2) {
+            uint32_t need = (uint32_t)e.parent + 1u;
+            int span_ok = (e.parent < limit) &&
+                          (need <= verified_readable_ext ||
+                           IsReadableSpan(local_sg.base.linked, (size_t)need * SCENE_MATRIX_BYTES));
+            if (span_ok) {
+                if (need > verified_readable_ext) verified_readable_ext = need;
+            } else {
+                safe_topo[i] = (SceneEntry){root_ok ? 2u : 0u, 0u};
+                NoteSceneRepair(i, e.parent, root_ok ? SCENE_EXTERNAL : SCENE_DETACH);
+                repaired = 1;
+            }
+        } else {
+            safe_topo[i] = (SceneEntry){0u, 0u};
+            NoteSceneRepair(i, e.parent, SCENE_UNKNOWN);
+            repaired = 1;
+        }
+        if (repaired) {
+            local_sg.dirty_words[(i + 1u) >> 5] |= 1u << ((i + 1u) & 31u);
+            local_sg.dirty_words[0] |= 1u;
+        }
+    }
+
+    local_sg.base.topology = safe_topo;
+    SetLastError(error);
+    g_orig_scene_batch(&local_sg, locals, safe_topo, worlds, safe_listener);
+    DWORD post_err = GetLastError();
+    unsigned int post_csr = _mm_getcsr();
+    if (heap_owned) HeapFree(GetProcessHeap(), 0, safe_topo);
+    else g_tls_batch_busy = 0;
+    _mm_setcsr(post_csr);
+    SetLastError(post_err);
 }
 
 /* Bink calls SetInfo with either an allocation or the (NULL,0) direct
@@ -291,52 +846,94 @@ static void __fastcall Detour_BinkSetInfo(void *io, void *buffer, uint64_t bytes
     }
     g_orig_bink_set_info(io, NULL, 0, file_bytes, simulate);
     DWORD error = GetLastError();
+    unsigned int csr = _mm_getcsr();
     if (InterlockedIncrement(&g_bink_direct_reads) <= 4) {
         char msg[176];
         snprintf(msg, sizeof(msg), "BINK_IO_GUARD: direct=1 file_bytes=%llu allocation=%llu alignment_gap=%llu",
                  (unsigned long long)file_bytes, (unsigned long long)bytes, (unsigned long long)padding);
         LogBoth(msg);
     }
+    _mm_setcsr(csr);
     SetLastError(error);
 }
 
-/* The caller at +FBF3D submits a shutdown barrier on the game thread.
- * On the consumer side, opcode 0x10 drains device jobs at +10BB30
- * before setting the event. Only wake shared workers after a matching
- * native poll has released its queue lock. Never synthesize completion. */
-#define RENDER_CLOSE_RETURN 0xFBF42u
-#define RENDER_POLL_RETURN  0x10BB9Au
-#define RENDER_WAKE_LIMIT   4u
+/* +87AD0 is reached from the application destructor after the loop ends.
+ * Its two waits bracket subsystem disposal. +FBCD0 has other callers, so
+ * its own barriers alone identify only the duration of the individual wait.
+ * +630086 is allocator residue in the raw stack scan, not a wait caller. */
+#define RENDER_APP_BEGIN_RETURN 0x87B06u
+#define RENDER_APP_END_RETURN   0x88417u
+#define RENDER_FLUSH_RETURN     0xFBE98u
+#define RENDER_CLOSE_RETURN     0xFBF42u
+#define RENDER_PUMP_RETURN      0x1060D0u
+#define RENDER_POLL_RETURN      0x10BB9Au
+#define RENDER_WAKE_LIMIT       4u
 typedef uint8_t (__fastcall *RenderWaitFn)(void*, uint32_t);
 typedef uint8_t (__fastcall *RenderPollFn)(void*, void*);
+typedef void (__fastcall *WindowPumpFn)(void*);
 static RenderWaitFn g_orig_render_wait;
 static RenderPollFn g_orig_render_poll;
-static _Atomic(void*) g_render_device; /* identity only, never dereferenced */
+static WindowPumpFn g_orig_window_pump;
+static const void *g_wait_renderer; /* game thread only, borrowed during RenderWait */
 static _Atomic ULONGLONG g_render_next;
-static atomic_uint g_render_wakes, g_render_idle_poll;
+static atomic_uint g_render_idle_poll;
+static void (*g_test_wake_refund_hook)(void);
+
+static inline uint32_t RenderWakeGen(uint64_t s)   { return (uint32_t)(s >> 32); }
+static inline uint32_t RenderWakeCount(uint64_t s) { return (uint32_t)(s & 0xFFFFFFFFu); }
+static inline uint64_t MakeRenderWakeState(uint32_t gen, uint32_t wakes)
+{
+    return ((uint64_t)gen << 32) | (uint64_t)wakes;
+}
 
 static uint8_t RenderWait(void *renderer, uint32_t ticket, uintptr_t caller)
 {
-    if (caller != exeBase + RENDER_CLOSE_RETURN || !renderer || lastState != HF_STATE_SHIP ||
-        (DWORD)gameThread != GetCurrentThreadId() || g_render_device ||
-        crashPassed || inplayFaultPending)
+    uintptr_t site = caller - exeBase;
+    int app = site == RENDER_APP_BEGIN_RETURN || site == RENDER_APP_END_RETURN;
+    int valid_renderer = renderer && IsReadableSpan((uintptr_t)renderer, 0x1238u);
+    if ((!app && site != RENDER_FLUSH_RETURN && site != RENDER_CLOSE_RETURN) ||
+        !valid_renderer || (DWORD)gameThread != GetCurrentThreadId() || g_wait_renderer ||
+        (!app && !renderCloseActive && lastState != HF_STATE_SHIP) || crashPassed || inplayFaultPending)
         return g_orig_render_wait(renderer, ticket);
 
+    int keep = app || renderCloseActive;
+    uint64_t prev_state = atomic_load(&g_render_wake_state);
+    uint32_t active_gen;
+    for (;;) {
+        active_gen = (RenderWakeGen(prev_state) + 1u) | 1u;
+        if (atomic_compare_exchange_weak(&g_render_wake_state, &prev_state,
+                                         MakeRenderWakeState(active_gen, 0u)))
+            break;
+    }
+    renderCloseActive = 1;
+    g_wait_renderer = renderer;
     ULONGLONG start = GetTickCount64();
     g_render_next = start + 250;
-    g_render_wakes = g_render_idle_poll = 0;
+    g_render_idle_poll = 0;
     g_render_device = *(void *const *)((uintptr_t)renderer + 0x1168u);
     uint8_t result = g_orig_render_wait(renderer, ticket);
     DWORD error = GetLastError();
+    unsigned int csr = _mm_getcsr();
     g_render_device = NULL;
+    g_wait_renderer = NULL;
+    renderCloseActive = keep;
+    uint64_t end_state = atomic_load(&g_render_wake_state);
+    uint32_t final_wakes = 0u;
+    for (;;) {
+        final_wakes = (RenderWakeGen(end_state) == active_gen) ? RenderWakeCount(end_state) : 0u;
+        if (atomic_compare_exchange_weak(&g_render_wake_state, &end_state,
+                                         MakeRenderWakeState(active_gen + 1u, final_wakes)))
+            break;
+    }
     ULONGLONG elapsed = GetTickCount64() - start;
     if (elapsed >= 250) {
         char msg[176];
         snprintf(msg, sizeof(msg),
-                 "RENDER_CLOSE_WAIT: ticket=%u elapsed_ms=%llu idle_poll=%u shared_wakes=%u native_result=%u",
-                 ticket, (unsigned long long)elapsed, g_render_idle_poll, g_render_wakes, (unsigned)result);
+                 "RENDER_CLOSE_WAIT: ticket=%u elapsed_ms=%llu idle_poll=%u shared_wakes=%u native_result=%u caller=+0x%X",
+                 ticket, (unsigned long long)elapsed, g_render_idle_poll, final_wakes, (unsigned)result, (unsigned)site);
         LogBoth(msg);
     }
+    _mm_setcsr(csr);
     SetLastError(error);
     return result;
 }
@@ -346,33 +943,122 @@ static uint8_t __fastcall Detour_RenderWait(void *renderer, uint32_t ticket)
     return RenderWait(renderer, ticket, (uintptr_t)__builtin_return_address(0));
 }
 
+/* Both sides of the same event share a single wake budget. Reserve and refund
+ * inside one generation-tagged 64-bit word, and copy/verify the complete
+ * singleton -> tm -> shed -> ready_heads chain via ReadProcessMemory. */
+static void WakeRenderWorkers(void *device, void *tm)
+{
+    uint64_t state = atomic_load(&g_render_wake_state);
+    uint32_t gen = RenderWakeGen(state);
+    if (!renderCloseActive || (gen & 1u) == 0u || !device || device != g_render_device || !tm ||
+        RenderWakeCount(state) >= RENDER_WAKE_LIMIT || crashPassed || inplayFaultPending ||
+        g_bikeshed_guard_installed != 1 || !g_tm_singleton_addr) return;
+
+    DWORD error = GetLastError();
+    unsigned int csr = _mm_getcsr();
+    uintptr_t singleton_tm = 0;
+    if (!ReadProcessMemory(GetCurrentProcess(), (const void *)g_tm_singleton_addr,
+                           &singleton_tm, sizeof(singleton_tm), NULL) ||
+        singleton_tm != (uintptr_t)tm) {
+        _mm_setcsr(csr);
+        SetLastError(error);
+        return;
+    }
+
+    ULONGLONG due = g_render_next, now = GetTickCount64();
+    if (now < due || !atomic_compare_exchange_strong(&g_render_next, &due, now + 50)) {
+        _mm_setcsr(csr);
+        SetLastError(error);
+        return;
+    }
+
+    state = atomic_load(&g_render_wake_state);
+    for (;;) {
+        if (RenderWakeGen(state) != gen || RenderWakeCount(state) >= RENDER_WAKE_LIMIT) {
+            _mm_setcsr(csr);
+            SetLastError(error);
+            return;
+        }
+        if (atomic_compare_exchange_weak(&g_render_wake_state, &state,
+                                         MakeRenderWakeState(gen, RenderWakeCount(state) + 1u)))
+            break;
+    }
+
+    int woke = 0;
+    void *shed = NULL;
+    uint32_t cap = 0;
+    if (RenderWakeGen(atomic_load(&g_render_wake_state)) == gen &&
+        device == g_render_device &&
+        ReadVerifiedActiveShed(tm, &shed, &cap, NULL) &&
+        WakeStalledWorkers(shed, cap, 1, tm, gen, device)) {
+        woke = 1;
+    }
+    if (!woke) {
+        if (g_test_wake_refund_hook) g_test_wake_refund_hook();
+        uint64_t cur = atomic_load(&g_render_wake_state);
+        while (RenderWakeGen(cur) == gen && RenderWakeCount(cur) > 0u) {
+            if (atomic_compare_exchange_weak(&g_render_wake_state, &cur,
+                                             MakeRenderWakeState(gen, RenderWakeCount(cur) - 1u)))
+                break;
+        }
+    }
+    _mm_setcsr(csr);
+    SetLastError(error);
+}
+
 static uint8_t RenderPoll(void *device, void *tm, uintptr_t caller)
 {
     uint8_t progressed = g_orig_render_poll(device, tm);
-    if (progressed || caller != exeBase + RENDER_POLL_RETURN || !device || device != g_render_device ||
-        g_render_wakes >= RENDER_WAKE_LIMIT || !tm || lastState != HF_STATE_SHIP ||
-        crashPassed || inplayFaultPending || g_bikeshed_guard_installed != 1 || !g_tm_singleton_addr)
-        return progressed;
-
-    if (!g_render_idle_poll) g_render_idle_poll = 1;
-    ULONGLONG due = g_render_next, now = GetTickCount64();
-    if (now < due || !atomic_compare_exchange_strong(&g_render_next, &due, now + 50))
-        return progressed;
-    DWORD error = GetLastError();
-    if (device == g_render_device && tm == *(void *volatile const *)g_tm_singleton_addr &&
-        *(volatile int32_t*)((uintptr_t)tm + 0xF4u) > 0) {
-        void *shed = *(void *const *)((uintptr_t)tm + 0xF8u);
-        uint32_t cap = 0;
-        if (BikeshedValidateAndGetMaxTasks(shed, &cap, NULL) && WakeStalledWorkers(shed, cap, 1))
-            ++g_render_wakes;
+    if (!progressed && caller == exeBase + RENDER_POLL_RETURN && device && device == g_render_device) {
+        DWORD error = GetLastError();
+        unsigned int csr = _mm_getcsr();
+        if (!g_render_idle_poll) g_render_idle_poll = 1;
+        WakeRenderWorkers(device, tm); /* +52827F already released the queue lock */
+        _mm_setcsr(csr);
+        SetLastError(error);
     }
-    SetLastError(error);
     return progressed;
 }
 
 static uint8_t __fastcall Detour_RenderPoll(void *device, void *tm)
 {
     return RenderPoll(device, tm, (uintptr_t)__builtin_return_address(0));
+}
+
+/* A consumer can stall before the device poll ever runs. The game thread
+ * pumps windows after an unsignalled 1 ms wait. Copy the renderer and owner
+ * pointers safely before handing tm to WakeRenderWorkers. */
+static void WindowPump(void *window, uintptr_t caller)
+{
+    g_orig_window_pump(window);
+    uint64_t state = atomic_load(&g_render_wake_state);
+    if (caller != exeBase + RENDER_PUMP_RETURN || !renderCloseActive ||
+        (RenderWakeGen(state) & 1u) == 0u ||
+        (DWORD)gameThread != GetCurrentThreadId() || !g_wait_renderer ||
+        !g_render_device || RenderWakeCount(state) >= RENDER_WAKE_LIMIT ||
+        crashPassed || inplayFaultPending || GetTickCount64() < g_render_next) return;
+    DWORD error = GetLastError();
+    unsigned int csr = _mm_getcsr();
+    uintptr_t renderer = (uintptr_t)g_wait_renderer;
+    void *tm = NULL;
+    void *device = NULL;
+    uintptr_t owner = 0;
+    HANDLE proc = GetCurrentProcess();
+    if (IsReadableSpan(renderer, 0x1238u) &&
+        ReadProcessMemory(proc, (const void *)(renderer + 0x1168u), &device, sizeof(device), NULL) &&
+        device == g_render_device &&
+        ReadProcessMemory(proc, (const void *)(renderer + 0x1230u), &owner, sizeof(owner), NULL) &&
+        owner != 0u && IsReadableSpan(owner, 0x88u)) {
+        (void)ReadProcessMemory(proc, (const void *)(owner + 0x80u), &tm, sizeof(tm), NULL);
+    }
+    if (tm) WakeRenderWorkers(device, tm);
+    _mm_setcsr(csr);
+    SetLastError(error);
+}
+
+static void __fastcall Detour_WindowPump(void *window)
+{
+    WindowPump(window, (uintptr_t)__builtin_return_address(0));
 }
 
 /* Remember a successful one-to-one dependency at BOTH endpoints. Reusing
@@ -402,6 +1088,7 @@ static int __fastcall Detour_Bikeshed_CreateTasks(
     }
 
     DWORD saved_err = GetLastError();
+    unsigned int saved_csr = _mm_getcsr();
     if (count == 0u || out_ids == NULL)
     {
         SetLastError(saved_err);
@@ -464,7 +1151,12 @@ static int __fastcall Detour_Bikeshed_CreateTasks(
             g_fn_wake_workers(owner);
             if (ReadTaskManagerForShed(shed)!=owner) break;
         }
+        /* Retry under the caller's FP and error state; keep what native leaves. */
+        _mm_setcsr(saved_csr);
+        SetLastError(saved_err);
         ok=g_orig_bikeshed_create(shed,count,fns,ctxs,names,out_ids);
+        saved_err=GetLastError();
+        saved_csr=_mm_getcsr();
         if (ok) break;
         if (owner && g_fn_execute_one && (elapsed>=direct_delay_ms || active<=0)) {
             /* Rotate after each attempt. A continuous stream of resource
@@ -483,7 +1175,11 @@ static int __fastcall Detour_Bikeshed_CreateTasks(
             }
             if (drained) {
                 if (ReadTaskManagerForShed(shed)!=owner) break;
+                _mm_setcsr(saved_csr);
+                SetLastError(saved_err);
                 ok=g_orig_bikeshed_create(shed,count,fns,ctxs,names,out_ids);
+                saved_err=GetLastError();
+                saved_csr=_mm_getcsr();
                 if (ok) break;
             }
         }
@@ -504,6 +1200,7 @@ static int __fastcall Detour_Bikeshed_CreateTasks(
                      (unsigned long)(GetTickCount64()-start_ms));
             LogBoth(msg);
         }
+        _mm_setcsr(saved_csr);
         SetLastError(saved_err);
         return ok;
     }
@@ -522,6 +1219,7 @@ static int __fastcall Detour_Bikeshed_CreateTasks(
                  (long)timeouts, (unsigned)count, (unsigned)spins, (unsigned)direct_drained, (unsigned long)elapsed_ms);
         LogBoth(msg);
     }
+    _mm_setcsr(saved_csr);
     SetLastError(saved_err);
     return 0;
 }
@@ -734,7 +1432,7 @@ static void __fastcall Detour_Bikeshed_ReadyTasks(void* shed, uint32_t count, co
             else InterlockedIncrement(&g_rejected_task_ids);
         }
     }
-    WakeStalledWorkers(shed,max_tasks,0);
+    WakeStalledWorkers(shed,max_tasks,0,NULL,0,NULL);
 }
 
 static uint8_t __fastcall Detour_TaskManager_IsTaskComplete(void* tm, uint32_t task_id)
@@ -750,7 +1448,7 @@ static uint8_t __fastcall Detour_TaskManager_IsTaskComplete(void* tm, uint32_t t
         return 1u;
     }
     uint8_t done=g_orig_is_task_complete(tm,task_id);
-    if (!done && ReadTaskManagerForShed(shed)==tm) WakeStalledWorkers(shed,cap,0);
+    if (!done) WakeStalledWorkers(shed,cap,0,tm,0,NULL);
     return done;
 }
 
@@ -842,10 +1540,15 @@ static void TryInstallBikeshedPoolGuard(const HfApi* hf, HfMod* mod)
         }
     }
 
-    uintptr_t tm_ptr = *(const uintptr_t*)g_tm_singleton_addr;
-    void* shed = tm_ptr ? *(void* const*)(tm_ptr + 0xF8u) : NULL;
+    /* Off-hook diagnostic: copy the chain so an unmapped pointer cannot fault. */
+    HANDLE proc = GetCurrentProcess();
+    uintptr_t tm_ptr = 0u, shed_ptr = 0u;
+    uintptr_t header[0x170u / sizeof(uintptr_t)];
     uint32_t initial_max_tasks = 0u;
-    (void)BikeshedValidateAndGetMaxTasks(shed, &initial_max_tasks, NULL);
+    if (!ReadProcessMemory(proc, (const void*)g_tm_singleton_addr, &tm_ptr, sizeof(tm_ptr), NULL)) tm_ptr = 0u;
+    if (tm_ptr && ReadProcessMemory(proc, (const void*)(tm_ptr + 0xF8u), &shed_ptr, sizeof(shed_ptr), NULL) && shed_ptr &&
+        ReadProcessMemory(proc, (const void*)shed_ptr, header, sizeof(header), NULL))
+        (void)BikeshedValidateAndGetMaxTasks(header, &initial_max_tasks, NULL);
     InterlockedExchange(&g_bikeshed_guard_installed, 1);
     char msg[224];
     snprintf(msg, sizeof(msg),
@@ -863,8 +1566,29 @@ static void InstallBikeshedPoolGuard(const HfApi* hf, HfMod* mod)
     (void)InterlockedCompareExchange(&g_bikeshed_guard_installed, 0, -1);
 }
 
-/* Keep the movie and shutdown guards independent. Pin both the entry
- * points and the instructions establishing each argument/branch. */
+/* Each group installs independently. Its first pins are the hook targets,
+ * followed by the witnesses for that build's arguments and branches. */
+static const BikeshedPinSpec kScenePins[] = {
+    { "SceneGraph",     0x5B3170, "40 55 53 56 57 41 56 48 8D AC 24 00 FF FF FF 48 81 EC 00 02 00 00" },
+    { "SceneBatch",     0x596F80, "48 8B C4 4C 89 48 20 4C 89 40 18 55 41 57 48 8D A8 D8 FD FF FF 48 81 EC 18 03 00 00" },
+    { "TransformArgs",  0x5B3186, "48 8B BD 50 01 00 00 48 8B D9 45 8B D0 48 8B F2 4E 8D 34 95 00 00 00 00 4B 63 0C 0E" },
+    { "LocalPose",      0x5B3223, "48 8B 42 10 49 C1 E2 06 41 0F 10 04 02" },
+    { "Topology",       0x5B324C, "48 8B 4E 28" },
+    { "NodeType",       0x5B3269, "42 0F B7 04 31" },
+    { "ExternalType",   0x5B32B7, "66 83 F8 02 0F 85 CE 03 00 00" },
+    { "ExternalIndex",  0x5B32C9, "42 0F B7 44 31 02" },
+    { "LinkedPose",     0x5B332C, "48 C1 E0 06 48 03 46 08 F3 0F 59 E0 F3 0F 59 D8 F3 0F 10 44 24 64 0F 28 CC F3 0F 59 48 20" },
+    { "LinkedRows",     0x5B334A, "F3 44 0F 59 C0 0F 28 D3 F3 0F 59 50 10" },
+    { "InternalType",   0x5B368F, "66 83 F8 01 0F 85 D0 04 00 00 46 0F B7 44 31 02" },
+    { "Recurse",        0x5B369F, "48 8B D6 48 8D 4D 00 48 89 7C 24 20 E8 C0 FA FF FF 0F 28 05 99 A0 35 01" },
+    { "LocalRoot",      0x5B3B69, "48 8D 54 24 30 48 8B CB E8 3A AD AE FF" },
+    { "BatchArgs",      0x596FA0, "4C 8B F9 49 8B D9 48 89 78 E0 4D 8B C8 48 8B FA 44 8B 01 45 85 C0" },
+    { "BatchType2",     0x597048, "66 41 83 F9 02 0F 85 E4 05 00 00" },
+    { "BatchExtIndex",  0x5970C8, "41 0F B7 42 02 0F 28 C7 F3 41 0F 59 44 38 0C 48 C1 E0 06 49 03 47 08" },
+    { "BatchExtLoad",   0x5970F6, "F3 44 0F 59 40 10 F3 44 0F 10 70 08 F3 44 0F 10 78 28" },
+    { "InlineGraph",    0x2BD870, "48 8D 41 60 C3" },
+    { "LinkParentMap",  0x1AF3EB, "00 48 89 48 18 48 8B 48 38 66 89 14 A9 48 8B 48 38 0F B7 84 24 C0 00 00 00 66 89 44 A9 02" },
+};
 static const BikeshedPinSpec kBinkPins[] = {
     { "BinkSetInfo",    0x13F5770, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20" },
     { "AlignBuffer",    0x13F579B, "48 8D 87 FF 0F 00 00 33 C9 48 25 00 F0 FF FF 48 89 83 08 01 00 00 48 2B F8" },
@@ -875,16 +1599,33 @@ static const BikeshedPinSpec kBinkPins[] = {
 static const BikeshedPinSpec kRenderPins[] = {
     { "RenderWait",    0x106030, "48 89 5C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 20" },
     { "RenderPoll",    0x528210, "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 48 83 EC 20" },
+    { "WindowPump",     0x6156F0, "48 89 5C 24 10 48 89 6C 24 18 56 57 41 56 48 83 EC 70 44 0F B6 71 41" },
+    { "WindowFocus",    0x61570E, "FF 15 04 1D DE 00 48 8B F0" },
+    { "LoopExit",       0x5A3D0, "48 8B CB E8 D8 F3 02 00 84 C0 75 F4 8B B3 64 04 00 00 48 8B CB E8 E6 BE 01 00" },
+    { "AppTeardown",    0x762DF, "48 8B D9 E8 E9 17 01 00" },
+    { "BeginBarrier",   RENDER_APP_BEGIN_RETURN - 28, "B2 01 48 8B 89 38 03 00 00 E8 48 E3 07 00 48 8B 8B 38 03 00 00 8B D0 E8 2A E5 07 00" },
+    { "EndBarrier",     RENDER_APP_END_RETURN - 24, "B2 01 48 8B CF E8 37 DA 07 00 48 8B 8B 38 03 00 00 8B D0 E8 19 DC 07 00" },
+    { "RendererClose",  0x88417, "48 8B BB 38 03 00 00 48 85 FF 74 18 48 8B CF E8 A5 38 07 00" },
+    { "FlushBarrier",   RENDER_FLUSH_RETURN - 20, "B2 01 48 8B CB E8 B2 9F 00 00 8B D0 48 8B CB E8 98 A1 00 00" },
+    { "WaitTicket",     0x106064, "48 8B 87 E0 14 00 00 48 8D 8F F0 14 00 00 4C 8B 34 F0 48 C7 04 F0 00 00 00 00" },
+    { "WaitStart",      0x106098, "83 BF B0 13 00 00 00 74 49 BA 01 00 00 00 FF 15 4C 06 2F 01 85 C0 74 5A 40 B5 01" },
+    { "WaitPump",       RENDER_PUMP_RETURN - 16, "48 8B 8F B8 13 00 00 48 8B 0C D9 E8 20 F6 50 00 FF C3 3B DE 75 EA" },
+    { "WaitEvent",      0x1060D6, "49 8B 0E BA 01 00 00 00 FF 15 14 06 2F 01 85 C0 75 CB" },
     { "CloseBarrier",  RENDER_CLOSE_RETURN - 17, "B2 01 E8 08 9F 00 00 8B D0 48 8B CB E8 EE A0 00 00" },
     { "BarrierDrain",  0x1132E6, "49 8B 18 80 7B 48 00 74 08 49 8B CE E8 39 88 FF FF 48 8B CB E8 61 67 51 00" },
     { "DrainPoll",     RENDER_POLL_RETURN - 26, "48 8B 95 30 12 00 00 48 8B 8D 68 11 00 00 48 8B 92 80 00 00 00 E8 76 C6 41 00 84 C0 75 12" },
     { "PollUnlock",    0x52827F, "FF 15 C3 E4 EC 00 48 8B 6C 24 40 0F B6 C3 48 8B 5C 24 38 48 8B 74 24 48 48 83 C4 20 5F C3" }
 };
-static volatile LONG g_bink_installed, g_render_installed;
+static volatile LONG g_bink_installed, g_scene_installed, g_render_installed;
+
+typedef struct GuardHook {
+    void *detour;
+    void **original;
+} GuardHook;
 
 static void InstallGuard(const HfApi *hf, HfMod *mod, volatile LONG *state,
                          const BikeshedPinSpec *pins, size_t count,
-                         void *detour, void **original, void *second, void **next)
+                         const GuardHook *hooks, size_t hook_count)
 {
     if (InterlockedCompareExchange(state, -1, 0) != 0) return;
     const char *failed = NULL;
@@ -894,12 +1635,10 @@ static void InstallGuard(const HfApi *hf, HfMod *mod, volatile LONG *state,
             break;
         }
     }
-    if (!failed) {
-        if (hf->hook(mod, exeBase + pins[0].rva, detour, original))
-            failed = pins[0].symbol;
-        else if (second && hf->hook(mod, exeBase + pins[1].rva, second, next)) {
-            hf->unhook(mod, exeBase + pins[0].rva);
-            failed = pins[1].symbol;
+    for (size_t i = 0; !failed && i < hook_count; ++i) {
+        if (hf->hook(mod, exeBase + pins[i].rva, hooks[i].detour, hooks[i].original)) {
+            failed = pins[i].symbol;
+            while (i) hf->unhook(mod, exeBase + pins[--i].rva);
         }
     }
     char msg[160];
@@ -917,12 +1656,21 @@ static void OnGameLoaded(HfMod* mod, HfEvent event, void* user)
     InstallBikeshedPoolGuard(hf, mod);
     if (!hf || !mod || hf->version < 20 || hf->size < offsetof(HfApi, unhook) + sizeof(hf->unhook) ||
         !hf->hook || !hf->unhook) return;
-    InstallGuard(hf, mod, &g_bink_installed, kBinkPins, ARRAYSIZE(kBinkPins),
-                 (void*)Detour_BinkSetInfo, (void**)&g_orig_bink_set_info, NULL, NULL);
-    if (g_bikeshed_guard_installed == 1)
-        InstallGuard(hf, mod, &g_render_installed, kRenderPins, ARRAYSIZE(kRenderPins),
-                     (void*)Detour_RenderWait, (void**)&g_orig_render_wait,
-                     (void*)Detour_RenderPoll, (void**)&g_orig_render_poll);
+    static const GuardHook bink[] = {
+        { (void*)Detour_BinkSetInfo, (void**)&g_orig_bink_set_info }
+    };
+    static const GuardHook scene[] = {
+        { (void*)Detour_SceneGraph_TransformNode, (void**)&g_orig_scene_transform },
+        { (void*)Detour_SceneGraph_TransformBatch, (void**)&g_orig_scene_batch }
+    };
+    static const GuardHook render[] = {
+        { (void*)Detour_RenderWait, (void**)&g_orig_render_wait },
+        { (void*)Detour_RenderPoll, (void**)&g_orig_render_poll },
+        { (void*)Detour_WindowPump, (void**)&g_orig_window_pump }
+    };
+    InstallGuard(hf, mod, &g_bink_installed, kBinkPins, ARRAYSIZE(kBinkPins), bink, ARRAYSIZE(bink));
+    InstallGuard(hf, mod, &g_scene_installed, kScenePins, ARRAYSIZE(kScenePins), scene, ARRAYSIZE(scene));
+    InstallGuard(hf, mod, &g_render_installed, kRenderPins, ARRAYSIZE(kRenderPins), render, ARRAYSIZE(render));
 }
 
 /* ---- Non-Destructive 3s Main-Gameplay-Thread Stall Stack Sampler (#49 / #52 Diagnostics) ------------------------ */
@@ -1026,7 +1774,7 @@ static void SampleMainThreadStall(DWORD tid, ULONGLONG gap_ms, LONG state)
     BOOL got_ctx = FALSE;
 
     /* Suspend strictly around kernel context + stack copy; zero heap/CRT/locks/logging while suspended. */
-    if (SuspendThread(hThread) == (DWORD)-1)
+    if (renderCloseActive || SuspendThread(hThread) == (DWORD)-1)
     {
         CloseHandle(hThread);
         return;
@@ -1277,7 +2025,10 @@ static void Tick(HfMod* mod, float dt, void* user)
     LONGLONG curTicks = InterlockedIncrement64(&tickCount);
     InterlockedExchange64(&lastTickMs, (LONGLONG)GetTickCount64());
     InterlockedExchange(&lastState, (LONG)HF_API(mod)->game_state(mod));
+    if (renderCloseActive && tid == (DWORD)gameThread && !g_wait_renderer)
+        renderCloseActive = 0; /* resumed after native teardown */
     InterlockedExchange(&inplayFaultPending, 0);
+    LogSceneRepair();
 
     if (InterlockedCompareExchange64(&wmCloseMs, 0, 0) != 0)
     {
@@ -1360,10 +2111,7 @@ static void CheckAndSampleMainThreadStall(ULONGLONG now, LONGLONG last, BOOL all
     if (ustate != HF_STATE_SHIP && ustate != HF_STATE_PREPARE_SHIP && ustate != HF_STATE_MISSION)
         return;
 
-    if (InterlockedCompareExchange64(&quitMs, 0, 0) != 0 ||
-        InterlockedCompareExchange64(&wmCloseMs, 0, 0) != 0 ||
-        allDestroyed ||
-        InterlockedCompareExchange(&windowClosed, 0, 0) != 0 ||
+    if (allDestroyed || IsCleanExitQuitting() ||
         InterlockedCompareExchange(&inplayFaultPending, 0, 0) != 0 ||
         InterlockedCompareExchange(&crashPassed, 0, 0) != 0)
         return;
@@ -1600,8 +2348,8 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
         }
     }
     InterlockedExchange(&enabled, 1);
-    Record("loaded v0.3.5: Bikeshed task pool guard armed for GAME_LOADED; monitoring quit binding, WM_CLOSE, window destruction, and 3s stalls");
-    hf->log(mod, "clean exit 0.3.5 loaded; Bikeshed pool guard armed for HF_EVENT_GAME_LOADED + shutdown watchdog & 3s stall sampler active");
+    Record("loaded v0.3.6: SceneGraph and Bikeshed guards armed for GAME_LOADED; monitoring quit binding, WM_CLOSE, window destruction, and 3s stalls");
+    hf->log(mod, "clean exit 0.3.6 loaded; SceneGraph and Bikeshed guards armed for HF_EVENT_GAME_LOADED + shutdown watchdog & 3s stall sampler active");
     return 0;
 
 failed:

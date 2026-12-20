@@ -1,12 +1,13 @@
-# Empire AT-ST Film-Scale Leaf Writer (`clonedivers.empire-atst-writer` v0.2.13)
+# Empire AT-ST Film-Scale Leaf Writer (`clonedivers.empire-atst-writer` v0.2.14)
 
 Build `25480438`, HellForge Mod SDK 20. The writer works on the four Empire 106-node combat walkers. It leaves the AT-TE and native rigs alone.
 
-## Aim, stance and destruction in 0.2.13
+## Gait, ground contact and destruction in 0.2.14
 
-- With `empire-camera-pullback` 0.1.13, each local weapon points its bore at the first hit on the final third-person sight line. On a clear ray the aim point is 120 m ahead of the cab. The mount turns around its muzzle center so recoil and barrel spacing survive. Behind-the-cab targets, cockpit views, lost links and unavailable camera data leave the usual lifted mounting angle in place. Projectile tuning, the HUD and other players' aim are unchanged.
-- During stance, three downward probes per foot fit the terrain plane. The leg solver aligns the sole and releases it on the upswing. Invalid hits, steep drops and carrier attachments keep the uncorrected stance. The game root and physics stay in place.
-- A confirmed death stops the mount updates and clears rider masks. The eight visible joints fall together from the last intact pose for 1.05 s. A wreck first seen after death uses the bind pose at its first usable root. Native debris and effects still belong to the game.
+- The pelvis and cab keep 64% of the vertical bob. Upward ankle travel eases into a 62% gain over the first 10 cm, then tapers on high steps. Both corrections follow walker up. The solver keeps the authored rest pose, root travel, horizontal stride targets and rigid hinge lengths.
+- Three downward probes per foot fit the terrain on the camera or game thread. The pads seat 39 mm deeper along the fitted normal. The solver keeps full contact through 10 cm of native lift and releases smoothly by 24 cm. When a stride exceeds leg reach, the foot moves back along the plane. Corrections beyond 80 cm, steep or invalid hits and carrier attachments leave the stance unplanted. Skin jobs only read cached contacts.
+- At death, the chassis moves 95 cm down and 45 cm forward over 620 ms as both knees fold. The walker tips forward with a 12-degree list to either side. The captured stride and cab orientation determine which part of the hull lands first. Impact at 900 ms gives way to one small rebound that settles by 1,180 ms. The last live foot supports set the ground height. Late joiners use the bind pose at the first usable root. Native physics, debris and effects stay with the game.
+- With `empire-camera-pullback` 0.1.14, each local weapon points its bore at the first hit on the final third-person sight line. On a clear ray the aim point is 120 m ahead of the cab. The mount turns around its muzzle center so recoil and barrel spacing survive. Behind-the-cab targets, cockpit views, lost links and unavailable camera data leave the usual lifted mounting angle in place. Projectile tuning, the HUD and other players' aim are unchanged.
 - The 30-second health log reports `converged` weapon updates, `grounded_feet` samples and `wrecks`. Check impacts, contact and death in a live mission before release.
 
 ## Pilot pose recovery and rider visibility
@@ -42,5 +43,14 @@ The four r59 models share the same leg geometry in patch 1038. Each leg rotates 
 
 ## Build & Offline Tests
 
-- Build & package (isolated stage): `powershell.exe -NoProfile -ExecutionPolicy Bypass -File build-offline.ps1 -CliPath <HellForge.Cli.exe> -ZigRoot <zig folder> -PythonPath <python.exe>`
-- Offline C11 test suite (`zig cc -Wall -Werror`): `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\run_c_tests.ps1 -Zig <zig.exe> -Sdk <sdk folder>`
+Build the DLL, run the C tests and package the sources with SDK 20. Add `-CliPath <HellForge.Cli.exe>` to cross-check the source hash with HellForge.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\build-offline.ps1" -SdkRoot "<sdk folder>" -ZigRoot "<zig folder>" -PythonPath "<python.exe>"
+```
+
+Run the C regression suite and both D11 stress cases separately.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\tests\run_c_tests.ps1" -Zig "<zig.exe>" -Sdk "<sdk folder>"
+```

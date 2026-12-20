@@ -5,6 +5,7 @@
  * Shuttles of a player-called delivery belong to seaf_squads.cpp, not to it. */
 #include <cmath>
 #include "engine.h"
+#include "flight.h"
 #include "equipment.h"
 #include "maintenance.h"
 #include "loadouts.h"
@@ -25,8 +26,6 @@ constexpr uintptr_t DIRECTOR_RVA = 0x3326D10u;
 constexpr uintptr_t ROSTER_RVA = 0x4FD78u, ROSTER_COUNT_RVA = 0x518ACu;
 constexpr uintptr_t TAG_LIST_RVA = 0x518D4u, TAG_COUNT_RVA = 0x51914u;
 constexpr uintptr_t SEAF_DEF_RVA = 0x32D4D10u;
-constexpr uint64_t pelican_resource = 0x3EC790806D0B0540ull;
-constexpr uint64_t cargo_resource = 0x75F7E96AF7DCD303ull;
 constexpr unsigned ROLE_RIFLEMAN = 0xC229E29Cu, ROLE_SPECIALIST = 0xFA856D17u, ROLE_MEDIC = 0x8C724EA4u;
 constexpr unsigned ENTRY_SIZE = 0xD8, MAX_ENTRIES = 32;
 
@@ -111,7 +110,7 @@ static void OnSpawn(HfMod*, const HfEventInfo* event, void*) {
     if (!generation || event == NULL || event->size < sizeof(HfSpawnEvent) || event->kind != HF_ON_SPAWN) return;
     const HfSpawnEvent* spawn = (const HfSpawnEvent*)event;
     int index = soldier_index(spawn->resource);
-    if (spawn->resource != pelican_resource && spawn->resource != cargo_resource && index < 0) return;
+    if (spawn->resource != shuttle_resource && spawn->resource != cargo_resource && index < 0) return;
     inbox.push(generation, {spawn->entity, spawn->resource, index, GetTickCount64()});
 }
 
@@ -732,7 +731,7 @@ static void DrainSpawns() {
             census_add(note.entity);
             history.push(note);
         }
-        if (note.resource == pelican_resource) {
+        if (note.resource == shuttle_resource) {
             if (heavy_seaf_squad_owned(note.entity)) continue;
             if (pending.size() < 24) {
                 Pending entry{};

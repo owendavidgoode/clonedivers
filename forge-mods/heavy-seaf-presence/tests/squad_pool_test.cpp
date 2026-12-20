@@ -1,5 +1,6 @@
 // Drive the actual roster publisher with a single stock entry and no other mod.
 #include "../src/seaf_squads/squad_pool.cpp"
+#include "../src/seaf_squads/delivery.h"
 #include <cstdio>
 static unsigned checks, writes, interrupt_roster, role, template_reads;
 #define CHECK(c) do { ++checks; if (!(c)) { fprintf(stderr, "pool line %d: %s\n", __LINE__, #c); return 1; } } while (0)
@@ -63,6 +64,33 @@ static int write_stub(uintptr_t at,const void *p,size_t n) {
 }
 int main() {
     using namespace seaf;
+    const float pad[] = {-97.25f, 145.5f, -12.75f};
+    float last[2]{}, min_distance=400, max_distance=0;
+    unsigned sectors=0;
+    for (int i=0; i<64; ++i) {
+        Delivery d(pad, i%2 ? stealth_loadouts : nullptr);
+        float m[16];
+        memcpy(m, d.creation+8, sizeof m);
+        const float* destination;
+        memcpy(&destination, d.context+0x600, sizeof destination);
+        CHECK(destination==d.target && !memcmp(destination,pad,12) && !memcmp(d.context+0x610,pad,12));
+        CHECK(m[2]==0 && m[3]==0 && m[6]==0 && m[7]==0 && m[8]==0 && m[9]==0 && m[10]==1 && m[11]==0 && m[15]==1);
+        CHECK(fabsf(m[0]*m[5]-m[1]*m[4]-1)<1e-5f && m[0]==m[5] && m[1]==-m[4]);
+        const float dx=pad[0]-m[12],dy=pad[1]-m[13],dz=m[14]-pad[2];
+        const float distance=sqrtf(dx*dx+dy*dy);
+        CHECK(distance>=329.99f && distance<=390.01f && dz>=58 && dz<=72 && dz/distance>.17f && dz/distance<.20f);
+        CHECK(fabsf(m[4]-dx/distance)<1e-5f && fabsf(m[5]-dy/distance)<1e-5f);
+        CHECK(!i || last[0]*m[4]+last[1]*m[5]<-.7f);
+        last[0]=m[4]; last[1]=m[5];
+        min_distance=fminf(distance,min_distance);
+        max_distance=fmaxf(distance,max_distance);
+        sectors |= 1u << ((unsigned)((atan2f(m[5],m[4])+3.1415927f)/.78539816f) % 8);
+    }
+    CHECK(sectors==255 && max_distance-min_distance>54);
+    float invalid[3]={0,NAN,0}, transform[16]{};
+    CHECK(!next_approach(invalid,transform));
+    invalid[1]=99000;
+    CHECK(!next_approach(invalid,transform));
     HfApi hf{};
     hf.read=read_stub; hf.write=write_stub; hf.log=log_stub;
     hf.session=[](HfMod*,HfSession* session){session->role=role;};

@@ -12,6 +12,9 @@ For the packed retail files, use --known-build <game.dll> <helldivers2.exe> <hel
 archive in its mods folder, without extracting it). build-offline.ps1 runs the second form.
 This separate check proves file and constant identity only. It cannot verify instruction patterns.
 
+Use --captures <game.dll .text> <helldivers2.exe .text> to run all instruction checks on unpacked
+build 25480438 sections starting at RVA 0x1000. Run this in addition to the packed-file check.
+
 The patterns are the ones Smarter SEAF 1.1.0 (chef.smarter-seaf, HellForge portal 144) searches with on unknown
 builds; here they are only used to prove the pinned numbers for the known build.
 """
@@ -170,19 +173,54 @@ def known_build(game, exe, globals_h, source):
     return 0
 
 
+def check_flight(text, rva):
+    # Native controller writes the pad separately from argument 4, then
+    # ActivateStratagemBeacon consumes the explicit forward and airborne XYZ.
+    pins = {
+        "1401 native spawner": (0x94dc20, "48895c240848897c241855488dac2470f7ffff4881ec90090000488b05cfe3ce01"),
+        "116 terrain search": (0x6a8f00, "4055535657415441554156488d6c24804881ec80010000488b05f230f901"),
+        "cleared pad +0x650": (0x6a9e2b, "f2440f11a35006000040b7014489bb58060000"),
+        "separate approach result": (0x6aa128, "f2450f11650045897d08"),
+        "116 dispatch": (0x6abdb0, "48895c24185556574154415541564157488dac24b0fcffff4881ec50040000488b053a02f901"),
+        "explicit facing +0x3bd/+0x3c0": (0x6acfda, "4438bebd0300007429f20f10b6c00300008b86c8030000"),
+        "entry X": (0x6ad645, "f3410f1045004c8d4580f30f5886c0070000"),
+        "entry Y": (0x6ad670, "f3410f584d04"),
+        "entry Z": (0x6ad68b, "f3410f584508"),
+        "flight basis": (0x6ad6ad, "f20f108500010000f20f114560e8911a0901"),
+        "BehaviourFace": (0x4c1530, "48895c240848896c241048897424185741544155415641574883ec304c8b2145"),
+        "BehaviourFace XYZ": (0x4c1713, "f2410f104500418b450848c1e206f20f114411248944112c"),
+        "SetVelocity": (0x4a7550, "48895c2418574883ec203b15c0c6fd02488b1df1efe70248896c2430"),
+        "MarkReplicated": (0x8449b0, "41563b1568f2c302458bf04c8b0d7e1dae020f84d3000000458b51484533c048"),
+        "MoveObject": (0x59fed0, "40555357415441564157488dac2458ffffff4881eca8010000440f299c244001"),
+    }
+    ok = True
+    for name, (at, expected) in pins.items():
+        match = at >= rva and text.startswith(bytes.fromhex(expected), at - rva)
+        print(f"{'PASS' if match else 'FAIL'} {name} at game.dll+{at:#x}")
+        ok &= match
+    return ok
+
+
 def main(argv):
     if len(argv) == 6 and argv[1] == "--known-build":
         return known_build(argv[2], argv[3], Path(argv[4]).read_text(encoding="utf-8"), Path(argv[5]).read_text(encoding="utf-8"))
     if len(argv) == 3 and argv[1] == "--known-build":
         return known_build(*install_inputs(argv[2]))
-    if len(argv) != 3:
+    captures = len(argv) == 4 and argv[1] == "--captures"
+    if not captures and len(argv) != 3:
         raise SystemExit(__doc__)
-    ok = True
-    stamp, rva, text = code_section(argv[1])
-    print(f"game.dll stamp {stamp[0]}/{stamp[1]} code RVA {rva:#x} size {len(text)}")
-    if stamp != GAME_STAMP:
-        print("FAIL game.dll is not build 25480438's")
-        ok = False
+
+    def read_code(path, name, expected):
+        if captures:
+            return True, 0x1000, Path(path).read_bytes()
+        stamp, rva, text = code_section(path)
+        print(f"{name} stamp {stamp[0]}/{stamp[1]} code RVA {rva:#x} size {len(text)}")
+        if stamp != expected:
+            print(f"FAIL {name} is not build 25480438's")
+        return stamp == expected, rva, text
+
+    ok, rva, text = read_code(argv[-2], "game.dll", GAME_STAMP)
+    ok &= check_flight(text, rva)
     for name, (pinned, patterns) in GLOBALS.items():
         ok &= check_group(text, rva, name, pinned, patterns)
     for name, (pinned, pattern, at, bias) in IMMEDIATES.items():
@@ -190,11 +228,8 @@ def main(argv):
         value = struct.unpack_from("<I", text, hits[0] + at)[0] + bias if len(hits) == 1 else None
         print(f"{'PASS' if value == pinned else 'FAIL'} {name}: {value} (pinned {pinned}, {len(hits)} match)")
         ok &= value == pinned
-    stamp, rva, text = code_section(argv[2])
-    print(f"helldivers2.exe stamp {stamp[0]}/{stamp[1]} code RVA {rva:#x} size {len(text)}")
-    if stamp != EXE_STAMP:
-        print("FAIL helldivers2.exe is not build 25480438's")
-        ok = False
+    exe_ok, rva, text = read_code(argv[-1], "helldivers2.exe", EXE_STAMP)
+    ok &= exe_ok
     ok &= check_group(text, rva, "exe units", *EXE_UNITS)
     print("LAYOUT VERIFIED" if ok else "LAYOUT NOT VERIFIED")
     return 0 if ok else 1

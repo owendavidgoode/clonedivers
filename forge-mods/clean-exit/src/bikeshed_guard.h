@@ -96,12 +96,43 @@ static const BikeshedPinSpec kBikeshedPins[] = {
     { "g_TaskManagerSingleton_witness", BIKESHED_RVA_TM_WITNESS,    "48 89 35 07 B7 D8 01" }
 };
 
+static inline int BikeshedIsReadableSpan(uintptr_t start, size_t bytes)
+{
+    if (start < 0x10000u || bytes == 0u || bytes > UINTPTR_MAX - start) return 0;
+    DWORD saved_err = GetLastError();
+    uintptr_t end = start + bytes;
+    int ok = 1;
+    while (start < end)
+    {
+        MEMORY_BASIC_INFORMATION mbi;
+        if (VirtualQuery((const void*)start, &mbi, sizeof(mbi)) != sizeof(mbi) ||
+            mbi.State != MEM_COMMIT || (mbi.Protect & PAGE_GUARD) != 0u ||
+            (mbi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+                            PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) == 0u)
+        {
+            ok = 0;
+            break;
+        }
+        uintptr_t next = (uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+        if (next <= start)
+        {
+            ok = 0;
+            break;
+        }
+        start = next;
+    }
+    SetLastError(saved_err);
+    return ok;
+}
+
 /* Exact runtime capacity & bounds check derived directly from Bikeshed header pointers:
  *   +0x140: m_ReadyHeads
  *   +0x148: m_ReadyIndexes
  *   +0x150: m_FreeNextIndexes   (== m_ReadyIndexes + max_tasks * 4)
  *   +0x160: m_Tasks             (array of max_tasks * 40-byte BikeshedTask)
- *   +0x168: m_DependencyIndexes (== m_Tasks + max_tasks * 40) */
+ *   +0x168: m_DependencyIndexes (== m_Tasks + max_tasks * 40)
+ * Arithmetic only. Hook callers pass a shed the native call dereferences next,
+ * and off-hook readers pass a ReadProcessMemory copy of the header. */
 static inline int BikeshedValidateAndGetMaxTasks(const void* shed, uint32_t* out_max_tasks, BikeshedTask** out_tasks)
 {
     if (shed == NULL) return 0;

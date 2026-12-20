@@ -15,6 +15,22 @@ int main(void){
   CHECK(d.creditor_observation==(test==2?0:-1));
  }
  c=diagnostic_reset(&d);package_state=HF_PACKAGE_LOADING;CHECK(CaProjectile(&c,eid,1,236,p,dir)==HF_ACT_WAITING);CHECK(!strcmp(d.stage,"payload_package_waiting")&&d.creditor_observation==1&&!projectiles);
+ c=diagnostic_reset(&d);
+ ca_republic_bolt.type=352;
+ api.load_package=ship_load;
+ package_state=HF_PACKAGE_LOADING;
+ CHECK(CaProjectile(&c,eid,1,352,p,dir)==HF_ACT_WAITING && loads==1 && !projectiles);
+ CHECK(!strcmp(d.stage,"payload_package_waiting") && !strcmp(d.phase,"payload_ready"));
+ package_state=0;
+ CHECK(!CaProjectile(&c,eid,1,352,p,dir) && loads==2 && !projectiles);
+ CHECK(!strcmp(d.stage,"payload_package_refused") && d.creditor_observation==1);
+ package_state=HF_PACKAGE_RESIDENT;
+ mutate_lookup=1;
+ CHECK(!CaProjectile(&c,eid,1,352,p,dir) && !projectiles && !legacy_calls);
+ CHECK(!strcmp(d.stage,"source_native_creditor") && !strcmp(d.phase,"final_emitter"));
+ ca_republic_bolt.type=0;
+ c=diagnostic_reset(&d);
+ CHECK(!CaProjectile(&c,eid,1,352,p,dir) && !strcmp(d.stage,"payload_not_whitelisted") && !loads);
  c=diagnostic_reset(&d);package_state=0;CHECK(!CaExplosion(&c,eid,1,194,p));CHECK(!strcmp(d.stage,"payload_package_refused")&&d.creditor_observation==1);
  c=diagnostic_reset(&d);wrong_row=1;CHECK(!CaProjectile(&c,eid,1,236,p,dir));CHECK(!strcmp(d.stage,"payload_live_row"));
  c=diagnostic_reset(&d);CHECK(!CaExplosion(&c,eid,1,UINT32_MAX,p));CHECK(!strcmp(d.stage,"payload_not_whitelisted"));

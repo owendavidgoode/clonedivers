@@ -1,9 +1,9 @@
 /*
- * Comprehensive offline C test suite for clonedivers.empire-atst-writer 0.1.0.
+ * Comprehensive offline C test suite for clonedivers.empire-atst-writer 0.2.14.
  *
  * Verifies:
  *   1. Build 25480438 code pin checking + fail-closed rejection on single-byte mutation
- *   2. hellforge_mod_init SDK-16 handshake against loaded empire_atst_writer.dll
+ *   2. hellforge_mod_init SDK-16 and SDK-20 handshakes against loaded empire_atst_writer.dll
  *   3. Joint-aware kinematics on all 15 decoded walking/turning frames (< 1e-5 m error),
  *      proving elimination of 3.793m bind-only limb pivot error and 2.28x joint-0 stride error
  *   4. Full S2c 512B80 -> 5B2990 runtime pipeline + protected functional socket invariance
@@ -13,6 +13,7 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <fenv.h>
 #include <float.h>
 #include <immintrin.h>
 #include <math.h>
@@ -436,9 +437,10 @@ static uint32_t g_dll_peer_module_queries = 0;
 static uintptr_t g_dll_fake_peer_base = 0;
 static size_t g_dll_fake_peer_size = 0;
 
+static int ready_version_seen;
 static void mock_hf_log(HfMod *mod, const char *fmt, ...) {
     (void)mod;
-    (void)fmt;
+    if (strstr(fmt, "ATST_WRITER ready version=0.2.14 ")) ready_version_seen = 1;
 }
 static const char *mock_hf_build_id(void) { return AT_EXPECTED_BUILD; }
 static const char *mock_hf_mod_id(HfMod *mod) {
@@ -556,6 +558,7 @@ static void test_code_pins_and_dll_handshake(uint8_t *eng) {
     TEST_ASSERT(init_fn(&api, (HfMod *)&fake_mod_slot) == 0, "hellforge_mod_init forward-compatible SDK-20 handshake");
     TEST_ASSERT(g_dll_game_loaded_cb != NULL && g_dll_session_end_cb != NULL, "registered load & session callbacks");
     g_dll_game_loaded_cb((HfMod *)&fake_mod_slot, HF_EVENT_GAME_LOADED, NULL);
+    TEST_ASSERT(ready_version_seen, "loaded DLL reports the 0.2.14 writer");
     TEST_ASSERT(g_dll_hook_count == 4u, "OnGameLoaded registered all 4 hooks (leaf, skin, retire, camera_step)");
     TEST_ASSERT(g_dll_spawn_subscribed == 1u, "OnGameLoaded subscribed to HF_ON_SPAWN burst trigger");
     TEST_ASSERT(g_dll_hook_targets[0] == (uintptr_t)eng + AT_RVA_LEAF_SKIN && g_dll_hook_priorities[0] == -10,
@@ -600,11 +603,15 @@ static double dist3_host(const double a[3], const double b[3]) {
     return sqrt(dx * dx + dy * dy + dz * dz);
 }
 
+static double determinant3(const at_mat4 *m) {
+    const double *v = m->v;
+    return v[0]*(v[5]*v[10] - v[6]*v[9]) - v[1]*(v[4]*v[10] - v[6]*v[8]) +
+           v[2]*(v[4]*v[9] - v[5]*v[8]);
+}
+
 static void assert_orthonormal_rigid_skin_transform(const at_mat4 *w, const at_mat4 *inv_w0, const char *label) {
     at_mat4 t = mul_mat4_host(w, inv_w0);
-    double det = t.v[0] * (t.v[5] * t.v[10] - t.v[6] * t.v[9]) -
-                 t.v[1] * (t.v[4] * t.v[10] - t.v[6] * t.v[8]) +
-                 t.v[2] * (t.v[4] * t.v[9]  - t.v[5] * t.v[8]);
+    double det = determinant3(&t);
     TEST_ASSERT(fabs(det - 1.0) < 1e-6, label);
     for (unsigned a = 0; a < 3; a++) {
         for (unsigned b = 0; b < 3; b++) {
@@ -616,47 +623,51 @@ static void assert_orthonormal_rigid_skin_transform(const at_mat4 *w, const at_m
     }
 }
 
+static const double leg_pins[2][3][3] = {
+    {{ .9350,-1.8291,4.9290}, { 1.6067,-2.66245,4.6216}, { 1.5600,-1.8912,.5084}},
+    {{-.9350,-1.8201,4.9382}, {-1.6359,-2.8032, 4.5783}, {-1.5637,-1.8916,.45115}}
+};
+
 static double check_all_six_leg_hinges(const at_rig *rig, const at_mat4 world_198[AT_JOINTS]) {
-    static const double H_HIP_R[3]   = {  0.9350, -1.8291,  4.9290 };
-    static const double H_KNEE_R[3]  = {  1.6067, -2.66245, 4.6216 };
-    static const double H_ANKLE_R[3] = {  1.5600, -1.8912,  0.5084 };
-    static const double H_HIP_L[3]   = { -0.9350, -1.8201,  4.9382 };
-    static const double H_KNEE_L[3]  = { -1.6359, -2.8032,  4.5783 };
-    static const double H_ANKLE_L[3] = { -1.5637, -1.8916,  0.45115 };
-
-    double p[3], c[3], max_gap = 0.0, g = 0.0;
-    /* Right Hip (13 -> 20), Right Hock Knee (20 -> 34), Right Ankle (34 -> 38) */
-    eval_hinge_point(&world_198[13], &rig->inv_auth_world_skin[0], H_HIP_R, p);
-    eval_hinge_point(&world_198[20], &rig->inv_auth_world_skin[1], H_HIP_R, c);
-    g = dist3_host(p, c); if (g > max_gap) max_gap = g;
-
-    eval_hinge_point(&world_198[20], &rig->inv_auth_world_skin[1], H_KNEE_R, p);
-    eval_hinge_point(&world_198[34], &rig->inv_auth_world_skin[2], H_KNEE_R, c);
-    g = dist3_host(p, c); if (g > max_gap) max_gap = g;
-
-    eval_hinge_point(&world_198[34], &rig->inv_auth_world_skin[2], H_ANKLE_R, p);
-    eval_hinge_point(&world_198[38], &rig->inv_auth_world_skin[3], H_ANKLE_R, c);
-    g = dist3_host(p, c); if (g > max_gap) max_gap = g;
-
-    /* Left Hip (13 -> 43), Left Hock Knee (43 -> 57), Left Ankle (57 -> 61) */
-    eval_hinge_point(&world_198[13], &rig->inv_auth_world_skin[0], H_HIP_L, p);
-    eval_hinge_point(&world_198[43], &rig->inv_auth_world_skin[4], H_HIP_L, c);
-    g = dist3_host(p, c); if (g > max_gap) max_gap = g;
-
-    eval_hinge_point(&world_198[43], &rig->inv_auth_world_skin[4], H_KNEE_L, p);
-    eval_hinge_point(&world_198[57], &rig->inv_auth_world_skin[5], H_KNEE_L, c);
-    g = dist3_host(p, c); if (g > max_gap) max_gap = g;
-
-    eval_hinge_point(&world_198[57], &rig->inv_auth_world_skin[5], H_ANKLE_L, p);
-    eval_hinge_point(&world_198[61], &rig->inv_auth_world_skin[6], H_ANKLE_L, c);
-    g = dist3_host(p, c); if (g > max_gap) max_gap = g;
-
-    for (unsigned sb = 1; sb <= 6; sb++) {
-        assert_orthonormal_rigid_skin_transform(
-            &world_198[AT_SKIN_ORIG_JOINTS[sb]], &rig->inv_auth_world_skin[sb],
-            "leg bone rigid transform orthonormal det==+1");
+    double max_gap = 0;
+    for (unsigned side = 0; side < 2; ++side) {
+        const double (*pins)[3] = leg_pins[side];
+        unsigned thigh = 1+3*side;
+        double joint[3][3];
+        for (unsigned k = 0; k < 3; ++k) {
+            unsigned child = thigh+k, parent = k ? child-1 : 0;
+            double other[3];
+            eval_hinge_point(&world_198[AT_SKIN_ORIG_JOINTS[parent]], &rig->inv_auth_world_skin[parent],
+                             pins[k], other);
+            eval_hinge_point(&world_198[AT_SKIN_ORIG_JOINTS[child]], &rig->inv_auth_world_skin[child],
+                             pins[k], joint[k]);
+            max_gap = fmax(max_gap, dist3_host(joint[k], other));
+            assert_orthonormal_rigid_skin_transform(&world_198[AT_SKIN_ORIG_JOINTS[child]],
+                &rig->inv_auth_world_skin[child], "leg bone rigid transform orthonormal det==+1");
+        }
+        at_mat4 upper = mul_mat4_host(&world_198[AT_SKIN_ORIG_JOINTS[thigh]], &rig->inv_auth_world_skin[thigh]);
+        at_mat4 lower = mul_mat4_host(&world_198[AT_SKIN_ORIG_JOINTS[thigh+1]], &rig->inv_auth_world_skin[thigh+1]);
+        for (unsigned k = 0; k < 3; ++k)
+            TEST_ASSERT(fabs(upper.v[4*k]-lower.v[4*k]) < 2e-6, "one physical axle on both links");
+        for (unsigned k = 0; k < 2; ++k) {
+            double along = 0;
+            for (unsigned j = 0; j < 3; ++j) along += upper.v[4*j]*(joint[k+1][j]-joint[k][j]);
+            double length = dist3_host(joint[k+1], joint[k]);
+            double yz = hypot(pins[k+1][1]-pins[k][1], pins[k+1][2]-pins[k][2]);
+            TEST_ASSERT(fabs(along - (pins[k+1][0]-pins[k][0])) < 2e-5 &&
+                        fabs(sqrt(length*length-along*along)-yz) < 2e-5, "authored lateral offsets and l1/l2");
+        }
     }
     return max_gap;
+}
+
+static void check_native_sockets(const at_render48 *actual, const at_render48 *native) {
+    for (unsigned k = 0; k < AT_S2C_NODES; ++k) {
+        unsigned b = 0;
+        while (b < AT_SKIN_BONES_COUNT && AT_SKIN_BONES[b] != k) ++b;
+        if (b == AT_SKIN_BONES_COUNT)
+            TEST_ASSERT(!memcmp(&actual[k], &native[k], sizeof(at_render48)), "non-skin node unchanged");
+    }
 }
 
 static void test_clip_pose_and_pipeline_accuracy(at_writer_state *ws, sim_unit_mgr *um, sim_render_sys *rs) {
@@ -676,6 +687,8 @@ static void test_clip_pose_and_pipeline_accuracy(at_writer_state *ws, sim_unit_m
     double max_hinge_gap = 0.0;
     double max_old_fk_knee_tear = 0.0;
     double max_bind_only_err = 0.0;
+    double peak_lift = 0, peak_raw = 0, peak_bob = 0;
+    unsigned swings = 0;
     for (unsigned p = 0; p < AT_CLIP_POSE_COUNT; p++) {
         const at_clip_pose_sample *cur_s = &AT_CLIP_POSES[p];
         const at_clip_pose_sample *prev_s = &AT_CLIP_POSES[(p + AT_CLIP_POSE_COUNT - 1u) % AT_CLIP_POSE_COUNT];
@@ -700,13 +713,50 @@ static void test_clip_pose_and_pipeline_accuracy(at_writer_state *ws, sim_unit_m
         double old_tear = dist3_host(old_kp, old_kc);
         if (old_tear > max_old_fk_knee_tear) max_old_fk_knee_tear = old_tear;
 
-        /* Torso (13 boss) and Head Cab (66 cockpit) remain exact against expected_world (< 1e-5 m) */
+        /* The clips carry a small uniform scale. Independently normalize
+         * their axes and account for the same Z correction on boss and cab. */
+        at_mat4 root = mat4_from_r48_f(cur_s->expected_world[0]);
+        at_mat4 rest = mul_mat4_host(&root, &ws->rig.auth_world_198[13]);
+        double bob = cur_s->expected_world[13][11] - rest.v[11];
+        peak_bob = fmax(peak_bob, fabs(retarg.world[0][13].v[11] - rest.v[11]));
+        at_mat4 boss = {0};
         for (unsigned idx = 0; idx < 2; idx++) {
             unsigned j = (idx == 0) ? 13u : 66u;
             at_mat4 exp_m = mat4_from_r48_f(cur_s->expected_world[j]);
+            for (unsigned col = 0; col < 3; ++col) {
+                double n = hypot(hypot(exp_m.v[col], exp_m.v[col+4]), exp_m.v[col+8]);
+                for (unsigned row = 0; row < 3; ++row) exp_m.v[4*row+col] /= n;
+            }
+            exp_m.v[11] -= .36*bob;
+            if (!idx) boss = exp_m;
+            assert_orthonormal_rigid_skin_transform(&retarg.world[0][j],
+                &ws->rig.inv_auth_world_skin[idx ? 7 : 0], "rigid clip body");
             for (unsigned k = 0; k < 12; k++) {
                 double d = fabs(retarg.world[0][j].v[k] - exp_m.v[k]);
                 if (d > max_torso_cab_err) max_torso_cab_err = d;
+            }
+        }
+
+        for (unsigned side = 0; side < 2; ++side) {
+            const double *pin = leg_pins[side][2];
+            unsigned b = side ? 6 : 3, j = AT_SKIN_ORIG_JOINTS[b];
+            double fk[3], actual[3];
+            eval_hinge_point(&retarg.world[0][j], &ws->rig.inv_auth_world_skin[b], pin, actual);
+            for (unsigned row = 0; row < 3; ++row) {
+                fk[row] = cur_s->expected_world[j][4*row+3];
+                for (unsigned k = 0; k < 3; ++k)
+                    fk[row] += boss.v[4*row+k]*(pin[k] - ws->rig.auth_world_198[j].v[4*k+3]);
+            }
+            double z0 = root.v[10]*pin[2] + root.v[11];
+            double lift = fk[2] - z0;
+            if (lift > .1) {
+                ++swings;
+                peak_raw = fmax(peak_raw, lift);
+                peak_lift = fmax(peak_lift, actual[2]-z0);
+                TEST_ASSERT(fabs(actual[2]-z0-.62*lift/hypot(1, lift/3)) < 1e-5,
+                            "decoded airborne ankle follows the soft lift curve");
+                TEST_ASSERT(hypot(actual[0]-fk[0], actual[1]-fk[1]) < 1e-5,
+                            "airborne stride retains both horizontal components");
             }
         }
 
@@ -742,6 +792,10 @@ static void test_clip_pose_and_pipeline_accuracy(at_writer_state *ws, sim_unit_m
     TEST_ASSERT(max_hinge_gap < 1e-9, "exact 0.000m digitigrade hinge lock across all 15 walk/turn poses");
     TEST_ASSERT(max_old_fk_knee_tear > 0.25, "confirms old FK hock knee tear eliminated");
     TEST_ASSERT(max_bind_only_err > 3.79, "confirms >3.79m bind-only error eliminated");
+    TEST_ASSERT(swings == 10 && peak_raw > 1.47 && peak_lift > .81 && peak_lift < .84 &&
+                peak_bob > .39 && peak_bob < .40, "exercise the largest steps and crouch in the decoded clips");
+    printf("[GAIT] swings=%u raw_peak=%.5f m solved_peak=%.5f m pelvis_peak=%.5f m\n",
+           swings, peak_raw, peak_lift, peak_bob);
 
     /* Part B: Full 512B80 -> 5B2990 runtime pipeline SE(3) equivariance on all 15 poses under yawed UnitWorld (< 1e-5 m)
      * plus far-field (120.5, -45.25, 8.75) mission translation float32 quantization verification */
@@ -790,17 +844,8 @@ static void test_clip_pose_and_pipeline_accuracy(at_writer_state *ws, sim_unit_m
                         "substituted private S2c graph used");
             const at_render48 *sub_cur = g_last_leaf_snapshots[0];
 
-            if (pass == 0u) {
-                /* All 98 protected non-weighted sockets stay identical to native RenderGraph */
-                for (unsigned k = 0; k < AT_S2C_NODES; k++) {
-                    int is_skin = 0;
-                    for (unsigned b = 0; b < 8; b++) if (AT_SKIN_BONES[b] == k) is_skin = 1;
-                    if (!is_skin) {
-                        TEST_ASSERT(memcmp(&sub_cur[k], &w0.graph.cur[k], sizeof(at_render48)) == 0,
-                                    "protected socket invariant");
-                    }
-                }
-            }
+            check_native_sockets(sub_cur, w0.graph.cur);
+            check_native_sockets(g_last_leaf_snapshots[1], w0.graph.prev);
 
             at_mat4 exp_8[8], act_8[8];
             for (unsigned b = 0; b < 8; b++) {
@@ -2149,6 +2194,15 @@ static void solve_native_pose_from_world_targets(
     }
 }
 
+static void pack_native_pose(const at_rig *rig, const at_pose *pose, at_render48 graph[AT_S2C_NODES]) {
+    at_mat4 native[AT_JOINTS];
+    native[0] = pose->local[0];
+    for (unsigned j = 1; j < AT_JOINTS; ++j)
+        native[j] = mul_mat4_host(&native[rig->parent[j]], &pose->local[j]);
+    for (unsigned k = 0; k < AT_S2C_NODES; ++k)
+        TEST_ASSERT(at_pack(&native[AT_S2C_ORIG_JOINT[k]], &graph[k]) == AT_OK, "native clip");
+}
+
 /* Sweep a leg through the chassis axle, then back to a normal downward pose.
  * Use native float render inputs. A smooth crossing used to move each knee
  * by over two metres while the foot moved by less than one millimetre. */
@@ -2169,12 +2223,7 @@ static void test_lateral_crossing(const at_rig *rig, const double rims[2][4][3],
         }
         at_pose pose;
         solve_native_pose_from_world_targets(rig, &rig->auth_world_198[13], &feet[0], &feet[1], &pose);
-        at_mat4 native[AT_JOINTS];
-        native[0] = pose.local[0];
-        for (unsigned j = 1; j < AT_JOINTS; ++j)
-            native[j] = mul_mat4_host(&native[rig->parent[j]], &pose.local[j]);
-        for (unsigned k = 0; k < AT_S2C_NODES; ++k)
-            TEST_ASSERT(at_pack(&native[AT_S2C_ORIG_JOINT[k]], &current[k]) == AT_OK, "native clip");
+        pack_native_pose(rig, &pose, current);
         if (frame == -10) {
             memcpy(prior, current, sizeof(prior));
             continue;
@@ -2373,8 +2422,27 @@ static void test_digitigrade_leg_ik_hinge_lock_and_planted_stance(at_writer_stat
     static const double H_ANKLE_R[3] = {  1.5600, -1.8912,  0.5084 };
     double ank_r_walk[3];
     eval_hinge_point(&walk_res.world[0][38], &rig->inv_auth_world_skin[3], H_ANKLE_R, ank_r_walk);
-    TEST_ASSERT(fabs(ank_r_walk[2] - (0.5084 + 0.45)) < 1e-6,
-                "R ankle lifts by exact +0.4500m with zero spurious 1.95m toe-pitch lever-arm jump");
+    TEST_ASSERT(fabs(ank_r_walk[2] - (0.5084 + .62*.45/hypot(1,.15))) < 1e-6 &&
+                fabs(ank_r_walk[1]-H_ANKLE_R[1]-1.40) < 1e-6 && fabs(ank_r_walk[0]-H_ANKLE_R[0]) < 1e-6,
+                "soft ankle lift retains 1.40 m stride without a toe-pitch lever-arm jump");
+    TEST_ASSERT(fabs(walk_res.world[0][13].v[11] - rig->auth_world_198[13].v[11] + .16) < 1e-9,
+                "pelvis crouch retains 64% of its vertical excursion");
+
+    /* A translated, tilted root must transport the whole solved step. */
+    at_mat4 frame = make_rot_xyz(19, -13, 35, -8, 12, 6);
+    walk_pair.current.local[0] = frame;
+    for (unsigned k = 3; k < 12; k += 4) walk_pair.current.local[0].v[k] /= rig->ratio[0];
+    at_retarget_result tilted;
+    TEST_ASSERT(at_retarget_pair(rig, &walk_pair, &tilted) == AT_OK, "tilted step");
+    for (unsigned b = 0; b < 8; ++b) {
+        unsigned j = AT_SKIN_ORIG_JOINTS[b];
+        at_mat4 expected = mul_mat4_host(&frame, &walk_res.world[0][j]);
+        for (unsigned k = 0; k < 12; ++k)
+            TEST_ASSERT(fabs(tilted.world[0][j].v[k] - expected.v[k]) < 1e-9,
+                        "root motion and slope do not leak into swing or bob");
+        TEST_ASSERT(!memcmp(&tilted.packed[1][j], &walk_res.packed[1][j], sizeof(at_render48)),
+                    "root change does not affect the previous pose");
+    }
 
     /* 3. 25-deg Turn + +0.60m / 10-deg Slope Rock + Extreme Over-Reach / Collapsed / 180-deg Ragdoll */
     at_mat4 boss_slope = apply_rot_xyz_host(6.0, -4.0, 25.0, 0.25, -0.30, 0.15, &rig->auth_world_198[13]);
@@ -2461,7 +2529,7 @@ static unsigned terrain_reads;
 static int sim_ground_ray(uint32_t query, const float from[3], const float dir[3], float depth,
                           int zero, float result[16], int closest) {
     TEST_ASSERT(query == 0x80000004 && !zero && closest == 1 && dir[0] == 0 && dir[1] == 0 &&
-                dir[2] == -1 && depth == 1.45f, "validated vertical damage_los_query");
+                dir[2] == -1 && depth == 1.65f, "validated vertical damage_los_query");
     ++terrain_reads;
     float z = terrain_z + terrain_dx*(from[0]-terrain_x) + terrain_dy*(from[1]-terrain_y);
     if (from[2] < z || from[2]-z > depth) return 0;
@@ -2471,6 +2539,159 @@ static int sim_ground_ray(uint32_t query, const float from[3], const float dir[3
     return 1;
 }
 static at_ground_ray_fn sim_ground_query(void) { return sim_ground_ray; }
+
+static void test_unreachable_floor(const at_rig *rig, const at_render48 rest[AT_S2C_NODES]) {
+    at_private_graph measured, solved;
+    TEST_ASSERT(at_evaluate_s2c_pair(rig, rest, rest, AT_S2C_NODES, &measured) == AT_OK,
+                "unplanted bind stance");
+    const double (*pins)[3] = leg_pins[0];
+    double reach = hypot(pins[1][1]-pins[0][1], pins[1][2]-pins[0][2]) +
+                   hypot(pins[2][1]-pins[1][1], pins[2][2]-pins[1][2]) - .02;
+    double span = hypot(reach, pins[2][0]-pins[0][0]);
+    terrain_x = terrain_y = 0;
+    terrain_z = -.73f;
+    for (int slope = -1; slope <= 1; ++slope) {
+        terrain_dx = slope*.03f;
+        terrain_dy = slope*.02f;
+        at_contact feet[2];
+        terrain_reads = 0;
+        at_sample_floor(rig, rest, measured.graph[0], sim_ground_ray, feet);
+        at_contact floor = feet[0];
+        double height = floor.offset + pins[2][2] - .050;
+        double dz = height, depth = -height;
+        for (unsigned k = 0; k < 3; ++k) {
+            dz -= floor.normal[k]*pins[2][k];
+            depth += floor.normal[k]*pins[0][k];
+        }
+        dz /= floor.normal[2];
+        TEST_ASSERT(terrain_reads == 6 && fabs(dz) < .80 && depth > span && !floor.weight,
+                    "three coherent hits inside the correction gate but beyond leg reach");
+        if (!slope) {
+            TEST_ASSERT(fabs(dz+.78) < 1e-6 && fabs(depth-5.2006) < 1e-6 &&
+                        fabs(span-5.091626) < 1e-6 && feet[1].weight == 1,
+                        "flat drop exceeds only the right leg's normal reach");
+        }
+        /* A cached hit can become unreachable between sampling and draw.
+         * Exercise the solver independently of the camera-side rejection. */
+        at_leg_history history = {0};
+        floor.weight = 1;
+        history.floor[0][0] = floor;
+        floor.weight = .5;
+        history.floor[1][0] = floor;
+        TEST_ASSERT(at_evaluate_s2c_tracked(rig, rest, rest, AT_S2C_NODES, &solved, &history) == AT_OK &&
+                    !memcmp(&solved, &measured, sizeof(solved)),
+                    "unreachable full and blended contacts preserve both ankle positions and rotations exactly");
+        at_mat4 foot = mat4_from_r48_f(solved.graph[0][AT_SKIN_BONES[3]].v);
+        double pad[3];
+        eval_hinge_point(&foot, &rig->inv_auth_world_skin[3], (double[]){1.56,-1.96,.011}, pad);
+        TEST_ASSERT(fabs(pad[2]-.011) < 1e-6, "bind pad stays at 11 mm instead of false contact at -660 mm");
+    }
+    /* Straddle the exact limit by 0.1 mm. Inside, shortening the stride
+     * along the plane is still necessary to seat the pad. */
+    terrain_dx = terrain_dy = 0;
+    for (int inside = 0; inside <= 1; ++inside) {
+        terrain_z = (float)(pins[0][2] - span - (pins[2][2]-.050) + (inside ? .0001 : -.0001));
+        at_leg_history history = {0};
+        at_sample_floor(rig, rest, measured.graph[0], sim_ground_ray, history.floor[0]);
+        TEST_ASSERT(history.floor[0][0].weight == inside, "normal depth gates the right stance at full extension");
+        history.floor[0][1].weight = 0;
+        TEST_ASSERT(at_evaluate_s2c_tracked(rig, rest, rest, AT_S2C_NODES, &solved, &history) == AT_OK,
+                    "near-limit stance remains solvable");
+        at_mat4 foot = mat4_from_r48_f(solved.graph[0][AT_SKIN_BONES[3]].v);
+        double pad[3];
+        eval_hinge_point(&foot, &rig->inv_auth_world_skin[3], (double[]){1.56,-1.96,.011}, pad);
+        TEST_ASSERT(fabs(pad[2] - (inside ? terrain_z-.039 : .011)) < 1e-6,
+                    "only a reachable plane gets the 39 mm seating correction");
+    }
+    terrain_z = 0;
+    printf("[PASS] unreachable floor flat and tilted, right span_m=%.8f\n", span);
+}
+
+static void test_minimum_reach_floor(const at_rig *rig) {
+    const double (*pins)[3] = leg_pins[0];
+    const double upper = hypot(pins[1][1]-pins[0][1], pins[1][2]-pins[0][2]);
+    const double lower = hypot(pins[2][1]-pins[1][1], pins[2][2]-pins[1][2]);
+    const double min_span = hypot(fabs(lower-upper)+.02, pins[2][0]-pins[0][0]);
+    static const struct {
+        double crouch;
+        float step, slope;
+        int centered, plant;
+    } cases[] = {
+        {.75, .75f, 0,       0, 1}, /* R2-14: radial clamping sank the pad another 72.76 mm */
+        {.75, .75f, .01f,    0, 1},
+        {.77, .75f, 0,       0, 0}, /* would slide 358 mm */
+        {1.0, .75f, 0,       1, 0},
+        {1.0, .47f, 0,       1, 0}, /* directly under the hip, no direction for a short slide */
+        {1.0, .47f, .00015f, 1, 0}, /* 0.5 mm tangent is too short to trust */
+        {1.0, .47f, .00045f, 1, 1}  /* 1.5 mm tangent is usable */
+    };
+    double worst = 0;
+    for (unsigned i = 0; i < sizeof(cases)/sizeof(cases[0]); ++i) {
+        at_mat4 pelvis = rig->auth_world_198[13];
+        pelvis.v[11] -= cases[i].crouch;
+        /* Pitch the foot about its own pivot so a rejected rotation is observable. */
+        at_mat4 foot = apply_rot_xyz_host(4, 0, 0, 0, 0, 0, &rig->auth_world_198[38]);
+        for (unsigned k = 3; k < 12; k += 4) foot.v[k] = rig->auth_world_198[38].v[k];
+        if (cases[i].centered) {
+            foot.v[3] += pins[0][0]-pins[2][0];
+            foot.v[7] += pins[0][1]-pins[2][1];
+        }
+        at_pose pose;
+        at_render48 native[AT_S2C_NODES];
+        at_private_graph measured, solved;
+        solve_native_pose_from_world_targets(rig, &pelvis, &foot, &rig->auth_world_198[61], &pose);
+        pack_native_pose(rig, &pose, native);
+        TEST_ASSERT(at_evaluate_s2c_pair(rig, native, native, AT_S2C_NODES, &measured) == AT_OK,
+                    "unplanted crouch");
+        terrain_x = (float)pins[2][0];
+        terrain_y = terrain_dy = 0;
+        terrain_z = cases[i].step;
+        terrain_dx = cases[i].slope;
+        terrain_reads = 0;
+        at_leg_history history = {0};
+        at_sample_floor(rig, native, measured.graph[0], sim_ground_ray, history.floor[0]);
+        at_contact *floor = &history.floor[0][0];
+        TEST_ASSERT(terrain_reads == 6 && floor->normal[2] > .99 && floor->weight == cases[i].plant,
+                    "publish only crouch contacts with a bounded correction along the plane");
+        history.floor[0][1].weight = 0;
+        if (!cases[i].plant) {
+            /* Recheck stale full and blended hits independently of the sampler. */
+            floor->weight = 1;
+            history.floor[1][0] = *floor;
+            history.floor[1][0].weight = .5;
+        }
+        TEST_ASSERT(at_evaluate_s2c_tracked(rig, native, native, AT_S2C_NODES, &solved, &history) == AT_OK,
+                    "solve crouch with cached floor");
+        if (!cases[i].plant) {
+            TEST_ASSERT(!memcmp(&measured, &solved, sizeof(solved)),
+                        "reject excessive or directionless expansion without moving or rotating the foot");
+            continue;
+        }
+        pelvis = mat4_from_r48_f(solved.graph[0][AT_SKIN_BONES[0]].v);
+        foot = mat4_from_r48_f(solved.graph[0][AT_SKIN_BONES[3]].v);
+        double hip[3], ankle[3];
+        eval_hinge_point(&pelvis, &rig->inv_auth_world_skin[0], pins[0], hip);
+        eval_hinge_point(&foot, &rig->inv_auth_world_skin[3], pins[2], ankle);
+        TEST_ASSERT(fabs(dist3_host(hip, ankle)-min_span) < 1e-6, "folded leg reaches its minimum span");
+        for (int toe = 0; toe < 2; ++toe) {
+            const double pad[] = {1.56, toe ? .10 : -1.96, .011};
+            double p[3];
+            eval_hinge_point(&foot, &rig->inv_auth_world_skin[3], pad, p);
+            double height = terrain_z + terrain_dx*(p[0]-terrain_x);
+            double error = (p[2]-height)/hypot(1, terrain_dx) + .039;
+            TEST_ASSERT(fabs(error) < 1e-6, "minimum reach keeps heel and toe at the 39 mm seat");
+            worst = fmax(worst, fabs(error));
+        }
+        if (!i) {
+            const double projected[] = {pins[2][0], pins[2][1], pins[2][2]+terrain_z-.050};
+            TEST_ASSERT(fabs(dist3_host(hip, projected)-3.300904) < 1e-6 &&
+                        fabs(dist3_host(projected, ankle)-.314931) < 2e-6,
+                        "75 cm crouch and step require a 315 mm slide along the floor");
+        }
+    }
+    terrain_x = terrain_z = terrain_dx = 0;
+    printf("[PASS] crouch min_span_m=%.8f peak_seating_error_mm=%.6f\n", min_span, worst*1000);
+}
 
 static void test_terrain(at_writer_state *ws, const at_render48 rest[AT_S2C_NODES]) {
     double worst = 0;
@@ -2510,11 +2731,12 @@ static void test_terrain(at_writer_state *ws, const at_render48 rest[AT_S2C_NODE
                 double contact[3];
                 eval_hinge_point(&solved[AT_SKIN_ORIG_JOINTS[b]], &ws->rig.inv_auth_world_skin[b], p, contact);
                 double ref = terrain_z + terrain_dx*(contact[0]-terrain_x) + terrain_dy*(contact[1]-terrain_y);
-                worst = fmax(worst, fabs(ref-contact[2]));
+                double distance = (ref-contact[2])/sqrt(1+terrain_dx*terrain_dx+terrain_dy*terrain_dy);
+                worst = fmax(worst, fabs(distance-.039));
             }
         }
     }
-    TEST_ASSERT(worst < .00005, "both soles follow yawed terrain under 0.05 mm");
+    TEST_ASSERT(worst < .00005, "both pad references seated 39 mm along slope normal within 0.05 mm");
     at_private_graph measured;
     at_contact feet[2];
     at_render48 native[AT_S2C_NODES];
@@ -2522,9 +2744,14 @@ static void test_terrain(at_writer_state *ws, const at_render48 rest[AT_S2C_NODE
     TEST_ASSERT(at_evaluate_s2c_pair(&ws->rig, native, native, AT_S2C_NODES, &measured) == AT_OK, "flat control");
     terrain_x = terrain_y = terrain_z = terrain_dx = terrain_dy = 0;
     native[20].v[11] += .25f;
+    terrain_reads = 0;
     at_sample_floor(&ws->rig, native, measured.graph[0], sim_ground_ray, feet);
-    TEST_ASSERT(!feet[0].weight && feet[1].weight == 1, "release the raised right foot only");
-    native[20].v[11] -= .10f;
+    TEST_ASSERT(terrain_reads == 3 && !feet[0].weight && feet[1].weight == 1,
+                "release the raised right foot without querying it");
+    native[20].v[11] -= .03f;
+    at_sample_floor(&ws->rig, native, measured.graph[0], sim_ground_ray, feet);
+    TEST_ASSERT(feet[0].weight > .05 && feet[0].weight < .06, "retain light contact at 22 cm");
+    native[20].v[11] -= .05f;
     at_sample_floor(&ws->rig, native, measured.graph[0], sim_ground_ray, feet);
     TEST_ASSERT(fabs(feet[0].weight-.5) < .001 && feet[1].weight == 1, "smooth mid-step release");
     terrain_z = NAN;
@@ -2539,11 +2766,306 @@ static void test_terrain(at_writer_state *ws, const at_render48 rest[AT_S2C_NODE
     terrain_dy = 0;
     at_sample_floor(&ws->rig, rest, measured.graph[0], NULL, feet);
     TEST_ASSERT(!feet[0].weight && !feet[1].weight, "missing ray query keeps native animation");
-    printf("[PASS] terrain 24 yaw angles peak_sole_gap_m=%.8f\n", worst);
+
+    /* Both planes return hits. Only the high step is within 80 cm of the
+     * seated ankle target. The low plane would require a drop of 81/82 cm. */
+    for (unsigned high = 0; high < 2; ++high) {
+        terrain_z = high ? .75f : -.76f;
+        at_leg_history history = {0};
+        at_private_graph planted;
+        terrain_reads = 0;
+        at_sample_floor(&ws->rig, rest, measured.graph[0], sim_ground_ray, history.floor[0]);
+        TEST_ASSERT(terrain_reads == 6 && fabs(history.floor[0][0].offset-terrain_z) < 1e-6 &&
+                    fabs(history.floor[0][1].offset-terrain_z) < 1e-6 &&
+                    history.floor[0][0].weight == high && history.floor[0][1].weight == high,
+                    "both planes are hit but only the high step is a valid contact");
+        /* Also verify the draw-side correction gate with a stale full-weight hit. */
+        history.floor[0][0].weight = history.floor[0][1].weight = 1;
+        TEST_ASSERT(at_evaluate_s2c_tracked(&ws->rig, rest, rest, AT_S2C_NODES, &planted, &history) == AT_OK,
+                    "captured step and rejected drop solve cleanly");
+        if (!high) {
+            TEST_ASSERT(!memcmp(measured.graph, planted.graph, sizeof(planted.graph)),
+                        "reject excessive drop even with three coherent hits");
+        } else {
+            for (unsigned side = 0; side < 2; ++side) {
+                unsigned b = side ? 6 : 3;
+                at_mat4 foot;
+                TEST_ASSERT(at_unpack(&planted.graph[0][AT_SKIN_BONES[b]], &foot) == AT_OK, "high step");
+                at_mat4 m = mul_mat4_host(&foot, &ws->rig.inv_auth_world_skin[b]);
+                TEST_ASSERT(fabs(m.v[11] - (.75 - (side ? .062 : .050))) < 1e-6,
+                            "capture the full high step and preserve asymmetric pad depths");
+            }
+        }
+    }
+    terrain_z = 0;
+    /* Exercise every decoded stance, including both overextended strides.
+     * No graph evaluation is allowed to issue another physics query. */
+    at_mat4 identity = make_rot_xyz(0, 0, 0, 0, 0, 0);
+    unsigned contacts = 0;
+    for (unsigned i = 0; i < AT_CLIP_POSE_COUNT; ++i) {
+        at_private_graph planted;
+        at_leg_history history = {0};
+        build_s2c_graph_from_clip(&ws->rig, AT_CLIP_POSES[i].native_local, &identity, native);
+        TEST_ASSERT(at_evaluate_s2c_pair(&ws->rig, native, native, AT_S2C_NODES, &measured) == AT_OK,
+                    "measure walk clip before terrain queries");
+        terrain_reads = 0;
+        at_sample_floor(&ws->rig, native, measured.graph[0], sim_ground_ray, history.floor[0]);
+        unsigned queries = terrain_reads;
+        TEST_ASSERT(queries == (i < 10 ? 6u : 0u), "only the stance clips require probes");
+        TEST_ASSERT(at_evaluate_s2c_tracked(&ws->rig, native, native, AT_S2C_NODES, &planted, &history) == AT_OK &&
+                    terrain_reads == queries, "skin job only consumes the cached floor");
+        for (unsigned side = 0; side < 2; ++side) {
+            unsigned b = side ? 6 : 3, slot = AT_SKIN_BONES[b];
+            if (!history.floor[0][side].weight) {
+                TEST_ASSERT(!memcmp(&measured.graph[0][slot], &planted.graph[0][slot], sizeof(at_render48)),
+                            "the ground sample leaves airborne feet alone");
+                continue;
+            }
+            ++contacts;
+            at_mat4 foot;
+            TEST_ASSERT(at_unpack(&planted.graph[0][slot], &foot) == AT_OK, "solved walk foot");
+            for (int toe = 0; toe < 2; ++toe) {
+                const double pad[] = {side ? -1.56 : 1.56, toe ? .10 : -1.96, side ? .023 : .011};
+                double p[3];
+                eval_hinge_point(&foot, &ws->rig.inv_auth_world_skin[b], pad, p);
+                TEST_ASSERT(fabs(p[2]+.039) < 2e-5, "planted walk pad stays seated through long strides");
+            }
+        }
+    }
+    TEST_ASSERT(contacts == 20, "all 20 decoded stance feet planted and 10 swing feet released");
+    printf("[PASS] terrain 24 yaw angles peak_seating_error_m=%.8f clip_contacts=%u\n", worst, contacts);
 }
 
 static uintptr_t test_health_manager_ptr;
 static uintptr_t sim_health_manager(void) { return test_health_manager_ptr; }
+
+/* Original float3 positions from r70 patch 1038, before the skin bind.
+ * Include contact vertices missing from the 256-sample walk fixture. */
+static const struct {
+    unsigned bone;
+    float point[3];
+} wreck_vertices[] = {
+    /* Forward chassis corners */
+    {0, { 0.9672247f,  1.3987191f, -0.9871454f}}, {0, {-0.7232247f,  1.3987191f, -0.9871454f}},
+    /* Right heel, rim and toe */
+    {3, { 1.6695393f,  0.9561923f, -5.5691895f}}, {3, { 1.7148296f,  0.9561923f, -5.5691895f}},
+    {3, { 1.6124284f,  0.8971848f, -5.7101507f}}, {3, { 1.7715329f,  0.8971848f, -5.7101507f}},
+    {3, { 2.2033682f, -0.2547922f, -5.7114625f}}, {3, { 1.1803317f, -0.2547922f, -5.7114625f}},
+    {3, { 2.2459681f, -0.3610690f, -5.7114620f}}, {3, { 1.1377317f, -0.3610690f, -5.7114620f}},
+    {3, { 2.2816849f, -0.4748194f, -5.7114620f}}, {3, { 2.3057015f, -0.5868264f, -5.7114625f}},
+    {3, { 2.3172016f, -0.7023011f, -5.7114625f}}, {3, { 2.3132024f, -0.8195240f, -5.7114630f}},
+    {3, { 1.4500347f, -0.8904374f, -5.7236552f}}, {3, { 1.9336650f, -0.8904374f, -5.7236552f}},
+    {3, { 2.2982621f, -0.9334821f, -5.7114630f}}, {3, { 2.2682698f, -1.0391623f, -5.7114625f}},
+    {3, { 2.2275920f, -1.1269644f, -5.7114620f}}, {3, { 1.9336650f, -1.3368840f, -5.7236552f}},
+    {3, { 1.4500347f, -1.3368840f, -5.7236552f}}, {3, { 1.4779767f, -1.3864957f, -5.7236552f}},
+    {3, { 1.9057232f, -1.3864957f, -5.7236552f}},
+    /* Left heel, rim and toe */
+    {6, {-1.4264454f,  0.9085342f, -5.5629115f}}, {6, {-1.4698964f,  0.9085342f, -5.5629115f}},
+    {6, {-1.5242971f,  0.8519229f, -5.6981483f}}, {6, {-1.3716537f,  0.8519229f, -5.6981483f}},
+    {6, {-0.9162342f, -0.3552334f, -5.6994061f}}, {6, {-0.8819681f, -0.4643645f, -5.6994066f}},
+    {6, {-2.0662150f, -0.5704210f, -5.6920900f}}, {6, {-0.8294849f, -0.5704210f, -5.6920900f}},
+    {6, {-0.8589268f, -0.5718229f, -5.6994066f}}, {6, {-2.0776556f, -0.6867353f, -5.6920900f}},
+    {6, {-0.8180444f, -0.6867353f, -5.6920900f}}, {6, {-1.6840861f, -0.8904374f, -5.7236552f}},
+    {6, {-1.2004558f, -0.8904374f, -5.7236552f}},
+    /* Brow, chin, cheek weapons, roof and rear corners */
+    {7, {-0.0223351f,  3.2624359f,  0.1280648f}}, {7, { 0.2950167f,  3.2624359f,  0.2351062f}},
+    {7, { 0.3160132f,  3.2624359f,  0.1567459f}}, {7, { 0.3160132f,  3.2624359f,  0.2141099f}},
+    {7, { 0.2663351f,  3.2624359f,  0.1280648f}}, {7, { 0.2950167f,  3.2624359f,  0.1357491f}},
+    {7, {-0.0510167f,  3.2624359f,  0.1357491f}}, {7, {-0.0720131f,  3.2624359f,  0.2141099f}},
+    {7, {-0.0720131f,  3.2624359f,  0.1567459f}}, {7, { 0.3236984f,  3.2624357f,  0.1854276f}},
+    {7, {-0.0796984f,  3.2624357f,  0.1854276f}}, {7, {-0.1459635f,  2.3200893f, -0.4559372f}},
+    {7, { 0.3899635f,  2.3200893f, -0.4559372f}}, {7, { 0.6601244f,  2.2627330f, -0.3114489f}},
+    {7, {-0.4161244f,  2.2627330f, -0.3114489f}}, {7, { 0.3899635f,  2.2547176f, -0.4908797f}},
+    {7, {-0.1459635f,  2.2547176f, -0.4908797f}}, {7, {-0.4476247f,  2.1996491f,  2.1501260f}},
+    {7, {-0.4780476f,  2.1844213f,  2.1562216f}}, {7, { 0.7220476f,  2.1834717f,  2.1562216f}},
+    {7, {-1.3951668f,  2.1796129f,  1.2323203f}}, {7, {-1.3883252f,  2.1796110f,  1.2442614f}},
+    {7, {-0.1459635f,  2.1100183f, -0.5196623f}}, {7, { 0.3899635f,  2.1100183f, -0.5196623f}},
+    {7, { 0.7350885f,  1.9455869f, -0.4370239f}}, {7, {-0.4910884f,  1.9455869f, -0.4370239f}},
+    {7, {-1.6849796f,  1.8990473f,  0.8618571f}}, {7, {-1.6907432f,  1.8990436f,  0.8830848f}},
+    {7, {-0.6438438f,  1.7969657f,  2.3301177f}}, {7, { 0.8878438f,  1.7969657f,  2.3301177f}},
+    {7, {-1.8641607f,  1.6828535f,  0.8701991f}}, {7, {-1.8706561f,  1.6828479f,  0.9012406f}},
+    {7, {-1.8761189f,  1.6828426f,  0.9312330f}}, {7, {-1.8808124f,  1.6828377f,  0.9613559f}},
+    {7, {-1.8847336f,  1.6828326f,  0.9915887f}}, {7, {-1.8878794f,  1.6828274f,  1.0219123f}},
+    {7, {-1.8902483f,  1.6828222f,  1.0523062f}}, {7, {-1.8918383f,  1.6828170f,  1.0827502f}},
+    {7, {-1.8926489f,  1.6828120f,  1.1132256f}}, {7, {-1.8926789f,  1.6828070f,  1.1437122f}},
+    {7, {-1.8918821f,  1.6828015f,  1.1754162f}}, {7, {-1.8557581f,  1.6763072f,  0.8350672f}},
+    {7, {-1.8899468f,  1.6762438f,  1.2114846f}}, {7, {-1.8494719f,  1.6637676f,  0.8114529f}},
+    {7, {-1.8880174f,  1.6636958f,  1.2358403f}}, {7, {-1.8864312f,  1.6456558f,  1.2522697f}},
+    {7, { 1.5726720f,  1.5125723f,  1.0878656f}}, {7, { 1.5834713f,  1.5044333f,  1.0590080f}},
+    {7, { 1.5814883f,  1.4969029f,  1.0963758f}}, {7, { 1.1499605f,  1.2688522f,  2.4902804f}},
+    {7, { 1.6614928f,  1.2011095f,  1.2114356f}}, {7, { 1.6770989f,  1.1799477f,  1.1442702f}},
+    {7, {-0.6066956f, -0.7049528f,  3.3152041f}}, {7, { 0.8506956f, -0.7049528f,  3.3152041f}},
+    {7, { 1.3175632f, -0.9704075f,  2.8802402f}}, {7, {-1.0735632f, -0.9704075f,  2.8802402f}},
+    {7, {-0.9271182f, -1.4283463f,  0.6771191f}}, {7, { 1.1711181f, -1.4283463f,  0.6771191f}},
+};
+
+typedef struct {
+    double pad, body, lowest, vertex132, det_error;
+} wreck_heights;
+
+static double skinned_height(const at_mat4 *skin, const float p[3]) {
+    return skin->v[8]*p[0] + skin->v[9]*p[1] + skin->v[10]*p[2] + skin->v[11];
+}
+
+static wreck_heights measure_hull(const at_render48 graph[AT_S2C_NODES]) {
+    at_mat4 skin[AT_SKIN_BONES_COUNT];
+    double bottom[AT_SKIN_BONES_COUNT];
+    wreck_heights h = {.lowest = DBL_MAX};
+    for (unsigned b = 0; b < AT_SKIN_BONES_COUNT; ++b) {
+        at_render48 bind;
+        memcpy(bind.v, AT_BINDS_48_U32[b], sizeof(bind.v));
+        at_mat4 inverse = mat4_from_r48_f(bind.v);
+        at_mat4 pose = mat4_from_r48_f(graph[AT_SKIN_BONES[b]].v);
+        double error = fabs(determinant3(&pose)-1);
+        TEST_ASSERT(error < 1e-6, "packed collapse rotation has determinant +1");
+        h.det_error = fmax(h.det_error, error);
+        skin[b] = mul_mat4_host(&pose, &inverse);
+        bottom[b] = DBL_MAX;
+    }
+    for (unsigned i = 0; i < AT_SAMPLE_VERTS; ++i) {
+        unsigned b = AT_SAMPLE_BONE8[i][0];
+        bottom[b] = fmin(bottom[b], skinned_height(&skin[b], AT_SAMPLE_POS[i]));
+    }
+    for (unsigned i = 0; i < sizeof(wreck_vertices)/sizeof(wreck_vertices[0]); ++i) {
+        unsigned b = wreck_vertices[i].bone;
+        bottom[b] = fmin(bottom[b], skinned_height(&skin[b], wreck_vertices[i].point));
+    }
+    for (unsigned b = 0; b < AT_SKIN_BONES_COUNT; ++b) h.lowest = fmin(h.lowest, bottom[b]);
+    h.pad = fmin(bottom[3], bottom[6]);
+    h.body = fmin(bottom[0], bottom[7]);
+    h.vertex132 = skinned_height(&skin[7], AT_SAMPLE_POS[132]);
+    return h;
+}
+
+typedef struct {
+    double base, chin, span[2], cab_z, cab_to_pelvis;
+} wreck_sample;
+
+/* Measure the packed palette, independently of the wreck's internal model
+ * matrices. All test roots here preserve world Z, including the yawed one. */
+static wreck_sample measure_wreck(const at_rig *rig, const at_render48 graph[AT_S2C_NODES]) {
+    const at_mat4 identity = make_rot_xyz(0, 0, 0, 0, 0, 0);
+    at_mat4 solved[AT_JOINTS];
+    for (unsigned b = 0; b < 8; ++b) {
+        at_mat4 *bone = &solved[AT_SKIN_ORIG_JOINTS[b]];
+        TEST_ASSERT(at_unpack(&graph[AT_SKIN_BONES[b]], bone) == AT_OK, "finite wreck basis");
+        assert_orthonormal_rigid_skin_transform(bone, &identity, "unit packed wreck frame, positive determinant");
+    }
+    TEST_ASSERT(check_all_six_leg_hinges(rig, solved) < 2e-5, "wreck pins remain closed");
+    wreck_sample sample = {.base = measure_hull(graph).pad, .chin = DBL_MAX, .cab_z = solved[66].v[11]};
+    double cab[3], pelvis[3];
+    for (unsigned k = 0; k < 3; ++k) {
+        cab[k] = solved[66].v[4*k+3];
+        pelvis[k] = solved[13].v[4*k+3];
+    }
+    sample.cab_to_pelvis = dist3_host(cab, pelvis);
+    for (unsigned s = 0; s < 2; ++s) {
+        unsigned b = 3+3*s, j = AT_SKIN_ORIG_JOINTS[b];
+        double hip[3], ankle[3], chin[3];
+        eval_hinge_point(&solved[13], &rig->inv_auth_world_skin[0], leg_pins[s][0], hip);
+        eval_hinge_point(&solved[j], &rig->inv_auth_world_skin[b], leg_pins[s][2], ankle);
+        sample.span[s] = dist3_host(hip, ankle);
+        /* The low rim of either chin barrel can land first (vertices 49453 and 53187). */
+        eval_hinge_point(&solved[66], &rig->inv_auth_world_skin[7],
+                         (double[]){s ? -.14376743 : .14490278, 2.58763671, 5.85090479}, chin);
+        sample.chin = fmin(sample.chin, chin[2]);
+    }
+    return sample;
+}
+
+static void test_wreck_strides(const at_rig *rig) {
+    double peak = 0;
+    for (unsigned p = 0; p <= AT_CLIP_POSE_COUNT; ++p) for (unsigned odd = 0; odd < 2; ++odd) {
+        at_mat4 world = make_rot_xyz(0, 0, 0, 10+odd, -8, 3);
+        at_render48 native[AT_S2C_NODES];
+        at_private_graph live, out, repeat;
+        at_wreck wreck = {.active = 1, .start_ms = 100};
+        build_s2c_graph_from_clip(rig, AT_CLIP_POSES[p % AT_CLIP_POSE_COUNT].native_local, &world, native);
+        if (p < AT_CLIP_POSE_COUNT) {
+            TEST_ASSERT(at_evaluate_s2c_pair(rig, native, native, AT_S2C_NODES, &live) == AT_OK,
+                        "capture a live stride for collapse");
+            wreck.valid = 1;
+            wreck.root = native[0];
+            for (unsigned b = 0; b < 8; ++b) wreck.bones[b] = live.graph[0][AT_SKIN_BONES[b]];
+        }
+        /* First call is already at impact for late joiners. Replaying the
+         * seeded pose must give exactly the same frames, even out of order. */
+        TEST_ASSERT(at_wreck_graph(rig, &wreck, 1000, native, native, &out) == AT_OK && wreck.valid,
+                    "capture impact from a live pose or the bind pose");
+        at_wreck saved = wreck;
+        TEST_ASSERT(at_wreck_graph(rig, &wreck, 99, native, native, &live) == AT_OK,
+                    "pre-start time clamps to first intact frame");
+        wreck_sample initial = measure_wreck(rig, live.graph[0]);
+        TEST_ASSERT(at_wreck_graph(rig, &wreck, 1000, native, native, &repeat) == AT_OK &&
+                    !memcmp(&out, &repeat, sizeof(out)) && !memcmp(&saved, &wreck, sizeof(wreck)),
+                    "repeated draws are deterministic and do not accumulate collapse");
+        at_mat4 before, after, inv;
+        TEST_ASSERT(at_unpack(&saved.bones[0], &before) == AT_OK && at_inv_affine(&before, &inv) == AT_OK &&
+                    at_unpack(&out.graph[0][12], &after) == AT_OK, "isolate body roll");
+        at_mat4 tip = mul_mat4_host(&after, &inv);
+        double roll = atan2(tip.v[2], tip.v[0])*180/3.141592653589793;
+        TEST_ASSERT(fabs(roll - (odd ? -12 : 12)) < 1e-4, "root parity sets the 12 degree list");
+        wreck_sample impact = measure_wreck(rig, out.graph[0]);
+        TEST_ASSERT(impact.cab_z < initial.cab_z - 2 && impact.span[0] < initial.span[0] - .1 &&
+                    impact.span[1] < initial.span[1] - .1, "both legs buckle across the stride set");
+        peak = fmax(peak, fmax(fabs(impact.base-initial.base), fabs(impact.chin-initial.base)));
+        TEST_ASSERT(at_wreck_graph(rig, &wreck, 1300, native, native, &repeat) == AT_OK &&
+                    !memcmp(out.graph[0], repeat.graph[0], sizeof(native)) &&
+                    !memcmp(repeat.graph[0], repeat.graph[1], sizeof(native)),
+                    "settled pose returns to the impact supports on both histories");
+    }
+    TEST_ASSERT(peak < 2e-5, "chin and pad share the captured support plane on every stride");
+    printf("[PASS] wreck supports 15 clips plus bind, both lists, peak_error_m=%.8f\n", peak);
+}
+
+static void test_wreck_hull(const at_rig *rig) {
+    static const unsigned times[] = {
+        0, 100, 200, 300, 400, 500, 600, 620, 700, 800, 899, 900, 901, 1020, 1100, 1180, 1200
+    };
+    unsigned poses = 0;
+    double worst = DBL_MAX, det_error = 0, regression = DBL_MAX;
+    for (unsigned i = 0; i < AT_SAMPLE_VERTS; ++i)
+        TEST_ASSERT(AT_SAMPLE_WGT[i][0] == 1, "walk fixture vertices each have one rigid influence");
+    TEST_ASSERT(AT_SAMPLE_BONE8[132][0] == 7, "regression vertex belongs to the cab");
+
+    for (unsigned odd = 0; odd < 2; ++odd) {
+        at_mat4 root = make_rot_xyz(0, 0, 0, odd, 0, 0);
+        at_render48 native[AT_S2C_NODES] = {0};
+        at_wreck wreck = {.active = 1};
+        at_private_graph out;
+        TEST_ASSERT(at_pack(&root, native) == AT_OK &&
+                    at_wreck_graph(rig, &wreck, 0, native, native, &out) == AT_OK, "seed bind wreck");
+        const double base = measure_hull(out.graph[0]).pad;
+        TEST_ASSERT(fabs(base + .000815) < 2e-6, "lowest bind heel sets the support plane");
+        at_mat4 cab;
+        TEST_ASSERT(at_unpack(&wreck.bones[7], &cab) == AT_OK, "capture bind cab center");
+        for (int pitch = -35; pitch <= 35; pitch += 5)
+        for (int roll = -25; roll <= 25; roll += 5)
+        for (int yaw = -180; yaw <= 180; yaw += 5) {
+            at_mat4 turned = make_rot_xyz(pitch, roll, yaw, cab.v[3], cab.v[7], cab.v[11]);
+            TEST_ASSERT(at_pack(&turned, &wreck.bones[7]) == AT_OK, "rotate cab about its socket");
+            for (unsigned i = 0; i < sizeof(times)/sizeof(times[0]); ++i) {
+                unsigned ms = times[i];
+                TEST_ASSERT(at_wreck_graph(rig, &wreck, ms, native, native, &out) == AT_OK, "combined cab pose");
+                for (unsigned t = 0; t < 2; ++t) {
+                    wreck_heights h = measure_hull(out.graph[t]);
+                    ++poses;
+                    worst = fmin(worst, h.lowest-base);
+                    det_error = fmax(det_error, h.det_error);
+                    TEST_ASSERT(h.lowest >= base-2e-5 && h.lowest > -.001 && fabs(h.pad-base) < 2e-5,
+                                "both histories keep the feet seated and all skinned samples clear");
+                    if (ms == 900+16*t || ms >= 1180+16*t)
+                        TEST_ASSERT(fabs(h.body-base) < 2e-5, "cab or chassis meets the pads at impact and rest");
+                    if (!odd && pitch == -35 && roll == 0 && yaw == -20 && ms == 900 && !t)
+                        regression = h.vertex132-base;
+                }
+            }
+        }
+    }
+    TEST_ASSERT(fabs(regression) < 2e-5, "vertex 132 at -35/0/-20 degrees, +12 list, 900 ms lands on the plane");
+    printf("[PASS] wreck hull poses=%u lowest_m=%.9f vertex132_gap_m=%.9f max_det_error=%.3e\n",
+           poses, worst, regression, det_error);
+}
 
 static void test_wreck_draw(at_writer_state *ws, sim_unit_mgr *um, sim_render_sys *rs) {
     reset_fixture(ws);
@@ -2575,38 +3097,72 @@ static void test_wreck_draw(at_writer_state *ws, sim_unit_mgr *um, sim_render_sy
     w.graph.cur[12].v[7] = -1e5f;
     w.graph.cur[32].v[3] = NAN;
     memset(&w.graph.prev[20], 0, sizeof(at_render48));
-    at_private_graph out;
+    at_private_graph out, previous;
+    at_wreck held = slot->wreck;
+    TEST_ASSERT(fesetround(FE_DOWNWARD) == 0, "set alternate rounding mode");
+    TEST_ASSERT(at_wreck_graph(&ws->rig, &slot->wreck, start, w.graph.cur, w.graph.prev, &out) == AT_NUMERIC &&
+                fegetround() == FE_DOWNWARD && !memcmp(&held, &slot->wreck, sizeof(held)),
+                "wrong rounding fails without altering the caller environment or cached pose");
+    TEST_ASSERT(fesetround(FE_TONEAREST) == 0, "restore nearest rounding");
+    at_wreck bad = held;
+    bad.bones[3].v[0] *= 2;
+    bad.bones[3].v[4] *= 2;
+    bad.bones[3].v[8] *= 2;
+    TEST_ASSERT(at_wreck_graph(&ws->rig, &bad, start+300, w.graph.cur, w.graph.prev, &out) == AT_AFFINE,
+                "fail closed on a non-rigid saved foot");
+
     double max_error = 0;
+    wreck_sample initial = {0};
     for (unsigned ms = 0; ms <= 1200; ms += 10) {
-        TEST_ASSERT(at_wreck_graph(&ws->rig, &slot->wreck, start+ms, w.graph.cur, w.graph.prev, &out) == AT_OK,
+        TEST_ASSERT(at_wreck_graph(&ws->rig, &slot->wreck, start+ms, w.graph.cur, w.graph.prev, &out) == AT_OK &&
+                    at_wreck_graph(&ws->rig, &slot->wreck, start+(ms > 16 ? ms-16 : 0),
+                                   w.graph.cur, w.graph.prev, &previous) == AT_OK,
                     "bounded wreck never consumes ragdoll motion");
+        for (unsigned b = 0; b < 8; ++b) {
+            unsigned k = AT_SKIN_BONES[b];
+            TEST_ASSERT(!memcmp(&out.graph[1][k], &previous.graph[0][k], sizeof(at_render48)),
+                        "previous pose follows exactly 16 ms behind");
+            if (!ms) TEST_ASSERT(!memcmp(&out.graph[0][k], &held.bones[b], sizeof(at_render48)),
+                                 "fall starts at last intact pose");
+        }
         for (unsigned t = 0; t < 2; ++t) {
-            for (unsigned i = 0; i < 8; ++i) {
-                const at_render48 *m = &out.graph[t][AT_SKIN_BONES[i]];
-                at_mat4 test;
-                TEST_ASSERT(at_unpack(m, &test) == AT_OK, "finite wreck basis");
-                for (unsigned j = 0; j <= i; ++j) {
-                    double d0 = 0, d1 = 0;
-                    for (unsigned k = 3; k <= 11; k += 4) {
-                        double a = slot->wreck.bones[i].v[k] - slot->wreck.bones[j].v[k];
-                        double b = m->v[k] - out.graph[t][AT_SKIN_BONES[j]].v[k];
-                        d0 += a*a;
-                        d1 += b*b;
-                    }
-                    max_error = fmax(max_error, fabs(sqrt(d1)-sqrt(d0)));
-                }
-                if (ms == 0)
-                    TEST_ASSERT(!memcmp(m, &slot->wreck.bones[i], sizeof(*m)), "fall starts at last intact pose");
-            }
-            TEST_ASSERT(!memcmp(out.graph[t]+39, (t ? w.graph.prev : w.graph.cur)+39, sizeof(at_render48)),
-                        "protected pilot socket unchanged");
+            wreck_sample sample = measure_wreck(&ws->rig, out.graph[t]);
+            if (!ms && !t) initial = sample;
+            max_error = fmax(max_error, fabs(sample.base-initial.base));
+            TEST_ASSERT(sample.chin >= initial.base-2e-5 &&
+                        fabs(sample.cab_to_pelvis-initial.cab_to_pelvis) < 2e-5,
+                        "chin clears the ground and the cab stays rigidly attached");
+            if (!t && ms == 300)
+                TEST_ASSERT(sample.cab_z < initial.cab_z-.3 && sample.span[0] < initial.span[0]-.1 &&
+                            sample.span[1] < initial.span[1]-.3, "early knee buckle lowers the cab before impact");
+            if (!t && (ms == 900 || ms >= 1180))
+                TEST_ASSERT(fabs(sample.chin-initial.base) < 2e-5, "chin supported at impact and rest");
+            if (!t && ms == 1020)
+                TEST_ASSERT(sample.chin-initial.base > .1 && sample.chin-initial.base < .4,
+                            "one small rebound after impact");
+            check_native_sockets(out.graph[t], t ? w.graph.prev : w.graph.cur);
         }
     }
-    TEST_ASSERT(max_error < 2e-5, "all pairwise joint distances preserved for both render histories");
+    TEST_ASSERT(max_error < 2e-5 && !memcmp(&held, &slot->wreck, sizeof(held)),
+                "ground support stays fixed without mutating the saved palette");
+    for (unsigned end = 900; end <= 1180; end += 280) {
+        at_private_graph contact;
+        TEST_ASSERT(at_wreck_graph(&ws->rig, &held, start+end, w.graph.cur, w.graph.prev, &contact) == AT_OK,
+                    "sample contact");
+        for (int delta = -1; delta <= 1; delta += 2) {
+            TEST_ASSERT(at_wreck_graph(&ws->rig, &held, start+end+delta, w.graph.cur, w.graph.prev, &previous) == AT_OK,
+                        "sample both sides of impact and rest");
+            for (unsigned b = 0; b < 8; ++b) for (unsigned k = 0; k < 12; ++k) {
+                unsigned j = AT_SKIN_BONES[b];
+                TEST_ASSERT(fabs(previous.graph[0][j].v[k]-contact.graph[0][j].v[k]) < .0003,
+                            "all bones ease to zero velocity at contact and rest");
+            }
+        }
+    }
     TEST_ASSERT(out.graph[0][32].v[11] < slot->wreck.bones[7].v[11] - 1.0f, "cab falls towards ground");
     at_private_graph final;
     TEST_ASSERT(at_wreck_graph(&ws->rig, &slot->wreck, start+30000, w.graph.cur, w.graph.prev, &final) == AT_OK &&
-                !memcmp(out.graph[0], final.graph[0], sizeof(w.graph.cur)), "wreck settles and stays down");
+                !memcmp(&out, &final, sizeof(out)), "wreck settles and stays down in both histories");
     at_writer_dispatch_512B80(ws, &w.mesh, (void *)(rs->world+0x318), &w.graph,
                               (uintptr_t)g_fake_engine + AT_RVA_CALLER_NORMAL, &rec);
     TEST_ASSERT(rec.replaced == 6 && !rec.failure && isfinite(g_last_leaf_snapshots[0][32].v[3]) &&
@@ -2637,7 +3193,7 @@ static void test_wreck_draw(at_writer_state *ws, sim_unit_mgr *um, sim_render_sy
                               (uintptr_t)g_fake_engine + AT_RVA_CALLER_NORMAL, &rec);
     TEST_ASSERT(rec.replaced == 6 && slot->wreck.root.v[11] == 2 &&
                 g_last_leaf_snapshots[0][32].v[11] < 15, "late wreck ignores subsequent root launch");
-    printf("[PASS] wreck draw 121 frames peak_pairwise_error_m=%.8f\n", max_error);
+    printf("[PASS] wreck draw 121 frames peak_support_drift_m=%.8f\n", max_error);
 }
 
 static int sim_local_aim(uintptr_t world, uintptr_t unit, float target[3]) {
@@ -2675,6 +3231,8 @@ static void test_all_8_child_weapon_mounts_and_buried_mesh_suppression(
         m[15] = 1.0f;
     }
 
+    test_unreachable_floor(&ws->rig, rest_s2c);
+    test_minimum_reach_floor(&ws->rig);
     test_terrain(ws, rest_s2c);
 
     /* 1. Verify all 8 child weapon Unit resource IDs lift from Z=2.40-3.25m to exact AT-ST chin/cheek barrels! */
@@ -2900,6 +3458,14 @@ static void test_all_8_child_weapon_mounts_and_buried_mesh_suppression(
                 "three grounded walkers, transport-linked walker remains airborne");
     TEST_ASSERT(ws->reg.slots[0].leg_history.floor[0][0].weight == 1 &&
                 ws->reg.slots[3].leg_history.floor[0][0].weight == 0, "contact cache stays per-walker");
+    terrain_z = -.73f;
+    terrain_reads = 0;
+    for (unsigned i = 0; i < 4; ++i) ws->reg.slots[i].floor_ms = 0;
+    at_writer_step_pilots(ws, (uintptr_t)rs->world);
+    TEST_ASSERT(terrain_reads == 18 && ws->pilot.grounded_feet == 9 &&
+                !ws->reg.slots[0].leg_history.floor[0][0].weight &&
+                ws->reg.slots[0].leg_history.floor[0][1].weight == 1,
+                "only three reachable left contacts count toward grounded_feet on a 73 cm drop");
     w_u64(walker_sg[3].scene_graph, 0x18u, 0);
     ws->pilot.ground_query = NULL;
     ws->pilot.camera_aim = sim_local_aim;
@@ -3136,6 +3702,8 @@ int main(void) {
     test_mounted_pilot_cab_lift_and_lower_body_hide(ws, um, g_render_sys);
     test_digitigrade_leg_ik_hinge_lock_and_planted_stance(ws);
     test_all_8_child_weapon_mounts_and_buried_mesh_suppression(ws, um, g_render_sys);
+    test_wreck_strides(&ws->rig);
+    test_wreck_hull(&ws->rig);
     test_wreck_draw(ws, um, g_render_sys);
 
     printf("ALL C TESTS PASSED (%ld checks, 0 failures)\n", assertion_count);

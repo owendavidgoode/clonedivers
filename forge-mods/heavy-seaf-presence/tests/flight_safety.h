@@ -100,15 +100,29 @@ static void verify_flight_safety(HfApi& api, HfMod* mod)
 
     // Approach a clear ground point, walk onto it during the flare and
     // force a search miss. Keep the ship up until a legal alternative exists.
-    static unsigned moved, marked;
-    static float move_to[3];
-    moved = marked = 0;
+    static unsigned moved, marked, faced;
+    static bool change_on_move, change_on_face;
+    static float move_to[3], face_dir[3];
+    moved = marked = faced = 0;
+    const auto prior_face = g_test_behaviour_face_override;
+    g_test_behaviour_face_override = [](HeavyBehaviourCtx* ctx, const float* dir) {
+        CHECK(ctx->p == g_bhv_rows + 8 && ctx->entity == g_factory_obj + 0xF32F18 + 15*24,
+              "facing uses the live behaviour context");
+        CHECK(!dir[2] && fabsf(dir[0]*dir[0]+dir[1]*dir[1]-1)<.0001f, "level unit flight heading");
+        ++faced;
+        memcpy(face_dir, dir, 12);
+        if (change_on_face) g_factory_obj[0xF32F18 + 15*24 + 20] = 0;
+    };
     api.function = [](HfMod* m, const char* name) -> uintptr_t {
         if (!strcmp(name, "BehaviourMoveTo")) return (uintptr_t)+[](void* raw, const float* p) {
             auto& ctx = *(HeavyBehaviourCtx*)raw;
             CHECK(ctx.p == g_bhv_rows + 8 && ctx.entity == g_factory_obj + 0xF32F18 + 15*24, "live behaviour context");
             ++moved;
             memcpy(move_to, p, 12);
+            if (change_on_move) {
+                const int extraction = 202;
+                memcpy(g_bhv_rows, &extraction, 4);
+            }
         };
         if (!strcmp(name, "MarkReplicated")) return (uintptr_t)+[](void*, uint32_t id, uint32_t mask) {
             CHECK(id == 0xE116 && mask == 0xE00, "only flight target replicated");
@@ -120,10 +134,10 @@ static void verify_flight_safety(HfApi& api, HfMod* mod)
         init_mock_world();
         memset(g_tracked_laats, 0, sizeof g_tracked_laats);
         const uint32_t ship = 0xE116;
-        put_actor(15, ship, resource, 297, 199, 26, 70);
+        put_actor(15, ship, resource, 297, 199, 130, 70);
         mock_map_put(g_anchor_buckets, 256, ship, 0);
         mock_map_put(g_bhv_buckets, 256, ship, 0);
-        uint32_t behavior = 667, stage = 3;
+        uint32_t behavior = 667, stage = 1;
         memcpy(g_bhv_rows, &behavior, 4);
         memcpy(g_bhv_rows + 8, &stage, 4);
         memcpy(g_bhv_rows + 0x1C4, ground, 12);
@@ -131,12 +145,35 @@ static void verify_flight_safety(HfApi& api, HfMod* mod)
         CHECK(HeavyLaatEnrollEntity(g_fake_game, ship, resource, 15, 1, 1, 0, 0) == 1, "eligible live aircraft");
         auto& flight = g_tracked_laats[0];
         const unsigned start = moved;
-        HeavyLaatCombatTick(mod, .05f, HF_STATE_MISSION);
-        CHECK(moved == start && !flight.holding, "no change to clear destination");
+        const unsigned initial_faces = faced;
+        auto fly = [&](float x, float y, float z, float vx, float vy, float vz) {
+            const float p[3]={x,y,z}, v[3]={vx,vy,vz};
+            memcpy(g_transform_rows + 15*0xA4, p, 12);
+            memcpy(g_transform_records + 15*0x84, v, 12);
+            HeavyLaatCombatTick(mod, .05f, HF_STATE_MISSION);
+            CHECK(!memcmp(g_transform_rows+15*0xA4,p,12) && !memcmp(g_transform_records+15*0x84,v,12),
+                  "steering never teleports a live shuttle or rewrites native velocity");
+        };
+        fly(297,199,130,0,0,-20);
+        CHECK(moved == start && faced==initial_faces && !flight.holding &&
+              !memcmp(g_anchor_rows,ground,12) && !memcmp(g_bhv_rows+8,&stage,4),
+              "high overhead enrollment never relocates a native entry or changes its stage");
+        stage=3;
+        memcpy(g_bhv_rows+8,&stage,4);
+        fly(240,190,60,6,8,-4);
+        CHECK(faced==initial_faces+1 && fabsf(face_dir[0]-.6f)<.001f && fabsf(face_dir[1]-.8f)<.001f,
+              "airborne nose follows horizontal velocity");
+        fly(240,190,60,-6,-8,3);
+        CHECK(faced==initial_faces+2 && fabsf(face_dir[0]+.6f)<.001f && fabsf(face_dir[1]+.8f)<.001f,
+              "reversal cannot leave the nose facing backwards");
+        fly(235,190,60,3.49f,0,-7);
+        fly(235,190,23,10,0,-7);
+        fly(297,199,26,10,0,-7);
+        CHECK(faced==initial_faces+2 && moved==start, "hover, low flare and over-pad motion keep the last heading");
         memcpy(g_transform_rows + 0xA4, ground, 12);
         test_site_reset(-1);
         HeavyLaatCombatTick(mod, .05f, HF_STATE_MISSION);
-        CHECK(moved == start+1 && flight.holding && move_to[2] >= 39 && !memcmp(g_anchor_rows,ground,12),
+        CHECK(moved == start+1 && faced==initial_faces+2 && flight.holding && move_to[2] >= 39 && !memcmp(g_anchor_rows,ground,12),
               "late walk-in with failed probe orders a climb, never an unverified landing");
         g_test_search_override = mock_search_site;
         HeavyLaatCombatTick(mod, .05f, HF_STATE_MISSION);
@@ -144,6 +181,9 @@ static void verify_flight_safety(HfApi& api, HfMod* mod)
               HeavyCollectProtection(g_fake_game,scene) && scene.Clear(flight.anchor_pos) &&
               !memcmp(flight.anchor_pos,g_anchor_rows,12) && !memcmp(g_bhv_rows+0x1C4,move_to,12) &&
               !memcmp(move_to, flight.anchor_pos, 12), "alternate landing committed to anchor and mover together");
+        const float dx=move_to[0]-297, dy=move_to[1]-199;
+        CHECK(faced==initial_faces+3 && face_dir[0]*dx+face_dir[1]*dy > .999f*sqrtf(dx*dx+dy*dy),
+              "diversion immediately faces the replacement pad, ignoring old velocity");
         flight.age_s = 5;
         memcpy(g_transform_rows + 15*0xA4, ground, 12);
         HeavyLaatCombatTick(mod, .05f, HF_STATE_MISSION);
@@ -164,7 +204,37 @@ static void verify_flight_safety(HfApi& api, HfMod* mod)
         memcpy(g_bhv_rows + 8, &stage, 4);
         HeavyRedirectFlight(g_fake_game, g_wave_epoch, flight, ground, elsewhere, false);
         CHECK(moved == start+3 && marked == moved, "no redirection during cargo release");
+        HeavyLaatCombatTick(mod,.05f,HF_STATE_MISSION);
+        CHECK(flight.state==HEAVY_LAAT_SLOT_DEPARTING, "native release starts climb-out");
+        const unsigned before_climb=faced;
+        fly(180,150,56,0,-18,10);
+        CHECK(faced==before_climb+1 && fabsf(face_dir[0])<.001f && face_dir[1]<-.999f,
+              "departing shuttle follows its climb-out course even after a hold");
+        behavior=202;
+        memcpy(g_bhv_rows,&behavior,4);
+        fly(180,150,56,0,18,10);
+        CHECK(faced==before_climb+1 && flight.state == HEAVY_LAAT_SLOT_FREE,
+              "extraction behaviour retires the flight without steering");
     }
+    const uint32_t before_move[3] = {667,0,3};
+    memcpy(g_bhv_rows,before_move,sizeof before_move);
+    CHECK(HeavyLaatEnrollEntity(g_fake_game, 0xE116, HEAVY_LAAT_RES_MOD1401, 15, 1, 1, 0, 0) == 1,
+          "re-enroll the combat flight for the diversion callbacks");
+    auto& diverted = g_tracked_laats[0];
+    const unsigned prior_faces = faced, prior_marks = marked;
+    const float alternate[3] = {450,180,15};
+    change_on_move = true;
+    HeavyRedirectFlight(g_fake_game,g_wave_epoch,diverted,ground,alternate,false);
+    change_on_move = false;
+    CHECK(moved==prior_marks+1 && faced==prior_faces && marked==prior_marks,
+          "a switch to extraction during MoveTo vetoes both further native calls");
+    memcpy(g_bhv_rows,before_move,sizeof before_move);
+    change_on_face = true;
+    HeavyRedirectFlight(g_fake_game,g_wave_epoch,diverted,alternate,ground,false);
+    change_on_face = false;
+    CHECK(moved==prior_marks+2 && faced==prior_faces+1 && marked==prior_marks,
+          "lost ownership in BehaviourFace cancels replication");
+    g_test_behaviour_face_override = prior_face;
     api.function = OwnershipFunction;
     init_mock_world();
     memset(g_tracked_laats, 0, sizeof g_tracked_laats);
@@ -193,28 +263,59 @@ static void verify_flight_safety(HfApi& api, HfMod* mod)
     g_damage_pre_ready = false;
     CHECK(!shoot(), "a refused pre-damage event must keep the shuttle guns silent");
     g_damage_pre_ready = true;
-    CHECK(ca_imperial_bolt.type == 351, "private projectile allocated by SDK");
-    g_pack_mode = CD_MODE_AUTO;
-    for (const char* alias : {"clonedivers", "commandos", "empire"}) {
+    CHECK(ca_imperial_bolt.type == 351 && ca_republic_bolt.type == 352, "both ship projectiles allocated");
+    char order[CD_HOST_OPTIONS_MAX_PATH];
+    CHECK(cd_resolve_hellforge_mods_path(g_mock_folder, order, sizeof order) &&
+          cd_detect_hellforge_mods_mode_file(order, nullptr, &g_pack_mode) == 0 && g_pack_mode == CD_MODE_AUTO,
+          "missing load order provides no pack evidence");
+    for (const char* alias : {"auto", "regular", "clonedivers", "commandos", "empire"}) {
         char json[80];
         const int n = snprintf(json, sizeof json, "{\"format\":1,\"activeMode\":\"%s\"}", alias);
         CHECK(cd_parse_host_options_json(json, n, &g_last_host_opts) == 1 &&
-            !!OptionsEmpire() == !strcmp(alias, "empire"), "launcher aliases select the correct bolt");
+            !!OptionsEmpire() == !strcmp(alias, "empire") &&
+            OptionsClones() == (!strcmp(alias, "clonedivers") || !strcmp(alias, "commandos")),
+            "only explicit launcher aliases select a Star Wars mode");
+        CHECK(!OptionsVerifiedEmpirePack() && !OptionsVerifiedClonesPack() &&
+              shoot()==1 && g_mock_projectiles[0].type==HF_PROJECTILE_LAS12_SAI,
+              "stale launcher options cannot select a pack bolt without a verified load order");
     }
     const char clone_order[] = R"({"order":["pack.b7b312b3-d764-4c7e-a287-000000000000"]})";
     CHECK(cd_parse_hellforge_mods_mode(clone_order, sizeof clone_order-1, &g_pack_mode) == 1 &&
-        !OptionsEmpire(), "Clones pack overrides a stale empire preference");
+        OptionsVerifiedClonesPack() && !OptionsVerifiedEmpirePack() && OptionsClones() && !OptionsEmpire(),
+        "Clones pack overrides a stale empire preference");
     g_last_host_opts.active_mode = CD_MODE_CLONES;
     const char empire_order[] = R"({"order":["pack.ef3458f5-f409-4f24-8933-000000000000"]})";
     CHECK(cd_parse_hellforge_mods_mode(empire_order, sizeof empire_order-1, &g_pack_mode) == 1 &&
-        OptionsEmpire(), "Empire pack overrides a stale Clones preference");
+        OptionsVerifiedEmpirePack() && !OptionsVerifiedClonesPack() && OptionsEmpire() && !OptionsClones(),
+        "Empire pack overrides a stale Clones preference");
     CHECK(shoot()==1 && g_mock_projectiles[0].type==351 && g_mock_projectiles[0].dir[2]<0 &&
           g_mock_projectiles[0].from[0] > pos[0], "Empire uses the green ship bolt with the pack taking precedence");
     own_green.spawn_effect = 0;
     CHECK(!shoot(), "green visual must match the private registered row");
     own_green.spawn_effect = HeavyGreenBolt;
+    ca_imperial_bolt.type = 0;
+    const unsigned empire_logs = g_mock_log_count;
+    CHECK(!shoot() && !shoot() && g_mock_log_count == empire_logs + 1 && mock_logs_contain("Imperial green bolt unavailable"),
+          "a refused Imperial registration logs once and never fires a substitute");
+    ca_imperial_bolt.type = 351;
+    CHECK(cd_parse_hellforge_mods_mode(clone_order, sizeof clone_order-1, &g_pack_mode) == 1 &&
+          OptionsVerifiedClonesPack() && shoot()==1 && g_mock_projectiles[0].type==352,
+          "Republic chin guns use the private green particle with a verified Clones pack");
+    own_republic.spawn_effect = HeavyGreenBolt;
+    CHECK(!shoot(), "shared blue Clones particle is invalid on the registered Republic row");
+    own_republic.spawn_effect = HeavyRepublicGreenBolt;
+    own_republic.type = 353;
+    CHECK(!shoot() && !HeavyBoltSafe(353), "unknown and stale rows cannot bypass visual verification");
+    own_republic.type = 352;
+    ca_republic_bolt.type = 0;
+    const unsigned clone_logs = g_mock_log_count;
+    CHECK(!shoot() && !shoot() && g_mock_log_count == clone_logs + 1 && mock_logs_contain("Republic green bolt unavailable"),
+          "a refused Republic registration logs once and never fires a substitute");
+    ca_republic_bolt.type = 352;
+    g_pack_mode = CD_MODE_REGULAR;
+    CHECK(!OptionsEmpire() && !OptionsClones() && shoot()==1 && g_mock_projectiles[0].type==HF_PROJECTILE_LAS12_SAI,
+          "a regular load order overrides stale Clones options");
     g_pack_mode = CD_MODE_AUTO;
-    CHECK(shoot()==1 && g_mock_projectiles[0].type==236, "Clones use the blue SAI bolt");
     own_enemy_mask = 3;
     CHECK(!shoot(), "even a catalogued enemy with mixed faction cannot be fired on");
     own_enemy_mask = 2;

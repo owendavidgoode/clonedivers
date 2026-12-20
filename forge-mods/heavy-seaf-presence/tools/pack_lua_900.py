@@ -1,21 +1,24 @@
 #!/usr/bin/env python3
-"""Repack heavy-seaf-presence src/menu_bridge.lua into data/9ba626afa44a3aa3.patch_900
-and verify syntax + defaults under D:/ClaudeWork/clonedivers-lab/hang-integration-reviewed-astra/inputs/lua-vm/lua51.dll."""
+"""Build the Lua bridge, private Republic bolt and vanilla package extension offline."""
 from __future__ import annotations
 
+import argparse
 import ctypes
+import hashlib
+import os
 from pathlib import Path
 import struct
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'data/9ba626afa44a3aa3.patch_900'
-# The repo's own archive is the template: only its 192-byte header is reused, so the output does not depend on the machine.
-ORIG = OUT
 LUA_SRC = ROOT / 'src/menu_bridge.lua'
-LUA_DLL = Path('D:/ClaudeWork/clonedivers-lab/hang-integration-reviewed-astra/inputs/lua-vm/lua51.dll')
+TYPE = struct.Struct('<QQQII')
 ROW = struct.Struct('<7Q6I')
 LUA_TYPE = 0xa14e8dfa2cd117e2
+PARTICLES = 0xa8193123526fad64
+SAI_PACKAGE = 0x28569b6c8c641298, 0xad9c6d9ed1e5e77a
+EWEB_LOADOUT = 0x68e80476c1c602f5
 
 
 def resource_hash(name: str) -> int:
@@ -35,32 +38,97 @@ def resource_hash(name: str) -> int:
     return value ^ (value >> shift)
 
 
-def main() -> int:
-    template = ORIG.read_bytes()
-    if struct.unpack_from('<3I', template) != (0xf0000011, 1, 1):
-        raise ValueError('Unexpected patch_900 header')
-    row = ROW.unpack_from(template, 104)
-    expected_res = resource_hash('mods/kohl/heavy_seaf_presence')
-    if row[0] != expected_res or row[1] != LUA_TYPE:
-        raise ValueError('Unexpected patch_900 resource entry')
+LUA = resource_hash('mods/kohl/heavy_seaf_presence'), LUA_TYPE
+REPUBLIC = resource_hash('content/clonedivers/seaf/laat/republic_green_bolt'), PARTICLES
 
-    source_bytes = LUA_SRC.read_bytes()
-    payload = struct.pack('<2I', len(source_bytes), 2) + source_bytes
-    head = bytearray(template[:192])
-    values = list(row)
-    values[0], values[2], values[7] = expected_res, 192, len(payload)
-    ROW.pack_into(head, 104, *values)
-    raw = head + payload
-    raw += bytes(-len(raw) % 16)
-    struct.pack_into('<Q', raw, 32, len(raw))
 
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_bytes(raw)
-    (ROOT / 'data/9ba626afa44a3aa3.patch_900.gpu_resources').write_bytes(b'')
-    (ROOT / 'data/9ba626afa44a3aa3.patch_900.stream').write_bytes(b'')
+def fixture(name: str, size: int, digest: str) -> bytearray:
+    data = bytearray(Path(__file__).with_name(name).read_bytes())
+    if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError(f'Changed template {name}')
+    return data
 
-    # Verify in standalone LuaJIT DLL
-    lib = ctypes.CDLL(str(LUA_DLL))
+
+def republic_particle() -> bytes:
+    # Clones r52 patch_14. The two curves use different blues and resident materials.
+    data = fixture('laat_clones.particles', 4320, 'd4004a31cb208aef507d3858104f9a1717957538c2013c97261332af16138870')
+    for start, material, blue in ((1688, 0x910d04198ffa572a, (15, 111, 255)),
+                                  (3552, 0x6d07a67b2581fe8a, (20, 114, 255))):
+        if struct.unpack_from('<Q', data, start - 808)[0] != material:
+            raise ValueError('Unexpected Clones material')
+        for offset in range(start, start + 120, 12):
+            if struct.unpack_from('<3f', data, offset) != blue:
+                raise ValueError('Unexpected Clones color curve')
+            struct.pack_into('<3f', data, offset, 15.3, 255, 20.4)
+    return bytes(data)
+
+
+def extended_package() -> bytes:
+    # Heavy stages after Empire. Extend the stock SAI, leaving the E-Web loadout intact.
+    data = fixture('sai_vanilla.package', 752, 'ed049d218ff2c7d0e6d1ae874166abb5299470415ef8927d75628cbcd945d053')
+    version, _, count, _ = struct.unpack_from('<4I', data)
+    entries = list(struct.iter_unpack('<QQ', data[16:]))
+    if version != 1 or count != 46 or len(entries) != count or REPUBLIC[::-1] in entries:
+        raise ValueError('Unexpected vanilla SAI package')
+    struct.pack_into('<I', data, 8, count + 1)
+    # Packages use (type, id), the opposite of the archive directory.
+    entries = sorted(entries + [REPUBLIC[::-1]])
+    return bytes(data[:16]) + b''.join(struct.pack('<QQ', *entry) for entry in entries)
+
+
+def build_archive(resources: dict) -> bytes:
+    # Same main-only layout as empire_port.write_archive, one row per type.
+    keys = sorted(resources, key=lambda key: key[1])
+    raw = bytearray(72)
+    struct.pack_into('<3I', raw, 0, 0xf0000011, len(keys), len(keys))
+    for _, kind in keys:
+        raw += TYPE.pack(0, kind, 1, 16, 64)
+    directory = len(raw)
+    start = (directory + ROW.size * len(keys) + 8 + 255) // 256 * 256
+    raw += bytes(start - directory)
+    for i, key in enumerate(keys):
+        payload = resources[key]
+        raw += bytes(-len(raw) % 16)
+        ROW.pack_into(raw, directory + ROW.size * i, *key, len(raw), 0, 0, 0, 0, len(payload), 0, 0, 16, 64, i)
+        raw += payload
+    return bytes(raw)
+
+
+def verify_archive(raw: bytes, resources: dict) -> None:
+    if struct.unpack_from('<3I', raw) != (0xf0000011, 3, 3) or any(raw[12:72]) or any(raw[408:512]):
+        raise ValueError('Invalid patch_900 header or directory padding')
+    end = 512
+    for i, key in enumerate((LUA, REPUBLIC, SAI_PACKAGE)):
+        entry = TYPE.unpack_from(raw, 72 + i * 32)
+        row = ROW.unpack_from(raw, 168 + i * 80)
+        offset, length = row[2], row[7]
+        if row[0] == EWEB_LOADOUT:
+            raise ValueError('patch_900 must not override the Empire E-Web loadout')
+        data = raw[offset:offset+length]
+        if (entry != (0, key[1], 1, 16, 64) or row[:2] != key or any(row[3:7])
+                or row[8:] != (0, 0, 16, 64, i) or offset != (end + 15) // 16 * 16
+                or any(raw[end:offset]) or length != len(resources[key])
+                or data != resources[key]):
+            raise ValueError(f'Invalid patch_900 directory or payload at row {i}')
+        if key == SAI_PACKAGE:
+            entries = list(struct.iter_unpack('<QQ', data[16:]))
+            if (length != 768 or struct.unpack_from('<I4xI', data) != (1, 47)
+                    or entries != sorted(entries) or entries.count(REPUBLIC[::-1]) != 1):
+                raise ValueError('Invalid ordering or Republic bolt in extended SAI package')
+        elif key == REPUBLIC:
+            if key != (0xbd55d16f66321399, 0xa8193123526fad64) or length != 4320:
+                raise ValueError('Unexpected Republic particle')
+            for start, material in ((1688, 0x910d04198ffa572a), (3552, 0x6d07a67b2581fe8a)):
+                if (struct.unpack_from('<Q', data, start - 808)[0] != material
+                        or data[start:start+120] != struct.pack('<3f', 15.3, 255, 20.4) * 10):
+                    raise ValueError('Changed Clones material or Republic color curve')
+        end = offset + length
+    if len(raw) != end:
+        raise ValueError('Unexpected archive length')
+
+
+def verify_lua(source_bytes: bytes, lua_dll: str) -> None:
+    lib = ctypes.CDLL(lua_dll)
     lib.luaL_newstate.restype = ctypes.c_void_p
     lib.luaL_openlibs.argtypes = [ctypes.c_void_p]
     lib.luaL_loadstring.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
@@ -72,6 +140,7 @@ def main() -> int:
     lib.lua_close.argtypes = [ctypes.c_void_p]
 
     harness = (
+        "local os = {} -- Keep the offline menu away from the player's settings.\n"
         "local specs={}\n"
         "_G.ModOptionsMenu={\n"
         "  register_option=function(id,s) specs[id]=s; return true end,\n"
@@ -80,14 +149,29 @@ def main() -> int:
         "  on_change=function() end,\n"
         "}\n"
         + source_bytes.decode('utf-8')
-        + "\nupdate()\n"
-        "assert(specs['heavy_seaf.constant_drops'].default == false, 'constant_drops must default to false')\n"
-        "assert(specs['heavy_seaf.smarter_seaf'].default == true, 'smarter_seaf must default to true')\n"
-        "assert(specs['heavy_seaf.interval'].default == 120, 'interval must default to 120')\n"
-        "assert(specs['heavy_seaf.squads'].default == 1, 'squads must default to 1')\n"
-        "return 'OK'\n"
+        + """
+update()
+local function check(id, label, default, min, max, step)
+    local spec = assert(specs['heavy_seaf.' .. id], id)
+    assert(spec.mod == 'Allied Squad Presence' and spec.mod_id == 'local.heavy-seaf-presence', id)
+    assert(spec.label == label and spec.default == default, id)
+    assert(not spec.description:find('SEAF', 1, true), id)
+    assert(spec.type == (min and 'slider' or 'toggle'), id)
+    assert(spec.min == min and spec.max == max and spec.step == step, id)
+end
+check('constant_drops', 'CONSTANT DROPS', false)
+check('support_squads', 'CUSTOM SQUADS IN WAVES', false)
+check('tank_hunters', 'TANK HUNTERS TARGET HEAVIES', false)
+check('smarter_seaf', 'SMARTER ALLIES', true)
+check('interval', 'SECONDS BETWEEN WAVES', 120, 10, 900, 5)
+check('squads', 'SQUADS PER WAVE', 1, 1, 6, 1)
+assert(#ROWS == 6)
+return 'OK'
+"""
     )
     state = lib.luaL_newstate()
+    if not state:
+        raise RuntimeError('LuaJIT state creation failed')
     try:
         lib.luaL_openlibs(state)
         rc = lib.luaL_loadstring(state, harness.encode('utf-8'))
@@ -99,7 +183,25 @@ def main() -> int:
     finally:
         lib.lua_close(state)
 
-    print(f'Repacked and LuaJIT-verified patch_900 ({len(raw)} bytes; constant_drops.default=false)')
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--lua-dll', default=os.environ.get('HF_LUA51_DLL', 'lua51.dll'))
+    args = parser.parse_args()
+    source = LUA_SRC.read_bytes()
+    resources = {LUA: struct.pack('<2I', len(source), 2) + source,
+                 REPUBLIC: republic_particle(), SAI_PACKAGE: extended_package()}
+    raw = build_archive(resources)
+    verify_archive(raw, resources)
+    verify_lua(source, args.lua_dll)
+    OUT.parent.mkdir(parents=True, exist_ok=True)
+    OUT.write_bytes(raw)
+    for suffix in ('.gpu_resources', '.stream'):
+        OUT.with_name(OUT.name + suffix).write_bytes(b'')
+    verify_archive(OUT.read_bytes(), resources)
+    print(f'PASS patch_900 ({len(raw)} bytes, 3 types/rows), LuaJIT menu (6 rows), '
+          f'Republic {REPUBLIC[0]:016x} (20 green stops, Clones materials), '
+          f'SAI {SAI_PACKAGE[0]:016x} (47 sorted entries, 768 bytes), no E-Web override')
     return 0
 
 

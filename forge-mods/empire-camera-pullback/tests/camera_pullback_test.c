@@ -1,8 +1,8 @@
-/* Comprehensive C11 unit, offline-capture & 65,672-unit D11 stress suite for empire-camera-pullback 0.1.7.
+/* Comprehensive C11 unit, offline-capture & 65,672-unit D11 stress suite for empire-camera-pullback 0.1.14.
  * Exercises the exact production implementation in ../src/camera_pullback.c across:
  *   1. INI parsing, defaults, UTF-8 BOM, clamping, and fail-closed allow_experimental_spring_arm.
- *   2. All 61 Compact LEGO (resource, expected_node_count) pairs + vanilla node-count rejection.
- *   3. Offline PE capture pin verification against camera-capture-mission (6 engine pins).
+ *   2. All 79 Compact LEGO (resource, expected_node_count) pairs + vanilla node-count rejection.
+ *   3. Offline PE capture pin verification against camera-capture-mission (7 engine pins).
  *   4. Game state guards (TITLE/SPLASH/PREPARE_SHIP blocked; SHIP blocked by default, allowed when opted in).
  *   5. HellForge terminal camera guard (NONE=0 and IDLE=1 allowed; MOVING=2, HELD=3, RETURNING=4 blocked).
  *   6. 4-player co-op LocalUser + PlayerManager (slots 0..3) + EntityManager + HealthManager + offline localFlag.
@@ -17,10 +17,24 @@
  *      zero full-world scans on non-LEGO armor, LEGO armor, HF_ON_SPAWN walkers, and midpoint camera discovery).
  *  12. Co-op teammate Helldiver hijack rejection (FPV/ADS & vanilla armor) + walker fov==0 / avatar==0 fail-closed.
  *  13. Paused / sub-tick unoverwritten-pose guard (zero cumulative camera drift + base-pose restoration).
- *  14. 30-second QPC health telemetry log format & hard 1000 us safety watchdog fail-closed latch. */
+ *  14. 30-second QPC health telemetry log format & hard 1000 us safety watchdog fail-closed latch.
+ *  15. AT-TE muzzle convergence and live ownership on handoff, unlink, bypass and disarm.
+ *  16. Lambda cruise, terminal fold, liftoff, peer and standalone shootdowns. */
 
+/* Intercept only the peer lifetime test. All other tests use the Win32 loader. */
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+static BOOL WINAPI TestGetModuleHandleExA(DWORD flags, LPCSTR name, HMODULE* mod);
+static FARPROC WINAPI TestGetProcAddress(HMODULE mod, LPCSTR name);
+static BOOL WINAPI TestFreeLibrary(HMODULE mod);
+#define GetModuleHandleExA TestGetModuleHandleExA
+#define GetProcAddress TestGetProcAddress
+#define FreeLibrary TestFreeLibrary
 #define ECP_UNIT_TEST 1
 #include "../src/camera_pullback.c"
+#undef GetModuleHandleExA
+#undef GetProcAddress
+#undef FreeLibrary
 
 #include <assert.h>
 #include <stdarg.h>
@@ -40,6 +54,42 @@ static int g_tests_failed = 0;
 
 #define TEST_NEAR(a, b, eps, msg) TEST_CHECK(fabsf((a) - (b)) <= (eps), (msg))
 
+static struct {
+    const char *dll, *symbol;
+    FARPROC proc;
+    int missing, end_on_lookup;
+    int attempts, refs, lookups, calls, releases, errors;
+} g_loader;
+
+static BOOL WINAPI TestGetModuleHandleExA(DWORD flags, LPCSTR name, HMODULE* mod)
+{
+    if (!g_loader.dll) return GetModuleHandleExA(flags, name, mod);
+    ++g_loader.attempts;
+    if (flags || strcmp(name, g_loader.dll) || g_loader.refs) ++g_loader.errors;
+    if (g_loader.missing) return FALSE;
+    *mod = (HMODULE)&g_loader; /* A reload may reuse the same address. */
+    ++g_loader.refs;
+    return TRUE;
+}
+
+static FARPROC WINAPI TestGetProcAddress(HMODULE mod, LPCSTR name)
+{
+    if (!g_loader.dll) return GetProcAddress(mod, name);
+    if (mod != (HMODULE)&g_loader || g_loader.refs != 1 || strcmp(name, g_loader.symbol)) ++g_loader.errors;
+    ++g_loader.lookups;
+    if (g_loader.end_on_lookup) InterlockedExchange(&g_sessionEnded, 1);
+    return g_loader.proc;
+}
+
+static BOOL WINAPI TestFreeLibrary(HMODULE mod)
+{
+    if (!g_loader.dll) return FreeLibrary(mod);
+    if (mod != (HMODULE)&g_loader || g_loader.refs != 1) ++g_loader.errors;
+    --g_loader.refs;
+    ++g_loader.releases;
+    return TRUE;
+}
+
 /* ---- Mock Engine World, Units, PlayerManager, EntityManager, HealthManager & HfApi ------------------------------ */
 
 typedef struct MockSceneGraph {
@@ -49,9 +99,27 @@ typedef struct MockSceneGraph {
     uintptr_t link_parent;    /* +0x18 */
     uintptr_t local_poses;    /* +0x20 */
     uintptr_t world_poses;    /* +0x28 */
-    uint8_t pad30[0x10];
+    uint8_t pad30[8];
+    uintptr_t topology;       /* +0x38 */
     uintptr_t node_names;     /* +0x40 */
+    uint8_t pad48[8];
+    uintptr_t dirty_words;    /* +0x50 */
+    uint32_t dirty_num_bits;  /* +0x58 */
+    uint32_t dirty_storage[7]; /* Up to 200 fixture nodes plus bit zero. */
 } MockSceneGraph;
+
+_Static_assert(offsetof(MockSceneGraph, node_count) == ECP_GRAPH_NODE_COUNT &&
+               offsetof(MockSceneGraph, link_parent) == ECP_GRAPH_LINK_PARENT &&
+               offsetof(MockSceneGraph, local_poses) == ECP_GRAPH_LOCAL_POSES &&
+               offsetof(MockSceneGraph, dirty_words) == ECP_GRAPH_DIRTY_WORDS &&
+               offsetof(MockSceneGraph, dirty_num_bits) == ECP_GRAPH_DIRTY_NUM_BITS, "SceneGraph write ABI");
+
+static void InitMockGraph(MockSceneGraph* graph, uint32_t nodes)
+{
+    graph->node_count = nodes;
+    graph->dirty_words = (uintptr_t)graph->dirty_storage;
+    graph->dirty_num_bits = (nodes + 32u) & ~31u; /* +0x09EB1D DirtyBitArray::resize word-rounded capacity */
+}
 
 typedef struct MockCamera {
     uint8_t pad0[0x34];
@@ -64,19 +132,26 @@ typedef struct MockUnit {
     uint32_t pad0C;
     uint8_t pad10[0x20];
     uintptr_t res_ptr;        /* +0x30 */
-    uint8_t pad38[0x1A0];
+    uint8_t pad38[0x28];
+    MockSceneGraph graph;     /* +0x60 */
+    uint8_t pad_after_graph[0x1D0 - 0x60 - sizeof(MockSceneGraph)];
+    uintptr_t parent;         /* +0x1D0 */
     uintptr_t first_child;    /* +0x1D8 */
     uintptr_t next_sibling;   /* +0x1E0 */
 
     /* Test-owned backing storage */
+    uint16_t link_type, mount;
     uint64_t resource_storage;
-    MockSceneGraph graph;
     float local_poses[200][16];
     float world_poses[200][16];
     uint32_t node_names[200];
     int cam_count;
     MockCamera cam;
 } MockUnit;
+
+_Static_assert(offsetof(MockUnit, graph) == 0x60 && offsetof(MockUnit, graph.topology) == ECP_UNIT_TOPO_OFFSET &&
+               offsetof(MockUnit, parent) == 0x1D0 &&
+               offsetof(MockUnit, next_sibling) == 0x1E0, "child attachment ABI");
 
 /* Compact prop/enemy stub matching Stingray Unit header layout for 65,672-unit Level-11 stress tests. */
 typedef struct MockPropUnit {
@@ -87,17 +162,17 @@ typedef struct MockPropUnit {
     uintptr_t res_ptr;        /* +0x30 */
     uint64_t resource_storage;
     int cam_count;
+    uint8_t pad44[0x1C];
     MockSceneGraph graph;
 } MockPropUnit;
+
+_Static_assert(offsetof(MockPropUnit, graph) == 0x60, "prop graph offset");
 
 #define MOCK_PROP_TAG 0x50524F50u
 
 static uintptr_t MockVtableGraph(uintptr_t u)
 {
-    if (((const MockPropUnit*)u)->pad0C == MOCK_PROP_TAG) {
-        return (uintptr_t)&((MockPropUnit*)u)->graph;
-    }
-    return (uintptr_t)&((MockUnit*)u)->graph;
+    return u + 0x60u;
 }
 static int MockVtableCamCount(uintptr_t u)
 {
@@ -130,7 +205,10 @@ static uint8_t g_mock_hm_buckets[64 * 8];
 static uint8_t g_mock_hm_records[8 * ECP_HM_RECORD_STRIDE];
 
 static MockUnit g_shuttle_unit;
-static int g_wing_calls;
+static int g_wing_calls, g_crash_root_calls;
+#define MOCK_WEAPON_REF 0x400200u
+static MockUnit g_weapons[17];
+static int g_weapon_calls, g_weapon_updates;
 static MockUnit g_cam_unit;
 static MockUnit g_drop_cam_unit;
 static MockUnit g_diver_unit;
@@ -164,10 +242,15 @@ static char g_log_history[16][512];
 static uint32_t g_log_count = 0;
 static char g_last_status[256];
 
+static uintptr_t g_fail_hf_read_addr_a = 0u;
+static uintptr_t g_fail_hf_read_addr_b = 0u;
+
 static int MockHfRead(uintptr_t addr, void* buf, size_t sz)
 {
     g_hf_read_calls++;
     if (addr < 0x10000u || buf == NULL) return 1;
+    if ((g_fail_hf_read_addr_a && addr == g_fail_hf_read_addr_a) ||
+        (g_fail_hf_read_addr_b && addr == g_fail_hf_read_addr_b)) return 1;
     memcpy(buf, (const void*)addr, sz);
     return 0;
 }
@@ -276,15 +359,33 @@ static void MockOrigStep(void* app)
     memcpy(g_mock_world + ECP_WORLD_RENDER_POSE, wp, 16 * sizeof(float));
 }
 
+static uintptr_t MockLookupUnit(uint32_t ref);
+
 static void MockSetLocalPose(uint32_t ref, int32_t node, const float pose[16])
 {
-    if (ref == 0u || pose == NULL || !isfinite(pose[0]) ||
+    MockUnit* unit = (MockUnit*)MockLookupUnit(ref);
+    if (!unit || (uint32_t)node >= unit->graph.node_count || !unit->graph.dirty_words ||
+        (unit->graph.dirty_num_bits >> 5) <= (((uint32_t)node + 1u) >> 5) || pose == NULL || !isfinite(pose[0]) ||
         (pose[0] == 0.0f && pose[1] == 0.0f && pose[2] == 0.0f)) {
         InterlockedIncrement(&g_invalid_pose_calls);
+        return;
     }
+    uint32_t* dirty = (uint32_t*)unit->graph.dirty_words;
+    uint32_t bit = (uint32_t)node + 1u;
+    dirty[bit / 32u] |= 1u << (bit % 32u);
+    dirty[0] |= 1u;
+    float* dest = (float*)(unit->graph.local_poses + (uintptr_t)node * 64u);
     if (ref == g_shuttle_unit.ref && (node == 137 || node == 138)) {
         ++g_wing_calls;
-        memcpy(g_shuttle_unit.local_poses[node], pose, 16 * sizeof(float));
+        memcpy(dest, pose, 16 * sizeof(float));
+    } else if (node == 0 && ref == g_shuttle_unit.ref) {
+        ++g_crash_root_calls;
+        memcpy(dest, pose, 16 * sizeof(float));
+        return;
+    } else if (node == 0 && ref - MOCK_WEAPON_REF < 17u) {
+        ++g_weapon_calls;
+        memcpy(dest, pose, 16 * sizeof(float));
+        return;
     } else if (node != 0) {
         InterlockedIncrement(&g_invalid_pose_calls);
     }
@@ -292,21 +393,27 @@ static void MockSetLocalPose(uint32_t ref, int32_t node, const float pose[16])
         g_set_pose_calls++;
         memcpy(g_last_set_pose, pose, sizeof(g_last_set_pose));
         if (g_mutate_cam_pose_in_place && ref == g_cam_unit.ref) {
-            memcpy(g_cam_unit.local_poses[0], pose, 16u * sizeof(float));
+            memcpy(dest, pose, 16u * sizeof(float));
         }
     }
 }
 
 static void MockUpdateUnit(uintptr_t world, uintptr_t unit)
 {
-    (void)world;
-    (void)unit;
+    if (unit >= (uintptr_t)g_weapons && unit < (uintptr_t)(g_weapons + 17)) {
+        if (world != (uintptr_t)g_mock_world) InterlockedIncrement(&g_invalid_pose_calls);
+        ++g_weapon_updates;
+    }
     g_update_unit_calls++;
 }
 
 static uintptr_t MockLookupUnit(uint32_t ref)
 {
     if (ref == 0u) return 0;
+    if (ref - MOCK_WEAPON_REF < 17u) {
+        MockUnit* weapon = &g_weapons[ref - MOCK_WEAPON_REF];
+        return weapon->ref == ref ? (uintptr_t)weapon : 0;
+    }
     if (ref == g_shuttle_unit.ref) return (uintptr_t)&g_shuttle_unit;
     if (ref == g_cam_unit.ref) return (uintptr_t)&g_cam_unit;
     if (g_drop_cam_unit.ref != 0u && ref == g_drop_cam_unit.ref) return (uintptr_t)&g_drop_cam_unit;
@@ -317,9 +424,10 @@ static uintptr_t MockLookupUnit(uint32_t ref)
     return 0;
 }
 
+static int g_world_gone;
 static uintptr_t MockMainWorld(void)
 {
-    return (uintptr_t)g_mock_world;
+    return g_world_gone ? 0 : (uintptr_t)g_mock_world;
 }
 
 static int g_ray_self_hit_enabled = 0;
@@ -331,6 +439,9 @@ static EcpVec3 g_ray_ext_hit_point = {0.0f, 0.0f, 0.0f};
 
 static unsigned g_ray_count;
 static float g_test_target_range;
+static EcpVec3 g_atte_ray_start, g_atte_ray_forward;
+static int g_dismount_during_ray;
+static int g_retire_during_ray;
 static int MockRaycast(
     uint32_t query,
     const float from[3],
@@ -349,6 +460,21 @@ static int MockRaycast(
     }
     if (query != ECP_RAYCAST_QUERY_ID) return 0;
     g_ray_count++;
+    switch (g_retire_during_ray) {
+        case 1: InterlockedExchange(&g_disarmed, 1); break;
+        case 2: InterlockedExchange(&g_sessionEnded, 1); break;
+        case 3: InterlockedIncrement(&g_cacheEpoch); break;
+        case 4: g_cam_unit.ref = 0; break;
+        case 5: g_world_gone = 1; break;
+    }
+    if (length == 114.0f) {
+        if (g_dismount_during_ray) g_diver_unit.graph.link_parent = 0;
+        g_atte_ray_start = ecp_load3(from);
+        g_atte_ray_forward = ecp_load3(dir);
+        if (!g_test_target_range) return 0;
+        for (int i = 0; i < 3; ++i) result[i] = from[i] + dir[i] * (g_test_target_range - 6.0f);
+        return 1;
+    }
     if (length == 115.0f && g_test_target_range != 0) {
         for (int i = 0; i < 3; ++i) result[i] = from[i]+dir[i]*(g_test_target_range - 5.0f);
         return 1;
@@ -414,7 +540,7 @@ static void InitMockUnit(MockUnit* u, uint32_t ref, uint64_t res, uint32_t nodes
     u->res_ptr = (uintptr_t)&u->resource_storage;
     u->cam_count = cameras;
     u->cam.vertical_fov = 0.9599f;
-    u->graph.node_count = nodes;
+    InitMockGraph(&u->graph, nodes);
     u->graph.local_poses = (uintptr_t)u->local_poses;
     u->graph.world_poses = (uintptr_t)u->world_poses;
     u->graph.node_names = (uintptr_t)u->node_names;
@@ -443,7 +569,7 @@ static void RegisterMockEntityDescriptor(
     d.flags = flags;
     memcpy(g_mock_entity_mgr + ECP_EM_DESCRIPTORS + (uintptr_t)slot_idx * ECP_EM_DESC_STRIDE, &d, sizeof(d));
 
-    if (net_id != 0u && net_id != ECP_NET_ID_NONE) {
+    if (net_id < ECP_NET_ID_NONE) {
         for (uint32_t p = 0; p < cap; p++) {
             uint32_t b = ((net_id * mult) + p) & (cap - 1u);
             uint32_t cur_k = 0;
@@ -580,6 +706,7 @@ static uintptr_t RogueVtableTrap(uintptr_t u)
 
 static void ResetHarnessScene(void)
 {
+    memset(&g_loader, 0, sizeof(g_loader));
     uint8_t* unit_vtbl = g_mock_exe_module + ECP_EXE_UNIT_VTABLE;
     memset(unit_vtbl, 0, 0x200);
     memset(g_mock_rogue_vtable, 0, sizeof(g_mock_rogue_vtable));
@@ -611,6 +738,12 @@ static void ResetHarnessScene(void)
     g_mock_mod_obj.api = &g_mock_api;
     g_mock_game_state = HF_STATE_MISSION;
     g_mock_browse_cam = HF_BROWSE_CAMERA_IDLE;
+    g_testPeerIsFpOverride = NULL;
+    g_testPeerQueryCrashingShuttleOverride = NULL;
+    g_dismount_during_ray = 0;
+    g_retire_during_ray = 0;
+    g_world_gone = 0;
+    g_ray_count = 0;
     g_ray_should_hit = 0;
     g_test_target_range = 0;
     g_ray_self_hit_enabled = 0;
@@ -627,7 +760,10 @@ static void ResetHarnessScene(void)
     g_update_unit_calls = 0;
     memset(&g_drop_cam_unit, 0, sizeof(g_drop_cam_unit));
     memset(&g_walker_unit_b, 0, sizeof(g_walker_unit_b));
-    g_wing_calls = 0;
+    g_wing_calls = g_crash_root_calls = 0;
+    g_weapon_calls = g_weapon_updates = 0;
+    memset(g_weapons, 0, sizeof(g_weapons));
+    memset(g_mock_game_module + 0x3326658, 0, 8);
     memset(&g_shuttle_unit, 0, sizeof(g_shuttle_unit));
     g_log_count = 0;
     memset(g_log_history, 0, sizeof(g_log_history));
@@ -945,32 +1081,53 @@ static void test_instant_bypass_ads_fpv_hellpod_ship_armory(void)
     TEST_CHECK(g_set_pose_calls == 0, "Super Destroyer Armory front preview bypassed");
 }
 
-static void test_lambda_wings(void)
+static uint8_t g_anchors[0x68];
+static uint32_t g_anchor_buckets[8][2];
+static float g_anchor_record[8];
+
+static HfSpawnEvent SpawnMockLambda(unsigned type)
 {
     const uint64_t resources[] = { ECP_SEAF_STRAT_116, ECP_SEAF_MOD_1401 };
+    HfSpawnEvent spawn = {{sizeof(spawn), HF_ON_SPAWN, 1}, 963u, 42u, resources[type], type};
+    memset(g_anchors, 0, sizeof(g_anchors));
+    memset(g_anchor_buckets, 0, sizeof(g_anchor_buckets));
+    g_anchor_record[0] = 2;
+    g_anchor_record[1] = -9;
+    g_anchor_record[2] = 76;
+    uintptr_t global = (uintptr_t)g_anchors, map = (uintptr_t)g_anchor_buckets, rows = (uintptr_t)g_anchor_record;
+    uint32_t header[] = {8, 0, 1};
+    g_anchor_buckets[963u & 7u][0] = 963u;
+    memcpy(g_anchors + 0x30, &map, 8);
+    memcpy(g_anchors + 0x38, header, sizeof(header));
+    memcpy(g_anchors + 0x60, &rows, 8);
+    memcpy(g_mock_game_module + 0x3326658, &global, 8);
+    MockUnit* ship = &g_shuttle_unit;
+    InitMockUnit(ship, 0x400050u, ECP_LAMBDA_UNIT, 139, 0);
+    ship->node_names[137] = 0x703BF4F7u;
+    ship->node_names[138] = 0xAEAEBB0Cu;
+    InitLocalPoseLookingPlusY(ship->local_poses[137], -2.7325222f, 1.0951973f, -2.397218f);
+    InitLocalPoseLookingPlusY(ship->local_poses[138],  2.7674778f, 1.0951973f, -2.397218f);
+    RegisterMockEntityDescriptor(9, spawn.resource, 963u, ship->ref, spawn.network, type);
+    g_sub_spawn(g_mod, &spawn, NULL);
+    return spawn;
+}
+
+static HfSpawnEvent InitMockLambda(unsigned type)
+{
+    ResetHarnessScene();
+    g_testTickMsOverride = 10000;
+    InterlockedExchange(&g_userToggledOff, 1); /* Wing motion is independent of camera use. */
+    return SpawnMockLambda(type);
+}
+
+static void test_lambda_wings(void)
+{
     for (unsigned type = 0; type < 2; ++type) {
-        ResetHarnessScene();
-        InterlockedExchange(&g_userToggledOff, 1); /* Wing motion is independent of camera use. */
-        HfSpawnEvent spawn = {{sizeof(spawn), HF_ON_SPAWN, 1}, 963u, 42u, resources[type], type};
-        uint8_t anchors[0x68] = {0};
-        uint32_t buckets[8][2] = {{0}};
-        float record[8] = {2, -9, 76};
-        uintptr_t global = (uintptr_t)anchors, map = (uintptr_t)buckets, rows = (uintptr_t)record;
-        uint32_t header[] = {8, 0, 1};
-        buckets[963u & 7u][0] = 963u;
-        memcpy(anchors + 0x30, &map, 8);
-        memcpy(anchors + 0x38, header, sizeof(header));
-        memcpy(anchors + 0x60, &rows, 8);
-        memcpy(g_mock_game_module + 0x3326658, &global, 8);
+        HfSpawnEvent spawn = InitMockLambda(type);
+        uint32_t (*buckets)[2] = g_anchor_buckets;
+        float* record = g_anchor_record;
         MockUnit* ship = &g_shuttle_unit;
-        InitMockUnit(ship, 0x400050u, ECP_LAMBDA_UNIT, 139, 0);
-        ship->node_names[137] = 0x703BF4F7u;
-        ship->node_names[138] = 0xAEAEBB0Cu;
-        InitLocalPoseLookingPlusY(ship->local_poses[137], -2.7325222f, 1.0951973f, -2.397218f);
-        InitLocalPoseLookingPlusY(ship->local_poses[138],  2.7674778f, 1.0951973f, -2.397218f);
-        RegisterMockEntityDescriptor(9, spawn.resource, 963u, ship->ref, spawn.network, type);
-        g_sub_spawn(g_mod, &spawn, NULL);
-        ship->resource_storage = 0xEF3A4136B21592CBULL;
+        ship->resource_storage = HF_ENTITY_PELICAN_GUNSHIP;
         EcpStepDetour(NULL);
         ship->resource_storage = 0x75BE82ED8592A6B3ULL;
         EcpStepDetour(NULL);
@@ -992,13 +1149,17 @@ static void test_lambda_wings(void)
         ship->world_poses[0][12] = 0;
         TEST_CHECK(!g_wing_calls && !g_update_unit_calls, "exclude extraction, cargo, vanilla, Clones and invalid input");
 
-        for (int f = 0; f <= 400; ++f) {
-            if (f == 201) buckets[963u & 7u][0] = 0; /* Beacon retired at departure. */
-            float h = fabsf((float)(f - 200)) / 8.0f;
+        uint64_t start = 0, old_start = 0;
+        for (int f = 0; f <= 640; ++f) {
+            if (f == 321) buckets[963u & 7u][0] = 0; /* Beacon retired at departure. */
+            g_testTickMsOverride += 9;
+            float h = fabsf((float)(f - 320)) / 8.0f;
             ship->world_poses[0][14] = 76 + h;
             EcpStepDetour(NULL);
             TEST_CHECK(g_wing_calls == (f+1)*2 && g_update_unit_calls == f+1, "two leaves, one update");
-            double t = fmax(0, fmin(1, (h-4.5)/13.5));
+            if (!start && g_rt.landings[0].fold_t < 1.0f) start = g_testTickMsOverride;
+            if (!old_start && h < 18.0f) old_start = g_testTickMsOverride;
+            double t = fmax(0, fmin(1, (h-6.5)/(f <= 320 ? 26.5 : 19.5)));
             double angle = (123.0*3.141592653589793/180.0) * (1-cos(t*3.141592653589793)) / 2;
             for (int j = 0; j < 2; ++j) {
                 const float* p = ship->local_poses[137+j];
@@ -1013,7 +1174,11 @@ static void test_lambda_wings(void)
                 TEST_CHECK(ecp_local_pose_valid(p, NULL, NULL), "all pose components finite");
             }
         }
-        TEST_CHECK(g_set_pose_calls == 0 && !g_invalid_pose_calls, "no writes to camera, ramp or cabin");
+        TEST_CHECK(start && old_start - start == 1080, "at 13.89 m/s, reduction starts 1.08 s earlier");
+        TEST_CHECK(g_set_pose_calls == 0 && !g_crash_root_calls && !g_invalid_pose_calls,
+                   "controlled approach never touches camera, ramp or cabin");
+        TEST_CHECK(g_rt.landings[0].departing_latched && g_rt.landings[0].fold_t == 1,
+                   "fully deployed on departure after beacon retires");
         TEST_CHECK(LogHistoryContains("ECP_LAMBDA wing pair active"), "wing telemetry for live check");
         int calls = g_wing_calls;
         g_sub_spawn(g_mod, &spawn, NULL);
@@ -1033,8 +1198,605 @@ static void test_lambda_wings(void)
     }
     float invalid[2][16] = {{0}};
     TEST_CHECK(!ecp_lambda_poses(NAN, invalid) && !ecp_lambda_poses(INFINITY, invalid), "reject invalid height");
-    TEST_CHECK(!ecp_seaf_transport(0xEF3A4136B21592CBULL) &&
+    TEST_CHECK(HF_ENTITY_PELICAN_GUNSHIP == 0xEF3A4136B21592CBULL && !ecp_seaf_transport(HF_ENTITY_PELICAN_GUNSHIP) &&
                !ecp_seaf_transport(0x75BE82ED8592A6B3ULL), "non-SEAF craft excluded");
+}
+
+static void LambdaFrame(float x, float y, float height, unsigned step_ms)
+{
+    float* root = g_shuttle_unit.world_poses[0];
+    root[12] = 2.0f + x;
+    root[13] = -9.0f + y;
+    root[14] = 76.0f + height;
+    g_testTickMsOverride += step_ms;
+    EcpStepDetour(NULL);
+}
+
+static void test_lambda_flight_latches(void)
+{
+    InitMockLambda(0);
+    EcpLanding* s = &g_rt.landings[0];
+    float deployed = cosf(123.0f * 0.01745329252f);
+    LambdaFrame(0, 75, 800, 16);
+    for (int i = 1; i <= 12; ++i) {
+        LambdaFrame(0, 75.0f - 4*i, 800.0f - 2*i, 100);
+        TEST_CHECK(!s->crashing_latched && !s->landing_latched && s->fold_t == 1,
+                   "fast high-altitude lateral fly-in is not a crash");
+    }
+    /* Low clearance changes over spires with no corresponding root plunge. */
+    for (int i = 0; i < 20; ++i) {
+        g_anchor_record[2] = i % 2 ? 101.0f : 76.0f;
+        LambdaFrame(0, 40, 28, 50);
+        TEST_CHECK(s->far_from_pad && !s->landing_latched && !s->crashing_latched,
+                   "far hover ignores low terrain clearance");
+        TEST_NEAR(g_shuttle_unit.local_poses[137][0], deployed, 1e-6f, "cruise port at 123 degrees");
+        TEST_NEAR(g_shuttle_unit.local_poses[138][0], deployed, 1e-6f, "cruise starboard at 123 degrees");
+    }
+    g_anchor_record[2] = 76;
+    LambdaFrame(0, 27, 28, 200);
+    TEST_CHECK(s->far_from_pad, "distance hysteresis holds in 24 to 30 m band");
+    g_anchor_record[0] = NAN;
+    LambdaFrame(0, 24, 28, 100);
+    TEST_CHECK(!s->far_from_pad && s->fast && s->anchor_pos[0] == 2 && s->anchor_pos[1] == -9 &&
+               s->anchor_pos[2] == 76, "last valid full anchor retained until spawn or ref changes");
+    for (int i = 0; i < 8; ++i) LambdaFrame(0, 23.0f-i, 28, 100);
+    TEST_CHECK(s->hspeed > 9 && s->hspeed < 10.5f && s->fast && !s->landing_latched && s->fold_t == 1,
+               "high speed latch prevents folding during lateral deceleration");
+    LambdaFrame(0, 16, 28, 100);
+    TEST_CHECK(s->fast && !s->landing_latched, "one replicated hold cannot signal terminal slowdown");
+    LambdaFrame(0, 16, 28, 60);
+    TEST_CHECK(!s->fast && s->landing_latched && s->fold_t < 1, "terminal slowdown starts early fold");
+    float prev = s->fold_t;
+    for (int i = 0; i < 20; ++i) {
+        LambdaFrame(0, 16, i % 2 ? 25.0f : 24.0f, 100);
+        TEST_CHECK(s->fold_t <= prev && !s->departing_latched && !s->crashing_latched,
+                   "descent and hover corrections cannot open the wings");
+        prev = s->fold_t;
+    }
+    for (int i = 23; i >= 6; --i) LambdaFrame(0, 16, (float)i, 100);
+    TEST_CHECK(s->fold_t == 0 && !s->departing_latched, "closed above pad");
+    for (int i = 0; i < 8; ++i) LambdaFrame(0, 16, 6, 100);
+    LambdaFrame(0, 16, 7, 100);
+    TEST_CHECK(s->vz > 2.5f && !s->departing_latched && s->fold_t == 0, "one meter pad bounce held");
+    LambdaFrame(0, 16, 7.5f, 100);
+    TEST_CHECK(s->departing_latched && s->fold_t > 0 && s->min_fold_t == 0, "positive climb unlatches pad");
+    prev = s->fold_t;
+    for (int i = 8; i <= 28; ++i) {
+        LambdaFrame(0, 16, (float)i, 100);
+        LambdaFrame(0, 16, i - 0.8f, 100);
+        TEST_CHECK(s->fold_t >= prev && s->fold_t <= 1 && !s->crashing_latched, "monotonic takeoff");
+        prev = s->fold_t;
+    }
+    TEST_CHECK(prev == 1 && !g_crash_root_calls, "fully deployed again without any root intervention");
+}
+
+static void test_lambda_diversion_and_return(void)
+{
+    InitMockLambda(0);
+    EcpLanding* s = &g_rt.landings[0];
+    for (int h = 31; h >= 17; --h) LambdaFrame(0, 0, (float)h, 100);
+    TEST_CHECK(s->landing_latched && !s->departing_latched && s->fold_t < 0.5f, "partly folded on approach");
+    float previous = s->fold_t;
+    g_anchor_record[0] += 66; /* HeavyRedirectFlight relocates the beacon before the craft moves. */
+    LambdaFrame(0, 0, 17, 0);
+    TEST_CHECK(!s->landing_latched && !s->departing_latched && s->min_height == 17 && s->min_fold_t == 1 &&
+               s->fold_t == previous, "beacon jump clears approach history without snapping the wings");
+    for (int i = 1; i <= 33; ++i) {
+        LambdaFrame(2.0f * i, 0, 17, 100); /* 20 m/s toward the new pad. */
+        TEST_CHECK(!s->landing_latched && s->fold_t >= previous && s->fold_t - previous <= 0.20001f,
+                   "diversion opens smoothly and holds at cruise during fast flight");
+        previous = s->fold_t;
+        if (i == 8) {
+            TEST_CHECK(s->fold_t == 1 && s->far_from_pad && s->fast, "fully deployed at 50 m separation");
+            for (int wing = 137; wing <= 138; ++wing)
+                TEST_NEAR(g_shuttle_unit.local_poses[wing][0], cosf(123 * 0.01745329252f), 1e-6f,
+                          "both wings open to 123 degrees");
+        }
+    }
+    for (int i = 0; i <= 21; ++i) {
+        LambdaFrame(66, 0, 17.0f - 0.5f * i, i == 0 ? 160 : 100);
+        TEST_CHECK(s->landing_latched && s->fold_t <= previous, "fold monotonically over the new pad");
+        previous = s->fold_t;
+    }
+    TEST_CHECK(s->fold_t == 0 && !g_crash_root_calls, "redirected craft lands fully folded");
+
+    InitMockLambda(1);
+    LambdaFrame(0, 0, 7, 100);
+    LambdaFrame(0, 0, 6, 100);
+    for (int h = 7; h <= 24; ++h) LambdaFrame(0, 0, (float)h, 100);
+    for (int i = 0; i < 10; ++i) LambdaFrame(0, 0, 24, 100);
+    TEST_CHECK(s->departing_latched && s->fold_t > 0.89f, "low hold climbed back to 24 m");
+    LambdaFrame(0, 0, 23, 100);
+    TEST_CHECK(s->landing_latched && !s->departing_latched && s->min_height == 23,
+               "renewed descent cancels the departure latch");
+    TEST_NEAR(s->min_fold_t, (23.0f - 6.5f) / 26.5f, 1e-6f, "resume on the approach curve");
+    for (int i = 1; i <= 33; ++i) {
+        previous = s->fold_t;
+        LambdaFrame(0, 0, 23.0f - 0.5f * i, 100);
+        TEST_CHECK(s->fold_t < previous, "renewed approach keeps closing");
+    }
+    TEST_CHECK(s->fold_t == 0 && g_shuttle_unit.local_poses[137][0] == 1 &&
+               g_shuttle_unit.local_poses[138][0] == 1, "both wings reach zero degrees at 6.5 m");
+
+    InitMockLambda(0);
+    LambdaFrame(0, 0, 18, 100);
+    LambdaFrame(0, 0, 17, 100);
+    for (int h = 18; h <= 26; ++h) LambdaFrame(0, 0, (float)h, 100);
+    TEST_CHECK(!s->landing_latched && !s->departing_latched && s->fold_t == 1,
+               "sustained climb before touchdown deploys by 26 m");
+}
+
+static void test_lambda_hysteresis(void)
+{
+    EcpLanding s = {.fold_t = 1, .min_fold_t = 1, .have_velocity = 1, .hspeed = 11};
+    TEST_CHECK(ecp_lambda_fold(&s, 22, 27) < 1 && s.landing_latched && !s.fast && !s.far_from_pad,
+               "enter landing inside both hysteresis bands from the near, slow side");
+    s.hspeed = 12;
+    s.motion_dt = 0.1f;
+    ecp_lambda_fold(&s, 22, 31);
+    TEST_CHECK(s.fast && s.far_from_pad && !s.landing_latched, "fast 31 m diversion releases landing");
+    s.hspeed = 10;
+    ecp_lambda_fold(&s, 22, 27);
+    TEST_CHECK(s.fast && s.far_from_pad && !s.landing_latched, "hold both latches from the far, fast side");
+    s.hspeed = 9;
+    ecp_lambda_fold(&s, 22, 27);
+    TEST_CHECK(!s.fast && s.far_from_pad && !s.landing_latched, "speed clears independently at 9 m/s");
+    s.hspeed = 11.5f;
+    ecp_lambda_fold(&s, 22, 24);
+    TEST_CHECK(!s.fast && !s.far_from_pad && s.landing_latched, "distance clears at 24 m within speed band");
+}
+
+static uint32_t g_crash_entity;
+static unsigned g_crash_queries;
+static float g_peer_elapsed, g_peer_duration, g_peer_spin;
+
+static int MockQueryCrashingShuttle(uint32_t entity, float* elapsed, float* duration, float* spin)
+{
+    ++g_crash_queries;
+    if (entity != g_crash_entity) return 0;
+    *elapsed = g_peer_elapsed;
+    *duration = g_peer_duration;
+    *spin = g_peer_spin;
+    return 1;
+}
+
+static void test_lambda_peer_shootdown(void)
+{
+    HfSpawnEvent spawn = InitMockLambda(1);
+    EcpLanding* s = &g_rt.landings[0];
+    MockUnit* ship = &g_shuttle_unit;
+    float* p = ship->local_poses[0];
+    g_testPeerQueryCrashingShuttleOverride = MockQueryCrashingShuttle;
+    g_crash_entity = spawn.entity + 1;
+    LambdaFrame(0, 0, 20, 100);
+    LambdaFrame(0, 0, 19, 100);
+    TEST_CHECK(s->landing_latched && s->fold_t < 1 && !g_crash_root_calls, "wrong entity cannot trigger dive");
+    g_crash_entity = spawn.entity;
+    g_peer_elapsed = NAN;
+    g_peer_duration = 2;
+    g_peer_spin = -0.4f;
+    LambdaFrame(0, 0, 18, 100);
+    TEST_CHECK(!s->crashing_latched && !g_crash_root_calls, "bad peer clock rejected");
+    int updates = g_update_unit_calls;
+    for (int i = 0; i <= 20; ++i) {
+        g_peer_elapsed = (float)i / 10;
+        p[9] = 1.5f + i;
+        p[10] = -6;
+        p[11] = 94.0f - i; /* Engine only rewrites position after our initial basis. */
+        LambdaFrame(0, 0, 18.0f-i, 100);
+        TEST_CHECK(s->crashing_latched && g_crash_root_calls == i+1 && g_update_unit_calls == updates+i+1,
+                   "crashing root and pair batched in one update");
+        TEST_CHECK(s->fold_t == 1.0f && !s->departing_latched, "shootdown overrides landing even below pad");
+        for (unsigned w = 137; w <= 138; ++w) {
+            TEST_NEAR(ship->local_poses[w][0], cosf(123.0f * 0.01745329252f), 1e-6f,
+                      "wings locked out on shootdown");
+        }
+        float pitch = -58.0f * (float)(i*i) / 400.0f * 0.01745329252f;
+        float roll = -210.0f * g_peer_elapsed * 0.01745329252f;
+        TEST_NEAR(p[5], sinf(pitch), 1e-6f, "accelerating pitch to -58 degrees");
+        TEST_NEAR(p[0], cosf(roll), 1e-6f, "210 degrees per second roll, no accumulation");
+        TEST_NEAR(p[2], -sinf(roll)*cosf(pitch), 1e-6f, "peer spin sets handedness");
+        TEST_NEAR(ecp_dot(ecp_load3(p), ecp_cross(ecp_load3(p+3), ecp_load3(p+6))), 1, 1e-6f,
+                  "crash root proper rotation");
+        TEST_CHECK(p[9] == 1.5f+i && p[10] == -6 && p[11] == 94.0f-i &&
+                   p[12] == 1 && p[13] == 1 && p[14] == 1, "engine position and unit scale");
+    }
+    TEST_CHECK(LogHistoryContains("source=heavy_seaf"), "report peer shootdown source");
+    float held[16];
+    memcpy(held, p, sizeof(held));
+    g_peer_elapsed = 3;
+    for (int i = 0; i < 60; ++i) LambdaFrame(0, 0, 0, 16);
+    TEST_CHECK(!memcmp(p, held, sizeof(held)), "bounded dive retains exact basis at peer duration");
+    InitLocalPoseLookingPlusY(p, 4, 5, 6);
+    p[0] = p[4] = 0;
+    p[1] = 1;
+    p[3] = -1;
+    LambdaFrame(0, 0, 0, 16);
+    TEST_NEAR(p[3], -cosf(58 * 0.01745329252f), 1e-6f, "fresh yaw replaces saved basis");
+    TEST_NEAR(p[4], 0, 1e-6f, "roll composed about new forward");
+    int roots = g_crash_root_calls;
+    p[5] = NAN;
+    LambdaFrame(0, 0, 0, 16);
+    TEST_CHECK(g_crash_root_calls == roots && !g_invalid_pose_calls, "no corrupted root written");
+    g_crash_entity = 0;
+    g_sub_spawn(g_mod, &spawn, NULL);
+    LambdaFrame(0, 0, 0, 16);
+    TEST_CHECK(!s->crashing_latched && !s->have_base_root_rot && !s->landing_latched &&
+               g_crash_root_calls == roots, "spawn generation cannot inherit crash state");
+
+    InitMockLambda(0);
+    g_testPeerQueryCrashingShuttleOverride = MockQueryCrashingShuttle;
+    g_crash_entity = spawn.entity;
+    g_peer_duration = 1.5f;
+    g_peer_elapsed = 0.5f;
+    g_peer_spin = 0.25f;
+    g_anchor_buckets[963u & 7u][0] = 0;
+    LambdaFrame(0, 0, 20, 16);
+    TEST_CHECK(s->crashing_latched && !s->valid && g_crash_root_calls == 1, "peer crash without beacon");
+    g_testPeerQueryCrashingShuttleOverride = NULL; /* DLL unloaded, no authoritative withdrawal. */
+    LambdaFrame(0, 0, 10, 250);
+    TEST_NEAR(s->crash_elapsed_s, 0.75f, 1e-6f, "continue from peer time on dropout");
+    TEST_NEAR(p[5], sinf(-14.5f * 0.01745329252f), 1e-6f, "short peer crash duration used for pitch");
+    TEST_CHECK(p[2] < 0, "positive spin turns the opposite way");
+}
+
+static void test_lambda_joiner_and_high_altitude(void)
+{
+    EcpLanding* s = &g_rt.landings[0];
+    InitMockLambda(0);
+    g_testPeerQueryCrashingShuttleOverride = MockQueryCrashingShuttle;
+    g_crash_entity = g_crash_queries = 0;
+    LambdaFrame(0, 0, 36, 100);
+    LambdaFrame(0, 0, 33, 100);
+    TEST_CHECK(s->plunge_samples == 1 && !s->crashing_latched, "joiner waits for the second plunge sample");
+    LambdaFrame(0, 0, 30, 100);
+    TEST_CHECK(g_crash_queries == 3 && s->crashing_latched && !s->reported_by_peer &&
+               g_crash_root_calls == 1 && LogHistoryContains("source=descent"),
+               "loaded peer with no report still detects a 36 m, -30 m/s client plunge");
+    LambdaFrame(0, 0, 27, 100);
+    TEST_CHECK(s->crashing_latched && g_crash_root_calls == 2 && g_shuttle_unit.local_poses[0][5] < 0,
+               "kinematic dive continues independently of an empty publication");
+
+    InitMockLambda(0);
+    g_testPeerQueryCrashingShuttleOverride = MockQueryCrashingShuttle;
+    for (int i = 0; i <= 2; ++i) LambdaFrame(0, 0, 36 - 4*i, 250);
+    TEST_CHECK(s->vz == -16.0f && s->crashing_latched, "plunge threshold includes -16 m/s");
+
+    g_crash_entity = InitMockLambda(1).entity;
+    g_testPeerQueryCrashingShuttleOverride = MockQueryCrashingShuttle;
+    g_peer_duration = 12;
+    g_peer_spin = 1;
+    float last_pitch = 1;
+    for (int i = 0; i <= 48; ++i) {
+        g_peer_elapsed = i * 0.25f;
+        LambdaFrame(0, 0, 800.0f * (1.0f - i / 48.0f), 250);
+        const float* p = g_shuttle_unit.local_poses[0];
+        TEST_CHECK(s->reported_by_peer && s->crash_duration_s == 12 && s->crash_elapsed_s == g_peer_elapsed &&
+                   p[5] < last_pitch, "800 m shootdown keeps pitching through all twelve seconds");
+        float t = g_peer_elapsed / 12.0f;
+        TEST_NEAR(p[5], sinf(-58.0f * 0.01745329252f * t * t), 1e-6f, "peer pitch follows full duration");
+        TEST_NEAR(p[0], cosf(210.0f * 0.01745329252f * g_peer_elapsed), 1e-6f, "full-duration roll");
+        last_pitch = p[5];
+    }
+    g_peer_duration = 18;
+    g_peer_elapsed = 14;
+    LambdaFrame(0, 0, 0, 100);
+    TEST_CHECK(s->crash_elapsed_s == 12 && s->crash_duration_s == 12, "duration and elapsed cap at 12 s");
+    EcpLanding clock = {0};
+    ecp_lambda_crash_clock(&clock, 20000, 1, 1, 5, 0, 0);
+    TEST_CHECK(clock.crash_duration_s == 2 && clock.crash_elapsed_s == 2, "missing duration defaults to two seconds");
+}
+
+static void test_lambda_crash_withdrawal(void)
+{
+    EcpLanding* s = &g_rt.landings[0];
+    for (int kind = 0; kind < 4; ++kind) {
+        g_crash_entity = InitMockLambda(1).entity;
+        g_testPeerQueryCrashingShuttleOverride = MockQueryCrashingShuttle;
+        g_peer_duration = 4;
+        g_peer_elapsed = 1;
+        g_peer_spin = -1;
+        if (kind == 3) g_anchor_buckets[g_crash_entity & 7u][0] = 0;
+        float* p = g_shuttle_unit.local_poses[0];
+        p[0] = p[4] = 0;
+        p[1] = 1;
+        p[3] = -1;
+        p[12] = 1.05f;
+        float expected[16];
+        memcpy(expected, p, sizeof(expected));
+        LambdaFrame(0, 0, 26, 100);
+        TEST_CHECK(s->crashing_latched && s->reported_by_peer && g_crash_root_calls == 1 &&
+                   p[5] < 0 && p[12] == 1.05f, "published crash starts from the engine's scaled yaw");
+        g_crash_entity = 0; /* HSP withdrew the report on behavior-202 reassignment. */
+        if (kind == 1) InitLocalPoseLookingPlusY(p, 0, 0, 0);
+        if (kind == 2) {
+            static float replacement[ECP_LAMBDA_NODES][16];
+            memcpy(replacement, g_shuttle_unit.local_poses, sizeof(replacement));
+            g_shuttle_unit.graph.local_poses = (uintptr_t)replacement;
+            p = replacement[0];
+        }
+        p[9] = 7; p[10] = -42; p[11] = 80;
+        p[12] = 1.1f; p[13] = 0.95f; p[14] = 1.2f; p[15] = 53;
+        int held = kind == 0 || kind == 3;
+        if (held) memcpy(expected + 9, p + 9, 7 * sizeof(float));
+        else memcpy(expected, p, sizeof(expected));
+        LambdaFrame(0, 0, 26, 100);
+        TEST_CHECK(!s->crashing_latched && s->reported_by_peer && s->peer_vetoed &&
+                   !s->have_base_root_rot && !s->crash_elapsed_s,
+                   "stationary withdrawal immediately revokes crash ownership");
+        TEST_CHECK(g_crash_root_calls == 1 + held && !memcmp(p, expected, sizeof(expected)),
+                   "restore only a held rotation, retaining live translation, scale and padding");
+        LambdaFrame(0, 0, 25, 100);
+        TEST_CHECK(g_crash_root_calls == 1 + held && !s->crashing_latched,
+                   "no more root writes after revocation, even without a beacon");
+    }
+
+    HfSpawnEvent spawn = InitMockLambda(1);
+    g_loader.dll = "heavy_seaf_presence.dll";
+    g_loader.symbol = "hellforge_hsp_query_crashing_shuttle";
+    g_loader.proc = (FARPROC)(uintptr_t)MockQueryCrashingShuttle;
+    g_crash_entity = spawn.entity;
+    g_peer_duration = 5;
+    g_peer_elapsed = 4.9f;
+    float base[16];
+    memcpy(base, g_shuttle_unit.local_poses[0], sizeof(base));
+    LambdaFrame(0, 0, 180, 250);
+    TEST_CHECK(s->reported_by_peer && memcmp(base, g_shuttle_unit.local_poses[0], sizeof(base)),
+               "host owns a nontrivial dive rotation before reassignment");
+    g_crash_entity = 0;
+    LambdaFrame(0, 0, 176, 250);
+    TEST_CHECK(g_loader.attempts == 2 && g_loader.releases == 2 && !g_loader.errors && !g_loader.refs,
+               "both positive and negative queries use the available DLL export");
+    TEST_CHECK(s->vz == -16 && !s->crashing_latched && s->reported_by_peer && s->peer_vetoed &&
+               !s->plunge_samples && !s->crash_elapsed_s && !s->have_base_root_rot &&
+               g_crash_root_calls == 2 && !memcmp(base, g_shuttle_unit.local_poses[0], sizeof(base)),
+               "behavior 202 revokes a dive at -16 m/s and restores the engine basis immediately");
+    for (int i = 1; i <= 4; ++i) LambdaFrame(0, 0, 176 - 5*i, 250);
+    TEST_CHECK(!s->crashing_latched && !s->plunge_samples && g_crash_root_calls == 2,
+               "continued plunge cannot override a live peer veto");
+    g_crash_entity = spawn.entity;
+    LambdaFrame(0, 0, 152, 250);
+    TEST_CHECK(s->reported_by_peer && !s->peer_vetoed && s->crashing_latched && g_crash_root_calls == 3,
+               "new publication lifts veto");
+    g_crash_entity = 0;
+    LambdaFrame(0, 0, 148, 250);
+    TEST_CHECK(s->peer_vetoed && !s->crashing_latched && g_crash_root_calls == 4, "peer withdraws the new report");
+    g_loader.missing = 1;
+    LambdaFrame(0, 0, 144, 250);
+    TEST_CHECK(s->vz <= -16 && s->peer_vetoed && !s->crashing_latched && !s->plunge_samples && g_crash_root_calls == 4,
+               "one frame without the provider cannot clear a veto during descent");
+    g_loader.missing = 0;
+    LambdaFrame(0, 0, 140, 250);
+    TEST_CHECK(s->reported_by_peer && s->peer_vetoed && !s->crashing_latched &&
+               !s->plunge_samples && g_crash_root_calls == 4,
+               "returning provider with no report keeps the dive unlatched");
+    g_sub_spawn(g_mod, &spawn, NULL);
+    LambdaFrame(0, 0, 136, 250);
+    TEST_CHECK(!s->reported_by_peer && !s->peer_vetoed && !s->crashing_latched,
+               "a new spawn of the same entity inherits neither publication nor veto");
+
+    g_crash_entity = InitMockLambda(1).entity;
+    g_testPeerQueryCrashingShuttleOverride = MockQueryCrashingShuttle;
+    LambdaFrame(0, 0, 180, 250);
+    TEST_CHECK(s->reported_by_peer && s->crashing_latched && g_crash_root_calls == 1,
+               "peer publishes a dive before disappearing");
+    g_testPeerQueryCrashingShuttleOverride = NULL;
+    g_loader.dll = "heavy_seaf_presence.dll";
+    g_loader.missing = 1;
+    LambdaFrame(0, 0, 176, 250);
+    TEST_CHECK(g_loader.attempts == 1 && !g_loader.errors && s->vz == -16 && s->crashing_latched &&
+               s->reported_by_peer && !s->peer_vetoed && s->crash_elapsed_s == 5 && g_crash_root_calls == 2,
+               "DLL unload at -16 m/s keeps the dive and advances the peer clock locally");
+    g_loader.missing = 0;
+    g_loader.symbol = "hellforge_hsp_query_crashing_shuttle";
+    g_loader.proc = (FARPROC)(uintptr_t)MockQueryCrashingShuttle;
+    g_crash_entity = 0;
+    LambdaFrame(0, 0, 172, 250);
+    TEST_CHECK(g_loader.releases == 1 && !g_loader.errors && s->peer_vetoed && !s->crashing_latched &&
+               !s->have_base_root_rot && g_crash_root_calls == 3 && !memcmp(base, g_shuttle_unit.local_poses[0], sizeof(base)),
+               "returning provider can revoke the dive and restore the root during continued descent");
+
+    g_crash_entity = InitMockLambda(1).entity;
+    g_testPeerQueryCrashingShuttleOverride = MockQueryCrashingShuttle;
+    LambdaFrame(0, 0, 180, 250);
+    g_testPeerQueryCrashingShuttleOverride = NULL;
+    LambdaFrame(0, 0, 176, 250);
+    LambdaFrame(0, 0, 176, 250);
+    LambdaFrame(0, 0, 176, 250);
+    TEST_CHECK(!s->crashing_latched && s->reported_by_peer && !memcmp(base, g_shuttle_unit.local_poses[0], sizeof(base)),
+               "local recovery also releases a dive inherited from an unloaded peer");
+    g_testPeerQueryCrashingShuttleOverride = MockQueryCrashingShuttle;
+    LambdaFrame(0, 0, 172, 250);
+    TEST_CHECK(s->crashing_latched && s->roll_sign == -1, "a fresh report after recovery respects peer spin");
+}
+
+static EcpEntityDescriptor g_reassigned;
+
+static int MockReassignDuringQuery(uint32_t entity, float* elapsed, float* duration, float* spin)
+{
+    RegisterMockEntityDescriptor(9, g_reassigned.resource, g_reassigned.entity, g_reassigned.reference,
+                                 g_reassigned.network, 1);
+    return MockQueryCrashingShuttle(entity, elapsed, duration, spin);
+}
+
+static void test_lambda_live_descriptor(void)
+{
+    const uint64_t excluded[] = { HF_ENTITY_PELICAN_GUNSHIP, 0x8C3D23C34E3C26A1ULL };
+    for (int i = 0; i < 2; ++i) {
+        HfSpawnEvent spawn = InitMockLambda(1);
+        HfSpawnEvent pelican = spawn;
+        pelican.resource = excluded[i];
+        EcpClearWalkerSlots();
+        g_sub_spawn(g_mod, &pelican, NULL);
+        TEST_CHECK(!ecp_seaf_transport(pelican.resource) && !g_lambdaPresent, "extraction spawn excluded");
+        g_sub_spawn(g_mod, &spawn, NULL);
+        g_testPeerQueryCrashingShuttleOverride = MockQueryCrashingShuttle;
+        g_crash_entity = spawn.entity;
+        g_crash_queries = 0;
+        RegisterMockEntityDescriptor(9, pelican.resource, spawn.entity, g_shuttle_unit.ref, spawn.network, 1);
+        LambdaFrame(0, 0, 120, 250);
+        TEST_CHECK(!g_crash_queries && !g_wing_calls && !g_crash_root_calls && !g_update_unit_calls,
+                   "neither extraction descriptor receives a query or pose");
+    }
+
+    for (int restoring = 0; restoring <= 1; ++restoring) {
+        for (int kind = 0; kind < 5; ++kind) {
+            HfSpawnEvent spawn = InitMockLambda(1);
+            g_crash_entity = spawn.entity;
+            g_peer_duration = 2;
+            g_peer_elapsed = 1;
+            g_peer_spin = 1;
+            if (restoring) {
+                g_testPeerQueryCrashingShuttleOverride = MockQueryCrashingShuttle;
+                LambdaFrame(0, 0, 40, 100);
+                TEST_CHECK(g_crash_root_calls == 1 && g_rt.landings[0].have_base_root_rot, "held crash pose");
+                g_crash_entity = 0;
+            }
+            g_reassigned = (EcpEntityDescriptor){spawn.resource, spawn.entity, g_shuttle_unit.ref, spawn.network, 1};
+            if (kind < 2) g_reassigned.resource = excluded[kind];
+            if (kind == 2) ++g_reassigned.entity;
+            if (kind == 3) ++g_reassigned.reference;
+            if (kind == 4) ++g_reassigned.network;
+            g_crash_queries = 0;
+            g_testPeerQueryCrashingShuttleOverride = MockReassignDuringQuery;
+            LambdaFrame(0, 0, 37, 100);
+            TEST_CHECK(g_crash_queries == 1 && g_crash_root_calls == restoring && g_wing_calls == 2 * restoring &&
+                       g_update_unit_calls == restoring && !g_invalid_pose_calls,
+                       "descriptor change during query blocks dive, restoration and hinges");
+        }
+    }
+}
+
+static void test_lambda_replication_and_recovery(void)
+{
+    EcpLanding clock = {0};
+    ecp_lambda_motion(&clock, ecp_v3(0, 0, 36), 0, 36, 1);
+    ecp_lambda_motion(&clock, ecp_v3(0, 0, 36), 90, 36, 1);
+    ecp_lambda_motion(&clock, ecp_v3(0, 0, 33), 100, 33, 1);
+    TEST_NEAR(clock.vz, -30, 1e-4f, "an initial sample at time zero spans the full replication interval");
+    ecp_lambda_motion(&clock, ecp_v3(0, 0, 33), 700, 33, 1);
+    TEST_CHECK(clock.have_velocity && !clock.vz && !clock.plunge_samples, "a long stationary hold clears velocity");
+
+    InitMockLambda(0);
+    EcpLanding* s = &g_rt.landings[0];
+    for (int frame = 0; frame <= 20; ++frame) {
+        float z = 100.0f - 1.6f * (frame / 10);
+        LambdaFrame(0, 0, z - g_anchor_record[2], 10);
+    }
+    TEST_CHECK(s->plunge_samples == 2 && s->crashing_latched && g_crash_root_calls == 1,
+               "float32 -16 m/s at 10 Hz latches on the second distinct step at 100 Hz render");
+
+    InitMockLambda(0);
+    g_testPeerQueryCrashingShuttleOverride = MockQueryCrashingShuttle;
+    g_crash_entity = g_crash_queries = 0;
+    float* p = g_shuttle_unit.local_poses[0];
+    float expected[16];
+    p[0] = p[4] = 0;
+    p[1] = 1;
+    p[3] = -1;
+    memcpy(expected, p, sizeof(expected));
+    uint64_t start = g_testTickMsOverride + 10;
+    for (int frame = 0; frame <= 20; ++frame) {
+        unsigned sample = frame / 10;
+        LambdaFrame(0, 0, 36 - 3 * sample, 10);
+        TEST_CHECK(s->prev_ms == start + 100 * sample && s->plunge_samples == sample &&
+                   s->crashing_latched == (sample == 2) && !s->landing_latched,
+                   "100 Hz render keeps the last 10 Hz position and counts only distinct steep steps");
+        if (sample) TEST_NEAR(s->vz, -30, 1e-4f, "36, 33, 30 m at 100 ms intervals");
+    }
+    TEST_CHECK(g_crash_queries == 21 && !s->reported_by_peer && !s->peer_vetoed && g_crash_root_calls == 1,
+               "joiner with a loaded silent provider starts a local dive");
+    for (int frame = 1; frame < 32; ++frame) {
+        LambdaFrame(0, 0, 30, 10);
+        TEST_CHECK(s->crashing_latched && s->recovery_samples == (unsigned)(frame >= 16),
+                   "stationary recovery advances once per 160 ms, never once per render frame");
+        if (frame < 16) TEST_NEAR(s->vz, -30, 1e-4f, "retain velocity during the replication hold");
+        else TEST_CHECK(!s->vz && !s->hspeed && !s->plunge_samples, "stationary sample clears motion");
+    }
+    TEST_CHECK(p[5] < 0 && s->have_base_root_rot, "nontrivial rotation held through first recovery sample");
+    p[9] = 4; p[10] = 8; p[11] = 106; p[12] = 1.01f; p[15] = 7;
+    memcpy(expected + 9, p + 9, 7 * sizeof(float));
+    int roots = g_crash_root_calls;
+    LambdaFrame(0, 0, 30, 10);
+    TEST_CHECK(!s->crashing_latched && !s->have_base_root_rot && !s->crash_elapsed_s && !s->plunge_samples &&
+               g_crash_root_calls == roots + 1 && !memcmp(p, expected, sizeof(expected)),
+               "second stationary sample restores only the original basis");
+    LambdaFrame(0, 0, 30, 10);
+    TEST_CHECK(g_crash_root_calls == roots + 1, "no further root writes after recovery");
+
+    InitMockLambda(0);
+    LambdaFrame(0, 0, 36, 100);
+    LambdaFrame(0, 0, 33, 100);
+    uint64_t sample_ms = s->prev_ms;
+    LambdaFrame(0.00005f, 0, 33, 159);
+    TEST_CHECK(s->prev_ms == sample_ms && s->prev_root.x == 2 && !s->hspeed && s->plunge_samples == 1,
+               "sub-millimeter jitter below the movement threshold does not advance a sample");
+    LambdaFrame(0, 0, 30, 1);
+    TEST_CHECK(s->crashing_latched, "a distinct position at the timeout still counts as motion");
+    LambdaFrame(0, 0, 30, 160);
+    LambdaFrame(0, 0, 26, 100);
+    TEST_CHECK(s->crashing_latched && !s->recovery_samples, "renewed descent breaks consecutive recovery");
+    LambdaFrame(1, 0, 26, 500);
+    TEST_CHECK(s->crashing_latched && s->recovery_samples == 1, "level flight starts recovery");
+    LambdaFrame(2, 0, 26, 100);
+    TEST_CHECK(!s->crashing_latched && !s->have_base_root_rot && g_shuttle_unit.local_poses[0][5] == 0,
+               "two distinct level-flight samples also restore the hull");
+}
+
+static void test_lambda_standalone_shootdown(void)
+{
+    HfSpawnEvent spawn = InitMockLambda(0);
+    EcpLanding* s = &g_rt.landings[0];
+    LambdaFrame(0, 0, 60, 100);
+    LambdaFrame(0, 0, 57, 100);
+    LambdaFrame(0, 0, 57, 0);
+    TEST_CHECK(!s->crashing_latched && s->plunge_samples == 1, "substep cannot count one plunge twice");
+    LambdaFrame(0, 0, 54, 100);
+    TEST_CHECK(s->crashing_latched && s->crash_t0_ms == g_testTickMsOverride && g_crash_root_calls == 1 &&
+               LogHistoryContains("source=descent"), "two steep samples latch independent crash");
+    for (int i = 1; i <= 20; ++i) {
+        LambdaFrame(0, 0, 54.0f - 3*i, 100);
+        TEST_CHECK(!s->landing_latched && s->fold_t == 1 && g_crash_root_calls == i+1,
+                   "plunge stays unfolded through touchdown");
+    }
+    TEST_NEAR(g_shuttle_unit.local_poses[0][5], sinf(-58 * 0.01745329252f), 1e-6f, "standalone nose down");
+    ++g_shuttle_unit.ref;
+    RegisterMockEntityDescriptor(9, spawn.resource, spawn.entity, g_shuttle_unit.ref, spawn.network, 0);
+    LambdaFrame(0, 0, 25, 100);
+    TEST_CHECK(!s->crashing_latched && !s->have_base_root_rot && s->ref == g_shuttle_unit.ref,
+               "new unit ref resets dive on same entity");
+
+    InitMockLambda(0);
+    LambdaFrame(0, 0, 800, 100);
+    LambdaFrame(0, 0, 55, 100);
+    LambdaFrame(0, 0, 50, 100);
+    LambdaFrame(0, 0, 50, 100);
+    LambdaFrame(0, 0, 45, 800);
+    TEST_CHECK(!s->crashing_latched && !g_crash_root_calls, "no crash on teleport, one correction or pause");
+    LambdaFrame(0, 0, 6, 800);
+    LambdaFrame(0, 0, 4, 100);
+    LambdaFrame(0, 0, 2, 100);
+    TEST_CHECK(!s->crashing_latched && !g_crash_root_calls, "near-pad movement alone cannot trigger a dive");
+
+    /* At twice the simulation rate a stationary render sample separates every
+     * two motion samples. It must neither latch landing nor break a plunge. */
+    InitMockLambda(0);
+    LambdaFrame(0, 0, 22, 8);
+    LambdaFrame(0, 0, 22, 8);
+    LambdaFrame(0, 0, 21.6f, 8);
+    LambdaFrame(0, 0, 21.6f, 8);
+    TEST_CHECK(!s->landing_latched && s->fold_t == 1 && s->plunge_samples == 1,
+               "no premature landing fold between network motion samples");
+    LambdaFrame(0, 0, 21.2f, 8);
+    TEST_CHECK(s->crashing_latched && g_crash_root_calls == 1, "plunge recognized at double render rate");
+
+    InitMockLambda(0);
+    for (int i = 0; i < 120; ++i) {
+        LambdaFrame(0, 0, 35.0f - 0.22f*i, 8);
+        LambdaFrame(0, 0, 35.0f - 0.22f*i, 8);
+    }
+    TEST_CHECK(s->landing_latched && !s->crashing_latched && s->fold_t < 0.1f,
+               "double render rate still permits a normal 13.75 m/s landing");
 }
 
 static void test_walker_profiles_atte_atst_and_parked_rejection(void)
@@ -1180,6 +1942,15 @@ static void test_havok_wall_clamp_and_raycast_fail_closed(void)
     g_raycast = NULL;
     EcpStepDetour(NULL);
     TEST_CHECK(g_set_pose_calls == 0, "fail-closed when Havok raycast is unavailable");
+
+    for (int kind = 1; kind <= 5; ++kind) {
+        ResetHarnessScene();
+        g_retire_during_ray = kind;
+        EcpStepDetour(NULL);
+        TEST_CHECK(g_ray_count == 1 && !g_set_pose_calls && !g_update_unit_calls && !g_invalid_pose_calls &&
+                   !g_rt.has_last_written && !g_rt.applied_frames,
+                   "no camera write after disarm, session end, epoch change, camera loss or world loss in the ray");
+    }
 }
 
 static void test_teardown_4_to_5_session_end_and_mxcsr_lasterror(void)
@@ -1239,7 +2010,7 @@ static void test_level11_65672_unit_stress_and_qpc_budget(void)
         props[i].resource_storage = 0xDEAD000000000000ULL + (uint64_t)i;
         props[i].res_ptr = (uintptr_t)&props[i].resource_storage;
         props[i].cam_count = 0;
-        props[i].graph.node_count = 8u;
+        InitMockGraph(&props[i].graph, 8u);
         big_list[i] = (uintptr_t)&props[i];
     }
 
@@ -1500,6 +2271,31 @@ static void test_camera_pose_ownership(void)
     EcpStepDetour(NULL);
     TEST_CHECK(g_set_pose_calls == 1 && !g_rt.has_last_written,
                "profile bypass does not undo another camera's matching pose");
+
+    ResetHarnessScene();
+    g_mutate_cam_pose_in_place = 1;
+    EcpStepDetour(NULL);
+    g_cam_unit.local_poses[0][13] = 1.25f;
+    memcpy(base, g_cam_unit.local_poses[0], sizeof(base));
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_set_pose_calls == 2 && !memcmp(base, g_rt.last_base_pose, sizeof(base)) &&
+               g_cam_unit.local_poses[0][13] == base[13], "scale-only update supplies a fresh camera base");
+
+    ResetHarnessScene();
+    g_mutate_cam_pose_in_place = 1;
+    memcpy(base, g_cam_unit.local_poses[0], sizeof(base));
+    EcpStepDetour(NULL);
+    InitMockUnit(&g_drop_cam_unit, 0x400005u, 0x1111ULL, 1, 1);
+    InitLocalPoseLookingPlusY(g_drop_cam_unit.local_poses[0], 0, 0, 120);
+    g_mock_unit_list[1] = (uintptr_t)&g_drop_cam_unit;
+    InitRenderPose(0, 0, 120);
+    g_cam_unit.graph.dirty_words = 0;
+    EcpApplyFrame();
+    TEST_CHECK(g_rt.has_last_written && g_set_pose_calls == 1, "viewport switch retains the blocked old camera");
+    InitMockGraph(&g_cam_unit.graph, 1);
+    EcpApplyFrame();
+    TEST_CHECK(g_rt.cam_ref == g_drop_cam_unit.ref && !g_rt.has_last_written && g_set_pose_calls == 2 &&
+               !memcmp(base, g_cam_unit.local_poses[0], sizeof(base)), "restore the old camera before switching");
 
     ResetHarnessScene();
     g_mutate_cam_pose_in_place = 1;
@@ -1818,6 +2614,50 @@ static void test_hellforge_05_relocated_4096_entity_manager(void)
 static int g_mock_peer_fp_active = 0;
 static int MockPeerIsFpActive(void) { return g_mock_peer_fp_active; }
 
+static int ProbeHud(void)
+{
+    if (g_loader.refs != 1) ++g_loader.errors;
+    ++g_loader.calls;
+    return 1;
+}
+
+static int ProbeShuttle(uint32_t entity, float* elapsed, float* duration, float* spin)
+{
+    *elapsed = 3;
+    *duration = 8;
+    *spin = -1;
+    return entity == 963u && ProbeHud();
+}
+
+static void test_peer_module_lifetime(void)
+{
+    for (int shuttle = 0; shuttle < 2; ++shuttle) {
+        ResetHarnessScene();
+        g_loader.dll = shuttle ? "heavy_seaf_presence.dll" : "titanfall_walker_hud.dll";
+        g_loader.symbol = shuttle ? "hellforge_hsp_query_crashing_shuttle" : "hellforge_tfh_is_first_person_active";
+        FARPROC proc = shuttle ? (FARPROC)(uintptr_t)ProbeShuttle : (FARPROC)(uintptr_t)ProbeHud;
+        float elapsed = 0, duration = 0, spin = 0;
+        int present = 0;
+        for (int step = 0; step < 6; ++step) {
+            g_loader.missing = step == 0;
+            g_loader.proc = step == 2 ? NULL : proc;
+            g_loader.end_on_lookup = step == 4;
+            int result = shuttle ? EcpQueryCrashingShuttle(963, &elapsed, &duration, &spin, &present)
+                                 : EcpIsPeerFirstPersonActive();
+            TEST_CHECK(result == (step == 1 || step == 3), "call only a current export before session end");
+            if (shuttle) TEST_CHECK(present == result, "only an available and queried export is present");
+            TEST_CHECK(!g_loader.refs && !g_loader.errors, "correct DLL held for lookup and call, then released");
+        }
+        TEST_CHECK(g_loader.attempts == 5 && g_loader.lookups == 4 && g_loader.releases == 4 &&
+                   g_loader.calls == 2, "balanced references through missing DLL, reload and mid-lookup teardown");
+        if (shuttle) TEST_CHECK(elapsed == 3 && duration == 8 && spin == -1, "forward crash data");
+        g_testPeerIsFpOverride = ProbeHud;
+        g_testPeerQueryCrashingShuttleOverride = ProbeShuttle;
+        TEST_CHECK(!EcpIsPeerFirstPersonActive() && !EcpQueryCrashingShuttle(963, &elapsed, &duration, &spin, &present) &&
+                   g_loader.calls == 2, "session end also blocks test overrides");
+    }
+}
+
 static void test_peer_titanfall_1p_coordination_and_base_pose_handoff(void)
 {
     ResetHarnessScene();
@@ -1839,6 +2679,16 @@ static void test_peer_titanfall_1p_coordination_and_base_pose_handoff(void)
     TEST_NEAR(peeked[10], -2.0f, 1e-4f, "peeked base_pose Y is exact pre-pullback -2.0m");
     TEST_NEAR(peeked[11], 1.7f, 1e-4f, "peeked base_pose Z is exact pre-pullback 1.7m");
     TEST_CHECK(g_rt.has_last_written == 1, "peek leaves has_last_written intact for paused 3P frames");
+
+    /* W1-R5-08: Scale-only mutation on raw_pose must be rejected by both peek and consume handoff. */
+    float scaled_raw[16];
+    memcpy(scaled_raw, g_cam_unit.local_poses[0], sizeof(scaled_raw));
+    scaled_raw[13] = 2.0f;
+    TEST_CHECK(hellforge_ecp_peek_base_pose((uintptr_t)g_mock_world, g_cam_unit.ref, scaled_raw, peeked) == 0,
+               "W1-R5-08: hellforge_ecp_peek_base_pose rejects scale-modified camera pose");
+    TEST_CHECK(hellforge_ecp_query_base_pose((uintptr_t)g_mock_world, g_cam_unit.ref, scaled_raw, peeked, 1) == 0 &&
+                   g_rt.has_last_written == 1,
+               "W1-R5-08: hellforge_ecp_query_base_pose consume rejects scale-modified camera pose");
 
     /* Peer Tfh (-20) toggles 3P -> 1P: consumes Ecp base_pose & writes 1P pose (0, +1.5, 2.85). */
     float consumed[16];
@@ -1867,6 +2717,696 @@ static void test_peer_titanfall_1p_coordination_and_base_pose_handoff(void)
 
     g_testPeerIsFpOverride = NULL;
     g_mock_peer_fp_active = 0;
+}
+
+static void InitMockAtte(unsigned variant, unsigned count)
+{
+    ResetHarnessScene();
+    g_opts.lego_enabled = 0;
+    g_mutate_cam_pose_in_place = 1;
+    g_testTickMsOverride = 10000;
+    uint64_t res = kEcpWalkerResources[variant];
+    InitMockUnit(&g_walker_unit, 0x400010u, res, 198, 0);
+    InitIdentityWorldMatrix(g_walker_unit.world_poses[0], 0, 3, 0);
+    g_walker_unit.node_names[13] = ECP_NODE_HASH_ATST_PELVIS;
+    InitIdentityWorldMatrix(g_walker_unit.world_poses[13], 0, 2.46f, 2.06f);
+    RegisterMockEntityDescriptor(10, res, 77, g_walker_unit.ref, 99, 1);
+    HfSpawnEvent spawn = {{sizeof(spawn), HF_ON_SPAWN, 1}, 77, 99, res, 1};
+    g_sub_spawn(g_mod, &spawn, NULL);
+    g_diver_unit.graph.link_parent = g_walker_unit.graph.world_poses;
+    float* cam = g_cam_unit.local_poses[0];
+    InitLocalPoseLookingPlusY(cam, 0.75f, -2.5f, 2.4f);
+    cam[4] = cam[8] = cosf(0.08f);
+    cam[5] = -sinf(0.08f);
+    cam[7] = -cam[5];
+    InitRenderPose(cam[9], cam[10], cam[11]);
+    g_walker_unit.first_child = (uintptr_t)g_weapons;
+    for (unsigned i = 0; i < count; ++i) {
+        unsigned pin = (2 * variant + i) % 8;
+        MockUnit* u = &g_weapons[i];
+        InitMockUnit(u, MOCK_WEAPON_REF + i, kEcpWeaponPins[pin].resource, 25, 0);
+        u->parent = (uintptr_t)&g_walker_unit;
+        u->graph.link_parent = g_walker_unit.graph.world_poses;
+        u->graph.topology = (uintptr_t)&u->link_type;
+        u->link_type = 2;
+        u->next_sibling = i + 1 < count ? (uintptr_t)(u+1) : 0;
+        InitLocalPoseLookingPlusY(u->local_poses[0], 0.07f, -0.18f, 0.02f);
+        /* r52 patch_34 rolled sockets on the 198-node rig. Exercise both
+         * the parent pair and the high-index children of those nodes. */
+        int right = pin == 1 || pin == 2 || pin == 4 || pin == 6;
+        u->mount = variant == 1 || variant == 2 ? (right ? 82 : 83) : (right ? 171 : 190);
+        float* p = g_walker_unit.world_poses[u->mount];
+        InitIdentityWorldMatrix(p, (right ? 1.0478f : -1.0477f) * (u->mount > 100 ? 0.9523f : 1),
+                                3.0f - 0.4281f, 3.2762f);
+        p[0] = p[10] = p[15] = 0;
+        p[2] = right ? -1 : 1;
+        p[8] = -p[2];
+    }
+}
+
+static int MockUnreadableNetwork(uintptr_t addr, void* buf, size_t size)
+{
+    if (addr != (uintptr_t)g_mock_player_mgr + ECP_PLAYERS_NET_OFFSET + 3 * ECP_PLAYERS_NET_STRIDE)
+        return MockHfRead(addr, buf, size);
+    memset(buf, 0, size);
+    return 1;
+}
+
+static int CanWriteMockPose(MockUnit* u, uint32_t node)
+{
+    return EcpCanWriteLocalPose((uintptr_t)u, u->ref, (uintptr_t)&u->graph, u->graph.local_poses, node);
+}
+
+static void test_local_pose_write_spans(void)
+{
+    ResetHarnessScene();
+    MockUnit* cam = &g_cam_unit;
+    uintptr_t unit = (uintptr_t)cam, graph = (uintptr_t)&cam->graph, locals = cam->graph.local_poses;
+    TEST_CHECK(EcpUnitGraph(unit) == unit + 0x60 && CanWriteMockPose(cam, 0), "one-node graph has two dirty bits");
+    TEST_CHECK(!CanWriteMockPose(cam, 1) && !CanWriteMockPose(cam, UINT32_MAX) &&
+               !EcpCanWriteLocalPose(unit, g_diver_unit.ref, graph, locals, 0) &&
+               !EcpCanWriteLocalPose(unit, cam->ref, graph + 8, locals, 0) &&
+               !EcpCanWriteLocalPose(unit, cam->ref, graph, locals + 64, 0), "stale owner, graph, buffer or index");
+    cam->graph.node_count = ECP_GRAPH_MAX_NODES + 1u;
+    TEST_CHECK(!CanWriteMockPose(cam, 0), "corrupt graph size fails closed");
+    cam->graph.node_count = 1;
+    cam->graph.local_poses = UINTPTR_MAX - 31;
+    TEST_CHECK(!CanWriteMockPose(cam, 0), "reject a wrapping pose span");
+    cam->graph.local_poses = locals;
+
+    SYSTEM_INFO sys;
+    GetSystemInfo(&sys);
+    size_t page = sys.dwPageSize;
+    uint8_t* pages = VirtualAlloc(NULL, 2 * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    TEST_CHECK(pages, "allocate two private pages");
+    uint8_t* edge = pages + page;
+    memcpy(edge - 32, (void*)locals, 64);
+    memcpy(edge + 64, (void*)locals, 64);
+    DWORD old;
+    TEST_CHECK(VirtualProtect(edge, page, PAGE_READONLY, &old), "protect the second page");
+    for (int i = 0; i < 5; ++i) {
+        InitMockGraph(&cam->graph, 1);
+        cam->graph.local_poses = locals;
+        switch (i) {
+            case 0: cam->graph.local_poses = (uintptr_t)(edge + 64); break;
+            case 1: cam->graph.local_poses = (uintptr_t)(edge - 32); break;
+            case 2: cam->graph.dirty_words = 0; break;
+            case 3: cam->graph.dirty_words = (uintptr_t)edge; break;
+            case 4: cam->graph.dirty_num_bits = 1; break;
+        }
+        TEST_CHECK(!CanWriteMockPose(cam, 0), "reject read-only or split pose, null/read-only words or missing bit 1");
+        EcpStepDetour(NULL);
+        TEST_CHECK(!g_set_pose_calls && !g_invalid_pose_calls && !g_update_unit_calls && !g_rt.applied_frames &&
+                   !g_rt.has_last_written && g_rt.last_bypass == ECP_BYPASS_CAM_POSE_INVALID,
+                   "invalid storage cannot invoke the setter, update the unit or claim a camera write");
+    }
+    InitMockGraph(&cam->graph, 1);
+    cam->graph.local_poses = locals;
+    SetLastError(0xBADCAFEu);
+    cam->graph.dirty_words = UINTPTR_MAX - 4096u;
+    TEST_CHECK(!CanWriteMockPose(cam, 0) && GetLastError() == 0xBADCAFEu, "failed VirtualQuery preserves LastError");
+    cam->graph.dirty_words = (uintptr_t)cam->graph.dirty_storage;
+    TEST_CHECK(CanWriteMockPose(cam, 0) && GetLastError() == 0xBADCAFEu, "successful queries preserve LastError");
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_set_pose_calls == 1 && g_update_unit_calls == 1 && cam->graph.dirty_storage[0] == 3,
+               "camera recovers and marks bits 0 and 1");
+
+    InitMockAtte(1, 1);
+    float camera[16], weapon[16];
+    memcpy(camera, cam->local_poses[0], sizeof(camera));
+    memcpy(weapon, g_weapons[0].local_poses[0], sizeof(weapon));
+    EcpStepDetour(NULL);
+    cam->graph.dirty_words = (uintptr_t)edge;
+    g_weapons[0].graph.dirty_words = (uintptr_t)(edge + sizeof(uint32_t));
+    InterlockedExchange(&g_userToggledOff, 1);
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_rt.has_last_written && g_rt.weapon_count == 1 && g_update_unit_calls == 2 &&
+               memcmp(camera, cam->local_poses[0], sizeof(camera)) && memcmp(weapon, g_weapons[0].local_poses[0], sizeof(weapon)),
+               "read-only dirty words defer both restores without losing the held poses");
+    TEST_CHECK(VirtualProtect(edge, page, PAGE_READWRITE, &old), "make the same dirty words writable");
+    EcpStepDetour(NULL);
+    TEST_CHECK(!g_rt.has_last_written && !g_rt.weapon_count && g_set_pose_calls == 2 && g_weapon_calls == 2 &&
+               g_update_unit_calls == 4 && !memcmp(camera, cam->local_poses[0], sizeof(camera)) &&
+               !memcmp(weapon, g_weapons[0].local_poses[0], sizeof(weapon)),
+               "next writable frame restores the exact camera and weapon bases and releases both");
+    TEST_CHECK(VirtualProtect(edge, page, PAGE_READONLY, &old), "restore read-only boundary for wing checks");
+
+    InitMockLambda(0);
+    MockUnit* ship = &g_shuttle_unit;
+    ship->graph.dirty_words = (uintptr_t)(edge - sizeof(uint32_t));
+    TEST_CHECK(CanWriteMockPose(ship, 30) && !CanWriteMockPose(ship, 31) && !CanWriteMockPose(ship, ECP_LAMBDA_STBD),
+               "node 31 needs bit 32 and a writable second word, wings need word 4");
+    LambdaFrame(0, 0, 36, 10);
+    TEST_CHECK(VirtualProtect(edge, page, PAGE_READWRITE, &old) && VirtualProtect(pages, page, PAGE_READONLY, &old),
+               "protect the first word instead");
+    TEST_CHECK(!CanWriteMockPose(ship, ECP_LAMBDA_PORT), "bit zero must also be writable for nonzero nodes");
+    LambdaFrame(0, 0, 36, 10);
+    TEST_CHECK(VirtualProtect(pages, page, PAGE_READWRITE | PAGE_GUARD, &old) &&
+               !CanWriteMockPose(ship, ECP_LAMBDA_STBD), "reject guarded dirty words without touching them");
+    TEST_CHECK(VirtualFree(pages, page, MEM_DECOMMIT) && !CanWriteMockPose(ship, 0), "reject uncommitted words");
+    TEST_CHECK(VirtualFree(pages, 0, MEM_RELEASE), "release test pages");
+    ship->graph.dirty_words = (uintptr_t)ship->graph.dirty_storage;
+    ship->graph.dirty_storage[4] = 0xDEADB2EFu;
+    ship->graph.dirty_num_bits = 140u; /* 4 words (128 bits): valid for node 126, insufficient for wing nodes 137/138! */
+    TEST_CHECK(CanWriteMockPose(ship, 126) && !CanWriteMockPose(ship, ECP_LAMBDA_PORT) && !CanWriteMockPose(ship, ECP_LAMBDA_STBD),
+               "W1-R6-01: word-granular (dirty.num_bits >> 5) > ((node + 1) >> 5) rejects 140-bit 4-word bitset for node 137/138");
+    LambdaFrame(0, 0, 36, 10);
+    TEST_CHECK(!g_wing_calls && !g_update_unit_calls && !g_invalid_pose_calls && ship->graph.dirty_storage[4] == 0xDEADB2EFu,
+               "W1-R6-01: 140-bit short bitset makes zero wing calls and leaves adjacent word 4 canary untouched");
+    ship->graph.dirty_storage[4] = 0u;
+    ship->graph.dirty_num_bits = 160u; /* (139 + 32) & ~31 = 160 (5 words) */
+    LambdaFrame(0, 0, 36, 10);
+    TEST_CHECK(g_wing_calls == 2 && g_update_unit_calls == 1 && ship->graph.dirty_storage[0] == 1 &&
+               ship->graph.dirty_storage[4] == ((1u << 10) | (1u << 11)), "both hinges mark bits 0, 138 and 139");
+}
+
+static void test_pose_write_revalidation(void)
+{
+    InitMockAtte(1, 1);
+    g_weapons[0].graph.dirty_words = 0;
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_set_pose_calls == 1 && !g_weapon_calls && !g_weapon_updates && !g_rt.weapon_count &&
+               !g_invalid_pose_calls, "unwritable weapon cannot claim convergence");
+    InitMockGraph(&g_weapons[0].graph, 25);
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_weapon_calls == 1 && g_weapon_updates == 1 && g_rt.weapon_count, "weapon storage recovered");
+    g_cam_unit.graph.dirty_num_bits = g_weapons[0].graph.dirty_num_bits = 1;
+    InterlockedExchange(&g_userToggledOff, 1);
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_set_pose_calls == 2 && g_weapon_calls == 1 && g_update_unit_calls == 3 && !g_invalid_pose_calls,
+               "camera and weapon restoration both recheck dirty storage");
+    g_cam_unit.local_poses[0][9] += 1;
+    g_weapons[0].local_poses[0][9] += 1;
+    InitMockGraph(&g_cam_unit.graph, 1);
+    InitMockGraph(&g_weapons[0].graph, 25);
+    EcpStepDetour(NULL);
+    TEST_CHECK(!g_rt.has_last_written && !g_rt.weapon_count && g_update_unit_calls == 3,
+               "new engine poses cancel pending restores before retry");
+
+    /* W1-R6-06: Transient EcpRead failure on live pose buffers during deferred restore retains ownership
+     * and restores cleanly on the next readable frame. */
+    InitMockAtte(1, 1);
+    float orig_cam_base[16], orig_wep_base[16];
+    memcpy(orig_cam_base, g_cam_unit.local_poses[0], sizeof(orig_cam_base));
+    memcpy(orig_wep_base, g_weapons[0].local_poses[0], sizeof(orig_wep_base));
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_rt.has_last_written && g_rt.weapon_count == 1u, "camera and weapon converged");
+    g_fail_hf_read_addr_a = (uintptr_t)g_cam_unit.local_poses[0];
+    g_fail_hf_read_addr_b = (uintptr_t)g_weapons[0].local_poses[0];
+    InterlockedExchange(&g_userToggledOff, 1);
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_rt.has_last_written && g_rt.weapon_count == 1u &&
+               memcmp(orig_cam_base, g_cam_unit.local_poses[0], sizeof(orig_cam_base)) != 0 &&
+               memcmp(orig_wep_base, g_weapons[0].local_poses[0], sizeof(orig_wep_base)) != 0,
+               "W1-R6-06: transient EcpRead failure on live poses retains camera and weapon restore ownership");
+    g_fail_hf_read_addr_a = g_fail_hf_read_addr_b = 0u;
+    EcpStepDetour(NULL);
+    TEST_CHECK(!g_rt.has_last_written && !g_rt.weapon_count &&
+               !memcmp(orig_cam_base, g_cam_unit.local_poses[0], sizeof(orig_cam_base)) &&
+               !memcmp(orig_wep_base, g_weapons[0].local_poses[0], sizeof(orig_wep_base)),
+               "W1-R6-06: next readable frame completes deferred camera and weapon restores");
+
+    /* W1-R7-05: Active EcpApplyFrame cam_read_failed path (unit vtable, graph+LOCAL_POSES, or local_poses)
+     * after a blocked viewport switch retains g_rt.has_last_written and g_rt.cam_ref until restored. */
+    for (int stage = 0; stage < 3; ++stage) {
+        ResetHarnessScene();
+        g_mutate_cam_pose_in_place = 1;
+        InitMockUnit(&g_drop_cam_unit, 0x00400AE0u, 0x1111ULL, 1, 1);
+        InitLocalPoseLookingPlusY(g_drop_cam_unit.local_poses[0], 0.0f, 0.0f, 120.0f);
+        g_mock_unit_list[g_mock_unit_count++] = (uintptr_t)&g_drop_cam_unit;
+        memcpy(g_mock_world + ECP_WORLD_UNITS_COUNT, &g_mock_unit_count, 4);
+
+        float saved_cam_base[16];
+        memcpy(saved_cam_base, g_cam_unit.local_poses[0], sizeof(saved_cam_base));
+        EcpStepDetour(NULL);
+        TEST_CHECK(g_rt.has_last_written && g_rt.cam_ref == g_cam_unit.ref, "initial camera displaced");
+
+        /* Switch viewport to distant drop camera while old camera's dirty_words is unwritable -> cam_restore_deferred */
+        g_viewport = &g_drop_cam_unit;
+        g_cam_unit.graph.dirty_words = 0u;
+        EcpStepDetour(NULL);
+        TEST_CHECK(g_rt.has_last_written && g_rt.cam_ref == g_cam_unit.ref, "viewport switch deferred camera restore");
+
+        /* Transient read failure at EcpApplyFrame entry must NOT drop has_last_written or cam_ref! */
+        if (stage == 0) g_fail_hf_read_addr_a = (uintptr_t)&g_cam_unit;
+        else if (stage == 1) g_fail_hf_read_addr_a = (uintptr_t)&g_cam_unit.graph + ECP_GRAPH_LOCAL_POSES;
+        else g_fail_hf_read_addr_a = (uintptr_t)g_cam_unit.local_poses[0];
+        EcpStepDetour(NULL);
+        TEST_CHECK(g_rt.has_last_written && g_rt.cam_ref == g_cam_unit.ref &&
+                   memcmp(saved_cam_base, g_cam_unit.local_poses[0], sizeof(saved_cam_base)) != 0,
+                   "W1-R7-05: cam_read_failed preserves deferred camera restore state");
+
+        /* Restore reads and dirty storage -> deferred restore succeeds, switches to drop cam, clears has_last_written! */
+        g_fail_hf_read_addr_a = 0u;
+        InitMockGraph(&g_cam_unit.graph, 1);
+        EcpStepDetour(NULL);
+        g_viewport = &g_cam_unit;
+        TEST_CHECK(!g_rt.has_last_written && g_rt.cam_ref == 0x00400AE0u &&
+                   !memcmp(saved_cam_base, g_cam_unit.local_poses[0], sizeof(saved_cam_base)),
+                   "W1-R7-05: recovered reads restore exact saved base_pose after cam_read_failed");
+    }
+
+    for (int axis = 12; axis <= 14; ++axis) {
+        ResetHarnessScene();
+        g_mutate_cam_pose_in_place = 1;
+        EcpStepDetour(NULL);
+        g_cam_unit.graph.dirty_words = 0;
+        InterlockedExchange(&g_userToggledOff, 1);
+        EcpStepDetour(NULL);
+        TEST_CHECK(g_rt.has_last_written && g_set_pose_calls == 1, "blocked camera restore stays pending");
+        float scaled[16];
+        g_cam_unit.local_poses[0][axis] = 1.000001f;
+        memcpy(scaled, g_cam_unit.local_poses[0], sizeof(scaled));
+        InitMockGraph(&g_cam_unit.graph, 1);
+        EcpStepDetour(NULL);
+        TEST_CHECK(!g_rt.has_last_written && g_set_pose_calls == 1 && g_update_unit_calls == 1 &&
+                   !memcmp(scaled, g_cam_unit.local_poses[0], sizeof(scaled)),
+                   "scale-only engine update cancels deferred camera restore without a write");
+    }
+
+    g_crash_entity = InitMockLambda(1).entity;
+    g_testPeerQueryCrashingShuttleOverride = MockQueryCrashingShuttle;
+    g_peer_duration = 2;
+    g_peer_elapsed = 1;
+    g_peer_spin = 1;
+    EcpLanding* s = &g_rt.landings[0];
+    MockUnit* ship = &g_shuttle_unit;
+    float base[16];
+    memcpy(base, ship->local_poses[0], sizeof(base));
+    ship->graph.dirty_words = 0;
+    LambdaFrame(0, 0, 32, 100);
+    TEST_CHECK(!g_crash_root_calls && !s->have_base_root_rot && !g_invalid_pose_calls,
+               "rejected crash write owns no rotation");
+    InitMockGraph(&ship->graph, ECP_LAMBDA_NODES);
+    LambdaFrame(0, 0, 30, 100);
+    TEST_CHECK(g_crash_root_calls == 1 && s->have_base_root_rot, "writable root receives the peer pose");
+    g_crash_entity = 0;
+    ship->graph.dirty_words = 0;
+    LambdaFrame(0, 0, 28, 100);
+    TEST_CHECK(!s->crashing_latched && g_crash_root_calls == 1 && !g_invalid_pose_calls,
+               "authoritative withdrawal stops the dive even when restoration is unsafe");
+    InitMockGraph(&ship->graph, ECP_LAMBDA_NODES);
+    LambdaFrame(0, 0, 26, 100);
+    TEST_CHECK(g_crash_root_calls == 2 && !s->have_base_root_rot && !memcmp(base, ship->local_poses[0], sizeof(base)),
+               "restore a still-held root once its storage is writable again");
+}
+
+static void test_sparse_local_slot_zero_network(void)
+{
+    InitMockAtte(0, 1);
+    ConfigureCoopPlayers(4, 3, ECP_PLAYER_LIFE_SPAWNED, 100, ECP_HM_LIFE_ALIVE);
+    uint32_t count = 1, net = 0;
+    memcpy(g_mock_player_mgr + ECP_PLAYERS_COUNT_OFFSET, &count, sizeof(count));
+    for (unsigned i = 0; i < 3; ++i)
+        memset(g_mock_player_mgr + ECP_PLAYERS_PEER_OFFSET + i * ECP_PLAYERS_SLOT_STRIDE, 0, sizeof(uint64_t));
+    uint8_t* network = g_mock_player_mgr + ECP_PLAYERS_NET_OFFSET + 3 * ECP_PLAYERS_NET_STRIDE;
+    memcpy(network, &net, sizeof(net));
+    RegisterMockEntityDescriptor(5, ECP_RES_HELLDIVER_AVATAR, g_mock_net_to_entity_id, g_diver_unit.ref, net, 1);
+    RegisterMockEntityDescriptor(10, kEcpWalkerResources[0], 77, g_walker_unit.ref, 99, 1);
+    g_mock_api.entity_of_network = NULL;
+    EcpEntityDescriptor d;
+    TEST_CHECK(EcpReadDescriptorByNetwork((uintptr_t)g_mock_entity_mgr, 0, &d) && d.reference == g_diver_unit.ref,
+               "network key zero resolves through the map without an SDK fallback");
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_rt.avatar_authoritative && g_rt.avatar_unit == (uintptr_t)&g_diver_unit &&
+               g_rt.weapon_count == 1 && g_weapon_calls == 1, "live pilot in slot 3 with count 1 and network ID 0");
+    memset(g_mock_local_user + ECP_LOCALUSER_PEER_OFFSET, 0, sizeof(uint64_t));
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_rt.avatar_authoritative && g_weapon_calls == 2, "sparse local flag also identifies the pilot");
+    g_mock_api.read = MockUnreadableNetwork;
+    EcpStepDetour(NULL);
+    TEST_CHECK(!g_rt.avatar_authoritative && !g_rt.weapon_count && g_weapon_calls == 3 &&
+               g_rt.last_bypass == ECP_BYPASS_PLAYER_NOT_ALIVE, "failed read cannot supply a valid zero network ID");
+    g_mock_api.read = MockHfRead;
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_rt.avatar_authoritative && g_weapon_calls == 4, "successful zero read restores pilot authority");
+    memset(g_mock_hm_records + 2 * ECP_HM_RECORD_STRIDE + ECP_HM_HEALTH_OFFSET, 0, sizeof(int32_t));
+    EcpStepDetour(NULL);
+    TEST_CHECK(!g_rt.avatar_authoritative && !g_rt.weapon_count && g_weapon_calls == 5 &&
+               g_rt.last_bypass == ECP_BYPASS_PLAYER_NOT_ALIVE, "zero ID still requires a living pilot");
+
+    const uint32_t invalid[] = {ECP_NET_ID_NONE, ECP_NET_ID_NONE + 1, 0xFFFFu, UINT32_MAX};
+    for (unsigned i = 0; i < sizeof(invalid)/sizeof(*invalid); ++i) {
+        ResetHarnessScene();
+        memcpy(g_mock_player_mgr + ECP_PLAYERS_NET_OFFSET + 2 * ECP_PLAYERS_NET_STRIDE, &invalid[i], sizeof(net));
+        uint32_t saved = g_mock_net_to_entity_key;
+        g_mock_net_to_entity_key = invalid[i]; /* Even a matching SDK result cannot rescue an invalid ID. */
+        EcpStepDetour(NULL);
+        g_mock_net_to_entity_key = saved;
+        TEST_CHECK(!g_rt.avatar_authoritative && !g_set_pose_calls &&
+                   g_rt.last_bypass == ECP_BYPASS_PLAYER_NOT_ALIVE, "reject sentinel and out-of-range IDs");
+    }
+}
+
+static void test_weapon_pilot_authority(void)
+{
+    InitMockAtte(0, 1);
+    float base[16], target[3];
+    memcpy(base, g_weapons[0].local_poses[0], sizeof(base));
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_rt.avatar_authoritative && g_rt.weapon_count == 1 && g_weapon_calls == 1, "live local pilot");
+    uint8_t* em_global = g_mock_game_module + ECP_GAME_ENTITIES_GLOBAL;
+    memset(em_global, 0, sizeof(uintptr_t));
+    EcpStepDetour(NULL);
+    TEST_CHECK(!g_rt.avatar_authoritative && g_rt.active_profile == ECP_PROFILE_WALKER &&
+               !g_rt.weapon_count && g_weapon_calls == 2 && !memcmp(g_weapons[0].local_poses[0], base, sizeof(base)),
+               "lost descriptor immediately restores live weapons but keeps cached camera");
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_weapon_calls == 2 && g_ray_count == 4, "cached pilot gets only the camera ray");
+    uintptr_t em = (uintptr_t)g_mock_entity_mgr;
+    memcpy(em_global, &em, sizeof(em));
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_rt.avatar_authoritative && g_weapon_calls == 3, "fresh descriptor reauthorizes convergence");
+
+    InitMockAtte(0, 1);
+    memset(em_global, 0, sizeof(uintptr_t));
+    g_diver_unit.graph.link_parent = 0;
+    InitMockUnit(&g_teammate_unit, 0x400088u, ECP_RES_HELLDIVER_AVATAR, 107, 0);
+    g_teammate_unit.graph.link_parent = g_walker_unit.graph.world_poses;
+    g_mock_unit_list[1] = (uintptr_t)&g_teammate_unit;
+    g_mock_unit_list[2] = (uintptr_t)&g_walker_unit;
+    g_mock_unit_count = 3;
+    memcpy(g_mock_world + ECP_WORLD_UNITS_COUNT, &g_mock_unit_count, sizeof(g_mock_unit_count));
+    for (int i = 0; i < 4; ++i) EcpStepDetour(NULL);
+    TEST_CHECK(g_rt.avatar_unit == (uintptr_t)&g_teammate_unit && g_rt.active_profile == ECP_PROFILE_WALKER &&
+               !g_rt.avatar_authoritative && !g_weapon_calls && !g_rt.weapon_count,
+               "proximity and cache can frame a nearby seated teammate without steering the guns");
+    memcpy(em_global, &em, sizeof(em));
+    RegisterMockEntityDescriptor(5, ECP_RES_HELLDIVER_AVATAR, g_mock_net_to_entity_id, g_teammate_unit.ref,
+                                 g_mock_net_to_entity_key + 1, 1);
+    EcpStepDetour(NULL);
+    TEST_CHECK(!g_rt.avatar_authoritative && !g_weapon_calls, "stale SDK entity with foreign network ID rejected");
+    g_walker_unit.graph.node_count = ECP_ATST_SCALED_NODES;
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_rt.active_profile == ECP_PROFILE_WALKER_ATST_SCALED && !g_rt.has_target &&
+               !hellforge_ecp_atst_aim((uintptr_t)g_mock_world, (uintptr_t)&g_walker_unit, target),
+               "fallback camera cannot publish a teammate's AT-ST target");
+}
+
+static void test_atte_convergence(void)
+{
+    for (unsigned variant = 0; variant < 4; ++variant) {
+        InitMockAtte(variant, 2);
+        float original[16];
+        memcpy(original, g_weapons[0].local_poses[0], sizeof(original));
+        for (int range = 12; range <= 120; range += 9) {
+            g_test_target_range = range == 120 ? 0 : (float)range;
+            g_ray_ext_hit_enabled = range == 30;
+            g_ray_ext_hit_point = ecp_v3(0.75f, -4.2f, 3.4f);
+            unsigned before = g_ray_count;
+            EcpStepDetour(NULL);
+            TEST_CHECK(g_rt.active_profile == ECP_PROFILE_WALKER && g_ray_count == before + 2 &&
+                       g_rt.weapon_count == 2 && !g_rt.has_target, "one shared AT-TE ray, no AT-ST handoff");
+            EcpVec3 eye, dir;
+            TEST_CHECK(ecp_local_pose_valid(g_cam_unit.local_poses[0], &eye, &dir), "final walker view");
+            if (range == 30) TEST_CHECK(g_rt.raycast_hits == 1 && eye.y > -4.2f, "wall limited eye point");
+            EcpVec3 center = ecp_v3(0, 3, 2.5f);
+            TEST_NEAR(ecp_dot(ecp_sub(g_atte_ray_start, center), dir), 6, 1e-5f, "skip hull and dorsal cannon");
+            TEST_NEAR(ecp_len(ecp_cross(ecp_sub(g_atte_ray_start, eye), dir)), 0, 1e-5f, "ray starts on crosshair");
+            TEST_NEAR(ecp_dot(g_atte_ray_forward, dir), 1, 1e-6f, "match final pitch");
+            EcpVec3 target = ecp_add(eye, ecp_scale(dir, ecp_dot(ecp_sub(center, eye), dir) + range));
+            for (unsigned i = 0; i < 2; ++i) {
+                MockUnit* w = &g_weapons[i];
+                const float* p = w->local_poses[0], *parent = g_walker_unit.world_poses[w->mount];
+                const float* muzzle = kEcpWeaponPins[2 * variant + i].muzzle;
+                float pivot[3], bore[3];
+                for (int k = 0; k < 3; ++k) {
+                    float local = p[9+k];
+                    pivot[k] = parent[12+k];
+                    bore[k] = 0;
+                    for (int j = 0; j < 3; ++j) {
+                        local += p[3*j+k] * muzzle[j];
+                        pivot[k] += parent[4*j+k] * (original[9+j] + muzzle[j]);
+                        bore[k] += parent[4*j+k] * p[3+j];
+                    }
+                    TEST_NEAR(local, original[9+k] + muzzle[k], 1e-6f, "unchanged native muzzle, no cab lift");
+                }
+                EcpVec3 delta = ecp_sub(target, ecp_load3(pivot));
+                TEST_NEAR(ecp_len(ecp_cross(delta, ecp_load3(bore))), 0, 4e-5f, "world bore intersects sight ray");
+                TEST_CHECK(ecp_dot(delta, ecp_load3(bore)) > 0, "target ahead of muzzle");
+                TEST_NEAR(ecp_dot(ecp_load3(p), ecp_cross(ecp_load3(p+3), ecp_load3(p+6))), 1, 1e-6f,
+                          "proper rotation on both rolled arms");
+            }
+        }
+        TEST_CHECK(g_weapon_updates == g_weapon_calls && g_weapon_calls == 26 && !g_invalid_pose_calls,
+                   "two weapon updates per frame across hit and clear rays");
+        TEST_CHECK(LogHistoryContains("AT-TE convergence"), "live evidence of actual child writes");
+        TEST_CHECK(g_walker_unit.local_poses[0][11] == 0 && g_diver_unit.local_poses[0][11] == 0,
+                   "no pilot or chassis edits");
+        float held[16];
+        memcpy(held, g_weapons[0].local_poses[0], sizeof(held));
+        for (int f = 0; f < 128; ++f) EcpStepDetour(NULL);
+        TEST_CHECK(!memcmp(held, g_weapons[0].local_poses[0], sizeof(held)), "no cumulative muzzle drift");
+        g_diver_unit.graph.link_parent = 0;
+        EcpStepDetour(NULL);
+        TEST_CHECK(!g_rt.weapon_count && !memcmp(original, g_weapons[0].local_poses[0], sizeof(original)) &&
+                   !memcmp(original, g_weapons[1].local_poses[0], sizeof(original)), "dismount restores both");
+    }
+}
+
+static int MockWeaponContent(HfMod* mod, uint32_t index, HfContent* out)
+{
+    if (!mod || out->size != sizeof(*out) || index > 17) return 0;
+    out->kind = index == 17 ? HF_KIND_PROJECTILE : HF_KIND_ENTITY;
+    out->id = 0xFE00000000000000ULL + index;
+    out->base = index < 16 ? kEcpWalkerResources[0] : kEcpWeaponPins[1].resource;
+    return 1;
+}
+
+static void test_atte_child_guards(void)
+{
+    InitMockAtte(0, 17);
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_weapon_calls == 16 && g_weapons[16].local_poses[0][4] == 1, "strict 16-child bound");
+    g_weapons[1].next_sibling = (uintptr_t)g_weapons;
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_rt.weapon_count == 2 && g_weapon_calls == 32, "only two children in cycle, others restored");
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_weapon_calls == 34, "cycle visits each child once");
+
+    InitMockAtte(0, 17);
+    EcpStepDetour(NULL);
+    g_walker_unit.first_child = (uintptr_t)&g_weapons[1];
+    g_weapons[0].graph.dirty_words = 0;
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_rt.weapon_count == 16 && g_weapon_calls == 31 && g_weapons[16].local_poses[0][4] == 1,
+               "a full list retains the blocked restore alongside 15 re-aimed weapons");
+    InitMockGraph(&g_weapons[0].graph, 25);
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_weapons[0].local_poses[0][4] == 1 && g_rt.weapon_count == 15 && g_weapon_calls == 47,
+               "the unlisted weapon recovers without losing active weapons");
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_rt.weapon_count == 16 && g_weapon_calls == 63, "new weapon can claim the released slot");
+
+    InitMockAtte(0, 2);
+    g_mock_api.content = MockWeaponContent;
+    EcpOnModsChanged(g_mod, HF_EVENT_MODS_CHANGED, NULL);
+    g_weapons[0].resource_storage = 0xFE00000000000011ULL;
+    g_weapons[1].resource_storage = 0xFE00000000000010ULL;
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_weapon_calls == 1 && g_rt.weapons[0].weapon_unit == (uintptr_t)&g_weapons[1] &&
+               EcpFindWeaponPin(g_weapons[1].resource_storage) == &kEcpWeaponPins[1],
+               "custom weapon entity follows exact base even after a full chassis cache");
+    g_mock_api.content = NULL;
+    EcpOnModsChanged(g_mod, HF_EVENT_MODS_CHANGED, NULL);
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_weapon_calls == 2 && !g_rt.weapon_count && g_weapons[1].local_poses[0][4] == 1,
+               "removed alias released, projectile never authorized");
+
+    InitMockAtte(0, 12);
+    g_weapons[0].vtable = (uintptr_t)g_mock_rogue_vtable;
+    g_weapons[1].parent = (uintptr_t)&g_walker_unit_b;
+    g_weapons[2].ref = 0;
+    g_weapons[3].ref = g_cam_unit.ref;
+    g_weapons[4].link_type = 1;
+    g_weapons[5].mount = 198;
+    g_weapons[6].graph.link_parent = g_diver_unit.graph.world_poses;
+    g_weapons[7].graph.local_poses = 0;
+    g_weapons[8].graph.topology = 0;
+    g_weapons[9].resource_storage = ECP_RES_HELLDIVER_AVATAR;
+    g_weapons[10].local_poses[0][0] = NAN;
+    g_weapons[11].local_poses[0][8] = -1;
+    EcpStepDetour(NULL);
+    TEST_CHECK(!g_weapon_calls && !g_rogue_vtable_calls && !g_invalid_pose_calls, "reject unsafe child inputs");
+
+    InitMockAtte(0, 2);
+    g_walker_unit.graph.node_count = 106;
+    g_weapons[0].mount = 83;
+    g_weapons[1].mount = 82;
+    EcpStepDetour(NULL);
+    float target[3];
+    TEST_CHECK(!g_weapon_calls && hellforge_ecp_atst_aim((uintptr_t)g_mock_world, (uintptr_t)&g_walker_unit, target),
+               "106-node profile leaves weapons entirely to AT-ST writer");
+    g_walker_unit.graph.node_count = 198;
+    g_walker_unit.world_poses[13][14] = 4.7f;
+    EcpStepDetour(NULL);
+    TEST_CHECK(!g_weapon_calls && g_rt.active_profile == ECP_PROFILE_WALKER_ATST_SCALED,
+               "scaled fallback is also excluded from AT-TE writes");
+
+    float mount[16], base[16], muzzle[3] = {0};
+    InitIdentityWorldMatrix(mount, 0, 0, 0);
+    InitLocalPoseLookingPlusY(base, 0, 0, 0);
+    float invalid[][3] = {{0,2.99f,0}, {0,165.01f,0}, {0,-100,0}, {10,3,0}, {NAN,20,0}};
+    for (size_t i = 0; i < sizeof(invalid)/sizeof(*invalid); ++i) {
+        TEST_CHECK(!ecp_converge_weapon(muzzle, mount, invalid[i], base), "reject range and pan outliers");
+    }
+    float valid[] = {2,20,0};
+    mount[0] = 0;
+    TEST_CHECK(!ecp_converge_weapon(muzzle, mount, valid, base), "reject singular socket");
+    mount[0] = 2;
+    mount[5] = 0.8f;
+    base[3] = 0.01f;
+    base[12] = 1.05f;
+    TEST_CHECK(ecp_converge_weapon(muzzle, mount, valid, base), "scaled parent and noisy local basis");
+    TEST_NEAR(base[3]/base[4], 1.0f/25.0f, 1e-6f, "inverse parent basis handles nonuniform scale");
+    TEST_CHECK(base[12] == 1.05f && base[13] == 1 && base[14] == 1, "local scale preserved");
+}
+
+static EcpVec3 WeaponMuzzleWorld(const float p[16], const float parent[16], const float muzzle[3])
+{
+    float world[3];
+    memcpy(world, parent + 12, sizeof(world));
+    for (int j = 0; j < 3; ++j) {
+        float local = p[9 + j];
+        for (int k = 0; k < 3; ++k) local += p[3*k + j] * p[12 + k] * muzzle[k];
+        for (int k = 0; k < 3; ++k) world[k] += parent[4*j + k] * local;
+    }
+    return ecp_load3(world);
+}
+
+static void test_scaled_weapon_pivot(void)
+{
+    InitMockAtte(1, 1);
+    float* p = g_weapons[0].local_poses[0];
+    float* parent = g_walker_unit.world_poses[g_weapons[0].mount];
+    const float* muzzle = kEcpWeaponPins[2].muzzle;
+    parent[2] *= 1.2f;
+    parent[5] *= 0.8f;
+    parent[8] *= 1.1f;
+    p[3] = 0.01f; /* The animated pivot includes the original basis noise. */
+    p[12] = 1.05f;
+    p[13] = 1.4f;
+    p[14] = 0.7f;
+    p[15] = 37;
+    EcpVec3 original = WeaponMuzzleWorld(p, parent, muzzle);
+    g_test_target_range = 25;
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_weapon_calls == 1 && p[12] == 1.05f && p[13] == 1.4f && p[14] == 0.7f && p[15] == 37,
+               "nonuniform weapon scale and padding survive convergence");
+    TEST_NEAR(ecp_len(ecp_sub(WeaponMuzzleWorld(p, parent, muzzle), original)), 0, 2e-6f,
+              "scaled muzzle stays fixed in world space under a rolled scaled mount");
+    float sample[16];
+    p[13] = 1.25f;
+    memcpy(sample, p, sizeof(sample));
+    g_test_target_range = 50;
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_weapon_calls == 2 && p[13] == 1.25f && !memcmp(sample, g_rt.weapons[0].last_base_pose, sizeof(sample)),
+               "scale-only update is a fresh engine sample during held aim");
+    g_diver_unit.graph.link_parent = 0;
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_weapon_calls == 3 && !memcmp(sample, p, sizeof(sample)), "restore latest scaled engine sample");
+
+    const float invalid[] = {0.0f, -1.0f, 0.049f, 20.01f, NAN, INFINITY};
+    InitMockAtte(0, 6);
+    for (unsigned i = 0; i < 6; ++i) g_weapons[i].local_poses[0][12 + i % 3] = invalid[i];
+    EcpStepDetour(NULL);
+    TEST_CHECK(!g_weapon_calls && !g_rt.weapon_count, "invalid scales suppress weapon writes");
+    InitLocalPoseLookingPlusY(sample, 0, 0, 0);
+    sample[12] = 0.05f;
+    sample[14] = 20.0f;
+    TEST_CHECK(ecp_rigid_local(sample) && sample[12] == 0.05f && sample[14] == 20.0f, "scale limits inclusive");
+}
+
+static void test_atte_restoration(void)
+{
+    float base[16], camera[16];
+    InitMockAtte(2, 1);
+    memcpy(base, g_weapons[0].local_poses[0], sizeof(base));
+    EcpStepDetour(NULL);
+    TEST_CHECK(hellforge_ecp_peek_base_pose((uintptr_t)g_mock_world, g_cam_unit.ref, g_cam_unit.local_poses[0],
+               camera) && g_weapon_calls == 1, "peek leaves convergence active");
+    TEST_CHECK(hellforge_ecp_query_base_pose((uintptr_t)g_mock_world, g_cam_unit.ref, g_cam_unit.local_poses[0],
+               camera, 1) && !g_rt.weapon_count && g_weapon_calls == 2 &&
+               !memcmp(base, g_weapons[0].local_poses[0], sizeof(base)), "consume restores weapon on same frame");
+
+    for (int kind = 0; kind < 11; ++kind) {
+        InitMockAtte(1, 1);
+        MockUnit* w = g_weapons;
+        EcpStepDetour(NULL);
+        base[10] = -0.35f; /* New recoil sample, including an untouched original scale. */
+        base[12] = 1.02f;
+        memcpy(w->local_poses[0], base, sizeof(base));
+        EcpStepDetour(NULL);
+        TEST_CHECK(g_weapon_calls == 2 && g_rt.weapon_count == 1, "new engine sample used for aim");
+        switch (kind) {
+            case 0: g_testPeerIsFpOverride = MockPeerIsFpActive; g_mock_peer_fp_active = 1; break;
+            case 1: InterlockedExchange(&g_userToggledOff, 1); break;
+            case 2: g_cam_unit.cam.vertical_fov = 0.30f; break;
+            case 3: w->parent = 0; w->graph.link_parent = 0; break;
+            case 4: g_walker_unit.first_child = 0; break;
+            case 5: g_test_target_range = NAN; break;
+            case 6: g_sub_mend(g_mod, NULL, NULL); break;
+            case 7: g_mock_browse_cam = HF_BROWSE_CAMERA_HELD; break;
+            case 8: g_diver_unit.graph.link_parent = 0; g_opts.lego_enabled = 1; break;
+            case 9: g_watchdog.slow_score = ECP_WATCHDOG_TRIP_SCORE - 1; g_testSyntheticUs = 1500; break;
+            case 10: g_dismount_during_ray = 1; break;
+        }
+        EcpStepDetour(NULL);
+        TEST_CHECK(!g_rt.weapon_count && !memcmp(base, w->local_poses[0], sizeof(base)) &&
+                   g_weapon_calls == (kind == 9 ? 4 : 3), "release latest unmodified base on every bypass");
+        g_mock_peer_fp_active = 0;
+    }
+    for (int kind = 0; kind < 10; ++kind) {
+        InitMockAtte(3, 1);
+        MockUnit* w = g_weapons;
+        EcpStepDetour(NULL);
+        switch (kind) {
+            case 0: w->local_poses[0][9] += 0.25f; break;
+            case 1: w->ref++; break;
+            case 2: w->resource_storage++; break;
+            case 3: w->parent = (uintptr_t)&g_walker_unit_b; break;
+            case 4:
+                memcpy(w->local_poses[1], w->local_poses[0], sizeof(base));
+                w->graph.local_poses = (uintptr_t)w->local_poses[1];
+                break;
+            case 5: EcpOnSessionEnd(g_mod, HF_EVENT_SESSION_END, NULL); break;
+            case 6: g_mock_game_state = HF_STATE_PREPARE_SHIP; g_sub_mend(g_mod, NULL, NULL); break;
+            case 7: case 8: case 9: w->local_poses[0][12 + kind - 7] = nextafterf(1.0f, 2.0f); break;
+        }
+        InterlockedExchange(&g_userToggledOff, 1);
+        EcpStepDetour(NULL);
+        TEST_CHECK(!g_rt.weapon_count && g_weapon_calls == 1, "no writes to changed, recycled or retiring units");
+    }
+}
+
+static void test_atte_lambda_budget(void)
+{
+    InitMockAtte(1, 2);
+    g_crash_entity = SpawnMockLambda(1).entity;
+    g_peer_duration = 2;
+    g_peer_elapsed = 0;
+    g_peer_spin = 1;
+    g_testPeerQueryCrashingShuttleOverride = MockQueryCrashingShuttle;
+    LambdaFrame(0, 0, 70, 16);
+    LARGE_INTEGER begin, end, freq;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&begin);
+    uint64_t reads_max = 0;
+    for (int i = 0; i < 2000; ++i) {
+        uint64_t reads = g_hf_read_calls;
+        g_peer_elapsed = (i+1) * 0.001f;
+        g_test_target_range = 10.0f + i % 110;
+        LambdaFrame(0, 0, 70.0f - 30.0f * g_peer_elapsed, 1);
+        reads = g_hf_read_calls - reads;
+        if (reads > reads_max) reads_max = reads;
+    }
+    QueryPerformanceCounter(&end);
+    double avg = (end.QuadPart - begin.QuadPart) * 1000000.0 / (freq.QuadPart * 2000.0);
+    printf("  [AT-TE 2 guns + crashing Lambda 2000 frames] steady_max_reads=%llu avg_us=%.2f\n",
+           (unsigned long long)reads_max, avg);
+    TEST_CHECK(g_weapon_calls == 4002 && g_crash_root_calls == 2001 && g_wing_calls == 4002 &&
+               g_update_unit_calls == 8004 && g_ray_count == 4002, "all camera, weapon and crash paths ran");
+    TEST_CHECK(!g_watchdog.tripped && reads_max <= 160 && avg < 100, "bounded combined render hook");
 }
 
 static void test_final_camera_target(void)
@@ -2272,14 +3812,17 @@ static void test_walker_mission_soak(void)
         EcpStepDetour(NULL);
         TEST_CHECK(!g_watchdog.tripped && g_set_pose_calls == writes + 1 &&
                    g_rt.active_profile == ECP_PROFILE_WALKER, "new pilot activates camera");
-        /* The rider and chassis persist while the roster drops the local slot. */
+        /* Occupancy alone cannot identify a departed player in a sparse roster. */
         uint32_t peers = i % 4;
+        uint8_t* peer = g_mock_player_mgr + ECP_PLAYERS_PEER_OFFSET + (i % 4) * ECP_PLAYERS_SLOT_STRIDE;
+        memset(peer, 0, sizeof(uint64_t));
         memcpy(g_mock_player_mgr + ECP_PLAYERS_COUNT_OFFSET, &peers, sizeof peers);
         InitLocalPoseLookingPlusY(g_cam_unit.local_poses[0], 0, -2.5f, 2.4f);
         EcpStepDetour(NULL);
         TEST_CHECK(g_rt.active_profile == ECP_PROFILE_NONE && g_set_pose_calls == writes + 1,
                    "spectating cannot move the previous pilot's camera");
         peers = 4;
+        memcpy(peer, g_mock_local_user + ECP_LOCALUSER_PEER_OFFSET, sizeof(uint64_t));
         memcpy(g_mock_player_mgr + ECP_PLAYERS_COUNT_OFFSET, &peers, sizeof peers);
         EcpStepDetour(NULL);
         TEST_CHECK(g_rt.active_profile == ECP_PROFILE_WALKER && g_set_pose_calls == writes + 2,
@@ -2311,6 +3854,15 @@ int main(int argc, char** argv)
     test_player_downed_dead_and_terminal_camera_guards();
     test_instant_bypass_ads_fpv_hellpod_ship_armory();
     test_lambda_wings();
+    test_lambda_flight_latches();
+    test_lambda_diversion_and_return();
+    test_lambda_hysteresis();
+    test_lambda_peer_shootdown();
+    test_lambda_joiner_and_high_altitude();
+    test_lambda_crash_withdrawal();
+    test_lambda_live_descriptor();
+    test_lambda_replication_and_recovery();
+    test_lambda_standalone_shootdown();
     test_walker_profiles_atte_atst_and_parked_rejection();
     test_atst_mount_handoff_all_variants();
     test_havok_wall_clamp_and_raycast_fail_closed();
@@ -2319,17 +3871,27 @@ int main(int argc, char** argv)
     test_coop_teammate_hijack_and_walker_fail_closed();
     test_paused_unoverwritten_pose_drift_guard();
     test_camera_pose_ownership();
+    test_local_pose_write_spans();
+    test_pose_write_revalidation();
     test_health_telemetry_and_hard_watchdog();
     test_walker_mission_soak();
     test_h1_h2_m3_concurrency_and_vtable_guards();
     test_proton_fallback_substep_caller_filter();
     test_hellforge_05_relocated_4096_entity_manager();
+    test_peer_module_lifetime();
     test_peer_titanfall_1p_coordination_and_base_pose_handoff();
+    test_sparse_local_slot_zero_network();
+    test_weapon_pilot_authority();
+    test_atte_convergence();
+    test_atte_child_guards();
+    test_scaled_weapon_pivot();
+    test_atte_restoration();
+    test_atte_lambda_budget();
     test_final_camera_target();
     test_live_bug_a_106node_atst_cab_clearance_and_self_hit_skip();
     test_cf775894_hellpod_drop_camera_0x00400AE0_to_0x00000001_handoff();
     test_wide_atst_rig_framing_zoom_tighten_and_hull_cylinder_skip();
 
-    printf("empire-camera-pullback v0.1.13 unit suite: %d checks run, %d failed\n", g_tests_run, g_tests_failed);
+    printf("empire-camera-pullback v0.1.14 unit suite: %d checks run, %d failed\n", g_tests_run, g_tests_failed);
     return g_tests_failed == 0 ? 0 : 1;
 }

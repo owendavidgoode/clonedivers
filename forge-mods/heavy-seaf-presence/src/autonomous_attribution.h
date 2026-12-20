@@ -150,9 +150,14 @@ static int CaReady(const CaContext* c,uint32_t kind,uint32_t type)
 {
     if (!CaCurrent(c)) return 0;
     const CaPayload* payload=NULL;
-    for(unsigned i=0;i<sizeof ca_payloads/sizeof ca_payloads[0];++i)
-        if(ca_payloads[i].kind==kind && ca_payloads[i].type==type){payload=&ca_payloads[i];break;}
-    if(kind==1u && type>=351u && type==ca_imperial_bolt.type)payload=&ca_imperial_bolt;
+    unsigned index;
+    for(index=0;index<sizeof ca_payloads/sizeof ca_payloads[0];++index)
+        if(ca_payloads[index].kind==kind && ca_payloads[index].type==type){payload=&ca_payloads[index];break;}
+    /* Keep a separate residency bit for each registered row after the vanilla table. */
+    if(kind==1u && type>=351u && type<=1374u){
+        if(type==ca_imperial_bolt.type)payload=&ca_imperial_bolt;
+        else if(type==ca_republic_bolt.type){payload=&ca_republic_bolt;++index;}
+    }
     CaStage(c,"payload_not_whitelisted");if(!payload)return 0;
     HfLiveValue v;memset(&v,0,sizeof v);
     const HfField projectile=HF_FIELD(ProjectileSettings,type);
@@ -163,8 +168,6 @@ static int CaReady(const CaContext* c,uint32_t kind,uint32_t type)
        (kind==1u && v.now.number!=(double)type))return 0;
     if (!CaCurrent(c)) return 0;
     CaPackageScope* scope = c->packages;
-    unsigned index = payload == &ca_imperial_bolt ? (unsigned)(sizeof ca_payloads / sizeof ca_payloads[0])
-                                                  : (unsigned)(payload - ca_payloads);
     uint32_t bit = index < 32 && payload->count ? 1u << index : 0u;
     if (scope && (scope->api != c->api || scope->mod != c->mod || scope->epoch != c->epoch)) {
         scope->api = c->api;

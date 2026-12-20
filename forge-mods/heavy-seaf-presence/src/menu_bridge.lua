@@ -6,29 +6,29 @@
 -- Values cross to the DLL as a file: the DLL writes the current ones at start,
 -- this addon registers the rows and writes them back when the player applies.
 
-local MOD_NAME = 'Heavy SEAF Presence Everywhere'
+local MOD_NAME = 'Allied Squad Presence'
 local MOD_ID = 'local.heavy-seaf-presence'
 local VALUES = 'HeavySeafMenu.values'
 
 local ROWS = {
     { id = 'heavy_seaf.smarter_seaf', key = 'smarter_seaf', type = 'toggle',
-      label = 'SMARTER SEAF', default = true,
-      description = 'Host or solo. Check friendly lines of fire and prefer visible, vulnerable and pinged targets.' },
+      label = 'SMARTER ALLIES', default = true,
+      description = 'In solo play or as host, have allies check their line of fire and favor visible, vulnerable or pinged targets.' },
     { id = 'heavy_seaf.constant_drops', key = 'constant', type = 'toggle',
       label = 'CONSTANT DROPS', default = false,
-      description = 'Automatic SEAF waves start after landing grace and follow the host interval and troop limit. With this off by default, patrols and SEAF Reinforcement remain available.' },
+      description = 'Send allied squad reinforcements automatically after landing. The host sets the interval and troop limit. Patrols and manual call-ins still work when off.' },
     { id = 'heavy_seaf.support_squads', key = 'support_squads', type = 'toggle',
-      label = 'CUSTOM SEAF SQUADS IN WAVES', default = false,
-      description = "On: waves select from bundled Patrol, Stealth, Riot Control and Tank Hunter squads. Off: waves use the game's regular SEAF squad." },
+      label = 'CUSTOM SQUADS IN WAVES', default = false,
+      description = 'Use the bundled Patrol, Stealth, Riot Control and Tank Hunter squads for automatic waves. Turn off to use the regular drop roster.' },
     { id = 'heavy_seaf.tank_hunters', key = 'tank_hunters', type = 'toggle',
-      label = 'TANK HUNTER SQUADS GO FOR HEAVIES', default = false,
-      description = "Prioritize heavy armor for Tank Hunter squads even with Smarter SEAF off." },
+      label = 'TANK HUNTERS TARGET HEAVIES', default = false,
+      description = 'Tank Hunter squads prioritize heavy armor even when Smarter Allies is off.' },
     { id = 'heavy_seaf.interval', key = 'interval_seconds', type = 'slider',
       label = 'SECONDS BETWEEN WAVES', default = 120, min = 10, max = 900, step = 5,
-      description = 'How often constant drops call a wave. A new value applies to the next wave.' },
+      description = 'Set the time between automatic waves. Changes apply from the next wave.' },
     { id = 'heavy_seaf.squads', key = 'squads_per_wave', type = 'slider',
       label = 'SQUADS PER WAVE', default = 1, min = 1, max = 6, step = 1,
-      description = 'Squads in each automatic wave, 1 to 6. A new value applies to the next wave.' },
+      description = 'Set how many squads land in each automatic wave. Each squad arrives in its own shuttle.' },
 }
 
 local log_handle

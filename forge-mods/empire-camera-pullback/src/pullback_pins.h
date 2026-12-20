@@ -1,5 +1,5 @@
 /* Pinned engine RVAs, instruction byte signatures, walker resources, and the 79 Compact LEGO
- * (resource_id, expected_node_count) pairs for Helldivers 2 build 25480438 (HellForge SDK 16). */
+ * (resource_id, expected_node_count) pairs for Helldivers 2 build 25480438 (HellForge SDK 20). */
 #ifndef ECP_PULLBACK_PINS_H
 #define ECP_PULLBACK_PINS_H
 
@@ -28,6 +28,8 @@
 
 #define ECP_UNIT_REF_OFFSET       0x08u
 #define ECP_UNIT_RES_PTR_OFFSET   0x30u
+#define ECP_UNIT_TOPO_OFFSET      0x98u
+#define ECP_UNIT_PARENT_OFFSET    0x1D0u
 #define ECP_UNIT_CHILD_FIRST      0x1D8u
 #define ECP_UNIT_CHILD_NEXT       0x1E0u
 #define ECP_UNIT_VTABLE_GRAPH     0x0E8u
@@ -39,6 +41,8 @@
 #define ECP_GRAPH_LOCAL_POSES     0x20u
 #define ECP_GRAPH_WORLD_POSES     0x28u
 #define ECP_GRAPH_NODE_NAMES      0x40u
+#define ECP_GRAPH_DIRTY_WORDS     0x50u
+#define ECP_GRAPH_DIRTY_NUM_BITS  0x58u
 #define ECP_GRAPH_MAX_NODES       4096u
 
 #define ECP_CAMERA_VERTICAL_FOV   0x34u
@@ -79,6 +83,7 @@
 /* Hard O(1) / micro-slice / QPC frame-budget & safety-watchdog bounds (v0.1.1). */
 #define ECP_HASH_PROBE_MAX        64u
 #define ECP_MAX_AVATAR_CHILDREN   32u
+#define ECP_MAX_WALKER_CHILDREN   16u
 #define ECP_MAX_TRACKED_WALKERS   16u
 #define ECP_MAX_CUSTOM_WALKERS    16u
 #define ECP_CAM_SCAN_SLICE_MAX    64u
@@ -138,6 +143,32 @@ static inline int ecp_is_walker_resource(uint64_t res)
         if (kEcpWalkerResources[i] == res) return 1;
     }
     return 0;
+}
+
+/* Child UNIT resource and center of the +Y bores, in weapon-local meters.
+ * These match atst_pilot_seat.c without the AT-ST cab mount offsets. */
+typedef struct EcpWeaponPin {
+    uint64_t resource;
+    float muzzle[3];
+} EcpWeaponPin;
+
+static const EcpWeaponPin kEcpWeaponPins[] = {
+    { 0x824B7E0C4C879EB5ULL, { -0.0312f, 0.8714f, 0.2979f } }, /* EXO-45 left gatling */
+    { 0x08F6089289C83D22ULL, {  0.5096f, 1.6984f, 0.3359f } }, /* EXO-45 right rocket */
+    { 0xFF9878576A4C543BULL, {  0.7773f, 1.8359f, 0.6627f } }, /* EXO-49 right AC */
+    { 0xE5F64DCC3BFE9DD1ULL, { -0.7773f, 1.8359f, 0.6627f } }, /* EXO-49 left AC */
+    { 0x17C5D12D8D5DEE2CULL, {  0.8728f, 2.1080f, 0.5720f } }, /* EXO-51 right flame */
+    { 0x0736BEE2D6328726ULL, { -0.5244f, 1.2244f, 0.3080f } }, /* EXO-51 left cannon */
+    { 0xDF51FE8D62F294BEULL, {  0.4444f, 0.9190f, 0.4067f } }, /* EXO-55 right */
+    { 0x65489809A8181B96ULL, { -0.7454f, 1.4377f, 0.4196f } }, /* EXO-55 left */
+};
+
+static inline const EcpWeaponPin* ecp_weapon_pin(uint64_t resource)
+{
+    for (size_t i = 0; i < sizeof(kEcpWeaponPins) / sizeof(kEcpWeaponPins[0]); ++i) {
+        if (kEcpWeaponPins[i].resource == resource) return &kEcpWeaponPins[i];
+    }
+    return NULL;
 }
 
 typedef struct EcpLegoGarmentPin {

@@ -1,4 +1,5 @@
 #include "steer/core.h"
+#include "seaf_squads/flight.h"
 #include "clonedivers_em_layout.h"
 #include <cstdlib>
 #include <initializer_list>
@@ -289,6 +290,21 @@ static void emplacements() {
     check(0x299c0d3dfd2f0994ull,0,10,true,true);
 }
 int main() {
+    {
+        float h[2]{};
+        CHECK(!seaf::flight_heading(h, 3.99f, 0.f, .05f) && !h[0] && !h[1]);
+        CHECK(seaf::flight_heading(h, 4.f, 0.f, .05f) && h[0]==1 && !h[1]);
+        CHECK(seaf::flight_heading(h, 8.f, 6.f, .05f) && h[0]>.8f && h[1]>0 && h[1]<.6f);
+        CHECK(seaf::flight_heading(h, -8.f, -6.f, .05f) && fabsf(h[0]+.8f)<1e-5f && fabsf(h[1]+.6f)<1e-5f);
+        CHECK(!seaf::flight_heading(h, NAN, 8.f, .05f) && fabsf(h[0]+.8f)<1e-5f);
+        CHECK(seaf::flight_heading(h, -40.f, 0.f, 0.f) && h[0]==-1 && !h[1]);
+        for (int i=0; i<360; ++i) {
+            const float theta=i*.017453293f;
+            const float x=cosf(theta), y=sinf(theta);
+            CHECK(seaf::flight_heading(h, 24*x, 24*y, .016f));
+            CHECK(fabsf(h[0]*h[0]+h[1]*h[1]-1)<1e-5f && h[0]*x+h[1]*y>.98f);
+        }
+    }
     const uint8_t r8[]={0x48,0x8D,0x80,0,0xc0,0xff,0xff}, r1[]={0x49,0x8D,0x85,0,0,0xfe,0xff};
     const uint8_t c1[]={0x8b,0xd0,0xba,0,16,0,0}, c2[]={0xf3,0,0x3d,0,16,0,0};
     auto em=cd_em_decode_sites(r8,r1,c1,c2);

@@ -1,0 +1,7 @@
+/.gitattributes text eol=lf
+tools/*.py text eol=lf
+tools/*.package -text
+tools/*.particles -text
+tests/flight_safety.h text eol=crlf
+tests/squad_pool_test.cpp text eol=crlf
+tests/steer_test.cpp text eol=crlf
