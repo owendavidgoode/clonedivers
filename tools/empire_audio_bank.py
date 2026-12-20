@@ -94,7 +94,8 @@ class Bank:
         self.raw = raw
         self.chunks = audio.chunks(raw)
         self.media = audio.media(self.chunks)
-        self.graph = rebase.parse_hirc_v154(self.chunks[b"HIRC"])
+        # Some native dependencies are media-only or BKHD-only.
+        self.graph = rebase.parse_hirc_v154(self.chunks.get(b"HIRC", bytes(4)))
         self.sounds = {o: j for o, j in self.graph["sounds_by_oid"].items() if j["plugin"] & 15 == 1}
         self.events = defaultdict(set)
         for event in self.graph["events"]:
@@ -119,20 +120,59 @@ class Bank:
     def bus(self, oid):
         return audit.R.bus_route(self.graph, oid).get("override")
 
-    def rebuild(self, edits, streams=None, resolve=None, *, orphan_media=None, relocate=None):
+    def properties(self, oid: int) -> dict[int, int]:
+        """Read the v154 AkPropBundle before ranges, positioning, states and RTPCs.
+
+        Values are raw 32-bit words. In particular property 0x4a is an integer
+        loop count (zero means infinite), not a float dB value.
+        """
+        kind = self.graph["kinds"][oid]
+        require(kind in (2, 5, 6, 7, 9) and (kind != 2 or oid in self.sounds),
+                f"Unsupported NodeBaseParams object {oid}")
+        data = self.graph["payloads"][oid]
+        pos = 18 if kind == 2 else 0
+        nfx = data[pos + 1]
+        pos += 2 + (1 + 6 * nfx if nfx else 0)
+        pos += 2 + 6 * data[pos + 1]
+        # OverrideBusId, DirectParentID, priority flags.
+        pos += 9
+        count = data[pos]
+        keys = data[pos + 1:pos + 1 + count]
+        require(len(set(keys)) == count and pos + 1 + 5 * count <= len(data),
+                f"Invalid property bundle {oid}")
+        return dict(zip(keys, struct.unpack_from(f"<{count}I", data, pos + 1 + count), strict=True))
+
+    def embedded_groups(self) -> dict[int, list[int]]:
+        groups = defaultdict(list)
+        for oid, sound in self.sounds.items():
+            if sound["stype"] == 0:
+                groups[self.key(oid)].append(oid)
+        return dict(groups)
+
+    def rebuild(self, edits, streams=None, resolve=None, *, orphan_media=None, relocate=None,
+                drop_orphans=(), split=None):
         """Edit whole WEMs, optionally moving isolated embedded sources to unused IDs."""
         streams = streams or {}
         relocate = relocate or {}
+        split = split or {}
+        drop = set(drop_orphans)
         updates = dict(orphan_media or {})
         referenced = {j[k] for j in self.sounds.values() for k in ("src_id", "cache_id")}
-        require(updates.keys() <= self.media.keys() and not referenced & updates.keys(),
+        require((updates.keys() | drop) <= self.media.keys() and not drop & updates.keys()
+                and not referenced & (updates.keys() | drop),
                 "Orphan cleanup would affect a referenced media ID")
-        destinations = set(relocate.values())
-        require(relocate.keys() <= edits.keys() and len(destinations) == len(relocate)
+        # Several children may deliberately reference one DIDX row. Move all
+        # its owners together, never merge two different rows or split a group.
+        moved = {self.key(o): mid for o, mid in relocate.items()}
+        extras = dict(split.values())
+        destinations = set(relocate.values()) | extras.keys()
+        require(split.keys() <= relocate.keys() and len(extras) == len(split)
+                and {self.key(o) for o in split} <= {self.key(o) for o in relocate.keys() - split.keys()},
+                "Split requires an independently relocated primary owner")
+        require(relocate.keys() <= edits.keys() and len(destinations) == len(moved) + len(split)
                 and all(0 < k < 2**32 for k in destinations)
                 and destinations.isdisjoint(self.media) and destinations.isdisjoint(referenced),
                 "Invalid or occupied relocation destination")
-        moved = {self.key(o): mid for o, mid in relocate.items()}
         for oid, wem in edits.items():
             key = self.key(oid)
             require(self.sounds[oid]["stype"] == 0 and key in self.media, f"Not embedded {oid}")
@@ -144,19 +184,22 @@ class Bank:
             if sound["src_id"] in moved or sound["cache_id"] in moved:
                 require(key in moved and relocate.get(oid) == moved[key],
                         f"Unapproved shared media relocation {oid}")
-                struct.pack_into("<II", hirc, sound["offset"] + 14, moved[key], moved[key])
+                mid = split[oid][0] if oid in split else moved[key]
+                struct.pack_into("<II", hirc, sound["offset"] + 14, mid, mid)
             if key in updates:
                 require(oid in edits, f"Unapproved shared media edit {oid}")
-                wem = updates[key]
+                wem = split[oid][1] if oid in split else updates[key]
                 struct.pack_into("<I", hirc, sound["offset"] + 9, rebase.wem_plugin_for_payload(wem))
                 struct.pack_into("<I", hirc, sound["offset"] + 22, len(wem))
-            if sound["stype"] == 1 and self.sid(oid) in streams:
+            if sound["stype"] in (1, 2) and self.sid(oid) in streams:
                 wem = streams[self.sid(oid)]
                 struct.pack_into("<I", hirc, sound["offset"] + 9, rebase.wem_plugin_for_payload(wem))
         chunks[b"HIRC"] = bytes(hirc)
-        if updates:
+        if updates or drop:
             table, data = bytearray(), bytearray()
-            for key, wem in (self.media | updates).items():
+            for key, wem in (self.media | updates | extras).items():
+                if key in drop:
+                    continue
                 data.extend(bytes(-len(data) % 16))
                 table.extend(struct.pack("<III", moved.get(key, key), len(data), len(wem)))
                 data.extend(wem)
