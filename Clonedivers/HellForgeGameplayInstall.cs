@@ -430,13 +430,18 @@ public sealed partial class HellForgeClient
     {
         var catalog = await ModsAsync(ct);
         var wanted = HellForgeGameplayCatalog.Pinned.Order.ToHashSet(StringComparer.Ordinal);
-        var requiredForMode = string.IsNullOrEmpty(activeMode)
-            ? new HashSet<string>(StringComparer.Ordinal)
-            : HellForgePreset.RequiredCompanionsForMode(activeMode).ToHashSet(StringComparer.Ordinal);
+        bool hasActiveMode = !string.IsNullOrEmpty(activeMode);
+        var requiredForMode = hasActiveMode
+            ? HellForgePreset.RequiredCompanionsForMode(activeMode!).ToHashSet(StringComparer.Ordinal)
+            : new HashSet<string>(StringComparer.Ordinal);
+        bool WantEnabled(string id) => wanted.Contains(id) &&
+            (!hasActiveMode || !HellForgePreset.IsModeCompanion(id) || requiredForMode.Contains(id));
         var switches = catalog.Mods.Where(mod =>
-            !(HellForgeGameplayCatalog.Pinned.Artifacts.Any(a => a.Id == mod.Id && a.Optional) && !requiredForMode.Contains(mod.Id) && installed.All(a => a.Id != mod.Id)) &&
+            !(HellForgeGameplayCatalog.Pinned.Artifacts.Any(a => a.Id == mod.Id && a.Optional) &&
+              !(hasActiveMode && HellForgePreset.IsModeCompanion(mod.Id)) &&
+              !requiredForMode.Contains(mod.Id) && installed.All(a => a.Id != mod.Id)) &&
             (wanted.Contains(mod.Id) || HellForgePreset.IsConflictingAlternative(mod)) &&
-            mod.Enabled != wanted.Contains(mod.Id)).ToList();
+            mod.Enabled != WantEnabled(mod.Id)).ToList();
         var installedDogs = catalog.Mods.SingleOrDefault(m => m.Id == HellForgePreset.GuardDogs);
         var presentAuxOff = HellForgePreset.GuardDogsAuxiliaryOffOptions
             .Where(aux => installedDogs?.Options?.Any(o => o.Name == aux) == true)
@@ -452,7 +457,7 @@ public sealed partial class HellForgeClient
 
         foreach (var mod in switches)
         {
-            var on = wanted.Contains(mod.Id);
+            var on = WantEnabled(mod.Id);
             ReportStep((on ? "Enabling " : "Disabling ") + mod.Name);
             await RequireGameplayIdleAsync(ct);
             await commands.RunAsync(["mod-switch", "--id", mod.Id, "--on", on ? "yes" : "no"], ct);

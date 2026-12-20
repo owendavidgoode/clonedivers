@@ -286,10 +286,10 @@
       "Id": "local.heavy-seaf-presence",
       "Name": "Heavy SEAF Presence Everywhere",
       "Version": "1.2.0-clonedivers.44",
-      "ArchiveSha256": "56c0cf67a4d1b1e823e4b2ec6c504b5aec6f785afe0102ba0ece95b25c8320b0",
+      "ArchiveSha256": "b22e4f49e3ebc4cc207033fdf591cb229dec946424120adc88c0d71a4e2dd62b",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r29/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.44.zip",
       "License": "MP-hardened compatibility distribution; project owner confirmed written author permission (NontoxicKappa, 2026-11-05). NontoxicKappa; MP-hardened SDK-20 host-gated compatibility package (1.2.0-clonedivers.44 RideManager/PassengerComponent seated-ramp protection preventing pad-unload kills, 3-cohort approach/takeoff/survivor LAAT AA fate split with takeoff crash window after passengers_cleared==0, uncredited SEAF trooper emitter fallback for Stratagem-116 LAAT hull explosions, and current Clones pack mode detection); gameplay true",
-      "NativeContentHash": "63f0c5c2e92e794a8ed953750adab2d7a4274a97b23970c1a570f89023410e11",
+      "NativeContentHash": "27bbce2fed21d84ba7bde9def643b4b2ded749b8fd75ad8386d6578789da2b19",
       "Options": [],
       "ChangeSummary": "Eliminate backwards shuttle flight, vary shallow cross-map approaches and fire green Republic LAAT chin lasers (1.2.0-clonedivers.44, gameplay true)"
     },
@@ -442,7 +442,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 8,725,165 B, r29-fe5b). Every archive has independent SHA-256 and official HellForge content-hash pins.",
+  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 8,725,189 B, r29-f5a9). Every archive has independent SHA-256 and official HellForge content-hash pins.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",

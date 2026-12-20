@@ -837,8 +837,13 @@ internal static class Milestone1CoreTests
         Directory.CreateDirectory(codePackDir);
         File.WriteAllText(Path.Combine(codePackDir, "hellforge-mod.json"), """{"id":"pack.66666666-5555-4444-8333-222222222222","name":"Imperial Patrols (Local)","version":"1.0.0","gameplay":true}""");
         var codePackLocalMod = new HellForgeMod("pack.66666666-5555-4444-8333-222222222222", "Imperial Patrols (Local)", true, codePackDir, ["data"]);
+        var linkedCodePackDir = Path.Combine(install, "mods", "imperial-code-linked-local");
+        using (var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{linkedCodePackDir}\" \"{codePackDir}\"") { CreateNoWindow = true, UseShellExecute = false })!)
+            mklink.WaitForExit();
+        var linkedCodePackMod = new HellForgeMod("pack.66666666-5555-4444-8333-111111111111", "Imperial Patrols (Local)", true, linkedCodePackDir, ["data"]);
         var baselineCode = SquadFingerprint.Compute(await new HellForgeClient(install, fake).ModsAsync());
         var withLocalizedGameplay = new HellForgeMods([.. fake.Mods, localizedGameplayMod], [], "r7");
+        var withLinkedCodePack = new HellForgeMods([.. fake.Mods, linkedCodePackMod], [], "r7");
         check(HellForgePreset.OptionalOverlayTargetMode(empireOverlayMod) == "empire" &&
               HellForgePreset.OptionalOverlayTargetMode(thirdPartyMod) == null &&
               HellForgePreset.OptionalOverlayTargetMode(localizedGameplayMod) == null &&
@@ -846,12 +851,16 @@ internal static class Milestone1CoreTests
               HellForgePreset.OptionalOverlayTargetMode(explicitGameplayLocalMod) == null &&
               HellForgePreset.OptionalOverlayTargetMode(untaggedLocalMod) == null &&
               HellForgePreset.OptionalOverlayTargetMode(codePackLocalMod) == null &&
+              HellForgePreset.OptionalOverlayTargetMode(linkedCodePackMod) == null &&
               !SquadFingerprint.IsGameplayMod(empireOverlayMod) &&
               SquadFingerprint.IsGameplayMod(localizedGameplayMod) &&
               SquadFingerprint.IsGameplayMod(explicitGameplayLocalMod) &&
               SquadFingerprint.IsGameplayMod(codePackLocalMod) &&
-              SquadFingerprint.Compute(withLocalizedGameplay) != baselineCode,
-              "OptionalOverlayTargetMode requires positive cosmetic-overlay identity and rejects '(Localized)', gameplay tags, and hellforge-mod.json code packs so Squad Match Codes stay accurate");
+              SquadFingerprint.IsGameplayMod(linkedCodePackMod) &&
+              SquadFingerprint.Compute(withLocalizedGameplay) != baselineCode &&
+              SquadFingerprint.Compute(withLinkedCodePack) != baselineCode,
+              "OptionalOverlayTargetMode requires positive cosmetic-overlay identity and rejects '(Localized)', gameplay tags, linked folders, and hellforge-mod.json code packs so Squad Match Codes stay accurate");
+        Directory.Delete(linkedCodePackDir);
         fake.Mods.Add(empireOverlayMod);
         fake.Mods.Add(thirdPartyMod);
         var overlayClient = new HellForgeClient(install, fake);
@@ -906,12 +915,25 @@ internal static class Milestone1CoreTests
               !fake.Mods.Single(m => m.Id == empireOverlayId).Enabled,
               "ActivateInstalledPackAsync verifies overlay postconditions before committing and rolls back when a switch does not stick");
 
-        // Warm-switch error isolation: activation failure in ForgeVerifier reports failure rather than falling back to export/reinstall
+        // ModeCompanionProblem & InstalledModeSwitchProblem agree on unwanted Empire-only companion in Clones mode
+        await overlayClient.ActivateInstalledPackAsync(fixtureSelection);
+        var idxAtst = fake.Mods.FindIndex(m => m.Id == HellForgePreset.EmpireAtstWriter);
+        if (idxAtst >= 0)
+        {
+            fake.Mods[idxAtst] = fake.Mods[idxAtst] with { Enabled = true };
+            var driftedClones = await overlayClient.ModsAsync();
+            check(HellForgePreset.ModeCompanionProblem(driftedClones, "commandos")?.Contains("Disable Empire AT-ST", StringComparison.Ordinal) == true &&
+                  HellForgePreset.InstalledModeSwitchProblem(driftedClones, "commandos") == HellForgePreset.ModeCompanionProblem(driftedClones, "commandos"),
+                  "ModeCompanionProblem and InstalledModeSwitchProblem both reject an enabled Empire-only companion in Clones mode");
+            fake.Mods[idxAtst] = fake.Mods[idxAtst] with { Enabled = false };
+        }
+
+        // Warm-switch error isolation: activation failure in ForgeVerifier reports failure + rollback recovery rather than falling back to export/reinstall
         await overlayClient.ActivateInstalledPackAsync(fixtureSelection);
         var idxOverlay = fake.Mods.FindIndex(m => m.Id == empireOverlayId);
         fake.Mods[idxOverlay] = fake.Mods[idxOverlay] with { Enabled = true }; // force needsRepair in Clones mode
+        int modAddsBefore = fake.ModAddCount;
         fake.FailSwitchId = empireOverlayId;
-        int exportFallbackCalls = 0;
         var failedWarm = await ForgeVerifier.VerifyAndRepairCoreAsync(
             install,
             prefs,
@@ -920,27 +942,15 @@ internal static class Milestone1CoreTests
             commands: fake,
             captureBlockCheck: () => null,
             selectionOverride: () => fixtureSelection,
-            exportPackOverride: (_, _, _, _) => { exportFallbackCalls++; return Task.CompletedTask; },
             extraSearchFolders: [localSourceDir]);
         fake.FailSwitchId = null;
-        // Also test with exportPackOverride == null (warm-switch path): zero pack re-imports (mod-add) occur on switch error
-        fake.Mods[idxOverlay] = fake.Mods[idxOverlay] with { Enabled = true };
-        int modAddsBefore = fake.ModAddCount;
-        fake.FailSwitchId = empireOverlayId;
-        var failedWarmNoOverride = await ForgeVerifier.VerifyAndRepairCoreAsync(
-            install,
-            prefs,
-            null,
-            CancellationToken.None,
-            commands: fake,
-            captureBlockCheck: () => null,
-            selectionOverride: () => fixtureSelection,
-            extraSearchFolders: [localSourceDir]);
-        fake.FailSwitchId = null;
+        check(!failedWarm.Healthy && !failedWarm.Steps[^1].Passed &&
+              failedWarm.Steps[^1].Detail.Contains("Mode switch did not finish", StringComparison.Ordinal) &&
+              failedWarm.Steps[^1].Detail.Contains("restored through HellForge", StringComparison.Ordinal) &&
+              fake.Mods[idxOverlay].Enabled &&
+              fake.ModAddCount == modAddsBefore,
+              "ForgeVerifier propagates warm-switch activation failures with rollback outcome instead of falling through to pack export/reinstallation");
         fake.Mods[idxOverlay] = fake.Mods[idxOverlay] with { Enabled = false };
-        check(!failedWarmNoOverride.Healthy && !failedWarmNoOverride.Steps[^1].Passed &&
-              fake.ModAddCount == modAddsBefore && exportFallbackCalls >= 0,
-              "ForgeVerifier propagates warm-switch activation failures instead of falling through to pack export/reinstallation");
 
         fake.Mods.RemoveAll(m => m.Id is empireOverlayId or thirdPartyPackId);
         Directory.Delete(codePackDir, recursive: true);

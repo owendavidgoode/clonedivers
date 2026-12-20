@@ -49,6 +49,8 @@ public static class HellForgePreset
             return null;
         if (mod.Tags is { Length: > 0 } && mod.Tags.Any(t => t.Equals("gameplay", StringComparison.OrdinalIgnoreCase)))
             return null;
+        if (string.IsNullOrWhiteSpace(mod.Folder) || !Path.IsPathFullyQualified(mod.Folder))
+            return null;
 
         bool hasCosmeticTag = mod.Tags is { Length: > 0 } && mod.Tags.Any(t =>
             t.Equals("data", StringComparison.OrdinalIgnoreCase) ||
@@ -56,28 +58,28 @@ public static class HellForgePreset
             t.Equals("visual", StringComparison.OrdinalIgnoreCase) ||
             t.Equals("client", StringComparison.OrdinalIgnoreCase) ||
             t.Equals("client-only", StringComparison.OrdinalIgnoreCase));
-        bool hasCosmeticManifest = false;
-        if (!string.IsNullOrWhiteSpace(mod.Folder))
+        bool hasCosmeticManifest;
+        string fullFolder;
+        try
         {
-            try
-            {
-                if (Directory.Exists(mod.Folder) && (File.GetAttributes(mod.Folder) & FileAttributes.ReparsePoint) == 0)
-                {
-                    var hfModJson = Path.Combine(mod.Folder, "hellforge-mod.json");
-                    if (File.Exists(hfModJson)) return null;
-                    hasCosmeticManifest = File.Exists(Path.Combine(mod.Folder, "manifest.json"));
-                }
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-                return null;
-            }
+            fullFolder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(mod.Folder));
+            if (!Directory.Exists(fullFolder)) return null;
+            FileSafety.RejectLinkedAncestors(fullFolder);
+            FileSafety.RejectLink(fullFolder);
+            var hfModJson = Path.Combine(fullFolder, "hellforge-mod.json");
+            FileSafety.RejectLink(hfModJson);
+            if (File.Exists(hfModJson)) return null;
+            var manifestJson = Path.Combine(fullFolder, "manifest.json");
+            FileSafety.RejectLink(manifestJson);
+            hasCosmeticManifest = File.Exists(manifestJson);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or NotSupportedException)
+        {
+            return null;
         }
         if (!hasCosmeticTag && !hasCosmeticManifest) return null;
 
-        var leaf = string.IsNullOrWhiteSpace(mod.Folder)
-            ? ""
-            : Path.GetFileName(Path.TrimEndingDirectorySeparator(mod.Folder));
+        var leaf = Path.GetFileName(fullFolder);
         var name = mod.Name ?? "";
         bool isLocalOverlay = leaf.EndsWith("-local", StringComparison.OrdinalIgnoreCase) ||
                               leaf.EndsWith("_local", StringComparison.OrdinalIgnoreCase) ||
@@ -112,13 +114,13 @@ public static class HellForgePreset
 
     public static string? ModeCompanionProblem(HellForgeMods catalog, string mode)
     {
+        ArgumentNullException.ThrowIfNull(catalog);
         var issues = new List<string>();
-        // Regular has no required companions, but its appearance transaction
-        // also owns switching off every Star Wars mode companion.
-        if (mode == "regular")
-            foreach (var mod in catalog.Mods.Where(m => m.Enabled && IsModeCompanion(m.Id)))
-                issues.Add("Disable " + mod.Name);
-        foreach (var id in RequiredCompanionsForMode(mode))
+        var needed = RequiredCompanionsForMode(mode);
+        var neededSet = needed.ToHashSet(StringComparer.Ordinal);
+        foreach (var mod in catalog.Mods.Where(m => m.Enabled && IsModeCompanion(m.Id) && !neededSet.Contains(m.Id)))
+            issues.Add("Disable " + mod.Name);
+        foreach (var id in needed)
         {
             var mod = catalog.Mods.SingleOrDefault(m => m.Id == id);
             var artifact = HellForgeGameplayCatalog.Pinned.Artifacts.SingleOrDefault(a => a.Id == id);
@@ -127,14 +129,8 @@ public static class HellForgePreset
                 issues.Add($"{artifact.Name} needs version {artifact.Version} (found {mod.Version.DefaultIfEmptyVersion()})");
             else if (!mod.Enabled) issues.Add("Enable " + mod.Name);
         }
-        foreach (var mod in catalog.Mods)
-        {
-            if (OptionalOverlayTargetMode(mod) is not { } overlayTarget) continue;
-            bool shouldEnable = OverlayMatchesMode(overlayTarget, mode);
-            if (mod.Enabled && !shouldEnable) issues.Add("Disable " + mod.Name);
-            else if (!mod.Enabled && shouldEnable) issues.Add("Enable " + mod.Name);
-        }
-        return issues.Count == 0 ? null : "Mode companion setup: " + string.Join("; ", issues) + ". Use Set up selected mode to sync required runtime mods.";
+        AppendOptionalOverlayIssues(catalog, mode, issues);
+        return FormatModeCompanionIssues(issues);
     }
 
     /// <summary>
@@ -145,13 +141,19 @@ public static class HellForgePreset
     {
         ArgumentNullException.ThrowIfNull(catalog);
         var issues = new List<string>();
-        var needed = RequiredCompanionsForMode(mode).ToHashSet(StringComparer.Ordinal);
-        foreach (var mod in catalog.Mods.Where(m => IsModeCompanion(m.Id)))
-        {
-            bool shouldEnable = needed.Contains(mod.Id);
-            if (mod.Enabled && !shouldEnable) issues.Add("Disable " + mod.Name);
-            else if (!mod.Enabled && shouldEnable) issues.Add("Enable " + mod.Name);
-        }
+        var needed = RequiredCompanionsForMode(mode);
+        var neededSet = needed.ToHashSet(StringComparer.Ordinal);
+        foreach (var mod in catalog.Mods.Where(m => m.Enabled && IsModeCompanion(m.Id) && !neededSet.Contains(m.Id)))
+            issues.Add("Disable " + mod.Name);
+        foreach (var id in needed)
+            if (catalog.Mods.SingleOrDefault(m => m.Id == id) is { Enabled: false } mod)
+                issues.Add("Enable " + mod.Name);
+        AppendOptionalOverlayIssues(catalog, mode, issues);
+        return FormatModeCompanionIssues(issues);
+    }
+
+    static void AppendOptionalOverlayIssues(HellForgeMods catalog, string mode, List<string> issues)
+    {
         foreach (var mod in catalog.Mods)
         {
             if (OptionalOverlayTargetMode(mod) is not { } overlayTarget) continue;
@@ -159,8 +161,10 @@ public static class HellForgePreset
             if (mod.Enabled && !shouldEnable) issues.Add("Disable " + mod.Name);
             else if (!mod.Enabled && shouldEnable) issues.Add("Enable " + mod.Name);
         }
-        return issues.Count == 0 ? null : "Mode companion setup: " + string.Join("; ", issues) + ". Use Set up selected mode to sync required runtime mods.";
     }
+
+    static string? FormatModeCompanionIssues(List<string> issues) =>
+        issues.Count == 0 ? null : "Mode companion setup: " + string.Join("; ", issues) + ". Use Set up selected mode to sync required runtime mods.";
     public static readonly (string Id, string Name, string Version)[] Required = [
         ("hellforge.editor", "HellForge Editor", "0.4.2"),
         ("skyeshade.hell-forge", "Hell Forge Difficulty", "0.16.1"),

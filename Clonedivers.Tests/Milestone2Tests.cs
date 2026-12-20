@@ -633,7 +633,7 @@ internal static class Milestone2Tests
             HellForgePreset.CleanExit, HellForgePreset.EmpireAtstWriter, HellForgePreset.EmpireCameraPullback,
             HellForgePreset.StarWarsLocalization, HellForgePreset.ChaosInvasions, "local.heavy-seaf-presence"
         };
-        check(r29.Order.SequenceEqual(r28.Order) && SquadFingerprint.Compute(r29) == "r29-fe5b" &&
+        check(r29.Order.SequenceEqual(r28.Order) && SquadFingerprint.Compute(r29) == "r29-f5a9" &&
               r29.Artifacts.Count(a => a.Url.StartsWith(r29Release, StringComparison.Ordinal)) == 13 &&
               r28.Artifacts.All(old =>
               {
@@ -687,7 +687,7 @@ internal static class Milestone2Tests
               !SquadFingerprint.IsGameplayMod(hudMod) &&
               !SquadFingerprint.IsGameplayMod(meleeMod) &&
               SquadFingerprint.IsGameplayMod(corpseMod) &&
-              SquadFingerprint.Compute(r29) == "r29-fe5b",
+              SquadFingerprint.Compute(r29) == "r29-f5a9",
               "SquadFingerprint excludes per-player camera pullback, walker HUD & melee slot from squad hash while including gameplay corpse cleanup");
     }
 

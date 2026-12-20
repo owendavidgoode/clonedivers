@@ -158,9 +158,9 @@
       "Name": "Heavy SEAF Presence Everywhere",
       "Version": "1.2.0-clonedivers.44",
       "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r29/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.44.zip",
-      "Bytes": 221997,
-      "Sha256": "56c0cf67a4d1b1e823e4b2ec6c504b5aec6f785afe0102ba0ece95b25c8320b0",
-      "ContentHash": "63f0c5c2e92e794a8ed953750adab2d7a4274a97b23970c1a570f89023410e11",
+      "Bytes": 222021,
+      "Sha256": "b22e4f49e3ebc4cc207033fdf591cb229dec946424120adc88c0d71a4e2dd62b",
+      "ContentHash": "27bbce2fed21d84ba7bde9def643b4b2ded749b8fd75ad8386d6578789da2b19",
       "Source": "Eliminate backwards shuttle flight, vary shallow cross-map approaches and fire green Republic LAAT chin lasers (1.2.0-clonedivers.44, gameplay true)"
     },
     {

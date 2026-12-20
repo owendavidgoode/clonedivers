@@ -15,9 +15,9 @@ internal static class GameplayInstallTests
         check(catalog.Artifacts.Where(a => !a.Optional).All(a =>
                 HellForgePreset.Required.Any(required => required.Id == a.Id && required.Version == a.Version)),
             "every required downloadable artifact matches the launcher's required preset version");
-        check(catalog.Id == "build25480438-r29" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8725165 &&
-            SquadFingerprint.Compute(catalog) == "r29-fe5b",
-            "the r29 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r29-fe5b");
+        check(catalog.Id == "build25480438-r29" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8725189 &&
+            SquadFingerprint.Compute(catalog) == "r29-f5a9",
+            "the r29 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r29-f5a9");
         check(catalog.Artifacts.Count(a => a.Url.Contains("/owendavidgoode/clonedivers/")) == 17 && catalog.Artifacts.Count(a => !a.Url.Contains("/owendavidgoode/clonedivers/")) == 2 &&
             catalog.Artifacts.All(a => !a.Url.Contains("hf-mod.com", StringComparison.OrdinalIgnoreCase)) &&
             catalog.Artifacts.All(a => !a.FileName.Contains("clear-skies", StringComparison.OrdinalIgnoreCase)) &&
@@ -44,8 +44,8 @@ internal static class GameplayInstallTests
         var heavySeaf = catalog.Artifacts.Single(a => a.Id == "local.heavy-seaf-presence");
         check(catalog.Artifacts.Where(a => a.Optional).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(HellForgePreset.Optional) &&
             HellForgePreset.Required.All(r => !HellForgePreset.Optional.Contains(r.Id)) &&
-            cleanExit.Version == "0.3.6" && cleanExit.Bytes == 36469 && cleanExit.Sha256 == "dc2d1a560c19bc408fde2e69be4d306f88ce6e092a70bbd9f046f58dc082bc6a" &&
-            cleanExit.ContentHash == "304608e12e727e5b7470360cd8578ddb8ee3d1cb1b93f1b594b44d8d6e6e24d6" &&
+            cleanExit.Version == "0.3.6" && cleanExit.Bytes == 36491 && cleanExit.Sha256 == "0d9a3a09451d1f063fff838aacd9fc9c337d96158b9b9c37c7c96ec46c25190d" &&
+            cleanExit.ContentHash == "4c59e7240fed0c6bc02660a36e561a863f83ebca51b08c9386572997c111966c" &&
             cleanExit.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r29/clean-exit-0.3.6.zip",
             "Clean Exit stays optional with the exact 0.3.6 SceneGraph parent-index bounds and teardown guard pins");
         check(leafWriter.Name == "LEGO Compact Leaf Writer" && leafWriter.Version == "0.2.13" && leafWriter.Bytes == 300128 &&
@@ -71,9 +71,9 @@ internal static class GameplayInstallTests
             HellForgePreset.RequiredCompanionsForMode("clonedivers").Contains(HellForgePreset.EmpireTieSwitch) &&
             HellForgePreset.RequiredCompanionsForMode("empire").Contains(HellForgePreset.EmpireTieSwitch),
             "Star Wars Per-Attack Air Wing 0.4.9 is optional and enabled across both Empire and Clonedivers mode presets");
-        check(cameraPullback.Name == "Empire & Clone Camera Pullback" && cameraPullback.Version == "0.1.14" && cameraPullback.Bytes == 54467 &&
-            cameraPullback.Sha256 == "93e7b7ee2955316fd2c18f406f30c8fc9cd2245aa50f41a69309960fc1b95a29" &&
-            cameraPullback.ContentHash == "0c34e608606943a2788d3e527a2cf6c35f7a543b6d15f399434a19fe46e82514" &&
+        check(cameraPullback.Name == "Empire & Clone Camera Pullback" && cameraPullback.Version == "0.1.14" && cameraPullback.Bytes == 54596 &&
+            cameraPullback.Sha256 == "ee8f75076cb94d53a1afdec5f2ff42b4400b720794ab4aee7c88284f1b695061" &&
+            cameraPullback.ContentHash == "b23fcba0e0b39a31b3fce37699528b7227503629fba5d98bdad1248d8c589e9b" &&
             cameraPullback.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r29/empire-camera-pullback-0.1.14.zip",
             "Empire & Clone Camera Pullback is optional with the exact 0.1.14 AT-TE aim convergence and Lambda wing anti-flap/dive pins");
         check(walkerHud.Name == "AT-TE Titanfall Tactical Cockpit HUD" && walkerHud.Version == "0.1.12" && walkerHud.Bytes == 33750 &&
@@ -113,9 +113,9 @@ internal static class GameplayInstallTests
             vpm.Sha256 == "6a45bda5218560d0b528d96f22340fb210fd6ecfb806ad354cc9b684e3aa1c2a" &&
             vpm.ContentHash == "ff2b3de37d5b096005a6b2d86f19bffb76dbf72a69bf2dcc4254dc71caaabacd" &&
             vpm.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/vpm-compat-0.2.1-clonedivers.5.zip" &&
-            !heavySeaf.Optional && heavySeaf.Version == "1.2.0-clonedivers.44" && heavySeaf.Bytes == 223544 &&
-            heavySeaf.Sha256 == "80f8051eca4e46e792f2bfe2fb9df3d3e72b8f1eda253d1c8810ee3fbfb4ff7f" &&
-            heavySeaf.ContentHash == "99759122c7c708bf219a7ae0e0289af2c7acd838748624d5752f32a94010327b" &&
+            !heavySeaf.Optional && heavySeaf.Version == "1.2.0-clonedivers.44" && heavySeaf.Bytes == 222021 &&
+            heavySeaf.Sha256 == "b22e4f49e3ebc4cc207033fdf591cb229dec946424120adc88c0d71a4e2dd62b" &&
+            heavySeaf.ContentHash == "27bbce2fed21d84ba7bde9def643b4b2ded749b8fd75ad8386d6578789da2b19" &&
             heavySeaf.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r29/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.44.zip" &&
             !heavySeaf.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal) &&
             !heavySeaf.Source.Contains("Distribution held", StringComparison.Ordinal),

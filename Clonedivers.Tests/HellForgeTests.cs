@@ -893,7 +893,7 @@ static class HellForgeTests
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.CleanExit, "Clonedivers Clean Exit", "clean-exit", ["code"], "0.3.6"));
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.LegoCompactLeafWriter, "LEGO Compact Leaf Writer", "lego-compact-leaf-writer", ["code"], "0.2.13"));
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.EmpireLegoYoda, "Empire LEGO Yoda Death & Stormtrooper Salute", "empire-lego-yoda", ["code"], "0.3.3"));
-        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.EmpireAtstWriter, "Empire AT-ST Film-Scale Leaf Writer", "empire-atst-writer", ["code"], "0.2.14"));
+        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.EmpireAtstWriter, "Empire AT-ST Film-Scale Leaf Writer", "empire-atst-writer", ["code"], "0.2.14") with { Enabled = false });
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.EmpireTieSwitch, "Star Wars Per-Attack Air Wing (TIE & Republic)", "empire-tie-switch", ["code"], "0.4.9"));
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.EmpireCameraPullback, "Empire & Clone Camera Pullback", "empire-camera-pullback", ["code"], "0.1.14"));
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.TitanfallWalkerHud, "AT-TE Titanfall Tactical Cockpit HUD", "titanfall-walker-hud", ["code"], "0.1.12"));
@@ -967,6 +967,11 @@ static class HellForgeTests
             commands.Mods[clean] = kept;
         }
         await CheckChaosLaunchGuard(() => client.PlayAsync(selection), "Clones");
+        var atstIdx = commands.Mods.FindIndex(m => m.Id == HellForgePreset.EmpireAtstWriter);
+        commands.Mods[atstIdx] = commands.Mods[atstIdx] with { Enabled = true };
+        check(await Reject(() => client.PlayAsync(selection)) && commands.Calls.All(c => c[0] != "play"),
+            "Clones refuses an enabled Empire-only AT-ST companion before sending play");
+        commands.Mods[atstIdx] = commands.Mods[atstIdx] with { Enabled = false };
         var started = await client.PlayAsync(selection);
         check(started.GetProperty("event").GetString() == "started" && commands.Calls.Count(c => c[0] == "play") == 1,
             "only a ready, verified imported pack reaches the official play command");

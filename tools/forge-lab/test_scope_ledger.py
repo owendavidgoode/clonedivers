@@ -221,10 +221,10 @@ class Scope(unittest.TestCase):
     def test_r29_release_archives(self):
         current = self.versions[-1]["catalog"]
         previous = q.read(q.RESOURCES / "forge-gameplay-build25480438-r28.json")
-        self.assertEqual(q.identity(current)["match"], "r29-fe5b")
+        self.assertEqual(q.identity(current)["match"], "r29-f5a9")
         self.assertEqual(current["Order"], previous["Order"])
         artifacts = {a["Id"]: a for a in current["Artifacts"]}
-        self.assertEqual(sum(a["Bytes"] for a in artifacts.values()), 8_725_165)
+        self.assertEqual(sum(a["Bytes"] for a in artifacts.values()), 8_725_189)
         moved = changed = 0
         for old in previous["Artifacts"]:
             new = artifacts[old["Id"]]

@@ -2950,7 +2950,7 @@ static void verify_crash_callbacks(HfApi& api, HfMod* mod)
         CHECK(!g_crash_fault && !g_mock_explosion_count && first.ground_z == 40.f && !memcmp(&first, &backup, sizeof first),
               "failed validation over high terrain restores the departing hull's floor and all crash fields");
         test_ray = [](uint32_t, const float*, const float*, float, uint32_t, void*, uint32_t) -> uint32_t {
-            HeavyLaatResetAll(0);
+            HeavyLaatResetAll();
             return 0;
         };
         HeavyLaatBeginCrash(g_fake_game, first, pos, vel, 1);
@@ -3152,7 +3152,7 @@ static void verify_crash_callbacks(HfApi& api, HfMod* mod)
         CHECK(first.state == HEAVY_LAAT_SLOT_AIRBORNE && first.launch_fx_attempts == 1 &&
               !first.launch_fx_spawned && !HeavyLaatHasLaunchedFx(eid, first.resource) && !g_mock_explosion_count,
               "HF_ACT_WAITING leaves the launch unconsumed");
-        g_mock_on_explosion = [](uint32_t) { HeavyLaatResetAll(0); };
+        g_mock_on_explosion = [](uint32_t) { HeavyLaatResetAll(); };
         HeavyLaatCombatTick(mod, .05f, HF_STATE_MISSION);
         g_mock_on_explosion = nullptr;
         CHECK(g_mock_explosion_count == 1 && first.state == HEAVY_LAAT_SLOT_FREE &&
@@ -5998,6 +5998,77 @@ int main(int argc, char** argv)
                   crash_table_empty() && !query(shuttle_eid, nullptr, nullptr, nullptr),
                   "host demotion during position write vetoes source, waypoint, MarkReplicated and facing and withdraws publication");
             g_mock_role = HF_SESSION_SOLO;
+        }
+
+        /* Motion row relocation during SetVelocity binds to the new row; relocation between position and source writes aborts source & waypoint commits */
+        {
+            const uint8_t* saved_desc2 = g_transform_descs[2];
+            const uint8_t* saved_desc15 = g_transform_descs[15];
+            uint8_t saved_rec15[0x84], saved_row15[0xA4], saved_src15[0x2C];
+            memcpy(saved_rec15, g_transform_records + 15u * 0x84u, sizeof saved_rec15);
+            memcpy(saved_row15, g_transform_rows + 15u * 0xA4u, sizeof saved_row15);
+            memcpy(saved_src15, g_transform_sources + 15u * 0x2Cu, sizeof saved_src15);
+            float old_row2[3], old_src2[3];
+            memcpy(old_row2, g_transform_rows + 2u * 0xA4u, sizeof old_row2);
+            memcpy(old_src2, g_transform_sources + 2u * 0x2Cu, sizeof old_src2);
+
+            g_tracked_laats[0] = launch;
+            HeavyLaatPublishCrashTable(g_fake_game, 1);
+            const auto prev_vel = g_test_set_velocity_override;
+            g_test_set_velocity_override = [](void*, uint32_t, const float* v) {
+                ++s_vel_calls;
+                if (v) memcpy(s_last_vel, v, 12u);
+                memcpy(g_transform_records + 15u * 0x84u, g_transform_records + 2u * 0x84u, 0x84u);
+                memcpy(g_transform_rows + 15u * 0xA4u, g_transform_rows + 2u * 0xA4u, 0xA4u);
+                memcpy(g_transform_sources + 15u * 0x2Cu, g_transform_sources + 2u * 0x2Cu, 0x2Cu);
+                g_transform_descs[15] = g_transform_descs[2];
+                g_transform_descs[2] = g_transform_descs[20];
+                mock_map_put(g_transform_buckets, 256u, g_tracked_laats[0].entity, 15u);
+            };
+            HeavyLaatCombatTick(fake_mod, .016f, HF_STATE_MISSION);
+            g_test_set_velocity_override = prev_vel;
+            CHECK(g_tracked_laats[0].state == HEAVY_LAAT_SLOT_CRASHING &&
+                  !memcmp(old_row2, g_transform_rows + 2u * 0xA4u, sizeof old_row2) &&
+                  !memcmp(old_src2, g_transform_sources + 2u * 0x2Cu, sizeof old_src2) &&
+                  !memcmp(g_tracked_laats[0].crash_pos, g_transform_rows + 15u * 0xA4u, 12u) &&
+                  !memcmp(g_tracked_laats[0].crash_pos, g_transform_sources + 15u * 0x2Cu, 12u),
+                  "motion-table compaction during SetVelocity commits both position and source to the relocated row without touching the old row");
+
+            /* Now relocate from row 15 back to row 2 MID-WRITE (during position write on row 15) -> vetoes source write on both rows and retires uncommitted pose */
+            float pre_src15[3], pre_wp[3];
+            memcpy(pre_src15, g_transform_sources + 15u * 0x2Cu, sizeof pre_src15);
+            memcpy(pre_wp, g_bhv_rows + 0x1C4u, sizeof pre_wp);
+            const auto write = api.write;
+            static unsigned mid_src_writes;
+            mid_src_writes = 0;
+            api.write = [](uintptr_t at, const void* in, size_t size) {
+                if (at == (uintptr_t)g_transform_rows + 15u * 0xA4u) {
+                    const int rc = mock_write(at, in, size);
+                    g_transform_descs[2] = g_transform_descs[15];
+                    mock_map_put(g_transform_buckets, 256u, g_tracked_laats[0].entity, 2u);
+                    return rc;
+                }
+                if (at == (uintptr_t)g_transform_sources + 15u * 0x2Cu ||
+                    at == (uintptr_t)g_transform_sources + 2u * 0x2Cu) ++mid_src_writes;
+                return mock_write(at, in, size);
+            };
+            const unsigned reps = s_rep_calls, waypoints = g_waypoint_writes, faces = s_face_calls;
+            HeavyLaatCombatTick(fake_mod, .016f, HF_STATE_MISSION);
+            api.write = write;
+            CHECK(mid_src_writes == 0u &&
+                  !memcmp(pre_src15, g_transform_sources + 15u * 0x2Cu, sizeof pre_src15) &&
+                  !memcmp(old_src2, g_transform_sources + 2u * 0x2Cu, sizeof old_src2) &&
+                  !memcmp(pre_wp, g_bhv_rows + 0x1C4u, sizeof pre_wp) &&
+                  waypoints == g_waypoint_writes && reps == s_rep_calls && faces == s_face_calls &&
+                  g_tracked_laats[0].state == HEAVY_LAAT_SLOT_FREE && crash_table_empty(),
+                  "motion row relocation between position and source writes vetoes source, waypoint, MarkReplicated and facing");
+
+            g_transform_descs[2] = saved_desc2;
+            g_transform_descs[15] = saved_desc15;
+            memcpy(g_transform_records + 15u * 0x84u, saved_rec15, sizeof saved_rec15);
+            memcpy(g_transform_rows + 15u * 0xA4u, saved_row15, sizeof saved_row15);
+            memcpy(g_transform_sources + 15u * 0x2Cu, saved_src15, sizeof saved_src15);
+            mock_map_put(g_transform_buckets, 256u, shuttle_eid, 2u);
         }
 
         for (int fault = 1; fault <= 4; ++fault) {

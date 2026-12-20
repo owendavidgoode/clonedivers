@@ -2044,9 +2044,8 @@ static void HeavySupportFire(uintptr_t game, uint64_t epoch, HeavyTrackedLaat& s
             slot.entity, selected.enemy.id, type, pos[2] - slot.ground_z);
 }
 
-static inline void HeavyLaatResetAll(uintptr_t game_for_restore)
+static inline void HeavyLaatResetAll(void)
 {
-    (void)game_for_restore;
     HeavyLaatUnpublishCrashTable();
     HeavyLaatClearLaunchFx();
     memset(g_heavy_auto_sources,0,sizeof g_heavy_auto_sources);
@@ -2067,7 +2066,7 @@ static inline void HeavyLaatMissionBoundary(bool entering)
 {
     g_laat_pkgs_warmed = 0;
     if (!entering) {
-        HeavyLaatResetAll(0u);
+        HeavyLaatResetAll();
         g_laat_world_retired = true;
     } else {
         HeavyLaatUnpublishCrashTable();
@@ -2078,8 +2077,7 @@ static inline void HeavyLaatMissionBoundary(bool entering)
 
 static inline void HeavyLaatLeaveMission(void)
 {
-    uintptr_t g = (g_api && g_api->module_base) ? g_api->module_base("game.dll", NULL) : 0u;
-    HeavyLaatResetAll(g);
+    HeavyLaatResetAll();
     if (HeavyLaatAnyTemplateHeld()) {
         HeavyLaatSyncHealthTemplates(0);
     }
@@ -2532,7 +2530,15 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
                 };
                 const bool can_set_velocity = refresh_crash();
                 if (can_set_velocity) HeavyLaatCallSetVelocity(game, eid, dive_vel);
-                if (!can_set_velocity || !HeavyLaatWriteMotionPos(motion, midx, eid, resource, slot.crash_pos, refresh_crash)) {
+                bool write_ok = false;
+                if (can_set_velocity && refresh_crash()) {
+                    const uintptr_t bound_motion = motion;
+                    const uint32_t bound_midx = midx;
+                    write_ok = HeavyLaatWriteMotionPos(
+                        bound_motion, bound_midx, eid, resource, slot.crash_pos,
+                        [&]() { return refresh_crash() && motion == bound_motion && midx == bound_midx; });
+                }
+                if (!write_ok) {
                     if (!HeavyFlightAuthority(epoch)) {
                         HeavyLaatUnpublishCrashTable(epoch);
                         return;
