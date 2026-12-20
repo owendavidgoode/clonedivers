@@ -282,12 +282,13 @@ static uint32_t g_ground_sequence;
 static uint32_t g_last_sent_status_epoch;
 static ChaosSharedState g_last_adopted_state;
 static int g_floor_dispatch, g_extraction;
+static uint32_t g_em_snap_local_spawns;
 static void ChaosStampPassenger(ChaosSpawnJob* job)
 {
     job->owner_epoch = g_mission_epoch;
     if (++g_ground_sequence == 0u) ++g_ground_sequence;
     job->passenger_id = g_ground_sequence;
-    job->combat_floor = (uint8_t)g_floor_dispatch;
+    job->combat_floor = (uint8_t)(g_floor_dispatch != 0);
 }
 static uint32_t g_wave_seq = 0u;
 static uint8_t g_last_sent_resident_mask = 0xFFu;
@@ -1282,6 +1283,7 @@ static void ChaosRefreshEmSnapshot(uintptr_t gbase, double now_age)
     g_em_snap.free_slots = (live < layout.bounded_capacity) ? (layout.bounded_capacity - live) : 0u;
     g_em_snap.captured_age = now_age;
     g_em_snap.valid = 1;
+    g_em_snap_local_spawns = 0u;
     if(!++g_em_capture_serial)++g_em_capture_serial;
 }
 
@@ -3596,14 +3598,49 @@ static void D12SampleFront(uintptr_t gbase, int native, const float (*players)[3
     memcpy(g_front.active, active, sizeof active);
 }
 
-static int ChaosFrontRoom(const int deferred[3])
+static int ChaosFrontCommittedSlots(int owned, uint32_t* out)
 {
+    if (!out || !g_em_snap.valid) return 0;
+    int64_t reserved = 0;
+    for (int f = 0; f < 3; ++f) {
+        if (g_tracker.reserved[f] < 0 || g_tracker.reserved[f] > 64 ||
+            g_normal_uncertain[f] < 0 || g_normal_uncertain[f] > 64 ||
+            g_owned_alias.original_uncertain[f] > 2u) return 0;
+        reserved += g_tracker.reserved[f];
+    }
+    unsigned known[3] = {0};
+    unsigned outstanding = owned ? CdAliasD12Counts(&g_owned_alias, known) : CdAliasOutstanding(&g_owned_alias);
+    if (owned ? outstanding > 560u : (outstanding > CD_ALIAS_TOTAL && !g_d12_owned_ever)) return 0;
+    if (!owned) for (int f = 0; f < 3; ++f) known[f] = CdAliasKnown(&g_owned_alias, f);
+    int aliases[3] = {0};
+    if (outstanding && !OwnedAliasDescriptors(aliases)) return 0;
+    uint64_t constructors = 0;
+    for (int f = 0; f < 3; ++f) {
+        constructors += (uint64_t)g_normal_uncertain[f] + g_owned_alias.original_uncertain[f];
+        int64_t owned_f = (int64_t)g_owned_alias.pending[f] + known[f];
+        if (owned_f > aliases[f]) constructors += (uint64_t)(owned_f - aliases[f]);
+    }
+    uint64_t unseen_after_snap = constructors > g_em_snap_local_spawns ? constructors - g_em_snap_local_spawns : 0u;
+    uint64_t pending_wave = 0;
+    if (g_pending.active) {
+        if (g_pending.squad_size > 0) pending_wave += (uint64_t)g_pending.squad_size;
+        if (g_pending.is_transport) pending_wave += g_pending.squad_size > 6 ? 2u : 1u;
+    }
+    uint64_t total = (uint64_t)g_spawn_queue.count + (uint64_t)reserved + unseen_after_snap + pending_wave;
+    *out = total > UINT32_MAX ? UINT32_MAX : (uint32_t)total;
+    return 1;
+}
+
+static int ChaosFrontRoom(const int deferred[3], int owned, uint32_t delivery_overhead)
+{
+    uint32_t committed = 0u;
     if (!g_front.qualified || g_front.epoch != g_mission_epoch || g_front.native != g_native_faction ||
         g_front.tier != g_last_mission_live_diff || !g_em_snap.valid ||
         clock_state.age < g_front.sampled || clock_state.age - g_front.sampled > 1.25 ||
-        !ChaosFrontEnabled(g_front.tier)) return 0;
-    return ChaosCombatRoom(g_front.tier,clock_state.age,g_em_snap.free_slots,
-                           g_front.active[0]+g_front.active[1]+g_front.active[2]+g_front.unlocated,deferred);
+        !ChaosFrontEnabled(g_front.tier) || !ChaosFrontCommittedSlots(owned, &committed)) return 0;
+    return ChaosCombatRoomFor(g_front.tier, clock_state.age, g_em_snap.free_slots,
+                              g_front.active[0] + g_front.active[1] + g_front.active[2] + g_front.unlocated,
+                              deferred, delivery_overhead, committed);
 }
 
 static int D12OpeningRoom(int native, int f, int known, int possible, int deferred, int room)
@@ -3628,7 +3665,8 @@ static int D12EffectiveRatioRoomWithLoad(int native, const int known[3], const i
          * room. Never change ordinary ratio forecasts or grant extra slots. */
         if (floor_offer && native == g_native_faction && (unsigned)faction < 3u &&
             walk_unseen <= CHAOS_D12_CW_WALKING_SOFT_CEIL) {
-            int local = ChaosFrontRoom(deferred);
+            uint32_t overhead = g_floor_dispatch > 0 ? (uint32_t)g_floor_dispatch : 0u;
+            int local = ChaosFrontRoom(deferred, 1, overhead);
             if (local > room) room = local;
         }
         return room;
@@ -8318,6 +8356,7 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
         ++g_ultrakill.multi_ring_spawns_total;
         if (g_em_snap.valid && g_em_snap.free_slots > 0u) {
             --g_em_snap.free_slots;
+            if (alias_request || original_request || uncertain) ++g_em_snap_local_spawns;
             ++g_em_snap.live_slots;
             ++g_em_snap.em_walking_ai_slots;
             ++g_em_snap.walking_ai_slots;
@@ -10451,7 +10490,7 @@ static int ServiceCombatFloor(uintptr_t gbase, uintptr_t director, int native, i
     int deferred[3] = {0};
     if (owned) D12RatioDeferred(deferred);
     else ChaosAddPhysicalDeferredPopulation(deferred);
-    int offer = ChaosFrontRoom(deferred);
+    int offer = ChaosFrontRoom(deferred, owned, 1u);
     int accepted = 0, chosen = -1;
     unsigned tried = 0;
     if (offer > 0) {
@@ -10495,22 +10534,13 @@ static int ServiceCombatFloor(uintptr_t gbase, uintptr_t director, int native, i
             if (sized.squad_size > offer) sized.squad_size = offer;
             int n = ChaosEffectiveSquadSize(&sized, &ev, f);
             uint32_t delivery_slots = (f == CHAOS_BUGS || n <= 6) ? 1u : 2u;
-            if (g_em_snap.free_slots <= CHAOS_COMBAT_EM_RESERVE + delivery_slots) {
-                if (delivery_slots == 2u && g_em_snap.free_slots > CHAOS_COMBAT_EM_RESERVE + 1u) {
-                    uint32_t one_ship_room = g_em_snap.free_slots - (CHAOS_COMBAT_EM_RESERVE + 1u);
-                    n = one_ship_room < 6u ? (int)one_ship_room : 6;
-                } else {
-                    continue;
-                }
-            } else {
-                uint32_t fac_room = g_em_snap.free_slots - CHAOS_COMBAT_EM_RESERVE - delivery_slots;
-                if ((uint32_t)n > fac_room) n = (int)fac_room;
-            }
+            int fac_room = ChaosFrontRoom(deferred, owned, delivery_slots);
+            if (n > fac_room) n = fac_room;
             if (n < minimum) continue;
             if (n > CHAOS_D12_CW_NATIVE_REINFORCE_BATCH && f == native)
                 n = CHAOS_D12_CW_NATIVE_REINFORCE_BATCH;
             if (!ChaosStreamCurrent(epoch) || g_extraction || !Host()) return 0;
-            g_floor_dispatch = 1;
+            g_floor_dispatch = (int)delivery_slots;
             accepted = ChaosDispatchDiegeticPlatoonCore(gbase, director, f, tech, n, NULL, 0,
                                                         players, avatars, living, NULL, NULL, 1, 0);
             g_floor_dispatch = 0;
@@ -11025,6 +11055,7 @@ static void ResetMissionStateLocked(int cleanup_active_world)
 {
     g_paused_entity_manager=g_paused_mission=0;
     g_extraction = g_floor_dispatch = 0;
+    g_em_snap_local_spawns = 0u;
     memset(&g_front,0,sizeof g_front);
     g_auto_packages.resident=0;
     g_swarm_due=0;

@@ -45,7 +45,11 @@ static void TestCombatFloor(void)
     due[0] = 10;
     CHECK(ChaosCombatRoom(11,70,2500,61,due) == 1);
     CHECK(!ChaosCombatRoom(12,90,3150,122,due));
+    due[0] = 3;
+    CHECK(ChaosCombatRoom(11,66,2409,13,due) == 5); /* 2409 - (2400 + 1 portal + 3 queued) == 5 (< 8 breach min) */
+    CHECK(ChaosCombatRoom(11,66,2412,13,due) == 8); /* 2412 - (2400 + 1 portal + 3 queued) == 8 */
     due[0] = 0;
+    CHECK(ChaosCombatRoomFor(12,136,2401,6,due,0u,0u) == 1); /* Final popped passenger charges 0 extra portals */
 
     const HfApi *saved = hf;
     CdActiveMode mode = g_detected_mods_mode;
@@ -186,6 +190,124 @@ static void TestCombatFloor(void)
               g_spawn_queue.jobs[g_spawn_queue.head].combat_floor);
         CHECK(clock_state.next==(tier==11 ? 62.0 : 64.0));
         CHECK(g_front.next_offer==(tier==11 ? 67.0 : 64.0));
+        ResetMissionState();
+        CombatLayout(0);
+        hf = saved;
+        g_detected_mods_mode = mode;
+    }
+    /* Boundary regressions:
+     * 1) D11 queued-passenger slot accounting: 2,417 initial free slots admits a 10-passenger breach (1 portal -> 2,416).
+     *    After 7 spawn and 3 remain queued (2,409 free), a second breach at +6s sees only 5 free slots after reserving
+     *    the 3 queued passengers + 1 portal and is refused (0 overbooked/discarded passengers). With 2,420 initial free
+     *    slots (2,412 free with 3 queued), a second 8-passenger breach is admitted and all 18 passengers drain cleanly.
+     * 2) D12 final-passenger drain without double portal charge: 2,409 initial free slots admits an 8-passenger breach
+     *    when ordinary ratio entitlement is exhausted; at 2,401 free before the 8th passenger, drain admits the final
+     *    passenger without charging a second portal. */
+    for (int sub = 0; sub < 3; ++sub) {
+        int tier = sub == 2 ? 12 : 11;
+        uint32_t target_initial_free = sub == 0 ? 2417u : sub == 1 ? 2420u : 2409u;
+        uintptr_t game = (uintptr_t)g_arena_game, dir = (uintptr_t)g_director_mem, encounter = 0;
+        CombatSetup(game, tier, 0);
+        uint32_t avatar = 77;
+        const float p[4][3] = {{100, 100, 20}};
+        const float inside[3] = {215, 100, 20};
+        /* Leave only 2 live native Squids so D12 ordinary foreign ratio entitlement (known/2 == 1) is exhausted after passenger #1. */
+        for (int j = 1; j <= 12; ++j) {
+            FixtureTransform(74000u + j, inside);
+            if (j > 2) ++d12_generations38[74000u + j];
+        }
+        CHECK(ReadPtr(game + CHAOS_ENCOUNTER_RVA, &encounter));
+        WriteU32(encounter + 0x918, 8u);
+        role = HF_SESSION_SOLO;
+        g_coop_seen_in_mission = 0;
+        clock_state.age = 0.0;
+        ChaosUpdateD12GroundGrace(game, &avatar, 1);
+        clock_state.age = 61.0;
+        D12SampleFront(game, 1, p, 1);
+        CHECK(g_front.qualified && g_em_snap.free_slots > target_initial_free);
+        uint32_t pad_needed = g_em_snap.free_slots - target_initial_free;
+        uint8_t* desc_base = g_emgr_mem + UK_EM_DESCRIPTORS_OFF;
+        uint64_t prop_res = CHAOS_ENTITY_WARPSHIP;
+        uint32_t padded = 0;
+        for (uint32_t slot = 900u; slot < 4096u && padded < pad_needed; ++slot) {
+            uint64_t cur_r = 0;
+            uint32_t cur_e = 0;
+            memcpy(&cur_r, desc_base + (size_t)slot * UK_EM_DESCRIPTOR_STRIDE, 8);
+            memcpy(&cur_e, desc_base + (size_t)slot * UK_EM_DESCRIPTOR_STRIDE + 8u, 4);
+            if (!cur_r && !cur_e) {
+                uint32_t eid = 95000u + padded++;
+                memcpy(desc_base + (size_t)slot * UK_EM_DESCRIPTOR_STRIDE, &prop_res, 8);
+                memcpy(desc_base + (size_t)slot * UK_EM_DESCRIPTOR_STRIDE + 8u, &eid, 4);
+            }
+        }
+        CHECK(padded == pad_needed);
+        g_em_snap.valid = 0;
+        clock_state.age = 62.5;
+        D12SampleFront(game, 1, p, 1);
+        CHECK(g_em_snap.free_slots == target_initial_free);
+
+        g_mock_return_roster_entities = 1;
+        g_mock_roster_emit_sync_callback = 1;
+        g_mock_roster_entity_count = 0;
+        unsigned start_calls = g_roster_calls;
+
+        int first_n = ServiceCombatFloor(game, dir, 1, 11, p, &avatar, 1);
+        int expected_first = sub == 2 ? 8 : 10;
+        CHECK(first_n == expected_first && g_spawn_queue.count == (unsigned)expected_first);
+        /* Materialize the breach portal's 1 descriptor in g_emgr_mem to match live engine entity allocation. */
+        {
+            uint32_t portal_eid = g_bug_breaches[0].portal;
+            uint64_t portal_res = CHAOS_ENTITY_WARPSHIP;
+            memcpy(desc_base + 899u * UK_EM_DESCRIPTOR_STRIDE, &portal_res, 8);
+            memcpy(desc_base + 899u * UK_EM_DESCRIPTOR_STRIDE + 8u, &portal_eid, 4);
+        }
+
+        if (sub < 2) {
+            /* Drain waves 0 and 1 at +4.0s (7 of 10 passengers, <=2/frame); 3 wave-2 passengers remain queued until +6.8s. */
+            clock_state.age = 66.5;
+            for (int step = 0; step < 5; ++step) DrainTheaterSpawnQueue(game, dir);
+            CHECK(g_roster_calls - start_calls == 7u && g_spawn_queue.count == 3u);
+            clock_state.age = 68.5; /* >= g_front.next_offer (68.5), while wave-2 (69.3) is still queued */
+            g_em_snap.valid = 0;
+            D12SampleFront(game, 1, p, 1);
+            CHECK(g_em_snap.free_slots == target_initial_free - 1u - 7u);
+            int second_n = ServiceCombatFloor(game, dir, 1, 11, p, &avatar, 1);
+            if (sub == 0) {
+                CHECK(second_n == 0 && g_spawn_queue.count == 3u);
+            } else {
+                CHECK(second_n == 8 && g_spawn_queue.count == 11u);
+                uint32_t portal2_eid = g_bug_breaches[1].portal ? g_bug_breaches[1].portal : 94998u;
+                memcpy(desc_base + 898u * UK_EM_DESCRIPTOR_STRIDE, &prop_res, 8);
+                memcpy(desc_base + 898u * UK_EM_DESCRIPTOR_STRIDE + 8u, &portal2_eid, 4);
+            }
+            for (int step = 0; step < 16 && g_spawn_queue.count > 0; ++step) {
+                clock_state.age += 1.8;
+                g_em_snap.valid = 0;
+                D12SampleFront(game, 1, p, 1);
+                DrainTheaterSpawnQueue(game, dir);
+            }
+            unsigned expected_total = sub == 0 ? 10u : 18u;
+            CHECK(g_spawn_queue.count == 0u && g_roster_calls - start_calls == expected_total);
+        } else {
+            /* D12 8-passenger breach from 2,409 initial free slots (waves of 3, 3, 2): drain waves 0 & 1 (6 passengers -> 2,402 free),
+             * then wave 2 drains #7 (leaving 2,401 free) and #8 (final passenger -> 2,400 free) without charging a second portal! */
+            for (int step = 0; step < 16 && g_spawn_queue.count > 0; ++step) {
+                clock_state.age += 1.8;
+                g_em_snap.valid = 0;
+                D12SampleFront(game, 1, p, 1);
+                if (g_spawn_queue.count == 2u) CHECK(g_em_snap.free_slots == 2402u);
+                DrainTheaterSpawnQueue(game, dir);
+            }
+            CHECK(g_spawn_queue.count == 0u && g_roster_calls - start_calls == 8u);
+            g_em_snap.valid = 0;
+            clock_state.age += 1.2;
+            D12SampleFront(game, 1, p, 1);
+            CHECK(g_em_snap.free_slots == 2400u);
+        }
+
+        g_mock_return_roster_entities = 0;
+        g_mock_roster_emit_sync_callback = 0;
+        g_mock_roster_entity_count = 0;
         ResetMissionState();
         CombatLayout(0);
         hf = saved;

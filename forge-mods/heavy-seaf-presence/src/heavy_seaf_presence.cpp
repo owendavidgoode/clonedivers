@@ -3046,7 +3046,6 @@ static void Tick(HfMod* mod, float dt, void* user)
         const int is_host = active && HeavyIsHostOrSolo();
         if (!is_host) return;
         if (mission_at == 0 || !was_host) {
-            HeavyResetConfirmedDifficulty();
             mission_at = now;
             armed = 0;
             tries = 0;

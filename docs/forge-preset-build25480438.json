@@ -220,10 +220,10 @@
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
       "Version": "0.5.101",
-      "ArchiveSha256": "c8f7e7102c51d9f0540592abb18a352d49e0c44cd853a9a2eca56d2fd5ee2cb1",
+      "ArchiveSha256": "28628a34f5408a1d56edc532265475b1ad32a57386fa6895b4e3d77ad8cfd690",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/chaos-invasions-0.5.101.zip",
       "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.101, gameplay true)",
-      "NativeContentHash": "f476c0d8aa1c01b658e5fecf6142a4f2eff1e3dcf86752f5fbedcd66d285abd8",
+      "NativeContentHash": "7082ed38c7027c9199456e6d6de61c612f8690e3e78f9ef5d6612fca8827629b",
       "Optional": true,
       "Options": [],
       "ChangeSummary": "Enforce D11 and D12 active walking-enemy density floor on sparse maps and stabilize sortie beacon columns (0.5.101, gameplay true)"
@@ -232,10 +232,10 @@
       "Id": "clonedivers.doubled-stratagems",
       "Name": "Doubled Stratagems",
       "Version": "0.2.1",
-      "ArchiveSha256": "9cff953766bad8e6a8a64697e6af937a470b1b40f65ae90908721f5496060721",
+      "ArchiveSha256": "b9c6c5d2e313cf651105d74461593388defbb094f3fa281eb6561742d1f214e7",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/doubled-stratagems-0.2.1.zip",
       "License": "MIT. D11 and D12 Drop Prep picks and vertical stratagem HUD (0.2.1, gameplay true)",
-      "NativeContentHash": "080dec638653dd16d7bfbc368de26ac88cd673c2209f8569f95b738dc9f28fe5",
+      "NativeContentHash": "b8dc94dff86aee4e972c9579032460ff2bbcc61bd2187706b270bf785fd98a41",
       "Optional": true,
       "Options": [],
       "ChangeSummary": "Choose up to nine unique stratagems in a 5+4 D11 and D12 Drop Prep grid with a vertical mission HUD (0.2.1, gameplay true)"
@@ -286,10 +286,10 @@
       "Id": "local.heavy-seaf-presence",
       "Name": "Heavy SEAF Presence Everywhere",
       "Version": "1.2.0-clonedivers.43",
-      "ArchiveSha256": "3b89f128100a087379f31d4bd68f1122f64d2d5ce20fe36b0fc091407fd11c93",
+      "ArchiveSha256": "598574e01cd774233edde3e62161666a371dec6ac1cd7538adc4326296fcb59e",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.43.zip",
       "License": "MP-hardened compatibility distribution; project owner confirmed written author permission (NontoxicKappa, 2026-11-05). NontoxicKappa; MP-hardened SDK-20 host-gated compatibility package (1.2.0-clonedivers.43 RideManager/PassengerComponent seated-ramp protection preventing pad-unload kills, 3-cohort approach/takeoff/survivor LAAT AA fate split with takeoff crash window after passengers_cleared==0, uncredited SEAF trooper emitter fallback for Stratagem-116 LAAT hull explosions, and current Clones pack mode detection); gameplay true",
-      "NativeContentHash": "bf75cb59d51dd3f64400630b5951e24efec3cc689ea5f3495842700d6f19cc38",
+      "NativeContentHash": "d1f04e89c1fd0611df8600805fd9df74476d2420bd77b52248aa02dbb6d60218",
       "Options": [],
       "ChangeSummary": "Honor seafWaveCeiling up to 96, retire distant out-of-sight stragglers near cap and add outer-ring mesa LZ fallback (1.2.0-clonedivers.43, gameplay true)"
     },
@@ -442,7 +442,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 8,471,159 B, r28-9f44). Every archive has independent SHA-256 and official HellForge content-hash pins.",
+  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 8,471,590 B, r28-7fef). Every archive has independent SHA-256 and official HellForge content-hash pins.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",

@@ -15,9 +15,9 @@ internal static class GameplayInstallTests
         check(catalog.Artifacts.Where(a => !a.Optional).All(a =>
                 HellForgePreset.Required.Any(required => required.Id == a.Id && required.Version == a.Version)),
             "every required downloadable artifact matches the launcher's required preset version");
-        check(catalog.Id == "build25480438-r28" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8471159 &&
-            SquadFingerprint.Compute(catalog) == "r28-9f44",
-            "the r28 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r28-9f44");
+        check(catalog.Id == "build25480438-r28" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8471590 &&
+            SquadFingerprint.Compute(catalog) == "r28-7fef",
+            "the r28 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r28-7fef");
         check(catalog.Artifacts.Count(a => a.Url.Contains("/owendavidgoode/clonedivers/")) == 17 && catalog.Artifacts.Count(a => !a.Url.Contains("/owendavidgoode/clonedivers/")) == 2 &&
             catalog.Artifacts.All(a => !a.Url.Contains("hf-mod.com", StringComparison.OrdinalIgnoreCase)) &&
             catalog.Artifacts.All(a => !a.FileName.Contains("clear-skies", StringComparison.OrdinalIgnoreCase)) &&
@@ -94,14 +94,14 @@ internal static class GameplayInstallTests
             swLoc.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/starwars-localization-0.2.24.zip" &&
             !swLoc.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal),
             "Star Wars Localization Bridge is optional with the exact 0.2.24 AT-ST and Empire r70 Armory caption pins");
-        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.101" && chaos.Bytes == 331498 &&
-            chaos.Sha256 == "c8f7e7102c51d9f0540592abb18a352d49e0c44cd853a9a2eca56d2fd5ee2cb1" &&
-            chaos.ContentHash == "f476c0d8aa1c01b658e5fecf6142a4f2eff1e3dcf86752f5fbedcd66d285abd8" &&
+        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.101" && chaos.Bytes == 332101 &&
+            chaos.Sha256 == "28628a34f5408a1d56edc532265475b1ad32a57386fa6895b4e3d77ad8cfd690" &&
+            chaos.ContentHash == "7082ed38c7027c9199456e6d6de61c612f8690e3e78f9ef5d6612fca8827629b" &&
             chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/chaos-invasions-0.5.101.zip",
             "Chaos Invasions is optional with the exact 0.5.101 D11/D12 combat floor and sortie beacon pins");
-        check(doubled.Name == "Doubled Stratagems" && doubled.Optional && doubled.Version == "0.2.1" && doubled.Bytes == 43709 &&
-            doubled.Sha256 == "9cff953766bad8e6a8a64697e6af937a470b1b40f65ae90908721f5496060721" &&
-            doubled.ContentHash == "080dec638653dd16d7bfbc368de26ac88cd673c2209f8569f95b738dc9f28fe5" &&
+        check(doubled.Name == "Doubled Stratagems" && doubled.Optional && doubled.Version == "0.2.1" && doubled.Bytes == 43542 &&
+            doubled.Sha256 == "b9c6c5d2e313cf651105d74461593388defbb094f3fa281eb6561742d1f214e7" &&
+            doubled.ContentHash == "b8dc94dff86aee4e972c9579032460ff2bbcc61bd2187706b270bf785fd98a41" &&
             doubled.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/doubled-stratagems-0.2.1.zip" &&
             !doubled.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal),
             "Doubled Stratagems 0.2.1 is optional and default-enabled in r28 with exact archive and content-hash pins");
@@ -113,9 +113,9 @@ internal static class GameplayInstallTests
             vpm.Sha256 == "6a45bda5218560d0b528d96f22340fb210fd6ecfb806ad354cc9b684e3aa1c2a" &&
             vpm.ContentHash == "ff2b3de37d5b096005a6b2d86f19bffb76dbf72a69bf2dcc4254dc71caaabacd" &&
             vpm.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/vpm-compat-0.2.1-clonedivers.5.zip" &&
-            !heavySeaf.Optional && heavySeaf.Version == "1.2.0-clonedivers.43" && heavySeaf.Bytes == 214115 &&
-            heavySeaf.Sha256 == "3b89f128100a087379f31d4bd68f1122f64d2d5ce20fe36b0fc091407fd11c93" &&
-            heavySeaf.ContentHash == "bf75cb59d51dd3f64400630b5951e24efec3cc689ea5f3495842700d6f19cc38" &&
+            !heavySeaf.Optional && heavySeaf.Version == "1.2.0-clonedivers.43" && heavySeaf.Bytes == 214110 &&
+            heavySeaf.Sha256 == "598574e01cd774233edde3e62161666a371dec6ac1cd7538adc4326296fcb59e" &&
+            heavySeaf.ContentHash == "d1f04e89c1fd0611df8600805fd9df74476d2420bd77b52248aa02dbb6d60218" &&
             heavySeaf.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.43.zip" &&
             !heavySeaf.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal) &&
             !heavySeaf.Source.Contains("Distribution held", StringComparison.Ordinal),

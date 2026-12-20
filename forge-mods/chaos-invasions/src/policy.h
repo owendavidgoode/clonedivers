@@ -222,12 +222,14 @@ static inline int ChaosCombatFloor(int difficulty)
     return difficulty == 12 ? 132 : difficulty == 11 ? 72 : 0;
 }
 
-static inline int ChaosCombatRoom(int difficulty, double age, uint32_t free_slots,
-                                  int hostiles, const int deferred[3])
+static inline int ChaosCombatRoomFor(int difficulty, double age, uint32_t free_slots,
+                                     int hostiles, const int deferred[3],
+                                     uint32_t delivery_overhead, uint32_t committed_slots)
 {
     int target = ChaosCombatFloor(difficulty);
+    uint64_t required = (uint64_t)CHAOS_COMBAT_EM_RESERVE + delivery_overhead + committed_slots;
     if (!target || !isfinite(age) || age < 60.0 ||
-        free_slots <= CHAOS_COMBAT_EM_RESERVE + 1u ||
+        (uint64_t)free_slots <= required ||
         hostiles < 0 || !deferred) return 0;
     int64_t missing = target - hostiles;
     for (int f = 0; f < 3; ++f) {
@@ -236,9 +238,22 @@ static inline int ChaosCombatRoom(int difficulty, double age, uint32_t free_slot
     }
     if (missing <= 0) return 0;
     int batch = difficulty == 12 ? 16 : 10;
-    uint32_t em_room = free_slots - (CHAOS_COMBAT_EM_RESERVE + 1u);
-    if ((uint32_t)batch > em_room) batch = (int)em_room;
+    uint64_t em_room = (uint64_t)free_slots - required;
+    if ((uint64_t)batch > em_room) batch = (int)em_room;
     return missing < batch ? (int)missing : batch;
+}
+
+static inline int ChaosCombatRoom(int difficulty, double age, uint32_t free_slots,
+                                  int hostiles, const int deferred[3])
+{
+    int64_t due = 0;
+    if (!deferred) return 0;
+    for (int f = 0; f < 3; ++f) {
+        if (deferred[f] < 0) return 0;
+        due += deferred[f];
+    }
+    return ChaosCombatRoomFor(difficulty, age, free_slots, hostiles, deferred,
+                              1u, due > UINT32_MAX ? UINT32_MAX : (uint32_t)due);
 }
 
 /* A small D11 top-up must not replace a full wave due shortly. Keep

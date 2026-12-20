@@ -1147,13 +1147,15 @@ static void TestMouseAndReady(void)
         if (n>=4) ThroughHistory();
         Close();
     }
-    SelectStrip(0);
-    /* Shuffled co-op lobby fixtures (matching dedicated-melee-slot melee_picker_test.py:323-333):
-     * Verify non-local peer cards on other strips stay 4-column while shuffled local strip binds 5+4. */
+    printf("Mouse and Ready: 512 masks x 2 difficulties, %u checks\n",checks-before);
+}
+
+static void CheckShuffledCoopStrips(void)
+{
     static const unsigned kShuffled[][2] = {{1, 3}, {2, 0}, {3, 1}};
     for (unsigned s = 0; s < COUNT(kShuffled); ++s)
     {
-        unsigned localStrip = kShuffled[s][0], localPeer = kShuffled[s][1];
+        unsigned localStrip = kShuffled[s][0], localPeer = kShuffled[s][1], remoteOrd = 0;
         SelectStrip(localStrip);
         difficulty = 12;
         Prepare(localPeer);
@@ -1163,7 +1165,9 @@ static void TestMouseAndReady(void)
         {
             if (otherIdx == localStrip) continue;
             Panel* remotePanel = (Panel*)((uintptr_t)presenter + 0x595F0 + (uintptr_t)otherIdx * 0x1EE18);
-            Loadout* remoteList = (Loadout*)(presenter + 0x10 + ((localPeer + 1 + otherIdx) % 4) * 0x9F0);
+            unsigned remotePeer = (localPeer + 1 + remoteOrd++) % 4;
+            CHECK(remotePeer != localPeer);
+            Loadout* remoteList = (Loadout*)(presenter + 0x10 + (uintptr_t)remotePeer * 0x9F0);
             Bind(remotePanel, remoteList, 0, 1);
             CHECK(prep.owner == panel && prep.presenter == (uintptr_t)presenter);
         }
@@ -1176,7 +1180,6 @@ static void TestMouseAndReady(void)
         Close();
     }
     SelectStrip(0);
-    printf("Mouse and Ready: 512 masks x 2 difficulties, %u checks\n",checks-before);
 }
 
 /* Native 146E619 scans only the four resident cards for a free slot. */
@@ -1243,35 +1246,7 @@ static void TestUpperCorner(void)
         CHECK(stock.count==4 && stock.slots[3].type==63);
         Close();
     }
-    SelectStrip(0);
-    /* Shuffled co-op lobby fixtures (matching dedicated-melee-slot melee_picker_test.py:323-333):
-     * Verify non-local peer cards on other strips stay 4-column while shuffled local strip binds 5+4. */
-    static const unsigned kShuffled[][2] = {{1, 3}, {2, 0}, {3, 1}};
-    for (unsigned s = 0; s < COUNT(kShuffled); ++s)
-    {
-        unsigned localStrip = kShuffled[s][0], localPeer = kShuffled[s][1];
-        SelectStrip(localStrip);
-        difficulty = 12;
-        Prepare(localPeer);
-        Bind(panel, local, 1, 0);
-        Geometry();
-        for (unsigned otherIdx = 0; otherIdx < 4; ++otherIdx)
-        {
-            if (otherIdx == localStrip) continue;
-            Panel* remotePanel = (Panel*)((uintptr_t)presenter + 0x595F0 + (uintptr_t)otherIdx * 0x1EE18);
-            Loadout* remoteList = (Loadout*)(presenter + 0x10 + ((localPeer + 1 + otherIdx) % 4) * 0x9F0);
-            Bind(remotePanel, remoteList, 0, 1);
-            CHECK(prep.owner == panel && prep.presenter == (uintptr_t)presenter);
-        }
-        for (unsigned pickIdx = 0; pickIdx < 9; ++pickIdx)
-        {
-            Click(pickIdx);
-            Pick(30 + pickIdx);
-        }
-        CHECK(local->count == 9 && Ready(strip, 71) == 4);
-        Close();
-    }
-    SelectStrip(0);
+    CheckShuffledCoopStrips();
     difficulty=11;
     Prepare(0);
     unlocked=3;
@@ -1310,35 +1285,6 @@ static void TestChangeOperation(void)
         for (unsigned i=4; i<9; ++i) CHECK(!local->slots[i].type);
         Close();
     }
-    SelectStrip(0);
-    /* Shuffled co-op lobby fixtures (matching dedicated-melee-slot melee_picker_test.py:323-333):
-     * Verify non-local peer cards on other strips stay 4-column while shuffled local strip binds 5+4. */
-    static const unsigned kShuffled[][2] = {{1, 3}, {2, 0}, {3, 1}};
-    for (unsigned s = 0; s < COUNT(kShuffled); ++s)
-    {
-        unsigned localStrip = kShuffled[s][0], localPeer = kShuffled[s][1];
-        SelectStrip(localStrip);
-        difficulty = 12;
-        Prepare(localPeer);
-        Bind(panel, local, 1, 0);
-        Geometry();
-        for (unsigned otherIdx = 0; otherIdx < 4; ++otherIdx)
-        {
-            if (otherIdx == localStrip) continue;
-            Panel* remotePanel = (Panel*)((uintptr_t)presenter + 0x595F0 + (uintptr_t)otherIdx * 0x1EE18);
-            Loadout* remoteList = (Loadout*)(presenter + 0x10 + ((localPeer + 1 + otherIdx) % 4) * 0x9F0);
-            Bind(remotePanel, remoteList, 0, 1);
-            CHECK(prep.owner == panel && prep.presenter == (uintptr_t)presenter);
-        }
-        for (unsigned pickIdx = 0; pickIdx < 9; ++pickIdx)
-        {
-            Click(pickIdx);
-            Pick(30 + pickIdx);
-        }
-        CHECK(local->count == 9 && Ready(strip, 71) == 4);
-        Close();
-    }
-    SelectStrip(0);
 }
 
 static void TestCapturedDispatch(void)
@@ -1406,35 +1352,6 @@ static void TestLifecycle(void)
         }
         Close();
     }
-    SelectStrip(0);
-    /* Shuffled co-op lobby fixtures (matching dedicated-melee-slot melee_picker_test.py:323-333):
-     * Verify non-local peer cards on other strips stay 4-column while shuffled local strip binds 5+4. */
-    static const unsigned kShuffled[][2] = {{1, 3}, {2, 0}, {3, 1}};
-    for (unsigned s = 0; s < COUNT(kShuffled); ++s)
-    {
-        unsigned localStrip = kShuffled[s][0], localPeer = kShuffled[s][1];
-        SelectStrip(localStrip);
-        difficulty = 12;
-        Prepare(localPeer);
-        Bind(panel, local, 1, 0);
-        Geometry();
-        for (unsigned otherIdx = 0; otherIdx < 4; ++otherIdx)
-        {
-            if (otherIdx == localStrip) continue;
-            Panel* remotePanel = (Panel*)((uintptr_t)presenter + 0x595F0 + (uintptr_t)otherIdx * 0x1EE18);
-            Loadout* remoteList = (Loadout*)(presenter + 0x10 + ((localPeer + 1 + otherIdx) % 4) * 0x9F0);
-            Bind(remotePanel, remoteList, 0, 1);
-            CHECK(prep.owner == panel && prep.presenter == (uintptr_t)presenter);
-        }
-        for (unsigned pickIdx = 0; pickIdx < 9; ++pickIdx)
-        {
-            Click(pickIdx);
-            Pick(30 + pickIdx);
-        }
-        CHECK(local->count == 9 && Ready(strip, 71) == 4);
-        Close();
-    }
-    SelectStrip(0);
     difficulty=0;
     Prepare(2);
     Bind(panel,local,1,1); CHECK(!prep.owner);

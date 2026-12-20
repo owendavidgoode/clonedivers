@@ -2604,7 +2604,7 @@ static uint32_t mock_density_ray(uint32_t query, const float* eye, const float* 
     return 1;
 }
 
-static void verify_mesa_and_recycling()
+static void verify_mesa_and_recycling(HfMod* fake_mod)
 {
     g_mock_role = HF_SESSION_HOST;
     g_mock_player_life = 3;
@@ -2754,6 +2754,18 @@ static void verify_mesa_and_recycling()
         put_actor(10+i,0x00700000+i,g_seaf_soldier_hashes[0],400,200,15);
     run(80,140);
     CHECK(!removed,"a replacement soldier at the same slot cannot inherit the old timer");
+    /* Urgent cull on the first active mission frame retains confirmed difficulty across director init. */
+    ++g_wave_epoch;
+    g_settings_obj[CD_LG_DIFFICULTY_OFF] = 12;
+    InterlockedExchange(&g_seaf_cull_urgent, 1);
+    Tick(fake_mod, 0.05f, NULL);
+    CHECK(InterlockedCompareExchange(&g_last_confirmed_mission_diff, 0, 0) == 12,
+          "urgent cull on initial mission frame records D12");
+    g_settings_obj[CD_LG_DIFFICULTY_OFF] = 0;
+    Tick(fake_mod, 0.30f, NULL);
+    CHECK(InterlockedCompareExchange(&g_last_confirmed_mission_diff, 0, 0) == 12,
+          "director initialization tick does not erase urgent confirmed difficulty");
+    g_settings_obj[CD_LG_DIFFICULTY_OFF] = 12;
     test_ray = nullptr;
     g_test_remove_entity_override = nullptr;
     HeavyClearInflightSeaf();
@@ -5870,7 +5882,7 @@ int main(int argc, char** argv)
     CHECK(OptionsTankHunters() && g_bridge_vals[2], "clone-wars startup enables default targeting");
 
     CHECK(OptionsWaveCeiling() == 78, "Clone Wars startup default without an override");
-    verify_mesa_and_recycling();
+    verify_mesa_and_recycling(fake_mod);
 
     /* 5. Session end stops worker flag */
     if (g_session_end_cb) g_session_end_cb(fake_mod, HF_EVENT_SESSION_END, NULL);

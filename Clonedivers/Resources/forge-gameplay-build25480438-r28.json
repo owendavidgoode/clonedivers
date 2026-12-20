@@ -107,9 +107,9 @@
       "Name": "Chaos Invasions",
       "Version": "0.5.101",
       "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/chaos-invasions-0.5.101.zip",
-      "Bytes": 331498,
-      "Sha256": "c8f7e7102c51d9f0540592abb18a352d49e0c44cd853a9a2eca56d2fd5ee2cb1",
-      "ContentHash": "f476c0d8aa1c01b658e5fecf6142a4f2eff1e3dcf86752f5fbedcd66d285abd8",
+      "Bytes": 332101,
+      "Sha256": "28628a34f5408a1d56edc532265475b1ad32a57386fa6895b4e3d77ad8cfd690",
+      "ContentHash": "7082ed38c7027c9199456e6d6de61c612f8690e3e78f9ef5d6612fca8827629b",
       "Source": "Enforce D11 and D12 active walking-enemy density floor on sparse maps and stabilize sortie beacon columns (0.5.101, gameplay true)",
       "Optional": true
     },
@@ -158,9 +158,9 @@
       "Name": "Heavy SEAF Presence Everywhere",
       "Version": "1.2.0-clonedivers.43",
       "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.43.zip",
-      "Bytes": 214115,
-      "Sha256": "3b89f128100a087379f31d4bd68f1122f64d2d5ce20fe36b0fc091407fd11c93",
-      "ContentHash": "bf75cb59d51dd3f64400630b5951e24efec3cc689ea5f3495842700d6f19cc38",
+      "Bytes": 214110,
+      "Sha256": "598574e01cd774233edde3e62161666a371dec6ac1cd7538adc4326296fcb59e",
+      "ContentHash": "d1f04e89c1fd0611df8600805fd9df74476d2420bd77b52248aa02dbb6d60218",
       "Source": "Honor seafWaveCeiling up to 96, retire distant out-of-sight stragglers near cap and add outer-ring mesa LZ fallback (1.2.0-clonedivers.43, gameplay true)"
     },
     {
@@ -198,9 +198,9 @@
       "Name": "Doubled Stratagems",
       "Version": "0.2.1",
       "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/doubled-stratagems-0.2.1.zip",
-      "Bytes": 43709,
-      "Sha256": "9cff953766bad8e6a8a64697e6af937a470b1b40f65ae90908721f5496060721",
-      "ContentHash": "080dec638653dd16d7bfbc368de26ac88cd673c2209f8569f95b738dc9f28fe5",
+      "Bytes": 43542,
+      "Sha256": "b9c6c5d2e313cf651105d74461593388defbb094f3fa281eb6561742d1f214e7",
+      "ContentHash": "b8dc94dff86aee4e972c9579032460ff2bbcc61bd2187706b270bf785fd98a41",
       "Source": "Choose up to nine unique stratagems in a 5+4 D11 and D12 Drop Prep grid with a vertical mission HUD (0.2.1, gameplay true)",
       "Optional": true
     }
