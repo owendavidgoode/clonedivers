@@ -2,8 +2,8 @@
   "format": 1,
   "id": "clonedivers.starwars-localization",
   "name": "Star Wars Localization Bridge",
-  "version": "0.2.24",
-  "description": "Names the four Imperial combat walkers AT-ST. Restores EmpireDivers and Clonedivers US English TEXT overrides across 14 US tables, preserves Forge Credits labels, adds curated vanilla HD2 counterpart references, names the mission Hellbomb in both packs Overloaded Gonk Droid, and converts EmpireDivers DSS strings to DS-1 Death Star. Suppresses the recruitment caption only with a verified matching replacement film. Replaces vanilla battlefield captions with Republic and Imperial dialogue. Aligns Clones extraction abort and departure captions with verified native pilot routes.",
+  "version": "0.2.25",
+  "description": "Restores 14 US English TEXT tables for EmpireDivers and Clonedivers. Distinguishes four AT-ST and AT-TE walker variants, updates Armory gear, stratagems and Warbonds with original item references, and localizes fleet orders, pilots and HoloNet captions. Preserves Forge Credits and suppresses recruitment narration only for a verified replacement film.",
   "gameplay": false,
   "coop": "per-player",
   "code": { "dll": "starwars_localization.dll", "sdk": 20, "game": "25480438" }

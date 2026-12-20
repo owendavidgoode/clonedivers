@@ -42,7 +42,8 @@ static unsigned SwLocNativePilotRoutes(const SwPatchCandidate* list, int count) 
     return found == 3u ? mask : 0u;
 }
 
-/* Preserve timestamps, punctuation and surrounding subtitle text exactly. */
+/* The native pilot take uses a short call sign. Keep Republic names and
+ * preserve timestamps, punctuation and surrounding subtitle text exactly. */
 static int SwLocPilotLine(const char* text, const char* timing, char* dest, size_t capacity) {
     if (!text || strncmp(text, timing, strlen(timing)) != 0) return 0;
     const char* actors = strstr(text, "Clone Troopers");
@@ -53,12 +54,12 @@ static int SwLocPilotLine(const char* text, const char* timing, char* dest, size
     size_t written = 0;
     for (const char* p = text; *p;) {
         if (p == actors) {
-            memcpy(dest+written, "Helldivers", 10);
-            written += 10;
+            memcpy(dest+written, "Troopers", 8);
+            written += 8;
             p += 14;
         } else if (p == ship) {
-            memcpy(dest+written, "Pelican 1", 9);
-            written += 9;
+            memcpy(dest+written, "LAAT One", 8);
+            written += 8;
             p += 6;
         } else {
             dest[written++] = *p++;
@@ -71,7 +72,7 @@ static int SwLocPilotLine(const char* text, const char* timing, char* dest, size
 static const char* SwLocPilotWarning(unsigned mask, const char* source) {
     if (!(mask & SW_LOC_DEPARTURE) || !source ||
         strcmp(source, "{0.00->3.34}LAAT-1 preparing to depart. Shuttle launch in 20 seconds.")) return NULL;
-    return "{0.00->3.34}Pelican 1 preparing to depart. Shuttle launch in 20 seconds.";
+    return "{0.00->3.34}LAAT One preparing to depart. Shuttle launch in 20 seconds.";
 }
 
 static int SwLocApplyPilotCaptions(const SwPatchCandidate* list, int count,
@@ -103,7 +104,7 @@ static int SwLocApplyPilotCaptions(const SwPatchCandidate* list, int count,
     }
     if (!used) return 0;
     uint32_t applied = 0;
-    int rc = SwLocMergeOverrides(captions, used, base, bases, 0, table, &applied, &report->preserved_forge_credits);
+    int rc = SwLocMergeOverrides(SW_LOC_MODE_CLONES, captions, used, base, bases, 0, table, &applied, &report->preserved_forge_credits);
     if (!rc) report->curated_applied += applied;
     return rc;
 }

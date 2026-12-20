@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the shipped Chaos 0.5.101 Lua bridge with the standalone LuaJIT DLL (zero game launch)."""
+"""Exercise the shipped Chaos 0.5.102 Lua bridge with the standalone LuaJIT DLL (zero game launch)."""
 from __future__ import annotations
 
 import ctypes
@@ -936,7 +936,7 @@ return checks
     proof = {
         'passed': True,
         'checks': count,
-        'version': '0.5.101',
+        'version': '0.5.102',
         'runtime': str(DLL),
         'runtime_sha256': hashlib.sha256(DLL.read_bytes()).hexdigest(),
         'source_sha256': hashlib.sha256(source.encode()).hexdigest(),
@@ -944,7 +944,7 @@ return checks
         'game_launched': False,
     }
     (out_dir / 'menu-tests.json').write_text(json.dumps(proof, indent=2) + '\n', encoding='utf-8')
-    print(f'PASS {count} LuaJIT menu checks (0.5.101); mocked IO; no game launch')
+    print(f'PASS {count} LuaJIT menu checks (0.5.102); mocked IO; no game launch')
     return 0
 
 

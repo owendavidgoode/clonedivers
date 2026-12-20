@@ -1,7 +1,5 @@
-/* Star Wars Localization Bridge (0.2.0) — Stingray 0xF0000011 + TEXT (0x0d972bab10b40fd3)
- * multi-table US English archive parser, ForgeCredits-preserving diff table, and curated
- * v2.3 Clonedivers / EmpireDivers overrides (100% vanilla HD2 references, Overloaded Gonk Droid,
- * and EmpireDivers DS-1 Death Star).
+/* Star Wars Localization Bridge — Stingray 0xF0000011 + TEXT (0x0d972bab10b40fd3)
+ * US English archive parser, Forge Credits protection and per-mode overrides.
  * Pure C11 + Win32 FindFirstFileA. */
 #ifndef SW_LOC_TABLE_H
 #define SW_LOC_TABLE_H
@@ -166,7 +164,7 @@ static inline int SwLocParseBlobIntoView(uint64_t name_hash, uint8_t* blob, uint
     for (uint32_t i = 0; i < count; i++) {
         if (i > 0 && keys[i] < keys[i - 1]) sorted = 0;
         uint32_t off = offsets[i];
-        if (off >= main_size) return -1;
+        if ((uint64_t)off < table_end || off >= main_size) return -1;
         const uint8_t* nul = (const uint8_t*)memchr(blob + off, 0, main_size - off);
         if (nul == NULL) return -1;
     }
@@ -236,8 +234,9 @@ static inline int SwLocReadNamedTextFromPatch(const char* patch_path, uint64_t t
         return 0;
     }
 
+    uint64_t data_min = dir_off + dir_bytes;
     if (main_size < 16u || main_size > SW_LOC_MAX_TEXT_BYTES ||
-        main_off > file_size || (uint64_t)main_size > file_size - main_off) {
+        main_off < data_min || main_off > file_size || (uint64_t)main_size > file_size - main_off) {
         fclose(fp);
         return -1;
     }
@@ -330,11 +329,12 @@ static inline int SwLocReadAllUsTextsFromPatch(const char* patch_path, SwRawText
     SwRawTextView* views = (SwRawTextView*)calloc(SW_LOC_MAX_US_TABLES, sizeof(SwRawTextView));
     if (views == NULL) { free(locs); fclose(fp); return -1; }
 
+    uint64_t data_min = dir_off + dir_bytes;
     uint32_t kept = 0;
     for (uint32_t i = 0; i < n_locs; i++) {
         uint64_t m_off = locs[i].main_off;
         uint32_t m_sz = locs[i].main_size;
-        if (m_sz < 16u || m_sz > SW_LOC_MAX_TEXT_BYTES || m_off > file_size || (uint64_t)m_sz > file_size - m_off) {
+        if (m_sz < 16u || m_sz > SW_LOC_MAX_TEXT_BYTES || m_off < data_min || m_off > file_size || (uint64_t)m_sz > file_size - m_off) {
             for (uint32_t k = 0; k < kept; k++) SwLocFreeView(&views[k]);
             free(views);
             free(locs);
@@ -475,13 +475,49 @@ static inline int SwLocIsProtectedAcrossBases(uint32_t id, const SwRawTextView* 
     return 0;
 }
 
-/* Deterministic O(N + M) sorted two-pointer merge of mode-specific curated v2.3 overrides onto an existing
+/* Resolves curated text against protected Forge Credits / WARBOND LOCKED baseline views.
+ *  - SW_LOC_WARBOND_LOCKED_ID and pure Forge Credits currency strings return NULL (protected).
+ *  - Mixed Shock Trooper store prose (0xA37CF22C) in Forge Credits overlays that leaks stock
+ *    S.E.A.F. / Helldrop wording is replaced with mode-specific Star Wars copy that preserves
+ *    the "Forge Credits" currency term, without injecting "Forge Credits" on non-FC installs. */
+static inline const char* SwLocResolveProtectedCurated(
+    SwLocMode mode,
+    uint32_t id,
+    const char* ctxt,
+    const SwRawTextView* bases,
+    uint32_t base_count)
+{
+    if (id == SW_LOC_WARBOND_LOCKED_ID) return NULL;
+    if (!SwLocIsProtectedAcrossBases(id, bases, base_count)) return ctxt;
+    if (ctxt != NULL && SwLocContainsCI(ctxt, "forge credit")) return ctxt;
+    if (id == 0xA37CF22Cu && bases != NULL) {
+        const char* bstr = SwLocRawLookupAcrossViews(bases, base_count, id);
+        if (bstr != NULL && SwLocContainsCI(bstr, "forge credit") &&
+            (SwLocContainsCI(bstr, "s.e.a.f") || SwLocContainsCI(bstr, "seaf") || SwLocContainsCI(bstr, "helldrop"))) {
+            if (mode == SW_LOC_MODE_EMPIRE) {
+                return "Lead the assault with the Imperial Shock Trooper pack.\n\n"
+                       "For a handful of Forge Credits, equip impact detonators that burst on contact and a portable heavy repeating blaster to pin down the next wave.\n\n"
+                       "Requisition includes:\nV-16 Impact Detonators\nHeavy Repeating Blaster Stratagem\nShock Trooper Armor\nCombat Stimulants (Replaces Shock Trooper Pack)";
+            }
+            if (mode == SW_LOC_MODE_CLONES) {
+                return "Lead the assault with the Republic Shock Trooper pack.\n\n"
+                       "For a handful of Forge Credits, equip impact detonators that burst on contact and a portable heavy repeater to pin down the next wave.\n\n"
+                       "Requisition includes:\nCT-16 Impact Detonators\nHeavy Repeater Stratagem\nShock Trooper Armor\nCombat Stimulants (Replaces Shock Trooper Pack)";
+            }
+        }
+    }
+    return NULL;
+}
+
+/* Deterministic O(N + M) sorted two-pointer merge of mode-specific curated overrides onto an existing
  * sorted SwLocTable (or empty SwLocTable when the Star Wars pack is already topmost).
  *  - Curated overrides win over pack entries on equal ID.
- *  - Protected Forge Credits & WARBOND LOCKED IDs across `protected_bases` are NEVER overridden.
+ *  - Protected Forge Credits & WARBOND LOCKED IDs across `protected_bases` are NEVER overridden unless
+ *    resolved to a Forge-Credits-preserving replacement for mixed stock faction prose.
  *  - When `skip_if_equal_in_bases` != 0 (unclobbered pack already topmost), curated entries already byte-identical
  *    to the topmost pack's text are omitted so no redundant overrides are held. */
 static inline int SwLocMergeOverrides(
+    SwLocMode mode,
     const SwCuratedOverride* curated, uint32_t curated_count,
     const SwRawTextView* protected_bases,
     uint32_t protected_base_count,
@@ -506,16 +542,17 @@ static inline int SwLocMergeOverrides(
             a++;
         } else if (a >= io_tbl->count || curated[b].id < io_tbl->entries[a].id) {
             uint32_t cid = curated[b].id;
-            const char* ctxt = curated[b].text;
-            if (SwLocIsProtectedAcrossBases(cid, protected_bases, protected_base_count)) {
+            const char* resolved = SwLocResolveProtectedCurated(
+                mode, cid, curated[b].text, protected_bases, protected_base_count);
+            if (resolved == NULL) {
                 if (io_preserved_fc != NULL) (*io_preserved_fc)++;
             } else {
                 const char* existing = skip_if_equal_in_bases
                     ? SwLocRawLookupAcrossViews(protected_bases, protected_base_count, cid)
                     : NULL;
-                if (existing == NULL || strcmp(existing, ctxt) != 0) {
+                if (existing == NULL || strcmp(existing, resolved) != 0) {
                     merged_count++;
-                    merged_pool += strlen(ctxt) + 1u;
+                    merged_pool += strlen(resolved) + 1u;
                     applied++;
                 }
             }
@@ -523,12 +560,13 @@ static inline int SwLocMergeOverrides(
         } else {
             /* Equal ID in both io_tbl and curated: curated override wins unless protected. */
             uint32_t cid = curated[b].id;
-            const char* ctxt = curated[b].text;
-            if (SwLocIsProtectedAcrossBases(cid, protected_bases, protected_base_count)) {
+            const char* resolved = SwLocResolveProtectedCurated(
+                mode, cid, curated[b].text, protected_bases, protected_base_count);
+            if (resolved == NULL) {
                 if (io_preserved_fc != NULL) (*io_preserved_fc)++;
             } else {
                 merged_count++;
-                merged_pool += strlen(ctxt) + 1u;
+                merged_pool += strlen(resolved) + 1u;
                 applied++;
             }
             a++;
@@ -569,14 +607,15 @@ static inline int SwLocMergeOverrides(
             a++;
         } else if (a >= io_tbl->count || curated[b].id < io_tbl->entries[a].id) {
             uint32_t cid = curated[b].id;
-            const char* ctxt = curated[b].text;
-            if (!SwLocIsProtectedAcrossBases(cid, protected_bases, protected_base_count)) {
+            const char* resolved = SwLocResolveProtectedCurated(
+                mode, cid, curated[b].text, protected_bases, protected_base_count);
+            if (resolved != NULL) {
                 const char* existing = skip_if_equal_in_bases
                     ? SwLocRawLookupAcrossViews(protected_bases, protected_base_count, cid)
                     : NULL;
-                if (existing == NULL || strcmp(existing, ctxt) != 0) {
-                    size_t len = strlen(ctxt) + 1u;
-                    memcpy(new_pool + pos, ctxt, len);
+                if (existing == NULL || strcmp(existing, resolved) != 0) {
+                    size_t len = strlen(resolved) + 1u;
+                    memcpy(new_pool + pos, resolved, len);
                     new_entries[out_idx].id = cid;
                     new_entries[out_idx].text = new_pool + pos;
                     out_idx++;
@@ -586,10 +625,11 @@ static inline int SwLocMergeOverrides(
             b++;
         } else {
             uint32_t cid = curated[b].id;
-            const char* ctxt = curated[b].text;
-            if (!SwLocIsProtectedAcrossBases(cid, protected_bases, protected_base_count)) {
-                size_t len = strlen(ctxt) + 1u;
-                memcpy(new_pool + pos, ctxt, len);
+            const char* resolved = SwLocResolveProtectedCurated(
+                mode, cid, curated[b].text, protected_bases, protected_base_count);
+            if (resolved != NULL) {
+                size_t len = strlen(resolved) + 1u;
+                memcpy(new_pool + pos, resolved, len);
                 new_entries[out_idx].id = cid;
                 new_entries[out_idx].text = new_pool + pos;
                 out_idx++;
@@ -620,7 +660,7 @@ static inline int SwLocApplyCuratedOverrides(
 {
     const SwCuratedOverride* curated = NULL;
     uint32_t count = SwLocGetCuratedSpan(mode, &curated);
-    return SwLocMergeOverrides(curated, count, protected_bases, protected_base_count,
+    return SwLocMergeOverrides(mode, curated, count, protected_bases, protected_base_count,
                                skip_if_equal_in_bases, io_tbl, out_curated_applied, io_preserved_fc);
 }
 
@@ -807,7 +847,7 @@ static inline int SwLocTiedText(const SwPatchCandidate* list, int pos, const uin
 }
 
 /* Scans <data_dir>\9ba626afa44a3aa3.patch_*, restores multi-table diff if ForgeCredits clobbered pack US TEXTs,
- * and merges curated v2.3 Clones/Empire overrides in both clobbered and unclobbered Star Wars pack configurations. */
+ * and merges curated Clones/Empire overrides in both clobbered and unclobbered Star Wars pack configurations. */
 static inline int SwLocLoadFromDataDir(const char* data_dir, SwLocTable* out, SwLocLoadReport* report) {
     memset(out, 0, sizeof *out);
     memset(report, 0, sizeof *report);
@@ -934,9 +974,10 @@ static inline int SwLocLoadFromDataDir(const char* data_dir, SwLocTable* out, Sw
     }
 
     /* Topmost US TEXT patch is ForgeCredits. For each US TEXT resource in base_set, find highest non-ForgeCredits
-     * patch beneath it carrying the same name_hash so all 14 US TEXT tables are restored seamlessly! */
-    SwRawTextView* matched_packs = (SwRawTextView*)calloc(base_set.count, sizeof(SwRawTextView));
-    SwRawTextView* matched_bases = (SwRawTextView*)calloc(base_set.count, sizeof(SwRawTextView));
+     * patch beneath it carrying the same name_hash so all 14 US TEXT tables are restored seamlessly!
+     * Allocate +1 slot in case an intermediate ForgeCredits subtitle layer sits beneath a sparse UI-only top patch. */
+    SwRawTextView* matched_packs = (SwRawTextView*)calloc((size_t)base_set.count + 1u, sizeof(SwRawTextView));
+    SwRawTextView* matched_bases = (SwRawTextView*)calloc((size_t)base_set.count + 1u, sizeof(SwRawTextView));
     if (matched_packs == NULL || matched_bases == NULL) {
         free(matched_packs);
         free(matched_bases);
@@ -1000,16 +1041,101 @@ static inline int SwLocLoadFromDataDir(const char* data_dir, SwLocTable* out, Sw
     report->pack_string_count = total_pack_strings;
     report->mode = SwLocDetectModeFromViews(matched_packs, matched_pairs);
 
-    int build_rc = SwLocBuildMultiDiffWithProtectedBases(
-        matched_packs, matched_bases, matched_pairs, base_set.views, base_set.count, out, &report->preserved_forge_credits);
+    /* A partial forge-credits overlay (e.g. patch_69 overriding only UI tables) omits the
+     * 7,300-string subtitle table 0x1C978E745545D8AE, so matched_packs will not carry it.
+     * Resolve any intermediate ForgeCredits subtitle view (top_fc_sub) and winning pack
+     * subtitle view (extra_sub) BEFORE building the diff and curated overrides so every
+     * protection pass shields intermediate ForgeCredits subtitles (pilot and non-pilot alike). */
+    const uint64_t sub_nh = 0x1C978E745545D8AEULL;
+    int has_sub_pack = 0;
+    for (uint32_t m = 0; m < matched_pairs; ++m) {
+        if (matched_packs[m].name_hash == sub_nh) {
+            has_sub_pack = 1;
+            break;
+        }
+    }
+
+    SwRawTextView extra_sub;
+    SwRawTextView top_fc_sub;
+    memset(&extra_sub, 0, sizeof extra_sub);
+    memset(&top_fc_sub, 0, sizeof top_fc_sub);
+    int have_extra_sub = 0;
+    int have_top_fc_sub = 0;
+    int build_rc = 0;
+
+    if (!has_sub_pack && report->mode != SW_LOC_MODE_NONE) {
+        for (int i = base_pos - 1; i >= 0; --i) {
+            SwRawTextView cand;
+            memset(&cand, 0, sizeof cand);
+            int rc = SwLocReadNamedTextFromPatch(list[i].path, sub_nh, &cand);
+            if (rc == 1 && SwLocTiedText(list, i, &sub_nh)) {
+                SwLocFreeView(&cand);
+                rc = -1;
+            }
+            if (rc < 0) {
+                build_rc = -1;
+                break;
+            }
+            if (rc == 1) {
+                if (!SwLocViewHasForgeCredits(&cand)) {
+                    extra_sub = cand;
+                    have_extra_sub = 1;
+                    break;
+                }
+                if (!have_top_fc_sub) {
+                    top_fc_sub = cand;
+                    have_top_fc_sub = 1;
+                } else {
+                    SwLocFreeView(&cand);
+                }
+            }
+        }
+    }
+
+    SwRawTextView protected_bases[SW_LOC_MAX_US_TABLES + 1];
+    uint32_t protected_base_count = base_set.count;
+    for (uint32_t b = 0; b < base_set.count; ++b) protected_bases[b] = base_set.views[b];
+    if (have_top_fc_sub) {
+        protected_bases[protected_base_count++] = top_fc_sub;
+        if (build_rc == 0 && have_extra_sub) {
+            /* Stingray serves intermediate top_fc_sub over extra_sub when sparse base_set omits sub_nh.
+             * Include (extra_sub, top_fc_sub) in the multi-diff so pack-only localized subtitles are
+             * restored too; transfer single cleanup ownership of extra_sub to matched_packs[]. */
+            matched_packs[matched_pairs] = extra_sub;
+            matched_bases[matched_pairs] = top_fc_sub;
+            matched_pairs++;
+            report->pack_string_count += extra_sub.count;
+            has_sub_pack = 1;
+            have_extra_sub = 0;
+        }
+    }
+
+    if (build_rc == 0) {
+        build_rc = SwLocBuildMultiDiffWithProtectedBases(
+            matched_packs, matched_bases, matched_pairs,
+            protected_bases, protected_base_count, out, &report->preserved_forge_credits);
+    }
 
     if (build_rc == 0 && report->mode != SW_LOC_MODE_NONE) {
         build_rc = SwLocApplyCuratedOverrides(
-            report->mode, base_set.views, base_set.count, 0, out, &report->curated_applied, &report->preserved_forge_credits);
-        if (build_rc == 0) build_rc = SwLocApplyPilotCaptions(
-            list, count, matched_packs, matched_pairs, base_set.views, base_set.count, out, report);
+            report->mode, protected_bases, protected_base_count, 0,
+            out, &report->curated_applied, &report->preserved_forge_credits);
+        if (build_rc == 0) {
+            if (has_sub_pack || report->mode != SW_LOC_MODE_CLONES) {
+                build_rc = SwLocApplyPilotCaptions(
+                    list, count, matched_packs, matched_pairs,
+                    protected_bases, protected_base_count, out, report);
+            } else if (have_extra_sub) {
+                build_rc = SwLocApplyPilotCaptions(
+                    list, count, &extra_sub, 1u,
+                    protected_bases, protected_base_count, out, report);
+            }
+        }
         if (build_rc == 0) SwLocGuardNarration(list, count, out, report);
     }
+
+    if (have_extra_sub) SwLocFreeView(&extra_sub);
+    if (have_top_fc_sub) SwLocFreeView(&top_fc_sub);
 
     for (uint32_t m = 0; m < matched_pairs; m++) {
         SwLocFreeView(&matched_packs[m]);

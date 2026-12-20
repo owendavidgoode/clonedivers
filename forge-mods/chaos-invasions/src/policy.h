@@ -1,12 +1,13 @@
-/* Chaos Invasions 0.5.101 policy, native pins, geometry/cap/map guards, co-op sync packets, and faction helpers.
+/* Chaos Invasions 0.5.102 policy, native pins, geometry/cap/map guards, co-op sync packets, and faction helpers.
  * Pure C helpers have no engine dependencies and are directly unit-tested offline. */
 #ifndef CHAOS_POLICY_H
 #define CHAOS_POLICY_H
 
-#define CHAOS_MOD_VERSION "0.5.101"
+#define CHAOS_MOD_VERSION "0.5.102"
 #define CHAOS_HAS_CLONE_WARS_D12_RATIO 1
 #define CHAOS_D12_CW_FOREIGN_DIVISOR 2
 #define CHAOS_D12_CW_FOREIGN_FLOOR 74
+#define CHAOS_D12_CW_FOREIGN_CEILING 110
 #define CHAOS_D12_CW_WALKING_SOFT_CEIL 460
 #define CHAOS_D12_CW_NATIVE_STARVATION_FLOOR 150
 #define CHAOS_D12_CW_NATIVE_REINFORCE_BATCH 12
@@ -151,6 +152,13 @@ static int ChaosDue(ChaosClock* s, const ChaosConfig* c, double dt, int active)
     return 1;
 }
 
+static inline void ChaosScheduleWaveRetry(ChaosClock* s, int is_wave_timer, int faction)
+{
+    if (!s || !is_wave_timer || faction == 2 || !isfinite(s->age)) return;
+    double retry_at = s->age + 2.0;
+    if (s->next > retry_at) s->next = retry_at;
+}
+
 /* Tech-level bands affect relative weighting. One event per cooldown, never a burst. */
 static int ChaosWeight(const ChaosConfig* c, int type, int difficulty)
 {
@@ -217,6 +225,7 @@ static inline int ChaosChoosePopulationTargetFair(int native, const int live[3],
 #define CHAOS_EXTRACTION_PELICAN UINT64_C(0xEF3A4136B21592CB)
 #define CHAOS_COMBAT_RADIUS_M 260.0f
 #define CHAOS_COMBAT_EM_RESERVE 2400u
+#define CHAOS_COMBAT_RETRY_S 2
 static inline int ChaosCombatFloor(int difficulty)
 {
     return difficulty == 12 ? 132 : difficulty == 11 ? 72 : 0;
@@ -254,6 +263,63 @@ static inline int ChaosCombatRoom(int difficulty, double age, uint32_t free_slot
     }
     return ChaosCombatRoomFor(difficulty, age, free_slots, hostiles, deferred,
                               1u, due > UINT32_MAX ? UINT32_MAX : (uint32_t)due);
+}
+
+/* This is a brake on new offers, never an entitlement or a reason to
+ * cancel a booked passenger. Count promises against their own faction.
+ * Only confirmed local opponents can support a larger foreign cohort. */
+static inline int ChaosCombatLaneRoom(int tier, int native, int f, const int active[3],
+                                      const int deferred[3], int room)
+{
+    int floor = ChaosCombatFloor(tier);
+    if (!floor || (unsigned)native >= 3u || (unsigned)f >= 3u ||
+        !active || !deferred || room <= 0) return 0;
+    int64_t others = 0;
+    for (int i = 0; i < 3; ++i) {
+        if (active[i] < 0 || deferred[i] < 0) return 0;
+        if (i != f) others += active[i];
+    }
+    if (f == native) return room;
+    /* 11 foreign per 9 others gives 55% after the offer. Sparse fronts
+     * can start at a quarter floor, then sustain two per other fighter
+     * up to 40% of the floor when the normal share would allow less. */
+    int64_t limit = 11 * others / 9;
+    int64_t sparse = 2 * others;
+    if (sparse < floor / 4) sparse = floor / 4;
+    if (sparse > floor * 2 / 5) sparse = floor * 2 / 5;
+    if (limit < sparse) limit = sparse;
+    int64_t left = limit - active[f] - deferred[f];
+    return left <= 0 ? 0 : left < room ? (int)left : room;
+}
+
+static inline int ChaosForeignRoom(int possible, int deferred, int room)
+{
+    if (possible < 0 || deferred < 0 || room <= 0) return 0;
+    int64_t left = (int64_t)CHAOS_D12_CW_FOREIGN_CEILING - possible - deferred;
+    return left <= 0 ? 0 : left < room ? (int)left : room;
+}
+
+/* Keep the entire liability window. Spread two same-faction hulls
+ * and three shared hulls over that window, one per launch. */
+static inline int ChaosCarrierWaiting(double now, double last, double global)
+{
+    /* Give the other faction a first approach after a dry spell. With
+     * a 13 s descent, a full 20 s wait can push first contact past 90 s. */
+    double gap = last == -1000.0 ? CHAOS_DIEGETIC_DRY_SPELL_S :
+        CHAOS_D12_CARGO_WINDOW_TTL_S / CHAOS_D12_MAX_GLOBAL_CARGO_SHIPS;
+    return (last >= 0.0 && now - last < CHAOS_D12_CARGO_WINDOW_TTL_S / 2.0) ||
+           (global >= 0.0 && now - global < gap);
+}
+
+/* On a sparse D11 front, avoid adding a full timer wave on top of
+ * relief already in transit. Keep the ordinary rotation with more than
+ * a quarter floor of opposition beyond our own commitments. */
+static inline int ChaosTierSurplus(int tier, const int active[3], int committed, int incoming, int squad)
+{
+    if (tier != 11 || !active || incoming < 0 || incoming > committed || squad <= 0) return 0;
+    int floor = ChaosCombatFloor(11);
+    int64_t local = (int64_t)active[0] + active[1] + active[2] + incoming;
+    return local - committed <= floor / 4 && local + squad > floor;
 }
 
 /* A small D11 top-up must not replace a full wave due shortly. Keep
@@ -352,7 +418,7 @@ static inline int ChaosD12CloneWarsRatioRoomTier(int scaled, int native, const i
             if ((known[native] > 0 || deferred[native] > 0) && cw < floor_foreign) {
                 cw = floor_foreign;
             }
-            if (cw > 110) cw = 110;
+            if (cw > CHAOS_D12_CW_FOREIGN_CEILING) cw = CHAOS_D12_CW_FOREIGN_CEILING;
             target = cw;
         } else {
             target = known[native] / 3;

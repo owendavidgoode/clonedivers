@@ -120,16 +120,22 @@ static int SwLocMovieInPatch(const char* path, SwLocMode mode) {
 static void SwLocGuardNarration(const SwPatchCandidate* list, int count, SwLocTable* table,
                                 SwLocLoadReport* report) {
     for (uint32_t k = 0; k < table->count; ++k) {
-        if (table->entries[k].id != SW_LOC_INTRO_ID || table->entries[k].text[0] != 0) continue;
+        if (table->entries[k].id != SW_LOC_INTRO_ID) continue;
         for (int i = count-1; i >= 0; --i) {
             int rc = SwLocMovieInPatch(list[i].path, report->mode);
+            if (rc == 0) continue;
             if (rc == 1 && (i == 0 || list[i].index != list[i-1].index) &&
-                (i + 1 == count || list[i].index != list[i+1].index)) return;
-            if (rc != 0) break;
+                (i + 1 == count || list[i].index != list[i+1].index)) {
+                table->entries[k].text = "";
+            } else {
+                /* Leave an unknown, unreadable or tied movie to its own provider. */
+                memmove(table->entries+k, table->entries+k+1, (table->count-k-1)*sizeof *table->entries);
+                --table->count;
+                if (report->curated_applied) --report->curated_applied;
+            }
+            return;
         }
-        memmove(table->entries+k, table->entries+k+1, (table->count-k-1)*sizeof *table->entries);
-        --table->count;
-        if (report->curated_applied) --report->curated_applied;
+        /* With the original film, retain the localized timed narration. */
         return;
     }
 }
