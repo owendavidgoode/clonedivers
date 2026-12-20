@@ -118,7 +118,7 @@ static void InitMockGraph(MockSceneGraph* graph, uint32_t nodes)
 {
     graph->node_count = nodes;
     graph->dirty_words = (uintptr_t)graph->dirty_storage;
-    graph->dirty_num_bits = nodes + 1;
+    graph->dirty_num_bits = (nodes + 32u) & ~31u; /* +0x09EB1D DirtyBitArray::resize word-rounded capacity */
 }
 
 typedef struct MockCamera {
@@ -242,10 +242,15 @@ static char g_log_history[16][512];
 static uint32_t g_log_count = 0;
 static char g_last_status[256];
 
+static uintptr_t g_fail_hf_read_addr_a = 0u;
+static uintptr_t g_fail_hf_read_addr_b = 0u;
+
 static int MockHfRead(uintptr_t addr, void* buf, size_t sz)
 {
     g_hf_read_calls++;
     if (addr < 0x10000u || buf == NULL) return 1;
+    if ((g_fail_hf_read_addr_a && addr == g_fail_hf_read_addr_a) ||
+        (g_fail_hf_read_addr_b && addr == g_fail_hf_read_addr_b)) return 1;
     memcpy(buf, (const void*)addr, sz);
     return 0;
 }
@@ -360,7 +365,7 @@ static void MockSetLocalPose(uint32_t ref, int32_t node, const float pose[16])
 {
     MockUnit* unit = (MockUnit*)MockLookupUnit(ref);
     if (!unit || (uint32_t)node >= unit->graph.node_count || !unit->graph.dirty_words ||
-        unit->graph.dirty_num_bits <= (uint32_t)node + 1u || pose == NULL || !isfinite(pose[0]) ||
+        (unit->graph.dirty_num_bits >> 5) <= (((uint32_t)node + 1u) >> 5) || pose == NULL || !isfinite(pose[0]) ||
         (pose[0] == 0.0f && pose[1] == 0.0f && pose[2] == 0.0f)) {
         InterlockedIncrement(&g_invalid_pose_calls);
         return;
@@ -2861,12 +2866,15 @@ static void test_local_pose_write_spans(void)
     TEST_CHECK(VirtualFree(pages, page, MEM_DECOMMIT) && !CanWriteMockPose(ship, 0), "reject uncommitted words");
     TEST_CHECK(VirtualFree(pages, 0, MEM_RELEASE), "release test pages");
     ship->graph.dirty_words = (uintptr_t)ship->graph.dirty_storage;
-    ship->graph.dirty_num_bits = ECP_LAMBDA_NODES;
-    TEST_CHECK(CanWriteMockPose(ship, ECP_LAMBDA_PORT) && !CanWriteMockPose(ship, ECP_LAMBDA_STBD),
-               "bit count must strictly exceed node plus one");
+    ship->graph.dirty_storage[4] = 0xDEADBEEFu;
+    ship->graph.dirty_num_bits = 140u; /* 4 words (128 bits): valid for node 126, insufficient for wing nodes 137/138! */
+    TEST_CHECK(CanWriteMockPose(ship, 126) && !CanWriteMockPose(ship, ECP_LAMBDA_PORT) && !CanWriteMockPose(ship, ECP_LAMBDA_STBD),
+               "W1-R6-01: word-granular (dirty.num_bits >> 5) > ((node + 1) >> 5) rejects 140-bit 4-word bitset for node 137/138");
     LambdaFrame(0, 0, 36, 10);
-    TEST_CHECK(!g_wing_calls && !g_update_unit_calls && !g_invalid_pose_calls, "no partial pair for a short bitset");
-    ship->graph.dirty_num_bits++;
+    TEST_CHECK(!g_wing_calls && !g_update_unit_calls && !g_invalid_pose_calls && ship->graph.dirty_storage[4] == 0xDEADBEEFu,
+               "W1-R6-01: 140-bit short bitset makes zero wing calls and leaves adjacent word 4 canary untouched");
+    ship->graph.dirty_storage[4] = 0u;
+    ship->graph.dirty_num_bits = 160u; /* (139 + 32) & ~31 = 160 (5 words) */
     LambdaFrame(0, 0, 36, 10);
     TEST_CHECK(g_wing_calls == 2 && g_update_unit_calls == 1 && ship->graph.dirty_storage[0] == 1 &&
                ship->graph.dirty_storage[4] == ((1u << 10) | (1u << 11)), "both hinges mark bits 0, 138 and 139");
@@ -2894,6 +2902,29 @@ static void test_pose_write_revalidation(void)
     EcpStepDetour(NULL);
     TEST_CHECK(!g_rt.has_last_written && !g_rt.weapon_count && g_update_unit_calls == 3,
                "new engine poses cancel pending restores before retry");
+
+    /* W1-R6-06: Transient EcpRead failure on live pose buffers during deferred restore retains ownership
+     * and restores cleanly on the next readable frame. */
+    InitMockAtte(1, 1);
+    float orig_cam_base[16], orig_wep_base[16];
+    memcpy(orig_cam_base, g_cam_unit.local_poses[0], sizeof(orig_cam_base));
+    memcpy(orig_wep_base, g_weapons[0].local_poses[0], sizeof(orig_wep_base));
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_rt.has_last_written && g_rt.weapon_count == 1u, "camera and weapon converged");
+    g_fail_hf_read_addr_a = (uintptr_t)g_cam_unit.local_poses[0];
+    g_fail_hf_read_addr_b = (uintptr_t)g_weapons[0].local_poses[0];
+    InterlockedExchange(&g_userToggledOff, 1);
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_rt.has_last_written && g_rt.weapon_count == 1u &&
+               memcmp(orig_cam_base, g_cam_unit.local_poses[0], sizeof(orig_cam_base)) != 0 &&
+               memcmp(orig_wep_base, g_weapons[0].local_poses[0], sizeof(orig_wep_base)) != 0,
+               "W1-R6-06: transient EcpRead failure on live poses retains camera and weapon restore ownership");
+    g_fail_hf_read_addr_a = g_fail_hf_read_addr_b = 0u;
+    EcpStepDetour(NULL);
+    TEST_CHECK(!g_rt.has_last_written && !g_rt.weapon_count &&
+               !memcmp(orig_cam_base, g_cam_unit.local_poses[0], sizeof(orig_cam_base)) &&
+               !memcmp(orig_wep_base, g_weapons[0].local_poses[0], sizeof(orig_wep_base)),
+               "W1-R6-06: next readable frame completes deferred camera and weapon restores");
 
     for (int axis = 12; axis <= 14; ++axis) {
         ResetHarnessScene();

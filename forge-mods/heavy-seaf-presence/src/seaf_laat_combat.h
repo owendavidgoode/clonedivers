@@ -138,7 +138,7 @@ struct HeavyTrackedLaat {
     int untargeted_cleared;
     int ever_released_cargo;
     uint8_t launch_fx_spawned;
-    int impact_fx_spawned;
+    uint8_t impact_fx_stage;
     int manifest_resolved;
     unsigned manifest_cleared;
     int from_spawn_event;
@@ -203,6 +203,30 @@ struct HeavyLaatCrashPubTable {
     unsigned count;
     int host_mission_authorized;
 };
+
+// A transient read can retire a slot before the next EM sweep rediscovers its 1 HP hull.
+struct HeavyLaatLaunchFxEntry { uint32_t entity; uint64_t resource; };
+static HeavyLaatLaunchFxEntry g_laat_launch_fx_ring[16];
+static uint32_t g_laat_launch_fx_cursor;
+
+static bool HeavyLaatHasLaunchedFx(uint32_t eid, uint64_t res)
+{
+    for (const auto& entry : g_laat_launch_fx_ring)
+        if (entry.entity == eid && entry.resource == res) return true;
+    return false;
+}
+
+static void HeavyLaatRecordLaunchedFx(uint32_t eid, uint64_t res)
+{
+    g_laat_launch_fx_ring[g_laat_launch_fx_cursor] = {eid, res};
+    g_laat_launch_fx_cursor = (g_laat_launch_fx_cursor + 1u) % 16u;
+}
+
+static void HeavyLaatClearLaunchFx()
+{
+    memset(g_laat_launch_fx_ring, 0, sizeof g_laat_launch_fx_ring);
+    g_laat_launch_fx_cursor = 0;
+}
 
 static HeavyTrackedLaat g_tracked_laats[HEAVY_MAX_TRACKED_LAATS];
 static HeavyPendingFlagRestore g_laat_flag_restores[64u];
@@ -1342,19 +1366,7 @@ static int HeavyAutoPayload(int explosion,uint32_t entity,uint64_t resource,
 }
 static inline void HeavyLaatSpawnExplosion(uint32_t entity,uint64_t resource,uint32_t exp_type,const float pos[3])
 {(void)HeavyAutoPayload(1,entity,resource,exp_type,pos,NULL,"laat-hull-effect");}
-static inline void HeavyLaatSpawnCrashImpactExplosions(uintptr_t game, uint64_t epoch, uint32_t entity,
-                                                       uint64_t resource, const float pos[3])
-{
-    HeavyLaatSpawnExplosion(entity, resource, HF_EXPLOSION_GUNSHIP_BEHAVIOR, pos);
-    const uint32_t remaining[] = {HF_EXPLOSION_DROPSHIP_BEHAVIOR, HF_EXPLOSION_DROPSHIP_VEHICLE_CRASH};
-    for (uint32_t type : remaining) {
-        uint64_t live_res;
-        if (!HeavyFlightAuthority(epoch) ||
-            !HeavyVerifyLiveShootableLaat(game, entity, nullptr, &live_res, nullptr, nullptr, nullptr, nullptr) ||
-            live_res != resource) return;
-        HeavyLaatSpawnExplosion(entity, resource, type, pos);
-    }
-}
+
 /* A live combat transport alone is insufficient. A recycled ID can also
  * refer to a different transport, or switch to extraction during cleanup. */
 static inline bool HeavyLaatOwnsManifest(uintptr_t game, uintptr_t factory, uint32_t entity, uint64_t resource,
@@ -1686,7 +1698,7 @@ static bool HeavyLaatTraceCrash(uintptr_t game, uint64_t epoch, HeavyTrackedLaat
         float point[3];
         HeavyLaatCrashPosition(slot, t, point);
         const float hull = point[2];
-        point[2] = slot.ground_z;
+        point[2] = fmaxf(hull, slot.ground_z);
         const bool hit = HeavySurface(ray, point, ground);
         if (!HeavyFlightAuthority(epoch) || slot.entity != eid || slot.state != HEAVY_LAAT_SLOT_CRASHING) return -1;
         if (!hit) return 0;
@@ -1699,10 +1711,16 @@ static bool HeavyLaatTraceCrash(uintptr_t game, uint64_t epoch, HeavyTrackedLaat
         float hi = i == intervals ? end : .05f + (end - .05f) * i / intervals;
         float ground, gap;
         const int result = sample(hi, ground, gap);
+        // A 160 m ray from hull + 64 cannot reach the reference floor yet on high launches.
+        if (result == 0 && intervals && HeavyLaatCrashHeight(slot, hi) > slot.ground_z + 96.f) {
+            lo = hi;
+            above = 0;
+            continue;
+        }
         if (result <= 0) return result == 0;
         if (gap > 0) {
-            if (!intervals && ground < slot.ground_z) {
-                // Extend the original parabola when a live probe sees below the predicted floor.
+            if (!intervals && hi >= slot.crash_duration_s && ground < slot.ground_z) {
+                // Only extend the parabola if the planned contact point is still in open air.
                 slot.ground_z = ground;
                 const float drop = fmaxf(0.f, slot.crash_origin[2] - (ground + .8f));
                 const float vz = slot.initial_vz, gravity = slot.crash_gravity;
@@ -1754,20 +1772,24 @@ static inline void HeavyLaatBeginCrash(uintptr_t game, HeavyTrackedLaat& slot, c
     const uint64_t epoch = g_wave_epoch;
     const uint32_t eid = slot.entity;
     const HeavyTrackedLaat backup = slot;
-    uint8_t launched = slot.launch_fx_spawned;
-    bool extracted = false;
+    uint8_t launched = slot.launch_fx_spawned || HeavyLaatHasLaunchedFx(eid, slot.resource);
+    bool extracted = false, attached = false;
     const auto rollback = [&] {
         if (epoch != g_wave_epoch || slot.entity != eid || slot.state == HEAVY_LAAT_SLOT_FREE) return;
-        slot = backup;
-        if (extracted) HeavyLaatRetire(slot, epoch);
-        else slot.launch_fx_spawned = launched;
+        if (extracted || attached) {
+            HeavyDropPendingFlagRestore(eid);
+            HeavyLaatRetire(slot, epoch);
+        } else {
+            slot = backup;
+            slot.launch_fx_spawned = launched;
+        }
     };
     slot.state = HEAVY_LAAT_SLOT_CRASHING;
     slot.crash_is_takeoff = is_takeoff ? 1 : 0;
     memcpy(slot.crash_origin, pos, 12u);
     memcpy(slot.crash_pos, pos, 12u);
     slot.crash_elapsed_s = 0.0f;
-    slot.impact_fx_spawned = 0;
+    slot.impact_fx_stage = 0;
     uint32_t r = HeavyLaatNextRng();
     slot.next_trail_exp_s = 0.40f;
     slot.trail_step = 0u;
@@ -1805,10 +1827,14 @@ static inline void HeavyLaatBeginCrash(uintptr_t game, HeavyTrackedLaat& slot, c
         return rollback();
     slot.state = backup.state;
     const auto confirmed = [&] {
+        if (!HeavyFlightAuthority(epoch) || slot.entity != eid || slot.state != backup.state) return false;
         uint64_t live_res;
-        return HeavyFlightAuthority(epoch) && slot.entity == eid && slot.state == backup.state &&
-            HeavyVerifyLiveShootableLaat(game, eid, nullptr, &live_res, nullptr, nullptr,
-                                         nullptr, nullptr, nullptr, &extracted) && live_res == slot.resource;
+        const bool live = HeavyVerifyLiveShootableLaat(game, eid, nullptr, &live_res, nullptr, nullptr,
+                                                       nullptr, nullptr, nullptr, &extracted) && live_res == slot.resource;
+        int32_t iparent = -1;
+        const bool motion_ok = HeavyLaatReadMotion(game, eid, nullptr, nullptr, nullptr, nullptr, &iparent);
+        attached = motion_ok && iparent != -1;
+        return live && motion_ok && iparent == -1;
     };
     if (!confirmed()) return rollback();
 
@@ -1816,6 +1842,7 @@ static inline void HeavyLaatBeginCrash(uintptr_t game, HeavyTrackedLaat& slot, c
     if (!launched) {
         // Record the irreversible effect before the synchronous call can invalidate this slot.
         launched = slot.launch_fx_spawned = 1;
+        HeavyLaatRecordLaunchedFx(eid, slot.resource);
         HeavyLaatSpawnExplosion(eid, slot.resource, HF_EXPLOSION_GUNSHIP_BEHAVIOR_2, pos);
         if (!confirmed()) return rollback();
     }
@@ -2172,6 +2199,7 @@ static void HeavySupportFire(uintptr_t game, uint64_t epoch, HeavyTrackedLaat& s
 static inline void HeavyLaatResetAll(uintptr_t game_for_restore)
 {
     HeavyLaatUnpublishCrashTable();
+    HeavyLaatClearLaunchFx();
     memset(g_heavy_auto_sources,0,sizeof g_heavy_auto_sources);
     EnterCriticalSection(&g_lock);
     g_pending_laat_count = 0u;
@@ -2200,6 +2228,7 @@ static inline void HeavyLaatMissionBoundary(bool entering)
         g_laat_world_retired = true;
     } else {
         HeavyLaatUnpublishCrashTable();
+        HeavyLaatClearLaunchFx();
         if (g_laat_world_retired) {
             memset(g_laat_flag_restores, 0, sizeof g_laat_flag_restores);
             g_laat_world_retired = false;
@@ -2603,11 +2632,10 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
             any_crashing = 1;
             /* Complete the final pose once. A pending passenger read can
              * delay retirement without extending the descent or its spin. */
-            bool grounded = slot.impact_fx_spawned != 0;
+            bool grounded = slot.impact_fx_stage > 0 || slot.crash_elapsed_s >= slot.crash_duration_s;
             if (!grounded) {
                 const float next = fminf(slot.crash_duration_s, slot.crash_elapsed_s + step_dt);
-                // HeavySurface starts 64 m above the reference floor.
-                if (HeavyLaatCrashHeight(slot, next) <= slot.ground_z + 64.8f) {
+                if (HeavyLaatCrashHeight(slot, next) <= slot.ground_z + 64.8f || next >= slot.crash_duration_s) {
                     if (!HeavyLaatTraceCrash(game, epoch, slot, next, 0) || !HeavyFlightAuthority(epoch)) {
                         HeavyLaatUnpublishCrashTable(epoch);
                         return;
@@ -2619,6 +2647,8 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
                     }
                 }
                 slot.crash_elapsed_s = fminf(next, slot.crash_duration_s);
+                // The live trace may have extended the dive over a lower floor.
+                grounded = slot.crash_elapsed_s >= slot.crash_duration_s;
                 slot.spin_yaw_rad = slot.initial_yaw_rad + HeavyCrashSpinRate * slot.crash_elapsed_s;
 
                 /* Hold live HP at 1 while diving so hull remains visible until ground impact */
@@ -2638,8 +2668,6 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
                     slot.initial_vz - slot.crash_gravity * slot.crash_elapsed_s
                 };
                 HeavyLaatCrashPosition(slot, slot.crash_elapsed_s, slot.crash_pos);
-                // A future plateau is not the ground under the current XY.
-                grounded = slot.crash_elapsed_s >= slot.crash_duration_s;
                 if (grounded) {
                     slot.crash_pos[2] = slot.ground_z + 0.8f;
                     dive_vel[0] = dive_vel[1] = dive_vel[2] = 0.0f;
@@ -2742,32 +2770,36 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
                 uintptr_t final_factory = 0u;
                 uint64_t final_res = 0ULL;
                 const auto verify_impact = [&] {
-                    if (HeavyVerifyLiveShootableLaat(game, slot.entity, &final_factory, &final_res,
-                                                      NULL, NULL, NULL, NULL, NULL, &extracted) &&
-                        final_res == slot.resource) return true;
-                    if (extracted || HeavyCheckEntityEmPresence(game, slot.entity, slot.resource) == 0) {
+                    const bool live = HeavyVerifyLiveShootableLaat(game, slot.entity, &final_factory, &final_res,
+                        nullptr, nullptr, nullptr, nullptr, nullptr, &extracted) && final_res == slot.resource;
+                    int32_t iparent = -1;
+                    const bool motion_ok = HeavyLaatReadMotion(game, slot.entity, nullptr, nullptr,
+                                                              nullptr, nullptr, &iparent);
+                    if (live && motion_ok && iparent == -1) return true;
+                    if (extracted || (motion_ok && iparent != -1) ||
+                        HeavyCheckEntityEmPresence(game, slot.entity, slot.resource) == 0) {
                         HeavyDropPendingFlagRestore(slot.entity);
                         HeavyLaatRetire(slot, epoch);
                     }
                     return false;
                 };
-                if (!verify_impact()) continue;
-
-                float impact_pos[3] = {
-                    slot.crash_pos[0],
-                    slot.crash_pos[1],
-                    slot.ground_z + 0.8f
+                static constexpr uint32_t kImpactTypes[] = {
+                    HF_EXPLOSION_GUNSHIP_BEHAVIOR, HF_EXPLOSION_DROPSHIP_BEHAVIOR,
+                    HF_EXPLOSION_DROPSHIP_VEHICLE_CRASH
                 };
-                if (!slot.impact_fx_spawned) {
-                    HeavyLaatSpawnCrashImpactExplosions(game, epoch, slot.entity, slot.resource, impact_pos);
+                bool verified = verify_impact();
+                while (verified && slot.impact_fx_stage < 3u) {
+                    const uint32_t type = kImpactTypes[slot.impact_fx_stage];
+                    ++slot.impact_fx_stage;
+                    slot.crash_pos[2] = slot.ground_z + 0.8f;
+                    HeavyLaatSpawnExplosion(slot.entity, slot.resource, type, slot.crash_pos);
                     if (!HeavyFlightAuthority(epoch)) {
                         HeavyLaatUnpublishCrashTable(epoch);
                         return;
                     }
-                    if (!verify_impact()) continue;
-                    slot.impact_fx_spawned = 1;
-                    slot.crash_pos[2] = slot.ground_z + 0.8f;
+                    verified = verify_impact();
                 }
+                if (!verified) continue;
 
                 if (!slot.manifest_resolved) {
                     unsigned cleared = 0;

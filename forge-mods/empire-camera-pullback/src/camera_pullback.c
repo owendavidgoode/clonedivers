@@ -463,8 +463,8 @@ static int EcpCanWriteLocalPose(uintptr_t unit, uint32_t expected_ref, uintptr_t
              EcpReadPtr(expected_graph + ECP_GRAPH_LOCAL_POSES, &live_locals) && live_locals == expected_locals &&
              expected_locals <= UINTPTR_MAX - offset && EcpIsWritableSpan(expected_locals + offset, 64u) &&
              EcpRead(expected_graph + ECP_GRAPH_DIRTY_WORDS, &dirty, sizeof(dirty.words) + sizeof(dirty.num_bits)) &&
-             dirty.num_bits > node + 1u &&
-             EcpIsWritableSpan(dirty.words, ((node + 1u) / 32u + 1u) * sizeof(uint32_t));
+             (dirty.num_bits >> 5) > ((node + 1u) >> 5) &&
+             EcpIsWritableSpan(dirty.words, ((size_t)((node + 1u) >> 5) + 1u) * sizeof(uint32_t));
     SetLastError(saved);
     return ok;
 }
@@ -588,10 +588,12 @@ static void EcpRestoreBasePoseIfNeeded(void)
     if (!g_rt.has_last_written) return;
     const EcpCameraOwner owner = g_rt.last_owner;
     float cur_pose[16];
-    if (g_setLocalPose && g_updateUnit && EcpCameraStillOwned(&owner, owner.world, owner.ref) &&
-        EcpRead(owner.poses, cur_pose, sizeof(cur_pose)) && EcpWeaponPoseMatches(cur_pose, g_rt.last_written_pose)) {
-        if (!EcpTrySetLocalPose(owner.unit, owner.ref, owner.graph, owner.poses, 0, g_rt.last_base_pose)) return;
-        g_updateUnit(owner.world, owner.unit);
+    if (g_setLocalPose && g_updateUnit && EcpCameraStillOwned(&owner, owner.world, owner.ref)) {
+        if (!EcpRead(owner.poses, cur_pose, sizeof(cur_pose))) return;
+        if (EcpWeaponPoseMatches(cur_pose, g_rt.last_written_pose)) {
+            if (!EcpTrySetLocalPose(owner.unit, owner.ref, owner.graph, owner.poses, 0, g_rt.last_base_pose)) return;
+            g_updateUnit(owner.world, owner.unit);
+        }
     }
     g_rt.has_last_written = 0;
 }
@@ -618,13 +620,22 @@ static void EcpRestoreWeapons(void)
         uintptr_t locals, parent, link;
         float cur[16];
         if (u != slot->weapon_unit || EcpUnitRef(u) != slot->weapon_ref ||
-            EcpUnitResource(u) != slot->resource || EcpUnitGraph(u) != slot->graph || !EcpGraphNodeCount(slot->graph) ||
-            !EcpRead(u + ECP_UNIT_PARENT_OFFSET, &parent, sizeof(parent)) ||
-            (parent && parent != slot->walker_unit) ||
+            EcpUnitResource(u) != slot->resource || EcpUnitGraph(u) != slot->graph || !EcpGraphNodeCount(slot->graph))
+            continue;
+        if (!EcpRead(u + ECP_UNIT_PARENT_OFFSET, &parent, sizeof(parent)) ||
             !EcpRead(slot->graph + ECP_GRAPH_LINK_PARENT, &link, sizeof(link)) ||
+            !EcpReadPtr(slot->graph + ECP_GRAPH_LOCAL_POSES, &locals)) {
+            if (!disarmed) g_rt.weapons[g_rt.weapon_count++] = *slot;
+            continue;
+        }
+        if ((parent && parent != slot->walker_unit) ||
             (link && link != slot->walker_poses) ||
-            !EcpReadPtr(slot->graph + ECP_GRAPH_LOCAL_POSES, &locals) || locals != slot->locals ||
-            !EcpRead(locals, cur, sizeof(cur)) || !EcpWeaponPoseMatches(cur, slot->last_written_pose)) continue;
+            locals != slot->locals) continue;
+        if (!EcpRead(locals, cur, sizeof(cur))) {
+            if (!disarmed) g_rt.weapons[g_rt.weapon_count++] = *slot;
+            continue;
+        }
+        if (!EcpWeaponPoseMatches(cur, slot->last_written_pose)) continue;
         if (EcpTrySetLocalPose(u, slot->weapon_ref, slot->graph, locals, 0, slot->last_base_pose))
             g_updateUnit(g_rt.world, u);
         else if (!disarmed)
