@@ -9,7 +9,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 import hashlib
 import importlib
@@ -171,6 +171,18 @@ def decoded(items: Iterable[tuple], work: Path, workers: int) -> Iterator[tuple]
             result = future.result()
             for key, wem in group:
                 yield key, wem, result.pop(key)
+
+
+def parallel(fn, items: Iterable, workers: int) -> Iterator:
+    """Keep only one wave of large DSP buffers in flight, in reproducible order."""
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        queue = []
+        for item in items:
+            queue.append(pool.submit(fn, item))
+            if len(queue) >= workers:
+                yield queue.pop(0).result()
+        for future in queue:
+            yield future.result()
 
 
 def voice_media(source: Sources, ids: Iterable[int]) -> Iterator[tuple[int, str, bytes]]:
@@ -341,7 +353,7 @@ WALKER_ROLES = {
     "hatch": {717319865, 801988429, 947774170, 810414272, 260660816, 187256886},
 }
 WALKER_PARENT = {p: r for r, parents in WALKER_ROLES.items() for p in parents} | CALIBRATED
-WALKER_LEVELS = {"missile": -8.8, "rocket-bed": -14., "barrel": -7.96, "flak": -9.4,
+WALKER_LEVELS = {"rocket-bed": -14., "barrel": -7.96, "flak": -9.4,
                  "tail": -9.25, "collapse": -9.1, "critical": -12.4, "engine": -16.4,
                  "traverse": -14.3, "drive": -15.5, "boot": -11.6, "shutdown": -12.1,
                  "servo": -8.32, "hydraulics": -8., "terrain": -14.3, "hatch": -13.5,
@@ -359,6 +371,8 @@ def walker_role(bid: int, bank: Bank, oid: int) -> str:
 
 
 def walker_level(role: str, x: np.ndarray) -> float:
+    if role == "missile":
+        return max(-7.5, dsp.lufs(x) + .35)
     if role in CALIBRATED.values():
         gain = {"stride": 5.36, "near": 5.07}.get(role, 5.13)
         return dsp.lufs(x) + gain
@@ -418,20 +432,25 @@ def signature_sounds(src: Inputs, bid: int, bank: Bank, anchors: dict[str, np.nd
     clones = defaultdict(list)
     for mid in roles.keys() - outputs.keys():
         clones[sha(bank.media[mid])].append(mid)
-    for h, w, x in decoded(inputs.values(), src.checks, src.args.workers):
-        for mid in sorted(clones[h]):
-            role = roles[mid]
-            try:
-                if bid == LAS:
-                    z = dsp.laser_one_shot(x, role, mid)
-                else:
-                    first = min(groups[mid])
-                    z = dsp.walker(x, role, walker_level(role, x), first, anchors.get(role))
-                    z = keep_loop(w, z)
-                    shared[role, first, h] = z
-                outputs[mid] = z
-            except (ValueError, KeyError) as exc:
-                raise ValueError(f"{src.names[bid]} {mid} {role}: {exc}") from exc
+    def render(item: tuple) -> tuple:
+        mid, h, w, x = item
+        role, first = roles[mid], min(groups[mid])
+        try:
+            if bid == LAS:
+                z = dsp.laser_one_shot(x, role, mid)
+            else:
+                z = dsp.walker(x, role, walker_level(role, x), first, anchors.get(role))
+                z = keep_loop(w, z)
+            return mid, (role, first, h), z
+        except (ValueError, KeyError) as exc:
+            raise ValueError(f"{src.names[bid]} {mid} {role}: {exc}") from exc
+
+    jobs = ((mid, h, w, x) for h, w, x in decoded(inputs.values(), src.checks, src.args.workers)
+            for mid in sorted(clones[h]))
+    for mid, key, rendered in parallel(render, jobs, src.args.workers):
+        outputs[mid] = rendered
+        if bid != LAS:
+            shared[key] = rendered
     require(outputs.keys() == roles.keys(), "Incomplete signature bank")
     return outputs, roles
 
@@ -464,6 +483,10 @@ class Namespace:
         self.conflicts: set[int] = set()
         self.digests: dict[int, str] = {}
         self.fixed: dict[int, str] = {}
+        self.fixed_sounds: dict[int, set] = defaultdict(set)
+        self.direct_actions: Counter = Counter()
+        self.renamed: set[int] = set()
+        self.shared: dict[tuple[int, str], int] = {}
 
     def observe(self, raw: bytes, label: str, *, winning: bool = False, fixed: bool = False) -> None:
         key = sha(raw)
@@ -483,6 +506,14 @@ class Namespace:
                     and s["src_id"] not in media and s["cache_id"] not in media):
                 self.external.add(s["src_id"])
         if winning:
+            for _, kind, action, payload in graph["objects_list"]:
+                if kind == 3 and len(payload) >= 6:
+                    self.direct_actions[struct.unpack_from("<I", payload, 2)[0], action] += 1
+            if fixed:
+                for oid, sound in graph["sounds_by_oid"].items():
+                    mid = sound["cache_id"] if sound["cache_id"] in media else sound["src_id"]
+                    h = sha(media[mid]) if mid in media else None
+                    self.fixed_sounds[oid].add((graph["payloads"][oid], h))
             for mid, w in media.items():
                 h = sha(w)
                 if self.digests.setdefault(mid, h) != h:
@@ -493,8 +524,22 @@ class Namespace:
                     self.fixed[mid] = ""
 
     def allocate(self, bid: int, mid: int, split: int = 0) -> int:
+        return self._fresh(f"{bid:016x}/{mid}/{split}")
+
+    def allocate_shared(self, oid: int, wem_sha: str) -> int:
+        key = oid, wem_sha
+        if key not in self.shared:
+            self.shared[key] = self._fresh(f"shared/{oid}/{wem_sha}")
+        return self.shared[key]
+
+    def allocate_sound(self, oid: int, wem_sha: str, params: bytes) -> int:
+        new = self._fresh(f"sound/{oid}/{wem_sha}/{sha(params)}")
+        self.renamed.add(new)
+        return new
+
+    def _fresh(self, identity: str) -> int:
         # Fixed positive 30-bit range used by the original authoring tool.
-        seed = f"empire-r71/{bid:016x}/{mid}/{split}".encode()
+        seed = ("empire-r71/" + identity).encode()
         key = int.from_bytes(hashlib.sha256(seed).digest()[:4], "little") & 0x3fffffff
         while not key or key in self.ids or key in self.created:
             key = (key + 1) & 0x3fffffff
@@ -507,6 +552,8 @@ class Namespace:
         return dict(providers=dict(self.sources), bankPayloads=len(self.inspected),
                     occupied=len(self.ids), occupiedSha256=signature(self.ids),
                     fresh=len(self.created), freshSha256=signature(self.created),
+                    freshSounds=len(self.renamed), freshSoundsSha256=signature(self.renamed),
+                    freshMedia=len(self.created - self.renamed),
                     intersection=sorted(self.ids & self.created))
 
 
@@ -599,19 +646,171 @@ def repeated(slots: dict[int, str], levels: dict) -> set[str]:
     return result
 
 
+def bot_pools(bank: Bank) -> Iterator[tuple[int, int, list[int]]]:
+    """Compare selectable one-take branches and all VO leaves of each event."""
+    graph = bank.graph
+    for parent, kind in graph["kinds"].items():
+        if kind in (5, 6):
+            children = []
+            for child in graph["children_of"].get(parent, ()):
+                leaves = rebase.subtree_media_sounds(child, graph["children_of"], bank.sounds)
+                if len(leaves) == 1:
+                    children.append(leaves[0])
+            yield kind, parent, children
+        elif kind == 4:
+            yield kind, parent, [o for o in audit.event_routes(graph, parent)[0]
+                                 if bank.bus(o) in OLD.VO_BUSES]
+
+
+def bot_duplicates(pool: list[int], slots: dict[int, str], levels: dict) -> set[int]:
+    repeated_ids = set()
+    for field_name in ("sha256", "recording", "decoded"):
+        first = {}
+        for oid in pool:
+            h = slots[oid]
+            key = levels[h].get(field_name) or h
+            previous = first.setdefault(key, oid)
+            if previous != oid:
+                repeated_ids.update((previous, oid))
+    return repeated_ids
+
+
+@dataclass
+class SfxPlan:
+    bank: Bank
+    edits: dict[int, bytes] = field(default_factory=dict)
+    roles: dict[int, str] = field(default_factory=dict)
+    links: dict[int, bytes] = field(default_factory=dict)
+    drop: set[int] = field(default_factory=set)
+    sources: dict[int, int] = field(default_factory=dict)
+    oid_map: dict[int, int] = field(default_factory=dict)
+
+    def wem(self, oid: int) -> bytes:
+        return self.edits[oid] if oid in self.edits else self.bank.wem(oid)
+
+    def render(self, src: Inputs, bid: int) -> tuple[bytes, dict]:
+        edits, moved, split = {}, {}, {}
+        for mid, owners in self.bank.embedded_groups().items():
+            if owners[0] not in self.sources:
+                continue
+            primary = owners[0]
+            for oid in owners:
+                moved[oid] = self.sources[primary]
+                edits[oid] = self.wem(primary)
+                if self.sources[oid] != self.sources[primary]:
+                    split[oid] = (self.sources[oid], self.wem(oid))
+                else:
+                    require(edits[oid] == self.wem(oid), f"Mixed local alias {mid}")
+        require(self.edits.keys() <= edits.keys(), "Unassigned media edit")
+        raw = self.bank.rebuild(edits, self.links, src.emp, relocate=moved, split=split,
+                                drop_orphans=self.drop, oid_map=self.oid_map)
+        return raw, dict(name=src.names[bid], roles=self.roles, dropped=sorted(self.drop),
+                         split=sorted(split), oidMap=self.oid_map, input=sha(self.bank.raw), output=sha(raw),
+                         streams=sorted(f"{sid:016x}" for sid in self.links))
+
+
+def shared_action_targets(src: Inputs, reg: Namespace, plans: dict[int, SfxPlan]) -> None:
+    # Equal global Actions cannot point at different objects. These three
+    # native bot events already have a stereo upgrade in the siege bank.
+    for oid in sorted({o for (o, _), n in reg.direct_actions.items() if n > 1}):
+        owners = [(bid, plan) for bid, plan in plans.items()
+                  if oid in plan.bank.sounds and not plan.bank.sounds[oid]["stype"]]
+        if len({sha(plan.wem(oid)) for _, plan in owners}) < 2:
+            continue
+        require({src.names[bid] for bid, _ in owners} == {"env_bots", "cyborg_siegeengine"}
+                and len({plan.bank.bus(oid) for _, plan in owners}) == 1
+                and len({plan.bank.graph["payloads"][oid][17:] for _, plan in owners}) == 1,
+                f"Unresolved shared Action {oid}")
+        source, = (p.wem(oid) for bid, p in owners if src.names[bid] == "cyborg_siegeengine")
+        x = decode_many({oid: source}, src.checks)[oid]
+        require(x.ndim == 2, "Missing stereo Action upgrade")
+        target = dsp.encode(dsp.limited(x, dsp.lufs(x)))
+        for _, plan in owners:
+            plan.edits[oid], plan.roles[oid] = target, "shared-action"
+
+
+def assign_sound_ids(reg: Namespace, plans: dict[int, SfxPlan]) -> None:
+    """Resolve final bytes across all editable owners before emitting any patch."""
+    variants = defaultdict(lambda: defaultdict(list))
+    relocate = set()
+    groups = {}
+    for bid, plan in plans.items():
+        bank = plan.bank
+        for mid, owners in bank.embedded_groups().items():
+            row = bid, mid
+            groups[row] = owners
+            for oid in owners:
+                h = sha(plan.wem(oid))
+                payload = bank.graph["payloads"][oid]
+                variants[oid][h, payload[17:]].append(row)
+                fixed = reg.fixed_sounds.get(oid)
+                if (oid in plan.edits or mid in reg.conflicts or
+                        fixed and fixed != {(payload, h)}):
+                    relocate.add(row)
+
+    # Move every local alias together. Equal definitions shared by different
+    # banks must also move together, including otherwise unchanged owners.
+    peers = defaultdict(set)
+    for oid, versions in variants.items():
+        for rows in versions.values():
+            if len(versions) > 1:
+                # foley_player reads these unmodified cyborg_elite rows
+                # externally. Move the divergent env_bots leaves instead.
+                relocate.update(row for row in rows if row[1] not in reg.external)
+            for row in rows:
+                peers[row].add(rows[0])
+                peers[rows[0]].add(row)
+    pending = list(relocate)
+    while pending:
+        row = pending.pop()
+        for peer in peers[row] - relocate:
+            relocate.add(peer)
+            pending.append(peer)
+
+    # A fresh ID shared between banks is exclusively owned by one canonical
+    # CAkSound. Bank-local aliases may retain their common DIDX row.
+    local = {row for row in relocate if all(
+        len(variants[o]) == 1 and len(next(iter(variants[o].values()))) == 1
+        and o not in reg.fixed_sounds for o in groups[row])
+        and len({sha(plans[row[0]].wem(o)) for o in groups[row]}) == 1}
+    local_ids = {}
+    for oid, versions in sorted(variants.items()):
+        for (h, params), rows in sorted(versions.items()):
+            if rows[0] not in relocate:
+                continue
+            rename = len(versions) > 1 or oid in reg.fixed_sounds
+            new = reg.allocate_sound(oid, h, params) if rename else oid
+            for bid, mid in rows:
+                require(mid not in reg.external, f"External DIDX owner {bid:016x}/{mid}")
+                plan = plans[bid]
+                if rename:
+                    plan.oid_map[oid] = new
+                if (bid, mid) in local:
+                    if (bid, mid) not in local_ids:
+                        local_ids[bid, mid] = reg.allocate(bid, mid)
+                    plan.sources[oid] = local_ids[bid, mid]
+                else:
+                    plan.sources[oid] = reg.allocate_shared(new, h)
+
+
 def repair_bank(src: Inputs, reg: Namespace, bid: int, levels: dict, anchors: dict,
-                shared: dict, streams: dict) -> tuple[bytes | None, dict]:
+                shared: dict, streams: dict) -> SfxPlan:
     name = src.names[bid]
     base, stock, donor = (Bank(p.get(bid)) for p in (src.emp, src.stock, src.clo))
     groups = base.embedded_groups()
-    roles, updates, split, moved = {}, {}, {}, {}
+    roles, updates = {}, {}
     bot = is_bot(name)
-    repeats = repeated(media_slots(base, src.emp), levels) if bot else set()
+    repeats = set()
+    if bot:
+        slots = media_slots(base, src.emp)
+        repeats = repeated(slots, levels)
+        for _, _, pool in bot_pools(base):
+            repeats.update(slots[o] for o in bot_duplicates(pool, slots, levels))
     if bid == LAS or bid in WALKERS:
         updates, roles = signature_sounds(src, bid, base, anchors, shared)
     if bid == CYBORG:
         require(TAUNTS <= repeats, "Unexpected cyborg bark inventory")
-    repairs, variants = {}, {}
+    repairs, variants, slot_roles = {}, {}, {}
     links = {}
     for mid, ids in sorted(groups.items()):
         if mid in updates:
@@ -647,27 +846,39 @@ def repair_bank(src: Inputs, reg: Namespace, bid: int, levels: dict, anchors: di
                  or base.sounds[o]["plugin"] != rebase.wem_plugin_for_payload(w) for o in ids):
             roles[mid], updates[mid] = "relink", w
 
-    # Decode once per batch. A formerly muted layer uses the authored duration,
-    # channel layout and onset from its native counterpart.
-    for batch in batches(repairs.items()):
-        decoded_wems = decode_many(dict(batch), src.checks)
-        for mid, w in batch:
-            role, x = roles[mid], decoded_wems[mid]
-            ids = sorted(groups[mid])
-            for i, oid in enumerate(ids if role in ("comm", "machine") else ids[:1]):
-                if role == "comm":
-                    z = dsp.droid_cue(oid, len(x)/dsp.RATE, x.ndim, oid % 6)
-                elif role == "machine":
-                    z = dsp.droid_machine(x, oid, continuous=loop_points(w) is not None)
-                    z = keep_loop(w, z)
-                else:
-                    energy = any(t in name for t in ("las", "plasma", "sickle", "arc", "scythe"))
-                    z = dsp.repair_layer(x, oid, energy=energy, mechanical=bot or len(x) < 9200)
-                    z = keep_loop(w, z)
-                if i:
-                    variants[oid] = z
-                else:
-                    updates[mid] = z
+    def repair_jobs() -> Iterator[tuple]:
+        # A former mute takes its duration, channel layout and onset from stock.
+        for batch in batches(repairs.items()):
+            decoded_wems = decode_many(dict(batch), src.checks)
+            for mid, w in batch:
+                owners = sorted(groups[mid])
+                if roles[mid] not in ("comm", "machine"):
+                    owners = owners[:1]
+                for i, oid in enumerate(owners):
+                    yield mid, w, decoded_wems[mid], oid, i
+
+    def render_repair(job: tuple) -> tuple:
+        mid, w, x, oid, index = job
+        role = roles[mid]
+        if role in ("comm", "machine"):
+            parent = base.graph["parent_of"].get(oid, 0)
+            seed = int.from_bytes(hashlib.sha256(struct.pack("<QII", bid, parent, oid)).digest()[:8], "little")
+            role = "comm" if base.bus(oid) in OLD.VO_BUSES else "machine"
+            if role == "comm":
+                z = dsp.droid_cue(seed, len(x)/dsp.RATE, x.ndim, seed % 6)
+            else:
+                z = dsp.droid_machine(x, seed, continuous=loop_points(w) is not None)
+        else:
+            energy = any(t in name for t in ("las", "plasma", "sickle", "arc", "scythe"))
+            z = dsp.repair_layer(x, oid, energy=energy, mechanical=bot or len(x) < 9200)
+        return mid, oid, index, role, keep_loop(w, z)
+
+    for mid, oid, index, role, rendered in parallel(render_repair, repair_jobs(), src.args.workers):
+        slot_roles[oid] = role
+        if index:
+            variants[oid] = rendered
+        else:
+            updates[mid] = rendered
 
     for oid, j in base.sounds.items():
         if not j["stype"]:
@@ -689,20 +900,29 @@ def repair_bank(src: Inputs, reg: Namespace, bid: int, levels: dict, anchors: di
     orphaned = base.media.keys() - referenced - reg.external
     drop = {m for m in orphaned if base.media[m][:4] == b"RIFF" and
             (levels[sha(base.media[m])]["silent"] or m in reg.conflicts or sha(base.media[m]) in TAUNTS)}
-    if not updates and not links and not drop:
-        return None, {}
-    require(bid != FRV, "FRV is a read-only control")
-    edits = {}
-    for mid in sorted(updates):
-        require(mid not in reg.external, f"External DIDX owner in {name}/{mid}")
-        new = reg.allocate(bid, mid)
-        for oid in groups[mid]:
-            edits[oid], moved[oid] = updates[mid], new
-            if oid in variants:
-                split[oid] = (reg.allocate(bid, mid, oid), variants[oid])
-    raw = base.rebuild(edits, links, src.emp, relocate=moved, split=split, drop_orphans=drop)
-    return raw, dict(name=name, roles=roles, dropped=sorted(drop), split=sorted(split),
-                     streams=sorted(f"{sid:016x}" for sid in links), input=sha(base.raw), output=sha(raw))
+    plan = SfxPlan(base, links=links, drop=drop)
+    for mid, owners in groups.items():
+        for oid in owners:
+            if mid in updates:
+                plan.edits[oid] = variants.get(oid, updates[mid])
+                plan.roles[oid] = slot_roles.get(oid, roles[mid])
+            if bid == LAS or base.properties(oid).get(0x4A) != 0:
+                continue
+            w = plan.wem(oid)
+            if rebase.wem_plugin_for_payload(w) != rebase.PLUGIN_PCM:
+                continue
+            rate, x = pcm(w)
+            require(rate == dsp.RATE, f"Unexpected sustain sample rate {name}/{oid}")
+            if name in ("las_7", "stratagems_sentry_laser_cannon"):
+                parent = base.graph["parent_of"][oid]
+                role = {342299124: "drive", 594642553: "heat", 720512798: "drive",
+                        1012497589: "heat"}.get(parent, "beam")
+                plan.edits[oid] = dsp.beam_loop(role, x.ndim, oid)
+                plan.roles[oid] = role
+            else:
+                plan.edits[oid] = dsp.sustain(x, max(-16.2, dsp.lufs(x)), loop_points(w))
+                plan.roles.setdefault(oid, "sustain")
+    return plan
 
 
 def sound_effects(src: Inputs, reg: Namespace, levels: dict, emit) -> dict:
@@ -716,14 +936,24 @@ def sound_effects(src: Inputs, reg: Namespace, levels: dict, emit) -> dict:
                           not is_bot(src.names[bid]) and bid not in WALKERS | {LAS}],
               "automaton": [bid for bid in ids if is_bot(src.names[bid])]}
     require(sorted(sum(groups.values(), [])) == ids, "Bank partition")
+    plans, streams = {}, defaultdict(dict)
     for role, bids in groups.items():
-        banks, streams = {}, {}
         for bid in bids:
-            raw, details = repair_bank(src, reg, bid, levels, anchors, shared, streams)
-            if raw is not None:
-                banks[bid], ledger[f"{bid:016x}"] = raw, details
-        emit(role, banks, streams)
+            if bid != FRV:
+                plans[bid] = repair_bank(src, reg, bid, levels, anchors, shared, streams[role])
         shared.clear()
+        print(f"Rendered {role}", flush=True)
+    shared_action_targets(src, reg, plans)
+    assign_sound_ids(reg, plans)
+    for role, bids in groups.items():
+        banks = {}
+        for bid in bids:
+            if bid == FRV:
+                continue
+            plan = plans.pop(bid)
+            if plan.sources or plan.links or plan.drop:
+                banks[bid], ledger[f"{bid:016x}"] = plan.render(src, bid)
+        emit(role, banks, streams[role])
     return ledger
 
 

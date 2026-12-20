@@ -12,7 +12,7 @@ import numpy as np
 from scipy import signal
 
 import empire_audio_dsp as dsp
-from empire_audio_bank import Bank, pcm, rebase, sha, stem
+from empire_audio_bank import Bank, mapped_payload, pcm, rebase, sha, stem
 
 build = importlib.import_module("build-empire-audio-v255")
 verify = importlib.import_module("verify-empire-audio-v255")
@@ -62,6 +62,104 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(len(ns.created), 2)
         self.assertFalse(ns.receipt()["intersection"])
         self.assertEqual(first, reserve().allocate(17, 5))
+
+    def test_cross_bank_planning_canonicalizes_and_forks(self):
+        def raw(w):
+            return fixtures.build_graph_bank([sound(41, 8, w)], {8: w})
+
+        def assign(changes, fixed=False):
+            ns = build.Namespace()
+            ns.observe(raw(self.a), "reference", winning=True, fixed=fixed)
+            plans = {i: build.SfxPlan(Bank(raw(self.a)), {41: w} if w else {})
+                     for i, w in enumerate(changes, 1)}
+            build.assign_sound_ids(ns, plans)
+            src = SimpleNamespace(emp=None, names={k: "example" for k in plans})
+            output = {k: Bank(p.render(src, k)[0]) for k, p in plans.items()}
+            tuples = {k: ("W5", b.chunks, b.media, b.graph) for k, b in output.items()}
+            self.assertFalse(build.audit.R.competing_sounds(tuples))
+            self.assertTrue(ns.ids.isdisjoint(ns.created))
+            return ns, plans, output
+
+        ns, plans, result = assign([self.b, self.b])
+        self.assertFalse(plans[1].oid_map)
+        self.assertEqual(result[1].key(41), result[2].key(41))
+        self.assertEqual(result[1].key(41), ns.allocate_shared(41, sha(self.b)))
+        self.assertEqual(result[1].wem(41), self.b)
+        ns, plans, result = assign([self.a, self.b])
+        self.assertEqual(len(ns.renamed), 2)
+        self.assertEqual(len(ns.created), 4)
+        for k, plan in plans.items():
+            verify.structure(plan.bank, result[k], plan.oid_map)
+            child = plan.oid_map[41]
+            self.assertIn(child, ns.renamed)
+            self.assertNotIn(result[k].key(child), ns.renamed)
+        _, plans, _ = assign([self.b, self.b], fixed=True)
+        self.assertTrue(plans[1].oid_map)
+        self.assertEqual(plans[1].oid_map, plans[2].oid_map)
+        _, plans, _ = assign([None, None], fixed=True)
+        self.assertFalse(plans[1].oid_map or plans[1].sources)
+
+    def test_unrelated_sounds_cannot_share_a_new_source(self):
+        owners = {"a": {(4, b"node")}, "b": {(4, b"node")}}
+        verify.shared_media(17, {"a": "same", "b": "same"}, owners)
+        with self.assertRaisesRegex(ValueError, "Noncanonical"):
+            verify.shared_media(17, {"a": "a", "b": "b"}, owners)
+        for wrong in ((5, b"node"), (4, b"edited")):
+            with self.assertRaisesRegex(ValueError, "Noncanonical"):
+                verify.shared_media(17, {"a": "same", "b": "same"}, {**owners, "b": {wrong}})
+
+    def test_typed_leaf_remap_preserves_ordered_and_indexed_references(self):
+        # Include 31 in weights, package keys, layer curves and action bytes
+        # where a blanket 32-bit search and replace would corrupt the bank.
+        for kind in (5, 6, 7, 9):
+            with self.subTest(kind=kind):
+                base = fixtures.make_node_base_params(bus_id=31)
+                if kind == 6:
+                    base += struct.pack("<BIIB", 0, 991, 31, 0)
+                def payload(a, b, renamed):
+                    children = struct.pack("<III", 2, a, b)
+                    if kind == 5:
+                        tail = struct.pack("<HIIII", 2, renamed, 31, 32, 98)
+                    elif kind == 6:
+                        tail = struct.pack("<6I", 1, 31, 2, a, b, 2)
+                        tail += b"".join(struct.pack("<I9s", key, b"A" if key == renamed else b"B")
+                                         for key in (a, b))
+                    elif kind == 9:
+                        tail = struct.pack("<IIHIBI", 1, 31, 0, 310, 0, 2)
+                        tail += struct.pack("<IIffIIIB", renamed, 1, 31., .2, 4, 32, 0, 0)
+                    else:
+                        tail = b""
+                    return base + children + tail
+                nodes = [(kind, 18, payload(31, 32, 31)), sound(31, 5, self.a, parent_id=18),
+                         sound(32, 6, self.b, parent_id=18), fixtures.make_play_action_node(44, 31),
+                         (3, 46, struct.pack("<HIBI", 0x0103, 31, 0, 31)),
+                         fixtures.make_play_action_node(47, 18), fixtures.make_event_node(45, [44, 47])]
+                bank = Bank(fixtures.build_graph_bank(nodes, {5: self.a, 6: self.b}))
+                mapped = {31: 0xf0010203}
+                edited = Bank(bank.rebuild({31: self.b}, relocate={31: 67}, oid_map=mapped))
+                verify.structure(bank, edited, mapped)
+                g = edited.graph
+                self.assertEqual(g["payloads"][18], payload(32, mapped[31], mapped[31]))
+                self.assertEqual(g["play_actions"][44], mapped[31])
+                self.assertEqual(g["payloads"][46], struct.pack("<HIBI", 0x0103, mapped[31], 0, 31))
+                self.assertEqual(edited.bus(mapped[31]), 31)
+                self.assertEqual(edited.events[mapped[31]], {45})
+                self.assertNotIn(31, edited.sounds)
+                with self.assertRaises(ValueError):
+                    verify.structure(bank, edited, {})
+                bad = bytearray(g["payloads"][18])
+                struct.pack_into("<II", bad, len(base)+4, mapped[31], 32)
+                g["payloads"][18] = bytes(bad)
+                with self.assertRaisesRegex(ValueError, "Unsorted"):
+                    mapped_payload(g, 18, {mapped[31]: 31})
+
+    def test_declared_children_and_leaf_only_bijection(self):
+        nodes = [sound(31, 5, self.a), sound(32, 6, self.b, parent_id=31)]
+        bank = Bank(fixtures.build_graph_bank(nodes, {5: self.a, 6: self.b}))
+        with self.assertRaisesRegex(ValueError, "leaf"):
+            bank.rebuild({31: self.b}, relocate={31: 67}, oid_map={31: 99})
+        with self.assertRaisesRegex(ValueError, "disjoint"):
+            bank.rebuild({31: self.b}, relocate={31: 67}, oid_map={31: 67})
 
     def test_alias_group_moves_atomically(self):
         changes = {31: self.b, 32: self.b}
@@ -211,9 +309,101 @@ class AudioTests(unittest.TestCase):
         rng = np.random.default_rng(814)
         x = .22*rng.normal(size=(67431, 2))
         x[32767:32770] = np.array([.76, -.81])
-        reference = abs(signal.resample_poly(x, 16, 1, axis=0)).reshape(len(x), -1).max(axis=1)
-        np.testing.assert_allclose(dsp.peak_envelope(x), reference, atol=1.e-14)
+        taps = signal.firwin(2049, 1/16, window=("kaiser", 8.))
+        reference = abs(signal.resample_poly(x, 16, 1, axis=0, window=taps)).reshape(len(x), -1).max(axis=1)
+        np.testing.assert_allclose(dsp.peak_envelope(x), reference, rtol=0., atol=1.e-13)
         self.assertTrue(np.any(reference > dsp.peak_envelope(x, 4)+.01))
+
+    def test_short_filter_misses_near_nyquist_pcm_transient(self):
+        t = np.arange(4800)/48000.
+        x = .56*np.sin(2*np.pi*22700*t+.2) + .39*np.sin(2*np.pi*4000*t+.2)
+        x *= np.hanning(len(x))
+        x = dsp.quantized(x * (.875/max(abs(signal.resample_poly(x, 16, 1)))))
+        self.assertLess(max(abs(signal.resample_poly(x, 16, 1))), verify.PEAK)
+        self.assertGreater(dsp.true_peak(x), verify.PEAK)
+        self.assertGreater(dsp.fft_true_peak(x), verify.PEAK)
+        spectrum = np.fft.rfft(x)
+        spectrum[-1] *= .5
+        expected = max(abs(32*np.fft.irfft(spectrum, n=32*len(x))))
+        self.assertAlmostEqual(dsp.fft_true_peak(x), expected, places=12)
+        with self.assertRaisesRegex(ValueError, "True peak"):
+            verify.measure_wem(dsp.voices.pcm(x), x, changed=True)
+        for wav in (dsp.encode(x), dsp.encode(dsp.limited(x, -12.))):
+            measured = verify.measure_wem(wav, pcm(wav)[1], changed=True)
+            self.assertEqual(measured["truePeak"], max(measured[f] for f in
+                             ("truePeak4x", "truePeak16x", "truePeak32xFft")))
+            self.assertLessEqual(measured["truePeak"], .888)
+
+    def test_short_filter_can_also_overread_a_transient(self):
+        x = np.pad(np.random.default_rng(239).normal(size=24), (52, 52))
+        x = dsp.quantized(x * (.875/max(dsp.true_peak(x), dsp.fft_true_peak(x))))
+        self.assertLess(max(dsp.true_peak(x), dsp.fft_true_peak(x)), verify.PEAK)
+        reference = max(abs(signal.resample_poly(x, k, 1)).max() for k in (4, 16))
+        self.assertGreater(reference, verify.PEAK)
+        self.assertAlmostEqual(reference, dsp.short_envelope(x).max(), places=13)
+        with self.assertRaisesRegex(ValueError, "True peak"):
+            verify.measure_wem(dsp.voices.pcm(x), x, changed=True)
+        w = dsp.encode(x)
+        row = verify.measure_wem(w, pcm(w)[1], changed=True)
+        self.assertLessEqual(max(row["truePeak"], row["rev1ShortPeak"]), .888)
+
+    def test_32x_long_signal_uses_128_crossings(self):
+        x = np.zeros(262145)
+        x[32766:32771] = [.25, -.72, -.58, .53, -.21]
+        taps = signal.firwin(8193, 1/32, window=("kaiser", 8.))
+        reference = max(abs(signal.resample_poly(x[32000:34000], 32, 1, window=taps)))
+        self.assertAlmostEqual(dsp.fft_true_peak(x), reference, places=12)
+
+    def test_infinite_pcm_must_have_a_phase_clean_sustain(self):
+        x = tone(427, 144000)
+        w = dsp.encode(x)
+        k, o, data = sound(31, 5, w)
+        node = k, o, data[:31] + struct.pack("<BBI", 1, 74, 0) + data[32:]
+        bank = Bank(fixtures.build_graph_bank([node], {5: w}))
+        self.assertEqual(bank.properties(o)[0x4A], 0)
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaisesRegex(ValueError, "lacks smpl"):
+                verify.loop_test(bank.wem(31), Path(folder))
+            raw = dsp.sustain(x, -14.)
+            proof = verify.loop_test(raw, Path(folder))
+            self.assertTrue(proof["vgmstreamLoop"])
+            self.assertGreaterEqual(proof["loopSeconds"], 1.5)
+            self.assertEqual(proof["wrapDelta"], 0)
+            self.assertGreater(proof["minimum100msRmsDb"], -26)
+            self.assertLessEqual(dsp.fft_true_peak(pcm(raw)[1]), .888)
+            with self.assertRaisesRegex(ValueError, "splice"):
+                verify.loop_test(dsp.with_loop(w, 12100, 94080), Path(folder))
+            self.assertFalse(list(Path(folder).iterdir()))
+
+    def test_missile_cannot_regress_even_if_peak_is_safe(self):
+        x = dsp.limited(speech(), -7.78)
+        old_level = dsp.lufs(x)
+        w = dsp.walker(x, "missile", build.walker_level("missile", x), 325068008)
+        new = verify.measure_wem(w, pcm(w)[1])
+        self.assertGreaterEqual(verify.missile_gain(old_level, new), 0.)
+        for bad in (dict(new, lufs=old_level-.01), dict(new, truePeak=.892)):
+            with self.assertRaisesRegex(ValueError, "Missile"):
+                verify.missile_gain(old_level, bad)
+
+    def test_local_reuse_in_direct_single_leaf_and_event_pools(self):
+        w = dsp.encode(tone())
+        bus = min(build.OLD.VO_BUSES)
+        for kind in (5, 6, 7):
+            node = fixtures.make_container_node(kind, 15, child_ids=(31, 16))
+            base = fixtures.make_node_base_params(bus_id=bus)
+            nodes = [(kind, 15, base + node[2][len(base):]),
+                     fixtures.make_container_node(7, 16, parent_id=15, child_ids=(32,)),
+                     sound(31, 5, w, parent_id=15), sound(32, 6, w, parent_id=16),
+                     fixtures.make_play_action_node(21, 15), fixtures.make_event_node(22, [21])]
+            b = Bank(fixtures.build_graph_bank(nodes, {5: w, 6: w}))
+            slots = {31: "a", 32: "b"}
+            levels = {"a": dict(recording="A", decoded="same"), "b": dict(recording="B", decoded="same")}
+            with self.assertRaisesRegex(ValueError, "in 22" if kind == 7 else "in 15"):
+                verify.bot_diversity(b, slots, levels)
+            levels["b"]["decoded"] = "different"
+            self.assertEqual(verify.bot_diversity(b, slots, levels)["duplicateSiblings"], 0)
+            levels["b"]["recording"] = "A"
+            self.assertEqual(build.bot_duplicates([31, 32], slots, levels), {31, 32})
 
     def test_walker_gain_and_repaired_mute(self):
         x = dsp.limited(speech(), -13.1)

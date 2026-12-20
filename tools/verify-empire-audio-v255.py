@@ -20,7 +20,8 @@ import uuid
 import numpy as np
 
 from empire_audio_bank import (
-    BANK, STREAM, Bank, Sources, audit, digest, pcm, port, rebase, require, sha, stem,
+    BANK, STREAM, Bank, Sources, audit, digest, mapped_payload, mapped_routes, pcm, port, rebase,
+    require, sha, stem, vgmstream_cli,
 )
 import empire_audio_dsp as dsp
 
@@ -52,7 +53,8 @@ def limits(rows) -> dict:
                       dBTP=round(20. * math.log10(max(1.e-12, peak)), 5))
         if all("truePeak16x" in r for r in rows):
             result.update(truePeak4x=max(r["truePeak4x"] for r in rows),
-                          truePeak16x=max(r["truePeak16x"] for r in rows))
+                          truePeak16x=max(r["truePeak16x"] for r in rows),
+                          truePeak32xFft=max(r["truePeak32xFft"] for r in rows))
     return result
 
 
@@ -105,18 +107,20 @@ def provider(src, overlay: Sources) -> Sources:
     return winning
 
 
-def structure(before: Bank, after: Bank) -> str:
-    """Only CAkSound plugin, source/cache and extent words may differ in HIRC."""
+def structure(before: Bank, after: Bank, oid_map: dict[int, int] | None = None) -> str:
+    """Prove forward graph equivalence and reverse every typed leaf reference."""
+    oid_map = oid_map or {}
+    before.check_graph(after, oid_map)
+    reverse = {new: old for old, new in oid_map.items()}
     one, two = before.graph, after.graph
-    require(one["kinds"] == two["kinds"] and before.sounds.keys() == after.sounds.keys(),
-            "Changed hierarchy membership")
     require({k: val for k, val in before.chunks.items() if k not in (b"HIRC", b"DIDX", b"DATA")} ==
             {k: val for k, val in after.chunks.items() if k not in (b"HIRC", b"DIDX", b"DATA")},
             "Unplanned bank metadata edit")
     audit.R.check_media_ranges(after.chunks)
     masked = hashlib.sha256()
     for oid, payload in one["payloads"].items():
-        other = two["payloads"][oid]
+        new = oid_map.get(oid, oid)
+        other = mapped_payload(two, new, reverse) if reverse else two["payloads"][new]
         if oid in before.sounds:
             payload = payload[4:5] + payload[17:]
             other = other[4:5] + other[17:]
@@ -141,24 +145,31 @@ def check_link(bank: Bank, oid: int, w: bytes) -> None:
         require(j["stype"] == 2, f"Unexpected stream type on {oid}")
 
 
-def check_fresh(before: Bank, after: Bank, reg, bid: int) -> dict[int, int]:
+def check_fresh(before: Bank, after: Bank, reg, bid: int,
+                oid_map: dict[int, int] | None = None) -> dict[int, int]:
     """Compute the delta from media IDs, without trusting any edit ledger."""
     groups = after.embedded_groups()
     fresh = after.media.keys() - before.media.keys()
-    require(fresh <= groups.keys() and fresh.isdisjoint(reg.ids | reg.created),
+    reverse = {new: old for old, new in (oid_map or {}).items()}
+    require(reverse.keys().isdisjoint(reg.ids | (reg.created - reg.renamed) | fresh)
+            and fresh <= groups.keys() and fresh.isdisjoint(reg.ids | reg.renamed),
             f"Unlinked or reused new media in {bid:016x}")
     reg.created.update(fresh)
+    reg.created.update(reverse)
+    reg.renamed.update(reverse)
     moves = {}
     for mid, ids in groups.items():
         for oid in ids:
             j = after.sounds[oid]
-            original = before.key(oid)
+            original = before.key(reverse.get(oid, oid))
             if mid in fresh:
                 require(j["src_id"] == j["cache_id"] == mid, f"Source/cache alias on {oid}")
                 moves[oid] = mid
             else:
-                require(mid == original and after.media[mid] == before.media[original],
+                require(oid not in reverse and mid == original and after.media[mid] == before.media[original]
+                        and before.graph["payloads"][oid] == after.graph["payloads"][oid],
                         f"In-place modification to shared media on {oid}")
+    require(reverse.keys() <= moves.keys(), "Renamed sound without fresh media")
     return moves
 
 
@@ -189,41 +200,52 @@ def stream_owners(src, overlay, current) -> dict:
 
 def loop_test(w: bytes, work: Path) -> dict:
     rate, x = pcm(w)
-    first, stop = v.loop_points(w)
-    require(rate == 48000 and 0 < first < stop < len(x) and stop-first >= 2*rate,
-            "Bad LAS-98 loop boundaries")
-    # The immediate tail and the loop head should meet the same oscillator
-    # phase. Bound the actual wrap against a normal interior derivative too.
+    points = v.loop_points(w)
+    require(points is not None, "Infinite PCM sound lacks smpl")
+    first, stop = points
+    require(rate == 48000 and 0 < first < stop < len(x) and stop-first >= 1.5*rate,
+            "Bad PCM sustain loop boundaries")
     jump = float(np.max(abs(x[first]-x[stop-1])))
     interior = float(np.max(abs(np.diff(x[first:stop], axis=0))))
-    require(jump <= interior and np.max(abs(x[first]-x[stop])) < .002, "Loop splice")
+    release = float(np.max(abs(x[first]-x[stop])))
+    require(jump <= 1/32768 and release <= 1/32768 and jump <= interior, "Loop splice")
     loop = x[first:stop]
-    long_hold = np.concatenate([loop]*6)
-    windows = long_hold.reshape(len(long_hold)//4800, -1)
-    floor = 10.*math.log10(max(1.e-24, float(np.min(np.mean(windows**2, axis=1)))))
-    require(floor > -26., "Beam dropout during extended hold")
+    # Sliding windows include every possible offset, including the wrap.
+    power = np.mean(loop.reshape(len(loop), -1)**2, axis=1)
+    floor = 10.*math.log10(max(1.e-24, float(dsp.ndimage.uniform_filter1d(
+        power, rate//10, mode="wrap").min())))
+    require(floor > -26., f"Sustain dropout during extended hold {floor:.3f} dB")
+    cli = vgmstream_cli()
+    require(cli, "Set VGMSTREAM_CLI to a local vgmstream-cli binary")
     path = work / f"loop-{uuid.uuid4().hex}.wem"
     try:
         path.write_bytes(w)
-        info = subprocess.run([str(rebase.find_vgmstream_cli()), "-m", str(path)],
+        info = subprocess.run([str(cli), "-m", str(path)],
                               check=True, capture_output=True, text=True).stdout
         require(f"loop start: {first} samples" in info and f"loop end: {stop} samples" in info,
                 f"Decoder did not recognize loop {first}..{stop}: {info[:450]}")
     finally:
         path.unlink(missing_ok=True)
-    return dict(start=first, endExclusive=stop, wrapDelta=jump, maxAdjacentDelta=interior,
-                holdSeconds=len(long_hold)/rate, minimum100msRmsDb=round(floor, 5),
+    return dict(start=first, endExclusive=stop, wrapDelta=jump, releaseDelta=release, maxAdjacentDelta=interior,
+                loopSeconds=len(loop)/rate, holdSeconds=6*len(loop)/rate, minimum100msRmsDb=round(floor, 5),
                 vgmstreamLoop=True)
 
 
-def measure_wem(w: bytes, samples: np.ndarray) -> dict:
-    row = v.metrics(samples, peak=True)
+def measure_wem(w: bytes, samples: np.ndarray, *, changed: bool = False) -> dict:
+    row = v.metrics(samples)
+    lu = dsp.lufs(samples)
     row.update(size=len(w), plugin=rebase.wem_plugin_for_payload(w),
-               recording=v.normalized_recording(w), decoded=v.decoded_sha(samples))
-    if row["plugin"] == rebase.PLUGIN_PCM:
-        row["truePeak4x"] = row["truePeak"]
-        row["truePeak16x"] = round(float(dsp.peak_envelope(samples).max()), 8)
-        row["truePeak"] = max(row["truePeak4x"], row["truePeak16x"])
+               recording=v.normalized_recording(w), decoded=v.decoded_sha(samples),
+               lufs=round(lu, 5) if math.isfinite(lu) else -240.)
+    row["truePeak"] = row["truePeak4x"] = float(dsp.peak_envelope(samples, 4).max())
+    if row["plugin"] == rebase.PLUGIN_PCM or changed:
+        row["truePeak16x"] = dsp.true_peak(samples)
+        row["truePeak32xFft"] = dsp.fft_true_peak(samples)
+        row["rev1ShortPeak"] = float(dsp.short_envelope(samples).max())
+        row["truePeak"] = max(row["truePeak4x"], row["truePeak16x"], row["truePeak32xFft"])
+    if changed:
+        peak = max(row["truePeak"], row["rev1ShortPeak"])
+        require(peak <= PEAK, f"True peak exceeded on {sha(w)}: {peak}")
     return row
 
 
@@ -238,43 +260,68 @@ def measure(src, current: Sources, ids: list[int]) -> dict:
     spoken = v.VoiceIndex({h: v.voice_features(w, x) for h, w, x in
                            v.decoded(taunts, src.checks, src.args.workers)})
     require(spoken.features.keys() == v.TAUNTS, "Missing reference taunt")
-    levels = {}
-    for h, w, samples in v.decoded(items(), src.checks, src.args.workers):
+    def analyze(item: tuple) -> tuple[str, dict]:
+        h, w, samples = item
         # Use the quantized decode, never floating-point values from the renderer.
         row = measure_wem(w, samples)
         if np.min(abs(spoken.frames - len(samples))) <= max(4800, round(.08*len(samples))):
             hit = spoken.compare(h, v.voice_features(w, samples))
             if hit["match"]:
                 row["tauntMatch"] = hit["native"]
+        return h, row
+
+    levels = {}
+    for h, row in v.parallel(analyze, v.decoded(items(), src.checks, src.args.workers), src.args.workers):
         levels[h] = row
         if len(levels) % 5000 == 0:
             print(f"Read back {len(levels)} unique SFX recordings", flush=True)
     return levels
 
 
-def collisions(src, current, ids: list[int], levels: dict, reg) -> dict:
+def shared_media(mid: int, group: dict, owners: dict) -> None:
+    require(len(set(group.values())) == 1 and owners.keys() == group.keys()
+            and len(set().union(*owners.values())) == 1,
+            f"Noncanonical shared media {mid}")
+
+
+def collisions(src, current, ids: list[int], levels: dict, reg, banks: dict) -> dict:
     """Check every winning bank, including native-only banks absent from patch reports."""
     def inspect(provider):
         all_media = defaultdict(dict)
+        references = defaultdict(lambda: defaultdict(set))
         targets = set()
         custom = set()
         for bid in sorted(src.names):
+            label = f"{bid:016x}"
             chunks = v.audio.chunks(provider.get(bid))
             for mid, w in v.audio.media(chunks).items():
-                all_media[mid][f"{bid:016x}"] = sha(w)
+                all_media[mid][label] = sha(w)
+            if provider is current:
+                g = rebase.parse_hirc_v154(chunks.get(b"HIRC", bytes(4)))
+                for oid, sound in g["sounds_by_oid"].items():
+                    for mid in {sound["src_id"], sound["cache_id"]} & reg.created:
+                        require(mid not in reg.renamed, "Source collides with a fresh sound")
+                        references[mid][label].add((oid, g["payloads"][oid]))
             if bid not in ids:
                 continue
             bank, stock = Bank(provider.get(bid)), Bank(src.stock.get(bid))
             targets.update(bank.media)
             for mid, owners in bank.embedded_groups().items():
-                if any(not audit.same_embedded_recording(bank.media[mid], stock.wem(o, src.stock))
+                if any(not audit.same_embedded_recording(bank.media[mid], stock.wem(
+                        banks[label]["sounds"][o]["previousOid"] if provider is current else o, src.stock))
                        for o in owners):
                     custom.add(mid)
+        shared = 0
+        if provider is current:
+            require(references.keys() == reg.created - reg.renamed, "Missing fresh media reference")
+            for mid, owners in references.items():
+                require(all_media[mid].keys() == owners.keys(), f"Unowned fresh media {mid}")
+                if len(owners) > 1:
+                    shared_media(mid, all_media[mid], owners)
+                    shared += 1
         different, mixed, competing = {}, {}, {}
         for mid in sorted(targets):
             group = all_media[mid]
-            if mid in reg.created:
-                require(len(group) == 1, f"Duplicate isolated media {mid}")
             if len(set(group.values())) < 2:
                 continue
             different[mid] = group
@@ -284,7 +331,7 @@ def collisions(src, current, ids: list[int], levels: dict, reg) -> dict:
             if states == {True, False}:
                 mixed[mid] = group
         return dict(differentEmbeddedMedia=different, customConflicts=competing, mixedSilence=mixed,
-                    distinctMedia=len(targets), customMedia=len(custom))
+                    distinctMedia=len(targets), customMedia=len(custom), sharedFreshMedia=shared)
 
     original, final = inspect(src.emp), inspect(current)
     print(f"Effective media hazards: {len(original['customConflicts'])} -> "
@@ -314,8 +361,23 @@ def concentration(slots: dict, levels: dict) -> dict:
     return result
 
 
+def bot_diversity(bank: Bank, slots: dict, levels: dict) -> dict:
+    checked, sizes = Counter(), {}
+    for kind, parent, pool in v.bot_pools(bank):
+        checked[kind] += 1
+        duplicates = v.bot_duplicates(pool, slots, levels)
+        require(not duplicates, f"Duplicate Automaton recordings in {parent}: {sorted(duplicates)}")
+        if parent in (36940572, 867469420):
+            sizes[parent] = len(pool)
+    return dict(random=checked[5], switches=checked[6], events=checked[4],
+                duplicateSiblings=0, duplicateEventVoices=0, uniqueByPool=sizes)
+
+
 def bot_details(bid, original, candidate, bank, levels, roles) -> dict:
     before, after = concentration(original, levels), concentration(candidate, levels)
+    pools = bot_diversity(bank, candidate, levels)
+    if bid == v.CYBORG:
+        require(pools["uniqueByPool"] == {36940572: 12, 867469420: 55}, "Cyborg elite pool coverage")
     require(not v.TAUNTS.intersection(candidate.values()) and
             not any("tauntMatch" in levels[h] for h in candidate.values()),
             f"Repeated taunt remains {bid:016x}")
@@ -335,20 +397,22 @@ def bot_details(bid, original, candidate, bank, levels, roles) -> dict:
         require(similar*50 <= len(candidate), "Too many similar nonverbal cues")
     for row in clicks:
         require(-18 <= 20*math.log10(row["truePeak"]) <= -14, "Droid comm level")
-    return dict(r70=before, r71=after, removedTauntSlots=sum(h in v.TAUNTS for h in original.values()),
+    return dict(r70=before, r71=after, pools=pools,
+                removedTauntSlots=sum(h in v.TAUNTS for h in original.values()),
                 maxSimilarComms=similar, survivingTauntMatches=0,
                 replacementComms=len(clicks), machineVariations=sum(x == "machine" for x in roles.values()),
                 commPeakDb=bounds(round(20*math.log10(r["truePeak"]), 5) for r in clicks))
 
 
-def event_rows(bank: Bank, stock: Bank, hashes: dict, levels: dict, *, detailed=False) -> dict:
+def event_rows(bank: Bank, stock: Bank, hashes: dict, levels: dict, *, detailed=False,
+               oid_map: dict[int, int] | None = None) -> dict:
     result = {}
     for event, actions in bank.graph["events"].items():
         paths, opaque = audit.event_routes(bank.graph, event)
         endpoints = sorted(paths)
         require(set(endpoints) <= hashes.keys(), f"Unlinked event {event}")
         if opaque or not endpoints:
-            native_paths, native_opaque = audit.event_routes(stock.graph, event)
+            native_paths, native_opaque = mapped_routes(stock.graph, event, oid_map or {})
             require(opaque == native_opaque and paths == native_paths, f"Introduced opaque Play {event}")
         rows = [levels[hashes[o]] for o in endpoints]
         silent = [o for o in endpoints if levels[hashes[o]]["silent"]]
@@ -477,31 +541,37 @@ def laser_parameters(bank: Bank, oid: int) -> dict:
     return dict(**result, rtpcs=rtpc_tail(data, at))
 
 
-def laser_details(src, base, bank, levels, roles) -> dict:
-    require(len(bank.graph["events"]) == 36 and len(bank.sounds) == 276 and len(bank.media) == 239,
+def laser_details(base, bank, levels, roles, oid_map, loops) -> dict:
+    reverse = {new: old for old, new in oid_map.items()}
+    require(len(bank.graph["events"]) == 36 and len(bank.sounds) == 276 and len(base.media) == 239
+            and bank.media.keys() == bank.embedded_groups().keys(),
             "LAS-98 coverage")
     old_pcm = {o for o, j in base.sounds.items() if j["plugin"] == rebase.PLUGIN_PCM}
-    require(old_pcm == ORIGINAL_PCM and set().union(*(bank.events[o] for o in old_pcm)) == BEAM_EVENTS,
+    mapped = {oid_map.get(o, o) for o in ORIGINAL_PCM}
+    require(old_pcm == ORIGINAL_PCM and set().union(*(bank.events[o] for o in mapped)) == BEAM_EVENTS,
             "Original laser route changed")
-    nodes, loops, configs = {}, {}, Counter()
+    for owners in base.embedded_groups().values():
+        require(len({sha(bank.wem(oid_map.get(o, o))) for o in owners}) == 1, "Laser alias audio drift")
+    nodes, configs = {}, Counter()
     for oid, kind in bank.graph["kinds"].items():
         if kind in (5, 6, 7, 9) or oid in bank.sounds:
+            previous = reverse.get(oid, oid)
             props = bank.properties(oid)
             nodes[oid] = dict(kind=kind, parent=bank.graph["parent_of"].get(oid),
                               properties=props, children=sorted(bank.graph["children_of"].get(oid, [])),
                               **laser_parameters(bank, oid),
                               parametersSha256=sha(bank.graph["payloads"][oid][18 if kind == 2 else 0:]))
-            require(props == base.properties(oid), f"Changed NodeBaseParams on {oid}")
+            require(props == base.properties(previous), f"Changed NodeBaseParams on {oid}")
             if kind != 2:
                 continue
             w = bank.wem(oid)
             channels = struct.unpack_from("<H", w, 22)[0]
-            require(channels == struct.unpack_from("<H", base.wem(oid), 22)[0], "Laser channel drift")
+            require(channels == struct.unpack_from("<H", base.wem(previous), 22)[0], "Laser channel drift")
             configs[f"{struct.unpack_from('<I', w, 40)[0]:04x}"] += 1
             require((props.get(74) == 0) == bool(v.loop_points(w)), f"Loop metadata on {oid}")
             if props.get(74) == 0:
-                loops[oid] = dict(role=roles[oid], events=sorted(bank.events[oid]),
-                                  **loop_test(w, src.checks))
+                require(loops[oid]["role"] == roles[oid] and loops[oid]["loopSeconds"] >= 2,
+                        "LAS-98 sustain coverage")
     require(len(loops) == 12 and {row["role"] for row in loops.values()} ==
             {"beam", "warning", "charge", "drive", "heat"}, "Sustain coverage")
     curves = [(oid, r) for oid, n in nodes.items() for r in n["rtpcs"]]
@@ -510,6 +580,7 @@ def laser_details(src, base, bank, levels, roles) -> dict:
             any(oid == 290401210 and r["parameter"] == 1 and r["points"][-1][:2] == (1., 600.)
                 for oid, r in heat), "Unexpected beam or heat control")
     return dict(**limits(levels[sha(w)] for w in bank.media.values()), originalPcm=sorted(old_pcm),
+                mappedPcm=sorted(mapped), authoredWems=len(base.media),
                 rtpcCurves=len(curves), heatController=3218930162, heatCurves=heat,
                 originalEvents=sorted(BEAM_EVENTS), speakerConfigsBySound=dict(configs),
                 objectCounts=dict(Counter(bank.graph["kinds"].values())), nodes=nodes, loops=loops)
@@ -534,6 +605,12 @@ def klaxon_test(w: bytes) -> list:
     return proof
 
 
+def missile_gain(old_level: float, new: dict) -> float:
+    require(new["lufs"] >= old_level and new["truePeak"] <= PEAK,
+            f"Missile loudness or true peak regression {old_level} -> {new['lufs']}")
+    return round(new["lufs"] - old_level, 5)
+
+
 def walker_details(banks: dict, levels: dict) -> dict:
     tracks, all_roles, gain = defaultdict(list), defaultdict(list), defaultdict(list)
     total, calibrated, events = 0, 0, 0
@@ -553,7 +630,16 @@ def walker_details(banks: dict, levels: dict) -> dict:
                     calibrated += 1
                 s["loudnessGainLU"] = delta
                 gain[role].append(delta)
-            tracks[bid, s["source"]] = new
+            if role == "missile":
+                old_level = levels[s["empireR70"]]["lufs"]
+                delta = missile_gain(old_level, new)
+                s["loudnessGainLU"] = delta
+                gain[role].append(delta)
+            # Splitting a shared DIDX row must preserve the sound of every
+            # authored track, including aliases under different parents.
+            key = bid, s["previousMedia"]
+            require(tracks.setdefault(key, new) == new, "Walker alias audio drift")
+    require(len(gain["missile"]) == 30, "Missile inventory")
     require((total, calibrated, events, len(tracks)) == (1568, 148, 80, 1195), "Walker inventory")
     require(all_roles.keys() >= {"stride", "hydraulics", "servo", "missile", "boot", "traverse",
                                  "engine", "critical", "collapse", "flak", "barrel", "near", "far"},
@@ -569,10 +655,11 @@ def walker_details(banks: dict, levels: dict) -> dict:
                                   gainLU=bounds(gain[role])) for role, rows in all_roles.items()})
 
 
-def signature_protection(name: str, before: dict, after: dict, levels: dict) -> int:
+def signature_protection(name: str, before: dict, after: dict, levels: dict,
+                         loop_repairs: set[int] | None = None) -> int:
     if not name.startswith(("stratagems_eagle", "stratagems_orbital")):
         return 0
-    audible = [o for o, h in before.items() if not levels[h]["silent"]]
+    audible = [o for o, h in before.items() if not levels[h]["silent"] and o not in (loop_repairs or set())]
     require(all(before[o] == after[o] for o in audible), f"Changed active TIE or orbital cue {name}")
     return len(audible)
 
@@ -581,24 +668,35 @@ def audit_bank(src, current, reg, bid: int, levels: dict, ledger: dict) -> dict:
     name = src.names[bid]
     label = f"{bid:016x}"
     stock, base, donor, bank = (Bank(p.get(bid)) for p in (src.stock, src.emp, src.clo, current))
-    require(bank.sounds.keys() == stock.sounds.keys() == donor.sounds.keys(),
+    require(base.sounds.keys() == stock.sounds.keys() == donor.sounds.keys(),
             f"Unreconciled bank hierarchy {name}")
     require(not bid == v.FRV or base.raw == bank.raw, "FRV modified")
-    graph_hash = structure(base, bank)
-    moved = check_fresh(base, bank, reg, bid)
+    # Infer the bijection from the actual object table, independently of edits.json.
+    oid_map = {a: b for a, b in zip(base.sounds, bank.sounds, strict=True) if a != b}
+    reverse = {b: a for a, b in oid_map.items()}
+    graph_hash = structure(base, bank, oid_map)
+    moved = check_fresh(base, bank, reg, bid, oid_map)
+    record = ledger.get(label, {})
+    require(record.get("oidMap", {}) == {str(k): val for k, val in oid_map.items()},
+            f"Incorrect leaf mapping on {name}")
     if label in ledger:
         require(ledger[label]["input"] == sha(base.raw) and ledger[label]["output"] == sha(bank.raw),
                 f"Stale edit record {name}")
     else:
         require(base.raw == bank.raw, f"Undocumented bank edit {name}")
-    roles = {o: ledger.get(label, {}).get("roles", {}).get(str(base.key(o)), "inherited")
+    roles = {oid_map.get(o, o): record.get("roles", {}).get(str(o), "inherited")
              if not j["stype"] else "stream" for o, j in base.sounds.items()}
     inherited, active, rows = {}, {}, {}
+    loops, loop_repairs = {}, set()
+    ancestors = [o for o, kind in bank.graph["kinds"].items()
+                 if kind in (5, 6, 7, 9) and bank.properties(o).get(0x4A) == 0]
+    require(not ancestors or bid == v.FRV, f"Unexpected inherited loop count on {name}/{ancestors}")
     extra = Counter()
     for oid, j in bank.sounds.items():
+        previous = reverse.get(oid, oid)
         w = bank.wem(oid, current)
         check_link(bank, oid, w)
-        raw, original, clone = (b.wem(oid, p) for b, p in
+        raw, original, clone = (b.wem(previous, p) for b, p in
                                 ((stock, src.stock), (base, src.emp), (donor, src.clo)))
         nv, r70, r52, target = map(sha, (raw, original, clone, w))
         inherited[oid], active[oid] = r70, target
@@ -611,8 +709,20 @@ def audit_bank(src, current, reg, bid: int, levels: dict, ledger: dict) -> dict:
             extra["changedSlots"] += 1
             if not j["stype"]:
                 require(oid in moved, f"Media changed without isolation {name}/{oid}")
+            require("truePeak32xFft" in row and row["truePeak"] <= PEAK,
+                    f"Post-quantization peak on {name}/{oid}: {row['truePeak']}")
             if roles[oid] != "port":
                 mastered(w, row, rms=bid == v.LAS or bid in v.WALKERS)
+        if bid != v.FRV and bank.properties(oid).get(0x4A) == 0 and j["plugin"] == rebase.PLUGIN_PCM:
+            require(row["truePeak"] <= PEAK, f"Sustain true peak on {name}/{oid}")
+            loops[oid] = dict(role=roles[oid], previousOid=previous, events=sorted(bank.events[oid]),
+                              sha256=target, truePeak=row["truePeak"], **loop_test(w, src.checks))
+            if (name.startswith(("stratagems_eagle", "stratagems_orbital")) and target != r70
+                    and base.sounds[previous]["plugin"] == rebase.PLUGIN_PCM
+                    and base.properties(previous).get(0x4A) == 0 and v.loop_points(original) is None):
+                x = pcm(original)[1]
+                require(w == dsp.sustain(x, max(-16.2, dsp.lufs(x))), "Unrelated signature edit")
+                loop_repairs.add(oid)
         if bid == v.LAS or bid in v.WALKERS:
             require(custom and target != r70 and oid in moved, f"Unconverted signature sound {name}/{oid}")
         if v.is_weapon(name) and not custom:
@@ -620,8 +730,9 @@ def audit_bank(src, current, reg, bid: int, levels: dict, ledger: dict) -> dict:
                     f"Unported Clones cue {name}/{oid}")
         if custom:
             extra["custom"] += 1
-        oldsound = base.sounds[oid]
+        oldsound = base.sounds[previous]
         rows[oid] = dict(role=roles[oid], parent=bank.graph["parent_of"].get(oid), bus=bank.bus(oid),
+                         previousOid=previous, previousMedia=base.key(previous),
                          source=j["src_id"], cache=j["cache_id"], plugin=j["plugin"], type=j["stype"],
                          memory=j["mem_size"], fresh=oid in moved, custom=custom,
                          stream=f"{bank.sid(oid):016x}" if j["stype"] else None,
@@ -634,16 +745,18 @@ def audit_bank(src, current, reg, bid: int, levels: dict, ledger: dict) -> dict:
     didx = {m: sha(w) for m, w in bank.media.items() if m not in prefetch and w[:4] != b"PLUG"}
     silent = [m for m, h in didx.items() if levels[h]["silent"]]
     require(not silent, f"Collateral mute {name}/{silent[:4]}")
-    events = event_rows(bank, stock, active, levels, detailed=(bid == v.LAS or bid in v.WALKERS))
-    protected = signature_protection(name, inherited, active, levels)
+    events = event_rows(bank, stock, active, levels, detailed=(bid == v.LAS or bid in v.WALKERS),
+                        oid_map=oid_map)
+    protected = signature_protection(name, inherited, active, levels, loop_repairs)
     result = dict(name=name, native=sha(stock.raw), empireR70=sha(base.raw), clonesR52=sha(donor.raw),
                   sha256=sha(bank.raw), hierarchySha256=graph_hash, sounds=rows, events=events,
-                  didx=didx, prefetch=sorted(prefetch), relocatedSlots=len(moved),
+                  didx=didx, prefetch=sorted(prefetch), relocatedSlots=len(moved), oidMap=oid_map,
+                  sustainLoops=loops, protectedLoopRepairs=sorted(loop_repairs),
                   uniqueWems=len(set(active.values())), protectedSlots=protected,
                   silentSlotsHealed=extra["silentSlotsHealed"], changedSlots=extra["changedSlots"],
                   customSlots=extra["custom"], eventKinds=dict(Counter(x["kind"] for x in events.values())))
     if bid == v.LAS:
-        result["laser"] = laser_details(src, base, bank, levels, roles)
+        result["laser"] = laser_details(base, bank, levels, roles, oid_map, loops)
     if v.is_bot(name):
         result["repetition"] = bot_details(bid, inherited, active, bank, levels, roles)
     return result
@@ -749,7 +862,7 @@ def local_provenance(src, current, local_rows: dict) -> dict:
     return proof
 
 
-def voice_proof(src, overlay, current, reg) -> dict:
+def voice_proof(src, overlay, current, reg) -> tuple[dict, v.VoiceIndex, dict]:
     index, result = v.inspect_voices(src, {"empire": current, "local": src.local})
     v.save(src.checks / "voice-output.json", result, compact=True)
     local = v.check_local(src, current, result)
@@ -761,6 +874,27 @@ def voice_proof(src, overlay, current, reg) -> dict:
     records = v.public_library(src.args.corpus)
     require(casting["catalogSha256"] == v.VO_LIB_SHA, "Wrong recording attestation")
     cast = v.Casting(src.args.corpus, records, index)
+    def unique_pcm():
+        seen = set()
+        for _, _, w in v.voice_media(current, src.ids(v.is_voice)):
+            h = sha(w)
+            if h not in seen and rebase.wem_plugin_for_payload(w) == rebase.PLUGIN_PCM:
+                seen.add(h)
+                yield h, w
+
+    def read_pcm(item: tuple) -> tuple:
+        h, w = item
+        return h, measure_wem(w, pcm(w)[1])
+
+    public_pcm = {}
+    for h, row in v.parallel(read_pcm, unique_pcm(), src.args.workers):
+        public_pcm[h] = row
+        if len(public_pcm) % 1000 == 0:
+            print(f"Measured {len(public_pcm)} public VO PCM decodes", flush=True)
+    take_ids = sorted({t["take"] for changes in casting["changes"].values() for r in changes.values()
+                       for t in r.get("cast", [])})
+    require(set(take_ids) <= records.keys(), "Invalid source take")
+    rendered = dict(zip(take_ids, v.parallel(cast.render, take_ids, src.args.workers), strict=True))
     private = {r["sha256"] for r in result["local"]["local"].values()}
     # Include nonverbal SFX banks, orphaned rows and stream-only patches in the private check.
     for rid, kind in overlay.rows:
@@ -810,14 +944,14 @@ def voice_proof(src, overlay, current, reg) -> dict:
             else:
                 require(rec["cast"], f"Missing source for {key}")
             rate, x = pcm(w)
-            row = dict(**measure_wem(w, x), sha256=sha(w))
+            row = dict(**public_pcm[sha(w)], sha256=sha(w))
             mastered(w, row, rms=False)
             require(abs(row["lufs"] + 19) <= .1, f"Bad dialogue level {name}/{key} {row['lufs']}")
             end = 0
             for take in rec["cast"]:
                 h, first = take["take"], take["frame"]
                 require(h in records and h in cast.pools[take["role"]], f"Invalid role {h}")
-                y = cast.render(h)
+                y = rendered[h]
                 require(end <= first and first+len(y) <= len(x), "Voice timeline overlap or clipping")
                 end = first+len(y)
                 if bid == v.CINEMA:
@@ -841,16 +975,17 @@ def voice_proof(src, overlay, current, reg) -> dict:
                        nativeUnique=len(index.keys), publicEntries=sum(len(b) for b in result["empire"].values()),
                        publicUnique=len({r["sha256"] for b in result["empire"].values() for r in b.values()}),
                        inputMatches=sum(bool(r["match"]) for b in prior["empire"].values() for r in b.values())))
-    require(counts["nativeUnique"] == 10900 and counts["publicEntries"] == 9597 and
+    require(len(summary) == 28 and counts["nativeUnique"] == 10900 and counts["publicEntries"] == 9597 and
             counts["timedCinematics"] == 73 and counts["orphanDIDX"] == 263, "Voice coverage")
     require(all(f.normalized for f in index.features.values()), "Unnormalized native recording")
     summary = dict(banks=summary, counts=dict(counts), local=local, nativeMatches=0, controls=controls,
                    replacements=limits(assets.values()), catalogSha256=v.VO_LIB_SHA,
                    method="48 kHz raw/RIFF/PCM, direct route and duration-bounded envelope + spectral motion")
-    v.save(src.checks / "voice-checks.json", dict(**summary, assets=assets, takes=dict(used)))
+    v.save(src.checks / "voice-checks.json", dict(**summary, assets=assets, takes=dict(used),
+                                                  allPcm=public_pcm))
     print(f"Verified {counts['publicEntries']} public VO entries, {len(used)} attested source takes, "
           f"{local['streams']} isolated local streams", flush=True)
-    return summary, index
+    return summary, index, assets
 
 
 def catalog_gate(path: Path, catalogs: tuple[Path, Path]) -> tuple[dict, dict]:
@@ -894,8 +1029,9 @@ def donor_coverage(checks: Path, control: dict, banks: dict) -> dict:
                 if route["state"] != "CUST_AUD":
                     continue
                 oid = int(key)
-                actual = bank["sounds"][oid]
-                require(actual["custom"] and actual["clonesR52"] == route["sha256"],
+                actual = bank["sounds"][bank["oidMap"].get(oid, oid)]
+                require(actual["previousOid"] == oid and actual["custom"]
+                        and actual["clonesR52"] == route["sha256"],
                         f"Clones upgrade missing or changed on {label}/{key}")
                 active.add((label, oid, route["sha256"]))
         inventory.update(active)
@@ -903,6 +1039,63 @@ def donor_coverage(checks: Path, control: dict, banks: dict) -> dict:
                            audibleWeaponUpgrades=len(active)))
     require(len(inventory) == 2756, "Unexpected Clones upgrade coverage")
     return dict(stacks=stacks, distinctUpgrades=len(inventory), unported=0)
+
+
+def sound_proof(src, current, winners: dict, banks: dict, cache: dict) -> dict:
+    """Include native fallback banks and only the winners of this selector stack."""
+    parsed, streams, unbound = {}, {}, set()
+    for bid in sorted(src.names):
+        key = f"bank/{bid:016x}"
+        expected = winners.get(key)
+        if (bid, expected) not in cache:
+            raw = (current if expected else src.stock).get(bid)
+            if expected and sha(raw) != expected:
+                require(bid in COVENANT, f"Unresolved winner {key}")
+                raw = covenant_bank(src, bid, expected).raw
+            require(not expected or sha(raw) == expected, f"Stale winner {key}")
+            b = Bank(raw)
+            cache[bid, expected] = (expected or "native", None, b.media, b.graph)
+        parsed[bid] = cache[bid, expected]
+        for oid, s in parsed[bid][3]["sounds_by_oid"].items():
+            if not s["stype"] or s["plugin"] & 15 != 1:
+                continue
+            source = s["src_id"], bool(s["bits"] & 1)
+            if source not in streams:
+                sid = v.stream_id(*source)
+                h = winners.get(f"stream/{sid:016x}")
+                if not h:
+                    if not src.baseline.has_resource(sid, STREAM):
+                        require(not expected and src.names[bid] == "?", f"Missing stream {sid:016x}")
+                        unbound.add(oid)
+                        streams[source] = None
+                        continue
+                    if sid not in cache:
+                        cache[sid] = sha(src.stock.get(sid, STREAM))
+                    h = cache[sid]
+                streams[source] = h
+    subset = {int(label, 16): parsed[int(label, 16)] for label in banks}
+    require(len(subset) == 229 and len(parsed) == 437, "Incomplete winning-bank scope")
+    require(len(unbound) == 2 and all(sum(o in b[3]["sounds_by_oid"] for b in parsed.values()) == 1
+                                     for o in unbound), "Unresolved shared native stream")
+    internal = audit.R.competing_sounds(subset, streams=streams)
+    all_conflicts = audit.R.competing_sounds(parsed, streams=streams)
+    involved = {oid: owners for oid, owners in all_conflicts.items() if subset.keys() & set(owners)}
+    require(not internal and not involved, f"Competing CAkSound OIDs {list(internal)[:5]}, {list(involved)[:5]}")
+    # Any remaining non-SFX differences must already exist in r70, byte for
+    # byte. The cinematic bank also contains a shared stock logo sound.
+    for bid in {b for owners in all_conflicts.values() for b in owners}:
+        base = Bank(src.emp.get(bid))
+        _, _, media, graph = parsed[bid]
+        for oid, owners in all_conflicts.items():
+            if bid in owners:
+                require(oid in base.sounds and graph["payloads"][oid] == base.graph["payloads"][oid]
+                        and media.get(base.key(oid)) == base.media.get(base.key(oid)),
+                        f"New non-SFX CAkSound conflict {bid:016x}/{oid}")
+    return dict(competingSounds229=len(internal), competingSounds437=len(involved),
+                unboundNativeOnly=sorted(unbound),
+                unrelatedCompetingSounds=len(all_conflicts)-len(involved), winningBanks=len(parsed),
+                inheritedNonSfx={oid: [src.names[b] for b in owners] for oid, owners in all_conflicts.items()},
+                soundDefinitions=sum(len(b[3]["sounds_by_oid"]) for b in parsed.values()))
 
 
 def selector_proof(src, overlay, reg, banks) -> tuple[dict, dict]:
@@ -916,6 +1109,8 @@ def selector_proof(src, overlay, reg, banks) -> tuple[dict, dict]:
     touched = {("bank" if typ == BANK else "stream")+f"/{rid:016x}": sha(overlay.get(rid, typ))
                for rid, typ in overlay.rows}
     full = {}
+    cache = {}
+    current = provider(src, overlay)
     report, droid_counts = [], Counter()
     checked_banks = set(banks) | {f"{bid:016x}" for bid in src.ids(v.is_voice)}
     for item in after["stackReports"]:
@@ -948,13 +1143,16 @@ def selector_proof(src, overlay, reg, banks) -> tuple[dict, dict]:
             if mode == "full" or mode == "mixed" and bid in old.CHAMPIONS:
                 require(f"bank/{bid:016x}" in final, "Missing Covenant provider")
         others = {src.names[int(label, 16)] for g in right["differentEmbeddedMedia"].values() for label in g}
+        checked = sound_proof(src, current, final, banks, cache)
         report.append(dict(covenant=mode, droids=dict(droids), selectors=selectors,
+                           **checked,
                            r70=old_item["routing"]["sha256"], r71=item["routing"]["sha256"],
                            inheritedOpaquePlays=len(item["nativeOpaquePlays"]),
                            differentEmbeddedMedia=0, mixedSilence=0,
                            unrelatedDifferences=len(right["differentEmbeddedMedia"]),
                            unrelatedBanks=sorted(others)))
     require(full and droid_counts == {"off": 60, "mixed": 60, "full": 60}, "Missing droid selections")
+    require({r["covenant"] for r in report} == {"off", "mixed", "full"}, "Missing Covenant stack")
     keep = ("catalogSha256", "selectorTierCombinationsChecked", "uniqueAudioStacksAudited",
             "uniqueMainTripletsPreflightChecked", "uniqueStreamBlobsHashed", "aggregateIssueCounts",
             "contiguityErrors", "preflightErrors")
@@ -1069,7 +1267,7 @@ def sfx_proof(src, current, reg) -> dict:
     levels = measure(src, current, ids)
     ledger = v.load(src.checks / "edits.json")
     banks = {f"{bid:016x}": audit_bank(src, current, reg, bid, levels, ledger) for bid in ids}
-    clashes = collisions(src, current, ids, levels, reg)
+    clashes = collisions(src, current, ids, levels, reg, banks)
     bots = [b for b in banks.values() if v.is_bot(b["name"])]
     weapons = [b for b in banks.values() if v.is_weapon(b["name"])]
     require(len(bots) == 15 and len(weapons) == 215, "Incomplete SFX coverage")
@@ -1082,18 +1280,140 @@ def sfx_proof(src, current, reg) -> dict:
     bot_stats = group_counts(bots)
     bot_stats.update(maxRepeatedShare=max(m["maxRepeatedShare"] for b in bots
                                           for m in b["repetition"]["r71"].values()),
+                     maxSimilarComms=max(b["repetition"]["maxSimilarComms"] for b in bots),
+                     pools={k: sum(b["repetition"]["pools"][k] for b in bots) for k in
+                            ("events", "random", "switches", "duplicateSiblings", "duplicateEventVoices")},
+                     elite=banks[f"{v.CYBORG:016x}"]["repetition"]["pools"]["uniqueByPool"],
                      suppressedTauntSlots=sum(b["repetition"]["removedTauntSlots"] for b in bots),
                      machineVariations=sum(b["repetition"]["machineVariations"] for b in bots),
                      replacementComms=sum(b["repetition"]["replacementComms"] for b in bots))
     require(bot_stats["suppressedTauntSlots"] == 130, "Cyborg bark inventory")
+    required = {"wep_laser_cannon": 12, "stratagems_sentry_laser_cannon": 6, "las_7": 6,
+                "wep_combat_walker_flamethrower": 3, "stratagems_orbital_gatling_barrage": 2,
+                "stratagems_sentry_machine_gun": 4, "stratagems_sentry_gatling": 4, "wep_minigun": 15}
+    counts = {b["name"]: len(b["sustainLoops"]) for b in banks.values() if b["sustainLoops"]}
+    require(counts == required and sum(len(b["protectedLoopRepairs"]) for b in weapons) == 2
+            and sum(b["protectedSlots"] for b in weapons) == 716, "Loop or signature coverage")
+    loops = [r for bank in banks.values() for r in bank["sustainLoops"].values()]
     report = dict(weapons=group_counts(weapons), automaton=bot_stats, total=group_counts(list(banks.values())),
+                  sustain=dict(counts=counts, checked=len(loops), missing=0, loopAncestors=0,
+                               maxWrapDelta=max(r["wrapDelta"] for r in loops),
+                               minimum100msRmsDb=min(r["minimum100msRmsDb"] for r in loops)),
                   laser={k: laser[k] for k in
-                         ("wems", "rmsDb", "lufs", "truePeak", "truePeak4x", "truePeak16x", "dBTP")},
+                         ("wems", "authoredWems", "rmsDb", "lufs", "truePeak", "truePeak4x",
+                          "truePeak16x", "truePeak32xFft", "dBTP")},
                   walker=walker_details(banks, levels), missingAudibleClonesDonors=0,
                   conflicts={k: {key: len(rows[key]) for key in
                                 ("customConflicts", "mixedSilence", "differentEmbeddedMedia")}
                              for k, rows in clashes.items()})
     return dict(summary=report, banks=banks, levels=levels, collisions=clashes)
+
+
+def privacy_proof(src, overlay, current, levels: dict) -> dict:
+    """Check every delta stream and DIDX row, resolving prefixes to complete decodes."""
+    voice = v.load(src.checks / "voice-output.json")
+    local = voice["local"]["local"]
+    keys = ("sha256", "recording", "decoded")
+    private = {k: {r[k] for r in local.values()} for k in keys}
+    prints = {h: r["decoded"] for h, r in levels.items()}
+    prints.update({r["sha256"]: r["decoded"] for bank in voice["empire"].values() for r in bank.values()})
+    require(len(local) == 970 and src.local.rows.keys().isdisjoint(overlay.rows), "Local override collision")
+    local_path, = {path for path, _ in src.local.rows.values()}
+    require(local_path.name == stem(1999), "Unexpected local voice patch")
+    fingerprints = {local_path.name+s: digest(Path(str(local_path)+s)) for s in port.SUFFIXES}
+    counts = defaultdict(Counter)
+    unique = set()
+    pending = {}
+    for (rid, kind), (path, _) in overlay.rows.items():
+        raw = overlay.get(rid, kind)
+        count = counts[path.name]
+        if kind == STREAM:
+            count["streams"] += 1
+            media, prefixes = {rid: raw}, {}
+        else:
+            count["banks"] += 1
+            bank = Bank(raw)
+            media = bank.media
+            prefixes = {bank.key(o): o for o, j in bank.sounds.items() if j["stype"] == 1}
+        for mid, w in media.items():
+            count["payloads"] += 1
+            require(sha(w) not in private["sha256"], "Private payload in public DIDX")
+            if w[:4] == b"PLUG":
+                require(kind == BANK and Bank(src.emp.get(rid)).media[mid] == w,
+                        "Changed non-WEM plug-in data")
+                count["unchangedPlug"] += 1
+                continue
+            if mid in prefixes:
+                oid = prefixes[mid]
+                w = bank.wem(oid, current)
+                check_link(bank, oid, w)
+                count["resolvedPrefetch"] += 1
+            h = sha(w)
+            require(h not in private["sha256"] and v.normalized_recording(w) not in private["recording"],
+                    "Private recording in public audio")
+            unique.add(h)
+            if h not in prints:
+                pending[h] = w
+    for h, _, x in v.decoded(pending.values(), src.checks, src.args.workers):
+        prints[h] = v.decoded_sha(x)
+    require(unique <= prints.keys() and private["decoded"].isdisjoint(prints[h] for h in unique),
+            "Private decoded PCM in public audio")
+    return dict(localPatch=fingerprints, localStreams=len(local), uniqueLocal=len(private["sha256"]),
+                publicAudio=dict(counts), deltaPayloads=sum(n["payloads"] for n in counts.values()),
+                uniqueComplete=len(unique), publicVoiceEntries=sum(map(len, voice["empire"].values())),
+                publicOverlap=dict.fromkeys(keys, 0), overlayCollisions=0, passed=True)
+
+
+def evidence(src, sfx: dict, voices: dict, privacy: dict, summary: dict) -> None:
+    binding = dict(catalogSha256=summary["package"]["catalogSha256"], tier=summary["tier"],
+                   weaponAuditSha256=summary["weaponAuditSha256"])
+    banks, levels = sfx["banks"], sfx["levels"]
+    peaks, walkers = {}, {}
+    counts = Counter()
+    fields = ("truePeak4x", "truePeak16x", "truePeak32xFft", "truePeak", "rev1ShortPeak")
+    for label, bank in banks.items():
+        for oid, r in bank["sounds"].items():
+            h = r["sha256"]
+            row = levels[h]
+            if h != r["empireR70"]:
+                peaks[h] = {k: row[k] for k in fields}
+                counts["sfx"] += 1
+            if int(label, 16) in v.WALKERS:
+                prior = levels[r["empireR70"]]["lufs"]
+                walkers[f"{label}/{oid}"] = dict(role=r["role"], previousOid=r["previousOid"],
+                                                r70Lufs=prior, r71Lufs=row["lufs"], sha256=h,
+                                                deltaLU=round(row["lufs"]-prior, 5), truePeak=row["truePeak"])
+    for key, row in voices.items():
+        peaks[row["sha256"]] = {k: row[k] for k in fields}
+        counts["cutscenes" if key.startswith(f"{v.CINEMA:016x}/") else "voice"] += 1
+    peak = max(p["truePeak"] for p in peaks.values())
+    short = max(p["rev1ShortPeak"] for p in peaks.values())
+    require(max(peak, short) <= PEAK and counts["sfx"] == summary["total"]["changedSlots"]
+            and counts["cutscenes"] == 73, "Incomplete peak coverage")
+    summary["changedPeaks"] = dict(changed=dict(counts), unique=len(peaks), truePeak=peak,
+                                   dBTP=round(20*math.log10(peak), 6), rev1ShortPeak=short, overLimit=0)
+    laser = banks[f"{v.LAS:016x}"]
+    sentry = next(b for b in banks.values() if b["name"] == "stratagems_sentry_laser_cannon")
+    beam = {}
+    for old_oid in (439907410, 1035135359):
+        pair = {}
+        for bank in (laser, sentry):
+            oid = bank["oidMap"].get(old_oid, old_oid)
+            r = bank["sounds"][oid]
+            pair[bank["name"]] = dict(oid=oid, parentOid=r["parent"], source=r["source"], sha256=r["sha256"],
+                                      channels=levels[r["sha256"]]["channels"], loop=bank["sustainLoops"][oid])
+        require(len({r["oid"] for r in pair.values()}) == 2 and len({r["source"] for r in pair.values()}) == 2
+                and [r["channels"] for r in pair.values()] == [2, 1], "Laser beam alias")
+        beam[old_oid] = pair
+    v.save(src.checks / "privacy.json", dict(**binding, **privacy))
+    v.save(src.checks / "peaks-32x.json", dict(**binding, **summary["changedPeaks"], peaks=peaks,
+           method="PCM16, 4x/16x 64-crossing Kaiser and 32x FFT (128-crossing Kaiser over 262144 frames)"))
+    v.save(src.checks / "walker-calibration.json", dict(**binding, groups=summary["walker"]["roles"],
+                                                       readings=walkers))
+    v.save(src.checks / "laser-load-order.json", dict(**binding, bank=f"{v.LAS:016x}", beams=beam,
+           oidMap=laser["oidMap"], sustainedLoops=laser["sustainLoops"], conflictingPeersR71=0,
+           competingSounds229=summary["competingSounds229"], competingSounds437=summary["competingSounds437"],
+           sharedParentResolution="unverified", mixerOutput="unverified"))
 
 
 def verify(args) -> dict:
@@ -1102,18 +1422,26 @@ def verify(args) -> dict:
     current = provider(src, overlay)
     package["streamCoverage"] = stream_owners(src, overlay, current)
     reg = v.namespace(src)
-    voices, index = voice_proof(src, overlay, current, reg)
+    voices, index, replacements = voice_proof(src, overlay, current, reg)
     sfx = sfx_proof(src, current, reg)
-    require(reg.receipt() == v.load(src.checks / "media-ids.json"), "Media namespace proof drift")
+    require(len(reg.ids) == 294504 and reg.receipt() == v.load(src.checks / "media-ids.json"),
+            "Media namespace proof drift")
     selectors, winners = selector_proof(src, overlay, reg, sfx["banks"])
     enemies = enemy_controls(src, current, winners, index)
+    privacy = privacy_proof(src, overlay, current, sfx["levels"])
+    for key in ("competingSounds229", "competingSounds437"):
+        sfx["summary"][key] = max(s[key] for s in selectors["stacks"])
+        require(sfx["summary"][key] == 0, f"Competing sound gate {key}")
     summary = dict(gameBuild=v.GAME, version=v.VERSION, tier="static checks only", wwise=154,
                    package=package, namespace=reg.receipt(), **sfx["summary"],
-                   voice=voices, protectedEnemies=enemies, selectors=selectors, passed=True)
+                   voice=voices, protectedEnemies=enemies, selectors=selectors, privacy=privacy, passed=True)
     v.save(args.audit, dict(**sfx, gameBuild=v.GAME, version=v.VERSION, wwise=154,
+                            competingSounds229=summary["competingSounds229"],
+                            competingSounds437=summary["competingSounds437"],
                             candidate=package["catalogSha256"], namespace=reg.receipt(),
                             selectors=selectors, protectedEnemies=enemies, passed=True), compact=True)
     summary["weaponAuditSha256"] = digest(args.audit)
+    evidence(src, sfx, replacements, privacy, summary)
     v.save(src.checks / "verification.json", summary)
     print(f"r71 passed, {summary['total']['banks']} SFX banks, "
           f"{summary['total']['events']} events, {len(sfx['levels'])} decoded recordings, "

@@ -1,4 +1,4 @@
-"""Strict, media-only edits of effective v154 banks and external Wwise streams."""
+"""Verified media edits and leaf-ID substitutions in effective v154 banks."""
 from __future__ import annotations
 
 from collections import defaultdict
@@ -28,6 +28,14 @@ require = dsp.voices.require
 def digest(path):
     with path.open("rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def vgmstream_cli():
+    cli = rebase.find_vgmstream_cli()
+    if cli is not None:
+        return cli
+    qa = Path.home() / "Clonedivers-QA/tools/vgmstream-r2117/unpacked/vgmstream-cli.exe"
+    return qa if qa.is_file() else None
 
 
 def stream_id(src, localized):
@@ -87,6 +95,110 @@ def write_patch(path, banks, streams):
     require(set(items) == reread.rows.keys(), "Unexpected patch directory")
     for key, item in items.items():
         require(reread.get(*key) == item.parts()[int(key[1] == STREAM)], f"Bad round trip {key}")
+
+
+def _container_tail(data: bytearray, kind: int, at: int, oid_map: dict[int, int]) -> int:
+    """Rewrite typed references after CAkChildren. Return the exact end offset."""
+    def u32(pos: int) -> int:
+        return struct.unpack_from("<I", data, pos)[0]
+
+    def replace(pos: int) -> None:
+        value = u32(pos)
+        if value in oid_map:
+            struct.pack_into("<I", data, pos, oid_map[value])
+
+    def ordered(pos: int, count: int, width: int) -> int:
+        end = pos + count * width
+        require(end <= len(data), "Truncated switch records")
+        rows = list(range(pos, end, width))
+        require(rows == sorted(rows, key=u32), "Unsorted switch records")
+        for row in rows:
+            replace(row)
+        data[pos:end] = b"".join(data[i:i+width] for i in sorted(rows, key=u32))
+        return end
+
+    if kind == 5:
+        count = struct.unpack_from("<H", data, at)[0]
+        at += 2
+        require(at + 8*count == len(data), "Invalid playlist extent")
+        for _ in range(count):
+            replace(at)  # preserve the playlist order and the paired weight
+            at += 8
+    elif kind == 6:
+        count = u32(at)
+        at += 4
+        for _ in range(count):
+            at = ordered(at+8, u32(at+4), 4)
+        at = ordered(at+4, u32(at), 13)  # SwitchNodeParams travel with their ID
+    elif kind == 9:
+        count = u32(at)
+        at += 4
+        for _ in range(count):
+            rtpcs = struct.unpack_from("<H", data, at+4)[0]
+            at += 6
+            for _ in range(rtpcs):
+                _, at = rebase.read_wwise_var_count(data, at+6)
+                at += 7 + 12*struct.unpack_from("<H", data, at+5)[0]
+            fades = u32(at+5)
+            at += 9
+            for _ in range(fades):
+                replace(at)
+                at += 8 + 12*u32(at+4)
+        at += 1  # continuous validation flag
+    return at
+
+
+def mapped_payload(graph: dict, oid: int, oid_map: dict[int, int]) -> bytes:
+    """Locate CAkChildren by declared membership and a fully consumed v154 tail.
+
+    DirectParentID omits some motion/silence sources. Retain their declared
+    slots. Switch and layer tables can also name children in a sibling bank.
+    """
+    kind, raw = graph["kinds"][oid], graph["payloads"][oid]
+    if kind == 3 and len(raw) >= 6:
+        target = struct.unpack_from("<I", raw, 2)[0]
+        if target in oid_map:
+            return raw[:2] + struct.pack("<I", oid_map[target]) + raw[6:]
+    if kind not in (5, 6, 7, 9):
+        return raw
+    known = set(graph["children_of"].get(oid, ()))
+    for pos in range(15, len(raw)-3):
+        n = struct.unpack_from("<I", raw, pos)[0]
+        end = pos + 4 + n*4
+        if n < len(known) or end > len(raw) or not n:
+            continue
+        children = struct.unpack_from(f"<{n}I", raw, pos+4)
+        if not known.issubset(children) or any(
+            kid not in graph["sounds_by_oid"] or graph["sounds_by_oid"][kid]["plugin"] & 15 == 1
+            for kid in set(children) - known
+        ):
+            continue
+        data = bytearray(raw)
+        try:
+            if _container_tail(data, kind, end, oid_map) != len(data):
+                continue
+        except (IndexError, struct.error, ValueError):
+            continue
+        require(tuple(sorted(set(children))) == children, f"Unsorted CAkChildren on {oid}")
+        new = sorted(oid_map.get(kid, kid) for kid in children)
+        require(len(set(new)) == n, f"Duplicate CAkChildren on {oid}")
+        struct.pack_into(f"<{n}I", data, pos+4, *new)
+        # The last fade in a layer can itself look exactly like a child
+        # array followed by zero layers. Only the outer table owns it.
+        return bytes(data)
+    if not known:
+        # Empty random/sequence and layer nodes have no references at all.
+        suffix = {5: 6, 6: 12, 7: 4, 9: 9}[kind]
+        require(raw.endswith(bytes(suffix)), f"Unresolved empty container {oid}")
+        return raw
+    raise ValueError(f"Invalid CAkChildren or container tail on {oid}")
+
+
+def mapped_routes(graph: dict, event: int, oid_map: dict[int, int]) -> tuple[dict, dict]:
+    paths, opaque = audit.event_routes(graph, event)
+    return {oid_map.get(oid, oid): {
+        (action, tuple((oid_map.get(node, node), kind) for node, kind in chain))
+        for action, chain in routes} for oid, routes in paths.items()}, opaque
 
 
 class Bank:
@@ -149,12 +261,44 @@ class Bank:
                 groups[self.key(oid)].append(oid)
         return dict(groups)
 
+    def check_graph(self, other: Bank, oid_map: dict[int, int]) -> None:
+        """Require an exact leaf bijection, including Play chains and bus owners."""
+        a, b = self.graph, other.graph
+        require(oid_map.keys() <= self.sounds.keys() and len(set(oid_map.values())) == len(oid_map)
+                and not a["kinds"].keys() & set(oid_map.values())
+                and all(0 < new < 2**32 for new in oid_map.values())
+                and not any(a["children_of"].get(o) for o in oid_map), "Invalid CAkSound bijection")
+        require([(k, oid_map.get(o, o)) for _, k, o, _ in a["objects_list"]] ==
+                [(k, o) for _, k, o, _ in b["objects_list"]] and a["events"] == b["events"],
+                "Changed hierarchy membership or events")
+        require({p: [oid_map.get(o, o) for o in kids] for p, kids in a["children_of"].items() if kids} ==
+                {p: kids for p, kids in b["children_of"].items() if kids}, "Changed hierarchy routing")
+        for event in a["events"]:
+            require(mapped_routes(a, event, oid_map) == audit.event_routes(b, event),
+                    f"Changed Play routing on {event}")
+        for oid, kind in a["kinds"].items():
+            new = oid_map.get(oid, oid)
+            original, actual = a["payloads"][oid], b["payloads"][new]
+            if oid in self.sounds:
+                require(new in other.sounds and original[4:5] + original[17:] == actual[4:5] + actual[17:],
+                        f"Changed sound routing on {oid}")
+            else:
+                expected = mapped_payload(a, oid, oid_map) if oid_map else original
+                require(expected == actual, f"Changed routing or container on {oid}")
+            if oid in self.sounds or kind in (5, 6, 7, 9):
+                route = audit.R.bus_route(a, oid)
+                if route.get("owner") == oid:
+                    route["owner"] = new
+                require(route == audit.R.bus_route(b, new) and self.properties(oid) == other.properties(new),
+                        f"Changed bus routing or properties on {oid}")
+
     def rebuild(self, edits, streams=None, resolve=None, *, orphan_media=None, relocate=None,
-                drop_orphans=(), split=None):
+                drop_orphans=(), split=None, oid_map=None):
         """Edit whole WEMs, optionally moving isolated embedded sources to unused IDs."""
         streams = streams or {}
         relocate = relocate or {}
         split = split or {}
+        oid_map = oid_map or {}
         drop = set(drop_orphans)
         updates = dict(orphan_media or {})
         referenced = {j[k] for j in self.sounds.values() for k in ("src_id", "cache_id")}
@@ -179,6 +323,15 @@ class Bank:
             require(updates.setdefault(key, wem) == wem, f"Conflicting media {key}")
         chunks = self.chunks.copy()
         hirc = bytearray(chunks[b"HIRC"])
+        if oid_map:
+            require(oid_map.keys() <= relocate.keys() and not destinations.intersection(oid_map.values()),
+                    "Renamed CAkSound needs disjoint fresh media")
+            for at, kind, oid, payload in self.graph["objects_list"]:
+                if oid in oid_map:
+                    require(kind == 2 and not self.graph["children_of"].get(oid), "Not a CAkSound leaf")
+                    struct.pack_into("<I", hirc, at+5, oid_map[oid])
+                elif kind in (3, 5, 6, 7, 9):
+                    hirc[at+9:at+9+len(payload)] = mapped_payload(self.graph, oid, oid_map)
         for oid, sound in self.sounds.items():
             key = self.key(oid)
             if sound["src_id"] in moved or sound["cache_id"] in moved:
@@ -218,6 +371,7 @@ class Bank:
             allowed = {self.key(o) for o, j in self.sounds.items()
                        if j["stype"] == 1 and self.sid(o) in streams}
             require(set(changed) <= allowed, "Unplanned inherited prefetch edit")
+        self.check_graph(Bank(raw), oid_map)
         return raw
 
 
@@ -245,7 +399,7 @@ def decode_many(wems, work):
             encoded[key] = wem
     if not encoded:
         return result
-    cli = rebase.find_vgmstream_cli()
+    cli = vgmstream_cli()
     require(cli, "Set VGMSTREAM_CLI to a local vgmstream-cli binary")
     folder = work / f"decode-{uuid.uuid4().hex}"
     folder.mkdir(parents=True)

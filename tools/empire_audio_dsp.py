@@ -4,12 +4,25 @@ from __future__ import annotations
 import importlib
 import math
 import struct
+from functools import lru_cache
 
 import numpy as np
 from scipy import ndimage, signal
 
 voices = importlib.import_module("verify-voices-v25")
 RATE = 48000
+
+
+@lru_cache(maxsize=8)
+def _sinc(factor: int, crossings: int = 64) -> np.ndarray:
+    return signal.firwin(2*crossings*factor+1, 1./factor, window=("kaiser", 8.)) * factor
+
+
+_KAISER_16X = _sinc(16)
+_KAISER_4X = _sinc(4)
+# Rev 1 used resample_poly's 10-crossing default. Its shorter window can
+# over-read clipped transients as well as miss high-frequency overshoots.
+_SHORT = {k: signal.firwin(20*k+1, 1./k, window=("kaiser", 5.)) * k for k in (4, 16)}
 
 
 def lufs(x):
@@ -19,8 +32,8 @@ def lufs(x):
     return float(voices.meter().integrated_loudness(data))
 
 
-def true_peak(x):
-    return float(np.max(np.abs(signal.resample_poly(x, 4, 1, axis=0))))
+def true_peak(x: np.ndarray) -> float:
+    return float(peak_envelope(x, 16).max())
 
 
 def fade(x, attack=.0005, release=.005):
@@ -61,6 +74,13 @@ def encode(x):
     peak = np.max(abs(x))
     if not np.isfinite(peak) or not .001 < peak < .999:
         raise ValueError(f"Silent or clipped output, peak {peak}")
+    for _ in range(3):
+        peak = float(_pcm_peaks(x).max())
+        if peak <= .883:
+            break
+        x = x * (.880/peak)
+    else:
+        raise ValueError("Unable to master PCM16 true peak")
     if x.ndim == 1:
         return voices.pcm(x)
     data = bytearray(voices.pcm(x))
@@ -234,19 +254,66 @@ def speech_print(samples: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def peak_envelope(x: np.ndarray, factor: int = 16) -> np.ndarray:
-    """Per-frame intersample maxima, including both channels and all phases.
+    """64 zero crossings per side, with one maximum over all channels and phases."""
+    taps = _KAISER_16X if factor == 16 else _KAISER_4X if factor == 4 else _sinc(factor)
+    return _sinc_envelope(x, factor, taps)
 
-    Retain more than the 10 source samples on each side of the polyphase
-    filter. Long stereo cutscenes need only a small oversampled work buffer.
-    """
+
+def _sinc_envelope(x: np.ndarray, factor: int, taps: np.ndarray) -> np.ndarray:
+    # Evaluate the upfirdn phases as small matrix products. Only the outer
+    # signal ends see zeros. Retain full filter support across every block.
+    half = len(taps) // (2*factor)
+    pad = max(96, half)
+    phases = np.pad(taps, (0, factor-1)).reshape(-1, factor)[::-1].copy()
     result = np.empty(len(x))
     for i in range(0, len(x), 32768):
         end = min(i + 32768, len(x))
-        start = max(0, i - 16)
-        data = signal.resample_poly(x[start:end+16], factor, 1, axis=0)
-        part = data[(i-start)*factor:(end-start)*factor]
-        result[i:end] = np.max(np.abs(part.reshape(end-i, -1)), axis=1)
+        start = max(0, i - pad)
+        data = x[start:end+pad].reshape(-1, 1 if x.ndim == 1 else x.shape[1])
+        data = np.pad(data, ((pad-i+start, pad+end-start-len(data)), (0, 0)))
+        windows = np.lib.stride_tricks.sliding_window_view(data, 2*half+1, axis=0)[pad-half:]
+        for j in range(0, end-i, 2048):
+            n = min(2048, end-i-j)
+            block = np.ascontiguousarray(windows[j:j+n]).reshape(-1, len(phases))
+            result[i+j:i+j+n] = np.max(np.abs(block @ phases).reshape(n, -1), axis=1)
     return result
+
+
+def _fft_envelope(x: np.ndarray, factor: int) -> np.ndarray:
+    if len(x) > 262144:
+        return _sinc_envelope(x, factor, _sinc(factor, 128))
+    # Fourier resampling zero-pads the real spectrum and splits an even
+    # length Nyquist bin. Process one channel at a time for prime lengths.
+    result = np.zeros(len(x))
+    for channel in x.reshape(len(x), -1).T:
+        y = signal.resample(channel, len(x)*factor)
+        np.maximum(result, np.abs(y).reshape(len(x), factor).max(axis=1), out=result)
+    return result
+
+
+def fft_true_peak(x: np.ndarray, factor: int = 32) -> float:
+    return float(_fft_envelope(x, factor).max())
+
+
+def short_envelope(x: np.ndarray) -> np.ndarray:
+    return np.maximum(_sinc_envelope(x, 4, _SHORT[4]), _sinc_envelope(x, 16, _SHORT[16]))
+
+
+def quantized(x: np.ndarray) -> np.ndarray:
+    return np.rint(x * 32768.).clip(-32768, 32767) / 32768.
+
+
+def _pcm_peaks(x: np.ndarray) -> np.ndarray:
+    data = np.rint(x * 32768.).clip(-32768, 32767).astype("<i2")
+    return _decoded_peaks(data.tobytes(), 1 if x.ndim == 1 else x.shape[1])
+
+
+@lru_cache(maxsize=6)
+def _decoded_peaks(raw: bytes, channels: int) -> np.ndarray:
+    # The encoder immediately follows the limiter. Reuse only exact PCM16
+    # buffers with identical channel layout. Readback uses independent calls.
+    q = np.frombuffer(raw, "<i2").reshape(-1, channels) / 32768.
+    return np.maximum(np.maximum(peak_envelope(q), _fft_envelope(q, 32)), short_envelope(q))
 
 
 def limited(x: np.ndarray, target: float, *, min_rms: float = -120.) -> np.ndarray:
@@ -271,7 +338,7 @@ def limited(x: np.ndarray, target: float, *, min_rms: float = -120.) -> np.ndarr
         x = x * (scale if x.ndim == 1 else scale[:, None])
         level = lufs(x)
     gain = 10 ** ((goal - level) / 20)
-    ceiling = .856
+    ceiling = .845
     for _ in range(32):
         y = x * gain
         peak = float(np.max(abs(y)))
@@ -287,11 +354,11 @@ def limited(x: np.ndarray, target: float, *, min_rms: float = -120.) -> np.ndarr
             # Suppress isolated intersample overs locally. Reducing the whole
             # stride to meet one piston transient crushes its low-mid body.
             for _pass in range(12):
-                peaks = peak_envelope(y)
-                if peaks.max() <= .881:
-                    return y
+                peaks = _pcm_peaks(y)
+                if peaks.max() <= .883:
+                    return quantized(y)
                 envelope = ndimage.maximum_filter1d(peaks, 57)
-                scale = ndimage.uniform_filter1d(np.minimum(1., .858 / np.maximum(envelope, 1.e-8)), 41)
+                scale = ndimage.uniform_filter1d(np.minimum(1., .845 / np.maximum(envelope, 1.e-8)), 41)
                 y *= scale if y.ndim == 1 else scale[:, None]
                 y *= 10 ** (max(goal - lufs(y), min_rms - rms_db(y)) / 20)
             break
@@ -320,6 +387,63 @@ def with_loop(wem: bytes, start: int, stop: int) -> bytes:
     chunk = struct.pack("<4s16I", b"smpl", 60, 0, 0, RATE, 0, 0, 0, 0, 1, 0,
                         0, 0, start, stop - 1, 0, 0)
     return wem[:4] + struct.pack("<I", len(wem) - 8 + len(chunk)) + wem[8:56] + chunk + wem[56:]
+
+
+def sustain(x: np.ndarray, target: float, points: tuple[int, int] | None = None) -> bytes:
+    """Match firing cadence, then blend onto the same waveform for hold and release."""
+    y = x.copy()
+    if points is None:
+        # Keep the onset and release intact. Pick a low-slope crossing and
+        # align the exit to the firing rhythm across both channels together.
+        edge = min(round(.36*RATE), len(y)//7)
+        shape = y.reshape(len(y), -1)
+        slopes = np.max(np.abs(np.diff(shape[edge:edge+960], axis=0)), axis=1)
+        first = edge + 1 + int(np.argmin(slopes))
+        width = min(edge//2, 5760)
+        lo = max(first + min(72000, len(y)-2*edge-960), len(y)-edge-12000)
+        hi = len(y)-edge
+        match = shape[first-width:first+width]
+        tail = shape[lo-width:hi+width]
+        corr = sum(signal.correlate(b, a, mode="valid", method="fft")
+                   for a, b in zip(match.T, tail.T, strict=True))
+        power = np.r_[0., np.sum(tail*tail, axis=1).cumsum()]
+        power = power[len(match):] - power[:-len(match)]
+        stop = lo + int(np.argmax(corr / np.sqrt(np.maximum(power, 1.e-12))))
+    else:
+        first, stop = points
+    width = min(7200, first, len(y)-stop, (stop-first)//3)
+    if width < 256 or not 0 < first < stop < len(y):
+        raise ValueError("Insufficient sustain handles")
+    # Keep a flat section for the linked limiter's lookahead. Normalizing
+    # for correlation prevents a +3 dB hump on periodic oscillator beds.
+    # Ease one sample interval to a stop over a short, smooth time warp.
+    # This also handles fixed authored points on a steep waveform.
+    steps = np.arange(-16, 16) + .5
+    offsets = steps - np.sign(steps)*.5*np.cos((abs(steps)-.5)*np.pi/30)**2
+    segment = y[first-16:first+16].reshape(32, -1)
+    for channel in segment.T:
+        channel[:] = np.interp(offsets, steps, channel)
+    head = y[first-width:first+width]
+    tail = y[stop-width:stop+width]
+    rho = np.clip(np.sum(head*tail) / max(1.e-12, np.linalg.norm(head)*np.linalg.norm(tail)), 0., 1.)
+    u = np.clip((1.-abs(np.arange(-width, width)/width))*3., 0., 1.)
+    angle = (u*u*(3.-2.*u)) * (np.pi/2)
+    if y.ndim == 2:
+        angle = angle[:, None]
+    a, b = np.cos(angle), np.sin(angle)
+    tail[:] = (a*tail + b*head) / np.sqrt(1.+2.*rho*a*b)
+    # Level only unusually thin sections of a held effect, without
+    # bringing up the release tail or changing the original firing rate.
+    energy = np.mean(y.reshape(len(y), -1)**2, axis=1)
+    power = ndimage.uniform_filter1d(energy, 4800)
+    floor = np.median(power[first:stop]) * .42
+    gain = np.sqrt(np.clip(floor / np.maximum(power, 1.e-12), 1., 4.))
+    gain[:first-width] = gain[stop+width:] = 1.
+    gain = ndimage.uniform_filter1d(gain, 1200)
+    gain[first-1] = gain[stop-1] = gain[stop] = gain[first]
+    y *= gain if y.ndim == 1 else gain[:, None]
+    y = limited(y, target, min_rms=-21.6)
+    return with_loop(encode(y), first, stop)
 
 
 def tremor(t: np.ndarray, hz: float, sweep: float, fall: float) -> np.ndarray:
@@ -371,8 +495,7 @@ def beam_loop(role: str, channels: int, seed: int) -> bytes:
     hiss = band(rng.normal(size=post), (450, 5100)) * np.sin(np.pi*t / .4)
     y[-post:] += stereo_like(hiss, y)
     target = {"beam": -11.6, "heat": -14.2, "warning": -14.6, "drive": -13., "charge": -12.8}[role]
-    y = limited(fade(y, .002, .38), target, min_rms=-20.8)
-    return with_loop(encode(y), pre, pre + size)
+    return sustain(fade(y, .002, .38), target, (pre, pre+size))
 
 
 def laser_one_shot(x: np.ndarray, role: str, seed: int) -> bytes:
@@ -520,8 +643,11 @@ def droid_cue(seed: int, seconds: float, channels: int, kind: int) -> bytes:
         layer(y, piston(t*rng.uniform(.79, 1.53), rng), delay, rng.uniform(.18, .53))
     elif kind == 2:
         hz = rng.uniform(171, 359)
-        ph = 2*np.pi*hz*(t + .45*t*t)
-        y += (.52*np.sin(ph) + .21*np.sin(3*ph))*np.sin(np.pi*t/seconds)**2
+        ph = 2*np.pi*hz*(t + rng.uniform(-.34, .78)*t*t)
+        width = seconds * rng.uniform(.36, .94)
+        tone = .52*np.sin(ph) + .21*np.sin(rng.choice([2, 3, 4])*ph)
+        pulse = np.sin(np.pi*np.minimum(1., t/width))**2
+        layer(y, tone*pulse, round((seconds-width)*RATE*rng.random()), 1.)
     elif kind == 3:
         for start in (0., rng.uniform(.083, .22), rng.uniform(.23, .37)):
             f = rng.uniform(380, 1180)
@@ -537,8 +663,12 @@ def droid_cue(seed: int, seconds: float, channels: int, kind: int) -> bytes:
             lock = np.sin(2*np.pi*rng.uniform(320, 686)*t)*np.exp(-t*44)
             layer(y, lock+.85*air*np.exp(-t*75), round(start*RATE), rng.uniform(.22, .57))
     y = fade(y, .0007, .021)
-    y *= 10**(rng.uniform(-17.8, -14.2)/20) / true_peak(y)
-    return encode(y if channels == 1 else stereo_like(y, np.empty((0, 2))))
+    y = y if channels == 1 else stereo_like(y, np.empty((0, 2)))
+    y *= 10**(rng.uniform(-17.8, -14.2)/20) / max(true_peak(y), fft_true_peak(y))
+    q = quantized(y)
+    if not .1259 <= _pcm_peaks(q).max() <= .1995:
+        raise ValueError("Droid cue outside the mastered range")
+    return encode(q)
 
 
 def repair_layer(x: np.ndarray, seed: int, *, energy: bool, mechanical: bool) -> bytes:
