@@ -587,13 +587,47 @@ static void EcpRestoreBasePoseIfNeeded(void)
 {
     if (!g_rt.has_last_written) return;
     const EcpCameraOwner owner = g_rt.last_owner;
+    if (!g_setLocalPose || !g_updateUnit || !owner.world || !owner.ref || !g_mainWorld || !g_lookupUnit ||
+        g_exeBase == 0 ||
+        InterlockedCompareExchange(&g_sessionEnded, 0, 0) ||
+        InterlockedCompareExchange(&g_disarmed, 0, 0) ||
+        g_rt.seen_epoch != InterlockedCompareExchange(&g_cacheEpoch, 0, 0) ||
+        g_mainWorld() != owner.world) {
+        g_rt.has_last_written = 0;
+        return;
+    }
+    uintptr_t unit = g_lookupUnit(owner.ref);
+    if (!unit || unit != owner.unit) {
+        g_rt.has_last_written = 0;
+        return;
+    }
+    uintptr_t vtbl = 0, graph_fn = 0;
+    if (!EcpRead(unit, &vtbl, sizeof(vtbl))) return;
+    if (vtbl != g_exeBase + ECP_EXE_UNIT_VTABLE) {
+        g_rt.has_last_written = 0;
+        return;
+    }
+    if (!EcpRead(vtbl + ECP_UNIT_VTABLE_GRAPH, &graph_fn, sizeof(graph_fn))) return;
+    if (graph_fn < 0x10000u) {
+        g_rt.has_last_written = 0;
+        return;
+    }
+    uintptr_t graph = ((EcpUnitGraphFn)graph_fn)(unit);
+    if (!graph || graph != owner.graph) {
+        g_rt.has_last_written = 0;
+        return;
+    }
+    uintptr_t poses = 0;
+    if (!EcpRead(graph + ECP_GRAPH_LOCAL_POSES, &poses, sizeof(poses))) return;
+    if (poses != owner.poses) {
+        g_rt.has_last_written = 0;
+        return;
+    }
     float cur_pose[16];
-    if (g_setLocalPose && g_updateUnit && EcpCameraStillOwned(&owner, owner.world, owner.ref)) {
-        if (!EcpRead(owner.poses, cur_pose, sizeof(cur_pose))) return;
-        if (EcpWeaponPoseMatches(cur_pose, g_rt.last_written_pose)) {
-            if (!EcpTrySetLocalPose(owner.unit, owner.ref, owner.graph, owner.poses, 0, g_rt.last_base_pose)) return;
-            g_updateUnit(owner.world, owner.unit);
-        }
+    if (!EcpRead(owner.poses, cur_pose, sizeof(cur_pose))) return;
+    if (EcpWeaponPoseMatches(cur_pose, g_rt.last_written_pose)) {
+        if (!EcpTrySetLocalPose(owner.unit, owner.ref, owner.graph, owner.poses, 0, g_rt.last_base_pose)) return;
+        g_updateUnit(owner.world, owner.unit);
     }
     g_rt.has_last_written = 0;
 }
@@ -2234,8 +2268,8 @@ static void EcpApplyFrame(void)
     float raw_pose[16];
     if (cam_graph == 0 || !EcpReadPtr(cam_graph + ECP_GRAPH_LOCAL_POSES, &local_poses) ||
         !EcpRead(local_poses, raw_pose, sizeof(raw_pose))) {
-        g_rt.cam_ref = 0u;
-        g_rt.has_last_written = 0;
+        EcpRestoreBasePoseIfNeeded();
+        if (!g_rt.has_last_written) g_rt.cam_ref = 0u;
         g_rt.blend = 0.0f;
         g_rt.active_profile = ECP_PROFILE_NONE;
         EcpFinishFrameTelemetry(frame_t0, ECP_BYPASS_CAM_POSE_INVALID, "cam_read_failed");
@@ -2324,8 +2358,8 @@ static void EcpApplyFrame(void)
                     local_poses = 0;
                     if (cam_graph == 0 || !EcpReadPtr(cam_graph + ECP_GRAPH_LOCAL_POSES, &local_poses) ||
                         !EcpRead(local_poses, raw_pose, sizeof(raw_pose))) {
-                        g_rt.cam_ref = 0u;
-                        g_rt.has_last_written = 0;
+                        EcpRestoreBasePoseIfNeeded();
+                        if (!g_rt.has_last_written) g_rt.cam_ref = 0u;
                         g_rt.blend = 0.0f;
                         g_rt.active_profile = ECP_PROFILE_NONE;
                         EcpFinishFrameTelemetry(frame_t0, ECP_BYPASS_CAM_POSE_INVALID, "cam_reacquire_read_failed");

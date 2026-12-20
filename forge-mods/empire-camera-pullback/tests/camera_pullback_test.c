@@ -2866,12 +2866,12 @@ static void test_local_pose_write_spans(void)
     TEST_CHECK(VirtualFree(pages, page, MEM_DECOMMIT) && !CanWriteMockPose(ship, 0), "reject uncommitted words");
     TEST_CHECK(VirtualFree(pages, 0, MEM_RELEASE), "release test pages");
     ship->graph.dirty_words = (uintptr_t)ship->graph.dirty_storage;
-    ship->graph.dirty_storage[4] = 0xDEADBEEFu;
+    ship->graph.dirty_storage[4] = 0xDEADB2EFu;
     ship->graph.dirty_num_bits = 140u; /* 4 words (128 bits): valid for node 126, insufficient for wing nodes 137/138! */
     TEST_CHECK(CanWriteMockPose(ship, 126) && !CanWriteMockPose(ship, ECP_LAMBDA_PORT) && !CanWriteMockPose(ship, ECP_LAMBDA_STBD),
                "W1-R6-01: word-granular (dirty.num_bits >> 5) > ((node + 1) >> 5) rejects 140-bit 4-word bitset for node 137/138");
     LambdaFrame(0, 0, 36, 10);
-    TEST_CHECK(!g_wing_calls && !g_update_unit_calls && !g_invalid_pose_calls && ship->graph.dirty_storage[4] == 0xDEADBEEFu,
+    TEST_CHECK(!g_wing_calls && !g_update_unit_calls && !g_invalid_pose_calls && ship->graph.dirty_storage[4] == 0xDEADB2EFu,
                "W1-R6-01: 140-bit short bitset makes zero wing calls and leaves adjacent word 4 canary untouched");
     ship->graph.dirty_storage[4] = 0u;
     ship->graph.dirty_num_bits = 160u; /* (139 + 32) & ~31 = 160 (5 words) */
@@ -2925,6 +2925,46 @@ static void test_pose_write_revalidation(void)
                !memcmp(orig_cam_base, g_cam_unit.local_poses[0], sizeof(orig_cam_base)) &&
                !memcmp(orig_wep_base, g_weapons[0].local_poses[0], sizeof(orig_wep_base)),
                "W1-R6-06: next readable frame completes deferred camera and weapon restores");
+
+    /* W1-R7-05: Active EcpApplyFrame cam_read_failed path (unit vtable, graph+LOCAL_POSES, or local_poses)
+     * after a blocked viewport switch retains g_rt.has_last_written and g_rt.cam_ref until restored. */
+    for (int stage = 0; stage < 3; ++stage) {
+        ResetHarnessScene();
+        g_mutate_cam_pose_in_place = 1;
+        InitMockUnit(&g_drop_cam_unit, 0x00400AE0u, 0x1111ULL, 1, 1);
+        InitLocalPoseLookingPlusY(g_drop_cam_unit.local_poses[0], 0.0f, 0.0f, 120.0f);
+        g_mock_unit_list[g_mock_unit_count++] = (uintptr_t)&g_drop_cam_unit;
+        memcpy(g_mock_world + ECP_WORLD_UNITS_COUNT, &g_mock_unit_count, 4);
+
+        float saved_cam_base[16];
+        memcpy(saved_cam_base, g_cam_unit.local_poses[0], sizeof(saved_cam_base));
+        EcpStepDetour(NULL);
+        TEST_CHECK(g_rt.has_last_written && g_rt.cam_ref == g_cam_unit.ref, "initial camera displaced");
+
+        /* Switch viewport to distant drop camera while old camera's dirty_words is unwritable -> cam_restore_deferred */
+        g_viewport = &g_drop_cam_unit;
+        g_cam_unit.graph.dirty_words = 0u;
+        EcpStepDetour(NULL);
+        TEST_CHECK(g_rt.has_last_written && g_rt.cam_ref == g_cam_unit.ref, "viewport switch deferred camera restore");
+
+        /* Transient read failure at EcpApplyFrame entry must NOT drop has_last_written or cam_ref! */
+        if (stage == 0) g_fail_hf_read_addr_a = (uintptr_t)&g_cam_unit;
+        else if (stage == 1) g_fail_hf_read_addr_a = (uintptr_t)&g_cam_unit.graph + ECP_GRAPH_LOCAL_POSES;
+        else g_fail_hf_read_addr_a = (uintptr_t)g_cam_unit.local_poses[0];
+        EcpStepDetour(NULL);
+        TEST_CHECK(g_rt.has_last_written && g_rt.cam_ref == g_cam_unit.ref &&
+                   memcmp(saved_cam_base, g_cam_unit.local_poses[0], sizeof(saved_cam_base)) != 0,
+                   "W1-R7-05: cam_read_failed preserves deferred camera restore state");
+
+        /* Restore reads and dirty storage -> deferred restore succeeds, switches to drop cam, clears has_last_written! */
+        g_fail_hf_read_addr_a = 0u;
+        InitMockGraph(&g_cam_unit.graph, 1);
+        EcpStepDetour(NULL);
+        g_viewport = &g_cam_unit;
+        TEST_CHECK(!g_rt.has_last_written && g_rt.cam_ref == 0x00400AE0u &&
+                   !memcmp(saved_cam_base, g_cam_unit.local_poses[0], sizeof(saved_cam_base)),
+                   "W1-R7-05: recovered reads restore exact saved base_pose after cam_read_failed");
+    }
 
     for (int axis = 12; axis <= 14; ++axis) {
         ResetHarnessScene();

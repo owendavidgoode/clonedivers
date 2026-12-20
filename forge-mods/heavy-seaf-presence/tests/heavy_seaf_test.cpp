@@ -2879,6 +2879,8 @@ static void verify_crash_callbacks(HfApi& api, HfMod* mod)
             if (fault == linked) memset(g_transform_records + index*0x84 + 0x3C, 0, 4);
             else {
                 first.ground_z = 40.f; // Bring the upcoming pose within terrain probe range.
+                memset(g_health_rows + index*0x1B8 + 0x14, 0, 4);
+                g_health_rows[index*0x1B8 + 0x19C] = 2;
                 test_ray = [](uint32_t, const float*, const float*, float, uint32_t, void*, uint32_t) -> uint32_t {
                     memset(g_transform_records + index*0x84 + 0x3C, 0, 4);
                     return 0;
@@ -2898,7 +2900,15 @@ static void verify_crash_callbacks(HfApi& api, HfMod* mod)
         }
         float elapsed = 0;
         for (int step = 1; step <= (fault == linked ? 12 : 2); ++step) {
+            const unsigned writes = g_health_writes;
             HeavyLaatCombatTick(mod, .05f, HF_STATE_MISSION);
+            if (fault == linked_in_ray && step == 1) {
+                int32_t hp, life;
+                memcpy(&hp, g_health_rows + index*0x1B8 + 0x14, 4);
+                memcpy(&life, g_health_rows + index*0x1B8 + 0x19C, 4);
+                CHECK(hp == 0 && life == 2 && g_health_writes == writes,
+                      "attachment during the live ray vetoes both health-hold writes on a dead hull");
+            }
             elapsed += .05f;
             test_ray = nullptr;
             g_test_mark_replicated_override = rep;
@@ -3131,7 +3141,131 @@ static void verify_crash_callbacks(HfApi& api, HfMod* mod)
               "mission entry clears launch history before IDs can be reused");
     }
 
+    {
+        start_pair(HEAVY_LAAT_SLOT_AIRBORNE);
+        memcpy(g_health_rows + index*0x1B8 + 0x14, &hit_hp, 4);
+        const auto load = api.load_package;
+        g_laat_packages.resident = 0;
+        api.load_package = [](HfMod*, uint64_t id) {
+            CHECK(id == HEAVY_LAAT_PKG_THRUSTER_EXP, "launch requests its thruster package");
+            return HF_PACKAGE_LOADING;
+        };
+        HeavyLaatCombatTick(mod, .05f, HF_STATE_MISSION);
+        api.load_package = load;
+        CHECK(first.state == HEAVY_LAAT_SLOT_AIRBORNE && first.launch_fx_attempts == 1 &&
+              !first.launch_fx_spawned && !HeavyLaatHasLaunchedFx(eid, first.resource) && !g_mock_explosion_count,
+              "HF_ACT_WAITING leaves the launch unconsumed");
+        g_mock_on_explosion = [](uint32_t) { HeavyLaatResetAll(0); };
+        HeavyLaatCombatTick(mod, .05f, HF_STATE_MISSION);
+        g_mock_on_explosion = nullptr;
+        CHECK(g_mock_explosion_count == 1 && first.state == HEAVY_LAAT_SLOT_FREE &&
+              !first.launch_fx_spawned && !g_laat_launch_fx_cursor && crash_table_empty(),
+              "a reset during the accepted retry cannot repopulate the retired slot or launch history");
+    }
+
     const auto remove = g_test_remove_entity_override;
+    const auto read = api.read;
+    static unsigned full_after, refused;
+    const auto full_queue = [](uintptr_t at, void* out, size_t size) {
+        if (at == (uintptr_t)&own_queue.count && size == 4 && g_mock_explosion_count >= full_after) {
+            const uint32_t full = 256;
+            memcpy(out, &full, 4);
+            ++refused;
+            return 0;
+        }
+        return mock_read(at, out, size);
+    };
+    for (bool permanent : {false, true}) {
+        start_pair(HEAVY_LAAT_SLOT_AIRBORNE);
+        memcpy(g_health_rows + index*0x1B8 + 0x14, &hit_hp, 4);
+        g_tracked_laats[1].next_trail_exp_s = 10.f;
+        full_after = refused = 0;
+        api.read = full_queue;
+        const unsigned writes = g_health_writes;
+        for (unsigned attempt = 1; attempt <= (permanent ? 3u : 1u); ++attempt) {
+            HeavyLaatCombatTick(mod, .05f, HF_STATE_MISSION);
+            CHECK(refused == attempt && first.launch_fx_attempts == attempt && !g_mock_explosion_count && g_health_writes == writes &&
+                  first.state == HEAVY_LAAT_SLOT_AIRBORNE && !first.launch_fx_spawned &&
+                  !HeavyLaatHasLaunchedFx(eid, first.resource),
+                  "a full queue rolls back launch without a health hold or launch history");
+        }
+        if (!permanent) api.read = read;
+        HeavyLaatCombatTick(mod, .05f, HF_STATE_MISSION);
+        CHECK(first.state == HEAVY_LAAT_SLOT_CRASHING && first.launch_fx_spawned == !permanent &&
+              HeavyLaatHasLaunchedFx(eid, first.resource) == !permanent &&
+              (permanent ? refused == 4 && !g_mock_explosion_count :
+               g_mock_explosion_count == 1 && g_mock_explosions[0].type == HF_EXPLOSION_GUNSHIP_BEHAVIOR_2),
+              "launch retries once when space returns or starts the dive after four refusals");
+        first.crash_duration_s = .05f;
+        if (permanent) {
+            for (unsigned i = 0; i < 24 && first.state == HEAVY_LAAT_SLOT_CRASHING; ++i)
+                HeavyLaatCombatTick(mod, .05f, HF_STATE_MISSION);
+            api.read = read;
+            CHECK(refused == 4 + 3*8 && !g_mock_explosion_count && first.state == HEAVY_LAAT_SLOT_FREE &&
+                  HeavyCheckEntityEmPresence(g_fake_game, eid, HEAVY_LAAT_RES_MOD1401) == 0,
+                  "eight refusals per impact blast cannot strand a hull even when launch also failed");
+            continue;
+        }
+        full_after = 2; // Accepted launch and first impact blast.
+        api.read = full_queue;
+        HeavyLaatCombatTick(mod, .05f, HF_STATE_MISSION);
+        api.read = read;
+        CHECK(refused == 2 && g_mock_explosion_count == 2 && first.impact_fx_stage == 1 && first.impact_fx_retries == 1 &&
+              first.state == HEAVY_LAAT_SLOT_CRASHING && !first.manifest_resolved &&
+              HeavyCheckEntityEmPresence(g_fake_game, eid, HEAVY_LAAT_RES_MOD1401) == 1,
+              "a full queue on blast two leaves the grounded hull pending until the next tick");
+        static unsigned hull_removals;
+        hull_removals = 0;
+        g_test_remove_entity_override = [](void*, uint32_t id) {
+            ++hull_removals;
+            CHECK(id == eid && g_mock_explosion_count == 4 &&
+                  g_mock_explosions[1].type == HF_EXPLOSION_GUNSHIP_BEHAVIOR &&
+                  g_mock_explosions[2].type == HF_EXPLOSION_DROPSHIP_BEHAVIOR &&
+                  g_mock_explosions[3].type == HF_EXPLOSION_DROPSHIP_VEHICLE_CRASH,
+                  "all three impact blasts dispatch once in order before hull removal");
+        };
+        HeavyLaatCombatTick(mod, .05f, HF_STATE_MISSION);
+        g_test_remove_entity_override = remove;
+        CHECK(hull_removals == 1 && first.state == HEAVY_LAAT_SLOT_FREE,
+              "blast two retries on the next tick and cleanup removes the hull once");
+    }
+
+    for (unsigned passengers : {2u, 1u}) {
+        start_pair(HEAVY_LAAT_SLOT_CRASHING);
+        first.crash_duration_s = .05f;
+        CHECK(HeavyRecordPendingFlagRestore(eid, first.resource, HEAVY_LAAT_UNTARGETED_BIT),
+              "passenger cleanup starts with a pending flag restore");
+        mock_map_put(g_passenger_buckets, 256, eid, 0);
+        for (unsigned i = 0; i < passengers; ++i) {
+            const uint32_t rider = eid+2+i;
+            put_actor(index+2+i, rider, g_seaf_soldier_hashes[0], 20, 20, 16);
+            memcpy(g_passenger_rows + 0x280 + 4*i, &rider, 4);
+            mock_map_put(g_ride_buckets, 256, rider, i);
+        }
+        static unsigned removals;
+        static bool attach_hull;
+        removals = 0;
+        attach_hull = passengers == 2;
+        g_test_remove_entity_override = [](void*, uint32_t id) {
+            ++removals;
+            CHECK(id == eid+2, "only the first passenger may be removed before the shuttle changes ownership");
+            if (attach_hull) memset(g_transform_records + index*0x84 + 0x3C, 0, 4);
+            else memcpy(g_bhv_rows, &extraction, 4);
+        };
+        const unsigned writes = g_health_writes;
+        HeavyLaatCombatTick(mod, .05f, HF_STATE_MISSION);
+        g_test_remove_entity_override = remove;
+        CHECK(removals == 1 && g_health_writes == writes + 2 && first.state == HEAVY_LAAT_SLOT_FREE &&
+              !HeavyLaatAnyFlagRestorePending() && !hellforge_hsp_query_crashing_shuttle(eid, nullptr, nullptr, nullptr) &&
+              second.crash_elapsed_s == .05f, "attachment or extraction on passenger removal immediately retires the slot");
+        if (attach_hull) {
+            uint32_t seat, hp, life;
+            memcpy(&seat, g_passenger_rows + 0x284, 4);
+            memcpy(&hp, g_health_rows + (index+3)*0x1B8 + 0x14, 4);
+            memcpy(&life, g_health_rows + (index+3)*0x1B8 + 0x19C, 4);
+            CHECK(seat == eid+3 && hp == 500 && life == 0, "attachment preserves the second passenger and seat");
+        }
+    }
     enum { trail, impact, passenger, hull };
     for (auto callback : {trail, impact, passenger, hull}) {
         start_pair(HEAVY_LAAT_SLOT_CRASHING);
@@ -3167,12 +3301,12 @@ static void verify_high_shootdowns(HfMod* mod)
     enum Surface { no_controller, miss, no_ray, hillside };
     const struct { float altitude, dt; Surface surface; bool anchor; } cases[] = {
         {180, .10f, no_controller, true}, {400, .05f, miss, false}, {800, .016f, no_ray, true},
-        {180, .033f, hillside, true}, {400, .05f, hillside, true}, {800, .10f, hillside, false},
+        {180, .033f, hillside, true}, {250, .05f, hillside, true}, {400, .05f, hillside, true}, {800, .10f, hillside, false},
         {800, .016f, hillside, true}
     };
-    static unsigned probes;
+    static unsigned probes, columns;
     static bool miss_ray;
-    static float last_xy[2];
+    static float last_xy[2], top, last_z;
     for (const auto& c : cases) {
         HeavyLaatCombatTick(mod, c.dt, HF_STATE_SHIP);
         init_mock_world();
@@ -3190,14 +3324,19 @@ static void verify_high_shootdowns(HfMod* mod)
             memcpy(g_anchor_rows, pad, 12);
         }
         if (c.surface == no_controller) memset(g_strat_manager + 8, 0, 8);
-        probes = 0;
+        probes = columns = 0;
+        top = start + 64.f;
         miss_ray = c.surface == miss;
-        test_ray = [](uint32_t, const float* from, const float* dir, float, uint32_t, void* out, uint32_t) -> uint32_t {
+        test_ray = [](uint32_t, const float* from, const float* dir, float range, uint32_t, void* out, uint32_t) -> uint32_t {
             ++probes;
             CHECK(dir[2] == -1 && from[0] > 200 && from[0] <= 345,
                   "sample terrain along the forward dive, away from the pad");
-            if (miss_ray) return 0;
+            if (from[2] == top) ++columns;
+            else CHECK(columns && !memcmp(from, last_xy, sizeof last_xy) && from[2] < last_z && from[2] > last_z - range,
+                       "each lower ray overlaps the previous segment at the same flight sample");
             memcpy(last_xy, from, sizeof last_xy);
+            last_z = from[2];
+            if (miss_ray) return 0;
             const float hit[] = {from[0], from[1], 15.f - .25f*(from[0] - 200.f)};
             memcpy(out, hit, 12);
             return 1;
@@ -3216,15 +3355,15 @@ static void verify_high_shootdowns(HfMod* mod)
             float predicted[3];
             HeavyLaatCrashPosition(slot, duration, predicted);
             const unsigned intervals = unsigned(ceilf((duration - .05f) * 32.f / 11.95f));
-            CHECK(probes == 1 + intervals + 6 + 1 && intervals <= 32 && slot.ground_z < 10 &&
+            CHECK(columns == 1 + intervals + 6 + 1 && intervals <= 32 && slot.ground_z < 10 &&
                   last_xy[0] > 220 && fabsf(last_xy[0] - predicted[0]) < .02f &&
                   fabsf(last_xy[1] - predicted[1]) < .02f,
                   "forward scan stops at the first crossing and refines the predicted impact XY");
         } else {
             const float reach = (sqrtf(48*48 + 52*(c.altitude - 96.f)) - 48) / 26;
-            const unsigned expected_probes = c.surface == miss
+            const unsigned expected_columns = c.surface == miss
                 ? 1u + unsigned(ceilf((reach - .05f) * 32.f / 11.95f)) : 0u;
-            CHECK(probes == expected_probes && slot.ground_z == 15,
+            CHECK(columns == expected_columns && slot.ground_z == 15,
                   "the first miss within 96 m of the reference floor keeps the anchor/host fallback");
         }
         const float floor = slot.ground_z;
@@ -3319,15 +3458,17 @@ static void verify_cliff_shootdowns(HfMod* mod)
         test_ray = nullptr;
     }
 
-    // Cross an 80 m step in both directions. A valley anchor also puts a floor-based ray below the cliff.
-    for (float floor : {0.f, -40.f, 40.f}) {
+    // Include a late crossing where even a ray from hull + 64 starts below the plateau.
+    const struct { float floor, x, altitude, vx; } steps[] = {
+        {0, 15, 54, 12}, {-40, 15, 54, 12}, {40, 0, 100, 18}, {-40, 0, 85, 15}
+    };
+    for (const auto& [floor, x, altitude, vx] : steps) {
         static bool rising;
         rising = floor != 40.f;
         HeavyLaatCombatTick(mod, .05f, HF_STATE_SHIP);
         init_mock_world();
-        put_actor(index, eid, HEAVY_LAAT_RES_MOD1401, rising ? 15 : 0, 0, rising ? 54 : 100);
+        put_actor(index, eid, HEAVY_LAAT_RES_MOD1401, x, 0, altitude);
         g_transform_descs[index] = g_factory_obj + 0xF32F18 + index*24;
-        const float vx = rising ? 12.f : 18.f;
         memcpy(g_transform_records + index*0x84, &vx, 4);
         mock_map_put(g_bhv_buckets, 256, eid, 0);
         const int32_t behaviour[] = {667, 0, 2}, hit_hp = 240;
@@ -3354,6 +3495,9 @@ static void verify_cliff_shootdowns(HfMod* mod)
         HeavyLaatCrashPosition(slot, planned, predicted);
         CHECK(slot.state == HEAVY_LAAT_SLOT_CRASHING && slot.ground_z == 40.f && predicted[0] >= 25.f,
               "launch predicts the high cliff or a mesa touchdown beyond the edge");
+        if (altitude == 85.f)
+            CHECK(predicted[0] < 25.1f && predicted[2] + 64.f < 40.f,
+                  "the late crossing hits the cliff face while the ballistic hull is below its top by over 64 m");
         test_ray = step_ray;
         g_mock_fail_passenger_read = 1;
         bool extended = false;
@@ -3376,8 +3520,8 @@ static void verify_cliff_shootdowns(HfMod* mod)
               g_mock_explosions[g_mock_explosion_count-3].type == HF_EXPLOSION_GUNSHIP_BEHAVIOR &&
               !memcmp(slot.crash_pos, g_mock_explosions[g_mock_explosion_count-3].pos, 12),
               "impact meets the plateau at 40.8 m or the canyon at -39.2 m after extending the dive");
-        printf("LAAT step anchor=%.0f x=%.4f z=%.1f planned=%.4f impact=%.4f\n",
-               floor, slot.crash_pos[0], slot.crash_pos[2], planned, slot.crash_duration_s);
+        printf("LAAT step anchor=%.0f origin_z=%.0f vx=%.0f x=%.4f z=%.1f planned=%.4f impact=%.4f\n",
+               floor, altitude, vx, slot.crash_pos[0], slot.crash_pos[2], planned, slot.crash_duration_s);
         g_mock_fail_passenger_read = 0;
         test_ray = nullptr;
         HeavyLaatCombatTick(mod, .05f, HF_STATE_MISSION);
@@ -5364,7 +5508,7 @@ int main(int argc, char** argv)
         static uint32_t s_removed_order[32];
         static unsigned s_removed_count = 0u;
         static unsigned s_vel_calls = 0u;
-        static bool s_switch_to_extraction = false;
+        static bool s_fail_final_parent = false;
         static bool s_exit_on_first = false;
         static unsigned s_change_after_first = 0u;
         static float s_last_vel[3] = {0};
@@ -5417,10 +5561,9 @@ int main(int argc, char** argv)
                         edge.to = HF_STATE_SHIP;
                         HeavyCallBoundary(g_mod, &edge.info, NULL);
                     }
-                    if (s_switch_to_extraction && eid == 0xE205u) {
-                        s_switch_to_extraction = false;
-                        int32_t extraction = HEAVY_EXTRACTION_BEHAVIOUR_ID;
-                        memcpy(g_bhv_rows, &extraction, 4u);
+                    if (s_fail_final_parent && eid == 0xE205u) {
+                        s_fail_final_parent = false;
+                        g_mock_fail_parent_row = 2;
                     }
                     if (s_removed_count < 32u) s_removed_order[s_removed_count++] = eid;
                     for (uint32_t s = 0; s < 2048u; ++s) {
@@ -5923,7 +6066,7 @@ int main(int argc, char** argv)
                 const uint32_t extra_seats[] = {0xE206u, 0xE2FFu, 0xE2FFu, 0xE205u};
                 memcpy(g_passenger_rows+0x280u+7u*4u,extra_seats,sizeof extra_seats);
                 g_mock_fail_passenger_read = 0;
-                s_switch_to_extraction = true;
+                s_fail_final_parent = true;
                 s_change_after_first = 4;
                 Tick(fake_mod, 0.05f, NULL);
                 CHECK(g_mock_fail_passenger_read == 4 && !g_tracked_laats[0].manifest_resolved &&
@@ -5931,10 +6074,11 @@ int main(int argc, char** argv)
                       "W02: preserve partial progress while a callback leaves the roster unreadable");
                 g_mock_fail_passenger_read = 0;
                 Tick(fake_mod, 0.05f, NULL);
-                CHECK(!s_switch_to_extraction && s_removed_count==5u && g_tracked_laats[0].manifest_resolved &&
+                CHECK(!s_fail_final_parent && g_mock_fail_parent_row == 2 &&
+                      s_removed_count==5u && g_tracked_laats[0].manifest_resolved &&
                       g_tracked_laats[0].manifest_cleared==5u && g_tracked_laats[0].state==HEAVY_LAAT_SLOT_CRASHING,
-                      "W02: extraction behaviour after passenger callbacks vetoes hull retirement");
-                CHECK(!query(shuttle_eid,nullptr,nullptr,nullptr), "behaviour 202 is excluded from camera publication");
+                      "an unreadable parent after the last passenger defers hull removal with the manifest resolved");
+                CHECK(query(shuttle_eid,nullptr,nullptr,nullptr), "a deferred hull retains its grounded camera pose");
                 uint32_t seats[11];
                 memcpy(seats,g_passenger_rows+0x280u,sizeof seats);
                 CHECK(seats[0]==UINT32_MAX && seats[6]==UINT32_MAX && seats[10]==UINT32_MAX,
@@ -5943,8 +6087,7 @@ int main(int argc, char** argv)
                       "W02: all aliases of an absent entity are cleared");
                 CHECK(seats[5]==0xE206u && seats[7]==0xE206u,
                       "W02: duplicated disembarked passenger remains untouched");
-                int32_t combat = 667;
-                memcpy(g_bhv_rows,&combat,4u);
+                g_mock_fail_parent_row = -1;
                 Tick(fake_mod, 0.05f, NULL);
                 CHECK(g_mock_explosion_count == exp_at_defer,
                       "deferred retry does not duplicate ground impact explosions");
