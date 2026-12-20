@@ -1,4 +1,4 @@
-"""Compile skinned garment surfaces. Leave graph, sockets, physics and gameplay bytes intact."""
+"""Compile skinned garment surfaces while retaining native hierarchies, sockets and physics."""
 from __future__ import annotations
 
 import struct
@@ -83,8 +83,8 @@ def mesh_table(raw: bytes, records: list[bytes]) -> bytes:
     return native.B.pointer_table(records, names)
 
 
-def lod_table(raw: bytes, points: np.ndarray) -> bytes:
-    """Preserve independent empty descriptors and trailing culls at their original thresholds."""
+def lod_table(raw: bytes, points: np.ndarray | None, *, garment: bool = False) -> bytes:
+    """Keep ship thresholds intact. Garments cover the bridge camera through the last draw."""
     records = []
     for pos in table(raw, 48):
         feet, levels = struct.unpack_from("<II", raw, pos + 12)
@@ -97,19 +97,30 @@ def lod_table(raw: bytes, points: np.ndarray) -> bytes:
         first = next((i for i, block in enumerate(groups) if u(block, 8)), 0)
         for i, block in enumerate(groups):
             struct.pack_into("<I", row, 20 + 4 * i, len(row))
-            row.extend(block[:8] + groups[first][8:] if i < first else block)
+            high, low = struct.unpack_from("<ff", block)
+            if garment:
+                if i <= first:
+                    high = max(high, 100.)
+                if i < first:
+                    low = max(struct.unpack_from("<f", groups[i + 1])[0], 100.)
+                if i == levels - 1 and u(block, 8):
+                    low = 0.
+            row.extend(struct.pack("<ff", high, low) + groups[max(i, first)][8:])
         for i in range(feet):
             field = 20 + 4 * (levels + i)
             start = pos + u(row, field)
             struct.pack_into("<I", row, field, len(row))
-            box = native.box(struct.unpack_from("<7f", raw, start), points)
+            box = struct.unpack_from("<7f", raw, start)
+            if points is not None:
+                box = native.box(box, points)
             row.extend(struct.pack("<7f", *box) + raw[start + 28:start + 40])
         records.append(bytes(row))
     require(records, "Missing LOD record")
     return native.B.pointer_table(records)
 
 
-def encode(raw: bytes, surfaces: list[Surface], layout: bytes, gpu: bytearray) -> tuple:
+def encode(raw: bytes, surfaces: list[Surface], layout: bytes, gpu: bytearray,
+           canonical_world: dict[int, np.ndarray] | None = None) -> tuple:
     """Store each surface in its own 16-bit draw, with one exact target joint palette."""
     names, world = M.graph(raw)
     joints = np.unique(np.concatenate([s.joints[s.weights > 0] for s in surfaces]))
@@ -120,7 +131,13 @@ def encode(raw: bytes, surfaces: list[Surface], layout: bytes, gpu: bytearray) -
         require(len(matches) == 1, f"Missing or ambiguous target joint {joint:08x}")
         nodes.append(matches[0])
     n = len(nodes)
-    binds = np.linalg.inv(world[nodes].astype(float)).astype("<f4")
+    # An exported scene pose is not necessarily the player's bind pose. Resolve
+    # by joint name, retaining the unit's own basis for local helpers and ships.
+    rest = world[nodes] if canonical_world is None else np.stack([
+        canonical_world.get(int(names[i]), world[i]) for i in nodes])
+    binds = np.linalg.inv(rest.astype(float)).astype("<f4")
+    if canonical_world is not None:
+        require(np.allclose(binds @ rest, np.eye(4), atol=1e-5, rtol=0), "Invalid inverse bind")
     header = (struct.pack("<4I", n, 16, 16 + 64 * n, 16 + 68 * n) + binds.tobytes()
               + np.asarray(nodes, "<u4").tobytes())
     skin = native.skin_record(header, 0, [tuple(range(n))])
@@ -226,6 +243,42 @@ def helpers(parts: Parts, stock: bytes) -> Parts:
     return result
 
 
+def rest_graph(raw: bytes, skin: bytes, canonical_world: dict[int, np.ndarray]) -> bytes:
+    """Keep strict rest-space readers in sync with the player's inverse binds.
+
+    O-3 exports a posed left arm. A few collars also export a rotated head.
+    Only replace a divergent skeletal branch, never the kit or mesh hierarchy.
+    """
+    names, world = M.graph(raw)
+    count, mo, bo = struct.unpack_from("<3I", skin)
+    nodes = np.frombuffer(skin, "<u4", count, bo)
+    binds = np.frombuffer(skin, "<f4", count * 16, mo).reshape(-1, 4, 4)
+    frames = binds @ world[nodes]
+    if np.allclose(frames, frames[0], atol=1e-5, rtol=0):
+        return raw
+
+    base, n = u(raw, 52), len(names)
+    graph = bytearray(raw[base:base + 16 + 136 * n])
+    parents = np.frombuffer(graph, "<u4", n, 16 + 128 * n) >> 16
+    local = np.frombuffer(graph, "<f4", n * 16, 16).reshape(n, 16)
+    rest = np.frombuffer(graph, "<f4", n * 16, 16 + 64 * n).reshape(n, 4, 4)
+    changed = set()
+    roots = thin("boss"), thin("head")
+    for i, (name, parent) in enumerate(zip(names, parents, strict=True)):
+        if name not in roots and parent not in changed:
+            continue
+        target = canonical_world.get(int(name))
+        if target is None or np.allclose(target, world[i], atol=1e-5, rtol=0):
+            continue
+        require(parent < i and np.allclose(local[i, 12:15], 1), "Unexpected skeletal parent or scale")
+        relative = target @ np.linalg.inv(rest[parent].astype(float))
+        local[i, :9], local[i, 9:12] = relative[:3, :3].ravel(), relative[3, :3]
+        rest[i] = target
+        changed.add(i)
+    require(np.allclose(binds @ rest[nodes], np.eye(4), atol=1e-5, rtol=0), "Unresolved garment pose")
+    return append_tables(raw, {52: graph})
+
+
 def shoulder_lods(raw: bytes, medic: bytes) -> bytes:
     """TR-117 lacks the CM-14 culling box. Their other four meshes and bind graphs match."""
     a, b = M.graph(raw), M.graph(medic)
@@ -250,7 +303,8 @@ def shoulder_lods(raw: bytes, medic: bytes) -> bytes:
     return append_tables(raw, {48: native.B.pointer_table([lod]), 100: mesh_table(raw, meshes)})
 
 
-def compile_garment(stock: Parts, surfaces: list[Surface], layout: bytes) -> Parts:
+def compile_garment(stock: Parts, surfaces: list[Surface], layout: bytes,
+                    canonical_world: dict[int, np.ndarray] | None = None) -> Parts:
     """Share the serialized visual buffer across the original character draw distances."""
     raw, stream, old = stock
     require(not stream and not any(raw[16:24]), "External garment geometry")
@@ -270,13 +324,16 @@ def compile_garment(stock: Parts, surfaces: list[Surface], layout: bytes) -> Par
         # Always isolate their tables from the retained original prefix.
         skins = [native.skin_record(raw, at, native.remaps(raw, at)) for at in table(raw, 88)]
         layouts = [raw[at:at + 448] for at in table(raw, 92)]
-        out = append_tables(raw, {88: native.B.pointer_table(skins), 92: native.B.pointer_table(layouts),
+        out = append_tables(raw, {48: lod_table(raw, None, garment=True),
+                                  88: native.B.pointer_table(skins), 92: native.B.pointer_table(layouts),
                                   100: mesh_table(raw, cleaned)})
         parts = out, b"", old
         return helpers(parts, raw)
 
     gpu = bytearray()
-    la, skin, rows, materials = encode(raw, surfaces, layout, gpu)
+    la, skin, rows, materials = encode(raw, surfaces, layout, gpu, canonical_world=canonical_world)
+    if canonical_world is not None:
+        raw = rest_graph(raw, skin, canonical_world)
     points = np.concatenate([s.xyz for s in surfaces])
     mapping = {thin(f"empire_r70_{mat:016x}"): mat for mat in materials}
     require(len(mapping) == len(materials), "Material slot collision")
@@ -311,15 +368,25 @@ def compile_garment(stock: Parts, surfaces: list[Surface], layout: bytes) -> Par
         records.append(bytes(mesh))
     count = len(mapping)
     out = append_tables(raw, {
-        48: lod_table(raw, points), 88: native.B.pointer_table(skins),
+        48: lod_table(raw, points, garment=True), 88: native.B.pointer_table(skins),
         92: native.B.pointer_table(layouts), 100: mesh_table(raw, records),
         112: struct.pack(f"<I{count}I{count}Q", count, *mapping, *mapping.values())})
-    parts = helpers((out, b"", bytes(gpu)), raw)
+    parts = helpers((out, b"", bytes(gpu)), stock[0])
     require(next(level for level in VC.lod_descriptors(out) if level), "No visible LOD")
     decoded = M.surfaces(parts, strict=True)
     require(len(decoded) == len(surfaces), "Lost garment group")
+    # Strict decoding already verifies one common frame for the entire palette.
+    # AC-2, for example, exports every joint 0.137 mm above the player origin.
+    # Compare the readback in the same frame without baking that offset into the IBM.
+    offset = np.zeros(3)
+    if canonical_world is not None:
+        names, world = M.graph(out)
+        node = u(skin, u(skin, 8))
+        rest = canonical_world.get(int(names[node]), world[node])
+        offset = world[node, 3, :3] - rest[3, :3]
+        require(np.linalg.norm(offset) < .001, "Unexpected garment origin")
     for s, check in zip(surfaces, decoded, strict=True):
         require(check.material == s.material and np.array_equal(check.faces, s.faces)
-                and np.allclose(check.xyz, s.xyz, atol=2e-5)
+                and np.allclose(check.xyz, s.xyz + offset, atol=2e-5)
                 and np.min(np.sum(check.normal * s.normal, axis=1)) > .9999, "Garment round trip")
     return parts

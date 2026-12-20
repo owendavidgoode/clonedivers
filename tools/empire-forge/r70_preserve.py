@@ -1,4 +1,4 @@
-"""Audit r70 against the actual selector, camera, torso and aircraft runtime gates."""
+"""Audit r71 against the actual selector, camera, torso and aircraft runtime gates."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -9,6 +9,7 @@ from uuid import uuid4
 import r70_assets as A
 import r70_finish as F
 import r70_roster as O
+import r71_aat_wreck as aat_wreck
 from r70_assets import MAT, TEX, UNIT, P, V, garments, require, table, u
 from imperial_pack import groups
 from stage_and_verify_r55 import parse_tie_pins
@@ -21,17 +22,22 @@ PARTS = ("main", "stream", "gpu")
 
 
 def selected(profile: str) -> dict:
-    selection = P.read(A.EMPIRE / "clonedivers-export.json")["Selection"]
-    options = selection["Options"]
-    rows = [r for r in P.read(A.CATALOG)["pack"]["files"] if "empire" in r["modes"] and
-            profile in r.get("textureProfiles", [profile]) and options.get(r.get("option"), True)
-            and not options.get(r.get("unlessOption"), False)]
-    chosen = {r["name"]: r for r in rows}
-    require(len(chosen) == len(rows), "Ambiguous r69 selection")
-    if profile == "full":
-        require({name: row["sha256"] for name, row in chosen.items()} ==
-                {row["Name"]: row["Sha256"] for row in selection["Files"]}, "Selection mismatch")
-    return chosen
+    return A.base_rows(profile)
+
+
+def source_index(pack: dict) -> dict[str, Path]:
+    """Locate catalog blobs without changing either export or any of the SHA stores."""
+    cache = A.PROJECT.parent / "export-cache"
+    paths = aat_wreck.blob_index({"empire": pack}, A.BLOBS)
+    hashes = cache / "artifact-hashes.json"
+    if hashes.is_file():
+        for name, row in P.read(hashes)["Entries"].items():
+            path = Path(name)
+            if path.is_relative_to(cache) and path.is_file() and path.stat().st_size == row["Size"]:
+                paths.setdefault(row["Sha256"].lower(), path)
+    for row in P.read(A.EMPIRE / "clonedivers-export.json")["Selection"]["Files"]:
+        paths[row["Sha256"].lower()] = A.EMPIRE / row["Name"]
+    return paths
 
 
 def rebuild(ref: Path, target: Path, profile: str, rows: dict) -> None:
@@ -102,7 +108,7 @@ def lego_gpu(name: str):
     # equality before borrowing its Potato LODs. Never write either donor.
     source = "9ba626afa44a3aa3.patch_37"
     clones = V.archive(A.CLONES / source)
-    low = potato_donor(source, A.CATALOG.parent / "hellforge-clones-r51.json")
+    low = potato_donor(source, A.CLONES_R52)
     model = 0x39C1C13436C0E208, UNIT
     reduced = low[model].parts()[2]
     require(compact_lego(clones[model].parts(), reduced) == reduced, "LEGO donor round trip")
@@ -127,7 +133,7 @@ def lego_gpu(name: str):
 
 
 class Tier:
-    """Load actual r69 providers in patch order, keeping missing unrelated blobs explicit."""
+    """Load the selected base in patch order, keeping missing unrelated blobs explicit."""
     def __init__(self, profile: str, scratch: Path):
         self.profile = profile
         self.scratch = scratch
@@ -137,7 +143,7 @@ class Tier:
         self.rebuilt = []
         self.providers = {}
         self.rows = selected(profile)
-        self.originals = {row["sha256"]: A.EMPIRE / name for name, row in selected("full").items()}
+        self.originals = source_index({"files": list(self.rows.values())})
 
     def __enter__(self):
         self.scratch.mkdir()
@@ -183,7 +189,7 @@ class Tier:
         if name.endswith("_1041"):
             parts = lego_gpu(name)
         else:
-            parts = {k: r.parts()[2] for k, r in potato_donor(name, A.CATALOG, "droids").items()}
+            parts = {k: r.parts()[2] for k, r in potato_donor(name, A.R70, "droids").items()}
         target = self.scratch / key
         with target.open("xb") as out:
             for row in P.directory(main):
@@ -238,7 +244,7 @@ class Tier:
             if not row["size"]:
                 require(digest == P.sha(b""), name)
             elif not P.MAIN.fullmatch(name):  # Main files passed this check before parsing.
-                require(V.digest(self.files[name]) == digest, f"r69 source mismatch {name}")
+                require(V.digest(self.files[name]) == digest, f"Empire source mismatch {name}")
             verified[name] = digest
         return verified
 
@@ -275,6 +281,17 @@ def fingerprints(ref) -> tuple:
     return P.sha(cpu), P.sha(gpu)
 
 
+def eweb_pins() -> dict[A.Key, str]:
+    header = (TIE / "asset_gate.h").read_text("utf-8")
+    constants = dict(re.findall(r"#define (EWEB_\w+) (0x[\da-f]+)ull", header))
+    rows = header.split("static const Asset ewebAssets[] = {", 1)[1].split("};", 1)[0]
+    pattern = r'\{(EWEB_\w+|0x[\da-f]+ull),\s*(0x[\da-f]+)ull,\s*0,\s*ALL_TIERS\("([\da-f]{64})"\)\}'
+    pins = {(int(constants.get(n, n.removesuffix("ull")), 16), int(t, 16)): digest
+            for n, t, digest in re.findall(pattern, rows)}
+    require(len(pins) == rows.count("ALL_TIERS") == 6, "Changed E-Web pin table")
+    return pins
+
+
 def label(key: A.Key) -> str:
     return "%016x.%016x" % key
 
@@ -296,6 +313,10 @@ def protected_bytes(tier: Tier, frozen: set, native: A.Native):
 
 
 def audit(tier: Tier, delta: A.Archive, kits: dict, clones: A.Archive, native: A.Native) -> dict:
+    eweb = {}
+    for key, digest in eweb_pins().items():
+        require(key not in delta and P.sha(V.cpu(tier.pack[key])) == digest, f"E-Web pin {label(key)}")
+        eweb[label(key)] = digest
     current = parse_tie_pins(TIE / "repaired_streamed_assets.h")
     legacy = {row[:3] for row in parse_tie_pins(TIE / "assets.h")}
     require(len(legacy) == 135 and len(current) == 174 and legacy <= {r[:3] for r in current},
@@ -362,7 +383,7 @@ def audit(tier: Tier, delta: A.Archive, kits: dict, clones: A.Archive, native: A
     return dict(profile=tier.profile, registry139=dict(matched=registry, tieIdentities=len(legacy),
                 builtInTorsoPairs=sum(t["builtIn"] for t in torsos),
                 note="Original TIE part identities checked with the active repaired header's per-tier SHA-256."),
-                activeTieParts=aircraft, torsoPairs=torsos, compactRigs=rigs,
+                activeTieParts=aircraft, ewebPins=eweb, torsoPairs=torsos, compactRigs=rigs,
                 protectedKits=sorted(keep), excludedDependencies=sorted(map(label, frozen)),
                 protectedBytes=protected_bytes(tier, frozen, native),
                 byteExactRebuilds=tier.rebuilt, unavailableBaseFiles=tier.missing)

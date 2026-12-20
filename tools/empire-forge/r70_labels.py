@@ -1,12 +1,17 @@
-"""String-key handoff for the owner of Empire's shared US TEXT bank."""
+"""Build and validate the always-on r71 US Armory bank from the r70 winner."""
 from __future__ import annotations
 
+from pathlib import Path
 import importlib
 import re
+import struct
 
 import r70_assets as A
 from r70_assets import P, V, require
 from r70_roster import protected
+
+BANK = (0x7C7587B563F10985, P.TEXT)
+parse_strings = importlib.import_module("rc-voice-labels").parse_strings
 
 # Most body and helmet pairs share three keys. IX-VOIDWALKER has only an uppercase and a description.
 CHANGES = {
@@ -22,28 +27,53 @@ CHANGES = {
     "55fd699b": ("Imperial Biker Scout",
                  "A wide visor, white armor and a black flightsuit for speeder patrols. "
                  "Twin pouches sit over a quilted cummerbund."),
-    "fde8f657": ("KX-Series Security Droid",
-                 "An Imperial security chassis with reinforced joints and a pair of forward-facing photoreceptors."),
-    "9f3f8a17": (None, "Amber optics and a vented Scout respirator for Imperial drop teams."),
+    "16e1b9d3": ("Imperial Biker Scout",
+                 "Biker Scout reconnaissance armor and amber-visored flight helmet for Imperial patrol teams."),
+    "d2c578e1": ("KX-Series Security Droid",
+                 "An Imperial KX-series security droid chassis with reinforced joints and forward photoreceptors."),
+    "fde8f657": ("Imperial Shadow Guard",
+                 "Black-armored robes and dark-visored ceremonial helm of the Emperor's elite Shadow Guard."),
     "677bee02": (None, "A white Imperial Security Bureau cuirass with a rank plaque and a black field helmet."),
-    "5f075dc5": (None, "A high collar and a waxed rain cape protect a sapper's armor on long marches."),
+    "5f075dc5": (None, "A high collar and a waxed rain cape protect a Mimban sapper on long marches."),
+}
+
+# The curated header may still be at r70 (0.2.24) before W2 (0.2.25) merges.
+# Accept these five superseded r70 strings while rejecting any unexpected override.
+PREVIOUS_OVERRIDES = {
+    0xaac8a758: "Amber optics and a vented Scout respirator for Imperial drop teams. (Replaces A-9 Helljumper)",
+    0x5e5c841d: "An Imperial security chassis with reinforced joints and a pair of forward-facing photoreceptors. "
+                "(Replaces RE-824 Bearer of the Standard)",
+    0x6e80edd5: "KX-SERIES SECURITY DROID",
+    0xeca42a1f: "KX-Series Security Droid",
+    0x90041851: "A high collar and a waxed rain cape protect a sapper's armor on long marches. "
+                "(Replaces CPG-48 SAPPER)",
 }
 
 
-def updates(pack: A.Archive, kits: dict) -> dict:
-    bank_id = 0x7c7587b563f10985
-    ref = pack[bank_id, P.TEXT]
+def empire_headers(overrides: Path) -> str:
+    """Read Empire runtime localization headers without scanning kSwClonesCuratedOverrides."""
+    chunks = []
+    for path in sorted(overrides.glob("*.h")):
+        text = path.read_text("utf-8")
+        if "kSwClonesCuratedOverrides" in text:
+            text = text.split("kSwClonesCuratedOverrides", 1)[0]
+        chunks.append(text)
+    return "\n".join(chunks)
+
+
+def updates(pack: A.Archive, kits: dict, overrides: Path | None = None) -> dict:
+    ref = pack[BANK]
     require(ref.path.name.endswith(".patch_1063"), "Check effective TEXT owner")
     source = V.cpu(ref)
-    bank = importlib.import_module("rc-voice-labels").parse_strings(source)[0]
-    overrides = (A.TOOLS.parent / "forge-mods/starwars-localization/src")
-    headers = "\n".join(path.read_text("utf-8") for path in sorted(overrides.glob("*.h")))
+    bank = parse_strings(source)[0]
+    headers = empire_headers(overrides or (A.TOOLS.parent / "forge-mods/starwars-localization/src"))
     frozen = protected(kits)
     pairs = []
     entries = {}
     for kit, (name, description) in CHANGES.items():
         row = kits[kit]
-        field_ids = [("description_key", description + " (Replaces " + row["name"] + ")")]
+        replaced = "CPG-48 Sapper" if kit == "5f075dc5" else row["name"]
+        field_ids = [("description_key", description + " (Replaces " + replaced + ")")]
         standalone = kit == "6478678e"
         if name:
             field_ids.append(("name_upper", name.upper()))
@@ -57,16 +87,64 @@ def updates(pack: A.Archive, kits: dict) -> dict:
         for field, text in field_ids:
             key = row[field]
             users = sorted(k for k, r in kits.items() if r[field] == key)
-            require(users == ids and key in bank and bank[key] != text, f"Unexpected TEXT field {field}")
-            require(not re.search(rf"0x{key:08x}(?:u|ul|ull)?\b", headers, re.I), f"Runtime text override {key:08x}")
+            require(users == ids and key in bank, f"Unexpected TEXT field {field}")
             hexkey = f"0x{key:08x}"
             require(hexkey not in entries, "Duplicate localization key")
             entries[hexkey] = dict(id=key, old=bank[key], new=text, kitIds=ids, field=field)
+            for match in re.finditer(rf"0x{key:08x}(?:u|ul|ull)?\b", headers, re.I):
+                literal = re.match(r'\s*,\s*"([^"]*)"\s*}', headers[match.end():])
+                require(literal and literal[1] in (text, PREVIOUS_OVERRIDES.get(key)),
+                        f"Unexpected runtime text override {hexkey}")
+                if literal[1] != text:
+                    entries[hexkey]["runtimeOverride"] = literal[1]
             changed[field] = hexkey
         pairs.append(dict(baseKit=row["name"], armor=next((k for k in ids if kits[k]["kind"] == 0), None),
                           helmet=next(k for k in ids if kits[k]["kind"] == 1),
                           display=name or row["display"] or row["title"], keys=changed))
-    return dict(target="EmpireDivers 2026.12.20-r70", language="US", patch=ref.path.name,
-                resource=f"{bank_id:016x}.{P.TEXT:016x}", r69MainSha256=P.sha(source),
-                instruction="Apply by unsigned string ID to the merged US bank after checking the old values. "
-                            "The visual shards contain no TEXT replacement.", pairs=pairs, updates=entries)
+    require(len(bank) == 3246 and len(entries) == 26, "Unexpected US bank or Armory key count")
+    return dict(target="EmpireDivers 2026.12.20-r71", language="US", sourcePatch=ref.path.name,
+                patch=V.BUNDLE + "1075", resource="%016x.%016x" % BANK, sourceMainSha256=P.sha(source),
+                instruction="Patch 1075 supplies these labels in all profiles. Reconcile any listed "
+                            "runtimeOverride in the curated US header.", pairs=pairs, updates=entries)
+
+
+def verify_bank(source: bytes, edited: bytes, report: dict) -> dict:
+    """Check every key, every original byte and all appended string boundaries."""
+    before, fields = parse_strings(source)
+    after, offsets = parse_strings(edited)
+    rows = report["updates"]
+    expected = {r["id"]: r["new"] for r in rows.values()}
+    require(len(before) == 3246 and len(rows) == len(expected) == 26 and expected.keys() <= before.keys()
+            and P.sha(source) == report["sourceMainSha256"]
+            and all(before[r["id"]] == r["old"] for r in rows.values()), "Wrong US TEXT source")
+    require(fields == offsets and after == before | expected, "Armory TEXT mismatch")
+    original = bytearray(edited[:len(source)])
+    end = len(source)
+    changed = 0
+    for key, value in expected.items():
+        if before[key] == value:
+            continue
+        at = fields[key]
+        require(A.u(edited, at) == end, "Unexpected TEXT string pointer")
+        end += len(value.encode("utf-8")) + 1
+        original[at:at + 4] = source[at:at + 4]
+        changed += 1
+    require(original == source and end == len(edited), "Unrelated TEXT bytes changed")
+    return dict(strings=len(after), matched=len(expected), changed=changed,
+                preserved=len(before) - changed, sha256=P.sha(edited))
+
+
+def resource(pack: A.Archive, report: dict) -> P.Generated:
+    source, stream, gpu = pack[BANK].parts()
+    require(not stream and not gpu, "External TEXT payload")
+    before, fields = parse_strings(source)
+    edited = bytearray(source)
+    # As in rc-voice-labels, retain the original pool and all unrelated pointers.
+    for row in report["updates"].values():
+        key, value = row["id"], row["new"]
+        if before[key] != value:
+            struct.pack_into("<I", edited, fields[key], len(edited))
+            edited.extend(value.encode("utf-8") + b"\0")
+    data = bytes(edited)
+    verify_bank(source, data, report)
+    return P.Generated((data, b"", b""))

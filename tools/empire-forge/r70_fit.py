@@ -6,6 +6,7 @@ from functools import lru_cache
 import numpy as np
 
 import r70_assets as A
+import r70_finish as F
 import r70_mesh as M
 import r70_pose as B
 import r70_render as R
@@ -14,6 +15,7 @@ import r70_shape as H
 from r70_assets import P, UNIT, require
 
 POSES = ("relaxed", "raised", "step")
+GUARDS = {"30e54b57": ("royal", 21), "fde8f657": ("shadow", 30)}
 
 
 def points(surfaces):
@@ -90,7 +92,7 @@ def test_fit(merged, kits, edits, cache):
         return M.surfaces(merged[O.slots(kits[k], b)[slot], UNIT].parts())
 
     optics = {}
-    for k in ("d11da85b", "a8bf0ccb"):
+    for k in ("d11da85b",):
         lenses, = [s for s in get(k, 0, 0) if s.material == 0x96e81fc26d6d5e04]
         optics[k] = O.eye_pitch(lenses)
         require(abs(optics[k]) < .01, "KX downward pitch")
@@ -108,12 +110,11 @@ def test_fit(merged, kits, edits, cache):
             ("ae5978b1", (30, 40, 50, 60, 70, 80, 90)), ("a45385cd", (60, 61, 70, 71)),
             ("16eeb860", (30, 40, 50, 71)), ("b482b460", (40, 50, 60, 70)),
             ("1d60fc90", (80, 90)), ("d2c578e1", (30, 40, 50, 60, 70, 80, 90)),
-            ("fde8f657", (30, 40, 50, 60, 70, 80, 90)),
         ):
             for t in slots:
                 for s in get(k, t, b):
                     for island in H.islands(s):
-                        if k not in ("1d60fc90", "d2c578e1", "fde8f657"):
+                        if k not in ("1d60fc90", "d2c578e1"):
                             if len(island.faces) in flexible or s.material == 0x72414b8032c82277:
                                 continue
                         if len(island.faces) < 4:
@@ -126,7 +127,7 @@ def test_fit(merged, kits, edits, cache):
                         rigid += 1
     return dict(assemblies=report, unitDigests=signatures, opticalPitchDegrees=optics,
                 rigidIslands=rigid, largestRigidEdgeErrorMillimetres=largest * 1000,
-                robeClearance=[guard(get, b) for b in O.BOTH],
+                robeClearance=[guard(get, k, b) for k in GUARDS for b in O.BOTH],
                 postureTests=len(POSES) * len(report), armorBuilds=sum("hands" in v for v in report.values()),
                 helmets=sum("hands" not in v for v in report.values()))
 
@@ -138,23 +139,58 @@ def edge_error(s, posture):
     return float(np.max(np.abs(edges(B.pose([s], posture)[0].xyz) - edges(s.xyz))))
 
 
-def guard(get, b):
-    """Sweep the robe in the step pose. Below 34 cm the boot is intentionally exposed."""
-    top, = get("30e54b57", 21, b)
-    legs = get("30e54b57", 40, b) + get("30e54b57", 50, b)
-    garment = [top] + [s for s in legs if s.material == top.material]
-    boot = [s for s in legs if s.material != top.material]
-    require(len(garment) == 3 and boot, "Missing robe half or boot")
-    pieces = B.pose(garment + boot, "step")
+def guard(get, kit: str, body: int) -> dict:
+    """The open tabard exposes the knees. Check its split, leg weights and rear cape separately."""
+    tag, tabard = GUARDS[kit]
+    cloth, plate = F.uid(tag + "-cloak"), F.uid(tag + "-plate")
+    slots = {slot: get(kit, slot, body) for slot in (20, tabard, 40, 50, 61, 71, 80, 90)}
+
+    def panels(slot):
+        outer, = [s for s in slots[slot] if s.material == cloth]
+        return H.islands(outer)
+
+    plates = 0
+    for slot in (20, 40, 50, 61, 71, 80, 90):
+        shell, = [s for s in slots[slot] if s.material == plate]
+        for island in H.islands(shell):
+            # The Royal Guard's lean neck seal shares the lacquer material.
+            if slot == 20 and island.xyz[:, 2].min() > 1.55 and M.thin("head") in island.joints:
+                continue
+            require(max(edge_error(island, p) for p in POSES) < .0005, f"Flexing Guard plate {kit}/{slot}")
+            plates += 1
+    cape, yoke = sorted(panels(20), key=lambda s: s.xyz[:, 2].min())
+    require(cape.xyz[:, 1].max() < 0 and cape.xyz[:, 2].min() < .45 and
+            cape.xyz[:, 2].max() > 1.4 and yoke.xyz[:, 2].max() > 1.55, "Missing Guard train or yoke")
+    split = panels(tabard)
+    require(len(split) == 4, "Missing front or rear Guard panel")
+    strides = []
+    for side, sign, slot in (("l_", -1, 40), ("r_", 1, 50)):
+        pair = [s for s in split if (s.xyz[:, 0] * sign > 0).all()]
+        side_robe, = panels(slot)
+        require(len(pair) == 2 and {np.sign(s.xyz[:, 1].mean()) for s in pair} == {-1, 1},
+                f"Unsplit Guard tabard {kit}/{side}")
+        for panel in [*pair, side_robe]:
+            joints = set(panel.joints[panel.weights > 0])
+            expected = {M.thin("hips"), M.thin(side + "thigh")}
+            if panel is side_robe:
+                expected.add(M.thin(side + "knee"))
+            require(joints == expected, f"Guard robe weights {kit}/{side}")
+            stepped = B.pose([panel], "step")[0].xyz
+            movement = (stepped - panel.xyz)[panel.xyz[:, 2] < .7, 1].mean()
+            require(.03 < -sign * movement < .30 and edge_error(panel, "step") < .025
+                    and (stepped[:, 0] * sign > 0).all(), f"Guard step distortion {kit}/{side}")
+            strides.append(float(movement))
+
+    # Test only the cape's actual footprint, so exposed greaves below the hem are allowed.
+    pieces = B.pose([cape] + slots[40] + slots[50], "step")
     xyz = points(pieces)
-    strides = np.cumsum([0] + [len(i.xyz) for i in pieces])
-    tri = np.concatenate([s.faces + off for s, off in zip(pieces, strides)])
-    threshold = sum(len(s.faces) for s in garment)
-    seen = []
-    for angle in range(0, 360, 30):
-        projected = (xyz @ H.rz(angle))[:, [0, 2, 1]]
-        projected[:, :2] = projected[:, :2] * 320 + [172, -109]
-        _, ids, _ = R.raster(projected, tri, 344, 282)
-        seen.append(int(np.sum(ids >= threshold)))
-    require(not any(seen), f"Guard boot through hem {b} {seen}")
-    return dict(body=b, stepDegrees=30, exposedPixelsAbove34cm=seen)
+    require(np.isfinite(xyz).all() and abs(xyz).max() < 2, f"Guard step overflow {kit}")
+    offsets = np.cumsum([0] + [len(s.xyz) for s in pieces])
+    faces = np.concatenate([s.faces + off for s, off in zip(pieces, offsets)])
+    rear = xyz[:, [0, 2, 1]] * [320, 320, -1] + [172, -109, 0]
+    footprint = R.raster(rear, cape.faces, 344, 380)[0]
+    mask, ids, _ = R.raster(rear, faces, 344, 380)
+    exposed = int(np.sum(footprint[mask] & (ids >= len(cape.faces))))
+    require(footprint.any() and not exposed, f"Guard leg through cape {kit}/{body} {exposed}")
+    return dict(kit=kit, body=body, plates=plates, stepPanelTravelMetres=strides,
+                rearCapePixels=int(footprint.sum()), exposedPixelsThroughCape=exposed)

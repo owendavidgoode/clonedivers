@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import combinations
 import struct
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 import r70_assets as A
 from r70_mesh import graph, murmur64
@@ -31,19 +33,21 @@ class Position:
         return struct.unpack_from("<3f", data, self.offset)
 
 
-def track(data: bytes, channel: int) -> tuple[float, list[Position], list[tuple[int, bool]]]:
+def transforms(data: bytes, channel: int) -> tuple[float, list[Position], list[Position], list[Position]]:
     """Walk both variable-size transforms and timed channel records, including events."""
     _, count, length, declared, curves, beats = struct.unpack_from("<IIfIII", data)
     require(declared == len(data) and 0 <= channel < count < 2048, "Animation length or channel")
     begin = 26 + 8 * (curves + beats)
     cursor = begin + 2 * ((count * 3 + 15) // 16)
     flags = int.from_bytes(data[begin:cursor], "little")
-    keys, rotations = [], []
+    keys, rotations, scales = [], [], []
     for i in range(count):
         p, q, s = ((flags >> (3 * i + j)) & 1 for j in range(3))
         if i == channel:
             keys.append(Position(0, cursor, bool(p)))
-            rotations.append((cursor + (6 if p else 12), bool(q)))
+            rotation = cursor + (6 if p else 12)
+            rotations.append(Position(0, rotation, bool(q)))
+            scales.append(Position(0, rotation + (4 if q else 16), bool(s)))
         cursor += (6 if p else 12) + (4 if q else 16) + (6 if s else 12)
     cursor += 4 * curves
     while cursor + 2 <= len(data) // 2:
@@ -53,7 +57,8 @@ def track(data: bytes, channel: int) -> tuple[float, list[Position], list[tuple[
                     "Bad animation terminator offset")
             require(data[:12] + bytes(4) + data[16:cursor + 6] == data[cursor + 6:],
                     "Animation copies differ")
-            return length, sorted(keys, key=lambda key: key.time), rotations
+            return (length, sorted(keys, key=lambda key: key.time), rotations,
+                    sorted(scales, key=lambda key: key.time))
         compressed = k >> 14
         if compressed:
             bone = (k >> 4) & 1023
@@ -68,13 +73,151 @@ def track(data: bytes, channel: int) -> tuple[float, list[Position], list[tuple[
         if bone == channel and (compressed == 2 or k == 4):
             keys.append(Position(time, start, compressed == 2))
         if bone == channel and (compressed == 3 or k == 5):
-            rotations.append((start, compressed == 3))
+            rotations.append(Position(time, start, compressed == 3))
+        if bone == channel and (compressed == 1 or k == 6):
+            scales.append(Position(time, start, compressed == 1))
         cursor = end
     raise ValueError("Missing animation terminator")
 
 
+def track(data: bytes, channel: int) -> tuple[float, list[Position], list[tuple[int, bool]]]:
+    duration, keys, rotations, _ = transforms(data, channel)
+    return duration, keys, [(key.offset, key.packed) for key in rotations]
+
+
 def positions(data: bytes, channel: int) -> tuple[float, list[Position]]:
     return track(data, channel)[:2]
+
+
+def separating_axes(left: np.ndarray, right: np.ndarray) -> np.ndarray:
+    """The six face normals and nine edge cross products of two oriented boxes."""
+    cross = np.cross(left[..., :, None, :], right[..., None, :, :])
+    axes = np.concatenate((left, right, cross.reshape(*left.shape[:-2], 9, 3)), axis=-2)
+    length = np.linalg.norm(axes, axis=-1, keepdims=True)
+    return np.divide(axes, length, out=np.zeros_like(axes), where=length >= 1e-8)
+
+
+def _rotation(word: int) -> np.ndarray:
+    small = np.array([((word >> shift) & 1023) - 512 for shift in (2, 12, 22)]) * (.75 / 512)
+    missing = word & 3
+    require(small @ small <= 1, "Invalid packed ship quaternion")
+    return Rotation.from_quat(np.insert(np.roll(small, missing), missing, np.sqrt(1 - small @ small))).as_matrix()
+
+
+@dataclass
+class Flight:
+    clip: int
+    offset: int
+    duration: float
+    times: set[float]
+    parent: np.ndarray
+    child: np.ndarray
+    scale: np.ndarray
+    rotation: np.ndarray
+    axes: np.ndarray
+    turning: bool
+    parent_scale: float = 1.
+
+    @classmethod
+    def decode(cls, data: bytes, clip: int, offset: int) -> Flight:
+        duration, parent, q, size = transforms(data, 3)
+        _, child, r, scale = transforms(data, 4)
+        times = {k.time for keys in (parent, q, size, child, r, scale) for k in keys}
+        require(min(times) == 0 and duration > 0 and all(k.packed for k in q + r), "Bridge timeline")
+        yaw = [u(data, k.offset) for k in q]
+        hull = [u(data, k.offset) for k in r]
+        parent_scales = {v for key in size for v in key.xyz(data)}
+        require(len(set(hull)) == len(parent_scales) == 1 and abs(min(parent_scales) - 1.) < .0003,
+                "Variable bridge hull orientation or parent scale")
+        rotation = _rotation(yaw[0])
+        turning = len(set(yaw)) > 1
+        if turning:
+            require(all(((v >> 2) & 1023) == v >> 22 == 512 and v & 3 in (1, 3) for v in yaw)
+                    and hull[0] == 0x80200803, "Non-yaw bridge rotation")
+
+        def vectors(keys):
+            values = np.array([(k.time, *k.xyz(data)) for k in keys])
+            require(np.isfinite(values).all() and (np.diff(values[:, 0]) > 0).all(),
+                    "Invalid bridge vector or key order")
+            return values
+
+        return cls(clip, offset, duration, times, vectors(parent), vectors(child), vectors(scale),
+                   rotation, (rotation @ _rotation(hull[0])).T, turning, min(parent_scales))
+
+    def boxes(self, times: np.ndarray, center: np.ndarray, extent: np.ndarray, packed: bool = False) -> tuple:
+        def sample(values):
+            return np.column_stack([np.interp(times, values[:, 0], col) for col in values[:, 1:].T])
+
+        parent = self.parent_scale if packed else 1.
+        scale = parent * sample(self.scale)
+        require((scale > 0).all(), "Negative bridge scale")
+        origin = sample(self.parent) + parent * sample(self.child) @ self.rotation.T
+        return origin + (scale * center) @ self.axes, scale * extent
+
+
+def sweep(a: Flight, b: Flight, center: np.ndarray, extent: np.ndarray) -> tuple:
+    """Certify one signed separating axis over each entire interpolation interval."""
+    duration = min(a.duration, b.duration)
+    times = np.array(sorted({t for t in a.times | b.times if t < duration} | {duration}))
+    # The one turning parent is pure yaw, so its Y projection stays exact throughout.
+    axes = np.array([[0., 1., 0.]]) if a.turning or b.turning else separating_axes(a.axes, b.axes)
+    axes = axes[axes.any(axis=1)]
+
+    def margins(packed):
+        left, x = a.boxes(times, center, extent, packed)
+        right, y = b.boxes(times, center, extent, packed)
+        dist = (left - right) @ axes.T
+        radius = x @ abs(a.axes @ axes.T) + y @ abs(b.axes @ axes.T)
+        return np.column_stack((dist - radius, -dist - radius))
+
+    # Cover both a unit parent transform and the literal packed unit scale (0.999786).
+    signed = np.minimum(margins(False), margins(True))
+    # Translation and positive scale are linear between keys. Taking abs(dist)
+    # first would miss ships swapping sides between two perfectly clear samples.
+    gaps = np.minimum(signed[:-1], signed[1:]).max(1)
+    k = np.argmin(gaps)
+    return len(gaps), float(gaps[k]), times[k:k + 2].tolist()
+
+
+def fleet_clearance(native: A.Native, pack: A.Archive, vertices: np.ndarray) -> dict:
+    """Check the simultaneous state groups of build 25480438, in native STATE order."""
+    state = native.parts((FLEET, STATE))[0]
+    require((FLEET, STATE) not in pack and (FLEET, BONES) not in pack and
+            P.sha(state) == "15746fa8b42c27c9d250eba670fa778fe8f18a333dded1588205ec09c8fc77b7",
+            "Fleet state ordering changed")
+    clips = {}
+    for off in range(0, len(state) - 7, 4):
+        clip, = struct.unpack_from("<Q", state, off)
+        if clip not in clips and native.providers((clip, ANIM)):
+            require((clip, ANIM) not in pack, "Overridden fleet animation")
+            clips[clip] = off
+    require(len(clips) == 116 and clips[0x1AFC2458103347EE] == 38320
+            and clips[0xD59D6A5B63E6262F] == 42496, "Fleet clip census")
+    # Equal lengths recur in alternate states for the same ship. Slots 29..36
+    # interleave two durations. Slot 22 ends early in an otherwise longer group.
+    starts = (0, 4, 8, 12, 17, 21, 25, *range(37, 85, 4), *range(87, 107, 4), 112)
+    groups = [tuple(range(i, i + 4)) for i in starts] + [(29, 31, 33, 34), (30, 32, 35, 36), (85, 86)]
+    active = {i for group in groups for i in group}
+    require(set(range(116)) - active == {16, 107, 108, 109, 110, 111}, "Fleet state grouping")
+    flights = {i: Flight.decode(native.parts((clip, ANIM))[0], clip, off)
+               for i, (clip, off) in enumerate(clips.items()) if i in active}
+    center, extent = (vertices.min(0) + vertices.max(0)) / 2, np.ptp(vertices, axis=0) / 2
+    tests = []
+    for group in groups:
+        require(len({flights[i].duration for i in group if i != 22}) == 1, "Unequal fleet quartet")
+        for i, j in combinations(group, 2):
+            a, b = flights[i], flights[j]
+            intervals, gap, window = sweep(a, b, center, extent)
+            require(gap > 0, f"Fleet intersection {a.clip:016x} {b.clip:016x} at {window}, bound {gap}")
+            tests.append(dict(clips=[f"{a.clip:016x}", f"{b.clip:016x}"], offsets=[a.offset, b.offset],
+                              intervals=intervals, minClearanceMetres=gap, interval=window))
+    require(len(tests) == 163, "Fleet pair coverage")
+    return dict(stateClips=len(clips), synchronizedClips=len(active), groups=len(groups), pairs=len(tests),
+                stateGroups=[[f"{flights[i].clip:016x}" for i in group] for group in groups],
+                parentScales=sorted({1.} | {f.parent_scale for f in flights.values()}),
+                intervals=sum(row["intervals"] for row in tests), hullCrossings=0,
+                closest=min(tests, key=lambda row: row["minClearanceMetres"]),
+                jumpPair=next(row for row in tests if row["offsets"] == [38320, 42496]))
 
 
 def bridge_path(data: bytes, hull_rotations: list[tuple[int, bool]]) -> dict | None:
