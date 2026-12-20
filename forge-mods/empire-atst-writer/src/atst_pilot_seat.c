@@ -627,12 +627,25 @@ static int unit_is_live_in_manager(
     return 1;
 }
 
+static int unit_matches_resource(const at_writer_state *s, uintptr_t unit_ptr, uint64_t expected_res_id) {
+    uintptr_t res_ptr = 0u;
+    uint64_t res_id = 0ULL;
+    if (!expected_res_id || !p_span_ok(unit_ptr, 0x1E8u) ||
+        s->read_fn(unit_ptr + AT_UNIT_RES_PTR_OFFSET, &res_ptr, sizeof(res_ptr), s->read_user) != 0 ||
+        !p_span_ok(res_ptr, sizeof(res_id)) ||
+        s->read_fn(res_ptr, &res_id, sizeof(res_id), s->read_user) != 0) {
+        return 0;
+    }
+    return res_id == expected_res_id ? 1 : 0;
+}
+
 /* Must hold pilot_step_lock. Retire cached visual state without touching a retiring world. */
 static void clear_mounts_locked(at_writer_state *s) {
     memset(s->pilot.slots, 0, sizeof(s->pilot.slots));
     memset(s->pilot.weapon_slots, 0, sizeof(s->pilot.weapon_slots));
     s->pilot.last_world = 0u;
     __atomic_store_n(&s->pilot.active_mount_count, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&s->pilot.pending_restore_count, 0u, __ATOMIC_RELEASE);
     if (s->pilot_hide_count > 0u) {
         AcquireSRWLockExclusive(&s->lock);
         s->pilot_hide_count = 0u;
@@ -679,13 +692,14 @@ void at_writer_step_pilots(at_writer_state *s, uintptr_t explicit_world) {
     uint32_t fast_walkers = __atomic_load_n(&s->fast.count, __ATOMIC_ACQUIRE);
     uint32_t fast_pilot_meshes = __atomic_load_n(&s->fast.pilot_mesh_count, __ATOMIC_ACQUIRE);
     uint32_t fast_mounts = __atomic_load_n(&s->pilot.active_mount_count, __ATOMIC_ACQUIRE);
+    uint32_t fast_pending = __atomic_load_n(&s->pilot.pending_restore_count, __ATOMIC_ACQUIRE);
     if (!__atomic_load_n(&s->pilot.mounts_armed, __ATOMIC_ACQUIRE)) {
-        if (fast_mounts > 0u || fast_pilot_meshes > 0u) {
+        if (fast_mounts > 0u || fast_pending > 0u || fast_pilot_meshes > 0u) {
             at_writer_disarm_mounts(s);
         }
         return;
     }
-    if (fast_walkers == 0u && fast_pilot_meshes == 0u && fast_mounts == 0u) {
+    if (fast_walkers == 0u && fast_pilot_meshes == 0u && fast_mounts == 0u && fast_pending == 0u) {
         return; /* Lock-free 2ns fast path when no AT-ST walkers, pilots, or weapon mounts exist. */
     }
     if (!s->pilot.set_local_pose || !s->pilot.update_unit) return;
@@ -1046,8 +1060,10 @@ void at_writer_step_pilots(at_writer_state *s, uintptr_t explicit_world) {
     }
 
     /* Restore base pose ONLY if the previously mounted pilot unit is still LIVE in UnitManager
-     * and cleanly unlinked (cur_parent == 0 && cur_link == 0). Destroyed units are simply zeroed. */
+     * and cleanly unlinked (cur_parent == 0 && cur_link == 0). Retain pending restoration across
+     * wreck transition frames while still linked; destroyed units are simply zeroed. */
     uint32_t live_mounts = 0u;
+    uint32_t pending_restores = 0u;
     for (unsigned ps = 0; ps < AT_MAX_PILOT_SLOTS; ps++) {
         at_pilot_slot *pslot = &s->pilot.slots[ps];
         if (pslot->active && slot_seen[ps]) {
@@ -1056,7 +1072,8 @@ void at_writer_step_pilots(at_writer_state *s, uintptr_t explicit_world) {
         }
         if (!pslot->active) continue;
         if (pslot->has_written && pslot->world == world &&
-            unit_is_live_in_manager(s, &umgr, have_umgr, pslot->avatar_ref, pslot->avatar_unit)) {
+            unit_is_live_in_manager(s, &umgr, have_umgr, pslot->avatar_ref, pslot->avatar_unit) &&
+            unit_matches_resource(s, pslot->avatar_unit, AT_HELLDIVER_AVATAR_ID)) {
             uintptr_t cur_parent = 0u;
             uintptr_t agraph = unit_scene_graph(s, pslot->avatar_unit);
             uintptr_t cur_link = 0u;
@@ -1064,24 +1081,27 @@ void at_writer_step_pilots(at_writer_state *s, uintptr_t explicit_world) {
             float cur_local[16];
             if (p_span_ok(pslot->avatar_unit, 0x1E8u) &&
                 s->read_fn(pslot->avatar_unit + AT_UNIT_PARENT_OFFSET, &cur_parent, sizeof(cur_parent), s->read_user) == 0 &&
-                cur_parent == 0u &&
                 p_span_ok(agraph, 0x30u) &&
-                s->read_fn(agraph + AT_GRAPH_LINK_PARENT_OFF, &cur_link, sizeof(cur_link), s->read_user) == 0 &&
-                cur_link == 0u &&
-                s->read_fn(agraph + AT_GRAPH_LOCAL_POSES_OFF, &alocal, sizeof(alocal), s->read_user) == 0 &&
-                p_span_ok(alocal, 64u) &&
-                s->read_fn(alocal, cur_local, sizeof(cur_local), s->read_user) == 0 &&
-                pose_matches_12(cur_local, pslot->last_written_pose)) {
-                s->pilot.set_local_pose(pslot->avatar_ref, 0, pslot->last_base_pose);
-                s->pilot.update_unit(world, pslot->avatar_unit);
+                s->read_fn(agraph + AT_GRAPH_LINK_PARENT_OFF, &cur_link, sizeof(cur_link), s->read_user) == 0) {
+                if (cur_parent != 0u || cur_link != 0u) {
+                    pending_restores++;
+                    continue;
+                }
+                if (s->read_fn(agraph + AT_GRAPH_LOCAL_POSES_OFF, &alocal, sizeof(alocal), s->read_user) == 0 &&
+                    p_span_ok(alocal, 64u) &&
+                    s->read_fn(alocal, cur_local, sizeof(cur_local), s->read_user) == 0 &&
+                    pose_matches_12(cur_local, pslot->last_written_pose)) {
+                    s->pilot.set_local_pose(pslot->avatar_ref, 0, pslot->last_base_pose);
+                    s->pilot.update_unit(world, pslot->avatar_unit);
+                }
             }
         }
         memset(pslot, 0, sizeof(*pslot));
     }
 
     /* Restore base pose ONLY if the previously tracked child weapon unit is still LIVE in UnitManager
-     * and cleanly unlinked (cur_parent == 0 && cur_link == 0). Destroyed walker weapons are simply cleared
-     * without ever invoking SET_LOCAL_POSE (0x1FCAD0) or UPDATE_UNIT (0x1B2DC0). */
+     * and cleanly unlinked (cur_parent == 0 && cur_link == 0). Retain pending restoration across
+     * wreck transition frames while still linked; destroyed walker weapons are cleared cleanly. */
     float zero_sub_ref[16];
     memset(zero_sub_ref, 0, sizeof(zero_sub_ref));
     zero_sub_ref[11] = -200.0f;
@@ -1093,7 +1113,8 @@ void at_writer_step_pilots(at_writer_state *s, uintptr_t explicit_world) {
         }
         if (!wslot->active) continue;
         if (wslot->has_written && wslot->world == world &&
-            unit_is_live_in_manager(s, &umgr, have_umgr, wslot->weapon_ref, wslot->weapon_unit)) {
+            unit_is_live_in_manager(s, &umgr, have_umgr, wslot->weapon_ref, wslot->weapon_unit) &&
+            unit_matches_resource(s, wslot->weapon_unit, wslot->resource_id)) {
             uint32_t live_nodes = 0u;
             uintptr_t cur_parent = 0u;
             uintptr_t wngraph = unit_scene_graph(s, wslot->weapon_unit);
@@ -1102,40 +1123,44 @@ void at_writer_step_pilots(at_writer_state *s, uintptr_t explicit_world) {
             if (p_span_ok(wslot->weapon_unit, 0x1E8u) &&
                 s->read_fn(wslot->weapon_unit + AT_UNIT_NODES_OFFSET, &live_nodes, sizeof(live_nodes), s->read_user) == 0 &&
                 s->read_fn(wslot->weapon_unit + AT_UNIT_PARENT_OFFSET, &cur_parent, sizeof(cur_parent), s->read_user) == 0 &&
-                cur_parent == 0u &&
                 p_span_ok(wngraph, 0x30u) &&
-                s->read_fn(wngraph + AT_GRAPH_LINK_PARENT_OFF, &cur_link, sizeof(cur_link), s->read_user) == 0 &&
-                cur_link == 0u &&
-                s->read_fn(wngraph + AT_GRAPH_LOCAL_POSES_OFF, &wnlocal, sizeof(wnlocal), s->read_user) == 0 &&
-                p_span_ok(wnlocal, 64u)) {
-                int restored_any = 0;
-                float cur_local[16];
-                if (s->read_fn(wnlocal, cur_local, sizeof(cur_local), s->read_user) == 0 &&
-                    pose_matches_12(cur_local, wslot->last_written_pose)) {
-                    s->pilot.set_local_pose(wslot->weapon_ref, 0, wslot->last_base_pose);
-                    restored_any = 1;
+                s->read_fn(wngraph + AT_GRAPH_LINK_PARENT_OFF, &cur_link, sizeof(cur_link), s->read_user) == 0) {
+                if (cur_parent != 0u || cur_link != 0u) {
+                    pending_restores++;
+                    continue;
                 }
-                if (wslot->has_zeroed_0736 && live_nodes > 22u && p_span_ok(wnlocal, 23u * 64u)) {
-                    float cur_p3[16], cur_p22[16];
-                    if (s->read_fn(wnlocal + 3u * 64u, cur_p3, sizeof(cur_p3), s->read_user) == 0 &&
-                        pose_matches_12(cur_p3, zero_sub_ref)) {
-                        s->pilot.set_local_pose(wslot->weapon_ref, 3, wslot->last_base_pose_3);
+                if (s->read_fn(wngraph + AT_GRAPH_LOCAL_POSES_OFF, &wnlocal, sizeof(wnlocal), s->read_user) == 0 &&
+                    p_span_ok(wnlocal, 64u)) {
+                    int restored_any = 0;
+                    float cur_local[16];
+                    if (s->read_fn(wnlocal, cur_local, sizeof(cur_local), s->read_user) == 0 &&
+                        pose_matches_12(cur_local, wslot->last_written_pose)) {
+                        s->pilot.set_local_pose(wslot->weapon_ref, 0, wslot->last_base_pose);
                         restored_any = 1;
                     }
-                    if (s->read_fn(wnlocal + 22u * 64u, cur_p22, sizeof(cur_p22), s->read_user) == 0 &&
-                        pose_matches_12(cur_p22, zero_sub_ref)) {
-                        s->pilot.set_local_pose(wslot->weapon_ref, 22, wslot->last_base_pose_22);
-                        restored_any = 1;
+                    if (wslot->has_zeroed_0736 && live_nodes > 22u && p_span_ok(wnlocal, 23u * 64u)) {
+                        float cur_p3[16], cur_p22[16];
+                        if (s->read_fn(wnlocal + 3u * 64u, cur_p3, sizeof(cur_p3), s->read_user) == 0 &&
+                            pose_matches_12(cur_p3, zero_sub_ref)) {
+                            s->pilot.set_local_pose(wslot->weapon_ref, 3, wslot->last_base_pose_3);
+                            restored_any = 1;
+                        }
+                        if (s->read_fn(wnlocal + 22u * 64u, cur_p22, sizeof(cur_p22), s->read_user) == 0 &&
+                            pose_matches_12(cur_p22, zero_sub_ref)) {
+                            s->pilot.set_local_pose(wslot->weapon_ref, 22, wslot->last_base_pose_22);
+                            restored_any = 1;
+                        }
                     }
-                }
-                if (restored_any) {
-                    s->pilot.update_unit(world, wslot->weapon_unit);
+                    if (restored_any) {
+                        s->pilot.update_unit(world, wslot->weapon_unit);
+                    }
                 }
             }
         }
         memset(wslot, 0, sizeof(*wslot));
     }
     __atomic_store_n(&s->pilot.active_mount_count, live_mounts, __ATOMIC_RELEASE);
+    __atomic_store_n(&s->pilot.pending_restore_count, pending_restores, __ATOMIC_RELEASE);
 
     /* Publish pilot & weapon hide table into s->fast under exclusive lock ONLY when changed. */
     int changed = (hide_count != s->pilot_hide_count) ||

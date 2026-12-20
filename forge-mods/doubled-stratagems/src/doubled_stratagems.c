@@ -177,7 +177,8 @@ static void Build(Loadout* live)
     if (!Armed()) { dispatchOriginal(live); return; }
     int trace = InterlockedCompareExchange(&loggedBuilds, 0, 0) < 4 &&
                 InterlockedIncrement(&loggedBuilds) <= 4;
-    int diff = cd_read_live_mission_difficulty(api->read, game);
+    int raw = cd_read_live_mission_difficulty(api->read, game);
+    int diff = raw;
     Loadout before, list;
     if ((uintptr_t)live < 65536 || api->read((uintptr_t)live, &before, sizeof before))
     {
@@ -210,7 +211,7 @@ static void Build(Loadout* live)
         memcpy(live->slots, list.slots, MAX_SLOTS*sizeof(Slot));
         live->count = list.count;
         int after = cd_read_live_mission_difficulty(api->read, game);
-        if (after && after != diff) start = 0;
+        if (after && after != diff && after != raw) start = 0;
     }
     else
     {

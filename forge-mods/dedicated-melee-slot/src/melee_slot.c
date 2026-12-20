@@ -136,6 +136,7 @@ static volatile ULONGLONG g_swapStarted;
 static _Atomic uint32_t g_swapTarget, g_swapSource, g_swapOwner;
 static uint32_t g_swapOriginal, g_swapCopy;
 static volatile uint64_t g_copyResource;
+static volatile uint64_t g_origResource;
 
 static uint8_t* g_spawnScratch;
 static HANDLE g_stopEvent;
@@ -397,6 +398,7 @@ static void DropAttachedMeleeForRespawn(const char* reason)
     int had_pending = (InterlockedExchange(&g_pendingSpawn, 0) != 0);
     CancelPendingSpawn();
     InterlockedExchange(&g_probeOriginal, 0);
+    g_origResource = 0ULL;
     InterlockedExchange(&g_regDone, 1);
     InterlockedExchange(&g_pkgDone, 0);
     EndSwap();
@@ -967,6 +969,7 @@ static void ResetMissionState(int arm_mission)
     InterlockedExchange(&g_probeEntity, 0);
     InterlockedExchange(&g_probeAvatar, 0);
     InterlockedExchange(&g_probeOriginal, 0);
+    g_origResource = 0ULL;
     InterlockedExchange(&g_regDone, 1);
     InterlockedExchange(&g_pkgDone, 0);
     EndSwap();
@@ -1237,6 +1240,7 @@ static uint64_t SpawnReqDetour(uint64_t a, uint64_t b, uint64_t c, uint64_t d, u
         }
         InterlockedExchange(&g_probeEntity, 0);
         InterlockedExchange(&g_probeOriginal, (LONG)original);
+        g_origResource = resource;
         InterlockedExchange(&g_regDone, 1);
         InterlockedExchange(&g_pendingSpawn, 1);
         g_hf->log(g_mod,
@@ -1269,6 +1273,7 @@ static uint64_t SpawnReqDetour(uint64_t a, uint64_t b, uint64_t c, uint64_t d, u
 
     ULONGLONG now_ms = GetTickCount64();
     InterlockedExchange(&g_probeOriginal, (LONG)original);
+    g_origResource = resource;
     g_probeTick = now_ms;
     g_copySpawnTick = now_ms;
     g_copyResource = melee;
@@ -1352,6 +1357,7 @@ static void ProcessPendingSpawn(HfMod* mod)
     }
 
     InterlockedExchange(&g_probeOriginal, (LONG)original);
+    g_origResource = sec_res;
     g_probeTick = started_ms;
     g_copySpawnTick = now;
     g_copyResource = melee;
@@ -1390,6 +1396,17 @@ static int UnitOfEntity(uintptr_t game, uint32_t entity, uint64_t* resource, uin
     return 1;
 }
 
+static int EntityOwnedByAvatar(uintptr_t game, uint32_t entity, uint32_t avatar)
+{
+    uintptr_t tbl = 0, recs = 0;
+    uint32_t idx = 0u, owner = 0u;
+    if (!game || !entity || !avatar || !g_hf || !Ptr(game + ENT_STATE_GLOBAL, &tbl) ||
+        !MapGet(tbl + 0x20u, entity, &idx) || idx >= 0x100000u || !Ptr(tbl + 0x40u, &recs)) {
+        return 0;
+    }
+    return g_hf->read(recs + (uintptr_t)idx * 0x30u + 4u, &owner, 4) == 0 && owner == avatar;
+}
+
 static int MeleeUnitMatches(uintptr_t game, uint32_t copy)
 {
     uint64_t resource;
@@ -1397,12 +1414,30 @@ static int MeleeUnitMatches(uintptr_t game, uint32_t copy)
     return UnitOfEntity(game, copy, &resource, &unit) && unit && resource == g_copyResource;
 }
 
+static int OriginalUnitMatches(uintptr_t game, uint32_t orig, uint32_t avatar)
+{
+    uint64_t resource = 0ULL, expected = g_origResource;
+    uint32_t unit = 0u;
+    if (!EntityOwnedByAvatar(game, orig, avatar) || !UnitOfEntity(game, orig, &resource, &unit) || !unit) {
+        return 0;
+    }
+    return expected ? (resource == expected) : IsSecondaryWeaponResource(resource);
+}
+
+static int SwapTargetValidForAvatar(uintptr_t game, uint32_t target, uint32_t avatar)
+{
+    if (!target || !avatar) return 0;
+    if (target == g_swapCopy) return EntityOwnedByAvatar(game, target, avatar) && MeleeUnitMatches(game, target);
+    if (target == g_swapOriginal) return OriginalUnitMatches(game, target, avatar);
+    return 0;
+}
+
 static void AttachCopy(HfMod* mod)
 {
     const HfApi* hf = HF_API(mod);
     uint32_t copy = (uint32_t)InterlockedCompareExchange(&g_probeEntity, 0, 0);
     uint32_t avatar = (uint32_t)InterlockedCompareExchange(&g_avatar, 0, 0);
-    uint32_t owner = 0u, state = 2u;
+    uint32_t state = 2u;
     ULONGLONG now = GetTickCount64();
     if (InterlockedCompareExchange(&g_regDone, 0, 0) || !copy || !g_missionOn) return;
     ULONGLONG timeout_base = g_copySpawnTick > g_probeTick ? g_copySpawnTick : g_probeTick;
@@ -1413,14 +1448,13 @@ static void AttachCopy(HfMod* mod)
     if (!avatar || !g_regOk || !g_attachFn || now < g_probeTick + 1500ULL) return;
 
     uintptr_t game = hf->module_base("game.dll", NULL), tbl = 0, recs = 0, inv = 0, irec = 0;
-    uint32_t index = 0u, orig = (uint32_t)InterlockedCompareExchange(&g_probeOriginal, 0, 0), oindex = 0u;
+    uint32_t index = 0u, orig = (uint32_t)InterlockedCompareExchange(&g_probeOriginal, 0, 0);
     if (!game || !Ptr(game + ENT_STATE_GLOBAL, &tbl) || !MapGet(tbl + 0x20u, copy, &index) ||
         index >= 0x100000u || !Ptr(tbl + 0x40u, &recs)) {
         return;
     }
     /* Wait for the original secondary to confirm local ownership. */
-    if (!MapGet(tbl + 0x20u, orig, &oindex) || oindex >= 0x100000u ||
-        hf->read(recs + (uintptr_t)oindex * 0x30u + 4u, &owner, 4) != 0 || owner != avatar) {
+    if (!EntityOwnedByAvatar(game, orig, avatar)) {
         return;
     }
     if (!InvRecord(game, avatar, &inv, &irec)) return;
@@ -1496,7 +1530,8 @@ static void DoSwap(HfMod* mod, LONG request)
     if (selection != 2u && !(request == TAP_MELEE && selection == 1u)) return;
     if (cur != clone && cur != orig) return;
     if (request == TAP_MELEE && selection == 2u && cur == clone) return;
-    if (request == TAP_MELEE && !MeleeUnitMatches(game, clone)) return;
+    if (request == TAP_MELEE && (!EntityOwnedByAvatar(game, clone, avatar) || !MeleeUnitMatches(game, clone))) return;
+    if (request == TAP_TOGGLE && cur == clone && !OriginalUnitMatches(game, orig, avatar)) return;
 
     g_swapOwner = avatar;
     g_swapSource = cur;
@@ -1570,8 +1605,8 @@ static void SwapStages(HfMod* mod)
         }
         uint32_t target = g_swapTarget;
         /* A holster can span several frames. An entity ID may have been
-         * recycled without changing the slot or the recorded probe. */
-        if (!target || (target == g_swapCopy && !MeleeUnitMatches(game, target)) ||
+         * recycled or disowned without changing the slot or the recorded probe. */
+        if (!SwapTargetValidForAvatar(game, target, avatar) ||
             (current != target && hf->write(rec + 4u, &target, 4) != 0)) {
             EndSwap();
             return;

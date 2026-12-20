@@ -69,7 +69,8 @@ static void HookCameraStep(void *app) {
     if (MissionMountsAllowed()) {
         at_writer_step_pilots(&g_writer, 0u);
     } else if (__atomic_load_n(&g_writer.pilot.mounts_armed, __ATOMIC_ACQUIRE) != 0u ||
-               __atomic_load_n(&g_writer.pilot.active_mount_count, __ATOMIC_ACQUIRE) > 0u) {
+               __atomic_load_n(&g_writer.pilot.active_mount_count, __ATOMIC_ACQUIRE) > 0u ||
+               __atomic_load_n(&g_writer.pilot.pending_restore_count, __ATOMIC_ACQUIRE) > 0u) {
         at_writer_disarm_mounts(&g_writer);
     }
     _mm_setcsr(saved_csr);
@@ -87,7 +88,8 @@ static uint64_t HookCameraSubStep(void *rcx, void *rdx, void *r8, uint64_t r9, v
         if (MissionMountsAllowed()) {
             at_writer_step_pilots(&g_writer, 0u);
         } else if (__atomic_load_n(&g_writer.pilot.mounts_armed, __ATOMIC_ACQUIRE) != 0u ||
-                   __atomic_load_n(&g_writer.pilot.active_mount_count, __ATOMIC_ACQUIRE) > 0u) {
+                   __atomic_load_n(&g_writer.pilot.active_mount_count, __ATOMIC_ACQUIRE) > 0u ||
+                   __atomic_load_n(&g_writer.pilot.pending_restore_count, __ATOMIC_ACQUIRE) > 0u) {
             at_writer_disarm_mounts(&g_writer);
         }
         _mm_setcsr(saved_csr);
@@ -218,7 +220,8 @@ static void WriterTick(HfMod *mod, float dt, void *user) {
         cam_tid == my_tid &&
         (__atomic_load_n(&g_writer.fast.count, __ATOMIC_ACQUIRE) > 0u ||
          __atomic_load_n(&g_writer.fast.pilot_mesh_count, __ATOMIC_ACQUIRE) > 0u ||
-         __atomic_load_n(&g_writer.pilot.active_mount_count, __ATOMIC_ACQUIRE) > 0u)) {
+         __atomic_load_n(&g_writer.pilot.active_mount_count, __ATOMIC_ACQUIRE) > 0u ||
+         __atomic_load_n(&g_writer.pilot.pending_restore_count, __ATOMIC_ACQUIRE) > 0u)) {
         DWORD saved_err = GetLastError();
         uint32_t saved_csr = _mm_getcsr();
         at_writer_step_pilots(&g_writer, 0u);
@@ -226,7 +229,8 @@ static void WriterTick(HfMod *mod, float dt, void *user) {
         SetLastError(saved_err);
     } else if (cur_state != HF_STATE_MISSION &&
                (__atomic_load_n(&g_writer.pilot.mounts_armed, __ATOMIC_ACQUIRE) != 0u ||
-                __atomic_load_n(&g_writer.pilot.active_mount_count, __ATOMIC_ACQUIRE) > 0u)) {
+                __atomic_load_n(&g_writer.pilot.active_mount_count, __ATOMIC_ACQUIRE) > 0u ||
+                __atomic_load_n(&g_writer.pilot.pending_restore_count, __ATOMIC_ACQUIRE) > 0u)) {
         at_writer_disarm_mounts(&g_writer);
     }
 

@@ -254,7 +254,7 @@ internal static class AppearanceCatalogTests
                 }), $"2.5.3 {mode}/{tier}/{enemy}/{squid}/aim={aimpoints} adds only the exact audio trio and retains all old URLs");
             var v254 = HellForgePack.PinnedSelection(mode, tier, options);
             var v254Revision = empire ? "2026.12.20-r70" : "2026.12.20-r52";
-            var v254Digest = empire ? "5194f9e6539094576d8c457d2d11f9679a29fa0309daddc24a8574e94d8850a4" :
+            var v254Digest = empire ? "c1c5c7430bd2fb617c59571e0fb3be71e7cd37f792620c6d556e4b22670633b7" :
                 "ec30d350a7ab12c9346169ec3feb6d338f98c4e8b403ff5f7930fe4fc31511cb";
             var v254AddedFiles = (empire ? 18 : 3) + (squid != "native" ? 3 : 0) + (squid == "all" ? 3 : 0);
             var v254Url = $"https://github.com/owendavidgoode/clonedivers/releases/download/pack-{v254Revision}-files/";

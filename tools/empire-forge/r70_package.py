@@ -172,8 +172,6 @@ def catalog(records, cli_sha):
         "ship-geometry-audit", "ship-motion-audit", "thumbnail-audit", "title-audit")]
     evidence = artifacts + sorted(verify.PROOF.glob("*.json")) + images
     evidence += sorted(DIST.glob("*.bundle")) + sorted(DIST.glob("*.patch"))
-    chaos = A.STAGE / "chaos-marker"
-    evidence += sorted(p for p in chaos.rglob("*") if p.is_file())
     census = P.read(artifacts[0])
     crops = sorted((A.STAGE / "crops").rglob("*.png"))
     require(len(crops) == len(census["frames"]), "Missing Armory crop")
@@ -197,11 +195,10 @@ def catalog(records, cli_sha):
                   cliSha256=cli_sha, packages=records, receipts=[info(p) for p in included],
                   crops=[info(p) for p in crops], validation=summary,
                   integration=[
-                      "Apply 1074, 1075 and 1076 together to the matching Empire profile. Reserve these numbers.",
-                      "1075 contains Empire-only IDs also used by unrelated Clones rigs. Never merge it into Clones.",
-                      "1077 is optional. It pairs an RGBA8 wordmark with the BC7 title backdrop.",
+                      "Apply 1072, 1073 and 1074 together to the matching Empire profile. Reserve these numbers.",
+                      "1073 contains Empire-only IDs also used by unrelated Clones rigs. Never merge it into Clones.",
+                      "1075 is optional. It pairs an RGBA8 wordmark with the BC7 title backdrop.",
                       "Merge localization-updates.json into US TEXT 7c7587b563f10985. No stats or unlock flags changed.",
-                      "The Chaos diff must be integrated by that mod owner. Never layer the patch_910 test fixture.",
                       "The fitted LEGO PNGs are a UI handoff. The runtime grid remains unchanged."],
                   limitations=[
                       "Clip 55a8d3252bb34dde holds additive local Y. Test the bridge and scripted motion live.",

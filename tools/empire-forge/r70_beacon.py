@@ -1,22 +1,13 @@
-"""Trace the native ball FX and stage a separate, testable Chaos marker diff for integration."""
+"""Trace the native ball FX against the offline weapon snapshot and installed game index."""
 from __future__ import annotations
 
-import difflib
 import gzip
-import importlib.util
-from pathlib import Path
-import shutil
 import struct
-import subprocess
-import sys
-from uuid import uuid4
 
-from r70_assets import Archive, FORGE, MAT, Native, P, STAGE, TEX, TOOLS, UNIT, V, require, save, u
+from r70_assets import Archive, FORGE, MAT, Native, P, TEX, UNIT, V, require, u
 from r70_mesh import murmur64
 from visual_asset_audit import shader_root
 
-CHAOS = Path("forge-mods/chaos-invasions")
-SOURCE = CHAOS / "src/menu_bridge.lua"
 BALL = 0x16F397CA5F51F271
 PARTICLES = murmur64("particles")
 FX = {0xE2DF46FEFF058F69: "1f5c52daece09a313bf219652817b89f05340724112bbbe1d80df0c7d7892787",
@@ -69,81 +60,3 @@ def audit(native: Native, pack: Archive) -> dict:
                              playerCallIn=[3652, 3774, 4333], notice="TIE Cluster Bomb"),
                 finding="The narrow cyan warnings coincide with Chaos sorties. The native ball "
                         "effects and glow are intact. Changing shared shaders would affect other FX.")
-
-
-def revised(source: str) -> str:
-    start = source.index("        -- Thin white-hot pin")
-    end = source.index("\n    end\n    return L.dispatch", start)
-    # Keep the same 25 lines, including a terrain ring and a single centerline. Dispatch,
-    # world ownership and release are outside the replacement region.
-    require(source[start:end].count("L.add_line(") == 3, "Unexpected Chaos marker block")
-    return source[:start] + """        -- Keep the light column stationary. Four tapered edges cover the full
-        -- height, with no endpoint flicker or spokes crossing through the core.
-        local top=s.Vector3(x,y,z+88)
-        if L.add_line(lines,core,s.Vector3(x,y,z),top)==false then return false end
-        local r=0.28+0.72*math.max(0,1-a.elapsed/a.dur)
-        local prev=s.Vector3(x+r,y,z+0.06)
-        for i=0,15 do
-            local point=s.Vector3(x+ring_x[i+1]*r,y+ring_y[i+1]*r,z+0.06)
-            if L.add_line(lines,color,prev,point)==false then return false end
-            prev=point
-            if i%4==0 then
-                local dx,dy=ring_x[i],ring_y[i]
-                local foot=s.Vector3(x+dx*0.12,y+dy*0.12,z)
-                local mid=s.Vector3(x+dx*0.085,y+dy*0.085,z+44)
-                local tip=s.Vector3(x+dx*0.05,y+dy*0.05,z+88)
-                if L.add_line(lines,color,foot,mid)==false then return false end
-                if L.add_line(lines,color,mid,tip)==false then return false end
-            end
-        end""" + source[end:]
-
-
-def stage(output: Path) -> dict:
-    """Use the existing Chaos delivery code with a scratch ROOT. Never edit its source tree."""
-    repo = TOOLS.parent
-    old = (repo / SOURCE).read_text(encoding="utf-8")
-    new = revised(old)
-    output.mkdir(parents=True, exist_ok=True)
-    diff = difflib.unified_diff(old.splitlines(True), new.splitlines(True),
-                                "a/" + SOURCE.as_posix(), "b/" + SOURCE.as_posix())
-    patch = output / "chaos-marker.diff"
-    patch.write_text("".join(diff), encoding="utf-8", newline="\n")
-    subprocess.run(["git", "apply", "--check", str(patch)], cwd=repo, check=True)
-    spec = importlib.util.spec_from_file_location("chaos_delivery", repo / CHAOS / "tools/delivery.py")
-    delivery = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(delivery)
-    root = output / ("stage-" + uuid4().hex)
-    root.mkdir()
-    try:
-        delivery.ROOT = root
-        (root / "src").mkdir()
-        (root / "tests").mkdir()
-        (root / "src/menu_bridge.lua").write_text(new, encoding="utf-8", newline="\n")
-        test = Path("tests/menu_test.py")
-        shutil.copyfile(repo / CHAOS / test, root / test)
-        subprocess.run([sys.executable, "-B", str(root / test)], cwd=root, check=True)
-        proof = P.read(root / "build/menu-tests.json")
-        require(proof["passed"] and proof["source_sha256"] == P.sha(new.encode()), "Lua test output")
-        delivery.prepare()
-        data = root / "data"
-        raw = (data / delivery.ARCHIVE).read_bytes()
-        row = delivery.ROW.unpack_from(raw, 104)
-        require(row[:2] == (murmur64("mods/clonedivers/chaos_invasions"), delivery.LUA_TYPE)
-                and raw[row[2]:row[2] + row[7]] == struct.pack("<II", len(new.encode()), 2) + new.encode(),
-                "Staged Lua payload mismatch")
-        shutil.copytree(data, output / "data", dirs_exist_ok=True)
-    finally:
-        require(root.resolve().parent == output.resolve(), "Unexpected scratch directory")
-        shutil.rmtree(root)
-    result = dict(source=SOURCE.as_posix(), baseSha256=P.sha(old.encode()), diffSha256=V.digest(patch),
-                  luaTest=proof, archiveSha256=P.sha(raw), resource=f"{row[0]:016x}", linesPerMarker=25,
-                  instruction="Apply the source diff in Chaos Invasions and regenerate patch_910 "
-                              "with that mod's tools/delivery.py. The staged archive is the isolated "
-                              "0.5.100 test artifact. Do not layer it over a newer Chaos bridge.",
-                  appliedToRepo=False, includedInEmpire=False)
-    save(output / "verification.json", result)
-    return result
-
-
-if __name__ == "__main__":
-    stage(STAGE / "chaos-marker")

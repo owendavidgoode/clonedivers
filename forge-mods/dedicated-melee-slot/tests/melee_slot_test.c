@@ -346,8 +346,14 @@ static uint64_t MockOrigSpawnReq(uint64_t a, uint64_t b, uint64_t c, uint64_t d,
 
 static void MockAttachFn(uint64_t tbl, uint64_t entity, uint64_t owner, uint64_t flag, uint64_t e, uint64_t f)
 {
-    (void)tbl; (void)owner; (void)flag; (void)e; (void)f;
+    (void)flag; (void)e; (void)f;
     g_attach_calls++;
+    uint32_t idx = 0u, own32 = (uint32_t)owner;
+    uintptr_t recs = 0u;
+    if (tbl >= 0x10000ULL && MapGet((uintptr_t)tbl + 0x20u, (uint32_t)entity, &idx) &&
+        idx < 0x100000u && Ptr((uintptr_t)tbl + 0x40u, &recs)) {
+        memcpy((void*)(recs + (uintptr_t)idx * 0x30u + 4u), &own32, 4);
+    }
     /* Simulate 0x8BF870 clobbering BOTH slot 0's +0x2E8 word AND slot 2's +0x2E8 word! */
     uint32_t bad = (uint32_t)entity;
     memcpy(g_mock_pm + 0u * PLAYERS_SLOT_STRIDE + PLAYERS_WORD_OFF, &bad, 4);
@@ -657,13 +663,22 @@ static void SetMeleeInventory(size_t choice)
     PutHashEntry(g_mock_es_buckets, 64u, 503u, 1u);
     uint32_t owner_av = 0x7001u;
     memcpy(g_mock_es_records + 0u * 0x30u + 4u, &owner_av, 4);
+    memcpy(g_mock_es_records + 1u * 0x30u + 4u, &owner_av, 4);
 
     PutHashEntry(g_mock_em_buckets, 64u, 503u, 0u);
+    PutHashEntry(g_mock_em_buckets, 64u, 502u, 1u);
     uint64_t chosen = kMelee[choice].resource;
     uint32_t clone_eid = 503u, clone_unit = 0x400099u;
     memcpy(g_mock_em + EM_DESCRIPTORS + 0u, &chosen, 8);
     memcpy(g_mock_em + EM_DESCRIPTORS + 8u, &clone_eid, 4);
     memcpy(g_mock_em + EM_DESCRIPTORS + 12u, &clone_unit, 4);
+
+    uint64_t pistol_res = 0x8D3D52A3B2F19402ULL;
+    uint32_t pistol_eid = 502u, pistol_unit = 0x400088u;
+    g_origResource = pistol_res;
+    memcpy(g_mock_em + EM_DESCRIPTORS + 24u + 0u, &pistol_res, 8);
+    memcpy(g_mock_em + EM_DESCRIPTORS + 24u + 8u, &pistol_eid, 4);
+    memcpy(g_mock_em + EM_DESCRIPTORS + 24u + 12u, &pistol_unit, 4);
 
     PutHashEntry(g_mock_inv_buckets, 64u, 0x7001u, 0u);
     uint32_t pri_eid = 501u, sec_eid = 502u, sel = 2u;
@@ -861,19 +876,41 @@ static void test_direct_equip(const char* dir, size_t choice)
     TEST_CHECK(!g_swapStage && !g_injectSel, "losing focus cancels draw");
     g_testForceFocused = 1;
 
-    for (int change = 0; change < 4; ++change) {
+    for (int change = 0; change < 5; ++change) {
         SetMeleeInventory(choice);
         DoSwap(mod, change ? TAP_MELEE : TAP_TOGGLE);
         TEST_CHECK(g_swapStage == 1 && g_injectSel == 1, "start a holster on a valid entity");
         memcpy(g_mock_inv_records + 0x1C, &primary, 4);
-        if (change == 0) g_mock_em[EM_DESCRIPTORS] ^= 1; /* changed resource */
-        if (change == 1) memset(g_mock_em + EM_DESCRIPTORS + 12u, 0, 4); /* no unit */
+        if (change == 0) g_mock_em[EM_DESCRIPTORS] ^= 1; /* changed melee resource */
+        if (change == 1) memset(g_mock_em + EM_DESCRIPTORS + 12u, 0, 4); /* no melee unit */
         if (change == 2) g_lostAvatar = 0x7001;
         if (change == 3) g_weaponEventAvatar = 0x7002;
+        if (change == 4) memset(g_mock_es_records + 1u * 0x30u + 4u, 0, 4); /* melee lost ownership */
         SwapStages(mod);
         memcpy(&current, g_mock_inv_records + 4, 4);
         TEST_CHECK(!g_swapStage && !g_injectSel && current == 502, "stale holster cannot replace pistol");
         g_lostAvatar = g_weaponEventAvatar = 0;
+    }
+    /* Symmetric return check: destroyed, recycled or disowned pistol 502 cannot be written back over melee 503. */
+    for (int change = 0; change < 4; ++change) {
+        SetMeleeInventory(choice);
+        uint32_t held_melee = 503u;
+        memcpy(g_mock_inv_records + 4u, &held_melee, 4);
+        memcpy(g_mock_inv_records + 0x1Cu, &secondary, 4);
+        DoSwap(mod, TAP_TOGGLE);
+        TEST_CHECK(g_swapStage == 1 && g_injectSel == 1, "start return holster on valid pistol");
+        memcpy(g_mock_inv_records + 0x1Cu, &primary, 4);
+        if (change == 0) g_mock_em[EM_DESCRIPTORS + 24u] ^= 1; /* recycled pistol resource */
+        if (change == 1) memset(g_mock_em + EM_DESCRIPTORS + 24u + 12u, 0, 4); /* destroyed pistol unit */
+        if (change == 2) memset(g_mock_em + EM_DESCRIPTORS + 24u + 8u, 0, 4); /* recycled pistol slot ID */
+        if (change == 3) memset(g_mock_es_records + 0u * 0x30u + 4u, 0, 4); /* pistol lost ownership */
+        SwapStages(mod);
+        memcpy(&current, g_mock_inv_records + 4u, 4);
+        TEST_CHECK(!g_swapStage && !g_injectSel && current == 503u, "stale or disowned pistol cannot overwrite held melee");
+        /* Also verify DoSwap rejects starting a return swap immediately when pistol 502 is already invalid. */
+        memcpy(g_mock_inv_records + 0x1Cu, &secondary, 4);
+        DoSwap(mod, TAP_TOGGLE);
+        TEST_CHECK(!g_swapStage && !g_injectSel, "DoSwap rejects return holster when pistol is already stale");
     }
     SetMeleeInventory(choice);
     memcpy(g_mock_inv_records + 0x1C, &primary, 4);

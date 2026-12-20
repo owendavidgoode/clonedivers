@@ -262,6 +262,5 @@ forge-mods/doubled-stratagems/README.md text eol=crlf
 forge-mods/doubled-stratagems/build-offline.ps1 text eol=crlf
 forge-mods/doubled-stratagems/hellforge-mod.json text eol=crlf
 forge-mods/doubled-stratagems/src/doubled_stratagems.c text eol=crlf
-forge-mods/doubled-stratagems/src/*.h text eol=lf
 forge-mods/doubled-stratagems/tests/doubled_test.c text eol=crlf
 forge-mods/starwars-localization/src/sw_curated_overrides.h text eol=crlf

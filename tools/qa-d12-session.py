@@ -83,8 +83,8 @@ def inspect(root: Path, minimum_age: float = 20.0) -> dict:
     if not all(result[k] is True for k in ("copyExeUnchanged", "copyDllUnchanged",
                                            "installedExeUnchanged", "installedDllUnchanged")):
         errors.append("Game file verification failed")
-    # Clean Exit 0.3.4 dropped two prologue checks. Historical controls still require ten.
-    pins = {"0.3.0": "10", "0.3.1": "10", "0.3.2": "10", "0.3.3": "10", "0.3.4": "8"}
+    # Clean Exit 0.3.4+ dropped two prologue checks. Historical controls still require ten.
+    pins = {"0.3.0": "10", "0.3.1": "10", "0.3.2": "10", "0.3.3": "10", "0.3.4": "8", "0.3.5": "8"}
     expected = pins.get(versions[0]) if len(versions) == 1 else None
     if not expected or len(guards) != 1 or any(guards[0].get(k) != v for k, v in
                                                (("installed", "1"), ("pins", expected), ("hooks", "5"))):

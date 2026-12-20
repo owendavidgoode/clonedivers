@@ -30,7 +30,7 @@ PROOF = A.STAGE / "verification"
 def read(profile: str) -> dict:
     """Ensure patch order never hides a duplicate. Check each physical file part."""
     delta = {}
-    for optional, numbers in ((False, [1074, 1075, 1076]), (True, [1077])):
+    for optional, numbers in ((False, [1072, 1073, 1074]), (True, [1075])):
         root = folder(profile, optional)
         filenames = {PACK + str(i) + ext for i in numbers for ext in P.SUFFIXES}
         require({f.name for f in root.glob("*.patch_*")} == filenames, "Unexpected patch inventory")
@@ -83,7 +83,7 @@ def unit_checks(n: int, ref, stock, edit: dict, native: A.Native, profile: str):
         require(P.sha(raw) == edit["compactMain" if compact else "newMain"] and
                 P.sha(V.cpu(stock)) == edit["oldMain"], "Non-matching garment source")
         unit_ids = set(edit["kitIds"])
-        require((bool(unit_ids & EMPIRE_ONLY) == ref.path.name.endswith("_1075")) and
+        require((bool(unit_ids & EMPIRE_ONLY) == ref.path.name.endswith("_1073")) and
                 not unit_ids.intersection(O.KEEP), "Isolated shard routing")
         surfaces = M.surfaces(parts, strict=True)
         result["maxGarmentEdgeMetres"] = max((edge_limit(s, n) for s in surfaces), default=0.)
@@ -248,8 +248,8 @@ def physical(delta: dict, edits: dict) -> None:
         n, typ = key
         if typ == UNIT and n not in fleet.FINGERPRINTS:
             continue
-        number = (1076 if typ in (motion.ANIM, UNIT) or key == (fleet.ENGINES, MAT) else
-                  1077 if n in (title.LOGO, title.BACKDROP) else 1074)
+        number = (1074 if typ in (motion.ANIM, UNIT) or key == (fleet.ENGINES, MAT) else
+                  1075 if n in (title.LOGO, title.BACKDROP) else 1072)
         require(ref.path.name == PACK + str(number), f"Misplaced key {key}")
 
 

@@ -10494,6 +10494,18 @@ static int ServiceCombatFloor(uintptr_t gbase, uintptr_t director, int native, i
             ChaosConfig sized = config;
             if (sized.squad_size > offer) sized.squad_size = offer;
             int n = ChaosEffectiveSquadSize(&sized, &ev, f);
+            uint32_t delivery_slots = (f == CHAOS_BUGS || n <= 6) ? 1u : 2u;
+            if (g_em_snap.free_slots <= CHAOS_COMBAT_EM_RESERVE + delivery_slots) {
+                if (delivery_slots == 2u && g_em_snap.free_slots > CHAOS_COMBAT_EM_RESERVE + 1u) {
+                    uint32_t one_ship_room = g_em_snap.free_slots - (CHAOS_COMBAT_EM_RESERVE + 1u);
+                    n = one_ship_room < 6u ? (int)one_ship_room : 6;
+                } else {
+                    continue;
+                }
+            } else {
+                uint32_t fac_room = g_em_snap.free_slots - CHAOS_COMBAT_EM_RESERVE - delivery_slots;
+                if ((uint32_t)n > fac_room) n = (int)fac_room;
+            }
             if (n < minimum) continue;
             if (n > CHAOS_D12_CW_NATIVE_REINFORCE_BATCH && f == native)
                 n = CHAOS_D12_CW_NATIVE_REINFORCE_BATCH;

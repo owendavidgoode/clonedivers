@@ -162,7 +162,7 @@ class Scope(unittest.TestCase):
         self.assertTrue(data["mods"]["clonedivers.empire-atst-writer"]["fromProduction"])
         for mode, version, added, removed, digest in (
             ("commandos", "2026.12.20-r52", 88, 32, "a5bb6d4be33161a3004ed0a10bb198cd2cf74be7294c30a39b90bc64dd0f52f1"),
-            ("empire", "2026.12.20-r70", 651, 551, "4f5d38e40a1393b473853c81fbcd884f366be4053780f7a82e069b39945cbdd3"),
+            ("empire", "2026.12.20-r70", 651, 551, "97b9803679e051541f4c69ffa5793810d72c49bd8e1b1d4892b931eaf2ca17ef"),
         ):
             with self.subTest(mode=mode):
                 pack = data["packs"][mode]
@@ -198,10 +198,10 @@ class Scope(unittest.TestCase):
     def test_r28_release_archives(self):
         current = self.versions[-1]["catalog"]
         previous = q.read(q.RESOURCES / "forge-gameplay-build25480438-r27.json")
-        self.assertEqual(q.identity(current)["match"], "r28-2a95")
+        self.assertEqual(q.identity(current)["match"], "r28-9f44")
         self.assertEqual(current["Order"], previous["Order"])
         artifacts = {a["Id"]: a for a in current["Artifacts"]}
-        self.assertEqual(sum(a["Bytes"] for a in artifacts.values()), 8_469_026)
+        self.assertEqual(sum(a["Bytes"] for a in artifacts.values()), 8_471_159)
         moved = changed = 0
         for old in previous["Artifacts"]:
             new = artifacts[old["Id"]]

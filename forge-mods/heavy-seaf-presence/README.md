@@ -62,7 +62,7 @@ In Clone Wars and Total War, only the session host applies the shield buffs. FX-
 
 ## Custom squads
 
-Tagged host missions add Stealth, Riot Control and Tank Hunter squads alongside the ordinary patrol. JohnnyGrease's [SEAF Squad Stratagems](https://hf-mod.com/Mods/Details/59) 0.1.7 supplied the compositions and equipment routines, and the permission for bundling them requires that mod to be enabled. The Clonedivers preset therefore requires SEAF Squad Stratagems (`local.mod-9fd7880666f6`) and enables it alongside Heavy SEAF. Its four beacons dispatch through the delivery bundled here.
+Tagged host missions add Stealth, Riot Control and Tank Hunter squads alongside the ordinary patrol. JohnnyGrease's SEAF Squad Stratagems 0.1.7 supplied the compositions and equipment routines, and the permission for bundling them requires that mod to be enabled. The Clonedivers preset therefore requires SEAF Squad Stratagems (`local.mod-9fd7880666f6`) and enables it alongside Heavy SEAF. Its four beacons dispatch through the delivery bundled here.
 
 **CUSTOM SEAF SQUADS IN WAVES** selects bundled deliveries when ready (`support_squads=1`). With this off, ordinary drops still draw from the expanded roster.
 

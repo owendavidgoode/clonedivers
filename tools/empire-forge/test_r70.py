@@ -86,7 +86,7 @@ class Contracts(unittest.TestCase):
             verify.audit.shader_root(1, resources.get)
 
 
-@unittest.skipUnless((A.STAGE / "full" / (verify.PACK + "1074")).is_file() and A.EMPIRE.is_dir(),
+@unittest.skipUnless((A.STAGE / "full" / (verify.PACK + "1072")).is_file() and A.EMPIRE.is_dir(),
                      "Requires materialized r69 and built Full r70")
 class Readback(unittest.TestCase):
     @classmethod

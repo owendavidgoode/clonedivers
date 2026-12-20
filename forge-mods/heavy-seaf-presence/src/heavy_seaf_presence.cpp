@@ -1776,6 +1776,24 @@ static_assert(sizeof(HeavyActor) == CD_EM_RECORD_STRIDE, "25480438 entity descri
 static int HeavyStraggler(uintptr_t game, uintptr_t factory, uint32_t invalid, uint32_t capacity,
                           const HeavyActor* actors, const uint32_t* slots, int count, int cap);
 
+static volatile LONG g_last_confirmed_mission_diff;
+
+static void HeavyResetConfirmedDifficulty(void)
+{
+    InterlockedExchange(&g_last_confirmed_mission_diff, 0);
+}
+
+static int HeavyReadMissionDifficulty(uintptr_t game, int* out_live_diff = NULL)
+{
+    int live = (game != 0 && g_api != NULL) ? cd_read_live_mission_difficulty(g_api->read, game) : 0;
+    if (out_live_diff) *out_live_diff = live;
+    if (live >= 1) {
+        InterlockedExchange(&g_last_confirmed_mission_diff, live);
+        return live;
+    }
+    return (int)InterlockedCompareExchange(&g_last_confirmed_mission_diff, 0, 0);
+}
+
 static int HeavyCullExcessSeafOnGameThread(uintptr_t game, int eff_ceiling, bool survey = false)
 {
     static HeavyActor actors[CD_EM_MAX_CAPACITY];
@@ -1786,8 +1804,9 @@ static int HeavyCullExcessSeafOnGameThread(uintptr_t game, int eff_ceiling, bool
     uint32_t invalid = 0xffffffffu;
     uint32_t walking_ai = 0u;
     int seaf_count = 0;
-    int cap = (eff_ceiling > 0 && eff_ceiling <= HEAVY_MAX_BOT_SAFE_SEAF_CEILING)
-              ? eff_ceiling : HEAVY_MAX_BOT_SAFE_SEAF_CEILING;
+    int cap = (eff_ceiling <= 0) ? 0
+              : (eff_ceiling <= HEAVY_MAX_BOT_SAFE_SEAF_CEILING) ? eff_ceiling
+              : HEAVY_MAX_BOT_SAFE_SEAF_CEILING;
 
     if (game == 0 || !g_api || !ApiRd(game + 0x346bf98u, &factory, 8) || factory < 0x10000u) return 0;
     if (!ApiRd(game + 0x348456cu, &invalid, 4)) return 0;
@@ -1807,7 +1826,7 @@ static int HeavyCullExcessSeafOnGameThread(uintptr_t game, int eff_ceiling, bool
         }
     }
 
-    int excess_cap = (seaf_count > cap) ? (seaf_count - cap) : 0;
+    int excess_cap = (cap > 0 && seaf_count > cap) ? (seaf_count - cap) : 0;
     int excess_walk = (walking_ai >= HEAVY_EMERGENCY_CULL_WALKING_AI)
                       ? (int)(walking_ai - (HEAVY_EMERGENCY_CULL_WALKING_AI - 12u)) : 0;
     int need = (excess_cap > excess_walk) ? excess_cap : excess_walk;
@@ -1815,7 +1834,7 @@ static int HeavyCullExcessSeafOnGameThread(uintptr_t game, int eff_ceiling, bool
     int avail_list = (seaf_count < 512) ? seaf_count : 512;
     // Only the regular director service ages sightlines. The urgent spawn
     // callback retains its separate hard overflow and walking-AI limits.
-    const int distant = survey && layout.capacity == layout.bounded_capacity ?
+    const int distant = cap > 0 && survey && layout.capacity == layout.bounded_capacity ?
         HeavyStraggler(game, factory, invalid, layout.capacity, actors, s_seaf_slots, avail_list, cap) : -1;
     if (epoch != g_wave_epoch) return -1;
     if (distant >= 0 && !need) need = 1;
@@ -1915,9 +1934,9 @@ static void Native1401SpawnDetour(uintptr_t a, uintptr_t b, uintptr_t c, uintptr
 {
     if (g_api && g_mod && g_api->game_state && g_api->game_state(g_mod) == HF_STATE_MISSION && HeavyIsHostOrSolo()) {
         uintptr_t game = g_api->module_base ? g_api->module_base("game.dll", NULL) : 0u;
-        int live_diff = (game != 0u) ? cd_read_live_mission_difficulty(g_api->read, game) : 0;
+        int eff_diff = HeavyReadMissionDifficulty(game);
         int eff_cw = 0, eff_con = 0, eff_sq = 1, eff_iv = 120000, eff_ceiling = 24;
-        OptionsResolveForDifficulty(live_diff, &eff_cw, &eff_con, &eff_sq, &eff_iv, &eff_ceiling);
+        OptionsResolveForDifficulty(eff_diff, &eff_cw, &eff_con, &eff_sq, &eff_iv, &eff_ceiling);
         int living = 0;
         uint32_t walking_ai = 0u, live_em = 0u;
         if (!HeavyCanAdmitSeafSpawn(game, eff_ceiling, &living, &walking_ai, &live_em)) {
@@ -2172,7 +2191,7 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
     const float host_xy[2] = {origin[0], origin[1]};
     if (beacon != NULL && Finite3(beacon)) memcpy(origin, beacon, 12);
     if (squad > 0 || !beacon) {
-        int live_diff_cw = (g_api != NULL) ? cd_read_live_mission_difficulty(g_api->read, game) : 0;
+        int live_diff_cw = HeavyReadMissionDifficulty(game);
         int cw = (beacon == NULL && OptionsEffectiveCloneWars(live_diff_cw));
         float spread = cw ? 58.0f : 44.0f;
         float step_ang = cw ? 1.5707963f : 2.0944f;
@@ -2183,7 +2202,7 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
         static const float dz[5] = { 0.0f, 3.0f, -3.0f, 6.0f, -6.0f };
         static const float ringd_std[3] = { 0.0f, 15.0f, 30.0f };
         static const float ringd_cw[5] = { 0.0f, 20.0f, 45.0f, 80.0f, 120.0f };
-        int live_diff_rings = (g_api != NULL) ? cd_read_live_mission_difficulty(g_api->read, game) : 0;
+        int live_diff_rings = HeavyReadMissionDifficulty(game);
         int cw_rings = (beacon == NULL && OptionsEffectiveCloneWars(live_diff_rings));
         const float* ringd = cw_rings ? ringd_cw : ringd_std;
         HeavySiteCursor& plan = beacon ? g_manual_plan : g_wave_plan;
@@ -2573,6 +2592,7 @@ static const ULONGLONG kHeavyCallWindowMs = 90000ULL;
  * Never reset the stamp based on an arbitrary incoming low update. */
 static void HeavyResetCallSession(void)
 {
+    HeavyResetConfirmedDifficulty();
     HeavyResetWaveSearch();
     g_manual_plan.Clear();
     g_manual_landing_valid=false;
@@ -2671,6 +2691,7 @@ static void HeavyCallBoundary(HfMod*,const HfEventInfo* info,void*)
     }
     if (!entering || stamp != g_call_floor) {
         ++g_wave_epoch;
+        HeavyResetConfirmedDifficulty();
         g_custom_site_pending = false;
         HeavyLaatMissionBoundary(entering != 0);
         if (entering && HeavyIsHostOrSolo()) heavy_squad_pool_enter();
@@ -2912,7 +2933,7 @@ static void HeavySurveyPending(int remaining, int squad)
     const uintptr_t game = g_api->module_base("game.dll", NULL);
     if (!game) return;
     if (!manual) {
-        const int diff = cd_read_live_mission_difficulty(g_api->read, game);
+        const int diff = HeavyReadMissionDifficulty(game);
         int cw = 0, enabled = 0, squads = 1, interval = 120000, ceiling = 24;
         OptionsResolveForDifficulty(diff, &cw, &enabled, &squads, &interval, &ceiling);
         if (!enabled) return;
@@ -2963,14 +2984,17 @@ static void Tick(HfMod* mod, float dt, void* user)
     if (tick_epoch != g_wave_epoch) return;
     if (g_wave_epoch != current_wave_epoch) {
         current_wave_epoch = g_wave_epoch;
+        HeavyResetConfirmedDifficulty();
         mission_at = next_wave = 0;
         armed = tries = wave_left = wave_held = 0;
         HeavyResetWaveSearch();
         HeavyLandingGateReset(&g_landing_gate);
     }
     if (!active && (active_last_frame || was_host || g_have_beacon || g_call_left ||
-                    g_inflight_last_living >= 0 || InterlockedCompareExchange(&g_seaf_cull_urgent,0,0))) {
+                    g_inflight_last_living >= 0 || InterlockedCompareExchange(&g_seaf_cull_urgent,0,0) ||
+                    InterlockedCompareExchange(&g_last_confirmed_mission_diff,0,0))) {
         const int demoted = state == HF_STATE_MISSION && was_host;
+        HeavyResetConfirmedDifficulty();
         mission_at = next_wave = 0;
         armed = tries = wave_left = wave_held = was_host = 0;
         HeavyAbandonCalls("inactive owner");
@@ -2994,10 +3018,10 @@ static void Tick(HfMod* mod, float dt, void* user)
     if (active && InterlockedExchange(&g_seaf_cull_urgent, 0) != 0) {
         uintptr_t urgent_game = g_api->module_base("game.dll", NULL);
         if (urgent_game != 0) {
-            int urgent_diff = cd_read_live_mission_difficulty(g_api->read, urgent_game);
+            int urgent_diff = HeavyReadMissionDifficulty(urgent_game);
             int u_cw = 0, u_con = 0, u_sq = 1, u_iv = 120000, u_ceil = 24;
             OptionsResolveForDifficulty(urgent_diff, &u_cw, &u_con, &u_sq, &u_iv, &u_ceil);
-            if (HeavyCullExcessSeafOnGameThread(urgent_game, u_ceil) < 0) return;
+            if (HeavyCullExcessSeafOnGameThread(urgent_game, urgent_diff >= 1 ? u_ceil : 0) < 0) return;
         }
     }
     if (tick_epoch != g_wave_epoch) return;
@@ -3022,6 +3046,7 @@ static void Tick(HfMod* mod, float dt, void* user)
         const int is_host = active && HeavyIsHostOrSolo();
         if (!is_host) return;
         if (mission_at == 0 || !was_host) {
+            HeavyResetConfirmedDifficulty();
             mission_at = now;
             armed = 0;
             tries = 0;
@@ -3047,16 +3072,17 @@ static void Tick(HfMod* mod, float dt, void* user)
         }
         game = g_api->module_base("game.dll", NULL);
         {
-            int live_diff = (game != 0 && g_api != NULL) ? cd_read_live_mission_difficulty(g_api->read, game) : 0;
+            int raw_live_diff = 0;
+            int eff_diff = HeavyReadMissionDifficulty(game, &raw_live_diff);
             int eff_clone_wars = 0, eff_constant = 0, eff_squads = 1, eff_interval_ms = 120000, eff_ceiling = 24;
-            int eff_support_squads = OptionsEffectiveSupportSquads(live_diff);
-            OptionsResolveForDifficulty(live_diff, &eff_clone_wars, &eff_constant, &eff_squads, &eff_interval_ms, &eff_ceiling);
+            int eff_support_squads = OptionsEffectiveSupportSquads(eff_diff);
+            OptionsResolveForDifficulty(eff_diff, &eff_clone_wars, &eff_constant, &eff_squads, &eff_interval_ms, &eff_ceiling);
             ULONGLONG eff_grace_ms = eff_clone_wars ? HEAVY_CLONE_WARS_LANDING_GRACE_MS : HEAVY_LANDING_GRACE_MS;
             int host_on_ground = (game != 0) ? ResolveLivingHostMissionGround(game, NULL, NULL, NULL) : 0;
             int gate = HeavyLandingGateStepWithGrace(&g_landing_gate, state, is_host, host_on_ground, now, eff_grace_ms);
-            const bool replenish = armed && !drop_stop && eff_constant && gate == 1 && host_on_ground;
+            const bool replenish = armed && !drop_stop && eff_diff >= 1 && eff_constant && gate == 1 && host_on_ground;
             if (!replenish) HeavyResetStragglers();
-            if (game && HeavyCullExcessSeafOnGameThread(game, eff_ceiling, replenish) < 0) return;
+            if (game && HeavyCullExcessSeafOnGameThread(game, eff_diff >= 1 ? eff_ceiling : 0, replenish) < 0) return;
             if (gate == 2) {
                 Log("AUTO_WAVE_GROUND_GATE: host entity verified on mission ground; arming %llu ms post-landing grace",
                     (unsigned long long)eff_grace_ms);
@@ -3066,10 +3092,10 @@ static void Tick(HfMod* mod, float dt, void* user)
             uint32_t walking_ai = 0u, live_em = 0u;
             int bot_admit_ok = (game != 0) ? HeavyCanAdmitSeafSpawn(game, eff_ceiling, &living_seaf, &walking_ai, &live_em) : 0;
 
-            if (live_diff >= 1) {
-                int eff_step = SquadStepForDifficulty(live_diff);
+            if (raw_live_diff >= 1) {
+                int eff_step = SquadStepForDifficulty(raw_live_diff);
                 int block_native = (!bot_admit_ok || eff_constant != 0) ? 1 : 0;
-                int cap_single = (live_diff >= 12 || eff_step > 0) ? 1 : 0;
+                int cap_single = (raw_live_diff >= 12 || eff_step > 0) ? 1 : 0;
                 EnterCriticalSection(&g_lock);
                 squad = g_squad;
                 tpl = g_tpl;
@@ -3085,7 +3111,7 @@ static void Tick(HfMod* mod, float dt, void* user)
             if (g_have_beacon && (drop_stop || (!armed && tries>=8))) HeavyAbandonCalls("service unavailable");
             if (!eff_constant || drop_stop || !armed || gate != 1) HeavyResetWaveSearch();
             else if (eff_squads != 2 || (!eff_clone_wars &&
-                     !(live_diff == 11 && eff_interval_ms == 54000 && eff_ceiling == 36))) HeavyForgetFollowTiming();
+                     !(eff_diff == 11 && eff_interval_ms == 54000 && eff_ceiling == 36))) HeavyForgetFollowTiming();
             const int used_turn=armed && !drop_stop && game!=0 &&
                 HeavyTryFollowup(now,game,bot_admit_ok,eff_support_squads);
             if (!used_turn && armed && !drop_stop && game != 0 && eff_constant && gate == 1) {

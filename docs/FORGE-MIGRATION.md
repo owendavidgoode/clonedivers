@@ -9,7 +9,7 @@ game copy). Account progression imports one-way (**HD2 → Forge**) only, or you
 immediately on HellForge `0.5`'s built-in `live-like` starter profile (**Play Now, Sync Later**)
 and sync your owned HD2 Warbonds whenever you want.
 
-See the [Windows notes](releases/v2.5.4.md), [Linux notes](releases/linux-v2.5.4.md), and [project status](STATUS.md). Single-PC Windows Direct3D 12 and 48 kHz WASAPI D12 gameplay, `5 + 4` (`9`-pick) Drop Prep loadouts, `F6` Dedicated Melee Slot, articulating Lambda Shuttle wings, AT-ST aim convergence and audio, Empire `r70` Armory overhaul, and ship return are verified across Clones `r52` and Empire `r70`; multi-PC co-op and native Linux/Proton gameplay remain open for human verification.
+See the [Windows notes](https://github.com/owendavidgoode/clonedivers/blob/main/docs/releases/v2.5.4.md), [Linux notes](https://github.com/owendavidgoode/clonedivers/blob/main/docs/releases/linux-v2.5.4.md), and [project status](https://github.com/owendavidgoode/clonedivers/blob/main/docs/STATUS.md). Single-PC Windows Direct3D 12 and 48 kHz WASAPI D12 gameplay, `5 + 4` (`9`-pick) Drop Prep loadouts, `F6` Dedicated Melee Slot, articulating Lambda Shuttle wings, AT-ST aim convergence and audio, Empire `r70` Armory overhaul, and ship return are verified across Clones `r52` and Empire `r70`; multi-PC co-op and native Linux/Proton gameplay remain open for human verification.
 
 ## Windows
 
@@ -25,7 +25,7 @@ For a new installation, run `Clonedivers.exe`, pick your mode (**Regular**, **Cl
 1. **Step 1 · Preflight Check**: confirms Steam is signed in and at least **70 GB (`70 GiB`)** is free on your chosen local folder outside OneDrive and Steam (for example `D:\HellForge`).
 2. **Step 2 · Forge & Game Copy**: downloads and verifies the official HellForge installer and copies build `25480438` from Steam if present or downloads it via the in-app **Steam Mobile QR** flow (with **Official setup (fallback)** available). Steam sign-in and Windows UAC prompts remain player actions.
 3. **Step 3 · Automated Steam Account Sync (or Play Now, Sync Later)**: automatically validates your Steam proxy, launches Helldivers 2 via Steam, polls for the sealed HD2 → Forge capture, cleanly closes HD2, and imports your real Warbonds, unlocks, and XP locally (or choose **Play Now, Sync Later** to start immediately on HellForge `0.5`'s built-in `live-like` starter profile and sync your Warbonds later from Home or Settings). *(Never share account captures, seal keys, profiles, or import receipts.)*
-4. **Step 4 · Pack Download & Ready**: previews exact download size (skipping redundant modals when files are already cached) and downloads/verifies the `build25480438-r28` gameplay preset (`19` archives, ~`8.47 MB`, Squad Match Code `r28-2a95`) and your selected Star Wars pack (`Clonedivers 2026.12.20-r52` or `EmpireDivers 2026.12.20-r70`) with resumable `.partial` byte progress (`1 MiB` pooled streaming I/O), automatic completed-backup disk reclamation, and multi-volume space checks.
+4. **Step 4 · Pack Download & Ready**: previews exact download size (skipping redundant modals when files are already cached) and downloads/verifies the `build25480438-r28` gameplay preset (`19` archives, ~`8.47 MB`, Squad Match Code `r28-9f44`) and your selected Star Wars pack (`Clonedivers 2026.12.20-r52` or `EmpireDivers 2026.12.20-r70`) with resumable `.partial` byte progress (`1 MiB` pooled streaming I/O), automatic completed-backup disk reclamation, and multi-volume space checks.
 
 An existing HellForge `0.4.0-beta` or `0.3.0-beta` installation offers **Upgrade HellForge**, snapshotting
 profile/settings and preserving your enabled mod list (`importDone: true`) across the supported `--unpack` upgrade with automatic
@@ -48,7 +48,7 @@ installations can be chosen with **Locate** and are never silently replaced.
 
 **Set up selected mode** installs the pinned **`build25480438-r28`** catalog (`8` required
 gameplay/author archives + `11` optional SDK-16/20 defaults enabled once on fresh setup, zero
-`hf-mod.com` URLs; ~`8.47 MB`, `22` load-order entries, Squad Match Code `r28-2a95`) alongside HellForge's `3` bundled baseline mods and your chosen Star Wars
+`hf-mod.com` URLs; ~`8.47 MB`, `22` load-order entries, Squad Match Code `r28-9f44`) alongside HellForge's `3` bundled baseline mods and your chosen Star Wars
 pack (`23` active mods in Clones/Empire, `22` in Regular). Both **Clones (`2026.12.20-r52`)**
 and **Empire (`2026.12.20-r70`)** provide all **5 texture tiers**, **3 Enemy Skins** (`All CIS
 Droids`, `Mixed Bots + CIS Droids` default, `Native Automatons`), and **3-way Covenant + Squids**
@@ -65,13 +65,10 @@ host mod sharing `OFF` so every squad member runs their own verified setup.
 
 ### Upgrading to 2.5.4
 
-Run **Set up selected mode** once after updating. From `2.5.3`, setup replaces eight archives, keeps your optional opt-outs and updates the selected pack to Clones `2026.12.20-r52` or Empire `2026.12.20-r70`. All five texture tiers include the updated Empire visuals, Lambda Shuttle wing animations, and audio mix. Other tiers and the other faction can be updated when you select them.
+Run **Set up selected mode** once after updating. From `2.5.3`, setup replaces eight archives, keeps your optional opt-outs and updates the selected pack to Clones `2026.12.20-r52` or Empire `2026.12.20-r70` across all five texture tiers. Compare the Squad Match Code before joining a squad (`build25480438-r28` defaults to **`r28-9f44`**), and restart Helldivers 2 after toggling Doubled Stratagems.
 
-Before joining a squad, compare the Squad Match Code. The default `build25480438-r28` preset shows **`r28-2a95`**. Everyone needs the same enabled gameplay mods and versions. Restart the game after changing Doubled Stratagems.
-
-- **D11 and D12 `5 + 4` loadouts and `F6` melee slot.** Pick up to nine unique stratagems in Drop Prep (`5` on row 1, `4` on row 2 above the centered booster slot) with a vertical `Ctrl` HUD in mission. Click the melee badge below `Ready Up` or press **`F6`** (`I`/`K` to browse, `F6` to equip) so `SPACE` never conflicts with Readying Up.
-- **Empire `r70` Armory, Lambda Shuttle wings and AT-ST walker.** Rebuilds the Imperial Stormtrooper roster, adds Biker Scout, KX-Series Security Droid + K-2SO, 501st Phase II & Purge Clone helmets, Jumptrooper, Royal Guard, forward-only Star Destroyers, and the `EMPIREDIVERS` title screen; unfolds Lambda Shuttle wings downward in flight and folds them upward on landing; converges AT-ST weapon aim with the reticle, grounds planted feet, tips wrecks cleanly, labels all variants **AT-ST**, and restores classic AT-ST walker SFX.
-- **Sustained frontline density, audio and startup stability.** Keeps D11/D12 enemy and allied reinforcement waves active on sparse patrol maps, fixes diagonal sortie beacon lines, reduces Covenant vocal chatter by 70%, adds Imperial helmet-radio comms filtering, and fixes cold-boot `bink2w64.dll` crashes on short intro videos. The [release notes](releases/v2.5.4.md) list all eight updated mod versions.
+- **D11 and D12 `5 + 4` loadouts and `F6` melee slot.** Pick up to nine unique stratagems in Drop Prep (`5` on row 1, `4` on row 2, with the booster hexagon beneath the fifth top-row slot) and use the vertical `Ctrl` HUD in mission. Click the melee badge below `Ready Up` or press **`F6`** (`I`/`K` to browse, `F6` to equip) so `SPACE` never conflicts with readying up.
+- **Empire `r70`, vehicles, frontline density and startup stability.** Ships the Empire `r70` Armory, Star Destroyer and `EMPIREDIVERS` title overhaul, articulating Lambda Shuttle wings, AT-ST aim convergence and classic walker SFX, sustained D11/D12 combat and reinforcement wave floors, Covenant chatter reduction, and cold-boot `.bik` crash protection. See the [2.5.4 release notes](https://github.com/owendavidgoode/clonedivers/blob/main/docs/releases/v2.5.4.md) for exact mod versions.
 
 ### Upgrading from 2.4.0, 2.5.0, 2.5.1, 2.5.2, or 2.5.3
 

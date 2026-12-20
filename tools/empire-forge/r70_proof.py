@@ -278,7 +278,7 @@ def title_screen(native):
     scale = 282 / (x1 - x0)
     rect = round(640 - (x0 + x1) * scale / 2), round(51 - (y0 + y1) * scale / 2)
     size = round(original.width * scale), round(original.height * scale)
-    rows = page("Optional title textures", "Observed center viewport and decoded patch 1077   /   Same positions",
+    rows = page("Optional title textures", "Observed center viewport and decoded patch 1075   /   Same positions",
                 1352, 3 * 402 + 44, "TITLE", "Offline composite from frame 1502. The prompt and legal text stay in the game UI.")
     for i, profile in enumerate(["capture", *F.PROFILES]):
         mock = shot.copy()

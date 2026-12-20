@@ -95,14 +95,14 @@ def build(dotnet=DOTNET, codec=CODEC):
         # Read back the exact Full geometry before making its portrait.
         for profile in finish.PROFILES:
             changes = {**delta, **(r.compact if profile == "potato256" else {})}
-            write(profile, {1074: {k: v for k, v in changes.items() if k not in exclusive},
-                            1075: {k: v for k, v in changes.items() if k in exclusive},
-                            1076: {**ships, **animation}}, header)
+            write(profile, {1072: {k: v for k, v in changes.items() if k not in exclusive},
+                            1073: {k: v for k, v in changes.items() if k in exclusive},
+                            1074: {**ships, **animation}}, header)
             print(f"{profile}  {len(changes)} armory resources  {len(ships) + len(animation)} fleet", flush=True)
         final = {**pack, **A.read_pack(folder("full"))}
         optional, info = title.resources(native, final, clones, kits, proc)
         for profile, payload in optional.items():
-            write(profile, {1077: payload}, header, True)
+            write(profile, {1075: payload}, header, True)
     A.save(A.STAGE / "title-audit.json", info)
     A.save(A.STAGE / "armory-edits.json", {
         "base": BASE, "protected": sorted(r.frozen),

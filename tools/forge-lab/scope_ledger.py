@@ -277,7 +277,6 @@ MOD_EXTRA_TESTS = {
         "forge-mods/lego-compact-leaf-writer/tests/invocation_checks.h",
         "forge-mods/lego-compact-leaf-writer/tests/leaf_integration_test.c",
         "forge-mods/lego-compact-leaf-writer/tests/leaf_test.c",
-        "forge-mods/lego-compact-leaf-writer/tests/measure_capture.c",
         "forge-mods/lego-compact-leaf-writer/tests/metadata_fixture.h",
         "forge-mods/lego-compact-leaf-writer/tests/mixed_owner.c",
         "forge-mods/lego-compact-leaf-writer/tests/mixed_pose.c",

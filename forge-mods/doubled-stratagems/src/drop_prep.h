@@ -3,7 +3,7 @@
  * tooltips, focus, and the peer strip. The five extra widgets are real
  * children. Never copy their intrusive links or index native cards[4]. */
 enum {
-    STRIP_PANEL = 0x5B78, PRESENTER_PANEL = 0x53A78 + STRIP_PANEL,
+    STRIP_PANEL = 0x5B78, STRIP_STRIDE = 0x1EE18, PRESENTER_PANEL = 0x53A78 + STRIP_PANEL,
     MODE_PANEL = 0x220, WRAPPER = 0x110, HOVERED = 1, DISABLED = 4, PICKING = 8,
     COLUMNS = 4, TOP_COUNT = COLUMNS+1, EXTRA_COUNT = PICK_LIMIT-COLUMNS,
     BOOSTER = 0x8AF8, PITCH = 85, WIDTH = 480, HEIGHT = 253
@@ -54,6 +54,7 @@ static struct {
  * to the stock four-column picker. scratch only supplies types to PACK. */
 static struct {
     Panel* owner;
+    uintptr_t presenter;
     unsigned row, fifth;
     uint64_t boosterPosition;
     _Alignas(16) PickCard extra[EXTRA_COUNT];
@@ -202,13 +203,22 @@ static void PreserveHoles(uint32_t types[PICK_LIMIT], unsigned count)
     if (n == count) memcpy(types, saved, sizeof saved);
 }
 
-static int LocalPanel(Panel* panel, Loadout* list)
+static uintptr_t LocalPresenter(Panel* panel, Loadout* list)
 {
-    uintptr_t presenter = (uintptr_t)panel - PRESENTER_PANEL;
-    uintptr_t offset = (uintptr_t)list - (presenter+0x10);
-    uint8_t bypass;
-    return offset < 4*sizeof(Loadout) && !(offset % sizeof(Loadout)) &&
-           !api->read(presenter+0x27F9, &bypass, 1) && !bypass;
+    for (unsigned stripIndex = 0; stripIndex < 4; ++stripIndex)
+    {
+        uintptr_t delta = PRESENTER_PANEL + (uintptr_t)stripIndex * STRIP_STRIDE;
+        if ((uintptr_t)panel < delta + 65536) break;
+        uintptr_t presenter = (uintptr_t)panel - delta;
+        if ((uintptr_t)list < presenter + 0x10) continue;
+        uintptr_t offset = (uintptr_t)list - (presenter + 0x10);
+        if (offset < 4*sizeof(Loadout) && !(offset % sizeof(Loadout)))
+        {
+            uint8_t bypass;
+            return !api->read(presenter+0x27F9, &bypass, 1) && !bypass ? presenter : 0;
+        }
+    }
+    return 0;
 }
 
 static void Bind(Panel* panel, Loadout* list, uint8_t local, uint8_t force)
@@ -219,7 +229,8 @@ static void Bind(Panel* panel, Loadout* list, uint8_t local, uint8_t force)
         return;
     }
     int bind = force || panel->list != list || panel->local != local;
-    int difficulty = local && list && LocalPanel(panel, list) ? PrepDifficulty() : 0;
+    uintptr_t presenter = local && list ? LocalPresenter(panel, list) : 0;
+    int difficulty = presenter ? PrepDifficulty() : 0;
     int enable = Active(difficulty);
     if (prep.owner && panel->list == list && difficulty > 0 && !enable)
     {
@@ -252,6 +263,7 @@ static void Bind(Panel* panel, Loadout* list, uint8_t local, uint8_t force)
     if (!prep.owner)
     {
         prep.owner = panel;
+        prep.presenter = presenter;
         memcpy(&prep.boosterPosition, panel->prefix+BOOSTER+4, sizeof prep.boosterPosition);
         for (unsigned i=0; i<EXTRA_COUNT; ++i)
         {
@@ -384,12 +396,12 @@ static unsigned Exclusive(uint32_t type)
 static void Commit(uintptr_t strip, unsigned col, uint32_t stable)
 {
     Panel* panel = (Panel*)(strip+STRIP_PANEL);
-    if (!Armed() || panel != prep.owner || col >= COLUMNS)
+    if (!Armed() || panel != prep.owner || !prep.presenter || col >= COLUMNS)
     {
         commitOriginal(strip, col, stable);
         return;
     }
-    uintptr_t presenter = (uintptr_t)panel - PRESENTER_PANEL;
+    uintptr_t presenter = prep.presenter;
     uint8_t open;
     unsigned mode;
     if (api->read(presenter+0x273990, &open, 1) ||

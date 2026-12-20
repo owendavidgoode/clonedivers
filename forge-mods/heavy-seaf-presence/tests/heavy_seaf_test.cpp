@@ -4187,6 +4187,52 @@ int main(int argc, char** argv)
         CHECK(s_mock_removed_seaf == 6u && s_last_removed_eid != 0u,
               "#82: urgent game-thread cull removes 6 excess SEAF soldiers (> 48 ceiling) on the very next 16ms frame");
 
+        /* Regression (D12 -> failed difficulty read 0 -> D12):
+         * With 78 living allies under the default D12 Clone Wars ceiling (seafWaveCeiling = -1 -> 78),
+         * a transient failed difficulty read (0) must preserve the confirmed D12 ceiling (78) across
+         * BOTH urgent 16ms and regular 0.30s director ticks instead of falling back to D1 (24). */
+        {
+            CdHostOptions saved_opts = g_last_host_opts;
+            g_last_host_opts.seaf_wave_ceiling = -1;
+            memset(g_factory_obj + 0xF32F18u + 10u * 24u, 0, 900u * 24u);
+            for (uint32_t i = 0; i < 78u; ++i) {
+                uint64_t sres = g_seaf_soldier_hashes[i % 11u];
+                uint32_t eid = 0x8200u + i;
+                memcpy(g_factory_obj + 0xF32F18u + (size_t)(10u + i) * 24u + 0u, &sres, 8u);
+                memcpy(g_factory_obj + 0xF32F18u + (size_t)(10u + i) * 24u + 8u, &eid, 4u);
+            }
+            HeavyClearRecentSeafSpawns();
+            s_mock_removed_seaf = 0u;
+            g_settings_obj[CD_LG_DIFFICULTY_OFF] = 12u;
+            g_test_now_ms_override = 552500ULL;
+            Tick(fake_mod, 0.30f, NULL);
+            CHECK(s_mock_removed_seaf == 0u, "D12 confirmed ceiling (78) retains all 78 living allies");
+
+            /* Transient failed difficulty read (0): neither urgent nor regular tick may cull healthy allies! */
+            g_settings_obj[CD_LG_DIFFICULTY_OFF] = 0u;
+            InterlockedExchange(&g_seaf_cull_urgent, 1);
+            Tick(fake_mod, 0.016f, NULL);
+            g_test_now_ms_override = 552800ULL;
+            Tick(fake_mod, 0.30f, NULL);
+            CHECK(s_mock_removed_seaf == 0u, "D12 -> failed read (0) preserves confirmed 78 ceiling across urgent & regular ticks");
+
+            /* Also verify completely unconfirmed mission entry (reset -> diff 0) suspends cap removal while keeping walking-AI limit. */
+            HeavyResetConfirmedDifficulty();
+            InterlockedExchange(&g_seaf_cull_urgent, 1);
+            Tick(fake_mod, 0.016f, NULL);
+            g_test_now_ms_override = 552950ULL;
+            Tick(fake_mod, 0.30f, NULL);
+            CHECK(s_mock_removed_seaf == 0u, "unconfirmed difficulty (0) suspends cap-based ally removal");
+
+            /* Recovery back to D12 -> still 0 removed; restore 48-troop fixture for walking_ai >= 700 check below. */
+            g_settings_obj[CD_LG_DIFFICULTY_OFF] = 12u;
+            Tick(fake_mod, 0.30f, NULL);
+            CHECK(s_mock_removed_seaf == 0u, "D12 -> failed read -> D12 recovery retains all 78 allies");
+            g_last_host_opts = saved_opts;
+            memset(g_factory_obj + 0xF32F18u + 10u * 24u, 0, 900u * 24u);
+            memcpy(rows, original, 48u * 24u);
+        }
+
         /* Add 660 Automaton enemies alongside 45 SEAF -> walking_ai >= 705 (>= 700) -> culls SEAF down below 700! */
         s_mock_removed_seaf = 0u;
         for (uint32_t i = 0; i < 660u; ++i) {

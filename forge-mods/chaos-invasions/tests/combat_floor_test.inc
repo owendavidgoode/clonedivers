@@ -37,8 +37,11 @@ static void TestCombatFloor(void)
     CHECK(!ChaosCombatRoom(12,59.999,3150,0,due));
     CHECK(!ChaosCombatRoom(12,NAN,3150,0,due));
     CHECK(!ChaosCombatRoom(12,60,2400,0,due));
-    CHECK(ChaosCombatRoom(12,60,2401,0,due) == 16);
-    CHECK(ChaosCombatRoom(11,60,2401,0,due) == 10);
+    CHECK(!ChaosCombatRoom(12,60,2401,0,due));
+    CHECK(!ChaosCombatRoom(11,60,2401,0,due));
+    CHECK(ChaosCombatRoom(12,60,2402,0,due) == 1);
+    CHECK(ChaosCombatRoom(12,60,2417,0,due) == 16);
+    CHECK(ChaosCombatRoom(11,60,2411,0,due) == 10);
     due[0] = 10;
     CHECK(ChaosCombatRoom(11,70,2500,61,due) == 1);
     CHECK(!ChaosCombatRoom(12,90,3150,122,due));

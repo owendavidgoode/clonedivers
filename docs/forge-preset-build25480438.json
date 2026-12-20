@@ -33,7 +33,7 @@
       "native-squids"
     ],
     "Catalog": "2026.12.20-r70",
-    "CatalogSha256": "5194f9e6539094576d8c457d2d11f9679a29fa0309daddc24a8574e94d8850a4",
+    "CatalogSha256": "c1c5c7430bd2fb617c59571e0fb3be71e7cd37f792620c6d556e4b22670633b7",
     "ClonesCatalog": {
       "Modes": [
         "clonedivers",
@@ -148,10 +148,10 @@
       "Id": "clonedivers.empire-atst-writer",
       "Name": "Empire AT-ST Film-Scale Leaf Writer",
       "Version": "0.2.13",
-      "ArchiveSha256": "183699da1ed7c578c26aeab8e43ce6867ea0c720382661697490e47b69b61cfd",
+      "ArchiveSha256": "607bce4b7c7540f636a8b283ddf9edb1c73fdb8fcc24b357a7b15c1ba80b6d6b",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/empire-atst-writer-0.2.13.zip",
       "License": "MIT. Client-only walker leg articulation, cab alignment and visual effect alignment (0.2.13, gameplay false)",
-      "NativeContentHash": "18468bab704397d946a071756186b64e4a7eeb3a7362cc0befce599c36c521ab",
+      "NativeContentHash": "dddf14f97f455aabc18f7b0d95622f0bca34a85912878cc4aec7c4333f61b414",
       "Optional": true,
       "Options": [],
       "ChangeSummary": "Converge mounted AT-ST weapon aim with the scaled camera ray, ground planted feet and tip wrecks cleanly (0.2.13, gameplay false, per-player)"
@@ -208,10 +208,10 @@
       "Id": "vibeslacker.dedicated-melee-slot",
       "Name": "Dedicated Melee Slot",
       "Version": "1.5.2-clonedivers.18",
-      "ArchiveSha256": "91b66b1de6a70c1166457aea99d21e230085e385f5db3040ffe3e3c8456b94eb",
+      "ArchiveSha256": "0d5f56947a54be0ff2a53052463449de15911a639719b8816028a7ce41adc14c",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/dedicated-melee-slot-1.5.2-clonedivers.18.zip",
       "License": "MIT; VibeSlacker 4-player co-op hardened SDK-20 build (1.5.2-clonedivers.18 dedicated +1 RefcountedPackageSystem session ownership with <75% refmap headroom + multi-mission refmap re-verification + *(part+0x1C)==4 residency gate + deferred spawn + 30s/player-down/mission-exit cleanup + keyboard/flush-verified patch_920 picker; gameplay: false, coop: per-player, optional default)",
-      "NativeContentHash": "2bf33f0c834bbcc916bc882bc65012811c59bae0a1a3508985eccccc603b61d9",
+      "NativeContentHash": "46ebcec432edcef7955e6daa4340bf9866ec7b5319f51bc5bf58a9fa18dbf33d",
       "Optional": true,
       "Options": [],
       "ChangeSummary": "Anchor Drop Prep melee badge below Ready Up, switch picker toggle to F6 and repair Entrenchment Tool discovery (1.5.2-clonedivers.18, gameplay false, per-player)"
@@ -220,10 +220,10 @@
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
       "Version": "0.5.101",
-      "ArchiveSha256": "7b6032ea8ada266176088628b1a0913ddb0c3660599cc9269ba79b9228cb72a9",
+      "ArchiveSha256": "c8f7e7102c51d9f0540592abb18a352d49e0c44cd853a9a2eca56d2fd5ee2cb1",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/chaos-invasions-0.5.101.zip",
       "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.101, gameplay true)",
-      "NativeContentHash": "81ec74afae48c698aa29b6e90ce51cc1bbe7ebbb31d4c6f55755ab7d2dd4a733",
+      "NativeContentHash": "f476c0d8aa1c01b658e5fecf6142a4f2eff1e3dcf86752f5fbedcd66d285abd8",
       "Optional": true,
       "Options": [],
       "ChangeSummary": "Enforce D11 and D12 active walking-enemy density floor on sparse maps and stabilize sortie beacon columns (0.5.101, gameplay true)"
@@ -232,10 +232,10 @@
       "Id": "clonedivers.doubled-stratagems",
       "Name": "Doubled Stratagems",
       "Version": "0.2.1",
-      "ArchiveSha256": "3a7fa0b4bc2cd22635fad1888e4f636eade0c06773841ed1ce825b7fee040a11",
+      "ArchiveSha256": "9cff953766bad8e6a8a64697e6af937a470b1b40f65ae90908721f5496060721",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/doubled-stratagems-0.2.1.zip",
       "License": "MIT. D11 and D12 Drop Prep picks and vertical stratagem HUD (0.2.1, gameplay true)",
-      "NativeContentHash": "a29eb46c6675cdade73919c164b91ccacc130c1aa684ca4651b2a5c7bed7f8b9",
+      "NativeContentHash": "080dec638653dd16d7bfbc368de26ac88cd673c2209f8569f95b738dc9f28fe5",
       "Optional": true,
       "Options": [],
       "ChangeSummary": "Choose up to nine unique stratagems in a 5+4 D11 and D12 Drop Prep grid with a vertical mission HUD (0.2.1, gameplay true)"
@@ -286,10 +286,10 @@
       "Id": "local.heavy-seaf-presence",
       "Name": "Heavy SEAF Presence Everywhere",
       "Version": "1.2.0-clonedivers.43",
-      "ArchiveSha256": "8b617a35f18b21d237f5bed3de6e52820e514e38b26db09fd710af8c3bc7822d",
+      "ArchiveSha256": "3b89f128100a087379f31d4bd68f1122f64d2d5ce20fe36b0fc091407fd11c93",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.43.zip",
       "License": "MP-hardened compatibility distribution; project owner confirmed written author permission (NontoxicKappa, 2026-11-05). NontoxicKappa; MP-hardened SDK-20 host-gated compatibility package (1.2.0-clonedivers.43 RideManager/PassengerComponent seated-ramp protection preventing pad-unload kills, 3-cohort approach/takeoff/survivor LAAT AA fate split with takeoff crash window after passengers_cleared==0, uncredited SEAF trooper emitter fallback for Stratagem-116 LAAT hull explosions, and current Clones pack mode detection); gameplay true",
-      "NativeContentHash": "cfcfc955a0c93bf69dd9ab59194633a0ceaa043fcd4713e01c13572b13349b77",
+      "NativeContentHash": "bf75cb59d51dd3f64400630b5951e24efec3cc689ea5f3495842700d6f19cc38",
       "Options": [],
       "ChangeSummary": "Honor seafWaveCeiling up to 96, retire distant out-of-sight stragglers near cap and add outer-ring mesa LZ fallback (1.2.0-clonedivers.43, gameplay true)"
     },
@@ -442,7 +442,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 8,469,026 B, r28-2a95). Every archive has independent SHA-256 and official HellForge content-hash pins.",
+  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 8,471,159 B, r28-9f44). Every archive has independent SHA-256 and official HellForge content-hash pins.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",

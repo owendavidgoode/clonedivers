@@ -307,6 +307,7 @@ void at_writer_shutdown(at_writer_state *s) {
     /* SESSION_END can run under loader lock with dead lock owners. */
     __atomic_store_n(&s->pilot.mounts_armed, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&s->pilot.active_mount_count, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&s->pilot.pending_restore_count, 0u, __ATOMIC_RELEASE);
 }
 
 void at_writer_set_peer_lookup(

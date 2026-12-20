@@ -2999,6 +2999,8 @@ static void test_all_8_child_weapon_mounts_and_buried_mesh_suppression(
                 !g_pilot_set_pose_calls && !g_pilot_update_calls,
                 "world switch clears cached mounts without touching old scene graphs");
     for (unsigned idx = 2u; idx < 8u; idx++) memcpy(wpns[idx].local_poses[0], base_id, sizeof(base_id));
+    memcpy(wpns[5].local_poses[3], base_id, sizeof(base_id));
+    memcpy(wpns[5].local_poses[22], base_id, sizeof(base_id));
     at_writer_step_pilots(ws, (uintptr_t)rs->world);
     TEST_ASSERT(ws->pilot.active_mount_count == 6u, "live mounts rediscovered after switch");
 
@@ -3055,8 +3057,26 @@ static void test_all_8_child_weapon_mounts_and_buried_mesh_suppression(
     TEST_ASSERT(ws->fast.pilot_mesh_count == 0, "kill immediately revokes published weapon masks");
     g_pilot_set_pose_calls = g_pilot_update_calls = 0;
     at_writer_step_pilots(ws, (uintptr_t)rs->world);
-    TEST_ASSERT(ws->pilot.active_mount_count == 0 && !g_pilot_set_pose_calls && !g_pilot_update_calls,
-                "no child writes on linked wrecks");
+    TEST_ASSERT(ws->pilot.active_mount_count == 0 && ws->pilot.pending_restore_count == 6 &&
+                !g_pilot_set_pose_calls && !g_pilot_update_calls,
+                "no child writes on linked wrecks while retaining pending restoration records");
+    /* Unlink Walker 1 & Walker 2 weapons (wpns[2..5], including EXO-51 0736 sub-nodes 3 & 22) one frame AFTER wreck transition:
+     * must restore all base poses cleanly while keeping still-linked Walker 3 weapons (wpns[6..7]) pending until teardown! */
+    for (unsigned idx = 2u; idx < 6u; idx++) {
+        w_u64(wpns[idx].hdr, 0x1D0u, 0ULL);
+        w_u64(wpns[idx].scene_graph, 0x18u, 0ULL);
+    }
+    at_writer_step_pilots(ws, (uintptr_t)rs->world);
+    TEST_ASSERT(ws->pilot.active_mount_count == 0 && ws->pilot.pending_restore_count == 2 &&
+                g_pilot_set_pose_calls == 6u && g_pilot_update_calls == 4u,
+                "delayed unlink after wreck transition restores root + 0736 sub-node base poses cleanly");
+    for (unsigned idx = 2u; idx < 6u; idx++) {
+        TEST_ASSERT(memcmp(wpns[idx].local_poses[0], base_id, 48u) == 0,
+                    "delayed unlink restored weapon root base pose");
+    }
+    TEST_ASSERT(memcmp(wpns[5].local_poses[3], base_id, 48u) == 0 &&
+                memcmp(wpns[5].local_poses[22], base_id, 48u) == 0,
+                "delayed unlink restored 0736 sub-poses 3 and 22");
     ws->pilot.health_manager = NULL;
     test_health_manager_ptr = 0;
 

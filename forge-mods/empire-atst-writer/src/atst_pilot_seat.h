@@ -40,8 +40,8 @@
 #define AT_PILOT_CAB_OFFSET_Z       (-0.15f)
 #define AT_PILOT_WAIST_MODEL_Z       0.95f
 
-#define AT_MAX_PILOT_SLOTS           4u
-#define AT_MAX_WEAPON_SLOTS          (AT_MAX_WALKERS * 2u) /* 16 child weapon mount slots */
+#define AT_MAX_PILOT_SLOTS           8u
+#define AT_MAX_WEAPON_SLOTS          (AT_MAX_WALKERS * 4u) /* 32 child weapon mount slots */
 #define AT_MAX_PILOT_CHILDREN        32u
 #define AT_MAX_UNIT_MESH_ENTRIES     16u
 #define AT_MAX_PILOT_HIDE_MESHES     64u
@@ -119,6 +119,7 @@ typedef struct {
     at_pilot_slot slots[AT_MAX_PILOT_SLOTS];
     at_weapon_slot weapon_slots[AT_MAX_WEAPON_SLOTS];
     volatile uint32_t active_mount_count;
+    volatile uint32_t pending_restore_count;
     volatile uint32_t mounts_armed;
     volatile uint32_t camera_step_tid;
     uint32_t lifted_frames;

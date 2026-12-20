@@ -226,15 +226,19 @@ static inline int ChaosCombatRoom(int difficulty, double age, uint32_t free_slot
                                   int hostiles, const int deferred[3])
 {
     int target = ChaosCombatFloor(difficulty);
-    if (!target || !isfinite(age) || age < 60.0 || free_slots <= CHAOS_COMBAT_EM_RESERVE ||
+    if (!target || !isfinite(age) || age < 60.0 ||
+        free_slots <= CHAOS_COMBAT_EM_RESERVE + 1u ||
         hostiles < 0 || !deferred) return 0;
     int64_t missing = target - hostiles;
     for (int f = 0; f < 3; ++f) {
         if (deferred[f] < 0) return 0;
         missing -= deferred[f];
     }
+    if (missing <= 0) return 0;
     int batch = difficulty == 12 ? 16 : 10;
-    return missing <= 0 ? 0 : missing < batch ? (int)missing : batch;
+    uint32_t em_room = free_slots - (CHAOS_COMBAT_EM_RESERVE + 1u);
+    if ((uint32_t)batch > em_room) batch = (int)em_room;
+    return missing < batch ? (int)missing : batch;
 }
 
 /* A small D11 top-up must not replace a full wave due shortly. Keep
