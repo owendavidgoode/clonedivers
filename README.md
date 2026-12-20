@@ -5,7 +5,7 @@
 Choose **Regular**, **Clones** or **Empire** in a separate HellForge installation.
 Play the official online Helldivers 2 game directly through Steam.
 
-[Windows launcher](https://github.com/owendavidgoode/clonedivers/releases/latest/download/Clonedivers.exe) · [Ubuntu/Debian x86-64 package](https://github.com/owendavidgoode/clonedivers/releases/download/linux-v2.5.3/Clonedivers-linux-x64.deb) · [Linux portable](https://github.com/owendavidgoode/clonedivers/releases/download/linux-v2.5.3/Clonedivers-linux-x64.tar.gz)
+[Windows launcher](https://github.com/owendavidgoode/clonedivers/releases/latest/download/Clonedivers.exe) · [Ubuntu/Debian x86-64 package](https://github.com/owendavidgoode/clonedivers/releases/download/linux-v2.5.4/Clonedivers-linux-x64.deb) · [Linux portable](https://github.com/owendavidgoode/clonedivers/releases/download/linux-v2.5.4/Clonedivers-linux-x64.tar.gz)
 
 Current qualification and open limits: [project status](docs/STATUS.md). Source/package checks and single-PC Windows runs do not establish multi-PC co-op reliability, native Linux/Proton gameplay, or every reported engine issue.
 
@@ -24,7 +24,7 @@ Current qualification and open limits: [project status](docs/STATUS.md). Source/
 
 ## Update or Install
 
-This release pairs **Windows 2.5.3** with **Linux Forge 2.5.3** on **HellForge `0.5.0-beta`**, **Clonedivers `2026.12.20-r51`**, **EmpireDivers `2026.12.20-r69`**, and **`build25480438-r27`** (`19` verified archives, ~`8.41 MB`, `22` load-order entries, Squad Match Code `r27-a1bd`). See [Windows 2.5.3 notes](docs/releases/v2.5.3.md), [Linux 2.5.3 notes](docs/releases/linux-v2.5.3.md), and [project status](docs/STATUS.md) for the exact rollout state and remaining limits. Update Windows through the launcher; on Linux install the complete `.deb` or extract the full portable archive.
+This release pairs **Windows 2.5.4** with **Linux Forge 2.5.4** on **HellForge `0.5.0-beta`**, **Clonedivers `2026.12.20-r52`**, **EmpireDivers `2026.12.20-r70`**, and **`build25480438-r28`** (`19` verified archives, ~`8.47 MB`, `22` load-order entries, Squad Match Code `r28-7233`). See [Windows 2.5.4 notes](docs/releases/v2.5.4.md), [Linux 2.5.4 notes](docs/releases/linux-v2.5.4.md), and [project status](docs/STATUS.md) for the exact rollout state and remaining limits. Update Windows through the launcher; on Linux install the complete `.deb` or extract the full portable archive.
 
 New players press **Set up Clonedivers** on Windows or **Set up / update Forge**
 on Linux. Windows checks for at least **70 GB** (`70 GiB`) free on the Forge
@@ -40,21 +40,21 @@ Read [the migration and first-setup guide](docs/FORGE-MIGRATION.md). The launche
 update preserves settings and account data and keeps a verified previous Windows
 executable for rollback. It does not edit live Steam game files or close a running
 game. **Set up selected mode** obtains **19 gameplay downloads** automatically in
-the `build25480438-r27` catalog: **8 required** gameplay/author archives and
-**11 optional** defaults, totaling ~**`8.41 MB`** before appearance assets
-(Squad Match Code `r27-a1bd`). These include **Chaos Invasions `0.5.100`**,
-**Doubled Stratagems `0.2.0`**, **Star Wars Per-Attack Air Wing `0.4.9`**,
-**Heavy SEAF `1.2.0-clonedivers.42`** (with native squad steering), required
+the `build25480438-r28` catalog: **8 required** gameplay/author archives and
+**11 optional** defaults, totaling ~**`8.47 MB`** before appearance assets
+(Squad Match Code `r28-7233`). These include **Chaos Invasions `0.5.101`**,
+**Doubled Stratagems `0.2.1`**, **Star Wars Per-Attack Air Wing `0.4.9`**,
+**Heavy SEAF `1.2.0-clonedivers.43`** (with native squad steering), required
 **Faster Corpse Cleanup `1.0.6-clonedivers.21`**, **VPM Compat `0.2.1-clonedivers.5`**,
-**Empire LEGO Yoda `0.3.3`**, **Star Wars Localization `0.2.23`**, **AT-TE Cockpit HUD `0.1.12`**,
-and **Camera Pullback `0.1.12`**, alongside the preserved author dependencies and
+**Empire LEGO Yoda `0.3.3`**, **Star Wars Localization `0.2.24`**, **AT-TE Cockpit HUD `0.1.12`**,
+and **Camera Pullback `0.1.13`**, **Empire AT-ST Writer `0.2.13`**, **Dedicated Melee Slot `1.5.2-clonedivers.18`**, and **Clean Exit `0.3.5`**, alongside the preserved author dependencies and
 client companions. It verifies their archives and content, imports them
 through Forge, applies preset order/options and then prepares the appearance.
 
 The official bundled mods plus those **19** downloads (enabled optional defaults from
 older catalogs are upgraded automatically while optionals a player disabled or removed
 stay that way) and **1** selected appearance pack form the complete Clones or Empire
-setup. `build25480438-r27` uses **zero `hf-mod.com` URLs**: project-owned and permissive
+setup. `build25480438-r28` uses **zero `hf-mod.com` URLs**: project-owned and permissive
 mirrors and owner-permitted MP-hardened SEAF packages come from pinned GitHub Releases,
 while `Bingus Shared Loader v20` and `Smarter Guard Dogs &
 Sentries 5.2.0` download directly from their authors' GitHub Releases (`All rights
@@ -67,21 +67,21 @@ Every player needs their own Steam-owned HD2, official separate **HellForge
 0.5.0-beta / engine 0.1.58 / SDK 20 / game 25480438**, and permitted matching mods.
 Keep supported isolation and sandbox enabled. Linux requires a dedicated Proton
 prefix and the official namespace setup (`pasta` from `passt` on Ubuntu 24.04+ /
-Debian 13+ or equivalent). Complete Linux packages include the native UI (`2.5.3`)
+Debian 13+ or equivalent). Complete Linux packages include the native UI (`2.5.4`)
 and controller (`0.5.0`); no separate .NET install is needed. ARM64, Steam Deck, and
 Flatpak/Snap Forge are not qualified.
 
 ## Modes, Account, and Gameplay
 
-Regular, Clones and Empire are Forge appearance choices. In **2.5.3** / **2.5.3**,
-both **Clones (`2026.12.20-r51`)** and **Empire (`2026.12.20-r69`)** ship the full
+Regular, Clones and Empire are Forge appearance choices. In **2.5.4** / **2.5.4**,
+both **Clones (`2026.12.20-r52`)** and **Empire (`2026.12.20-r70`)** ship the full
 **5-tier texture matrix** (`Full (Ultra)`, `High (Streamed)`, `1024px (Medium)`,
 `512px (Low / Deck)`, and `256px + Decimated Meshes (Ultra-Potato)` — cutting mission
 Dedicated VRAM by `-51.8%` in historical benchmarks and pack disk up to `-66%`), **3 Enemy Skins** (`All CIS Droids`,
 `Mixed Bots + CIS Droids` default, `Native Automatons`), and **3-way Covenant + Squids**
 (`Mixed Covenant + Squids` default, `All Covenant`, `Native Squids`), plus **Delta Squad** (ON by default)
 in Clones. The Encrypted Death Trooper Voice option was removed in 2.3.0.
-See [v2.5.3 release notes](docs/releases/v2.5.3.md), [linux-v2.5.3 notes](docs/releases/linux-v2.5.3.md),
+See [v2.5.4 release notes](docs/releases/v2.5.4.md), [linux-v2.5.4 notes](docs/releases/linux-v2.5.4.md),
 and [JohnsonMode notes](docs/JOHNSONMODE.md). Every mode supports
 the player's own verified **one-way HD2 → Forge account import**, or the existing
 **Play Now, Sync Later** starter profile. Forge progression
