@@ -1383,6 +1383,8 @@ class Publisher:
         for path in paths:
             path.unlink(missing_ok=True)
         write_patch(main, banks, streams)
+        require(main.stat().st_size <= MAX_PATCH_BYTES,
+                f"Serialized slot {slot} ({role}) MAIN {main.stat().st_size} exceeds {MAX_PATCH_BYTES}")
         self.roles.append(role)
         blobs = self.out / "blobs"
         blobs.mkdir(exist_ok=True)

@@ -1450,6 +1450,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             installed = before.Mods.SingleOrDefault(m => m.Id == HellForgePack.PackId(selection.Mode));
             if (installed == null) return false;
             ValidateModFolder(installed.Folder);
+            var verifySw = System.Diagnostics.Stopwatch.StartNew();
             try
             {
                 await HellForgePack.VerifyForLaunchAsync(installed.Folder, selection, VerifyCachePath(selection), bytes, ct);
@@ -1458,8 +1459,9 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             {
                 return false; // Different options or damaged files need the normal verified import.
             }
+            verifySw.Stop();
             await RequireIdleAsync(ct);
-            if (PackState(before) != PackState(await ModsAsync(ct)))
+            if (verifySw.ElapsedMilliseconds >= 250 && PackState(before) != PackState(await ModsAsync(ct)))
                 throw new InvalidOperationException("The mod selection changed during verification. Try again.");
         }
         if (!before.Mods.Any(m => m.Id == DifficultyId)) throw new InvalidDataException("Finish official HellForge setup to install its bundled difficulty mod.");
@@ -1477,7 +1479,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         var intent = await BeginPackIntentAsync(backup, "regular", ct);
         try
         {
-            await ConfigureAsync(selection, ct);
+            await ConfigureAsync(selection, ct, before, beforeStatus);
             var after = await ModsAsync(ct);
             if (selection == null) RequireRegular(after);
             else
@@ -1511,16 +1513,20 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         }
     }
 
-    async Task ConfigureAsync(HellForgePack.Selection? selection, CancellationToken ct)
+    async Task ConfigureAsync(HellForgePack.Selection? selection, CancellationToken ct,
+        HellForgeMods? preloadedCatalog = null, HellForgeStatus? preloadedStatus = null)
     {
-        var catalog = await ModsAsync(ct);
+        var catalog = preloadedCatalog ?? await ModsAsync(ct);
         var selectedId = selection == null ? null : HellForgePack.PackId(selection.Mode);
         var mode = selection?.Mode ?? "regular";
         var neededCompanions = HellForgePreset.RequiredCompanionsForMode(mode).ToHashSet(StringComparer.Ordinal);
+        bool warmOnly = preloadedCatalog != null;
         foreach (var mod in catalog.Mods.Where(HellForgePack.IsStarWarsOverhaulMod))
         {
+            var wantOn = mod.Id == selectedId;
+            if (warmOnly && mod.Enabled == wantOn) continue;
             await RequireIdleAsync(ct);
-            await commands.RunAsync(["mod-switch", "--id", mod.Id, "--on", mod.Id == selectedId ? "yes" : "no"], ct);
+            await commands.RunAsync(["mod-switch", "--id", mod.Id, "--on", wantOn ? "yes" : "no"], ct);
         }
         foreach (var mod in catalog.Mods.Where(m => HellForgePreset.IsModeCompanion(m.Id)))
         {
@@ -1538,13 +1544,16 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             await commands.RunAsync(["mod-switch", "--id", mod.Id, "--on", wantOn ? "yes" : "no"], ct);
         }
         // The built-in difficulty adds 11 without removing 1–10. Let official setup supply it.
-        if (catalog.Mods.Any(m => m.Id == DifficultyId))
+        if (catalog.Mods.FirstOrDefault(m => m.Id == DifficultyId) is { } diffMod && (!warmOnly || !diffMod.Enabled))
         {
             await RequireIdleAsync(ct);
             await commands.RunAsync(["mod-switch", "--id", DifficultyId, "--on", "yes"], ct);
         }
-        await RequireIdleAsync(ct);
-        await commands.RunAsync(["settings", "--multiplayer", "yes", "--local-playfab", "yes", "--steam-udp", "yes"], ct);
+        if (preloadedStatus is not { Multiplayer: true, LocalBackend: true, SteamUdp: true })
+        {
+            await RequireIdleAsync(ct);
+            await commands.RunAsync(["settings", "--multiplayer", "yes", "--local-playfab", "yes", "--steam-udp", "yes"], ct);
+        }
     }
 
     // Chaos is optional, but enabled managed releases participate in co-op.
