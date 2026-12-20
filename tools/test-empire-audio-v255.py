@@ -63,41 +63,116 @@ class LinkTests(unittest.TestCase):
         self.assertFalse(ns.receipt()["intersection"])
         self.assertEqual(first, reserve().allocate(17, 5))
 
-    def test_cross_bank_planning_canonicalizes_and_forks(self):
-        def raw(w):
-            return fixtures.build_graph_bank([sound(41, 8, w)], {8: w})
-
-        def assign(changes, fixed=False):
+    def test_cross_bank_planning_is_order_independent_without_leaf_forks(self):
+        raw = fixtures.build_graph_bank([fixtures.make_container_node(9, 31, child_ids=(41,)),
+                                         sound(41, 8, self.a, parent_id=31)], {8: self.a})
+        src = SimpleNamespace(emp=None, names={1: "sentry", build.LAS: "wep_laser_cannon"})
+        sources = []
+        for order in ([1, build.LAS], [build.LAS, 1]):
             ns = build.Namespace()
-            ns.observe(raw(self.a), "reference", winning=True, fixed=fixed)
-            plans = {i: build.SfxPlan(Bank(raw(self.a)), {41: w} if w else {})
-                     for i, w in enumerate(changes, 1)}
-            build.assign_sound_ids(ns, plans)
-            src = SimpleNamespace(emp=None, names={k: "example" for k in plans})
+            plans = {}
+            for bid in order:
+                ns.observe(raw, "winning", winning=True, bid=bid)
+                plans[bid] = build.SfxPlan(Bank(raw), {41: self.b if bid == build.LAS else self.a})
+            self.assertFalse(build.assign_sound_ids(src, ns, plans))
             output = {k: Bank(p.render(src, k)[0]) for k, p in plans.items()}
-            tuples = {k: ("W5", b.chunks, b.media, b.graph) for k, b in output.items()}
-            self.assertFalse(build.audit.R.competing_sounds(tuples))
+            self.assertFalse(build.audit.R.competing_nodes(
+                {k: ("W5", b.chunks, b.media, b.graph) for k, b in output.items()}))
+            for k, bank in output.items():
+                verify.structure(plans[k].bank, bank)
+                self.assertEqual(bank.key(41), ns.allocate_shared(41, sha(self.b)))
+                self.assertEqual(bank.wem(41), self.b)
+                self.assertEqual(bank.graph["children_of"][31], [41])
+                sources.append(bank.key(41))
+            self.assertEqual(len(ns.created), 1)
             self.assertTrue(ns.ids.isdisjoint(ns.created))
-            return ns, plans, output
+        self.assertEqual(len(set(sources)), 1)
 
-        ns, plans, result = assign([self.b, self.b])
-        self.assertFalse(plans[1].oid_map)
-        self.assertEqual(result[1].key(41), result[2].key(41))
-        self.assertEqual(result[1].key(41), ns.allocate_shared(41, sha(self.b)))
-        self.assertEqual(result[1].wem(41), self.b)
-        ns, plans, result = assign([self.a, self.b])
-        self.assertEqual(len(ns.renamed), 2)
-        self.assertEqual(len(ns.created), 4)
-        for k, plan in plans.items():
-            verify.structure(plan.bank, result[k], plan.oid_map)
-            child = plan.oid_map[41]
-            self.assertIn(child, ns.renamed)
-            self.assertNotIn(result[k].key(child), ns.renamed)
-        _, plans, _ = assign([self.b, self.b], fixed=True)
-        self.assertTrue(plans[1].oid_map)
-        self.assertEqual(plans[1].oid_map, plans[2].oid_map)
-        _, plans, _ = assign([None, None], fixed=True)
-        self.assertFalse(plans[1].oid_map or plans[1].sources)
+    def test_fixed_owner_wins_with_its_original_cache_word_and_no_new_id(self):
+        def bank(w):
+            return fixtures.build_graph_bank([sound(41, 8, w, cache_id=77)], {8: w})
+        ns = build.Namespace()
+        ns.observe(bank(self.a), "fixed", winning=True, bid=build.FRV)
+        src = SimpleNamespace(emp={build.FRV: bank(self.a)}, names={1: "walker", build.FRV: "vehicle_frv"})
+        plan = build.SfxPlan(Bank(bank(self.b)), {41: self.b})
+        self.assertFalse(build.assign_sound_ids(src, ns, {1: plan}))
+        updated = Bank(plan.render(src, 1)[0])
+        self.assertEqual(updated.media, {8: self.a})
+        self.assertEqual(updated.sounds[41]["cache_id"], 77)
+        self.assertEqual(plan.roles[41], "shared-frv")
+        self.assertFalse(ns.created)
+        with self.assertRaisesRegex(ValueError, "In-place"):
+            verify.check_fresh(plan.bank, updated, ns, 1)
+        self.assertFalse(verify.check_fresh(plan.bank, updated, ns, 1, {41: Bank(bank(self.a))}))
+
+    def test_sync_stops_at_shared_oid_and_retains_external_and_unedited_aliases(self):
+        def raw(oids):
+            return fixtures.build_graph_bank([sound(o, 8, self.a) for o in oids], {8: self.a})
+        ns = build.Namespace()
+        records = {1: raw([41]), 2: raw([41, 42]), 3: raw([42]), 4: raw([41])}
+        for bid, row in records.items():
+            ns.observe(row, "winning", winning=True, bid=bid)
+        ns.external.add(8)
+        src = SimpleNamespace(emp=records, names={1: "wep_test", 2: "foley_player", 3: "tutorial", 4: "obj"})
+        plans = {1: build.SfxPlan(Bank(records[1]), {41: self.b}, {41: "restore"})}
+        self.assertEqual(build.assign_sound_ids(src, ns, plans), [2, 4])
+        self.assertNotIn(3, plans)
+        for bid, plan in plans.items():
+            after = Bank(plan.render(src, bid)[0])
+            self.assertEqual(after.wem(41), self.b)
+            self.assertEqual(after.key(41), plans[1].sources[41])
+            self.assertEqual(after.media[8], self.a)
+            if bid == 2:
+                self.assertEqual(after.graph["payloads"][42], plan.bank.graph["payloads"][42])
+
+    def test_incompatible_node_parameters_stop_canonicalization(self):
+        src = SimpleNamespace(names={1: "a", 2: "b"})
+        plans = {b: build.SfxPlan(Bank(fixtures.build_graph_bank(
+            [sound(41, 8, self.a, parent_id=b)], {8: self.a}))) for b in src.names}
+        with self.assertRaisesRegex(ValueError, "Incompatible"):
+            build.assign_sound_ids(src, build.Namespace(), plans)
+
+    def test_preexisting_node_conflict_cannot_change_or_touch_sfx(self):
+        for kind in (2, 3, 4, 5, 6, 7, 9):
+            with self.subTest(kind=kind):
+                before = {(kind, 17): {1: b"A", 2: b"B"}}
+                proof = verify.compare_conflicts(before, before, set(), set())
+                self.assertEqual(proof["newOrChanged"], 0)
+                self.assertEqual(verify.compare_conflicts(before, {}, {1}, {1})["resolved"][kind], 1)
+                for prior in ({}, {(kind, 17): {1: b"A", 2: b"C"}}):
+                    with self.assertRaisesRegex(ValueError, "New or changed"):
+                        verify.compare_conflicts(prior, before, set(), set())
+                if kind in (2, 5, 6, 9):
+                    with self.assertRaisesRegex(ValueError, "Competing SFX"):
+                        verify.compare_conflicts(before, before, {1}, set())
+
+    def test_partial_layer_requires_native_bytes_and_one_playable_definition(self):
+        def layer(child, played):
+            nodes = [fixtures.make_container_node(9, 10, child_ids=(child,)),
+                     sound(child, 5, self.a, parent_id=10)]
+            if played:
+                nodes.extend((fixtures.make_play_action_node(21, 10), fixtures.make_event_node(22, [21])))
+            return Bank(fixtures.build_graph_bank(nodes, {5: self.a}))
+
+        banks = {1: layer(31, True), 2: layer(32, False)}
+        src = SimpleNamespace(stock={b: bank.raw for b, bank in banks.items()})
+        def parsed():
+            return {b: ("test", None, bank.media, bank.graph) for b, bank in banks.items()}
+
+        conflicts = verify.hirc_conflicts(parsed(), {})
+        native = verify.native_dependencies(src, parsed(), conflicts, {1}, {2})
+        proof = verify.compare_conflicts(conflicts, conflicts, {1}, {2}, native)
+        self.assertEqual(proof["rawSfxConflicts"][9], 1)
+        self.assertEqual(proof["nativePartialContainers"][10]["playedVersions"], 1)
+        banks[2] = layer(32, True)
+        with self.assertRaisesRegex(ValueError, "Competing playable"):
+            verify.native_dependencies(src, parsed(), conflicts, {1}, {2})
+        banks[2] = layer(33, False)
+        changed = verify.hirc_conflicts(parsed(), {})
+        with self.assertRaisesRegex(ValueError, "Non-native"):
+            verify.native_dependencies(src, parsed(), changed, {1}, {2})
+        with self.assertRaisesRegex(ValueError, "Invalid native partial"):
+            verify.compare_conflicts(changed, changed, {1}, {2}, native)
 
     def test_unrelated_sounds_cannot_share_a_new_source(self):
         owners = {"a": {(4, b"node")}, "b": {(4, b"node")}}
@@ -222,6 +297,69 @@ class LinkTests(unittest.TestCase):
                 if mode == 1:
                     with self.assertRaisesRegex(ValueError, "prefetch"):
                         verify.check_link(output, 1, self.a)
+
+    def test_cache_collision_rekeys_both_streams_and_moves_the_actual_prefetch(self):
+        for mode, prefix_key in ((1, 99), (1, 42), (2, None)):
+            with self.subTest(mode=mode, prefix_key=prefix_key):
+                nodes = [sound(10, 42, self.a[:640], mode=mode, cache_id=99, bits=1),
+                         sound(11, 43, self.a[:120], mode=2, cache_id=99)]
+                base = Bank(fixtures.build_graph_bank(nodes, {prefix_key: self.a[:640]} if prefix_key else {}))
+                ns = build.Namespace()
+                ns.observe(base.raw, "base", winning=True, bid=77)
+                src = SimpleNamespace(names={77: "Helldiver_Standard_VO"})
+                replacements = {base.sid(10): self.b, base.sid(11): self.a}
+                moves = build.isolate_caches(src, ns, replacements)[77]
+                self.assertEqual(set(moves), {10, 11})
+                self.assertEqual(len(ns.created), 2)
+                self.assertTrue(ns.created.isdisjoint(ns.ids))
+                after = Bank(base.rebuild({}, replacements, cache_ids=moves))
+                self.assertEqual(after.media, {moves[10]: self.b[:640]} if mode == 1 else {})
+                for o, mid in moves.items():
+                    self.assertEqual(after.sid(o), base.sid(o))
+                    self.assertEqual(after.sounds[o]["cache_id"], mid)
+                    original = base.graph["payloads"][o]
+                    self.assertEqual(after.graph["payloads"][o], original[:9]+struct.pack("<I", mid)+original[13:])
+                    verify.check_link(after, o, replacements[after.sid(o)])
+                readback = build.Namespace()
+                readback.observe(base.raw, "base", winning=True, bid=77)
+                verify.check_fresh(base, after, readback, 77)
+                self.assertEqual(ns.receipt(), readback.receipt())
+                def stack(b):
+                    return {77: ("patch", b.chunks, b.media, b.graph)}
+                streams = {(42, True): sha(self.b), (43, False): sha(self.a)}
+                proof = verify.cache_proof(stack(base), stack(after), streams, readback)
+                self.assertEqual(proof["isolated"], 2)
+                with self.assertRaisesRegex(ValueError, "Conflicting"):
+                    verify.cache_proof(stack(base), stack(base), streams, readback)
+                with self.assertRaisesRegex(ValueError, "cache destination"):
+                    base.rebuild({}, cache_ids={10: 42})
+                with self.assertRaisesRegex(ValueError, "cache destination"):
+                    base.rebuild({}, cache_ids={10: 55, 11: 55})
+
+    def test_cache_groups_span_banks_and_compare_type_plugin_and_full_stream(self):
+        def isolate(mode, plugin, w):
+            ns = build.Namespace()
+            names, media = {1: "us/one", 2: "us/two"}, {}
+            for bid, stype, plg in [(1, 2, rebase.PLUGIN_PCM), (2, mode, plugin)]:
+                node = fixtures.make_sound_node(bid, bid+100, 24, mode=stype, cache_id=88, plugin=plg)
+                raw = fixtures.build_graph_bank([node], {})
+                ns.observe(raw, "base", winning=True, bid=bid)
+                media[Bank(raw).sid(bid)] = w if bid == 2 else self.a
+            emp = SimpleNamespace(get=lambda sid, kind: media[sid])
+            return build.isolate_caches(SimpleNamespace(names=names, emp=emp), ns, {})
+        self.assertFalse(isolate(2, rebase.PLUGIN_PCM, self.a))
+        for item in ((1, rebase.PLUGIN_PCM, self.a), (2, 0x40001, self.a),
+                     (2, rebase.PLUGIN_PCM, self.a[:-1] + bytes([self.a[-1] ^ 1]))):
+            self.assertEqual(isolate(*item).keys(), {1, 2})
+
+    def test_shared_prefetch_keeps_unmoved_alias_and_never_changes_stream_source(self):
+        nodes = [sound(o, o+100, self.a[:640], mode=1, cache_id=70) for o in (1, 2)]
+        base = Bank(fixtures.build_graph_bank(nodes, {70: self.a[:640]}))
+        after = Bank(base.rebuild({}, {base.sid(1): self.b, base.sid(2): self.a}, cache_ids={1: 71}))
+        self.assertEqual(after.media, {70: self.a[:640], 71: self.b[:640]})
+        after.sounds[1]["src_id"] = 72
+        with self.assertRaisesRegex(ValueError, "stream source"):
+            verify.check_fresh(base, after, build.Namespace(), 77)
 
     def test_hierarchy_proof_rejects_changed_parent(self):
         nodes = [sound(31, 5, self.a, parent_id=1), sound(32, 5, self.a)]
@@ -558,6 +696,9 @@ class PackagingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Changed active"):
                 verify.signature_protection(name, before, after, levels)
             self.assertEqual(verify.signature_protection(name, before, before, levels), 1)
+            self.assertEqual(verify.signature_protection(name, before, after, levels, custom=set()), 0)
+            with self.assertRaisesRegex(ValueError, "Changed active"):
+                verify.signature_protection(name, before, after, levels, custom={31})
 
 
 if __name__ == "__main__":

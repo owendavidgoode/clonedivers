@@ -293,23 +293,33 @@ class Bank:
                         f"Changed bus routing or properties on {oid}")
 
     def rebuild(self, edits, streams=None, resolve=None, *, orphan_media=None, relocate=None,
-                drop_orphans=(), split=None, oid_map=None):
-        """Edit whole WEMs, optionally moving isolated embedded sources to unused IDs."""
+                drop_orphans=(), split=None, oid_map=None, retain=(), cache_ids=None):
+        """Move embedded sources or stream caches without changing stream source IDs.
+
+        Retain the original DIDX row when an untouched local or external alias
+        still reads it. Otherwise every owner must participate in a relocation.
+        """
         streams = streams or {}
         relocate = relocate or {}
         split = split or {}
         oid_map = oid_map or {}
+        cache_ids = cache_ids or {}
+        retain = set(retain)
         drop = set(drop_orphans)
         updates = dict(orphan_media or {})
         referenced = {j[k] for j in self.sounds.values() for k in ("src_id", "cache_id")}
         require((updates.keys() | drop) <= self.media.keys() and not drop & updates.keys()
                 and not referenced & (updates.keys() | drop),
                 "Orphan cleanup would affect a referenced media ID")
-        # Several children may deliberately reference one DIDX row. Move all
-        # its owners together, never merge two different rows or split a group.
         moved = {self.key(o): mid for o, mid in relocate.items()}
+        require(retain <= moved.keys(), "Retained row without a relocation")
         extras = dict(split.values())
         destinations = set(relocate.values()) | extras.keys()
+        caches = set(cache_ids.values())
+        require(len(caches) == len(cache_ids) and all(0 < k < 2**32 for k in caches)
+                and caches.isdisjoint(destinations | referenced | self.media.keys())
+                and all(self.sounds[o]["stype"] in (1, 2) and self.sounds[o]["cache_id"]
+                        for o in cache_ids), "Invalid or occupied stream cache destination")
         require(split.keys() <= relocate.keys() and len(extras) == len(split)
                 and {self.key(o) for o in split} <= {self.key(o) for o in relocate.keys() - split.keys()},
                 "Split requires an independently relocated primary owner")
@@ -334,6 +344,15 @@ class Bank:
                     hirc[at+9:at+9+len(payload)] = mapped_payload(self.graph, oid, oid_map)
         for oid, sound in self.sounds.items():
             key = self.key(oid)
+            if oid in cache_ids:
+                # AkBankSourceData.uSourceID determines the archive hash, even
+                # when the prefetch row was originally keyed by that source.
+                struct.pack_into("<I", hirc, sound["offset"] + 18, cache_ids[oid])
+                if sound["stype"] == 1:
+                    extras[cache_ids[oid]] = self.media[key]
+            if key in retain and oid not in relocate:
+                require(oid not in edits and not sound["stype"], "Unexpected retained alias")
+                continue
             if sound["src_id"] in moved or sound["cache_id"] in moved:
                 require(key in moved and relocate.get(oid) == moved[key],
                         f"Unapproved shared media relocation {oid}")
@@ -348,14 +367,22 @@ class Bank:
                 wem = streams[self.sid(oid)]
                 struct.pack_into("<I", hirc, sound["offset"] + 9, rebase.wem_plugin_for_payload(wem))
         chunks[b"HIRC"] = bytes(hirc)
-        if updates or drop:
+        if cache_ids:
+            unmoved = {j[k] for o, j in self.sounds.items() if o not in cache_ids
+                       for k in ("src_id", "cache_id")}
+            drop.update(self.key(o) for o in cache_ids if self.sounds[o]["stype"] == 1
+                        and self.key(o) not in unmoved)
+        if updates or drop or extras:
             table, data = bytearray(), bytearray()
-            for key, wem in (self.media | updates | extras).items():
-                if key in drop:
-                    continue
+            def add(key, wem):
                 data.extend(bytes(-len(data) % 16))
-                table.extend(struct.pack("<III", moved.get(key, key), len(data), len(wem)))
+                table.extend(struct.pack("<III", key, len(data), len(wem)))
                 data.extend(wem)
+            for key, wem in (self.media | updates | extras).items():
+                if key not in drop:
+                    if key in retain:
+                        add(key, self.media[key])
+                    add(moved.get(key, key), wem)
             chunks[b"DIDX"], chunks[b"DATA"] = bytes(table), bytes(data)
         body = b"".join(struct.pack("<4sI", tag, len(raw)) + raw for tag, raw in chunks.items())
         header = bytearray(self.raw[:16])
@@ -368,7 +395,7 @@ class Bank:
 
         if streams:
             raw, changed = rebase.sync_stream_prefetches(audio, raw, prefix)
-            allowed = {self.key(o) for o, j in self.sounds.items()
+            allowed = {cache_ids.get(o, self.key(o)) for o, j in self.sounds.items()
                        if j["stype"] == 1 and self.sid(o) in streams}
             require(set(changed) <= allowed, "Unplanned inherited prefetch edit")
         self.check_graph(Bank(raw), oid_map)

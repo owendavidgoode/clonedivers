@@ -155,6 +155,36 @@ class RoutingCases(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
+    def test_global_node_index_includes_every_container_and_the_complete_sound(self):
+        audio = T.wem(pcm=True)
+
+        def bank(kind, leaf=17, mid=5, wem=audio):
+            nodes = [T.make_container_node(kind, 13, child_ids=(leaf,)),
+                     T.make_sound_node(leaf, mid, len(wem), plugin=T.B.PLUGIN_PCM, parent_id=13)]
+            chunks = T.A.chunks(T.build_graph_bank(nodes, {mid: wem}))
+            return "main", chunks, T.A.media(chunks), T.B.parse_hirc_v154(chunks[b"HIRC"])
+
+        for kind in (5, 6, 7, 9):
+            with self.subTest(kind=kind):
+                original = bank(kind)
+                fork = {1: original, 2: bank(kind, leaf=18)}
+                self.assertFalse(R.competing_sounds(fork))
+                self.assertEqual(R.competing_nodes(fork), {13: [1, 2]})
+                self.assertEqual(R.competing_nodes({1: original, 2: bank(kind, mid=8)}), {17: [1, 2]})
+                changed = bank(kind, wem=audio[:-1]+b"Z")
+                self.assertEqual(R.competing_nodes({1: original, 2: changed}), {17: [1, 2]})
+                self.assertFalse(R.competing_nodes({1: bank(kind, mid=88), 2: bank(kind, mid=88)}))
+        self.assertEqual(R.competing_nodes({1: bank(5), 2: bank(9)}), {13: [1, 2]})
+
+    def test_node_conflicts_compare_complete_streams_not_prefixes(self):
+        node = T.make_sound_node(12, 98, 8, plugin=T.B.PLUGIN_PCM, mode=1, cache_id=9)
+        chunks = T.A.chunks(T.build_graph_bank([node], {9: b"prefetch"}))
+        graph = T.B.parse_hirc_v154(chunks[b"HIRC"])
+        banks = {1: ("A", {}, {9: b"prefetch"}, graph), 2: ("B", {}, {9: b"another!"}, graph)}
+        self.assertFalse(R.competing_nodes(banks, streams={(98, False): "full"}))
+        with self.assertRaises(KeyError):
+            R.competing_nodes(banks, streams={})
+
     def test_sound_definition_is_global_and_separate_from_action_gate(self):
         def bank(wem, *, mid=5, cache=5, plugin=T.B.PLUGIN_PCM, parent=0, mode=0):
             node = T.make_sound_node(17, mid, len(wem), cache_id=cache, plugin=plugin,

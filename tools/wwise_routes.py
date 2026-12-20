@@ -42,11 +42,13 @@ def competing_hirc(banks, stock=None):
     return conflicts
 
 
-def competing_sounds(banks: dict, *, streams: dict | None = None) -> dict[int, list[int]]:
-    """Compare kind-2 definitions in the same winning-bank tuples as competing_hirc.
+def competing_nodes(banks: dict, *, streams: dict | None = None,
+                    sounds_only: bool = False, with_definitions: bool = False) -> dict:
+    """Compare the global audio-node index by OID, including cross-kind aliases.
 
     Streams are globally resolved by (source, localized). When supplied, their
     values are the complete winning WEM digests, never the prefetch digest.
+    Keep the full definitions for byte-wise comparisons against an older stack.
     """
     definitions = defaultdict(dict)
     external = defaultdict(set)
@@ -60,6 +62,10 @@ def competing_sounds(banks: dict, *, streams: dict | None = None) -> dict[int, l
             for mid in media.keys() & external.keys():
                 external[mid].add(hashlib.sha256(media[mid]).hexdigest())
     for bid, (_, _, media, graph) in banks.items():
+        if not sounds_only:
+            for oid, kind in graph["kinds"].items():
+                if kind in (5, 6, 7, 9):
+                    definitions[oid][bid] = (kind, graph["payloads"][oid])
         for oid, s in graph["sounds_by_oid"].items():
             src, cache = s["src_id"], s["cache_id"]
             recording = None
@@ -76,8 +82,14 @@ def competing_sounds(banks: dict, *, streams: dict | None = None) -> dict[int, l
                         recording = next(iter(owners)) if len(owners) == 1 else tuple(sorted(owners))
             definitions[oid][bid] = (s["plugin"], s["stype"], src, cache, s["mem_size"],
                                      recording, graph["payloads"][oid])
-    return {oid: sorted(owners) for oid, owners in sorted(definitions.items())
+    return {oid: owners if with_definitions else sorted(owners)
+            for oid, owners in sorted(definitions.items())
             if len(set(owners.values())) > 1}
+
+
+def competing_sounds(banks: dict, *, streams: dict | None = None) -> dict[int, list[int]]:
+    """Compare just the kind-2 definitions in the winning banks."""
+    return competing_nodes(banks, streams=streams, sounds_only=True)
 
 
 def bus_route(graph, oid):
