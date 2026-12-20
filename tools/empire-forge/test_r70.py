@@ -206,6 +206,38 @@ class Readback(unittest.TestCase):
             for name in A.units(census_rows["kits"][k]):
                 self.assertNotIn((name, A.UNIT), self.delta)
 
+    def test_potato_protected_gpu_recovery(self):
+        pins = verify.pins
+        with pins.at_tier("potato256") as tier:
+            for patch in ("1041", "1044"):
+                name = verify.PACK + patch
+                main = tier.locate(name)
+                gpu = name + ".gpu_resources"
+                path = tier.scratch / gpu
+                if not path.exists():
+                    path = tier.potato_gpu(name, main)
+                self.assertEqual(V.digest(path), tier.rows[gpu]["sha256"])
+                self.assertNotIn(gpu, tier.missing)
+            model = 0x643DD1548BBA9C13, A.UNIT
+            source = V.archive(A.EMPIRE / (verify.PACK + "1041"))[model].parts()
+            reduced = tier.pack[model].parts()[2]
+            self.assertEqual(pins.compact_lego(source, reduced), reduced)
+            with self.assertRaisesRegex(ValueError, "Compact LEGO layout"):
+                pins.compact_lego(source, reduced[:-1])
+
+    def test_potato_relay_matches_existing_pins(self):
+        pins = verify.pins
+        source = V.archive(A.EMPIRE / pins.SHELL_ARCHIVE)
+        self.assertEqual(source.keys(), pins.R65_LOW_PINS.keys())
+        for key, ref in source.items():
+            original = ref.parts()
+            main, stream, gpu = pins.relay_shell(key, original)
+            self.assertEqual(P.sha(main), pins.R65_LOW_PINS[key])
+            self.assertEqual((stream, gpu), original[1:])
+            damaged = bytes([original[0][0] ^ 1]) + original[0][1:]
+            with self.assertRaisesRegex(ValueError, "Relay shell payload"):
+                pins.relay_shell(key, (damaged, *original[1:]))
+
 
 def receipt():
     """Run the offline repository checks in scratch and retain the exact passing test names."""

@@ -180,8 +180,19 @@ def catalog(records, cli_sha):
     entries = {r["path"]: r for r in records}
     require(len(entries) == 2 * len(finish.PROFILES), "Missing or duplicate zip")
     included = [*evidence, DIST / "mod-hashes.json", DIST / "SHA256SUMS"]
+    source = verify.PROOF / "source-commit.json"
+    commit = None
+    if source.is_file():
+        receipt = P.read(source)
+        require(receipt["base"] == build.BASE, "Wrong parent for the staged source")
+        for filename, digest in receipt["sourceLF"].items():
+            data = (A.TOOLS.parent / filename).read_bytes().replace(b"\r\n", b"\n")
+            require(P.sha(data) == digest, f"Changed source after commit {filename}")
+        for field in ("bundle", "mailPatch"):
+            require(info(A.STAGE / receipt[field]["path"]) == receipt[field], f"Changed {field}")
+        commit = receipt["portableCommit"]
     report = dict(game="25480438", release="2.5.4", target="2026.12.20-r70",
-                  source="2026.12.20-r69", revision=build.BASE, catalogSHA256=V.digest(A.CATALOG),
+                  source="2026.12.20-r69", revision=build.BASE, toolCommit=commit, catalogSHA256=V.digest(A.CATALOG),
                   engine="0.1.58", hellforge="0.5.0-beta", sdk=20, checkTier="static checks only",
                   cliSha256=cli_sha, packages=records, receipts=[info(p) for p in included],
                   crops=[info(p) for p in crops], validation=summary,
@@ -196,7 +207,7 @@ def catalog(records, cli_sha):
                       "Clip 55a8d3252bb34dde holds additive local Y. Test the bridge and scripted motion live.",
                       "Transition 201155f77ac54eba retains its 0.67 s rise and absolute endpoint.",
                       "Header and frame index checks do not attribute the Bink crash or prove frame decoding.",
-                      "Some unrelated Potato r69 base payloads were missing. All r70 payloads and active pins were read.",
+                      "See missingBase per tier for absent r69 Droid payloads. All r70 bytes and protected assets were read.",
                       "The CLI reports raw, unsigned test packages. No game, online or release verification was run."])
     A.save(A.STAGE / "visual-manifest.json", report)
 

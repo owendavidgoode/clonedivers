@@ -3,12 +3,14 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+import struct
 from uuid import uuid4
 
 import r70_assets as A
 import r70_finish as F
 import r70_roster as O
-from r70_assets import MAT, TEX, UNIT, P, V, garments, require
+from r70_assets import MAT, TEX, UNIT, P, V, garments, require, table, u
+from imperial_pack import groups
 from stage_and_verify_r55 import parse_tie_pins
 from audit_pack_audio_content import R65_LOW_MAIN, R65_LOW_PINS, SHELL_ARCHIVE
 
@@ -37,8 +39,14 @@ def rebuild(ref: Path, target: Path, profile: str, rows: dict) -> None:
     with ref.open("rb") as source:
         header = source.read(72)
     converted = V.archive(ref)
+    shell = ref.name == SHELL_ARCHIVE and profile == "potato256"
+    if shell:
+        require((rows[ref.name]["size"], rows[ref.name]["sha256"]) == R65_LOW_MAIN and
+                converted.keys() == R65_LOW_PINS.keys(), "Unexpected relay shell")
     for key, value in converted.items():
-        if key[1] == TEX:
+        if shell:
+            converted[key] = P.Generated(relay_shell(key, value.parts()))
+        elif key[1] == TEX:
             parts = value.parts()
             if V.check(parts)["layers"] == 1:
                 converted[key] = P.Generated(F.tier(parts, profile))
@@ -48,6 +56,76 @@ def rebuild(ref: Path, target: Path, profile: str, rows: dict) -> None:
         require(V.digest(path) == rows[path.name]["sha256"], f"Rebuild mismatch {path}")
 
 
+def relay_shell(key: A.Key, parts: tuple):
+    """Recreate r65's two low-tier texture aliases and sorted package dependencies."""
+    raw, stream, gpu = parts
+    aliases = {0xC7EAB4E6F8545F4C: 0x01B69618B141C700, 0x371EF38CF24B6CC2: 0x5B1A898B6F24EA19}
+    if key[1] == MAT:
+        for old, new in aliases.items():
+            raw = raw.replace(struct.pack("<Q", old), struct.pack("<Q", new))
+    elif key[1] == 0xAD9C6D9ED1E5E77A:
+        entries = list(struct.iter_unpack("<QQ", raw[16:])) + [(TEX, n) for n in aliases.values()]
+        raw = (raw[:8] + struct.pack("<I", len(entries)) + raw[12:16] +
+               b"".join(struct.pack("<QQ", *entry) for entry in sorted(entries)))
+    require(P.sha(raw) == R65_LOW_PINS[key], "Relay shell payload mismatch")
+    return raw, stream, gpu
+
+
+def potato_donor(name: str, catalog: Path, option: str | None = None):
+    """Read a different selection's original triplet, checking all three catalog hashes."""
+    rows = {r["name"]: r for r in P.read(catalog)["pack"]["files"]
+            if r.get("option") == option and "potato256" in r.get("textureProfiles", ["potato256"])}
+    paths = []
+    for suffix in P.SUFFIXES:
+        row = rows[name + suffix]
+        path = A.BLOBS / row["sha256"]
+        require(path.stat().st_size == row["size"] and V.digest(path) == row["sha256"], path)
+        paths.append(path)
+    return {r[:2]: P.Resource(paths[0], r, tuple(paths)) for r in P.directory(paths[0])}
+
+
+def compact_lego(large: tuple, reduced: bytes) -> bytes:
+    """Reuse only the shared rendered LODs. The helper vertex and boxes belong to the target."""
+    raw, _, gpu = large
+    layouts = table(raw, 92)
+    helper, = groups(raw, table(raw, 100)[2])
+    require(len(layouts) == 6 and u(raw, layouts[0] + 356) == 56 and helper[4] == 0,
+            "Unexpected empty LEGO helper")
+    vertex = 56 * helper[1]
+    start, finish = (u(raw, layouts[i] + 416) for i in (1, 3))
+    require(finish - start == 1216 and len(reduced) == 485078, "Compact LEGO layout changed")
+    return gpu[vertex:vertex + 56] + bytes(8) + gpu[start:finish] + reduced[1280:]
+
+
+def lego_gpu(name: str):
+    # Both factions use the same rendered mesh in these four selectors. Prove
+    # equality before borrowing its Potato LODs. Never write either donor.
+    source = "9ba626afa44a3aa3.patch_37"
+    clones = V.archive(A.CLONES / source)
+    low = potato_donor(source, A.CATALOG.parent / "hellforge-clones-r51.json")
+    model = 0x39C1C13436C0E208, UNIT
+    reduced = low[model].parts()[2]
+    require(compact_lego(clones[model].parts(), reduced) == reduced, "LEGO donor round trip")
+
+    def visible(parts):
+        raw, _, gpu = parts
+        return gpu[u(raw, table(raw, 92)[3] + 416):]
+
+    reference = visible(clones[model].parts())
+    result = {}
+    for key, ref in V.archive(A.EMPIRE / name).items():
+        if not ref.row[9]:
+            continue
+        parts = ref.parts()
+        if key[1] == TEX:
+            result[key] = F.tier(parts, "potato256")[2]
+        elif key[1] == UNIT and len(table(parts[0], 92)) == 6 and visible(parts) == reference:
+            result[key] = compact_lego(parts, reduced)
+        else:
+            result[key] = parts[2]
+    return result
+
+
 class Tier:
     """Load actual r69 providers in patch order, keeping missing unrelated blobs explicit."""
     def __init__(self, profile: str, scratch: Path):
@@ -55,6 +133,7 @@ class Tier:
         self.scratch = scratch
         self.pack = {}
         self.missing = []
+        self.files = {}
         self.rebuilt = []
         self.providers = {}
         self.rows = selected(profile)
@@ -99,6 +178,27 @@ class Tier:
         self.rebuilt.append(key)
         return target
 
+    def potato_gpu(self, name: str, main: Path) -> Path:
+        key = name + ".gpu_resources"
+        if name.endswith("_1041"):
+            parts = lego_gpu(name)
+        else:
+            parts = {k: r.parts()[2] for k, r in potato_donor(name, A.CATALOG, "droids").items()}
+        target = self.scratch / key
+        with target.open("xb") as out:
+            for row in P.directory(main):
+                if row[9]:
+                    payload = parts[row[:2]]
+                    require(len(payload) == row[9] and out.tell() <= row[4], "Potato GPU span")
+                    out.seek(row[4])
+                    out.write(payload)
+            tail = self.rows[key]["size"] - out.tell()
+            require(0 <= tail < 64, "Potato GPU padding")
+            out.write(bytes(tail))
+        require(V.digest(target) == self.rows[key]["sha256"], f"Potato GPU mismatch {name}")
+        self.rebuilt.append(key)
+        return target
+
     def load(self):
         for name in sorted(self.rows):
             if not P.MAIN.fullmatch(name):
@@ -108,23 +208,39 @@ class Tier:
             if self.profile == "potato256" and not files[1] and files[0] and self.rows[names[1]]["size"]:
                 require(V.digest(files[0]) == self.rows[name]["sha256"], name)
                 files[1] = self.stream(name, files[0])
+            if (self.profile == "potato256" and files[0] and not files[2] and
+                    name.endswith((".patch_1041", ".patch_1044"))):
+                require(V.digest(files[0]) == self.rows[name]["sha256"], name)
+                files[2] = self.potato_gpu(name, files[0])
             if any(p is None and self.rows[n]["size"] for n, p in zip(names, files)):
-                if self.profile != "potato256" or name.endswith(".patch_1049"):
+                if self.profile != "potato256" or name.endswith(".patch_1049") or name == SHELL_ARCHIVE:
                     target = self.scratch / name
                     rebuild(A.EMPIRE / name, target, self.profile, self.rows)
                     self.rebuilt.append(name)
                     files = [self.scratch / n for n in names]
                 else:
                     self.missing.extend(n for n, p in zip(names, files) if not p and self.rows[n]["size"])
-            if not files[0]:
-                row = self.rows[name]
-                require(name == SHELL_ARCHIVE and self.profile == "potato256" and
-                        (row["size"], row["sha256"]) == R65_LOW_MAIN, "Unknown missing shell archive")
-                continue
-            require(V.digest(files[0]) == self.rows[name]["sha256"], name)
+            require(files[0] and V.digest(files[0]) == self.rows[name]["sha256"], name)
+            self.files.update((n, p) for n, p in zip(names, files) if p is not None)
             for entry in P.directory(files[0]):
                 self.pack[entry[:2]] = P.Resource(files[0], entry, tuple(files))
                 self.providers[entry[:2]] = name
+        require(all(n.endswith((".patch_1045.gpu_resources", ".patch_1047.gpu_resources"))
+                    for n in self.missing), f"Unavailable base files {self.missing}")
+
+    def verify_sources(self) -> dict:
+        """All available source bytes, including the companion files for protected gear."""
+        verified = {}
+        for name, row in self.rows.items():
+            if name in self.missing:
+                continue
+            digest = row["sha256"]
+            if not row["size"]:
+                require(digest == P.sha(b""), name)
+            elif not P.MAIN.fullmatch(name):  # Main files passed this check before parsing.
+                require(V.digest(self.files[name]) == digest, f"r69 source mismatch {name}")
+            verified[name] = digest
+        return verified
 
     def locate(self, name: str) -> Path | None:
         row = self.rows[name]
@@ -163,7 +279,23 @@ def label(key: A.Key) -> str:
     return "%016x.%016x" % key
 
 
-def audit(tier: Tier, delta: A.Archive, kits: dict, clones: A.Archive) -> dict:
+def protected_bytes(tier: Tier, frozen: set, native: A.Native):
+    """Verify the original files supplying the untouched kits, including all their GPU parts."""
+    sources, hashes = tier.verify_sources(), {}
+    for key in sorted(frozen):
+        if key in tier.pack:
+            ref = tier.pack[key]
+            source = tier.providers[key]
+            require(all(source + suffix in sources for suffix in P.SUFFIXES), f"Protected source {source}")
+            parts = ref.parts()
+        else:
+            source = "native"
+            parts = native.parts(key)
+        hashes[label(key)] = dict(source=source, **{k: P.sha(v) for k, v in zip(PARTS, parts) if v})
+    return dict(verifiedBaseFiles=sources, resources=hashes)
+
+
+def audit(tier: Tier, delta: A.Archive, kits: dict, clones: A.Archive, native: A.Native) -> dict:
     current = parse_tie_pins(TIE / "repaired_streamed_assets.h")
     legacy = {row[:3] for row in parse_tie_pins(TIE / "assets.h")}
     require(len(legacy) == 135 and len(current) == 174 and legacy <= {r[:3] for r in current},
@@ -226,15 +358,11 @@ def audit(tier: Tier, delta: A.Archive, kits: dict, clones: A.Archive) -> dict:
             if (mat, MAT) in tier.pack:
                 frozen.update((tex, TEX) for _, tex in V.textures(V.cpu(tier.pack[mat, MAT])))
     require(not frozen.intersection(delta), "Replaced a frozen kit or its dependency")
-    known = frozen | {(n, t) for n, t, _, _ in current} | {(int(n, 16), UNIT) for n in camera}
-    for file in tier.missing:
-        if P.MAIN.fullmatch(file):
-            require(file == SHELL_ARCHIVE and not R65_LOW_PINS.keys() & (known | set(delta)),
-                    "Missing relay shell could mask a pinned or generated resource")
     require(registry == 139, "Missing aircraft or built-in Yoda pins")
     return dict(profile=tier.profile, registry139=dict(matched=registry, tieIdentities=len(legacy),
                 builtInTorsoPairs=sum(t["builtIn"] for t in torsos),
                 note="Original TIE part identities checked with the active repaired header's per-tier SHA-256."),
                 activeTieParts=aircraft, torsoPairs=torsos, compactRigs=rigs,
                 protectedKits=sorted(keep), excludedDependencies=sorted(map(label, frozen)),
+                protectedBytes=protected_bytes(tier, frozen, native),
                 byteExactRebuilds=tier.rebuilt, unavailableBaseFiles=tier.missing)

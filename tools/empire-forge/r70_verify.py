@@ -264,7 +264,7 @@ def verify_profile(tier, master, stock, kits, clones, edits, native, poses):
     anim, stream, gpu = delta[idle].parts()
     require(not gpu and not stream, "Altered animation layout")
     motion.check(native.parts(idle)[0], anim)
-    preserve = pins.audit(tier, delta, kits, clones)
+    preserve = pins.audit(tier, delta, kits, clones, native)
     units, materials = {}, set()
     for key, ref in delta.items():
         n, kind = key
