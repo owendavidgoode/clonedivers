@@ -158,6 +158,12 @@ static void TestCombatPacing102(void)
     clock_state.age=470;
     D12SampleFront(game,2,p,1);
     CHECK(ChaosDeferCarrierProbe(game,0) && ChaosDeferCarrierProbe(game,1));
+    clock_state.next=482;
+    CHECK(!ChaosDispatchDiegeticPlatoonCore(game,dir,0,12,8,NULL,0,p,&avatar,1,NULL,NULL,1,1));
+    CHECK(clock_state.next==472);
+    clock_state.next=482;
+    CHECK(!ChaosDispatchDiegeticPlatoonCore(game,dir,0,12,8,NULL,0,p,&avatar,1,NULL,NULL,1,0));
+    CHECK(clock_state.next==482);
     clock_state.age=471;
     CHECK(ChaosDeferCarrierProbe(game,0) && !ChaosDeferCarrierProbe(game,1));
     clock_state.age=472;

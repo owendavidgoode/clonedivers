@@ -5648,7 +5648,13 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
 
     /* ---- Factions 0 & 1: BOTS & SQUIDS -> Dropships/Warp Ships + Touchdown Escort + Outpost ---- */
     const int pace_carrier = owned_scope && cw_d12 && ChaosFrontCurrent(12);
-    if (pace_carrier && !native_variety && ChaosDeferCarrierProbe(gbase, faction)) return 0;
+    if (pace_carrier && !native_variety && ChaosDeferCarrierProbe(gbase, faction)) {
+        if (is_wave_timer && isfinite(clock_state.age)) {
+            double retry_at = clock_state.age + 2.0;
+            if (clock_state.next > retry_at) clock_state.next = retry_at;
+        }
+        return 0;
+    }
     const uint32_t automatic_epoch = cw_d12 && d12_scope && !native_variety &&
                                      !explicit_rows && !is_wave_timer && allow_anchor_adjust &&
                                      !in_anchor && !in_target && living_players == 1 && director

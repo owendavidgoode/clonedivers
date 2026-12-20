@@ -661,8 +661,13 @@ static void timer(void){
         .difficulty=w.c.d,.total_live=sum(w.owned)+w.pending,.mission_spawned=w.arrived+w.pending};
     for(int i=0;i<3;i++)ev.live[i]=w.owned[i]+w.booked[i];
     const char* why=ChaosRefuseEx(&config,&ev,f,f==w.c.native);
+    if(why && f==w.c.native){
+        if(w.c.d==12 || (w.c.d==11 && w.t<60))return;
+        f=ChaosChooseForeignRotated(&config,w.c.native,w.c.d,w.last,draw(26,clock_state.attempts));
+        why=ChaosRefuse(&config,&ev,f);
+    }
     if(why){
-        if(w.c.d==12 || strcmp(why,"population_cap"))return;
+        if(w.c.d==12 || f==w.c.native || strcmp(why,"population_cap"))return;
         f=3-w.c.native-f;
         if(ChaosRefuse(&config,&ev,f))return;
     }
@@ -738,11 +743,27 @@ static void sample(void){
         if(used>m->peak_em)m->peak_em=used;
         if(commit>w.cap || w.cap>MC_CAP || used+CHAOS_COMBAT_EM_RESERVE>3150)++cap_violations;
         CHECK(!cap_violations && used+CHAOS_COMBAT_EM_RESERVE<=3150);
-        int windows=(int)ChaosActiveGlobalCargoCalls();
-        int seats=(int)(g_d12_cargo_troops[0]+g_d12_cargo_troops[1]);
+        int windows, seats;
+        if(w.solo12){
+            windows=(int)ChaosActiveGlobalCargoCalls();
+            seats=(int)(g_d12_cargo_troops[0]+g_d12_cargo_troops[1]);
+            CHECK(windows<=CHAOS_D12_MAX_GLOBAL_CARGO_SHIPS && seats<=18);
+        }else{
+            windows=(int)ChaosActiveFlightShipsGlobal(game);
+            seats=0;
+            for(int z=0;z<SHIPS;z++){
+                if(g_drop_zones[z].id && w.flights[z].n>0 && !w.flights[z].lost)
+                    seats+=w.flights[z].mounted;
+            }
+            int max_hulls=w.c.d==12?(int)CHAOS_D12_MAX_GLOBAL_CARGO_SHIPS:SHIPS;
+            CHECK(windows<=max_hulls && seats<=SHIPS*12);
+            for(int f=0;f<2;f++){
+                int fhulls=(int)ChaosActiveFlightShipsForFaction(game,f);
+                CHECK(fhulls<=(w.c.d==12?2:SHIPS));
+            }
+        }
         if(windows>m->window_peak)m->window_peak=windows;
         if(seats>m->cargo_peak)m->cargo_peak=seats;
-        CHECK(windows<=CHAOS_D12_MAX_GLOBAL_CARGO_SHIPS && seats<=18);
         for(int f=0;f<2;f++)CHECK(g_d12_cargo_calls[f]<=2 && g_d12_cargo_troops[f]<=12);
         if(w.t>=60){
             int local=sum(w.active),under=local<ChaosCombatFloor(w.c.d);
@@ -1025,12 +1046,12 @@ static int monte_carlo(const char *path){
         Measures tiers[3];
         for(c.d=10;c.d<=12;c.d++){
             if(total)fputs(",\n",out);
-            tiers[c.d-10]=mc_cell(out,c,90,51001);
+            tiers[c.d-10]=mc_cell(out,c,90,51001+comparisons*1000);
             total+=tiers[c.d-10].runs;
         }
         c.d=12;c.duration=2400;
         fputs(",\n",out);
-        Measures stress=mc_cell(out,c,10,61001);
+        Measures stress=mc_cell(out,c,10,161001+comparisons*1000);
         total+=stress.runs;
         printf("%s %d/%d/%d",biome->name,pack,f,p);
         for(int k=0;k<3;k++){

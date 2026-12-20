@@ -281,11 +281,13 @@ def telemetry(path: Path, planet: str) -> Json:
     def sensors(rows: list[Record]) -> Json:
         return {k: stats(int(x[k]) for x in rows if k in x) for k in ("walking_ai", "em_free")}
 
+    sha256 = hashlib.sha256(raw).hexdigest()
+    derived_players = max((int(x["living_players"]) for x in all_rows if "living_players" in x), default=1)
     return dict(
         session_id=path.parents[1].name, planet=planet, native_faction=FACTIONS[native],
         version=tags["INIT"][0]["version"], live_diff=int(gate["live_diff"]),
-        director_tech=int(tags["MISSION_CONTEXT"][0]["difficulty"]), players=1,
-        path=str(path), bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest(),
+        director_tech=int(tags["MISSION_CONTEXT"][0]["difficulty"]), players=derived_players,
+        path=str(path), bytes=len(raw), sha256=sha256,
         encoding="UTF-8", unexpected_controls=0, lines=len(lines),
         first_utc=lines[0][:12], last_utc=lines[-1][:12], landing_utc=landing["_utc"],
         log_span_s=round(second(lines[-1][:12]) - second(lines[0][:12]), 3),
@@ -325,19 +327,28 @@ def read_model(path: Path, seed_offset: int = 0) -> tuple[Json, Cells]:
     names = raw["columns"].split()
     require(len(names) == len(set(names)), "Duplicate episode fields")
     cells: Cells = {}
+    group_indices: dict[Group, int] = {}
     for c in raw.pop("cells"):
         key = (c["biome"], c["pack"], c["native"], c["players"], c["difficulty"], c["seconds"])
         require(key not in cells, f"Duplicate cell {key}")
+        gkey: Group = (c["biome"], c["pack"], c["native"], c["players"])
+        gidx = group_indices.setdefault(gkey, len(group_indices))
         rows = [dict(zip(names, r, strict=True)) for r in c["episodes"]]
-        start, count = (51001, 90) if c["seconds"] == 900 else (61001, 10)
-        start += seed_offset
+        start, count = (51001, 90) if c["seconds"] == 900 else (161001, 10)
+        start += gidx * 1000 + seed_offset
         require([r["seed"] for r in rows] == list(range(start, start + count)), f"Wrong seeds in {key}")
+        max_hulls = 3 if c["difficulty"] == 12 else 16
+        max_seats = 18 if c["difficulty"] == 12 else 96
         for i, r in enumerate(rows):
             expected_split = c["players"] == 4 and (c["biome"] == "urban" or i % 2)
             require(r["split"] == expected_split, f"Unpaired squad split in {key}")
             require(0 <= r["peak_walk"] <= r["peak_commit"] <= r["cap"] <= 546 and
-                    r["peak_em"] <= 750 and r["window_peak"] <= 3 and r["cargo_peak"] <= 18,
+                    r["peak_em"] <= 750 and 0 <= r["window_peak"] <= max_hulls and
+                    0 <= r["cargo_peak"] <= max_seats,
                     f"Capacity exceeded in {key} seed {r['seed']}")
+            if r["hulls"] > r["lost_hulls"]:
+                require(r["window_peak"] >= 1 and r["cargo_peak"] >= 1,
+                        f"Missing active carrier peak in {key} seed {r['seed']}")
             require(r["demands"] == r["probe_holds"] + r["hull_attempts"] and
                     r["hull_blocks"] + r["cooldowns"] <= r["hull_attempts"], "Carrier count mismatch")
             for field, prefix in (("local_sum", "local"), ("live_sum", "live"), ("arrived", "arrivals")):
@@ -351,7 +362,9 @@ def read_model(path: Path, seed_offset: int = 0) -> tuple[Json, Cells]:
                 f"Histogram mismatch in {key}")
         c["episodes"] = rows
         cells[key] = c
-    require(len(cells) == 192 and raw["cap_violations"] == 0 and raw["total_runs"] == 13440 and
+    unique_seed_roots = len({r["seed"] for c in cells.values() for r in c["episodes"]})
+    require(len(cells) == 192 and len(group_indices) == 48 and unique_seed_roots == 4800 and
+            raw["cap_violations"] == 0 and raw["total_runs"] == 13440 and
             raw["monotonic_cells_passed"] == raw["monotonic_cells_total"] == 48,
             "Missing C checks or incomplete simulation")
     raw["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -579,24 +592,36 @@ def make_report(args: argparse.Namespace) -> Json:
     empire = telemetry(args.empire, "Overgoe Prime")
     clones = telemetry(args.clones, "Fury-I")
     require(empire["native_faction"] == "Bugs" and clones["native_faction"] == "Bots", "Swapped logs")
+    require(empire["session_id"] == "5a4dc525766c4561a81de66138863db9" and
+            clones["session_id"] == "63f0ab15ef0844eeb75481545c479b6c",
+            "Telemetry findings are pinned to the two v255 D12 reference sessions")
+    cb = clones["births"]
+    sb_e = empire["CHAOS_COMBAT_FLOOR"]["sub_batch"]
+    sb_c = clones["CHAOS_COMBAT_FLOOR"]["sub_batch"]
+    small_offers = sb_e["offers"] + sb_c["offers"]
+    small_refusals = sb_e["refusals"] + sb_c["refusals"]
+    small_accepts = sb_e["accepts"] + sb_c["accepts"]
+    small_tried_none = sb_e["tried_none"] + sb_c["tried_none"]
     result = {
         "mod": "clonedivers.chaos-invasions", "version": raw["version"],
         "verification_tier": "static checks only", "total_runs": raw["total_runs"],
+        "unique_seed_roots": 4800,
         "paired_900s_runs": 12960, "endurance_2400s_runs": 480, "distinct_cells": 144,
         "monotonic_cells_passed": raw["monotonic_cells_passed"],
         "monotonic_cells_total": raw["monotonic_cells_total"],
         "cap_violations": raw["cap_violations"], "C_checks": raw["checks"], "simulation_sha256": raw["sha256"],
         "real_d12_telemetry": {"Empire r70": empire, "Clones r52": clones},
         "findings": [
-            "Fury-I had 22 Bot, 77 Squid and 633 Bug journal births. At 05:41:54.033 the floor "
-            "accepted 16 more Bugs alongside 14 Bots, 17 Squids and 74 Bugs with 11 Bot promises. "
-            "The extra native Bot ship is held for crash safety. Busy Squids left the zero-hull portal "
-            "as the last lane. The old local override could exceed ordinary foreign room.",
+            f"Fury-I had {cb['Bots']} Bot, {cb['Squids']} Squid and {cb['Bugs']} Bug journal births. "
+            "At 05:41:54.033 the floor accepted 16 more Bugs alongside 14 Bots, 17 Squids and 74 Bugs "
+            "with 11 Bot promises. The extra native Bot ship is held for crash safety. Busy Squids left "
+            "the zero-hull portal as the last lane. The old local override could exceed ordinary foreign room.",
             "Empire transport batch 11 counted 3,098 Bot and 43 Squid hull exclusions over 30.04 s. "
             "The counters measure probes, not 3,141 lost ships. Neither session recorded a measured "
             "transport capacity denial. An unload estimate or a despawn cannot retire unseen cargo.",
-            "The logs include 40 positive offers below eight, 38 refusals and two successful Squid "
-            "offers. Eleven small rows tried no lane. Waiting also delays those two viable small top-ups.",
+            f"The two logs include {small_offers} positive offers below eight ({small_refusals} refusals and "
+            f"{small_accepts} successful Squid offers). {small_tried_none} small rows tried no lane. "
+            "Waiting also delays those viable small top-ups.",
             "The floor is a target. A constrained front may stay below it when the only available "
             "source would deepen an imbalance. Deaths can raise the observed share after admission."
         ],
@@ -630,10 +655,11 @@ def make_report(args: argparse.Namespace) -> Json:
                              "build/population_d10_d12_scale.exe --monte-carlo <raw.json>",
                              "python tests/monte_carlo_report.py --simulation <raw.json> --empire <r70.log> "
                              "--clones <r52.log> --output <report.json>"],
-            "design": "Each of 48 groups shares seeds 51001..51090 across D10, D11 and D12, 900 s each. "
-                      "D12 also runs 61001..61010 for 2400 s per group. Each nonurban 4P cohort is half "
-                      "clustered and half split. Urban 4P always splits. Counter-based environmental draws "
-                      "are paired. Decisions can diverge. Aggregates use 900 s only unless marked endurance.",
+            "design": "Group g in 0..47 offsets its 90 paired 900 s seeds to 51001+1000*g..51090+1000*g across "
+                      "D10, D11 and D12 (pairing Common Random Numbers within each scenario group while sampling "
+                      "4,800 unique seed roots across the 48 groups). D12 also runs 161001+1000*g..161010+1000*g "
+                      "for 2400 s per group. Each nonurban 4P cohort is half clustered and half split. Urban 4P "
+                      "always splits. Aggregates use 900 s only unless marked endurance.",
             "scaling": "All three strict comparisons use unrounded group means, not a guarantee per seed. "
                        "C checks cross-products. Python independently checks paired differences and "
                        "histograms. Stress is separately compared to D11 at equal time rates. "
@@ -686,19 +712,30 @@ def make_report(args: argparse.Namespace) -> Json:
         result["simulation_repeat_byte_identical"] = True
     runs = [r for c in cells.values() for r in c["episodes"]]
     sparse = [r for key, c in cells.items() if key[0] == PROFILES[0] and key[4] > 10 for r in c["episodes"]]
+    d12_runs = [r for key, c in cells.items() if key[4] == 12 for r in c["episodes"]]
+    sparse_unrelieved_deficit_runs = sum(r["deficit"] > 0 and r["relief"] == 0 for r in sparse)
+    d12_carrier_demand_runs = sum(r["demands"] > 0 for r in d12_runs)
+    d12_carrier_starved_runs = sum(r["demands"] > 0 and r["hulls"] == 0 for r in d12_runs)
     require(all(bool(r["deficit"]) == bool(r["relief"]) for r in sparse), "Sparse relief mismatch")
+    require(sparse_unrelieved_deficit_runs == 0 and d12_carrier_starved_runs == 0,
+            f"Starved runs detected: sparse={sparse_unrelieved_deficit_runs}, carrier={d12_carrier_starved_runs}")
     require(all(not (r["post_guard"] or r["small_offers"]) for r in runs), "Unexpected floor offer")
     bot_cases = [r for key, c in cells.items() if key[0] in (PROFILES[0], "volcanic") and
                  key[2] == 0 and key[4] == 12 for r in c["episodes"]]
-    require(all(10 * r["local2"] < 7 * r["local_sum"] for r in bot_cases), "Excessive Bug share")
+    episodes_at_or_above_70_pct = sum(10 * r["local2"] >= 7 * r["local_sum"] for r in bot_cases)
+    require(episodes_at_or_above_70_pct == 0, "Excessive Bug share")
     result["safety_and_relief"] = dict(
         peak_commit=max(r["peak_commit"] for r in runs), maximum_cap=max(r["cap"] for r in runs),
         lowest_em_free=3150 - max(r["peak_em"] for r in runs), required_em_free=2400,
         sparse_D11_D12_runs=len(sparse), below_target_runs=sum(r["deficit"] > 0 for r in sparse),
-        received_relief_runs=sum(r["relief"] > 0 for r in sparse), starved_runs=0,
+        received_relief_runs=sum(r["relief"] > 0 for r in sparse),
+        sparse_unrelieved_deficit_runs=sparse_unrelieved_deficit_runs,
+        d12_carrier_demand_runs=d12_carrier_demand_runs,
+        d12_carrier_starved_runs=d12_carrier_starved_runs,
+        starved_runs=sparse_unrelieved_deficit_runs + d12_carrier_starved_runs,
         volcanic_and_sparse_D12_native_bot_runs=len(bot_cases),
         highest_episode_bug_share=max(r["local2"] / r["local_sum"] for r in bot_cases),
-        episodes_at_or_above_70_pct=0)
+        episodes_at_or_above_70_pct=episodes_at_or_above_70_pct)
     if args.reference:
         ref, before = read_model(args.reference)
         require(raw["profiles"] == ref["profiles"], "Different reference profiles")

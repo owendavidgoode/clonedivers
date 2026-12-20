@@ -52,27 +52,57 @@ def resource_hash(name: str) -> int:
     return value ^ (value >> shift)
 
 
-def prepare() -> None:
-    """Build the standalone single-Lua source archive for Chaos Invasions."""
-    template = (REFERENCE / 'data/9ba626afa44a3aa3.patch_900').read_bytes()
-    if struct.unpack_from('<3I', template) != (0xf0000011, 1, 1):
+def verify_hsp_template(template: bytes) -> int:
+    """Validate base Heavy SEAF Lua identity across 1-row or multi-row (e.g. 3x3) archives."""
+    if len(template) < 72:
+        raise ValueError('Truncated Heavy SEAF archive header')
+    magic, num_types, num_files = struct.unpack_from('<3I', template)
+    dir_start = 72 + 32 * num_types
+    dir_end = dir_start + 80 * num_files
+    if magic != 0xf0000011 or num_types < 1 or num_files < 1 or dir_end > len(template):
         raise ValueError('Changed Heavy SEAF archive framing')
-    row = ROW.unpack_from(template, 104)
-    old = template[row[2]:row[2] + row[7]]
-    if row[1] != LUA_TYPE or struct.unpack_from('<2I', old) != (len(old) - 8, 2):
-        raise ValueError('Expected one source-text Lua resource')
-    if row[0] != resource_hash('mods/kohl/heavy_seaf_presence'):
+    expected_lua = resource_hash('mods/kohl/heavy_seaf_presence')
+    lua_rows = []
+    for idx in range(num_files):
+        row = ROW.unpack_from(template, dir_start + 80 * idx)
+        if row[1] == LUA_TYPE:
+            if row[2] + row[7] > len(template):
+                raise ValueError('Out-of-bounds Heavy SEAF Lua resource')
+            old = template[row[2]:row[2] + row[7]]
+            if len(old) < 8 or struct.unpack_from('<2I', old) != (len(old) - 8, 2):
+                raise ValueError('Expected source-text Lua resource framing')
+            lua_rows.append(row[0])
+    if expected_lua not in lua_rows:
         raise ValueError('Base addon path/hash contract changed')
-    resource = resource_hash('mods/clonedivers/chaos_invasions')
-    source = (ROOT / 'src/menu_bridge.lua').read_bytes()
+    return expected_lua
+
+
+def build_single_lua_archive(resource: int, source: bytes) -> bytes:
+    """Construct the standalone 192-byte-header single-Lua 0xF0000011 archive directly."""
     payload = struct.pack('<2I', len(source), 2) + source
-    head = bytearray(template[:192])
-    values = list(row)
-    values[0], values[2], values[7] = resource, 192, len(payload)
-    ROW.pack_into(head, 104, *values)
+    head = bytearray(192)
+    struct.pack_into('<3I', head, 0, 0xf0000011, 1, 1)
+    struct.pack_into('<2Q4I', head, 72, 0, LUA_TYPE, 1, 0, 16, 16)
+    ROW.pack_into(head, 104, resource, LUA_TYPE, 192, 0, 0, 0, 0, len(payload), 0, 0, 16, 16, 0)
     raw = head + payload
     raw += bytes(-len(raw) % 16)
     struct.pack_into('<Q', raw, 32, len(raw))
+    return bytes(raw)
+
+
+def prepare() -> None:
+    """Build the standalone single-Lua source archive for Chaos Invasions."""
+    hsp_path = REFERENCE / 'data/9ba626afa44a3aa3.patch_900'
+    template_lua = (
+        verify_hsp_template(hsp_path.read_bytes())
+        if hsp_path.is_file()
+        else resource_hash('mods/kohl/heavy_seaf_presence')
+    )
+    resource = resource_hash('mods/clonedivers/chaos_invasions')
+    if resource == template_lua:
+        raise ValueError('Chaos Invasions Lua resource collides with Heavy SEAF')
+    source = (ROOT / 'src/menu_bridge.lua').read_bytes()
+    raw = build_single_lua_archive(resource, source)
     data = ROOT / 'data'
     data.mkdir(exist_ok=True)
     (data / ARCHIVE).write_bytes(raw)
@@ -84,7 +114,7 @@ def prepare() -> None:
         'version': VERSION,
         'lua_resource': f'{resource:016x}',
         'lua_source_exact': True,
-        'template_lua_resource': f'{row[0]:016x}',
+        'template_lua_resource': f'{template_lua:016x}',
     })
     print(f'Prepared unique Lua archive {ARCHIVE} ({len(raw)} bytes)')
 
@@ -158,7 +188,23 @@ def verify() -> None:
         raise ValueError('Lua source differs from packaged archive')
     if struct.unpack_from('<2I', payload) != (len(payload) - 8, 2):
         raise ValueError('Invalid Lua source wrapper')
-    count += 3
+    if raw != build_single_lua_archive(row[0], payload[8:]):
+        raise ValueError('Direct single-Lua archive builder differs from packaged patch_910')
+
+    # Prove prepare()/verify_hsp_template() succeeds against W1 3-type/3-row (0xF0000011, 3, 3) patch_900
+    hsp_lua_hash = resource_hash('mods/kohl/heavy_seaf_presence')
+    synth_lua = struct.pack('<2I', 11, 2) + b'return nil\n'
+    synth_dir_off = 72 + 32 * 3
+    synth_data_off = synth_dir_off + 80 * 3
+    synth_900 = bytearray(synth_data_off + len(synth_lua) + 32)
+    struct.pack_into('<3I', synth_900, 0, 0xf0000011, 3, 3)
+    ROW.pack_into(synth_900, synth_dir_off + 0, 0x28569b6c8c641298, 0xad9c6d9ed1e5e77a, synth_data_off + len(synth_lua), 0, 0, 0, 0, 16, 0, 0, 16, 16, 0)
+    ROW.pack_into(synth_900, synth_dir_off + 80, hsp_lua_hash, LUA_TYPE, synth_data_off, 0, 0, 0, 0, len(synth_lua), 0, 0, 16, 16, 0)
+    ROW.pack_into(synth_900, synth_dir_off + 160, 0xbd55d16f66321399, 0x1111222233334444, synth_data_off + len(synth_lua) + 16, 0, 0, 0, 0, 16, 0, 0, 16, 16, 0)
+    synth_900[synth_data_off:synth_data_off + len(synth_lua)] = synth_lua
+    if verify_hsp_template(bytes(synth_900)) != hsp_lua_hash:
+        raise ValueError('Failed 3-row patch_900 compatibility verification')
+    count += 5
 
     save(ROOT / 'build/chaos-delivery-verification.json', {
         'passed': True,

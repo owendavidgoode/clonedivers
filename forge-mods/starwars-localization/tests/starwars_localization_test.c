@@ -168,6 +168,21 @@ static int ContainsTerm(const char* s, const char* const* terms, size_t count, i
     return 0;
 }
 
+static int ContainsSeAbbrev(const char* s) {
+    static const char* const phrases[] = {"to se", "of se"};
+    size_t end = BodyLengthWithoutVanillaTag(s);
+    for (size_t i = 0; i < end; ++i) {
+        if (!isalpha((unsigned char)s[i]) || (i && isalnum((unsigned char)s[i-1]))) continue;
+        for (size_t j = 0; j < sizeof phrases / sizeof *phrases; ++j) {
+            size_t n = strlen(phrases[j]);
+            if (i+n > end || _strnicmp(s+i, phrases[j], n)) continue;
+            if (i+n == end || (!isalnum((unsigned char)s[i+n]) &&
+                               !(s[i+n] == '-' && i+n+1 < end && isalnum((unsigned char)s[i+n+1])))) return 1;
+        }
+    }
+    return 0;
+}
+
 /* Keep the original pack checks separate. The raw Peacemaker text uses
  * SEAFS, which is also disallowed after the overrides have been applied. */
 static int HasPackLeak(const char* s) {
@@ -179,7 +194,8 @@ static int HasPackLeak(const char* s) {
 
 static int HasFactionLeak(const char* s) {
     static const char* const terms[] = {
-        "hell-diver", "hell diver", "super-earth", "superearth", "seaf", "s.e.a.f", "s-e-a-f", "s e a f",
+        "hell-diver", "hell diver", "super-earth", "superearth", "super of earth",
+        "seaf", "s.e.a.f", "s-e-a-f", "s e a f",
         "ministry", "ministries", "dss", "d.s.s", "democracy", "democratic", "democratization",
         "democratize", "undemocratic", "liberty", "freedom", "coretta", "kelly", "federation",
         "hellpod", "hell pod", "hellbomb", "hell bomb", "pelican", "eagle",
@@ -187,7 +203,9 @@ static int HasFactionLeak(const char* s) {
         "frv", "lav", "bastion tank", "seismic probe", "tactical video camera", "sos beacon",
         "liberator", "truth whisperer", "a the galactic"
     };
-    return HasPackLeak(s) || ContainsTerm(s, terms, sizeof terms / sizeof *terms, 1);
+    return HasPackLeak(s) ||
+           ContainsTerm(s, terms, sizeof terms / sizeof *terms, 1) ||
+           ContainsSeAbbrev(s);
 }
 
 /* Keep compounds like AT-ST and ARC-170 intact. The game expands #DAYS
@@ -280,21 +298,21 @@ static void TestFilenameParsing(void) {
 }
 
 static void TestWalkerTitles(const SwLocTable* tbl, int empire) {
-    /* Permit = model + upper, tray = upper, world interaction = cased. */
+    /* Permit = model + upper, #PREFIX #NAME (0x3614D9C0) = model + cased, tray = upper, world prompt = cased. */
     const struct {
         uint32_t model, upper, cased, description;
         const char *tray, *prompt, *source;
     } rows[] = {
         {0x251F0488u, 0xBEC9DDD0u, 0x2BCEAC30u, 0x4A31736Du, "SCOUT WALKER",
-         empire ? "AT-ST Scout Walker" : "Scout Walker", "[Vanilla: EXO-45 Patriot Exosuit]"},
+         "Scout Walker", "[Vanilla: EXO-45 Patriot Exosuit]"},
         {0xA5BA4702u, 0x5C08ACECu, 0x0AF4407Cu, 0xB7EA95AFu, empire ? "ASSAULT WALKER" : "HEAVY WALKER",
-         empire ? "AT-ST Assault Walker" : "Heavy Walker", "[Vanilla: EXO-49 Emancipator Exosuit]"},
+         empire ? "Assault Walker" : "Heavy Walker", "[Vanilla: EXO-49 Emancipator Exosuit]"},
         {0x297D3AE2u, 0x318A2CE1u, 0xDA54CCA2u, 0x6D9D6876u, "FLAME WALKER",
-         empire ? "AT-ST Flame Walker" : "Flame Walker", "[Vanilla: EXO-51 Lumberer Exosuit]"},
+         "Flame Walker", "[Vanilla: EXO-51 Lumberer Exosuit]"},
         {0x60AE1179u, 0x52A77F81u, 0x896FC827u, 0x3A956C28u, "BREACHER WALKER",
-         empire ? "AT-ST Breacher Walker" : "Breacher Walker", "[Vanilla: EXO-55 Breakthrough Exosuit]"}
+         "Breacher Walker", "[Vanilla: EXO-55 Breakthrough Exosuit]"}
     };
-    char permits[4][64];
+    char permits[4][64], prefixed[4][64];
     const char* model = empire ? "AT-ST" : "AT-TE";
     for (size_t i = 0; i < sizeof rows / sizeof *rows; ++i) {
         const char* code = SwLocLookup(tbl, rows[i].model);
@@ -304,13 +322,21 @@ static void TestWalkerTitles(const SwLocTable* tbl, int empire) {
         CHECK(code && !strcmp(code, model), "walker model");
         CHECK(upper && !strcmp(upper, rows[i].tray), "walker HUD");
         CHECK(cased && !strcmp(cased, rows[i].prompt), "walker prompt");
+        CHECK(cased && !SwLocContainsCI(cased, model), "walker cased title omits model prefix");
         const char* cite = description ? strstr(description, rows[i].source) : NULL;
         CHECK(cite && !strcmp(cite, rows[i].source) && strstr(description, model), "walker counterpart suffix");
         int n = snprintf(permits[i], sizeof permits[i], "%s %s", code ? code : "", upper ? upper : "");
         CHECK(n > 0 && (size_t)n < sizeof permits[i] && !HasDoubledWord(0, permits[i]) &&
-              !strstr(permits[i], "AT-ST AT-ST"), "ship permit has one model code");
-        for (size_t j = 0; j < i; ++j)
+              !strstr(permits[i], "AT-ST AT-ST") && !strstr(permits[i], "AT-TE AT-TE"),
+              "ship permit has one model code");
+        int m = snprintf(prefixed[i], sizeof prefixed[i], "%s %s", code ? code : "", cased ? cased : "");
+        CHECK(m > 0 && (size_t)m < sizeof prefixed[i] && !HasDoubledWord(0, prefixed[i]) &&
+              !strstr(prefixed[i], "AT-ST AT-ST") && !strstr(prefixed[i], "AT-TE AT-TE"),
+              "#PREFIX #NAME walker composition has one model code");
+        for (size_t j = 0; j < i; ++j) {
             CHECK(strcmp(permits[i], permits[j]), "four distinct walker permits");
+            CHECK(strcmp(prefixed[i], prefixed[j]), "four distinct #PREFIX #NAME walker titles");
+        }
     }
 }
 
@@ -342,8 +368,29 @@ static void TestArmoryAndSpeakers(const SwLocTable* tbl, int empire) {
         {0xF921B24Au, empire ? "Long-Blaster Rifle" : "Recon Sniper Rifle"},
         {0x3F0BD05Au, empire ? "TIE 500KG BOMB" : "ARC-170 500KG BOMB"},
         {0xB279D59Fu, empire ? "TIE 500kg Bomb" : "ARC-170 500kg Bomb"},
-        {0xEF80F227u, "TURBOLASER PRECISION STRIKE"}
+        {0xEF80F227u, "TURBOLASER PRECISION STRIKE"},
+        {0x537B7C23u, empire ?
+            "There exists nothing in this galaxy more powerful than a well-armed citizen of the Galactic Empire." :
+            "There exists nothing in this galaxy more powerful than a well-armed citizen of the Galactic Republic."},
+        {0x1354AB90u, empire ?
+            "Upload the gathered footage to Imperial Command" :
+            "Upload the gathered footage to Republic Command"},
+        {0x81EF2B8Au, empire ?
+            "\nUpload the gathered footage to Imperial Command\n" :
+            "\nUpload the gathered footage to Republic Command\n"},
+        {0x3C77A54Eu, empire ?
+            "Record footage of the victories of the Empire!" :
+            "Record footage of the victories of the Republic!"},
+        {0x56FBD4B3u, empire ?
+            "Record footage of the victories of the Empire!" :
+            "Record footage of the victories of the Republic!"}
     };
+    const char* tendra = SwLocLookup(tbl, 0x2437AC05u);
+    const char* lava_news = SwLocLookup(tbl, 0x5C5F7C6Bu);
+    CHECK(tendra && strstr(tendra, "an arsenic-based lifeform") && !strstr(tendra, "a arsenic-based"),
+          "0x2437AC05 article agreement");
+    CHECK(lava_news && strstr(lava_news, "planets have been recovered") && !strstr(lava_news, "planets has been"),
+          "0x5C5F7C6B plural verb agreement");
     const KvPair imperial[] = {
         {0x16406C29u, "IMPERIAL BIKER SCOUT"}, {0x56D77FACu, "Imperial Biker Scout"},
         {0xAAC8A758u, "Biker Scout reconnaissance armor and amber-visored flight helmet for Imperial patrol teams. (Replaces A-9 Helljumper)"},
@@ -535,6 +582,14 @@ static void TestCuratedTablesInvariants(void) {
           HasFactionLeak("Orbiting DSS") && HasFactionLeak("S.E.A.F.") && HasFactionLeak("SEAFS") &&
           HasFactionLeak("Pelican-1") && HasFactionLeak("Eagle Fighter") && HasFactionLeak("Ministry of Truth"),
           "stock speakers, stations and agencies detected");
+    CHECK(HasFactionLeak("citizen of Super of Earth.") &&
+          HasFactionLeak("Upload the gathered footage to SE") &&
+          HasFactionLeak("\nUpload the gathered footage to SE\n") &&
+          HasFactionLeak("Record footage of the victories of SE!") &&
+          !HasFactionLeak("Recoil of SE-34 Armor-Piercing Pistol") &&
+          !HasFactionLeak("Switch to SE-34 sidearm") &&
+          !HasFactionLeak("Advance SE along the ridge"),
+          "Super of Earth and SE abbreviations caught without flagging SE-34 or compass bearings");
     CHECK(HasFactionLeak("FRVs") && HasFactionLeak("Your LAV is here.") &&
           HasFactionLeak("Secure Tactical Video Camera") && HasFactionLeak("Load Liberator") &&
           !HasFactionLeak("Supply Tank (Replaces M-103 Supply FRV)"),
@@ -557,7 +612,7 @@ static void TestCuratedTablesInvariants(void) {
         "Empire keeps every citation of a renamed counterpart");
     CHECK(CountCitations(kSwClonesCuratedOverrides, SW_CLONES_CURATED_COUNT, "Clones description cites its own title") == 556u,
         "Clones keeps every citation of a renamed counterpart");
-    CHECK(SW_EMPIRE_CURATED_COUNT == 3370u && SW_CLONES_CURATED_COUNT == 3449u, "complete curated tables");
+    CHECK(SW_EMPIRE_CURATED_COUNT == 3375u && SW_CLONES_CURATED_COUNT == 3454u, "complete curated tables");
     for (SwLocMode mode = SW_LOC_MODE_EMPIRE; mode <= SW_LOC_MODE_CLONES; ++mode) {
         const SwCuratedOverride* rows;
         uint32_t count = SwLocGetCuratedSpan(mode, &rows);
@@ -778,87 +833,55 @@ static void TestSpokenLines(const SwLocTable* table, int empire) {
     CHECK(!SwLocLookup(table, 0xFB9AB8C5u), "KIA variants retain the original pack caption");
     const KvPair paired[] = {
         {0x0C5D377Au, empire ?
-            ""
             "{0.02->1.50}A TIE pilot never misses." :
-            ""
             "{0.02->1.50}An ARC pilot never misses."},
         {0x1A73503Au, empire ?
-            ""
             "{0.00->2.06}The logistics involved in running the Death Star..."
             "{2.06->3.70}I could think about it all day." :
-            ""
             "{0.07->3.45}The logistics of running the Republic Starbase..."
             "{4.31->6.68}I could think about it all day."},
         {0x211B3EA5u, empire ?
-            ""
             "{0.06->3.04}TIE-1, standing by. Give me a target." :
-            ""
             "{0.06->3.04}ARC-170, standing by. Give me a target."},
         {0x2607653Du, empire ?
-            ""
             "{0.00->5.11}Stormtroopers are willing to give their lives to protect the Empire. {5.68->6.66}Stormtroopers: {7.06->9.32}all heroes wear capes." :
-            ""
             "{0.00->5.11}Clone Troopers are willing to give their lives to protect the Republic. {5.68->6.66}Clone Troopers. {7.06->9.32}All heroes wear capes."},
         {0x2E7FE7E6u, empire ?
-            ""
             "{0.00->1.22}With the Death Star around, {1.30->3.25}this planet will be ours in no time." :
-            ""
             "{0.00->1.38}With the starbase here,"
             "{1.77->3.76}we can secure this world in no time."},
         {0x4061613Bu, empire ?
-            ""
             "{0.03->5.73}Remember, the light of the Empire reaches every world." :
-            ""
             "{0.03->5.73}Remember, the light of the Republic reaches every world."},
         {0x490C96ABu, empire ?
-            ""
             "{0.00->2.86}The Death Star... It's a whole fleet in one station." :
-            ""
             "{0.02->6.19}The Republic Starbase... Imagine a Venator the size of a moon."},
-        {0x538F5558u, ""
-            "{0.04->8.14}The Void has changed this planet. Even the stars look wrong."},
+        {0x538F5558u, "{0.04->8.14}The Void has changed this planet. Even the stars look wrong."},
         {0x6126BE3Cu, empire ?
-            ""
             "{0.00->1.26}TIEs back in the fight!" :
-            ""
             "{0.00->1.26}ARC flight is back!"},
         {0xA3A17853u, empire ?
-            ""
             "{0.00->2.79}TIE-1 is back, locked and loaded." :
-            ""
             "{0.00->2.79}ARC-170 is back, locked and loaded."},
         {0xA71B38FFu, empire ?
-            ""
             "{0.00->4.94}Remember, only a steady hand can carry the Imperial standard." :
-            ""
             "{0.00->4.94}Remember, only a steady hand can carry the Republic standard."},
         {0xB435750Du, empire ?
-            ""
             "{0.00->2.88}The Death Star is so large, it's run by ten shipmasters. {3.28->4.09}Can you imagine?" :
-            ""
             "{0.00->4.57}The Republic Starbase is so vast it needs ten captains to run it."
             "{5.00->5.95}Can you imagine?"},
         {0xCB61AB8Bu, empire ?
-            ""
             "{0.96->7.16}The Empire proudly recommends Corellian Light, an official sponsor of the war effort." :
-            ""
             "{0.96->7.16}The Republic proudly recommends Corellian Light, an official sponsor of the war effort."},
-        {0xD324619Eu, ""
-            "{0.05->4.14}The Void fills with starlight."},
+        {0xD324619Eu, "{0.05->4.14}The Void fills with starlight."},
         {0xE1E17B19u, empire ?
-            ""
             "{0.00->1.52}TIE-1, rearmed and ready." :
-            ""
             "{0.00->1.52}ARC-170, rearmed and ready."},
         {0xEB94FADCu, empire ?
-            ""
             "{0.00->4.75}Stormtroopers are heroes. Stormtroopers are the Empire." :
-            ""
             "{0.00->4.75}Clone Troopers are heroes. Clone Troopers are the Republic."},
         {0xF42D4623u, empire ?
-            ""
             "{0.00->3.83}The Imperial direction of the Death Star is an inspiration to behold. {4.04->6.39}It is enough to bring a tear to the eye." :
-            ""
             "{0.00->4.89}Watching the Republic Starbase coordinate an entire fleet is inspiring. {5.67->8.58}It is enough to bring a tear to the eye."},
     };
     for (size_t i = 0; i < sizeof paired / sizeof *paired; ++i) {
@@ -1198,6 +1221,101 @@ static void TestCuratedClonesAndEmpireWorkflows(const char* fixture_dir) {
     DeleteFileA(p_pack);
 }
 
+static void TestSparseForgeCreditsPilotCaptions(const char* fixture_dir) {
+    char sparse_dir[MAX_PATH], p9[MAX_PATH], p19[MAX_PATH], p38[MAX_PATH], p038[MAX_PATH], p68[MAX_PATH], p69[MAX_PATH];
+    int n = snprintf(sparse_dir, sizeof sparse_dir, "%s\\sparse_fc", fixture_dir);
+    CHECK(n > 0 && (size_t)n < sizeof sparse_dir, "sparse fixture dir path");
+    if (n <= 0 || (size_t)n >= sizeof sparse_dir) return;
+    CreateDirectoryA(sparse_dir, NULL);
+    snprintf(p9, sizeof p9, "%s\\%s9", sparse_dir, SW_LOC_ARCHIVE_PREFIX);
+    snprintf(p19, sizeof p19, "%s\\%s19", sparse_dir, SW_LOC_ARCHIVE_PREFIX);
+    snprintf(p38, sizeof p38, "%s\\%s38", sparse_dir, SW_LOC_ARCHIVE_PREFIX);
+    snprintf(p038, sizeof p038, "%s\\%s038", sparse_dir, SW_LOC_ARCHIVE_PREFIX);
+    snprintf(p68, sizeof p68, "%s\\%s68", sparse_dir, SW_LOC_ARCHIVE_PREFIX);
+    snprintf(p69, sizeof p69, "%s\\%s69", sparse_dir, SW_LOC_ARCHIVE_PREFIX);
+
+    const uint64_t sub_nh = 0x1C978E745545D8AEULL;
+    const KvPair clones_main[] = { { SW_LOC_MODE_PROBE_ID, "Republic Artillery: Explosive" } };
+    const KvPair clones_sub[] = {
+        { 0x3163F674u, "{0.00->3.51}Clone Troopers outside extraction radius - LAAT-1 aborting pickup." },
+        { 0xA70B2295u, "{0.00->4.57}Clone Troopers not at extraction site. LAAT-1 landing aborted." },
+        { 0xC6C583A5u, "{0.00->3.34}LAAT-1 preparing to depart. Shuttle launch in 20 seconds." },
+        { 0xF4462291u, "{0.00->3.77}LAAT-1 aborting landing; Clone Troopers outside LZ." }
+    };
+    const SyntheticTableSpec pack_specs[2] = {
+        { SW_LOC_US_TEXT_NAME, SW_LOC_US_LANG_ID, clones_main, 1u },
+        { sub_nh, SW_LOC_US_LANG_ID, clones_sub, 4u }
+    };
+    const SyntheticTableSpec tied_sub_spec = { sub_nh, SW_LOC_US_LANG_ID, clones_sub, 4u };
+    const KvPair sparse_fc_pairs[] = {
+        { SW_LOC_MODE_PROBE_ID, "SEAF Artillery: Explosive" },
+        { SW_LOC_WARBOND_LOCKED_ID, "WARBOND LOCKED" },
+        { 0xF8AD8A17u, "Forge Credits" }
+    };
+    CHECK(!WriteSyntheticMultiTextPatch(p38, pack_specs, 2u), "synthetic 2-table Clones pack");
+    CHECK(!WriteSyntheticMultiTextPatch(p038, &tied_sub_spec, 1u), "tied subtitle-only patch_038");
+    CHECK(!WriteSyntheticTextPatch(p69, sparse_fc_pairs, 3u, 1), "sparse 1-table Forge Credits patch_69");
+    SwLocTable tbl = {0};
+    SwLocLoadReport rep = {0};
+    CHECK(SwLocLoadFromDataDir(sparse_dir, &tbl, &rep) == -1 && rep.status == SW_LOC_ERROR,
+          "tied subtitle table beneath sparse Forge Credits fails closed");
+    SwLocFreeTable(&tbl);
+    DeleteFileA(p038);
+    DeleteFileA(p38);
+    DeleteFileA(p69);
+
+    const char* clones_text = getenv("SW_LOC_CLONES_TEXT");
+    if (clones_text && *clones_text) {
+        const char* slash = strrchr(clones_text, '\\');
+        if (!slash) slash = strrchr(clones_text, '/');
+        if (slash) {
+            char src9[MAX_PATH], src19[MAX_PATH];
+            int dir_len = (int)(slash - clones_text);
+            int n9 = snprintf(src9, sizeof src9, "%.*s\\%s9", dir_len, clones_text, SW_LOC_ARCHIVE_PREFIX);
+            int n19 = snprintf(src19, sizeof src19, "%.*s\\%s19", dir_len, clones_text, SW_LOC_ARCHIVE_PREFIX);
+            if (n9 > 0 && (size_t)n9 < sizeof src9 && n19 > 0 && (size_t)n19 < sizeof src19 &&
+                CopyFileA(src9, p9, FALSE) && CopyFileA(src19, p19, FALSE) && CopyFileA(clones_text, p38, FALSE)) {
+                CHECK(!WriteSyntheticTextPatch(p69, sparse_fc_pairs, 3u, 1), "write sparse patch_69 over real Clones");
+                CHECK(SwLocLoadFromDataDir(sparse_dir, &tbl, &rep) == 0 &&
+                      rep.status == SW_LOC_DIFF_LOADED && rep.mode == SW_LOC_MODE_CLONES,
+                      "sparse Forge Credits over real Clones loads diff + curated + pilot captions");
+                const uint32_t pilot_ids[4] = { 0x3163F674u, 0xA70B2295u, 0xF4462291u, 0xC6C583A5u };
+                for (int k = 0; k < 4; ++k) {
+                    const char* line = SwLocLookup(&tbl, pilot_ids[k]);
+                    CHECK(line && strstr(line, "LAAT One") && !strstr(line, "LAAT-1") &&
+                          !strstr(line, "Clone Troopers"),
+                          "sparse Forge Credits preserves all 4 Clones LAAT One pilot overrides");
+                }
+                CHECK(!SwLocLookup(&tbl, SW_LOC_WARBOND_LOCKED_ID) && !SwLocLookup(&tbl, 0xF8AD8A17u),
+                      "sparse Forge Credits protected labels preserved");
+                SwLocFreeTable(&tbl);
+
+                /* Intermediate Forge Credits subtitle patch_68 protecting 0x3163F674 must shield that key. */
+                const KvPair fc_sub_pairs[] = { { 0x3163F674u, "Forge Credits Pilot Notice" } };
+                const SyntheticTableSpec fc_sub_spec = { sub_nh, SW_LOC_US_LANG_ID, fc_sub_pairs, 1u };
+                CHECK(!WriteSyntheticMultiTextPatch(p68, &fc_sub_spec, 1u), "intermediate FC subtitle patch_68");
+                CHECK(SwLocLoadFromDataDir(sparse_dir, &tbl, &rep) == 0 && rep.status == SW_LOC_DIFF_LOADED,
+                      "intermediate FC subtitle scan succeeds");
+                CHECK(!SwLocLookup(&tbl, 0x3163F674u) &&
+                      SwLocLookup(&tbl, 0xA70B2295u) && strstr(SwLocLookup(&tbl, 0xA70B2295u), "LAAT One") &&
+                      SwLocLookup(&tbl, 0xC6C583A5u) && strstr(SwLocLookup(&tbl, 0xC6C583A5u), "LAAT One"),
+                      "intermediate FC subtitle label protected while remaining pilot captions apply");
+                SwLocFreeTable(&tbl);
+                DeleteFileA(p68);
+                DeleteFileA(p69);
+                DeleteFileA(p38);
+                DeleteFileA(p19);
+                DeleteFileA(p9);
+            } else {
+                DeleteFileA(p9);
+                DeleteFileA(p19);
+                DeleteFileA(p38);
+            }
+        }
+    }
+    RemoveDirectoryA(sparse_dir);
+}
+
 /* Build 25480438. These six r52 rows have stale substitutions in the
  * original pack. Check the native token multiset, including repeated keys. */
 static const char* ExpectedPlaceholders(SwLocMode mode, uint32_t id, const char* raw) {
@@ -1235,66 +1353,86 @@ static const char* EffectiveText(const SwRawTextSet* set, const SwLocTable* over
 }
 
 static void AuditPermitHeaders(const SwRawTextSet* set, const SwLocTable* overrides) {
-    /* Unique model/upper pairs from the 25480438 arsenal and observed
-     * stratagem fields. A designation is not always the first word of a
-     * display name, and reward variants can reuse another row's keys. */
-    static const uint32_t pairs[][2] = {
-        {0x00B600E4u, 0xC3CAD0B5u}, {0x013EA413u, 0x57D30BA0u}, {0x03905D1Fu, 0x147B5E07u}, {0x04EA5F95u, 0xB2EDE9A4u},
-        {0x05FBEFC8u, 0x7E5C20DFu}, {0x0639B16Bu, 0x7C0FE130u}, {0x0AEF11D1u, 0xF5CFB8B7u}, {0x0BDD19EFu, 0x6FE58FCFu},
-        {0x0D723C3Au, 0x126B102Eu}, {0x0F254A53u, 0xF9D77731u}, {0x0F4D044Au, 0x48A77E86u}, {0x10A27575u, 0x97EB1746u},
-        {0x16458959u, 0xACD4FF45u}, {0x1660F971u, 0x43F36057u}, {0x18D1CF0Eu, 0xDE32E407u}, {0x19FD544Du, 0x3B9070F6u},
-        {0x1AF26987u, 0x2EC4C7B6u}, {0x1B3F906Eu, 0x93BF42F5u}, {0x1E0EB67Fu, 0xFA5B31E5u}, {0x2327E6C0u, 0x33ADC1B4u},
-        {0x23A6E7C9u, 0x6CD590EAu}, {0x251F0488u, 0xBEC9DDD0u}, {0x269EDDB5u, 0xE24B29E3u}, {0x273FDF5Au, 0x87A85B4Du},
-        {0x27614D32u, 0x9462AF7Cu}, {0x297D3AE2u, 0x318A2CE1u}, {0x2AC7580Fu, 0xD8910AFDu}, {0x2B7DC707u, 0xBC84C565u},
-        {0x2C16E5ADu, 0xB1DEBE8Du}, {0x2C554A81u, 0xE3C2B833u}, {0x2C67D6FEu, 0x8D03A1A1u}, {0x2F7B77EEu, 0xAD51D8F0u},
-        {0x306B76DDu, 0xFDC3AC23u}, {0x307D5E46u, 0x11152AFFu}, {0x30CFAB89u, 0x964B9462u}, {0x338FE380u, 0x2C17D0BCu},
-        {0x33D2E2AFu, 0x4C826ECFu}, {0x33DE9941u, 0xC75BD987u}, {0x36456489u, 0x8FA7FCF1u}, {0x36C741DAu, 0xC34E8D2Cu},
-        {0x37F9AC30u, 0x31677960u}, {0x388395D3u, 0x0979731Eu}, {0x38CD7D14u, 0x896F9C78u}, {0x3953D3C6u, 0x07DC64A6u},
-        {0x3AF13859u, 0x941553AAu}, {0x3C4BE7D0u, 0x0097C32Cu}, {0x3D87DCA7u, 0x9438FF3Du}, {0x425BAB6Au, 0x79ADF0ABu},
-        {0x44D73711u, 0xA413995Du}, {0x451B21F7u, 0x6CFC320Cu}, {0x4531E5D2u, 0xF40AF0BBu}, {0x4D0ADECDu, 0xFEABC55Bu},
-        {0x525D9F12u, 0x8F5670F3u}, {0x54CFA8A8u, 0x06A8B0F4u}, {0x559025E3u, 0xE7FF967Au}, {0x5597E020u, 0x09BE0AD7u},
-        {0x55C33714u, 0xA61E3DCAu}, {0x560D4323u, 0xB508D88Cu}, {0x56312E89u, 0x0869F5F7u}, {0x5700305Au, 0xE622E34Fu},
-        {0x57152226u, 0xE88331E6u}, {0x57BEFC8Du, 0x828931E0u}, {0x596BE6ABu, 0x588E501Bu}, {0x60AE1179u, 0x52A77F81u},
-        {0x61FC008Bu, 0xD1BD65CDu}, {0x62D47A37u, 0x3B4C75F0u}, {0x6391F8DFu, 0x0C734C7Bu}, {0x64A08A84u, 0xB41AA2B3u},
-        {0x64DC7FD2u, 0xA6BDCDA3u}, {0x6523984Du, 0x97B77ACFu}, {0x65256EFBu, 0x83B5E8A6u}, {0x65B430A2u, 0x7C278403u},
-        {0x662F8D48u, 0xB165374Eu}, {0x68C0AA88u, 0xC3D6AEA5u}, {0x69EB5483u, 0x723D780Du}, {0x6B8220A0u, 0x0187ACF0u},
-        {0x6BA983C8u, 0x3356D1C1u}, {0x6C0E8C50u, 0x4E61F805u}, {0x6DF1A924u, 0xC3DAA31Eu}, {0x717226FFu, 0x68DE7B84u},
-        {0x72C8F685u, 0xF2C339C1u}, {0x72DD4EBAu, 0xA1BE8314u}, {0x76172F8Bu, 0x836167D6u}, {0x77A899E9u, 0xAEEF6993u},
-        {0x786B9D1Cu, 0x3AD83877u}, {0x786F94E3u, 0x255BF3C2u}, {0x7BFC1300u, 0x40B9C879u}, {0x7DD55185u, 0xAA73AD2Fu},
-        {0x7FE8D545u, 0x541E10A8u}, {0x80178FE4u, 0x291B6EABu}, {0x80472E0Cu, 0x54714B74u}, {0x8243B9FAu, 0x5CDBA0BAu},
-        {0x85EF66D4u, 0xD8910AFDu}, {0x8679D27Cu, 0x2AFC998Cu}, {0x87AFF1DCu, 0x907DCE83u}, {0x881FD1FDu, 0xAE8C31B7u},
-        {0x88B5E2E0u, 0x377F8A96u}, {0x88BF9D3Fu, 0xFE71AF6Du}, {0x8B2656E8u, 0x31B5B53Au}, {0x8B53C1E8u, 0xC5975F5Bu},
-        {0x8BC71FEDu, 0xBC54E3E5u}, {0x8DF4AEB3u, 0x7CC89666u}, {0x9040CD08u, 0xFBEF2803u}, {0x90F2EA83u, 0xCA29B99Bu},
-        {0x925F9556u, 0xA53C16CCu}, {0x92E5AB9Cu, 0xCA9DB7E0u}, {0x93B7865Du, 0x3E3D2519u}, {0x959E8330u, 0x51792A5Eu},
-        {0x962209E3u, 0x31E53995u}, {0x96F5D099u, 0xE100DED0u}, {0x98C80551u, 0x7AB70FDFu}, {0x98E28AFCu, 0xFAFF03DBu},
-        {0x98FF01DEu, 0x160D1E77u}, {0x9BEC1DA4u, 0x7371907Du}, {0x9C650768u, 0x86047C4Cu}, {0x9C7D95DDu, 0xDCD7DEB5u},
-        {0x9C8CAC2Du, 0xEC24375Au}, {0x9E78FC0Eu, 0xD6A268D2u}, {0x9EBEBE86u, 0xB1F74DE8u}, {0xA2656CBAu, 0xFF729227u},
-        {0xA39BEBE3u, 0x652C848Au}, {0xA41CF6DCu, 0xB9E75E4Eu}, {0xA5BA4702u, 0x5C08ACECu}, {0xA5C60B61u, 0xD10DA869u},
-        {0xA5D2F38Bu, 0x5E7F8ADBu}, {0xA701DA5Du, 0x3DB7445Eu}, {0xA8904442u, 0x97F480C7u}, {0xA92C6437u, 0xEB49FBC1u},
-        {0xAA75EC58u, 0xD520B52Du}, {0xAB365384u, 0x2BED2B98u}, {0xAC5EA0CCu, 0x52C7875Du}, {0xACE28D93u, 0x0624849Au},
-        {0xADABB360u, 0x88A9FA0Fu}, {0xB735DF15u, 0x81747BF9u}, {0xB740FE63u, 0x604DE9D4u}, {0xB8782E5Au, 0x62400676u},
-        {0xBACC4FA8u, 0xB70318A8u}, {0xBEDC3B6Bu, 0x6E82D5FDu}, {0xBFE31AB7u, 0x2FAC2673u}, {0xC0169B58u, 0xD86E7E41u},
-        {0xC01C551Fu, 0xC7D0AC1Eu}, {0xC092E63Au, 0xCF79A67Au}, {0xC42A3092u, 0xCF39DCDAu}, {0xC43FFCDFu, 0x64A0A14Du},
-        {0xC5942F67u, 0x6F270372u}, {0xC5CB8365u, 0x61FB6D0Au}, {0xC5DD4D58u, 0xF581EA7Au}, {0xC7BBE7F0u, 0xA66681FAu},
-        {0xCA29F11Au, 0xED94AE1Au}, {0xCC59B5C0u, 0x1AC033EBu}, {0xCC9FB723u, 0x5558C4F6u}, {0xCD4897C0u, 0x4D557572u},
-        {0xCDDFC761u, 0x11E8410Eu}, {0xD0046843u, 0x7C6D73F3u}, {0xD0099CD2u, 0x267FC2F0u}, {0xD14130F3u, 0x440A8DA7u},
-        {0xD2A1D1B1u, 0x373FE270u}, {0xD35C5936u, 0xFBEE4986u}, {0xD3F82B86u, 0x096D42FDu}, {0xD7EBB5DEu, 0xEAE42CFDu},
-        {0xD8E0ACD1u, 0xE1F8BC98u}, {0xDB2CB741u, 0x94FB0E5Eu}, {0xDB72A72Au, 0xA6BAF3A7u}, {0xDF5BFCF6u, 0xEE74CA31u},
-        {0xDFE2E64Cu, 0xC5F7313Du}, {0xE3E8C423u, 0x9B3FE112u}, {0xE47973F1u, 0x134D756Du}, {0xE6D15DA8u, 0xA747A23Du},
-        {0xE870D390u, 0x9B25C0B4u}, {0xE99FC2EEu, 0xBB27D7B3u}, {0xECDF2B0Au, 0x44C6AFC6u}, {0xEE6F0183u, 0xA397F86Au},
-        {0xEFC53957u, 0x77215D36u}, {0xEFC93D81u, 0xF2E8C3E4u}, {0xF021317Fu, 0x90FC3C24u}, {0xF1F37873u, 0xD6B4747Eu},
-        {0xF5D06619u, 0xFA5D3729u}, {0xF6809D43u, 0x19AB0715u}, {0xF6809D43u, 0xAE7F4F75u}, {0xFE94A62Au, 0xA29C37C4u},
-        {0xFEB083AEu, 0x320F91AEu}, {0xFF64EB05u, 0x2A58C5E7u},
+    /* Unique {model, upper, cased} triples from the 25480438 arsenal and observed
+     * stratagem fields. Checks both ship permit (model + upper) and #PREFIX #NAME
+     * (0x3614D9C0: model + cased) compositions against doubled words and leaks. */
+    static const uint32_t triples[][3] = {
+        {0x00B600E4u, 0xC3CAD0B5u, 0x2B564D8Eu}, {0x013EA413u, 0x57D30BA0u, 0x53AE6BABu}, {0x03905D1Fu, 0x147B5E07u, 0x8401365Au},
+        {0x04EA5F95u, 0xB2EDE9A4u, 0x8F7A575Au}, {0x05FBEFC8u, 0x7E5C20DFu, 0x84D20116u}, {0x0639B16Bu, 0x7C0FE130u, 0xE8675710u},
+        {0x0AEF11D1u, 0xF5CFB8B7u, 0x0D74C3E3u}, {0x0BDD19EFu, 0x6FE58FCFu, 0xFA3222B4u}, {0x0D723C3Au, 0x126B102Eu, 0x4E927D05u},
+        {0x0F254A53u, 0xF9D77731u, 0xADA8EEB8u}, {0x0F4D044Au, 0x48A77E86u, 0x64FC6BEAu}, {0x10A27575u, 0x97EB1746u, 0x833DFD1Du},
+        {0x16458959u, 0xACD4FF45u, 0x756E27AEu}, {0x1660F971u, 0x43F36057u, 0x23CA4DF2u}, {0x18D1CF0Eu, 0xDE32E407u, 0x0D12DC99u},
+        {0x18D1CF0Eu, 0xDE32E407u, 0xA50B8131u}, {0x19FD544Du, 0x3B9070F6u, 0x21E0A814u}, {0x1AF26987u, 0x2EC4C7B6u, 0x9BC6D94Au},
+        {0x1B3F906Eu, 0x93BF42F5u, 0x645E8B3Fu}, {0x1E0EB67Fu, 0xFA5B31E5u, 0x7D001D96u}, {0x2327E6C0u, 0x33ADC1B4u, 0xF023E365u},
+        {0x23A6E7C9u, 0x6CD590EAu, 0x8018E53Eu}, {0x251F0488u, 0xBEC9DDD0u, 0x2BCEAC30u}, {0x269EDDB5u, 0xE24B29E3u, 0x9B55BDC3u},
+        {0x273FDF5Au, 0x87A85B4Du, 0xB1425CA7u}, {0x27614D32u, 0x9462AF7Cu, 0xF1649720u}, {0x297D3AE2u, 0x318A2CE1u, 0xDA54CCA2u},
+        {0x2AC7580Fu, 0xD8910AFDu, 0xB3672A89u}, {0x2B7DC707u, 0xBC84C565u, 0xC58760D5u}, {0x2C16E5ADu, 0xB1DEBE8Du, 0xB41E32EBu},
+        {0x2C554A81u, 0xE3C2B833u, 0x73BFAA70u}, {0x2C67D6FEu, 0x8D03A1A1u, 0x37F635FDu}, {0x2F7B77EEu, 0xAD51D8F0u, 0x53BB832Eu},
+        {0x306B76DDu, 0xFDC3AC23u, 0x8E8AD59Fu}, {0x307D5E46u, 0x11152AFFu, 0x33ABEC02u}, {0x30CFAB89u, 0x964B9462u, 0xD3C1A56Fu},
+        {0x338FE380u, 0x2C17D0BCu, 0xF872E9A1u}, {0x33D2E2AFu, 0x4C826ECFu, 0x719109BBu}, {0x33DE9941u, 0xC75BD987u, 0x2ABCC4B1u},
+        {0x36456489u, 0x8FA7FCF1u, 0x86C357B9u}, {0x36C741DAu, 0xC34E8D2Cu, 0xE48759F8u}, {0x37F9AC30u, 0x31677960u, 0x4F5DD405u},
+        {0x388395D3u, 0x0979731Eu, 0x55D934B9u}, {0x38CD7D14u, 0x896F9C78u, 0x5966ED47u}, {0x3953D3C6u, 0x07DC64A6u, 0x8D458412u},
+        {0x3AF13859u, 0x941553AAu, 0xF2638F34u}, {0x3C4BE7D0u, 0x0097C32Cu, 0x69B77A57u}, {0x3D87DCA7u, 0x9438FF3Du, 0xC22CF3A8u},
+        {0x425BAB6Au, 0x79ADF0ABu, 0x0BBA93E8u}, {0x44D73711u, 0xA413995Du, 0x0D5709A1u}, {0x451B21F7u, 0x6CFC320Cu, 0x92D82008u},
+        {0x4531E5D2u, 0xF40AF0BBu, 0xE85E8427u}, {0x4D0ADECDu, 0xFEABC55Bu, 0xE47B1812u}, {0x525D9F12u, 0x8F5670F3u, 0x3B948D44u},
+        {0x54CFA8A8u, 0x06A8B0F4u, 0xC5CA2F51u}, {0x559025E3u, 0xE7FF967Au, 0x3A14E5D9u}, {0x5597E020u, 0x09BE0AD7u, 0x16FB1A27u},
+        {0x55C33714u, 0xA61E3DCAu, 0x4E1DBBA1u}, {0x560D4323u, 0xB508D88Cu, 0x54287283u}, {0x56312E89u, 0x0869F5F7u, 0x252B93A9u},
+        {0x5700305Au, 0xE622E34Fu, 0x692971EBu}, {0x57152226u, 0xE88331E6u, 0xB95D2B23u}, {0x57BEFC8Du, 0x828931E0u, 0x9F76F5FAu},
+        {0x596BE6ABu, 0x588E501Bu, 0xE2F1A32Eu}, {0x60AE1179u, 0x52A77F81u, 0x896FC827u}, {0x61FC008Bu, 0xD1BD65CDu, 0xDA8C46AFu},
+        {0x62D47A37u, 0x3B4C75F0u, 0x32D96BCEu}, {0x62D47A37u, 0x3B4C75F0u, 0xC797BC91u}, {0x6391F8DFu, 0x0C734C7Bu, 0xF4D909F7u},
+        {0x64A08A84u, 0xB41AA2B3u, 0xFB4A570Du}, {0x64DC7FD2u, 0xA6BDCDA3u, 0xA5777B89u}, {0x6523984Du, 0x97B77ACFu, 0xE3CC235Fu},
+        {0x65256EFBu, 0x83B5E8A6u, 0x9B23D92Du}, {0x65B430A2u, 0x7C278403u, 0xD893D644u}, {0x662F8D48u, 0xB165374Eu, 0x63AB099Du},
+        {0x68C0AA88u, 0xC3D6AEA5u, 0x1A515B86u}, {0x69EB5483u, 0x723D780Du, 0x28E4C44Cu}, {0x6B8220A0u, 0x0187ACF0u, 0x3799FD87u},
+        {0x6BA983C8u, 0x3356D1C1u, 0x8979F1FCu}, {0x6C0E8C50u, 0x4E61F805u, 0xE19EEE93u}, {0x6DF1A924u, 0xC3DAA31Eu, 0xD1022E52u},
+        {0x717226FFu, 0x68DE7B84u, 0xFED6E445u}, {0x72C8F685u, 0xF2C339C1u, 0xBA32899Fu}, {0x72DD4EBAu, 0xA1BE8314u, 0x8933B0FAu},
+        {0x76172F8Bu, 0x836167D6u, 0xAB3115AEu}, {0x77A899E9u, 0xAEEF6993u, 0x686D249Fu}, {0x786B9D1Cu, 0x3AD83877u, 0xFFC7A103u},
+        {0x786F94E3u, 0x255BF3C2u, 0xB1574B72u}, {0x7BFC1300u, 0x40B9C879u, 0xA7DB8476u}, {0x7DD55185u, 0xAA73AD2Fu, 0x424214DBu},
+        {0x7FE8D545u, 0x541E10A8u, 0x5DEDB9F1u}, {0x80178FE4u, 0x291B6EABu, 0x69333B2Bu}, {0x80472E0Cu, 0x54714B74u, 0x0902C3F5u},
+        {0x8243B9FAu, 0x5CDBA0BAu, 0xFA3DC109u}, {0x85EF66D4u, 0xD8910AFDu, 0xB3672A89u}, {0x8679D27Cu, 0x2AFC998Cu, 0x6824719Cu},
+        {0x87AFF1DCu, 0x907DCE83u, 0x8512BEA3u}, {0x881FD1FDu, 0xAE8C31B7u, 0xB1201FE6u}, {0x88B5E2E0u, 0x377F8A96u, 0x8F241FD7u},
+        {0x88BF9D3Fu, 0xFE71AF6Du, 0xB1C73ED0u}, {0x8B2656E8u, 0x31B5B53Au, 0x5F435ECFu}, {0x8B53C1E8u, 0xC5975F5Bu, 0xCB604C5Au},
+        {0x8BC71FEDu, 0xBC54E3E5u, 0x99D13D6Eu}, {0x8DF4AEB3u, 0x7CC89666u, 0x7062983Fu}, {0x9040CD08u, 0xFBEF2803u, 0xA542131Eu},
+        {0x90F2EA83u, 0xCA29B99Bu, 0x7DB0DDCFu}, {0x925F9556u, 0xA53C16CCu, 0x010C40E0u}, {0x92E5AB9Cu, 0xCA9DB7E0u, 0x924E0B2Eu},
+        {0x93B7865Du, 0x3E3D2519u, 0xD8134B68u}, {0x959E8330u, 0x51792A5Eu, 0x055E41B8u}, {0x962209E3u, 0x31E53995u, 0x16F556E6u},
+        {0x96F5D099u, 0xE100DED0u, 0x986AB111u}, {0x98C80551u, 0x7AB70FDFu, 0x3DFD020Cu}, {0x98E28AFCu, 0xFAFF03DBu, 0x20B78F8Au},
+        {0x98FF01DEu, 0x160D1E77u, 0x7729BB15u}, {0x9BEC1DA4u, 0x7371907Du, 0xDA57E552u}, {0x9C650768u, 0x86047C4Cu, 0x14FB0C57u},
+        {0x9C7D95DDu, 0xDCD7DEB5u, 0x21922567u}, {0x9C8CAC2Du, 0xEC24375Au, 0xFF6467A5u}, {0x9E78FC0Eu, 0xD6A268D2u, 0xDEA8A3B4u},
+        {0x9EBEBE86u, 0xB1F74DE8u, 0x823A919Fu}, {0xA2656CBAu, 0xFF729227u, 0x7C9181BAu}, {0xA39BEBE3u, 0x652C848Au, 0xA51BBC16u},
+        {0xA41CF6DCu, 0xB9E75E4Eu, 0x81D65ECCu}, {0xA5BA4702u, 0x5C08ACECu, 0x0AF4407Cu}, {0xA5C60B61u, 0xD10DA869u, 0xB8260944u},
+        {0xA5D2F38Bu, 0x5E7F8ADBu, 0xDEF2FA48u}, {0xA701DA5Du, 0x3DB7445Eu, 0x1ACC8D1Au}, {0xA8904442u, 0x97F480C7u, 0x6A4FA34Fu},
+        {0xA92C6437u, 0xEB49FBC1u, 0xE2EB2F93u}, {0xAA75EC58u, 0xD520B52Du, 0xAD05810Bu}, {0xAB365384u, 0x2BED2B98u, 0xCCDE7C23u},
+        {0xAC5EA0CCu, 0x52C7875Du, 0x34390EB1u}, {0xACE28D93u, 0x0624849Au, 0x77BBB208u}, {0xADABB360u, 0x88A9FA0Fu, 0x88F2EBF7u},
+        {0xB735DF15u, 0x81747BF9u, 0x210BDD6Fu}, {0xB740FE63u, 0x604DE9D4u, 0xEACB70FCu}, {0xB8782E5Au, 0x62400676u, 0x4BD91576u},
+        {0xBACC4FA8u, 0xB70318A8u, 0x4AB4ABA6u}, {0xBEDC3B6Bu, 0x6E82D5FDu, 0xFA700657u}, {0xBFE31AB7u, 0x2FAC2673u, 0xF3DC6DF1u},
+        {0xC0169B58u, 0xD86E7E41u, 0x8430BECFu}, {0xC01C551Fu, 0xC7D0AC1Eu, 0xD143DDB4u}, {0xC092E63Au, 0xCF79A67Au, 0x0F432632u},
+        {0xC42A3092u, 0xCF39DCDAu, 0x9EF3EB32u}, {0xC43FFCDFu, 0x64A0A14Du, 0x7A3258E4u}, {0xC5942F67u, 0x6F270372u, 0xF642D450u},
+        {0xC5CB8365u, 0x61FB6D0Au, 0x96F9CD58u}, {0xC5DD4D58u, 0xF581EA7Au, 0x30E82C49u}, {0xC7BBE7F0u, 0xA66681FAu, 0xC611B56Eu},
+        {0xCA29F11Au, 0xED94AE1Au, 0x94B62061u}, {0xCC59B5C0u, 0x1AC033EBu, 0xE07457EEu}, {0xCC9FB723u, 0x5558C4F6u, 0xE2CC4EF2u},
+        {0xCD4897C0u, 0x4D557572u, 0x663091A4u}, {0xCDDFC761u, 0x11E8410Eu, 0xBFFDAF89u}, {0xD0046843u, 0x7C6D73F3u, 0xCDA873E6u},
+        {0xD0099CD2u, 0x267FC2F0u, 0xB8AD828Fu}, {0xD14130F3u, 0x440A8DA7u, 0xB5E2098Bu}, {0xD2A1D1B1u, 0x373FE270u, 0x48E9B87Bu},
+        {0xD35C5936u, 0xFBEE4986u, 0x7222BE4Bu}, {0xD3F82B86u, 0x096D42FDu, 0x6DC72616u}, {0xD7EBB5DEu, 0xEAE42CFDu, 0xA52CD6CFu},
+        {0xD8E0ACD1u, 0xE1F8BC98u, 0x92A769C2u}, {0xDB2CB741u, 0x94FB0E5Eu, 0xAF296673u}, {0xDB72A72Au, 0xA6BAF3A7u, 0x779F93E0u},
+        {0xDF5BFCF6u, 0xEE74CA31u, 0xDBEC517Cu}, {0xDFE2E64Cu, 0xC5F7313Du, 0x82365B56u}, {0xE3E8C423u, 0x9B3FE112u, 0x71AF63BDu},
+        {0xE47973F1u, 0x134D756Du, 0xC5E82FABu}, {0xE6D15DA8u, 0xA747A23Du, 0x25B8B27Cu}, {0xE870D390u, 0x9B25C0B4u, 0x110FBFF8u},
+        {0xE99FC2EEu, 0xBB27D7B3u, 0xEEFEAF65u}, {0xECDF2B0Au, 0x44C6AFC6u, 0x52B8A256u}, {0xEE6F0183u, 0xA397F86Au, 0xA0B450B9u},
+        {0xEFC53957u, 0x77215D36u, 0x41A9FB2Eu}, {0xEFC93D81u, 0xF2E8C3E4u, 0x125ED73Fu}, {0xF021317Fu, 0x90FC3C24u, 0xF921B24Au},
+        {0xF1F37873u, 0xD6B4747Eu, 0xED5EF849u}, {0xF5D06619u, 0xFA5D3729u, 0x82C3B5E5u}, {0xF6809D43u, 0x19AB0715u, 0xC2A8AB13u},
+        {0xF6809D43u, 0xAE7F4F75u, 0xB7E6ACC2u}, {0xFE94A62Au, 0xA29C37C4u, 0x09F77BC4u}, {0xFEB083AEu, 0x320F91AEu, 0x6613195Du},
+        {0xFF64EB05u, 0x2A58C5E7u, 0xB93AF8DBu},
     };
-    for (size_t i = 0; i < sizeof pairs / sizeof *pairs; ++i) {
-        const char* model = EffectiveText(set, overrides, pairs[i][0]);
-        const char* upper = EffectiveText(set, overrides, pairs[i][1]);
-        CHECK(model && *model && upper && *upper, "permit fields exist");
-        if (!model || !upper) continue;
-        char title[192];
+    for (size_t i = 0; i < sizeof triples / sizeof *triples; ++i) {
+        const char* model = EffectiveText(set, overrides, triples[i][0]);
+        const char* upper = EffectiveText(set, overrides, triples[i][1]);
+        const char* cased = EffectiveText(set, overrides, triples[i][2]);
+        CHECK(model && *model && upper && *upper && cased && *cased, "permit and cased fields exist");
+        if (!model || !upper || !cased) continue;
+        char title[192], prefixed_cased[192];
         int n = snprintf(title, sizeof title, "%s %s", model, upper);
         CHECK(n > 0 && (size_t)n < sizeof title, "complete permit header");
         CHECK(!HasDoubledWord(0, title) && !HasFactionLeak(title), title);
+        int m = snprintf(prefixed_cased, sizeof prefixed_cased, "%s %s", model, cased);
+        CHECK(m > 0 && (size_t)m < sizeof prefixed_cased, "complete #PREFIX #NAME cased header");
+        CHECK(!HasDoubledWord(0, prefixed_cased) && !HasFactionLeak(prefixed_cased), prefixed_cased);
     }
 }
 
@@ -1617,6 +1755,7 @@ int main(int argc, char** argv) {
     TestCaptionMarkers();
     TestSyntheticWorkflows(argv[1]);
     TestCuratedClonesAndEmpireWorkflows(argv[1]);
+    TestSparseForgeCreditsPilotCaptions(argv[1]);
     AuditRealPackArchive("clones-patch_38", getenv("SW_LOC_CLONES_TEXT"),
                          SW_LOC_MODE_CLONES, "Republic Artillery: Explosive");
     AuditRealPackArchive("empire-patch_1042", getenv("SW_LOC_EMPIRE_TEXT"),

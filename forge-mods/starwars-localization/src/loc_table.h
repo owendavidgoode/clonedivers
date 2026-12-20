@@ -1004,8 +1004,67 @@ static inline int SwLocLoadFromDataDir(const char* data_dir, SwLocTable* out, Sw
     if (build_rc == 0 && report->mode != SW_LOC_MODE_NONE) {
         build_rc = SwLocApplyCuratedOverrides(
             report->mode, base_set.views, base_set.count, 0, out, &report->curated_applied, &report->preserved_forge_credits);
-        if (build_rc == 0) build_rc = SwLocApplyPilotCaptions(
-            list, count, matched_packs, matched_pairs, base_set.views, base_set.count, out, report);
+        if (build_rc == 0) {
+            /* A partial forge-credits overlay (e.g. patch_69 overriding only UI tables) omits the
+             * 7,300-string subtitle table 0x1C978E745545D8AE, so matched_packs will not carry it.
+             * Resolve the winning non-ForgeCredits subtitle table beneath base_pos independently,
+             * preserving tie rejection and intermediate protected-label shielding. */
+            const uint64_t sub_nh = 0x1C978E745545D8AEULL;
+            int has_sub_pack = 0;
+            for (uint32_t m = 0; m < matched_pairs; ++m) {
+                if (matched_packs[m].name_hash == sub_nh) {
+                    has_sub_pack = 1;
+                    break;
+                }
+            }
+            if (has_sub_pack || report->mode != SW_LOC_MODE_CLONES) {
+                build_rc = SwLocApplyPilotCaptions(
+                    list, count, matched_packs, matched_pairs, base_set.views, base_set.count, out, report);
+            } else {
+                SwRawTextView extra_sub;
+                SwRawTextView top_fc_sub;
+                memset(&extra_sub, 0, sizeof extra_sub);
+                memset(&top_fc_sub, 0, sizeof top_fc_sub);
+                int have_extra_sub = 0;
+                int have_top_fc_sub = 0;
+                for (int i = base_pos - 1; i >= 0; --i) {
+                    SwRawTextView cand;
+                    memset(&cand, 0, sizeof cand);
+                    int rc = SwLocReadNamedTextFromPatch(list[i].path, sub_nh, &cand);
+                    if (rc == 1 && SwLocTiedText(list, i, &sub_nh)) {
+                        SwLocFreeView(&cand);
+                        rc = -1;
+                    }
+                    if (rc < 0) {
+                        build_rc = -1;
+                        break;
+                    }
+                    if (rc == 1) {
+                        if (!SwLocViewHasForgeCredits(&cand)) {
+                            extra_sub = cand;
+                            have_extra_sub = 1;
+                            break;
+                        }
+                        if (!have_top_fc_sub) {
+                            top_fc_sub = cand;
+                            have_top_fc_sub = 1;
+                        } else {
+                            SwLocFreeView(&cand);
+                        }
+                    }
+                }
+                if (build_rc == 0 && have_extra_sub) {
+                    SwRawTextView pilot_bases[SW_LOC_MAX_US_TABLES + 1];
+                    uint32_t pilot_base_count = base_set.count;
+                    for (uint32_t b = 0; b < base_set.count; ++b) pilot_bases[b] = base_set.views[b];
+                    pilot_bases[pilot_base_count++] = have_top_fc_sub ? top_fc_sub : extra_sub;
+                    build_rc = SwLocApplyPilotCaptions(
+                        list, count, &extra_sub, 1u, pilot_bases, pilot_base_count, out, report);
+                }
+                if (have_extra_sub) SwLocFreeView(&extra_sub);
+                if (have_top_fc_sub) SwLocFreeView(&top_fc_sub);
+            }
+        }
         if (build_rc == 0) SwLocGuardNarration(list, count, out, report);
     }
 

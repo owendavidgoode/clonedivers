@@ -39,6 +39,10 @@ static float g_stats_elapsed;
 static LONG64 g_last_logged_hits;
 
 static const char* SwTextDetour(uint32_t id, void* a, void* b, void* c) {
+    SwEngineTextFn orig = g_orig_text;
+    if (InterlockedCompareExchange(&g_hook_state, 0, 0) != 2) {
+        return orig != NULL ? orig(id, a, b, c) : "";
+    }
     const char* hit = SwLocLookup(&g_table, id);
     if (hit != NULL) {
         if (InterlockedCompareExchange(&g_logged_first_hit, 1, 0) == 0) {
@@ -51,7 +55,7 @@ static const char* SwTextDetour(uint32_t id, void* a, void* b, void* c) {
         return hit;
     }
     InterlockedIncrement64(&g_misses);
-    return g_orig_text != NULL ? g_orig_text(id, a, b, c) : "";
+    return orig != NULL ? orig(id, a, b, c) : "";
 }
 
 static int ResolveDataDirFromExe(char* out, size_t out_size) {
@@ -269,15 +273,25 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod) {
 }
 
 HF_MOD_EXPORT int hellforge_mod_unload(const HfApi* api, HfMod* mod, uint32_t reason) {
-    (void)reason;
-    if (InterlockedCompareExchange(&g_hook_state, 0, 0) == 2 &&
-        g_hooked_target != 0 && api != NULL &&
+    /* Disarm detour (-2 blocks both SwTextDetour and OnGameThread re-hook attempts) before unhook. */
+    LONG prev_state = InterlockedExchange(&g_hook_state, -2);
+    MemoryBarrier();
+    int unhook_ok = (prev_state != 2 && g_hooked_target == 0);
+    if (prev_state == 2 && g_hooked_target != 0 && api != NULL &&
         api->size >= offsetof(HfApi, unhook) + sizeof(api->unhook) && api->unhook != NULL) {
-        api->unhook(mod, g_hooked_target);
+        if (api->unhook(mod, g_hooked_target) == 0) {
+            g_hooked_target = 0;
+            unhook_ok = 1;
+        }
     }
-    InterlockedExchange(&g_hook_state, 0);
-    g_hooked_target = 0;
-    g_orig_text = NULL;
-    SwLocFreeTable(&g_table);
+    /* SwTextDetour returns direct g_table.pool pointers to the engine without consumer refcounts,
+     * and the DLL remains mapped for the session (hellforge_mod.h:26-27). Reclaim g_table only on
+     * explicit live removal/replacement when unhook succeeded (or no hook ran) AND zero pool pointers
+     * were ever handed out; retain process-lifetime storage on shutdown, failed unhook, or live hits. */
+    int explicit_live_unload = (reason == HF_UNLOAD_REMOVE || reason == HF_UNLOAD_REPLACE);
+    if (explicit_live_unload && unhook_ok && InterlockedCompareExchange64(&g_hits, 0, 0) == 0) {
+        g_orig_text = NULL;
+        SwLocFreeTable(&g_table);
+    }
     return 0;
 }
