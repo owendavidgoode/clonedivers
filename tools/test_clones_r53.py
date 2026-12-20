@@ -10,9 +10,11 @@ from pathlib import Path
 import struct
 import sys
 import unittest
+from unittest import mock
 
 import numpy as np
 from PIL import Image
+from scipy import signal
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -40,13 +42,17 @@ class Algorithms(unittest.TestCase):
             c.servo(np.zeros_like(motor), 31, 22)
 
     def test_donor_boundaries_and_pilot_reuse(self) -> None:
-        pool = {str(i): {"duration": 1.3+i/10, "bank": c.EXTRACTION} for i in range(4)}
+        pool = {str(i): {"duration": t, "bank": c.EXTRACTION}
+                for i, t in enumerate((1.3, 1.4, 1.5, 1.56, 1.6))}
         pool["ineligible"] = {"duration": 1.5, "bank": c.MISSION}
         uses = Counter()
         chosen = [c.select_take(c.EXTRACTION, 1.5, pool, uses) for _ in range(4)]
         self.assertEqual(len(set(chosen)), 4)
         self.assertNotIn("ineligible", chosen)
         self.assertEqual(chosen[0], "2")
+        self.assertNotIn("4", chosen)  # Exceeds 5% compression.
+        with self.assertRaises(ValueError):
+            c.select_take(c.EXTRACTION, 1.5, pool, uses)
 
     def test_radio_timing_keeps_complete_takes(self) -> None:
         x = np.arange(1000, dtype=float)
@@ -57,23 +63,35 @@ class Algorithms(unittest.TestCase):
         with self.assertRaises(ValueError):
             c.fit_take(x, 800)
 
+    def test_true_peak_per_channel_and_intersample(self) -> None:
+        stereo = np.tile([.8, -.8], (2048, 1))
+        self.assertAlmostEqual(c.true_peak_32x(stereo), .8, places=10)
+        # A phase-shifted sinusoid peaks halfway between sample instants.
+        tone = np.tile([.6, .6, -.6, -.6], 16384)
+        self.assertAlmostEqual(c.true_peak_32x(np.column_stack([tone/4, -tone])),
+                               .6*math.sqrt(2), places=9)
+        self.assertEqual(c.true_peak_32x(np.empty((0, 2))), 0.)
+
     def test_actual_bc7_and_bc5_mirror(self) -> None:
-        # Include mixed alpha and anchor indices on both sides of the shortened BC7 index.
-        rgba = np.random.default_rng(53).integers(0, 256, (32, 32, 4), dtype=np.uint8)
-        header = bytearray(340)
-        header[192:196] = b"DDS "
-        header[276:280] = b"DX10"
-        struct.pack_into("<I", header, 196, 124)
-        struct.pack_into("<III", header, 324, 3, 0, 1)
-        with c.encoder() as proc:
-            for fmt in (98, 83):
-                image = c.texture(bytes(header), rgba, proc, fmt).parts()
-                mirrored = c.mirror_blocks(image)
-                for dim in (32, 16, 8):
-                    before = c.pixels(image, dim)
-                    after = c.pixels(mirrored, dim)
-                    np.testing.assert_array_equal(before[:dim//2], after[:dim//2])
-                    np.testing.assert_array_equal(after, after[::-1])
+        # Use actual approved blocks, with shuffled selectors to exercise both
+        # BC7 anchor cases and mixed alpha, without invoking the visual encoder.
+        cis = c.V.archive(c.patch(64, "full"))
+        rng = np.random.default_rng(53)
+        for tid, fmt in ((c.DIFFUSE, 98), (c.NORMAL, 83)):
+            header, _, data = c.V.cap(cis[tid, c.TEX].parts(), 32)
+            self.assertEqual(c.u(header, 320), fmt)
+            blocks = np.frombuffer(data, "u1").reshape(-1, 16).copy()
+            rng.shuffle(blocks)
+            if fmt == 98:
+                blocks[:, 6:] = rng.integers(0, 256, blocks[:, 6:].shape, dtype="u1")
+            image = header, b"", blocks.tobytes()
+            mirrored = c.mirror_blocks(image)
+            for dim in (32, 16, 8):
+                before = c.pixels(image, dim)
+                after = c.pixels(mirrored, dim)
+                self.assertFalse(np.array_equal(before, before[::-1]))
+                np.testing.assert_array_equal(before[:dim//2], after[:dim//2])
+                np.testing.assert_array_equal(after, after[::-1])
 
     def test_proof_caption_rejects_missing_glyphs(self) -> None:
         sheet = Image.new("RGB", (200, 40))
@@ -92,10 +110,19 @@ class ArchiveTests(unittest.TestCase):
         cls.delta = c.V.archive(c.patch(61))
         cls.previous = c.Sources(cls.ctx.full, cls.ctx.native)
         cls.current = c.Sources(cls.ctx.full | cls.delta, cls.ctx.native)
+        cls.reserved, cls.shared = c.media_namespace(cls.ctx)
+        cls.private = c.private_hashes()
+        cls.native = c.native_voices(cls.ctx.native, json.loads(c.AUDIT.read_bytes()))
+        cls.peaks = {}
+
+    def peak32(self, wem: bytes) -> float:
+        key = c.sha(wem)
+        if key not in self.peaks:
+            self.peaks[key] = c.true_peak_32x(c.B.pcm(wem)[1])
+        return self.peaks[key]
 
     def test_automaton_real_media_and_native_disjunction(self) -> None:
-        reserved, shared = c.media_namespace(self.ctx)
-        self.assertFalse(shared, "Expected isolated STA-52 media in build 25480438 and r52")
+        self.assertFalse(self.shared, "Expected isolated STA-52 media in build 25480438 and r52")
         relocated = set()
         donors = {}
         verbal = set()
@@ -115,17 +142,22 @@ class ArchiveTests(unittest.TestCase):
             speech = Counter()
             assigned = set()
             raw_hashes = set()
+            off_bus = c.off_bus_slots(bid, old)
             for oid, j in new.sounds.items():
                 raw = new.wem(oid, self.current)
                 prior = old.wem(oid, self.previous)
                 if old.bus(oid) not in c.VO_BUSES or c.A.same_embedded_recording(prior, stock.wem(oid)):
+                    if bid == c.CYBORG and prior != stock.wem(oid):
+                        continue  # Checked sample-for-sample by the co-load test.
+                    if oid in off_bus:
+                        continue  # Checked against the reviewed off-bus list.
                     self.assertEqual(raw, prior)
                     self.assertEqual(old.sounds[oid], j)
                     continue
                 assigned.add(oid)
                 mid = j["src_id"]
                 self.assertEqual((mid, mid >> 24), (j["cache_id"], 0x34))
-                self.assertNotIn(mid, reserved)
+                self.assertNotIn(mid, self.reserved)
                 self.assertNotIn(mid, relocated)
                 relocated.add(mid)
                 self.assertEqual((j["stype"], j["plugin"], j["mem_size"]), (0, 0x10001, len(raw)))
@@ -163,7 +195,7 @@ class ArchiveTests(unittest.TestCase):
             self.assertLessEqual(max(speech.values(), default=0), 1)
             self.assertLessEqual(max(speech.values(), default=0)/expected, .02)
             if bid == 0x92F1E21432E0F1B3:
-                self.assertEqual((len(new.sounds), mechanical, len(speech)), (873, 251, 44))
+                self.assertEqual((len(new.sounds), mechanical, len(speech)), (873, 253, 42))
                 rows = self.report["audio"]["cisProvenance"]["banks"][f"{bid:016x}"]
                 old_counts = Counter(c.sha(old.wem(o))[:12] for o in assigned)
                 new_counts = Counter(row["donor"][:12] for row in rows.values())
@@ -172,14 +204,16 @@ class ArchiveTests(unittest.TestCase):
                     self.assertEqual(old_counts[prefix], count)
                     self.assertLessEqual(new_counts[prefix], 1)
         self.assertEqual(len(relocated), 459)
-        self.assertEqual(len(verbal), 63)
+        self.assertEqual(len(verbal), 57)
         self.assertEqual(self.report["audio"]["cisProvenance"]["uniqueDecodedVerbalTakes"], len(verbal))
 
-    def test_interceptor_only_exact_repeat_streams(self) -> None:
+    def test_interceptor_repeat_streams_and_preserved_hangar_announcement(self) -> None:
         old = c.Bank(self.previous.get(c.INTERCEPTOR))
         new = c.Bank(self.current.get(c.INTERCEPTOR))
         changed = set()
         for o in old.sounds:
+            if old.sounds[o]["stype"] != 2:
+                continue
             a, b = old.wem(o, self.previous), new.wem(o, self.current)
             if c.sha(a).startswith(c.ROGER):
                 self.assertEqual(old.sid(o), new.sid(o))
@@ -191,16 +225,136 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(changed, {838175541, 915294490})
         self.assertNotIn((0x2F052F3AD5A1D42B, c.BANK), self.delta)
 
+    def test_off_bus_spoken_siblings_and_untouched_effects(self) -> None:
+        # The reviewed Devastator pools include both "affirmative" takes,
+        # two extra "uh-oh" slots, and different recordings of "Roger, Roger".
+        expected = {
+            c.DEVASTATOR: {41525896, 107430611, 330680904, 382082934, 531977661, 638727062,
+                           649268471, 792261511, 805577547, 821522887, 963184785},
+            c.INTERCEPTOR: {609042367, 734406211, 755631515},
+        }
+        interceptor = c.Bank(self.previous.get(c.INTERCEPTOR))
+        for oid, line in ((161149716, "Uh-oh"), (734406211, "Uh-oh"), (893678756, "Terminate them")):
+            self.assertEqual(c.phrase_key(c.sha(interceptor.wem(oid))), line)
+        fab = c.Bank(self.previous.get(c.FABRICATOR))
+        expected[c.FABRICATOR] = {o for o in fab.sounds if fab.graph["parent_of"][o] in
+                                  (989699849, 22545899, 642810758, 38820601, 409190872)}
+        self.assertEqual(len(expected[c.FABRICATOR]), 39)
+        for a, b in ((10195108, 380251170), (50208124, 614591562), (100261124, 982870650),
+                     (163997612, 820700515), (175257107, 849616126), (194273720, 746509935),
+                     (208108702, 619457437), (276781160, 1054685506)):
+            self.assertEqual(fab.wem(a), fab.wem(b))
+            self.assertIn(b, expected[c.FABRICATOR])
+        isolated, emitted = set(), set()
+        for bid, spoken in expected.items():
+            old, new = c.Bank(self.previous.get(bid)), c.Bank(self.current.get(bid))
+            self.assertEqual(old.sounds.keys(), new.sounds.keys())
+            self.assertEqual(old.graph["children_of"], new.graph["children_of"])
+            records = self.report["audio"]["cisProvenance"]["banks"][f"{bid:016x}"]
+            self.assertEqual({int(o) for o, r in records.items() if r["replacedDonor"]}, spoken)
+            for o, j in old.sounds.items():
+                if old.bus(o) in c.VO_BUSES or j["stype"] == 2:
+                    continue
+                wem = c.checked_wem(new, o, self.current)
+                if o not in spoken:
+                    self.assertEqual(wem, old.wem(o))
+                    if bid == c.FABRICATOR and old.graph["parent_of"][o] == 462365701:
+                        self.assertEqual(new.sounds[o], dict(j, src_id=new.key(o), cache_id=new.key(o)))
+                    else:
+                        self.assertEqual(new.sounds[o], j)
+                    continue
+                row = records[str(o)]
+                alarm = bid == c.FABRICATOR and old.graph["parent_of"][o] == 409190872
+                self.assertEqual(row["kind"], "alarm" if alarm else "servo")
+                self.assertEqual(row["replacedDonor"], c.sha(old.wem(o)))
+                self.assertEqual(new.key(o), new.sounds[o]["cache_id"])
+                self.assertEqual(new.key(o) >> 24, 0x34)
+                self.assertNotIn(new.key(o), self.reserved)
+                self.assertNotIn(new.key(o), isolated)
+                self.assertNotIn(c.sha(wem), emitted)
+                isolated.add(new.key(o))
+                emitted.add(c.sha(wem))
+                rate, x = c.B.pcm(wem)
+                self.assertTrue(-17.5 <= c.dbfs(x) <= -14.5)
+                if not alarm:
+                    self.assertTrue(.14 <= len(x)/rate <= .32)
+        self.assertEqual(len(isolated), 53)
+
+    def test_fabricator_spoken_alarm_preserves_stereo_effects(self) -> None:
+        before = c.Bank(self.previous.get(c.FABRICATOR))
+        native = c.Bank(self.ctx.native.resource(c.FABRICATOR, c.BANK))
+        after = c.Bank(self.current.get(c.FABRICATOR))
+        oids = {131192444, 147883976, 679939411, 878423023}
+        self.assertEqual(set(before.graph["children_of"][409190872]), oids)
+        self.assertEqual({c.sha(before.wem(o))[:12] for o in oids}, {"941120a0a3bb"})
+        decoded = c.B.decode_many({0: before.wem(131192444), **{o: native.wem(o) for o in oids}}, c.BLOBS)
+        for oid in oids:
+            self.assertEqual(after.events[oid], {1496578573})
+            rate, y = c.B.pcm(after.wem(oid))
+            self.assertEqual((rate, y.shape), (48000, (235191, 2)))
+            self.assertLessEqual(self.peak32(after.wem(oid)), 10**(-1.5/20))
+            # The attack and tail are gain-only. The middle of "take cover"
+            # must be exclusively the matching mechanical ramp from vanilla.
+            src = decoded[0]
+            start, end = round(.42*rate), round(4.2*rate)
+            gain = np.sum(y[:start]*src[:start])/np.sum(src[:start]**2)
+            for window in (slice(0, start), slice(end, None)):
+                np.testing.assert_allclose(y[window], src[window]*gain, rtol=0, atol=1/32768)
+            ramp = signal.resample(decoded[oid], end-start, axis=0)
+            ramp *= 10**((-15-c.dbfs(decoded[oid]))/20)
+            lo, hi = round(1.8*rate), round(3.9*rate)
+            np.testing.assert_allclose(y[lo:hi], ramp[lo-start:hi-start]*gain, rtol=0, atol=1/32768)
+
+    def test_duplicate_wording_and_bank_shares(self) -> None:
+        provenance = self.report["audio"]["cisProvenance"]["banks"]
+        for bid, pairs in ((c.CYBORG, [(719040814, 927566684), (735374637, 958928522)]),
+                           (0xEA19E8EDC136D2C3, [(121383857, 431230241), (419616978, 683498955),
+                                                 (922089864, 1032166692), (518013542, 1008997802)])):
+            records = provenance[f"{bid:016x}"]
+            for kept, replaced in pairs:
+                first, second = records[str(kept)], records[str(replaced)]
+                self.assertEqual((first["kind"], second["kind"]), ("speech", "servo"))
+                self.assertNotEqual(first["donor"], second["replacedDonor"])
+                self.assertEqual(c.phrase_key(first["donor"]), c.phrase_key(second["replacedDonor"]))
+        for bid, count in c.BOT_SLOTS.items():
+            new = c.Bank(self.current.get(bid))
+            old = c.Bank(self.previous.get(bid))
+            records = provenance[f"{bid:016x}"]
+            phrases, siblings = Counter(), Counter()
+            off_bus = c.off_bus_slots(bid, old)
+            for oid in new.sounds:
+                if str(oid) in records:
+                    row = records[str(oid)]
+                    if row["kind"] in ("servo", "alarm"):
+                        continue
+                    key = row["donor"]
+                elif oid in off_bus:
+                    wem = new.wem(oid, self.current)
+                    if c.A.voice_seconds(wem) < .35:
+                        continue
+                    key = c.sha(wem)
+                else:
+                    continue
+                phrase = c.phrase_key(key)
+                phrases[phrase] += 1
+                siblings[new.graph["parent_of"][oid], phrase] += 1
+            highest = max(phrases.values(), default=0)
+            self.assertLessEqual(max(siblings.values(), default=0), 1)
+            self.assertLessEqual(highest, 1)
+            self.assertLessEqual(highest/count, .02)
+            self.assertLessEqual(highest/len(new.sounds), .02)
+            row = self.report["audio"]["automaton"][self.ctx.native.bank_names[bid]]
+            self.assertEqual((row["voSlots"], row["verbal"]), (count, phrases.total()))
+
     def test_native_audit_and_private_disjointness(self) -> None:
         audit = json.loads(c.AUDIT.read_bytes())
-        native = c.native_voices(self.ctx.native, audit)
-        private = c.private_hashes()
+        native, private = self.native, self.private
         coverage = self.report["audio"]["coverage"]
         self.assertEqual((coverage["selectors"], coverage["privateHashOverlap"]), (180, 0))
         self.assertEqual(coverage["modeSpecificStreams"], 2450)
         self.assertTrue(all(name.startswith("content/audio/illuminates_") for name in coverage["variableBanks"]))
         self.assertEqual(len(native.raw), 10637)
-        self.assertTrue(private.raw)
+        self.assertEqual(len(private.raw), 706)
         checked = set()
         for mode in c.MODES:
             src = c.Sources(self.ctx.stack(mode) | self.delta, self.ctx.native)
@@ -208,10 +362,10 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual(len(census), 27)
             self.assertEqual(self.report["audio"]["vanillaAudit"][mode], census)
             self.assertEqual({name: row["vanillaAfter"] for name, row in census.items() if row["vanillaAfter"]},
-                             {"content/audio/Mission_Civilian_Exertions": 484, c.US+"Mission_Civilian_VO": 1414,
-                              "content/audio/vo_speakers": 162, c.US+"cutscenes": 73})
+                             {"content/audio/Mission_Civilian_Exertions": 484, c.US+"cutscenes": 73})
+            self.assertEqual(sum(row["vanillaAfter"] == 0 for row in census.values()), 25)
             for name, count in c.VOICE_COUNTS.items():
-                row = census[c.US + name]
+                row = census[c.voice_path(name)]
                 self.assertEqual((row["vanillaBefore"], row["vanillaAfter"]), (count, 0))
             for (_, kind), item in src.files.items():
                 if kind not in (c.BANK, c.STREAM):
@@ -231,15 +385,22 @@ class ArchiveTests(unittest.TestCase):
         streams = {}
         voice = self.report["audio"]["voices"]
         records = voice["streams"]
-        self.assertEqual(len(records), 292)
-        self.assertEqual(c.VOICE_COUNTS, {c.ADMIRAL: 43, c.MISSION: 245, c.EXTRACTION: 4, c.SHUTTLE: 4})
-        self.assertEqual(sum(c.VOICE_COUNTS.values()), 296)
-        self.assertEqual(sum(k == c.STREAM for _, k in self.delta), 294)
+        self.assertEqual(len(records), 1706)
+        self.assertEqual(c.VOICE_COUNTS, {c.ADMIRAL: 43, c.MISSION: 245, c.EXTRACTION: 4, c.SHUTTLE: 4,
+                                         "Mission_Civilian_VO": 1414, "vo_speakers": 162})
+        self.assertEqual(sum(c.VOICE_COUNTS.values()), 1872)
+        self.assertEqual(Counter(k for _, k in self.delta), {c.BANK: 24, c.STREAM: 1711})
         donors = voice["donors"]
+        banks = {n: c.Bank(self.previous.get(c.voice_id(n))) for n in {r["bank"] for r in donors.values()}}
         for key, record in donors.items():
-            bank = c.Bank(self.previous.get(c.voice_id(record["bank"])))
-            self.assertEqual(c.sha(bank.wem(record["oid"], self.previous)), key)
+            bank = banks[record["bank"]]
+            raw = c.checked_wem(bank, record["oid"], self.previous)
+            self.assertEqual(c.sha(raw), key)
+            self.assertNotIn(raw, self.private)
+            self.assertNotIn(raw, self.native)
         for name in c.VOICE_COUNTS:
+            if name == c.SPEAKERS:
+                continue
             bid = c.voice_id(name)
             old, new = c.Bank(self.previous.get(bid)), c.Bank(self.current.get(bid))
             changed = set()
@@ -270,11 +431,76 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual(len(changed), c.VOICE_COUNTS[name])
             if name in (c.SHUTTLE, c.EXTRACTION):
                 self.assertEqual(changed, c.SHARED_PILOTS)
-        self.assertEqual(len({c.sha(w) for w in streams.values()}), 292)
+        self.assertEqual(len({c.sha(w) for w in streams.values()}), 1706)
         self.assertEqual(self.report["audio"]["normalization"]["durationMismatches"], 0)
         self.assertEqual(records["42d3e1d32df31f7b"]["oid"], 134534541)
         self.assertEqual(len({row["donorHashes"][0] for row in records.values()
                               if row["bank"] == c.EXTRACTION}), 4)
+
+    def test_civilian_streams_and_pa_aliases_audible_in_both_modes(self) -> None:
+        voices = self.report["audio"]["voices"]
+        unique, media = set(), set()
+        self.assertFalse(c.A.is_vo_or_exertion_bank("content/audio/vo_speakers", 0x5B15A56781801EAF))
+        for bid, count, stype in ((0xFAFB87A4C6FECEEF, 1414, 2), (0x5B15A56781801EAF, 162, 0)):
+            before, after = c.Bank(self.previous.get(bid)), c.Bank(self.current.get(bid))
+            self.assertEqual(before.sounds.keys(), after.sounds.keys())
+            self.assertEqual(len(after.sounds), count)
+            self.assertEqual(after.graph["events"], before.graph["events"])
+            if not stype:
+                self.assertEqual((len(before.media), len(after.media)), (135, 162))
+            # These are unconditionally selected, including on the other roster.
+            for mode in c.MODES:
+                stack = c.Sources(self.ctx.stack(mode) | self.delta, self.ctx.native)
+                self.assertEqual(stack.get(bid), after.raw)
+                if stype:
+                    self.assertTrue(all(stack.files[after.sid(o), c.STREAM].path == c.patch(61)
+                                        for o in after.sounds))
+            for oid, j in after.sounds.items():
+                self.assertEqual((j["stype"], j["plugin"]), (stype, 0x10001))
+                prior = before.wem(oid, self.previous)
+                self.assertIn(prior, self.native)
+                wem = c.checked_wem(after, oid, self.current)
+                self.assertNotIn(wem, self.native)
+                self.assertNotIn(wem, self.private)
+                self.assertFalse(c.A.same_embedded_recording(wem, prior))
+                self.assertNotIn(c.sha(wem), unique)
+                unique.add(c.sha(wem))
+                rate, x = c.B.pcm(wem)
+                self.assertEqual((rate, x.ndim, len(x)), (48000, 1, round(48000*c.A.voice_seconds(prior))))
+                peak = round(32768*np.max(abs(x)))
+                self.assertGreater(peak, 512)
+                self.assertFalse(c.B.rebase.is_silent_wem(wem, {c.sha(wem): peak}))
+                self.assertFalse(c.A.voice_placeholder(wem, peak, prior))
+                self.assertAlmostEqual(c.dsp.lufs(x), -19., delta=.25)
+                self.assertLessEqual(self.peak32(wem), 10**(-1.5/20))
+                if stype:
+                    sid = after.sid(oid)
+                    self.assertEqual(sid, before.sid(oid))
+                    self.assertIn((sid, c.STREAM), self.delta)
+                    row = voices["streams"][f"{sid:016x}"]
+                    self.assertEqual(row["oid"], oid)
+                else:
+                    mid = after.key(oid)
+                    self.assertEqual((mid, mid, len(wem)), (j["src_id"], j["cache_id"], j["mem_size"]))
+                    self.assertEqual(mid >> 24, 0x34)
+                    self.assertNotIn(mid, self.reserved)
+                    media.add(mid)
+                    row = voices["speakers"][str(oid)]
+                    self.assertEqual(row["mediaId"], mid)
+                self.assertEqual(row["sha256"], c.sha(wem))
+                donors = [voices["donors"][h] for h in row["donorHashes"]]
+                if row["kind"] == "radioRelease":
+                    self.assertEqual(stype, 0)
+                    self.assertLess(len(x)/rate, .31/1.05)
+                    self.assertEqual(donors[0]["bank"], c.MISSION)
+                    self.assertIn(donors[0]["oid"], c.KEY_OUT_MS)
+                else:
+                    for donor in donors:
+                        self.assertIn(donor["oid"], c.EVAC_CALLS[donor["bank"]])
+                    self.assertLessEqual(sum(d["duration"] for d in donors), 1.05*len(x)/rate+.00003)
+        self.assertEqual((len(unique), len(media)), (1576, 162))
+        self.assertEqual(Counter(r["kind"] for r in voices["speakers"].values()),
+                         {"radioRelease": 26, "speech": 136})
 
     def test_winning_intro_bank_and_every_cutscene_stream_are_pinned(self) -> None:
         expected = "1121100ad0ee7c49ce4bbb3f8e5dcba916d96bc54d76ae8770d7007b5512abf8"
@@ -451,7 +677,9 @@ class ArchiveTests(unittest.TestCase):
 
     def test_shared_97_triplets_and_winning_debris(self) -> None:
         manifest = json.loads(c.WRECK_MANIFEST.read_bytes())
-        self.assertRegex(self.report["sharedManifestSha256"], r"^[0-9a-f]{64}$")
+        self.assertEqual(self.report["sharedManifestSha256"], c.digest(c.WRECK_MANIFEST))
+        self.assertEqual(c.digest(c.WRECK_MANIFEST),
+                         "4719c1196de90d7fa8b35d04ea011dd11ca50bcd8188ac9021ffd0ac8d8fabc6")
         self.assertEqual(set(manifest["profiles"]), set(c.PROFILES))
         keys = {(int(rid, 16), kind) for label, kind in (("UNIT", c.UNIT), ("MAT", c.MAT), ("TEX", c.TEX))
                 for rid in manifest["resources"][label]}
@@ -551,22 +779,25 @@ class ArchiveTests(unittest.TestCase):
     def test_wwise_preflight_and_laser_cannon(self) -> None:
         report = json.loads((c.OUT / "wwise_verification.json").read_bytes())
         self.assertEqual(report["selectorTierCombinationsChecked"], 180)
+        self.assertEqual(len(report["selectionHashes"]), 180)
+        self.assertCountEqual((s for stack in report["stackReports"] for s in stack["selectors"]),
+                              report["selectionHashes"].keys())
+        for stack in report["stackReports"]:
+            self.assertTrue(stack["passed"])
+            self.assertEqual(stack["counts"], dict.fromkeys(report["aggregateIssueCounts"], 0))
         self.assertEqual(report["catalogSha256"], c.digest(c.CATALOG))
         self.assertTrue(report["passed"])
         self.assertFalse(report["contiguityErrors"] or report["preflightErrors"])
         self.assertEqual(report["aggregateIssueCounts"]["codecOrSizeErrors"], 0)
         self.assertEqual(report["aggregateIssueCounts"]["deadEvents"], 0)
         self.assertEqual(report["aggregateIssueCounts"]["mutedBranches"], 0)
-        gas = c.Bank(self.current.get(c.GAS))
-        self.assertEqual(gas.chunks[b"HIRC"], c.Bank(self.previous.get(c.GAS)).chunks[b"HIRC"])
-        for oid, j in gas.sounds.items():
-            if j["stype"] == 1:
-                self.assertTrue(gas.wem(oid, self.current).startswith(gas.media[gas.key(oid)]))
+        self.assertEqual(len(report["aggregateIssueCounts"]), 10)
+        self.assertEqual(report["uniqueAudioStacksAudited"], 30)
         sanity = json.loads((c.OUT / "p1_3_weapon_audio_sanity.json").read_bytes())
         bank = c.Bank(self.current.get(c.LASER))
         self.assertEqual(len(bank.sounds), 276)
         wems = {o: bank.wem(o, self.current) for o in bank.sounds}
-        levels = [c.dbfs(x) for x in c.B.decode_many(wems, c.CACHE).values()]
+        levels = [c.dbfs(x) for x in c.B.decode_many(wems, c.BLOBS).values()]
         self.assertEqual(round(min(levels), 2), -41.07)
         self.assertEqual(sanity["laserCannon"]["silentSounds"], 0)
         self.assertEqual(sanity["selectorsWithIdenticalWeaponMedia"], 180)
@@ -582,6 +813,194 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(self.report["status"], "PASSED")
         self.assertEqual(self.report["weaponReportSha256"], c.digest(c.OUT / "p1_3_weapon_audio_sanity.json"))
         self.assertFalse(any(report["aggregateIssueCounts"].values()))
+
+    def test_sentry_shared_las98_and_vgmstream_sustains(self) -> None:
+        old = c.Bank(self.previous.get(0xAAE2D70CFD27DBC8))
+        bank = c.Bank(self.current.get(0xAAE2D70CFD27DBC8))
+        laser = c.Bank(self.current.get(0x2603D6A9CD4191C9))
+        shared = {340517659, 439907410, 767085837, 876988183, 1035135359}
+        private = {357197018, 842044450, 652380333, 671198277}
+        self.assertEqual(bank.sounds.keys() & laser.sounds.keys(), shared)
+        self.assertNotIn((c.LASER, c.BANK), self.delta)
+        for oid in shared:
+            self.assertEqual(bank.graph["payloads"][oid], laser.graph["payloads"][oid])
+            self.assertEqual(bank.wem(oid), laser.wem(oid))
+        loops = c.sustain_sounds(bank)
+        self.assertEqual(loops, c.sustain_sounds(old))
+        self.assertEqual(len(loops), 16)
+        beams = private | {439907410, 1035135359}
+        self.assertEqual({o for o in loops if old.sounds[o]["plugin"] == c.PCM}, beams)
+        report = self.report["audio"]["sentry"]
+        isolated = set()
+        for oid in beams:
+            wem = c.checked_wem(bank, oid, self.current)
+            start, end = c.loop_bounds(wem)  # Calls vgmstream-cli -m on the archived WEM.
+            self.assertEqual([start, end], report["beamLoopSamples"][str(oid)])
+            self.assertTrue(0 < start < end <= round(c.A.voice_seconds(wem)*48000))
+            if oid in private:
+                mid = bank.key(oid)
+                self.assertEqual((mid >> 24, mid), (0x34, bank.sounds[oid]["cache_id"]))
+                self.assertNotIn(mid, self.reserved)
+                isolated.add(mid)
+                self.assertEqual(wem[56:64], b"smpl" + struct.pack("<I", 60))
+                self.assertEqual(struct.unpack_from("<II", wem, 108), (start, end-1))
+                self.assertAlmostEqual(start/48000, 1., delta=.025)
+                self.assertAlmostEqual(end/48000, 5., delta=.025)
+                rate, x = c.B.pcm(wem)
+                self.assertEqual(rate, 48000)
+                np.testing.assert_array_equal(x, c.B.pcm(old.wem(oid))[1])
+                self.assertTrue(x[start-1] <= 0 < x[start] and x[end-1] <= 0 < x[end])
+                self.assertLessEqual(self.peak32(wem), 10**(-1/20))
+        self.assertEqual(len(isolated), 4)
+        self.assertNotEqual(bank.key(157770643), bank.key(340517659))
+        for oid in bank.sounds.keys() - shared - private:
+            self.assertEqual(bank.wem(oid, self.current), old.wem(oid, self.previous))
+
+    def test_cyborg_environment_coload_and_gain_only_repairs(self) -> None:
+        cyborg, env = 0x92F1E21432E0F1B3, 0x0119CD5EF35B8CF0
+        report = self.report["audio"]["environment"]
+        old = c.Bank(self.previous.get(cyborg))
+        native = c.Bank(self.ctx.native.resource(cyborg, c.BANK))
+        ambient = c.Bank(self.previous.get(env))
+        bot, mirror = c.Bank(self.current.get(cyborg)), c.Bank(self.current.get(env))
+        self.assertIn((env, c.BANK), self.delta)
+        self.assertEqual(bot.sounds.keys(), bot.sounds.keys() & mirror.sounds.keys())
+        self.assertEqual(len(bot.sounds), 873)
+        self.assertEqual(len(bot.graph["events"].keys() & mirror.graph["events"].keys()), 32)
+        for eid in bot.graph["events"].keys() & mirror.graph["events"].keys():
+            self.assertEqual(bot.graph["events"][eid], mirror.graph["events"][eid])
+        # Orphaned r52 entries never appear in the active-sound audit. Compare
+        # their original DIDX payloads with the co-loaded bank independently.
+        stale = old.media.keys() - {old.key(o) for o in old.sounds}
+        self.assertEqual(len(stale), 337)
+        collisions = sorted(stale & ambient.media.keys())
+        silent = set()
+        for i in range(0, len(collisions), 24):
+            group = collisions[i:i+24]
+            wems = {(mid, k): bank.media[mid] for mid in group for k, bank in enumerate((old, ambient))}
+            samples = c.B.decode_many(wems, c.BLOBS)
+            for mid in group:
+                self.assertGreater(np.max(abs(samples[mid, 1]))*32768, 2)
+                if np.max(abs(samples[mid, 0]))*32768 <= 2:
+                    silent.add(mid)
+        self.assertEqual(len(silent), 170)
+        self.assertFalse(silent & bot.media.keys())
+        self.assertEqual(bot.media.keys(), {bot.key(o) for o in bot.sounds})
+        self.assertEqual(mirror.media.keys(), {mirror.key(o) for o, j in mirror.sounds.items() if j["stype"] == 0})
+        self.assertLessEqual(bot.media.items(), mirror.media.items())
+        voice = c.bot_targets(old, native)
+        self.assertEqual(len(voice), 295)
+        self.assertEqual(len(set().union(*(bot.events[o] for o in voice))), 11)
+        for o in bot.sounds:
+            self.assertEqual(bot.graph["payloads"][o], mirror.graph["payloads"][o])
+            self.assertEqual(bot.wem(o), mirror.wem(o))
+        for new, prior in ((bot, old), (mirror, ambient)):
+            self.assertEqual(new.graph["children_of"], prior.graph["children_of"])
+            self.assertEqual(new.graph["events"], prior.graph["events"])
+        restored = {214586429, 443687942, 474487222, 506476756, 560821476, 691774337, 729444133, 867171009}
+        self.assertEqual(set(report["restoredOids"]), restored)
+        for oid in restored:
+            self.assertEqual(bot.wem(oid), ambient.wem(oid))
+            pcm = c.B.decode_many({0: old.wem(oid), 1: bot.wem(oid)}, c.BLOBS)
+            self.assertLessEqual(np.max(abs(pcm[0]))*32768, 2)
+            self.assertGreater(np.max(abs(pcm[1]))*32768, 512)
+        for o in mirror.sounds.keys() - bot.sounds.keys():
+            self.assertEqual(mirror.graph["payloads"][o], ambient.graph["payloads"][o])
+            self.assertEqual(mirror.wem(o, self.current), ambient.wem(o, self.previous))
+        effects = {}
+        for o in bot.sounds.keys()-voice-restored:
+            original, output = old.wem(o), bot.wem(o)
+            if original == output:
+                continue
+            self.assertEqual(bot.sounds[o]["plugin"], c.PCM)
+            self.assertIn(c.sha(original), report["gainDBByOriginalSha256"])
+            effects[c.sha(original)] = original, output
+        self.assertEqual(set(effects), set(report["gainDBByOriginalSha256"]))
+        for i in range(0, len(effects), 24):
+            batch = {k: effects[k][0] for k in list(effects)[i:i+24]}
+            for key, x in c.B.decode_many(batch, c.BLOBS).items():
+                gain = 10**(-1.55/20)/c.true_peak_32x(x)
+                self.assertLess(gain, 1.)
+                rate, y = c.B.pcm(effects[key][1])
+                self.assertEqual((rate, y.shape), (48000, x.shape))
+                np.testing.assert_array_equal(y, np.rint(x*gain*32768)/32768)
+
+    def test_environment_isolates_muted_owners_without_changing_effects(self) -> None:
+        env = c.Bank(self.current.get(c.ENV_BOTS))
+        ambient = c.Bank(self.previous.get(c.ENV_BOTS))
+        report = self.report["audio"]["environment"]
+        prior, _ = c.environment_owners(self.ctx, ambient)
+        self.assertEqual({b: len(v) for b, v in prior.items()}, {c.FABRICATOR: 10, c.PUMP_GRENADE: 6})
+        self.assertEqual(set.union(*prior.values()), set(report["isolatedMixedIds"]))
+        moved = set()
+        for bid, parent in ((0xD1A016DD4FC4DBB9, 462365701), (0x1172FF880BCDEAE9, 716227844)):
+            old = c.Bank(self.previous.get(bid))
+            new = c.Bank(self.current.get(bid))
+            targets = old.graph["children_of"][parent]
+            self.assertEqual({old.key(o) for o in targets}, prior[bid])
+            moves = report["mutedOwnerMoves"][f"{bid:016x}"]
+            self.assertEqual({str(o): new.key(o) for o in targets}, moves)
+            self.assertTrue(prior[bid].isdisjoint(new.media))
+            self.assertTrue(prior[bid] <= env.media.keys())
+            before = {o: old.wem(o) for o in targets}
+            for o, x in c.B.decode_many(before, c.BLOBS).items():
+                self.assertLessEqual(np.max(abs(x))*32768, 2)
+                self.assertEqual(new.wem(o), before[o])
+                mid = new.key(o)
+                self.assertEqual(mid >> 24, 0x34)
+                self.assertNotIn(mid, self.reserved)
+                self.assertNotIn(mid, moved)
+                self.assertEqual(new.sounds[o], dict(old.sounds[o], src_id=mid, cache_id=mid))
+                moved.add(mid)
+            if bid == c.PUMP_GRENADE:
+                self.assertEqual(old.chunks[b"DATA"], new.chunks[b"DATA"])
+                self.assertEqual(old.graph["events"], new.graph["events"])
+                for oid in old.sounds:
+                    self.assertEqual(old.wem(oid, self.previous), new.wem(oid, self.current))
+                    if oid not in targets:
+                        self.assertEqual(old.sounds[oid], new.sounds[oid])
+        self.assertEqual(len(moved), 16)
+        banks = {rid: self.current.get(rid) for rid, kind in self.delta if kind == c.BANK}
+        self.assertFalse(c.environment_owners(self.ctx, env, banks)[0])
+
+    def test_eagle_seven_prefetch_owners_and_linked_stereo_gain(self) -> None:
+        banks = {0x0E1E6CD2D363CBEC, 0xF9495E58EE7A4019, 0x5671C78C55884ED6, 0x12ACE8545E648BD5,
+                 0x61CB93048FC69E49, 0xE2C84431724FF8F0, 0x305EA229B288ADDF}
+        streams = {0xE0F595CECE4DAF68, 0x38E26259C81B2E1F, 0xD78C2486C8C51F07}
+        self.assertEqual(c.EAGLE_BANKS, banks)
+        self.assertEqual(c.EAGLE_STREAMS, streams)
+        originals, renders = set(), set()
+        for bid in banks:
+            self.assertIn((bid, c.BANK), self.delta)
+            old = c.Bank(self.previous.get(bid))
+            bank = c.Bank(self.current.get(bid))
+            expected = bytearray(old.chunks[b"HIRC"])
+            refs = {o for o, j in bank.sounds.items() if j["stype"] == 1 and bank.sid(o) in streams}
+            self.assertEqual({bank.sounds[o]["src_id"] for o in refs}, {372539692, 461335485, 980141631})
+            self.assertEqual(len(refs), 3)
+            for o in refs:
+                sid = bank.sid(o)
+                self.assertIn((sid, c.STREAM), self.delta)
+                self.assertEqual(bank.sounds[o], dict(old.sounds[o], plugin=0x10001))
+                struct.pack_into("<I", expected, old.sounds[o]["offset"]+9, 0x10001)
+                prior = old.wem(o, self.previous)
+                wem = bank.wem(o, self.current)
+                originals.add(prior)
+                renders.add(wem)
+                self.assertEqual(bank.media[bank.key(o)], wem[:bank.sounds[o]["mem_size"]])
+            self.assertEqual(bank.chunks[b"HIRC"], bytes(expected))
+            self.assertEqual({k for k, w in bank.media.items() if old.media[k] != w},
+                             {bank.key(o) for o in refs})
+        self.assertEqual((len(originals), len(renders)), (1, 1))
+        original, output = originals.pop(), renders.pop()
+        self.assertTrue(c.sha(original).startswith("b558ac20432daba9"))
+        x = c.B.decode_many({0: original}, c.BLOBS)[0]
+        rate, y = c.B.pcm(output)
+        self.assertEqual((rate, y.shape), (48000, (646227, 2)))
+        peak = c.true_peak_32x(x)
+        self.assertAlmostEqual(20*math.log10(peak), .372, delta=.01)
+        np.testing.assert_array_equal(y, np.rint(x*(10**(-1.55/20)/peak)*32768)/32768)
+        self.assertLessEqual(self.peak32(output), 10**(-1.5/20))
 
     def test_sta52_only_three_gain_changes_and_no_other_edits(self) -> None:
         bid, event = 0xDA07E3C6EA011336, 1415111537
@@ -599,7 +1018,7 @@ class ArchiveTests(unittest.TestCase):
         for oid in current.sounds.keys() - routes.keys():
             self.assertEqual(current.sounds[oid], prior.sounds[oid])
             self.assertEqual(current.wem(oid, self.current), prior.wem(oid, self.previous))
-        before = c.B.decode_many({o: native.wem(o) for o in routes}, c.CACHE)
+        before = c.B.decode_many({o: native.wem(o) for o in routes}, c.BLOBS)
         stats = self.report["audio"]["weapons"]["sta52"]
         self.assertEqual(stats["event"], event)
         for oid, x in before.items():
@@ -634,6 +1053,13 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual(moved.key(other), original.key(other))
 
     def test_compiled_proof_sheets(self) -> None:
+        self.assertEqual(c.visual_digest(), "c22a46e31a3678e03d0f4032a96e1e25cd48f0076f34490a01e2eb721a1adc8c")
+        with mock.patch.object(c, "encoder", side_effect=AssertionError("Unexpected encoder call")), \
+                mock.patch.object(c, "write_visual", side_effect=AssertionError("Unexpected rewrite")), \
+                mock.patch.object(c.shutil, "copyfile", side_effect=AssertionError("Unexpected wreck copy")), \
+                mock.patch.object(Image.Image, "save", side_effect=AssertionError("Unexpected render")):
+            self.assertEqual(c.build_visuals(self.ctx), self.report["visuals"])
+            self.assertEqual(c.proofs(self.ctx), c.APPROVED_PROOFS)
         for name in ("lucrehulk_and_drop_hull_r53.png", "aat_wreck_fix_r53.png"):
             path = c.OUT / "proofs" / name
             self.assertEqual(c.digest(path), self.report["proofs"][name])
@@ -656,31 +1082,35 @@ class ArchiveTests(unittest.TestCase):
     def test_all_emitted_patch61_wems_respect_32x_true_peak_ceiling(self) -> None:
         ceiling = 10**(-1.0/20)
         checked = set()
+        vorbis = {}
+
+        def check(wem: bytes, label: str) -> None:
+            key = c.sha(wem)
+            if key in checked:
+                return
+            checked.add(key)
+            if c.B.rebase.wem_plugin_for_payload(wem) == c.PCM:
+                self.assertLessEqual(self.peak32(wem), ceiling, label)
+            else:
+                # LAS-98 and the environment also supply original Vorbis WEMs.
+                vorbis[key] = wem
+
         for rid, kind in self.delta:
             if kind == c.STREAM:
-                wem = self.current.get(rid, c.STREAM)
-                key = c.sha(wem)
-                if key not in checked:
-                    checked.add(key)
-                    _, pcm = c.B.pcm(wem)
-                    self.assertLessEqual(c.true_peak_32x(pcm), ceiling, f"stream {rid:016x}")
+                check(self.current.get(rid, c.STREAM), f"stream {rid:016x}")
             elif kind == c.BANK:
-                old_bank = c.Bank(self.previous.get(rid))
-                new_bank = c.Bank(self.current.get(rid))
-                for oid, snd in new_bank.sounds.items():
-                    if snd["stype"] != 0:
-                        continue
-                    wem = new_bank.media[new_bank.key(oid)]
-                    old_snd = old_bank.sounds.get(oid)
-                    old_wem = old_bank.media.get(old_bank.key(oid)) if (old_snd and old_snd["stype"] == 0) else None
-                    if snd == old_snd and wem == old_wem:
-                        continue
-                    key = c.sha(wem)
-                    if key not in checked:
-                        checked.add(key)
-                        _, pcm = c.B.pcm(wem)
-                        self.assertLessEqual(c.true_peak_32x(pcm), ceiling, f"bank {rid:016x} sound {oid}")
-        self.assertGreaterEqual(len(checked), 750)
+                old = c.Bank(self.previous.get(rid))
+                new = c.Bank(self.current.get(rid))
+                self.assertEqual(old.sounds.keys(), new.sounds.keys())
+                for oid, snd in new.sounds.items():
+                    if snd["stype"] == 0 and (snd != old.sounds[oid] or new.wem(oid) != old.wem(oid)):
+                        check(new.wem(oid), f"bank {rid:016x} sound {oid}")
+        self.assertTrue(vorbis)
+        for i in range(0, len(vorbis), 16):
+            batch = {k: vorbis[k] for k in list(vorbis)[i:i+16]}
+            for key, pcm in c.B.decode_many(batch, c.BLOBS).items():
+                self.assertLessEqual(c.true_peak_32x(pcm), ceiling, key)
+        self.assertGreaterEqual(len(checked), 2500)
 
 
 if __name__ == "__main__":

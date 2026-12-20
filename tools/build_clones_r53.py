@@ -7,7 +7,6 @@ from collections import Counter, defaultdict
 from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import cache
-import hashlib
 import importlib
 import json
 import logging
@@ -32,6 +31,7 @@ OUT = STAGE / "clones-r53"
 SHARED = STAGE / "shared-aat-wreck-fix"
 WRECK_MANIFEST = SHARED / "manifest-r71.json"
 CACHE = STAGE / "w4-verify-blobs"
+BLOBS = OUT / "blobs"
 QA = Path("C:/Users/goode/Clonedivers-QA")
 GAME = QA / "project/HellForge/game/data"
 INDEX = QA / "project/empire-forge/clones/verification/native-index-25480438.json"
@@ -116,8 +116,7 @@ class Inputs:
         self.verified: set[str] = set()
         self.keys: set[Key] = set()
         self.rows: dict[str, list[tuple]] = {}
-        CACHE.mkdir(parents=True, exist_ok=True)
-        # Cache locations only. Validate sizes and rehash each input before first use.
+        # The shared index is read-only. Rehash each input before first use.
         locations = CACHE / "r52-paths.json"
         if locations.exists():
             for key, value in json.loads(locations.read_bytes()).items():
@@ -147,7 +146,6 @@ class Inputs:
                    if h not in self.paths or self.paths[h].stat().st_size != n}
         if missing:
             self.paths.update(A.resolve_blob_index(missing, ROOTS))
-            save(CACHE / "r52-paths.json", {h: str(p) for h, p in sorted(self.paths.items())})
 
     def checked(self, entry: dict) -> Path | None:
         if not entry["size"]:
@@ -467,13 +465,14 @@ def check_aat_maps(pack: Archive) -> dict:
     return stats
 
 
-def stage_wrecks(tier: str, manifest: dict) -> Archive:
+def stage_wrecks(tier: str, manifest: dict, *, rebuild: bool = False) -> Archive:
     """Copy the #97 triplet intact. Only its external slot name changes.
 
     The source slot follows the manifest, so @empire-art may renumber its own
     Empire slot (1076 -> 1081) without changing the pinned payload bytes."""
     path = patch(63, tier)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if rebuild:
+        path.parent.mkdir(parents=True, exist_ok=True)
     main_ref = manifest["profiles"][tier]["main"]["path"]
     require(re.fullmatch(rf"{tier}/9ba626afa44a3aa3\.patch_\d+", main_ref), f"Unexpected #97 main path {main_ref}")
     for part, source, dest in zip(("main", "stream", "gpu_resources"),
@@ -482,8 +481,10 @@ def stage_wrecks(tier: str, manifest: dict) -> Archive:
         require(source.relative_to(SHARED).as_posix() == ref["path"] and
                 source.stat().st_size == ref["size"] and digest(source) == ref["sha256"],
                 f"Unexpected #97 source {source}")
-        shutil.copyfile(source, dest)
-        require(digest(dest) == ref["sha256"], f"Changed #97 copy {dest}")
+        if rebuild:
+            shutil.copyfile(source, dest)
+        require(dest.stat().st_size == ref["size"] and digest(dest) == ref["sha256"],
+                f"Changed #97 copy {dest}")
     items = V.archive(path)
     expected = {(int(rid, 16), kind) for label, kind in (("UNIT", UNIT), ("MAT", MAT), ("TEX", TEX))
                 for rid in manifest["resources"][label]}
@@ -541,23 +542,120 @@ def dbfs(x: np.ndarray) -> float:
 
 
 GAS = 0xE2C84431724FF8F0
+EAGLE_BANKS = {GAS, 0x0E1E6CD2D363CBEC, 0xF9495E58EE7A4019, 0x5671C78C55884ED6,
+               0x12ACE8545E648BD5, 0x61CB93048FC69E49, 0x305EA229B288ADDF}
+EAGLE_SOURCES = {372539692, 461335485, 980141631}
+EAGLE_STREAMS = {B.stream_id(i, False) for i in EAGLE_SOURCES}
+SENTRY = 0xAAE2D70CFD27DBC8
+LASER_SHARED = {340517659, 439907410, 767085837, 876988183, 1035135359}
+BEAMS = {439907410, 1035135359, 357197018, 842044450, 652380333, 671198277}
 STA52 = 0xDA07E3C6EA011336
 STA52_EVENT = 1415111537
 STA52_SOUNDS = {621999299, 625020832, 881127886}
 
 
-def sync_eagle(sources: Sources) -> tuple[bytes, list[int]]:
-    """The native Eagle gas bank shares three streams with r52's other Eagle banks."""
-    original = sources.get(GAS)
-    bank = Bank(original)
-    streams = {bank.sid(o): bank.wem(o, sources) for o, j in bank.sounds.items()
-               if j["stype"] == 1 and (bank.sid(o), STREAM) in sources.files}
-    updated = bank.rebuild({}, streams, sources)
-    reread = Bank(updated)
-    changed = sorted(k for k, v in bank.media.items() if reread.media[k] != v)
-    require(len(changed) == 3 and bank.chunks[b"HIRC"] == reread.chunks[b"HIRC"],
-            "Unexpected Eagle prefetch repair")
-    return updated, changed
+def attenuate(samples: np.ndarray, peak: float) -> bytes:
+    """One linked gain for every channel. Leave headroom for PCM16 quantization."""
+    gain = min(1., 10**(-1.55/20) / peak)
+    wem = dsp.encode(samples * gain)
+    _, pcm = B.pcm(wem)
+    require(pcm.shape == samples.shape and true_peak_32x(pcm) <= 10**(-1.5/20),
+            "Gain-only render exceeds true peak ceiling")
+    return wem
+
+
+def sync_eagle(sources: Sources) -> tuple[dict, dict, dict]:
+    originals = {sources.get(sid, STREAM) for sid in EAGLE_STREAMS}
+    require(len(originals) == 1, "Eagle streams no longer share one recording")
+    original = originals.pop()
+    require(sha(original) == "b558ac20432daba94be741377384b3bef7897e96b8f07ad504bcd588e031b26a",
+            "Unexpected Eagle donor")
+    stereo = B.decode_many({0: original}, BLOBS)[0]
+    require(stereo.shape == (646227, 2), "Unexpected Eagle channel count or length")
+    peak = true_peak_32x(stereo)
+    wem = attenuate(stereo, peak)
+    streams = dict.fromkeys(sorted(EAGLE_STREAMS), wem)
+    banks, prefixes = {}, {}
+    for bid in sorted(EAGLE_BANKS):
+        bank = Bank(sources.get(bid))
+        oids = [o for o, j in bank.sounds.items() if j["stype"] == 1 and bank.sid(o) in streams]
+        require(len(oids) == 3 and {bank.sid(o) for o in oids} == EAGLE_STREAMS,
+                f"Unexpected Eagle stream owners {bid:x}")
+        banks[bid] = bank.rebuild({}, streams, sources)
+        prefixes[f"{bid:016x}"] = sorted(bank.key(o) for o in oids)
+    return banks, streams, dict(prefetches=prefixes, streams=sorted(f"{s:016x}" for s in streams),
+                                originalSha256=sha(original), sha256=sha(wem), channels=2,
+                                beforeDBTP=round(20*math.log10(peak), 5),
+                                afterDBTP=round(20*math.log10(true_peak_32x(B.pcm(wem)[1])), 5))
+
+
+def sustain_sounds(bank: Bank) -> set[int]:
+    """Read the initial AkPropBundle on each v154 sentry CAkSound."""
+    loops = set()
+    for oid in bank.sounds:
+        payload = bank.graph["payloads"][oid]
+        # Source (18), empty FX/attachment overrides (4), bus, parent, priority.
+        require(payload[18:22] == bytes(4) and u(payload, 26) == bank.graph["parent_of"].get(oid, 0),
+                f"Unexpected sentry NodeBaseParams {oid}")
+        n = payload[31]
+        ids = payload[32:32+n]
+        values = struct.unpack_from(f"<{n}f", payload, 32+n)
+        if dict(zip(ids, values, strict=True)).get(0x4A) == 0.:
+            loops.add(oid)
+    return loops
+
+
+def sentry_loop(wem: bytes) -> bytes:
+    """Keep the beam PCM intact and match rising zero crossings near 1s and 5s."""
+    rate, x = B.pcm(wem)
+    require(rate == RATE and x.shape == (6*RATE,) and wem[56:60] == b"data",
+            "Unexpected sentry beam format")
+    crossings = np.flatnonzero((x[:-1] <= 0.) & (x[1:] > 0.)) + 1
+    starts, ends = (crossings[abs(crossings - t*rate) < rate//40] for t in (1, 5))
+    # Match the local waveform on both sides of the splice, including its slope.
+    windows = np.lib.stride_tricks.sliding_window_view(x, 64)
+    a, b = windows[starts-32], windows[ends-32]
+    error = ((a[:, None] - b)**2).sum(axis=2)
+    i, j = np.unravel_index(error.argmin(), error.shape)
+    start, end = int(starts[i]), int(ends[j])
+    seam = np.concatenate((x[end-2048:end], x[start:start+2048]))
+    require(max(true_peak_32x(x), true_peak_32x(seam)) <= 10**(-1/20), "Beam peak exceeded")
+    # RIFF smpl uses the inclusive final sample, vgmstream reports an exclusive end.
+    smpl = struct.pack("<4sI15I", b"smpl", 60, 0, 0, round(1e9/rate), 60, 0, 0, 0, 1, 0,
+                       0, 0, start, end-1, 0, 0)
+    return wem[:4] + struct.pack("<I", len(wem)+len(smpl)-8) + wem[8:56] + smpl + wem[56:]
+
+
+def loop_bounds(wem: bytes) -> tuple[int, int]:
+    with decoder_directory() as work:
+        path = Path(work) / "beam.wem"
+        path.write_bytes(wem)
+        output = subprocess.check_output([str(B.rebase.find_vgmstream_cli()), "-m", str(path)], text=True)
+    values = {k: int(v) for k, v in re.findall(r"(loop start|loop end|stream total samples): (\d+)", output)}
+    require(0 < values.get("loop start", 0) < values.get("loop end", 0) <= values["stream total samples"],
+            f"Missing or invalid sustain loop {sha(wem)}")
+    return values["loop start"], values["loop end"]
+
+
+def sync_sentry(sources: Sources, occupied: set[int]) -> bytes:
+    sentry, laser = Bank(sources.get(SENTRY)), Bank(sources.get(LASER))
+    require(sentry.sounds.keys() & laser.sounds.keys() == LASER_SHARED, "Unexpected shared LAS-98 sounds")
+    loops = sustain_sounds(sentry)
+    require({o for o in loops if sentry.sounds[o]["plugin"] == PCM} == BEAMS, "Sentry beams changed")
+    edits = {o: laser.wem(o) for o in LASER_SHARED}
+    private = BEAMS - LASER_SHARED
+    originals = {sentry.wem(o) for o in BEAMS}
+    require(len(originals) == 1, "Unexpected beam donor")
+    edits.update(dict.fromkeys(private, sentry_loop(originals.pop())))
+    # Three entries alias LAS-98 keys, including an unrelated one-shot. Split
+    # those aliases before overwriting the canonical five LAS-98 definitions.
+    shared_keys = {sentry.key(o) for o in LASER_SHARED}
+    aliases = {o for o in sentry.sounds.keys() - LASER_SHARED if sentry.key(o) in shared_keys}
+    require(aliases == {157770643, 652380333, 671198277}, "Unexpected sentry aliases")
+    for o in aliases - private:
+        edits[o] = sentry.wem(o)
+    moves = {o: claim_id(occupied, SENTRY, o) for o in sorted(private | aliases)}
+    return split_aliases(sentry, set(moves), occupied, SENTRY).rebuild(edits, relocate=moves)
 
 
 def weapon_sanity(sources: Sources, variants: set[Key], delta: Archive) -> dict:
@@ -602,7 +700,7 @@ def weapon_sanity(sources: Sources, variants: set[Key], delta: Archive) -> dict:
                 pending[key] = payload
         for start in range(0, len(pending), 96):
             batch = {h: pending[h] for h in list(pending)[start:start+96]}
-            levels.update({h: dbfs(x) for h, x in B.decode_many(batch, CACHE).items()})
+            levels.update({h: dbfs(x) for h, x in B.decode_many(batch, BLOBS).items()})
         measured = {o: levels[h] for o, h in by_oid.items()}
         quiet = [o for o, value in measured.items() if value < -55]
         silent = sorted(event for event, leaves in events.items()
@@ -613,7 +711,7 @@ def weapon_sanity(sources: Sources, variants: set[Key], delta: Archive) -> dict:
             native = Sources({}, sources.native)
             wems = {o: bank.wem(o, sources) for o in sorted(events[event])}
             leaves = []
-            for o, x in B.decode_many(wems, CACHE).items():
+            for o, x in B.decode_many(wems, BLOBS).items():
                 window = RATE//50
                 active = max(dbfs(x[i:i+window]) for i in range(0, max(1, len(x)-window+1), window//4))
                 leaves.append(dict(oid=o, sha256=by_oid[o], fullRmsDBFS=round(measured[o], 3),
@@ -657,9 +755,42 @@ EAGLE = "Radio_Eagle_Pilot_VO"
 HUB = "Shiphub_Admiral_VO"
 MASTER = "Shiphub_Ship_Master_VO"
 TV = "cutscenes"
-VOICE_COUNTS = {ADMIRAL: 43, MISSION: 245, EXTRACTION: 4, SHUTTLE: 4}
+CIVILIAN = "Mission_Civilian_VO"
+SPEAKERS = "vo_speakers"
+SEAF = "Mission_SEAF_VO"
+RETAINED = {"content/audio/Mission_Civilian_Exertions", US + TV}
+VOICE_COUNTS = {ADMIRAL: 43, MISSION: 245, EXTRACTION: 4, SHUTTLE: 4, CIVILIAN: 1414, SPEAKERS: 162}
+# Listening selection from pinned r52. Keep evacuation orders, distress calls,
+# acknowledgments and Republic support. Exclude unrelated victory/defeat dialogue.
+EVAC_CALLS = {
+    HUB: {300206639, 340421641, 127180856, 165281838, 13771586, 221562529, 109961961,
+          310033975, 3095939, 219842543, 20183217, 23793497},
+    EAGLE: {64253009, 456629922},
+    EXTRACTION: {540074241, 90181957},
+    MISSION: {179166310, 15065302, 983869353, 275933795, 25223661, 561652053, 838667346,
+              732551342, 313527730, 758463121, 45732080, 694289440, 676242995, 739922568,
+              986741832, 652674709, 802007672, 75610448, 218370225, 472300898, 442098700,
+              530004102, 373674751, 1030748340, 488968327, 372992485, 224759631, 150914861,
+              183570340, 740788532},
+    SEAF: {78913802, 75205926, 777410676, 58409949, 856987042, 113893189, 1042573741,
+           185031321, 758395021, 481153930, 833489563, 79031026, 445260506, 450469861,
+           662576539, 1036083041, 883844390, 501408159, 99206109, 870920666, 383111047,
+           960467155, 127187598, 485952202, 592013835, 269989446, 597475871, 1055357597,
+           150389716, 676498740, 738208091, 62599383, 321532273, 637991211, 782674270,
+           605894770, 67256626, 831521652, 254002002, 727687639, 733400720, 462576241,
+           1011996457, 373096014, 334250043, 312322979, 142340200, 177871589, 739924910,
+           799450248, 76842194, 343188129, 385355816, 157127214, 341502785, 228937102,
+           755938396, 363645508, 272240602, 660209818, 207655802, 891182038, 188725009,
+           730763258, 1034315457, 928287996, 173498279, 1073382026, 506813556, 886092869,
+           965622064, 835786999, 610797721, 1024338173, 865349042, 380095023, 592602903,
+           633946592, 582728741, 84660160, 700271141, 227720814, 73984704, 50997378,
+           118360825, 290272157, 945570080, 707023163, 919191982, 289326994, 278914090,
+           468813780, 1055427882, 850516657, 675640840, 602373051, 683179291},
+}
+# Speech-free radio release at the end of these Mission Control transmissions.
+KEY_OUT_MS = {388890119: 125, 1056962853: 165, 113051311: 125}
 DONORS = {ADMIRAL: (HUB, ADMIRAL), MISSION: (MISSION, ADMIRAL, MASTER),
-          EXTRACTION: (EXTRACTION, EAGLE)}
+          EXTRACTION: (EXTRACTION, EAGLE), CIVILIAN: tuple(EVAC_CALLS), SPEAKERS: tuple(EVAC_CALLS)}
 INTRO_BANK_SHA = "1121100ad0ee7c49ce4bbb3f8e5dcba916d96bc54d76ae8770d7007b5512abf8"
 INTRO_OID = 628788775
 INTRO_SRC = 193288922
@@ -668,8 +799,12 @@ PCM = 0x10001
 RATE = dsp.RATE
 
 
+def voice_path(name: str) -> str:
+    return ("content/audio/" if name == SPEAKERS else US) + name
+
+
 def voice_id(name: str) -> int:
-    return A.murmur64(US + name)
+    return A.murmur64(voice_path(name))
 
 
 class Fingerprints:
@@ -700,7 +835,7 @@ def private_hashes() -> Fingerprints:
         for (_, k), resource in resources.items():
             if k == STREAM:
                 found.add(resource.parts()[1])
-    require(found.raw, "No private voice fingerprints")
+    require(len(found.raw) == 706, f"Unexpected private voice census {len(found.raw)}")
     return found
 
 
@@ -759,7 +894,7 @@ def voice_audit(sources: Sources, audit: dict, native: Fingerprints, mode: str,
     for path, entry in audit["banks"].items():
         bid = int(entry["bankId"], 16)
         prior = entry["modes"]["clones_" + mode]
-        expected = 0 if candidate and path.removeprefix(US) in VOICE_COUNTS else prior["vanillaCount"]
+        expected = 0 if candidate and path not in RETAINED else prior["vanillaCount"]
         bank = Bank(sources.get(bid))
         vanilla = {}
         for oid in bank.sounds:
@@ -778,15 +913,94 @@ def voice_audit(sources: Sources, audit: dict, native: Fingerprints, mode: str,
 
 # Embedded CIS voice cues
 VO_BUSES = {1875240947, 4292825214, 1633982068, 4076598933, 2849867024}
+CYBORG = 0x92F1E21432E0F1B3
+ENV_BOTS = 0x0119CD5EF35B8CF0
+PUMP_GRENADE = 0x1172FF880BCDEAE9
+DEVASTATOR = 0x0B2F7DD676929755
+INTERCEPTOR = 0x4BAFB87E5BDFE2DA
+FABRICATOR = 0xD1A016DD4FC4DBB9
+FAB_WARNING = 409190872
 BOTS = {
-    0x92F1E21432E0F1B3: 295,
+    CYBORG: 295,
     0xEA19E8EDC136D2C3: 78,
     0xE94FA266BD90D06E: 55,
     0x7F8D7A0A6AF85D4C: 19,
-    0x0B2F7DD676929755: 12,
+    DEVASTATOR: 12,
 }
-INTERCEPTOR = 0x4BAFB87E5BDFE2DA
 ROGER = "197731871aac203c"
+# Reviewed dialogue pools on other buses. The short relay noises within them
+# are VO choices too. Blaster, footstep and explosion containers are excluded.
+OFF_BUS = {
+    DEVASTATOR: {2835385839, 3174326116, 3524619173, 977198017},
+    INTERCEPTOR: {2156045830, 964688044, 4098236263, 2039441195, 2242381963},
+    FABRICATOR: {1247084353, 964688044, 1666354442},
+}
+BOT_SLOTS = BOTS | {DEVASTATOR: 88, INTERCEPTOR: 76, FABRICATOR: 39}
+# Listening review of distinct r52 donor takes. Hashes identify recordings,
+# not wording. The long Interceptor hangar announcement ends in "Roger, Roger".
+PHRASE_GROUPS = {
+    "Roger, Roger": ("ec01a83c3457", "7ba4d2b8a770", "9fcc70055963", "5c92468a528f",
+                     ROGER[:12], "441b4eee3d54"),
+    "Power up": ("108435090583",),
+    "Enemy approaching": ("b8e3c0ee553b", "662473e67b8d"),
+    "Republic attack": ("bf1a582066df", "36524335cbe4"),
+    "Affirmative": ("fceb87b110eb", "3896ddbdb215"),
+    "Trooper detected": ("ec7c59ebb9e4", "ec042bdb0261"),
+    "Destroy": ("3d47ff7cd7cc", "66f98ff4cc1f"),
+    "Uh-oh": ("362d96d85458", "9dc164ef32ff", "dc2e8a4bfeba", "8b162e8d9156",
+              "8b74376d4203", "af4cb763620d"),
+    "Acknowledged": ("603e7d32639a",),
+    "This unit is surrounded": ("5f6b487b74ac",),
+    "Stop the intruders": ("e53b4a36fb21", "f459f09006dd"),
+    "Attack the clone": ("c7d9dbe4821a", "5351a4520f2e"),
+    "Clone trooper": ("4e3a8cc909e1", "173f52e4a56b"),
+    "Charge": ("79c4fb29fcba", "1b71be98e9fa"),
+    "Double checking": ("2530f9664445", "366b39023114"),
+    "Terminate them": ("677ae99fd2a6",),
+    "Danger, danger": ("15c77ae1b98a",),
+}
+PHRASES = {h: phrase for phrase, keys in PHRASE_GROUPS.items() for h in keys}
+
+
+def phrase_key(h: str) -> str:
+    return PHRASES.get(h[:12], h)
+
+
+def off_bus_slots(bid: int, bank: Bank) -> set[int]:
+    buses = OFF_BUS.get(bid, set())
+    slots = {o for o in bank.sounds if bank.bus(o) in buses}
+    if bid == FABRICATOR:
+        # Only this alarm on the machinery bus has a spoken "take cover" overlay.
+        slots.update(bank.graph["children_of"][FAB_WARNING])
+    return slots
+
+
+def off_bus_repeats(bid: int, bank: Bank, sources: Sources) -> set[int]:
+    """Deduplicate across the bank as well as within each sibling container."""
+    repeats = set()
+    seen = set()
+    if bid == INTERCEPTOR:
+        seen.add("Roger, Roger")  # Preserve the unique streamed hangar announcement.
+    for oid in sorted(off_bus_slots(bid, bank)):
+        if bank.sounds[oid]["stype"] != 0:
+            continue
+        wem = checked_wem(bank, oid, sources)
+        if A.voice_seconds(wem) < .35:
+            continue  # Original relay click
+        phrase = phrase_key(sha(wem))
+        # Even one spoken slot in the Fabricator bank exceeds 2%.
+        if phrase in seen or BOT_SLOTS[bid] < 50:
+            repeats.add(oid)
+        seen.add(phrase)
+    return repeats
+
+
+def r52_banks(ctx: Inputs) -> Iterator[tuple[int, bytes]]:
+    """Include shadowed and option-specific providers, even when inactive."""
+    for h, rows in ctx.rows.items():
+        for row in rows:
+            if row[1] == BANK:
+                yield row[0], V.cpu(P.Resource(ctx.paths[h], row, ()))
 
 
 def media_namespace(ctx: Inputs) -> tuple[set[int], set[int]]:
@@ -794,6 +1008,7 @@ def media_namespace(ctx: Inputs) -> tuple[set[int], set[int]]:
     rifle = Bank(V.cpu(ctx.full[STA52, BANK]))
     targets = {rifle.key(o) for o in STA52_SOUNDS}
     shared = set()
+    eagle_owners = defaultdict(set)
 
     def collect(bid: int, raw: bytes) -> None:
         chunks = B.audio.chunks(raw)
@@ -803,6 +1018,9 @@ def media_namespace(ctx: Inputs) -> tuple[set[int], set[int]]:
             shared.update(mids & targets)
         sounds = B.rebase.parse_hirc_v154(chunks.get(b"HIRC", bytes(4)))["sounds_by_oid"]
         for oid, j in sounds.items():
+            if j["stype"] in (1, 2) and j["src_id"] in EAGLE_SOURCES:
+                require(j["stype"] == 1 and not j["bits"] & 1, f"Unexpected Eagle route {bid:x}/{oid}")
+                eagle_owners[bid].add(j["src_id"])
             ids = {j["src_id"], j["cache_id"]}
             reserved.update(ids)
             if bid != STA52 or oid not in STA52_SOUNDS:
@@ -813,11 +1031,10 @@ def media_namespace(ctx: Inputs) -> tuple[set[int], set[int]]:
             for item in providers:
                 row = item["row"]
                 collect(row[0], ctx.native.native.read(item["archive"], row[2], row[7]))
-    # Include shadowed r52 banks and option-specific banks, even when inactive.
-    for h, rows in ctx.rows.items():
-        for row in rows:
-            if row[1] == BANK:
-                collect(row[0], V.cpu(P.Resource(ctx.paths[h], row, ())))
+    for bid, raw in r52_banks(ctx):
+        collect(bid, raw)
+    require(eagle_owners == dict.fromkeys(EAGLE_BANKS, EAGLE_SOURCES),
+            f"Eagle owners across native and r52 providers changed {eagle_owners}")
     shared.update(mid for mid, count in Counter(rifle.key(o) for o in STA52_SOUNDS).items() if count > 1)
     return reserved, shared
 
@@ -872,7 +1089,7 @@ def lift_sta52(sources: Sources, occupied: set[int], shared: set[int]) -> tuple[
         original[o] = bank.wem(o)
 
     edits, moves, results = {}, {}, {}
-    for o, samples in B.decode_many(original, CACHE).items():
+    for o, samples in B.decode_many(original, BLOBS).items():
         level = dbfs(samples)
         require(level < -55, f"Unexpected STA-52 input RMS {o}")
         gain = -48. - level
@@ -902,16 +1119,23 @@ def mono(x: np.ndarray) -> np.ndarray:
 
 def true_peak_32x(samples: np.ndarray) -> float:
     """Measure intersample true peak via 32x zero-padded FFT reconstruction."""
-    x = mono(np.asarray(samples, dtype=np.float64))
-    if not len(x):
+    x = np.asarray(samples, dtype=np.float64)
+    if not x.size:
         return 0.
+    if x.ndim == 2:
+        return max(true_peak_32x(channel) for channel in x.T)
+    require(x.ndim == 1 and np.isfinite(x).all(), "Invalid true peak input")
     peak = float(np.max(np.abs(x)))
     step, pad, factor = 16384, 512, 32
     for start in range(0, len(x), step):
         lo = max(0, start - pad)
         hi = min(len(x), start + step + pad)
         seg = x[lo:hi]
-        up = np.fft.irfft(np.fft.rfft(seg, n=len(seg)), n=len(seg) * factor) * factor
+        spectrum = np.fft.rfft(seg)
+        if len(seg) % 2 == 0:
+            # Padding turns the real Nyquist bin into a positive/negative pair.
+            spectrum[-1] *= .5
+        up = np.fft.irfft(spectrum, n=len(seg) * factor) * factor
         a = (start - lo) * factor
         b = a + min(step, len(x) - start) * factor
         peak = max(peak, float(np.max(np.abs(up[a:b]))))
@@ -970,6 +1194,27 @@ def servo(samples: np.ndarray, bid: int, oid: int) -> bytes:
     raise ValueError(f"Excessive servo crest factor {oid}")
 
 
+def fabricator_alarm(original: bytes, machine: bytes, cue: bytes) -> bytes:
+    """Replace the repeated PA warning, keeping the stereo attack, tail and event clock."""
+    require(sha(original) == "941120a0a3bb2b30a3340718cc16136fadb8dab3879b93f0ddf304945d48a6bf",
+            "Unexpected Fabricator warning")
+    clips = B.decode_many({"alarm": original, "ramp": machine}, BLOBS)
+    x, ramp = clips["alarm"], clips["ramp"]
+    require(x.shape == (235191, 2) and ramp.shape[1] == 2, "Unexpected alarm format")
+    # Outside the two crossfades the speech interval contains only the native
+    # motor ramp and a unique servo. Let the initial impact decay into the ramp.
+    start, end = round(.42*RATE), round(4.2*RATE)
+    blend = dsp.fade(np.ones(end-start), .22, .22)[:, None]
+    y = signal.resample(ramp, end-start, axis=0) * 10**((-15-dbfs(ramp))/20)
+    tail = dsp.band(x[:round(.6*RATE)], (45, 300), 4)
+    tail = signal.resample_poly(tail[::-1], 2, 1, axis=0)
+    dsp.layer(y, dsp.fade(tail, .07, 1.12), 0, .64)
+    dsp.layer(y, B.pcm(cue)[1][:, None], RATE//2, 1.)
+    x[start:end] = x[start:end]*(1-blend) + y*blend
+    x *= 10**((-15.5-dbfs(x))/20)
+    return attenuate(x, true_peak_32x(x))
+
+
 def bot_targets(bank: Bank, stock: Bank) -> set[int]:
     return {o for o in bank.sounds if bank.bus(o) in VO_BUSES
             and not A.same_embedded_recording(bank.wem(o), stock.wem(o))}
@@ -998,12 +1243,18 @@ def verbal_slots(bank: Bank, stock: Bank, targets: set[int]) -> list[int]:
 def build_bots(sources: Sources, reserved: set[int], private: Fingerprints) -> tuple[dict, dict, dict]:
     banks, streams = {}, {}
     slots = {}
+    alarms = {}
     short, verbal = {}, {}
-    for bid, size in BOTS.items():
+    for bid, size in BOT_SLOTS.items():
         bank = Bank(sources.get(bid))
         stock = Bank(sources.native.resource(bid, BANK))
         targets = bot_targets(bank, stock)
-        require(len(targets) == size, f"Unexpected custom VO count for {bid:016x}")
+        if bid == FABRICATOR:
+            alarms = {o: stock.wem(o) for o in bank.graph["children_of"][FAB_WARNING]}
+            require(len(alarms) == 4 and all(bank.events[o] == {1496578573} for o in alarms),
+                    "Unexpected Fabricator alarm routes")
+        require(len(targets) == BOTS.get(bid, 0) and len(targets) + len(off_bus_slots(bid, bank)) == size,
+                f"Unexpected custom VO count for {bid:016x}")
         slots[bid] = bank, targets, verbal_slots(bank, stock, targets)
         for o in sorted(targets):
             raw = bank.wem(o)
@@ -1016,7 +1267,7 @@ def build_bots(sources: Sources, reserved: set[int], private: Fingerprints) -> t
                 short[key] = raw
             elif .45 <= duration <= 4.2:
                 verbal[key] = raw
-    decoded = {h: mono(x) for h, x in B.decode_many(short | verbal, CACHE).items()}
+    decoded = {h: mono(x) for h, x in B.decode_many(short | verbal, BLOBS).items()}
     motors = sorted(short)
     takes = sorted(verbal)
     require(len(motors) >= 100 and len(takes) >= sum(len(v[2]) for v in slots.values()),
@@ -1025,30 +1276,42 @@ def build_bots(sources: Sources, reserved: set[int], private: Fingerprints) -> t
     spoken_pcm = set()
     for bid, (bank, targets, words) in slots.items():
         edits, moves, provenance = {}, {}, {}
+        seen = set()
+        repeats = off_bus_repeats(bid, bank, sources)
         # A coprime stride traverses every mechanical donor before reusing one.
         stride = next(n for n in range(37, 100) if math.gcd(n, len(motors)) == 1)
-        for i, o in enumerate(sorted(targets)):
+        for i, o in enumerate(sorted(targets) + sorted(repeats)):
+            rejected = sha(bank.wem(o)) if o in repeats else None
             if o in words:
                 key = min(takes, key=lambda h: (abs(A.voice_seconds(verbal[h]) -
                                                        A.voice_seconds(bank.wem(o))), h))
                 takes.remove(key)
+                if phrase_key(key) in seen:
+                    rejected = key
+            if o in words and not rejected:
+                seen.add(phrase_key(key))
                 recording = sha(decoded[key].astype("<f4").tobytes())
                 require(recording not in spoken_pcm, "Duplicate CIS speech after decoding")
                 spoken_pcm.add(recording)
                 wem = speech_wem(decoded[key], -20.)
+                kind = "speech"
             else:
                 key = motors[(bid + i*stride) % len(motors)]
                 wem = servo(decoded[key], bid, o)
+                kind = "servo"
+                if bid == FABRICATOR and o in alarms:
+                    wem = fabricator_alarm(bank.wem(o), alarms[o], wem)
+                    kind = "alarm"
             moves[o] = claim_id(reserved, bid, o)
             edits[o] = wem
-            provenance[str(o)] = dict(donor=key, mediaId=moves[o], kind="speech" if o in words else "servo",
-                                      sha256=sha(wem))
-        independent = split_aliases(bank, targets, reserved, bid)
+            provenance[str(o)] = dict(donor=key, mediaId=moves[o], kind=kind,
+                                      sha256=sha(wem), replacedDonor=rejected)
+        independent = split_aliases(bank, set(edits), reserved, bid)
         banks[bid] = independent.rebuild(edits, relocate=moves)
         report["banks"][f"{bid:016x}"] = provenance
 
     # Exact r52 exception: both references are type-2 streams, not DIDX entries.
-    interceptor = Bank(sources.get(INTERCEPTOR))
+    interceptor = Bank(banks[INTERCEPTOR])
     for oid, j in interceptor.sounds.items():
         if j["stype"] == 2 and sha(interceptor.wem(oid, sources)).startswith(ROGER):
             key = motors[oid % len(motors)]
@@ -1073,6 +1336,115 @@ def rebuild_streams(bank: Bank, streams: dict[int, bytes], sources: Sources) -> 
     return bytes(output)
 
 
+def environment_owners(ctx: Inputs, env: Bank, overrides: dict[int, bytes] | None = None) -> tuple[dict, dict]:
+    """Find audible native effects sharing a media key with a muted r52 owner."""
+    conflicts, owners = {}, {}
+    for bid, raw in r52_banks(ctx):
+        if bid in (ENV_BOTS, CYBORG):
+            continue
+        if overrides and bid in overrides:
+            raw = overrides[bid]
+        chunks = B.audio.chunks(raw)
+        media = B.audio.media(chunks)
+        shared = env.media.keys() & media.keys()
+        sounds = B.rebase.parse_hirc_v154(chunks.get(b"HIRC", bytes(4)))["sounds_by_oid"]
+        objects = env.sounds.keys() & sounds.keys()
+        if shared or objects:
+            owners[f"{bid:016x}"] = dict(sharedOids=len(objects), sharedMedia=len(shared))
+        for mid in shared:
+            if media[mid] != env.media[mid]:
+                conflicts[bid, mid, sha(media[mid])] = media[mid]
+                conflicts[ENV_BOTS, mid, sha(env.media[mid])] = env.media[mid]
+    muted = defaultdict(set)
+    items = sorted(conflicts.items())
+    for i in range(0, len(items), 24):
+        for (bid, mid, _), pcm in B.decode_many(dict(items[i:i+24]), BLOBS).items():
+            if np.max(abs(pcm))*32768 <= B.rebase.SILENT_PEAK_THRESHOLD:
+                require(bid != ENV_BOTS, f"Silent environment effect {mid}")
+                muted[bid].add(mid)
+    return muted, owners
+
+
+def sync_environment(ctx: Inputs, sources: Sources, banks: dict, occupied: set[int]) -> dict:
+    """Build both providers from the identical native graph and one set of active media.
+
+    Starting with native DIDX drops 337 stale r52 orphans (including 170 silent
+    aliases). Preserve the authored sound on each active route except the eight
+    muted effects, which get their audible native recordings back.
+    """
+    env = Bank(sources.get(ENV_BOTS))
+    base = Bank(ctx.native.resource(CYBORG, BANK))
+    bot = Bank(banks[CYBORG])
+    require(len(bot.sounds) == 873 and bot.sounds.keys() == base.sounds.keys() <= env.sounds.keys()
+            and len(base.graph["events"].keys() & env.graph["events"].keys()) == 32,
+            "Unexpected Cyborg co-load graph")
+    require(all(base.graph["payloads"][o] == env.graph["payloads"][o] and base.wem(o) == env.wem(o)
+                for o in base.sounds), "Native Cyborg and environment media disagree")
+    muted, owners = environment_owners(ctx, env)
+    require({bid: len(mids) for bid, mids in muted.items()} == {FABRICATOR: 10, PUMP_GRENADE: 6},
+            "Unexpected mixed-silence environment owners")
+    # The audible objects also occur verbatim in Siege Engine and five other
+    # weapon banks. Moving those would introduce new competing CAkSound IDs.
+    # Isolate the muted owners instead, retaining their complete DATA chunks.
+    addresses = {}
+    for bid, mids in sorted(muted.items()):
+        owner = Bank(banks[bid] if bid in banks else sources.get(bid))
+        oids = {o for o, j in owner.sounds.items() if j["stype"] == 0 and owner.key(o) in mids}
+        require(len(oids) == len(mids) and {owner.key(o) for o in oids} == mids,
+                f"Unexpected muted media references {bid:x}")
+        moves = {o: claim_id(occupied, bid, o) for o in sorted(oids)}
+        banks[bid] = owner.rebuild({o: owner.wem(o) for o in oids}, relocate=moves)
+        moved = Bank(banks[bid])
+        require(moved.chunks[b"DATA"] == owner.chunks[b"DATA"] and mids.isdisjoint(moved.media)
+                and all(moved.wem(o) == owner.wem(o) for o in oids), f"Changed effect pool {bid:x}")
+        addresses[f"{bid:016x}"] = {str(o): mid for o, mid in moves.items()}
+    voice = bot_targets(Bank(sources.get(CYBORG)), base)
+    edits = {o: bot.wem(o) for o in voice}
+    moves = {o: bot.key(o) for o in voice}
+    effects = {o: bot.wem(o) for o in bot.sounds.keys() - voice if bot.wem(o) != base.wem(o)}
+    restored, gains = set(), {}
+    unique = {sha(w): w for w in effects.values()}
+    mastered = {}
+    for i in range(0, len(unique), 24):
+        batch = {h: unique[h] for h in sorted(unique)[i:i+24]}
+        for h, x in B.decode_many(batch, BLOBS).items():
+            peak = true_peak_32x(x)
+            if peak*32768 <= B.rebase.SILENT_PEAK_THRESHOLD:
+                mastered[h] = None
+            elif peak > 10**(-1.5/20):
+                require(b"smpl" not in batch[h], "Refusing to strip an effect loop")
+                mastered[h] = attenuate(x, peak)
+                gains[h] = round(-1.55 - 20*math.log10(peak), 6)
+            else:
+                mastered[h] = batch[h]
+    for o in sorted(effects):
+        wem = mastered[sha(effects[o])]
+        if wem is None:
+            restored.add(o)
+            continue
+        edits[o] = wem
+        moves[o] = claim_id(occupied, CYBORG, o)
+    require(restored == set(base.graph["children_of"][11625404]) and len(restored) == 8,
+            f"Unexpected muted Cyborg effects {restored}")
+    for o, x in B.decode_many({o: base.wem(o) for o in restored}, BLOBS).items():
+        require(np.max(abs(x))*32768 > 512 and true_peak_32x(x) <= 10**(-1/20),
+                f"Bad restored Cyborg effect {o}")
+    for bid, original in ((CYBORG, base), (ENV_BOTS, env)):
+        split = split_aliases(original, set(edits), occupied, bid)
+        banks[bid] = split.rebuild(edits, relocate=moves)
+    final, mirror = Bank(banks[CYBORG]), Bank(banks[ENV_BOTS])
+    require(final.media.keys() == {final.key(o) for o in final.sounds}
+            and final.media.items() <= mirror.media.items()
+            and all(final.graph["payloads"][o] == mirror.graph["payloads"][o] for o in final.sounds),
+            "Competing environment media")
+    require(not environment_owners(ctx, mirror, banks)[0], "Mixed-silence environment references remain")
+    return dict(sharedSounds=len(base.sounds), sharedEvents=32, sharedVoiceSounds=len(voice),
+                voiceEvents=len(set().union(*(bot.events[o] for o in voice))),
+                restoredOids=sorted(restored), effectOids=sorted(effects),
+                mutedOwnerMoves=addresses, isolatedMixedIds=sorted(set.union(*muted.values())), r52Owners=owners,
+                gainDBByOriginalSha256=gains, mixedSilenceIds=0, competingSharedSounds=0)
+
+
 def donor_pool(sources: Sources, stock: Fingerprints, private: Fingerprints) -> tuple[dict, dict]:
     donors = {}
     wems = {}
@@ -1081,6 +1453,8 @@ def donor_pool(sources: Sources, stock: Fingerprints, private: Fingerprints) -> 
         require(sources.native.bank_names[bid] == US + name, f"Incorrect donor bank {name}")
         bank = Bank(sources.get(bid))
         for o in sorted(bank.sounds):
+            if name == SEAF and o not in EVAC_CALLS[SEAF]:
+                continue
             raw = checked_wem(bank, o, sources)
             if raw in stock:
                 continue
@@ -1089,8 +1463,11 @@ def donor_pool(sources: Sources, stock: Fingerprints, private: Fingerprints) -> 
             wems[h] = raw
             donors.setdefault(h, dict(bank=name, bankId=f"0x{bid:016x}", oid=o,
                                       duration=A.voice_seconds(raw)))
+    for name, expected in EVAC_CALLS.items():
+        selected = {row["oid"] for row in donors.values() if row["bank"] == name}
+        require(expected <= selected, f"Missing evacuation donors {name} {expected - selected}")
     decoded = {}
-    for h, samples in B.decode_many(wems, CACHE).items():
+    for h, samples in B.decode_many(wems, BLOBS).items():
         x = mono(samples)
         require(dbfs(x) > -55, f"Silent donor {h}")
         decoded[h] = x
@@ -1099,12 +1476,15 @@ def donor_pool(sources: Sources, stock: Fingerprints, private: Fingerprints) -> 
 
 def select_take(name: str, duration: float, donors: dict, usage: Counter) -> str:
     """Match the target duration and balance reuse across the approved radio sources."""
+    evacuation = name in (SPEAKERS, CIVILIAN)
     pool = [h for h, row in donors.items() if row["bank"] in DONORS[name]
-            and (name != EXTRACTION or not usage[h])]
+            and (name != EXTRACTION or not usage[h]) and row["duration"] <= duration*1.05
+            and (not evacuation or row["duration"] >= duration*.8)
+            and (not evacuation or row["oid"] in EVAC_CALLS[row["bank"]])]
 
     def cost(h: str) -> tuple:
         ratio = donors[h]["duration"] / duration
-        return abs(math.log(ratio)) + .102*usage[h], usage[h], h
+        return abs(math.log(ratio)) + (.024 if evacuation else .102)*usage[h], usage[h], h
 
     take = min(pool, key=cost)
     usage[take] += 1
@@ -1126,8 +1506,66 @@ def fit_take(take: np.ndarray, frames: int) -> np.ndarray:
     return signal.resample(take, frames)
 
 
+def voice_take(name: str, seconds: float, seed: int, donors: dict, recordings: dict,
+               usage: Counter) -> tuple[bytes, dict]:
+    frames = round(seconds*RATE)
+    if name == CIVILIAN and seconds > 4.5:
+        # Long slots fit a whole distress call followed by a support reply.
+        calls = [h for h, r in donors.items() if r["bank"] == SEAF and
+                 r["oid"] in {227720814, 73984704, 118360825, 707023163, 278914090,
+                              468813780, 1055427882, 850516657, 675640840, 602373051}]
+        replies = [h for h, r in donors.items() if r["bank"] == MISSION and
+                   r["oid"] in {561652053, 313527730, 442098700, 530004102, 488968327, 224759631, 740788532}]
+        pause = RATE//5
+        choices = [(frames-len(recordings[a])-pause-len(recordings[b]), a, b) for a in calls for b in replies]
+        gap, call, reply = min((d, a, b) for d, a, b in choices if d >= 0 and (a, b) not in usage)
+        require(gap < RATE, "Excessive dead air in civilian dialogue")
+        usage[call, reply] += 1
+        x = np.concatenate((comms(recordings[call], seed), np.zeros(pause+gap),
+                            comms(recordings[reply], seed+1)))
+        wem = speech_wem(x)
+        return wem, dict(kind="exchange", targetSeconds=seconds, donorHashes=[call, reply], sha256=sha(wem))
+    if name == SPEAKERS and not any(row["duration"] <= seconds*1.05 for row in donors.values()):
+        # These PA key clicks are shorter than the shortest complete "On it".
+        # Keep the recorded key release, avoiding the word immediately before it.
+        available = [h for h, r in donors.items() if r["bank"] == MISSION and r["oid"] in KEY_OUT_MS]
+        take = min(available, key=lambda h: (usage[h], h))
+        usage[take] += 1
+        n = min(frames, KEY_OUT_MS[donors[take]["oid"]] * RATE // 1000)
+        x = recordings[take][-n:]
+        detail = dict(kind="radioRelease", releaseFrames=n)
+    else:
+        take = select_take(name, seconds, donors, usage)
+        x = recordings[take]
+        detail = dict(kind="speech")
+    samples = fit_take(comms(x, seed), frames)
+    wem = speech_wem(samples)
+    return wem, dict(detail, targetSeconds=seconds, donorHashes=[take], sha256=sha(wem))
+
+
+def build_speakers(bank: Bank, targets: list[dict], donors: dict, recordings: dict,
+                   occupied: set[int], stock: Fingerprints, private: Fingerprints) -> tuple[bytes, dict]:
+    bid = voice_id(SPEAKERS)
+    edits, moves, records = {}, {}, {}
+    usage = Counter()
+    require(len(bank.media) == 135 and {r["oid"] for r in targets} == bank.sounds.keys(),
+            "Unexpected speaker aliases")
+    for row in sorted(targets, key=lambda r: (r["durationSec"], r["oid"])):
+        oid = row["oid"]
+        raw = bank.wem(oid)
+        require(bank.sounds[oid]["stype"] == 0 and raw in stock and sha(raw) == row["wemSha256"],
+                f"Unverified PA source {oid}")
+        moves[oid] = claim_id(occupied, bid, oid)
+        wem, detail = voice_take(SPEAKERS, A.voice_seconds(raw), oid, donors, recordings, usage)
+        require(wem not in stock and wem not in private, "Disallowed speaker recording")
+        edits[oid] = wem
+        records[str(oid)] = dict(detail, mediaId=moves[oid])
+    expanded = split_aliases(bank, set(edits), occupied, bid)
+    return expanded.rebuild(edits, relocate=moves), records
+
+
 def build_voices(sources: Sources, stock: Fingerprints, private: Fingerprints,
-                 audit: dict) -> tuple[dict, dict, dict]:
+                 audit: dict, occupied: set[int]) -> tuple[dict, dict, dict]:
     donors, recordings = donor_pool(sources, stock, private)
     streams = {}
     banks = {}
@@ -1137,8 +1575,24 @@ def build_voices(sources: Sources, stock: Fingerprints, private: Fingerprints,
     for name in VOICE_COUNTS:
         bid = voice_id(name)
         bank = Bank(sources.get(bid))
-        targets = audit["banks"][US + name]["modes"]["clones_clonedivers"]["vanillaSounds"]
+        entry = audit["banks"][voice_path(name)]["modes"]["clones_clonedivers"]
+        targets = entry["vanillaSounds"]
+        if name == CIVILIAN:
+            # The audit only enumerates individual rows for smaller banks. Pin
+            # both the complete directory and each effective stream to native.
+            require(bank.raw == sources.native.resource(bid, BANK) and
+                    len(bank.sounds) == entry["vanillaCount"], "Unexpected civilian bank")
+            targets = []
+            for oid in bank.sounds:
+                sid = bank.sid(oid)
+                raw = sources.native.resource(sid, STREAM, 1)
+                targets.append(dict(oid=oid, streamId=f"{sid:016x}", wemSha256=sha(raw),
+                                    durationSec=A.voice_seconds(raw)))
         require(len(targets) == VOICE_COUNTS[name], f"Unexpected target count {name}")
+        if name == SPEAKERS:
+            banks[bid], speakers = build_speakers(bank, targets, donors, recordings, occupied, stock, private)
+            logging.info("Rebuilt %s with %d isolated sounds", name, len(speakers))
+            continue
         owned = {}
         for row in sorted(targets, key=lambda r: (-r["durationSec"], r["oid"])):
             o = row["oid"]
@@ -1153,20 +1607,17 @@ def build_voices(sources: Sources, stock: Fingerprints, private: Fingerprints,
                 require(pilots[j["src_id"]] == sid, "Unmatched pilot stream")
             else:
                 require(sid not in streams, f"Unexpected stream alias {name} {sid}")
-                take = select_take(name, seconds, donors, usages[name])
                 if name == EXTRACTION:
                     pilots[j["src_id"]] = sid
-                samples = fit_take(comms(recordings[take], sid), round(seconds*RATE))
-                wem = speech_wem(samples)
+                wem, detail = voice_take(name, seconds, sid, donors, recordings, usages[name])
                 require(wem not in stock and wem not in private, "Disallowed output recording")
                 streams[sid] = wem
-                choices[f"{sid:016x}"] = dict(bank=name, oid=o, srcId=j["src_id"],
-                    targetSeconds=seconds, donorHashes=[take], sha256=sha(wem))
+                choices[f"{sid:016x}"] = dict(detail, bank=name, oid=o, srcId=j["src_id"])
             owned[sid] = streams[sid]
         banks[bid] = rebuild_streams(bank, owned, sources)
         logging.info("Rebuilt %s with %d streams", name, len(owned))
-    require(set(pilots) == SHARED_PILOTS and len(streams) == 292, "Unexpected shared pilot routes")
-    return banks, streams, dict(donors=donors, streams=choices, sharedPilots=sorted(pilots))
+    require(set(pilots) == SHARED_PILOTS and len(streams) == 1706, "Unexpected shared pilot routes")
+    return banks, streams, dict(donors=donors, streams=choices, speakers=speakers, sharedPilots=sorted(pilots))
 
 
 def limits(values: list[float]) -> dict:
@@ -1183,22 +1634,37 @@ def measure_pcm(wem: bytes) -> tuple[np.ndarray, int]:
     return x, peak
 
 
-def verify_bots(before: Sources, after: Sources, reserved: set[int], edits: dict) -> dict:
+def verify_bots(before: Sources, after: Sources, reserved: set[int], edits: dict, sync: dict) -> dict:
     report = {}
     allocated, emitted = set(), set()
-    for bid, count in BOTS.items():
+    for bid, count in BOT_SLOTS.items():
         old, bank = Bank(before.get(bid)), Bank(after.get(bid))
         original = Bank(before.native.resource(bid, BANK))
-        targets = bot_targets(old, original)
-        require(len(targets) == count and old.sounds.keys() == bank.sounds.keys(), "CIS slot drift")
+        primary = bot_targets(old, original)
+        off_bus = off_bus_slots(bid, old)
+        targets = primary | off_bus_repeats(bid, old, before)
+        require(len(primary | off_bus) == count and old.sounds.keys() == bank.sounds.keys(), "CIS slot drift")
         records = edits["banks"][f"{bid:016x}"]
+        moves = sync["mutedOwnerMoves"].get(f"{bid:016x}", {})
+        require(set(map(int, records)) == targets, "CIS provenance drift")
         mechanical, lufs, peaks, donors = [], [], [], []
-        parents = {bank.graph["parent_of"][o] for o in targets}
+        parents = {bank.graph["parent_of"][o] for o in primary | off_bus}
         expected = bytearray(old.chunks[b"HIRC"])
         for o, j in bank.sounds.items():
             wem = checked_wem(bank, o, after)
+            if bid == CYBORG and o in sync["effectOids"]:
+                # Native restores and gain-only copies are shared with env_bots.
+                expected[j["offset"]+9:j["offset"]+26] = bank.graph["payloads"][o][:17]
+                continue
+            if bid == INTERCEPTOR and j["stype"] == 2 and sha(old.wem(o, before)).startswith(ROGER):
+                struct.pack_into("<I", expected, j["offset"]+9, PCM)
+                continue
             if o not in targets:
                 require(wem == old.wem(o, before), f"Non-target WEM changed {bid:x}/{o}")
+                if str(o) in moves:
+                    struct.pack_into("<II", expected, j["offset"]+14, moves[str(o)], moves[str(o)])
+                if o in off_bus and A.voice_seconds(wem) >= .35:
+                    donors.append(sha(wem))
                 continue
             record = records[str(o)]
             mid = bank.key(o)
@@ -1209,6 +1675,14 @@ def verify_bots(before: Sources, after: Sources, reserved: set[int], edits: dict
             allocated.add(mid)
             emitted.add(sha(wem))
             struct.pack_into("<IBIII", expected, j["offset"] + 9, PCM, 0, mid, mid, len(wem))
+            if bid == FABRICATOR and bank.graph["parent_of"][o] == FAB_WARNING:
+                rate, x = B.pcm(wem)
+                require(record["kind"] == "alarm" and rate == RATE and x.shape == (235191, 2)
+                        and -17.5 <= dbfs(x) <= -14.5 and true_peak_32x(x) <= 10**(-1.5/20),
+                        "Invalid Fabricator mechanical warning")
+                mechanical.append(dbfs(x))
+                peaks.append(round(np.max(abs(x))*32768))
+                continue
             x, peak = measure_pcm(wem)
             peaks.append(peak)
             duration = len(x) / RATE
@@ -1238,73 +1712,127 @@ def verify_bots(before: Sources, after: Sources, reserved: set[int], edits: dict
                     pending.append(child)
                 else:
                     additional[child] = checked_wem(bank, child, after)
-        for child, pcm in B.decode_many(additional, CACHE).items():
+        for child, pcm in B.decode_many(additional, BLOBS).items():
             require(dbfs(pcm) >= -55 and np.max(abs(pcm))*32768 > 64,
                     f"Silent nested pool sound {child}")
-        max_use = max(Counter(donors).values(), default=0)
-        require(max_use <= 1 and max_use / count <= .02 and len(mechanical) / count >= .84,
+        max_use = max(Counter(map(phrase_key, donors)).values(), default=0)
+        require(max_use <= 1 and max_use / count <= .02 and max_use / len(bank.sounds) <= .02
+                and len(lufs) <= .16*len(primary),
                 "CIS repetition or mechanical share failed")
         report[before.native.bank_names[bid]] = dict(
             bankId=f"0x{bid:016x}", sounds=len(bank.sounds), voSlots=count, pools=len(parents),
-            mechanical=len(mechanical), mechanicalShare=len(mechanical)/count,
-            verbal=len(lufs), maxSingleTauntShare=max_use/count, maxPerRecording=max_use,
+            mechanical=count-len(donors), mechanicalShare=1-len(donors)/count,
+            verbal=len(donors), maxSingleTauntShare=max_use/count, maxBankShare=max_use/len(bank.sounds),
+            maxPerRecording=max_use, offBusSlots=len(off_bus), offBusServos=sorted(targets-primary),
             rms_dBFS=limits(mechanical), speechLUFS=limits(lufs) if lufs else None,
             minPCM16Peak=min(peaks), nativePoolLeaves=len(additional),
-            silent=0, placeholders=0, relocated=count)
-    require(len(allocated) == sum(BOTS.values()), "Relocation count mismatch")
+            silent=0, placeholders=0, relocated=len(targets))
+    require(len(allocated) == sum(len(records) for records in edits["banks"].values()),
+            "Relocation count mismatch")
     return report
 
 
-def verify_streams(before: Sources, after: Sources, delta: Archive,
-                   provenance: dict, stock: Fingerprints, private: Fingerprints, rifle: dict) -> dict:
+def verify_voices(after: Sources, delta: Archive, voices: dict, stock: Fingerprints,
+                  private: Fingerprints, reserved: set[int]) -> dict:
+    """Meter complete, quantized recordings read back from the winning patch."""
     levels, peaks, hashes = [], [], set()
-    streams = {k for k, kind in delta if kind == STREAM}
-    require(len(streams) == 294 and film.INTRO_AUDIO[0] not in streams, "Unexpected audio delta")
-    for sid in sorted(streams):
-        wem = after.get(sid, STREAM)
-        require(wem not in private and wem not in stock and sha(wem) not in hashes,
-                f"Unacceptable stream {sid:016x}")
-        hashes.add(sha(wem))
+
+    def measure(wem: bytes, record: dict) -> None:
+        h = sha(wem)
+        require(wem not in private and wem not in stock and h not in hashes and h == record["sha256"],
+                f"Invalid or repeated Republic recording {h}")
+        hashes.add(h)
         x, _ = measure_pcm(wem)
-        key = f"{sid:016x}"
-        if key not in provenance:
-            require(sha(before.get(sid, STREAM)).startswith(ROGER)
-                    and .14 <= len(x)/RATE <= .32 and -17.5 <= dbfs(x) <= -14.5, "Interceptor cue")
-            continue
-        require(sha(wem) == provenance[key]["sha256"] and
-                len(x) == round(provenance[key]["targetSeconds"]*RATE), f"Wrong stream or duration {sid:016x}")
+        require(len(x) == round(record["targetSeconds"]*RATE), f"Wrong duration {h}")
         level = dsp.lufs(x)
-        true_peak = 20*math.log10(max(dsp.true_peak(x), true_peak_32x(x)))
-        require(abs(level + 19) <= .25 and true_peak <= -1.5, f"VO meter {sid:016x}")
+        peak = 20*math.log10(max(dsp.true_peak(x), true_peak_32x(x)))
+        require(abs(level + 19) <= .25 and peak <= -1.5, f"VO meter {h}")
         levels.append(level)
-        peaks.append(true_peak)
-    require(len(levels) == len(provenance) == 292, "VO stream coverage")
+        peaks.append(peak)
+
+    for key, record in voices["streams"].items():
+        sid = int(key, 16)
+        require((sid, STREAM) in delta, f"Missing Republic stream {key}")
+        measure(after.get(sid, STREAM), record)
+    streams = len(levels)
+    speakers = Bank(after.get(voice_id(SPEAKERS)))
+    require(streams == 1706 and len(speakers.media) == len(speakers.sounds) == 162
+            and speakers.media.keys().isdisjoint(reserved), "Republic voice coverage")
+    for oid, sound in speakers.sounds.items():
+        record = voices["speakers"][str(oid)]
+        mid = speakers.key(oid)
+        require(mid == record["mediaId"] == sound["src_id"] == sound["cache_id"] and mid >> 24 == 0x34,
+                f"Invalid PA media ID {oid}")
+        measure(checked_wem(speakers, oid, after), record)
+    return dict(streams=streams, embedded=len(speakers.sounds), lufs=limits(levels),
+                truePeak_dBTP=limits(peaks), durationMismatches=0, placeholders=0,
+                privateRawHashesChecked=len(private.raw), privateHashOverlap=0, codecOrSizeErrors=0)
+
+
+def verify_sentry(before: Sources, after: Sources) -> dict:
+    sentry, laser = Bank(after.get(SENTRY)), Bank(after.get(LASER))
+    stock = Sources({}, before.native)
+    native = Bank(stock.get(SENTRY))
+    loops = sustain_sounds(sentry)
+    require(len(loops) == 16 and loops == sustain_sounds(native) and BEAMS <= loops, "Sentry loop routing")
+    for o in loops - BEAMS:
+        require(sentry.wem(o, after) == native.wem(o, stock), f"Modified native sustain {o}")
+    for o in LASER_SHARED:
+        require(sentry.graph["payloads"][o] == laser.graph["payloads"][o] and sentry.wem(o) == laser.wem(o),
+                f"Competing LAS-98 definition {o}")
+    return dict(sharedOids=sorted(LASER_SHARED), preservedNativeLoopOids=sorted(loops-BEAMS),
+                beamLoopSamples={str(o): loop_bounds(sentry.wem(o)) for o in sorted(BEAMS)})
+
+
+def verify_banks(before: Sources, after: Sources, delta: Archive, interceptor: list[str],
+                 eagle: dict, rifle: dict, sync: dict, private: Fingerprints) -> None:
+    streams = {k for k, kind in delta if kind == STREAM}
+    require(len(streams) == 1711 and film.INTRO_AUDIO[0] not in streams, "Unexpected audio delta")
+    for sid in EAGLE_STREAMS:
+        require(sha(after.get(sid, STREAM)) == eagle["sha256"], f"Wrong Eagle stream {sid:x}")
+    for key in interceptor:
+        sid = int(key, 16)
+        pcm, _ = measure_pcm(after.get(sid, STREAM))
+        require(sha(before.get(sid, STREAM)).startswith(ROGER)
+                and .14 <= len(pcm)/RATE <= .32 and -17.5 <= dbfs(pcm) <= -14.5, "Interceptor cue")
+    cyborg = Bank(after.get(CYBORG))
     for bid, kind in delta:
         if kind != BANK:
             continue
         old, new = Bank(before.get(bid)), Bank(after.get(bid))
         require(all(w not in private for w in new.media.values()), "Private embedded audio")
-        if bid in BOTS:
-            continue
+        if bid in BOT_SLOTS:
+            continue  # Verified by verify_bots, including Interceptor streams.
         expected = bytearray(old.chunks[b"HIRC"])
         for oid, j in old.sounds.items():
             wem = checked_wem(new, oid, after)
+            offset = j["offset"] + 9
             if bid == STA52 and oid in STA52_SOUNDS:
                 record = rifle["sounds"][str(oid)]
                 require(sha(wem) == record["sha256"], f"Wrong STA-52 media {oid}")
-                struct.pack_into("<I", expected, j["offset"] + 9, PCM)
-                struct.pack_into("<I", expected, j["offset"] + 22, len(wem))
+                struct.pack_into("<I", expected, offset, PCM)
+                struct.pack_into("<I", expected, offset+13, len(wem))
                 if record["relocated"]:
                     mid = record["mediaId"]
-                    struct.pack_into("<II", expected, j["offset"] + 14, mid, mid)
+                    struct.pack_into("<II", expected, offset+5, mid, mid)
             elif j["stype"] in (1, 2) and old.sid(oid) in streams:
-                struct.pack_into("<I", expected, j["offset"] + 9, PCM)
+                struct.pack_into("<I", expected, offset, PCM)
+            elif bid == ENV_BOTS and oid in cyborg.sounds:
+                require(wem == cyborg.wem(oid), f"Environment media conflict {oid}")
+                expected[offset:offset+17] = cyborg.graph["payloads"][oid][:17]
+            elif bid == SENTRY and oid in LASER_SHARED:
+                expected[offset:offset+17] = new.graph["payloads"][oid][:17]  # verified against LAS-98
+            elif bid == voice_id(SPEAKERS) or bid == SENTRY and oid in BEAMS | {157770643}:
+                mid = new.key(oid)
+                require(mid >> 24 == 0x34, f"Unisolated embedded media {bid:x}/{oid}")
+                struct.pack_into("<IBIII", expected, offset, B.rebase.wem_plugin_for_payload(wem),
+                                 0, mid, mid, len(wem))
             else:
                 require(wem == old.wem(oid, before), f"Unplanned media change {bid:x}/{oid}")
+                if bid == PUMP_GRENADE and str(oid) in sync["mutedOwnerMoves"][f"{bid:016x}"]:
+                    mid = sync["mutedOwnerMoves"][f"{bid:016x}"][str(oid)]
+                    struct.pack_into("<II", expected, offset+5, mid, mid)
         require(expected == new.chunks[b"HIRC"], f"Unexpected HIRC change {bid:x}")
-    return dict(streams=len(levels), lufs=limits(levels), truePeak_dBTP=limits(peaks),
-                durationMismatches=0,
-                privateRawHashesChecked=len(private.raw), privateHashOverlap=0, codecOrSizeErrors=0)
 
 
 def intro_check(before: Sources, after: Sources, delta: Archive) -> dict:
@@ -1336,12 +1864,20 @@ def build_audio(ctx: Inputs) -> dict:
     reserved, shared_media = media_namespace(ctx)
     occupied = reserved.copy()
     banks, streams, edits = build_bots(before, occupied, private)
-    vo_banks, vo_streams, voices = build_voices(before, stock, private, audit)
+    sync = sync_environment(ctx, before, banks, occupied)
+    logging.info("Matched %d Cyborg/environment sounds including %d voice events",
+                 sync["sharedSounds"], sync["voiceEvents"])
+    vo_banks, vo_streams, voices = build_voices(before, stock, private, audit, occupied)
     require(not banks.keys() & vo_banks.keys() and not streams.keys() & vo_streams.keys(), "Audio collision")
     banks.update(vo_banks)
     streams.update(vo_streams)
-    banks[GAS], prefixes = sync_eagle(before)
+    eagle_banks, eagle_streams, eagle = sync_eagle(before)
+    banks.update(eagle_banks)
+    streams.update(eagle_streams)
+    banks[SENTRY] = sync_sentry(before, occupied)
     banks[STA52], rifle = lift_sta52(before, occupied, shared_media)
+    require(len(banks) == 24 and len(streams) == 1711, "Unexpected patch_61 inventory")
+    logging.info("Writing patch_61 with %d banks and %d streams", len(banks), len(streams))
     B.write_patch(patch(61), banks, streams)
     delta = V.archive(patch(61))
     checks = {}
@@ -1354,25 +1890,26 @@ def build_audio(ctx: Inputs) -> dict:
         pinned = intro_check(prior, after, delta)
         require(not intro or intro == pinned, "Intro differs between modes")
         intro = pinned
-    # Civilian, speaker and broadcast banks are deliberately retained from r52.
-    retained = {"content/audio/Mission_Civilian_Exertions", US + "Mission_Civilian_VO",
-                "content/audio/vo_speakers", US + TV}
     leaks = sum(entry["vanillaAfter"] for mode in checks.values()
-                for name, entry in mode.items() if name not in retained)
-    require(leaks == 0, "Vanilla radio, player, ship or SEAF voice detected")
+                for name, entry in mode.items() if name not in RETAINED)
+    require(leaks == 0, "Vanilla speech in an unpinned VO bank")
     after = Sources(before.files | delta, ctx.native)
-    bots = verify_bots(before, after, reserved, edits)
-    stats = verify_streams(before, after, delta, voices["streams"], stock, private, rifle)
-    logging.info("Metered 292 Republic streams. Comparing effective media across 180 selections")
+    bots = verify_bots(before, after, reserved, edits, sync)
+    sentry = verify_sentry(before, after)
+    verify_banks(before, after, delta, edits["interceptorStreams"], eagle, rifle, sync, private)
+    stats = verify_voices(after, delta, voices, stock, private, reserved)
+    logging.info("Metered %d streams and %d PA sounds. Comparing 180 selections",
+                 stats["streams"], stats["embedded"])
     coverage, variants = audio_coverage(ctx, delta, private)
     logging.info("Checking weapon media and events")
     sanity = weapon_sanity(after, variants, delta)
     sanity["sta52"] = rifle
     require(sanity["playableEvents"] == 2851 and sanity["brokenMappings"] == 0, "Weapon event coverage")
     save(OUT / "p1_3_weapon_audio_sanity.json", sanity)
-    return dict(automaton=bots, cisProvenance=edits, reservedMediaIds=len(reserved),
+    return dict(banks=len(banks), streams=len(streams), retained=sorted(RETAINED),
+                automaton=bots, cisProvenance=edits, reservedMediaIds=len(reserved),
                 vanillaAudit=checks, replacements=VOICE_COUNTS, voices=voices, normalization=stats,
-                intro=intro, eaglePrefetchOnly=prefixes, vanillaTargetLeaks=leaks, coverage=coverage,
+                intro=intro, eagle=eagle, sentry=sentry, environment=sync, vanillaTargetLeaks=leaks, coverage=coverage,
                 weapons={k: v for k, v in sanity.items() if k != "banks"})
 
 
@@ -1710,23 +2247,42 @@ def check_ships(pack: Archive, tier: str, original: Archive) -> dict:
                 providenceMetallic=round(float(prov[..., 3].mean()), 3))
 
 
-def build_visuals(ctx: Inputs) -> dict:
+APPROVED_VISUALS = "c22a46e31a3678e03d0f4032a96e1e25cd48f0076f34490a01e2eb721a1adc8c"
+APPROVED_PROOFS = {
+    "lucrehulk_and_drop_hull_r53.png": "548740b283ffc0a3c59212f4291ffaaef6b0d442e55b3bf213b726f75c3c4231",
+    "aat_wreck_fix_r53.png": "d37fceb4ef08b6310f60115457a0e17667291fe04b3ad96fe362be1d7537f933",
+}
+
+
+def visual_digest() -> str:
+    """Pin the 45 approved companions independently of the mutable catalog."""
+    return A.R.fingerprint({p.relative_to(OUT).as_posix(): digest(p)
+                            for tier in PROFILES for n in (62, 63, 64)
+                            for p in companions(patch(n, tier))})
+
+
+def build_visuals(ctx: Inputs, *, rebuild: bool = False) -> dict:
     manifest = json.loads(WRECK_MANIFEST.read_bytes())
     require(manifest["gameBuild"] == "25480438" and set(manifest["profiles"]) == set(PROFILES),
             "Wrong #97 AAT bundle")
     native = ctx.native.resource(TURRET, UNIT)
-    with encoder() as proc:
-        aat = {(ARMOR, MAT): ctx.full[ARMOR, MAT]} | aat_textures(ctx.full, proc)
-        drop = ship_finish(ctx.full, proc, republic=True)
-        cis = ship_finish(ctx.full, proc, republic=False) | lucrehulk(ctx, proc) | aat
+    if rebuild:
+        with encoder() as proc:
+            aat = {(ARMOR, MAT): ctx.full[ARMOR, MAT]} | aat_textures(ctx.full, proc)
+            drop = ship_finish(ctx.full, proc, republic=True)
+            cis = ship_finish(ctx.full, proc, republic=False) | lucrehulk(ctx, proc) | aat
+    else:
+        require(visual_digest() == APPROVED_VISUALS, "Approved visual triplets changed")
     report, turrets, maps = {}, {}, {}
     for tier in PROFILES:
-        a = write_visual(patch(62, tier), drop, tier)
-        wrecks = stage_wrecks(tier, manifest)
+        wrecks = stage_wrecks(tier, manifest, rebuild=rebuild)
         old = turret_source(ctx, tier)
-        shared = wrecks[TURRET, UNIT].parts()
-        cis[TURRET, UNIT] = P.Generated(rebase_turret(old, native, shared))
-        b = write_visual(patch(64, tier), cis, tier)
+        if rebuild:
+            a = write_visual(patch(62, tier), drop, tier)
+            cis[TURRET, UNIT] = P.Generated(rebase_turret(old, native, wrecks[TURRET, UNIT].parts()))
+            b = write_visual(patch(64, tier), cis, tier)
+        else:
+            a, b = V.archive(patch(62, tier)), V.archive(patch(64, tier))
         require(wrecks.keys() & b.keys() == {(TURRET, UNIT), (DIFFUSE, TEX)} and
                 AAT_KEYS <= b.keys(), "Unexpected #97 override")
         turrets[tier] = check_turret(b[TURRET, UNIT].parts(), old, native)
@@ -1778,9 +2334,10 @@ def make_catalog() -> tuple[dict, dict]:
     pack.update(version=VERSION, statusNotes="Clonedivers 2.5.5 pack for HellForge build 25480438 across all 5 texture profiles.",
                 notes="Quieter CIS chatter, Republic radio briefings and restored STA-52 audio. Updated capital "
                       "ship plating, Lucrehulk hangars, AAT wrecks and debris. Existing roster options are retained.")
-    folder = OUT / "blobs"
+    folder = BLOBS
     folder.mkdir(parents=True, exist_ok=True)
     new = []
+    expected_blobs = set()
     for number in (61, 62, 63, 64):
         for tier in (("audio",) if number == 61 else PROFILES):
             for path in companions(patch(number, tier)):
@@ -1788,6 +2345,7 @@ def make_catalog() -> tuple[dict, dict]:
                 h = info["sha256"]
                 blob = folder / h
                 if info["size"] or number == 63:  # #97 also ships its empty Full stream by hash.
+                    expected_blobs.add(h)
                     if not blob.exists():
                         shutil.copyfile(path, blob)
                     require(digest(blob) == h, f"Bad blob {h}")
@@ -1801,6 +2359,12 @@ def make_catalog() -> tuple[dict, dict]:
     pack["totalSize"] = sum(e["size"] for e in pack["files"])
     selectors = check_catalog(doc)
     save(CATALOG, doc)
+    for blob in folder.iterdir():
+        if blob.name not in expected_blobs:
+            require(blob.is_file() and re.fullmatch("[0-9a-f]{64}", blob.name)
+                    and digest(blob) == blob.name, f"Unexpected file in blob store {blob}")
+            blob.unlink()
+    require({p.name for p in folder.iterdir()} == expected_blobs, "Delta blob set mismatch")
     return selectors, dict(files=new, sha256=digest(CATALOG), size=pack["totalSize"])
 
 
@@ -1954,13 +2518,13 @@ def pbr(pack: Archive, uid: int, size: tuple[int, int], pose: tuple[float, float
 def decoder_directory() -> Iterator[str]:
     """Use the workspace's inherited ACL. Python 3.13 mkdtemp uses owner-only mode."""
     import uuid
-    path = CACHE / f"vgmstream-{uuid.uuid4().hex}"
+    path = BLOBS / f"vgmstream-{uuid.uuid4().hex}"
     path.mkdir()
     try:
         yield str(path)
     finally:
         for f in path.iterdir():
-            if f.name.endswith((".wem", ".wem.wav")):
+            if f.name.endswith((".wem", ".wem.wav")) or f.name == "peaks.json":
                 f.unlink()
         path.rmdir()
 
@@ -1971,11 +2535,14 @@ def verify_wwise(ctx: Inputs) -> dict:
 
     # Only substitute the temporary-directory provider. The repo verifier, decoder,
     # thresholds, hash comparisons and selector enumeration run unchanged.
-    with override.object(B.rebase, "tempfile", SimpleNamespace(TemporaryDirectory=decoder_directory)):
-        result = A.verify_catalog(CATALOG, [OUT / "blobs", CACHE, *ROOTS], ctx.native, CACHE / "peaks.json")
+    with decoder_directory() as work, override.object(
+            B.rebase, "tempfile", SimpleNamespace(TemporaryDirectory=decoder_directory)):
+        result = A.verify_catalog(CATALOG, [BLOBS, CACHE, *ROOTS], ctx.native, Path(work) / "peaks.json")
     result.pop("elapsedSeconds")
     save(OUT / "wwise_verification.json", result)
-    require(result["passed"] and result["selectorTierCombinationsChecked"] == 180,
+    require(result["passed"] and len(result["selectionHashes"]) == result["selectorTierCombinationsChecked"] == 180
+            and result["uniqueAudioStacksAudited"] == 30
+            and len(result["aggregateIssueCounts"]) == 10 and not any(result["aggregateIssueCounts"].values()),
             f"Wwise audit failed {result['aggregateIssueCounts']}, see wwise_verification.json")
     return {k: v for k, v in result.items() if k not in ("stackReports", "selectionHashes")}
 
@@ -2070,32 +2637,34 @@ def aat_sheet(current: Archive) -> Image.Image:
     return sheet
 
 
-def proofs(ctx: Inputs) -> dict:
+def proofs(ctx: Inputs, *, rebuild: bool = False) -> dict:
     directory = OUT / "proofs"
-    directory.mkdir(parents=True, exist_ok=True)
-    pack = ctx.full.copy()
-    for number in (62, 63, 64):
-        pack.update(V.archive(patch(number, "full")))
+    if rebuild:
+        directory.mkdir(parents=True, exist_ok=True)
+        pack = ctx.full.copy()
+        for number in (62, 63, 64):
+            pack.update(V.archive(patch(number, "full")))
+        ship_sheet(ctx.full, pack).save(directory / "lucrehulk_and_drop_hull_r53.png", "PNG")
+        aat_sheet(pack).save(directory / "aat_wreck_fix_r53.png", "PNG")
     hashes = {}
-    for name, args, make in (("lucrehulk_and_drop_hull_r53.png", (ctx.full, pack), ship_sheet),
-                             ("aat_wreck_fix_r53.png", (pack,), aat_sheet)):
+    for name, approved in APPROVED_PROOFS.items():
         path = directory / name
-        make(*args).save(path, "PNG")
         with Image.open(path) as image:
-            require(image.size == (1920, 1080), "Proof dimensions changed")
+            require(image.format == "PNG" and image.size == (1920, 1080), "Proof format or dimensions changed")
             image.verify()
         hashes[name] = digest(path)
-        logging.info("Rendered %s from full archives", name)
+        require(rebuild or hashes[name] == approved, f"Approved proof changed {name}")
     return hashes
 
 
-def build() -> dict:
+def build(*, rebuild_visuals: bool = False) -> dict:
     logging.info("Opening pinned r52 resources")
     ctx = Inputs()
-    visuals = build_visuals(ctx)
+    visuals = build_visuals(ctx, rebuild=rebuild_visuals)
+    pictures = proofs(ctx, rebuild=rebuild_visuals)
+    BLOBS.mkdir(parents=True, exist_ok=True)
     audio = build_audio(ctx)
     selectors, catalog = make_catalog()
-    pictures = proofs(ctx)
     logging.info("Checking Wwise routes and preflight across all 180 selections")
     wwise = verify_wwise(ctx)
     passed = audio["weapons"]["passed"] and wwise["passed"]
@@ -2112,12 +2681,14 @@ def build() -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rebuild-visuals", action="store_true",
+                        help="Re-encode visual triplets and render proofs instead of verifying them in place")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
     try:
-        result = build()
+        result = build(rebuild_visuals=args.rebuild_visuals)
     except KeyboardInterrupt:
         return 130
     except OSError as exc:
