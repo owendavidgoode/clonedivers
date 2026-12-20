@@ -776,6 +776,152 @@ class ArchiveTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             c.check_catalog(broken)
 
+    def test_pcm_source_cache_and_coload_owners_across_all_selectors(self) -> None:
+        native = {int(k.split(".")[0], 16) for k in self.ctx.native.index if k.endswith(f".{c.BANK:016x}")}
+        selectors = c.A.enumerate_180_selectors(False)
+        self.assertEqual(Counter(mode for _, mode, _ in selectors), {"clonedivers": 90, "commandos": 90})
+        for mode in c.MODES:
+            files = self.ctx.stack(mode, audio_only=True) | self.delta
+            self.assertEqual(len(native | {bid for bid, kind in files if kind == c.BANK}), 437)
+        # Include native owners even when a catalog has no patch for their bank.
+        # The one historical collision remains on the exact shared LAS-98 pair.
+        self.assertEqual(c.pcm_conflicts(self.ctx, self.delta),
+                         {(c.SENTRY, 340517659): {77026389, 147319377}})
+        for mode in c.MODES:
+            sources = c.Sources(self.ctx.stack(mode, audio_only=True) | self.delta, self.ctx.native)
+            for a, b, count in ((c.PUMP_GRENADE, c.ENV_BOTS, 11), (c.CYBORG, c.ENV_BOTS, 873),
+                                (c.SENTRY, c.LASER, 5)):
+                left, right = c.Bank(sources.get(a)), c.Bank(sources.get(b))
+                shared = left.sounds.keys() & right.sounds.keys()
+                self.assertEqual(len(shared), count)
+                if a == c.SENTRY:
+                    self.assertEqual(shared, c.LASER_SHARED)
+                    sound = left.sounds[340517659]
+                    self.assertEqual((sound["src_id"], sound["cache_id"]), (77026389, 147319377))
+                for o in shared:
+                    self.assertEqual(left.graph["payloads"][o], right.graph["payloads"][o])
+                    self.assertEqual(left.wem(o, sources), right.wem(o, sources))
+
+    def test_only_conflicting_pcm_stream_cache_ids_changed(self) -> None:
+        conflicts = {0xFAFB87A4C6FECEEF: {276531557: 1113947449, 660736540: 1113947449},
+                     0x271A6BEABE7D9C79: {230218295: 626574547, 787840412: 2681858079}}
+        actual = {}
+        used = set()
+        banks = {bid: c.Bank(self.current.get(bid)) for bid, kind in self.delta if kind == c.BANK}
+        for bid, bank in banks.items():
+            prior = c.Bank(self.previous.get(bid))
+            for o, j in bank.sounds.items():
+                if j["stype"] not in (1, 2):
+                    continue
+                before = prior.sounds[o]
+                self.assertEqual(bank.sid(o), prior.sid(o))
+                self.assertEqual(j["src_id"], before["src_id"])
+                if j["cache_id"] == before["cache_id"]:
+                    continue
+                mid = j["cache_id"]
+                self.assertEqual(j, dict(before, plugin=c.PCM, cache_id=mid))
+                self.assertIn((bank.sid(o), c.STREAM), self.delta)
+                self.assertEqual(mid >> 24, 0x34)
+                self.assertNotIn(mid, self.reserved | used)
+                used.add(mid)
+                actual.setdefault(bid, {})[o] = before["cache_id"]
+        self.assertEqual(actual, conflicts)
+        self.assertEqual(self.report["audio"]["streamCacheMoves"],
+                         {f"{b:016x}": {str(o): banks[b].sounds[o]["cache_id"] for o in owners}
+                          for b, owners in conflicts.items()})
+        for bank in banks.values():
+            self.assertTrue(used.isdisjoint(bank.media) and used.isdisjoint(bank.graph["kinds"]))
+        self.assertEqual(c.digest(c.patch(61).with_suffix(".patch_61.stream")),
+                         "83cc88200b5c81201dd6b6aba64a07a9211319842d54533a1d6700703bd5c2ea")
+        self.assertEqual(c.bank_media_digest({bid: b.raw for bid, b in banks.items() if bid != c.PUMP_GRENADE}),
+                         "e8ecbcca4429b19adfc371de49d3235c97c59372f39e25829be47054afe0ecc1")
+        self.assertEqual(c.bank_media_digest({bid: b.raw for bid, b in banks.items()}),
+                         self.report["audio"]["bankMediaSha256"])
+
+    def test_zero_new_parameter_node_conflicts_across_all_437_banks(self) -> None:
+        rows = c.verify_parameter_nodes(self.ctx, self.delta)
+        self.assertEqual(rows, self.report["audio"]["parameterNodes"])
+        self.assertCountEqual([(r["mode"], tuple(r["options"])) for r in rows],
+                              [(m, opts) for m in ("clonedivers", "commandos") for opts in ((), ("droids",))])
+        for row in rows:
+            self.assertEqual(row["winningBanks"], 437)
+            self.assertEqual(row["newConflictingOids"], [])
+            self.assertEqual((row["r52Conflicts"], row["conflicts"]), (1812, 1180))
+            self.assertEqual(row["pumpPeerBanks"], 20)
+
+    def test_isolated_sentry_and_private_pump_didx(self) -> None:
+        used = set()
+        for bid in (c.SENTRY, c.PUMP_GRENADE):
+            old = c.Bank(self.previous.get(bid))
+            new = c.Bank(self.current.get(bid))
+            self.assertTrue(old.graph["kinds"].keys() <= self.reserved)
+            if bid == c.SENTRY:
+                targets = {o for o, j in old.sounds.items() if j["plugin"] == c.PCM and j["stype"] == 0}
+                targets -= c.LASER_SHARED
+                self.assertEqual(len(targets), 19)
+            else:
+                stock = c.Bank(self.ctx.native.resource(bid, c.BANK))
+                targets = {o for o in c.A.event_routes(stock.graph, 4024844129)[0] if old.wem(o) != stock.wem(o)}
+                self.assertEqual(Counter(new.sounds[o]["plugin"] for o in targets), {0x10001: 19, 0x40001: 4})
+                self.assertEqual({str(o): new.key(o) for o in targets}, self.report["audio"]["pump"]["privateMedia"])
+                muted = {o: new.wem(o) for o in targets if new.sounds[o]["plugin"] == 0x40001}
+                for o, x in c.B.decode_many(muted, c.BLOBS).items():
+                    self.assertEqual(len(muted[o]), 368)
+                    self.assertLessEqual(np.max(abs(x))*32768, 2)
+            self.assertEqual(new.media.keys(), {new.key(o) for o, j in new.sounds.items() if j["stype"] in (0, 1)})
+            self.assertEqual(len(new.media)*12, len(new.chunks[b"DIDX"]))
+            for o in targets:
+                j = new.sounds[o]
+                mid = new.key(o)
+                self.assertEqual((j["src_id"], j["cache_id"], mid >> 24), (mid, mid, 0x34))
+                self.assertNotIn(mid, self.reserved)
+                self.assertNotIn(mid, used)
+                used.add(mid)
+                if bid == c.PUMP_GRENADE or o not in c.BEAMS:
+                    self.assertEqual(new.media[mid], old.wem(o))
+        self.assertEqual(len(used), 42)
+        for bid, kind in self.delta:
+            if kind == c.BANK and bid not in (c.SENTRY, c.PUMP_GRENADE):
+                bank = c.Bank(self.current.get(bid))
+                self.assertTrue(used.isdisjoint(bank.media) and used.isdisjoint(bank.graph["kinds"]))
+
+    def test_pump_native_shared_event_and_private_fire_routes(self) -> None:
+        stock = c.Bank(self.ctx.native.resource(c.PUMP_GRENADE, c.BANK))
+        old = c.Bank(self.previous.get(c.PUMP_GRENADE))
+        new = c.Bank(self.current.get(c.PUMP_GRENADE))
+        pistol = c.Bank(self.current.get(0xAA3E3B119F562804))
+        env = c.Bank(self.current.get(c.ENV_BOTS))
+        self.assertEqual(stock.graph["kinds"], new.graph["kinds"])
+        self.assertEqual(len(new.sounds), 273)
+        for oid, kind in stock.graph["kinds"].items():
+            if kind != 2:
+                # Includes all layers, ordered children, playlist weights, actions and events.
+                self.assertEqual(stock.graph["payloads"][oid], new.graph["payloads"][oid])
+            else:
+                self.assertEqual(stock.graph["payloads"][oid][17:], new.graph["payloads"][oid][17:])
+                self.assertEqual(c.A.R.bus_route(stock.graph, oid), c.A.R.bus_route(new.graph, oid))
+        for event in stock.graph["events"]:
+            self.assertEqual(c.A.event_routes(new.graph, event), c.A.event_routes(stock.graph, event))
+        changed = {o for o in stock.sounds if old.wem(o) != stock.wem(o)}
+        private = changed & c.A.event_routes(stock.graph, 4024844129)[0].keys()
+        shared = changed & c.A.event_routes(stock.graph, 3775926642)[0].keys()
+        self.assertEqual((len(changed), len(private), len(shared)), (59, 23, 36))
+        self.assertEqual(changed, private | shared)
+        self.assertEqual(Counter(old.sounds[o]["plugin"] for o in shared), {0x10001: 25, 0x40001: 11})
+        self.assertEqual(sorted(shared), self.report["audio"]["pump"]["restoredSharedOids"])
+        self.assertEqual({o for o in stock.sounds if new.wem(o) != old.wem(o)}, shared)
+        for o in stock.sounds.keys() - private:
+            self.assertEqual(new.graph["payloads"][o], stock.graph["payloads"][o])
+            self.assertEqual(new.wem(o), stock.wem(o))
+        for peer, count in ((pistol, 36), (env, 11)):
+            common = shared & peer.sounds.keys()
+            self.assertEqual(len(common), count)
+            for oid in common | {716227844, 926677282, 994661562}:
+                self.assertEqual(new.graph["payloads"][oid], peer.graph["payloads"][oid])
+            for oid in common:
+                self.assertEqual(new.sounds[oid]["plugin"], 0x40001)
+                self.assertEqual(new.wem(oid), peer.wem(oid))
+
     def test_wwise_preflight_and_laser_cannon(self) -> None:
         report = json.loads((c.OUT / "wwise_verification.json").read_bytes())
         self.assertEqual(report["selectorTierCombinationsChecked"], 180)
@@ -933,33 +1079,36 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual({b: len(v) for b, v in prior.items()}, {c.FABRICATOR: 10, c.PUMP_GRENADE: 6})
         self.assertEqual(set.union(*prior.values()), set(report["isolatedMixedIds"]))
         moved = set()
-        for bid, parent in ((0xD1A016DD4FC4DBB9, 462365701), (0x1172FF880BCDEAE9, 716227844)):
+        for bid, parent in ((c.FABRICATOR, 462365701), (c.PUMP_GRENADE, 716227844)):
             old = c.Bank(self.previous.get(bid))
             new = c.Bank(self.current.get(bid))
             targets = old.graph["children_of"][parent]
             self.assertEqual({old.key(o) for o in targets}, prior[bid])
+            self.assertTrue(prior[bid] <= env.media.keys())
+            for x in c.B.decode_many({o: old.wem(o) for o in targets}, c.BLOBS).values():
+                self.assertLessEqual(np.max(abs(x))*32768, 2)
+            if bid == c.PUMP_GRENADE:
+                self.assertEqual(len(targets), 6)
+                self.assertEqual(new.graph["payloads"][parent], env.graph["payloads"][parent])
+                self.assertEqual({new.key(o) for o in targets}, prior[bid])
+                for o, x in c.B.decode_many({o: new.wem(o) for o in targets}, c.BLOBS).items():
+                    self.assertGreater(np.max(abs(x))*32768, 512)
+                    self.assertEqual(new.graph["payloads"][o], env.graph["payloads"][o])
+                    self.assertEqual(new.wem(o), env.wem(o))
+                continue
             moves = report["mutedOwnerMoves"][f"{bid:016x}"]
             self.assertEqual({str(o): new.key(o) for o in targets}, moves)
             self.assertTrue(prior[bid].isdisjoint(new.media))
-            self.assertTrue(prior[bid] <= env.media.keys())
-            before = {o: old.wem(o) for o in targets}
-            for o, x in c.B.decode_many(before, c.BLOBS).items():
-                self.assertLessEqual(np.max(abs(x))*32768, 2)
-                self.assertEqual(new.wem(o), before[o])
+            for o in targets:
+                self.assertEqual(new.wem(o), old.wem(o))
                 mid = new.key(o)
                 self.assertEqual(mid >> 24, 0x34)
                 self.assertNotIn(mid, self.reserved)
                 self.assertNotIn(mid, moved)
                 self.assertEqual(new.sounds[o], dict(old.sounds[o], src_id=mid, cache_id=mid))
                 moved.add(mid)
-            if bid == c.PUMP_GRENADE:
-                self.assertEqual(old.chunks[b"DATA"], new.chunks[b"DATA"])
-                self.assertEqual(old.graph["events"], new.graph["events"])
-                for oid in old.sounds:
-                    self.assertEqual(old.wem(oid, self.previous), new.wem(oid, self.current))
-                    if oid not in targets:
-                        self.assertEqual(old.sounds[oid], new.sounds[oid])
-        self.assertEqual(len(moved), 16)
+        self.assertEqual(len(moved), 10)
+        self.assertEqual(report["mixedSilenceIds"], 0)
         banks = {rid: self.current.get(rid) for rid, kind in self.delta if kind == c.BANK}
         self.assertFalse(c.environment_owners(self.ctx, env, banks)[0])
 
@@ -1079,7 +1228,26 @@ class ArchiveTests(unittest.TestCase):
                 self.assertGreater(np.asarray(actual).std(), 25.)
                 np.testing.assert_array_equal(np.asarray(actual), np.asarray(expected))
 
-    def test_all_emitted_patch61_wems_respect_32x_true_peak_ceiling(self) -> None:
+    def test_shared_pump_vorbis_preserves_native_audio_and_true_peaks(self) -> None:
+        # The engine shares these recordings with untouched banks. Pin the decoded
+        # native peaks, including the original overshoots, without applying gain.
+        stock = c.Bank(self.ctx.native.resource(c.PUMP_GRENADE, c.BANK))
+        old = c.Bank(self.previous.get(c.PUMP_GRENADE))
+        new = c.Bank(self.current.get(c.PUMP_GRENADE))
+        shared = {o for o in c.A.event_routes(stock.graph, 3775926642)[0] if old.wem(o) != stock.wem(o)}
+        self.assertEqual(len(shared), 36)
+        native = c.B.decode_many({o: stock.wem(o) for o in shared}, c.BLOBS)
+        peaks = []
+        for o, pcm in c.B.decode_many({o: new.wem(o) for o in shared}, c.BLOBS).items():
+            self.assertEqual(new.wem(o), stock.wem(o))
+            self.assertGreater(np.max(abs(pcm))*32768, 512)
+            peak = c.true_peak_32x(pcm)
+            self.assertEqual(peak, c.true_peak_32x(native[o]))
+            peaks.append(20*math.log10(peak))
+        self.assertEqual(sum(p > -1.0 for p in peaks), 35)
+        self.assertAlmostEqual(max(peaks), .95208, places=4)
+
+    def test_authored_patch61_wems_respect_32x_true_peak_ceiling(self) -> None:
         ceiling = 10**(-1.0/20)
         checked = set()
         vorbis = {}
@@ -1099,11 +1267,13 @@ class ArchiveTests(unittest.TestCase):
             if kind == c.STREAM:
                 check(self.current.get(rid, c.STREAM), f"stream {rid:016x}")
             elif kind == c.BANK:
-                old = c.Bank(self.previous.get(rid))
+                # The pump is rebuilt on stock. Its 23 authored layers are the
+                # only changes to that baseline. All 36 native restores are metered above.
+                old = c.Bank(self.ctx.native.resource(rid, c.BANK) if rid == c.PUMP_GRENADE else self.previous.get(rid))
                 new = c.Bank(self.current.get(rid))
                 self.assertEqual(old.sounds.keys(), new.sounds.keys())
-                for oid, snd in new.sounds.items():
-                    if snd["stype"] == 0 and (snd != old.sounds[oid] or new.wem(oid) != old.wem(oid)):
+                for oid, snd in old.sounds.items():
+                    if new.sounds[oid]["stype"] == 0 and (snd != new.sounds[oid] or new.wem(oid) != old.wem(oid)):
                         check(new.wem(oid), f"bank {rid:016x} sound {oid}")
         self.assertTrue(vorbis)
         for i in range(0, len(vorbis), 16):
