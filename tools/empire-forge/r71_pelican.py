@@ -12,19 +12,24 @@ import numpy as np
 
 import r70_compile as C
 import r70_mesh as M
+import r71_aat_wreck as aat
 from r70_assets import Archive, Native, P, Parts, UNIT, V, bindings, cpu, require, table, u
 from r70_finish import PROFILES
 
 PELICAN = 0x3F70E3503A3293F9
 TIE = 0x16474112801385B6
 CRANE = 0x0DBD2551C844A108
+LAMBDA = 0x18F11A4E18192CFE
+AIRCRAFT = {LAMBDA, 0xEF3A4136B21592CB, 0x75BE82ED8592A6B3, 0x39A445AF2B21197C, 0xC392CBB8D1B6638F}
+EMBEDDED = {0x5A646EEE21712C8E, 0x75BE82ED8592A6B3}
+OPTIONS = {1082: ("covenant", (1043,)), 1083: ("droids", (1045, 1046, 1047))}
 
 
 def check_parents(raw: bytes) -> None:
     count = len(M.graph(raw)[0])
     at = u(raw, 52) + 16 + 128 * count
-    kind, index = np.frombuffer(raw, "<u2", 2 * count, at).reshape(-1, 2).T
-    require(((kind == 0) | ((index != 0xFFFF) & (index < count))).all(), "Invalid SceneGraph parent")
+    index = np.frombuffer(raw, "<u2", 2 * count, at).reshape(-1, 2)[:, 1]
+    require((index < count).all(), "Invalid SceneGraph parent")
 
 
 def compact_skin(raw: bytes, at: int) -> bytes:
@@ -112,10 +117,14 @@ def compact_archive(pack: Archive) -> tuple[dict, dict]:
         raw = ref.parts()[0] if isinstance(ref, P.Generated) else cpu(ref)
         skins = table(raw, 88)
         before = [u(raw, at) for at in skins]
-        if not any(n > 64 for n in before):
+        if name not in AIRCRAFT and not any(n > 64 for n in before):
             continue
         parts = ref.parts()
-        blocks = {88: palette_table(raw)}
+        blocks = {88: palette_table(raw)} if any(n > 64 for n in before) else {}
+        if name in AIRCRAFT:
+            # All chains have a visible first and last step. Retain every switch,
+            # footer, mesh and vertex. Only the two camera endpoints need extending.
+            blocks[48] = C.lod_table(raw, None, garment=True)
         if name in (PELICAN, TIE):
             blocks.update(aircraft_tables(name, parts))
         out = C.append_tables(raw, blocks)
@@ -136,19 +145,36 @@ def compact_archive(pack: Archive) -> tuple[dict, dict]:
     return changes, report
 
 
-def tier_units(files: list[dict], blobs: Path, profile: str, number: int) -> Archive:
+def tier_units(files: list[dict], blobs: Path, profile: str, number: int,
+               gate: dict | None = None, index: dict | None = None) -> Archive:
     name = V.BUNDLE + str(number)
     paths = []
     for suffix in P.SUFFIXES:
-        row, = (r for r in files if r["name"] == name + suffix
-                and profile in r.get("textureProfiles", PROFILES))
-        path = blobs / row["sha256"] if row["size"] else None
+        row, = (r for r in files if r["name"] == name + suffix and "empire" in r["modes"]
+                and profile in r.get("textureProfiles", PROFILES)
+                and all(r.get(field) == (gate or {}).get(field) for field in ("option", "unlessOption")))
+        path = (index[row["sha256"]] if index is not None else blobs / row["sha256"]) if row["size"] else None
         if path:
             P.verify_source(path, row)
         paths.append(path)
     main = paths[0]
     return {row[:2]: P.Resource(main, row, tuple(paths)) for row in P.directory(main)
             if row[1] == UNIT}
+
+
+def option_units(profile: str, catalog: dict, blobs: Path) -> dict[str, Archive]:
+    """Resolve each option independently. The mixed variants omit or rebind some models."""
+    index = aat.blob_index({"empire": catalog}, blobs)
+    result = {}
+    for option, numbers in OPTIONS.values():
+        for gate in ({"option": option, "unlessOption": "mixed-" + option}, {"option": "mixed-" + option}):
+            units = {}
+            for number in numbers:
+                units.update(tier_units(catalog["files"], blobs, profile, number, gate, index))
+            result[gate["option"]] = units
+    require(not tier_units(catalog["files"], blobs, profile, 1043, {"unlessOption": "covenant"}, index),
+            "Native Squids acquired a UNIT override")
+    return result
 
 
 def pelican_resources(native: Native, catalog_path: Path, blobs_dir: Path
@@ -162,15 +188,15 @@ def pelican_resources(native: Native, catalog_path: Path, blobs_dir: Path
         units = tier_units(catalog["files"], Path(blobs_dir), profile, 1038)
         units.update(tier_units(catalog["files"], Path(blobs_dir), profile, 1040))
         changes, report = compact_archive(units)
+        require(all((n, UNIT) in changes for n in AIRCRAFT), "Missing aircraft LOD override")
         require(report[f"{PELICAN:016x}"]["after"] == [12]
                 and report[f"{TIE:016x}"]["after"] == [1] * 9, "Unexpected aircraft skin")
         for key, ref in changes.items():
             if key not in stock:
                 stock[key] = native.parts(key)[0]
             safe = P.unit_safe(ref.parts(), stock[key])
-            # This r70 model embeds the native external geometry (bytes 16..23).
-            # Confirm that this is the only inherited exception to the native check.
-            if key[0] == 0x5A646EEE21712C8E:
+            # These two r70 models embed native external geometry (bytes 16..23).
+            if key[0] in EMBEDDED:
                 old = cpu(units[key])
                 embedded = stock[key][:16] + old[16:24] + stock[key][24:]
                 require(not any(old[16:24]) and any(stock[key][16:24]) and not safe

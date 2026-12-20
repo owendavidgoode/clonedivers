@@ -184,9 +184,25 @@ class Native:
         self.index = P.read(FORGE / "clones/verification/native-index-25480438.json")
         self.reader = importlib.import_module("hd2-native-archives").NativeSlim(PROJECT / "HellForge/game/data")
         self.reader.chunk = functools.lru_cache(48)(self.reader.chunk)
+        self._mains = {}
 
     def providers(self, key: Key) -> list[dict]:
         return self.index.get(f"{key[0]:016x}.{key[1]:016x}", [])
+
+    def mains(self, kind: int) -> dict[Key, bytes]:
+        """Read one effective MAIN per native ID, in archive order, once per run."""
+        if kind not in self._mains:
+            providers = [rows[0] for name, rows in self.index.items() if name.endswith(f".{kind:016x}")]
+            result = {}
+            for p in sorted(providers, key=lambda p: (p["archive"], p["row"][2])):
+                row = p["row"]
+                key = row[0], kind
+                require(row[1] == kind and self.providers(key)[0] == p, "Native index identity")
+                data = self.reader.read(p["archive"], row[2], row[7])
+                require(len(data) == row[7], f"Truncated native MAIN {key}")
+                result[key] = data
+            self._mains[kind] = result
+        return self._mains[kind]
 
     def parts(self, key: Key) -> Parts:
         rows = self.providers(key)

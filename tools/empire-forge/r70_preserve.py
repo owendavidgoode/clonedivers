@@ -281,6 +281,17 @@ def fingerprints(ref) -> tuple:
     return P.sha(cpu), P.sha(gpu)
 
 
+def eweb_pins() -> dict[A.Key, str]:
+    header = (TIE / "asset_gate.h").read_text("utf-8")
+    constants = dict(re.findall(r"#define (EWEB_\w+) (0x[\da-f]+)ull", header))
+    rows = header.split("static const Asset ewebAssets[] = {", 1)[1].split("};", 1)[0]
+    pattern = r'\{(EWEB_\w+|0x[\da-f]+ull),\s*(0x[\da-f]+)ull,\s*0,\s*ALL_TIERS\("([\da-f]{64})"\)\}'
+    pins = {(int(constants.get(n, n.removesuffix("ull")), 16), int(t, 16)): digest
+            for n, t, digest in re.findall(pattern, rows)}
+    require(len(pins) == rows.count("ALL_TIERS") == 6, "Changed E-Web pin table")
+    return pins
+
+
 def label(key: A.Key) -> str:
     return "%016x.%016x" % key
 
@@ -302,6 +313,10 @@ def protected_bytes(tier: Tier, frozen: set, native: A.Native):
 
 
 def audit(tier: Tier, delta: A.Archive, kits: dict, clones: A.Archive, native: A.Native) -> dict:
+    eweb = {}
+    for key, digest in eweb_pins().items():
+        require(key not in delta and P.sha(V.cpu(tier.pack[key])) == digest, f"E-Web pin {label(key)}")
+        eweb[label(key)] = digest
     current = parse_tie_pins(TIE / "repaired_streamed_assets.h")
     legacy = {row[:3] for row in parse_tie_pins(TIE / "assets.h")}
     require(len(legacy) == 135 and len(current) == 174 and legacy <= {r[:3] for r in current},
@@ -368,7 +383,7 @@ def audit(tier: Tier, delta: A.Archive, kits: dict, clones: A.Archive, native: A
     return dict(profile=tier.profile, registry139=dict(matched=registry, tieIdentities=len(legacy),
                 builtInTorsoPairs=sum(t["builtIn"] for t in torsos),
                 note="Original TIE part identities checked with the active repaired header's per-tier SHA-256."),
-                activeTieParts=aircraft, torsoPairs=torsos, compactRigs=rigs,
+                activeTieParts=aircraft, ewebPins=eweb, torsoPairs=torsos, compactRigs=rigs,
                 protectedKits=sorted(keep), excludedDependencies=sorted(map(label, frozen)),
                 protectedBytes=protected_bytes(tier, frozen, native),
                 byteExactRebuilds=tier.rebuilt, unavailableBaseFiles=tier.missing)

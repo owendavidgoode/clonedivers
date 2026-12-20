@@ -1,9 +1,10 @@
-"""Build and catalog the five offline Empire r71 visual shards with EmpireBC."""
+"""Build and catalog the seven offline Empire r71 visual shards with EmpireBC."""
 from __future__ import annotations
 
 import argparse
 from pathlib import Path
 import shutil
+from uuid import uuid4
 
 import r70_assets as A
 from r70_assets import P, V, TEX, UNIT, require
@@ -26,7 +27,7 @@ URL = f"https://github.com/owendavidgoode/clonedivers/releases/download/pack-{VE
 AUDIO = A.STAGE.parent / "empire-audio-r71/audio-manifest.json"
 VISUAL = A.STAGE / "visual-manifest.json"
 CANDIDATE = A.STAGE / "hellforge-empire-r71.json"
-SHARDS = (1072, 1073, 1074, 1075, 1081)
+SHARDS = (1072, 1073, 1074, 1075, 1081, 1082, 1083)
 DOTNET = A.PROJECT.parent / "toolchains/dotnet8-sdk-8.0.428/sdk/dotnet.exe"
 CODEC = A.STAGE / "bc/EmpireBC.dll"
 # These kits own Empire units whose names are also used for unrelated compact
@@ -63,6 +64,35 @@ def write(profile: str, shards: dict, header: bytes, optional: bool = False):
                 f"Archive round trip failed {target}")
 
 
+def store(path: Path, profile: str | None, digest: str) -> dict:
+    blob = A.STAGE / "blobs" / digest
+    if not blob.exists():
+        shutil.copyfile(path, blob)
+    size = path.stat().st_size
+    row = dict(name=path.name, size=size, sha256=digest, url=URL + digest if size else "", modes=["empire"])
+    if profile:
+        row["textureProfiles"] = [profile]
+    P.verify_source(blob, row)
+    return row
+
+
+def variant(number: int, profile: str | None, header: bytes, resources: dict, gate: dict) -> list[dict]:
+    """The same target filename can select different bytes. Store alternatives by digest only."""
+    root = A.STAGE / ("selector-" + uuid4().hex)
+    root.mkdir()
+    try:
+        path = root / (PACK + str(number))
+        P.write_archive(path, header, resources, stream_alignment=64)
+        actual = V.archive(path)
+        require(actual.keys() == resources.keys() and all(actual[k].parts() == v.parts()
+                for k, v in resources.items()), f"Option round trip {number} {profile} {gate}")
+        paths = [root / (path.name + suffix) for suffix in P.SUFFIXES]
+        return [{**store(p, profile, V.digest(p)), **gate} for p in paths]
+    finally:
+        require(root.resolve().parent == A.STAGE, "Unexpected selector scratch")
+        shutil.rmtree(root)
+
+
 def build(dotnet=DOTNET, codec=CODEC):
     pack = A.r69()
     kits = A.selectors(pack)
@@ -73,7 +103,19 @@ def build(dotnet=DOTNET, codec=CODEC):
     animation, movement = motion.resources(native, pack)
     A.save(A.STAGE / "ship-motion-audit.json", movement)
     A.save(A.STAGE / "beacon-audit.json", beacon.audit(native, pack))
-    A.save(A.STAGE / "localization-updates.json", labels.updates(pack, kits))
+    updates = labels.updates(pack, kits)
+    bank = labels.resource(pack, updates)
+    A.save(A.STAGE / "localization-updates.json", updates)
+    (A.STAGE / "blobs").mkdir(exist_ok=True)
+    catalog = P.read(A.R70)["pack"]
+    # The third 1043 row is audio-only. Match its unlessOption gate without
+    # injecting enemies or duplicating audio (same empty-package convention as Clones).
+    package = motion.murmur64("package")
+    noop = motion.murmur64("empire/r71/native-squids"), package
+    require(noop not in pack and not native.providers(noop), "Occupied native-squids placeholder")
+    empty = V.cpu(pack[0x7ED1F941859987B4, package])[:8] + bytes(8)
+    variants = variant(1082, None, header, {noop: P.Generated((empty, b"", b""))}, {"unlessOption": "covenant"})
+    option_audit = {}
     with finish.codec(dotnet, codec) as proc:
         ships, geometry = fleet.resources(native, pack, proc)
         A.save(A.STAGE / "ship-geometry-audit.json", geometry)
@@ -114,21 +156,31 @@ def build(dotnet=DOTNET, codec=CODEC):
             aircraft = pelican_tiers[profile]
             fleet_shard = {**ships, **animation, **aircraft}
             require(len(fleet_shard) == len(ships) + len(animation) + len(aircraft), "Fleet key collision")
+            options, option_audit[profile] = {}, {}
+            for option, units in pelican.option_units(profile, catalog, A.BLOBS).items():
+                compacted, option_audit[profile][option] = pelican.compact_archive(units)
+                number = 1082 if option.endswith("covenant") else 1083
+                if option.startswith("mixed-"):
+                    variants.extend(variant(number, profile, header, compacted, {"option": option}))
+                else:
+                    options[number] = compacted
             write(profile, {1072: {k: v for k, v in changes.items() if k not in exclusive},
                             1073: {k: v for k, v in changes.items() if k in exclusive},
-                            1074: fleet_shard, 1081: aat_tiers[profile]}, header)
+                            1074: fleet_shard, 1081: aat_tiers[profile], **options}, header)
             print(f"{profile}  {len(changes)} armory  {len(fleet_shard)} fleet  {len(aat_tiers[profile])} AAT",
                   flush=True)
         final = {**pack, **A.read_pack(folder("full"))}
         optional, info = title.resources(native, final, clones, kits, proc)
         for profile in finish.PROFILES:
-            write(profile, {1075: optional[profile]}, header, True)
+            write(profile, {1075: {**optional[profile], labels.BANK: bank}}, header, True)
+    A.save(A.STAGE / "option-skin-audit.json", option_audit)
     A.save(A.STAGE / "title-audit.json", info)
     A.save(A.STAGE / "armory-edits.json", {
         "base": BASE, "protected": sorted(r.frozen),
         "units": {f"{n:016x}": row for n, row in sorted(r.edits.items())},
         "private": {"%016x.%016x" % k: v for k, v in sorted(r.finish.names.items())}})
     print(f"{len(r.edits)} garment units  {len(r.compact)} compact profiles  {len(exclusive)} isolated resources")
+    return variants
 
 
 def shards() -> list[dict]:
@@ -136,25 +188,24 @@ def shards() -> list[dict]:
             for profile in finish.PROFILES for number in SHARDS for ext in P.SUFFIXES]
 
 
-def manifests(files: list[dict]) -> None:
+def manifests(files: list[dict], variants: list[dict]) -> None:
     """Copy immutable payloads by digest. Keep title placement independent of option gating."""
     catalog = P.read(A.R70)
     pack = catalog["pack"]
     require((pack["version"], pack["gameBuild"]) == ("2026.12.20-r70", "25480438"), "Wrong base catalog")
-    blobs = A.STAGE / "blobs"
-    blobs.mkdir(exist_ok=True)
     visual = []
     for info in files:
         path = A.STAGE / info["path"]
-        digest, size = info["sha256"], info["bytes"]
-        blob = blobs / digest
-        if not blob.exists():
-            shutil.copyfile(path, blob)
-        row = dict(name=path.name, size=size, sha256=digest, url=URL + digest if size else "",
-                   modes=["empire"], textureProfiles=[path.parent.name])
-        P.verify_source(blob, row)
-        gates = aat_wreck.GATES if A.patch_number(path.name) == 1081 else ({"option": None},)
+        row = store(path, path.parent.name, info["sha256"])
+        number = A.patch_number(path.name)
+        if number in pelican.OPTIONS:
+            option, _ = pelican.OPTIONS[number]
+            gates = ({"option": option, "unlessOption": "mixed-" + option},)
+        else:
+            gates = aat_wreck.GATES if number == 1081 else ({"option": None},)
         visual.extend({**row, **gate} for gate in gates)
+    visual.extend(variants)
+    visual.sort(key=lambda row: A.patch_number(row["name"]))
     A.save(VISUAL, dict(gameBuild=pack["gameBuild"], bases={"empire": pack["version"]},
                         versions={"empire": VERSION}, textureProfiles=list(finish.PROFILES),
                         root="blobs", files={"empire": visual}))
@@ -175,8 +226,8 @@ def manifests(files: list[dict]) -> None:
     # Serialize the null gate as an absent key in the release catalog, as in r70.
     # visual_asset_audit selects unconditional draws by key absence.
     for row in visual:
-        if row["option"] is None:
-            del row["option"]
+        if row.get("option") is None:
+            row.pop("option", None)
     # The r71 audio manifest is additive. Preserve all existing audio through 1071.
     retained = [r for r in pack["files"] if A.patch_number(r["name"]) not in SHARDS]
     require(all(A.patch_number(r["name"]) <= 1071 for r in retained), "Unexpected base slot")
@@ -192,18 +243,19 @@ if __name__ == "__main__":
     parser.add_argument("--codec", type=Path, default=CODEC)
     parser.add_argument("--repeat", action="store_true", help="Rebuild all profiles and record byte equality")
     args = parser.parse_args()
-    build(args.dotnet, args.codec)
+    variants = build(args.dotnet, args.codec)
     first = shards()
-    require(len(first) == 75, "Incomplete visual build")
-    manifests(first)
+    require(len(first) == 105 and len(variants) == 33, "Incomplete visual build")
+    manifests(first, variants)
     if args.repeat:
         catalogs = V.digest(VISUAL), V.digest(CANDIDATE)
-        build(args.dotnet, args.codec)
+        repeated = build(args.dotnet, args.codec)
         second = shards()
-        require(first == second and len(second) == 75, "Different output on repeat build")
-        manifests(second)
+        require(first == second and len(second) == 105 and variants == repeated, "Different output on repeat build")
+        manifests(second, repeated)
         require(catalogs == (V.digest(VISUAL), V.digest(CANDIDATE)), "Different manifests on repeat")
         A.save(A.STAGE / "verification/repeat.json", dict(independentRebuild=True, identical=len(first),
                bytes=sum(p["bytes"] for p in first), codecSha256=V.digest(args.codec), archiveFiles=first,
+               selectorVariants=variants, identicalSelectorFiles=len(variants),
                visualManifestSha256=catalogs[0], catalogSha256=catalogs[1]))
         print(f"Byte-identical rebuild of {len(first)} shard files and both manifests", flush=True)

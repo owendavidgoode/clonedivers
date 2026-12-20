@@ -2,19 +2,20 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from pathlib import Path
+from functools import lru_cache
 import struct
 
 import numpy as np
 from PIL import Image, ImageFilter
 from scipy.spatial import ConvexHull
+from scipy.spatial.transform import Rotation
 
 import build_turbolaser_vfx_r55 as fx
 import r70_compile as C
 import r70_finish as finish
 import r70_mesh as M
-from r70_assets import Archive, MAT, Native, Parts, P, PROJECT, TEX, UNIT, V, bindings, require, table, u
-from r70_motion import EXTERIOR, VISTA, FLEET
+from r70_assets import Archive, MAT, Native, Parts, P, TEX, UNIT, V, bindings, require, table, u
+from r70_motion import EXTERIOR, VISTA, FLEET, separating_axes
 from r70_shape import islands, merge, rigid
 
 HULL = 0xB3D46A6558AB7BDE
@@ -26,10 +27,17 @@ PODS = (0x03544419135A9935, 0x26EF7DA30B82246D, 0x35035D21C9B68391)
 ISD_TAG = "isd-durasteel-r71/hull"
 ISD_HULL = finish.uid(ISD_TAG)
 ION = (.62, .82, 1.)
-SHIP_ARCHIVES = {"ec0e8f0acb09d2c3", "9aac8a3a538ce3b7", "7ed1f941859987b4"}
-FLEET_SCALE = .65
-VISTA_SCALE = 1.17
+SHIP_ARCHIVES = {"ec0e8f0acb09d2c3", "9aac8a3a538ce3b7", "7ed1f941859987b4",
+                 "9e430d763af434c1", "3b2c86dd5b316eb2"}
+SHIP_IDS = tuple(struct.pack("<Q", n) for n in (EXTERIOR, VISTA, FLEET, FTL))
+LEGACY = tuple(struct.pack("<Q", n) for n in (0x97D7B38F799702A3, 0x8216F1D57E56DCF3))
+EWEB_GREEN = 0x0534FF3653CC0CEE
+# First orbital box contact is at 0.521477. The bridge jump at 3.219 s
+# has only 28.84 m of vertical separation, limiting bridge scale to 0.345.
+FLEET_SCALE = .32
+VISTA_SCALE = .46
 LEVELS = (6, 4, 3, 2)
+LEVEL = 0x2A690FD348FE9AC5
 FINGERPRINTS = {
     EXTERIOR: "7d1b142036fe8987290cc92e20f58acee87a278869527f4b11fe1a0f3a2e2f35",
     VISTA: "d15cd7e6982e0f67aa2a57ead6c70c897cd0c6e76ed4e3d0515b611a56c96b40",
@@ -282,6 +290,128 @@ def in_box(box, points):
             and np.linalg.norm(points, axis=1).max() <= box[6], "Culling bound missed a vertex")
 
 
+def _pierces(tri: np.ndarray, edges: np.ndarray) -> bool:
+    """Strict segment/triangle interiors, excluding shared endpoints and coplanar edges."""
+    a, b, c = tri.transpose(1, 0, 2)
+    ab, ac = b - a, c - a
+    for i in range(3):
+        start = edges[:, i]
+        ray = edges[:, (i + 1) % 3] - start
+        h = np.cross(ray, ac)
+        det = (ab * h).sum(1)
+        valid = abs(det) > 1e-8
+        det = np.where(valid, det, 1.)
+        delta = start - a
+        x = (delta * h).sum(1) / det
+        q = np.cross(delta, ab)
+        y, t = (ray * q).sum(1) / det, (ac * q).sum(1) / det
+        if (valid & (x > 1e-5) & (y > 1e-5) & (x + y < 1 - 1e-5) & (t > 1e-5) & (t < 1 - 1e-5)).any():
+            return True
+    return False
+
+
+def hulls_cross(left: np.ndarray, right: np.ndarray) -> bool:
+    """Cull disjoint triangle bounds, then test surviving edges in both directions."""
+    lo, hi = left.min(1), left.max(1)
+    low, high = right.min(1), right.max(1)
+    i, j = np.arange(len(left)), np.arange(len(right))
+    while len(i) and len(j):
+        size = len(i) + len(j)
+        i = i[((hi[i] >= low[j].min(0)) & (lo[i] <= high[j].max(0))).all(1)]
+        if not len(i):
+            return False
+        j = j[((high[j] >= lo[i].min(0)) & (low[j] <= hi[i].max(0))).all(1)]
+        if size == len(i) + len(j):
+            break
+    if not len(j):
+        return False
+    # Limit the transient pair mask even for a corrupt mesh with extensive overlap.
+    for batch in np.array_split(i, 1 + len(i) * len(j) // 100000):
+        mask = ((hi[batch, None] >= low[j]) & (lo[batch, None] <= high[j])).all(2)
+        x, y = np.nonzero(mask)
+        if len(x):
+            a, b = left[batch[x]], right[j[y]]
+            if _pierces(a, b) or _pierces(b, a):
+                return True
+    return False
+
+
+def vista_clearance(parts: Parts, native: Native) -> dict:
+    """Check every placement pair against a box enclosing all four LODs, including mixed LOD pairs."""
+    hulls = [surface(parts, i) for i in LEVELS]
+    require(all(h.material == ISD_HULL for h in hulls), "Vista hull LOD")
+    xyz = np.concatenate([h.xyz for h in hulls]).astype(float)
+    center, extent = (xyz.min(0) + xyz.max(0)) / 2, np.ptp(xyz, axis=0) / 2
+    require((abs(center) < extent).all(), "Vista pivot outside hull bounds")
+    levels = native.mains(LEVEL)
+    require(len(levels) == 1921, "Incomplete native LEVEL index")
+    report = {}
+    token = struct.pack("<Q", VISTA)
+    for (name, _), raw in levels.items():
+        if token not in raw:
+            continue
+        offsets = []
+        pos = raw.find(token)
+        while pos >= 0:
+            offsets.append(pos)
+            pos = raw.find(token, pos + 8)
+        # Ordinary UNIT records start at the ID, with the transform at +16.
+        # fd79e835b48fa133 uses the 112-byte secondary placement table instead.
+        if u(raw, 4):
+            require(all((p - u(raw, 32) - 80) % 96 == 0 and p + 80 <= u(raw, 16)
+                        for p in offsets), "Unexpected LEVEL placement")
+            shift = 16
+        else:
+            require(name == 0xFD79E835B48FA133 and (np.diff(offsets) == 112).all(), "Secondary LEVEL layout")
+            shift = -88
+        poses = np.array([struct.unpack_from("<10f", raw, off + shift) for off in offsets])
+        origins, quats, scales = np.split(poses, [3, 7], axis=1)
+        require(np.isfinite(poses).all() and (scales > 0).all() and
+                np.allclose(np.linalg.norm(quats, axis=1), 1., atol=1e-6), "Invalid LEVEL transform")
+        axes = Rotation.from_quat(quats).as_matrix().transpose(0, 2, 1)
+        disp = np.einsum("ni,nij->nj", scales * center, axes)
+        box = axes * (scales * extent)[:, :, None]
+        a, b = np.triu_indices(len(poses), 1)
+        limits, gaps = [], []
+        for batch in np.array_split(np.arange(len(a)), 1 + len(a) // 4096):
+            i, j = a[batch], b[batch]
+            directions = separating_axes(axes[i], axes[j])
+            dist = np.einsum("ni,nki->nk", origins[i] - origins[j], directions)
+            adjust = np.einsum("ni,nki->nk", disp[i] - disp[j], directions)
+            radius = sum(abs(np.einsum("nji,nki->nkj", box[x], directions)).sum(2) for x in (i, j))
+            gaps.extend(np.where(radius > 0, abs(dist + adjust) - radius, -np.inf).max(1))
+            # Scale moves the off-centre hull as well as its extents. Solve the
+            # last separating axis to close, then take the first contact over pairs.
+            denom = radius - np.sign(dist) * adjust
+            limits.extend(np.divide(abs(dist), denom, out=np.zeros_like(dist), where=denom > 0).max(1))
+        worst = np.argmin(limits)
+        # Independent triangle broad phase in world space, without the OBB rejection.
+        centers, radii = origins + disp, abs(box).sum(1)
+        near = np.flatnonzero((abs(centers[a] - centers[b]) <= radii[a] + radii[b]).all(1))
+        hits = 0
+        for k in near:
+            for hull in hulls:
+                left, right = [((hull.xyz * scales[i]) @ axes[i] + origins[i])[hull.faces] for i in (a[k], b[k])]
+                if hulls_cross(left, right):
+                    hits += 1
+                    break
+        record = dict(ships=len(poses), pairs=len(a), minOriginMetres=float(np.linalg.norm(
+                      origins[a] - origins[b], axis=1).min()), minClearanceMetres=float(min(gaps)),
+                      contactScale=float(limits[worst] * VISTA_SCALE),
+                      limitingOffsets=[offsets[a[worst]], offsets[b[worst]]],
+                      obbOverlaps=int(np.count_nonzero(np.array(gaps) <= 0)),
+                      triangleCandidates=len(near), triangleCrossings=hits)
+        require(min(gaps) > 0 and not hits, f"Vista LEVEL {name:016x} intersection {record}")
+        report[f"{name:016x}"] = record
+    require(sorted(r["ships"] for r in report.values()) == [26, 36, 36, 36, 98, 560], "Vista placement census")
+    return dict(levelsScanned=len(levels), levels=report, scale=VISTA_SCALE, lods=len(hulls),
+                pairs=sum(r["pairs"] for r in report.values()), lengthMetres=float(2 * extent[1]),
+                contactScale=min(r["contactScale"] for r in report.values()),
+                minClearanceMetres=min(r["minClearanceMetres"] for r in report.values()),
+                obbOverlaps=sum(r["obbOverlaps"] for r in report.values()),
+                triangleCrossings=sum(r["triangleCrossings"] for r in report.values()))
+
+
 def distant_ship(control: Parts, low: M.Surface) -> Parts:
     """Keep the native type-129 layout and identity node. The Clones FTL bow is +Y."""
     raw, stream, _ = control
@@ -362,63 +492,74 @@ def durasteel(native: Native, pack: Archive, proc) -> dict:
     return factory.created
 
 
-def green_keys(raw: bytes, stock: bytes) -> int:
+@lru_cache(maxsize=2048)
+def green_offsets(raw: bytes, stock: bytes) -> tuple[int, ...]:
     graphs = fx.find_color_graphs(raw, stock)
     covered = {p for at, _ in graphs for p in range(at, at + 160, 4)}
     offsets = fx.diff_aligned_rgb_offsets(raw, stock, covered)
     offsets.extend(at + 40 + 12 * j for at, count in graphs for j in range(count))
-    colors = (struct.unpack_from("<3f", raw, at) for at in offsets)
-    return sum(0 <= r <= 255.5 and 0 <= b <= 255.5 and 1.8 * max(r, b) < g <= 255.5
-               for r, g, b in colors)
+    return tuple(at for at in offsets for r, g, b in [struct.unpack_from("<3f", raw, at)]
+                 if 0 <= r <= 255.5 and 0 <= b <= 255.5 and 1.8 * max(r, b) < g <= 255.5)
+
+
+def green_keys(raw: bytes, stock: bytes) -> int:
+    return len(green_offsets(raw, stock))
+
+
+def particle_bank(native: Native, pack: Archive) -> dict:
+    bank = native.mains(fx.PARTICLES)
+    require(len(bank) == 3010, "Incomplete native particle index")
+    return bank | {key: ref.parts()[0] for key, ref in pack.items() if key[1] == fx.PARTICLES}
 
 
 def ship_particles(native: Native, pack: Archive) -> tuple[dict, dict]:
+    """Scan every effective particle. An archive can share a particle with other families."""
     changes, report = {}, {}
-    for key, ref in pack.items():
-        if key[1] != fx.PARTICLES:
-            continue
+    stock_bank = native.mains(fx.PARTICLES)
+    for key, data in particle_bank(native, pack).items():
         providers = {row["archive"] for row in native.providers(key)}
-        if not providers or not providers <= SHIP_ARCHIVES:
+        stock = stock_bank.get(key, data)
+        linked = any(ship in data for ship in SHIP_IDS)
+        if not linked and not providers.intersection(SHIP_ARCHIVES):
             continue
-        stock, stream, gpu = native.parts(key)
-        count = green_keys(C.cpu(ref), stock)
-        if not count:
+        if key[0] == EWEB_GREEN:
+            # The pack replaces a shared native ID with the private E-Web bolt.
+            # Its exact non-ship payload is required by asset_gate.h.
+            require(not linked and key in pack and data != stock, "Unexpected E-Web ship reference")
             continue
-        # Restore the original emitters, materials and scalar graphs. Two r70
-        # substitutes are short bolt effects with a completely different layout.
-        require(not green_keys(stock, stock), "Unexpected native green ship effect")
-        out = bytearray(stock)
-        for at, size in fx.find_color_graphs(stock):
-            for j in range(size):
-                p = at + 40 + 12 * j
-                r, g, b = struct.unpack_from("<3f", stock, p)
-                if r > 1.1 * max(g, b):
-                    struct.pack_into("<3f", out, p, *(r * gain for gain in ION))
-        require(not green_keys(bytes(out), stock), "Residual green ship light")
-        changes[key] = P.Generated((bytes(out), stream, gpu))
-        report[f"{key[0]:016x}"] = dict(archives=sorted(providers), removedGreenKeys=count)
-
-    # These two passive mesh emitters specify a material independently of UNIT
-    # field 112. Match the complete unit/mesh/material reference, never a bolt.
-    for effect, ship, mesh, material in (
-        (0xB3BB8DF17A584B21, FTL, 0x1911FDD8, 0x97D7B38F799702A3),
-        (0xE8DAF8E422CF5F8B, VISTA, 0xBDBD1176, 0x8216F1D57E56DCF3),
-    ):
-        key = effect, fx.PARTICLES
-        data, stream, gpu = pack[key].parts() if key in pack else native.parts(key)
-        link = struct.pack("<QIIQ", ship, mesh, 0, material)
-        require(data.count(link) == 1 and key not in changes, "Unexpected destroyer mesh emitter")
-        out = data.replace(link, link[:16] + struct.pack("<Q", ISD_HULL))
-        changes[key] = P.Generated((out, stream, gpu))
-        report[f"{effect:016x}"] = dict(meshShip=f"{ship:016x}", material=f"{ISD_HULL:016x}")
+        count = green_keys(data, stock)
+        stale = sum(data.count(m) for m in LEGACY) if linked else 0
+        if not (count or stale):
+            continue
+        # Restore dedicated ship emitters, including the two short bolt substitutes.
+        # On a shared effect, edit only the RGB triples and ship material links.
+        restored = bool(count and data != stock and not linked and not providers.difference(SHIP_ARCHIVES))
+        source = stock if restored else data
+        out = bytearray(source)
+        if restored:
+            for at, size in fx.find_color_graphs(stock):
+                for j in range(size):
+                    p = at + 40 + 12 * j
+                    r, g, b = struct.unpack_from("<3f", stock, p)
+                    if r > 1.1 * max(g, b):
+                        struct.pack_into("<3f", out, p, *(r * gain for gain in ION))
+        for at in green_offsets(source, stock):
+            peak = struct.unpack_from("<f", source, at + 4)[0]
+            struct.pack_into("<3f", out, at, *(peak * gain for gain in ION))
+        if any(ship in out for ship in SHIP_IDS):
+            for material in LEGACY:
+                out = out.replace(material, struct.pack("<Q", ISD_HULL))
+        result = bytes(out)
+        require(not green_keys(result, stock), f"Residual green ship light {key[0]:016x}")
+        _, stream, gpu = native.parts(key) if restored or key not in pack else pack[key].parts()
+        changes[key] = P.Generated((result, stream, gpu))
+        report[f"{key[0]:016x}"] = dict(archives=sorted(providers), removedGreenKeys=count,
+                                        restoredNativeEmitter=restored, replacedMaterials=stale)
     return changes, report
 
 
 def resources(native: Native, pack: Archive, proc=None) -> tuple[dict, dict]:
-    if proc is None:
-        dotnet = PROJECT.parent / "toolchains/dotnet8-sdk-8.0.428/sdk/dotnet.exe"
-        with finish.codec(dotnet, Path("D:/v255-staging/empire-r71/bc/EmpireBC.dll")) as encoder:
-            return resources(native, pack, encoder)
+    require(proc is not None, "BC codec required")
     old = {n: pack[n, UNIT].parts() for n in FINGERPRINTS}
     require(all(P.sha(ps[0]) == FINGERPRINTS[n] for n, ps in old.items()), "Different r69 ships")
     levels = [surface(old[EXTERIOR], i) for i in LEVELS]

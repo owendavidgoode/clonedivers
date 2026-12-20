@@ -9,6 +9,7 @@ import shutil
 import struct
 import subprocess
 from uuid import uuid4
+from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
@@ -79,6 +80,16 @@ def blob_index(packs: dict, blobs: Path) -> dict[str, Path]:
     return paths
 
 
+def selected_files(pack: dict, mode: str, tier: str, gate: dict) -> dict:
+    opts = {o["id"] for o in pack["options"] if o["default"]} - {"mixed-droids"}
+    opts.add(gate["option"])
+    selected = [r for r in pack["files"] if mode in r["modes"] and tier in r.get("textureProfiles", [tier])
+                and ("option" not in r or r["option"] in opts) and r.get("unlessOption") not in opts]
+    files = {r["name"]: r for r in selected}
+    require(len(files) == len(selected), "Overlapping selectors")
+    return files
+
+
 class Sources:
     """Resolve the last provider for each typed resource, separately for both droid gates."""
     def __init__(self, catalogs: tuple[Path, Path], blobs: Path):
@@ -106,14 +117,7 @@ class Sources:
         return path
 
     def select(self, mode: str, tier: str, gate: dict) -> tuple[A.Archive, dict]:
-        pack = self.packs[mode]
-        opts = {o["id"] for o in pack["options"] if o["default"]} - {"mixed-droids"}
-        opts.add(gate["option"])
-        selected = [r for r in pack["files"] if mode in r["modes"]
-                    and tier in r.get("textureProfiles", [tier])
-                    and ("option" not in r or r["option"] in opts) and r.get("unlessOption") not in opts]
-        files = {r["name"]: r for r in selected}
-        require(len(files) == len(selected), "Overlapping selectors")
+        files = selected_files(self.packs[mode], mode, tier, gate)
         first = SLOTS[mode][0]
         targets = {V.BUNDLE + str(i) for i in range(first, first + 4)}
         triplets, resources, owners = {}, {}, {}
@@ -748,11 +752,10 @@ def _readme(manifest: dict) -> str:
         "# CIS AAT wreck fix for build 25480438", "",
         "Offline shared shard for Empire r70 and Clones r52. Static checks only. No install or publication.",
         "", "## Integration", "",
-        "Append the matching array from `files-empire.json` or `files-clonedivers.json` to `pack.files`. "
-        "Both arrays also appear under `files` in `manifest.json` and the standalone `manifest-r71.json`.",
-        "", "Use `profiles` and `audit.profiles` for this shard. If the separate Clones r53 builder runs here, "
-        "its `patch_63` files and `tiers` metadata describe a different live turret. Its build can replace "
-        "`manifest.json`. The versioned `manifest-r71.json` stays independent.",
+        "Empire r71 already includes this shard. Its authoritative export is `manifest-r71.json`. "
+        "The Clones r53 live turret and unversioned manifest are managed separately.",
+        "", f"Builder base commit `{manifest['builderCommit']}`. "
+        f"Builder SHA-256 `{manifest['builderSha256']}`.",
         "", "Use the following `pack.totalSize` after appending all 30 rows to the indicated unmodified catalog. "
         "This field sums every row, including mutually exclusive options.", "",
         "| Catalog | Mode | Target slot | New total bytes |",
@@ -803,29 +806,120 @@ def _readme(manifest: dict) -> str:
         "Run `tools/empire-forge/r71_aat_wreck.py` with Python 3.13. It uses the pinned catalogs, "
         "the native archive index, the local .NET 8 codec and the SHA store. For missing local blobs, "
         "the default paths also check retained QA exports and SHA caches. The original inputs stay read-only.",
-        "", "The standalone build checks the shard. The whole-catalog audit is a separate gate. "
-        "See [verification/summary.json](verification/summary.json) for the measured result in the staged "
-        "bundle and compare its input hashes before reusing that result.", ""])
+        "", "The [standalone checks](verification/summary.json) cover both droid selections on both packs. "
+        "The catalog comparison requires no added issues. Inherited findings remain in the raw reports. "
+        "The full Empire comparison is in `empire-r71/verification/visual-asset-audit.json`.", ""])
     return "\n".join(lines)
 
 
-def _save_manifest(out: Path, manifest: dict) -> None:
-    """Keep a separate export when the Clones r53 ship builder uses the same folder."""
+def _catalog_check(tmp: Path, out: Path, blobs: Path, manifest: dict, native: A.Native) -> dict:
+    """Recheck the same two source catalogs with and without the versioned wreck rows."""
+    packs = {mode: P.read(path) for mode, path in zip(SLOTS, CATALOGS, strict=True)}
+    index = blob_index({mode: data["pack"] for mode, data in packs.items()}, blobs)
+    combined = []
+    for mode, data in packs.items():
+        pack = data["pack"]
+        pack["files"].extend(manifest["files"][mode])
+        pack["totalSize"] = manifest["integration"][mode]["totalSize"]
+        for row in manifest["files"][mode]:
+            index[row["sha256"]] = out / "blobs" / row["sha256"]
+        path = tmp / f"combined-{mode}.json"
+        A.save(path, data)
+        combined.append(path)
+
+    def material(mid: int):
+        key = mid, MAT
+        if not native.providers(key):
+            return None
+        main, _, gpu = native.parts(key)
+        return main, gpu
+
+    before = audit.audit(tmp / "baseline", index, CATALOGS, material)
+    after = audit.audit(tmp / "combined", index, combined, material)
+    require(before["issues"] == after["issues"] and after["unitsBeforeOverrides"] ==
+            before["unitsBeforeOverrides"] + 50, "Shared wreck changed catalog findings")
+    # The default audit chooses mixed droids. Exercise the other gate too.
+    totals = [0, 0]
+    for mode, catalog in zip(SLOTS, CATALOGS, strict=True):
+        original = P.read(catalog)["pack"]
+        for tier in F.PROFILES:
+            results = []
+            for i, pack in enumerate((original, packs[mode]["pack"])):
+                files = selected_files(pack, mode, tier, GATES[0])
+                mains = [dict(row, gpuSha256=files[name + ".gpu_resources"]["sha256"])
+                         for name, row in files.items() if P.MAIN.fullmatch(name)]
+                issues = audit.verify_geometry(mains, index, material)
+                totals[i] += len(issues)
+                results.append(sorted(issues))
+            require(results[0] == results[1], f"All-droids draw regression {mode} {tier}")
+    return dict(tool="tools/forge-lab/visual_asset_audit.py", toolSha256=V.digest(Path(audit.__file__)),
+                nativeIndexSha256=V.digest(A.FORGE / "clones/verification/native-index-25480438.json"),
+                defaultDrawClosureChecked=True, combinedCatalogs={m: V.digest(p) for m, p in zip(SLOTS, combined)},
+                allDroidsGeometry=dict(baselineIssueCount=totals[0], combinedIssueCount=totals[1],
+                                       addedIssues=0, resolvedIssues=0),
+                baselineArchives=before["archives"], combinedArchives=after["archives"],
+                baselineUnitRecords=before["unitsBeforeOverrides"], combinedUnitRecords=after["unitsBeforeOverrides"],
+                baselineIssueCount=len(before["issues"]), combinedIssueCount=len(after["issues"]),
+                clean=not after["issues"], exactIssueListMatch=True, addedIssues=[], resolvedIssues=[],
+                inherited=after["issues"])
+
+
+def _export(out: Path, manifest: dict, comparison: dict) -> None:
+    """Publish only the versioned wreck export. The live turret belongs to another builder."""
+    empire = out / "files-empire.json"
+    clones = out / "files-clonedivers.json"
+    if clones.exists():
+        require(P.read(clones) == manifest["files"]["clonedivers"], "Clones integration drift")
+    A.save(empire, manifest["files"]["empire"])
     A.save(out / "manifest-r71.json", manifest)
-    # The r53 verifier looks up its live turret records at this same path.
-    path = out / "manifest.json"
-    peer = out / "manifest-clones-r53.json"
-    if path.is_file() and P.read(path).get("sourceVersion") == "2026.12.20-r53":
-        shutil.copyfile(path, peer)
-    if peer.is_file():
-        live = P.read(peer)
-        manifest = dict(manifest, liveTurretManifest=peer.name)
-        for field in ("tiers", "turret"):
-            if field in live:
-                manifest[field] = live[field]
-    draft = out / "manifest-r71.tmp"
-    A.save(draft, manifest)
-    draft.replace(path)
+    (out / "README.md").write_text(_readme(manifest), encoding="utf-8", newline="\n")
+    files = [item for tier in manifest["profiles"].values() for item in tier.values()]
+    blobs = {item["sha256"] for item in files}
+    inputs = dict(moduleSha256=manifest["builderSha256"], codecSha256=manifest["codecSha256"],
+                  standaloneManifestSha256=V.digest(out / "manifest-r71.json"))
+    combined = comparison.pop("combinedCatalogs")
+    for mode, catalog in zip(SLOTS, CATALOGS, strict=True):
+        inputs[mode] = dict(**manifest["integration"][mode], filename=catalog.name,
+                            sha256=V.digest(catalog), combinedTestCatalogSha256=combined[mode],
+                            filesAdded=len(manifest["files"][mode]))
+        path = out / f"files-{mode}.json"
+        if path.is_file():
+            inputs[mode]["filesSha256"] = V.digest(path)
+    selections = sum(len(t["checkedSelections"]) for t in manifest["audit"]["profiles"].values())
+    maps = [v for tier in manifest["audit"]["profiles"].values() for v in tier["textures"].values()]
+    require(selections == 20 and len(files) == 15, "Incomplete shared shard")
+    A.save(out / "verification/summary.json", dict(
+        gameBuild=manifest["gameBuild"], checkTier=manifest["checkTier"], gate="PASSED",
+        scope="Standalone shard and zero added catalog issues. Inherited issues remain in wholeCatalog.",
+        allDroidsGeometry=comparison.pop("allDroidsGeometry"), wholeCatalog=comparison,
+        builderCommit=manifest["builderCommit"], inputs=inputs, published=False, newShardIssues=0,
+        profiles=manifest["profiles"], standalone=dict(
+            selections=selections, issues=0, repeatedByteIdentical=manifest["repeatByteIdentical"],
+            mipLevels=sum(v["mips"] for v in maps), pureBlackTexels=sum(v["blackTexelsAllMips"] for v in maps),
+            texturesPerTier=len(manifest["resources"]["TEX"]), materialsPerTier=len(manifest["resources"]["MAT"]),
+            archiveTriplets=len(F.PROFILES), blobs=len(blobs), unitsPerTier=len(manifest["resources"]["UNIT"]))))
+    # Never glob a shared directory into the archive. It also contains old audit
+    # runs, a separate Clones build and its unversioned integration manifest.
+    members = {"README.md", "manifest-r71.json", empire.name, "verification/summary.json"}
+    if clones.is_file():
+        members.add(clones.name)
+    members.update(item["path"] for item in files)
+    members.update("blobs/" + h for h in blobs)
+    archive = out / "r71-aat-wreck.zip"
+    with ZipFile(archive, "w") as bundle:
+        for name in sorted(members):
+            bundle.writestr(ZipInfo(name), (out / name).read_bytes(), ZIP_DEFLATED, compresslevel=1)
+    with ZipFile(archive) as bundle:
+        require(bundle.namelist() == sorted(members) and
+                all(P.sha(bundle.read(name)) == V.digest(out / name) for name in members),
+                "Shared AAT zip mismatch")
+    # Retire only a byte-identical copy at the old Empire slot after readback.
+    for item in files:
+        old = out / item["path"].replace(".patch_1081", ".patch_1076")
+        if out.resolve() == OUT.resolve() and old.exists():
+            require(old.name.startswith(V.BUNDLE + "1076") and V.digest(old) == item["sha256"],
+                    f"Unexpected legacy payload {old}")
+            old.unlink()
 
 
 def main() -> int:
@@ -855,7 +949,9 @@ def main() -> int:
                 require(reference == files and report == checks, "Nondeterministic build")
         out = args.output
         blobs = out / "blobs"
-        blobs.mkdir(exist_ok=True, parents=True)
+        shared = out.resolve() == OUT.resolve()
+        if not shared:
+            blobs.mkdir(exist_ok=True, parents=True)
         for parts in files.values():
             for item in parts.values():
                 path = dest / item["path"]
@@ -864,7 +960,7 @@ def main() -> int:
                 require(path.read_bytes() == (tmp / "1" / item["path"]).read_bytes(), "Repeat byte mismatch")
                 target.parent.mkdir(exist_ok=True)
                 shutil.copyfile(path, target)
-                if not blob.exists():
+                if not shared and not blob.exists():
                     shutil.copyfile(path, blob)
                 require(V.digest(target) == V.digest(blob) == item["sha256"], "Export digest mismatch")
         rows = {mode: _entries(files, mode, args.url_base) for mode in SLOTS}
@@ -875,13 +971,13 @@ def main() -> int:
             require(V.digest(catalog) == report["catalogs"][catalog.name], "Source catalog changed during build")
             integration[mode] = dict(version=pack["version"], slot=SLOTS[mode][1],
                                      totalSize=sum(r["size"] for r in pack["files"] + rows[mode]))
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=A.TOOLS, text=True).strip()
         manifest = dict(gameBuild="25480438", checkTier="static checks only", repeatByteIdentical=True,
+                        builderCommit=head, builderSha256=V.digest(Path(__file__)),
                         codecSha256=V.digest(args.codec), profiles=files, files=rows, resources=ids,
                         integration=integration, published=False, audit=report)
-        for mode, entries in rows.items():
-            A.save(out / f"files-{mode}.json", entries)
-        _save_manifest(out, manifest)
-        (out / "README.md").write_text(_readme(manifest), encoding="utf-8", newline="\n")
+        print("Comparing Empire and Clones catalogs with native draw closure", flush=True)
+        _export(out, manifest, _catalog_check(tmp, out, args.blobs, manifest, native))
     finally:
         require(tmp.resolve() == tmp and tmp.parent == stage, "Unexpected scratch path")
         shutil.rmtree(tmp)
