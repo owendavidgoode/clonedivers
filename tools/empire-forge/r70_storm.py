@@ -348,37 +348,51 @@ def field_armor(r: Roster):
                   "Paragon graphite plates, black undersuit and Imperial mark", b)
 
 
+def rank_plaque(r: Roster) -> list[Surface]:
+    """Two rows of enamel code tiles on a plate tangent to the left pectoral."""
+    steel = r.finish.finish("rank-steel", (148, 150, 151), 91)
+    red = r.finish.finish("rank-red", (180, 28, 24), 62)
+    blue = r.finish.finish("rank-blue", (30, 90, 162), 65)
+    gold = r.finish.finish("brass", (190, 145, 62), 110)
+    pieces = [H.box((0, 0, 0), (.086, .010, .040), .003, steel, "chest")]
+    for row, colors in enumerate(((blue, blue, blue, blue, gold), (red, red, red, gold, gold))):
+        for col, mat in enumerate(colors):
+            pieces.append(H.box(((col - 2) * .0155, .006, (row - .5) * .016),
+                                (.0125, .005, .013), .0012, mat, "chest"))
+    return [s.move(H.rz(9) @ H.rx(24), np.zeros(3), [-.080, .126, 1.424]) for s in pieces]
+
+
 def marshals(r: Roster):
-    """Separate the two jagged gold chest stencils seen at 2177 and 2283."""
-    slate = r.finish.paint("slate", r.get(BASE, 61)[0].material, (78, 80, 96))
-    brass = r.finish.finish("brass", (190, 145, 62), 110)
+    """Use the articulated sleeve bells as the only command pauldrons."""
+    color = (78, 80, 96)
+    slate = r.finish.paint("slate", r.get(BASE, 61)[0].material, color)
+    webbing = r.finish.finish("marshal-belt", (53, 55, 64), 154)
     for b in BOTH:
         for kit in ("16eeb860", "b482b460"):
             heavy = kit == "b482b460"
             # GS-66 shares the empty secondary sleeves with three unrelated
             # kits. Only use its own primary hands. GS-17 has finger bones.
             chest = cuirass(r, b) + r.get(BASE, 21, b)
-            plates = [replace(s, material=slate) for s in chest] + r.get(kit, 20, b)[1:]
+            plates = [replace(s, material=slate) for s in chest]
             if heavy:
                 plates += equipment(r, -1, True)
             else:
-                # Brass rank tabs sit just above the upper edge of the breastplate.
-                plates.append(H.box((-.103, .105, 1.426), (.077, .017, .037), .005,
-                                    SEAL, "chest", 31, -9))
-                for i in range(-1, 2):
-                    plates.append(H.box((-.109 + .019 * i, .116 + i * .011, 1.426),
-                                        (.017, .006, .024), .002, brass, "chest", 31, -9))
+                plates += rank_plaque(r) + [replace(s, material=webbing) for s in belt(r)]
             r.set(kit, 20, plates, "Slate OT plates with rank tabs or heavy carrier", b)
             belt_parts = [replace(s, material=slate) for s in waist(r, b)]
             if heavy:
                 belt_parts.append(r.get("ecabadbf", 30, b)[0])
             r.set(kit, 30, belt_parts, "Marshal utility belt with rigid plates", b)
             for d, sleeve, leg in ((-1, 60, 40), (1, 70 if heavy else 71, 50)):
-                parts = list(arm(r, d, b, slate).values())
-                if sleeve == 60 and not heavy:
-                    parts += r.get(kit, 60, b)[1:]
-                r.set(kit, sleeve, parts, "Marshal gauntlet and articulated sleeve", b)
+                parts = arm(r, d, b)
+                bell = slate
+                if heavy or d == 1:
+                    tag = "marshal-command-bell" if d == 1 else "marshal-command-bell-left"
+                    bell = r.finish.banded(parts["bell"], tag, color, (190, 145, 62), (.30, .46))
+                for name in ("hand", "guard", "bicep", "bell"):
+                    parts[name] = replace(parts[name], material=bell if name == "bell" else slate)
+                r.set(kit, sleeve, list(parts.values()), "Marshal gauntlet and command bell", b)
                 r.set(kit, leg, [replace(s, material=slate) for s in lower(r, d, b)],
                       "Marshal boots and greaves", b)
             for t in ((80, 90) if heavy else (90,)):
-                r.set(kit, t, r.get(kit, t, b)[1:], "Keep original gold pauldron on OT sleeve", b)
+                r.set(kit, t, [], "Clear obsolete command shoulder block", b)

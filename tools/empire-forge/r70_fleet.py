@@ -1,15 +1,19 @@
-"""Rebuild the three r69 destroyer visual tables, keeping the original units and flight rigs."""
+"""Rebuild the Imperial destroyer fleet, preserving the native flight rigs and LOD routes."""
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 import struct
 
 import numpy as np
+from PIL import Image, ImageFilter
 from scipy.spatial import ConvexHull
 
+import build_turbolaser_vfx_r55 as fx
 import r70_compile as C
+import r70_finish as finish
 import r70_mesh as M
-from r70_assets import Archive, MAT, Native, Parts, P, UNIT, bindings, require, table, u
+from r70_assets import Archive, MAT, Native, Parts, P, PROJECT, TEX, UNIT, V, bindings, require, table, u
 from r70_motion import EXTERIOR, VISTA, FLEET
 from r70_shape import islands, merge, rigid
 
@@ -17,6 +21,13 @@ HULL = 0xB3D46A6558AB7BDE
 BRIDGE_HULL = 0xA0B8AD1E9D1049BF
 ENGINES = 0x80C9A26670D38A4D
 WINDOWS = 0xF9592BCCBA149799
+FTL = 0xA2DF9742247E4D2D
+PODS = (0x03544419135A9935, 0x26EF7DA30B82246D, 0x35035D21C9B68391)
+ISD_TAG = "isd-durasteel-r71/hull"
+ISD_HULL = finish.uid(ISD_TAG)
+ION = (.62, .82, 1.)
+SHIP_ARCHIVES = {"ec0e8f0acb09d2c3", "9aac8a3a538ce3b7", "7ed1f941859987b4"}
+FLEET_SCALE = .65
 VISTA_SCALE = 1.17
 LEVELS = (6, 4, 3, 2)
 FINGERPRINTS = {
@@ -78,10 +89,18 @@ def glow(s: M.Surface) -> M.Surface:
     return merge(result)[0]
 
 
-def fleet_draws(old: Parts, levels: list[M.Surface]) -> dict:
-    """Separate the lit hull from windows and shadow passes, using the authored LOD meshes."""
+def plating(s: M.Surface) -> M.Surface:
+    # The ship's original secondary UVs and vertex colors are black. The standard
+    # three-slot finish uses the same UV0 atlas as the bridge model.
+    return repair(replace(s, material=ISD_HULL, uv=np.repeat(s.uv[:, :1], 3, axis=1),
+                          color=np.full_like(s.color, 255)))
+
+
+def fleet_draws(old: Parts, levels: list[M.Surface]) -> tuple[dict, M.Surface]:
+    """Fit the common hull frame once. Also return the windows in exterior space."""
     hull, motors, lights = [surface(old, 9, gi) for gi in range(3)]
-    require(hull.material == BRIDGE_HULL and lights.material == WINDOWS, "Fleet materials")
+    require((hull.material, motors.material, lights.material) == (BRIDGE_HULL, ENGINES, WINDOWS),
+            "Fleet materials")
     for gi, orig in enumerate((hull, motors, lights)):
         other = surface(old, 10, gi)
         require(np.array_equal(other.xyz, orig.xyz) and np.array_equal(other.faces, orig.faces),
@@ -94,16 +113,19 @@ def fleet_draws(old: Parts, levels: list[M.Surface]) -> dict:
     require(np.allclose(matrix[:3], np.diag([-.5707, -.5707, .5707]), atol=.0001) and
             np.allclose(levels[0].xyz @ matrix[:3] + matrix[3], hull.xyz, atol=.0001),
             "Fleet hull transform")
-    meshes = []
-    for s in levels:
-        match = rigid(s.move(matrix[:3].T, np.zeros(3), matrix[3]), "cog001_jnt")
-        meshes.append(repair(replace(match, material=hull.material,
-                                     uv=np.repeat(match.uv[:, :1], 3, axis=1))))
-    full, medium, low, distant = meshes
-    motors = glow(motors)
-    return {0: [distant], 1: [distant], 2: [low], 3: [medium],
-            5: [distant, motors, lights], 6: [low, motors, lights], 7: [medium, motors, lights],
-            8: [full, motors], 9: [full, motors], 10: [lights]}
+    exterior_lights = lights.move(np.linalg.inv(matrix[:3]).T, matrix[3], -matrix[3])
+    center = (hull.xyz.min(0) + hull.xyz.max(0)) * .5
+
+    def scale(s: M.Surface) -> M.Surface:
+        return rigid(s.move(np.eye(3) * FLEET_SCALE, center), "cog001_jnt")
+
+    full, medium, low, distant = [
+        scale(plating(s.move(matrix[:3].T, np.zeros(3), matrix[3]))) for s in levels]
+    motors, lights = scale(glow(motors)), scale(lights)
+    draws = {0: [distant], 1: [distant], 2: [low], 3: [medium],
+             5: [distant, motors, lights], 6: [low, motors, lights], 7: [medium, motors, lights],
+             8: [full, motors], 9: [full, motors], 10: [lights]}
+    return draws, rigid(exterior_lights, "boss")
 
 
 def helper(raw: bytes, old: bytes, mesh: int, gpu: bytearray) -> tuple[bytes, list]:
@@ -129,6 +151,11 @@ def helper(raw: bytes, old: bytes, mesh: int, gpu: bytearray) -> tuple[bytes, li
     return bytes(layout), [(slot, 0, count, 0, length, palette)]
 
 
+def material_table(names: dict[int, int]) -> bytes:
+    n = len(names)
+    return struct.pack(f"<I{n}I{n}Q", n, *names, *names.values())
+
+
 def repack(source: Parts, control: Parts, draws: dict, layout: bytes) -> Parts:
     raw, stream, old = source
     require(not stream, "Streamed ship geometry")
@@ -137,11 +164,15 @@ def repack(source: Parts, control: Parts, draws: dict, layout: bytes) -> Parts:
     require(len(meshes) == len(stock), "Native mesh count")
     surfaces = {id(s): s for group in draws.values() for s in group}
     gpu = bytearray()
-    la, skin, rows, _ = C.encode(raw, list(surfaces.values()), layout, gpu)
+    la, skin, rows, materials = C.encode(raw, list(surfaces.values()), layout, gpu)
     require(u(la, 352) <= 65535, "Combined ship vertex count")
     buffers = dict(zip(surfaces, rows, strict=True))
     layouts, skins, records = [la], [skin], []
-    names = bindings(raw)
+    bounds = [s.xyz for s in surfaces.values()]
+    original = bindings(raw)
+    keys = {mat: M.thin(f"empire_r71_{mat:016x}") for mat in materials}
+    names = {key: mat for mat, key in keys.items()}
+    require(len(names) == len(materials), "Ship material slot collision")
     for i, m in enumerate(meshes):
         slots = C.native.keys(raw, m)
         box = None
@@ -149,10 +180,14 @@ def repack(source: Parts, control: Parts, draws: dict, layout: bytes) -> Parts:
             parts = draws[i]
             points = np.concatenate([s.xyz for s in parts])
             box = C.native.box(struct.unpack_from("<7f", raw, m + 8), points)
-            slots = tuple(next(k for k in slots if names[k] == s.material) for s in parts)
+            slots = tuple(keys[s.material] for s in parts)
             groups = [(j, *buffers[id(s)][1:]) for j, s in enumerate(parts)]
             si = li = 0
         else:
+            for slot in slots:
+                require(slot not in names, "Ship helper slot collision")
+                if slot in original:
+                    names[slot] = original[slot]
             si = u(raw, m + 56)
             if si != 0xFFFFFFFF:
                 at = table(raw, 88)[si]
@@ -165,6 +200,13 @@ def repack(source: Parts, control: Parts, draws: dict, layout: bytes) -> Parts:
             else:
                 require(u(raw, m + 40) in (0xFE58F1BB, 0x178E51EF), "Unknown ship helper")
                 block, groups = helper(raw, old, m, gpu)
+                # Include the rest pose as well as the original node-local box.
+                # The materialless hellpod's native radius is part of its signature.
+                xyz = surface(source, i).xyz
+                local = struct.unpack_from("<7f", raw, m + 8)
+                radius = max(local[6], np.linalg.norm(xyz, axis=1).max() + .002)
+                box = (*C.native.box(local, xyz)[:6], radius)
+                bounds.append(xyz)
                 li = len(layouts)
                 layouts.append(block)
         row = bytearray(C.native.mesh_record(raw, m, slots, groups, box))
@@ -172,13 +214,13 @@ def repack(source: Parts, control: Parts, draws: dict, layout: bytes) -> Parts:
         struct.pack_into("<I", row, 36, u(control[0], stock[i] + 36))
         struct.pack_into("<II", row, 56, si, li)
         records.append(bytes(row))
-    points = np.concatenate([s.xyz for s in surfaces.values()])
+    points = np.concatenate(bounds)
     # The native vista attaches g_destroyer_engines to LOD0/1. r69 inherited the exterior
     # light descriptor here instead, leaving the independent glow array in the wrong space.
     out = C.append_tables(raw, {48: C.lod_table(control[0], points),
                                 88: C.native.B.pointer_table(skins),
                                 92: C.native.B.pointer_table(layouts),
-                                100: C.mesh_table(raw, records)})
+                                100: C.mesh_table(raw, records), 112: material_table(names)})
     payload = out, b"", bytes(gpu)
     require(P.unit_safe(payload, raw) and P.unit_safe(payload, control[0]), "Unsafe ship rewrite")
     for i, group in draws.items():
@@ -193,7 +235,7 @@ def validate(payload: Parts, control: Parts, name: int) -> dict:
     raw = payload[0]
     descriptors = C.VC.lod_descriptors(raw)
     require(descriptors == C.VC.lod_descriptors(control[0]), "Ship LOD bindings")
-    if name != FLEET:
+    if name in (EXTERIOR, VISTA):
         require(C.VC.ship_helper_evidence(payload, control, 0x093FC934), "Changed materialless helper")
     grouped = {}
     points = []
@@ -204,10 +246,10 @@ def validate(payload: Parts, control: Parts, name: int) -> dict:
             if not row[4]:
                 continue
             s = surface(payload, i, j, strict=True)
-            if s.material in (HULL, BRIDGE_HULL):
+            if s.material == ISD_HULL:
                 worst = min(worst, float(corner_normals(s)[1].min()))
-            if s.material in (HULL, BRIDGE_HULL, ENGINES, WINDOWS):
-                in_box(struct.unpack_from("<7f", raw, mesh + 8), s.xyz)
+            in_box(struct.unpack_from("<7f", raw, mesh + 8), s.xyz)
+            if s.material in (ISD_HULL, ENGINES, WINDOWS):
                 points.append(s.xyz)
             grouped[i].append(s)
     require(worst > .48, "Inverted or smoothed-through hull normal")
@@ -217,13 +259,18 @@ def validate(payload: Parts, control: Parts, name: int) -> dict:
             foot = lod + u(raw, lod + 20 + 4 * (u(raw, lod + 16) + i))
             in_box(struct.unpack_from("<7f", raw, foot), xyz)
     levels = []
-    for desc in descriptors:
+    for desc in descriptors or [[0]]:
         visible = [s for i in desc if u(raw, table(raw, 100)[i] + 36) != 14 for s in grouped[i]]
-        body = [s for s in visible if s.material in (HULL, BRIDGE_HULL)]
+        body = [s for s in visible if s.material == ISD_HULL]
         require(len(body) == 1, "Duplicated or missing hull")
-        if name == FLEET:
+        if name == EXTERIOR:
+            # Exterior engines are independent of the native hull LOD list.
+            visible.extend(grouped[1])
+        if name == FLEET or (name in (EXTERIOR, VISTA) and len(levels) < 2):
             require(sum(s.material == WINDOWS for s in visible) == 1 and
                     sum(s.material == ENGINES for s in visible) == 1, "Duplicate fleet lights")
+        if name in (FLEET, FTL):
+            require(np.ptp(body[0].xyz[:, 1]) < 205, "Hull exceeds formation slot")
         levels.append(dict(descriptors=desc, faces=len(body[0].faces),
                            lengthMetres=float(np.ptp(body[0].xyz[:, 1]))))
     return dict(levels=levels, gpuBytes=len(payload[2]), minCornerDot=worst,
@@ -235,30 +282,182 @@ def in_box(box, points):
             and np.linalg.norm(points, axis=1).max() <= box[6], "Culling bound missed a vertex")
 
 
-def resources(native: Native, pack: Archive) -> tuple[dict, dict]:
+def distant_ship(control: Parts, low: M.Surface) -> Parts:
+    """Keep the native type-129 layout and identity node. The Clones FTL bow is +Y."""
+    raw, stream, _ = control
+    mesh, = table(raw, 100)
+    at, = table(raw, 92)
+    require(not stream and not table(raw, 88) and not table(raw, 48)
+            and u(raw, mesh + 36) == 129 and u(raw, mesh + 56) == 0xffffffff
+            and np.allclose(M.graph(raw)[1][u(raw, mesh + 48)], np.eye(4))
+            and M.attributes(raw, at) == {(0, 0): (2, 0), (1, 0): (30, 12), (4, 0): (33, 16)},
+            "FTL static layout")
+    stock = surface(control, 0)
+    center = (low.xyz.min(0) + low.xyz.max(0)) * .5
+    target = (stock.xyz.min(0) + stock.xyz.max(0)) * .5
+    s = plating(low.move(np.eye(3) * (202. / np.ptp(low.xyz[:, 1])), center, target - center))
+    require(len(s.xyz) <= 65535 and s.xyz[s.xyz[:, 2].argmax(), 1] < 0, "FTL hull orientation")
+    v = np.empty(len(s.xyz), dtype=[("xyz", "<f4", 3), ("nt", "<u4"), ("uv", "<f2", 2)])
+    v["xyz"], v["nt"], v["uv"] = s.xyz, C.packed_frame(s), s.uv[:, 0]
+    gpu = bytearray(v.tobytes())
+    indices = s.faces.astype("<u2").tobytes()
+    layout = bytearray(raw[at:at + 448])
+    struct.pack_into("<II", layout, 352, len(v), v.itemsize)
+    struct.pack_into("<II", layout, 392, s.faces.size, 0)
+    struct.pack_into("<4I", layout, 416, 0, v.nbytes, C.aligned_append(gpu, indices, 64), len(indices))
+    slot, = C.native.keys(raw, mesh)
+    box = C.native.box((0.,) * 7, s.xyz)
+    record = C.native.mesh_record(raw, mesh, (slot,), [(0, 0, len(v), 0, s.faces.size, 0)], box)
+    out = C.append_tables(raw, {92: C.native.B.pointer_table([layout]),
+                                100: C.mesh_table(raw, [record]), 112: material_table({slot: ISD_HULL})})
+    payload = out, stream, bytes(gpu)
+    restored = surface(payload, 0, strict=True)
+    require(P.unit_safe(payload, raw) and restored.material == ISD_HULL
+            and np.array_equal(restored.faces, s.faces) and np.allclose(restored.xyz, s.xyz, atol=1e-5)
+            and np.array_equal(restored.uv[:, 0], s.uv[:, 0]), "FTL hull round trip")
+    return payload
+
+
+def hide_pod(control: Parts) -> Parts:
+    raw, stream, gpu = control
+    records = []
+    for mesh in table(raw, 100):
+        groups = C.native.groups(raw, mesh)
+        if u(raw, mesh + 36) not in (0, 256):
+            groups = [row[:4] + (0, row[5]) for row in groups]
+        records.append(C.native.mesh_record(raw, mesh, C.native.keys(raw, mesh), groups))
+    payload = C.append_tables(raw, {100: C.mesh_table(raw, records)}), stream, gpu
+    require(P.unit_safe(payload, raw), "Unsafe cannon pod rewrite")
+    return payload
+
+
+def durasteel(native: Native, pack: Archive, proc) -> dict:
+    factory = finish.Finishes(pack, proc)
+    template = pack[BRIDGE_HULL, MAT].parts()[0]
+    maps = dict(V.textures(template))
+    require(len(template) == 416 and maps[V.DIFFUSE] == 0x6EEE27E1E6997433
+            and maps[finish.NORMAL] == 0x09EB3D83F1B529C6, "Unexpected bridge hull atlas")
+    # Use the atlas paired with this normal map. The exterior BC7 copy has a
+    # two-texel horizontal offset at 2048. Fill unused atlas space for distant mips.
+    source = finish.top(pack[maps[V.DIFFUSE], TEX].parts()).convert("L")
+    image = source.resize((2048, 2048), Image.Resampling.LANCZOS)
+    lum = np.asarray(image, np.float32)
+    detail = lum - np.asarray(image.filter(ImageFilter.GaussianBlur(1.2)))
+    curve = np.interp(np.arange(256), [0, 25, 45, 80, 110, 136, 160, 182, 225, 255],
+                      [112, 118, 126, 148, 164, 176, 185, 192, 201, 205]).astype(np.float32)
+    value = (curve[np.asarray(image)] + .18 * detail).clip(110, 200)
+    value[820:, :] = value[:, 1640:] = 170
+    color = np.rint(value[:, :, None] + np.array([-4, 0, 5], np.float32))
+    cavity = ((190 - value) / 80).clip(0, 1)
+    orm = np.stack([np.full_like(value, 11), 164 + 26 * cavity, 254 - 47 * cavity], axis=2)
+    normal = pack[maps[finish.NORMAL], TEX].parts()
+    require(V.dimensions(normal[0]) == (2048, 2048, 12, 83, 1) and not normal[1], "Hull BC5 chain")
+    tag = f"{ISD_TAG}/{finish.NORMAL:08x}"
+    factory.material(ISD_TAG, {
+        V.DIFFUSE: factory.texture(ISD_TAG, color),
+        finish.ORM: factory.texture(ISD_TAG, np.rint(orm), finish.ORM),
+        finish.NORMAL: factory.add(finish.uid(tag), TEX, normal, tag)}, source=BRIDGE_HULL)
+    for key in factory.created:
+        require(not native.providers(key), f"Native durasteel ID collision {key}")
+    return factory.created
+
+
+def green_keys(raw: bytes, stock: bytes) -> int:
+    graphs = fx.find_color_graphs(raw, stock)
+    covered = {p for at, _ in graphs for p in range(at, at + 160, 4)}
+    offsets = fx.diff_aligned_rgb_offsets(raw, stock, covered)
+    offsets.extend(at + 40 + 12 * j for at, count in graphs for j in range(count))
+    colors = (struct.unpack_from("<3f", raw, at) for at in offsets)
+    return sum(0 <= r <= 255.5 and 0 <= b <= 255.5 and 1.8 * max(r, b) < g <= 255.5
+               for r, g, b in colors)
+
+
+def ship_particles(native: Native, pack: Archive) -> tuple[dict, dict]:
+    changes, report = {}, {}
+    for key, ref in pack.items():
+        if key[1] != fx.PARTICLES:
+            continue
+        providers = {row["archive"] for row in native.providers(key)}
+        if not providers or not providers <= SHIP_ARCHIVES:
+            continue
+        stock, stream, gpu = native.parts(key)
+        count = green_keys(C.cpu(ref), stock)
+        if not count:
+            continue
+        # Restore the original emitters, materials and scalar graphs. Two r70
+        # substitutes are short bolt effects with a completely different layout.
+        require(not green_keys(stock, stock), "Unexpected native green ship effect")
+        out = bytearray(stock)
+        for at, size in fx.find_color_graphs(stock):
+            for j in range(size):
+                p = at + 40 + 12 * j
+                r, g, b = struct.unpack_from("<3f", stock, p)
+                if r > 1.1 * max(g, b):
+                    struct.pack_into("<3f", out, p, *(r * gain for gain in ION))
+        require(not green_keys(bytes(out), stock), "Residual green ship light")
+        changes[key] = P.Generated((bytes(out), stream, gpu))
+        report[f"{key[0]:016x}"] = dict(archives=sorted(providers), removedGreenKeys=count)
+
+    # These two passive mesh emitters specify a material independently of UNIT
+    # field 112. Match the complete unit/mesh/material reference, never a bolt.
+    for effect, ship, mesh, material in (
+        (0xB3BB8DF17A584B21, FTL, 0x1911FDD8, 0x97D7B38F799702A3),
+        (0xE8DAF8E422CF5F8B, VISTA, 0xBDBD1176, 0x8216F1D57E56DCF3),
+    ):
+        key = effect, fx.PARTICLES
+        data, stream, gpu = pack[key].parts() if key in pack else native.parts(key)
+        link = struct.pack("<QIIQ", ship, mesh, 0, material)
+        require(data.count(link) == 1 and key not in changes, "Unexpected destroyer mesh emitter")
+        out = data.replace(link, link[:16] + struct.pack("<Q", ISD_HULL))
+        changes[key] = P.Generated((out, stream, gpu))
+        report[f"{effect:016x}"] = dict(meshShip=f"{ship:016x}", material=f"{ISD_HULL:016x}")
+    return changes, report
+
+
+def resources(native: Native, pack: Archive, proc=None) -> tuple[dict, dict]:
+    if proc is None:
+        dotnet = PROJECT.parent / "toolchains/dotnet8-sdk-8.0.428/sdk/dotnet.exe"
+        with finish.codec(dotnet, Path("D:/v255-staging/empire-r71/bc/EmpireBC.dll")) as encoder:
+            return resources(native, pack, encoder)
     old = {n: pack[n, UNIT].parts() for n in FINGERPRINTS}
     require(all(P.sha(ps[0]) == FINGERPRINTS[n] for n, ps in old.items()), "Different r69 ships")
     levels = [surface(old[EXTERIOR], i) for i in LEVELS]
-    exterior = {i: [repair(s)] for i, s in zip(LEVELS, levels, strict=True)}
+    require(all(s.material == HULL and (s.uv[:, 0] >= 0).all()
+                and (s.uv[:, 0] < [.8, .4]).all() for s in levels), "Unexpected hull UV0")
+    fleet, windows = fleet_draws(old[FLEET], levels)
+    exterior = {i: [plating(s)] for i, s in zip(LEVELS, levels, strict=True)}
     exterior[1] = [glow(surface(old[EXTERIOR], 1))]
+    # Native lighting descriptor is mesh 5 outside and mesh 1 in the mission vista.
+    exterior[5] = [windows]
     vista = {i: [s.move(np.eye(3) * VISTA_SCALE, np.zeros(3)) for s in g]
              for i, g in exterior.items()}
-    changes, report = {}, {}
-    for n, draws in [(EXTERIOR, exterior), (VISTA, vista), (FLEET, fleet_draws(old[FLEET], levels))]:
+    vista[1].extend(vista.pop(5))
+    changes, report = durasteel(native, pack, proc), {}
+    for n, draws in [(EXTERIOR, exterior), (VISTA, vista), (FLEET, fleet)]:
         control = native.parts((n, UNIT))
         payload = repack(old[n], control, draws, C.layout_template(pack))
         stats = validate(payload, control, n)
         stats["oldGpuBytes"] = len(old[n][2])
-        stats["scale"] = VISTA_SCALE if n == VISTA else 1.
+        stats["scale"] = {EXTERIOR: 1., VISTA: VISTA_SCALE, FLEET: FLEET_SCALE}[n]
         report[f"{n:016x}"] = stats
         changes[n, UNIT] = P.Generated(payload)
-    # Use the active DX12 child layout on the seven high-gain engine glows. Their only
-    # three r69 UNIT consumers are above. Leave window intensity and all roots alone.
-    consumers = {n for (n, t), ref in pack.items() if t == UNIT and ENGINES in bindings(C.cpu(ref)).values()}
-    require(consumers == set(old), "More units share the engine material")
+    control = native.parts((FTL, UNIT))
+    payload = distant_ship(control, levels[2])
+    changes[FTL, UNIT] = P.Generated(payload)
+    report[f"{FTL:016x}"] = validate(payload, control, FTL)
+    for n in PODS:
+        changes[n, UNIT] = P.Generated(hide_pod(native.parts((n, UNIT))))
+
+    # Both emissive children have no texture slots. Keep their DX12 parent and gains.
+    consumers = {n for (n, t), ref in pack.items() if t == UNIT and
+                 {ENGINES, WINDOWS}.intersection(bindings(C.cpu(ref)).values())}
+    require(consumers == set(old), "More units share the ship lights")
     shader, _, _ = pack[WINDOWS, MAT].parts()
     source, _, _ = pack[ENGINES, MAT].parts()
     require(len(shader) == len(source) == 208 and shader[4:-16] == source[4:-16]
             and u(shader, 0) == 0x120, "Engine shader layout")
-    changes[ENGINES, MAT] = P.Generated((shader[:-16] + struct.pack("<f", 12.) + source[-12:], b"", b""))
+    for mat, gain, tint in [(ENGINES, 12., ION), (WINDOWS, 4., (.82, .91, 1.))]:
+        changes[mat, MAT] = P.Generated((shader[:-16] + struct.pack("<4f", gain, *tint), b"", b""))
+    effects, report["particles"] = ship_particles(native, pack)
+    changes.update(effects)
     return changes, report

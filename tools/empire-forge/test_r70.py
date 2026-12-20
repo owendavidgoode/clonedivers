@@ -1,4 +1,4 @@
-"""Negative controls for r70 readback. Real-asset tests use read-only copies in memory."""
+"""Regression checks for r71. Real-asset corruption tests modify only in-memory copies."""
 from __future__ import annotations
 
 import io
@@ -12,11 +12,14 @@ import numpy as np
 
 import r70_assets as A
 from r70_assets import P, V, table, u
+import r70_build as build
 import r70_census as census
 import r70_evidence as evidence
 import r70_mesh as M
 import r70_motion as motion
 import r70_verify as verify
+import r71_aat_wreck as aat
+import r71_pelican as pelican
 
 
 def texture(fmt, levels, payload):
@@ -29,6 +32,23 @@ def texture(fmt, levels, payload):
 
 
 class Contracts(unittest.TestCase):
+    def test_scene_graph_parent_sentinel_and_bounds(self):
+        raw = bytearray(128 + 16 + 2 * 136)
+        struct.pack_into("<I", raw, 52, 128)
+        struct.pack_into("<I", raw, 128, 2)
+        at = 128 + 16 + 2 * 128
+        struct.pack_into("<4H", raw, at, 0, 0xFFFF, 1, 0)
+        pelican.check_parents(raw)
+        for invalid in (0xFFFF, 2, 3):
+            with self.subTest(index=invalid), self.assertRaisesRegex(ValueError, "SceneGraph parent"):
+                struct.pack_into("<H", raw, at + 6, invalid)
+                pelican.check_parents(raw)
+
+    def test_black_final_aat_mip(self):
+        payload = b"\x01\x01\x01\xff" * 20 + b"\0\0\0\xff"
+        with self.assertRaisesRegex(ValueError, "Pure black AAT albedo at mip 2"):
+            verify.texture(texture(28, 3, payload), generated=False, albedo=True, profile="full", wreck=True)
+
     def test_nearest_sample_one_based(self):
         samples = [24, 48, 72, 96]
         self.assertEqual([census.mic_frame(samples, n / 48, 48) for n in (24, 36, 37, 48, 84, 85)],
@@ -86,17 +106,143 @@ class Contracts(unittest.TestCase):
             verify.audit.shader_root(1, resources.get)
 
 
-@unittest.skipUnless((A.STAGE / "full" / (verify.PACK + "1072")).is_file() and A.EMPIRE.is_dir(),
-                     "Requires materialized r69 and built Full r70")
 class Readback(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.delta = verify.read("full")
-        cls.helmet = cls.delta[0x748fd144e22d74f4, A.UNIT].parts()
+        cls.pack = A.r69()
+        cls.kits = A.selectors(cls.pack)
+        cls.native = A.Native()
+        kx = verify.O.slots(cls.kits["d11da85b"], 0)[0]
+        cls.helmet = cls.delta[kx, A.UNIT].parts()
+
+    def test_base_stops_before_overlays(self):
+        self.assertEqual(max(A.patch_number(ref.path.name) for ref in self.pack.values()), 1066)
+        self.assertFalse({(verify.title.LOGO, A.TEX), (verify.title.BACKDROP, A.TEX)} & self.pack.keys())
+        for profile in verify.F.PROFILES:
+            selected = verify.pins.selected(profile)
+            self.assertTrue(all(A.patch_number(n) <= 1066 for n in selected))
+
+    def test_catalog_slots_gates_and_blobs(self):
+        catalog = P.read(build.CANDIDATE)["pack"]
+        handoff = P.read(build.VISUAL)["files"]["empire"]
+        self.assertEqual(catalog["version"], "2026.12.20-r71")
+        self.assertEqual(catalog["totalSize"], sum(r["size"] for r in catalog["files"]))
+        self.assertEqual(len(handoff), 90)
+        self.assertEqual([r for r in catalog["files"] if A.patch_number(r["name"]) <= 1071],
+                         [r for r in P.read(A.R70)["pack"]["files"] if A.patch_number(r["name"]) <= 1071])
+        audio = P.read(build.AUDIO)["files"]["empire"] if build.AUDIO.is_file() else []
+        self.assertEqual([r for r in catalog["files"] if 1076 <= A.patch_number(r["name"]) <= 1080], audio)
+        visual = [r for r in catalog["files"] if A.patch_number(r["name"]) in build.SHARDS]
+        self.assertEqual(len(visual), len(handoff))
+        files = build.shards()
+        self.assertEqual(len(files), 75)
+        checked = set()
+        for info in files:
+            path = A.STAGE / info["path"]
+            digest = info["sha256"]
+            if digest not in checked:
+                self.assertEqual(V.digest(A.STAGE / "blobs" / digest), digest)
+                checked.add(digest)
+            gates = [("droids", "mixed-droids"), ("mixed-droids", None)] if path.name.startswith(
+                build.PACK + "1081") else [(None, None)]
+            for rows in (handoff, visual):
+                entries = [r for r in rows if r["name"] == path.name and r["textureProfiles"] == [path.parent.name]]
+                self.assertEqual([(r.get("option"), r.get("unlessOption")) for r in entries], gates)
+                for row in entries:
+                    self.assertEqual((row["modes"], row["size"], row["sha256"]), (["empire"], info["bytes"], digest))
+                    self.assertEqual(row["url"], build.URL + digest if info["bytes"] else "")
+        self.assertIn(P.sha(b""), checked)
+        self.assertTrue(all("option" not in r for r in visual if A.patch_number(r["name"]) != 1081))
+
+    def test_pelican_crane_skin_and_far_transition(self):
+        for profile in verify.F.PROFILES:
+            with self.subTest(profile=profile):
+                ship = V.archive(build.folder(profile) / (build.PACK + "1074"))
+                raw = V.cpu(ship[pelican.PELICAN, A.UNIT])
+                check = verify.aircraft_checks(pelican.PELICAN, raw)
+                self.assertEqual(check["bones"], [12])
+                self.assertEqual(check["craneTriangles"], [0] * 5)
+                tie = V.cpu(ship[pelican.TIE, A.UNIT])
+                self.assertEqual(verify.aircraft_checks(pelican.TIE, tie)["bones"], [1] * 9)
+                broken = bytearray(raw)
+                mesh = table(raw, 100)[verify.C.VC.lod_descriptors(raw)[-1][0]]
+                struct.pack_into("<I", broken, mesh + u(raw, mesh + 124) + 12 * 24 + 16, 3)
+                with self.assertRaisesRegex(ValueError, "crane"):
+                    verify.aircraft_checks(pelican.PELICAN, broken)
+                broken = bytearray(raw)
+                lod, = table(raw, 48)
+                struct.pack_into("<f", broken, lod + u(raw, lod + 32) + 4, 0.)
+                with self.assertRaisesRegex(ValueError, "unordered LOD"):
+                    verify.aircraft_checks(pelican.PELICAN, broken)
+
+    def test_tk_left_arm_canonical_binds(self):
+        name = verify.O.slots(self.kits["f7e6f127"], 0)[61]
+        self.assertEqual(name, 0xC317592295BB9375)
+        world = verify.O.canonical_world(self.pack, self.kits[verify.O.BASE], 0)
+        raw = V.cpu(self.delta[name, A.UNIT])
+        check = verify.canonical_binds(raw, world)
+        self.assertGreater(check["matrices"], 0)
+        self.assertLessEqual(check["maxIdentityError"], 1e-5)
+        skin = table(raw, 88)[0]
+        damaged = bytearray(raw)
+        struct.pack_into("<f", damaged, skin + u(raw, skin + 4), 2.)
+        with self.assertRaisesRegex(ValueError, "B-01 inverse bind"):
+            verify.canonical_binds(damaged, world)
+
+    def test_biker_scout_close_up_lod(self):
+        for kit in ("55fd699b", "16e1b9d3"):
+            for body in verify.O.BOTH:
+                name = verify.O.slots(self.kits[kit], body)[20]
+                raw = V.cpu(self.delta[name, A.UNIT])
+                ranges = verify.lod_ranges(raw)
+                self.assertTrue(all(high >= 100 and low == 0 for high, low in ranges))
+                lod = table(raw, 48)[0]
+                bad = bytearray(raw)
+                struct.pack_into("<f", bad, lod + u(raw, lod + 20), 99.)
+                with self.assertRaisesRegex(ValueError, "LOD range"):
+                    verify.lod_ranges(bad)
+
+    def test_guard_step_and_cape_clearance(self):
+        def get(kit, slot, body):
+            key = verify.O.slots(self.kits[kit], body)[slot], A.UNIT
+            return M.surfaces(self.delta[key].parts(), strict=True)
+
+        for kit in ("30e54b57", "fde8f657"):
+            for body in verify.O.BOTH:
+                with self.subTest(kit=kit, body=body):
+                    result = verify.fit.guard(get, kit, body)
+                    self.assertEqual(result["exposedPixelsThroughCape"], 0)
+                    self.assertEqual(len(result["stepPanelTravelMetres"]), 6)
+
+    def test_destroyer_durasteel_ion_and_mesh_emitters(self):
+        result = verify.fleet_checks(self.delta, self.pack, self.native)
+        self.assertEqual(result["material"], "0a9023450171d391")
+        self.assertEqual(result["greenKeysRemaining"], 0)
+        self.assertEqual(sum(result["greenKeysRemoved"].values()), 245)
+        self.assertEqual(set(result["meshEmitters"]), {"b3bb8df17a584b21", "e8daf8e422cf5f8b"})
+        key = int(next(iter(result["greenKeysRemoved"])), 16), verify.fleet.fx.PARTICLES
+        with self.assertRaisesRegex(ValueError, "Green ship particle"):
+            verify.fleet_checks(self.delta | {key: self.pack[key]}, self.pack, self.native)
+        for n in verify.fleet.PODS:
+            self.assertFalse(A.draws(V.cpu(self.delta[n, A.UNIT])))
+
+    def test_aat_detached_turret_and_zero_black_mips(self):
+        self.assertEqual(aat.WRECK, 0x5721A2904FD3A147)
+        key = aat.WRECK, A.UNIT
+        parts = self.delta[key].parts()
+        self.assertTrue(P.unit_safe(parts, self.native.parts(key)[0]))
+        self.assertEqual(verify.lod_ranges(parts[0]), [[100., 0.]])
+        self.assertEqual({mid for _, _, mid in A.draws(parts[0])}, {0x171E1EEEB61D2D5B})
+        for n in (0x409453F3DD0D353E, 0xA3387E9ECB7BD18B, 0x05D91C15B10F081E):
+            data = self.delta[n, A.TEX].parts()
+            result = verify.texture(data, generated=True, albedo=True, profile="full", wreck=True)
+            self.assertEqual(result["blackTexelsAllMips"], 0)
+            self.assertEqual(result["albedoMips"], 13)
 
     def test_skin_and_optical_axis(self):
         raw, _, gpu = self.helmet
-        _, lenses = M.surfaces(self.helmet, strict=True)
+        lenses, = [s for s in M.surfaces(self.helmet, strict=True) if s.material == 0x96E81FC26D6D5E04]
         self.assertLess(abs(verify.O.eye_pitch(lenses)), .01)
         mesh, group, _ = A.draws(raw)[0]
         layout = table(raw, 92)[u(raw, mesh + 60)]
@@ -125,7 +271,7 @@ class Readback(unittest.TestCase):
 
     def test_idle_bank_integrity(self):
         key = motion.IDLE, motion.ANIM
-        original = A.Native().parts(key)[0]
+        original = self.native.parts(key)[0]
         after = self.delta[key].parts()[0]
         self.assertEqual(motion.no_reverse(original), after)
         with self.assertRaisesRegex(ValueError, "nonzero Y"):
@@ -141,8 +287,7 @@ class Readback(unittest.TestCase):
             motion.check(original, bad)
 
     def test_orbital_pack_distortion(self):
-        pack = A.r69()
-        kits = A.selectors(pack)
+        pack, kits = self.pack, self.kits
         for body in (0, 1):
             k = verify.O.slots(kits["f34064ac"], body)[20]
             _, damaged = M.surfaces(pack[k, A.UNIT].parts())
@@ -154,8 +299,7 @@ class Readback(unittest.TestCase):
             self.assertLess(abs(tank.uv).max(), 1.)
 
     def test_shoulder_lod_donor(self):
-        pack = A.r69()
-        kits = A.selectors(pack)
+        pack, kits = self.pack, self.kits
         for body in (0, 1):
             a, b = (verify.O.slots(kits[k], body)[80] for k in ("9f73133e", "38aa207d"))
             command, medic = V.cpu(pack[a, A.UNIT]), V.cpu(pack[b, A.UNIT])
@@ -171,7 +315,7 @@ class Readback(unittest.TestCase):
                 verify.C.shoulder_lods(command, bad)
 
     def test_bridge_direction_uses_rotation(self):
-        data = bytearray(A.Native().parts((0x8503212F3BB085A7, motion.ANIM))[0])
+        data = bytearray(self.native.parts((0x8503212F3BB085A7, motion.ANIM))[0])
         hull = motion.track(data, 4)[2]
         path = motion.bridge_path(data, hull)
         self.assertEqual(path["motion"], "bow-first")
@@ -199,11 +343,10 @@ class Readback(unittest.TestCase):
 
     def test_protected_kit_cannot_leak_through_alias(self):
         edits = P.read(A.STAGE / "armory-edits.json")
-        census_rows = P.read(A.STAGE / "armory-playtest-census.json")
         protected = set(edits["protected"])
-        self.assertTrue(verify.O.KEEP <= protected)
-        for k in protected.intersection(census_rows["kits"]):
-            for name in A.units(census_rows["kits"][k]):
+        self.assertEqual(verify.O.protected(self.kits), protected)
+        for k in protected:
+            for name in A.units(self.kits[k]):
                 self.assertNotIn((name, A.UNIT), self.delta)
 
     def test_potato_protected_gpu_recovery(self):
@@ -251,7 +394,9 @@ def receipt():
     root.mkdir()
     old = V.STAGE, P.ROOT, P.OLD
     try:
-        V.STAGE, P.ROOT, P.OLD = A.STAGE, root, A.TOOLS.parent
+        V.STAGE, P.ROOT, P.OLD = root, root, A.TOOLS.parent
+        # The existing v25 tests launch the apphost from its original build layout.
+        shutil.copytree(build.CODEC.parent, root / "bc/bin/EmpireBC/release")
         helper = "archive-fixture/ship-helper"
         shutil.copytree(A.FORGE / helper, root / helper)
         modules = [sys.modules[__name__], test_visuals_v25, test_prepare_lighter, test_prepare_droids, test_empire_port]
@@ -266,8 +411,8 @@ def receipt():
             python=sys.version, passed=passed, testsRun=result.testsRun,
             failures=len(result.failures), errors=len(result.errors), skipped=len(result.skipped),
             modules=["test_r70", *(m.__name__ for m in modules[1:]), "test_imperial_v25.StreamTests"],
-            fixtures="A scratch copy of the r69 ship helper and the staged .NET 8 EmpireBC build.",
-            codecSha256=V.digest(A.STAGE / "bc/bin/EmpireBC/release/EmpireBC.dll"),
+            fixtures="A scratch copy of the ship helper and the staged .NET 8 EmpireBC build.",
+            codecSha256=V.digest(build.CODEC),
             tests=[s.replace("__main__.", "test_r70.") for s in stream.getvalue().splitlines()
                    if s.startswith("test_")]))
         return 0 if passed else 1

@@ -160,7 +160,8 @@ class Finishes:
         return self.material(tag, {V.DIFFUSE: self.texture(tag, base),
                                    ORM: self.texture(tag, np.asarray(finish), ORM)}, source)
 
-    def banded(self, shell: Surface, tag: str, base: tuple | None, stripe: tuple, twin: bool) -> int:
+    def banded(self, shell: Surface, tag: str, base: tuple | None, stripe: tuple,
+               twin: bool | tuple[float, float]) -> int:
         """Paint in bind space across UV seams. Leave the untinted sleeve's original wear intact."""
         if (uid(tag), MAT) in self.created:
             return uid(tag)
@@ -174,8 +175,15 @@ class Finishes:
             rgb = data[:, :, :3].astype(np.float32)
             strength = np.clip((rgb.mean(axis=2, keepdims=True) - 45) / 145, 0, 1)
             data[:, :, :3] = rgb * (1 - strength) + strength * base
-            band = abs(abs(x) - .016) < .006 if twin else abs(x) < .014
-            band &= z > 1.797
+            if isinstance(twin, tuple):
+                # Measure from the free edge of each bell along the upper arm.
+                # Left and right use different UV islands in the source atlas.
+                along = .87 * abs(x) - .49 * z
+                fraction = (along.max() - along) / np.ptp(along)
+                band = (fraction >= twin[0]) & (fraction <= twin[1])
+            else:
+                band = abs(abs(x) - .016) < .006 if twin else abs(x) < .014
+                band &= z > 1.797
         else:
             require(len(shell.faces) == 426 and x.max() < 0, "Expected left shoulder")
             along = .87 * x + .49 * z
@@ -216,21 +224,16 @@ class Finishes:
             region[:] = pigment * (1 - preserve) + src * preserve
         return self.material("paragon", {V.DIFFUSE: self.texture("paragon", shell)}, plate)
 
-    def optic(self, source: int, amber: bool) -> int:
-        """Tint the lens island on the supplied Scout or Death Trooper albedo."""
-        tag = "drop-optics" if amber else "zealot-optics"
+    def optic(self, source: int) -> int:
+        """Tint the lens island on the Death Trooper albedo."""
+        tag = "zealot-optics"
         tex = dict(V.textures(self.pack[source, MAT].parts()[0]))[V.DIFFUSE]
         data = np.array(top(self.pack[tex, TEX].parts()))
         require(data.shape[:2] == (2048, 2048), "Unexpected helmet atlas")
-        left, top_y, right, bottom = (1306, 1043, 1817, 1242) if amber else (1098, 214, 1640, 318)
-        section = data[top_y:bottom, left:right, :3]
+        section = data[214:318, 1098:1640, :3]
         rgb = section.astype(np.float32)
-        if amber:
-            mask = (rgb.max(2) < 72) & (rgb.mean(2) > 12)
-            color = np.array([156, 78, 17])
-        else:
-            mask = (rgb[:, :, 1] - rgb[:, :, 0] > 5) & (rgb.max(2) < 72)
-            color = np.array([111, 14, 12])
+        mask = (rgb[:, :, 1] - rgb[:, :, 0] > 5) & (rgb.max(2) < 72)
+        color = np.array([111, 14, 12])
         require(mask.sum() > 12000, "Missing optical mask")
         h, w = section.shape[:2]
         y, x = np.indices((h, w))

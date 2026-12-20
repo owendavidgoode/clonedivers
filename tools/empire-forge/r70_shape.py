@@ -70,6 +70,36 @@ def merge(parts: list[Surface]) -> list[Surface]:
     return result
 
 
+def split_creases(s: Surface) -> Surface:
+    """Retain smooth authored normals. Split corners that span a hard return or visor lip."""
+    a, b, c = s.xyz.astype("<f4")[s.faces].astype(float).transpose(1, 0, 2)
+    face = np.cross(b - a, c - a)
+    face /= np.linalg.norm(face, axis=1, keepdims=True)
+    normal = s.normal.copy()
+    bad = np.einsum("ik,ijk->ij", face, normal[s.faces]) < .76
+    if not bad.any():
+        return s
+    # Prefer a common vertex normal wherever every incident face agrees.
+    mean = np.zeros_like(normal)
+    np.add.at(mean, s.faces, face[:, None, :])
+    mean = normalize(mean)
+    share = np.zeros(len(normal), bool)
+    share[s.faces[bad]] = True
+    share[s.faces[np.einsum("ik,ijk->ij", face, mean[s.faces]) < .76]] = False
+    normal[share] = mean[share]
+    f, corner = np.nonzero(bad & ~share[s.faces])
+    if not len(f):
+        return replace(s, normal=normal)
+    # Duplicate only the failing corners. The UVs and skin weights at the
+    # two sides of a crease must still match exactly during animation.
+    ids = np.r_[np.arange(len(normal)), s.faces[f, corner]]
+    faces = s.faces.copy()
+    faces[f, corner] = len(normal) + np.arange(len(f))
+    split = Surface(s.material, s.xyz[ids], np.vstack((normal, face[f])), s.uv[ids],
+                    faces, s.weights[ids], s.joints[ids], s.color[ids])
+    return split.subset(np.ones(len(faces), bool))
+
+
 def loft(points: np.ndarray, mat: int, bone: str, closed: bool = True,
          caps: bool = True, tiles: tuple = (2, 1)) -> Surface:
     """Ordered horizontal rings, CCW from above. Split the UV seam and lid normals."""
@@ -116,6 +146,17 @@ def rounds(profile: list, mat: int, bone: str, sides: int = 40,
     return loft(np.array(points), mat, bone, caps=caps)
 
 
+def lined(points: np.ndarray, outer: int, inner: int, edge: int, bone: str,
+          depth: float = .003) -> list[Surface]:
+    """An open panel with an offset, reverse-wound lining and four sewn edges."""
+    face = loft(points, outer, bone, closed=False, caps=False)
+    inside = points - depth * face.normal.reshape(points.shape)
+    back = loft(inside[:, ::-1], inner, bone, closed=False, caps=False)
+    layers = np.stack([inside, points])
+    hems = [layers[:, 0], layers[:, :, -1], layers[:, -1, ::-1], layers[:, ::-1, 0]]
+    return [face, back, *(loft(hem, edge, bone, closed=False, caps=False) for hem in hems)]
+
+
 def box(center: tuple, size: tuple, radius: float, mat: int, bone: str,
         yaw: float = 0, tilt: float = 0) -> Surface:
     """Rounded hard case, with two chamfer bands either side of the flat walls."""
@@ -152,7 +193,7 @@ def seal(mat: int, top: float = 1.671, root: str = "neck", sides: int = 48) -> S
     for h in np.linspace(1.576, top - .011, 7):
         for dz, r in ((0, .076), (.0025, .079), (.006, .079), (.009, .076)):
             profile.append((h + dz, r, r * .958))
-    profile.append((top, .080, .077))
+    profile.append((top, .076, .076 * .958))
     s = rounds(profile, mat, "head", sides, center=(0, -.023))
     return between(s, root, "head", (s.xyz[:, 2] - 1.553) / .10)
 

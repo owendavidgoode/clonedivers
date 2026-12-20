@@ -1,4 +1,4 @@
-"""Read the build-25480438 selector map and the effective, typed Empire r69 archives."""
+"""Read the build-25480438 selector map and the Empire base through patch 1066."""
 from __future__ import annotations
 
 import importlib
@@ -21,9 +21,12 @@ CLONES = PROJECT / "HellForge/mods/commandos-b42be6e37075472d936fb4f57cc5bc0a"
 LAB = PROJECT / "clonedivers-lab"
 FORGE = PROJECT / "empire-forge"
 CATALOG = TOOLS.parent / "Clonedivers/Resources/hellforge-empire-r69.json"
+R70 = CATALOG.with_name("hellforge-empire-r70.json")
+CLONES_R52 = CATALOG.with_name("hellforge-clones-r52.json")
+BASE_LAST = 1066
 CAPTURE = Path("D:/PlaytestCaptures/playtest-20261219-1242")
 SESSION = PROJECT / "HellForge/logs/sessions/da5bbb9bf4024f138b182f1bff2ada64"
-STAGE = Path("D:/v254-staging/w4")
+STAGE = Path("D:/v255-staging/empire-r71")
 BLOBS = Path("D:/Clonedivers-v252-blob-cache")
 Key = tuple[int, int]
 Archive = dict[Key, P.Resource]
@@ -40,28 +43,49 @@ def info(path: Path) -> dict:
     return dict(path=path.relative_to(STAGE).as_posix(), bytes=path.stat().st_size, sha256=V.digest(path))
 
 
-def read_pack(folder: Path) -> Archive:
+def patch_number(name: str) -> int:
+    return int(name.split(".patch_", 1)[1].split(".", 1)[0])
+
+
+def read_pack(folder: Path, max_patch: int | None = None) -> Archive:
     resources = {}
-    files = [p for p in folder.iterdir() if P.MAIN.fullmatch(p.name)]
-    for path in sorted(files, key=lambda p: int(p.name.split("_")[-1])):
+    files = [p for p in folder.iterdir() if P.MAIN.fullmatch(p.name)
+             and (max_patch is None or patch_number(p.name) <= max_patch)]
+    for path in sorted(files, key=lambda p: patch_number(p.name)):
         resources.update(V.archive(path))
     require(resources, folder)
     return resources
 
 
-def r69(folder: Path = EMPIRE) -> Archive:
+def base_rows(profile: str, folder: Path = EMPIRE) -> dict[str, dict]:
+    """Select the matching catalog before truncating. r70 also changed 1036, 1038 and 1063."""
     export = P.read(folder / "clonedivers-export.json")["Selection"]
-    require((export["GameBuild"], export["Version"], export["Texture"]) ==
-            ("25480438", "2026.12.20-r69", "full"), "Expected Empire r69 full")
-    require(V.digest(CATALOG) == export["ManifestSha256"], "r69 manifest mismatch")
-    files = {p.name for p in folder.iterdir() if ".patch_" in p.name}
-    require(files == {r["Name"] for r in export["Files"]}, "Unexpected r69 file selection")
-    for row in export["Files"]:
-        path = folder / row["Name"]
-        require(path.stat().st_size == row["Size"], path)
-        if P.MAIN.fullmatch(path.name):
-            require(V.digest(path) == row["Sha256"].lower(), path)
-    return read_pack(folder)
+    catalog = {"2026.12.20-r69": CATALOG, "2026.12.20-r70": R70}.get(export["Version"])
+    require(catalog and (export["Mode"], export["GameBuild"], export["Texture"]) ==
+            ("empire", "25480438", "full"), "Expected Empire r69 or r70 Full")
+    require(V.digest(catalog) == export["ManifestSha256"].lower(), "Empire manifest mismatch")
+    options = export["Options"]
+    rows = [r for r in P.read(catalog)["pack"]["files"] if patch_number(r["name"]) <= BASE_LAST
+            and "empire" in r["modes"] and profile in r.get("textureProfiles", [profile])
+            and options.get(r.get("option"), True) and not options.get(r.get("unlessOption"), False)]
+    chosen = {r["name"]: r for r in rows}
+    require(chosen and len(chosen) == len(rows), f"Empty or ambiguous Empire selection {profile}")
+    if profile == "full":
+        actual = [r for r in export["Files"] if patch_number(r["Name"]) <= BASE_LAST]
+        require(len(actual) == len(rows) and
+                {r["Name"]: (r["Size"], r["Sha256"].lower()) for r in actual} ==
+                {name: (r["size"], r["sha256"]) for name, r in chosen.items()}, "Selection mismatch")
+    return chosen
+
+
+def r69(folder: Path = EMPIRE) -> Archive:
+    rows = base_rows("full", folder)
+    files = {p.name for p in folder.iterdir() if ".patch_" in p.name and patch_number(p.name) <= BASE_LAST}
+    require(files == rows.keys(), "Unexpected Empire base file selection")
+    for name, row in rows.items():
+        path = folder / name
+        require(path.stat().st_size == row["size"] and V.digest(path) == row["sha256"], path)
+    return read_pack(folder, max_patch=BASE_LAST)
 
 
 def selectors(resources: Archive, lab: Path = LAB) -> dict:

@@ -1,11 +1,11 @@
-"""Original Empire wordmark and an optional native-format 8:3 title plate."""
+"""Original Empire wordmark and the always-on native-format 8:3 title plate."""
 from __future__ import annotations
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 import r70_assets as A
-from r70_assets import CATALOG, CLONES, TEX, UNIT, V, P, require
+from r70_assets import CLONES, TEX, UNIT, V, P, require
 import r70_finish as F
 import r70_render as R
 import r70_mesh as M
@@ -94,7 +94,7 @@ def wordmark() -> Image.Image:
 
 
 def lineup(pack: dict, kits: dict, size: tuple[int, int] = (3840, 1440)) -> Image.Image:
-    """Light actual r70 meshes for a full-bleed title backdrop. No baked-in HUD or typography."""
+    """Light the compiled meshes for a full-bleed title backdrop."""
     width, height = size
     rng = np.random.default_rng(25480438)
     x = (np.arange(width, dtype=np.float32) / width)[None, :]
@@ -134,7 +134,7 @@ def lineup(pack: dict, kits: dict, size: tuple[int, int] = (3840, 1440)) -> Imag
         scene.paste(image, (int(width*xpos - sw/2), int(height*ypos - sh/2)), image)
 
     for body, helmet, cx, yaw, span, top in [
-        ("fde8f657", "d11da85b", .092, -31, .86, .325),
+        ("d2c578e1", "d11da85b", .092, -31, .86, .325),
         ("30e54b57", "6809ad22", .910, 31, .82, .33),
         ("55fd699b", "289884f4", .278, -26, .66, .21),
         ("3f1bec1a", "584ab37b", .724, 28, .64, .19),
@@ -161,15 +161,13 @@ def lineup(pack: dict, kits: dict, size: tuple[int, int] = (3840, 1440)) -> Imag
 
 
 def resources(native: A.Native, pack: dict, clones: dict, kits: dict, proc) -> tuple[dict, dict]:
-    # The materialized Clones set identifies itself as r50. Prove the two selected
-    # patch triplets are byte-identical to the supplied full r51 catalog first.
-    catalog = P.read(CATALOG.parent / "hellforge-clones-r51.json")["pack"]
+    catalog = P.read(A.CLONES_R52)["pack"]
     keys = [(LOGO, TEX), (BACKDROP, TEX)]
     files = {clones[k].path.name + suffix for k in keys for suffix in P.SUFFIXES}
     pins = {row["name"]: row["sha256"] for row in catalog["files"] if row["name"] in files
             and "full" in row["textureProfiles"] and "commandos" in row["modes"]}
     require(set(pins) == files and all(V.digest(CLONES / f) == h for f, h in pins.items()),
-            "Clones title sources differ from r51")
+            "Clones title sources differ from r52")
     require(not any(k in pack for k in keys), "Title already overridden")
     logo_template, screen = [native.parts(k)[0] for k in keys]
     require(V.dimensions(logo_template) == (1022, 441, 1, 28, 1)
@@ -186,6 +184,6 @@ def resources(native: A.Native, pack: dict, clones: dict, kits: dict, proc) -> t
                            keys[1]: P.Generated(F.tier(covers[cap], profile))}
     return result, dict(clonesCatalog=catalog["version"], clonediversFullPins=pins,
                         logo=f"{LOGO:016x}", backdrop=f"{BACKDROP:016x}",
-                        referenceFrame=1502, autoInstall=False,
+                        referenceFrame=1502, autoInstall=True,
                         formats="Native RGBA8 transparent mark, native BC7 backdrop. Both full mip pyramids.",
                         source=P.read(CLONES / "clonedivers-export.json")["Selection"]["Version"])
