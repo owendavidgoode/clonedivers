@@ -1,9 +1,9 @@
-/* Chaos Invasions 0.5.100 policy, native pins, geometry/cap/map guards, co-op sync packets, and faction helpers.
+/* Chaos Invasions 0.5.101 policy, native pins, geometry/cap/map guards, co-op sync packets, and faction helpers.
  * Pure C helpers have no engine dependencies and are directly unit-tested offline. */
 #ifndef CHAOS_POLICY_H
 #define CHAOS_POLICY_H
 
-#define CHAOS_MOD_VERSION "0.5.100"
+#define CHAOS_MOD_VERSION "0.5.101"
 #define CHAOS_HAS_CLONE_WARS_D12_RATIO 1
 #define CHAOS_D12_CW_FOREIGN_DIVISOR 2
 #define CHAOS_D12_CW_FOREIGN_FLOOR 74
@@ -210,6 +210,56 @@ static inline int ChaosChoosePopulationTargetFair(int native, const int live[3],
     if (other >= 0 && other < 3 && (ready_mask & (1u << other)) &&
         live[other] == live[chosen]) return other;
     return chosen;
+}
+
+/* A separate local count. Walking slots still include allies, transports
+ * still pay their full escrow and virtual units cannot fill this deficit. */
+#define CHAOS_EXTRACTION_PELICAN UINT64_C(0xEF3A4136B21592CB)
+#define CHAOS_COMBAT_RADIUS_M 260.0f
+#define CHAOS_COMBAT_EM_RESERVE 2400u
+static inline int ChaosCombatFloor(int difficulty)
+{
+    return difficulty == 12 ? 132 : difficulty == 11 ? 72 : 0;
+}
+
+static inline int ChaosCombatRoom(int difficulty, double age, uint32_t free_slots,
+                                  int hostiles, const int deferred[3])
+{
+    int target = ChaosCombatFloor(difficulty);
+    if (!target || !isfinite(age) || age < 60.0 || free_slots <= CHAOS_COMBAT_EM_RESERVE ||
+        hostiles < 0 || !deferred) return 0;
+    int64_t missing = target - hostiles;
+    for (int f = 0; f < 3; ++f) {
+        if (deferred[f] < 0) return 0;
+        missing -= deferred[f];
+    }
+    int batch = difficulty == 12 ? 16 : 10;
+    return missing <= 0 ? 0 : missing < batch ? (int)missing : batch;
+}
+
+/* A small D11 top-up must not replace a full wave due shortly. Keep
+ * the timer a second clear of the new arrival and pace further top-ups
+ * independently. D12 keeps the existing three-second shared cadence. */
+static inline double ChaosCombatPace(ChaosClock* clock, int tier)
+{
+    double earliest = clock->age + (tier == 12 ? 3.0 : 1.0);
+    if (clock->next < earliest) clock->next = earliest;
+    return clock->age + (tier == 12 ? 3.0 : 6.0);
+}
+
+/* Prefer the least represented side vs 50/25/25. If a carrier, breach
+ * or peer check is busy, remove it from this offer and try the next. */
+static inline int ChaosCombatChoice(int native, const int active[3], unsigned mask)
+{
+    if ((unsigned)native >= 3u || !active) return -1;
+    int best = -1, score = 0;
+    for (int i = 0; i < 3; ++i) {
+        int f = (native + i) % 3;
+        if (!(mask & (1u << f))) continue;
+        int weight = active[f] * (f == native ? 1 : 2);
+        if (best == -1 || weight < score) { best = f; score = weight; }
+    }
+    return best;
 }
 
 /* Solo D12 ratio admission: unknown/unborn native actors cannot license foreign

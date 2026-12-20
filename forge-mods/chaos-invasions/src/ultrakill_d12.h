@@ -239,6 +239,7 @@ typedef struct ChaosSpawnJob {
     uint8_t native_variety;
     uint8_t delivery_kind;
     uint8_t paced_door;
+    uint8_t combat_floor; /* local job, no network layout change */
     uint32_t flags;
     float pos[3];
     float target[3];

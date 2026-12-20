@@ -1,12 +1,6 @@
 #pragma once
 
 /* Game-thread snapshots only. No entity pointers survive a native call. */
-struct HeavyActor {
-    uint64_t type;
-    uint32_t id, unit, network, flags;
-};
-static_assert(sizeof(HeavyActor) == CD_EM_RECORD_STRIDE, "25480438 entity descriptor");
-
 static bool HeavyVehicle(uint64_t type)
 {
     switch (type) {
@@ -62,14 +56,42 @@ static bool HeavyPosition(uintptr_t game, const HeavyMotionView* motion, const H
     return steer::user_ptr(pose) && ApiRd(pose + 48, p, 12) && Finite3(p);
 }
 
-static bool HeavyRiding(uintptr_t game, uint32_t id)
+// Missing seat evidence protects the soldier from both landing and removal.
+static int HeavyRiding(uintptr_t game, uint32_t id)
 {
     uintptr_t rides, rows;
     uint32_t index, seat;
-    return ApiRd(game + 0x3326A88u, &rides, 8) && rides >= 0x10000 &&
-        HeavyIndex(rides + 0x18, id, index) == 1 && index < 65536 &&
-        ApiRd(rides + 0x38, &rows, 8) && rows >= 0x10000 &&
-        ApiRd(rows + index * 8u, &seat, 4) && seat != 0x7FFFu;
+    if (!ApiRd(game + 0x3326A88u, &rides, 8) || rides < 0x10000) return -1;
+    const int found = HeavyIndex(rides + 0x18, id, index);
+    if (found != 1) return found;
+    if (index >= 65536 || !ApiRd(rides + 0x38, &rows, 8) || rows < 0x10000 ||
+        !ApiRd(rows + index * 8u, &seat, 4)) return -1;
+    return seat != 0x7FFFu;
+}
+
+struct HeavyPlayers {
+    uint32_t ids[4];
+    float pos[4][3];
+    unsigned count;
+};
+
+static bool HeavyReadPlayers(uintptr_t game, uintptr_t factory, uintptr_t players, uint32_t invalid,
+                             uint32_t capacity, const HeavyActor* actors, const HeavyMotionView* motion,
+                             HeavyPlayers& living)
+{
+    // Count is not the last occupied slot. Network ID zero is a valid peer.
+    for (unsigned i = 0; i < 4; ++i) {
+        uint32_t life, net, index;
+        if (!ApiRd(players + 0x2E0 + 0x38*i, &life, 4)) return false;
+        if (life != 3) continue;
+        if (!ApiRd(players + 0x3A8 + 0x20*i, &net, 4) || net == 0x7FFF || net == UINT32_MAX ||
+            HeavyIndex(factory + 0xF22EC8, net, index) != 1 || index >= capacity) return false;
+        const auto& a = actors[index];
+        if (!a.id || a.id == invalid || a.id == UINT32_MAX || a.network != net ||
+            !HeavyPosition(game, motion, a, living.pos[living.count])) return false;
+        living.ids[living.count++] = a.id;
+    }
+    return true;
 }
 
 static bool HeavyCollectProtection(uintptr_t game, HeavyProtection& scene, bool posts_only)
@@ -92,19 +114,12 @@ static bool HeavyCollectProtection(uintptr_t game, HeavyProtection& scene, bool 
     HeavyMotionView view;
     const auto* motion = view.Open(game, false) ? &view : nullptr;
 
-    // Count is not the last occupied slot. Network ID zero is a valid peer.
-    float p[3];
-    for (unsigned i = 0; i < 4; ++i) {
-        uint32_t life, net, index;
-        if (!ApiRd(players + 0x2E0 + 0x38*i, &life, 4)) return false;
-        if (life != 3) continue;
-        if (!ApiRd(players + 0x3A8 + 0x20*i, &net, 4) || net == 0x7FFF || net == UINT32_MAX ||
-            HeavyIndex(factory + 0xF22EC8, net, index) != 1 || index >= layout.capacity) return false;
-        const auto& a = actors[index];
-        if (!a.id || a.id == invalid || a.id == UINT32_MAX || a.network != net ||
-            !HeavyPosition(game, motion, a, p) || !scene.Add(HeavyProtection::player, p, 3.0f)) return false;
-    }
+    HeavyPlayers living{};
+    if (!HeavyReadPlayers(game, factory, players, invalid, layout.capacity, actors, motion, living)) return false;
+    for (unsigned i = 0; i < living.count; ++i)
+        if (!scene.Add(HeavyProtection::player, living.pos[i], 3.0f)) return false;
 
+    float p[3];
     for (uint32_t i = 0; i < layout.capacity; ++i) {
         const auto& a = actors[i];
         if (!a.type || !a.id || a.id == invalid || a.id == UINT32_MAX) continue;
@@ -123,7 +138,7 @@ static bool HeavyCollectProtection(uintptr_t game, HeavyProtection& scene, bool 
             kind = HeavyProtection::objective;
             radius = 3;
         } else if (HeavyIsSeafSoldierResource(a.type)) {
-            if (HeavyRiding(game, a.id)) continue;
+            if (HeavyRiding(game, a.id) == 1) continue;
             kind = HeavyProtection::soldier;
             radius = 2;
         } else if (steer::is_civilian(a.type)) {

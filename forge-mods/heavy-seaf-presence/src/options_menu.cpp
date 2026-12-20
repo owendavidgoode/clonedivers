@@ -257,6 +257,14 @@ static void BridgePoll(void)
     g_bridge_vals[4] = g_squads;
 }
 
+static int WaveCeilingForMode(bool clone_wars, int requested)
+{
+    if (!clone_wars) return 24;
+    if (requested <= 0) return HEAVY_CLONE_WARS_DEFAULT_CEILING;
+    if (requested < HEAVY_CLONE_WARS_MIN_CEILING) return HEAVY_CLONE_WARS_MIN_CEILING;
+    return requested > HEAVY_MAX_BOT_SAFE_SEAF_CEILING ? HEAVY_MAX_BOT_SAFE_SEAF_CEILING : requested;
+}
+
 static void LoadHostOptions(int is_poll)
 {
     uint64_t hm = 0ULL;
@@ -275,8 +283,7 @@ static void LoadHostOptions(int is_poll)
     g_session_edit_mask &= MENU_EDIT_TANK_HUNTERS;
     CdHeavySeafMode eff_seaf = cd_effective_heavy_seaf(&ho);
     int cw = (eff_seaf == CD_HEAVY_SEAF_CLONE_WARS) ? 1 : 0;
-    int wc = (ho.seaf_wave_ceiling > 0) ? ho.seaf_wave_ceiling : (cw ? HEAVY_MAX_BOT_SAFE_SEAF_CEILING : 24);
-    if (wc > HEAVY_MAX_BOT_SAFE_SEAF_CEILING) wc = HEAVY_MAX_BOT_SAFE_SEAF_CEILING;
+    const int wc = WaveCeilingForMode(cw, ho.seaf_wave_ceiling);
     HeavyApplyHostMode(eff_seaf, &c, &sup, &iv, &sq, &ex);
     int keep_tank = (g_session_edit_mask & MENU_EDIT_TANK_HUNTERS) != 0;
     int tank = keep_tank ? g_tank_hunters : (c || sup);
@@ -481,7 +488,7 @@ static int Register(const umm_api* api)
     static const char* ids[6] = { "constant_drops", "support_squads", "tank_hunters", "interval_seconds", "squads_per_wave", "smarter_seaf" };
     static const char* labels[6] = { "CONSTANT DROPS", "CUSTOM SEAF SQUADS IN WAVES", "TANK HUNTER SQUADS GO FOR HEAVIES", "SECONDS BETWEEN WAVES", "SQUADS PER WAVE", "SMARTER SEAF" };
     static const char* descriptions[6] = {
-        "On: automatic SEAF waves land after mission ground entry (+15s grace) and again every interval_seconds while fewer than 24 SEAF are alive. Off (default): SEAF lands from native modifier patrols and SEAF Reinforcement.",
+        "Automatic SEAF waves start after landing grace and follow the host interval and troop limit. With this off by default, patrols and SEAF Reinforcement remain available.",
         "On: waves select from bundled Patrol, Stealth, Riot Control and Tank Hunter squads. Off: waves use the game's regular SEAF squad.",
         "Prioritize heavy armor for Tank Hunter squads even with Smarter SEAF off.",
         "Time between automatic waves, 10 to 900 seconds. A new value applies from the next wave; no restart. Constant drops off makes this moot.",
@@ -729,18 +736,13 @@ static void OptionsComputeEffective(
         CdHeavySeafMode mode = OptionsEffectiveModeForDifficulty(live_diff);
         cw = (mode == CD_HEAVY_SEAF_CLONE_WARS) ? 1 : 0;
         HeavyApplyHostMode(mode, &constant, &sup, &iv, &squads, &ex);
-        if (g_last_host_opts.seaf_wave_ceiling > 0) {
-            ceiling = cw ? g_last_host_opts.seaf_wave_ceiling : 24;
-        } else {
-            ceiling = cw ? HEAVY_MAX_BOT_SAFE_SEAF_CEILING : 24;
-        }
+        ceiling = WaveCeilingForMode(cw, g_last_host_opts.seaf_wave_ceiling);
         if (live_diff == 11 && mode == CD_HEAVY_SEAF_CONSTANT &&
             g_last_host_opts.theater_preset == CD_THEATER_CLONE_WARS) {
             iv = 54;
             squads = 2;
             ceiling = 36;
         }
-        if (ceiling > HEAVY_MAX_BOT_SAFE_SEAF_CEILING) ceiling = HEAVY_MAX_BOT_SAFE_SEAF_CEILING;
     } else if (live_diff >= 12) {
         cw = 1;
         constant = 1;
@@ -748,7 +750,7 @@ static void OptionsComputeEffective(
         iv = 24;
         squads = 2;
         ex = 0;
-        ceiling = HEAVY_MAX_BOT_SAFE_SEAF_CEILING;
+        ceiling = HEAVY_CLONE_WARS_DEFAULT_CEILING;
     }
 
     if (g_session_edit_mask != 0u &&

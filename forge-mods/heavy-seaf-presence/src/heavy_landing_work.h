@@ -37,7 +37,7 @@ struct HeavySiteSample {
     uint64_t begin, first_probe, last_probe, native, longest, dispatch_begin, end;
     unsigned checks, misses, nonfinite, nearby, accepted, peak_index;
     int invalid;
-    unsigned first, turn, recheck;
+    unsigned first, turn, recheck, outer;
     uint64_t age, generation;
 
     uint64_t Duration(uint64_t a, uint64_t b) {
@@ -95,6 +95,8 @@ static inline uint64_t HeavySiteUs(uint64_t ticks, uint64_t frequency)
  * search has the center and 16 surrounding positions. Each has five heights. */
 enum { HEAVY_SITE_DEFER = 4, HEAVY_SITE_INVALIDATED = 5, HEAVY_SITE_RECHECK = 6 };
 enum { HEAVY_SITE_TURN_US = 2000 };
+constexpr unsigned HeavyWideProbes = 165;
+constexpr unsigned HeavyOuterProbes = 32;
 
 struct HeavySitePoint {
     unsigned ring, angle, height;
@@ -138,6 +140,7 @@ struct HeavySiteCursor {
     int squad;
     bool wait_for_service;
     bool provisional_used;
+    bool terrain_seen; // Only a full native miss qualifies for the mesa pass.
 
     void Clear() {
         const uint64_t version = generation + 1u;
@@ -195,7 +198,10 @@ struct HeavySiteCursor {
 
     // A costly follower miss can spend consecutive frames trying five
     // heights at the same XY. Try unseen bases before those heights.
+    bool Outer() const { return next >= HeavyWideProbes; }
+
     unsigned Ordinal() const {
+        if (Outer()) return next;
         if (!spread_from || next < spread_from) {
             if (early_follow_base && next && next <= 5u) return next == 1u ? 5u : next - 1u;
             // After six expensive empty turns the first follower has
@@ -251,14 +257,15 @@ struct HeavySiteCursor {
     bool CanSurvey() const {
         // A provisional hit spends the only extra query for this search.
         // If validation fails, continue on scheduled turns only. This bounds
-        // the total at 85/165 distinct ordinals plus one optional recheck.
+        // the total at the selected profile plus one optional recheck.
         return Pending() && next > 0 && next != regular_at && next + 1u < limit && !wait_for_service &&
                !provisional_used && !service_only;
     }
 
     bool Same(uint32_t host, uint32_t person, int index, uint32_t selection, bool wide) const {
         return owner == host && character == person && squad == index && type == selection &&
-               limit == (wide ? 165u : 85u);
+               (wide ? (limit == HeavyWideProbes || limit == HeavyWideProbes + HeavyOuterProbes)
+                     : limit == 85u);
     }
 
     void BeginTurn(uint64_t now, uint32_t host, uint32_t person, int index, uint32_t selection, bool wide) {
@@ -268,7 +275,7 @@ struct HeavySiteCursor {
             character = person;
             type = selection;
             squad = index;
-            limit = wide ? 165u : 85u;
+            limit = wide ? HeavyWideProbes : 85u;
             started = now;
         }
         wait_for_service = false;

@@ -72,7 +72,17 @@ try {
     $buildJson = & $CliPath build-mod --mod $stage | Tee-Object "$mod\build\build.log"
     if ($LASTEXITCODE -ne 0) { throw 'Native build failed' }
     $builtDll = (($buildJson | Out-String) | ConvertFrom-Json).dll
-    Copy-Item -LiteralPath $builtDll -Destination "$mod\chaos_invasions.dll" -Force
+    # Keep the local compiler output outside the deterministic source archive.
+    $builtItem = Get-Item -LiteralPath $builtDll -Force
+    $expectedDll = [IO.Path]::GetFullPath((Join-Path $stage 'chaos_invasions.dll'))
+    $cachePrefix = [IO.Path]::GetFullPath((Join-Path $workspace 'temp\mod-builds\clonedivers.chaos-invasions')) + [IO.Path]::DirectorySeparatorChar
+    if ($builtItem.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected Chaos compiler link' }
+    if ($builtItem.FullName -eq $expectedDll) {
+        Move-Item -LiteralPath $builtItem.FullName -Destination "$mod\chaos_invasions.dll" -Force
+    } elseif ($builtItem.Name -eq 'chaos_invasions.dll' -and
+        $builtItem.FullName.StartsWith($cachePrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        Copy-Item -LiteralPath $builtItem.FullName -Destination "$mod\chaos_invasions.dll" -Force
+    } else { throw 'Unexpected Chaos compiler output path' }
 
     # 3. Full C11 unit test suite
     & "$compiler\zig.exe" cc -std=c11 -target x86_64-windows-gnu -O2 -Wall -Werror -Wno-unused-function -DCHAOS_UNIT_TEST -I $sdk -I "$mod\src" -I "$mod\..\shared" "$mod\tests\chaos_test.c" -o "$mod\build\chaos_test.exe"
@@ -84,6 +94,16 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Population controls build failed' }
     & "$mod\build\population_matrix.exe" --controls | Tee-Object "$mod\build\population-controls.log"
     if ($LASTEXITCODE -ne 0) { throw 'Population controls failed' }
+
+    $scale = Join-Path $mod 'build\population_d10_d12_scale.exe'
+    & "$compiler\zig.exe" cc -std=c11 -target x86_64-windows-gnu -O2 -Wall -Werror -Wno-unused-function -DCHAOS_UNIT_TEST -I $sdk -I "$mod\src" -I "$mod\..\shared" "$mod\tests\population_d10_d12_scale.c" -o $scale
+    if ($LASTEXITCODE -ne 0) { throw 'Population scaling build failed' }
+    & $scale --controls | Tee-Object "$mod\build\scale-controls.log"
+    if ($LASTEXITCODE -ne 0) { throw 'Population scaling controls failed' }
+    & $scale --combat-floor | Tee-Object "$mod\build\combat-floor.log"
+    if ($LASTEXITCODE -ne 0) { throw 'D10-D12 desert simulation failed' }
+    & $scale --endurance | Tee-Object "$mod\build\endurance.log"
+    if ($LASTEXITCODE -ne 0) { throw 'D10-D12 full mission simulation failed' }
 
     # Run the real roster picker in its own process, preserving baseline fixture state.
     & "$compiler\zig.exe" cc -std=c11 -target x86_64-windows-gnu -O2 -Wall -Werror -Wno-unused-function -DCHAOS_UNIT_TEST -I $sdk -I "$mod\src" -I "$mod\..\shared" "$mod\tests\rockets_test.c" -o "$mod\build\rockets_test.exe"
@@ -181,7 +201,7 @@ try {
     # package-mod now scans both installed game trees. Package only this explicit
     # source stage offline instead; delivery.py verifies every byte against source.
     Add-Type -AssemblyName System.IO.Compression
-    $zipPath=Join-Path $out 'chaos-invasions-0.5.100.zip'
+    $zipPath=Join-Path $out 'chaos-invasions-0.5.101.zip'
     $partialZip=$zipPath+'.partial'
     $zipStream=[IO.File]::Open($partialZip,[IO.FileMode]::Create)
     $archive=[IO.Compression.ZipArchive]::new($zipStream,[IO.Compression.ZipArchiveMode]::Create,$false)
@@ -202,7 +222,7 @@ try {
     & 'C:\Users\goode\AppData\Local\Programs\Python\Python313\python.exe' "$mod\tools\delivery.py" verify | Tee-Object "$mod\build\verify.log"
     if ($LASTEXITCODE -ne 0) { throw 'Delivery verification failed' }
 
-    $zipPath=Join-Path $out 'chaos-invasions-0.5.100.zip'
+    $zipPath=Join-Path $out 'chaos-invasions-0.5.101.zip'
     $zipItem=Get-Item -LiteralPath $zipPath
     $zipSha=(Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $folderHashJson=& $CliPath mod-hash --mod $stage

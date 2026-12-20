@@ -1518,8 +1518,11 @@ static volatile LONG g_in_admitted_1401_spawn_scope = 0;
 static float g_last_seaf_landing[3];
 static int g_have_last_seaf_landing = 0;
 
+static void HeavyResetStragglers();
+
 static void HeavyClearInflightSeaf(void)
 {
+    HeavyResetStragglers();
     memset(g_inflight_shuttles, 0, sizeof g_inflight_shuttles);
     g_inflight_last_living = -1;
 }
@@ -1676,7 +1679,7 @@ static int HeavyCanAdmitSeafSpawn(uintptr_t game, int eff_ceiling, int* out_livi
 }
 
 /* Verified RemoveEntity (game.dll+0xFDC310, build 25480438) + game-thread SEAF excess/burst culler (#82).
- * Whenever living_seaf > eff_ceiling (48) OR walking_ai >= 700u, immediately culls excess SEAF soldiers
+ * Whenever living_seaf > eff_ceiling OR walking_ai >= 680u, immediately culls excess SEAF soldiers
  * on the game thread so runaway native unloads can NEVER push GwNav::Bot past 1,024! */
 #define HEAVY_REMOVE_ENTITY_RVA 0x0fdc310u
 static const unsigned char HEAVY_REMOVE_ENTITY_PROLOGUE[32] = {
@@ -1764,9 +1767,18 @@ static void OnSeafSpawnWatch(HfMod* mod, const HfEventInfo* event, void* user)
     InterlockedExchange(&g_seaf_cull_urgent, 1);
 }
 
-static int HeavyCullExcessSeafOnGameThread(uintptr_t game, int eff_ceiling)
+struct HeavyActor {
+    uint64_t type;
+    uint32_t id, unit, network, flags;
+};
+static_assert(sizeof(HeavyActor) == CD_EM_RECORD_STRIDE, "25480438 entity descriptor");
+
+static int HeavyStraggler(uintptr_t game, uintptr_t factory, uint32_t invalid, uint32_t capacity,
+                          const HeavyActor* actors, const uint32_t* slots, int count, int cap);
+
+static int HeavyCullExcessSeafOnGameThread(uintptr_t game, int eff_ceiling, bool survey = false)
 {
-    static uint8_t s_cull_desc_buf[CD_EM_MAX_CAPACITY * CD_EM_RECORD_STRIDE];
+    static HeavyActor actors[CD_EM_MAX_CAPACITY];
     // Negative result retires the caller's service as well as this snapshot.
     if (g_seaf_cull_callback) return -1;
     static uint32_t s_seaf_slots[512];
@@ -1781,16 +1793,12 @@ static int HeavyCullExcessSeafOnGameThread(uintptr_t game, int eff_ceiling)
     if (!ApiRd(game + 0x348456cu, &invalid, 4)) return 0;
     CdEmLayout layout = cd_em_resolve_hf(game, g_api->read);
     desc_base = cd_em_records_base(factory, layout.records_offset);
-    if (!desc_base || !ApiRd(desc_base, s_cull_desc_buf, (size_t)layout.bounded_capacity * CD_EM_RECORD_STRIDE)) return 0;
+    if (!desc_base || !ApiRd(desc_base, actors, (size_t)layout.bounded_capacity * sizeof *actors)) return 0;
 
     HeavyEnsureSeafSoldierHashes();
     for (uint32_t i = 0; i < layout.bounded_capacity; i++) {
-        uint64_t res = 0;
-        uint32_t eid = 0;
-        const uint8_t* slot = s_cull_desc_buf + (size_t)i * CD_EM_RECORD_STRIDE;
-        uint8_t flags = slot[0x14u];
-        memcpy(&res, slot + 0u, 8);
-        memcpy(&eid, slot + 8u, 4);
+        const uint64_t res = actors[i].type;
+        const uint32_t eid = actors[i].id, flags = actors[i].flags;
         if (res == 0ULL || eid == 0u || eid == 0xffffffffu || eid == invalid) continue;
         if (HeavyIsWalkingAiResource(res)) ++walking_ai;
         if ((flags & 2u) == 0u && HeavyIsSeafSoldierResource(res)) {
@@ -1803,8 +1811,15 @@ static int HeavyCullExcessSeafOnGameThread(uintptr_t game, int eff_ceiling)
     int excess_walk = (walking_ai >= HEAVY_EMERGENCY_CULL_WALKING_AI)
                       ? (int)(walking_ai - (HEAVY_EMERGENCY_CULL_WALKING_AI - 12u)) : 0;
     int need = (excess_cap > excess_walk) ? excess_cap : excess_walk;
-    if (need <= 0 || seaf_count <= 0) return 0;
+    const uint64_t epoch = g_wave_epoch;
     int avail_list = (seaf_count < 512) ? seaf_count : 512;
+    // Only the regular director service ages sightlines. The urgent spawn
+    // callback retains its separate hard overflow and walking-AI limits.
+    const int distant = survey && layout.capacity == layout.bounded_capacity ?
+        HeavyStraggler(game, factory, invalid, layout.capacity, actors, s_seaf_slots, avail_list, cap) : -1;
+    if (epoch != g_wave_epoch) return -1;
+    if (distant >= 0 && !need) need = 1;
+    if (need <= 0 || seaf_count <= 0) return 0;
     if (need > avail_list) need = avail_list;
     if (need > 32) need = 32;
     if (!HeavyVerifyRemoveEntityPin(game)) return 0;
@@ -1819,16 +1834,13 @@ static int HeavyCullExcessSeafOnGameThread(uintptr_t game, int eff_ceiling)
     LeaveCriticalSection(&g_lock);
 
     int culled = 0;
-    const uint64_t epoch = g_wave_epoch;
     const auto id_at = [&](int k) -> uint32_t {
         if (s_seaf_slots[k] == UINT32_MAX) return 0;
-        uint32_t id;
-        memcpy(&id, s_cull_desc_buf + (size_t)s_seaf_slots[k] * CD_EM_RECORD_STRIDE + 8u, 4);
-        return id;
+        return actors[s_seaf_slots[k]].id;
     };
     const auto remove_one = [&](int k, uint32_t eid) {
-        if (culled) {
-            // The preceding callback may have changed the remaining actors.
+        if (culled || k == distant) {
+            // A physics query or preceding callback may have changed the actors.
             // On compaction or reuse defer to a fresh census, never chase IDs.
             const CdEmLayout current = cd_em_resolve_hf(game, g_api->read);
             const uint32_t slot = s_seaf_slots[k];
@@ -1836,7 +1848,7 @@ static int HeavyCullExcessSeafOnGameThread(uintptr_t game, int eff_ceiling)
             uint8_t row[CD_EM_RECORD_STRIDE];
             if (current.records_offset != layout.records_offset || slot >= current.bounded_capacity ||
                 !ApiRd(desc_base + offset, row, sizeof row) ||
-                memcmp(row, s_cull_desc_buf + offset, 0x15u) != 0) return false;
+                memcmp(row, &actors[slot], 0x15u) != 0) return false;
         }
         s_seaf_slots[k] = UINT32_MAX;
         g_seaf_cull_callback = true;
@@ -1850,7 +1862,14 @@ static int HeavyCullExcessSeafOnGameThread(uintptr_t game, int eff_ceiling)
                g_api->game_state(g_mod) == HF_STATE_MISSION && HeavyIsHostOrSolo() &&
                ApiRd(game + 0x346bf98u, &live, sizeof live) && live == factory;
     };
-    /* 1. Prefer culling newest freshly-unloaded SEAF troopers first */
+    if (distant >= 0) {
+        const uint32_t id = id_at(distant);
+        uintptr_t live;
+        if (!g_api->game_state || g_api->game_state(g_mod) != HF_STATE_MISSION || !HeavyIsHostOrSolo() ||
+            !ApiRd(game + 0x346bf98u, &live, sizeof live) || live != factory || !remove_one(distant, id)) return -1;
+        Log("HEAVY_SEAF_RETIRE: entity=%u living=%d ceiling=%d distance_m>220 hidden_ms>=25000", id, seaf_count, cap);
+    }
+    /* Emergency overflow only. A normal replenishment retires at most one. */
     for (int r = (int)recent_n - 1; r >= 0 && culled < need; --r) {
         uint32_t reid = recent_snap[r];
         for (int k = 0; k < avail_list; ++k) {
@@ -1866,7 +1885,7 @@ static int HeavyCullExcessSeafOnGameThread(uintptr_t game, int eff_ceiling)
         if (eid && !remove_one(k, eid)) return -1;
     }
 
-    if (culled > 0) {
+    if (culled > (distant >= 0)) {
         ULONGLONG now = HeavyNowMs();
         if (g_seaf_cull_last_log_ms == 0ULL || now - g_seaf_cull_last_log_ms >= 5000ULL) {
             g_seaf_cull_last_log_ms = now;
@@ -1878,7 +1897,7 @@ static int HeavyCullExcessSeafOnGameThread(uintptr_t game, int eff_ceiling)
 }
 
 /* Native modifier-1401 SEAF Pelican spawner (game.dll+0x94DC20, build 25480438).
- * Synchronously blocks native Pelican drops whenever living SEAF >= ceiling (<= 48) or walking AI >= 660
+ * Synchronously blocks native Pelican drops whenever living SEAF >= ceiling or walking AI >= 510
  * so unloading troopers can NEVER overflow the fixed 1,024-slot GwNav::Bot pool (helldivers2.exe+0x801b03). */
 #define NATIVE_1401_SPAWN_RVA 0x94dc20u
 static const unsigned char NATIVE_1401_PROLOGUE[33] = {
@@ -2027,6 +2046,48 @@ static uint64_t HeavySiteFrequency()
     return measured;
 }
 
+// Same build-25480438 closest-hit damage_los_query as the walker camera.
+using HeavyRay = uint32_t (*)(uint32_t, const float*, const float*, float, uint32_t, void*, uint32_t);
+static HeavyRay HeavyTerrainRay(uintptr_t game)
+{
+    if (!g_api || !g_api->module_base || g_api->size < offsetof(HfApi, code_matches) + sizeof g_api->code_matches ||
+        !g_api->code_matches) return nullptr;
+    const uintptr_t exe = g_api->module_base("helldivers2.exe", nullptr);
+    uintptr_t physics, slot;
+    uint32_t hash;
+    if (!exe || !ApiRd(game + 0x3326328, &physics, 8) || physics < 0x10000 ||
+        !ApiRd(physics + 0x68, &slot, 8) || slot != exe + 0x77DEC0 ||
+        !g_api->code_matches(slot, "48 8B C4 48 89 58 10 48 89 70 18 57 48 83 EC 70 8B D9") ||
+        !ApiRd(exe + 0x27B9440 + 4*20 + 12, &hash, 4) || hash != 0x2315515D) return nullptr;
+    return (HeavyRay)slot;
+}
+
+static bool HeavySurface(HeavyRay ray, const float* point, float& z)
+{
+    const float from[3] = {point[0], point[1], point[2] + 64.f};
+    const float down[3] = {0, 0, -1};
+    alignas(16) float hit[16] = {};
+    if (!ray || !Finite3(from) || ray(0x80000004u, from, down, 160.f, 0, hit, 1) != 1 ||
+        !Finite3(hit) || fabsf(hit[0]-from[0]) > .1f || fabsf(hit[1]-from[1]) > .1f ||
+        hit[2] > from[2] || hit[2] < from[2]-160.f) return false;
+    z = hit[2];
+    return true;
+}
+
+// Check the returned touchdown footprint, even if native search moved it.
+static bool HeavyOuterPad(HeavyRay ray, const float* ground, const float* host)
+{
+    const float dx = ground[0]-host[0], dy = ground[1]-host[1], d2 = dx*dx + dy*dy;
+    if (d2 < 45*45 || d2 > 115*115) return false;
+    static const float offsets[][2] = {{0,0}, {6,0}, {-6,0}, {0,6}, {0,-6}};
+    for (const auto& offset : offsets) {
+        const float p[3] = {ground[0]+offset[0], ground[1]+offset[1], ground[2]};
+        float z;
+        if (!HeavySurface(ray, p, z) || fabsf(z-ground[2]) > 1.5f) return false;
+    }
+    return true;
+}
+
 static bool HeavyCollectProtection(uintptr_t game, HeavyProtection& scene, bool posts_only = false);
 static bool HeavyClearOfFlights(const float* p, uint32_t self);
 static bool HeavyFireProtectionReady(uintptr_t game, uintptr_t factory);
@@ -2145,17 +2206,33 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
         sample.generation = version;
         HeavyProtection scene;
         bool captured = false;
+        const HeavyRay ray = plan.Outer() ? HeavyTerrainRay(game) : nullptr;
+        if (plan.Outer() && !ray) return 3;
         while (plan.Pending() && !ok) {
-            const HeavySitePoint candidate = HeavySiteAt(plan.Ordinal());
-            ring = (int)candidate.ring;
-            ang = (int)candidate.angle;
-            hz = (int)candidate.height;
             float o[3];
-            o[0] = origin[0] + ringd[ring] * cosf((float)ang * 0.7853982f);
-            o[1] = origin[1] + ringd[ring] * sinf((float)ang * 0.7853982f);
-            o[2] = origin[2] + dz[hz];
             const uint64_t before = HeavySiteClock();
-            const bool found = terrain.Search(game, invalid, character, o, approach);
+            bool projected = true;
+            if (plan.Outer()) {
+                // The primary rings are centred on a squad offset (+58 m).
+                // Re-centre on the live host and find the actual mesa floor.
+                static const float radii[] = {45, 68, 92, 115};
+                const unsigned i = plan.next - HeavyWideProbes;
+                const float angle = (i % 8 + .5f + .25f*(i/8) + squad*2) * .7853982f;
+                o[0] = host_xy[0] + radii[i/8] * cosf(angle);
+                o[1] = host_xy[1] + radii[i/8] * sinf(angle);
+                o[2] = origin[2];
+                projected = HeavySurface(ray, o, o[2]);
+                ++sample.outer;
+            } else {
+                const HeavySitePoint candidate = HeavySiteAt(plan.Ordinal());
+                ring = (int)candidate.ring;
+                ang = (int)candidate.angle;
+                hz = (int)candidate.height;
+                o[0] = origin[0] + ringd[ring] * cosf((float)ang * 0.7853982f);
+                o[1] = origin[1] + ringd[ring] * sinf((float)ang * 0.7853982f);
+                o[2] = origin[2] + dz[hz];
+            }
+            const bool found = projected && terrain.Search(game, invalid, character, o, approach);
             const uint64_t after = HeavySiteClock();
             const bool finite = found && Finite3(approach) && Finite3((const float*)(terrain.controller + 0x650));
             const auto* ground = (const float*)(terrain.controller + 0x650);
@@ -2167,10 +2244,12 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
                 captured = true;
             }
             const bool separate = finite && FarFromWave(ground, beacon, host_xy) &&
-                HeavyClearOfFlights(ground, 0) && scene.Clear(ground);
+                HeavyClearOfFlights(ground, 0) && scene.Clear(ground) &&
+                (!plan.Outer() || HeavyOuterPad(ray, ground, host_xy));
             sample.Probe(before, after, found, finite, separate);
             if (plan.generation != version || !HeavySiteCanContinue(beacon != NULL, squad))
                 return HEAVY_SITE_INVALIDATED;
+            plan.terrain_seen |= found;
             if (survey && separate) {
                 // Only the ordinal is retained. Re-test with a fresh origin
                 // and the normal service's full checks before any action.
@@ -2180,7 +2259,13 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
                 return HEAVY_SITE_RECHECK;
             }
             ++plan.next;
-            if (!separate && cw_rings && !beacon && !sample.invalid && HeavySiteFrequency()) {
+            if (plan.next == HeavyWideProbes && !plan.terrain_seen && cw_rings && call_type == 116u &&
+                HeavyTerrainRay(game)) {
+                // Start on a fresh turn, preserving the primary budget and cursor.
+                plan.limit += HeavyOuterProbes;
+                return HEAVY_SITE_DEFER;
+            }
+            if (!separate && !plan.Outer() && cw_rings && !beacon && !sample.invalid && HeavySiteFrequency()) {
                 const uint64_t elapsed_us = HeavySiteUs(after - before, HeavySiteFrequency());
                 if (squad > 0) plan.MissedFollowup(elapsed_us, !found);
                 else if (!found) plan.MissedLeadSite(elapsed_us);
@@ -2192,8 +2277,10 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
         }
         if (ok) {
             uint32_t host_now = 0, actor_now = 0;
-            if (!ResolveLivingHostMissionGround(game, &host_now, &actor_now, NULL) ||
+            float fresh_host[3];
+            if (!ResolveLivingHostMissionGround(game, &host_now, &actor_now, fresh_host) ||
                 host_now != owner || actor_now != character || plan.generation != version ||
+                (sample.outer && !HeavyOuterPad(ray, (const float*)(terrain.controller + 0x650), fresh_host)) ||
                 !HeavyCollectProtection(game, scene) || !scene.Clear((const float*)(terrain.controller + 0x650)) ||
                 !HeavyClearOfFlights((const float*)(terrain.controller + 0x650), 0) ||
                 plan.generation != version || !HeavySiteCanContinue(beacon != NULL, squad))
@@ -2266,12 +2353,12 @@ static void ReportHeavySite(const HeavySiteSample& sample, int squad, int rc,
     if (g_site_reports < 64) ++g_site_reports;
     Log("SEAF_SITE: lane=%s squad=%d rc=%d valid=%d probes=%u miss=%u bad=%u near=%u hit=%u "
         "total_us=%llu search_us=%llu probe_us=%llu worst_us=%llu worst_at=%u dispatch_us=%llu other_us=%llu "
-        "first=%u turn=%u age_ms=%llu version=%llu",
+        "first=%u turn=%u age_ms=%llu version=%llu outer=%u",
         manual ? "manual" : "wave", squad + 1, rc, valid ? 1 : 0, sample.checks,
         sample.misses, sample.nonfinite, sample.nearby, sample.accepted, total_us,
         micros(sample.Search()), micros(sample.native), micros(sample.longest), sample.peak_index,
         micros(sample.Dispatch()), micros(sample.Outside()), sample.first, sample.turn,
-        (unsigned long long)sample.age, (unsigned long long)sample.generation);
+        (unsigned long long)sample.age, (unsigned long long)sample.generation, sample.outer);
 }
 
 static void HeavyObserveFollowTiming(const HeavySiteSample& sample, int squad, int rc, bool survey)
@@ -2614,6 +2701,97 @@ static int HeavyIsHostOrSolo(void)
 #include "seaf_laat_combat.h"
 #include "seaf_squads/friendly_fire.h"
 
+// Full entity identities, never engine pointers. A new avatar or an unreadable
+// player restarts the observation window for the whole squad.
+struct HeavySeparation {
+    struct Track { uint32_t id, unit; ULONGLONG since, last; };
+    Track rows[CD_EM_MAX_CAPACITY];
+    uint32_t players[4];
+    unsigned next;
+};
+static HeavySeparation g_separation;
+
+static void HeavyResetStragglers()
+{
+    if (g_separation.players[0]) memset(&g_separation, 0, sizeof g_separation);
+}
+
+static bool HeavyHidden(HeavyRay ray, const float* player, const float* soldier)
+{
+    const float x = soldier[0]-player[0], y = soldier[1]-player[1], z = soldier[2]-player[2];
+    if (x*x + y*y <= 220.f*220.f) return false;
+    const float length = sqrtf(x*x + y*y + z*z);
+    if (!isfinite(length) || length > 4096.f) return false;
+    const float dir[3] = {x/length, y/length, z/length};
+    // Require interior blockers on both sightlines. A miss, a self-hit,
+    // or hitting the trooper itself is never evidence for retirement.
+    for (float height : {1.3f, 2.4f}) {
+        const float eye[3] = {player[0], player[1], player[2]+height};
+        alignas(16) float hit[16] = {};
+        if (ray(0x80000004u, eye, dir, length, 0, hit, 1) != 1 || !Finite3(hit)) return false;
+        const float d = (hit[0]-eye[0])*dir[0] + (hit[1]-eye[1])*dir[1] + (hit[2]-eye[2])*dir[2];
+        if (!(d > 4.f && d < length-4.f)) return false;
+        for (int axis = 0; axis < 3; ++axis)
+            if (fabsf(hit[axis]-eye[axis]-dir[axis]*d) > .5f) return false;
+    }
+    return true;
+}
+
+static int HeavyStraggler(uintptr_t game, uintptr_t factory, uint32_t invalid, uint32_t capacity,
+                          const HeavyActor* actors, const uint32_t* slots, int count, int cap)
+{
+    // Begin observing before the last wave. Distance alone never frees a seat.
+    const HeavyRay ray = count > 0 && count >= cap - 18 ? HeavyTerrainRay(game) : nullptr;
+    HeavyMotionView motion;
+    HeavyPlayers living{};
+    uintptr_t players;
+    uint32_t size;
+    if (!ray || !motion.Open(game, true) ||
+        !ApiRd(game + 0x3326468u, &players, 8) || players < 0x10000 ||
+        !ApiRd(players + 0x84, &size, 4) || !size || size > 4 ||
+        !HeavyReadPlayers(game, factory, players, invalid, capacity, actors, &motion, living) || !living.count) {
+        HeavyResetStragglers();
+        return -1;
+    }
+    auto& s = g_separation;
+    if (memcmp(s.players, living.ids, sizeof s.players)) {
+        HeavyResetStragglers();
+        memcpy(s.players, living.ids, sizeof s.players);
+    }
+    const ULONGLONG now = HeavyNowMs();
+    // Six quarter-second services cover the 96-troop cap. Discard stale
+    // observations if the host pauses or the game misses a sweep.
+    int candidate = -1;
+    for (int i = 0; i < count && i < 16; ++i) {
+        if (s.next >= (unsigned)count) s.next = 0;
+        const unsigned k = s.next++, slot = slots[k];
+        const HeavyActor& a = actors[slot];
+        auto& t = s.rows[slot];
+        float p[3];
+        int32_t parent;
+        uintptr_t health;
+        uint32_t life;
+        int32_t hp;
+        bool hidden = motion.Read(a.id, p, nullptr, nullptr, &parent) && parent == -1 &&
+                      HeavyRiding(game, a.id) == 0 && HeavyLaatAccessHealthRecord(game, a.id, &health, &hp) &&
+                      hp > 0 && ApiRd(health + 0x19C, &life, 4) && life < 2;
+        for (unsigned j = 0; hidden && j < living.count; ++j)
+            hidden = HeavyHidden(ray, living.pos[j], p);
+        if (!hidden) {
+            t = {};
+            continue;
+        }
+        if (t.id != a.id || t.unit != a.unit || now < t.last || now-t.last > 2500)
+            t = {a.id, a.unit, now, now};
+        t.last = now;
+        if (candidate < 0 && count >= cap - HEAVY_PELICAN_CARGO_TROOPS && now-t.since >= 25000) {
+            t = {};
+            candidate = (int)k;
+        }
+    }
+    return candidate;
+}
+
 static void OnCallIn(HfMod* mod, const HfEventInfo* event, void* user)
 {
     const HfStratagemEvent* thrown;
@@ -2873,13 +3051,12 @@ static void Tick(HfMod* mod, float dt, void* user)
             int eff_clone_wars = 0, eff_constant = 0, eff_squads = 1, eff_interval_ms = 120000, eff_ceiling = 24;
             int eff_support_squads = OptionsEffectiveSupportSquads(live_diff);
             OptionsResolveForDifficulty(live_diff, &eff_clone_wars, &eff_constant, &eff_squads, &eff_interval_ms, &eff_ceiling);
-            if (game != 0) {
-                if (HeavyCullExcessSeafOnGameThread(game, eff_ceiling) < 0) return;
-            }
-
             ULONGLONG eff_grace_ms = eff_clone_wars ? HEAVY_CLONE_WARS_LANDING_GRACE_MS : HEAVY_LANDING_GRACE_MS;
             int host_on_ground = (game != 0) ? ResolveLivingHostMissionGround(game, NULL, NULL, NULL) : 0;
             int gate = HeavyLandingGateStepWithGrace(&g_landing_gate, state, is_host, host_on_ground, now, eff_grace_ms);
+            const bool replenish = armed && !drop_stop && eff_constant && gate == 1 && host_on_ground;
+            if (!replenish) HeavyResetStragglers();
+            if (game && HeavyCullExcessSeafOnGameThread(game, eff_ceiling, replenish) < 0) return;
             if (gate == 2) {
                 Log("AUTO_WAVE_GROUND_GATE: host entity verified on mission ground; arming %llu ms post-landing grace",
                     (unsigned long long)eff_grace_ms);
@@ -3262,7 +3439,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     OptionsMenuStart(hf, mod);
     HeavyInstallProtection(build);
     if (build && !strcmp(build, "25480438")) HeavyRegisterBolt();
-    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.42: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
+    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.43: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
         MODIFIER, MARKER, SquadStep(), OptionsConstant(), OptionsWaveCeiling(), build != NULL ? build : "?");
     g_squads_tick_joined = (heavy_seaf_squads_init(hf, mod) == 0) ? 1 : 0;
     if (!g_squads_tick_joined) Log("custom squad delivery did not initialize; waves will use regular SEAF");

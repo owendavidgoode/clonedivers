@@ -16,7 +16,7 @@ local ROWS = {
       description = 'Host or solo. Check friendly lines of fire and prefer visible, vulnerable and pinged targets.' },
     { id = 'heavy_seaf.constant_drops', key = 'constant', type = 'toggle',
       label = 'CONSTANT DROPS', default = false,
-      description = 'On: automatic SEAF waves land after mission ground entry (+15s grace) and every interval_seconds while fewer than 24 SEAF are alive. Off (default): SEAF lands from native modifier patrols and when you call SEAF Reinforcement.' },
+      description = 'Automatic SEAF waves start after landing grace and follow the host interval and troop limit. With this off by default, patrols and SEAF Reinforcement remain available.' },
     { id = 'heavy_seaf.support_squads', key = 'support_squads', type = 'toggle',
       label = 'CUSTOM SEAF SQUADS IN WAVES', default = false,
       description = "On: waves select from bundled Patrol, Stealth, Riot Control and Tank Hunter squads. Off: waves use the game's regular SEAF squad." },

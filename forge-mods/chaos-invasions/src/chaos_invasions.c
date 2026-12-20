@@ -281,11 +281,13 @@ static uint32_t g_mission_epoch = 1u;
 static uint32_t g_ground_sequence;
 static uint32_t g_last_sent_status_epoch;
 static ChaosSharedState g_last_adopted_state;
+static int g_floor_dispatch, g_extraction;
 static void ChaosStampPassenger(ChaosSpawnJob* job)
 {
     job->owner_epoch = g_mission_epoch;
     if (++g_ground_sequence == 0u) ++g_ground_sequence;
     job->passenger_id = g_ground_sequence;
+    job->combat_floor = (uint8_t)g_floor_dispatch;
 }
 static uint32_t g_wave_seq = 0u;
 static uint8_t g_last_sent_resident_mask = 0xFFu;
@@ -1538,6 +1540,7 @@ static void AddPreloadPkg(int faction, uint64_t pkg_id)
     }
 }
 
+static int EffectiveClientEmpireMode(void);
 static void BuildPreloadList(uintptr_t gbase, int faction)
 {
     if (g_preload_built[faction] || !ResolveCuratedRosterForFaction(gbase, faction)) return;
@@ -1564,7 +1567,10 @@ static void BuildPreloadList(uintptr_t gbase, int faction)
             AddPreloadPkg(faction, p0);
             AddPreloadPkg(faction, p1);
         }
-        if (faction == CHAOS_BOTS) {
+        /* Empire never schedules CIS gunships. A shared package still
+         * enters via the carrier, base list or an actual roster row.
+         * Clones and clients without a confirmed mode retain the closure. */
+        if (faction == CHAOS_BOTS && !EffectiveClientEmpireMode()) {
             const uint8_t* grec = CallLookupEntityPkgs(gbase, CHAOS_ENTITY_GUNSHIP);
             if (grec) {
                 uint64_t gp0 = 0, gp1 = 0;
@@ -2345,7 +2351,7 @@ retired_preload:
 /* Observation only: these reads NEVER call EntityAlive/CdAliasHealth/trace pruning.
  * History is local to descriptor identity and reset each mission; it grants no credit. */
 typedef struct ChaosPopulationHealthCtx {ChaosBulkAliveCtx batch;uintptr_t generations;} ChaosPopulationHealthCtx;
-typedef struct ChaosPopulationHealthHistory {uint64_t resource;uint32_t entity;uint8_t positive,killed;} ChaosPopulationHealthHistory;
+typedef struct ChaosPopulationHealthHistory {uint64_t resource;uint32_t entity;uint8_t positive,killed,live;} ChaosPopulationHealthHistory;
 typedef struct ChaosPopulationObservation {int raw[3],known_live[3],known_dead[3],unknown[3],possible[3];int context_generation,context_health;unsigned hash_reads_remaining;int hash_budget_exhausted;} ChaosPopulationObservation;
 static ChaosPopulationHealthCtx g_population_health_ctx;
 static ChaosPopulationHealthHistory g_population_health_history[UK_EM_MAX_DESCRIPTOR_CAP];
@@ -2407,6 +2413,7 @@ static int ChaosBuildPopulationObservation(ChaosPopulationObservation* out)
         ChaosPopulationHealthHistory* history=&g_population_health_history[i];
         if(history->entity!=entity || history->resource!=resource){memset(history,0,sizeof *history);history->entity=entity;history->resource=resource;}
         int state=ChaosPopulationHealthRead(&g_population_health_ctx,entity,history->positive,history->killed,&hash_budget);++out->raw[f];
+        history->live = state == CHAOS_OBSERVATION_LIVE;
         if(state==CHAOS_OBSERVATION_LIVE){++out->known_live[f];history->positive=1;history->killed=0;}
         else if(state==CHAOS_OBSERVATION_DEAD)++out->known_dead[f];else ++out->unknown[f];
         if(state!=CHAOS_OBSERVATION_DEAD)++out->possible[f];
@@ -3489,19 +3496,25 @@ static unsigned ChaosActiveGlobalCargoCalls(void)
 static struct {
     double sampled;
     uint32_t epoch;
-    int native, nearby;
+    int native, nearby, tier, active[3], unlocated, qualified;
+    double next_offer, next_log;
     struct { uint32_t eid; double seen; } drops[4];
     unsigned next_drop;
 } g_front;
+
+static int ChaosFrontPack(void)
+{
+    return ((g_host_opts.loaded_from_file && g_host_opts.theater_preset==CD_THEATER_CLONE_WARS) ||
+            g_host_opts.active_mode==CD_MODE_CLONES || g_host_opts.active_mode==CD_MODE_EMPIRE ||
+            g_detected_mods_mode==CD_MODE_CLONES || g_detected_mods_mode==CD_MODE_EMPIRE);
+}
 
 static int D12OpeningEligible(int native)
 {
     /* The pack presets opt in. Leave the standalone INI's foreign
      * invasion rotation intact when there is no launcher or pack. */
     return landed && g_last_mission_live_diff==12 && ChaosCloneWarsD12Active() &&
-           ((g_host_opts.loaded_from_file && g_host_opts.theater_preset==CD_THEATER_CLONE_WARS) ||
-            g_host_opts.active_mode==CD_MODE_CLONES || g_host_opts.active_mode==CD_MODE_EMPIRE ||
-            g_detected_mods_mode==CD_MODE_CLONES || g_detected_mods_mode==CD_MODE_EMPIRE) &&
+           ChaosFrontPack() &&
            native==g_native_faction && (unsigned)native<3u &&
            isfinite(clock_state.age) && clock_state.age>=0 && clock_state.age<360;
 }
@@ -3514,37 +3527,83 @@ static int D12Opening(int native)
            D12OpeningEligible(native);
 }
 
+static int ChaosHasActiveSessionOverride(void);
+
+static int ChaosFrontEnabled(int tier)
+{
+    if (!config.enabled || !landed || g_extraction || !ChaosWorkOpen() ||
+        !ChaosCombatFloor(tier) || !ChaosFrontPack() || ChaosHasActiveSessionOverride()) return 0;
+    return tier == 11 ? ChaosTierTimer(tier) : ChaosCloneWarsD12Active();
+}
+
+/* One observation per second for the whole squad. Reuse the same
+ * descriptor-generation and health results as the population selector.
+ * Unknown actors cannot grant ratio credit. Unlocated live enemies
+ * reserve space until a fresh pose is available. */
 static void D12SampleFront(uintptr_t gbase, int native, const float (*players)[3], int living)
 {
-    if (!D12OpeningEligible(native) || !players || living<1 || living>4 || !g_em_snap.valid ||
-        !g_mission_epoch || !ChaosWorkOpen()) return;
-    if (g_front.epoch==g_mission_epoch && g_front.native==native &&
-        clock_state.age>=g_front.sampled && clock_state.age-g_front.sampled<1.0) return;
-    uint32_t epoch=g_mission_epoch;
-    unsigned reads=512, candidates=0;
-    int nearby=0;
-    ChaosPreparePopulationHealth(&g_population_health_ctx);
-    for (uint32_t i=0;i<g_em_snap.em_cap && candidates<128 && nearby<80 && reads;++i) {
-        const uint8_t *row=g_em_snap.raw+(size_t)i*UK_EM_DESCRIPTOR_STRIDE;
-        uint64_t resource=0;
-        uint32_t eid=0;
-        memcpy(&resource,row,8); memcpy(&eid,row+8,4);
-        if (!eid || eid==UINT32_MAX || eid==g_em_snap.invalid_entity ||
-            ChaosEnemyFamilyEx(resource)!=native || ChaosIsProvenNonWalkingResource(resource)) continue;
-        ++candidates;
+    int tier = g_last_mission_live_diff;
+    int opening = D12OpeningEligible(native);
+    if ((!opening && !ChaosFrontEnabled(tier)) || (unsigned)native >= 3u ||
+        native != g_native_faction || !players || living < 1 || living > 4 ||
+        !g_mission_epoch || !ChaosWorkOpen() || !isfinite(clock_state.age)) return;
+    if (g_front.epoch == g_mission_epoch && g_front.native == native && g_front.tier == tier &&
+        clock_state.age >= g_front.sampled && clock_state.age - g_front.sampled < 1.0) return;
+    uint32_t epoch = g_mission_epoch;
+    ChaosRefreshEmSnapshot(gbase, clock_state.age);
+    if (!g_em_snap.valid || !g_em_snap.em_cap || g_em_snap.em_cap > UK_EM_MAX_DESCRIPTOR_CAP) {
+        g_front.qualified = 0;
+        return;
+    }
+    ChaosPopulationObservation view;
+    int ok = tier == 12 ? ChaosReadD12Observation(&view) : ChaosBuildPopulationObservation(&view);
+    if (!ChaosStreamCurrent(epoch)) return;
+    int active[3] = {0}, nearby = 0, unlocated = 0;
+    ok = ok && view.context_generation && view.context_health && !view.hash_budget_exhausted;
+    for (uint32_t i = 0; i < g_em_snap.em_cap; ++i) {
+        const uint8_t *row = g_em_snap.raw + (size_t)i * UK_EM_DESCRIPTOR_STRIDE;
+        uint64_t resource;
+        uint32_t eid;
+        memcpy(&resource, row, 8);
+        memcpy(&eid, row + 8, 4);
+        if (!eid || eid == UINT32_MAX || eid == g_em_snap.invalid_entity) continue;
+        if (resource == CHAOS_EXTRACTION_PELICAN) g_extraction = 1;
+        const ChaosPopulationHealthHistory *h = &g_population_health_history[i];
+        if (!ok || !h->live || h->killed || h->entity != eid || h->resource != resource ||
+            ChaosIsProvenNonWalkingResource(resource) || ChaosIsSeafSoldierResource(resource)) continue;
+        int f = ChaosEnemyFamilyEx(resource);
+        if ((unsigned)f >= CHAOS_FACTIONS) continue;
         float pos[3];
-        if (ChaosPopulationHealthRead(&g_population_health_ctx,eid,0,0,&reads)!=CHAOS_OBSERVATION_LIVE ||
-            !EntityPosition(gbase,eid,pos)) continue;
-        for (int p=0;p<living;++p) {
-            float dx=pos[0]-players[p][0],dy=pos[1]-players[p][1],dz=pos[2]-players[p][2];
-            if (dx*dx+dy*dy<=185.f*185.f && fabsf(dz)<=45.f) { ++nearby; break; }
+        if (!EntityPosition(gbase, eid, pos)) { ++unlocated; continue; }
+        int local = 0, close = 0;
+        for (int p = 0; p < living; ++p) {
+            float dx = pos[0]-players[p][0], dy = pos[1]-players[p][1], dz = pos[2]-players[p][2];
+            float d2 = dx*dx + dy*dy;
+            if (d2 + dz*dz <= CHAOS_COMBAT_RADIUS_M * CHAOS_COMBAT_RADIUS_M) local = 1;
+            if (f == native && d2 <= 185.f*185.f && fabsf(dz) <= 45.f) close = 1;
         }
+        active[f] += local;
+        nearby += close;
     }
     if (!ChaosStreamCurrent(epoch)) return;
-    g_front.epoch=epoch;
-    g_front.native=native;
-    g_front.nearby=nearby;
-    g_front.sampled=clock_state.age;
+    g_front.epoch = epoch;
+    g_front.native = native;
+    g_front.nearby = nearby < 80 ? nearby : 80;
+    g_front.tier = tier;
+    g_front.qualified = ok;
+    g_front.sampled = clock_state.age;
+    g_front.unlocated = unlocated;
+    memcpy(g_front.active, active, sizeof active);
+}
+
+static int ChaosFrontRoom(const int deferred[3])
+{
+    if (!g_front.qualified || g_front.epoch != g_mission_epoch || g_front.native != g_native_faction ||
+        g_front.tier != g_last_mission_live_diff || !g_em_snap.valid ||
+        clock_state.age < g_front.sampled || clock_state.age - g_front.sampled > 1.25 ||
+        !ChaosFrontEnabled(g_front.tier)) return 0;
+    return ChaosCombatRoom(g_front.tier,clock_state.age,g_em_snap.free_slots,
+                           g_front.active[0]+g_front.active[1]+g_front.active[2]+g_front.unlocated,deferred);
 }
 
 static int D12OpeningRoom(int native, int f, int known, int possible, int deferred, int room)
@@ -3558,19 +3617,27 @@ static int D12OpeningRoom(int native, int f, int known, int possible, int deferr
 }
 
 static int D12EffectiveRatioRoomWithLoad(int native, const int known[3], const int possible[3],
-                                         const int deferred[3], int faction, int* load)
+                                         const int deferred[3], int faction, int* load, int floor_offer)
 {
     if (ChaosCloneWarsD12Active()) {
         int walk_unseen = (g_em_snap.valid ? (int)g_em_snap.walking_ai_slots : 0) + D12UnseenPotential(0);
         if (load) *load = walk_unseen;
         int room=ChaosD12CloneWarsRatioRoomTier(ChaosWarTier(),native,known,possible,deferred,faction,walk_unseen);
-        return room>0 ? D12OpeningRoom(native,faction,known[native],possible[faction],deferred[faction],room) : 0;
+        if (room > 0) room = D12OpeningRoom(native,faction,known[native],possible[faction],deferred[faction],room);
+        /* Only the current offer and its stamped passengers may use local
+         * room. Never change ordinary ratio forecasts or grant extra slots. */
+        if (floor_offer && native == g_native_faction && (unsigned)faction < 3u &&
+            walk_unseen <= CHAOS_D12_CW_WALKING_SOFT_CEIL) {
+            int local = ChaosFrontRoom(deferred);
+            if (local > room) room = local;
+        }
+        return room;
     }
     return ChaosD12RatioRoom(native, known, possible, deferred, faction);
 }
 static int D12EffectiveRatioRoom(int native, const int known[3], const int possible[3], const int deferred[3], int faction)
 {
-    return D12EffectiveRatioRoomWithLoad(native,known,possible,deferred,faction,NULL);
+    return D12EffectiveRatioRoomWithLoad(native,known,possible,deferred,faction,NULL,g_floor_dispatch);
 }
 /* Surge, timer and virtual promotions use one physical decision. During
  * the opening the first choice is native. Supplemental waves can use the
@@ -3930,7 +3997,7 @@ static void D12EscortDeferred(int f,const ChaosActiveDropZone* dz,int deferred[3
         deferred[f]-=(int)prior;
 }
 static int D12RatioAdmissionFor(uintptr_t gbase,int faction,int requested,int dry_breach,
-                                const ChaosActiveDropZone* landed)
+                                const ChaosActiveDropZone* landed, int floor_offer)
 {
     if(!D12OwnedScope(gbase))return dry_breach ? 0 : D12HostRatioAdmission(gbase,faction,requested);
     ChaosExpireD12CargoWindows(clock_state.age);
@@ -3939,7 +4006,7 @@ static int D12RatioAdmissionFor(uintptr_t gbase,int faction,int requested,int dr
     int deferred[3];D12RatioDeferred(deferred);
     if(landed)D12EscortDeferred(faction,landed,deferred);
     int load=0;
-    int room=D12EffectiveRatioRoomWithLoad(g_native_faction,observation.known_live,observation.possible,deferred,faction,&load);
+    int room=D12EffectiveRatioRoomWithLoad(g_native_faction,observation.known_live,observation.possible,deferred,faction,&load,floor_offer);
     /* A provisional dry opening cannot borrow the ordinary host path, accept
      * a different quota or displace a ship that became viable during placement. */
     if (dry_breach && (faction != CHAOS_BUGS || room != requested ||
@@ -3954,7 +4021,7 @@ static int D12RatioAdmissionFor(uintptr_t gbase,int faction,int requested,int dr
 
 static int D12RatioAdmissionEx(uintptr_t gbase,int faction,int requested,int dry_breach)
 {
-    return D12RatioAdmissionFor(gbase,faction,requested,dry_breach,NULL);
+    return D12RatioAdmissionFor(gbase,faction,requested,dry_breach,NULL,g_floor_dispatch);
 }
 static int D12RatioAdmission(uintptr_t gbase,int faction,int requested)
 {
@@ -4691,7 +4758,7 @@ static int ChaosPeekD12FactionRoomEx(uintptr_t gbase, uintptr_t director, int fa
         D12RatioDeferred(deferred);
         int load = 0;
         int room = D12EffectiveRatioRoomWithLoad(g_native_faction, observation.known_live,
-                                                 observation.possible, deferred, faction, &load);
+                                                 observation.possible, deferred, faction, &load, g_floor_dispatch);
         if (director) {
             int groom = D12OwnedGlobalRoom(gbase, director, faction);
             if (dry_breach && faction == CHAOS_BUGS && requested >= CHAOS_DIEGETIC_MIN_BREACH_BATCH &&
@@ -6155,6 +6222,8 @@ warp_fallback:
             }
         }
     }
+
+    if (g_floor_dispatch) return 0; /* Relief uses only carriers, escorts and breach portals. */
 
     /* 2. Tier 2: Living Bot Fabricator Apron / Squid Parked Warp Ship or Warp Gateway (75..260 m, min_all >= 65 m) */
     if (living_pos && living_players > 0) {
@@ -7898,6 +7967,12 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
         if((D12OwnedScope(gbase)?D12UnseenPotential(0):NormalUnseenPotential())>0 && (D12OwnedScope(gbase)?D12OwnedGlobalRoom(gbase,director,-2):NormalGlobalRoom(director))<=0)break;
         int allow_bg = ((uint64_t)g_em_snap.walking_ai_slots+(unsigned)(D12OwnedScope(gbase)?D12UnseenPotential(0):NormalUnseenPotential()) < bg_walk_cap) ? 1 : 0;
         if (!ChaosSpawnQueuePopEligible(&g_spawn_queue, allow_bg, clock_state.age, &job)) break;
+        if (job.combat_floor && (g_em_snap.free_slots <= CHAOS_COMBAT_EM_RESERVE ||
+            !ChaosFrontEnabled(g_last_mission_live_diff) || !g_normal_ownership_known ||
+            g_normal_migration_block || g_front.tier != g_last_mission_live_diff)) {
+            ChaosPassengerRecord(&job, END_BOUNDARY);
+            continue;
+        }
         if (!ChaosJobHasPhysicalSource(gbase, &job)) {
             ChaosPassengerRecord(&job,END_SOURCE);
             if (!job.passenger_id || job.owner_epoch != g_mission_epoch) ++g_delivery_stats.owner_rejected;
@@ -7976,7 +8051,7 @@ static void DrainTheaterSpawnQueue(uintptr_t gbase, uintptr_t director)
         if (job.faction >= CHAOS_FACTIONS || job.row_slot >= CHAOS_CURATED_PER_FACTION) {ChaosPassengerRecord(&job,END_INVALID);continue;}
         /* Pop excluded this unsent job's own promise exactly once. Other queued,
          * private pending and irrevocable original cargo still consume quota. */
-        if (!job.native_variety && D12OwnedScope(gbase) && D12RatioAdmissionFor(gbase,(int)job.faction,1,0,landed)<=0) {
+        if (!job.native_variety && D12OwnedScope(gbase) && D12RatioAdmissionFor(gbase,(int)job.faction,1,0,landed,job.combat_floor)<=0) {
             if(D12PoppedUnsentSurplus(gbase,(int)job.faction,landed)){ChaosPassengerRecord(&job,END_SURPLUS);continue;}
             OwnedAliasWait(&job,"d12_current_ratio_quota");
             continue;
@@ -10352,6 +10427,99 @@ static void ServiceD12NativeVarietyPlatoon(uintptr_t gbase,uintptr_t director,in
     hf->log(self,"CHAOS_D12_NATIVE_VARIETY: native=%s missing_mask=0x%03x enqueued=%d",chaos_faction_names[native],(~g_d12_seen_native_mask)&0xFFF,recorded);
 }
 
+/* One new physical formation at a time. The native side can have plenty
+ * of theoretical ratio room but no free hulls. Try an independent breach
+ * or carrier in the same pass without opening a second pending manifest. */
+static int ServiceCombatFloor(uintptr_t gbase, uintptr_t director, int native, int tech,
+                              const float (*players)[3], const uint32_t *avatars, int living)
+{
+    const int tier = g_last_mission_live_diff;
+    const uint32_t epoch = g_mission_epoch;
+    if (!gbase || !director || !players || living < 1 || living > 4 || !epoch ||
+        native != g_native_faction || (unsigned)native >= 3u || !g_pins_ok || g_floor_dispatch ||
+        clock_state.age < 60 || clock_state.age < g_front.next_offer || !ChaosFrontEnabled(tier) ||
+        !Host() || hf->game_state(self) != HF_STATE_MISSION || ChaosLiveMissionDifficulty(gbase) != tier ||
+        !g_normal_ownership_known || g_normal_migration_block || ChaosD12GroundGraceActive(gbase)) return 0;
+    if (!ChaosStreamCurrent(epoch)) return 0;
+    g_front.next_offer = clock_state.age + 1.0;
+    D12SampleFront(gbase, native, players, living);
+    if (!ChaosStreamCurrent(epoch) || !g_front.qualified || g_extraction ||
+        !g_em_snap.valid || g_em_snap.free_slots <= CHAOS_COMBAT_EM_RESERVE || g_spawn_queue.count >= 128u) return 0;
+
+    int owned = tier == 12 && D12OwnedScope(gbase);
+    if (tier == 12 && !owned && !D12HostCardinalityScope(gbase)) return 0;
+    int deferred[3] = {0};
+    if (owned) D12RatioDeferred(deferred);
+    else ChaosAddPhysicalDeferredPopulation(deferred);
+    int offer = ChaosFrontRoom(deferred);
+    int accepted = 0, chosen = -1;
+    unsigned tried = 0;
+    if (offer > 0) {
+        int extra = owned ? D12UnseenPotential(0) : NormalUnseenPotential();
+        int64_t walk = (int64_t)g_em_snap.walking_ai_slots + extra + g_spawn_queue.count;
+        for (int f = 0; f < 3; ++f) walk += g_tracker.reserved[f];
+        /* D11's 156 is an owned cap, checked below. World AI includes
+         * unowned patrols and allied troops across the whole map. */
+        int limit = CHAOS_D12_CW_WALKING_SOFT_CEIL;
+        if (tier == 12 && config.total_cap < limit) limit = config.total_cap;
+        if (walk >= limit) offer = 0;
+        else if (walk + offer > limit) offer = (int)(limit - walk);
+        if (!owned) {
+            int free = NormalGlobalRoom(director) - (int)g_spawn_queue.count;
+            for (int f = 0; f < 3; ++f) free -= g_tracker.reserved[f];
+            if (offer > free) offer = free > 0 ? free : 0;
+        }
+    }
+    if (!ChaosStreamCurrent(epoch)) return 0;
+    if (offer >= CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH) {
+        ChaosEvidence ev = {0};
+        ev.host = ev.mission = ev.players = ev.placement = ev.population_known = 1;
+        ev.native_faction = native;
+        ev.difficulty = tech;
+        ev.arrival = g_pins_ok;
+        ev.constructor = CallHasHeadroom(gbase, (void*)director, 3u, tier == 12);
+        ChaosReadNormalOwnedCommitments(&ev);
+        ev.mission_spawned += (int)g_spawn_queue.count;
+        while (tried != 7u && ChaosStreamCurrent(epoch) && !g_extraction) {
+            int f = ChaosCombatChoice(native, g_front.active, 7u & ~tried);
+            if (f < 0) break;
+            tried |= 1u << f;
+            int minimum = f == CHAOS_BUGS ? CHAOS_DIEGETIC_MIN_BREACH_BATCH : CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH;
+            if (offer < minimum || ChaosWeight(&config, f, tech) <= 0 ||
+                (g_pending.active && f != CHAOS_BUGS) || (owned && !D12CanReserve(f))) continue;
+            ev.closure = g_rosters_loaded[f];
+            ev.resident = f == native || g_faction_resident[f];
+            ev.peers = f == native || PeersReadyForFaction(gbase, f);
+            if (ChaosRefuseSizedEx(&config, &ev, f, 1, minimum)) continue;
+            ChaosConfig sized = config;
+            if (sized.squad_size > offer) sized.squad_size = offer;
+            int n = ChaosEffectiveSquadSize(&sized, &ev, f);
+            if (n < minimum) continue;
+            if (n > CHAOS_D12_CW_NATIVE_REINFORCE_BATCH && f == native)
+                n = CHAOS_D12_CW_NATIVE_REINFORCE_BATCH;
+            if (!ChaosStreamCurrent(epoch) || g_extraction || !Host()) return 0;
+            g_floor_dispatch = 1;
+            accepted = ChaosDispatchDiegeticPlatoonCore(gbase, director, f, tech, n, NULL, 0,
+                                                        players, avatars, living, NULL, NULL, 1, 0);
+            g_floor_dispatch = 0;
+            if (!ChaosStreamCurrent(epoch)) return 0;
+            if (accepted > 0) {
+                chosen = f;
+                g_front.next_offer = ChaosCombatPace(&clock_state, tier);
+                break;
+            }
+        }
+    }
+    if (accepted > 0 || clock_state.age >= g_front.next_log) {
+        g_front.next_log = clock_state.age + 5.0;
+        hf->log(self, "CHAOS_COMBAT_FLOOR: epoch=%u tier=%d radius_m=260 target=%d hostile=%d,%d,%d unlocated=%d deferred=%d,%d,%d em_free=%u walking_ai=%u offer=%d tried=%u faction=%d accepted=%d",
+                epoch, tier, ChaosCombatFloor(tier), g_front.active[0], g_front.active[1], g_front.active[2],
+                g_front.unlocated, deferred[0], deferred[1], deferred[2], g_em_snap.free_slots,
+                g_em_snap.walking_ai_slots, offer, tried, chosen, accepted);
+    }
+    return accepted;
+}
+
 static void ServiceUltrakillTheater(uintptr_t gbase, uintptr_t director, int native, int diff,
                                     const float (*living_pos)[3], int living_players, float dt)
 {
@@ -10844,6 +11012,7 @@ static int ReadyPhase(void)
 static void ResetMissionStateLocked(int cleanup_active_world)
 {
     g_paused_entity_manager=g_paused_mission=0;
+    g_extraction = g_floor_dispatch = 0;
     memset(&g_front,0,sizeof g_front);
     g_auto_packages.resident=0;
     g_swarm_due=0;
@@ -11349,6 +11518,8 @@ static void OnSpawn(HfMod* mod, const HfEventInfo* info, void* user)
     if (!ReadyPhase() || !info || info->size < sizeof(HfSpawnEvent)) return;
     if (hf->game_state(self) != HF_STATE_MISSION) return;
     const HfSpawnEvent* e = (const HfSpawnEvent*)info;
+    if (e->resource == CHAOS_EXTRACTION_PELICAN && e->entity && e->entity != UINT32_MAX)
+        g_extraction = 1;
     if (Host() && e->entity != 0u && e->entity != UINT32_MAX) {
         CdKcOnSpawn(&g_kill_credit_guard, hf, self, e->entity, e->resource, ChaosIsEnemyOrAliasResource);
     }
@@ -11718,6 +11889,19 @@ static void OnMissionEnd(HfMod* mod, const HfEventInfo* info, void* user)
         return;
     }
     CompleteMissionEndLocked();
+}
+
+/* A local beacon can precede the shared extraction shuttle. Its spawn and
+ * the EM snapshot also cover remote callers and a host taking over. */
+static void OnExtractionBeacon(HfMod* mod,const HfEventInfo* info,void* user)
+{
+    (void)mod; (void)user;
+    if (!ReadyPhase() || !info || info->size < sizeof(HfStratagemEvent) ||
+        hf->game_state(self) != HF_STATE_MISSION) return;
+    uint32_t type = ((const HfStratagemEvent*)info)->type;
+    if (type == HF_STRATAGEM_EXTRACTION_BEACON || type == HF_STRATAGEM_EMERGENCY_EXTRACTION_BEACON ||
+        type == HF_STRATAGEM_IMMEDIATE_EXTRACTION_BEACON || type == HF_STRATAGEM_EXTRACT)
+        g_extraction = 1;
 }
 
 static void OnPlayerChange(HfMod* mod,const HfEventInfo* info,void* user)
@@ -12118,6 +12302,9 @@ static void ChaosUpdate(HfMod* mod, float dt, void* user)
     }
     if (!ChaosStreamCurrent(stream_epoch)) return;
 
+    if (tier_synced && !stalled)
+        ServiceCombatFloor(gbase, director, native, diff, living_pos, living_avatars, living_players);
+    if (!ChaosStreamCurrent(stream_epoch)) return;
     if (g_spawn_log_agg.window_total > 0u) {
         g_spawn_log_agg.accum_s += dt;
         if (g_spawn_log_agg.accum_s >= 12.0f) {
@@ -12462,6 +12649,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     api->log(mod,"CHAOS_OWNED_ALIAS_INIT: experimental=1 solo_only=1 sdk17_registration_queued=%d all_rows_materialized=not_implied static_max=36 foreign_types_max=24 alias_actor_cap=64 faction_cap=32 primary_admission_cap=6 native_metadata_checked=1 pending_persists=1",g_owned_alias.enabled);
     if (!api->subscribe(mod, HF_ON_SPAWN, OnSpawn, NULL, 0) ||
         !api->subscribe(mod, HF_ON_MISSION_END, OnMissionEnd, NULL, 100) ||
+        !api->subscribe(mod, HF_ON_STRATAGEM, OnExtractionBeacon, NULL, 100) ||
         !api->subscribe(mod, HF_ON_PLAYER_DOWN, OnPlayerChange, NULL, 100) ||
         !api->subscribe(mod, HF_ON_MISSION_START, OnPlayerChange, NULL, 100) ||
         !api->on_game_thread(mod, Tick, NULL)) {

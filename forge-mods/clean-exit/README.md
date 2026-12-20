@@ -1,4 +1,8 @@
-# Clonedivers Clean Exit (`clonedivers.clean-exit` `0.3.4`)
+# Clonedivers Clean Exit (`clonedivers.clean-exit` `0.3.5`)
+
+On build 25480438 a short Bink stream can receive a smaller allocation than its leading page alignment gap. Stingray rounds the remaining capacity down to whole 128 KiB blocks. When that subtraction would wrap, the movie guard passes the native empty-buffer inputs to SetInfo. Frame reads still use the original IO callbacks. Look for `BINK_IO_GUARD` with file size, allocation and gap. Larger streams and all decode jobs are unchanged.
+
+During the second renderer shutdown barrier on the ship, a stalled device poll can wake shared workers after 250 ms. This requires both native call sites, the same device and the live task manager. The wake follows the native queue unlock. At most four wakes occur per wait, at least 50 ms apart. The game owns the event and waits until completion. `RENDER_CLOSE_WAIT` records slow returns, including whether the device reported an idle poll and how many wakes were sent. Movie and barrier pins are checked independently. A mismatch leaves the respective path native.
 
 During a mission or return to ship, a valid readiness or completion call can wake the active worker pool when shared work is ready and the game tick has stalled for 250 ms, an allocator is waiting, or the free list is empty. Wakes on this path are limited to one per 50 ms. After a real allocation failure the guard rotates through channels 10, 0, 1 and 2. It rejects direct self-dependencies and reciprocal one-to-one links before insertion, and filters duplicate ready IDs. The reciprocal check requires matching records at both slots. Slot reuse invalidates those records. It never forces an outstanding task or GPU fence to complete.
 
@@ -8,7 +12,7 @@ The normal log closes after each append so the session runner can collect it dur
 
 A committed quit gets a diagnostic after three seconds and up to 20 seconds to return normally. Window destruction with a stopped game loop gets 12 seconds. An acknowledged close with ongoing gameplay ticks is disarmed. A timeout or guarded teardown fault writes `guard_intervention=1` to the profile's clean-exit log. Check the PID and time interval even if the session runner reports zero. Only unassisted quits count as normal.
 
-Client-only (`gameplay: false`, SDK 16, Helldivers 2 build `25480438`) Stingray `Bikeshed` task-pool stability guard, main-thread stall sampler, and clean-shutdown helper:
+Client-only (`gameplay: false`, SDK 20, Helldivers 2 build `25480438`) Stingray `Bikeshed` task-pool stability guard, main-thread stall sampler, and clean-shutdown helper:
 
 1. **Stingray `Bikeshed` / `TaskManager` Task Pool Guard (`HF_EVENT_GAME_LOADED`):**
    - Verifies all eight build `25480438` prologue and singleton-witness pins (`+0x623E50`, `+0x626020`, `+0x624650`, `+0x6249D0`, `+0x626860`, `+0x625F80`, `+0x624D00`, and `+0x6255EA` -> `[helldivers2.exe+0x23B0CF8]`) via `hf->code_matches` (with `hf->read` fallback). Fails open cleanly (logging the exact mismatched RVA while keeping the `0.2.1` shutdown watchdog active) if any pin differs on a future game build.
@@ -16,11 +20,13 @@ Client-only (`gameplay: false`, SDK 16, Helldivers 2 build `25480438`) Stingray 
    - **`TaskManager::create_tasks` (`+0x626020`) `+0x626296` Bypass & Safe Channel Assignment:** Pre-fills `out_ids[0..count-1] = 0xFFFFFFFFu`, validates `TaskManager` and `Bikeshed` header bounds, invokes `orig(tm, specs, count, 0u, 0u, out_ids)` so `+0x6261d8` (`je +0x6262f9`) unconditionally bypasses the unguarded `+0x626296` OOB read while preserving hook chaining and `TempAllocator<8192>`, and safely writes `task->channel = queue_group + priority * 3` in C when `ok != 0`.
    - The three downstream guards reject invalid task IDs, out-of-range task indices and stale generations in `Bikeshed_AddDependencies`, `Bikeshed_ReadyTasks` and `TaskManager::is_task_complete`. The guard logs the existing pool capacity at game load and leaves it unchanged.
 2. **Non-Destructive 3s Main-Gameplay-Thread Stall Stack Sampler (`#49` / `#52` Diagnostics):**
-   - When gameplay `Tick()` stalls `>= 3000 ms` in `SHIP`, `PREPARE_SHIP`, or `MISSION` while not quitting, captures one brief read-only `GetThreadContext` sample (`MAIN_THREAD_STALL_SAMPLE: gap_ms=... rip=... stack=...`) with up to 16 executable return-address frames in `helldivers2.exe` / `game.dll`.
+   - When gameplay `Tick()` stalls `>= 3000 ms` in `SHIP`, `PREPARE_SHIP`, or `MISSION` while not quitting, captures one brief read-only `GetThreadContext` sample (`MAIN_THREAD_STALL_SAMPLE: gap_ms=... rip=... stack=...`) with up to 16 executable-looking stack words in `helldivers2.exe` / `game.dll`.
 3. **Clean Shutdown Watchdog & Last-Resort Teardown VEH (`0.2.1` Preserved):**
    - Monitors native `stingray.Application.quit`, top-level `WM_CLOSE`, and Esc-menu top-level `HWND` destruction (`!IsWindow`), appending session diagnostics to `%LOCALAPPDATA%\Clonedivers\clean-exit.log` and the HellForge mod log.
 
 ## Offline Deterministic Build & Verification
+
+The pin tests need both unpacked executable sections (00001000 and 013F5000) in the same directory. The build runs the full private-desktop shutdown suite, including real-time watchdog deadlines.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build-offline.ps1
