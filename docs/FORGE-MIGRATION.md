@@ -25,7 +25,7 @@ For a new installation, run `Clonedivers.exe`, pick your mode (**Regular**, **Cl
 1. **Step 1 · Preflight Check**: confirms Steam is signed in and at least **70 GB (`70 GiB`)** is free on your chosen local folder outside OneDrive and Steam (for example `D:\HellForge`).
 2. **Step 2 · Forge & Game Copy**: downloads and verifies the official HellForge installer and copies build `25480438` from Steam if present or downloads it via the in-app **Steam Mobile QR** flow (with **Official setup (fallback)** available). Steam sign-in and Windows UAC prompts remain player actions.
 3. **Step 3 · Automated Steam Account Sync (or Play Now, Sync Later)**: automatically validates your Steam proxy, launches Helldivers 2 via Steam, polls for the sealed HD2 → Forge capture, cleanly closes HD2, and imports your real Warbonds, unlocks, and XP locally (or choose **Play Now, Sync Later** to start immediately on HellForge `0.5`'s built-in `live-like` starter profile and sync your Warbonds later from Home or Settings). *(Never share account captures, seal keys, profiles, or import receipts.)*
-4. **Step 4 · Pack Download & Ready**: previews exact download size (skipping redundant modals when files are already cached) and downloads/verifies the `build25480438-r29` gameplay preset (`19` archives, ~`8.73 MB`, Squad Match Code `r29-697d`) and your selected Star Wars pack (`Clonedivers 2026.12.20-r53` or `EmpireDivers 2026.12.20-r71`) with resumable `.partial` byte progress (`1 MiB` pooled streaming I/O), automatic completed-backup disk reclamation, and multi-volume space checks.
+4. **Step 4 · Pack Download & Ready**: previews exact download size (skipping redundant modals when files are already cached) and downloads/verifies the `build25480438-r29` gameplay preset (`19` archives, ~`8.73 MB`, Squad Match Code `r29-fe5b`) and your selected Star Wars pack (`Clonedivers 2026.12.20-r53` or `EmpireDivers 2026.12.20-r71`) with resumable `.partial` byte progress (`1 MiB` pooled streaming I/O), automatic completed-backup disk reclamation, and multi-volume space checks.
 
 An existing HellForge `0.4.0-beta` or `0.3.0-beta` installation offers **Upgrade HellForge**, snapshotting
 profile/settings and preserving your enabled mod list (`importDone: true`) across the supported `--unpack` upgrade with automatic
@@ -48,8 +48,8 @@ installations can be chosen with **Locate** and are never silently replaced.
 
 **Set up selected mode** installs the pinned **`build25480438-r29`** catalog (`8` required
 gameplay/author archives + `11` optional SDK-16/20 defaults enabled once on fresh setup, zero
-`hf-mod.com` URLs; ~`8.73 MB`, `22` load-order entries, Squad Match Code `r29-697d`) alongside HellForge's `3` bundled baseline mods and your chosen Star Wars
-pack (`23` active mods in Clones/Empire, `22` in Regular). Both **Clones (`2026.12.20-r53`)**
+`hf-mod.com` URLs; ~`8.73 MB`, `22` load-order entries, Squad Match Code `r29-fe5b`) alongside HellForge's `3` bundled baseline mods and your chosen Star Wars
+pack. Both **Clones (`2026.12.20-r53`)**
 and **Empire (`2026.12.20-r71`)** provide all **5 texture tiers**, **3 Enemy Skins** (`All CIS
 Droids`, `Mixed Bots + CIS Droids` default, `Native Automatons`), and **3-way Covenant + Squids**
 (`Mixed Covenant + Squids` default, `All Covenant`, `Native Squids`), plus **Delta Squad** (ON by default) in
@@ -65,9 +65,7 @@ host mod sharing `OFF` so every squad member runs their own verified setup.
 
 ### Upgrading to 2.5.5
 
-Run **Set up selected mode** once after updating. From `2.5.4`, setup replaces six archives, keeps your optional opt-outs and updates the selected pack to Clones `2026.12.20-r53` or Empire `2026.12.20-r71` across all five texture tiers. Compare the Squad Match Code before joining a squad (`build25480438-r29` defaults to **`r29-697d`**), and restart Helldivers 2 after toggling Doubled Stratagems.
-
-- **Empire `r71`, Clones `r53`, and `r29` walker & audio updates.** Fixes concurrent AT-ST `0x5b3345` crashes and Lambda drop struts, distinguishes **`AT-ST Scout Walker`** vs **`AT-ST Assault Walker`**, converges Clones AT-TE aim, enables green Republic LAAT chin lasers and phase-locked green **`LAS-98 Laser Cannon`** loops, rebuilds Empire `r71` Armory sets (`TK Stormtrooper`, `Biker Scout` multi-distance LODs, `Snowtrooper`, `Death Star Gunner`, `Royal Guard`) and Star Destroyer/Lucrehulk/AAT assets, and toggles mode-scoped local `pack.*` overlays cleanly during warm mode switches; see the [2.5.5 release notes](https://github.com/owendavidgoode/clonedivers/blob/main/docs/releases/v2.5.5.md) for full changes and mod versions.
+Run **Set up selected mode** once after updating. From `2.5.4`, setup replaces six archives, keeps your optional opt-outs and updates the selected pack to Clones `2026.12.20-r53` or Empire `2026.12.20-r71` across all five texture tiers. Compare the Squad Match Code before joining a squad (`build25480438-r29` defaults to **`r29-fe5b`**), and restart Helldivers 2 after toggling Doubled Stratagems. See the [2.5.5 release notes](https://github.com/owendavidgoode/clonedivers/blob/main/docs/releases/v2.5.5.md) for full gameplay, appearance and audio changes.
 
 ### Upgrading from 2.4.0, 2.5.0, 2.5.1, 2.5.2, 2.5.3, or 2.5.4
 

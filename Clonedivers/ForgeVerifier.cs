@@ -259,15 +259,21 @@ public static class ForgeVerifier
                     bool warmActivated = false;
                     if (exportPackOverride == null && catalog.Mods.SingleOrDefault(m => m.Id == expectedPackId) is { } installedTarget)
                     {
+                        bool installedVerified;
                         try
                         {
                             FileSafety.RejectLink(installedTarget.Folder);
                             await HellForgePack.VerifyAsync(installedTarget.Folder, expectedSelection, ct);
-                            warmActivated = await client.ActivateInstalledPackAsync(expectedSelection, ct);
+                            installedVerified = true;
                         }
                         catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or KeyNotFoundException)
                         {
-                            warmActivated = false;
+                            installedVerified = false;
+                        }
+
+                        if (installedVerified)
+                        {
+                            warmActivated = await client.ActivateInstalledPackAsync(expectedSelection, ct);
                         }
                     }
 
@@ -326,6 +332,10 @@ public static class ForgeVerifier
                             }
                         }
                     }
+                    var postRepairCatalog = await client.ModsAsync(ct);
+                    HellForgeClient.RequireSelected(postRepairCatalog, expectedSelection);
+                    if (HellForgePreset.ModeCompanionProblem(postRepairCatalog, expectedSelection.Mode) is { } postCompanionIssue)
+                        throw new InvalidDataException(postCompanionIssue);
                     prefs.AppliedSelection = prefs.SelectionKey;
                     packRepaired = true;
                 }

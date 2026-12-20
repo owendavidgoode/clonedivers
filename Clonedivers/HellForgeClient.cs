@@ -1129,6 +1129,8 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             await ConfigureAsync(selection, ct);
             var after = await ModsAsync(ct);
             var selected = RequireSelected(after, selection);
+            if (HellForgePreset.InstalledModeSwitchProblem(after, selection.Mode) is { } switchIssue)
+                throw new InvalidDataException(switchIssue);
             ValidateModFolder(selected.Folder);
             var postVerifySpeed = new SpeedTracker();
             await HellForgePack.VerifyInstalledAsync(selected.Folder, selection, VerifyCachePath(selection), progress == null ? null : new SyncProgress<(long Done, long Total)>(p =>
@@ -1481,6 +1483,8 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             else
             {
                 var active = RequireSelected(after, selection);
+                if (HellForgePreset.InstalledModeSwitchProblem(after, selection.Mode) is { } switchIssue)
+                    throw new InvalidDataException(switchIssue);
                 ValidateModFolder(active.Folder);
                 if (!string.Equals(active.Folder, installed!.Folder, RecoveryPathComparison))
                     throw new InvalidDataException("The installed pack moved during activation.");

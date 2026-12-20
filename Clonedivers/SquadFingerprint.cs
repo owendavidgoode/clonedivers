@@ -44,8 +44,8 @@ public static class SquadFingerprint
         ArgumentNullException.ThrowIfNull(mod);
         if (!mod.Enabled) return false;
 
-        // 1. Star Wars visual/cosmetic packs (Clones, Delta Squad, Empire, and local overhaul variants) are always client-only.
-        if (HellForgePack.IsStarWarsOverhaulMod(mod) || HellForgePreset.IsOptionalModeOverlay(mod)) return false;
+        // 1. Star Wars visual/cosmetic packs (Clones, Delta Squad, Empire) are always client-only.
+        if (HellForgePack.IsStarWarsOverhaulMod(mod)) return false;
 
         // 2. Project client-only code mods declaring gameplay:false (per-player co-op).
         if (KnownClientOnlyCodeMods.Contains(mod.Id)) return false;
@@ -54,17 +54,19 @@ public static class SquadFingerprint
         if (catalogArtifact != null)
             return !catalogArtifact.Source.Contains("gameplay false", StringComparison.OrdinalIgnoreCase);
 
-        // 3. Explicit client/cosmetic tags without a gameplay tag.
+        // 3. Explicit gameplay vs client/cosmetic tags and local cosmetic pack.* overlays.
         if (mod.Tags is { Length: > 0 })
         {
             bool hasGameplayTag = mod.Tags.Any(t => t.Equals("gameplay", StringComparison.OrdinalIgnoreCase));
+            if (hasGameplayTag) return true;
             bool hasClientOnlyTag = mod.Tags.Any(t =>
                 t.Equals("client", StringComparison.OrdinalIgnoreCase) ||
                 t.Equals("client-only", StringComparison.OrdinalIgnoreCase) ||
                 t.Equals("cosmetic", StringComparison.OrdinalIgnoreCase) ||
                 t.Equals("visual", StringComparison.OrdinalIgnoreCase));
-            if (hasClientOnlyTag && !hasGameplayTag) return false;
+            if (hasClientOnlyTag) return false;
         }
+        if (HellForgePreset.IsOptionalModeOverlay(mod)) return false;
 
         // 4. Inspect on-disk manifest if present for custom user mods (symlink-safe).
         if (!string.IsNullOrWhiteSpace(mod.Folder) && !RequiredGameplayIds.Contains(mod.Id))

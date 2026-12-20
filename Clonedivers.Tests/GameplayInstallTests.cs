@@ -15,9 +15,9 @@ internal static class GameplayInstallTests
         check(catalog.Artifacts.Where(a => !a.Optional).All(a =>
                 HellForgePreset.Required.Any(required => required.Id == a.Id && required.Version == a.Version)),
             "every required downloadable artifact matches the launcher's required preset version");
-        check(catalog.Id == "build25480438-r29" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8726561 &&
-            SquadFingerprint.Compute(catalog) == "r29-697d",
-            "the r29 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r29-697d");
+        check(catalog.Id == "build25480438-r29" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8725165 &&
+            SquadFingerprint.Compute(catalog) == "r29-fe5b",
+            "the r29 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r29-fe5b");
         check(catalog.Artifacts.Count(a => a.Url.Contains("/owendavidgoode/clonedivers/")) == 17 && catalog.Artifacts.Count(a => !a.Url.Contains("/owendavidgoode/clonedivers/")) == 2 &&
             catalog.Artifacts.All(a => !a.Url.Contains("hf-mod.com", StringComparison.OrdinalIgnoreCase)) &&
             catalog.Artifacts.All(a => !a.FileName.Contains("clear-skies", StringComparison.OrdinalIgnoreCase)) &&

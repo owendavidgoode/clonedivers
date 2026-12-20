@@ -462,12 +462,12 @@ static void LogSceneRepair(void)
 }
 
 /* Require a verified inline Unit + matching parent Unit (vtable +0x1676D80,
- * parent->world == linked) when core_addr belongs to an inline Unit. Check the
- * Unit vtable FIRST so a confirmed Unit with an inaccessible/split +0x1D0
- * parent field detaches locally (0u) rather than falling through as standalone.
- * Legitimate standalone non-Unit graphs retain indexed external bounds up to
- * SCENE_NODE_LIMIT (4096u), while caller IsReadableSpan checks prove exact
- * matrix span readability and still reject 0xFFFF. */
+ * parent->world == linked) to authorize indexed external attachments > 0.
+ * Check the Unit vtable FIRST so a confirmed Unit with an inaccessible/split
+ * +0x1D0 parent field detaches locally (0u) rather than falling through.
+ * Unverified/non-Unit graphs lack a proven allocation bound beyond root matrix
+ * 0 (1u when a single matrix span is readable), so stale indices > 0 clamp to
+ * parent root 0 instead of reading adjacent memory on the same page. */
 static uint32_t ResolveExternalNodeLimit(const void *core_addr, uintptr_t linked)
 {
     if (!linked) return 0u;
@@ -484,7 +484,7 @@ static uint32_t ResolveExternalNodeLimit(const void *core_addr, uintptr_t linked
             return (parent_nodes > 0u && parent_nodes <= SCENE_NODE_LIMIT) ? parent_nodes : 0u;
         }
     }
-    return IsReadableSpan(linked, SCENE_MATRIX_BYTES) ? SCENE_NODE_LIMIT : 0u;
+    return IsReadableSpan(linked, SCENE_MATRIX_BYTES) ? 1u : 0u;
 }
 
 /* Walk an internal type==1 chain for up to max_hops edges, rejecting OOB

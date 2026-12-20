@@ -651,11 +651,31 @@ static void EcpRestoreWeapons(void)
     for (uint32_t i = 0; i < count; ++i) {
         const EcpWeaponSlot* slot = &g_rt.weapons[i];
         uintptr_t u = g_lookupUnit(slot->weapon_ref);
-        uintptr_t locals, parent, link;
+        uintptr_t vtbl = 0, graph_fn = 0, res_ptr = 0, locals = 0, parent = 0, link = 0;
+        uint32_t ref = 0, node_count = 0;
+        uint64_t res_id = 0;
         float cur[16];
-        if (u != slot->weapon_unit || EcpUnitRef(u) != slot->weapon_ref ||
-            EcpUnitResource(u) != slot->resource || EcpUnitGraph(u) != slot->graph || !EcpGraphNodeCount(slot->graph))
+        if (!u || u != slot->weapon_unit) continue;
+        if (!EcpRead(u, &vtbl, sizeof(vtbl)) ||
+            !EcpRead(u + ECP_UNIT_REF_OFFSET, &ref, sizeof(ref)) ||
+            !EcpRead(u + ECP_UNIT_RES_PTR_OFFSET, &res_ptr, sizeof(res_ptr))) {
+            if (!disarmed) g_rt.weapons[g_rt.weapon_count++] = *slot;
             continue;
+        }
+        if (g_exeBase == 0 || vtbl != g_exeBase + ECP_EXE_UNIT_VTABLE ||
+            ref != slot->weapon_ref || res_ptr < 0x10000u) continue;
+        if (!EcpRead(vtbl + ECP_UNIT_VTABLE_GRAPH, &graph_fn, sizeof(graph_fn)) ||
+            !EcpRead(res_ptr, &res_id, sizeof(res_id))) {
+            if (!disarmed) g_rt.weapons[g_rt.weapon_count++] = *slot;
+            continue;
+        }
+        if (graph_fn < 0x10000u || res_id != slot->resource ||
+            ((EcpUnitGraphFn)graph_fn)(u) != slot->graph) continue;
+        if (!EcpRead(slot->graph + ECP_GRAPH_NODE_COUNT, &node_count, sizeof(node_count))) {
+            if (!disarmed) g_rt.weapons[g_rt.weapon_count++] = *slot;
+            continue;
+        }
+        if (node_count == 0 || node_count > ECP_GRAPH_MAX_NODES) continue;
         if (!EcpRead(u + ECP_UNIT_PARENT_OFFSET, &parent, sizeof(parent)) ||
             !EcpRead(slot->graph + ECP_GRAPH_LINK_PARENT, &link, sizeof(link)) ||
             !EcpReadPtr(slot->graph + ECP_GRAPH_LOCAL_POSES, &locals)) {

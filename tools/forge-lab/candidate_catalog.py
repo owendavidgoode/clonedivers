@@ -22,8 +22,6 @@ from scope_ledger import MEMBERSHIP
 REPO = RESOURCES.parents[1]
 RELEASE = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/"
 PLANNED = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r29/"
-STATUS = ""
-HELD: dict[str, str] = {}
 # Changes relative to the r22 control baseline. IDs refer to the immutable execution
 # plan, independent of file or version names.
 CHANGES = {
@@ -151,10 +149,8 @@ def generate(cli: Path, root: Path = REPO) -> tuple[dict, dict]:
         digest = content_hash(cli, path)
         require(art["Version"] != version and art["ContentHash"] != digest and art["Sha256"] != sha(path),
                 f"unversioned, repacked or unchanged component {mid}")
-        status = " ".join(filter(None, (STATUS, HELD.get(mid))))
-        suffix = f". {status}" if status else ""
         art.update(Version=version, Url=PLANNED + path.name, Bytes=path.stat().st_size, Sha256=sha(path),
-                   ContentHash=digest, Source=f"{description} ({version}, {flag}){suffix}")
+                   ContentHash=digest, Source=f"{description} ({version}, {flag})")
         if added:
             art["Name"] = check["manifest"]["name"]
         witnesses[mid] = {"owners": owners.split(), "archive": art["Sha256"], "content": digest,

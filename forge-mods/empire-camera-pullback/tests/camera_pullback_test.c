@@ -2926,6 +2926,44 @@ static void test_pose_write_revalidation(void)
                !memcmp(orig_wep_base, g_weapons[0].local_poses[0], sizeof(orig_wep_base)),
                "W1-R6-06: next readable frame completes deferred camera and weapon restores");
 
+    /* Transient weapon ownership / graph-header read failures retain restore ownership,
+     * while confirmed replacement values drop the stale weapon slot. */
+    {
+        const uintptr_t transient_addrs[4] = {
+            (uintptr_t)&g_weapons[0] + ECP_UNIT_REF_OFFSET,
+            (uintptr_t)&g_weapons[0] + ECP_UNIT_RES_PTR_OFFSET,
+            (uintptr_t)&g_weapons[0].resource_storage,
+            (uintptr_t)&g_weapons[0].graph + ECP_GRAPH_NODE_COUNT
+        };
+        for (unsigned ti = 0; ti < 4u; ++ti) {
+            InitMockAtte(1, 1);
+            memcpy(orig_wep_base, g_weapons[0].local_poses[0], sizeof(orig_wep_base));
+            EcpStepDetour(NULL);
+            TEST_CHECK(g_rt.weapon_count == 1u, "weapon converged before transient ownership/header fault");
+            g_fail_hf_read_addr_a = transient_addrs[ti];
+            InterlockedExchange(&g_userToggledOff, 1);
+            EcpStepDetour(NULL);
+            TEST_CHECK(g_rt.weapon_count == 1u &&
+                       memcmp(orig_wep_base, g_weapons[0].local_poses[0], sizeof(orig_wep_base)) != 0,
+                       "transient unit/resource/graph-header read failure retains pending weapon restore slot");
+            g_fail_hf_read_addr_a = 0u;
+            EcpStepDetour(NULL);
+            TEST_CHECK(g_rt.weapon_count == 0u &&
+                       !memcmp(orig_wep_base, g_weapons[0].local_poses[0], sizeof(orig_wep_base)),
+                       "next readable frame restores weapon base pose after transient ownership/header fault");
+        }
+        InitMockAtte(1, 1);
+        EcpStepDetour(NULL);
+        g_weapons[0].resource_storage ^= 0xFFULL; /* confirmed replacement resource */
+        float replaced_pose[16];
+        memcpy(replaced_pose, g_weapons[0].local_poses[0], sizeof(replaced_pose));
+        InterlockedExchange(&g_userToggledOff, 1);
+        EcpStepDetour(NULL);
+        TEST_CHECK(g_rt.weapon_count == 0u &&
+                   !memcmp(replaced_pose, g_weapons[0].local_poses[0], sizeof(replaced_pose)),
+                   "confirmed non-matching weapon ownership drops the stale slot without touching replacement pose");
+    }
+
     /* W1-R7-05: Active EcpApplyFrame cam_read_failed path (unit vtable, graph+LOCAL_POSES, or local_poses)
      * after a blocked viewport switch retains g_rt.has_last_written and g_rt.cam_ref until restored. */
     for (int stage = 0; stage < 3; ++stage) {

@@ -34,7 +34,7 @@ public static class HellForgePreset
     public static bool IsModeCompanion(string id) => AllModeCompanions.Contains(id, StringComparer.Ordinal);
 
     /// <summary>
-    /// Classifies optional mode-scoped local <c>pack.*</c> overlays (for example <c>imperial-command-voice-local</c>)
+    /// Classifies optional mode-scoped local cosmetic <c>pack.*</c> overlays (for example <c>imperial-command-voice-local</c>)
     /// so warm mode switches automatically toggle them on for their matching universe and off for other modes
     /// without altering public preset requirements or Squad Match Codes.
     /// </summary>
@@ -45,14 +45,45 @@ public static class HellForgePreset
             return null;
         if (mod.Id is BingusSharedLoader or GuardDogs || IsConflictingAlternative(mod))
             return null;
+        if (Required.Any(r => r.Id == mod.Id) || HellForgeGameplayCatalog.Current.Artifacts.Any(a => a.Id == mod.Id))
+            return null;
+        if (mod.Tags is { Length: > 0 } && mod.Tags.Any(t => t.Equals("gameplay", StringComparison.OrdinalIgnoreCase)))
+            return null;
+
+        bool hasCosmeticTag = mod.Tags is { Length: > 0 } && mod.Tags.Any(t =>
+            t.Equals("data", StringComparison.OrdinalIgnoreCase) ||
+            t.Equals("cosmetic", StringComparison.OrdinalIgnoreCase) ||
+            t.Equals("visual", StringComparison.OrdinalIgnoreCase) ||
+            t.Equals("client", StringComparison.OrdinalIgnoreCase) ||
+            t.Equals("client-only", StringComparison.OrdinalIgnoreCase));
+        bool hasCosmeticManifest = false;
+        if (!string.IsNullOrWhiteSpace(mod.Folder))
+        {
+            try
+            {
+                if (Directory.Exists(mod.Folder) && (File.GetAttributes(mod.Folder) & FileAttributes.ReparsePoint) == 0)
+                {
+                    var hfModJson = Path.Combine(mod.Folder, "hellforge-mod.json");
+                    if (File.Exists(hfModJson)) return null;
+                    hasCosmeticManifest = File.Exists(Path.Combine(mod.Folder, "manifest.json"));
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+        }
+        if (!hasCosmeticTag && !hasCosmeticManifest) return null;
+
         var leaf = string.IsNullOrWhiteSpace(mod.Folder)
             ? ""
             : Path.GetFileName(Path.TrimEndingDirectorySeparator(mod.Folder));
         var name = mod.Name ?? "";
         bool isLocalOverlay = leaf.EndsWith("-local", StringComparison.OrdinalIgnoreCase) ||
                               leaf.EndsWith("_local", StringComparison.OrdinalIgnoreCase) ||
-                              name.Contains("local use", StringComparison.OrdinalIgnoreCase) ||
-                              name.Contains("(local", StringComparison.OrdinalIgnoreCase);
+                              System.Text.RegularExpressions.Regex.IsMatch(
+                                  name,
+                                  @"(?i)(?:\(\s*local(?:\s+(?:use|only|overlay))?\s*\)|\[\s*local(?:\s+(?:use|only|overlay))?\s*\]|\blocal\s+(?:use|only|overlay)\b)");
         if (!isLocalOverlay) return null;
         bool mentionsEmpire = leaf.Contains("imperial", StringComparison.OrdinalIgnoreCase) ||
                               leaf.Contains("empire", StringComparison.OrdinalIgnoreCase) ||
@@ -95,6 +126,31 @@ public static class HellForgePreset
             else if (artifact != null && artifact.Version.Length > 0 && mod.Version != artifact.Version)
                 issues.Add($"{artifact.Name} needs version {artifact.Version} (found {mod.Version.DefaultIfEmptyVersion()})");
             else if (!mod.Enabled) issues.Add("Enable " + mod.Name);
+        }
+        foreach (var mod in catalog.Mods)
+        {
+            if (OptionalOverlayTargetMode(mod) is not { } overlayTarget) continue;
+            bool shouldEnable = OverlayMatchesMode(overlayTarget, mode);
+            if (mod.Enabled && !shouldEnable) issues.Add("Disable " + mod.Name);
+            else if (!mod.Enabled && shouldEnable) issues.Add("Enable " + mod.Name);
+        }
+        return issues.Count == 0 ? null : "Mode companion setup: " + string.Join("; ", issues) + ". Use Set up selected mode to sync required runtime mods.";
+    }
+
+    /// <summary>
+    /// Verifies that every installed mode companion and optional mode overlay in <paramref name="catalog"/>
+    /// matches its expected enabled state for <paramref name="mode"/> after an appearance switch.
+    /// </summary>
+    public static string? InstalledModeSwitchProblem(HellForgeMods catalog, string mode)
+    {
+        ArgumentNullException.ThrowIfNull(catalog);
+        var issues = new List<string>();
+        var needed = RequiredCompanionsForMode(mode).ToHashSet(StringComparer.Ordinal);
+        foreach (var mod in catalog.Mods.Where(m => IsModeCompanion(m.Id)))
+        {
+            bool shouldEnable = needed.Contains(mod.Id);
+            if (mod.Enabled && !shouldEnable) issues.Add("Disable " + mod.Name);
+            else if (!mod.Enabled && shouldEnable) issues.Add("Enable " + mod.Name);
         }
         foreach (var mod in catalog.Mods)
         {

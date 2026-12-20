@@ -483,18 +483,42 @@ static void TestSceneGraph(void)
     memset(topo, 0, 152 * sizeof(*topo));
     puts("  PASS SceneGraph inputs, blend/remap validation, writable/guard spans, cycles and 128-hop stack limit");
 
-    /* R2-07: Standalone non-Unit SceneGraph preserves valid indexed external attachments < SCENE_NODE_LIMIT
-     * when the matrix span is readable, while clamping >= SCENE_NODE_LIMIT / 0xFFFF to root 0. */
+    /* Unverified/standalone non-Unit SceneGraph lacks a proven allocation bound beyond root matrix 0:
+     * e.parent == 0 succeeds, while any e.parent >= 1 (including a short 2-matrix mapped array followed by
+     * readable canary memory inside the same committed page) clamps to root 0 without reading adjacent memory. */
     linked[5 * 16 + 12] = 40.0f;
     linked[5 * 16 + 15] = 1.0f;
     topo[151] = (SceneEntry){2, 0};
     CheckScene(sg, 151, map, 6, 1, 0);
     topo[151] = (SceneEntry){2, 5};
-    CheckScene(sg, 151, map, 41, 1, 0);
+    CheckScene(sg, 151, map, 6, 1, 1);
     topo[151] = (SceneEntry){2, SCENE_NODE_LIMIT};
     CheckScene(sg, 151, map, 6, 1, 1);
     topo[151] = (SceneEntry){2, UINT16_MAX};
     CheckScene(sg, 151, map, 6, 1, 1);
+    {
+        float *same_page = VirtualAlloc(NULL, page, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        assert(same_page);
+        memset(same_page, 0, page);
+        same_page[0 * 16 + 12] = 9.0f;   /* short 2-matrix allocation: index 0..1 */
+        same_page[0 * 16 + 15] = 1.0f;
+        same_page[1 * 16 + 12] = 13.0f;
+        same_page[1 * 16 + 15] = 1.0f;
+        same_page[2 * 16 + 12] = 777.0f; /* adjacent heap canary inside the same committed page */
+        same_page[2 * 16 + 15] = 1.0f;
+        SceneGraphBatchCore short_bsg = *bsg;
+        short_bsg.base.linked = (uintptr_t)same_page;
+        topo[151] = (SceneEntry){2, 2};  /* invalid index 2 past 2-matrix allocation on same page */
+        CheckScene(&short_bsg.base, 151, map, 10.0f, 1, 1);
+        float short_worlds[152][16];
+        memset(short_worlds, 0, sizeof(short_worlds));
+        MarkAllDirtyWords(dirty_words, 152u);
+        SceneBatchCall sbcall;
+        InitSceneBatchCall(&sbcall, &short_bsg, poses, topo);
+        Detour_SceneGraph_TransformBatch(&short_bsg, poses, topo, &short_worlds[0][0], &sbcall);
+        assert(sbcall.calls == 1u && short_worlds[151][12] == 10.0f && short_worlds[151][15] == 1.0f);
+        assert(VirtualFree(same_page, 0, MEM_RELEASE));
+    }
 
     /* Verified inline Unit + matching parent Unit authorizes indexed external bones < parent->nodes. */
     _Alignas(16) uint8_t child_unit[0x200] = {0}, parent_unit[0x200] = {0};

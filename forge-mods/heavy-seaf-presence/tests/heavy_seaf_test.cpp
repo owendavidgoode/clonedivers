@@ -9,6 +9,10 @@
 #include "../src/options_menu.cpp"
 #include "../src/tm_tick.cpp"
 
+#ifndef HEAVY_LAAT_UNTARGETED_BIT
+#define HEAVY_LAAT_UNTARGETED_BIT (1ULL << 35)
+#endif
+
 /* Stubs for squad delivery externs so heavy_seaf_presence + options_menu link cleanly in isolation */
 extern "C" int heavy_seaf_squads_init(const HfApi*, HfMod*) { return 0; }
 extern "C" int heavy_squad_pool_init(const HfApi*, HfMod*) { return 0; }
@@ -2869,8 +2873,6 @@ static void verify_crash_callbacks(HfApi& api, HfMod* mod)
     enum { linked, linked_in_ray, extracted, after_replication, before_trail, before_impact };
     for (auto fault : {linked, linked_in_ray, extracted, after_replication, before_trail, before_impact}) {
         start_pair(HEAVY_LAAT_SLOT_CRASHING);
-        CHECK(HeavyRecordPendingFlagRestore(eid, first.resource, HEAVY_LAAT_UNTARGETED_BIT),
-              "first shuttle has a pending flag restore");
         if (fault == linked || fault == linked_in_ray) {
             g_tracked_laats[1].next_trail_exp_s = 1.f;
             g_test_set_velocity_override = [](void*, uint32_t id, const float*) {
@@ -2914,9 +2916,9 @@ static void verify_crash_callbacks(HfApi& api, HfMod* mod)
             g_test_mark_replicated_override = rep;
             g_test_behaviour_face_override = face;
             HeavyLaatCrashPubSlot pose;
-            CHECK(first.state == HEAVY_LAAT_SLOT_FREE && !HeavyLaatAnyFlagRestorePending() &&
+            CHECK(first.state == HEAVY_LAAT_SLOT_FREE &&
                   !HeavyLaatPublishedCrash(eid, pose) && !g_mock_explosion_count,
-                  "linked or extracted hull retires without leaving a pose, impact or flag restore");
+                  "linked or extracted hull retires without leaving a pose or impact");
             CHECK(g_laat_crash_pub_table.count == 1 && HeavyLaatPublishedCrash(eid+1, pose) &&
                   pose.elapsed_s == elapsed && pose.elapsed_s == second.crash_elapsed_s &&
                   !memcmp(pose.pos, g_transform_rows + (index+1)*0xA4, 12) &&
@@ -2968,8 +2970,6 @@ static void verify_crash_callbacks(HfApi& api, HfMod* mod)
             const auto other = second;
             const uint64_t epoch = g_wave_epoch;
             const bool retire = fault == blast_extraction || fault == trace_attached || fault == blast_attached;
-            if (retire) CHECK(HeavyRecordPendingFlagRestore(eid, first.resource, HEAVY_LAAT_UNTARGETED_BIT),
-                              "launch starts with a pending flag restore");
             static bool demote;
             demote = fault == trace_demotion || fault == blast_demotion;
             if (fault == trace_attached) {
@@ -3008,7 +3008,6 @@ static void verify_crash_callbacks(HfApi& api, HfMod* mod)
                   g_mock_explosion_count == unsigned(fault >= blast_demotion),
                   "aborted crash leaves both health fields untouched and stops at the failed callback");
             CHECK(first.state == (retire ? HEAVY_LAAT_SLOT_FREE : state) &&
-                  (!retire || !HeavyLaatAnyFlagRestorePending()) &&
                   !hellforge_hsp_query_crashing_shuttle(eid, nullptr, nullptr, nullptr),
                   "launch rolls back on uncertainty and retires an extracted or attached hull");
             if (demote)
@@ -3047,8 +3046,6 @@ static void verify_crash_callbacks(HfApi& api, HfMod* mod)
     for (auto fault : {extract, attach, miss_behaviour, miss_parent}) for (unsigned stop : {1u, 2u, 3u}) {
         start_pair(HEAVY_LAAT_SLOT_CRASHING);
         first.crash_duration_s = .05f;
-        CHECK(HeavyRecordPendingFlagRestore(eid, first.resource, HEAVY_LAAT_UNTARGETED_BIT),
-              "impact starts with a pending flag restore");
         static ImpactFault change;
         static unsigned convert_at;
         change = fault;
@@ -3067,7 +3064,7 @@ static void verify_crash_callbacks(HfApi& api, HfMod* mod)
               HeavyCheckEntityEmPresence(g_fake_game, eid, HEAVY_LAAT_RES_MOD1401) == 1,
               "failed impact verification stops blasts and removal without stalling the other shuttle");
         if (fault == extract || fault == attach) {
-            CHECK(first.state == HEAVY_LAAT_SLOT_FREE && !HeavyLaatAnyFlagRestorePending() &&
+            CHECK(first.state == HEAVY_LAAT_SLOT_FREE &&
                   !hellforge_hsp_query_crashing_shuttle(eid, nullptr, nullptr, nullptr),
                   "extraction or attachment during impact immediately retires the live hull");
             continue;
@@ -3082,7 +3079,7 @@ static void verify_crash_callbacks(HfApi& api, HfMod* mod)
               g_mock_explosions[2].type == HF_EXPLOSION_DROPSHIP_VEHICLE_CRASH &&
               !memcmp(g_mock_explosions[0].pos, g_mock_explosions[1].pos, 12) &&
               !memcmp(g_mock_explosions[0].pos, g_mock_explosions[2].pos, 12) &&
-              first.state == HEAVY_LAAT_SLOT_FREE && !HeavyLaatAnyFlagRestorePending() &&
+              first.state == HEAVY_LAAT_SLOT_FREE &&
               HeavyCheckEntityEmPresence(g_fake_game, eid, HEAVY_LAAT_RES_MOD1401) == 0,
               "recovery finishes each impact blast once in order at the same position, then removes the hull");
     }
@@ -3233,8 +3230,6 @@ static void verify_crash_callbacks(HfApi& api, HfMod* mod)
     for (unsigned passengers : {2u, 1u}) {
         start_pair(HEAVY_LAAT_SLOT_CRASHING);
         first.crash_duration_s = .05f;
-        CHECK(HeavyRecordPendingFlagRestore(eid, first.resource, HEAVY_LAAT_UNTARGETED_BIT),
-              "passenger cleanup starts with a pending flag restore");
         mock_map_put(g_passenger_buckets, 256, eid, 0);
         for (unsigned i = 0; i < passengers; ++i) {
             const uint32_t rider = eid+2+i;
@@ -3256,7 +3251,7 @@ static void verify_crash_callbacks(HfApi& api, HfMod* mod)
         HeavyLaatCombatTick(mod, .05f, HF_STATE_MISSION);
         g_test_remove_entity_override = remove;
         CHECK(removals == 1 && g_health_writes == writes + 2 && first.state == HEAVY_LAAT_SLOT_FREE &&
-              !HeavyLaatAnyFlagRestorePending() && !hellforge_hsp_query_crashing_shuttle(eid, nullptr, nullptr, nullptr) &&
+              !hellforge_hsp_query_crashing_shuttle(eid, nullptr, nullptr, nullptr) &&
               second.crash_elapsed_s == .05f, "attachment or extraction on passenger removal immediately retires the slot");
         if (attach_hull) {
             uint32_t seat, hp, life;
@@ -4657,14 +4652,12 @@ int main(int argc, char** argv)
             g_laat_crash_pub_table.count=1;
             g_laat_crash_pub_table.host_mission_authorized=1;
             InterlockedExchange(&g_laat_crash_pub_active,1);
-            HeavyRecordPendingFlagRestore(0xFE11u,HEAVY_LAAT_RES_STRAT116,HEAVY_LAAT_UNTARGETED_BIT);
             const unsigned old_delivery_exits = delivery_exits, old_pool_exits = pool_exits;
             const unsigned old_pool_entries = pool_entries;
             HeavyCallBoundary(fake_mod,&state_edge.info,NULL);
             CHECK(!g_pending_laat_count && g_tracked_laats[0].state==HEAVY_LAAT_SLOT_FREE &&
                   !g_tracked_laats[0].manifest_resolved && crash_table_empty(),
                   "W02: exit withdraws outgoing arrival, crash pose and resolved manifest immediately");
-            CHECK(HeavyLaatAnyFlagRestorePending(),"W02: exit preserves outgoing restoration until re-entry");
             CHECK(!g_call_left && !g_have_beacon,"world exit abandons pending work before any tick");
             CHECK(!g_wave_plan.Pending() && !g_manual_plan.Pending() && !g_wave_plan.provisional_used,
                   "an exit with no intervening tick retires the pending scan and tentative site");
@@ -4693,9 +4686,8 @@ int main(int argc, char** argv)
             CHECK(delivery_exits == old_delivery_exits + 1 && pool_exits == old_pool_exits + 1,
                   "one accepted exit retires both squad paths exactly once before the next tick");
             CHECK(pool_entries == old_pool_entries + 1, "one host re-entry accepts early squad observations");
-            CHECK(g_pending_laat_count==1 && g_pending_laat_spawns[0].resource==HEAVY_LAAT_RES_MOD1401 &&
-                  !HeavyLaatAnyFlagRestorePending(),
-                  "W02: no-tick re-entry preserves reused ID for the new transport and retires old restoration");
+            CHECK(g_pending_laat_count==1 && g_pending_laat_spawns[0].resource==HEAVY_LAAT_RES_MOD1401,
+                  "W02: no-tick re-entry preserves reused ID for the new transport");
             CHECK(g_inflight_shuttles[0].remaining_troops==6 && g_inflight_last_living==1 &&
                   g_recent_seaf_count==1 && g_seaf_cull_urgent,
                   "duplicate exit, fresh entry and stale exit preserve early incoming evidence");
@@ -5842,9 +5834,8 @@ int main(int argc, char** argv)
                           "outside mission every peer clears warm state without loading packages");
                     if (role == HF_SESSION_JOINER) HeavyLaatNotifySpawn(shuttle_eid, sres);
                     for (int i = 0; i < 6; ++i) HeavyLaatCombatTick(fake_mod, .01f, HF_STATE_MISSION);
-                    CHECK(first == 1 && second == 4 && green == (mode == CD_MODE_EMPIRE) &&
-                          g_laat_pkgs_warmed == (mode == CD_MODE_EMPIRE ? 7 : 3),
-                          "host and joiner warm SAI in every mode, green only in Empire, and poll only pending loads");
+                    CHECK(first == 1 && second == 4 && green == 1 && g_laat_pkgs_warmed == 7,
+                          "host and joiner warm SAI, thruster and green bolt packages in every mode and poll only pending loads");
                     if (role == HF_SESSION_JOINER)
                         CHECK(!g_pending_laat_count && g_tracked_laats[0].state == HEAVY_LAAT_SLOT_FREE &&
                               !g_laat_scan_accum_s && crash_table_empty() && !g_mock_projectile_count,
@@ -5886,13 +5877,8 @@ int main(int argc, char** argv)
         CHECK(g_laat_rng == 1u &&
               (g_bhv_flags_vals[0] & HEAVY_LAAT_UNTARGETED_BIT) != 0ULL,
               "LAAT retains native approach protection and no preassigned fate");
-        // Exercise the legacy restoration ledger independently of enrollment.
-        HeavyLaatClearUntargetedFlag(g_fake_game, g_tracked_laats[0]);
         CHECK(g_tracked_laats[0].state == HEAVY_LAAT_SLOT_AIRBORNE && g_tracked_laats[0].entity == shuttle_eid,
               "Stratagem-116 SEAF LAAT enrolled as airborne");
-        CHECK((g_bhv_flags_vals[0] & HEAVY_LAAT_UNTARGETED_BIT) == 0ULL &&
-              (g_bhv_flags_vals[0] & 0x77ULL) == 0x77ULL,
-              "isolated flag edit saves only bit 35 and preserves the unrelated bits");
 
         for (unsigned step = 0u; step < 19u; ++step) {
             Tick(fake_mod, 0.05f, NULL);
@@ -5981,6 +5967,37 @@ int main(int argc, char** argv)
                   "failed game-thread position write vetoes source, waypoint and MarkReplicated");
             CHECK(g_tracked_laats[0].state == HEAVY_LAAT_SLOT_FREE && crash_table_empty(),
                   "failed position write retires the uncommitted pose");
+        }
+
+        {
+            g_tracked_laats[0] = launch;
+            HeavyLaatPublishCrashTable(g_fake_game, 1);
+            float source[3], wp[3];
+            memcpy(source, g_transform_sources + 2u * 0x2Cu, sizeof source);
+            memcpy(wp, g_bhv_rows + 0x1C4u, sizeof wp);
+            const auto write = api.write;
+            static unsigned pos_writes, src_writes;
+            pos_writes = src_writes = 0;
+            api.write = [](uintptr_t at, const void* in, size_t size) {
+                if (at == (uintptr_t)g_transform_rows + 2u * 0xA4u) {
+                    ++pos_writes;
+                    const int rc = mock_write(at, in, size);
+                    g_mock_role = HF_SESSION_JOINER;
+                    return rc;
+                }
+                if (at == (uintptr_t)g_transform_sources + 2u * 0x2Cu) ++src_writes;
+                return mock_write(at, in, size);
+            };
+            const unsigned reps = s_rep_calls, waypoints = g_waypoint_writes, faces = s_face_calls;
+            HeavyLaatCombatTick(fake_mod, .016f, HF_STATE_MISSION);
+            api.write = write;
+            CHECK(pos_writes == 1u && src_writes == 0u &&
+                  !memcmp(source, g_transform_sources + 2u * 0x2Cu, sizeof source) &&
+                  !memcmp(wp, g_bhv_rows + 0x1C4u, sizeof wp) &&
+                  waypoints == g_waypoint_writes && reps == s_rep_calls && faces == s_face_calls &&
+                  crash_table_empty() && !query(shuttle_eid, nullptr, nullptr, nullptr),
+                  "host demotion during position write vetoes source, waypoint, MarkReplicated and facing and withdraws publication");
+            g_mock_role = HF_SESSION_SOLO;
         }
 
         for (int fault = 1; fault <= 4; ++fault) {
@@ -6422,39 +6439,16 @@ int main(int argc, char** argv)
         CHECK(g_inflight_shuttles[0].bound_entity == reloc_shuttle && g_inflight_shuttles[0].remaining_troops == 6,
               "Stratagem-116 reservation binds specifically to enrolled Stratagem-116 shuttle");
 
-        HeavyLaatClearUntargetedFlag(g_fake_game, g_tracked_laats[0]); /* Explicitly exercise restore ledger. */
-        /* Relocate reloc_shuttle's BHV_FLAGS entry from row 3 -> row 9 (put unrelated 0xABCDULL in old row 3),
-         * AND fail BHV_FLAGS write across DEPARTING transition AND HOST->JOINER demotion to prove retention! */
-        g_bhv_flags_vals[9] = g_bhv_flags_vals[3];
-        g_bhv_flags_vals[3] = 0xABCDULL;
-        mock_map_put(g_bhv_flags_buckets, 256u, reloc_shuttle, 9u);
-
         int32_t released_stg = 8;
         memcpy(g_bhv_rows + 2u * 0x1F8u + 0x08u, &released_stg, 4u);
-        g_mock_fail_bhv_flags_write = 1;
         Tick(fake_mod, 0.05f, NULL);
         CHECK(g_tracked_laats[0].state == HEAVY_LAAT_SLOT_DEPARTING &&
-              g_tracked_laats[0].untargeted_cleared == 1 &&
-              HeavyLaatAnyFlagRestorePending() == 1 &&
-              (g_bhv_flags_vals[9] & HEAVY_LAAT_UNTARGETED_BIT) == 0ULL,
-              "failed BHV_FLAGS restore on touchdown retains untargeted_cleared=1 and pending restore entry");
+              (g_bhv_flags_vals[3] & HEAVY_LAAT_UNTARGETED_BIT) != 0ULL,
+              "touchdown transitions to DEPARTING while preserving native targeting protection bit 35");
 
-        /* Demote HOST -> JOINER while write still fails: HeavyLaatResetAll clears tracked slots yet retains pending flag restore! */
+        /* Demote HOST -> JOINER then re-enter mission host and re-enroll departing reloc_shuttle */
         g_mock_role = HF_SESSION_JOINER;
         Tick(fake_mod, 0.05f, NULL);
-        CHECK(HeavyLaatAnyFlagRestorePending() == 1 &&
-              (g_bhv_flags_vals[9] & HEAVY_LAAT_UNTARGETED_BIT) == 0ULL,
-              "pending BHV_FLAGS restore survives HOST->JOINER ResetAll when write transiently fails");
-
-        /* Recover BHV_FLAGS write on next inactive tick -> restores relocated row 9 and clears pending state! */
-        g_mock_fail_bhv_flags_write = 0;
-        Tick(fake_mod, 0.05f, NULL);
-        CHECK(g_bhv_flags_vals[3] == 0xABCDULL &&
-              (g_bhv_flags_vals[9] & HEAVY_LAAT_UNTARGETED_BIT) != 0ULL &&
-              HeavyLaatAnyFlagRestorePending() == 0,
-              "HeavyLaatRestoreUntargetedFlag retries and restores relocated BHV_FLAGS row 9 without corrupting old row 3");
-
-        /* Re-enter mission host and re-enroll departing reloc_shuttle */
         g_mock_role = HF_SESSION_SOLO;
         g_test_now_ms_override = 595500ULL;
         Tick(fake_mod, 0.35f, NULL);
@@ -6662,60 +6656,6 @@ int main(int argc, char** argv)
               g_inflight_shuttles[0].remaining_troops == 0,
               "after motion+parent read recovery, absent-RideManager passenger is removed BEFORE hull and bound reservation clears");
 
-        /* 6. Restore-ledger exhaustion safety (#119 #2):
-         *    - When all g_laat_flag_restores slots are full, HeavyLaatClearUntargetedFlag refuses to clear bit 35!
-         *    - HeavyLaatRestoreUntargetedFlag when ledger is full never clears slot.untargeted_cleared on failed write,
-         *      and restores bit 35 directly once write succeeds! */
-        {
-            const uint32_t full_eid = 0xE699u;
-            uint64_t sres = HEAVY_LAAT_RES_STRAT116;
-            uint8_t* df = g_factory_obj + 0xF32F18u + 23u * 24u;
-            memcpy(df + 0u, &sres, 8u);
-            memcpy(df + 8u, &full_eid, 4u);
-            df[20u] = 1u;
-            mock_map_put(g_bhv_buckets, 256u, full_eid, 6u);
-            int32_t bid = 667, bstg = 2;
-            memcpy(g_bhv_rows + 6u * 0x1F8u + 0x00u, &bid, 4u);
-            memcpy(g_bhv_rows + 6u * 0x1F8u + 0x08u, &bstg, 4u);
-            mock_map_put(g_bhv_flags_buckets, 256u, full_eid, 10u);
-            g_bhv_flags_vals[10] = HEAVY_LAAT_UNTARGETED_BIT | 0x99ULL;
-
-            for (unsigned fi = 0u; fi < sizeof(g_laat_flag_restores) / sizeof(g_laat_flag_restores[0]); ++fi) {
-                g_laat_flag_restores[fi].active = 1;
-                g_laat_flag_restores[fi].entity = 0xF000u + fi;
-                g_laat_flag_restores[fi].resource = HEAVY_LAAT_RES_STRAT116;
-                g_laat_flag_restores[fi].orig_bit = HEAVY_LAAT_UNTARGETED_BIT;
-            }
-            CHECK(HeavyRecordPendingFlagRestore(full_eid, sres, HEAVY_LAAT_UNTARGETED_BIT) == 0,
-                  "HeavyRecordPendingFlagRestore returns 0 when restore ledger is full");
-
-            HeavyTrackedLaat dummy_slot{};
-            dummy_slot.state = HEAVY_LAAT_SLOT_AIRBORNE;
-            dummy_slot.entity = full_eid;
-            dummy_slot.resource = sres;
-            HeavyLaatClearUntargetedFlag(g_fake_game, dummy_slot);
-            CHECK(dummy_slot.untargeted_cleared == 0 &&
-                  (g_bhv_flags_vals[10] & HEAVY_LAAT_UNTARGETED_BIT) != 0ULL,
-                  "HeavyLaatClearUntargetedFlag refuses to clear bit 35 when restore ledger is full");
-
-            /* Force cleared state while ledger remains full: failed write must return 0 & retain untargeted_cleared=1! */
-            g_bhv_flags_vals[10] = 0x99ULL;
-            dummy_slot.untargeted_cleared = 1;
-            dummy_slot.orig_bhv_flags = HEAVY_LAAT_UNTARGETED_BIT | 0x99ULL;
-            g_mock_fail_bhv_flags_write = 1;
-            CHECK(HeavyLaatRestoreUntargetedFlag(g_fake_game, dummy_slot) == 0 &&
-                  dummy_slot.untargeted_cleared == 1,
-                  "HeavyLaatRestoreUntargetedFlag retains untargeted_cleared=1 when ledger is full and write fails");
-            g_mock_fail_bhv_flags_write = 0;
-            CHECK(HeavyLaatRestoreUntargetedFlag(g_fake_game, dummy_slot) == 1 &&
-                  dummy_slot.untargeted_cleared == 0 &&
-                  (g_bhv_flags_vals[10] & HEAVY_LAAT_UNTARGETED_BIT) != 0ULL,
-                  "HeavyLaatRestoreUntargetedFlag directly verifies and restores bit 35 even when ledger is full");
-
-            memset(g_laat_flag_restores, 0, sizeof g_laat_flag_restores);
-            memset(df, 0, 24u);
-        }
-
         g_test_remove_entity_override = NULL;
     }
 
@@ -6826,14 +6766,12 @@ int main(int argc, char** argv)
                     CHECK(HeavyLaatEnrollEntity(g_fake_game, probe_eid, sres, 15.f, 0, 0, 0, 0) == 1 &&
                           g_tracked_laats[0].state == (released ? HEAVY_LAAT_SLOT_DEPARTING : HEAVY_LAAT_SLOT_AIRBORNE),
                           "enrollment follows native flight stage");
-                    CHECK(g_laat_rng == n && g_bhv_flags_vals[11] == (HEAVY_LAAT_UNTARGETED_BIT | 0x11ULL) &&
-                          !g_tracked_laats[0].untargeted_cleared && !HeavyLaatAnyFlagRestorePending(),
+                    CHECK(g_laat_rng == n && g_bhv_flags_vals[11] == (HEAVY_LAAT_UNTARGETED_BIT | 0x11ULL),
                           "neither approach nor takeoff rolls a loss or exposes the hull to enemy AI");
                 }
             }
             memset(dp, 0, 24u);
             memset(g_tracked_laats, 0, sizeof g_tracked_laats);
-            memset(g_laat_flag_restores, 0, sizeof g_laat_flag_restores);
         }
 
         /* 2. Full ramp, safe climb and real takeoff hit. */
@@ -6951,8 +6889,7 @@ int main(int argc, char** argv)
             memcpy(&clamped_hp, g_health_rows + 31u * 0x1B8u + 0x14u, 4u);
             printf("W02 unreadable departure: crashing=%d hp=%d removed=%u\n",
                    g_tracked_laats[0].state == HEAVY_LAAT_SLOT_CRASHING, clamped_hp, s_d_removed);
-            CHECK(g_tracked_laats[0].state == HEAVY_LAAT_SLOT_DEPARTING &&
-                  !g_tracked_laats[0].untargeted_cleared && !s_d_removed &&
+            CHECK(g_tracked_laats[0].state == HEAVY_LAAT_SLOT_DEPARTING && !s_d_removed &&
                   g_mock_projectile_count == shots_before && clamped_hp == near_dead_hp,
                   "W02: persistent passenger/ride uncertainty defers departure loss without extending HP grace");
             const HeavyTrackedLaat waiting = g_tracked_laats[0];

@@ -8,9 +8,9 @@
       "Name": "Clonedivers Clean Exit",
       "Version": "0.3.6",
       "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r29/clean-exit-0.3.6.zip",
-      "Bytes": 36469,
-      "Sha256": "dc2d1a560c19bc408fde2e69be4d306f88ce6e092a70bbd9f046f58dc082bc6a",
-      "ContentHash": "304608e12e727e5b7470360cd8578ddb8ee3d1cb1b93f1b594b44d8d6e6e24d6",
+      "Bytes": 36491,
+      "Sha256": "0d9a3a09451d1f063fff838aacd9fc9c337d96158b9b9c37c7c96ec46c25190d",
+      "ContentHash": "4c59e7240fed0c6bc02660a36e561a863f83ebca51b08c9386572997c111966c",
       "Source": "Guard Stingray SceneGraph out-of-range parent indices against crash faults and wake renderer teardown waits (0.3.6, gameplay false, per-player)",
       "Optional": true
     },
@@ -63,9 +63,9 @@
       "Name": "Empire & Clone Camera Pullback",
       "Version": "0.1.14",
       "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r29/empire-camera-pullback-0.1.14.zip",
-      "Bytes": 54467,
-      "Sha256": "93e7b7ee2955316fd2c18f406f30c8fc9cd2245aa50f41a69309960fc1b95a29",
-      "ContentHash": "0c34e608606943a2788d3e527a2cf6c35f7a543b6d15f399434a19fe46e82514",
+      "Bytes": 54596,
+      "Sha256": "ee8f75076cb94d53a1afdec5f2ff42b4400b720794ab4aee7c88284f1b695061",
+      "ContentHash": "b23fcba0e0b39a31b3fce37699528b7227503629fba5d98bdad1248d8c589e9b",
       "Source": "Converge Clonedivers AT-TE weapon aim, lock Lambda cruise wings, start landing fold earlier and drive shootdown dives (0.1.14, gameplay false, per-player)",
       "Optional": true
     },
@@ -158,9 +158,9 @@
       "Name": "Heavy SEAF Presence Everywhere",
       "Version": "1.2.0-clonedivers.44",
       "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r29/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.44.zip",
-      "Bytes": 223544,
-      "Sha256": "80f8051eca4e46e792f2bfe2fb9df3d3e72b8f1eda253d1c8810ee3fbfb4ff7f",
-      "ContentHash": "99759122c7c708bf219a7ae0e0289af2c7acd838748624d5752f32a94010327b",
+      "Bytes": 221997,
+      "Sha256": "56c0cf67a4d1b1e823e4b2ec6c504b5aec6f785afe0102ba0ece95b25c8320b0",
+      "ContentHash": "63f0c5c2e92e794a8ed953750adab2d7a4274a97b23970c1a570f89023410e11",
       "Source": "Eliminate backwards shuttle flight, vary shallow cross-map approaches and fire green Republic LAAT chin lasers (1.2.0-clonedivers.44, gameplay true)"
     },
     {
