@@ -14,7 +14,7 @@
 #include <string.h>
 
 #define MOD_ID "local.heavy-seaf-presence"
-#define MOD_NAME "Heavy SEAF Presence Everywhere"
+#define MOD_NAME "Allied Squad Presence"
 
 static const HfApi* g_hf;
 static HfMod* g_self;
@@ -486,14 +486,14 @@ static int Register(const umm_api* api)
     const umm_value* set_fn;
     const umm_value* on_change;
     static const char* ids[6] = { "constant_drops", "support_squads", "tank_hunters", "interval_seconds", "squads_per_wave", "smarter_seaf" };
-    static const char* labels[6] = { "CONSTANT DROPS", "CUSTOM SEAF SQUADS IN WAVES", "TANK HUNTER SQUADS GO FOR HEAVIES", "SECONDS BETWEEN WAVES", "SQUADS PER WAVE", "SMARTER SEAF" };
+    static const char* labels[6] = { "CONSTANT DROPS", "CUSTOM SQUADS IN WAVES", "TANK HUNTERS TARGET HEAVIES", "SECONDS BETWEEN WAVES", "SQUADS PER WAVE", "SMARTER ALLIES" };
     static const char* descriptions[6] = {
-        "Automatic SEAF waves start after landing grace and follow the host interval and troop limit. With this off by default, patrols and SEAF Reinforcement remain available.",
-        "On: waves select from bundled Patrol, Stealth, Riot Control and Tank Hunter squads. Off: waves use the game's regular SEAF squad.",
-        "Prioritize heavy armor for Tank Hunter squads even with Smarter SEAF off.",
-        "Time between automatic waves, 10 to 900 seconds. A new value applies from the next wave; no restart. Constant drops off makes this moot.",
-        "Squads in each automatic wave, 1 to 6. Each squad is a full Pelican landing, so fewer squads per wave means shorter hitches.",
-        "Host or solo. Check friendly lines of fire and prefer visible, vulnerable and pinged targets."
+        "Send Republic, Imperial or SEAF reinforcements automatically after landing. The host sets the interval and troop limit. Patrols and manual call-ins still work when off.",
+        "Use the bundled Patrol, Stealth, Riot Control and Tank Hunter squads for automatic waves. Turn off to use the regular drop roster.",
+        "Tank Hunter squads prioritize heavy armor even when Smarter Allies is off.",
+        "Set the time between automatic waves. Changes apply from the next wave.",
+        "Set how many squads land in each automatic wave. Each squad arrives in its own shuttle.",
+        "In solo play or as host, have allies check their line of fire and favor visible, vulnerable or pinged targets."
     };
     static const int defaults[6] = { 0, 0, 0, 120, 1, 1 };
     static int row_ready[6];
@@ -797,11 +797,14 @@ int OptionsEffectiveSupportSquads(int live_diff)
     return sup;
 }
 
-int OptionsEmpire(void)
+static CdActiveMode ActivePackMode()
 {
     // A selected pack wins over an old launcher preference.
-    return (g_pack_mode == CD_MODE_AUTO ? g_last_host_opts.active_mode : g_pack_mode) == CD_MODE_EMPIRE;
+    return g_pack_mode == CD_MODE_AUTO ? g_last_host_opts.active_mode : g_pack_mode;
 }
+
+int OptionsEmpire(void) { return ActivePackMode() == CD_MODE_EMPIRE; }
+bool OptionsClones(void) { return ActivePackMode() == CD_MODE_CLONES; }
 
 int OptionsForgiveness(int live_diff)
 {

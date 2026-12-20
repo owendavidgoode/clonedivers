@@ -18,13 +18,13 @@ int main(void){
  c=diagnostic_reset(&d);
  ca_republic_bolt.type=352;
  api.load_package=ship_load;
- ship_package_state=HF_PACKAGE_LOADING;
- CHECK(CaProjectile(&c,eid,1,352,p,dir)==HF_ACT_WAITING && loads==2 && !projectiles);
+ package_state=HF_PACKAGE_LOADING;
+ CHECK(CaProjectile(&c,eid,1,352,p,dir)==HF_ACT_WAITING && loads==1 && !projectiles);
  CHECK(!strcmp(d.stage,"payload_package_waiting") && !strcmp(d.phase,"payload_ready"));
- ship_package_state=0;
- CHECK(!CaProjectile(&c,eid,1,352,p,dir) && loads==4 && !projectiles);
+ package_state=0;
+ CHECK(!CaProjectile(&c,eid,1,352,p,dir) && loads==2 && !projectiles);
  CHECK(!strcmp(d.stage,"payload_package_refused") && d.creditor_observation==1);
- ship_package_state=HF_PACKAGE_RESIDENT;
+ package_state=HF_PACKAGE_RESIDENT;
  mutate_lookup=1;
  CHECK(!CaProjectile(&c,eid,1,352,p,dir) && !projectiles && !legacy_calls);
  CHECK(!strcmp(d.stage,"source_native_creditor") && !strcmp(d.phase,"final_emitter"));

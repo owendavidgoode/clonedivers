@@ -277,8 +277,9 @@ static int WakeStalledWorkers(void *shed, uint32_t cap, int shutdown_poll)
 /* +5B546B passes SceneGraph + 0x10. Only this prefix belongs to the
  * transform ABI. The linked poses belong to another graph whose count
  * is NOT copied by +4E9FF0 or the inlined link at +1AF3E3. */
-#define SCENE_NODE_LIMIT 4096u
-#define SCENE_MATRIX_BYTES 64u
+#define SCENE_NODE_LIMIT        4096u
+#define SCENE_MATRIX_BYTES      64u
+#define SCENE_MAX_ANCESTRY_HOPS 128u
 typedef struct SceneEntry { uint16_t type, parent; } SceneEntry;
 typedef struct SceneGraphCore {
     uint32_t count, pad;
@@ -347,175 +348,286 @@ static int IsReadableSpan(uintptr_t start, size_t bytes)
     return 1;
 }
 
-/* When sg is a Unit's inline SceneGraph (Unit + 0x70, vtable +0x1676D80),
- * tighten the external node bound to the linked parent Unit's exact node count
- * (parent + 0x70) whenever parent->world (parent + 0x88) matches sg->linked. */
-static uint32_t ResolveExternalNodeLimit(const SceneGraphCore *sg)
+static int IsWritableSpan(uintptr_t start, size_t bytes)
 {
-    uint32_t limit = SCENE_NODE_LIMIT;
-    if (!exeBase || !sg || (uintptr_t)sg < 0x10000u + UNIT_INLINE_SG_OFFSET) return limit;
-    uintptr_t unit = (uintptr_t)sg - UNIT_INLINE_SG_OFFSET;
-    uintptr_t vtable = exeBase + UNIT_VTABLE_RVA;
-    if (!IsReadableSpan(unit, UNIT_PARENT_OFFSET + sizeof(uintptr_t)) ||
-        *(const uintptr_t *)unit != vtable) return limit;
-    uintptr_t parent = *(const uintptr_t *)(unit + UNIT_PARENT_OFFSET);
-    if (!IsReadableSpan(parent, UNIT_WORLD_OFFSET + sizeof(uintptr_t)) ||
-        *(const uintptr_t *)parent != vtable ||
-        *(const uintptr_t *)(parent + UNIT_WORLD_OFFSET) != sg->linked) return limit;
-    uint32_t parent_nodes = *(const uint32_t *)(parent + UNIT_INLINE_SG_OFFSET);
-    return parent_nodes < limit ? parent_nodes : limit;
+    if (start < 0x10000u || !bytes || bytes > UINTPTR_MAX - start) return 0;
+    uintptr_t end = start + bytes;
+    while (start < end) {
+        MEMORY_BASIC_INFORMATION mbi;
+        if (VirtualQuery((const void*)start, &mbi, sizeof(mbi)) != sizeof(mbi) ||
+            mbi.State != MEM_COMMIT || (mbi.Protect & PAGE_GUARD) ||
+            !(mbi.Protect & (PAGE_READWRITE | PAGE_WRITECOPY |
+                             PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) return 0;
+        uintptr_t next = (uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+        if (next <= start) return 0;
+        start = next;
+    }
+    return 1;
 }
 
-/* Every cycle contains a self or forward edge. Descending edges re-enter
- * the detour at +5B36AB. Walk only an unusual forward edge, without recursion. */
-static int SceneForwardChainSafe(const SceneGraphCore *sg, uint32_t node, uint32_t parent)
+/* Require a verified inline Unit + matching parent Unit (vtable +0x1676D80,
+ * parent->world == linked) for indexed external access (parent_index > 0).
+ * If core_addr is a confirmed inline Unit whose parent is null/unreadable or
+ * mismatched, return 0u to detach locally rather than reading stale matrices.
+ * For standalone non-Unit graphs where external array size cannot be proven,
+ * allow only root matrix 0 (1u) when readable, else 0u. */
+static uint32_t ResolveExternalNodeLimit(const void *core_addr, uintptr_t linked)
 {
-    for (unsigned hops = 0; hops < 32; ++hops) {
-        if (parent >= sg->count || parent == node) return 0;
-        SceneEntry entry = sg->topology[parent];
+    if (exeBase && core_addr && (uintptr_t)core_addr >= 0x10000u + UNIT_INLINE_SG_OFFSET) {
+        uintptr_t unit = (uintptr_t)core_addr - UNIT_INLINE_SG_OFFSET;
+        uintptr_t vtable = exeBase + UNIT_VTABLE_RVA;
+        if (IsReadableSpan(unit, UNIT_PARENT_OFFSET + sizeof(uintptr_t)) &&
+            *(const uintptr_t *)unit == vtable) {
+            uintptr_t parent = *(const uintptr_t *)(unit + UNIT_PARENT_OFFSET);
+            if (!linked || !IsReadableSpan(parent, UNIT_WORLD_OFFSET + sizeof(uintptr_t)) ||
+                *(const uintptr_t *)parent != vtable ||
+                *(const uintptr_t *)(parent + UNIT_WORLD_OFFSET) != linked) return 0u;
+            uint32_t parent_nodes = *(const uint32_t *)(parent + UNIT_INLINE_SG_OFFSET);
+            return (parent_nodes > 0u && parent_nodes <= SCENE_NODE_LIMIT) ? parent_nodes : 0u;
+        }
+    }
+    return IsReadableSpan(linked, SCENE_MATRIX_BYTES) ? 1u : 0u;
+}
+
+/* Walk an internal type==1 chain for up to max_hops edges, rejecting OOB
+ * indices, cycles (via tortoise-hare + start revisit), >max_hops chains,
+ * and unknown terminal types. O(1) stack space. */
+static int SceneInternalChainSafe(const SceneEntry *topo, uint32_t count, uint32_t start,
+                                  uint32_t first_parent, unsigned max_hops)
+{
+    if (!max_hops || first_parent >= count || first_parent == start) return 0;
+    uint32_t cur = first_parent;
+    int advance_slow = 0;
+    uint32_t slow = start;
+    for (unsigned hops = 1; hops <= max_hops; ++hops) {
+        if (cur >= count || cur == start) return 0;
+        SceneEntry entry = topo[cur];
         if (entry.type != 1) return entry.type <= 2;
-        parent = entry.parent;
+        if (hops == max_hops || entry.parent >= count || entry.parent == cur) return 0;
+        cur = entry.parent;
+        if (advance_slow) {
+            SceneEntry se = topo[slow];
+            if (se.type == 1 && se.parent < count) slow = se.parent;
+        }
+        advance_slow = !advance_slow;
+        if (cur == slow) return 0;
     }
     return 0;
 }
 
-static __declspec(noinline) float *RepairSceneLink(float *out, const SceneGraphCore *sg, uint32_t node,
-                                                   const int32_t *remap, const void *blend, SceneEntry entry)
-{
-    SceneEntry fixed = {0, 0};
-    enum SceneRepair action = entry.type == 1 ? SCENE_INTERNAL : SCENE_UNKNOWN;
-    if (entry.type == 2) {
-        DWORD error = GetLastError();
-        uint32_t limit = ResolveExternalNodeLimit(sg);
-        /* Check the contiguous array through the last byte of the selected
-         * matrix, including its root. Never cache a mapping across relinks. */
-        if (entry.parent < limit &&
-            IsReadableSpan(sg->linked, (entry.parent + 1u) * SCENE_MATRIX_BYTES)) {
-            SetLastError(error);
-            return g_orig_scene_transform(out, sg, node, remap, blend);
-        }
-        if (limit > 0u && IsReadableSpan(sg->linked, SCENE_MATRIX_BYTES)) fixed.type = 2;
-        SetLastError(error);
-        action = fixed.type ? SCENE_EXTERNAL : SCENE_DETACH;
-    }
-    NoteSceneRepair(node, entry.parent, action);
-    /* +5B3269 and +5B32C9 read only this entry. Types 0 and 2 never
-     * recurse. Copy only the pinned prefix, not adjacent engine storage. */
-    _Alignas(16) uint8_t local_sg[0x60] = {0};
-    uintptr_t biased = (uintptr_t)&fixed - (uintptr_t)node * sizeof(fixed);
-    memcpy(local_sg, sg, sizeof(*sg));
-    memcpy(local_sg + offsetof(SceneGraphCore, topology), &biased, sizeof(biased));
-    return g_orig_scene_transform(out, local_sg, node, remap, blend);
-}
+typedef struct SceneNodeScratch {
+    _Alignas(16) uint8_t local_sg[0x60];
+    SceneEntry topo[SCENE_NODE_LIMIT];
+    uint32_t count;
+    int busy;
+} SceneNodeScratch;
+
+static _Thread_local SceneNodeScratch g_tls_node_scratch;
+static _Thread_local SceneEntry g_tls_batch_topo[SCENE_NODE_LIMIT];
+static _Thread_local int g_tls_batch_busy;
 
 static float *__fastcall Detour_SceneGraph_TransformNode(float *out, const void *core, uint32_t node,
                                                           const int32_t *remap, const void *blend)
 {
-    const SceneGraphCore *sg = core;
-    if (!out || !sg || !remap || !sg->count || sg->count > SCENE_NODE_LIMIT ||
-        node >= sg->count || !sg->local || !sg->topology ||
-        (!blend && remap[node] != 0 && remap[node] != -1)) {
-        static const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
-        if (out) memcpy(out, identity, sizeof(identity));
+    /* Fast O(1) pass-through for native recursion (+5B36AB) on our private validated snapshot. */
+    if (g_tls_node_scratch.busy && core == (const void *)g_tls_node_scratch.local_sg) {
+        if (!out || node >= g_tls_node_scratch.count) return out;
+        return g_orig_scene_transform(out, core, node, remap, blend);
+    }
+
+    DWORD error = GetLastError();
+    if (!out || !IsWritableSpan((uintptr_t)out, SCENE_MATRIX_BYTES)) {
+        SetLastError(error);
         NoteSceneRepair(node, 0, SCENE_IDENTITY);
         return out;
     }
-    SceneEntry entry = sg->topology[node];
-    if (entry.type == 0 || (entry.type == 1 &&
-        (entry.parent < node || (entry.parent > node && SceneForwardChainSafe(sg, node, entry.parent)))))
-        return g_orig_scene_transform(out, sg, node, remap, blend);
-    return RepairSceneLink(out, sg, node, remap, blend, entry);
+    if (!core || !remap || !IsReadableSpan((uintptr_t)core, sizeof(SceneGraphCore))) {
+        static const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+        memcpy(out, identity, sizeof(identity));
+        SetLastError(error);
+        NoteSceneRepair(node, 0, SCENE_IDENTITY);
+        return out;
+    }
+
+    SceneGraphCore snap;
+    memcpy(&snap, core, sizeof(snap));
+    uint32_t count = snap.count;
+    if (!count || count > SCENE_NODE_LIMIT || node >= count || !snap.local || !snap.topology ||
+        !IsReadableSpan((uintptr_t)snap.topology, (size_t)count * sizeof(SceneEntry)) ||
+        !IsReadableSpan((uintptr_t)remap, (size_t)count * sizeof(int32_t)) ||
+        !IsReadableSpan(snap.local, (size_t)count * SCENE_MATRIX_BYTES) ||
+        (!blend && remap[node] != 0 && remap[node] != -1)) {
+        static const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+        memcpy(out, identity, sizeof(identity));
+        SetLastError(error);
+        NoteSceneRepair(node, 0, SCENE_IDENTITY);
+        return out;
+    }
+
+    SceneNodeScratch *scratch = NULL;
+    int heap_owned = 0;
+    if (!g_tls_node_scratch.busy) {
+        scratch = &g_tls_node_scratch;
+        scratch->busy = 1;
+    } else {
+        scratch = (SceneNodeScratch *)HeapAlloc(GetProcessHeap(), 0, sizeof(SceneNodeScratch));
+        if (!scratch) {
+            static const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+            memcpy(out, identity, sizeof(identity));
+            SetLastError(error);
+            NoteSceneRepair(node, 0, SCENE_IDENTITY);
+            return out;
+        }
+        scratch->busy = 1;
+        heap_owned = 1;
+    }
+
+    /* Snapshot the topology once so concurrent worker mutations cannot invalidate
+     * our bounds/depth/cycle proof before native recursion finishes. */
+    memcpy(scratch->topo, snap.topology, (size_t)count * sizeof(SceneEntry));
+    scratch->count = count;
+
+    uint32_t cur = node;
+    for (unsigned hops = 0; hops <= SCENE_MAX_ANCESTRY_HOPS; ++hops) {
+        SceneEntry e = scratch->topo[cur];
+        if (e.type == 0) {
+            break;
+        } else if (e.type == 2) {
+            uint32_t limit = ResolveExternalNodeLimit(core, snap.linked);
+            if (e.parent < limit &&
+                IsReadableSpan(snap.linked, (e.parent + 1u) * SCENE_MATRIX_BYTES)) {
+                break;
+            }
+            int root_ok = limit > 0u && IsReadableSpan(snap.linked, SCENE_MATRIX_BYTES);
+            scratch->topo[cur] = (SceneEntry){root_ok ? 2u : 0u, 0u};
+            NoteSceneRepair(cur, e.parent, root_ok ? SCENE_EXTERNAL : SCENE_DETACH);
+            break;
+        } else if (e.type == 1) {
+            unsigned rem = SCENE_MAX_ANCESTRY_HOPS - hops;
+            if (!rem || e.parent >= count || e.parent == cur ||
+                (e.parent > cur && !SceneInternalChainSafe(scratch->topo, count, cur, e.parent, rem))) {
+                scratch->topo[cur] = (SceneEntry){0u, 0u};
+                NoteSceneRepair(cur, e.parent, SCENE_INTERNAL);
+                break;
+            }
+            cur = e.parent;
+        } else {
+            scratch->topo[cur] = (SceneEntry){0u, 0u};
+            NoteSceneRepair(cur, e.parent, SCENE_UNKNOWN);
+            break;
+        }
+    }
+
+    memset(scratch->local_sg, 0, sizeof(scratch->local_sg));
+    snap.topology = scratch->topo;
+    memcpy(scratch->local_sg, &snap, sizeof(snap));
+    SetLastError(error);
+    float *res = g_orig_scene_transform(out, scratch->local_sg, node, remap, blend);
+    DWORD post_err = GetLastError();
+    if (heap_owned) HeapFree(GetProcessHeap(), 0, scratch);
+    else scratch->busy = 0;
+    SetLastError(post_err);
+    return res;
 }
 
 /* Companion batch evaluator (+596F80 -> +5970C8..+5970F6): receives topology
- * explicitly in R8 and updates worlds[0..count-1] in one forward pass without
- * bounds-checking type==2 external indices against sg->linked. */
-static __declspec(noinline) void RepairSceneBatch(void *core, const void *locals, const SceneEntry *topo,
-                                                  float *worlds, void *listener)
+ * explicitly in R8. Snapshot count & topology once into reentrancy-safe scratch,
+ * enforce topological evaluation order (parent < i), <=128-hop depth, and
+ * verified external bounds, and delegate the private topology buffer. */
+static void __fastcall Detour_SceneGraph_TransformBatch(void *core, const void *locals, const SceneEntry *topo,
+                                                        float *worlds, void *listener)
 {
-    const SceneGraphCore *sg = core;
-    uint32_t count = sg->count;
     DWORD error = GetLastError();
-    uint32_t limit = ResolveExternalNodeLimit(sg);
-    int root_ok = limit > 0u && IsReadableSpan(sg->linked, SCENE_MATRIX_BYTES);
-    SceneEntry safe_topo[SCENE_NODE_LIMIT];
+    if (!core || !IsReadableSpan((uintptr_t)core, sizeof(SceneGraphCore))) {
+        SetLastError(error);
+        NoteSceneRepair(0, 0, SCENE_IDENTITY);
+        return;
+    }
+    SceneGraphCore snap;
+    memcpy(&snap, core, sizeof(snap));
+    uint32_t count = snap.count;
+    if (!count) {
+        SetLastError(error);
+        g_orig_scene_batch(core, locals, topo, worlds, listener);
+        return;
+    }
+    if (count > SCENE_NODE_LIMIT || !locals || !topo || !worlds ||
+        !IsWritableSpan((uintptr_t)worlds, (size_t)count * SCENE_MATRIX_BYTES) ||
+        !IsReadableSpan((uintptr_t)topo, (size_t)count * sizeof(SceneEntry)) ||
+        !IsReadableSpan((uintptr_t)locals, (size_t)count * SCENE_MATRIX_BYTES)) {
+        if (worlds && count <= SCENE_NODE_LIMIT &&
+            IsWritableSpan((uintptr_t)worlds, (size_t)count * SCENE_MATRIX_BYTES)) {
+            static const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+            for (uint32_t i = 0; i < count; ++i)
+                memcpy(worlds + (size_t)i * 16u, identity, sizeof(identity));
+        }
+        SetLastError(error);
+        NoteSceneRepair(0, 0, SCENE_IDENTITY);
+        return;
+    }
+
+    SceneEntry *safe_topo = NULL;
+    int heap_owned = 0;
+    if (!g_tls_batch_busy) {
+        safe_topo = g_tls_batch_topo;
+        g_tls_batch_busy = 1;
+    } else {
+        safe_topo = (SceneEntry *)HeapAlloc(GetProcessHeap(), 0, SCENE_NODE_LIMIT * sizeof(SceneEntry));
+        if (!safe_topo) {
+            static const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+            for (uint32_t i = 0; i < count; ++i)
+                memcpy(worlds + (size_t)i * 16u, identity, sizeof(identity));
+            SetLastError(error);
+            NoteSceneRepair(0, 0, SCENE_IDENTITY);
+            return;
+        }
+        heap_owned = 1;
+    }
+
+    memcpy(safe_topo, topo, (size_t)count * sizeof(SceneEntry));
+    if (count < SCENE_NODE_LIMIT)
+        memset(safe_topo + count, 0, (size_t)(SCENE_NODE_LIMIT - count) * sizeof(SceneEntry));
+
+    int has_ext = 0;
     for (uint32_t i = 0; i < count; ++i) {
-        SceneEntry e = topo[i];
+        if (safe_topo[i].type == 2) { has_ext = 1; break; }
+    }
+    uint32_t limit = has_ext ? ResolveExternalNodeLimit(core, snap.linked) : 0u;
+    int root_ok = has_ext && limit > 0u && IsReadableSpan(snap.linked, SCENE_MATRIX_BYTES);
+    uint32_t verified_readable_ext = 0u;
+
+    for (uint32_t i = 0; i < count; ++i) {
+        SceneEntry e = safe_topo[i];
         if (e.type == 0) {
-            safe_topo[i] = e;
+            continue;
         } else if (e.type == 1) {
-            if (e.parent < count && e.parent != i) {
-                safe_topo[i] = e;
-            } else {
-                safe_topo[i] = (SceneEntry){0, 0};
+            if (e.parent >= i || !SceneInternalChainSafe(safe_topo, count, i, e.parent, SCENE_MAX_ANCESTRY_HOPS)) {
+                safe_topo[i] = (SceneEntry){0u, 0u};
                 NoteSceneRepair(i, e.parent, SCENE_INTERNAL);
             }
         } else if (e.type == 2) {
-            if (e.parent < limit && IsReadableSpan(sg->linked, (e.parent + 1u) * SCENE_MATRIX_BYTES)) {
-                safe_topo[i] = e;
+            uint32_t need = (uint32_t)e.parent + 1u;
+            int span_ok = (e.parent < limit) &&
+                          (need <= verified_readable_ext ||
+                           IsReadableSpan(snap.linked, (size_t)need * SCENE_MATRIX_BYTES));
+            if (span_ok) {
+                if (need > verified_readable_ext) verified_readable_ext = need;
             } else {
                 safe_topo[i] = (SceneEntry){root_ok ? 2u : 0u, 0u};
                 NoteSceneRepair(i, e.parent, root_ok ? SCENE_EXTERNAL : SCENE_DETACH);
             }
         } else {
-            safe_topo[i] = (SceneEntry){0, 0};
+            safe_topo[i] = (SceneEntry){0u, 0u};
             NoteSceneRepair(i, e.parent, SCENE_UNKNOWN);
         }
     }
+
     SetLastError(error);
     g_orig_scene_batch(core, locals, safe_topo, worlds, listener);
-}
-
-static void __fastcall Detour_SceneGraph_TransformBatch(void *core, const void *locals, const SceneEntry *topo,
-                                                        float *worlds, void *listener)
-{
-    const SceneGraphCore *sg = core;
-    if (!sg) {
-        NoteSceneRepair(0, 0, SCENE_IDENTITY);
-        return;
-    }
-    uint32_t count = sg->count;
-    if (!count) {
-        g_orig_scene_batch(core, locals, topo, worlds, listener);
-        return;
-    }
-    if (count > SCENE_NODE_LIMIT || !locals || !topo || !worlds) {
-        if (worlds && count <= SCENE_NODE_LIMIT) {
-            static const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
-            for (uint32_t i = 0; i < count; ++i)
-                memcpy(worlds + (size_t)i * 16u, identity, sizeof(identity));
-        }
-        NoteSceneRepair(0, 0, SCENE_IDENTITY);
-        return;
-    }
-    int has_ext = 0;
-    uint16_t max_ext = 0;
-    for (uint32_t i = 0; i < count; ++i) {
-        SceneEntry e = topo[i];
-        if (e.type == 1) {
-            if (e.parent >= count || e.parent == i) {
-                RepairSceneBatch(core, locals, topo, worlds, listener);
-                return;
-            }
-        } else if (e.type == 2) {
-            has_ext = 1;
-            if (e.parent > max_ext) max_ext = e.parent;
-        } else if (e.type != 0) {
-            RepairSceneBatch(core, locals, topo, worlds, listener);
-            return;
-        }
-    }
-    if (has_ext) {
-        DWORD error = GetLastError();
-        uint32_t limit = ResolveExternalNodeLimit(sg);
-        int ok = max_ext < limit && IsReadableSpan(sg->linked, (max_ext + 1u) * SCENE_MATRIX_BYTES);
-        SetLastError(error);
-        if (!ok) {
-            RepairSceneBatch(core, locals, topo, worlds, listener);
-            return;
-        }
-    }
-    g_orig_scene_batch(core, locals, topo, worlds, listener);
+    DWORD post_err = GetLastError();
+    if (heap_owned) HeapFree(GetProcessHeap(), 0, safe_topo);
+    else g_tls_batch_busy = 0;
+    SetLastError(post_err);
 }
 
 /* Bink calls SetInfo with either an allocation or the (NULL,0) direct
@@ -567,18 +679,22 @@ static WindowPumpFn g_orig_window_pump;
 static const void *g_wait_renderer; /* game thread only, borrowed during RenderWait */
 static _Atomic(void*) g_render_device; /* identity only, never dereferenced */
 static _Atomic ULONGLONG g_render_next;
-static atomic_uint g_render_wakes, g_render_idle_poll;
+static atomic_uint g_render_wakes, g_render_idle_poll, g_render_wait_gen;
 
 static uint8_t RenderWait(void *renderer, uint32_t ticket, uintptr_t caller)
 {
     uintptr_t site = caller - exeBase;
     int app = site == RENDER_APP_BEGIN_RETURN || site == RENDER_APP_END_RETURN;
+    DWORD pre_err = GetLastError();
+    int valid_renderer = renderer && IsReadableSpan((uintptr_t)renderer, 0x1238u);
+    SetLastError(pre_err);
     if ((!app && site != RENDER_FLUSH_RETURN && site != RENDER_CLOSE_RETURN) ||
-        !renderer || (DWORD)gameThread != GetCurrentThreadId() || g_wait_renderer ||
+        !valid_renderer || (DWORD)gameThread != GetCurrentThreadId() || g_wait_renderer ||
         (!app && !renderCloseActive && lastState != HF_STATE_SHIP) || crashPassed || inplayFaultPending)
         return g_orig_render_wait(renderer, ticket);
 
     int keep = app || renderCloseActive;
+    atomic_fetch_add(&g_render_wait_gen, 1u);
     renderCloseActive = 1;
     g_wait_renderer = renderer;
     ULONGLONG start = GetTickCount64();
@@ -590,6 +706,7 @@ static uint8_t RenderWait(void *renderer, uint32_t ticket, uintptr_t caller)
     g_render_device = NULL;
     g_wait_renderer = NULL;
     renderCloseActive = keep;
+    atomic_fetch_add(&g_render_wait_gen, 1u);
     ULONGLONG elapsed = GetTickCount64() - start;
     if (elapsed >= 250) {
         char msg[176];
@@ -607,8 +724,9 @@ static uint8_t __fastcall Detour_RenderWait(void *renderer, uint32_t ticket)
     return RenderWait(renderer, ticket, (uintptr_t)__builtin_return_address(0));
 }
 
-/* Both sides of the same event share a single wake budget. Only the live
- * manager may wake its workers. No task execution or event signalling. */
+/* Both sides of the same event share a single wake budget. Reserve a budget
+ * slot atomically per wait generation before issuing a native wake so
+ * concurrent RenderPoll and WindowPump callers never exceed RENDER_WAKE_LIMIT. */
 static void WakeRenderWorkers(void *device, void *tm)
 {
     if (!renderCloseActive || !device || device != g_render_device || !tm ||
@@ -616,16 +734,28 @@ static void WakeRenderWorkers(void *device, void *tm)
         g_bikeshed_guard_installed != 1 || !g_tm_singleton_addr ||
         tm != *(void *volatile const *)g_tm_singleton_addr) return;
 
+    unsigned gen = atomic_load(&g_render_wait_gen);
     ULONGLONG due = g_render_next, now = GetTickCount64();
     if (now < due || !atomic_compare_exchange_strong(&g_render_next, &due, now + 50)) return;
+
+    unsigned wakes = atomic_load(&g_render_wakes);
+    for (;;) {
+        if (wakes >= RENDER_WAKE_LIMIT) return;
+        if (atomic_compare_exchange_weak(&g_render_wakes, &wakes, wakes + 1u)) break;
+    }
+
     DWORD error = GetLastError();
-    if (device == g_render_device && tm == *(void *volatile const *)g_tm_singleton_addr &&
+    int woke = 0;
+    if (atomic_load(&g_render_wait_gen) == gen &&
+        device == g_render_device && tm == *(void *volatile const *)g_tm_singleton_addr &&
         *(volatile int32_t*)((uintptr_t)tm + 0xF4u) > 0) {
         void *shed = *(void *const *)((uintptr_t)tm + 0xF8u);
         uint32_t cap = 0;
         if (BikeshedValidateAndGetMaxTasks(shed, &cap, NULL) && WakeStalledWorkers(shed, cap, 1))
-            ++g_render_wakes;
+            woke = 1;
     }
+    if (!woke && atomic_load(&g_render_wait_gen) == gen)
+        atomic_fetch_sub(&g_render_wakes, 1u);
     SetLastError(error);
 }
 
@@ -645,8 +775,8 @@ static uint8_t __fastcall Detour_RenderPoll(void *device, void *tm)
 }
 
 /* A consumer can stall before the device poll ever runs. The game thread
- * pumps windows after an unsignalled 1 ms wait. Reuse the device/manager
- * pair loaded at +10BB80, only inside that exact native loop. */
+ * pumps windows after an unsignalled 1 ms wait. Validate the renderer and
+ * owner spans before dereferencing +0x1168 / +0x1230 / +0x80. */
 static void WindowPump(void *window, uintptr_t caller)
 {
     g_orig_window_pump(window);
@@ -654,11 +784,18 @@ static void WindowPump(void *window, uintptr_t caller)
         (DWORD)gameThread != GetCurrentThreadId() || !g_wait_renderer ||
         !g_render_device || g_render_wakes >= RENDER_WAKE_LIMIT ||
         crashPassed || inplayFaultPending || GetTickCount64() < g_render_next) return;
+    DWORD error = GetLastError();
     uintptr_t renderer = (uintptr_t)g_wait_renderer;
-    void *device = *(void *const *)(renderer + 0x1168u);
-    uintptr_t owner = *(const uintptr_t *)(renderer + 0x1230u);
-    if (device == g_render_device && owner)
-        WakeRenderWorkers(device, *(void *const *)(owner + 0x80u));
+    void *tm = NULL;
+    void *device = NULL;
+    if (IsReadableSpan(renderer, 0x1238u)) {
+        device = *(void *const *)(renderer + 0x1168u);
+        uintptr_t owner = *(const uintptr_t *)(renderer + 0x1230u);
+        if (device == g_render_device && IsReadableSpan(owner, 0x88u))
+            tm = *(void *const *)(owner + 0x80u);
+    }
+    SetLastError(error);
+    if (tm) WakeRenderWorkers(device, tm);
 }
 
 static void __fastcall Detour_WindowPump(void *window)

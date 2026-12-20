@@ -8,7 +8,7 @@ The camera clears the hull of a Clonedivers AT-TE or an EmpireDivers film-scale 
 
 The local AT-TE pilot's mounted guns now converge on the final third-person crosshair after blending and wall clearance. One ray starts 6 m past the projected hull center (2.5 m above the root) and uses a 120 m target on a miss. The mod rotates the EXO-45, 49, 51 and 55 weapons around their native muzzle centers, including custom entities based on those weapons. It leaves the pilot and walker bones alone. The first successful update logs `ECP_CAMERA AT-TE convergence`.
 
-Dismount, first-person handoff, camera bypass and mission disarm release the weapon poses. Restoration requires the same live unit and pose buffer with the mod's last write still present. Once the game leaves the mission, the mod discards old handles without calling the retiring world.
+Each frame, weapon aim requires a fresh match between the local pilot and the avatar in EntityManager. A cached or nearby avatar can still guide the camera. Dismount, loss of that match, first-person handoff, camera bypass and mission disarm release the weapon poses. The mod preserves weapon scale and restores a pose only if its rotation, position and scale still match the last write on the same unit and pose buffer.
 
 With `empire-atst-writer` 0.2.13, the occupied Empire AT-ST shares its camera ray after wall clamping, zoom, shoulder offset and pitch. The ray starts 5 m beyond the projected cab center to clear the hull. Only the current local pilot can use the result. The cockpit HUD keeps its original camera data.
 
@@ -19,9 +19,9 @@ The displaced view belongs to one camera unit, scene graph and pose buffer. When
 Use the matching `patch_1038` MAIN and GPU files from `tools/empire-forge/build_lambda_wings.py`. The camera hotkey leaves the shuttle animation enabled. The first successful hinge update logs `ECP_LAMBDA wing pair active`. Pelican-1 uses its own keyed motion from `patch_1036`.
 
 - **Cruise.** The wings stay at 123° during lateral flight. Above 11.5 m/s or beyond 30 m from the drop anchor, folding waits for slowdown to 9 m/s or return within 24 m, respectively.
-- **Landing.** Within 24 m horizontally, at up to 10.5 m/s and 34 m above the pad, a descending or nearly level shuttle can start folding. The wings ease closed from 33 m to 6.5 m, about 1.1 seconds earlier at 13.6 m/s. A hover or terrain change cannot reopen them.
-- **Departure.** After reaching the pad, a climb of more than 1.2 m at 2.5 m/s or faster opens the wings along the 6.5–26 m curve.
-- **Shootdown.** The optional Heavy SEAF crash signal overrides landing. Without the export, two sustained steep descent samples at 16.5 m/s or faster above 6 m can trigger the same effect. The wings stay at 123° as the hull pitches down by up to 58° and rolls at 210°/s for up to two seconds. The engine retains control of position. Look for `ECP_LAMBDA crash dive` and its source in the log.
+- **Landing.** Once both cruise limits clear, a descending or nearly level shuttle can start folding at 34 m above the pad. The wings ease closed from 33 m to 6.5 m. If Heavy SEAF diverts the shuttle before touchdown, the wings reopen for flight and fold again on the new approach.
+- **Departure.** After reaching the pad, a climb of more than 1.2 m at 2.5 m/s or faster opens the wings along the 6.5–26 m curve. If the shuttle resumes descent over the pad, the wings close again by 6.5 m.
+- **Shootdown.** The wings stay at 123° as the hull pitches down by up to 58° and rolls at 210°/s. Heavy SEAF supplies the crash duration, up to 12 seconds. Without a report, including on co-op clients, two steep descent samples at 16 m/s or faster above 6 m can trigger a two-second dive. When Heavy SEAF withdraws a report and the plunge stops, the mod releases the hull rotation. The engine controls position. Look for `ECP_LAMBDA crash dive` and its source in the log.
 
 ## Key Features
 
@@ -32,7 +32,7 @@ Use the matching `patch_1038` MAIN and GPU files from `tools/empire-forge/build_
 - **Linux / Proton Fallback Hook & Hot-Prefix Camera Acquisition (`0.1.3`–`0.1.4`):**
   - Automatically falls back to `helldivers2.exe+0x1c6900` with a single-apply per-frame guard when `MinHook` returns `MH_ERROR_MEMORY_ALLOC (9)` at `+0x689bc0` under Proton, probes `units[0..7]` first with a local `250 µs` discovery budget for immediate post-Hellpod acquisition, and pins all `79` Empire & Clone Compact LEGO garments.
 - **O(1) Subject Resolution & `< 50 µs` Render-Thread Budget:**
-  - Resolves the local player's Helldiver `Unit*` directly in **O(1)** via `LocalUser -> PlayerManager -> EntityManager` descriptor `unit_ref -> LOOKUP_UNIT` (zero `world->units` full-array scans, even in `65,672`-unit Difficulty-11 missions, and zero possibility of co-op teammate avatar hijack).
+  - Checks all four player slots, including sparse co-op rosters and network ID zero. Resolves the local player's Helldiver `Unit*` via `LocalUser -> PlayerManager -> EntityManager` descriptor `unit_ref -> LOOKUP_UNIT` without a full world scan.
   - Tracks spawned combat walkers in **O(1)** via `HF_ON_SPAWN` + `EntityManager` descriptors, with a strictly QPC-bounded (`<= 16` units/frame, `< 35 µs`) micro-sliced fallback for live-reload scenes.
   - Emits 30-second QPC health telemetry (`tick_us_avg`, `tick_us_max`, `profile`, `cam_ok`, `avatar_ok`, `walker_ok`, `applied_frames`, `raycast_hits`, `bypass_reason`) and enforces a hard `1000 µs` safety watchdog that fails closed if frame budget is ever exceeded repeatedly.
 - **Occupied Walker Dorsal-Hull Clearance (`AT-TE` & Film-Scale `AT-ST`):**

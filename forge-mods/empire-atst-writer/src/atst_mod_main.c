@@ -26,13 +26,16 @@ static uintptr_t sdk_peer_module_lookup(const char *module_name, size_t *out_siz
     return api->module_base(module_name, out_size);
 }
 
-/* The camera peer is optional and can unload between missions. Only called
- * on the camera thread, including a same-thread WriterTick. */
+/* Hold a loader reference across lookup and call. A reloaded camera can
+ * reuse its old address, so neither the handle nor the export survives. */
 static int sdk_camera_aim(uintptr_t world, uintptr_t walker, float target[3]) {
-    HMODULE camera = GetModuleHandleA("empire_camera_pullback.dll");
-    if (!camera) return 0;
-    at_camera_aim_fn query = (at_camera_aim_fn)(uintptr_t)GetProcAddress(camera, "hellforge_ecp_atst_aim");
-    return query && query(world, walker, target);
+    HMODULE mod = NULL;
+    if (InterlockedCompareExchange(&g_writer.ready, 0, 0) == 0 ||
+        !GetModuleHandleExA(0, "empire_camera_pullback.dll", &mod)) return 0;
+    at_camera_aim_fn query = (at_camera_aim_fn)(uintptr_t)GetProcAddress(mod, "hellforge_ecp_atst_aim");
+    int aiming = query && query(world, walker, target);
+    FreeLibrary(mod);
+    return aiming;
 }
 
 static uint32_t Hook512B80(void *mesh, void *pool, void *graph) {

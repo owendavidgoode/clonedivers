@@ -109,7 +109,7 @@ typedef struct {
     uintptr_t (*health_manager)(void);
     at_ground_ray_fn (*ground_query)(void);
     uint32_t grounded_feet;
-    at_camera_aim_fn camera_aim;
+    at_camera_aim_fn camera_aim; /* Writer-owned callback or test override, never a borrowed DLL export. */
     at_set_local_pose_fn set_local_pose;
     at_update_unit_fn update_unit;
     at_main_world_fn main_world;

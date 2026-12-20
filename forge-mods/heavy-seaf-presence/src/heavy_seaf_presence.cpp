@@ -25,6 +25,7 @@
 #include "seaf_squads/flight.h"
 #include "tm_tick.h"
 
+#include <atomic>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -1158,7 +1159,8 @@ static void HeavyResetWaveSearch()
     g_follow_timing = {};
 }
 
-static uint64_t g_wave_epoch;
+// MoveObject can observe a mission boundary from outside the game thread.
+static std::atomic<uint64_t> g_wave_epoch{0};
 static bool HeavySiteCanContinue(bool manual, int squad);
 static bool HeavySiteSearchBusy;
 
@@ -3463,8 +3465,9 @@ static void OnSessionEnd(HfMod* mod, HfEvent event, void* user)
 #ifdef HEAVY_SEAF_UNIT_TEST
     (void)Worker;
 #endif
-    /* Process shutdown can hold the loader lock. World teardown belongs to CombatTick. */
+    /* Process shutdown can hold the loader lock. Withdraw snapshots without touching the world. */
     InterlockedExchange(&g_worker_stop, 1);
+    HeavyLaatUnpublishCrashTable();
 }
 
 HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)

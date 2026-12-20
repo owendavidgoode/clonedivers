@@ -10,6 +10,7 @@
 
 #define ECP_SEAF_STRAT_116  0x3EC790806D0B0540ULL
 #define ECP_SEAF_MOD_1401   0xA56F9F7E8CD25D04ULL
+#define ECP_EXTRACTION_PELICAN 0x8C3D23C34E3C26A1ULL
 #define ECP_LAMBDA_UNIT     0x18F11A4E18192CFEULL
 #define ECP_LAMBDA_PORT     137u
 #define ECP_LAMBDA_STBD     138u
@@ -23,9 +24,9 @@ typedef struct EcpLanding {
     int valid;
     EcpVec3 prev_root;
     uint64_t prev_ms;
-    float hspeed, vz;
+    float hspeed, vz, motion_dt;
     int have_velocity, fast, far_from_pad;
-    int landing_latched, departing_latched, crashing_latched;
+    int landing_latched, departing_latched, crashing_latched, reported_by_peer;
     float fold_t, min_fold_t, min_height;
     unsigned plunge_samples;
     uint64_t crash_t0_ms;
@@ -45,6 +46,7 @@ static inline int ecp_seaf_transport(uint64_t res)
 static inline void ecp_lambda_motion(EcpLanding* s, EcpVec3 root, uint64_t ms,
                                      float height, int detect_plunge)
 {
+    s->motion_dt = 0;
     if (s->prev_ms && ms == s->prev_ms) return;
     uint64_t delta = ms - s->prev_ms;
     EcpVec3 move = ecp_sub(root, s->prev_root);
@@ -55,6 +57,7 @@ static inline void ecp_lambda_motion(EcpLanding* s, EcpVec3 root, uint64_t ms,
     s->prev_ms = ms;
     s->prev_root = root;
     float dt = (float)delta * 0.001f;
+    if (continuous) s->motion_dt = dt;
     if (!continuous || ecp_len(move) > 180.0f * dt) {
         s->have_velocity = 0;
         s->plunge_samples = 0;
@@ -64,11 +67,15 @@ static inline void ecp_lambda_motion(EcpLanding* s, EcpVec3 root, uint64_t ms,
     float vertical = move.z / dt;
     float alpha = s->have_velocity ? dt / (0.07f + dt) : 1.0f;
     s->hspeed += alpha * (horizontal - s->hspeed);
+    /* Filter small alternating altitude corrections on approach and liftoff.
+     * Keep the faster response for actual plunges and peer withdrawals. */
+    if (s->landing_latched && !s->crashing_latched && s->have_velocity && fabsf(vertical) < 16.0f)
+        alpha = dt / (0.22f + dt);
     s->vz += alpha * (vertical - s->vz);
     s->have_velocity = 1;
     /* A steep, sustained plunge must outrun both lateral fly-in and the
      * normal ~13.6 m/s approach. Reject isolated network corrections. */
-    if (detect_plunge && height > 6.0f && vertical <= -16.5f && s->vz <= -16.5f &&
+    if (detect_plunge && height > 6.0f && vertical <= -16.0f && s->vz <= -16.0f &&
         -s->vz > s->hspeed) {
         if (s->plunge_samples < 2) ++s->plunge_samples;
     } else {
@@ -80,24 +87,40 @@ static inline float ecp_lambda_fold(EcpLanding* s, float height, float xy)
 {
     if (s->crashing_latched) return s->fold_t = 1.0f;
     if (s->plunge_samples) return s->fold_t; /* Hold while confirming a possible shootdown. */
+    s->fast = s->hspeed > (s->fast ? 9.0f : 11.5f);
+    s->far_from_pad = xy > (s->far_from_pad ? 24.0f : 30.0f);
     if (!s->landing_latched) {
-        s->fast = s->hspeed > (s->fast ? 9.0f : 11.5f);
-        s->far_from_pad = xy > (s->far_from_pad ? 24.0f : 30.0f);
-        if (!s->have_velocity || s->fast || s->far_from_pad || xy > 24.0f ||
-            s->hspeed > 10.5f || height > 34.0f || s->vz > 1.0f) return s->fold_t = 1.0f;
-        s->landing_latched = 1;
-        s->min_height = height;
+        if (s->have_velocity && !s->fast && !s->far_from_pad && height <= 34.0f && s->vz <= 1.0f) {
+            s->landing_latched = 1;
+            s->min_height = height;
+        }
+    } else if (s->departing_latched) {
+        /* A low hold can turn back into a landing. Restart the descent curve here. */
+        if (s->have_velocity && s->vz <= -1.5f && !s->far_from_pad && height < 33.0f) {
+            s->departing_latched = 0;
+            s->min_height = height;
+            s->min_fold_t = 1.0f;
+        }
+    } else {
+        int low = s->min_height <= 8.5f || s->min_fold_t <= 0.15f;
+        if (height > 10.0f && ((s->far_from_pad && s->fast) || xy > 36.0f ||
+            (s->have_velocity && s->vz >= 2.0f && height > 14.0f && !low))) {
+            s->landing_latched = 0;
+            s->min_height = height;
+            s->min_fold_t = 1.0f;
+        } else if (low && s->have_velocity && s->vz >= 2.5f && height > s->min_height + 1.2f) {
+            s->departing_latched = 1;
+        }
+    }
+    if (!s->landing_latched) {
+        /* A redirect can move the beacon instantly. Open over at most half a second. */
+        return s->fold_t = fminf(1.0f, s->fold_t + 2.0f * s->motion_dt);
     }
     if (!s->departing_latched) {
-        int low = s->min_height <= 8.5f || s->min_fold_t <= 0.15f;
-        if (low && s->have_velocity && s->vz >= 2.5f && height > s->min_height + 1.2f) {
-            s->departing_latched = 1;
-        } else {
-            s->min_height = fminf(s->min_height, height);
-            float raw = fmaxf(0.0f, (height - 6.5f) / (33.0f - 6.5f));
-            s->min_fold_t = fminf(s->min_fold_t, raw);
-            return s->fold_t = s->min_fold_t;
-        }
+        s->min_height = fminf(s->min_height, height);
+        float raw = fmaxf(0.0f, (height - 6.5f) / (33.0f - 6.5f));
+        s->min_fold_t = fminf(s->min_fold_t, raw);
+        return s->fold_t = s->min_fold_t;
     }
     float raw = fminf(1.0f, (height - 6.5f) / (26.0f - 6.5f));
     return s->fold_t = fmaxf(s->fold_t, raw);
@@ -133,38 +156,57 @@ static inline int ecp_lambda_poses(float t, float poses[2][16])
     return 1;
 }
 
-/* The peer owns the crash clock when present. A retired peer entry or a
- * standalone plunge continues locally, without restarting or reversing. */
+/* A peer can withdraw a report when the craft is reassigned to extraction.
+ * Continue locally only while a reported craft is still plunging. */
 static inline void ecp_lambda_crash_clock(EcpLanding* s, uint64_t ms, int reported,
                                           float elapsed, float duration, float spin)
 {
+    if (s->crashing_latched && s->reported_by_peer && !reported &&
+        s->plunge_samples < 2 && !(s->have_velocity && s->vz <= -16.0f)) {
+        s->crashing_latched = 0;
+        s->reported_by_peer = 0;
+        s->crash_elapsed_s = 0.0f;
+        return;
+    }
     if (!s->crashing_latched) {
         if (!reported && s->plunge_samples < 2) return;
         s->crashing_latched = 1;
         s->crash_t0_ms = ms;
-        s->crash_duration_s = reported && duration > 0.0f ? fminf(2.0f, duration) : 2.0f;
-        s->roll_sign = reported && spin < 0.0f ? -1.0f : 1.0f;
+        s->crash_duration_s = 2.0f;
+        s->roll_sign = 1.0f;
     }
     if (reported) {
-        s->crash_elapsed_s = fmaxf(s->crash_elapsed_s, fminf(2.0f, elapsed));
+        if (!s->reported_by_peer) s->roll_sign = spin < 0.0f ? -1.0f : 1.0f;
+        s->reported_by_peer = 1;
+        s->crash_duration_s = duration > 0.0f ? fminf(12.0f, duration) : 2.0f;
+        s->crash_elapsed_s = fminf(s->crash_duration_s, fmaxf(s->crash_elapsed_s, elapsed));
         uint64_t age = (uint64_t)(s->crash_elapsed_s * 1000.0f + 0.5f);
         s->crash_t0_ms = ms > age ? ms - age : 0;
     } else if (ms >= s->crash_t0_ms) {
         float age = (float)(ms - s->crash_t0_ms) * 0.001f;
-        s->crash_elapsed_s = fmaxf(s->crash_elapsed_s, fminf(age, 2.0f));
+        s->crash_elapsed_s = fminf(s->crash_duration_s, fmaxf(s->crash_elapsed_s, age));
     }
 }
 
 /* Compare rotation only. The engine can update translation while leaving
  * our last rotation in place. Always pitch and roll from the clean basis. */
-static inline int ecp_lambda_crash_pose(EcpLanding* s, uintptr_t locals, float p[16])
+static inline int ecp_lambda_root_held(const EcpLanding* s, uintptr_t locals, const float p[16])
 {
     int held = s->have_base_root_rot && s->root_locals == locals;
     for (int i = 0; held && i < 9; ++i) {
         held = isfinite(p[i]) && fabsf(p[i] - s->last_written_root[i]) <= 1e-5f;
     }
-    if (held) memcpy(p, s->base_root_rot, sizeof(s->base_root_rot));
-    if (!ecp_rigid_local(p)) return 0;
+    return held;
+}
+
+static inline int ecp_lambda_crash_pose(EcpLanding* s, uintptr_t locals, float p[16])
+{
+    int held = ecp_lambda_root_held(s, locals, p);
+    /* Orthonormalize only the working pose. Withdrawal restores the exact engine basis. */
+    float rigid[16];
+    memcpy(rigid, p, sizeof(rigid));
+    if (held) memcpy(rigid, s->base_root_rot, sizeof(s->base_root_rot));
+    if (!ecp_rigid_local(rigid)) return 0;
     if (!held) {
         memcpy(s->base_root_rot, p, sizeof(s->base_root_rot));
         s->have_base_root_rot = 1;
@@ -173,7 +215,7 @@ static inline int ecp_lambda_crash_pose(EcpLanding* s, uintptr_t locals, float p
     float t = fminf(1.0f, s->crash_elapsed_s / s->crash_duration_s);
     float pitch = -58.0f * 0.01745329252f * t * t;
     float roll = s->roll_sign * 210.0f * 0.01745329252f * s->crash_elapsed_s;
-    EcpVec3 r = ecp_load3(p), f = ecp_load3(p + 3), u = ecp_load3(p + 6);
+    EcpVec3 r = ecp_load3(rigid), f = ecp_load3(rigid + 3), u = ecp_load3(rigid + 6);
     EcpVec3 nose = ecp_add(ecp_scale(f, cosf(pitch)), ecp_scale(u, sinf(pitch)));
     EcpVec3 top = ecp_cross(r, nose);
     EcpVec3 side = ecp_sub(ecp_scale(r, cosf(roll)), ecp_scale(top, sinf(roll)));

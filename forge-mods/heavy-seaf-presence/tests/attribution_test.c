@@ -43,10 +43,10 @@ static int auth(HfMod* m,uint32_t entity){(void)m;trace_event(5,entity);return e
 static uint32_t from_network(HfMod* m,uint32_t net){(void)m;trace_event(6,net);return player_entity;}
 static int generation(uint32_t entity,void* user){(void)user;trace_event(7,entity);return alive&&entity==eid;}
 static int load(HfMod* m,uint64_t pkg){(void)m;trace_event(8,(unsigned)pkg);CHECK(pkg!=0);++loads;return package_state;}
-static int ship_package_state;
+static int ship_package_state, imperial_load;
 static int ship_load(HfMod* m, uint64_t pkg)
 {
-    CHECK(pkg == ((loads & 1u) ? CA_GREEN_PACKAGE : CA_SAI_PACKAGE));
+    CHECK(pkg == ((imperial_load && (loads & 1u)) ? CA_GREEN_PACKAGE : CA_SAI_PACKAGE));
     int result = load(m, pkg);
     return pkg == CA_GREEN_PACKAGE ? ship_package_state : result;
 }
@@ -163,17 +163,24 @@ static void test_ship_packages(void)
     ca_imperial_bolt.type=412;
     ca_republic_bolt.type=413;
     CHECK(!CaProjectile(&c,eid,1,414,p,d) && !CaExplosion(&c,eid,1,413,p) && !loads);
-    ship_package_state=HF_PACKAGE_RESIDENT;
-    CHECK(CaProjectile(&c,eid,1,412,p,d)==HF_ACT_REQUESTED && loads==2 && last.type==412);
+    imperial_load=1;
     ship_package_state=HF_PACKAGE_LOADING;
-    CHECK(CaProjectile(&c,eid,1,413,p,d)==HF_ACT_WAITING && loads==4 && projectiles==1);
+    CHECK(CaProjectile(&c,eid,1,412,p,d)==HF_ACT_WAITING && loads==2 && !projectiles);
     ship_package_state=0;
-    CHECK(!CaProjectile(&c,eid,1,413,p,d) && loads==6 && projectiles==1);
+    CHECK(!CaProjectile(&c,eid,1,412,p,d) && loads==4 && !projectiles);
     ship_package_state=HF_PACKAGE_RESIDENT;
-    CHECK(CaProjectile(&c,eid,1,413,p,d)==HF_ACT_REQUESTED && loads==8 &&
+    CHECK(CaProjectile(&c,eid,1,412,p,d)==HF_ACT_REQUESTED && loads==6 && last.type==412);
+    imperial_load=0;
+    ship_package_state=0; /* The Republic must be independent of the E-Web loadout. */
+    package_state=HF_PACKAGE_LOADING;
+    CHECK(CaProjectile(&c,eid,1,413,p,d)==HF_ACT_WAITING && loads==7 && projectiles==1);
+    package_state=0;
+    CHECK(!CaProjectile(&c,eid,1,413,p,d) && loads==8 && projectiles==1);
+    package_state=HF_PACKAGE_RESIDENT;
+    CHECK(CaProjectile(&c,eid,1,413,p,d)==HF_ACT_REQUESTED && loads==9 &&
           last.type==413 && last.source==eid && projectiles==2);
-    CHECK(CaProjectile(&c,eid,1,413,p,d)==HF_ACT_REQUESTED && loads==8);
-    CHECK(CaProjectile(&c,eid,1,412,p,d)==HF_ACT_REQUESTED && loads==8);
+    CHECK(CaProjectile(&c,eid,1,413,p,d)==HF_ACT_REQUESTED && loads==9);
+    CHECK(CaProjectile(&c,eid,1,412,p,d)==HF_ACT_REQUESTED && loads==9);
     mutate_lookup=3;
     CHECK(!CaProjectile(&c,eid,1,413,p,d) && projectiles==4 && !legacy_calls);
     ca_republic_bolt.type=ca_imperial_bolt.type=0;

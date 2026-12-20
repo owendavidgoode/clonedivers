@@ -120,11 +120,11 @@ static inline int ecp_world_pose_valid(const float m[16], EcpVec3* out_pos, EcpV
     return 1;
 }
 
-/* Gram-Schmidt on a working copy only. Leave translation and padding intact,
- * reject degenerate/reflected inputs, and write a proper unit-scale basis. */
+/* Gram-Schmidt on the rotation only. Keep translation, scale and padding. */
 static inline int ecp_rigid_local(float pose[16])
 {
     for (int i = 0; i < 16; ++i) if (!isfinite(pose[i])) return 0;
+    for (int i = 12; i < 15; ++i) if (pose[i] < 0.05f || pose[i] > 20.0f) return 0;
     EcpVec3 r = ecp_load3(pose), f = ecp_load3(pose + 3), up = ecp_load3(pose + 6);
     float rl = ecp_len(r);
     if (rl < 0.5f || rl > 2.0f) return 0;
@@ -138,7 +138,6 @@ static inline int ecp_rigid_local(float pose[16])
     ecp_store3(pose, r);
     ecp_store3(pose + 3, f);
     ecp_store3(pose + 6, u);
-    pose[12] = pose[13] = pose[14] = 1.0f;
     return 1;
 }
 
@@ -192,7 +191,9 @@ static inline int ecp_converge_weapon(const float muzzle[3], const float parent[
                                       const float target[3], float pose[16])
 {
     EcpVec3 origin;
-    if (!ecp_world_pose_valid(parent, &origin, NULL) || !ecp_rigid_local(pose)) return 0;
+    float rigid[16];
+    memcpy(rigid, pose, sizeof(rigid));
+    if (!ecp_world_pose_valid(parent, &origin, NULL) || !ecp_rigid_local(rigid)) return 0;
     EcpVec3 x = ecp_load3(parent), y = ecp_load3(parent + 4), z = ecp_load3(parent + 8);
     EcpVec3 yz = ecp_cross(y, z);
     float det = ecp_dot(x, yz);
@@ -200,17 +201,19 @@ static inline int ecp_converge_weapon(const float muzzle[3], const float parent[
     EcpVec3 d = ecp_sub(ecp_load3(target), origin);
     EcpVec3 local = ecp_scale(ecp_v3(ecp_dot(yz, d), ecp_dot(ecp_cross(z, x), d),
                                       ecp_dot(ecp_cross(x, y), d)), 1.0f / det);
-    EcpVec3 r = ecp_load3(pose), f = ecp_load3(pose + 3), u = ecp_load3(pose + 6);
-    EcpVec3 pivot = ecp_add(ecp_load3(pose + 9), ecp_mount_offset(r, f, u, muzzle));
+    /* Measure the animated pivot before orthonormalization, even with socket noise. */
+    const float scaled[3] = {muzzle[0] * pose[12], muzzle[1] * pose[13], muzzle[2] * pose[14]};
+    EcpVec3 offset = ecp_mount_offset(ecp_load3(pose), ecp_load3(pose + 3), ecp_load3(pose + 6), scaled);
+    EcpVec3 pivot = ecp_add(ecp_load3(pose + 9), offset);
     EcpVec3 aim = ecp_sub(local, pivot);
     float range = ecp_len(aim);
     if (!isfinite(range) || range < 3.0f || range > 165.0f) return 0;
     aim = ecp_scale(aim, 1.0f / range);
-    if (ecp_dot(aim, f) < 0.35f) return 0;
-    r = ecp_cross(aim, u);
+    if (ecp_dot(aim, ecp_load3(rigid + 3)) < 0.35f) return 0;
+    EcpVec3 r = ecp_cross(aim, ecp_load3(rigid + 6));
     if (!ecp_normalize(&r)) return 0;
-    u = ecp_cross(r, aim);
-    EcpVec3 pos = ecp_sub(pivot, ecp_mount_offset(r, aim, u, muzzle));
+    EcpVec3 u = ecp_cross(r, aim);
+    EcpVec3 pos = ecp_sub(pivot, ecp_mount_offset(r, aim, u, scaled));
     if (fabsf(pos.x) > 32 || fabsf(pos.y) > 32 || fabsf(pos.z) > 32) return 0;
     ecp_store3(pose, r);
     ecp_store3(pose + 3, aim);

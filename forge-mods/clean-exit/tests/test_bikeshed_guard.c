@@ -934,9 +934,17 @@ static void TestBinkRing(void)
 
 #include "scenegraph_test.h"
 
-static unsigned render_calls, poll_calls;
+static unsigned render_calls, poll_calls, pump_calls;
 static uint8_t poll_result;
-static void *test_renderer[0x1168 / sizeof(void*) + 1];
+static void *test_renderer[0x1238 / sizeof(void*) + 1];
+static void *test_owner[0x88 / sizeof(void*) + 1];
+
+static void __fastcall MockWindowPump(void *window)
+{
+    (void)window;
+    ++pump_calls;
+    SetLastError(ERROR_RETRY);
+}
 
 static uint8_t __fastcall MockRenderPoll(void *device, void *tm)
 {
@@ -983,12 +991,61 @@ static DWORD WINAPI RenderConsumer(void *unused)
     return 0;
 }
 
+static HANDLE g_race_start;
+
+static DWORD WINAPI ConcurrentPollRacer(void *unused)
+{
+    (void)unused;
+    assert(WaitForSingleObject(g_race_start, 5000) == WAIT_OBJECT_0);
+    uintptr_t caller = exeBase + RENDER_POLL_RETURN;
+    for (unsigned i = 0; i < 64; ++i) {
+        g_last_pressure_wake = 0;
+        g_render_next = 0;
+        (void)RenderPoll(&g_arena, &g_mock_tm, caller);
+    }
+    return 0;
+}
+
 static uint8_t __fastcall MockRenderWait(void *renderer, uint32_t ticket)
 {
     assert(renderer == test_renderer && ticket == 12);
     if (++render_calls == 1) {
         assert(!g_render_device);
         return 0;
+    }
+    if (render_calls == 3) {
+        /* Exercise WindowPump owner validation + concurrent RenderPoll/WindowPump wake budget (W1-10). */
+        uintptr_t pump_caller = exeBase + RENDER_PUMP_RETURN;
+        test_renderer[0x1230 / sizeof(void*)] = (void*)(uintptr_t)0x1234u; /* unreadable owner */
+        g_last_pressure_wake = 0;
+        g_render_next = 0;
+        WindowPump(NULL, pump_caller);
+        assert(pump_calls == 1 && !g_mock_wake_calls && GetLastError() == ERROR_RETRY);
+
+        test_owner[0x80 / sizeof(void*)] = &g_mock_tm;
+        test_renderer[0x1230 / sizeof(void*)] = test_owner;
+        WindowPump(NULL, pump_caller + 1); /* wrong caller */
+        assert(pump_calls == 2 && !g_mock_wake_calls);
+
+        g_race_start = CreateEventW(NULL, TRUE, FALSE, NULL);
+        assert(g_race_start);
+        HANDLE racers[3];
+        for (unsigned i = 0; i < 3; ++i) {
+            racers[i] = CreateThread(NULL, 0, ConcurrentPollRacer, NULL, 0, NULL);
+            assert(racers[i]);
+        }
+        SetEvent(g_race_start);
+        for (unsigned i = 0; i < 64; ++i) {
+            g_last_pressure_wake = 0;
+            g_render_next = 0;
+            WindowPump(NULL, pump_caller);
+        }
+        assert(WaitForMultipleObjects(3, racers, TRUE, 5000) == WAIT_OBJECT_0);
+        for (unsigned i = 0; i < 3; ++i) CloseHandle(racers[i]);
+        CloseHandle(g_race_start);
+        assert(g_mock_wake_calls == RENDER_WAKE_LIMIT && g_render_wakes == RENDER_WAKE_LIMIT);
+        SetLastError(ERROR_BUSY);
+        return 1;
     }
     assert(g_render_device == &g_arena && !g_render_idle_poll);
     HANDLE thread = CreateThread(NULL, 0, RenderConsumer, NULL, 0, NULL);
@@ -1007,6 +1064,7 @@ static void TestRenderWait(void)
     g_bikeshed_guard_installed = 1;
     g_orig_render_wait = MockRenderWait;
     g_orig_render_poll = MockRenderPoll;
+    g_orig_window_pump = MockWindowPump;
     test_renderer[0x1168 / sizeof(void*)] = &g_arena;
     uint32_t ran = 0, ids[4];
     TaskSpec specs[4];
@@ -1023,6 +1081,10 @@ static void TestRenderWait(void)
     g_render_next = 0;
     assert(!RenderPoll(&g_arena, &g_mock_tm, exeBase + RENDER_POLL_RETURN));
     assert(g_mock_wake_calls == 4 && poll_calls == 25);
+    g_mock_wake_calls = 0;
+    assert(RenderWait(test_renderer, 12, exeBase + RENDER_APP_BEGIN_RETURN) == 1);
+    assert(g_mock_wake_calls == RENDER_WAKE_LIMIT && pump_calls == 66);
+    renderCloseActive = 0;
     for (int i = 0; i < 4; ++i) assert(MockHelper_Bikeshed_ExecuteOne(g_arena.shed, 10));
     assert(ran == 4);
     g_bikeshed_guard_installed = 0;

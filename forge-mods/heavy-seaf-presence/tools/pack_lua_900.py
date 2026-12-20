@@ -17,8 +17,8 @@ TYPE = struct.Struct('<QQQII')
 ROW = struct.Struct('<7Q6I')
 LUA_TYPE = 0xa14e8dfa2cd117e2
 PARTICLES = 0xa8193123526fad64
-PACK = 0x68e80476c1c602f5, 0xad9c6d9ed1e5e77a
-SHARED_BOLT = 0x0534ff3653cc0cee
+SAI_PACKAGE = 0x28569b6c8c641298, 0xad9c6d9ed1e5e77a
+EWEB_LOADOUT = 0x68e80476c1c602f5
 
 
 def resource_hash(name: str) -> int:
@@ -64,14 +64,14 @@ def republic_particle() -> bytes:
 
 
 def extended_package() -> bytes:
-    # Build 25480438, vanilla 9ba626afa44a3aa3. Loadout pairs are (type, id).
-    data = fixture('laat_vanilla.package', 656, '06a56b4093694d7d1e397e2da6d6cfb5576f63bd6becb848cfae8c38fcbe13f8')
+    # Heavy stages after Empire. Extend the stock SAI, leaving the E-Web loadout intact.
+    data = fixture('sai_vanilla.package', 752, 'ed049d218ff2c7d0e6d1ae874166abb5299470415ef8927d75628cbcd945d053')
     version, _, count, _ = struct.unpack_from('<4I', data)
     entries = list(struct.iter_unpack('<QQ', data[16:]))
-    if (version != 1 or len(entries) != count or (PARTICLES, SHARED_BOLT) not in entries
-            or REPUBLIC[::-1] in entries):
-        raise ValueError('Unexpected vanilla green loadout')
+    if version != 1 or count != 46 or len(entries) != count or REPUBLIC[::-1] in entries:
+        raise ValueError('Unexpected vanilla SAI package')
     struct.pack_into('<I', data, 8, count + 1)
+    # Packages use (type, id), the opposite of the archive directory.
     return bytes(data) + struct.pack('<QQ', *REPUBLIC[::-1])
 
 
@@ -97,15 +97,29 @@ def verify_archive(raw: bytes, resources: dict) -> None:
     if struct.unpack_from('<3I', raw) != (0xf0000011, 3, 3) or any(raw[12:72]) or any(raw[408:512]):
         raise ValueError('Invalid patch_900 header or directory padding')
     end = 512
-    for i, key in enumerate((LUA, REPUBLIC, PACK)):
+    for i, key in enumerate((LUA, REPUBLIC, SAI_PACKAGE)):
         entry = TYPE.unpack_from(raw, 72 + i * 32)
         row = ROW.unpack_from(raw, 168 + i * 80)
         offset, length = row[2], row[7]
+        if row[0] == EWEB_LOADOUT:
+            raise ValueError('patch_900 must not override the Empire E-Web loadout')
+        data = raw[offset:offset+length]
         if (entry != (0, key[1], 1, 16, 64) or row[:2] != key or any(row[3:7])
                 or row[8:] != (0, 0, 16, 64, i) or offset != (end + 15) // 16 * 16
                 or any(raw[end:offset]) or length != len(resources[key])
-                or raw[offset:offset+length] != resources[key]):
+                or data != resources[key]):
             raise ValueError(f'Invalid patch_900 directory or payload at row {i}')
+        if key == SAI_PACKAGE:
+            if (length != 768 or struct.unpack_from('<I4xI', data) != (1, 47)
+                    or struct.unpack_from('<QQ', data, 752) != REPUBLIC[::-1]):
+                raise ValueError('Missing Republic bolt in extended SAI package')
+        elif key == REPUBLIC:
+            if key != (0xbd55d16f66321399, 0xa8193123526fad64) or length != 4320:
+                raise ValueError('Unexpected Republic particle')
+            for start, material in ((1688, 0x910d04198ffa572a), (3552, 0x6d07a67b2581fe8a)):
+                if (struct.unpack_from('<Q', data, start - 808)[0] != material
+                        or data[start:start+120] != struct.pack('<3f', 15.3, 255, 20.4) * 10):
+                    raise ValueError('Changed Clones material or Republic color curve')
         end = offset + length
     if len(raw) != end:
         raise ValueError('Unexpected archive length')
@@ -124,6 +138,7 @@ def verify_lua(source_bytes: bytes, lua_dll: str) -> None:
     lib.lua_close.argtypes = [ctypes.c_void_p]
 
     harness = (
+        "local os = {} -- Keep the offline menu away from the player's settings.\n"
         "local specs={}\n"
         "_G.ModOptionsMenu={\n"
         "  register_option=function(id,s) specs[id]=s; return true end,\n"
@@ -132,12 +147,24 @@ def verify_lua(source_bytes: bytes, lua_dll: str) -> None:
         "  on_change=function() end,\n"
         "}\n"
         + source_bytes.decode('utf-8')
-        + "\nupdate()\n"
-        "assert(specs['heavy_seaf.constant_drops'].default == false, 'constant_drops must default to false')\n"
-        "assert(specs['heavy_seaf.smarter_seaf'].default == true, 'smarter_seaf must default to true')\n"
-        "assert(specs['heavy_seaf.interval'].default == 120, 'interval must default to 120')\n"
-        "assert(specs['heavy_seaf.squads'].default == 1, 'squads must default to 1')\n"
-        "return 'OK'\n"
+        + """
+update()
+local function check(id, label, default, min, max, step)
+    local spec = assert(specs['heavy_seaf.' .. id], id)
+    assert(spec.mod == 'Allied Squad Presence' and spec.mod_id == 'local.heavy-seaf-presence', id)
+    assert(spec.label == label and spec.default == default, id)
+    assert(spec.type == (min and 'slider' or 'toggle'), id)
+    assert(spec.min == min and spec.max == max and spec.step == step, id)
+end
+check('constant_drops', 'CONSTANT DROPS', false)
+check('support_squads', 'CUSTOM SQUADS IN WAVES', false)
+check('tank_hunters', 'TANK HUNTERS TARGET HEAVIES', false)
+check('smarter_seaf', 'SMARTER ALLIES', true)
+check('interval', 'SECONDS BETWEEN WAVES', 120, 10, 900, 5)
+check('squads', 'SQUADS PER WAVE', 1, 1, 6, 1)
+assert(#ROWS == 6)
+return 'OK'
+"""
     )
     state = lib.luaL_newstate()
     if not state:
@@ -160,7 +187,7 @@ def main() -> int:
     args = parser.parse_args()
     source = LUA_SRC.read_bytes()
     resources = {LUA: struct.pack('<2I', len(source), 2) + source,
-                 REPUBLIC: republic_particle(), PACK: extended_package()}
+                 REPUBLIC: republic_particle(), SAI_PACKAGE: extended_package()}
     raw = build_archive(resources)
     verify_archive(raw, resources)
     verify_lua(source, args.lua_dll)
@@ -169,8 +196,9 @@ def main() -> int:
     for suffix in ('.gpu_resources', '.stream'):
         OUT.with_name(OUT.name + suffix).write_bytes(b'')
     verify_archive(OUT.read_bytes(), resources)
-    print(f'PASS patch_900 ({len(raw)} bytes, 3 types/rows), LuaJIT menu defaults, '
-          f'Republic {REPUBLIC[0]:016x} (20 green points), package {PACK[0]:016x} (41 entries)')
+    print(f'PASS patch_900 ({len(raw)} bytes, 3 types/rows), LuaJIT menu (6 rows), '
+          f'Republic {REPUBLIC[0]:016x} (20 green stops, Clones materials), '
+          f'SAI {SAI_PACKAGE[0]:016x} (47 entries, 768 bytes), no E-Web override')
     return 0
 
 

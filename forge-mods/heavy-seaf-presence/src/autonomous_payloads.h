@@ -3,7 +3,7 @@
 #define CA_SAI_PACKAGE 0x28569b6c8c641298ULL
 #define CA_GREEN_PACKAGE 0x68e80476c1c602f5ULL
 static CaPayload ca_imperial_bolt = {1u,0u,2u,{CA_SAI_PACKAGE,CA_GREEN_PACKAGE}};
-static CaPayload ca_republic_bolt = {1u,0u,2u,{CA_SAI_PACKAGE,CA_GREEN_PACKAGE}};
+static CaPayload ca_republic_bolt = {1u, 0u, 1u, {CA_SAI_PACKAGE, 0}};
 static const CaPayload ca_payloads[]={
     {2u,39u,0u,{0,0}}, {2u,43u,1u,{0xFB0EBE9BDEE158D6ULL,0}},
     {2u,81u,0u,{0,0}}, {2u,133u,0u,{0,0}}, {2u,153u,0u,{0,0}},

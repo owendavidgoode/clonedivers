@@ -265,7 +265,7 @@ static void HeavyProtectionTick(bool mission, bool host, float dt)
     const LONG revision = InterlockedCompareExchange(&g_protection_revision, 0, 0);
     if (refresh > 0 && host == last_host && old.game && old.revision == revision) return;
     refresh = .10f;
-    const auto epoch = g_wave_epoch;
+    const uint64_t epoch = g_wave_epoch;
     const uintptr_t game = g_api->module_base("game.dll", nullptr);
     HeavyDamageWorld world{};
     HeavyProtection scene;

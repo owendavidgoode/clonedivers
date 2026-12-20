@@ -18,6 +18,8 @@
 #ifndef HEAVY_SEAF_LAAT_COMBAT_H
 #define HEAVY_SEAF_LAAT_COMBAT_H
 
+#include <xmmintrin.h>
+
 #define HEAVY_LAAT_RES_STRAT116        0x3EC790806D0B0540ULL
 #define HEAVY_LAAT_RES_MOD1401         0xA56F9F7E8CD25D04ULL
 #define HEAVY_RES_EXTRACTION_PELICAN   0xEF3A4136B21592CBULL
@@ -156,7 +158,7 @@ struct HeavyTrackedLaat {
     float ground_z;
     int have_anchor;
     float anchor_pos[3];
-    float last_pos[3];
+    float crash_origin[3];
     float crash_pos[3];
     float base_vx;
     float base_vy;
@@ -165,6 +167,7 @@ struct HeavyTrackedLaat {
     float crash_elapsed_s;
     float crash_duration_s;
     float next_trail_exp_s;
+    float initial_yaw_rad;
     float spin_yaw_rad;
     unsigned trail_step;
 };
@@ -205,6 +208,8 @@ static HeavyPendingFlagRestore g_laat_flag_restores[64u];
 static SRWLOCK g_laat_crash_srw = SRWLOCK_INIT;
 static HeavyLaatCrashPubTable g_laat_crash_pub_table;
 static volatile LONG g_laat_crash_pub_active;
+// A withdrawal must also veto a frame being assembled outside the lock.
+static std::atomic<uint64_t> g_laat_crash_revision{0};
 
 static HeavyPendingLaatSpawn g_pending_laat_spawns[16];
 static unsigned g_pending_laat_count;
@@ -227,6 +232,33 @@ static inline uint32_t HeavyLaatNextRng(void)
     x ^= x << 5;
     g_laat_rng = x ? x : 0x6D2B79F5u;
     return g_laat_rng;
+}
+
+static bool HeavyFlightAuthority(uint64_t epoch)
+{
+    return epoch == g_wave_epoch && !WorkerStopped() && HeavyIsHostOrSolo() && g_api->game_state &&
+        g_api->game_state(g_mod) == HF_STATE_MISSION && epoch == g_wave_epoch && !WorkerStopped();
+}
+
+// A motion callback can see the extraction transition before the next combat tick.
+static void HeavyLaatWithdrawCrash(uint32_t entity)
+{
+    if (!InterlockedCompareExchange(&g_laat_crash_pub_active, 0, 0)) return;
+    AcquireSRWLockExclusive(&g_laat_crash_srw);
+    auto& table = g_laat_crash_pub_table;
+    for (unsigned i = 0; i < table.count; ++i) {
+        if (table.slots[i].entity != entity) continue;
+        ++g_laat_crash_revision;
+        --table.count;
+        table.slots[i] = table.slots[table.count];
+        memset(&table.slots[table.count], 0, sizeof table.slots[0]);
+        if (!table.count) {
+            table.host_mission_authorized = 0;
+            InterlockedExchange(&g_laat_crash_pub_active, 0);
+        }
+        break;
+    }
+    ReleaseSRWLockExclusive(&g_laat_crash_srw);
 }
 
 /* Fail-closed live BehaviorManager (0x3326740) validator:
@@ -264,7 +296,9 @@ static inline int HeavyVerifyLaatBehaviour(uintptr_t game, uint32_t eid,
     uintptr_t rec = brecs + (size_t)bidx * 0x1F8u;
     int32_t bhv_id = 0, stage = 0;
     uint32_t pflags = 0u;
-    if (!ApiRd(rec + 0x00u, &bhv_id, 4u) || bhv_id <= 0 || bhv_id == HEAVY_EXTRACTION_BEHAVIOUR_ID) {
+    if (!ApiRd(rec + 0x00u, &bhv_id, 4u) || bhv_id <= 0) return 0;
+    if (bhv_id == HEAVY_EXTRACTION_BEHAVIOUR_ID) {
+        HeavyLaatWithdrawCrash(eid);
         return 0;
     }
     if (!ApiRd(rec + 0x08u, &stage, 4u) || !ApiRd(rec + 0x1E8u, &pflags, 4u)) {
@@ -360,6 +394,7 @@ static inline int HeavyVerifyLiveShootableLaat(uintptr_t game, uint32_t eid,
 static inline void HeavyLaatUnpublishCrashTable(void)
 {
     AcquireSRWLockExclusive(&g_laat_crash_srw);
+    ++g_laat_crash_revision;
     InterlockedExchange(&g_laat_crash_pub_active, 0);
     memset(&g_laat_crash_pub_table, 0, sizeof g_laat_crash_pub_table);
     ReleaseSRWLockExclusive(&g_laat_crash_srw);
@@ -367,9 +402,11 @@ static inline void HeavyLaatUnpublishCrashTable(void)
 
 static inline void HeavyLaatPublishCrashTable(uintptr_t game, int authorized)
 {
+    const uint64_t epoch = g_wave_epoch;
+    const uint64_t revision = g_laat_crash_revision;
     HeavyLaatCrashPubTable next_tbl;
     memset(&next_tbl, 0, sizeof next_tbl);
-    if (authorized && game != 0u) {
+    if (authorized && game != 0u && !WorkerStopped()) {
         unsigned n = 0u;
         for (unsigned i = 0u; i < HEAVY_MAX_TRACKED_LAATS; ++i) {
             const HeavyTrackedLaat& t = g_tracked_laats[i];
@@ -393,9 +430,15 @@ static inline void HeavyLaatPublishCrashTable(uintptr_t game, int authorized)
         next_tbl.count = n;
         next_tbl.host_mission_authorized = (n > 0u) ? 1 : 0;
     }
+    const bool live = next_tbl.count && HeavyFlightAuthority(epoch);
     AcquireSRWLockExclusive(&g_laat_crash_srw);
-    g_laat_crash_pub_table = next_tbl;
-    InterlockedExchange(&g_laat_crash_pub_active, next_tbl.host_mission_authorized ? 1 : 0);
+    if (!live || epoch != g_wave_epoch || WorkerStopped()) {
+        memset(&g_laat_crash_pub_table, 0, sizeof g_laat_crash_pub_table);
+        InterlockedExchange(&g_laat_crash_pub_active, 0);
+    } else if (revision == g_laat_crash_revision) {
+        g_laat_crash_pub_table = next_tbl;
+        InterlockedExchange(&g_laat_crash_pub_active, 1);
+    }
     ReleaseSRWLockExclusive(&g_laat_crash_srw);
 }
 
@@ -430,47 +473,75 @@ extern "C" HF_MOD_EXPORT int hellforge_hsp_query_crashing_shuttle(
     return 1;
 }
 
-static void HeavyLaatMoveObjectDetour(void* motion, uint32_t index, float dt, uint64_t r9, uint64_t s5, uint64_t s6)
-{
-    if (g_orig_move_object) {
-        g_orig_move_object(motion, index, dt, r9, s5, s6);
+struct HeavyLaatMotionTarget {
+    uint32_t cap;
+    uintptr_t descriptors, desc, records, positions, sources;
+    HeavyActor actor;
+
+    bool Read(uintptr_t motion, uint32_t index) {
+        // Leave room for the largest possible indexed row before any address arithmetic.
+        auto valid = [](uintptr_t p) { return p >= 0x10000 && p <= UINTPTR_MAX - 65536u * 0xA4u; };
+        return valid(motion) && ApiRd(motion + offsetof(HfMotionManager, count), &cap, 4) &&
+            index < cap && cap <= 65536u &&
+            ApiRd(motion + offsetof(HfMotionManager, descriptors), &descriptors, 8) && valid(descriptors) &&
+            ApiRd(descriptors + index * 8u, &desc, 8) && valid(desc) &&
+            ApiRd(desc, &actor, sizeof actor) && actor.id && (actor.flags & 1u) &&
+            HeavyIsShootableSeafLaatResource(actor.type) &&
+            ApiRd(motion + offsetof(HfMotionManager, records), &records, 8) && valid(records) &&
+            ApiRd(motion + offsetof(HfMotionManager, positions), &positions, 8) && valid(positions) &&
+            ApiRd(motion + offsetof(HfMotionManager, sources), &sources, 8) && valid(sources);
     }
-    if (InterlockedCompareExchange(&g_laat_crash_pub_active, 0, 0) == 0 || motion == NULL) return;
-    if (!g_api || !g_mod || !g_api->game_state || g_api->game_state(g_mod) != HF_STATE_MISSION || !HeavyIsHostOrSolo()) {
+};
+
+static void HeavyLaatPinCrash(uintptr_t motion, uint32_t index)
+{
+    if (!InterlockedCompareExchange(&g_laat_crash_pub_active, 0, 0)) return;
+    const uint64_t epoch = g_wave_epoch;
+    if (!HeavyFlightAuthority(epoch)) {
+        HeavyLaatUnpublishCrashTable();
         return;
     }
+    HeavyLaatMotionTarget original;
+    HeavyLaatCrashPubSlot slot;
+    if (!g_api->read || !g_api->write || !g_api->module_base || !original.Read(motion, index) ||
+        !HeavyLaatPublishedCrash(original.actor.id, slot) || slot.resource != original.actor.type) return;
 
-    const uint8_t* m = (const uint8_t*)motion;
-    uint32_t cap = *(const uint32_t*)(m + 0x4880u);
-    if (index >= cap || cap > 65536u) return;
-    const uint8_t* const* descs = *(const uint8_t* const* const*)(m + 0x48B8u);
-    uint8_t* records = *(uint8_t* const*)(m + 0x48C8u);
-    uint8_t* positions = *(uint8_t* const*)(m + 0x48D0u);
-    uint8_t* sources = *(uint8_t* const*)(m + 0x48D8u);
-    if (descs == NULL || records == NULL || positions == NULL) return;
-    const uint8_t* desc = descs[index];
-    if (desc == NULL) return;
+    const uintptr_t game = g_api->module_base("game.dll", nullptr);
+    // Behaviour reads and the first write can both outlive the original motion row.
+    auto current = [&]() {
+        if (epoch != g_wave_epoch || WorkerStopped() ||
+            !HeavyVerifyLaatBehaviour(game, slot.entity, nullptr, nullptr, nullptr, nullptr)) return false;
+        if (!HeavyFlightAuthority(epoch)) {
+            HeavyLaatUnpublishCrashTable();
+            return false;
+        }
+        HeavyLaatMotionTarget live;
+        return live.Read(motion, index) && live.cap == original.cap &&
+            live.descriptors == original.descriptors && live.desc == original.desc &&
+            live.records == original.records && live.positions == original.positions && live.sources == original.sources &&
+            live.actor.id == slot.entity && live.actor.type == slot.resource &&
+            HeavyLaatPublishedCrash(live.actor.id, slot) && slot.resource == live.actor.type &&
+            Finite3(slot.pos) && epoch == g_wave_epoch && !WorkerStopped();
+    };
+    const uintptr_t position = original.positions + index * 0xA4u;
+    const uintptr_t source = original.sources + index * 0x2Cu;
+    const uintptr_t parent_at = original.records + index * 0x84u + 0x3Cu;
+    int32_t parent;
+    float probe[3];
+    if (!ApiRd(parent_at, &parent, 4) || !ApiRd(position, probe, 12) ||
+        (parent == -1 && !ApiRd(source, probe, 12)) || !current() || !ApiWr(position, slot.pos, 12)) return;
+    if (parent == -1 && ApiRd(parent_at, &parent, 4) && parent == -1 && current())
+        (void)ApiWr(source, slot.pos, 12);
+}
 
-    uint64_t res = 0ULL;
-    uint32_t eid = 0u;
-    uint8_t auth_flags = desc[20u];
-    memcpy(&res, desc + 0u, 8u);
-    memcpy(&eid, desc + 8u, 4u);
-    if (!eid || (auth_flags & 1u) == 0u || !HeavyIsShootableSeafLaatResource(res)) return;
-
-    HeavyLaatCrashPubSlot s;
-    if (!HeavyLaatPublishedCrash(eid, s) || s.resource != res || !Finite3(s.pos)) return;
-
-    /* Live fail-closed behaviour check at mutation boundary so behaviour 202 can never be moved */
-    uintptr_t game = g_api->module_base ? g_api->module_base("game.dll", NULL) : 0u;
-    if (!HeavyVerifyLaatBehaviour(game, eid, NULL, NULL, NULL, NULL)) return;
-
-    memcpy(positions + (size_t)index * 0xA4u, s.pos, 12u);
-    int32_t parent = -1;
-    memcpy(&parent, records + (size_t)index * 0x84u + 0x3Cu, 4u);
-    if (parent == -1 && sources != NULL) {
-        memcpy(sources + (size_t)index * 0x2Cu, s.pos, 12u);
-    }
+static void HeavyLaatMoveObjectDetour(void* motion, uint32_t index, float dt, uint64_t r9, uint64_t s5, uint64_t s6)
+{
+    if (g_orig_move_object) g_orig_move_object(motion, index, dt, r9, s5, s6);
+    DWORD saved_err = GetLastError();
+    unsigned int saved_mxcsr = _mm_getcsr();
+    HeavyLaatPinCrash((uintptr_t)motion, index);
+    _mm_setcsr(saved_mxcsr);
+    SetLastError(saved_err);
 }
 
 static inline int HeavyCodePinMatches(uintptr_t game, uint32_t rva, const char* pat_str,
@@ -834,12 +905,6 @@ static inline int HeavyLaatAccessHealthRecord(uintptr_t game, uint32_t eid, uint
 }
 
 #include "seaf_squads/protection.h"
-
-static bool HeavyFlightAuthority(uint64_t epoch)
-{
-    return epoch == g_wave_epoch && HeavyIsHostOrSolo() && g_api->game_state &&
-        g_api->game_state(g_mod) == HF_STATE_MISSION && epoch == g_wave_epoch;
-}
 
 static bool HeavyClearOfFlights(const float* p, uint32_t self)
 {
@@ -1528,11 +1593,25 @@ static inline int HeavyLaatCountSeatedPassengers(uintptr_t game, uintptr_t facto
     return 1;
 }
 
+// Integrate the rotating lateral velocity exactly. Terrain probes and the
+// last partial frame must use the same horizontal path at every frame rate.
+static constexpr float HeavyCrashSpinRate = 5.4f, HeavyCrashDrift = 4.8f;
+static void HeavyLaatCrashPosition(const HeavyTrackedLaat& slot, float t, float* out)
+{
+    const float yaw = slot.initial_yaw_rad + HeavyCrashSpinRate * t;
+    const float radius = HeavyCrashDrift / HeavyCrashSpinRate;
+    out[0] = slot.crash_origin[0] + slot.base_vx * t + radius * (sinf(yaw) - sinf(slot.initial_yaw_rad));
+    out[1] = slot.crash_origin[1] + slot.base_vy * t + radius * (cosf(slot.initial_yaw_rad) - cosf(yaw));
+    out[2] = slot.crash_origin[2] + (slot.initial_vz - .5f * slot.crash_gravity * t) * t;
+}
+
 static inline void HeavyLaatBeginCrash(uintptr_t game, HeavyTrackedLaat& slot, const float pos[3], const float vel[3],
                                        int is_takeoff = 0)
 {
+    const uint64_t epoch = g_wave_epoch;
     slot.state = HEAVY_LAAT_SLOT_CRASHING;
     slot.crash_is_takeoff = is_takeoff ? 1 : 0;
+    memcpy(slot.crash_origin, pos, 12u);
     memcpy(slot.crash_pos, pos, 12u);
     slot.crash_elapsed_s = 0.0f;
     slot.impact_fx_spawned = 0;
@@ -1557,19 +1636,40 @@ static inline void HeavyLaatBeginCrash(uintptr_t game, HeavyTrackedLaat& slot, c
     }
     slot.base_vx = vx;
     slot.base_vy = vy;
-    slot.spin_yaw_rad = atan2f(vy, vx);
+    slot.initial_yaw_rad = slot.spin_yaw_rad = atan2f(vy, vx);
 
     // Start nose down even on a low climb-out. Solve the impact time again
     // after limiting the initial speed so camera progress follows the hull.
-    const float drop = fmaxf(1.f, pos[2] - slot.ground_z - .8f);
+    const float initial_drop = fmaxf(1.f, pos[2] - slot.ground_z - .8f);
     const float planned = 1.56f + .18f * ((r & 255u) / 255.f);
     slot.crash_gravity = 26.f;
-    const float down = fminf(48.f, fmaxf(16.f, drop / planned - .5f * slot.crash_gravity * planned));
+    const float down = fminf(48.f, fmaxf(16.f, initial_drop / planned - .5f * slot.crash_gravity * planned));
     slot.initial_vz = -down;
-    slot.crash_duration_s = fminf(2.2f, (sqrtf(down*down + 2.f*slot.crash_gravity*drop) - down) / slot.crash_gravity);
+    auto impact_time = [&](float drop) {
+        const float t_impact = (sqrtf(down*down + 2.f * slot.crash_gravity * drop) - down) / slot.crash_gravity;
+        return fmaxf(.45f, fminf(12.f, t_impact));
+    };
+    slot.crash_duration_s = impact_time(initial_drop);
+
+    // The type-116 search may relocate a pad. Use the pinned vertical query at
+    // the projected impact XY instead, starting near the anchor or host floor.
+    HeavyTerrain terrain;
+    const HeavyRay ray = game && terrain.Open(game) ? HeavyTerrainRay(game) : nullptr;
+    for (int pass = 0; ray && pass < 4; ++pass) {
+        float point[3], z;
+        HeavyLaatCrashPosition(slot, slot.crash_duration_s, point);
+        point[2] = slot.ground_z;
+        const bool hit = HeavySurface(ray, point, z);
+        if (!HeavyFlightAuthority(epoch) || slot.state != HEAVY_LAAT_SLOT_CRASHING) return;
+        if (!hit || z + .8f >= pos[2]) break;
+        const float previous = slot.crash_duration_s;
+        slot.ground_z = z;
+        slot.crash_duration_s = impact_time(pos[2] - z - .8f);
+        if (fabsf(slot.crash_duration_s - previous) < .001f) break;
+    }
+    if (epoch != g_wave_epoch) return;
 
     /* Stage (a): Mid-air engine hit explosion (43u ThrusterExplosion) */
-    const uint64_t epoch = g_wave_epoch;
     HeavyLaatSpawnExplosion(slot.entity,slot.resource,HF_EXPLOSION_GUNSHIP_BEHAVIOR_2,pos);
     if (epoch != g_wave_epoch) return;
 
@@ -1672,7 +1772,6 @@ static inline int HeavyLaatEnrollEntity(uintptr_t game, uint32_t eid, uint64_t r
     float pos[3] = {0}, vel[3] = {0};
     float entry_xy = -1.f, entry_alt = 0.f;
     if (HeavyLaatReadMotion(game, eid, pos, vel, NULL, NULL)) {
-        memcpy(slot.last_pos, pos, 12u);
         if (slot.have_anchor) {
             const float x = pos[0] - slot.anchor_pos[0], y = pos[1] - slot.anchor_pos[1];
             entry_xy = sqrtf(x*x + y*y);
@@ -1723,6 +1822,21 @@ static void HeavyRegisterBolt()
     };
     add(ca_imperial_bolt, "local/heavy-seaf-presence/shuttle-green", HeavyGreenBolt);
     add(ca_republic_bolt, "local/heavy-seaf-presence/laat-republic-green", HeavyRepublicGreenBolt);
+}
+
+static uint32_t HeavyLaatBoltType()
+{
+    const bool empire = OptionsEmpire() != 0;
+    if (!empire && !OptionsClones()) return HF_PROJECTILE_LAS12_SAI;
+    const CaPayload* bolt = empire ? &ca_imperial_bolt : &ca_republic_bolt;
+    if (!bolt->type) {
+        static bool warned[2];
+        if (!warned[empire]) {
+            warned[empire] = true;
+            Log("SEAF_LAAT_CAS: %s green bolt unavailable, skipping support fire", empire ? "Imperial" : "Republic");
+        }
+    }
+    return bolt->type;
 }
 
 static bool HeavyBoltSafe(uint32_t type)
@@ -1809,7 +1923,7 @@ struct HeavyShot {
 
     static int Recheck(void* data) {
         const auto& s = *(const HeavyShot*)data;
-        if (!HeavyFlightAuthority(s.epoch) || !HeavyBoltSafe(s.type)) return 0;
+        if (!HeavyFlightAuthority(s.epoch) || s.type != HeavyLaatBoltType() || !HeavyBoltSafe(s.type)) return 0;
         uintptr_t factory;
         uint64_t hull;
         int32_t stage;
@@ -1835,8 +1949,7 @@ struct HeavyShot {
 static void HeavySupportFire(uintptr_t game, uint64_t epoch, HeavyTrackedLaat& slot, uintptr_t factory,
                              const float* pos, const float* vel, const HeavyProtection& scene)
 {
-    const uint32_t type = OptionsEmpire() ? ca_imperial_bolt.type :
-        (ca_republic_bolt.type ? ca_republic_bolt.type : HF_PROJECTILE_LAS12_SAI);
+    const uint32_t type = HeavyLaatBoltType();
     if (!type || !g_api->global || !HeavyFlightAuthority(epoch) ||
         !HeavyFireProtectionReady(game, factory)) return;
     static HeavyActor actors[CD_EM_MAX_CAPACITY];
@@ -1957,7 +2070,10 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
 {
     static int s_was_active_mission_host = 0;
     (void)mod;
-    if (!g_api || !g_mod) return;
+    if (!g_api || !g_mod || WorkerStopped()) {
+        HeavyLaatUnpublishCrashTable();
+        return;
+    }
     if (state == HF_STATE_MISSION && g_laat_world_retired) HeavyLaatMissionBoundary(true);
     int active_now = (state == HF_STATE_MISSION && HeavyIsHostOrSolo()) ? 1 : 0;
     if (!active_now) {
@@ -2003,13 +2119,16 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
 
     // Requests can change mission synchronously. Keep polling only
     // the pending package. The SDK treats refusal as a terminal result.
-    constexpr int ready_bits = 7;
-    if (g_laat_pkgs_warmed != ready_bits &&
-        g_api->size >= offsetof(HfApi, load_package) + sizeof(g_api->load_package) &&
+    const bool empire = OptionsEmpire() != 0;
+    const uint64_t ids[] = {
+        (empire || OptionsClones()) ? CA_SAI_PACKAGE : 0,
+        HEAVY_LAAT_PKG_THRUSTER_EXP,
+        empire ? CA_GREEN_PACKAGE : 0
+    };
+    if (g_api->size >= offsetof(HfApi, load_package) + sizeof(g_api->load_package) &&
         g_api->load_package != NULL) {
-        const uint64_t ids[] = {CA_SAI_PACKAGE, HEAVY_LAAT_PKG_THRUSTER_EXP, CA_GREEN_PACKAGE};
         for (int k = 0; k < 3; ++k) {
-            if (g_laat_pkgs_warmed & (1 << k)) continue;
+            if (!ids[k] || (g_laat_pkgs_warmed & (1 << k))) continue;
             const int result = g_api->load_package(g_mod, ids[k]);
             if (epoch != g_wave_epoch) return;
             if (!result || result == HF_PACKAGE_RESIDENT) g_laat_pkgs_warmed |= (1 << k);
@@ -2126,7 +2245,7 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
         if (live_anchor) {
             slot.have_anchor = 1;
             slot.ground_z = slot.anchor_pos[2];
-        } else if (!slot.have_anchor && have_host_ground) {
+        } else if (slot.state != HEAVY_LAAT_SLOT_CRASHING && !slot.have_anchor && have_host_ground) {
             slot.ground_z = host_origin[2];
         }
 
@@ -2211,7 +2330,6 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
                     return;
                 }
             }
-            memcpy(slot.last_pos, pos, 12u);
             continue;
         }
 
@@ -2315,7 +2433,6 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
                     have_protection = false;
                 }
             }
-            memcpy(slot.last_pos, pos, 12u);
             continue;
         }
 
@@ -2325,9 +2442,8 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
              * delay retirement without extending the descent or its spin. */
             bool grounded = slot.impact_fx_spawned != 0;
             if (!grounded) {
-                const float dive_dt = fminf(step_dt, slot.crash_duration_s - slot.crash_elapsed_s);
-                slot.crash_elapsed_s += dive_dt;
-                slot.spin_yaw_rad += 5.4f * dive_dt;
+                slot.crash_elapsed_s = fminf(slot.crash_duration_s, slot.crash_elapsed_s + step_dt);
+                slot.spin_yaw_rad = slot.initial_yaw_rad + HeavyCrashSpinRate * slot.crash_elapsed_s;
 
                 /* Hold live HP at 1 while diving so hull remains visible until ground impact */
                 uintptr_t hrec = 0u;
@@ -2339,16 +2455,13 @@ static inline void HeavyLaatCombatTick(HfMod* mod, float dt, uint32_t state)
                     (void)ApiWr(hrec + 0x19Cu, &alive_life, 4u);
                 }
 
-                /* Stage (b): Integrate gravity at mid-step so frame rate does
-                 * not change the plunge or the final published spin. */
+                /* Stage (b): Sample the ballistic path at the camera's elapsed time. */
                 float dive_vel[3] = {
-                    slot.base_vx + 4.8f * cosf(slot.spin_yaw_rad),
-                    slot.base_vy + 4.8f * sinf(slot.spin_yaw_rad),
+                    slot.base_vx + HeavyCrashDrift * cosf(slot.spin_yaw_rad),
+                    slot.base_vy + HeavyCrashDrift * sinf(slot.spin_yaw_rad),
                     slot.initial_vz - slot.crash_gravity * slot.crash_elapsed_s
                 };
-                slot.crash_pos[0] += dive_vel[0] * dive_dt;
-                slot.crash_pos[1] += dive_vel[1] * dive_dt;
-                slot.crash_pos[2] += (dive_vel[2] + .5f * slot.crash_gravity * dive_dt) * dive_dt;
+                HeavyLaatCrashPosition(slot, slot.crash_elapsed_s, slot.crash_pos);
                 grounded = slot.crash_pos[2] <= slot.ground_z + .8f ||
                            slot.crash_elapsed_s >= slot.crash_duration_s;
                 if (grounded) {

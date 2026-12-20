@@ -103,7 +103,7 @@ try {
     # 4. Build and execute C++17 unit test suite
     & "$compiler\zig.exe" c++ -std=c++17 -target x86_64-windows-gnu -O2 -Wall -Werror -Wno-unused-parameter -Wno-unused-function -I $sdk -I "$mod\src" -I "$mod\..\shared" "$mod\tests\heavy_seaf_test.cpp" -o "$BuildDir\heavy_seaf_test.exe"
     if ($LASTEXITCODE -ne 0) { throw 'heavy_seaf_test compilation failed' }
-    & "$BuildDir\heavy_seaf_test.exe" $fixture | Tee-Object "$BuildDir\tests.log"
+    & "$BuildDir\heavy_seaf_test.exe" $fixture "$stage\data\9ba626afa44a3aa3.patch_900" | Tee-Object "$BuildDir\tests.log"
     if ($LASTEXITCODE -ne 0) { throw 'heavy_seaf_test failed' }
 
     & "$compiler\zig.exe" c++ -std=c++17 -target x86_64-windows-gnu -O2 -Wall -Werror -I "$mod\src" -I "$mod\..\shared" "$mod\tests\steer_test.cpp" -o "$BuildDir\steer_test.exe"
