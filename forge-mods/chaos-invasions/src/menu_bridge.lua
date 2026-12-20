@@ -378,10 +378,9 @@ local function draw_warnings(s,w,dt)
         local color=red and s.Color(210,255,49,17) or s.Color(210,46,159,255)
         local core=red and s.Color(255,255,201,172) or s.Color(255,193,236,255)
         local x,y,z=a.tx,a.ty,a.tz
-        -- Thin white-hot pin rooted at the projected terrain, tapered
-        -- halo near the beacon and a contracting arrival ring.
-        local pulse=0.5+0.5*math.sin(11*a.elapsed)
-        local top=s.Vector3(x,y,z+86+pulse*4)
+        -- Keep the light column stationary. Four tapered edges cover the full
+        -- height, with no endpoint flicker or spokes crossing through the core.
+        local top=s.Vector3(x,y,z+88)
         if L.add_line(lines,core,s.Vector3(x,y,z),top)==false then return false end
         local r=0.28+0.72*math.max(0,1-a.elapsed/a.dur)
         local prev=s.Vector3(x+r,y,z+0.06)
@@ -389,11 +388,13 @@ local function draw_warnings(s,w,dt)
             local point=s.Vector3(x+ring_x[i+1]*r,y+ring_y[i+1]*r,z+0.06)
             if L.add_line(lines,color,prev,point)==false then return false end
             prev=point
-            if i%2==0 then
-                local radius=0.05+0.06*pulse
-                local foot=s.Vector3(x+ring_x[i]*radius,y+ring_y[i]*radius,z)
-                local apex=s.Vector3(x,y,z+(i%4==0 and 5+pulse or 38+6*pulse))
-                if L.add_line(lines,color,foot,apex)==false then return false end
+            if i%4==0 then
+                local dx,dy=ring_x[i],ring_y[i]
+                local foot=s.Vector3(x+dx*0.12,y+dy*0.12,z)
+                local mid=s.Vector3(x+dx*0.085,y+dy*0.085,z+44)
+                local tip=s.Vector3(x+dx*0.05,y+dy*0.05,z+88)
+                if L.add_line(lines,color,foot,mid)==false then return false end
+                if L.add_line(lines,color,mid,tip)==false then return false end
             end
         end
     end

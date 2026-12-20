@@ -401,7 +401,7 @@ static void TestCuratedTablesInvariants(void) {
     CHECK(HasFactionLeak("AUTOMATONS!") && HasFactionLeak("Super Earth") &&
           HasFactionLeak("Federation") && HasFactionLeak("the light of Democracy") &&
           !HasFactionLeak("Flag (Replaces Super Earth Flag)"), "faction and counterpart controls");
-    CHECK(CountCitations(kSwEmpireCuratedOverrides, SW_EMPIRE_CURATED_COUNT, "Empire description cites its own title") == 68u,
+    CHECK(CountCitations(kSwEmpireCuratedOverrides, SW_EMPIRE_CURATED_COUNT, "Empire description cites its own title") == 78u,
         "Empire keeps every citation of a renamed counterpart");
     CHECK(CountCitations(kSwClonesCuratedOverrides, SW_CLONES_CURATED_COUNT, "Clones description cites its own title") == 33u,
         "Clones keeps every citation of a renamed counterpart");
@@ -1147,6 +1147,15 @@ int main(int argc, char** argv) {
             }
             CHECK(voice && !strcmp(voice, "Imperial Voice 4"), "launcher Imperial slot 4 picker corrected");
             CHECK(upper && !strcmp(upper, "IMPERIAL VOICE 4"), "launcher Imperial uppercase picker corrected");
+            const char* c501 = SwLocLookup(&tbl, 0xEE8E36D3u);
+            if (!c501 && picker.blob) c501 = SwLocRawLookup(&picker, 0xEE8E36D3u);
+            const char* cscout = SwLocLookup(&tbl, 0xE85E6600u);
+            if (!cscout && picker.blob) cscout = SwLocRawLookup(&picker, 0xE85E6600u);
+            const char* ckx = SwLocLookup(&tbl, 0xECA42A1Fu);
+            if (!ckx && picker.blob) ckx = SwLocRawLookup(&picker, 0xECA42A1Fu);
+            CHECK(c501 && !strcmp(c501, "501st Imperial Clone Trooper (Phase II)"), "501st Phase II Clone renamed");
+            CHECK(cscout && !strcmp(cscout, "Imperial Biker Scout"), "Biker Scout renamed");
+            CHECK(ckx && !strcmp(ckx, "KX-Series Security Droid"), "KX-Series droid renamed");
             SwLocFreeView(&picker);
             CHECK(!SwLocLookup(&tbl, 0x83D0BBDCu) && !SwLocLookup(&tbl, 0x3DEB1116u), "unrelated armor labels preserved");
         }
