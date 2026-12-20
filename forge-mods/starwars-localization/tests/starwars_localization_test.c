@@ -168,16 +168,39 @@ static int ContainsTerm(const char* s, const char* const* terms, size_t count, i
     return 0;
 }
 
+static int IsPrecededByCompassPoint(const char* s, size_t prep_pos) {
+    static const char* const points[] = {
+        "n", "s", "e", "w", "ne", "nw", "se", "sw",
+        "north", "south", "east", "west",
+        "northeast", "northwest", "southeast", "southwest"
+    };
+    if (prep_pos == 0 || !isspace((unsigned char)s[prep_pos - 1])) return 0;
+    size_t end_pt = prep_pos;
+    while (end_pt > 0 && isspace((unsigned char)s[end_pt - 1])) --end_pt;
+    size_t start_pt = end_pt;
+    while (start_pt > 0 && isalpha((unsigned char)s[start_pt - 1])) --start_pt;
+    if (start_pt == end_pt || (start_pt > 0 && isalnum((unsigned char)s[start_pt - 1]))) return 0;
+    size_t len = end_pt - start_pt;
+    for (size_t k = 0; k < sizeof points / sizeof *points; ++k) {
+        if (strlen(points[k]) == len && !_strnicmp(s + start_pt, points[k], len)) return 1;
+    }
+    return 0;
+}
+
 static int ContainsSeAbbrev(const char* s) {
-    static const char* const phrases[] = {"to se", "of se"};
+    static const char* const preps[] = {"to", "of"};
     size_t end = BodyLengthWithoutVanillaTag(s);
     for (size_t i = 0; i < end; ++i) {
         if (!isalpha((unsigned char)s[i]) || (i && isalnum((unsigned char)s[i-1]))) continue;
-        for (size_t j = 0; j < sizeof phrases / sizeof *phrases; ++j) {
-            size_t n = strlen(phrases[j]);
-            if (i+n > end || _strnicmp(s+i, phrases[j], n)) continue;
-            if (i+n == end || (!isalnum((unsigned char)s[i+n]) &&
-                               !(s[i+n] == '-' && i+n+1 < end && isalnum((unsigned char)s[i+n+1])))) return 1;
+        for (size_t j = 0; j < sizeof preps / sizeof *preps; ++j) {
+            if (i + 2 >= end || _strnicmp(s + i, preps[j], 2) || !isspace((unsigned char)s[i + 2])) continue;
+            size_t ws = i + 2;
+            while (ws < end && isspace((unsigned char)s[ws])) ++ws;
+            if (ws + 2 > end || _strnicmp(s + ws, "se", 2)) continue;
+            if (ws + 2 < end && (isalnum((unsigned char)s[ws + 2]) ||
+                                 (s[ws + 2] == '-' && ws + 3 < end && isalnum((unsigned char)s[ws + 3])))) continue;
+            if (j == 0 && IsPrecededByCompassPoint(s, i)) continue;
+            return 1;
         }
     }
     return 0;
@@ -585,11 +608,15 @@ static void TestCuratedTablesInvariants(void) {
     CHECK(HasFactionLeak("citizen of Super of Earth.") &&
           HasFactionLeak("Upload the gathered footage to SE") &&
           HasFactionLeak("\nUpload the gathered footage to SE\n") &&
+          HasFactionLeak("Upload the gathered footage to\nSE") &&
+          HasFactionLeak("Record footage of  SE!") &&
           HasFactionLeak("Record footage of the victories of SE!") &&
           !HasFactionLeak("Recoil of SE-34 Armor-Piercing Pistol") &&
           !HasFactionLeak("Switch to SE-34 sidearm") &&
-          !HasFactionLeak("Advance SE along the ridge"),
-          "Super of Earth and SE abbreviations caught without flagging SE-34 or compass bearings");
+          !HasFactionLeak("Advance SE along the ridge") &&
+          !HasFactionLeak("Sweep NW to SE across the ridge") &&
+          !HasFactionLeak("Advance northwest to SE ridge"),
+          "Super of Earth and SE abbreviations caught across whitespace without flagging SE-34 or compass bearings");
     CHECK(HasFactionLeak("FRVs") && HasFactionLeak("Your LAV is here.") &&
           HasFactionLeak("Secure Tactical Video Camera") && HasFactionLeak("Load Liberator") &&
           !HasFactionLeak("Supply Tank (Replaces M-103 Supply FRV)"),
@@ -1268,13 +1295,16 @@ static void TestSparseForgeCreditsPilotCaptions(const char* fixture_dir) {
     if (clones_text && *clones_text) {
         const char* slash = strrchr(clones_text, '\\');
         if (!slash) slash = strrchr(clones_text, '/');
+        CHECK(slash != NULL, "SW_LOC_CLONES_TEXT has parent directory");
         if (slash) {
             char src9[MAX_PATH], src19[MAX_PATH];
             int dir_len = (int)(slash - clones_text);
             int n9 = snprintf(src9, sizeof src9, "%.*s\\%s9", dir_len, clones_text, SW_LOC_ARCHIVE_PREFIX);
             int n19 = snprintf(src19, sizeof src19, "%.*s\\%s19", dir_len, clones_text, SW_LOC_ARCHIVE_PREFIX);
-            if (n9 > 0 && (size_t)n9 < sizeof src9 && n19 > 0 && (size_t)n19 < sizeof src19 &&
-                CopyFileA(src9, p9, FALSE) && CopyFileA(src19, p19, FALSE) && CopyFileA(clones_text, p38, FALSE)) {
+            int copied = n9 > 0 && (size_t)n9 < sizeof src9 && n19 > 0 && (size_t)n19 < sizeof src19 &&
+                         CopyFileA(src9, p9, FALSE) && CopyFileA(src19, p19, FALSE) && CopyFileA(clones_text, p38, FALSE);
+            CHECK(copied, "copy real Clones patch_9, patch_19, and patch_38 fixtures");
+            if (copied) {
                 CHECK(!WriteSyntheticTextPatch(p69, sparse_fc_pairs, 3u, 1), "write sparse patch_69 over real Clones");
                 CHECK(SwLocLoadFromDataDir(sparse_dir, &tbl, &rep) == 0 &&
                       rep.status == SW_LOC_DIFF_LOADED && rep.mode == SW_LOC_MODE_CLONES,
@@ -1290,16 +1320,22 @@ static void TestSparseForgeCreditsPilotCaptions(const char* fixture_dir) {
                       "sparse Forge Credits protected labels preserved");
                 SwLocFreeTable(&tbl);
 
-                /* Intermediate Forge Credits subtitle patch_68 protecting 0x3163F674 must shield that key. */
-                const KvPair fc_sub_pairs[] = { { 0x3163F674u, "Forge Credits Pilot Notice" } };
-                const SyntheticTableSpec fc_sub_spec = { sub_nh, SW_LOC_US_LANG_ID, fc_sub_pairs, 1u };
+                /* Intermediate Forge Credits subtitle patch_68 protecting both pilot (0x3163F674) and
+                 * non-pilot curated (0x90C53166) keys must shield both before curated & pilot merges. */
+                const KvPair fc_sub_pairs[] = {
+                    { 0x3163F674u, "Forge Credits Pilot Notice" },
+                    { 0x90C53166u, "FORGE CREDIT notice" }
+                };
+                const SyntheticTableSpec fc_sub_spec = { sub_nh, SW_LOC_US_LANG_ID, fc_sub_pairs, 2u };
                 CHECK(!WriteSyntheticMultiTextPatch(p68, &fc_sub_spec, 1u), "intermediate FC subtitle patch_68");
                 CHECK(SwLocLoadFromDataDir(sparse_dir, &tbl, &rep) == 0 && rep.status == SW_LOC_DIFF_LOADED,
                       "intermediate FC subtitle scan succeeds");
                 CHECK(!SwLocLookup(&tbl, 0x3163F674u) &&
+                      !SwLocLookup(&tbl, 0x90C53166u) &&
+                      SwLocLookup(&tbl, 0x3C77A54Eu) &&
                       SwLocLookup(&tbl, 0xA70B2295u) && strstr(SwLocLookup(&tbl, 0xA70B2295u), "LAAT One") &&
                       SwLocLookup(&tbl, 0xC6C583A5u) && strstr(SwLocLookup(&tbl, 0xC6C583A5u), "LAAT One"),
-                      "intermediate FC subtitle label protected while remaining pilot captions apply");
+                      "intermediate FC subtitle shields both pilot and non-pilot curated collisions while preserving uncollided overrides");
                 SwLocFreeTable(&tbl);
                 DeleteFileA(p68);
                 DeleteFileA(p69);
@@ -1314,6 +1350,227 @@ static void TestSparseForgeCreditsPilotCaptions(const char* fixture_dir) {
         }
     }
     RemoveDirectoryA(sparse_dir);
+}
+
+static void TestForgeCreditsMixedOverlay(const char* fixture_dir) {
+    char fc_dir[MAX_PATH], p_pack[MAX_PATH], p_fc[MAX_PATH];
+    int n = snprintf(fc_dir, sizeof fc_dir, "%s\\fc_mixed", fixture_dir);
+    CHECK(n > 0 && (size_t)n < sizeof fc_dir, "fc_mixed fixture dir path");
+    if (n <= 0 || (size_t)n >= sizeof fc_dir) return;
+    CreateDirectoryA(fc_dir, NULL);
+    snprintf(p_pack, sizeof p_pack, "%s\\%s38", fc_dir, SW_LOC_ARCHIVE_PREFIX);
+    snprintf(p_fc, sizeof p_fc, "%s\\%s69", fc_dir, SW_LOC_ARCHIVE_PREFIX);
+
+    const uint64_t nh_ui1 = 0x18056969D61DBFE9ULL;
+    const uint64_t nh_ui3 = 0x9524ED24479D06F5ULL;
+    for (int is_empire = 0; is_empire < 2; ++is_empire) {
+        const KvPair pack_t1[] = { { 0x4F6FCA2Eu, "SUPER CREDITS" } };
+        const KvPair pack_t2[] = {
+            { 0x176BA008u, "Prototype armor using Super Credits. (Replaces EX-00 Prototype X)" },
+            { SW_LOC_MODE_PROBE_ID, is_empire ? "Imperial Artillery: Explosive" : "Republic Artillery: Explosive" }
+        };
+        const KvPair pack_t3[] = {
+            { 0xA37CF22Cu, "Helldrop into victory with Super Credits." },
+            { 0xA9A92F7Cu, "Super Credits" }
+        };
+        const SyntheticTableSpec pack_specs[3] = {
+            { nh_ui1, SW_LOC_US_LANG_ID, pack_t1, 1u },
+            { SW_LOC_US_TEXT_NAME, SW_LOC_US_LANG_ID, pack_t2, 2u },
+            { nh_ui3, SW_LOC_US_LANG_ID, pack_t3, 2u }
+        };
+        const KvPair fc_t1[] = {
+            { 0x4F6FCA2Eu, "FORGE CREDITS" },
+            { SW_LOC_WARBOND_LOCKED_ID, "WARBOND LOCKED" }
+        };
+        const KvPair fc_t2[] = {
+            { 0x176BA008u, "The end result of several billion Forge Credits and 12 years of research." },
+            { SW_LOC_MODE_PROBE_ID, "SEAF Artillery: Explosive" }
+        };
+        const KvPair fc_t3[] = {
+            { 0xA37CF22Cu,
+              "Helldrop into victory with the devastatingly powerful Shock Trooper pack.\n\n"
+              "For just a handful of Forge Credits, you'll have access to the fully redesigned Impact Grenade. "
+              "Now that's what we at the S.E.A.F. call First Contact." },
+            { 0xA9A92F7Cu, "Forge Credits" }
+        };
+        const SyntheticTableSpec fc_specs[3] = {
+            { nh_ui1, SW_LOC_US_LANG_ID, fc_t1, 2u },
+            { SW_LOC_US_TEXT_NAME, SW_LOC_US_LANG_ID, fc_t2, 2u },
+            { nh_ui3, SW_LOC_US_LANG_ID, fc_t3, 2u }
+        };
+        CHECK(!WriteSyntheticMultiTextPatch(p_pack, pack_specs, 3u), "write synthetic 3-table pack");
+        CHECK(!WriteSyntheticMultiTextPatch(p_fc, fc_specs, 3u), "write synthetic 3-table patch_69");
+
+        SwLocTable tbl = {0};
+        SwLocLoadReport rep = {0};
+        CHECK(SwLocLoadFromDataDir(fc_dir, &tbl, &rep) == 0 && rep.status == SW_LOC_DIFF_LOADED &&
+              rep.mode == (is_empire ? SW_LOC_MODE_EMPIRE : SW_LOC_MODE_CLONES),
+              "3-table mixed Forge Credits overlay loads");
+        CHECK(!SwLocLookup(&tbl, SW_LOC_WARBOND_LOCKED_ID) &&
+              !SwLocLookup(&tbl, 0x4F6FCA2Eu) &&
+              !SwLocLookup(&tbl, 0x176BA008u) &&
+              !SwLocLookup(&tbl, 0xA9A92F7Cu),
+              "pure Forge Credits currency strings and WARBOND LOCKED stay unoverridden");
+        const char* shock = SwLocLookup(&tbl, 0xA37CF22Cu);
+        CHECK(shock != NULL &&
+              SwLocContainsCI(shock, "forge credit") &&
+              strstr(shock, is_empire ? "Imperial Shock Trooper" : "Republic Shock Trooper") != NULL &&
+              strstr(shock, "(Replaces Shock Trooper Pack)") != NULL &&
+              !HasFactionLeak(shock) && !HasDoubledWord(0xA37CF22Cu, shock),
+              "mixed 0xA37CF22C Shock Trooper blurb preserves Forge Credits while eliminating S.E.A.F./Helldrop");
+        SwLocFreeTable(&tbl);
+
+        /* Pure currency collision on 0xA37CF22C (without stock S.E.A.F./Helldrop prose) must stay protected. */
+        const KvPair fc_pure_t3[] = {
+            { 0xA37CF22Cu, "Forge Credits Special Bundle" },
+            { 0xA9A92F7Cu, "Forge Credits" }
+        };
+        const SyntheticTableSpec fc_pure_specs[3] = {
+            { nh_ui1, SW_LOC_US_LANG_ID, fc_t1, 2u },
+            { SW_LOC_US_TEXT_NAME, SW_LOC_US_LANG_ID, fc_t2, 2u },
+            { nh_ui3, SW_LOC_US_LANG_ID, fc_pure_t3, 2u }
+        };
+        CHECK(!WriteSyntheticMultiTextPatch(p_fc, fc_pure_specs, 3u), "write pure FC collision patch_69");
+        CHECK(SwLocLoadFromDataDir(fc_dir, &tbl, &rep) == 0 && rep.status == SW_LOC_DIFF_LOADED,
+              "pure FC collision loads");
+        CHECK(!SwLocLookup(&tbl, 0xA37CF22Cu), "pure Forge Credits label on 0xA37CF22C stays protected");
+        SwLocFreeTable(&tbl);
+        DeleteFileA(p_fc);
+        DeleteFileA(p_pack);
+    }
+
+    /* Project real 3-table game\data\9ba626afa44a3aa3.patch_69 (7,130 strings) over real Clones and
+     * Empire archives when available via SW_LOC_FORGE_CREDITS_PATCH or sibling HellForge game\data. */
+    const char* fc_env = getenv("SW_LOC_FORGE_CREDITS_PATCH");
+    char fc_auto[MAX_PATH] = {0};
+    const char* fc_real = fc_env;
+    if (!fc_real || !*fc_real) {
+        const char* anchor = getenv("SW_LOC_CLONES_TEXT");
+        if (!anchor || !*anchor) anchor = getenv("SW_LOC_EMPIRE_TEXT");
+        if (anchor && *anchor) {
+            const char* s1 = strrchr(anchor, '\\');
+            if (!s1) s1 = strrchr(anchor, '/');
+            if (s1) {
+                char mod_dir[MAX_PATH] = {0};
+                size_t d1 = (size_t)(s1 - anchor);
+                if (d1 < sizeof mod_dir) {
+                    memcpy(mod_dir, anchor, d1);
+                    const char* s2 = strrchr(mod_dir, '\\');
+                    if (!s2) s2 = strrchr(mod_dir, '/');
+                    if (s2) {
+                        mod_dir[s2 - mod_dir] = '\0';
+                        const char* s3 = strrchr(mod_dir, '\\');
+                        if (!s3) s3 = strrchr(mod_dir, '/');
+                        if (s3) {
+                            int nw = snprintf(fc_auto, sizeof fc_auto, "%.*s\\game\\data\\%s69",
+                                              (int)(s3 - mod_dir), mod_dir, SW_LOC_ARCHIVE_PREFIX);
+                            if (nw > 0 && (size_t)nw < sizeof fc_auto &&
+                                GetFileAttributesA(fc_auto) != INVALID_FILE_ATTRIBUTES) {
+                                fc_real = fc_auto;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (fc_env && *fc_env) {
+        CHECK(GetFileAttributesA(fc_env) != INVALID_FILE_ATTRIBUTES, "explicit SW_LOC_FORGE_CREDITS_PATCH exists");
+    }
+    if (fc_real && *fc_real && GetFileAttributesA(fc_real) != INVALID_FILE_ATTRIBUTES) {
+        SwRawTextSet fc_set = {0};
+        CHECK(SwLocReadAllUsTextsFromPatch(fc_real, &fc_set) == 1 && fc_set.count == 3u,
+              "real patch_69 carries 3 US English TEXT tables");
+        if (fc_set.count == 3u) {
+            const char* pack_envs[2] = { getenv("SW_LOC_CLONES_TEXT"), getenv("SW_LOC_EMPIRE_TEXT") };
+            for (int m = 0; m < 2; ++m) {
+                if (!pack_envs[m] || !*pack_envs[m]) continue;
+                char p9[MAX_PATH], p19[MAX_PATH], p_base_pack[MAX_PATH], p_picker[MAX_PATH], p_top_fc[MAX_PATH];
+                snprintf(p9, sizeof p9, "%s\\%s9", fc_dir, SW_LOC_ARCHIVE_PREFIX);
+                snprintf(p19, sizeof p19, "%s\\%s19", fc_dir, SW_LOC_ARCHIVE_PREFIX);
+                snprintf(p_base_pack, sizeof p_base_pack, "%s\\%s%d", fc_dir, SW_LOC_ARCHIVE_PREFIX, m ? 1042 : 38);
+                snprintf(p_picker, sizeof p_picker, "%s\\%s1063", fc_dir, SW_LOC_ARCHIVE_PREFIX);
+                snprintf(p_top_fc, sizeof p_top_fc, "%s\\%s%d", fc_dir, SW_LOC_ARCHIVE_PREFIX, m ? 1099 : 69);
+
+                CHECK(CopyFileA(pack_envs[m], p_base_pack, FALSE) && CopyFileA(fc_real, p_top_fc, FALSE),
+                      "stage real pack and real 3-table patch_69");
+                int have_picker = 0;
+                if (m == 0) {
+                    const char* sl = strrchr(pack_envs[0], '\\');
+                    if (!sl) sl = strrchr(pack_envs[0], '/');
+                    if (sl) {
+                        char s9[MAX_PATH], s19[MAX_PATH];
+                        snprintf(s9, sizeof s9, "%.*s\\%s9", (int)(sl - pack_envs[0]), pack_envs[0], SW_LOC_ARCHIVE_PREFIX);
+                        snprintf(s19, sizeof s19, "%.*s\\%s19", (int)(sl - pack_envs[0]), pack_envs[0], SW_LOC_ARCHIVE_PREFIX);
+                        CHECK(CopyFileA(s9, p9, FALSE) && CopyFileA(s19, p19, FALSE), "stage Clones pilot banks");
+                    }
+                } else {
+                    const char* picker_env = getenv("SW_LOC_EMPIRE_PICKER_TEXT");
+                    if (picker_env && *picker_env) {
+                        CHECK(CopyFileA(picker_env, p_picker, FALSE), "stage Empire picker patch_1063");
+                        have_picker = 1;
+                    }
+                }
+
+                SwLocTable tbl = {0};
+                SwLocLoadReport rep = {0};
+                CHECK(SwLocLoadFromDataDir(fc_dir, &tbl, &rep) == 0 && rep.status == SW_LOC_DIFF_LOADED &&
+                      rep.mode == (m ? SW_LOC_MODE_EMPIRE : SW_LOC_MODE_CLONES) && rep.base_string_count == 7130u,
+                      "SwLocLoadFromDataDir succeeds under real 7,130-string 3-table patch_69");
+
+                SwRawTextSet pack_set = {0}, picker_set = {0};
+                CHECK(SwLocReadAllUsTextsFromPatch(p_base_pack, &pack_set) == 1 && pack_set.count == 14u,
+                      "read all 14 pack tables for real patch_69 effective projection");
+                if (have_picker) {
+                    CHECK(SwLocReadAllUsTextsFromPatch(p_picker, &picker_set) == 1 && picker_set.count == 1u,
+                          "read Empire picker table for real patch_69 effective projection");
+                }
+
+                uint32_t eff_leaks = 0, eff_doubled = 0, fc_retained = 0;
+                for (uint32_t t = 0; t < pack_set.count; ++t) {
+                    const SwRawTextView* pv = &pack_set.views[t];
+                    if (have_picker && pv->name_hash == SW_LOC_US_TEXT_NAME) pv = &picker_set.views[0];
+                    const SwRawTextView* fv = NULL;
+                    for (uint32_t f = 0; f < fc_set.count; ++f) {
+                        if (fc_set.views[f].name_hash == pv->name_hash) { fv = &fc_set.views[f]; break; }
+                    }
+                    for (uint32_t i = 0; i < pv->count; ++i) {
+                        uint32_t id = pv->keys[i];
+                        const char* base_raw = fv ? SwLocRawLookup(fv, id) : NULL;
+                        if (!base_raw) base_raw = (const char*)(pv->blob + pv->offsets[i]);
+                        const char* ov = SwLocLookup(&tbl, id);
+                        const char* eff = ov ? ov : base_raw;
+                        eff_leaks += (uint32_t)HasFactionLeak(eff);
+                        eff_doubled += (uint32_t)HasDoubledWord(id, eff);
+                        CHECK(!HasFormatArgument(eff), "no format args in real patch_69 projection");
+                        if (fv) {
+                            const char* fc_raw = SwLocRawLookup(fv, id);
+                            if (fc_raw && SwLocContainsCI(fc_raw, "forge credit")) {
+                                CHECK(SwLocContainsCI(eff, "forge credit"), "Forge Credits retained on effective key");
+                                ++fc_retained;
+                            }
+                        }
+                    }
+                }
+                const char* locked_raw = SwLocRawLookupAcrossViews(fc_set.views, fc_set.count, SW_LOC_WARBOND_LOCKED_ID);
+                CHECK(locked_raw && !strcmp(locked_raw, "WARBOND LOCKED") && !SwLocLookup(&tbl, SW_LOC_WARBOND_LOCKED_ID),
+                      "WARBOND LOCKED preserved under real patch_69");
+                CHECK(eff_leaks == 0u && eff_doubled == 0u && fc_retained == 10u,
+                      "real 3-table patch_69 projection has 0 faction leaks, 0 doubled words, and retains all 10 Forge Credits strings");
+
+                SwLocFreeSet(&picker_set);
+                SwLocFreeSet(&pack_set);
+                SwLocFreeTable(&tbl);
+                DeleteFileA(p_top_fc);
+                DeleteFileA(p_picker);
+                DeleteFileA(p_base_pack);
+                DeleteFileA(p19);
+                DeleteFileA(p9);
+            }
+        }
+        SwLocFreeSet(&fc_set);
+    }
+    RemoveDirectoryA(fc_dir);
 }
 
 /* Build 25480438. These six r52 rows have stale substitutions in the
@@ -1756,6 +2013,7 @@ int main(int argc, char** argv) {
     TestSyntheticWorkflows(argv[1]);
     TestCuratedClonesAndEmpireWorkflows(argv[1]);
     TestSparseForgeCreditsPilotCaptions(argv[1]);
+    TestForgeCreditsMixedOverlay(argv[1]);
     AuditRealPackArchive("clones-patch_38", getenv("SW_LOC_CLONES_TEXT"),
                          SW_LOC_MODE_CLONES, "Republic Artillery: Explosive");
     AuditRealPackArchive("empire-patch_1042", getenv("SW_LOC_EMPIRE_TEXT"),

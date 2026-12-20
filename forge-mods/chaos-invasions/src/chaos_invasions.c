@@ -5649,10 +5649,7 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
     /* ---- Factions 0 & 1: BOTS & SQUIDS -> Dropships/Warp Ships + Touchdown Escort + Outpost ---- */
     const int pace_carrier = owned_scope && cw_d12 && ChaosFrontCurrent(12);
     if (pace_carrier && !native_variety && ChaosDeferCarrierProbe(gbase, faction)) {
-        if (is_wave_timer && isfinite(clock_state.age)) {
-            double retry_at = clock_state.age + 2.0;
-            if (clock_state.next > retry_at) clock_state.next = retry_at;
-        }
+        ChaosScheduleWaveRetry(&clock_state, is_wave_timer, faction);
         return 0;
     }
     const uint32_t automatic_epoch = cw_d12 && d12_scope && !native_variety &&
@@ -6394,10 +6391,7 @@ warp_fallback:
         return ChaosFillSpareEscort(gbase,director,faction,peek_sq,escort_surge_epoch);
 
     /* No source yet. Keep the deficit for the next physical delivery. */
-    if (is_wave_timer && isfinite(clock_state.age)) {
-        double retry_at = clock_state.age + 2.0;
-        if (clock_state.next > retry_at) clock_state.next = retry_at;
-    }
+    ChaosScheduleWaveRetry(&clock_state, is_wave_timer, faction);
     return 0;
 }
 

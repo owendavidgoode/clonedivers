@@ -104,7 +104,7 @@ static int SwLocApplyPilotCaptions(const SwPatchCandidate* list, int count,
     }
     if (!used) return 0;
     uint32_t applied = 0;
-    int rc = SwLocMergeOverrides(captions, used, base, bases, 0, table, &applied, &report->preserved_forge_credits);
+    int rc = SwLocMergeOverrides(SW_LOC_MODE_CLONES, captions, used, base, bases, 0, table, &applied, &report->preserved_forge_credits);
     if (!rc) report->curated_applied += applied;
     return rc;
 }

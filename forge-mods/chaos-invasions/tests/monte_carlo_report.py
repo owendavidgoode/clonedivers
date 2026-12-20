@@ -19,7 +19,8 @@ FACTIONS = ("Bots", "Squids", "Bugs")
 PROFILES = ("sparse_desert_mesa", "dense_jungle", "urban", "volcanic")
 KINDS = ("upstream", "reserve", "hull", "unknown", "denied", "admitted")
 AUDIT_FIELDS = ("seed", "split", "local_sum", "live_sum", "arrived", "peak_walk", "peak_commit", "cap",
-                "peak_em", "local2", "over70", "deficit", "relief", "crossings", "hull_attempts", "hull_blocks")
+                "peak_em", "local2", "over70", "deficit", "relief", "crossings", "demands",
+                "hull_attempts", "hull_blocks", "hulls")
 type Record = dict[str, str]
 type Json = dict[str, Any]
 type Tags = dict[str, list[Record]]
@@ -749,19 +750,28 @@ def make_report(args: argparse.Namespace) -> Json:
                 "D10 changed in matched control")
         result["paired_control"]["D10_all_episode_fields_unchanged"] = True
     if args.timing:
+        primary_seeds = {r["seed"] for c in cells.values() for r in c["episodes"]}
         study = {}
         for gap, path in zip((15, 20), args.timing, strict=True):
-            meta, check = read_model(path, 20000)
+            meta, check = read_model(path, 200000)
+            holdout_seeds = {r["seed"] for c in check.values() for r in c["episodes"]}
+            require(primary_seeds.isdisjoint(holdout_seeds), "Timing holdout seeds overlap primary seeds")
             group = [c for k, c in check.items() if k[2:] == (2, 1, 12, 900)]
             m = summarize(group)
             study[f"first_gap_{gap}s"] = dict(runs=meta["total_runs"], sha256=meta["sha256"],
                                               native_bug_solo_runs=m["runs"], over90=m["over90"],
                                               over120=m["over120"], longest=m["longest_faction_drought_s"],
                                               mean_longest_gap_s=m["carrier"]["mean_longest_gap_s"])
+        g15, g20 = study["first_gap_15s"], study["first_gap_20s"]
+        if g15["over90"] < g20["over90"]:
+            verdict = "The 15 s first approach reduced 90 s gaps on solo Bug worlds."
+        elif g15["over90"] == g20["over90"]:
+            verdict = "The 15 s and 20 s first approaches matched on 90 s gaps on solo Bug worlds."
+        else:
+            verdict = "The 15 s first approach increased 90 s gaps on solo Bug worlds."
         result["timing_holdout"] = dict(
-            basis="Disjoint seeds 71001..71090 and 81001..81010. Excluded from total. "
-                  "The 15 s first approach reduced 90 s gaps on solo Bug worlds. "
-                  "Longer droughts remain possible and the improvement does not hold at every threshold.",
+            basis="Disjoint seeds 251001..298090 and 361001..408010. Excluded from total. "
+                  f"{verdict} Longer droughts remain possible and differences can vary by threshold.",
             **study)
     if args.builds:
         result["build_offline"] = build_receipts(args.builds, raw["version"])
@@ -779,7 +789,7 @@ def main() -> None:
     parser.add_argument("--repeat", type=Path, help="Second build's raw simulation")
     parser.add_argument("--reference", type=Path, help="Optional raw matched pre-tuning control")
     parser.add_argument("--timing", nargs=2, type=Path, metavar=("FIRST15", "FIRST20"),
-                        help="Optional holdouts with seeds offset by 20000")
+                        help="Optional holdouts with seeds offset by 200000")
     parser.add_argument("--builds", nargs=2, type=Path, metavar=("FIRST", "SECOND"),
                         help="Build evidence directories with ZIP, exit.txt, lane logs and adjacent .out files")
     parser.add_argument("--additional-checks", type=Path, nargs="+", help="Additional check transcripts")

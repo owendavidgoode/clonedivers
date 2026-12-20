@@ -514,6 +514,7 @@ static int offer(int f,int n,int route,const float* anchor,const Census* v){
                 }
                 if(!alternate){
                     ++w.stats.probe_holds;
+                    ChaosScheduleWaveRetry(&clock_state,route==TIMER,f);
                     return 0;
                 }
                 ++w.stats.spaced;
@@ -555,18 +556,26 @@ static int offer(int f,int n,int route,const float* anchor,const Census* v){
     }
     /* Use the biome's door probability (35% in the G04 controls).
      * The door releases individual jobs at 1.5 s intervals. */
-    if(small || route==RELIEF || w.c.sparse)return 0;
+    if(small || route==RELIEF)return 0;
+    if(w.c.sparse){
+        ChaosScheduleWaveRetry(&clock_state,route==TIMER,f);
+        return 0;
+    }
     int facility=0;
     if(f==w.c.native){
         facility=biome ? w.facility : NextRand()%100<35;
     }
     if(!facility){
-        if(route==TIMER)clock_state.next=fmin(clock_state.next,clock_state.age+2);
+        ChaosScheduleWaveRetry(&clock_state,route==TIMER,f);
         return 0;
     }
     float site[3];
-    if(!ring(site,110,260,95,22,w.serial) || (route==MARCH && distance2(site,p)>90*90))return 0;
-    if(biome && (w.door_count || terrain_reject()))return 0;
+    if(!ring(site,110,260,95,22,w.serial) || (route==MARCH && distance2(site,p)>90*90) ||
+       (biome && terrain_reject())){
+        ChaosScheduleWaveRetry(&clock_state,route==TIMER,f);
+        return 0;
+    }
+    if(biome && w.door_count)return 0;
     int lane=closest(site);
     float d=sqrtf(distance2(site,w.pos[lane]));
     for(int k=0;k<3;k++)p[k]=site[k]-4.5f*(w.pos[lane][k]-site[k])/d;
@@ -1112,6 +1121,28 @@ int main(int argc,char** argv){
         UltrakillSyncDirectorPatrolValve(0);
         CHECK(w.row.patrol_cap[0]==UK_D12_PATROL_CAP && w.row.patrol_interval[0]==UK_D12_PATROL_INTERVAL_S);
         puts("PASS closed and restored D12 patrol valve");
+        memset(&w,0,sizeof w);
+        memset(g_drop_zones,0,sizeof g_drop_zones);
+        g_host_opts=cd_host_options_defaults();
+        g_host_opts.loaded_from_file=1;
+        g_host_opts.chaos_intensity=CD_CHAOS_TOTAL_WAR;
+        g_host_opts.target_active_units=820;
+        ChaosConfig defs=ChaosDefaults();
+        ChaosApplyHostIntensity(&config,&defs,CD_CHAOS_TOTAL_WAR);
+        ChaosScaleDefaults(&config,12);
+        config.total_cap=UltrakillTargetRealAiCap(&g_host_opts,0);
+        config.faction_cap=config.total_cap*3/4;
+        w.c=(Case){0,12,2,0,1,0,900,50001,1};
+        w.solo12=1;w.t=400;w.radius=780;w.cap=546;
+        w.stats.last_hull[0]=390;
+        for(int f=0;f<3;f++)g_last_faction_diegetic_age[f]=-1000;
+        clock_state.age=400;clock_state.next=412;
+        Census cv={{40,40,40},{0},120,0};
+        float tp[3]={110,0,5};
+        CHECK(!offer(0,8,TIMER,tp,&cv) && w.stats.probe_holds==1 && clock_state.next==402);
+        clock_state.next=412;
+        CHECK(!offer(0,8,RELIEF,tp,&cv) && w.stats.probe_holds==2 && clock_state.next==412);
+        puts("PASS deferred TIMER carrier probe clamps retry to 2 s");
         return 0;
     }
     if(argc==2 && !strcmp(argv[1],"--combat-floor")){combat_benchmark(1,16,900);return 0;}

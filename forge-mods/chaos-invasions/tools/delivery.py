@@ -66,7 +66,7 @@ def verify_hsp_template(template: bytes) -> int:
     for idx in range(num_files):
         row = ROW.unpack_from(template, dir_start + 80 * idx)
         if row[1] == LUA_TYPE:
-            if row[2] + row[7] > len(template):
+            if row[2] < dir_end or row[2] + row[7] > len(template):
                 raise ValueError('Out-of-bounds Heavy SEAF Lua resource')
             old = template[row[2]:row[2] + row[7]]
             if len(old) < 8 or struct.unpack_from('<2I', old) != (len(old) - 8, 2):
@@ -204,7 +204,17 @@ def verify() -> None:
     synth_900[synth_data_off:synth_data_off + len(synth_lua)] = synth_lua
     if verify_hsp_template(bytes(synth_900)) != hsp_lua_hash:
         raise ValueError('Failed 3-row patch_900 compatibility verification')
-    count += 5
+    bad_meta = bytearray(184)
+    struct.pack_into('<3I', bad_meta, 0, 0xf0000011, 1, 1)
+    struct.pack_into('<2I', bad_meta, 48, 128, 2)
+    ROW.pack_into(bad_meta, 104, hsp_lua_hash, LUA_TYPE, 48, 0, 0, 0, 0, 136, 0, 0, 16, 16, 0)
+    try:
+        verify_hsp_template(bytes(bad_meta))
+    except ValueError:
+        pass
+    else:
+        raise ValueError('Metadata-overlapping Lua offset was not rejected')
+    count += 6
 
     save(ROOT / 'build/chaos-delivery-verification.json', {
         'passed': True,

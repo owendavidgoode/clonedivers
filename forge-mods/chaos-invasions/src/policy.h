@@ -152,6 +152,13 @@ static int ChaosDue(ChaosClock* s, const ChaosConfig* c, double dt, int active)
     return 1;
 }
 
+static inline void ChaosScheduleWaveRetry(ChaosClock* s, int is_wave_timer, int faction)
+{
+    if (!s || !is_wave_timer || faction == 2 || !isfinite(s->age)) return;
+    double retry_at = s->age + 2.0;
+    if (s->next > retry_at) s->next = retry_at;
+}
+
 /* Tech-level bands affect relative weighting. One event per cooldown, never a burst. */
 static int ChaosWeight(const ChaosConfig* c, int type, int difficulty)
 {
