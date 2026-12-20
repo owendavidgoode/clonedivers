@@ -1,14 +1,17 @@
+# 0.1.14: -WorkRoot isolates the build, caches and dist folder for parallel packaging.
 param(
     [string]$ZigRoot = 'D:\ClaudeWork\empire-forge\tie-prerequisites-astra\source\tools\zig',
     [string]$SdkRoot = 'D:\ClaudeWork\hellforge-0.5-probe\hf05\app\sdk',
     [string]$CliPath = '',
-    [string]$PythonPath = 'python.exe'
+    [string]$PythonPath = 'python.exe',
+    [string]$WorkRoot = ''
 )
 $ErrorActionPreference = 'Stop'
 if ($CliPath -and !$PSBoundParameters.ContainsKey('SdkRoot')) {
     $SdkRoot = Join-Path (Split-Path (Split-Path $CliPath -Parent) -Parent) 'sdk'
 }
 $mod = $PSScriptRoot
+if (!$WorkRoot) { $WorkRoot = $mod }
 $zigExe = Join-Path $ZigRoot 'zig.exe'
 if (!(Test-Path -LiteralPath $zigExe)) { throw "Offline Zig compiler not found at $zigExe" }
 if (!(Select-String -LiteralPath (Join-Path $SdkRoot 'hellforge_mod.h') -Pattern '^#define\s+HF_MOD_SDK_VERSION\s+20\b' -Quiet)) {
@@ -19,12 +22,12 @@ $manifest = Get-Content -LiteralPath (Join-Path $mod 'hellforge-mod.json') -Raw 
 $version = $manifest.version
 $dllName = $manifest.code.dll
 
-$stage = Join-Path $mod 'build\stage'
-$out = Join-Path $mod 'dist'
-$zigGlobal = Join-Path $mod 'build\zig-global'
-$zigLocal = Join-Path $mod 'build\zig-local'
-$tmpDir = Join-Path $mod 'build\tmp'
-$fixture = Join-Path $mod ('build\fixture-' + [guid]::NewGuid().ToString('N'))
+$stage = Join-Path $WorkRoot 'build\stage'
+$out = Join-Path $WorkRoot 'dist'
+$zigGlobal = Join-Path $WorkRoot 'build\zig-global'
+$zigLocal = Join-Path $WorkRoot 'build\zig-local'
+$tmpDir = Join-Path $WorkRoot 'build\tmp'
+$fixture = Join-Path $WorkRoot ('build\fixture-' + [guid]::NewGuid().ToString('N'))
 
 if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 New-Item -ItemType Directory -Force $stage, $fixture, $out, $zigGlobal, $zigLocal, $tmpDir | Out-Null
@@ -40,14 +43,14 @@ try {
     $env:ZIG_LOCAL_CACHE_DIR = $zigLocal
 
     # 1. Strict zig cc -std=c11 -O2 -Wall -Wextra -Werror DLL build against SDK v20
-    $builtDll = Join-Path $mod ("build\$dllName")
+    $builtDll = Join-Path $WorkRoot ("build\$dllName")
     & $zigExe cc -std=c11 -target x86_64-windows-gnu -shared -O2 -Wall -Wextra -Werror -s -I $SdkRoot -I "$stage\src" "$stage\src\camera_pullback.c" -o $builtDll
     if ($LASTEXITCODE -ne 0) { throw 'Strict zig cc -Wall -Wextra -Werror DLL build failed' }
 
     # 2. Full C11 unit & offline-capture verification suite (-Wall -Wextra -Werror)
-    & $zigExe cc -std=c11 -target x86_64-windows-gnu -O2 -Wall -Wextra -Werror -I $SdkRoot -I "$mod\src" -I "$mod\..\shared" "$mod\tests\camera_pullback_test.c" -o "$mod\build\camera_pullback_test.exe"
+    & $zigExe cc -std=c11 -target x86_64-windows-gnu -O2 -Wall -Wextra -Werror -I $SdkRoot -I "$mod\src" -I "$mod\..\shared" "$mod\tests\camera_pullback_test.c" -o "$WorkRoot\build\camera_pullback_test.exe"
     if ($LASTEXITCODE -ne 0) { throw 'Unit test build failed' }
-    & "$mod\build\camera_pullback_test.exe" $fixture | Tee-Object "$mod\build\tests.log"
+    & "$WorkRoot\build\camera_pullback_test.exe" $fixture | Tee-Object "$WorkRoot\build\tests.log"
     if ($LASTEXITCODE -ne 0) { throw 'Unit test execution failed' }
 
     # 3. Deterministic zip package & ModSets.ContentHash (exact match to HellForge.Core/ModPackage.cs)

@@ -1,19 +1,27 @@
-# Empire & Clone Camera Pullback (`0.1.13`)
+# Empire & Clone Camera Pullback (`0.1.14`)
 
 Per-player third-person follow-camera framing mod for **Helldivers 2** (Steam build `25480438`, **HellForge Mod SDK 20**).
 
 The camera clears the hull of a Clonedivers AT-TE or an EmpireDivers film-scale AT-ST and offers an optional third-person preset for Compact LEGO kits.
 
-## AT-ST sight line and Lambda wings in 0.1.13
+## Walker aim in 0.1.14
+
+The local AT-TE pilot's mounted guns now converge on the final third-person crosshair after blending and wall clearance. One ray starts 6 m past the projected hull center (2.5 m above the root) and uses a 120 m target on a miss. The mod rotates the EXO-45, 49, 51 and 55 weapons around their native muzzle centers, including custom entities based on those weapons. It leaves the pilot and walker bones alone. The first successful update logs `ECP_CAMERA AT-TE convergence`.
+
+Dismount, first-person handoff, camera bypass and mission disarm release the weapon poses. Restoration requires the same live unit and pose buffer with the mod's last write still present. Once the game leaves the mission, the mod discards old handles without calling the retiring world.
 
 With `empire-atst-writer` 0.2.13, the occupied Empire AT-ST shares its camera ray after wall clamping, zoom, shoulder offset and pitch. The ray starts 5 m beyond the projected cab center to clear the hull. Only the current local pilot can use the result. The cockpit HUD keeps its original camera data.
 
-For the Empire personnel Lambda, pair this mod with the matching `patch_1038` MAIN and GPU files from `tools/empire-forge/build_lambda_wings.py`. At 18 m or more above the drop anchor, the wings hang at 123 degrees from vertical. They fold up by 4.5 m and reverse the same curve on departure. Only the two named hinges on the patched unit move. The camera hotkey leaves them enabled. The `ECP_LAMBDA wing pair active` log marks the first successful update. Pelican-1 uses keyed motion from `patch_1036` independently.
+The displaced view belongs to one camera unit, scene graph and pose buffer. When the game replaces any of them, the new view keeps its own base pose even if it starts at the same coordinates. The cockpit HUD can only request data from the current mission.
 
-Version 0.1.12 binds a displaced view to its camera unit, scene graph and
-pose buffer. When the game replaces one of them, the new view keeps its own
-base pose even if it starts at the same coordinates. The cockpit HUD can
-only request camera data from the current mission.
+## Empire personnel Lambda
+
+Use the matching `patch_1038` MAIN and GPU files from `tools/empire-forge/build_lambda_wings.py`. The camera hotkey leaves the shuttle animation enabled. The first successful hinge update logs `ECP_LAMBDA wing pair active`. Pelican-1 uses its own keyed motion from `patch_1036`.
+
+- **Cruise.** The wings stay at 123° during lateral flight. Above 11.5 m/s or beyond 30 m from the drop anchor, folding waits for slowdown to 9 m/s or return within 24 m, respectively.
+- **Landing.** Within 24 m horizontally, at up to 10.5 m/s and 34 m above the pad, a descending or nearly level shuttle can start folding. The wings ease closed from 33 m to 6.5 m, about 1.1 seconds earlier at 13.6 m/s. A hover or terrain change cannot reopen them.
+- **Departure.** After reaching the pad, a climb of more than 1.2 m at 2.5 m/s or faster opens the wings along the 6.5–26 m curve.
+- **Shootdown.** The optional Heavy SEAF crash signal overrides landing. Without the export, two sustained steep descent samples at 16.5 m/s or faster above 6 m can trigger the same effect. The wings stay at 123° as the hull pitches down by up to 58° and rolls at 210°/s for up to two seconds. The engine retains control of position. Look for `ECP_LAMBDA crash dive` and its source in the log.
 
 ## Key Features
 
@@ -53,5 +61,7 @@ Edit `options.ini` in the mod folder before launching:
 ## Building & Testing Offline
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build-offline.ps1 -CliPath $cli -ZigRoot $zig -PythonPath $python
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build-offline.ps1 -SdkRoot $sdkRoot -ZigRoot $zigRoot -PythonPath $python
 ```
+
+Use the SDK 20 and Zig directories and the Python executable. Optional `-WorkRoot` redirects `build` and `dist` to an isolated directory. The ZIP contains sources for HellForge to compile. The offline build also compiles a DLL and runs the C suite. Pass `-CliPath` to cross-check the package content hash with HellForge.Cli.

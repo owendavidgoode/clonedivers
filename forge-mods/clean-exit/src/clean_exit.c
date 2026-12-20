@@ -1,5 +1,6 @@
-/* Clonedivers Clean Exit v0.3.5, game build 25480438, SDK 20.
+/* Clonedivers Clean Exit v0.3.6, game build 25480438, SDK 20.
  *
+ * SceneGraph transforms isolate invalid links without editing the worker-shared topology.
  * Short Bink streams fall back to native direct IO on alignment underflow.
  * The renderer shutdown poll may wake only verified, runnable shared work.
  * 1. Stingray Bikeshed Task Pool Guard & Bounds Validator (HF_EVENT_GAME_LOADED):
@@ -67,6 +68,7 @@ static int (*originalPcall)(lua_State*, int, int, int);
 
 static volatile LONGLONG lastTickMs, quitMs, wmCloseMs, wmCloseTickSnap, tickCount, stallSampledTick = -1;
 static volatile LONG lastState, gameThread, gameThreadHooked, enabled, wrapped, crashPassed, shownCount, windowClosed, ownedPopupsOpen, inplayFaultPending, hookCount;
+static atomic_int renderCloseActive;
 static HWND volatile shownWindows[MAX_SHOWN_WINDOWS];
 static volatile LONG incompleteWindowHistory;
 static DWORD hookedThreads[MAX_HOOKED_THREADS];
@@ -208,6 +210,7 @@ static BOOL AllShownWindowsDestroyed(void)
 
 static BOOL IsCleanExitQuitting(void)
 {
+    if (renderCloseActive) return TRUE;
     if (InterlockedCompareExchange64(&quitMs, 0, 0) != 0) return TRUE;
     if (InterlockedCompareExchange64(&wmCloseMs, 0, 0) != 0) return TRUE;
     if (InterlockedCompareExchange(&windowClosed, 0, 0) != 0) return TRUE;
@@ -248,8 +251,8 @@ static int ReadyChannelHasWork(const void *shed, uint8_t channel, uint32_t cap)
 static int WakeStalledWorkers(void *shed, uint32_t cap, int shutdown_poll)
 {
     if (!g_fn_wake_workers || !g_tm_singleton_addr ||
-        (shutdown_poll ? lastState!=HF_STATE_SHIP :
-         (lastState!=HF_STATE_MISSION && lastState!=HF_STATE_PREPARE_SHIP))) return 0;
+        (shutdown_poll ? !renderCloseActive :
+         (renderCloseActive || (lastState!=HF_STATE_MISSION && lastState!=HF_STATE_PREPARE_SHIP)))) return 0;
     void *tm=ReadTaskManagerForShed(shed);
     if (!tm) return 0;
     LONGLONG now=(LONGLONG)GetTickCount64(), last=lastTickMs, previous=g_last_pressure_wake;
@@ -269,6 +272,250 @@ static int WakeStalledWorkers(void *shed, uint32_t cap, int shutdown_poll)
         return 0;
     }
     return 0;
+}
+
+/* +5B546B passes SceneGraph + 0x10. Only this prefix belongs to the
+ * transform ABI. The linked poses belong to another graph whose count
+ * is NOT copied by +4E9FF0 or the inlined link at +1AF3E3. */
+#define SCENE_NODE_LIMIT 4096u
+#define SCENE_MATRIX_BYTES 64u
+typedef struct SceneEntry { uint16_t type, parent; } SceneEntry;
+typedef struct SceneGraphCore {
+    uint32_t count, pad;
+    uintptr_t linked, local, world, previous;
+    const SceneEntry *topology;
+} SceneGraphCore;
+HF_ASSERT_SIZE(SceneEntry, 4);
+HF_ASSERT_OFFSET(SceneGraphCore, linked, 0x08);
+HF_ASSERT_OFFSET(SceneGraphCore, local, 0x10);
+HF_ASSERT_OFFSET(SceneGraphCore, topology, 0x28);
+HF_ASSERT_SIZE(SceneGraphCore, 0x30);
+typedef float *(__fastcall *SceneTransformFn)(float*, const void*, uint32_t, const int32_t*, const void*);
+typedef void (__fastcall *SceneBatchFn)(void*, const void*, const SceneEntry*, float*, void*);
+static SceneTransformFn g_orig_scene_transform;
+static SceneBatchFn g_orig_scene_batch;
+
+#define UNIT_VTABLE_RVA       0x1676D80u
+#define UNIT_INLINE_SG_OFFSET 0x70u
+#define UNIT_WORLD_OFFSET     0x88u
+#define UNIT_PARENT_OFFSET    0x1D0u
+
+/* Workers publish a single coherent sample. Leave formatting, file IO and
+ * host callbacks to Tick, even for a swarm of identical broken links. */
+enum SceneRepair { SCENE_IDENTITY = 1, SCENE_INTERNAL, SCENE_EXTERNAL, SCENE_DETACH, SCENE_UNKNOWN };
+static atomic_uint g_scene_repairs;
+static _Atomic uint64_t g_scene_sample;
+_Static_assert(ATOMIC_LLONG_LOCK_FREE == 2 && ATOMIC_INT_LOCK_FREE == 2, "worker diagnostics require lock-free atomics");
+
+static void NoteSceneRepair(uint32_t node, uint16_t parent, enum SceneRepair action)
+{
+    unsigned n = atomic_fetch_add_explicit(&g_scene_repairs, 1, memory_order_relaxed) + 1;
+    if (n <= 8 || !(n & (n - 1)))
+        atomic_store(&g_scene_sample, ((uint64_t)node << 32) | ((uint32_t)action << 16) | parent);
+}
+
+static void LogSceneRepair(void)
+{
+    if (!atomic_load_explicit(&g_scene_sample, memory_order_relaxed)) return;
+    uint64_t sample = atomic_exchange(&g_scene_sample, 0);
+    if (!sample) return;
+    static const char *const actions[] = {
+        "", "invalid_input_identity", "internal_to_local", "external_to_parent_root",
+        "external_to_local", "unknown_to_local"
+    };
+    char msg[160];
+    snprintf(msg, sizeof(msg), "SCENEGRAPH_BOUNDS_GUARD: total=%u node=%u parent=0x%04X action=%s",
+             atomic_load(&g_scene_repairs), (unsigned)(sample >> 32), (unsigned)(sample & 0xffffu),
+             actions[(sample >> 16) & 0xffffu]);
+    LogBoth(msg);
+}
+
+static int IsReadableSpan(uintptr_t start, size_t bytes)
+{
+    if (start < 0x10000u || !bytes || bytes > UINTPTR_MAX - start) return 0;
+    uintptr_t end = start + bytes;
+    while (start < end) {
+        MEMORY_BASIC_INFORMATION mbi;
+        if (VirtualQuery((const void*)start, &mbi, sizeof(mbi)) != sizeof(mbi) ||
+            mbi.State != MEM_COMMIT || (mbi.Protect & PAGE_GUARD) ||
+            !(mbi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+                             PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) return 0;
+        uintptr_t next = (uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+        if (next <= start) return 0;
+        start = next;
+    }
+    return 1;
+}
+
+/* When sg is a Unit's inline SceneGraph (Unit + 0x70, vtable +0x1676D80),
+ * tighten the external node bound to the linked parent Unit's exact node count
+ * (parent + 0x70) whenever parent->world (parent + 0x88) matches sg->linked. */
+static uint32_t ResolveExternalNodeLimit(const SceneGraphCore *sg)
+{
+    uint32_t limit = SCENE_NODE_LIMIT;
+    if (!exeBase || !sg || (uintptr_t)sg < 0x10000u + UNIT_INLINE_SG_OFFSET) return limit;
+    uintptr_t unit = (uintptr_t)sg - UNIT_INLINE_SG_OFFSET;
+    uintptr_t vtable = exeBase + UNIT_VTABLE_RVA;
+    if (!IsReadableSpan(unit, UNIT_PARENT_OFFSET + sizeof(uintptr_t)) ||
+        *(const uintptr_t *)unit != vtable) return limit;
+    uintptr_t parent = *(const uintptr_t *)(unit + UNIT_PARENT_OFFSET);
+    if (!IsReadableSpan(parent, UNIT_WORLD_OFFSET + sizeof(uintptr_t)) ||
+        *(const uintptr_t *)parent != vtable ||
+        *(const uintptr_t *)(parent + UNIT_WORLD_OFFSET) != sg->linked) return limit;
+    uint32_t parent_nodes = *(const uint32_t *)(parent + UNIT_INLINE_SG_OFFSET);
+    return parent_nodes < limit ? parent_nodes : limit;
+}
+
+/* Every cycle contains a self or forward edge. Descending edges re-enter
+ * the detour at +5B36AB. Walk only an unusual forward edge, without recursion. */
+static int SceneForwardChainSafe(const SceneGraphCore *sg, uint32_t node, uint32_t parent)
+{
+    for (unsigned hops = 0; hops < 32; ++hops) {
+        if (parent >= sg->count || parent == node) return 0;
+        SceneEntry entry = sg->topology[parent];
+        if (entry.type != 1) return entry.type <= 2;
+        parent = entry.parent;
+    }
+    return 0;
+}
+
+static __declspec(noinline) float *RepairSceneLink(float *out, const SceneGraphCore *sg, uint32_t node,
+                                                   const int32_t *remap, const void *blend, SceneEntry entry)
+{
+    SceneEntry fixed = {0, 0};
+    enum SceneRepair action = entry.type == 1 ? SCENE_INTERNAL : SCENE_UNKNOWN;
+    if (entry.type == 2) {
+        DWORD error = GetLastError();
+        uint32_t limit = ResolveExternalNodeLimit(sg);
+        /* Check the contiguous array through the last byte of the selected
+         * matrix, including its root. Never cache a mapping across relinks. */
+        if (entry.parent < limit &&
+            IsReadableSpan(sg->linked, (entry.parent + 1u) * SCENE_MATRIX_BYTES)) {
+            SetLastError(error);
+            return g_orig_scene_transform(out, sg, node, remap, blend);
+        }
+        if (limit > 0u && IsReadableSpan(sg->linked, SCENE_MATRIX_BYTES)) fixed.type = 2;
+        SetLastError(error);
+        action = fixed.type ? SCENE_EXTERNAL : SCENE_DETACH;
+    }
+    NoteSceneRepair(node, entry.parent, action);
+    /* +5B3269 and +5B32C9 read only this entry. Types 0 and 2 never
+     * recurse. Copy only the pinned prefix, not adjacent engine storage. */
+    _Alignas(16) uint8_t local_sg[0x60] = {0};
+    uintptr_t biased = (uintptr_t)&fixed - (uintptr_t)node * sizeof(fixed);
+    memcpy(local_sg, sg, sizeof(*sg));
+    memcpy(local_sg + offsetof(SceneGraphCore, topology), &biased, sizeof(biased));
+    return g_orig_scene_transform(out, local_sg, node, remap, blend);
+}
+
+static float *__fastcall Detour_SceneGraph_TransformNode(float *out, const void *core, uint32_t node,
+                                                          const int32_t *remap, const void *blend)
+{
+    const SceneGraphCore *sg = core;
+    if (!out || !sg || !remap || !sg->count || sg->count > SCENE_NODE_LIMIT ||
+        node >= sg->count || !sg->local || !sg->topology ||
+        (!blend && remap[node] != 0 && remap[node] != -1)) {
+        static const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+        if (out) memcpy(out, identity, sizeof(identity));
+        NoteSceneRepair(node, 0, SCENE_IDENTITY);
+        return out;
+    }
+    SceneEntry entry = sg->topology[node];
+    if (entry.type == 0 || (entry.type == 1 &&
+        (entry.parent < node || (entry.parent > node && SceneForwardChainSafe(sg, node, entry.parent)))))
+        return g_orig_scene_transform(out, sg, node, remap, blend);
+    return RepairSceneLink(out, sg, node, remap, blend, entry);
+}
+
+/* Companion batch evaluator (+596F80 -> +5970C8..+5970F6): receives topology
+ * explicitly in R8 and updates worlds[0..count-1] in one forward pass without
+ * bounds-checking type==2 external indices against sg->linked. */
+static __declspec(noinline) void RepairSceneBatch(void *core, const void *locals, const SceneEntry *topo,
+                                                  float *worlds, void *listener)
+{
+    const SceneGraphCore *sg = core;
+    uint32_t count = sg->count;
+    DWORD error = GetLastError();
+    uint32_t limit = ResolveExternalNodeLimit(sg);
+    int root_ok = limit > 0u && IsReadableSpan(sg->linked, SCENE_MATRIX_BYTES);
+    SceneEntry safe_topo[SCENE_NODE_LIMIT];
+    for (uint32_t i = 0; i < count; ++i) {
+        SceneEntry e = topo[i];
+        if (e.type == 0) {
+            safe_topo[i] = e;
+        } else if (e.type == 1) {
+            if (e.parent < count && e.parent != i) {
+                safe_topo[i] = e;
+            } else {
+                safe_topo[i] = (SceneEntry){0, 0};
+                NoteSceneRepair(i, e.parent, SCENE_INTERNAL);
+            }
+        } else if (e.type == 2) {
+            if (e.parent < limit && IsReadableSpan(sg->linked, (e.parent + 1u) * SCENE_MATRIX_BYTES)) {
+                safe_topo[i] = e;
+            } else {
+                safe_topo[i] = (SceneEntry){root_ok ? 2u : 0u, 0u};
+                NoteSceneRepair(i, e.parent, root_ok ? SCENE_EXTERNAL : SCENE_DETACH);
+            }
+        } else {
+            safe_topo[i] = (SceneEntry){0, 0};
+            NoteSceneRepair(i, e.parent, SCENE_UNKNOWN);
+        }
+    }
+    SetLastError(error);
+    g_orig_scene_batch(core, locals, safe_topo, worlds, listener);
+}
+
+static void __fastcall Detour_SceneGraph_TransformBatch(void *core, const void *locals, const SceneEntry *topo,
+                                                        float *worlds, void *listener)
+{
+    const SceneGraphCore *sg = core;
+    if (!sg) {
+        NoteSceneRepair(0, 0, SCENE_IDENTITY);
+        return;
+    }
+    uint32_t count = sg->count;
+    if (!count) {
+        g_orig_scene_batch(core, locals, topo, worlds, listener);
+        return;
+    }
+    if (count > SCENE_NODE_LIMIT || !locals || !topo || !worlds) {
+        if (worlds && count <= SCENE_NODE_LIMIT) {
+            static const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+            for (uint32_t i = 0; i < count; ++i)
+                memcpy(worlds + (size_t)i * 16u, identity, sizeof(identity));
+        }
+        NoteSceneRepair(0, 0, SCENE_IDENTITY);
+        return;
+    }
+    int has_ext = 0;
+    uint16_t max_ext = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        SceneEntry e = topo[i];
+        if (e.type == 1) {
+            if (e.parent >= count || e.parent == i) {
+                RepairSceneBatch(core, locals, topo, worlds, listener);
+                return;
+            }
+        } else if (e.type == 2) {
+            has_ext = 1;
+            if (e.parent > max_ext) max_ext = e.parent;
+        } else if (e.type != 0) {
+            RepairSceneBatch(core, locals, topo, worlds, listener);
+            return;
+        }
+    }
+    if (has_ext) {
+        DWORD error = GetLastError();
+        uint32_t limit = ResolveExternalNodeLimit(sg);
+        int ok = max_ext < limit && IsReadableSpan(sg->linked, (max_ext + 1u) * SCENE_MATRIX_BYTES);
+        SetLastError(error);
+        if (!ok) {
+            RepairSceneBatch(core, locals, topo, worlds, listener);
+            return;
+        }
+    }
+    g_orig_scene_batch(core, locals, topo, worlds, listener);
 }
 
 /* Bink calls SetInfo with either an allocation or the (NULL,0) direct
@@ -300,28 +547,40 @@ static void __fastcall Detour_BinkSetInfo(void *io, void *buffer, uint64_t bytes
     SetLastError(error);
 }
 
-/* The caller at +FBF3D submits a shutdown barrier on the game thread.
- * On the consumer side, opcode 0x10 drains device jobs at +10BB30
- * before setting the event. Only wake shared workers after a matching
- * native poll has released its queue lock. Never synthesize completion. */
-#define RENDER_CLOSE_RETURN 0xFBF42u
-#define RENDER_POLL_RETURN  0x10BB9Au
-#define RENDER_WAKE_LIMIT   4u
+/* +87AD0 is reached from the application destructor after the loop ends.
+ * Its two waits bracket subsystem disposal. +FBCD0 has other callers, so
+ * its own barriers alone identify only the duration of the individual wait.
+ * +630086 is allocator residue in the raw stack scan, not a wait caller. */
+#define RENDER_APP_BEGIN_RETURN 0x87B06u
+#define RENDER_APP_END_RETURN   0x88417u
+#define RENDER_FLUSH_RETURN     0xFBE98u
+#define RENDER_CLOSE_RETURN     0xFBF42u
+#define RENDER_PUMP_RETURN      0x1060D0u
+#define RENDER_POLL_RETURN      0x10BB9Au
+#define RENDER_WAKE_LIMIT       4u
 typedef uint8_t (__fastcall *RenderWaitFn)(void*, uint32_t);
 typedef uint8_t (__fastcall *RenderPollFn)(void*, void*);
+typedef void (__fastcall *WindowPumpFn)(void*);
 static RenderWaitFn g_orig_render_wait;
 static RenderPollFn g_orig_render_poll;
+static WindowPumpFn g_orig_window_pump;
+static const void *g_wait_renderer; /* game thread only, borrowed during RenderWait */
 static _Atomic(void*) g_render_device; /* identity only, never dereferenced */
 static _Atomic ULONGLONG g_render_next;
 static atomic_uint g_render_wakes, g_render_idle_poll;
 
 static uint8_t RenderWait(void *renderer, uint32_t ticket, uintptr_t caller)
 {
-    if (caller != exeBase + RENDER_CLOSE_RETURN || !renderer || lastState != HF_STATE_SHIP ||
-        (DWORD)gameThread != GetCurrentThreadId() || g_render_device ||
-        crashPassed || inplayFaultPending)
+    uintptr_t site = caller - exeBase;
+    int app = site == RENDER_APP_BEGIN_RETURN || site == RENDER_APP_END_RETURN;
+    if ((!app && site != RENDER_FLUSH_RETURN && site != RENDER_CLOSE_RETURN) ||
+        !renderer || (DWORD)gameThread != GetCurrentThreadId() || g_wait_renderer ||
+        (!app && !renderCloseActive && lastState != HF_STATE_SHIP) || crashPassed || inplayFaultPending)
         return g_orig_render_wait(renderer, ticket);
 
+    int keep = app || renderCloseActive;
+    renderCloseActive = 1;
+    g_wait_renderer = renderer;
     ULONGLONG start = GetTickCount64();
     g_render_next = start + 250;
     g_render_wakes = g_render_idle_poll = 0;
@@ -329,12 +588,14 @@ static uint8_t RenderWait(void *renderer, uint32_t ticket, uintptr_t caller)
     uint8_t result = g_orig_render_wait(renderer, ticket);
     DWORD error = GetLastError();
     g_render_device = NULL;
+    g_wait_renderer = NULL;
+    renderCloseActive = keep;
     ULONGLONG elapsed = GetTickCount64() - start;
     if (elapsed >= 250) {
         char msg[176];
         snprintf(msg, sizeof(msg),
-                 "RENDER_CLOSE_WAIT: ticket=%u elapsed_ms=%llu idle_poll=%u shared_wakes=%u native_result=%u",
-                 ticket, (unsigned long long)elapsed, g_render_idle_poll, g_render_wakes, (unsigned)result);
+                 "RENDER_CLOSE_WAIT: ticket=%u elapsed_ms=%llu idle_poll=%u shared_wakes=%u native_result=%u caller=+0x%X",
+                 ticket, (unsigned long long)elapsed, g_render_idle_poll, g_render_wakes, (unsigned)result, (unsigned)site);
         LogBoth(msg);
     }
     SetLastError(error);
@@ -346,18 +607,17 @@ static uint8_t __fastcall Detour_RenderWait(void *renderer, uint32_t ticket)
     return RenderWait(renderer, ticket, (uintptr_t)__builtin_return_address(0));
 }
 
-static uint8_t RenderPoll(void *device, void *tm, uintptr_t caller)
+/* Both sides of the same event share a single wake budget. Only the live
+ * manager may wake its workers. No task execution or event signalling. */
+static void WakeRenderWorkers(void *device, void *tm)
 {
-    uint8_t progressed = g_orig_render_poll(device, tm);
-    if (progressed || caller != exeBase + RENDER_POLL_RETURN || !device || device != g_render_device ||
-        g_render_wakes >= RENDER_WAKE_LIMIT || !tm || lastState != HF_STATE_SHIP ||
-        crashPassed || inplayFaultPending || g_bikeshed_guard_installed != 1 || !g_tm_singleton_addr)
-        return progressed;
+    if (!renderCloseActive || !device || device != g_render_device || !tm ||
+        g_render_wakes >= RENDER_WAKE_LIMIT || crashPassed || inplayFaultPending ||
+        g_bikeshed_guard_installed != 1 || !g_tm_singleton_addr ||
+        tm != *(void *volatile const *)g_tm_singleton_addr) return;
 
-    if (!g_render_idle_poll) g_render_idle_poll = 1;
     ULONGLONG due = g_render_next, now = GetTickCount64();
-    if (now < due || !atomic_compare_exchange_strong(&g_render_next, &due, now + 50))
-        return progressed;
+    if (now < due || !atomic_compare_exchange_strong(&g_render_next, &due, now + 50)) return;
     DWORD error = GetLastError();
     if (device == g_render_device && tm == *(void *volatile const *)g_tm_singleton_addr &&
         *(volatile int32_t*)((uintptr_t)tm + 0xF4u) > 0) {
@@ -367,12 +627,43 @@ static uint8_t RenderPoll(void *device, void *tm, uintptr_t caller)
             ++g_render_wakes;
     }
     SetLastError(error);
+}
+
+static uint8_t RenderPoll(void *device, void *tm, uintptr_t caller)
+{
+    uint8_t progressed = g_orig_render_poll(device, tm);
+    if (!progressed && caller == exeBase + RENDER_POLL_RETURN && device && device == g_render_device) {
+        if (!g_render_idle_poll) g_render_idle_poll = 1;
+        WakeRenderWorkers(device, tm); /* +52827F already released the queue lock */
+    }
     return progressed;
 }
 
 static uint8_t __fastcall Detour_RenderPoll(void *device, void *tm)
 {
     return RenderPoll(device, tm, (uintptr_t)__builtin_return_address(0));
+}
+
+/* A consumer can stall before the device poll ever runs. The game thread
+ * pumps windows after an unsignalled 1 ms wait. Reuse the device/manager
+ * pair loaded at +10BB80, only inside that exact native loop. */
+static void WindowPump(void *window, uintptr_t caller)
+{
+    g_orig_window_pump(window);
+    if (caller != exeBase + RENDER_PUMP_RETURN || !renderCloseActive ||
+        (DWORD)gameThread != GetCurrentThreadId() || !g_wait_renderer ||
+        !g_render_device || g_render_wakes >= RENDER_WAKE_LIMIT ||
+        crashPassed || inplayFaultPending || GetTickCount64() < g_render_next) return;
+    uintptr_t renderer = (uintptr_t)g_wait_renderer;
+    void *device = *(void *const *)(renderer + 0x1168u);
+    uintptr_t owner = *(const uintptr_t *)(renderer + 0x1230u);
+    if (device == g_render_device && owner)
+        WakeRenderWorkers(device, *(void *const *)(owner + 0x80u));
+}
+
+static void __fastcall Detour_WindowPump(void *window)
+{
+    WindowPump(window, (uintptr_t)__builtin_return_address(0));
 }
 
 /* Remember a successful one-to-one dependency at BOTH endpoints. Reusing
@@ -863,8 +1154,29 @@ static void InstallBikeshedPoolGuard(const HfApi* hf, HfMod* mod)
     (void)InterlockedCompareExchange(&g_bikeshed_guard_installed, 0, -1);
 }
 
-/* Keep the movie and shutdown guards independent. Pin both the entry
- * points and the instructions establishing each argument/branch. */
+/* Each group installs independently. Its first pins are the hook targets,
+ * followed by the witnesses for that build's arguments and branches. */
+static const BikeshedPinSpec kScenePins[] = {
+    { "SceneGraph",     0x5B3170, "40 55 53 56 57 41 56 48 8D AC 24 00 FF FF FF 48 81 EC 00 02 00 00" },
+    { "SceneBatch",     0x596F80, "48 8B C4 4C 89 48 20 4C 89 40 18 55 41 57 48 8D A8 D8 FD FF FF 48 81 EC 18 03 00 00" },
+    { "TransformArgs",  0x5B3186, "48 8B BD 50 01 00 00 48 8B D9 45 8B D0 48 8B F2 4E 8D 34 95 00 00 00 00 4B 63 0C 0E" },
+    { "LocalPose",      0x5B3223, "48 8B 42 10 49 C1 E2 06 41 0F 10 04 02" },
+    { "Topology",       0x5B324C, "48 8B 4E 28" },
+    { "NodeType",       0x5B3269, "42 0F B7 04 31" },
+    { "ExternalType",   0x5B32B7, "66 83 F8 02 0F 85 CE 03 00 00" },
+    { "ExternalIndex",  0x5B32C9, "42 0F B7 44 31 02" },
+    { "LinkedPose",     0x5B332C, "48 C1 E0 06 48 03 46 08 F3 0F 59 E0 F3 0F 59 D8 F3 0F 10 44 24 64 0F 28 CC F3 0F 59 48 20" },
+    { "LinkedRows",     0x5B334A, "F3 44 0F 59 C0 0F 28 D3 F3 0F 59 50 10" },
+    { "InternalType",   0x5B368F, "66 83 F8 01 0F 85 D0 04 00 00 46 0F B7 44 31 02" },
+    { "Recurse",        0x5B369F, "48 8B D6 48 8D 4D 00 48 89 7C 24 20 E8 C0 FA FF FF 0F 28 05 99 A0 35 01" },
+    { "LocalRoot",      0x5B3B69, "48 8D 54 24 30 48 8B CB E8 3A AD AE FF" },
+    { "BatchArgs",      0x596FA0, "4C 8B F9 49 8B D9 48 89 78 E0 4D 8B C8 48 8B FA 44 8B 01 45 85 C0" },
+    { "BatchType2",     0x597048, "66 41 83 F9 02 0F 85 E4 05 00 00" },
+    { "BatchExtIndex",  0x5970C8, "41 0F B7 42 02 0F 28 C7 F3 41 0F 59 44 38 0C 48 C1 E0 06 49 03 47 08" },
+    { "BatchExtLoad",   0x5970F6, "F3 44 0F 59 40 10 F3 44 0F 10 70 08 F3 44 0F 10 78 28" },
+    { "InlineGraph",    0x2BD870, "48 8D 41 60 C3" },
+    { "LinkParentMap",  0x1AF3EB, "00 48 89 48 18 48 8B 48 38 66 89 14 A9 48 8B 48 38 0F B7 84 24 C0 00 00 00 66 89 44 A9 02" },
+};
 static const BikeshedPinSpec kBinkPins[] = {
     { "BinkSetInfo",    0x13F5770, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 20" },
     { "AlignBuffer",    0x13F579B, "48 8D 87 FF 0F 00 00 33 C9 48 25 00 F0 FF FF 48 89 83 08 01 00 00 48 2B F8" },
@@ -875,16 +1187,33 @@ static const BikeshedPinSpec kBinkPins[] = {
 static const BikeshedPinSpec kRenderPins[] = {
     { "RenderWait",    0x106030, "48 89 5C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 20" },
     { "RenderPoll",    0x528210, "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 48 83 EC 20" },
+    { "WindowPump",     0x6156F0, "48 89 5C 24 10 48 89 6C 24 18 56 57 41 56 48 83 EC 70 44 0F B6 71 41" },
+    { "WindowFocus",    0x61570E, "FF 15 04 1D DE 00 48 8B F0" },
+    { "LoopExit",       0x5A3D0, "48 8B CB E8 D8 F3 02 00 84 C0 75 F4 8B B3 64 04 00 00 48 8B CB E8 E6 BE 01 00" },
+    { "AppTeardown",    0x762DF, "48 8B D9 E8 E9 17 01 00" },
+    { "BeginBarrier",   RENDER_APP_BEGIN_RETURN - 28, "B2 01 48 8B 89 38 03 00 00 E8 48 E3 07 00 48 8B 8B 38 03 00 00 8B D0 E8 2A E5 07 00" },
+    { "EndBarrier",     RENDER_APP_END_RETURN - 24, "B2 01 48 8B CF E8 37 DA 07 00 48 8B 8B 38 03 00 00 8B D0 E8 19 DC 07 00" },
+    { "RendererClose",  0x88417, "48 8B BB 38 03 00 00 48 85 FF 74 18 48 8B CF E8 A5 38 07 00" },
+    { "FlushBarrier",   RENDER_FLUSH_RETURN - 20, "B2 01 48 8B CB E8 B2 9F 00 00 8B D0 48 8B CB E8 98 A1 00 00" },
+    { "WaitTicket",     0x106064, "48 8B 87 E0 14 00 00 48 8D 8F F0 14 00 00 4C 8B 34 F0 48 C7 04 F0 00 00 00 00" },
+    { "WaitStart",      0x106098, "83 BF B0 13 00 00 00 74 49 BA 01 00 00 00 FF 15 4C 06 2F 01 85 C0 74 5A 40 B5 01" },
+    { "WaitPump",       RENDER_PUMP_RETURN - 16, "48 8B 8F B8 13 00 00 48 8B 0C D9 E8 20 F6 50 00 FF C3 3B DE 75 EA" },
+    { "WaitEvent",      0x1060D6, "49 8B 0E BA 01 00 00 00 FF 15 14 06 2F 01 85 C0 75 CB" },
     { "CloseBarrier",  RENDER_CLOSE_RETURN - 17, "B2 01 E8 08 9F 00 00 8B D0 48 8B CB E8 EE A0 00 00" },
     { "BarrierDrain",  0x1132E6, "49 8B 18 80 7B 48 00 74 08 49 8B CE E8 39 88 FF FF 48 8B CB E8 61 67 51 00" },
     { "DrainPoll",     RENDER_POLL_RETURN - 26, "48 8B 95 30 12 00 00 48 8B 8D 68 11 00 00 48 8B 92 80 00 00 00 E8 76 C6 41 00 84 C0 75 12" },
     { "PollUnlock",    0x52827F, "FF 15 C3 E4 EC 00 48 8B 6C 24 40 0F B6 C3 48 8B 5C 24 38 48 8B 74 24 48 48 83 C4 20 5F C3" }
 };
-static volatile LONG g_bink_installed, g_render_installed;
+static volatile LONG g_bink_installed, g_scene_installed, g_render_installed;
+
+typedef struct GuardHook {
+    void *detour;
+    void **original;
+} GuardHook;
 
 static void InstallGuard(const HfApi *hf, HfMod *mod, volatile LONG *state,
                          const BikeshedPinSpec *pins, size_t count,
-                         void *detour, void **original, void *second, void **next)
+                         const GuardHook *hooks, size_t hook_count)
 {
     if (InterlockedCompareExchange(state, -1, 0) != 0) return;
     const char *failed = NULL;
@@ -894,12 +1223,10 @@ static void InstallGuard(const HfApi *hf, HfMod *mod, volatile LONG *state,
             break;
         }
     }
-    if (!failed) {
-        if (hf->hook(mod, exeBase + pins[0].rva, detour, original))
-            failed = pins[0].symbol;
-        else if (second && hf->hook(mod, exeBase + pins[1].rva, second, next)) {
-            hf->unhook(mod, exeBase + pins[0].rva);
-            failed = pins[1].symbol;
+    for (size_t i = 0; !failed && i < hook_count; ++i) {
+        if (hf->hook(mod, exeBase + pins[i].rva, hooks[i].detour, hooks[i].original)) {
+            failed = pins[i].symbol;
+            while (i) hf->unhook(mod, exeBase + pins[--i].rva);
         }
     }
     char msg[160];
@@ -917,12 +1244,21 @@ static void OnGameLoaded(HfMod* mod, HfEvent event, void* user)
     InstallBikeshedPoolGuard(hf, mod);
     if (!hf || !mod || hf->version < 20 || hf->size < offsetof(HfApi, unhook) + sizeof(hf->unhook) ||
         !hf->hook || !hf->unhook) return;
-    InstallGuard(hf, mod, &g_bink_installed, kBinkPins, ARRAYSIZE(kBinkPins),
-                 (void*)Detour_BinkSetInfo, (void**)&g_orig_bink_set_info, NULL, NULL);
-    if (g_bikeshed_guard_installed == 1)
-        InstallGuard(hf, mod, &g_render_installed, kRenderPins, ARRAYSIZE(kRenderPins),
-                     (void*)Detour_RenderWait, (void**)&g_orig_render_wait,
-                     (void*)Detour_RenderPoll, (void**)&g_orig_render_poll);
+    static const GuardHook bink[] = {
+        { (void*)Detour_BinkSetInfo, (void**)&g_orig_bink_set_info }
+    };
+    static const GuardHook scene[] = {
+        { (void*)Detour_SceneGraph_TransformNode, (void**)&g_orig_scene_transform },
+        { (void*)Detour_SceneGraph_TransformBatch, (void**)&g_orig_scene_batch }
+    };
+    static const GuardHook render[] = {
+        { (void*)Detour_RenderWait, (void**)&g_orig_render_wait },
+        { (void*)Detour_RenderPoll, (void**)&g_orig_render_poll },
+        { (void*)Detour_WindowPump, (void**)&g_orig_window_pump }
+    };
+    InstallGuard(hf, mod, &g_bink_installed, kBinkPins, ARRAYSIZE(kBinkPins), bink, ARRAYSIZE(bink));
+    InstallGuard(hf, mod, &g_scene_installed, kScenePins, ARRAYSIZE(kScenePins), scene, ARRAYSIZE(scene));
+    InstallGuard(hf, mod, &g_render_installed, kRenderPins, ARRAYSIZE(kRenderPins), render, ARRAYSIZE(render));
 }
 
 /* ---- Non-Destructive 3s Main-Gameplay-Thread Stall Stack Sampler (#49 / #52 Diagnostics) ------------------------ */
@@ -1026,7 +1362,7 @@ static void SampleMainThreadStall(DWORD tid, ULONGLONG gap_ms, LONG state)
     BOOL got_ctx = FALSE;
 
     /* Suspend strictly around kernel context + stack copy; zero heap/CRT/locks/logging while suspended. */
-    if (SuspendThread(hThread) == (DWORD)-1)
+    if (renderCloseActive || SuspendThread(hThread) == (DWORD)-1)
     {
         CloseHandle(hThread);
         return;
@@ -1277,7 +1613,10 @@ static void Tick(HfMod* mod, float dt, void* user)
     LONGLONG curTicks = InterlockedIncrement64(&tickCount);
     InterlockedExchange64(&lastTickMs, (LONGLONG)GetTickCount64());
     InterlockedExchange(&lastState, (LONG)HF_API(mod)->game_state(mod));
+    if (renderCloseActive && tid == (DWORD)gameThread && !g_wait_renderer)
+        renderCloseActive = 0; /* resumed after native teardown */
     InterlockedExchange(&inplayFaultPending, 0);
+    LogSceneRepair();
 
     if (InterlockedCompareExchange64(&wmCloseMs, 0, 0) != 0)
     {
@@ -1360,10 +1699,7 @@ static void CheckAndSampleMainThreadStall(ULONGLONG now, LONGLONG last, BOOL all
     if (ustate != HF_STATE_SHIP && ustate != HF_STATE_PREPARE_SHIP && ustate != HF_STATE_MISSION)
         return;
 
-    if (InterlockedCompareExchange64(&quitMs, 0, 0) != 0 ||
-        InterlockedCompareExchange64(&wmCloseMs, 0, 0) != 0 ||
-        allDestroyed ||
-        InterlockedCompareExchange(&windowClosed, 0, 0) != 0 ||
+    if (allDestroyed || IsCleanExitQuitting() ||
         InterlockedCompareExchange(&inplayFaultPending, 0, 0) != 0 ||
         InterlockedCompareExchange(&crashPassed, 0, 0) != 0)
         return;
@@ -1600,8 +1936,8 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
         }
     }
     InterlockedExchange(&enabled, 1);
-    Record("loaded v0.3.5: Bikeshed task pool guard armed for GAME_LOADED; monitoring quit binding, WM_CLOSE, window destruction, and 3s stalls");
-    hf->log(mod, "clean exit 0.3.5 loaded; Bikeshed pool guard armed for HF_EVENT_GAME_LOADED + shutdown watchdog & 3s stall sampler active");
+    Record("loaded v0.3.6: SceneGraph and Bikeshed guards armed for GAME_LOADED; monitoring quit binding, WM_CLOSE, window destruction, and 3s stalls");
+    hf->log(mod, "clean exit 0.3.6 loaded; SceneGraph and Bikeshed guards armed for HF_EVENT_GAME_LOADED + shutdown watchdog & 3s stall sampler active");
     return 0;
 
 failed:

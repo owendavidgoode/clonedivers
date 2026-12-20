@@ -2,8 +2,8 @@
   "format": 1,
   "id": "clonedivers.empire-camera-pullback",
   "name": "Empire & Clone Camera Pullback",
-  "version": "0.1.13",
-  "description": "Wall-clamped third-person camera for AT-TE, film-scale AT-ST and Compact LEGO kits. Supplies the final AT-ST sight line to the local pilot and folds the Empire personnel Lambda wings on approach with the matching UNIT patch.",
+  "version": "0.1.14",
+  "description": "Wall-clamped third-person camera for AT-TE, film-scale AT-ST and Compact LEGO kits. Aligns local AT-TE weapons with the crosshair, supplies the AT-ST sight line and animates patched Empire personnel Lambda landings and shootdowns.",
   "gameplay": false,
   "coop": "per-player",
   "code": { "dll": "empire_camera_pullback.dll", "sdk": 20, "game": "25480438" }

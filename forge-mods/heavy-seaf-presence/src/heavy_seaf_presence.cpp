@@ -22,6 +22,7 @@
 #include "options_menu.h"
 #include "heavy_gate_and_pacing.h"
 #include "heavy_landing_work.h"
+#include "seaf_squads/flight.h"
 #include "tm_tick.h"
 
 #include <math.h>
@@ -1958,6 +1959,8 @@ static void Native1401SpawnDetour(uintptr_t a, uintptr_t b, uintptr_t c, uintptr
             1);
         ++g_native_1401_allowed_drops;
         InterlockedIncrement(&g_in_admitted_1401_spawn_scope);
+        // 1401 constructs its own pose internally. These are opaque native
+        // arguments, so only steer the verified airborne hull after enrollment.
         if (g_native_1401_spawn) g_native_1401_spawn(a, b, c, d);
         InterlockedDecrement(&g_in_admitted_1401_spawn_scope);
         return;
@@ -2174,6 +2177,7 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
     int ok = 0;
     int ring, ang, hz;
     if (call_type == CUSTOM_SQUAD_WAIT) return 1;
+    if (call_type != 116u && (call_type < CUSTOM_SQUAD_BASE || call_type >= CUSTOM_SQUAD_BASE + 4u)) return 2;
     HeavyTerrain terrain;
     if (!terrain.Open(game)) return 2;
     {
@@ -2314,7 +2318,6 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
         g_have_last_seaf_landing = 1;
         if (g_wave_sites < 6) memcpy(g_wave_site[g_wave_sites++], terrain.controller + 0x650, 12);
     };
-    if (!custom) commit_site();
     memcpy(front, terrain.controller + 0x40, sizeof front);
     memcpy(front + 0x3a4, &character, 4);
     memcpy(front + 0x3b4, &invalid, 4);
@@ -2330,6 +2333,24 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
         if (!queued) return 1;
         if (epoch == g_wave_epoch) commit_site();
     } else {
+        // On 25480438 the dispatcher uses argument 4 for the airborne
+        // origin (+0x6AD645). Its default yaw points at the caller. Set
+        // the explicit forward vector (+0x6ACFDA), leaving the native
+        // ground result at front+0x610 and the roster untouched.
+        uintptr_t row, payload;
+        uint32_t count;
+        uint64_t pair[2];
+        float transform[16];
+        if (!ApiRd(game + 0x37cb600u + 116u * 8u, &row, 8) || row < 0x10000 ||
+            !ApiRd(row + 0xA0, &count, 4) || count != 2 ||
+            !ApiRd(row + 0x98, &payload, 8) || payload < 0x10000 ||
+            !ApiRd(payload, pair, sizeof pair) || pair[0] != seaf::cargo_resource ||
+            pair[1] != seaf::shuttle_resource ||
+            !seaf::next_approach((const float*)(terrain.controller + 0x650), transform)) return 2;
+        memcpy(approach, transform + 12, 12);
+        front[0x3BD] = 1;
+        memcpy(front + 0x3C0, transform + 4, 12);
+        commit_site();
         /* Disassembled game.dll+0x6ABDB0 (1,564 instructions) + SDK 16 ActivateDetour:
          * Must pass full 10-argument HfFn_ActivateStratagemBeacon signature so [rsp+0x38..0x50]
          * (s7..s10) are deterministically zeroed across all hooked detours. */
@@ -3464,7 +3485,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     OptionsMenuStart(hf, mod);
     HeavyInstallProtection(build);
     if (build && !strcmp(build, "25480438")) HeavyRegisterBolt();
-    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.43: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
+    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.44: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
         MODIFIER, MARKER, SquadStep(), OptionsConstant(), OptionsWaveCeiling(), build != NULL ? build : "?");
     g_squads_tick_joined = (heavy_seaf_squads_init(hf, mod) == 0) ? 1 : 0;
     if (!g_squads_tick_joined) Log("custom squad delivery did not initialize; waves will use regular SEAF");

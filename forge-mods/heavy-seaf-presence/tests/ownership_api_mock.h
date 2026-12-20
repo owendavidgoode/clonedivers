@@ -9,7 +9,7 @@ static HfTagManager own_tags;
 static HfFactionManager own_factions;
 static HfExplosionQueue own_queue;
 static HfProjectileSystem own_projectiles;
-static HfProjectileSettings own_green;
+static HfProjectileSettings own_green, own_republic;
 static uint32_t own_enemy_mask = 2;
 static uint32_t own_bad_credit;
 static uint8_t own_players[0x600];
@@ -73,7 +73,7 @@ static int OwnershipRead(uintptr_t at,void* out,size_t size)
       {(uintptr_t)&own_health,sizeof own_health},{(uintptr_t)own_descriptors,sizeof own_descriptors},
       {(uintptr_t)&own_wield,sizeof own_wield},{(uintptr_t)&own_tags,sizeof own_tags},
       {(uintptr_t)&own_factions,sizeof own_factions},{(uintptr_t)&own_queue,sizeof own_queue},
-      {(uintptr_t)&own_green,sizeof own_green},
+      {(uintptr_t)&own_green,sizeof own_green},{(uintptr_t)&own_republic,sizeof own_republic},
       {(uintptr_t)&own_projectiles,sizeof own_projectiles},{(uintptr_t)own_players,sizeof own_players},
       {(uintptr_t)own_empty,sizeof own_empty},{(uintptr_t)own_tag_map,sizeof own_tag_map},
       {(uintptr_t)own_faction_map,sizeof own_faction_map},{(uintptr_t)own_tag_values,sizeof own_tag_values},

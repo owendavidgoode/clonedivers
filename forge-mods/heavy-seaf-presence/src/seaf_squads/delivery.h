@@ -1,10 +1,10 @@
 #pragma once
 #include "engine.h"
+#include "flight.h"
 #include "loadouts.h"
 #include <memory>
 extern "C" int heavy_seaf_safe_site(uintptr_t game, float* position, unsigned attempt);
 namespace seaf {
-constexpr uint64_t shuttle_resource=0x3EC790806D0B0540ull,cargo_resource=0x75F7E96AF7DCD303ull;
 struct BeaconTarget {uint32_t entity;std::array<float,3> position;};
 inline BeaconTarget beacon_target(unsigned type,const float* dispatched){
  // The activation event carries state+0x30, the dispatch/raycast position.
@@ -59,9 +59,9 @@ struct Delivery {
   put(0x3D8,cargo_resource);context[0x3E0]=1;put(0x3E4,116u);put(0x5F8,1u);put(0x600,target+0);memcpy(context+0x610,target,12);put(0x628,1u);context[0x7E8]=1;put(0x898,2u);
   if(roster){for(unsigned n=0;n<6;n++)roles[n]=roster[n].role;put(0x638,roles+0);put(0x640,6u);}else context[0x648]=1;
   creation[0]=1;unsigned unit=0x7FFF;memcpy(creation+4,&unit,4);
-  // Preserve the earlier working module's standoff entry. The landing anchor
-  // uses the cleared ground point, separate from the airborne transform.
-  float transform[16]={1,0,0,0,0,1,0,0,0,0,1,0,target[0],target[1]-250,target[2]+80,1};memcpy(creation+8,transform,64);auto ctx=context+0;memcpy(creation+0x48,&ctx,8);
+  float transform[16];
+  require(next_approach(target,transform),"invalid SEAF flight entry");
+  memcpy(creation+8,transform,sizeof transform);auto ctx=context+0;memcpy(creation+0x48,&ctx,8);
  }
 };
 inline std::vector<std::unique_ptr<Delivery>> deliveries;
@@ -75,6 +75,7 @@ inline void prune_deliveries(){
 }
 inline void clear_deliveries(){deliveries.clear();deliveries.shrink_to_fit();}
 inline uint32_t deliver(float* position,const Loadout* roster,uint64_t shuttle,const bool& retired,unsigned attempt){
+ require(shuttle==shuttle_resource,"unexpected SEAF delivery hull");
  // The queued beacon can be occupied by the time the constructor runs.
  int clear=heavy_seaf_safe_site(game,position,attempt);
  if(retired||!clear)return 0;

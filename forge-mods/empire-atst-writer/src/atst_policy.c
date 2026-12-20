@@ -269,13 +269,12 @@ static at_status compute_world(
  * inner chassis contact. The opposing knee and ankle drums have slightly
  * different authored centers. Rotating their rigid halves about the midpoint
  * preserves rest and bounds the offset by the original rim separation. */
-static const double AT_HINGE_HIP_R[3]   = {  0.9350, -1.8291,  4.9290 };
-static const double AT_HINGE_KNEE_R[3]  = {  1.6067, -2.66245, 4.6216 };
-static const double AT_HINGE_ANKLE_R[3] = {  1.5600, -1.8912,  0.5084 };
-
-static const double AT_HINGE_HIP_L[3]   = { -0.9350, -1.8201,  4.9382 };
-static const double AT_HINGE_KNEE_L[3]  = { -1.6359, -2.8032,  4.5783 };
-static const double AT_HINGE_ANKLE_L[3] = { -1.5637, -1.8916,  0.45115 };
+static const struct {
+    double hip[3], knee[3], ankle[3];
+} hinges[2] = {
+    {{ .9350, -1.8291, 4.9290}, { 1.6067, -2.66245, 4.6216}, { 1.5600, -1.8912, .5084}},
+    {{-.9350, -1.8201, 4.9382}, {-1.6359, -2.8032,  4.5783}, {-1.5637, -1.8916, .45115}}
+};
 
 static void v3_sub(const double a[3], const double b[3], double out[3]) {
     out[0] = a[0] - b[0];
@@ -289,6 +288,16 @@ static double v3_dot(const double a[3], const double b[3]) {
 
 static double v3_len(const double a[3]) {
     return sqrt(v3_dot(a, a));
+}
+
+static void transform_point(const at_mat4 *m, const double p[3], double out[3]) {
+    for (unsigned k = 0; k < 3; ++k)
+        out[k] = v3_dot(&m->v[4*k], p) + m->v[4*k+3];
+}
+
+static double smoothstep(double t) {
+    t = fmin(1.0, fmax(0.0, t));
+    return t*t*(3.0-2.0*t);
 }
 
 static void v3_cross(const double a[3], const double b[3], double out[3]) {
@@ -347,6 +356,14 @@ static at_mat4 mat4_from_rt(const double r[9], const double t[3]) {
     m.v[4] = r[3]; m.v[5] = r[4]; m.v[6]  = r[5];  m.v[7]  = t[1];
     m.v[8] = r[6]; m.v[9] = r[7]; m.v[10] = r[8];  m.v[11] = t[2];
     return m;
+}
+
+/* Rigid motion taking an authored pin to its posed position. */
+static at_mat4 pin_motion(const double r[9], const double rest[3], const double posed[3]) {
+    double rotated[3], offset[3];
+    mat3_mul_v3(r, rest, rotated);
+    v3_sub(posed, rotated, offset);
+    return mat4_from_rt(r, offset);
 }
 
 /* Preserve the axle through the lateral pole. The unmodified projection can
@@ -423,7 +440,7 @@ void at_sample_floor(const at_rig *rig, const at_render48 native[AT_S2C_NODES],
         at_mat4 sole = mat4_mul(&foot, &rig->inv_auth_world_skin[b]);
         at_mat4 native_local = mat4_mul(&inv_root, &small);
         double swing = native_local.v[11] - (side ? .22191 : .22080);
-        if (swing >= .20) continue;
+        if (swing >= .24) continue;
         const double center = side ? -1.56 : 1.56;
         const double probe[3][2] = {{center-.42, -1.67}, {center+.42, -1.67}, {center, .06}};
         double points[3][3];
@@ -434,11 +451,13 @@ void at_sample_floor(const at_rig *rig, const at_render48 native[AT_S2C_NODES],
                 const double *row = sole.v + 4*j;
                 from[j] = (float)(row[0]*probe[n][0] + row[1]*probe[n][1] + row[3]);
             }
-            from[2] += 0.60f;
-            if (ray(AT_GROUND_QUERY_ID, from, dir, 1.45f, 0, hit, 1) <= 0 ||
+            /* Cover the full upward capture range without probing farther
+             * down across a ledge (still 85 cm below the measured sole). */
+            from[2] += .80f;
+            if (ray(AT_GROUND_QUERY_ID, from, dir, 1.65f, 0, hit, 1) <= 0 ||
                 !isfinite(hit[0]) || !isfinite(hit[1]) || !isfinite(hit[2]) ||
                 fabsf(hit[0]-from[0]) > .025f || fabsf(hit[1]-from[1]) > .025f ||
-                hit[2] > from[2] || hit[2] < from[2]-1.45f) break;
+                hit[2] > from[2] || hit[2] < from[2]-1.65f) break;
             for (unsigned j = 0; j < 3; ++j) {
                 const double *row = inv_root.v + 4*j;
                 points[n][j] = row[0]*hit[0] + row[1]*hit[1] + row[2]*hit[2] + row[3];
@@ -454,15 +473,15 @@ void at_sample_floor(const at_rig *rig, const at_render48 native[AT_S2C_NODES],
         for (int k = 0; k < 3; ++k) feet[side].normal[k] = normal[k]/len;
         feet[side].offset = v3_dot(feet[side].normal, points[0]);
         /* Let the native stance release smoothly as a foot lifts. */
-        double t = fmin(1.0, fmax(0.0, (.20-swing)/.10));
-        feet[side].weight = t*t*(3-2*t);
+        feet[side].weight = smoothstep((.24-swing)/.14);
     }
 }
 
-static void plant_ankle(const at_contact *floor, double sole_depth, double ankle[3], double rot[9]) {
+static void plant_ankle(const at_contact *floor, double sole_depth, const double hip[3],
+                        double max_span, double ankle[3], double rot[9]) {
     if (floor->weight <= 0 || floor->weight > 1 || floor->normal[2] < .86) return;
     double dz = (floor->offset + sole_depth - v3_dot(floor->normal, ankle)) / floor->normal[2];
-    if (!isfinite(dz) || fabs(dz) > .65) return; /* drop, cliff or discontinuous hit */
+    if (!isfinite(dz) || fabs(dz) > .80) return; /* drop, cliff or discontinuous hit */
     double up[3], forward[3] = {rot[1], rot[4], rot[7]}, right[3];
     for (int k = 0; k < 3; ++k)
         up[k] = rot[3*k+2]*(1-floor->weight) + floor->normal[k]*floor->weight;
@@ -479,89 +498,77 @@ static void plant_ankle(const at_contact *floor, double sole_depth, double ankle
         rot[3*k+1] = forward[k];
         rot[3*k+2] = up[k];
     }
-    ankle[2] += dz*floor->weight;
+    /* An extended stride can push the contact outside the reach sphere.
+     * The ordinary radial IK clamp would lift the pad back off the plane.
+     * Shorten only the excess travel along that plane, then blend out. */
+    double target[3];
+    v3_sub(ankle, hip, target);
+    target[2] += dz;
+    const double d2 = v3_dot(target, target);
+    if (d2 > max_span*max_span) {
+        const double depth = v3_dot(target, floor->normal);
+        const double tangent2 = d2 - depth*depth;
+        if (tangent2 > 1e-12) {
+            const double scale = sqrt(fmax(0, max_span*max_span - depth*depth)/tangent2);
+            for (int k = 0; k < 3; ++k) {
+                double along = depth*floor->normal[k];
+                target[k] = along + scale*(target[k]-along);
+            }
+        }
+    }
+    for (int k = 0; k < 3; ++k) ankle[k] += (hip[k]+target[k]-ankle[k])*floor->weight;
 }
 
-static at_status at_lock_single_leg(
-    const at_rig *rig,
-    at_mat4 world[AT_JOINTS],
-    unsigned skin_th,
-    unsigned skin_sh,
-    unsigned skin_ft,
-    const double h_hip_0[3],
-    const double h_knee_0[3],
-    const double h_ankle_0[3], const at_leg_history *history, at_leg_history *next, unsigned t) {
-    const unsigned j_boss = AT_SKIN_ORIG_JOINTS[0]; /* 13 */
-    const unsigned j_th   = AT_SKIN_ORIG_JOINTS[skin_th];
-    const unsigned j_sh   = AT_SKIN_ORIG_JOINTS[skin_sh];
-    const unsigned j_ft   = AT_SKIN_ORIG_JOINTS[skin_ft];
+/* Both gait and collapse use the same two links and physical axle. Motion
+ * maps authored model coordinates to posed coordinates, before scattering. */
+static at_status at_lock_single_leg(at_mat4 motion[AT_SKIN_BONES_COUNT], unsigned side,
+    double h_ankle_star[3], double rft[9], const at_mat4 *reference,
+    const at_leg_history *history, at_leg_history *next, unsigned t) {
+    const double *h_hip_0 = hinges[side].hip, *h_knee_0 = hinges[side].knee;
+    const double *h_ankle_0 = hinges[side].ankle;
+    double h_hip[3];
+    transform_point(&motion[0], h_hip_0, h_hip);
 
-    /* 1. Extract rigid motion of pelvis (13) and engine foot (38 / 61), orthonormalizing 3x3 frames. */
-    at_mat4 t13_raw = mat4_mul(&world[j_boss], &rig->inv_auth_world_skin[0]);
-    at_mat4 tft_raw = mat4_mul(&world[j_ft], &rig->inv_auth_world_skin[skin_ft]);
-    double r13[9], rft[9];
-    TRY(mat3_orthonormalize_from_mat4(&t13_raw, r13));
-    TRY(mat3_orthonormalize_from_mat4(&tft_raw, rft));
-
-    /* 2. Locked hip hinge (exact point where Bone 13 places H_hip,0) & ground-planted ankle target. */
-    double h_hip[3] = {
-        t13_raw.v[0] * h_hip_0[0] + t13_raw.v[1] * h_hip_0[1] + t13_raw.v[2]  * h_hip_0[2] + t13_raw.v[3],
-        t13_raw.v[4] * h_hip_0[0] + t13_raw.v[5] * h_hip_0[1] + t13_raw.v[6]  * h_hip_0[2] + t13_raw.v[7],
-        t13_raw.v[8] * h_hip_0[0] + t13_raw.v[9] * h_hip_0[1] + t13_raw.v[10] * h_hip_0[2] + t13_raw.v[11]
-    };
-
-    const at_mat4 *w_ft_0 = &rig->auth_world_198[j_ft];
-    double ankle_off_0[3] = {
-        h_ankle_0[0] - w_ft_0->v[3],
-        h_ankle_0[1] - w_ft_0->v[7],
-        h_ankle_0[2] - w_ft_0->v[11]
-    };
-    double ankle_off_rot[3];
-    mat3_mul_v3(r13, ankle_off_0, ankle_off_rot);
-    double h_ankle_star[3] = {
-        world[j_ft].v[3]  + ankle_off_rot[0],
-        world[j_ft].v[7]  + ankle_off_rot[1],
-        world[j_ft].v[11] + ankle_off_rot[2]
-    };
-
-    if (history) {
-        /* Visible sole surfaces in patch_1038 sit 11 and 23 mm above model Z=0. */
-        unsigned side = skin_ft == 3u ? 0u : 1u;
-        plant_ankle(&history->floor[t][side], h_ankle_0[2] - (side ? .023 : .011), h_ankle_star, rft);
-    }
-
-    /* 3. Solve in the hinge plane. Each rigid link has a fixed lateral
+    /* Solve in the hinge plane. Each rigid link has a fixed lateral
      * offset along the common axle. Only its YZ projection can flex. */
     double upper[3], lower[3], target[3];
     v3_sub(h_knee_0, h_hip_0, upper);
     v3_sub(h_ankle_0, h_knee_0, lower);
-    v3_sub(h_ankle_star, h_hip, target);
     const double l1 = sqrt(upper[1]*upper[1] + upper[2]*upper[2]);
     const double l2 = sqrt(lower[1]*lower[1] + lower[2]*lower[2]);
     const double lateral = upper[0] + lower[0];
+    const double max_reach = l1+l2-.02;
+    if (history) {
+        /* Patch 1038 pad references at 11/23 mm plus 39 mm of seating
+         * along the fitted normal for bevels and uneven ground. */
+        double depth = h_ankle_0[2] - (side ? .062 : .050);
+        plant_ankle(&history->floor[t][side], depth, h_hip,
+                    sqrt(max_reach*max_reach + lateral*lateral), h_ankle_star, rft);
+    }
+    v3_sub(h_ankle_star, h_hip, target);
     const double distance = v3_len(target);
     if (!isfinite(distance) || l1 <= 0.02 || l2 <= 0.02) return AT_SINGULAR;
     double reach = sqrt(fmax(0.0, distance*distance - lateral*lateral));
-    reach = fmin(l1+l2-0.02, fmax(fabs(l2-l1)+0.02, reach));
+    reach = fmin(max_reach, fmax(fabs(l2-l1)+0.02, reach));
 
     /* Choose the axle nearest the chassis X axis that leaves the required
      * lateral displacement. Coincident or sideways targets use chassis down. */
     double ray[3], normal[3];
     for (unsigned i = 0; i < 3; ++i)
-        ray[i] = distance > 1e-8 ? target[i]/distance : -r13[3*i+2];
-    const double right[3] = {r13[0], r13[3], r13[6]};
+        ray[i] = distance > 1e-8 ? target[i]/distance : -motion[0].v[4*i+2];
+    const double right[3] = {reference->v[0], reference->v[4], reference->v[8]};
     const double dot = v3_dot(right, ray);
     for (unsigned i = 0; i < 3; ++i) normal[i] = right[i] - dot*ray[i];
     double magnitude = v3_len(normal);
     if (magnitude < 1e-5) {
-        const double forward[3] = {r13[1], r13[4], r13[7]};
+        const double forward[3] = {motion[0].v[1], motion[0].v[5], motion[0].v[9]};
         v3_cross(ray, forward, normal);
         magnitude = v3_len(normal);
         if (magnitude < 1e-8) return AT_SINGULAR;
     }
 
     if (history && distance > 1e-8)
-        track_axle(history, next, t, skin_th == 1u ? 0u : 1u, ray, right, normal, &magnitude);
+        track_axle(history, next, t, side, ray, right, normal, &magnitude);
     const double span = sqrt(reach*reach + lateral*lateral);
     double axle[3], down[3], rear[3];
     for (unsigned i = 0; i < 3; ++i) {
@@ -580,39 +587,79 @@ static at_status at_lock_single_leg(
         h_ankle[i] = h_hip[i] + span*ray[i];
     }
 
-    /* 4. Both rigid halves use one physical axle and preserve their lengths. */
     double r_th[9], r_sh[9];
     link_rotation(axle, thigh, upper, l1, r_th);
     link_rotation(axle, shin, lower, l2, r_sh);
 
-    double rth_hip0[3], rsh_knee0[3], rft_ank0[3];
-    mat3_mul_v3(r_th, h_hip_0, rth_hip0);
-    mat3_mul_v3(r_sh, h_knee_0, rsh_knee0);
-    mat3_mul_v3(rft, h_ankle_0, rft_ank0);
-
-    double t_th[3] = { h_hip[0]   - rth_hip0[0],  h_hip[1]   - rth_hip0[1],  h_hip[2]   - rth_hip0[2] };
-    double t_sh[3] = { h_knee[0]  - rsh_knee0[0], h_knee[1]  - rsh_knee0[1], h_knee[2]  - rsh_knee0[2] };
-    double t_ft[3] = { h_ankle[0] - rft_ank0[0],  h_ankle[1] - rft_ank0[1],  h_ankle[2] - rft_ank0[2] };
-
-    at_mat4 T_th = mat4_from_rt(r_th, t_th);
-    at_mat4 T_sh = mat4_from_rt(r_sh, t_sh);
-    at_mat4 T_ft = mat4_from_rt(rft,  t_ft);
-
-    world[j_th] = mat4_mul(&T_th, &rig->auth_world_198[j_th]);
-    world[j_sh] = mat4_mul(&T_sh, &rig->auth_world_198[j_sh]);
-    world[j_ft] = mat4_mul(&T_ft, &rig->auth_world_198[j_ft]);
-    TRY(check_affine(&world[j_th]));
-    TRY(check_affine(&world[j_sh]));
-    TRY(check_affine(&world[j_ft]));
+    motion[1+3*side] = pin_motion(r_th, h_hip_0, h_hip);
+    motion[2+3*side] = pin_motion(r_sh, h_knee_0, h_knee);
+    motion[3+3*side] = pin_motion(rft, h_ankle_0, h_ankle);
     return AT_OK;
+}
+
+/* Measure excursion along root up. Root travel, including stairs and the
+ * decoded joint-0 stride, must never enter the gait correction. */
+static double lift_above_rest(const at_mat4 *root, const double up[3],
+                              const double rest[3], const double posed[3]) {
+    double baseline[3], delta[3];
+    transform_point(root, rest, baseline);
+    v3_sub(posed, baseline, delta);
+    return v3_dot(delta, up);
 }
 
 static at_status at_lock_digitigrade_legs(const at_rig *rig, at_mat4 world[AT_JOINTS],
                                           const at_leg_history *history, at_leg_history *next, unsigned t) {
-    /* Right Leg: boss(13, skin 0) -> thigh_r(20, skin 1) -> knee_lower_r(34, skin 2) -> foot_r(38, skin 3) */
-    TRY(at_lock_single_leg(rig, world, 1u, 2u, 3u, AT_HINGE_HIP_R, AT_HINGE_KNEE_R, AT_HINGE_ANKLE_R,history, next, t));
-    /* Left Leg:  boss(13, skin 0) -> thigh_l(43, skin 4) -> knee_lower_l(57, skin 5) -> foot_l(61, skin 6) */
-    TRY(at_lock_single_leg(rig, world, 4u, 5u, 6u, AT_HINGE_HIP_L, AT_HINGE_KNEE_L, AT_HINGE_ANKLE_L,history, next, t));
+    at_mat4 motion[AT_SKIN_BONES_COUNT];
+    double up[3] = {world[0].v[2], world[0].v[6], world[0].v[10]};
+    double length = v3_len(up), bob = 0;
+    if (!isfinite(length) || length < 1e-8) return AT_SINGULAR;
+    for (unsigned k = 0; k < 3; ++k) up[k] /= length;
+
+    /* Keep 64% of the pelvis bob. Apply the same correction to the cab,
+     * leaving the original FK feet available as independent stride targets.
+     * Decoded clips contain a small scale error even on the two body bones. */
+    for (unsigned b = 0; b <= 7; b += 7) {
+        unsigned j = AT_SKIN_ORIG_JOINTS[b];
+        at_mat4 raw = mat4_mul(&world[j], &rig->inv_auth_world_skin[b]);
+        double r[9], rest[3], posed[3];
+        TRY(mat3_orthonormalize_from_mat4(&raw, r));
+        for (unsigned k = 0; k < 3; ++k) {
+            rest[k] = rig->auth_world_198[j].v[4*k+3];
+            posed[k] = world[j].v[4*k+3];
+        }
+        if (!b) bob = lift_above_rest(world, up, rest, posed);
+        for (unsigned k = 0; k < 3; ++k) posed[k] -= .36*bob*up[k];
+        motion[b] = pin_motion(r, rest, posed);
+    }
+    for (unsigned side = 0; side < 2; ++side) {
+        unsigned b = 3+3*side, j = AT_SKIN_ORIG_JOINTS[b];
+        at_mat4 raw = mat4_mul(&world[j], &rig->inv_auth_world_skin[b]);
+        const double *rest = hinges[side].ankle;
+        double rft[9], offset[3], ankle[3];
+        TRY(mat3_orthonormalize_from_mat4(&raw, rft));
+        for (unsigned k = 0; k < 3; ++k) offset[k] = rest[k] - rig->auth_world_198[j].v[4*k+3];
+        /* Chassis rotation keeps toe pitch from levering the ankle upward. */
+        for (unsigned k = 0; k < 3; ++k)
+            ankle[k] = world[j].v[4*k+3] + v3_dot(&motion[0].v[4*k], offset);
+
+        double lift = lift_above_rest(world, up, rest, ankle);
+        if (lift > 0) {
+            double hip[3], down[3];
+            transform_point(&motion[0], hinges[side].hip, hip);
+            v3_sub(hip, ankle, down);
+            /* Ease in over 10 cm. Fade out near hip height so track_axle
+             * sees the original direction through the lateral crossing. */
+            double weight = smoothstep(lift/.10) * smoothstep((v3_dot(down, up)-.25)/1.75);
+            double softened = .62*lift / sqrt(1.0 + lift*lift/9.0);
+            for (unsigned k = 0; k < 3; ++k) ankle[k] += weight*(softened-lift)*up[k];
+        }
+        TRY(at_lock_single_leg(motion, side, ankle, rft, &motion[0], history, next, t));
+    }
+    for (unsigned b = 0; b < AT_SKIN_BONES_COUNT; ++b) {
+        unsigned j = AT_SKIN_ORIG_JOINTS[b];
+        world[j] = mat4_mul(&motion[b], &rig->auth_world_198[j]);
+        TRY(check_affine(&world[j]));
+    }
     return AT_OK;
 }
 
@@ -682,68 +729,144 @@ static at_status check_unit_rot_frame(const at_mat4 *m) {
     return AT_OK;
 }
 
-/* A ragdoll can separate the native pelvis, feet and cab by metres. Freeze
- * the last accepted eight transforms, then tip them together about the
- * walker's right axis. Toe and chin supports meet at ~68 degrees in r69.
- * No translations from wreck joints feed the 2.28x live retargeter. */
+/* Pad, chin and cab extremities in authored model space. The side and rear
+ * limits come from the walk fixture vertices transformed by the skin binds.
+ * A turned cab can land on one of these before its chin reaches the ground. */
+static const struct {
+    unsigned bone;
+    double point[3];
+} wreck_supports[] = {
+    {3, {1.49, .22, .011}}, {3, {1.56, -2.06, 0}},
+    {6, {-1.49, .18, .023}}, {6, {-1.56, -2.06, 0}},
+    {7, {-.14, 2.588, 5.85}}, {7, {.171, 2.582, 6.385}},
+    {7, {1.36, .184, 7.05}}, {7, {1.062, .488, 7.614}},
+    {7, {.90, -1.476, 6.65}}, {7, {.69, -1.64, 7.35}},
+    {7, {-1.056, -1.97, 6.70}}, {7, {-2.494, -.92, 7.43}},
+    {7, {-2.336, -.505, 7.35}}, {7, {-1.44, .906, 7.26}},
+    {0, {-.024, .107, 5.66}}, {0, {-.585, .059, 5.416}}
+};
+enum { PAD_COUNT = 4, SUPPORT_COUNT = sizeof(wreck_supports)/sizeof(wreck_supports[0]) };
+
+static at_status wreck_pose(const at_mat4 start[AT_SKIN_BONES_COUNT], double ms,
+                            double base, double pivot_y, double list,
+                            at_mat4 motion[AT_SKIN_BONES_COUNT], at_mat4 *tip) {
+    /* Let the chassis give way before falling. Solve back to the captured
+     * ankle pins, using each last live thigh axle even at the lateral pole. */
+    double fold = smoothstep(ms/620);
+    for (unsigned b = 0; b <= 7; b += 7) {
+        motion[b] = start[b];
+        motion[b].v[7] += .45*fold;
+        motion[b].v[11] -= .95*fold;
+    }
+    for (unsigned side = 0; side < 2; ++side) {
+        unsigned b = 3+3*side;
+        double ankle[3], rft[9];
+        transform_point(&start[b], hinges[side].ankle, ankle);
+        TRY(mat3_orthonormalize_from_mat4(&start[b], rft));
+        TRY(at_lock_single_leg(motion, side, ankle, rft, &start[b-2], NULL, NULL, 0));
+    }
+
+    /* Build speed into contact at 900 ms. One damped rock ends at 1180 ms.
+     * The fall and both ends of the rebound have zero endpoint velocity. */
+    double u = fmax(0, (ms-100)/800);
+    double settle = fmin(1, fmax(0, (ms-900)/280));
+    double pulse = 4*settle*(1-settle);
+    double rock = pulse*pulse*(1-.75*settle);
+    double roll = list*(smoothstep(u)-.08*rock);
+    double cr = cos(roll), sr = sin(roll);
+
+    /* Roll first. A hull point reaches a pad when cot(pitch) = dy/dz.
+     * Find the first hull point to meet the lowest pad, accounting for
+     * the actual stride instead of tipping every wreck by the same angle. */
+    double y[SUPPORT_COUNT], z[SUPPORT_COUNT];
+    double first = -DBL_MAX;
+    for (unsigned i = 0; i < SUPPORT_COUNT; ++i) {
+        double p[3];
+        transform_point(&motion[wreck_supports[i].bone], wreck_supports[i].point, p);
+        y[i] = p[1];
+        z[i] = cr*p[2] - sr*p[0];
+        if (i < PAD_COUNT) continue;
+        double last = DBL_MAX;
+        for (unsigned j = 0; j < PAD_COUNT; ++j) {
+            double dz = z[i]-z[j];
+            if (dz > 1e-8) last = fmin(last, (y[i]-y[j])/dz);
+        }
+        if (last != DBL_MAX) first = fmax(first, last);
+    }
+    if (first == -DBL_MAX) return AT_AFFINE;
+    double impact = atan2(1, first);
+    double pitch = impact*(smoothstep(u*u)-.06*rock);
+    double c = cos(pitch), s = sin(pitch), bottom = DBL_MAX;
+    for (unsigned i = 0; i < SUPPORT_COUNT; ++i) bottom = fmin(bottom, c*z[i] - s*y[i]);
+
+    *tip = mat4_identity();
+    tip->v[0] = cr;    tip->v[2] = sr;     tip->v[3] = -sr*base;
+    tip->v[4] = -s*sr; tip->v[5] = c;      tip->v[6] = s*cr;
+    tip->v[7] = pivot_y*(1-c) - s*cr*base;
+    tip->v[8] = -c*sr; tip->v[9] = -s;     tip->v[10] = c*cr;
+    tip->v[11] = base-bottom;
+    return AT_OK;
+}
+
+/* Ragdoll joints may separate by metres. Only the cached live pose (or a
+ * late join's first usable root and bind pose) drives the private wreck. */
 at_status at_wreck_graph(const at_rig *rig, at_wreck *wreck, uint64_t now_ms,
                          const at_render48 *cur, const at_render48 *prev, at_private_graph *out) {
     if (!rig || !wreck || !wreck->active || !cur || !prev || !out) return AT_ARGUMENT;
-    at_mat4 root, inv_root, local[AT_SKIN_BONES_COUNT];
-    TRY(at_unpack(wreck->valid ? &wreck->root : cur, &root));
+    if (fegetround() != FE_TONEAREST) return AT_NUMERIC;
+    at_wreck seed = *wreck;
+    at_mat4 root, inv_root, start[AT_SKIN_BONES_COUNT];
+    TRY(at_unpack(seed.valid ? &seed.root : cur, &root));
     TRY(check_unit_rot_frame(&root));
     TRY(at_inv_affine(&root, &inv_root));
-    for (unsigned i = 0; i < AT_SKIN_BONES_COUNT; ++i) {
-        if (wreck->valid) {
-            at_mat4 saved;
-            TRY(at_unpack(&wreck->bones[i], &saved));
-            local[i] = mat4_mul(&inv_root, &saved);
-        } else {
-            /* A late join may first see an already dead walker. Pin its first
-             * usable root and intact bind pose before applying any fall. */
-            local[i] = rig->auth_world_198[AT_SKIN_ORIG_JOINTS[i]];
-            at_mat4 saved = mat4_mul(&root, &local[i]);
-            TRY(at_pack(&saved, &wreck->bones[i]));
+    for (unsigned b = 0; b < AT_SKIN_BONES_COUNT; ++b) {
+        if (!seed.valid) {
+            at_mat4 bind = mat4_mul(&root, &rig->auth_world_198[AT_SKIN_ORIG_JOINTS[b]]);
+            TRY(at_pack(&bind, &seed.bones[b]));
         }
+        at_mat4 saved;
+        TRY(at_unpack(&seed.bones[b], &saved));
+        TRY(check_unit_rot_frame(&saved));
+        at_mat4 local = mat4_mul(&inv_root, &saved);
+        start[b] = mat4_mul(&local, &rig->inv_auth_world_skin[b]);
     }
-    if (!wreck->valid) {
-        wreck->root = cur[0];
-        wreck->valid = 1;
+    double base = DBL_MAX, pivot_y = -DBL_MAX;
+    for (unsigned i = 0; i < PAD_COUNT; ++i) {
+        double p[3];
+        transform_point(&start[wreck_supports[i].bone], wreck_supports[i].point, p);
+        base = fmin(base, p[2]);
+        pivot_y = fmax(pivot_y, p[1]);
     }
-    /* In model space relative to the last live root, recompute the support
-     * for this stride so a raised foot cannot move the planted foot down. */
-    static const unsigned bone[] = {3, 3, 6, 6, 7};
-    static const double points[][3] = {
-        {1.49, .22, .011}, {1.56, -2.06, 0}, {-1.49, .18, .023},
-        {-1.56, -2.06, 0}, {-.14, 2.588, 5.85}
-    };
-    double yz[5][2];
-    for (unsigned i = 0; i < 5; ++i) {
-        at_mat4 model = mat4_mul(&local[bone[i]], &rig->inv_auth_world_skin[bone[i]]);
-        for (unsigned j = 0; j < 2; ++j) {
-            const double *row = model.v + 4*(j+1);
-            yz[i][j] = row[3] + row[0]*points[i][0] + row[1]*points[i][1] + row[2]*points[i][2];
-        }
-    }
-    double age = now_ms > wreck->start_ms ? (double)(now_ms - wreck->start_ms) : 0;
+    double parity = fmod(floor(root.v[3]) + floor(root.v[7]), 2.0);
+    double list = (parity == 0 ? 1 : -1) * (12.0 * 3.141592653589793 / 180.0);
+    double age = now_ms > seed.start_ms ? (double)(now_ms - seed.start_ms) : 0;
+    at_private_graph result = {0};
     for (unsigned t = 0; t < 2; ++t) {
-        memcpy(out->graph[t], t ? prev : cur, AT_S2C_NODES * sizeof(*cur));
-        double time = fmin(1.0, fmax(0.0, (age - 16.0*t) / 1050.0));
-        double angle = (68.0 * 3.141592653589793 / 180.0) * time*time;
-        double c = cos(angle), s = sin(angle), base = yz[0][1], bottom = base*c - yz[0][0]*s;
-        for (unsigned i = 1; i < 5; ++i) {
-            base = fmin(base, yz[i][1]);
-            bottom = fmin(bottom, yz[i][1]*c - yz[i][0]*s);
+        memcpy(result.graph[t], t ? prev : cur, AT_S2C_NODES * sizeof(*cur));
+        double ms = age-16*t;
+        if (ms <= 0) {
+            for (unsigned b = 0; b < AT_SKIN_BONES_COUNT; ++b)
+                result.graph[t][AT_SKIN_BONES[b]] = seed.bones[b];
+            continue;
         }
-        at_mat4 tip = mat4_identity();
-        tip.v[5] = c; tip.v[6] = s; tip.v[7] = .22*(1.0-c);
-        tip.v[9] = -s; tip.v[10] = c; tip.v[11] = base-bottom;
+        at_mat4 tip, motion[AT_SKIN_BONES_COUNT];
+        TRY(wreck_pose(start, ms, base, pivot_y, list, motion, &tip));
         at_mat4 frame = mat4_mul(&root, &tip);
-        for (unsigned i = 0; i < AT_SKIN_BONES_COUNT; ++i) {
-            at_mat4 rigid = mat4_mul(&frame, &local[i]);
-            TRY(at_pack(&rigid, &out->graph[t][AT_SKIN_BONES[i]]));
+        for (unsigned b = 0; b < AT_SKIN_BONES_COUNT; ++b) {
+            at_mat4 local = mat4_mul(&motion[b], &rig->auth_world_198[AT_SKIN_ORIG_JOINTS[b]]);
+            at_mat4 rigid = mat4_mul(&frame, &local), packed;
+            at_render48 *dst = &result.graph[t][AT_SKIN_BONES[b]];
+            TRY(at_pack(&rigid, dst));
+            TRY(at_unpack(dst, &packed));
+            TRY(check_unit_rot_frame(&packed));
         }
     }
+    if (!seed.valid) {
+        seed.root = cur[0];
+        seed.valid = 1;
+        *wreck = seed;
+    }
+    *out = result;
     return AT_OK;
 }
 

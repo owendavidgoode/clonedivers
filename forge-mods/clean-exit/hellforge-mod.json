@@ -2,8 +2,8 @@
   "format": 1,
   "id": "clonedivers.clean-exit",
   "name": "Clonedivers Clean Exit",
-  "version": "0.3.5",
-  "description": "Guards the Stingray task pool on build 25480438 for Clonedivers and EmpireDivers. Guards short Bink streams, rejects task cycles, wakes workers for stalled shared jobs and monitors renderer shutdown. Client only.",
+  "version": "0.3.6",
+  "description": "Guards SceneGraph transforms, the Stingray task pool and short Bink streams on build 25480438. Monitors native renderer shutdown and wakes workers for stalled shared jobs. Client only.",
   "gameplay": false,
   "code": { "dll": "clean_exit.dll", "sdk": 20 }
 }

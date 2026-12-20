@@ -1,6 +1,6 @@
-Heavy SEAF Presence 1.2.0-clonedivers.43
+Heavy SEAF Presence 1.2.0-clonedivers.44
 
-Clonedivers and EmpireDivers **v2.5.4** for build **25480438**, HellForge 0.5.0-beta, engine 0.1.58 and SDK 20. Modifier **1401** is what makes Pelicans bring SEAF squads into a mission. Effect **1400** is the galactic-map name. HellForge's backend serves an empty galactic-effect catalog, so the mission never learns what 1401 does. This mod gives the game that catalog at startup, adds both ids to every planet when the war status is parsed, and writes them again if the game rebuilds the planet table.
+Clonedivers and EmpireDivers **v2.5.5** for build **25480438**, HellForge 0.5.0-beta, engine 0.1.58 and SDK 20. Modifier **1401** is what makes Pelicans bring SEAF squads into a mission. Effect **1400** is the galactic-map name. HellForge's backend serves an empty galactic-effect catalog, so the mission never learns what 1401 does. This mod gives the game that catalog at startup, adds both ids to every planet when the war status is parsed, and writes them again if the game rebuilds the planet table.
 
 On a mission, SEAF arrive with the game's own Heavy SEAF Presence patrols and when **SEAF Reinforcement** is called. Automatic waves are off by default; with **CONSTANT DROPS** on, a wave is called in once the player is on the ground and another every 120 seconds after that, one squad per wave by default. The host preset sets the wave ceiling.
 
@@ -52,9 +52,15 @@ All six rows appear when a menu loads. **Universal Mod Menu** (the MODS page ins
 
 ## Shuttle fire and landing safety
 
-Republic LAAT/i and Imperial troop shuttles fire short bursts of blue or green bolts at identified ground enemies near the landing zone. The host checks the full flight path, including the area behind the target, before firing. A blocked lane, missing damage protection or an unverified emitter keeps the guns silent. The shuttles no longer draw random shootdown assignments. Real hits can still bring one down. Pelican-1 keeps its native chin gun at extraction. Friendly damage protection still applies.
+Republic LAAT/i and Imperial Lambda chin guns fire short green bursts at identified ground enemies near the landing zone. The Republic effect in `patch_900` leaves Clone Trooper blasters blue. Empire retains its own ship palette and higher-priority `patch_1050` package. All peers register the Imperial bolt first and the Republic bolt second. If the SDK refuses Republic registration, the LAAT/i falls back to the stock LAS-12 SAI.
 
-The director and custom squad queue require 28 m of horizontal clearance from living Helldivers, deployed equipment, vehicles, known objective markers and civilians. A lone SEAF soldier needs 12 m and three or more need 24 m. The host checks arriving troop shuttles again during descent, including native patrols. A blocked shuttle requests another ground point and holds above the landing zone if the search fails. Extraction and cargo ships keep their own flight plans.
+The host checks the full flight path, including the area behind the target, before firing. A blocked lane, missing damage protection or an unverified emitter keeps the guns silent. Pelican-1 keeps its native chin gun at extraction. Friendly damage protection still applies.
+
+Director waves and custom squad deliveries enter from varying bearings, 330–390 m out and 58–72 m above the cleared pad. Native modifier 1401 controls its own spawn. Once airborne, both troop shuttle types face their travel direction on approach and climb-out, turn toward replacement pads and hold steady over the ramp. Extraction and vehicle cargo craft keep their own flight plans.
+
+Only real damage can start a shootdown. The shuttle pitches down from 45° to 78° as it spins toward impact. The host resolves passengers before removing the hull. Empire Camera Pullback 0.1.14 reads elapsed seconds, duration and spin in radians through `hellforge_hsp_query_crashing_shuttle` while the host has a verified crash.
+
+The director and custom squad queue require 28 m of horizontal clearance from living Helldivers, deployed equipment, vehicles, known objective markers and civilians. A lone SEAF soldier needs 12 m and three or more need 24 m. The host checks arriving troop shuttles again during descent, including native patrols. A blocked shuttle requests another ground point and holds above the landing zone if the search fails.
 
 SEAF gunners check for shield bubbles and manned emplacements. Recognized friendly support hits against players and their equipment are suppressed. In Clone Wars and Total War, the host also cancels player hits against friendly SEAF before they can cause a kill. Player versus player rules and the game's penalty counters stay unchanged.
 
@@ -90,6 +96,7 @@ Do not run this beside **SEAF Squad Pool**; the roster integration is bundled he
 - `SQUAD_EQUIPPED: SEAF … Squad; shuttle N; six passengers` for each custom squad the game drops
 - `SEAF_PROTECTION` reports damage and pellet hooks, active forgiveness, scene readiness and intercepted hits. The in-mission line should show `hit_hook=1 pre=1 pellet_hook=1`.
 - `SEAF_SHIELD` reports each applied field and its readback. Look for `readback=1`.
+- `SEAF_LAAT_ENROLL` reports the first observed stage, horizontal range and height above the pad in metres. An `entry_xy` of -1 means the initial pose or pad was unavailable.
 - `SEAF_LAAT_HOLD` records a climb request. `SEAF_LAAT_DIVERT` shows old and new landing coordinates. `SEAF_LAAT_CAS` identifies the first shot per shuttle. `SEAF_LAAT_ARRIVAL` includes the bolt count.
 - STEER reports the entity capacity and steering activity. STEER_WAIT indicates missing or unverified ownership.
 - `STEER_PLAYERS: N soldier(s) steered but no Helldiver was found` at most once a mission; expected while every Helldiver is dead, a fault if it appears with players on the ground
