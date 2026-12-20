@@ -586,14 +586,14 @@ static int EcpCameraStillOwned(const EcpCameraOwner* owner, uintptr_t world, uin
 static void EcpRestoreBasePoseIfNeeded(void)
 {
     if (!g_rt.has_last_written) return;
-    g_rt.has_last_written = 0;
     const EcpCameraOwner owner = g_rt.last_owner;
-    if (!g_setLocalPose || !g_updateUnit || !EcpCameraStillOwned(&owner, owner.world, owner.ref)) return;
     float cur_pose[16];
-    if (EcpRead(owner.poses, cur_pose, sizeof(cur_pose)) && EcpPoseMatches12(cur_pose, g_rt.last_written_pose) &&
-        EcpTrySetLocalPose(owner.unit, owner.ref, owner.graph, owner.poses, 0, g_rt.last_base_pose)) {
+    if (g_setLocalPose && g_updateUnit && EcpCameraStillOwned(&owner, owner.world, owner.ref) &&
+        EcpRead(owner.poses, cur_pose, sizeof(cur_pose)) && EcpPoseMatches12(cur_pose, g_rt.last_written_pose)) {
+        if (!EcpTrySetLocalPose(owner.unit, owner.ref, owner.graph, owner.poses, 0, g_rt.last_base_pose)) return;
         g_updateUnit(owner.world, owner.unit);
     }
+    g_rt.has_last_written = 0;
 }
 
 /* Render thread only. Slots live in g_rt and belong to its world. A weapon
@@ -602,8 +602,12 @@ static void EcpRestoreBasePoseIfNeeded(void)
 static void EcpRestoreWeapons(void)
 {
     uint32_t count = g_rt.weapon_count;
+    if (!count) return;
     g_rt.weapon_count = 0;
-    if (!count || !g_rt.world || !g_lookupUnit || !g_mainWorld || !g_setLocalPose || !g_updateUnit ||
+    /* A live mission disarm permits one final release, never a retry in a new epoch. */
+    int disarmed = InterlockedCompareExchange(&g_disarmed, 0, 0);
+    if ((!disarmed && g_rt.seen_epoch != InterlockedCompareExchange(&g_cacheEpoch, 0, 0)) ||
+        !g_rt.world || !g_lookupUnit || !g_mainWorld || !g_setLocalPose || !g_updateUnit ||
         InterlockedCompareExchange(&g_sessionEnded, 0, 0) || !g_hf || !g_mod ||
         g_hf->size < offsetof(HfApi, game_state) + sizeof(g_hf->game_state) || !g_hf->game_state ||
         g_hf->game_state(g_mod) != HF_STATE_MISSION || g_mainWorld() != g_rt.world) return;
@@ -621,8 +625,10 @@ static void EcpRestoreWeapons(void)
             (link && link != slot->walker_poses) ||
             !EcpReadPtr(slot->graph + ECP_GRAPH_LOCAL_POSES, &locals) || locals != slot->locals ||
             !EcpRead(locals, cur, sizeof(cur)) || !EcpWeaponPoseMatches(cur, slot->last_written_pose)) continue;
-        if (!EcpTrySetLocalPose(u, slot->weapon_ref, slot->graph, locals, 0, slot->last_base_pose)) continue;
-        g_updateUnit(g_rt.world, u);
+        if (EcpTrySetLocalPose(u, slot->weapon_ref, slot->graph, locals, 0, slot->last_base_pose))
+            g_updateUnit(g_rt.world, u);
+        else if (!disarmed)
+            g_rt.weapons[g_rt.weapon_count++] = *slot;
     }
 }
 
@@ -1849,7 +1855,7 @@ static const EcpWeaponPin* EcpFindWeaponPin(uint64_t res)
 }
 
 static int EcpAimWeapon(uintptr_t child, uintptr_t wwposes, uint32_t wnodes,
-                        const float target[3], EcpWeaponSlot* out, LONG epoch)
+                        const float target[3], EcpWeaponSlot* out, uint32_t kept, LONG epoch)
 {
     uint32_t ref = EcpUnitRef(child);
     uintptr_t parent, topo;
@@ -1882,6 +1888,8 @@ static int EcpAimWeapon(uintptr_t child, uintptr_t wwposes, uint32_t wnodes,
             break;
         }
     }
+    /* Reserve space for every pending restore before claiming a new weapon. */
+    if (!prev && g_rt.weapon_count + kept >= ECP_MAX_WALKER_CHILDREN) return 0;
     memcpy(out->last_written_pose, base, sizeof(raw));
     if (!ecp_converge_weapon(pin->muzzle, mount, target, out->last_written_pose) ||
         InterlockedCompareExchange(&g_disarmed, 0, 0) ||
@@ -1937,13 +1945,14 @@ static void EcpAimWalker(const float camera[16], EcpVec3 root, LONG epoch)
         visited[n++] = child;
         uintptr_t sibling = 0;
         if (!EcpRead(child + ECP_UNIT_CHILD_NEXT, &sibling, sizeof(sibling))) sibling = 0;
-        if (EcpAimWeapon(child, poses, nodes, target, &next[kept], epoch)) ++kept;
+        if (EcpAimWeapon(child, poses, nodes, target, &next[kept], kept, epoch)) ++kept;
         child = sibling;
     }
     EcpRestoreWeapons(); /* Any unlinked child or rejected solution. */
-    memcpy(g_rt.weapons, next, kept * sizeof(*next));
-    g_rt.weapon_count = kept;
-    if (kept && !g_rt.weapon_logged && g_hf->log) {
+    if (!kept) return;
+    memcpy(g_rt.weapons + g_rt.weapon_count, next, kept * sizeof(*next));
+    g_rt.weapon_count += kept;
+    if (!g_rt.weapon_logged && g_hf->log) {
         g_rt.weapon_logged = 1;
         g_hf->log(g_mod, "ECP_CAMERA AT-TE convergence walker=0x%08X nodes=%u weapons=%u",
                   g_rt.walker_ref, nodes, kept);
@@ -2092,6 +2101,7 @@ static void EcpApplyFrame(void)
     }
     if (InterlockedCompareExchange(&g_watchdog.tripped, 0, 0) != 0) {
         EcpRestoreWeapons();
+        EcpRestoreBasePoseIfNeeded();
         g_rt.had_prev_frame_written = 0;
         g_rt.last_bypass = ECP_BYPASS_WATCHDOG;
         return;
@@ -2275,11 +2285,17 @@ static void EcpApplyFrame(void)
                 g_rt.cam_best_sq = 4.0f;
                 uint32_t new_ref = EcpStepFindRenderCameraSliced(world, frame_t0);
 
-                if (new_ref != 0u && new_ref != stale_ref) {
+                int switching = new_ref != 0u && new_ref != stale_ref;
+                if (switching || g_rt.cam_mismatch_streak >= 2u) {
                     EcpRestoreBasePoseIfNeeded();
+                    if (g_rt.has_last_written) {
+                        EcpFinishFrameTelemetry(frame_t0, ECP_BYPASS_CAM_POSE_INVALID, "cam_restore_deferred");
+                        return;
+                    }
+                }
+                if (switching) {
                     g_rt.cam_ref = new_ref;
                     g_rt.cam_mismatch_streak = 0u;
-                    g_rt.has_last_written = 0;
                     g_rt.had_prev_frame_written = 0;
                     g_rt.blend = 0.0f;
                     g_rt.cam_retry_wait = 0;
@@ -2306,10 +2322,8 @@ static void EcpApplyFrame(void)
                     }
                     memcpy(game_pose, raw_pose, sizeof(game_pose));
                 } else if (g_rt.cam_mismatch_streak >= 2u) {
-                    EcpRestoreBasePoseIfNeeded();
                     g_rt.cam_ref = 0u;
                     g_rt.cam_mismatch_streak = 0u;
-                    g_rt.has_last_written = 0;
                     g_rt.had_prev_frame_written = 0;
                     g_rt.blend = 0.0f;
                     g_rt.cam_retry_wait = 0;
@@ -2408,6 +2422,11 @@ static void EcpApplyFrame(void)
         out_pose,
         &applied_len,
         &ray_hit);
+    /* Synchronous Havok callbacks can retire the camera or its world. */
+    if (InterlockedCompareExchange(&g_disarmed, 0, 0) ||
+        InterlockedCompareExchange(&g_sessionEnded, 0, 0) ||
+        InterlockedCompareExchange(&g_cacheEpoch, 0, 0) != epoch ||
+        g_lookupUnit(g_rt.cam_ref) != cam_unit || g_mainWorld() != world) return;
     if (ray_hit) {
         g_rt.raycast_hits++;
     }

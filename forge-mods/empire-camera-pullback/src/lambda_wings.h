@@ -85,9 +85,9 @@ static inline void ecp_lambda_motion(EcpLanding* s, EcpVec3 root, uint64_t ms,
         alpha = dt / (0.22f + dt);
     s->vz += alpha * (vertical - s->vz);
     s->have_velocity = 1;
-    /* A steep, sustained plunge must outrun both lateral fly-in and the
-     * normal ~13.6 m/s approach. Reject isolated network corrections. */
-    if (detect_plunge && height > 6.0f && vertical <= -16.0f && s->vz <= -16.0f &&
+    /* Allow float32 rounding of 1.6 m steps at 10 Hz. A sustained plunge
+     * must still outrun lateral fly-in and the normal ~13.6 m/s approach. */
+    if (detect_plunge && height > 6.0f && vertical <= -15.95f && s->vz <= -15.95f &&
         -s->vz > s->hspeed) {
         if (s->plunge_samples < 2) ++s->plunge_samples;
     } else {
@@ -168,28 +168,28 @@ static inline int ecp_lambda_poses(float t, float poses[2][16])
     return 1;
 }
 
-/* A negative query after a publication vetoes this spawn's local fallback.
- * Joiners never saw a publication. An unloaded provider has no veto. */
+/* Only a negative query after a publication vetoes this spawn's local fallback.
+ * Remember the publication across unloads while still allowing local recovery. */
 static inline void ecp_lambda_crash_clock(EcpLanding* s, uint64_t ms, int provider_present, int reported,
                                           float elapsed, float duration, float spin)
 {
     if (reported || !provider_present) s->peer_vetoed = 0;
     else if (s->reported_by_peer) s->peer_vetoed = 1;
-    if (!provider_present) s->reported_by_peer = 0;
 
-    if (!s->crashing_latched || reported || !s->have_velocity)
+    int starting = !s->crashing_latched;
+    if (starting || reported || !s->have_velocity)
         s->recovery_samples = 0;
-    else if (!s->reported_by_peer && s->motion_dt > 0.0f)
+    else if (s->motion_dt > 0.0f)
         s->recovery_samples = s->vz > -4.0f ? s->recovery_samples + 1 : 0;
 
     if (s->peer_vetoed || s->recovery_samples >= 2) {
         s->crashing_latched = 0;
-        s->reported_by_peer = 0;
+        if (s->peer_vetoed) s->reported_by_peer = 0;
         s->plunge_samples = s->recovery_samples = 0;
         s->crash_elapsed_s = 0.0f;
         return;
     }
-    if (!s->crashing_latched) {
+    if (starting) {
         if (!reported && s->plunge_samples < 2) return;
         s->crashing_latched = 1;
         s->crash_t0_ms = ms;
@@ -197,7 +197,7 @@ static inline void ecp_lambda_crash_clock(EcpLanding* s, uint64_t ms, int provid
         s->roll_sign = 1.0f;
     }
     if (reported) {
-        if (!s->reported_by_peer) s->roll_sign = spin < 0.0f ? -1.0f : 1.0f;
+        if (starting || !s->reported_by_peer) s->roll_sign = spin < 0.0f ? -1.0f : 1.0f;
         s->reported_by_peer = 1;
         s->crash_duration_s = duration > 0.0f ? fminf(12.0f, duration) : 2.0f;
         s->crash_elapsed_s = fminf(s->crash_duration_s, fmaxf(s->crash_elapsed_s, elapsed));

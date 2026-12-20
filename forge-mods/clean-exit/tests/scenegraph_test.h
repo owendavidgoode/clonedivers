@@ -14,13 +14,19 @@ typedef struct SceneCall {
 static void CheckScene(const SceneGraphCore *sg, uint32_t node, const int32_t *remap,
                        float translation, unsigned visits, unsigned repairs);
 
+/* Per-thread expectation context. The hook hands native a private copy of the
+ * blend header (F02), so the mock cannot recover its context from that pointer. */
+static _Thread_local SceneCall *t_scene_call;
+
 static float *__fastcall MockSceneTransform(float *out, const void *core, uint32_t node,
                                             const int32_t *remap, const void *blend)
 {
     const SceneGraphCore *sg = core;
     assert(sg && remap && node < sg->count);
-    SceneCall *call = (SceneCall *)blend;
+    SceneCall *call = t_scene_call;
+    const SceneBlendPose *bp = (const SceneBlendPose *)blend;
     if (call) {
+        assert(bp && bp != &call->blend && !memcmp(bp, &call->blend, sizeof(*bp)));
         assert(remap != call->remap && ++call->visits <= call->core->count);
         assert(!memcmp(sg, call->core, offsetof(SceneGraphCore, topology)));
         assert(sg != call->core && sg->topology != call->core->topology);
@@ -31,7 +37,7 @@ static float *__fastcall MockSceneTransform(float *out, const void *core, uint32
                        call->nested_visits, call->nested_repairs);
         }
     } else {
-        assert(remap[node] == 0 || remap[node] == -1);
+        assert(!bp && (remap[node] == 0 || remap[node] == -1));
     }
 
     SceneEntry entry;
@@ -50,10 +56,10 @@ static float *__fastcall MockSceneTransform(float *out, const void *core, uint32
         const float *local = (const float *)sg->local + node * 16u;
         memcpy(out, local, SCENE_MATRIX_BYTES);
     } else {
-        assert(call && r_idx > 0 && (uint32_t)r_idx < call->blend.count);
-        const float *quat  = (const float *)(call->blend.quats + (size_t)(uint32_t)r_idx * 16u);
-        const float *trans = (const float *)(call->blend.trans + (size_t)(uint32_t)r_idx * 12u);
-        const float *scale = (const float *)(call->blend.scales + (size_t)(uint32_t)r_idx * 12u);
+        assert(call && r_idx > 0 && (uint32_t)r_idx < bp->count);
+        const float *quat  = (const float *)(bp->quats + (size_t)(uint32_t)r_idx * 16u);
+        const float *trans = (const float *)(bp->trans + (size_t)(uint32_t)r_idx * 12u);
+        const float *scale = (const float *)(bp->scales + (size_t)(uint32_t)r_idx * 12u);
         memset(out, 0, SCENE_MATRIX_BYTES);
         out[0] = scale[0];
         out[5] = scale[1];
@@ -82,6 +88,16 @@ static float *__fastcall MockSceneTransform(float *out, const void *core, uint32
     return out;
 }
 
+static float *RunSceneCall(float *out, const SceneGraphCore *sg, uint32_t node,
+                           const int32_t *remap, SceneCall *call)
+{
+    SceneCall *prev = t_scene_call;
+    t_scene_call = call;
+    float *res = Detour_SceneGraph_TransformNode(out, sg, node, remap, &call->blend);
+    t_scene_call = prev;
+    return res;
+}
+
 static void CheckScene(const SceneGraphCore *sg, uint32_t node, const int32_t *remap,
                        float translation, unsigned visits, unsigned repairs)
 {
@@ -94,7 +110,7 @@ static void CheckScene(const SceneGraphCore *sg, uint32_t node, const int32_t *r
     unsigned int orig_csr = _mm_getcsr() & ~_MM_FLUSH_ZERO_ON;
     _mm_setcsr(orig_csr);
     SetLastError(ERROR_RETRY);
-    assert(Detour_SceneGraph_TransformNode(out, sg, node, remap, &call) == out);
+    assert(RunSceneCall(out, sg, node, remap, &call) == out);
     assert(GetLastError() == ERROR_BUSY && (_mm_getcsr() & _MM_FLUSH_ZERO_ON) != 0u);
     _mm_setcsr(orig_csr);
     assert(call.visits == visits && call.private_entries == repairs);
@@ -316,7 +332,18 @@ static void TestSceneGraph(void)
     sg->count = SCENE_NODE_LIMIT + 1;
     CheckSceneIdentity(sg, 0, full_map);
     sg->count = SCENE_NODE_LIMIT;
-    CheckSceneIdentity(sg, 0, map); /* 152-entry stack remap is shorter than count=4096 */
+    {
+        /* F15: a 152-entry remap ending exactly at a PAGE_NOACCESS page is shorter than count=4096. */
+        uint8_t *short_pages = VirtualAlloc(NULL, 2 * page, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        DWORD short_old;
+        assert(short_pages && VirtualProtect(short_pages + page, page, PAGE_NOACCESS, &short_old));
+        int32_t *short_map = (int32_t *)(short_pages + page) - 152;
+        CheckSceneIdentity(sg, 0, short_map);
+        sg->count = 152;
+        CheckScene(sg, 0, short_map, 1, 1, 0); /* the same array is valid for its real length */
+        sg->count = SCENE_NODE_LIMIT;
+        assert(VirtualFree(short_pages, 0, MEM_RELEASE));
+    }
     CheckScene(sg, 0, full_map, 1, 1, 0);
     sg->count = 152;
     sg->topology = NULL;
@@ -325,9 +352,14 @@ static void TestSceneGraph(void)
     sg->local = 0;
     CheckSceneIdentity(sg, 0, map);
     sg->local = (uintptr_t)poses;
-    map[0] = 1;
-    CheckSceneIdentity(sg, 0, map); /* animated path requires a blend context */
-    map[0] = 0;
+    {
+        /* F02: an animated index without a blend context falls back to the node's local pose. */
+        float no_blend[16] = {0};
+        map[0] = 1;
+        assert(Detour_SceneGraph_TransformNode(no_blend, sg, 0, map, NULL) == no_blend);
+        assert(no_blend[12] == 1.0f && no_blend[15] == 1.0f && map[0] == 1);
+        map[0] = 0;
+    }
 
     /* R2-02: Recursive ancestor remap/blend validation (NULL blend on ancestor, negative/OOB remap,
      * truncated/guard-page quat/trans/scale spans, and valid animated blend poses). */
@@ -364,7 +396,7 @@ static void TestSceneGraph(void)
     ancestor_remap[1] = 2; /* trans[2].x = 30 -> b_scales[2] still inside page 2 */
     b_scales[6] = b_scales[7] = b_scales[8] = 1.0f;
     float anim_out[16] = {0};
-    assert(Detour_SceneGraph_TransformNode(anim_out, sg, 1, ancestor_remap, &anim_call) == anim_out);
+    assert(RunSceneCall(anim_out, sg, 1, ancestor_remap, &anim_call) == anim_out);
     assert(anim_call.visits == 2u && anim_call.private_remaps == 0u && anim_out[12] == 50.0f);
 
     /* Negative index != -1 (-2) and OOB index (>= blend.count) clamp cleanly to local pose (-1). */
@@ -373,7 +405,7 @@ static void TestSceneGraph(void)
         ancestor_remap[0] = bad_indices[k];
         ancestor_remap[1] = 1;
         anim_call.visits = anim_call.private_remaps = 0;
-        assert(Detour_SceneGraph_TransformNode(anim_out, sg, 1, ancestor_remap, &anim_call) == anim_out);
+        assert(RunSceneCall(anim_out, sg, 1, ancestor_remap, &anim_call) == anim_out);
         assert(anim_call.visits == 2u && anim_call.private_remaps == 1u && anim_out[12] == 21.0f);
         assert(ancestor_remap[0] == bad_indices[k]); /* caller remap array never mutated in place */
     }
@@ -383,7 +415,7 @@ static void TestSceneGraph(void)
     ancestor_remap[0] = 1; /* b_scales + 1*12 lies on NOACCESS page 2 */
     ancestor_remap[1] = 0; /* local pose */
     anim_call.visits = anim_call.private_remaps = 0;
-    assert(Detour_SceneGraph_TransformNode(anim_out, sg, 1, ancestor_remap, &anim_call) == anim_out);
+    assert(RunSceneCall(anim_out, sg, 1, ancestor_remap, &anim_call) == anim_out);
     assert(anim_call.visits == 2u && anim_call.private_remaps == 1u && anim_out[12] == 2.0f);
     assert(VirtualFree(blend_buf, 0, MEM_RELEASE));
     memset(topo, 0, 4 * sizeof(*topo));
@@ -666,7 +698,7 @@ static void TestSceneGraph(void)
     outer_call.nested_visits = 3u;
     outer_call.nested_repairs = 0u;
     float outer_out[16] = {0};
-    assert(Detour_SceneGraph_TransformNode(outer_out, sg, 1, map, &outer_call) == outer_out);
+    assert(RunSceneCall(outer_out, sg, 1, map, &outer_call) == outer_out);
     assert(outer_call.visits == 2u && outer_out[12] == 2.0f && outer_call.nested_sg == NULL);
 
     nested_topo[0].parent = 184u;
@@ -674,7 +706,7 @@ static void TestSceneGraph(void)
     outer_call.nested_sg = inline_sg;
     outer_call.nested_expected = 8.0f;
     outer_call.nested_repairs = 1u;
-    assert(Detour_SceneGraph_TransformNode(outer_out, sg, 1, map, &outer_call) == outer_out);
+    assert(RunSceneCall(outer_out, sg, 1, map, &outer_call) == outer_out);
     assert(outer_call.visits == 2u && outer_call.nested_sg == NULL);
 
     *inline_bsg = *bsg;

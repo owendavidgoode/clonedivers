@@ -1049,6 +1049,49 @@ static DWORD WINAPI DelayedRefundThread(void *unused)
 
 static HANDLE g_delayed_refund_thread;
 
+/* A valid four-task Bikeshed whose ready heads live on a PAGE_NOACCESS page. */
+typedef struct SyntheticShed {
+    _Alignas(16) uint8_t header[0x180];
+    uint8_t *block;
+    MockTaskManager tm;
+    uint32_t task_id;
+} SyntheticShed;
+
+static void SyntheticShedInit(SyntheticShed *s)
+{
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    size_t page = si.dwPageSize;
+    memset(s, 0, sizeof(*s));
+    s->block = (uint8_t *)VirtualAlloc(NULL, 2 * page, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    assert(s->block);
+    uint8_t *heads = s->block;
+    uint8_t *ready_idx = s->block + page;
+    uint8_t *free_next = ready_idx + 4u * sizeof(uint32_t);
+    BikeshedTask *tasks = (BikeshedTask *)(ready_idx + 64u);
+    uint8_t *deps = (uint8_t *)(tasks + 4);
+    for (uint32_t i = 0; i < 4; ++i) tasks[i].task_id = (1u << 23) | (i + 1u);
+    s->task_id = tasks[0].task_id;
+    WriteMockHead(heads + (10u << 6), 1u); /* channel 10 would report runnable work */
+    PutMockAddress(s->header + 0x140u, (uintptr_t)heads);
+    PutMockAddress(s->header + 0x148u, (uintptr_t)ready_idx);
+    PutMockAddress(s->header + 0x150u, (uintptr_t)free_next);
+    PutMockAddress(s->header + 0x160u, (uintptr_t)tasks);
+    PutMockAddress(s->header + 0x168u, (uintptr_t)deps);
+    s->tm.active_workers = 6;
+    s->tm.bikeshed = s->header;
+    uint32_t cap = 0;
+    assert(BikeshedValidateAndGetMaxTasks(s->header, &cap, NULL) && cap == 4u);
+    DWORD old;
+    assert(VirtualProtect(heads, page, PAGE_NOACCESS, &old));
+}
+
+static void SyntheticShedFree(SyntheticShed *s)
+{
+    assert(VirtualFree(s->block, 0, MEM_RELEASE));
+    s->block = NULL;
+}
+
 static uint8_t __fastcall MockRenderWait(void *renderer, uint32_t ticket)
 {
     assert(renderer == test_renderer && ticket == 12);
@@ -1101,8 +1144,21 @@ static uint8_t __fastcall MockRenderWait(void *renderer, uint32_t ticket)
         g_mock_tm.bikeshed = saved_shed;
         assert(VirtualFree(noaccess_page, 0, MEM_RELEASE));
 
+        /* A structurally valid shed owned by the live singleton whose ready heads are
+         * unmapped: the copied chain fails closed without a raw dereference. */
+        SyntheticShed syn;
+        SyntheticShedInit(&syn);
+        g_mock_tm_singleton = &syn.tm;
+        test_owner[0x80 / sizeof(void*)] = &syn.tm;
+        ResetRenderWakeThrottlesForTest();
+        WindowPump(NULL, pump_caller);
+        assert(!atomic_load(&g_mock_wake_calls));
+        g_mock_tm_singleton = saved_singleton;
+        test_owner[0x80 / sizeof(void*)] = &g_mock_tm;
+        SyntheticShedFree(&syn);
+
         WindowPump(NULL, pump_caller + 1); /* wrong caller */
-        assert(atomic_load(&pump_calls) == 5u && !atomic_load(&g_mock_wake_calls));
+        assert(atomic_load(&pump_calls) == 6u && !atomic_load(&g_mock_wake_calls));
 
         g_race_start = CreateEventW(NULL, TRUE, FALSE, NULL);
         assert(g_race_start);
@@ -1164,6 +1220,81 @@ static uint8_t __fastcall MockRenderWait(void *renderer, uint32_t ticket)
     return 1;
 }
 
+/* F04: an unreadable ready-head page must not turn a pending task into a
+ * completed one, and the copied chain must refuse to wake its manager. */
+static uint8_t __fastcall PendingIsTaskComplete(void *tm, uint32_t task_id)
+{
+    (void)tm;
+    (void)task_id;
+    return 0u;
+}
+
+static void TestUnreadableReadyHeadsStayPending(void)
+{
+    SetupMockGuardEnvironment(6);
+    SyntheticShed syn;
+    SyntheticShedInit(&syn);
+    g_orig_is_task_complete = PendingIsTaskComplete;
+    g_mock_tm_singleton = &syn.tm;
+    lastState = HF_STATE_MISSION;
+    lastTickMs = (LONGLONG)GetTickCount64() - 3000;
+    InterlockedExchange64(&g_last_pressure_wake, 0);
+    assert(Detour_TaskManager_IsTaskComplete(&syn.tm, syn.task_id) == 0u);
+    assert(Detour_TaskManager_IsTaskComplete(&syn.tm, syn.task_id + 1u) == 0u);
+    assert(Detour_TaskManager_IsTaskComplete(&syn.tm, BIKESHED_INVALID_TASK_ID) == 1u);
+    assert(!atomic_load(&g_mock_wake_calls));
+    lastState = HF_STATE_SHIP;
+    lastTickMs = 0;
+    g_mock_tm_singleton = &g_mock_tm;
+    SyntheticShedFree(&syn);
+    MockBikeshedFree(&g_arena);
+    puts("  PASS unreadable ready heads keep pending tasks pending and never wake (F04)");
+}
+
+/* F14: job code run by the direct drain must not leak MXCSR or LastError. */
+static int __fastcall NoisyExecuteOne(void *shed, uint8_t channel)
+{
+    int ran = MockHelper_Bikeshed_ExecuteOne(shed, channel);
+    _mm_setcsr(_mm_getcsr() | _MM_FLUSH_ZERO_ON);
+    SetLastError(ERROR_OPERATION_ABORTED);
+    return ran;
+}
+
+static int __fastcall TaggedCreate(void *shed, uint32_t count, BikeshedTaskFunc *fns, void **ctxs,
+                                   const char **names, uint32_t *out_ids)
+{
+    int ok = MockOrig_Bikeshed_CreateTasks(shed, count, fns, ctxs, names, out_ids);
+    assert((_mm_getcsr() & _MM_FLUSH_ZERO_ON) == 0u); /* native retries run under the caller's FP state */
+    SetLastError(ok ? ERROR_ALREADY_EXISTS : ERROR_NOT_ENOUGH_MEMORY);
+    return ok;
+}
+
+static void TestCreateTasksPreservesNativeState(void)
+{
+    SetupMockGuardEnvironment(0); /* teardown: immediate direct drain, no worker wakes */
+    uint32_t released = 0, ready_id = 0, id = 0;
+    TaskSpec release = {DummyResourceReleaseTask, &released, "async_release_resource_contexts"};
+    TaskSpec hold = {DummyResourceReleaseTask, NULL, "unreadied_pending_job"};
+    assert(Detour_TaskManager_CreateTasks(&g_mock_tm, &release, 1u, 1u, 3u, &ready_id));
+    for (uint32_t i = 1u; i < MOCK_MAX_TASKS; ++i)
+        assert(Detour_TaskManager_CreateTasks(&g_mock_tm, &hold, 1u, 1u, 3u, &id));
+    Detour_Bikeshed_ReadyTasks(g_arena.shed, 1u, &ready_id);
+    g_orig_bikeshed_create = TaggedCreate;
+    g_fn_execute_one = NoisyExecuteOne;
+    BikeshedTaskFunc fn = DummyResourceReleaseTask;
+    void *ctx = NULL;
+    const char *name = "burst";
+    uint32_t out = 0;
+    unsigned int clean_csr = _mm_getcsr() & ~_MM_FLUSH_ZERO_ON;
+    _mm_setcsr(clean_csr);
+    SetLastError(ERROR_RETRY);
+    assert(Detour_Bikeshed_CreateTasks(g_arena.shed, 1u, &fn, &ctx, &name, &out) == 1);
+    assert(GetLastError() == ERROR_ALREADY_EXISTS && _mm_getcsr() == clean_csr);
+    assert(released == 1u && out != BIKESHED_INVALID_TASK_ID);
+    MockBikeshedFree(&g_arena);
+    puts("  PASS direct drain keeps the native create result's LastError and the caller's MXCSR (F14)");
+}
+
 static void TestRenderWait(void)
 {
     SetupMockGuardEnvironment(6);
@@ -1201,7 +1332,7 @@ static void TestRenderWait(void)
     atomic_store(&g_mock_wake_calls, 0u);
     assert(RenderWait(test_renderer, 12, exeBase + RENDER_APP_BEGIN_RETURN) == 1);
     _mm_setcsr(orig_csr);
-    assert(atomic_load(&g_mock_wake_calls) == RENDER_WAKE_LIMIT && atomic_load(&pump_calls) == 69u);
+    assert(atomic_load(&g_mock_wake_calls) == RENDER_WAKE_LIMIT && atomic_load(&pump_calls) == 70u);
 
     /* R2-09: Overlapping successive RenderWait delayed-refund proof. */
     atomic_store(&g_mock_wake_calls, 0u);
@@ -1602,6 +1733,8 @@ int main(int argc, char** argv)
     TestMissionBarrier();
     TestBinkRing();
     TestSceneGraph();
+    TestUnreadableReadyHeadsStayPending();
+    TestCreateTasksPreservesNativeState();
     TestRenderWait();
     Test4_CapturePinVerification(capture_arg);
     Test5_StallSampler();

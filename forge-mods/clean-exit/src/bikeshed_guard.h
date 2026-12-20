@@ -130,10 +130,12 @@ static inline int BikeshedIsReadableSpan(uintptr_t start, size_t bytes)
  *   +0x148: m_ReadyIndexes
  *   +0x150: m_FreeNextIndexes   (== m_ReadyIndexes + max_tasks * 4)
  *   +0x160: m_Tasks             (array of max_tasks * 40-byte BikeshedTask)
- *   +0x168: m_DependencyIndexes (== m_Tasks + max_tasks * 40) */
+ *   +0x168: m_DependencyIndexes (== m_Tasks + max_tasks * 40)
+ * Arithmetic only. Hook callers pass a shed the native call dereferences next,
+ * and off-hook readers pass a ReadProcessMemory copy of the header. */
 static inline int BikeshedValidateAndGetMaxTasks(const void* shed, uint32_t* out_max_tasks, BikeshedTask** out_tasks)
 {
-    if (shed == NULL || !BikeshedIsReadableSpan((uintptr_t)shed, 0x170u)) return 0;
+    if (shed == NULL) return 0;
     uintptr_t base        = (uintptr_t)shed;
     uintptr_t ready_heads = *(const uintptr_t*)(base + 0x140u);
     uintptr_t ready_idx   = *(const uintptr_t*)(base + 0x148u);
@@ -148,8 +150,6 @@ static inline int BikeshedValidateAndGetMaxTasks(const void* shed, uint32_t* out
     uint64_t max_tasks = (uint64_t)(idx_bytes >> 2);
     if (max_tasks == 0u || max_tasks > BIKESHED_TASK_INDEX_MASK) return 0;
     if ((uint64_t)task_bytes != max_tasks * (uint64_t)sizeof(BikeshedTask)) return 0;
-    if (!BikeshedIsReadableSpan(ready_heads, ready_idx - ready_heads) ||
-        !BikeshedIsReadableSpan(tasks_ptr, (size_t)task_bytes)) return 0;
     if (out_max_tasks != NULL) *out_max_tasks = (uint32_t)max_tasks;
     if (out_tasks != NULL)     *out_tasks     = (BikeshedTask*)tasks_ptr;
     return 1;
