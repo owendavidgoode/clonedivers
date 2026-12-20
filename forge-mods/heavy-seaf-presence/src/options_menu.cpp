@@ -488,7 +488,7 @@ static int Register(const umm_api* api)
     static const char* ids[6] = { "constant_drops", "support_squads", "tank_hunters", "interval_seconds", "squads_per_wave", "smarter_seaf" };
     static const char* labels[6] = { "CONSTANT DROPS", "CUSTOM SQUADS IN WAVES", "TANK HUNTERS TARGET HEAVIES", "SECONDS BETWEEN WAVES", "SQUADS PER WAVE", "SMARTER ALLIES" };
     static const char* descriptions[6] = {
-        "Send Republic, Imperial or SEAF reinforcements automatically after landing. The host sets the interval and troop limit. Patrols and manual call-ins still work when off.",
+        "Send allied squad reinforcements automatically after landing. The host sets the interval and troop limit. Patrols and manual call-ins still work when off.",
         "Use the bundled Patrol, Stealth, Riot Control and Tank Hunter squads for automatic waves. Turn off to use the regular drop roster.",
         "Tank Hunter squads prioritize heavy armor even when Smarter Allies is off.",
         "Set the time between automatic waves. Changes apply from the next wave.",
@@ -805,6 +805,10 @@ static CdActiveMode ActivePackMode()
 
 int OptionsEmpire(void) { return ActivePackMode() == CD_MODE_EMPIRE; }
 bool OptionsClones(void) { return ActivePackMode() == CD_MODE_CLONES; }
+
+// Launcher preferences alone cannot establish that pack materials are staged.
+bool OptionsVerifiedClonesPack(void) { return g_pack_mode == CD_MODE_CLONES; }
+bool OptionsVerifiedEmpirePack(void) { return g_pack_mode == CD_MODE_EMPIRE; }
 
 int OptionsForgiveness(int live_diff)
 {

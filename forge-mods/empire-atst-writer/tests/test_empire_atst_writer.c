@@ -2194,6 +2194,15 @@ static void solve_native_pose_from_world_targets(
     }
 }
 
+static void pack_native_pose(const at_rig *rig, const at_pose *pose, at_render48 graph[AT_S2C_NODES]) {
+    at_mat4 native[AT_JOINTS];
+    native[0] = pose->local[0];
+    for (unsigned j = 1; j < AT_JOINTS; ++j)
+        native[j] = mul_mat4_host(&native[rig->parent[j]], &pose->local[j]);
+    for (unsigned k = 0; k < AT_S2C_NODES; ++k)
+        TEST_ASSERT(at_pack(&native[AT_S2C_ORIG_JOINT[k]], &graph[k]) == AT_OK, "native clip");
+}
+
 /* Sweep a leg through the chassis axle, then back to a normal downward pose.
  * Use native float render inputs. A smooth crossing used to move each knee
  * by over two metres while the foot moved by less than one millimetre. */
@@ -2214,12 +2223,7 @@ static void test_lateral_crossing(const at_rig *rig, const double rims[2][4][3],
         }
         at_pose pose;
         solve_native_pose_from_world_targets(rig, &rig->auth_world_198[13], &feet[0], &feet[1], &pose);
-        at_mat4 native[AT_JOINTS];
-        native[0] = pose.local[0];
-        for (unsigned j = 1; j < AT_JOINTS; ++j)
-            native[j] = mul_mat4_host(&native[rig->parent[j]], &pose.local[j]);
-        for (unsigned k = 0; k < AT_S2C_NODES; ++k)
-            TEST_ASSERT(at_pack(&native[AT_S2C_ORIG_JOINT[k]], &current[k]) == AT_OK, "native clip");
+        pack_native_pose(rig, &pose, current);
         if (frame == -10) {
             memcpy(prior, current, sizeof(prior));
             continue;
@@ -2601,6 +2605,92 @@ static void test_unreachable_floor(const at_rig *rig, const at_render48 rest[AT_
     }
     terrain_z = 0;
     printf("[PASS] unreachable floor flat and tilted, right span_m=%.8f\n", span);
+}
+
+static void test_minimum_reach_floor(const at_rig *rig) {
+    const double (*pins)[3] = leg_pins[0];
+    const double upper = hypot(pins[1][1]-pins[0][1], pins[1][2]-pins[0][2]);
+    const double lower = hypot(pins[2][1]-pins[1][1], pins[2][2]-pins[1][2]);
+    const double min_span = hypot(fabs(lower-upper)+.02, pins[2][0]-pins[0][0]);
+    static const struct {
+        double crouch;
+        float step, slope;
+        int centered, plant;
+    } cases[] = {
+        {.75, .75f, 0,       0, 1}, /* R2-14: radial clamping sank the pad another 72.76 mm */
+        {.75, .75f, .01f,    0, 1},
+        {.77, .75f, 0,       0, 0}, /* would slide 358 mm */
+        {1.0, .75f, 0,       1, 0},
+        {1.0, .47f, 0,       1, 0}, /* directly under the hip, no direction for a short slide */
+        {1.0, .47f, .00015f, 1, 0}, /* 0.5 mm tangent is too short to trust */
+        {1.0, .47f, .00045f, 1, 1}  /* 1.5 mm tangent is usable */
+    };
+    double worst = 0;
+    for (unsigned i = 0; i < sizeof(cases)/sizeof(cases[0]); ++i) {
+        at_mat4 pelvis = rig->auth_world_198[13];
+        pelvis.v[11] -= cases[i].crouch;
+        /* Pitch the foot about its own pivot so a rejected rotation is observable. */
+        at_mat4 foot = apply_rot_xyz_host(4, 0, 0, 0, 0, 0, &rig->auth_world_198[38]);
+        for (unsigned k = 3; k < 12; k += 4) foot.v[k] = rig->auth_world_198[38].v[k];
+        if (cases[i].centered) {
+            foot.v[3] += pins[0][0]-pins[2][0];
+            foot.v[7] += pins[0][1]-pins[2][1];
+        }
+        at_pose pose;
+        at_render48 native[AT_S2C_NODES];
+        at_private_graph measured, solved;
+        solve_native_pose_from_world_targets(rig, &pelvis, &foot, &rig->auth_world_198[61], &pose);
+        pack_native_pose(rig, &pose, native);
+        TEST_ASSERT(at_evaluate_s2c_pair(rig, native, native, AT_S2C_NODES, &measured) == AT_OK,
+                    "unplanted crouch");
+        terrain_x = (float)pins[2][0];
+        terrain_y = terrain_dy = 0;
+        terrain_z = cases[i].step;
+        terrain_dx = cases[i].slope;
+        terrain_reads = 0;
+        at_leg_history history = {0};
+        at_sample_floor(rig, native, measured.graph[0], sim_ground_ray, history.floor[0]);
+        at_contact *floor = &history.floor[0][0];
+        TEST_ASSERT(terrain_reads == 6 && floor->normal[2] > .99 && floor->weight == cases[i].plant,
+                    "publish only crouch contacts with a bounded correction along the plane");
+        history.floor[0][1].weight = 0;
+        if (!cases[i].plant) {
+            /* Recheck stale full and blended hits independently of the sampler. */
+            floor->weight = 1;
+            history.floor[1][0] = *floor;
+            history.floor[1][0].weight = .5;
+        }
+        TEST_ASSERT(at_evaluate_s2c_tracked(rig, native, native, AT_S2C_NODES, &solved, &history) == AT_OK,
+                    "solve crouch with cached floor");
+        if (!cases[i].plant) {
+            TEST_ASSERT(!memcmp(&measured, &solved, sizeof(solved)),
+                        "reject excessive or directionless expansion without moving or rotating the foot");
+            continue;
+        }
+        pelvis = mat4_from_r48_f(solved.graph[0][AT_SKIN_BONES[0]].v);
+        foot = mat4_from_r48_f(solved.graph[0][AT_SKIN_BONES[3]].v);
+        double hip[3], ankle[3];
+        eval_hinge_point(&pelvis, &rig->inv_auth_world_skin[0], pins[0], hip);
+        eval_hinge_point(&foot, &rig->inv_auth_world_skin[3], pins[2], ankle);
+        TEST_ASSERT(fabs(dist3_host(hip, ankle)-min_span) < 1e-6, "folded leg reaches its minimum span");
+        for (int toe = 0; toe < 2; ++toe) {
+            const double pad[] = {1.56, toe ? .10 : -1.96, .011};
+            double p[3];
+            eval_hinge_point(&foot, &rig->inv_auth_world_skin[3], pad, p);
+            double height = terrain_z + terrain_dx*(p[0]-terrain_x);
+            double error = (p[2]-height)/hypot(1, terrain_dx) + .039;
+            TEST_ASSERT(fabs(error) < 1e-6, "minimum reach keeps heel and toe at the 39 mm seat");
+            worst = fmax(worst, fabs(error));
+        }
+        if (!i) {
+            const double projected[] = {pins[2][0], pins[2][1], pins[2][2]+terrain_z-.050};
+            TEST_ASSERT(fabs(dist3_host(hip, projected)-3.300904) < 1e-6 &&
+                        fabs(dist3_host(projected, ankle)-.314931) < 2e-6,
+                        "75 cm crouch and step require a 315 mm slide along the floor");
+        }
+    }
+    terrain_x = terrain_z = terrain_dx = 0;
+    printf("[PASS] crouch min_span_m=%.8f peak_seating_error_mm=%.6f\n", min_span, worst*1000);
 }
 
 static void test_terrain(at_writer_state *ws, const at_render48 rest[AT_S2C_NODES]) {
@@ -3142,6 +3232,7 @@ static void test_all_8_child_weapon_mounts_and_buried_mesh_suppression(
     }
 
     test_unreachable_floor(&ws->rig, rest_s2c);
+    test_minimum_reach_floor(&ws->rig);
     test_terrain(ws, rest_s2c);
 
     /* 1. Verify all 8 child weapon Unit resource IDs lift from Z=2.40-3.25m to exact AT-ST chin/cheek barrels! */

@@ -23,6 +23,7 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+#include <xmmintrin.h>
 
 #define TEARDOWN_FAULT_RVA 0x626296u
 #define LOOP_STOPPED_MS 150u
@@ -219,12 +220,43 @@ static BOOL IsCleanExitQuitting(void)
 
 /* ---- Stingray Bikeshed / TaskManager Detours (Build 25480438) --------------------------------------------------- */
 
+static int IsReadableSpan(uintptr_t start, size_t bytes)
+{
+    return BikeshedIsReadableSpan(start, bytes);
+}
+
+static int IsWritableSpan(uintptr_t start, size_t bytes)
+{
+    if (start < 0x10000u || !bytes || bytes > UINTPTR_MAX - start) return 0;
+    DWORD saved_err = GetLastError();
+    uintptr_t end = start + bytes;
+    int ok = 1;
+    while (start < end) {
+        MEMORY_BASIC_INFORMATION mbi;
+        if (VirtualQuery((const void*)start, &mbi, sizeof(mbi)) != sizeof(mbi) ||
+            mbi.State != MEM_COMMIT || (mbi.Protect & PAGE_GUARD) ||
+            !(mbi.Protect & (PAGE_READWRITE | PAGE_WRITECOPY |
+                             PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) {
+            ok = 0;
+            break;
+        }
+        uintptr_t next = (uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+        if (next <= start) {
+            ok = 0;
+            break;
+        }
+        start = next;
+    }
+    SetLastError(saved_err);
+    return ok;
+}
+
 static inline void* ReadTaskManagerForShed(const void* shed)
 {
     uintptr_t cell = g_tm_singleton_addr;
-    if (cell == 0u || shed == NULL) return NULL;
+    if (cell == 0u || shed == NULL || !IsReadableSpan(cell, sizeof(uintptr_t))) return NULL;
     void* tm = *(void* volatile const*)cell;
-    if (tm == NULL) return NULL;
+    if (tm == NULL || !IsReadableSpan((uintptr_t)tm, 0x100u)) return NULL;
     if (*(void* volatile const*)((uintptr_t)tm + 0xF8u) != shed) return NULL;
     return tm;
 }
@@ -235,12 +267,69 @@ static const uint8_t kSafeDrainChannels[4] = {10u,0u,1u,2u};
 
 static int ReadyChannelHasWork(const void *shed, uint8_t channel, uint32_t cap)
 {
+    if (!shed || !IsReadableSpan((uintptr_t)shed, 0x150u)) return 0;
     uintptr_t heads=*(const uintptr_t*)((uintptr_t)shed+0x140u);
     uintptr_t end=*(const uintptr_t*)((uintptr_t)shed+0x148u);
     uintptr_t offset=(uintptr_t)channel<<6;
-    if (!heads || end<=heads || end-heads<offset+sizeof(uint32_t)) return 0;
+    if (!heads || end<=heads || end-heads<offset+sizeof(uint32_t) ||
+        !IsReadableSpan(heads+offset, sizeof(uint32_t))) return 0;
     uint32_t slot=*(volatile const uint32_t*)(heads+offset) & BIKESHED_TASK_INDEX_MASK;
     return slot && slot<=cap;
+}
+
+/* Copy and verify the singleton -> tm -> shed -> ready_heads chain via
+ * ReadProcessMemory so concurrent teardown unmapping never faults. */
+static int ReadVerifiedActiveShed(void *expected_tm, void **out_shed, uint32_t *out_cap)
+{
+    if (!expected_tm || !g_tm_singleton_addr) return 0;
+    DWORD saved_err = GetLastError();
+    HANDLE proc = GetCurrentProcess();
+    uintptr_t singleton_tm = 0, check_tm = 0, shed = 0, check_shed = 0;
+    int32_t active = 0;
+    uintptr_t header[0x170u / sizeof(uintptr_t)];
+    uint32_t cap = 0;
+    if (!ReadProcessMemory(proc, (const void *)g_tm_singleton_addr, &singleton_tm, sizeof(singleton_tm), NULL) ||
+        singleton_tm != (uintptr_t)expected_tm ||
+        !ReadProcessMemory(proc, (const void *)(singleton_tm + 0xF4u), &active, sizeof(active), NULL) ||
+        active <= 0 ||
+        !ReadProcessMemory(proc, (const void *)(singleton_tm + 0xF8u), &shed, sizeof(shed), NULL) ||
+        !shed ||
+        !ReadProcessMemory(proc, (const void *)shed, header, sizeof(header), NULL) ||
+        !BikeshedValidateAndGetMaxTasks(header, &cap, NULL)) {
+        SetLastError(saved_err);
+        return 0;
+    }
+    uintptr_t heads = header[0x140u / sizeof(uintptr_t)];
+    uintptr_t end   = header[0x148u / sizeof(uintptr_t)];
+    int has_work = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        uintptr_t off = (uintptr_t)kSafeDrainChannels[i] << 6;
+        uint32_t raw_head = 0;
+        if (!heads || end <= heads || end - heads < off + sizeof(uint32_t) ||
+            !ReadProcessMemory(proc, (const void *)(heads + off), &raw_head, sizeof(raw_head), NULL)) {
+            SetLastError(saved_err);
+            return 0;
+        }
+        uint32_t slot = raw_head & BIKESHED_TASK_INDEX_MASK;
+        if (slot && slot <= cap) {
+            has_work = 1;
+            break;
+        }
+    }
+    if (!has_work ||
+        !ReadProcessMemory(proc, (const void *)g_tm_singleton_addr, &check_tm, sizeof(check_tm), NULL) ||
+        check_tm != singleton_tm ||
+        !ReadProcessMemory(proc, (const void *)(singleton_tm + 0xF8u), &check_shed, sizeof(check_shed), NULL) ||
+        check_shed != shed ||
+        !ReadProcessMemory(proc, (const void *)(singleton_tm + 0xF4u), &active, sizeof(active), NULL) ||
+        active <= 0) {
+        SetLastError(saved_err);
+        return 0;
+    }
+    if (out_shed) *out_shed = (void *)shed;
+    if (out_cap)  *out_cap  = cap;
+    SetLastError(saved_err);
+    return 1;
 }
 
 /* A failed allocation is not the only way to strand runnable work.
@@ -250,47 +339,71 @@ static int ReadyChannelHasWork(const void *shed, uint8_t channel, uint32_t cap)
  * predicate or the watchdog, signal a fence, or manufacture completion. */
 static int WakeStalledWorkers(void *shed, uint32_t cap, int shutdown_poll)
 {
-    if (!g_fn_wake_workers || !g_tm_singleton_addr ||
+    if (!g_fn_wake_workers || !g_tm_singleton_addr || !shed || !IsReadableSpan((uintptr_t)shed, 0x150u) ||
         (shutdown_poll ? !renderCloseActive :
          (renderCloseActive || (lastState!=HF_STATE_MISSION && lastState!=HF_STATE_PREPARE_SHIP)))) return 0;
     void *tm=ReadTaskManagerForShed(shed);
     if (!tm) return 0;
+    void *verified_shed = NULL;
+    uint32_t verified_cap = 0;
+    if (!ReadVerifiedActiveShed(tm, &verified_shed, &verified_cap) ||
+        verified_shed != shed || verified_cap != cap) return 0;
     LONGLONG now=(LONGLONG)GetTickCount64(), last=lastTickMs, previous=g_last_pressure_wake;
     if (now-previous<50 || ((!last || now-last<250) && !g_pool_waiters &&
         (*(volatile const uint32_t*)((uintptr_t)shed+0x40u)&BIKESHED_TASK_INDEX_MASK))) return 0;
-    for (unsigned i=0; i<4; ++i) {
-        if (!ReadyChannelHasWork(shed,kSafeDrainChannels[i],cap)) continue;
-        if (ReadTaskManagerForShed(shed)!=tm || *(volatile int32_t*)((uintptr_t)tm+0xF4u)<=0 ||
-            InterlockedCompareExchange64(&g_last_pressure_wake,now,previous)!=previous) return 0;
-        if (ReadTaskManagerForShed(shed)==tm && *(volatile int32_t*)((uintptr_t)tm+0xF4u)>0) {
-            DWORD error=GetLastError();
-            g_fn_wake_workers(tm);
-            InterlockedIncrement(&g_pressure_wakes);
-            SetLastError(error);
-            return 1;
-        }
-        return 0;
+    if (InterlockedCompareExchange64(&g_last_pressure_wake,now,previous)!=previous) return 0;
+    if (ReadVerifiedActiveShed(tm, &verified_shed, &verified_cap) && verified_shed == shed) {
+        DWORD error=GetLastError();
+        unsigned int csr=_mm_getcsr();
+        g_fn_wake_workers(tm);
+        InterlockedIncrement(&g_pressure_wakes);
+        _mm_setcsr(csr);
+        SetLastError(error);
+        return 1;
     }
     return 0;
 }
 
-/* +5B546B passes SceneGraph + 0x10. Only this prefix belongs to the
- * transform ABI. The linked poses belong to another graph whose count
- * is NOT copied by +4E9FF0 or the inlined link at +1AF3E3. */
+/* +5B546B passes SceneGraph + 0x10. TransformNode reads the 0x30-byte prefix;
+ * TransformBatch (+596F80) also reads +0x40/+0x48 (dirty BitArray) and clears
+ * it on exit (+1A4370) even when count == 0. */
 #define SCENE_NODE_LIMIT        4096u
 #define SCENE_MATRIX_BYTES      64u
 #define SCENE_MAX_ANCESTRY_HOPS 128u
+#define SCENE_MAX_DIRTY_BITS    65536u
 typedef struct SceneEntry { uint16_t type, parent; } SceneEntry;
 typedef struct SceneGraphCore {
     uint32_t count, pad;
     uintptr_t linked, local, world, previous;
     const SceneEntry *topology;
 } SceneGraphCore;
+typedef struct SceneBitArray {
+    uint32_t *words;
+    uint32_t  num_bits, pad0C;
+    uintptr_t allocator;
+} SceneBitArray;
+typedef struct SceneGraphBatchCore {
+    SceneGraphCore base;
+    uintptr_t      extra30, extra38;
+    uint32_t      *dirty_words;
+    uint32_t       dirty_num_bits, dirty_pad;
+} SceneGraphBatchCore;
+typedef struct SceneBlendPose {
+    uint32_t  count, pad;
+    uintptr_t quats;
+    uintptr_t trans;
+    uintptr_t scales;
+} SceneBlendPose;
 HF_ASSERT_SIZE(SceneEntry, 4);
 HF_ASSERT_OFFSET(SceneGraphCore, linked, 0x08);
 HF_ASSERT_OFFSET(SceneGraphCore, local, 0x10);
 HF_ASSERT_OFFSET(SceneGraphCore, topology, 0x28);
 HF_ASSERT_SIZE(SceneGraphCore, 0x30);
+HF_ASSERT_SIZE(SceneBitArray, 0x18);
+HF_ASSERT_OFFSET(SceneGraphBatchCore, dirty_words, 0x40);
+HF_ASSERT_OFFSET(SceneGraphBatchCore, dirty_num_bits, 0x48);
+HF_ASSERT_SIZE(SceneGraphBatchCore, 0x50);
+HF_ASSERT_SIZE(SceneBlendPose, 0x20);
 typedef float *(__fastcall *SceneTransformFn)(float*, const void*, uint32_t, const int32_t*, const void*);
 typedef void (__fastcall *SceneBatchFn)(void*, const void*, const SceneEntry*, float*, void*);
 static SceneTransformFn g_orig_scene_transform;
@@ -331,62 +444,30 @@ static void LogSceneRepair(void)
     LogBoth(msg);
 }
 
-static int IsReadableSpan(uintptr_t start, size_t bytes)
-{
-    if (start < 0x10000u || !bytes || bytes > UINTPTR_MAX - start) return 0;
-    uintptr_t end = start + bytes;
-    while (start < end) {
-        MEMORY_BASIC_INFORMATION mbi;
-        if (VirtualQuery((const void*)start, &mbi, sizeof(mbi)) != sizeof(mbi) ||
-            mbi.State != MEM_COMMIT || (mbi.Protect & PAGE_GUARD) ||
-            !(mbi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
-                             PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) return 0;
-        uintptr_t next = (uintptr_t)mbi.BaseAddress + mbi.RegionSize;
-        if (next <= start) return 0;
-        start = next;
-    }
-    return 1;
-}
-
-static int IsWritableSpan(uintptr_t start, size_t bytes)
-{
-    if (start < 0x10000u || !bytes || bytes > UINTPTR_MAX - start) return 0;
-    uintptr_t end = start + bytes;
-    while (start < end) {
-        MEMORY_BASIC_INFORMATION mbi;
-        if (VirtualQuery((const void*)start, &mbi, sizeof(mbi)) != sizeof(mbi) ||
-            mbi.State != MEM_COMMIT || (mbi.Protect & PAGE_GUARD) ||
-            !(mbi.Protect & (PAGE_READWRITE | PAGE_WRITECOPY |
-                             PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) return 0;
-        uintptr_t next = (uintptr_t)mbi.BaseAddress + mbi.RegionSize;
-        if (next <= start) return 0;
-        start = next;
-    }
-    return 1;
-}
-
 /* Require a verified inline Unit + matching parent Unit (vtable +0x1676D80,
- * parent->world == linked) for indexed external access (parent_index > 0).
- * If core_addr is a confirmed inline Unit whose parent is null/unreadable or
- * mismatched, return 0u to detach locally rather than reading stale matrices.
- * For standalone non-Unit graphs where external array size cannot be proven,
- * allow only root matrix 0 (1u) when readable, else 0u. */
+ * parent->world == linked) when core_addr belongs to an inline Unit. Check the
+ * Unit vtable FIRST so a confirmed Unit with an inaccessible/split +0x1D0
+ * parent field detaches locally (0u) rather than falling through as standalone.
+ * Legitimate standalone non-Unit graphs retain indexed external bounds up to
+ * SCENE_NODE_LIMIT (4096u), while caller IsReadableSpan checks prove exact
+ * matrix span readability and still reject 0xFFFF. */
 static uint32_t ResolveExternalNodeLimit(const void *core_addr, uintptr_t linked)
 {
+    if (!linked) return 0u;
     if (exeBase && core_addr && (uintptr_t)core_addr >= 0x10000u + UNIT_INLINE_SG_OFFSET) {
         uintptr_t unit = (uintptr_t)core_addr - UNIT_INLINE_SG_OFFSET;
         uintptr_t vtable = exeBase + UNIT_VTABLE_RVA;
-        if (IsReadableSpan(unit, UNIT_PARENT_OFFSET + sizeof(uintptr_t)) &&
-            *(const uintptr_t *)unit == vtable) {
+        if (IsReadableSpan(unit, sizeof(uintptr_t)) && *(const uintptr_t *)unit == vtable) {
+            if (!IsReadableSpan(unit, UNIT_PARENT_OFFSET + sizeof(uintptr_t))) return 0u;
             uintptr_t parent = *(const uintptr_t *)(unit + UNIT_PARENT_OFFSET);
-            if (!linked || !IsReadableSpan(parent, UNIT_WORLD_OFFSET + sizeof(uintptr_t)) ||
+            if (!IsReadableSpan(parent, UNIT_WORLD_OFFSET + sizeof(uintptr_t)) ||
                 *(const uintptr_t *)parent != vtable ||
                 *(const uintptr_t *)(parent + UNIT_WORLD_OFFSET) != linked) return 0u;
             uint32_t parent_nodes = *(const uint32_t *)(parent + UNIT_INLINE_SG_OFFSET);
             return (parent_nodes > 0u && parent_nodes <= SCENE_NODE_LIMIT) ? parent_nodes : 0u;
         }
     }
-    return IsReadableSpan(linked, SCENE_MATRIX_BYTES) ? 1u : 0u;
+    return IsReadableSpan(linked, SCENE_MATRIX_BYTES) ? SCENE_NODE_LIMIT : 0u;
 }
 
 /* Walk an internal type==1 chain for up to max_hops edges, rejecting OOB
@@ -415,24 +496,49 @@ static int SceneInternalChainSafe(const SceneEntry *topo, uint32_t count, uint32
     return 0;
 }
 
+static int SceneBlendIndexValid(const SceneBlendPose *bp, int has_bp, int32_t idx)
+{
+    if (idx == 0 || idx == -1) return 1;
+    if (!has_bp || idx < 0) return 0;
+    uint32_t u = (uint32_t)idx;
+    if (bp->count == 0u || bp->count > SCENE_NODE_LIMIT || u >= bp->count) return 0;
+    size_t need = (size_t)u + 1u;
+    return bp->quats != 0u && bp->trans != 0u && bp->scales != 0u &&
+           IsReadableSpan(bp->quats, need * 16u) &&
+           IsReadableSpan(bp->trans, need * 12u) &&
+           IsReadableSpan(bp->scales, need * 12u);
+}
+
 typedef struct SceneNodeScratch {
     _Alignas(16) uint8_t local_sg[0x60];
     SceneEntry topo[SCENE_NODE_LIMIT];
+    int32_t remap[SCENE_NODE_LIMIT];
+    const void *orig_core;
+    const void *blend;
+    struct SceneNodeScratch *prev;
     uint32_t count;
     int busy;
 } SceneNodeScratch;
 
 static _Thread_local SceneNodeScratch g_tls_node_scratch;
+static _Thread_local SceneNodeScratch *g_tls_active_scratch;
 static _Thread_local SceneEntry g_tls_batch_topo[SCENE_NODE_LIMIT];
 static _Thread_local int g_tls_batch_busy;
 
 static float *__fastcall Detour_SceneGraph_TransformNode(float *out, const void *core, uint32_t node,
                                                           const int32_t *remap, const void *blend)
 {
-    /* Fast O(1) pass-through for native recursion (+5B36AB) on our private validated snapshot. */
-    if (g_tls_node_scratch.busy && core == (const void *)g_tls_node_scratch.local_sg) {
-        if (!out || node >= g_tls_node_scratch.count) return out;
-        return g_orig_scene_transform(out, core, node, remap, blend);
+    /* Fast O(1) pass-through for native recursion (+5B36AB) on active TLS or nested heap snapshots. */
+    const void *owner_core = core;
+    for (SceneNodeScratch *act = g_tls_active_scratch; act != NULL; act = act->prev) {
+        if (core == (const void *)act->local_sg) {
+            if (remap == act->remap && blend == act->blend) {
+                if (!out || node >= act->count) return out;
+                return g_orig_scene_transform(out, core, node, remap, blend);
+            }
+            owner_core = act->orig_core;
+            break;
+        }
     }
 
     DWORD error = GetLastError();
@@ -464,6 +570,14 @@ static float *__fastcall Detour_SceneGraph_TransformNode(float *out, const void 
         return out;
     }
 
+    SceneBlendPose bp;
+    memset(&bp, 0, sizeof(bp));
+    int has_bp = 0;
+    if (blend && IsReadableSpan((uintptr_t)blend, sizeof(SceneBlendPose))) {
+        memcpy(&bp, blend, sizeof(bp));
+        has_bp = 1;
+    }
+
     SceneNodeScratch *scratch = NULL;
     int heap_owned = 0;
     if (!g_tls_node_scratch.busy) {
@@ -482,18 +596,26 @@ static float *__fastcall Detour_SceneGraph_TransformNode(float *out, const void 
         heap_owned = 1;
     }
 
-    /* Snapshot the topology once so concurrent worker mutations cannot invalidate
-     * our bounds/depth/cycle proof before native recursion finishes. */
+    /* Snapshot topology and remap once so concurrent worker mutations cannot
+     * invalidate our bounds/depth/cycle/blend proof before recursion finishes. */
     memcpy(scratch->topo, snap.topology, (size_t)count * sizeof(SceneEntry));
+    memcpy(scratch->remap, remap, (size_t)count * sizeof(int32_t));
     scratch->count = count;
+    scratch->orig_core = owner_core;
+    scratch->blend = blend;
 
     uint32_t cur = node;
     for (unsigned hops = 0; hops <= SCENE_MAX_ANCESTRY_HOPS; ++hops) {
+        int32_t r_idx = scratch->remap[cur];
+        if (!SceneBlendIndexValid(&bp, has_bp, r_idx)) {
+            scratch->remap[cur] = -1;
+            NoteSceneRepair(cur, (uint16_t)(uint32_t)r_idx, SCENE_INTERNAL);
+        }
         SceneEntry e = scratch->topo[cur];
         if (e.type == 0) {
             break;
         } else if (e.type == 2) {
-            uint32_t limit = ResolveExternalNodeLimit(core, snap.linked);
+            uint32_t limit = ResolveExternalNodeLimit(owner_core, snap.linked);
             if (e.parent < limit &&
                 IsReadableSpan(snap.linked, (e.parent + 1u) * SCENE_MATRIX_BYTES)) {
                 break;
@@ -521,37 +643,86 @@ static float *__fastcall Detour_SceneGraph_TransformNode(float *out, const void 
     memset(scratch->local_sg, 0, sizeof(scratch->local_sg));
     snap.topology = scratch->topo;
     memcpy(scratch->local_sg, &snap, sizeof(snap));
+    scratch->prev = g_tls_active_scratch;
+    g_tls_active_scratch = scratch;
     SetLastError(error);
-    float *res = g_orig_scene_transform(out, scratch->local_sg, node, remap, blend);
+    float *res = g_orig_scene_transform(out, scratch->local_sg, node, scratch->remap, blend);
     DWORD post_err = GetLastError();
+    unsigned int post_csr = _mm_getcsr();
+    g_tls_active_scratch = scratch->prev;
     if (heap_owned) HeapFree(GetProcessHeap(), 0, scratch);
     else scratch->busy = 0;
+    _mm_setcsr(post_csr);
     SetLastError(post_err);
     return res;
 }
 
-/* Companion batch evaluator (+596F80 -> +5970C8..+5970F6): receives topology
- * explicitly in R8. Snapshot count & topology once into reentrancy-safe scratch,
- * enforce topological evaluation order (parent < i), <=128-hop depth, and
- * verified external bounds, and delegate the private topology buffer. */
+static void *ValidateSceneBatchListener(void *listener, uint32_t count)
+{
+    if (!listener || !IsWritableSpan((uintptr_t)listener, 0x10u)) return NULL;
+    if (!count) return listener;
+    uint32_t num_bits = *(const uint32_t *)((uintptr_t)listener + 0x08u);
+    uintptr_t words = *(const uintptr_t *)listener;
+    if (num_bits > count) {
+        uint32_t dst_words = num_bits >> 5;
+        uint32_t src_words = (count >> 5) + 1u;
+        uint32_t or_words = dst_words < src_words ? dst_words : src_words;
+        if (or_words == 0u || (words != 0u && IsWritableSpan(words, (size_t)or_words * sizeof(uint32_t))))
+            return listener;
+        return NULL;
+    }
+    if (!IsWritableSpan((uintptr_t)listener, sizeof(SceneBitArray))) return NULL;
+    SceneBitArray ba;
+    memcpy(&ba, listener, sizeof(ba));
+    uint32_t old_words = ba.num_bits >> 5;
+    if (old_words > 0u && (!ba.words || !IsWritableSpan((uintptr_t)ba.words, (size_t)old_words * sizeof(uint32_t))))
+        return NULL;
+    if (!ba.allocator || !IsReadableSpan(ba.allocator, sizeof(uintptr_t))) return NULL;
+    uintptr_t vtbl = *(const uintptr_t *)ba.allocator;
+    if (!IsReadableSpan(vtbl, 0x48u)) return NULL;
+    return listener;
+}
+
+/* Companion batch evaluator (+596F80 -> +5970C8..+597EB8): snapshots the full
+ * 0x50-byte core header (preventing live count/linked TOCTOU races), validates
+ * writable dirty BitArray (+0x40/+0x48) and optional listener BitArray, marks
+ * repaired nodes dirty so native recomputes worlds[i] and descendants, and
+ * delegates &local_sg + safe_topo. */
 static void __fastcall Detour_SceneGraph_TransformBatch(void *core, const void *locals, const SceneEntry *topo,
                                                         float *worlds, void *listener)
 {
     DWORD error = GetLastError();
-    if (!core || !IsReadableSpan((uintptr_t)core, sizeof(SceneGraphCore))) {
+    if (!core || !IsReadableSpan((uintptr_t)core, sizeof(SceneGraphBatchCore))) {
         SetLastError(error);
         NoteSceneRepair(0, 0, SCENE_IDENTITY);
         return;
     }
-    SceneGraphCore snap;
-    memcpy(&snap, core, sizeof(snap));
-    uint32_t count = snap.count;
+    _Alignas(16) SceneGraphBatchCore local_sg;
+    memcpy(&local_sg, core, sizeof(local_sg));
+    uint32_t count = local_sg.base.count;
+    uint32_t clear_words = local_sg.dirty_num_bits >> 5;
+    uint32_t need_words = count ? ((count >> 5) + 1u) : 0u;
+    uint32_t dirty_span_words = clear_words > need_words ? clear_words : need_words;
+    int dirty_ok = (local_sg.dirty_num_bits <= SCENE_MAX_DIRTY_BITS) &&
+                   (dirty_span_words == 0u ||
+                    (local_sg.dirty_words != NULL &&
+                     IsWritableSpan((uintptr_t)local_sg.dirty_words,
+                                    (size_t)dirty_span_words * sizeof(uint32_t))));
+
+    void *safe_listener = ValidateSceneBatchListener(listener, count);
+    if (listener && !safe_listener) NoteSceneRepair(0, 0, SCENE_IDENTITY);
+
     if (!count) {
+        if (!dirty_ok) {
+            SetLastError(error);
+            NoteSceneRepair(0, 0, SCENE_IDENTITY);
+            return;
+        }
         SetLastError(error);
-        g_orig_scene_batch(core, locals, topo, worlds, listener);
+        g_orig_scene_batch(&local_sg, locals, topo, worlds, safe_listener);
         return;
     }
-    if (count > SCENE_NODE_LIMIT || !locals || !topo || !worlds ||
+    if (count > SCENE_NODE_LIMIT || !dirty_ok || !locals || !topo || !worlds ||
         !IsWritableSpan((uintptr_t)worlds, (size_t)count * SCENE_MATRIX_BYTES) ||
         !IsReadableSpan((uintptr_t)topo, (size_t)count * sizeof(SceneEntry)) ||
         !IsReadableSpan((uintptr_t)locals, (size_t)count * SCENE_MATRIX_BYTES)) {
@@ -592,41 +763,52 @@ static void __fastcall Detour_SceneGraph_TransformBatch(void *core, const void *
     for (uint32_t i = 0; i < count; ++i) {
         if (safe_topo[i].type == 2) { has_ext = 1; break; }
     }
-    uint32_t limit = has_ext ? ResolveExternalNodeLimit(core, snap.linked) : 0u;
-    int root_ok = has_ext && limit > 0u && IsReadableSpan(snap.linked, SCENE_MATRIX_BYTES);
+    uint32_t limit = has_ext ? ResolveExternalNodeLimit(core, local_sg.base.linked) : 0u;
+    int root_ok = has_ext && limit > 0u && IsReadableSpan(local_sg.base.linked, SCENE_MATRIX_BYTES);
     uint32_t verified_readable_ext = 0u;
 
     for (uint32_t i = 0; i < count; ++i) {
         SceneEntry e = safe_topo[i];
+        int repaired = 0;
         if (e.type == 0) {
             continue;
         } else if (e.type == 1) {
             if (e.parent >= i || !SceneInternalChainSafe(safe_topo, count, i, e.parent, SCENE_MAX_ANCESTRY_HOPS)) {
                 safe_topo[i] = (SceneEntry){0u, 0u};
                 NoteSceneRepair(i, e.parent, SCENE_INTERNAL);
+                repaired = 1;
             }
         } else if (e.type == 2) {
             uint32_t need = (uint32_t)e.parent + 1u;
             int span_ok = (e.parent < limit) &&
                           (need <= verified_readable_ext ||
-                           IsReadableSpan(snap.linked, (size_t)need * SCENE_MATRIX_BYTES));
+                           IsReadableSpan(local_sg.base.linked, (size_t)need * SCENE_MATRIX_BYTES));
             if (span_ok) {
                 if (need > verified_readable_ext) verified_readable_ext = need;
             } else {
                 safe_topo[i] = (SceneEntry){root_ok ? 2u : 0u, 0u};
                 NoteSceneRepair(i, e.parent, root_ok ? SCENE_EXTERNAL : SCENE_DETACH);
+                repaired = 1;
             }
         } else {
             safe_topo[i] = (SceneEntry){0u, 0u};
             NoteSceneRepair(i, e.parent, SCENE_UNKNOWN);
+            repaired = 1;
+        }
+        if (repaired) {
+            local_sg.dirty_words[(i + 1u) >> 5] |= 1u << ((i + 1u) & 31u);
+            local_sg.dirty_words[0] |= 1u;
         }
     }
 
+    local_sg.base.topology = safe_topo;
     SetLastError(error);
-    g_orig_scene_batch(core, locals, safe_topo, worlds, listener);
+    g_orig_scene_batch(&local_sg, locals, safe_topo, worlds, safe_listener);
     DWORD post_err = GetLastError();
+    unsigned int post_csr = _mm_getcsr();
     if (heap_owned) HeapFree(GetProcessHeap(), 0, safe_topo);
     else g_tls_batch_busy = 0;
+    _mm_setcsr(post_csr);
     SetLastError(post_err);
 }
 
@@ -650,12 +832,14 @@ static void __fastcall Detour_BinkSetInfo(void *io, void *buffer, uint64_t bytes
     }
     g_orig_bink_set_info(io, NULL, 0, file_bytes, simulate);
     DWORD error = GetLastError();
+    unsigned int csr = _mm_getcsr();
     if (InterlockedIncrement(&g_bink_direct_reads) <= 4) {
         char msg[176];
         snprintf(msg, sizeof(msg), "BINK_IO_GUARD: direct=1 file_bytes=%llu allocation=%llu alignment_gap=%llu",
                  (unsigned long long)file_bytes, (unsigned long long)bytes, (unsigned long long)padding);
         LogBoth(msg);
     }
+    _mm_setcsr(csr);
     SetLastError(error);
 }
 
@@ -679,42 +863,68 @@ static WindowPumpFn g_orig_window_pump;
 static const void *g_wait_renderer; /* game thread only, borrowed during RenderWait */
 static _Atomic(void*) g_render_device; /* identity only, never dereferenced */
 static _Atomic ULONGLONG g_render_next;
-static atomic_uint g_render_wakes, g_render_idle_poll, g_render_wait_gen;
+static atomic_uint g_render_idle_poll;
+/* High 32 bits: wait generation (odd = active RenderWait, even = idle);
+ * low 32 bits: reserved wakes for that generation. Atomic 64-bit CAS prevents
+ * delayed refunds from an earlier generation ever decrementing a newer wait. */
+static _Atomic uint64_t g_render_wake_state;
+static void (*g_test_wake_refund_hook)(void);
+
+static inline uint32_t RenderWakeGen(uint64_t s)   { return (uint32_t)(s >> 32); }
+static inline uint32_t RenderWakeCount(uint64_t s) { return (uint32_t)(s & 0xFFFFFFFFu); }
+static inline uint64_t MakeRenderWakeState(uint32_t gen, uint32_t wakes)
+{
+    return ((uint64_t)gen << 32) | (uint64_t)wakes;
+}
 
 static uint8_t RenderWait(void *renderer, uint32_t ticket, uintptr_t caller)
 {
     uintptr_t site = caller - exeBase;
     int app = site == RENDER_APP_BEGIN_RETURN || site == RENDER_APP_END_RETURN;
-    DWORD pre_err = GetLastError();
     int valid_renderer = renderer && IsReadableSpan((uintptr_t)renderer, 0x1238u);
-    SetLastError(pre_err);
     if ((!app && site != RENDER_FLUSH_RETURN && site != RENDER_CLOSE_RETURN) ||
         !valid_renderer || (DWORD)gameThread != GetCurrentThreadId() || g_wait_renderer ||
         (!app && !renderCloseActive && lastState != HF_STATE_SHIP) || crashPassed || inplayFaultPending)
         return g_orig_render_wait(renderer, ticket);
 
     int keep = app || renderCloseActive;
-    atomic_fetch_add(&g_render_wait_gen, 1u);
+    uint64_t prev_state = atomic_load(&g_render_wake_state);
+    uint32_t active_gen;
+    for (;;) {
+        active_gen = (RenderWakeGen(prev_state) + 1u) | 1u;
+        if (atomic_compare_exchange_weak(&g_render_wake_state, &prev_state,
+                                         MakeRenderWakeState(active_gen, 0u)))
+            break;
+    }
     renderCloseActive = 1;
     g_wait_renderer = renderer;
     ULONGLONG start = GetTickCount64();
     g_render_next = start + 250;
-    g_render_wakes = g_render_idle_poll = 0;
+    g_render_idle_poll = 0;
     g_render_device = *(void *const *)((uintptr_t)renderer + 0x1168u);
     uint8_t result = g_orig_render_wait(renderer, ticket);
     DWORD error = GetLastError();
+    unsigned int csr = _mm_getcsr();
     g_render_device = NULL;
     g_wait_renderer = NULL;
     renderCloseActive = keep;
-    atomic_fetch_add(&g_render_wait_gen, 1u);
+    uint64_t end_state = atomic_load(&g_render_wake_state);
+    uint32_t final_wakes = 0u;
+    for (;;) {
+        final_wakes = (RenderWakeGen(end_state) == active_gen) ? RenderWakeCount(end_state) : 0u;
+        if (atomic_compare_exchange_weak(&g_render_wake_state, &end_state,
+                                         MakeRenderWakeState(active_gen + 1u, final_wakes)))
+            break;
+    }
     ULONGLONG elapsed = GetTickCount64() - start;
     if (elapsed >= 250) {
         char msg[176];
         snprintf(msg, sizeof(msg),
                  "RENDER_CLOSE_WAIT: ticket=%u elapsed_ms=%llu idle_poll=%u shared_wakes=%u native_result=%u caller=+0x%X",
-                 ticket, (unsigned long long)elapsed, g_render_idle_poll, g_render_wakes, (unsigned)result, (unsigned)site);
+                 ticket, (unsigned long long)elapsed, g_render_idle_poll, final_wakes, (unsigned)result, (unsigned)site);
         LogBoth(msg);
     }
+    _mm_setcsr(csr);
     SetLastError(error);
     return result;
 }
@@ -724,38 +934,67 @@ static uint8_t __fastcall Detour_RenderWait(void *renderer, uint32_t ticket)
     return RenderWait(renderer, ticket, (uintptr_t)__builtin_return_address(0));
 }
 
-/* Both sides of the same event share a single wake budget. Reserve a budget
- * slot atomically per wait generation before issuing a native wake so
- * concurrent RenderPoll and WindowPump callers never exceed RENDER_WAKE_LIMIT. */
+/* Both sides of the same event share a single wake budget. Reserve and refund
+ * inside one generation-tagged 64-bit word, and copy/verify the complete
+ * singleton -> tm -> shed -> ready_heads chain via ReadProcessMemory. */
 static void WakeRenderWorkers(void *device, void *tm)
 {
-    if (!renderCloseActive || !device || device != g_render_device || !tm ||
-        g_render_wakes >= RENDER_WAKE_LIMIT || crashPassed || inplayFaultPending ||
-        g_bikeshed_guard_installed != 1 || !g_tm_singleton_addr ||
-        tm != *(void *volatile const *)g_tm_singleton_addr) return;
-
-    unsigned gen = atomic_load(&g_render_wait_gen);
-    ULONGLONG due = g_render_next, now = GetTickCount64();
-    if (now < due || !atomic_compare_exchange_strong(&g_render_next, &due, now + 50)) return;
-
-    unsigned wakes = atomic_load(&g_render_wakes);
-    for (;;) {
-        if (wakes >= RENDER_WAKE_LIMIT) return;
-        if (atomic_compare_exchange_weak(&g_render_wakes, &wakes, wakes + 1u)) break;
-    }
+    uint64_t state = atomic_load(&g_render_wake_state);
+    uint32_t gen = RenderWakeGen(state);
+    if (!renderCloseActive || (gen & 1u) == 0u || !device || device != g_render_device || !tm ||
+        RenderWakeCount(state) >= RENDER_WAKE_LIMIT || crashPassed || inplayFaultPending ||
+        g_bikeshed_guard_installed != 1 || !g_tm_singleton_addr) return;
 
     DWORD error = GetLastError();
-    int woke = 0;
-    if (atomic_load(&g_render_wait_gen) == gen &&
-        device == g_render_device && tm == *(void *volatile const *)g_tm_singleton_addr &&
-        *(volatile int32_t*)((uintptr_t)tm + 0xF4u) > 0) {
-        void *shed = *(void *const *)((uintptr_t)tm + 0xF8u);
-        uint32_t cap = 0;
-        if (BikeshedValidateAndGetMaxTasks(shed, &cap, NULL) && WakeStalledWorkers(shed, cap, 1))
-            woke = 1;
+    unsigned int csr = _mm_getcsr();
+    uintptr_t singleton_tm = 0;
+    if (!ReadProcessMemory(GetCurrentProcess(), (const void *)g_tm_singleton_addr,
+                           &singleton_tm, sizeof(singleton_tm), NULL) ||
+        singleton_tm != (uintptr_t)tm) {
+        _mm_setcsr(csr);
+        SetLastError(error);
+        return;
     }
-    if (!woke && atomic_load(&g_render_wait_gen) == gen)
-        atomic_fetch_sub(&g_render_wakes, 1u);
+
+    ULONGLONG due = g_render_next, now = GetTickCount64();
+    if (now < due || !atomic_compare_exchange_strong(&g_render_next, &due, now + 50)) {
+        _mm_setcsr(csr);
+        SetLastError(error);
+        return;
+    }
+
+    state = atomic_load(&g_render_wake_state);
+    for (;;) {
+        if (RenderWakeGen(state) != gen || RenderWakeCount(state) >= RENDER_WAKE_LIMIT) {
+            _mm_setcsr(csr);
+            SetLastError(error);
+            return;
+        }
+        if (atomic_compare_exchange_weak(&g_render_wake_state, &state,
+                                         MakeRenderWakeState(gen, RenderWakeCount(state) + 1u)))
+            break;
+    }
+
+    int woke = 0;
+    void *shed = NULL;
+    uint32_t cap = 0;
+    if (RenderWakeGen(atomic_load(&g_render_wake_state)) == gen &&
+        device == g_render_device &&
+        ReadVerifiedActiveShed(tm, &shed, &cap) &&
+        RenderWakeGen(atomic_load(&g_render_wake_state)) == gen &&
+        WakeStalledWorkers(shed, cap, 1)) {
+        woke = 1;
+    }
+    if (!woke) {
+        if (g_test_wake_refund_hook) g_test_wake_refund_hook();
+        uint64_t cur = atomic_load(&g_render_wake_state);
+        while (RenderWakeGen(cur) == gen && RenderWakeCount(cur) > 0u) {
+            if (atomic_compare_exchange_weak(&g_render_wake_state, &cur,
+                                             MakeRenderWakeState(gen, RenderWakeCount(cur) - 1u)))
+                break;
+        }
+    }
+    _mm_setcsr(csr);
     SetLastError(error);
 }
 
@@ -763,8 +1002,12 @@ static uint8_t RenderPoll(void *device, void *tm, uintptr_t caller)
 {
     uint8_t progressed = g_orig_render_poll(device, tm);
     if (!progressed && caller == exeBase + RENDER_POLL_RETURN && device && device == g_render_device) {
+        DWORD error = GetLastError();
+        unsigned int csr = _mm_getcsr();
         if (!g_render_idle_poll) g_render_idle_poll = 1;
         WakeRenderWorkers(device, tm); /* +52827F already released the queue lock */
+        _mm_setcsr(csr);
+        SetLastError(error);
     }
     return progressed;
 }
@@ -775,27 +1018,34 @@ static uint8_t __fastcall Detour_RenderPoll(void *device, void *tm)
 }
 
 /* A consumer can stall before the device poll ever runs. The game thread
- * pumps windows after an unsignalled 1 ms wait. Validate the renderer and
- * owner spans before dereferencing +0x1168 / +0x1230 / +0x80. */
+ * pumps windows after an unsignalled 1 ms wait. Copy the renderer and owner
+ * pointers safely before handing tm to WakeRenderWorkers. */
 static void WindowPump(void *window, uintptr_t caller)
 {
     g_orig_window_pump(window);
+    uint64_t state = atomic_load(&g_render_wake_state);
     if (caller != exeBase + RENDER_PUMP_RETURN || !renderCloseActive ||
+        (RenderWakeGen(state) & 1u) == 0u ||
         (DWORD)gameThread != GetCurrentThreadId() || !g_wait_renderer ||
-        !g_render_device || g_render_wakes >= RENDER_WAKE_LIMIT ||
+        !g_render_device || RenderWakeCount(state) >= RENDER_WAKE_LIMIT ||
         crashPassed || inplayFaultPending || GetTickCount64() < g_render_next) return;
     DWORD error = GetLastError();
+    unsigned int csr = _mm_getcsr();
     uintptr_t renderer = (uintptr_t)g_wait_renderer;
     void *tm = NULL;
     void *device = NULL;
-    if (IsReadableSpan(renderer, 0x1238u)) {
-        device = *(void *const *)(renderer + 0x1168u);
-        uintptr_t owner = *(const uintptr_t *)(renderer + 0x1230u);
-        if (device == g_render_device && IsReadableSpan(owner, 0x88u))
-            tm = *(void *const *)(owner + 0x80u);
+    uintptr_t owner = 0;
+    HANDLE proc = GetCurrentProcess();
+    if (IsReadableSpan(renderer, 0x1238u) &&
+        ReadProcessMemory(proc, (const void *)(renderer + 0x1168u), &device, sizeof(device), NULL) &&
+        device == g_render_device &&
+        ReadProcessMemory(proc, (const void *)(renderer + 0x1230u), &owner, sizeof(owner), NULL) &&
+        owner != 0u && IsReadableSpan(owner, 0x88u)) {
+        (void)ReadProcessMemory(proc, (const void *)(owner + 0x80u), &tm, sizeof(tm), NULL);
     }
-    SetLastError(error);
     if (tm) WakeRenderWorkers(device, tm);
+    _mm_setcsr(csr);
+    SetLastError(error);
 }
 
 static void __fastcall Detour_WindowPump(void *window)
@@ -919,6 +1169,7 @@ static int __fastcall Detour_Bikeshed_CreateTasks(
         else Sleep(1);
     }
 
+    unsigned int post_csr = _mm_getcsr();
     InterlockedDecrement(&g_pool_waiters);
     TlsSetValue(g_drain_tls_index,NULL);
     if (ok) {
@@ -932,6 +1183,7 @@ static int __fastcall Detour_Bikeshed_CreateTasks(
                      (unsigned long)(GetTickCount64()-start_ms));
             LogBoth(msg);
         }
+        _mm_setcsr(post_csr);
         SetLastError(saved_err);
         return ok;
     }
@@ -950,6 +1202,7 @@ static int __fastcall Detour_Bikeshed_CreateTasks(
                  (long)timeouts, (unsigned)count, (unsigned)spins, (unsigned)direct_drained, (unsigned long)elapsed_ms);
         LogBoth(msg);
     }
+    _mm_setcsr(post_csr);
     SetLastError(saved_err);
     return 0;
 }
@@ -979,7 +1232,7 @@ static int __fastcall Detour_TaskManager_CreateTasks(
         return 0;
     }
 
-    void* shed = *(void* const*)((uintptr_t)tm + 0xF8u);
+    void* shed = IsReadableSpan((uintptr_t)tm, 0x100u) ? *(void* const*)((uintptr_t)tm + 0xF8u) : NULL;
     uint32_t max_tasks = 0u;
     if (!BikeshedValidateAndGetMaxTasks(shed, &max_tasks, NULL) || count > max_tasks)
     {
@@ -1010,7 +1263,7 @@ static int __fastcall Detour_TaskManager_CreateTasks(
     }
 
     uint32_t ch32 = queue_group + (uint32_t)priority * 3u;
-    if (ch32 != 0u && ch32 < 256u)
+    if (ch32 != 0u && ch32 < 256u && IsReadableSpan((uintptr_t)tm, 0x100u))
     {
         shed = *(void* const*)((uintptr_t)tm + 0xF8u);
         BikeshedTask* tasks = NULL;
@@ -1167,7 +1420,7 @@ static void __fastcall Detour_Bikeshed_ReadyTasks(void* shed, uint32_t count, co
 
 static uint8_t __fastcall Detour_TaskManager_IsTaskComplete(void* tm, uint32_t task_id)
 {
-    if (tm == NULL) return 1u;
+    if (tm == NULL || !IsReadableSpan((uintptr_t)tm, 0x100u)) return 1u;
     void* shed=*(void* const*)((uintptr_t)tm+0xF8u);
     uint32_t cap=0;
     BikeshedTask *tasks=NULL;

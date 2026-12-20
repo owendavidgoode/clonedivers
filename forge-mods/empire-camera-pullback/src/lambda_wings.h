@@ -6,6 +6,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
+#include "hellforge_mod.h"
 #include "pullback_math.h"
 
 #define ECP_SEAF_STRAT_116  0x3EC790806D0B0540ULL
@@ -23,12 +24,13 @@ typedef struct EcpLanding {
     float anchor_pos[3];
     int valid;
     EcpVec3 prev_root;
+    int have_sample;
     uint64_t prev_ms;
     float hspeed, vz, motion_dt;
     int have_velocity, fast, far_from_pad;
-    int landing_latched, departing_latched, crashing_latched, reported_by_peer;
+    int landing_latched, departing_latched, crashing_latched, reported_by_peer, peer_vetoed;
     float fold_t, min_fold_t, min_height;
-    unsigned plunge_samples;
+    unsigned plunge_samples, recovery_samples;
     uint64_t crash_t0_ms;
     float crash_elapsed_s, crash_duration_s, roll_sign;
     uintptr_t root_locals;
@@ -38,6 +40,7 @@ typedef struct EcpLanding {
 
 static inline int ecp_seaf_transport(uint64_t res)
 {
+    if (res == HF_ENTITY_PELICAN_GUNSHIP || res == ECP_EXTRACTION_PELICAN) return 0;
     return res == ECP_SEAF_STRAT_116 || res == ECP_SEAF_MOD_1401;
 }
 
@@ -47,19 +50,28 @@ static inline void ecp_lambda_motion(EcpLanding* s, EcpVec3 root, uint64_t ms,
                                      float height, int detect_plunge)
 {
     s->motion_dt = 0;
-    if (s->prev_ms && ms == s->prev_ms) return;
+    if (s->have_sample && ms == s->prev_ms) return;
     uint64_t delta = ms - s->prev_ms;
     EcpVec3 move = ecp_sub(root, s->prev_root);
-    /* Render may run faster than replication. Count a repeated root as
-     * stationary only after a real hold, keeping dt across short repeats. */
-    if (s->prev_ms && delta < 50 && move.x == 0 && move.y == 0 && move.z == 0) return;
-    int continuous = s->prev_ms && delta <= 500;
+    float distance = ecp_len(move);
+    int stationary = distance < 1e-4f;
+    /* Keep the last distinct sample across 10 Hz replication plus jitter.
+     * Repeated render frames count neither as plunges nor as recovery. */
+    if (s->have_sample && stationary && delta < 160) return;
+    int continuous = s->have_sample && ms > s->prev_ms && (stationary || delta <= 500);
+    s->have_sample = 1;
     s->prev_ms = ms;
     s->prev_root = root;
     float dt = (float)delta * 0.001f;
     if (continuous) s->motion_dt = dt;
-    if (!continuous || ecp_len(move) > 180.0f * dt) {
+    if (!continuous || distance > 180.0f * dt) {
         s->have_velocity = 0;
+        s->plunge_samples = 0;
+        return;
+    }
+    if (stationary) {
+        s->vz = s->hspeed = 0.0f;
+        s->have_velocity = 1;
         s->plunge_samples = 0;
         return;
     }
@@ -67,8 +79,8 @@ static inline void ecp_lambda_motion(EcpLanding* s, EcpVec3 root, uint64_t ms,
     float vertical = move.z / dt;
     float alpha = s->have_velocity ? dt / (0.07f + dt) : 1.0f;
     s->hspeed += alpha * (horizontal - s->hspeed);
-    /* Filter small alternating altitude corrections on approach and liftoff.
-     * Keep the faster response for actual plunges and peer withdrawals. */
+    /* Filter small altitude corrections on approach and liftoff, keeping
+     * the faster response for actual plunges. */
     if (s->landing_latched && !s->crashing_latched && s->have_velocity && fabsf(vertical) < 16.0f)
         alpha = dt / (0.22f + dt);
     s->vz += alpha * (vertical - s->vz);
@@ -156,15 +168,24 @@ static inline int ecp_lambda_poses(float t, float poses[2][16])
     return 1;
 }
 
-/* A peer can withdraw a report when the craft is reassigned to extraction.
- * Continue locally only while a reported craft is still plunging. */
-static inline void ecp_lambda_crash_clock(EcpLanding* s, uint64_t ms, int reported,
+/* A negative query after a publication vetoes this spawn's local fallback.
+ * Joiners never saw a publication. An unloaded provider has no veto. */
+static inline void ecp_lambda_crash_clock(EcpLanding* s, uint64_t ms, int provider_present, int reported,
                                           float elapsed, float duration, float spin)
 {
-    if (s->crashing_latched && s->reported_by_peer && !reported &&
-        s->plunge_samples < 2 && !(s->have_velocity && s->vz <= -16.0f)) {
+    if (reported || !provider_present) s->peer_vetoed = 0;
+    else if (s->reported_by_peer) s->peer_vetoed = 1;
+    if (!provider_present) s->reported_by_peer = 0;
+
+    if (!s->crashing_latched || reported || !s->have_velocity)
+        s->recovery_samples = 0;
+    else if (!s->reported_by_peer && s->motion_dt > 0.0f)
+        s->recovery_samples = s->vz > -4.0f ? s->recovery_samples + 1 : 0;
+
+    if (s->peer_vetoed || s->recovery_samples >= 2) {
         s->crashing_latched = 0;
         s->reported_by_peer = 0;
+        s->plunge_samples = s->recovery_samples = 0;
         s->crash_elapsed_s = 0.0f;
         return;
     }

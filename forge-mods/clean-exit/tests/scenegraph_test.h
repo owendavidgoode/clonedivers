@@ -1,27 +1,69 @@
 /* Included by test_bikeshed_guard.c. Model translations only. Native code
  * owns all pose arithmetic. Re-enter through the hook as +5B36AB does. */
 typedef struct SceneCall {
+    SceneBlendPose blend;
     const SceneGraphCore *core;
     const int32_t *remap;
-    unsigned visits, private_entries;
+    unsigned visits, private_entries, private_remaps;
+    const SceneGraphCore *nested_sg;
+    const int32_t *nested_remap;
+    float nested_expected;
+    unsigned nested_visits, nested_repairs;
 } SceneCall;
+
+static void CheckScene(const SceneGraphCore *sg, uint32_t node, const int32_t *remap,
+                       float translation, unsigned visits, unsigned repairs);
 
 static float *__fastcall MockSceneTransform(float *out, const void *core, uint32_t node,
                                             const int32_t *remap, const void *blend)
 {
-    SceneCall *call = (SceneCall*)blend;
     const SceneGraphCore *sg = core;
-    assert(call && call->remap == remap && ++call->visits <= call->core->count);
-    assert(node < sg->count && !memcmp(sg, call->core, offsetof(SceneGraphCore, topology)));
+    assert(sg && remap && node < sg->count);
+    SceneCall *call = (SceneCall *)blend;
+    if (call) {
+        assert(remap != call->remap && ++call->visits <= call->core->count);
+        assert(!memcmp(sg, call->core, offsetof(SceneGraphCore, topology)));
+        assert(sg != call->core && sg->topology != call->core->topology);
+        if (call->nested_sg && call->visits == 1u) {
+            const SceneGraphCore *nsg = call->nested_sg;
+            call->nested_sg = NULL;
+            CheckScene(nsg, 2, call->nested_remap, call->nested_expected,
+                       call->nested_visits, call->nested_repairs);
+        }
+    } else {
+        assert(remap[node] == 0 || remap[node] == -1);
+    }
+
     SceneEntry entry;
-    memcpy(&entry, (const void*)((uintptr_t)sg->topology + node * sizeof(entry)), sizeof(entry));
-    assert(sg != call->core && sg->topology != call->core->topology);
-    if (memcmp(&entry, &call->core->topology[node], sizeof(entry)) != 0) {
+    memcpy(&entry, (const void *)((uintptr_t)sg->topology + node * sizeof(entry)), sizeof(entry));
+    if (call && memcmp(&entry, &call->core->topology[node], sizeof(entry)) != 0) {
         ++call->private_entries;
         assert((entry.type == 0 || entry.type == 2) && entry.parent == 0);
     }
-    const float *local = (const float*)sg->local + node * 16u;
-    memcpy(out, local, SCENE_MATRIX_BYTES);
+    if (call && remap[node] != call->remap[node]) {
+        ++call->private_remaps;
+        assert(remap[node] == -1);
+    }
+
+    int32_t r_idx = remap[node];
+    if (r_idx == 0 || r_idx == -1) {
+        const float *local = (const float *)sg->local + node * 16u;
+        memcpy(out, local, SCENE_MATRIX_BYTES);
+    } else {
+        assert(call && r_idx > 0 && (uint32_t)r_idx < call->blend.count);
+        const float *quat  = (const float *)(call->blend.quats + (size_t)(uint32_t)r_idx * 16u);
+        const float *trans = (const float *)(call->blend.trans + (size_t)(uint32_t)r_idx * 12u);
+        const float *scale = (const float *)(call->blend.scales + (size_t)(uint32_t)r_idx * 12u);
+        memset(out, 0, SCENE_MATRIX_BYTES);
+        out[0] = scale[0];
+        out[5] = scale[1];
+        out[10] = scale[2];
+        out[12] = trans[0] + quat[0] * 0.0f; /* touch quat, trans and scale spans */
+        out[13] = trans[1];
+        out[14] = trans[2];
+        out[15] = 1.0f;
+    }
+
     if (entry.type == 1) {
         float parent[16];
         assert(entry.parent < sg->count);
@@ -29,10 +71,13 @@ static float *__fastcall MockSceneTransform(float *out, const void *core, uint32
         out[12] += parent[12];
     } else if (entry.type == 2) {
         assert(sg->linked && entry.parent < SCENE_NODE_LIMIT);
-        const float *pose = (const float*)sg->linked + entry.parent * 16u;
+        const float *pose = (const float *)sg->linked + entry.parent * 16u;
         out[12] += pose[12];
         out[15] = pose[15]; /* also read the last word of the selected matrix */
-    } else assert(entry.type == 0);
+    } else {
+        assert(entry.type == 0);
+    }
+    _mm_setcsr(_mm_getcsr() | _MM_FLUSH_ZERO_ON);
     SetLastError(ERROR_BUSY);
     return out;
 }
@@ -41,11 +86,17 @@ static void CheckScene(const SceneGraphCore *sg, uint32_t node, const int32_t *r
                        float translation, unsigned visits, unsigned repairs)
 {
     float out[16];
-    SceneCall call = {sg, remap, 0, 0};
+    SceneCall call;
+    memset(&call, 0, sizeof(call));
+    call.core = sg;
+    call.remap = remap;
     SceneGraphCore before = *sg;
+    unsigned int orig_csr = _mm_getcsr() & ~_MM_FLUSH_ZERO_ON;
+    _mm_setcsr(orig_csr);
     SetLastError(ERROR_RETRY);
     assert(Detour_SceneGraph_TransformNode(out, sg, node, remap, &call) == out);
-    assert(GetLastError() == ERROR_BUSY);
+    assert(GetLastError() == ERROR_BUSY && (_mm_getcsr() & _MM_FLUSH_ZERO_ON) != 0u);
+    _mm_setcsr(orig_csr);
     assert(call.visits == visits && call.private_entries == repairs);
     assert(out[12] == translation && out[15] == 1.0f);
     assert(!memcmp(&before, sg, sizeof(before)));
@@ -62,48 +113,118 @@ static void CheckSceneIdentity(const SceneGraphCore *sg, uint32_t node, const in
     for (unsigned i = 0; i < 16; ++i) assert(guarded[i + 1] == (i % 5 == 0 ? 1.0f : 0.0f));
 }
 
-enum { SCENE_THREADS = 8, SCENE_ITERATIONS = 512 };
+enum { SCENE_THREADS = 8, SCENE_ITERATIONS = 512, SCENE_DIRTY_WORDS = (SCENE_NODE_LIMIT + 64u) / 32u };
 typedef struct SceneWorker {
-    SceneGraphCore core;
+    SceneGraphBatchCore batch_core;
     int32_t remap[152];
     HANDLE start;
 } SceneWorker;
 
 typedef struct SceneBatchCall {
-    const SceneGraphCore *core;
+    SceneBitArray bit_listener;
+    uint32_t listener_words[SCENE_DIRTY_WORDS];
+    SceneGraphBatchCore *orig_core;
     const void *locals;
     const SceneEntry *orig_topo;
-    void *listener;
+    int mutate_live_core;
     unsigned calls, private_topos;
 } SceneBatchCall;
+
+static void InitSceneBatchCall(SceneBatchCall *bcall, SceneGraphBatchCore *orig_core,
+                               const void *locals, const SceneEntry *orig_topo)
+{
+    memset(bcall, 0, sizeof(*bcall));
+    bcall->bit_listener.words = bcall->listener_words;
+    bcall->bit_listener.num_bits = SCENE_NODE_LIMIT + 32u;
+    bcall->orig_core = orig_core;
+    bcall->locals = locals;
+    bcall->orig_topo = orig_topo;
+}
+
+static void MarkAllDirtyWords(uint32_t *words, uint32_t count)
+{
+    memset(words, 0xFF, ((size_t)(count >> 5) + 1u) * sizeof(uint32_t));
+}
 
 static void __fastcall MockSceneBatch(void *core, const void *locals, const SceneEntry *topo,
                                       float *worlds, void *listener)
 {
-    SceneBatchCall *call = (SceneBatchCall*)listener;
-    const SceneGraphCore *sg = core;
-    assert(call && core == call->core && locals == call->locals && call->listener == listener);
-    ++call->calls;
-    if (!sg->count) return;
-    assert(topo != NULL && worlds != NULL);
-    if (topo != call->orig_topo) ++call->private_topos;
-    for (uint32_t i = 0; i < sg->count; ++i) {
-        SceneEntry e = topo[i];
-        const float *local = (const float*)locals + (size_t)i * 16u;
-        float *dst = worlds + (size_t)i * 16u;
-        memcpy(dst, local, SCENE_MATRIX_BYTES);
-        if (e.type == 1) {
-            assert(e.parent < i);
-            dst[12] += worlds[(size_t)e.parent * 16u + 12u];
-        } else if (e.type == 2) {
-            assert(sg->linked && e.parent < SCENE_NODE_LIMIT);
-            const float *pose = (const float*)sg->linked + (size_t)e.parent * 16u;
-            dst[12] += pose[12];
-            dst[15] = pose[15];
-        } else {
-            assert(e.type == 0);
+    SceneGraphBatchCore *sg = (SceneGraphBatchCore *)core;
+    assert(sg != NULL);
+    SceneBatchCall *call = (SceneBatchCall *)listener;
+    if (call) {
+        assert(core != (void *)call->orig_core && locals == call->locals);
+        ++call->calls;
+        if (call->mutate_live_core && call->orig_core) {
+            /* Simulate concurrent worker mutating live core->count & core->linked mid-batch (R2-01). */
+            call->orig_core->base.count = SCENE_NODE_LIMIT;
+            call->orig_core->base.linked = 0xDEADu;
         }
     }
+    uint32_t clear_words = sg->dirty_num_bits >> 5;
+    if (!sg->base.count) {
+        if (clear_words) memset(sg->dirty_words, 0, (size_t)clear_words * sizeof(uint32_t));
+        SetLastError(ERROR_BUSY);
+        return;
+    }
+    assert(topo != NULL && worlds != NULL && sg->dirty_words != NULL);
+    if (call && topo != call->orig_topo) ++call->private_topos;
+
+    /* Model exact native +597048..+597EB8 dirty-bit evaluation, propagation, listener OR, and clear. */
+    for (uint32_t i = 0; i < sg->base.count; ++i) {
+        SceneEntry e = topo[i];
+        uint32_t word = (i + 1u) >> 5;
+        uint32_t bit  = 1u << ((i + 1u) & 31u);
+        const float *local = (const float *)locals + (size_t)i * 16u;
+        float *dst = worlds + (size_t)i * 16u;
+        float computed[16];
+
+        if (e.type == 2) {
+            assert(sg->base.linked && e.parent < SCENE_NODE_LIMIT);
+            const float *pose = (const float *)sg->base.linked + (size_t)e.parent * 16u;
+            memcpy(computed, local, SCENE_MATRIX_BYTES);
+            computed[12] += pose[12];
+            computed[15] = pose[15];
+            if (memcmp(dst, computed, SCENE_MATRIX_BYTES) != 0) {
+                memcpy(dst, computed, SCENE_MATRIX_BYTES);
+                sg->dirty_words[word] |= bit;
+                sg->dirty_words[0] |= 1u;
+            }
+        } else {
+            int self_dirty = (sg->dirty_words[word] & bit) != 0u;
+            if (e.type == 1) {
+                assert(e.parent < i);
+                uint32_t pword = ((uint32_t)e.parent + 1u) >> 5;
+                uint32_t pbit  = 1u << (((uint32_t)e.parent + 1u) & 31u);
+                int parent_dirty = (sg->dirty_words[pword] & pbit) != 0u;
+                if (!self_dirty && !parent_dirty) continue;
+                memcpy(dst, local, SCENE_MATRIX_BYTES);
+                dst[12] += worlds[(size_t)e.parent * 16u + 12u];
+                sg->dirty_words[word] |= bit;
+                sg->dirty_words[0] |= 1u;
+            } else {
+                assert(e.type == 0);
+                if (!self_dirty) continue; /* +59763B..+597646 skips clean type==0 roots! */
+                memcpy(computed, local, SCENE_MATRIX_BYTES);
+                if (memcmp(dst, computed, SCENE_MATRIX_BYTES) != 0) {
+                    memcpy(dst, computed, SCENE_MATRIX_BYTES);
+                    sg->dirty_words[word] |= bit;
+                    sg->dirty_words[0] |= 1u;
+                }
+            }
+        }
+    }
+
+    if (listener != NULL) {
+        SceneBitArray *lba = (SceneBitArray *)listener;
+        uint32_t src_words = (sg->base.count + 32u) >> 5;
+        uint32_t dst_words = lba->num_bits >> 5;
+        uint32_t or_words = src_words < dst_words ? src_words : dst_words;
+        for (uint32_t w = 0; w < or_words; ++w)
+            lba->words[w] |= sg->dirty_words[w];
+    }
+    if (clear_words) memset(sg->dirty_words, 0, (size_t)clear_words * sizeof(uint32_t));
+    _mm_setcsr(_mm_getcsr() | _MM_FLUSH_ZERO_ON);
     SetLastError(ERROR_BUSY);
 }
 
@@ -112,11 +233,22 @@ static DWORD WINAPI ReplaySceneCrash(void *arg)
     const SceneWorker *w = arg;
     assert(WaitForSingleObject(w->start, 5000) == WAIT_OBJECT_0);
     float batch_worlds[152][16];
+    uint32_t thread_dirty[8];
+    SceneGraphBatchCore thread_sg = w->batch_core;
+    thread_sg.dirty_words = thread_dirty;
+    thread_sg.dirty_num_bits = 192u;
     for (unsigned i = 0; i < SCENE_ITERATIONS; ++i) {
-        CheckScene(&w->core, 81, w->remap, 15, 10, 1);
-        SceneBatchCall bcall = {&w->core, (const void*)w->core.local, w->core.topology, &bcall, 0, 0};
-        Detour_SceneGraph_TransformBatch((void*)&w->core, (const void*)w->core.local,
-                                         w->core.topology, &batch_worlds[0][0], &bcall);
+        CheckScene(&w->batch_core.base, 81, w->remap, 15, 10, 1);
+        memset(batch_worlds, 0, sizeof(batch_worlds));
+        MarkAllDirtyWords(thread_dirty, 152u);
+        SceneBatchCall bcall;
+        InitSceneBatchCall(&bcall, &thread_sg, (const void *)thread_sg.base.local, thread_sg.base.topology);
+        unsigned int orig_csr = _mm_getcsr() & ~_MM_FLUSH_ZERO_ON;
+        _mm_setcsr(orig_csr);
+        Detour_SceneGraph_TransformBatch(&thread_sg, (const void *)thread_sg.base.local,
+                                         thread_sg.base.topology, &batch_worlds[0][0], &bcall);
+        assert((_mm_getcsr() & _MM_FLUSH_ZERO_ON) != 0u);
+        _mm_setcsr(orig_csr);
         assert(bcall.calls == 1 && bcall.private_topos == 1);
         assert(batch_worlds[0][12] == 6.0f && batch_worlds[81][12] == 15.0f && batch_worlds[81][15] == 1.0f);
     }
@@ -157,14 +289,21 @@ static void TestSceneGraph(void)
                                     MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     float *linked = VirtualAlloc(NULL, (SCENE_NODE_LIMIT + 1) * SCENE_MATRIX_BYTES,
                                  MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    assert(poses && full_map && topo && linked && page >= 152 * sizeof(*topo));
+    uint32_t *dirty_words = VirtualAlloc(NULL, page, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    assert(poses && full_map && topo && linked && dirty_words && page >= 152 * sizeof(*topo));
     for (unsigned i = 0; i < SCENE_NODE_LIMIT; ++i)
         poses[i][12] = poses[i][15] = 1.0f;
     linked[12] = 5;
     linked[15] = 1;
-    SceneWorker worker = {.core = {.count = 152, .linked = (uintptr_t)linked,
-                                   .local = (uintptr_t)poses, .topology = topo}};
-    SceneGraphCore *sg = &worker.core;
+    SceneWorker worker = {
+        .batch_core = {
+            .base = {.count = 152, .linked = (uintptr_t)linked, .local = (uintptr_t)poses, .topology = topo},
+            .dirty_words = dirty_words,
+            .dirty_num_bits = SCENE_NODE_LIMIT + 32u
+        }
+    };
+    SceneGraphBatchCore *bsg = &worker.batch_core;
+    SceneGraphCore *sg = &bsg->base;
     int32_t *map = worker.remap;
     assert(!Detour_SceneGraph_TransformNode(NULL, sg, 0, map, NULL));
     CheckSceneIdentity(NULL, 0, map);
@@ -190,8 +329,66 @@ static void TestSceneGraph(void)
     CheckSceneIdentity(sg, 0, map); /* animated path requires a blend context */
     map[0] = 0;
 
-    /* Guard-page / read-only output / truncated topology span protection (W1-03). */
+    /* R2-02: Recursive ancestor remap/blend validation (NULL blend on ancestor, negative/OOB remap,
+     * truncated/guard-page quat/trans/scale spans, and valid animated blend poses). */
+    topo[0] = (SceneEntry){0, 0};
+    topo[1] = (SceneEntry){1, 0};
+    int32_t ancestor_remap[152] = {0};
+    ancestor_remap[0] = 1;
+    ancestor_remap[1] = 0;
+    float null_blend_out[16] = {0};
+    assert(Detour_SceneGraph_TransformNode(null_blend_out, sg, 1, ancestor_remap, NULL) == null_blend_out);
+    assert(null_blend_out[12] == 2.0f && null_blend_out[15] == 1.0f && ancestor_remap[0] == 1);
+
+    uint8_t *blend_buf = VirtualAlloc(NULL, 2 * page, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    assert(blend_buf);
+    float *b_quats  = (float *)blend_buf;
+    float *b_trans  = (float *)(blend_buf + 256u);
+    float *b_scales = (float *)(blend_buf + page - 12u); /* index 0 readable, index 1 crosses into page 2! */
+    for (unsigned bi = 0; bi < 4; ++bi) {
+        b_quats[bi * 4u + 3u] = 1.0f;
+        b_trans[bi * 3u + 0u] = 10.0f * (float)(bi + 1u);
+    }
+    b_scales[0] = b_scales[1] = b_scales[2] = 1.0f;
+    b_scales[3] = b_scales[4] = b_scales[5] = 1.0f;
+
+    SceneCall anim_call;
+    memset(&anim_call, 0, sizeof(anim_call));
+    anim_call.blend.count  = 4u;
+    anim_call.blend.quats  = (uintptr_t)b_quats;
+    anim_call.blend.trans  = (uintptr_t)b_trans;
+    anim_call.blend.scales = (uintptr_t)b_scales;
+    anim_call.core         = sg;
+    anim_call.remap        = ancestor_remap;
+    ancestor_remap[0] = 1; /* trans[1].x = 20 */
+    ancestor_remap[1] = 2; /* trans[2].x = 30 -> b_scales[2] still inside page 2 */
+    b_scales[6] = b_scales[7] = b_scales[8] = 1.0f;
+    float anim_out[16] = {0};
+    assert(Detour_SceneGraph_TransformNode(anim_out, sg, 1, ancestor_remap, &anim_call) == anim_out);
+    assert(anim_call.visits == 2u && anim_call.private_remaps == 0u && anim_out[12] == 50.0f);
+
+    /* Negative index != -1 (-2) and OOB index (>= blend.count) clamp cleanly to local pose (-1). */
+    const int32_t bad_indices[] = {-2, INT32_MIN, 4, 999};
+    for (unsigned k = 0; k < ARRAYSIZE(bad_indices); ++k) {
+        ancestor_remap[0] = bad_indices[k];
+        ancestor_remap[1] = 1;
+        anim_call.visits = anim_call.private_remaps = 0;
+        assert(Detour_SceneGraph_TransformNode(anim_out, sg, 1, ancestor_remap, &anim_call) == anim_out);
+        assert(anim_call.visits == 2u && anim_call.private_remaps == 1u && anim_out[12] == 21.0f);
+        assert(ancestor_remap[0] == bad_indices[k]); /* caller remap array never mutated in place */
+    }
+    /* Truncated scale span on page 2 for ancestor index 1 clamps ancestor to local pose without faulting. */
     DWORD old;
+    assert(VirtualProtect(blend_buf + page, page, PAGE_NOACCESS, &old));
+    ancestor_remap[0] = 1; /* b_scales + 1*12 lies on NOACCESS page 2 */
+    ancestor_remap[1] = 0; /* local pose */
+    anim_call.visits = anim_call.private_remaps = 0;
+    assert(Detour_SceneGraph_TransformNode(anim_out, sg, 1, ancestor_remap, &anim_call) == anim_out);
+    assert(anim_call.visits == 2u && anim_call.private_remaps == 1u && anim_out[12] == 2.0f);
+    assert(VirtualFree(blend_buf, 0, MEM_RELEASE));
+    memset(topo, 0, 4 * sizeof(*topo));
+
+    /* Guard-page / read-only output / truncated topology span protection (W1-03). */
     float *ro_out = VirtualAlloc(NULL, page, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     assert(ro_out);
     ro_out[0] = 99.0f;
@@ -252,15 +449,19 @@ static void TestSceneGraph(void)
     assert(GetExitCodeThread(deep_thread, &deep_rc) && deep_rc == 0);
     CloseHandle(deep_thread);
     memset(topo, 0, 152 * sizeof(*topo));
-    puts("  PASS SceneGraph inputs, writable/guard spans, internal bounds, cycles and 128-hop stack limit");
+    puts("  PASS SceneGraph inputs, blend/remap validation, writable/guard spans, cycles and 128-hop stack limit");
 
-    /* Standalone non-Unit SceneGraph allows external root 0 when readable, but clamps
-     * unverified parent >= 1 to parent root 0 (W1-02). */
+    /* R2-07: Standalone non-Unit SceneGraph preserves valid indexed external attachments < SCENE_NODE_LIMIT
+     * when the matrix span is readable, while clamping >= SCENE_NODE_LIMIT / 0xFFFF to root 0. */
+    linked[5 * 16 + 12] = 40.0f;
+    linked[5 * 16 + 15] = 1.0f;
     topo[151] = (SceneEntry){2, 0};
     CheckScene(sg, 151, map, 6, 1, 0);
-    topo[151] = (SceneEntry){2, 1};
+    topo[151] = (SceneEntry){2, 5};
+    CheckScene(sg, 151, map, 41, 1, 0);
+    topo[151] = (SceneEntry){2, SCENE_NODE_LIMIT};
     CheckScene(sg, 151, map, 6, 1, 1);
-    topo[151] = (SceneEntry){2, SCENE_NODE_LIMIT - 1};
+    topo[151] = (SceneEntry){2, UINT16_MAX};
     CheckScene(sg, 151, map, 6, 1, 1);
 
     /* Verified inline Unit + matching parent Unit authorizes indexed external bones < parent->nodes. */
@@ -276,12 +477,13 @@ static void TestSceneGraph(void)
     memcpy(parent_unit + UNIT_INLINE_SG_OFFSET, &verified_parent_nodes, sizeof(verified_parent_nodes));
     memcpy(parent_unit + UNIT_WORLD_OFFSET, &linked_addr, sizeof(linked_addr));
     memcpy(child_unit + UNIT_PARENT_OFFSET, &parent_addr, sizeof(parent_addr));
-    SceneGraphCore *inline_sg = (SceneGraphCore*)(child_unit + UNIT_INLINE_SG_OFFSET);
-    *inline_sg = *sg;
+    SceneGraphBatchCore *inline_bsg = (SceneGraphBatchCore *)(child_unit + UNIT_INLINE_SG_OFFSET);
+    *inline_bsg = *bsg;
+    SceneGraphCore *inline_sg = &inline_bsg->base;
 
     topo[151] = (SceneEntry){2, SCENE_NODE_LIMIT - 1};
-    linked[4095*16 + 12] = 73;
-    linked[4095*16 + 15] = 1;
+    linked[4095 * 16 + 12] = 73;
+    linked[4095 * 16 + 15] = 1;
     CheckScene(inline_sg, 151, map, 74, 1, 0); /* verified parent larger than child graph */
     topo[151].parent = SCENE_NODE_LIMIT;
     CheckScene(inline_sg, 151, map, 6, 1, 1);
@@ -294,10 +496,10 @@ static void TestSceneGraph(void)
         memcpy(parent_unit + UNIT_WORLD_OFFSET, &bad[i], sizeof(bad[i]));
         CheckScene(inline_sg, 151, map, 1, 1, 1);
     }
-    uint8_t *boundary = (uint8_t*)linked + page;
+    uint8_t *boundary = (uint8_t *)linked + page;
     inline_sg->linked = (uintptr_t)boundary - 96; /* parent 1 straddles two pages */
     memcpy(parent_unit + UNIT_WORLD_OFFSET, &inline_sg->linked, sizeof(inline_sg->linked));
-    float *root = (float*)inline_sg->linked;
+    float *root = (float *)inline_sg->linked;
     root[12] = 7;
     root[15] = 1;
     root[28] = 11;
@@ -316,25 +518,38 @@ static void TestSceneGraph(void)
     assert(VirtualProtect(boundary, page, PAGE_READWRITE, &old) && (old & PAGE_GUARD));
     inline_sg->linked = (uintptr_t)linked;
     memcpy(parent_unit + UNIT_WORLD_OFFSET, &linked_addr, sizeof(linked_addr));
+
+    /* R2-07: Split Unit page where Unit vtable (+0x00) and inline_sg (+0x70..+0xBF) are committed
+     * while Unit parent (+0x1D0) lands on PAGE_NOACCESS -> detaches locally (1.0f), never falls through! */
+    uint8_t *split_pages = VirtualAlloc(NULL, 2 * page, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    assert(split_pages);
+    uint8_t *split_unit = split_pages + page - 0x100u; /* +0x00..+0xFF on page 0; +0x1D0 on page 1 */
+    memcpy(split_unit, &unit_vtbl, sizeof(unit_vtbl));
+    SceneGraphBatchCore *split_bsg = (SceneGraphBatchCore *)(split_unit + UNIT_INLINE_SG_OFFSET);
+    *split_bsg = *bsg;
+    assert(VirtualProtect(split_pages + page, page, PAGE_NOACCESS, &old));
+    topo[151] = (SceneEntry){2, 0};
+    CheckScene(&split_bsg->base, 151, map, 1.0f, 1, 1);
+    assert(VirtualFree(split_pages, 0, MEM_RELEASE));
     exeBase = saved_exe;
-    puts("  PASS SceneGraph external indices, verified Unit bounds, split spans, reprotection and guard pages");
+    puts("  PASS SceneGraph external indices, standalone vs split-page Unit bounds, and guard pages");
 
     /* Reconstruct the nine saved R14/4 edges in crash-16580.dmp. */
     memset(topo, 0, page);
     const uint16_t path[] = {81,79,77,57,56,55,54,2,1,0};
     for (unsigned i = 1; i < ARRAYSIZE(path); ++i)
-        topo[path[i-1]] = (SceneEntry){1, path[i]};
+        topo[path[i - 1]] = (SceneEntry){1, path[i]};
     topo[0] = (SceneEntry){2, UINT16_MAX};
     assert(VirtualProtect(topo, page, PAGE_READONLY, &old));
     g_scene_sample = g_scene_repairs = 0;
-    unsigned previous = g_hf_log_count;
+    unsigned previous = atomic_load(&g_hf_log_count);
     for (unsigned i = 0; i < 64; ++i) {
         CheckScene(sg, 81, map, 15, 10, 1);
         LogSceneRepair();
     }
-    assert(g_hf_log_count == previous + 11 && g_scene_repairs == 64);
+    assert(atomic_load(&g_hf_log_count) == previous + 11 && g_scene_repairs == 64);
     assert(strstr(g_last_hf_log, "SCENEGRAPH_BOUNDS_GUARD: total=64 node=0 parent=0xFFFF action=external_to_parent_root"));
-    previous = g_hf_log_count;
+    previous = atomic_load(&g_hf_log_count);
     worker.start = CreateEventW(NULL, TRUE, FALSE, NULL);
     assert(worker.start);
     HANDLE threads[SCENE_THREADS];
@@ -350,40 +565,78 @@ static void TestSceneGraph(void)
         CloseHandle(threads[i]);
     }
     CloseHandle(worker.start);
-    assert(g_scene_repairs == 64 + 2u * SCENE_THREADS * SCENE_ITERATIONS && previous == g_hf_log_count);
+    assert(g_scene_repairs == 64 + 2u * SCENE_THREADS * SCENE_ITERATIONS && previous == atomic_load(&g_hf_log_count));
     LogSceneRepair();
     LogSceneRepair();
-    assert(g_hf_log_count == previous + 1 && topo[0].type == 2 && topo[0].parent == UINT16_MAX);
+    assert(atomic_load(&g_hf_log_count) == previous + 1 && topo[0].type == 2 && topo[0].parent == UINT16_MAX);
 
-    /* Verify batch 2-node/3-node cycles (W1-09) + inline Unit parent-node tightening & unlinked detach (W1-02). */
+    /* Batch cycles, TOCTOU live-core mutation (R2-01), zero-count guarded dirty headers (R2-01),
+     * repaired dirty propagation to descendants (R2-08), and nested heap scratch Unit ownership (R2-07). */
     assert(VirtualProtect(topo, page, PAGE_READWRITE, &old));
     float (*batch_worlds)[16] = VirtualAlloc(NULL, SCENE_NODE_LIMIT * SCENE_MATRIX_BYTES,
                                              MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     assert(batch_worlds);
     memset(batch_worlds, 0, 152 * SCENE_MATRIX_BYTES);
     Detour_SceneGraph_TransformBatch(NULL, poses, topo, &batch_worlds[0][0], NULL);
-    Detour_SceneGraph_TransformBatch(sg, NULL, topo, &batch_worlds[0][0], NULL);
+    Detour_SceneGraph_TransformBatch(bsg, NULL, topo, &batch_worlds[0][0], NULL);
     assert(batch_worlds[0][0] == 1.0f && batch_worlds[0][15] == 1.0f && batch_worlds[151][15] == 1.0f);
 
-    /* 2-node batch cycle 0 <-> 1 and 3-node cycle 2 -> 4 -> 3 -> 2 must be broken cleanly. */
+    /* R2-01: Zero-count batch with read-only / NULL dirty_words rejects without calling native BitArray::clear;
+     * zero-count batch with valid dirty_words calls native and clears dirty_words. */
+    SceneGraphBatchCore zero_sg = *bsg;
+    zero_sg.base.count = 0u;
+    zero_sg.dirty_words = NULL;
+    zero_sg.dirty_num_bits = 160u;
+    SceneBatchCall zcall;
+    InitSceneBatchCall(&zcall, &zero_sg, poses, topo);
+    Detour_SceneGraph_TransformBatch(&zero_sg, poses, topo, &batch_worlds[0][0], &zcall);
+    assert(zcall.calls == 0u);
+    assert(VirtualProtect(dirty_words, page, PAGE_READONLY, &old));
+    zero_sg.dirty_words = dirty_words;
+    Detour_SceneGraph_TransformBatch(&zero_sg, poses, topo, &batch_worlds[0][0], &zcall);
+    assert(zcall.calls == 0u);
+    assert(VirtualProtect(dirty_words, page, PAGE_READWRITE, &old));
+    dirty_words[0] = 0xDEADBEEFu;
+    Detour_SceneGraph_TransformBatch(&zero_sg, poses, topo, &batch_worlds[0][0], &zcall);
+    assert(zcall.calls == 1u && dirty_words[0] == 0u);
+
+    /* R2-01: Live core->count / core->linked TOCTOU mutation during native batch execution cannot escape snapshot. */
+    memset(topo, 0, 152 * sizeof(*topo));
+    topo[0] = (SceneEntry){2, 0};
+    SceneGraphBatchCore live_mut = *bsg;
+    MarkAllDirtyWords(dirty_words, 152u);
+    SceneBatchCall mcall;
+    InitSceneBatchCall(&mcall, &live_mut, poses, topo);
+    mcall.mutate_live_core = 1;
+    Detour_SceneGraph_TransformBatch(&live_mut, poses, topo, &batch_worlds[0][0], &mcall);
+    assert(mcall.calls == 1u && live_mut.base.count == SCENE_NODE_LIMIT && live_mut.base.linked == 0xDEADu);
+    assert(batch_worlds[0][12] == 6.0f);
+
+    /* 2-node batch cycle 0 <-> 1 and 3-node cycle 2 -> 4 -> 3 -> 2 must be broken cleanly even with dirty_words=0! */
     memset(topo, 0, 152 * sizeof(*topo));
     topo[0] = (SceneEntry){1, 1};
     topo[1] = (SceneEntry){1, 0};
     topo[2] = (SceneEntry){1, 4};
     topo[3] = (SceneEntry){1, 2};
     topo[4] = (SceneEntry){1, 3};
-    SceneBatchCall cyc_call = {sg, poses, topo, &cyc_call, 0, 0};
-    Detour_SceneGraph_TransformBatch(sg, poses, topo, &batch_worlds[0][0], &cyc_call);
+    memset(dirty_words, 0, 32); /* start with all dirty bits CLEAR to prove R2-08 propagation! */
+    for (unsigned i = 0; i < 6; ++i) batch_worlds[i][12] = -99.0f;
+    batch_worlds[5][12] = 77.0f; /* clean untouched type==0 node 5 must be skipped, proving mock skips clean nodes! */
+    SceneBatchCall cyc_call;
+    InitSceneBatchCall(&cyc_call, bsg, poses, topo);
+    Detour_SceneGraph_TransformBatch(bsg, poses, topo, &batch_worlds[0][0], &cyc_call);
     assert(cyc_call.calls == 1 && cyc_call.private_topos == 1);
     assert(batch_worlds[0][12] == 1.0f && batch_worlds[1][12] == 2.0f);
     assert(batch_worlds[2][12] == 1.0f && batch_worlds[3][12] == 2.0f && batch_worlds[4][12] == 3.0f);
+    assert(batch_worlds[5][12] == 77.0f);
+    assert((cyc_call.listener_words[0] & 0x3Fu) == 0x3Fu && dirty_words[0] == 0u);
 
     exeBase = 0x10000000u;
     uint32_t dropship_nodes = 184u;
     memcpy(parent_unit + UNIT_INLINE_SG_OFFSET, &dropship_nodes, sizeof(dropship_nodes));
     memcpy(parent_unit + UNIT_WORLD_OFFSET, &linked_addr, sizeof(linked_addr));
     memcpy(child_unit + UNIT_PARENT_OFFSET, &parent_addr, sizeof(parent_addr));
-    *inline_sg = *sg;
+    *inline_bsg = *bsg;
     memset(topo, 0, 152 * sizeof(*topo));
     linked[183u * 16u + 12u] = 21.0f;
     linked[183u * 16u + 15u] = 1.0f;
@@ -393,18 +646,64 @@ static void TestSceneGraph(void)
     CheckScene(inline_sg, 0, map, 22.0f, 1, 0);
     topo[0] = (SceneEntry){2, 184}; /* out-of-range for 184-node Dropship even though memory is committed */
     CheckScene(inline_sg, 0, map, 6.0f, 1, 1);
-    SceneBatchCall bcall = {inline_sg, poses, topo, &bcall, 0, 0};
-    Detour_SceneGraph_TransformBatch(inline_sg, poses, topo, &batch_worlds[0][0], &bcall);
-    assert(bcall.calls == 1 && bcall.private_topos == 1 && batch_worlds[0][12] == 6.0f);
 
-    /* Unlinked or mismatched inline Unit must detach locally (1.0f) instead of reading stale sg->linked (6.0f). */
+    /* R2-07: Same-thread nested TransformNode (heap SceneNodeScratch) hits recursive fast-path AND preserves
+     * inline Unit ownership (bone 183 allowed -> 21 + 3 = 24; bone 184 clamped -> 5 + 3 = 8). */
+    SceneEntry nested_topo[4] = {{2, 183}, {1, 0}, {1, 1}, {0, 0}};
+    SceneGraphCore nested_unit_sg = *inline_sg;
+    nested_unit_sg.count = 4u;
+    nested_unit_sg.topology = nested_topo;
+    memcpy(child_unit + UNIT_INLINE_SG_OFFSET, &nested_unit_sg, sizeof(nested_unit_sg));
+    topo[0] = (SceneEntry){0, 0};
+    topo[1] = (SceneEntry){1, 0};
+    SceneCall outer_call;
+    memset(&outer_call, 0, sizeof(outer_call));
+    outer_call.core = sg;
+    outer_call.remap = map;
+    outer_call.nested_sg = inline_sg;
+    outer_call.nested_remap = map;
+    outer_call.nested_expected = 24.0f;
+    outer_call.nested_visits = 3u;
+    outer_call.nested_repairs = 0u;
+    float outer_out[16] = {0};
+    assert(Detour_SceneGraph_TransformNode(outer_out, sg, 1, map, &outer_call) == outer_out);
+    assert(outer_call.visits == 2u && outer_out[12] == 2.0f && outer_call.nested_sg == NULL);
+
+    nested_topo[0].parent = 184u;
+    outer_call.visits = 0u;
+    outer_call.nested_sg = inline_sg;
+    outer_call.nested_expected = 8.0f;
+    outer_call.nested_repairs = 1u;
+    assert(Detour_SceneGraph_TransformNode(outer_out, sg, 1, map, &outer_call) == outer_out);
+    assert(outer_call.visits == 2u && outer_call.nested_sg == NULL);
+
+    *inline_bsg = *bsg;
+    memset(topo, 0, 152 * sizeof(*topo));
+    topo[0] = (SceneEntry){2, 184};
+    topo[1] = (SceneEntry){1, 0};
+    memset(dirty_words, 0, 32);
+    batch_worlds[0][12] = 99.0f;
+    batch_worlds[1][12] = 100.0f;
+    SceneBatchCall bcall;
+    InitSceneBatchCall(&bcall, inline_bsg, poses, topo);
+    Detour_SceneGraph_TransformBatch(inline_bsg, poses, topo, &batch_worlds[0][0], &bcall);
+    assert(bcall.calls == 1 && bcall.private_topos == 1 && batch_worlds[0][12] == 6.0f && batch_worlds[1][12] == 7.0f);
+
+    /* Unlinked or mismatched inline Unit must detach locally (1.0f) and propagate dirty bit to child (2.0f)
+     * even when dirty_words started all-zero (R2-08)! */
     topo[0] = (SceneEntry){2, 0};
+    topo[1] = (SceneEntry){1, 0};
     uintptr_t null_parent = 0u;
     memcpy(child_unit + UNIT_PARENT_OFFSET, &null_parent, sizeof(null_parent));
     CheckScene(inline_sg, 0, map, 1.0f, 1, 1);
-    SceneBatchCall dcall = {inline_sg, poses, topo, &dcall, 0, 0};
-    Detour_SceneGraph_TransformBatch(inline_sg, poses, topo, &batch_worlds[0][0], &dcall);
-    assert(dcall.calls == 1 && batch_worlds[0][12] == 1.0f);
+    memset(dirty_words, 0, 32);
+    batch_worlds[0][12] = 88.0f;
+    batch_worlds[1][12] = 89.0f;
+    SceneBatchCall dcall;
+    InitSceneBatchCall(&dcall, inline_bsg, poses, topo);
+    Detour_SceneGraph_TransformBatch(inline_bsg, poses, topo, &batch_worlds[0][0], &dcall);
+    assert(dcall.calls == 1 && batch_worlds[0][12] == 1.0f && batch_worlds[1][12] == 2.0f);
+    assert((dcall.listener_words[0] & 0x7u) == 0x7u);
 
     memcpy(child_unit + UNIT_PARENT_OFFSET, &parent_addr, sizeof(parent_addr));
     dropship_nodes = 0u; /* zero-node parent also detaches cleanly to local root */
@@ -412,11 +711,11 @@ static void TestSceneGraph(void)
     CheckScene(inline_sg, 0, map, 1.0f, 1, 1);
     exeBase = saved_exe;
 
-    assert(VirtualFree(batch_worlds, 0, MEM_RELEASE) && VirtualFree(poses, 0, MEM_RELEASE) &&
-           VirtualFree(full_map, 0, MEM_RELEASE) && VirtualFree(topo, 0, MEM_RELEASE) &&
-           VirtualFree(linked, 0, MEM_RELEASE));
+    assert(VirtualFree(dirty_words, 0, MEM_RELEASE) && VirtualFree(batch_worlds, 0, MEM_RELEASE) &&
+           VirtualFree(poses, 0, MEM_RELEASE) && VirtualFree(full_map, 0, MEM_RELEASE) &&
+           VirtualFree(topo, 0, MEM_RELEASE) && VirtualFree(linked, 0, MEM_RELEASE));
     g_hf = NULL;
     self = NULL;
-    printf("  PASS SceneGraph crash path (%u workers x %u node+batch, Unit parent bound, batch cycles, read-only topology)\n",
+    printf("  PASS SceneGraph crash path (%u workers x %u node+batch, dirty propagation, nested scratch, TOCTOU)\n",
            SCENE_THREADS, SCENE_ITERATIONS);
 }

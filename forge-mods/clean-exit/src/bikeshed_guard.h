@@ -96,6 +96,35 @@ static const BikeshedPinSpec kBikeshedPins[] = {
     { "g_TaskManagerSingleton_witness", BIKESHED_RVA_TM_WITNESS,    "48 89 35 07 B7 D8 01" }
 };
 
+static inline int BikeshedIsReadableSpan(uintptr_t start, size_t bytes)
+{
+    if (start < 0x10000u || bytes == 0u || bytes > UINTPTR_MAX - start) return 0;
+    DWORD saved_err = GetLastError();
+    uintptr_t end = start + bytes;
+    int ok = 1;
+    while (start < end)
+    {
+        MEMORY_BASIC_INFORMATION mbi;
+        if (VirtualQuery((const void*)start, &mbi, sizeof(mbi)) != sizeof(mbi) ||
+            mbi.State != MEM_COMMIT || (mbi.Protect & PAGE_GUARD) != 0u ||
+            (mbi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+                            PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) == 0u)
+        {
+            ok = 0;
+            break;
+        }
+        uintptr_t next = (uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+        if (next <= start)
+        {
+            ok = 0;
+            break;
+        }
+        start = next;
+    }
+    SetLastError(saved_err);
+    return ok;
+}
+
 /* Exact runtime capacity & bounds check derived directly from Bikeshed header pointers:
  *   +0x140: m_ReadyHeads
  *   +0x148: m_ReadyIndexes
@@ -104,7 +133,7 @@ static const BikeshedPinSpec kBikeshedPins[] = {
  *   +0x168: m_DependencyIndexes (== m_Tasks + max_tasks * 40) */
 static inline int BikeshedValidateAndGetMaxTasks(const void* shed, uint32_t* out_max_tasks, BikeshedTask** out_tasks)
 {
-    if (shed == NULL) return 0;
+    if (shed == NULL || !BikeshedIsReadableSpan((uintptr_t)shed, 0x170u)) return 0;
     uintptr_t base        = (uintptr_t)shed;
     uintptr_t ready_heads = *(const uintptr_t*)(base + 0x140u);
     uintptr_t ready_idx   = *(const uintptr_t*)(base + 0x148u);
@@ -119,6 +148,8 @@ static inline int BikeshedValidateAndGetMaxTasks(const void* shed, uint32_t* out
     uint64_t max_tasks = (uint64_t)(idx_bytes >> 2);
     if (max_tasks == 0u || max_tasks > BIKESHED_TASK_INDEX_MASK) return 0;
     if ((uint64_t)task_bytes != max_tasks * (uint64_t)sizeof(BikeshedTask)) return 0;
+    if (!BikeshedIsReadableSpan(ready_heads, ready_idx - ready_heads) ||
+        !BikeshedIsReadableSpan(tasks_ptr, (size_t)task_bytes)) return 0;
     if (out_max_tasks != NULL) *out_max_tasks = (uint32_t)max_tasks;
     if (out_tasks != NULL)     *out_tasks     = (BikeshedTask*)tasks_ptr;
     return 1;

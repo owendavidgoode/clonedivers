@@ -263,7 +263,10 @@ static void verify_flight_safety(HfApi& api, HfMod* mod)
     CHECK(!shoot(), "a refused pre-damage event must keep the shuttle guns silent");
     g_damage_pre_ready = true;
     CHECK(ca_imperial_bolt.type == 351 && ca_republic_bolt.type == 352, "both ship projectiles allocated");
-    g_pack_mode = CD_MODE_AUTO;
+    char order[CD_HOST_OPTIONS_MAX_PATH];
+    CHECK(cd_resolve_hellforge_mods_path(g_mock_folder, order, sizeof order) &&
+          cd_detect_hellforge_mods_mode_file(order, nullptr, &g_pack_mode) == 0 && g_pack_mode == CD_MODE_AUTO,
+          "missing load order provides no pack evidence");
     for (const char* alias : {"auto", "regular", "clonedivers", "commandos", "empire"}) {
         char json[80];
         const int n = snprintf(json, sizeof json, "{\"format\":1,\"activeMode\":\"%s\"}", alias);
@@ -271,17 +274,19 @@ static void verify_flight_safety(HfApi& api, HfMod* mod)
             !!OptionsEmpire() == !strcmp(alias, "empire") &&
             OptionsClones() == (!strcmp(alias, "clonedivers") || !strcmp(alias, "commandos")),
             "only explicit launcher aliases select a Star Wars mode");
-        if (!OptionsEmpire() && !OptionsClones())
-            CHECK(shoot()==1 && g_mock_projectiles[0].type==HF_PROJECTILE_LAS12_SAI,
-                  "standalone fires stock SAI even with both private rows registered");
+        CHECK(!OptionsVerifiedEmpirePack() && !OptionsVerifiedClonesPack() &&
+              shoot()==1 && g_mock_projectiles[0].type==HF_PROJECTILE_LAS12_SAI,
+              "stale launcher options cannot select a pack bolt without a verified load order");
     }
     const char clone_order[] = R"({"order":["pack.b7b312b3-d764-4c7e-a287-000000000000"]})";
     CHECK(cd_parse_hellforge_mods_mode(clone_order, sizeof clone_order-1, &g_pack_mode) == 1 &&
-        OptionsClones() && !OptionsEmpire(), "Clones pack overrides a stale empire preference");
+        OptionsVerifiedClonesPack() && !OptionsVerifiedEmpirePack() && OptionsClones() && !OptionsEmpire(),
+        "Clones pack overrides a stale empire preference");
     g_last_host_opts.active_mode = CD_MODE_CLONES;
     const char empire_order[] = R"({"order":["pack.ef3458f5-f409-4f24-8933-000000000000"]})";
     CHECK(cd_parse_hellforge_mods_mode(empire_order, sizeof empire_order-1, &g_pack_mode) == 1 &&
-        OptionsEmpire() && !OptionsClones(), "Empire pack overrides a stale Clones preference");
+        OptionsVerifiedEmpirePack() && !OptionsVerifiedClonesPack() && OptionsEmpire() && !OptionsClones(),
+        "Empire pack overrides a stale Clones preference");
     CHECK(shoot()==1 && g_mock_projectiles[0].type==351 && g_mock_projectiles[0].dir[2]<0 &&
           g_mock_projectiles[0].from[0] > pos[0], "Empire uses the green ship bolt with the pack taking precedence");
     own_green.spawn_effect = 0;
@@ -292,8 +297,9 @@ static void verify_flight_safety(HfApi& api, HfMod* mod)
     CHECK(!shoot() && !shoot() && g_mock_log_count == empire_logs + 1 && mock_logs_contain("Imperial green bolt unavailable"),
           "a refused Imperial registration logs once and never fires a substitute");
     ca_imperial_bolt.type = 351;
-    g_pack_mode = CD_MODE_AUTO;
-    CHECK(shoot()==1 && g_mock_projectiles[0].type==352, "Republic chin guns use the private green particle");
+    CHECK(cd_parse_hellforge_mods_mode(clone_order, sizeof clone_order-1, &g_pack_mode) == 1 &&
+          OptionsVerifiedClonesPack() && shoot()==1 && g_mock_projectiles[0].type==352,
+          "Republic chin guns use the private green particle with a verified Clones pack");
     own_republic.spawn_effect = HeavyGreenBolt;
     CHECK(!shoot(), "shared blue Clones particle is invalid on the registered Republic row");
     own_republic.spawn_effect = HeavyRepublicGreenBolt;

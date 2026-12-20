@@ -3465,9 +3465,7 @@ static void OnSessionEnd(HfMod* mod, HfEvent event, void* user)
 #ifdef HEAVY_SEAF_UNIT_TEST
     (void)Worker;
 #endif
-    /* Process shutdown can hold the loader lock. Withdraw snapshots without touching the world. */
-    InterlockedExchange(&g_worker_stop, 1);
-    HeavyLaatUnpublishCrashTable();
+    HeavyLaatNotifySessionEnd();
 }
 
 HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)

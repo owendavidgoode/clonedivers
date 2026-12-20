@@ -16,7 +16,7 @@ local ROWS = {
       description = 'In solo play or as host, have allies check their line of fire and favor visible, vulnerable or pinged targets.' },
     { id = 'heavy_seaf.constant_drops', key = 'constant', type = 'toggle',
       label = 'CONSTANT DROPS', default = false,
-      description = 'Send Republic, Imperial or SEAF reinforcements automatically after landing. The host sets the interval and troop limit. Patrols and manual call-ins still work when off.' },
+      description = 'Send allied squad reinforcements automatically after landing. The host sets the interval and troop limit. Patrols and manual call-ins still work when off.' },
     { id = 'heavy_seaf.support_squads', key = 'support_squads', type = 'toggle',
       label = 'CUSTOM SQUADS IN WAVES', default = false,
       description = 'Use the bundled Patrol, Stealth, Riot Control and Tank Hunter squads for automatic waves. Turn off to use the regular drop roster.' },

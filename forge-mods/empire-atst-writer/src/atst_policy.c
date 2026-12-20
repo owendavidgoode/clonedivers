@@ -427,7 +427,7 @@ static void track_axle(const at_leg_history *history, at_leg_history *next,
 /* Each rigid link has a fixed lateral offset along the common axle.
  * Only its YZ projection can flex. Sampling and IK use the same limits. */
 typedef struct {
-    double upper[3], lower[3], l1, l2, lateral, max_reach;
+    double upper[3], lower[3], l1, l2, lateral, min_reach, max_reach;
 } leg_geometry;
 
 static leg_geometry measure_leg(unsigned side) {
@@ -437,6 +437,7 @@ static leg_geometry measure_leg(unsigned side) {
     leg.l1 = sqrt(leg.upper[1]*leg.upper[1] + leg.upper[2]*leg.upper[2]);
     leg.l2 = sqrt(leg.lower[1]*leg.lower[1] + leg.lower[2]*leg.lower[2]);
     leg.lateral = leg.upper[0] + leg.lower[0];
+    leg.min_reach = fabs(leg.l2-leg.l1) + .02;
     leg.max_reach = leg.l1 + leg.l2 - .02;
     return leg;
 }
@@ -448,21 +449,25 @@ static int plant_ankle(const at_contact *floor, unsigned side, const double hip[
     const double sole_depth = hinges[side].ankle[2] - (side ? .062 : .050);
     double dz = (floor->offset + sole_depth - v3_dot(floor->normal, ankle)) / floor->normal[2];
     if (!isfinite(dz) || fabs(dz) > .80) return 0; /* drop, cliff or discontinuous hit */
-    /* A short vertical correction can still put the whole plane beyond
-     * full extension. Resolve reach before committing either foot output. */
+    /* Resolve both reach limits before committing either foot output. */
     double target[3];
     v3_sub(ankle, hip, target);
     target[2] += dz;
     const double depth = v3_dot(target, floor->normal);
-    const double span2 = leg->max_reach*leg->max_reach + leg->lateral*leg->lateral;
-    if (!isfinite(depth) || fabs(depth) > sqrt(span2)) return 0;
+    const double depth2 = depth*depth, lateral2 = leg->lateral*leg->lateral;
+    const double min_span2 = leg->min_reach*leg->min_reach + lateral2;
+    const double max_span2 = leg->max_reach*leg->max_reach + lateral2;
+    if (!(max_span2 >= min_span2 && depth2 <= max_span2)) return 0;
     const double d2 = v3_dot(target, target);
-    if (d2 > span2) {
-        /* Shorten an extended stride only along the plane. A radial
-         * clamp would lift the seated pad away from the contact. */
-        const double tangent2 = d2 - depth*depth;
-        if (!isfinite(tangent2) || tangent2 <= 1e-12) return 0;
-        const double scale = sqrt(fmax(0, span2 - depth*depth)/tangent2);
+    const int expand = d2 < min_span2;
+    if (expand || d2 > max_span2) {
+        /* Stay on the plane so the radial IK clamp cannot sink or lift the pad.
+         * Only expand along a stable stride direction, by at most 35 cm. */
+        const double tangent2 = d2 - depth2;
+        if (!isfinite(tangent2) || tangent2 <= (expand ? 1e-6 : 1e-12)) return 0;
+        const double span2 = expand ? min_span2 : max_span2;
+        const double scale = sqrt((span2 - depth2)/tangent2);
+        if (expand && (scale-1)*sqrt(tangent2) > .35) return 0;
         for (int k = 0; k < 3; ++k) {
             double along = depth*floor->normal[k];
             target[k] = along + scale*(target[k]-along);
@@ -573,7 +578,7 @@ static at_status at_lock_single_leg(at_mat4 motion[AT_SKIN_BONES_COUNT], unsigne
     const double distance = v3_len(target);
     if (!isfinite(distance) || l1 <= 0.02 || l2 <= 0.02) return AT_SINGULAR;
     double reach = sqrt(fmax(0.0, distance*distance - lateral*lateral));
-    reach = fmin(leg.max_reach, fmax(fabs(l2-l1)+0.02, reach));
+    reach = fmin(leg.max_reach, fmax(leg.min_reach, reach));
 
     /* Choose the axle nearest the chassis X axis that leaves the required
      * lateral displacement. Coincident or sideways targets use chassis down. */

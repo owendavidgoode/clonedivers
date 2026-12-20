@@ -2830,7 +2830,8 @@ static void verify_high_shootdowns(HfMod* mod)
         miss_ray = c.surface == miss;
         test_ray = [](uint32_t, const float* from, const float* dir, float, uint32_t, void* out, uint32_t) -> uint32_t {
             ++probes;
-            CHECK(dir[2] == -1 && from[0] > 220, "sample terrain below the projected dive, away from the pad");
+            CHECK(dir[2] == -1 && from[0] > 200 && from[0] <= 345,
+                  "sample terrain along the forward dive, away from the pad");
             if (miss_ray) return 0;
             memcpy(last_xy, from, sizeof last_xy);
             const float hit[] = {from[0], from[1], 15.f - .25f*(from[0] - 200.f)};
@@ -2846,10 +2847,19 @@ static void verify_high_shootdowns(HfMod* mod)
         const auto& slot = g_tracked_laats[0];
         CHECK(slot.state == HEAVY_LAAT_SLOT_CRASHING && slot.initial_vz == -48.f &&
               slot.have_anchor == c.anchor, "high-altitude damage starts a verified crash");
-        CHECK(c.surface == hillside ? probes >= 2 && probes <= 4 && slot.ground_z < 10 :
-              probes == unsigned(c.surface == miss) && slot.ground_z == 15,
-              "terrain refines impact time or falls back to the anchor/host floor");
         const float duration = slot.crash_duration_s;
+        if (c.surface == hillside) {
+            float predicted[3];
+            HeavyLaatCrashPosition(slot, duration, predicted);
+            const unsigned intervals = unsigned(ceilf((duration - .05f) * 32.f / 11.95f));
+            CHECK(probes == 1 + intervals + 6 + 1 && intervals <= 32 && slot.ground_z < 10 &&
+                  last_xy[0] > 220 && fabsf(last_xy[0] - predicted[0]) < .02f &&
+                  fabsf(last_xy[1] - predicted[1]) < .02f,
+                  "forward scan stops at the first crossing and refines the predicted impact XY");
+        } else {
+            CHECK(probes == unsigned(c.surface == miss) && slot.ground_z == 15,
+                  "unavailable terrain falls back to the anchor/host floor");
+        }
         const float floor = slot.ground_z;
         const float expected = (sqrtf(48*48 + 52*(start-floor-.8f))-48)/26;
         CHECK(fabsf(duration-expected) < .0001f && duration > 2.2f, "duration solves the full ballistic fall");
@@ -2880,6 +2890,64 @@ static void verify_high_shootdowns(HfMod* mod)
     }
 }
 
+static void verify_cliff_shootdowns(HfMod* mod)
+{
+    constexpr uint32_t eid = 0xA801, index = 14;
+    static bool raised;
+    for (bool visible_at_start : {true, false}) {
+        HeavyLaatCombatTick(mod, .05f, HF_STATE_SHIP);
+        init_mock_world();
+        put_actor(index, eid, HEAVY_LAAT_RES_MOD1401, 0, 0, 180);
+        g_transform_descs[index] = g_factory_obj + 0xF32F18 + index*24;
+        const float vx = 12;
+        memcpy(g_transform_records + index*0x84, &vx, 4);
+        mock_map_put(g_bhv_buckets, 256, eid, 0);
+        const int32_t behaviour[] = {667, 0, 2};
+        memcpy(g_bhv_rows, behaviour, sizeof behaviour);
+        mock_map_put(g_anchor_buckets, 256, eid, 0);
+        const float pad[] = {-60, -40, 0};
+        memcpy(g_anchor_rows, pad, 12);
+        raised = visible_at_start;
+        test_ray = [](uint32_t, const float* from, const float*, float, uint32_t, void* out, uint32_t) -> uint32_t {
+            const float hit[] = {from[0], from[1], raised && from[0] >= 25.f ? 40.f : 0.f};
+            memcpy(out, hit, sizeof hit);
+            return 1;
+        };
+        HeavyLaatNotifySpawn(eid, HEAVY_LAAT_RES_MOD1401);
+        HeavyLaatCombatTick(mod, .05f, HF_STATE_MISSION);
+        const int32_t hit_hp = 240;
+        memcpy(g_health_rows + index*0x1B8 + 0x14, &hit_hp, 4);
+        HeavyLaatCombatTick(mod, .05f, HF_STATE_MISSION);
+        const auto& slot = g_tracked_laats[0];
+        float predicted[3];
+        HeavyLaatCrashPosition(slot, slot.crash_duration_s, predicted);
+        CHECK(slot.state == HEAVY_LAAT_SLOT_CRASHING && slot.base_vx == 12 &&
+              slot.ground_z == (visible_at_start ? 40.f : 0.f) &&
+              (visible_at_start ? predicted[0] >= 25.f && predicted[0] < 25.1f : predicted[0] > 27.f),
+              "predict the first crossing with the visible surface");
+        raised = true;
+        g_mock_fail_passenger_read = 1;
+        for (unsigned i = 0; i < 60 && !slot.impact_fx_spawned; ++i) {
+            HeavyLaatCombatTick(mod, .05f, HF_STATE_MISSION);
+            CHECK(slot.impact_fx_spawned || slot.crash_pos[0] < 25.f,
+                  "no airborne frame penetrates the rising plateau");
+        }
+        float elapsed, duration;
+        CHECK(slot.impact_fx_spawned && slot.ground_z == 40.f && slot.crash_pos[2] == 40.8f &&
+              slot.crash_pos[0] >= 25.f && slot.crash_pos[0] < 25.1f &&
+              !memcmp(slot.crash_pos, g_transform_rows + index*0xA4, 12) &&
+              hellforge_hsp_query_crashing_shuttle(eid, &elapsed, &duration, nullptr) &&
+              elapsed == duration && duration == slot.crash_elapsed_s,
+              "the hull and camera finish at the 40 m cliff, never before its edge or below it");
+        printf("LAAT cliff=%s x=%.4f z=%.1f time=%.4f\n", visible_at_start ? "predicted" : "live",
+               slot.crash_pos[0], slot.crash_pos[2], slot.crash_elapsed_s);
+        g_mock_fail_passenger_read = 0;
+        HeavyLaatCombatTick(mod, .05f, HF_STATE_MISSION);
+        CHECK(slot.state == HEAVY_LAAT_SLOT_FREE && crash_table_empty(), "cliff impact retires the hull");
+        test_ray = nullptr;
+    }
+}
+
 static void verify_move_object(HfApi& api)
 {
     const auto original = g_orig_move_object;
@@ -2889,6 +2957,7 @@ static void verify_move_object(HfApi& api)
     static void (*during_verify)();
     static unsigned calls, writes;
     static uint8_t* actor = g_factory_obj + 0xF32F18u + 15u * 24u;
+    static uint8_t* parent = g_transform_records + 2*0x84 + 0x3C;
     const auto* desc = g_transform_descs[2];
     uint8_t header[0x60], owner[24], pos[12], src[12];
     memcpy(header, g_transform_src + 0x4880, sizeof header);
@@ -2934,7 +3003,8 @@ static void verify_move_object(HfApi& api)
     const uint32_t role = g_mock_role;
     const uint32_t state = g_mock_state;
     const struct { const char* reason; void (*change)(); } faults[] = {
-        {"retired mission", [] { ++g_wave_epoch; }},
+        {"retired mission", [] { ++g_wave_epoch; HeavyLaatPublishCrashTable(g_fake_game, 1); }},
+        {"parent attached during behaviour check", [] { memset(parent, 0, 4); }},
         {"mission ended", [] { g_mock_state = HF_STATE_SHIP; }},
         {"demoted host", [] { g_mock_role = HF_SESSION_JOINER; }},
         {"withdrawn snapshot", [] { HeavyLaatUnpublishCrashTable(); }},
@@ -2955,6 +3025,10 @@ static void verify_move_object(HfApi& api)
         CHECK(!during_verify && !writes && !memcmp(pos, g_transform_rows + 2*0xA4, 12) &&
               !memcmp(src, g_transform_sources + 2*0x2C, 12), fault.reason);
         if (g_mock_role != role || g_mock_state != state) CHECK(crash_table_empty(), "lost authority clears the table");
+        if (g_wave_epoch != epoch)
+            CHECK(hellforge_hsp_query_crashing_shuttle(g_tracked_laats[0].entity, nullptr, nullptr, nullptr),
+                  "an old motion callback cannot clear the next mission's publication");
+        memset(parent, 0xff, 4);
         g_wave_epoch = epoch;
         g_mock_role = role;
         g_mock_state = state;
@@ -2963,6 +3037,20 @@ static void verify_move_object(HfApi& api)
         memcpy(actor, owner, sizeof owner);
         HeavyLaatPublishCrashTable(g_fake_game, 1);
     }
+    api.session = [](HfMod* m, HfSession* session) {
+        mock_session(m, session);
+        ++g_wave_epoch;
+    };
+    move(g_transform_src, 2);
+    api.session = mock_session;
+    CHECK(!writes && g_wave_epoch != epoch && HeavyLaatCrashActive(),
+          "authority check that outlives its epoch cannot unpublish");
+    g_wave_epoch = epoch;
+
+    memset(parent, 0, 4);
+    move(g_transform_src, 2);
+    CHECK(!writes, "already attached hull cannot be pinned");
+    memset(parent, 0xff, 4);
     move(g_transform_src, 2);
     CHECK(writes == 2 && !memcmp(pos, g_transform_sources + 2*0x2C, 12), "valid crash pins position and source");
     memcpy(g_transform_sources + 2*0x2C, src, 12);
@@ -2974,6 +3062,37 @@ static void verify_move_object(HfApi& api)
     move(g_transform_src, 2);
     CHECK(writes == 1 && !memcmp(src, g_transform_sources + 2*0x2C, 12), "recheck authority before source write");
     memcpy(actor, owner, sizeof owner);
+
+    api.write = [](uintptr_t at, const void* in, size_t size) {
+        if (++writes == 1) during_verify = [] { memset(parent, 0, 4); };
+        return mock_write(at, in, size);
+    };
+    move(g_transform_src, 2);
+    CHECK(!during_verify && writes == 1 && !memcmp(src, g_transform_sources + 2*0x2C, 12),
+          "parent attached during the second behaviour check vetoes the source write");
+    memset(parent, 0xff, 4);
+
+    api.write = [](uintptr_t at, const void* in, size_t size) {
+        const int rc = mock_write(at, in, size);
+        if (++writes == 1) {
+            g_tracked_laats[0].crash_pos[0] += 10;
+            HeavyLaatPublishCrashTable(g_fake_game, 1);
+        }
+        return rc;
+    };
+    move(g_transform_src, 2);
+    CHECK(writes == 1 && !memcmp(pos, g_transform_rows + 2*0xA4, 12) &&
+          !memcmp(src, g_transform_sources + 2*0x2C, 12),
+          "a newer pose between writes cannot supply a different source");
+    memcpy(g_tracked_laats[0].crash_pos, pos, 12);
+    HeavyLaatPublishCrashTable(g_fake_game, 1);
+
+    api.write = [](uintptr_t, const void*, size_t) { ++writes; return 1; };
+    move(g_transform_src, 2);
+    CHECK(writes == 1, "failed detour position write vetoes source");
+    writes = 0;
+    HeavyLaatWriteMotionPos((uintptr_t)g_transform_src, 2, g_tracked_laats[0].crash_pos);
+    CHECK(writes == 1, "failed game-thread position write vetoes source");
     g_orig_move_object = original;
     api.read = read;
     api.write = write;
@@ -2998,10 +3117,17 @@ static void verify_patch_900(const char* path)
             struct { uint32_t version, hash, count, reserved; uint64_t entries[47][2]; } pack{};
             static_assert(sizeof pack == 768);
             sai = row.size == sizeof pack && !fseek(file, (long)row.offset, SEEK_SET) &&
-                  fread(&pack, sizeof pack, 1, file) == 1 && pack.version == 1 && pack.count == 47 &&
-                  pack.entries[46][0] == 0xa8193123526fad64ULL && pack.entries[46][1] == HeavyRepublicGreenBolt;
-            for (unsigned i = 0; i < 46; ++i)
-                CHECK(pack.entries[i][1] != HeavyRepublicGreenBolt, "private bolt is appended only once");
+                  fread(&pack, sizeof pack, 1, file) == 1 && pack.version == 1 && pack.count == 47;
+            unsigned republic = 0;
+            for (unsigned i = 0; i < 47; ++i) {
+                const auto& entry = pack.entries[i];
+                if (entry[0] == 0xa8193123526fad64ULL && entry[1] == HeavyRepublicGreenBolt) ++republic;
+                if (!i) continue;
+                const auto& prev = pack.entries[i-1];
+                CHECK(prev[0] < entry[0] || (prev[0] == entry[0] && prev[1] < entry[1]),
+                      "SAI entries strictly sorted by type and ID");
+            }
+            CHECK(republic == 1, "exactly one private Republic bolt in the SAI package");
         }
         if (row.id == 0xbd55d16f66321399ULL && row.type == 0xa8193123526fad64ULL) {
             uint8_t particle[4320]{};
@@ -5074,15 +5200,19 @@ int main(int argc, char** argv)
                 HeavyCallBoundary(g_mod, &entry.info, NULL);
                 g_laat_pkgs_warmed = 0;
             }
-            for (auto mode : {CD_MODE_REGULAR, CD_MODE_CLONES, CD_MODE_EMPIRE}) {
+            const auto prior_preference = g_last_host_opts.active_mode;
+            g_last_host_opts.active_mode = CD_MODE_EMPIRE;
+            for (auto mode : {CD_MODE_AUTO, CD_MODE_REGULAR, CD_MODE_CLONES, CD_MODE_EMPIRE}) {
                 g_pack_mode = mode;
                 exit_at = first = second = green = 0;
                 g_laat_pkgs_warmed = 0;
                 for (int i = 0; i < 6; ++i) HeavyLaatCombatTick(fake_mod, 0.01f, HF_STATE_MISSION);
-                CHECK(first == (mode != CD_MODE_REGULAR) && second == 4 && green == (mode == CD_MODE_EMPIRE) &&
+                CHECK(first == (mode == CD_MODE_CLONES || mode == CD_MODE_EMPIRE) &&
+                      second == 4 && green == (mode == CD_MODE_EMPIRE) &&
                       g_laat_pkgs_warmed == (mode == CD_MODE_EMPIRE ? 7 : mode == CD_MODE_CLONES ? 3 : 2),
                       "warm only the active mode's ship packages and poll only pending loads");
             }
+            g_last_host_opts.active_mode = prior_preference;
             g_pack_mode = old_mode;
             api.load_package = prior_loader;
             CHECK(!bad, "W02: a retired tick cannot finish warmup or touch the next scan");
@@ -5410,6 +5540,7 @@ int main(int argc, char** argv)
 
         g_mock_refuse_exp130 = 0;
         verify_high_shootdowns(fake_mod);
+        verify_cliff_shootdowns(fake_mod);
         g_test_remove_entity_override = NULL;
         g_test_set_velocity_override = NULL;
         g_test_move_object_override = NULL;
@@ -6257,30 +6388,79 @@ int main(int argc, char** argv)
         int32_t behaviour = 667;
         memcpy(g_bhv_rows + i*0x1F8, &behaviour, 4);
     }
-    HeavyLaatPublishCrashTable(g_fake_game, 1);
-    CHECK(g_laat_crash_pub_table.count == 2, "publish both verified crashes before extraction");
-    // Interleave the extraction observation between validating the two poses and publishing them.
-    api.session = [](HfMod* m, HfSession* session) {
-        mock_session(m, session);
-        int32_t extraction = 202;
-        memcpy(g_bhv_rows, &extraction, 4);
-        CHECK(!HeavyVerifyLaatBehaviour(g_fake_game, 0xB101, nullptr, nullptr, nullptr, nullptr),
-              "late extraction detected during publication");
-    };
-    HeavyLaatPublishCrashTable(g_fake_game, 1);
-    api.session = mock_session;
-    CHECK(!hellforge_hsp_query_crashing_shuttle(0xB101, nullptr, nullptr, nullptr) &&
-          hellforge_hsp_query_crashing_shuttle(0xB102, nullptr, nullptr, nullptr) &&
-          g_laat_crash_pub_table.count == 1, "a stale frame cannot reinsert the extraction pose");
-    HeavyLaatPublishCrashTable(g_fake_game, 1);
-    CHECK(g_laat_crash_pub_table.count == 1 && g_laat_crash_pub_table.slots[0].entity == 0xB102,
-          "republishing still excludes behaviour 202");
-    if (g_session_end_cb) g_session_end_cb(fake_mod, HF_EVENT_SESSION_END, NULL);
-    CHECK(WorkerStopped() && crash_table_empty() &&
-          !hellforge_hsp_query_crashing_shuttle(0xB102, nullptr, nullptr, nullptr),
-          "session end stops the worker and zeros the published table without another tick");
-    HeavyLaatPublishCrashTable(g_fake_game, 1);
-    CHECK(crash_table_empty(), "a late publisher cannot revive a stopped session");
+    // Detect A's extraction after the publisher validated both A and B. A need
+    // not have appeared in the previous frame for its withdrawal to matter.
+    for (unsigned prior : {2u, 1u, 0u}) {
+        int32_t normal = 667;
+        memcpy(g_bhv_rows, &normal, 4);
+        g_tracked_laats[0].state = prior == 2 ? HEAVY_LAAT_SLOT_CRASHING : HEAVY_LAAT_SLOT_AIRBORNE;
+        HeavyLaatPublishCrashTable(g_fake_game, prior != 0);
+        CHECK(g_laat_crash_pub_table.count == prior, "old publication contains both shuttles, just B, or neither");
+        g_tracked_laats[0].state = HEAVY_LAAT_SLOT_CRASHING;
+        api.session = [](HfMod* m, HfSession* session) {
+            mock_session(m, session);
+            int32_t extraction = 202;
+            memcpy(g_bhv_rows, &extraction, 4);
+            CHECK(!HeavyVerifyLaatBehaviour(g_fake_game, 0xB101, nullptr, nullptr, nullptr, nullptr),
+                  "late extraction detected during publication");
+        };
+        HeavyLaatPublishCrashTable(g_fake_game, 1);
+        api.session = mock_session;
+        CHECK(!hellforge_hsp_query_crashing_shuttle(0xB101, nullptr, nullptr, nullptr) &&
+              hellforge_hsp_query_crashing_shuttle(0xB102, nullptr, nullptr, nullptr) == int(prior != 0) &&
+              g_laat_crash_pub_table.count == unsigned(prior != 0),
+              "withdrawal invalidates even a first publication without affecting the other published shuttle");
+        g_tracked_laats[1].crash_elapsed_s += 1;
+        HeavyLaatPublishCrashTable(g_fake_game, 1);
+        float elapsed = 0;
+        CHECK(g_laat_crash_pub_table.count == 1 &&
+              hellforge_hsp_query_crashing_shuttle(0xB102, &elapsed, nullptr, nullptr) &&
+              elapsed == g_tracked_laats[1].crash_elapsed_s,
+              "repeated behaviour 202 cannot freeze the other camera target");
+    }
+    const LONG64 before_retire = HeavyLaatCrashRevision();
+    HeavyLaatRetire(g_tracked_laats[0], g_wave_epoch);
+    CHECK(HeavyLaatCrashRevision() == before_retire + 1 && g_laat_crash_pub_table.count == 1,
+          "retirement invalidates in-flight work even for an unpublished entity");
+
+    // Hold the lock across the registered event, readers and a late publisher.
+    // A bounded wait makes any accidental SRW acquisition a test failure.
+    const LONG64 before_end = HeavyLaatCrashRevision();
+    const auto last_frame = g_laat_crash_pub_table;
+    CHECK(g_session_end_cb != nullptr, "session end callback registered");
+    AcquireSRWLockExclusive(&g_laat_crash_srw);
+    HANDLE stopped = CreateThread(nullptr, 0, [](void* mod) -> DWORD {
+        auto rejected = [] {
+            HeavyLaatCrashPubSlot pose;
+            HeavyLaatPinCrash((uintptr_t)g_transform_src, 15);
+            return !HeavyLaatPublishedCrash(0xB102, pose) &&
+                   !hellforge_hsp_query_crashing_shuttle(0xB102, nullptr, nullptr, nullptr);
+        };
+        InterlockedExchange(&g_laat_crash_pub_active, 0);
+        if (!g_session_end_cb || !rejected()) return 1;
+        InterlockedExchange(&g_laat_crash_pub_active, 1);
+        g_session_end_cb((HfMod*)mod, HF_EVENT_SESSION_END, nullptr);
+        if (!WorkerStopped() || g_laat_crash_pub_active || !rejected()) return 2;
+        HeavyLaatPublishCrashTable(g_fake_game, 1);
+        if (g_laat_crash_pub_active) return 3;
+        // Simulate a publisher racing the stop notification.
+        InterlockedExchange(&g_laat_crash_pub_active, 1);
+        const bool hidden = rejected();
+        InterlockedExchange(&g_laat_crash_pub_active, 0);
+        return hidden ? 0 : 4;
+    }, fake_mod, 0, nullptr);
+    const bool finished = stopped && WaitForSingleObject(stopped, 2000) == WAIT_OBJECT_0;
+    ReleaseSRWLockExclusive(&g_laat_crash_srw);
+    DWORD result = 1;
+    if (stopped) {
+        if (!finished) WaitForSingleObject(stopped, 2000);
+        GetExitCodeThread(stopped, &result);
+        CloseHandle(stopped);
+    }
+    CHECK(finished && !result && WorkerStopped() && !g_laat_crash_pub_active &&
+          HeavyLaatCrashRevision() == before_end + 1 &&
+          !memcmp(&last_frame, &g_laat_crash_pub_table, sizeof last_frame),
+          "session end revokes the untouched table and all late readers without waiting for the SRW lock");
 
     DeleteFileA(host_json);
     printf("heavy_seaf_test: %u checks, %u failed\n", g_checks, g_failed);

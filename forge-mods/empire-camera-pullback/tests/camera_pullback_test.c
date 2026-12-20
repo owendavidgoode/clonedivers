@@ -99,9 +99,27 @@ typedef struct MockSceneGraph {
     uintptr_t link_parent;    /* +0x18 */
     uintptr_t local_poses;    /* +0x20 */
     uintptr_t world_poses;    /* +0x28 */
-    uint8_t pad30[0x10];
+    uint8_t pad30[8];
+    uintptr_t topology;       /* +0x38 */
     uintptr_t node_names;     /* +0x40 */
+    uint8_t pad48[8];
+    uintptr_t dirty_words;    /* +0x50 */
+    uint32_t dirty_num_bits;  /* +0x58 */
+    uint32_t dirty_storage[7]; /* Up to 200 fixture nodes plus bit zero. */
 } MockSceneGraph;
+
+_Static_assert(offsetof(MockSceneGraph, node_count) == ECP_GRAPH_NODE_COUNT &&
+               offsetof(MockSceneGraph, link_parent) == ECP_GRAPH_LINK_PARENT &&
+               offsetof(MockSceneGraph, local_poses) == ECP_GRAPH_LOCAL_POSES &&
+               offsetof(MockSceneGraph, dirty_words) == ECP_GRAPH_DIRTY_WORDS &&
+               offsetof(MockSceneGraph, dirty_num_bits) == ECP_GRAPH_DIRTY_NUM_BITS, "SceneGraph write ABI");
+
+static void InitMockGraph(MockSceneGraph* graph, uint32_t nodes)
+{
+    graph->node_count = nodes;
+    graph->dirty_words = (uintptr_t)graph->dirty_storage;
+    graph->dirty_num_bits = nodes + 1;
+}
 
 typedef struct MockCamera {
     uint8_t pad0[0x34];
@@ -114,9 +132,9 @@ typedef struct MockUnit {
     uint32_t pad0C;
     uint8_t pad10[0x20];
     uintptr_t res_ptr;        /* +0x30 */
-    uint8_t pad38[0x60];
-    uintptr_t topology;       /* +0x98 */
-    uint8_t padA0[0x130];
+    uint8_t pad38[0x28];
+    MockSceneGraph graph;     /* +0x60 */
+    uint8_t pad_after_graph[0x1D0 - 0x60 - sizeof(MockSceneGraph)];
     uintptr_t parent;         /* +0x1D0 */
     uintptr_t first_child;    /* +0x1D8 */
     uintptr_t next_sibling;   /* +0x1E0 */
@@ -124,7 +142,6 @@ typedef struct MockUnit {
     /* Test-owned backing storage */
     uint16_t link_type, mount;
     uint64_t resource_storage;
-    MockSceneGraph graph;
     float local_poses[200][16];
     float world_poses[200][16];
     uint32_t node_names[200];
@@ -132,7 +149,8 @@ typedef struct MockUnit {
     MockCamera cam;
 } MockUnit;
 
-_Static_assert(offsetof(MockUnit, topology) == 0x98 && offsetof(MockUnit, parent) == 0x1D0 &&
+_Static_assert(offsetof(MockUnit, graph) == 0x60 && offsetof(MockUnit, graph.topology) == ECP_UNIT_TOPO_OFFSET &&
+               offsetof(MockUnit, parent) == 0x1D0 &&
                offsetof(MockUnit, next_sibling) == 0x1E0, "child attachment ABI");
 
 /* Compact prop/enemy stub matching Stingray Unit header layout for 65,672-unit Level-11 stress tests. */
@@ -144,17 +162,17 @@ typedef struct MockPropUnit {
     uintptr_t res_ptr;        /* +0x30 */
     uint64_t resource_storage;
     int cam_count;
+    uint8_t pad44[0x1C];
     MockSceneGraph graph;
 } MockPropUnit;
+
+_Static_assert(offsetof(MockPropUnit, graph) == 0x60, "prop graph offset");
 
 #define MOCK_PROP_TAG 0x50524F50u
 
 static uintptr_t MockVtableGraph(uintptr_t u)
 {
-    if (((const MockPropUnit*)u)->pad0C == MOCK_PROP_TAG) {
-        return (uintptr_t)&((MockPropUnit*)u)->graph;
-    }
-    return (uintptr_t)&((MockUnit*)u)->graph;
+    return u + 0x60u;
 }
 static int MockVtableCamCount(uintptr_t u)
 {
@@ -336,22 +354,32 @@ static void MockOrigStep(void* app)
     memcpy(g_mock_world + ECP_WORLD_RENDER_POSE, wp, 16 * sizeof(float));
 }
 
+static uintptr_t MockLookupUnit(uint32_t ref);
+
 static void MockSetLocalPose(uint32_t ref, int32_t node, const float pose[16])
 {
-    if (ref == 0u || pose == NULL || !isfinite(pose[0]) ||
+    MockUnit* unit = (MockUnit*)MockLookupUnit(ref);
+    if (!unit || (uint32_t)node >= unit->graph.node_count || !unit->graph.dirty_words ||
+        unit->graph.dirty_num_bits <= (uint32_t)node + 1u || pose == NULL || !isfinite(pose[0]) ||
         (pose[0] == 0.0f && pose[1] == 0.0f && pose[2] == 0.0f)) {
         InterlockedIncrement(&g_invalid_pose_calls);
+        return;
     }
+    uint32_t* dirty = (uint32_t*)unit->graph.dirty_words;
+    uint32_t bit = (uint32_t)node + 1u;
+    dirty[bit / 32u] |= 1u << (bit % 32u);
+    dirty[0] |= 1u;
+    float* dest = (float*)(unit->graph.local_poses + (uintptr_t)node * 64u);
     if (ref == g_shuttle_unit.ref && (node == 137 || node == 138)) {
         ++g_wing_calls;
-        memcpy(g_shuttle_unit.local_poses[node], pose, 16 * sizeof(float));
+        memcpy(dest, pose, 16 * sizeof(float));
     } else if (node == 0 && ref == g_shuttle_unit.ref) {
         ++g_crash_root_calls;
-        memcpy(g_shuttle_unit.local_poses[0], pose, 16 * sizeof(float));
+        memcpy(dest, pose, 16 * sizeof(float));
         return;
     } else if (node == 0 && ref - MOCK_WEAPON_REF < 17u) {
         ++g_weapon_calls;
-        memcpy((void*)g_weapons[ref - MOCK_WEAPON_REF].graph.local_poses, pose, 16 * sizeof(float));
+        memcpy(dest, pose, 16 * sizeof(float));
         return;
     } else if (node != 0) {
         InterlockedIncrement(&g_invalid_pose_calls);
@@ -360,7 +388,7 @@ static void MockSetLocalPose(uint32_t ref, int32_t node, const float pose[16])
         g_set_pose_calls++;
         memcpy(g_last_set_pose, pose, sizeof(g_last_set_pose));
         if (g_mutate_cam_pose_in_place && ref == g_cam_unit.ref) {
-            memcpy(g_cam_unit.local_poses[0], pose, 16u * sizeof(float));
+            memcpy(dest, pose, 16u * sizeof(float));
         }
     }
 }
@@ -498,7 +526,7 @@ static void InitMockUnit(MockUnit* u, uint32_t ref, uint64_t res, uint32_t nodes
     u->res_ptr = (uintptr_t)&u->resource_storage;
     u->cam_count = cameras;
     u->cam.vertical_fov = 0.9599f;
-    u->graph.node_count = nodes;
+    InitMockGraph(&u->graph, nodes);
     u->graph.local_poses = (uintptr_t)u->local_poses;
     u->graph.world_poses = (uintptr_t)u->world_poses;
     u->graph.node_names = (uintptr_t)u->node_names;
@@ -1083,7 +1111,7 @@ static void test_lambda_wings(void)
         uint32_t (*buckets)[2] = g_anchor_buckets;
         float* record = g_anchor_record;
         MockUnit* ship = &g_shuttle_unit;
-        ship->resource_storage = 0xEF3A4136B21592CBULL;
+        ship->resource_storage = HF_ENTITY_PELICAN_GUNSHIP;
         EcpStepDetour(NULL);
         ship->resource_storage = 0x75BE82ED8592A6B3ULL;
         EcpStepDetour(NULL);
@@ -1154,7 +1182,7 @@ static void test_lambda_wings(void)
     }
     float invalid[2][16] = {{0}};
     TEST_CHECK(!ecp_lambda_poses(NAN, invalid) && !ecp_lambda_poses(INFINITY, invalid), "reject invalid height");
-    TEST_CHECK(!ecp_seaf_transport(0xEF3A4136B21592CBULL) &&
+    TEST_CHECK(HF_ENTITY_PELICAN_GUNSHIP == 0xEF3A4136B21592CBULL && !ecp_seaf_transport(HF_ENTITY_PELICAN_GUNSHIP) &&
                !ecp_seaf_transport(0x75BE82ED8592A6B3ULL), "non-SEAF craft excluded");
 }
 
@@ -1199,6 +1227,8 @@ static void test_lambda_flight_latches(void)
     TEST_CHECK(s->hspeed > 9 && s->hspeed < 10.5f && s->fast && !s->landing_latched && s->fold_t == 1,
                "high speed latch prevents folding during lateral deceleration");
     LambdaFrame(0, 16, 28, 100);
+    TEST_CHECK(s->fast && !s->landing_latched, "one replicated hold cannot signal terminal slowdown");
+    LambdaFrame(0, 16, 28, 60);
     TEST_CHECK(!s->fast && s->landing_latched && s->fold_t < 1, "terminal slowdown starts early fold");
     float prev = s->fold_t;
     for (int i = 0; i < 20; ++i) {
@@ -1248,7 +1278,7 @@ static void test_lambda_diversion_and_return(void)
         }
     }
     for (int i = 0; i <= 21; ++i) {
-        LambdaFrame(66, 0, 17.0f - 0.5f * i, 100);
+        LambdaFrame(66, 0, 17.0f - 0.5f * i, i == 0 ? 160 : 100);
         TEST_CHECK(s->landing_latched && s->fold_t <= previous, "fold monotonically over the new pad");
         previous = s->fold_t;
     }
@@ -1387,7 +1417,7 @@ static void test_lambda_peer_shootdown(void)
     g_anchor_buckets[963u & 7u][0] = 0;
     LambdaFrame(0, 0, 20, 16);
     TEST_CHECK(s->crashing_latched && !s->valid && g_crash_root_calls == 1, "peer crash without beacon");
-    g_crash_entity = 0;
+    g_testPeerQueryCrashingShuttleOverride = NULL; /* DLL unloaded, no authoritative withdrawal. */
     LambdaFrame(0, 0, 10, 250);
     TEST_NEAR(s->crash_elapsed_s, 0.75f, 1e-6f, "continue from peer time on dropout");
     TEST_NEAR(p[5], sinf(-14.5f * 0.01745329252f), 1e-6f, "short peer crash duration used for pitch");
@@ -1437,7 +1467,7 @@ static void test_lambda_joiner_and_high_altitude(void)
     LambdaFrame(0, 0, 0, 100);
     TEST_CHECK(s->crash_elapsed_s == 12 && s->crash_duration_s == 12, "duration and elapsed cap at 12 s");
     EcpLanding clock = {0};
-    ecp_lambda_crash_clock(&clock, 20000, 1, 5, 0, 0);
+    ecp_lambda_crash_clock(&clock, 20000, 1, 1, 5, 0, 0);
     TEST_CHECK(clock.crash_duration_s == 2 && clock.crash_elapsed_s == 2, "missing duration defaults to two seconds");
 }
 
@@ -1485,25 +1515,171 @@ static void test_lambda_crash_withdrawal(void)
     }
 
     HfSpawnEvent spawn = InitMockLambda(1);
-    g_testPeerQueryCrashingShuttleOverride = MockQueryCrashingShuttle;
+    g_loader.dll = "heavy_seaf_presence.dll";
+    g_loader.symbol = "hellforge_hsp_query_crashing_shuttle";
+    g_loader.proc = (FARPROC)(uintptr_t)MockQueryCrashingShuttle;
     g_crash_entity = spawn.entity;
     g_peer_duration = 5;
     g_peer_elapsed = 4.9f;
+    float base[16];
+    memcpy(base, g_shuttle_unit.local_poses[0], sizeof(base));
     LambdaFrame(0, 0, 180, 250);
+    TEST_CHECK(s->reported_by_peer && memcmp(base, g_shuttle_unit.local_poses[0], sizeof(base)),
+               "host owns a nontrivial dive rotation before reassignment");
     g_crash_entity = 0;
     LambdaFrame(0, 0, 176, 250);
-    TEST_CHECK(s->crashing_latched && s->reported_by_peer && s->crash_elapsed_s == 5,
-               "withdrawal at -16 m/s continues locally up to the reported duration");
-    LambdaFrame(0, 0, 176, 250);
-    TEST_CHECK(!s->crashing_latched && !s->crash_elapsed_s, "withdrawn dive ends when the plunge stops");
-
-    g_crash_queries = 0;
+    TEST_CHECK(g_loader.attempts == 2 && g_loader.releases == 2 && !g_loader.errors && !g_loader.refs,
+               "both positive and negative queries use the available DLL export");
+    TEST_CHECK(s->vz == -16 && !s->crashing_latched && !s->reported_by_peer && s->peer_vetoed &&
+               !s->plunge_samples && !s->crash_elapsed_s && !s->have_base_root_rot &&
+               g_crash_root_calls == 2 && !memcmp(base, g_shuttle_unit.local_poses[0], sizeof(base)),
+               "behavior 202 revokes a dive at -16 m/s and restores the engine basis immediately");
+    for (int i = 1; i <= 4; ++i) LambdaFrame(0, 0, 176 - 5*i, 250);
+    TEST_CHECK(!s->crashing_latched && !s->plunge_samples && g_crash_root_calls == 2,
+               "continued plunge cannot override a live peer veto");
     g_crash_entity = spawn.entity;
-    RegisterMockEntityDescriptor(9, 0x8C3D23C34E3C26A1ULL, spawn.entity, g_shuttle_unit.ref, spawn.network, 1);
-    int wings = g_wing_calls, roots = g_crash_root_calls;
-    LambdaFrame(0, 0, 120, 250);
-    TEST_CHECK(!ecp_seaf_transport(0x8C3D23C34E3C26A1ULL) && !g_crash_queries &&
-               g_wing_calls == wings && g_crash_root_calls == roots, "extraction Pelican gets no query or poses");
+    LambdaFrame(0, 0, 152, 250);
+    TEST_CHECK(s->reported_by_peer && !s->peer_vetoed && g_crash_root_calls == 3, "new publication lifts veto");
+
+    g_crash_entity = InitMockLambda(1).entity;
+    g_testPeerQueryCrashingShuttleOverride = MockQueryCrashingShuttle;
+    LambdaFrame(0, 0, 180, 250);
+    g_testPeerQueryCrashingShuttleOverride = NULL;
+    g_loader.dll = "heavy_seaf_presence.dll";
+    g_loader.missing = 1;
+    LambdaFrame(0, 0, 176, 250);
+    TEST_CHECK(g_loader.attempts == 1 && !g_loader.errors && s->vz == -16 && s->crashing_latched &&
+               !s->reported_by_peer && !s->peer_vetoed && s->crash_elapsed_s == 5 && g_crash_root_calls == 2,
+               "DLL unload at -16 m/s keeps the dive and advances the peer clock locally");
+    LambdaFrame(0, 0, 176, 250);
+    LambdaFrame(0, 0, 176, 250);
+    TEST_CHECK(!s->crashing_latched && !memcmp(base, g_shuttle_unit.local_poses[0], sizeof(base)),
+               "local recovery also releases a dive inherited from an unloaded peer");
+}
+
+static EcpEntityDescriptor g_reassigned;
+
+static int MockReassignDuringQuery(uint32_t entity, float* elapsed, float* duration, float* spin)
+{
+    RegisterMockEntityDescriptor(9, g_reassigned.resource, g_reassigned.entity, g_reassigned.reference,
+                                 g_reassigned.network, 1);
+    return MockQueryCrashingShuttle(entity, elapsed, duration, spin);
+}
+
+static void test_lambda_live_descriptor(void)
+{
+    const uint64_t excluded[] = { HF_ENTITY_PELICAN_GUNSHIP, 0x8C3D23C34E3C26A1ULL };
+    for (int i = 0; i < 2; ++i) {
+        HfSpawnEvent spawn = InitMockLambda(1);
+        HfSpawnEvent pelican = spawn;
+        pelican.resource = excluded[i];
+        EcpClearWalkerSlots();
+        g_sub_spawn(g_mod, &pelican, NULL);
+        TEST_CHECK(!ecp_seaf_transport(pelican.resource) && !g_lambdaPresent, "extraction spawn excluded");
+        g_sub_spawn(g_mod, &spawn, NULL);
+        g_testPeerQueryCrashingShuttleOverride = MockQueryCrashingShuttle;
+        g_crash_entity = spawn.entity;
+        g_crash_queries = 0;
+        RegisterMockEntityDescriptor(9, pelican.resource, spawn.entity, g_shuttle_unit.ref, spawn.network, 1);
+        LambdaFrame(0, 0, 120, 250);
+        TEST_CHECK(!g_crash_queries && !g_wing_calls && !g_crash_root_calls && !g_update_unit_calls,
+                   "neither extraction descriptor receives a query or pose");
+    }
+
+    for (int restoring = 0; restoring <= 1; ++restoring) {
+        for (int kind = 0; kind < 5; ++kind) {
+            HfSpawnEvent spawn = InitMockLambda(1);
+            g_crash_entity = spawn.entity;
+            g_peer_duration = 2;
+            g_peer_elapsed = 1;
+            g_peer_spin = 1;
+            if (restoring) {
+                g_testPeerQueryCrashingShuttleOverride = MockQueryCrashingShuttle;
+                LambdaFrame(0, 0, 40, 100);
+                TEST_CHECK(g_crash_root_calls == 1 && g_rt.landings[0].have_base_root_rot, "held crash pose");
+                g_crash_entity = 0;
+            }
+            g_reassigned = (EcpEntityDescriptor){spawn.resource, spawn.entity, g_shuttle_unit.ref, spawn.network, 1};
+            if (kind < 2) g_reassigned.resource = excluded[kind];
+            if (kind == 2) ++g_reassigned.entity;
+            if (kind == 3) ++g_reassigned.reference;
+            if (kind == 4) ++g_reassigned.network;
+            g_crash_queries = 0;
+            g_testPeerQueryCrashingShuttleOverride = MockReassignDuringQuery;
+            LambdaFrame(0, 0, 37, 100);
+            TEST_CHECK(g_crash_queries == 1 && g_crash_root_calls == restoring && g_wing_calls == 2 * restoring &&
+                       g_update_unit_calls == restoring && !g_invalid_pose_calls,
+                       "descriptor change during query blocks dive, restoration and hinges");
+        }
+    }
+}
+
+static void test_lambda_replication_and_recovery(void)
+{
+    EcpLanding clock = {0};
+    ecp_lambda_motion(&clock, ecp_v3(0, 0, 36), 0, 36, 1);
+    ecp_lambda_motion(&clock, ecp_v3(0, 0, 36), 90, 36, 1);
+    ecp_lambda_motion(&clock, ecp_v3(0, 0, 33), 100, 33, 1);
+    TEST_NEAR(clock.vz, -30, 1e-4f, "an initial sample at time zero spans the full replication interval");
+    ecp_lambda_motion(&clock, ecp_v3(0, 0, 33), 700, 33, 1);
+    TEST_CHECK(clock.have_velocity && !clock.vz && !clock.plunge_samples, "a long stationary hold clears velocity");
+
+    InitMockLambda(0);
+    g_testPeerQueryCrashingShuttleOverride = MockQueryCrashingShuttle;
+    g_crash_entity = g_crash_queries = 0;
+    EcpLanding* s = &g_rt.landings[0];
+    float* p = g_shuttle_unit.local_poses[0];
+    float expected[16];
+    p[0] = p[4] = 0;
+    p[1] = 1;
+    p[3] = -1;
+    memcpy(expected, p, sizeof(expected));
+    uint64_t start = g_testTickMsOverride + 10;
+    for (int frame = 0; frame <= 20; ++frame) {
+        unsigned sample = frame / 10;
+        LambdaFrame(0, 0, 36 - 3 * sample, 10);
+        TEST_CHECK(s->prev_ms == start + 100 * sample && s->plunge_samples == sample &&
+                   s->crashing_latched == (sample == 2) && !s->landing_latched,
+                   "100 Hz render keeps the last 10 Hz position and counts only distinct steep steps");
+        if (sample) TEST_NEAR(s->vz, -30, 1e-4f, "36, 33, 30 m at 100 ms intervals");
+    }
+    TEST_CHECK(g_crash_queries == 21 && !s->reported_by_peer && !s->peer_vetoed && g_crash_root_calls == 1,
+               "joiner with a loaded silent provider starts a local dive");
+    for (int frame = 1; frame < 32; ++frame) {
+        LambdaFrame(0, 0, 30, 10);
+        TEST_CHECK(s->crashing_latched && s->recovery_samples == (unsigned)(frame >= 16),
+                   "stationary recovery advances once per 160 ms, never once per render frame");
+        if (frame < 16) TEST_NEAR(s->vz, -30, 1e-4f, "retain velocity during the replication hold");
+        else TEST_CHECK(!s->vz && !s->hspeed && !s->plunge_samples, "stationary sample clears motion");
+    }
+    TEST_CHECK(p[5] < 0 && s->have_base_root_rot, "nontrivial rotation held through first recovery sample");
+    p[9] = 4; p[10] = 8; p[11] = 106; p[12] = 1.01f; p[15] = 7;
+    memcpy(expected + 9, p + 9, 7 * sizeof(float));
+    int roots = g_crash_root_calls;
+    LambdaFrame(0, 0, 30, 10);
+    TEST_CHECK(!s->crashing_latched && !s->have_base_root_rot && !s->crash_elapsed_s && !s->plunge_samples &&
+               g_crash_root_calls == roots + 1 && !memcmp(p, expected, sizeof(expected)),
+               "second stationary sample restores only the original basis");
+    LambdaFrame(0, 0, 30, 10);
+    TEST_CHECK(g_crash_root_calls == roots + 1, "no further root writes after recovery");
+
+    InitMockLambda(0);
+    LambdaFrame(0, 0, 36, 100);
+    LambdaFrame(0, 0, 33, 100);
+    uint64_t sample_ms = s->prev_ms;
+    LambdaFrame(0.00005f, 0, 33, 159);
+    TEST_CHECK(s->prev_ms == sample_ms && s->prev_root.x == 2 && !s->hspeed && s->plunge_samples == 1,
+               "sub-millimeter jitter below the movement threshold does not advance a sample");
+    LambdaFrame(0, 0, 30, 1);
+    TEST_CHECK(s->crashing_latched, "a distinct position at the timeout still counts as motion");
+    LambdaFrame(0, 0, 30, 160);
+    LambdaFrame(0, 0, 26, 100);
+    TEST_CHECK(s->crashing_latched && !s->recovery_samples, "renewed descent breaks consecutive recovery");
+    LambdaFrame(1, 0, 26, 500);
+    TEST_CHECK(s->crashing_latched && s->recovery_samples == 1, "level flight starts recovery");
+    LambdaFrame(2, 0, 26, 100);
+    TEST_CHECK(!s->crashing_latched && !s->have_base_root_rot && g_shuttle_unit.local_poses[0][5] == 0,
+               "two distinct level-flight samples also restore the hull");
 }
 
 static void test_lambda_standalone_shootdown(void)
@@ -1764,7 +1940,7 @@ static void test_level11_65672_unit_stress_and_qpc_budget(void)
         props[i].resource_storage = 0xDEAD000000000000ULL + (uint64_t)i;
         props[i].res_ptr = (uintptr_t)&props[i].resource_storage;
         props[i].cam_count = 0;
-        props[i].graph.node_count = 8u;
+        InitMockGraph(&props[i].graph, 8u);
         big_list[i] = (uintptr_t)&props[i];
     }
 
@@ -2366,13 +2542,15 @@ static void test_peer_module_lifetime(void)
         g_loader.symbol = shuttle ? "hellforge_hsp_query_crashing_shuttle" : "hellforge_tfh_is_first_person_active";
         FARPROC proc = shuttle ? (FARPROC)(uintptr_t)ProbeShuttle : (FARPROC)(uintptr_t)ProbeHud;
         float elapsed = 0, duration = 0, spin = 0;
+        int present = 0;
         for (int step = 0; step < 6; ++step) {
             g_loader.missing = step == 0;
             g_loader.proc = step == 2 ? NULL : proc;
             g_loader.end_on_lookup = step == 4;
-            int result = shuttle ? EcpQueryCrashingShuttle(963, &elapsed, &duration, &spin)
+            int result = shuttle ? EcpQueryCrashingShuttle(963, &elapsed, &duration, &spin, &present)
                                  : EcpIsPeerFirstPersonActive();
             TEST_CHECK(result == (step == 1 || step == 3), "call only a current export before session end");
+            if (shuttle) TEST_CHECK(present == result, "only an available and queried export is present");
             TEST_CHECK(!g_loader.refs && !g_loader.errors, "correct DLL held for lookup and call, then released");
         }
         TEST_CHECK(g_loader.attempts == 5 && g_loader.lookups == 4 && g_loader.releases == 4 &&
@@ -2380,7 +2558,7 @@ static void test_peer_module_lifetime(void)
         if (shuttle) TEST_CHECK(elapsed == 3 && duration == 8 && spin == -1, "forward crash data");
         g_testPeerIsFpOverride = ProbeHud;
         g_testPeerQueryCrashingShuttleOverride = ProbeShuttle;
-        TEST_CHECK(!EcpIsPeerFirstPersonActive() && !EcpQueryCrashingShuttle(963, &elapsed, &duration, &spin) &&
+        TEST_CHECK(!EcpIsPeerFirstPersonActive() && !EcpQueryCrashingShuttle(963, &elapsed, &duration, &spin, &present) &&
                    g_loader.calls == 2, "session end also blocks test overrides");
     }
 }
@@ -2464,7 +2642,7 @@ static void InitMockAtte(unsigned variant, unsigned count)
         InitMockUnit(u, MOCK_WEAPON_REF + i, kEcpWeaponPins[pin].resource, 25, 0);
         u->parent = (uintptr_t)&g_walker_unit;
         u->graph.link_parent = g_walker_unit.graph.world_poses;
-        u->topology = (uintptr_t)&u->link_type;
+        u->graph.topology = (uintptr_t)&u->link_type;
         u->link_type = 2;
         u->next_sibling = i + 1 < count ? (uintptr_t)(u+1) : 0;
         InitLocalPoseLookingPlusY(u->local_poses[0], 0.07f, -0.18f, 0.02f);
@@ -2487,6 +2665,134 @@ static int MockUnreadableNetwork(uintptr_t addr, void* buf, size_t size)
         return MockHfRead(addr, buf, size);
     memset(buf, 0, size);
     return 1;
+}
+
+static int CanWriteMockPose(MockUnit* u, uint32_t node)
+{
+    return EcpCanWriteLocalPose((uintptr_t)u, u->ref, (uintptr_t)&u->graph, u->graph.local_poses, node);
+}
+
+static void test_local_pose_write_spans(void)
+{
+    ResetHarnessScene();
+    MockUnit* cam = &g_cam_unit;
+    uintptr_t unit = (uintptr_t)cam, graph = (uintptr_t)&cam->graph, locals = cam->graph.local_poses;
+    TEST_CHECK(EcpUnitGraph(unit) == unit + 0x60 && CanWriteMockPose(cam, 0), "one-node graph has two dirty bits");
+    TEST_CHECK(!CanWriteMockPose(cam, 1) && !CanWriteMockPose(cam, UINT32_MAX) &&
+               !EcpCanWriteLocalPose(unit, g_diver_unit.ref, graph, locals, 0) &&
+               !EcpCanWriteLocalPose(unit, cam->ref, graph + 8, locals, 0) &&
+               !EcpCanWriteLocalPose(unit, cam->ref, graph, locals + 64, 0), "stale owner, graph, buffer or index");
+    cam->graph.node_count = ECP_GRAPH_MAX_NODES + 1u;
+    TEST_CHECK(!CanWriteMockPose(cam, 0), "corrupt graph size fails closed");
+    cam->graph.node_count = 1;
+    cam->graph.local_poses = UINTPTR_MAX - 31;
+    TEST_CHECK(!CanWriteMockPose(cam, 0), "reject a wrapping pose span");
+    cam->graph.local_poses = locals;
+
+    SYSTEM_INFO sys;
+    GetSystemInfo(&sys);
+    size_t page = sys.dwPageSize;
+    uint8_t* pages = VirtualAlloc(NULL, 2 * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    TEST_CHECK(pages, "allocate two private pages");
+    uint8_t* edge = pages + page;
+    memcpy(edge - 32, (void*)locals, 64);
+    memcpy(edge + 64, (void*)locals, 64);
+    DWORD old;
+    TEST_CHECK(VirtualProtect(edge, page, PAGE_READONLY, &old), "protect the second page");
+    for (int i = 0; i < 5; ++i) {
+        InitMockGraph(&cam->graph, 1);
+        cam->graph.local_poses = locals;
+        switch (i) {
+            case 0: cam->graph.local_poses = (uintptr_t)(edge + 64); break;
+            case 1: cam->graph.local_poses = (uintptr_t)(edge - 32); break;
+            case 2: cam->graph.dirty_words = 0; break;
+            case 3: cam->graph.dirty_words = (uintptr_t)edge; break;
+            case 4: cam->graph.dirty_num_bits = 1; break;
+        }
+        TEST_CHECK(!CanWriteMockPose(cam, 0), "reject read-only or split pose, null/read-only words or missing bit 1");
+        EcpStepDetour(NULL);
+        TEST_CHECK(!g_set_pose_calls && !g_invalid_pose_calls && !g_update_unit_calls && !g_rt.applied_frames &&
+                   !g_rt.has_last_written && g_rt.last_bypass == ECP_BYPASS_CAM_POSE_INVALID,
+                   "invalid storage cannot invoke the setter, update the unit or claim a camera write");
+    }
+    InitMockGraph(&cam->graph, 1);
+    cam->graph.local_poses = locals;
+    SetLastError(0xBADCAFEu);
+    cam->graph.dirty_words = UINTPTR_MAX - 4096u;
+    TEST_CHECK(!CanWriteMockPose(cam, 0) && GetLastError() == 0xBADCAFEu, "failed VirtualQuery preserves LastError");
+    cam->graph.dirty_words = (uintptr_t)cam->graph.dirty_storage;
+    TEST_CHECK(CanWriteMockPose(cam, 0) && GetLastError() == 0xBADCAFEu, "successful queries preserve LastError");
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_set_pose_calls == 1 && g_update_unit_calls == 1 && cam->graph.dirty_storage[0] == 3,
+               "camera recovers and marks bits 0 and 1");
+
+    InitMockLambda(0);
+    MockUnit* ship = &g_shuttle_unit;
+    ship->graph.dirty_words = (uintptr_t)(edge - sizeof(uint32_t));
+    TEST_CHECK(CanWriteMockPose(ship, 30) && !CanWriteMockPose(ship, 31) && !CanWriteMockPose(ship, ECP_LAMBDA_STBD),
+               "node 31 needs bit 32 and a writable second word, wings need word 4");
+    LambdaFrame(0, 0, 36, 10);
+    TEST_CHECK(VirtualProtect(edge, page, PAGE_READWRITE, &old) && VirtualProtect(pages, page, PAGE_READONLY, &old),
+               "protect the first word instead");
+    TEST_CHECK(!CanWriteMockPose(ship, ECP_LAMBDA_PORT), "bit zero must also be writable for nonzero nodes");
+    LambdaFrame(0, 0, 36, 10);
+    TEST_CHECK(VirtualProtect(pages, page, PAGE_READWRITE | PAGE_GUARD, &old) &&
+               !CanWriteMockPose(ship, ECP_LAMBDA_STBD), "reject guarded dirty words without touching them");
+    TEST_CHECK(VirtualFree(pages, page, MEM_DECOMMIT) && !CanWriteMockPose(ship, 0), "reject uncommitted words");
+    TEST_CHECK(VirtualFree(pages, 0, MEM_RELEASE), "release test pages");
+    ship->graph.dirty_words = (uintptr_t)ship->graph.dirty_storage;
+    ship->graph.dirty_num_bits = ECP_LAMBDA_NODES;
+    TEST_CHECK(CanWriteMockPose(ship, ECP_LAMBDA_PORT) && !CanWriteMockPose(ship, ECP_LAMBDA_STBD),
+               "bit count must strictly exceed node plus one");
+    LambdaFrame(0, 0, 36, 10);
+    TEST_CHECK(!g_wing_calls && !g_update_unit_calls && !g_invalid_pose_calls, "no partial pair for a short bitset");
+    ship->graph.dirty_num_bits++;
+    LambdaFrame(0, 0, 36, 10);
+    TEST_CHECK(g_wing_calls == 2 && g_update_unit_calls == 1 && ship->graph.dirty_storage[0] == 1 &&
+               ship->graph.dirty_storage[4] == ((1u << 10) | (1u << 11)), "both hinges mark bits 0, 138 and 139");
+}
+
+static void test_pose_write_revalidation(void)
+{
+    InitMockAtte(1, 1);
+    g_weapons[0].graph.dirty_words = 0;
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_set_pose_calls == 1 && !g_weapon_calls && !g_weapon_updates && !g_rt.weapon_count &&
+               !g_invalid_pose_calls, "unwritable weapon cannot claim convergence");
+    InitMockGraph(&g_weapons[0].graph, 25);
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_weapon_calls == 1 && g_weapon_updates == 1 && g_rt.weapon_count, "weapon storage recovered");
+    g_cam_unit.graph.dirty_num_bits = g_weapons[0].graph.dirty_num_bits = 1;
+    InterlockedExchange(&g_userToggledOff, 1);
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_set_pose_calls == 2 && g_weapon_calls == 1 && g_update_unit_calls == 3 && !g_invalid_pose_calls,
+               "camera and weapon restoration both recheck dirty storage");
+
+    g_crash_entity = InitMockLambda(1).entity;
+    g_testPeerQueryCrashingShuttleOverride = MockQueryCrashingShuttle;
+    g_peer_duration = 2;
+    g_peer_elapsed = 1;
+    g_peer_spin = 1;
+    EcpLanding* s = &g_rt.landings[0];
+    MockUnit* ship = &g_shuttle_unit;
+    float base[16];
+    memcpy(base, ship->local_poses[0], sizeof(base));
+    ship->graph.dirty_words = 0;
+    LambdaFrame(0, 0, 32, 100);
+    TEST_CHECK(!g_crash_root_calls && !s->have_base_root_rot && !g_invalid_pose_calls,
+               "rejected crash write owns no rotation");
+    InitMockGraph(&ship->graph, ECP_LAMBDA_NODES);
+    LambdaFrame(0, 0, 30, 100);
+    TEST_CHECK(g_crash_root_calls == 1 && s->have_base_root_rot, "writable root receives the peer pose");
+    g_crash_entity = 0;
+    ship->graph.dirty_words = 0;
+    LambdaFrame(0, 0, 28, 100);
+    TEST_CHECK(!s->crashing_latched && g_crash_root_calls == 1 && !g_invalid_pose_calls,
+               "authoritative withdrawal stops the dive even when restoration is unsafe");
+    InitMockGraph(&ship->graph, ECP_LAMBDA_NODES);
+    LambdaFrame(0, 0, 26, 100);
+    TEST_CHECK(g_crash_root_calls == 2 && !s->have_base_root_rot && !memcmp(base, ship->local_poses[0], sizeof(base)),
+               "restore a still-held root once its storage is writable again");
 }
 
 static void test_sparse_local_slot_zero_network(void)
@@ -2686,7 +2992,7 @@ static void test_atte_child_guards(void)
     g_weapons[5].mount = 198;
     g_weapons[6].graph.link_parent = g_diver_unit.graph.world_poses;
     g_weapons[7].graph.local_poses = 0;
-    g_weapons[8].topology = 0;
+    g_weapons[8].graph.topology = 0;
     g_weapons[9].resource_storage = ECP_RES_HELLDIVER_AVATAR;
     g_weapons[10].local_poses[0][0] = NAN;
     g_weapons[11].local_poses[0][8] = -1;
@@ -3324,6 +3630,8 @@ int main(int argc, char** argv)
     test_lambda_peer_shootdown();
     test_lambda_joiner_and_high_altitude();
     test_lambda_crash_withdrawal();
+    test_lambda_live_descriptor();
+    test_lambda_replication_and_recovery();
     test_lambda_standalone_shootdown();
     test_walker_profiles_atte_atst_and_parked_rejection();
     test_atst_mount_handoff_all_variants();
@@ -3333,6 +3641,8 @@ int main(int argc, char** argv)
     test_coop_teammate_hijack_and_walker_fail_closed();
     test_paused_unoverwritten_pose_drift_guard();
     test_camera_pose_ownership();
+    test_local_pose_write_spans();
+    test_pose_write_revalidation();
     test_health_telemetry_and_hard_watchdog();
     test_walker_mission_soak();
     test_h1_h2_m3_concurrency_and_vtable_guards();

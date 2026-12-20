@@ -72,7 +72,8 @@ def extended_package() -> bytes:
         raise ValueError('Unexpected vanilla SAI package')
     struct.pack_into('<I', data, 8, count + 1)
     # Packages use (type, id), the opposite of the archive directory.
-    return bytes(data) + struct.pack('<QQ', *REPUBLIC[::-1])
+    entries = sorted(entries + [REPUBLIC[::-1]])
+    return bytes(data[:16]) + b''.join(struct.pack('<QQ', *entry) for entry in entries)
 
 
 def build_archive(resources: dict) -> bytes:
@@ -110,9 +111,10 @@ def verify_archive(raw: bytes, resources: dict) -> None:
                 or data != resources[key]):
             raise ValueError(f'Invalid patch_900 directory or payload at row {i}')
         if key == SAI_PACKAGE:
+            entries = list(struct.iter_unpack('<QQ', data[16:]))
             if (length != 768 or struct.unpack_from('<I4xI', data) != (1, 47)
-                    or struct.unpack_from('<QQ', data, 752) != REPUBLIC[::-1]):
-                raise ValueError('Missing Republic bolt in extended SAI package')
+                    or entries != sorted(entries) or entries.count(REPUBLIC[::-1]) != 1):
+                raise ValueError('Invalid ordering or Republic bolt in extended SAI package')
         elif key == REPUBLIC:
             if key != (0xbd55d16f66321399, 0xa8193123526fad64) or length != 4320:
                 raise ValueError('Unexpected Republic particle')
@@ -153,6 +155,7 @@ local function check(id, label, default, min, max, step)
     local spec = assert(specs['heavy_seaf.' .. id], id)
     assert(spec.mod == 'Allied Squad Presence' and spec.mod_id == 'local.heavy-seaf-presence', id)
     assert(spec.label == label and spec.default == default, id)
+    assert(not spec.description:find('SEAF', 1, true), id)
     assert(spec.type == (min and 'slider' or 'toggle'), id)
     assert(spec.min == min and spec.max == max and spec.step == step, id)
 end
@@ -198,7 +201,7 @@ def main() -> int:
     verify_archive(OUT.read_bytes(), resources)
     print(f'PASS patch_900 ({len(raw)} bytes, 3 types/rows), LuaJIT menu (6 rows), '
           f'Republic {REPUBLIC[0]:016x} (20 green stops, Clones materials), '
-          f'SAI {SAI_PACKAGE[0]:016x} (47 entries, 768 bytes), no E-Web override')
+          f'SAI {SAI_PACKAGE[0]:016x} (47 sorted entries, 768 bytes), no E-Web override')
     return 0
 
 
