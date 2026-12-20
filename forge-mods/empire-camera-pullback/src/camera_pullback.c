@@ -665,7 +665,7 @@ HF_MOD_EXPORT int hellforge_ecp_query_base_pose(
     int consume)
 {
     if (raw_pose == NULL || world == 0u || cam_ref == 0u) return 0;
-    if (!g_rt.has_last_written || !EcpPoseMatches12(raw_pose, g_rt.last_written_pose) ||
+    if (!g_rt.has_last_written || !EcpWeaponPoseMatches(raw_pose, g_rt.last_written_pose) ||
         !EcpCameraStillOwned(&g_rt.last_owner, world, cam_ref)) {
         return 0;
     }

@@ -632,6 +632,23 @@ static void TestSceneGraph(void)
     Detour_SceneGraph_TransformBatch(&zero_sg, poses, topo, &batch_worlds[0][0], &zcall);
     assert(zcall.calls == 1u && dirty_words[0] == 0u);
 
+    /* W1-R5-01: Truncated dirty_num_bits (count=32 requires 2 words, dirty_num_bits=32 declares 1 word)
+     * fails closed to identity without writing dirty_words[1] into an adjacent heap object! */
+    SceneGraphBatchCore trunc_dirty_sg = *bsg;
+    trunc_dirty_sg.base.count = 32u;
+    trunc_dirty_sg.dirty_words = dirty_words;
+    trunc_dirty_sg.dirty_num_bits = 32u; /* clear_words = 1 < need_words = 2 */
+    dirty_words[0] = 0u;
+    dirty_words[1] = 0xDEADBEEFu; /* adjacent heap canary */
+    memset(topo, 0, 32u * sizeof(*topo));
+    topo[31] = (SceneEntry){2, UINT16_MAX}; /* would set bit 32 -> dirty_words[1] if not rejected */
+    for (unsigned i = 0; i < 32u; ++i) batch_worlds[i][12] = -55.0f;
+    SceneBatchCall tcall;
+    InitSceneBatchCall(&tcall, &trunc_dirty_sg, poses, topo);
+    Detour_SceneGraph_TransformBatch(&trunc_dirty_sg, poses, topo, &batch_worlds[0][0], &tcall);
+    assert(tcall.calls == 0u && dirty_words[1] == 0xDEADBEEFu);
+    assert(batch_worlds[0][0] == 1.0f && batch_worlds[0][12] == 0.0f && batch_worlds[31][12] == 0.0f && batch_worlds[31][15] == 1.0f);
+
     /* R2-01: Live core->count / core->linked TOCTOU mutation during native batch execution cannot escape snapshot. */
     memset(topo, 0, 152 * sizeof(*topo));
     topo[0] = (SceneEntry){2, 0};

@@ -2675,6 +2675,16 @@ static void test_peer_titanfall_1p_coordination_and_base_pose_handoff(void)
     TEST_NEAR(peeked[11], 1.7f, 1e-4f, "peeked base_pose Z is exact pre-pullback 1.7m");
     TEST_CHECK(g_rt.has_last_written == 1, "peek leaves has_last_written intact for paused 3P frames");
 
+    /* W1-R5-08: Scale-only mutation on raw_pose must be rejected by both peek and consume handoff. */
+    float scaled_raw[16];
+    memcpy(scaled_raw, g_cam_unit.local_poses[0], sizeof(scaled_raw));
+    scaled_raw[13] = 2.0f;
+    TEST_CHECK(hellforge_ecp_peek_base_pose((uintptr_t)g_mock_world, g_cam_unit.ref, scaled_raw, peeked) == 0,
+               "W1-R5-08: hellforge_ecp_peek_base_pose rejects scale-modified camera pose");
+    TEST_CHECK(hellforge_ecp_query_base_pose((uintptr_t)g_mock_world, g_cam_unit.ref, scaled_raw, peeked, 1) == 0 &&
+                   g_rt.has_last_written == 1,
+               "W1-R5-08: hellforge_ecp_query_base_pose consume rejects scale-modified camera pose");
+
     /* Peer Tfh (-20) toggles 3P -> 1P: consumes Ecp base_pose & writes 1P pose (0, +1.5, 2.85). */
     float consumed[16];
     TEST_CHECK(hellforge_ecp_query_base_pose(

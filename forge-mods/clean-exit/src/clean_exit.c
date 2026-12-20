@@ -717,6 +717,7 @@ static void __fastcall Detour_SceneGraph_TransformBatch(void *core, const void *
     uint32_t need_words = count ? ((count >> 5) + 1u) : 0u;
     uint32_t dirty_span_words = clear_words > need_words ? clear_words : need_words;
     int dirty_ok = (local_sg.dirty_num_bits <= SCENE_MAX_DIRTY_BITS) &&
+                   (clear_words >= need_words) &&
                    (dirty_span_words == 0u ||
                     (local_sg.dirty_words != NULL &&
                      IsWritableSpan((uintptr_t)local_sg.dirty_words,
