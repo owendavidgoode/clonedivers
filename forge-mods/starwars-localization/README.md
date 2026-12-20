@@ -17,8 +17,9 @@ cased string. Keep the model out of the tray title so the permit prints it once.
 ## What it does
 
 1. **Forge Credits restoration.** Restores the 14 US English `TEXT` tables (20,306 strings) in
-   memory when HellForge's generated `forge-credits` patch stages last in `9ba626afa44a3aa3`. Every
-   Forge Credits string and `WARBOND LOCKED` (`0xF8AD8A16`) is left to HellForge.
+   memory when HellForge's generated `forge-credits` patch stages last in `9ba626afa44a3aa3`. Pure
+   Forge Credits currency labels and `WARBOND LOCKED` (`0xF8AD8A16`) stay with HellForge, while
+   mixed store prose (`0xA37CF22C`) is localized with `"Forge Credits"` preserved.
 2. **Counterpart citations.** Adds `(Replaces <Vanilla Name>)` or `[Vanilla: <Vanilla Name>]` to
    renamed gear, capes, boosters, vehicles and stratagems. The FRV model codes and names
    are separate strings. Empire uses TX-225 variants and Clones uses TX-130 variants.

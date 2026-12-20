@@ -38,16 +38,17 @@ static const char* g_first_hit_text;
 static float g_stats_elapsed;
 static LONG64 g_last_logged_hits;
 
-/* Always dispatch through HellForge's managed *original slot directly (hellforge_mod.h:1317-1318):
- * HellForge rewrites g_orig_text_slot when another hook joins or leaves the chain. */
-static inline const char* CallOrigText(uint32_t id, void* a, void* b, void* c) {
-    SwEngineTextFn fn = (SwEngineTextFn)(*(void* volatile*)&g_orig_text_slot);
-    return fn != NULL ? fn(id, a, b, c) : "";
-}
+/* Always invoke directly through HellForge's managed *original slot without copying to a local
+ * function-pointer variable (hellforge_mod.h:1317-1318): HellForge rewrites g_orig_text_slot
+ * when another hook joins or leaves the chain. */
+#define SW_CALL_ORIG_TEXT(id, a, b, c) \
+    ((*(SwEngineTextFn volatile*)&g_orig_text_slot) != NULL \
+        ? (*(SwEngineTextFn volatile*)&g_orig_text_slot)((id), (a), (b), (c)) \
+        : "")
 
 static const char* SwTextDetour(uint32_t id, void* a, void* b, void* c) {
     if (InterlockedCompareExchange(&g_hook_state, 0, 0) != 2) {
-        return CallOrigText(id, a, b, c);
+        return SW_CALL_ORIG_TEXT(id, a, b, c);
     }
     const SwLocTable* tbl = (const SwLocTable*)InterlockedCompareExchangePointer(
         (PVOID volatile*)&g_active_table, NULL, NULL);
@@ -63,7 +64,7 @@ static const char* SwTextDetour(uint32_t id, void* a, void* b, void* c) {
         return hit;
     }
     InterlockedIncrement64(&g_misses);
-    return CallOrigText(id, a, b, c);
+    return SW_CALL_ORIG_TEXT(id, a, b, c);
 }
 
 static int ResolveDataDirFromExe(char* out, size_t out_size) {
@@ -318,10 +319,10 @@ HF_MOD_EXPORT int hellforge_mod_unload(const HfApi* api, HfMod* mod, uint32_t re
     /* Disarm detour (-2 blocks SwTextDetour, OnGameThread re-hooks, and racing TryInstallTextHook). */
     LONG prev_state = InterlockedExchange(&g_hook_state, -2);
     MemoryBarrier();
-    uintptr_t target = g_hooked_target;
-    if (prev_state == 2 && target != 0 && api != NULL &&
+    if (prev_state == 2 && api != NULL &&
         api->size >= offsetof(HfApi, unhook) + sizeof(api->unhook) && api->unhook != NULL) {
-        if (api->unhook(mod, target) == 0) {
+        uintptr_t target = g_hooked_target;
+        if (target != 0 && api->unhook(mod, target) == 0) {
             g_hooked_target = 0;
         }
     }

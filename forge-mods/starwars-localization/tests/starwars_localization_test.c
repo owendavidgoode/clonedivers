@@ -217,7 +217,8 @@ static int HasPackLeak(const char* s) {
 
 static int HasFactionLeak(const char* s) {
     static const char* const terms[] = {
-        "hell-diver", "hell diver", "super-earth", "superearth", "super of earth",
+        "hell-diver", "hell diver", "helldrop", "hell-drop", "hell drop",
+        "super-earth", "superearth", "super of earth",
         "seaf", "s.e.a.f", "s-e-a-f", "s e a f",
         "ministry", "ministries", "dss", "d.s.s", "democracy", "democratic", "democratization",
         "democratize", "undemocratic", "liberty", "freedom", "coretta", "kelly", "federation",
@@ -603,8 +604,9 @@ static void TestCuratedTablesInvariants(void) {
           !HasFactionLeak("Flag (Replaces Super Earth Flag)"), "faction and counterpart controls");
     CHECK(HasFactionLeak("Democracy Officer") && HasFactionLeak("Coretta Kelly") &&
           HasFactionLeak("Orbiting DSS") && HasFactionLeak("S.E.A.F.") && HasFactionLeak("SEAFS") &&
-          HasFactionLeak("Pelican-1") && HasFactionLeak("Eagle Fighter") && HasFactionLeak("Ministry of Truth"),
-          "stock speakers, stations and agencies detected");
+          HasFactionLeak("Pelican-1") && HasFactionLeak("Eagle Fighter") && HasFactionLeak("Ministry of Truth") &&
+          HasFactionLeak("Helldrop into victory"),
+          "stock speakers, stations, Helldrop and agencies detected");
     CHECK(HasFactionLeak("citizen of Super of Earth.") &&
           HasFactionLeak("Upload the gathered footage to SE") &&
           HasFactionLeak("\nUpload the gathered footage to SE\n") &&
@@ -1291,6 +1293,76 @@ static void TestSparseForgeCreditsPilotCaptions(const char* fixture_dir) {
     DeleteFileA(p38);
     DeleteFileA(p69);
 
+    /* Malformed TEXT blob offset (< table_end) and archive directory overlap (< dir_off + dir_bytes) must fail closed. */
+    {
+        uint8_t bad_blob[32] = {0};
+        uint32_t one = 1u, lang = SW_LOC_US_LANG_ID, key1 = 100u, bad_off = 16u; /* table_end == 24, bad_off == 16 < 24 */
+        memcpy(bad_blob + 8, &one, 4);
+        memcpy(bad_blob + 12, &lang, 4);
+        memcpy(bad_blob + 16, &key1, 4);
+        memcpy(bad_blob + 20, &bad_off, 4);
+        SwRawTextView bad_view = {0};
+        CHECK(SwLocParseBlobIntoView(SW_LOC_US_TEXT_NAME, bad_blob, sizeof bad_blob, &bad_view) == -1,
+              "reject TEXT string offset inside header/key/offset directory (< table_end)");
+
+        uint8_t bad_arch[216] = {0};
+        uint32_t magic = SW_LOC_ARCHIVE_MAGIC, sz24 = 24u;
+        uint64_t nh = SW_LOC_US_TEXT_NAME, th = SW_LOC_TEXT_TYPE, overlap_off = 120ULL; /* dir_end == 184, 120 < 184 */
+        memcpy(bad_arch + 0, &magic, 4);
+        memcpy(bad_arch + 4, &one, 4);
+        memcpy(bad_arch + 8, &one, 4);
+        memcpy(bad_arch + 104, &nh, 8);
+        memcpy(bad_arch + 112, &th, 8);
+        memcpy(bad_arch + 120, &overlap_off, 8);
+        memcpy(bad_arch + 160, &sz24, 4);
+        FILE* bfp = fopen(p38, "wb");
+        CHECK(bfp != NULL && fwrite(bad_arch, 1, sizeof bad_arch, bfp) == sizeof bad_arch, "write metadata-overlap archive");
+        if (bfp) fclose(bfp);
+        SwRawTextSet bad_set = {0};
+        CHECK(SwLocReadNamedTextFromPatch(p38, SW_LOC_US_TEXT_NAME, &bad_view) == -1 &&
+              SwLocReadAllUsTextsFromPatch(p38, &bad_set) == -1,
+              "reject TEXT MAIN offset overlapping archive directory (< dir_off + dir_bytes)");
+        DeleteFileA(p38);
+    }
+
+    /* Intermediate subtitle overlay (patch_68) beneath sparse UI-only patch_69 must both shield Forge Credits
+     * subtitles AND restore pack-only localized subtitles (e.g. 625181211) in BOTH Clones and Empire modes. */
+    for (int is_empire = 0; is_empire < 2; ++is_empire) {
+        const KvPair mode_main[] = {
+            { SW_LOC_MODE_PROBE_ID, is_empire ? "Imperial Artillery: Explosive" : "Republic Artillery: Explosive" }
+        };
+        const KvPair mode_sub[] = {
+            { 625181211u, is_empire ? "{0.00->1.83}Imperial Army backup en route to your position."
+                                    : "{0.00->1.83}Grand Army backup en route to your position." },
+            { 0x90C53166u, "{0.00->1.50}Pack subtitle before curated" }
+        };
+        const SyntheticTableSpec mode_pack_specs[2] = {
+            { SW_LOC_US_TEXT_NAME, SW_LOC_US_LANG_ID, mode_main, 1u },
+            { sub_nh, SW_LOC_US_LANG_ID, mode_sub, 2u }
+        };
+        const KvPair mid_fc_sub[] = {
+            { 625181211u, "{0.00->1.83}SEAF backup en route to your position." },
+            { 0x90C53166u, "FORGE CREDIT notice" }
+        };
+        const SyntheticTableSpec mid_fc_spec = { sub_nh, SW_LOC_US_LANG_ID, mid_fc_sub, 2u };
+        CHECK(!WriteSyntheticMultiTextPatch(p38, mode_pack_specs, 2u) &&
+              !WriteSyntheticMultiTextPatch(p68, &mid_fc_spec, 1u) &&
+              !WriteSyntheticTextPatch(p69, sparse_fc_pairs, 3u, 1),
+              "write synthetic intermediate subtitle overlay stack");
+        CHECK(SwLocLoadFromDataDir(sparse_dir, &tbl, &rep) == 0 && rep.status == SW_LOC_DIFF_LOADED &&
+              rep.mode == (is_empire ? SW_LOC_MODE_EMPIRE : SW_LOC_MODE_CLONES),
+              "intermediate subtitle overlay loads in both modes");
+        const char* restored_sub = SwLocLookup(&tbl, 625181211u);
+        CHECK(restored_sub != NULL && !HasFactionLeak(restored_sub) &&
+              strstr(restored_sub, is_empire ? "Imperial Army backup" : "Grand Army backup") != NULL &&
+              !SwLocLookup(&tbl, 0x90C53166u),
+              "pack-only localized subtitle 625181211 restored beneath intermediate patch_68 while FORGE CREDIT notice stays shielded");
+        SwLocFreeTable(&tbl);
+        DeleteFileA(p69);
+        DeleteFileA(p68);
+        DeleteFileA(p38);
+    }
+
     const char* clones_text = getenv("SW_LOC_CLONES_TEXT");
     if (clones_text && *clones_text) {
         const char* slash = strrchr(clones_text, '\\');
@@ -1495,6 +1567,7 @@ static void TestForgeCreditsMixedOverlay(const char* fixture_dir) {
                 CHECK(CopyFileA(pack_envs[m], p_base_pack, FALSE) && CopyFileA(fc_real, p_top_fc, FALSE),
                       "stage real pack and real 3-table patch_69");
                 int have_picker = 0;
+                SwRawTextSet pack_set = {0}, picker_set = {0};
                 if (m == 0) {
                     const char* sl = strrchr(pack_envs[0], '\\');
                     if (!sl) sl = strrchr(pack_envs[0], '/');
@@ -1507,8 +1580,17 @@ static void TestForgeCreditsMixedOverlay(const char* fixture_dir) {
                 } else {
                     const char* picker_env = getenv("SW_LOC_EMPIRE_PICKER_TEXT");
                     if (picker_env && *picker_env) {
-                        CHECK(CopyFileA(picker_env, p_picker, FALSE), "stage Empire picker patch_1063");
-                        have_picker = 1;
+                        int copied_picker = CopyFileA(picker_env, p_picker, FALSE);
+                        CHECK(copied_picker, "stage Empire picker patch_1063");
+                        if (copied_picker) {
+                            int prc = SwLocReadAllUsTextsFromPatch(p_picker, &picker_set);
+                            int valid_picker = prc == 1 && picker_set.count == 1u &&
+                                               picker_set.views[0].name_hash == SW_LOC_US_TEXT_NAME &&
+                                               picker_set.views[0].count == 3246u &&
+                                               SwLocDetectModeFromViews(picker_set.views, 1u) == SW_LOC_MODE_EMPIRE;
+                            CHECK(valid_picker, "read Empire picker table for real patch_69 effective projection");
+                            have_picker = valid_picker;
+                        }
                     }
                 }
 
@@ -1518,13 +1600,8 @@ static void TestForgeCreditsMixedOverlay(const char* fixture_dir) {
                       rep.mode == (m ? SW_LOC_MODE_EMPIRE : SW_LOC_MODE_CLONES) && rep.base_string_count == 7130u,
                       "SwLocLoadFromDataDir succeeds under real 7,130-string 3-table patch_69");
 
-                SwRawTextSet pack_set = {0}, picker_set = {0};
                 CHECK(SwLocReadAllUsTextsFromPatch(p_base_pack, &pack_set) == 1 && pack_set.count == 14u,
                       "read all 14 pack tables for real patch_69 effective projection");
-                if (have_picker) {
-                    CHECK(SwLocReadAllUsTextsFromPatch(p_picker, &picker_set) == 1 && picker_set.count == 1u,
-                          "read Empire picker table for real patch_69 effective projection");
-                }
 
                 uint32_t eff_leaks = 0, eff_doubled = 0, fc_retained = 0;
                 for (uint32_t t = 0; t < pack_set.count; ++t) {

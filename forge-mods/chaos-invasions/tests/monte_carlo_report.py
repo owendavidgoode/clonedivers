@@ -749,6 +749,23 @@ def make_report(args: argparse.Namespace) -> Json:
         require(all(before[k]["episodes"] == cells[k]["episodes"] for k in cells if k[4] == 10),
                 "D10 changed in matched control")
         result["paired_control"]["D10_all_episode_fields_unchanged"] = True
+    def timing_verdict(g15: Json, g20: Json) -> str:
+        t15 = sum(int(v) for v in g15["over90"].values())
+        t20 = sum(int(v) for v in g20["over90"].values())
+        if t15 < t20:
+            return "The 15 s first approach reduced 90 s gaps on solo Bug worlds."
+        if t15 == t20:
+            return "The 15 s and 20 s first approaches matched on 90 s gaps on solo Bug worlds."
+        return "The 15 s first approach increased 90 s gaps on solo Bug worlds."
+
+    require("reduced" in timing_verdict({"over90": {"Bots": 1, "Squids": 0, "Bugs": 0}},
+                                        {"over90": {"Bots": 2, "Squids": 0, "Bugs": 0}}) and
+            "matched" in timing_verdict({"over90": {"Bots": 1, "Squids": 1, "Bugs": 0}},
+                                        {"over90": {"Bots": 0, "Squids": 2, "Bugs": 0}}) and
+            "increased" in timing_verdict({"over90": {"Bots": 3, "Squids": 0, "Bugs": 0}},
+                                          {"over90": {"Bots": 1, "Squids": 1, "Bugs": 0}}),
+            "Timing verdict scalar comparison self-check failed")
+
     if args.timing:
         primary_seeds = {r["seed"] for c in cells.values() for r in c["episodes"]}
         study = {}
@@ -762,13 +779,7 @@ def make_report(args: argparse.Namespace) -> Json:
                                               native_bug_solo_runs=m["runs"], over90=m["over90"],
                                               over120=m["over120"], longest=m["longest_faction_drought_s"],
                                               mean_longest_gap_s=m["carrier"]["mean_longest_gap_s"])
-        g15, g20 = study["first_gap_15s"], study["first_gap_20s"]
-        if g15["over90"] < g20["over90"]:
-            verdict = "The 15 s first approach reduced 90 s gaps on solo Bug worlds."
-        elif g15["over90"] == g20["over90"]:
-            verdict = "The 15 s and 20 s first approaches matched on 90 s gaps on solo Bug worlds."
-        else:
-            verdict = "The 15 s first approach increased 90 s gaps on solo Bug worlds."
+        verdict = timing_verdict(study["first_gap_15s"], study["first_gap_20s"])
         result["timing_holdout"] = dict(
             basis="Disjoint seeds 251001..298090 and 361001..408010. Excluded from total. "
                   f"{verdict} Longer droughts remain possible and differences can vary by threshold.",

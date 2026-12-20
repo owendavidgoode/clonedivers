@@ -506,19 +506,21 @@ static int offer(int f,int n,int route,const float* anchor,const Census* v){
             int global=w.stats.last_hull[1-f];
             if(global<last)global=last;
             int waiting=ChaosCarrierWaiting(w.t,last?last:-1000,global?global:-1000);
-            if(waiting && !held && !small){
+            if(waiting && !held){
                 int alternate=f==w.c.native && (biome ? w.facility : !w.c.sparse);
                 for(int i=0;i<SHIPS;i++){
                     ChaosActiveDropZone *z=g_drop_zones+i;
                     if(z->id && z->faction==f && w.t+.35<z->touchdown_age)alternate=1;
                 }
                 if(!alternate){
-                    ++w.stats.probe_holds;
+                    if(!small)++w.stats.probe_holds;
                     ChaosScheduleWaveRetry(&clock_state,route==TIMER,f);
                     return 0;
                 }
-                ++w.stats.spaced;
-                cooling=1;
+                if(!small){
+                    ++w.stats.spaced;
+                    cooling=1;
+                }
             }
         }
         if(!small && !held){
@@ -1142,7 +1144,15 @@ int main(int argc,char** argv){
         CHECK(!offer(0,8,TIMER,tp,&cv) && w.stats.probe_holds==1 && clock_state.next==402);
         clock_state.next=412;
         CHECK(!offer(0,8,RELIEF,tp,&cv) && w.stats.probe_holds==2 && clock_state.next==412);
-        puts("PASS deferred TIMER carrier probe clamps retry to 2 s");
+        g_last_faction_diegetic_age[0]=395; /* non-dry: min_ship_batch == 6, so 3-seat offer is small */
+        clock_state.next=412;
+        CHECK(!offer(0,3,TIMER,tp,&cv) && clock_state.next==402 &&
+              w.stats.demands==w.stats.probe_holds+w.stats.hull_attempts);
+        w.stats.last_hull[0]=300; /* unstaggered 3-seat TIMER offer retains ordinary cooldown */
+        clock_state.next=412;
+        CHECK(!offer(0,3,TIMER,tp,&cv) && clock_state.next==412 &&
+              w.stats.demands==w.stats.probe_holds+w.stats.hull_attempts);
+        puts("PASS deferred TIMER carrier probe (8-seat and 3-seat) clamps retry to 2 s");
         return 0;
     }
     if(argc==2 && !strcmp(argv[1],"--combat-floor")){combat_benchmark(1,16,900);return 0;}

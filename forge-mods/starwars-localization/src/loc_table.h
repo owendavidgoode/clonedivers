@@ -164,7 +164,7 @@ static inline int SwLocParseBlobIntoView(uint64_t name_hash, uint8_t* blob, uint
     for (uint32_t i = 0; i < count; i++) {
         if (i > 0 && keys[i] < keys[i - 1]) sorted = 0;
         uint32_t off = offsets[i];
-        if (off >= main_size) return -1;
+        if ((uint64_t)off < table_end || off >= main_size) return -1;
         const uint8_t* nul = (const uint8_t*)memchr(blob + off, 0, main_size - off);
         if (nul == NULL) return -1;
     }
@@ -234,8 +234,9 @@ static inline int SwLocReadNamedTextFromPatch(const char* patch_path, uint64_t t
         return 0;
     }
 
+    uint64_t data_min = dir_off + dir_bytes;
     if (main_size < 16u || main_size > SW_LOC_MAX_TEXT_BYTES ||
-        main_off > file_size || (uint64_t)main_size > file_size - main_off) {
+        main_off < data_min || main_off > file_size || (uint64_t)main_size > file_size - main_off) {
         fclose(fp);
         return -1;
     }
@@ -328,11 +329,12 @@ static inline int SwLocReadAllUsTextsFromPatch(const char* patch_path, SwRawText
     SwRawTextView* views = (SwRawTextView*)calloc(SW_LOC_MAX_US_TABLES, sizeof(SwRawTextView));
     if (views == NULL) { free(locs); fclose(fp); return -1; }
 
+    uint64_t data_min = dir_off + dir_bytes;
     uint32_t kept = 0;
     for (uint32_t i = 0; i < n_locs; i++) {
         uint64_t m_off = locs[i].main_off;
         uint32_t m_sz = locs[i].main_size;
-        if (m_sz < 16u || m_sz > SW_LOC_MAX_TEXT_BYTES || m_off > file_size || (uint64_t)m_sz > file_size - m_off) {
+        if (m_sz < 16u || m_sz > SW_LOC_MAX_TEXT_BYTES || m_off < data_min || m_off > file_size || (uint64_t)m_sz > file_size - m_off) {
             for (uint32_t k = 0; k < kept; k++) SwLocFreeView(&views[k]);
             free(views);
             free(locs);
@@ -972,9 +974,10 @@ static inline int SwLocLoadFromDataDir(const char* data_dir, SwLocTable* out, Sw
     }
 
     /* Topmost US TEXT patch is ForgeCredits. For each US TEXT resource in base_set, find highest non-ForgeCredits
-     * patch beneath it carrying the same name_hash so all 14 US TEXT tables are restored seamlessly! */
-    SwRawTextView* matched_packs = (SwRawTextView*)calloc(base_set.count, sizeof(SwRawTextView));
-    SwRawTextView* matched_bases = (SwRawTextView*)calloc(base_set.count, sizeof(SwRawTextView));
+     * patch beneath it carrying the same name_hash so all 14 US TEXT tables are restored seamlessly!
+     * Allocate +1 slot in case an intermediate ForgeCredits subtitle layer sits beneath a sparse UI-only top patch. */
+    SwRawTextView* matched_packs = (SwRawTextView*)calloc((size_t)base_set.count + 1u, sizeof(SwRawTextView));
+    SwRawTextView* matched_bases = (SwRawTextView*)calloc((size_t)base_set.count + 1u, sizeof(SwRawTextView));
     if (matched_packs == NULL || matched_bases == NULL) {
         free(matched_packs);
         free(matched_bases);
@@ -1094,6 +1097,17 @@ static inline int SwLocLoadFromDataDir(const char* data_dir, SwLocTable* out, Sw
     for (uint32_t b = 0; b < base_set.count; ++b) protected_bases[b] = base_set.views[b];
     if (have_top_fc_sub) {
         protected_bases[protected_base_count++] = top_fc_sub;
+        if (build_rc == 0 && have_extra_sub) {
+            /* Stingray serves intermediate top_fc_sub over extra_sub when sparse base_set omits sub_nh.
+             * Include (extra_sub, top_fc_sub) in the multi-diff so pack-only localized subtitles are
+             * restored too; transfer single cleanup ownership of extra_sub to matched_packs[]. */
+            matched_packs[matched_pairs] = extra_sub;
+            matched_bases[matched_pairs] = top_fc_sub;
+            matched_pairs++;
+            report->pack_string_count += extra_sub.count;
+            has_sub_pack = 1;
+            have_extra_sub = 0;
+        }
     }
 
     if (build_rc == 0) {
