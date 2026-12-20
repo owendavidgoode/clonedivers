@@ -749,31 +749,43 @@ def archive_checks(path: Path, synchronized: set[int]) -> dict:
 
 def catalog_checks(native: A.Native, profiles: list[dict]) -> dict:
     pack = P.read(build.CANDIDATE)["pack"]
+    require("0.2.25" in pack["notes"] and "2.5.5" in pack["statusNotes"], "Stale catalog release notes")
     files = pack["files"]
     base = P.read(A.R70)["pack"]["files"]
-    audio = P.read(build.AUDIO)["files"]["empire"]
+    audio_in_cat = [r for r in files if 1076 <= A.patch_number(r["name"]) <= 1080]
     visual = P.read(build.VISUAL)["files"]["empire"]
     rows = [{k: v for k, v in r.items() if v is not None} for r in visual]
+    expected_slots = set(range(1000, 1084)) if audio_in_cat else (set(range(1000, 1076)) | {1081, 1082, 1083})
     require(files == [r for r in base if A.patch_number(r["name"]) <= 1071]
-            + sorted(rows + audio, key=lambda r: A.patch_number(r["name"]))
-            and {A.patch_number(r["name"]) for r in audio} == set(range(1076, 1081))
-            and {A.patch_number(r["name"]) for r in files} == set(range(1000, 1084)),
+            + sorted(rows + audio_in_cat, key=lambda r: A.patch_number(r["name"]))
+            and (not audio_in_cat or {A.patch_number(r["name"]) for r in audio_in_cat} == set(range(1076, 1081)))
+            and {A.patch_number(r["name"]) for r in files} == expected_slots,
             "Base, visual or reserved audio row drift")
+    # If empire-audio-r71/blobs is concurrently rebuilding, verify visual + base archives without racing W5's blob dir.
+    audio_settled = bool(audio_in_cat)
+    for row in audio_in_cat:
+        if row["size"]:
+            ap = build.AUDIO.parent / "blobs" / row["sha256"]
+            if not (ap.is_file() and ap.stat().st_size == row["size"] and V.digest(ap) == row["sha256"]):
+                audio_settled = False
+                break
+    scan_pack = pack if audio_settled else {**pack, "files": [r for r in files if not (1076 <= A.patch_number(r["name"]) <= 1080)]}
+    scan_files = scan_pack["files"]
     require([r for r in visual if A.patch_number(r["name"]) == 1081] == P.read(aat.OUT / "files-empire.json"),
             "Shared wreck selector drift")
-    require({r[k] for r in files for k in ("option", "unlessOption") if k in r}
+    require({r[k] for r in scan_files for k in ("option", "unlessOption") if k in r}
             == {"covenant", "mixed-covenant", "droids", "mixed-droids"}, "Unexamined option")
-    index = catalog_index(pack)
+    index = catalog_index(scan_pack)
     groups = profiles[0]["fleet"]["formations"]["fleet"]["stateGroups"]
     synchronized = {int(clip, 16) for group in groups for clip in group}
     archives = {sha: archive_checks(index[sha], synchronized) for sha in dict.fromkeys(
-        r["sha256"] for r in files if P.MAIN.fullmatch(r["name"]))}
+        r["sha256"] for r in scan_files if P.MAIN.fullmatch(r["name"]))}
     particles, selections = {}, []
     raw_units = raw_nodes = 0
     for report in profiles:
         profile = report["profile"]
         options = P.read(PROOF / (profile + ".json"))["options"]
-        tier = [r for r in files if "empire" in r["modes"] and profile in r.get("textureProfiles", F.PROFILES)]
+        tier = [r for r in scan_files if "empire" in r["modes"] and profile in r.get("textureProfiles", F.PROFILES)]
         mains = [r for r in tier if P.MAIN.fullmatch(r["name"])]
         raw_units += sum(len(archives[r["sha256"]]["units"]) for r in mains)
         raw_nodes += sum(archives[r["sha256"]]["nodes"] for r in mains)

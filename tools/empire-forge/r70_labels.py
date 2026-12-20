@@ -1,6 +1,7 @@
 """Build and validate the always-on r71 US Armory bank from the r70 winner."""
 from __future__ import annotations
 
+from pathlib import Path
 import importlib
 import re
 import struct
@@ -27,42 +28,52 @@ CHANGES = {
                  "A wide visor, white armor and a black flightsuit for speeder patrols. "
                  "Twin pouches sit over a quilted cummerbund."),
     "16e1b9d3": ("Imperial Biker Scout",
-                 "White Scout Trooper armor over a black flightsuit, paired with a dark-visored Biker Scout helmet "
-                 "and field radio."),
+                 "Biker Scout reconnaissance armor and amber-visored flight helmet for Imperial patrol teams."),
     "d2c578e1": ("KX-Series Security Droid",
-                 "An Imperial security droid chassis with reinforced joints and twin forward photoreceptors."),
+                 "An Imperial KX-series security droid chassis with reinforced joints and forward photoreceptors."),
     "fde8f657": ("Imperial Shadow Guard",
-                 "Obsidian-lacquered armor, dark ceremonial robes, and a visored cowl helm worn by the Emperor's "
-                 "Shadow Guard."),
+                 "Black-armored robes and dark-visored ceremonial helm of the Emperor's elite Shadow Guard."),
     "677bee02": (None, "A white Imperial Security Bureau cuirass with a rank plaque and a black field helmet."),
-    "5f075dc5": (None, "A high collar and a waxed rain cape protect a sapper's armor on long marches."),
+    "5f075dc5": (None, "A high collar and a waxed rain cape protect a Mimban sapper on long marches."),
 }
 
-# The curated header may still be at r70 even when the input bank is r69.
-# Report these four superseded strings to the localization owner. A different
-# runtime override still indicates an unexpected conflict.
+# The curated header may still be at r70 (0.2.24) before W2 (0.2.25) merges.
+# Accept these five superseded r70 strings while rejecting any unexpected override.
 PREVIOUS_OVERRIDES = {
     0xaac8a758: "Amber optics and a vented Scout respirator for Imperial drop teams. (Replaces A-9 Helljumper)",
     0x5e5c841d: "An Imperial security chassis with reinforced joints and a pair of forward-facing photoreceptors. "
                 "(Replaces RE-824 Bearer of the Standard)",
     0x6e80edd5: "KX-SERIES SECURITY DROID",
     0xeca42a1f: "KX-Series Security Droid",
+    0x90041851: "A high collar and a waxed rain cape protect a sapper's armor on long marches. "
+                "(Replaces CPG-48 SAPPER)",
 }
 
 
-def updates(pack: A.Archive, kits: dict) -> dict:
+def empire_headers(overrides: Path) -> str:
+    """Read Empire runtime localization headers without scanning kSwClonesCuratedOverrides."""
+    chunks = []
+    for path in sorted(overrides.glob("*.h")):
+        text = path.read_text("utf-8")
+        if "kSwClonesCuratedOverrides" in text:
+            text = text.split("kSwClonesCuratedOverrides", 1)[0]
+        chunks.append(text)
+    return "\n".join(chunks)
+
+
+def updates(pack: A.Archive, kits: dict, overrides: Path | None = None) -> dict:
     ref = pack[BANK]
     require(ref.path.name.endswith(".patch_1063"), "Check effective TEXT owner")
     source = V.cpu(ref)
     bank = parse_strings(source)[0]
-    overrides = (A.TOOLS.parent / "forge-mods/starwars-localization/src")
-    headers = "\n".join(path.read_text("utf-8") for path in sorted(overrides.glob("*.h")))
+    headers = empire_headers(overrides or (A.TOOLS.parent / "forge-mods/starwars-localization/src"))
     frozen = protected(kits)
     pairs = []
     entries = {}
     for kit, (name, description) in CHANGES.items():
         row = kits[kit]
-        field_ids = [("description_key", description + " (Replaces " + row["name"] + ")")]
+        replaced = "CPG-48 Sapper" if kit == "5f075dc5" else row["name"]
+        field_ids = [("description_key", description + " (Replaces " + replaced + ")")]
         standalone = kit == "6478678e"
         if name:
             field_ids.append(("name_upper", name.upper()))

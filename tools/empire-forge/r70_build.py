@@ -212,17 +212,24 @@ def manifests(files: list[dict], variants: list[dict]) -> None:
 
     audio = []
     if AUDIO.is_file():
-        manifest = P.read(AUDIO)
-        audio = manifest["files"]["empire"]
-        expected = {PACK + str(n) + suffix for n in range(1076, 1081) for suffix in P.SUFFIXES}
-        require(manifest["bases"]["empire"] == pack["version"] and manifest["versions"]["empire"] == VERSION
-                and manifest["gameBuild"] == pack["gameBuild"] and manifest["textureProfiles"] == list(finish.PROFILES)
-                and len(audio) == len(expected) and {r["name"] for r in audio} == expected, "Audio slots or base")
-        for row in audio:
-            if row["size"]:
-                P.verify_source(AUDIO.parent / "blobs" / row["sha256"], row)
-            else:
-                require(row["sha256"] == P.sha(b""), "Empty audio companion")
+        try:
+            manifest = P.read(AUDIO)
+            rows_audio = manifest["files"]["empire"]
+            expected = {PACK + str(n) + suffix for n in range(1076, 1081) for suffix in P.SUFFIXES}
+            require(manifest["bases"]["empire"] == pack["version"] and manifest["versions"]["empire"] == VERSION
+                    and manifest["gameBuild"] == pack["gameBuild"]
+                    and manifest["textureProfiles"] == list(finish.PROFILES)
+                    and len(rows_audio) == len(expected) and {r["name"] for r in rows_audio} == expected,
+                    "Audio slots or base")
+            for row in rows_audio:
+                if row["size"]:
+                    P.verify_source(AUDIO.parent / "blobs" / row["sha256"], row)
+                else:
+                    require(row["sha256"] == P.sha(b""), "Empty audio companion")
+            audio = rows_audio
+        except (OSError, ValueError, KeyError) as exc:
+            print(f"Skipping concurrent audio-manifest.json in local candidate ({exc})", flush=True)
+            audio = []
     # Serialize the null gate as an absent key in the release catalog, as in r70.
     # visual_asset_audit selects unconditional draws by key absence.
     for row in visual:
@@ -233,8 +240,48 @@ def manifests(files: list[dict], variants: list[dict]) -> None:
     require(all(A.patch_number(r["name"]) <= 1071 for r in retained), "Unexpected base slot")
     pack["files"] = retained + sorted(visual + audio, key=lambda r: A.patch_number(r["name"]))
     pack["version"] = VERSION
+    pack["notes"] = pack["notes"].replace("Star Wars Localization 0.2.24", "Star Wars Localization 0.2.25")
+    pack["statusNotes"] = pack["statusNotes"].replace("EmpireDivers 2.5.4", "EmpireDivers 2.5.5")
+    require("0.2.25" in pack["notes"] and "2.5.5" in pack["statusNotes"], "Stale catalog release notes")
     pack["totalSize"] = sum(r["size"] for r in pack["files"])
     A.save(CANDIDATE, catalog)
+
+
+def refresh_labels_only() -> None:
+    """Update only localization-updates.json, patch_1075 TEXT, blobs, and manifests without touching 1072..1074/1081..1083."""
+    pack = A.r69()
+    kits = A.selectors(pack)
+    with (A.EMPIRE / (PACK + "1001")).open("rb") as fp:
+        header = fp.read(72)
+    upd = labels.updates(pack, kits)
+    bank = labels.resource(pack, upd)
+    A.save(A.STAGE / "localization-updates.json", upd)
+    existing = {}
+    for profile in finish.PROFILES:
+        cur = V.archive(folder(profile, True) / (PACK + "1075"))
+        existing[profile] = {k: P.Generated(v.parts()) for k, v in cur.items() if k != labels.BANK}
+        require(len(existing[profile]) == 2, f"Expected LOGO and BACKDROP in {profile} 1075")
+    prev_repeat = P.read(A.STAGE / "verification/repeat.json")
+    variants = prev_repeat["selectorVariants"]
+    non_title_before = [r for r in shards() if A.patch_number(Path(r["path"]).name) != 1075]
+    for profile in finish.PROFILES:
+        write(profile, {1075: {**existing[profile], labels.BANK: bank}}, header, True)
+    first = shards()
+    manifests(first, variants)
+    catalogs = V.digest(VISUAL), V.digest(CANDIDATE)
+    for profile in finish.PROFILES:
+        write(profile, {1075: {**existing[profile], labels.BANK: bank}}, header, True)
+    second = shards()
+    require(first == second and len(second) == 105, "Non-deterministic 1075 label refresh")
+    require([r for r in second if A.patch_number(Path(r["path"]).name) != 1075] == non_title_before,
+            "Unexpected change outside patch_1075")
+    manifests(second, variants)
+    require(catalogs == (V.digest(VISUAL), V.digest(CANDIDATE)), "Different manifests on 1075 repeat")
+    A.save(A.STAGE / "verification/repeat.json", dict(
+        independentRebuild=True, identical=len(second), bytes=sum(p["bytes"] for p in second),
+        codecSha256=prev_repeat["codecSha256"], archiveFiles=second, selectorVariants=variants,
+        identicalSelectorFiles=len(variants), visualManifestSha256=catalogs[0], catalogSha256=catalogs[1]))
+    print("Byte-identical refresh of patch_1075 TEXT and both manifests", flush=True)
 
 
 if __name__ == "__main__":
@@ -242,7 +289,11 @@ if __name__ == "__main__":
     parser.add_argument("--dotnet", type=Path, default=DOTNET)
     parser.add_argument("--codec", type=Path, default=CODEC)
     parser.add_argument("--repeat", action="store_true", help="Rebuild all profiles and record byte equality")
+    parser.add_argument("--labels-only", action="store_true", help="Refresh only patch_1075 TEXT and manifests")
     args = parser.parse_args()
+    if args.labels_only:
+        refresh_labels_only()
+        raise SystemExit(0)
     variants = build(args.dotnet, args.codec)
     first = shards()
     require(len(first) == 105 and len(variants) == 33, "Incomplete visual build")

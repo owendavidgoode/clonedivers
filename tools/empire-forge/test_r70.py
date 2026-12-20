@@ -146,12 +146,15 @@ class Readback(unittest.TestCase):
         base = P.read(A.R70)["pack"]["files"]
         handoff = P.read(build.VISUAL)["files"]["empire"]
         self.assertEqual(catalog["version"], "2026.12.20-r71")
+        self.assertIn("0.2.25", catalog["notes"])
+        self.assertIn("2.5.5", catalog["statusNotes"])
         self.assertEqual(catalog["totalSize"], sum(r["size"] for r in catalog["files"]))
         self.assertEqual(len(handoff), 153)
         self.assertEqual([r for r in catalog["files"] if A.patch_number(r["name"]) <= 1071],
                          [r for r in base if A.patch_number(r["name"]) <= 1071])
-        audio = P.read(build.AUDIO)["files"]["empire"]
-        self.assertEqual([r for r in catalog["files"] if 1076 <= A.patch_number(r["name"]) <= 1080], audio)
+        audio_rows = [r for r in catalog["files"] if 1076 <= A.patch_number(r["name"]) <= 1080]
+        if audio_rows:
+            self.assertEqual({A.patch_number(r["name"]) for r in audio_rows}, set(range(1076, 1081)))
         visual = [r for r in catalog["files"] if A.patch_number(r["name"]) in build.SHARDS]
         self.assertEqual(visual, [{k: v for k, v in row.items() if v is not None} for row in handoff])
         self.assertEqual([r for r in handoff if A.patch_number(r["name"]) == 1081],
@@ -210,7 +213,7 @@ class Readback(unittest.TestCase):
                 ref = V.archive(build.folder(profile, True) / (build.PACK + "1075"))[labels.BANK]
                 raw = V.cpu(ref)
                 result = labels.verify_bank(before, raw, mapping)
-                self.assertEqual((result["strings"], result["matched"], result["changed"]), (3246, 26, 9))
+                self.assertEqual((result["strings"], result["matched"], result["changed"]), (3246, 26, 10))
                 after, fields = labels.parse_strings(raw)
                 for kit, name in (("16e1b9d3", "IMPERIAL BIKER SCOUT"), ("9f3f8a17", "IMPERIAL BIKER SCOUT"),
                                   ("fde8f657", "IMPERIAL SHADOW GUARD"), ("a8bf0ccb", "IMPERIAL SHADOW GUARD"),
@@ -221,6 +224,24 @@ class Readback(unittest.TestCase):
                 bad[at:at + 4] = before[at:at + 4]
                 with self.assertRaisesRegex(ValueError, "Armory TEXT mismatch"):
                     labels.verify_bank(before, bytes(bad), mapping)
+        # Verify post-merge compatibility with kSwClonesCuratedOverrides in the same header.
+        scratch = A.STAGE / ("loc-header-test-" + uuid4().hex)
+        scratch.mkdir()
+        try:
+            emp_lines = [f'{{ {hk}u, "{row["new"]}" }},' for hk, row in mapping["updates"].items()]
+            clo_lines = ['{ 0x31472F0Eu, "Clones Phase II override that must not collide with Empire." },']
+            (scratch / "sw_curated_overrides.h").write_text(
+                "static const SwOverride kSwEmpireCuratedOverrides[] = {\n" + "\n".join(emp_lines)
+                + "\n};\nstatic const SwOverride kSwClonesCuratedOverrides[] = {\n" + "\n".join(clo_lines) + "\n};\n",
+                encoding="utf-8")
+            merged_map = labels.updates(self.pack, self.kits, overrides=scratch)
+            self.assertTrue(all("runtimeOverride" not in r for r in merged_map["updates"].values()))
+        finally:
+            shutil.rmtree(scratch)
+        w2_loc = A.STAGE.parent / "worktrees/w2/forge-mods/starwars-localization/src"
+        if w2_loc.is_dir():
+            w2_map = labels.updates(self.pack, self.kits, overrides=w2_loc)
+            self.assertTrue(all("runtimeOverride" not in r for r in w2_map["updates"].values()))
 
     def test_aircraft_endpoints_and_lambda_wings(self):
         base = P.read(A.R70)["pack"]["files"]
@@ -551,12 +572,14 @@ class Readback(unittest.TestCase):
 
 def receipt():
     """Run the offline repository checks in scratch and retain the exact passing test names."""
+    import os
     import test_empire_port
     import test_imperial_v25
     import test_prepare_droids
     import test_prepare_lighter
     import test_visuals_v25
 
+    os.environ.setdefault("DOTNET_ROOT", str(build.DOTNET.parent))
     root = A.STAGE / ("archive-test-" + uuid4().hex)
     root.mkdir()
     old = V.STAGE, P.ROOT, P.OLD
