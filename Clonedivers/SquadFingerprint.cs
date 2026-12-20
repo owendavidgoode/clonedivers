@@ -45,7 +45,7 @@ public static class SquadFingerprint
         if (!mod.Enabled) return false;
 
         // 1. Star Wars visual/cosmetic packs (Clones, Delta Squad, Empire, and local overhaul variants) are always client-only.
-        if (HellForgePack.IsStarWarsOverhaulMod(mod)) return false;
+        if (HellForgePack.IsStarWarsOverhaulMod(mod) || HellForgePreset.IsOptionalModeOverlay(mod)) return false;
 
         // 2. Project client-only code mods declaring gameplay:false (per-player co-op).
         if (KnownClientOnlyCodeMods.Contains(mod.Id)) return false;

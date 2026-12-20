@@ -1385,7 +1385,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             await commands.RunAsync(["mod-remove", "--id", id], ct);
         }
         current = await ModsAsync(ct);
-        foreach (var previous in before.Mods.Where(m => HellForgePack.IsStarWarsOverhaulMod(m) || m.Id == DifficultyId || HellForgePreset.IsModeCompanion(m.Id)))
+        foreach (var previous in before.Mods.Where(m => HellForgePack.IsStarWarsOverhaulMod(m) || m.Id == DifficultyId || HellForgePreset.IsModeCompanion(m.Id) || HellForgePreset.IsOptionalModeOverlay(m)))
         {
             var now = current.Mods.SingleOrDefault(m => m.Id == previous.Id) ?? throw new InvalidDataException("A previous preset mod is missing during recovery: " + previous.Name);
             if (now.Enabled == previous.Enabled) continue;
@@ -1521,6 +1521,14 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         foreach (var mod in catalog.Mods.Where(m => HellForgePreset.IsModeCompanion(m.Id)))
         {
             var wantOn = neededCompanions.Contains(mod.Id);
+            if (mod.Enabled == wantOn) continue;
+            await RequireIdleAsync(ct);
+            await commands.RunAsync(["mod-switch", "--id", mod.Id, "--on", wantOn ? "yes" : "no"], ct);
+        }
+        foreach (var mod in catalog.Mods)
+        {
+            if (HellForgePreset.OptionalOverlayTargetMode(mod) is not { } overlayTarget) continue;
+            var wantOn = HellForgePreset.OverlayMatchesMode(overlayTarget, mode);
             if (mod.Enabled == wantOn) continue;
             await RequireIdleAsync(ct);
             await commands.RunAsync(["mod-switch", "--id", mod.Id, "--on", wantOn ? "yes" : "no"], ct);

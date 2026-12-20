@@ -25,7 +25,7 @@ class SmokeEvidence(unittest.TestCase):
                                 "Cleanup templates: writes=142 restores=142 conflicts=0\n")
         self.guard = self.root / "mod-clonedivers.clean-exit.log"
         self.guard.write_text(
-            "22:41:53.825 clean exit 0.3.5 loaded\n"
+            "22:41:53.825 clean exit 0.3.6 loaded\n"
             "BIKESHED_POOL_GUARD: installed=1 pins=8 hooks=5 tm_present=1 initial_max_tasks=8192\n")
         (self.root / "result.json").write_text(json.dumps(dict(
             exitCode=0, gameExitCode="0x00000000", copyExeUnchanged=True,
@@ -38,15 +38,18 @@ class SmokeEvidence(unittest.TestCase):
 
     def test_guard_pins_match_the_loaded_version(self):
         current = self.guard.read_text()
-        prior_034 = current.replace("0.3.5", "0.3.4")
+        prior_035 = current.replace("0.3.6", "0.3.5")
+        self.guard.write_text(prior_035)
+        self.assertEqual(inspect(self.root)["errors"], [])
+        prior_034 = current.replace("0.3.6", "0.3.4")
         self.guard.write_text(prior_034)
         self.assertEqual(inspect(self.root)["errors"], [])
-        previous = current.replace("0.3.5", "0.3.3").replace("pins=8", "pins=10")
+        previous = current.replace("0.3.6", "0.3.3").replace("pins=8", "pins=10")
         self.guard.write_text(previous)
         self.assertEqual(inspect(self.root)["errors"], [])
         for invalid in (current.replace("pins=8", "pins=10"), previous.replace("pins=10", "pins=8"),
                         current.replace("hooks=5", "hooks=4"), current.replace("installed=1", "installed=0"),
-                        current.replace("0.3.5", "unknown"), current + previous):
+                        current.replace("0.3.6", "unknown"), current + previous):
             with self.subTest(log=invalid):
                 self.guard.write_text(invalid)
                 self.assertIn("Task pool guard was not fully active", inspect(self.root)["errors"])

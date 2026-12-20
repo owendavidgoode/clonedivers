@@ -256,56 +256,74 @@ public static class ForgeVerifier
 
                 if (needsRepair)
                 {
-                    var exportsRoot = Path.Combine(client.CacheRoot, "exports");
-                    Directory.CreateDirectory(exportsRoot);
-                    string? reusedExport = null;
-                    if (exportPackOverride == null)
+                    bool warmActivated = false;
+                    if (exportPackOverride == null && catalog.Mods.SingleOrDefault(m => m.Id == expectedPackId) is { } installedTarget)
                     {
-                        var candidates = new List<string>();
-                        if (prefs.PreparedPack is { } saved && Directory.Exists(saved)) candidates.Add(saved);
-                        FileSafety.RejectLink(exportsRoot);
-                        candidates.AddRange(new DirectoryInfo(exportsRoot).EnumerateDirectories()
-                            .OrderByDescending(d => d.LastWriteTimeUtc).Take(32).Select(d => d.FullName));
-                        foreach (var cand in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
+                        try
                         {
-                            try { FileSafety.RejectLink(cand); await HellForgePack.VerifyAsync(cand, expectedSelection, ct); reusedExport = cand; break; }
-                            catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or KeyNotFoundException) { }
+                            FileSafety.RejectLink(installedTarget.Folder);
+                            await HellForgePack.VerifyAsync(installedTarget.Folder, expectedSelection, ct);
+                            warmActivated = await client.ActivateInstalledPackAsync(expectedSelection, ct);
+                        }
+                        catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or KeyNotFoundException)
+                        {
+                            warmActivated = false;
                         }
                     }
 
-                    if (reusedExport != null)
+                    if (!warmActivated)
                     {
-                        await client.InstallPackAsync(reusedExport, expectedSelection, progress, ct);
-                    }
-                    else
-                    {
-                        var outputFolder = Path.Combine(exportsRoot, $"repair-{Guid.NewGuid():N}");
-                        var sources = new List<string>();
-                        var modsPath = Path.Combine(validatedRoot, "mods");
-                        if (Directory.Exists(modsPath)) sources.Add(modsPath);
-                        if (extraSearchFolders != null) sources.AddRange(extraSearchFolders.Where(Directory.Exists));
-                        else if (GameLocator.AutoDetect() is { } steamDir && Directory.Exists(Path.Combine(steamDir, "data")))
-                            sources.Add(Path.Combine(steamDir, "data"));
-
-                        var plan = await HellForgePack.PlanAsync(expectedSelection, outputFolder, sources, null, ct, progress);
-                        if (exportPackOverride != null)
+                        var exportsRoot = Path.Combine(client.CacheRoot, "exports");
+                        Directory.CreateDirectory(exportsRoot);
+                        string? reusedExport = null;
+                        if (exportPackOverride == null)
                         {
-                            await exportPackOverride(plan, true, progress, ct);
+                            var candidates = new List<string>();
+                            if (prefs.PreparedPack is { } saved && Directory.Exists(saved)) candidates.Add(saved);
+                            FileSafety.RejectLink(exportsRoot);
+                            candidates.AddRange(new DirectoryInfo(exportsRoot).EnumerateDirectories()
+                                .OrderByDescending(d => d.LastWriteTimeUtc).Take(32).Select(d => d.FullName));
+                            foreach (var cand in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
+                            {
+                                try { FileSafety.RejectLink(cand); await HellForgePack.VerifyAsync(cand, expectedSelection, ct); reusedExport = cand; break; }
+                                catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or KeyNotFoundException) { }
+                            }
+                        }
+
+                        if (reusedExport != null)
+                        {
+                            await client.InstallPackAsync(reusedExport, expectedSelection, progress, ct);
                         }
                         else
                         {
-                            await client.EnsureExportAndInstallCapacityAsync(plan, ct);
-                            await HellForgePack.ExportAsync(plan, download: true, progress: null, ct: ct, richProgress: progress);
-                        }
+                            var outputFolder = Path.Combine(exportsRoot, $"repair-{Guid.NewGuid():N}");
+                            var sources = new List<string>();
+                            var modsPath = Path.Combine(validatedRoot, "mods");
+                            if (Directory.Exists(modsPath)) sources.Add(modsPath);
+                            if (extraSearchFolders != null) sources.AddRange(extraSearchFolders.Where(Directory.Exists));
+                            else if (GameLocator.AutoDetect() is { } steamDir && Directory.Exists(Path.Combine(steamDir, "data")))
+                                sources.Add(Path.Combine(steamDir, "data"));
 
-                        try
-                        {
-                            await client.InstallPackAsync(plan.Output, expectedSelection, progress, ct);
-                        }
-                        catch (Exception ex)
-                        {
-                            HellForgePack.ReclaimFailedInstallExport(plan, ex);
-                            throw;
+                            var plan = await HellForgePack.PlanAsync(expectedSelection, outputFolder, sources, null, ct, progress);
+                            if (exportPackOverride != null)
+                            {
+                                await exportPackOverride(plan, true, progress, ct);
+                            }
+                            else
+                            {
+                                await client.EnsureExportAndInstallCapacityAsync(plan, ct);
+                                await HellForgePack.ExportAsync(plan, download: true, progress: null, ct: ct, richProgress: progress);
+                            }
+
+                            try
+                            {
+                                await client.InstallPackAsync(plan.Output, expectedSelection, progress, ct);
+                            }
+                            catch (Exception ex)
+                            {
+                                HellForgePack.ReclaimFailedInstallExport(plan, ex);
+                                throw;
+                            }
                         }
                     }
                     prefs.AppliedSelection = prefs.SelectionKey;

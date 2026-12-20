@@ -69,7 +69,7 @@ class ShellPins(unittest.TestCase):
                     ("", main), (".stream", (0, hashlib.sha256(b"").hexdigest())),
                     (".gpu_resources", content.SHELL_GPU))}
                 owners = {k: (None, name) for k in pins}
-                for rev in ("r66", "r67", "r68", "r69", "r70"):
+                for rev in ("r66", "r67", "r68", "r69", "r70", "r71"):
                     for tier in (*cases[0], *cases[1], "unknown", None):
                         if tier in tiers:
                             content.shell_selection(files, owners, rev, tier)

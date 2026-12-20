@@ -181,7 +181,7 @@ public sealed partial class HellForgeClient
         var importedId = intent.Mode == "regular" ? null : HellForgePack.PackId(intent.Mode);
         HellForgeMods ProtectedState(HellForgeMods catalog) => catalog with { Mods = catalog.Mods
             .Where(m => m.Id != importedId)
-            .Select(m => HellForgePack.IsStarWarsOverhaulMod(m) || m.Id == DifficultyId || HellForgePreset.IsModeCompanion(m.Id)
+            .Select(m => HellForgePack.IsStarWarsOverhaulMod(m) || m.Id == DifficultyId || HellForgePreset.IsModeCompanion(m.Id) || HellForgePreset.IsOptionalModeOverlay(m)
                 ? m with { Enabled = false } : m).ToList() };
         if (current.Problems.Length != 0 || PackState(ProtectedState(current)) != PackState(ProtectedState(snapshot.Mods)))
             throw new InvalidDataException("Other gameplay mods changed after the interrupted appearance operation. Review the saved snapshot before recovering; those choices were not overwritten.");

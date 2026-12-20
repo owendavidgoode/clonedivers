@@ -161,8 +161,8 @@ class Scope(unittest.TestCase):
         self.assertTrue(data["mods"]["clonedivers.empire-atst-writer"]["fromControl"])
         self.assertTrue(data["mods"]["clonedivers.empire-atst-writer"]["fromProduction"])
         for mode, version, added, removed, digest in (
-            ("commandos", "2026.12.20-r52", 88, 32, "a5bb6d4be33161a3004ed0a10bb198cd2cf74be7294c30a39b90bc64dd0f52f1"),
-            ("empire", "2026.12.20-r70", 651, 551, "97b9803679e051541f4c69ffa5793810d72c49bd8e1b1d4892b931eaf2ca17ef"),
+            ("commandos", "2026.12.20-r53", 129, 32, "00e93822733ad4a0efbefd67afb79ae18a35a503f85c339f4a1ab62b77dc17e2"),
+            ("empire", "2026.12.20-r71", 698, 551, "9a4d7360a4e1c685bb05117bba3116fee3ba14bc5cda43038de15fd9bc0299c3"),
         ):
             with self.subTest(mode=mode):
                 pack = data["packs"][mode]
@@ -196,12 +196,35 @@ class Scope(unittest.TestCase):
         self.assertEqual((changed, moved), (6, 7))
 
     def test_r28_release_archives(self):
-        current = self.versions[-1]["catalog"]
+        current = q.read(q.RESOURCES / "forge-gameplay-build25480438-r28.json")
         previous = q.read(q.RESOURCES / "forge-gameplay-build25480438-r27.json")
         self.assertEqual(q.identity(current)["match"], "r28-7233")
         self.assertEqual(current["Order"], previous["Order"])
         artifacts = {a["Id"]: a for a in current["Artifacts"]}
         self.assertEqual(sum(a["Bytes"] for a in artifacts.values()), 8_471_995)
+        moved = changed = 0
+        r28_tag = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/"
+        r27_tag = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-18-r27/"
+        for old in previous["Artifacts"]:
+            new = artifacts[old["Id"]]
+            if old["Version"] != new["Version"]:
+                changed += 1
+                self.assertTrue(new["Url"].startswith(r28_tag))
+                self.assertNotEqual(old["Sha256"], new["Sha256"])
+                self.assertNotEqual(old["ContentHash"], new["ContentHash"])
+            else:
+                url = old["Url"].replace(r27_tag, r28_tag)
+                moved += url != old["Url"]
+                self.assertEqual(new, dict(old, Url=url))
+        self.assertEqual((changed, moved), (8, 5))
+
+    def test_r29_release_archives(self):
+        current = self.versions[-1]["catalog"]
+        previous = q.read(q.RESOURCES / "forge-gameplay-build25480438-r28.json")
+        self.assertEqual(q.identity(current)["match"], "r29-697d")
+        self.assertEqual(current["Order"], previous["Order"])
+        artifacts = {a["Id"]: a for a in current["Artifacts"]}
+        self.assertEqual(sum(a["Bytes"] for a in artifacts.values()), 8_726_561)
         moved = changed = 0
         for old in previous["Artifacts"]:
             new = artifacts[old["Id"]]
@@ -214,7 +237,7 @@ class Scope(unittest.TestCase):
                 url = old["Url"].replace(candidate_catalog.RELEASE, candidate_catalog.PLANNED)
                 moved += url != old["Url"]
                 self.assertEqual(new, dict(old, Url=url))
-        self.assertEqual((changed, moved), (8, 5))
+        self.assertEqual((changed, moved), (6, 7))
 
     def test_integrated_packages_have_a_matching_owner_and_source_test(self):
         plan = scope.changed_content(self.versions, self.flags)["mods"]

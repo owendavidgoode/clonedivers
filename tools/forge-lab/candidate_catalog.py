@@ -1,9 +1,9 @@
-"""Rebuild the r28 QA catalog from the published r27 catalog, checked source packages and official Forge content hashes.
+"""Rebuild the r29 QA catalog from the published r28 catalog, checked source packages and official Forge content hashes.
 
 This command never publishes, installs, downloads, or modifies a profile. Run from a
 clean source checkout after the component builds. Supply the previous catalog roots
 when checking unchanged offline release files with the separate scope verifier.
-Only components whose version differs from r27 are rebuilt. Reviewed membership
+Only components whose version differs from r28 are rebuilt. Reviewed membership
 changes come from scope_ledger.MEMBERSHIP.
 """
 from __future__ import annotations
@@ -20,38 +20,38 @@ from qa_manifest import RESOURCES, check_identity, identity, policy, read, requi
 from scope_ledger import MEMBERSHIP
 
 REPO = RESOURCES.parents[1]
-RELEASE = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-18-r27/"
-PLANNED = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/"
+RELEASE = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/"
+PLANNED = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r29/"
 STATUS = ""
 HELD: dict[str, str] = {}
 # Changes relative to the r22 control baseline. IDs refer to the immutable execution
 # plan, independent of file or version names.
 CHANGES = {
-    "clonedivers.empire-atst-writer": ("empire-atst-writer", "0.2.13", "W06 C06",
-                                        "Converge mounted AT-ST weapon aim with the scaled camera ray, ground planted feet and tip wrecks cleanly"),
-    "clonedivers.empire-camera-pullback": ("empire-camera-pullback", "0.1.13", "W05 W06 C07",
-                                               "Publish wall-clamped walker aim rays and drive Empire Lambda Shuttle wing fold transitions"),
+    "clonedivers.empire-atst-writer": ("empire-atst-writer", "0.2.14", "W06 C06",
+                                        "Soften AT-ST procedural stomp amplitude, reject unreachable ankle planes and expand 3D wreck hull collapse"),
+    "clonedivers.empire-camera-pullback": ("empire-camera-pullback", "0.1.14", "W05 W06 C07",
+                                               "Converge Clonedivers AT-TE weapon aim, lock Lambda cruise wings, start landing fold earlier and drive shootdown dives"),
     "clonedivers.empire-lego-yoda": ("empire-lego-yoda", "0.3.3", "C04",
                                      "Support potato256 Stormtrooper Salute chest hashes and gate salute latch on verified SND_NOSTOP playback and cooldown"),
     "clonedivers.lego-compact-leaf-writer": ("lego-compact-leaf-writer", "0.2.13", "C06",
                                                "Refresh compact garment ownership during a local avatar handoff"),
-    "clonedivers.clean-exit": ("clean-exit", "0.3.5", "R01 R02 R03",
-                               "Guard short Bink2 ring allocations against unsigned underflow and wake idle renderer close waits"),
+    "clonedivers.clean-exit": ("clean-exit", "0.3.6", "R01 R02 R03",
+                               "Guard Stingray SceneGraph out-of-range parent indices against crash faults and wake renderer teardown waits"),
     "clonedivers.empire-tie-switch": ("empire-tie-switch", "0.4.9", "C05 W01 R04",
                                       "Check base, repaired and legacy Empire profiles in order and retain Republic fallback"),
     "clonedivers.titanfall-walker-hud": ("titanfall-walker-hud", "0.1.12", "W05 W06", "Clear walker readings on a change of rider or mission during an update"),
-    "clonedivers.starwars-localization": ("starwars-localization", "0.2.24", "C03 C04 C08 C09 R06 R07",
-                                          "Rename Empire Heavy Walker titles to AT-ST and align Empire r70 armory and trooper labels"),
+    "clonedivers.starwars-localization": ("starwars-localization", "0.2.25", "C03 C04 C08 C09 R06 R07",
+                                          "Separate walker model codes from titles, align Empire r71 armory labels and localize remaining equipment strings"),
     "vibeslacker.dedicated-melee-slot": ("dedicated-melee-slot", "1.5.2-clonedivers.18", "C07 R02 R04",
                                          "Anchor Drop Prep melee badge below Ready Up, switch picker toggle to F6 and repair Entrenchment Tool discovery"),
-    "clonedivers.chaos-invasions": ("chaos-invasions", "0.5.101", "R01 R02 R04 R05 R06 G01a G02 G03 G04 G05 G06 W01 W03 W04 W05",
-                                    "Enforce D11 and D12 active walking-enemy density floor on sparse maps and stabilize sortie beacon columns"),
+    "clonedivers.chaos-invasions": ("chaos-invasions", "0.5.102", "R01 R02 R04 R05 R06 G01a G02 G03 G04 G05 G06 W01 W03 W04 W05",
+                                    "Cap foreign combat-floor growth, stagger carrier launches and smooth D10-D12 wave retries"),
     "local.faster-corpse-cleanup": ("faster-corpse-cleanup", "1.0.6-clonedivers.21", "R02 R04 G03",
                                     "Pause cleanup during squad wipes and mission transitions while protecting visible wrecks"),
     "cowboybingus.vanilla-plus-megapack": ("vpm-compat", "0.2.1-clonedivers.5", "G08",
                                            "CowboyBingus compatibility adapter with bounded retries for unreadable startup data"),
-    "local.heavy-seaf-presence": ("heavy-seaf-presence", "1.2.0-clonedivers.43", "R01 R02 R04 R05 W01 W02 W05",
-                                  "Honor seafWaveCeiling up to 96, retire distant out-of-sight stragglers near cap and add outer-ring mesa LZ fallback"),
+    "local.heavy-seaf-presence": ("heavy-seaf-presence", "1.2.0-clonedivers.44", "R01 R02 R04 R05 W01 W02 W05",
+                                  "Eliminate backwards shuttle flight, vary shallow cross-map approaches and fire green Republic LAAT chin lasers"),
     "clonedivers.doubled-stratagems": ("doubled-stratagems", "0.2.1", "X01 R06 A07",
                                        "Choose up to nine unique stratagems in a 5+4 D11 and D12 Drop Prep grid with a vertical mission HUD"),
 }
@@ -120,10 +120,10 @@ def content_hash(cli: Path, path: Path) -> str:
 
 def generate(cli: Path, root: Path = REPO) -> tuple[dict, dict]:
     resources = root / "Clonedivers/Resources"
-    bases = [read(resources/f"forge-gameplay-build25480438-r{v}.json") for v in (21, 22, 23, 24, 25, 26, 27)]
+    bases = [read(resources/f"forge-gameplay-build25480438-r{v}.json") for v in (21, 22, 23, 24, 25, 26, 27, 28)]
     result = deepcopy(bases[-1])
-    require(result["Id"] == "build25480438-r27", "wrong base")
-    result["Id"] = "build25480438-r28"
+    require(result["Id"] == "build25480438-r28", "wrong base")
+    result["Id"] = "build25480438-r29"
     existing_ids = {a["Id"] for a in result["Artifacts"]}
     removed = {k for k, v in MEMBERSHIP.items() if v["change"] == "removed"} & existing_ids
     result["Artifacts"] = [a for a in result["Artifacts"] if a["Id"] not in removed]
@@ -171,7 +171,7 @@ def main() -> None:
     args = parser.parse_args()
     result, witnesses = generate(args.cli)
     args.out.mkdir(parents=True, exist_ok=False)
-    for leaf, doc in (("forge-gameplay-build25480438-r28.json", result), ("sources.json", witnesses)):
+    for leaf, doc in (("forge-gameplay-build25480438-r29.json", result), ("sources.json", witnesses)):
         (args.out / leaf).write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
     print(identity(result), sum(a["Bytes"] for a in result["Artifacts"]))
 

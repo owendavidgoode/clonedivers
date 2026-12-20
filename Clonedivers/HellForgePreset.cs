@@ -32,6 +32,53 @@ public static class HellForgePreset
         _ => []
     };
     public static bool IsModeCompanion(string id) => AllModeCompanions.Contains(id, StringComparer.Ordinal);
+
+    /// <summary>
+    /// Classifies optional mode-scoped local <c>pack.*</c> overlays (for example <c>imperial-command-voice-local</c>)
+    /// so warm mode switches automatically toggle them on for their matching universe and off for other modes
+    /// without altering public preset requirements or Squad Match Codes.
+    /// </summary>
+    public static string? OptionalOverlayTargetMode(HellForgeMod mod)
+    {
+        ArgumentNullException.ThrowIfNull(mod);
+        if (HellForgePack.IsStarWarsOverhaulMod(mod) || !mod.Id.StartsWith("pack.", StringComparison.OrdinalIgnoreCase))
+            return null;
+        if (mod.Id is BingusSharedLoader or GuardDogs || IsConflictingAlternative(mod))
+            return null;
+        var leaf = string.IsNullOrWhiteSpace(mod.Folder)
+            ? ""
+            : Path.GetFileName(Path.TrimEndingDirectorySeparator(mod.Folder));
+        var name = mod.Name ?? "";
+        bool isLocalOverlay = leaf.EndsWith("-local", StringComparison.OrdinalIgnoreCase) ||
+                              leaf.EndsWith("_local", StringComparison.OrdinalIgnoreCase) ||
+                              name.Contains("local use", StringComparison.OrdinalIgnoreCase) ||
+                              name.Contains("(local", StringComparison.OrdinalIgnoreCase);
+        if (!isLocalOverlay) return null;
+        bool mentionsEmpire = leaf.Contains("imperial", StringComparison.OrdinalIgnoreCase) ||
+                              leaf.Contains("empire", StringComparison.OrdinalIgnoreCase) ||
+                              name.Contains("imperial", StringComparison.OrdinalIgnoreCase) ||
+                              name.Contains("empire", StringComparison.OrdinalIgnoreCase);
+        bool mentionsClones = leaf.Contains("clone", StringComparison.OrdinalIgnoreCase) ||
+                              leaf.Contains("republic", StringComparison.OrdinalIgnoreCase) ||
+                              leaf.Contains("commando", StringComparison.OrdinalIgnoreCase) ||
+                              name.Contains("clone", StringComparison.OrdinalIgnoreCase) ||
+                              name.Contains("republic", StringComparison.OrdinalIgnoreCase) ||
+                              name.Contains("commando", StringComparison.OrdinalIgnoreCase);
+        if (mentionsEmpire && !mentionsClones) return "empire";
+        if (mentionsClones && !mentionsEmpire) return "clones";
+        return null;
+    }
+
+    public static bool IsOptionalModeOverlay(HellForgeMod mod) => OptionalOverlayTargetMode(mod) != null;
+
+    public static bool OverlayMatchesMode(string overlayTarget, string mode) => overlayTarget switch
+    {
+        "empire" => string.Equals(mode, "empire", StringComparison.OrdinalIgnoreCase),
+        "clones" => mode.Equals("clonedivers", StringComparison.OrdinalIgnoreCase) ||
+                    mode.Equals("commandos", StringComparison.OrdinalIgnoreCase),
+        _ => false
+    };
+
     public static string? ModeCompanionProblem(HellForgeMods catalog, string mode)
     {
         var issues = new List<string>();
@@ -49,6 +96,13 @@ public static class HellForgePreset
                 issues.Add($"{artifact.Name} needs version {artifact.Version} (found {mod.Version.DefaultIfEmptyVersion()})");
             else if (!mod.Enabled) issues.Add("Enable " + mod.Name);
         }
+        foreach (var mod in catalog.Mods)
+        {
+            if (OptionalOverlayTargetMode(mod) is not { } overlayTarget) continue;
+            bool shouldEnable = OverlayMatchesMode(overlayTarget, mode);
+            if (mod.Enabled && !shouldEnable) issues.Add("Disable " + mod.Name);
+            else if (!mod.Enabled && shouldEnable) issues.Add("Enable " + mod.Name);
+        }
         return issues.Count == 0 ? null : "Mode companion setup: " + string.Join("; ", issues) + ". Use Set up selected mode to sync required runtime mods.";
     }
     public static readonly (string Id, string Name, string Version)[] Required = [
@@ -58,7 +112,7 @@ public static class HellForgePreset
         ("local.operation-reroller", "Operation Reroller", "0.1.6"),
         (FasterCorpseCleanup, "Faster Corpse Cleanup", "1.0.6-clonedivers.21"),
         ("cowboybingus.vanilla-plus-megapack", "Vanilla Plus Megapack", "0.2.1-clonedivers.5"),
-        ("local.heavy-seaf-presence", "Heavy SEAF Presence Everywhere", "1.2.0-clonedivers.43"),
+        ("local.heavy-seaf-presence", "Heavy SEAF Presence Everywhere", "1.2.0-clonedivers.44"),
         ("local.mod-9fd7880666f6", "SEAF Squad Stratagems", "0.1.4-clonedivers.3"),
         (BingusSharedLoader, "Bingus Shared Loader - v20", ""),
         (GuardDogs, "Smarter Guard Dogs & Sentries 5.2.0", "")
