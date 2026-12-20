@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory)][string]$Zig,
     [Parameter(Mandatory)][string]$BuildRoot,
     [Parameter(Mandatory)][string]$Out,
-    [string[]]$GameText = @()
+    [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string[]]$GameText
 )
 $ErrorActionPreference = 'Stop'
 $mod = $PSScriptRoot
@@ -17,11 +17,8 @@ $sdk = Join-Path $workspace 'app\sdk'
 $tools = Join-Path $workspace 'tools'
 New-Item -ItemType Directory -Force $sdk,$tools,$stage,$Out | Out-Null
 $installedSdk = Join-Path (Split-Path (Split-Path $Cli -Parent) -Parent) 'sdk'
-Copy-Item "$installedSdk\*.h" $sdk -Force
+Get-ChildItem -LiteralPath $installedSdk -Filter '*.h' -File | Copy-Item -Destination $sdk
 $compiler = Join-Path $tools 'zig'
-if (!(Test-Path -LiteralPath $compiler)) { New-Item -ItemType Junction -Path $compiler -Target $Zig | Out-Null }
-$compilerLink = Get-Item -LiteralPath $compiler
-if ($compilerLink.LinkType -ne 'Junction' -or @($compilerLink.Target)[0] -ne $Zig) { throw 'Compiler junction target differs; refusing build.' }
 Copy-Item -LiteralPath "$mod\src","$mod\tests" -Destination $stage -Recurse
 Copy-Item -LiteralPath "$mod\hellforge-mod.json","$mod\README.md","$mod\build-offline.ps1" -Destination $stage
 if (!(Test-Path -LiteralPath "$stage\src\clonedivers_host_options.h")) {
@@ -32,11 +29,14 @@ try {
     $env:TEMP = $BuildRoot; $env:TMP = $env:TEMP
     $env:ZIG_GLOBAL_CACHE_DIR = Join-Path $tools 'zig-cache'
     $env:ZIG_LOCAL_CACHE_DIR = Join-Path $BuildRoot 'zig-local'
+    New-Item -ItemType Junction -Path $compiler -Target $Zig | Out-Null
+    $compilerLink = Get-Item -LiteralPath $compiler
+    if ($compilerLink.LinkType -ne 'Junction' -or @($compilerLink.Target)[0] -ne $Zig) { throw 'Compiler junction target differs' }
     & $Cli build-mod --mod $stage | Tee-Object -FilePath "$BuildRoot\build.log"
     if ($LASTEXITCODE -ne 0) { throw 'build-mod failed' }
     if (!(Test-Path -LiteralPath "$stage\doubled_stratagems.dll")) { throw "Missing built DLL." }
     $test = "$BuildRoot\doubled_test.exe"
-    & "$Zig\zig.exe" cc -std=c11 -target x86_64-windows-gnu -O2 -Wall -Werror -Wno-unused-parameter -I $sdk "$stage\tests\doubled_test.c" -o $test
+    & "$Zig\zig.exe" cc -std=c11 -target x86_64-windows-gnu -O2 -Wall -Wextra -Werror -Wno-unused-parameter -I $sdk "$stage\tests\doubled_test.c" -o $test
     if ($LASTEXITCODE -ne 0) { throw 'Test host compilation failed' }
     Push-Location $stage
     try {
@@ -82,8 +82,11 @@ try {
         $zipLen = (Get-Item -LiteralPath $partialZip).Length
         $hashJson = & $Cli mod-hash --mod $stage
         if ($LASTEXITCODE -ne 0) { throw 'mod-hash failed' }
-        $modHash = ($hashJson | ConvertFrom-Json).hash
-        if (!$modHash) { throw 'Missing mod-hash.' }
+        $receipt = $hashJson | ConvertFrom-Json
+        if ($receipt.hash -notmatch '^[0-9a-f]{64}$' -or $receipt.files -ne $members.Count -or
+            $receipt.id -ne 'clonedivers.doubled-stratagems' -or $receipt.version -ne $modVer) { throw 'Unexpected mod-hash receipt' }
+        $modHash = $receipt.hash
+        $hashJson | Set-Content -LiteralPath "$BuildRoot\mod-hash.json" -Encoding UTF8
     } finally { $archive.Dispose() }
     Move-Item -LiteralPath $partialZip -Destination $zipPath -Force
     "Offline source ZIP $zipPath" | Set-Content -LiteralPath "$BuildRoot\package.log"
@@ -93,4 +96,8 @@ try {
     Write-Output "ContentHash=$modHash"
 } finally {
     $env:TEMP = $oldTemp; $env:TMP = $oldTmp; $env:ZIG_GLOBAL_CACHE_DIR = $oldGlobal; $env:ZIG_LOCAL_CACHE_DIR = $oldLocal
+    $link = Get-Item -LiteralPath $compiler -ErrorAction SilentlyContinue
+    if ($link -and $link.FullName -eq $compiler -and $link.LinkType -eq 'Junction' -and @($link.Target)[0] -eq $Zig) {
+        [IO.Directory]::Delete($compiler, $false)
+    }
 }

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Verify melee_picker.built.lua via D:\\HellForge\\game\\bin\\lua51.dll, patch_920 binary layout, and game.dll sigs."""
+"""Exercise the packed picker in an offline Lua VM and verify mapped game code."""
 from __future__ import annotations
 
+import argparse
 import ctypes
 import json
 from pathlib import Path
@@ -12,16 +13,6 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILT_LUA = ROOT / "build" / "picker" / "melee_picker.built.lua"
 PATCH_FILE = ROOT / "data" / "9ba626afa44a3aa3.patch_920"
 SIGS_FILE = ROOT / "picker" / "data" / "sigs.json"
-_LUA51_CANDIDATES = (
-    Path(r"D:\ClaudeWork\clonedivers-lab\context-window180-review-astra\candidate-copy\inputs\lua-vm\lua51.dll"),
-    Path(r"D:\ClaudeWork\empire-forge\tie-runtime-ci-astra\run-42886264594\tie-held-root\game\bin\lua51.dll"),
-    Path(r"C:\Program Files (x86)\Steam\steamapps\common\Helldivers 2\bin\lua51.dll"),
-)
-LUA51_DLL = next((p for p in _LUA51_CANDIDATES if p.is_file()), _LUA51_CANDIDATES[0])
-GAME_CAPTURE = Path(
-    r"D:\ClaudeWork\clonedivers-lab\camera-evidence-astra\camera-capture-mission\capture-game.dll-00001000.bin"
-)
-
 sys.path.insert(0, str(ROOT / "picker"))
 import pack  # noqa: E402
 
@@ -32,9 +23,9 @@ def check(cond: bool, msg: str, counter: list[int]) -> None:
         raise AssertionError(f"FAIL: {msg}")
 
 
-def verify_lua51_syntax_and_runtime(lua_bytes: bytes, counter: list[int]) -> None:
-    check(LUA51_DLL.is_file(), f"lua51.dll exists at {LUA51_DLL}", counter)
-    lua = ctypes.CDLL(str(LUA51_DLL))
+def verify_lua51_syntax_and_runtime(lua_bytes: bytes, lua_dll: Path, counter: list[int]) -> None:
+    check(lua_dll.is_file(), f"lua51.dll exists at {lua_dll}", counter)
+    lua = ctypes.CDLL(str(lua_dll))
 
     lua.luaL_newstate.argtypes = []
     lua.luaL_newstate.restype = ctypes.c_void_p
@@ -66,6 +57,12 @@ def verify_lua51_syntax_and_runtime(lua_bytes: bytes, counter: list[int]) -> Non
     tmp_sandbox = ROOT / "build" / "tmp" / "lua_env"
     (tmp_sandbox / "CowboyBingus" / "Helldivers2" / "Logs").mkdir(parents=True, exist_ok=True)
     (tmp_sandbox / "Documents" / "HellForge").mkdir(parents=True, exist_ok=True)
+    logs = tmp_sandbox / "CowboyBingus" / "Helldivers2" / "Logs"
+    # Exercise an existing .17 config and selection with the real file adapters.
+    legacy = b"eq_box_x=213\neq_box_y=78\nbox_y=82\nblock_keys=1\nequip_y=370\n"
+    (logs / "MeleePicker.cfg").write_bytes(legacy)
+    for folder in (logs, tmp_sandbox / "Documents" / "HellForge"):
+        (folder / "melee-slot-weapon.txt").write_bytes(b"none\r\n")
     sandbox_str = str(tmp_sandbox).replace("\\", "/")
 
     harness_lua = (f'local SANDBOX = "{sandbox_str}"\n').encode("utf-8") + b"""
@@ -74,6 +71,7 @@ os.getenv = function(k)
   return nil
 end
 
+local keys, mx, my = {}, 50, 50
 local mem = {}
 local function w32(a, v)
   mem[a] = v % 256
@@ -147,8 +145,11 @@ package.preload["ffi"] = function()
       return {
         GetForegroundWindow = function() return 1 end,
         GetWindowThreadProcessId = function(_, box) box[0] = 4242 return 1 end,
-        GetAsyncKeyState = function() return 0 end,
-        GetCursorPos = function(p) p[0] = 50; p[1] = 50 return 1 end,
+        GetAsyncKeyState = function(vk)
+          assert(vk == 1 or vk == 0x75 or vk == 0x49 or vk == 0x4b, "unexpected key poll")
+          return keys[vk] and 32768 or 0
+        end,
+        GetCursorPos = function(p) p[0] = mx; p[1] = my return 1 end,
         ScreenToClient = function() return 1 end,
         GetClientRect = function(w, c) c[0] = 0; c[1] = 0; c[2] = 1920; c[3] = 1080 return 1 end,
       }
@@ -159,6 +160,7 @@ end
 
 local gui_created = 0
 local gui_destroyed = 0
+local badge, list, hint
 local worlds_list = { "main_w", "ui_w" }
 _G.stingray = {
   Application = {
@@ -172,9 +174,14 @@ _G.stingray = {
   Gui = {
     resolution = function() return 1920, 1080 end,
     material = function() return "ink_1" end,
-    rect = function() end,
+    rect = function(_, p, size)
+      if p.z == 960 and size.x == 420 then
+        if size.y == 32 then badge = p end
+        if size.y == 266 then list = p end
+      end
+    end,
     text_extents = function() return {x=0}, {x=40} end,
-    text = function() end,
+    text = function(_, text) if text:find("^MELEE:") then hint = text end end,
   },
   IdString64 = { from_hex = function(h) return h end },
   Material = { set_scalar = function() end, set_vector2 = function() end, set_vector4 = function() end, set_texture = function() end },
@@ -252,15 +259,15 @@ local function setup_card_for_slot(slot, card_idx)
   local cand = owner + 0x53a78 + card_idx * 0x1ee18
   w64(cand + 0x1edf0, payload, 0)
   w32(cand + 0x1edfc, slot)
-  local widget = cand + 0x1b820
+  local widget = cand + 0x28b0
   w32(widget, 0x10)
   f32_map[widget + 36] = 420.0
-  f32_map[widget + 40] = 40.0
+  f32_map[widget + 40] = 42.0
   f32_map[widget + 84] = 1.0
   f32_map[widget + 100] = 1.0
   f32_map[widget + 140] = 1.0
   f32_map[widget + 148] = 120.0 + slot * 450.0
-  f32_map[widget + 156] = 200.0
+  f32_map[widget + 156] = 111.0
 end
 """ + b"\nlocal chunk_ok = assert(loadstring([===[" + lua_bytes + b"]===]))()\nassert(chunk_ok == true)\n" + b"""
 assert(type(_G.JarvisMeleePicker) == "table")
@@ -269,6 +276,49 @@ assert(type(_G.JarvisMeleePicker) == "table")
 setup_card_for_slot(0, 0)
 for _ = 1, 260 do _G.update() end
 assert(_G.JarvisMeleePicker.status:find("slot 0") ~= nil, "slot 0 card not detected: " .. tostring(_G.JarvisMeleePicker.status))
+
+local function button(vk)
+  keys[vk] = true
+  _G.update()
+  keys[vk] = false
+  _G.update()
+end
+local function click(x,y)
+  mx, my = x, 1080-y
+  _G.update()
+  button(1)
+end
+local function verify_pick(id)
+  assert(JarvisMeleePicker.status == "pick saved: " .. id, tostring(JarvisMeleePicker.status))
+  for _,dir in ipairs({ "/Documents/HellForge/", "/CowboyBingus/Helldivers2/Logs/" }) do
+    local f = assert(io.open(SANDBOX .. dir .. "melee-slot-weapon.txt","rb"))
+    assert(f:read("*a") == id .. string.char(13,10))
+    assert(f:close())
+  end
+end
+assert(badge.x == 120 and badge.y == 71 and hint:find("F6"), "bad footer position")
+button(0x20)
+assert(not list and hint:find("NONE"), "native confirm opened the picker")
+button(0x75)
+assert(list.x == 120 and list.y == 511, "list bounds")
+button(0x4b) -- wrap from None to first choice
+button(0x75)
+verify_pick("machete")
+for i,id in ipairs({"machete","stun-lance","saber","stun-baton","hatchet","shovel","none"}) do
+  click(badge.x + 100, badge.y + 15)
+  click(list.x + 210, list.y + (7 - i)*34 + 17)
+  verify_pick(id)
+end
+for _,mode in ipairs({1, 5, 10}) do
+  button(0x75)
+  w32(owner + 0x2818, mode)
+  _G.update()
+  assert(JarvisMeleePicker.status:find("hidden"), "native picker must own its surface")
+  button(0x75)
+  w32(owner + 0x2818, 0)
+  for _ = 1, 12 do _G.update() end
+  assert(hint:find("NONE") and hint:find("F6"))
+end
 
 -- Now test co-op slots 1, 2, and 3 (including shuffled card index after peer leave/join)!
 for _, pair in ipairs({ {1, 2}, {2, 3}, {3, 1} }) do
@@ -280,6 +330,10 @@ for _, pair in ipairs({ {1, 2}, {2, 3}, {3, 1} }) do
   for _ = 1, 12 do _G.update() end
   assert(_G.JarvisMeleePicker.status:find("slot " .. pair[1]) ~= nil,
     "co-op slot " .. pair[1] .. " failed: " .. tostring(_G.JarvisMeleePicker.status))
+  assert(badge.x == 120 + pair[1]*450 and badge.y == 71)
+  click(badge.x+10, badge.y+15)
+  click(list.x+210, list.y+51)
+  verify_pick("shovel")
 end
 
 -- Test disconnect / UI world abrupt removal without error!
@@ -303,6 +357,9 @@ assert(gui_created >= 4, "expected GUI draw across all 4 slots")
         check(prc == 0, "melee_picker.built.lua executed slots 0..3 & disconnect teardown cleanly under lua51.dll", counter)
     finally:
         lua.lua_close(state2)
+    check((logs / "MeleePicker.cfg").read_bytes() == legacy, "preserve legacy config", counter)
+    check((logs / "melee-slot-weapon.txt").read_bytes() == b"shovel\r\n",
+          "mouse and keyboard selections round-trip to both homes", counter)
 
 
 def verify_patch_920_archive(lua_bytes: bytes, counter: list[int]) -> None:
@@ -349,12 +406,11 @@ def verify_source_hardening_and_slots(lua_text: str, counter: list[int]) -> None
           "full engine namespace guard in ui_step()", counter)
 
 
-def verify_sigs_against_game_dll(counter: list[int]) -> None:
+def verify_sigs_against_game_dll(capture: Path, counter: list[int]) -> None:
     sigs = json.loads(SIGS_FILE.read_text(encoding="utf-8"))
     check(len(sigs) == 5, "5 signatures in sigs.json", counter)
-    if not GAME_CAPTURE.is_file():
-        return
-    gbin = GAME_CAPTURE.read_bytes()
+    gbin = capture.read_bytes()
+    check(len(gbin) == 34667155, f"Build 25480438 mapped .text length in {capture}", counter)
     expected_targets = {
         "ui_manager": 0x3326E68,
         "ui_material": 0x37C5478,
@@ -389,15 +445,21 @@ def verify_sigs_against_game_dll(counter: list[int]) -> None:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--lua51", type=Path, required=True)
+    parser.add_argument("--game-text", type=Path, required=True, nargs="+")
+    args = parser.parse_args()
     counter = [0]
     check(BUILT_LUA.is_file(), f"built Lua exists at {BUILT_LUA}", counter)
     lua_bytes = BUILT_LUA.read_bytes()
     lua_text = lua_bytes.decode("utf-8")
 
-    verify_lua51_syntax_and_runtime(lua_bytes, counter)
+    check("input_consume_call" not in lua_text, "no runtime action consumer", counter)
+    verify_lua51_syntax_and_runtime(lua_bytes, args.lua51.resolve(), counter)
     verify_patch_920_archive(lua_bytes, counter)
     verify_source_hardening_and_slots(lua_text, counter)
-    verify_sigs_against_game_dll(counter)
+    for capture in args.game_text:
+        verify_sigs_against_game_dll(capture, counter)
 
     print(f"melee_picker verification suite: {counter[0]} checks passed, 0 failed")
     return 0

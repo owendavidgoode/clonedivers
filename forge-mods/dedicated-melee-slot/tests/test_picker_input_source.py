@@ -5,6 +5,7 @@ Run: uv run --python 3.13 --no-project --with lupa python -m unittest discover
 No game DLL, capture, process, config, or input API is opened.
 """
 from pathlib import Path
+import sys
 import unittest
 
 from lupa.lua51 import LuaRuntime
@@ -26,17 +27,17 @@ local keys, writes, blocks = {}, {}, {}
 local worlds, slot, widget, payload = {1, 2}, 0, 20, 30
 local save_ok = true
 local ui = {visible=true, handles={}, choice="none", notes=0}
-local cfg = {drag=1, block_keys=1, hold_diverkit=0}
+local cfg = {hold_diverkit=0}
 local state = {frames=1}
 local TIP = {delay=.5,wall=function() return 0 end}
 local sample = {x=10,y=10,down=false}
-local engine = {Gui={resolution=function() return 1280,720 end}, Application={},World={}}
+local engine = {Gui={resolution=function() return 1920,1080 end}, Application={},World={}}
 engine.Application.main_world=function() return 1 end
 engine.Application.worlds=function() return worlds end
 local user = {GetAsyncKeyState=function(k) return keys[k] and 32768 or 0 end}
 local bit = {band=function(a,b) return a==32768 and b==32768 and 32768 or 0 end}
 local function game_focused() return focused end
-local function find_card() if card_visible then return {x=0,y=100,w=420,h=28,slot=slot,card=widget,payload=payload} end end
+local function find_card() if card_visible then return {x=0,y=111,w=420,h=42,slot=slot,card=widget,payload=payload} end end
 local destroyed, destroy_error = {}, false
 engine.World.destroy_gui=function(world, gui)
  destroyed[#destroyed+1]={world,gui}
@@ -48,30 +49,29 @@ local function load_cfg() end
 local function read_handles() return {} end
 local function read_choice() return ui.choice end
 local function pointer_sample() if focused then return sample end end
-local function layout(card,gw,gh,opened,drag) return {s=1,regions={},open=opened} end
+local function layout(card,opened) return {s=1,regions={},open=opened} end
 local function hit(regions,x,y) if x<50 then return "box" elseif x<100 then return "m:machete" end end
 local function write_choice(id) writes[#writes+1]=id; return save_ok end
-local function drag_drop() end
 local function draw(_,_,_,_,_,_,_,_,target) ui.world=target or worlds[2] end
 local REVISION="picker lifecycle fixture"
 local function prepare_scan() end
 local function scan_step() return true end
 local function resolve_globals() end
-local function resolve_input() end
 local function block_keys() blocks[#blocks+1]=state.frames end
 local MELEES = {{id="none"},{id="machete"},{id="saber"}}
 '''
-        nav = between(self.source, "local VK_W,", "-- ------------------------------------------------------------------ signatures")
+        nav = between(self.source, "local VK_I,", "-- ------------------------------------------------------------------ signatures")
         pointer = between(self.source, "local function pointer_step", "local function draw")
         clear = between(self.source, "local function ui_clear()", "local TITLE_H")
         step = between(self.source, "local function ui_hide", "-- ------------------------------------------------------------------ driver")
-        hold = between(self.source, "-- Holds DiverKit", "local function drag_drop")
+        hold = between(self.source, "-- Holds DiverKit", "local function ui_hide")
         driver = self.source[self.source.index("local previous_update ="):]
         self.api = self.lua.execute(setup + nav + pointer + hold + clear + step +
                                     "\nlocal function start_driver()\n" + driver + "\nend\n" + r'''
 return {
- tick=function(space, w, s, x, down, focus, card)
-   keys[32],keys[87],keys[83]=space,w,s
+ tick=function(f6, i, k, x, down, focus, card, native)
+   keys[0x75], keys[0x49], keys[0x4b] = f6, i, k
+   keys[32], keys[87], keys[83] = native, native, native
    sample={x=x or 10,y=10,down=down or false}
    focused=focus~=false; card_visible=card~=false
    state.frames=state.frames+1; ui_step()
@@ -103,8 +103,8 @@ return {
 }
 ''')
 
-    def tick(self, space=False, w=False, s=False, x=10, down=False, focus=True, card=True):
-        return self.api.tick(space, w, s, x, down, focus, card)
+    def tick(self, f6=False, i=False, k=False, x=10, down=False, focus=True, card=True, native=False):
+        return self.api.tick(f6, i, k, x, down, focus, card, native)
 
     def hold_visible_panel(self):
         dk = self.lua.table(visible=True)
@@ -145,13 +145,13 @@ return {
 
     def test_invisible_picker_cannot_save_or_suppress_input(self):
         dk = self.hold_visible_panel()
-        self.tick(space=True)
+        self.tick(f6=True)
         self.tick()
-        self.tick(s=True)
+        self.tick(k=True)
         self.tick()
         before = self.api.block_count()
         self.api.transition("missing")  # loadout card still reports visible
-        self.assertEqual(self.tick(space=True)[:2], (False, 0))
+        self.assertEqual(self.tick(f6=True)[:2], (False, 0))
         self.assertEqual(self.api.block_count(), before)
         self.assertTrue(dk.visible)
         for _ in range(25):
@@ -164,7 +164,7 @@ return {
             with self.subTest(change=change):
                 self.setUp()
                 dk = self.hold_visible_panel()
-                self.tick(space=True)
+                self.tick(f6=True)
                 self.tick()
                 self.tick(x=70, down=True)
                 self.api.transition(change)
@@ -173,16 +173,16 @@ return {
                 if change == "missing":
                     self.api.transition("menu")
                 for _ in range(12):
-                    self.assertEqual(self.tick(space=True)[:2], (False, 0))
+                    self.assertEqual(self.tick(f6=True)[:2], (False, 0))
                 self.tick()
-                self.assertTrue(self.tick(space=True)[0])
+                self.assertTrue(self.tick(f6=True)[0])
                 self.tick()
                 self.tick(x=70, down=True)
                 self.assertEqual(self.tick(x=70), (False, 1, None, "machete"))
 
     def test_new_world_list_same_surface_preserves_selection(self):
         self.tick()
-        self.tick(space=True)
+        self.tick(f6=True)
         self.tick()
         self.tick(x=70, down=True)
         self.api.transition("same")
@@ -252,7 +252,7 @@ return {
 
     def test_unknown_world_cancels_actions_before_deferred_surface_cleanup(self):
         panel = self.hold_visible_panel()
-        self.tick(space=True)
+        self.tick(f6=True)
         self.tick()
         self.tick(x=70, down=True)
         state = self.api.state
@@ -266,10 +266,10 @@ return {
         self.assertEqual((state.gui, len(self.api.destroyed)), ("owned", 0))
         self.api.worlds(True)
         for _ in range(22):
-            self.assertEqual(self.tick(space=True)[:2], (False, 0))
+            self.assertEqual(self.tick(f6=True)[:2], (False, 0))
         self.assertEqual(len(self.api.destroyed), 1)
         self.tick()
-        self.assertTrue(self.tick(space=True)[0])
+        self.assertTrue(self.tick(f6=True)[0])
 
     def test_error_and_shutdown_restore_held_panel(self):
         for event in ("draw error", "shutdown"):
@@ -285,65 +285,89 @@ return {
                     self.assertTrue(self.api.state.dead)
                 self.assertTrue(dk.visible)
 
-    def test_fresh_space_opens_without_selection_then_new_press_selects(self):
+    def test_fresh_f6_opens_without_selection_then_new_press_selects(self):
         self.tick()
-        self.assertEqual(self.tick(space=True)[:2], (True, 0))
+        self.assertEqual(self.tick(f6=True)[:2], (True, 0))
         for _ in range(35):
-            self.assertEqual(self.tick(space=True)[:2], (True, 0))
+            self.assertEqual(self.tick(f6=True)[:2], (True, 0))
         self.tick()
-        self.tick(s=True)
+        self.tick(k=True)
         self.tick()
-        self.assertEqual(self.tick(space=True), (False, 1, None, "machete"))
+        self.assertEqual(self.tick(f6=True), (False, 1, None, "machete"))
 
     def test_already_held_on_first_hover_requires_release(self):
-        self.assertFalse(self.tick(space=True)[0])
-        self.assertFalse(self.tick(space=True)[0])
+        self.assertFalse(self.tick(f6=True)[0])
+        self.assertFalse(self.tick(f6=True)[0])
         self.tick()
-        self.assertTrue(self.tick(space=True)[0])
+        self.assertTrue(self.tick(f6=True)[0])
 
-    def test_suppression_requested_before_opening_and_through_close_grace(self):
-        self.tick(x=120)
+    def test_native_confirm_and_movement_are_never_bound_or_suppressed(self):
+        self.tick()
+        for x in (10, 120, 10):
+            self.assertEqual(self.tick(x=x, native=True)[:2], (False, 0))
+            self.tick(x=x)
+        self.assertTrue(self.tick(f6=True, x=120)[0])
+        self.tick()
+        for _ in range(35):
+            self.assertEqual(self.tick(native=True)[:3], (True, 0, 1))
+        self.tick()
+        self.assertEqual(self.tick(f6=True)[:2], (False, 1))
+        for _ in range(12):
+            self.assertEqual(self.tick(native=True)[:2], (False, 1))
         self.assertEqual(self.api.block_count(), 0)
-        self.tick()  # eligible released hover, before any opening Space
-        self.assertEqual(self.api.block_count(), 1)
-        self.assertFalse(self.api.state.open is True)
-        self.tick(space=True)
-        self.assertEqual(self.api.block_count(), 2)
-        self.tick()
-        self.tick(space=True)
-        self.assertEqual(self.api.block_count(), 4)
-        self.tick(space=True, x=120)
-        self.assertEqual(self.api.block_count(), 5)
+        self.assertNotIn("consume_type", self.source)
+        self.assertNotIn("MENU_ACTIONS", self.source)
 
-    def test_focus_card_or_hover_loss_disarms(self):
-        for lost in ({"focus": False}, {"card": False}, {"x": 120}):
+    def test_focus_or_card_loss_disarms(self):
+        for lost in ({"focus": False}, {"card": False}):
             with self.subTest(lost=lost):
                 self.setUp()
                 self.tick()
                 self.tick(**lost)
                 # A hidden card is rediscovered only every ten frames.
                 for _ in range(20):
-                    self.assertFalse(self.tick(space=True)[0])
+                    self.assertFalse(self.tick(f6=True)[0])
                 self.tick()
-                self.assertTrue(self.tick(space=True)[0])
+                self.assertTrue(self.tick(f6=True)[0])
 
-    def test_no_hover_or_held_pointer_cannot_open(self):
+    def test_f6_works_off_badge_and_held_pointer_prevents_open(self):
         self.tick(x=120)
-        self.assertFalse(self.tick(space=True, x=120)[0])
-        self.tick(down=True)
-        self.assertFalse(self.tick(space=True, down=True)[0])
+        self.assertTrue(self.tick(f6=True, x=120)[0])
+        self.tick(x=120, down=True)
+        self.assertFalse(self.tick(x=120)[0])
+        self.tick(down=True, x=120)
+        self.assertFalse(self.tick(f6=True, down=True)[0])
+        self.assertFalse(self.tick(f6=True)[0])
+
+    def test_mouse_drag_and_focus_loss_during_selection_cannot_save(self):
+        for event in ({"focus": False}, {"x": 95, "down": True}, {"x": 120, "down": True}):
+            with self.subTest(event=event):
+                self.setUp()
+                self.tick()
+                self.tick(f6=True)
+                self.tick(x=70, down=True)
+                self.tick(**event)
+                self.assertEqual(self.tick(x=70)[1], 0)
+
+    def test_held_navigation_and_confirm_do_not_spill_into_mouse_open(self):
+        self.tick()
+        self.tick(down=True, k=True, f6=True)
+        for _ in range(35):
+            self.assertEqual(self.tick(k=True, f6=True)[:3], (True, 0, 1))
+        self.tick()
+        self.assertEqual(self.tick(k=True)[2], 2)
 
     def test_mouse_press_release_and_existing_navigation(self):
         self.tick()
         self.assertFalse(self.tick(down=True)[0])
         self.assertTrue(self.tick()[0])
-        self.tick(w=True)
+        self.tick(i=True)
         self.assertEqual(self.api.state.sel, 3)
         self.tick()
-        self.tick(s=True)
+        self.tick(k=True)
         self.assertEqual(self.api.state.sel, 1)
         self.tick()
-        self.assertEqual(self.tick(space=True)[3], "none")
+        self.assertEqual(self.tick(f6=True)[3], "none")
 
     def test_mouse_held_on_entry_and_drag_do_not_click(self):
         self.tick(down=True)
@@ -352,24 +376,24 @@ return {
         self.tick(x=30, down=True)
         self.assertFalse(self.tick(x=30)[0])
 
-    def test_closed_then_held_space_cannot_reopen(self):
+    def test_closed_then_held_f6_cannot_reopen(self):
         self.tick()
-        self.tick(space=True)
+        self.tick(f6=True)
         self.tick()
-        self.tick(space=True)
-        self.assertFalse(self.tick(space=True)[0])
+        self.tick(f6=True)
+        self.assertFalse(self.tick(f6=True)[0])
         self.tick()
-        self.assertTrue(self.tick(space=True)[0])
+        self.assertTrue(self.tick(f6=True)[0])
 
     def test_failed_save_stays_open_and_retry_clears_visible_error(self):
-        self.tick(); self.tick(space=True); self.tick(); self.tick(s=True); self.tick()
+        self.tick(); self.tick(f6=True); self.tick(); self.tick(k=True); self.tick()
         self.api.save_ok(False)
-        self.assertTrue(self.tick(space=True)[0])
+        self.assertTrue(self.tick(f6=True)[0])
         self.assertEqual(self.api.state.choice, 'none')
         self.assertTrue(self.api.state.save_error)
         self.assertFalse(bool(self.api.state.dead))
         self.tick(); self.api.save_ok(True)
-        self.assertFalse(self.tick(space=True)[0])
+        self.assertFalse(self.tick(f6=True)[0])
         self.assertEqual(self.api.state.choice, 'machete')
         self.assertFalse(bool(self.api.state.save_error))
 
@@ -418,10 +442,49 @@ end
         count, after, destroyed = api(False)
         self.assertEqual((count, after, destroyed), (3, normal, 2))
 
+    def test_real_layout_clears_controls_and_hit_targets_at_all_scales(self):
+        choices = between(self.source, "local MELEES =", "-- The stats panel")
+        settings = between(self.source, "local SETTINGS =", "local function load_cfg")
+        layout = between(self.source, "local TITLE_H", "-- Mouse position")
+        render = self.lua.execute(choices + settings + layout + r"""
+cfg = parse_cfg("box_x=213\nbox_y=82\neq_box_x=213\neq_box_y=78\nequip_y=370\nblock_keys=1\n")
+return function(scale, slot, open)
+ local card = {x=(75+450*slot)*scale,y=111*scale,w=420*scale,h=42*scale}
+ local lay = layout(card,open)
+ local function at(x,y) return hit(lay.regions,card.x+x*scale,y*scale) end
+ assert(at(210,110)==nil and at(210,111)==nil and at(210,135)==nil)
+ assert(at(210,72)=="box" and at(210,102)=="box" and at(210,70)==nil)
+ assert(at(-1,90)==nil and at(421,90)==nil)
+ assert(lay.box.x==card.x and lay.box.w==card.w)
+ for _,y in ipairs({56,192,277,451,493,370,410,330}) do
+   assert(at(210,y)==nil, "footer, card or Equipment collision")
+ end
+ if open then
+   for i,m in ipairs(MELEES) do
+     local row = lay.cells[i]
+     assert(row.w==card.w and row.x==card.x)
+     assert(at(210,511+(7-i)*34+17)=="m:"..m.id, m.id)
+   end
+   assert(at(210,750)=="grid" and at(210,779)==nil)
+   return lay.box.y/scale,lay.grid.y/scale,(lay.grid.y+lay.grid.h)/scale
+ end
+ assert(not lay.grid and at(210,625)==nil)
+ return lay.box.y/scale
+end
+""")
+        for scale in (0.5, 2 / 3, 1, 4 / 3, 1.5, 2, 3, 4):
+            for slot in range(4):
+                with self.subTest(scale=scale, slot=slot):
+                    self.assertAlmostEqual(render(scale, slot, False), 71)
+                    for got, expected in zip(render(scale, slot, True), (71, 511, 777), strict=True):
+                        self.assertAlmostEqual(got, expected)
+
     def test_full_source_syntax_and_visible_hint(self):
         # Compile only: the full module is never executed against FFI/native APIs.
         self.lua.execute("assert(loadstring(...))", self.source.replace("--@SIGS@", "{}"))
-        self.assertTrue("[SPACE]" in self.source, "opening hint missing")
+        self.assertIn("[F6]", self.source)
+        self.assertNotIn("[SPACE]", self.source)
+        self.assertNotIn("VK_SPACE", self.source)
 
     def test_filetime_precedence_executes_current_text(self):
         block = between(self.source, "local mtime_ok", "-- The melee id now")
@@ -531,4 +594,4 @@ end
 
 
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(testRunner=unittest.TextTestRunner(stream=sys.stdout, verbosity=2))

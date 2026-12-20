@@ -19,6 +19,9 @@ def lua_str(s):
 def main():
     with open(os.path.join(HERE, "data", "sigs.json"), encoding="utf-8") as fh:
         sigs = json.load(fh)
+    # Keep the legacy action-consumer signature as an offline regression witness
+    # only. No native input function is resolved or called by the picker.
+    sigs = [s for s in sigs if s["name"] != "input_consume_call"]
     sig_lua = "{\n" + "".join(
         "\t{ name = %s, symbol = %s, anchor_offset = %d, extract_offset = %d, extract_end = %d, optional = %s,\n"
         "\t  hex = %s,\n\t  mask = %s,\n\t  anchor = %s },\n" % (

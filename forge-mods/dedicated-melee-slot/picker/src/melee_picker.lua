@@ -10,11 +10,11 @@
 -- Drawing, signatures, card finding and the mouse are SAPP's proven technique.
 --
 -- Log:      Logs/MeleePicker.log (in the CowboyBingus log folder)
--- Settings: Logs/MeleePicker.cfg (where the box and the list sit; box and list can be
---           dragged with the left mouse button and the new spot is saved)
+-- Settings: Logs/MeleePicker.cfg controls fonts, opacity and DiverKit.
+-- The placement follows Ready Up. Ignore old offsets without rewriting them.
 
 if rawget(_G, "JarvisMeleePicker") then return true end
-local REVISION = "Dedicated Melee Slot picker 1.5.2-clonedivers.17"
+local REVISION = "Dedicated Melee Slot picker 1.5.2-clonedivers.18"
 local state = { revision = REVISION, frames = 0, status = "starting" }
 rawset(_G, "JarvisMeleePicker", state)
 
@@ -62,7 +62,7 @@ local MELEES = {
 	  traits = { "MEDIUM ARMOR PENETRATING", "ONE HANDED", "STUN", "MELEE" } },
 	{ id = "none",       label = "NO EXTRA MELEE", short = "NONE" },
 }
--- The stats panel appears after the cursor (or the W/S highlight) has rested on one weapon this long, in seconds.
+-- The stats panel appears after the cursor (or the I/K highlight) has rested on one weapon this long, in seconds.
 local TIP = { delay = 0.5, wall = os.clock }
 local ALIASES = { ["cqc-42"] = "machete", ["cqc-19"] = "stun-lance", ["cqc-2"] = "saber", ["cqc-30"] = "stun-baton", ["cqc-5"] = "hatchet", ["cqc-72"] = "shovel" }
 
@@ -135,8 +135,8 @@ end
 
 -- List navigation keys: one step on the press, then steps while held. A key
 -- marked -1 (already down when the list opened) must be let go first.
-local VK_W, VK_S, VK_SPACE = 0x57, 0x53, 0x20
-local NAV_KEYS = { VK_W, VK_S, VK_SPACE }
+local VK_I, VK_K, VK_F6 = 0x49, 0x4B, 0x75
+local NAV_KEYS = { VK_I, VK_K, VK_F6 }
 local nav = {}
 local function nav_block()
 	for _, vk in ipairs(NAV_KEYS) do nav[vk] = -1 end
@@ -253,70 +253,6 @@ local function resolve_globals()
 	end
 end
 
--- ------------------------------------------------------------------ game input
--- The game's own "consume input" function (as SAPP and HD2 Transmog use it): makes the game's
--- menus ignore the menu keys for a frame, so W/S/Space in the list do not also move the game's menu.
-local MENU_ACTIONS = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 15, 18, 19, 27, 28, 29, 30 }
-local EXECUTABLE = { [0x10] = true, [0x20] = true, [0x40] = true, [0x80] = true }
-local consume_type = ffi.typeof("void (*)(void *, uint64_t, float)")
-local action_values = {}
-local native = {
-	executable = function (at)
-		local _, _, _, protection = query(at)
-		return EXECUTABLE[protection] == true
-	end,
-	consume = function (at, holder, action)
-		local value = action_values[action]
-		if not value then value = ffi.new("uint64_t", action * 4294967296); action_values[action] = value end
-		ffi.cast(consume_type, at)(ffi.cast("void *", holder), value, -1)
-	end,
-}
-local input = nil
-local function resolve_input()
-	local fn = globals and globals.input_consume
-	if not fn then return end
-	local ok, why = pcall(function ()
-		local LENGTH = 155
-		need(fn, LENGTH, "input function")
-		if not native.executable(fn) then error("input function is not code", 0) end
-		local p = ffi.cast("const uint8_t *", fn)
-		local global, marks = nil, {}
-		for i = 0, LENGTH - 8 do
-			if i >= 20 and p[i] == 0x48 and p[i + 1] == 0x8B and p[i + 2] == 0x0D then
-				if global then error("more than one global load in the input function", 0) end
-				local rel = u32(fn + i + 3)
-				if rel >= 2147483648 then rel = rel - 4294967296 end
-				global = fn + i + 7 + rel
-			end
-			if p[i + 1] == 0x03 and p[i + 2] == 0 and p[i + 3] == 0 then marks[p[i]] = true end
-		end
-		if not (marks[0x28] and marks[0x2C] and marks[0x34]) then error("input function body differs", 0) end
-		if not global then error("input global not found", 0) end
-		if global < base or global + 8 > base + image_size or global % 8 ~= 0 then error("input global outside game.dll", 0) end
-		need(global, 8, "input global")
-		input = { fn = fn, global = global }
-	end)
-	if ok then log(string.format("input: consume function at game.dll+0x%X, input global game.dll+0x%X", fn - base, input.global - base))
-	else log("input: key blocking off, " .. tostring(why)) end
-end
-
-local block = { dead = false, frames = 0, said = false }
-local function block_keys()
-	if block.dead or not input then return end
-	local ok, why = pcall(function ()
-		local holder = ptr(need(input.global, 8, "input global"))
-		if not holder then return end
-		need(holder, 0x340, "input singleton")
-		for _, action in ipairs(MENU_ACTIONS) do native.consume(input.fn, holder, action) end
-		block.frames = block.frames + 1
-		if not block.said then block.said = true; log(string.format("input: blocking the game's menu keys while the list is open (singleton 0x%X)", holder)) end
-	end)
-	if not ok then
-		block.dead = true
-		log("input: key blocking stopped, " .. tostring(why))
-	end
-end
-
 -- ------------------------------------------------------------------ the choice
 -- melee-slot-weapon.txt, the file Dedicated Melee Slot reads. Two homes, because a sandboxed
 -- game (HellForge 0.3.0 default) cannot write Documents\HellForge but can write its own Logs folder:
@@ -419,35 +355,13 @@ local function short_of(id)
 end
 
 -- ------------------------------------------------------------------ settings
--- Positions are in card units (the card is 420 wide), measured from the
--- lower-left corner of the EQUIPMENT button; x goes right, y goes up.
 local CFG = DIR .. "MeleePicker.cfg"
-local SETTINGS = {
-	{ "box_x", 213, "melee box: left edge (213 = right half of the card, lined up with SAPP's passive box)" },
-	{ "box_y", 82, "melee box: bottom edge (negative = below the EQUIPMENT button; SAPP's boxes sit at -44, this is the row under them)" },
-	{ "box_w", 201, "melee box: width" },
-	{ "box_h", 26, "melee box: height" },
-	{ "box_text", 15, "melee box: text size" },
-	{ "equip_y", 370, "the Equipment page is showing when the button sits at or above this screen height" },
-	{ "eq_box_x", 213, "melee box on the Equipment page: left edge" },
-	{ "eq_box_y", 78, "melee box on the Equipment page: bottom edge (SAPP's box is at 46)" },
-	{ "grid_x", 213, "list: left edge" },
-	{ "grid_y", 111, "list: bottom edge" },
-	{ "cell_w", 205, "list: width of one row" },
-	{ "cell_h", 22, "list: height of one row" },
-	{ "grid_text", 14, "list: text size" },
-	{ "box_alpha", 215, "box: how solid its black background is (0 = see-through, 255 = solid)" },
-	{ "grid_alpha", 238, "list: how solid its black background is" },
-	{ "drag", 1, "1 = the box and the list can be dragged with the left mouse button and the new spot is saved here, 0 = locked" },
-	{ "hold_diverkit", 1, "1 = DiverKit ignores the mouse while it is on the box or the list is open, 0 = off" },
-	{ "block_keys", 1, "1 = keep W/S/Space away from the game's own menu while the list is open, 0 = off" },
-}
-local cfg, cfg_text, cfg_rev = {}, nil, 0
-for _, s in ipairs(SETTINGS) do cfg[s[1]] = s[2] end
+local SETTINGS = { box_text = 18, grid_text = 17, box_alpha = 215, grid_alpha = 238, hold_diverkit = 1 }
+local cfg, cfg_text, cfg_rev = SETTINGS, nil, 0
 
 local function parse_cfg(text)
 	local out = {}
-	for _, s in ipairs(SETTINGS) do out[s[1]] = s[2] end
+	for k, v in pairs(SETTINGS) do out[k] = v end
 	for line in text:gmatch("[^\r\n]+") do
 		local key, value = line:match("^%s*([%a_]+)%s*=%s*(%-?[%d%.]+)")
 		value = tonumber(value)
@@ -455,43 +369,18 @@ local function parse_cfg(text)
 	end
 	out.box_alpha = math.max(0, math.min(255, math.floor(out.box_alpha)))
 	out.grid_alpha = math.max(0, math.min(255, math.floor(out.grid_alpha)))
-	for _, key in ipairs({ "box_w", "box_h", "box_text", "cell_w", "cell_h", "grid_text" }) do
-		out[key] = math.max(6, out[key])
+	for _, key in ipairs({ "box_text", "grid_text" }) do
+		out[key] = math.max(14, math.min(20, out[key]))
 	end
 	return out
 end
 
-local function write_cfg(values)
-	pcall(function ()
-		local w = io.open(CFG, "wb")
-		if not w then return end
-		w:write("# Melee Picker: where the box and the list sit on the player card.\r\n")
-		w:write("# Card units (the card is 420 wide), from the lower-left corner of the\r\n")
-		w:write("# EQUIPMENT button; x goes right, y goes up. Read again every 2 seconds\r\n")
-		w:write("# while the card is on screen. Delete this file to get the defaults back.\r\n")
-		for _, s in ipairs(SETTINGS) do
-			w:write(string.format("%s = %s\r\n", s[1], tostring(values and values[s[1]] or s[2])), "#   " .. s[3] .. "\r\n")
-		end
-		w:close()
-	end)
-end
-
 local function load_cfg()
-	local f = io.open(CFG, "r")
-	if not f then
-		if cfg_text == nil then
-			cfg_text = ""
-			write_cfg(nil)
-		end
-		return false
-	end
-	local text = f:read("*a") or ""
-	f:close()
-	if text == cfg_text then return false end
+	local text = read_file(CFG) or ""
+	if text == cfg_text then return end
 	cfg_text = text
 	cfg = parse_cfg(text)
 	cfg_rev = cfg_rev + 1
-	return true
 end
 
 -- ------------------------------------------------------------------ player card
@@ -504,8 +393,9 @@ local function find_card()
 	local bucket = manager + 0x62a0
 	if u32(bucket) ~= 1 or u32(bucket + 16) ~= 0xe5 then return nil end
 	local owner = ptr(bucket + 8)
-	if not owner or not readable(owner, 0x2810) then return nil end
-	if u32(owner + 8) ~= 1 then return nil end                       -- 1 = the stratagem loadout view
+	if not owner or not readable(owner, 0x281c) then return nil end
+	-- Never place a second input surface over a native picker (mode +2818).
+	if u32(owner + 8) ~= 1 or u32(owner + 0x2818) ~= 0 then return nil end
 	if not readable(owner + 0x273990, 1) then return nil end
 	if u8(owner + 0x273990) ~= 0 or u8(owner + 0x2808) ~= 0 then return nil end   -- screen animating
 	local slot = u32(owner + 0x27d0)
@@ -522,14 +412,16 @@ local function find_card()
 		end
 	end
 	if not card then return nil end
-	local widget = card + 0x1b820                                     -- the EQUIPMENT button
+	-- Both pages attach Ready Up to the card bottom (189B202). Equipment
+	-- rides a separate parent that grows by a full row on D11 and D12.
+	local widget = card + 0x28b0
 	if not readable(widget, 164) or bit.band(u32(widget), 0x10) == 0 then return nil end
 	local opacity, sx, sy = f32(widget + 84), f32(widget + 100), f32(widget + 140)
 	if not (opacity >= 0.995 and opacity <= 1.01 and sx >= 0.3 and sx <= 4 and math.abs(sx - sy) < 0.01) then
 		return nil
 	end
 	local x, y, w, h = f32(widget + 148), f32(widget + 156), f32(widget + 36) * sx, f32(widget + 40) * sy
-	if not (x >= 0 and x <= 32768 and y >= 0 and y <= 32768 and w >= 100 and w <= 32768 and h >= 10 and h <= 32768) then
+	if not (x >= 0 and x <= 32768 and y >= 0 and y <= 32768 and math.abs(w / sx - 420) < 1 and math.abs(h / sy - 42) < 1) then
 		return nil
 	end
 	return { x = x, y = y, w = w, h = h, slot = slot, card = card, payload = payload }
@@ -582,34 +474,26 @@ local function ui_clear()
 	return true
 end
 
-local TITLE_H = 20
-local function layout(card, gw, gh, open, drag)
+local TITLE_H, CELL_H = 28, 34
+local function layout(card, open)
 	local s = card.w / 420
 	local out = { s = s, regions = {}, cells = {}, open = open }
-	local function clamp(v, low, high) return math.max(low, math.min(v, math.max(low, high))) end
-	local function moved(key) if drag and drag.key == key then return drag.dx, drag.dy end return 0, 0 end
+	-- Leave 8 units below Ready Up and a gap above the bottom command strip.
+	out.box = { x = card.x, y = card.y - 40 * s, w = card.w, h = 32 * s, key = "box", text = cfg.box_text }
+	out.regions[1] = out.box
 	if open then
-		local rows = #MELEES
-		local w, h = cfg.cell_w * s, (rows * cfg.cell_h + TITLE_H) * s
-		local dx, dy = moved("grid")
-		local x = clamp(card.x + cfg.grid_x * s + dx, 2, gw - w - 2)
-		local y = clamp(card.y + cfg.grid_y * s + dy, 2, gh - h - 2)
-		out.grid = { x = x, y = y, w = w, h = h, key = "grid" }
-		out.regions[#out.regions + 1] = out.grid
+		-- The temporary menu stays between the player header and Equipment.
+		-- No native button under a row can also receive a selection click.
+		local y, h = card.y + 400 * s, (#MELEES * CELL_H + TITLE_H) * s
+		out.grid = { x = card.x, y = y, w = card.w, h = h, key = "grid" }
+		out.regions[2] = out.grid
 		for i, m in ipairs(MELEES) do
-			local cell = { x = x, y = y + h - TITLE_H * s - i * cfg.cell_h * s, w = w, h = cfg.cell_h * s, key = "m:" .. m.id, id = m.id }
-			out.cells[#out.cells + 1] = cell
+			local cell = { x = card.x, y = y + (#MELEES - i) * CELL_H * s,
+				w = card.w, h = CELL_H * s, key = "m:" .. m.id, id = m.id }
+			out.cells[i] = cell
 			out.regions[#out.regions + 1] = cell
 		end
 	end
-	local bw, bh = cfg.box_w * s, cfg.box_h * s
-	local equip = card.y / s >= cfg.equip_y
-	local bx, by = equip and cfg.eq_box_x or cfg.box_x, equip and cfg.eq_box_y or cfg.box_y
-	local dx, dy = moved("box")
-	out.equip = equip
-	out.box = { x = clamp(card.x + bx * s + dx, 0, gw - bw), y = clamp(card.y + by * s + dy, 0, gh - bh),
-		w = bw, h = bh, key = "box", text = cfg.box_text }
-	out.regions[#out.regions + 1] = out.box
 	return out
 end
 
@@ -633,33 +517,30 @@ local function pointer_sample(gw, gh)
 	local w, h = client[2] - client[0], client[3] - client[1]
 	local x, y = point[0], point[1]
 	if w <= 0 or h <= 0 or x < 0 or y < 0 or x >= w or y >= h then return nil end
-	local down
-	local mouse = engine and engine.Mouse
-	local ok, value = false, nil
-	if mouse then ok, value = pcall(function () return mouse.button(mouse.button_id("left")) end) end
-	if ok then down = value == true or (type(value) == "number" and value > 0)
-	else down = bit.band(user.GetAsyncKeyState(1), 0x8000) ~= 0 end
+	-- Sample the physical button even if the native menu used this frame's action.
+	local down = bit.band(user.GetAsyncKeyState(1), 0x8000) ~= 0
 	return { x = x * gw / w, y = (h - y) * gh / h, down = down }
 end
 
 -- A click is a press and a release over the same region. A button already held when the card
 -- appears or the window regains focus never counts.
-local function pointer_step(sample, over)
-	if not sample then ui.previous, ui.armed = nil, nil return nil end
+local function pointer_step(sample, over, scale)
+	if not sample then ui.previous, ui.press = nil, nil return nil end
 	local clicked
-	if ui.previous ~= nil then
-		if sample.down and not ui.previous then ui.armed = over end
-		if not sample.down and ui.previous then
-			if over and over == ui.armed then clicked = over end
-			ui.armed = nil
+	if sample.down and ui.previous == false and over then
+		ui.press = { key = over, x = sample.x, y = sample.y }
+	elseif ui.press then
+		if over ~= ui.press.key or math.abs(sample.x - ui.press.x) + math.abs(sample.y - ui.press.y) > 6 * scale then
+			ui.press = nil
+		elseif not sample.down then
+			clicked, ui.press = over, nil
 		end
 	end
 	ui.previous = sample.down
 	return clicked
 end
 
--- Opening needs a fresh press after an eligible released frame. Focus/card/hover
--- loss or a mouse press disarms it; holding Space into the box never opens it.
+-- Require a fresh press after focus, card or pointer ownership changes.
 local function keyboard_open_step(eligible, down)
 	if not eligible then ui.open_armed = nil return false end
 	if not down then ui.open_armed = true return false end
@@ -729,13 +610,13 @@ local function draw(card, lay, handles, hover, gw, gh, current, tip, target)
 	rect(box, color(0, 0, 0, cfg.box_alpha))
 	outline(box, (hover == "box" or lay.open) and gold or muted, t)
 	local box_label = ui.save_error and "MELEE: SAVE FAILED" or
-		("MELEE: " .. short_of(current) .. (lay.open and "" or "  [SPACE]"))
+		("MELEE: " .. short_of(current) .. (lay.open and "" or "  [F6]"))
 	text(box_label, box, box.text * s, white, 6 * s, true)
 	if lay.grid then
 		local grid = lay.grid
 		rect(grid, color(0, 0, 0, cfg.grid_alpha))
 		outline(grid, gold, t)
-		text("EXTRA MELEE   W S + SPACE", { x = grid.x, y = grid.y + grid.h - TITLE_H * s, w = grid.w, h = TITLE_H * s }, 12 * s, muted, 6 * s)
+		text("EXTRA MELEE    [I / K] MOVE    [F6] EQUIP", { x = grid.x, y = grid.y + grid.h - TITLE_H * s, w = grid.w, h = TITLE_H * s }, 15 * s, muted, 6 * s, true)
 		for _, cell in ipairs(lay.cells) do
 			if hover == cell.key then rect(cell, color(70, 70, 70, 255), 961) end
 			local on = cell.id == current
@@ -748,8 +629,8 @@ local function draw(card, lay, handles, hover, gw, gh, current, tip, target)
 		end
 	end
 	if tip then
-		-- the stats panel: just right of the list, top level with the highlighted row (right of the box when the list is closed); on the left when the screen has no room
-		local id = tip == "box" and current or tip:sub(3)
+		-- Align the stats panel with the highlighted row on the side with space.
+		local id = tip:sub(3)
 		local entry
 		for _, m in ipairs(MELEES) do if m.id == id then entry = m end end
 		if entry and entry.stats then
@@ -759,11 +640,8 @@ local function draw(card, lay, handles, hover, gw, gh, current, tip, target)
 			local rows = 1 + #entry.stats + 1 + #entry.traits
 			local gap = lh * 0.4
 			local ph = 8 * s + head * 1.6 + rows * lh + gap
-			local row, edge = lay.box, lay.box
-			if lay.grid then
-				edge = lay.grid
-				for _, cell in ipairs(lay.cells) do if cell.key == tip then row = cell end end
-			end
+			local row, edge = lay.grid, lay.grid
+			for _, cell in ipairs(lay.cells) do if cell.key == tip then row = cell end end
 			local px, py = edge.x + edge.w + 8 * s, row.y + row.h - ph
 			if px + pw > gw then px = edge.x - pw - 8 * s end
 			px = math.max(0, math.min(px, gw - pw))
@@ -824,31 +702,16 @@ local function hold_diverkit(want)
 	end
 end
 
-local function drag_drop(card, lay)
-	local s = lay.s
-	local function units(v) return math.floor(v / s * 10 + 0.5) / 10 end
-	if ui.drag.key == "box" then
-		local kx, ky = lay.equip and "eq_box_x" or "box_x", lay.equip and "eq_box_y" or "box_y"
-		cfg[kx], cfg[ky] = units(lay.box.x - card.x), units(lay.box.y - card.y)
-		log(string.format("moved: box on the %s page to %s,%s", lay.equip and "Equipment" or "loadout", tostring(cfg[kx]), tostring(cfg[ky])))
-	elseif lay.grid then
-		cfg.grid_x, cfg.grid_y = units(lay.grid.x - card.x), units(lay.grid.y - card.y)
-		log(string.format("moved: list to %s,%s", tostring(cfg.grid_x), tostring(cfg.grid_y)))
-	end
-	write_cfg(cfg)
-	cfg_rev = cfg_rev + 1
-end
-
 local function ui_hide()
 	release_diverkit()
 	if ui.visible then ui_note("box: hidden (card not on screen)") end
-	ui.visible, ui.open, ui.previous, ui.armed, ui.sel = false, nil, nil, nil, nil
-	ui.open_armed, ui.block_until, ui.handles = nil, nil, nil
+	ui.visible, ui.open, ui.previous, ui.press, ui.sel = false, nil, nil, nil, nil
+	ui.open_armed, ui.handles = nil, nil
 	ui.slot, ui.card, ui.payload = nil, nil, nil
 	ui.tip_key, ui.tip_at, ui.tip_shown = nil, nil, nil
 	ui.mx, ui.my = nil, nil
 	ui.save_error = nil
-	ui.press, ui.drag, ui.was_down = nil, nil, nil
+	nav_block()
 	ui_clear()
 end
 
@@ -861,12 +724,13 @@ local function ui_step()
 	end
 	if not ui.visible and state.frames % 10 ~= 0 then return end
 	local card = find_card()
-	if not card then ui_hide() return end
+	if not card or not game_focused() then ui_hide() return end
 	local gw, gh = engine.Gui.resolution()
-	-- same guard as SAPP and DiverKit: the button sits near the top while the screen slides in
-	if gh - (card.y + card.h) < 146 * (card.w / 420) then ui_hide() return end
+	local s = card.w / 420
+	-- Hide while the card slides or there is insufficient footer clearance.
+	if card.x + card.w > gw or card.y < 100 * s or card.y + 700 * s > gh then ui_hide() return end
 	-- The loadout card can outlive its menu surface or be reassigned without
-	-- a hidden frame. Never finish an old press or drag on another card.
+	-- a hidden frame. Never finish an old press on another card.
 	local App, target = engine.Application, nil
 	local main = App.main_world()
 	for _, w in ipairs(App.worlds() or {}) do if w ~= main then target = w break end end
@@ -885,36 +749,15 @@ local function ui_step()
 	if not ui.visible then
 		ui.visible = true
 		ui.choice = read_choice()
-		ui_note(string.format("box: card at %.1f,%.1f size %.1fx%.1f, screen %dx%d, slot %d, melee now %s",
+		ui_note(string.format("box: Ready Up at %.1f,%.1f size %.1fx%.1f, screen %dx%d, slot %d, melee now %s",
 			card.x, card.y, card.w, card.h, gw, gh, card.slot, tostring(ui.choice)))
 	end
 	if state.frames % 60 == 0 then ui.choice = read_choice() or ui.choice end
-	local function relayout() return layout(card, gw, gh, ui.open, nil) end
-	local lay = layout(card, gw, gh, ui.open, ui.drag)
+	local function relayout() return layout(card, ui.open) end
+	local lay = relayout()
 	local sample = pointer_sample(gw, gh)
 	local hover = sample and hit(lay.regions, sample.x, sample.y) or nil
-	local clicked = pointer_step(sample, hover or (ui.open and sample and "outside") or nil)
-	-- a press on the box or on the list's own background that then moves is a drag, not a click
-	if sample and cfg.drag ~= 0 then
-		if sample.down and ui.was_down == false and (hover == "box" or hover == "grid") then
-			ui.press = { key = hover, x = sample.x, y = sample.y }
-		elseif sample.down and ui.press then
-			local dx, dy = sample.x - ui.press.x, sample.y - ui.press.y
-			if ui.drag or math.abs(dx) + math.abs(dy) > 6 * lay.s then ui.drag = { key = ui.press.key, dx = dx, dy = dy } end
-		elseif not sample.down and ui.press then
-			if ui.drag then
-				drag_drop(card, lay)
-				clicked = nil
-				ui.drag = nil
-				lay = relayout()
-				hover = hit(lay.regions, sample.x, sample.y)
-			end
-			ui.press = nil
-		end
-		ui.was_down = sample.down
-	else
-		ui.press, ui.drag, ui.was_down = nil, nil, nil
-	end
+	local clicked = pointer_step(sample, hover or (ui.open and sample and "outside") or nil, lay.s)
 	local function pick(id)
 		if not write_choice(id) then ui.save_error = true return end
 		ui.choice, ui.save_error = id, nil
@@ -927,17 +770,17 @@ local function ui_step()
 		lay = relayout()
 		hover = sample and hit(lay.regions, sample.x, sample.y) or nil
 	end
-	local keyboard_eligible = not ui.open and sample ~= nil and not sample.down
-		and hover == "box" and not ui.press and not ui.drag and game_focused()
-	local keyboard_opened = keyboard_open_step(keyboard_eligible,
-		bit.band(user.GetAsyncKeyState(VK_SPACE), 0x8000) ~= 0)
+	-- These keys are independent of the native confirm and directional actions.
+	-- F6 also works with the pointer parked off the badge.
+	local idle = not clicked and not (sample and sample.down)
+	local keyboard_opened = keyboard_open_step(not ui.open and idle,
+		bit.band(user.GetAsyncKeyState(VK_F6), 0x8000) ~= 0)
 	if keyboard_opened then
 		ui.open = true
-		nav_block() -- opening Space must be released before it can select anything
+		nav_block()
 		lay = relayout()
 	end
-	if ui.open and not keyboard_opened then
-		-- one highlight, moved by the mouse or by W/S; Space picks it
+	if ui.open then
 		local sel = ui.sel
 		if not sel then
 			sel = 1
@@ -946,9 +789,10 @@ local function ui_step()
 		if sample and (sample.x ~= ui.mx or sample.y ~= ui.my) and hover and hover:find("^m:") then
 			for i, m in ipairs(MELEES) do if "m:" .. m.id == hover then sel = i end end
 		end
-		local kw, ks, kpick = nav_step(VK_W, true), nav_step(VK_S, true), nav_step(VK_SPACE, false)
-		if kw then sel = sel - 1 if sel < 1 then sel = #MELEES end end
-		if ks then sel = sel + 1 if sel > #MELEES then sel = 1 end end
+		if not idle then nav_block() end
+		local up, down, kpick = nav_step(VK_I, true), nav_step(VK_K, true), nav_step(VK_F6, false)
+		if up then sel = (sel - 2) % #MELEES + 1 end
+		if down then sel = sel % #MELEES + 1 end
 		ui.sel = sel
 		if kpick then
 			pick(MELEES[sel].id)
@@ -962,18 +806,13 @@ local function ui_step()
 		ui.sel = nil
 		nav_block()
 	end
-	-- Request suppression on the released hovered frame before an opening press,
-	-- throughout the list, and for the existing closing grace period. Actual game
-	-- input-consumer carryover remains a runtime check (this update runs afterward).
-	if ui.open or (keyboard_eligible and ui.open_armed) then ui.block_until = state.frames + 10 end
-	if cfg.block_keys ~= 0 and ui.block_until and state.frames <= ui.block_until then block_keys() end
 	if sample then ui.mx, ui.my = sample.x, sample.y end
 	-- held from the moment the mouse is on the box, so DiverKit sees neither the press nor the release
-	local busy = ui.open or hover ~= nil or ui.drag ~= nil or (sample ~= nil and sample.down and ui.armed ~= nil)
+	local busy = ui.open or hover ~= nil or ui.press ~= nil
 	if cfg.hold_diverkit ~= 0 and busy then hold_diverkit(true)
 	elseif not (sample and sample.down) then hold_diverkit(false) end
 	-- the stats panel: after the cursor (or the highlight) has rested on one weapon for TIP.delay seconds
-	local tip_key = hover and not ui.drag and not ui.press and (hover == "box" or hover:find("^m:")) and hover or nil
+	local tip_key = ui.open and hover and not ui.press and hover:find("^m:") and hover or nil
 	if tip_key ~= ui.tip_key then ui.tip_key, ui.tip_at, ui.tip_shown = tip_key, tip_key and TIP.wall() or nil, false end
 	if tip_key and not ui.tip_shown and TIP.wall() - ui.tip_at >= TIP.delay then ui.tip_shown = true end
 	local tip = tip_key and ui.tip_shown and tip_key or nil
@@ -996,9 +835,9 @@ local function tick()
 		prepare_scan(); phase = "scan"
 	elseif phase == "scan" then
 		if scan_step() then
-			resolve_globals(); resolve_input()
+			resolve_globals()
 			phase = "watch"
-			log("DISCOVERY OK - hover the MELEE box and press Space, or click; W/S then Space picks")
+			log("DISCOVERY OK - F6 or click below Ready Up. I/K to move, F6 to equip")
 		end
 	elseif phase == "watch" then
 		if not ui.dead then

@@ -1,77 +1,71 @@
-# Dedicated Melee Slot (`1.5.2-clonedivers.17` candidate)
+# Dedicated Melee Slot 1.5.2-clonedivers.18
 
-Selecting another slot cancels pending holster and draw requests.
+Carry a pistol and a separate melee weapon in Clonedivers or EmpireDivers.
+Requires Helldivers 2 build 25480438 and HellForge 0.5.0-beta with engine
+0.1.58 and Mod SDK 20. The Drop Prep picker uses Bingus Shared Loader v15+
+and ships in `data/9ba626afa44a3aa3.patch_920`.
 
-Changing cards or leaving the menu cancels a pending picker action. If the game temporarily cannot list worlds, the picker keeps one surface until cleanup is safe. If the game rejects a cleanup with an error, the picker stops for the session.
+## Choose a melee weapon
 
-A delayed selection now checks for a missing package at the next half-second deadline. Cancelling one request allows another from the same source to start its own check. Existing package references stay in place. With custom selections, the current stream owner can hold up to 64 distinct packages. When all holds are in use, the picker skips further new requests until a slot becomes available or the stream owner changes. Existing selections can still be reused.
+Click **MELEE** below Ready Up, then click a weapon. For keyboard control,
+press **F6**, move with **I** and **K**, then press **F6** again to save.
+No hover is required. Click outside the list to dismiss it. Space and
+directional controls remain available to the game's own menus.
 
-The .13 candidate cancels a pending selection when the local player disappears before the roster updates. A newer player or confirmed roster takes precedence. Releasing an item keeps the current selection.
+Choose Machete, Stun Lance, Saber, Stun Baton, Combat Hatchet, Entrenchment
+Tool or No Extra Melee. The badge shows the saved choice. If it says
+`SAVE FAILED`, the list stays open for a retry. Changing player cards,
+opening a native picker or losing focus cancels an unfinished selection.
 
-The .12 picker restores the same DiverKit panel it hid when the card disappears,
-the UI stops, or a new panel replaces it. A panel that was already hidden stays
-hidden. Leaving the box normally still waits three idle frames before release.
+The badge follows Ready Up on both equipment pages, including the D11/D12
+expanded grid. Legacy position, drag and input-blocking settings are
+ignored. Existing `MeleePicker.cfg` appearance and DiverKit settings are
+read without rewriting the file.
 
-The .11 candidate ignores late events from the last retired local avatar.
-A held-item release on the same avatar cannot establish a new owner.
-During a roster gap, changing owners cancels the old pending selection.
-An authoritative roster or mission reset allows genuine ID reuse.
+## In a mission
 
-The .10 update retires cached local equipment events after a roster
-resolution or local down. A temporary loss of roster data no longer selects
-a previous avatar after reinforcement. Fresh local events still work while
-the roster is unavailable.
+- **F6** equips the chosen melee weapon from primary or pistol. It leaves
+  support and carried items alone. Rebinding primary or secondary to F6
+  gives that binding priority.
+- Use the game's normal attack input to swing. Tap the secondary key again
+  while drawn to return to the original pistol. The same key toggles back
+  to melee. Its default is **2**.
+- The extra weapon is local to your player. Streaming can delay attachment
+  after a drop or reinforcement. A selection takes effect on the next
+  qualifying secondary spawn. Choosing the same weapon as the normal
+  secondary skips the duplicate.
 
-The .9 update preserves registrations between the paired mission callbacks.
-A pending slot change cancels on timeout, loss of the local avatar, or a change
-to either item. Only a matching selection readback counts as complete.
-The six offline slot round trips exercise simulated records, without real inputs.
+## Preferences and diagnostics
 
-A change of streaming owner during a level transition now invalidates the
-previous package request state, even if the selection stays the same. Offline
-fixtures cover all six choices. City and outdoor rendering still require live
-checks, including return to the original secondary.
+The picker tries both `Documents\HellForge\melee-slot-weapon.txt` and
+`%LOCALAPPDATA%\CowboyBingus\Helldivers2\Logs\melee-slot-weapon.txt` in
+the game's environment. The newest readable file wins, with Documents
+winning ties. The two writes are independent. The picker checks the
+effective choice before reporting success.
 
-The picker supports keyboard opening. To use it, hover the actual `MELEE:` box,
-release Space, then press Space to open it. Release again before W/S navigation
-and a fresh Space press to choose. The existing mouse route remains available.
-It also compares both FILETIME halves exactly and prefers Documents on ties,
-matching the native choice reader. No native C behavior changed.
+Without the picker, the preference accepts `machete`, `stun-lance`,
+`saber`, `stun-baton`, `hatchet`, `shovel` or `none`. The CQC-72 choice
+uses the secondary Entrenchment Tool. A hexadecimal entity ID and the
+optional `melee-slot-package.txt` override remain available for custom
+content.
 
-The `.7` candidate checks open, write and close/flush results before reporting
-a successful save. On failure the box says `MELEE: SAVE FAILED`, keeps the list
-available for a fresh retry, and does not claim a new selection. Success requires
-at least one completed write/close and matching effective-choice readback. The
-two preference writes are not transactional; this does not guarantee recovery
-from every partial write, disk failure or concurrent writer.
+Check `MeleePicker.log` for `pick saved` and the mod log for the spawn,
+attachment and `HF_ON_WEAPON confirms melee equipped`. A saved preference
+alone does not prove the player holds the weapon.
 
-These changes have source-only offline controls; `.7` awaits live acceptance.
-The prior `.6` has one observed ordinary picker/Machete outdoor case. Full co-op
-and outdoor coverage for every melee class remain unqualified. Historical
-descriptions below are provenance, not new `.7` runtime test claims.
+## Offline verification for pack maintainers
 
-Carry a secondary firearm **and** an extra melee weapon at the same time on **Helldivers 2** build `25480438` (**HellForge Mod SDK 16**).
-
-This `1.5.2-clonedivers.2` release is a Clonedivers 4-player co-op hardened build of [`vibeslacker/melee-weapon-slot-test`](https://github.com/vibeslacker/melee-weapon-slot-test) `v1.5.2` under the **MIT License**.
-
-## Features & Co-op Hardening (`1.5.2-clonedivers.2`)
-
-- **Unified HellForge Package (`patch_920`):** Ships both the native SDK-16 C11 DLL (`melee_weapon_slot.dll`) and the loadout-card Melee Picker Lua addon (`data/9ba626afa44a3aa3.patch_920`) in one mod archive, avoiding `.patch_*` collisions with Bingus Shared Loader (`patch_0`), Clonedivers (`patch_0..37`), Heavy SEAF (`patch_900`), Chaos Invasions (`patch_910`), and EmpireDivers (`patch_1000..1036`).
-- **4-Player Co-op & Mid-Mission Hot-Join Safe (`slots 0..3`, Host & Joiner):**
-  - Resolves the local Helldiver avatar across player slots `0..3` via `LocalUser` (`+0xB398`) + `PlayerManager` (`lifecycle == 3`) + `EntityManager`.
-  - Matches local-authority (`spawnData[0] != 0`) secondary weapon spawns across all `25` build-`25480438` secondary firearms/melees and `HfContent` modded secondaries—removing the `seq == 2` / `< 2000 ms` mission-start race so late co-op hot-joins and reinforcements work reliably.
-  - Marks the local extra melee entity with non-networked sentinel `network_id = 0x7FFF` (`game.dll+0xFDC263`), keeping your real secondary pistol's `network_id` intact in `EntityManager`'s network map.
-  - Preserves all 4 player slots' `+0x2E8` renderer words across `game.dll+0x8BF870` (`AttachCopy`).
-- **Custom Keybind & Foreground Window Safety:**
-  - Reads rebound primary/secondary keys from `input_settings.config` (falling back to `1` and `2`) and gates key polling and `SendInput` on `helldivers2.exe` owning the foreground window.
-
-## Usage
-
-1. Install **Dedicated Melee Slot (`1.5.2-clonedivers.2`)** in HellForge (and **Bingus Shared Loader v15+** if you want the clickable `MELEE:` picker box on the pre-mission player card; otherwise write `machete`, `stun-lance`, `saber`, `stun-baton`, `hatchet`, `shovel`, or `none` to `Documents\HellForge\melee-slot-weapon.txt`).
-2. In a mission, press your secondary weapon key (`2` by default) to draw your secondary, then **tap `2` again while drawn** to toggle between your pistol and your extra melee weapon.
-
-## Building & Testing Offline
+Use Windows PowerShell, uv, Python 3.13 with `lupa.lua51` available, an
+offline Lua 5.1 DLL, the HellForge SDK and Zig. Supply mapped game.dll
+code beginning at RVA 0x1000. After editing the Lua source, regenerate the
+tracked patch with `uv run --offline --no-project --python 3.13 python -B picker/build.py`.
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\build-offline.ps1
+.\build-offline.ps1 -CliPath $cli -ZigRoot $zigFolder -SdkRoot $sdk -BuildRoot $build -Out $out -GameText @($captureA, $captureB) -Lua51 $luaDll
 ```
+
+The isolated build checks the patch bytes, picker behavior, C11 weapon
+discovery and swaps, mapped code and source ZIP contents. Live verification
+still needs actual equipment, mesh rendering, swings and co-op respawns.
+
+Original mod by vibeslacker under the MIT License. See `CREDITS.md` and `LICENSE`.

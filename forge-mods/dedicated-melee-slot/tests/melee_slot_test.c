@@ -1,7 +1,7 @@
-/* Comprehensive C11 unit & offline-capture verification suite for Dedicated Melee Slot 1.5.2-clonedivers.5.
+/* Comprehensive C11 unit & offline-capture verification suite for Dedicated Melee Slot 1.5.2-clonedivers.18.
  * Exercises ../src/melee_slot.c across:
  *   1. Offline PE pin verification against capture-game.dll-00001000.bin (0xFD9710, 0x12FE350, 0x8BF870).
- *   2. All 25 build-25480438 secondary weapon entity resources + HfContent modded secondary discovery,
+ *   2. All 27 build-25480438 secondary weapon entity resources + HfContent modded secondary discovery,
  *      and strict rejection of primary/support/grenade/enemy spawns.
  *   3. Co-op local authority gate (spawnData[0] == 0 remote peer pistol ignored; spawnData[0] == 1 cloned
  *      even > 2000ms after mission start on mid-mission joiner hot-drop), network_id = 0x7FFF sentinel,
@@ -189,20 +189,22 @@ static int MockRead(uintptr_t addr, void* out, size_t sz)
     return 0;
 }
 
+static uintptr_t failWrite;
 static int MockWrite(uintptr_t addr, const void* data, size_t sz)
 {
-    if (addr < 0x10000u || !data) return 1;
+    if (addr < 0x10000u || !data || addr == failWrite) return 1;
     memcpy((void*)addr, data, sz);
     return 0;
 }
 
-static int completed_swaps;
+static int completed_swaps, confirmed_melee;
 static unsigned hold_limit_logs;
 static void MockLog(HfMod* m, const char* fmt, ...)
 {
     (void)m;
     if (strstr(fmt, "session holds full")) hold_limit_logs++;
     if (strstr(fmt, "swap to %s complete")) completed_swaps++;
+    if (strstr(fmt, "HF_ON_WEAPON confirms melee equipped")) confirmed_melee++;
 }
 
 static const char* MockBuildId(void) { return "25480438"; }
@@ -249,22 +251,48 @@ static uintptr_t MockGlobal(HfMod* m, const char* name)
     return 0;
 }
 
+static int catalogEmpty;
 static int MockContent(HfMod* m, uint32_t index, HfContent* out)
 {
     (void)m;
-    if (index == 0u) {
-        memset(out, 0, sizeof(*out));
-        out->size = sizeof(*out);
+    if (catalogEmpty) return 0;
+    if (out->size != sizeof(*out)) abort();
+    if (index < 513u) {
+        out->kind = HF_KIND_STRATAGEM;
+        out->entity = 0xA8CFFB316F0B5C5FULL;
+        out->base_entity = CQC72_SECONDARY;
+    } else if (index < 590u) {
         out->kind = HF_KIND_ITEM;
-        out->entity = g_custom_mod_sec_ent;
-        out->base_entity = 0x05E4E5C2DB6E44A2ULL; /* Copies P-2 Peacemaker */
-        return 1;
-    }
+        out->entity = g_custom_mod_sec_ent + (index - 513u);
+        out->base_entity = index == 513 ? 0x05E4E5C2DB6E44A2ULL : CQC72_SECONDARY;
+    } else if (index == 590u) {
+        out->kind = HF_KIND_ITEM;
+        out->entity = g_custom_mod_sec_ent + 77;
+        out->base_entity = g_custom_mod_sec_ent;
+    } else if (index == 591u) {
+        out->kind = HF_KIND_ITEM;
+        out->entity = g_custom_mod_sec_ent + 78;
+        out->base_entity = 0x968211C0033DCE64ULL;
+    } else return 0;
+    return 1;
+}
+
+static uintptr_t mismatchedPin;
+static int MockCodeMatches(uintptr_t address, const char* pattern)
+{
+    return pattern && address != mismatchedPin;
+}
+
+static int hookCount;
+static int MockHookEx(HfMod* mod, uintptr_t address, void* detour, void** original, int32_t priority)
+{
+    (void)mod; (void)address; (void)detour; (void)original; (void)priority;
+    hookCount++;
     return 0;
 }
 
 static HfListener g_ls_weapon, g_ls_state, g_ls_mstart, g_ls_mend, g_ls_pspawn, g_ls_pdown;
-static HfEventCallback g_cb_session_end;
+static HfEventCallback g_cb_session_end, g_cb_entities;
 static HfTickCallback g_cb_tick;
 
 static int MockSubscribe(HfMod* m, uint32_t kind, HfListener cb, void* user, int32_t prio)
@@ -283,6 +311,7 @@ static int MockOn(HfMod* m, HfEvent ev, HfEventCallback cb, void* user)
 {
     (void)m; (void)user;
     if (ev == HF_EVENT_SESSION_END) g_cb_session_end = cb;
+    if (ev == HF_EVENT_ENTITIES_READY) g_cb_entities = cb;
     return 0;
 }
 
@@ -431,6 +460,10 @@ static void SetupHarnessEx(const char* cfg_dir, const char* weapon_choice, int a
     g_api.entity_of_network = MockEntityOfNetwork;
     g_api.global = MockGlobal;
     g_api.content = MockContent;
+    g_api.code_matches = MockCodeMatches;
+    g_api.hook_ex = MockHookEx;
+    g_testForceFocused = 1;
+    failWrite = 0;
     g_mod_inst.api = &g_api;
 
     memset(g_mock_pkg_sys, 0, sizeof(g_mock_pkg_sys));
@@ -509,35 +542,111 @@ static void SetupHarness(const char* cfg_dir, const char* weapon_choice)
 
 /* ---- Tests ------------------------------------------------------------------------------------------------------ */
 
-static void test_offline_game_dll_pins_if_present(void)
+static void test_offline_game_dll_pins(const char* path)
 {
-    const char* path =
-        "D:\\ClaudeWork\\clonedivers-lab\\camera-evidence-astra\\camera-capture-mission\\capture-game.dll-00001000.bin";
     FILE* f = fopen(path, "rb");
-    if (!f) return;
+    TEST_CHECK(f != NULL, "required Build 25480438 mapped .text capture");
+    TEST_CHECK(!fseek(f, 0, SEEK_END) && ftell(f) == 34667155L, "mapped .text size");
 
-    struct { uint32_t rva; uint8_t bytes[19]; size_t len; const char* name; } pins[] = {
+    struct { uint32_t rva; uint8_t bytes[24]; size_t len; const char* name; } pins[] = {
         {SPAWN_REQ_RVA, {0x4c,0x8b,0xdc,0x49,0x89,0x5b,0x10,0x49,0x89,0x73,0x20,0x57,0x48,0x81,0xec,0xa0,0x00,0x00,0x00}, 19, "SPAWN_REQ"},
         {PKG_REQUEST_RVA, {0x45,0x85,0xc0,0x0f,0x84,0x75,0x01,0x00,0x00,0x41,0x56,0x41,0x57,0x48,0x83,0xec,0x38}, 17, "PKG_REQUEST"},
         {ATTACH_RVA, {0x4c,0x8b,0xdc,0x55,0x53,0x41,0x56,0x49,0x8d,0x6b,0xa8,0x48,0x81,0xec,0x40,0x01,0x00,0x00}, 18, "ATTACH"},
+        {0xFDC263, {0x81,0xfa,0xff,0x7f,0x00,0x00,0x74,0x35,0x48,0x8d,0x8e,0xc8,0x2e,0xf2,0x00}, 15, "NET_ID_NONE"},
+        {0x189B202, {0x48,0x8d,0x9e,0xb0,0x28,0x00,0x00,0x48,0x8b,0xcb,0x8d,0x57,0x0c,0xe8,0x4c,0x5d,0xff,0xff}, 18, "READY_WIDGET"},
+        {0x189B2B0, {0x48,0xc7,0x45,0xc0,0x00,0x00,0x00,0x3f,0x48,0x8b,0xcb,0x48,0x8b,0x55,0xc0,0xe8,0x0c,0x3e,0xbb,0xff}, 20, "READY_PIVOT"},
+        {0x189C27F, {0x48,0x81,0xc1,0xb0,0x28,0x00,0x00,0xe8,0xc5,0x55,0xff,0xff,0x83,0xf8,0x01}, 15, "READY_STATE"},
+        {0x1890FB8, {0xc7,0x45,0x67,0,0,0xd2,0x43,0x49,0x8b,0xce,0xc7,0x45,0x6b,0,0,0x28,0x42}, 17, "BUTTON_420x42"},
+        {0x146F418, {0xc7,0x86,0x18,0x28,0,0,0,0,0,0}, 10, "PICKER_CLOSED"},
     };
-    for (size_t i = 0; i < 3u; i++) {
-        uint8_t buf[32];
+    for (size_t i = 0; i < sizeof pins / sizeof pins[0]; i++) {
+        uint8_t buf[32] = {0};
         TEST_CHECK(fseek(f, (long)(pins[i].rva - 0x1000u), SEEK_SET) == 0, pins[i].name);
         TEST_CHECK(fread(buf, 1, pins[i].len, f) == pins[i].len, pins[i].name);
         TEST_CHECK(memcmp(buf, pins[i].bytes, pins[i].len) == 0, pins[i].name);
     }
     fclose(f);
+    printf("Build 25480438: %zu melee code windows matched %s\n", sizeof pins / sizeof pins[0], path);
+}
+
+static void test_loader_contract(const char* dir)
+{
+    SetupHarnessEx(dir, "none", 1, 0);
+    HfMod* mod = (HfMod*)&g_mod_inst;
+    HfApi bad = g_api;
+    bad.version = 19;
+    TEST_CHECK(hellforge_mod_init(&bad, mod) != 0, "reject old loader");
+    bad = g_api;
+    bad.size = offsetof(HfApi, content);
+    TEST_CHECK(hellforge_mod_init(&bad, mod) != 0, "reject truncated API");
+    bad = g_api;
+    bad.on_game_thread = NULL;
+    TEST_CHECK(hellforge_mod_init(&bad, mod) != 0, "game-thread handoff required");
+    bad = g_api;
+    bad.content = NULL;
+    TEST_CHECK(hellforge_mod_init(&bad, mod) != 0, "registered weapon lookup required");
+    const uintptr_t rvas[] = {SPAWN_REQ_RVA, ATTACH_RVA, 0xFDC263};
+    hookCount = 0;
+    for (size_t i=0; i<sizeof rvas / sizeof rvas[0]; ++i) {
+        mismatchedPin = (uintptr_t)g_mock_game + rvas[i];
+        GameLoaded(mod, HF_EVENT_GAME_LOADED, NULL);
+        TEST_CHECK(!hookCount && !g_hookInstalled, "fail closed before hooking changed build");
+    }
+    mismatchedPin = 0;
+    GameLoaded(mod, HF_EVENT_GAME_LOADED, NULL);
+    GameLoaded(mod, HF_EVENT_GAME_LOADED, NULL);
+    TEST_CHECK(hookCount == 1 && g_hookInstalled && g_regOk, "matching load installs one hook");
+    hellforge_mod_unload(&g_api, mod, HF_UNLOAD_REMOVE);
+}
+
+static void test_packed_picker_choice(const char* dir, const char* picker)
+{
+    SetupHarness(picker, NULL); /* Read only the Lua test's isolated Logs copy. */
+    TEST_CHECK(ReadMeleeResource() == 0x7E1F76163C667E4BULL, "Lua selection reaches native CQC-72");
+    TEST_CHECK(g_pkg_calls == 1 && !strcmp(g_meleePackages, "49de16e1343250e4"),
+               "shovel streams its unit package");
+    for (size_t i=0; i<sizeof kMelee / sizeof kMelee[0]; ++i) {
+        SetupHarness(dir, kMelee[i].alias);
+        TEST_CHECK(ReadMeleeResource() == kMelee[i].resource, "CQC alias resolves");
+        TEST_CHECK(IsVanillaSecondaryEntity(kMelee[i].resource), "melee is a secondary");
+        printf("melee %s %s %016llx %s\n", kMelee[i].name, kMelee[i].alias,
+               (unsigned long long)kMelee[i].resource, kMelee[i].packages);
+    }
+    SetupHarness(dir, "none");
+    TEST_CHECK(!ReadMeleeResource() && !strcmp(g_choiceReason, "none") && !g_pkg_calls,
+               "explicit None makes no package request");
+    SetupHarness(dir, "-1");
+    TEST_CHECK(!ReadMeleeResource() && !strcmp(g_choiceReason, "invalid") && !g_pkg_calls,
+               "invalid resource does not wrap into an entity");
+    SetupHarness(dir, "0x0123456789ABCDEF");
+    TEST_CHECK(ReadMeleeResource() == 0x0123456789ABCDEFull, "custom resource preserved");
 }
 
 static void test_secondary_table_and_modded_weapons(const char* dir)
 {
     SetupHarness(dir, "saber");
-    for (size_t i = 0; i < 25u; i++) {
+    size_t count = sizeof kVanillaSecondaryEntities / sizeof kVanillaSecondaryEntities[0];
+    TEST_CHECK(count == 27u, "all 27 armory type-3 entries");
+    for (size_t i = 0; i < count; i++) {
         if (i > 0) TEST_CHECK(kVanillaSecondaryEntities[i - 1] < kVanillaSecondaryEntities[i], "secondary table sorted");
         TEST_CHECK(IsSecondaryWeaponResource(kVanillaSecondaryEntities[i]) == 1, "vanilla secondary matched");
+        printf("secondary %016llx\n", (unsigned long long)kVanillaSecondaryEntities[i]);
     }
-    TEST_CHECK(IsSecondaryWeaponResource(g_custom_mod_sec_ent) == 1, "HfContent custom secondary matched");
+    TEST_CHECK(g_customSecondaryCount == 78u, "custom items beyond 512 non-weapons and 64 secondaries");
+    for (unsigned i=0; i<78; ++i)
+        TEST_CHECK(IsSecondaryWeaponResource(g_custom_mod_sec_ent + i), "SDK weapon or derived weapon");
+    TEST_CHECK(!IsSecondaryWeaponResource(g_custom_mod_sec_ent + 78), "registered primary rejected");
+    TEST_CHECK(g_cb_entities != NULL, "SDK 20 entity reload callback registered");
+    catalogEmpty = 1;
+    g_cb_entities((HfMod*)&g_mod_inst, HF_EVENT_ENTITIES_READY, NULL);
+    TEST_CHECK(!g_customSecondaryCount && !IsSecondaryWeaponResource(g_custom_mod_sec_ent),
+               "retired items disappear on catalog reload");
+    catalogEmpty = 0;
+    g_cb_entities((HfMod*)&g_mod_inst, HF_EVENT_ENTITIES_READY, NULL);
+    TEST_CHECK(IsSecondaryWeaponResource(g_custom_mod_sec_ent), "new registrations appear on reload");
+    TEST_CHECK(IsSecondaryWeaponResource(0x2EC9CD598E31930FULL), "unnamed secondary b6ad8730");
+    TEST_CHECK(IsSecondaryWeaponResource(0x7E1F76163C667E4BULL), "CQC-72 type 3");
+    TEST_CHECK(!IsSecondaryWeaponResource(0xE85E623F93F96FB3ULL), "support CQC-72 must not trigger attachment");
     TEST_CHECK(IsSecondaryWeaponResource(0x968211C0033DCE64ULL) == 0, "AR-23 Liberator primary rejected");
     TEST_CHECK(IsSecondaryWeaponResource(0xA8CFFB316F0B5C5FULL) == 0, "AC-8 Autocannon support rejected");
 }
@@ -637,8 +746,11 @@ static void test_coop_hotjoin_authority_netid_attach_and_swap(const char* dir, s
         TEST_CHECK(w == (0x9000u + s), "preserved +0x2E8 renderer word across all 4 co-op slots 0..3");
     }
 
-    /* 6. Toggle pistol (502) -> melee (503) via DoSwap + SwapStages! */
-    InterlockedExchange(&g_tapFlag, 1);
+    /* 6. Use the same key edges as KeyThread for both equip routes. */
+    int released = 0;
+    PollSlotKeys(&released, 1, 0, 0);
+    PollSlotKeys(&released, 1, !streamed, streamed);
+    TEST_CHECK(g_tapFlag == (streamed ? TAP_MELEE : TAP_TOGGLE), "physical secondary/F6 request");
     g_cb_tick((HfMod*)&g_mod_inst, 0.016f, NULL);
     TEST_CHECK(g_swapStage == 1 && g_injectSel == 1, "DoSwap requested holster to primary (key 1)");
 
@@ -652,10 +764,23 @@ static void test_coop_hotjoin_authority_netid_attach_and_swap(const char* dir, s
     sel = 2u;
     memcpy(g_mock_inv_records + 0x1Cu, &sel, 4);
     g_cb_tick((HfMod*)&g_mod_inst, 0.016f, NULL);
-    TEST_CHECK(g_swapStage == 0, "completed swap to melee");
+    TEST_CHECK(g_swapStage == 0 && g_last_spawn_res == kMelee[choice].resource, "equipped intended melee");
+    HfWeaponEvent held = {.info={sizeof(held), HF_ON_WEAPON, 1}, .avatar=0x7001u,
+                          .entity=503u, .resource=kMelee[choice].resource, .selection=2u};
+    int prior = confirmed_melee;
+    held.resource ^= 1;
+    g_ls_weapon((HfMod*)&g_mod_inst, &held.info, NULL);
+    held.resource ^= 1;
+    held.entity = 502u;
+    g_ls_weapon((HfMod*)&g_mod_inst, &held.info, NULL);
+    TEST_CHECK(confirmed_melee == prior, "pistol or mismatched resource cannot confirm melee");
+    held.entity = 503u;
+    g_ls_weapon((HfMod*)&g_mod_inst, &held.info, NULL);
+    TEST_CHECK(confirmed_melee == prior+1, "matching SDK held-item event confirms selected melee");
 
     /* Reverse the same transaction. The original instance must survive. */
-    InterlockedExchange(&g_tapFlag, 1);
+    PollSlotKeys(&released, 1, 0, 0);
+    PollSlotKeys(&released, 1, 1, 0);
     g_cb_tick((HfMod*)&g_mod_inst, 0.016f, NULL);
     TEST_CHECK(g_swapStage == 1 && g_injectSel == 1, "begin swap-back");
     sel = 1u;
@@ -672,6 +797,100 @@ static void test_coop_hotjoin_authority_netid_attach_and_swap(const char* dir, s
     memcpy(g_mock_pm + PLAYERS_LIFE_OFF + 2u * PLAYERS_SLOT_STRIDE, &dead_life, 4);
     g_cb_tick((HfMod*)&g_mod_inst, 0.016f, NULL);
     TEST_CHECK(g_probeEntity == 0u && g_armed == 1, "death dropped old melee and re-armed for reinforcement");
+}
+
+static void test_direct_equip(const char* dir, size_t choice)
+{
+    SetupHarness(dir, kMelee[choice].name);
+    HfMod* mod = (HfMod*)&g_mod_inst;
+    g_avatar = 0x7001;
+    g_probeEntity = 503;
+    g_probeOriginal = 502;
+    g_copyResource = kMelee[choice].resource;
+    g_regDone = 1;
+    SetMeleeInventory(choice);
+    uint32_t primary = 1, secondary = 2, support = 3, current = 0;
+    memcpy(g_mock_inv_records + 0x1C, &primary, 4);
+    int released = 0;
+    PollSlotKeys(&released, 0, 0, 0);
+    PollSlotKeys(&released, 1, 0, 1);
+    TEST_CHECK(!g_tapFlag, "F6 held on focus regain ignored");
+    PollSlotKeys(&released, 1, 0, 0);
+    PollSlotKeys(&released, 1, 1, 0);
+    TEST_CHECK(!g_tapFlag, "first pistol draw stays native");
+    for (int slot = 1; slot <= 2; ++slot) {
+        ParseSlotKeysText(slot == 1 ?
+            "ChangeEquipmentPrimary = [{ device_type = \"Keyboard\" input = \"f6\" }]" :
+            "ChangeEquipmentSecondary = [{ device_type = \"Keyboard\" input = \"f6\" }]");
+        TEST_CHECK(g_keyVk[slot] == VK_F6, "F6 binding recognized");
+        PollSlotKeys(&released, 1, 0, 0);
+        PollSlotKeys(&released, 1, slot == 2, 1);
+        TEST_CHECK(!g_tapFlag, "slot binding has priority on F6 from primary");
+        ParseSlotKeysText(NULL);
+    }
+    g_copyResource ^= 1;
+    DoSwap(mod, TAP_MELEE);
+    TEST_CHECK(!g_swapStage && !g_injectSel, "stale copy cannot be equipped directly");
+    g_copyResource ^= 1;
+    PollSlotKeys(&released, 1, 0, 0);
+    PollSlotKeys(&released, 1, 0, 1);
+    TEST_CHECK(g_tapFlag == TAP_MELEE, "F6 requests melee from primary");
+    g_cb_tick(mod, .016f, NULL);
+    memcpy(&current, g_mock_inv_records + 4, 4);
+    TEST_CHECK(g_swapStage == 4 && current == 503 && g_injectSel == 2 &&
+               SelectionCurrent(2, g_swapEpoch), "direct equip uses one guarded draw");
+    PollSlotKeys(&released, 1, 0, 0);
+    PollSlotKeys(&released, 1, 1, 0);
+    TEST_CHECK(!g_tapFlag, "draw does not feed back into toggle");
+    memcpy(g_mock_inv_records + 0x1C, &secondary, 4);
+    g_cb_tick(mod, .016f, NULL);
+    TEST_CHECK(!g_swapStage && !g_injectSel, "readback completes direct draw");
+    PollSlotKeys(&released, 1, 0, 0);
+    PollSlotKeys(&released, 1, 0, 1);
+    g_cb_tick(mod, .016f, NULL);
+    TEST_CHECK(!g_swapStage && !g_injectSel, "F6 already equipped never switches back");
+    memcpy(g_mock_inv_records + 0x1C, &support, 4);
+    DoSwap(mod, TAP_MELEE);
+    TEST_CHECK(!g_swapStage, "support or objective selection stays native");
+    memcpy(g_mock_inv_records + 0x1C, &primary, 4);
+    DoSwap(mod, TAP_MELEE);
+    SwapStages(mod);
+    TEST_CHECK(g_swapStage == 4 && g_injectSel == 2, "redraw existing melee from primary");
+    g_testForceFocused = 0;
+    SwapStages(mod);
+    TEST_CHECK(!g_swapStage && !g_injectSel, "losing focus cancels draw");
+    g_testForceFocused = 1;
+
+    for (int change = 0; change < 4; ++change) {
+        SetMeleeInventory(choice);
+        DoSwap(mod, change ? TAP_MELEE : TAP_TOGGLE);
+        TEST_CHECK(g_swapStage == 1 && g_injectSel == 1, "start a holster on a valid entity");
+        memcpy(g_mock_inv_records + 0x1C, &primary, 4);
+        if (change == 0) g_mock_em[EM_DESCRIPTORS] ^= 1; /* changed resource */
+        if (change == 1) memset(g_mock_em + EM_DESCRIPTORS + 12u, 0, 4); /* no unit */
+        if (change == 2) g_lostAvatar = 0x7001;
+        if (change == 3) g_weaponEventAvatar = 0x7002;
+        SwapStages(mod);
+        memcpy(&current, g_mock_inv_records + 4, 4);
+        TEST_CHECK(!g_swapStage && !g_injectSel && current == 502, "stale holster cannot replace pistol");
+        g_lostAvatar = g_weaponEventAvatar = 0;
+    }
+    SetMeleeInventory(choice);
+    memcpy(g_mock_inv_records + 0x1C, &primary, 4);
+    failWrite = (uintptr_t)g_mock_inv_records + 4;
+    DoSwap(mod, TAP_MELEE);
+    SwapStages(mod);
+    memcpy(&current, g_mock_inv_records + 4, 4);
+    TEST_CHECK(!g_swapStage && !g_injectSel && current == 502, "failed write leaves pistol alone");
+    g_regDone = 0;
+    g_probeTick = GetTickCount64() - 2000;
+    failWrite = (uintptr_t)g_mock_es_records + 0x30;
+    AttachCopy(mod);
+    TEST_CHECK(!g_probeEntity && g_armed, "failed attachment write cannot expose a copy");
+    PollSlotKeys(&released, 1, 0, 0);
+    PollSlotKeys(&released, 1, 0, 1);
+    TEST_CHECK(!g_tapFlag, "no request without a valid attached melee");
+    failWrite = 0;
 }
 
 static void EnsureDirTree(const char* path)
@@ -777,7 +996,7 @@ static void test_keybind_parser_and_clean_thread_shutdown(const char* dir)
     PutHashEntry(g_mock_inv_buckets,64u,0x7001u,0u);
     memcpy(g_mock_inv_records + 4u, &item, 4);
     memcpy(g_mock_inv_records + 0x1Cu, &selection, 4);
-    DoSwap((HfMod*)&g_mod_inst);
+    DoSwap((HfMod*)&g_mod_inst, TAP_TOGGLE);
     TEST_CHECK(g_swapStage==1 && g_injectSel==1, "live holster pending before key thread starts");
     g_testForceFocused = 1; /* Safe: DMS_UNIT_TEST mocks DmsSendInputKey without calling Win32 SendInput! */
     g_keyThread = CreateThread(NULL, 0, KeyThread, NULL, 0, NULL);
@@ -1296,16 +1515,15 @@ static void test_transition_races(const char* dir, int scenario, int consume)
     HfStateEvent mission = {{sizeof(mission), HF_ON_STATE, 1}, HF_STATE_PREPARE_MISSION, HF_STATE_MISSION};
     g_ls_state(mod, &mission.info, NULL);
     uint32_t sel=2, current=502, result=0;
-    PutHashEntry(g_mock_inv_buckets, 64u, 0x7001u, 0u);
-    memcpy(g_mock_inv_records + 4u, &current, 4);
-    memcpy(g_mock_inv_records + 0x1Cu, &sel, 4);
+    SetMeleeInventory(0);
+    g_copyResource = kMelee[0].resource;
     g_avatar=0x7001; g_probeOriginal=502; g_probeEntity=503; g_regDone=1; g_armed=0;
     if (scenario == 0) {
         mission.info.kind=HF_ON_MISSION_START;
         g_ls_mstart(mod,&mission.info,NULL);
         TEST_CHECK(g_probeOriginal==502 && g_probeEntity==503 && !g_armed, "paired start callbacks preserve live registration");
     } else {
-        DoSwap(mod);
+        DoSwap(mod, TAP_TOGGLE);
         TEST_CHECK(g_swapStage==1, "mock transition is pending");
         if (scenario == 1) {
             g_tapFlag=1;
@@ -1476,7 +1694,7 @@ static void test_retired_event(const char* dir, size_t choice, int scenario)
         g_probeEntity = 503;
         g_regDone = 1;
         g_armed = 0;
-        DoSwap(mod);
+        DoSwap(mod, TAP_TOGGLE);
         TEST_CHECK(g_swapStage == 1, "initial swap pending");
         memcpy(g_mock_pm + PLAYERS_COUNT_OFF, &zero, 4);
         HfWeaponEvent fresh = release;
@@ -1501,7 +1719,7 @@ static void test_retired_event(const char* dir, size_t choice, int scenario)
         g_probeEntity = 611;
         g_regDone = 1;
         g_armed = 0;
-        DoSwap(mod);
+        DoSwap(mod, TAP_TOGGLE);
         started = g_swapStage == 1 && g_swapOwner == want;
         release.entity = 0;
         g_ls_weapon(mod, &release.info, NULL);
@@ -1534,7 +1752,7 @@ static void test_avatar_disappearance(const char* dir, size_t choice, int scenar
     g_probeEntity = 503;
     g_regDone = 1;
     g_armed = 0;
-    DoSwap(mod);
+    DoSwap(mod, TAP_TOGGLE);
     TEST_CHECK(g_swapStage == 1 && g_swapOwner == 0x7001u, "old selection pending before local loss");
     if (scenario == 10) {
         uint32_t next = 0x23u;
@@ -1697,7 +1915,7 @@ static void test_melee_mission_soak(const char* dir)
         g_probeTick = GetTickCount64() - 2000ULL;
         g_cb_tick(mod, 0.016f, NULL);
         TEST_CHECK(g_regDone && g_attach_calls == (int)i + 1, "attach once per mission");
-        DoSwap(mod);
+        DoSwap(mod, TAP_TOGGLE);
         TEST_CHECK(g_swapStage == 1 && g_injectSel == 1, "swap starts without stale cooldown");
         if (i & 1) {
             life = 2;
@@ -1716,13 +1934,21 @@ static void test_melee_mission_soak(const char* dir)
 
 int main(int argc, char** argv)
 {
-    const char* temp_dir = argc > 1 ? argv[1] : NULL;
+    if (argc < 4 || !argv[1][0] || !argv[2][0]) {
+        fprintf(stderr, "usage: melee_slot_test fixture-dir picker-logs-dir mapped-game-text [more-captures...]\n");
+        return 2;
+    }
+    const char* temp_dir = argv[1];
+    for (int i=3; i<argc; ++i) test_offline_game_dll_pins(argv[i]);
+    if (g_tests_failed) return 1;
     for (size_t i = 0; i < sizeof(kMelee) / sizeof(kMelee[0]); ++i)
         for (int scenario = 0; scenario < 10; ++scenario) test_retired_event(temp_dir, i, scenario);
     for (size_t i = 0; i < sizeof(kMelee) / sizeof(kMelee[0]); ++i)
         for (int scenario = 0; scenario < 11; ++scenario) test_avatar_disappearance(temp_dir, i, scenario);
-    test_offline_game_dll_pins_if_present();
+    test_loader_contract(temp_dir);
     test_secondary_table_and_modded_weapons(temp_dir);
+    test_packed_picker_choice(temp_dir, argv[2]);
+    for (size_t i=0; i<sizeof kMelee / sizeof kMelee[0]; ++i) test_direct_equip(temp_dir, i);
     for (size_t i = 0; i < sizeof(kMelee)/sizeof(kMelee[0]); ++i)
         for (int streamed=0;streamed<2;++streamed)
             test_coop_hotjoin_authority_netid_attach_and_swap(temp_dir, i, streamed);

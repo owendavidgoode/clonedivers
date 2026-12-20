@@ -58,6 +58,32 @@ static int Matches(uintptr_t address, const char* expected)
         if (address == base + pins[i].rva && !strcmp(expected, pins[i].bytes)) return i+1 != bad;
     return 0;
 }
+/* Offline evidence for leaving the scalar booster path alone. No runtime
+ * hook or dependency on these functions, including the RPC senders. */
+static const Pin boosterPins[] = {
+    {0x189ADCE, "41 83 FB 04 72 BF 41 BB FF FF FF FF"},
+    {0x146E6DC, "8B 87 AC 58 16 00 BD 15 00 00 00 3B C5 0F 42 E8 44 8B C5 E8 0C 71 40 FF"},
+    {0x146E742, "B9 24 91 50 5D C7 44 24 40 06 00 00 00"},
+    {0x146E765, "E8 C6 FC 76 FF 48 8D 8F E8 20 06 00 8B D6 E8 C8 55 42 00"},
+    {0x18D4760, "39 19 74 10 FF C0 48 83 C1 04 83 F8 04 72 F1"},
+    {0x875886, "B9 C5 61 C0 71 E8 A0 8B 36 00"},
+    {0x8759C9, "48 C1 E1 06 89 AC 19 8C 0A 00 00"},
+    {0x87541B, "41 83 FF 04 0F 83 8F 01 00 00"},
+    {0x875511, "44 8B C0 49 C1 E0 06 43 8B 84 18 8C 0A 00 00 43 89 04 BE"},
+    {0x875568, "41 8B 80 30 01 00 00"},
+    {0x856D68, "39 10 74 37 41 FF C0 48 83 C0 08 45 3B C1 72 F0"},
+    {0x856D8B, "48 05 8C 0A 00 00 39 10 74 0E FF C1 48 83 C0 40 41 3B C8 72 F1"},
+    {0x13626F5, "41 8B 84 24 30 01 00 00"},
+    {0x136270A, "83 FB 15 72 F1 BB 15 00 00 00 41 8B 84 24 34 01 00 00"},
+    {0x1362DCB, "E8 A0 B9 88 FF"},
+    {0xBEEEF6, "B9 6D DB 53 C9 E8 30 F5 FE FF"},
+    {0xBF1709, "B9 63 33 CD DC E8 1D CD FE FF"},
+    {0xBE0865, "B9 20 61 82 1C C7 44 24 30 01"},
+    {0xBECB84, "B9 AE 7C E7 B2 E8 A2 18 FF FF"},
+    {0x6AE37D, "83 FA 06 72 EE"},
+    {0x5DBF7F, "41 FF 86 88 07 00 00"}
+};
+
 /* The capture is game.dll's mapped code segment, starting at RVA 1000.
  * Do not treat a packed file or the mock below as binary verification. */
 static void CheckText(const char* path)
@@ -65,10 +91,11 @@ static void CheckText(const char* path)
     FILE* f = fopen(path, "rb");
     CHECK(f && !fseek(f,0,SEEK_END) && ftell(f)==34667155);
     unsigned bytes=0;
-    for (unsigned i=0; i<COUNT(pins); ++i)
+    for (unsigned i=0; i<COUNT(pins)+COUNT(boosterPins); ++i)
     {
-        CHECK(pins[i].rva>=0x1000 && fseek(f,pins[i].rva-0x1000,SEEK_SET)==0);
-        const char* p=pins[i].bytes;
+        Pin pin=i<COUNT(pins) ? pins[i] : boosterPins[i-COUNT(pins)];
+        CHECK(pin.rva>=0x1000 && fseek(f,pin.rva-0x1000,SEEK_SET)==0);
+        const char* p=pin.bytes;
         for (unsigned j=0; *p; ++j)
         {
             char* end;
@@ -76,7 +103,7 @@ static void CheckText(const char* path)
             CHECK(end==p+2 && (!*end || *end==' ') && expected<=255);
             int actual=fgetc(f);
             if (actual!=(int)expected)
-                fprintf(stderr,"game.dll+%X expected %02lX read %02X\n",pins[i].rva+j,expected,actual);
+                fprintf(stderr,"game.dll+%X expected %02lX read %02X\n",pin.rva+j,expected,actual);
             CHECK(actual==(int)expected);
             ++bytes;
             p=*end ? end+1 : end;
@@ -88,7 +115,7 @@ static void CheckText(const char* path)
     CHECK(limit>=2 && limit<=4096 && limit==lookupLimit);
     CHECK(!fclose(f));
     printf("25480438 game.dll %zu windows, %u bytes, registry=%u verified against %s\n",
-           COUNT(pins), bytes, limit, path);
+           COUNT(pins)+COUNT(boosterPins), bytes, limit, path);
 }
 
 static int32_t selection[5]={-1,0,0,-1,0};
@@ -132,7 +159,12 @@ static void Original(Loadout* l)
     if (scenario==6)
         while (l->count<12) { l->slots[l->count]=(Slot){5000+l->count,1,{0,1}}; ++l->count; }
     if (scenario==7) ++difficulty;
-    if (scenario>=9)
+    if (scenario==14) /* Captured D12 provider order, da5bbb9b at 19:08:18.239 */
+    {
+        l->slots[l->count++]=(Slot){28,UINT32_MAX,{0,1}};
+        l->slots[l->count++]=(Slot){42,UINT32_MAX,{0,1}};
+    }
+    else if (scenario>=9)
     {
         l->slots[l->count++]=(Slot){49,8,{0,1,22}};
         /* Post-BUILD_LIST providers run before B4EEC0 returns. */
@@ -249,7 +281,7 @@ static void TestBuild(void)
     {
         if (scenario==7) continue;
         Reset(); sample.count=n;
-        uint32_t ids[PICK_LIMIT]={150,10000,118,UINT32_MAX,22,101,121,183};
+        uint32_t ids[PICK_LIMIT]={150,10000,118,UINT32_MAX,22,101,121,183,64};
         for (unsigned i=0; i<n; ++i) sample.slots[i].type=ids[i];
         Loadout native=sample;
         Original(&native);
@@ -379,7 +411,7 @@ static void SetReveal(unsigned idx, float rev)
 
 static void TestSlide(void)
 {
-    for (unsigned p=0; p<=4; ++p)
+    for (unsigned p=0; p<=5; ++p)
     for (int sign=-1; sign<=1; sign+=2)
     {
         float step=sign*58.0f, tucked=sign<0 ? 0 : -403;
@@ -388,7 +420,7 @@ static void TestSlide(void)
         unsigned prefix=5;
         unsigned added=4, first=prefix, suffix=first+p, last=suffix+added-1;
         /* Five grants include Call In Star Destroyer. Animate a four-card
-         * suffix with up to four other player choices ahead of it. */
+         * suffix with up to five other player choices ahead of it. */
         SetReveal(0,1);
         SetReveal(suffix+1,1);
         Hud((uintptr_t)widgets,1,2,0);
@@ -435,7 +467,7 @@ static void TestSlide(void)
 
 static void TestTrailingGrant(void)
 {
-    for (unsigned picks=1; picks<=4; ++picks)
+    for (unsigned picks=1; picks<=5; ++picks)
     {
         MakeHud(picks+4,1,200,-50,0);
         unsigned suffix=3+picks, grant=suffix+4;
@@ -463,7 +495,7 @@ static void TestTrailingGrant(void)
  * peer cannot evict a longer plan or change its hidden-card checks. */
 static void Picks(int64_t peer, unsigned n)
 {
-    static const uint32_t picks[PICK_LIMIT]={19,20,118,22,101,121,34,183};
+    static const uint32_t picks[PICK_LIMIT]={19,20,118,22,101,121,34,183,64};
     Reset(); sample.count=n; sample.peer=peer;
     for (unsigned i=0; i<n; ++i) sample.slots[i].type=picks[i];
     Run(0,&sample);
@@ -583,25 +615,27 @@ static void TestTransitions(void)
 static void TestMixedMissionObjectiveHeadroom(void)
 {
     for (difficulty=11; difficulty<=12; ++difficulty)
-    for (unsigned p=4; p<=8; ++p)
+    for (unsigned p=4; p<=PICK_LIMIT; ++p)
     for (unsigned extras=0; extras<=4; ++extras)
     for (unsigned duplicate=0; duplicate<2; ++duplicate)
     {
         Reset(); sample.count=p;
-        const uint32_t ids[]={duplicate ? 105u : 118u,10,126,150,22,121,101,183};
+        const uint32_t ids[]={duplicate ? 105u : 118u,10,126,150,22,121,101,183,44};
         for (unsigned i=0; i<p; ++i) sample.slots[i]=(Slot){ids[i],3+i,{0,0}};
         Loadout input=sample;
         builds=0;
         Run(9+extras,&sample);
         unsigned requested=5+p+1+extras;
         unsigned expected=requested>16 ? 16 : requested;
-        unsigned start=expected-p-1-extras;
+        unsigned rearm=(p+extras+4<=16);
+        unsigned start=expected-p-rearm-extras;
         CHECK(builds==1 && sample.count==expected && FindPicks(&sample,&input)==start);
         CHECK(!memcmp(sample.slots+start,input.slots,p*sizeof(Slot)));
         CHECK(!memcmp(sample.slots+MAX_SLOTS,input.slots+MAX_SLOTS,16*sizeof(Slot)));
-        CHECK(sample.slots[start+p].type==49 && sample.slots[start+p].state[2]==22);
+        if (rearm) CHECK(sample.slots[start+p].type==49 && sample.slots[start+p].state[2]==22);
+        else CHECK(p==9 && extras==4 && start==3);
         for (unsigned i=0; i<extras; ++i)
-            CHECK(sample.slots[start+p+1+i].type==objectives[i] && sample.slots[start+p+1+i].uses==UINT32_MAX);
+            CHECK(sample.slots[start+p+rearm+i].type==objectives[i] && sample.slots[start+p+rearm+i].uses==UINT32_MAX);
         if (start>=4) CHECK(sample.slots[3].type==128);
         if (start==5) CHECK(sample.slots[4].type==105);
         FillHud(240,-50,0);
@@ -615,15 +649,16 @@ static void TestMissionSoak(void)
 {
     HfStateEvent leave={.from=HF_STATE_MISSION,.to=HF_STATE_SHIP};
     unsigned before=checks;
+    for (unsigned n=8; n<=PICK_LIMIT; ++n)
     for (unsigned i=0; i<64; ++i) {
         difficulty=10+i%3;
         Reset();
         sample.peer=77+(i%2);
-        sample.count=8;
+        sample.count=n;
         Run(0,&sample);
         int active=difficulty!=10;
-        CHECK(sample.count==11);
-        for (unsigned p=0; p<8; ++p)
+        CHECK(sample.count==3+n);
+        for (unsigned p=0; p<n; ++p)
             CHECK(sample.slots[p+3].uses==10+p && sample.slots[p+3].state[0]==9);
         Loadout local=sample;
         if (active) {
@@ -644,7 +679,7 @@ static void TestMissionSoak(void)
         sample=local;
         FillHud(200,-50,0);
         Hud((uintptr_t)widgets,1,2,1);
-        CHECK(moved==(active ? 8 : 0));
+        CHECK(moved==(active ? n : 0));
         onState(&mod,&leave,NULL);
         FillHud(200,-50,0);
         Hud((uintptr_t)widgets,1,2,1);
@@ -676,25 +711,25 @@ static void Size(uintptr_t p, uint64_t size)
 }
 static void Align(uintptr_t p, uint64_t alignment)
 {
-    CHECK(p>=(uintptr_t)prep.extra.cards && p<(uintptr_t)(prep.extra.cards+COLUMNS));
+    CHECK(p>=(uintptr_t)prep.extra && p<(uintptr_t)(prep.extra+EXTRA_COUNT));
     CHECK(!alignment);
 }
 static void Make(PickCard* c, uintptr_t arg, uint8_t small)
 {
-    CHECK(!small && !arg && c==&prep.extra.cards[made%4] && !c->type);
+    CHECK(!small && !arg && c==&prep.extra[made%5] && !c->type);
     ++made;
     uint64_t size=XY(80,80);
     memcpy(c->node+12,&size,sizeof size);
 }
 static void Attach(Panel* parent, PickCard* c)
 {
-    CHECK(parent==panel && c==&prep.extra.cards[attached%4]);
+    CHECK(parent==panel && c==&prep.extra[attached%5]);
     memcpy(c->node+0xF0,&parent,sizeof parent);
     ++attached;
 }
 static void Drop(PickCard* c)
 {
-    CHECK(c==&prep.extra.cards[3-dropped%4] && !memcmp(c->node+0xF0,&panel,sizeof panel));
+    CHECK(c==&prep.extra[4-dropped%5] && !memcmp(c->node+0xF0,&panel,sizeof panel));
     ++dropped;
 }
 static void Destroy(uintptr_t p)
@@ -721,9 +756,10 @@ static unsigned focusCalls;
 static void Focus(Panel* p, int col)
 {
     ++focusCalls;
-    CHECK(p==panel && col>=(p->local ? 0 : -1) && col<12);
+    CHECK(p==panel && col>=-1 && col<12); /* -1 deselects even a local strip */
+    if (p->focus==col) return; /* 1895785 */
     if ((unsigned)p->focus<COLUMNS) p->cards[p->focus].flags&=~2;
-    p->previous=p->focus;
+    if (p->focus!=-1) p->previous=p->focus;
     p->focus=col;
     if ((unsigned)col<COLUMNS) p->cards[col].flags|=2;
 }
@@ -756,7 +792,12 @@ static void NativeTick(Panel* p, float dt, uint8_t busy)
     CHECK(dt==1);
     p->hover=-1;
     if (!busy && !mouse[1] && mouse[0])
+    {
         for (unsigned i=0; i<4; ++i) if (Hit(&p->cards[i])) p->hover=i;
+        Point b=At((uintptr_t)p+BOOSTER,4);
+        float right=WIDTH+b.x;
+        if (p->hover==-1 && mx>=right-80 && mx<right && my>=b.y && my<b.y+80) p->hover=4;
+    }
 }
 static int Direction(uintptr_t input)
 {
@@ -769,7 +810,7 @@ static int NativeNav(Panel* p, uintptr_t input, uintptr_t arg, uint8_t enabled)
 {
     CHECK(input==71 && arg==23);
     int d=enabled ? Direction(input) : 0;
-    if (d==2 && p->focus>=5) { Focus(p,0); return 3; }
+    if (d==2 && p->focus>=5) { Focus(p,p->focus<=7 ? 0 : 4); return 3; }
     if (d==3 && p->focus==4) { Focus(p,3); return 3; }
     if (!confirm) return 0;
     if (mouse[0] && (unsigned)p->hover<5) { Focus(p,p->hover); return 2; }
@@ -844,14 +885,16 @@ static void Prepare(unsigned peerIndex)
         uint64_t size=XY(80,80);
         memcpy(panel->cards[i].node+12,&size,8);
     }
-    Place(panel,1);
+    for (unsigned i=0; i<4; ++i) position((uintptr_t)&panel->cards[i], XY(30+85*i,30));
+    position((uintptr_t)panel+BOOSTER, XY(-35,30));
     booster=0x1357BDF; mission=0xCAFE;
+    memcpy(local->prefix+0x130,&booster,4);
     memcpy(panel->prefix+0x8EBC,&booster,4);
     memcpy(panel->prefix+0x1AE4,&mission,4);
     selection[0]=0; selection[3]=42; selection[4]=difficulty;
     mx=my=-1;
     mouse[0]=mouse[1]=confirm=direction=0;
-    unlocked=8;
+    unlocked=9;
     presenter[0x273990]=0;
     presenter[0x2818]=10;
     presenter[0x27F9]=0;
@@ -862,11 +905,15 @@ static void Geometry(void)
     CHECK(!memcmp(panel->prefix+0x8EBC,&booster,4) && !memcmp(panel->prefix+0x1AE4,&mission,4));
     CHECK(At((uintptr_t)panel,12).x==480 && At((uintptr_t)panel,12).y==338);
     CHECK(At(wrapper,12).y==338 && At(root,12).y==298);
-    for (unsigned i=0; i<8; ++i)
+    CHECK(!prep.row || !prep.fifth);
+    Point b=At((uintptr_t)panel+BOOSTER,4);
+    CHECK(WIDTH+b.x-80==At((uintptr_t)Cell(4),4).x && b.y==30);
+    CHECK(!memcmp(local->prefix+0x130,&booster,4));
+    for (unsigned i=0; i<9; ++i)
     {
-        PickCard* c=&Row(i/4)->cards[i%4];
+        PickCard* c=Cell(i);
         Point p=At((uintptr_t)c,4), size=At((uintptr_t)c,12);
-        CHECK(p.x==30+85*(i%4) && p.y==(i<4 ? 115 : 30));
+        CHECK(p.x==30+85*(i%5) && p.y==(i<5 ? 115 : 30));
         CHECK(size.x==80 && size.y==80);
     }
 }
@@ -887,13 +934,14 @@ static int MoveCursor(int d)
 static void Click(unsigned i)
 {
     mouse[0]=1;
-    mx=70+85*(i%4);
-    my=i<4 ? 155 : 70;
+    mx=70+85*(i%5);
+    my=i<5 ? 155 : 70;
     Tick(panel,1,0);
-    CHECK(panel->hover==(int)(i%4) && prep.row==i/4);
-    CHECK(panel->cards[i%4].flags & HOVERED);
+    int col=i==4 ? 3 : (int)(i%5);
+    CHECK(panel->hover==col && prep.row==i/5);
+    CHECK(&panel->cards[col]==Cell(i) && (Cell(i)->flags & HOVERED));
     confirm=1;
-    CHECK(Navigate(panel,71,23,1)==2 && panel->focus==(int)(i%4));
+    CHECK(Navigate(panel,71,23,1)==2 && panel->focus==col);
     confirm=0;
 }
 static void Pick(uint32_t type)
@@ -904,9 +952,15 @@ static void Pick(uint32_t type)
     presenter[0x273990]=0;
     /* 189D254/26C: both the peer snapshot and live loadout are packed. */
     Loadout snapshot={.peer=local->peer};
+    memset(snapshot.prefix,0xA5,sizeof snapshot.prefix);
+    memset(snapshot.tail,0x5A,sizeof snapshot.tail);
+    Loadout original=snapshot;
     Pack(panel,&snapshot);
+    CHECK(!memcmp(snapshot.prefix,original.prefix,sizeof original.prefix));
+    CHECK(!memcmp(snapshot.tail,original.tail,sizeof original.tail) && snapshot.peer==original.peer);
+    CHECK(!memcmp(local->prefix+0x130,&booster,4));
     Pack(panel,local);
-    CHECK(snapshot.count==local->count && snapshot.count<=8);
+    CHECK(snapshot.count==local->count && snapshot.count<=9);
     CHECK(!memcmp(snapshot.slots,local->slots,sizeof snapshot.slots));
 }
 static void TestNavigation(void)
@@ -925,32 +979,45 @@ static void TestNavigation(void)
         {
             unsigned beforeFocus=focusCalls;
             CHECK(prep.row==row && panel->focus==0 && MoveCursor(3)==4);
-            CHECK(focusCalls==beforeFocus && panel->focus==0 && prep.row==row);
-            for (unsigned i=0; i<4; ++i)
+            CHECK(focusCalls==beforeFocus+1 && panel->focus==-1 && panel->previous==0 && prep.row==row);
+            CHECK(!(Cell(5*row)->flags & 2));
+            Focus(panel,0); /* presenter brings focus back after visiting a peer */
+            for (unsigned i=0; i<(row ? 4u : 5u); ++i)
             {
-                CHECK(panel->focus==(int)i && (panel->cards[i].flags & 2));
+                unsigned ordinal=5*row+i;
+                CHECK(panel->focus==(i==4 ? 3 : (int)i) && (Cell(ordinal)->flags & 2));
                 confirm=1;
                 CHECK(Navigate(panel,71,23,1)==1);
-                Pick(30+row*4+i);
-                CHECK(local->count==row*4+i+1);
+                Pick(30+ordinal);
+                CHECK(local->count==ordinal+1);
                 CHECK(Ready(strip,71)==(local->count<4 ? 5 : 4));
                 if (i<3) CHECK(MoveCursor(4)==3);
+                if (ordinal==3) CHECK(prep.fifth && panel->focus==3 && !panel->cards[3].type);
             }
             if (!row)
             {
-                for (int i=3; i; --i) CHECK(MoveCursor(3)==3);
+                CHECK(MoveCursor(4)==5 && prep.fifth && panel->focus==-1);
+                CHECK(panel->previous==3 && !(Cell(4)->flags & 2));
+                Focus(panel,3);
+                for (int i=4; i; --i) CHECK(MoveCursor(3)==3);
                 CHECK(MoveCursor(2)==3 && prep.row==1 && panel->focus==0);
             }
         }
-        CHECK(echoes==firstEcho+4 && packedRows==firstPack+32);
+        CHECK(echoes==firstEcho+4 && packedRows==firstPack+54);
         CHECK(MoveCursor(2)==0); /* let 189BDC0 move to Ready */
         CHECK(MoveCursor(1)==3 && prep.row==0 && panel->focus==3);
         CHECK(MoveCursor(1)==3 && panel->focus==5);
         CHECK(MoveCursor(2)==3 && panel->focus==0);
-        CHECK(MoveCursor(3)==4 && panel->focus==0);
+        CHECK(MoveCursor(3)==4 && panel->focus==-1 && panel->previous==0);
         Focus(panel,3);
-        CHECK(MoveCursor(4)==3 && panel->focus==4);
-        CHECK(MoveCursor(3)==3 && panel->focus==3);
+        CHECK(MoveCursor(4)==3 && panel->focus==3 && prep.fifth);
+        CHECK(MoveCursor(2)==3 && panel->focus==4 && prep.row && !prep.fifth);
+        CHECK(MoveCursor(4)==5 && panel->focus==-1 && panel->previous==4);
+        Focus(panel,4);
+        CHECK(MoveCursor(3)==3 && panel->focus==3 && prep.row);
+        CHECK(MoveCursor(4)==3 && panel->focus==4 && prep.row);
+        CHECK(MoveCursor(1)==3 && panel->focus==3 && prep.fifth);
+        CHECK(MoveCursor(3)==3 && panel->focus==3 && !prep.fifth && !prep.row);
         direction=2;
         CHECK(!Navigate(panel,71,23,0) && !prep.row && direction==2);
         direction=0;
@@ -961,25 +1028,27 @@ static void TestNavigation(void)
             CHECK(MoveCursor(1)==3 && !prep.row && panel->focus==(int)i);
         }
         Geometry();
-        for (unsigned i=0; i<8; ++i)
+        for (unsigned i=0; i<9; ++i)
         {
             CHECK(local->slots[i].type==30+i && local->slots[i].uses==130+i+local->peer);
             CHECK(local->slots[i].state[2]==33);
         }
         /* Duplicate actions across banks must not clear or alias the target. */
         Loadout before=*local;
-        Click(7); Pick(30);
+        Click(8); Pick(30);
         Click(1); Pick(36);
+        Click(4); Pick(38);
+        Click(7); Pick(34);
         Click(5); Pick(999);
         CHECK(!memcmp(&before,local,sizeof before));
-        Click(7); Pick(183);
-        CHECK(local->count==8 && local->slots[7].type==183 && local->slots[3].type==33);
+        Click(8); Pick(183);
+        CHECK(local->count==9 && local->slots[8].type==183 && local->slots[3].type==33);
         Geometry();
         /* Dispatch, native grants and the in-mission Ctrl list, end to end. */
         sample=*local;
         Close();
         Run(13,&sample);
-        CHECK(sample.count==16 && !memcmp(sample.slots+3,local->slots,8*sizeof(Slot)));
+        CHECK(sample.count==16 && !memcmp(sample.slots+3,local->slots,9*sizeof(Slot)));
         FillHud(270,-48,0);
         Hud((uintptr_t)widgets,1,2,1);
         CHECK(moved==13);
@@ -1010,7 +1079,8 @@ static void ThroughHistory(void)
         history.count=index+1;
     }
     CHECK(history.count==sample.count);
-    unsigned start=history.count-local->count-5;
+    unsigned rearm=local->count<9;
+    unsigned start=history.count-local->count-4-rearm;
     CHECK(start>=3 && start<=5);
     for (unsigned i=0; i<local->count; ++i)
     {
@@ -1018,7 +1088,7 @@ static void ThroughHistory(void)
         CHECK(pick->type==local->slots[i].type && pick->uses==local->slots[i].uses);
         CHECK(!pick->state[1]);
     }
-    CHECK(history.slots[history.count-5].type==49);
+    if (rearm) CHECK(history.slots[history.count-5].type==49);
     for (unsigned i=0; i<4; ++i) CHECK(history.slots[history.count-4+i].type==objectives[i]);
     sample=history;
     FillHud(270,-48,0);
@@ -1031,14 +1101,14 @@ static void ThroughHistory(void)
 static void TestMouseAndReady(void)
 {
     unsigned before=checks;
-    static const unsigned order[8]={6,3,4,1,7,0,5,2};
+    static const unsigned order[9]={7,3,5,1,8,4,0,6,2};
     for (difficulty=11; difficulty<=12; ++difficulty)
-    for (unsigned mask=0; mask<256; ++mask)
+    for (unsigned mask=0; mask<512; ++mask)
     {
         Prepare(0);
         Bind(panel,local,1,0);
         unsigned n=0;
-        for (unsigned i=0; i<8; ++i)
+        for (unsigned i=0; i<9; ++i)
         {
             unsigned k=order[i];
             if (!(mask & (1u<<k))) continue;
@@ -1056,20 +1126,171 @@ static void TestMouseAndReady(void)
             CHECK(Ready(strip,71)==(n>=4 ? 4 : 5));
             CHECK(!memcmp(&copy,local,sizeof copy));
             unsigned j=0;
-            for (unsigned i=0; i<8; ++i)
+            for (unsigned i=0; i<9; ++i)
             {
-                uint32_t type=Row(i/4)->cards[i%4].type;
+                uint32_t type=Cell(i)->type;
                 if (!(mask & (1u<<i))) { CHECK(!type); continue; }
                 CHECK(type==70+i && local->slots[j].type==type);
                 CHECK(local->slots[j++].uses==type+200);
             }
             CHECK(j==n);
-            SwitchRow();
+            Activate(!prep.row,0);
         }
         if (n>=4) ThroughHistory();
         Close();
     }
-    printf("Mouse and Ready: 256 masks x 2 difficulties, %u checks\n",checks-before);
+    printf("Mouse and Ready: 512 masks x 2 difficulties, %u checks\n",checks-before);
+}
+
+/* Native 146E619 scans only the four resident cards for a free slot. */
+static int NextNativePick(void)
+{
+    for (int col=0; col<4; ++col)
+        if (!panel->cards[col].type && !(panel->cards[col].flags & DISABLED)) return col;
+    return -1;
+}
+
+static void TestUpperCorner(void)
+{
+    for (difficulty=11; difficulty<=12; ++difficulty)
+    for (unsigned first=0; first<5; ++first)
+    {
+        Prepare(3);
+        Bind(panel,local,1,1);
+        Click(first);
+        unsigned logical=first;
+        for (unsigned n=0; n<5; ++n)
+        {
+            Pick(60+logical);
+            int next=NextNativePick();
+            CHECK(local->count==n+1);
+            if (n==4) { CHECK(next==-1); break; }
+            CHECK(next>=0);
+            Focus(panel,next);
+            logical=next+(prep.fifth && next==3);
+        }
+        for (unsigned i=0; i<5; ++i) CHECK(local->slots[i].type==60+i);
+        for (int i=0; i<10; ++i)
+        {
+            /* Last pixels, the exact 5-unit gutter, and first pixels of both targets. */
+            Click(4);
+            mx=370; my=115; Tick(panel,1,0);
+            CHECK(prep.fifth && panel->hover==3);
+            mx=449; my=194; Tick(panel,1,0);
+            CHECK(prep.fifth && panel->hover==3);
+            for (my=110; my<115; ++my) { Tick(panel,1,0); CHECK(panel->hover==-1); }
+            for (mx=365; mx<370; ++mx) { Tick(panel,1,0); CHECK(panel->hover==-1); }
+            mx=370; my=109; Tick(panel,1,0);
+            CHECK(panel->hover==4);
+            confirm=1;
+            CHECK(Navigate(panel,71,23,1)==2 && panel->focus==4);
+            CHECK(MoveCursor(1)==3 && prep.fifth && panel->focus==3);
+            CHECK(MoveCursor(2)==3 && !prep.fifth && prep.row && panel->focus==4);
+            CHECK(MoveCursor(3)==3 && panel->focus==3);
+            Click(3);
+            CHECK(!prep.fifth && !prep.row && Cell(3)->type==63 && Cell(4)->type==64);
+            Focus(panel,9);
+            CHECK(MoveCursor(2)==3 && panel->focus==3 && prep.fifth);
+        }
+        Click(4);
+        Pick(98);
+        CHECK(local->count==5 && local->slots[3].type==63 && local->slots[4].type==98);
+        Bind(panel,local,1,1);
+        Geometry();
+        selection[4]=10;
+        Tick(panel,1,0);
+        CHECK(!prep.owner && At((uintptr_t)panel+BOOSTER,4).x==-35 && At((uintptr_t)panel,12).y==253);
+        CHECK(local->count==4 && local->slots[3].type==63 && !local->slots[4].type);
+        Loadout stock={0};
+        Pack(panel,&stock);
+        CHECK(stock.count==4 && stock.slots[3].type==63);
+        Close();
+    }
+    difficulty=11;
+    Prepare(0);
+    unlocked=3;
+    Bind(panel,local,1,1);
+    CHECK(Cell(4)->flags & DISABLED);
+    mouse[0]=1; mx=410; my=155;
+    Tick(panel,1,0);
+    CHECK(panel->hover==-1 && !prep.fifth);
+    Focus(panel,4);
+    CHECK(MoveCursor(1)==3 && panel->focus==5 && !prep.fifth);
+    Close();
+}
+
+static void TestChangeOperation(void)
+{
+    for (unsigned low=1; low<=10; ++low)
+    for (difficulty=11; difficulty<=12; ++difficulty)
+    for (unsigned n=1; n<=9; ++n)
+    {
+        Prepare(2);
+        Bind(panel,local,1,0);
+        for (unsigned i=0; i<n; ++i) { Click(8-i); Pick(45-i); }
+        Loadout before=*local;
+        selection[4]=low;
+        if (low%2) Tick(panel,1,0);
+        else Bind(panel,local,1,0);
+        CHECK(!prep.owner && At((uintptr_t)panel+BOOSTER,4).x==-35);
+        CHECK(local->count==(n<4 ? n : 4));
+        CHECK(!memcmp(local->prefix,before.prefix,sizeof before.prefix));
+        CHECK(!memcmp(local->tail,before.tail,sizeof before.tail) && local->peer==before.peer);
+        for (unsigned i=0; i<COLUMNS; ++i)
+        {
+            CHECK(panel->cards[i].type==before.slots[i].type);
+            CHECK(local->slots[i].type==before.slots[i].type);
+        }
+        for (unsigned i=4; i<9; ++i) CHECK(!local->slots[i].type);
+        Close();
+    }
+}
+
+static void TestCapturedDispatch(void)
+{
+    /* Five grants, the original eight plus one, then two objective entries.
+     * Exercise every combination of hidden SOS, bonus and objective cards. */
+    const uint32_t picks[9]={9,144,22,10,73,92,32,23,44};
+    const uint32_t prefix[5]={124,145,33,128,105};
+    const unsigned optional[]={1,3,4,14,15};
+    CHECK(BUILD_CAP==12 && MAX_SLOTS-BUILD_CAP==4 && MAX_SLOTS-PICK_LIMIT==7);
+    for (difficulty=11; difficulty<=12; ++difficulty)
+    {
+        Reset();
+        sample.count=9;
+        for (unsigned i=0; i<9; ++i) sample.slots[i]=(Slot){picks[i],i+1,{1,0}};
+        Run(14,&sample);
+        CHECK(sample.count==16);
+        for (unsigned i=0; i<5; ++i) CHECK(sample.slots[i].type==prefix[i]);
+        for (unsigned i=0; i<9; ++i) CHECK(sample.slots[5+i].type==picks[i]);
+        CHECK(sample.slots[14].type==28 && sample.slots[15].type==42);
+        for (unsigned mask=0; mask<32; ++mask)
+        {
+            FillHud(361,-58,0);
+            for (unsigned k=0; k<COUNT(optional); ++k)
+                if (mask & (1u<<k)) widgets[FIRST+optional[k]*STRIDE+DISPLAY]=0;
+            unsigned row=0;
+            for (unsigned i=0; i<5; ++i)
+            {
+                if (!widgets[FIRST+i*STRIDE+DISPLAY]) continue;
+                Point p={403,-58*(float)row++};
+                memcpy((void*)(Card(i)+4),&p,sizeof p);
+                memcpy((void*)(Card(i)+DISPLAY+offsetof(Entry,anchors)),&p,sizeof p);
+            }
+            SetReveal(0,1);
+            SetReveal(13,1);
+            Hud((uintptr_t)widgets,1,2,1);
+            row=0;
+            for (unsigned i=0; i<16; ++i)
+            {
+                if (!widgets[FIRST+i*STRIDE+DISPLAY]) continue;
+                CHECK(Current(i).x==403 && Current(i).y==-58*(float)row++);
+            }
+            CHECK(row>=11 && row<=16);
+            Hud((uintptr_t)widgets,1,2,0);
+            CHECK(Current(13).x==403 && Current(13).y==-58);
+        }
+    }
 }
 
 static void TestLifecycle(void)
@@ -1114,13 +1335,13 @@ static void TestLifecycle(void)
     info[22][0x80]=2;
     local->count=2; local->slots[1].type=22;
     Bind(panel,local,1,1); CHECK(!prep.owner);
-    local->count=9;
+    local->count=10;
+    for (unsigned i=0; i<10; ++i) local->slots[i].type=20+i;
     Bind(panel,local,1,1); CHECK(!prep.owner);
-    local->count=8;
-    for (unsigned i=0; i<8; ++i) local->slots[i].type=20+i;
+    local->count=9;
     Bind(panel,local,1,1);
     Geometry();
-    for (unsigned i=0; i<8; ++i) CHECK(Row(i/4)->cards[i%4].type==20+i);
+    for (unsigned i=0; i<9; ++i) CHECK(Cell(i)->type==20+i);
     int first=made;
     Bind(panel,local,1,0);
     CHECK(made==first);
@@ -1128,20 +1349,20 @@ static void TestLifecycle(void)
     Bind(other,local,0,1);
     Loadout remote={.peer=999};
     Pack(other,&remote);
-    CHECK(remote.count==4 && local->count==8 && remote.peer==999);
+    CHECK(remote.count==4 && local->count==9 && remote.peer==999);
     Teardown((uintptr_t)other-0x220);
     CHECK(prep.owner==panel && made==first);
     /* LG can still refer to the prior D10 during D12's launch. */
     difficulty=10;
     sample=*local;
     Run(13,&sample);
-    CHECK(sample.count==16 && !memcmp(sample.slots+3,local->slots,8*sizeof(Slot)));
+    CHECK(sample.count==16 && !memcmp(sample.slots+3,local->slots,9*sizeof(Slot)));
     difficulty=0;
-    Click(5); Pick(183);
+    Click(6); Pick(183);
     Bind(panel,NULL,0,1);
     CHECK(!prep.owner && made==dropped && At((uintptr_t)panel->cards,4).y==30);
     Bind(panel,local,1,1);
-    CHECK(Row(1)->cards[1].type==183);
+    CHECK(Cell(6)->type==183);
     selection[4]=10;
     Bind(panel,local,1,0);
     CHECK(!prep.owner && At((uintptr_t)panel,12).y==253);
@@ -1149,10 +1370,10 @@ static void TestLifecycle(void)
     Prepare(1);
     unlocked=2;
     Bind(panel,local,1,1);
-    CHECK(prep.extra.cards[2].flags & DISABLED);
+    CHECK(prep.extra[2].flags & DISABLED);
     Click(0); Pick(44);
     CHECK(Ready(strip,71)==5);
-    Click(5); Pick(66);
+    Click(6); Pick(66);
     CHECK(Ready(strip,71)==4);
     mouse[0]=1;
     mx=200; my=150; Tick(panel,1,0);
@@ -1161,7 +1382,7 @@ static void TestLifecycle(void)
     CHECK(panel->hover==-1 && prep.row);
     panel->cards[0].flags |= PICKING;
     Tick(panel,1,0);
-    CHECK(panel->hover==-1 && prep.row && (prep.extra.cards[0].flags & PICKING));
+    CHECK(panel->hover==-1 && prep.row && (prep.extra[0].flags & PICKING));
     panel->cards[0].flags &= ~PICKING;
     mouse[1]=1; Tick(panel,1,0); CHECK(panel->hover==-1 && prep.row);
     mouse[1]=0; mx=111; Tick(panel,1,0); CHECK(panel->hover==-1 && prep.row);
@@ -1175,8 +1396,8 @@ static void TestLifecycle(void)
         memcpy(info[57]+0x104,&group,4);
         memcpy(info[58]+0x104,&group,4);
         Click(0); Pick(57);
-        Click(6); Pick(58); /* Replace the same exclusive class, across rows. */
-        CHECK(local->count==1 && Row(0)->cards[0].type==58 && !Row(1)->cards[2].type);
+        Click(7); Pick(58); /* Replace the same exclusive class, across rows. */
+        CHECK(local->count==1 && Cell(0)->type==58 && !Cell(7)->type);
     }
     Click(6); Pick(62);
     local->count=0;
@@ -1188,6 +1409,7 @@ static void TestLifecycle(void)
 
 int main(int argc, char** argv)
 {
+    if (argc < 2) { fprintf(stderr,"Expected mapped game.dll code from RVA 0x1000\n"); return 2; }
     for (int i=1; i<argc; ++i) CheckText(argv[i]);
     TestGates();
     TestDiagnostics();
@@ -1200,12 +1422,15 @@ int main(int argc, char** argv)
     TestTransitions();
     TestMixedMissionObjectiveHeadroom();
     TestMissionSoak();
+    TestCapturedDispatch();
     MockUi();
     TestNavigation();
+    TestUpperCorner();
+    TestChangeOperation();
     TestMouseAndReady();
     TestLifecycle();
     CHECK(diagnostics==4);
-    printf("PASS: %u checks, %zu pins, D1-D10 unchanged, D11/D12 2x4 Drop Prep and vertical HUD\n",
+    printf("PASS: %u checks, %zu pins, D1-D10 unchanged, D11/D12 5+4 Drop Prep and vertical HUD\n",
            checks, COUNT(pins));
     return 0;
 }
