@@ -393,6 +393,8 @@ public sealed partial class HellForgeClient
             await ConfigureGameplayAsync(missing, ct, richProgress, effectiveCompanionMode);
             var after = await ModsAsync(ct);
             if (HellForgePreset.Problem(after with { HostingProblem = null }, checkOrder: true) is { } issue) throw new InvalidDataException(issue);
+            if (effectiveCompanionMode != null && HasInstalledCompanionDrift(after, effectiveCompanionMode))
+                throw new InvalidDataException(HellForgePreset.InstalledModeSwitchProblem(after, effectiveCompanionMode) ?? "Mode companion setup did not apply.");
             WriteGameplayIntent(intent with
             {
                 State = "applied",
@@ -433,12 +435,14 @@ public sealed partial class HellForgeClient
             throw new InvalidOperationException("The mod selection changed while the backup was being prepared. Nothing was imported. Review the selection and try again.");
     }
 
-    static string? CurrentInstalledAppearanceMode(HellForgeMods catalog)
+    string? CurrentInstalledAppearanceMode(HellForgeMods catalog)
     {
         var active = catalog.Mods.Where(m => m.Enabled && HellForgePack.IsStarWarsOverhaulMod(m)).ToList();
         if (active.Count == 1)
             return active[0].Id == HellForgePack.PackId("empire") ? "empire" : "commandos";
-        if (active.Count == 0 && catalog.Mods.Any(HellForgePack.IsStarWarsOverhaulMod))
+        if (active.Count == 0 && (catalog.Mods.Any(HellForgePack.IsStarWarsOverhaulMod) ||
+            (GameplayDefaultsApplied && !catalog.Mods.Any(m => m.Enabled && HellForgePreset.IsModeCompanion(m.Id)) &&
+             HellForgePreset.Problem(catalog with { HostingProblem = null }, checkOrder: false) == null)))
             return "regular";
         return null;
     }

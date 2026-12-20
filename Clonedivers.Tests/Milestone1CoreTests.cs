@@ -972,13 +972,60 @@ internal static class Milestone1CoreTests
                   startedAfterCancel.GetProperty("event").GetString() == "started",
                   "cancelled Stage 2 Clones activation after Stage 1 gameplay check restores Empire pack, AT-ST writer, local overlay, and PlayAsync launch readiness");
         }
-        // Independent gameplay repair when Clones IS already the active pack still disables an accidentally enabled Empire-only AT-ST writer
+        // Independent gameplay repair when Clones IS already the active pack rejects an ignored companion switch and repairs when honoured
         check(await overlayClient.ActivateInstalledPackAsync(fixtureSelection), "switch cleanly to Clones before testing active-mode companion repair");
         fake.Mods[idxAtst] = fake.Mods[idxAtst] with { Enabled = true };
+        fake.IgnoreSwitchId = HellForgePreset.EmpireAtstWriter;
+        bool ignoredGameplayRepairThrew = false;
+        try { await overlayClient.InstallGameplayAsync(overlayClient.GameplayCache, activeMode: "clonedivers"); }
+        catch (IOException) { ignoredGameplayRepairThrew = true; }
+        fake.IgnoreSwitchId = null;
+        check(ignoredGameplayRepairThrew && fake.Mods.Single(m => m.Id == HellForgePreset.EmpireAtstWriter).Enabled &&
+              overlayClient.InterruptedGameplayProblem() == null,
+              "independent InstallGameplayAsync(clonedivers) verifies companion postconditions and rolls back when a companion switch does not stick");
         await overlayClient.InstallGameplayAsync(overlayClient.GameplayCache, activeMode: "clonedivers");
         check(!fake.Mods.Single(m => m.Id == HellForgePreset.EmpireAtstWriter).Enabled &&
               HellForgePreset.ModeCompanionProblem(await overlayClient.ModsAsync(), "commandos") == null,
               "independent InstallGameplayAsync(clonedivers) when Clones is already active repairs an unwanted enabled Empire-only companion");
+
+        // Regular-only installation (zero Star Wars overhaul packs installed) transitioning to its first Star Wars pack:
+        // cancelling before pack download OR failing first InstallPackAsync leaves Regular 100% ready for PlayRegularAsync.
+        var regOnlyInstall = Path.Combine(dir, "HellForge-RegularOnly");
+        Directory.CreateDirectory(Path.Combine(regOnlyInstall, "mods", ".unpacked"));
+        File.WriteAllText(Path.Combine(regOnlyInstall, "hellforge-install.json"), """{"schemaVersion":1,"buildId":"25480438"}""");
+        File.WriteAllText(Path.Combine(regOnlyInstall, "mods", "hellforge-mods.json"), """{"format":1,"share":false}""");
+        var regFake = new VerifierFakeCommands(regOnlyInstall);
+        regFake.SeedReadyGameplayMods(regOnlyInstall, scrambleOrder: false);
+        var regClient = new HellForgeClient(regOnlyInstall, regFake);
+        await regClient.InstallGameplayAsync(regClient.GameplayCache, activeMode: "regular");
+        await regClient.PrepareRegularAsync();
+        check(!regFake.Mods.Any(HellForgePack.IsStarWarsOverhaulMod) &&
+              !regFake.Mods.Any(m => m.Enabled && HellForgePreset.IsModeCompanion(m.Id)),
+              "Regular-only setup completes with zero overhaul packs and all Star Wars companions disabled");
+        // Player selects Empire/Clones/Delta for the first time, runs Stage 1 gameplay setup, then cancels pack download before Stage 2
+        foreach (var firstStarWarsMode in new[] { "empire", "clonedivers", "commandos" })
+        {
+            await regClient.InstallGameplayAsync(regClient.GameplayCache, activeMode: firstStarWarsMode);
+            var afterCancelBeforeDownload = await regClient.ModsAsync();
+            var startedRegAfterCancel = await regClient.PlayRegularAsync();
+            check(!afterCancelBeforeDownload.Mods.Any(m => m.Enabled && HellForgePreset.IsModeCompanion(m.Id)) &&
+                  HellForgePreset.ModeCompanionProblem(afterCancelBeforeDownload, "regular") == null &&
+                  startedRegAfterCancel.GetProperty("event").GetString() == "started",
+                  $"cancelling first {firstStarWarsMode} pack download after Stage 1 gameplay setup preserves Regular-only PlayRegularAsync readiness");
+        }
+        // Now attempt first Empire pack import and fail during ConfigureAsync -> rollback removes pack and preserves Regular-only PlayRegularAsync readiness
+        regFake.FailSwitchId = HellForgePreset.EmpireAtstWriter;
+        bool firstImportFailed = false;
+        try { await regClient.InstallPackAsync(empireFixtureDir, empireSelection); }
+        catch (IOException) { firstImportFailed = true; }
+        regFake.FailSwitchId = null;
+        var afterFailedFirstImport = await regClient.ModsAsync();
+        var startedRegAfterFailedImport = await regClient.PlayRegularAsync();
+        check(firstImportFailed &&
+              !afterFailedFirstImport.Mods.Any(HellForgePack.IsStarWarsOverhaulMod) &&
+              !afterFailedFirstImport.Mods.Any(m => m.Enabled && HellForgePreset.IsModeCompanion(m.Id)) &&
+              startedRegAfterFailedImport.GetProperty("event").GetString() == "started",
+              "failed first Star Wars pack import on a Regular-only installation removes the pack, keeps companions disabled, and preserves PlayRegularAsync readiness");
 
         // Warm-switch error isolation: activation failure in ForgeVerifier reports failure + rollback recovery rather than falling back to export/reinstall
         await overlayClient.ActivateInstalledPackAsync(fixtureSelection);
@@ -3739,6 +3786,16 @@ internal static class Milestone1CoreTests
                     {
                         response = new { ok = true };
                     }
+                    break;
+                }
+
+                case "mod-remove":
+                {
+                    var remId = args[2];
+                    var existing = Mods.FirstOrDefault(m => m.Id == remId);
+                    Mods.RemoveAll(m => m.Id == remId);
+                    if (existing != null && Directory.Exists(existing.Folder)) Directory.Delete(existing.Folder, true);
+                    response = new { ok = true };
                     break;
                 }
 
