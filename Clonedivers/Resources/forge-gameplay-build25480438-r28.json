@@ -96,9 +96,9 @@
       "Name": "Dedicated Melee Slot",
       "Version": "1.5.2-clonedivers.18",
       "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/dedicated-melee-slot-1.5.2-clonedivers.18.zip",
-      "Bytes": 102406,
-      "Sha256": "0d5f56947a54be0ff2a53052463449de15911a639719b8816028a7ce41adc14c",
-      "ContentHash": "46ebcec432edcef7955e6daa4340bf9866ec7b5319f51bc5bf58a9fa18dbf33d",
+      "Bytes": 102661,
+      "Sha256": "4fb619ade4115a010b55dec292211eeb7708c2f2c2ab841a3502e5537e71e51b",
+      "ContentHash": "0331ca02ccff2e5a9aa6149cabcebc764a2c9eb97e7654506c6777e99315bade",
       "Source": "Anchor Drop Prep melee badge below Ready Up, switch picker toggle to F6 and repair Entrenchment Tool discovery (1.5.2-clonedivers.18, gameplay false, per-player)",
       "Optional": true
     },

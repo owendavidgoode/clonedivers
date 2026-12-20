@@ -394,10 +394,11 @@ local function find_card()
 	if u32(bucket) ~= 1 or u32(bucket + 16) ~= 0xe5 then return nil end
 	local owner = ptr(bucket + 8)
 	if not owner or not readable(owner, 0x281c) then return nil end
-	-- Never place a second input surface over a native picker (mode +2818).
-	if u32(owner + 8) ~= 1 or u32(owner + 0x2818) ~= 0 then return nil end
+	-- Never place a second input surface over a native picker (equipment modes 1..9 at +2818, or stratagem drawer open at +273990 when mode == 10).
+	local mode = u32(owner + 0x2818)
+	if u32(owner + 8) ~= 1 or (mode ~= 0 and mode ~= 10) then return nil end
 	if not readable(owner + 0x273990, 1) then return nil end
-	if u8(owner + 0x273990) ~= 0 or u8(owner + 0x2808) ~= 0 then return nil end   -- screen animating
+	if u8(owner + 0x273990) ~= 0 or u8(owner + 0x2808) ~= 0 then return nil end   -- native picker open or screen animating
 	local slot = u32(owner + 0x27d0)
 	if slot >= 4 then return nil end
 	local payload = owner + slot * 0x9f0 + 0x10

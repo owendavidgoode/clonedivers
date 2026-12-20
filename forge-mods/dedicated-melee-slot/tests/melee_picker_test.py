@@ -309,13 +309,21 @@ for i,id in ipairs({"machete","stun-lance","saber","stun-baton","hatchet","shove
   click(list.x + 210, list.y + (7 - i)*34 + 17)
   verify_pick(id)
 end
-for _,mode in ipairs({1, 5, 10}) do
+-- Live build 25480438 sets presenter+0x2818 = 10 on idle Drop Prep (u8(+0x273990) == 0)
+-- and u8(+0x273990) = 1 when the stratagem/booster picker opens, or mode 1..9 for equipment pickers.
+w32(owner + 0x2818, 10)
+mem[owner + 0x273990] = 0
+for _ = 1, 12 do _G.update() end
+assert(hint:find("NONE") and hint:find("F6"), "idle Drop Prep mode=10 must show MELEE [F6]")
+for _, case in ipairs({ {1, 0}, {5, 0}, {10, 1} }) do
   button(0x75)
-  w32(owner + 0x2818, mode)
+  w32(owner + 0x2818, case[1])
+  mem[owner + 0x273990] = case[2]
   _G.update()
   assert(JarvisMeleePicker.status:find("hidden"), "native picker must own its surface")
   button(0x75)
-  w32(owner + 0x2818, 0)
+  w32(owner + 0x2818, 10)
+  mem[owner + 0x273990] = 0
   for _ = 1, 12 do _G.update() end
   assert(hint:find("NONE") and hint:find("F6"))
 end

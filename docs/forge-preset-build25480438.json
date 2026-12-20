@@ -208,10 +208,10 @@
       "Id": "vibeslacker.dedicated-melee-slot",
       "Name": "Dedicated Melee Slot",
       "Version": "1.5.2-clonedivers.18",
-      "ArchiveSha256": "0d5f56947a54be0ff2a53052463449de15911a639719b8816028a7ce41adc14c",
+      "ArchiveSha256": "4fb619ade4115a010b55dec292211eeb7708c2f2c2ab841a3502e5537e71e51b",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/dedicated-melee-slot-1.5.2-clonedivers.18.zip",
       "License": "MIT; VibeSlacker 4-player co-op hardened SDK-20 build (1.5.2-clonedivers.18 dedicated +1 RefcountedPackageSystem session ownership with <75% refmap headroom + multi-mission refmap re-verification + *(part+0x1C)==4 residency gate + deferred spawn + 30s/player-down/mission-exit cleanup + keyboard/flush-verified patch_920 picker; gameplay: false, coop: per-player, optional default)",
-      "NativeContentHash": "46ebcec432edcef7955e6daa4340bf9866ec7b5319f51bc5bf58a9fa18dbf33d",
+      "NativeContentHash": "0331ca02ccff2e5a9aa6149cabcebc764a2c9eb97e7654506c6777e99315bade",
       "Optional": true,
       "Options": [],
       "ChangeSummary": "Anchor Drop Prep melee badge below Ready Up, switch picker toggle to F6 and repair Entrenchment Tool discovery (1.5.2-clonedivers.18, gameplay false, per-player)"
@@ -442,7 +442,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 8,471,740 B, r28-7233). Every archive has independent SHA-256 and official HellForge content-hash pins.",
+  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 8,471,995 B, r28-7233). Every archive has independent SHA-256 and official HellForge content-hash pins.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",

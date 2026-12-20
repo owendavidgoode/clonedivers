@@ -201,7 +201,7 @@ class Scope(unittest.TestCase):
         self.assertEqual(q.identity(current)["match"], "r28-7233")
         self.assertEqual(current["Order"], previous["Order"])
         artifacts = {a["Id"]: a for a in current["Artifacts"]}
-        self.assertEqual(sum(a["Bytes"] for a in artifacts.values()), 8_471_740)
+        self.assertEqual(sum(a["Bytes"] for a in artifacts.values()), 8_471_995)
         moved = changed = 0
         for old in previous["Artifacts"]:
             new = artifacts[old["Id"]]
