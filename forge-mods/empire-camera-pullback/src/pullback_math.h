@@ -108,6 +108,39 @@ static inline int ecp_world_pose_valid(const float m[16], EcpVec3* out_pos, EcpV
     return 1;
 }
 
+/* Solve on the ACTUAL view after displacement, wall clearance, pitch and
+ * blending. Start beyond the walker so the ray cannot select its own cab.
+ * A clear ray converges at 120 m. Reject invalid or off-ray hit records. */
+static inline int ecp_atst_target(const float pose[16], EcpVec3 root,
+                                  uint32_t query, EcpRaycastFn cast, float target[3])
+{
+    EcpVec3 camera, forward;
+    if (!cast || !query || !target || !ecp_local_pose_valid(pose, &camera, &forward)) return 0;
+    EcpVec3 center = ecp_add(root, ecp_v3(0, 0, 6.5f));
+    float along = ecp_dot(ecp_sub(center, camera), forward);
+    if (!isfinite(along) || along < -4.0f || along > 64.0f) return 0;
+    const float skip = 5.0f;
+    EcpVec3 start = ecp_add(camera, ecp_scale(forward, along + skip));
+    const float from[3] = {start.x, start.y, start.z};
+    const float dir[3] = {forward.x, forward.y, forward.z};
+    float hit[16] = {0};
+    float range = 120.0f - skip;
+    int hits = cast(query, from, dir, range, 0, hit, 1);
+    if (hits < 0) return 0;
+    if (hits) {
+        EcpVec3 delta = ecp_sub(ecp_v3(hit[0], hit[1], hit[2]), start);
+        float distance = ecp_dot(delta, forward);
+        if (!isfinite(distance) || distance < 0.0f || distance > range + 0.01f ||
+            ecp_len(ecp_sub(delta, ecp_scale(forward, distance))) > 0.05f) return 0;
+        range = distance;
+    }
+    EcpVec3 point = ecp_add(start, ecp_scale(forward, range));
+    target[0] = point.x;
+    target[1] = point.y;
+    target[2] = point.z;
+    return 1;
+}
+
 /* Smooth blend-in when entering standard 3P follow; INSTANT 0.0f snap on any bypass/guard exit. */
 static inline float ecp_step_blend(float current_blend, int active, float dt, float blend_in_seconds)
 {

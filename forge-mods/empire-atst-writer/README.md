@@ -1,10 +1,17 @@
-# Empire AT-ST Film-Scale Leaf Writer (`clonedivers.empire-atst-writer` v0.2.12)
+# Empire AT-ST Film-Scale Leaf Writer (`clonedivers.empire-atst-writer` v0.2.13)
+
+Build `25480438`, HellForge Mod SDK 20. The writer works on the four Empire 106-node combat walkers. It leaves the AT-TE and native rigs alone.
+
+## Aim, stance and destruction in 0.2.13
+
+- With `empire-camera-pullback` 0.1.13, each local weapon points its bore at the first hit on the final third-person sight line. On a clear ray the aim point is 120 m ahead of the cab. The mount turns around its muzzle center so recoil and barrel spacing survive. Behind-the-cab targets, cockpit views, lost links and unavailable camera data leave the usual lifted mounting angle in place. Projectile tuning, the HUD and other players' aim are unchanged.
+- During stance, three downward probes per foot fit the terrain plane. The leg solver aligns the sole and releases it on the upswing. Invalid hits, steep drops and carrier attachments keep the uncorrected stance. The game root and physics stay in place.
+- A confirmed death stops the mount updates and clears rider masks. The eight visible joints fall together from the last intact pose for 1.05 s. A wreck first seen after death uses the bind pose at its first usable root. Native debris and effects still belong to the game.
+- The 30-second health log reports `converged` weapon updates, `grounded_feet` samples and `wrecks`. Check impacts, contact and death in a live mission before release.
 
 ## Pilot pose recovery and rider visibility
 
 A transient invalid parent transform on a paused, still-attached walker pilot preserves the verified base pose so subsequent valid frames and clean dismounts restore cab masks and zero residual Z offset. The pilot's lower body is hidden only while the same walker still owns the seat. Dismount, retirement and a replacement reusing a handle now discard stale hide decisions without changing a second rider.
-
-`clonedivers.empire-atst-writer` (`0.2.12`) is a visual-only HellForge SDK-16+ native C leaf writer, digitigrade leg joint solver, chin/cheek ordnance mount & cab pilot seat controller for Helldivers 2 build `25480438` (`gameplay: false`, `coop: per-player`).
 
 ## Changes in 0.2.9
 
@@ -23,7 +30,7 @@ Pairs with the S2c rig-collapsed `9.04 m` film-scale AT-ST chassis `UNIT`s acros
 (`106` nodes `<= 128`, `8` skin bones `<= 64`, `[8, 1, 1]` palettes `<= 64`, stock `25480438` `BONES`/`STATE_MACHINE`/`PHYSICS` pinned, and `8` child weapon `UNIT`s aligned or hidden onto S2c sockets):
 
 - **4-Walker Co-op Registry:** Tracks up to `4` concurrent walkers of any `EXO-45` / `EXO-49` / `EXO-51` / `EXO-55` mix across `4`-player co-op sessions, retiring destroyed walkers cleanly on `RenderHandle` `helldivers2.exe+0x1E7CD0` removal with monotonic generation epochs + `resource_id` ABA checks and fail-closed passthrough for any `5`th concurrent walker.
-- **Chained SDK-16 Detours:** Hooks `helldivers2.exe+0x512B80`, `+0x5B2990`, and `+0x1E7CD0` via `hf->hook_ex` chaining (`priority=-10`), coexisting cleanly alongside `clonedivers.lego-compact-leaf-writer` (`priority=0`) while preserving MXCSR rounding state and Win32 `LastError`.
+- **Chained SDK-20 Detours:** Hooks `helldivers2.exe+0x512B80`, `+0x5B2990`, and `+0x1E7CD0` via `hf->hook_ex` chaining (`priority=-10`), coexisting cleanly alongside `clonedivers.lego-compact-leaf-writer` (`priority=0`) while preserving MXCSR rounding state and Win32 `LastError`.
 - **Fail-Closed Code & Asset Pinning:** Validates build `25480438` code byte pins (`hf->read_code`) and exact S2c bind/palette metadata before substituting private joint-aware temporal graph matrices; any mismatch (such as Clonedivers AT-TE `198`-node / `88`-bone walkers) delegates unmodified to the native renderer.
 - **Armored Cab Pilot Seat Lift & Lower-Body Hide (`0.2.7`):** Lifts mounted Helldiver pilots (`0x4D1C334D294DFA97`) from native `attach_driver` (`s2c=39`, `Z=2.68 m`) into the retargeted `2.28x` armored AT-ST head cab (`s2c=32`, `Z=6.52 m`, pelvis `Z=7.49 m`, head `Z=8.07 m`) with pure proper rotation (`det=+1.0`, unit scale `{1,1,1}`) compatible with `lego-compact-leaf-writer`, while collapsing lower-body (`hips`/`legs`/`feet`) and `cape` skinning outputs in `5B2990` to zero triangle area inside the cab.
 - **Digitigrade Leg Joint Lock & Child-Weapon Chin/Cheek Convergence (`0.2.8`):** Uses a shared axle for the two rigid leg links and lifts all 8 child weapon `Unit` resources (`EXO-45` / `EXO-49` / `EXO-51` / `EXO-55`) onto the `s2c=32` (`cockpit`) chin/cheek ordnance mounts (`Z=6.45–7.26 m`) at camera step, with an additional update at `WriterTick` when both callbacks share a thread. Buried EXO-51 and EXO-55 meshes are suppressed.
@@ -35,5 +42,5 @@ The four r59 models share the same leg geometry in patch 1038. Each leg rotates 
 
 ## Build & Offline Tests
 
-- Build & package (isolated stage): `powershell -NoProfile -ExecutionPolicy Bypass -File build-offline.ps1`
-- Offline C11 test suite (`zig cc -Wall -Werror`): `powershell -NoProfile -ExecutionPolicy Bypass -File tests\run_c_tests.ps1`
+- Build & package (isolated stage): `powershell.exe -NoProfile -ExecutionPolicy Bypass -File build-offline.ps1 -CliPath <HellForge.Cli.exe> -ZigRoot <zig folder> -PythonPath <python.exe>`
+- Offline C11 test suite (`zig cc -Wall -Werror`): `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\run_c_tests.ps1 -Zig <zig.exe> -Sdk <sdk folder>`

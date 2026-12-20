@@ -1,19 +1,26 @@
 param(
-    [string]$Zig = 'D:\ClaudeWork\empire-forge\tie-prerequisites-astra\source\tools\zig',
+    [Alias('Zig')][string]$ZigRoot = 'D:\ClaudeWork\empire-forge\tie-prerequisites-astra\source\tools\zig',
     [string]$SdkRoot = 'D:\ClaudeWork\hellforge-0.5-probe\hf05\app\sdk',
-    [string]$WorkStage = "$PSScriptRoot\build\stage"
+    [string]$WorkStage = "$PSScriptRoot\build\stage",
+    [string]$CliPath = '',
+    [string]$PythonPath = 'python.exe'
 )
 
 $ErrorActionPreference = 'Stop'
+if ($CliPath -and !$PSBoundParameters.ContainsKey('SdkRoot')) {
+    $SdkRoot = Join-Path (Split-Path (Split-Path $CliPath -Parent) -Parent) 'sdk'
+}
 
 $ModRoot = $PSScriptRoot
 $BuildDir = Join-Path $ModRoot 'build'
 $DistDir = Join-Path $ModRoot 'dist'
 New-Item -ItemType Directory -Force $BuildDir, $DistDir | Out-Null
 
-$ZigExe = Join-Path $Zig 'zig.exe'
+$ZigExe = Join-Path $ZigRoot 'zig.exe'
 if (!(Test-Path -LiteralPath $ZigExe)) { throw "Offline Zig compiler not found at $ZigExe" }
-if (!(Test-Path -LiteralPath (Join-Path $SdkRoot 'hellforge_mod.h'))) { throw "SDK v20 headers not found at $SdkRoot" }
+if (!(Select-String -LiteralPath (Join-Path $SdkRoot 'hellforge_mod.h') -Pattern '^#define\s+HF_MOD_SDK_VERSION\s+20\b' -Quiet)) {
+    throw "SDK v20 headers not found at $SdkRoot"
+}
 
 $Manifest = Get-Content -LiteralPath (Join-Path $ModRoot 'hellforge-mod.json') -Raw | ConvertFrom-Json
 $Version = $Manifest.version
@@ -104,8 +111,14 @@ with zipfile.ZipFile(out_zip, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
 print(content_hash)
 '@ | Set-Content -LiteralPath $PyScript -Encoding utf8
 
-    $ContentHash = (& uv run python $PyScript $StageMod $ZipFile $Manifest.id $Version $DllName).Trim()
+    $ContentHash = (& $PythonPath -B $PyScript $StageMod $ZipFile $Manifest.id $Version $DllName).Trim()
     if ($LASTEXITCODE -ne 0 -or $ContentHash.Length -ne 64) { throw "Deterministic packaging failed" }
+    if ($CliPath) {
+        $receipt = & $CliPath mod-hash --mod $StageMod
+        if ($LASTEXITCODE -ne 0 -or ($receipt | ConvertFrom-Json).hash -ne $ContentHash) {
+            throw 'HellForge.Cli mod-hash did not match the packaged sources'
+        }
+    }
 
     $ZipBytes = (Get-Item -LiteralPath $ZipFile).Length
     $ZipSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $ZipFile).Hash.ToLowerInvariant()

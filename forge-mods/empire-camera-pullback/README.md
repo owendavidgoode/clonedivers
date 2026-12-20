@@ -1,15 +1,21 @@
-# Empire & Clone Camera Pullback (`0.1.12`)
+# Empire & Clone Camera Pullback (`0.1.13`)
 
-Per-player third-person follow-camera framing mod for **Helldivers 2** (Steam build `25480438`, **HellForge Mod SDK 16**).
+Per-player third-person follow-camera framing mod for **Helldivers 2** (Steam build `25480438`, **HellForge Mod SDK 20**).
 
-`empire-camera-pullback` solves third-person dorsal-hull camera obstruction when piloting enlarged combat walkers (**Clonedivers AT-TE** and **EmpireDivers `2.28x` film-scale AT-ST**) and provides an optional, subtle third-person framing preset when wearing **Compact LEGO** armor kits—without altering weapon ballistics, projectile origin, or co-op simulation (`"gameplay": false`, `"coop": "per-player"`).
+The camera clears the hull of a Clonedivers AT-TE or an EmpireDivers film-scale AT-ST and offers an optional third-person preset for Compact LEGO kits.
+
+## AT-ST sight line and Lambda wings in 0.1.13
+
+With `empire-atst-writer` 0.2.13, the occupied Empire AT-ST shares its camera ray after wall clamping, zoom, shoulder offset and pitch. The ray starts 5 m beyond the projected cab center to clear the hull. Only the current local pilot can use the result. The cockpit HUD keeps its original camera data.
+
+For the Empire personnel Lambda, pair this mod with the matching `patch_1038` MAIN and GPU files from `tools/empire-forge/build_lambda_wings.py`. At 18 m or more above the drop anchor, the wings hang at 123 degrees from vertical. They fold up by 4.5 m and reverse the same curve on departure. Only the two named hinges on the patched unit move. The camera hotkey leaves them enabled. The `ECP_LAMBDA wing pair active` log marks the first successful update. Pelican-1 uses keyed motion from `patch_1036` independently.
 
 Version 0.1.12 binds a displaced view to its camera unit, scene graph and
 pose buffer. When the game replaces one of them, the new view keeps its own
 base pose even if it starts at the same coordinates. The cockpit HUD can
 only request camera data from the current mission.
 
-## Key Features (`0.1.12`)
+## Key Features
 
 - **Per-Frame Active-Viewport Camera Re-Validation & Wide Film-Scale AT-ST Rig (`0.1.8`):**
   - Checks the current engine pose, raw pose and previous displacement for the same camera and world. This keeps the camera attached across fresh engine frames while allowing immediate handoff when the Hellpod viewport changes.
@@ -47,5 +53,5 @@ Edit `options.ini` in the mod folder before launching:
 ## Building & Testing Offline
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\build-offline.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build-offline.ps1 -CliPath $cli -ZigRoot $zig -PythonPath $python
 ```

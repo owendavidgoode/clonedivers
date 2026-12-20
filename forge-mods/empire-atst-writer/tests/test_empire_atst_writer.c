@@ -564,8 +564,8 @@ static void test_code_pins_and_dll_handshake(uint8_t *eng) {
                 "512B80 hooked at priority -10");
     TEST_ASSERT(g_dll_hook_targets[2] == (uintptr_t)eng + AT_RVA_RENDER_REMOVE && g_dll_hook_priorities[2] == -10,
                 "1E7CD0 hooked at priority -10");
-    TEST_ASSERT(g_dll_hook_targets[3] == (uintptr_t)eng + AT_RVA_CAMERA_STEP && g_dll_hook_priorities[3] == -5,
-                "689BC0 camera step hooked at priority -5 before camera pullback");
+    TEST_ASSERT(g_dll_hook_targets[3] == (uintptr_t)eng + AT_RVA_CAMERA_STEP && g_dll_hook_priorities[3] == -15,
+                "689BC0 camera step hooked at priority -15 after camera pullback and before cockpit HUD");
     TEST_ASSERT(g_dll_peer_module_queries == 1u, "OnGameLoaded queried lego_compact_leaf_writer.dll module_base");
     HfMod *mock = (HfMod *)&fake_mod_slot;
     HfSpawnEvent spawn = {{sizeof spawn, HF_ON_SPAWN, 1}, 1, 1, 0xDEADBEEFULL, 1};
@@ -2456,6 +2456,196 @@ static uint32_t sim_wpn_skin_next(void *mesh_p, void *pool_p, void *opt_graph) {
     return sim_skin_next(mesh_p, pool_p, opt_graph);
 }
 
+static float terrain_x, terrain_y, terrain_z, terrain_dx, terrain_dy;
+static unsigned terrain_reads;
+static int sim_ground_ray(uint32_t query, const float from[3], const float dir[3], float depth,
+                          int zero, float result[16], int closest) {
+    TEST_ASSERT(query == 0x80000004 && !zero && closest == 1 && dir[0] == 0 && dir[1] == 0 &&
+                dir[2] == -1 && depth == 1.45f, "validated vertical damage_los_query");
+    ++terrain_reads;
+    float z = terrain_z + terrain_dx*(from[0]-terrain_x) + terrain_dy*(from[1]-terrain_y);
+    if (from[2] < z || from[2]-z > depth) return 0;
+    result[0] = from[0];
+    result[1] = from[1];
+    result[2] = z;
+    return 1;
+}
+static at_ground_ray_fn sim_ground_query(void) { return sim_ground_ray; }
+
+static void test_terrain(at_writer_state *ws, const at_render48 rest[AT_S2C_NODES]) {
+    double worst = 0;
+    for (int i = 0; i < 24; ++i) {
+        double yaw = i*3.141592653589793/12;
+        terrain_x = 124.25f; terrain_y = -45.25f; terrain_z = 8.625f;
+        terrain_dx = .06f; terrain_dy = -.08f;
+        at_mat4 frame = {{cos(yaw), -sin(yaw), 0, terrain_x, sin(yaw), cos(yaw), 0, terrain_y,
+                          0,0,1,8.75, 0,0,0,1}};
+        at_render48 model, native[AT_S2C_NODES];
+        TEST_ASSERT(at_pack(&frame, &model) == AT_OK, "terrain fixture transformed root");
+        for (unsigned k = 0; k < AT_S2C_NODES; ++k)
+            TEST_ASSERT(at_compose48(&model, &rest[k], &native[k]) == AT_OK, "rotated native pose");
+        at_private_graph measured, planted;
+        TEST_ASSERT(at_evaluate_s2c_pair(&ws->rig, native, native, AT_S2C_NODES, &measured) == AT_OK,
+                    "unplanted live walker");
+        at_leg_history history = {0};
+        terrain_reads = 0;
+        at_sample_floor(&ws->rig, native, measured.graph[0], sim_ground_ray, history.floor[0]);
+        TEST_ASSERT(terrain_reads == 6 && history.floor[0][0].weight == 1 && history.floor[0][1].weight == 1,
+                    "both feet sampled at heel corners and toe");
+        TEST_ASSERT(at_evaluate_s2c_tracked(&ws->rig, native, native, AT_S2C_NODES, &planted, &history) == AT_OK,
+                    "yawed slope full pipeline");
+        TEST_ASSERT(!memcmp(measured.graph[1], planted.graph[1], sizeof(native)), "previous motion palette independent");
+        TEST_ASSERT(!memcmp(&measured.graph[0][32], &planted.graph[0][32], sizeof(model)) &&
+                    !memcmp(&measured.graph[0][12], &planted.graph[0][12], sizeof(model)),
+                    "planting keeps cab, pelvis and muzzle hierarchy");
+        at_mat4 solved[AT_JOINTS] = {0};
+        for (unsigned b = 0; b < 8; ++b)
+            TEST_ASSERT(at_unpack(&planted.graph[0][AT_SKIN_BONES[b]], &solved[AT_SKIN_ORIG_JOINTS[b]]) == AT_OK,
+                        "planted graph remains finite");
+        TEST_ASSERT(check_all_six_leg_hinges(&ws->rig, solved) < 2e-5, "foot contact keeps every hinge closed");
+        for (int side = 0; side < 2; ++side) {
+            int b = side ? 6 : 3;
+            for (int toe = 0; toe < 2; ++toe) {
+                double p[3] = {side ? -1.56 : 1.56, toe ? .10 : -1.96, side ? .023 : .011};
+                double contact[3];
+                eval_hinge_point(&solved[AT_SKIN_ORIG_JOINTS[b]], &ws->rig.inv_auth_world_skin[b], p, contact);
+                double ref = terrain_z + terrain_dx*(contact[0]-terrain_x) + terrain_dy*(contact[1]-terrain_y);
+                worst = fmax(worst, fabs(ref-contact[2]));
+            }
+        }
+    }
+    TEST_ASSERT(worst < .00005, "both soles follow yawed terrain under 0.05 mm");
+    at_private_graph measured;
+    at_contact feet[2];
+    at_render48 native[AT_S2C_NODES];
+    memcpy(native, rest, sizeof(native));
+    TEST_ASSERT(at_evaluate_s2c_pair(&ws->rig, native, native, AT_S2C_NODES, &measured) == AT_OK, "flat control");
+    terrain_x = terrain_y = terrain_z = terrain_dx = terrain_dy = 0;
+    native[20].v[11] += .25f;
+    at_sample_floor(&ws->rig, native, measured.graph[0], sim_ground_ray, feet);
+    TEST_ASSERT(!feet[0].weight && feet[1].weight == 1, "release the raised right foot only");
+    native[20].v[11] -= .10f;
+    at_sample_floor(&ws->rig, native, measured.graph[0], sim_ground_ray, feet);
+    TEST_ASSERT(fabs(feet[0].weight-.5) < .001 && feet[1].weight == 1, "smooth mid-step release");
+    terrain_z = NAN;
+    at_sample_floor(&ws->rig, rest, measured.graph[0], sim_ground_ray, feet);
+    TEST_ASSERT(!feet[0].weight && !feet[1].weight, "invalid terrain ignored");
+    terrain_z = -10;
+    at_sample_floor(&ws->rig, rest, measured.graph[0], sim_ground_ray, feet);
+    TEST_ASSERT(!feet[0].weight && !feet[1].weight, "no reach across a cliff");
+    terrain_z = 0; terrain_dy = .89f;
+    at_sample_floor(&ws->rig, rest, measured.graph[0], sim_ground_ray, feet);
+    TEST_ASSERT(!feet[0].weight && !feet[1].weight, "reject a steep discontinuity");
+    terrain_dy = 0;
+    at_sample_floor(&ws->rig, rest, measured.graph[0], NULL, feet);
+    TEST_ASSERT(!feet[0].weight && !feet[1].weight, "missing ray query keeps native animation");
+    printf("[PASS] terrain 24 yaw angles peak_sole_gap_m=%.8f\n", worst);
+}
+
+static uintptr_t test_health_manager_ptr;
+static uintptr_t sim_health_manager(void) { return test_health_manager_ptr; }
+
+static void test_wreck_draw(at_writer_state *ws, sim_unit_mgr *um, sim_render_sys *rs) {
+    reset_fixture(ws);
+    memset(um->slots, 0, sizeof(um->slots));
+    memset(um->gens, 0, sizeof(um->gens));
+    InterlockedExchange(&ws->ready, 1);
+    __atomic_store_n(&ws->pilot.mounts_armed, 1u, __ATOMIC_RELEASE);
+    sim_walker w;
+    at_mat4 world = {{ 0,-1,0,115, 1,0,0,-12, 0,0,1,8, 0,0,0,1 }};
+    bind_walker(&w, um, rs, (uintptr_t)g_fake_engine, 0, 3, 19, 0);
+    build_s2c_graph_from_clip(&ws->rig, AT_CLIP_POSES[1].native_local, &world, w.graph.cur);
+    memcpy(w.graph.prev, w.graph.cur, sizeof(w.graph.cur));
+    TEST_ASSERT(at_writer_tick(ws, 16) == 1, "admit live walker before wreck");
+    at_receipt rec;
+    at_writer_dispatch_512B80(ws, &w.mesh, (void *)(rs->world+0x318), &w.graph,
+                              (uintptr_t)g_fake_engine + AT_RVA_CALLER_NORMAL, &rec);
+    at_walker_slot *slot = &ws->reg.slots[0];
+    TEST_ASSERT(rec.replaced == 6 && slot->wreck.valid && !slot->wreck.active, "live palette captured");
+    slot->health.entity = 0x456u;
+    at_writer_on_kill(ws, 0x455u);
+    TEST_ASSERT(!slot->wreck.active, "foreign kill ignored");
+    at_writer_on_kill(ws, 0x456u);
+    TEST_ASSERT(slot->wreck.active, "matching kill latches wreck");
+    uint64_t start = slot->wreck.start_ms;
+    at_writer_on_kill(ws, 0x456u);
+    TEST_ASSERT(slot->wreck.start_ms == start, "repeat event cannot restart fall");
+    /* Wreck physics now reports divergent, non-finite and degenerate bones. */
+    w.graph.cur[0].v[11] += 80;
+    w.graph.cur[12].v[7] = -1e5f;
+    w.graph.cur[32].v[3] = NAN;
+    memset(&w.graph.prev[20], 0, sizeof(at_render48));
+    at_private_graph out;
+    double max_error = 0;
+    for (unsigned ms = 0; ms <= 1200; ms += 10) {
+        TEST_ASSERT(at_wreck_graph(&ws->rig, &slot->wreck, start+ms, w.graph.cur, w.graph.prev, &out) == AT_OK,
+                    "bounded wreck never consumes ragdoll motion");
+        for (unsigned t = 0; t < 2; ++t) {
+            for (unsigned i = 0; i < 8; ++i) {
+                const at_render48 *m = &out.graph[t][AT_SKIN_BONES[i]];
+                at_mat4 test;
+                TEST_ASSERT(at_unpack(m, &test) == AT_OK, "finite wreck basis");
+                for (unsigned j = 0; j <= i; ++j) {
+                    double d0 = 0, d1 = 0;
+                    for (unsigned k = 3; k <= 11; k += 4) {
+                        double a = slot->wreck.bones[i].v[k] - slot->wreck.bones[j].v[k];
+                        double b = m->v[k] - out.graph[t][AT_SKIN_BONES[j]].v[k];
+                        d0 += a*a;
+                        d1 += b*b;
+                    }
+                    max_error = fmax(max_error, fabs(sqrt(d1)-sqrt(d0)));
+                }
+                if (ms == 0)
+                    TEST_ASSERT(!memcmp(m, &slot->wreck.bones[i], sizeof(*m)), "fall starts at last intact pose");
+            }
+            TEST_ASSERT(!memcmp(out.graph[t]+39, (t ? w.graph.prev : w.graph.cur)+39, sizeof(at_render48)),
+                        "protected pilot socket unchanged");
+        }
+    }
+    TEST_ASSERT(max_error < 2e-5, "all pairwise joint distances preserved for both render histories");
+    TEST_ASSERT(out.graph[0][32].v[11] < slot->wreck.bones[7].v[11] - 1.0f, "cab falls towards ground");
+    at_private_graph final;
+    TEST_ASSERT(at_wreck_graph(&ws->rig, &slot->wreck, start+30000, w.graph.cur, w.graph.prev, &final) == AT_OK &&
+                !memcmp(out.graph[0], final.graph[0], sizeof(w.graph.cur)), "wreck settles and stays down");
+    at_writer_dispatch_512B80(ws, &w.mesh, (void *)(rs->world+0x318), &w.graph,
+                              (uintptr_t)g_fake_engine + AT_RVA_CALLER_NORMAL, &rec);
+    TEST_ASSERT(rec.replaced == 6 && !rec.failure && isfinite(g_last_leaf_snapshots[0][32].v[3]) &&
+                g_last_leaf_snapshots[0][32].v[11] < 20, "both palettes reject flung root and NaN cab");
+    um->gens[0]++;
+    um->slots[0] = 0;
+    (void)at_writer_tick(ws, 16);
+    TEST_ASSERT(!slot->occupied && !slot->health.entity && !slot->wreck.active && !slot->wreck.valid,
+                "slot generation change clears cached wreck and health");
+    bind_walker(&w, um, rs, (uintptr_t)g_fake_engine, 0, 4, 19, 0);
+    TEST_ASSERT(at_writer_tick(ws, 16) == 1, "replacement walker admitted");
+    at_writer_on_kill(ws, 0x456u);
+    TEST_ASSERT(!slot->wreck.active, "stale kill cannot latch replacement");
+    slot->health.entity = 0x789u;
+    at_writer_on_kill(ws, 0x789u);
+    TEST_ASSERT(slot->wreck.active && !slot->wreck.valid, "dead before first draw");
+    at_writer_dispatch_512B80(ws, &w.mesh, (void *)(rs->world+0x318), &w.graph,
+                              (uintptr_t)g_fake_engine + AT_RVA_CALLER_NORMAL, &rec);
+    TEST_ASSERT(!slot->wreck.valid, "uninitialized root cannot seed wreck");
+    TEST_ASSERT(at_pack(&world, &w.graph.cur[0]) == AT_OK, "initialize late wreck root");
+    w.graph.cur[0].v[11] = 2.0f;
+    at_writer_dispatch_512B80(ws, &w.mesh, (void *)(rs->world+0x318), &w.graph,
+                              (uintptr_t)g_fake_engine + AT_RVA_CALLER_NORMAL, &rec);
+    TEST_ASSERT(rec.replaced == 6 && slot->wreck.valid && slot->wreck.root.v[11] == 2,
+                "first dead draw captures bind pose once");
+    w.graph.cur[0].v[11] += 90;
+    at_writer_dispatch_512B80(ws, &w.mesh, (void *)(rs->world+0x318), &w.graph,
+                              (uintptr_t)g_fake_engine + AT_RVA_CALLER_NORMAL, &rec);
+    TEST_ASSERT(rec.replaced == 6 && slot->wreck.root.v[11] == 2 &&
+                g_last_leaf_snapshots[0][32].v[11] < 15, "late wreck ignores subsequent root launch");
+    printf("[PASS] wreck draw 121 frames peak_pairwise_error_m=%.8f\n", max_error);
+}
+
+static int sim_local_aim(uintptr_t world, uintptr_t unit, float target[3]) {
+    if (!world || unit != g_wpn_walker_ptrs[1]) return 0;
+    target[0] = 4.5f; target[1] = 32; target[2] = 1.2f;
+    return 1;
+}
+
 static void test_all_8_child_weapon_mounts_and_buried_mesh_suppression(
     at_writer_state *ws,
     sim_unit_mgr *um,
@@ -2484,6 +2674,8 @@ static void test_all_8_child_weapon_mounts_and_buried_mesh_suppression(
         m[2] = r->v[8]; m[6] = r->v[9]; m[10] = r->v[10]; m[14] = r->v[11];
         m[15] = 1.0f;
     }
+
+    test_terrain(ws, rest_s2c);
 
     /* 1. Verify all 8 child weapon Unit resource IDs lift from Z=2.40-3.25m to exact AT-ST chin/cheek barrels! */
     struct {
@@ -2537,6 +2729,66 @@ static void test_all_8_child_weapon_mounts_and_buried_mesh_suppression(
                     fabs(muz_wy - cases[i].exp_world[1]) < 2e-3 &&
                     fabs(muz_wz - cases[i].exp_world[2]) < 2e-3,
                     "lifted weapon muzzle aligns with 2.28x AT-ST chin/cheek cannon tip (< 2 mm)");
+
+        /* Exercise the final camera ray after pullback (+1.15 shoulder,
+         * -12.5 pullback, 12.4 high) and recompute each muzzle independently. */
+        double peak_miss = 0;
+        for (int range = 15; range <= 120; ++range) {
+            for (int pan = -1; pan <= 1; ++pan) {
+                const double yaw = 0.28 * pan, pitch = -0.09599310886 + 0.12 * pan;
+                const float target[3] = {
+                    (float)(1.15 + (range + 12.5) * sin(yaw) * cos(pitch)),
+                    (float)(-12.5 + (range + 12.5) * cos(yaw) * cos(pitch)),
+                    (float)(12.4 + (range + 12.5) * sin(pitch))
+                };
+                float pose[16];
+                memcpy(pose, lifted, sizeof(pose));
+                TEST_ASSERT(at_converge_weapon(pin, p, target, pose), "solve weapon bore");
+                double muzzle[3], dir[3], delta[3], dot = 0;
+                for (int axis = 0; axis < 3; ++axis) {
+                    muzzle[axis] = p[12+axis];
+                    dir[axis] = 0;
+                    for (int k = 0; k < 3; ++k) {
+                        double q = pose[9+k];
+                        for (int v = 0; v < 3; ++v) q += pose[3*v+k]*ml[v];
+                        muzzle[axis] += p[4*k+axis]*q;
+                        dir[axis] += (double)p[4*k+axis]*pose[3+k];
+                    }
+                    delta[axis] = target[axis] - muzzle[axis];
+                    dot += dir[axis]*delta[axis];
+                }
+                TEST_ASSERT(dist3_host(muzzle, cases[i].exp_world) < .002, "aim keeps cab muzzle pinned");
+                TEST_ASSERT(dot > 0, "target in front of barrel");
+                double impact[3];
+                for (int k = 0; k < 3; ++k) {
+                    impact[k] = muzzle[k] + dot*dir[k] - target[k];
+                    TEST_ASSERT(isfinite(impact[k]), "finite convergence");
+                }
+                const double origin[3] = {0};
+                peak_miss = fmax(peak_miss, dist3_host(impact, origin));
+                double det = pose[0]*(pose[4]*pose[8]-pose[5]*pose[7]) -
+                             pose[1]*(pose[3]*pose[8]-pose[5]*pose[6]) +
+                             pose[2]*(pose[3]*pose[7]-pose[4]*pose[6]);
+                TEST_ASSERT(fabs(det-1) < 1e-6, "convergence basis determinant +1");
+            }
+        }
+        TEST_ASSERT(peak_miss < .0001, "bore to center-ray miss under 0.1 mm through 120 m");
+        printf("[AIM] mount=%u rays=318 peak_miss_m=%.8f\n", i, peak_miss);
+        float padded[16], canonical_pose[16], padded_pose[16], front[3] = {1.5f, 32.0f, 1.0f};
+        memcpy(padded, p, sizeof(padded));
+        padded[3] = .01f; padded[7] = -1.0f; padded[11] = 42.0f; padded[15] = 0;
+        memcpy(canonical_pose, lifted, sizeof(lifted));
+        memcpy(padded_pose, lifted, sizeof(lifted));
+        TEST_ASSERT(at_converge_weapon(pin, p, front, canonical_pose) &&
+                    at_converge_weapon(pin, padded, front, padded_pose) &&
+                    !memcmp(canonical_pose, padded_pose, sizeof(padded_pose)),
+                    "parent padding does not affect aim");
+        float invalid_pose[16], bad_target[3] = {0, NAN, 0};
+        memcpy(invalid_pose, lifted, sizeof(invalid_pose));
+        TEST_ASSERT(!at_converge_weapon(pin, p, bad_target, invalid_pose), "invalid aim rejected");
+        bad_target[1] = -15;
+        TEST_ASSERT(!at_converge_weapon(pin, p, bad_target, invalid_pose), "backwards aim rejected");
+        TEST_ASSERT(!memcmp(invalid_pose, lifted, sizeof(lifted)), "invalid aim leaves lift untouched");
 
         if (i == 0u) {
             /* Patriot Gatling 14 muzzles span local Z in [+0.1511, +0.4447] -> horizontal X spread [-0.1468, +0.1468] */
@@ -2637,6 +2889,34 @@ static void test_all_8_child_weapon_mounts_and_buried_mesh_suppression(
                     "zero cumulative drift across dual-phase WriterTick + HookCameraStep weapon stepping");
     }
 
+    float initial[8][16], converged[16];
+    for (int i = 0; i < 8; ++i) memcpy(initial[i], wpns[i].local_poses[0], 64);
+    terrain_reads = 0;
+    terrain_z = -.15f;
+    ws->pilot.ground_query = sim_ground_query;
+    w_u64(walker_sg[3].scene_graph, 0x18u, (uintptr_t)&walker_sg[0]);
+    at_writer_step_pilots(ws, (uintptr_t)rs->world);
+    TEST_ASSERT(terrain_reads == 18 && ws->pilot.grounded_feet == 6,
+                "three grounded walkers, transport-linked walker remains airborne");
+    TEST_ASSERT(ws->reg.slots[0].leg_history.floor[0][0].weight == 1 &&
+                ws->reg.slots[3].leg_history.floor[0][0].weight == 0, "contact cache stays per-walker");
+    w_u64(walker_sg[3].scene_graph, 0x18u, 0);
+    ws->pilot.ground_query = NULL;
+    ws->pilot.camera_aim = sim_local_aim;
+    at_writer_step_pilots(ws, (uintptr_t)rs->world);
+    memcpy(converged, wpns[2].local_poses[0], 64);
+    at_writer_step_pilots(ws, (uintptr_t)rs->world);
+    TEST_ASSERT(!memcmp(converged, wpns[2].local_poses[0], 64), "aim is absolute across tick and step");
+    TEST_ASSERT(ws->pilot.converged_frames == 4, "both local barrels only");
+    for (int i = 0; i < 8; ++i) {
+        TEST_ASSERT((memcmp(initial[i], wpns[i].local_poses[0], 64) != 0) == (i == 2 || i == 3),
+                    "three other co-op walkers keep native aim");
+    }
+    ws->pilot.camera_aim = NULL;
+    at_writer_step_pilots(ws, (uintptr_t)rs->world);
+    for (int i = 0; i < 8; ++i)
+        TEST_ASSERT(!memcmp(initial[i], wpns[i].local_poses[0], 64), "restore on camera bypass");
+
     TEST_ASSERT(fabsf(first_frame_z[0] - static_expected[11]) < 1e-5f, "nonzero mount rest offset removed");
     memcpy(wpns[0].local_poses[0], base_id, sizeof(base_id));
     wpns[0].local_poses[0][11] = 0.40f;
@@ -2722,6 +3002,64 @@ static void test_all_8_child_weapon_mounts_and_buried_mesh_suppression(
     at_writer_step_pilots(ws, (uintptr_t)rs->world);
     TEST_ASSERT(ws->pilot.active_mount_count == 6u, "live mounts rediscovered after switch");
 
+    /* Bind to generation-qualified health descriptors. Move one descriptor
+     * between rows, then exercise independent HP, life-state and kill paths. */
+    HfHealthManager hm = {0};
+    unsigned char records[40][0x1B8] = {{0}};
+    uint32_t descriptors[4][6] = {{0}};
+    uintptr_t table[40] = {0};
+    hm.count = 40;
+    hm.descriptors = table;
+    hm.records = records;
+    for (unsigned wi = 0; wi < 4; ++wi) {
+        uint32_t ref = wi | ((wi+1u) << 22);
+        w_u32(walker_pad[wi], 8, ref);
+        descriptors[wi][2] = 0x300u + wi;
+        descriptors[wi][3] = ref;
+        table[wi] = (uintptr_t)descriptors[wi];
+        w_u32(records[wi], 0x14, 100);
+    }
+    at_health_ref first_health = {0};
+    w_u32(records[1], 0x14, 0);
+    for (int i = 0; i < 4; ++i)
+        TEST_ASSERT(!at_health_dead((uintptr_t)&hm, descriptors[1][3], &first_health, ws->read_fn, ws->read_user),
+                    "a zero-filled spawn record does not latch");
+    TEST_ASSERT(first_health.entity == descriptors[1][2] && !first_health.seen_alive, "bound, pending first HP sample");
+    w_u32(records[1], 0x19C, 2);
+    TEST_ASSERT(at_health_dead((uintptr_t)&hm, descriptors[1][3], &first_health, ws->read_fn, ws->read_user),
+                "late join accepts a dead life state");
+    w_u32(records[1], 0x19C, 0);
+    w_u32(records[1], 0x14, 100);
+    test_health_manager_ptr = (uintptr_t)&hm;
+    ws->pilot.health_manager = sim_health_manager;
+    for (int step = 0; step < 4; ++step) at_writer_step_pilots(ws, (uintptr_t)rs->world);
+    TEST_ASSERT(ws->reg.slots[2].health.entity == 0x302 && ws->pilot.active_mount_count == 6,
+                "late bounded health lookup leaves live weapons mounted");
+    /* Old row no longer names the same generation. */
+    table[39] = table[2];
+    table[2] = (uintptr_t)descriptors[0];
+    w_u32(records[2], 0x14, 0);
+    w_u32(records[39], 0x14, 100);
+    at_writer_step_pilots(ws, (uintptr_t)rs->world);
+    TEST_ASSERT(!ws->reg.slots[2].wreck.active, "stale record ignored");
+    w_u32(records[39], 0x14, 0);
+    for (int step = 0; step < 4; ++step) at_writer_step_pilots(ws, (uintptr_t)rs->world);
+    TEST_ASSERT(ws->reg.slots[2].wreck.active && ws->pilot.active_mount_count == 4 &&
+                ws->fast.pilot_mesh_count == 2, "zero HP retires both arms and only their hide masks");
+    w_u32(records[39], 0x14, 100);
+    w_u32(records[1], 0x19C, 2);
+    at_writer_step_pilots(ws, (uintptr_t)rs->world);
+    TEST_ASSERT(ws->reg.slots[1].wreck.active && ws->reg.slots[2].wreck.active &&
+                ws->pilot.active_mount_count == 2, "death state latches independently of HP");
+    at_writer_on_kill(ws, 0x303);
+    TEST_ASSERT(ws->fast.pilot_mesh_count == 0, "kill immediately revokes published weapon masks");
+    g_pilot_set_pose_calls = g_pilot_update_calls = 0;
+    at_writer_step_pilots(ws, (uintptr_t)rs->world);
+    TEST_ASSERT(ws->pilot.active_mount_count == 0 && !g_pilot_set_pose_calls && !g_pilot_update_calls,
+                "no child writes on linked wrecks");
+    ws->pilot.health_manager = NULL;
+    test_health_manager_ptr = 0;
+
     /* 4. Mission-exit 4 -> 5 teardown disarm: retire remaining units in UnitManager & call at_writer_disarm_mounts ->
      *    clears all weapon/pilot slots & hide meshes with ZERO engine setter calls! */
     g_pilot_set_pose_calls = 0u;
@@ -2778,6 +3116,7 @@ int main(void) {
     test_mounted_pilot_cab_lift_and_lower_body_hide(ws, um, g_render_sys);
     test_digitigrade_leg_ik_hinge_lock_and_planted_stance(ws);
     test_all_8_child_weapon_mounts_and_buried_mesh_suppression(ws, um, g_render_sys);
+    test_wreck_draw(ws, um, g_render_sys);
 
     printf("ALL C TESTS PASSED (%ld checks, 0 failures)\n", assertion_count);
     free(ws);

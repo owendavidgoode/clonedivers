@@ -130,6 +130,7 @@ int at_writer_init(
     at_safe_read_fn read_fn,
     void *read_user);
 
+void at_writer_on_kill(at_writer_state *s, uint32_t victim);
 void at_writer_shutdown(at_writer_state *s);
 
 /** Configure optional peer leaf-writer module lookup and populate peer_leaf_base/size if loaded. */

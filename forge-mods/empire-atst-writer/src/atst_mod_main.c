@@ -1,4 +1,4 @@
-/* SDK-16 entry point for clonedivers.empire-atst-writer (build 25480438 pinned). */
+/* SDK-20 build, SDK-16+ entry point for clonedivers.empire-atst-writer (build 25480438 pinned). */
 #define WIN32_LEAN_AND_MEAN
 #include "hellforge_mod.h"
 #include "atst_code_pins.h"
@@ -24,6 +24,15 @@ static uintptr_t sdk_peer_module_lookup(const char *module_name, size_t *out_siz
     const HfApi *api = (const HfApi *)user;
     if (!api || !api->module_base || !module_name) return 0u;
     return api->module_base(module_name, out_size);
+}
+
+/* The camera peer is optional and can unload between missions. Only called
+ * on the camera thread, including a same-thread WriterTick. */
+static int sdk_camera_aim(uintptr_t world, uintptr_t walker, float target[3]) {
+    HMODULE camera = GetModuleHandleA("empire_camera_pullback.dll");
+    if (!camera) return 0;
+    at_camera_aim_fn query = (at_camera_aim_fn)(uintptr_t)GetProcAddress(camera, "hellforge_ecp_atst_aim");
+    return query && query(world, walker, target);
 }
 
 static uint32_t Hook512B80(void *mesh, void *pool, void *graph) {
@@ -104,6 +113,32 @@ static void OnSpawn(HfMod *mod, const HfEventInfo *event, void *user) {
     const HfSpawnEvent *spawn = (const HfSpawnEvent *)event;
     if (spawn && at_is_supported_atst_unit_id(spawn->resource))
         InterlockedExchange(&g_burst_frames, 90);
+}
+
+/* Same build-pinned damage_los_query as the camera. Recheck the live
+ * physics slot when sampling, and leave the stance alone if unavailable. */
+static uintptr_t g_game_base;
+static at_ground_ray_fn sdk_ground_query(void) {
+    uintptr_t physics, slot;
+    uint32_t query;
+    if (!g_game_base ||
+        g_hf->read(g_game_base + 0x3326328u, &physics, sizeof(physics)) || physics < 0x10000u ||
+        g_hf->read(physics + 0x68u, &slot, sizeof(slot)) || slot != g_writer.engine_base + AT_RVA_RAYCAST ||
+        g_hf->read(g_writer.engine_base + 0x27B9440u + 20u*4u+12u, &query, sizeof(query)) ||
+        query != 0x2315515Du) return NULL;
+    return (at_ground_ray_fn)slot;
+}
+
+static uintptr_t sdk_health_manager(void) {
+    return g_hf->size >= offsetof(HfApi, global) + sizeof(g_hf->global) && g_hf->global
+        ? (uintptr_t)hf_global_HealthManager(g_mod) : 0;
+}
+
+static void OnKill(HfMod *mod, const HfEventInfo *event, void *user) {
+    (void)mod;
+    (void)user;
+    const HfKillEvent *kill = (const HfKillEvent *)event;
+    if (kill) at_writer_on_kill(&g_writer, kill->victim);
 }
 
 static void OnStateChange(HfMod *mod, const HfEventInfo *event, void *user) {
@@ -203,11 +238,14 @@ static void WriterTick(HfMod *mod, float dt, void *user) {
         g_tick_us_sum = 0u;
         g_tick_us_max = 0u;
         g_tick_count = 0u;
-        g_hf->log(mod, "ATST_WRITER health row=%u walkers=%u subs=%u pilot_lifts=%u weapon_lifts=%u pilot_hides=%u leaf_fail=%u math_fail=%u chain_fail=%u env_fail=%u scav=%u ret=%u tick_us_avg=%llu tick_us_max=%llu tick_tid=%u camera_tid=%u",
+        g_hf->log(mod, "ATST_WRITER health row=%u walkers=%u subs=%u pilot_lifts=%u weapon_lifts=%u converged=%u wrecks=%u grounded_feet=%u pilot_hides=%u leaf_fail=%u math_fail=%u chain_fail=%u env_fail=%u scav=%u ret=%u tick_us_avg=%llu tick_us_max=%llu tick_tid=%u camera_tid=%u",
                   g_health_row, __atomic_load_n(&g_writer.fast.count, __ATOMIC_ACQUIRE),
                   g_writer.substitutions,
                   __atomic_load_n(&g_writer.pilot.lifted_frames, __ATOMIC_RELAXED),
                   __atomic_load_n(&g_writer.pilot.weapon_lifted_frames, __ATOMIC_RELAXED),
+                  __atomic_load_n(&g_writer.pilot.converged_frames, __ATOMIC_RELAXED),
+                  __atomic_load_n(&g_writer.pilot.wrecks, __ATOMIC_RELAXED),
+                  __atomic_load_n(&g_writer.pilot.grounded_feet, __ATOMIC_RELAXED),
                   __atomic_load_n(&g_writer.pilot.hidden_leaf_calls, __ATOMIC_RELAXED),
                   g_writer.leaf_failures, g_writer.math_failures,
                   g_writer.chain_failures, g_writer.env_failures,
@@ -281,6 +319,10 @@ static void OnGameLoaded(HfMod *mod, HfEvent event, void *user) {
     g_writer.pilot.set_local_pose = (at_set_local_pose_fn)(engine + AT_RVA_SET_LOCAL_POSE);
     g_writer.pilot.update_unit = (at_update_unit_fn)(engine + AT_RVA_UPDATE_UNIT);
     g_writer.pilot.main_world = (at_main_world_fn)(engine + AT_RVA_MAIN_WORLD);
+    g_game_base = hf->module_base("game.dll", NULL);
+    g_writer.pilot.ground_query = sdk_ground_query;
+    g_writer.pilot.health_manager = sdk_health_manager;
+    g_writer.pilot.camera_aim = sdk_camera_aim;
     g_writer.pilot.lookup_unit = (at_lookup_unit_fn)(engine + AT_RVA_LOOKUP_UNIT);
 
     if (hf->hook_ex(mod, engine + AT_RVA_CAMERA_STEP, (void *)HookCameraStep, (void **)&g_writer.step_next, AT_HOOK_PILOT_PRIORITY) == 0 &&
@@ -301,6 +343,7 @@ static void OnGameLoaded(HfMod *mod, HfEvent event, void *user) {
     int spawn_sub = 0;
     if (hf->size >= offsetof(HfApi, subscribe) + sizeof(hf->subscribe) && hf->subscribe != NULL) {
         spawn_sub = hf->subscribe(mod, HF_ON_SPAWN, OnSpawn, NULL, 0) ? 1 : 0;
+        (void)hf->subscribe(mod, HF_ON_KILL, OnKill, NULL, 100);
         (void)hf->subscribe(mod, HF_ON_STATE, OnStateChange, NULL, 100);
         (void)hf->subscribe(mod, HF_ON_MISSION_END, OnMissionEnd, NULL, 100);
     }
@@ -315,7 +358,7 @@ static void OnGameLoaded(HfMod *mod, HfEvent event, void *user) {
     size_t init_peer_size = (size_t)InterlockedCompareExchangePointer(
         (PVOID *)&g_writer.peer_leaf_size, NULL, NULL);
     InterlockedExchange(&g_writer.ready, 1);
-    hf->log(mod, "ATST_WRITER ready version=0.2.12 build=%s s2c_nodes=%u max_walkers=%u spawn_sub=%d step_rva=0x%X units=79E4B3D2DA5E45E3,C2D449ECF7FACAB1,7B2326F6FD9C8069,35DBF54F016F3624 engine=0x%llX peer_leaf=0x%llX peer_size=0x%llX hook_priority=%d",
+    hf->log(mod, "ATST_WRITER ready version=0.2.13 build=%s s2c_nodes=%u max_walkers=%u spawn_sub=%d step_rva=0x%X units=79E4B3D2DA5E45E3,C2D449ECF7FACAB1,7B2326F6FD9C8069,35DBF54F016F3624 engine=0x%llX peer_leaf=0x%llX peer_size=0x%llX hook_priority=%d",
             AT_EXPECTED_BUILD, AT_S2C_NODES, AT_MAX_WALKERS, spawn_sub, g_writer.step_hooked_rva,
             (unsigned long long)engine,
             (unsigned long long)init_peer_base,

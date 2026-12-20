@@ -68,6 +68,13 @@ typedef struct {
 } at_resolved_graph;
 
 typedef struct {
+    uint32_t entity, index_plus_one, cursor, seen_alive;
+} at_health_ref;
+
+int at_health_dead(uintptr_t manager, uint32_t unit_ref, at_health_ref *cache,
+                   at_safe_read_fn read_fn, void *user);
+
+typedef struct {
     uint8_t occupied;
     uint8_t meshes_resolved;
     uint8_t mesh_count;
@@ -81,7 +88,10 @@ typedef struct {
     uint32_t graph_handle;
     uintptr_t normal_graph;
     uintptr_t meshes[AT_MESH_DESC_COUNT];
+    uint64_t floor_ms;
     at_leg_history leg_history;
+    at_health_ref health;
+    at_wreck wreck;
 } at_walker_slot;
 
 typedef struct {

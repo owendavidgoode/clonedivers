@@ -1,8 +1,11 @@
-# Star Wars Localization Bridge 0.2.23
+# Star Wars Localization Bridge 0.2.24
 
 Per-player runtime localization bridge `clonedivers.starwars-localization` (`gameplay: false`,
-`coop: per-player`, SDK 16-20, build `25480438`) for Clonedivers, Commandos and EmpireDivers.
+`coop: per-player`, SDK 20, build `25480438`) for Clonedivers, Commandos and EmpireDivers.
 It installs no hooks in Regular Helldivers 2.
+
+Empire uses AT-ST for the HUD, call-in and interaction titles of all four combat walkers.
+Their equipment descriptions identify the EXO variants. Republic walker names are unchanged.
 
 ## What it does
 
@@ -46,8 +49,9 @@ It installs no hooks in Regular Helldivers 2.
 builds the DLL with strict warnings, runs `tests/starwars_localization_test.c` and writes
 `dist/starwars-localization-<version>.zip`.
 
-Optional read-only inputs for the test: `SW_LOC_CLONES_TEXT` (a Clones `TEXT` patch),
-`SW_LOC_CLONES_EXPORT`, `SW_LOC_CLONES_OLD_EXPORT` and `SW_LOC_EMPIRE_EXPORT` (full launcher
-exports). The tests read them without installing anything.
+The suite accepts `SW_LOC_CLONES_TEXT` and `SW_LOC_EMPIRE_TEXT` for TEXT archives and
+`SW_LOC_CLONES_EXPORT`, `SW_LOC_CLONES_OLD_EXPORT` and `SW_LOC_EMPIRE_EXPORT` for full
+launcher exports. Set `SW_LOC_NATIVE_DEPARTURE=1` for the r50 native pilot departure route.
+The tests read these inputs without installing anything.
 
 In-game subtitle and UI acceptance is separate from the offline tests.
