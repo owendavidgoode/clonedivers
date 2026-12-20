@@ -3499,6 +3499,7 @@ static struct {
     double sampled;
     uint32_t epoch;
     int native, nearby, tier, active[3], unlocated, qualified;
+    unsigned facilities;
     double next_offer, next_log;
     struct { uint32_t eid; double seen; } drops[4];
     unsigned next_drop;
@@ -3561,6 +3562,7 @@ static void D12SampleFront(uintptr_t gbase, int native, const float (*players)[3
     int ok = tier == 12 ? ChaosReadD12Observation(&view) : ChaosBuildPopulationObservation(&view);
     if (!ChaosStreamCurrent(epoch)) return;
     int active[3] = {0}, nearby = 0, unlocated = 0;
+    unsigned facilities = 0;
     ok = ok && view.context_generation && view.context_health && !view.hash_budget_exhausted;
     for (uint32_t i = 0; i < g_em_snap.em_cap; ++i) {
         const uint8_t *row = g_em_snap.raw + (size_t)i * UK_EM_DESCRIPTOR_STRIDE;
@@ -3570,6 +3572,8 @@ static void D12SampleFront(uintptr_t gbase, int native, const float (*players)[3
         memcpy(&eid, row + 8, 4);
         if (!eid || eid == UINT32_MAX || eid == g_em_snap.invalid_entity) continue;
         if (resource == CHAOS_EXTRACTION_PELICAN) g_extraction = 1;
+        if (ChaosIsBotFabricatorResource(resource)) facilities |= 1u << CHAOS_BOTS;
+        if (ChaosIsSquidOutpostResource(resource)) facilities |= 1u << CHAOS_SQUIDS;
         const ChaosPopulationHealthHistory *h = &g_population_health_history[i];
         if (!ok || !h->live || h->killed || h->entity != eid || h->resource != resource ||
             ChaosIsProvenNonWalkingResource(resource) || ChaosIsSeafSoldierResource(resource)) continue;
@@ -3595,6 +3599,7 @@ static void D12SampleFront(uintptr_t gbase, int native, const float (*players)[3
     g_front.qualified = ok;
     g_front.sampled = clock_state.age;
     g_front.unlocated = unlocated;
+    g_front.facilities = facilities;
     memcpy(g_front.active, active, sizeof active);
 }
 
@@ -3647,13 +3652,19 @@ static int ChaosFrontCommittedSlots(int owned, uint32_t* out)
     return 1;
 }
 
+static int ChaosFrontCurrent(int tier)
+{
+    return g_front.qualified && g_front.epoch && g_front.epoch == g_mission_epoch &&
+           g_front.native == g_native_faction && g_front.tier == tier &&
+           tier == g_last_mission_live_diff && g_em_snap.valid && clock_state.age >= 60 &&
+           clock_state.age >= g_front.sampled && clock_state.age - g_front.sampled <= 1.25 &&
+           ChaosFrontEnabled(tier);
+}
+
 static int ChaosFrontRoom(const int deferred[3], int owned, uint32_t delivery_overhead)
 {
     uint32_t committed = 0u;
-    if (!g_front.qualified || g_front.epoch != g_mission_epoch || g_front.native != g_native_faction ||
-        g_front.tier != g_last_mission_live_diff || !g_em_snap.valid ||
-        clock_state.age < g_front.sampled || clock_state.age - g_front.sampled > 1.25 ||
-        !ChaosFrontEnabled(g_front.tier) || !ChaosFrontCommittedSlots(owned, &committed)) return 0;
+    if (!ChaosFrontCurrent(g_front.tier) || !ChaosFrontCommittedSlots(owned, &committed)) return 0;
     return ChaosCombatRoomFor(g_front.tier, clock_state.age, g_em_snap.free_slots,
                               g_front.active[0] + g_front.active[1] + g_front.active[2] + g_front.unlocated,
                               deferred, delivery_overhead, committed);
@@ -3684,6 +3695,12 @@ static int D12EffectiveRatioRoomWithLoad(int native, const int known[3], const i
             uint32_t overhead = g_floor_dispatch > 0 ? (uint32_t)g_floor_dispatch : 0u;
             int local = ChaosFrontRoom(deferred, 1, overhead);
             if (local > room) room = local;
+            /* Recheck new relief against all possible actors, including
+             * off-screen ones. A stamped drain is not another offer. */
+            if (g_floor_dispatch && faction != native) {
+                room = ChaosForeignRoom(possible[faction], deferred[faction], room);
+                room = ChaosCombatLaneRoom(12, native, faction, g_front.active, deferred, room);
+            }
         }
         return room;
     }
@@ -3696,12 +3713,8 @@ static int D12EffectiveRatioRoom(int native, const int known[3], const int possi
 /* Surge, timer and virtual promotions use one physical decision. During
  * the opening the first choice is native. Supplemental waves can use the
  * remaining room between primary launches while a carrier is in flight. */
-static int D12ChooseOpening(int native, const int known[3], const int possible[3],
-                            const int deferred[3], unsigned ready)
+static int D12OpeningChoice(int native, const int room[3], int last)
 {
-    int room[3]={0};
-    for (int f=0;f<3;++f)
-        if (ready&(1u<<f)) room[f]=D12EffectiveRatioRoom(native,known,possible,deferred,f);
     double since=clock_state.age-g_last_faction_diegetic_age[native];
     /* Even when a native door is out of reach, make a bounded attempt
      * at an independent support lane once every 12s if the squad is
@@ -3710,8 +3723,17 @@ static int D12ChooseOpening(int native, const int known[3], const int possible[3
         (since>=6.0 && (unsigned)clock_state.age%12u>=2u))) return native;
     int a=(native+1)%3, b=(native+2)%3;
     if (room[a] || room[b]) return room[a]>room[b] ||
-        (room[a]==room[b] && g_last_foreign_faction!=a) ? a : b;
+        (room[a]==room[b] && last!=a) ? a : b;
     return room[native] ? native : -1;
+}
+
+static int D12ChooseOpening(int native, const int known[3], const int possible[3],
+                            const int deferred[3], unsigned ready)
+{
+    int room[3]={0};
+    for (int f=0;f<3;++f)
+        if (ready&(1u<<f)) room[f]=D12EffectiveRatioRoom(native,known,possible,deferred,f);
+    return D12OpeningChoice(native,room,g_last_foreign_faction);
 }
 
 static int D12CanReserve(int faction){return CdAliasCanReserveD12(&g_owned_alias,faction,(unsigned)(config.total_cap<560?config.total_cap:560),(unsigned)(config.faction_cap<420?config.faction_cap:420));}
@@ -4813,6 +4835,8 @@ static int ChaosPeekD12FactionRoomEx(uintptr_t gbase, uintptr_t director, int fa
         int load = 0;
         int room = D12EffectiveRatioRoomWithLoad(g_native_faction, observation.known_live,
                                                  observation.possible, deferred, faction, &load, g_floor_dispatch);
+        if (faction == CHAOS_BUGS && faction != g_native_faction && ChaosFrontCurrent(12))
+            room = ChaosCombatLaneRoom(12, g_native_faction, faction, g_front.active, deferred, room);
         if (director) {
             int groom = D12OwnedGlobalRoom(gbase, director, faction);
             if (dry_breach && faction == CHAOS_BUGS && requested >= CHAOS_DIEGETIC_MIN_BREACH_BATCH &&
@@ -4828,6 +4852,8 @@ static int ChaosPeekD12FactionRoomEx(uintptr_t gbase, uintptr_t director, int fa
         int raw[3], deferred[3];
         if (!D12HostRatioView(raw, deferred)) return 0;
         int room = D12EffectiveRatioRoom(g_native_faction, raw, raw, deferred, faction);
+        if (faction == CHAOS_BUGS && faction != g_native_faction && ChaosFrontCurrent(12))
+            room = ChaosCombatLaneRoom(12, g_native_faction, faction, g_front.active, deferred, room);
         if (room <= 0) return 0;
         return requested < room ? requested : room;
     }
@@ -5099,6 +5125,28 @@ static int ChaosDrawGroup(int diff)
 static int ChaosHullLimit(int owned, int native)
 {
     return owned && native == CHAOS_BUGS && ChaosLauncherWar() ? 1 : 2;
+}
+
+static int ChaosCarrierStagger(int faction)
+{
+    return ChaosCarrierWaiting(clock_state.age, g_last_faction_transport_age[faction],
+                               g_last_chaos_transport_age);
+}
+
+/* A marching carrier-only regiment can wait without probing the same
+ * closed lane every frame. Preserve potential door and escort routes.
+ * Neither this hint nor the front sample can authorize a launch. */
+static int ChaosDeferCarrierProbe(uintptr_t gbase, int faction)
+{
+    if ((unsigned)faction >= CHAOS_BUGS || (faction == CHAOS_BOTS && g_native_faction == CHAOS_BOTS) ||
+        !ChaosCarrierStagger(faction) || !ChaosFrontCurrent(12) ||
+        (g_front.facilities & (1u << faction)) || !D12OwnedScope(gbase)) return 0;
+    for (unsigned i = 0; i < CHAOS_MAX_DROP_ZONES; ++i) {
+        const ChaosActiveDropZone *dz = &g_drop_zones[i];
+        if (dz->id && dz->ship_bound && !dz->cancelled && dz->faction == faction &&
+            clock_state.age + 0.35 < dz->touchdown_age) return 0;
+    }
+    return 1;
 }
 
 static int ChaosMountedLimit(int ships, int escorts)
@@ -5599,6 +5647,8 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
     }
 
     /* ---- Factions 0 & 1: BOTS & SQUIDS -> Dropships/Warp Ships + Touchdown Escort + Outpost ---- */
+    const int pace_carrier = owned_scope && cw_d12 && ChaosFrontCurrent(12);
+    if (pace_carrier && !native_variety && ChaosDeferCarrierProbe(gbase, faction)) return 0;
     const uint32_t automatic_epoch = cw_d12 && d12_scope && !native_variety &&
                                      !explicit_rows && !is_wave_timer && allow_anchor_adjust &&
                                      !in_anchor && !in_target && living_players == 1 && director
@@ -5639,7 +5689,7 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
         }
     }
 
-    int cd_ready = 1;
+    int cd_ready = !pace_carrier || !ChaosCarrierStagger(faction);
     if (cw_d12 && isfinite(clock_state.age)) {
         if (g_last_faction_transport_age[faction] > -100.0 &&
             clock_state.age >= g_last_faction_transport_age[faction] &&
@@ -5878,7 +5928,9 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
             int lim = fac_rem < glob_rem ? fac_rem : glob_rem;
             if (max_ships > lim) max_ships = lim;
         }
-        if (max_ships <= 0) max_ships = 1;
+        /* Keep the full preflight charge. Cap this launch only after
+         * checking room, placement and mount eligibility. */
+        if (pace_carrier || max_ships <= 0) max_ships = 1;
 
         /* Only mounted seats consume transport reservations. No spare infantry
          * materialize on the ground when the second hull is unavailable. */
@@ -8570,6 +8622,7 @@ static void ServiceVirtualBattalions(uintptr_t gbase, int native, int diff,
             int res_total = g_tracker.reserved[0] + g_tracker.reserved[1] + g_tracker.reserved[2];
             uint32_t res_walk = (res_total > 0) ? (uint32_t)res_total : 0u;
             if (config.enabled && !in_grace && fac_ready &&
+                !ChaosDeferCarrierProbe(gbase, b->faction) &&
                 ChoosePhysicalTheaterPopulationFaction(gbase, eff_native, diff, 20) == (int)b->faction &&
                 march_epoch == g_mission_epoch &&
                 g_tracker.mission_spawned + (int)g_spawn_queue.count + 24 <= config.mission_budget &&
@@ -10526,7 +10579,13 @@ static int ServiceCombatFloor(uintptr_t gbase, uintptr_t director, int native, i
         }
     }
     if (!ChaosStreamCurrent(epoch)) return 0;
-    if (offer >= CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH) {
+    /* A fresh top-up waits for a whole breach-sized deficit. Preserve
+     * the exact room for drains and for the normal dry-ship paths. */
+    if (offer > 0 && offer < CHAOS_DIEGETIC_MIN_BREACH_BATCH) {
+        g_front.next_offer = clock_state.age + CHAOS_COMBAT_RETRY_S;
+        return 0;
+    }
+    if (offer > 0) {
         ChaosEvidence ev = {0};
         ev.host = ev.mission = ev.players = ev.placement = ev.population_known = 1;
         ev.native_faction = native;
@@ -10540,14 +10599,15 @@ static int ServiceCombatFloor(uintptr_t gbase, uintptr_t director, int native, i
             if (f < 0) break;
             tried |= 1u << f;
             int minimum = f == CHAOS_BUGS ? CHAOS_DIEGETIC_MIN_BREACH_BATCH : CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH;
-            if (offer < minimum || ChaosWeight(&config, f, tech) <= 0 ||
+            int lane = ChaosCombatLaneRoom(tier, native, f, g_front.active, deferred, offer);
+            if (lane < minimum || ChaosWeight(&config, f, tech) <= 0 ||
                 (g_pending.active && f != CHAOS_BUGS) || (owned && !D12CanReserve(f))) continue;
             ev.closure = g_rosters_loaded[f];
             ev.resident = f == native || g_faction_resident[f];
             ev.peers = f == native || PeersReadyForFaction(gbase, f);
             if (ChaosRefuseSizedEx(&config, &ev, f, 1, minimum)) continue;
             ChaosConfig sized = config;
-            if (sized.squad_size > offer) sized.squad_size = offer;
+            if (sized.squad_size > lane) sized.squad_size = lane;
             int n = ChaosEffectiveSquadSize(&sized, &ev, f);
             uint32_t delivery_slots = (f == CHAOS_BUGS || n <= 6) ? 1u : 2u;
             int fac_room = ChaosFrontRoom(deferred, owned, delivery_slots);
@@ -10568,6 +10628,7 @@ static int ServiceCombatFloor(uintptr_t gbase, uintptr_t director, int native, i
             }
         }
     }
+    if (offer && !accepted) g_front.next_offer = clock_state.age + CHAOS_COMBAT_RETRY_S;
     if (accepted > 0 || clock_state.age >= g_front.next_log) {
         g_front.next_log = clock_state.age + 5.0;
         hf->log(self, "CHAOS_COMBAT_FLOOR: epoch=%u tier=%d radius_m=260 target=%d hostile=%d,%d,%d unlocated=%d deferred=%d,%d,%d em_free=%u walking_ai=%u offer=%d tried=%u faction=%d accepted=%d",
@@ -12555,6 +12616,15 @@ static void ChaosUpdate(HfMod* mod, float dt, void* user)
         eff_sq = CHAOS_D12_CW_NATIVE_REINFORCE_BATCH;
     }
     if (eff_sq <= 0) return;
+    if (scaled_wave && g_last_mission_live_diff == 11 && clock_state.age >= 60) {
+        D12SampleFront(gbase, native, living_pos, living_players);
+        if (!ChaosStreamCurrent(stream_epoch)) return;
+        if ((unsigned)chosen < CHAOS_FACTIONS && ChaosFrontCurrent(11) && g_front.active[chosen]) {
+            int incoming = (int)g_spawn_queue.count;
+            for (int i = 0; i < 3; ++i) incoming += g_tracker.reserved[i];
+            if (ChaosTierSurplus(11, g_front.active, ev.total_live, incoming, eff_sq)) return;
+        }
+    }
 
     float anchor[3], target[3];
     if (!FindSafeGroundAnchorEx(gbase, eff_sq, anchor, target)) {

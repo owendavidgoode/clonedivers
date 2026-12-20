@@ -1,7 +1,5 @@
-/* Star Wars Localization Bridge (0.2.0) — Stingray 0xF0000011 + TEXT (0x0d972bab10b40fd3)
- * multi-table US English archive parser, ForgeCredits-preserving diff table, and curated
- * v2.3 Clonedivers / EmpireDivers overrides (100% vanilla HD2 references, Overloaded Gonk Droid,
- * and EmpireDivers DS-1 Death Star).
+/* Star Wars Localization Bridge — Stingray 0xF0000011 + TEXT (0x0d972bab10b40fd3)
+ * US English archive parser, Forge Credits protection and per-mode overrides.
  * Pure C11 + Win32 FindFirstFileA. */
 #ifndef SW_LOC_TABLE_H
 #define SW_LOC_TABLE_H
@@ -475,7 +473,7 @@ static inline int SwLocIsProtectedAcrossBases(uint32_t id, const SwRawTextView* 
     return 0;
 }
 
-/* Deterministic O(N + M) sorted two-pointer merge of mode-specific curated v2.3 overrides onto an existing
+/* Deterministic O(N + M) sorted two-pointer merge of mode-specific curated overrides onto an existing
  * sorted SwLocTable (or empty SwLocTable when the Star Wars pack is already topmost).
  *  - Curated overrides win over pack entries on equal ID.
  *  - Protected Forge Credits & WARBOND LOCKED IDs across `protected_bases` are NEVER overridden.
@@ -807,7 +805,7 @@ static inline int SwLocTiedText(const SwPatchCandidate* list, int pos, const uin
 }
 
 /* Scans <data_dir>\9ba626afa44a3aa3.patch_*, restores multi-table diff if ForgeCredits clobbered pack US TEXTs,
- * and merges curated v2.3 Clones/Empire overrides in both clobbered and unclobbered Star Wars pack configurations. */
+ * and merges curated Clones/Empire overrides in both clobbered and unclobbered Star Wars pack configurations. */
 static inline int SwLocLoadFromDataDir(const char* data_dir, SwLocTable* out, SwLocLoadReport* report) {
     memset(out, 0, sizeof *out);
     memset(report, 0, sizeof *report);

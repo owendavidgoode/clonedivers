@@ -11,6 +11,32 @@ enum { LIMIT=2400, SHIPS=CHAOS_MAX_DROP_ZONES };
 typedef struct {
     int pack,d,native,urban,players,split,duration,seed,sparse;
 } Case;
+
+/* Only --monte-carlo supplies a profile. The historical controls and stdin
+ * adapter keep their own inputs. Rates below are fractions of opportunities. */
+typedef struct {
+    const char *name;
+    float doors, occlusion, drag, reject;
+    int patrol_limit, bursty;
+} Biome;
+static const Biome biomes[] = {
+    {"sparse_desert_mesa", 0, 0, 1, .02f, 12, 0},
+    {"dense_jungle", .30f, .35f, .88f, .05f, 0, 0},
+    {"urban", .45f, .24f, 1, .08f, 0, 0},
+    {"volcanic", .08f, 0, 1, .18f, 0, 1}
+};
+static const Biome *biome;
+enum { MC_CAP = UK_MAX_WALKING_AI_CAP - UK_DROPSHIP_WALKING_RESERVE };
+typedef struct {
+    int local[3], live[3], arrivals[3], histogram[MC_CAP+1];
+    int deficit_seconds, crossings, last_under, swing, prior;
+    int hull_attempts, hull_blocks, cooldowns, hulls, gap, last_hull[2];
+    int busy[2], global_busy, probe_holds, spaced, small_holds, surplus, dispatches;
+    int demands, full_demands, manifests, lost_hulls, window_peak, cargo_peak;
+    int bug_peak, relief_dominant, relief_dominant_units, post_guard, scarce;
+    int offers, refusals, small_offers, relief_bugs, dominant_adds, over70;
+    int terrain, rejected, los, obscured, facilities, available, peak_patrol, peak_em;
+} Metrics;
 typedef struct {
     int n, mounted, unload, lost, escort_done;
     unsigned id;
@@ -29,7 +55,7 @@ typedef struct {
     int live[3],owned[3],booked[3],mounted[3],dead[3],next[3],global_next;
     int peak_walk,peak_commit;
     int combat_delta[LIMIT+2][3], active[3], native_delta[LIMIT+2];
-    int active_sum, relief, retry, deficit, nearby;
+    int active_sum, relief, retry, deficit, nearby, facility;
     ChaosSpawnJob doors[128];
     int door_count;
     int expiry[LIMIT+24][4], gaps[3], longest[3], over90[3], over120[3];
@@ -40,10 +66,12 @@ typedef struct {
     Viewer viewers[4];
     Flight flights[SHIPS];
     Pulse pulses[CHAOS_MAX_BUG_BREACHES];
+    Metrics stats;
     HfDifficultySettings row;
 } World;
 static World w;
 static int benchmark, without_floor;
+static unsigned cap_violations;
 static uintptr_t game;
 static int least(int x,int y){return x<y?x:y;}
 static int sum(const int* a){return a[0]+a[1]+a[2];}
@@ -63,10 +91,14 @@ static int closest(const float* pos){
     for(int i=1;i<w.c.players;i++)if(distance2(pos,w.pos[i])<distance2(pos,w.pos[v]))v=i;
     return v;
 }
+static int occluded(float d2,int viewer,int id){
+    return biome ? d2>75.f*75.f && uniform(30+viewer,id)<biome->occlusion :
+                   w.c.urban && uniform(30+viewer,id)<.24f;
+}
 static int visible(const float* pos,int id){
     for(int i=0;i<w.c.players;i++)
         if(distance2(pos,w.pos[i])<160.f*160.f &&
-           (!w.c.urban || uniform(30+i,id)>=.24f))return 1;
+           !occluded(distance2(pos,w.pos[i]),i,id))return 1;
     return 0;
 }
 static int ring(float pos[3],float lo,float hi,float clearance,int stream,int id){
@@ -79,6 +111,13 @@ static int ring(float pos[3],float lo,float hi,float clearance,int stream,int id
            distance2(pos,w.pos[closest(pos)])>=clearance*clearance)return 1;
     }
     return 0;
+}
+
+static int terrain_reject(void){
+    if(!biome)return (int)(NextRand()%100)<(w.c.urban?4:2);
+    int failed=uniform(36,++w.stats.terrain)<biome->reject;
+    w.stats.rejected+=failed;
+    return failed;
 }
 
 /* Straight paths end at the nearest stationary viewer. Intersect the path
@@ -114,12 +153,27 @@ static void birth(int f,int row,const float* pos,int category,int key){
     int owned=row>=0;
     float ttl=(w.c.pack?103.f:89.f)/(1.f+.14f*(w.c.players-1));
     int end=least(w.c.duration+1,w.t+8+(int)(-logf(.0001f+.9999f*uniform(15,key))*ttl));
-    approach(f,pos,end,1.5f+2.8f*uniform(16,key));
+    float speed=1.5f+2.8f*uniform(16,key);
+    if(biome){
+        speed*=biome->drag;
+        int lane=closest(pos);
+        float d2=distance2(pos,w.pos[lane]);
+        /* Cover delays exposure on approach. It never conceals an actor
+         * from the geometric combat count or frees a walking slot. */
+        if(d2>75.f*75.f){
+            ++w.stats.los;
+            if(occluded(d2,lane,key)){
+                ++w.stats.obscured;
+                end=least(w.c.duration+1,end+(int)((sqrtf(d2)-75.f)/speed));
+            }
+        }
+    }
+    approach(f,pos,end,speed);
     w.expiry[end][owned?f:3]++;
     w.total++;w.live[f]++;w.births++;
     if(owned){
         CHECK(row<12 && g_rosters[f][row].valid);
-        w.rows[12*f+row]++;w.owned[f]++;w.arrived++;
+        w.rows[12*f+row]++;w.owned[f]++;w.arrived++;w.stats.arrivals[f]++;
         w.booked[f]--;w.pending--;
     }else w.director++;
     w.categories[category]++;
@@ -136,6 +190,13 @@ static void environment(void){
     /* G04 rates and 74 cap are scenario inputs, not engine row dumps.
      * Use actual D12 patrol row and hysteresis with ample free EM slots. */
     int cap=74,interval=48, f=w.c.native;
+    /* A nearby door persists for a full 8 x 1.5 s release cycle. Virtual
+     * regiments probing the same approach cannot reroll an absent door. */
+    if(biome && f!=CHAOS_BUGS && w.t%12==1){
+        ++w.stats.facilities;
+        w.facility=uniform(42+f,0)<biome->doors;
+        w.stats.available+=w.facility;
+    }
     if(w.c.d==12){
         int walking=w.total+w.allies,raw=w.live[f]+w.dead[f]+w.booked[f];
         if(walking>=UK_DIRECTOR_VALVE_STOP_WALKING || raw>=240)UltrakillSyncDirectorPatrolValve(1);
@@ -145,6 +206,17 @@ static void environment(void){
     }
     const float rates[]={.48f,.52f,.58f};
     int n=w.t==1?40:(uniform(1,0)<rates[f])+8*(w.t%interval==0);
+    if(biome && biome->bursty && w.t>1){
+        /* Paired half-interval bursts, then a longer lull at the same
+         * nominal patrol frequency. The closed director valve still wins. */
+        int phase=w.t%(2*interval);
+        n=(uniform(1,0)<rates[f])+8*(phase==0 || phase==interval/2);
+    }
+    /* One in three volcanic seeds puts the squad on a remote flank:
+     * a quarter of the director's usual flow reaches that front. Keep
+     * the same open patrol cap, irregular bursts and 8% doors. */
+    if(biome && biome->bursty && w.c.seed%3==0)
+        n=w.t==1?10:(uniform(1,0)<rates[f]*.25f)+2*(n>=8);
     if(w.c.sparse){
         /* Sparse desert control: at most 12 director troops anywhere
          * on the map. All three difficulties receive identical draws. */
@@ -154,13 +226,24 @@ static void environment(void){
     float scale=ChaosCurrentMapScale(game);
     for(int i=0;i<n && w.director<cap && w.total+w.allies+w.pending<w.cap;i++){
         float p[3];
-        if(ring(p,55*scale,205*scale,0,2,i))
+        if(ring(p,55*scale,205*scale,0,2,i) && (!biome || !terrain_reject()))
             birth(f,-1,p,visible(p,i)?BARE_OPEN:BARE_HIDDEN,i);
     }
 }
 
+/* Descriptor budget after unrelated map props. Dead actors remain
+ * charged for the same 22s as the host raw census. */
+static int em_used(void){
+    int slots=w.total+w.allies+sum(w.dead)+w.pending;
+    for(int i=0;i<CHAOS_MAX_BUG_BREACHES;i++)slots+=g_bug_breaches[i].id!=0;
+    for(int i=0;i<SHIPS;i++)slots+=w.flights[i].n!=0;
+    if(w.solo12)slots+=2*(g_d12_cargo_troops[0]+g_d12_cargo_troops[1]+ChaosActiveGlobalCargoCalls());
+    return slots;
+}
+
 /* G04 fixture conventions for ownership and descriptor persistence. */
 typedef struct {int raw[3],deferred[3],load,choice;} Census;
+static int quota(const Census* v,int f);
 static Census census(void){
     Census v={0};
     v.load=w.total+w.allies+w.pending;
@@ -170,6 +253,12 @@ static Census census(void){
         v.deferred[f]=w.booked[f];
         int extra=w.solo12?(int)D12ActiveCargoRatioTroops(f)-w.mounted[f]:0;
         if(extra>0)v.deferred[f]+=extra;
+    }
+    if(biome && w.c.d==12 && D12Opening(w.c.native)){
+        int room[3];
+        for(int f=0;f<3;f++)room[f]=quota(&v,f);
+        v.choice=D12OpeningChoice(w.c.native,room,w.last);
+        return v;
     }
     unsigned ready=w.solo12?D12LivingCandidates(w.c.native,12,v.raw,7):7;
     v.choice=ChaosD12CloneWarsRatioChooseTier(ChaosWarTier(),w.c.native,v.raw,v.raw,v.deferred,ready,w.last,v.load);
@@ -219,6 +308,8 @@ static void unload(void){
         int f=z->faction;
         if(w.t<z->touchdown_age)continue;
         if(a->lost){
+            if(biome && w.t<z->opened_age+CHAOS_TRANSPORT_TIMEOUT_S)continue;
+            ++w.stats.lost_hulls;
             w.booked[f]-=a->n;w.pending-=a->n;w.lost+=a->n;
         }else{
             /* Descent from the sampled starting height to ground by unload.
@@ -321,6 +412,11 @@ static int ship_batch(int f,int n,int available,const float* p){
         memcpy(a->rows+seats,ground+e-escorts,escorts*sizeof(int));
         offset+=seats;e-=escorts;w.mounted[f]+=seats;
         if(w.solo12){
+            if(biome){
+                g_pending.active=g_pending.is_transport=1;
+                g_pending.faction=f;
+                ++w.stats.manifests;
+            }
             int k=g_d12_cargo_slot_until[f][0]>0;
             CHECK(!g_d12_cargo_slot_until[f][k]);
             g_d12_cargo_slot_until[f][k]=w.t+CHAOS_D12_CARGO_WINDOW_TTL_S;
@@ -331,6 +427,11 @@ static int ship_batch(int f,int n,int available,const float* p){
             g_d12_cargo_ratio_expired[f]=0;
         }
     }
+    w.stats.hulls+=count;
+    ++w.stats.dispatches;
+    int gap=w.t-w.stats.last_hull[f];
+    if(w.stats.last_hull[f] && gap>w.stats.gap)w.stats.gap=gap;
+    w.stats.last_hull[f]=w.t;
     w.next[f]=w.t+CHAOS_D12_CW_TRANSPORT_CD_S;
     w.global_next=w.t+CHAOS_D12_CW_TRANSPORT_GLOBAL_STAGGER_S;
     return n;
@@ -355,6 +456,10 @@ static int offer(int f,int n,int route,const float* anchor,const Census* v){
     int d12=w.c.d==12;
     if(d12){
         if(route!=RELIEF)n=least(n,quota(v,f));
+        if(f!=w.c.native && w.t>=60){
+            if(route==RELIEF)n=ChaosForeignRoom(v->raw[f],v->deferred[f],n);
+            else if(f==CHAOS_BUGS)n=ChaosCombatLaneRoom(12,w.c.native,f,w.active,v->deferred,n);
+        }
         n=least(n,config.faction_cap-w.owned[f]-w.booked[f]);
         n=least(n,w.cap-v->load);
     }
@@ -373,7 +478,7 @@ static int offer(int f,int n,int route,const float* anchor,const Census* v){
         if(i==CHAOS_MAX_BUG_BREACHES)return 0;
         if(route==SURGE && !FindDiegeticRingAnchor(game,w.pos,w.c.players,75,150,55,
             w.solo12 && w.c.native==0,p,target))return 0;
-        if(p[0]*p[0]+p[1]*p[1]>w.radius*w.radius || NextRand()%100<(w.c.urban?4:2))return 0;
+        if(p[0]*p[0]+p[1]*p[1]>w.radius*w.radius || terrain_reject())return 0;
         ChaosActiveBugBreach* b=g_bug_breaches+i;
         b->id=++w.serial;b->portal=200000+b->id;b->opened=w.t;b->bursts=1;
         memcpy(b->anchor,p,sizeof p);
@@ -383,21 +488,55 @@ static int offer(int f,int n,int route,const float* anchor,const Census* v){
     }
     int dry=w.t-g_last_faction_diegetic_age[f]>=CHAOS_DIEGETIC_DRY_SPELL_S;
     int small=d12 && n<(dry?CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH:CHAOS_DIEGETIC_MIN_SHIP_BATCH);
+    int available=0;
+    for(int z=0;z<SHIPS;z++)available+=!g_drop_zones[z].id;
+    if(route==RELIEF && available!=SHIPS)return 0; /* pending passenger manifest */
     int spare=2;
     if(d12){
         spare=least(2-(int)ChaosActiveFlightShipsForFaction(game,f),
                     (int)CHAOS_D12_MAX_GLOBAL_CARGO_SHIPS-(int)ChaosActiveFlightShipsGlobal(game));
-        if(w.t<w.next[f] || w.t<w.global_next ||
-           ChaosHoldNativeBotTransport(w.c.native,f,w.solo12,1))spare=0;
+        int cooling=w.t<w.next[f] || w.t<w.global_next;
+        int held=ChaosHoldNativeBotTransport(w.c.native,f,w.solo12,1);
+        if(!small && !held){
+            ++w.stats.demands;
+            w.stats.full_demands+=spare<=0;
+        }
+        if(w.solo12 && w.t>=60){
+            int last=w.stats.last_hull[f];
+            int global=w.stats.last_hull[1-f];
+            if(global<last)global=last;
+            int waiting=ChaosCarrierWaiting(w.t,last?last:-1000,global?global:-1000);
+            if(waiting && !held && !small){
+                int alternate=f==w.c.native && (biome ? w.facility : !w.c.sparse);
+                for(int i=0;i<SHIPS;i++){
+                    ChaosActiveDropZone *z=g_drop_zones+i;
+                    if(z->id && z->faction==f && w.t+.35<z->touchdown_age)alternate=1;
+                }
+                if(!alternate){
+                    ++w.stats.probe_holds;
+                    return 0;
+                }
+                ++w.stats.spaced;
+                cooling=1;
+            }
+        }
+        if(!small && !held){
+            w.stats.hull_attempts++;
+            w.stats.cooldowns+=cooling;
+            w.stats.hull_blocks+=!cooling && spare<=0;
+        }
+        if(cooling || held)spare=0;
     }
-    int available=0;
-    for(int z=0;z<SHIPS;z++)available+=!g_drop_zones[z].id;
     spare=least(spare,available);
-    if(route==RELIEF && available!=SHIPS)return 0; /* pending passenger manifest */
     if(!small && spare>0){
+        if(biome && w.solo12){
+            int ships=n>=7 && spare>=2 ? ChaosHullLimit(w.solo12,w.c.native) : 1;
+            int cost=3*least(n,ships*6)+2*ships;
+            if(v->load+cost>w.cap || em_used()+cost>3150-CHAOS_COMBAT_EM_RESERVE)return 0;
+        }
         if(route==SURGE && !FindDiegeticRingAnchor(game,w.pos,w.c.players,85,175,65,0,p,target))return 0;
-        if(p[0]*p[0]+p[1]*p[1]>w.radius*w.radius || NextRand()%100<(w.c.urban?4:2))return 0;
-        return ship_batch(f,n,spare,p);
+        if(p[0]*p[0]+p[1]*p[1]>w.radius*w.radius || terrain_reject())return 0;
+        return ship_batch(f,n,w.solo12 && w.t>=60 ? 1 : spare,p);
     }
     if(route==SURGE || n<=6){
         int partial=route==SURGE && w.solo12 && ChaosSpareEscortScope(game,f,g_mission_epoch);
@@ -414,16 +553,20 @@ static int offer(int f,int n,int route,const float* anchor,const Census* v){
             return count;
         }
     }
-    /* As in G04, a live native facility is available on 35% of attempts.
+    /* Use the biome's door probability (35% in the G04 controls).
      * The door releases individual jobs at 1.5 s intervals. */
-    /* A remote desert front has no nearby factory doors to borrow. */
     if(small || route==RELIEF || w.c.sparse)return 0;
-    if(f!=w.c.native || NextRand()%100>=35){
+    int facility=0;
+    if(f==w.c.native){
+        facility=biome ? w.facility : NextRand()%100<35;
+    }
+    if(!facility){
         if(route==TIMER)clock_state.next=fmin(clock_state.next,clock_state.age+2);
         return 0;
     }
     float site[3];
     if(!ring(site,110,260,95,22,w.serial) || (route==MARCH && distance2(site,p)>90*90))return 0;
+    if(biome && (w.door_count || terrain_reject()))return 0;
     int lane=closest(site);
     float d=sqrtf(distance2(site,w.pos[lane]));
     for(int k=0;k<3;k++)p[k]=site[k]-4.5f*(w.pos[lane][k]-site[k])/d;
@@ -435,6 +578,24 @@ static int offer(int f,int n,int route,const float* anchor,const Census* v){
 static int dispatch(int f,int n,int route,const float* p,const Census* v){
     int accepted=offer(f,n,route,p,v);
     if(accepted){
+        if(w.c.d==12 && f!=w.c.native && w.t>=60 && (route==RELIEF || f==CHAOS_BUGS)){
+            int others=sum(w.active)-w.active[f];
+            int projected=w.active[f]+v->deferred[f]+accepted;
+            if(9*projected>11*others){
+                ++w.stats.scarce;
+                if(projected>33 && (projected>52 || projected>2*others))++w.stats.post_guard;
+            }
+            CHECK(!w.stats.post_guard);
+            CHECK(v->raw[f]+v->deferred[f]+accepted<=CHAOS_D12_CW_FOREIGN_CEILING);
+        }
+        if(f==CHAOS_BUGS && f!=w.c.native && w.c.d==12 &&
+           w.active[f]*100>55*sum(w.active) && w.active[f]>=ChaosCombatFloor(12)/4){
+            w.stats.dominant_adds++;
+            if(route==RELIEF){
+                ++w.stats.relief_dominant;
+                w.stats.relief_dominant_units+=accepted;
+            }
+        }
         w.issued+=accepted;w.pending+=accepted;w.booked[f]+=accepted;
         if(f!=w.c.native)w.last=f;
         g_last_faction_diegetic_age[f]=w.t;
@@ -446,14 +607,22 @@ static int dispatch(int f,int n,int route,const float* p,const Census* v){
 static int relieve(void){
     if(without_floor || w.retry>w.t || w.pending>=128 || ChaosD12GroundGraceActive(game))return 0;
     Census v=census();
-    int n=ChaosCombatRoom(w.c.d,clock_state.age,3150,sum(w.active),v.deferred);
+    int n=biome ? ChaosCombatRoomFor(w.c.d,clock_state.age,3150-em_used(),sum(w.active),v.deferred,1,0) :
+                  ChaosCombatRoom(w.c.d,clock_state.age,3150,sum(w.active),v.deferred);
     if(!n)return 0;
     n=least(n,least(w.cap,CHAOS_D12_CW_WALKING_SOFT_CEIL)-v.load);
     ChaosEvidence ev={.host=1,.mission=1,.players=1,.closure=1,.resident=1,.peers=1,
         .placement=1,.constructor=1,.arrival=1,.population_known=1,.native_faction=w.c.native,
         .difficulty=w.c.d,.total_live=sum(w.owned)+w.pending,.mission_spawned=w.arrived+w.pending};
     for(int i=0;i<3;i++)ev.live[i]=w.owned[i]+w.booked[i];
+    if(n<CHAOS_DIEGETIC_MIN_BREACH_BATCH){
+        ++w.stats.small_holds;
+        w.retry=w.t+CHAOS_COMBAT_RETRY_S;
+        return 0;
+    }
     unsigned lanes=7;
+    ++w.stats.offers;
+    w.stats.small_offers+=n<CHAOS_DIEGETIC_MIN_BREACH_BATCH;
     while(lanes){
         int f=ChaosCombatChoice(w.c.native,w.active,lanes);
         CHECK(f>=0 && f<3);
@@ -461,6 +630,7 @@ static int relieve(void){
         int min_batch=f==CHAOS_BUGS?CHAOS_DIEGETIC_MIN_BREACH_BATCH:CHAOS_DIEGETIC_DRY_SPELL_SHIP_BATCH;
         if(ChaosRefuseSizedEx(&config,&ev,f,1,min_batch))continue;
         int size=least(n,ChaosEffectiveSquadSize(&config,&ev,f));
+        size=ChaosCombatLaneRoom(w.c.d,w.c.native,f,w.active,v.deferred,size);
         if(f==w.c.native)size=least(size,CHAOS_D12_CW_NATIVE_REINFORCE_BATCH);
         float p[3];
         if(size<min_batch || !ring(p,85,175,65,25,f))continue;
@@ -468,10 +638,13 @@ static int relieve(void){
         if(made){
             CHECK(w.t>=60 && w.c.d>=11 && made<=n);
             w.relief+=made;
+            if(f==CHAOS_BUGS && f!=w.c.native)w.stats.relief_bugs+=made;
             w.retry=(int)ChaosCombatPace(&clock_state,w.c.d);
             return 1;
         }
     }
+    ++w.stats.refusals;
+    w.retry=w.t+CHAOS_COMBAT_RETRY_S;
     return 0;
 }
 
@@ -495,6 +668,11 @@ static void timer(void){
     }
     int n=ChaosEffectiveSquadSize(&config,&ev,f);
     if(f==w.c.native)n=least(n,CHAOS_D12_CW_NATIVE_REINFORCE_BATCH);
+    if(w.t>=60 && w.c.d==11 && (unsigned)f<3 && w.active[f] &&
+       ChaosTierSurplus(w.c.d,w.active,ev.total_live,w.pending,n)){
+        ++w.stats.surplus;
+        return;
+    }
     float p[3];
     if(ring(p,w.c.d==10?96:85,w.c.d==11?(clock_state.attempts<=w.c.players?95:116):175,65,25,f))dispatch(f,n,TIMER,p,&v);
 }
@@ -551,6 +729,39 @@ static void sample(void){
     if(w.solo12)commit+=2*(g_d12_cargo_troops[0]+g_d12_cargo_troops[1]);
     CHECK(commit<=w.cap && w.cap<=546);
     CHECK(sum(w.active)<=w.total);
+    if(biome){
+        Metrics *m=&w.stats;
+        for(int f=0;f<3;f++)m->live[f]+=w.live[f];
+        if(w.director>m->peak_patrol)m->peak_patrol=w.director;
+        CHECK(!biome->patrol_limit || w.director<=biome->patrol_limit);
+        int used=em_used();
+        if(used>m->peak_em)m->peak_em=used;
+        if(commit>w.cap || w.cap>MC_CAP || used+CHAOS_COMBAT_EM_RESERVE>3150)++cap_violations;
+        CHECK(!cap_violations && used+CHAOS_COMBAT_EM_RESERVE<=3150);
+        int windows=(int)ChaosActiveGlobalCargoCalls();
+        int seats=(int)(g_d12_cargo_troops[0]+g_d12_cargo_troops[1]);
+        if(windows>m->window_peak)m->window_peak=windows;
+        if(seats>m->cargo_peak)m->cargo_peak=seats;
+        CHECK(windows<=CHAOS_D12_MAX_GLOBAL_CARGO_SHIPS && seats<=18);
+        for(int f=0;f<2;f++)CHECK(g_d12_cargo_calls[f]<=2 && g_d12_cargo_troops[f]<=12);
+        if(w.t>=60){
+            int local=sum(w.active),under=local<ChaosCombatFloor(w.c.d);
+            m->histogram[local]++;
+            if(w.active[2]>m->bug_peak)m->bug_peak=w.active[2];
+            if(w.solo12){
+                for(int f=0;f<2;f++)m->busy[f]+=g_d12_cargo_calls[f]>=2;
+                m->global_busy+=ChaosActiveGlobalCargoCalls()>=CHAOS_D12_MAX_GLOBAL_CARGO_SHIPS;
+            }
+            for(int f=0;f<3;f++)m->local[f]+=w.active[f];
+            m->deficit_seconds+=under;
+            m->over70+=w.c.native!=CHAOS_BUGS && w.active[2]*10>7*local;
+            if(w.t>60){
+                m->crossings+=under!=m->last_under;
+                m->swing+=abs(local-m->prior);
+            }
+            m->last_under=under;m->prior=local;
+        }
+    }
     if(w.t>=60){
         int gap=ChaosCombatFloor(w.c.d)-sum(w.active);
         w.active_sum+=sum(w.active);
@@ -583,6 +794,7 @@ static void episode(Case c){
     memset(g_drop_zones,0,sizeof g_drop_zones);
     memset(g_bug_breaches,0,sizeof g_bug_breaches);
     memset(&g_d12_ground_grace,0,sizeof g_d12_ground_grace);
+    if(biome)memset(&g_pending,0,sizeof g_pending);
     memset(g_d12_cargo_slot_until,0,sizeof g_d12_cargo_slot_until);
     memset(g_d12_cargo_slot_troops,0,sizeof g_d12_cargo_slot_troops);
     memset(g_d12_cargo_calls,0,sizeof g_d12_cargo_calls);
@@ -646,12 +858,18 @@ static void episode(Case c){
         environment();
         if(w.solo12)ChaosExpireD12CargoWindows(clock_state.age);
         if(w.pending)unload();
+        if(biome && g_pending.active && !w.mounted[g_pending.faction]){
+            g_pending.active=0;
+            ChaosExpireD12CargoWindows(clock_state.age);
+        }
         for(int f=0;f<3;f++){
             w.active[f]+=w.combat_delta[w.t][f];
             CHECK(w.active[f]>=0 && w.active[f]<=w.live[f]);
         }
         w.nearby+=w.native_delta[w.t];
         g_front.nearby=least(80,w.nearby);g_front.sampled=clock_state.age;
+        if(biome && c.d==12 && (w.t==60 || w.t==360))
+            CHECK(D12Opening(c.native)==(w.t<360));
         if(c.d==12)theater();
         relieve();
         if(ChaosDue(&clock_state,&config,0,1) && !ChaosD12GroundGraceActive(game))timer();
@@ -707,6 +925,135 @@ static void combat_benchmark(int first, int count, int duration){
     printf("PASS %d desert D10 < D11 < D12 comparisons, %u checks\n",comparisons,checks);
 }
 
+/* Simple column names keep raw per-episode evidence available to the
+ * telemetry report without serializing millions of individual observations. */
+static const char mc_columns[] =
+    "seed split local_sum live_sum arrived relief deficit below crossings swing "
+    "offers refusals small_offers relief_bugs dominant_adds over70 "
+    "hull_attempts hull_blocks cooldowns hulls max_hull_gap "
+    "peak_walk peak_commit cap peak_em peak_patrol "
+    "terrain rejected los obscured facilities available "
+    "busy0 busy1 global_busy probe_holds spaced small_holds surplus dispatches "
+    "demands full_demands manifests lost_hulls window_peak cargo_peak "
+    "bug_peak relief_dominant relief_dominant_units post_guard scarce "
+    "local0 local1 local2 live0 live1 live2 arrivals0 arrivals1 arrivals2 "
+    "gap0 gap1 gap2 over90_0 over90_1 over90_2 over120_0 over120_1 over120_2";
+
+static void mc_row(FILE *out, const Metrics *m){
+    const int values[]={
+        w.c.seed,w.c.split,w.active_sum,w.sum,w.arrived,w.relief,w.deficit,m->deficit_seconds,
+        m->crossings,m->swing,m->offers,m->refusals,m->small_offers,m->relief_bugs,
+        m->dominant_adds,m->over70,m->hull_attempts,m->hull_blocks,m->cooldowns,m->hulls,m->gap,
+        w.peak_walk,w.peak_commit,w.cap,m->peak_em,m->peak_patrol,m->terrain,m->rejected,
+        m->los,m->obscured,m->facilities,m->available,
+        m->busy[0],m->busy[1],m->global_busy,m->probe_holds,m->spaced,m->small_holds,m->surplus,m->dispatches,
+        m->demands,m->full_demands,m->manifests,m->lost_hulls,m->window_peak,m->cargo_peak,
+        m->bug_peak,m->relief_dominant,m->relief_dominant_units,m->post_guard,m->scarce
+    };
+    fputc('[',out);
+    for(unsigned i=0;i<sizeof values/sizeof *values;++i)fprintf(out,"%s%d",i?",":"",values[i]);
+    const int *triples[]={m->local,m->live,m->arrivals,w.longest,w.over90,w.over120};
+    for(unsigned i=0;i<sizeof triples/sizeof *triples;++i)
+        fprintf(out,",%d,%d,%d",triples[i][0],triples[i][1],triples[i][2]);
+    fputc(']',out);
+}
+
+typedef struct { int64_t local,live,arrivals; int ticks,front_ticks,runs; } Measures;
+
+static Measures mc_cell(FILE *out,Case c,int runs,int first){
+    Measures a={0};
+    int histogram[MC_CAP+1]={0};
+    fprintf(out,"{\"biome\":\"%s\",\"pack\":\"%s\",\"native\":%d,\"players\":%d,"
+                "\"difficulty\":%d,\"seconds\":%d,\"episodes\":[\n",
+            biome->name,c.pack?"empire":"clones",c.native,c.players,c.d,c.duration);
+    for(int i=0;i<runs;i++){
+        c.seed=first+i;
+        c.split=c.players==4 && (c.urban || i%2);
+        episode(c);
+        CHECK(w.peak_commit<=w.cap && w.cap<=MC_CAP && MC_CAP==546);
+        CHECK(w.stats.peak_em+CHAOS_COMBAT_EM_RESERVE<=3150);
+        CHECK(w.active_sum==sum(w.stats.local) && w.sum==sum(w.stats.live));
+        CHECK(w.arrived==sum(w.stats.arrivals));
+        CHECK(!w.stats.small_offers && !w.stats.post_guard);
+        CHECK(w.stats.demands==w.stats.hull_attempts+w.stats.probe_holds);
+        if(c.sparse && c.d>10)CHECK(w.deficit ? w.relief>0 : !w.relief);
+        /* Short spikes can follow other factions' deaths. Never let
+         * a Bot front average a 70% foreign Bug majority in any seed. */
+        if(c.d==12 && c.native==CHAOS_BOTS && (c.sparse || biome->bursty))
+            CHECK(10LL*w.stats.local[CHAOS_BUGS]<7LL*w.active_sum);
+        if(i)fputs(",\n",out);
+        mc_row(out,&w.stats);
+        for(int k=0;k<=MC_CAP;k++)histogram[k]+=w.stats.histogram[k];
+        a.local+=w.active_sum;a.live+=w.sum;a.arrivals+=w.arrived;
+        a.ticks+=c.duration;a.front_ticks+=c.duration-59;++a.runs;
+    }
+    fputs("],\"local_histogram\":[",out);
+    int samples=0;
+    for(int k=0;k<=MC_CAP;k++){
+        fprintf(out,"%s%d",k?",":"",histogram[k]);
+        samples+=histogram[k];
+    }
+    CHECK(samples==a.front_ticks);
+    fputs("]}",out);
+    return a;
+}
+
+static void mc_order(Measures a, Measures b){
+    /* Use unrounded rates so the longer stress episodes cannot buy a pass. */
+    CHECK(a.local*b.front_ticks < b.local*a.front_ticks);
+    CHECK(a.live*b.ticks < b.live*a.ticks);
+    CHECK(a.arrivals*b.ticks < b.arrivals*a.ticks);
+}
+
+static int monte_carlo(const char *path){
+    FILE *out=fopen(path,"wb");
+    if(!out){perror(path);return 1;}
+    benchmark=1;
+    int comparisons=0,total=0;
+    fprintf(out,"{\"version\":\"" CHAOS_MOD_VERSION "\",\"columns\":\"%s\",\"profiles\":[",mc_columns);
+    for(unsigned i=0;i<sizeof biomes/sizeof *biomes;++i){
+        const Biome *b=biomes+i;
+        fprintf(out,"%s{\"name\":\"%s\",\"outpost_probability\":%.2f,\"occlusion_probability\":%.2f,"
+                    "\"speed_factor\":%.2f,\"anchor_rejection\":%.2f,\"patrol_limit\":%d,\"bursty\":%d}",
+                i?",":"",b->name,b->doors,b->occlusion,b->drag,b->reject,b->patrol_limit,b->bursty);
+    }
+    fputs("],\"cells\":[\n",out);
+    for(unsigned i=0;i<sizeof biomes/sizeof *biomes;++i)
+    for(int pack=0;pack<2;pack++)for(int f=0;f<3;f++)for(int p=1;p<=4;p+=3){
+        biome=biomes+i;
+        Case c={pack,10,f,i==2,p,0,900,0,biome->patrol_limit!=0};
+        Measures tiers[3];
+        for(c.d=10;c.d<=12;c.d++){
+            if(total)fputs(",\n",out);
+            tiers[c.d-10]=mc_cell(out,c,90,51001);
+            total+=tiers[c.d-10].runs;
+        }
+        c.d=12;c.duration=2400;
+        fputs(",\n",out);
+        Measures stress=mc_cell(out,c,10,61001);
+        total+=stress.runs;
+        printf("%s %d/%d/%d",biome->name,pack,f,p);
+        for(int k=0;k<3;k++){
+            Measures m=tiers[k];
+            printf(" D%d=%.2f/%.2f/%.2f",10+k,(double)m.local/m.front_ticks,
+                   (double)m.live/m.ticks,(double)m.arrivals/m.runs);
+        }
+        puts("");fflush(stdout);
+        mc_order(tiers[0],tiers[1]);
+        mc_order(tiers[1],tiers[2]);
+        mc_order(tiers[1],stress);
+        comparisons++;
+    }
+    CHECK(comparisons==48 && total==13440 && cap_violations==0);
+    fprintf(out,"],\"total_runs\":%d,\"monotonic_cells_passed\":%d,"
+                "\"monotonic_cells_total\":48,\"cap_violations\":%u,\"checks\":%u}\n",
+            total,comparisons,cap_violations,checks);
+    int failed=ferror(out);
+    if(fclose(out) || failed){perror(path);return 1;}
+    printf("PASS %d Monte Carlo episodes, %d groups, %u checks\n",total,comparisons,checks);
+    return 0;
+}
+
 int main(int argc,char** argv){
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     HfApi api={0};
@@ -724,6 +1071,7 @@ int main(int argc,char** argv){
     g_test_ship_meta=ship_meta;g_test_mount_table=mount_meta;
     CHECK(CHAOS_CURATED_PER_FACTION==12);
     for(int i=0;i<3;i++)g_rosters_loaded[i]=1;
+    if(argc==3 && !strcmp(argv[1],"--monte-carlo"))return monte_carlo(argv[2]);
     if(argc==2 && !strcmp(argv[1],"--controls")){
         w.c=(Case){0,12,0,0,1,0,900,50000};
         w.t=1;clock_state.age=1;w.pending=w.booked[0]=8;

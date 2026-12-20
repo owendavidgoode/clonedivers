@@ -13,9 +13,9 @@ static void CombatLayout(int enable)
     g_em_snap.valid = 0;
 }
 
-static void CombatSetup(uintptr_t game,int tier,int pack)
+static void CombatSetupOn(uintptr_t game,int tier,int pack,int native)
 {
-    FullAliasSetup(CHAOS_SQUIDS);
+    FullAliasSetup(native);
     alias_level[CD_LG_DIFFICULTY_OFF] = (uint8_t)tier;
     g_host_opts.loaded_from_file = 1;
     g_host_opts.chaos_intensity = CD_CHAOS_TOTAL_WAR;
@@ -24,13 +24,154 @@ static void CombatSetup(uintptr_t game,int tier,int pack)
     g_normal_population_dispatch = 0;
     g_last_mission_live_diff = 0; /* Reapply the selected launcher profile even at D11. */
     CHECK(ChaosSyncLiveDifficultyConfig(game));
-    SeedFairTiePrimaryDescriptors(CHAOS_SQUIDS,12);
+    SeedFairTiePrimaryDescriptors(native,12);
     D12HealthMap38();
     CombatLayout(1);
 }
 
+static void CombatSetup(uintptr_t game,int tier,int pack)
+{
+    CombatSetupOn(game,tier,pack,CHAOS_SQUIDS);
+}
+
+static void TestCombatPacing102(void)
+{
+    const HfApi *saved = hf;
+    CdActiveMode mode = g_detected_mods_mode;
+    unsigned before = checks;
+    int fury[3] = {14,17,74}, due[3] = {11,0,0};
+    CHECK(ChaosCombatRoom(12,590,3150,105,due)==16);
+    CHECK(!ChaosCombatLaneRoom(12,0,2,fury,due,16));
+    CHECK(ChaosCombatLaneRoom(12,0,1,fury,due,16)==16);
+    CHECK(ChaosCombatLaneRoom(12,2,2,fury,due,16)==16);
+    CHECK(!ChaosForeignRoom(109,1,16) && !ChaosForeignRoom(111,0,16));
+    CHECK(ChaosForeignRoom(100,3,16)==7 && !ChaosForeignRoom(0,-1,16));
+    int growing[3] = {30,24,58}, booked[3] = {0,0,0};
+    CHECK(ChaosCombatLaneRoom(12,0,2,growing,booked,16)==8); /* 66/120 */
+    booked[2]=8;
+    CHECK(!ChaosCombatLaneRoom(12,0,2,growing,booked,16));
+    int remote[3] = {7,8,69}, empty[3] = {0};
+    CHECK(!ChaosCombatLaneRoom(12,0,2,remote,empty,16));
+    CHECK(ChaosCombatLaneRoom(12,0,2,empty,empty,16)==16);
+    CHECK(ChaosCombatLaneRoom(11,1,2,empty,empty,10)==10);
+    CHECK(!ChaosCombatLaneRoom(10,0,2,empty,empty,16));
+    int sparse[3] = {32,14,16};
+    CHECK(!ChaosTierSurplus(11,sparse,55,0,10));
+    CHECK(ChaosTierSurplus(11,sparse,55,1,10));
+    CHECK(!ChaosTierSurplus(11,sparse,30,1,10));
+    CHECK(!ChaosTierSurplus(10,sparse,55,1,10) && !ChaosTierSurplus(12,sparse,55,1,10));
+    CHECK(!ChaosCarrierWaiting(61,-1000,-1000));
+    CHECK(ChaosCarrierWaiting(89.999,60,60) && !ChaosCarrierWaiting(90,60,60));
+    CHECK(ChaosCarrierWaiting(79.999,30,60) && !ChaosCarrierWaiting(80,30,60));
+    CHECK(ChaosCarrierWaiting(74.999,-1000,60) && !ChaosCarrierWaiting(75,-1000,60));
+
+    uintptr_t game=(uintptr_t)g_arena_game, dir=(uintptr_t)g_director_mem, em=0;
+    const float p[4][3]={{100,100,20}}, nearpos[3]={140,100,20};
+    uint32_t avatar=77;
+    for (int tier=11;tier<=12;++tier) {
+        CombatSetupOn(game,tier,0,CHAOS_BOTS);
+        for (int i=1;i<=12;++i) FixtureTransform(74000u+i,nearpos);
+        clock_state.age=0;
+        ChaosUpdateD12GroundGrace(game,&avatar,1);
+        for (int gap=1;gap<8;++gap) {
+            clock_state.age=560+gap*2;
+            D12SampleFront(game,0,p,1);
+            CHECK(ChaosFrontCurrent(tier));
+            g_front.active[0]=ChaosCombatFloor(tier)-gap;
+            CHECK(!ServiceCombatFloor(game,dir,0,11,p,&avatar,1));
+            CHECK(g_front.next_offer==clock_state.age+2 && !g_front.next_log);
+            CHECK(!g_transport_calls && !g_spawn_queue.count);
+        }
+        ResetMissionState();
+        CombatLayout(0);
+        hf=saved;
+        g_detected_mods_mode=mode;
+    }
+
+    /* The fixture's transform cache holds 32 entities. Replay the sampled
+     * 105-hostile front directly after qualifying the live SDK table. */
+    CombatSetupOn(game,12,0,CHAOS_BOTS);
+    for (int i=1;i<=12;++i) FixtureTransform(74000u+i,nearpos);
+    clock_state.age=0;
+    ChaosUpdateD12GroundGrace(game,&avatar,1);
+    clock_state.age=590;
+    D12SampleFront(game,0,p,1);
+    CHECK(ChaosFrontCurrent(12) && D12OwnedScope(game));
+    CHECK(ReadPtr(game+CHAOS_ENCOUNTER_RVA,&em));
+    WriteU32(em+0x918,8u);
+    /* Distant actors count toward the world ceiling even on an otherwise
+     * empty local front. A final booked seat uses the last unit of room. */
+    int world[3]={14,17,109}, one[3]={0,0,1};
+    g_floor_dispatch=1;
+    CHECK(D12EffectiveRatioRoom(0,world,world,empty,2)==1);
+    CHECK(!D12EffectiveRatioRoom(0,world,world,one,2));
+    g_floor_dispatch=0;
+    g_tracker.reserved[0]=11;
+    memcpy(g_front.active,fury,sizeof fury);
+    CHECK(!ChaosPeekD12FactionRoom(game,dir,2,16));
+    CHECK(!ServiceCombatFloor(game,dir,0,11,p,&avatar,1));
+    CHECK(!g_spawn_queue.count && !g_bug_breaches[0].id && !g_transport_calls);
+    CHECK(g_front.next_offer==592 && !g_floor_dispatch);
+    /* Opening the other lane delivers one hull and retains every booked
+     * seat past touchdown and the shorter planning timeout. */
+    clock_state.age=592;
+    WriteU32(em+0x918,0u);
+    D12SampleFront(game,0,p,1);
+    memcpy(g_front.active,fury,sizeof fury);
+    g_fire_sync_transport_onspawn=1;
+    CHECK(ServiceCombatFloor(game,dir,0,11,p,&avatar,1)>0);
+    CHECK(g_transport_calls==1 && g_last_ship==CHAOS_ENTITY_WARPSHIP);
+    CHECK(!g_d12_cargo_calls[0] && g_d12_cargo_calls[1]==1 && !g_bug_breaches[0].id);
+    unsigned held=g_d12_cargo_troops[1];
+    CHECK(held && held<=6 && g_d12_cargo_slot_until[1][0]==652);
+    clock_state.age=615;
+    D12SampleFront(game,0,p,1);
+    CHECK(ChaosDeferCarrierProbe(game,1));
+    g_front.facilities=1u<<1;
+    CHECK(!ChaosDeferCarrierProbe(game,1));
+    g_front.facilities=0;
+    clock_state.age=622;
+    D12SampleFront(game,0,p,1);
+    CHECK(!ChaosDeferCarrierProbe(game,1));
+    CHECK(!ChaosExpireD12CargoWindows(651.99) && g_d12_cargo_troops[1]==held);
+    CHECK(g_pending.active && g_pending.is_transport && g_pending.faction==1);
+    CHECK(!ChaosExpireD12CargoWindows(652) && g_d12_cargo_troops[1]==held);
+    g_pending.active=0; /* manifest settled */
+    CHECK(ChaosExpireD12CargoWindows(652) && !g_d12_cargo_troops[1] && !g_d12_cargo_calls[1]);
+    ResetMissionState();
+    CombatLayout(0);
+    hf=saved;
+    g_detected_mods_mode=mode;
+    /* Empire's unscaled pack allows two Bot ships by default. On a
+     * sampled Bug front the first wave must still leave another slot. */
+    CombatSetupOn(game,12,1,CHAOS_BUGS);
+    g_host_opts.loaded_from_file=0;
+    g_has_session_config=0;
+    for (int i=1;i<=12;++i) FixtureTransform(74000u+i,nearpos);
+    clock_state.age=0;
+    ChaosUpdateD12GroundGrace(game,&avatar,1);
+    clock_state.age=456;
+    g_fire_sync_transport_onspawn=1;
+    CHECK(!ChaosWarTier() && ChaosHullLimit(1,CHAOS_BUGS)==2);
+    CHECK(ServiceCombatFloor(game,dir,2,11,p,&avatar,1)>0);
+    CHECK(g_transport_calls==1 && g_d12_cargo_calls[0]==1 && g_d12_cargo_slot_until[0][0]==516);
+    clock_state.age=470;
+    D12SampleFront(game,2,p,1);
+    CHECK(ChaosDeferCarrierProbe(game,0) && ChaosDeferCarrierProbe(game,1));
+    clock_state.age=471;
+    CHECK(ChaosDeferCarrierProbe(game,0) && !ChaosDeferCarrierProbe(game,1));
+    clock_state.age=472;
+    CHECK(!ChaosFrontCurrent(12) && !ChaosDeferCarrierProbe(game,0)); /* stale sample */
+    ResetMissionState();
+    CombatLayout(0);
+    hf=saved;
+    g_detected_mods_mode=mode;
+    printf("PASS %u combat pacing checks, Fury-I and Empire replay, full cargo escrow and sub-batch holds\n",checks-before);
+}
+
 static void TestCombatFloor(void)
 {
+    TestCombatPacing102();
     unsigned before = checks;
     int due[3] = {0};
     CHECK(!ChaosCombatRoom(10,120,3150,0,due));

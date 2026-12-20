@@ -1,4 +1,4 @@
-# Chaos Invasions 0.5.101
+# Chaos Invasions 0.5.102
 
 ## Mission transitions and reinforcements in both packs
 
@@ -6,7 +6,11 @@ Chaos checks the mission and squad before issuing work. The SDK `ChangeState` ho
 
 With the Clones or Empire presets, the first minute of D12 reserves Chaos arrivals for the planet faction, subject to landing grace. Through minute six the ordinary D12 rotation gives each supporting faction at most one place per four confirmed nearby defenders, including outstanding orders. The approach still requires a real dropship, warp ship, breach or outpost. On solo Bot planets, spare places follow an observed native drop instead of requesting the extra Bot hull implicated in previous crashes. D11 gives the native faction the first minute and then two of every three opening choices.
 
-After the first minute the host checks for fewer than 72 walking enemies on D11 or 132 on D12 within 260 m of any living player. Each confirmed enemy counts once. Unlocated live enemies and passengers already promised reduce the request. With more than 2,400 free entity slots, a shortfall can admit one carrier or breach formation outside the normal faction ratio. The host retries another faction if a carrier is busy. The usual roster, ownership, peer, mission, hull and placement limits still apply. A wipe, extraction or teardown stops these extra requests. See `CHAOS_COMBAT_FLOOR` for observed counts and admissions. Empire skips the extra CIS gunship preload and retains shared roster packages.
+After the first minute the host checks for fewer than 72 walking enemies on D11 or 132 on D12 within 260 m of any living player. Each confirmed enemy counts once. Unlocated live enemies and passengers already promised reduce the request. A new relief formation needs room for at least eight enemies while preserving 2,400 free entity slots. Small gaps and blocked offers wait two seconds before retrying. On sparse D11 fronts the timer defers an overlapping wave if the chosen faction is present and the full wave would overshoot 72. The usual roster, ownership, peer, mission, hull and placement limits still apply. A wipe, extraction or teardown stops these extra requests. See `CHAOS_COMBAT_FLOOR` for observed counts and admissions. Empire skips the extra CIS gunship preload and retains shared roster packages.
+
+Relief favors a 50/25/25 split and tries another faction when a carrier is busy. Foreign relief and ordinary D12 foreign Bug breaches count their own outstanding orders against a projected 55% local share. Sparse fronts can instead support a quarter of the target or two per other fighter, capped at 28 on D11 and 52 on D12 for this exception. D12 foreign relief also respects the 110-unit world ceiling. A front without a suitable source can stay below target.
+
+After the first minute, a fresh solo D12 front schedules one hull per launch. A faction waits 30 seconds between launches. The shared gap is 20 seconds, or 15 seconds for a faction's first launch. Doors and descending ships remain eligible. Every hull keeps its full 60-second cargo reservation and a pending manifest can extend that hold.
 
 On solo D11 and D12, an existing nest or flying cohort can support up to two Shriekers within the shared process budget for native variants. This requires a positive roster weight, a cached unit and resident packages. The stalled-unit check is limited to owned solo infantry more than 260 m away. It needs 90 seconds of negligible movement and unchanged health, with the actor behind the avatar for at least eight seconds. A removal request alone gives no spawn credit.
 

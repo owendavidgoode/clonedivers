@@ -1,13 +1,9 @@
 /* Star Wars Localization Bridge (clonedivers.starwars-localization)
  * Target: Helldivers 2 Steam build 25480438, HellForge Mod SDK 16-20.
  *
- * Restores EmpireDivers / Clonedivers US English TEXT overrides in memory whenever
- * HellForge's auto-generated forge-credits patch stages last and overwrites US English
- * TEXT resources in 9ba626afa44a3aa3, AND serves curated v2.3 overrides (100% vanilla HD2
- * item/weapon/booster/stratagem references, Clonedivers Overloaded Gonk Droid Hellbomb, and
- * EmpireDivers DS-1 Death Star) in both clobbered and unclobbered Star Wars configurations,
- * while keeping every Forge Credits string intact and never touching HellForge's engine-API
- * text vtable slot (table + 1000). */
+ * Restores pack text when the Forge Credits patch wins. In either load order
+ * the same per-mode overrides supply equipment, station and caption strings
+ * while the original provider retains all Forge Credits labels. */
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -239,7 +235,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod) {
             return 0;
         case SW_LOC_CURATED_LOADED:
             api->log(mod,
-                "starwars-localization: pack TEXT patch_%d is topmost (%s mode, %u strings); serving %u curated v2.3 overrides",
+                "starwars-localization: pack TEXT patch_%d is topmost (%s mode, %u strings); serving %u curated overrides",
                 report.base_patch_index,
                 SwLocModeName(report.mode),
                 report.base_string_count,
@@ -247,7 +243,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod) {
             break;
         case SW_LOC_DIFF_LOADED:
             api->log(mod,
-                "starwars-localization: loaded %u overrides (%u curated v2.3, mode=%s) from patch_%d (%u strings) beneath forge-credits patch_%d (%u strings; %u Forge Credits labels preserved)",
+                "starwars-localization: loaded %u overrides (%u curated, mode=%s) from patch_%d (%u strings) beneath forge-credits patch_%d (%u strings; %u Forge Credits labels preserved)",
                 report.diff_count,
                 report.curated_applied,
                 SwLocModeName(report.mode),
