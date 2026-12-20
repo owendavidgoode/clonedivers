@@ -976,11 +976,14 @@ internal static class Milestone1CoreTests
         check(await overlayClient.ActivateInstalledPackAsync(fixtureSelection), "switch cleanly to Clones before testing active-mode companion repair");
         fake.Mods[idxAtst] = fake.Mods[idxAtst] with { Enabled = true };
         fake.IgnoreSwitchId = HellForgePreset.EmpireAtstWriter;
-        bool ignoredGameplayRepairThrew = false;
+        IOException? ignoredGameplayEx = null;
         try { await overlayClient.InstallGameplayAsync(overlayClient.GameplayCache, activeMode: "clonedivers"); }
-        catch (IOException) { ignoredGameplayRepairThrew = true; }
+        catch (IOException ex) { ignoredGameplayEx = ex; }
         fake.IgnoreSwitchId = null;
-        check(ignoredGameplayRepairThrew && fake.Mods.Single(m => m.Id == HellForgePreset.EmpireAtstWriter).Enabled &&
+        check(ignoredGameplayEx != null &&
+              ignoredGameplayEx.Message.Contains("previous mod selection was restored", StringComparison.Ordinal) &&
+              ignoredGameplayEx.InnerException?.Message.Contains("Disable Empire AT-ST", StringComparison.Ordinal) == true &&
+              fake.Mods.Single(m => m.Id == HellForgePreset.EmpireAtstWriter).Enabled &&
               overlayClient.InterruptedGameplayProblem() == null,
               "independent InstallGameplayAsync(clonedivers) verifies companion postconditions and rolls back when a companion switch does not stick");
         await overlayClient.InstallGameplayAsync(overlayClient.GameplayCache, activeMode: "clonedivers");
@@ -988,8 +991,8 @@ internal static class Milestone1CoreTests
               HellForgePreset.ModeCompanionProblem(await overlayClient.ModsAsync(), "commandos") == null,
               "independent InstallGameplayAsync(clonedivers) when Clones is already active repairs an unwanted enabled Empire-only companion");
 
-        // Regular-only installation (zero Star Wars overhaul packs installed) transitioning to its first Star Wars pack:
-        // cancelling before pack download OR failing first InstallPackAsync leaves Regular 100% ready for PlayRegularAsync.
+        // Regular-only installation (zero Star Wars overhaul packs installed, including an applied 2.5.4/r28 install upgrading Heavy SEAF .43 -> .44)
+        // transitioning to its first Star Wars pack: cancelling before pack download OR failing first InstallPackAsync leaves Regular 100% ready for PlayRegularAsync.
         var regOnlyInstall = Path.Combine(dir, "HellForge-RegularOnly");
         Directory.CreateDirectory(Path.Combine(regOnlyInstall, "mods", ".unpacked"));
         File.WriteAllText(Path.Combine(regOnlyInstall, "hellforge-install.json"), """{"schemaVersion":1,"buildId":"25480438"}""");
@@ -1002,6 +1005,63 @@ internal static class Milestone1CoreTests
         check(!regFake.Mods.Any(HellForgePack.IsStarWarsOverhaulMod) &&
               !regFake.Mods.Any(m => m.Enabled && HellForgePreset.IsModeCompanion(m.Id)),
               "Regular-only setup completes with zero overhaul packs and all Star Wars companions disabled");
+
+        // Downgrade Heavy SEAF to 2.5.4/r28 (.43) with an applied r28 gameplay receipt, then run Stage 1 gameplay upgrade targeting "empire"
+        var pinnedCat = HellForgeGameplayCatalog.Pinned;
+        var heavyArtIdx = pinnedCat.Artifacts.FindIndex(a => a.Id == "local.heavy-seaf-presence");
+        var origHeavyArt = pinnedCat.Artifacts[heavyArtIdx];
+        string? stagedHeavyCacheZip = null;
+        try
+        {
+            Directory.CreateDirectory(regClient.GameplayCache);
+            var stagedHeavyZip = Path.Combine(dir, "staged-heavy-44.zip");
+            if (File.Exists(stagedHeavyZip)) File.Delete(stagedHeavyZip);
+            using (var zf = System.IO.Compression.ZipFile.Open(stagedHeavyZip, System.IO.Compression.ZipArchiveMode.Create))
+            {
+                using var mw = new StreamWriter(zf.CreateEntry("hellforge-mod.json").Open());
+                mw.Write(JsonSerializer.Serialize(new { id = origHeavyArt.Id, name = origHeavyArt.Name, version = origHeavyArt.Version, gameplay = true }));
+            }
+            var stagedBytes = File.ReadAllBytes(stagedHeavyZip);
+            var stagedSha = Convert.ToHexString(SHA256.HashData(stagedBytes)).ToLowerInvariant();
+            var updatedHeavyArt = origHeavyArt with { Bytes = stagedBytes.Length, Sha256 = stagedSha };
+            stagedHeavyCacheZip = Path.Combine(regClient.GameplayCache, updatedHeavyArt.FileName);
+            File.Move(stagedHeavyZip, stagedHeavyCacheZip, overwrite: true);
+            pinnedCat.Artifacts[heavyArtIdx] = updatedHeavyArt;
+
+            var regHeavyIdx = regFake.Mods.FindIndex(m => m.Id == "local.heavy-seaf-presence");
+            var regHeavyMod = regFake.Mods[regHeavyIdx];
+            File.WriteAllText(Path.Combine(regHeavyMod.Folder, "hellforge-mod.json"),
+                JsonSerializer.Serialize(new { id = regHeavyMod.Id, name = regHeavyMod.Name, version = "1.2.0-clonedivers.43", gameplay = true }));
+            regFake.Mods[regHeavyIdx] = regHeavyMod with { Version = "1.2.0-clonedivers.43" };
+            var r28Backup = Path.Combine(regClient.CacheRoot, "backups", "gameplay-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(r28Backup);
+            File.WriteAllText(regClient.PackIntentPath + ".gameplay.json", JsonSerializer.Serialize(new
+            {
+                Root = regClient.Root,
+                Catalog = "build25480438-r28",
+                Backup = r28Backup,
+                SnapshotSha256 = new string('b', 64),
+                State = "applied",
+                OptionalDefaultsApplied = true,
+                OptionalDefaults = pinnedCat.Artifacts.Where(a => a.Optional).Select(a => a.Id).OrderBy(id => id, StringComparer.Ordinal).ToArray()
+            }));
+
+            // Player selects Empire immediately after upgrading from 2.5.4 -> 2.5.5, runs Stage 1 gameplay upgrade (.43 -> .44), then cancels pack download
+            await regClient.InstallGameplayAsync(regClient.GameplayCache, activeMode: "empire");
+            var afterR28UpgradeCancel = await regClient.ModsAsync();
+            var startedRegAfterR28UpgradeCancel = await regClient.PlayRegularAsync();
+            check(afterR28UpgradeCancel.Mods.Single(m => m.Id == "local.heavy-seaf-presence").Version == "1.2.0-clonedivers.44" &&
+                  !afterR28UpgradeCancel.Mods.Any(m => m.Enabled && HellForgePreset.IsModeCompanion(m.Id)) &&
+                  HellForgePreset.ModeCompanionProblem(afterR28UpgradeCancel, "regular") == null &&
+                  startedRegAfterR28UpgradeCancel.GetProperty("event").GetString() == "started",
+                  "2.5.4 (r28) Regular-only upgrade targeting Empire upgrades Heavy SEAF .43 -> .44 while keeping Star Wars companions disabled if pack download is cancelled");
+        }
+        finally
+        {
+            pinnedCat.Artifacts[heavyArtIdx] = origHeavyArt;
+            if (stagedHeavyCacheZip != null && File.Exists(stagedHeavyCacheZip)) File.Delete(stagedHeavyCacheZip);
+        }
+
         // Player selects Empire/Clones/Delta for the first time, runs Stage 1 gameplay setup, then cancels pack download before Stage 2
         foreach (var firstStarWarsMode in new[] { "empire", "clonedivers", "commandos" })
         {
@@ -1014,18 +1074,22 @@ internal static class Milestone1CoreTests
                   $"cancelling first {firstStarWarsMode} pack download after Stage 1 gameplay setup preserves Regular-only PlayRegularAsync readiness");
         }
         // Now attempt first Empire pack import and fail during ConfigureAsync -> rollback removes pack and preserves Regular-only PlayRegularAsync readiness
+        int modAddsBeforeFirstImport = regFake.ModAddCount;
         regFake.FailSwitchId = HellForgePreset.EmpireAtstWriter;
-        bool firstImportFailed = false;
+        IOException? firstImportEx = null;
         try { await regClient.InstallPackAsync(empireFixtureDir, empireSelection); }
-        catch (IOException) { firstImportFailed = true; }
+        catch (IOException ex) { firstImportEx = ex; }
         regFake.FailSwitchId = null;
         var afterFailedFirstImport = await regClient.ModsAsync();
         var startedRegAfterFailedImport = await regClient.PlayRegularAsync();
-        check(firstImportFailed &&
+        check(firstImportEx != null &&
+              firstImportEx.Message.Contains("previous appearance and selection were restored", StringComparison.Ordinal) &&
+              firstImportEx.InnerException?.Message.Contains("Simulated CLI switch error for " + HellForgePreset.EmpireAtstWriter, StringComparison.Ordinal) == true &&
+              regFake.ModAddCount == modAddsBeforeFirstImport + 1 &&
               !afterFailedFirstImport.Mods.Any(HellForgePack.IsStarWarsOverhaulMod) &&
               !afterFailedFirstImport.Mods.Any(m => m.Enabled && HellForgePreset.IsModeCompanion(m.Id)) &&
               startedRegAfterFailedImport.GetProperty("event").GetString() == "started",
-              "failed first Star Wars pack import on a Regular-only installation removes the pack, keeps companions disabled, and preserves PlayRegularAsync readiness");
+              "failed first Star Wars pack import on a Regular-only installation imports once, removes the pack on rollback, keeps companions disabled, and preserves PlayRegularAsync readiness");
 
         // Warm-switch error isolation: activation failure in ForgeVerifier reports failure + rollback recovery rather than falling back to export/reinstall
         await overlayClient.ActivateInstalledPackAsync(fixtureSelection);
@@ -3781,6 +3845,27 @@ internal static class Milestone1CoreTests
                         if (existing >= 0) Mods[existing] = modEntry;
                         else Mods.Add(modEntry);
                         response = new { id = packId };
+                    }
+                    else if (manifestOrZip.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && File.Exists(manifestOrZip))
+                    {
+                        using var zip = System.IO.Compression.ZipFile.OpenRead(manifestOrZip);
+                        if (zip.GetEntry("hellforge-mod.json") is { } hfEntry)
+                        {
+                            using var s = hfEntry.Open();
+                            using var doc = JsonDocument.Parse(s);
+                            var id = doc.RootElement.GetProperty("id").GetString()!;
+                            var name = doc.RootElement.GetProperty("name").GetString()!;
+                            var ver = doc.RootElement.TryGetProperty("version", out var vp) ? vp.GetString() ?? "" : "";
+                            var dest = Path.Combine(installRoot, "mods", id);
+                            Directory.CreateDirectory(dest);
+                            File.WriteAllText(Path.Combine(dest, "hellforge-mod.json"), doc.RootElement.GetRawText());
+                            hashesByFolder[dest] = HellForgeGameplayCatalog.Pinned.Artifacts.FirstOrDefault(a => a.Id == id)?.ContentHash ?? new string('0', 64);
+                            var existing = Mods.FindIndex(m => m.Id == id);
+                            var entry = existing >= 0 ? Mods[existing] with { Name = name, Version = ver, Enabled = true, Folder = dest } : new HellForgeMod(id, name, true, dest, ["gameplay"], ver);
+                            if (existing >= 0) Mods[existing] = entry; else Mods.Add(entry);
+                            response = new { id };
+                        }
+                        else response = new { ok = true };
                     }
                     else
                     {

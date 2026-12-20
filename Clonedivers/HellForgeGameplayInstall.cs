@@ -441,8 +441,7 @@ public sealed partial class HellForgeClient
         if (active.Count == 1)
             return active[0].Id == HellForgePack.PackId("empire") ? "empire" : "commandos";
         if (active.Count == 0 && (catalog.Mods.Any(HellForgePack.IsStarWarsOverhaulMod) ||
-            (GameplayDefaultsApplied && !catalog.Mods.Any(m => m.Enabled && HellForgePreset.IsModeCompanion(m.Id)) &&
-             HellForgePreset.Problem(catalog with { HostingProblem = null }, checkOrder: false) == null)))
+            (GameplayDefaultsApplied && !catalog.Mods.Any(m => m.Enabled && HellForgePreset.IsModeCompanion(m.Id)))))
             return "regular";
         return null;
     }
