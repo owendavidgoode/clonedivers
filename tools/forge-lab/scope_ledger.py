@@ -207,6 +207,7 @@ MOD_EXTRA_TESTS = {
         "forge-mods/chaos-invasions/tests/carbon51_extended.inc",
         "forge-mods/chaos-invasions/tests/carbon51_test.c",
         "forge-mods/chaos-invasions/tests/carbon_native_mock.h",
+        "forge-mods/chaos-invasions/tests/combat_floor_test.inc",
         "forge-mods/chaos-invasions/tests/d12_capacity38_test.inc",
         "forge-mods/chaos-invasions/tests/d12_host_cardinality42_test.inc",
         "forge-mods/chaos-invasions/tests/d12_observation36_test.inc",
@@ -526,6 +527,18 @@ V25 = [
     (APPEARANCE_OWNERS, "tools/build-death-star-v25.py", " ".join(APPEARANCE_CHECKS)),
     (APPEARANCE_OWNERS + " C04b", "tools/build-frv-v25.py", " ".join(APPEARANCE_CHECKS)),
     (APPEARANCE_OWNERS + " C07b", "tools/build-lego-stud-blaster-v25.py", " ".join(APPEARANCE_CHECKS)),
+    (APPEARANCE_OWNERS, "tools/build-empire-audio-v254.py tools/empire_audio_bank.py tools/empire_audio_dsp.py "
+                        "tools/verify-empire-audio-v254.py tools/test-empire-audio-v254.py",
+     " ".join([*APPEARANCE_CHECKS, "tools/test-empire-audio-v254.py"])),
+    (APPEARANCE_OWNERS + " W02", FORGE + "build_lambda_wings.py " + FORGE + "test_lambda_wings.py",
+     " ".join([*APPEARANCE_CHECKS, FORGE + "test_lambda_wings.py"])),
+    (APPEARANCE_OWNERS, " ".join(FORGE + leaf for leaf in (
+        "r70_assets.py", "r70_beacon.py", "r70_build.py", "r70_census.py", "r70_compile.py",
+        "r70_evidence.py", "r70_field.py", "r70_finish.py", "r70_fit.py", "r70_fleet.py",
+        "r70_labels.py", "r70_mesh.py", "r70_motion.py", "r70_package.py", "r70_pose.py",
+        "r70_preserve.py", "r70_proof.py", "r70_render.py", "r70_roster.py", "r70_shape.py",
+        "r70_storm.py", "r70_title.py", "r70_verify.py", "test_r70.py")),
+     " ".join([*APPEARANCE_CHECKS, FORGE + "test_r70.py"])),
 ]
 V25_FILES = {name: (owners, tests.split()) for owners, names, tests in V25 for name in names.split()}
 FLAGS = {
@@ -636,9 +649,9 @@ def describe(path: str) -> tuple[str, list[str]]:
         if parts[2] == "hellforge-mod.json":
             tests = [*tests, *CATALOG_CHECKS]
         return COMPONENTS[folder], tests
-    if re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r2[234567]\.json", path):
+    if re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r2[2345678]\.json", path):
         return "L01a A07 R08", CATALOG_CHECKS
-    if re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones-r(?:30|31|41|42|44|45|46|47|48|49|50|51)|empire-r(?:59|60|64|65|66|67|68|69))\.json", path):
+    if re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones-r(?:30|31|41|42|44|45|46|47|48|49|50|51|52)|empire-r(?:59|60|64|65|66|67|68|69|70))\.json", path):
         return APPEARANCE_OWNERS, APPEARANCE_CHECKS
     if path in {"README.md", "manifest.json", "manifest-v3.json", "manifest-v3-current.json",
                 ".gitattributes", ".github/workflows/forge-packages.yml",
@@ -650,6 +663,7 @@ def describe(path: str) -> tuple[str, list[str]]:
                 "docs/releases/linux-v2.5.1.md", "docs/releases/v2.5.1.md",
                 "docs/releases/linux-v2.5.2.md", "docs/releases/v2.5.2.md",
                 "docs/releases/linux-v2.5.3.md", "docs/releases/v2.5.3.md",
+                "docs/releases/linux-v2.5.4.md", "docs/releases/v2.5.4.md",
                 "tools/qa-forge-package.sh"}:
         return "Q03 A07", RELEASE_CHECKS
     if path.startswith(("tools/forge-lab/", "docs/maintenance/")) or parts[0] in {
