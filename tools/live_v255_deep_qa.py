@@ -3955,6 +3955,38 @@ class Game:
                     return target
         return None
 
+    def seek_target(self, *, mounted_walker=False):
+        if not getattr(self, "ui", None):
+            return self.target()
+        view = self.view()
+        if not view:
+            if not mounted_walker:
+                view = self.wait_alive()
+            if not view:
+                return None
+        foes = live_targets(view)
+        if mounted_walker:
+            foes = sorted(foes, key=lambda r: (0 if 11.0 <= r["distance"] <= 94.0 else 1, r["distance"]))
+        for foe in foes[:6]:
+            x, y, z = foe["position"]
+            if self.aim([x, y, z + .9]):
+                return foe
+            if mounted_walker and self.mode == "empire" and 10.0 <= foe["distance"] <= 95.0:
+                if self.aim_aerial([x, y, z + .9], tolerance=5.2, steps=3):
+                    return foe
+        if foes and mounted_walker and all(r["distance"] < 11.0 for r in foes):
+            self.act(keys=("S",), seconds=1.1)
+            return None
+        if not foes:
+            from mission_driver import face_waypoint
+            px, py = view["position"][:2]
+            if math.hypot(px, py) > 125.0:
+                face_waypoint(self.ctrl, self.input, 0.0, 0.0)
+                self.act(keys=("W",) if mounted_walker else ("W", "SHIFT"), seconds=1.4)
+            else:
+                self.act(keys=("W",) if mounted_walker else ("W", "SHIFT"), seconds=1.35, dx=165)
+        return None
+
     def board(self, vehicle):
         ref, exo = vehicle["entity"], vehicle["resource"]
         self.check()
@@ -4139,7 +4171,8 @@ class Game:
 
     def fire_walker(self, vehicle):
         start, hatch = self.board(vehicle)
-        wait_for(self.check, self.target, 45, "mounted target", .35)
+        wait_for(self.check, lambda: self.seek_target(mounted_walker=True),
+                 75 if getattr(self, "ui", None) else 45, "mounted target", .35)
         if self.mode == "clones":
             exo = vehicle["resource"]
             label = "atte_" + EXOS[exo][-2:]
@@ -4162,7 +4195,8 @@ class Game:
         else:
             self.trigger("chin", "right", 2.1)
             time.sleep(1.3)
-            wait_for(self.check, self.target, 25, "missile target")
+            wait_for(self.check, lambda: self.seek_target(mounted_walker=True),
+                     45 if getattr(self, "ui", None) else 25, "missile target", .35)
             self.trigger("missile", "left", 1.)
             text = fresh_text(start, self.log(CAMERA))
             changes = rows(text, "ECP_CAMERA profile_change")
@@ -4217,7 +4251,7 @@ class Game:
         self.empire_dual_pending = True
         self.fire_walker(scout)
         self.get_laser()
-        wait_for(self.check, self.target, 40, "Sustained Beam Cannon target")
+        wait_for(self.check, lambda: self.seek_target(mounted_walker=False), 60, "Sustained Beam Cannon target", .35)
         self.recover_dropped_beam()
         time.sleep(.65)
         self.trigger("las98", "left", 3.2)
