@@ -1724,6 +1724,11 @@ def gui_phase(guard, ui, directory, versions):
                  "Texture": "full", "AutoPerformanceTier": False, "MinimizeToTray": False,
                  "PlayWithoutAccountSync": True,
                  "DiscordRpcEnabled": False, "CacheLocations": {str(HF): str(directory / "cache")}})
+    play_session = HF / "logs/play-session.json"
+    if play_session.is_file():
+        empty_run = "0" * 32
+        save(play_session, {"runId": empty_run, "run": str(HF / "logs/sessions" / empty_run),
+                            "startedUtc": now()})
     guard()
     exe = staged_launcher(directory)
     app = wmi([exe], exe.parent, prefs)
