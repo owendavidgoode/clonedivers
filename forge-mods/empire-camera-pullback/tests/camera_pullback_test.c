@@ -179,8 +179,10 @@ _Static_assert(offsetof(MockPropUnit, graph) == 0x60, "prop graph offset");
 
 #define MOCK_PROP_TAG 0x50524F50u
 
+static uintptr_t g_replaced_graph_unit, g_replaced_graph;
 static uintptr_t MockVtableGraph(uintptr_t u)
 {
+    if (u == g_replaced_graph_unit) return g_replaced_graph;
     return u + 0x60u;
 }
 static int MockVtableCamCount(uintptr_t u)
@@ -326,6 +328,7 @@ static HfStateListener g_sub_state;
 static HfStateListener g_sub_mstart;
 static HfStateListener g_sub_mend;
 static HfSpawnListener g_sub_spawn;
+static HfStatListener g_sub_stat;
 static HfEventCallback g_on_session_end;
 static HfEventCallback g_on_game_loaded;
 
@@ -347,6 +350,7 @@ static int MockSubscribe(HfMod* m, uint32_t kind, HfListener cb, void* user, int
     else if (kind == HF_ON_MISSION_START) g_sub_mstart = (HfStateListener)(void (*)(void))cb;
     else if (kind == HF_ON_MISSION_END) g_sub_mend = (HfStateListener)(void (*)(void))cb;
     else if (kind == HF_ON_SPAWN) g_sub_spawn = (HfSpawnListener)(void (*)(void))cb;
+    else if (kind == HF_ON_STAT) g_sub_stat = (HfStatListener)(void (*)(void))cb;
     return 1;
 }
 
@@ -370,6 +374,12 @@ static void MockOrigStep(void* app)
 
 static uintptr_t MockLookupUnit(uint32_t ref);
 
+/* Six disjoint canary buffers cover every transform of the synthetic rig,
+ * including dirty-bit writes which might otherwise leave the same bytes. */
+static float g_leg_buffers[6][33][16];
+static unsigned g_chassis_setter_hits;
+static int g_guard_legs;
+
 static void MockSetLocalPose(uint32_t ref, int32_t node, const float pose[16])
 {
     MockUnit* unit = (MockUnit*)MockLookupUnit(ref);
@@ -381,9 +391,19 @@ static void MockSetLocalPose(uint32_t ref, int32_t node, const float pose[16])
     }
     uint32_t* dirty = (uint32_t*)unit->graph.dirty_words;
     uint32_t bit = (uint32_t)node + 1u;
+    float* dest = (float*)(unit->graph.local_poses + (uintptr_t)node * 64u);
+    if (g_guard_legs) {
+        uintptr_t ptrs[3] = {(uintptr_t)dest, (uintptr_t)dirty, (uintptr_t)&dirty[bit / 32u]};
+        for (unsigned i = 0; i < 7; ++i) {
+            uintptr_t start = i < 6 ? (uintptr_t)g_leg_buffers[i] : (uintptr_t)g_walker_unit.graph.dirty_storage;
+            uintptr_t end = start + (i < 6 ? sizeof(g_leg_buffers[i]) : sizeof(g_walker_unit.graph.dirty_storage));
+            for (unsigned j = 0; j < 3; ++j) {
+                if (ptrs[j] < end && start < ptrs[j] + (j ? 4u : 64u)) ++g_chassis_setter_hits;
+            }
+        }
+    }
     dirty[bit / 32u] |= 1u << (bit % 32u);
     dirty[0] |= 1u;
-    float* dest = (float*)(unit->graph.local_poses + (uintptr_t)node * 64u);
     if (ref == g_shuttle_unit.ref && (node == 137 || node == 138)) {
         ++g_wing_calls;
         memcpy(dest, pose, 16 * sizeof(float));
@@ -451,6 +471,8 @@ static float g_test_target_range;
 static EcpVec3 g_atte_ray_start, g_atte_ray_forward;
 static int g_dismount_during_ray;
 static int g_retire_during_ray;
+static void (*g_fault_during_ray)(void);
+static int g_fault_on_clamp;
 static int MockRaycast(
     uint32_t query,
     const float from[3],
@@ -469,6 +491,10 @@ static int MockRaycast(
     }
     if (query != ECP_RAYCAST_QUERY_ID) return 0;
     g_ray_count++;
+    if (g_fault_during_ray && (g_fault_on_clamp || length == 114.0f || length == 115.0f)) {
+        g_fault_during_ray();
+        g_fault_during_ray = NULL;
+    }
     switch (g_retire_during_ray) {
         case 1: InterlockedExchange(&g_disarmed, 1); break;
         case 2: InterlockedExchange(&g_sessionEnded, 1); break;
@@ -717,6 +743,12 @@ static uintptr_t RogueVtableTrap(uintptr_t u)
 
 static void ResetHarnessScene(void)
 {
+    g_viewport = &g_cam_unit;
+    g_guard_legs = g_fault_on_clamp = 0;
+    g_replaced_graph_unit = g_replaced_graph = 0;
+    g_chassis_setter_hits = 0;
+    g_fail_hf_read_addr_a = g_fail_hf_read_addr_b = 0;
+    g_fault_during_ray = NULL;
     g_writer_loaded = 1;
     memset(&g_loader, 0, sizeof(g_loader));
     uint8_t* unit_vtbl = g_mock_exe_module + ECP_EXE_UNIT_VTABLE;
@@ -846,6 +878,7 @@ static void test_options_parser_and_bounds(const char* temp_dir)
         "ship_walk_enabled = true # inline comment\n"
         "wall_safety_margin = 0.01 ; clamped to 0.05\n"
         "fov_min = 0.88\n"
+        "walker_fov_min = 0.35\n"
         "toggle_vk = 0x78\n"
         "allow_experimental_spring_arm = true\n"
         "[walker]\n"
@@ -860,6 +893,7 @@ static void test_options_parser_and_bounds(const char* temp_dir)
     TEST_CHECK(opts.toggle_vk == 0x78u, "parsed hex toggle_vk");
     TEST_NEAR(opts.wall_safety_margin, 0.05f, 1e-5f, "clamped min safety margin");
     TEST_NEAR(opts.fov_min, 0.88f, 1e-5f, "parsed fov_min");
+    TEST_CHECK(opts.walker_fov_min == 0.45f, "configured 0.35 cannot lower mounted optics floor");
     TEST_NEAR(opts.walker_pullback_distance, 3.10f, 1e-5f, "parsed walker pullback");
     TEST_NEAR(opts.lego_pullback_distance, 0.35f, 1e-5f, "parsed lego pullback");
 
@@ -872,6 +906,7 @@ static void test_options_parser_and_bounds(const char* temp_dir)
             fclose(f);
             EcpOptions loaded;
             TEST_CHECK(ecp_options_load_file(&loaded, path) == 1, "load options file");
+            TEST_CHECK(loaded.walker_fov_min == 0.45f, "options.ini enforces mounted optics floor");
             TEST_NEAR(loaded.walker_lift_z, 1.90f, 1e-5f, "file walker_lift_z");
         }
     }
@@ -3241,6 +3276,230 @@ static void test_atte_retire_during_aim(void)
     }
 }
 
+static int g_fault;
+static void InvalidateMount(void)
+{
+    EcpEntityDescriptor* pilot = (EcpEntityDescriptor*)(g_mock_entity_mgr + ECP_EM_DESCRIPTORS + 5 * 24);
+    switch (g_fault) {
+        case 0: g_diver_unit.graph.link_parent = 0; break;
+        case 1: --g_walker_unit.graph.node_count; break;
+        case 2: ++g_walker_unit.graph.node_count; break;
+        case 3: g_walker_unit.graph.node_count = g_walker_unit.graph.node_count == 106 ? 198 : 106; break;
+        case 4: g_walker_unit.resource_storage ^= 1; break;
+        case 5: g_walker_unit.ref = 0; break;
+        case 6: g_walker_unit.graph.world_poses = 0; break;
+        case 7: g_diver_unit.parent = (uintptr_t)&g_walker_unit_b; break;
+        case 8: g_diver_unit.resource_storage = 0; break;
+        case 9: pilot->reference = 0; break;
+        case 10: pilot->flags = 0; break;
+        case 11: memset(g_mock_hm_records + 2 * ECP_HM_RECORD_STRIDE + ECP_HM_HEALTH_OFFSET, 0, 4); break;
+        case 12: memset(g_mock_player_mgr + ECP_PLAYERS_LIFE_OFFSET + 2 * ECP_PLAYERS_SLOT_STRIDE, 0, 4); break;
+        case 13: memset(g_mock_player_mgr + ECP_PLAYERS_NET_OFFSET + 2 * ECP_PLAYERS_NET_STRIDE, 0, 4); break;
+        case 14: memset(g_mock_player_mgr + ECP_PLAYERS_PEER_OFFSET + 2 * ECP_PLAYERS_SLOT_STRIDE, 0, 8); break;
+        case 15: g_testPeerIsFpOverride = MockPeerIsFpActive; g_mock_peer_fp_active = 1; break;
+        case 16: g_cam_unit.cam.vertical_fov = 0.449f; break;
+        case 17: g_mock_browse_cam = HF_BROWSE_CAMERA_HELD; break;
+        case 18: case 19: case 20: {
+            MockUnit* unit = g_fault == 18 ? &g_walker_unit : g_fault == 19 ? &g_diver_unit : &g_cam_unit;
+            g_replaced_graph_unit = (uintptr_t)unit;
+            g_walker_unit_b.graph = unit->graph;
+            g_replaced_graph = (uintptr_t)&g_walker_unit_b.graph;
+            break;
+        }
+        case 21:
+            memcpy(g_cam_unit.local_poses[1], g_cam_unit.local_poses[0], 64);
+            g_cam_unit.graph.local_poses = (uintptr_t)g_cam_unit.local_poses[1];
+            break;
+        case 22: g_cam_unit.ref = 0; break;
+        case 23: g_cam_unit.local_poses[0][9] += 1; break;
+        case 24: g_fail_hf_read_addr_a = (uintptr_t)g_cam_unit.local_poses; break;
+        case 25: g_cam_unit.graph.dirty_words = 0; g_diver_unit.graph.link_parent = 0; break;
+        case 26: g_mock_player_descs[2][ECP_PLAYERS_LOCAL_FLAG] = 0; break;
+        case 27: g_diver_unit.parent = 0; break;
+        case 28: {
+            uintptr_t other = (uintptr_t)g_mock_player_descs[3];
+            g_mock_player_descs[3][ECP_PLAYERS_LOCAL_FLAG] = 1;
+            memcpy(g_mock_player_mgr + ECP_PLAYERS_DESC_OFFSET + 2 * sizeof(other), &other, sizeof(other));
+            break;
+        }
+        case 29: memset(g_mock_local_user + ECP_LOCALUSER_PEER_OFFSET, 0, sizeof(uint64_t)); break;
+        case 30: pilot->resource = 0; break;
+        case 31: pilot->network++; break;
+        case 32: pilot->entity++; break;
+        case 33: g_diver_unit.ref = 0; break;
+        case 34: g_mock_hm_records[2 * ECP_HM_RECORD_STRIDE + ECP_HM_LIFE_OFFSET] = 1; break;
+        case 35: g_walker_unit.graph.local_poses = (uintptr_t)g_leg_buffers; break;
+        case 36: g_walker_unit.graph.dirty_words = (uintptr_t)g_walker_unit_b.graph.dirty_storage; break;
+        case 37: g_walker_unit.graph.dirty_num_bits += 32; break;
+    }
+}
+
+static void test_mid_ray_invalidation(void)
+{
+    for (unsigned rig = 0; rig < 4; ++rig) {
+        for (g_fault = 0; g_fault <= 37; ++g_fault) {
+            InitMockAtte(rig == 1, 2);
+            if (g_fault == 27) g_diver_unit.parent = (uintptr_t)&g_walker_unit;
+            if (rig == 2) {
+                g_walker_unit.resource_storage = ECP_ALT_PATRIOT;
+                g_diver_unit.parent = (uintptr_t)&g_walker_unit;
+            }
+            if (rig == 3) g_walker_unit.graph.node_count = 106;
+            float camera[16], weapons[2][16];
+            memcpy(camera, g_cam_unit.local_poses, sizeof(camera));
+            for (unsigned i = 0; i < 2; ++i) memcpy(weapons[i], g_weapons[i].local_poses, 64);
+            EcpStepDetour(NULL);
+            TEST_CHECK(g_rt.has_last_written && g_rt.applied_frames == 1 &&
+                       (rig == 3 ? g_rt.has_target : g_rt.weapon_count == 2), "prior frame owns mount");
+            g_testTickMsOverride += 1000;
+            g_fault_during_ray = InvalidateMount;
+            EcpStepDetour(NULL);
+            g_mock_peer_fp_active = 0;
+            TEST_CHECK(!g_fault_during_ray && !g_rt.has_target && !g_rt.weapon_count &&
+                       g_rt.applied_frames == 1 && !LogHistoryContains(" frame=2") &&
+                       g_rt.last_bypass != ECP_BYPASS_NONE && g_rt.active_profile == ECP_PROFILE_NONE,
+                       "mid-aim invalidation cannot count a frame, publish a sight line or log convergence");
+            TEST_CHECK(g_weapon_calls == (rig == 3 ? 0 : 4) && !memcmp(weapons[0], g_weapons[0].local_poses, 64) &&
+                       !memcmp(weapons[1], g_weapons[1].local_poses, 64), "both guns restored on invalidated frame");
+            if (g_fault < 20 || g_fault > 25) {
+                TEST_CHECK(!g_rt.has_last_written && g_set_pose_calls == 2 &&
+                           !memcmp(camera, g_cam_unit.local_poses, sizeof(camera)),
+                           "mid-ray dismount restores the exact camera base in the same frame as both guns");
+            } else {
+                TEST_CHECK(g_set_pose_calls == 1 && g_rt.has_last_written == (g_fault == 24),
+                           "never restore changed camera, retain ownership only on transient read failure");
+                if (g_fault == 24) {
+                    g_fail_hf_read_addr_a = 0;
+                    g_diver_unit.graph.link_parent = 0;
+                    EcpStepDetour(NULL);
+                    TEST_CHECK(!g_rt.has_last_written && !memcmp(camera, g_cam_unit.local_poses, sizeof(camera)),
+                               "transient ray read fault restores camera on the first readable frame");
+                }
+            }
+        }
+    }
+    InitMockAtte(1, 2);
+    EcpStepDetour(NULL);
+    g_fault = 0;
+    g_fault_on_clamp = 1;
+    g_fault_during_ray = InvalidateMount;
+    EcpStepDetour(NULL);
+    TEST_CHECK(!g_rt.has_last_written && !g_rt.weapon_count && g_rt.applied_frames == 1 &&
+               g_set_pose_calls == 2 && g_weapon_calls == 4, "wall ray dismount releases both previous writes");
+    for (unsigned variant = 0; variant < 2; ++variant) {
+        InitMockAtte(variant, 2);
+        g_walker_unit.graph.node_count = 197;
+        EcpStepDetour(NULL);
+        TEST_CHECK(!g_rt.has_last_written && !g_weapon_calls && !g_rt.applied_frames,
+                   "reject an already-short EXO chassis at admission");
+    }
+}
+
+static void test_atte_optics_floor(void)
+{
+    for (unsigned rig = 0; rig < 3; ++rig) {
+        InitMockAtte(rig == 1, 2);
+        if (rig == 2) {
+            g_walker_unit.resource_storage = ECP_ALT_PATRIOT;
+            g_diver_unit.parent = (uintptr_t)&g_walker_unit;
+        }
+        g_opts.walker_fov_min = 0.35f; /* Also exercise an unsanitized value. */
+        g_testPeerIsFpOverride = MockPeerIsFpActive;
+        g_cam_unit.cam.vertical_fov = 0.449f;
+        EcpStepDetour(NULL);
+        TEST_CHECK(!g_set_pose_calls && !g_weapon_calls && g_rt.last_bypass == ECP_BYPASS_FOV, "0.449 rad yields");
+        g_cam_unit.cam.vertical_fov = 0.450f;
+        EcpStepDetour(NULL);
+        TEST_CHECK(g_rt.has_last_written && g_rt.weapon_count == 2, "0.450 rad admits linked third person");
+        g_mock_peer_fp_active = 1;
+        EcpStepDetour(NULL);
+        g_mock_peer_fp_active = 0;
+        TEST_CHECK(!g_rt.has_last_written && !g_rt.weapon_count && g_rt.last_bypass == ECP_BYPASS_PEER_FIRST_PERSON,
+                   "peer HUD sight transition immediately restores both");
+        EcpStepDetour(NULL);
+        TEST_CHECK(g_rt.has_last_written && g_rt.weapon_count == 2, "return from peer sight resumes third person");
+        g_cam_unit.cam.vertical_fov = 0.449f;
+        EcpStepDetour(NULL);
+        TEST_CHECK(!g_rt.has_last_written && !g_rt.weapon_count && g_rt.applied_frames == 2,
+                   "crossing below the floor releases both without counting an applied frame");
+    }
+}
+
+static void test_atte_stat_evidence(void)
+{
+    InitMockAtte(1, 2);
+    TEST_CHECK(g_sub_stat != NULL, "local shot listener installed");
+    HfStatEvent event = {{sizeof(event), HF_ON_STAT, 1}, HF_STAT_SHOTS, 2, 25, 0, 42, 1,
+                         {{kEcpWeaponPins[2].resource, 2, 0}}};
+    g_sub_stat(g_mod, &event, NULL);
+    TEST_CHECK(!LogHistoryContains("AT-TE shots"), "no attribution before mounting");
+    g_cam_unit.cam.vertical_fov = 0.51f;
+    EcpStepDetour(NULL);
+    TEST_CHECK(LogHistoryContains("frame=1 fov=0.510000 qpc_ns="), "timestamped zoom evidence");
+    event.stat = HF_STAT_HITS;
+    g_sub_stat(g_mod, &event, NULL);
+    event.stat = HF_STAT_SHOTS;
+    event.sources[0].added = 0;
+    g_sub_stat(g_mod, &event, NULL);
+    event.sources[0].added = 2;
+    event.sources[0].resource = 1;
+    g_sub_stat(g_mod, &event, NULL);
+    TEST_CHECK(!LogHistoryContains("AT-TE shots"), "reject unrelated, empty or foreign shot samples");
+    event.sources[0].resource = kEcpWeaponPins[2].resource;
+    g_sub_stat(g_mod, &event, NULL);
+    TEST_CHECK(LogHistoryContains("AT-TE shots walker=0x00400010 source=0xFF9878576A4C543B added=2 qpc_ns="),
+               "local shot growth bound to current walker");
+    g_dismount_during_ray = 1;
+    EcpStepDetour(NULL);
+    uint32_t count = g_log_count;
+    g_sub_stat(g_mod, &event, NULL);
+    TEST_CHECK(g_log_count == count, "no shot credit after mid-ray dismount");
+}
+
+static void test_atte_chassis_canaries(void)
+{
+    float expected[6][33][16];
+    for (unsigned leg = 0; leg < 6; ++leg)
+        for (unsigned i = 0; i < 33; ++i)
+            InitLocalPoseLookingPlusY(expected[leg][i], 0.07f, -0.18f, (float)(leg * 33 + i) * 0.0001f);
+    for (int kind = 0; kind < 15; ++kind) {
+        InitMockAtte(1, 1);
+        memcpy(g_leg_buffers, expected, sizeof(expected));
+        g_walker_unit.graph.local_poses = (uintptr_t)g_leg_buffers;
+        g_guard_legs = 1;
+        MockSceneGraph* child = &g_weapons[0].graph;
+        uintptr_t locals = (uintptr_t)g_leg_buffers, dirty = g_walker_unit.graph.dirty_words;
+        if (kind < 6) child->local_poses = (uintptr_t)g_leg_buffers[kind];
+        if (kind == 6) child->dirty_words = dirty + 6 * sizeof(uint32_t);
+        if (kind == 7) child->dirty_words = locals + sizeof(expected) - 2;
+        if (kind == 8) child->local_poses = dirty;
+        if (kind == 9) child->local_poses = locals - 32;
+        if (kind == 10) child->dirty_words = dirty - 2;
+        if (kind == 11) child->local_poses = UINTPTR_MAX - 32u;
+        if (kind == 12) child->dirty_words = UINTPTR_MAX - 2u;
+        if (kind == 14) child->dirty_words = dirty;
+        EcpStepDetour(NULL);
+        if (kind == 13) {
+            TEST_CHECK(g_rt.weapon_count == 1 && g_weapon_calls == 1, "separate child admitted before alias");
+            child->dirty_words = dirty;
+            g_diver_unit.graph.link_parent = 0;
+            EcpStepDetour(NULL);
+            TEST_CHECK(g_weapon_calls == 1 && g_rt.weapon_count == 1, "aliased dirty pointer blocks restore too");
+            child->dirty_words = (uintptr_t)child->dirty_storage;
+            EcpStepDetour(NULL);
+            TEST_CHECK(g_weapon_calls == 2 && !g_rt.weapon_count, "restore completes once buffers are separate");
+        } else {
+            TEST_CHECK(!g_weapon_calls && !g_rt.weapon_count && !LogHistoryContains("AT-TE convergence"),
+                       "overlap or overflow cannot authorize the weapon setter");
+        }
+        TEST_CHECK(!g_chassis_setter_hits && !memcmp(expected, g_leg_buffers, sizeof(expected)) &&
+                   !memcmp(g_walker_unit.graph.dirty_storage, (uint32_t[7]){0}, 7 * sizeof(uint32_t)),
+                   "six leg buffers and every chassis dirty word unchanged throughout");
+    }
+    TEST_CHECK(EcpSeparateSpans(0x10000, 64, 0x10040, 4) && !EcpSeparateSpans(0x10000, 64, 0x1003f, 4),
+               "half-open spans admit adjacency and reject one byte of overlap");
+}
+
 static void test_atte_convergence(void)
 {
     for (unsigned variant = 0; variant < 4; ++variant) {
@@ -4027,6 +4286,10 @@ int main(int argc, char** argv)
     test_atte_boarding();
     test_atte_profile_edges();
     test_atte_retire_during_aim();
+    test_mid_ray_invalidation();
+    test_atte_optics_floor();
+    test_atte_stat_evidence();
+    test_atte_chassis_canaries();
     test_atte_convergence();
     test_atte_child_guards();
     test_scaled_weapon_pivot();

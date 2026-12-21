@@ -9,6 +9,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define ECP_MOUNTED_ZOOM_MIN 0.45f
+
 typedef struct EcpOptions {
     int enabled;
     int ship_walk_enabled;
@@ -87,7 +89,7 @@ static inline void ecp_options_sanitize(EcpOptions* opts)
     opts->blend_in_seconds = ecp_clampf(opts->blend_in_seconds, 0.0f, 2.0f, 0.18f);
     opts->wall_safety_margin = ecp_clampf(opts->wall_safety_margin, 0.05f, 2.0f, 0.28f);
     opts->fov_min = ecp_clampf(opts->fov_min, 0.35f, 1.40f, 0.85f);
-    opts->walker_fov_min = ecp_clampf(opts->walker_fov_min, 0.35f, 1.40f, 0.70f);
+    opts->walker_fov_min = ecp_clampf(opts->walker_fov_min, ECP_MOUNTED_ZOOM_MIN, 1.40f, 0.70f);
     opts->fov_max = ecp_clampf(opts->fov_max, 0.90f, 2.60f, 1.65f);
     if (opts->fov_max < opts->fov_min) opts->fov_max = opts->fov_min + 0.10f;
     opts->sights_distance_min = ecp_clampf(opts->sights_distance_min, 0.20f, 1.50f, 0.55f);
