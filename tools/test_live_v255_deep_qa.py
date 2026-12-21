@@ -2105,10 +2105,10 @@ class SessionSafety(unittest.TestCase):
         w_before = "ATST_WRITER health walkers=1 wrecks=0\n"
         w_after = w_before + "ATST_WRITER health walkers=2 wrecks=1\n"
         game.log = Mock(side_effect=[w_before, w_after, w_after])
-        with patch.object(qa.time, "monotonic", return_value=300.):
+        with patch.object(qa.time, "monotonic", return_value=500.):
             self.assertFalse(game.empire_finish_dual())
             self.assertTrue(game.empire_dual_pending)
-        with patch.object(qa.time, "monotonic", return_value=520.), patch.object(qa.time, "sleep"):
+        with patch.object(qa.time, "monotonic", return_value=620.), patch.object(qa.time, "sleep"):
             self.assertTrue(game.empire_finish_dual())
             self.assertFalse(game.empire_dual_pending)
             self.assertEqual(game.report["dual"], [41, 59])

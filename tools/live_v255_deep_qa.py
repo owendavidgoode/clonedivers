@@ -354,6 +354,17 @@ def hatch_prompt(text):
             or re.search(r"\b" + verb + target + r" e\b", label), "no walker hatch E prompt")
 
 
+def any_walker_hatch_prompt(text, mode):
+    if mode == "clones":
+        hatch_prompt(text)
+        return
+    target = r"(?:the )?(?:at st|walker|exosuit|exo suit|hatch|scout walker|heavy walker|assault walker)\b"
+    verb = r"(?:enter|board|mount|pilot|use|interact with) "
+    label = words(text)
+    require(re.search(r"\be (?:to )?" + verb + target, label)
+            or re.search(r"\b" + verb + target + r" e\b", label), "no walker hatch E prompt")
+
+
 def convergence(row, vehicle):
     stamp, frame, fov = int(row.get("qpc_ns", 0)), int(row["frame"]), float(row.get("fov", 0))
     require(row["nodes"] == "198" and int(row["weapons"]) >= 2 and frame > 0
@@ -2655,11 +2666,9 @@ class Game:
             return self.hud_prompt_match(self.capture("walk"), prompt)
         return False
 
-    def hud_prompt_match(self, shot, prompt):
-        if includes(self.text(shot), prompt):
-            return True
+    def white_hud_text(self, shot):
         if not getattr(self, "ui", None) or not isinstance(shot, Path) or not shot.is_file():
-            return False
+            return ""
         with Image.open(shot) as im:
             up = im.convert("RGB").resize((im.width * 4, im.height * 4), Image.Resampling.BICUBIC)
             arr = np.asarray(up, dtype=np.float32)
@@ -2669,7 +2678,12 @@ class Game:
             bw = Image.fromarray(((1.0 - score) * 255.0).astype(np.uint8))
             path = self.dir / f"ocr-hud-{uuid.uuid4().hex}.png"
             bw.save(path, compress_level=1)
-        return includes(self.ui.ocr(path), prompt)
+        return self.ui.ocr(path)
+
+    def hud_prompt_match(self, shot, prompt):
+        if includes(self.text(shot), prompt):
+            return True
+        return includes(self.white_hud_text(shot), prompt)
 
     def prompt_visible(self, label, prompt):
         if self.hud_prompt_match(self.capture(label), prompt):
@@ -3475,12 +3489,45 @@ class Game:
             require(len(candidates) <= 1, f"ambiguous {expected} delivery")
             if candidates:
                 chassis = candidates[0]
+                if getattr(self, "ui", None):
+                    # Follow the descending shuttle until the walker touches down and uncouples on the ground.
+                    prev_z = chassis["position"][2]
+                    settled = 0
+                    touch_deadline = time.monotonic() + 25.0
+                    tick_n = 0
+                    while time.monotonic() < touch_deadline:
+                        time.sleep(.32)
+                        tick_n += 1
+                        if self.mode == "empire" and kind == "scout" and capture_lambda:
+                            self.capture("lambda_cruise", "lambda_landing")
+                        else:
+                            self.capture("delivery")
+                        cur = next((r for r in self.nearby() if r["entity"] == chassis["entity"]
+                                    and EXOS.get(r["resource"]) == expected), None)
+                        if not cur:
+                            continue
+                        st = self.view()
+                        pz = st["position"][2] if st else cur["position"][2]
+                        dz = abs(cur["position"][2] - prev_z)
+                        prev_z = cur["position"][2]
+                        chassis = cur
+                        if tick_n % 3 == 0:
+                            self.aim([*cur["position"][:2], cur["position"][2] + 1.5])
+                        if cur["position"][2] <= pz + 4.2 and dz <= 0.16:
+                            settled += 1
+                            if settled >= 4:
+                                time.sleep(1.1)
+                                chassis = next((r for r in self.nearby() if r["entity"] == chassis["entity"]
+                                                and EXOS.get(r["resource"]) == expected), chassis)
+                                break
+                        else:
+                            settled = 0
                 if self.mode == "clones":
                     chassis["unitRef"] = walker_ref(self.driver.probe, self.ctrl.config["entity_layout"], chassis)
                     chassis["ns"] = time.perf_counter_ns()
                 self.aim(chassis["position"])
                 if self.mode == "empire" and kind == "scout" and capture_lambda:
-                    self.burst(4, "lambda_landing")
+                    self.burst(2.5, "lambda_landing")
                 self.event("delivered", entity=chassis["entity"], resource=chassis["resource"],
                            unitRef=chassis.get("unitRef"), deliveryNs=chassis.get("ns"))
                 return chassis
@@ -3517,11 +3564,73 @@ class Game:
         ref, exo = vehicle["entity"], vehicle["resource"]
         self.check()
         found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), None)
-        require(found and self.approach(found, 3.5), "cannot reach walker")
-        # Walk to the physical hatch, never infer boarding from proximity.
-        require(self.aim([*found["position"][:2], found["position"][2]+1.6]), "walker hatch not targeted")
-        frame = self.capture("before_board")
-        prompt = self.text(frame)
+        if not getattr(self, "ui", None):
+            require(found and self.approach(found, 3.5), "cannot reach walker")
+            # Walk to the physical hatch, never infer boarding from proximity.
+            require(self.aim([*found["position"][:2], found["position"][2]+1.6]), "walker hatch not targeted")
+            frame = self.capture("before_board")
+            prompt = self.text(frame)
+            if self.mode == "clones":
+                hatch_prompt(prompt)
+                walker_ref(self.driver.probe, self.ctrl.config["entity_layout"], vehicle)
+            start = self.log(CAMERA)
+            begin, end = self.act(keys=("E",))
+            hatch = dict(key="E", entity=ref, resource=exo, unitRef=vehicle.get("unitRef"), prompt=prompt,
+                         png=frame.name, startNs=begin, endNs=end)
+            self.event("interact", **hatch)
+            if self.mode == "clones":
+                samples = wait_for(self.check, lambda: rows(fresh_text(start, self.log(CAMERA)), "ECP_CAMERA AT-TE convergence"),
+                                   14, "mounted camera profile")
+                require(convergence(samples[-1], vehicle)[0] > begin, "convergence predates hatch interaction")
+            else:
+                marker = "to=walker_atst_scaled bypass_reason=active"
+                wait_for(self.check, lambda: marker in fresh_text(start, self.log(CAMERA)), 14, "mounted camera profile")
+            self.capture("mounted")
+            return start, hatch
+        from mission_driver import face_waypoint
+        require(found and self.approach(found, 2.5), "cannot reach walker")
+        st0 = self.view()
+        px0, py0 = st0["position"][:2] if st0 else (found["position"][0] - 2.0, found["position"][1])
+        base_ang = math.atan2(py0 - found["position"][1], px0 - found["position"][0])
+        frame = None
+        prompt = ""
+        matched_hatch = False
+        # Search initial bearing + 8 perimeter angles at 2.1m radius to locate the rear [E] boarding hatch.
+        for step_idx in range(9):
+            if step_idx > 0:
+                found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
+                ang = base_ang + (step_idx * math.pi / 4.0)
+                wx = found["position"][0] + 2.15 * math.cos(ang)
+                wy = found["position"][1] + 2.15 * math.sin(ang)
+                for _ in range(5):
+                    cur_st = self.view()
+                    if not cur_st or math.hypot(cur_st["position"][0] - wx, cur_st["position"][1] - wy) < 0.75:
+                        break
+                    if face_waypoint(self.ctrl, self.input, wx, wy):
+                        self.act(keys=("W",), seconds=.34)
+            found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
+            if not self.aim([*found["position"][:2], found["position"][2] + 1.25]):
+                continue
+            self.act(keys=("W",), seconds=.22)
+            self.aim([*found["position"][:2], found["position"][2] + 1.25])
+            frame = self.capture("before_board")
+            prompt = self.text(frame)
+            try:
+                any_walker_hatch_prompt(prompt, self.mode)
+                matched_hatch = True
+                break
+            except Blocked:
+                hud_extra = self.white_hud_text(frame)
+                if hud_extra:
+                    combined = f"{prompt} {hud_extra}".strip()
+                    try:
+                        any_walker_hatch_prompt(combined, self.mode)
+                        prompt = combined
+                        matched_hatch = True
+                        break
+                    except Blocked:
+                        pass
+        require(frame is not None, "walker hatch not targeted")
         if self.mode == "clones":
             hatch_prompt(prompt)
             walker_ref(self.driver.probe, self.ctrl.config["entity_layout"], vehicle)
@@ -3536,6 +3645,27 @@ class Game:
             require(convergence(samples[-1], vehicle)[0] > begin, "convergence predates hatch interaction")
         else:
             marker = "to=walker_atst_scaled bypass_reason=active"
+            deadline = time.monotonic() + 4.0
+            while time.monotonic() < deadline and marker not in fresh_text(start, self.log(CAMERA)):
+                time.sleep(.25)
+            if marker not in fresh_text(start, self.log(CAMERA)):
+                for retry_ang in (math.pi, math.pi / 2.0, -math.pi / 2.0, 0.0):
+                    found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
+                    rx = found["position"][0] + 1.95 * math.cos(base_ang + retry_ang)
+                    ry = found["position"][1] + 1.95 * math.sin(base_ang + retry_ang)
+                    for _ in range(5):
+                        cur_st = self.view()
+                        if not cur_st or math.hypot(cur_st["position"][0] - rx, cur_st["position"][1] - ry) < 0.75:
+                            break
+                        if face_waypoint(self.ctrl, self.input, rx, ry):
+                            self.act(keys=("W",), seconds=.34)
+                    found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
+                    if self.aim([*found["position"][:2], found["position"][2] + 1.25]):
+                        self.act(keys=("W",), seconds=.24)
+                        self.act(keys=("E",), seconds=.26)
+                        time.sleep(1.5)
+                        if marker in fresh_text(start, self.log(CAMERA)):
+                            break
             wait_for(self.check, lambda: marker in fresh_text(start, self.log(CAMERA)), 14, "mounted camera profile")
         self.capture("mounted")
         return start, hatch
@@ -3629,7 +3759,7 @@ class Game:
     def empire_finish_dual(self):
         if not getattr(self, "empire_dual_pending", False):
             return True
-        if time.monotonic() - getattr(self, "empire_first_scout_t", 0.0) < 406.0:
+        if time.monotonic() - getattr(self, "empire_first_scout_t", 0.0) < 508.0:
             return False
         for _ in range(2):
             if self.approach(self.empire_first_scout, 26.0):
@@ -3857,7 +3987,7 @@ class Game:
                 self.key("V")
                 stim = time.monotonic()
             if getattr(self, "empire_dual_pending", False) and (
-                    time.monotonic() - getattr(self, "empire_first_scout_t", 0.0) >= 406.0):
+                    time.monotonic() - getattr(self, "empire_first_scout_t", 0.0) >= 508.0):
                 self.empire_finish_dual()
                 continue
             self.waves(state, tracked)
