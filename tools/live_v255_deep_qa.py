@@ -3711,6 +3711,64 @@ class Game:
             time.sleep(.18)
         raise Blocked(f"{expected} delivery not observed")
 
+    def select_support_weapon(self):
+        """Idempotently select Slot 3 (Support Weapon) via 1 -> 3 so pressing 3 never toggles back to Primary."""
+        self.key("1", .22)
+        time.sleep(.22)
+        self.key("3", .34)
+        time.sleep(.45)
+
+    def verify_beam_equipped(self):
+        if not getattr(self, "ui", None):
+            return True
+        from concurrent.futures import ThreadPoolExecutor
+        from hd2h import capture
+        self.select_support_weapon()
+        probe = self.dir / "beam-probe.png"
+        matched = False
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            fut = pool.submit(self.input.fire, seconds=1.1, before_send=self.check)
+            time.sleep(.78)
+            for _ in range(2):
+                if fut.done():
+                    break
+                try:
+                    snap = capture.shoot(self.pid, probe)
+                    if snap.get("world") is True and probe.is_file():
+                        with Image.open(probe) as im:
+                            if emerald(im, (0.34, 0.28, 0.72, 0.68)) >= 12:
+                                matched = True
+                                break
+                except Exception:
+                    pass
+                time.sleep(.14)
+            fut.result()
+        probe.unlink(missing_ok=True)
+        return matched
+
+    def recover_dropped_beam(self):
+        if not getattr(self, "ui", None):
+            return
+        st = self.wait_alive()
+        if not st or st["avatar"] == getattr(self, "_las98_avatar", st["avatar"]):
+            self.select_support_weapon()
+            return
+        drop_pos = getattr(self, "_las98_pos", None)
+        if drop_pos:
+            self.approach({"position": drop_pos}, 2.0, steps=28)
+            for ang in (0.0, 90.0, -90.0, 180.0):
+                if ang:
+                    self.act(dx=round(ang / 0.042), seconds=.12)
+                    self.act(keys=("W",), seconds=.25)
+                self.key("E", .55)
+                if self.verify_beam_equipped():
+                    st_now = self.view()
+                    if st_now:
+                        self._las98_avatar = st_now["avatar"]
+                        self._las98_pos = list(st_now["position"])
+                    return
+        self.select_support_weapon()
+
     def get_laser(self):
         from mission_driver import face_waypoint
         st0 = self.wait_alive()
@@ -3725,13 +3783,8 @@ class Game:
                     self.act(keys=("W", "SHIFT"), seconds=1.4)
                 st0 = self.wait_alive()
         origin = list(st0["position"][:2]) if st0 else None
-        base_shot = self.capture("pickup")
-        hud_box = (112, 620, 226, 658)
-        hud_before = None
-        if base_shot is not None and isinstance(base_shot, Path) and base_shot.is_file():
-            with Image.open(base_shot) as im0:
-                hud_before = np.asarray(im0.crop(hud_box).convert("L"), dtype=np.float32)
-        self.act(dy=210 if getattr(self, "ui", None) else 130)
+        self.capture("pickup")
+        self.act(dy=240 if getattr(self, "ui", None) else 130)
         old = self.throw("las98")
         # Let the support-weapon Hellpod impact and telescope open while clearing melee-range hostiles.
         settle_until = time.monotonic() + 7.5
@@ -3747,25 +3800,27 @@ class Game:
                         self.act(mouse="left", seconds=.65)
                         continue
             time.sleep(.35)
-        end = time.monotonic() + 55
+        end = time.monotonic() + 70
         excluded_res = set(EXOS) | CARRIER_SHIPS | SHUTTLES
         while time.monotonic() < end:
-            self.wait_alive()
+            st_pre = self.wait_alive()
+            if getattr(self, "ui", None) and origin and st_pre and math.dist(st_pre["position"][:2], origin) > 16.0:
+                self.approach({"position": [origin[0], origin[1], st_pre["position"][2]]}, 6.0, steps=30)
             snap1 = {r["entity"]: r for r in self.nearby()
                      if r["entity"] not in old and r["resource"] not in excluded_res}
-            time.sleep(.4)
+            time.sleep(.45)
             st = self.wait_alive()
             nearby2 = self.nearby()
             enemy_ids = {t["entity"] for t in identified_targets(live_targets(st), lambda: nearby2)} if st else set()
             stationary = []
             for r in nearby2:
                 eid = r["entity"]
-                if eid in old or eid in enemy_ids or r["resource"] in excluded_res or r["distance"] >= 45:
+                if eid in old or eid in enemy_ids or r["resource"] in excluded_res or r["distance"] >= 30:
                     continue
-                if origin and math.dist(r["position"][:2], origin) > 28:
+                if origin and math.dist(r["position"][:2], origin) > 16.0:
                     continue
                 prev = snap1.get(eid)
-                if prev and math.dist(r["position"][:2], prev["position"][:2]) > 0.45:
+                if not prev or math.dist(r["position"][:2], prev["position"][:2]) > 0.18:
                     continue
                 stationary.append(r)
             for item in sorted(stationary, key=lambda x: x["distance"])[:4]:
@@ -3807,16 +3862,16 @@ class Game:
                     ocr_txt = (self.text(shot) + " " + self.white_hud_text(shot)) if shot else ""
                     ocr_hit = bool(re.search(BEAM[self.mode], words(ocr_txt)))
                     before_ids = {r["entity"] for r in self.nearby() if r["entity"] not in old}
-                    self.key("E", .75)
-                    self.key("3", .75)
-                    eq = self.capture("laser_equipped")
+                    self.key("E", .65)
+                    self.select_support_weapon()
+                    self.capture("laser_equipped")
                     after_ids = {r["entity"] for r in self.nearby() if r["entity"] not in old}
-                    hud_changed = False
-                    if hud_before is not None and eq is not None and isinstance(eq, Path) and eq.is_file():
-                        with Image.open(eq) as im1:
-                            hud_after = np.asarray(im1.crop(hud_box).convert("L"), dtype=np.float32)
-                        hud_changed = float((np.abs(hud_after - hud_before) > 32).mean()) > 0.12
-                    if ocr_hit or (item["entity"] in before_ids and item["entity"] not in after_ids) or hud_changed:
+                    picked = ocr_hit or (item["entity"] in before_ids and item["entity"] not in after_ids)
+                    if (picked or rot in (0.0, math.pi)) and self.verify_beam_equipped():
+                        st_ok = self.view()
+                        if st_ok:
+                            self._las98_avatar = st_ok["avatar"]
+                            self._las98_pos = list(st_ok["position"])
                         return
             time.sleep(.25)
         raise Blocked("Sustained Beam Cannon pickup never confirmed")
@@ -4093,9 +4148,13 @@ class Game:
         self.fire_walker(scout)
         self.get_laser()
         wait_for(self.check, self.target, 40, "Sustained Beam Cannon target")
-        self.key("3", .35)
-        time.sleep(1.15)
+        self.recover_dropped_beam()
+        time.sleep(.65)
         self.trigger("las98", "left", 3.2)
+        st_post_las = self.view()
+        if st_post_las:
+            self._las98_avatar = st_post_las["avatar"]
+            self._las98_pos = list(st_post_las["position"])
         self.act(dx=1800, seconds=.2)
         for _ in range(2):
             self.act(keys=("W", "SHIFT"), seconds=1.3)
@@ -4302,8 +4361,7 @@ class Game:
 
         self.wait_alive()
         if self.mode == "empire":
-            self.key("3", .35)
-            time.sleep(.45)
+            self.recover_dropped_beam()
         previous = self.log(SEAF)
         cam_before = self.log(CAMERA) if self.mode == "empire" else ""
         self.throw("seaf")
@@ -4317,10 +4375,13 @@ class Game:
                 self.wait_alive()
                 continue
             if self.mode == "empire":
-                # Keep LAS-98 selected after any auto-reinforce respawn if still present, or fall back to primary.
+                if view["avatar"] != getattr(self, "_las98_avatar", view["avatar"]):
+                    self.recover_dropped_beam()
+                    view = self.wait_alive()
+                # Clear immediate melee attackers without switching away from LAS-98.
                 for foe in [t for t in live_targets(view) if t["distance"] < 5.5][:1]:
                     if self.aim([foe["position"][0], foe["position"][1], foe["position"][2] + .8]):
-                        self.act(mouse="left", seconds=.55)
+                        self.act(mouse="left", seconds=.95)
             shuttles = sorted(
                 [r for r in self.nearby() if r["resource"] in SHUTTLES
                  and r["position"][2] > view["position"][2] + 14.2 and r["distance"] <= 220],
