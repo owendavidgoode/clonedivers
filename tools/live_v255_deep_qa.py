@@ -3325,13 +3325,62 @@ class Game:
         wait_for(self.check, lambda: d.view().get("drop") == 1, 15, "visible drop confirmation")
         self.board_state()
 
+    def select_standard_d12_mission(self):
+        d = self.driver
+        if self.opts.mission_pick is not None or not getattr(self, "ui", None):
+            d.select(12, planet=self.opts.planet, faction="automaton", mission_pick=self.opts.mission_pick)
+            return
+        # Prefer standard 40-minute full-orbit missions (Destroy Command Bunkers, Launch ICBM,
+        # Sabotage Air/Supply Bases, Geological Survey, Emergency Evacuation) over stealth
+        # Commando missions (where the Star Destroyer leaves low orbit 60s after drop) or short Blitz/Eradicate maps.
+        standard_titles = {
+            0x86D0F227,  # DESTROY COMMAND BUNKERS
+            0x26640928, 0x6CCEAEFC, 0xA954D7AA, 0xCFB6FA4B,  # LAUNCH ICBM
+            0x4AD1B9D0,  # SABOTAGE AIR BASE
+            0xD9FBA5DD,  # SABOTAGE SUPPLY BASES
+            0x9B9EF7BD, 0xBA443AB9, 0xDE785413,  # CONDUCT GEOLOGICAL SURVEY
+            0x089D9BC4, 0x3C8D8F68,  # EMERGENCY EVACUATION
+        }
+        chosen = None
+        try:
+            board = d.probe.board()
+            if not board.get("active_op"):
+                d.focus(board, self.opts.planet)
+                cat = d.catalogue(self.opts.planet, 12)
+                table = (d.probe.offsets.tables or {}).get("mission_definitions")
+                scored = []
+                for fix in cat:
+                    mtype = fix.get("mission_type", -1)
+                    if mtype == 44:
+                        continue
+                    if table and 0 <= mtype < 512:
+                        raw = d.probe.read(d.probe.base + table[0] + table[1] * mtype, table[1])
+                        words32 = set(struct.unpack(f"<{table[1] // 4}I", raw))
+                        hits = words32 & standard_titles
+                        if hits:
+                            prio = 0 if 0x86D0F227 in hits else 1
+                            scored.append((prio, fix))
+                if scored:
+                    scored.sort(key=lambda pair: pair[0])
+                    chosen = scored[0][1]
+                else:
+                    non_commando = [f for f in cat if f.get("mission_type") != 44]
+                    if non_commando:
+                        chosen = non_commando[0]
+        except Exception:
+            chosen = None
+        if chosen is not None:
+            d.select(12, planet=self.opts.planet, faction="automaton", fixture=chosen)
+        else:
+            d.select(12, planet=self.opts.planet, faction="automaton", mission_pick=self.opts.mission_pick)
+
     def deploy(self, walker="scout", *, quick=False):
         from hd2h import mission
         self.check()
         self.private()
         d = self.driver
         require(d.view()["state"] == 3 and not d.view().get("menu"), "need idle ship")
-        d.select(12, planet=self.opts.planet, faction="automaton", mission_pick=self.opts.mission_pick)
+        self.select_standard_d12_mission()
         self.check()
         self.capture("carousel")
         self.visible_briefing()
@@ -3482,9 +3531,13 @@ class Game:
 
     def deliver(self, kind, *, capture_lambda=True):
         expected = "EXO-45" if kind == "scout" else "EXO-49"
-        self.act(dy=110)
+        self.act(dy=360 if getattr(self, "ui", None) else 110)
         prior = self.throw(kind)
-        self.act(dy=-500)
+        if getattr(self, "ui", None):
+            self.act(keys=("S",), seconds=1.1)
+            self.act(dy=-750)
+        else:
+            self.act(dy=-500)
         end = time.monotonic()+55
         while time.monotonic() < end:
             if self.mode == "empire" and kind == "scout" and capture_lambda:
@@ -3691,10 +3744,13 @@ class Game:
                     if face_waypoint(self.ctrl, self.input, wx, wy):
                         self.act(keys=("W",), seconds=.34)
             found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
-            if not self.aim([*found["position"][:2], found["position"][2] + 1.25]):
+            cur_st = self.view()
+            pz = cur_st["position"][2] if cur_st else found["position"][2]
+            aim_z = min(found["position"][2] + 1.25, pz + 1.85)
+            if not self.aim([*found["position"][:2], aim_z]):
                 continue
             self.act(keys=("W",), seconds=.22)
-            self.aim([*found["position"][:2], found["position"][2] + 1.25])
+            self.aim([*found["position"][:2], aim_z])
             frame = self.capture("before_board")
             prompt = self.text(frame)
             try:
@@ -3742,7 +3798,10 @@ class Game:
                         if face_waypoint(self.ctrl, self.input, rx, ry):
                             self.act(keys=("W",), seconds=.34)
                     found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
-                    if self.aim([*found["position"][:2], found["position"][2] + 1.25]):
+                    cur_st = self.view()
+                    pz = cur_st["position"][2] if cur_st else found["position"][2]
+                    aim_z = min(found["position"][2] + 1.25, pz + 1.85)
+                    if self.aim([*found["position"][:2], aim_z]):
                         self.act(keys=("W",), seconds=.24)
                         self.act(keys=("E",), seconds=.26)
                         time.sleep(1.5)
