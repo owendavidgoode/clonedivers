@@ -7,6 +7,7 @@ internal static class ModeRollbackTests
 {
     internal static async Task Run(string area, Action<bool, string> check)
     {
+        await SameSizeEmpireWarmVerificationAsync(Path.Combine(area, "patch-1072"), check);
         await InvalidSnapshots(Path.Combine(area, "invalid-snapshot"), check);
         foreach (var mode in new[] { "clonedivers", "empire", "regular" })
         {
@@ -103,6 +104,7 @@ internal static class ModeRollbackTests
             }
             catch (HellForgeCommandOutcomeUnknownException) { }
             var recovery = new HellForgeClient(root, commands) { RequireCliQuiescent = () => { } };
+            await InterruptedOrderConflictAsync(recovery, commands, check);
             // A real independent player choice must still prevent automatic recovery.
             var optional = commands.Mods.FindIndex(m => m.Id == HellForgePreset.CleanExit);
             commands.Mods[optional] = commands.Mods[optional] with { Enabled = true };
@@ -138,6 +140,114 @@ internal static class ModeRollbackTests
             check(failed == null && commands.Mods.Select(m => (m.Id, m.Enabled)).SequenceEqual(before) && !commands.SteamUdp,
                 mode + " interrupted recovery accepts its own companion toggles and restores the prior selection" + (failed == null ? "" : ": " + failed.Message));
         }
+    }
+
+    static async Task InterruptedOrderConflictAsync(HellForgeClient client, Commands commands, Action<bool, string> check)
+    {
+        commands.SwapUnrelated();
+        var swapped = commands.Mods.ToArray();
+        int writes = commands.Writes;
+        bool rejected = false;
+        try { await client.RecoverInterruptedPackAsync(); }
+        catch (InvalidDataException) { rejected = true; }
+        check(rejected && commands.Writes == writes && commands.Mods.SequenceEqual(swapped) && client.InterruptedPackProblem() != null,
+            "Interrupted recovery refuses an unrelated load-order swap before any rollback command");
+        commands.SwapUnrelated();
+    }
+
+    static async Task SameSizeEmpireWarmVerificationAsync(string area, Action<bool, string> check)
+    {
+        const string name = "9ba626afa44a3aa3.patch_1072";
+        const int size = 12_015_456;
+        Directory.CreateDirectory(area);
+        var full = HellForgePack.PinnedSelection("empire", "full");
+        var lighter = HellForgePack.PinnedSelection("empire", "lighter");
+        var a = full.Files.Single(f => f.Name == name).Clone();
+        var b = lighter.Files.Single(f => f.Name == name).Clone();
+        check(a.Size == size && b.Size == size && a.Sha256 != b.Sha256,
+            "Empire full and lighter patch_1072 have equal sizes and distinct pinned hashes");
+
+        // Use the real blobs when bundled. Source-only builds exercise the same collision offline.
+        string Payload(PackFile file, byte marker)
+        {
+            var asset = Path.Combine(AppContext.BaseDirectory, "appearance-assets", file.Sha256);
+            if (File.Exists(asset)) return asset;
+            var bytes = new byte[size];
+            bytes[^1] = marker;
+            file.Sha256 = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+            var source = Path.Combine(area, file.Sha256);
+            File.WriteAllBytes(source, bytes);
+            return source;
+        }
+        var source = Payload(a, 1);
+        var other = Payload(b, 2);
+        check(await HellForgePack.HashAsync(source) == a.Sha256 && await HellForgePack.HashAsync(other) == b.Sha256,
+            "Both patch_1072 payloads match their respective SHA-256 digests");
+        var root = Path.Combine(area, "Forge");
+        var commands = new Commands(root, "clonedivers") { Multiplayer = true, LocalBackend = true, SteamUdp = true };
+        var client = new HellForgeClient(root, commands) { RequireCliQuiescent = () => { } };
+        var id = HellForgePack.PackId(full.Mode);
+        var folder = Path.Combine(root, "mods", id);
+        var path = Path.Combine(folder, name);
+        var aged = DateTime.UtcNow.AddMinutes(-10);
+        full = full with { Files = [a] };
+        var stamp = client.VerifyCachePath(full);
+        await HellForgePack.ExportAsync(new(full, folder, new() { [a.Sha256] = source }), false);
+        commands.Mods.Add(new(id, id, false, folder, []));
+        File.SetCreationTimeUtc(path, aged);
+        File.SetLastWriteTimeUtc(path, aged);
+        long hashed = 0;
+        async Task<bool> Verify()
+        {
+            hashed = 0;
+            return await HellForgePack.VerifyInstalledAsync(folder, full, stamp, null, default,
+                payloadRead: (_, bytes) => hashed += bytes);
+        }
+        check(!await Verify() && hashed == size, "Cold patch_1072 verification hashes the entire full payload");
+        var cache = PackArtifactEngine.LoadHashCache(null);
+        await PackArtifactEngine.VerifyPackFilesAsync(folder, [a], null, default, cache: cache);
+        hashed = 0;
+        bool refused = false;
+        try
+        {
+            await PackArtifactEngine.VerifyPackFilesAsync(folder, [b], null, default, cache: cache,
+                payloadRead: (_, bytes) => hashed += bytes);
+        }
+        catch (InvalidDataException) { refused = true; }
+        check(refused && hashed == size && cache[path].Sha256 == a.Sha256,
+            "A lighter request against the same full file state rehashes all patch_1072 bytes and rejects the mismatch");
+        foreach (string? digest in new[] { b.Sha256, null })
+        {
+            var layout = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(stamp))!;
+            var file = layout["Files"]![name]!.AsObject();
+            if (digest == null) file.Remove("Sha256");
+            else file["Sha256"] = digest;
+            File.WriteAllText(stamp, layout.ToJsonString());
+            check(!await Verify() && hashed == size,
+                $"An intact patch_1072 layout with a {(digest == null ? "missing" : "lighter")} digest rehashes full bytes");
+        }
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        bool warm = await Verify();
+        check(warm && hashed == 0 && timer.Elapsed < TimeSpan.FromSeconds(2),
+            $"Unchanged patch_1072 warm verification hashes {hashed} bytes in {timer.Elapsed.TotalMilliseconds:F2} ms");
+        using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            timer.Restart();
+            bool activated = await client.ActivateInstalledPackAsync(full);
+            check(activated && commands.Imports == 0 && timer.Elapsed < TimeSpan.FromSeconds(2),
+                $"Warm Empire switch completes with patch_1072 locked against reads in {timer.Elapsed.TotalMilliseconds:F2} ms");
+        }
+
+        var verified = File.ReadAllText(stamp);
+        File.Copy(other, path, overwrite: true);
+        File.SetCreationTimeUtc(path, aged);
+        File.SetLastWriteTimeUtc(path, aged);
+        check(new FileInfo(path).Length == size && File.GetCreationTimeUtc(path) == aged && File.GetLastWriteTimeUtc(path) == aged,
+            "The lighter replacement preserves full patch_1072 length, creation time and write time");
+        bool rejected = false;
+        try { await Verify(); } catch (InvalidDataException) { rejected = true; }
+        check(rejected && hashed == size && File.ReadAllText(stamp) == verified,
+            "Lighter patch_1072 replacing full at identical length and timestamps fails without publishing a stamp");
     }
 
     static async Task InstalledSwitchAsync(string area, Action<bool, string> check)
@@ -275,10 +385,75 @@ internal static class ModeRollbackTests
             "partial --ids switch failure rolls back all partially applied switches cleanly");
         commands.SimulateNativeBatch = false;
         check(await client.ActivateInstalledPackAsync(empire), "warm switch to empire succeeds after native batch fault tests");
+        await ConcurrentOrderChangeAsync(client, commands, clones, check);
+        await CompanionRemovedDuringSwitchAsync(client, commands, clones, check);
         var writes = commands.Writes;
         await File.WriteAllTextAsync(Path.Combine(commands.Mods[0].Folder, file.Name), "IMMUTABLE FIXTURE");
         check(!await client.ActivateInstalledPackAsync(clones) && commands.Writes == writes,
             "changed installed bytes invalidate the per-pack cache before any switches");
+    }
+
+    static async Task ConcurrentOrderChangeAsync(HellForgeClient client, Commands commands, HellForgePack.Selection target,
+        Action<bool, string> check)
+    {
+        commands.SwapUnrelated();
+        var expected = commands.Mods.ToArray();
+        commands.SwapUnrelated();
+        int writes = commands.Writes;
+        bool swapped = false, aborted = false;
+        var progress = new SyncProgress<(long Done, long Total)>(_ =>
+        {
+            if (swapped) return;
+            commands.SwapUnrelated();
+            swapped = true;
+        });
+        try { await client.ActivateInstalledPackAsync(target, bytes: progress); }
+        catch (InvalidOperationException) { aborted = true; }
+        check(aborted && commands.Writes == writes && commands.Mods.SequenceEqual(expected) &&
+            client.InterruptedPackProblem() == null, "A load-order change during verification aborts before the first warm write");
+        commands.SwapUnrelated();
+        int orders = commands.OrderWrites;
+        commands.AfterSwitch = commands.SwapUnrelated;
+        bool rejected = false;
+        try { await client.ActivateInstalledPackAsync(target); }
+        catch (IOException e) { rejected = e.InnerException is InvalidDataException; }
+        check(rejected && commands.Mods.SequenceEqual(expected) && commands.OrderWrites == orders,
+            "Warm switch preserves a mid-switch swap of two unrelated mods without issuing mod-order");
+        check(client.InterruptedPackProblem() == null, "An unrelated order edit leaves no pending warm switches");
+    }
+
+    static async Task CompanionRemovedDuringSwitchAsync(HellForgeClient client, Commands commands, HellForgePack.Selection target,
+        Action<bool, string> check)
+    {
+        foreach (var id in new[] { HellForgePreset.StarWarsLocalization, HellForgePreset.CleanExit })
+        {
+            var index = commands.Mods.FindIndex(m => m.Id == id);
+            var mod = commands.Mods[index];
+            commands.Mods[index] = mod with { Enabled = true };
+            var expected = commands.Mods.Where(m => m.Id != id).ToArray();
+            commands.AfterSwitch = () => commands.Mods.RemoveAt(index);
+            bool rejected = false;
+            try { await client.ActivateInstalledPackAsync(target); }
+            catch (IOException e) { rejected = e.InnerException is InvalidDataException; }
+            check(rejected && commands.Mods.SequenceEqual(expected) && client.InterruptedPackProblem() == null,
+                $"Removing {id} mid-switch restores the prior appearance without reinstalling the removed mod");
+            commands.Mods.Insert(index, mod);
+        }
+        var localization = commands.Mods.FindIndex(m => m.Id == HellForgePreset.StarWarsLocalization);
+        var original = commands.Mods[localization];
+        var before = commands.Mods.ToArray();
+        commands.Mods[localization] = original with { Version = "wrong-version" };
+        bool stale = false;
+        try { await client.ActivateInstalledPackAsync(target); }
+        catch (IOException e) { stale = e.InnerException is InvalidDataException; }
+        commands.Mods[localization] = original;
+        check(stale && commands.Mods.SequenceEqual(before), "Warm activation requires the pinned localization version");
+        commands.DamagedId = original.Id;
+        bool damaged = false;
+        try { await client.ActivateInstalledPackAsync(target); }
+        catch (IOException e) { damaged = e.InnerException is InvalidDataException; }
+        commands.DamagedId = null;
+        check(damaged && commands.Mods.SequenceEqual(before), "Warm activation rejects changed companion bytes at the pinned version");
     }
 
     static async Task MissingSettings(HellForgeClient client, Commands commands, Action<bool, string> check)
@@ -359,7 +534,9 @@ internal static class ModeRollbackTests
         int batchDepth, statusReadsSinceMutationArm;
         JsonElement? cachedBatchStatus;
         internal readonly List<string[]> SettingsCalls = [];
-        internal int Writes, Imports;
+        internal int Writes, Imports, OrderWrites;
+        internal Action? AfterSwitch;
+        internal string? DamagedId;
         bool failSettings = true;
         internal CancellationTokenSource? CancelSettings;
 
@@ -381,14 +558,22 @@ internal static class ModeRollbackTests
         {
             this.root = root;
             foreach (var (id, enabled) in new[] { (HellForgePack.PackId(priorMode), true),
-                (HellForgeClient.DifficultyId, false), (HellForgePreset.EmpireAtstWriter, true),
-                (HellForgePreset.StarWarsLocalization, false), (HellForgePreset.CleanExit, false) })
+                (HellForgeClient.DifficultyId, false), (HellForgePreset.CleanExit, false),
+                ("unrelated.one", true), ("unrelated.two", true) }
+                .Concat(HellForgePreset.AllModeCompanions.Select(id => (id, id == HellForgePreset.EmpireAtstWriter))))
             {
                 var folder = Path.Combine(root, "mods", id);
                 Directory.CreateDirectory(folder);
                 File.WriteAllText(Path.Combine(folder, "sentinel"), id);
-                Mods.Add(new(id, id, enabled, folder, []));
+                var version = HellForgeGameplayCatalog.Pinned.Artifacts.SingleOrDefault(a => a.Id == id)?.Version ?? "";
+                Mods.Add(new(id, id, enabled, folder, [], version));
             }
+        }
+
+        internal void SwapUnrelated()
+        {
+            int a = Mods.FindIndex(m => m.Id == "unrelated.one"), b = Mods.FindIndex(m => m.Id == "unrelated.two");
+            (Mods[a], Mods[b]) = (Mods[b], Mods[a]);
         }
 
         public Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default)
@@ -434,6 +619,10 @@ internal static class ModeRollbackTests
                     result = new { mods = Mods.Select(m => new { id = m.Id, name = m.Name, enabled = m.Enabled,
                         folder = m.Folder, tags = m.Tags, version = m.Version }), problems = Array.Empty<string>() };
                     break;
+                case "mod-hash":
+                    var artifact = HellForgeGameplayCatalog.Pinned.Artifacts.Single(a => a.Id == Path.GetFileName(args[2]));
+                    result = new { hash = artifact.Id == DamagedId ? new string('0', 64) : artifact.ContentHash };
+                    break;
                 case "mod-add":
                     Imports++;
                     using (var manifest = JsonDocument.Parse(File.ReadAllText(args[2])))
@@ -471,8 +660,12 @@ internal static class ModeRollbackTests
                     {
                         var index = Mods.FindIndex(m => m.Id == args[2]); Mods[index] = Mods[index] with { Enabled = args[4] == "yes" };
                     }
+                    var edit = AfterSwitch;
+                    AfterSwitch = null;
+                    edit?.Invoke();
                     result = new { ok = true }; break;
                 case "mod-order":
+                    OrderWrites++;
                     var ordered = args[2].Split(',').Select(id => Mods.Single(m => m.Id == id)).ToArray();
                     Mods.Clear(); Mods.AddRange(ordered); result = new { ok = true }; break;
                 case "settings":

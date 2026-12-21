@@ -177,13 +177,12 @@ public sealed partial class HellForgeClient
         var current = await ModsAsync(ct);
         // Only the target import can replace a mod. Configuration can switch
         // other appearances, difficulty and companions, but cannot change their
-        // identity, version or options. Check those before the first rollback write.
+        // identity, version, options or relative order. Check those before the first rollback write.
         var importedId = intent.Mode == "regular" ? null : HellForgePack.PackId(intent.Mode);
-        HellForgeMods ProtectedState(HellForgeMods catalog) => catalog with { Mods = catalog.Mods
-            .Where(m => m.Id != importedId)
+        string ProtectedState(HellForgeMods catalog) => PackState(catalog with { Mods = catalog.Mods
             .Select(m => HellForgePack.IsStarWarsOverhaulMod(m) || m.Id == DifficultyId || HellForgePreset.IsModeCompanion(m.Id) || HellForgePreset.IsOptionalModeOverlay(m)
-                ? m with { Enabled = false } : m).ToList() };
-        if (current.Problems.Length != 0 || PackState(ProtectedState(current)) != PackState(ProtectedState(snapshot.Mods)))
+                ? m with { Enabled = false } : m).ToList() }, importedId);
+        if (current.Problems.Length != 0 || ProtectedState(current) != ProtectedState(snapshot.Mods))
             throw new InvalidDataException("Other gameplay mods changed after the interrupted appearance operation. Review the saved snapshot before recovering; those choices were not overwritten.");
         await RequireIdleAsync(ct);
         RequireCliQuiescent();

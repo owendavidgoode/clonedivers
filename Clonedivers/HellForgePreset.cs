@@ -111,7 +111,12 @@ public static class HellForgePreset
         _ => false
     };
 
-    public static string? ModeCompanionProblem(HellForgeMods catalog, string mode)
+    public static string? ModeCompanionProblem(HellForgeMods catalog, string mode) =>
+        InstalledModeSwitchProblem(catalog, mode);
+
+    // Standalone appearance imports can precede gameplay setup. Warm activation
+    // and launch must both have the complete, pinned set for the selected mode.
+    public static string? InstalledModeSwitchProblem(HellForgeMods catalog, string mode, bool requireAll = true)
     {
         ArgumentNullException.ThrowIfNull(catalog);
         var issues = new List<string>();
@@ -122,31 +127,13 @@ public static class HellForgePreset
         foreach (var id in needed)
         {
             var mod = catalog.Mods.SingleOrDefault(m => m.Id == id);
+            if (mod == null && !requireAll) continue;
             var artifact = HellForgeGameplayCatalog.Pinned.Artifacts.SingleOrDefault(a => a.Id == id);
             if (mod == null) issues.Add("Install " + (artifact?.Name ?? id));
             else if (artifact != null && artifact.Version.Length > 0 && mod.Version != artifact.Version)
                 issues.Add($"{artifact.Name} needs version {artifact.Version} (found {mod.Version.DefaultIfEmptyVersion()})");
             else if (!mod.Enabled) issues.Add("Enable " + mod.Name);
         }
-        AppendOptionalOverlayIssues(catalog, mode, issues);
-        return FormatModeCompanionIssues(issues);
-    }
-
-    /// <summary>
-    /// Verifies that every installed mode companion and optional mode overlay in <paramref name="catalog"/>
-    /// matches its expected enabled state for <paramref name="mode"/> after an appearance switch.
-    /// </summary>
-    public static string? InstalledModeSwitchProblem(HellForgeMods catalog, string mode)
-    {
-        ArgumentNullException.ThrowIfNull(catalog);
-        var issues = new List<string>();
-        var needed = RequiredCompanionsForMode(mode);
-        var neededSet = needed.ToHashSet(StringComparer.Ordinal);
-        foreach (var mod in catalog.Mods.Where(m => m.Enabled && IsModeCompanion(m.Id) && !neededSet.Contains(m.Id)))
-            issues.Add("Disable " + mod.Name);
-        foreach (var id in needed)
-            if (catalog.Mods.SingleOrDefault(m => m.Id == id) is { Enabled: false } mod)
-                issues.Add("Enable " + mod.Name);
         AppendOptionalOverlayIssues(catalog, mode, issues);
         return FormatModeCompanionIssues(issues);
     }

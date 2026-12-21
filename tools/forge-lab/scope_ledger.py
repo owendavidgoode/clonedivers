@@ -559,7 +559,7 @@ MANDATORY_OFF_FLAGS = {k for k, row in FLAGS.items() if row not in PROMOTED_25}
 EXPECTED_FLAGS = {k: (row in PROMOTED_25) for k, row in FLAGS.items()}
 
 
-def describe(path: str) -> tuple[str, list[str]]:
+def describe(path: str, *, deleted: bool = False) -> tuple[str, list[str]]:
     """Return owners and test sources. Unknown production files have no implicit owner."""
     parts = path.split("/")
     require(all(p and p not in {".", ".."} for p in parts) and "\\" not in path, f"bad source path {path}")
@@ -657,9 +657,13 @@ def describe(path: str) -> tuple[str, list[str]]:
         if parts[2] == "hellforge-mod.json":
             tests = [*tests, *CATALOG_CHECKS]
         return COMPONENTS[folder], tests
-    if re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r(?:2[2-8]|30)\.json", path):
+    # A previous RC can contain revisions that never shipped. Keep the reviewed
+    # allowlists for files present in the target tree.
+    if (re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r(?:2[2-8]|30)\.json", path)
+            or deleted and re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r[0-9]+\.json", path)):
         return "L01a A07 R08", CATALOG_CHECKS
-    if re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones-r(?:30|31|41|42|44|45|46|47|48|49|50|51|52|54)|empire-r(?:59|60|64|65|66|67|68|69|70|72))\.json", path):
+    if (re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones-r(?:30|31|41|42|44|45|46|47|48|49|50|51|52|54)|empire-r(?:59|60|64|65|66|67|68|69|70|72))\.json", path)
+            or deleted and re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones|empire)-r[0-9]+(?:-[a-z0-9]+)*\.json", path)):
         return APPEARANCE_OWNERS, APPEARANCE_CHECKS
     if path in {"README.md", "manifest.json", "manifest-v3.json", "manifest-v3-current.json",
                 ".gitattributes", ".github/workflows/forge-packages.yml",
@@ -720,7 +724,7 @@ def source_delta(base: str, target: str, required: list[str]) -> dict:
     for name in sorted(set(a) | set(b)):
         if a.get(name) == b.get(name):
             continue
-        owners, tests = describe(name)
+        owners, tests = describe(name, deleted=name not in b)
         require(set(owners.split()) <= set(required), f"unsupported owner {name}")
         if name in b:
             require(b[name][0] in ("100644", "100755") and b[name][1] == "blob", f"non-file {name}")

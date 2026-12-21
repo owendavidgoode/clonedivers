@@ -27,7 +27,11 @@ public static class PackArtifactEngine
         long LastWriteUtcTicks,
         long CreationUtcTicks,
         string Sha256,
-        long VerifiedUtcTicks);
+        long VerifiedUtcTicks)
+    {
+        [System.Text.Json.Serialization.JsonInclude]
+        internal Pack.FileSnapshot? Snapshot { get; init; }
+    }
 
     sealed class ArtifactHashStoreFile
     {
@@ -275,7 +279,7 @@ public static class PackArtifactEngine
                         }
                     });
 
-                var actual = await HashWithMetadataCacheAsync(item.FullPath, cache, token, progress).ConfigureAwait(false);
+                var actual = await HashWithMetadataCacheAsync(item.FullPath, cache, token, progress, item.File.Sha256).ConfigureAwait(false);
                 if (prevFileBytes > 0) payloadRead?.Invoke(item.FullPath, prevFileBytes);
                 if (!string.Equals(actual, item.File.Sha256, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException($"Pack file changed: {item.File.Name}. Prepare the pack again.");
@@ -365,7 +369,7 @@ public static class PackArtifactEngine
     public static async Task<string> HashWithMetadataCacheAsync(
         string path,
         ConcurrentDictionary<string, CachedArtifactStamp>? cache,
-        CancellationToken ct = default, IProgress<long>? progress = null)
+        CancellationToken ct = default, IProgress<long>? progress = null, string? expectedSha256 = null)
     {
         ct.ThrowIfCancellationRequested();
         var full = Path.GetFullPath(path);
@@ -378,23 +382,27 @@ public static class PackArtifactEngine
         long ctime = info.CreationTimeUtc.Ticks;
         long nowTicks = DateTime.UtcNow.Ticks;
         bool safeFromRacyWrite = mtime <= nowTicks - RacyGuardTicks && ctime <= nowTicks - RacyGuardTicks;
+        var snapshot = cache != null && safeFromRacyWrite ? Pack.FileSnapshot.ForCache(full) : null;
 
-        if (cache != null && safeFromRacyWrite && cache.TryGetValue(full, out var existing) &&
+        if (cache != null && snapshot != null && cache.TryGetValue(full, out var existing) &&
+            existing.Snapshot == snapshot &&
             existing.Size == size &&
             existing.LastWriteUtcTicks == mtime &&
             existing.CreationUtcTicks == ctime &&
-            existing.VerifiedUtcTicks >= Math.Max(mtime, ctime) + RacyGuardTicks &&
-            FileSafety.IsSha256(existing.Sha256))
+            existing.VerifiedUtcTicks >= Math.Max(mtime, ctime) + RacyGuardTicks && existing.VerifiedUtcTicks <= nowTicks &&
+            FileSafety.IsSha256(existing.Sha256) &&
+            (expectedSha256 == null || existing.Sha256.Equals(expectedSha256, StringComparison.OrdinalIgnoreCase)))
         {
             return existing.Sha256;
         }
 
         var computed = await HashFileAsync(full, ct, progress).ConfigureAwait(false);
         var after = new FileInfo(full);
-        if (!after.Exists || after.Length != size || after.LastWriteTimeUtc.Ticks != mtime || after.CreationTimeUtc.Ticks != ctime)
+        if (!after.Exists || after.Length != size || after.LastWriteTimeUtc.Ticks != mtime || after.CreationTimeUtc.Ticks != ctime ||
+            snapshot != null && Pack.FileSnapshot.ForCache(full) != snapshot)
             throw new InvalidDataException($"File changed during verification: {info.Name}.");
-        if (cache != null && safeFromRacyWrite)
-            cache[full] = new CachedArtifactStamp(size, mtime, ctime, computed, DateTime.UtcNow.Ticks);
+        if (cache != null && snapshot != null)
+            cache[full] = new CachedArtifactStamp(size, mtime, ctime, computed, nowTicks) { Snapshot = snapshot };
         return computed;
     }
 
@@ -413,7 +421,8 @@ public static class PackArtifactEngine
             long nowTicks = DateTime.UtcNow.Ticks;
             if (info.LastWriteTimeUtc.Ticks <= nowTicks - RacyGuardTicks && info.CreationTimeUtc.Ticks <= nowTicks - RacyGuardTicks)
             {
-                cache[full] = new CachedArtifactStamp(expectedSize, info.LastWriteTimeUtc.Ticks, info.CreationTimeUtc.Ticks, verifiedSha256.ToLowerInvariant(), nowTicks);
+                cache[full] = new CachedArtifactStamp(expectedSize, info.LastWriteTimeUtc.Ticks, info.CreationTimeUtc.Ticks, verifiedSha256.ToLowerInvariant(), nowTicks)
+                    { Snapshot = Pack.FileSnapshot.ForCache(full) };
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { }

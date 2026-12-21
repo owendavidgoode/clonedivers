@@ -10,7 +10,20 @@ public sealed partial class HellForgeClient
     sealed record GameplayBackup(string Id, string Archive, long Bytes, string Sha256, string ContentHash);
     sealed record GameplaySnapshot(string Root, HellForgeMods Mods, List<GameplayBackup> Backups, bool HadShare = false, bool Share = true);
     sealed record GameplayIntent(string Root, string Catalog, string Backup, string SnapshotSha256, string State,
-        bool OptionalDefaultsApplied = false, string[]? OptionalDefaults = null, string? PriorCatalog = null);
+        bool OptionalDefaultsApplied = false, string[]? OptionalDefaults = null, string? PriorCatalog = null,
+        GameplayChanges? Changes = null);
+    sealed class GameplayChanges
+    {
+        // Only IDs actually handed to mod-add. Empty means there is no confirmed post-import state.
+        public Dictionary<string, string> InstalledByTx { get; init; } = [];
+        public Dictionary<string, bool> SwitchedByTx { get; init; } = [];
+        public Dictionary<string, Dictionary<string, bool>> OptionsByTx { get; init; } = [];
+        public string[]? ReorderedByTx { get; set; }
+        public bool SharingByTx { get; set; }
+    }
+    // Bound the journal size even when the CLI reports long paths and many options.
+    static string GameplayModStamp(HellForgeMod mod) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(mod)));
     public string GameplayCache => Path.Combine(CacheRoot, "gameplay", HellForgeGameplayCatalog.Pinned.Id);
     const int GameplayIntentLimit = 16384;
     string GameplayIntentPath => PackIntentPath + ".gameplay.json";
@@ -291,6 +304,7 @@ public sealed partial class HellForgeClient
             {
                 not { State: "pending" } => null,
                 { Catalog: var catalog } when catalog != HellForgeGameplayCatalog.Pinned.Id => "Gameplay setup from an earlier launcher was interrupted. Recover to keep its backup for review and continue with the current preset.",
+                { Changes: null } => "Gameplay setup was interrupted before this launcher tracked individual changes. Recover to keep the backup for review and continue.",
                 _ => "Gameplay setup was interrupted. Recover the previous gameplay preset before continuing."
             };
         }
@@ -362,9 +376,10 @@ public sealed partial class HellForgeClient
             : priorIntent.State is "pending" or "retired"
                 ? (priorIntent.PriorCatalog ?? priorIntent.Catalog)
                 : priorIntent.Catalog;
+        var changes = new GameplayChanges();
         var intent = new GameplayIntent(Root, HellForgeGameplayCatalog.Pinned.Id, backup, await HellForgePack.HashAsync(snapshotPath, ct), "pending",
             GameplayDefaultsApplied, priorDefaults.Count == 0 ? null : priorDefaults.OrderBy(id => id, StringComparer.Ordinal).ToArray(),
-            priorCatalog);
+            priorCatalog, changes);
         await RequireGameplayIdleAsync(ct);
         await RequireUnchangedGameplayAsync(snapshot, backup, ct);
         await RequireGameplayIdleAsync(ct);
@@ -372,15 +387,15 @@ public sealed partial class HellForgeClient
         WriteGameplayIntent(intent);
         try
         {
+            var imported = before;
             for (int i = 0; i < missing.Count; i++)
             {
                 var artifact = missing[i];
                 await RequireGameplayIdleAsync(ct);
                 progress?.Report($"Installing {artifact.Name} ({i + 1}/{missing.Count})…");
                 richProgress?.Report(new("Installing gameplay mods", artifact.Name, i + 1, missing.Count, CanCancel: false));
-                await ImportGameplayArchiveAsync(FileSafety.Child(staged, artifact.FileName), artifact.Bytes, artifact.Sha256, ct);
+                imported = await InstallGameplayArtifactAsync(artifact, staged, imported, copies.SingleOrDefault(b => b.Id == artifact.Id), intent, ct);
             }
-            var imported = await ModsAsync(ct);
             var toVerify = HellForgeGameplayCatalog.Pinned.Artifacts.Where(a => !a.Optional || missing.Contains(a) ||
                 imported.Mods.Any(m => m.Id == a.Id && m.Enabled && m.Version == a.Version)).ToList();
             for (int i = 0; i < toVerify.Count; i++)
@@ -390,7 +405,7 @@ public sealed partial class HellForgeClient
                 var mod = imported.Mods.SingleOrDefault(m => m.Id == artifact.Id) ?? throw new InvalidDataException("Forge did not import " + artifact.Name);
                 if (await InstalledGameplayHashAsync(mod, artifact, ct) != artifact.ContentHash) throw new InvalidDataException("Installed content differs for " + artifact.Name);
             }
-            await ConfigureGameplayAsync(missing, ct, richProgress, effectiveCompanionMode);
+            await ConfigureGameplayAsync(imported, intent, share, ct, richProgress, effectiveCompanionMode);
             var after = await ModsAsync(ct);
             if (HellForgePreset.Problem(after with { HostingProblem = null }, checkOrder: true) is { } issue) throw new InvalidDataException(issue);
             if (effectiveCompanionMode != null && HasInstalledCompanionDrift(after, effectiveCompanionMode))
@@ -400,7 +415,8 @@ public sealed partial class HellForgeClient
                 State = "applied",
                 OptionalDefaultsApplied = true,
                 OptionalDefaults = HellForgeGameplayCatalog.Pinned.Artifacts.Where(a => a.Optional).Select(a => a.Id).OrderBy(id => id, StringComparer.Ordinal).ToArray(),
-                PriorCatalog = null
+                PriorCatalog = null,
+                Changes = null
             });
             TryWriteGameplayBackupOutcome(intent.Backup, "applied");
             progress?.Report(after.HostingProblem ?? "Required gameplay mods installed and configured.");
@@ -412,6 +428,53 @@ public sealed partial class HellForgeClient
             catch (Exception restore) { throw new IOException("Gameplay setup stopped; recovery is pending. " + restore.Message, new AggregateException(error, restore)); }
             throw new IOException("Gameplay setup failed; the previous mod selection was restored. " + error.Message, error);
         }
+    }
+
+    async Task<HellForgeMods> InstallGameplayArtifactAsync(GameplayArtifact artifact, string staged, HellForgeMods before,
+        GameplayBackup? backup, GameplayIntent intent, CancellationToken ct)
+    {
+        var changes = intent.Changes!;
+        var id = artifact.Id;
+        async Task BeforeImport()
+        {
+            if (backup != null && await ExistingGameplayContentHashAsync(before.Mods.Single(m => m.Id == id), ct) != backup.ContentHash)
+                throw new InvalidOperationException("Gameplay files changed before import: " + artifact.Name);
+            var live = await ModsAsync(ct);
+            if (live.Problems.Length != 0 || PackState(live) != PackState(before))
+                throw new InvalidOperationException("The mod selection changed before import. Review it and try again.");
+            changes.InstalledByTx.Add(id, "");
+            WriteGameplayIntent(intent);
+        }
+        async Task<HellForgeMods> RecordImport()
+        {
+            // Once mod-add has run, cancellation must not erase the evidence needed for rollback.
+            using var readback = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var live = await ModsAsync(readback.Token);
+            var mod = live.Mods.SingleOrDefault(m => m.Id == id) ?? throw new InvalidDataException("Forge did not import " + artifact.Name);
+            if (artifact.Version.Length == 0 ? mod.Name != artifact.Name : mod.Version != artifact.Version)
+                throw new InvalidDataException("Forge imported an unexpected version of " + artifact.Name);
+            changes.InstalledByTx[id] = GameplayModStamp(mod);
+            bool concurrent = live.Problems.Length != 0 || PackState(before, id) != PackState(live, id);
+            // Replacing a mod may move that row to the end even before mod-order runs.
+            if (!concurrent && (changes.ReorderedByTx != null || before.Mods.Any(m => m.Id == id) &&
+                !before.Mods.Select(m => m.Id).SequenceEqual(live.Mods.Select(m => m.Id))))
+                changes.ReorderedByTx = live.Mods.Select(m => m.Id).ToArray();
+            WriteGameplayIntent(intent);
+            if (concurrent) throw new InvalidOperationException("Other mods changed during import. Review the mod selection.");
+            return live;
+        }
+        try
+        {
+            await ImportGameplayArchiveAsync(id, FileSafety.Child(staged, artifact.FileName), artifact.Bytes, artifact.Sha256, ct, BeforeImport);
+        }
+        catch (HellForgeCommandOutcomeUnknownException) when (changes.InstalledByTx.ContainsKey(id))
+        {
+            // The CLI permits readback after losing an acknowledgement. Do not roll back over a running command.
+            try { await RecordImport(); }
+            catch (Exception e) when (e is IOException or InvalidDataException or InvalidOperationException or OperationCanceledException) { }
+            throw;
+        }
+        return await RecordImport();
     }
 
     async Task RequireUnchangedGameplayAsync(GameplaySnapshot snapshot, string backup, CancellationToken ct)
@@ -430,7 +493,7 @@ public sealed partial class HellForgeClient
         }
         var current = await ModsAsync(ct);
         if (current.Problems.Length != 0 || current.Code != snapshot.Mods.Code ||
-            JsonSerializer.Serialize(current.Mods) != JsonSerializer.Serialize(snapshot.Mods.Mods) ||
+            PackState(current) != PackState(snapshot.Mods) ||
             ReadSharing() != (snapshot.HadShare, snapshot.Share))
             throw new InvalidOperationException("The mod selection changed while the backup was being prepared. Nothing was imported. Review the selection and try again.");
     }
@@ -459,9 +522,13 @@ public sealed partial class HellForgeClient
         return catalog.Mods.Any(m => HellForgePreset.IsModeCompanion(m.Id) && m.Enabled != needed.Contains(m.Id));
     }
 
-    async Task ConfigureGameplayAsync(List<GameplayArtifact> installed, CancellationToken ct, IProgress<OperationProgress>? richProgress = null, string? companionMode = null)
+    async Task ConfigureGameplayAsync(HellForgeMods imported, GameplayIntent intent, (bool HadShare, bool Share) share,
+        CancellationToken ct, IProgress<OperationProgress>? richProgress, string? companionMode)
     {
+        var changes = intent.Changes!;
         var catalog = await ModsAsync(ct);
+        if (catalog.Problems.Length != 0 || PackState(catalog) != PackState(imported))
+            throw new InvalidOperationException("The mod selection changed during gameplay verification.");
         var wanted = HellForgeGameplayCatalog.Pinned.Order.ToHashSet(StringComparer.Ordinal);
         bool hasCompanionMode = !string.IsNullOrEmpty(companionMode);
         var requiredForMode = hasCompanionMode
@@ -472,7 +539,7 @@ public sealed partial class HellForgeClient
         var switches = catalog.Mods.Where(mod =>
             !(HellForgeGameplayCatalog.Pinned.Artifacts.Any(a => a.Id == mod.Id && a.Optional) &&
               !(hasCompanionMode && HellForgePreset.IsModeCompanion(mod.Id)) &&
-              installed.All(a => a.Id != mod.Id)) &&
+              !changes.InstalledByTx.ContainsKey(mod.Id)) &&
             (wanted.Contains(mod.Id) || HellForgePreset.IsConflictingAlternative(mod)) &&
             mod.Enabled != WantEnabled(mod.Id)).ToList();
         var installedDogs = catalog.Mods.SingleOrDefault(m => m.Id == HellForgePreset.GuardDogs);
@@ -488,27 +555,81 @@ public sealed partial class HellForgeClient
         int step = 0;
         void ReportStep(string detail) => richProgress?.Report(new("Configuring gameplay preset", detail, ++step, totalSteps, CanCancel: false));
 
+        async Task ConfigureMod(string[] args, bool on, string? option = null)
+        {
+            await RequireGameplayIdleAsync(ct);
+            var id = args[2];
+            var index = catalog.Mods.FindIndex(m => m.Id == id);
+            var mod = catalog.Mods[index];
+            var live = await ModsAsync(ct);
+            if (live.Problems.Length != 0 || live.Mods.SingleOrDefault(m => m.Id == id) is not { } actual ||
+                GameplayModStamp(actual) != GameplayModStamp(mod))
+                throw new InvalidOperationException("The mod changed during setup: " + mod.Name);
+            var next = mod;
+            if (args[0] == "mod-switch")
+            {
+                changes.SwitchedByTx.Add(id, mod.Enabled);
+                next = mod with { Enabled = on };
+            }
+            else if (mod.Options != null)
+            {
+                var options = mod.Options.ToArray();
+                for (int i = 0; i < options.Length; i++)
+                {
+                    var item = options[i];
+                    if (item.On == on || option != null && item.Name != option) continue;
+                    if (!changes.OptionsByTx.TryGetValue(id, out var prior))
+                        changes.OptionsByTx[id] = prior = [];
+                    prior.Add(item.Name, item.On);
+                    options[i] = item with { On = on };
+                    next = mod with { Options = options };
+                }
+            }
+            if (next != mod) WriteGameplayIntent(intent);
+            await commands.RunAsync(args, ct);
+            catalog.Mods[index] = next;
+            if (next != mod && changes.InstalledByTx.ContainsKey(id))
+            {
+                changes.InstalledByTx[id] = GameplayModStamp(next);
+                WriteGameplayIntent(intent);
+            }
+        }
+
         foreach (var mod in switches)
         {
             var on = WantEnabled(mod.Id);
             ReportStep((on ? "Enabling " : "Disabling ") + mod.Name);
-            await RequireGameplayIdleAsync(ct);
-            await commands.RunAsync(["mod-switch", "--id", mod.Id, "--on", on ? "yes" : "no"], ct);
+            await ConfigureMod(["mod-switch", "--id", mod.Id, "--on", on ? "yes" : "no"], on);
         }
         ReportStep("Configuring " + HellForgePreset.BingusSharedLoader);
-        await RequireGameplayIdleAsync(ct);
-        await commands.RunAsync(["mod-pack", "--id", HellForgePreset.BingusSharedLoader, "--all", "yes"], ct);
+        await ConfigureMod(["mod-pack", "--id", HellForgePreset.BingusSharedLoader, "--all", "yes"], true);
         foreach (var (option, wantDogOption) in dogOptions)
         {
             ReportStep("Configuring Guard Dogs: " + option);
-            await RequireGameplayIdleAsync(ct);
-            await commands.RunAsync(["mod-pack", "--id", HellForgePreset.GuardDogs, "--option", option, "--on", wantDogOption ? "yes" : "no"], ct);
+            await ConfigureMod(["mod-pack", "--id", HellForgePreset.GuardDogs, "--option", option, "--on",
+                wantDogOption ? "yes" : "no"], wantDogOption, option);
         }
         ReportStep("Applying gameplay load order");
         var ordered = HellForgeGameplayCatalog.Pinned.Order.Where(id => catalog.Mods.Any(m => m.Id == id)).Concat(catalog.Mods.Select(m => m.Id).Where(id => !wanted.Contains(id))).ToArray();
-        await RequireGameplayIdleAsync(ct); await commands.RunAsync(["mod-order", "--ids", string.Join(",", ordered)], ct);
+        if (!catalog.Mods.Select(m => m.Id).SequenceEqual(ordered))
+        {
+            await RequireGameplayIdleAsync(ct);
+            var live = await ModsAsync(ct);
+            if (live.Problems.Length != 0 || !live.Mods.Select(m => m.Id).SequenceEqual(catalog.Mods.Select(m => m.Id)))
+                throw new InvalidOperationException("The mod order changed during gameplay setup.");
+            changes.ReorderedByTx = ordered;
+            WriteGameplayIntent(intent);
+            await commands.RunAsync(["mod-order", "--ids", string.Join(",", ordered)], ct);
+        }
         ReportStep("Saving mod-sharing setting");
-        await WriteSharingAsync(true, false, ct);
+        await RequireGameplayIdleAsync(ct);
+        if (ReadSharing() != share) throw new InvalidOperationException("The mod sharing preference changed during setup.");
+        if (share != (true, false))
+        {
+            changes.SharingByTx = true;
+            WriteGameplayIntent(intent);
+            WriteSharing(true, false, ct);
+        }
     }
 
     // Official 0.4 external-launcher file contract. Change only the sharing
@@ -521,9 +642,8 @@ public sealed partial class HellForgeClient
         var json = JsonNode.Parse(File.ReadAllText(path)) as JsonObject ?? throw new InvalidDataException("Invalid mod preferences.");
         return json.TryGetPropertyValue("share", out var value) ? (true, value?.GetValue<bool>() ?? throw new InvalidDataException("Invalid sharing preference.")) : (false, true);
     }
-    async Task WriteSharingAsync(bool present, bool value, CancellationToken ct)
+    void WriteSharing(bool present, bool value, CancellationToken ct)
     {
-        await RequireGameplayIdleAsync(ct);
         var path = FileSafety.Child(Path.Combine(Root, "mods"), "hellforge-mods.json"); RejectAncestors(path);
         if (File.Exists(path) && new FileInfo(path).Length > 4 * 1024 * 1024) throw new InvalidDataException("Mod preferences are oversized.");
         var before = File.Exists(path) ? File.ReadAllText(path) : null;
@@ -541,7 +661,8 @@ public sealed partial class HellForgeClient
         if (ReadSharing() != (present, present ? value : true)) throw new IOException("Forge mod sharing could not be confirmed.");
     }
 
-    async Task ImportGameplayArchiveAsync(string source, long bytes, string expectedSha, CancellationToken ct)
+    async Task ImportGameplayArchiveAsync(string id, string source, long bytes, string expectedSha, CancellationToken ct,
+        Func<Task> beforeImport)
     {
         // A unique author-archive filename makes the official importer create a
         // fresh unpacked cache even when repairing identical archive bytes.
@@ -557,7 +678,12 @@ public sealed partial class HellForgeClient
         if (locked.Length != bytes ||
             !Convert.ToHexString(await SHA256.HashDataAsync(locked, ct)).Equals(expectedSha, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Gameplay archive changed before import.");
-        await RequireGameplayIdleAsync(ct); await commands.RunAsync(["mod-add", "--file", copy], ct);
+        await RequireGameplayIdleAsync(ct);
+        await beforeImport();
+        if (Game.IsRunning()) throw new InvalidOperationException("Close Helldivers 2 before importing gameplay mods.");
+        var result = await commands.RunAsync(["mod-add", "--file", copy], ct);
+        if (result.ValueKind == JsonValueKind.Object && OptionalText(result, "id") is { } imported && imported != id)
+            throw new InvalidDataException("Forge imported an unexpected gameplay mod.");
     }
 
     // The official hash command cannot read a cosmetic pack folder (it wants
@@ -595,10 +721,10 @@ public sealed partial class HellForgeClient
         using var operation = LockPackChange(); RequireCliQuiescent();
         var intent = ReadGameplayIntent() ?? throw new InvalidOperationException("No interrupted gameplay setup was found.");
         if (intent.State != "pending") return;
-        if (intent.Catalog != HellForgeGameplayCatalog.Pinned.Id)
+        if (intent.Catalog != HellForgeGameplayCatalog.Pinned.Id || intent.Changes == null)
         {
-            // This launcher cannot restore another catalog's preset. Keep the
-            // record and backup for review rather than blocking setup forever.
+            // Older records cannot distinguish changes by setup from changes by another window.
+            // Keep the record and backup for review rather than blocking setup forever.
             var retired = GameplayIntentPath + ".retired-" + Guid.NewGuid().ToString("N"); RejectAncestors(retired);
             // Preserve earlier one-time offers so a retry cannot reinstall removed defaults.
             // Keep the original pending record intact without claiming its snapshot was restored.
@@ -622,51 +748,119 @@ public sealed partial class HellForgeClient
         var artifacts = HellForgeGameplayCatalog.Pinned.Artifacts;
         if (!Root.Equals(snapshot.Root, RecoveryPathComparison) || snapshot.Backups.Any(b => artifacts.All(a => a.Id != b.Id)) || snapshot.Mods.Mods.Select(m => m.Id).Distinct().Count() != snapshot.Mods.Mods.Count)
             throw new InvalidDataException("Gameplay snapshot is invalid for this installation.");
-        foreach (var copy in snapshot.Backups)
+        var changes = intent.Changes ?? throw new InvalidDataException("This gameplay backup has no record of which mods setup changed. Review it before recovering.");
+        var originals = snapshot.Mods.Mods.ToDictionary(m => m.Id);
+        var installed = changes.InstalledByTx;
+        if (installed == null || changes.OptionsByTx == null || changes.SwitchedByTx == null ||
+            installed.Keys.Any(id => artifacts.All(a => a.Id != id) ||
+                installed[id] != "" && !FileSafety.IsSha256(installed[id]) ||
+                originals.ContainsKey(id) != snapshot.Backups.Any(b => b.Id == id)) ||
+            changes.OptionsByTx.Any(p => p.Key is not (HellForgePreset.GuardDogs or HellForgePreset.BingusSharedLoader) ||
+                p.Value == null || !installed.ContainsKey(p.Key) && (!originals.TryGetValue(p.Key, out var mod) ||
+                p.Value.Any(o => mod.Options?.Any(item => item.Name == o.Key && item.On == o.Value) != true))) ||
+            changes.SwitchedByTx.Keys.Any(id => !installed.ContainsKey(id) &&
+                (!originals.TryGetValue(id, out var mod) || mod.Enabled != changes.SwitchedByTx[id] ||
+                !HellForgeGameplayCatalog.Pinned.Order.Contains(id) && !HellForgePreset.IsConflictingAlternative(mod))))
+            throw new InvalidDataException("Invalid gameplay recovery changes.");
+        var backups = snapshot.Backups.Where(b => installed.ContainsKey(b.Id)).ToList();
+        foreach (var copy in backups)
         {
             FileSafety.ValidateLeaf(copy.Archive); var file = FileSafety.Child(intent.Backup, copy.Archive);
             if (new FileInfo(file).Length != copy.Bytes || await HellForgePack.HashAsync(file, ct) != copy.Sha256 || await GameplayHashAsync(file, ct) != copy.ContentHash)
                 throw new InvalidDataException("Gameplay backup content changed.");
         }
         var current = await ModsAsync(ct);
-        foreach (var artifact in artifacts)
+        if (current.Problems.Length != 0) throw new InvalidDataException("Resolve the mod catalog errors before recovering gameplay.");
+        bool restoreOrder = changes.ReorderedByTx != null &&
+            current.Mods.Select(m => m.Id).SequenceEqual(changes.ReorderedByTx);
+        foreach (var (id, stamp) in installed)
         {
-            var old = snapshot.Mods.Mods.SingleOrDefault(m => m.Id == artifact.Id);
-            var copy = snapshot.Backups.SingleOrDefault(b => b.Id == artifact.Id);
-            if (copy != null) { await RequireGameplayIdleAsync(ct); await ImportGameplayArchiveAsync(FileSafety.Child(intent.Backup, copy.Archive), copy.Bytes, copy.Sha256, ct); }
-            else if (old == null && current.Mods.Any(m => m.Id == artifact.Id)) { await RequireGameplayIdleAsync(ct); await commands.RunAsync(["mod-remove", "--id", artifact.Id], ct); }
+            var artifact = artifacts.Single(a => a.Id == id);
+            var copy = backups.SingleOrDefault(b => b.Id == id);
+            var found = current.Mods.SingleOrDefault(m => m.Id == id);
+            if (found == null && copy == null) continue; // already removed on a previous recovery attempt
+            if (copy != null && found != null && found.Version == originals[id].Version &&
+                await ExistingGameplayContentHashAsync(found, ct) == copy.ContentHash) continue;
+
+            async Task RequireOwnedImport()
+            {
+                if (found == null || GameplayModStamp(found) != stamp ||
+                    await InstalledGameplayHashAsync(found, artifact, ct) != artifact.ContentHash)
+                    throw new InvalidDataException("An imported gameplay mod changed after setup: " + artifact.Name);
+                var latest = await ModsAsync(ct);
+                if (latest.Problems.Length != 0 || latest.Mods.SingleOrDefault(m => m.Id == id) is not { } live ||
+                    GameplayModStamp(live) != stamp)
+                    throw new InvalidDataException("The imported gameplay mod changed during recovery: " + artifact.Name);
+            }
+            if (copy != null)
+                await ImportGameplayArchiveAsync(id, FileSafety.Child(intent.Backup, copy.Archive), copy.Bytes, copy.Sha256, ct, RequireOwnedImport);
+            else
+            {
+                await RequireGameplayIdleAsync(ct);
+                await RequireOwnedImport();
+                if (Game.IsRunning()) throw new InvalidOperationException("Close Helldivers 2 before removing gameplay mods.");
+                await commands.RunAsync(["mod-remove", "--id", id], ct);
+            }
         }
-        var restored = await ModsAsync(ct);
-        foreach (var old in snapshot.Mods.Mods)
+
+        // An unacknowledged import with the old bytes still in place owns no switches or options.
+        bool Replaced(string id) => installed.GetValueOrDefault(id) is { Length: > 0 };
+        bool RestoreSwitch(string id) => Replaced(id) || changes.SwitchedByTx.ContainsKey(id);
+        var touched = snapshot.Mods.Mods.Where(m => RestoreSwitch(m.Id) || changes.OptionsByTx.ContainsKey(m.Id)).ToList();
+        IEnumerable<HellForgeOption> RestoreOptions(HellForgeMod old) => (old.Options ?? []).Where(o =>
+            Replaced(old.Id) || changes.OptionsByTx.TryGetValue(old.Id, out var prior) && prior.ContainsKey(o.Name));
+        foreach (var old in touched)
         {
-            var found = restored.Mods.SingleOrDefault(m => m.Id == old.Id) ?? throw new InvalidDataException("A previous mod is missing during recovery: " + old.Name);
-            if (found.Enabled != old.Enabled) { await RequireGameplayIdleAsync(ct); await commands.RunAsync(["mod-switch", "--id", old.Id, "--on", old.Enabled ? "yes" : "no"], ct); }
-            if (old.Options == null) continue;
-            foreach (var option in old.Options)
+            var found = (await ModsAsync(ct)).Mods.SingleOrDefault(m => m.Id == old.Id);
+            if (found == null || found.Version != old.Version || !installed.ContainsKey(old.Id) &&
+                !string.Equals(found.Folder, old.Folder, RecoveryPathComparison))
+                throw new InvalidDataException("A changed gameplay mod was removed or replaced: " + old.Name);
+            if (RestoreSwitch(old.Id) && found.Enabled != old.Enabled)
+            {
+                await RequireGameplayIdleAsync(ct);
+                await commands.RunAsync(["mod-switch", "--id", old.Id, "--on", old.Enabled ? "yes" : "no"], ct);
+            }
+            foreach (var option in RestoreOptions(old))
                 if (found.Options?.FirstOrDefault(o => o.Name == option.Name)?.On != option.On)
                 { await RequireGameplayIdleAsync(ct); await commands.RunAsync(["mod-pack", "--id", old.Id, "--option", option.Name, "--on", option.On ? "yes" : "no"], ct); }
         }
-        await RequireGameplayIdleAsync(ct); await commands.RunAsync(["mod-order", "--ids", string.Join(",", snapshot.Mods.Mods.Select(m => m.Id))], ct);
-        await WriteSharingAsync(snapshot.HadShare, snapshot.Share, ct);
+        var previousOrder = snapshot.Mods.Mods.Select(m => m.Id).ToArray();
+        if (restoreOrder)
+        {
+            await RequireGameplayIdleAsync(ct);
+            var now = (await ModsAsync(ct)).Mods.Select(m => m.Id).ToArray();
+            // Undo only our imports and ordering. A later edit to any other row wins.
+            restoreOrder = now.ToHashSet().SetEquals(previousOrder) &&
+                now.Where(id => !installed.ContainsKey(id)).SequenceEqual(changes.ReorderedByTx!.Where(id => !installed.ContainsKey(id)));
+            if (restoreOrder && !now.SequenceEqual(previousOrder))
+                await commands.RunAsync(["mod-order", "--ids", string.Join(",", previousOrder)], ct);
+        }
+        if (changes.SharingByTx)
+        {
+            await RequireGameplayIdleAsync(ct);
+            if (ReadSharing() == (true, false)) WriteSharing(snapshot.HadShare, snapshot.Share, ct);
+        }
         var verified = await ModsAsync(ct);
-        if (!verified.Mods.Select(m => m.Id).SequenceEqual(snapshot.Mods.Mods.Select(m => m.Id)) || verified.Problems.Length != 0)
+        if (restoreOrder && !verified.Mods.Select(m => m.Id).SequenceEqual(previousOrder) || verified.Problems.Length != 0 ||
+            verified.Mods.Any(m => installed.ContainsKey(m.Id) && !originals.ContainsKey(m.Id)))
             throw new InvalidDataException("The previous gameplay mod order could not be confirmed restored.");
-        foreach (var old in snapshot.Mods.Mods)
+        foreach (var old in touched)
         {
             var actual = verified.Mods.Single(m => m.Id == old.Id);
-            if (actual.Enabled != old.Enabled || (old.Options ?? []).Any(option => actual.Options?.FirstOrDefault(o => o.Name == option.Name)?.On != option.On))
+            if (RestoreSwitch(old.Id) && actual.Enabled != old.Enabled ||
+                RestoreOptions(old).Any(option => actual.Options?.FirstOrDefault(o => o.Name == option.Name)?.On != option.On))
                 throw new InvalidDataException("Previous gameplay options could not be confirmed restored: " + old.Name);
         }
-        foreach (var copy in snapshot.Backups)
+        foreach (var copy in backups)
         {
             var actual = verified.Mods.Single(m => m.Id == copy.Id);
             if (await ExistingGameplayContentHashAsync(actual, ct) != copy.ContentHash)
                 throw new InvalidDataException("Previous gameplay content could not be confirmed restored: " + actual.Name);
         }
         if (intent.PriorCatalog == "none")
-            WriteGameplayIntent(intent with { State = "restored", OptionalDefaultsApplied = false, OptionalDefaults = null });
+            WriteGameplayIntent(intent with { State = "restored", OptionalDefaultsApplied = false, OptionalDefaults = null, Changes = null });
         else
-            WriteGameplayIntent(intent with { State = "restored", Catalog = intent.PriorCatalog ?? intent.Catalog });
+            WriteGameplayIntent(intent with { State = "restored", Catalog = intent.PriorCatalog ?? intent.Catalog, Changes = null });
         TryWriteGameplayBackupOutcome(intent.Backup, "restored");
     }
 
