@@ -1,7 +1,10 @@
 from copy import deepcopy
 from pathlib import Path
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import candidate_catalog
 import package_pins as package
@@ -67,6 +70,27 @@ class Scope(unittest.TestCase):
             )
             _, src_tests = scope.describe(primary_src)
             self.assertIn(mod_test_file, src_tests)
+
+    def test_source_delta_owns_deleted_predecessor_catalogs(self) -> None:
+        # Use the RC1 -> RC2 range even after a later RC replaces these successors.
+        previous_rc = "46f55636ccbb8ce95ac60bbc00ef7f2845afab90"
+        next_rc = "fe199adc276ff96a67388ac1276281d094361275"
+        changes = scope.source_delta(previous_rc, next_rc, self.scope["routes"]["full"]["required"])
+        for family, revision, successor in (("hellforge-empire", 71, 72), ("hellforge-clones", 53, 54),
+                                            ("forge-gameplay-build25480438", 29, 30)):
+            with self.subTest(family=family):
+                prefix = f"Clonedivers/Resources/{family}-r"
+                deleted = changes[f"{prefix}{revision}.json"]
+                added = changes[f"{prefix}{successor}.json"]
+                self.assertIsNone(deleted["new"])
+                self.assertEqual(deleted["rows"], added["rows"])
+                self.assertEqual(deleted["tests"], added["tests"])
+                self.assertEqual(scope.describe(f"{prefix}999.json", deleted=True),
+                                 scope.describe(f"{prefix}{successor}.json"))
+                with self.assertRaises(ValueError):
+                    scope.describe(f"{prefix}999.json")
+        with self.assertRaises(ValueError):
+            scope.describe("Clonedivers/Resources/forge-gameplay-build00000000-r29.json", deleted=True)
 
     def test_evidence_paths_include_the_tests_that_review_their_outputs(self) -> None:
         lab = "tools/forge-lab/"

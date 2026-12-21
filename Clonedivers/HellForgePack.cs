@@ -545,7 +545,7 @@ public static class HellForgePack
         Func<PackFile, string, IProgress<(long Done, long Total)>, CancellationToken, Task>? downloadWithProgress,
         IProgress<OperationProgress>? richProgress = null)
     {
-        var written = new List<(FileInfo Info, string Hash)>();
+        var written = new List<(FileInfo Info, string Hash, Pack.FileSnapshot? Snapshot)>();
         var exported = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         int done = 0; long completed = 0;
         int totalFiles = plan.Selection.Files.Count;
@@ -615,7 +615,7 @@ public static class HellForgePack
                 throw new InvalidDataException($"Export hash mismatch: {file.Name}");
             var info = new FileInfo(target);
             info.Refresh();
-            written.Add((info, actualSha));
+            written.Add((info, actualSha, Pack.FileSnapshot.ForCache(target)));
             writing(null); exported.TryAdd(file.Sha256, target);
             Report(file.Size); completed += file.Size;
             // The verified export is now the reusable copy. Keep only unfinished downloads.
@@ -646,8 +646,9 @@ public static class HellForgePack
                 var stamps = PackArtifactEngine.LoadHashCache(cacheFile);
                 // Use the write-time observations, never re-label a later replacement with our hash.
                 var verified = DateTime.UtcNow.Ticks;
-                foreach (var (info, hash) in written)
-                    stamps[info.FullName] = new(info.Length, info.LastWriteTimeUtc.Ticks, info.CreationTimeUtc.Ticks, hash, verified);
+                foreach (var (info, hash, snapshot) in written)
+                    stamps[info.FullName] = new(info.Length, info.LastWriteTimeUtc.Ticks, info.CreationTimeUtc.Ticks, hash, verified)
+                        { Snapshot = snapshot };
                 PackArtifactEngine.SaveHashCache(cacheFile, stamps);
             }
         }
@@ -815,7 +816,7 @@ public static class HellForgePack
 
     sealed record VerifyStamp(string Folder, string Identity, long VerifiedUtcTicks, long ReceiptSize, long ReceiptTicks, long ReceiptCreationTicks,
         long ManifestSize, long ManifestTicks, long ManifestCreationTicks, Dictionary<string, VerifyFileStamp> Files);
-    sealed record VerifyFileStamp(long Size, long LastWriteTicks, long CreationTicks);
+    sealed record VerifyFileStamp(long Size, long LastWriteTicks, long CreationTicks, Pack.FileSnapshot? Snapshot, string? Sha256 = null);
 
     static string? ExportCacheFile(string folder)
     {
@@ -867,13 +868,17 @@ public static class HellForgePack
         // everything on a miss; only an intact layout can reuse individual
         // stamps, still subject to the engine's per-file two-second guard.
         if (previous != null && SameMetadata(previous, before) &&
-            before.Files.All(pair => previous.Files.TryGetValue(pair.Key, out var old) && old == pair.Value))
+            before.Files.All(pair => previous.Files.TryGetValue(pair.Key, out var old) && old != null &&
+                (old with { Sha256 = null }) == pair.Value))
         {
             foreach (var file in expected.Files)
             {
                 var old = previous.Files[file.Name];
+                // The selection identifies the request. Only a prior verification can attest the bytes.
+                if (old.Snapshot == null || old.Sha256 == null ||
+                    !old.Sha256.Equals(file.Sha256, StringComparison.OrdinalIgnoreCase)) continue;
                 cache[Path.Combine(before.Folder, file.Name)] = new(old.Size, old.LastWriteTicks,
-                    old.CreationTicks, file.Sha256, previous.VerifiedUtcTicks);
+                    old.CreationTicks, old.Sha256, previous.VerifiedUtcTicks) { Snapshot = old.Snapshot };
             }
         }
         else previous = null;
@@ -891,7 +896,17 @@ public static class HellForgePack
             throw new InvalidDataException("The installed pack changed during verification. Retry before launching.");
         ct.ThrowIfCancellationRequested();
         bool warm = previous != null && reads == 0;
-        if (verifyCachePath != null && (!warm || migrate)) SaveVerifiedLayout(before, verifyCachePath);
+        if (verifyCachePath != null && (!warm || migrate))
+        {
+            foreach (var file in expected.Files)
+            {
+                var state = before.Files[file.Name];
+                if (cache.TryGetValue(Path.Combine(before.Folder, file.Name), out var verified) &&
+                    verified.Snapshot == state.Snapshot)
+                    before.Files[file.Name] = state with { Sha256 = verified.Sha256 };
+            }
+            SaveVerifiedLayout(before, verifyCachePath);
+        }
         return warm;
     }
 
@@ -953,15 +968,16 @@ public static class HellForgePack
     static VerifyStamp CaptureLayout(string folder, Selection expected)
     {
         var started = DateTime.UtcNow.Ticks;
-        VerifyFileStamp Read(string name)
+        VerifyFileStamp Read(string name, bool payload = false)
         {
             var info = new FileInfo(FileSafety.Child(folder, name));
             if (!info.Exists) throw new InvalidDataException($"Missing pack file: {name}.");
-            return new(info.Length, info.LastWriteTimeUtc.Ticks, info.CreationTimeUtc.Ticks);
+            return new(info.Length, info.LastWriteTimeUtc.Ticks, info.CreationTimeUtc.Ticks,
+                payload ? Pack.FileSnapshot.ForCache(info.FullName) : null);
         }
         var receipt = Read(ReceiptName);
         var manifest = Read("manifest.json");
-        var files = expected.Files.ToDictionary(f => f.Name, f => Read(f.Name), StringComparer.OrdinalIgnoreCase);
+        var files = expected.Files.ToDictionary(f => f.Name, f => Read(f.Name, payload: true), StringComparer.OrdinalIgnoreCase);
         return new(Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)), SelectionIdentity(expected), started,
             receipt.Size, receipt.LastWriteTicks, receipt.CreationTicks,
             manifest.Size, manifest.LastWriteTicks, manifest.CreationTicks, files);

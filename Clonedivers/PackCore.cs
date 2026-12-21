@@ -649,6 +649,8 @@ public sealed record PlanAction(PlanOp Op, string From, string To, long Size);
 public sealed class UpdatePlan
 {
     internal string? ObservedSteamBuild { get; init; }
+    // Exercise the non-journaled path on a journaled test volume.
+    internal Action<int>? OnFallbackRehash { get; set; }
     internal void RequireApprovedBuild(string? approvedSteamBuild)
     {
         if (ObservedSteamBuild != approvedSteamBuild)
@@ -1323,7 +1325,7 @@ public static class Pack
         if (bytes.Length > FileSafety.MaxPackMetadataBytes) throw new InvalidDataException("Recovery plan is oversized.");
         FileSafety.WriteAtomic(planPath, bytes);
         if (Game.IsRunning()) throw new InvalidOperationException("Helldivers 2 started while installing. Close it and try again.");
-        var result = Execute(gameDir, pf, cache, cachePath);
+        var result = Execute(gameDir, pf, cache, cachePath, plan.OnFallbackRehash);
         result.PackVersion = packVersion; result.GameBuild = gameBuild; result.Options = options;
         result.TargetActive = plan.TargetActive; result.TextureProfile = textureProfile; result.GameDir = gameDir;
         result.VerifiedUtc = verified && !result.Interrupted ? DateTimeOffset.UtcNow : null;
@@ -1417,7 +1419,7 @@ public static class Pack
     }
 
     // Change time also detects an in-place rewrite that restored the original last-write time.
-    readonly record struct FileSnapshot(ulong Volume, ulong IdLow, ulong IdHigh, long Length,
+    internal readonly record struct FileSnapshot(ulong Volume, ulong IdLow, ulong IdHigh, long Length,
         long Created, long Written, long Changed, uint WriteNanos = 0, uint ChangeNanos = 0, long Usn = 0)
     {
         [StructLayout(LayoutKind.Sequential)]
@@ -1466,15 +1468,43 @@ public static class Pack
         [DllImport("libc", EntryPoint = "statx", SetLastError = true)]
         static extern int Statx(int fd, string path, int flags, uint mask, out LinuxStat info);
 
-        public void RequireUnchanged(string path, string digest)
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern SafeFileHandle CreateFile(string path, uint access, FileShare share, IntPtr security,
+            FileMode mode, uint flags, IntPtr template);
+
+        internal static FileSnapshot? ForCache(string path)
         {
-            FileSafety.RejectLink(path);
-            using var input = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
-            // Without a journal, a same-tick rewrite can leave all Windows timestamps unchanged.
-            if (Read(input.SafeFileHandle) != this ||
-                (OperatingSystem.IsWindows() && Usn == 0 &&
-                 !Convert.ToHexString(SHA256.HashData(input)).Equals(digest, StringComparison.OrdinalIgnoreCase)))
+            // Attribute-only access can inspect a locked, unchanged Windows payload without reading it.
+            const uint readAttributes = 0x80;
+            const FileShare share = FileShare.ReadWrite | FileShare.Delete;
+            try
+            {
+                using var handle = OperatingSystem.IsWindows()
+                    ? CreateFile(path, readAttributes, share, IntPtr.Zero, FileMode.Open, 0, IntPtr.Zero)
+                    : File.OpenHandle(path, FileMode.Open, FileAccess.Read, share);
+                return handle.IsInvalid ? null : Read(handle);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+            { return null; } // No stable identity. Fall back to hashing.
+        }
+
+        public bool RequireUnchanged(FileStream input, string digest, Action<int>? onFallbackRehash)
+        {
+            if (Read(input.SafeFileHandle) != this)
                 throw new IOException("Pack file changed since SHA-256 verification.");
+            // Without a journal, a same-tick rewrite can leave all Windows timestamps unchanged.
+            if (onFallbackRehash == null && (!OperatingSystem.IsWindows() || Usn != 0)) return false;
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            Span<byte> buffer = stackalloc byte[16384];
+            int count;
+            while ((count = input.Read(buffer)) != 0)
+            {
+                hash.AppendData(buffer[..count]);
+                onFallbackRehash?.Invoke(count);
+            }
+            if (!Convert.ToHexString(hash.GetHashAndReset()).Equals(digest, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Pack file changed since SHA-256 verification.");
+            return true;
         }
 
         public static FileSnapshot Read(SafeFileHandle handle)
@@ -1503,7 +1533,7 @@ public static class Pack
         }
     }
 
-    static ApplyResult Execute(string gameDir, PlanFile plan, HashCache? cache, string? cachePath)
+    static ApplyResult Execute(string gameDir, PlanFile plan, HashCache? cache, string? cachePath, Action<int>? onFallbackRehash)
     {
         var r = new ApplyResult();
         var actions = plan.Actions;
@@ -1588,14 +1618,31 @@ public static class Pack
         }
         if (pending.Count != 0) throw new InvalidDataException("Finalization does not match the pack target.");
 
-        if (snapshots.Count != 0 && Game.IsRunning()) { r.Reason = "Helldivers 2 started during verification"; return r; }
+        bool GameStarted()
+        {
+            if (!Game.IsRunning()) return false;
+            r.Reason = "Helldivers 2 started during verification";
+            return true;
+        }
+        if (snapshots.Count != 0 && GameStarted()) return r;
         SteamAcf.CheckForApply(gameDir, plan.ObservedSteamBuild);
+
+        bool ReadyToPublish(string path, bool finalMove)
+        {
+            FileSafety.RejectLink(path);
+            using var input = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
+            var (snapshot, digest) = snapshots[path];
+            bool rehashed = snapshot.RequireUnchanged(input, digest, onFallbackRehash);
+            // Keep exclusive access through the game check, including after a long fallback read.
+            if (rehashed || finalMove) return !GameStarted();
+            return true;
+        }
 
         // Check the whole batch before moving any companion. Reopen by name because
         // a rename on Unix can replace a path while its original handle stays valid.
-        foreach (var (path, (snapshot, digest)) in snapshots)
+        foreach (var path in snapshots.Keys)
         {
-            try { snapshot.RequireUnchanged(path, digest); }
+            try { if (!ReadyToPublish(path, finalMove: false)) return r; }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 r.Failed.Add(Path.GetFileName(path) + " (" + ex.Message + ")");
@@ -1609,8 +1656,7 @@ public static class Pack
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(a.To)!);
                 // Earlier moves can take time. Narrow the final close-to-rename window.
-                var (snapshot, digest) = snapshots[a.From];
-                snapshot.RequireUnchanged(a.From, digest);
+                if (!ReadyToPublish(a.From, finalMove: true)) return;
                 File.Move(a.From, a.To);
             });
             if (r.Interrupted) return r;

@@ -426,6 +426,28 @@ internal static class StorageTests
                 "A game start during hashing stops publication before the first rename");
         }
         finally { Game.IsRunningCheck = running; }
+        async Task GameStartDuringFallbackRehash(int startOnPass)
+        {
+            var ready = await Plan();
+            var stage = ready.Actions.Single(a => a.Op == PlanOp.Finalize).From;
+            int rehashes = 0;
+            bool started = false;
+            ready.OnFallbackRehash = bytes => started |= bytes == payload.Length && ++rehashes == startOnPass;
+            try
+            {
+                Game.IsRunningCheck = () => started;
+                var result = Apply(ready);
+                check(rehashes == startOnPass && result is { Interrupted: true, VerifiedUtc: null,
+                    Reason: "Helldivers 2 started during verification" },
+                    $"Game start during fallback rehash {startOnPass} interrupts the batch immediately");
+                check(File.Exists(planPath) && File.ReadAllBytes(stage).SequenceEqual(payload) && !File.Exists(target) &&
+                    !File.Exists(receipt) && !File.Exists(cachePath) && cache.Entries.Count == 0,
+                    $"Fallback rehash {startOnPass} leaves the staged payload recoverable and publishes nothing");
+            }
+            finally { Game.IsRunningCheck = running; }
+        }
+        await GameStartDuringFallbackRehash(1); // whole-batch check
+        await GameStartDuringFallbackRehash(2); // last check before rename
         foreach (bool replace in new[] { false, true })
         {
             var ready = await Plan();
