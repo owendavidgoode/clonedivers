@@ -3109,8 +3109,14 @@ class Game:
     def picker(self, index, label, pattern):
         self.act(click=list(DROP_SLOTS[index]))
         time.sleep(.65)
-        if getattr(self, "input", None):
+        if getattr(self, "ui", None) and getattr(self, "input", None):
             self.input.point(640, 220)
+            probe_shot = self.capture("picker")
+            left_panel = self.text(probe_shot, (0, .48, .26, .92))
+            if includes(left_panel, "equipment") or includes(left_panel, "ready up"):
+                self.act(click=list(DROP_SLOTS[index]))
+                time.sleep(.65)
+                self.input.point(640, 220)
         if not self.action_route("pick_"+label):
             if label in (*PICK_IDS, "seaf"):
                 self.key("Z", .4)
@@ -3144,6 +3150,13 @@ class Game:
             return screen.get("phase") == 0 and not any(screen.get(k) for k in ("exiting", "aborted", "launching"))
 
         wait_for(self.check, idle, 25, "Drop Prep")
+        if getattr(self, "ui", None) and getattr(self, "input", None):
+            # Let BRIEFING -> LOADOUT finish sliding in and dismiss the chat input box
+            # opened by confirm_drop's ENTER key so DROP_SLOTS[0] opens the catalogue directly.
+            time.sleep(1.3)
+            self.act(click=[140, 250])
+            time.sleep(.35)
+            self.input.point(640, 220)
         empty = self.capture("drop_empty")
         if self.mode == "empire":
             choices = [("scout", r"\bat st scout walker\b"), ("assault", r"\bat st assault walker\b")]
