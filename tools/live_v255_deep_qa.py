@@ -898,6 +898,9 @@ def audit_audio(directory, mode, report):
 AUTOMATION = r"""
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+if ($env:LOCALAPPDATA -and (!$env:TEMP -or $env:TEMP -like '*\Windows\Temp*')) {
+    $env:TEMP = $env:TMP = Join-Path $env:LOCALAPPDATA 'Temp'
+}
 [Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Runtime.WindowsRuntime
 Add-Type -TypeDefinition @"
@@ -1528,6 +1531,9 @@ $ErrorActionPreference='Stop'
 $job = ConvertFrom-Json -InputObject ([Console]::ReadLine())
 $startup = ([wmiclass]'Win32_ProcessStartup').CreateInstance()
 if ($job.hidden) { $startup.ShowWindow = 0 }
+if ($env:LOCALAPPDATA -and (!$env:TEMP -or $env:TEMP -like '*\Windows\Temp*')) {
+    $env:TEMP = $env:TMP = Join-Path $env:LOCALAPPDATA 'Temp'
+}
 $vars = @([Environment]::GetEnvironmentVariables().GetEnumerator() |
     Where-Object { $_.Key -notlike 'CLONEDIVERS_*' } |
     ForEach-Object { "$($_.Key)=$($_.Value)" })
