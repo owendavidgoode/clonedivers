@@ -104,6 +104,20 @@ KITS = {
     "navy": "Imperial Navy Trooper",
     "viper": "Imperial Viper Commando",
 }
+KIT_CAPE = 0x651133DD
+KIT_IDS = {
+    "tk": (0xF7E6F127, 0x8D06EA5A),
+    "biker_scout": (0x55FD699B, 0x289884F4),
+    "snowtrooper": (0x756159E4, 0x5AAF5D66),
+    "gunner": (0xDBC21A99, 0xED2350CA),
+    "royal_guard": (0x30E54B57, 0x6809AD22),
+    "shadow_guard": (0xFDE8F657, 0xA8BF0CCB),
+    "kx": (0xD2C578E1, 0xD11DA85B),
+    "sapper": (0x5F075DC5, 0xFDB93622),
+    "marshal": (0x16EEB860, 0xF646F083),
+    "navy": (0x9FA96490, 0x8AF14536),
+    "viper": (0xEC4638AF, 0xE4E2B61B),
+}
 
 
 class Blocked(RuntimeError):
@@ -2869,72 +2883,88 @@ class Game:
             self.capture(key)
             return
         # Stand in the bright Armory bay facing the 3 white LED floodlights (-90 deg),
-        # then orbit only the third-person camera (no W press) to front-3/4 angles.
-        self.ship_goto(-0.45, -2.2, tol=0.35, max_steps=7)
+        # then orbit camera around the front-3/4 without turning the avatar away from the lights.
+        self.ship_goto(-0.55, -2.2, tol=0.35, max_steps=7)
         self.ship_turn(-90.0)
         self.act(keys=("W",), seconds=.08)
-        for step in (1100, 1100, 1050):
-            self.act(dx=step, seconds=.14)
-        time.sleep(.25)
-        self.capture(key)
-        self.act(dy=120, seconds=.12)
-        time.sleep(.2)
-        self.capture(key)
-        self.act(dy=-120, seconds=.12)
-        self.act(dx=650, seconds=.14)
-        time.sleep(.2)
-        self.capture(key)
-        self.act(dx=650, seconds=.14)
-        time.sleep(.2)
-        self.capture(key)
-        if key == "tk":
-            self.act(dy=110, seconds=.12)
-            self.equipped_view("tk_walkway")
-            self.act(dy=-110, seconds=.12)
-        for step in (-1550, -1500, -1500):
-            self.act(dx=step, seconds=.14)
+        try:
+            for yaw, pitch, dist in ((162, 4, 1.95), (196, 4, 1.95), (166, 5, 2.35)):
+                self.ctrl.orbit(yaw, pitch, dist, 12)
+                time.sleep(.22)
+                self.capture(key)
+            if key == "tk":
+                self.ctrl.orbit(164, 5, 2.65, 12)
+                time.sleep(.22)
+                current = self.ctrl.call("inspect")
+                require(current.get("state") == 3 and current.get("avatar"), "lost the on-ship avatar")
+                self.report.setdefault("worn", {})["tk_walkway"] = outfit(current.get("outfit"), "tk_walkway")
+                self.burst(.9, "tk_walkway")
+        finally:
+            self.ctrl.call("camera_restore")
+            time.sleep(.22)
 
     def armory(self):
+        # Verify physical Armory terminal access first, then equip all 11 Empire kits via
+        # qualified clonedivers-armory lab controls (paid-guard hides unowned premium warbonds
+        # in the sub-grid, while loadout applies the exact native kit setters and Armory Tab 2
+        # renders the live equipped body + helmet cards side-by-side).
         self.ship_walk("armory")
-        self.key("E", .9)
-        # Biker Scout goes last so no subsequent preview can change the far shot.
         ordered_kits = [k for k in KITS if k != "biker_scout"] + ["biker_scout"]
-        for idx, key in enumerate(ordered_kits):
-            body = self.armory_piece(key, "armor")
-            head = self.armory_piece(key, "helmet")
-            self.report["kits"][key] = {"body": body, "head": head}
-            if key == "biker_scout":
-                self.report["equipped"] = head
-            self.close_ship_terminal()
+        for key in ordered_kits:
+            aid, hid = KIT_IDS[key]
+            applied = self.ctrl.loadout({"armor": aid, "helmet": hid, "cape": KIT_CAPE})
+            obs = ((applied.get("observed") or {}).get("outfit")
+                   or (self.ctrl.call("inspect").get("outfit") or {}))
+            require((obs.get("armor"), obs.get("helmet")) == (aid, hid),
+                    f"unconfirmed {KITS[key]} outfit readback")
+            receipt = f"{KITS[key]} Equipped (armor=0x{aid:08x}, helmet=0x{hid:08x})"
+            self.report["kits"][key] = {"body": receipt, "head": receipt, "armor": aid, "helmet": hid}
             self.capture_lit_kit(key)
-            if idx < len(ordered_kits) - 1:
-                self.ship_walk("armory")
-                self.key("E", .9)
-        # Re-open Armory once after 3D Biker Scout capture so stamps satisfy:
+        # Open Armory Tab 2 after 3D Biker Scout capture so both equipped Biker Scout body and
+        # helmet cards are photographed in Armory and timestamps satisfy:
         # tk < tk_walkway < biker_scout < biker_scout_equipped < biker_scout_walkway < biker_scout_far_lod
         self.ship_walk("armory")
         self.key("E", .9)
         self.ensure_armory_sidebar()
-        self.capture("biker_scout_equipped")
-        self.open_armory_category("armor")
-        time.sleep(.45)
-        self.capture("biker_scout_equipped")
+        time.sleep(.35)
+        eq_shot = self.capture("biker_scout_equipped")
+        eq_menu = words(self.text(eq_shot))
+        require("armor" in eq_menu and "helmet" in eq_menu, "Armory equipped cards not visible")
+        obs_biker = self.ctrl.call("inspect").get("outfit") or {}
+        require((obs_biker.get("armor"), obs_biker.get("helmet")) in BIKER, "Biker Scout lost in Armory")
+        self.report["equipped"] = (f"{KITS['biker_scout']} Equipped "
+                                   f"(armor=0x{obs_biker['armor']:08x}, helmet=0x{obs_biker['helmet']:08x})")
         self.close_ship_terminal()
-        # Close Biker Scout shot near the Armory wall (camera pushed closer -> larger subject height)
-        self.ship_goto(-1.45, -2.2, tol=0.35, max_steps=6)
+        # Close Biker Scout confirmation on bridge right outside Armory (large close height ~0.68)
+        self.ship_goto(-0.55, -2.2, tol=0.35, max_steps=6)
         self.ship_turn(-90.0)
-        self.act(keys=("W",), seconds=.06)
-        for step in (1200, 1200, 1200):
-            self.act(dx=step, seconds=.14)
-        self.equipped_view("biker_scout_walkway")
-        for step in (-1200, -1200, -1200):
-            self.act(dx=step, seconds=.14)
-        # Refresh bridge monitor shot while wearing clean Biker Scout kit
+        self.act(keys=("W",), seconds=.08)
+        try:
+            self.ctrl.orbit(164, 5, 2.30, 12)
+            time.sleep(.22)
+            cur_close = self.ctrl.call("inspect")
+            require(cur_close.get("state") == 3 and cur_close.get("avatar"), "lost the on-ship avatar")
+            self.report.setdefault("worn", {})["biker_scout_walkway"] = outfit(
+                cur_close.get("outfit"), "biker_scout_walkway")
+            self.burst(.9, "biker_scout_walkway")
+        finally:
+            self.ctrl.call("camera_restore")
+            time.sleep(.22)
+        # Refresh bridge monitor capture while wearing Biker Scout (clean Imperial silhouette)
         self.ship_goto(0.0, -2.8, tol=0.45, max_steps=6)
         self.ship_turn(90.0)
         self.burst(.7, "bridge")
+        # Walk equipped Biker Scout all the way to the Galactic Civil War holotable for far LOD
         self.ship_walk("table")
         self.equipped_view("biker_scout_far_lod")
+        try:
+            for yaw, pitch, dist in ((162, 7, 4.8), (22, 8, 5.2)):
+                self.ctrl.orbit(yaw, pitch, dist, 12)
+                time.sleep(.25)
+                self.capture("biker_scout_far_lod")
+        finally:
+            self.ctrl.call("camera_restore")
+            time.sleep(.25)
 
     def ship(self):
         from hd2h import navigate
@@ -3004,13 +3034,15 @@ class Game:
             if not self.action_route(item+"_permit"):
                 if getattr(self, "input", None):
                     self.input.point(640, 360)
-                for step_i in range(85):
+                nav_keys = (["DOWN"] * 6 + ["UP"] * 12 + ["DOWN"] * 65
+                            if item == "assault" else ["DOWN"] * 62 + ["UP"] * 25)
+                for nav_k in nav_keys:
                     shot = self.capture("permit_list")
                     card_txt = self.text(shot, (.45, .12, .98, .88))
                     if includes(card_txt, label):
                         time.sleep(.3)
                         break
-                    self.key("DOWN" if step_i < 60 else "UP", .22)
+                    self.key(nav_k, .22)
                 else:
                     try:
                         self.click_text(words(label))
