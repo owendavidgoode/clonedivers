@@ -348,9 +348,9 @@ def walker_ref(probe, layout, vehicle):
 
 def hatch_prompt(text):
     target = r"(?:the )?(?:at te|walker|exosuit|exo suit|hatch|scout walker|heavy walker|assault walker)\b"
-    verb = r"(?:enter|board|mount|pilot|use|interact with) "
+    verb = r"(?:(?:to )?(?:enter|board|mount|pilot|use|interact with) )?"
     label = words(text)
-    require(re.search(r"\be (?:to )?" + verb + target, label)
+    require(re.search(r"\be " + verb + target, label)
             or re.search(r"\b" + verb + target + r" e\b", label), "no walker hatch E prompt")
 
 
@@ -359,9 +359,9 @@ def any_walker_hatch_prompt(text, mode):
         hatch_prompt(text)
         return
     target = r"(?:the )?(?:at st|walker|exosuit|exo suit|hatch|scout walker|heavy walker|assault walker)\b"
-    verb = r"(?:enter|board|mount|pilot|use|interact with) "
+    verb = r"(?:(?:to )?(?:enter|board|mount|pilot|use|interact with) )?"
     label = words(text)
-    require(re.search(r"\be (?:to )?" + verb + target, label)
+    require(re.search(r"\be " + verb + target, label)
             or re.search(r"\b" + verb + target + r" e\b", label), "no walker hatch E prompt")
 
 
@@ -3326,8 +3326,9 @@ class Game:
         self.board_state()
 
     def select_standard_d12_mission(self):
+        from hd2h.mission import mission_fixture, open_missions
         d = self.driver
-        if self.opts.mission_pick is not None or not getattr(self, "ui", None):
+        if not getattr(self, "ui", None):
             d.select(12, planet=self.opts.planet, faction="automaton", mission_pick=self.opts.mission_pick)
             return
         # Prefer standard 40-minute full-orbit missions (Destroy Command Bunkers, Launch ICBM,
@@ -3344,35 +3345,42 @@ class Game:
         chosen = None
         try:
             board = d.probe.board()
-            if not board.get("active_op"):
-                d.focus(board, self.opts.planet)
-                cat = d.catalogue(self.opts.planet, 12)
-                table = (d.probe.offsets.tables or {}).get("mission_definitions")
-                scored = []
-                for fix in cat:
-                    mtype = fix.get("mission_type", -1)
-                    if mtype == 44:
-                        continue
-                    if table and 0 <= mtype < 512:
+            index = board["active_op_index"] if board.get("active_op") else None
+            d.focus(board, self.opts.planet)
+            opened = open_missions(d.probe.operations(), d.probe.mission_record, self.opts.planet, 12, index)
+            cat = [mission_fixture(op, rec, d.probe.mission_tags(rec["type"])) for op, rec in opened]
+            table = (d.probe.offsets.tables or {}).get("mission_definitions")
+            scored = []
+            for fix in cat:
+                mtype = fix.get("mission_type", -1)
+                if mtype in (41, 42, 43, 44, 45):  # Stealth Commando modes pull Destroyer from low orbit
+                    continue
+                if table and 0 <= mtype < 512:
+                    try:
                         raw = d.probe.read(d.probe.base + table[0] + table[1] * mtype, table[1])
                         words32 = set(struct.unpack(f"<{table[1] // 4}I", raw))
                         hits = words32 & standard_titles
                         if hits:
                             prio = 0 if 0x86D0F227 in hits else 1
                             scored.append((prio, fix))
-                if scored:
-                    scored.sort(key=lambda pair: pair[0])
-                    chosen = scored[0][1]
-                else:
-                    non_commando = [f for f in cat if f.get("mission_type") != 44]
-                    if non_commando:
-                        chosen = non_commando[0]
-        except Exception:
+                    except Exception:
+                        continue
+            pick_idx = max(0, int(self.opts.mission_pick or 0))
+            if scored:
+                scored.sort(key=lambda pair: pair[0])
+                chosen = scored[pick_idx % len(scored)][1]
+            else:
+                non_commando = [f for f in cat if f.get("mission_type") not in (41, 42, 43, 44, 45)]
+                if non_commando:
+                    chosen = non_commando[pick_idx % len(non_commando)]
+            self.event("mission_candidates", total=len(cat), scored=len(scored), chosen=chosen)
+        except Exception as exc:
+            self.event("mission_candidates_error", error=str(exc))
             chosen = None
         if chosen is not None:
             d.select(12, planet=self.opts.planet, faction="automaton", fixture=chosen)
         else:
-            d.select(12, planet=self.opts.planet, faction="automaton", mission_pick=self.opts.mission_pick)
+            d.select(12, planet=self.opts.planet, faction="automaton", mission_pick=max(1, int(self.opts.mission_pick or 0)))
 
     def deploy(self, walker="scout", *, quick=False):
         from hd2h import mission
