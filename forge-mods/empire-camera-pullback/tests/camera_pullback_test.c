@@ -1,4 +1,4 @@
-/* Comprehensive C11 unit, offline-capture & 65,672-unit D11 stress suite for empire-camera-pullback 0.1.14.
+/* Comprehensive C11 unit, offline-capture & 65,672-unit D11 stress suite for empire-camera-pullback 0.1.15.
  * Exercises the exact production implementation in ../src/camera_pullback.c across:
  *   1. INI parsing, defaults, UTF-8 BOM, clamping, and fail-closed allow_experimental_spring_arm.
  *   2. All 79 Compact LEGO (resource, expected_node_count) pairs + vanilla node-count rejection.
@@ -27,11 +27,20 @@
 static BOOL WINAPI TestGetModuleHandleExA(DWORD flags, LPCSTR name, HMODULE* mod);
 static FARPROC WINAPI TestGetProcAddress(HMODULE mod, LPCSTR name);
 static BOOL WINAPI TestFreeLibrary(HMODULE mod);
+static int g_writer_loaded;
+static HMODULE WINAPI TestGetModuleHandleW(LPCWSTR name)
+{
+    if (name && !wcscmp(name, L"empire_atst_writer.dll"))
+        return g_writer_loaded ? (HMODULE)&g_writer_loaded : NULL;
+    return GetModuleHandleW(name);
+}
+#define GetModuleHandleW TestGetModuleHandleW
 #define GetModuleHandleExA TestGetModuleHandleExA
 #define GetProcAddress TestGetProcAddress
 #define FreeLibrary TestFreeLibrary
 #define ECP_UNIT_TEST 1
 #include "../src/camera_pullback.c"
+#undef GetModuleHandleW
 #undef GetModuleHandleExA
 #undef GetProcAddress
 #undef FreeLibrary
@@ -469,6 +478,8 @@ static int MockRaycast(
     }
     if (length == 114.0f) {
         if (g_dismount_during_ray) g_diver_unit.graph.link_parent = 0;
+        if (g_retire_during_ray == 6) g_walker_unit.ref = 0;
+        if (g_retire_during_ray == 7) g_walker_unit.graph.world_poses = 0;
         g_atte_ray_start = ecp_load3(from);
         g_atte_ray_forward = ecp_load3(dir);
         if (!g_test_target_range) return 0;
@@ -706,6 +717,7 @@ static uintptr_t RogueVtableTrap(uintptr_t u)
 
 static void ResetHarnessScene(void)
 {
+    g_writer_loaded = 1;
     memset(&g_loader, 0, sizeof(g_loader));
     uint8_t* unit_vtbl = g_mock_exe_module + ECP_EXE_UNIT_VTABLE;
     memset(unit_vtbl, 0, 0x200);
@@ -2722,6 +2734,7 @@ static void test_peer_titanfall_1p_coordination_and_base_pose_handoff(void)
 static void InitMockAtte(unsigned variant, unsigned count)
 {
     ResetHarnessScene();
+    g_writer_loaded = 0;
     g_opts.lego_enabled = 0;
     g_mutate_cam_pose_in_place = 1;
     g_testTickMsOverride = 10000;
@@ -3141,10 +3154,98 @@ static void test_weapon_pilot_authority(void)
                "fallback camera cannot publish a teammate's AT-ST target");
 }
 
+static void test_atte_boarding(void)
+{
+    for (unsigned variant = 0; variant < 2; ++variant) {
+        for (int direct = 0; direct < 2; ++direct) {
+            InitMockAtte(variant, 2);
+            EcpClearWalkerSlots(); /* Board after reload or a missed spawn. */
+            InitMockUnit(&g_walker_unit_b, 0x400020u, kEcpWalkerResources[1-variant], 198, 0);
+            InitIdentityWorldMatrix(g_walker_unit_b.world_poses[0], 0, 1, 0);
+            EcpBindWalkerUnit((uintptr_t)&g_walker_unit_b, g_walker_unit_b.ref, g_walker_unit_b.resource_storage);
+            if (direct) {
+                g_diver_unit.parent = (uintptr_t)&g_walker_unit;
+            } else {
+                g_mock_unit_list[2] = (uintptr_t)&g_walker_unit_b;
+                g_mock_unit_list[3] = (uintptr_t)&g_walker_unit;
+                g_mock_unit_count = 4;
+                memcpy(g_mock_world + ECP_WORLD_UNITS_COUNT, &g_mock_unit_count, 4);
+            }
+            for (int step = 0; step < 5 && !g_weapon_calls; ++step) EcpStepDetour(NULL);
+            TEST_CHECK(g_rt.walker_ref == g_walker_unit.ref && g_weapon_calls == 2,
+                       "nearby parked chassis cannot starve the actual mounted walker");
+        }
+    }
+}
+
+static void test_atte_profile_edges(void)
+{
+    InitMockAtte(0, 2);
+    EcpClearWalkerSlots();
+    g_walker_unit.resource_storage = 0x058E6DC1D55C0720ULL;
+    g_diver_unit.parent = (uintptr_t)&g_walker_unit;
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_rt.active_profile == ECP_PROFILE_WALKER && g_weapon_calls == 2,
+               "linked alternate Patriot unit keeps its two pinned guns after a missed spawn");
+    g_walker_unit.graph.node_count = 106;
+    EcpStepDetour(NULL);
+    TEST_CHECK(!g_rt.walker_ref && !g_rt.weapon_count, "alternate Patriot requires full 198-node graph");
+    g_walker_unit.graph.node_count = 198;
+    g_diver_unit.graph.link_parent = 0;
+    EcpStepDetour(NULL);
+    TEST_CHECK(!g_rt.walker_ref && !g_rt.weapon_count, "alternate Patriot requires a pilot link");
+    InitMockAtte(0, 2);
+    g_walker_unit.world_poses[13][14] = 3.8f;
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_rt.active_profile == ECP_PROFILE_WALKER && g_weapon_calls == 2,
+               "no Empire writer: raised pelvis on a linked AT-TE still converges");
+    TEST_CHECK(LogHistoryContains("nodes=198 weapons=2 resource=0x79E4B3D2DA5E45E3 frame=1"),
+               "first sample identifies the exact chassis and both weapons");
+    g_testTickMsOverride += 999;
+    EcpStepDetour(NULL);
+    TEST_CHECK(!LogHistoryContains(" frame=2"), "no log per frame");
+    g_testTickMsOverride++;
+    EcpStepDetour(NULL);
+    TEST_CHECK(LogHistoryContains(" frame=3"), "new live sample after one second");
+    g_diver_unit.graph.link_parent = 0;
+    g_testTickMsOverride += 1000;
+    EcpStepDetour(NULL);
+    TEST_CHECK(!LogHistoryContains(" frame=4") && !g_rt.weapon_count, "no convergence proof on foot");
+    InitMockAtte(1, 2);
+    g_cam_unit.cam.vertical_fov = 0.52f;
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_rt.active_profile == ECP_PROFILE_WALKER && g_weapon_calls == 2,
+               "third-person walker zoom retains the mounted Clones reticle");
+    g_cam_unit.cam.vertical_fov = 0.40f;
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_rt.last_bypass == ECP_BYPASS_FOV && !g_rt.weapon_count, "sights hand back both guns");
+    InitMockAtte(0, 2);
+    g_walker_unit.resource_storage = 0xABCDULL;
+    g_diver_unit.parent = (uintptr_t)&g_walker_unit;
+    EcpStepDetour(NULL);
+    TEST_CHECK(!g_weapon_calls && !g_rt.walker_unit, "stale spawn cannot promote a foreign unit");
+    InitMockAtte(0, 2);
+    g_diver_unit.parent = (uintptr_t)&g_walker_unit;
+    g_diver_unit.graph.link_parent = g_garment_unit.graph.world_poses;
+    EcpStepDetour(NULL);
+    TEST_CHECK(!g_weapon_calls && !g_rt.walker_unit, "a parent pointer alone never proves boarding");
+}
+
+static void test_atte_retire_during_aim(void)
+{
+    for (int kind = 6; kind <= 7; ++kind) {
+        InitMockAtte(1, 2);
+        g_retire_during_ray = kind;
+        EcpStepDetour(NULL);
+        TEST_CHECK(!g_weapon_calls && !g_rt.weapon_count, "retired walker cannot authorize a child write");
+    }
+}
+
 static void test_atte_convergence(void)
 {
     for (unsigned variant = 0; variant < 4; ++variant) {
         InitMockAtte(variant, 2);
+        MockUnit chassis = g_walker_unit;
         float original[16];
         memcpy(original, g_weapons[0].local_poses[0], sizeof(original));
         for (int range = 12; range <= 120; range += 9) {
@@ -3199,6 +3300,8 @@ static void test_atte_convergence(void)
         EcpStepDetour(NULL);
         TEST_CHECK(!g_rt.weapon_count && !memcmp(original, g_weapons[0].local_poses[0], sizeof(original)) &&
                    !memcmp(original, g_weapons[1].local_poses[0], sizeof(original)), "dismount restores both");
+        TEST_CHECK(!memcmp(&chassis, &g_walker_unit, sizeof(chassis)),
+                   "all 198 chassis nodes, including every leg, and dirty bits untouched");
     }
 }
 
@@ -3268,6 +3371,7 @@ static void test_atte_child_guards(void)
     TEST_CHECK(!g_weapon_calls && !g_rogue_vtable_calls && !g_invalid_pose_calls, "reject unsafe child inputs");
 
     InitMockAtte(0, 2);
+    g_writer_loaded = 1;
     g_walker_unit.graph.node_count = 106;
     g_weapons[0].mount = 83;
     g_weapons[1].mount = 82;
@@ -3920,6 +4024,9 @@ int main(int argc, char** argv)
     test_peer_titanfall_1p_coordination_and_base_pose_handoff();
     test_sparse_local_slot_zero_network();
     test_weapon_pilot_authority();
+    test_atte_boarding();
+    test_atte_profile_edges();
+    test_atte_retire_during_aim();
     test_atte_convergence();
     test_atte_child_guards();
     test_scaled_weapon_pivot();
@@ -3930,6 +4037,6 @@ int main(int argc, char** argv)
     test_cf775894_hellpod_drop_camera_0x00400AE0_to_0x00000001_handoff();
     test_wide_atst_rig_framing_zoom_tighten_and_hull_cylinder_skip();
 
-    printf("empire-camera-pullback v0.1.14 unit suite: %d checks run, %d failed\n", g_tests_run, g_tests_failed);
+    printf("empire-camera-pullback v0.1.15 unit suite: %d checks run, %d failed\n", g_tests_run, g_tests_failed);
     return g_tests_failed == 0 ? 0 : 1;
 }

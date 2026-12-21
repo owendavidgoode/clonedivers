@@ -1,4 +1,4 @@
-/* Empire & Clone Camera Pullback (clonedivers.empire-camera-pullback 0.1.14)
+/* Empire & Clone Camera Pullback (clonedivers.empire-camera-pullback 0.1.15)
  * Target: Helldivers 2 Steam build 25480438, HellForge Mod SDK 20.
  *
  * Per-player third-person follow-camera pullback and dorsal-hull clearance for occupied
@@ -197,6 +197,7 @@ static struct {
     int has_lego_garment;
 
     uintptr_t walker_unit;
+    uintptr_t mounted_poses;
     uint32_t walker_ref;
     uint64_t walker_res;
     int32_t walker_pelvis_node;
@@ -206,7 +207,8 @@ static struct {
     EcpWalkerRefCache walker_slot_cache[ECP_MAX_TRACKED_WALKERS];
     EcpWeaponSlot weapons[ECP_MAX_WALKER_CHILDREN];
     uint32_t weapon_count;
-    int weapon_logged;
+    uint32_t logged_walker;
+    ULONGLONG next_aim_log_ms;
 
     EcpLanding landings[ECP_MAX_TRACKED_WALKERS];
     int lambda_logged;
@@ -1056,10 +1058,14 @@ static void EcpUpdateLambdaWings(uintptr_t world, LONG epoch, LARGE_INTEGER fram
     }
 }
 
+/* Also listed by HeavyVehicle (Heavy SEAF). Require its exact rider link
+ * and full Patriot graph before accepting this alternate resource. */
+#define ECP_ALT_PATRIOT 0x058E6DC1D55C0720ULL
+
 static int EcpIsWalkerEntityResource(uint64_t res)
 {
     if (res == 0ULL) return 0;
-    if (ecp_is_walker_resource(res)) return 1;
+    if (ecp_is_walker_resource(res) || res == ECP_ALT_PATRIOT) return 1;
     int match = 0;
     AcquireSRWLockShared(&g_walkerLock);
     for (uint32_t i = 0; i < g_customWalkerCount && i < ECP_MAX_CUSTOM_WALKERS; i++) {
@@ -1532,21 +1538,25 @@ static void EcpBindWalkerUnit(uintptr_t u, uint32_t ref, uint64_t res)
 #define ECP_ATST_SELF_SKIP_M        1.00f /* Small fallback only when !has_wroot; cylinder filter governs AT-ST */
 #define ECP_ATST_SELF_CYL_R_M       3.20f
 #define ECP_ATST_SELF_CYL_Z_M       9.50f
-#define ECP_ATST_WALKER_FOV_MIN     0.45f
+#define ECP_MOUNTED_ZOOM_MIN        0.45f
 #define ECP_ATST_ZOOM_PULLBACK_MULT 0.82f
 
-static int EcpScoreWalkerUnit(uintptr_t u, EcpVec3 cam_pos, EcpVec3 cam_fwd, uintptr_t cur_link, float* inout_best_sq)
+static int EcpScoreWalkerUnit(uintptr_t u, uint64_t res, EcpVec3 cam_pos, EcpVec3 cam_fwd, uintptr_t cur_link, float* inout_best_sq)
 {
     if (u == 0) return 0;
     float m[16];
     EcpVec3 wroot;
-    uintptr_t wwposes = EcpUnitWorldPosesPtr(u, NULL);
+    uint32_t nodes = 0;
+    uintptr_t wwposes = EcpUnitWorldPosesPtr(u, &nodes);
+    if (res == ECP_ALT_PATRIOT && (nodes != 198u || wwposes != cur_link)) return 0;
     if (!wwposes || !EcpRead(wwposes, m, sizeof(m)) || !ecp_world_pose_valid(m, &wroot, NULL)) return 0;
 
     if (wwposes == cur_link) {
         *inout_best_sq = 0.0f;
         return 1; /* Exact parent scene-graph match always wins. */
     }
+    /* A nearby parked vehicle would suppress the fallback scan indefinitely. */
+    if (cur_link) return 0;
 
     EcpVec3 focus_low = ecp_add(wroot, ecp_v3(0.0f, 0.0f, 2.0f));
     EcpVec3 to_low = ecp_sub(focus_low, cam_pos);
@@ -1592,7 +1602,7 @@ static void EcpResolveWalkerSubject(
         uintptr_t u = g_lookupUnit(g_rt.walker_ref);
         uint64_t res = u != 0 ? EcpUnitResource(u) : 0ULL;
         if (u != 0 && EcpUnitRef(u) == g_rt.walker_ref && res == g_rt.walker_res &&
-            EcpScoreWalkerUnit(u, cam_pos, cam_fwd, cur_link, &best_sq)) {
+            EcpScoreWalkerUnit(u, res, cam_pos, cam_fwd, cur_link, &best_sq)) {
             best_u = u;
             best_ref = g_rt.walker_ref;
             best_res = res;
@@ -1628,7 +1638,8 @@ static void EcpResolveWalkerSubject(
             if (!ok && net < ECP_NET_ID_NONE) {
                 ok = EcpReadDescriptorByNetwork(em, net, &d) && d.entity == ent;
             }
-            if (!ok) {
+            if (!ok || d.resource != slots_snap[i].entity_res ||
+                (net < ECP_NET_ID_NONE && d.network != net)) {
                 g_rt.walker_slot_cache[i].unit_ref = 0u;
                 if (em != 0) {
                     AcquireSRWLockExclusive(&g_walkerLock);
@@ -1648,13 +1659,29 @@ static void EcpResolveWalkerSubject(
         }
         if (u == 0 || uref == 0u || EcpUnitRef(u) != uref) continue;
         uint64_t ures = EcpUnitResource(u);
-        if (ures == 0ULL) continue;
+        if (!EcpIsWalkerEntityResource(ures)) continue;
 
-        if (EcpScoreWalkerUnit(u, cam_pos, cam_fwd, cur_link, &best_sq)) {
+        if (EcpScoreWalkerUnit(u, ures, cam_pos, cam_fwd, cur_link, &best_sq)) {
             best_u = u;
             best_ref = uref;
             best_res = ures;
             if (best_sq == 0.0f) break;
+        }
+    }
+
+    /* A spawn can precede its descriptor or predate a live reload. The direct
+     * parent plus the pose link can recover the pilot without a world sweep. */
+    uintptr_t parent;
+    if (!best_u && cur_link && g_rt.avatar_unit &&
+        EcpReadPtr(g_rt.avatar_unit + ECP_UNIT_PARENT_OFFSET, &parent)) {
+        uint32_t ref = EcpUnitRef(parent);
+        if (ref && ref != UINT32_MAX && g_lookupUnit(ref) == parent) {
+            uint64_t res = EcpUnitResource(parent);
+            if (EcpIsWalkerEntityResource(res) &&
+                EcpScoreWalkerUnit(parent, res, cam_pos, cam_fwd, cur_link, &best_sq)) {
+                EcpBindWalkerUnit(parent, ref, res);
+                return;
+            }
         }
     }
 
@@ -1679,10 +1706,10 @@ static void EcpResolveWalkerSubject(
                 uintptr_t u = EcpWorldUnitAt(units, idx);
                 if (u == 0) continue;
                 uint64_t ures = EcpUnitResource(u);
-                if (!ecp_is_walker_resource(ures)) continue;
+                if (!ecp_is_walker_resource(ures) && !(cur_link && EcpIsWalkerEntityResource(ures))) continue;
                 uint32_t uref = EcpUnitRef(u);
-                if (uref == 0u) continue;
-                if (EcpScoreWalkerUnit(u, cam_pos, cam_fwd, cur_link, &best_sq)) {
+                if (!uref || uref == UINT32_MAX || g_lookupUnit(uref) != u) continue;
+                if (EcpScoreWalkerUnit(u, ures, cam_pos, cam_fwd, cur_link, &best_sq)) {
                     best_u = u;
                     best_ref = uref;
                     best_res = ures;
@@ -1752,7 +1779,8 @@ static EcpProfileKind EcpSelectActiveProfile(
                 EcpVec3 ppos;
                 if (EcpRead(wwposes + (uintptr_t)g_rt.walker_pelvis_node * sizeof(pm), pm, sizeof(pm)) &&
                     ecp_world_pose_valid(pm, &ppos, NULL) &&
-                    (ppos.z - wroot.z) > 3.50f) {
+                    (ppos.z - wroot.z) > 3.50f &&
+                    GetModuleHandleW(L"empire_atst_writer.dll") != NULL) {
                     film_scale_atst = 1;
                 }
             }
@@ -1802,8 +1830,11 @@ static EcpProfileKind EcpSelectActiveProfile(
             }
 
             if (local_piloting) {
-                float min_walker_fov = film_scale_atst && g_opts.walker_fov_min > ECP_ATST_WALKER_FOV_MIN
-                                           ? ECP_ATST_WALKER_FOV_MIN
+                /* The linked Clones EXOs use the same narrow third-person aim
+                 * zoom. Keep the lower cutoff exclusive to known mounts. */
+                int linked_atte = wnodes == 198u && cur_link == wwposes && g_rt.avatar_authoritative;
+                float min_walker_fov = (film_scale_atst || linked_atte) && g_opts.walker_fov_min > ECP_MOUNTED_ZOOM_MIN
+                                           ? ECP_MOUNTED_ZOOM_MIN
                                            : g_opts.walker_fov_min;
                 if (cam_fov <= 0.0f || cam_fov < min_walker_fov || cam_fov > g_opts.fov_max) {
                     *out_bypass = ECP_BYPASS_FOV;
@@ -1837,6 +1868,7 @@ static EcpProfileKind EcpSelectActiveProfile(
                 }
                 *out_pullback = g_opts.walker_pullback_distance;
                 *out_lift_z = g_opts.walker_lift_z;
+                g_rt.mounted_poses = wwposes;
                 *out_wroot = wroot;
                 *out_has_wroot = 1;
                 return ECP_PROFILE_WALKER;
@@ -1982,19 +2014,23 @@ static void EcpAimWalker(const float camera[16], EcpVec3 root, LONG epoch)
     uintptr_t walker = g_rt.walker_unit, child;
     uint32_t nodes;
     float target[3];
-    if (g_rt.avatar_authoritative != 1 || InterlockedCompareExchange(&g_disarmed, 0, 0) ||
+    if (!g_rt.avatar_authoritative || !g_rt.mounted_poses || !walker || !g_rt.walker_ref || !g_rt.avatar_ref ||
+        InterlockedCompareExchange(&g_disarmed, 0, 0) ||
         InterlockedCompareExchange(&g_cacheEpoch, 0, 0) != epoch ||
-        !walker || !g_rt.walker_ref || g_lookupUnit(g_rt.walker_ref) != walker ||
+        !ecp_walker_target(camera, root, 2.5f, 6.0f, ECP_RAYCAST_QUERY_ID, g_raycast, target) ||
+        /* Re-resolve after Havok, before walking any cached children. */
+        InterlockedCompareExchange(&g_disarmed, 0, 0) ||
+        InterlockedCompareExchange(&g_cacheEpoch, 0, 0) != epoch ||
+        g_mainWorld() != g_rt.world || g_lookupUnit(g_rt.cam_ref) != g_rt.last_owner.unit ||
+        g_lookupUnit(g_rt.walker_ref) != walker ||
         EcpUnitRef(walker) != g_rt.walker_ref || EcpUnitResource(walker) != g_rt.walker_res ||
-        !EcpReadPtr(walker + ECP_UNIT_CHILD_FIRST, &child) || !g_rt.avatar_ref) {
+        !EcpReadPtr(walker + ECP_UNIT_CHILD_FIRST, &child)) {
         EcpRestoreWeapons();
         return;
     }
     uintptr_t poses = EcpUnitWorldPosesPtr(walker, &nodes);
-    if (!poses || nodes == ECP_ATST_SCALED_NODES ||
-        !ecp_walker_target(camera, root, 2.5f, 6.0f, ECP_RAYCAST_QUERY_ID, g_raycast, target) ||
-        InterlockedCompareExchange(&g_disarmed, 0, 0) ||
-        InterlockedCompareExchange(&g_cacheEpoch, 0, 0) != epoch ||
+    if (poses != g_rt.mounted_poses || nodes == ECP_ATST_SCALED_NODES ||
+        (g_rt.walker_res == ECP_ALT_PATRIOT && nodes != 198u) ||
         g_lookupUnit(g_rt.avatar_ref) != g_rt.avatar_unit || EcpUnitLinkParentPoses(g_rt.avatar_unit) != poses) {
         EcpRestoreWeapons();
         return;
@@ -2017,10 +2053,11 @@ static void EcpAimWalker(const float camera[16], EcpVec3 root, LONG epoch)
     if (!kept) return;
     memcpy(g_rt.weapons + g_rt.weapon_count, next, kept * sizeof(*next));
     g_rt.weapon_count += kept;
-    if (!g_rt.weapon_logged && g_hf->log) {
-        g_rt.weapon_logged = 1;
-        g_hf->log(g_mod, "ECP_CAMERA AT-TE convergence walker=0x%08X nodes=%u weapons=%u",
-                  g_rt.walker_ref, nodes, kept);
+    if (g_hf->log && (g_rt.logged_walker != g_rt.walker_ref || g_rt.last_tick_ms >= g_rt.next_aim_log_ms)) {
+        g_rt.logged_walker = g_rt.walker_ref;
+        g_rt.next_aim_log_ms = g_rt.last_tick_ms + 1000u;
+        g_hf->log(g_mod, "ECP_CAMERA AT-TE convergence walker=0x%08X nodes=%u weapons=%u resource=0x%016llX frame=%u",
+                  g_rt.walker_ref, nodes, kept, (unsigned long long)g_rt.walker_res, g_rt.applied_frames);
     }
 }
 
@@ -2145,6 +2182,7 @@ static int EcpStateAllowed(uint32_t state)
 static void EcpApplyFrame(void)
 {
     g_rt.has_target = 0;
+    g_rt.mounted_poses = 0;
     g_rt.avatar_authoritative = 0;
     if (!g_opts.enabled) {
         EcpRestoreWeapons();
@@ -2747,10 +2785,10 @@ static void EcpOnGameLoaded(HfMod* mod, HfEvent event, void* user)
     EcpUpdateArmForState(cur_state);
 
     if (g_opts.allow_experimental_spring_arm && g_hf->log) {
-        g_hf->log(mod, "note: allow_experimental_spring_arm is set, but raw game.dll .data spring-arm writes remain disabled in 0.1.14; using verified post-solve Havok raycast clamp");
+        g_hf->log(mod, "note: allow_experimental_spring_arm is set, but raw game.dll .data spring-arm writes remain disabled in 0.1.15; using verified post-solve Havok raycast clamp");
     }
     if (g_hf->log) {
-        g_hf->log(mod, "ready v0.1.14 (AT-TE convergence + AT-ST sight line + Lambda flight, watchdog=%lluus): walker=%.2fm/+%.2fm (AT-ST=%.2fm/+%.2fm/sh=%+.2fm/pitch=%+.1fdeg), lego=%s (%.2fm/%+.2fm), margin=%.2fm",
+        g_hf->log(mod, "ready v0.1.15 (AT-TE convergence + AT-ST sight line + Lambda flight, watchdog=%lluus): walker=%.2fm/+%.2fm (AT-ST=%.2fm/+%.2fm/sh=%+.2fm/pitch=%+.1fdeg), lego=%s (%.2fm/%+.2fm), margin=%.2fm",
             (unsigned long long)ECP_WATCHDOG_WARN_US,
             g_opts.walker_pullback_distance, g_opts.walker_lift_z,
             g_opts.atst_scaled_pullback_distance, g_opts.atst_scaled_lift_z,

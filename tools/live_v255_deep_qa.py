@@ -1,0 +1,2825 @@
+#!/usr/bin/env python3
+r"""Wave 3 only. Run in an unlocked, idle Windows desktop session.
+
+    python tools/live_v255_deep_qa.py --phase all --out D:\v255-staging\wave3\run1 --catalog CATALOG --zips ZIP_DIR --empire-pack FULL_EXPORT --clones-pack FULL_EXPORT
+    python tools/live_v255_deep_qa.py --phase whisper-audit --out D:\v255-staging\wave3\run1
+
+Use a new output directory per qualification. Single phases share that directory.
+Live phases use the isolated QA copy, never the Steam game. Evidence requirements
+and pending visual checks are written beside the original frames. See --help.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from contextlib import contextmanager
+import ctypes
+from datetime import datetime, timezone
+import hashlib
+import json
+import math
+import multiprocessing
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import uuid
+import wave
+
+import numpy as np
+from PIL import Image, ImageGrab
+
+TOOLS = Path(__file__).resolve().parent
+LAB = TOOLS / "forge-lab"
+sys.path.insert(0, str(LAB))
+BASE = Path(r"C:\Users\goode\Clonedivers-QA")
+STAGING = BASE / "v25-work/staging"
+HD2H = BASE / "project/clonedivers-lab/holistic-harness"
+HF = BASE / "qa/r22-24/HellForge"
+GAME = HF / "game/bin/helldivers2.exe"
+APP = Path(r"C:\Users\goode\OneDrive\Desktop\clonedivers\dist\local-current\Clonedivers.exe")
+BASELINE = STAGING / "qa-baseline-v255-manifest.json"
+BUILD = "25480438"
+PROFILE = "clonedivers-armory"
+MODES = ("empire", "clones")
+PHASES = ("desktop-gui", "empire-d12", "clones-d12", "whisper-audit", "all")
+CAMERA = "clonedivers.empire-camera-pullback"
+HUD = "clonedivers.titanfall-walker-hud"
+WRITER = "clonedivers.empire-atst-writer"
+CLEAN = "clonedivers.clean-exit"
+SEAF = "local.heavy-seaf-presence"
+CHAOS = "clonedivers.chaos-invasions"
+PACK = {"empire": ("pack.ef3458f5-f409-4f24-8933-05fdc10a0061", "empire-133609b29a6b495ea29d4b7401cd691d"),
+        "clones": ("pack.b7b312b3-d764-4c7e-a287-3ce7e6b65851", "commandos-e99f990472be48e2bedf94073495c317")}
+EXOS = {"79e4b3d2da5e45e3": "EXO-45", "058e6dc1d55c0720": "EXO-45", "c2d449ecf7facab1": "EXO-49"}
+HZ = 48_000
+MIN_COMBAT = 480
+KITS = {
+    "tk": "TK Stormtrooper - Early Empire",
+    "biker_scout": "Imperial Biker Scout",
+    "snowtrooper": "OT Snowtrooper (Hoth Recon)",
+    "gunner": "Imperial Death Star Gunner",
+    "royal_guard": "Emperor's Royal Guard",
+    "shadow_guard": "Imperial Shadow Guard",
+    "kx": "KX-Series Security Droid",
+    "sapper": "Wet Weather Trooper - Sapper",
+    "marshal": "Imperial Frontier Garrison Marshal",
+    "navy": "Imperial Navy Trooper",
+    "viper": "Imperial Viper Commando",
+}
+
+
+class Blocked(RuntimeError):
+    """Missing, contradictory, unsafe or incomplete evidence."""
+
+
+def require(ok, why):
+    if not ok:
+        raise Blocked(why)
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def sha(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def save(path, value):
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def read(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def decode_log(data, *, final=True):
+    """Never silently strip embedded NULs or parse incomplete log records."""
+    encoding = "utf-8-sig"
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        encoding = "utf-16"
+    elif b"\x00" in data[:1024]:
+        sample = data[:1024]
+        for offset, name in ((1, "utf-16-le"), (0, "utf-16-be")):
+            if sample[offset::2].count(0) > len(sample) // 4:
+                encoding = name
+                break
+    if not final:
+        import codecs
+        text = codecs.getincrementaldecoder(encoding)().decode(data, final=False)
+        text = text[:text.rfind("\n") + 1]
+    else:
+        text = data.decode(encoding)
+        require(text.endswith("\n"), "empty or truncated final log")
+    require(not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", text), "binary/control bytes in game log")
+    return text
+
+
+def fields(line):
+    return dict(re.findall(r"(\w+)=([^\s;]+)", line))
+
+
+def rows(text, marker):
+    return [fields(line.split(marker, 1)[1]) for line in text.splitlines() if marker in line]
+
+
+def words(text):
+    return " ".join(re.findall(r"[a-z0-9]+", text.lower().replace("’", "").replace("'", "")))
+
+
+def includes(text, label):
+    return f" {words(label)} " in f" {words(text)} "
+
+
+def roi(image, rect):
+    """Normalized, tightly interior boxes. Do not count bright background as a kit."""
+    x, y, r, b = rect
+    require(0 <= x < r <= 1 and 0 <= y < b <= 1, f"invalid ROI {rect}")
+    w, h = image.size
+    crop = image.crop((round(x*w), round(y*h), round(r*w), round(b*h))).convert("RGB")
+    require(min(crop.size) >= 6, "ROI too small")
+    return np.asarray(crop, dtype=np.float32)
+
+
+def luma(pixels):
+    return pixels @ np.array([.2126, .7152, .0722], dtype=np.float32)
+
+
+def armory_light(image, helmet, torso):
+    result = {}
+    for part, box in (("helmet", helmet), ("torso", torso)):
+        y = luma(roi(image, box))
+        stats = {"mean": float(y.mean()), "median": float(np.median(y)), "black": float((y <= 18).mean())}
+        require(stats["mean"] >= 28 and stats["median"] > 18 and stats["black"] < .5,
+                f"Armory {part} underlit/backlit {stats}")
+        result[part] = stats
+    return result
+
+
+def disjoint(a, b):
+    return a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]
+
+
+def sky_light(image, mode, boxes):
+    expected = {"empire": {"isd"}, "clones": {"venator", "lucrehulk"}}[mode]
+    require(set(boxes) == expected, "missing or wrong hulls")
+    result, used = {}, []
+    for name, (hull, sky) in boxes.items():
+        require(all(disjoint(hull, other) for other in [sky, *used]), "overlapping hull/sky samples")
+        used.append(hull)
+        y = luma(roi(image, hull))
+        floor = float(luma(roi(image, sky)).mean())
+        avg, median = float(y.mean()), float(np.median(y))
+        require(min(avg, median) > 18 and avg > floor, f"{name} silhouette {avg:.1f} vs sky {floor:.1f}")
+        result[name] = {"mean": avg, "median": median, "sky": floor}
+    return result
+
+
+def emerald(image, box):
+    r, g, b = roi(image, box).transpose(2, 0, 1)
+    mask = (g > 105) & (g > r*1.5) & (g > b*1.18)
+    require(mask.sum() >= 12 and max(np.ptp(x) for x in mask.nonzero()) >= 8, "no emerald beam/bolt")
+    return int(mask.sum())
+
+
+def bridge_text(mode, monitor, prefix, panel):
+    expected, code = {"empire": ("Imperial", "ISD"), "clones": ("Republic", "RSD")}[mode]
+    require(includes(monitor, f"{expected} Fleet Command"), "wrong or unreadable wall monitor")
+    require(not re.search(r"super\s*earth|democracy", words(monitor)), "vanilla bridge lettering")
+    require(re.search(rf"\b{code}\b", prefix.upper()), f"missing {code} ship prefix")
+    r, g, b = panel.transpose(2, 0, 1)
+    require(((b > 95) & (b > 1.4*r) & (b > 1.08*g)).mean() > .02, "unlit blue display")
+
+
+def permit_text(text, name):
+    require(includes(text, name), f"unreadable permit {name}")
+    require(not re.search(r"\b(vanilla|replaces)\b", words(text)), "replacement tags on permit")
+
+
+def difficulty(selection, text):
+    label = words(text)
+    require(selection == 12 and re.search(r"\b(?:l\s*)?12\s+(?:ultra\s*kill|super\s*helldive)\b", label),
+            "need selected D12 and visible L12 ULTRAKILL / 12 Super Helldive")
+    require(not re.search(r"\beliminate (?:the )?devastator\b|\b(?:d|difficulty|l)\s*1\b", label),
+            "conflicting D1 mission evidence")
+
+
+def validate_gui(elements, mode, screen_text, button):
+    """Match the real Avalonia shell as well as the Ready / PLAY variant."""
+    visible = " ".join(x["name"] for x in elements)
+    warning = r"review\s+duplicate|duplicate (?:or )?custom mods|mod conflicts?|conflicting mods|resolve conflicts?"
+    require(not re.search(warning, words(visible + " " + screen_text)), "launcher conflict banner")
+    selected = [x["name"].lower() for x in elements if x["name"].lower() in (*MODES, "regular")
+                and x["status"].lower() == "selected"]
+    require(selected == [mode], f"card selection mismatch {selected}")
+    cta = [x for x in elements if x["id"] == "HeroPrimaryButton" and x["enabled"]]
+    require(len(cta) == 1 and includes(visible+" "+screen_text, "active")
+            and (includes(visible, "Ready to play") or includes(visible, "Ready Active")),
+            "launcher is not ready")
+    launch = {"empire": "Launch Empiredivers", "clones": "Launch Clonedivers",
+              "regular": "Launch Regular Hellforge"}[mode]
+    play = words(cta[0]["name"]) == "play"
+    require(play or words(cta[0]["name"]) == words(launch), "wrong launch action")
+    r, g, b = np.asarray(button.convert("RGB"), dtype=float).transpose(2, 0, 1)
+    palette = (g > 105) & (g > 1.2*r) & (g > 1.1*b)
+    if not play:
+        palette = (r > 140) & (b < 120) & ((g < .6*r) if mode == "empire" else (g > .45*r) & (g < .9*r))
+    require(palette.mean() >= .15, "inactive launch color")
+    match = re.search(r"\b(r\d+[a-z0-9]*-[a-f0-9]{4})\s*[·•\-]?\s*v2\.5\.5(?![.\w])", visible, re.I)
+    require(match and not match[1].endswith("-0000"), "footer version or match code missing")
+    return {"mode": mode, "code": match[1], "version": "2.5.5", "warnings": 0, "cta": cta[0]["name"]}
+
+
+# Native receipts must come from one new session, after E, and on both sides
+# of each cannon shot. A parked chassis, HUD installation or earlier mount is insufficient.
+def mounted(before, after, hud, exo, interacted):
+    require(interacted and exo in EXOS, "no corresponding E interaction / unknown EXO")
+    require("installed camera & telemetry pipeline" in hud, "HUD pipeline absent")
+    toggles = rows(hud, "TFH_HUD dual_view_toggle")
+    require(not toggles or toggles[-1]["mode"] == "3p_tactical", "first-person HUD")
+    change = rows(before, "ECP_CAMERA profile_change")
+    require(change and change[0].get("to") == "walker" and change[0].get("from") != "walker"
+            and change[0].get("bypass_reason") == "active", "no fresh mounted camera transition after interact")
+    frames = []
+    for text in (before, after):
+        require(not re.search(r"ECP_WATCHDOG|hotkey_toggle state=paused|ECP_CAMERA disarmed|"
+                              r"profile_change .*?to=(?!walker\b)|bypass_reason=(?!active\b)", text),
+                "dismount, wrong walker profile or bypass")
+        receipts = rows(text, "ECP_CAMERA AT-TE convergence")
+        require(receipts, "missing fresh mounted convergence")
+        for row in receipts:
+            require(row["nodes"] == "198" and int(row["weapons"]) >= 2
+                    and row["resource"].lower().removeprefix("0x") == exo
+                    and 0 < int(row["walker"], 0) < 0xffffffff, "wrong mount or incomplete gun tracking")
+            frames.append((row["walker"], int(row["frame"])))
+    require(len({w for w, _ in frames}) == 1 and all(a[1] < b[1] for a, b in zip(frames, frames[1:])),
+            "stale or switched walker")
+    return {"exo": EXOS[exo], "walker": frames[0][0], "frames": [n for _, n in frames]}
+
+
+def clean_trace(logs):
+    clean = logs[CLEAN]
+    for marker in ("SceneGraph guard installed=1 pins=19 failed=none",
+                   "RenderWait guard installed=1 pins=18 failed=none",
+                   "BIKESHED_POOL_GUARD: installed=1 pins=8 hooks=5"):
+        require(marker in clean, f"guard receipt missing {marker}")
+    fatal = re.compile(r"0x0*(?:5b3345|615714)\b|(?:exe|dll)\+0*(?:5b3345|615714)\b|"
+                       r"guard_intervention=1|MAIN_THREAD_STALL_SAMPLE|0xc0000005|EXCEPTION_ACCESS_VIOLATION|"
+                       r"unhandled exception|fatal error|\bcrash:|ECP_WATCHDOG FAIL|DXGI_ERROR_DEVICE_(?:HUNG|REMOVED)|"
+                       r"timeout_fail_closed|BIKESHED_POOL_GUARD: installed=0|"
+                       r"(?:SceneGraph|RenderWait) guard installed=0", re.I)
+    for name, text in logs.items():
+        problem = fatal.search(text)
+        if problem:
+            raise Blocked(f"{name} crash/guard evidence {problem[0]}")
+
+
+def validate_result(result, run_id, pid, mode, versions, activation):
+    require(re.fullmatch("[a-f0-9]{32}", run_id) and result["runId"] == run_id and result["gamePid"] == pid,
+            "session identity mismatch")
+    profile = str(result["profile"]).replace("\\", "/")
+    require(result["gameLaunched"] is True and (profile == PROFILE or profile.endswith(f"/profiles/{PROFILE}/profile.json")),
+            "wrong game or profile")
+    require(all(int(str(result[k]), 0) == 0 for k in ("exitCode", "gameExitCode")), "unclean process exit")
+    require(all(result[k] is True for k in ("copyExeUnchanged", "copyDllUnchanged",
+                                           "installedExeUnchanged", "installedDllUnchanged")), "game files changed")
+    mods = result["mods"]
+    require(not mods["problems"] and mods["digest"], "unverified loaded mods")
+    actual = [m.strip().partition(" ") for m in mods["loaded"]]
+    loaded = {key: version for key, _, version in actual}
+    require(len(loaded) == len(actual) and (WRITER in loaded) == (mode == "empire"), "duplicate/wrong writer")
+    from qa_attempt import DIAGNOSTICS
+    require([mid for mid in loaded if mid not in DIAGNOSTICS] == activation[::-1],
+            "runtime activation order differs from the isolated preset")
+    require(PACK[mode][0] in loaded and all(key == mode or ident not in loaded
+                                          for key, (ident, _) in PACK.items()), "wrong universe loaded")
+    for mid, version in versions.items():
+        require(loaded.get(mid) == version, f"missing or wrong version {mid}")
+    require({CAMERA, HUD, CLEAN, SEAF, CHAOS, "clonedivers.doubled-stratagems"} <= loaded.keys(),
+            "missing native runtime evidence")
+
+
+def combat_seconds(intervals):
+    """Only completed, bounded actions with a live target and valid telemetry at both ends."""
+    total, firing, last = 0., 0., 0
+    targets = set()
+    for item in intervals:
+        a, b = item["startNs"], item["endNs"]
+        require(0 < a < b and a >= last and b-a <= 2_000_000_000
+                and type(item["target"]) is int and 0 < item["target"] < 0xffffffff
+                and item["alive"] is True and item["action"] in {"fire", "fight", "strafe", "advance"},
+                "invalid or overlapping combat interval")
+        total += (b-a) / 1e9
+        if item["action"] in {"fire", "fight"}:
+            firing += (b-a) / 1e9
+            targets.add(item["target"])
+        last = b
+    require(total >= MIN_COMBAT, f"only {total:.1f} seconds of active combat")
+    require(firing >= total/2 and len(targets) >= 2, "no sustained fire against multiple enemies")
+    return round(total, 3)
+
+
+def dropships(text, level, berserker):
+    """Reconcile physical transports, successful bot callbacks and the closed journal.
+
+    Never credit queued Q/N requests or spawn summary counts as passengers.
+    Keep the temporal association separate from the visual unload check.
+    """
+    require(level == 12, "wrong mission difficulty")
+    landing = rows(text, "CHAOS_LANDING:")
+    require(len(landing) == 1 and landing[0].get("native_faction") == "0"
+            and ("difficulty" not in landing[0] or int(landing[0]["difficulty"]) == level)
+            and rows(text, "CHAOS_D12_RATIO_TARGET:"), "not a D12 Automaton landing")
+    import population_journal
+    lines = text.splitlines()
+    segments = population_journal.audit(lines)["segments"]
+    relevant = [s for s in segments if s["row_count"] or s["error_count"]]
+    require(len(relevant) == 1, "missing or multiple mission journals")
+    summary = relevant[0]
+    require(summary["journal_complete"] and len(summary["epochs"]) == 1 and not summary["repeated_callback_ids"],
+            f"incomplete, duplicate or mixed ledger {summary['errors']}")
+    waves = rows(text, "CHAOS_WAVE_DISPATCH:")
+    transports = [w for w in waves if w.get("mode") == "transport" and int(w["count"]) > 0]
+    require(len(transports) >= 2, "fewer than two transport dispatches")
+    traces = rows(text, "CHAOS_TRACE_SUMMARY:")
+    detailed = rows(text, "CHAOS_TRACE_BIRTH:")
+    spawned = rows(text, "CHAOS_SPAWN_SUMMARY:")
+    require(len(traces) == 1 and int(traces[0]["birth"]) == len(detailed)
+            and sum(summary["births"]) == len(detailed) + int(traces[0]["suppressed_birth"])
+            and spawned and int(spawned[-1]["via_transport"]) > 0
+            and [sum(int(s[k]) for s in spawned) for k in ("bots", "squids", "bugs")] == summary["births"],
+            "spawn summaries and journal/trace births disagree")
+    named = {int(r["entity"]) for r in detailed if any(v.lower().split("/")[-1] == "cha_berserker"
+                                                      for v in r.values())}
+    carriers, births, other = [], [], set()
+    last = -1
+    for batch in rows(text, "CHAOS_LEDGER:"):
+        for raw in batch["rows"].rstrip("|").split("|"):
+            tag, stamp, _, faction, entity, resource, a, b, c = raw.split(",")
+            ms, eid = int(stamp), int(entity)
+            require(ms >= last, "reversed mission clock")
+            last = ms
+            if faction != "0":
+                continue
+            if tag == "T" and 0 < eid < 0xffffffff and 1 <= int(b) <= 6 and c == "1":
+                carriers.append((ms, eid, int(b)))
+            elif tag == "B" and 0 < eid < 0xffffffff and int(b) < 2:
+                births.append((ms, eid, int(resource, 16)))
+            elif tag == "Q":
+                other.add(eid)
+    # A burst of multiple ships in the same dispatch is still only one wave.
+    matched, assigned = [], set()
+    for stamp, ship, seats in carriers:
+        passengers = [(ms, eid, res) for ms, eid, res in births
+                      if eid not in other and eid not in assigned and 0 <= ms-stamp <= 30_000 and ship != eid][:seats]
+        if passengers:
+            # Overlapping transport windows cannot both claim the same callback.
+            assigned.update(eid for _, eid, _ in passengers)
+            matched.append((stamp, ship, passengers))
+    require(len({s for _, s, _ in matched}) >= 2 and matched[-1][0]-matched[0][0] >= 30_000,
+            "missing distinct populated bot transport waves")
+    require(len({eid for _, _, p in matched for _, eid, _ in p}) >= 2, "single reused birth")
+    evidence = [{"ship": ship, "entity": eid, "resource": f"{res:016x}", "ms": ms, "carrierMs": stamp}
+                for stamp, ship, p in matched for ms, eid, res in p
+                if eid in named or (berserker and res == berserker)]
+    seen = {e["entity"] for e in evidence}
+    require(seen, "no confirmed cha_berserker birth in a populated bot transport window")
+    return {"dispatches": len(transports), "carriers": [s for _, s, _ in matched],
+            "berserkers": sorted(seen), "associations": evidence,
+            "births": summary["births"], "missionEpoch": summary["epochs"][0]}
+
+
+LEAK = re.compile(r"\b(?:super\s*earth(?:s)?|freedom|(?:managed\s+)?democracy|hell\s*divers?|"
+                  r"fires?\s+of\s+their\s+forges?|bot\s+outposts?)\b")
+DROID = ("flesh is inferior", "expendable", "immune to your tricks", "human weakness")
+
+
+def speech_report(segments, start, end, active=None):
+    """Join split captions only across short pauses, preserving each occurrence."""
+    require(0 <= start < end, "empty combat transcript window")
+    combat, chunks, last, prev, coverage = [], [], -1., -1., []
+    for row in segments:
+        a, b, line = row["start"], row["end"], words(row["text"])
+        require(0 <= a < b and a >= prev and math.isfinite(b), "invalid transcript timestamps")
+        if a-last > 1.5 or not chunks:
+            chunks.append([])
+        chunks[-1].extend((word, a) for word in line.split())
+        if start <= a < end and len(line.split()) >= 2 and (
+                active is None or any(a < finish and b > begin for begin, finish in active)):
+            combat.append(line)
+            coverage.append(a)
+        last, prev = b, a
+    hits = {phrase: [] for phrase in DROID}
+    leaks = []
+    for chunk in chunks:
+        text = " ".join(word for word, _ in chunk)
+        for pattern, stamps in [(LEAK, leaks), *((re.compile(rf"\b{p}\b"), hits[p]) for p in DROID)]:
+            for match in pattern.finditer(text):
+                stamp = chunk[text.count(" ", 0, match.start())][1]
+                if pattern is LEAK:
+                    stamps.append({"phrase": match[0], "at": stamp})
+                elif start <= stamp < end:
+                    stamps.append(stamp)
+    histogram = Counter(combat)
+    return {"lines": len(combat), "distinct": len(histogram), "histogram": dict(histogram.most_common()),
+            "vanilla": leaks, "phrases": hits, "combatStarts": coverage}
+
+
+def check_speech(report, mode):
+    require(not report["vanilla"], f"{mode} vanilla speech {report['vanilla'][:4]}")
+    require(report["distinct"] >= 6, "insufficient intelligible combat speech")
+    if mode == "clones":
+        require(report["distinct"] >= .35*report["lines"], "low CIS phrase diversity")
+        for phrase, times in report["phrases"].items():
+            require(all(b-a >= 60 for a, b in zip(times, times[1:]))
+                    and (len(times) < 2 or len(times) <= .2*report["lines"]), f"CIS spam {phrase} {times}")
+
+
+def speech_samples(path):
+    """Decode locally. The QA PyAV build rejects faster-whisper's metadata_errors keyword."""
+    with wave.open(str(path)) as wav:
+        frames = audio_frames(wav)
+        require(frames > 0, "empty recording")
+        mono = np.empty((frames+2)//3, dtype=np.float32)
+        # Symmetric low-pass before 3:1 decimation. Overlap adjacent chunks
+        # so filtering never shifts a segment's time relative to the QPC marks.
+        radius = 48
+        taps = np.sinc(np.arange(-radius, radius+1) * (2*7300/HZ)) * np.hamming(2*radius+1)
+        taps = (taps / taps.sum()).astype(np.float32)
+        for start in range(0, frames, 20*HZ):
+            end = min(start+20*HZ, frames)
+            a, b = max(start-radius, 0), min(end+radius, frames)
+            wav.setpos(a)
+            raw = wav.readframes(b-a)
+            require(len(raw) == 4*(b-a), "truncated recording")
+            samples = np.frombuffer(raw, dtype="<i2").reshape(-1, 2).mean(axis=1, dtype=np.float32)/32768
+            padded = np.pad(samples, (a-start+radius, end+radius-b))
+            mono[start//3:(end+2)//3] = np.convolve(padded, taps, mode="valid")[::3]
+        return mono
+
+
+def transcribe(wav, factory=None):
+    if factory is None:
+        from faster_whisper import WhisperModel
+        factory = WhisperModel
+    samples = speech_samples(wav)
+    for device, compute in (("cuda", "float16"), ("cpu", "int8")):
+        try:
+            model = factory("distil-large-v3", device=device, compute_type=compute,
+                            cpu_threads=12, local_files_only=True)
+            stream, _ = model.transcribe(samples, language="en", beam_size=5, vad_filter=True,
+                                         vad_parameters={"min_silence_duration_ms": 450, "speech_pad_ms": 250})
+            # CUDA can fail on first inference, after construction.
+            return device, [{"start": float(s.start), "end": float(s.end), "text": s.text.strip()} for s in stream]
+        except Exception as exc:
+            if device == "cpu":
+                raise
+            print(f"CUDA unavailable ({type(exc).__name__}), retrying the full file on CPU int8", flush=True)
+
+
+def audio_frames(wav):
+    require((wav.getframerate(), wav.getnchannels(), wav.getsampwidth(), wav.getcomptype())
+            == (HZ, 2, 2, "NONE"), "expected 48 kHz stereo WASAPI PCM16")
+    return wav.getnframes()
+
+
+def db(rms):
+    return 20 * math.log10(max(1.e-9, float(rms)))
+
+
+def sound_window(wav, first, last):
+    require(0 <= first < last <= audio_frames(wav), "audio window outside recording")
+    wav.setpos(first)
+    pcm = np.frombuffer(wav.readframes(last-first), dtype="<i2").astype(np.float64).reshape(-1, 2) / 32768.
+    require(len(pcm) == last-first and len(pcm) >= HZ//5, "too short/truncated audio")
+    require((np.abs(pcm) > .999).mean() < .05, "clipped recording")
+    pcm -= pcm.mean(axis=0)
+    n = HZ//20
+    chunks = pcm[:len(pcm)//n*n].reshape(-1, n, 2)
+    levels = np.sqrt((chunks**2).mean(axis=(1, 2)))
+    power = (np.abs(np.fft.rfft(chunks * np.hanning(n)[None, :, None], axis=1))**2).mean(axis=(0, 2))
+    freqs = np.fft.rfftfreq(n, 1/HZ)
+    return {"dbfs": db(np.sqrt((pcm**2).mean())), "medianDbfs": db(np.median(levels)),
+            "active50ms": int((levels > 10**(-32/20)).sum()), "frames": len(pcm),
+            "centroidHz": float(power @ freqs / max(1e-12, power.sum())),
+            "audibleFraction": float(power[(freqs >= 40) & (freqs < 17500)].sum()/max(1e-12, power.sum()))}
+
+
+def qpc_frame(meta, ns):
+    return round((ns-meta["startNs"])*HZ/1e9)
+
+
+def continuity(meta, first, last):
+    require(0 <= first < last <= meta["frames"] and not meta["timestampErrors"], "invalid WASAPI clock/coverage")
+    require(not any(a < last and b > first for a, b in meta["gaps"])
+            and not any(first <= f < last for f in meta["discontinuities"]), "WASAPI gap/discontinuity")
+
+
+def weapon_audio(wav, meta, mark):
+    name = mark["weapon"]
+    start, end = (qpc_frame(meta, mark[k]) for k in ("downNs", "upNs"))
+    require(name in ("las98", "missile") and end-start >= (HZ if name == "las98" else HZ//5),
+            "missing/short trigger hold")
+    continuity(meta, start-HZ, end)
+    quiet = sound_window(wav, start-HZ, start)
+    shot = sound_window(wav, start, end)
+    require(shot["dbfs"] > max(-32, quiet["dbfs"]+3) and shot["audibleFraction"] > .5,
+            f"{name} energy/spectrum fails {shot['dbfs']:.1f} vs ambient {quiet['dbfs']:.1f} dBFS")
+    require(shot["active50ms"] >= (max(12, (end-start)*10//HZ) if name == "las98" else 2),
+            f"{name} transient only")
+    return {"weapon": name, "seconds": [start/HZ, end/HZ], "ambient": quiet, "shot": shot}
+
+
+def _recorder(pid, created, wav_path, stop, started):
+    import process_loopback
+    meta = {}
+
+    def running():
+        if meta.get("packets", 0) and not started.is_set():
+            started.set()
+        return not stop.is_set()
+
+    try:
+        with wave.open(str(wav_path), "wb") as wav:
+            wav.setparams((2, 2, HZ, 0, "NONE", "not compressed"))
+            process_loopback.stream_process(pid, GAME, 7200, wav, meta, running, buffer_ms=500, created=created)
+        require(stop.is_set(), "unexpected WASAPI end")
+        with wave.open(str(wav_path)) as wav:
+            meta["frames"] = audio_frames(wav)
+    finally:
+        for field in ("anomalies", "deviceSteps"):
+            meta[field] = list(meta.get(field, []))
+        save(wav_path.with_suffix(".json"), meta)
+
+
+@contextmanager
+def record(pid, created, directory):
+    """Separate COM process per game, continuously covering ship, drop and combat."""
+    ctx = multiprocessing.get_context("spawn")
+    stop, started = ctx.Event(), ctx.Event()
+    path = directory / "system-audio.wav"
+    worker = ctx.Process(target=_recorder, args=(pid, created, path, stop, started))
+    worker.start()
+    try:
+        require(started.wait(18) and worker.is_alive(), "WASAPI startup failed")
+        yield worker
+        require(worker.is_alive(), "WASAPI stopped during session")
+    finally:
+        stop.set()
+        worker.join(25)
+        if worker.is_alive():
+            worker.terminate()
+            worker.join(5)
+        require(worker.exitcode == 0, "WASAPI capture failed")
+
+
+def audit_audio(directory, mode, report):
+    path = directory / "system-audio.wav"
+    meta = read(path.with_suffix(".json"))
+    require(meta["pid"] == report["pid"] and meta["created"] == report["created"]
+            and Path(meta["image"]) == GAME and meta["packets"] > 0
+            and meta["startNs"] < report["landedNs"] < report["finishedNs"] < meta["stopNs"], "wrong audio session")
+    a, b = (qpc_frame(meta, report[k]) for k in ("landedNs", "finishedNs"))
+    require(b-a >= HZ*MIN_COMBAT and combat_seconds(report["combat"]) >= MIN_COMBAT, "short recording")
+    continuity(meta, a, b)
+    with wave.open(str(path)) as wav:
+        require(audio_frames(wav) == meta["frames"], "frame count mismatch")
+        marks = report["weapons"]
+        if mode == "empire":
+            require({x["weapon"] for x in marks} == {"las98", "missile"}, "missing weapon recording")
+        require(all(report["landedNs"] < x["downNs"] < x["upNs"] < report["finishedNs"] for x in marks),
+                "off-mission weapon window")
+        weapons = [weapon_audio(wav, meta, x) for x in marks]
+    active = [(qpc_frame(meta, t["startNs"])/HZ, qpc_frame(meta, t["endNs"])/HZ) for t in report["combat"]]
+    require(a/HZ <= active[0][0] < active[-1][1] <= b/HZ, "combat events outside recorded D12 mission")
+    device, segments = transcribe(path)
+    report = speech_report(segments, a/HZ, b/HZ, active)
+    save(directory / "whisper.json", {"model": "distil-large-v3", "device": device, "segments": segments,
+                                      "weapons": weapons, "speech": report, "source": sha(path)})
+    check_speech(report, mode)
+    starts = report["combatStarts"]
+    require(starts[-1]-starts[0] >= MIN_COMBAT/2, "transcript clustered outside sustained combat")
+    return {"device": device, "distinct": report["distinct"], "vanilla": len(report["vanilla"]), "weapons": weapons}
+
+
+# A single PowerShell 5.1 WinRT/UIA worker avoids one process per OCR frame.
+# Data, including paths and accessible names, travels as JSON, never as code.
+AUTOMATION = r"""
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Runtime.WindowsRuntime
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class QaDpi {
+ [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr value);
+ [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+}
+"@
+[void][QaDpi]::SetThreadDpiAwarenessContext([IntPtr](-4))
+[void][Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime]
+[void][Windows.Storage.Streams.IRandomAccessStream,Windows.Storage.Streams,ContentType=WindowsRuntime]
+[void][Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime]
+[void][Windows.Graphics.Imaging.SoftwareBitmap,Windows.Graphics.Imaging,ContentType=WindowsRuntime]
+[void][Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]
+[void][Windows.Media.Ocr.OcrResult,Windows.Foundation,ContentType=WindowsRuntime]
+$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+$asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and
+    $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation' + [char]96 + '1'
+} | Select-Object -First 1
+function Get-WinResult($op, [Type] $type) {
+    $task = $asTask.MakeGenericMethod($type).Invoke($null, @($op))
+    $task.GetAwaiter().GetResult()
+}
+function Get-ImageWords($path) {
+    if (!$engine) { throw 'Windows OCR language unavailable' }
+    $file = Get-WinResult ([Windows.Storage.StorageFile]::GetFileFromPathAsync($path)) ([Windows.Storage.StorageFile])
+    $stream = Get-WinResult ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+    try {
+        $decoder = Get-WinResult ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+        $bitmap = Get-WinResult ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+        try {
+            $result = Get-WinResult ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+            foreach ($line in $result.Lines) {
+                $boxes = @($line.Words | ForEach-Object {$_.BoundingRect})
+                @{text=$line.Text; x=$boxes[0].X; y=$boxes[0].Y;
+                  r=($boxes[-1].X + $boxes[-1].Width); b=($boxes[-1].Y + $boxes[-1].Height)}
+            }
+        } finally { $bitmap.Dispose() }
+    } finally { $stream.Dispose() }
+}
+function Get-UiElements($req) {
+    $handle = [IntPtr]([long]$req.hwnd)
+    $root = [Windows.Automation.AutomationElement]::FromHandle($handle)
+    if ($root.Current.ProcessId -ne $req.process -or [QaDpi]::GetForegroundWindow() -ne $handle) {
+        throw 'wrong UIA window'
+    }
+    $targets = @()
+    foreach ($elem in $root.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)) {
+        $v = $elem.Current
+        $rect = $v.BoundingRectangle
+        if ($v.IsOffscreen -or $rect.IsEmpty -or $v.ProcessId -ne $req.process) { continue }
+        if ($req.invoke) {
+            if (($v.AutomationId -ceq $req.invoke -or $v.Name -ceq $req.invoke) -and $v.IsEnabled -and
+                $v.ControlType -eq [Windows.Automation.ControlType]::Button) { $targets += $elem }
+        } else {
+            @{name=[string]$v.Name; id=[string]$v.AutomationId; status=[string]$v.ItemStatus;
+              enabled=$v.IsEnabled; bounds=@($rect.Left,$rect.Top,$rect.Right,$rect.Bottom)}
+        }
+    }
+    if ($req.invoke) {
+        if ($targets.Count -ne 1 -or [QaDpi]::GetForegroundWindow() -ne $handle) { throw 'missing or ambiguous UI action' }
+        $targets[0].GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    }
+}
+while ($null -ne ($raw = [Console]::ReadLine())) {
+    try {
+        $req = ConvertFrom-Json -InputObject $raw
+        $value = if ($req.path) { @(Get-ImageWords $req.path) } else { @(Get-UiElements $req) }
+        $res = @{ok=$true; rows=@($value)}
+    } catch { $res = @{ok=$false; error=$_.Exception.Message} }
+    [Console]::WriteLine((ConvertTo-Json -Compress -Depth 5 -InputObject $res))
+}
+"""
+
+
+def ps_command(script):
+    import base64
+    return ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand",
+            base64.b64encode(script.encode("utf-16-le")).decode("ascii")]
+
+
+class Automation:
+    def __enter__(self):
+        self.proc = subprocess.Popen(ps_command(AUTOMATION), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW)
+        return self
+
+    def call(self, **args):
+        self.proc.stdin.write(json.dumps(args) + "\n")
+        self.proc.stdin.flush()
+        deadline = threading.Timer(24, self.proc.kill)
+        deadline.start()
+        try:
+            line = self.proc.stdout.readline()
+            require(line, "Windows UIA/OCR worker stopped or timed out")
+            reply = json.loads(line)
+            require(reply["ok"], reply.get("error"))
+            return reply["rows"]
+        finally:
+            deadline.cancel()
+
+    def ocr(self, path):
+        return "\n".join(r["text"] for r in self.call(path=str(path.resolve())))
+
+    def __exit__(self, *args):
+        self.proc.stdin.close()
+        try:
+            self.proc.wait(4)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait()
+        self.proc.stdout.close()
+
+
+def cli(*args, timeout=600):
+    exe = HF / "app/cli/HellForge.Cli.exe"
+    proc = subprocess.run([str(exe), *map(str, args)], cwd=HF, capture_output=True,
+                          timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    require(proc.returncode == 0, f"HellForge {args[0]} exited {proc.returncode}")
+    return json.loads(proc.stdout)
+
+
+def verify_game(directory, label):
+    report = cli("verify-game", "--game", HF / "game", "--cache", directory / f"verify-{label}.json")
+    require(str(report["buildId"]) == BUILD and report["files"] == 135
+            and report["matches"] is True and report["problems"] == [], "verify-game failed")
+    return {"build": BUILD, "matches": 135, "files": 135}
+
+
+def baseline_check(result):
+    require(result["passed"] is True and result["fullModsHash"] is True
+            and not result["issues"] and not result["activeProcesses"], "isolated QA baseline mismatch")
+    return {"matches": 1427, "files": 1427, "fullModsHash": True}
+
+
+def inventory(manifest):
+    files = manifest["modsInventory"]["files"]
+    require(len(files) == len({f["path"].casefold() for f in files}) == 1427
+            and all(re.fullmatch("[0-9a-fA-F]{64}", f["sha256"]) for f in files), "wrong baseline inventory")
+
+
+@contextmanager
+def transaction(gate, directory, guard):
+    """Use the existing backup/restore code. Do both integrity checks even after an exception."""
+    require(gate.QA_HELLFORGE == HF and gate.assert_isolated_qa_root(HF) == HF, "wrong isolated QA target")
+    inventory(read(BASELINE))
+    original = sha(BASELINE)
+    identifier = "v255-" + uuid.uuid4().hex
+    status = {"txId": identifier, "started": now(), "restored": False}
+    armed = False
+    # The launcher may toggle the ULTRAKILL profile even without starting HD2.
+    previous = gate.TX_SNAPSHOT_ITEMS
+    # mod-add can replace a baseline ZIP or an unpacked directory. Snapshot
+    # its entire top-level entry, including entries newer than the gate list.
+    # The two large visual packs are displaced by the transaction itself.
+    tops = {row["path"].split("/")[0] for row in read(BASELINE)["modsInventory"]["files"]}
+    require(all(Path(p).name == p and p not in {".", ".."} for p in tops), "unsafe baseline path")
+    extras = {"mods/" + p for p in tops - {folder for _, folder in PACK.values()}}
+    protected = (*previous, *sorted(extras), "game/data/settings.ini", "profiles", "userdata")
+    gate.TX_SNAPSHOT_ITEMS = tuple(p for p in dict.fromkeys(protected)
+                                   if not any(p.startswith(parent + "/") for parent in protected))
+    try:
+        guard()
+        preflight = gate.verify_against_baseline(BASELINE, full_mods_hash=True)
+        status["before"] = baseline_check(preflight)
+        require(preflight["steam"]["ready"], "Steam must be signed in on the unlocked desktop")
+        status["verifyBefore"] = verify_game(directory, "before")
+        guard()
+        gate.begin_transaction(identifier, BASELINE)
+        armed = True
+        save(directory / "restore.json", status)
+        yield identifier
+    finally:
+        errors = []
+        try:
+            if armed:
+                result = gate.rollback_transaction(identifier, full_verify=True)["verification"]
+            else:
+                result = gate.verify_against_baseline(BASELINE, full_mods_hash=True)
+            status["after"] = baseline_check(result)
+            require(sha(BASELINE) == original, "baseline changed during run")
+        except Exception as exc:
+            errors.append(f"baseline rollback/verification {type(exc).__name__}")
+        finally:
+            gate.TX_SNAPSHOT_ITEMS = previous
+            try:
+                status["verifyAfter"] = verify_game(directory, "after")
+            except Exception as exc:
+                errors.append(f"verify-game {type(exc).__name__}")
+            status.update(finished=now(), errors=errors, restored=armed and not errors)
+            save(directory / "restore.json", status)
+        require(not errors, f"BLOCKED {identifier} {' / '.join(errors)}")
+
+
+COMPANIONS = {CAMERA, HUD, WRITER, "clonedivers.lego-compact-leaf-writer", "clonedivers.empire-lego-yoda",
+              "clonedivers.empire-tie-switch", "clonedivers.starwars-localization"}
+VOICE_FOLDER = "imperial-command-voice-local"
+
+
+def voice_mod(mods):
+    found = [m for m in mods if Path(m.get("folder") or "").name.casefold() == VOICE_FOLDER]
+    require(len(found) == 1, "local voice overlay missing or ambiguous")
+    return found[0]
+
+
+def mod_state(data, mode, expected, *, voice):
+    mods = data["mods"]
+    by_id = {m["id"]: m for m in mods}
+    require(not data["problems"] and len(by_id) == len(mods), "HellForge conflicts or duplicate IDs")
+    on = {m["id"] for m in mods if m["enabled"] is True}
+    for name, (ident, _) in PACK.items():
+        require((ident in on) == (name == mode), f"wrong active {name} pack")
+    for mid, version in expected.items():
+        require(mid in by_id and (by_id[mid].get("version") or "") == version, f"wrong installed version {mid}")
+        require((mid in on) == enabled(mid, mode), f"wrong {mode} switch {mid}")
+    state = {"mode": mode, "camera": CAMERA in on, "writer": WRITER in on, "hud": HUD in on, "problems": 0}
+    if voice:
+        overlay = voice_mod(mods)
+        require(overlay["enabled"] is (mode == "empire"), f"wrong {mode} voice switch")
+        state["localVoice"] = overlay["enabled"]
+    return state
+
+
+def enabled(mid, mode):
+    return not (mode == "regular" and mid in COMPANIONS or mode != "empire" and mid == WRITER)
+
+
+def artifacts(catalog, roots):
+    require(str(catalog["GameBuild"]) == BUILD and re.fullmatch(rf"build{BUILD}-r\d+[a-z0-9]*", catalog["Id"]),
+            "wrong gameplay catalog")
+    versions, paths = {}, {}
+    for row in catalog["Artifacts"]:
+        mid = row["Id"]
+        version = row["Version"] or ""
+        digest = row["Sha256"].lower()
+        leaf = Path(row["Url"]).name
+        require(mid not in versions and re.fullmatch("[a-f0-9]{64}", digest) and leaf.lower().endswith(".zip"),
+                "invalid or duplicate catalog entry")
+        candidates = [root / name for root in roots for name in (leaf, digest + ".zip")]
+        path = next((p for p in candidates if p.is_file() and p.stat().st_size == row["Bytes"]
+                     and sha(p) == digest), None)
+        require(path, f"missing size/SHA-verified local artifact {mid}")
+        receipt = cli("mod-hash", "--mod", path)
+        require(receipt["id"] == mid and receipt["hash"].lower() == row["ContentHash"].lower()
+                and (not version or receipt.get("version") == version), f"mod-hash mismatch {mid}")
+        versions[mid], paths[mid] = receipt.get("version") or "", path
+    require(COMPANIONS | {CLEAN, SEAF, CHAOS, "clonedivers.doubled-stratagems"} <= versions.keys()
+            and versions[CAMERA] == "0.1.15", "Wave 2 catalog must include the rebuilt camera and required mods")
+    return versions, paths
+
+
+def pack_proof(export, staged, name):
+    """The gate preserves the prior pack's metadata if an export is incomplete.
+    Require fresh metadata and independently compare every staged byte to the release selection.
+    """
+    from qa_manifest import pack_files
+    source = TOOLS.parent / "Clonedivers"
+    project = (source / "Clonedivers.csproj").read_text(encoding="utf-8-sig")
+    paths = re.findall(rf'Include="(Resources/hellforge-{name}-r\d+[a-z0-9-]*\.json)"', project)
+    require(len(paths) == 1, f"no unique embedded {name} pack manifest")
+    info = pack_files(staged, export, source / paths[0], "commandos" if name == "clones" else name, "full", BUILD)
+    return {k: info[k] for k in ("mode", "version", "manifest", "texture", "options")}
+
+
+def preset_options(mods, guard):
+    # HellForgeGameplayInstall.ConfigureGameplayAsync configures the data packs
+    # independently of enabling the mod IDs.
+    dogs = "pack.6f1d2c8e-5a47-4b93-9e0a-3c7b1f4d8a21"
+    loader = "pack.612eaf70-d682-43c7-9efd-16dcc695f977"
+    guard()
+    cli("mod-pack", "--id", loader, "--all", "yes")
+    current = {r["name"]: r["on"] for r in mods[dogs]["options"]}
+    on = {"Smarter Guard Dogs and Sentries", "Guard Dogs", "Sentries", "Intelligence", "Safety"}
+    off = {"Sentry Safety", "Targeting Laser", "Targeting Marker"}
+    off |= {"Laser Color", "Laser Brightness", "Marker Opacity", "Marker Size"} & current.keys()
+    for key in sorted(on | off):
+        guard()
+        if current.get(key) is not (key in on):
+            cli("mod-pack", "--id", dogs, "--option", key, "--on", "yes" if key in on else "no")
+
+
+def stage(gate, tx, guard, args, mode, directory):
+    from qa_manifest import identity
+    catalog = read(args.catalog)
+    code = identity(catalog)["match"]
+    versions, paths = artifacts(catalog, args.zips)
+    modes = MODES if mode == "regular" else (mode,)
+    for name in modes:
+        guard()
+        export = getattr(args, name + "_pack").resolve(strict=True)
+        require(export.drive.lower() == "d:" and export.drive != HF.drive and export.is_dir()
+                and all(p.is_file() and not p.is_symlink() for p in export.iterdir()),
+                "need a flat materialized D: export, separate from the QA drive")
+        shards = [p for p in export.iterdir() if ".patch_" in p.name]
+        require(shards and (export / "clonedivers-export.json").is_file() and (export / "manifest.json").is_file(),
+                "need a complete launcher export with selection receipt")
+        receipt = gate.stage_materialized_pack_dir(tx, export, PACK[name][1])
+        require(receipt["stagedFiles"] == len(list(export.iterdir())), "incomplete staged pack")
+        receipt["pack"] = pack_proof(export, HF / "mods" / PACK[name][1], name)
+        save(directory / f"stage-{name}.json", receipt)
+
+    # Only copy the private overlay to the disposable QA tree. Never put its
+    # manifest, ID, contents or hashes in the release catalog or public receipt.
+    use_voice = mode in ("regular", "empire")
+    if use_voice:
+        src = args.voice_dir.resolve(strict=True)
+        dest = HF / "mods" / VOICE_FOLDER
+        require(src.name.casefold() == VOICE_FOLDER and (src / "manifest.json").is_file()
+                and not dest.exists(), "expected a separate local voice directory")
+        require(not any(p.is_symlink() or p.is_junction() for p in src.rglob("*")), "linked voice input")
+        shutil.copytree(src, dest)
+    current = cli("mods")["mods"]
+    installed = {m["id"]: m for m in current}
+    for mid, path in paths.items():
+        guard()
+        prior = installed.get(mid)
+        if prior:
+            archive = Path(prior.get("archive") or "")
+            if archive.is_file() and sha(archive) == sha(path):
+                continue
+        cli("mod-add", "--file", path)
+
+    cfg_path = HF / "mods/hellforge-mods.json"
+    cfg = read(cfg_path)
+    current = cli("mods")["mods"]
+    installed = {m["id"]: m for m in current}
+    require(len(installed) == len(current) and set(catalog["Order"]) <= installed.keys(), "missing/duplicate mods")
+    disabled = set(installed)
+    switches = {mid: enabled(mid, mode) for mid in catalog["Order"]}
+    switches.update({pid: name == mode for name, (pid, _) in PACK.items()})
+    if use_voice:
+        switches[voice_mod(current)["id"]] = mode == "empire"
+    for mid, on in switches.items():
+        (disabled.discard if on else disabled.add)(mid)
+    cfg.update(disabled=sorted(disabled), order=list(dict.fromkeys([*catalog["Order"], *installed])),
+               listPublic=False, share=False, strangers="off")
+    save(cfg_path, cfg)
+    preset_options(installed, guard)
+    host_path = HF / "mods/clonedivers-host-options.json"
+    host = read(host_path)
+    host.update(activeMode="commandos" if mode == "clones" else mode, heavySeaf="constant",
+                chaosIntensity="total-war", theaterPreset="clone-wars")
+    save(host_path, host)
+    guard()
+    if mode != "regular":
+        from lab_input_bindings import keyboard_mouse_alternatives
+        cfg_path = HF / f"userdata/profiles/{PROFILE}/cloud/input_settings.config"
+        original = cfg_path.read_text(encoding="utf-8")
+        if "Isolated QA keyboard alternatives" not in original:
+            cfg_path.write_text(keyboard_mouse_alternatives(original), encoding="utf-8")
+    cli("build-source-mods", "--install", HF)
+    actual = cli("mods")
+    for mod in actual["mods"]:
+        if mod["id"] in versions and not versions[mod["id"]]:
+            versions[mod["id"]] = mod.get("version") or ""
+    state = mod_state(actual, mode, versions, voice=use_voice)
+    require({m["id"] for m in actual["mods"] if m["enabled"]} == installed.keys() - disabled,
+            "effective preset differs from requested switches")
+    save(directory / "prelaunch.json", {"catalog": catalog["Id"], "match": code,
+                                         "sha256": sha(args.catalog), "switches": state})
+    return versions
+
+
+def wmi(argv, cwd, env=None):
+    """Start outside the invoking runner's job. Wait via a real process handle."""
+    import psutil
+    script = r"""
+$ErrorActionPreference='Stop'
+$job = ConvertFrom-Json -InputObject ([Console]::ReadLine())
+$startup = ([wmiclass]'Win32_ProcessStartup').CreateInstance()
+if ($job.hidden) { $startup.ShowWindow = 0 }
+if ($job.prefs) {
+    $vars = @([Environment]::GetEnvironmentVariables().GetEnumerator() |
+        Where-Object { $_.Key -notlike 'CLONEDIVERS_*' } |
+        ForEach-Object { "$($_.Key)=$($_.Value)" })
+    $startup.EnvironmentVariables = $vars + @("CLONEDIVERS_FORGE_PREFS=$($job.prefs)", "CLONEDIVERS_FORGE_SKIP_UPDATE_CHECK=1")
+}
+$res = ([wmiclass]'Win32_Process').Create($job.command, $job.cwd, $startup)
+if ($res.ReturnValue -ne 0) { throw "Win32_Process.Create returned $($res.ReturnValue)" }
+[Console]::WriteLine($res.ProcessId)
+"""
+    spec = dict(command=subprocess.list2cmdline(list(map(str, argv))), cwd=str(cwd),
+                prefs=str(env) if env else "", hidden=not env)
+    started = time.time()
+    raw = subprocess.run(ps_command(script), input=json.dumps(spec) + "\n", text=True, capture_output=True,
+                         check=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW)
+    proc = psutil.Process(int(raw.stdout.strip()))
+    require(Path(proc.exe()).resolve() == Path(argv[0]).resolve() and proc.create_time() >= started-1,
+            "wrong WMI process")
+    return proc
+
+
+@contextmanager
+def exclusive():
+    import win32api
+    import win32event
+    name = r"Local\Clonedivers-Wave3-v255"
+    mutex = win32event.CreateMutex(None, True, name)
+    try:
+        require(win32api.GetLastError() != 183, "another v2.5.5 qualification is running")
+        yield
+    finally:
+        mutex.Close()
+
+
+def require_desktop():
+    import win32con
+    import win32gui
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    user.OpenInputDesktop.restype = ctypes.c_void_p
+    handle = user.OpenInputDesktop(0, 0, win32con.DESKTOP_READOBJECTS)
+    require(handle, "locked or unavailable interactive desktop")
+    try:
+        name = ctypes.create_unicode_buffer(256)
+        size = ctypes.c_uint()
+        require(user.GetUserObjectInformationW(ctypes.c_void_p(handle), 2, name, ctypes.sizeof(name), ctypes.byref(size))
+                and name.value.lower() == "default" and win32gui.GetForegroundWindow(),
+                "desktop is not the active unlocked desktop")
+    finally:
+        user.CloseDesktop(ctypes.c_void_p(handle))
+
+
+def wait_for(guard, predicate, seconds, what, delay=.2):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        guard()
+        value = predicate()
+        if value:
+            return value
+        time.sleep(delay)
+    raise Blocked(f"timeout waiting for {what}")
+
+
+def gui_window(pid):
+    import win32gui
+    import win32process
+    found = []
+
+    def visit(hwnd, _):
+        if win32gui.IsWindowVisible(hwnd) and win32process.GetWindowThreadProcessId(hwnd)[1] == pid:
+            x, y, r, b = win32gui.GetWindowRect(hwnd)
+            if r-x > 500 and b-y > 300:
+                found.append(hwnd)
+
+    win32gui.EnumWindows(visit, None)
+    require(len(found) <= 1, "launcher has another visible dialog")
+    return found[0] if found else None
+
+
+def window_frame(pid, hwnd):
+    import win32gui
+    import win32process
+    require(win32process.GetWindowThreadProcessId(hwnd)[1] == pid and win32gui.GetForegroundWindow() == hwnd
+            and not win32gui.IsIconic(hwnd), "launcher occluded or wrong foreground owner")
+    bounds = win32gui.GetWindowRect(hwnd)
+    x, y, r, b = bounds
+    # Use the complete window via PrintWindow, including the nonclient frame.
+    import win32ui
+    from ctypes import wintypes
+    raw = win32gui.GetWindowDC(hwnd)
+    dc = win32ui.CreateDCFromHandle(raw)
+    target = dc.CreateCompatibleDC()
+    bitmap = win32ui.CreateBitmap()
+    try:
+        bitmap.CreateCompatibleBitmap(dc, r-x, b-y)
+        old = target.SelectObject(bitmap)
+        try:
+            ok = ctypes.windll.user32.PrintWindow(wintypes.HWND(hwnd), wintypes.HDC(target.GetSafeHdc()), 2)
+            image = Image.frombytes("RGB", (r-x, b-y), bitmap.GetBitmapBits(True), "raw", "BGRX")
+        finally:
+            target.SelectObject(old)
+    finally:
+        win32gui.DeleteObject(bitmap.GetHandle())
+        target.DeleteDC()
+        dc.DeleteDC()
+        win32gui.ReleaseDC(hwnd, raw)
+    if not ok or np.asarray(image.convert("L")).std() < 8:
+        # GPU windows sometimes return a black bitmap even with flag 2.
+        for yy in range(y+28, b-10, 60):
+            for xx in range(x+14, r-10, 60):
+                require(win32gui.GetAncestor(win32gui.WindowFromPoint((xx, yy)), 2) == hwnd, "occluded desktop crop")
+        image = ImageGrab.grab(bbox=bounds, all_screens=True)
+    require(win32gui.GetWindowRect(hwnd) == bounds and win32gui.GetForegroundWindow() == hwnd
+            and image.size == (r-x, b-y) and np.asarray(image.convert("L")).std() >= 8, "unusable GUI frame")
+    return image, (x, y)
+
+
+def gui_phase(guard, ui, directory, versions):
+    import win32con
+    import win32gui
+    import win32process
+    prefs = directory / "hellforge.json"
+    save(prefs, {"Format": 1, "InstallRoot": str(HF), "Mode": "regular", "DeltaSquad": True,
+                 "Texture": "full", "AutoPerformanceTier": False, "MinimizeToTray": False,
+                 "DiscordRpcEnabled": False, "CacheLocations": {str(HF): str(directory / "cache")}})
+    guard()
+    app = wmi([APP], APP.parent, prefs)
+    handle = process_handle(app.pid)
+    results = []
+    hwnd = None
+    try:
+        hwnd = wait_for(guard, lambda: gui_window(app.pid), 90, "Clonedivers window")
+
+        def elements():
+            guard()
+            return ui.call(process=app.pid, hwnd=hwnd)
+
+        def click(key):
+            guard()
+            require(key in {"Empire", "Clones", "Regular", "CustomizeOpenButton",
+                            "CustomizeApplyButton", "Close customize drawer"}, "forbidden UI action")
+            ui.call(process=app.pid, hwnd=hwnd, invoke=key)
+
+        def control(key, names=None):
+            return next((e for e in elements() if e["id"] == key and e["enabled"]
+                         and (not names or words(e["name"]) in names)), None)
+
+        def snap(label):
+            guard()
+            frame, pos = window_frame(app.pid, hwnd)
+            path = directory / f"{label}.png"
+            frame.save(path)
+            return frame, pos, path
+
+        for label, mode in (("initial", "regular"), ("empire_active", "empire"),
+                            ("regular_active", "regular"), ("clones_active", "clones")):
+            begin = time.perf_counter()
+            if results:
+                click(mode.title())
+                wait_for(guard, lambda: any(e["name"].lower() == mode and e["status"] == "Selected"
+                                            for e in elements()), 15, mode)
+                # Card selection alone updates preferences. The hero action may launch HD2.
+                click("CustomizeOpenButton")
+                wait_for(guard, lambda: control("CustomizeApplyButton", {"apply now", "check apply", "done"}),
+                         30, "local apply without download")
+                click("CustomizeApplyButton")
+            launch = wait_for(guard, lambda: control("HeroPrimaryButton", {
+                "play", "launch " + {"empire": "empiredivers", "clones": "clonedivers",
+                                     "regular": "regular hellforge"}[mode]}), 360, f"ready {mode}")
+            elapsed = time.perf_counter() - begin
+            time.sleep(.35)
+            elements_now = elements()
+            image, (x, y), path = snap(label)
+            box = tuple(round(v - (y if i % 2 else x)) for i, v in enumerate(launch["bounds"]))
+            require(0 <= box[0] < box[2] <= image.width and 0 <= box[1] < box[3] <= image.height,
+                    "button outside DPI-correct window")
+            text = ui.ocr(path)
+            require(len(words(text).split()) >= 5, "unreadable GUI frame")
+            result = validate_gui(elements_now, mode, text, image.crop(box))
+            require(result["code"].lower() == read(directory / "prelaunch.json")["match"].lower(),
+                    "wrong squad match code for staged gameplay")
+            result.update(seconds=round(elapsed, 3), png=path.name, sha256=sha(path),
+                          switches=mod_state(cli("mods"), mode, versions, voice=True))
+            if mode == "empire":
+                click("CustomizeOpenButton")
+                wait_for(guard, lambda: control("CustomizeApplyButton", {"done"}), 15, "Empire options")
+                require(any(e["id"] in ("AutoTierToggle", "CustomizeAdvancedToggle") for e in elements()),
+                        "missing Customize controls")
+                _, _, drawer = snap("empire_customize")
+                result["customize"] = {"png": drawer.name, "sha256": sha(drawer)}
+                click("Close customize drawer")
+                wait_for(guard, lambda: not control("CustomizeApplyButton"), 10, "closed drawer")
+            results.append(result)
+            save(directory / "switches.json", results)
+        guard()
+    finally:
+        if app.is_running():
+            hwnd = hwnd or gui_window(app.pid)
+            require(hwnd and win32process.GetWindowThreadProcessId(hwnd)[1] == app.pid, "unowned launcher window")
+            win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
+        try:
+            code = exit_code(handle, 60)
+        finally:
+            handle.Close()
+        require(code == 0, f"launcher exit {code}")
+    return {"exit": code, "screens": results}
+
+
+# A filename, bright background or text label alone cannot establish geometry,
+# identity or animation. Each required visual needs a reviewed original frame.
+COMMON_SCENES = {
+    "bridge": "Correct lit Fleet Command wall screen and clean deck markings",
+    "officer": "Bridge officer in correct kit at war table, no bare head in armor, ship prefix visible",
+    "briefing": "L12 ULTRAKILL Automaton mission, matching universe and roster",
+    "drop_prep": "Eight distinct, fully equipped slots across both rows, including requested support",
+    "sky": "Mission sky, complete correctly textured hulls overhead",
+    "wave_1": "First hostile D12 dropship unloading troops during combat",
+    "wave_2": "Another distinct transport unloading during later D12 combat",
+    "berserker": "Berserker among the unloading enemy troops in the logged wave",
+    "aat_live": "Intact live enemy CIS AAT in the sights before the recorded strike",
+    "aat": "Scorched CIS AAT chassis and visibly detached turret after destruction",
+}
+EMPIRE_SCENES = {
+    "fleet": "Imperial Star Destroyer exterior with fleet, no crossing hulls, FPS visible",
+    "tk_walkway": "Equipped TK reference on the bridge walkway, unobscured full body",
+    "biker_scout_equipped": "Imperial Biker Scout visibly equipped in Armory, both body and helmet",
+    "biker_scout_walkway": "Close Biker Scout confirmation on bridge after leaving Armory",
+    "biker_scout_far_lod": "Same Biker Scout at Galactic War table at distance, not a TK",
+    "scout_permit": "Full Scout permit card with no replacement tags",
+    "assault_permit": "Full Assault permit card with no replacement tags",
+    "lambda_cruise": "Unfolded Lambda carrying first walker in cruise, no crane beams",
+    "lambda_landing": "Same Lambda folds wings on landing",
+    "laser": "Sustained emerald LAS-98 beam reaching target",
+    "chin": "Mounted Scout chin blasters firing at target",
+    "missile": "Scout concussion missile pods firing during the marked trigger window",
+    "dual": "Two intact, active AT-STs in one D12 combat frame",
+    "atst_wreck": "Visibly collapsed grounded 3D AT-ST wreck",
+    "dive": "Shot-down Lambda pitching steeply toward ground with wings deployed",
+    "impact": "Same downed shuttle at ground impact, no neat landing",
+}
+CLONES_SCENES = {
+    "hellpod": "Close-drop cutscene with crisp Venator and lit CIS Lucrehulk",
+    "laat": "Republic LAAT in CAS pass with emerald bolts originating at chin guns",
+    "atte_45": "Boarded EXO-45 with mounted HUD, intact six legs and impacts converging on reticle",
+    "atte_49": "Boarded EXO-49 with mounted HUD, intact six legs and impacts converging on reticle",
+}
+
+
+def scenes(mode):
+    specific = dict(CLONES_SCENES)
+    if mode == "empire":
+        specific = dict(EMPIRE_SCENES)
+        for key, label in KITS.items():
+            extra = ", centered head socket" if key == "kx" else ""
+            specific[key] = f"Lit front three-quarter {label}, correct helmet and torso{extra}"
+        specific["briefing"] = COMMON_SCENES["briefing"] + ", dark or acid biome"
+    return COMMON_SCENES | specific
+
+
+def regions(scene, mode):
+    if scene in KITS:
+        return ["helmet", "torso"]
+    if scene == "sky":
+        names = ("isd",) if mode == "empire" else ("venator", "lucrehulk")
+        return [k for name in names for k in (name, name+"_sky")]
+    return {"bridge": ["monitor"], "officer": ["prefix"], "laser": ["beam"], "laat": ["bolt"],
+            "tk_walkway": ["character"],
+            "fleet": ["fps"], "hellpod": ["venator", "lucrehulk"], "biker_scout_walkway": ["character"],
+            "biker_scout_far_lod": ["character"], "scout_permit": ["card"], "assault_permit": ["card"],
+            "atte_45": ["reticle", "impact"], "atte_49": ["reticle", "impact"]}.get(scene, [])
+
+
+def region_text(ui, directory, image, box):
+    pixels = roi(image, box).astype(np.uint8)
+    view = Image.fromarray(pixels)
+    zoom = max(1, min(4, 3960 // max(view.size)))
+    path = directory / f"ocr-{uuid.uuid4().hex}.png"
+    view.resize((view.width*zoom, view.height*zoom)).save(path, compress_level=1)
+    return ui.ocr(path)
+
+
+def silhouette(image, helmet):
+    # Normalize a tightly reviewed front three-quarter outline against the
+    # local background. Unchanged TK captures cannot establish a Biker swap.
+    part = Image.fromarray(roi(image, helmet).astype(np.uint8)).resize((64, 64)).convert("L")
+    data = np.asarray(part, dtype=np.float32)
+    threshold = np.median(np.concatenate([data[0], data[:, 0], data[:, -1]]))
+    mask = np.abs(data-threshold) > 25
+    require(.1 <= mask.mean() <= .95, "indistinct helmet silhouette")
+    return mask
+
+
+def confirm_biker(equipped, tk, close, far, timestamps, masks):
+    require(equipped_piece(equipped, KITS["biker_scout"]),
+            "Biker Scout was not equipped")
+    require(all(a < b for a, b in zip(timestamps, timestamps[1:])), "Biker Scout sequence out of order")
+    require(far[3]-far[1] < .85*(close[3]-close[1]), "far LOD subject is not substantially smaller")
+    changed = float((masks["tk"] != masks["biker_scout"]).mean())
+    require(tk and changed >= .12, "unchanged TK helmet silhouette")
+    return changed
+
+
+def equipped_piece(text, label):
+    return (includes(text, label) and includes(text, "equipped")
+            and not re.search(r"\b(?:not equipped|unequipped|currently wearing tk)\b", words(text)))
+
+
+def compare_walkway(report, subjects):
+    """Use live armor/helmet IDs if exposed, otherwise the reviewed on-ship body silhouettes."""
+    names = ("tk_walkway", "biker_scout_walkway", "biker_scout_far_lod")
+    readings = [report.get("worn", {}).get(name) for name in names]
+    if all(readings):
+        tk, biker, far = readings
+        require(biker == far and all(biker[k] != tk[k] for k in ("armor", "helmet")),
+                "Biker Scout identity changed or TK still equipped")
+        return {"method": "equipped IDs", "biker": biker}
+    tk, close, far = [subjects[name] for name in names]
+    delta, distance, other = (float((a != b).mean()) for a,b in ((tk, close), (close, far), (tk, far)))
+    require(delta >= .12 and distance < other, "far body silhouette is unchanged or closer to TK")
+    return {"method": "bridge silhouettes", "change": delta, "distanceToBiker": distance, "distanceToTK": other}
+
+
+def converge_geometry(reticle, impact):
+    def center(box):
+        return ((box[0]+box[2])/2, (box[1]+box[3])/2)
+    for region in (reticle, impact):
+        require(0 < region[2]-region[0] <= .08 and 0 < region[3]-region[1] <= .12, "loose aim ROI")
+    x, y = center(reticle)
+    i, j = center(impact)
+    error = math.hypot(x-i, (y-j)*9/16)
+    require(.3 <= x <= .7 and .2 <= y <= .8 and error <= .025, "impact misses the camera reticle")
+    return round(error, 5)
+
+
+def check_scene(name, mode, image, boxes, ocr):
+    require(set(boxes) == set(regions(name, mode)), f"missing/extra boxes for {name}")
+    pixels = {k: roi(image, box) for k, box in boxes.items()}
+    if name in KITS:
+        require(disjoint(boxes["torso"], boxes["helmet"]), "helmet and torso overlap")
+        return armory_light(image, boxes["helmet"], boxes["torso"])
+    if name == "sky":
+        return sky_light(image, mode, {k: (box, boxes[k+"_sky"]) for k, box in boxes.items()
+                                       if not k.endswith("_sky")})
+    if name == "hellpod":
+        require(disjoint(*boxes.values()) and all(np.median(luma(p)) > 18 for p in pixels.values()),
+                "missing or black cutscene hull")
+    if name == "bridge":
+        monitor = ocr(boxes["monitor"])
+        bridge_text(mode, monitor, ocr((0, 0, .43, .16)), pixels["monitor"])
+        return {"monitor": monitor}
+    if name == "officer":
+        box = boxes["prefix"]
+        require(box[0] < .2 and box[1] < .12 and box[2] <= .55 and box[3] <= .25, "prefix outside top left")
+        prefix = ocr(box)
+        require(includes(prefix, "ISD" if mode == "empire" else "RSD"), "wrong officer ship prefix")
+        return {"prefix": prefix}
+    if name in ("tk_walkway", "biker_scout_walkway", "biker_scout_far_lod"):
+        prefix = ocr((0, 0, .45, .16))
+        require(includes(prefix, "ISD") and not includes(prefix, "SES"), "wrong bridge in armor proof")
+        return {"prefix": prefix}
+    if name == "fleet":
+        match = re.search(r"\b(\d{1,3})\s*FPS\b", ocr(boxes["fps"]), re.I)
+        require(match and int(match[1]) > 0, "missing FPS readout")
+        return {"fps": int(match[1])}
+    if name.endswith("_permit"):
+        text = ocr(boxes["card"])
+        permit_text(text, "AT-ST " + name.split("_")[0] + " Walker")
+        permit_text(text + " " + ocr((0, 0, 1, 1)), "AT-ST " + name.split("_")[0] + " Walker")
+        return {"card": text}
+    if name in ("laser", "laat"):
+        return {"emeraldPixels": emerald(image, next(iter(boxes.values())))}
+    if name.startswith("atte_"):
+        require(not re.search(r"dive into prone|enter (?:the )?(?:walker|at te)", words(ocr((0, 0, 1, 1)))),
+                "on-foot prompt in mounted capture")
+        return {"reticleError": converge_geometry(boxes["reticle"], boxes["impact"])}
+    return {}
+
+
+def review_form(report):
+    mode = report["mode"]
+    form = {"runId": report["runId"], "reviewer": "", "instructions":
+            "Inspect original PNGs. Select a candidate by filename and SHA-256. Describe what is visible. "
+            "Use normalized [left, top, right, bottom] boxes tightly inside each subject. "
+            "Place a separate *_sky box beside each hull. For helmet outline comparison include the perimeter.",
+            "scenes": {}}
+    for key, task in scenes(mode).items():
+        require(report["frames"].get(key), f"no candidate frames for {key}")
+        form["scenes"][key] = {"task": task, "png": "", "sha256": "", "observed": "", "passed": None,
+                               "boxes": {k: [] for k in regions(key, mode)}}
+    return form
+
+
+def make_review(directory, report):
+    """Local, offline frame picker. A reviewer can also populate the template directly."""
+    form = review_form(report)
+    save(directory / "review-template.json", form)
+    choices = {k: report["frames"][k] for k in form["scenes"]}
+    payload = json.dumps([form, choices]).replace("<", r"\u003c")
+    page = r"""<!doctype html><html lang="en"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Wave 3 frame review</title><style>
+body{color:#EDF3FA;background:#111820;font:16px/1.45 Segoe UI,sans-serif;margin:1.5em auto;max-width:1280px}
+h1{font-size:23px}header,section{display:flex;align-items:center;gap:.65em;flex-wrap:wrap}
+select,textarea,button,input{font:inherit;background:#233444;color:inherit;padding:.45em;border:1px solid #48617A}
+button{cursor:pointer}button:disabled{opacity:.42}input[type=range]{flex:1}textarea{flex:1;min-width:300px}
+canvas{width:100%;height:auto;cursor:crosshair;touch-action:none;background:black}small{color:#AFC7DC}
+</style><header><h1>Wave 3 · Frame review</h1><select id="topic"></select>
+<input id="author" placeholder="Reviewer"><span id="status"></span></header>
+<p id="task"></p><canvas id="stage" width="1280" height="720"></canvas>
+<section><button id="prev">Previous</button><input type="range" id="slider" min="0" value="0">
+<button id="next">Next</button><small id="file"></small></section>
+<p>Choose the matching frame. Drag a box for each requested region. Keep sky samples beside the hull.
+Use tight helmet and torso boxes. For impacts and reticles, mark the visible centers.</p>
+<section><select id="part"></select><textarea id="notes" placeholder="Describe what the frame shows"></textarea>
+<select id="decision"><option value="">Choose a verdict</option><option value="pass">Meets every criterion</option>
+<option value="fail">Failed or unclear</option></select>
+<button id="accept">Record observation</button><button id="write">Save review.json</button></section>
+<small>Review the originals locally. Save review.json beside this page, then run the offline review check.</small>
+<script>
+const [form,choices]=PAYLOAD;
+const el=id=>document.getElementById(id), topic=el('topic'), slider=el('slider'), notes=el('notes'),
+  part=el('part'), decision=el('decision'), canvas=el('stage'), ctx=canvas.getContext('2d'), image=new Image();
+const keys=Object.keys(form.scenes);
+let current, row, boxes={}, drag;
+function status(){
+  const count=keys.filter(k=>form.scenes[k].png).length;
+  const failed=keys.filter(k=>form.scenes[k].passed===false).length;
+  el('status').textContent=count+' / '+keys.length+' · '+failed+' failed';
+  el('write').disabled=(!failed && count!==keys.length) || !el('author').value.trim();
+  el('accept').disabled=!image.complete || !image.naturalWidth || !notes.value.trim() || !decision.value ||
+      (decision.value==='pass' && Object.values(boxes).some(v=>v.length!==4));
+}
+function paint(){
+  if (!image.complete || !image.naturalWidth) return;
+  ctx.drawImage(image,0,0,1280,720);
+  for(const [label,b] of Object.entries(boxes)){
+    if(b.length!==4)continue;
+    const [x,y,r,d]=b;
+    ctx.strokeStyle=label===part.value?'#FFCB56':'#56E3F2';ctx.lineWidth=2;
+    ctx.strokeRect(x*1280,y*720,(r-x)*1280,(d-y)*720);
+  }
+  status();
+}
+function selectFrame(i){
+  const list=choices[topic.value];
+  slider.value=Math.max(0,Math.min(list.length-1,i));
+  row=list[+slider.value];
+  drag=null;notes.value=current.png===row.png?current.observed:'';
+  decision.value=current.png===row.png?(current.passed?'pass':'fail'):'';
+  boxes=Object.fromEntries(Object.keys(current.boxes).map(k=>[k,current.png===row.png?current.boxes[k]:[]]));
+  el('file').textContent=row.png+' · '+(+slider.value+1)+' / '+list.length+
+    (row.strike?' · AAT '+row.entity+' strike '+row.strike:row.ship?' · carrier '+row.ship:'');
+  ctx.clearRect(0,0,1280,720);image.src='frames/'+encodeURIComponent(row.png);status();
+}
+function selectTopic(){
+  current=form.scenes[topic.value];el('task').textContent=current.task;
+  part.replaceChildren(...Object.keys(current.boxes).map(k=>new Option(k,k)));part.hidden=!part.options.length;
+  const list=choices[topic.value];slider.max=list.length-1;selectFrame(list.findIndex(r=>r.png===current.png));
+}
+function point(e){
+  const b=canvas.getBoundingClientRect(), clip=v=>Math.min(1,Math.max(0,v));
+  return [clip((e.clientX-b.left)/b.width),clip((e.clientY-b.top)/b.height)];
+}
+canvas.onpointerdown=e=>{if(part.value){drag=point(e);canvas.setPointerCapture(e.pointerId)}};
+canvas.onpointermove=e=>{
+  if(!drag)return;
+  const [x,y]=point(e),[a,b]=drag;
+  boxes[part.value]=[Math.min(a,x),Math.min(b,y),Math.max(a,x),Math.max(b,y)];paint();
+};
+canvas.onpointerup=e=>{canvas.onpointermove(e);drag=null;status()};
+topic.onchange=selectTopic;image.onload=paint;part.onchange=paint;
+notes.oninput=el('author').oninput=decision.onchange=status;
+slider.oninput=()=>selectFrame(+slider.value);
+el('next').onclick=()=>selectFrame(+slider.value+1);
+el('prev').onclick=()=>selectFrame(+slider.value-1);
+el('accept').onclick=()=>{
+  Object.assign(current,{png:row.png,sha256:row.sha256,observed:notes.value.trim(),passed:decision.value==='pass',boxes});
+  topic.options[topic.selectedIndex].textContent=(current.passed?'✓ ':'✗ ')+topic.value;
+  const next=keys.find(k=>!form.scenes[k].png);
+  if(next){topic.value=next;selectTopic()} status();
+};
+el('write').onclick=()=>{
+  form.reviewer=el('author').value.trim();
+  const link=document.createElement('a');
+  link.href=URL.createObjectURL(new Blob([JSON.stringify(form,null,2)],{type:'application/json'}));
+  link.download='review.json';link.click();
+};
+keys.forEach(k=>topic.add(new Option(k,k)));selectTopic();
+</script></html>"""
+    (directory / "review.html").write_text(page.replace("PAYLOAD", payload), encoding="utf-8")
+
+
+def reviewed_frame(directory, report, scene, proof):
+    require(proof.get("passed") is True, f"failed or unreviewed scene {scene}")
+    require(isinstance(proof["observed"], str) and proof["observed"].strip()
+            and proof["observed"] != scenes(report["mode"])[scene], f"missing observation {scene}")
+    choices = [row for row in report["frames"][scene] if row["png"] == proof["png"]
+               and row["sha256"] == proof["sha256"]]
+    require(len(choices) == 1, f"unbound {scene} frame")
+    path = directory / "frames" / proof["png"]
+    require(path.resolve().parent == directory.resolve() / "frames" and sha(path) == proof["sha256"],
+            f"changed {scene} frame")
+    return path, choices[0]["ns"]
+
+
+def review_visuals(directory, report, ui):
+    mode = report["mode"]
+    review = read(directory / "review.json")
+    require(review["runId"] == report["runId"] and review["reviewer"].strip()
+            and set(review["scenes"]) == set(scenes(mode)), "incomplete/foreign review")
+    measured, stamps, masks, seen, selected = {}, {}, {}, set(), {}
+    for name, proof in review["scenes"].items():
+        path, stamp = reviewed_frame(directory, report, name, proof)
+        require(proof["sha256"] not in seen, f"reused screenshot {name}")
+        seen.add(proof["sha256"])
+        selected[name] = next(f for f in report["frames"][name] if f["png"] == proof["png"])
+        stamps[name] = stamp
+        with Image.open(path) as image:
+            boxes = proof["boxes"]
+            measured[name] = check_scene(name, mode, image, boxes,
+                                         lambda box: region_text(ui, directory, image, box))
+            if name in ("tk", "biker_scout"):
+                masks[name] = silhouette(image, boxes["helmet"])
+            if "character" in boxes:
+                masks[name] = silhouette(image, boxes["character"])
+            if name == "laser":
+                extra = [f for f in report["frames"]["laser"] if abs(f["ns"]-stamp) > 350_000_000]
+                require(extra, "no sustained beam sequence")
+                # Reject a single flash or a green HUD element unrelated to the aimed shot.
+                evidence = 0
+                for frame in extra:
+                    source = path.parent / frame["png"]
+                    require(sha(source) == frame["sha256"], "changed second beam frame")
+                    with Image.open(source) as other:
+                        try:
+                            emerald(other, boxes["beam"])
+                            evidence += 1
+                        except Blocked:
+                            continue
+                require(evidence, "emerald beam present in only one instant")
+    require(stamps["wave_2"] - stamps["wave_1"] >= 30_000_000_000
+            and selected["wave_2"]["ship"] != selected["wave_1"]["ship"]
+            and selected["wave_2"]["dispatch"] > selected["wave_1"]["dispatch"], "same transport wave twice")
+    require(stamps["aat_live"] < stamps["aat"]
+            and selected["aat_live"]["strike"] == selected["aat"]["strike"], "mismatched AAT before and after")
+    if mode == "empire":
+        v = review["scenes"]
+        require(stamps["lambda_cruise"] < stamps["lambda_landing"] < stamps["dual"] < stamps["atst_wreck"]
+                and 0 < stamps["impact"]-stamps["dive"] < 7e9, "impossible flight or wreck order")
+        order = ["tk", "tk_walkway", "biker_scout", "biker_scout_equipped",
+                 "biker_scout_walkway", "biker_scout_far_lod"]
+        measured["bikerChange"] = confirm_biker(report["equipped"], report["kits"]["tk"],
+                                               v[order[-2]]["boxes"]["character"], v[order[-1]]["boxes"]["character"],
+                                               [stamps[x] for x in order], masks)
+        measured["walkway"] = compare_walkway(report, masks)
+    return {"runId": report["runId"], "review": sha(directory / "review.json"), "measurements": measured}
+
+
+# Mission navigation uses the existing private harness. Every player event goes
+# through ordinary_windows (foreground PID, creation time and IdleGuard receipts).
+def active_view(view):
+    hp = view.get("health") or {}
+    return (view.get("ready") is True and view.get("state") == 4 and view.get("life") == 3
+            and bool(view.get("avatar")) and 0 < hp.get("current", 0) <= hp.get("maximum", 0))
+
+
+def live_targets(view):
+    result = []
+    for row in view.get("targets") or []:
+        hp = row.get("health") or {}
+        if (0 < hp.get("current", 0) <= hp.get("maximum", 0) < 2**31 and hp.get("life") in (0, 1)
+                and 0 < row.get("distance", math.inf) < 100 and len(row.get("position", [])) == 3
+                and all(math.isfinite(x) for x in row["position"])):
+            result.append(row)
+    return sorted(result, key=lambda r: r["distance"])
+
+
+def identified_targets(targets, nearby):
+    """Some probe revisions omit tactical IDs. Require an unambiguous local match."""
+    candidates = None
+    for row in targets:
+        identity = row.get("entity")
+        if identity is None:
+            if candidates is None:
+                candidates = nearby()
+            matches = [n for n in candidates if (not row.get("resource") or n["resource"] == row["resource"])
+                       and math.dist(row["position"], n["position"]) <= 1.5]
+            if len(matches) != 1:
+                continue
+            identity = matches[0]["entity"]
+            row = dict(row, entity=identity, resource=matches[0]["resource"])
+        if type(identity) is int and 0 < identity < 0xffffffff:
+            yield row
+
+
+def fresh_text(prior, current):
+    require(current.startswith(prior), "session log truncated/replaced")
+    return current[len(prior):]
+
+
+def switches_off(psutil):
+    return not any(p.name().casefold() in {"helldivers2.exe", "hellforge.session.exe", "clonedivers.exe",
+                                           "hellforge.exe"} for p in psutil.process_iter())
+
+
+def visible_slots(empty, full):
+    """The lab reader can expose only the first four IDs. Also inspect both rows of icons."""
+    require(empty.size == full.size == (1280, 720), "unrecognized Drop Prep resolution")
+    icons, changes = [], []
+    for y in (529, 586):
+        for x in (63, 120, 177, 234):
+            box = (x-19, y-19, x+19, y+19)
+            before, after = (np.asarray(image.crop(box).convert("L"), dtype=float) for image in (empty, full))
+            change = float((np.abs(before-after) > 35).mean())
+            require(change > .06 and after.std() > 14, f"empty or unchanged stratagem slot at {x},{y}")
+            require(all(np.abs(after-old).mean() > 4 for old in icons), "duplicate stratagem icon")
+            icons.append(after)
+            changes.append(change)
+    return changes
+
+
+def briefing_slots(values):
+    require(isinstance(values, list) and len(values) in (4, 8) and len(set(values)) == len(values)
+            and all(type(v) is int and 0 < v < 2**32 for v in values) and {10, 27} <= set(values),
+            "missing EXO-45/49 or repeated loadout ID")
+    return values
+
+
+def validate_route(action):
+    require(isinstance(action, dict) and action and set(action) <= {"keys", "dx", "dy", "mouse", "seconds", "click"},
+            "unsupported route action")
+    if "click" in action:
+        require(set(action) == {"click"} and len(action["click"]) == 2
+                and all(type(i) is int and 0 < i < bound for i, bound in zip(action["click"], (1280, 720))),
+                "invalid QA client click")
+    else:
+        keys = action.get("keys", [])
+        require(isinstance(keys, (list, tuple)) and len(set(keys)) == len(keys)
+                and any(action.get(k) for k in ("keys", "mouse", "dx", "dy"))
+                and not {"SHIFT", "TAB"} <= set(keys)
+                and set(keys) <= {"W", "A", "S", "D", "SHIFT", "E", "Q", "C", "Z", "TAB", "ESC", "V", "R",
+                                  "UP", "DOWN", "LEFT", "RIGHT", "SPACE", "1", "2", "3"}
+                and action.get("mouse") in (None, "left", "right")
+                and all(type(action.get(k, 0)) is int and abs(action.get(k, 0)) <= 1800 for k in ("dx", "dy"))
+                and type(action.get("seconds", .1)) in (int, float)
+                and .03 <= action.get("seconds", .1) <= 2, "unbounded or non-game action")
+
+
+SHUTTLES = {"3ec790806d0b0540", "a56f9f7e8cd25d04"}
+DIALS = {"scout": "ASDWASS", "assault": "ASDWASW", "las98": "SASWA", "seaf": "ADADWS", "orbital": "DDW"}
+FULL = (0, 0, 1, 1)
+
+
+class Game:
+    def __init__(self, manifest, paths, directory, mode, guard, ui, recorder, options):
+        from hd2h import controls
+        from ordinary_windows import foreground_input
+        self.manifest, self.paths, self.dir, self.mode = manifest, paths, directory, mode
+        self.pid, self.session = manifest["pid"], Path(manifest["hellforge_run"])
+        self.guard, self.ui, self.recorder = guard, ui, recorder
+        self.opts, self.route = options, read(options.route).get(mode, {}) if options.route else {}
+        self.ctrl = controls.Controls(paths, manifest)
+        self.input = foreground_input({**manifest, "lab_keyboard_mouse": False}, guard)
+        self.dial = foreground_input({**manifest, "lab_keyboard_mouse": True}, guard)
+        self.driver = None
+        self.cursor = None
+        self.index = 0
+        self.tracking = None
+        self.lock = threading.Lock()
+        self.events = directory / "events.jsonl"
+        (directory / "frames").mkdir()
+        self.report = {"mode": mode, "pid": self.pid, "created": manifest["created"], "runId": self.session.name,
+                       "frames": {}, "combat": [], "weapons": [], "kits": {}, "callins": [], "mounts": []}
+
+    def event(self, event, **data):
+        with self.lock, self.events.open("a", encoding="utf-8") as output:
+            output.write(json.dumps({"event": event, "ns": time.perf_counter_ns(), **data})+"\n")
+
+    def check(self, *_):
+        self.guard()
+        self.input.foreground()
+        require(self.recorder.is_alive(), "audio recorder stopped")
+        # MissionTrace advances one append-only cursor shared with the camera thread.
+        with self.lock:
+            if self.cursor:
+                require(self.cursor.read(), "mission no longer in progress")
+
+    def log(self, ident):
+        path = self.session / ("mod-" + ident + ".log")
+        return decode_log(path.read_bytes(), final=False) if path.exists() else ""
+
+    def capture(self, *labels):
+        from hd2h import capture
+        self.check()
+        self.index += 1
+        path = self.dir / "frames" / f"{self.index:05d}-{labels[0]}.png"
+        start = time.perf_counter_ns()
+        snap = capture.shoot(self.pid, path)
+        end = time.perf_counter_ns()
+        self.check()
+        with Image.open(path) as image:
+            require(image.size == (1280, 720), "wrong game client size")
+        if snap["detail"] <= 0 and labels[0] in ("fleet", "orbit", "hellpod"):
+            self.event("loading", png=path.name)
+            return None
+        require(snap["detail"] > 0, "blank game client")
+        row = {"png": path.name, "sha256": sha(path), "ns": (start+end)//2, "startNs": start, "endNs": end}
+        if self.tracking:
+            row.update(self.tracking)
+        for label in labels:
+            self.report["frames"].setdefault(label, []).append(row)
+        self.event("frame", labels=labels, **row)
+        return path
+
+    def burst(self, seconds, *labels, period=.22):
+        end = time.monotonic()+seconds
+        while time.monotonic() < end:
+            self.capture(*labels)
+            time.sleep(period)
+
+    @contextmanager
+    def during(self, *labels, period=.24):
+        from concurrent.futures import ThreadPoolExecutor
+        stop = threading.Event()
+
+        def follow():
+            while not stop.is_set():
+                self.capture(*labels)
+                stop.wait(period)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            task = pool.submit(follow)
+            try:
+                yield
+            finally:
+                stop.set()
+                task.result()
+
+    def text(self, path, box=FULL):
+        with Image.open(path) as frame:
+            return region_text(self.ui, self.dir, frame, box)
+
+    def act(self, **action):
+        validate_route(action)
+        self.check()
+        start = time.perf_counter_ns()
+        if "click" in action:
+            self.input.point(*action["click"])
+            self.input.expected_click = action["click"]
+            try:
+                self.input.perform(mouse="left", before_send=self.check)
+            finally:
+                self.input.expected_click = None
+        else:
+            self.input.perform(before_send=self.check, **{"seconds": .1, **action})
+        end = time.perf_counter_ns()
+        self.event("input", startNs=start, endNs=end, **action)
+        self.check()
+        # No guard, log, OCR or driver overhead earns combat credit.
+        return start, min(end, start+round(action.get("seconds", .1)*1e9))
+
+    def key(self, key, wait=.24):
+        self.act(keys=(key,))
+        time.sleep(wait)
+
+    def action_route(self, stage, default=()):
+        actions = self.route.get(stage, default)
+        require(isinstance(actions, (tuple, list)) and len(actions) <= 160, f"invalid route for {stage}")
+        for action in actions:
+            self.act(**action)
+            time.sleep(.25)
+        return bool(actions)
+
+    def click_text(self, *labels):
+        path = self.capture("menu")
+        with Image.open(path) as image:
+            enlarged = self.dir / f"text-{self.index}.png"
+            image.resize((2560, 1440)).save(enlarged, compress_level=1)
+        found = [line for line in self.ui.call(path=str(enlarged)) if words(line["text"]) in labels]
+        require(len(found) == 1, f"need one visible menu entry {labels}")
+        row = found[0]
+        self.act(click=[round((row["x"]+row["r"])/4), round((row["y"]+row["b"])/4)])
+        time.sleep(.45)
+
+    def ship_walk(self, name):
+        if not self.action_route(name):
+            for _ in range(20):
+                shot = self.capture("walk")
+                if includes(self.text(shot), name):
+                    break
+                self.act(keys=("W",), seconds=.38)
+        require(includes(self.text(self.capture("arrival")), name), f"missing {name} interaction prompt")
+
+    def armory_piece(self, key, piece):
+        label = KITS[key]
+        if not self.action_route(key+"_"+piece):
+            self.click_text(piece, piece+"s")
+            for i in range(120):
+                path = self.capture("browse")
+                if includes(self.text(path), label):
+                    self.key("SPACE", .6)
+                    break
+                self.key("DOWN" if i % 4 == 3 else "RIGHT" if i//4 % 2 == 0 else "LEFT")
+            else:
+                raise Blocked(f"could not find {label} {piece}")
+        text = self.text(self.capture("equipped_"+piece))
+        require(equipped_piece(text, label), f"unconfirmed {label} {piece}")
+        self.key("ESC", .5)
+        return text
+
+    def equipped_view(self, name):
+        current = self.ctrl.call("inspect")
+        require(current.get("state") == 3 and current.get("avatar"), "lost the on-ship avatar")
+        kit = current.get("loadout") or current
+        if all(type(kit.get(k)) is int and kit[k] > 0 for k in ("armor", "helmet")):
+            self.report.setdefault("worn", {})[name] = {k: kit[k] for k in ("armor", "helmet")}
+        self.burst(1.5, name)
+
+    def armory(self):
+        self.ship_walk("armory")
+        self.key("E", .8)
+        # Biker Scout goes last so no subsequent preview can change the far shot.
+        for key in [k for k in KITS if k != "biker_scout"] + ["biker_scout"]:
+            body = self.armory_piece(key, "armor")
+            head = self.armory_piece(key, "helmet")
+            self.report["kits"][key] = {"body": body, "head": head}
+            self.action_route("light_"+key, [{"click": [697, 402]}, {"mouse": "right", "dx": 185, "seconds": .42}])
+            for turn in (0, -90, -100, 175):
+                if turn:
+                    self.act(mouse="right", dx=turn, seconds=.3)
+                time.sleep(.45)
+                self.capture(key)
+            if key == "biker_scout":
+                self.report["equipped"] = head
+                self.capture("biker_scout_equipped")
+            if key == "tk":
+                self.key("ESC", .8)
+                self.equipped_view("tk_walkway")
+                self.key("E", .8)
+        self.key("ESC", .8)
+        self.equipped_view("biker_scout_walkway")
+        self.ship_walk("galactic war")
+        self.equipped_view("biker_scout_far_lod")
+
+    def ship(self):
+        from hd2h import navigate
+        with self.during("fleet" if self.mode == "empire" else "orbit", period=.5):
+            navigate.to_ship(self.paths, self.manifest, note=lambda *_: self.guard(), settle=5)
+        require(self.ctrl.call("inspect")["state"] == 3, "did not reach ship")
+        self.action_route("bridge", [{"keys": ["W"], "seconds": .7}])
+        self.burst(1, "bridge")
+        for dx in (380, 380, 380, -1500, -380, 740):
+            self.act(dx=dx, seconds=.16)
+            self.capture("bridge")
+        if self.mode == "empire":
+            self.armory()
+        else:
+            self.ship_walk("galactic war")
+        self.action_route("officer", [{"dx": -650, "seconds": .24}])
+        self.burst(1.5, "officer")
+        self.action_route("face_table", [{"dx": 650, "seconds": .24}])
+
+
+    def permits(self):
+        self.ship_walk("ship management")
+        self.key("E", .9)
+        if not self.action_route("permits"):
+            self.click_text("stratagems")
+            self.click_text("robotics workshop")
+        for item in ("scout", "assault"):
+            label = f"AT-ST {item.title()} Walker"
+            if not self.action_route(item+"_permit"):
+                for _ in range(30):
+                    if includes(self.text(self.capture("permit_list")), label):
+                        break
+                    self.key("DOWN")
+                self.click_text(words(label))
+            permit_text(self.text(self.capture(item+"_permit")), label)
+        if not self.action_route("leave_permits"):
+            self.key("ESC", .4)
+            self.key("ESC", .6)
+
+    def picker(self, index, label, pattern):
+        # The first row stays observable in the stock four-ID telemetry.
+        # Select the two EXOs there and independently check the extra four icons.
+        x, y = 63+57*(index % 4), 529+57*(index//4)
+        self.act(click=[x, y])
+        time.sleep(.65)
+        if not self.action_route("pick_"+label):
+            if label not in ("air", "orbital", "strike", "barrage"):
+                self.key("Z", .4)
+            for i in range(72):
+                shot = self.capture("picker")
+                if re.search(pattern, words(self.text(shot))):
+                    break
+                self.key("DOWN" if i % 6 == 5 else "RIGHT" if i//6 % 2 == 0 else "LEFT")
+            else:
+                raise Blocked(f"missing Drop Prep selection {label}")
+        selected = self.capture("pick_"+label)
+        text = self.text(selected)
+        require(re.search(pattern, words(text)), f"wrong Drop Prep tooltip {label}")
+        self.key("SPACE", .5)
+        self.event("pick", index=index, label=label, text=text)
+
+    def prep(self):
+        d = self.driver
+        wait_for(self.check, lambda: (d.probe.loadout() or {}).get("phase") == 0, 25, "Drop Prep")
+        empty = self.capture("drop_empty")
+        if self.mode == "empire":
+            choices = [("scout", r"\bat st scout walker\b"), ("assault", r"\bat st assault walker\b"),
+                       ("las98", r"\blas 98 laser cannon\b"), ("air", r"\btie\b")]
+        else:
+            choices = [("scout", r"\bat te\b"), ("assault", r"\bat te\b"),
+                       ("las98", r"\blas 98 laser cannon\b"), ("air", r"\b(?:laat|arc 170|airstrike|eagle)\b")]
+        choices += [("seaf", r"\b(?:seaf reinforcement|laat|lambda)\b"), ("orbital", r"\bprecision strike\b"),
+                    ("strike", r"\bgatling\b"), ("barrage", r"\b(?:napalm|airburst)\b")]
+        for i, (label, pattern) in enumerate(choices):
+            self.picker(i, label, pattern)
+        self.key("LEFT")
+        self.key("RIGHT")
+        full = self.capture("drop_prep")
+        with Image.open(empty) as before, Image.open(full) as after:
+            self.report["iconChanges"] = visible_slots(before, after)
+        observed = self.ctrl.call("inspect")
+        require(observed.get("state") == 3 and observed.get("life") == 3 and observed.get("avatar"), "not on ship")
+        self.report["slots"] = briefing_slots(observed["stratagems"])
+
+    def board_state(self, *_):
+        self.check()
+        d = self.driver
+        board = d.probe.board()
+        require(board["host"] and board["sel_planet"] == self.opts.planet and board["sel_difficulty"] == 12,
+                "wrong host, planet or D12 selection")
+        matches = [r for r in d.catalogue(self.opts.planet, 12)
+                   if r["mission"] == board["sel_mission"] and r["operation_index"] == board["sel_op"]]
+        require(len(matches) == 1, "mission not unique in D12 catalogue")
+        d.verify_current_fixture(matches[0])
+        require(self.report.get("selection", matches[0]) == matches[0], "fixture changed after loadout")
+        return matches[0]
+
+    def private(self):
+        from hd2h import builds, session, hellforge
+        from hd2h.state import State
+        from ordinary_windows import require_private
+        current = State(self.paths.state).load()
+        require(current and session._session_identity(current) == session._session_identity(self.manifest)
+                and hellforge.copy_games(self.paths) == [self.pid], "session changed or second game")
+        require_private(self.manifest, session.live_reads(self.pid, builds.KNOWN[BUILD]))
+
+    def ready(self):
+        from holistic_qa import ordinary_ready
+        self.private()
+        self.board_state()
+        require(self.driver.view()["drop"] == 1 and self.ctrl.call("inspect")["stratagems"] == self.report["slots"],
+                "landing point or stratagems changed")
+        outcome = ordinary_ready(self.manifest, inputs=self.input, check=self.board_state)
+        self.cursor = outcome[2]
+        return outcome[:2]
+
+    def deploy(self):
+        from hd2h import mission
+        self.check()
+        self.private()
+        d = self.driver
+        require(d.view()["state"] == 3 and not d.view().get("menu"), "need idle ship")
+        d.select(12, planet=self.opts.planet, faction="automaton", mission_pick=self.opts.mission_pick)
+        self.check()
+        self.capture("carousel")
+        d.brief_and_seat()
+        self.report["selection"] = self.board_state()
+        briefing = self.capture("briefing")
+        label = self.text(briefing)
+        difficulty(self.driver.probe.board()["sel_difficulty"], label)
+        self.report.update(difficulty=12, briefing=label)
+        d.drop()
+        self.prep()
+        with self.during("hellpod", period=.38):
+            d.launch(ready=self.ready)
+            d.wait_control()
+        require(self.cursor and self.cursor.read(), "no accepted ordinary mission start")
+        view = d.view()
+        require(mission.in_control(view) and view["mission_type"] is not None, "no control after drop")
+        self.report.update(landedNs=time.perf_counter_ns(), runtime=view["mission_type"])
+        self.report["avatar"] = view["control"]["avatar"]
+        import psutil
+        self.report["renderer"] = renderer(psutil.Process(self.pid))
+        self.capture("landed")
+        self.private()
+        wait_for(self.check, lambda: rows(self.log(CHAOS), "CHAOS_LANDING:"), 45, "Chaos landing")
+        require(rows(self.log(CHAOS), "CHAOS_LANDING:")[-1]["native_faction"] == "0", "not an Automaton drop")
+        # Tilt upward and pan beneath both hulls before returning to a level bore.
+        self.act(dy=-1500, seconds=.3)
+        for _ in range(6):
+            self.capture("sky")
+            self.act(dx=1430, seconds=.27)
+        self.act(dy=1500, seconds=.3)
+        self.capture("surface")
+
+    def nearby(self):
+        self.check()
+        data = self.ctrl.call("nearby")
+        if data == {}:
+            return []
+        require(isinstance(data, list), "no nearby entity readback")
+        return data
+
+    def view(self):
+        self.check()
+        view = self.ctrl.call("tactical")
+        if view.get("ready") and not {"life", "avatar", "stratagems"} <= view.keys():
+            observed = self.ctrl.call("inspect")
+            require(observed["state"] == view["state"] and observed["avatar"] == view.get("avatar", observed["avatar"]),
+                    "tactical and inspected avatars disagree")
+            view = {**observed, **view}
+        if active_view(view):
+            require(view["stratagems"] == self.report["slots"]
+                    and self.driver.view()["mission_type"] == self.report["runtime"], "changed loadout or mission")
+            return view
+        return None
+
+    def aim(self, position):
+        from mission_driver import aim_at
+        self.check()
+        return aim_at(self.ctrl, self.input, position)
+
+    def approach(self, row, radius):
+        from mission_driver import face_waypoint
+        for _ in range(26):
+            state = self.view()
+            if not state:
+                return False
+            if math.dist(state["position"][:2], row["position"][:2]) < radius:
+                return True
+            x, y = row["position"][:2]
+            if face_waypoint(self.ctrl, self.input, x, y):
+                self.act(keys=("W",), seconds=.38)
+        return False
+
+    def trigger(self, label, button, seconds, *, evidence=True):
+        """Sample while the actual foreground mouse button is physically held."""
+        from concurrent.futures import ThreadPoolExecutor
+        mark = {"weapon": label}
+        fired = threading.Event()
+        send = self.input._send
+
+        def observe(value):
+            flags = value.payload.mouse.flags if value.kind == 0 else 0
+            press, release = (2, 4) if button == "left" else (8, 16)
+            if flags & release:
+                mark["upNs"] = time.perf_counter_ns()
+            send(value)
+            if flags & press:
+                mark["downNs"] = time.perf_counter_ns()
+                fired.set()
+
+        self.input._send = observe
+        try:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                task = pool.submit(self.input.perform, mouse=button, seconds=seconds)
+                if not fired.wait(3):
+                    task.result()
+                    raise Blocked(f"no {button} trigger")
+                if evidence:
+                    while not task.done():
+                        self.capture("laser" if label == "las98" else label)
+                        time.sleep(.08)
+                task.result()
+        finally:
+            self.input._send = send
+        require(mark["upNs"]-mark["downNs"] >= (seconds-.08)*1e9, "interrupted trigger")
+        if evidence:
+            key = "laser" if label == "las98" else label
+            frames = self.report["frames"].get(key, [])
+            accepted = [r for r in frames if mark["downNs"] <= r["startNs"] < r["endNs"] <= mark["upNs"]]
+            require(accepted, f"no in-trigger frame for {label}")
+            self.report["frames"][key] = accepted
+        if label in {"las98", "missile"}:
+            self.report["weapons"].append(mark)
+        self.event("trigger", **mark)
+        return mark
+
+
+    def throw(self, label):
+        self.check()
+        before = {r["entity"] for r in self.nearby()}
+        code = self.route.get("dials", {}).get(label, DIALS[label])
+        require(re.fullmatch("[WASD]{3,12}", code), "invalid directional code")
+        self.dial.stratagem(code, throw=False)
+        time.sleep(.32)
+        self.input.point(640, 360)
+        self.input.perform(mouse="left", seconds=.45)
+        self.report["callins"].append({"label": label, "code": code, "ns": time.perf_counter_ns()})
+        self.event("call", label=label, code=code)
+        return before
+
+    def deliver(self, kind):
+        expected = "EXO-45" if kind == "scout" else "EXO-49"
+        self.act(dy=110)
+        prior = self.throw(kind)
+        self.act(dy=-500)
+        end = time.monotonic()+55
+        while time.monotonic() < end:
+            if self.mode == "empire" and kind == "scout":
+                self.capture("lambda_cruise", "lambda_landing")
+            else:
+                self.capture("delivery")
+            candidates = [r for r in self.nearby() if r["entity"] not in prior
+                          and EXOS.get(r["resource"]) == expected and 0 < r["distance"] <= 80]
+            require(len(candidates) <= 1, f"ambiguous {expected} delivery")
+            if candidates:
+                chassis = candidates[0]
+                self.aim(chassis["position"])
+                if self.mode == "empire" and kind == "scout":
+                    self.burst(4, "lambda_landing")
+                self.event("delivered", entity=chassis["entity"], resource=chassis["resource"])
+                return chassis
+            time.sleep(.18)
+        raise Blocked(f"{expected} delivery not observed")
+
+    def get_laser(self):
+        self.act(dy=130)
+        old = self.throw("las98")
+        end = time.monotonic()+35
+        while time.monotonic() < end:
+            rows_now = [r for r in self.nearby() if r["entity"] not in old and r["distance"] < 35]
+            for item in sorted(rows_now, key=lambda x: x["distance"])[:3]:
+                if not self.approach(item, 2.8) or not self.aim(item["position"]):
+                    continue
+                if includes(self.text(self.capture("pickup")), "LAS-98"):
+                    self.key("E", .8)
+                    self.key("3", .8)
+                    self.capture("laser_equipped")
+                    return
+            time.sleep(.25)
+        raise Blocked("LAS-98 pickup never confirmed")
+
+    def target(self):
+        view = self.view()
+        if view:
+            for target in live_targets(view)[:3]:
+                x, y, z = target["position"]
+                if self.aim([x, y, z+.9]):
+                    return target
+        return None
+
+    def board(self, vehicle):
+        ref, exo = vehicle["entity"], vehicle["resource"]
+        self.check()
+        found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), None)
+        require(found and self.approach(found, 3.5), "cannot reach walker")
+        # Walk to the physical hatch, never infer boarding from proximity.
+        self.aim([*found["position"][:2], found["position"][2]+1.6])
+        self.capture("before_board")
+        start = self.log(CAMERA)
+        self.key("E", .8)
+        self.event("interact", entity=ref, exo=EXOS[exo])
+        if self.mode == "clones":
+            marker = "ECP_CAMERA AT-TE convergence"
+        else:
+            marker = "to=walker_atst_scaled bypass_reason=active"
+        wait_for(self.check, lambda: marker in fresh_text(start, self.log(CAMERA)), 14, "mounted camera profile")
+        self.capture("mounted")
+        return start
+
+    def fire_walker(self, vehicle):
+        start = self.board(vehicle)
+        wait_for(self.check, self.target, 45, "mounted target", .35)
+        if self.mode == "clones":
+            exo = vehicle["resource"]
+            label = "atte_" + EXOS[exo][-2:]
+            # Discard everything before the aim was acquired. Demand another
+            # update on the same linked gun pair immediately after release.
+            previous = self.log(CAMERA)
+            marker = "ECP_CAMERA AT-TE convergence"
+            wait_for(self.check, lambda: marker in fresh_text(previous, self.log(CAMERA)), 2.6, "pre-shot convergence")
+            before = self.log(CAMERA)
+            mark = self.trigger(label, "left", 1.5)
+            post = self.log(CAMERA)
+            wait_for(self.check, lambda: marker in fresh_text(post, self.log(CAMERA)), 2.6, "post-shot convergence")
+            proof = mounted(fresh_text(start, before), fresh_text(before, self.log(CAMERA)), self.log(HUD), exo, True)
+            proof.update(entity=vehicle["entity"], **mark)
+            self.report["mounts"].append(proof)
+        else:
+            self.trigger("chin", "right", 2.1)
+            time.sleep(1.3)
+            wait_for(self.check, self.target, 25, "missile target")
+            self.trigger("missile", "left", 1.)
+            text = fresh_text(start, self.log(CAMERA))
+            changes = rows(text, "ECP_CAMERA profile_change")
+            require(changes and changes[-1]["to"] == "walker_atst_scaled" and "ECP_WATCHDOG" not in text,
+                    "lost mounted AT-ST before shot")
+        end = self.log(CAMERA)
+        self.key("E", 1)
+        wait_for(self.check, lambda: re.search(r"profile_change from=walker(?:_atst_scaled)? to=(?!walker)",
+                                                fresh_text(end, self.log(CAMERA))), 14, "dismount")
+
+    def empire_walkers(self):
+        scout = self.deliver("scout")
+        self.fire_walker(scout)
+        assault = self.deliver("assault")
+        both = {scout["entity"], assault["entity"]}
+        require(len(both) == 2, "second call reused the first walker")
+        active = [r for r in self.nearby() if r["entity"] in both and r["resource"] in EXOS]
+        require(len(active) == 2 and len({r["resource"] for r in active}) == 2, "second active AT-ST absent")
+        self.report["dual"] = sorted(both)
+        # The writer samples its registry every 30 s. Sample both intact before
+        # deliberate wreck damage so later corpse entries cannot prove this gate.
+        before = self.log(WRITER)
+        midpoint = np.mean([r["position"] for r in active], axis=0).tolist()
+        self.aim(midpoint)
+        self.act(keys=("S",), seconds=1.7)
+        self.aim(midpoint)
+        self.burst(2, "dual")
+        self.get_laser()
+        wait_for(self.check, self.target, 40, "LAS-98 target")
+        time.sleep(1.1)
+        self.trigger("las98", "left", 3.2)
+        wait_for(self.check, lambda: any(int(r["walkers"]) >= 2 for r in
+                 rows(fresh_text(before, self.log(WRITER)), "ATST_WRITER health")), 35, "dual AT-ST registry")
+        target = next((r for r in self.nearby() if r["entity"] == scout["entity"]), None)
+        require(target and self.aim(target["position"]), "missing AT-ST wreck target")
+        self.throw("orbital")
+        self.act(keys=("S", "SHIFT"), seconds=1.8)
+        with self.during("atst_wreck"):
+            for _ in range(9):
+                if self.aim([*target["position"][:2], target["position"][2]+2.]):
+                    self.act(mouse="left", seconds=1.)
+                time.sleep(.6)
+        self.burst(1, "atst_wreck")
+
+    def shuttle(self):
+        """Attack only verified Heavy SEAF aircraft. Never target evacuation or cargo craft."""
+        previous = self.log(SEAF)
+        self.throw("seaf")
+        deadline = time.monotonic()+62
+        labels = ("laat",) if self.mode == "clones" else ("dive", "impact")
+        seen = set()
+        while time.monotonic() < deadline:
+            view = self.view()
+            if not view:
+                time.sleep(.3)
+                continue
+            shuttles = [r for r in self.nearby() if r["resource"] in SHUTTLES
+                        and r["position"][2] > view["position"][2]+14]
+            for craft in shuttles[:1]:
+                seen.add(craft["entity"])
+                if not self.aim(craft["position"]):
+                    continue
+                with self.during(*labels, period=.06):
+                    if self.mode == "empire":
+                        self.act(mouse="left", seconds=1.3)
+                    else:
+                        time.sleep(.65)
+            text = fresh_text(previous, self.log(SEAF))
+            key = "SEAF_LAAT_SHOTDOWN:" if self.mode == "empire" else "SEAF_LAAT_CAS:"
+            events = [e for e in rows(text, key) if int(e.get("shuttle", 0)) in seen]
+            if events and self.report["frames"].get(labels[0]):
+                self.report["shuttle"] = events[-1]
+                self.act(dy=280)
+                self.burst(2., *labels)
+                return
+            time.sleep(.14)
+        raise Blocked("no matching airborne CAS / shootdown receipt")
+
+    def waves(self, state, tracked):
+        # Correlate visual coverage with live local dispatches, never old sessions.
+        dispatch = [r for r in rows(self.log(CHAOS), "CHAOS_WAVE_DISPATCH:")
+                    if r.get("mode") == "transport" and int(r["count"]) > 0]
+        if len(dispatch) > tracked["count"]:
+            tracked.update(count=len(dispatch), until=time.monotonic()+35)
+        if time.monotonic() > tracked["until"]:
+            return
+        carriers = [r for r in self.nearby() if r["resource"] in {"db90077e76faa025", "d84ffc32a6e640a8"}
+                    and r["position"][2] > state["position"][2]+3 and r["entity"] not in tracked["seen"]]
+        if carriers:
+            ship = carriers[0]
+            if self.aim(ship["position"]):
+                self.event("transport", entity=ship["entity"], dispatch=tracked["count"])
+                self.tracking = {"ship": ship["entity"], "dispatch": tracked["count"]}
+                with self.during("wave_1", "wave_2", "berserker", period=.18):
+                    for _ in range(10):
+                        current = next((r for r in self.nearby() if r["entity"] == ship["entity"]), None)
+                        if current:
+                            x, y, z = current["position"]
+                            self.aim([x, y, z-3])
+                        time.sleep(.45)
+                self.tracking = None
+                tracked["seen"].add(ship["entity"])
+
+    def tank(self, target):
+        identity = target["entity"]
+        if not self.aim(target["position"]):
+            return False
+        self.tracking = {"strike": time.perf_counter_ns(), "entity": identity}
+        try:
+            self.event("aat_target", **self.tracking, resource=target.get("resource"))
+            self.capture("aat_live")
+            self.throw("orbital")
+            with self.during("aat", period=.27):
+                for _ in range(16):
+                    current = self.view()
+                    if not current:
+                        return False
+                    targets = identified_targets(live_targets(current), self.nearby)
+                    found = next((t for t in targets if t["entity"] == identity), None)
+                    if not found:
+                        # Loss of tracking only nominates candidates. A paired
+                        # visual review must show the same wreck and turret.
+                        self.aim(target["position"])
+                        time.sleep(3)
+                        return True
+                    target = found
+                    if self.aim(found["position"]):
+                        self.act(mouse="left", seconds=.8)
+                    time.sleep(.4)
+            return False
+        finally:
+            self.tracking = None
+
+    def fight(self):
+        """Accumulate active time, excluding loads, death, idle, review, OCR and call-ins."""
+        intervals = self.report["combat"]
+        end, seconds, counter = time.monotonic()+1800, 0., 0
+        tracked = {"count": 0, "until": 0, "seen": set()}
+        stim = last_sample = last_tank = 0.
+        tank_seen = False
+        while time.monotonic() < end:
+            state = self.view()
+            if not state:
+                time.sleep(.35)
+                continue
+            if time.monotonic()-last_sample > 15:
+                self.private()
+                self.capture("combat")
+                self.event("combat", active=seconds, targets=len(state.get("targets") or []))
+                last_sample = time.monotonic()
+            if state["health"]["current"] < .65*state["health"]["maximum"] and time.monotonic()-stim > 7:
+                self.key("V")
+                stim = time.monotonic()
+            self.waves(state, tracked)
+            state = self.view()
+            if not state:
+                continue
+            targets = list(identified_targets(live_targets(state), self.nearby))
+            if not targets:
+                self.act(keys=("W", "SHIFT"), seconds=1., dx=190)
+                continue
+            heavy = next((r for r in targets if r["health"]["maximum"] >= 1200), None)
+            if heavy and time.monotonic()-last_tank > 95:
+                tank_seen = self.tank(heavy) or tank_seen
+                last_tank = time.monotonic()
+                continue
+            target = targets[0]
+            x, y, z = target["position"]
+            if not self.aim([x, y, z+.85]):
+                continue
+            counter += 1
+            if counter % 4:
+                start, finish = self.act(mouse="left", seconds=1.25, keys=("A" if counter % 2 else "D",))
+                action = "fight"
+            else:
+                self.act(keys=("R",), seconds=.12)
+                start, finish = self.act(keys=("W" if target["distance"] > 20 else "S",), seconds=1.)
+                action = "strafe"
+            after = self.view()
+            if after and after["avatar"] == state["avatar"]:
+                intervals.append(dict(startNs=start, endNs=finish, alive=True, action=action,
+                                      target=target["entity"], targetHp=target["health"]["current"],
+                                      avatar=after["avatar"], distance=target["distance"]))
+                seconds += (finish-start)/1e9
+            if seconds >= self.opts.combat_seconds and tank_seen and len(tracked["seen"]) >= 2:
+                break
+        self.report["activeSeconds"] = combat_seconds(intervals)
+        require(seconds >= self.opts.combat_seconds and tank_seen and len(tracked["seen"]) >= 2,
+                "combat budget exhausted before active time, AAT or two dropships")
+        self.report["transportIds"] = sorted(tracked["seen"])
+        self.report["finishedNs"] = time.perf_counter_ns()
+
+    def run(self):
+        from hd2h import mission
+        self.ship()
+        if self.mode == "empire":
+            self.permits()
+        _, _, reader, self.driver = mission._context(self.paths, self.manifest, lambda *_: self.guard())
+        try:
+            self.deploy()
+            if self.mode == "empire":
+                self.empire_walkers()
+            else:
+                for variant in ("scout", "assault"):
+                    self.fire_walker(self.deliver(variant))
+            self.shuttle()
+            self.fight()
+            self.check()
+            self.cursor = None
+            self.driver.leave()
+            wait_for(self.check, lambda: self.driver.view().get("state") == 3 and not self.driver.view().get("menu"),
+                     120, "ship after D12")
+            self.capture("returned_to_ship")
+        finally:
+            reader.close()
+            save(self.dir / "actions.json", self.report)
+
+
+def native_observations(logs, report):
+    clean_trace(logs)
+    require("installed camera & telemetry pipeline" in logs[HUD] and "ready v0.1.15" in logs[CAMERA],
+            "wrong camera or HUD installation")
+    require("green bolt unavailable" not in logs[SEAF] and "projectile registration refused" not in logs[SEAF],
+            "CAS green projectile unavailable")
+    shuttle = report["shuttle"]
+    if report["mode"] == "clones":
+        require(not logs.get(WRITER), "AT-ST writer running in Clones")
+        require(shuttle in rows(logs[SEAF], "SEAF_LAAT_CAS:") and int(shuttle["target"]) > 0,
+                "missing directed LAAT fire")
+        require({r["exo"] for r in report["mounts"]} == {"EXO-45", "EXO-49"}, "missing mounted Clones EXO proof")
+        return
+    health = rows(logs[WRITER], "ATST_WRITER health")
+    require(health and all(max(int(r[k]) for r in health) > 0
+                           for k in ("pilot_lifts", "weapon_lifts", "converged", "wrecks", "grounded_feet"))
+            and max(int(r["walkers"]) for r in health) >= 2, "incomplete AT-ST dual / convergence / wreck counters")
+    require(rows(logs[CAMERA], "ECP_LAMBDA wing pair active"), "Lambda wing controller absent")
+    require(shuttle in rows(logs[SEAF], "SEAF_LAAT_SHOTDOWN:")
+            and shuttle["phase"] in ("takeoff", "approach") and float(shuttle["descent"].removesuffix("s")) > 0
+            and any(r["entity"] == shuttle["shuttle"] and r["source"] == "heavy_seaf"
+                    for r in rows(logs[CAMERA], "ECP_LAMBDA crash dive")), "missing corroborated shuttle crash")
+
+
+def trace_check(folder, run, result, logs):
+    """Run the repo's independent summary reconciliation on decoded, session-local traces."""
+    import runpy
+    inspect = runpy.run_path(str(TOOLS / "qa-d12-session.py"))["inspect"]
+    source = folder / run.name
+    source.mkdir()
+    for mid in (CHAOS, CLEAN, "local.faster-corpse-cleanup"):
+        (source / f"mod-{mid}.log").write_text(logs[mid], encoding="utf-8", newline="\n")
+    # The full result includes private pack information. Preserve only fields
+    # consumed by the independent D12 smoke check.
+    keys = ("runId", "exitCode", "gameExitCode", "copyExeUnchanged", "copyDllUnchanged",
+            "installedExeUnchanged", "installedDllUnchanged")
+    save(source / "result.json", {k: result[k] for k in keys})
+    evidence = inspect(source)
+    save(folder / "qa-d12-session.json", evidence)
+    require(not evidence["errors"], f"D12 trace check failed {evidence['errors']}")
+    return evidence
+
+
+def confirm_exit(directory, report, versions, activation, process_code, berserker):
+    import session_report
+    run = HF / "logs/sessions" / report["runId"]
+    result = read(run / "result.json")
+    require(process_code == 0 and not any(run.rglob("*.dmp")), "game failed or crash dump present")
+    validate_result(result, run.name, report["pid"], report["mode"], versions, activation)
+    logs, folder = {}, directory / "logs"
+    folder.mkdir()
+    names = [CLEAN, CAMERA, HUD, CHAOS, SEAF, "local.faster-corpse-cleanup"]
+    if report["mode"] == "empire" or (run / f"mod-{WRITER}.log").exists():
+        names.append(WRITER)
+    for mid in names:
+        path = run / f"mod-{mid}.log"
+        logs[mid] = decode_log(path.read_bytes())
+        shutil.copyfile(path, folder / path.name)
+    for path in (run / "modloader.log", run / "game/modloader.log"):
+        if path.exists():
+            logs[str(path)] = decode_log(path.read_bytes())
+    require(len(logs) > len(names), "missing native modloader log")
+    guards = [run / "clean-exit.log", *(HF / "userdata").rglob("clean-exit.log")]
+    matching = []
+    for index, path in enumerate(guards):
+        if not path.exists():
+            continue
+        guard_copy = folder / f"clean-exit-{index}.log"
+        for file in (path, path.with_suffix(".journal")):
+            if file.exists() and file.stat().st_size:
+                # The repo's shutdown reader expects UTF-8. Keep only lines for
+                # this game's PID, then let it validate the exact time range.
+                text = decode_log(file.read_bytes())
+                lines = [line for line in text.splitlines(keepends=True) if f" pid={report['pid']} " in line]
+                guard_copy.with_suffix(file.suffix).write_text("".join(lines), encoding="utf-8", newline="")
+        verdict = session_report.shutdown(run, guard_copy, process_code)
+        if verdict["clean"]:
+            matching.append(path)
+        require(not (verdict["guardAssistedQuit"] or verdict["fault"] or verdict["runnerIntervention"]),
+                f"unclean shutdown {verdict['reason']}")
+    require(matching, "no PID- and time-matched unassisted quit")
+    report["exit"] = {"game": process_code, "runner": int(str(result["exitCode"]), 0), "dumps": 0,
+                      "shutdown": "unassisted-quit", "started": result["startedUtc"], "ended": result["completedUtc"]}
+    native_observations(logs, report)
+    report["smoke"] = trace_check(folder, run, result, logs)
+    report["dropships"] = dropships(logs[CHAOS], report["difficulty"], berserker)
+    require(len(set(report["transportIds"]) & set(report["dropships"]["carriers"])) >= 2,
+            "visually tracked ships not found in journal")
+    bind_waves(report)
+    report["logHashes"] = {p.name: sha(p) for p in folder.iterdir() if p.is_file()}
+
+
+def bind_waves(report):
+    """Only offer real tracked carriers for the matching review questions."""
+    drops, frames = report["dropships"], report["frames"]
+    berserker_ships = {r["ship"] for r in drops["associations"]}
+    for label in ("wave_1", "wave_2", "berserker"):
+        ships = berserker_ships if label == "berserker" else set(drops["carriers"])
+        frames[label] = [f for f in frames[label] if f["ship"] in ships]
+        require(frames[label], f"no journal-matched {label} footage")
+
+
+def owned(manifest, existing, started):
+    require(manifest and manifest.get("hellforge_run") and manifest.get("pid"), "no owned manifest")
+    session = Path(manifest["hellforge_run"]).resolve(strict=True)
+    require(session.parent == HF / "logs/sessions" and session.name not in existing
+            and re.fullmatch("[a-f0-9]{32}", session.name) and session.stat().st_ctime >= started - 1,
+            "pre-existing or unowned game session")
+    return session
+
+
+def renderer(proc):
+    """Record the render runtime in the owned, controllable game process."""
+    require(Path(proc.exe()).resolve() == GAME, "foreign renderer process")
+    require(not any(arg.lower().lstrip("-/") in {"vulkan", "dx11", "d3d11", "use-d3d11", "use-dx11"}
+                    for arg in proc.cmdline()), "alternate renderer selected")
+    modules = {Path(m.path).name.lower() for m in proc.memory_maps()}
+    runtime = {"dxgi.dll", "d3d12.dll", "d3d12core.dll"}
+    require(runtime <= modules, "D3D12 runtime not loaded during mission")
+    return sorted(runtime)
+
+
+def dump_inventory():
+    return {str(p.relative_to(HF)): (p.stat().st_mtime_ns, p.stat().st_size)
+            for root in (GAME.parent, HF / "userdata") for p in root.rglob("*.dmp")}
+
+
+def process_handle(pid):
+    import win32api
+    import win32con
+    return win32api.OpenProcess(win32con.SYNCHRONIZE | win32con.PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+
+
+def exit_code(handle, timeout):
+    import win32event
+    import win32process
+    require(win32event.WaitForSingleObject(handle, timeout*1000) == win32event.WAIT_OBJECT_0,
+            "process did not stop")
+    return win32process.GetExitCodeProcess(handle)
+
+
+def close_game(paths, manifest, handle):
+    import win32con
+    import win32gui
+    import win32process
+    from hd2h import capture, session
+    from hd2h.state import State
+    current = State(paths.state).load()
+    require(current and session._session_identity(current) == session._session_identity(manifest),
+            "will not stop another session")
+    try:
+        window = capture.game_window(manifest["pid"])
+        hwnd = window[0] if isinstance(window, tuple) else window
+        if hwnd and handle and win32process.GetWindowThreadProcessId(hwnd)[1] == manifest["pid"]:
+            win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
+            return exit_code(handle, 50)
+    finally:
+        session.stop(paths, note=lambda *_: None, expected_manifest=manifest)
+    raise Blocked("no verified owned window to close")
+
+
+def live_game(guard, ui, directory, mode, versions, options):
+    import psutil
+    from hd2h import hellforge, session
+    from hd2h.paths import Paths
+    from hd2h.state import State
+    from ordinary_actions import check_manifest
+    paths = Paths.for_hellforge(HF, directory / "harness", PROFILE)
+    require(not State(paths.state).load() and switches_off(psutil) and paths.exe.resolve(strict=True) == GAME,
+            "another instance or wrong lab copy")
+    status = cli("mods")
+    mod_state(status, mode, versions, voice=mode == "empire")
+    activation = [m["id"] for m in status["mods"] if m["enabled"]]
+    require(read(HF / "launcher-settings.json")["selectedProfile"] == PROFILE, "wrong isolated QA profile")
+    root = HF / "logs/sessions"
+    existing = {p.name for p in root.iterdir()}
+    prior_dumps = dump_inventory()
+    started = time.time()
+    manifest = handle = game = None
+    try:
+        guard()
+        manifest = session.start(paths, preset="private", condition="mods", agent=True, privacy="invite",
+                                 take_over=False, hello_timeout=75, note=lambda *_: guard())
+        run = owned(manifest, existing, started)
+        check_manifest(manifest)
+        pid = manifest["pid"]
+        handle = process_handle(pid)
+        proc = psutil.Process(pid)
+        require(hellforge.copy_games(paths) == [pid] and Path(proc.exe()).resolve() == GAME
+                and proc.create_time() >= started-1, "foreign or multiple game processes")
+        with record(pid, manifest["created"], directory) as recorder:
+            game = Game(manifest, paths, directory, mode, guard, ui, recorder, options)
+            game.run()
+    finally:
+        try:
+            if manifest is None:
+                manifest = State(paths.state).load()
+            if manifest:
+                owned(manifest, existing, started)
+                code = close_game(paths, manifest, handle)
+        finally:
+            if handle:
+                handle.Close()
+    wait_for(guard, lambda: (run / "result.json").is_file() and switches_off(psutil), 100, "session teardown")
+    require(dump_inventory() == prior_dumps, "new or changed crash dump in the isolated installation")
+    game.report["d3d12"] = bool(game.report["renderer"])
+    enabled_versions = {mid: version for mid, version in versions.items() if enabled(mid, mode)}
+    confirm_exit(directory, game.report, enabled_versions, activation, code, options.berserker)
+    game.report["eventsSha256"] = sha(directory / "events.jsonl")
+    game.report["actionsSha256"] = sha(directory / "actions.json")
+    make_review(directory, game.report)
+    game.report["audio"] = {path.name: sha(path) for path in (directory/"system-audio.wav", directory/"system-audio.json")}
+    return game.report
+
+
+def live_environment(directory):
+    from qa_locations import canonical_directory
+    sys.path[:] = list(dict.fromkeys([str(LAB), str(STAGING), str(HD2H), *sys.path]))
+    for path in (STAGING, HF, HD2H, directory):
+        canonical_directory(str(path))
+    os.environ.update(HD2H_HELLFORGE_ROOT=str(HF), HD2H_HELLFORGE_PROFILE=PROFILE,
+                      HD2H_HOME=str(directory / "harness"), CLONEDIVERS_QA_AREA=str(directory),
+                      CLONEDIVERS_QA_REPO_ROOT=str(TOOLS.parent), CLONEDIVERS_QA_HARNESS_ROOT=str(HD2H),
+                      HD2H_CONTROLS_DLL=str(HD2H / "native/lab-controls/harness_controls.dll"))
+
+
+def work(args):
+    import psutil
+    from idle_desktop import IdleGuard, idle_seconds
+    controller = psutil.Process(args.owner)
+    require(Path(controller.exe()) == Path(sys.executable), "wrong detached controller")
+    ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    # The command itself may have been typed at the keyboard. Wait only before
+    # arming. Physical input after this boundary always aborts the attempt.
+    def quiet_desktop():
+        require(controller.is_running(), "controller ended before arming")
+        require_desktop()
+        require(switches_off(psutil), "game or launcher already running")
+    wait_for(quiet_desktop, lambda: idle_seconds() >= 120, 300, "120 seconds of desktop idle", 1.)
+    with exclusive(), IdleGuard(120) as idle, Automation() as ui:
+        def guard():
+            require(controller.is_running(), "controller ended")
+            return idle()
+        guard.receipts = idle.receipts
+        phases = PHASES[:3] if args.phase == "all" else (args.phase,)
+        for phase in phases:
+            require_desktop()
+            guard()
+            directory = args.out / phase
+            directory.mkdir()
+            live_environment(directory)
+            import qa_baseline_and_gate as gate
+            mode = phase.split("-")[0] if phase != "desktop-gui" else "regular"
+            with transaction(gate, directory, guard) as tx:
+                versions = stage(gate, tx, guard, args, mode, directory)
+                guard()
+                require(switches_off(psutil), "second guarded process before launch")
+                if phase == "desktop-gui":
+                    result = gui_phase(guard, ui, directory, versions)
+                else:
+                    result = live_game(guard, ui, directory, mode, versions, args)
+                guard()
+            result.update(phase=phase, txId=tx, finishedUtc=now(), restore=sha(directory / "restore.json"),
+                          prelaunch=sha(directory / "prelaunch.json"))
+            save(directory / "capture.json", result)
+
+
+def capture_receipt(directory):
+    report = read(directory / "capture.json")
+    restore = read(directory / "restore.json")
+    require(report["phase"] == directory.name and report["txId"] == restore["txId"]
+            and report["restore"] == sha(directory / "restore.json") and restore["restored"] is True
+            and restore["after"] == {"matches": 1427, "files": 1427, "fullModsHash": True}
+            and restore["verifyAfter"] == {"matches": 135, "files": 135, "build": BUILD}
+            and report["prelaunch"] == sha(directory / "prelaunch.json"), "unverified restoration")
+    if directory.name == "desktop-gui":
+        require(report["exit"] == 0 and [s["mode"] for s in report["screens"]] ==
+                ["regular", "empire", "regular", "clones"], "missing launcher switch")
+        for shot in [*report["screens"], report["screens"][1]["customize"]]:
+            require(sha(directory / shot["png"]) == shot["sha256"], "changed GUI capture")
+    else:
+        require(report["mode"]+"-d12" == directory.name and report["difficulty"] == 12 and report["d3d12"] is True
+                and set(report["renderer"]) == {"dxgi.dll", "d3d12.dll", "d3d12core.dll"}
+                and report["exit"]["shutdown"] == "unassisted-quit" and report["exit"]["dumps"] == 0
+                and report["exit"]["game"] == report["exit"]["runner"] == 0, "incomplete game run")
+        for name in ("system-audio.wav", "system-audio.json"):
+            require(sha(directory / name) == report["audio"][name], f"changed recording {name}")
+        for name, digest in report["logHashes"].items():
+            require(Path(name).name == name and sha(directory / "logs" / name) == digest, "changed session log")
+        require(sha(directory / "events.jsonl") == report["eventsSha256"]
+                and sha(directory / "actions.json") == report["actionsSha256"], "changed event or input log")
+    return report
+
+
+def whisper_audit(root):
+    # A recheck invalidates the previous verdict immediately, even if receipt
+    # decoding or model initialization subsequently throws.
+    for phase in ("all", "empire-d12", "clones-d12"):
+        prior = root / f"qualified-{phase}.json"
+        if prior.exists():
+            save(prior, {"qualified": False, "reason": "audio recheck", "at": now()})
+    save(root / "whisper-audit.json", {"modes": {}, "errors": ["incomplete"], "started": now()})
+    output, failures = {}, []
+    for mode in MODES:
+        directory = root / (mode+"-d12")
+        try:
+            report = capture_receipt(directory)
+            output[mode] = {"runId": report["runId"], "capture": sha(directory / "capture.json"),
+                            "audit": audit_audio(directory, mode, report), "proof": sha(directory / "whisper.json")}
+        except Exception as exc:
+            failures.append(f"{mode} {exc}")
+    save(root / "whisper-audit.json", {"completed": now(), "modes": output, "errors": failures})
+    require(not failures, " | ".join(failures))
+
+
+def finish_review(root, phase):
+    verdict = root / f"qualified-{phase}.json"
+    save(verdict, {"qualified": False, "phase": phase, "reviewStarted": now()})
+    if phase != "all" and (root / "qualified-all.json").exists():
+        save(root / "qualified-all.json", {"qualified": False, "phase": phase, "reason": "mode recheck"})
+    audit = read(root / "whisper-audit.json")
+    require(not audit["errors"] and set(audit["modes"]) == set(MODES), "need passing Whisper audit of both runs")
+    phases = PHASES[:3] if phase == "all" else (phase,)
+    results, catalogs = {}, set()
+    with Automation() as ui:
+        for key in phases:
+            directory = root / key
+            report = capture_receipt(directory)
+            catalogs.add(read(directory / "prelaunch.json")["sha256"])
+            if key == "desktop-gui":
+                results[key] = {"capture": sha(directory / "capture.json"), "exit": report["exit"]}
+                continue
+            audio = audit["modes"][report["mode"]]
+            require(audio["runId"] == report["runId"] and audio["capture"] == sha(directory / "capture.json")
+                    and audio["proof"] == sha(directory / "whisper.json"), "stale Whisper audit")
+            results[key] = review_visuals(directory, report, ui) | {"audio": audio}
+    require(len(catalogs) == 1, "different gameplay catalogs across runs")
+    save(verdict, {"qualified": True, "phase": phase, "qualifiedUtc": now(),
+                   "catalog": catalogs.pop(), "evidence": results})
+
+
+def arguments(argv):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Use the merged local catalog, hash-verified ZIP directories and flat full D: exports.
+The controller waits up to 5 minutes for 120 idle seconds on an unlocked desktop. For numeric-only birth logs,
+pass --berserker with a validated resource for this build. A --route file adapts the 1280x720
+ship and menus to the candidate, e.g. {"empire":{"armory":[{"keys":["W"],"seconds":0.4}]}}.
+After capture, open each D12 folder's review.html. Select original frames, record the visible
+evidence, draw the requested boxes and save review.json there. Run --phase whisper-audit
+if using independent phases, then --phase all --review. Review and Whisper never launch either app.
+An incomplete run exits nonzero. No result is inferred from the presence of a file.""")
+    p.add_argument("--phase", choices=PHASES, required=True)
+    p.add_argument("--out", type=Path, required=True, help="D: evidence folder under v255-staging/wave3")
+    p.add_argument("--catalog", type=Path, help="Wave 2 gameplay JSON")
+    p.add_argument("--zips", type=Path, action="append", help="repeat for carried/cache ZIPs")
+    for mode in MODES:
+        p.add_argument("--"+mode+"-pack", type=Path)
+    p.add_argument("--voice-dir", type=Path, default=BASE / "project/HellForge/mods" / VOICE_FOLDER)
+    p.add_argument("--planet", type=int, default=114, help="Automaton planet, dark or acid biome required in Empire")
+    p.add_argument("--mission-pick", type=int, default=0)
+    p.add_argument("--combat-seconds", type=int, default=540, help="active only, 480 to 600")
+    p.add_argument("--berserker", type=lambda s: int(s, 16),
+                   help="build-verified cha_berserker resource for numeric-only birth logs")
+    p.add_argument("--route", type=Path, help="optional per-mode bounded ship/menu movements and dial corrections")
+    p.add_argument("--review", action="store_true", help="validate existing reviewed captures without live play")
+    p.add_argument("--owner", type=int, help=argparse.SUPPRESS)
+    args = p.parse_args(argv)
+    if args.review and args.phase not in ("all", "empire-d12", "clones-d12"):
+        p.error("review is for D12 captures or the full run")
+    if args.planet < 0 or args.mission_pick < 0 or not MIN_COMBAT <= args.combat_seconds <= 600:
+        p.error("invalid mission or active duration")
+    if args.berserker is not None and not 0 < args.berserker < 2**64:
+        p.error("invalid cha_berserker resource")
+    if args.phase != "whisper-audit" and not args.review:
+        if not args.catalog or not args.zips:
+            p.error("live setup requires --catalog and --zips")
+        for mode in MODES:
+            if args.phase in ("all", "desktop-gui", mode+"-d12") and not getattr(args, mode+"_pack"):
+                p.error(f"live setup requires --{mode}-pack")
+    return args
+
+
+def main(argv):
+    args = arguments(argv)
+    root = Path(r"D:\v255-staging\wave3")
+    require(os.name == "nt" and args.out.is_absolute() and args.out != root and args.out.is_relative_to(root)
+            and args.out.resolve() == args.out and ".." not in args.out.parts, "unsafe output location")
+    if args.review:
+        finish_review(args.out, args.phase)
+        print(f"PASS reviewed {args.phase}")
+        return 0
+    if args.phase == "whisper-audit":
+        whisper_audit(args.out)
+        print("PASS recorded Empire and Clones audio")
+        return 0
+    if args.owner:
+        work(args)
+        return 0
+    args.out.mkdir(parents=True, exist_ok=True)
+    phases = PHASES[:3] if args.phase == "all" else (args.phase,)
+    require(not any((args.out / name).exists() for name in phases), "use a new output directory for a fresh capture")
+    # Detach the transaction owner itself, before it creates HellForge.Session.
+    # It observes controller death and retains responsibility for its own finally.
+    worker = wmi([sys.executable, "-B", Path(__file__).resolve(), *argv, "--owner", str(os.getpid())], Path.cwd())
+    handle = process_handle(worker.pid)
+    try:
+        code = exit_code(handle, 6*3600)
+    finally:
+        handle.Close()
+    require(code == 0, f"detached worker failed with {code}, see {args.out / (args.phase+'-blocked.txt')}")
+    for name in phases:
+        capture_receipt(args.out / name)
+    if args.phase == "all":
+        whisper_audit(args.out)
+    if args.phase != "desktop-gui":
+        raise Blocked("captured, awaiting frame review and both audio audits before qualification")
+    print("PASS isolated desktop GUI")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Exception as error:
+        import traceback
+        if "--owner" in sys.argv:
+            options = arguments(sys.argv[1:])
+            if options.out.resolve() == options.out and options.out.is_relative_to(Path(r"D:\v255-staging\wave3")):
+                (options.out / (options.phase+"-blocked.txt")).write_text(traceback.format_exc(), encoding="utf-8")
+        print(f"BLOCKED {type(error).__name__} {error}", file=sys.stderr)
+        sys.exit(2)

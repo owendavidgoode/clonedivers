@@ -1,10 +1,14 @@
-# Empire & Clone Camera Pullback (`0.1.14`)
+# Empire & Clone Camera Pullback (`0.1.15`)
 
 Per-player third-person follow-camera framing mod for **Helldivers 2** (Steam build `25480438`, **HellForge Mod SDK 20**).
 
 The camera clears the hull of a Clonedivers AT-TE or an EmpireDivers film-scale AT-ST and offers an optional third-person preset for Compact LEGO kits.
 
-## Walker aim in 0.1.14
+## Walker aim in 0.1.15
+
+When the spawn cache misses a mount, the camera checks the rider's direct parent and the linked pose buffer, then continues a bounded search even beside a parked walker. A high pelvis only selects the legacy scaled profile when the Empire writer is loaded. The 106-node AT-ST keeps its own profile. A linked 198-node AT-TE with a verified local pilot keeps third-person aim down to 0.45 rad. First-person optics still take priority.
+
+The alternate Patriot resource listed by Heavy SEAF requires both an exact rider link and the full 198-node skeleton. For live checks, each successful mount logs the walker handle, node count, weapon count, resource and applied camera frame. Successful convergence refreshes this sample once per second. Match the samples around the shot to the same walker.
 
 The local AT-TE pilot's mounted guns now converge on the final third-person crosshair after blending and wall clearance. One ray starts 6 m past the projected hull center (2.5 m above the root) and uses a 120 m target on a miss. The mod rotates the EXO-45, 49, 51 and 55 weapons around their native muzzle centers, including custom entities based on those weapons. It leaves the pilot and walker bones alone. The first successful update logs `ECP_CAMERA AT-TE convergence`.
 
