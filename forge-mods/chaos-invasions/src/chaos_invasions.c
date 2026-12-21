@@ -4876,7 +4876,14 @@ static int FindDiegeticRingAnchor(uintptr_t gbase, const float (*players)[3], in
     }
     if (g_host_opts.spawn_radius_max_m > 0 && (float)g_host_opts.spawn_radius_max_m > min_r) {
         max_r = (float)g_host_opts.spawn_radius_max_m;
-        if(ChaosLauncherWar() && max_r==365.f)max_r=living==2?208.f:180.f;
+        if (ChaosLauncherWar() && g_host_opts.spawn_radius_max_m == 365) {
+            /* Shorten the approach for D12 squads on the default launcher range.
+             * Keep the ship and breach clearances and the full reservation cost. */
+            if (g_last_mission_live_diff == 12 && living > 1 && g_host_opts.spawn_radius_min_m == 55)
+                max_r = CHAOS_D12_COOP_RING_MAX_M;
+            else
+                max_r = living == 2 ? 208.0f : 180.0f;
+        }
     }
     if (max_r < min_r + 10.0f) max_r = min_r + 10.0f;
     float span = max_r - min_r;
