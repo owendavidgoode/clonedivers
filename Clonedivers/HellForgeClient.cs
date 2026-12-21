@@ -279,8 +279,15 @@ public interface IHellForgeCommands
     Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default);
 }
 
+internal interface IBatchableHellForgeCommands : IHellForgeCommands
+{
+    IDisposable BeginBatch();
+    void InvalidateStatusLease();
+    bool SupportsMultiIdSwitch { get; }
+}
+
 /// <summary>The official CLI manages sessions, mods and settings; no game data, engine or networking writes.</summary>
-public sealed class HellForgeCommands : IHellForgeCommands
+public sealed class HellForgeCommands : IBatchableHellForgeCommands
 {
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> UncertainRoots = new(StringComparer.OrdinalIgnoreCase);
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long MarkerTicks, long ExpiresUtcTicks)> ValidatedRootsCache = new(StringComparer.OrdinalIgnoreCase);
@@ -290,9 +297,10 @@ public sealed class HellForgeCommands : IHellForgeCommands
     long cachedBatchStatusExpiresTicks;
 
     public string Root { get; }
+    public bool SupportsMultiIdSwitch => true;
     public HellForgeCommands(string root) => Root = ValidateRoot(root);
 
-    internal IDisposable BeginBatch()
+    public IDisposable BeginBatch()
     {
         Interlocked.Increment(ref batchDepth);
         return new BatchScope(this);
@@ -309,7 +317,7 @@ public sealed class HellForgeCommands : IHellForgeCommands
         }
     }
 
-    internal void InvalidateStatusLease()
+    public void InvalidateStatusLease()
     {
         cachedBatchStatus = null;
         Interlocked.Exchange(ref cachedBatchStatusExpiresTicks, 0);
@@ -509,7 +517,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         public void Dispose() { }
     }
 
-    internal IDisposable BeginCliBatch() => commands is HellForgeCommands native ? native.BeginBatch() : NoopDisposable.Instance;
+    internal IDisposable BeginCliBatch() => commands is IBatchableHellForgeCommands batchable ? batchable.BeginBatch() : NoopDisposable.Instance;
 
     internal bool IsUltrakillHostTheaterActive()
     {
@@ -1458,14 +1466,21 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             {
                 return false; // Different options or damaged files need the normal verified import.
             }
-            await RequireIdleAsync(ct);
-            var verified = await ModsAsync(ct);
-            if (PackState(before) != PackState(verified))
-                throw new InvalidOperationException("The mod selection changed during verification. Try again.");
-            if (verified.Problems.Length > 0)
-                throw new InvalidDataException("Resolve HellForge's mod notices before changing modes: " + string.Join("; ", verified.Problems));
-            before = verified;
         }
+        var beforeStatus = await RequireIdleAsync(ct);
+        var verified = await ModsAsync(ct);
+        if (PackState(before) != PackState(verified))
+            throw new InvalidOperationException("The mod selection changed during verification. Try again.");
+        if (verified.Problems.Length > 0)
+            throw new InvalidDataException("Resolve HellForge's mod notices before changing modes: " + string.Join("; ", verified.Problems));
+        if (selection != null)
+        {
+            var currentInstalled = verified.Mods.SingleOrDefault(m => m.Id == HellForgePack.PackId(selection.Mode));
+            if (currentInstalled == null || !string.Equals(currentInstalled.Folder, installed!.Folder, RecoveryPathComparison))
+                throw new InvalidOperationException("The mod selection changed during verification. Try again.");
+            installed = currentInstalled;
+        }
+        before = verified;
         if (!before.Mods.Any(m => m.Id == DifficultyId)) throw new InvalidDataException("Finish official HellForge setup to install its bundled difficulty mod.");
         // The regular journal represents a settings-only transaction. Recovery protects every mod
         // and restores switches, order and network settings without adding or removing any files.
@@ -1476,7 +1491,6 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         Directory.CreateDirectory(backup);
         if (File.Exists(settingsPath)) File.Copy(settingsPath, Path.Combine(backup, "hellforge-mods.json"));
         File.WriteAllText(Path.Combine(backup, "mods.json"), JsonSerializer.Serialize(before, HellForgePack.Json));
-        var beforeStatus = await StatusAsync(ct);
         await File.WriteAllTextAsync(Path.Combine(backup, "before.json"), JsonSerializer.Serialize(new { mods = before, status = beforeStatus, files = Array.Empty<PackBackupFile>() }, HellForgePack.Json), ct);
         var intent = await BeginPackIntentAsync(backup, "regular", ct);
         try
@@ -1520,7 +1534,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
     async Task SwitchModsBatchOrSequentialAsync(IReadOnlyList<(string Id, bool Enable)> switches, CancellationToken ct)
     {
         if (switches.Count == 0) return;
-        if (commands is HellForgeCommands && switches.Count > 1 &&
+        if (commands is IBatchableHellForgeCommands { SupportsMultiIdSwitch: true } && switches.Count > 1 &&
             switches.All(s => s.Id.Length > 0 && !s.Id.StartsWith('-') && !s.Id.Contains(',') && !s.Id.Any(char.IsWhiteSpace)))
         {
             var offIds = switches.Where(s => !s.Enable).Select(s => s.Id).Distinct(StringComparer.Ordinal).ToArray();
@@ -1584,7 +1598,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         await SwitchModsBatchOrSequentialAsync(plannedSwitches, ct);
         if (warmOnly)
         {
-            if (commands is HellForgeCommands native) native.InvalidateStatusLease();
+            if (commands is IBatchableHellForgeCommands batchable) batchable.InvalidateStatusLease();
             var liveStatus = await RequireIdleAsync(ct);
             if (liveStatus is not { Multiplayer: true, LocalBackend: true, SteamUdp: true })
                 await commands.RunAsync(["settings", "--multiplayer", "yes", "--local-playfab", "yes", "--steam-udp", "yes"], ct);

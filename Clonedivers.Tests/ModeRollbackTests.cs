@@ -235,6 +235,46 @@ internal static class ModeRollbackTests
         check(difficultyRejected && commands.Mods.Single(m => m.Id == HellForgePack.PackId(clones.Mode)).Enabled && client.InterruptedPackProblem() == null,
             "external difficulty disable during warm switch aborts before applied and restores prior mode");
         check(await client.ActivateInstalledPackAsync(empire), "warm switch recovers cleanly after external difficulty interference");
+        // Pre-journal status interference (disabling DifficultyId + CleanExit during pre-journal status read) aborts before any writes in both Regular and Star Wars modes
+        int cleanExitIdx = commands.Mods.FindIndex(m => m.Id == HellForgePreset.CleanExit);
+        commands.Mods[cleanExitIdx] = commands.Mods[cleanExitIdx] with { Enabled = true };
+        var preJournalWrites = commands.Writes;
+        commands.MutateModsOnSecondStatusOnce = true;
+        bool regularPreJournalAborted = false;
+        try { await client.PrepareRegularAsync(); }
+        catch (InvalidOperationException) { regularPreJournalAborted = true; }
+        check(regularPreJournalAborted && commands.Writes == preJournalWrites && client.InterruptedPackProblem() == null,
+            "Regular mode aborts before journaling/writes when catalog changes during pre-journal status read");
+        foreach (var restoreId in new[] { HellForgeClient.DifficultyId, HellForgePreset.CleanExit })
+        {
+            var rIdx = commands.Mods.FindIndex(m => m.Id == restoreId);
+            commands.Mods[rIdx] = commands.Mods[rIdx] with { Enabled = true };
+        }
+        preJournalWrites = commands.Writes;
+        commands.MutateModsOnSecondStatusOnce = true;
+        bool swPreJournalAborted = false;
+        try { await client.ActivateInstalledPackAsync(clones); }
+        catch (InvalidOperationException) { swPreJournalAborted = true; }
+        check(swPreJournalAborted && commands.Writes == preJournalWrites && client.InterruptedPackProblem() == null,
+            "Star Wars warm switch aborts before journaling/writes when catalog changes during pre-journal status read");
+        commands.Mods[commands.Mods.FindIndex(m => m.Id == HellForgeClient.DifficultyId)] =
+            commands.Mods.Single(m => m.Id == HellForgeClient.DifficultyId) with { Enabled = true };
+        commands.Mods[cleanExitIdx] = commands.Mods[cleanExitIdx] with { Enabled = false };
+
+        // Native-style batching + status-lease invalidation + partial --ids rollback coverage
+        commands.SimulateNativeBatch = true;
+        commands.DisableMultiplayerDuringSwitchOnce = true;
+        check(await client.ActivateInstalledPackAsync(clones) && commands.Multiplayer && commands.LocalBackend && commands.SteamUdp && commands.MultiIdSwitches > 0,
+            "native batch lease invalidation catches mid-switch Multiplayer drop and restores via settings");
+        var beforePartial = commands.Mods.ToArray();
+        commands.FailPartialMultiSwitchOnce = true;
+        bool partialRestored = false;
+        try { await client.ActivateInstalledPackAsync(empire); }
+        catch (IOException e) { partialRestored = e.Message.Contains("restored"); }
+        check(partialRestored && beforePartial.SequenceEqual(commands.Mods) && client.InterruptedPackProblem() == null,
+            "partial --ids switch failure rolls back all partially applied switches cleanly");
+        commands.SimulateNativeBatch = false;
+        check(await client.ActivateInstalledPackAsync(empire), "warm switch to empire succeeds after native batch fault tests");
         var writes = commands.Writes;
         await File.WriteAllTextAsync(Path.Combine(commands.Mods[0].Folder, file.Name), "IMMUTABLE FIXTURE");
         check(!await client.ActivateInstalledPackAsync(clones) && commands.Writes == writes,
@@ -308,16 +348,34 @@ internal static class ModeRollbackTests
         check(timer.ElapsedMilliseconds < 1500, $"Wave 23 recovery 11 cases in {timer.Elapsed.TotalMilliseconds:F2} ms");
     }
 
-    sealed class Commands : IHellForgeCommands
+    sealed class Commands : IBatchableHellForgeCommands
     {
         readonly string root;
         internal readonly List<HellForgeMod> Mods = [];
         internal bool Multiplayer, LocalBackend, SteamUdp;
         internal bool EmitSteamUdp = true, IgnoreRestoreSteamUdp, ThrowUnknownOutcome, DisableDifficultyAfterSwitchesOnce;
+        internal bool SimulateNativeBatch, MutateModsOnSecondStatusOnce, DisableMultiplayerDuringSwitchOnce, FailPartialMultiSwitchOnce;
+        internal int MultiIdSwitches;
+        int batchDepth, statusReadsSinceMutationArm;
+        JsonElement? cachedBatchStatus;
         internal readonly List<string[]> SettingsCalls = [];
         internal int Writes, Imports;
         bool failSettings = true;
         internal CancellationTokenSource? CancelSettings;
+
+        public bool SupportsMultiIdSwitch => SimulateNativeBatch;
+        public IDisposable BeginBatch()
+        {
+            if (!SimulateNativeBatch) return NoopScope.Instance;
+            batchDepth++;
+            return new BatchScope(this);
+        }
+        public void InvalidateStatusLease() => cachedBatchStatus = null;
+        sealed class NoopScope : IDisposable { public static readonly NoopScope Instance = new(); public void Dispose() { } }
+        sealed class BatchScope(Commands owner) : IDisposable
+        {
+            public void Dispose() { if (--owner.batchDepth <= 0) { owner.batchDepth = 0; owner.InvalidateStatusLease(); } }
+        }
 
         internal Commands(string root, string priorMode)
         {
@@ -341,12 +399,30 @@ internal static class ModeRollbackTests
             switch (args[0])
             {
                 case "status":
+                    if (MutateModsOnSecondStatusOnce)
+                    {
+                        statusReadsSinceMutationArm++;
+                        if (statusReadsSinceMutationArm >= 2)
+                        {
+                            MutateModsOnSecondStatusOnce = false;
+                            statusReadsSinceMutationArm = 0;
+                            foreach (var mId in new[] { HellForgeClient.DifficultyId, HellForgePreset.CleanExit })
+                            {
+                                var mIdx = Mods.FindIndex(m => m.Id == mId);
+                                if (mIdx >= 0) Mods[mIdx] = Mods[mIdx] with { Enabled = false };
+                            }
+                        }
+                    }
+                    if (SimulateNativeBatch && batchDepth > 0 && cachedBatchStatus is { } leased)
+                        return Task.FromResult(leased);
                     var settings = new Dictionary<string, bool> { ["multiplayer"] = Multiplayer, ["localPlayFab"] = LocalBackend, ["sandbox"] = true };
                     if (EmitSteamUdp) settings["steamUdp"] = SteamUdp;
                     result = new { install = root, hellforge = HellForgeRelease.Version, engine = HellForgeRelease.Engine,
                         modSdk = HellForgeRelease.Sdk, gameBuild = HellForgePack.SupportedBuild, networkBlock = "wfp",
                         ready = new { gameCopy = true, sessionRunner = true }, session = new { running = false },
                         settings };
+                    if (SimulateNativeBatch && batchDepth > 0)
+                        cachedBatchStatus = JsonSerializer.SerializeToElement(result);
                     break;
                 case "mods":
                     if (DisableDifficultyAfterSwitchesOnce && Mods.Any(m => m.Id == HellForgePack.PackId("empire") && m.Enabled))
@@ -370,12 +446,37 @@ internal static class ModeRollbackTests
                     break;
                 case "mod-remove": Mods.RemoveAll(m => m.Id == args[2]); result = new { ok = true }; break;
                 case "mod-switch":
-                    var index = Mods.FindIndex(m => m.Id == args[2]); Mods[index] = Mods[index] with { Enabled = args[4] == "yes" };
+                    if (DisableMultiplayerDuringSwitchOnce)
+                    {
+                        DisableMultiplayerDuringSwitchOnce = false;
+                        Multiplayer = false;
+                    }
+                    if (args[1] == "--ids")
+                    {
+                        MultiIdSwitches++;
+                        var targetOn = args[4] == "yes";
+                        var ids = args[2].Split(',');
+                        for (int k = 0; k < ids.Length; k++)
+                        {
+                            var idx = Mods.FindIndex(m => m.Id == ids[k]);
+                            Mods[idx] = Mods[idx] with { Enabled = targetOn };
+                            if (FailPartialMultiSwitchOnce && k == 0 && ids.Length > 1)
+                            {
+                                FailPartialMultiSwitchOnce = false;
+                                throw new IOException("fixture partial --ids switch failure");
+                            }
+                        }
+                    }
+                    else
+                    {
+                        var index = Mods.FindIndex(m => m.Id == args[2]); Mods[index] = Mods[index] with { Enabled = args[4] == "yes" };
+                    }
                     result = new { ok = true }; break;
                 case "mod-order":
                     var ordered = args[2].Split(',').Select(id => Mods.Single(m => m.Id == id)).ToArray();
                     Mods.Clear(); Mods.AddRange(ordered); result = new { ok = true }; break;
                 case "settings":
+                    InvalidateStatusLease();
                     SettingsCalls.Add(args.ToArray());
                     for (int i = 1; i < args.Count; i += 2)
                         switch (args[i])
