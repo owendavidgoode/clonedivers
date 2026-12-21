@@ -2519,7 +2519,11 @@ class Game:
         self.check()
         TRANSIENT_BURST = ("fleet", "orbit", "hellpod", "ship_ready", "sky",
                            "lambda_cruise", "delivery", "dive", "laat", "atst_wreck", "aat", "combat")
+        UI_PROBES = ("menu", "permit_list", "picker", "browse", "equipped_armor", "equipped_helmet")
         if snap.get("world") is not True or snap["detail"] <= 0:
+            if labels[0] in UI_PROBES and path.is_file():
+                self.event("loading", png=path.name)
+                return path
             if labels[0] in TRANSIENT_BURST:
                 self.event("loading", png=path.name)
                 return None
@@ -2528,6 +2532,9 @@ class Game:
             with Image.open(path) as image:
                 world_image(image)
         except Blocked:
+            if labels[0] in UI_PROBES and path.is_file():
+                self.event("loading", png=path.name)
+                return path
             if labels[0] in TRANSIENT_BURST:
                 self.event("loading", png=path.name)
                 return None
