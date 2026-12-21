@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from functools import cache
 from pathlib import Path
 import shutil
 
@@ -43,6 +44,18 @@ def write(path: Path, header: bytes, files: dict) -> None:
             f"Archive round trip failed {path}")
 
 
+@cache
+def inherited_urls() -> dict[str, str]:
+    """The published baseline is r70. Some unchanged bytes moved to new slots in r71."""
+    require(V.digest(A.R70) == "c1c5c7430bd2fb617c59571e0fb3be71e7cd37f792620c6d556e4b22670633b7",
+            "Unexpected Empire r70 catalog")
+    return {r["sha256"]: r["url"] for r in P.read(A.R70)["pack"]["files"]}
+
+
+def delivery_url(digest: str) -> str:
+    return inherited_urls().get(digest, URL + digest)
+
+
 def source_rows() -> list[dict]:
     """Pin r71 including mixed selectors. A staged visual row alone cannot authorize a new gate."""
     require(V.digest(A.R71) == "acefc8447d64b6481b2ffdd2350345761a78cbead42fa3cb66e0b53a70722ab9",
@@ -51,7 +64,7 @@ def source_rows() -> list[dict]:
     rows = P.read(A.PREVIOUS / "visual-manifest.json")["files"]["empire"]
     require(len(rows) == 153 and [{k: v for k, v in r.items() if v is not None} for r in rows]
             == [r for r in pack["files"] if A.patch_number(r["name"]) in SHARDS], "r71 handoff drift")
-    return [dict(r, url=URL + r["sha256"] if r["size"] else "") for r in rows]
+    return [dict(r, url=delivery_url(r["sha256"])) for r in rows]
 
 
 def variant(row: dict) -> bool:
@@ -149,14 +162,14 @@ def manifests(files: list[dict], variants: list[dict]) -> None:
         dest = A.STAGE / "blobs" / digest
         if not dest.exists():
             shutil.copyfile(path, dest)
-        result = dict(row, sha256=digest, size=path.stat().st_size, url=URL + digest if path.stat().st_size else "")
+        result = dict(row, sha256=digest, size=path.stat().st_size, url=delivery_url(digest))
         P.verify_source(dest, result)
         visual.append(result)
     A.save(VISUAL, dict(gameBuild=pack["gameBuild"], bases={"empire": pack["version"]},
                         versions={"empire": VERSION}, textureProfiles=list(finish.PROFILES),
                         root="blobs", files={"empire": visual}))
     index, audio, changed = {}, [], {}
-    old = {r["sha256"] for r in pack["files"]}
+    old = inherited_urls()
     replacements = iter(visual)
     for i, source in enumerate(pack["files"]):
         number = A.patch_number(source["name"])
@@ -165,7 +178,7 @@ def manifests(files: list[dict], variants: list[dict]) -> None:
             require(row["name"] == source["name"], "Visual order changed")
             path = A.STAGE / "blobs" / row["sha256"]
         else:
-            row = dict(source, url=URL + source["sha256"] if source["size"] else "")
+            row = dict(source, url=delivery_url(source["sha256"]))
             path = (AUDIO if number in AUDIO_SLOTS else A.BLOBS) / row["sha256"]
             if number in AUDIO_SLOTS:
                 audio.append(row)
@@ -175,18 +188,27 @@ def manifests(files: list[dict], variants: list[dict]) -> None:
             require(digest == P.sha(b""), "Bad empty companion")
             path = A.STAGE / "blobs" / digest
         P.verify_source(path, row)
-        index[digest] = str(path)
         if digest not in old:
+            # The r72 delta includes the pinned W5 bytes previously staged under r71.
+            # Keep the source read-only and make every new hash available in blobs/.
+            dest = A.STAGE / "blobs" / digest
+            if path != dest:
+                if not dest.exists():
+                    shutil.copyfile(path, dest)
+                P.verify_source(dest, row)
+                path = dest
             target = changed.setdefault(digest, dict(sha256=digest, size=row["size"], files=[]))
-            target["files"].append(dict(name=row["name"], profile=row["textureProfiles"][0]))
+            target["files"].append(dict(name=row["name"], profile=row.get("textureProfiles", ["audio"])[0]))
+        index[digest] = str(path)
     expected = {PACK + str(n) + suffix for n in AUDIO_SLOTS for suffix in P.SUFFIXES}
     require(len(audio) == 24 and {r["name"] for r in audio} == expected, "Incomplete W5 audio")
     require({A.patch_number(r["name"]) for r in pack["files"]} == set(range(1000, 1087)), "Patch gap")
     pack["version"] = VERSION
+    pack["notes"] = pack["notes"].replace("Localization 0.2.25", "Localization 0.2.26")
     pack["totalSize"] = sum(r["size"] for r in pack["files"])
     A.save(CANDIDATE, catalog)
     A.save(A.STAGE / "verification/blob-index.json", index)
-    A.save(A.STAGE / "delta-blobs.json", dict(base=A.R71.name, target=CANDIDATE.name,
+    A.save(A.STAGE / "delta-blobs.json", dict(base=A.R70.name, target=CANDIDATE.name,
            sha256=V.digest(CANDIDATE), bytes=sum(r["size"] for r in changed.values()), blobs=list(changed.values())))
     print(f"{len(index)} catalog digests  {len(changed)} new blobs  {len(audio)} pinned W5 lanes", flush=True)
 

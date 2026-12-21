@@ -437,7 +437,7 @@ def texture(parts: A.Parts, *, generated: bool, albedo: bool, profile: str, wrec
         require(np.all(np.frombuffer(stream or gpu, "u1")[::16] != 0), "Invalid BC7 mode")
     if generated:
         cap, floor = F.PROFILES[profile]
-        formats = (71, 98) if wreck else (28, 83, 98)
+        formats = (71, 98) if wreck else (28, 80, 83, 98)
         require(layers == 1 and fmt in formats and (not cap or max(w, h) <= cap), "Texture cap")
         require(bool(stream) == bool(floor and max(w, h) > floor), "Stream/resident selection")
         if stream:
@@ -449,7 +449,7 @@ def texture(parts: A.Parts, *, generated: bool, albedo: bool, profile: str, wrec
         texels = 0
         chain = stream or gpu
         for level, (x, y, size) in enumerate(V.levels(raw)):
-            image = F.dds.decode(chain[offset:offset + size], x, y, fmt)
+            image = F.decode(chain[offset:offset + size], x, y, fmt)
             rgba = np.asarray(image).view("<u4")
             texels += x * y
             if generated:
@@ -502,6 +502,8 @@ def graphics(archive, delta, native, materials, profile):
     for n, slots in sorted(refs.items()):
         key = n, TEX
         parts = archive[key].parts() if key in archive else native.parts(key)
+        if key in delta:
+            require((u(parts[0], 320) == 80) == (n == bridge.ALPHA), "Expected BC4 only on deck opacity")
         albedo = n in bridge.TEXTURES or n in fleet.VISTA_MAPS.values() or bool(slots & {V.DIFFUSE, F.CLONE_DIFFUSE})
         try:
             info = texture(parts, generated=key in delta, albedo=albedo, profile=profile, wreck=n in AAT_ALBEDOS)
@@ -740,6 +742,9 @@ def catalog_index(pack: dict) -> dict:
             path = A.STAGE / "blobs" / sha
         elif slot in build.AUDIO_SLOTS:
             path = build.AUDIO / sha
+            if sha not in build.inherited_urls():
+                P.verify_source(path, row)
+                path = A.STAGE / "blobs" / sha
         else:
             path = base[sha]
         P.verify_source(path, row)
@@ -779,14 +784,14 @@ def archive_checks(path: Path, synchronized: set[int]) -> dict:
 
 def catalog_checks(native: A.Native, profiles: list[dict]) -> dict:
     pack = P.read(build.CANDIDATE)["pack"]
-    require("0.2.25" in pack["notes"] and "2.5.5" in pack["statusNotes"], "Stale catalog release notes")
+    require("0.2.26" in pack["notes"] and "2.5.5" in pack["statusNotes"], "Stale catalog release notes")
     files = pack["files"]
     base = P.read(A.R71)["pack"]["files"]
     audio_in_cat = [r for r in files if A.patch_number(r["name"]) in build.AUDIO_SLOTS]
     visual = P.read(build.VISUAL)["files"]["empire"]
     rows = [{k: v for k, v in r.items() if v is not None} for r in visual]
     def retarget(row):
-        return dict(row, url=build.URL + row["sha256"] if row["size"] else "")
+        return dict(row, url=build.delivery_url(row["sha256"]))
 
     require(pack["version"] == build.VERSION and pack["gameBuild"] == "25480438"
             and pack["totalSize"] == sum(r["size"] for r in files)

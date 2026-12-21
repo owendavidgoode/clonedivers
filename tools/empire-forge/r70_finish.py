@@ -9,7 +9,7 @@ import subprocess
 import numpy as np
 from PIL import Image, ImageFilter
 
-from r70_assets import Archive, MAT, TEX, P, V, require
+from r70_assets import Archive, MAT, TEX, P, Parts, V, require
 from r70_mesh import Surface, murmur64, thin
 from r70_render import dds, raster
 
@@ -17,6 +17,8 @@ SEAL = 0x72414b8032c82277
 ORM, NORMAL = 0x756f6fa6, 0xcaed6cd6
 CLONE_DIFFUSE = 0xe67ac0c7
 BASE_METAL, XY_AO_ROUGH, EMISSIVE, OPACITY = 0x848BA63B, 0x1D57DCF3, 0xCA6F2CF1, 0xCBDE381B
+VISTA_SHADER = 0xC6042E3403385D40
+VISTA_TEMPLATE = 0x488165054EC0B8AF  # Native opaque four-map child, build 25480438.
 PROFILES = {"full": (None, None), "lighter": (None, 512), "reduced1024": (1024, 128),
             "reduced512": (512, 128), "potato256": (256, 64)}
 
@@ -38,10 +40,58 @@ def codec(dotnet: Path, dll: Path):
         require(proc.returncode == 0, "BC encoder stopped")
 
 
+def opacity_chain(raw: bytes, mask: Image.Image, proc: subprocess.Popen) -> Parts:
+    """BC5 stores two independent BC4 blocks. Keep just red, filtering opacity as a scalar."""
+    require(mask.mode == "L" and mask.width == mask.height, "Expected square opacity mask")
+    chain = bytearray()
+    size = mask.width
+    count = size.bit_length()
+    for level in range(count):
+        if level:
+            mask = mask.resize((mask.width // 2, mask.height // 2), Image.Resampling.LANCZOS)
+        blocks = dds.encode(proc, mask.convert("RGBA"), 83)
+        chain.extend(np.frombuffer(blocks, "u1").reshape(-1, 16)[:, :8].tobytes())
+    parts = V.resident(raw, size, size, count, 80, bytes(chain))
+    V.check(parts)
+    return parts
+
+
+def decode(data: bytes, w: int, h: int, fmt: int) -> Image.Image:
+    if fmt == 80:
+        return Image.frombytes("L", (w, h), data, "bcn", 4).convert("RGBA")
+    return dds.decode(data, w, h, fmt)
+
+
 def top(parts: tuple) -> Image.Image:
     raw, stream, gpu = parts
     w, h, size = V.levels(raw)[0]
-    return dds.decode((stream or gpu)[:size], w, h, V.u(raw, 320))
+    return decode((stream or gpu)[:size], w, h, V.u(raw, 320))
+
+
+def vista_gain_offset(raw: bytes) -> int:
+    """Resolve the remap through the 0x0120 parameter table, before the trailing padding."""
+    require(len(raw) == 512 and V.u(raw, 0) == 0x120 and V.u(raw, 104) == 13
+            and V.u(raw, 120) == 56 and struct.unpack_from("<Q", raw, 24)[0] == VISTA_SHADER,
+            "Unexpected native VISTA shader layout")
+    params = dict(struct.unpack_from("<II", raw, 192 + i * 20) for i in range(13))
+    start = V.u(raw, 8) + V.u(raw, 12) - V.u(raw, 120)
+    require(start == 444 and len(params) == 13 and params.get(thin("prevent_terrain_deformation")) == 36
+            and params.get(thin("temporary_emissive_remap_range")) == 52, "VISTA parameter layout")
+    return start + params[thin("temporary_emissive_remap_range")]
+
+
+def vista_child(template: bytes, maps: dict[int, int], gain: float) -> Parts:
+    """Preserve every native parameter and default except emission, replacing all four samplers."""
+    require(P.sha(template) == "c14727c06beaff28f62db6e34036e6f199bfa19eb03365cc3aeed6e20bdf2b5f",
+            "Unexpected native VISTA template")
+    slots = V.textures(template)
+    require(maps.keys() == dict(slots).keys() == {BASE_METAL, XY_AO_ROUGH, EMISSIVE, OPACITY},
+            "Incomplete VISTA maps")
+    child = bytearray(template)
+    for i, (slot, _) in enumerate(slots):
+        struct.pack_into("<Q", child, 136 + 4 * len(slots) + 8 * i, maps[slot])
+    struct.pack_into("<f", child, vista_gain_offset(template), gain)
+    return bytes(child), b"", b""
 
 
 def uid(tag: str) -> int:
@@ -72,8 +122,7 @@ class Finishes:
         parts = dds.encode_chain(raw, image, fmt, self.proc)
         return self.add(uid(label), TEX, parts, label)
 
-    def material(self, tag: str, changes: dict, source: int = SEAL, other: Archive | None = None,
-                 *, emissive_gain: float | None = None) -> int:
+    def material(self, tag: str, changes: dict, source: int = SEAL, other: Archive | None = None) -> int:
         raw, stream, gpu = (other or self.pack)[source, MAT].parts()
         output = bytearray(raw)
         slots = V.textures(raw)
@@ -81,13 +130,6 @@ class Finishes:
         for i, (slot, _) in enumerate(slots):
             if slot in changes:
                 struct.pack_into("<Q", output, 136 + 4 * len(slots) + i * 8, changes[slot])
-        if emissive_gain is not None:
-            # Reflected float in the four-map packed DX12 child. Its last 56 bytes are constants.
-            require(EMISSIVE in changes and len(raw) == 480 and V.u(raw, 104) == 12
-                    and V.u(raw, 120) == 56 and struct.unpack_from("<II", raw, 192 + 8 * 20)
-                    == (thin("temporary_emissive_remap_range"), 52)
-                    and struct.unpack_from("<f", raw, 476)[0] == 1., "Unexpected emissive remap layout")
-            struct.pack_into("<f", output, 476, emissive_gain)
         return self.add(uid(tag), MAT, (bytes(output), stream, gpu), tag)
 
     def finish(self, tag: str, rgb: tuple, roughness: int, weave: bool = False) -> int:

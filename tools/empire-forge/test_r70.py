@@ -158,11 +158,17 @@ class Readback(unittest.TestCase):
         self.assertEqual(catalog["gameBuild"], "25480438")
         self.assertEqual({A.patch_number(r["name"]) for r in catalog["files"]}, set(range(1000, 1087)))
 
+        inherited = {r["sha256"]: r["url"] for r in P.read(A.R70)["pack"]["files"]}
+
         def retarget(r):
-            return dict(r, url=build.URL + r["sha256"] if r["size"] else "")
+            return dict(r, url=inherited.get(r["sha256"], build.URL + r["sha256"]))
 
         self.assertTrue(all(r == retarget(r) for r in catalog["files"]))
-        self.assertIn("0.2.25", catalog["notes"])
+        self.assertIn("0.2.26", catalog["notes"])
+        delta = P.read(A.STAGE / "delta-blobs.json")
+        self.assertEqual(delta["sha256"], V.digest(build.CANDIDATE))
+        self.assertEqual({r["sha256"]: r["size"] for r in delta["blobs"]},
+                         {r["sha256"]: r["size"] for r in catalog["files"] if r["sha256"] not in inherited})
         self.assertIn("2.5.5", catalog["statusNotes"])
         self.assertEqual(catalog["totalSize"], sum(r["size"] for r in catalog["files"]))
         self.assertEqual(len(handoff), 153)
@@ -174,6 +180,8 @@ class Readback(unittest.TestCase):
         for row in audio_rows:
             if row["size"]:
                 P.verify_source(build.AUDIO / row["sha256"], row)
+                if row["sha256"] not in inherited:
+                    P.verify_source(A.STAGE / "blobs" / row["sha256"], row)
         visual = [r for r in catalog["files"] if A.patch_number(r["name"]) in build.SHARDS]
         self.assertEqual(visual, [{k: v for k, v in row.items() if v is not None} for row in handoff])
         self.assertEqual([r for r in handoff if A.patch_number(r["name"]) == 1081],
@@ -184,7 +192,7 @@ class Readback(unittest.TestCase):
         for row in visual:
             digest = row["sha256"]
             self.assertEqual(row["modes"], ["empire"])
-            self.assertEqual(row["url"], build.URL + digest if row["size"] else "")
+            self.assertEqual(row["url"], inherited.get(digest, build.URL + digest))
             blob = A.STAGE / "blobs" / digest
             self.assertEqual(blob.stat().st_size, row["size"])
             if digest not in checked:
@@ -437,9 +445,51 @@ class Readback(unittest.TestCase):
                     self.assertEqual(stats["clipped"], 0)
         key = fleet.ISD_VISTA_HULL, A.MAT
         raw, stream, gpu = self.delta[key].parts()
-        broken = P.Generated((raw[:-4] + bytes(4), stream, gpu))
+        broken = P.Generated((raw[:496] + bytes(4) + raw[500:], stream, gpu))
         with self.assertRaisesRegex(ValueError, "emission remap"):
             proof.vista(self.delta | {key: broken})
+
+    def test_native_vista_child_preserves_reflection_and_terrain_flag(self):
+        template, _, _ = self.native.parts((0x488165054EC0B8AF, A.MAT))
+        for profile in verify.F.PROFILES:
+            stage = V.archive(build.folder(profile) / (build.PACK + "1074"))
+            raw, stream, gpu = stage[0x50EB59194A90BEFE, A.MAT].parts()
+            self.assertEqual((len(raw), u(raw, 0), u(raw, 104), u(raw, 120)), (512, 0x120, 13, 56))
+            self.assertEqual((stream, gpu), (b"", b""))
+            self.assertEqual(struct.unpack_from("<Q", raw, 24)[0], 0xC6042E3403385D40)
+            self.assertEqual(struct.unpack_from("<II", raw, 372), (0xC012EFE1, 36))
+            self.assertEqual(struct.unpack_from("<II", raw, 352), (0x32C02400, 52))
+            # Only the four sampler values and reflected gain may differ from the native child.
+            self.assertEqual(raw[:152] + raw[184:496] + raw[500:], template[:152] + template[184:496] + template[500:])
+            self.assertAlmostEqual(struct.unpack_from("<f", raw, 496)[0], .086)
+        with self.assertRaisesRegex(ValueError, "parameter layout"):
+            verify.F.vista_gain_offset(raw[:372] + bytes(4) + raw[376:])
+
+    def test_holotable_uv_coverage_mirrors_and_six_spokes(self):
+        profiles = {p: V.archive(build.folder(p) / (build.PACK + "1074")) for p in verify.F.PROFILES}
+        report = proof.table_readback(self.native, profiles)
+        self.assertEqual(report["sharedBounds"], [36, 746, 512, 967])
+        self.assertEqual(report["center"], [274, 854])
+        self.assertEqual(set(report["tiers"]), profiles.keys())
+        angle = np.linspace(0., 2*np.pi, 720, endpoint=False)
+        circle = np.column_stack((np.cos(angle), np.sin(angle)))
+        for profile, lods in report["tiers"].items():
+            self.assertEqual([r["mesh"] for r in lods], ["1efcb1e1"]*2 + ["898b9493"]*2)
+            for r in lods:
+                panels = r["panels"]
+                far = r["lod"] >= 2
+                self.assertEqual(len(panels), 10 if far else 5)
+                self.assertEqual(sum(p["mirrored"] for p in panels), 5 if far else 0)
+                self.assertTrue(all(p["contrast"] > 150 and p["meanError"] < 2 for p in panels))
+            image = proof.tex(profiles[profile], bridge.TABLE)
+            bright = proof.sample(image, (report["center"] + 28*circle) / 1024)[:, 1] > 142
+            self.assertEqual(np.count_nonzero(bright & ~np.roll(bright, 1)), 6)
+            # Check the encoded image on both sides of the axis, including the range markers.
+            y, x = np.indices((192, 216))
+            right = np.column_stack((274.5 + x.ravel(), 758.5 + y.ravel())) / 1024
+            left = right.copy()
+            left[:, 0] = 548/1024 - right[:, 0]
+            self.assertLess(np.abs(proof.sample(image, right) - proof.sample(image, left)).mean(), 1.5)
 
     def test_bridge_display_stencils_and_companion_mips(self):
         profiles = {profile: verify.read(profile) for profile in verify.F.PROFILES}
@@ -448,6 +498,8 @@ class Readback(unittest.TestCase):
         self.assertEqual(len(report), 11)
         for profile, archive in profiles.items():
             with self.subTest(profile=profile):
+                opacity = report["1330af4fac1a36e6"]["tiers"][profile]
+                self.assertEqual((opacity["dxgi"], opacity["mips"]), (80, opacity["width"].bit_length()))
                 wall = np.asarray(verify.F.top(archive[bridge.SCREEN, A.TEX].parts()))
                 size = wall.shape[0]
                 # Bright emblem and both lines of the heading survive BC7 in both states.

@@ -629,8 +629,29 @@ class ArchiveTests(unittest.TestCase):
             pack = c.V.archive(c.patch(62, tier))
             src = self.ctx.unit(c.VISTA, 34, tier)
             raw, stream, gpu = pack[c.VISTA, c.UNIT].parts()
-            self.assertEqual((stream, gpu), src[1:])
-            self.assertEqual(raw.replace(struct.pack("<Q", c.VISTA_MAT), struct.pack("<Q", c.DROP_MAT)), src[0])
+            self.assertEqual(stream, src[1])
+            # Revert only the six material IDs, culling boxes and position triples.
+            # All indices, attributes, rig data, LOD transitions and padding must survive.
+            before = bytearray(raw.replace(struct.pack("<Q", c.VISTA_MAT), struct.pack("<Q", c.DROP_MAT)))
+            boxes = c.culling_offsets(raw)
+            self.assertEqual(len(boxes), 8)
+            for offset in boxes:
+                before[offset:offset+28] = src[0][offset:offset+28]
+            self.assertEqual(bytes(before), src[0])
+            restored = bytearray(gpu)
+            for layout in c.ra.table(raw, 92):
+                count, stride = struct.unpack_from("<2I", raw, layout+352)
+                start = c.u(raw, layout+416)
+                self.assertEqual(c.mesh.attributes(raw, layout)[0, 0], (2, 4))
+                dest = np.ndarray((count, stride), "u1", restored, start)
+                dest[:, 4:16] = np.ndarray((count, stride), "u1", src[2], start)[:, 4:16]
+            self.assertEqual(bytes(restored), src[2])
+            for i in range(7):
+                original = c.fleet.surface(src, i)
+                actual = c.fleet.surface((raw, stream, gpu), i)
+                np.testing.assert_allclose(actual.xyz, original.xyz*.5, rtol=0, atol=1e-5)
+                for at in (boxes[i], boxes[-1]):
+                    c.fleet.in_box(struct.unpack_from("<7f", raw, at), actual.xyz)
             self.assertEqual([m for _, _, m in c.ra.draws(raw)].count(c.VISTA_MAT), 6)
             self.assertNotIn(c.DROP_MAT, c.ra.bindings(raw).values())
             for uid in (c.EXTERIOR, c.FLEET):
@@ -645,6 +666,98 @@ class ArchiveTests(unittest.TestCase):
                 np.testing.assert_array_equal(source[..., :3], paint[..., :3])
                 self.assertTrue(18 <= paint[..., 3].min() <= paint[..., 3].max() <= 19)
                 offset += size
+
+    def test_vista_native_material_and_emitter(self) -> None:
+        template = self.ctx.native.resource(0x488165054EC0B8AF, c.MAT)
+        emitter = (0xE8DAF8E422CF5F8B, 0xA8193123526FAD64)
+        old = self.ctx.native.resource(*emitter)
+        self.assertEqual(struct.unpack_from("<QIIQ", old, 864),
+                         (c.VISTA, 0xBDBD1176, 0, 0x8216F1D57E56DCF3))
+        for tier in c.PROFILES:
+            drop = c.V.archive(c.patch(62, tier))
+            raw, stream, gpu = drop[0x2F19487804AC8629, c.MAT].parts()
+            self.assertEqual((stream, gpu), (b"", b""))
+            self.assertEqual((len(raw), c.u(raw, 0), c.u(raw, 104), c.u(raw, 120)), (512, 0x120, 13, 56))
+            self.assertEqual(struct.unpack_from("<Q", raw, 24)[0], 0xC6042E3403385D40)
+            self.assertEqual(struct.unpack_from("<II", raw, 372), (0xC012EFE1, 36))
+            self.assertEqual(struct.unpack_from("<II", raw, 352), (0x32C02400, 52))
+            self.assertEqual(raw[:152] + raw[184:496] + raw[500:], template[:152] + template[184:496] + template[500:])
+            self.assertAlmostEqual(struct.unpack_from("<f", raw, 496)[0], .08)
+            self.assertEqual(dict(c.V.textures(raw)), c.VISTA_MAPS)
+            self.assertEqual(drop[emitter].parts(), (old[:880] + struct.pack("<Q", c.VISTA_MAT) + old[888:], b"", b""))
+
+    def test_vista_physical_packages_and_all_180_winners(self) -> None:
+        providers = self.ctx.native.index[f"{c.VISTA:016x}.{c.UNIT:016x}"]
+        packages = {(int(p["archive"], 16), c.sky.PACKAGE_T) for p in providers}
+        self.assertEqual(len(packages), 8)
+        rows = {h: {r[:2] for r in records} for h, records in self.ctx.rows.items()}
+        declarations = {}
+        for tier in c.PROFILES:
+            drop = c.V.archive(c.patch(62, tier))
+            self.assertEqual({k for k in drop if k[1] == c.sky.PACKAGE_T}, packages)
+            material = drop[c.VISTA_MAT, c.MAT].parts()[0]
+            required = {(c.MAT, c.VISTA_MAT), (c.MAT, 0xC6042E3403385D40)}
+            required.update((c.TEX, t) for _, t in c.V.textures(material))
+            self.assertEqual(len(required), 6)
+            for number in (62, 64):
+                path = c.patch(number, tier)
+                digest = c.digest(path)
+                for key, resource in c.V.archive(path).items():
+                    if key not in packages:
+                        continue
+                    raw, stream, gpu = resource.parts()
+                    base = (self.ctx.native.resource(*key) if number == 62
+                            else c.r53_visual(64, tier)[key].parts()[0])
+                    self.assertEqual((raw[:8], raw[12:16], stream, gpu), (base[:8], base[12:16], b"", b""))
+                    self.assertEqual(c.package_entries(raw), sorted(set(c.package_entries(base)) | required))
+                    declarations[digest, key] = number
+        for e in self.catalog["pack"]["files"]:
+            h = e["sha256"]
+            if c.P.MAIN.fullmatch(e["name"]) and h not in rows:
+                rows[h] = {r[:2] for r in c.A.parse_directory(c.BLOBS / h)}
+        checks = 0
+        texture_keys = {(tid, c.TEX) for tid in c.VISTA_MAPS.values()}
+        always = c.VISTA_ASSETS | {(c.VISTA, c.UNIT), (c.DROP_NORMAL, c.TEX), c.fleet.VISTA_EMITTER}
+        for tier, mode, opts in c.A.enumerate_180_selectors(False):
+            active = c.A.selection_entries(self.catalog["pack"], tier, mode, opts)
+            winners = {}
+            for entry in active:
+                h = entry["sha256"]
+                if h in rows:
+                    winners.update(dict.fromkeys(rows[h] & (packages | texture_keys | always), h))
+            self.assertTrue(texture_keys <= winners.keys())
+            self.assertEqual({winners[k] for k in always}, {c.digest(c.patch(62, tier))})
+            for k in packages:
+                expected = 64 if k == c.PACKAGE and "droids" in opts else 62
+                self.assertEqual(declarations[winners[k], k], expected)
+                checks += 1
+        self.assertEqual(checks, 1440)
+        self.assertEqual(self.report["selectors"]["vistaPackagesChecked"], checks)
+
+    def test_vista_clearance_and_original_crossings(self) -> None:
+        for tier, report in self.report["visuals"]["vistaClearance"].items():
+            self.assertIn(tier, c.PROFILES)
+            self.assertEqual((report["levelsScanned"], report["pairs"], report["lods"]), (1921, 163488, 4))
+            self.assertEqual(len(report["levels"]), 6)
+            self.assertEqual((report["obbOverlaps"], report["triangleCrossings"]), (0, 0))
+            self.assertAlmostEqual(report["contactScale"], .54536491, places=6)
+            self.assertGreater(report["minClearanceMetres"], 11.)
+            for level in report["levels"].values():
+                self.assertEqual(level["triangleLodPairs"], level["triangleCandidates"]*16)
+        self.assertEqual(set(self.report["visuals"]["vistaClearance"]), set(c.PROFILES))
+        source = self.ctx.unit(c.VISTA, 34, "full")
+        current = c.V.archive(c.patch(62, "full"))[c.VISTA, c.UNIT].parts()
+        for level, offsets, shift in ((0x8A38749157BB43F0, (368, 3632), 16),
+                                      (0xE2B56A0A9F29E6FD, (368, 1040), 16),
+                                      (0xFD79E835B48FA133, (2180, 3188), -88)):
+            raw = self.ctx.native.resource(level, c.fleet.LEVEL)
+            poses = [struct.unpack_from("<10f", raw, off+shift) for off in offsets]
+            for lod in (6, 4, 3, 2):
+                for parts, crossing in ((source, True), (current, False)):
+                    hull = c.fleet.surface(parts, lod)
+                    triangles = [((hull.xyz * pose[7:]) @ c.fleet.Rotation.from_quat(pose[3:7]).as_matrix().T
+                                  + pose[:3])[hull.faces] for pose in poses]
+                    self.assertEqual(c.fleet.hulls_cross(*triangles), crossing, (level, lod))
 
     def test_zero_ambient_venator_matches_lucrehulk_core_and_keeps_daylight_detail(self) -> None:
         for tier in c.PROFILES:
@@ -777,8 +890,11 @@ class ArchiveTests(unittest.TestCase):
             cis = c.V.archive(c.patch(64, tier))
             original_drop = c.r53_visual(62, tier)
             self.assertEqual(set(original_drop), {(c.DROP_COLOR, c.TEX), (c.DROP_NORMAL, c.TEX)})
-            self.assertEqual(set(drop), set(original_drop) | c.VISTA_ASSETS |
-                             {(c.VISTA, c.UNIT), (c.ARC, c.UNIT)} | {(k, c.TEX) for k in c.BRIDGE_MAPS})
+            packages = {(int(row["archive"], 16), c.sky.PACKAGE_T)
+                        for row in self.ctx.native.index[f"{c.VISTA:016x}.{c.UNIT:016x}"]}
+            self.assertEqual(set(drop), set(original_drop) | c.VISTA_ASSETS | packages |
+                             {(c.VISTA, c.UNIT), (c.ARC, c.UNIT), c.fleet.VISTA_EMITTER} |
+                             {(k, c.TEX) for k in c.BRIDGE_MAPS})
             for key, item in original_drop.items():
                 self.assertEqual(drop[key].parts(), item.parts())
             original_cis = c.r53_visual(64, tier)
@@ -1386,12 +1502,13 @@ class ArchiveTests(unittest.TestCase):
                 mock.patch.object(Image.Image, "save", side_effect=AssertionError("Unexpected render")):
             self.assertEqual(c.build_visuals(self.ctx), self.report["visuals"])
             self.assertEqual(c.proofs(self.ctx), c.APPROVED_PROOFS)
-        for name in ("lucrehulk_and_drop_hull_r53.png", "aat_wreck_fix_r53.png", c.VISTA_PROOF):
+        for name in ("lucrehulk_and_drop_hull_r53.png", "aat_wreck_fix_r53.png", c.VISTA_PROOF, c.TIER_PROOF):
             path = c.OUT / "proofs" / name
             self.assertEqual(c.digest(path), self.report["proofs"][name])
             with Image.open(path) as image:
                 self.assertEqual(image.format, "PNG")
-                self.assertEqual(image.size, (1920, 1380 if name == c.VISTA_PROOF else 1080))
+                expected = {c.VISTA_PROOF: (1920, 1380), c.TIER_PROOF: (2080, 1648)}.get(name, (1920, 1080))
+                self.assertEqual(image.size, expected)
                 self.assertGreater(np.asarray(image).std(), 20.)
 
     def test_proof_contains_compiled_wrecks(self) -> None:
