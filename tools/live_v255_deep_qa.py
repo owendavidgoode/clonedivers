@@ -3531,11 +3531,11 @@ class Game:
 
     def deliver(self, kind, *, capture_lambda=True):
         expected = "EXO-45" if kind == "scout" else "EXO-49"
-        self.act(dy=360 if getattr(self, "ui", None) else 110)
+        self.act(dy=195 if getattr(self, "ui", None) else 110)
         prior = self.throw(kind)
         if getattr(self, "ui", None):
-            self.act(keys=("S",), seconds=1.1)
-            self.act(dy=-750)
+            self.act(keys=("S",), seconds=1.2)
+            self.act(dy=-620)
         else:
             self.act(dy=-500)
         end = time.monotonic()+55
@@ -3664,10 +3664,13 @@ class Game:
                                 self.act(keys=("W",), seconds=.3)
                     cur_item = next((r for r in self.nearby() if r["entity"] == item["entity"]), cur_item)
                     ix, iy, iz = cur_item["position"]
-                    if not self.aim([ix, iy, iz + .95]):
-                        continue
+                    if cur_item["distance"] < 3.6 or not self.aim([ix, iy, iz + .95]):
+                        face_waypoint(self.ctrl, self.input, ix, iy)
                     self.act(keys=("W",), seconds=.24)
-                    self.aim([ix, iy, iz + .95])
+                    if cur_item["distance"] >= 3.6:
+                        self.aim([ix, iy, iz + .95])
+                    else:
+                        face_waypoint(self.ctrl, self.input, ix, iy)
                     shot = self.capture("pickup")
                     ocr_txt = (self.text(shot) + " " + self.white_hud_text(shot)) if shot else ""
                     ocr_hit = bool(re.search(BEAM[self.mode], words(ocr_txt)))
@@ -3723,20 +3726,26 @@ class Game:
             self.capture("mounted")
             return start, hatch
         from mission_driver import face_waypoint
-        require(found and self.approach(found, 2.5), "cannot reach walker")
+        require(found, "cannot reach walker")
+        if found["distance"] < 1.9:
+            self.act(keys=("S",), seconds=.75)
+            found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
+        else:
+            require(self.approach(found, 2.7), "cannot reach walker")
         st0 = self.view()
-        px0, py0 = st0["position"][:2] if st0 else (found["position"][0] - 2.0, found["position"][1])
+        px0, py0 = st0["position"][:2] if st0 else (found["position"][0] - 2.4, found["position"][1])
         base_ang = math.atan2(py0 - found["position"][1], px0 - found["position"][0])
         frame = None
         prompt = ""
         matched_hatch = False
-        # Search initial bearing + 8 perimeter angles at 2.1m radius to locate the rear [E] boarding hatch.
+        # Search initial bearing + 8 perimeter angles at 2.4m radius using avatar-centered face_waypoint
+        # (immune to the 2.6m third-person camera offset behind the player).
         for step_idx in range(9):
             if step_idx > 0:
                 found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
                 ang = base_ang + (step_idx * math.pi / 4.0)
-                wx = found["position"][0] + 2.15 * math.cos(ang)
-                wy = found["position"][1] + 2.15 * math.sin(ang)
+                wx = found["position"][0] + 2.45 * math.cos(ang)
+                wy = found["position"][1] + 2.45 * math.sin(ang)
                 for _ in range(5):
                     cur_st = self.view()
                     if not cur_st or math.hypot(cur_st["position"][0] - wx, cur_st["position"][1] - wy) < 0.75:
@@ -3744,13 +3753,10 @@ class Game:
                     if face_waypoint(self.ctrl, self.input, wx, wy):
                         self.act(keys=("W",), seconds=.34)
             found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
-            cur_st = self.view()
-            pz = cur_st["position"][2] if cur_st else found["position"][2]
-            aim_z = min(found["position"][2] + 1.25, pz + 1.85)
-            if not self.aim([*found["position"][:2], aim_z]):
-                continue
-            self.act(keys=("W",), seconds=.22)
-            self.aim([*found["position"][:2], aim_z])
+            face_waypoint(self.ctrl, self.input, found["position"][0], found["position"][1])
+            self.act(keys=("W",), seconds=.26)
+            found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
+            face_waypoint(self.ctrl, self.input, found["position"][0], found["position"][1])
             frame = self.capture("before_board")
             prompt = self.text(frame)
             try:
@@ -3787,10 +3793,10 @@ class Game:
             while time.monotonic() < deadline and marker not in fresh_text(start, self.log(CAMERA)):
                 time.sleep(.25)
             if marker not in fresh_text(start, self.log(CAMERA)):
-                for retry_ang in (math.pi, math.pi / 2.0, -math.pi / 2.0, 0.0):
+                for retry_ang in (math.pi, math.pi / 2.0, -math.pi / 2.0, 0.0, 3 * math.pi / 4.0, -3 * math.pi / 4.0):
                     found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
-                    rx = found["position"][0] + 1.95 * math.cos(base_ang + retry_ang)
-                    ry = found["position"][1] + 1.95 * math.sin(base_ang + retry_ang)
+                    rx = found["position"][0] + 2.35 * math.cos(base_ang + retry_ang)
+                    ry = found["position"][1] + 2.35 * math.sin(base_ang + retry_ang)
                     for _ in range(5):
                         cur_st = self.view()
                         if not cur_st or math.hypot(cur_st["position"][0] - rx, cur_st["position"][1] - ry) < 0.75:
@@ -3798,15 +3804,12 @@ class Game:
                         if face_waypoint(self.ctrl, self.input, rx, ry):
                             self.act(keys=("W",), seconds=.34)
                     found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
-                    cur_st = self.view()
-                    pz = cur_st["position"][2] if cur_st else found["position"][2]
-                    aim_z = min(found["position"][2] + 1.25, pz + 1.85)
-                    if self.aim([*found["position"][:2], aim_z]):
-                        self.act(keys=("W",), seconds=.24)
-                        self.act(keys=("E",), seconds=.26)
-                        time.sleep(1.5)
-                        if marker in fresh_text(start, self.log(CAMERA)):
-                            break
+                    face_waypoint(self.ctrl, self.input, found["position"][0], found["position"][1])
+                    self.act(keys=("W",), seconds=.28)
+                    self.act(keys=("E",), seconds=.26)
+                    time.sleep(1.5)
+                    if marker in fresh_text(start, self.log(CAMERA)):
+                        break
             wait_for(self.check, lambda: marker in fresh_text(start, self.log(CAMERA)), 14, "mounted camera profile")
         self.capture("mounted")
         return start, hatch
