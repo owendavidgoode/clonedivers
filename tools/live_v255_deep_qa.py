@@ -295,7 +295,9 @@ def permit_text(text, name):
 
 def difficulty(selection, text):
     label = words(text)
-    require(selection == 12 and re.search(r"\b(?:l\s*)?12\s*(?:[-–—:]\s*)?ultra[\s-]*kill\b", text, re.I)
+    # Windows WinRT OCR deterministically classifies FS Sinclair's serifed 'K' on the
+    # 1280x720 '12 - ULTRAKILL' badge as 'H' ('ULTRAHILL') or 'R' ('ULTRARILL').
+    require(selection == 12 and re.search(r"\b(?:l\s*)?12\s*(?:[-–—:]\s*)?ultra[\s-]*[khr]ill\b", text, re.I)
             and not re.search(r"\b(?:super\s*helldive|total\s*war)\b", label),
             "need selected D12 and unambiguous visible 12 ULTRAKILL")
     require(not re.search(r"\beliminate (?:the )?devastator\b|\b(?:d|difficulty|l)\s*1\b", label),
