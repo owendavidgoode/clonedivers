@@ -2683,10 +2683,16 @@ class Game:
         matched_arrival = False
         if not self.action_route(name):
             pos, _ = self.ship_pos()
-            if abs(pos[0]) > 0.65 and name != "pod":
+            # If standing in the wide aft/mid bay (Y < -4.2) off centerline, step back to (0, -6.5)
+            # before threading the narrow (X in -1.9..+1.9) Armory/Control-Center doorway.
+            if pos[1] < -4.2 and abs(pos[0]) > 0.75:
+                self.ship_goto(0.0, -6.5, tol=0.5, max_steps=10)
+                pos, _ = self.ship_pos()
+            elif abs(pos[0]) > 0.65 and name != "pod":
                 self.ship_goto(0.0, pos[1], tol=0.45, max_steps=8)
+                pos, _ = self.ship_pos()
             if name == "armory":
-                # Armory alcove is on the port (-X) wall at Y ~ -2.8.. -1.4 (opposite Imperial Fleet Command).
+                # Armory alcove is on the port (-X) wall at Y ~ -2.8..-1.4 (opposite Imperial Fleet Command).
                 # Do not check OCR on the X=0 centerline where the overhead painted ARMORY sign is visible.
                 for y_try in (-2.4, -1.5, -3.2):
                     self.ship_goto(0.0, y_try, tol=0.45, max_steps=14)
@@ -2698,16 +2704,28 @@ class Game:
                         break
                     self.ship_goto(0.0, y_try, tol=0.45, max_steps=6)
             elif name == "ship management":
-                # Ship Management consoles are the 4 blue terminals under Fleet Command on starboard (+X) at Y ~ -2.8.
-                for y_try in (-2.4, -1.5, -3.3):
-                    self.ship_goto(0.0, y_try, tol=0.45, max_steps=14)
-                    self.ship_turn(90.0)
-                    self.ship_goto(2.35, y_try, tol=0.25, max_steps=8)
-                    p_now, _ = self.ship_pos()
-                    if p_now[0] >= 1.25 and self.prompt_visible("arrival", prompt):
+                # The 4 blue consoles under Fleet Command at (+2.35, -2.4) are [E] CONTROL CENTER (Bureau).
+                # The 4 [E] SHIP MANAGEMENT terminals sit in the port (-X) mid-bay aft of Armory at Y ~ -6.0..-10.5
+                # (directly opposite the Stratagem Hero arcade cabinet on starboard +X).
+                if pos[1] > 4.5:
+                    self.ship_goto(0.0, 2.0, tol=0.55, max_steps=14)
+                self.ship_goto(0.0, -6.5, tol=0.5, max_steps=16)
+                for y_try in (-7.2, -8.6, -6.0, -10.0, -11.2):
+                    self.ship_goto(-1.4, y_try, tol=0.45, max_steps=8)
+                    self.ship_turn(-90.0)
+                    if self.ship_goto(-5.2, y_try, prompt=prompt, tol=0.35, max_steps=10):
                         matched_arrival = True
                         break
-                    self.ship_goto(0.0, y_try, tol=0.45, max_steps=6)
+                    p_now, _ = self.ship_pos()
+                    if p_now[0] <= -2.0:
+                        for look in (-90.0, 0.0, 180.0):
+                            self.ship_turn(look)
+                            if self.prompt_visible("arrival", prompt):
+                                matched_arrival = True
+                                break
+                        if matched_arrival:
+                            break
+                    self.ship_goto(-1.2, y_try, tol=0.45, max_steps=6)
             elif name == "table":
                 self.ship_goto(0.0, 3.8, tol=0.5, max_steps=14)
                 self.ship_turn(0.0)
@@ -2717,27 +2735,33 @@ class Game:
                         break
                     self.act(keys=("W",), seconds=.34)
             elif name == "pod":
-                # Hellpods sit on the starboard (+X) and port (-X) bridge wings at Y ~ 3.8..5.5,
-                # accessed from the foot of the center catwalk stairs at Y ~ 6.2.
-                if pos[1] < 4.5:
-                    self.ship_goto(0.0, 6.2, tol=0.55, max_steps=14)
-                else:
-                    if self.ship_goto(0.0, 6.2, prompt=prompt, tol=0.55, max_steps=10):
-                        matched_arrival = self.prompt_visible("arrival", prompt)
-                candidates = [(2.8, 5.4, 135.0), (3.2, 4.3, 180.0), (3.2, 3.6, 90.0),
-                              (-2.8, 5.4, -135.0), (-3.2, 4.3, 180.0), (-3.2, 3.6, -90.0),
-                              (2.8, 7.4, 90.0), (-2.8, 7.4, -90.0)]
-                for tx, ty, look in candidates:
+                # The 4 open Drop Pods sit forward of the holotable (Y ~ +13.8..+16.0, X ~ +-2.4..+-3.8),
+                # accessed by walking to (0, +10.8) in front of the holotable, stepping around the table
+                # to (+-2.4, +11.8), and climbing the 5 side steps onto the Drop Pod launch deck.
+                if pos[1] < 2.0:
+                    self.ship_goto(0.0, 3.8, tol=0.55, max_steps=16)
+                self.ship_goto(0.0, 10.8, tol=0.55, max_steps=16)
+                pod_wings = [
+                    ((2.4, 11.8), [(3.0, 14.3, 0.0), (3.3, 15.4, 90.0), (2.5, 15.5, 0.0), (3.4, 13.8, 90.0)]),
+                    ((-2.4, 11.8), [(-3.0, 14.3, 0.0), (-3.3, 15.4, -90.0), (-2.5, 15.5, 0.0), (-3.4, 13.8, -90.0)]),
+                ]
+                for entry_xy, wing_pts in pod_wings:
                     if matched_arrival:
                         break
-                    if self.ship_goto(tx, ty, prompt=prompt, tol=0.45, max_steps=10):
+                    self.ship_goto(0.0, 10.8, tol=0.55, max_steps=8)
+                    if self.ship_goto(entry_xy[0], entry_xy[1], prompt=prompt, tol=0.45, max_steps=10):
                         if self.prompt_visible("arrival", prompt):
                             matched_arrival = True
                             break
-                    self.ship_turn(look)
-                    if self.prompt_visible("arrival", prompt):
-                        matched_arrival = True
-                        break
+                    for tx, ty, look in wing_pts:
+                        if self.ship_goto(tx, ty, prompt=prompt, tol=0.4, max_steps=10):
+                            if self.prompt_visible("arrival", prompt):
+                                matched_arrival = True
+                                break
+                        self.ship_turn(look)
+                        if self.prompt_visible("arrival", prompt):
+                            matched_arrival = True
+                            break
             else:
                 for _ in range(20):
                     shot = self.capture("walk")
@@ -2951,14 +2975,16 @@ class Game:
             self.ctrl.call("camera_restore")
             time.sleep(.22)
         # Refresh bridge monitor capture while wearing Biker Scout (clean Imperial silhouette)
-        self.ship_goto(0.0, -2.8, tol=0.45, max_steps=6)
-        self.ship_turn(90.0)
+        self.ship_goto(0.0, -1.7, tol=0.45, max_steps=6)
+        self.ship_turn(115.0)
+        self.act(dy=-140, seconds=.12)
         self.burst(.7, "bridge")
+        self.act(dy=140, seconds=.12)
         # Walk equipped Biker Scout all the way to the Galactic Civil War holotable for far LOD
         self.ship_walk("table")
         self.equipped_view("biker_scout_far_lod")
         try:
-            for yaw, pitch, dist in ((162, 7, 4.8), (22, 8, 5.2)):
+            for yaw, pitch, dist in ((132, 7, 4.6), (22, 8, 5.2)):
                 self.ctrl.orbit(yaw, pitch, dist, 12)
                 time.sleep(.25)
                 self.capture("biker_scout_far_lod")
@@ -3015,7 +3041,7 @@ class Game:
             shot = self.capture("menu")
             top = self.text(shot, (0, 0, .45, .16))
             if includes(top, "ISD" if self.mode == "empire" else "RSD"):
-                self.open_ship_terminal(("destroyer", "stratagems", "ship module"))
+                self.open_ship_terminal(("star destroyer", "venator", "destroyer", "stratagems", "ship module"))
             if getattr(self, "input", None):
                 self.input.point(640, 360)
             # Switch from Tab 1 (DESTROYER) to Tab 2 (STRATAGEMS) via click or [E] tab key.
