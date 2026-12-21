@@ -52,6 +52,7 @@ static const char* SwTextDetour(uint32_t id, void* a, void* b, void* c) {
     }
     const SwLocTable* tbl = (const SwLocTable*)InterlockedCompareExchangePointer(
         (PVOID volatile*)&g_active_table, NULL, NULL);
+    /* IDs are unique across the 18 US tables, including those absent from the pack. */
     const char* hit = tbl != NULL ? SwLocLookup(tbl, id) : NULL;
     if (hit != NULL) {
         if (InterlockedCompareExchange(&g_logged_first_hit, 1, 0) == 0) {

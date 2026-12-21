@@ -1,8 +1,8 @@
-Heavy SEAF Presence 1.2.0-clonedivers.44
+Heavy SEAF Presence 1.2.0-clonedivers.45
 
 Clonedivers and EmpireDivers **v2.5.5** for build **25480438**, HellForge 0.5.0-beta, engine 0.1.58 and SDK 20. Modifier **1401** is what makes Pelicans bring SEAF squads into a mission. Effect **1400** is the galactic-map name. HellForge's backend serves an empty galactic-effect catalog, so the mission never learns what 1401 does. This mod gives the game that catalog at startup, adds both ids to every planet when the war status is parsed, and writes them again if the game rebuilds the planet table.
 
-On a mission, SEAF arrive with the game's own Heavy SEAF Presence patrols and when **SEAF Reinforcement** is called. Automatic waves are off by default; with **CONSTANT DROPS** on, a wave is called in once the player is on the ground and another every 120 seconds after that, one squad per wave by default. The host preset sets the wave ceiling.
+On a mission, SEAF arrive with the game's own Heavy SEAF Presence patrols and when you call for reinforcements. Automatic waves are off by default; with **CONSTANT DROPS** on, a wave is called in once the player is on the ground and another every 120 seconds after that, one squad per wave by default. The host preset sets the wave ceiling.
 
 ## Defaults
 
@@ -46,7 +46,9 @@ The native patrol template cap stays at the game's default (about 18 SEAF) unles
 
 ## Call-in and constant drops
 
-SEAF Reinforcement is a supply stratagem, code `LRLRUD`. One throw starts a Heavy SEAF Presence wave at the beacon: three squads, on a 90 second cooldown. With **CONSTANT DROPS** off (the default, `constant=0`) a wave shows up only when that stratagem is called; turned on, the timer sends waves as well. The game's own drops are unaffected by either.
+The supply stratagem uses the active visual pack in `hellforge-mods.json`. Empire shows **Imperial Squad Reinforcement**. Clones and Commandos show **Republic Clone Squad**. Regular, missing or ambiguous pack orders keep **SEAF Reinforcement**.
+
+Enter `LRLRUD` and throw the beacon to call three squads. The cooldown is 90 seconds. **CONSTANT DROPS** adds timed waves without changing the call-in or native patrols.
 
 All six rows appear when a menu loads. **Universal Mod Menu** (the MODS page inside giblett's megapack v42) is a code mod, and this mod registers with its C API. The native **Vanilla Plus Megapack** replaced that menu with its own Mod Options Menu, which only Lua addons can register into: this mod ships a small Lua addon (`data/9ba626afa44a3aa3.patch_900`) that adds the same six rows there and passes values back and forth through `HeavySeafMenu.values` beside the game's logs. With neither menu, `options.ini` is the only place.
 

@@ -2504,16 +2504,25 @@ static void RegisterCallIn(void)
     call.size = (uint32_t)sizeof call;
     call.base = HF_STRATAGEM_AMG43_MACHINE_GUN_SENTRY;
     call.name = "local/heavy_seaf_presence/reinforcement";
-    call.title = "SEAF Reinforcement";
-    call.description = "A Heavy SEAF Presence wave at the beacon: three squads. Turn off Constant drops on the MODS page when you want SEAF only on call.";
+    // Use the same verified pack order as the shuttle guns, even on joiners.
+    if (OptionsVerifiedEmpirePack()) {
+        call.title = "Imperial Squad Reinforcement";
+        call.description = "The local Imperial garrison sends three stormtrooper squads to the beacon.";
+    } else if (OptionsVerifiedClonesPack()) {
+        call.title = "Republic Clone Squad";
+        call.description = "The Grand Army of the Republic deploys three clone trooper squads at the beacon.";
+    } else {
+        call.title = "SEAF Reinforcement";
+        call.description = "A Heavy SEAF Presence wave at the beacon: three squads. Turn off Constant drops on the MODS page when you want SEAF only on call.";
+    }
     call.code = "LRLRUD";
     call.cooldown = 90.0f;
     call.uses = -1;
     call.category = HF_CATEGORY_SUPPLY;
     call.beam = HF_BEAM_BLUE;
     g_call_type = g_api->add_stratagem(g_mod, &call);
-    if (g_call_type == 0) Log("SEAF Reinforcement stratagem was refused");
-    else Log("SEAF Reinforcement stratagem registered, code LRLRUD, type %u", g_call_type);
+    if (g_call_type == 0) Log("%s stratagem was refused", call.title);
+    else Log("%s stratagem registered, code LRLRUD, type %u", call.title, g_call_type);
 }
 
 /* A private copy of the SEAF squad's payload, so this row does not share the vanilla stratagem's pointer. */
@@ -3486,7 +3495,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     OptionsMenuStart(hf, mod);
     HeavyInstallProtection(build);
     if (build && !strcmp(build, "25480438")) HeavyRegisterBolt();
-    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.44: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
+    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.45: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
         MODIFIER, MARKER, SquadStep(), OptionsConstant(), OptionsWaveCeiling(), build != NULL ? build : "?");
     g_squads_tick_joined = (heavy_seaf_squads_init(hf, mod) == 0) ? 1 : 0;
     if (!g_squads_tick_joined) Log("custom squad delivery did not initialize; waves will use regular SEAF");

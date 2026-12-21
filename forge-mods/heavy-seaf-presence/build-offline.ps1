@@ -128,7 +128,8 @@ try {
 
     # 5. Package zip & compute SHA-256 + ContentHash
     # Preserve earlier candidate ZIPs as immutable rollback evidence.
-    $zipPath=Join-Path $out 'Clonedivers-Heavy-SEAF-1.2.0-clonedivers.44.zip'
+    $version = (Get-Content -LiteralPath "$stage\hellforge-mod.json" -Raw | ConvertFrom-Json).version
+    $zipPath=Join-Path $out "Clonedivers-Heavy-SEAF-$version.zip"
     Add-Type -AssemblyName System.IO.Compression
     $partialZip=$zipPath+'.partial'
     $zipStream=[IO.File]::Open($partialZip,[IO.FileMode]::Create)

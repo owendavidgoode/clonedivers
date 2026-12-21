@@ -259,7 +259,11 @@ static int HasFactionLeak(const char* s) {
         "milky way", "prosperity city", "new hope city", "old kiruna", "new havenites", "great york conundrum",
         "stratagem hero", "ship master", "loyalty officer", "voragon", "altra", "xenoentomology",
         "dissident danny", "robot", "panzer division", "phalanx division", "assault division",
-        "great host", "planetary defense cannon", "great expedition"
+        "great host", "planetary defense cannon", "great expedition", "zealot",
+        "fusion smelter beam", "fusion repeater", "fusion cannon", "fusion autocannon",
+        "fusion carbine", "fusion assault gun", "fusion flak gun", "sr005 rocket", "quantum staff",
+        "requisition slips", "your first dive", "ready to dive", "live to dive", "dive to the surface",
+        "dive, dive again"
     };
     return HasPackLeak(s) ||
            ContainsTerm(s, terms, sizeof terms / sizeof *terms, 1) ||
@@ -641,8 +645,8 @@ static void TestCaptionMarkers(void) {
             ++entries;
             segments += n;
         }
-        CHECK(entries == (empire ? 2211 : 2235), "timed dialogue entry coverage");
-        CHECK(segments == (empire ? 3561 : 3619), "complete caption segment coverage");
+        CHECK(entries == (empire ? 2215 : 2239), "timed dialogue entry coverage");
+        CHECK(segments == (empire ? 3565 : 3623), "complete caption segment coverage");
     }
 }
 
@@ -747,7 +751,12 @@ static void TestCuratedTablesInvariants(void) {
           !SamePlaceholders("#LOCATION", "#LOCATION_PRE#LOCATION#LOCATION_POST"),
           "placeholder names and multiplicities, including adjacent tokens");
     TestCounterpartIndex();
-    CHECK(SW_EMPIRE_CURATED_COUNT == 6607u && SW_CLONES_CURATED_COUNT == 6542u, "complete curated tables");
+    CHECK(HasVisibleLeak("HELLDIVE") && HasVisibleLeak("SUPER HELLDIVE") &&
+          HasVisibleLeak("HEAVY FUSION REPEATER") && HasVisibleLeak("Quantum Staff"),
+          "native-only difficulty and weapon names are covered");
+    CHECK(HasVisibleLeak("YOUR FIRST DIVE") && HasVisibleLeak("Live to dive another day.") &&
+          !HasVisibleLeak("Dive to the ground"), "distinguish deployments from the movement control");
+    CHECK(SW_EMPIRE_CURATED_COUNT == 6631u && SW_CLONES_CURATED_COUNT == 6566u, "complete curated tables");
     for (SwLocMode mode = SW_LOC_MODE_EMPIRE; mode <= SW_LOC_MODE_CLONES; ++mode) {
         const SwCuratedOverride* rows;
         uint32_t count = SwLocGetCuratedSpan(mode, &rows);
@@ -1592,7 +1601,72 @@ static void TestSparseForgeCreditsPilotCaptions(const char* fixture_dir) {
     RemoveDirectoryA(sparse_dir);
 }
 
-static void TestForgeCreditsMixedOverlay(const char* fixture_dir) {
+/* The test fixture contains the original logical MAIN unpacked from bundles.nxa.
+ * Enumerate the directory independently of both the Python audit and the packs. */
+static int ReadNativeSet(const char* fixture, SwRawTextSet* native) {
+    char path[MAX_PATH];
+    int n = snprintf(path, sizeof path, "%s\\9ba626afa44a3aa3", fixture);
+    if (n <= 0 || (size_t)n >= sizeof path) return 0;
+    FILE* fp = fopen(path, "rb");
+    if (!fp) return 0;
+    uint8_t header[72], row[80];
+    uint32_t resources = 0, total = 0;
+    int ok = 0;
+    if (fread(header, 1, sizeof header, fp) != sizeof header ||
+        SwLocReadU32(header) != SW_LOC_ARCHIVE_MAGIC || SwLocReadU32(header+4) > SW_LOC_MAX_TYPES ||
+        SwLocReadU32(header+8) > SW_LOC_MAX_FILES ||
+        fseek(fp, 72L + 32L * SwLocReadU32(header+4), SEEK_SET)) goto done;
+    native->views = (SwRawTextView*)calloc(SW_LOC_MAX_US_TABLES, sizeof *native->views);
+    if (!native->views) goto done;
+    for (uint32_t i = 0; i < SwLocReadU32(header+8); ++i) {
+        if (fread(row, 1, sizeof row, fp) != sizeof row) goto done;
+        if (SwLocReadU64(row+8) != SW_LOC_TEXT_TYPE) continue;
+        ++resources;
+        uint64_t name = SwLocReadU64(row);
+        /* One empty native resource has a count of zero and no language field. */
+        if (name == 0xAC8972D50565FE0AULL && SwLocReadU32(row+56) == 12u) continue;
+        SwRawTextView view;
+        if (SwLocReadNamedTextFromPatch(path, name, &view) != 1) goto done;
+        if (view.language != SW_LOC_US_LANG_ID) {
+            SwLocFreeView(&view);
+            continue;
+        }
+        if (native->count == SW_LOC_MAX_US_TABLES) { SwLocFreeView(&view); goto done; }
+        for (uint32_t j = 0; j < view.count; ++j) {
+            CHECK(!j || view.keys[j-1] < view.keys[j], "strictly ordered native IDs");
+            CHECK(!SwLocRawLookupAcrossViews(native->views, native->count, view.keys[j]),
+                  "unique native ID across US tables");
+        }
+        total += view.count;
+        native->views[native->count++] = view;
+    }
+    ok = resources == 265u && native->count == 18u && total == 24735u;
+    printf("NATIVE resources=%u US=%u strings=%u\n", resources, native->count, total);
+done:
+    fclose(fp);
+    return ok;
+}
+
+/* Borrow the winning table for each native resource. A pack must replace a
+ * complete table, with the exact native key order used by the format checks. */
+static int ProjectPack(const SwRawTextSet* native, const SwRawTextSet* pack, SwRawTextView* views) {
+    if (native->count != 18u || pack->count != 14u) return 0;
+    memcpy(views, native->views, native->count * sizeof *views);
+    uint32_t packed = 0;
+    for (uint32_t i = 0; i < pack->count; ++i) {
+        const SwRawTextView* v = pack->views+i;
+        uint32_t t = 0;
+        while (t < native->count && views[t].name_hash != v->name_hash) ++t;
+        if (t == native->count || views[t].blob != native->views[t].blob ||
+            v->language != SW_LOC_US_LANG_ID || v->count != views[t].count ||
+            memcmp(v->keys, views[t].keys, v->count * sizeof *v->keys)) return 0;
+        views[t] = *v;
+        packed += v->count;
+    }
+    return packed == 20306u;
+}
+
+static void TestForgeCreditsMixedOverlay(const char* fixture_dir, const SwRawTextSet* native) {
     char fc_dir[MAX_PATH], p_pack[MAX_PATH], p_fc[MAX_PATH];
     int n = snprintf(fc_dir, sizeof fc_dir, "%s\\fc_mixed", fixture_dir);
     CHECK(n > 0 && (size_t)n < sizeof fc_dir, "fc_mixed fixture dir path");
@@ -1770,12 +1844,14 @@ static void TestForgeCreditsMixedOverlay(const char* fixture_dir) {
                       rep.mode == (m ? SW_LOC_MODE_EMPIRE : SW_LOC_MODE_CLONES) && rep.base_string_count == 7130u,
                       "SwLocLoadFromDataDir succeeds under real 7,130-string 3-table patch_69");
 
-                CHECK(SwLocReadAllUsTextsFromPatch(p_base_pack, &pack_set) == 1 && pack_set.count == 14u,
-                      "read all 14 pack tables for real patch_69 effective projection");
+                SwRawTextView views[18];
+                int complete = SwLocReadAllUsTextsFromPatch(p_base_pack, &pack_set) == 1 &&
+                               ProjectPack(native, &pack_set, views);
+                CHECK(complete, "read all 18 tables for real patch_69 effective projection");
 
                 uint32_t eff_leaks = 0, eff_doubled = 0, fc_retained = 0;
-                for (uint32_t t = 0; t < pack_set.count; ++t) {
-                    const SwRawTextView* pv = &pack_set.views[t];
+                for (uint32_t t = 0; complete && t < native->count; ++t) {
+                    const SwRawTextView* pv = &views[t];
                     if (have_picker && pv->name_hash == SW_LOC_US_TEXT_NAME) pv = &picker_set.views[0];
                     const SwRawTextView* fv = NULL;
                     for (uint32_t f = 0; f < fc_set.count; ++f) {
@@ -1818,21 +1894,6 @@ static void TestForgeCreditsMixedOverlay(const char* fixture_dir) {
         SwLocFreeSet(&fc_set);
     }
     RemoveDirectoryA(fc_dir);
-}
-
-/* Build 25480438. These six r52 rows have stale substitutions in the
- * original pack. Check the native token multiset, including repeated keys. */
-static const char* ExpectedPlaceholders(SwLocMode mode, uint32_t id, const char* raw) {
-    if (mode != SW_LOC_MODE_CLONES) return raw;
-    switch (id) {
-        case 0x01B7B0B4u: return "#V_ONE";
-        case 0x4A6BFA7Du: case 0x8D7B8ABCu: case 0xBF0A3EA6u: return "";
-        case 0x511801EFu: return "#RACE_PRE#RACE#RACE_POST#DIFF_PRE#DIFF#DIFF_POST#COUNT_PRE#COUNT#COUNT_POST"
-                                 "#MULTI#LOCATION_PRE#LOCATION#LOCATION_POST";
-        case 0x9101EF05u: return "#DIFF_PRE#DIFF#DIFF_POST#COUNT_PRE#COUNT#COUNT_POST"
-                                 "#MULTI#LOCATION_PRE#LOCATION#LOCATION_POST";
-        default: return raw;
-    }
 }
 
 static int SameCaptionTimes(const char* a, const char* b) {
@@ -1998,7 +2059,7 @@ static void AuditRealLoader(const char* fixture, const char* label, const char* 
             }
         }
         if (dump) CHECK(!fclose(dump), "complete loader dump");
-        CHECK(count == 20386u && protected == (overlay ? 10u : 0u), "all addressable keys in loader");
+        CHECK(count == 24815u && protected == (overlay ? 10u : 0u), "all addressable keys in loader");
         CHECK(!mismatches && !citations && !leaks && !doubles, "clean real loader projection");
         printf("LOADER %s pack=%d base=%d strings=%u protected=%u mismatches=%u citations=%u leaks=%u doubled=%u\n",
                label, top, rep.base_patch_index, count, protected, mismatches, citations, leaks, doubles);
@@ -2007,9 +2068,12 @@ static void AuditRealLoader(const char* fixture, const char* label, const char* 
     SwLocFreeSet(&fc);
 }
 
-static void AuditEffectiveSet(const char* label, SwRawTextSet* set, SwLocMode mode, const char* artillery,
-                              const char* fixture, const char* pack) {
-    CHECK(set->count == 14u, "all 14 US English TEXT tables");
+static void AuditEffectiveSet(const char* label, const SwRawTextSet* native, const SwRawTextSet* layers,
+                              SwLocMode mode, const char* artillery, const char* fixture, const char* pack) {
+    SwRawTextView views[18];
+    if (!ProjectPack(native, layers, views)) { CHECK(0, "complete native and pack projection"); return; }
+    const SwRawTextSet projected = { views, native->count };
+    const SwRawTextSet* set = &projected;
     CHECK(SwLocDetectModeFromViews(set->views, set->count) == mode, "archive mode");
     SwLocTable table = {0};
     SwLocLoadReport report = {0};
@@ -2025,9 +2089,11 @@ static void AuditEffectiveSet(const char* label, SwRawTextSet* set, SwLocMode mo
     uint32_t droids = 0, shadow_guards = 0, substitutions = 0, retimed = 0;
     for (uint32_t t = 0; t < set->count; ++t) {
         const SwRawTextView* view = set->views+t;
+        const SwRawTextView* original = native->views+t;
         for (uint32_t i = 0; i < view->count; ++i) {
             uint32_t id = view->keys[i];
             const char* raw = (const char*)(view->blob + view->offsets[i]);
+            const char* before = (const char*)(original->blob + original->offsets[i]);
             const char* override = SwLocLookup(&table, id);
             const char* value = override ? override : raw;
             ++total;
@@ -2047,11 +2113,13 @@ static void AuditEffectiveSet(const char* label, SwRawTextSet* set, SwLocMode mo
             if (id == SW_LOC_WARBOND_LOCKED_ID || SwLocContainsCI(raw, "forge credit"))
                 CHECK(!override, "protected text uses the original provider");
             int leak = HasVisibleLeak(value), repeat = HasDoubledWord(value);
-            int restored = mode == SW_LOC_MODE_CLONES && (id == 0x102B1254u || id == 0x1909E75Au ||
-                           id == 0x2D635245u || id == 0x6EB7BD2Du || id == 0x9FBBFBE5u);
-            CHECK(SameTags(restored ? "<i=1></i>" : raw, value), "exact formatting tags including restored native emphasis");
+            CHECK(SameTags(before, value), "exact native formatting tags including restored emphasis");
+            if (view->name_hash == 0xB8520E0395D4E51EULL || view->name_hash == 0xB002036A5FDEE1AFULL)
+                CHECK(!strcmp(before, value), "native lip-sync and formatting tables preserved byte for byte");
+            if (id == 0xA7D3757Bu || id == 0xD2E741A5u)
+                CHECK(!strcmp(before, value) && strstr(value, "/##helldivers2)"), "native commercial terms link intact");
             CHECK(!HasCitation(value), "zero visible counterpart citations");
-            int changed = !SamePlaceholders(ExpectedPlaceholders(mode, id, raw), value);
+            int changed = !SamePlaceholders(before, value);
             leaks += leak;
             doubled += repeat;
             tokens += changed;
@@ -2082,7 +2150,7 @@ static void AuditEffectiveSet(const char* label, SwRawTextSet* set, SwLocMode mo
             if (!_stricmp(value, "Imperial Shadow Guard")) ++shadow_guards;
         }
     }
-    CHECK(total == 20306u, "complete US English key set");
+    CHECK(total == 24735u, "complete US English key set");
     for (uint32_t i = 0; i < table.count; ++i) {
         const SwLocEntry* e = &table.entries[i];
         if (SwLocRawLookupAcrossViews(set->views, set->count, e->id)) continue;
@@ -2093,8 +2161,15 @@ static void AuditEffectiveSet(const char* label, SwRawTextSet* set, SwLocMode mo
         CHECK(*e->text && !HasCitation(e->text) && !HasFormatArgument(e->text) &&
               !strpbrk(e->text, "#<{"), "clean supplemental SDK or Armory field");
     }
-    CHECK(total == 20386u, "20,306 native rows plus 80 supplemental fields");
+    CHECK(total == 24815u, "24,735 native rows plus 80 supplemental fields");
     const KvPair regressions[] = {
+        {0xAB3FD5D6u, "COMBAT DROP"},
+        {0xFD771327u, "COMBAT DROP"},
+        {0x7FC1819Eu, "EXTREME COMBAT DROP"},
+        {0x6A31A1BBu, "YOUR FIRST DROP"},
+        {0x7B63D01Cu, "DIVE"},
+        {0x22C9405Cu, mode == SW_LOC_MODE_EMPIRE ? "Droid Cutting Beam" : "Separatist Cutting Beam"},
+        {0xE28A4378u, "Electrostaff"},
         {0x392F5284u, mode == SW_LOC_MODE_EMPIRE ? "ISD" : "RSD"},
         {0x8FE280CFu, mode == SW_LOC_MODE_EMPIRE ? "{0.00->1.56}Droid Outpost destroyed." :
                                                    "{0.00->1.56}Separatist Outpost destroyed."},
@@ -2119,9 +2194,17 @@ static void AuditEffectiveSet(const char* label, SwRawTextSet* set, SwLocMode mo
     CHECK(!leaks && !doubled && !tokens, "effective strings retain tokens without leaks or adjacent repeats");
     CHECK(timed == 7300u && segments == 9455u && repairs == 14u, "complete dialogue including repaired source cues");
     CHECK(retimed == (mode == SW_LOC_MODE_EMPIRE ? 5u : 0u), "only the five Imperial voice takes use alternate timing");
-    CHECK(substitutions == 1126u, "all native placeholder occurrences retained");
-    if (mode == SW_LOC_MODE_EMPIRE)
+    CHECK(substitutions == 1258u, "all native placeholder occurrences retained");
+    if (mode == SW_LOC_MODE_EMPIRE) {
         CHECK(droids == 2u && shadow_guards == 2u, "one upper/cased KX-Series Security Droid pair on B-27 and one Imperial Shadow Guard pair on RE-824");
+        const char* title = EffectiveText(set, &table, 0x90D5F96Fu);
+        const char* upper = EffectiveText(set, &table, 0x522264C5u);
+        const char* description = EffectiveText(set, &table, 0x2D6CFB8Bu);
+        CHECK(title && !strcmp(title, "Imperial Inquisitorius Cultist") &&
+              upper && !strcmp(upper, "IMPERIAL INQUISITORIUS CULTIST") &&
+              description && strstr(description, title) && !strstr(description, "Jedi-purged"),
+              "IE-57 armor and helmet share the Inquisitorius title and description");
+    }
     AuditPermitHeaders(set, &table);
     if (fixture) AuditRealLoader(fixture, label, pack, set, mode, &table);
     printf("PASS %s tables=%u strings=%u timed=%u segments=%u repaired=%u placeholders=%u leaks=%u doubled=%u placeholder_mismatches=%u\n",
@@ -2129,7 +2212,8 @@ static void AuditEffectiveSet(const char* label, SwRawTextSet* set, SwLocMode mo
     SwLocFreeTable(&table);
 }
 
-static void AuditRealPackArchive(const char* fixture, const char* label, const char* path, SwLocMode mode) {
+static void AuditRealPackArchive(const char* fixture, const SwRawTextSet* native, const char* label,
+                                 const char* path, SwLocMode mode) {
     if (!path || !*path) return;
     SwRawTextSet set = {0};
     int rc = SwLocReadAllUsTextsFromPatch(path, &set);
@@ -2141,7 +2225,7 @@ static void AuditRealPackArchive(const char* fixture, const char* label, const c
         const char* prior[] = {"empire-patch_1042", "empire-patch_1042+1063"};
         for (int i = 0; i < 2; ++i) {
             if (!layers[i] || !*layers[i]) continue;
-            AuditEffectiveSet(prior[i], &set, mode, artillery, NULL, NULL);
+            AuditEffectiveSet(prior[i], native, &set, mode, artillery, NULL, NULL);
             SwRawTextSet layer = {0};
             rc = SwLocReadAllUsTextsFromPatch(layers[i], &layer);
             int valid = rc == 1 && layer.count == 1 && layer.views[0].name_hash == SW_LOC_US_TEXT_NAME &&
@@ -2160,7 +2244,7 @@ static void AuditRealPackArchive(const char* fixture, const char* label, const c
             SwLocFreeSet(&layer);
         }
     }
-    AuditEffectiveSet(label, &set, mode, artillery, fixture, path);
+    AuditEffectiveSet(label, native, &set, mode, artillery, fixture, path);
     SwLocFreeSet(&set);
 }
 
@@ -2381,10 +2465,17 @@ int main(int argc, char** argv) {
     TestSyntheticWorkflows(argv[1]);
     TestCuratedClonesAndEmpireWorkflows(argv[1]);
     TestSparseForgeCreditsPilotCaptions(argv[1]);
-    TestForgeCreditsMixedOverlay(argv[1]);
-    AuditRealPackArchive(argv[1], "clones", getenv("SW_LOC_CLONES_TEXT"), SW_LOC_MODE_CLONES);
-    AuditRealPackArchive(argv[1], "commandos", getenv("SW_LOC_COMMANDOS_TEXT"), SW_LOC_MODE_CLONES);
-    AuditRealPackArchive(argv[1], "empire", getenv("SW_LOC_EMPIRE_TEXT"), SW_LOC_MODE_EMPIRE);
+    const char* clones = getenv("SW_LOC_CLONES_TEXT");
+    const char* commandos = getenv("SW_LOC_COMMANDOS_TEXT");
+    const char* empire = getenv("SW_LOC_EMPIRE_TEXT");
+    SwRawTextSet native = {0};
+    if ((clones && *clones) || (commandos && *commandos) || (empire && *empire))
+        CHECK(ReadNativeSet(argv[1], &native), "enumerate all native US English TEXT resources");
+    TestForgeCreditsMixedOverlay(argv[1], &native);
+    AuditRealPackArchive(argv[1], &native, "clones", clones, SW_LOC_MODE_CLONES);
+    AuditRealPackArchive(argv[1], &native, "commandos", commandos, SW_LOC_MODE_CLONES);
+    AuditRealPackArchive(argv[1], &native, "empire", empire, SW_LOC_MODE_EMPIRE);
+    SwLocFreeSet(&native);
 
     if (g_failed != 0) {
         fprintf(stderr, "FAILED %d / %d checks\n", g_failed, g_checks);

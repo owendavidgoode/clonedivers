@@ -18,6 +18,17 @@ import struct
 import sys
 
 TEXT = 0x0D972BAB10B40FD3
+US_ENGLISH = 0x03F97B57
+NATIVE_ARCHIVE = "9ba626afa44a3aa3"
+NATIVE_MAIN_SHA256 = "521682b38f01dd6dee4e08af18af01409e7b1796577860ad4b9343eb8d8c224d"
+# Cross-check coverage after discovery. Never use these IDs to select resources.
+NATIVE_ONLY = {
+    0x20A8404BB66605A2: "weapons and rewards",
+    0x887C0BDA5E1112AE: "difficulty and stratagem labels",
+    0xB002036A5FDEE1AF: "formatting",
+    0xB8520E0395D4E51E: "lip-sync",
+}
+ARMORY = 0x7C7587B563F10985
 ROW = struct.Struct("<7Q6I")
 SUPPORTED_BUNDLES = "6e3a4e8c89be8d376f34b8118fafe3048756b96b7bdf3f3110306193b7b0945f"
 
@@ -31,7 +42,7 @@ def parse_text(blob: bytes) -> dict[int, str]:
     if len(blob) < 16:
         raise ValueError("Truncated TEXT header")
     count, language = struct.unpack_from("<II", blob, 8)
-    if language != 0x03F97B57 or 16 + count * 8 > len(blob):
+    if language != US_ENGLISH or 16 + count * 8 > len(blob):
         raise ValueError("Expected bounded US English TEXT table")
     keys = struct.unpack_from(f"<{count}I", blob, 16)
     offsets = struct.unpack_from(f"<{count}I", blob, 16 + count * 4)
@@ -45,8 +56,8 @@ def parse_text(blob: bytes) -> dict[int, str]:
     return result
 
 
-def archive_text(path: Path) -> dict[int, bytes]:
-    data = path.read_bytes()
+def archive_text(source: Path | bytes) -> dict[int, bytes]:
+    data = source if isinstance(source, bytes) else source.read_bytes()
     magic, types, count = struct.unpack_from("<III", data)
     start, end = 72 + 32 * types, 72 + 32 * types + 80 * count
     if magic != 0xF0000011 or end > len(data):
@@ -55,10 +66,46 @@ def archive_text(path: Path) -> dict[int, bytes]:
     for row in ROW.iter_unpack(data[start:end]):
         if row[1] != TEXT:
             continue
-        if row[0] in result or row[2] + row[7] > len(data):
+        if row[0] in result or row[2] < end or row[2] + row[7] > len(data):
             raise ValueError("Duplicate or out-of-bounds TEXT resource")
         result[row[0]] = data[row[2]:row[2] + row[7]]
     return result
+
+
+def native_main(data: Path) -> bytes:
+    """Unpack the original logical MAIN for both independent directory readers."""
+    if digest(data / "bundles.nxa") != SUPPORTED_BUNDLES:
+        raise ValueError("Native data differs from the supported-build bundles pin")
+    module_path = Path(__file__).with_name("hd2-native-archives.py")
+    spec = importlib.util.spec_from_file_location("localization_native_assets", module_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    reader = module.NativeSlim(data)
+    main = reader.read(NATIVE_ARCHIVE, 0, reader.archives[NATIVE_ARCHIVE]["size"])
+    if hashlib.sha256(main).hexdigest() != NATIVE_MAIN_SHA256:
+        raise ValueError("Unexpected build 25480438 native MAIN")
+    return main
+
+
+def native_tables(data: Path) -> tuple[dict[int, dict[int, str]], dict]:
+    """Walk the logical MAIN directory before looking at any visual pack."""
+    blobs = archive_text(native_main(data))
+    # This build has one zero-entry TEXT header with no language word.
+    if blobs.pop(0xAC8972D50565FE0A, None) != bytes.fromhex("aef3853e0000000000000000"):
+        raise ValueError("Unexpected empty native TEXT record")
+    tables, info = {}, []
+    for key, blob in blobs.items():
+        if len(blob) < 16:
+            raise ValueError(f"Truncated native TEXT {key:016x}")
+        if struct.unpack_from("<I", blob, 12)[0] != US_ENGLISH:
+            continue
+        tables[key] = parse_text(blob)
+        info.append({"table": f"{key:016x}", "count": len(tables[key]),
+                     "sha256": hashlib.sha256(blob).hexdigest()})
+    if len(tables) != 18 or sum(map(len, tables.values())) != 24735 or len(flatten(tables)) != 24735:
+        raise ValueError("Expected 18 native US tables with 24,735 distinct string IDs")
+    return tables, {"nativeArchive": NATIVE_ARCHIVE, "nativeMainSha256": NATIVE_MAIN_SHA256,
+                    "nativeTextResources": len(blobs) + 1, "nativeTables": info}
 
 
 def curated(source: str, mode: str) -> dict[int, str]:
@@ -190,7 +237,7 @@ def empire_kits(overrides, bindings):
     changes, = [ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
                 and any(isinstance(t, ast.Name) and t.id == "CHANGES" for t in n.targets)]
     kits = {num: fields for (_, num, sdk), fields in bindings.items() if not sdk}
-    checked = {}
+    checked, edits = {}, {}
     for kit, (name, description) in changes.items():
         fields = kits[int(kit, 16)]
         expected = {"description": description}
@@ -200,12 +247,13 @@ def empire_kits(overrides, bindings):
                 expected["cased"] = name
         for role, text in expected.items():
             key = fields[role]
-            if overrides.get(key) != text:
+            if key in edits or overrides.get(key) != text:
                 raise ValueError(f"Empire kit {kit} differs at {role} {key:08x}")
+            edits[key] = text
         checked[kit] = {role: f"{fields[role]:08x}" for role in expected}
-    if len(checked) != 11:
-        raise ValueError("Expected all eleven r72 Armory edits")
-    return checked
+    if len(checked) != 11 or len(edits) != 26:
+        raise ValueError("Expected 26 distinct r72 fields across eleven kits")
+    return checked, edits
 
 
 
@@ -290,12 +338,14 @@ TAG = re.compile(r"</?[A-Za-z][^>]*>")
 CUE = re.compile(r"\{\d+\.\d\d->\d+\.\d\d\}")
 MARKUP = re.compile(TAG.pattern + "|" + CUE.pattern)
 CITATION = re.compile(r"\(\s*replaces\s+|\[\s*vanilla\s*:", re.I)
+PROVIDER_SUFFIX = re.compile(r" (?:\(Replaces (.+)\)|\[Vanilla: (.+)\])\s*$")
 REPEAT = re.compile(r"\b([a-z0-9]+(?:[-/][a-z0-9]+)*(?:\s+[a-z0-9]+(?:[-/][a-z0-9]+)*){0,4})\s+\1\b", re.I)
 SIMPLE_REPEAT = re.compile(r"\b([a-z]{2,})\s+\1\b", re.I)
 # Single words use boundaries (e.g. Bug versus buggy or debug). Unit names
 # are supplemented by every native singular/plural pair in the name table.
 STOCK = (
-    r"super[\s.-]*(?:of )?earth|hell[\s.-]*(?:diver|dive|drop|pod|bomb|bot)|diver|"
+    r"super[\s.-]*(?:of )?earth|hell[\s.-]*(?:diver|divers2|dive|drop|pod|bomb|bot)|diver|"
+    r"your first dive|ready to dive|live to dive|dive to the surface|dive, dive again|"
     r"s[. -]?e[. -]?a[. -]?f|s[. -]?e[. -]?s|sest|d\.?s\.?s|(?:to|of) se(?!-\w)|"
     r"ministr(?:y|ies)|(?:un)?democra\w*|liberty|freedom|coretta|kelly|brasch|federation|"
     r"truth enforcer|truth whisperer|martian|new mombasa|exosuit|super destroyer|pelican|eagle|"
@@ -314,7 +364,8 @@ STOCK = (
     r"heeth|fenrir iii|erata prime|sol system|deep mantle forge|milky way|prosperity city|new hope city|"
     r"old kiruna|new havenites|great york conundrum|stratagem hero|ship master|loyalty officer|voragon|"
     r"altra|xenoentomology|dissident danny|robot|(?:panzer|phalanx|assault) division|great host|"
-    r"planetary defense cannon|great expedition"
+    r"planetary defense cannon|great expedition|fusion (?:smelter beam|repeater|cannon|autocannon|"
+    r"carbine|assault gun|flak gun)|sr005 rocket|quantum staff|requisition slips"
 )
 
 
@@ -349,6 +400,8 @@ def verify_scanner(stock):
         "Ministry of Truth", "SES #SHIP_NAME", "Bug Breach", "E-{0.74->2.22}710", "L-A-V",
         "Squids", "I.C.E.", "Eagle-1", "Pelican", "Hellpods", "Cyborgs", "Stratagem Jammer",
         "the Milky Way", "Prosperity City", "Loyalty {5.18->7.37}Officers", "Robot scum!", "PANZER DIVISION",
+        "HELLDIVE", "SUPER HELLDIVE", "HEAVY FUSION REPEATER", "SR005 Rocket", "Quantum Staff",
+        "Imperial Inquisitorius Zealot", "Helldivers2", "Your first dive", "Live to dive",
     )
     for text in examples:
         if not any(p.startswith("stock:") for p in problems(text, stock)):
@@ -358,7 +411,7 @@ def verify_scanner(stock):
     for text, reason in controls:
         if reason not in problems(text, stock):
             raise ValueError(f"Undetected {reason} in {text}")
-    if problems("debug buggy robotics Bottom Botelho seafood", stock):
+    if problems("debug buggy robotics Bottom Botelho seafood dive to the ground", stock):
         raise ValueError("False positive on unrelated English words")
     return len(examples) + len(controls) + 1
 
@@ -368,6 +421,53 @@ def projection_hash(values):
     for k, s in sorted(values.items()):
         sha.update(struct.pack("<I", k) + s.encode() + b"\0")
     return sha.hexdigest()
+
+
+# Pin the reviewed key + original provider bytes + curated text. A newly
+# masked provider change or a new override needs review even if it scans clean.
+EMPIRE_OVERRIDE_PINS = {
+    "patch_1063": "ce33bd2831d1ba088a9ea5509c3afbfc6f09b081d474f98b010bca3e355d558f",
+    "patch_1075": "de3b98fc8695887a88e6e2115801ff7b8667804b0db383b62d6078ddc86370cf",
+}
+
+
+def empire_alignment(banks: dict[str, dict[int, str]], overrides: dict[int, str],
+                     bindings: dict, edits: dict[int, str]) -> dict:
+    """Compare each raw provider independently, before whole-table precedence."""
+    kits = defaultdict(list)
+    for (slot, number, sdk), fields in bindings.items():
+        if not sdk and not slot.startswith("missing_"):
+            for role, key in fields.items():
+                kits[key].append(f"{slot}:{number:08x}:{role}")
+    result = {}
+    for patch, bank in banks.items():
+        changed = {k: s for k, s in bank.items() if k in overrides and overrides[k] != s}
+        signature = projection_hash({k: s + "\0" + overrides[k] for k, s in changed.items()})
+        rows = {}
+        for k, raw in sorted(changed.items()):
+            clean = PROVIDER_SUFFIX.sub("", raw)
+            if k in edits:
+                reason = "r72 Armory field"
+            elif k in {0x2D6CFB8B, 0x90D5F96F, 0x522264C5}:
+                reason = "IE-57 shared Inquisitorius Cultist copy avoids the native enemy name Zealot"
+            elif clean == overrides[k]:
+                reason = "retired citation only"
+            else:
+                reason = "curated Armory copy" if k in kits else "curated Empire copy"
+            rows[f"{k:08x}"] = dict(providerText=clean, citationRemoved=raw != clean,
+                                    effectiveText=overrides[k], reason=reason, kitFields=kits.get(k, []))
+        result[patch] = dict(rawFields=len(bank), intentionalOverrideCount=len(rows), overrides=rows,
+                             overrideSha256=signature, matchesReview=signature == EMPIRE_OVERRIDE_PINS[patch])
+    if "patch_1075" in banks:
+        bank = banks["patch_1075"]
+        mismatch = [f"{k:08x}" for k, expected in edits.items() if bank.get(k) != expected]
+        result["r72"] = dict(fields=len(edits), matched=len(edits)-len(mismatch), mismatches=mismatch,
+                             keys=[f"{k:08x}" for k in sorted(edits)], projectionSha256=projection_hash(edits))
+        if "patch_1063" in banks:
+            expected = {k: PROVIDER_SUFFIX.sub("", s) for k, s in banks["patch_1063"].items()} | edits
+            result["r72"]["unexpectedChanges"] = [f"{k:08x}" for k in sorted(bank.keys() | expected.keys())
+                                                  if bank.get(k) != expected.get(k)]
+    return result
 
 
 def valid_cues(text):
@@ -381,6 +481,34 @@ def valid_cues(text):
     return True
 
 
+# Purchases, prices and two spoken store tutorials must name the actual
+# currency. These are classifications, never exemptions from the full scan.
+STORE_CREDITS = {
+    0x246CCF47, 0x2CE16182, 0x2EA7DFD5, 0x2EFEB825, 0x365A11B5, 0x45959E9D,
+    0x4F6FCA2E, 0x56D3BD14, 0x5B043A3F, 0x9C524C54, 0xA1490676, 0xA9A92F7C,
+    0xB6D7C950, 0xC8C088ED, 0xCBCC99C1, 0xE99CA12E, 0xECF5FCD6,
+}
+STORE_TERM = re.compile(r"\bsuper[\s.-]*credits?\b", re.I)
+COMMERCIAL_TERMS = {0xA7D3757B, 0xD2E741A5}
+NOTICE = re.compile(r"\b(?:privacy policy|copyright|terms of service|EULA|Sony Interactive Entertainment|"
+                    r"Commercial Transactions Act|user agreement|data collected from your account)\b", re.I)
+PLATFORM = re.compile(r"\b(?:PlayStation|PSN|(?<!losing )Steam|Xbox|PlayFab|Microsoft|account link\w*|"
+                      r"link account|account not linked)\b", re.I)
+
+
+def protected_fields(native: dict[int, str], effective: dict[int, str]) -> dict:
+    groups = {
+        "storeCurrency": STORE_CREDITS,
+        "nativeCommercialTermsLinks": COMMERCIAL_TERMS,
+        "paymentAndRewardLabels": {0x9E9454F7, 0xD597BA8B, 0x0DB4B7F3},
+        "legalAndPrivacy": {k for k, s in native.items() if NOTICE.search(s)},
+        "platformAndAccount": {k for k, s in native.items() if PLATFORM.search(s)},
+    }
+    return {name: {"keys": [f"{k:08x}" for k in sorted(keys)],
+                   "projectionSha256": projection_hash({k: effective[k] for k in keys})}
+            for name, keys in groups.items()}
+
+
 def scan(native, effective, mode, stock, unit_keys):
     cues, issues, formats, tags = {}, [], [], []
     counts = Counter()
@@ -391,7 +519,14 @@ def scan(native, effective, mode, stock, unit_keys):
             formats.append(f"{k:08x}")
         if TAG.findall(text) != TAG.findall(before):
             tags.append(f"{k:08x}")
-        flags = problems(text, stock)
+        # Only the literal fragment in the two byte-identical PlayStation
+        # notices is a legal URL, never a display name. Scan the rest normally.
+        notice = k in COMMERCIAL_TERMS and text == before and "/##helldivers2)" in text
+        flags = problems(text.replace("/##helldivers2)", "/)") if notice else text, stock)
+        if k in COMMERCIAL_TERMS and not notice:
+            flags.append("changed commercial terms link")
+        if bool(STORE_TERM.search(MARKUP.sub("", text))) != (k in STORE_CREDITS):
+            flags.append("unexpected store currency")
         if k in unit_keys and normalize(before) == normalize(text):
             flags.append("unchanged enemy key")
         if not text.strip() and (before or k not in native):
@@ -406,6 +541,7 @@ def scan(native, effective, mode, stock, unit_keys):
     timing = projection_hash(cues)
     return {
         "effectiveStringCount": len(effective), "projectionSha256": projection_hash(effective),
+        "protectedFields": protected_fields(native, effective),
         "issues": issues, "stockTermCounts": {k[6:]: v for k, v in counts.items() if k.startswith("stock:")},
         "stockStringCount": sum(any(p.startswith("stock:") for p in r["problems"]) for r in issues),
         "citationStringCount": counts["citation"], "doubledWords": counts["doubled word"],
@@ -516,17 +652,20 @@ def compare_dumps(folder, mode, effective, forge, stock):
 def read_layer(path, overrides, originals, *, forge=False):
     blobs = archive_text(path)
     if forge:  # patch_69 also carries non-US tables.
-        blobs = {k: b for k, b in blobs.items() if b[12:16] == struct.pack("<I", 0x03F97B57)}
+        blobs = {k: b for k, b in blobs.items() if b[12:16] == struct.pack("<I", US_ENGLISH)}
     tables = {k: parse_text(b) for k, b in blobs.items()}
     tagged = set()
     for k, s in flatten(tables).items():
         if CITATION.search(s):
-            match = re.search(r"(?:\(Replaces (.+)\)|\[Vanilla: (.+)\])\s*$", s)
+            match = PROVIDER_SUFFIX.search(s)
             if (not match or (match[1] or match[2]).casefold() != originals.get(k, "").casefold()
                     or k not in overrides or CITATION.search(overrides[k])):
                 raise ValueError(f"Unmapped or unmasked provider citation {k:08x}")
             tagged.add(k)
+    # Inspect the whole pool as well, including superseded strings without keys.
+    pool_citations = sum(len(re.findall(CITATION.pattern.encode(), b, re.I)) for b in blobs.values())
     return tables, {"archive": str(path), "sha256": digest(path), "citationStringCount": len(tagged),
+                    "poolCitationCount": pool_citations,
                     "tables": [{"table": f"{k:016x}", "sha256": hashlib.sha256(blobs[k]).hexdigest(),
                                 "count": len(t)} for k, t in tables.items()]}
 
@@ -544,6 +683,20 @@ def probes(mode):
         0x35189938: "AAT BATTALION",
         0x3FC95D02: "PLANETARY TURBOLASER ARMED",
         0x02694B60: ("Imperial" if empire else "Republic") + " Artillery: Explosive",
+        0xAB3FD5D6: "COMBAT DROP",
+        0xFD771327: "COMBAT DROP",
+        0x7FC1819E: "EXTREME COMBAT DROP",
+        0x6A31A1BB: "YOUR FIRST DROP",
+        0x7B63D01C: "DIVE",
+        0x22C9405C: "Droid Cutting Beam" if empire else "Separatist Cutting Beam",
+        0xE28A4378: "Electrostaff",
+        0x9E9454F7: "Credit card",
+        0xD597BA8B: "Medal",
+        **({
+            0x522264C5: "IMPERIAL INQUISITORIUS CULTIST",
+            0x90D5F96F: "Imperial Inquisitorius Cultist",
+            0x2D6CFB8B: "Crimson markings distinguish the obsidian armor of an Imperial Inquisitorius Cultist.",
+        } if empire else {}),
     }
 
 
@@ -569,9 +722,6 @@ def main() -> int:
         parser.error("--strict requires both Empire patches 1063 and 1075")
     if args.loader_dumps and not args.forge_credits_archive:
         parser.error("--loader-dumps requires --forge-credits-archive")
-    bundles_sha = digest(args.native_data / "bundles.nxa")
-    if bundles_sha != SUPPORTED_BUNDLES:
-        raise ValueError("Native data differs from the supported-build bundles pin")
     catalog = json.loads(args.catalog.read_bytes())
     if "catalogueAudit" in catalog:
         catalog = catalog["catalogueAudit"]["sdkCatalogue"]
@@ -580,17 +730,19 @@ def main() -> int:
     observed = title_keys(catalog)
     sidecar = args.curated.with_name("loc_counterparts.h")
     originals, bindings = counterpart_index(sidecar, catalog, observed)
-    module_path = Path(__file__).with_name("hd2-native-archives.py")
-    spec = importlib.util.spec_from_file_location("localization_native_assets", module_path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    native_reader = module.NativeSlim(args.native_data)
+    native, native_info = native_tables(args.native_data)
+    baseline = flatten(native)
+    stock, unit_keys = stock_pattern(native[0x62E20C40739E2DEC])
     source = args.curated.read_text(encoding="utf-8")
-    packages = {"clones": [args.clones_archive], "empire": [args.empire_archive]}
-    packages["empire"].extend(p for p in (args.empire_picker_archive, args.empire_armory_archive) if p)
+    packages = {"clones": {"patch_38": args.clones_archive}, "empire": {"patch_1042": args.empire_archive}}
+    if args.empire_picker_archive:
+        packages["empire"]["patch_1063"] = args.empire_picker_archive
+    if args.empire_armory_archive:
+        packages["empire"]["patch_1075"] = args.empire_armory_archive
     if args.commandos_archive:
-        packages["commandos"] = [args.commandos_archive]
-    report = {"build": "25480438", "nativeData": str(args.native_data), "nativeBundlesSha256": bundles_sha,
+        packages["commandos"] = {"patch_38": args.commandos_archive}
+    report = {"build": "25480438", "nativeData": str(args.native_data), "nativeBundlesSha256": SUPPORTED_BUNDLES,
+              **native_info, "nativeStringCount": len(baseline), "scannerControls": verify_scanner(stock),
               "catalogSha256": CATALOG_PIN, "curatedSourceSha256": digest(args.curated),
               "counterparts": {"dataSha256": COUNTERPART_PIN, "sourceSha256": digest(sidecar),
                                "labels": {f"{k:08x}": v for k, v in originals.items()},
@@ -601,34 +753,47 @@ def main() -> int:
         forge = flatten(tables)
         if len(tables) != 3 or len(forge) != 7130 or forge.get(0xF8AD8A16) != "WARBOND LOCKED":
             raise ValueError("Unexpected Forge Credits tables")
-    failures, native = [], {}
+    failures = []
     for mode, paths in packages.items():
         family = "clones" if mode == "commandos" else mode
         overrides = curated(source, family)
-        pack, layers = {}, []
-        for i, path in enumerate(paths):
+        pack, layers, banks = {}, [], {}
+        for patch, path in paths.items():
             layer, info = read_layer(path, overrides, originals)
-            if (not i and len(layer) != 14) or (i and set(layer) != {0x7C7587B563F10985}):
-                raise ValueError(f"Unexpected {mode} US tables in layer {i}")
+            info["patch"] = patch
+            if (not pack and len(layer) != 14) or (pack and set(layer) != {ARMORY}):
+                raise ValueError(f"Unexpected {mode} US tables in {patch}")
+            if any(k not in native or table.keys() != native[k].keys() for k, table in layer.items()):
+                raise ValueError(f"Native and {mode} {patch} table key sets differ")
+            if pack:
+                banks[patch] = layer[ARMORY]
+                if patch == "patch_1075" and info["poolCitationCount"]:
+                    failures.append("empire: r72 patch_1075 contains a retired citation")
             pack.update(layer)  # Higher patches replace the whole matching TEXT resource.
             layers.append(info)
-        if not native:
-            report["nativeTables"] = []
-            for key in pack:
-                _, parts = native_reader.resource("9ba626afa44a3aa3", key, TEXT)
-                native[key] = parse_text(parts[0])
-                report["nativeTables"].append({"table": f"{key:016x}", "count": len(native[key]),
-                                               "sha256": hashlib.sha256(parts[0]).hexdigest()})
-            baseline = flatten(native)
-            stock, unit_keys = stock_pattern(native[0x62E20C40739E2DEC])
-            report["scannerControls"] = verify_scanner(stock)
-        if pack.keys() != native.keys() or any(pack[k].keys() != native[k].keys() for k in native):
-            raise ValueError(f"Native and {mode} table key sets differ")
         packed = flatten(pack)
-        effective = baseline | packed | overrides
+        fallbacks = {k: table for k, table in native.items() if k not in pack}
+        inherited = flatten(fallbacks)
+        if fallbacks.keys() != NATIVE_ONLY.keys() or len(inherited) != 4429 or len(packed) != 20306:
+            raise ValueError(f"Unexpected {mode} pack coverage")
+        effective = flatten(native | pack) | overrides
+        # Only the weapon and requisition labels and the duplicate difficulty
+        # label change. All other fallback bytes must reach the player intact.
+        localized = (fallbacks[0x20A8404BB66605A2].keys() - {0x9E9454F7, 0xD597BA8B}) | {0xAB3FD5D6}
+        if {k for k, s in inherited.items() if effective[k] != s} != localized:
+            failures.append(f"{mode}: unexpected native-only changes")
+        fallback_info = {
+            f"{key:016x}": {
+                "role": NATIVE_ONLY[key], "count": len(table),
+                "overrides": {f"{k:08x}": effective[k] for k in table if k in overrides},
+                "effectiveSha256": projection_hash({k: effective[k] for k in table}),
+            } for key, table in fallbacks.items()
+        }
         data = report["modes"][mode] = {
             "layers": layers, "nativeStringCount": len(baseline), "packStringCount": len(packed),
-            "curatedCount": len(overrides), "missingNativeKeys": sorted(baseline.keys() - packed.keys()),
+            "usTables": len(native), "nativeOnlyStringCount": len(inherited),
+            "nativeOnlyTables": fallback_info,
+            "curatedCount": len(overrides), "missingNativeKeys": sorted(baseline.keys() - effective.keys()),
             "suppliedKeys": [f"{k:08x}" for k in sorted(effective.keys() - baseline.keys())],
             "observedFields": observed_fields(baseline, effective, observed, mode, originals),
             **coverage(baseline, effective, catalog, bindings, originals),
@@ -638,7 +803,14 @@ def main() -> int:
         if args.loader_dumps:
             data["loader"] = compare_dumps(args.loader_dumps, mode, effective, forge, stock)
         if family == "empire":
-            data["empireKits"] = empire_kits(overrides, bindings)
+            data["empireKits"], edits = empire_kits(overrides, bindings)
+            alignment = data["armoryAlignment"] = empire_alignment(banks, overrides, bindings, edits)
+            for patch in banks:
+                if not alignment[patch]["matchesReview"]:
+                    failures.append(f"empire: unreviewed overrides for {patch}")
+            r72 = alignment.get("r72", {})
+            if r72.get("mismatches") or r72.get("unexpectedChanges"):
+                failures.append("empire: r72 patch_1075 differs from the 26 reviewed Armory fields")
         else:
             mg_keys = {0xc43ffcdf: "DC-15LE", 0x64a0a14d: "HEAVY REPEATER", 0x7a3258e4: "Heavy Repeater"}
             for key in (*mg_keys, 0x7b142870, 0x5e7b2f83, 0xbd3ec2f6):
@@ -655,7 +827,7 @@ def main() -> int:
                       "placeholderDifferencesForReview", "markupDifferences"):
             if data[field]:
                 failures.append(f"{mode}: {field} ({len(data[field])})")
-        if len(baseline) != 20306 or len(effective) != 20386 or not data["timingMatchesPrevious"]:
+        if len(effective) != 24815 or len(data["suppliedKeys"]) != 80 or not data["timingMatchesPrevious"]:
             failures.append(f"{mode}: incomplete projection or changed subtitle timings")
         observed_rows = data["observedFields"]["rows"]
         for row in data["rows"]:
@@ -679,6 +851,9 @@ def main() -> int:
                 failures.append(f"{mode} type {row['type']}: unresolved or shared-role fields")
         data["basisCounts"] = dict(Counter(r["basis"] for r in data["rows"]))
     report["failures"] = failures
+    report["status"] = "FAIL" if failures else "PASS"
+    report["verificationTier"] = "static checks only"
+    report["strict"] = args.strict
     report["limitations"] = [
         "Commandos observed field IDs are projected across modes. No rendering or audio qualification.",
         "Scrambler uses the same title and description key. The bridge supplies missing native fields.",
