@@ -2638,36 +2638,47 @@ class Game:
         if not self.action_route(name):
             pos, _ = self.ship_pos()
             if abs(pos[0]) > 0.65 and name != "pod":
-                self.ship_goto(0.0, pos[1], prompt=prompt, tol=0.45, max_steps=8)
+                self.ship_goto(0.0, pos[1], tol=0.45, max_steps=8)
             if name == "armory":
-                for y_try in (2.35, 1.55, 3.1, 0.8, 3.75):
-                    if self.ship_goto(0.0, y_try, prompt=prompt, tol=0.45, max_steps=12):
-                        break
+                # Armory alcove is on the port (-X) wall at Y ~ -2.8 (opposite Imperial Fleet Command).
+                # Do not check OCR on the X=0 centerline where the overhead painted ARMORY sign is visible.
+                for y_try in (-2.8, -2.1, -3.5, -1.4):
+                    self.ship_goto(0.0, y_try, tol=0.45, max_steps=14)
                     self.ship_turn(-90.0)
-                    if self.ship_goto(-2.1, y_try, prompt=prompt, tol=0.3, max_steps=6):
+                    self.ship_goto(-2.45, y_try, tol=0.25, max_steps=8)
+                    p_now, _ = self.ship_pos()
+                    if p_now[0] <= -1.25 and includes(self.text(self.capture("walk")), prompt):
                         break
                     self.ship_goto(0.0, y_try, tol=0.45, max_steps=6)
             elif name == "ship management":
-                for y_try in (2.2, 1.35, 3.05, 0.55, 3.75):
-                    if self.ship_goto(0.0, y_try, prompt=prompt, tol=0.45, max_steps=12):
-                        break
+                # Ship Management consoles are the 4 blue terminals under Fleet Command on starboard (+X) at Y ~ -2.8.
+                for y_try in (-2.8, -2.0, -3.6, -1.3):
+                    self.ship_goto(0.0, y_try, tol=0.45, max_steps=14)
                     self.ship_turn(90.0)
-                    if self.ship_goto(2.1, y_try, prompt=prompt, tol=0.3, max_steps=6):
+                    self.ship_goto(2.35, y_try, tol=0.25, max_steps=8)
+                    p_now, _ = self.ship_pos()
+                    if p_now[0] >= 1.25 and includes(self.text(self.capture("walk")), prompt):
                         break
                     self.ship_goto(0.0, y_try, tol=0.45, max_steps=6)
             elif name == "table":
-                self.ship_goto(0.0, 3.6, prompt=prompt, tol=0.5, max_steps=12)
+                self.ship_goto(0.0, 3.8, tol=0.5, max_steps=14)
                 self.ship_turn(0.0)
-                for _ in range(16):
+                for _ in range(24):
                     if includes(self.text(self.capture("walk")), prompt):
                         break
-                    self.act(keys=("W",), seconds=.32)
+                    self.act(keys=("W",), seconds=.34)
             elif name == "pod":
-                candidates = [(-2.6, 7.6, -90.0), (-3.3, 8.5, -45.0), (-3.3, 7.0, -120.0),
-                              (2.6, 7.6, 90.0), (3.3, 8.5, 45.0), (0.0, -2.6, 180.0),
-                              (-1.8, -3.2, -135.0), (1.8, -3.2, 135.0)]
+                # Hellpods sit on the starboard (+X) and port (-X) bridge wings at Y ~ 3.8..5.5,
+                # accessed from the foot of the center catwalk stairs at Y ~ 6.2.
+                if pos[1] < 4.5:
+                    self.ship_goto(0.0, 6.2, tol=0.55, max_steps=14)
+                else:
+                    self.ship_goto(0.0, 6.2, prompt=prompt, tol=0.55, max_steps=10)
+                candidates = [(2.8, 5.4, 135.0), (3.2, 4.3, 180.0), (3.2, 3.6, 90.0),
+                              (-2.8, 5.4, -135.0), (-3.2, 4.3, 180.0), (-3.2, 3.6, -90.0),
+                              (2.8, 7.4, 90.0), (-2.8, 7.4, -90.0)]
                 for tx, ty, look in candidates:
-                    if self.ship_goto(tx, ty, prompt=prompt, tol=0.55, max_steps=12):
+                    if self.ship_goto(tx, ty, prompt=prompt, tol=0.45, max_steps=10):
                         break
                     self.ship_turn(look)
                     if includes(self.text(self.capture("walk")), prompt):
@@ -2680,17 +2691,27 @@ class Game:
                     self.act(keys=("W",), seconds=.38)
         require(includes(self.text(self.capture("arrival")), prompt), f"missing {prompt} interaction prompt")
 
+    def open_ship_terminal(self, expected_words):
+        for attempt in range(4):
+            self.key("E", .95)
+            txt = self.text(self.capture("menu"))
+            top = self.text(self.capture("menu"), (0, 0, .45, .16))
+            ship_prefix = "ISD" if self.mode == "empire" else "RSD"
+            if any(includes(txt, w) for w in expected_words) or not includes(top, ship_prefix):
+                return
+            if attempt < 3:
+                self.act(keys=("W",), seconds=.28)
+                self.act(dx=220 if attempt % 2 == 0 else -440, seconds=.1)
+
     def ensure_armory_sidebar(self):
-        for _ in range(4):
+        for _ in range(5):
             txt = self.text(self.capture("menu"))
             if re.search(r"\barmors?\b", words(txt)) and re.search(r"\bhelmets?\b", words(txt)):
                 return
-            if includes(txt, "armory"):
-                try:
-                    self.click_text("armory")
-                    continue
-                except Blocked:
-                    pass
+            top = self.text(self.capture("menu"), (0, 0, .45, .16))
+            if includes(top, "ISD" if self.mode == "empire" else "RSD"):
+                self.open_ship_terminal(("weapons", "primary", "armor", "helmet", "character"))
+                continue
             self.key("C", .45)
 
     def armory_piece(self, key, piece):
@@ -2799,17 +2820,19 @@ class Game:
             self.burst(1.5, "officer")
             self.action_route("face_table", [{"dx": 650, "seconds": .24}])
         else:
-            for step_dx in (-700, -650, -650):
+            for step_dx in (650, 650, 650, -1300, -1300, -650):
                 self.act(dx=step_dx, seconds=.16)
-                self.burst(.55, "officer")
-            for step_dx in (1000, 1000):
-                self.act(dx=step_dx, seconds=.16)
+                self.burst(.45, "officer")
+            self.act(dx=1300, seconds=.16)
 
 
     def permits(self):
         self.ship_walk("ship management")
         self.key("E", .9)
         if not self.action_route("permits"):
+            top = self.text(self.capture("menu"), (0, 0, .45, .16))
+            if includes(top, "ISD" if self.mode == "empire" else "RSD"):
+                self.open_ship_terminal(("destroyer", "stratagems", "ship module"))
             self.click_text("stratagems")
             for _ in range(45):
                 txt = self.text(self.capture("permit_list"))
