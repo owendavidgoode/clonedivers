@@ -1420,7 +1420,7 @@ def preset_options(mods, guard):
     cli("mod-pack", "--id", loader, "--all", "yes")
     current = {r["name"]: r["on"] for r in mods[dogs]["options"]}
     on = {"Smarter Guard Dogs and Sentries", "Guard Dogs", "Sentries", "Intelligence", "Safety"}
-    off = {"Sentry Safety", "Targeting Laser", "Targeting Marker"}
+    off = {"Sentry Safety", "SEAF Safety", "Targeting Laser", "Targeting Marker"}
     off |= {"Laser Color", "Laser Brightness", "Marker Opacity", "Marker Size"} & current.keys()
     for key in sorted(on | off):
         guard()
@@ -1764,9 +1764,19 @@ def gui_phase(guard, ui, directory, versions):
                 wait_for(guard, lambda: control("CustomizeApplyButton", {"apply now", "check apply", "done"}),
                          30, "local apply without download")
                 click("CustomizeApplyButton")
-            launch = wait_for(guard, lambda: control("HeroPrimaryButton", {
-                "play", "launch " + {"empire": "empiredivers", "clones": "clonedivers",
-                                     "regular": "regular hellforge"}[mode]}), 360, f"ready {mode}")
+            last_cta = []
+            def ready_cta():
+                elems = elements()
+                ctas = [e["name"] for e in elems if e["id"] == "HeroPrimaryButton"]
+                last_cta[:] = ctas
+                target = {"play", "launch " + {"empire": "empiredivers", "clones": "clonedivers",
+                                               "regular": "regular hellforge"}[mode]}
+                return next((e for e in elems if e["id"] == "HeroPrimaryButton" and e["enabled"]
+                             and words(e["name"]) in target), None)
+            try:
+                launch = wait_for(guard, ready_cta, 360, f"ready {mode}")
+            except Blocked as err:
+                raise Blocked(f"{err} (last HeroPrimaryButton={last_cta})") from err
             elapsed = time.perf_counter() - begin
             time.sleep(.35)
             elements_now = elements()
