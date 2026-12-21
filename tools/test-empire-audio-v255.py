@@ -7,6 +7,7 @@ import struct
 import tempfile
 from types import SimpleNamespace
 import unittest
+import unittest.mock
 
 import numpy as np
 from scipy import signal
@@ -698,6 +699,25 @@ class PackagingTests(unittest.TestCase):
                 [stem(s) for s in (1076, 1077, 1078, 1079, 1080, 1084, 1085, 1086)],
             )
             self.assertEqual({bid: overlay.get(bid, build.BANK) for bid in banks}, banks)
+
+    def test_serialized_main_ceiling_enforced_at_exact_and_one_byte_over(self):
+        with tempfile.TemporaryDirectory() as folder:
+            args = build.options(["--out", folder, "--empire-start", "1076"])
+            probe = build.Publisher(args)
+            probe.emit("voices", {501: b"\x11" * 64}, {})
+            exact_main_bytes = (Path(folder) / "public-patches/empire" / stem(1076)).stat().st_size
+
+        with tempfile.TemporaryDirectory() as folder_ok:
+            with unittest.mock.patch.object(build, "MAX_PATCH_BYTES", exact_main_bytes):
+                ok_writer = build.Publisher(build.options(["--out", folder_ok, "--empire-start", "1076"]))
+                ok_writer.emit("voices", {501: b"\x11" * 64}, {})
+                self.assertEqual((Path(folder_ok) / "public-patches/empire" / stem(1076)).stat().st_size, exact_main_bytes)
+
+        with tempfile.TemporaryDirectory() as folder_over:
+            with unittest.mock.patch.object(build, "MAX_PATCH_BYTES", exact_main_bytes - 1):
+                over_writer = build.Publisher(build.options(["--out", folder_over, "--empire-start", "1076"]))
+                with self.assertRaisesRegex(ValueError, r"Serialized slot 1076 \(voices\) MAIN .* exceeds"):
+                    over_writer.emit("voices", {501: b"\x11" * 64}, {})
 
     def test_duplicate_resource_fails_before_new_slot(self):
         with tempfile.TemporaryDirectory() as folder:

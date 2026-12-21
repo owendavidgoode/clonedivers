@@ -309,7 +309,7 @@ public sealed class HellForgeCommands : IHellForgeCommands
         }
     }
 
-    void InvalidateStatusLease()
+    internal void InvalidateStatusLease()
     {
         cachedBatchStatus = null;
         Interlocked.Exchange(ref cachedBatchStatusExpiresTicks, 0);
@@ -1450,7 +1450,6 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             installed = before.Mods.SingleOrDefault(m => m.Id == HellForgePack.PackId(selection.Mode));
             if (installed == null) return false;
             ValidateModFolder(installed.Folder);
-            var verifySw = System.Diagnostics.Stopwatch.StartNew();
             try
             {
                 await HellForgePack.VerifyForLaunchAsync(installed.Folder, selection, VerifyCachePath(selection), bytes, ct);
@@ -1459,10 +1458,13 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             {
                 return false; // Different options or damaged files need the normal verified import.
             }
-            verifySw.Stop();
             await RequireIdleAsync(ct);
-            if (verifySw.ElapsedMilliseconds >= 250 && PackState(before) != PackState(await ModsAsync(ct)))
+            var verified = await ModsAsync(ct);
+            if (PackState(before) != PackState(verified))
                 throw new InvalidOperationException("The mod selection changed during verification. Try again.");
+            if (verified.Problems.Length > 0)
+                throw new InvalidDataException("Resolve HellForge's mod notices before changing modes: " + string.Join("; ", verified.Problems));
+            before = verified;
         }
         if (!before.Mods.Any(m => m.Id == DifficultyId)) throw new InvalidDataException("Finish official HellForge setup to install its bundled difficulty mod.");
         // The regular journal represents a settings-only transaction. Recovery protects every mod
@@ -1479,8 +1481,10 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         var intent = await BeginPackIntentAsync(backup, "regular", ct);
         try
         {
-            await ConfigureAsync(selection, ct, before, beforeStatus);
+            await ConfigureAsync(selection, ct, before);
             var after = await ModsAsync(ct);
+            if (!after.Mods.Any(m => m.Id == DifficultyId && m.Enabled))
+                throw new InvalidDataException("Enable HellForge's bundled difficulty mod on its Mods page.");
             if (selection == null) RequireRegular(after);
             else
             {
@@ -1513,43 +1517,79 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         }
     }
 
+    async Task SwitchModsBatchOrSequentialAsync(IReadOnlyList<(string Id, bool Enable)> switches, CancellationToken ct)
+    {
+        if (switches.Count == 0) return;
+        if (commands is HellForgeCommands && switches.Count > 1 &&
+            switches.All(s => s.Id.Length > 0 && !s.Id.StartsWith('-') && !s.Id.Contains(',') && !s.Id.Any(char.IsWhiteSpace)))
+        {
+            var offIds = switches.Where(s => !s.Enable).Select(s => s.Id).Distinct(StringComparer.Ordinal).ToArray();
+            var onIds = switches.Where(s => s.Enable).Select(s => s.Id).Distinct(StringComparer.Ordinal).ToArray();
+            if (offIds.Length > 0)
+            {
+                await RequireIdleAsync(ct);
+                await commands.RunAsync(offIds.Length == 1
+                    ? ["mod-switch", "--id", offIds[0], "--on", "no"]
+                    : ["mod-switch", "--ids", string.Join(",", offIds), "--on", "no"], ct);
+            }
+            if (onIds.Length > 0)
+            {
+                await RequireIdleAsync(ct);
+                await commands.RunAsync(onIds.Length == 1
+                    ? ["mod-switch", "--id", onIds[0], "--on", "yes"]
+                    : ["mod-switch", "--ids", string.Join(",", onIds), "--on", "yes"], ct);
+            }
+            return;
+        }
+        foreach (var (id, enable) in switches)
+        {
+            await RequireIdleAsync(ct);
+            await commands.RunAsync(["mod-switch", "--id", id, "--on", enable ? "yes" : "no"], ct);
+        }
+    }
+
     async Task ConfigureAsync(HellForgePack.Selection? selection, CancellationToken ct,
-        HellForgeMods? preloadedCatalog = null, HellForgeStatus? preloadedStatus = null)
+        HellForgeMods? preloadedCatalog = null)
     {
         var catalog = preloadedCatalog ?? await ModsAsync(ct);
         var selectedId = selection == null ? null : HellForgePack.PackId(selection.Mode);
         var mode = selection?.Mode ?? "regular";
         var neededCompanions = HellForgePreset.RequiredCompanionsForMode(mode).ToHashSet(StringComparer.Ordinal);
         bool warmOnly = preloadedCatalog != null;
+        var plannedSwitches = new List<(string Id, bool Enable)>();
+
         foreach (var mod in catalog.Mods.Where(HellForgePack.IsStarWarsOverhaulMod))
         {
             var wantOn = mod.Id == selectedId;
             if (warmOnly && mod.Enabled == wantOn) continue;
-            await RequireIdleAsync(ct);
-            await commands.RunAsync(["mod-switch", "--id", mod.Id, "--on", wantOn ? "yes" : "no"], ct);
+            plannedSwitches.Add((mod.Id, wantOn));
         }
         foreach (var mod in catalog.Mods.Where(m => HellForgePreset.IsModeCompanion(m.Id)))
         {
             var wantOn = neededCompanions.Contains(mod.Id);
             if (mod.Enabled == wantOn) continue;
-            await RequireIdleAsync(ct);
-            await commands.RunAsync(["mod-switch", "--id", mod.Id, "--on", wantOn ? "yes" : "no"], ct);
+            plannedSwitches.Add((mod.Id, wantOn));
         }
         foreach (var mod in catalog.Mods)
         {
             if (HellForgePreset.OptionalOverlayTargetMode(mod) is not { } overlayTarget) continue;
             var wantOn = HellForgePreset.OverlayMatchesMode(overlayTarget, mode);
             if (mod.Enabled == wantOn) continue;
-            await RequireIdleAsync(ct);
-            await commands.RunAsync(["mod-switch", "--id", mod.Id, "--on", wantOn ? "yes" : "no"], ct);
+            plannedSwitches.Add((mod.Id, wantOn));
         }
         // The built-in difficulty adds 11 without removing 1–10. Let official setup supply it.
         if (catalog.Mods.FirstOrDefault(m => m.Id == DifficultyId) is { } diffMod && (!warmOnly || !diffMod.Enabled))
+            plannedSwitches.Add((DifficultyId, true));
+
+        await SwitchModsBatchOrSequentialAsync(plannedSwitches, ct);
+        if (warmOnly)
         {
-            await RequireIdleAsync(ct);
-            await commands.RunAsync(["mod-switch", "--id", DifficultyId, "--on", "yes"], ct);
+            if (commands is HellForgeCommands native) native.InvalidateStatusLease();
+            var liveStatus = await RequireIdleAsync(ct);
+            if (liveStatus is not { Multiplayer: true, LocalBackend: true, SteamUdp: true })
+                await commands.RunAsync(["settings", "--multiplayer", "yes", "--local-playfab", "yes", "--steam-udp", "yes"], ct);
         }
-        if (preloadedStatus is not { Multiplayer: true, LocalBackend: true, SteamUdp: true })
+        else
         {
             await RequireIdleAsync(ct);
             await commands.RunAsync(["settings", "--multiplayer", "yes", "--local-playfab", "yes", "--steam-udp", "yes"], ct);

@@ -221,6 +221,20 @@ internal static class ModeRollbackTests
         }
         check(commands.Imports == 0 && !Directory.EnumerateDirectories(Path.Combine(client.CacheRoot, "backups"), "previous-pack", SearchOption.AllDirectories).Any(),
             "settings-only transactions never copy the old appearance or call mod-add");
+        var steadyWrites = commands.Writes;
+        check(await client.ActivateInstalledPackAsync(empire) && commands.Writes == steadyWrites,
+            "already-active warm selection performs zero mod-switch or settings writes");
+        commands.Multiplayer = false;
+        commands.SteamUdp = false;
+        check(await client.ActivateInstalledPackAsync(clones) && commands.Multiplayer && commands.LocalBackend && commands.SteamUdp,
+            "warm switch detects disabled network settings and restores all three");
+        commands.DisableDifficultyAfterSwitchesOnce = true;
+        bool difficultyRejected = false;
+        try { await client.ActivateInstalledPackAsync(empire); }
+        catch (IOException e) { difficultyRejected = e.Message.Contains("restored"); }
+        check(difficultyRejected && commands.Mods.Single(m => m.Id == HellForgePack.PackId(clones.Mode)).Enabled && client.InterruptedPackProblem() == null,
+            "external difficulty disable during warm switch aborts before applied and restores prior mode");
+        check(await client.ActivateInstalledPackAsync(empire), "warm switch recovers cleanly after external difficulty interference");
         var writes = commands.Writes;
         await File.WriteAllTextAsync(Path.Combine(commands.Mods[0].Folder, file.Name), "IMMUTABLE FIXTURE");
         check(!await client.ActivateInstalledPackAsync(clones) && commands.Writes == writes,
@@ -299,7 +313,7 @@ internal static class ModeRollbackTests
         readonly string root;
         internal readonly List<HellForgeMod> Mods = [];
         internal bool Multiplayer, LocalBackend, SteamUdp;
-        internal bool EmitSteamUdp = true, IgnoreRestoreSteamUdp, ThrowUnknownOutcome;
+        internal bool EmitSteamUdp = true, IgnoreRestoreSteamUdp, ThrowUnknownOutcome, DisableDifficultyAfterSwitchesOnce;
         internal readonly List<string[]> SettingsCalls = [];
         internal int Writes, Imports;
         bool failSettings = true;
@@ -335,6 +349,12 @@ internal static class ModeRollbackTests
                         settings };
                     break;
                 case "mods":
+                    if (DisableDifficultyAfterSwitchesOnce && Mods.Any(m => m.Id == HellForgePack.PackId("empire") && m.Enabled))
+                    {
+                        DisableDifficultyAfterSwitchesOnce = false;
+                        var diffIdx = Mods.FindIndex(m => m.Id == HellForgeClient.DifficultyId);
+                        if (diffIdx >= 0) Mods[diffIdx] = Mods[diffIdx] with { Enabled = false };
+                    }
                     result = new { mods = Mods.Select(m => new { id = m.Id, name = m.Name, enabled = m.Enabled,
                         folder = m.Folder, tags = m.Tags, version = m.Version }), problems = Array.Empty<string>() };
                     break;
