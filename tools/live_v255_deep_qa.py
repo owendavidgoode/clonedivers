@@ -2506,8 +2506,10 @@ class Game:
         snap = capture.shoot(self.pid, path)
         end = time.perf_counter_ns()
         self.check()
+        TRANSIENT_BURST = ("fleet", "orbit", "hellpod", "ship_ready", "sky",
+                           "lambda_cruise", "delivery", "dive", "laat", "atst_wreck", "aat", "combat")
         if snap.get("world") is not True or snap["detail"] <= 0:
-            if labels[0] in ("fleet", "orbit", "hellpod", "ship_ready"):
+            if labels[0] in TRANSIENT_BURST:
                 self.event("loading", png=path.name)
                 return None
             raise Blocked("blank or HUD-only game client")
@@ -2515,7 +2517,7 @@ class Game:
             with Image.open(path) as image:
                 world_image(image)
         except Blocked:
-            if labels[0] in ("fleet", "orbit", "hellpod", "ship_ready"):
+            if labels[0] in TRANSIENT_BURST:
                 self.event("loading", png=path.name)
                 return None
             raise
@@ -3327,14 +3329,21 @@ class Game:
         self.private()
         wait_for(self.check, lambda: rows(self.log(CHAOS), "CHAOS_LANDING:"), 45, "Chaos landing")
         require(rows(self.log(CHAOS), "CHAOS_LANDING:")[-1]["native_faction"] == "0", "not an Automaton drop")
+        # Step off the elevated open Hellpod cap onto level ground so upward camera tilts never clip into the pod rim.
+        self.act(keys=("W", "SHIFT"), seconds=1.2)
         if quick:
             return
-        # Tilt upward and pan beneath both hulls before returning to a level bore.
-        self.act(dy=-1500, seconds=.3)
+        # Sweep mid-elevation and zenith rings overhead beneath orbital hulls before returning to a level bore.
+        self.act(dy=-1050, seconds=.28)
         for _ in range(6):
             self.capture("sky")
-            self.act(dx=1430, seconds=.27)
-        self.act(dy=1500, seconds=.3)
+            self.act(dx=1430, seconds=.24)
+        self.act(dy=-750, seconds=.24)
+        for _ in range(6):
+            self.capture("sky")
+            self.act(dx=1430, seconds=.24)
+        self.act(dy=900, seconds=.24)
+        self.act(dy=900, seconds=.24)
         self.capture("surface")
 
     def nearby(self):
@@ -3836,6 +3845,12 @@ class Game:
             if time.monotonic()-last_sample > 15:
                 self.private()
                 self.capture("combat")
+                if counter in (14, 46) and getattr(self, "ui", None):
+                    self.act(dy=-1350, seconds=.25)
+                    for _ in range(4):
+                        self.capture("sky")
+                        self.act(dx=1600, seconds=.22)
+                    self.act(dy=1350, seconds=.25)
                 self.event("combat", active=seconds, targets=len(state.get("targets") or []))
                 last_sample = time.monotonic()
             if state["health"]["current"] < .65*state["health"]["maximum"] and time.monotonic()-stim > 7:
