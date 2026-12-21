@@ -1632,17 +1632,20 @@ def focus_window(pid, hwnd):
         for tid in dict.fromkeys((fg_tid, win_tid)):
             if tid and tid != cur_tid and user.AttachThreadInput(tid, cur_tid, True):
                 attached.append(tid)
-        user.ShowWindow(w.HWND(hwnd), 9 if win32gui.IsIconic(hwnd) else 5)
+        if win32gui.IsIconic(hwnd):
+            user.ShowWindow(w.HWND(hwnd), 9)
+        if not win32gui.IsWindowVisible(hwnd):
+            user.SetWindowPos(w.HWND(hwnd), w.HWND(0), 0, 0, 0, 0, 0x0043)
         user.SetWindowPos(w.HWND(hwnd), w.HWND(-1), 0, 0, 0, 0, 0x0003)
         user.SetWindowPos(w.HWND(hwnd), w.HWND(-2), 0, 0, 0, 0, 0x0003)
         user.BringWindowToTop(w.HWND(hwnd))
         user.SetForegroundWindow(w.HWND(hwnd))
-        user.SwitchToThisWindow(w.HWND(hwnd), True)
     finally:
         for tid in attached:
             user.AttachThreadInput(tid, cur_tid, False)
     time.sleep(0.15)
-    require(win32gui.GetForegroundWindow() == hwnd and not win32gui.IsIconic(hwnd),
+    require(win32gui.IsWindowVisible(hwnd) and win32gui.GetForegroundWindow() == hwnd
+            and not win32gui.IsIconic(hwnd),
             "owned QA window did not acquire initial foreground focus")
 
 
