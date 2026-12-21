@@ -12,10 +12,12 @@ public sealed partial class HellForgeClient
     sealed record GameplayIntent(string Root, string Catalog, string Backup, string SnapshotSha256, string State,
         bool OptionalDefaultsApplied = false, string[]? OptionalDefaults = null, string? PriorCatalog = null,
         GameplayChanges? Changes = null);
+    sealed record PendingGameplayStamp(string Id, string Stamp);
     sealed class GameplayChanges
     {
         // Only IDs actually handed to mod-add. Empty means there is no confirmed post-import state.
         public Dictionary<string, string> InstalledByTx { get; init; } = [];
+        public PendingGameplayStamp? PendingInstalled { get; set; }
         public Dictionary<string, bool> SwitchedByTx { get; init; } = [];
         public Dictionary<string, Dictionary<string, bool>> OptionsByTx { get; init; } = [];
         public string[]? ReorderedByTx { get; set; }
@@ -72,7 +74,7 @@ public sealed partial class HellForgeClient
         (HellForgePreset.LegoCompactLeafWriter, "0.2.5" or "0.2.10" or "0.2.11" or "0.2.12") or
         (HellForgePreset.DoubledStratagems, "0.1.0" or "0.1.1" or "0.1.2" or "0.1.3" or "0.1.4" or "0.1.5" or "0.2.0") or
         (HellForgePreset.ChaosInvasions, "0.5.53" or "0.5.54" or "0.5.55" or "0.5.56" or "0.5.57" or "0.5.58" or "0.5.59" or "0.5.61" or "0.5.63" or "0.5.64" or "0.5.65" or "0.5.66" or
-            "0.5.74" or "0.5.75" or "0.5.76" or "0.5.77" or "0.5.78" or "0.5.79" or "0.5.80" or "0.5.81" or "0.5.82" or "0.5.83" or "0.5.84" or "0.5.85" or "0.5.86" or "0.5.87" or "0.5.88" or "0.5.89" or "0.5.90" or "0.5.91" or "0.5.92" or "0.5.93" or "0.5.99" or "0.5.100" or "0.5.101");
+            "0.5.74" or "0.5.75" or "0.5.76" or "0.5.77" or "0.5.78" or "0.5.79" or "0.5.80" or "0.5.81" or "0.5.82" or "0.5.83" or "0.5.84" or "0.5.85" or "0.5.86" or "0.5.87" or "0.5.88" or "0.5.89" or "0.5.90" or "0.5.91" or "0.5.92" or "0.5.93" or "0.5.99" or "0.5.100" or "0.5.101" or "0.5.102");
     static bool IsRetiredOptionalDefault(string id, string version) => IsPreviousCandidateDefault(id, version) || (id, version) is
         (HellForgePreset.CleanExit, "0.1.0" or "0.2.0" or "0.2.1") or
         (HellForgePreset.LegoCompactLeafWriter, "0.0.9" or "0.1.0" or "0.2.0" or "0.2.1" or "0.2.2" or "0.2.3" or "0.2.4") or
@@ -325,7 +327,10 @@ public sealed partial class HellForgeClient
         richProgress?.Report(new("Checking gameplay preset", "Inspecting installed gameplay mods…", IsIndeterminate: true, CanCancel: false));
         var before = await ModsAsync(ct);
         var share = ReadSharing();
-        var missing = await MissingGameplayAsync(before, activeMode, ct);
+        // HellForge checks Lua dependencies on every catalog read, including between
+        // imports and during rollback. Keep the loader present while its users exist.
+        var missing = (await MissingGameplayAsync(before, activeMode, ct))
+            .OrderBy(a => a.Id != HellForgePreset.BingusSharedLoader).ToList();
         var requestedMode = NormalizeCompanionMode(activeMode);
         var liveMode = CurrentInstalledAppearanceMode(before);
         // Defer destination-specific companion toggles during a mode transition until the
@@ -407,6 +412,8 @@ public sealed partial class HellForgeClient
             }
             await ConfigureGameplayAsync(imported, intent, share, ct, richProgress, effectiveCompanionMode);
             var after = await ModsAsync(ct);
+            if (changes.ReorderedByTx is { } order && !after.Mods.Select(m => m.Id).SequenceEqual(order))
+                throw new InvalidDataException("The gameplay mod order changed during setup.");
             if (HellForgePreset.Problem(after with { HostingProblem = null }, checkOrder: true) is { } issue) throw new InvalidDataException(issue);
             if (effectiveCompanionMode != null && HasInstalledCompanionDrift(after, effectiveCompanionMode))
                 throw new InvalidDataException(HellForgePreset.InstalledModeSwitchProblem(after, effectiveCompanionMode) ?? "Mode companion setup did not apply.");
@@ -522,11 +529,23 @@ public sealed partial class HellForgeClient
         return catalog.Mods.Any(m => HellForgePreset.IsModeCompanion(m.Id) && m.Enabled != needed.Contains(m.Id));
     }
 
+    // ModCatalog.Ordered applies the requested order within each group. The CLI also
+    // classifies client-only code mods as cosmetic and pins Local Stats to the top.
+    static string[] EffectiveGameplayOrder(JsonElement listing, IEnumerable<string> requested)
+    {
+        var cosmetic = listing.GetProperty("mods").EnumerateArray()
+            .Where(m => OptionalText(m, "group") is { } group ? group == "cosmetic" :
+                Text(m, "id").StartsWith("pack.", StringComparison.Ordinal))
+            .Select(m => Text(m, "id")).ToHashSet(StringComparer.Ordinal);
+        return requested.OrderBy(cosmetic.Contains).ThenBy(id => id != "zz.local.stats").ToArray();
+    }
+
     async Task ConfigureGameplayAsync(HellForgeMods imported, GameplayIntent intent, (bool HadShare, bool Share) share,
         CancellationToken ct, IProgress<OperationProgress>? richProgress, string? companionMode)
     {
         var changes = intent.Changes!;
-        var catalog = await ModsAsync(ct);
+        var listing = await commands.RunAsync(["mods"], ct);
+        var catalog = ParseMods(listing);
         if (catalog.Problems.Length != 0 || PackState(catalog) != PackState(imported))
             throw new InvalidOperationException("The mod selection changed during gameplay verification.");
         var wanted = HellForgeGameplayCatalog.Pinned.Order.ToHashSet(StringComparer.Ordinal);
@@ -585,12 +604,19 @@ public sealed partial class HellForgeClient
                     next = mod with { Options = options };
                 }
             }
-            if (next != mod) WriteGameplayIntent(intent);
+            if (next != mod)
+            {
+                // Until the CLI acknowledges the change, either exact state can be ours.
+                if (changes.InstalledByTx.ContainsKey(id))
+                    changes.PendingInstalled = new(id, GameplayModStamp(next));
+                WriteGameplayIntent(intent);
+            }
             await commands.RunAsync(args, ct);
             catalog.Mods[index] = next;
-            if (next != mod && changes.InstalledByTx.ContainsKey(id))
+            if (changes.PendingInstalled is { } applied)
             {
-                changes.InstalledByTx[id] = GameplayModStamp(next);
+                changes.InstalledByTx[id] = applied.Stamp;
+                changes.PendingInstalled = null;
                 WriteGameplayIntent(intent);
             }
         }
@@ -610,7 +636,8 @@ public sealed partial class HellForgeClient
                 wantDogOption ? "yes" : "no"], wantDogOption, option);
         }
         ReportStep("Applying gameplay load order");
-        var ordered = HellForgeGameplayCatalog.Pinned.Order.Where(id => catalog.Mods.Any(m => m.Id == id)).Concat(catalog.Mods.Select(m => m.Id).Where(id => !wanted.Contains(id))).ToArray();
+        var ordered = EffectiveGameplayOrder(listing, HellForgeGameplayCatalog.Pinned.Order
+            .Where(id => catalog.Mods.Any(m => m.Id == id)).Concat(catalog.Mods.Select(m => m.Id).Where(id => !wanted.Contains(id))));
         if (!catalog.Mods.Select(m => m.Id).SequenceEqual(ordered))
         {
             await RequireGameplayIdleAsync(ct);
@@ -623,7 +650,10 @@ public sealed partial class HellForgeClient
         }
         ReportStep("Saving mod-sharing setting");
         await RequireGameplayIdleAsync(ct);
-        if (ReadSharing() != share) throw new InvalidOperationException("The mod sharing preference changed during setup.");
+        // Saving options or order materializes HellForge's implicit sharing default.
+        var liveShare = ReadSharing();
+        if (liveShare != share && !(share == (false, true) && liveShare == (true, true)))
+            throw new InvalidOperationException("The mod sharing preference changed during setup.");
         if (share != (true, false))
         {
             changes.SharingByTx = true;
@@ -751,7 +781,11 @@ public sealed partial class HellForgeClient
         var changes = intent.Changes ?? throw new InvalidDataException("This gameplay backup has no record of which mods setup changed. Review it before recovering.");
         var originals = snapshot.Mods.Mods.ToDictionary(m => m.Id);
         var installed = changes.InstalledByTx;
+        var pending = changes.PendingInstalled;
         if (installed == null || changes.OptionsByTx == null || changes.SwitchedByTx == null ||
+            pending != null && (string.IsNullOrEmpty(pending.Id) || !FileSafety.IsSha256(pending.Stamp) ||
+                !installed.TryGetValue(pending.Id, out var prior) || !FileSafety.IsSha256(prior) ||
+                !changes.SwitchedByTx.ContainsKey(pending.Id) && !changes.OptionsByTx.ContainsKey(pending.Id)) ||
             installed.Keys.Any(id => artifacts.All(a => a.Id != id) ||
                 installed[id] != "" && !FileSafety.IsSha256(installed[id]) ||
                 originals.ContainsKey(id) != snapshot.Backups.Any(b => b.Id == id)) ||
@@ -769,11 +803,13 @@ public sealed partial class HellForgeClient
             if (new FileInfo(file).Length != copy.Bytes || await HellForgePack.HashAsync(file, ct) != copy.Sha256 || await GameplayHashAsync(file, ct) != copy.ContentHash)
                 throw new InvalidDataException("Gameplay backup content changed.");
         }
-        var current = await ModsAsync(ct);
+        var listing = await commands.RunAsync(["mods"], ct);
+        var current = ParseMods(listing);
         if (current.Problems.Length != 0) throw new InvalidDataException("Resolve the mod catalog errors before recovering gameplay.");
-        bool restoreOrder = changes.ReorderedByTx != null &&
-            current.Mods.Select(m => m.Id).SequenceEqual(changes.ReorderedByTx);
-        foreach (var (id, stamp) in installed)
+        // Earlier journals saved the requested sequence before HellForge regrouped it.
+        var effectiveOrder = changes.ReorderedByTx == null ? null : EffectiveGameplayOrder(listing, changes.ReorderedByTx);
+        bool restoreOrder = effectiveOrder != null && current.Mods.Select(m => m.Id).SequenceEqual(effectiveOrder);
+        foreach (var (id, stamp) in installed.OrderBy(pair => pair.Key == HellForgePreset.BingusSharedLoader))
         {
             var artifact = artifacts.Single(a => a.Id == id);
             var copy = backups.SingleOrDefault(b => b.Id == id);
@@ -784,12 +820,13 @@ public sealed partial class HellForgeClient
 
             async Task RequireOwnedImport()
             {
-                if (found == null || GameplayModStamp(found) != stamp ||
+                var observed = found == null ? null : GameplayModStamp(found);
+                if (found == null || observed != stamp && (pending?.Id != id || observed != pending.Stamp) ||
                     await InstalledGameplayHashAsync(found, artifact, ct) != artifact.ContentHash)
                     throw new InvalidDataException("An imported gameplay mod changed after setup: " + artifact.Name);
                 var latest = await ModsAsync(ct);
                 if (latest.Problems.Length != 0 || latest.Mods.SingleOrDefault(m => m.Id == id) is not { } live ||
-                    GameplayModStamp(live) != stamp)
+                    GameplayModStamp(live) != observed)
                     throw new InvalidDataException("The imported gameplay mod changed during recovery: " + artifact.Name);
             }
             if (copy != null)
@@ -831,7 +868,7 @@ public sealed partial class HellForgeClient
             var now = (await ModsAsync(ct)).Mods.Select(m => m.Id).ToArray();
             // Undo only our imports and ordering. A later edit to any other row wins.
             restoreOrder = now.ToHashSet().SetEquals(previousOrder) &&
-                now.Where(id => !installed.ContainsKey(id)).SequenceEqual(changes.ReorderedByTx!.Where(id => !installed.ContainsKey(id)));
+                now.Where(id => !installed.ContainsKey(id)).SequenceEqual(effectiveOrder!.Where(id => !installed.ContainsKey(id)));
             if (restoreOrder && !now.SequenceEqual(previousOrder))
                 await commands.RunAsync(["mod-order", "--ids", string.Join(",", previousOrder)], ct);
         }

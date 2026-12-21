@@ -12,7 +12,7 @@ namespace Clonedivers;
 /// into a single disk pass, accelerates NVMe pack scans via bounded-parallel SequentialScan I/O
 /// plus a racy-clean-guarded metadata hash cache, and unifies cross-platform volume capacity checks.
 /// </summary>
-public static class PackArtifactEngine
+public static partial class PackArtifactEngine
 {
     public const int BufferSize = 1 << 20; // 1 MiB pooled buffer (zero LOH churn)
     public const int DefaultParallelism = 4;
@@ -21,6 +21,19 @@ public static class PackArtifactEngine
     static readonly long RacyGuardTicks = TimeSpan.FromSeconds(2).Ticks;
     static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     static readonly JsonSerializerOptions CacheJson = new() { WriteIndented = false, PropertyNameCaseInsensitive = true };
+
+    internal static Pack.FileSnapshot? ReadSnapshot(string path)
+    {
+        var snapshot = Pack.FileSnapshot.ForCache(path);
+        SimulateSnapshot(path, ref snapshot);
+        return snapshot;
+    }
+    // Implemented only by the test assembly. The compiler removes the call otherwise.
+    static partial void SimulateSnapshot(string path, ref Pack.FileSnapshot? snapshot);
+
+    // A same-tick Windows rewrite can preserve every timestamp without a journal.
+    internal static bool CanReuseHash(Pack.FileSnapshot? snapshot) =>
+        snapshot != null && (!OperatingSystem.IsWindows() || snapshot.Value.Usn != 0);
 
     public sealed record CachedArtifactStamp(
         long Size,
@@ -382,9 +395,9 @@ public static class PackArtifactEngine
         long ctime = info.CreationTimeUtc.Ticks;
         long nowTicks = DateTime.UtcNow.Ticks;
         bool safeFromRacyWrite = mtime <= nowTicks - RacyGuardTicks && ctime <= nowTicks - RacyGuardTicks;
-        var snapshot = cache != null && safeFromRacyWrite ? Pack.FileSnapshot.ForCache(full) : null;
+        var snapshot = cache != null && safeFromRacyWrite ? ReadSnapshot(full) : null;
 
-        if (cache != null && snapshot != null && cache.TryGetValue(full, out var existing) &&
+        if (cache != null && CanReuseHash(snapshot) && cache.TryGetValue(full, out var existing) &&
             existing.Snapshot == snapshot &&
             existing.Size == size &&
             existing.LastWriteUtcTicks == mtime &&
@@ -399,7 +412,7 @@ public static class PackArtifactEngine
         var computed = await HashFileAsync(full, ct, progress).ConfigureAwait(false);
         var after = new FileInfo(full);
         if (!after.Exists || after.Length != size || after.LastWriteTimeUtc.Ticks != mtime || after.CreationTimeUtc.Ticks != ctime ||
-            snapshot != null && Pack.FileSnapshot.ForCache(full) != snapshot)
+            snapshot != null && ReadSnapshot(full) != snapshot)
             throw new InvalidDataException($"File changed during verification: {info.Name}.");
         if (cache != null && snapshot != null)
             cache[full] = new CachedArtifactStamp(size, mtime, ctime, computed, nowTicks) { Snapshot = snapshot };

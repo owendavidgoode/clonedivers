@@ -2559,12 +2559,13 @@ static class HellForgeTests
         wizardThread.SetApartmentState(ApartmentState.STA); wizardThread.Start(); wizardThread.Join();
         if (uiFailure != null) throw new InvalidOperationException("Single Wizard UI check failed.", uiFailure);
 
-        // F7 & F8 & v2.0 backwards compat: ExportAsync byte progress + VerifyForLaunchAsync mtime+size skip, invalidation, and symlink rejection.
+        // F7 & F8 & v2.0 backwards compat: export progress, launch verification, cache invalidation and symlink rejection.
         var packArea = Path.Combine(area, "pack-f7-f8");
         var packOut = Path.Combine(packArea, "export");
         var srcFile = Path.Combine(packArea, "src.patch_0");
         Directory.CreateDirectory(packArea);
-        await SingleFileDeltaVerification(packArea, check);
+        using (ModeRollbackTests.SnapshotScope.Journaled())
+            await SingleFileDeltaVerification(packArea, check);
         var payload = new byte[4096];
         Random.Shared.NextBytes(payload);
         File.WriteAllBytes(srcFile, payload);
@@ -2584,7 +2585,7 @@ static class HellForgeTests
         var verifyProgress = new SyncProgress<(long Done, long Total)>(p => verifyDone = p.Done);
         await HellForgePack.VerifyForLaunchAsync(packOut, sel, verifyCache, verifyProgress);
         check(verifyDone == payload.Length && lastDone == payload.Length && lastTotal == payload.Length,
-            "ExportAsync reports total bytes and VerifyForLaunchAsync fast-skips unchanged files with byte progress");
+            "ExportAsync and VerifyForLaunchAsync report the full byte count");
         // Changing file bytes without updating size, while keeping old mtime vs changing mtime should catch tampering when mtime or ctime changes.
         var corrupted = new byte[payload.Length];
         File.WriteAllBytes(installedPatch, corrupted);
@@ -2597,7 +2598,17 @@ static class HellForgeTests
         File.SetCreationTimeUtc(installedPatch, settledTime);
         File.SetLastWriteTimeUtc(installedPatch, settledTime);
         await HellForgePack.VerifyForLaunchAsync(packOut, sel, verifyCache);
-        check(await HellForgePack.VerifyForLaunchAsync(packOut, sel, verifyCache), "VerifyForLaunchAsync fast-skips when size, LastWriteTimeUtc, and CreationTimeUtc match");
+        if (OperatingSystem.IsWindows())
+        {
+            using var noJournal = new ModeRollbackTests.SnapshotScope((_, file) => file with { Usn = 0 });
+            await HellForgePack.VerifyForLaunchAsync(packOut, sel, verifyCache);
+            check(!await HellForgePack.VerifyForLaunchAsync(packOut, sel, verifyCache), "VerifyForLaunchAsync never returns warm on a journal-free Windows volume");
+        }
+        using (ModeRollbackTests.SnapshotScope.Journaled())
+        {
+            await HellForgePack.VerifyForLaunchAsync(packOut, sel, verifyCache);
+            check(await HellForgePack.VerifyForLaunchAsync(packOut, sel, verifyCache), "VerifyForLaunchAsync fast-skips when size, file times and journaled identity match");
+        }
         File.Delete(installedPatch);
         File.WriteAllBytes(installedPatch, corrupted);
         File.SetCreationTimeUtc(installedPatch, settledTime.AddSeconds(5));

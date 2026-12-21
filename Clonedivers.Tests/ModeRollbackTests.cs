@@ -1,10 +1,31 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 
-namespace Clonedivers.Tests;
+namespace Clonedivers;
+
+public static partial class PackArtifactEngine
+{
+    internal static readonly AsyncLocal<Func<string, Pack.FileSnapshot, Pack.FileSnapshot>?> SnapshotOverride = new();
+    static partial void SimulateSnapshot(string path, ref Pack.FileSnapshot? snapshot)
+    {
+        if (snapshot is { } actual && SnapshotOverride.Value is { } simulate)
+            snapshot = simulate(path, actual);
+    }
+}
 
 internal static class ModeRollbackTests
 {
+    internal sealed class SnapshotScope : IDisposable
+    {
+        readonly Func<string, Pack.FileSnapshot, Pack.FileSnapshot>? prior = PackArtifactEngine.SnapshotOverride.Value;
+        public SnapshotScope(Func<string, Pack.FileSnapshot, Pack.FileSnapshot> simulate) =>
+            PackArtifactEngine.SnapshotOverride.Value = simulate;
+        // Preserve the real file ID and timestamps in positive warm-cache controls.
+        public static SnapshotScope Journaled() => new((_, actual) =>
+            OperatingSystem.IsWindows() && actual.Usn == 0 ? actual with { Usn = 1 } : actual);
+        public void Dispose() => PackArtifactEngine.SnapshotOverride.Value = prior;
+    }
+
     internal static async Task Run(string area, Action<bool, string> check)
     {
         await SameSizeEmpireWarmVerificationAsync(Path.Combine(area, "patch-1072"), check);
@@ -42,6 +63,7 @@ internal static class ModeRollbackTests
             check(intent.RootElement.GetProperty("State").GetString() == "restored", mode + " rollback durably records restored outcome");
         }
         await InstalledSwitchAsync(Path.Combine(area, "installed"), check);
+        await InterruptedPackImportAsync(Path.Combine(area, "interrupted-import"), check);
         foreach (var scenario in new[] { "relay-only", "already-enabled", "legacy-status", "restore-not-applied" })
         {
             var root = Path.Combine(area, scenario, "Forge"); Directory.CreateDirectory(Path.Combine(root, "mods"));
@@ -142,6 +164,45 @@ internal static class ModeRollbackTests
         }
     }
 
+    static async Task InterruptedPackImportAsync(string area, Action<bool, string> check)
+    {
+        var root = Path.Combine(area, "Forge");
+        var commands = new Commands(root, "empire");
+        var client = new HellForgeClient(root, commands) { RequireCliQuiescent = () => { }, AvailablePackBytes = _ => long.MaxValue };
+        var original = commands.Mods[0] with { Enabled = false };
+        commands.Mods[0] = original;
+        File.Delete(Path.Combine(original.Folder, "sentinel"));
+        Directory.Delete(original.Folder);
+        async Task<HellForgePack.Selection> Export(string payload, string folder)
+        {
+            var source = Path.Combine(area, "source");
+            await File.WriteAllTextAsync(source, payload);
+            var sha = await HellForgePack.HashAsync(source);
+            var selection = new HellForgePack.Selection("empire", "full", "fixture", HellForgePack.SupportedBuild, sha, new(),
+                [new PackFile { Name = "appearance.patch_0", Size = new FileInfo(source).Length, Sha256 = sha }]);
+            await HellForgePack.ExportAsync(new(selection, folder, new() { [sha] = source }), false);
+            return selection;
+        }
+        await Export("previous", original.Folder);
+        var export = Path.Combine(area, "export");
+        var replacement = await Export("replacement", export);
+        var before = commands.Mods.ToArray();
+        commands.AfterImport = () => throw new HellForgeCommandOutcomeUnknownException("Lost mod-add reply");
+        try { await client.InstallPackAsync(export, replacement); }
+        catch (HellForgeCommandOutcomeUnknownException) { }
+        var pending = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(client.PackIntentPath))!;
+        check(pending["SwitchedByTx"]?.AsArray().Count == 0 && commands.Mods[^1].Id == original.Id && commands.Mods[^1].Enabled,
+            "Interrupted full import journals zero switches before configuration");
+        var index = commands.Mods.FindIndex(m => m.Id == HellForgePreset.EmpireAtstWriter);
+        commands.Mods[index] = commands.Mods[index] with { Enabled = false };
+        var recovery = new HellForgeClient(root, commands) { RequireCliQuiescent = () => { }, AvailablePackBytes = _ => long.MaxValue };
+        await recovery.RecoverInterruptedPackAsync();
+        check(commands.Mods.SequenceEqual(before.Select(m => m.Id == HellForgePreset.EmpireAtstWriter ? m with { Enabled = false } : m)) &&
+            File.ReadAllText(Path.Combine(original.Folder, "appearance.patch_0")) == "previous" &&
+            commands.OrderWrites == 1 && recovery.InterruptedPackProblem() == null,
+            "Full import recovery restores the replaced pack bytes, disabled state and order without undoing a companion edit");
+    }
+
     static async Task InterruptedOrderConflictAsync(HellForgeClient client, Commands commands, Action<bool, string> check)
     {
         commands.SwapUnrelated();
@@ -204,6 +265,12 @@ internal static class ModeRollbackTests
                 payloadRead: (_, bytes) => hashed += bytes);
         }
         check(!await Verify() && hashed == size, "Cold patch_1072 verification hashes the entire full payload");
+        var snapshot = Pack.FileSnapshot.ForCache(path);
+        var reusable = snapshot != null && (!OperatingSystem.IsWindows() || snapshot.Value.Usn != 0);
+        check(await Verify() == reusable && hashed == (reusable ? 0 : size),
+            $"Unchanged patch_1072 on the real volume (USN={snapshot?.Usn}) hashes {hashed} bytes");
+        using var journal = SnapshotScope.Journaled();
+        await Verify(); // Establish a journaled layout before changing only its digest.
         var cache = PackArtifactEngine.LoadHashCache(null);
         await PackArtifactEngine.VerifyPackFilesAsync(folder, [a], null, default, cache: cache);
         hashed = 0;
@@ -248,10 +315,40 @@ internal static class ModeRollbackTests
         try { await Verify(); } catch (InvalidDataException) { rejected = true; }
         check(rejected && hashed == size && File.ReadAllText(stamp) == verified,
             "Lighter patch_1072 replacing full at identical length and timestamps fails without publishing a stamp");
+
+        if (!OperatingSystem.IsWindows()) return;
+        // Model an in-place, same-tick rewrite on a volume without a USN journal.
+        // The bytes are real reads. Only the Windows identity and timestamps are held fixed.
+        var noJournal = cache[path].Snapshot!.Value with { Usn = 0 };
+        cache[path] = cache[path] with { Snapshot = noJournal };
+        var layoutWithoutUsn = System.Text.Json.Nodes.JsonNode.Parse(verified)!;
+        var fullStamp = layoutWithoutUsn["Files"]![name]!;
+        fullStamp["Snapshot"]!["Usn"] = 0;
+        var saved = layoutWithoutUsn.ToJsonString();
+        File.WriteAllText(stamp, saved);
+        using (new SnapshotScope((file, actual) => file == path ? noJournal : actual))
+        {
+            check(fullStamp["Snapshot"]!.Deserialize<Pack.FileSnapshot>() == PackArtifactEngine.ReadSnapshot(path) &&
+                fullStamp["Sha256"]!.GetValue<string>() == a.Sha256 && cache[path].Sha256 == a.Sha256,
+                "Full and lighter patch_1072 have identical volume, file ID, length, timestamps and zero USN");
+            hashed = 0;
+            var actual = await PackArtifactEngine.HashWithMetadataCacheAsync(path, cache,
+                progress: new SyncProgress<long>(n => hashed = n), expectedSha256: a.Sha256);
+            check(actual == b.Sha256 && hashed == size, "Windows USN=0 metadata cache reads all 12,015,456 lighter bytes");
+            rejected = false;
+            try { await Verify(); } catch (InvalidDataException e) { rejected = e.Message.Contains(name); }
+            check(rejected && hashed == size && File.ReadAllText(stamp) == saved,
+                "Windows USN=0 installed verification hashes all patch_1072 bytes and rejects the lighter swap");
+            rejected = false;
+            try { await HellForgePack.VerifyForLaunchAsync(folder, full, stamp); }
+            catch (InvalidDataException e) { rejected = e.Message.Contains(name); }
+            check(rejected && File.ReadAllText(stamp) == saved, "Windows USN=0 launch rejects an identical-snapshot lighter swap");
+        }
     }
 
     static async Task InstalledSwitchAsync(string area, Action<bool, string> check)
     {
+        using var journal = SnapshotScope.Journaled();
         var root = Path.Combine(area, "Forge");
         var commands = new Commands(root, "clonedivers");
         var client = new HellForgeClient(root, commands) { RequireCliQuiescent = () => { } };
@@ -385,12 +482,66 @@ internal static class ModeRollbackTests
             "partial --ids switch failure rolls back all partially applied switches cleanly");
         commands.SimulateNativeBatch = false;
         check(await client.ActivateInstalledPackAsync(empire), "warm switch to empire succeeds after native batch fault tests");
+        await InterruptedSwitchOwnershipAsync(client, commands, clones, check);
         await ConcurrentOrderChangeAsync(client, commands, clones, check);
         await CompanionRemovedDuringSwitchAsync(client, commands, clones, check);
         var writes = commands.Writes;
         await File.WriteAllTextAsync(Path.Combine(commands.Mods[0].Folder, file.Name), "IMMUTABLE FIXTURE");
         check(!await client.ActivateInstalledPackAsync(clones) && commands.Writes == writes,
             "changed installed bytes invalidate the per-pack cache before any switches");
+    }
+
+    static async Task InterruptedSwitchOwnershipAsync(HellForgeClient client, Commands commands,
+        HellForgePack.Selection target, Action<bool, string> check)
+    {
+        var before = commands.Mods.ToArray();
+        foreach (var scenario in new[] { "sequential", "batch", "second batch", "legacy" })
+        {
+            commands.SimulateNativeBatch = scenario is "batch" or "second batch";
+            static void LoseReply() => throw new HellForgeCommandOutcomeUnknownException("Lost switch reply");
+            commands.AfterSwitch = scenario == "second batch" ? () => commands.AfterSwitch = LoseReply : LoseReply;
+            bool interrupted = false;
+            try { await client.ActivateInstalledPackAsync(target); }
+            catch (HellForgeCommandOutcomeUnknownException) { interrupted = true; }
+            var intent = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(client.PackIntentPath))!.AsObject();
+            var switched = before.Zip(commands.Mods).Where(p => p.First.Enabled != p.Second.Enabled)
+                .Select(p => p.First.Id).ToHashSet(StringComparer.Ordinal);
+            int expectedSwitches = scenario switch { "batch" => 2, "second batch" => 3, _ => 1 };
+            check(interrupted && switched.Count == expectedSwitches &&
+                intent["SwitchedByTx"]?.Deserialize<string[]>() is { } ids && switched.SetEquals(ids),
+                scenario + " journals all and only the IDs handed to mod-switch before losing its reply");
+            if (scenario == "legacy")
+            {
+                intent.Remove("SwitchedByTx");
+                File.WriteAllText(client.PackIntentPath, intent.ToJsonString());
+            }
+            var external = new[] { HellForgePreset.StarWarsLocalization, HellForgeClient.DifficultyId };
+            foreach (var id in external)
+            {
+                var index = commands.Mods.FindIndex(m => m.Id == id);
+                commands.Mods[index] = commands.Mods[index] with { Enabled = false };
+            }
+            var writes = commands.Writes;
+            var restart = new HellForgeClient(client.Root, commands) { RequireCliQuiescent = () => { } };
+            if (scenario == "sequential")
+            {
+                var saved = intent.ToJsonString();
+                intent["SwitchedByTx"]!.AsArray().Add(HellForgePreset.CleanExit);
+                File.WriteAllText(client.PackIntentPath, intent.ToJsonString());
+                bool refused = false;
+                try { await restart.RecoverInterruptedPackAsync(); } catch (InvalidDataException) { refused = true; }
+                check(refused && commands.Writes == writes, "An unrelated mod in the saved switch list blocks recovery before writes");
+                File.WriteAllText(client.PackIntentPath, saved);
+            }
+            await restart.RecoverInterruptedPackAsync();
+            var expected = before.Select(m => scenario != "legacy" && external.Contains(m.Id) ? m with { Enabled = false } : m);
+            check(restart.InterruptedPackProblem() == null && commands.Mods.SequenceEqual(expected) &&
+                commands.Writes == writes + switched.Count + (scenario == "legacy" ? external.Length : 0),
+                scenario == "legacy" ? "Legacy Format 1 recovery without switch IDs still restores the full snapshot" :
+                scenario + " restart restores the interrupted switches and leaves untouched localization and difficulty disabled");
+            commands.Mods.Clear();
+            commands.Mods.AddRange(before);
+        }
     }
 
     static async Task ConcurrentOrderChangeAsync(HellForgeClient client, Commands commands, HellForgePack.Selection target,
@@ -535,7 +686,7 @@ internal static class ModeRollbackTests
         JsonElement? cachedBatchStatus;
         internal readonly List<string[]> SettingsCalls = [];
         internal int Writes, Imports, OrderWrites;
-        internal Action? AfterSwitch;
+        internal Action? AfterSwitch, AfterImport;
         internal string? DamagedId;
         bool failSettings = true;
         internal CancellationTokenSource? CancelSettings;
@@ -630,8 +781,12 @@ internal static class ModeRollbackTests
                         var id = "pack." + manifest.RootElement.GetProperty("Guid").GetString();
                         var folder = Path.Combine(root, "mods", id); Directory.CreateDirectory(folder);
                         foreach (var path in Directory.GetFiles(Path.GetDirectoryName(args[2])!)) File.Copy(path, Path.Combine(folder, Path.GetFileName(path)), true);
+                        Mods.RemoveAll(m => m.Id == id);
                         Mods.Add(new(id, id, true, folder, [])); result = new { id };
                     }
+                    var afterImport = AfterImport;
+                    AfterImport = null;
+                    afterImport?.Invoke();
                     break;
                 case "mod-remove": Mods.RemoveAll(m => m.Id == args[2]); result = new { ok = true }; break;
                 case "mod-switch":

@@ -777,9 +777,11 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         }
         return removed;
     }
-    public async Task<HellForgeMods> ModsAsync(CancellationToken ct = default)
+    public async Task<HellForgeMods> ModsAsync(CancellationToken ct = default) =>
+        ParseMods(await commands.RunAsync(["mods"], ct));
+
+    HellForgeMods ParseMods(JsonElement json)
     {
-        var json = await commands.RunAsync(["mods"], ct);
         var mods = json.GetProperty("mods").EnumerateArray().Select(m => new HellForgeMod(Text(m, "id"), Text(m, "name"),
             Bool(m, "enabled"), Text(m, "folder"), m.GetProperty("tags").EnumerateArray().Select(t => t.GetString() ?? "").ToArray(),
             OptionalText(m, "version") ?? "", m.TryGetProperty("options", out var options) && options.ValueKind == JsonValueKind.Array
@@ -1136,7 +1138,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             var imported = await commands.RunAsync(["mod-add", "--file", Path.Combine(folder, "manifest.json")], ct);
             if (Text(imported, "id") != HellForgePack.PackId(selection.Mode)) throw new InvalidDataException("HellForge imported an unexpected pack ID.");
             progress?.Report(new("Applying pack settings", "Enabling selected universe and Steam co-op…", IsIndeterminate: true, CanCancel: false));
-            await ConfigureAsync(selection, ct);
+            await ConfigureAsync(selection, ct, ids => intent = RecordPackSwitches(intent, ids));
             var after = await ModsAsync(ct);
             var selected = RequireSelected(after, selection);
             if (!before.Mods.Where(m => m.Id != selected.Id).Select(m => m.Id)
@@ -1167,7 +1169,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             try
             {
                 using var recovery = new CancellationTokenSource(TimeSpan.FromMinutes(10));
-                await RestorePackChangeAsync(before, beforeStatus, selection.Mode, old, backup, evidence, recovery.Token);
+                await RestorePackChangeAsync(before, beforeStatus, selection.Mode, old, backup, evidence, recovery.Token, intent.SwitchedByTx);
                 SavePackOutcome(backup, "restored");
                 WritePackIntent(intent with { State = "restored" });
                 PrunePackStorage(backup, before);
@@ -1381,7 +1383,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) { return false; }
     }
     async Task RestorePackChangeAsync(HellForgeMods before, HellForgeStatus beforeStatus, string mode, HellForgeMod? old,
-        string backup, List<PackBackupFile> evidence, CancellationToken ct, HashSet<string>? switchedByTx = null)
+        string backup, List<PackBackupFile> evidence, CancellationToken ct, IReadOnlyCollection<string>? switchedByTx)
     {
         await RequireIdleAsync(ct);
         var id = mode == "regular" ? null : HellForgePack.PackId(mode);
@@ -1405,9 +1407,9 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             await commands.RunAsync(["mod-remove", "--id", id], ct);
         }
         current = await ModsAsync(ct);
-        if (switchedByTx != null)
+        if (switchedByTx != null && id == null)
         {
-            // A live settings-only rollback can undo its own switches on top of the
+            // A settings-only rollback can undo its own switches on top of the
             // player's current order. Never recreate a removed or replaced companion.
             var prior = before.Mods.Where(m => switchedByTx.Contains(m.Id)).ToDictionary(m => m.Id);
             before = current with { Mods = current.Mods.Select(m =>
@@ -1415,8 +1417,10 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
                 string.Equals(oldMod.Folder, m.Folder, RecoveryPathComparison)
                     ? m with { Enabled = oldMod.Enabled } : m).ToList() };
         }
-        foreach (var previous in before.Mods.Where(m => HellForgePack.IsStarWarsOverhaulMod(m) || m.Id == DifficultyId || HellForgePreset.IsModeCompanion(m.Id) || HellForgePreset.IsOptionalModeOverlay(m)))
+        foreach (var previous in before.Mods.Where(IsAppearanceSwitch))
         {
+            // Re-importing the target pack can enable it even before the first mod-switch.
+            if (previous.Id != id && switchedByTx != null && !switchedByTx.Contains(previous.Id)) continue;
             var now = current.Mods.SingleOrDefault(m => m.Id == previous.Id) ?? throw new InvalidDataException("A previous preset mod is missing during recovery: " + previous.Name);
             if (now.Enabled == previous.Enabled) continue;
             await RequireIdleAsync(ct);
@@ -1434,8 +1438,10 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             await commands.RunAsync(settings, ct);
         }
         // Only a re-import can change the original row's location or archive path.
+        string RestoredState(HellForgeMods catalog) => switchedByTx == null ? PackState(catalog, id) :
+            ProtectedPackState(catalog, id, switchedByTx);
         bool MatchesPreviousMods(HellForgeMods live) =>
-            live.Problems.Length == 0 && PackState(live, id) == PackState(before, id) &&
+            live.Problems.Length == 0 && RestoredState(live) == RestoredState(before) &&
             (old == null || live.Mods.SingleOrDefault(m => m.Id == id) is { } restored &&
                 restored.Enabled == old.Enabled && restored.Name == old.Name && restored.Version == old.Version &&
                 (restored.Options ?? []).SequenceEqual(old.Options ?? []));
@@ -1513,10 +1519,9 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         File.WriteAllText(Path.Combine(backup, "mods.json"), JsonSerializer.Serialize(before, HellForgePack.Json));
         await File.WriteAllTextAsync(Path.Combine(backup, "before.json"), JsonSerializer.Serialize(new { mods = before, status = beforeStatus, files = Array.Empty<PackBackupFile>() }, HellForgePack.Json), ct);
         var intent = await BeginPackIntentAsync(backup, "regular", ct);
-        var switchedByTx = new HashSet<string>(StringComparer.Ordinal);
         try
         {
-            await ConfigureAsync(selection, ct, before, switchedByTx);
+            await ConfigureAsync(selection, ct, ids => intent = RecordPackSwitches(intent, ids), before);
             var after = await ModsAsync(ct);
             if (!after.Mods.Any(m => m.Id == DifficultyId && m.Enabled))
                 throw new InvalidDataException("Enable HellForge's bundled difficulty mod on its Mods page.");
@@ -1530,7 +1535,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
                     throw new InvalidDataException("The installed pack moved during activation.");
                 after = await ModsAsync(ct);
             }
-            var expected = before with { Mods = before.Mods.Select(m => switchedByTx.Contains(m.Id)
+            var expected = before with { Mods = before.Mods.Select(m => intent.SwitchedByTx!.Contains(m.Id)
                 ? m with { Enabled = !m.Enabled } : m).ToList() };
             if (after.Problems.Length != 0 || PackState(after) != PackState(expected))
                 throw new InvalidDataException("The mod selection or load order changed during activation. Try again.");
@@ -1545,7 +1550,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             try
             {
                 using var recovery = new CancellationTokenSource(TimeSpan.FromMinutes(10));
-                await RestorePackChangeAsync(before, beforeStatus, "regular", null, backup, [], recovery.Token, switchedByTx);
+                await RestorePackChangeAsync(before, beforeStatus, "regular", null, backup, [], recovery.Token, intent.SwitchedByTx);
                 SavePackOutcome(backup, "restored");
                 WritePackIntent(intent with { State = "restored" });
                 PrunePackStorage(backup, before);
@@ -1573,42 +1578,34 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
     }
 
     async Task SwitchModsBatchOrSequentialAsync(IReadOnlyList<(string Id, bool Enable)> switches, CancellationToken ct,
-        HashSet<string>? switchedByTx)
+        Action<string[]> recordSwitches)
     {
+        async Task Switch(string[] ids, bool enable)
+        {
+            if (ids.Length == 0) return;
+            await RequireIdleAsync(ct);
+            ct.ThrowIfCancellationRequested();
+            recordSwitches(ids);
+            await commands.RunAsync(["mod-switch", ids.Length == 1 ? "--id" : "--ids", string.Join(",", ids),
+                "--on", enable ? "yes" : "no"], ct);
+        }
+
         if (switches.Count == 0) return;
         if (commands is IBatchableHellForgeCommands { SupportsMultiIdSwitch: true } && switches.Count > 1 &&
             switches.All(s => s.Id.Length > 0 && !s.Id.StartsWith('-') && !s.Id.Contains(',') && !s.Id.Any(char.IsWhiteSpace)))
         {
             var offIds = switches.Where(s => !s.Enable).Select(s => s.Id).Distinct(StringComparer.Ordinal).ToArray();
             var onIds = switches.Where(s => s.Enable).Select(s => s.Id).Distinct(StringComparer.Ordinal).ToArray();
-            if (offIds.Length > 0)
-            {
-                await RequireIdleAsync(ct);
-                switchedByTx?.UnionWith(offIds);
-                await commands.RunAsync(offIds.Length == 1
-                    ? ["mod-switch", "--id", offIds[0], "--on", "no"]
-                    : ["mod-switch", "--ids", string.Join(",", offIds), "--on", "no"], ct);
-            }
-            if (onIds.Length > 0)
-            {
-                await RequireIdleAsync(ct);
-                switchedByTx?.UnionWith(onIds);
-                await commands.RunAsync(onIds.Length == 1
-                    ? ["mod-switch", "--id", onIds[0], "--on", "yes"]
-                    : ["mod-switch", "--ids", string.Join(",", onIds), "--on", "yes"], ct);
-            }
+            await Switch(offIds, false);
+            await Switch(onIds, true);
             return;
         }
         foreach (var (id, enable) in switches)
-        {
-            await RequireIdleAsync(ct);
-            switchedByTx?.Add(id);
-            await commands.RunAsync(["mod-switch", "--id", id, "--on", enable ? "yes" : "no"], ct);
-        }
+            await Switch([id], enable);
     }
 
-    async Task ConfigureAsync(HellForgePack.Selection? selection, CancellationToken ct,
-        HellForgeMods? preloadedCatalog = null, HashSet<string>? switchedByTx = null)
+    async Task ConfigureAsync(HellForgePack.Selection? selection, CancellationToken ct, Action<string[]> recordSwitches,
+        HellForgeMods? preloadedCatalog = null)
     {
         var catalog = preloadedCatalog ?? await ModsAsync(ct);
         var selectedId = selection == null ? null : HellForgePack.PackId(selection.Mode);
@@ -1640,7 +1637,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         if (catalog.Mods.FirstOrDefault(m => m.Id == DifficultyId) is { } diffMod && (!warmOnly || !diffMod.Enabled))
             plannedSwitches.Add((DifficultyId, true));
 
-        await SwitchModsBatchOrSequentialAsync(plannedSwitches, ct, switchedByTx);
+        await SwitchModsBatchOrSequentialAsync(plannedSwitches, ct, recordSwitches);
         if (warmOnly)
         {
             if (commands is IBatchableHellForgeCommands batchable) batchable.InvalidateStatusLease();
