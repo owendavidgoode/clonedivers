@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit and archive tests for the offline r53 stage. Run the builder before the archive tests."""
+"""r53 regressions and r54 archive tests. Run the offline builder first."""
 from __future__ import annotations
 
 from collections import Counter
@@ -608,13 +608,184 @@ class ArchiveTests(unittest.TestCase):
                     self.assertTrue(75 <= b.min() < 190 and 220 <= b.max() <= 246)
                     self.assertGreater(np.median(g[r <= 30]), np.median(g[r >= 155]))
 
+    def test_audio_is_the_approved_r53_triplet(self) -> None:
+        self.assertEqual(self.report["audioReusedFrom"], "2026.12.20-r53")
+        expected = ((212432308, "84524f1e2062d6d4a258bce02ddee26520b2bc9268fbe6b96260b1f1396b3ab7"),
+                    (328093184, "83cc88200b5c81201dd6b6aba64a07a9211319842d54533a1d6700703bd5c2ea"),
+                    (0, c.sha(b"")))
+        for path, (size, digest) in zip(c.companions(c.patch(61)), expected, strict=True):
+            self.assertEqual(path.stat().st_size, size)
+            self.assertEqual(c.digest(path), digest)
+            self.assertEqual(c.digest(c.R53 / "patches/audio" / path.name), digest)
+        real_digest = c.digest
+        with mock.patch.object(c, "digest", side_effect=lambda p: "0"*64 if p.name == c.stem(61)
+                               else real_digest(p)), mock.patch.object(c.shutil, "copyfile") as copyfile:
+            with self.assertRaisesRegex(ValueError, "Unapproved r53 audio"):
+                c.reuse_verified_audio()
+            copyfile.assert_not_called()
+
+    def test_vista_lods_and_dielectric_paint_all_mips(self) -> None:
+        for tier in c.PROFILES:
+            pack = c.V.archive(c.patch(62, tier))
+            src = self.ctx.unit(c.VISTA, 34, tier)
+            raw, stream, gpu = pack[c.VISTA, c.UNIT].parts()
+            self.assertEqual((stream, gpu), src[1:])
+            self.assertEqual(raw.replace(struct.pack("<Q", c.VISTA_MAT), struct.pack("<Q", c.DROP_MAT)), src[0])
+            self.assertEqual([m for _, _, m in c.ra.draws(raw)].count(c.VISTA_MAT), 6)
+            self.assertNotIn(c.DROP_MAT, c.ra.bindings(raw).values())
+            for uid in (c.EXTERIOR, c.FLEET):
+                self.assertNotIn((uid, c.UNIT), pack)
+                self.assertIn(c.DROP_MAT, c.ra.bindings(self.ctx.full[uid, c.UNIT].parts()[0]).values())
+            before, after = [pack[key, c.TEX].parts() for key in (c.DROP_COLOR, c.VISTA_BASE)]
+            self.assertEqual(before[0], after[0])
+            offset = 0
+            for w, h, size in c.V.levels(after[0]):
+                source, paint = [np.asarray(c.dds.decode((s or g)[offset:offset+size], w, h, 98))
+                                 for _, s, g in (before, after)]
+                np.testing.assert_array_equal(source[..., :3], paint[..., :3])
+                self.assertTrue(18 <= paint[..., 3].min() <= paint[..., 3].max() <= 19)
+                offset += size
+
+    def test_zero_ambient_venator_matches_lucrehulk_core_and_keeps_daylight_detail(self) -> None:
+        for tier in c.PROFILES:
+            with self.subTest(tier=tier):
+                prior = self.ctx.full | c.r53_visual(62, tier) | c.r53_visual(64, tier)
+                prior[c.VISTA, c.UNIT] = c.P.Generated(self.ctx.unit(c.VISTA, 34, tier))
+                current = prior | c.V.archive(c.patch(62, tier)) | c.V.archive(c.patch(64, tier))
+
+                def view(files, uid=c.VISTA, acid=True):
+                    pose = (-53, -31) if uid == c.LUCREHULK else ((35, -49) if acid else (125, 45))
+                    return c.pbr(files, uid, (264, 182), pose, aa=1, acid=acid)
+
+                # The lit sphere at the center of the ring is the screenshot reference.
+                core = c.hull_luma(view(current, c.LUCREHULK).crop((106, 65, 158, 117)))
+                hull = view(current)
+                dark = c.hull_luma(hull)
+                self.assertLess(np.median(c.hull_luma(view(prior))), 6)
+                self.assertTrue(52 <= np.median(dark) <= 75)
+                self.assertAlmostEqual(np.median(dark), np.median(core), delta=10)
+                self.assertGreater(np.std(dark), 9)
+                rgba = np.asarray(hull)
+                pixels = rgba[rgba[..., 3] >= 254, :3].astype("i2")
+                self.assertGreater(np.mean(pixels[:, 0] - pixels[:, 1:].max(axis=1) > 20), .05)
+                day = c.hull_luma(view(current, acid=False))
+                before = c.hull_luma(view(prior, acid=False))
+                self.assertLess(np.percentile(day, 99), 230)
+                self.assertLess(abs(np.median(day) - np.median(before)), 18)
+                self.assertGreater(np.std(day), 23)
+
+    def test_terminal_and_stencils_from_blank_plates_through_last_mip(self) -> None:
+        seal = c.insignia(self.ctx.full)
+        reference = c.fleet_command(self.ctx.full | c.r53_visual(62, "full"), seal)
+        deck, badge, banner = c.bridge_plates(seal)
+        source = {c.SCREEN: reference, c.DECK_MASK: deck.getchannel("A"),
+                  c.DECK: deck.convert("RGB"), c.BADGE: badge, c.BANNER: banner}
+        for mid, slots in c.BRIDGE_SLOTS.items():
+            self.assertLessEqual(slots.items(), dict(c.V.textures(self.ctx.native.resource(mid, c.MAT))).items())
+        for tier in c.PROFILES:
+            pack = c.V.archive(c.patch(62, tier))
+            for tid in c.BRIDGE_MAPS:
+                self.assertEqual(pack[tid, c.TEX].parts(),
+                                 c.finish.tier(c.V.archive(c.patch(62, "full"))[tid, c.TEX].parts(), tier))
+            for tid, target in source.items():
+                raw, stream, gpu = pack[tid, c.TEX].parts()
+                offset = 0
+                for w, h, n in c.V.levels(raw):
+                    while target.width > w:
+                        dims = (target.width//2, target.height//2)
+                        target = c.dds.scale(target, dims, False) if target.mode == "RGBA" else (
+                            target.resize(dims, Image.Resampling.LANCZOS))
+                    data = (stream or gpu)[offset:offset+n]
+                    if tid == c.DECK_MASK:
+                        actual = Image.frombytes("L", (w, h), data, "bcn", 4)
+                    else:
+                        actual = c.dds.decode(data, w, h, 98).convert(target.mode)
+                    difference = abs(np.asarray(actual, "i2") - np.asarray(target, "i2"))
+                    with self.subTest(tier=tier, texture=f"{tid:016x}", mip=w):
+                        self.assertLess(difference.mean(), 2 if w >= 256 else 6)
+                        if tid == c.DECK_MASK:
+                            self.assertLessEqual(difference.max(), 20)
+                    offset += n
+            mask = c.deck_preview(pack)
+            self.assertGreater(np.asarray(mask).std(), 25)
+            relief = np.asarray(c.finish.top(pack[c.DECK_SURFACE, c.TEX].parts()))
+            coverage = np.asarray(deck.getchannel("A").resize(mask.size, Image.Resampling.LANCZOS)) > 127
+            self.assertGreater(relief[..., 3][coverage].mean(), 185)
+            self.assertLess(relief[..., 3][~coverage].std(), 4)
+
+    def test_admiral_rig_and_helmet_draws_in_both_modes(self) -> None:
+        reports = self.report["visuals"]
+        keys = set(c.CREW) | {c.VISTA, c.ADMIRAL_UNIT, c.OFFICER_BODY}
+        body = c.officer_surface(self.ctx.native)
+        self.assertLess(body.xyz[:, 2].max(), 1.66)
+        self.assertEqual(len(np.unique(body.joints[body.weights > 0])), 57)
+        seal = c.insignia(self.ctx.full)
+        for tier in c.PROFILES:
+            patch = c.V.archive(c.patch(62, tier))
+            self.assertEqual(c.check_crew(self.ctx, patch, tier), reports["crew"][tier])
+            self.assertEqual(reports["crew"][tier]["uniform"]["maxPalette"], 58)
+            # The new breast panel has a clean dark backing and the Republic seal.
+            # Verify the old buckle is gone from roughness and normals as well.
+            shirt = c.finish.top(patch[c.UNIFORM, c.TEX].parts())
+            scale = 2048 // shirt.width
+            badge = shirt.crop(tuple(round(i/scale) for i in (337, 1667, 423, 1753)))
+            expected = seal.resize(badge.size, Image.Resampling.LANCZOS)
+            corr = np.corrcoef(np.asarray(badge.getchannel("G")).ravel(), np.asarray(expected).ravel())
+            self.assertGreater(corr[0, 1], .65)
+            for tid, target in ((c.UNIFORM_NORMAL, [128, 128]), (c.UNIFORM_MRA, [22, 148])):
+                surface = np.asarray(c.finish.top(patch[tid, c.TEX].parts()))
+                center = surface[1692//scale:1728//scale, 334//scale:426//scale, :2]
+                self.assertLess(np.abs(center.astype("i2") - target).max(), 8)
+            for uid, attachment in c.CREW.items():
+                original = self.ctx.unit(uid, 34, tier)
+                parts = patch[uid, c.UNIT].parts() if uid == c.ARC else original
+                self.assertEqual(parts[1:], original[1:])
+                self.assertCountEqual([m for _, _, m in c.ra.draws(parts[0])], [c.HELMET, attachment])
+                info = c.visual_audit.unit(parts[0], weapon=True)
+                self.assertFalse(info["errors"])
+                self.assertEqual(max(map(len, info["maps"])), 1)
+            stats = reports["deltaChecks"][tier]
+            self.assertEqual((stats["units"], stats["textures"]), (13, 35))
+            self.assertLessEqual(stats["maxSkin"], 60)
+            self.assertEqual((stats["invalidBC7"], stats["magenta"]), (0, 0))
+            self.assertGreater(stats["bc7Blocks"], 100000)
+        # Resolve last-writer ownership, including the optional roster combinations.
+        rows = self.ctx.rows.copy()
+        for tier, mode, opts in c.A.enumerate_180_selectors(False):
+            active = c.A.selection_entries(self.catalog["pack"], tier, mode, opts)
+            winners = {}
+            for entry in sorted((e for e in active if c.P.MAIN.fullmatch(e["name"])),
+                                key=lambda e: c.slot(e["name"])):
+                h = entry["sha256"]
+                if h not in rows:
+                    rows[h] = c.A.parse_directory(c.BLOBS / h)
+                for rid, kind, *_ in rows[h]:
+                    if (kind == c.UNIT and rid in keys) or (kind == c.TEX and rid in c.BRIDGE_MAPS):
+                        winners[rid] = h
+            new = c.digest(c.patch(62, tier))
+            self.assertNotIn(c.ADMIRAL_UNIT, winners)
+            self.assertNotIn(c.OFFICER_BODY, winners)
+            self.assertTrue(all(winners[i] == new for i in c.BRIDGE_MAPS | {c.ARC, c.VISTA}))
+            original = next(e for e in self.ctx.files if e["name"] == c.stem(34) and tier in e["textureProfiles"])
+            self.assertTrue(all(winners[i] == original["sha256"] for i in set(c.CREW) - {c.ARC}))
+
     def test_ship_shader_channels_and_r53_private_namespace(self) -> None:
         ids = {i for i, _ in self.ctx.keys} | {int(k[:16], 16) for k in self.ctx.native.index}
         original = self.ctx.full
         for tier in c.PROFILES:
             drop = c.V.archive(c.patch(62, tier))
             cis = c.V.archive(c.patch(64, tier))
-            self.assertEqual(set(drop), {(c.DROP_COLOR, c.TEX), (c.DROP_NORMAL, c.TEX)})
+            original_drop = c.r53_visual(62, tier)
+            self.assertEqual(set(original_drop), {(c.DROP_COLOR, c.TEX), (c.DROP_NORMAL, c.TEX)})
+            self.assertEqual(set(drop), set(original_drop) | c.VISTA_ASSETS |
+                             {(c.VISTA, c.UNIT), (c.ARC, c.UNIT)} | {(k, c.TEX) for k in c.BRIDGE_MAPS})
+            for key, item in original_drop.items():
+                self.assertEqual(drop[key].parts(), item.parts())
+            original_cis = c.r53_visual(64, tier)
+            self.assertEqual(cis.keys(), original_cis.keys())
+            for key, item in original_cis.items():
+                if key != c.PACKAGE:
+                    self.assertEqual(cis[key].parts(), item.parts())
             cells = drop | cis
             private = set()
             for name, mid in c.LUCRE_MATS.items():
@@ -640,13 +811,17 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual(len(entries), c.u(raw, 8))
             self.assertEqual(entries, sorted(set(entries)))
             self.assertTrue({(c.TEX, tid) for tid in private} <= set(entries))
+            before = c.package_entries(original_cis[c.PACKAGE].parts()[0])
+            self.assertEqual(set(entries), set(before) | {(t, k) for k, t in c.VISTA_ASSETS})
+            self.assertFalse({k for k, _ in c.VISTA_ASSETS} & (ids | private))
             stats = c.check_ships(cells, tier, original)
             self.assertEqual(stats, self.report["visuals"]["tiers"][tier])
             for (tid, kind), item in cells.items():
                 if kind != c.TEX:
                     continue
                 info = c.V.check(item.parts())
-                self.assertEqual(info["dxgi"], 83 if tid == c.NORMAL else 98)
+                expected = {c.NORMAL: 83, c.BADGE_NORMAL: 83, c.UNIFORM_NORMAL: 83, c.DECK_MASK: 80}
+                self.assertEqual(info["dxgi"], expected.get(tid, 98))
                 self.assertEqual(bool(info["streamBytes"]), tier != "full")
                 self.assertEqual(info["mips"], info["width"].bit_length())
                 self.assertEqual(info["resident"][0], c.finish.PROFILES[tier][1] or info["width"])
@@ -657,7 +832,7 @@ class ArchiveTests(unittest.TestCase):
             units = c.visual_audit.archive(main.read_bytes())
             self.assertEqual(set(units), {f"{c.TURRET:016x}"})
             self.assertEqual(units[f"{c.TURRET:016x}"]["errors"], [])
-            files = self.ctx.full | c.V.archive(c.patch(63, tier)) | c.V.archive(main)
+            files = self.ctx.full | c.V.archive(c.patch(62, tier)) | c.V.archive(c.patch(63, tier)) | c.V.archive(main)
 
             def material(mid):
                 if (mid, c.MAT) in files:
@@ -666,13 +841,14 @@ class ArchiveTests(unittest.TestCase):
                 if self.ctx.native.has_resource(mid, c.MAT):
                     return self.ctx.native.resource(mid, c.MAT), self.ctx.native.resource(mid, c.MAT, 2)
 
-            entries = [e for e in self.catalog["pack"]["files"] if c.slot(e["name"]) in (63, 64)
+            entries = [e for e in self.catalog["pack"]["files"] if c.slot(e["name"]) in (62, 63, 64)
                        and tier in e["textureProfiles"]]
-            self.assertEqual(len(entries), 6)
+            self.assertEqual(len(entries), 9)
             index = {e["sha256"]: main.parent / e["name"] for e in entries}
-            chosen = [dict(entries[i], gpuSha256=entries[i+2]["sha256"]) for i in (0, 3)]
+            chosen = [dict(entries[i], gpuSha256=entries[i+2]["sha256"]) for i in (0, 3, 6)]
             self.assertEqual(c.visual_audit.verify_geometry(chosen, index, material), [])
-            for mat in (c.PROVIDENCE, c.DROP_MAT, c.ARMOR, c.WRECK_MAT, *c.LUCRE_MATS.values()):
+            for mat in (c.PROVIDENCE, c.DROP_MAT, c.VISTA_MAT, c.ARMOR, c.WRECK_MAT,
+                        *c.LUCRE_MATS.values(), *c.BRIDGE_SLOTS):
                 self.assertTrue(c.visual_audit.shader_root(mat, material))
 
     def test_shared_97_triplets_and_winning_debris(self) -> None:
@@ -723,7 +899,7 @@ class ArchiveTests(unittest.TestCase):
         pack = self.catalog["pack"]
         original = c.base_catalog()["pack"]
         self.assertEqual(self.report["catalog"]["sha256"], c.digest(c.CATALOG))
-        self.assertEqual(pack["version"], "2026.12.20-r53")
+        self.assertEqual(pack["version"], "2026.12.20-r54")
         self.assertEqual(pack["gameBuild"], "25480438")
         self.assertEqual(pack["files"][:len(original["files"])], original["files"])
         self.assertEqual({c.slot(e["name"]) for e in pack["files"]}, set(range(65)))
@@ -1202,19 +1378,20 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual(moved.key(other), original.key(other))
 
     def test_compiled_proof_sheets(self) -> None:
-        self.assertEqual(c.visual_digest(), "c22a46e31a3678e03d0f4032a96e1e25cd48f0076f34490a01e2eb721a1adc8c")
+        self.assertEqual(c.visual_digest(c.R53), "c22a46e31a3678e03d0f4032a96e1e25cd48f0076f34490a01e2eb721a1adc8c")
+        self.assertEqual(c.visual_digest(), c.APPROVED_VISUALS)
         with mock.patch.object(c, "encoder", side_effect=AssertionError("Unexpected encoder call")), \
                 mock.patch.object(c, "write_visual", side_effect=AssertionError("Unexpected rewrite")), \
                 mock.patch.object(c.shutil, "copyfile", side_effect=AssertionError("Unexpected wreck copy")), \
                 mock.patch.object(Image.Image, "save", side_effect=AssertionError("Unexpected render")):
             self.assertEqual(c.build_visuals(self.ctx), self.report["visuals"])
             self.assertEqual(c.proofs(self.ctx), c.APPROVED_PROOFS)
-        for name in ("lucrehulk_and_drop_hull_r53.png", "aat_wreck_fix_r53.png"):
+        for name in ("lucrehulk_and_drop_hull_r53.png", "aat_wreck_fix_r53.png", c.VISTA_PROOF):
             path = c.OUT / "proofs" / name
             self.assertEqual(c.digest(path), self.report["proofs"][name])
             with Image.open(path) as image:
                 self.assertEqual(image.format, "PNG")
-                self.assertEqual(image.size, (1920, 1080))
+                self.assertEqual(image.size, (1920, 1380 if name == c.VISTA_PROOF else 1080))
                 self.assertGreater(np.asarray(image).std(), 20.)
 
     def test_proof_contains_compiled_wrecks(self) -> None:
