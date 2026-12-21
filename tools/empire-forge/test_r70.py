@@ -468,13 +468,30 @@ class Readback(unittest.TestCase):
     def test_holotable_uv_coverage_mirrors_and_six_spokes(self):
         profiles = {p: V.archive(build.folder(p) / (build.PACK + "1074")) for p in verify.F.PROFILES}
         report = proof.table_readback(self.native, profiles)
-        self.assertEqual(report["sharedBounds"], [36, 746, 512, 967])
-        self.assertEqual(report["center"], [274, 854])
+        self.assertEqual(report["sharedBounds"], [36, 746, 511, 967])
+        self.assertEqual(report["footprintTexels"], 103216)
+        self.assertEqual(report["sharedTexels"], 73280)
+        self.assertEqual(report["center"], [208, 884])
+        self.assertEqual(report["source"]["probeRGB"], [1, 8, 14])
         self.assertEqual(set(report["tiers"]), profiles.keys())
+        cx, cy = report["center"]
+        w, h = bridge.TABLE_SIZE
         angle = np.linspace(0., 2*np.pi, 720, endpoint=False)
         circle = np.column_stack((np.cos(angle), np.sin(angle)))
         for profile, lods in report["tiers"].items():
+            coverage = report["coverage"][profile]
+            self.assertEqual(coverage["clippedTexels"], 0)
+            self.assertGreaterEqual(coverage["margin1024"], 10)
+            self.assertLessEqual(coverage["maxDarkError"], 1)
+            np.testing.assert_allclose(coverage["probeRGB"], [1, 8, 14], atol=1)
+            self.assertEqual([r["route"] for r in lods], [[7, 2], [6, 2], [5, 3], [4, 3]])
+            self.assertEqual([r["triangles"] for r in lods], [30468, 18405, 9807, 6919])
             self.assertEqual([r["mesh"] for r in lods], ["1efcb1e1"]*2 + ["898b9493"]*2)
+            # The shared far display mesh has different neighbours in LOD 2 and 3.
+            self.assertEqual(lods[2]["housing"], "af2dd203")
+            np.testing.assert_allclose([p["probeDepthMm"] for p in lods[2]["panels"][:2]],
+                                       [3.178, 5.085], atol=.001)
+            self.assertTrue(all(p["probeDepthMm"] == 0 for p in lods[3]["panels"]))
             for r in lods:
                 panels = r["panels"]
                 far = r["lod"] >= 2
@@ -482,14 +499,32 @@ class Readback(unittest.TestCase):
                 self.assertEqual(sum(p["mirrored"] for p in panels), 5 if far else 0)
                 self.assertTrue(all(p["contrast"] > 150 and p["meanError"] < 2 for p in panels))
             image = proof.tex(profiles[profile], bridge.TABLE)
-            bright = proof.sample(image, (report["center"] + 28*circle) / 1024)[:, 1] > 142
+            bright = proof.sample(image, (report["center"] + 18*circle) / 1024)[:, 1] > 142
             self.assertEqual(np.count_nonzero(bright & ~np.roll(bright, 1)), 6)
             # Check the encoded image on both sides of the axis, including the range markers.
-            y, x = np.indices((192, 216))
-            right = np.column_stack((274.5 + x.ravel(), 758.5 + y.ravel())) / 1024
+            y, x = np.indices((h, w//2))
+            right = np.column_stack((cx + .5 + x.ravel(), cy - h//2 + .5 + y.ravel())) / 1024
             left = right.copy()
-            left[:, 0] = 548/1024 - right[:, 0]
+            left[:, 0] = 2*cx/1024 - right[:, 0]
             self.assertLess(np.abs(proof.sample(image, right) - proof.sample(image, left)).mean(), 1.5)
+
+    def test_holotable_rejects_one_lit_texel_under_housing_or_outside_panels(self):
+        level = proof.table_panels(self.native)[2]
+        _, footprint, hidden = proof.table_view(level.panels[0], level.triangles, (169, 138))
+        self.assertTrue(footprint[780, 274] and hidden[780, 274])
+        self.assertFalse(footprint[850, 900])
+        clearance = proof.distance_transform_cdt(footprint & ~hidden, metric="chessboard")
+        for profile in verify.F.PROFILES:
+            archive = V.archive(build.folder(profile) / (build.PACK + "1074"))
+            image = proof.tex(archive, bridge.TABLE).convert("RGB")
+            scale = 1024 // image.width
+            proof.table_coverage(image, clearance, profile)
+            for x, y, rgb in ((274, 780, (103, 219, 251)), (274, 780, (1, 8, 25)), (900, 850, (17, 17, 17))):
+                with self.subTest(profile=profile, x=x, y=y, rgb=rgb):
+                    damaged = image.copy()
+                    damaged.putpixel((x//scale, y//scale), rgb)
+                    with self.assertRaisesRegex(ValueError, "lit texels outside the visible aperture = 1$"):
+                        proof.table_coverage(damaged, clearance, profile)
 
     def test_bridge_display_stencils_and_companion_mips(self):
         profiles = {profile: verify.read(profile) for profile in verify.F.PROFILES}

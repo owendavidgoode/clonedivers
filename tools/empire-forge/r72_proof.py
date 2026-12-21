@@ -1,10 +1,12 @@
 """Render the shipped r72 DDS chains and UNIT draws offline, with reproducible measurements."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 import struct
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
+from scipy.ndimage import distance_transform_cdt
 
 import r70_assets as A
 import r70_build as build
@@ -22,6 +24,9 @@ PROOFS = A.STAGE / "proofs"
 LUMA = np.array([.2126, .7152, .0722])
 INK, MUTED, ACCENT = (236, 242, 251), (150, 172, 192), (107, 218, 240)
 BACKGROUND = (12, 19, 28)
+OCCLUDED = (167, 100, 46)
+TABLE_PROBE = (274, 780)  # Atlas texel whose centre was behind both sides of the LOD 2 housing.
+DEPTH_EPSILON = 1e-7  # Metres, to ignore numerical noise from the panel's own triangles.
 
 
 def linear(value):
@@ -245,8 +250,16 @@ def stencils(archive):
     return image
 
 
-def table_panels(native: A.Native) -> tuple[list[int], dict[int, list[M.Surface]]]:
-    """Join the native UNIT to its external GeometryGroup by mesh name and material slot."""
+@dataclass
+class TableLevel:
+    route: list[int]
+    meshes: list[int]
+    panels: list[M.Surface]
+    triangles: np.ndarray
+
+
+def table_panels(native: A.Native) -> list[TableLevel]:
+    """Resolve every draw of each active UNIT level, including housing on the display mesh itself."""
     raw = native.parts((bridge.TABLE_UNIT, UNIT))[0]
     require(struct.unpack_from("<Q", raw, 16)[0] == officer.GROUP[0], "Wrong holotable geometry group")
     group, _, gpu = native.parts(officer.GROUP)
@@ -255,115 +268,261 @@ def table_panels(native: A.Native) -> tuple[list[int], dict[int, list[M.Surface]
     count = V.u(group, root)
     meshes = A.table(raw, 100)
     names = [V.u(raw, m + 40) for m in meshes]
-    panels = {}
+    bindings = A.bindings(raw)
+    layouts = A.table(group, 12)
+    draws = {}
     for i in range(count):
         name = V.u(group, root + 4 + 4*i)
         at = root + V.u(group, root + 4 + 4*(count+i))
         mesh = meshes[names.index(name)]
+        # Adapt all external draws of this mesh to the inline reader in memory only.
+        layout = layouts[V.u(group, at)]
+        view = bytearray(raw)
+        struct.pack_into("<I", view, 92, len(view))
+        struct.pack_into("<I", view, mesh+60, 0)
+        view += struct.pack("<II", 1, 8) + group[layout:layout+448]
+        offset = len(view)
+        start = at + V.u(group, at+44)
+        view += group[start:start + 24*V.u(group, at+40)]
+        parts = bytes(view), b"", gpu
+        draws[name] = []
         for j in range(V.u(group, at+40)):
-            draw = at + V.u(group, at+44) + 24*j
+            draw = start + 24*j
             slot = V.u(group, at + V.u(group, at+28) + 4*V.u(group, draw))
-            if A.bindings(raw)[slot] != bridge.TABLE_MAT:
-                continue
-            # Adapt the external draw to the standard inline reader in memory only.
-            layout = A.table(group, 12)[V.u(group, at)]
-            view = bytearray(raw)
-            struct.pack_into("<I", view, 92, len(view))
-            struct.pack_into("<I", view, mesh+60, 0)
-            view += struct.pack("<II", 1, 8) + group[layout:layout+448]
-            offset = len(view)
-            view += group[draw:draw+24]
-            surface = M.load_group((bytes(view), b"", gpu), mesh, offset, bridge.TABLE_MAT)
-            faces = sorted(islands(surface), key=lambda s: s.xyz[:, 0].mean())
-            require(len(faces) == 5 and name not in panels, "Holotable display count")
-            if name == 0x898B9493:
-                # Each far display folds two UV islands onto each other at the centre seam.
-                halves = []
-                for face in faces:
-                    uv = face.uv[face.faces, 0]
-                    winding = np.linalg.det(uv[:, 1:] - uv[:, :1])
-                    require(len(winding) == 4 and (winding > 0).sum() == (winding < 0).sum() == 2,
-                            "Expected one mirrored island per display")
-                    halves.extend([face.subset(winding < 0), face.subset(winding > 0)])
-                faces = halves
-            panels[name] = faces
-    routes = [names[i] for level in M.VC.lod_descriptors(raw) for i in level if names[i] in panels]
-    require(routes == [0x1EFCB1E1]*2 + [0x898B9493]*2 and len(panels) == 2, "Holotable LOD routes")
-    return routes, panels
+            draws[name].append(M.load_group(parts, mesh, offset + 24*j, bindings[slot]))
+
+    levels = []
+    for route in M.VC.lod_descriptors(raw):
+        active = [names[i] for i in route]
+        surfaces = [s for name in active for s in draws[name]]
+        displays = [s for s in surfaces if s.material == bridge.TABLE_MAT]
+        if not displays:  # The UNIT also has two levels without panels.
+            continue
+        display, = displays
+        panels = sorted(islands(display), key=lambda s: s.xyz[:, 0].mean())
+        require(len(panels) == 5, "Holotable display count")
+        if active[-1] == 0x898B9493:
+            # The far displays fold two UV islands onto each other at the centre seam.
+            halves = []
+            for panel in panels:
+                uv = panel.uv[panel.faces, 0]
+                winding = np.linalg.det(uv[:, 1:] - uv[:, :1])
+                require(len(winding) == 4 and (winding > 0).sum() == (winding < 0).sum() == 2,
+                        "Expected one mirrored island per display")
+                halves.extend([panel.subset(winding < 0), panel.subset(winding > 0)])
+            panels = halves
+        scene = np.concatenate([s.xyz[s.faces] for s in surfaces]).astype(float)
+        levels.append(TableLevel(route, active, panels, scene))
+    require([level.meshes for level in levels] == [
+        [0xE44CE051, 0x1EFCB1E1], [0x70E79B67, 0x1EFCB1E1],
+        [0xAF2DD203, 0x898B9493], [0xAFD02B7D, 0x898B9493]], "Holotable LOD routes")
+    return levels
+
+
+def front_depth(triangles: np.ndarray, width: int, height: int) -> np.ndarray:
+    """Nearest surface along +Z at each pixel centre, in metres."""
+    points = triangles.reshape(-1, 3)
+    faces = np.arange(len(points)).reshape(-1, 3)
+    hit, ids, bary = render.raster(points, faces, width, height)
+    depth = np.full((height, width), -np.inf)
+    depth.flat[hit] = np.einsum("ij,ij->i", bary, triangles[ids, :, 2])
+    return depth
+
+
+def panel_aperture(panel: M.Surface, xyz: np.ndarray, scene: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Project the scene onto each display triangle along the viewing normal (+Z in this frame)."""
+    uv = panel.uv[:, 0].astype(float)*1024 - .5
+    keep, ids, _ = render.raster(np.column_stack((uv, np.zeros(len(uv)))), panel.faces, 1024, 1024)
+    owner = np.full((1024, 1024), -1)
+    owner.flat[keep] = ids
+    depth = np.zeros(owner.shape)
+    for i, face in enumerate(panel.faces):
+        # The first two coefficients locate a ray on the panel. The third is
+        # signed distance in front of it, even when the panel slopes in depth.
+        a, b, c = xyz[face]
+        local = (scene - a) @ np.linalg.inv([b-a, c-a, [0., 0., 1.]])
+        # Reject triangles wholly behind the panel or beyond any one edge.
+        candidates = ((local[:, :, 2].max(1) > DEPTH_EPSILON) & (local[:, :, :2].max(1) >= 0).all(1)
+                      & (local[:, :, :2].sum(2).min(1) <= 1))
+        if not candidates.any():
+            continue
+        coords = uv[face]
+        x, y = np.ceil(coords.min(0)).astype(int)
+        right, bottom = np.floor(coords.max(0)).astype(int) + 1
+        projected = local[candidates]
+        projected[:, :, :2] = projected[:, :, :2] @ (coords[1:] - coords[0]) + coords[0] - [x, y]
+        front = front_depth(projected, right-x, bottom-y)
+        target = np.s_[y:bottom, x:right]
+        np.copyto(depth[target], front, where=(owner[target] == i) & (front > DEPTH_EPSILON))
+    return owner >= 0, depth
+
+
+@dataclass
+class TableView:
+    size: tuple[int, int]
+    visible: np.ndarray
+    blocked: np.ndarray
+    uv: np.ndarray
+    stats: dict
+
+
+def table_view(panel: M.Surface, triangles: np.ndarray,
+               size: tuple[int, int]) -> tuple[TableView, np.ndarray, np.ndarray]:
+    """Depth-test both the UV texel grid and the independently projected camera view."""
+    eye = M.normalize(panel.normal.mean(0).astype(float))
+    side = M.normalize(np.cross([0., 0., 1.], eye))
+    axes = np.column_stack((side, np.cross(side, eye), eye))
+    origin = panel.xyz.mean(0, dtype=float)
+    xyz = (panel.xyz - origin) @ axes
+    scene = (triangles - origin) @ axes
+    scene = scene[(scene.max(1) >= xyz.min(0)).all(1) & (scene[:, :, :2].min(1) <= xyz[:, :2].max(0)).all(1)]
+    footprint, depth = panel_aperture(panel, xyz, scene)
+
+    xy = xyz[:, :2]
+    midpoint = (xy.min(0) + xy.max(0)) / 2
+    scale = .98 * min(size / np.ptp(xy, axis=0))
+    for points in (xyz, scene):
+        points[..., :2] = (points[..., :2] - midpoint) * scale + (np.array(size) - 1) / 2
+    keep, ids, bary = render.raster(xyz, panel.faces, *size)
+    tri = panel.faces[ids]
+    panel_z = np.einsum("ij,ij->i", bary, xyz[tri, 2])
+    hidden = front_depth(scene, *size).ravel()[keep] > panel_z + DEPTH_EPSILON
+    pixels = np.flatnonzero(keep)
+    uv = panel.uv[:, 0].astype(float)
+    coords = np.einsum("ij,ijk->ik", bary[~hidden], uv[tri[~hidden]])
+    stats = dict(mirrored=bool(np.corrcoef(xy[:, 0], uv[:, 0])[0, 1] < 0),
+                 coveredTexels=int(footprint.sum()), occludedTexels=int(np.count_nonzero(depth)),
+                 probeDepthMm=float(depth[TABLE_PROBE[::-1]] * 1000))
+    return TableView(size, pixels[~hidden], pixels[hidden], coords, stats), footprint, depth > 0
+
+
+def table_coverage(image: Image.Image, clearance: np.ndarray, label: str) -> dict:
+    """Check the entire instrument band. Every atlas texel under a capped texel must be clear."""
+    side = image.width
+    require(image.height == side and side in (1024, 512, 256), f"Holotable dimensions {label}")
+    scale = 1024 // side
+    top = bridge.TABLE_TOP // scale
+    rgb = np.asarray(image)[top:, :, :3]
+    distance = clearance.reshape(side, scale, side, scale).min((1, 3))[top:]
+    lit = (rgb @ LUMA > 16) | (rgb.max(2) > 24)
+    clipped = int(np.count_nonzero(lit & (distance == 0)))
+    require(lit.any(), f"Blank holotable {label}")
+    require(not clipped, f"Holotable {label} lit texels outside the visible aperture = {clipped}")
+    margin = int(distance[lit].min()) - 1
+    error = int(np.abs(rgb[distance == 0].astype(int) - bridge.TABLE_DARK).max())
+    require(margin >= 8 and error <= 2, f"Holotable {label} margin {margin}, background error {error}")
+    probe = sample(image, (np.array([TABLE_PROBE]) + .5) / 1024)[0, :3]
+    return dict(litTexels=int(lit.sum()), clippedTexels=clipped, margin1024=margin,
+                maxDarkError=error, probeRGB=probe.tolist())
+
+
+def table_tile(view: TableView, rgb: np.ndarray) -> Image.Image:
+    width, height = view.size
+    tile = np.zeros((height*width, 3), "uint8")
+    tile[view.visible] = rgb
+    tile[view.blocked] = OCCLUDED
+    return Image.fromarray(tile.reshape(height, width, 3))
+
+
+def table_sheet(full: Image.Image, covered: np.ndarray, visible: np.ndarray, pair: list[TableView]) -> Image.Image:
+    page = sheet(3810, 5, "Holotable panel visibility",
+                 "Amber marks geometry in front of the displays. LOD 0 + 1 use five screens. "
+                 "LOD 2 + 3 split each screen into a mirrored pair.")
+    atlas = np.array(full.convert("RGB"))
+    atlas[~covered] = (36, 47, 61)
+    atlas[covered & ~visible] = OCCLUDED
+    mask = Image.fromarray(atlas)
+    x, y = TABLE_PROBE
+    ImageDraw.Draw(mask).ellipse((x-5, y-5, x+5, y+5), outline=INK, width=2)
+    register(page, "Shared UV aperture    /    All panels", mask.crop((22, 736, 526, 976)), 46, 186, 580, 276)
+    text(page, (664, 186), "LOD 2    /    First display, both halves", 23, ACCENT)
+    for i, view in enumerate(pair):
+        page.paste(table_tile(view, sample(full, view.uv)[:, :3]), (664 + i*338, 226))
+    text(page, (1380, 186), f"Probe    /    ({x+.5}, {y+.5})", 23, ACCENT)
+    text(page, (1380, 248), "Housing depth in front of each half", 22, MUTED, "segoeui")
+    text(page, (1380, 288), "    /    ".join(f"{v.stats['probeDepthMm']:.3f} mm" for v in pair), 27)
+    text(page, (1380, 363), "Decoded RGB at the circled texel", 22, MUTED, "segoeui")
+    text(page, (1380, 403), str(full.getpixel(TABLE_PROBE)[:3]), 27)
+    return page
 
 
 def table_readback(native: A.Native, profiles: dict, *, save_sheet: bool = False) -> dict:
-    """Intersect UV triangles, then render the decoded DDS onto each physical panel in facing order."""
-    routes, panels = table_panels(native)
+    """Intersect the visible apertures before sampling the shipped BC7 panels in camera space."""
+    require(profiles.keys() == F.PROFILES.keys(), "Incomplete holotable tiers")
+    levels = table_panels(native)
     cx, cy = bridge.TABLE_CENTER
     w, h = bridge.TABLE_SIZE
-    common = np.ones((1024, 1024), bool)
-    views = {}
-    for name, surfaces in panels.items():
-        views[name] = []
-        for panel in surfaces:
-            uv = panel.uv[:, 0].astype(float)
-            points = np.column_stack((uv * 1024 - .5, np.zeros(len(uv))))
-            footprint = render.raster(points, panel.faces, 1024, 1024)[0]
-            common &= footprint.reshape(common.shape)
-            eye = M.normalize(panel.normal.mean(0))
-            side = M.normalize(np.cross([0., 0., 1.], eye))
-            xy = panel.xyz @ np.column_stack((side, np.cross(side, eye), eye))
-            size = (354 if len(surfaces) == 5 else 177, 144)
-            xy[:, :2] -= (xy[:, :2].min(0) + xy[:, :2].max(0)) / 2
-            xy[:, :2] *= .98 * min(size / np.ptp(xy[:, :2], axis=0))
-            xy[:, :2] += (np.array(size) - 1) / 2
-            keep, ids, bary = render.raster(xy, panel.faces, *size)
-            coords = np.einsum("ij,ijk->ik", bary, uv[panel.faces[ids]])
-            mirror = np.corrcoef(xy[:, 0], uv[:, 0])[0, 1] < 0
-            views[name].append((size, keep, coords, bool(mirror)))
+    covered = np.ones((1024, 1024), bool)
+    blocked = np.zeros_like(covered)
+    views = []
+    for level in levels:
+        row = []
+        size = (676 if len(level.panels) == 5 else 338, 276)
+        for panel in level.panels:
+            view, footprint, hidden = table_view(panel, level.triangles, size)
+            covered &= footprint
+            blocked |= hidden
+            row.append(view)
+        require(sum(v.stats["mirrored"] for v in row) == len(row)-5, "Holotable mirror count")
+        views.append(row)
+    common = covered & ~blocked
+    require(common.any() and all(v.stats["probeDepthMm"] > 0 for v in views[2][:2]),
+            "Missing holotable aperture or LOD 2 housing")
     rows, cols = np.nonzero(common)
     box = [int(cols.min()), int(rows.min()), int(cols.max()+1), int(rows.max()+1)]
-    require(abs(box[0]+box[2]-2*cx) <= 6 and abs(box[1]+box[3]-2*cy) <= 6
-            and common[cy-h//2-4:cy+h//2+4, cx-w//2-4:cx+w//2+4].all(), f"Holotable UV clipping {box}")
-    require(sum(v[3] for v in views[0x898B9493]) == 5, "Holotable mirror count")
+    clearance = distance_transform_cdt(common, metric="chessboard")
     reference = bridge.holotable(native)
-    design = np.asarray(reference)[cy-h//2:cy+h//2, cx-w//2:cx+w//2]
-    require(np.array_equal(design, design[:, ::-1]), "Asymmetric holotable artwork")
-    page = sheet(2040, 5, "Holotable panel readback",
-                 "Five near displays share one design. At distance each splits into two panels with opposing UVs. "
-                 "All views use the native triangles and decoded texture.") if save_sheet else None
-    tiers = {}
+    design = np.s_[cy-h//2:cy+h//2, cx-w//2:cx+w//2]
+    art = np.asarray(reference)[design]
+    require(np.array_equal(art, art[:, ::-1]) and np.array_equal(art, art[::-1]), "Asymmetric holotable artwork")
+    require(clearance[design].min() > 8, f"Holotable housing intrudes on the design margin {box}")
+    source_stats = table_coverage(reference, clearance, "source")
+    require(source_stats["maxDarkError"] == 0, "Holotable source outside aperture")
+    page = table_sheet(tex(profiles["full"], bridge.TABLE), covered, common, views[2][:2]) if save_sheet else None
+    tiers, coverage = {}, {}
     for row, (profile, archive) in enumerate(profiles.items()):
         image = tex(archive, bridge.TABLE)
+        stats = table_coverage(image, clearance, profile)
+        coverage[profile] = stats
         source = reference.resize(image.size, bridge.LANCZOS)
-        y = 184 + row * 365
+        y = 544 + row * 642
         if page:
             text(page, (46, y), f"{profile}    /    {image.width} px", 23, ACCENT)
-            text(page, (1874, y), "LOD 0 + 1 above     /     LOD 2 + 3 below", 20, MUTED, "consola", "rt")
-        reads = {}
-        for name, surfaces in views.items():
-            reads[name] = []
-            for i, (size, keep, uv, mirror) in enumerate(surfaces):
-                rgb = sample(image, uv)[:, :3]
-                error = np.abs(rgb - sample(source, uv)).mean()
-                x, v = (uv*1024 - [cx, cy]).T
+            text(page, (1874, y), f"{stats['litTexels']:,} lit texels    /    {stats['clippedTexels']} clipped"
+                 f"    /    {stats['margin1024']} px clear at 1024", 20, MUTED, "consola", "rt")
+        reads = []
+        for lod, (level, panels) in enumerate(zip(levels, views)):
+            top = y + 37 + lod*146
+            if page:
+                text(page, (46, top+59), f"LOD {lod}", 21, MUTED, "consolab")
+            records = []
+            for i, view in enumerate(panels):
+                rgb = sample(image, view.uv)[:, :3]
+                error = np.abs(rgb - sample(source, view.uv)).mean()
+                x, v = (view.uv*1024 - [cx, cy]).T
                 radius = np.hypot(x, v)
                 green = rgb[:, 1]
-                center = green[radius < 12].mean()
-                cog = green[(radius > 21) & (radius < 45)].mean()
+                center = green[radius < 7].mean()
+                cog = green[(radius > 14) & (radius < 28)].mean()
                 lit = green > 90
-                require(error < 4 and cog - center > 95 and x[lit].min() < -195 and x[lit].max() > 195
-                        and v[lit].min() < -84 and v[lit].max() > 84, f"Holotable readback {profile}/{name:08x}/{i}")
-                reads[name].append(dict(island=i, mirrored=mirror, pixels=len(rgb),
-                                        contrast=float(cog-center), meanError=float(error)))
+                require(error < 4 and cog - center > 95 and lit.any() and x[lit].min() < -145 and x[lit].max() > 145
+                        and v[lit].min() < -52 and v[lit].max() > 52, f"Holotable readback {profile}/{lod}/{i}")
+                records.append(dict(island=i, pixels=len(rgb), contrast=float(cog-center),
+                                    meanError=float(error), **view.stats))
                 if page:
-                    tile = np.zeros((size[1]*size[0], 3), "uint8")
-                    tile[keep] = rgb
-                    column, half = divmod(i, len(surfaces)//5)
-                    left, top = 46 + 368*column + half*177, y + (37 if len(surfaces) == 5 else 187)
-                    page.paste(Image.fromarray(tile.reshape(size[1], size[0], 3)), (left, top))
-        tiers[profile] = [dict(lod=i, mesh=f"{name:08x}", panels=reads[name]) for i, name in enumerate(routes)]
+                    column, half = divmod(i, len(panels)//5)
+                    left = 136 + 350*column + half*169
+                    tile = table_tile(view, rgb)
+                    page.paste(tile.resize((tile.width//2, tile.height//2), bridge.LANCZOS), (left, top))
+            reads.append(dict(lod=lod, route=level.route, housing=f"{level.meshes[0]:08x}",
+                              mesh=f"{level.meshes[1]:08x}", triangles=len(level.triangles), panels=records))
+        tiers[profile] = reads
     if page:
-        text(page, (46, 2002), f"UNIT  {bridge.TABLE_UNIT:016x}     ATLAS  {bridge.TABLE:016x}     "
-             f"SHARED UV AREA  {int(common.sum()):,} TEXELS     CENTER  {cx}, {cy}", 20, ACCENT, "consolab")
+        text(page, (46, 3750), f"UNIT  {bridge.TABLE_UNIT:016x}     ATLAS  {bridge.TABLE:016x}     "
+             f"SHARED VISIBLE AREA  {int(common.sum()):,} TEXELS     CENTER  {cx}, {cy}", 20, ACCENT, "consolab")
         page.save(PROOFS / "05-holotable-panels.png")
-    return dict(sharedTexels=int(common.sum()), sharedBounds=box, center=[cx, cy], tiers=tiers)
+    return dict(footprintTexels=int(covered.sum()), sharedTexels=int(common.sum()), sharedBounds=box, center=[cx, cy],
+                source=source_stats, coverage=coverage, tiers=tiers)
 
 
 def crop(image, box):
