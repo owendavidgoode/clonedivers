@@ -16,6 +16,7 @@ from collections import Counter
 from contextlib import contextmanager
 import ctypes
 from datetime import datetime, timezone
+from functools import cache
 import hashlib
 import importlib
 import json
@@ -39,6 +40,8 @@ from PIL import Image, ImageGrab
 
 TOOLS = Path(__file__).resolve().parent
 LAB = TOOLS / "forge-lab"
+if __package__:  # Keep sibling CLI modules importable under python -m unittest tools/...
+    sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(LAB))
 BASE = Path(r"C:\Users\goode\Clonedivers-QA")
 STAGING = BASE / "v25-work/staging"
@@ -60,6 +63,8 @@ CLEAN = "clonedivers.clean-exit"
 SEAF = "local.heavy-seaf-presence"
 CHAOS = "clonedivers.chaos-invasions"
 BOT_SHIPS = {"db90077e76faa025", "d84ffc32a6e640a8"}
+WARP_SHIP = "74e2285c01da4f71"
+CARRIER_SHIPS = BOT_SHIPS | {WARP_SHIP}
 BERSERKER = 0xA6A68D8AF177F3A1
 PACK = {"empire": ("pack.ef3458f5-f409-4f24-8933-05fdc10a0061", "empire-133609b29a6b495ea29d4b7401cd691d"),
         "clones": ("pack.b7b312b3-d764-4c7e-a287-3ce7e6b65851", "commandos-e99f990472be48e2bedf94073495c317")}
@@ -68,6 +73,9 @@ EXOS = {"79e4b3d2da5e45e3": "EXO-45", "058e6dc1d55c0720": "EXO-45", "c2d449ecf7f
 GUNS = {"EXO-45": {"824b7e0c4c879eb5", "08f6089289c83d22"},
         "EXO-49": {"ff9878576a4c543b", "e5f64dcc3bfe9dd1"}}
 EXO_IDS = {"scout": 27, "assault": 10}
+PICK_IDS = {**EXO_IDS, "las98": 63}
+# Drop Prep Cell(0..8), 57 px pitch at 1280x720. The lower fifth cell is the booster.
+DROP_SLOTS = [(63+57*col, y) for y, width in ((529, 5), (586, 4)) for col in range(width)]
 TABLE = {"empire": "GALACTIC CIVIL WAR", "clones": "CLONE WARS"}
 BEAM = {"empire": r"\b(?:e web l|sustained beam cannon)\b",
         "clones": r"\b(?:dc 15l|sustained beam cannon)\b"}
@@ -161,7 +169,8 @@ def rows(text, marker):
 
 
 def words(text):
-    return " ".join(re.findall(r"[a-z0-9]+", text.lower().replace("’", "").replace("'", "")))
+    text = re.sub(r"(?<=\w)['’]s\b", "", text.lower())
+    return " ".join(re.findall(r"[a-z0-9]+", text.replace("’", "").replace("'", "")))
 
 
 def includes(text, label):
@@ -187,8 +196,35 @@ def world_image(image):
     require(image.size == (1280, 720), "wrong game client size")
     center = np.asarray(image.crop((256, 144, 1024, 576)).convert("L"))
     # A small bright crosshair can raise the standard deviation of flat gray.
-    require(float(center.std()) >= 3. and np.bincount(center.ravel()).max() < .90*center.size,
+    histogram = np.bincount(center.ravel())
+    require(float(center.std()) >= 3. and histogram.max() < .90*center.size,
             "uniform game world behind HUD")
+    # A horizon and a few HUD stamps have contrast but little two-axis detail.
+    # Measure over five pixels so smoothed terrain in fog still contributes.
+    tiles = center.astype(np.int16).reshape(4, 108, 6, 128).transpose(0, 2, 1, 3)
+    detailed = tiles.std(axis=(2, 3)) >= 3
+    for plane in (tiles, tiles.swapaxes(2, 3)):
+        detailed &= (np.abs(plane[..., 5:]-plane[..., :-5]) >= 3).mean(axis=(2, 3)) >= .025
+    require((histogram >= 32).sum() >= 12 and detailed.sum() >= 6
+            and detailed.any(axis=1).sum() >= 2 and detailed.any(axis=0).sum() >= 3,
+            "insufficient two-dimensional world texture behind HUD")
+
+
+def background_texture(pixels, label):
+    # Measure the background, excluding the bright marker/flash and its edges.
+    y = luma(pixels)
+    background = (y <= np.percentile(y, 75)) & (pixels.max(axis=2) < 240)
+    require(background.sum() >= 12 and y[background].std() >= 3, f"flat background at {label}")
+    for plane, mask in ((y, background), (y.T, background.T)):
+        detail = (np.abs(np.diff(plane)) >= 3) & mask[:, 1:] & mask[:, :-1]
+        require(detail.sum() >= max(2, .02*y.size), f"no spatial detail at {label}")
+
+
+def light_shape(mask):
+    """Compare lit silhouettes independently of box padding and screen position."""
+    rows, cols = mask.nonzero()
+    crop = mask[rows.min():rows.max()+1, cols.min():cols.max()+1]
+    return crop.shape, np.packbits(crop).tobytes()
 
 
 def armory_light(image, helmet, torso):
@@ -231,7 +267,7 @@ def emerald(image, box):
 def bridge_text(mode, monitor, prefix, panel):
     expected, code = {"empire": ("Imperial", "ISD"), "clones": ("Republic", "RSD")}[mode]
     require(includes(monitor, f"{expected} Fleet Command"), "wrong or unreadable wall monitor")
-    require(not LEAK.search(words(monitor)), "vanilla bridge lettering")
+    require(not any(native_leaks().search(words(s)) for s in (monitor, prefix)), "vanilla bridge lettering")
     require(re.search(rf"\b{code}\b", prefix.upper()), f"missing {code} ship prefix")
     r, g, b = panel.transpose(2, 0, 1)
     require(((b > 95) & (b > 1.4*r) & (b > 1.08*g)).mean() > .02, "unlit blue display")
@@ -244,9 +280,9 @@ def permit_text(text, name):
 
 def difficulty(selection, text):
     label = words(text)
-    require(selection == 12 and re.search(r"\bl\s*12\s+ultra\s*kill\b", label)
+    require(selection == 12 and re.search(r"\b(?:l\s*)?12\s*(?:[-–—:]\s*)?ultra[\s-]*kill\b", text, re.I)
             and not re.search(r"\b(?:super\s*helldive|total\s*war)\b", label),
-            "need selected D12 and unambiguous visible L12 ULTRAKILL")
+            "need selected D12 and unambiguous visible 12 ULTRAKILL")
     require(not re.search(r"\beliminate (?:the )?devastator\b|\b(?:d|difficulty|l)\s*1\b", label),
             "conflicting D1 mission evidence")
 
@@ -436,11 +472,38 @@ def verify_berserker(data, resource):
     return {"build": BUILD, "archive": archive, "resource": f"{resource:016x}", "unitSha256": digest}
 
 
+def berserker_resources(text: str) -> list[str]:
+    """Only an owned Bot registration in this session can extend the pinned native ID."""
+    native = f"{BERSERKER:016x}"
+    copies = {native}
+    sources = {}
+    for name, alias, source in re.findall(
+            r"^(?:\d\d:\d\d:\d\d\.\d+\s+)?adding entity (\S+) \(([0-9a-f]{16})\) "
+            r"as a copy of ([0-9a-f]{16})(?=,|\s|$)", text, re.M | re.I):
+        alias, source = alias.lower(), source.lower()
+        require(sources.setdefault(alias, source) == source, "conflicting session copy resources")
+        if re.fullmatch(r"clonedivers/chaos/v\d+/owned_bots_\d+", name) and source == native:
+            require(int(alias, 16) and alias != native and alias not in CARRIER_SHIPS, "invalid cha_berserker copy")
+            copies.add(alias)
+    return sorted(copies)
+
+
 def bot_dispatches(text):
-    return [w for w in rows(text, "CHAOS_WAVE_DISPATCH:")
-            if w.get("mode") == "transport" and w.get("event") == "droid_invasion"
-            and w.get("ship", "").lower() in BOT_SHIPS and w.get("faction", "Bots") in ("Bots", "0")
-            and 0 < int(w.get("ships", 0)) <= int(w.get("count", 0)) <= 6*int(w["ships"])]
+    """On solo Automatons the game's director can own all the Bot hulls."""
+    dispatches = []
+    for wave in rows(text, "CHAOS_WAVE_DISPATCH:"):
+        if wave.get("mode") != "transport":
+            continue
+        ship = wave.get("ship", "").lower()
+        event = wave.get("event")
+        faction = "0" if ship in BOT_SHIPS else "1"
+        # The production dispatch omits faction. The event, hull and T row must agree.
+        require(ship in CARRIER_SHIPS and event == ("droid_invasion" if faction == "0" else "squid_ships")
+                and wave.get("faction", faction) in (faction, "Bots" if faction == "0" else "Squids")
+                and 0 < int(wave.get("ships", 0)) <= int(wave.get("count", 0)) <= 6*int(wave["ships"]),
+                "unknown or inconsistent transport dispatch")
+        dispatches.append(dict(wave, faction=faction, ship=ship))
+    return dispatches
 
 
 def world_position(value):
@@ -456,8 +519,7 @@ def bot_ledger(text):
             ms = int(stamp)
             require(last <= ms < 0xffffffff, "invalid mission clock")
             last = ms
-            if faction == "0":
-                yield tag, ms, int(epoch), int(entity), int(resource, 16), int(a), int(b), int(c)
+            yield tag, ms, int(epoch), faction, int(entity), int(resource, 16), int(a), int(b), int(c)
 
 
 def transports(events, dispatches, *, closed):
@@ -470,92 +532,152 @@ def transports(events, dispatches, *, closed):
         group = flights[offset:offset+n]
         if len(group) < n and not closed:
             break
-        require(len(group) == n and sum(r[6] for r in group) == int(wave["count"]),
+        require(len(group) == n and sum(r[7] for r in group) == int(wave["count"]),
                 "dispatch and T seats disagree")
         offset += n
-        for _, ms, epoch, ship, resource, zone, seats, active in group:
-            require(1 <= seats <= 6 and resource in (0, int(wave["ship"], 16)), "bad bot transport")
-            if active != 1:
+        for _, ms, epoch, faction, ship, resource, zone, seats, active in group:
+            require(faction == wave["faction"] and 1 <= seats <= 6 and active in (0, 1)
+                    and resource in (0, int(wave["ship"], 16)), "bad transport faction, hull or seats")
+            if not active:
                 continue
             require(0 < ship < 0xffffffff and 0 < zone < 0xffffffff and (epoch, zone) not in zones
                     and ship not in bound, "ambiguous carrier or zone")
             zones.add((epoch, zone))
-            bound[ship] = dict(ship=ship, shipResource=wave["ship"].lower(), missionEpoch=epoch,
+            bound[ship] = dict(ship=ship, shipResource=wave["ship"], missionEpoch=epoch, faction=faction,
                                zone=zone, dispatch=number, carrierMs=ms, seats=seats)
-    require(not closed or offset == len(flights), "unmatched bot transport")
+    require(not closed or offset == len(flights), "unmatched transport")
     return bound
 
 
-def dropships(text, level, berserker=BERSERKER):
-    """Require one exact T -> located C -> successful, located B chain per credited passenger."""
-    require(berserker == BERSERKER, "unverified cha_berserker resource")
-    require(level == 12, "wrong mission difficulty")
-    landing = rows(text, "CHAOS_LANDING:")
-    require(len(landing) == 1 and landing[0].get("native_faction") == "0"
-            and ("difficulty" not in landing[0] or int(landing[0]["difficulty"]) == level)
-            and rows(text, "CHAOS_D12_RATIO_TARGET:"), "not a D12 Automaton landing")
-    import population_journal
-    lines = text.splitlines()
-    segments = population_journal.audit(lines)["segments"]
-    relevant = [s for s in segments if s["row_count"] or s["error_count"]]
-    require(len(relevant) == 1, "missing or multiple mission journals")
-    summary = relevant[0]
-    require(summary["journal_complete"] and len(summary["epochs"]) == 1 and not summary["repeated_callback_ids"],
-            f"incomplete, duplicate or mixed ledger {summary['errors']}")
-    dispatches = bot_dispatches(text)
-    require(len(dispatches) >= 2, "fewer than two bot transport dispatches")
-    traces = rows(text, "CHAOS_TRACE_SUMMARY:")
-    detailed = rows(text, "CHAOS_TRACE_BIRTH:")
-    spawned = rows(text, "CHAOS_SPAWN_SUMMARY:")
-    require(len(traces) == 1 and int(traces[0]["birth"]) == len(detailed)
-            and sum(summary["births"]) == len(detailed) + int(traces[0]["suppressed_birth"])
-            and spawned and int(spawned[-1]["via_transport"]) > 0
-            and [sum(int(s[k]) for s in spawned) for k in ("bots", "squids", "bugs")] == summary["births"],
-            "spawn summaries and journal/trace births disagree")
-    passengers = transport_passengers(text, dispatches, closed=True)
-    require(len({p["dispatch"] for p in passengers}) >= 2
-            and max(p["carrierMs"] for p in passengers)-min(p["carrierMs"] for p in passengers) >= 30_000,
-            "missing distinct populated bot dispatches")
-    evidence = [p for p in passengers if p["resource"] == f"{BERSERKER:016x}"]
-    require(evidence, "no located cha_berserker passenger")
-    return {"dispatches": len(dispatches), "carriers": list(dict.fromkeys(p["ship"] for p in passengers)),
-            "passengers": passengers, "berserkers": sorted(p["entity"] for p in evidence), "associations": evidence,
-            "births": summary["births"], "missionEpoch": summary["epochs"][0]}
-
-
-def transport_passengers(text, dispatches, *, closed):
-    events = list(bot_ledger(text))
-    flights = transports(events, dispatches, closed=closed)
-    excluded = {r[3] for r in events if r[0] in "QNAX"} | flights.keys()
-    candidates = Counter(r[3] for r in events if r[0] == "C")
+def transport_passengers(events, flights):
+    """Join only T -> located C -> located B, never an outpost, escort or breach."""
+    excluded = {r[4] for r in events if r[0] in "QNAX"} | flights.keys()
+    candidates = Counter(r[4] for r in events if r[0] == "C")
     launched, located, used, passengers = set(), {}, Counter(), []
-    for tag, ms, epoch, eid, res, a, b, c in events:
+    for tag, ms, epoch, faction, eid, res, a, b, c in events:
         if tag == "T" and eid in flights:
             launched.add(eid)
+        elif tag == "L":
+            launched.discard(eid)
         elif tag == "C" and c == 1 and b in launched and candidates[eid] == 1:
             flight = flights[b]
-            if (epoch, a) == (flight["missionEpoch"], flight["zone"]):
-                located[epoch, a, eid] = flight
+            if (epoch, faction, a) == (flight["missionEpoch"], flight["faction"], flight["zone"]):
+                located[epoch, faction, a, eid] = flight, res
         elif tag == "B" and a == 0 and b == 1 and 0 < eid < 0xffffffff and eid not in excluded:
-            flight = located.pop((epoch, c, eid), None)
-            if not flight or not 0 < res < 2**64:
+            flight, candidate = located.pop((epoch, faction, c, eid), (None, None))
+            if not flight or flight["ship"] not in launched or candidate not in (0, res) or not 0 < res < 2**64:
                 continue
             ship = flight["ship"]
             used[ship] += 1
             require(used[ship] <= flight["seats"] and 0 <= ms-flight["carrierMs"] <= 30_000,
                     "impossible passenger count or time")
-            passengers.append(dict(flight, entity=eid, resource=f"{res:016x}", ms=ms))
+            resource = f"{res:016x}"
+            require(resource not in CARRIER_SHIPS, "carrier counted as a passenger")
+            passengers.append(dict(flight, entity=eid, resource=resource, ms=ms))
     return passengers
 
 
-# One normalized vocabulary for caption chunks and Whisper segments in both modes.
-LEAK = re.compile(
-    r"\b(?:devastators?|automatons?|factory\s*striders?|hulks?|terminids?|bile\s*titans?|"
-    r"illuminates?|voteless|harvesters?|ministr(?:y|ies) of (?:truth|defen[cs]e|science|prosperity)|"
-    r"super\s*(?:destroyers?|earths?)|hell\s*(?:divers?|pods?|bombs?)|s\s*e\s*a\s*fs?|"
+def carrier_evidence(text, *, closed, events=None):
+    dispatches = bot_dispatches(text)
+    if events is None:
+        events = list(bot_ledger(text))
+    flights = transports(events, dispatches, closed=closed)
+    passengers = transport_passengers(events, flights)
+    copies = berserker_resources(text)
+    associations = [p for p in passengers if p["resource"] in copies]
+    return {"dispatches": len(dispatches), "flights": list(flights.values()),
+            "carriers": list(dict.fromkeys(p["ship"] for p in passengers)), "passengers": passengers,
+            "otherSources": sorted({r[4] for r in events if r[0] in "QNAX"}),
+            "berserkerResources": copies, "berserkers": sorted(p["entity"] for p in associations),
+            "associations": associations}
+
+
+def populated_waves(evidence, active_seconds):
+    passengers = evidence["passengers"]
+    if active_seconds < MIN_COMBAT:
+        return bool(passengers)
+    stamps = [p["carrierMs"] for p in passengers]
+    return len({p["dispatch"] for p in passengers}) >= 2 and max(stamps)-min(stamps) >= 30_000
+
+
+def dropships(text, level, berserker=BERSERKER, *, active_seconds=None):
+    """Audit the closed Chaos journal independently of game-owned airborne sightings."""
+    require(berserker == BERSERKER, "unverified cha_berserker resource")
+    landing = rows(text, "CHAOS_LANDING:")
+    ratio = rows(text, "CHAOS_D12_RATIO_TARGET:")
+    require(level == 12 and len(landing) == 1 and landing[0].get("native_faction") == "0"
+            and landing[0].get("host", "1") == "1" and landing[0].get("difficulty", "12") == "12"
+            and ratio and all(re.fullmatch(r"\d+,\d+,\d+", row.get("known", "")) for row in ratio),
+            "not a D12 Automaton landing")
+    import population_journal
+    segments = population_journal.audit(text.splitlines())["segments"]
+    relevant = [s for s in segments if s["row_count"] or s["error_count"]]
+    require(len(relevant) == 1, "missing or multiple mission journals")
+    summary = relevant[0]
+    require(summary["journal_complete"] and summary["error_count"] == 0 and len(summary["epochs"]) == 1
+            and not summary["repeated_callback_ids"], f"incomplete, duplicate or mixed ledger {summary['errors']}")
+    events = list(bot_ledger(text))
+    # Live and replay paths supply measured combat time. Use the mission clock
+    # conservatively when vetting an archived journal without an action log.
+    if active_seconds is None:
+        active_seconds = events[-1][1] / 1000
+    require(math.isfinite(active_seconds) and active_seconds >= 0, "invalid combat duration")
+    traces = rows(text, "CHAOS_TRACE_SUMMARY:")
+    detailed = rows(text, "CHAOS_TRACE_BIRTH:")
+    # via_transport counts all seats dispatched by that summary, including
+    # empty returns. A later flight can end without another spawn summary.
+    spawned, seats, reported = [0, 0, 0], 0, 0
+    for line in text.splitlines():
+        if "CHAOS_WAVE_DISPATCH:" in line:
+            wave = fields(line)
+            if wave.get("mode") == "transport":
+                seats += int(wave["count"])
+        elif "CHAOS_SPAWN_SUMMARY:" in line:
+            window = fields(line)
+            counts = [int(window[k]) for k in ("bots", "squids", "bugs")]
+            reported = int(window["via_transport"])
+            require(min(counts) >= 0 and int(window.get("window_spawns", sum(counts))) == sum(counts)
+                    and reported == seats, "spawn window or transport seats disagree")
+            for i, count in enumerate(counts):
+                spawned[i] += count
+    require(len(traces) == 1 and int(traces[0]["birth"]) == len(detailed)
+            and int(traces[0]["suppressed_birth"]) >= 0
+            and sum(summary["births"]) == len(detailed) + int(traces[0]["suppressed_birth"])
+            and 0 < reported <= seats == summary["seats"]["dispatch"] and spawned == summary["births"],
+            "spawn summaries and journal/trace births disagree")
+    births = {eid: (faction, res) for tag, _, _, faction, eid, res, *_ in events if tag == "B"}
+    require(len({int(r["entity"]) for r in detailed}) == len(detailed) and
+            all(int(r["entity"]) in births and births[int(r["entity"])][1] == int(r["resource"], 16)
+                and ("faction" not in r or r["faction"] == births[int(r["entity"])][0]) for r in detailed),
+            "birth trace entity, resource or faction differs from ledger")
+    evidence = carrier_evidence(text, closed=True, events=events)
+    require(len(evidence["passengers"]) == summary["callbacks"]["near"],
+            "located birth without a unique matching carrier and candidate")
+    require(populated_waves(evidence, active_seconds), "missing distinct populated transport dispatches")
+    return dict(evidence, births=summary["births"], missionEpoch=summary["epochs"][0])
+
+
+# Prefer complete spoken phrases over shorter catalogue hits ("Ministry",
+# "Bot"). Include the tokenized spellings of punctuated catalogue entries.
+CATALOGUE = importlib.import_module("audit-localization-catalogue")
+SPOKEN = (
+    r"\b(?:factory\s*striders?|bile\s*titans?|ministr(?:y|ies) of "
+    r"(?:truth|defen[cs]e|science|prosperity|humanity|expansion|unity)|"
+    r"super\s*(?:destroyers?|earths?|hell\s*dive)|hell\s*(?:divers?|pods?|bombs?)|s\s*e\s*a\s*fs?|"
     r"bot\s*outposts?|bug\s*breach(?:es)?|(?:eagle|pelican)\s*(?:1|one)s?|"
-    r"freedom|(?:managed )?democracy|fires? of their forges?)\b"
+    r"(?:managed )?democracy|fires? of their forges?|charger behemoths?|spore chargers?|"
+    r"dive dive again|(?:d s s|c 01|l a v|f r v|m o d|i c e)(?:es|s)?)\b"
 )
+
+
+@cache
+def native_leaks() -> re.Pattern[str]:
+    """Use the full catalogue, including native singular/plural pairs, on both surfaces."""
+    tables, _ = CATALOGUE.native_tables(HF / "game/data")
+    stock, _ = CATALOGUE.stock_pattern(tables[0x62E20C40739E2DEC])
+    return re.compile(f"{SPOKEN}|{stock.pattern}", re.I)
+
+
 DROID = ("flesh is inferior", "expendable", "immune to your tricks", "human weakness")
 
 
@@ -574,14 +696,15 @@ def speech_report(segments, start, end, active=None):
             combat.append(line)
             coverage.append(a)
         last, prev = b, a
+    vocabulary = native_leaks()
     hits = {phrase: [] for phrase in DROID}
     leaks = []
     for chunk in chunks:
         text = " ".join(word for word, _ in chunk)
-        for pattern, stamps in [(LEAK, leaks), *((re.compile(rf"\b{p}\b"), hits[p]) for p in DROID)]:
+        for pattern, stamps in [(vocabulary, leaks), *((re.compile(rf"\b{p}\b"), hits[p]) for p in DROID)]:
             for match in pattern.finditer(text):
                 stamp = chunk[text.count(" ", 0, match.start())][1]
-                if pattern is LEAK:
+                if pattern is vocabulary:
                     stamps.append({"phrase": match[0], "at": stamp})
                 elif start <= stamp < end:
                     stamps.append(stamp)
@@ -1635,12 +1758,12 @@ def gui_phase(guard, ui, directory, versions):
 COMMON_SCENES = {
     "bridge": "Correct lit Fleet Command wall screen and clean deck markings",
     "officer": "Bridge officer in correct kit at war table, no bare head in armor, ship prefix visible",
-    "briefing": "L12 ULTRAKILL Automaton mission, matching universe and roster",
-    "drop_prep": "Eight distinct, fully equipped slots across both rows, including requested support",
+    "briefing": "12 ULTRAKILL Automaton mission, matching universe and roster",
+    "drop_prep": "Nine distinct stratagems, five above four, including both EXOs and the Laser Cannon",
     "sky": "Mission sky, complete correctly textured hulls overhead",
     "wave_1": "First hostile D12 dropship unloading troops during combat",
     "wave_2": "Another distinct transport unloading during later D12 combat",
-    "berserker": "Berserker among the unloading enemy troops in the logged wave",
+    "berserker": "Live Berserker in D12 combat, matching the recorded hostile entity",
     "aat_live": "Intact live enemy CIS AAT in the sights before the recorded strike",
     "aat": "Scorched CIS AAT chassis and visibly detached turret after destruction",
 }
@@ -1772,6 +1895,9 @@ def converge_geometry(reticle, impact):
 
 def gun_progression(first, last, muzzle, bolt, impact):
     """A bright projectile must move from the muzzle toward the reviewed reticle impact."""
+    world_image(first)
+    world_image(last)
+
     def center(box):
         return np.array([(box[0]+box[2])/2, (box[1]+box[3])*9/32])
 
@@ -1783,13 +1909,17 @@ def gun_progression(first, last, muzzle, bolt, impact):
     advance = float((mid-origin) @ path / length)
     require(.01 < advance < length-.01 and np.linalg.norm(mid-origin-advance*path/length) <= .045,
             "bolt does not travel toward impact")
-    changes = {}
+    changes, shapes = {}, set()
     for key, box, on, off in (("muzzle", muzzle, first, last), ("bolt", bolt, first, last),
                               ("impact", impact, last, first)):
         lit, dark = roi(on, box), roi(off, box)
+        background_texture(lit, key)
+        background_texture(dark, key)
         hot = (lit.max(axis=2) >= 180) & (luma(lit)-luma(dark) >= 36)
         changes[key] = int(hot.sum())
         require(changes[key] >= 6, f"no transient {key} in distinct trigger frames")
+        shapes.add(light_shape(hot))
+    require(len(shapes) == 3, "repeated muzzle, bolt or impact stamp")
     return changes
 
 
@@ -1837,9 +1967,14 @@ def check_scene(name, mode, image, boxes, ocr):
         require(not re.search(r"dive into prone|(?:enter|board|mount) (?:the )?(?:walker|at te|exosuit)",
                               words(ocr((0, 0, 1, 1)))),
                 "on-foot prompt in mounted capture")
+        shapes = set()
         for key, box in boxes.items():
-            require(box[2]-box[0] <= .10 and box[3]-box[1] <= .15 and (pixels[key].max(axis=2) >= 165).sum() >= 6,
+            lit = pixels[key].max(axis=2) >= 165
+            require(box[2]-box[0] <= .10 and box[3]-box[1] <= .15 and lit.sum() >= 6,
                     f"loose or unlit {key} region")
+            background_texture(pixels[key], key)
+            shapes.add(light_shape(lit))
+        require(len(shapes) == 2, "identical firing or reticle stamps")
         if name.endswith("_muzzle"):
             require(disjoint(boxes["muzzle"], boxes["bolt"]), "muzzle and bolt overlap")
             return {}
@@ -2010,9 +2145,7 @@ def review_visuals(directory, report, ui):
                         except Blocked:
                             continue
                 require(evidence, "emerald beam present in only one instant")
-    require(stamps["wave_2"] - stamps["wave_1"] >= 30_000_000_000
-            and selected["wave_2"]["ship"] != selected["wave_1"]["ship"]
-            and selected["wave_2"]["dispatch"] > selected["wave_1"]["dispatch"], "same transport wave twice")
+    require(distinct_waves(selected["wave_1"], selected["wave_2"]), "same transport wave twice")
     require(stamps["aat_live"] < stamps["aat"]
             and selected["aat_live"]["strike"] == selected["aat"]["strike"], "mismatched AAT before and after")
     if mode == "empire":
@@ -2074,6 +2207,63 @@ def identified_targets(targets, nearby):
             yield row
 
 
+def entity_id(value):
+    return type(value) is int and 0 < value < 0xffffffff
+
+
+def airborne(ship, player):
+    return world_position(ship) and world_position(player) and ship[2] > player[2]+3
+
+
+def living_enemy(row, frame):
+    """nearby supplies resource and position, tactical supplies live hostile health."""
+    hp = row.get("health") or {}
+    resource = row.get("resource", "")
+    return (entity_id(row.get("entity")) and row["entity"] != frame["avatar"]
+            and isinstance(resource, str) and re.fullmatch("[0-9a-f]{16}", resource) and int(resource, 16) != 0
+            and resource not in CARRIER_SHIPS and resource not in EXOS and resource not in SHUTTLES
+            and world_position(row.get("position")) and math.dist(row["position"], frame["playerPosition"]) < 80
+            and hp.get("life") in (0, 1) and 0 < hp.get("current", 0) <= hp.get("maximum", 0) < 2**31
+            and 0 < row.get("firstSeenNs", 0) <= frame["observedNs"])
+
+
+def unloading(frame, evidence):
+    """Credit only the same flight's located passenger or a newly observed ground hostile."""
+    ship, hull, point = frame.get("ship"), frame.get("shipResource"), frame.get("shipPosition")
+    arrival = frame.get("arrivalNs", 0)
+    if (not entity_id(ship) or ship == frame["avatar"] or hull not in CARRIER_SHIPS
+            or not airborne(point, frame["playerPosition"]) or math.dist(point, frame["playerPosition"]) >= 80
+            or not 0 < arrival <= frame["observedNs"] <= arrival + 30_000_000_000):
+        return []
+    flight = next((f for f in evidence["flights"] if f["ship"] == ship), None)
+    if flight:
+        if any(frame.get(k) != v for k, v in flight.items()):
+            return []
+    elif hull not in BOT_SHIPS or any(k in frame for k in ("dispatch", "zone", "missionEpoch")):
+        return []
+    result = []
+    for row in frame.get("located", []):
+        if not living_enemy(row, frame) or row["entity"] == ship:
+            continue
+        position = row["position"]
+        if position[2] > frame["playerPosition"][2]+3 or math.dist(point[:2], position[:2]) > 45:
+            continue
+        assigned = [p for p in evidence["passengers"] if p["entity"] == row["entity"]]
+        if assigned:
+            if any(p["ship"] == ship and p["resource"] == row["resource"] for p in assigned):
+                result.append(row)
+        elif row["firstSeenNs"] > arrival and row["entity"] not in evidence["otherSources"]:
+            result.append(row)
+    return result
+
+
+def distinct_waves(first, second):
+    return (first["ship"] != second["ship"] and second["ns"] - first["ns"] >= 30_000_000_000
+            and second["arrivalNs"] - first["arrivalNs"] >= 30_000_000_000
+            and {r["entity"] for r in first["located"]}.isdisjoint(r["entity"] for r in second["located"])
+            and ("dispatch" not in first or "dispatch" not in second or first["dispatch"] < second["dispatch"]))
+
+
 def fresh_text(prior, current):
     require(current.startswith(prior), "session log truncated/replaced")
     return current[len(prior):]
@@ -2085,27 +2275,44 @@ def switches_off(psutil):
 
 
 def visible_slots(empty, full):
-    """The lab reader can expose only the first four IDs. Also inspect both rows of icons."""
+    """Check the physical squares even when the profile echoes only four IDs."""
     require(empty.size == full.size == (1280, 720), "unrecognized Drop Prep resolution")
     icons, changes = [], []
-    for y in (529, 586):
-        for x in (63, 120, 177, 234):
-            box = (x-19, y-19, x+19, y+19)
-            before, after = (np.asarray(image.crop(box).convert("L"), dtype=float) for image in (empty, full))
-            change = float((np.abs(before-after) > 35).mean())
-            require(change > .06 and after.std() > 14, f"empty or unchanged stratagem slot at {x},{y}")
-            require(all(np.abs(after-old).mean() > 4 for old in icons), "duplicate stratagem icon")
-            icons.append(after)
-            changes.append(change)
+    for x, y in DROP_SLOTS:
+        box = (x-19, y-19, x+19, y+19)
+        before, after = (np.asarray(image.crop(box).convert("L"), dtype=float) for image in (empty, full))
+        change = float((np.abs(before-after) > 35).mean())
+        require(change > .06 and after.std() > 14, f"empty or unchanged stratagem slot at {x},{y}")
+        require(all(np.abs(after-old).mean() > 4 for old in icons), "duplicate stratagem icon")
+        icons.append(after)
+        changes.append(change)
     return changes
 
 
 def briefing_slots(values):
-    require(isinstance(values, list) and len(values) in (4, 8) and len(set(values)) == len(values)
+    require(isinstance(values, list) and len(values) in (4, 8, 9)
             and all(type(v) is int and 0 < v < 2**32 for v in values)
-            and values[:2] == [EXO_IDS["scout"], EXO_IDS["assault"]],
-            "expected EXO-45 then EXO-49 and unique loadout IDs")
+            and len(set(values)) == len(values) and values[:3] == [27, 10, 63],
+            "expected EXO-45, EXO-49, LAS-98 and unique loadout IDs")
     return values
+
+
+def replay_slots(directory, report, actions):
+    """Check the packed IDs and the original two rows, including a four-ID profile echo."""
+    require(briefing_slots(report["slots"]) == actions["slots"] and len(report["slots"]) in (4, len(DROP_SLOTS)),
+            "changed or incomplete Drop Prep IDs")
+    paths = []
+    for label in ("drop_empty", "drop_prep"):
+        frames = report["frames"].get(label, [])
+        require(len(frames) == 1, f"missing or repeated {label} capture")
+        row = frames[0]
+        path = directory / "frames" / row["png"]
+        require(path.resolve().parent == directory.resolve() / "frames" and sha(path) == row["sha256"],
+                f"changed {label} frame")
+        paths.append(path)
+    with Image.open(paths[0]) as before, Image.open(paths[1]) as after:
+        require(visible_slots(before, after) == report["iconChanges"] == actions["iconChanges"],
+                "changed Drop Prep icons")
 
 
 def validate_route(action):
@@ -2240,8 +2447,7 @@ class Game:
         end = time.perf_counter_ns()
         self.event("input", startNs=start, endNs=end, **action)
         self.check()
-        # No guard, log, OCR or driver overhead earns combat credit.
-        return start, min(end, start+round(action.get("seconds", .1)*1e9))
+        return start, end
 
     def key(self, key, wait=.24):
         self.act(keys=(key,))
@@ -2367,13 +2573,10 @@ class Game:
             self.key("ESC", .6)
 
     def picker(self, index, label, pattern):
-        # The first row stays observable in the stock four-ID telemetry.
-        # Select the two EXOs there and independently check the extra four icons.
-        x, y = 63+57*(index % 4), 529+57*(index//4)
-        self.act(click=[x, y])
+        self.act(click=list(DROP_SLOTS[index]))
         time.sleep(.65)
         if not self.action_route("pick_"+label):
-            if label not in ("air", "orbital", "strike", "barrage"):
+            if label in (*PICK_IDS, "seaf"):
                 self.key("Z", .4)
             for i in range(72):
                 shot = self.capture("picker")
@@ -2389,33 +2592,43 @@ class Game:
             other = "assault" if label == "scout" else "scout"
             require(not re.search(ATTE[other], words(text)), "ambiguous AT-TE model")
         self.key("SPACE", .5)
-        if label in EXO_IDS:
+        if label in PICK_IDS:
             ids = self.ctrl.call("inspect").get("stratagems") or []
-            require(len(ids) > index and ids[index] == EXO_IDS[label], f"wrong stratagem ID for {label}")
-        self.event("pick", index=index, label=label, text=text, stratagem=EXO_IDS.get(label))
+            require(len(ids) > index and ids[index] == PICK_IDS[label], f"wrong stratagem ID for {label}")
+        # Commit auto-advances within a row. ESC leaves the catalogue without
+        # leaving Drop Prep. It closes itself only on the fifth/fourth pick.
+        if index not in (4, 8):
+            self.key("ESC", .4)
+        self.event("pick", index=index, label=label, text=text, stratagem=PICK_IDS.get(label))
 
     def prep(self):
         d = self.driver
-        wait_for(self.check, lambda: (d.probe.loadout() or {}).get("phase") == 0, 25, "Drop Prep")
+        def idle():
+            screen = d.probe.loadout() or {}
+            return screen.get("phase") == 0 and not any(screen.get(k) for k in ("exiting", "aborted", "launching"))
+
+        wait_for(self.check, idle, 25, "Drop Prep")
         empty = self.capture("drop_empty")
         if self.mode == "empire":
-            choices = [("scout", r"\bat st scout walker\b"), ("assault", r"\bat st assault walker\b"),
-                       ("las98", BEAM[self.mode]), ("air", r"\btie\b")]
+            choices = [("scout", r"\bat st scout walker\b"), ("assault", r"\bat st assault walker\b")]
+            fighter = "tie"
         else:
-            choices = [*ATTE.items(), ("las98", BEAM[self.mode]),
-                       ("air", r"\b(?:laat|arc 170|airstrike|eagle)\b")]
-        choices += [("seaf", SQUAD[self.mode]), ("orbital", r"\bprecision strike\b"),
-                    ("strike", r"\bgatling\b"), ("barrage", r"\b(?:napalm|airburst)\b")]
+            choices = list(ATTE.items())
+            fighter = "arc 170"
+        choices += [("las98", BEAM[self.mode]), ("air", rf"\b{fighter} airstrike\b"),
+                    ("cluster", rf"\b{fighter} cluster bomb\b"),
+                    ("seaf", SQUAD[self.mode]), ("orbital", r"\bprecision strike\b"),
+                    ("strike", r"\bgatling barrage\b"), ("barrage", r"\b(?:napalm airstrike|airburst strike)\b")]
         for i, (label, pattern) in enumerate(choices):
             self.picker(i, label, pattern)
-        self.key("LEFT")
-        self.key("RIGHT")
+            require(idle(), f"left Drop Prep after picking {label}")
         full = self.capture("drop_prep")
         with Image.open(empty) as before, Image.open(full) as after:
             self.report["iconChanges"] = visible_slots(before, after)
         observed = self.ctrl.call("inspect")
         require(observed.get("state") == 3 and observed.get("life") == 3 and observed.get("avatar"), "not on ship")
         self.report["slots"] = briefing_slots(observed["stratagems"])
+        require(len(self.report["slots"]) in (4, len(choices)), "incomplete packed Drop Prep loadout")
 
     def board_state(self, *_):
         self.check()
@@ -2797,47 +3010,93 @@ class Game:
             time.sleep(.14)
         raise Blocked("no matching airborne CAS / shootdown receipt")
 
+    def wave_snapshot(self, state, tracked):
+        nearby = self.nearby()
+        stamp = time.perf_counter_ns()
+        first, arrivals = tracked["first"], tracked["arrivals"]
+        current = {r["entity"]: r for r in nearby if entity_id(r.get("entity"))}
+        require(len(current) == len(nearby), "ambiguous nearby entity IDs")
+        new = sorted(current.keys()-first.keys())
+        for eid in new:
+            first[eid] = stamp
+        if new:
+            self.event("sightings", observedNs=stamp, entities=new)
+        player = state["position"]
+        require(world_position(player), "missing live player location")
+        ships = {}
+        for eid, row in current.items():
+            if row["resource"] not in CARRIER_SHIPS or not airborne(row.get("position"), player):
+                continue
+            if eid not in arrivals:
+                arrivals[eid] = stamp
+                self.event("transport", ship=eid, shipResource=row["resource"], arrivalNs=stamp,
+                           shipPosition=row["position"], playerPosition=player)
+            ships[eid] = dict(ship=eid, shipResource=row["resource"], arrivalNs=arrivals[eid],
+                              shipPosition=row["position"])
+        frame = dict(avatar=state["avatar"], playerPosition=player, observedNs=stamp, located=[])
+        for target in identified_targets(live_targets(state), lambda: nearby):
+            eid = target["entity"]
+            row = current.get(eid)
+            if row and target.get("resource", row["resource"]) == row["resource"]:
+                enemy = dict(entity=eid, resource=row["resource"], position=row["position"],
+                             health=target["health"], firstSeenNs=first[eid])
+                if living_enemy(enemy, frame):
+                    frame["located"].append(enemy)
+        return frame, ships
+
     def waves(self, state, tracked):
-        text = self.log(CHAOS)
-        dispatch = bot_dispatches(text)
-        if len(dispatch) > tracked["count"]:
-            tracked.update(count=len(dispatch), until=time.monotonic()+35)
-        if time.monotonic() > tracked["until"]:
-            return
-        flights = transports(bot_ledger(text), dispatch, closed=False)
-        carriers = [r for r in self.nearby() if r["entity"] in flights
-                    and r["resource"] == flights[r["entity"]]["shipResource"]
-                    and world_position(r.get("position")) and r["position"][2] > state["position"][2]+3
-                    and r["entity"] not in tracked["seen"]]
-        if carriers:
-            ship = carriers[0]
-            flight = flights[ship["entity"]]
-            self.event("transport", **flight)
-            end = time.monotonic()+8
+        # Sample every combat pass, including gaps between Chaos dispatches.
+        # A native Bot carrier has no Chaos T record. A Warp Ship must have one.
+        frame, ships = self.wave_snapshot(state, tracked)
+        if "copies" not in tracked:
+            tracked["copies"] = berserker_resources(self.log(CHAOS))
+        candidates = []
+        counts = tracked["counts"]
+        if ships:
+            evidence = carrier_evidence(self.log(CHAOS), closed=False)
+            flights = {f["ship"]: f for f in evidence["flights"]}
+            for eid, ship in ships.items():
+                if counts[eid] >= 3:
+                    continue
+                flight = flights.get(eid, {})
+                passengers = unloading(frame | flight | ship, evidence)
+                if passengers:
+                    aim = [(a+b)/2 for a, b in zip(ship["shipPosition"], passengers[0]["position"])]
+                    candidates.append((eid, aim, ("wave_1", "wave_2")))
+        for enemy in frame["located"]:
+            if enemy["resource"] in tracked["copies"] and counts["berserker"] < 4:
+                x, y, z = enemy["position"]
+                candidates.append((enemy["entity"], [x, y, z+.85], ("berserker",)))
+                break
+        for eid, point, labels in candidates:
+            if not self.aim(point):
+                continue
+            # Reacquire after aiming. Never stamp pre-aim coordinates on a later PNG.
+            live = self.view()
+            if not live or live["avatar"] != state["avatar"]:
+                return
+            sample, current = self.wave_snapshot(live, tracked)
+            if labels[0] == "berserker":
+                sample["located"] = [r for r in sample["located"] if r["entity"] == eid
+                                     and r["resource"] in tracked["copies"]]
+            else:
+                if eid not in current or current[eid]["shipResource"] != ships[eid]["shipResource"]:
+                    continue
+                sample.update(flights.get(eid, {}))
+                sample.update(current[eid])
+                sample["located"] = unloading(sample, evidence)
+            if not sample["located"]:
+                continue
+            self.tracking = sample
             try:
-                while time.monotonic() < end:
-                    target = next((r for r in self.nearby() if r["entity"] == ship["entity"]
-                                   and r["resource"] == ship["resource"]), None)
-                    if not target:
-                        break
-                    x, y, z = target["position"]
-                    if not self.aim([x, y, z-3]):
-                        continue
-                    # C only records a located bit. Save the physical passenger
-                    # coordinates beside each PNG for the final closed-ledger join.
-                    nearby = self.nearby()
-                    current = next((r for r in nearby if r["entity"] == ship["entity"]
-                                    and r["resource"] == ship["resource"]), None)
-                    if not current:
-                        break
-                    located = [{k: r[k] for k in ("entity", "resource", "position")} for r in nearby
-                               if r["resource"] not in BOT_SHIPS and world_position(r.get("position"))]
-                    self.tracking = dict(flight, shipPosition=current["position"], located=located)
-                    self.capture("wave_1", "wave_2", "berserker")
-                    tracked["seen"].add(ship["entity"])
-                    time.sleep(.18)
+                self.capture(*labels)
             finally:
                 self.tracking = None
+            if labels[0] == "berserker":
+                counts["berserker"] += 1
+            else:
+                counts[eid] += 1
+                tracked["seen"].add(eid)
 
     def tank(self, target):
         identity = target["entity"]
@@ -2873,7 +3132,8 @@ class Game:
         """Accumulate active time, excluding loads, death, idle, review, OCR and call-ins."""
         intervals = self.report["combat"]
         end, seconds, counter = time.monotonic()+1800, 0., 0
-        tracked = {"count": 0, "until": 0, "seen": set()}
+        self.report["combatStartNs"] = time.perf_counter_ns()
+        tracked = {"first": {}, "arrivals": {}, "counts": Counter(), "seen": set()}
         stim = last_sample = last_tank = 0.
         tank_seen = False
         while time.monotonic() < end:
@@ -2908,27 +3168,27 @@ class Game:
                 continue
             counter += 1
             if counter % 4:
-                start, finish = self.act(mouse="left", seconds=1.25, keys=("A" if counter % 2 else "D",))
-                action = "fight"
+                action, action_seconds = "fight", 1.25
+                start, finish = self.act(mouse="left", seconds=action_seconds, keys=("A" if counter % 2 else "D",))
             else:
                 self.act(keys=("R",), seconds=.12)
-                start, finish = self.act(keys=("W" if target["distance"] > 20 else "S",), seconds=1.)
-                action = "strafe"
+                action, action_seconds = "strafe", 1.
+                start, finish = self.act(keys=("W" if target["distance"] > 20 else "S",), seconds=action_seconds)
             after = self.view()
             if after and after["avatar"] == state["avatar"]:
+                # Preserve the full input receipt, but never credit post-release settling time.
+                finish = min(finish, start + round(action_seconds * 1e9))
                 intervals.append(dict(startNs=start, endNs=finish, alive=True, action=action,
                                       target=target["entity"], targetHp=target["health"]["current"],
                                       avatar=after["avatar"], distance=target["distance"]))
                 seconds += (finish-start)/1e9
             if seconds >= self.opts.combat_seconds and tank_seen and len(tracked["seen"]) >= 2:
-                # A filmed carrier alone doesn't prove it unloaded. Wait for its
-                # passenger rows, including a filmed cha_berserker, before quitting.
-                text = self.log(CHAOS)
-                passengers = transport_passengers(text, bot_dispatches(text), closed=False)
-                if filmed_waves(self.report["frames"], passengers):
+                evidence = carrier_evidence(self.log(CHAOS), closed=False)
+                if populated_waves(evidence, seconds) and filmed_waves(
+                        self.report["frames"], evidence, self.report["combatStartNs"], time.perf_counter_ns()):
                     break
         else:
-            raise Blocked("combat budget exhausted before active time, AAT or two populated bot waves")
+            raise Blocked("combat budget exhausted before active time, AAT, Chaos unloads, carriers or Berserker")
         self.report["activeSeconds"] = combat_seconds(intervals)
         self.report["transportIds"] = sorted(tracked["seen"])
         self.report["finishedNs"] = time.perf_counter_ns()
@@ -3068,37 +3328,68 @@ def confirm_exit(directory, report, versions, activation, process_code, berserke
                       "shutdown": "unassisted-quit", "started": result["startedUtc"], "ended": result["completedUtc"]}
     native_observations(logs, report)
     report["smoke"] = trace_check(folder, run, result, logs)
-    report["dropships"] = dropships(logs[CHAOS], report["difficulty"], berserker)
-    require(len(set(report["transportIds"]) & set(report["dropships"]["carriers"])) >= 2,
-            "visually tracked ships not found in journal")
+    report["dropships"] = dropships(logs[CHAOS], report["difficulty"], berserker,
+                                    active_seconds=combat_seconds(report["combat"]))
     bind_waves(report)
+    replay_sightings(report, read_events(directory))
     report["logHashes"] = {p.name: sha(p) for p in folder.iterdir() if p.is_file()}
 
 
-def filmed_waves(frames, passengers):
-    """Offer only frames containing a located passenger of this exact bot flight."""
-    def matched(frame, passenger):
-        if (not world_position(frame.get("shipPosition"))
-                or any(frame.get(k) != passenger[k] for k in ("missionEpoch", "zone", "ship", "shipResource", "dispatch"))):
-            return False
-        return any(r.get("entity") == passenger["entity"] and r.get("resource") == passenger["resource"]
-                   and world_position(r.get("position")) for r in frame.get("located", []))
+def filmed_waves(frames, evidence, start_ns, end_ns):
+    """Keep only combat frames with a fresh observation and a valid physical subject."""
+    require(0 < start_ns < end_ns, "invalid combat window")
 
-    result = {}
-    for label in ("wave_1", "wave_2", "berserker"):
-        eligible = [p for p in passengers if label != "berserker" or p["resource"] == f"{BERSERKER:016x}"]
-        result[label] = [f for f in frames.get(label, []) if any(matched(f, p) for p in eligible)]
-    if result["berserker"] and any(first["dispatch"] < second["dispatch"]
-                                   and second["ns"] - first["ns"] >= 30_000_000_000
-                                   for first in result["wave_1"] for second in result["wave_2"]):
-        return result
-    return None
+    def live(frame):
+        return (frame.get("world") is True and entity_id(frame.get("avatar"))
+                and world_position(frame.get("playerPosition"))
+                and start_ns <= frame.get("observedNs", 0) <= frame.get("startNs", 0) < frame.get("ns", 0)
+                < frame.get("endNs", 0) <= min(end_ns, frame["observedNs"]+2_000_000_000))
+
+    first, second = ([f for f in frames.get(label, []) if live(f) and f.get("arrivalNs", 0) >= start_ns
+                      and unloading(f, evidence)] for label in ("wave_1", "wave_2"))
+    berserkers = [f for f in frames.get("berserker", []) if live(f) and "ship" not in f
+                  and any(living_enemy(r, f) and r["resource"] in evidence["berserkerResources"]
+                          for r in f.get("located", []))]
+    if not berserkers or not any(distinct_waves(a, b) for a in first for b in second):
+        return None
+    return {"wave_1": [a for a in first if any(distinct_waves(a, b) for b in second)],
+            "wave_2": [b for b in second if any(distinct_waves(a, b) for a in first)],
+            "berserker": berserkers}
 
 
 def bind_waves(report):
-    result = filmed_waves(report["frames"], report["dropships"]["passengers"])
-    require(result, "need two filmed bot dispatches with located passengers and a cha_berserker")
+    result = filmed_waves(report["frames"], report["dropships"], report["combatStartNs"], report["finishedNs"])
+    require(result, "need two airborne unloads 30s apart and a live cha_berserker during D12 combat")
+    require(all(f["ship"] in report["transportIds"] for key in ("wave_1", "wave_2") for f in result[key]),
+            "unrecorded carrier ID")
     report["frames"].update(result)
+
+
+def read_events(directory):
+    return [json.loads(line) for line in (directory/"events.jsonl").read_text(encoding="utf-8").splitlines()]
+
+
+def replay_sightings(report, events):
+    """Recompute first appearances, including hostiles visible before a hull arrived."""
+    first, arrivals, frames = {}, {}, {}
+    for event in events:
+        if event["event"] == "sightings":
+            for eid in event["entities"]:
+                first.setdefault(eid, event["observedNs"])
+        elif event["event"] == "transport" and airborne(event["shipPosition"], event["playerPosition"]):
+            arrivals.setdefault(event["ship"], (event["arrivalNs"], event["shipResource"]))
+        elif event["event"] == "frame":
+            frames[event["png"]] = event
+    for label in ("wave_1", "wave_2", "berserker"):
+        for frame in report["frames"][label]:
+            event = frames.get(frame["png"], {})
+            require(label in event.get("labels", []) and frame.items() <= event.items(), "unbound combat frame")
+            if label != "berserker":
+                require(arrivals.get(frame["ship"]) == (frame["arrivalNs"], frame["shipResource"])
+                        and report["combatStartNs"] <= first.get(frame["ship"], 0) <= frame["arrivalNs"],
+                        "unbound airborne arrival")
+            require(all(first.get(r["entity"]) == r["firstSeenNs"] for r in frame["located"]),
+                    "changed first sighting of combat target")
 
 
 def owned(manifest, existing, started):
@@ -3289,7 +3580,6 @@ def capture_receipt(directory):
         require(all(r.get("world") is True for frames in report["frames"].values() for r in frames),
                 "non-world frame credited as evidence")
         difficulty(report["difficulty"], report["briefing"])
-        briefing_slots(report["slots"])
         for name in ("system-audio.wav", "system-audio.json"):
             require(sha(directory / name) == report["audio"][name], f"changed recording {name}")
         for name, digest in report["logHashes"].items():
@@ -3299,16 +3589,26 @@ def capture_receipt(directory):
         actions = read(directory / "actions.json")
         for key, frames in report["frames"].items():
             require(all(r in actions["frames"][key] for r in frames), "unrecorded frame in capture")
+        replay_slots(directory, report, actions)
         def saved_log(mid):
             name = f"mod-{mid}.log"
             require(name in report["logHashes"], f"unbound {mid} log")
             return decode_log((directory / "logs" / name).read_bytes())
-        require(report["dropships"] == dropships(saved_log(CHAOS), report["difficulty"]), "changed dropship evidence")
+        require(all(report[key] == actions[key] for key in ("combatStartNs", "finishedNs", "combat",
+                                                             "activeSeconds", "transportIds")),
+                "changed combat window or carrier IDs")
+        active = combat_seconds(report["combat"])
+        require(report["combatStartNs"] <= report["combat"][0]["startNs"]
+                and report["combat"][-1]["endNs"] <= report["finishedNs"], "actions outside combat window")
+        require(active == report["activeSeconds"] and
+                report["dropships"] == dropships(saved_log(CHAOS), report["difficulty"], active_seconds=active),
+                "changed dropship evidence")
         bind_waves(report)
+        events = read_events(directory)
+        replay_sightings(report, events)
         if report["mode"] == "clones":
             require(report["mounts"] == actions["mounts"], "changed mounted actions")
             replay_mounts(saved_log(CAMERA), saved_log(HUD), report)
-            events = [json.loads(line) for line in (directory/"events.jsonl").read_text(encoding="utf-8").splitlines()]
             for proof in report["mounts"]:
                 hatch, delivery = proof["hatch"], proof["delivery"]
                 for kind, data in (("trigger", proof["trigger"]), ("interact", hatch),
