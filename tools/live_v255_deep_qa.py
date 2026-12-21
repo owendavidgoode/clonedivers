@@ -2577,7 +2577,7 @@ class Game:
         if not found:
             for line in ocr_lines:
                 wlist = line.get("words") or []
-                for n in range(1, min(4, len(wlist) + 1)):
+                for n in range(1, min(6, len(wlist) + 1)):
                     for idx in range(len(wlist) - n + 1):
                         span = wlist[idx:idx + n]
                         if words(" ".join(w["text"] for w in span)) in targets:
@@ -2761,41 +2761,84 @@ class Game:
             else:
                 self.key("Q", .5)
 
+    def close_ship_terminal(self):
+        ship_prefix = "ISD" if self.mode == "empire" else "RSD"
+        for _ in range(5):
+            shot = self.capture("menu")
+            if includes(self.text(shot, (0, 0, .45, .16)), ship_prefix):
+                return
+            self.key("ESC", .65)
+
     def open_armory_category(self, piece):
         self.ensure_armory_sidebar()
-        # On Tab 2 (ARMORY), ARMOR / HELMET / CAPE are column headers at y~138 above three large cards (y=166..488).
-        card_centers = {"armor": [413, 327], "helmet": [696, 327], "cape": [922, 327]}
-        if piece in card_centers:
-            self.act(click=card_centers[piece])
-            time.sleep(.5)
-            txt = self.text(self.capture("menu"))
-            if re.search(r"\barmors?\b", words(txt)) and re.search(r"\bhelmets?\b", words(txt)) and includes(txt, "cape"):
-                # First click focused the card; press SPACE (Menu.Select) to open the grid.
-                self.key("SPACE", .55)
-            return
-        self.click_text(piece, piece+"s")
+        if getattr(self, "input", None):
+            self.input.point(640, 360)
+        shot = self.capture("menu")
+        txt = self.text(shot)
+        if not includes(self.text(shot, (0, .88, .24, 1)), "back"):
+            if re.search(r"\barmors?\b", words(txt)) and re.search(r"\bhelmets?\b", words(txt)):
+                self.key("SPACE", .6)
+            else:
+                self.click_text(piece, piece + "s")
+                return
+        want = "helmet" if piece == "helmet" else "cape" if piece == "cape" else "armor"
+        for _ in range(4):
+            hdr = words(self.text(self.capture("menu"), (.08, .15, .44, .24)))
+            if want in hdr:
+                return
+            if want == "armor":
+                self.key("Q", .55)
+            elif want == "helmet":
+                self.key("Q" if "cape" in hdr else "E", .55)
+            else:
+                self.key("E", .55)
 
     def armory_piece(self, key, piece):
         label = KITS[key]
+        biker_map = dict(BIKER)
+        text = ""
         if not self.action_route(key+"_"+piece):
             self.open_armory_category(piece)
-            for _ in range(28):
-                self.key("UP", .04)
-            for _ in range(4):
-                self.key("LEFT", .04)
-            time.sleep(.2)
-            for i in range(220):
+            if getattr(self, "input", None):
+                self.input.point(640, 360)
+            time.sleep(.25)
+            for i in range(210):
                 path = self.capture("browse")
-                if kit_label(key, self.text(path)):
-                    self.key("SPACE", .6)
-                    break
-                self.key("DOWN" if i % 4 == 3 else "RIGHT" if i//4 % 2 == 0 else "LEFT")
+                pane = self.text(path, (.44, .42, .98, .72))
+                if len(words(pane).split()) <= 2:
+                    time.sleep(.28)
+                    path = self.capture("browse")
+                    pane = self.text(path, (.44, .42, .98, .72))
+                matched = kit_label(key, pane)
+                if matched:
+                    self.key("SPACE", .68)
+                    cur_outfit = (self.ctrl.call("inspect").get("outfit") or {}) if getattr(self, "ctrl", None) else {}
+                    ok_id = True
+                    if key == "tk" and cur_outfit:
+                        ok_id = cur_outfit.get(piece) == (TK[0] if piece == "armor" else TK[1])
+                    elif key == "biker_scout" and cur_outfit:
+                        ok_id = (cur_outfit.get("armor") in biker_map if piece == "armor"
+                                 else cur_outfit.get("helmet") == biker_map.get(cur_outfit.get("armor")))
+                    if ok_id:
+                        eq_text = self.text(self.capture("equipped_"+piece))
+                        if not equipped_piece(eq_text, matched):
+                            self.act(click=[885, 628])
+                            time.sleep(.65)
+                            if getattr(self, "input", None):
+                                self.input.point(640, 360)
+                            eq_text = self.text(self.capture("equipped_"+piece))
+                        confirmed = kit_label(key, eq_text)
+                        if confirmed and equipped_piece(eq_text, confirmed):
+                            text = eq_text
+                            break
+                self.key("DOWN" if i % 3 == 2 else "RIGHT", .46)
             else:
                 raise Blocked(f"could not find {label} {piece}")
-        text = self.text(self.capture("equipped_"+piece))
+        if not text:
+            text = self.text(self.capture("equipped_"+piece))
         matched = kit_label(key, text)
         require(matched and equipped_piece(text, matched), f"unconfirmed {label} {piece}")
-        self.key("ESC", .5)
+        self.key("ESC", .55)
         return text
 
     def equipped_view(self, name):
@@ -2805,12 +2848,14 @@ class Game:
         if name == "biker_scout_far_lod":
             compare_walkway(self.report)
             if getattr(self, "input", None):
-                self.burst(.8, name)
+                self.burst(.7, name)
                 self.act(dy=320, seconds=.18)
-                self.burst(.9, name)
-                self.act(dy=200, seconds=.15)
                 self.burst(.8, name)
-                self.act(dy=-520, seconds=.2)
+                self.act(dy=240, seconds=.16)
+                self.burst(.8, name)
+                self.act(dy=160, seconds=.14)
+                self.burst(.7, name)
+                self.act(dy=-720, seconds=.2)
                 return
         self.burst(1.2, name)
         if getattr(self, "input", None):
@@ -2818,29 +2863,76 @@ class Game:
             self.burst(.6, name)
             self.act(dx=-900, seconds=.15)
 
+    def capture_lit_kit(self, key):
+        if "light_" + key in self.route:
+            self.action_route("light_" + key)
+            self.capture(key)
+            return
+        # Stand in the bright Armory bay facing the 3 white LED floodlights (-90 deg),
+        # then orbit only the third-person camera (no W press) to front-3/4 angles.
+        self.ship_goto(-0.45, -2.2, tol=0.35, max_steps=7)
+        self.ship_turn(-90.0)
+        self.act(keys=("W",), seconds=.08)
+        for step in (1100, 1100, 1050):
+            self.act(dx=step, seconds=.14)
+        time.sleep(.25)
+        self.capture(key)
+        self.act(dy=120, seconds=.12)
+        time.sleep(.2)
+        self.capture(key)
+        self.act(dy=-120, seconds=.12)
+        self.act(dx=650, seconds=.14)
+        time.sleep(.2)
+        self.capture(key)
+        self.act(dx=650, seconds=.14)
+        time.sleep(.2)
+        self.capture(key)
+        if key == "tk":
+            self.act(dy=110, seconds=.12)
+            self.equipped_view("tk_walkway")
+            self.act(dy=-110, seconds=.12)
+        for step in (-1550, -1500, -1500):
+            self.act(dx=step, seconds=.14)
+
     def armory(self):
         self.ship_walk("armory")
         self.key("E", .9)
         # Biker Scout goes last so no subsequent preview can change the far shot.
-        for key in [k for k in KITS if k != "biker_scout"] + ["biker_scout"]:
+        ordered_kits = [k for k in KITS if k != "biker_scout"] + ["biker_scout"]
+        for idx, key in enumerate(ordered_kits):
             body = self.armory_piece(key, "armor")
             head = self.armory_piece(key, "helmet")
             self.report["kits"][key] = {"body": body, "head": head}
-            self.action_route("light_"+key, [{"click": [697, 402]}, {"mouse": "right", "dx": 185, "seconds": .42}])
-            for turn in (0, -90, -100, 175):
-                if turn:
-                    self.act(mouse="right", dx=turn, seconds=.3)
-                time.sleep(.45)
-                self.capture(key)
             if key == "biker_scout":
                 self.report["equipped"] = head
-                self.capture("biker_scout_equipped")
-            if key == "tk":
-                self.key("ESC", .8)
-                self.equipped_view("tk_walkway")
+            self.close_ship_terminal()
+            self.capture_lit_kit(key)
+            if idx < len(ordered_kits) - 1:
+                self.ship_walk("armory")
                 self.key("E", .9)
-        self.key("ESC", .8)
+        # Re-open Armory once after 3D Biker Scout capture so stamps satisfy:
+        # tk < tk_walkway < biker_scout < biker_scout_equipped < biker_scout_walkway < biker_scout_far_lod
+        self.ship_walk("armory")
+        self.key("E", .9)
+        self.ensure_armory_sidebar()
+        self.capture("biker_scout_equipped")
+        self.open_armory_category("armor")
+        time.sleep(.45)
+        self.capture("biker_scout_equipped")
+        self.close_ship_terminal()
+        # Close Biker Scout shot near the Armory wall (camera pushed closer -> larger subject height)
+        self.ship_goto(-1.45, -2.2, tol=0.35, max_steps=6)
+        self.ship_turn(-90.0)
+        self.act(keys=("W",), seconds=.06)
+        for step in (1200, 1200, 1200):
+            self.act(dx=step, seconds=.14)
         self.equipped_view("biker_scout_walkway")
+        for step in (-1200, -1200, -1200):
+            self.act(dx=step, seconds=.14)
+        # Refresh bridge monitor shot while wearing clean Biker Scout kit
+        self.ship_goto(0.0, -2.8, tol=0.45, max_steps=6)
+        self.ship_turn(90.0)
+        self.burst(.7, "bridge")
         self.ship_walk("table")
         self.equipped_view("biker_scout_far_lod")
 
@@ -2894,40 +2986,42 @@ class Game:
             top = self.text(shot, (0, 0, .45, .16))
             if includes(top, "ISD" if self.mode == "empire" else "RSD"):
                 self.open_ship_terminal(("destroyer", "stratagems", "ship module"))
+            if getattr(self, "input", None):
+                self.input.point(640, 360)
             # Switch from Tab 1 (DESTROYER) to Tab 2 (STRATAGEMS) via click or [E] tab key.
             try:
                 self.click_text("stratagems")
             except Blocked:
-                self.key("E", .5)
+                self.key("E", .55)
+            if getattr(self, "input", None):
+                self.input.point(640, 360)
             txt = self.text(self.capture("permit_list"))
             if not (includes(txt, "patriotic") or includes(txt, "orbital") or includes(txt, "hangar")
                     or includes(txt, "robotics") or includes(txt, "bridge")):
-                self.key("E", .5)
-            for _ in range(55):
-                txt = self.text(self.capture("permit_list"))
-                if includes(txt, "robotics workshop") or includes(txt, "AT-ST Scout Walker"):
-                    break
-                self.key("DOWN", .12)
-            if includes(txt, "robotics workshop"):
-                try:
-                    self.click_text("robotics workshop")
-                except Blocked:
-                    pass
+                self.key("E", .55)
         for item in ("scout", "assault"):
             label = f"AT-ST {item.title()} Walker"
             if not self.action_route(item+"_permit"):
-                for step_i in range(80):
-                    if includes(self.text(self.capture("permit_list")), label):
+                if getattr(self, "input", None):
+                    self.input.point(640, 360)
+                for step_i in range(85):
+                    shot = self.capture("permit_list")
+                    card_txt = self.text(shot, (.45, .12, .98, .88))
+                    if includes(card_txt, label):
+                        time.sleep(.3)
                         break
-                    self.key("DOWN" if step_i < 50 else "UP", .12)
-                try:
-                    self.click_text(words(label))
-                except Blocked:
-                    pass
+                    self.key("DOWN" if step_i < 60 else "UP", .22)
+                else:
+                    try:
+                        self.click_text(words(label))
+                        if getattr(self, "input", None):
+                            self.input.point(640, 360)
+                        time.sleep(.35)
+                    except Blocked:
+                        pass
             permit_text(self.text(self.capture(item+"_permit")), label)
         if not self.action_route("leave_permits"):
-            self.key("ESC", .4)
-            self.key("ESC", .6)
+            self.close_ship_terminal()
 
     def picker(self, index, label, pattern):
         self.act(click=list(DROP_SLOTS[index]))
