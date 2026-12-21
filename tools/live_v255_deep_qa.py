@@ -3353,7 +3353,10 @@ class Game:
             scored = []
             for fix in cat:
                 mtype = fix.get("mission_type", -1)
-                if mtype in (41, 42, 43, 44, 45):  # Stealth Commando modes pull Destroyer from low orbit
+                rtags = list(fix.get("region_tags") or [])
+                # Exclude Automaton megacity operations (types 35-40 / tag [3]) and stealth
+                # Commando modes (types 41-45, where the Star Destroyer leaves low orbit after 60s).
+                if mtype in range(35, 46) or rtags == [3]:
                     continue
                 if table and 0 <= mtype < 512:
                     try:
@@ -3361,8 +3364,9 @@ class Game:
                         words32 = set(struct.unpack(f"<{table[1] // 4}I", raw))
                         hits = words32 & standard_titles
                         if hits:
-                            prio = 0 if 0x86D0F227 in hits else 1
-                            scored.append((prio, fix))
+                            tag_prio = 0 if rtags == [1] else (1 if 1 in rtags else 2)
+                            title_prio = 0 if 0x86D0F227 in hits else 1
+                            scored.append(((tag_prio, title_prio), fix))
                     except Exception:
                         continue
             pick_idx = max(0, int(self.opts.mission_pick or 0))
@@ -3370,9 +3374,11 @@ class Game:
                 scored.sort(key=lambda pair: pair[0])
                 chosen = scored[pick_idx % len(scored)][1]
             else:
-                non_commando = [f for f in cat if f.get("mission_type") not in (41, 42, 43, 44, 45)]
-                if non_commando:
-                    chosen = non_commando[pick_idx % len(non_commando)]
+                wilderness = [f for f in cat if f.get("mission_type") not in range(35, 46)
+                              and list(f.get("region_tags") or []) != [3]]
+                fallback = wilderness or [f for f in cat if f.get("mission_type") not in range(41, 46)]
+                if fallback:
+                    chosen = fallback[pick_idx % len(fallback)]
             self.event("mission_candidates", total=len(cat), scored=len(scored), chosen=chosen)
         except Exception as exc:
             self.event("mission_candidates_error", error=str(exc))
@@ -3409,8 +3415,23 @@ class Game:
         require(rows(self.log(CHAOS), "CHAOS_LANDING:")[-1]["native_faction"] == "0", "not an Automaton drop")
         # Step off the elevated open Hellpod cap onto level ground so upward camera tilts never clip into the pod rim.
         self.act(keys=("W", "SHIFT"), seconds=1.2)
+        self._last_alive_avatar = (self.view() or {}).get("avatar", self.report.get("avatar"))
         if quick:
             return
+        # Clear any immediate melee-range spawn threat before tilting up for the 12-frame sky sweep.
+        for _ in range(3):
+            st_drop = self.view()
+            if not st_drop:
+                break
+            close_drop = [t for t in live_targets(st_drop) if t["distance"] < 14.0]
+            if not close_drop:
+                break
+            tx, ty, tz = close_drop[0]["position"]
+            if self.aim([tx, ty, tz + .85]):
+                self.act(mouse="left", seconds=.75, keys=("S",))
+            else:
+                self.act(keys=("W", "SHIFT"), seconds=1.1)
+        self.wait_alive()
         # Sweep mid-elevation and zenith rings overhead beneath orbital hulls before returning to a level bore.
         self.act(dy=-1050, seconds=.28)
         for _ in range(6):
@@ -3426,11 +3447,33 @@ class Game:
 
     def nearby(self):
         self.check()
-        data = self.ctrl.call("nearby")
+        try:
+            data = self.ctrl.call("nearby")
+        except Exception as exc:
+            if getattr(self, "ui", None) and any(
+                msg in str(exc).lower() for msg in ("not alive", "not in control", "no local player")
+            ):
+                return []
+            raise
         if data == {}:
             return []
         require(isinstance(data, list), "no nearby entity readback")
         return data
+
+    def wait_alive(self, timeout=45):
+        if not getattr(self, "ui", None):
+            return self.view()
+        st = self.view()
+        if st:
+            if getattr(self, "_last_alive_avatar", None) is None:
+                self._last_alive_avatar = st["avatar"]
+            return st
+        st = wait_for(self.check, self.view, timeout, "player respawn and control", .4)
+        if st["avatar"] != getattr(self, "_last_alive_avatar", None):
+            self._last_alive_avatar = st["avatar"]
+            self.event("respawned", avatar=st["avatar"], position=st.get("position"))
+            self.act(keys=("W", "SHIFT"), seconds=1.1)
+        return st
 
     def view(self):
         self.check()
@@ -3451,12 +3494,16 @@ class Game:
         self.check()
         return aim_at(self.ctrl, self.input, position)
 
-    def approach(self, row, radius):
+    def approach(self, row, radius, *, steps=None):
         from mission_driver import face_waypoint
-        for _ in range(26):
+        limit = steps if steps is not None else (60 if getattr(self, "ui", None) else 26)
+        for _ in range(limit):
             state = self.view()
             if not state:
-                return False
+                if getattr(self, "ui", None):
+                    state = self.wait_alive()
+                if not state:
+                    return False
             if math.dist(state["position"][:2], row["position"][:2]) < radius:
                 return True
             x, y = row["position"][:2]
@@ -3526,6 +3573,7 @@ class Game:
 
     def throw(self, label):
         self.check()
+        self.wait_alive()
         before = {r["entity"] for r in self.nearby()}
         code = self.route.get("dials", {}).get(label, DIALS[label])
         require(re.fullmatch("[WASD]{3,12}", code), "invalid directional code")
@@ -3539,6 +3587,7 @@ class Game:
 
     def deliver(self, kind, *, capture_lambda=True):
         expected = "EXO-45" if kind == "scout" else "EXO-49"
+        self.wait_alive()
         self.act(dy=195 if getattr(self, "ui", None) else 110)
         prior = self.throw(kind)
         if getattr(self, "ui", None):
@@ -3548,12 +3597,14 @@ class Game:
             self.act(dy=-500)
         end = time.monotonic()+55
         while time.monotonic() < end:
+            if getattr(self, "ui", None) and not self.view():
+                self.wait_alive()
             if self.mode == "empire" and kind == "scout" and capture_lambda:
                 self.capture("lambda_cruise", "lambda_landing")
             else:
                 self.capture("delivery")
             candidates = [r for r in self.nearby() if r["entity"] not in prior
-                          and EXOS.get(r["resource"]) == expected and 0 < r["distance"] <= 80]
+                          and EXOS.get(r["resource"]) == expected and 0 < r["distance"] <= 95]
             require(len(candidates) <= 1, f"ambiguous {expected} delivery")
             if candidates:
                 chassis = candidates[0]
@@ -3566,6 +3617,8 @@ class Game:
                     while time.monotonic() < touch_deadline:
                         time.sleep(.32)
                         tick_n += 1
+                        if not self.view():
+                            self.wait_alive()
                         if self.mode == "empire" and kind == "scout" and capture_lambda:
                             self.capture("lambda_cruise", "lambda_landing")
                         else:
@@ -3585,11 +3638,13 @@ class Game:
                             settled += 1
                             if settled >= 4:
                                 time.sleep(1.1)
+                                self.wait_alive()
                                 chassis = next((r for r in self.nearby() if r["entity"] == chassis["entity"]
                                                 and EXOS.get(r["resource"]) == expected), chassis)
                                 break
                         else:
                             settled = 0
+                self.wait_alive()
                 if self.mode == "clones":
                     chassis["unitRef"] = walker_ref(self.driver.probe, self.ctrl.config["entity_layout"], chassis)
                     chassis["ns"] = time.perf_counter_ns()
@@ -3604,7 +3659,7 @@ class Game:
 
     def get_laser(self):
         from mission_driver import face_waypoint
-        st0 = self.view()
+        st0 = self.wait_alive()
         origin = list(st0["position"][:2]) if st0 else None
         base_shot = self.capture("pickup")
         hud_box = (112, 620, 226, 658)
@@ -3618,6 +3673,8 @@ class Game:
         settle_until = time.monotonic() + 7.5
         while time.monotonic() < settle_until:
             st = self.view()
+            if not st and getattr(self, "ui", None):
+                st = self.wait_alive()
             if st:
                 close_foes = [t for t in live_targets(st) if t["distance"] < 7.5]
                 if close_foes:
@@ -3626,21 +3683,22 @@ class Game:
                         self.act(mouse="left", seconds=.65)
                         continue
             time.sleep(.35)
-        end = time.monotonic() + 42
+        end = time.monotonic() + 45
         excluded_res = set(EXOS) | CARRIER_SHIPS | SHUTTLES
         while time.monotonic() < end:
+            self.wait_alive()
             snap1 = {r["entity"]: r for r in self.nearby()
                      if r["entity"] not in old and r["resource"] not in excluded_res}
             time.sleep(.4)
-            st = self.view()
+            st = self.wait_alive()
             nearby2 = self.nearby()
             enemy_ids = {t["entity"] for t in identified_targets(live_targets(st), lambda: nearby2)} if st else set()
             stationary = []
             for r in nearby2:
                 eid = r["entity"]
-                if eid in old or eid in enemy_ids or r["resource"] in excluded_res or r["distance"] >= 32:
+                if eid in old or eid in enemy_ids or r["resource"] in excluded_res or r["distance"] >= 45:
                     continue
-                if origin and math.dist(r["position"][:2], origin) > 25:
+                if origin and math.dist(r["position"][:2], origin) > 28:
                     continue
                 prev = snap1.get(eid)
                 if prev and math.dist(r["position"][:2], prev["position"][:2]) > 0.45:
@@ -3734,64 +3792,115 @@ class Game:
             self.capture("mounted")
             return start, hatch
         from mission_driver import face_waypoint
+        self.wait_alive()
+        found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
         require(found, "cannot reach walker")
         if found["distance"] < 1.9:
             self.act(keys=("S",), seconds=.75)
             found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
         else:
             require(self.approach(found, 2.7), "cannot reach walker")
-        st0 = self.view()
+        st_guard = self.view()
+        if st_guard:
+            for foe in [t for t in live_targets(st_guard) if t["distance"] < 6.5][:1]:
+                if self.aim([foe["position"][0], foe["position"][1], foe["position"][2] + .85]):
+                    self.act(mouse="left", seconds=.65)
+        st0 = self.wait_alive()
         px0, py0 = st0["position"][:2] if st0 else (found["position"][0] - 2.4, found["position"][1])
         base_ang = math.atan2(py0 - found["position"][1], px0 - found["position"][0])
         frame = None
         prompt = ""
         matched_hatch = False
-        # Search initial bearing + 8 perimeter angles at 2.4m radius using avatar-centered face_waypoint
+        # Search initial bearing + perimeter angles at 2.45m and 2.1m radii using avatar-centered face_waypoint
         # (immune to the 2.6m third-person camera offset behind the player).
-        for step_idx in range(9):
-            if step_idx > 0:
+        for radius in (2.45, 2.1):
+            for step_idx in range(9):
+                if not self.view():
+                    self.wait_alive()
+                    found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
+                    self.approach(found, 2.7)
+                if step_idx > 0 or radius != 2.45:
+                    found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
+                    ang = base_ang + (step_idx * math.pi / 4.0)
+                    wx = found["position"][0] + radius * math.cos(ang)
+                    wy = found["position"][1] + radius * math.sin(ang)
+                    for _ in range(5):
+                        cur_st = self.view()
+                        if not cur_st or math.hypot(cur_st["position"][0] - wx, cur_st["position"][1] - wy) < 0.75:
+                            break
+                        if face_waypoint(self.ctrl, self.input, wx, wy):
+                            self.act(keys=("W",), seconds=.34)
                 found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
-                ang = base_ang + (step_idx * math.pi / 4.0)
-                wx = found["position"][0] + 2.45 * math.cos(ang)
-                wy = found["position"][1] + 2.45 * math.sin(ang)
-                for _ in range(5):
-                    cur_st = self.view()
-                    if not cur_st or math.hypot(cur_st["position"][0] - wx, cur_st["position"][1] - wy) < 0.75:
-                        break
-                    if face_waypoint(self.ctrl, self.input, wx, wy):
-                        self.act(keys=("W",), seconds=.34)
-            found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
-            face_waypoint(self.ctrl, self.input, found["position"][0], found["position"][1])
-            self.act(keys=("W",), seconds=.26)
-            found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
-            face_waypoint(self.ctrl, self.input, found["position"][0], found["position"][1])
-            frame = self.capture("before_board")
-            prompt = self.text(frame)
-            try:
-                any_walker_hatch_prompt(prompt, self.mode)
-                matched_hatch = True
+                face_waypoint(self.ctrl, self.input, found["position"][0], found["position"][1])
+                self.act(keys=("W",), seconds=.26)
+                found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
+                face_waypoint(self.ctrl, self.input, found["position"][0], found["position"][1])
+                frame = self.capture("before_board")
+                prompt = self.text(frame)
+                try:
+                    any_walker_hatch_prompt(prompt, self.mode)
+                    matched_hatch = True
+                    break
+                except Blocked:
+                    hud_extra = self.white_hud_text(frame)
+                    if hud_extra:
+                        combined = f"{prompt} {hud_extra}".strip()
+                        try:
+                            any_walker_hatch_prompt(combined, self.mode)
+                            prompt = combined
+                            matched_hatch = True
+                            break
+                        except Blocked:
+                            pass
+            if matched_hatch:
                 break
-            except Blocked:
-                hud_extra = self.white_hud_text(frame)
-                if hud_extra:
-                    combined = f"{prompt} {hud_extra}".strip()
-                    try:
-                        any_walker_hatch_prompt(combined, self.mode)
-                        prompt = combined
-                        matched_hatch = True
-                        break
-                    except Blocked:
-                        pass
         require(frame is not None, "walker hatch not targeted")
         if self.mode == "clones":
             hatch_prompt(prompt)
             walker_ref(self.driver.probe, self.ctrl.config["entity_layout"], vehicle)
         start = self.log(CAMERA)
-        begin, end = self.act(keys=("E",))
+        begin, end = self.act(keys=("E",), seconds=.22)
         hatch = dict(key="E", entity=ref, resource=exo, unitRef=vehicle.get("unitRef"), prompt=prompt,
                      png=frame.name, startNs=begin, endNs=end)
         self.event("interact", **hatch)
         if self.mode == "clones":
+            deadline_c = time.monotonic() + 3.8
+            while time.monotonic() < deadline_c and not rows(
+                    fresh_text(start, self.log(CAMERA)), "ECP_CAMERA AT-TE convergence"):
+                time.sleep(.25)
+            if not rows(fresh_text(start, self.log(CAMERA)), "ECP_CAMERA AT-TE convergence"):
+                saved_prompt = prompt
+                for retry_ang in (0.0, math.pi, math.pi / 2.0, -math.pi / 2.0, 3 * math.pi / 4.0, -3 * math.pi / 4.0):
+                    self.wait_alive()
+                    found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
+                    rx = found["position"][0] + 2.2 * math.cos(base_ang + retry_ang)
+                    ry = found["position"][1] + 2.2 * math.sin(base_ang + retry_ang)
+                    for _ in range(5):
+                        cur_st = self.view()
+                        if not cur_st or math.hypot(cur_st["position"][0] - rx, cur_st["position"][1] - ry) < 0.75:
+                            break
+                        if face_waypoint(self.ctrl, self.input, rx, ry):
+                            self.act(keys=("W",), seconds=.34)
+                    found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
+                    face_waypoint(self.ctrl, self.input, found["position"][0], found["position"][1])
+                    self.act(keys=("W",), seconds=.26)
+                    retry_frame = self.capture("before_board")
+                    cand_prompt = (self.text(retry_frame) + " " + self.white_hud_text(retry_frame)).strip()
+                    try:
+                        hatch_prompt(cand_prompt)
+                        use_prompt = cand_prompt
+                    except Blocked:
+                        continue
+                    walker_ref(self.driver.probe, self.ctrl.config["entity_layout"], vehicle)
+                    start = self.log(CAMERA)
+                    begin, end = self.act(keys=("E",), seconds=.26)
+                    frame, prompt = retry_frame, use_prompt or saved_prompt
+                    hatch = dict(key="E", entity=ref, resource=exo, unitRef=vehicle.get("unitRef"), prompt=prompt,
+                                 png=frame.name, startNs=begin, endNs=end)
+                    self.event("interact", **hatch)
+                    time.sleep(1.5)
+                    if rows(fresh_text(start, self.log(CAMERA)), "ECP_CAMERA AT-TE convergence"):
+                        break
             samples = wait_for(self.check, lambda: rows(fresh_text(start, self.log(CAMERA)), "ECP_CAMERA AT-TE convergence"),
                                14, "mounted camera profile")
             require(convergence(samples[-1], vehicle)[0] > begin, "convergence predates hatch interaction")
@@ -3802,6 +3911,7 @@ class Game:
                 time.sleep(.25)
             if marker not in fresh_text(start, self.log(CAMERA)):
                 for retry_ang in (math.pi, math.pi / 2.0, -math.pi / 2.0, 0.0, 3 * math.pi / 4.0, -3 * math.pi / 4.0):
+                    self.wait_alive()
                     found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
                     rx = found["position"][0] + 2.35 * math.cos(base_ang + retry_ang)
                     ry = found["position"][1] + 2.35 * math.sin(base_ang + retry_ang)
@@ -3914,6 +4024,7 @@ class Game:
             return True
         if time.monotonic() - getattr(self, "empire_first_scout_t", 0.0) < 508.0:
             return False
+        self.wait_alive()
         for _ in range(6):
             if self.approach(self.empire_first_scout, 24.0):
                 break
@@ -3928,6 +4039,7 @@ class Game:
                 self.act(keys=("S", "SHIFT"), seconds=1.6)
             return False
         second = self.deliver("scout", capture_lambda=False)
+        self.wait_alive()
         both = {first_alive["entity"], second["entity"]}
         require(len(both) == 2, "second call reused the first walker")
         active = [r for r in self.nearby() if r["entity"] in both and r["resource"] in EXOS]
@@ -3941,6 +4053,7 @@ class Game:
         self.burst(2, "dual")
         wait_for(self.check, lambda: any(int(r["walkers"]) >= 2 for r in
                  rows(fresh_text(before, self.log(WRITER)), "ATST_WRITER health")), 40, "dual AT-ST registry")
+        self.wait_alive()
         target = next((r for r in self.nearby() if r["entity"] == first_alive["entity"]), first_alive)
         require(self.aim(target["position"]), "missing AT-ST wreck target")
         self.throw("orbital")
@@ -3962,6 +4075,7 @@ class Game:
 
     def shuttle(self):
         """Attack only verified Heavy SEAF aircraft. Never target evacuation or cargo craft."""
+        self.wait_alive()
         previous = self.log(SEAF)
         self.throw("seaf")
         deadline = time.monotonic()+62
@@ -4124,6 +4238,11 @@ class Game:
             state = self.view()
             if not state:
                 time.sleep(.35)
+                continue
+            if getattr(self, "ui", None) and state["avatar"] != getattr(self, "_last_alive_avatar", state["avatar"]):
+                self._last_alive_avatar = state["avatar"]
+                self.event("respawned", avatar=state["avatar"], position=state.get("position"))
+                self.act(keys=("W", "SHIFT"), seconds=1.0)
                 continue
             if time.monotonic()-last_sample > 15:
                 self.private()

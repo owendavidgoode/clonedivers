@@ -2093,6 +2093,7 @@ class SessionSafety(unittest.TestCase):
             self.assertEqual(qa.doubled_loadout(log_text, slots_9), slots_9)
         game = CombatTests.game()
         game.mode, game.ui = "empire", Mock()
+        game.view = Mock(return_value={"avatar": 1, "position": [0., 0., 0.]})
         game.report["slots"] = [27, 63, 18, 65, 3, 118, 4, 83]
         s1 = dict(entity=41, resource=PATRIOT, position=[0., 3., 1.])
         s2 = dict(entity=59, resource=PATRIOT, position=[0., 7., 1.])
@@ -2118,6 +2119,59 @@ class SessionSafety(unittest.TestCase):
         qa.any_walker_hatch_prompt("[E] AT-ST", "empire")
         with self.assertRaises(qa.Blocked):
             qa.any_walker_hatch_prompt("[E] AT-ST", "clones")
+
+    def test_wilderness_mission_filter_and_respawn_safe_nearby(self):
+        game = CombatTests.game()
+        game.ctrl = Mock()
+        game.ctrl.call.side_effect = RuntimeError("run error: local player is not alive")
+        with self.assertRaises(RuntimeError):
+            game.nearby()
+        game.ui = Mock()
+        self.assertEqual(game.nearby(), [])
+        game.ctrl.call.side_effect = RuntimeError("unrelated mailbox breakdown")
+        with self.assertRaises(RuntimeError):
+            game.nearby()
+        views = iter([None, None, {"avatar": 77, "position": [1., 2., 0.]}])
+        game.view = Mock(side_effect=lambda: next(views))
+        game.act = Mock()
+        game._last_alive_avatar = 42
+        with patch.object(qa.time, "sleep"):
+            st = game.wait_alive(timeout=5)
+        self.assertEqual(st["avatar"], 77)
+        self.assertEqual(game._last_alive_avatar, 77)
+        game.act.assert_called_once_with(keys=("W", "SHIFT"), seconds=1.1)
+
+        # Megacity mission types (35-40 / tag [3]) and stealth commando types (41-45) are skipped in favor of tag [1].
+        game2 = CombatTests.game()
+        game2.ui = Mock()
+        game2.opts = SimpleNamespace(planet=114, mission_pick=0)
+        game2.driver = Mock()
+        game2.driver.probe.board.return_value = {"active_op": False}
+        game2.driver.probe.operations.return_value = [1]
+        game2.driver.probe.mission_record = Mock()
+        game2.driver.probe.mission_tags = Mock(return_value=[1])
+        game2.driver.probe.base = 0x1000
+        game2.driver.probe.offsets = SimpleNamespace(tables={"mission_definitions": (0x200, 16)})
+        records = {
+            38: struct.pack("<4I", 0x86D0F227, 0, 0, 0),  # Megacity Destroy Command Bunkers (must skip)
+            44: struct.pack("<4I", 0x86D0F227, 0, 0, 0),  # Stealth Commando (must skip)
+            12: struct.pack("<4I", 0x26640928, 0, 0, 0),  # Wilderness Launch ICBM (must choose)
+        }
+        game2.driver.probe.read.side_effect = lambda addr, size: records[(addr - 0x1200) // 16]
+        fixtures = [
+            {"type": 38, "mission_type": 38, "region_tags": [3], "slot": 0},
+            {"type": 44, "mission_type": 44, "region_tags": [1], "slot": 1},
+            {"type": 12, "mission_type": 12, "region_tags": [1], "slot": 2},
+        ]
+        fake_mission = SimpleNamespace(
+            open_missions=lambda *a: [(0, f) for f in fixtures],
+            mission_fixture=lambda op, rec, tags: rec,
+        )
+        with patch.dict(qa.sys.modules, {"hd2h": SimpleNamespace(mission=fake_mission), "hd2h.mission": fake_mission}):
+            game2.select_standard_d12_mission()
+        game2.driver.select.assert_called_once_with(
+            12, planet=114, faction="automaton", fixture=fixtures[2]
+        )
 
 
 if __name__ == "__main__":
