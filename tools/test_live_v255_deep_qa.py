@@ -1549,7 +1549,7 @@ class CombatTests(unittest.TestCase):
         directory = self.enterContext(scratch()) / "clones-d12"
         (directory/"frames").mkdir(parents=True)
         (directory/"logs").mkdir()
-        game = self.game()
+        game = CombatTests.game()
         del game.event  # Exercise Game.event, Game.act, Game.board and Game.capture together.
         game.dir, game.events, game.lock = directory, directory/"events.jsonl", threading.Lock()
         game.pid, game.mode, game.index, game.tracking = 123, "clones", 0, None
@@ -1699,7 +1699,7 @@ class CombatTests(unittest.TestCase):
         self.assertFalse(list(qa.identified_targets([dict(enemy, entity=0xffffffff)], lambda: [close])))
 
     def test_simulated_combat_credits_only_active_controls(self):
-        game = self.game()
+        game = CombatTests.game()
         clock, seen = [1000.], []
         enemy = dict(entity=11, distance=12., position=[12., 0, 0], health=dict(life=1, current=1100, maximum=1400))
         avatar = dict(avatar=12, health=dict(current=40, maximum=100))
@@ -1739,7 +1739,7 @@ class CombatTests(unittest.TestCase):
         self.assertTrue(all(r["endNs"]-r["startNs"] <= 1_250_000_000 for r in game.report["combat"]))
 
     def test_trigger_holds_bound_original_frames(self):
-        game = self.game()
+        game = CombatTests.game()
         send = game.input._send
 
         def press(flags):
@@ -1775,7 +1775,7 @@ class CombatTests(unittest.TestCase):
             final = post + after
             for fault in ("prompt", "unitRef", "boarding", "before fire", None):
                 with self.subTest(resource=resource, fault=fault):
-                    game = self.game()
+                    game = CombatTests.game()
                     game.mode = "clones"
                     game.report["mounts"] = []
                     game.driver = Mock()
@@ -1813,7 +1813,7 @@ class CombatTests(unittest.TestCase):
                     self.assertEqual(game.report["mounts"][0]["shots"], 2)
 
     def test_trigger_drops_frame_spanning_release(self):
-        game = self.game()
+        game = CombatTests.game()
         send = game.input._send
 
         def perform(mouse, seconds):
@@ -1830,7 +1830,7 @@ class CombatTests(unittest.TestCase):
 
     def test_aimed_trigger_uses_guarded_rmb_and_restores_observer_on_abort(self):
         for abort, right in ((False, True), (True, True), (False, False)):
-            game = self.game()
+            game = CombatTests.game()
             original = game.input._send
             buttons = []
             def send(flags):
@@ -1868,7 +1868,7 @@ class CombatTests(unittest.TestCase):
             game.input.perform.assert_not_called()
 
     def test_dual_registry_before_orbital(self):
-        game = self.game()
+        game = CombatTests.game()
         game.mode = "empire"
         scout = dict(entity=77, resource=PATRIOT, position=[0, 3, 1])
         assault = dict(entity=87, resource=EMANCIPATOR, position=[0, 7, 1])
@@ -2078,6 +2078,40 @@ class SessionSafety(unittest.TestCase):
                     qa.owned(manifest, old, clock)
             with self.assertRaises(qa.Blocked):
                 qa.owned(dict(manifest, hellforge_run=qa.HF / run), set(), 12)
+
+    def test_single_exo_9slot_cooldown_dual_and_exo45_subrun_merge(self):
+        for walker_id in (27, 10):
+            slots_9 = [walker_id, 63, 18, 65, 3, 150, 118, 4, 83]
+            slots_8 = [s for s in slots_9 if s <= 149]
+            self.assertEqual(qa.briefing_slots(slots_8), slots_8)
+            self.assertEqual(qa.briefing_slots(slots_9), slots_9)
+            log_text = (
+                "Drop Prep 5+4 peer=1\nmission build before=9 native=14 after=14 live_diff=12 first=5 "
+                f"types=[124,145,33,123,128,{','.join(map(str, slots_9))}]\n"
+            )
+            self.assertEqual(qa.doubled_loadout(log_text, slots_8), slots_9)
+            self.assertEqual(qa.doubled_loadout(log_text, slots_9), slots_9)
+        game = CombatTests.game()
+        game.mode, game.ui = "empire", Mock()
+        game.report["slots"] = [27, 63, 18, 65, 3, 118, 4, 83]
+        s1 = dict(entity=41, resource=PATRIOT, position=[0., 3., 1.])
+        s2 = dict(entity=59, resource=PATRIOT, position=[0., 7., 1.])
+        game.empire_first_scout, game.empire_first_scout_t, game.empire_dual_pending = s1, 100., True
+        game.approach, game.aim, game.act, game.burst, game.throw = (
+            Mock(return_value=True), Mock(return_value=True), Mock(), Mock(), Mock())
+        game.nearby = Mock(return_value=[s1, s2])
+        game.deliver = Mock(return_value=s2)
+        game.during = contextmanager(lambda *a, **kw: iter([None]))
+        w_before = "ATST_WRITER health walkers=1 wrecks=0\n"
+        w_after = w_before + "ATST_WRITER health walkers=2 wrecks=1\n"
+        game.log = Mock(side_effect=[w_before, w_after, w_after])
+        with patch.object(qa.time, "monotonic", return_value=300.):
+            self.assertFalse(game.empire_finish_dual())
+            self.assertTrue(game.empire_dual_pending)
+        with patch.object(qa.time, "monotonic", return_value=520.), patch.object(qa.time, "sleep"):
+            self.assertTrue(game.empire_finish_dual())
+            self.assertFalse(game.empire_dual_pending)
+            self.assertEqual(game.report["dual"], [41, 59])
 
 
 if __name__ == "__main__":

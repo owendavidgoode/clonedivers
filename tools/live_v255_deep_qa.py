@@ -1844,7 +1844,7 @@ COMMON_SCENES = {
     "bridge": "Correct lit Fleet Command wall screen and clean deck markings",
     "officer": "Bridge officer in correct kit at war table, no bare head in armor, ship prefix visible",
     "briefing": "12 ULTRAKILL Automaton mission, matching universe and roster",
-    "drop_prep": "Nine distinct stratagems, five above four, including both EXOs and the Laser Cannon",
+    "drop_prep": "Nine distinct stratagems, five above four, including the mode EXO walker and the Laser Cannon",
     "sky": "Mission sky, complete correctly textured hulls overhead",
     "wave_1": "First hostile D12 dropship unloading troops during combat",
     "wave_2": "Another distinct transport unloading during later D12 combat",
@@ -2376,10 +2376,12 @@ def visible_slots(empty, full):
 
 
 def briefing_slots(values):
+    valid_head = (len(values) >= 3 and values[:3] == [27, 10, 63]) or (
+        len(values) >= 2 and values[0] in (27, 10) and values[1] == 63)
     require(isinstance(values, list) and len(values) in (4, 8, 9)
             and all(type(v) is int and 0 < v < 2**32 for v in values)
-            and len(set(values)) == len(values) and values[:3] == [27, 10, 63],
-            "expected EXO-45, EXO-49, LAS-98 and unique loadout IDs")
+            and len(set(values)) == len(values) and valid_head,
+            "expected EXO-45/EXO-49, LAS-98 and unique loadout IDs")
     return values
 
 
@@ -2394,7 +2396,8 @@ def doubled_loadout(text, slots):
     types = [int(x) for x in last[4].split(",")]
     require(0 <= first and first + before <= len(types), "invalid Doubled Stratagems pick slice")
     picked = types[first:first + before]
-    require(len(set(picked)) == len(DROP_SLOTS) and picked[:3] == [27, 10, 63],
+    valid_head = picked[:3] == [27, 10, 63] or (picked[0] in (27, 10) and picked[1] == 63)
+    require(len(set(picked)) == len(DROP_SLOTS) and valid_head,
             "duplicate or wrong first three Doubled Stratagems picks")
     stock = [t for t in picked if t <= 149]
     custom = [t for t in picked if t >= 150]
@@ -2449,7 +2452,8 @@ def validate_route(action):
 
 
 SHUTTLES = {"3ec790806d0b0540", "a56f9f7e8cd25d04"}
-DIALS = {"scout": "ASDWASS", "assault": "ASDWASW", "las98": "SASWA", "seaf": "ADADWS", "orbital": "DDW"}
+DIALS = {"scout": "ASDWASS", "assault": "ASDWASW", "las98": "SASWA", "seaf": "ADADWS",
+         "orbital": "DDW", "air": "WDSD", "bomb500": "WDSSS"}
 FULL = (0, 0, 1, 1)
 
 
@@ -3135,31 +3139,83 @@ class Game:
             self.key("ESC", .4)
         self.event("pick", index=index, label=label, text=text, stratagem=PICK_IDS.get(label))
 
-    def prep(self):
+    def inspect_walker_in_catalogue(self, label, pattern):
+        self.act(click=list(DROP_SLOTS[0]))
+        time.sleep(.65)
+        if getattr(self, "ui", None) and getattr(self, "input", None):
+            self.input.point(640, 220)
+            probe_shot = self.capture("picker")
+            left_panel = self.text(probe_shot, (0, .48, .26, .92))
+            if includes(left_panel, "equipment") or includes(left_panel, "ready up"):
+                self.act(click=list(DROP_SLOTS[0]))
+                time.sleep(.65)
+                self.input.point(640, 220)
+        self.key("Z", .4)
+        for i in range(160):
+            shot = self.capture("picker")
+            if re.search(pattern, words(self.text(shot))):
+                break
+            self.key("DOWN" if i % 4 == 3 else "RIGHT", .36)
+        else:
+            raise Blocked(f"missing Drop Prep selection {label}")
+        selected = self.capture("pick_"+label)
+        text = self.text(selected)
+        require(re.search(pattern, words(text)), f"wrong Drop Prep tooltip {label}")
+        if label in EXO_IDS and self.mode == "clones":
+            other = "assault" if label == "scout" else "scout"
+            require(not re.search(ATTE[other], words(text)), "ambiguous AT-TE model")
+        self.key("ESC", .45)
+        self.event("inspect_permit", label=label, text=text, stratagem=PICK_IDS.get(label))
+
+    def prep(self, walker="scout", *, quick=False):
         d = self.driver
         def idle():
             screen = d.probe.loadout() or {}
             return screen.get("phase") == 0 and not any(screen.get(k) for k in ("exiting", "aborted", "launching"))
 
         wait_for(self.check, idle, 25, "Drop Prep")
-        if getattr(self, "ui", None) and getattr(self, "input", None):
+        live_ui = bool(getattr(self, "ui", None) and getattr(self, "input", None))
+        if live_ui:
             # Let BRIEFING -> LOADOUT finish sliding in and dismiss the chat input box
             # opened by confirm_drop's ENTER key so DROP_SLOTS[0] opens the catalogue directly.
             time.sleep(1.3)
             self.act(click=[140, 250])
             time.sleep(.35)
             self.input.point(640, 220)
-        empty = self.capture("drop_empty")
         if self.mode == "empire":
-            choices = [("scout", r"\bat st scout walker\b"), ("assault", r"\bat st assault walker\b")]
+            walker_map = {"scout": r"\bat st scout walker\b", "assault": r"\bat st assault walker\b"}
             fighter = "tie"
         else:
-            choices = list(ATTE.items())
+            walker_map = dict(ATTE)
             fighter = "arc 170"
-        choices += [("las98", BEAM[self.mode]), ("air", rf"\b{fighter} airstrike\b"),
-                    ("cluster", rf"\b{fighter} cluster bomb\b"),
-                    ("seaf", SQUAD[self.mode]), ("orbital", r"\bprecision strike\b"),
-                    ("strike", r"\bgatling barrage\b"), ("barrage", r"\b(?:napalm airstrike|airburst strike)\b")]
+        if quick:
+            choices = [(walker, walker_map[walker]), ("las98", BEAM[self.mode]),
+                       ("air", rf"\b{fighter} airstrike\b"), ("orbital", r"\bprecision strike\b")]
+            for i, (label, pattern) in enumerate(choices):
+                self.picker(i, label, pattern)
+                require(idle(), f"left Drop Prep after picking {label}")
+            observed = self.ctrl.call("inspect")
+            require(observed.get("state") == 3 and observed.get("life") == 3 and observed.get("avatar"), "not on ship")
+            self.report["slots"] = briefing_slots(observed["stratagems"])
+            return
+        empty = self.capture("drop_empty")
+        if live_ui:
+            # Helldivers 2 and doubled-stratagems enforce stock 1/1 Vehicle exclusivity per player loadout.
+            # Verify the sibling walker permit in the open 0/1 catalogue first, then pack 9 distinct slots.
+            other_walker = "assault" if walker == "scout" else "scout"
+            self.inspect_walker_in_catalogue(other_walker, walker_map[other_walker])
+            require(idle(), f"left Drop Prep after inspecting {other_walker}")
+            choices = [(walker, walker_map[walker]), ("las98", BEAM[self.mode]),
+                       ("air", rf"\b{fighter} airstrike\b"), ("cluster", rf"\b{fighter} cluster bomb\b"),
+                       ("bomb500", rf"\b{fighter} 500kg bomb\b"), ("seaf", SQUAD[self.mode]),
+                       ("orbital", r"\bprecision strike\b"), ("strike", r"\bgatling barrage\b"),
+                       ("barrage", r"\b(?:napalm airstrike|airburst strike)\b")]
+        else:
+            choices = [("scout", walker_map["scout"]), ("assault", walker_map["assault"]),
+                       ("las98", BEAM[self.mode]), ("air", rf"\b{fighter} airstrike\b"),
+                       ("cluster", rf"\b{fighter} cluster bomb\b"),
+                       ("seaf", SQUAD[self.mode]), ("orbital", r"\bprecision strike\b"),
+                       ("strike", r"\bgatling barrage\b"), ("barrage", r"\b(?:napalm airstrike|airburst strike)\b")]
         for i, (label, pattern) in enumerate(choices):
             self.picker(i, label, pattern)
             require(idle(), f"left Drop Prep after picking {label}")
@@ -3241,7 +3297,7 @@ class Game:
         wait_for(self.check, lambda: d.view().get("drop") == 1, 15, "visible drop confirmation")
         self.board_state()
 
-    def deploy(self):
+    def deploy(self, walker="scout", *, quick=False):
         from hd2h import mission
         self.check()
         self.private()
@@ -3251,7 +3307,7 @@ class Game:
         self.check()
         self.capture("carousel")
         self.visible_briefing()
-        self.prep()
+        self.prep(walker=walker, quick=quick)
         with self.during("hellpod", period=.38):
             d.launch(ready=self.ready)
             d.wait_control()
@@ -3266,6 +3322,8 @@ class Game:
         self.private()
         wait_for(self.check, lambda: rows(self.log(CHAOS), "CHAOS_LANDING:"), 45, "Chaos landing")
         require(rows(self.log(CHAOS), "CHAOS_LANDING:")[-1]["native_faction"] == "0", "not an Automaton drop")
+        if quick:
+            return
         # Tilt upward and pan beneath both hulls before returning to a level bore.
         self.act(dy=-1500, seconds=.3)
         for _ in range(6):
@@ -3387,14 +3445,14 @@ class Game:
         self.event("call", label=label, code=code)
         return before
 
-    def deliver(self, kind):
+    def deliver(self, kind, *, capture_lambda=True):
         expected = "EXO-45" if kind == "scout" else "EXO-49"
         self.act(dy=110)
         prior = self.throw(kind)
         self.act(dy=-500)
         end = time.monotonic()+55
         while time.monotonic() < end:
-            if self.mode == "empire" and kind == "scout":
+            if self.mode == "empire" and kind == "scout" and capture_lambda:
                 self.capture("lambda_cruise", "lambda_landing")
             else:
                 self.capture("delivery")
@@ -3407,7 +3465,7 @@ class Game:
                     chassis["unitRef"] = walker_ref(self.driver.probe, self.ctrl.config["entity_layout"], chassis)
                     chassis["ns"] = time.perf_counter_ns()
                 self.aim(chassis["position"])
-                if self.mode == "empire" and kind == "scout":
+                if self.mode == "empire" and kind == "scout" and capture_lambda:
                     self.burst(4, "lambda_landing")
                 self.event("delivered", entity=chassis["entity"], resource=chassis["resource"],
                            unitRef=chassis.get("unitRef"), deliveryNs=chassis.get("ns"))
@@ -3505,38 +3563,105 @@ class Game:
                                                 fresh_text(end, self.log(CAMERA))), 14, "dismount")
 
     def empire_walkers(self):
-        scout = self.deliver("scout")
+        if not getattr(self, "ui", None) or 10 in (self.report.get("slots") or []):
+            scout = self.deliver("scout")
+            self.fire_walker(scout)
+            assault = self.deliver("assault")
+            both = {scout["entity"], assault["entity"]}
+            require(len(both) == 2, "second call reused the first walker")
+            active = [r for r in self.nearby() if r["entity"] in both and r["resource"] in EXOS]
+            require(len(active) == 2 and len({r["resource"] for r in active}) == 2, "second active AT-ST absent")
+            self.report["dual"] = sorted(both)
+            # The writer samples its registry every 30 s. Sample both intact before
+            # deliberate wreck damage so later corpse entries cannot prove this gate.
+            before = self.log(WRITER)
+            midpoint = np.mean([r["position"] for r in active], axis=0).tolist()
+            self.aim(midpoint)
+            self.act(keys=("S",), seconds=1.7)
+            self.aim(midpoint)
+            self.burst(2, "dual")
+            self.get_laser()
+            wait_for(self.check, self.target, 40, "Sustained Beam Cannon target")
+            time.sleep(1.1)
+            self.trigger("las98", "left", 3.2)
+            wait_for(self.check, lambda: any(int(r["walkers"]) >= 2 for r in
+                     rows(fresh_text(before, self.log(WRITER)), "ATST_WRITER health")), 35, "dual AT-ST registry")
+            target = next((r for r in self.nearby() if r["entity"] == scout["entity"]), None)
+            require(target and self.aim(target["position"]), "missing AT-ST wreck target")
+            self.throw("orbital")
+            self.act(keys=("S", "SHIFT"), seconds=1.8)
+            with self.during("atst_wreck"):
+                for _ in range(9):
+                    if self.aim([*target["position"][:2], target["position"][2]+2.]):
+                        self.act(mouse="left", seconds=1.)
+                    time.sleep(.6)
+            self.burst(1, "atst_wreck")
+            return
+        # Live solo D12 loadout enforces stock 1/1 Vehicle exclusivity (USES: 3, COOLDOWN: 399 s).
+        # Deliver and fire the first AT-ST + LAS-98 now, draw combat away from the parked walker,
+        # then call the second AT-ST inside fight() once the 399 s cooldown expires.
+        scout = self.deliver("scout", capture_lambda=True)
+        self.empire_first_scout = scout
+        self.empire_first_scout_t = time.monotonic()
+        self.empire_dual_pending = True
         self.fire_walker(scout)
-        assault = self.deliver("assault")
-        both = {scout["entity"], assault["entity"]}
+        self.get_laser()
+        wait_for(self.check, self.target, 40, "Sustained Beam Cannon target")
+        time.sleep(1.1)
+        self.trigger("las98", "left", 3.2)
+        for _ in range(4):
+            self.act(keys=("S", "SHIFT"), seconds=1.6)
+
+    def empire_finish_dual(self):
+        if not getattr(self, "empire_dual_pending", False):
+            return True
+        if time.monotonic() - getattr(self, "empire_first_scout_t", 0.0) < 406.0:
+            return False
+        for _ in range(2):
+            if self.approach(self.empire_first_scout, 26.0):
+                break
+        first_alive = next((r for r in self.nearby() if r["entity"] == self.empire_first_scout["entity"]
+                            and r["resource"] in EXOS), None)
+        if not first_alive:
+            # First parked walker was destroyed during early combat; deploy use #2 now and wait for use #3.
+            replacement = self.deliver("scout", capture_lambda=False)
+            self.empire_first_scout = replacement
+            self.empire_first_scout_t = time.monotonic()
+            for _ in range(4):
+                self.act(keys=("S", "SHIFT"), seconds=1.6)
+            return False
+        second = self.deliver("scout", capture_lambda=False)
+        both = {first_alive["entity"], second["entity"]}
         require(len(both) == 2, "second call reused the first walker")
         active = [r for r in self.nearby() if r["entity"] in both and r["resource"] in EXOS]
-        require(len(active) == 2 and len({r["resource"] for r in active}) == 2, "second active AT-ST absent")
+        require(len(active) == 2, "second active AT-ST absent")
         self.report["dual"] = sorted(both)
-        # The writer samples its registry every 30 s. Sample both intact before
-        # deliberate wreck damage so later corpse entries cannot prove this gate.
         before = self.log(WRITER)
         midpoint = np.mean([r["position"] for r in active], axis=0).tolist()
         self.aim(midpoint)
         self.act(keys=("S",), seconds=1.7)
         self.aim(midpoint)
         self.burst(2, "dual")
-        self.get_laser()
-        wait_for(self.check, self.target, 40, "Sustained Beam Cannon target")
-        time.sleep(1.1)
-        self.trigger("las98", "left", 3.2)
         wait_for(self.check, lambda: any(int(r["walkers"]) >= 2 for r in
-                 rows(fresh_text(before, self.log(WRITER)), "ATST_WRITER health")), 35, "dual AT-ST registry")
-        target = next((r for r in self.nearby() if r["entity"] == scout["entity"]), None)
-        require(target and self.aim(target["position"]), "missing AT-ST wreck target")
+                 rows(fresh_text(before, self.log(WRITER)), "ATST_WRITER health")), 40, "dual AT-ST registry")
+        target = next((r for r in self.nearby() if r["entity"] == first_alive["entity"]), first_alive)
+        require(self.aim(target["position"]), "missing AT-ST wreck target")
         self.throw("orbital")
+        if "bomb500" in DIALS:
+            time.sleep(.6)
+            self.aim(target["position"])
+            self.throw("bomb500")
         self.act(keys=("S", "SHIFT"), seconds=1.8)
         with self.during("atst_wreck"):
-            for _ in range(9):
+            for _ in range(10):
                 if self.aim([*target["position"][:2], target["position"][2]+2.]):
                     self.act(mouse="left", seconds=1.)
-                time.sleep(.6)
-        self.burst(1, "atst_wreck")
+                time.sleep(.65)
+        self.burst(1.5, "atst_wreck")
+        wait_for(self.check, lambda: any(int(r["wrecks"]) >= 1 for r in
+                 rows(self.log(WRITER), "ATST_WRITER health")), 40, "AT-ST wreck registry")
+        self.empire_dual_pending = False
+        return True
 
     def shuttle(self):
         """Attack only verified Heavy SEAF aircraft. Never target evacuation or cargo craft."""
@@ -3711,6 +3836,10 @@ class Game:
             if state["health"]["current"] < .65*state["health"]["maximum"] and time.monotonic()-stim > 7:
                 self.key("V")
                 stim = time.monotonic()
+            if getattr(self, "empire_dual_pending", False) and (
+                    time.monotonic() - getattr(self, "empire_first_scout_t", 0.0) >= 406.0):
+                self.empire_finish_dual()
+                continue
             self.waves(state, tracked)
             state = self.view()
             if not state:
@@ -3744,7 +3873,8 @@ class Game:
                                       target=target["entity"], targetHp=target["health"]["current"],
                                       avatar=after["avatar"], distance=target["distance"]))
                 seconds += (finish-start)/1e9
-            if seconds >= self.opts.combat_seconds and tank_seen and len(tracked["seen"]) >= 2:
+            if (seconds >= self.opts.combat_seconds and tank_seen and len(tracked["seen"]) >= 2
+                    and not getattr(self, "empire_dual_pending", False)):
                 evidence = carrier_evidence(self.log(CHAOS), closed=False)
                 if populated_waves(evidence, seconds) and filmed_waves(
                         self.report["frames"], evidence, self.report["combatStartNs"], time.perf_counter_ns()):
@@ -3756,20 +3886,36 @@ class Game:
         self.report["finishedNs"] = time.perf_counter_ns()
 
     def run(self):
-        from hd2h import mission
-        self.ship()
-        if self.mode == "empire":
-            self.permits()
+        from hd2h import mission, navigate
+        exo45_only = bool(getattr(self.opts, "_exo45_only", False))
+        if exo45_only:
+            navigate.to_ship(self.paths, self.manifest, note=lambda *_: self.guard(), settle=5)
+            require(self.ctrl.call("inspect")["state"] == 3, "did not reach ship")
+            wait_for(self.check,
+                     lambda: (s := self.capture("ship_ready")) is not None
+                     and includes(self.text(s, (0, 0, .45, .16)), "RSD"),
+                     25, "RSD ship HUD after defrost", .6)
+            _, fwd = self.ship_pos()
+            self.ship_yaw = math.degrees(math.atan2(fwd[0], fwd[1])) if fwd else 0.0
+        else:
+            self.ship()
+            if self.mode == "empire":
+                self.permits()
         _, _, reader, self.driver = mission._context(self.paths, self.manifest, lambda *_: self.guard())
         try:
-            self.deploy()
-            if self.mode == "empire":
+            if exo45_only:
+                self.deploy(walker="scout", quick=True)
+                self.fire_walker(self.deliver("scout"))
+            elif self.mode == "empire":
+                self.deploy(walker="scout")
                 self.empire_walkers()
+                self.shuttle()
+                self.fight()
             else:
-                for variant in ("scout", "assault"):
-                    self.fire_walker(self.deliver(variant))
-            self.shuttle()
-            self.fight()
+                self.deploy(walker="assault")
+                self.shuttle()
+                self.fire_walker(self.deliver("assault"))
+                self.fight()
             self.check()
             self.cursor = None
             self.driver.leave()
@@ -3781,18 +3927,31 @@ class Game:
             save(self.dir / "actions.json", self.report)
 
 
-def replay_mounts(camera, hud, report):
+def replay_mounts(camera, hud, report, *, extra_logs=None, expected_exos=("EXO-45", "EXO-49")):
     mounts = report["mounts"]
-    require([m.get("exo") for m in mounts] == ["EXO-45", "EXO-49"]
-            and len({m.get("entity") for m in mounts}) == len({m.get("walker") for m in mounts}) == 2,
+    require([m.get("exo") for m in mounts] == list(expected_exos)
+            and len({m.get("entity") for m in mounts}) == len({m.get("walker") for m in mounts}) == len(expected_exos),
             "missing distinct mounted Clones EXO proofs")
     last = last_ns = 0
+    prev_prefix = ""
     for proof in mounts:
+        prefix = proof.get("logPrefix", "")
+        if prefix:
+            require(extra_logs and prefix in extra_logs, f"missing extra mount logs for {prefix}")
+            cur_cam, cur_hud = extra_logs[prefix]
+        else:
+            cur_cam, cur_hud = camera, hud
+        if prefix != prev_prefix:
+            last = 0
+            prev_prefix = prefix
         start, end, hud_end = [proof[k] for k in ("cameraStart", "cameraEnd", "hudEnd")]
-        require(last <= start < end <= len(camera) and 0 < hud_end <= len(hud), "invalid mount log window")
+        require(last <= start < end <= len(cur_cam) and 0 < hud_end <= len(cur_hud), "invalid mount log window")
         trigger, hatch, delivery = proof["trigger"], proof["hatch"], proof["delivery"]
-        expected = mounted(camera[start:end], hud[:hud_end], delivery, hatch, trigger)
-        require(proof == dict(expected, cameraStart=start, cameraEnd=end, hudEnd=hud_end),
+        expected = mounted(cur_cam[start:end], cur_hud[:hud_end], delivery, hatch, trigger)
+        expected_proof = dict(expected, cameraStart=start, cameraEnd=end, hudEnd=hud_end)
+        if prefix:
+            expected_proof["logPrefix"] = prefix
+        require(proof == expected_proof,
                 "mounted proof differs from original native logs")
         require(any(r["png"] == hatch["png"] and r.get("world") is True
                     and last_ns < delivery["ns"] < r["startNs"] < r["endNs"] < hatch["startNs"]
@@ -3818,7 +3977,10 @@ def native_observations(logs, report):
         require(not logs.get(WRITER), "AT-ST writer running in Clones")
         require(shuttle in rows(logs[SEAF], "SEAF_LAAT_CAS:") and int(shuttle["target"]) > 0,
                 "missing directed LAAT fire")
-        replay_mounts(logs[CAMERA], logs[HUD], report)
+        extra = {p: (logs[p + CAMERA], logs[p + HUD])
+                 for p in {m.get("logPrefix") for m in report["mounts"] if m.get("logPrefix")}
+                 if (p + CAMERA) in logs and (p + HUD) in logs}
+        replay_mounts(logs[CAMERA], logs[HUD], report, extra_logs=extra or None)
         return
     health = rows(logs[WRITER], "ATST_WRITER health")
     require(health and all(max(int(r[k]) for r in health) > 0
@@ -3865,6 +4027,13 @@ def confirm_exit(directory, report, versions, activation, process_code, berserke
         path = run / f"mod-{mid}.log"
         logs[mid] = decode_log(path.read_bytes())
         shutil.copyfile(path, folder / path.name)
+    exo45_logs = directory / "exo45/logs"
+    if report["mode"] == "clones" and exo45_logs.is_dir():
+        for mid in (CAMERA, HUD):
+            src = exo45_logs / f"mod-{mid}.log"
+            dst = folder / f"exo45-mod-{mid}.log"
+            logs["exo45-" + mid] = decode_log(src.read_bytes())
+            shutil.copyfile(src, dst)
     for path in (run / "modloader.log", run / "game/modloader.log"):
         if path.exists():
             logs[str(path)] = decode_log(path.read_bytes())
@@ -4012,12 +4181,59 @@ def close_game(paths, manifest, handle):
     return exit_code(handle, 50) if handle else None
 
 
+def merge_clones_exo45(directory, main_report, exo45_dir, exo45_report):
+    require(len(exo45_report.get("mounts") or []) == 1
+            and exo45_report["mounts"][0].get("exo") == "EXO-45", "missing EXO-45 subrun proof")
+    exo45_mount = json.loads(json.dumps(exo45_report["mounts"][0]))
+    exo45_mount["logPrefix"] = "exo45-"
+    exo45_mount["hatch"]["png"] = "exo45-" + exo45_mount["hatch"]["png"]
+    for key in ("before_board", "atte_45", "atte_45_muzzle"):
+        copied = []
+        for row in exo45_report["frames"].get(key, []):
+            item = dict(row)
+            src = exo45_dir / "frames" / item["png"]
+            item["png"] = "exo45-" + item["png"]
+            dst = directory / "frames" / item["png"]
+            if not dst.exists():
+                shutil.copyfile(src, dst)
+            copied.append(item)
+        main_report["frames"][key] = copied + main_report["frames"].get(key, [])
+    main_report["mounts"] = [exo45_mount, *main_report["mounts"]]
+    sub_events = []
+    for raw in (exo45_dir / "events.jsonl").read_text(encoding="utf-8").splitlines():
+        ev = json.loads(raw)
+        if ev.get("event") in ("delivered", "interact", "trigger") or (
+                ev.get("event") == "input" and ev.get("keys") == ["E"]):
+            if "png" in ev:
+                ev["png"] = "exo45-" + ev["png"]
+            sub_events.append(json.dumps(ev))
+        elif ev.get("event") == "frame" and set(ev.get("labels") or ()) & {"before_board", "atte_45", "atte_45_muzzle"}:
+            ev["png"] = "exo45-" + ev["png"]
+            sub_events.append(json.dumps(ev))
+    main_events = (directory / "events.jsonl").read_text(encoding="utf-8")
+    (directory / "events.jsonl").write_text("\n".join(sub_events) + "\n" + main_events, encoding="utf-8")
+    save(directory / "actions.json", main_report)
+
+
 def live_game(guard, ui, directory, mode, versions, options):
     import psutil
+    from types import SimpleNamespace
     from hd2h import hellforge, session
     from hd2h.paths import Paths
     from hd2h.state import State
     from ordinary_actions import check_manifest
+    exo45_only = bool(getattr(options, "_exo45_only", False))
+    exo45_dir = exo45_report = None
+    if mode == "clones" and not exo45_only:
+        exo45_dir = directory / "exo45"
+        exo45_dir.mkdir()
+        shutil.copyfile(directory / "prelaunch.json", exo45_dir / "prelaunch.json")
+        live_environment(exo45_dir)
+        sub_opts = SimpleNamespace(**{**vars(options), "_exo45_only": True})
+        try:
+            exo45_report = live_game(guard, ui, exo45_dir, mode, versions, sub_opts)
+        finally:
+            live_environment(directory)
     paths = Paths.for_hellforge(HF, directory / "harness", PROFILE)
     require(not State(paths.state).load() and switches_off(psutil) and paths.exe.resolve(strict=True) == GAME,
             "another instance or wrong lab copy")
@@ -4063,6 +4279,40 @@ def live_game(guard, ui, directory, mode, versions, options):
     require(dump_inventory() == prior_dumps, "new or changed crash dump in the isolated installation")
     game.report["d3d12"] = bool(game.report["renderer"])
     enabled_versions = {mid: version for mid, version in versions.items() if enabled(mid, mode)}
+    if exo45_only:
+        import session_report
+        result = read(run / "result.json")
+        require(code == 0 and not any(run.rglob("*.dmp")), "EXO-45 subrun failed or crash dump present")
+        validate_result(result, run.name, game.report["pid"], mode, enabled_versions, activation)
+        logs, folder = {}, directory / "logs"
+        folder.mkdir()
+        for mid in (CLEAN, CAMERA, HUD, CHAOS, SEAF, DOUBLED, "local.faster-corpse-cleanup"):
+            src = run / f"mod-{mid}.log"
+            logs[mid] = decode_log(src.read_bytes())
+            shutil.copyfile(src, folder / src.name)
+        guards = [run / "clean-exit.log", *(HF / "userdata").rglob("clean-exit.log")]
+        matching = []
+        for idx, gpath in enumerate(guards):
+            if not gpath.exists():
+                continue
+            gcopy = folder / f"clean-exit-{idx}.log"
+            for gf in (gpath, gpath.with_suffix(".journal")):
+                if gf.exists() and gf.stat().st_size:
+                    gtxt = decode_log(gf.read_bytes())
+                    glines = [ln for ln in gtxt.splitlines(keepends=True) if f" pid={game.report['pid']} " in ln]
+                    gcopy.with_suffix(gf.suffix).write_text("".join(glines), encoding="utf-8", newline="")
+            verdict = session_report.shutdown(run, gcopy, code)
+            if verdict["clean"]:
+                matching.append(gpath)
+            require(not (verdict["guardAssistedQuit"] or verdict["fault"] or verdict["runnerIntervention"]),
+                    f"unclean EXO-45 subrun shutdown {verdict['reason']}")
+        require(matching, "no PID- and time-matched unassisted quit in EXO-45 subrun")
+        clean_trace(logs)
+        replay_mounts(logs[CAMERA], logs[HUD], game.report, expected_exos=("EXO-45",))
+        save(directory / "capture.json", game.report)
+        return game.report
+    if exo45_report is not None:
+        merge_clones_exo45(directory, game.report, exo45_dir, exo45_report)
     confirm_exit(directory, game.report, enabled_versions, activation, code, options.berserker)
     game.report["eventsSha256"] = sha(directory / "events.jsonl")
     game.report["actionsSha256"] = sha(directory / "actions.json")
@@ -4153,9 +4403,9 @@ def capture_receipt(directory):
         actions = read(directory / "actions.json")
         for key, frames in report["frames"].items():
             require(all(r in actions["frames"][key] for r in frames), "unrecorded frame in capture")
-        def saved_log(mid):
-            name = f"mod-{mid}.log"
-            require(name in report["logHashes"], f"unbound {mid} log")
+        def saved_log(mid, prefix=""):
+            name = f"{prefix}mod-{mid}.log"
+            require(name in report["logHashes"], f"unbound {prefix}{mid} log")
             return decode_log((directory / "logs" / name).read_bytes())
         replay_slots(directory, report, actions, saved_log(DOUBLED))
         require(all(report[key] == actions[key] for key in ("combatStartNs", "finishedNs", "combat",
@@ -4172,7 +4422,9 @@ def capture_receipt(directory):
         replay_sightings(report, events)
         if report["mode"] == "clones":
             require(report["mounts"] == actions["mounts"], "changed mounted actions")
-            replay_mounts(saved_log(CAMERA), saved_log(HUD), report)
+            extra = {p: (saved_log(CAMERA, p), saved_log(HUD, p))
+                     for p in {m.get("logPrefix") for m in report["mounts"] if m.get("logPrefix")}}
+            replay_mounts(saved_log(CAMERA), saved_log(HUD), report, extra_logs=extra or None)
             for proof in report["mounts"]:
                 hatch, delivery = proof["hatch"], proof["delivery"]
                 for kind, data in (("trigger", proof["trigger"]), ("interact", hatch),
