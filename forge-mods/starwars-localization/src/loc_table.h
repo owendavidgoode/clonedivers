@@ -981,8 +981,8 @@ static inline int SwLocLoadFromDataDir(const char* data_dir, SwLocTable* out, Sw
         return 0;
     }
 
-    /* Topmost US TEXT patch is ForgeCredits. For each US TEXT resource in base_set, find highest non-ForgeCredits
-     * patch beneath it carrying the same name_hash so all 14 US TEXT tables are restored seamlessly!
+    /* For each US TEXT resource covered by Forge Credits, restore the highest
+     * lower pack provider with the same name_hash. Curated IDs apply globally.
      * Allocate +1 slot in case an intermediate ForgeCredits subtitle layer sits beneath a sparse UI-only top patch. */
     SwRawTextView* matched_packs = (SwRawTextView*)calloc((size_t)base_set.count + 1u, sizeof(SwRawTextView));
     SwRawTextView* matched_bases = (SwRawTextView*)calloc((size_t)base_set.count + 1u, sizeof(SwRawTextView));

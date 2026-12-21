@@ -1,4 +1,4 @@
-/* Unit tests for Heavy SEAF Presence 1.2.0-clonedivers.44:
+/* Unit tests for Heavy SEAF Presence 1.2.0-clonedivers.45:
  *   1. 10-argument ActivateStratagemBeacon (0x6ABDB0) ABI contract (verifying s7..s10 == 0 under stack poison)
  *   2. Positive mission-ground landing gate (immune to stale ship spawn, 15s grace, 4->5 reset, demotion reset)
  *   3. 1-unit/tick synchronous squad equip budget & QPC ring-buffer breadcrumbs
@@ -2340,7 +2340,11 @@ static uintptr_t mock_module_base(const char* name, size_t* sz)
     return 0;
 }
 static int mock_code_matches(uintptr_t, const char*) { return 1; }
-static uint32_t mock_add_stratagem(HfMod*, const HfStratagem*) { return 501u; }
+static HfStratagem registered_call;
+static uint32_t mock_add_stratagem(HfMod*, const HfStratagem* call) {
+    registered_call = *call;
+    return 501u;
+}
 static uintptr_t mock_stratagem_row(uint32_t id) { return id == 501u ? (uintptr_t)g_strat_row_custom : 0u; }
 static HfDamagePreListener pre_listener;
 static int mock_subscribe(HfMod*, uint32_t kind, HfListener callback, void*, int32_t) {
@@ -3785,6 +3789,49 @@ static void verify_patch_900(const char* path)
     CHECK(sai && bolt, "patch_900 includes the 47-entry SAI package and private Republic particle");
 }
 
+static void check_call_in_labels(const char* mods_dir)
+{
+    char order[512];
+    snprintf(order, sizeof order, "%s\\hellforge-mods.json", mods_dir);
+    const char* regular = "SEAF Reinforcement";
+    CHECK(registered_call.title && !strcmp(registered_call.title, regular),
+          "startup without a mod order registers the standalone title");
+    const struct {
+        const char* json;
+        const char* title;
+        const char* description;
+    } cases[] = {
+        {R"({"order":["pack.ef3458f5-f409-4f24-8933-05fdc10a2101"]})",
+         "Imperial Squad Reinforcement", "Imperial garrison sends three stormtrooper squads"},
+        {R"({"order":["pack.b7b312b3-d764-4c7e-a287-3ce7e6b62101"]})",
+         "Republic Clone Squad", "Grand Army of the Republic deploys three clone trooper squads"},
+        {R"({"order":["pack.e9f12495-c8e7-49f8-89d3-53538a9e9938"]})",
+         "Republic Clone Squad", "Grand Army of the Republic deploys three clone trooper squads"},
+        {R"({"order":["local.heavy-seaf-presence"]})", regular, "Heavy SEAF Presence"},
+        {R"({"order":["pack.ef3458f5-f409-4f24-8933-05fdc10a2101"],"disabled":["pack.ef3458f5-f409-4f24-8933-05fdc10a2101"]})",
+         regular, "Heavy SEAF Presence"},
+        {R"({"order":["pack.ef3458f5-f409-4f24-8933-05fdc10a2101","pack.b7b312b3-d764-4c7e-a287-3ce7e6b62101"]})",
+         regular, "Heavy SEAF Presence"},
+    };
+    for (const auto& c : cases) {
+        CHECK(write_file_mtime(order, c.json, 134000000000000000ULL), "stage active mod order");
+        OptionsMenuStart(g_api, g_mod);
+        g_last_host_opts.active_mode = CD_MODE_EMPIRE; // A stale preference cannot enable a pack.
+        registered_call = {};
+        RegisterCallIn();
+        const auto& call = registered_call;
+        CHECK(call.title && !strcmp(call.title, c.title), c.title);
+        CHECK(call.description && strstr(call.description, c.description) && strstr(call.description, "beacon") &&
+              (!strcmp(c.title, regular) || !strstr(call.description, "SEAF")), "call-in description matches active pack");
+        CHECK(call.name && !strcmp(call.name, "local/heavy_seaf_presence/reinforcement") &&
+              call.code && !strcmp(call.code, "LRLRUD") && call.cooldown == 90.0f && call.uses == -1 &&
+              call.category == HF_CATEGORY_SUPPLY && call.beam == HF_BEAM_BLUE && g_call_type == 501u,
+              "localization preserves the registered supply stratagem");
+    }
+    CHECK(DeleteFileA(order), "remove test mod order");
+    OptionsMenuStart(g_api, g_mod);
+}
+
 int main(int argc, char** argv)
 {
     if ((argc != 2 && argc != 3) || !argv[1][0]) {
@@ -3874,6 +3921,7 @@ int main(int argc, char** argv)
     CHECK(registrations == 2 && ca_imperial_bolt.type == 351 && ca_republic_bolt.type == 352,
           "initialization always requests Empire followed by Republic");
     CHECK(!OptionsEmpire() && !OptionsClones(), "standalone startup has no Star Wars mode");
+    check_call_in_labels(mods_dir);
     CHECK(ca_republic_bolt.count == 1 && ca_republic_bolt.packages[0] == CA_SAI_PACKAGE &&
           !ca_republic_bolt.packages[1] && ca_imperial_bolt.count == 2 &&
           ca_imperial_bolt.packages[0] == CA_SAI_PACKAGE && ca_imperial_bolt.packages[1] == CA_GREEN_PACKAGE,

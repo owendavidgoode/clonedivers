@@ -79,6 +79,22 @@ try {
     # 2. Full C11 unit & real-archive verification suite (-Wall -Wextra -Werror)
     & "$compiler\zig.exe" cc -std=c11 -target x86_64-windows-gnu -O2 -Wall -Wextra -Werror -I $sdk -I "$mod\src" "$mod\tests\starwars_localization_test.c" -o "$mod\build\starwars_localization_test.exe"
     if ($LASTEXITCODE -ne 0) { throw 'Unit test build failed' }
+    if ($env:SW_LOC_CLONES_TEXT -or $env:SW_LOC_COMMANDOS_TEXT -or $env:SW_LOC_EMPIRE_TEXT) {
+        $nativeData = $env:SW_LOC_NATIVE_DATA
+        if (!$nativeData -and $env:SW_LOC_FORGE_CREDITS_PATCH) {
+            $nativeData = Split-Path -Parent $env:SW_LOC_FORGE_CREDITS_PATCH
+        }
+        if (!$nativeData) { throw 'Real pack tests require SW_LOC_NATIVE_DATA pointing to game\data' }
+        # Unpack the unmodified logical MAIN. C selects the US resources independently.
+        $unpack = @'
+import runpy, sys
+from pathlib import Path
+audit = runpy.run_path(sys.argv[1])
+(Path(sys.argv[3]) / audit['NATIVE_ARCHIVE']).write_bytes(audit['native_main'](Path(sys.argv[2])))
+'@
+        & uv run --offline --no-project python -B -c $unpack "$mod\..\..\tools\audit-localization-catalogue.py" $nativeData $fixture
+        if ($LASTEXITCODE -ne 0) { throw 'Could not read the supported native TEXT archive' }
+    }
     & "$mod\build\starwars_localization_test.exe" $fixture | Tee-Object "$mod\build\tests.log"
     if ($LASTEXITCODE -ne 0) { throw 'Unit test execution failed' }
 

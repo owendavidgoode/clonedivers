@@ -6,12 +6,30 @@ It installs no hooks in Regular mode.
 
 ## Text and load order
 
-The bridge reads the highest selected provider for each of the 14 US English TEXT
-tables. It applies the mode's sorted entries in `src/sw_curated_overrides.h`, including
-80 supplemental fields. When Forge Credits wins, the bridge restores the pack's
+The native archive has 18 US English TEXT tables and 24,735 distinct keys. The
+visual packs replace 14 tables. The bridge looks up each string by ID, so entries
+in `src/sw_curated_overrides.h` also reach the four remaining native tables.
+The 80 supplemental fields bring each mode to 24,815 effective strings.
+When Forge Credits wins, the bridge restores the pack's
 text and leaves the currency labels and Warbond lock to HellForge. The offer at
 `0xA37CF22C` and the armor description at `0x176BA008` keep the provider's currency
-name in localized prose. Store purchases still identify Super Credits where applicable.
+name in localized prose.
+
+Both difficulty keys show COMBAT DROP. The native weapon labels use blaster,
+missile and electrostaff names. All 4,320 lip-sync tracks and 86 formatting
+strings stay byte-identical. The audit lists store, payment, legal, privacy and
+platform account keys under `protectedFields`. The 17 store keys include two
+spoken purchase tutorials that name Super Credits. Two PlayStation commercial
+notices (`0xA7D3757B`, `0xD2E741A5`) retain their original product URL fragment
+only when the entire notice matches the native bytes. All keys still pass
+through the leak, citation, formatting and repeated-word checks.
+
+IE-57 armor and helmet share the Imperial Inquisitorius Cultist title and
+description. The picker calls this kit a Zealot, also a native enemy name.
+`modes.empire.armoryAlignment` lists curated differences from patches 1063 and
+1075 and checks all 26 r72 fields against the source edits. Legacy citations in
+older inputs must have matching reference labels and clean replacements.
+Patch 1075 must also be free of citations in unused string data.
 
 The ship prefix is ISD in Empire and RSD in Clones and Commandos. The outpost
 caption names a Droid or Separatist Outpost. The B2 Super Battle Droid has
@@ -50,6 +68,7 @@ build to run the real archive tests.
 
 | Environment variable | Archive or directory | Python audit option |
 | --- | --- | --- |
+| `SW_LOC_NATIVE_DATA` | Supported `game/data` containing `bundles.nxa` | `--native-data` |
 | `SW_LOC_CLONES_TEXT` | Clones patch 38 | `--clones-archive` |
 | `SW_LOC_COMMANDOS_TEXT` | Commandos patch 38 | `--commandos-archive` |
 | `SW_LOC_EMPIRE_TEXT` | Empire patch 1042 | `--empire-archive` |
@@ -59,8 +78,13 @@ build to run the real archive tests.
 | `SW_LOC_PILOT_TEXT` | A file next to patches 9 and 19 if the Clones archive is elsewhere | C only |
 | `SW_LOC_DUMP_DIR` | New empty directory for loader exports | `--loader-dumps` |
 
+For real pack tests the build uses `uv` offline to unpack the original logical
+`9ba626afa44a3aa3` MAIN into a temporary fixture. C and Python independently
+walk its resource directory and select language `0x03F97B57`. If the native path
+is omitted, the build uses the directory containing the Forge Credits patch.
+
 Run `tools/audit-localization-catalogue.py` with the options above plus
-`--native-data <game/data> --catalog <catalogue> --curated <mod/src/sw_curated_overrides.h> --strict --out <receipt.json>`.
+`--catalog <catalogue> --curated <mod/src/sw_curated_overrides.h> --strict --out <receipt.json>`.
 The catalogue can be the pinned SDK export or the build's original W2 receipt.
 The audit independently decodes the C strings, joins each field to the original
 catalogue and compares every loader key and value. The separate
