@@ -1,4 +1,4 @@
-/* Star Wars Localization Bridge — Stingray 0xF0000011 + TEXT (0x0d972bab10b40fd3)
+/* Star Wars Localization Bridge 0.2.26 — Stingray 0xF0000011 + TEXT (0x0d972bab10b40fd3)
  * US English archive parser, Forge Credits protection and per-mode overrides.
  * Pure C11 + Win32 FindFirstFileA. */
 #ifndef SW_LOC_TABLE_H
@@ -477,8 +477,7 @@ static inline int SwLocIsProtectedAcrossBases(uint32_t id, const SwRawTextView* 
 
 /* Resolves curated text against protected Forge Credits / WARBOND LOCKED baseline views.
  *  - SW_LOC_WARBOND_LOCKED_ID and pure Forge Credits currency strings return NULL (protected).
- *  - Mixed Shock Trooper store prose (0xA37CF22C) in Forge Credits overlays that leaks stock
- *    S.E.A.F. / Helldrop wording is replaced with mode-specific Star Wars copy that preserves
+ *  - Mixed pack and prototype armor prose in Forge Credits overlays uses mode-specific copy that preserves
  *    the "Forge Credits" currency term, without injecting "Forge Credits" on non-FC installs. */
 static inline const char* SwLocResolveProtectedCurated(
     SwLocMode mode,
@@ -490,6 +489,15 @@ static inline const char* SwLocResolveProtectedCurated(
     if (id == SW_LOC_WARBOND_LOCKED_ID) return NULL;
     if (!SwLocIsProtectedAcrossBases(id, bases, base_count)) return ctxt;
     if (ctxt != NULL && SwLocContainsCI(ctxt, "forge credit")) return ctxt;
+    if (id == 0x176BA008u && bases != NULL) {
+        const char* bstr = SwLocRawLookupAcrossViews(bases, base_count, id);
+        if (SwLocContainsCI(bstr, "forge credits") && SwLocContainsCI(bstr, "soldier of tomorrow")) {
+            if (mode == SW_LOC_MODE_EMPIRE)
+                return "After twelve years and billions of Forge Credits, Imperial engineers built the first Phase-Zero Dark Trooper suit.";
+            if (mode == SW_LOC_MODE_CLONES)
+                return "After twelve years and billions of Forge Credits, Kaminoan engineers delivered this prototype to the 501st.";
+        }
+    }
     if (id == 0xA37CF22Cu && bases != NULL) {
         const char* bstr = SwLocRawLookupAcrossViews(bases, base_count, id);
         if (bstr != NULL && SwLocContainsCI(bstr, "forge credit") &&
@@ -497,12 +505,12 @@ static inline const char* SwLocResolveProtectedCurated(
             if (mode == SW_LOC_MODE_EMPIRE) {
                 return "Lead the assault with the Imperial Shock Trooper pack.\n\n"
                        "For a handful of Forge Credits, equip impact detonators that burst on contact and a portable heavy repeating blaster to pin down the next wave.\n\n"
-                       "Requisition includes:\nV-16 Impact Detonators\nHeavy Repeating Blaster Stratagem\nShock Trooper Armor\nCombat Stimulants (Replaces Shock Trooper Pack)";
+                       "Requisition includes:\nV-16 Impact Detonators\nHeavy Repeating Blaster Stratagem\nShock Trooper Armor\nCombat Stimulants";
             }
             if (mode == SW_LOC_MODE_CLONES) {
                 return "Lead the assault with the Republic Shock Trooper pack.\n\n"
                        "For a handful of Forge Credits, equip impact detonators that burst on contact and a portable heavy repeater to pin down the next wave.\n\n"
-                       "Requisition includes:\nCT-16 Impact Detonators\nHeavy Repeater Stratagem\nShock Trooper Armor\nCombat Stimulants (Replaces Shock Trooper Pack)";
+                       "Requisition includes:\nCT-16 Impact Detonators\nHeavy Repeater Stratagem\nShock Trooper Armor\nCombat Stimulants";
             }
         }
     }

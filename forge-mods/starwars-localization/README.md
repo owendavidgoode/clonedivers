@@ -1,70 +1,72 @@
-# Star Wars Localization Bridge 0.2.25
+# Star Wars Localization Bridge 0.2.26
 
-Per-player runtime localization bridge `clonedivers.starwars-localization` (`gameplay: false`,
-`coop: per-player`, SDK 20, build `25480438`) for Clonedivers, Commandos and EmpireDivers.
-It installs no hooks in Regular Helldivers 2.
+`clonedivers.starwars-localization` supplies US English text for EmpireDivers, Clonedivers
+and Commandos on build `25480438` with HellForge SDK 20. The bridge runs per player.
+It installs no hooks in Regular mode.
 
-The ship permit joins the model code and uppercase tray title. World prompts use a separate
-cased string. Keep the model out of the tray title so the permit prints it once.
+## Text and load order
 
-| Original | Empire permit | Republic permit |
+The bridge reads the highest selected provider for each of the 14 US English TEXT
+tables. It applies the mode's sorted entries in `src/sw_curated_overrides.h`, including
+80 supplemental fields. When Forge Credits wins, the bridge restores the pack's
+text and leaves the currency labels and Warbond lock to HellForge. The offer at
+`0xA37CF22C` and the armor description at `0x176BA008` keep the provider's currency
+name in localized prose. Store purchases still identify Super Credits where applicable.
+
+The ship prefix is ISD in Empire and RSD in Clones and Commandos. The outpost
+caption names a Droid or Separatist Outpost. The B2 Super Battle Droid has
+matching objective, unit and tactical labels. System captions follow the map.
+
+Permit headers join the model code and uppercase name. Interaction prompts use a
+separate cased name. Keep the model out of both name fields.
+
+| Original model | Empire permit | Republic permit |
 | --- | --- | --- |
-| EXO-45 Patriot | AT-ST Scout Walker | AT-TE Scout Walker |
-| EXO-49 Emancipator | AT-ST Assault Walker | AT-TE Heavy Walker |
-| EXO-51 Lumberer | AT-ST Flame Walker | AT-TE Flame Walker |
-| EXO-55 Breakthrough | AT-ST Breacher Walker | AT-TE Breacher Walker |
+| EXO-45 | AT-ST Scout Walker | AT-TE Scout Walker |
+| EXO-49 | AT-ST Assault Walker | AT-TE Heavy Walker |
+| EXO-51 | AT-ST Flame Walker | AT-TE Flame Walker |
+| EXO-55 | AT-ST Breacher Walker | AT-TE Breacher Walker |
 
-## What it does
+`src/loc_counterparts.h` is an offline reference. The tests read it, and the bridge
+never includes it. Look up a binding by SDK kind, numeric ID and exact SDK name, or
+by Armory slot and kit ID. The description key identifies the original label. Some
+kits and variants share fields. Scrambler uses one key for its uppercase title and
+description. The 33 Armory probe rows with no native or pack text have explicit
+`missing_` records. The audit verifies their absence.
 
-1. **Forge Credits restoration.** Restores the 14 US English `TEXT` tables (20,306 strings) in
-   memory when HellForge's generated `forge-credits` patch stages last in `9ba626afa44a3aa3`. Pure
-   Forge Credits currency labels and `WARBOND LOCKED` (`0xF8AD8A16`) stay with HellForge, while
-   mixed store prose (`0xA37CF22C`) is localized with `"Forge Credits"` preserved.
-2. **Counterpart citations.** Adds `(Replaces <Vanilla Name>)` or `[Vanilla: <Vanilla Name>]` to
-   renamed gear, capes, boosters, vehicles and stratagems. The FRV model codes and names
-   are separate strings. Empire uses TX-225 variants and Clones uses TX-130 variants.
-   Both sets of descriptions retain the original vehicle name for reference.
-3. **Overloaded Gonk Droid.** Names the mission `NUX-223 Hellbomb` in both packs
-   (`0x0772BEDB`, `0xEDC80AFC`, `0xEF0D2866`), updates the non-voiced call-in prompts and appends
-   `[Vanilla: NUX-223 Hellbomb]` to its descriptions.
-4. **Fleet support.** Empire uses the DS-1 Death Star and TIE pilots. The Republic uses a
-   mobile starbase, ARC-170 fighters and LAAT gunships. The same names appear in dispatches,
-   station actions, ship upgrades and HoloNet broadcasts.
-5. **Armory.** A-9 and AC-2 share the Imperial Biker Scout name. B-27 is the sole KX-Series
-   Security Droid kit and RE-824 is the Imperial Shadow Guard. The original kit name appears in
-   each description.
-6. **Missing fields.** The bridge supplies absent title and description keys in both load
-   orders. Scrambler uses its uppercase label as its description on this build. Its neutral
-   name stays intact so no citation appears in the HUD.
-7. **Captions.** The bridge preserves valid subtitle intervals, including the selected
-   Imperial voice takes. It repairs 11 zero-length sound cues and three overlapping lines.
-   Clones extraction captions use the short LAAT call sign only for verified native pilot
-   banks without replacement streams. Audio files are unchanged.
-8. **Intro.** The original recruitment film gets 22 localized cues. Only a verified
-   matching Venator or Empire replacement film suppresses them.
-9. **Empire voice picker.** Shows Imperial Voice 4 for the clean Imperial slot.
+The bridge preserves subtitle timings, including the existing repairs to 11 empty
+intervals and three overlaps and the five selected Imperial voice takes. Clones use
+the short LAAT call sign only with verified native pilot banks and no overriding
+streams. Audio files stay untouched. A matching replacement intro suppresses the
+22 recruitment cues. Conflicting top-priority providers, incomplete scans and
+unrecognized replacement movies retain the game's own text for the affected path.
 
-## Fail-safe behaviour
+## Offline verification
 
-- Two custom files offering conflicting `TEXT` at the same highest patch priority leave existing
-  captions alone.
-- An unreadable newer provider under Forge Credits, a scan error, or a damaged, unknown or
-  wrong-mode intro movie leaves the game's own text in place. Repair the pack and restart.
+Run `build-offline.ps1 -CliPath <HellForge.Cli.exe> -ZigRoot <zig folder>` to compile
+the bridge and C tests with strict warnings, run the tests, and verify the deterministic
+source ZIP in `dist` against the CLI content hash. Set the following inputs before the
+build to run the real archive tests.
 
-## Offline build and tests
+| Environment variable | Archive or directory | Python audit option |
+| --- | --- | --- |
+| `SW_LOC_CLONES_TEXT` | Clones patch 38 | `--clones-archive` |
+| `SW_LOC_COMMANDOS_TEXT` | Commandos patch 38 | `--commandos-archive` |
+| `SW_LOC_EMPIRE_TEXT` | Empire patch 1042 | `--empire-archive` |
+| `SW_LOC_EMPIRE_PICKER_TEXT` | Empire patch 1063 | `--empire-picker-archive` |
+| `SW_LOC_EMPIRE_ARMORY_TEXT` | Empire patch 1075 | `--empire-armory-archive` |
+| `SW_LOC_FORGE_CREDITS_PATCH` | Three US tables in patch 69 | `--forge-credits-archive` |
+| `SW_LOC_PILOT_TEXT` | A file next to patches 9 and 19 if the Clones archive is elsewhere | C only |
+| `SW_LOC_DUMP_DIR` | New empty directory for loader exports | `--loader-dumps` |
 
-`build-offline.ps1 [-CliPath <HellForge.Cli.exe>] [-ZigRoot <zig folder>] [-SdkRoot <sdk headers>]`
-builds the DLL with strict warnings, runs `tests/starwars_localization_test.c` and writes
-`dist/starwars-localization-<version>.zip`.
+Run `tools/audit-localization-catalogue.py` with the options above plus
+`--native-data <game/data> --catalog <catalogue> --curated <mod/src/sw_curated_overrides.h> --strict --out <receipt.json>`.
+The catalogue can be the pinned SDK export or the build's original W2 receipt.
+The audit independently decodes the C strings, joins each field to the original
+catalogue and compares every loader key and value. The separate
+`--require-complete-fields` diagnostic requires distinct fields in the native game
+itself. Build 25480438 has absent fields and a shared Scrambler key.
 
-Set `SW_LOC_CLONES_TEXT` to patch 38 and `SW_LOC_EMPIRE_TEXT` to patch 1042 to test
-the effective text of both full packs. Set `SW_LOC_EMPIRE_PICKER_TEXT` to patch 1063 to
-repeat the Empire audit with its newer primary table. The checks cover subtitle timing,
-named substitutions, permit headers, stock phrases and adjacent doubled words.
-
-Optional full launcher checks accept
-`SW_LOC_CLONES_EXPORT`, `SW_LOC_CLONES_OLD_EXPORT` and `SW_LOC_EMPIRE_EXPORT`.
-Set `SW_LOC_NATIVE_DEPARTURE=1` for the r50 native pilot departure route.
-The tests read these inputs without installing anything.
-
-In-game subtitle and UI acceptance is separate from the offline tests.
+Optional launcher-export tests use `SW_LOC_CLONES_EXPORT`, `SW_LOC_CLONES_OLD_EXPORT`
+and `SW_LOC_EMPIRE_EXPORT`. Set `SW_LOC_NATIVE_DEPARTURE=1` for the r50 native pilot
+departure route. Rendering and spoken audio require separate in-game qualification.
