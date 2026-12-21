@@ -2756,17 +2756,9 @@ class Game:
                         break
                     self.ship_goto(0.0, 10.8, tol=0.55, max_steps=10)
                     for ax, ay in approach_pts:
-                        if self.ship_goto(ax, ay, prompt=prompt, tol=0.45, max_steps=14):
-                            if self.prompt_visible("arrival", prompt):
-                                matched_arrival = True
-                                break
-                    if matched_arrival:
-                        break
+                        self.ship_goto(ax, ay, tol=0.45, max_steps=14)
                     for tx, ty, look in wing_pts:
-                        if self.ship_goto(tx, ty, prompt=prompt, tol=0.4, max_steps=14):
-                            if self.prompt_visible("arrival", prompt):
-                                matched_arrival = True
-                                break
+                        self.ship_goto(tx, ty, tol=0.4, max_steps=12)
                         self.ship_turn(look)
                         if self.prompt_visible("arrival", prompt):
                             matched_arrival = True
@@ -3216,7 +3208,27 @@ class Game:
         d = self.driver
         self.ship_walk("pod")
         self.key("E")
-        d.wait_for_briefing()
+        try:
+            d.wait_for_briefing()
+        except Exception:
+            if not getattr(self, "ctrl", None) or not getattr(self, "input", None):
+                raise
+            entered = False
+            for px, py in ((-1.15, 19.6), (1.15, 19.6), (-2.6, 19.6), (2.6, 19.6)):
+                self.ship_goto(px, py, tol=0.35, max_steps=10)
+                self.ship_turn(0.0)
+                self.act(keys=("W",), seconds=.24)
+                if self.prompt_visible("arrival", "Drop Pod"):
+                    self.act(keys=("E",), seconds=.28)
+                    time.sleep(1.4)
+                    av = d.probe.avatar()
+                    seater = (d.probe.seater(av) if av else None) or {}
+                    if seater.get("seat") and not seater.get("free"):
+                        entered = True
+                        break
+            if not entered:
+                self.act(keys=("E",), seconds=.3)
+            d.wait_for_briefing()
         self.report["selection"] = self.board_state()
         self.action_route("landing", [{"keys": ["RIGHT"], "seconds": .2}])
         briefing = self.capture("briefing")
