@@ -1719,6 +1719,7 @@ def gui_phase(guard, ui, directory, versions):
     prefs = directory / "hellforge.json"
     save(prefs, {"Format": 1, "InstallRoot": str(HF), "Mode": "regular", "DeltaSquad": True,
                  "Texture": "full", "AutoPerformanceTier": False, "MinimizeToTray": False,
+                 "PlayWithoutAccountSync": True,
                  "DiscordRpcEnabled": False, "CacheLocations": {str(HF): str(directory / "cache")}})
     guard()
     exe = staged_launcher(directory)
