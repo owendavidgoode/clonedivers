@@ -1675,8 +1675,8 @@ def window_frame(pid, hwnd):
         win32gui.ReleaseDC(hwnd, raw)
     if not ok or np.asarray(image.convert("L")).std() < 8:
         # GPU windows sometimes return a black bitmap even with flag 2.
-        for yy in range(y+28, b-10, 60):
-            for xx in range(x+14, r-10, 60):
+        for yy in range(y+28, b-18, 60):
+            for xx in range(x+18, r-18, 60):
                 require(win32gui.GetAncestor(win32gui.WindowFromPoint((xx, yy)), 2) == hwnd, "occluded desktop crop")
         image = ImageGrab.grab(bbox=bounds, all_screens=True)
     require(win32gui.GetWindowRect(hwnd) == bounds and win32gui.GetForegroundWindow() == hwnd
