@@ -2609,7 +2609,7 @@ class Game:
         for _ in range(max_steps):
             if prompt:
                 shot = self.capture("walk")
-                if includes(self.text(shot), prompt):
+                if self.hud_prompt_match(shot, prompt):
                     return True
             pos, _ = self.ship_pos()
             dx_w, dy_w = tx - pos[0], ty - pos[1]
@@ -2630,11 +2630,27 @@ class Game:
                 self.ship_turn(nudge_yaw)
                 self.act(keys=("W",), seconds=.22)
         if prompt:
-            return includes(self.text(self.capture("walk")), prompt)
+            return self.hud_prompt_match(self.capture("walk"), prompt)
         return False
 
+    def hud_prompt_match(self, shot, prompt):
+        if includes(self.text(shot), prompt):
+            return True
+        if not getattr(self, "ui", None) or not isinstance(shot, Path) or not shot.is_file():
+            return False
+        with Image.open(shot) as im:
+            up = im.convert("RGB").resize((im.width * 4, im.height * 4), Image.Resampling.BICUBIC)
+            arr = np.asarray(up, dtype=np.float32)
+            lum = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
+            chroma = arr.max(axis=2) - arr.min(axis=2)
+            score = np.clip((lum - 150.0) / 75.0, 0.0, 1.0) * np.clip((48.0 - chroma) / 28.0, 0.0, 1.0)
+            bw = Image.fromarray(((1.0 - score) * 255.0).astype(np.uint8))
+            path = self.dir / f"ocr-hud-{uuid.uuid4().hex}.png"
+            bw.save(path, compress_level=1)
+        return includes(self.ui.ocr(path), prompt)
+
     def prompt_visible(self, label, prompt):
-        if includes(self.text(self.capture(label)), prompt):
+        if self.hud_prompt_match(self.capture(label), prompt):
             return True
         if not getattr(self, "input", None):
             return False
@@ -2642,7 +2658,7 @@ class Game:
         for sdx, sdy in ((-240, 0), (480, 0), (-240, -130), (0, 260), (0, -130)):
             self.act(dx=sdx, dy=sdy, seconds=.1)
             self.ship_yaw = (getattr(self, "ship_yaw", 0.0) + sdx * 0.042 + 180.0) % 360.0 - 180.0
-            if includes(self.text(self.capture(label)), prompt):
+            if self.hud_prompt_match(self.capture(label), prompt):
                 if sdy:
                     self.act(dy=-sdy, seconds=.1)
                 return True
@@ -2650,6 +2666,7 @@ class Game:
 
     def ship_walk(self, name):
         prompt = {"table": TABLE[self.mode], "pod": "Drop Pod"}.get(name, name)
+        matched_arrival = False
         if not self.action_route(name):
             pos, _ = self.ship_pos()
             if abs(pos[0]) > 0.65 and name != "pod":
@@ -2662,7 +2679,8 @@ class Game:
                     self.ship_turn(-90.0)
                     self.ship_goto(-2.45, y_try, tol=0.25, max_steps=8)
                     p_now, _ = self.ship_pos()
-                    if p_now[0] <= -1.25 and self.prompt_visible("walk", prompt):
+                    if p_now[0] <= -1.25 and self.prompt_visible("arrival", prompt):
+                        matched_arrival = True
                         break
                     self.ship_goto(0.0, y_try, tol=0.45, max_steps=6)
             elif name == "ship management":
@@ -2672,14 +2690,16 @@ class Game:
                     self.ship_turn(90.0)
                     self.ship_goto(2.35, y_try, tol=0.25, max_steps=8)
                     p_now, _ = self.ship_pos()
-                    if p_now[0] >= 1.25 and self.prompt_visible("walk", prompt):
+                    if p_now[0] >= 1.25 and self.prompt_visible("arrival", prompt):
+                        matched_arrival = True
                         break
                     self.ship_goto(0.0, y_try, tol=0.45, max_steps=6)
             elif name == "table":
                 self.ship_goto(0.0, 3.8, tol=0.5, max_steps=14)
                 self.ship_turn(0.0)
                 for _ in range(24):
-                    if includes(self.text(self.capture("walk")), prompt):
+                    if self.hud_prompt_match(self.capture("arrival"), prompt):
+                        matched_arrival = True
                         break
                     self.act(keys=("W",), seconds=.34)
             elif name == "pod":
@@ -2688,23 +2708,29 @@ class Game:
                 if pos[1] < 4.5:
                     self.ship_goto(0.0, 6.2, tol=0.55, max_steps=14)
                 else:
-                    self.ship_goto(0.0, 6.2, prompt=prompt, tol=0.55, max_steps=10)
+                    if self.ship_goto(0.0, 6.2, prompt=prompt, tol=0.55, max_steps=10):
+                        matched_arrival = self.prompt_visible("arrival", prompt)
                 candidates = [(2.8, 5.4, 135.0), (3.2, 4.3, 180.0), (3.2, 3.6, 90.0),
                               (-2.8, 5.4, -135.0), (-3.2, 4.3, 180.0), (-3.2, 3.6, -90.0),
                               (2.8, 7.4, 90.0), (-2.8, 7.4, -90.0)]
                 for tx, ty, look in candidates:
-                    if self.ship_goto(tx, ty, prompt=prompt, tol=0.45, max_steps=10):
+                    if matched_arrival:
                         break
+                    if self.ship_goto(tx, ty, prompt=prompt, tol=0.45, max_steps=10):
+                        if self.prompt_visible("arrival", prompt):
+                            matched_arrival = True
+                            break
                     self.ship_turn(look)
-                    if self.prompt_visible("walk", prompt):
+                    if self.prompt_visible("arrival", prompt):
+                        matched_arrival = True
                         break
             else:
                 for _ in range(20):
                     shot = self.capture("walk")
-                    if includes(self.text(shot), prompt):
+                    if self.hud_prompt_match(shot, prompt):
                         break
                     self.act(keys=("W",), seconds=.38)
-        require(self.prompt_visible("arrival", prompt), f"missing {prompt} interaction prompt")
+        require(matched_arrival or self.prompt_visible("arrival", prompt), f"missing {prompt} interaction prompt")
 
     def open_ship_terminal(self, expected_words):
         for attempt in range(4):
