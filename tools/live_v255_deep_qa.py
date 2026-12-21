@@ -3212,7 +3212,7 @@ class Game:
             require(idle(), f"left Drop Prep after inspecting {other_walker}")
             choices = [(walker, walker_map[walker]), ("las98", BEAM[self.mode]),
                        ("air", rf"\b{fighter} airstrike\b"), ("cluster", rf"\b{fighter} cluster bomb\b"),
-                       ("bomb500", rf"\b{fighter} 500kg bomb\b"), ("seaf", SQUAD[self.mode]),
+                       ("walking", r"\bwalking barrage\b"), ("seaf", SQUAD[self.mode]),
                        ("orbital", r"\bprecision strike\b"), ("strike", r"\bgatling barrage\b"),
                        ("barrage", r"\b(?:napalm airstrike|airburst strike)\b")]
         else:
@@ -3652,10 +3652,10 @@ class Game:
         target = next((r for r in self.nearby() if r["entity"] == first_alive["entity"]), first_alive)
         require(self.aim(target["position"]), "missing AT-ST wreck target")
         self.throw("orbital")
-        if "bomb500" in DIALS:
+        if "air" in DIALS:
             time.sleep(.6)
             self.aim(target["position"])
-            self.throw("bomb500")
+            self.throw("air")
         self.act(keys=("S", "SHIFT"), seconds=1.8)
         with self.during("atst_wreck"):
             for _ in range(10):
