@@ -318,6 +318,33 @@ MEMBERSHIP = {
         "reason": "Doubled Stratagems 0.1.4 adds default-on D11/D12 mission bonuses and two-column HUD.",
     },
 }
+# The localization and camera archives were rebuilt under the same versions.
+# Check both archive bytes and HellForge identity before projecting a preset or staging QA.
+R30_PINS = {
+    "clonedivers.chaos-invasions": (
+        "0.5.103", "2c8902d9d1a80f64ea61e653ac233cacf4f853d148be7ac1bc85eb0ad1e23281",
+        "7e863df7c0b073f4edc9db75b678e6830cbe47e65aeb85d049df90f9b3dcdf4b"),
+    "clonedivers.starwars-localization": (
+        "0.2.26", "7bb26c27032662f103d978b50edda670f1ce705ba5e82c32da104f5b27e96227",
+        "7c185a80957513c90828e5ef78f50d845487cbd65df09cb667738602b954e026"),
+    "local.heavy-seaf-presence": (
+        "1.2.0-clonedivers.45", "652620e3e22e03136be329798ed9f1fec7deb53239e5284f0bd64f50634132f5",
+        "aaf604b296615a51686c721826a9238a384123b8b64d15b314489636dff9a0a0"),
+    "clonedivers.empire-camera-pullback": (
+        "0.1.15", "b6841dd8ce5726d22c240460b6736b71555fa946342a521f299a6327dc30dbca",
+        "64242db8de5e5f6d50d6451e09d3b94653c9491be779452a97952fe75d407c52"),
+}
+
+
+def check_r30_pins(catalog: dict) -> None:
+    require(catalog["Id"] == "build25480438-r30", "expected build25480438-r30")
+    entries = {a["Id"]: a for a in catalog["Artifacts"]}
+    for mid, expected in R30_PINS.items():
+        row = entries.get(mid, {})
+        require((row.get("Version"), row.get("Sha256"), row.get("ContentHash")) == expected,
+                f"unexpected r30 pins for {mid}")
+
+
 APPEARANCE_CHECKS = ["Clonedivers.Tests/AppearanceCatalogTests.cs",
                      "tools/forge-lab/test_audio_selection_witness.py"]
 CATALOG_CHECKS = ["Clonedivers.Tests/GameplayInstallTests.cs", "Clonedivers.Tests/Milestone2Tests.cs",
@@ -798,6 +825,7 @@ def changed_content(versions: list[dict], flags: dict) -> dict:
             and mods[2].keys() == (mods[1].keys() - removed) | set(added), "unreviewed mod membership")
     require(("clonedivers.doubled-stratagems" in mods[2]) is flags["doubleStratagem"],
             "doubleStratagem flag disagrees with gameplay catalog")
+    check_r30_pins(latest["catalog"])
     mod_plan = {}
     membership = {}
     for mid, entry in MEMBERSHIP.items():

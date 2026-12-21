@@ -10194,13 +10194,13 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_62",
-        "size": 323600,
-        "sha256": "5d2d09bbc3f26c2e844507cdcdad1051ad748062515bc2fc68c744e7fcc5e233",
+        "size": 339488,
+        "sha256": "779b5df73eb1255e3b3cc74ad5b06bb712a65fa8f2eb099b12ab2ffb43444b3f",
         "modes": [
           "clonedivers",
           "commandos"
         ],
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r54-files/5d2d09bbc3f26c2e844507cdcdad1051ad748062515bc2fc68c744e7fcc5e233",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r54-files/779b5df73eb1255e3b3cc74ad5b06bb712a65fa8f2eb099b12ab2ffb43444b3f",
         "textureProfiles": [
           "full"
         ]
@@ -10221,25 +10221,25 @@
       {
         "name": "9ba626afa44a3aa3.patch_62.gpu_resources",
         "size": 116738752,
-        "sha256": "760769668bff44428f63d935ab6f6942868d5a9365d9c02649077b43a4144b57",
+        "sha256": "291981643fa54eb9ed69f4e82fceed5eb4ef0fde159acb91d83e5b70b883090b",
         "modes": [
           "clonedivers",
           "commandos"
         ],
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r54-files/760769668bff44428f63d935ab6f6942868d5a9365d9c02649077b43a4144b57",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r54-files/291981643fa54eb9ed69f4e82fceed5eb4ef0fde159acb91d83e5b70b883090b",
         "textureProfiles": [
           "full"
         ]
       },
       {
         "name": "9ba626afa44a3aa3.patch_62",
-        "size": 323600,
-        "sha256": "de20425723fa087d60d16bea7a054ea8a2a36ce20882307173ecc5188b7f47bb",
+        "size": 339488,
+        "sha256": "fb7cf5e31f87dd911276946c6fed7c2263dcc4674e7fe9b0df2ea57b2fda2949",
         "modes": [
           "clonedivers",
           "commandos"
         ],
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r54-files/de20425723fa087d60d16bea7a054ea8a2a36ce20882307173ecc5188b7f47bb",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r54-files/fb7cf5e31f87dd911276946c6fed7c2263dcc4674e7fe9b0df2ea57b2fda2949",
         "textureProfiles": [
           "lighter"
         ]
@@ -10260,25 +10260,25 @@
       {
         "name": "9ba626afa44a3aa3.patch_62.gpu_resources",
         "size": 16599744,
-        "sha256": "a71ff6d9e72d8ec51e3044e6ef04b76b62bc601310826820862df13a85b33d8c",
+        "sha256": "2478b7c0900a1c127b6aef767dcc108f0fa3e02535ad9ad15421525ef75f8400",
         "modes": [
           "clonedivers",
           "commandos"
         ],
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r54-files/a71ff6d9e72d8ec51e3044e6ef04b76b62bc601310826820862df13a85b33d8c",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r54-files/2478b7c0900a1c127b6aef767dcc108f0fa3e02535ad9ad15421525ef75f8400",
         "textureProfiles": [
           "lighter"
         ]
       },
       {
         "name": "9ba626afa44a3aa3.patch_62",
-        "size": 323600,
-        "sha256": "d9335e52a788815f758cb479309dba899eafe7f800bb43ca1865ed03ece183cb",
+        "size": 339488,
+        "sha256": "1bda864ad340ca7e29296bb4f743fdcfb25b33aa81725279cbcf2362fa0190af",
         "modes": [
           "clonedivers",
           "commandos"
         ],
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r54-files/d9335e52a788815f758cb479309dba899eafe7f800bb43ca1865ed03ece183cb",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r54-files/1bda864ad340ca7e29296bb4f743fdcfb25b33aa81725279cbcf2362fa0190af",
         "textureProfiles": [
           "reduced1024"
         ]
@@ -10299,25 +10299,25 @@
       {
         "name": "9ba626afa44a3aa3.patch_62.gpu_resources",
         "size": 11520704,
-        "sha256": "6b0c471b98b79f511651cd5ea1463a4bcd30d28229e3fce0e3e363df09ab0cbc",
+        "sha256": "2f882403cc541ef71ad9314962ef25224922472a47eae16d75d7e6f6fa822f50",
         "modes": [
           "clonedivers",
           "commandos"
         ],
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r54-files/6b0c471b98b79f511651cd5ea1463a4bcd30d28229e3fce0e3e363df09ab0cbc",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r54-files/2f882403cc541ef71ad9314962ef25224922472a47eae16d75d7e6f6fa822f50",
         "textureProfiles": [
           "reduced1024"
         ]
       },
       {
         "name": "9ba626afa44a3aa3.patch_62",
-        "size": 323600,
-        "sha256": "5dcf240668200d90ea5deca8204a2f5214ab61a162ed2b5a1bb06dd059b882bc",
+        "size": 339488,
+        "sha256": "59ed21670f265acc39a28e2fe3eef2194b4f1e14b7d78016746f25dc77d6d9d3",
         "modes": [
           "clonedivers",
           "commandos"
         ],
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r54-files/5dcf240668200d90ea5deca8204a2f5214ab61a162ed2b5a1bb06dd059b882bc",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r54-files/59ed21670f265acc39a28e2fe3eef2194b4f1e14b7d78016746f25dc77d6d9d3",
         "textureProfiles": [
           "reduced512"
         ]
@@ -10338,25 +10338,25 @@
       {
         "name": "9ba626afa44a3aa3.patch_62.gpu_resources",
         "size": 11520704,
-        "sha256": "6b0c471b98b79f511651cd5ea1463a4bcd30d28229e3fce0e3e363df09ab0cbc",
+        "sha256": "2f882403cc541ef71ad9314962ef25224922472a47eae16d75d7e6f6fa822f50",
         "modes": [
           "clonedivers",
           "commandos"
         ],
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r54-files/6b0c471b98b79f511651cd5ea1463a4bcd30d28229e3fce0e3e363df09ab0cbc",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r54-files/2f882403cc541ef71ad9314962ef25224922472a47eae16d75d7e6f6fa822f50",
         "textureProfiles": [
           "reduced512"
         ]
       },
       {
         "name": "9ba626afa44a3aa3.patch_62",
-        "size": 325728,
-        "sha256": "7fbddf8f6107501bb632a9a8030c4a5ee852172f62c38e859d04ae45a2a61310",
+        "size": 341616,
+        "sha256": "af7e62c8099d992d51e58cd5d93936129517a2fdba106da2fec49574e3456748",
         "modes": [
           "clonedivers",
           "commandos"
         ],
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r54-files/7fbddf8f6107501bb632a9a8030c4a5ee852172f62c38e859d04ae45a2a61310",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r54-files/af7e62c8099d992d51e58cd5d93936129517a2fdba106da2fec49574e3456748",
         "textureProfiles": [
           "potato256"
         ]
@@ -10377,12 +10377,12 @@
       {
         "name": "9ba626afa44a3aa3.patch_62.gpu_resources",
         "size": 9670080,
-        "sha256": "f426112bdce058c699bee3bf28245d3177b19e5f87121567934aa4b9e77a397b",
+        "sha256": "44796273b67ce93a0a2ee9b170b43a390be6a6e8200c2608deff0d71c52eb09d",
         "modes": [
           "clonedivers",
           "commandos"
         ],
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r54-files/f426112bdce058c699bee3bf28245d3177b19e5f87121567934aa4b9e77a397b",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r54-files/44796273b67ce93a0a2ee9b170b43a390be6a6e8200c2608deff0d71c52eb09d",
         "textureProfiles": [
           "potato256"
         ]
@@ -10808,6 +10808,6 @@
         "option": "droids"
       }
     ],
-    "totalSize": 39878401418
+    "totalSize": 39878480858
   }
 }

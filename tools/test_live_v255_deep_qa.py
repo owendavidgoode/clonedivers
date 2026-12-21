@@ -532,7 +532,7 @@ class DesktopTests(unittest.TestCase):
     def screen(self, name="Empire", cta="LAUNCH EMPIREDIVERS"):
         return [dict(name=text, id="HeroPrimaryButton" if i == 1 else str(i),
                      status="Selected" if i == 0 else "", enabled=True)
-                for i, text in enumerate((name, cta, "Ready to play", "r30-AF45 · v2.5.5", "Active"))]
+                for i, text in enumerate((name, cta, "Ready to play", "r30-8607 · v2.5.5", "Active"))]
 
     def test_gui_states(self):
         for name, cta, palette in [("Empire", "LAUNCH EMPIREDIVERS", "#ef4444"),
@@ -675,17 +675,14 @@ class ReleaseInputTests(unittest.TestCase):
                     qa.staged_launcher(root)
                 path.write_bytes(expected)
 
-    def test_preflight_rejects_stale_text_or_camera_release(self):
-        catalog = qa.read(qa.RESOURCES / qa.CATALOGS["gameplay"])
+    def test_preflight_rejects_stale_r30_archives(self):
         for mid, old in ((qa.SEAF, "1.2.0-clonedivers.44"), ("clonedivers.starwars-localization", "0.2.25"),
-                         (qa.CAMERA, "0.1.14")):
-            for item in catalog["Artifacts"]:
-                if item["Id"] == qa.SEAF:
-                    item["Version"] = "1.2.0-clonedivers.45"
-                if item["Id"] == mid:
-                    item["Version"] = old
-            with self.assertRaisesRegex(qa.Blocked, mid):
-                qa.artifacts(catalog, [])
+                         (qa.CAMERA, "0.1.14"), (qa.CHAOS, "0.5.102")):
+            for field, stale in (("Version", old), ("Sha256", "0"*64), ("ContentHash", "0"*64)):
+                catalog = qa.read(qa.RESOURCES / qa.CATALOGS["gameplay"])
+                next(row for row in catalog["Artifacts"] if row["Id"] == mid)[field] = stale
+                with self.subTest(mod=mid, field=field), self.assertRaisesRegex(qa.Blocked, mid):
+                    qa.artifacts(catalog, [])
 
     def test_pinned_export_rejects_self_consistent_replacements_and_missing_companions(self):
         for name, mode in (("empire", "empire"), ("clones", "commandos")):

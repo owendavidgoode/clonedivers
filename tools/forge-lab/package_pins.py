@@ -8,7 +8,7 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 from qa_manifest import BUNDLED, HERE, PACKS, identity, read, require, sha
-from scope_ledger import MEMBERSHIP
+from scope_ledger import MEMBERSHIP, check_r30_pins
 
 ROOT = HERE.parents[1]
 PRESET = ROOT / "docs/forge-preset-build25480438.json"
@@ -40,10 +40,8 @@ def selected(root: Path = ROOT) -> dict[str, Path]:
 def project_preset(before: dict, inputs: dict[str, Path]) -> dict:
     result = deepcopy(before)
     catalog = read(inputs["gameplay"])
+    check_r30_pins(catalog)
     entries = {a["Id"]: a for a in catalog["Artifacts"]}
-    require(catalog["Id"] == "build25480438-r30" and
-            entries["clonedivers.empire-camera-pullback"]["Version"] == "0.1.15" and
-            entries["clonedivers.starwars-localization"]["Version"] == "0.2.26", "unexpected gameplay pins")
     rows = {m["Id"]: m for m in result["Mods"]}
     expected_downloads = (19 - sum(v["change"] == "removed" for v in MEMBERSHIP.values())
                           + sum(v["change"] == "added" for v in MEMBERSHIP.values()))

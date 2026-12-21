@@ -899,7 +899,7 @@ static class HellForgeTests
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.TitanfallWalkerHud, "AT-TE Titanfall Tactical Cockpit HUD", "titanfall-walker-hud", ["code"], "0.1.12"));
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.StarWarsLocalization, "Star Wars Localization Bridge", "starwars-localization", ["code"], "0.2.26"));
         commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.DedicatedMeleeSlot, "Dedicated Melee Slot", "dedicated-melee-slot", ["code"], "1.5.2-clonedivers.18"));
-        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.ChaosInvasions, "Chaos Invasions", "chaos-invasions", ["gameplay", "code"], "0.5.102"));
+        commands.Mods.Add(SeedModOnDisk(install, HellForgePreset.ChaosInvasions, "Chaos Invasions", "chaos-invasions", ["gameplay", "code"], "0.5.103"));
         commands.Mods.Add(SeedModOnDisk(install, "pack.80a03e3b-a671-4e54-a2ce-52c35bb64c91", "Reinforcement Beacons Fixed", "beacons", ["data"]));
         var conflictPlays = commands.Calls.Count(c => c[0] == "play");
         check(await Reject(() => client.PlayAsync(selection)) && conflictPlays == commands.Calls.Count(c => c[0] == "play"),
@@ -1183,7 +1183,7 @@ static class HellForgeTests
         var pinned = HellForgePack.PinnedSelection("commandos", "lighter");
         var pinnedClonesNoDelta = HellForgePack.PinnedSelection("clonedivers", "lighter");
         check(pinned.GameBuild == HellForgePack.SupportedBuild && pinned.Version == "2026.12.20-r54" &&
-            pinned.ManifestSha256 == "7c7df9611010534aa8d7bc12587d2a78059d3abc7847bbec9a9f90d990a61636" && pinned.Files.Count == 180 &&
+            pinned.ManifestSha256 == "4f76f7cedb15fdc6af10842969441ecd3fece3d5a429a8964cb0c5644669bf08" && pinned.Files.Count == 180 &&
             pinned.Options["mixed-droids"] && pinned.Options["mixed-covenant"],
             "the shipped launcher carries pinned Clones r54 catalog with mixed-droids + mixed-covenant defaults independent of the live Steam feed");
         check(pinned.Options["commandos"] && !pinnedClonesNoDelta.Options["commandos"] &&
@@ -1200,9 +1200,9 @@ static class HellForgeTests
         check(oldEmpire.SelectionKey == $"r72/{HellForgePack.SupportedBuild}/empire/lighter/False/True" &&
             !new HellForgePreferences { Mode = "empire", Texture = "lighter" }.SelectionKey.Contains("deathtrooper", StringComparison.OrdinalIgnoreCase) &&
             oldEmpire.AppliedSelection != oldEmpire.SelectionKey && newEmpire.Version == "2026.12.20-r72" &&
-            newEmpire.ManifestSha256 == "6816c4c6a1d3287a58bd4e639f481765ef92ab4965c8fd176e8a1a5f6d28f15f" &&
+            newEmpire.ManifestSha256 == "f62d0bab4e1753b2e3d72008b95b0de4684426e5989e0e2429a0576fa209d119" &&
             newEmpire.Texture == "lighter" && !newEmpire.Options["droids"] && newEmpire.Options["covenant"] && !newEmpire.Options.GetValueOrDefault("deathtrooper") && newEmpire.Files.Count == 234 &&
-            newEmpire.Files.Sum(f => f.Size) == 20355261507L,
+            newEmpire.Files.Sum(f => f.Size) == 20354387683L,
             "Empire honors saved texture, droid, and Covenant choices with DeathTrooperVoice removed while requiring preparation of the r72 catalog");
         var empireFull = HellForgePack.PinnedSelection("empire", "full");
         var empireLighter = HellForgePack.PinnedSelection("empire", "lighter");
@@ -1324,24 +1324,24 @@ static class HellForgeTests
         check(fullNames.SequenceEqual(empireLighter.Files.Select(f => f.Name).Order(StringComparer.Ordinal)) &&
             new[] { empireReduced1024, empirePotato, empirePotato256 }.All(tier =>
                 reducedNames.SequenceEqual(tier.Files.Select(f => f.Name).Order(StringComparer.Ordinal))) &&
-            empireFull.Files.Sum(f => f.Size) == 21928899444L && empireLighter.Files.Sum(f => f.Size) == 22491449428L &&
-            empireReduced1024.Files.Sum(f => f.Size) == 13897838716L && empirePotato.Files.Sum(f => f.Size) == 12193013436L &&
-            empirePotato256.Files.Sum(f => f.Size) == 10445094736L &&
-            HellForgePack.PinnedSelection("empire", "full", new Dictionary<string, bool> { ["droids"] = true, ["mixed-droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 22291661283L &&
-            HellForgePack.PinnedSelection("empire", "reduced512", new Dictionary<string, bool> { ["droids"] = true, ["mixed-droids"] = true, ["covenant"] = false }).Files.Sum(f => f.Size) == 12084762187L &&
-            HellForgePack.PinnedSelection("empire", "full", new Dictionary<string, bool> { ["droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 19374328563L &&
-            HellForgePack.PinnedSelection("empire", "lighter", new Dictionary<string, bool> { ["droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 19887538579L &&
-            HellForgePack.PinnedSelection("empire", "reduced512", new Dictionary<string, bool> { ["droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 11321878183L &&
+            empireFull.Files.Sum(f => f.Size) == 21928200404L && empireLighter.Files.Sum(f => f.Size) == 22490575604L &&
+            empireReduced1024.Files.Sum(f => f.Size) == 13897128732L && empirePotato.Files.Sum(f => f.Size) == 12192827740L &&
+            empirePotato256.Files.Sum(f => f.Size) == 10445048304L &&
+            HellForgePack.PinnedSelection("empire", "full", new Dictionary<string, bool> { ["droids"] = true, ["mixed-droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 22290962243L &&
+            HellForgePack.PinnedSelection("empire", "reduced512", new Dictionary<string, bool> { ["droids"] = true, ["mixed-droids"] = true, ["covenant"] = false }).Files.Sum(f => f.Size) == 12084576491L &&
+            HellForgePack.PinnedSelection("empire", "full", new Dictionary<string, bool> { ["droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 19373629523L &&
+            HellForgePack.PinnedSelection("empire", "lighter", new Dictionary<string, bool> { ["droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 19886664755L &&
+            HellForgePack.PinnedSelection("empire", "reduced512", new Dictionary<string, bool> { ["droids"] = false, ["covenant"] = false }).Files.Sum(f => f.Size) == 11321692487L &&
             empireLighter.Files.Any(f => f.Sha256 != empireFull.Files.Single(g => g.Name == f.Name).Sha256) &&
             empireLighter.Files.Any(f => f.Sha256 != empireReduced1024.Files.Single(g => g.Name == f.Name).Sha256) &&
             empirePotato.Files.Any(f => f.Sha256 != empireReduced1024.Files.Single(g => g.Name == f.Name).Sha256) &&
             empirePotato256.Files.Any(f => f.Sha256 != empirePotato.Files.Single(g => g.Name == f.Name).Sha256),
             "Empire r72 catalogs pin exact archive sizes across all 5 texture tiers (Full, Lighter, 1024px, 512px, and 256px Ultra-Potato)");
-        check(empireFull.Files.Where(f => f.Name.EndsWith(".gpu_resources")).Sum(f => f.Size) == 13888509624L &&
-            empireLighter.Files.Where(f => f.Name.EndsWith(".gpu_resources")).Sum(f => f.Size) == 4090864824L &&
-            empireReduced1024.Files.Where(f => f.Name.EndsWith(".gpu_resources")).Sum(f => f.Size) == 3330805576L &&
-            empirePotato.Files.Where(f => f.Name.EndsWith(".gpu_resources")).Sum(f => f.Size) == 3330805576L &&
-            empirePotato256.Files.Where(f => f.Name.EndsWith(".gpu_resources")).Sum(f => f.Size) == 2169755516L &&
+        check(empireFull.Files.Where(f => f.Name.EndsWith(".gpu_resources")).Sum(f => f.Size) == 13887810552L &&
+            empireLighter.Files.Where(f => f.Name.EndsWith(".gpu_resources")).Sum(f => f.Size) == 4090690040L &&
+            empireReduced1024.Files.Where(f => f.Name.EndsWith(".gpu_resources")).Sum(f => f.Size) == 3330794632L &&
+            empirePotato.Files.Where(f => f.Name.EndsWith(".gpu_resources")).Sum(f => f.Size) == 3330794632L &&
+            empirePotato256.Files.Where(f => f.Name.EndsWith(".gpu_resources")).Sum(f => f.Size) == 2169752764L &&
             empireLighter.Files.Where(f => f.Name.EndsWith(".gpu_resources")).Sum(f => f.Size) <
             empireFull.Files.Where(f => f.Name.EndsWith(".gpu_resources")).Sum(f => f.Size) / 2 &&
             empirePotato256.Files.Where(f => f.Name.EndsWith(".gpu_resources")).Sum(f => f.Size) <
@@ -1354,7 +1354,7 @@ static class HellForgeTests
         oldEmpire.Texture = "lighter";
         oldEmpire.Mode = "clonedivers";
         check(oldEmpire.SelectionKey == $"r54/{HellForgePack.SupportedBuild}/commandos/lighter/False/True" &&
-            oldEmpire.Selection().Version == pinned.Version && oldEmpire.Selection().Files.Count == 159 && oldEmpire.Selection().Files.Sum(f => f.Size) == 10255815305L,
+            oldEmpire.Selection().Version == pinned.Version && oldEmpire.Selection().Files.Count == 159 && oldEmpire.Selection().Files.Sum(f => f.Size) == 10255831193L,
             "switching back to Clones selects r54 with saved textures and optional skins");
         oldEmpire.AppliedSelection = oldEmpire.SelectionKey.Replace("r54/", "r52/", StringComparison.Ordinal);
         check(oldEmpire.AppliedSelection != oldEmpire.SelectionKey && oldEmpire.Selection().Texture == "lighter",

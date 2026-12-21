@@ -63,9 +63,9 @@
       "Name": "Empire & Clone Camera Pullback",
       "Version": "0.1.15",
       "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/empire-camera-pullback-0.1.15.zip",
-      "Bytes": 55560,
-      "Sha256": "dd739265658e5a9c8984be49e6137c5bbe338f671e8db4f31da178e46311251d",
-      "ContentHash": "3f808b235e60443ce34dfe141b39abf5f5e84ef700f1b384cb2a87e26ad125f1",
+      "Bytes": 58295,
+      "Sha256": "b6841dd8ce5726d22c240460b6736b71555fa946342a521f299a6327dc30dbca",
+      "ContentHash": "64242db8de5e5f6d50d6451e09d3b94653c9491be779452a97952fe75d407c52",
       "Source": "Align AT-TE weapon aim during zoom and improve weapon mount detection (0.1.15, gameplay false, per-player)",
       "Optional": true
     },
@@ -85,9 +85,9 @@
       "Name": "Star Wars Localization Bridge",
       "Version": "0.2.26",
       "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/starwars-localization-0.2.26.zip",
-      "Bytes": 505729,
-      "Sha256": "0d42562e0656d7d74871a9083e61df57ea0de0258a652ca054747274ca85152b",
-      "ContentHash": "68a25ca6cb6c5df78f573712f53fc100333154c4e907424f9de1d540ad590c17",
+      "Bytes": 507395,
+      "Sha256": "7bb26c27032662f103d978b50edda670f1ce705ba5e82c32da104f5b27e96227",
+      "ContentHash": "7c185a80957513c90828e5ef78f50d845487cbd65df09cb667738602b954e026",
       "Source": "Align Empire r72 Armory labels, localize enemy and outpost names and ship prefixes, and remove debug citations (0.2.26, gameplay false, per-player)",
       "Optional": true
     },
@@ -105,12 +105,12 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.102",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/chaos-invasions-0.5.102.zip",
-      "Bytes": 334514,
-      "Sha256": "90c5bf75671f9b791cb5f90bdf16a4c15bce9ac85827cae2452db91f7bd363e3",
-      "ContentHash": "af9b0920a87fc269695f0cd307d57cb20a9cbc4c3ce83a10a13e27611c761f71",
-      "Source": "Cap foreign combat-floor growth, stagger carrier launches and smooth D10-D12 wave retries (0.5.102, gameplay true)",
+      "Version": "0.5.103",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/chaos-invasions-0.5.103.zip",
+      "Bytes": 334775,
+      "Sha256": "2c8902d9d1a80f64ea61e653ac233cacf4f853d148be7ac1bc85eb0ad1e23281",
+      "ContentHash": "7e863df7c0b073f4edc9db75b678e6830cbe47e65aeb85d049df90f9b3dcdf4b",
+      "Source": "Cap foreign combat-floor growth, stagger carrier launches and smooth D10-D12 wave retries (0.5.103, gameplay true)",
       "Optional": true
     },
     {
@@ -156,12 +156,12 @@
     {
       "Id": "local.heavy-seaf-presence",
       "Name": "Heavy SEAF Presence Everywhere",
-      "Version": "1.2.0-clonedivers.44",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.44.zip",
-      "Bytes": 222021,
-      "Sha256": "b22e4f49e3ebc4cc207033fdf591cb229dec946424120adc88c0d71a4e2dd62b",
-      "ContentHash": "27bbce2fed21d84ba7bde9def643b4b2ded749b8fd75ad8386d6578789da2b19",
-      "Source": "Eliminate backwards shuttle flight, vary shallow cross-map approaches and fire green Republic LAAT chin lasers (1.2.0-clonedivers.44, gameplay true)"
+      "Version": "1.2.0-clonedivers.45",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.45.zip",
+      "Bytes": 222204,
+      "Sha256": "652620e3e22e03136be329798ed9f1fec7deb53239e5284f0bd64f50634132f5",
+      "ContentHash": "aaf604b296615a51686c721826a9238a384123b8b64d15b314489636dff9a0a0",
+      "Source": "Eliminate backwards shuttle flight, vary shallow cross-map approaches and fire green Republic LAAT chin lasers (1.2.0-clonedivers.45, gameplay true)"
     },
     {
       "Id": "local.mod-9fd7880666f6",

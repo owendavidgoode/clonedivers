@@ -1220,10 +1220,11 @@ def staged_launcher(directory):
 def artifacts(catalog, roots):
     require(str(catalog["GameBuild"]) == BUILD and re.fullmatch(rf"build{BUILD}-r\d+[a-z0-9]*", catalog["Id"]),
             "wrong gameplay catalog")
-    required = {CAMERA: "0.1.15", "clonedivers.starwars-localization": "0.2.26", SEAF: "1.2.0-clonedivers.45"}
-    pins = {row["Id"]: row["Version"] for row in catalog["Artifacts"]}
-    for mid, version in required.items():
-        require(pins.get(mid) == version, f"Wave 2C requires {mid} {version}")
+    from scope_ledger import check_r30_pins
+    try:
+        check_r30_pins(catalog)
+    except ValueError as error:
+        raise Blocked(str(error)) from error
     versions, paths = {}, {}
     for row in catalog["Artifacts"]:
         mid = row["Id"]
