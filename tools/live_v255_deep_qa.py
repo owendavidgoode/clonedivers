@@ -2501,7 +2501,7 @@ class Game:
         end = time.perf_counter_ns()
         self.check()
         if snap.get("world") is not True or snap["detail"] <= 0:
-            if labels[0] in ("fleet", "orbit", "hellpod"):
+            if labels[0] in ("fleet", "orbit", "hellpod", "ship_ready"):
                 self.event("loading", png=path.name)
                 return None
             raise Blocked("blank or HUD-only game client")
@@ -2509,7 +2509,7 @@ class Game:
             with Image.open(path) as image:
                 world_image(image)
         except Blocked:
-            if labels[0] in ("fleet", "orbit", "hellpod"):
+            if labels[0] in ("fleet", "orbit", "hellpod", "ship_ready"):
                 self.event("loading", png=path.name)
                 return None
             raise
@@ -2998,7 +2998,8 @@ class Game:
             navigate.to_ship(self.paths, self.manifest, note=lambda *_: self.guard(), settle=5)
         require(self.ctrl.call("inspect")["state"] == 3, "did not reach ship")
         ship_prefix = "ISD" if self.mode == "empire" else "RSD"
-        wait_for(self.check, lambda: includes(self.text(self.capture("ship_ready"), (0, 0, .45, .16)), ship_prefix),
+        wait_for(self.check,
+                 lambda: (s := self.capture("ship_ready")) is not None and includes(self.text(s, (0, 0, .45, .16)), ship_prefix),
                  25, f"{ship_prefix} ship HUD after defrost", .6)
         _, fwd = self.ship_pos()
         self.ship_yaw = math.degrees(math.atan2(fwd[0], fwd[1])) if fwd else 0.0
