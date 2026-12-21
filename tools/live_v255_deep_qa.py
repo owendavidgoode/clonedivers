@@ -938,8 +938,12 @@ function Get-ImageWords($path) {
             $result = Get-WinResult ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
             foreach ($line in $result.Lines) {
                 $boxes = @($line.Words | ForEach-Object {$_.BoundingRect})
+                $wlist = @($line.Words | ForEach-Object {
+                    @{text=$_.Text; x=$_.BoundingRect.X; y=$_.BoundingRect.Y;
+                      r=($_.BoundingRect.X + $_.BoundingRect.Width); b=($_.BoundingRect.Y + $_.BoundingRect.Height)}
+                })
                 @{text=$line.Text; x=$boxes[0].X; y=$boxes[0].Y;
-                  r=($boxes[-1].X + $boxes[-1].Width); b=($boxes[-1].Y + $boxes[-1].Height)}
+                  r=($boxes[-1].X + $boxes[-1].Width); b=($boxes[-1].Y + $boxes[-1].Height); words=$wlist}
             }
         } finally { $bitmap.Dispose() }
     } finally { $stream.Dispose() }
@@ -2567,27 +2571,139 @@ class Game:
         with Image.open(path) as image:
             enlarged = self.dir / f"text-{self.index}.png"
             image.resize((2560, 1440)).save(enlarged, compress_level=1)
-        found = [line for line in self.ui.call(path=str(enlarged)) if words(line["text"]) in labels]
-        require(len(found) == 1, f"need one visible menu entry {labels}")
-        row = found[0]
+        targets = {words(x) for x in labels}
+        ocr_lines = self.ui.call(path=str(enlarged))
+        found = [line for line in ocr_lines if words(line["text"]) in targets]
+        if not found:
+            for line in ocr_lines:
+                wlist = line.get("words") or []
+                for n in range(1, min(4, len(wlist) + 1)):
+                    for idx in range(len(wlist) - n + 1):
+                        span = wlist[idx:idx + n]
+                        if words(" ".join(w["text"] for w in span)) in targets:
+                            found.append({"x": span[0]["x"], "y": min(w["y"] for w in span),
+                                          "r": span[-1]["r"], "b": max(w["b"] for w in span)})
+        require(len(found) >= 1, f"need visible menu entry {labels}")
+        row = min(found, key=lambda r: (round(r["y"] / 48), r["x"]))
         self.act(click=[round((row["x"]+row["r"])/4), round((row["y"]+row["b"])/4)])
         time.sleep(.45)
+
+    def ship_pos(self):
+        info = self.ctrl.call("inspect")
+        require(info.get("state") == 3 and info.get("position"), "lost ship avatar position")
+        return info["position"], info.get("forward")
+
+    def ship_turn(self, target_yaw):
+        yaw = getattr(self, "ship_yaw", 0.0)
+        delta = (target_yaw - yaw + 180.0) % 360.0 - 180.0
+        remaining = round(delta / 0.042)
+        while abs(remaining) > 20:
+            step = max(-1400, min(1400, remaining))
+            self.act(dx=step, seconds=.12)
+            yaw = (yaw + step * 0.042 + 180.0) % 360.0 - 180.0
+            remaining -= step
+            time.sleep(.08)
+        self.ship_yaw = yaw
+
+    def ship_goto(self, tx, ty, *, prompt=None, tol=0.55, max_steps=18):
+        for _ in range(max_steps):
+            if prompt:
+                shot = self.capture("walk")
+                if includes(self.text(shot), prompt):
+                    return True
+            pos, _ = self.ship_pos()
+            dx_w, dy_w = tx - pos[0], ty - pos[1]
+            dist = math.hypot(dx_w, dy_w)
+            if dist <= tol:
+                break
+            want_yaw = math.degrees(math.atan2(dx_w, dy_w))
+            self.ship_turn(want_yaw)
+            hold = min(0.45, max(0.12, dist / 4.2))
+            self.act(keys=("W",), seconds=round(hold, 2))
+            pos2, _ = self.ship_pos()
+            moved = math.hypot(pos2[0] - pos[0], pos2[1] - pos[1])
+            if moved >= 0.18:
+                self.ship_yaw = math.degrees(math.atan2(pos2[0] - pos[0], pos2[1] - pos[1]))
+            elif abs(pos[0]) > 0.7 and abs(tx) < 0.5:
+                # Step off side railing back toward X=0 centerline
+                nudge_yaw = 90.0 if pos[0] < 0 else -90.0
+                self.ship_turn(nudge_yaw)
+                self.act(keys=("W",), seconds=.22)
+        if prompt:
+            return includes(self.text(self.capture("walk")), prompt)
+        return False
 
     def ship_walk(self, name):
         prompt = {"table": TABLE[self.mode], "pod": "Drop Pod"}.get(name, name)
         if not self.action_route(name):
-            for _ in range(20):
-                shot = self.capture("walk")
-                if includes(self.text(shot), prompt):
-                    break
-                self.act(keys=("W",), seconds=.38)
+            pos, _ = self.ship_pos()
+            if abs(pos[0]) > 0.65 and name != "pod":
+                self.ship_goto(0.0, pos[1], prompt=prompt, tol=0.45, max_steps=8)
+            if name == "armory":
+                for y_try in (2.35, 1.55, 3.1, 0.8, 3.75):
+                    if self.ship_goto(0.0, y_try, prompt=prompt, tol=0.45, max_steps=12):
+                        break
+                    self.ship_turn(-90.0)
+                    if self.ship_goto(-2.1, y_try, prompt=prompt, tol=0.3, max_steps=6):
+                        break
+                    self.ship_goto(0.0, y_try, tol=0.45, max_steps=6)
+            elif name == "ship management":
+                for y_try in (2.2, 1.35, 3.05, 0.55, 3.75):
+                    if self.ship_goto(0.0, y_try, prompt=prompt, tol=0.45, max_steps=12):
+                        break
+                    self.ship_turn(90.0)
+                    if self.ship_goto(2.1, y_try, prompt=prompt, tol=0.3, max_steps=6):
+                        break
+                    self.ship_goto(0.0, y_try, tol=0.45, max_steps=6)
+            elif name == "table":
+                self.ship_goto(0.0, 3.6, prompt=prompt, tol=0.5, max_steps=12)
+                self.ship_turn(0.0)
+                for _ in range(16):
+                    if includes(self.text(self.capture("walk")), prompt):
+                        break
+                    self.act(keys=("W",), seconds=.32)
+            elif name == "pod":
+                candidates = [(-2.6, 7.6, -90.0), (-3.3, 8.5, -45.0), (-3.3, 7.0, -120.0),
+                              (2.6, 7.6, 90.0), (3.3, 8.5, 45.0), (0.0, -2.6, 180.0),
+                              (-1.8, -3.2, -135.0), (1.8, -3.2, 135.0)]
+                for tx, ty, look in candidates:
+                    if self.ship_goto(tx, ty, prompt=prompt, tol=0.55, max_steps=12):
+                        break
+                    self.ship_turn(look)
+                    if includes(self.text(self.capture("walk")), prompt):
+                        break
+            else:
+                for _ in range(20):
+                    shot = self.capture("walk")
+                    if includes(self.text(shot), prompt):
+                        break
+                    self.act(keys=("W",), seconds=.38)
         require(includes(self.text(self.capture("arrival")), prompt), f"missing {prompt} interaction prompt")
+
+    def ensure_armory_sidebar(self):
+        for _ in range(4):
+            txt = self.text(self.capture("menu"))
+            if re.search(r"\barmors?\b", words(txt)) and re.search(r"\bhelmets?\b", words(txt)):
+                return
+            if includes(txt, "armory"):
+                try:
+                    self.click_text("armory")
+                    continue
+                except Blocked:
+                    pass
+            self.key("C", .45)
 
     def armory_piece(self, key, piece):
         label = KITS[key]
         if not self.action_route(key+"_"+piece):
+            self.ensure_armory_sidebar()
             self.click_text(piece, piece+"s")
-            for i in range(120):
+            for _ in range(24):
+                self.key("UP", .04)
+            for _ in range(4):
+                self.key("LEFT", .04)
+            time.sleep(.2)
+            for i in range(180):
                 path = self.capture("browse")
                 if kit_label(key, self.text(path)):
                     self.key("SPACE", .6)
@@ -2607,11 +2723,23 @@ class Game:
         self.report.setdefault("worn", {})[name] = outfit(current.get("outfit"), name)
         if name == "biker_scout_far_lod":
             compare_walkway(self.report)
-        self.burst(1.5, name)
+            if getattr(self, "input", None):
+                self.burst(.8, name)
+                self.act(dy=320, seconds=.18)
+                self.burst(.9, name)
+                self.act(dy=200, seconds=.15)
+                self.burst(.8, name)
+                self.act(dy=-520, seconds=.2)
+                return
+        self.burst(1.2, name)
+        if getattr(self, "input", None):
+            self.act(dx=900, seconds=.15)
+            self.burst(.6, name)
+            self.act(dx=-900, seconds=.15)
 
     def armory(self):
         self.ship_walk("armory")
-        self.key("E", .8)
+        self.key("E", .9)
         # Biker Scout goes last so no subsequent preview can change the far shot.
         for key in [k for k in KITS if k != "biker_scout"] + ["biker_scout"]:
             body = self.armory_piece(key, "armor")
@@ -2629,7 +2757,7 @@ class Game:
             if key == "tk":
                 self.key("ESC", .8)
                 self.equipped_view("tk_walkway")
-                self.key("E", .8)
+                self.key("E", .9)
         self.key("ESC", .8)
         self.equipped_view("biker_scout_walkway")
         self.ship_walk("table")
@@ -2640,18 +2768,42 @@ class Game:
         with self.during("fleet" if self.mode == "empire" else "orbit", period=.5):
             navigate.to_ship(self.paths, self.manifest, note=lambda *_: self.guard(), settle=5)
         require(self.ctrl.call("inspect")["state"] == 3, "did not reach ship")
-        self.action_route("bridge", [{"keys": ["W"], "seconds": .7}])
-        self.burst(1, "bridge")
-        for dx in (380, 380, 380, -1500, -380, 740):
-            self.act(dx=dx, seconds=.16)
-            self.capture("bridge")
+        ship_prefix = "ISD" if self.mode == "empire" else "RSD"
+        wait_for(self.check, lambda: includes(self.text(self.capture("ship_ready"), (0, 0, .45, .16)), ship_prefix),
+                 25, f"{ship_prefix} ship HUD after defrost", .6)
+        _, fwd = self.ship_pos()
+        self.ship_yaw = math.degrees(math.atan2(fwd[0], fwd[1])) if fwd else 0.0
+        if "bridge" in self.route:
+            self.action_route("bridge")
+            self.burst(1, "bridge")
+        else:
+            seen_monitor = False
+            for bay_y in (-3.2, -1.4):
+                self.ship_goto(0.0, bay_y, tol=0.55, max_steps=14)
+                self.act(dy=-160, seconds=.14)
+                for _ in range(8):
+                    shot = self.capture("bridge")
+                    if includes(self.text(shot), "FLEET COMMAND"):
+                        seen_monitor = True
+                    self.act(dx=1071, seconds=.16)
+                    self.ship_yaw = (self.ship_yaw + 1071 * 0.042 + 180.0) % 360.0 - 180.0
+                self.act(dy=160, seconds=.14)
+                if seen_monitor:
+                    break
         if self.mode == "empire":
             self.armory()
         else:
             self.ship_walk("table")
-        self.action_route("officer", [{"dx": -650, "seconds": .24}])
-        self.burst(1.5, "officer")
-        self.action_route("face_table", [{"dx": 650, "seconds": .24}])
+        if "officer" in self.route:
+            self.action_route("officer")
+            self.burst(1.5, "officer")
+            self.action_route("face_table", [{"dx": 650, "seconds": .24}])
+        else:
+            for step_dx in (-700, -650, -650):
+                self.act(dx=step_dx, seconds=.16)
+                self.burst(.55, "officer")
+            for step_dx in (1000, 1000):
+                self.act(dx=step_dx, seconds=.16)
 
 
     def permits(self):
@@ -2659,14 +2811,23 @@ class Game:
         self.key("E", .9)
         if not self.action_route("permits"):
             self.click_text("stratagems")
-            self.click_text("robotics workshop")
+            for _ in range(45):
+                txt = self.text(self.capture("permit_list"))
+                if includes(txt, "robotics workshop") or includes(txt, "AT-ST Scout Walker"):
+                    break
+                self.key("DOWN", .12)
+            if includes(txt, "robotics workshop"):
+                try:
+                    self.click_text("robotics workshop")
+                except Blocked:
+                    pass
         for item in ("scout", "assault"):
             label = f"AT-ST {item.title()} Walker"
             if not self.action_route(item+"_permit"):
-                for _ in range(30):
+                for step_i in range(70):
                     if includes(self.text(self.capture("permit_list")), label):
                         break
-                    self.key("DOWN")
+                    self.key("DOWN" if step_i < 45 else "UP", .12)
                 self.click_text(words(label))
             permit_text(self.text(self.capture(item+"_permit")), label)
         if not self.action_route("leave_permits"):
