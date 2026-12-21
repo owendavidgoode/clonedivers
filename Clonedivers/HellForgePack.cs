@@ -875,7 +875,7 @@ public static class HellForgePack
             {
                 var old = previous.Files[file.Name];
                 // The selection identifies the request. Only a prior verification can attest the bytes.
-                if (old.Snapshot == null || old.Sha256 == null ||
+                if (!PackArtifactEngine.CanReuseHash(old.Snapshot) || old.Sha256 == null ||
                     !old.Sha256.Equals(file.Sha256, StringComparison.OrdinalIgnoreCase)) continue;
                 cache[Path.Combine(before.Folder, file.Name)] = new(old.Size, old.LastWriteTicks,
                     old.CreationTicks, old.Sha256, previous.VerifiedUtcTicks) { Snapshot = old.Snapshot };
@@ -895,7 +895,8 @@ public static class HellForgePack
         if (!SameMetadata(before, after) || before.Files.Any(pair => after.Files[pair.Key] != pair.Value))
             throw new InvalidDataException("The installed pack changed during verification. Retry before launching.");
         ct.ThrowIfCancellationRequested();
-        bool warm = previous != null && reads == 0;
+        // Empty payloads never issue reads, so zero reads alone cannot establish a cache hit.
+        bool warm = previous != null && reads == 0 && before.Files.Values.All(f => PackArtifactEngine.CanReuseHash(f.Snapshot));
         if (verifyCachePath != null && (!warm || migrate))
         {
             foreach (var file in expected.Files)
@@ -973,7 +974,7 @@ public static class HellForgePack
             var info = new FileInfo(FileSafety.Child(folder, name));
             if (!info.Exists) throw new InvalidDataException($"Missing pack file: {name}.");
             return new(info.Length, info.LastWriteTimeUtc.Ticks, info.CreationTimeUtc.Ticks,
-                payload ? Pack.FileSnapshot.ForCache(info.FullName) : null);
+                payload ? PackArtifactEngine.ReadSnapshot(info.FullName) : null);
         }
         var receipt = Read(ReceiptName);
         var manifest = Read("manifest.json");

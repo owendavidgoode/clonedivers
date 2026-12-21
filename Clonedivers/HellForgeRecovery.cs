@@ -8,7 +8,10 @@ namespace Clonedivers;
 
 public sealed partial class HellForgeClient
 {
-    sealed record PackIntent(int Format, string Root, string Backup, string Mode, string BeforeSha256, string State);
+    // Legacy Format 1 records have no switch list. An empty list means no switch was attempted.
+    sealed record PackIntent(int Format, string Root, string Backup, string Mode, string BeforeSha256, string State,
+        string[]? SwitchedByTx = null);
+    const int PackIntentLimit = 16384;
     sealed record PackSnapshot(HellForgeMods Mods, HellForgeStatus Status, List<PackBackupFile> Files);
     static StringComparison RecoveryPathComparison => OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
     internal string PackIntentPath => Path.Combine(CacheRoot, "transactions", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
@@ -57,10 +60,11 @@ public sealed partial class HellForgeClient
         var path = PackIntentPath;
         RejectAncestors(path);
         if (!File.Exists(path)) return null;
-        if (new FileInfo(path).Length > 16384) throw new InvalidDataException("Appearance recovery record is oversized.");
+        if (new FileInfo(path).Length > PackIntentLimit) throw new InvalidDataException("Appearance recovery record is oversized.");
         var intent = ParseRecovery<PackIntent>(File.ReadAllText(path));
         if (intent.Format != 1 || !Root.Equals(intent.Root, RecoveryPathComparison) || intent.Mode is not ("regular" or "clonedivers" or "commandos" or "empire") ||
             intent.State is not ("pending" or "applied" or "restored") || !FileSafety.IsSha256(intent.BeforeSha256) ||
+            intent.SwitchedByTx is { } ids && (ids.Any(string.IsNullOrWhiteSpace) || ids.Distinct(StringComparer.Ordinal).Count() != ids.Length) ||
             string.IsNullOrWhiteSpace(intent.Backup) || !Path.IsPathFullyQualified(intent.Backup) || intent.Backup.Contains('\0'))
             throw new InvalidDataException("Appearance recovery record does not match this installation or format.");
         var backup = Path.GetFullPath(intent.Backup);
@@ -86,11 +90,19 @@ public sealed partial class HellForgeClient
     }
     void WritePackIntent(PackIntent intent)
     {
-        FileSafety.WriteAtomic(PackIntentPath, JsonSerializer.SerializeToUtf8Bytes(intent, HellForgePack.Json));
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(intent, HellForgePack.Json);
+        if (bytes.Length > PackIntentLimit) throw new InvalidDataException("Appearance recovery record is oversized.");
+        FileSafety.WriteAtomic(PackIntentPath, bytes);
+    }
+    PackIntent RecordPackSwitches(PackIntent intent, string[] ids)
+    {
+        var next = intent with { SwitchedByTx = [.. intent.SwitchedByTx!, .. ids] };
+        WritePackIntent(next);
+        return next;
     }
     async Task<PackIntent> BeginPackIntentAsync(string backup, string mode, CancellationToken ct)
     {
-        var intent = new PackIntent(1, Root, backup, mode, await HellForgePack.HashAsync(Path.Combine(backup, "before.json"), ct), "pending");
+        var intent = new PackIntent(1, Root, backup, mode, await HellForgePack.HashAsync(Path.Combine(backup, "before.json"), ct), "pending", SwitchedByTx: []);
         ct.ThrowIfCancellationRequested();
         WritePackIntent(intent); // durable intent precedes the first official mutation
         return intent;
@@ -136,6 +148,15 @@ public sealed partial class HellForgeClient
         try { return File.ReadAllText($"/proc/{pid}/cmdline").TrimEnd('\0').Split('\0'); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return null; }
     }
+    static bool IsAppearanceSwitch(HellForgeMod mod) => HellForgePack.IsStarWarsOverhaulMod(mod) ||
+        mod.Id == DifficultyId || HellForgePreset.IsModeCompanion(mod.Id) || HellForgePreset.IsOptionalModeOverlay(mod);
+
+    // Before rollback any switch may differ. Afterwards verify only our switches.
+    // Identity, options and relative order stay protected in both comparisons.
+    static string ProtectedPackState(HellForgeMods catalog, string? importedId, IReadOnlyCollection<string>? verifySwitches = null) =>
+        PackState(catalog with { Mods = catalog.Mods.Select(m => IsAppearanceSwitch(m) && verifySwitches?.Contains(m.Id) != true
+            ? m with { Enabled = false } : m).ToList() }, importedId);
+
     public async Task RecoverInterruptedPackAsync(CancellationToken ct = default)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -179,14 +200,14 @@ public sealed partial class HellForgeClient
         // other appearances, difficulty and companions, but cannot change their
         // identity, version, options or relative order. Check those before the first rollback write.
         var importedId = intent.Mode == "regular" ? null : HellForgePack.PackId(intent.Mode);
-        string ProtectedState(HellForgeMods catalog) => PackState(catalog with { Mods = catalog.Mods
-            .Select(m => HellForgePack.IsStarWarsOverhaulMod(m) || m.Id == DifficultyId || HellForgePreset.IsModeCompanion(m.Id) || HellForgePreset.IsOptionalModeOverlay(m)
-                ? m with { Enabled = false } : m).ToList() }, importedId);
-        if (current.Problems.Length != 0 || ProtectedState(current) != ProtectedState(snapshot.Mods))
+        var switchedByTx = intent.SwitchedByTx?.ToHashSet(StringComparer.Ordinal);
+        if (switchedByTx != null && switchedByTx.Any(id => id != importedId && !snapshot.Mods.Mods.Any(m => m.Id == id && IsAppearanceSwitch(m))))
+            throw new InvalidDataException("The saved appearance switches do not match the original selection.");
+        if (current.Problems.Length != 0 || ProtectedPackState(current, importedId) != ProtectedPackState(snapshot.Mods, importedId))
             throw new InvalidDataException("Other gameplay mods changed after the interrupted appearance operation. Review the saved snapshot before recovering; those choices were not overwritten.");
         await RequireIdleAsync(ct);
         RequireCliQuiescent();
-        await RestorePackChangeAsync(snapshot.Mods, snapshot.Status, intent.Mode, old, intent.Backup, snapshot.Files, ct);
+        await RestorePackChangeAsync(snapshot.Mods, snapshot.Status, intent.Mode, old, intent.Backup, snapshot.Files, ct, switchedByTx);
         SavePackOutcome(intent.Backup, "restored");
         WritePackIntent(intent with { State = "restored" });
         PrunePackStorage(intent.Backup, snapshot.Mods);

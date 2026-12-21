@@ -365,6 +365,15 @@ internal static class GameplayInstallTests
                 catalog.Artifacts[i] = updated;
             }
 
+            cli.FailNextModPack = true;
+            bool freshRestored = false;
+            try { await client.InstallGameplayAsync(client.GameplayCache, activeMode: "empire"); }
+            catch (IOException e) { freshRestored = e.Message.Contains("previous mod selection was restored"); }
+            var removals = cli.Calls.Where(c => c[0] == "mod-remove").ToList();
+            check(freshRestored && cli.Mods.Count == 3 && client.InterruptedGameplayProblem() == null &&
+                removals.Count == catalog.Artifacts.Count && removals[^1][2] == HellForgePreset.BingusSharedLoader,
+                "Fresh rollback keeps Bingus installed until all dependent Lua mods have been removed");
+
             // 1. Fresh InstallGameplayAsync on 0.5.0-beta where pack.* imports unpack to folders with archive: null
             await client.InstallGameplayAsync(client.GameplayCache, activeMode: "empire");
             var installedMods = await client.ModsAsync();
@@ -379,6 +388,8 @@ internal static class GameplayInstallTests
             check(packMods.Count == 2 && packMods.All(m => m.Archive == null) && directFolderHashThrows &&
                 missingAfterInstall.Count == 0 && noTempZipLeak,
                 "InstallGameplayAsync and MissingGameplayAsync verify both archive:null pack.* folders via ephemeral temp zips with 0 leaked temp files while non-zip pack.* mod-hash throws IOException (#47)");
+
+            await CandidateUpgradeAsync(client, cli, check);
 
             if (retainArchives)
                 foreach (var pack in packMods)
@@ -546,6 +557,7 @@ internal static class GameplayInstallTests
                 "InstallGameplayAsync automatically disables superseded Smarter SEAF 1.0.4 via mod-switch --on no");
 
             await GameplayOrderRollbackAsync(freshRecoveryClient, cli, check);
+            await LostConfigurationAckAsync(freshRecoveryClient, cli, check);
             await ConcurrentCompanionRepairAsync(freshRecoveryClient, cli,
                 installedMods.Mods.Single(m => m.Id == HellForgePreset.CleanExit), check);
             await DivergedGameplayImportAsync(freshRecoveryClient, cli, check);
@@ -555,6 +567,37 @@ internal static class GameplayInstallTests
             catalog.Artifacts.Clear();
             catalog.Artifacts.AddRange(originalArtifacts);
         }
+    }
+
+    static async Task CandidateUpgradeAsync(HellForgeClient client, Fake050CliCommands cli, Action<bool, string> check)
+    {
+        var path = client.PackIntentPath + ".gameplay.json";
+        var receipt = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!;
+        var selection = HellForgePack.PinnedSelection("empire", "full");
+        var packId = HellForgePack.PackId(selection.Mode);
+        cli.Mods.Add(new(packId, "EmpireDivers", true, Path.Combine(client.Root, "mods", packId), ["pack"]));
+        var index = cli.Mods.FindIndex(m => m.Id == HellForgePreset.ChaosInvasions);
+        var chaos = cli.Mods[index];
+        foreach (var revision in new[] { "build25480438-r29", HellForgeGameplayCatalog.Pinned.Id })
+        {
+            receipt["Catalog"] = revision;
+            File.WriteAllText(path, receipt.ToJsonString());
+            cli.Mods[index] = chaos with { Version = "0.5.102", Enabled = false };
+            check((await client.MissingGameplayAsync()).Count == 0, revision + " preserves disabled Chaos 0.5.102");
+            cli.Mods[index] = chaos with { Version = "0.5.102", Enabled = true };
+            check(await client.MissingGameplayAsync() is [{ Id: HellForgePreset.ChaosInvasions, Version: "0.5.103" }],
+                revision + " selects only the enabled Chaos 0.5.102 upgrade with every other artifact at r30");
+            cli.Calls.Clear();
+            bool refused = false;
+            try { await client.PlayAsync(selection); }
+            catch (InvalidDataException e) { refused = e.Message.Contains("Chaos Invasions is outdated or damaged"); }
+            check(refused && cli.Calls.All(c => c[0] != "play"), revision + " blocks Chaos 0.5.102 before launching");
+        }
+        cli.Mods.RemoveAll(m => m.Id == packId);
+        var imports = cli.Imports;
+        await client.InstallGameplayAsync(client.GameplayCache, activeMode: "empire");
+        check(cli.Imports == imports + 1 && cli.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.103" } &&
+            (await client.MissingGameplayAsync()).Count == 0, "RC2 setup upgrades only Chaos to 0.5.103 and verifies the result");
     }
 
     static async Task GameplayOrderRollbackAsync(HellForgeClient client, Fake050CliCommands cli, Action<bool, string> check)
@@ -569,12 +612,19 @@ internal static class GameplayInstallTests
             mods[index] = mods[index] with { Enabled = false };
             mods.Add(new("unrelated.one", "One", true, "one", []));
             mods.Add(new("unrelated.two", "Two", true, "two", []));
+            mods.Add(new("zz.local.stats", "Local Stats", true, "stats", ["local-stats"]));
+            cli.ApplyOrder(mods.Select(m => m.Id));
             var expected = mods.Select(m => m.Id).ToArray();
             cli.AfterOrderOnce = () =>
             {
+                var journal = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(client.PackIntentPath + ".gameplay.json"))!;
+                check(journal["Changes"]!["ReorderedByTx"]!.Deserialize<string[]>()!.SequenceEqual(mods.Select(m => m.Id)) &&
+                    mods[0].Id == "zz.local.stats" && !mods.Select(m => m.Id).SequenceEqual(expected),
+                    "Gameplay journal owns the effective grouped order before the CLI acknowledges mod-order");
                 if (externalEdit)
                 {
-                    (mods[^1], mods[^2]) = (mods[^2], mods[^1]);
+                    int a = mods.FindIndex(m => m.Id == "unrelated.one"), b = mods.FindIndex(m => m.Id == "unrelated.two");
+                    (mods[a], mods[b]) = (mods[b], mods[a]);
                     expected = mods.Select(m => m.Id).ToArray();
                 }
                 throw new IOException("Simulated error after applying load order.");
@@ -585,11 +635,49 @@ internal static class GameplayInstallTests
             check(restored && client.InterruptedGameplayProblem() == null &&
                 !mods.Single(m => m.Id == HellForgePreset.StarWarsLocalization).Enabled &&
                 mods.Select(m => m.Id).SequenceEqual(expected) &&
-                cli.Calls.Count(c => c[0] == "mod-order") == (externalEdit ? 1 : 2),
+                cli.Calls.Count(c => c[0] == "mod-order") == (externalEdit ? 1 : 2) &&
+                (externalEdit || cli.Calls.Last(c => c[0] == "mod-order")[2] == string.Join(",", expected)),
                 externalEdit ? "Gameplay rollback preserves a later swap of two unrelated mods" :
                     "Gameplay rollback reverses its own order change when the applied sequence still matches");
             mods.Clear();
             mods.AddRange(original);
+        }
+    }
+
+    static async Task LostConfigurationAckAsync(HellForgeClient client, Fake050CliCommands cli, Action<bool, string> check)
+    {
+        foreach (var (id, command) in new[] { (HellForgePreset.StarWarsLocalization, "mod-switch"), (HellForgePreset.GuardDogs, "mod-pack") })
+        {
+            cli.Mods.RemoveAll(m => m.Id == id);
+            foreach (var applied in new[] { false, true })
+            {
+                cli.Calls.Clear();
+                cli.DisableNewImport = command == "mod-switch";
+                var fault = new LoseAcknowledgement(cli,
+                    args => args[0] == command && args[2] == id && (command == "mod-switch" || args[4] == "Sentry Safety"), applied);
+                var setup = new HellForgeClient(client.Root, fault) { RequireCliQuiescent = () => { } };
+                bool interrupted = false;
+                try { await setup.InstallGameplayAsync(setup.GameplayCache, activeMode: "empire"); }
+                catch (HellForgeCommandOutcomeUnknownException) { interrupted = true; }
+                cli.DisableNewImport = false;
+                var recovery = new HellForgeClient(client.Root, cli) { RequireCliQuiescent = () => { } };
+                var index = cli.Mods.FindIndex(m => m.Id == id);
+                var imported = cli.Mods[index];
+                check(interrupted && recovery.InterruptedGameplayProblem() != null &&
+                    (command == "mod-switch" ? imported.Enabled : !imported.Options!.Single(o => o.Name == "Sentry Safety").On) == applied,
+                    $"Interrupted {command} leaves an imported mod in the expected state (applied={applied})");
+                cli.Mods[index] = imported with { Name = "Edited elsewhere" };
+                bool refused = false;
+                try { await recovery.RecoverGameplayAsync(); } catch (InvalidDataException) { refused = true; }
+                check(refused && recovery.InterruptedGameplayProblem() != null && cli.Calls.All(c => c[0] != "mod-remove"),
+                    $"Interrupted {command} refuses a third state (applied={applied})");
+                cli.Mods[index] = imported;
+                await recovery.RecoverGameplayAsync();
+                check(recovery.InterruptedGameplayProblem() == null && cli.Mods.All(m => m.Id != id) &&
+                    cli.Calls.Single(c => c[0] == "mod-remove")[2] == id,
+                    $"Restart undoes only the owned import across lost {command} acknowledgement (applied={applied})");
+            }
+            await client.InstallGameplayAsync(client.GameplayCache, activeMode: "empire");
         }
     }
 
@@ -676,6 +764,7 @@ internal static class GameplayInstallTests
         public Action? AfterOrderOnce;
         public CancellationTokenSource? CancelAfterAdd;
         public bool LoseNextModAddAck;
+        public bool DisableNewImport;
         public int Imports;
         public Action<string>? AfterBackupHash;
         string? backupToCheck;
@@ -695,6 +784,20 @@ internal static class GameplayInstallTests
                 File.WriteAllText(Path.Combine(dir, "hellforge-mod.json"), JsonSerializer.Serialize(new { id, name, version = ver }));
                 Mods.Add(new(id, name, true, dir, ["bundled", "code"], ver, Archive: null));
             }
+        }
+
+        static bool Cosmetic(string id) => id.StartsWith("pack.", StringComparison.Ordinal) ||
+            HellForgePreset.IsModeCompanion(id) || id is HellForgePreset.CleanExit or HellForgePreset.DedicatedMeleeSlot;
+
+        // HellForge.Core ModCatalog.Ordered places new rows first within each group.
+        public void ApplyOrder(IEnumerable<string> ids)
+        {
+            var rank = ids.Select((id, i) => (id, i)).ToDictionary(x => x.id, x => x.i, StringComparer.Ordinal);
+            var effective = Mods.OrderBy(m => Cosmetic(m.Id)).ThenBy(m => m.Id != "zz.local.stats")
+                .ThenBy(m => rank.ContainsKey(m.Id)).ThenBy(m => rank.GetValueOrDefault(m.Id))
+                .ThenBy(m => m.Id, StringComparer.Ordinal).ToArray();
+            Mods.Clear();
+            Mods.AddRange(effective);
         }
 
         static string ComputeModHashFromFolder(string folder, string id, string version)
@@ -748,13 +851,16 @@ internal static class GameplayInstallTests
                             id = m.Id,
                             name = m.Name,
                             enabled = m.Enabled,
+                            group = Cosmetic(m.Id) ? "cosmetic" : "gameplay",
                             folder = m.Folder,
                             archive = m.Archive,
                             tags = m.Tags,
                             version = m.Version,
                             options = m.Options?.Select(o => new { name = o.Name, on = o.On })
                         }),
-                        problems = Array.Empty<string>(),
+                        problems = Mods.Any(m => m.Enabled && m.Tags.Contains("lua")) &&
+                            !Mods.Any(m => m.Enabled && m.Id == HellForgePreset.BingusSharedLoader)
+                            ? new[] { "Dedicated Melee Slot needs Bingus Shared Loader" } : Array.Empty<string>(),
                         modlist = "fixture"
                     };
                     break;
@@ -800,6 +906,7 @@ internal static class GameplayInstallTests
                 case "mod-add":
                 {
                     Imports++;
+                    var priorOrder = Mods.Select(m => m.Id).ToArray();
                     var zipPath = args[2];
                     var tempExtract = Path.Combine(Path.GetTempPath(), "fake050-mod-add-" + Guid.NewGuid().ToString("N"));
                     try
@@ -816,9 +923,9 @@ internal static class GameplayInstallTests
                             if (Directory.Exists(dest)) Directory.Delete(dest, true);
                             ZipFile.ExtractToDirectory(zipPath, dest);
                             var prev = Mods.FirstOrDefault(m => m.Id == id);
-                            var enabled = prev?.Enabled ?? true;
+                            var enabled = prev?.Enabled ?? !DisableNewImport;
                             Mods.RemoveAll(m => m.Id == id);
-                            Mods.Add(new(id, name, enabled, dest, ["code"], ver, Archive: null));
+                            Mods.Add(new(id, name, enabled, dest, id == HellForgePreset.DedicatedMeleeSlot ? ["code", "lua"] : ["code"], ver, Archive: null));
                             result = new { id, installed = dest };
                         }
                         else
@@ -847,6 +954,7 @@ internal static class GameplayInstallTests
                         }
                     }
                     finally { if (Directory.Exists(tempExtract)) Directory.Delete(tempExtract, true); }
+                    ApplyOrder(priorOrder);
                     CancelAfterAdd?.Cancel();
                     CancelAfterAdd = null;
                     if (LoseNextModAddAck)
@@ -897,12 +1005,13 @@ internal static class GameplayInstallTests
                 case "mod-order":
                 {
                     var order = args[2].Split(',', StringSplitOptions.RemoveEmptyEntries);
-                    var rank = order.Select((id, i) => (id, i)).ToDictionary(x => x.id, x => x.i, StringComparer.Ordinal);
-                    Mods.Sort((a, b) => rank.GetValueOrDefault(a.Id, 999).CompareTo(rank.GetValueOrDefault(b.Id, 999)));
+                    ApplyOrder(order);
+                    var settings = Path.Combine(root, "mods", "hellforge-mods.json");
+                    if (!File.Exists(settings)) File.WriteAllText(settings, """{"format":1,"share":true}""");
                     var afterOrder = AfterOrderOnce;
                     AfterOrderOnce = null;
                     afterOrder?.Invoke();
-                    result = new { ok = true };
+                    result = new { order = Mods.Select(m => m.Id) };
                     break;
                 }
                 default:
@@ -983,6 +1092,22 @@ internal static class GameplayInstallTests
         await new HellForgeClient(full, official) { RequireCliQuiescent = () => { } }.RecoverGameplayAsync();
         if ((await client.ModsAsync()).Mods.Count != 3 || client.InterruptedGameplayProblem() != null) throw new InvalidDataException("Restart recovery did not restore the clean fixture.");
         Console.WriteLine("PASS: actual lost import acknowledgement stays pending, rejects damaged backup metadata and recovers through a fresh client");
+
+        var lostSwitch = new LoseAcknowledgement(official, args => args[0] == "mod-switch" && HellForgePreset.IsModeCompanion(args[2]));
+        try
+        {
+            await new HellForgeClient(full, lostSwitch) { RequireCliQuiescent = () => { } }
+                .InstallGameplayAsync(client.GameplayCache, activeMode: "regular");
+            throw new InvalidDataException("Lost switch acknowledgement was not injected.");
+        }
+        catch (HellForgeCommandOutcomeUnknownException) { }
+        if (client.InterruptedGameplayProblem() == null || !(await client.ModsAsync()).Mods.Any(m => HellForgePreset.IsModeCompanion(m.Id) && !m.Enabled))
+            throw new InvalidDataException("The interrupted setup did not switch an imported companion.");
+        await new HellForgeClient(full, official) { RequireCliQuiescent = () => { } }.RecoverGameplayAsync();
+        if (client.InterruptedGameplayProblem() != null || !(await client.ModsAsync()).Mods.Select(m => m.Id).SequenceEqual(clean.Mods.Select(m => m.Id)))
+            throw new InvalidDataException("Lost switch acknowledgement stranded imported mods.");
+        Console.WriteLine("PASS: actual lost mod-switch acknowledgement on a new companion recovers to the three bundled mods");
+
         await client.InstallGameplayAsync(client.GameplayCache);
         var postInstallMods = await client.ModsAsync();
         var expectedPacks = catalog.Artifacts.Count(a => a.Id.StartsWith("pack.", StringComparison.Ordinal));
@@ -995,6 +1120,28 @@ internal static class GameplayInstallTests
         await client.InstallGameplayAsync(client.GameplayCache);
         if (!File.ReadAllBytes(settings).SequenceEqual(originalSettings)) throw new InvalidDataException("An already complete preset was rewritten.");
         Console.WriteLine("PASS: actual repeated setup is a no-op with byte-identical mod settings");
+
+        var appliedOrder = postInstallMods.Mods.Select(m => m.Id).ToArray();
+        var customOrder = appliedOrder.ToArray();
+        int editor = Array.IndexOf(customOrder, "hellforge.editor"), difficulty = Array.IndexOf(customOrder, HellForgeClient.DifficultyId);
+        (customOrder[editor], customOrder[difficulty]) = (customOrder[difficulty], customOrder[editor]);
+        await official.RunAsync(["mod-order", "--ids", string.Join(",", customOrder)]);
+        if (!(await client.ModsAsync()).Mods.Select(m => m.Id).SequenceEqual(customOrder))
+            throw new InvalidDataException("The official CLI did not apply the custom order.");
+        var lostOrder = new LoseAcknowledgement(official, args => args[0] == "mod-order");
+        try
+        {
+            await new HellForgeClient(full, lostOrder) { RequireCliQuiescent = () => { } }.InstallGameplayAsync(client.GameplayCache);
+            throw new InvalidDataException("Lost order acknowledgement was not injected.");
+        }
+        catch (HellForgeCommandOutcomeUnknownException) { }
+        if (client.InterruptedGameplayProblem() == null || !(await client.ModsAsync()).Mods.Select(m => m.Id).SequenceEqual(appliedOrder))
+            throw new InvalidDataException("The interrupted setup did not apply the grouped order.");
+        await new HellForgeClient(full, official) { RequireCliQuiescent = () => { } }.RecoverGameplayAsync();
+        if (client.InterruptedGameplayProblem() != null || !(await client.ModsAsync()).Mods.Select(m => m.Id).SequenceEqual(customOrder))
+            throw new InvalidDataException("Recovery did not restore the original grouped order.");
+        Console.WriteLine("PASS: actual lost mod-order acknowledgement restores the previous order across gameplay and cosmetic groups");
+        await client.InstallGameplayAsync(client.GameplayCache);
 
         // Prove #47 exact scenario on real 0.5.0-beta HellForge.Cli.exe:
         // When an existing pack.* mod (Smarter Guard Dogs & Sentries 5.2.0, archive: null) is backed up into snapshot.Backups,
@@ -1055,14 +1202,19 @@ internal static class GameplayInstallTests
             return inner.RunAsync(args, ct);
         }
     }
-    sealed class LoseAcknowledgement(IHellForgeCommands inner) : IHellForgeCommands
+    sealed class LoseAcknowledgement(IHellForgeCommands inner, Func<IReadOnlyList<string>, bool>? interrupt = null,
+        bool apply = true) : IHellForgeCommands
     {
         bool failed;
         public async Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default)
         {
-            var response = await inner.RunAsync(args, ct);
-            if (!failed && args[0] == "mod-add") { failed = true; throw new HellForgeCommandOutcomeUnknownException("Fixture lost the successful import acknowledgement."); }
-            return response;
+            if (!failed && (interrupt?.Invoke(args) ?? args[0] == "mod-add"))
+            {
+                failed = true;
+                if (apply) await inner.RunAsync(args, ct);
+                throw new HellForgeCommandOutcomeUnknownException("Fixture lost acknowledgement of " + args[0]);
+            }
+            return await inner.RunAsync(args, ct);
         }
     }
 }
