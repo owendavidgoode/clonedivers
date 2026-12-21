@@ -2683,9 +2683,11 @@ class Game:
         matched_arrival = False
         if not self.action_route(name):
             pos, _ = self.ship_pos()
-            # If standing in the wide aft/mid bay (Y < -4.2) off centerline, step back to (0, -6.5)
-            # before threading the narrow (X in -1.9..+1.9) Armory/Control-Center doorway.
+            # If standing in the wide aft/mid bay (Y < -4.2) off centerline, walk back out the
+            # Ship Management corridor (-1.8, -7.8) -> (0, -6.5) before threading the narrow doorway.
             if pos[1] < -4.2 and abs(pos[0]) > 0.75:
+                if pos[0] < -3.0:
+                    self.ship_goto(-1.8, -7.8, tol=0.55, max_steps=14)
                 self.ship_goto(0.0, -6.5, tol=0.5, max_steps=10)
                 pos, _ = self.ship_pos()
             elif abs(pos[0]) > 0.65 and name != "pod":
@@ -2704,28 +2706,27 @@ class Game:
                         break
                     self.ship_goto(0.0, y_try, tol=0.45, max_steps=6)
             elif name == "ship management":
-                # The 4 blue consoles under Fleet Command at (+2.35, -2.4) are [E] CONTROL CENTER (Bureau).
-                # The 4 [E] SHIP MANAGEMENT terminals sit in the port (-X) mid-bay aft of Armory at Y ~ -6.0..-10.5
-                # (directly opposite the Stratagem Hero arcade cabinet on starboard +X).
+                # The 4 [E] SHIP MANAGEMENT terminals sit at the back wall (X ~ -11.5, Y ~ -7.8)
+                # of the port (-X) mid-bay alcove at the end of the glowing white floor guide line.
                 if pos[1] > 4.5:
                     self.ship_goto(0.0, 2.0, tol=0.55, max_steps=14)
                 self.ship_goto(0.0, -6.5, tol=0.5, max_steps=16)
-                for y_try in (-7.2, -8.6, -6.0, -10.0, -11.2):
-                    self.ship_goto(-1.4, y_try, tol=0.45, max_steps=8)
+                for y_try in (-7.8, -8.5, -7.1):
+                    self.ship_goto(-2.0, y_try, tol=0.45, max_steps=8)
                     self.ship_turn(-90.0)
-                    if self.ship_goto(-5.2, y_try, prompt=prompt, tol=0.35, max_steps=10):
+                    if self.ship_goto(-12.6, y_try, prompt=prompt, tol=0.35, max_steps=18):
                         matched_arrival = True
                         break
                     p_now, _ = self.ship_pos()
-                    if p_now[0] <= -2.0:
-                        for look in (-90.0, 0.0, 180.0):
+                    if p_now[0] <= -6.0:
+                        for look in (-90.0, -60.0, -120.0, 0.0, 180.0):
                             self.ship_turn(look)
                             if self.prompt_visible("arrival", prompt):
                                 matched_arrival = True
                                 break
                         if matched_arrival:
                             break
-                    self.ship_goto(-1.2, y_try, tol=0.45, max_steps=6)
+                    self.ship_goto(-2.0, -7.8, tol=0.55, max_steps=12)
             elif name == "table":
                 self.ship_goto(0.0, 3.8, tol=0.5, max_steps=14)
                 self.ship_turn(0.0)
@@ -2735,26 +2736,30 @@ class Game:
                         break
                     self.act(keys=("W",), seconds=.34)
             elif name == "pod":
-                # The 4 open Drop Pods sit forward of the holotable (Y ~ +13.8..+16.0, X ~ +-2.4..+-3.8),
-                # accessed by walking to (0, +10.8) in front of the holotable, stepping around the table
-                # to (+-2.4, +11.8), and climbing the 5 side steps onto the Drop Pod launch deck.
+                # The 4 Drop Pod tubes sit at the top of the two lateral staircases flanking the
+                # holotable (stairs foot at X ~ +-2.3, Y ~ +14.3, climbing outward along +-X to X ~ +-5.6).
                 if pos[1] < 2.0:
                     self.ship_goto(0.0, 3.8, tol=0.55, max_steps=16)
                 self.ship_goto(0.0, 10.8, tol=0.55, max_steps=16)
                 pod_wings = [
-                    ((2.4, 11.8), [(3.0, 14.3, 0.0), (3.3, 15.4, 90.0), (2.5, 15.5, 0.0), (3.4, 13.8, 90.0)]),
-                    ((-2.4, 11.8), [(-3.0, 14.3, 0.0), (-3.3, 15.4, -90.0), (-2.5, 15.5, 0.0), (-3.4, 13.8, -90.0)]),
+                    ([(2.3, 12.2), (2.3, 14.3)],
+                     [(6.0, 14.3, 90.0), (5.6, 15.6, 0.0), (5.6, 15.6, 90.0), (5.6, 13.2, 90.0), (4.6, 15.8, 0.0)]),
+                    ([(-2.3, 12.2), (-2.3, 14.3)],
+                     [(-6.0, 14.3, -90.0), (-5.6, 15.6, 0.0), (-5.6, 15.6, -90.0), (-5.6, 13.2, -90.0), (-4.6, 15.8, 0.0)]),
                 ]
-                for entry_xy, wing_pts in pod_wings:
+                for approach_pts, wing_pts in pod_wings:
                     if matched_arrival:
                         break
-                    self.ship_goto(0.0, 10.8, tol=0.55, max_steps=8)
-                    if self.ship_goto(entry_xy[0], entry_xy[1], prompt=prompt, tol=0.45, max_steps=10):
-                        if self.prompt_visible("arrival", prompt):
-                            matched_arrival = True
-                            break
+                    self.ship_goto(0.0, 10.8, tol=0.55, max_steps=10)
+                    for ax, ay in approach_pts:
+                        if self.ship_goto(ax, ay, prompt=prompt, tol=0.45, max_steps=10):
+                            if self.prompt_visible("arrival", prompt):
+                                matched_arrival = True
+                                break
+                    if matched_arrival:
+                        break
                     for tx, ty, look in wing_pts:
-                        if self.ship_goto(tx, ty, prompt=prompt, tol=0.4, max_steps=10):
+                        if self.ship_goto(tx, ty, prompt=prompt, tol=0.4, max_steps=12):
                             if self.prompt_visible("arrival", prompt):
                                 matched_arrival = True
                                 break
@@ -2762,6 +2767,10 @@ class Game:
                         if self.prompt_visible("arrival", prompt):
                             matched_arrival = True
                             break
+                    if not matched_arrival:
+                        sx = approach_pts[-1][0]
+                        self.ship_goto(sx, 14.3, tol=0.55, max_steps=10)
+                        self.ship_goto(sx, 11.8, tol=0.55, max_steps=10)
             else:
                 for _ in range(20):
                     shot = self.capture("walk")
