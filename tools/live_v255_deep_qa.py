@@ -2745,27 +2745,46 @@ class Game:
                 self.act(dx=220 if attempt % 2 == 0 else -440, seconds=.1)
 
     def ensure_armory_sidebar(self):
-        for _ in range(5):
-            txt = self.text(self.capture("menu"))
-            if re.search(r"\barmors?\b", words(txt)) and re.search(r"\bhelmets?\b", words(txt)):
+        for _ in range(6):
+            shot = self.capture("menu")
+            txt = self.text(shot)
+            wtxt = words(txt)
+            if re.search(r"\barmors?\b", wtxt) and re.search(r"\bhelmets?\b", wtxt):
                 return
-            top = self.text(self.capture("menu"), (0, 0, .45, .16))
+            top = self.text(shot, (0, 0, .45, .16))
             if includes(top, "ISD" if self.mode == "empire" else "RSD"):
-                self.open_ship_terminal(("weapons", "primary", "armor", "helmet", "character"))
+                self.open_ship_terminal(("weaponry", "weapons", "primary", "armor", "helmet", "character"))
                 continue
-            self.key("C", .45)
+            # Top tabs in Armory are [Q] WEAPONRY (1) | ARMORY (2) | CHARACTER (3) | BOOSTER (4) | CAREER (5) [E].
+            if includes(txt, "primary") or includes(txt, "weaponry"):
+                self.key("E", .5)
+            else:
+                self.key("Q", .5)
+
+    def open_armory_category(self, piece):
+        self.ensure_armory_sidebar()
+        # On Tab 2 (ARMORY), ARMOR / HELMET / CAPE are column headers at y~138 above three large cards (y=166..488).
+        card_centers = {"armor": [413, 327], "helmet": [696, 327], "cape": [922, 327]}
+        if piece in card_centers:
+            self.act(click=card_centers[piece])
+            time.sleep(.5)
+            txt = self.text(self.capture("menu"))
+            if re.search(r"\barmors?\b", words(txt)) and re.search(r"\bhelmets?\b", words(txt)) and includes(txt, "cape"):
+                # First click focused the card; press SPACE (Menu.Select) to open the grid.
+                self.key("SPACE", .55)
+            return
+        self.click_text(piece, piece+"s")
 
     def armory_piece(self, key, piece):
         label = KITS[key]
         if not self.action_route(key+"_"+piece):
-            self.ensure_armory_sidebar()
-            self.click_text(piece, piece+"s")
-            for _ in range(24):
+            self.open_armory_category(piece)
+            for _ in range(28):
                 self.key("UP", .04)
             for _ in range(4):
                 self.key("LEFT", .04)
             time.sleep(.2)
-            for i in range(180):
+            for i in range(220):
                 path = self.capture("browse")
                 if kit_label(key, self.text(path)):
                     self.key("SPACE", .6)
@@ -2871,11 +2890,20 @@ class Game:
         self.ship_walk("ship management")
         self.key("E", .9)
         if not self.action_route("permits"):
-            top = self.text(self.capture("menu"), (0, 0, .45, .16))
+            shot = self.capture("menu")
+            top = self.text(shot, (0, 0, .45, .16))
             if includes(top, "ISD" if self.mode == "empire" else "RSD"):
                 self.open_ship_terminal(("destroyer", "stratagems", "ship module"))
-            self.click_text("stratagems")
-            for _ in range(45):
+            # Switch from Tab 1 (DESTROYER) to Tab 2 (STRATAGEMS) via click or [E] tab key.
+            try:
+                self.click_text("stratagems")
+            except Blocked:
+                self.key("E", .5)
+            txt = self.text(self.capture("permit_list"))
+            if not (includes(txt, "patriotic") or includes(txt, "orbital") or includes(txt, "hangar")
+                    or includes(txt, "robotics") or includes(txt, "bridge")):
+                self.key("E", .5)
+            for _ in range(55):
                 txt = self.text(self.capture("permit_list"))
                 if includes(txt, "robotics workshop") or includes(txt, "AT-ST Scout Walker"):
                     break
@@ -2888,11 +2916,14 @@ class Game:
         for item in ("scout", "assault"):
             label = f"AT-ST {item.title()} Walker"
             if not self.action_route(item+"_permit"):
-                for step_i in range(70):
+                for step_i in range(80):
                     if includes(self.text(self.capture("permit_list")), label):
                         break
-                    self.key("DOWN" if step_i < 45 else "UP", .12)
-                self.click_text(words(label))
+                    self.key("DOWN" if step_i < 50 else "UP", .12)
+                try:
+                    self.click_text(words(label))
+                except Blocked:
+                    pass
             permit_text(self.text(self.capture(item+"_permit")), label)
         if not self.action_route("leave_permits"):
             self.key("ESC", .4)
@@ -2904,7 +2935,7 @@ class Game:
         if not self.action_route("pick_"+label):
             if label in (*PICK_IDS, "seaf"):
                 self.key("Z", .4)
-            for i in range(72):
+            for i in range(132):
                 shot = self.capture("picker")
                 if re.search(pattern, words(self.text(shot))):
                     break
