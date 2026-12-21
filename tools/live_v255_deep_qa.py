@@ -2813,7 +2813,12 @@ class Game:
         ship_prefix = "ISD" if self.mode == "empire" else "RSD"
         for _ in range(5):
             shot = self.capture("menu")
-            if includes(self.text(shot, (0, 0, .45, .16)), ship_prefix):
+            txt = self.text(shot)
+            top = self.text(shot, (0, 0, .45, .16))
+            if (not includes(txt, "quit game") and not includes(txt, "stratagem permit")
+                    and not (includes(txt, "armor") and includes(txt, "helmet"))
+                    and (includes(top, ship_prefix) or includes(txt, "acquisitions")
+                         or includes(txt, "dispatches") or includes(txt, "ship management"))):
                 return
             self.key("ESC", .65)
 
