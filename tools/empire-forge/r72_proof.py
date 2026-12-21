@@ -13,6 +13,7 @@ import r70_fleet as fleet
 import r70_mesh as M
 import r70_render as render
 import r70_roster as roster
+from r70_shape import islands
 import r72_bridge as bridge
 import r72_officer as officer
 from r70_assets import MAT, TEX, UNIT, P, V, require
@@ -69,7 +70,7 @@ def vista(archive: dict, size=(800, 500), lod=6):
     slots = dict(V.textures(mat))
     require(slots == fleet.VISTA_MAPS | {F.OPACITY: fleet.VISTA_MASK}
             and struct.unpack_from("<Q", mat, 24)[0] == fleet.VISTA_SHADER, "VISTA packed shader")
-    gain, = struct.unpack_from("<f", mat, 476)
+    gain, = struct.unpack_from("<f", mat, F.vista_gain_offset(mat))
     require(abs(gain - fleet.VISTA_GAIN) < 1e-7, "Unexpected emission remap")
     keep, ids, uv, normals = projection(hull, size, -113, -54)
     base, packed, light = [sample(F.top(archive[slots[slot], TEX].parts()), uv)
@@ -122,6 +123,17 @@ def sky_view(size, keep, rgb, day=False):
     return Image.fromarray(canvas)
 
 
+def bc4_reference(mask: Image.Image) -> np.ndarray:
+    """Predict every decoded scalar from the source, including partial 4x4 tail blocks."""
+    w, h = mask.size
+    px = np.pad(np.asarray(mask, np.int32), ((0, -h % 4), (0, -w % 4)), mode="edge")
+    blocks = px.reshape(len(px)//4, 4, -1, 4)
+    hi, lo = (op(blocks, axis=(1, 3), keepdims=True) for op in (np.max, np.min))
+    span = hi - lo
+    step = ((hi - blocks)*7 + span//2) // np.maximum(span, 1)
+    return ((hi*7 - step*span)//7).reshape(px.shape)[:h, :w]
+
+
 def bridge_mips(native: A.Native, profiles: dict) -> dict:
     """Compare every decoded bridge mip, including independent masks, against the authored layers."""
     result = {}
@@ -130,7 +142,7 @@ def bridge_mips(native: A.Native, profiles: dict) -> dict:
         full = profiles["full"][key].parts()
         raw, stream, gpu = full
         normal = identity == bridge.NORMAL
-        fmt = 83 if normal else 98
+        fmt = {bridge.NORMAL: 83, bridge.ALPHA: 80}.get(identity, 98)
         require(not stream and V.dimensions(raw) == (*art.size, art.width.bit_length(), fmt, 1),
                 "Bridge atlas dimensions")
         image, offset = art.convert("RGBA"), 0
@@ -139,12 +151,14 @@ def bridge_mips(native: A.Native, profiles: dict) -> dict:
         for level, (w, h, size) in enumerate(lines):
             if level:
                 image = F.dds.scale(image, (w, h), normal)
-            actual = F.dds.decode(gpu[offset:offset+size], w, h, fmt)
-            error = abs(np.asarray(image, np.int16) - np.asarray(actual))[:, :, :2 if normal else 4]
+            actual = F.decode(gpu[offset:offset+size], w, h, fmt)
+            channels = {80: 1, 83: 2, 98: 4}[fmt]
+            error = abs(np.asarray(image, np.int16) - np.asarray(actual))[:, :, :channels]
             errors.append(float(error.mean()))
             require(errors[-1] < 4 and error.max() <= 100, f"Bridge mip changed {identity:016x} {level}")
             if identity == bridge.ALPHA:
-                require(error.max() <= 12, f"Deck coverage drift at mip {level}")
+                require(np.array_equal(bc4_reference(image.getchannel("R")), np.asarray(actual.getchannel("R"))),
+                        f"Deck BC4 coverage drift at mip {level}")
             offset += size
         require(offset == len(gpu), "Unchecked bridge mip")
         tiers = {}
@@ -152,7 +166,8 @@ def bridge_mips(native: A.Native, profiles: dict) -> dict:
             parts = archive[key].parts()
             meta = V.check(parts)
             require(parts == F.tier(full, profile), f"Unexpected {profile} mip chain {identity:016x}")
-            tiers[profile] = dict(width=meta["width"], mips=meta["mips"], sha256=meta["chainSHA256"])
+            tiers[profile] = dict(width=meta["width"], mips=meta["mips"], dxgi=meta["dxgi"],
+                                  sha256=meta["chainSHA256"])
         result[f"{identity:016x}"] = dict(maxMeanError=max(errors), tiers=tiers)
     return result
 
@@ -230,6 +245,127 @@ def stencils(archive):
     return image
 
 
+def table_panels(native: A.Native) -> tuple[list[int], dict[int, list[M.Surface]]]:
+    """Join the native UNIT to its external GeometryGroup by mesh name and material slot."""
+    raw = native.parts((bridge.TABLE_UNIT, UNIT))[0]
+    require(struct.unpack_from("<Q", raw, 16)[0] == officer.GROUP[0], "Wrong holotable geometry group")
+    group, _, gpu = native.parts(officer.GROUP)
+    owners = [struct.unpack_from("<Q", group, 24 + 16*i)[0] for i in range(V.u(group, 8))]
+    root = V.u(group, 16 + 16*len(owners) + 4*owners.index(bridge.TABLE_UNIT))
+    count = V.u(group, root)
+    meshes = A.table(raw, 100)
+    names = [V.u(raw, m + 40) for m in meshes]
+    panels = {}
+    for i in range(count):
+        name = V.u(group, root + 4 + 4*i)
+        at = root + V.u(group, root + 4 + 4*(count+i))
+        mesh = meshes[names.index(name)]
+        for j in range(V.u(group, at+40)):
+            draw = at + V.u(group, at+44) + 24*j
+            slot = V.u(group, at + V.u(group, at+28) + 4*V.u(group, draw))
+            if A.bindings(raw)[slot] != bridge.TABLE_MAT:
+                continue
+            # Adapt the external draw to the standard inline reader in memory only.
+            layout = A.table(group, 12)[V.u(group, at)]
+            view = bytearray(raw)
+            struct.pack_into("<I", view, 92, len(view))
+            struct.pack_into("<I", view, mesh+60, 0)
+            view += struct.pack("<II", 1, 8) + group[layout:layout+448]
+            offset = len(view)
+            view += group[draw:draw+24]
+            surface = M.load_group((bytes(view), b"", gpu), mesh, offset, bridge.TABLE_MAT)
+            faces = sorted(islands(surface), key=lambda s: s.xyz[:, 0].mean())
+            require(len(faces) == 5 and name not in panels, "Holotable display count")
+            if name == 0x898B9493:
+                # Each far display folds two UV islands onto each other at the centre seam.
+                halves = []
+                for face in faces:
+                    uv = face.uv[face.faces, 0]
+                    winding = np.linalg.det(uv[:, 1:] - uv[:, :1])
+                    require(len(winding) == 4 and (winding > 0).sum() == (winding < 0).sum() == 2,
+                            "Expected one mirrored island per display")
+                    halves.extend([face.subset(winding < 0), face.subset(winding > 0)])
+                faces = halves
+            panels[name] = faces
+    routes = [names[i] for level in M.VC.lod_descriptors(raw) for i in level if names[i] in panels]
+    require(routes == [0x1EFCB1E1]*2 + [0x898B9493]*2 and len(panels) == 2, "Holotable LOD routes")
+    return routes, panels
+
+
+def table_readback(native: A.Native, profiles: dict, *, save_sheet: bool = False) -> dict:
+    """Intersect UV triangles, then render the decoded DDS onto each physical panel in facing order."""
+    routes, panels = table_panels(native)
+    cx, cy = bridge.TABLE_CENTER
+    w, h = bridge.TABLE_SIZE
+    common = np.ones((1024, 1024), bool)
+    views = {}
+    for name, surfaces in panels.items():
+        views[name] = []
+        for panel in surfaces:
+            uv = panel.uv[:, 0].astype(float)
+            points = np.column_stack((uv * 1024 - .5, np.zeros(len(uv))))
+            footprint = render.raster(points, panel.faces, 1024, 1024)[0]
+            common &= footprint.reshape(common.shape)
+            eye = M.normalize(panel.normal.mean(0))
+            side = M.normalize(np.cross([0., 0., 1.], eye))
+            xy = panel.xyz @ np.column_stack((side, np.cross(side, eye), eye))
+            size = (354 if len(surfaces) == 5 else 177, 144)
+            xy[:, :2] -= (xy[:, :2].min(0) + xy[:, :2].max(0)) / 2
+            xy[:, :2] *= .98 * min(size / np.ptp(xy[:, :2], axis=0))
+            xy[:, :2] += (np.array(size) - 1) / 2
+            keep, ids, bary = render.raster(xy, panel.faces, *size)
+            coords = np.einsum("ij,ijk->ik", bary, uv[panel.faces[ids]])
+            mirror = np.corrcoef(xy[:, 0], uv[:, 0])[0, 1] < 0
+            views[name].append((size, keep, coords, bool(mirror)))
+    rows, cols = np.nonzero(common)
+    box = [int(cols.min()), int(rows.min()), int(cols.max()+1), int(rows.max()+1)]
+    require(abs(box[0]+box[2]-2*cx) <= 6 and abs(box[1]+box[3]-2*cy) <= 6
+            and common[cy-h//2-4:cy+h//2+4, cx-w//2-4:cx+w//2+4].all(), f"Holotable UV clipping {box}")
+    require(sum(v[3] for v in views[0x898B9493]) == 5, "Holotable mirror count")
+    reference = bridge.holotable(native)
+    design = np.asarray(reference)[cy-h//2:cy+h//2, cx-w//2:cx+w//2]
+    require(np.array_equal(design, design[:, ::-1]), "Asymmetric holotable artwork")
+    page = sheet(2040, 5, "Holotable panel readback",
+                 "Five near displays share one design. At distance each splits into two panels with opposing UVs. "
+                 "All views use the native triangles and decoded texture.") if save_sheet else None
+    tiers = {}
+    for row, (profile, archive) in enumerate(profiles.items()):
+        image = tex(archive, bridge.TABLE)
+        source = reference.resize(image.size, bridge.LANCZOS)
+        y = 184 + row * 365
+        if page:
+            text(page, (46, y), f"{profile}    /    {image.width} px", 23, ACCENT)
+            text(page, (1874, y), "LOD 0 + 1 above     /     LOD 2 + 3 below", 20, MUTED, "consola", "rt")
+        reads = {}
+        for name, surfaces in views.items():
+            reads[name] = []
+            for i, (size, keep, uv, mirror) in enumerate(surfaces):
+                rgb = sample(image, uv)[:, :3]
+                error = np.abs(rgb - sample(source, uv)).mean()
+                x, v = (uv*1024 - [cx, cy]).T
+                radius = np.hypot(x, v)
+                green = rgb[:, 1]
+                center = green[radius < 12].mean()
+                cog = green[(radius > 21) & (radius < 45)].mean()
+                lit = green > 90
+                require(error < 4 and cog - center > 95 and x[lit].min() < -195 and x[lit].max() > 195
+                        and v[lit].min() < -84 and v[lit].max() > 84, f"Holotable readback {profile}/{name:08x}/{i}")
+                reads[name].append(dict(island=i, mirrored=mirror, pixels=len(rgb),
+                                        contrast=float(cog-center), meanError=float(error)))
+                if page:
+                    tile = np.zeros((size[1]*size[0], 3), "uint8")
+                    tile[keep] = rgb
+                    column, half = divmod(i, len(surfaces)//5)
+                    left, top = 46 + 368*column + half*177, y + (37 if len(surfaces) == 5 else 187)
+                    page.paste(Image.fromarray(tile.reshape(size[1], size[0], 3)), (left, top))
+        tiers[profile] = [dict(lod=i, mesh=f"{name:08x}", panels=reads[name]) for i, name in enumerate(routes)]
+    if page:
+        text(page, (46, 2002), f"UNIT  {bridge.TABLE_UNIT:016x}     ATLAS  {bridge.TABLE:016x}     "
+             f"SHARED UV AREA  {int(common.sum()):,} TEXELS     CENTER  {cx}, {cy}", 20, ACCENT, "consolab")
+        page.save(PROOFS / "05-holotable-panels.png")
+    return dict(sharedTexels=int(common.sum()), sharedBounds=box, center=[cx, cy], tiers=tiers)
+
+
 def crop(image, box):
     return image.crop(tuple(round(t*image.width/1024) for t in box))
 
@@ -254,8 +390,8 @@ def bridge_sheet(profiles):
         page.paste(crop(wall, (32, 0, 992, 341)).convert("RGB").resize((352, 148), bridge.LANCZOS), (x, 896))
         for y, top, bottom in ((1054, 320, 448), (1101, 448, 576), (1148, 576, 704), (1195, 832, 960)):
             page.paste(crop(deck, (0, top, 1024, bottom)).resize((352, 45), bridge.LANCZOS), (x, y))
-    table = crop(tex(full, bridge.TABLE), (0, 723, 706, 1021))
-    register(page, "Holotable access panel", table, 46, 1289, 658, 278)
+    table = crop(tex(full, bridge.TABLE), (30, 751, 518, 957))
+    register(page, "Holotable tactical display", table, 46, 1289, 658, 278)
     register(page, "Bulkhead", tex(full, bridge.FLAG), 744, 1289, 278, 278)
     register(page, "Decal coverage", tex(full, bridge.DECAL).getchannel("A"), 1062, 1289, 278, 278)
     register(page, "Deck opacity", crop(tex(full, bridge.ALPHA).getchannel("R"), (0, 320, 1024, 960)),
@@ -277,7 +413,7 @@ def mip_sheet(full):
         require(not stream, "Unexpected streamed Full bridge atlas")
         offset = 0
         for w, h, size in V.levels(raw):
-            actual = F.dds.decode(gpu[offset:offset+size], w, h, V.u(raw, 320))
+            actual = F.decode(gpu[offset:offset+size], w, h, V.u(raw, 320))
             offset += size
             row, col = divmod(12 - w.bit_length(), 6)
             x, y = 46 + col*307, 192 + row*687
@@ -349,6 +485,7 @@ def main():
     stats = vista_sheet(profiles)
     print("VISTA lighting and daytime comparison", flush=True)
     mips = bridge_mips(native, profiles)
+    panels = table_readback(native, profiles, save_sheet=True)
     bridge_sheet(profiles)
     mip_sheet(profiles["full"])
     print("Bridge display, stencils and mip comparison", flush=True)
@@ -357,7 +494,7 @@ def main():
     files = [A.info(p) for p in sorted(PROOFS.glob("*.png"))]
     A.save(A.STAGE / "verification/proof-readback.json",
            dict(tier="static checks only", catalogSha256=V.digest(build.CANDIDATE), files=files,
-                vista=stats, bridge=mips, officer=rig))
+                vista=stats, bridge=mips, holotable=panels, officer=rig))
 
 
 if __name__ == "__main__":

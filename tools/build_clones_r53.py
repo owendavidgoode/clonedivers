@@ -49,6 +49,7 @@ import empire_audio_dsp as dsp
 import empire_port as P
 import r70_assets as ra
 import r70_finish as finish
+import r70_fleet as fleet
 import r70_mesh as mesh
 import r70_render as render
 import visual_asset_audit as visual_audit
@@ -2198,7 +2199,8 @@ def reuse_verified_audio() -> dict:
         require(path.stat().st_size == size and digest(path) == h, f"Unapproved r53 audio input {path}")
     patch(61).parent.mkdir(parents=True, exist_ok=True)
     for path, target, (size, h) in files:
-        shutil.copyfile(path, target)
+        if not target.exists() or target.stat().st_size != size or digest(target) != h:
+            shutil.copyfile(path, target)
         require(target.stat().st_size == size and digest(target) == h, f"Bad audio copy {target}")
     return prior["audio"]
 
@@ -2223,6 +2225,11 @@ VISTA_BASE = sky.murmur64a("clonedivers/r54/vista/base_color_metal")
 VISTA_GLOW = sky.murmur64a("clonedivers/r54/vista/emissive")
 VISTA_ASSETS = {(VISTA_MAT, MAT), (VISTA_BASE, TEX), (VISTA_GLOW, TEX)}
 VISTA_GAIN = .08
+# First OBB contact is at 0.545365 in fd79e835b48fa133. Half scale leaves >11 m.
+VISTA_SCALE = .5
+VISTA_MAPS = {BASE_METAL: VISTA_BASE, XY_AO_ROUGH: DROP_NORMAL,
+              EMISSIVE: VISTA_GLOW, OPACITY: 0xD3FD0375D0D8036A}
+VISTA_DEPENDENCIES = {(VISTA_MAT, MAT), (finish.VISTA_SHADER, MAT)} | {(n, TEX) for n in VISTA_MAPS.values()}
 
 
 def private_texture(name: str) -> int:
@@ -2244,7 +2251,7 @@ def rebind(parts: Parts, changes: dict[int, int], *, hangar: bool = False) -> P.
 
 
 def vista_unit(parts: Parts) -> P.Generated:
-    """Redirect every vista LOD, leaving the shared close-drop and fleet assets alone."""
+    """Scale all seven rigid draws about the UNIT pivot without moving bones or sockets."""
     raw, stream, gpu = parts
     result = bytearray(raw)
     table = u(raw, 112)
@@ -2256,18 +2263,71 @@ def vista_unit(parts: Parts) -> P.Generated:
             struct.pack_into("<Q", result, offset, VISTA_MAT)
             changed += 1
     require(changed == 6, "Unexpected Venator LOD bindings")
-    return P.Generated((bytes(result), stream, gpu))
+    require(mesh.VC.lod_descriptors(raw) == [[6, 5], [4, 5], [3], [2]], "Unexpected vista LOD routes")
+    vertices = bytearray(gpu)
+    _, world = mesh.graph(raw)
+    layouts = ra.table(raw, 92)
+    skins = ra.table(raw, 88)
+    meshes = ra.table(raw, 100)
+    draws = ra.draws(raw)
+    require(len(meshes) == 7 and [d[0] for d in draws] == meshes, "Unexpected vista draws")
+    spans, points = [], []
+
+    def bounds(at: int, xyz: np.ndarray) -> None:
+        low, high = xyz.min(0) - .002, xyz.max(0) + .002
+        radius = np.linalg.norm(np.maximum(abs(low), abs(high)))
+        struct.pack_into("<7f", result, at, *low, *high, radius)
+
+    for m, group, _ in draws:
+        layout = layouts[u(raw, m + 60)]
+        count, stride = struct.unpack_from("<II", raw, layout + 352)
+        base, span = struct.unpack_from("<II", raw, group + 4)
+        start = u(raw, layout + 416) + base * stride
+        require(mesh.attributes(raw, layout)[0, 0] == (2, 4) and base + span <= count, "Vista vertex range")
+        spans.append((start, start + span * stride))
+        xyz = np.ndarray((span, 3), "<f4", vertices, start + 4, (stride, 4))
+        skin = skins[u(raw, m + 56)]
+        bones, matrix, node = struct.unpack_from("<3I", raw, skin)
+        require(bones == 1, "Expected rigid vista skin")
+        bind = np.frombuffer(raw, "<f4", 16, skin + matrix).reshape(4, 4)
+        frame = bind @ world[u(raw, skin + node)]
+        require(np.allclose(frame[:3, :3], np.eye(3)), "Unexpected vista bind orientation")
+        # Vertex coordinates are mesh-local. Account for the different LOD offsets
+        # before scaling, then undo the translation for the unchanged skin.
+        shift = frame[3, :3]
+        xyz[:] = (xyz + shift) * VISTA_SCALE - shift
+        rest = xyz + shift
+        bounds(m + 8, np.vstack((xyz, rest)))
+        points.append(rest)
+    visual_audit.check_disjoint(spans, len(vertices), "Shared vista vertices")
+    for _, _, footer in visual_audit.check_lod_steps(raw, meshes):
+        bounds(footer, np.concatenate(points))
+    return P.Generated((bytes(result), stream, bytes(vertices)))
+
+
+def vista_effects(native: ra.Native, drop: Archive) -> Archive:
+    """Start from the native packages, never the droids-only Lucrehulk package in patch 35."""
+    output = fleet.vista_packages(native, drop, hull=VISTA_MAT, textures=tuple(VISTA_MAPS.values()))
+    emitter = fleet.VISTA_EMITTER
+    owners = {int(row["archive"], 16) for row in native.providers(emitter)}
+    declared = {i for (i, _), ref in output.items() if emitter[::-1] in package_entries(ref.parts()[0])}
+    require(declared == owners and len(owners) == 4, "Missing vista emitter declaration")
+    raw, stream, gpu = native.parts(emitter)
+    old = fleet.VISTA_LINK + struct.pack("<Q", 0x8216F1D57E56DCF3)
+    require(raw.count(old) == 1 and raw.index(old) == 864, "Unexpected Venator particle link")
+    result = bytearray(raw)
+    struct.pack_into("<Q", result, 880, VISTA_MAT)
+    output[emitter] = P.Generated((bytes(result), stream, gpu))
+    return output
 
 
 def vista_finish(ctx: Inputs, drop: Archive, proc: subprocess.Popen) -> Archive:
     occupied = {i for i, _ in ctx.keys} | {int(k[:16], 16) for k in ctx.native.index}
     require(not any(i in occupied for i, _ in VISTA_ASSETS), "Vista material or texture collision")
-    material = ctx.full[DROP_MAT, MAT].parts()
-    slots = dict(V.textures(material[0]))
-    raw, stream, gpu = rebind(material, {BASE_METAL: VISTA_BASE, EMISSIVE: VISTA_GLOW}).parts()
-    # The parent feeds temporary_emissive_remap_range to the RGB emission pass.
-    require(len(raw) == 480 and struct.unpack_from("<f", raw, 476)[0] == 1., "Hull shader layout")
-    hull = raw[:476] + struct.pack("<f", VISTA_GAIN)
+    slots = dict(V.textures(ctx.full[DROP_MAT, MAT].parts()[0]))
+    require(slots | {BASE_METAL: VISTA_BASE, EMISSIVE: VISTA_GLOW} == VISTA_MAPS, "Drop shader drift")
+    template = ctx.native.resource(finish.VISTA_TEMPLATE, MAT)
+    hull = finish.vista_child(template, VISTA_MAPS, VISTA_GAIN)
 
     # Mode 6 stores two 7-bit alpha endpoints at bit 49 followed by shared P-bits.
     # A = metallic, not R. Keep every RGB bit, selector and mip from the approved hull.
@@ -2287,7 +2347,7 @@ def vista_finish(ctx: Inputs, drop: Archive, proc: subprocess.Popen) -> Archive:
     red = paint[..., 0] - paint[..., 1:].max(axis=2) > 22
     fill[red] = paint[red] * (1.27, .86, .88) * ao[red]
     glow = np.maximum(np.clip(fill, 12, 228), windows)
-    return {(VISTA_MAT, MAT): P.Generated((hull, stream, gpu)),
+    return {(VISTA_MAT, MAT): P.Generated(hull),
             (VISTA_BASE, TEX): P.Generated((base, b"", blocks.tobytes())),
             (VISTA_GLOW, TEX): texture(lights[0], glow, proc)}
 
@@ -2629,21 +2689,6 @@ def bridge_plates(seal: Image.Image) -> tuple[Image.Image, Image.Image, Image.Im
     return deck, badge, banner
 
 
-def cutout(raw: bytes, mask: Image.Image, proc: subprocess.Popen) -> P.Generated:
-    """Encode scalar opacity as BC4. Each BC5 block is two independent BC4 blocks."""
-    chain = bytearray()
-    size = mask.width
-    count = size.bit_length()
-    for level in range(count):
-        if level:
-            mask = mask.resize((mask.width//2, mask.height//2), Image.Resampling.LANCZOS)
-        blocks = dds.encode(proc, mask.convert("RGBA"), 83)
-        chain.extend(np.frombuffer(blocks, "u1").reshape(-1, 16)[:, :8].tobytes())
-    parts = V.resident(raw, size, size, count, 80, bytes(chain))
-    V.check(parts)
-    return P.Generated(parts)
-
-
 def officer_uniform(original: Image.Image, seal: Image.Image) -> Image.Image:
     """Recolor the hub-only officer atlas while preserving cloth grain and seams."""
     rgb = np.asarray(original.convert("RGB"), dtype="f4")
@@ -2706,7 +2751,7 @@ def bridge_textures(ctx: Inputs, drop: Archive, proc: subprocess.Popen) -> Archi
             (UNIFORM_NORMAL, TEX): encode(UNIFORM_NORMAL, normal, 83),
             (DECK, TEX): encode(DECK, deck),
             (DECK_SURFACE, TEX): encode(DECK_SURFACE, relief_map),
-            (DECK_MASK, TEX): cutout(ctx.native.resource(DECK_MASK, TEX), opacity, proc),
+            (DECK_MASK, TEX): P.Generated(finish.opacity_chain(ctx.native.resource(DECK_MASK, TEX), opacity, proc)),
             (BADGE, TEX): encode(BADGE, badge),
             (BADGE_NORMAL, TEX): encode(BADGE_NORMAL, raised, 83),
             (BADGE_ORM, TEX): encode(BADGE_ORM, orm),
@@ -2842,7 +2887,7 @@ def check_ships(pack: Archive, tier: str, original: Archive) -> dict:
             require(struct.unpack_from("<f", raw, 1372)[0] == 6.5, "Hangar intensity")
         else:
             require(slots[OPACITY] == WHITE, "Opaque Lucrehulk mask changed")
-    vista = {(kind, rid) for rid, kind in VISTA_ASSETS}
+    vista = {(kind, rid) for rid, kind in VISTA_DEPENDENCIES}
     require(len(private) == 11 and entries == sorted(set(old_entries) | private | vista),
             "Skybox package dependencies")
     for tid, size in ((DROP_NORMAL, 4096), (PROV_NORMAL, 2048)):
@@ -2854,7 +2899,8 @@ def check_ships(pack: Archive, tier: str, original: Archive) -> dict:
     expected = dict(V.textures(original[DROP_MAT, MAT].parts()[0]))
     expected.update({BASE_METAL: VISTA_BASE, EMISSIVE: VISTA_GLOW})
     require(dict(V.textures(vista_raw)) == expected and
-            math.isclose(struct.unpack_from("<f", vista_raw, 476)[0], VISTA_GAIN, abs_tol=1e-7),
+            math.isclose(struct.unpack_from("<f", vista_raw, finish.vista_gain_offset(vista_raw))[0],
+                         VISTA_GAIN, abs_tol=1e-7),
             "Vista shader or emission multiplier changed")
     vista_color = inspect(VISTA_BASE, 4096)
     require(np.array_equal(vista_color[..., :3], color[..., :3]) and
@@ -2877,12 +2923,14 @@ def check_ships(pack: Archive, tier: str, original: Archive) -> dict:
 
 
 R53_VISUALS = "c22a46e31a3678e03d0f4032a96e1e25cd48f0076f34490a01e2eb721a1adc8c"
-APPROVED_VISUALS = "ecc020c6993b0aade4195f6b9a5634ed44e69edcf8bfdf37354893f4d80716df"
+APPROVED_VISUALS = "54251975561d8f2fbe278fb230f77c63a88cc65694c9debe6e887e4fae23b56d"
 VISTA_PROOF = "clones_r54_skybox_and_bridge_proof.png"
+TIER_PROOF = "clones_r54_five_tiers.png"
 APPROVED_PROOFS = {
-    VISTA_PROOF: "2d61d865ce84d3b846f772d992f39b5376b837ea6ce249cbf98f486b9f4bee7a",
-    "lucrehulk_and_drop_hull_r53.png": "548740b283ffc0a3c59212f4291ffaaef6b0d442e55b3bf213b726f75c3c4231",
-    "aat_wreck_fix_r53.png": "d37fceb4ef08b6310f60115457a0e17667291fe04b3ad96fe362be1d7537f933",
+    VISTA_PROOF: "a2b5aa094bc7884cf4fdbdd29c4eb7e9965086782c006299bbe3b922a44a9837",
+    TIER_PROOF: "06a776886f8aaf319c8726fce10137052005e70c6626318aa489651d05361ec9",
+    "lucrehulk_and_drop_hull_r53.png": "1a617b1012938a8e0b6530bcd2321662dc65b27f98631bb7091bd81291554cf9",
+    "aat_wreck_fix_r53.png": "85a834cc8e883067e2d8786d430f489fb5b44b807ae5fef3736242d8e300e139",
 }
 
 
@@ -2942,11 +2990,13 @@ def build_visuals(ctx: Inputs, *, rebuild: bool = False) -> dict:
     for mid, slots in BRIDGE_SLOTS.items():
         actual = dict(V.textures(ctx.native.resource(mid, MAT)))
         require(slots.items() <= actual.items(), f"Ship hub texture binding changed {mid:016x}")
+    levels = ra.Native()
+    drop = r53_visual(62, "full")
+    effects = vista_effects(levels, drop)
     if rebuild:
-        drop = r53_visual(62, "full")
         with encoder() as proc:
-            drop |= vista_finish(ctx, drop, proc) | bridge_textures(ctx, drop, proc)
-    report, turrets, maps, crew, checks = {}, {}, {}, {}, {}
+            drop |= vista_finish(ctx, drop, proc) | bridge_textures(ctx, drop, proc) | effects
+    report, turrets, maps, crew, checks, clearance = {}, {}, {}, {}, {}, {}
     for tier in PROFILES:
         wrecks = stage_wrecks(tier, manifest, rebuild=rebuild)
         old = turret_source(ctx, tier)
@@ -2957,12 +3007,15 @@ def build_visuals(ctx: Inputs, *, rebuild: bool = False) -> dict:
             drop[VISTA, UNIT] = vista
             drop[ARC, UNIT] = helmet
             a = write_visual(patch(62, tier), drop, tier)
-            package = extend_package(cis[PACKAGE].parts(), VISTA_ASSETS)
+            package = extend_package(cis[PACKAGE].parts(), VISTA_DEPENDENCIES)
             b = write_visual(patch(64, tier), cis | {PACKAGE: package})
         else:
             a, b = V.archive(patch(62, tier)), V.archive(patch(64, tier))
         require(a[VISTA, UNIT].parts() == vista.parts() and a[ARC, UNIT].parts() == helmet.parts(),
                 "Tier-specific unit mismatch")
+        require(all(a[k].parts() == v.parts() for k, v in effects.items()), "Vista package or emitter drift")
+        clearance[tier] = fleet.vista_clearance(a[VISTA, UNIT].parts(), levels,
+                                                material=VISTA_MAT, scale=VISTA_SCALE)
         checks[tier] = check_delta(a, wrecks, b)
         require(b.keys() == cis.keys() and all(b[k].parts() == v.parts() for k, v in cis.items() if k != PACKAGE),
                 "r53 CIS or AAT payload changed")
@@ -2976,7 +3029,7 @@ def build_visuals(ctx: Inputs, *, rebuild: bool = False) -> dict:
         report[tier] = check_ships(a | b, tier, ctx.full)
         logging.info("Verified %s vista, bridge, crew, close-drop, CIS and AAT archives", tier)
     require(visual_digest(OUT) == APPROVED_VISUALS, "Approved visual triplets changed")
-    return dict(tiers=report, turrets=turrets, aatMaps=maps, crew=crew, deltaChecks=checks,
+    return dict(tiers=report, turrets=turrets, aatMaps=maps, crew=crew, deltaChecks=checks, vistaClearance=clearance,
                 bridgeTextures=sorted(f"{k:016x}" for k in BRIDGE_MAPS),
                 sharedWrecks=dict(slot=63, resources=manifest["resources"],
                                   overriddenBy64=[f"{k:016x}" for k in (TURRET, DIFFUSE)]))
@@ -2996,6 +3049,27 @@ def check_catalog(doc: dict) -> dict:
         "Unexpected catalog host or repository")
     counts = Counter()
     candidate_hash = cache(digest)
+
+    @cache
+    def vista_stack(tier: str, droids: bool) -> int:
+        # The selected triplet hashes below pin these bytes even when the launcher
+        # renumbers the slots. The later CIS package must retain all six dependencies.
+        always = V.archive(patch(62, tier))
+        packages = {key for key in always if key[1] == sky.PACKAGE_T}
+        require(len(packages) == 8 and PACKAGE in packages, "Missing always-on vista package")
+        optional = V.archive(patch(63, tier)) | V.archive(patch(64, tier)) if droids else {}
+        require(always.keys() & optional.keys() == ({PACKAGE} if droids else set()), "Vista override")
+        active = always | optional
+        raw = active[VISTA_MAT, MAT].parts()[0]
+        require(dict(V.textures(raw)) == VISTA_MAPS and
+                active[fleet.VISTA_EMITTER].parts()[0][864:888] == fleet.VISTA_LINK + struct.pack("<Q", VISTA_MAT),
+                "Wrong selected vista material")
+        required = {(kind, rid) for rid, kind in VISTA_DEPENDENCIES | {(VISTA, UNIT)}}
+        for key in packages:
+            require(required <= set(package_entries(active[key].parts()[0])), f"Incomplete vista package {key[0]:016x}")
+        return len(packages)
+
+    checked = 0
     for profile, mode, options in A.enumerate_180_selectors(False):
         active = A.selection_entries(pack, profile, mode, options)
         counts[len(active)//3] += 1
@@ -3014,8 +3088,9 @@ def check_catalog(doc: dict) -> dict:
                 require(e["sha256"] == candidate_hash(path) and e["size"] == path.stat().st_size
                         and e["url"] == (URL + e["sha256"] if e["size"] else ""),
                         f"Selected wrong triplet {profile}/{mode}/{options}")
-    require(sum(counts.values()) == 180, "Missing selectors")
-    return dict(authoredSlots=65, missingSlots=0, selectors=180,
+        checked += vista_stack(profile, "droids" in options)
+    require(sum(counts.values()) == 180 and checked == 180 * 8, "Missing selectors")
+    return dict(authoredSlots=65, missingSlots=0, selectors=180, vistaPackagesChecked=checked,
                 effectiveSlotCounts={str(k): v for k, v in sorted(counts.items())})
 
 
@@ -3024,7 +3099,7 @@ def make_catalog() -> tuple[dict, dict]:
     pack = doc["pack"]
     pack.update(version=VERSION, statusNotes="Clonedivers 2.5.5 pack for HellForge build 25480438 across all 5 texture profiles.",
                 notes="Updated overhead Venator lighting, Republic Fleet Command displays, deck markings and "
-                      "clone helmets. Retains r53 audio, capital ship plating, AAT wrecks and roster options.")
+                      "clone helmets. Includes updated weapon audio, capital ship plating, AAT wrecks and roster options.")
     folder = BLOBS
     folder.mkdir(parents=True, exist_ok=True)
     new = []
@@ -3104,7 +3179,7 @@ def material_pixels(pack: Archive, mat: int, uv: np.ndarray, footprint: np.ndarr
 
     if BASE_METAL in slots:
         paint, relief_map, glow = sample(BASE_METAL), sample(XY_AO_ROUGH), sample(EMISSIVE)
-        gain = struct.unpack_from("<f", raw, 476)[0]
+        gain = struct.unpack_from("<f", raw, finish.vista_gain_offset(raw) if mat == VISTA_MAT else 476)[0]
         return (paint[:, :3], relief_map[:, :2], paint[:, 3], relief_map[:, 3],
                 relief_map[:, 2], glow[:, :3]**2.2 * gain)
     if V.MASK in slots:
@@ -3289,7 +3364,7 @@ def ship_sheet(previous: Archive, current: Archive) -> Image.Image:
         label(sheet, (x, 118), title, 27)
         label(sheet, (x+904, 127), f"UNIT  {uid:016X}", 18, MUTED, font="consola", anchor="ra")
         panel(sheet, (x, 170, 904, 436), current, uid, view)
-        for i, (pack, name) in enumerate(((previous, "R52"), (current, "R53"))):
+        for i, (pack, name) in enumerate(((previous, "R52"), (current, "R54"))):
             left = x + i*458
             panel(sheet, (left, 620, 446, 302), pack, uid, view, focus=focus, zoom=zoom)
             ImageDraw.Draw(sheet).rectangle((left, 620, left+66, 655), (11, 22, 32))
@@ -3410,8 +3485,8 @@ def skybox_bridge_sheet(old: Archive, pack: Archive, native: A.NativeAudioBaseli
         median = np.median(hull_luma(republic))
         label(sheet, (x0+904, 130), f"Venator median luma    {median:.0f} / 255", 20,
               MUTED, anchor="ra")
-    label(sheet, (44, 548), "Venator at left and CIS Lucrehulk at right in each view. "
-           "Both use the same grazing light, exposure and camera. Luma excludes the sky.", 20, MUTED)
+    label(sheet, (44, 548), "Venator at left, CIS Lucrehulk at right. Matched light and framing for comparison. "
+          "The r54 Venator is half the original length in the sky. Luma excludes the sky.", 20, MUTED)
 
     for x0, revision, files in ((44, "r53", old), (508, "r54", pack)):
         label(sheet, (x0, 604), revision + "    /    Daylight", 24, ICE)
@@ -3440,21 +3515,81 @@ def skybox_bridge_sheet(old: Archive, pack: Archive, native: A.NativeAudioBaseli
     return sheet
 
 
+def tier_sheet(ctx: Inputs) -> Image.Image:
+    """Render both independent Venator buffers and each shipped mip chain."""
+    page = Image.new("RGB", (2080, 1648), (9, 16, 25))
+    draw = ImageDraw.Draw(page)
+    label(page, (42, 26), "Overhead ships and bridge finishes at five resolutions", 43)
+    label(page, (2038, 30), f"CLONEDIVERS   /   {VERSION}", 23, ICE, font="consolab", anchor="ra")
+    label(page, (42, 88), "Compiled hulls and bridge textures at matched exposure. "
+          "The first two ship views use zero ambient light.", 22, MUTED)
+    for x, title in ((42, "Profile"), (206, "Venator"), (468, "Lucrehulk"), (730, "Daylight"),
+                     (992, "Fleet Command"), (1545, "Deck markings"), (1828, "Officer fit")):
+        label(page, (x, 151), title, 22, ICE)
+    body = officer_surface(ctx.native)
+    suit = P.Generated((ctx.native.resource(OFFICER_MAT, MAT), b"", b""))
+    for i, tier in enumerate(PROFILES):
+        pack = ctx.full | V.archive(patch(62, tier)) | V.archive(patch(64, tier))
+        y = 213 + 218 * i
+        draw.line((42, y-18, 2038, y-18), (52, 70, 88))
+        label(page, (42, y+40), ("Full", "Lighter", "1024", "512", "256")[i], 28, GOLD)
+        hull = pbr(pack, VISTA, (251, 182), (35, -49), acid=True)
+        label(page, (42, y+90), f"Luma  {np.median(hull_luma(hull)):.0f}", 19, MUTED)
+        for x, view in ((206, hull), (468, pbr(pack, LUCREHULK, (251, 182), (-53, -31), acid=True))):
+            draw.rectangle((x, y, x+250, y+181), (16, 52, 50))
+            page.paste(view, (x, y), view)
+        panel(page, (730, y, 251, 182), pack, VISTA, (125, 45))
+        wall = finish.top(pack[SCREEN, TEX].parts()).convert("RGB")
+        page.paste(wall.crop((0, 0, wall.width, wall.height//3)).resize((540, 182), Image.Resampling.LANCZOS),
+                   (992, y))
+        deck = deck_preview(pack)
+        for j, top in enumerate((320, 448, 576, 832)):
+            width = 512 if top == 576 else 1024
+            tile = deck.crop(tuple(v * deck.width // 1024 for v in (0, top, width, top+128)))
+            tile = tile.resize((width*270//1024, 41), Image.Resampling.LANCZOS)
+            draw.rectangle((1545, y+46*j, 1814, y+46*j+40), (47, 56, 65))
+            page.paste(tile, (1680-tile.width//2, y+46*j))
+        parts = pack[tuple(CREW)[i % len(CREW)], UNIT].parts()
+        helmet = [mesh.load_group(parts, *d) for d in ra.draws(parts[0])]
+        portrait = render.render([body, *helmet], pack | {(OFFICER_MAT, MAT): suit}, (420, 364),
+                                 (0, 0, 1.60), .8, yaw=(-23, 15, 0, -12, 20)[i])[0]
+        page.paste(portrait.resize((210, 182), Image.Resampling.LANCZOS), (1828, y))
+    draw.line((42, 1285, 2038, 1285), (52, 70, 88))
+    full = V.archive(patch(62, "full"))
+    for x, title, tid, box, width in (
+            (42, "Terminal selection", SCREEN, (0, 683, 2048, 1365), 619),
+            (678, "Lower console", SCREEN, (0, 1365, 2048, 2048), 619),
+            (1315, "Bulkhead emblem", BADGE, (0, 237, 450, 687), 206),
+            (1550, "Banner", BANNER, (263, 694, 515, 946), 206),
+            (1785, "Uniform", UNIFORM, (249, 1582, 501, 1834), 206)):
+        label(page, (x, 1309), title, 22, ICE)
+        source = finish.top(full[tid, TEX].parts()).crop(box)
+        if tid == BADGE:
+            tile = Image.new("RGB", source.size, (34, 40, 48))
+            tile.paste(source, mask=source.getchannel("A"))
+        else:
+            tile = source.convert("RGB")
+        page.paste(tile.resize((width, 206), Image.Resampling.LANCZOS), (x, 1358))
+    label(page, (42, 1589), "Offline render from build 25480438. Luma is the median of opaque hull pixels "
+          "on a 0 to 255 scale. Officer helmets are shown in bind pose.", 19, MUTED)
+    return page
+
+
 def proofs(ctx: Inputs, *, rebuild: bool = False) -> dict:
     directory = OUT / "proofs"
     if rebuild:
         directory.mkdir(parents=True, exist_ok=True)
-        for name in APPROVED_PROOFS:
-            if name != VISTA_PROOF:
-                shutil.copyfile(R53 / "proofs" / name, directory / name)
         old = ctx.full | r53_visual(62, "full") | r53_visual(64, "full")
-        pack = ctx.full | V.archive(patch(62, "full")) | V.archive(patch(64, "full"))
+        pack = ctx.full | V.archive(patch(62, "full")) | V.archive(patch(63, "full")) | V.archive(patch(64, "full"))
+        ship_sheet(ctx.full, pack).save(directory / "lucrehulk_and_drop_hull_r53.png", "PNG")
+        aat_sheet(pack).save(directory / "aat_wreck_fix_r53.png", "PNG")
         skybox_bridge_sheet(old, pack, ctx.native).save(directory / VISTA_PROOF, "PNG")
+        tier_sheet(ctx).save(directory / TIER_PROOF, "PNG")
     hashes = {}
     for name, approved in APPROVED_PROOFS.items():
         path = directory / name
         with Image.open(path) as image:
-            expected = (1920, 1380 if name == VISTA_PROOF else 1080)
+            expected = {VISTA_PROOF: (1920, 1380), TIER_PROOF: (2080, 1648)}.get(name, (1920, 1080))
             require(image.format == "PNG" and image.size == expected, "Proof format or dimensions changed")
             image.verify()
         hashes[name] = digest(path)

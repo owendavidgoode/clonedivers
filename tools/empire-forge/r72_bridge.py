@@ -12,6 +12,9 @@ from r70_assets import MAT, TEX, UNIT, P, V, require
 
 TERMINAL = 0x6D8760F25FAF666E
 SCREEN, TABLE = 0x4C30B489B5B546D6, 0xE924C977513BF3D8
+TABLE_UNIT, TABLE_MAT = 0x3B9BCF29E38DA0A6, 0x0CF617D563AE7635
+# Midpoint of the shared UV0 footprint of both panel meshes, in 1024 px atlas coordinates.
+TABLE_CENTER, TABLE_SIZE = (274, 854), (432, 192)
 DECK, ALPHA, PACKED = 0x5DF043BB85A25B7F, 0x1330AF4FAC1A36E6, 0x9A80728A86C24772
 FLAG, GLOBE, WINGS = 0x7BD806092FDE5208, 0x6EA9F955C85861FA, 0x67FADA589D4942A1
 DECAL, NORMAL, ORM = 0x7D809052318DA695, 0x61ED5F5A6415F8F5, 0x99D1F3A1CB777821
@@ -22,7 +25,7 @@ FLAG_UNITS = (0x8ED1BE2E8148FAEE, 0xBB4252B898685BF2, 0xEC6D357F0F63BFA3)
 BINDINGS = {
     0x4431736E5E027221: ((TERMINAL,), {0x4DC19F08: SCREEN}),
     0xCAA11A77535112A1: ((), {0x4DC19F08: SCREEN}),
-    0x0CF617D563AE7635: ((0x3B9BCF29E38DA0A6,), {0x4DC19F08: TABLE}),
+    TABLE_MAT: ((TABLE_UNIT,), {0x4DC19F08: TABLE}),
     0x31AA68AA6E132C53: (DECK_UNITS, {F.BASE_METAL: DECK, F.OPACITY: ALPHA, F.XY_AO_ROUGH: PACKED}),
     0x4ED3DB2A4F2FC4E4: (FLAG_UNITS, {V.DIFFUSE: FLAG}),
     0xB403F86266336889: ((), {F.OPACITY: GLOBE}),
@@ -168,21 +171,34 @@ def display() -> Image.Image:
 
 
 def holotable(native: A.Native) -> Image.Image:
-    # Preserve the unrelated vehicle schematic in the upper third of this shared atlas.
+    """One symmetric instrument for the near panels and the mirrored pairs at distance."""
     image = F.top(native.parts((TABLE, TEX))).convert("RGB")
-    canvas = Image.new("RGB", (706, 298), (1, 8, 12))
-    d = ImageDraw.Draw(canvas)
-    for x in range(0, 706, 26):
-        d.line((x, 0, x, 298), (3, 35, 45))
-    for y in range(0, 298, 26):
-        d.line((0, y, 706, y), (3, 35, 45))
-    center(canvas, cog(180), 354, 149, (95, 163, 171))
-    for x, name in ((135, "IMPERIAL"), (571, "ACCESS")):
-        center(canvas, lettering(name, 177, 33), x, 149, (66, 140, 155))
-        for y in (110, 188):
-            d.line((x-91, y, x+91, y), (27, 101, 116), 2)
-    image.paste((0, 0, 0), (0, 706, 1024, 1024))
-    image.paste(canvas, (0, 724))
+    # Keep the vehicle schematic above this region. The far UVs start at y=586.5.
+    dark = (1, 8, 14)
+    image.paste(dark, (0, 576, 1024, 1024))
+    w, h = TABLE_SIZE
+    y, x = np.indices((h * 3, w * 3), dtype=np.float32) + .5
+    x, y = abs(x / 3 - w / 2), abs(y / 3 - h / 2)
+    r = np.hypot(x, y)
+    a = np.arctan2(y, x)
+    field = np.exp(-((x / 146)**2 + (y / 71)**2))
+    rgb = dark + field[..., None] * np.array([3, 32, 54])
+    rgb[(x % 18 < 1) | (y % 18 < 1)] += (1, 12, 18)
+    rgb[(abs(r - 69) < 1.2) | (abs(r - 92) < 1)] = (36, 126, 169)
+    rgb[(abs(r - 74) < 1.6) & (np.cos(12*a) > -.6)] = (97, 209, 241)
+    rgb[(r > 81) & (r < 87) & (np.cos(72*a) > .78)] = (62, 157, 201)
+    rgb[(r > 79) & (r < 93) & (np.cos(12*a) > .96)] = (176, 230, 244)
+    # Side range scales, brackets and targets are paired about both axes.
+    rgb[(x > 102) & (x < 199) & ((y < 1) | (abs(y-47) < 1))] = (48, 124, 163)
+    rgb[(x > 105) & (x < 193) & (x % 11 < 2) & (abs(y-44) < 5)] = CYAN
+    rgb[(x > 201) & (x < 205) & (y < 51)] = (75, 183, 214)
+    rgb[(abs(abs(x-151)+y-16) < 1.6) | ((abs(x-151) < 2) & (y < 5))] = CYAN
+    rgb[(x > 114) & (x < 190) & (x % 16 < 9) & (abs(y-62) < 2)] = (62, 157, 201)
+    canvas = Image.fromarray(np.rint(rgb).astype("uint8"))
+    center(canvas, cog(360), canvas.width//2, canvas.height//2, (191, 237, 251))
+    canvas = canvas.resize(TABLE_SIZE, LANCZOS)
+    canvas.paste(canvas.crop((0, 0, w//2, h)).transpose(Image.Transpose.FLIP_LEFT_RIGHT), (w//2, 0))
+    image.paste(canvas, (TABLE_CENTER[0] - w//2, TABLE_CENTER[1] - h//2))
     return image
 
 
@@ -277,7 +293,11 @@ def resources(native: A.Native, pack: A.Archive, proc) -> dict:
         # Match the three deck maps at 1024, including the formerly half-sized BC4 opacity.
         size = (512, 512) if identity == ALPHA else image.size
         require(key not in pack and V.dimensions(raw)[:2] == size, f"Bridge template drift {identity:016x}")
-        parts = F.dds.encode_chain(raw, image.convert("RGBA"), 83 if identity == NORMAL else 98, proc)
+        if identity == ALPHA:
+            require(V.u(raw, 320) == 80, "Native deck opacity format")
+            parts = F.opacity_chain(raw, image, proc)
+        else:
+            parts = F.dds.encode_chain(raw, image.convert("RGBA"), 83 if identity == NORMAL else 98, proc)
         V.check(parts)
         changes[key] = P.Generated(parts)
     return changes

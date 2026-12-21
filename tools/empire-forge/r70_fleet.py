@@ -28,8 +28,8 @@ ISD_TAG = "isd-durasteel-r71/hull"
 ISD_HULL = finish.uid(ISD_TAG)
 VISTA_TAG = "isd-vista-r72/hull"
 ISD_VISTA_HULL = finish.uid(VISTA_TAG)
-VISTA_TEMPLATE = 0xD35DD4EF7AE66A25
-VISTA_SHADER = 0xC6042E3403385D40
+VISTA_TEXTURE_SOURCE = 0xD35DD4EF7AE66A25
+VISTA_SHADER = finish.VISTA_SHADER
 VISTA_GAIN = .086
 VISTA_MASK = 0x12D4692531C1FD35
 VISTA_EMITTER = 0xE8DAF8E422CF5F8B, fx.PARTICLES
@@ -348,10 +348,11 @@ def hulls_cross(left: np.ndarray, right: np.ndarray) -> bool:
     return False
 
 
-def vista_clearance(parts: Parts, native: Native) -> dict:
+def vista_clearance(parts: Parts, native: Native, *, material: int = ISD_VISTA_HULL,
+                    scale: float = VISTA_SCALE) -> dict:
     """Check every placement pair against a box enclosing all four LODs, including mixed LOD pairs."""
     hulls = [surface(parts, i) for i in LEVELS]
-    require(all(h.material == ISD_VISTA_HULL for h in hulls), "Vista hull LOD")
+    require(all(h.material == material for h in hulls), "Vista hull LOD")
     xyz = np.concatenate([h.xyz for h in hulls]).astype(float)
     center, extent = (xyz.min(0) + xyz.max(0)) / 2, np.ptp(xyz, axis=0) / 2
     require((abs(center) < extent).all(), "Vista pivot outside hull bounds")
@@ -402,21 +403,21 @@ def vista_clearance(parts: Parts, native: Native) -> dict:
         near = np.flatnonzero((abs(centers[a] - centers[b]) <= radii[a] + radii[b]).all(1))
         hits = 0
         for k in near:
-            for hull in hulls:
-                left, right = [((hull.xyz * scales[i]) @ axes[i] + origins[i])[hull.faces] for i in (a[k], b[k])]
-                if hulls_cross(left, right):
-                    hits += 1
-                    break
+            left, right = [[((h.xyz * scales[i]) @ axes[i] + origins[i])[h.faces] for h in hulls]
+                           for i in (a[k], b[k])]
+            if any(hulls_cross(x, y) for x in left for y in right):
+                hits += 1
         record = dict(ships=len(poses), pairs=len(a), minOriginMetres=float(np.linalg.norm(
                       origins[a] - origins[b], axis=1).min()), minClearanceMetres=float(min(gaps)),
-                      contactScale=float(limits[worst] * VISTA_SCALE),
+                      contactScale=float(limits[worst] * scale),
                       limitingOffsets=[offsets[a[worst]], offsets[b[worst]]],
                       obbOverlaps=int(np.count_nonzero(np.array(gaps) <= 0)),
-                      triangleCandidates=len(near), triangleCrossings=hits)
+                      triangleCandidates=len(near), triangleLodPairs=len(near) * len(hulls)**2,
+                      triangleCrossings=hits)
         require(min(gaps) > 0 and not hits, f"Vista LEVEL {name:016x} intersection {record}")
         report[f"{name:016x}"] = record
     require(sorted(r["ships"] for r in report.values()) == [26, 36, 36, 36, 98, 560], "Vista placement census")
-    return dict(levelsScanned=len(levels), levels=report, scale=VISTA_SCALE, lods=len(hulls),
+    return dict(levelsScanned=len(levels), levels=report, scale=scale, lods=len(hulls),
                 pairs=sum(r["pairs"] for r in report.values()), lengthMetres=float(2 * extent[1]),
                 contactScale=min(r["contactScale"] for r in report.values()),
                 minClearanceMetres=min(r["minClearanceMetres"] for r in report.values()),
@@ -504,10 +505,11 @@ def durasteel(native: Native, pack: Archive, proc) -> dict:
     return factory.created
 
 
-def vista_packages(native: Native, pack: Archive) -> dict:
+def vista_packages(native: Native, pack: Archive, *, hull: int = ISD_VISTA_HULL,
+                   textures: tuple[int, ...] = (*VISTA_MAPS.values(), VISTA_MASK)) -> dict:
     """Extend all eight physical providers, leaving unrelated aggregate indexes intact."""
-    dependencies = {(VISTA_SHADER, MAT), (ISD_VISTA_HULL, MAT), (VISTA_MASK, TEX)}
-    dependencies.update((n, TEX) for n in VISTA_MAPS.values())
+    require(len(set(textures)) == 4, "Expected four VISTA textures")
+    dependencies = {(VISTA_SHADER, MAT), (hull, MAT)} | {(n, TEX) for n in textures}
     providers = {int(row["archive"], 16) for row in native.providers((VISTA, UNIT))}
     require(len(providers) == 8, "Unexpected VISTA package coverage")
     changes = {}
@@ -527,10 +529,10 @@ def vista_packages(native: Native, pack: Archive) -> dict:
 
 def vista_material(native: Native, pack: Archive, proc) -> dict:
     """Keep r71 UVs and normal detail, using the packed four-map Lucrehulk shader only on VISTA."""
-    template = pack[VISTA_TEMPLATE, MAT].parts()[0]
-    slots = dict(V.textures(template))
+    texture_source = pack[VISTA_TEXTURE_SOURCE, MAT].parts()[0]
+    slots = dict(V.textures(texture_source))
     mask, stream, gpu = pack[VISTA_MASK, TEX].parts()
-    require(struct.unpack_from("<Q", template, 24)[0] == VISTA_SHADER
+    require(struct.unpack_from("<Q", texture_source, 24)[0] == VISTA_SHADER
             and slots.keys() == {*VISTA_MAPS, finish.OPACITY}
             and V.dimensions(mask) == (1, 1, 1, 61, 1) and not stream and gpu == b"\xff",
             "Unexpected packed shader or opacity mask")
@@ -553,8 +555,9 @@ def vista_material(native: Native, pack: Archive, proc) -> dict:
         image = Image.fromarray(pixels.astype(np.uint8)).convert("RGBA")
         parts = finish.dds.encode_chain(raw, image, 98, proc)
         factory.add(VISTA_MAPS[slot], TEX, parts, f"{VISTA_TAG}/{slot:08x}")
-    factory.material(VISTA_TAG, VISTA_MAPS | {finish.OPACITY: VISTA_MASK},
-                     source=VISTA_TEMPLATE, emissive_gain=VISTA_GAIN)
+    template = native.parts((finish.VISTA_TEMPLATE, MAT))[0]
+    child = finish.vista_child(template, VISTA_MAPS | {finish.OPACITY: VISTA_MASK}, VISTA_GAIN)
+    factory.add(ISD_VISTA_HULL, MAT, child, VISTA_TAG)
     require(not any(native.providers(k) for k in factory.created), "Native VISTA resource collision")
     return factory.created | vista_packages(native, pack)
 
