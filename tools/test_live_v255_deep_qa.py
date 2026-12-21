@@ -2232,6 +2232,19 @@ class SessionSafety(unittest.TestCase):
                 jammed.putpixel((xx, yy), (200, 35, 35))
         self.assertTrue(qa.stratagems_jammed_image(jammed))
 
+        # Exercise recover_dropped_beam through real validate_route bounds.
+        game5 = CombatTests.game()
+        game5.ui = Mock()
+        game5._las98_avatar = 10
+        game5._las98_pos = [1.0, 2.0, 0.0]
+        game5.view = Mock(return_value={"avatar": 11, "position": [1.0, 2.0, 0.0]})
+        game5.approach = Mock(return_value=True)
+        game5.verify_beam_equipped = Mock(side_effect=[False, True])
+        game5.input.perform = Mock()
+        with patch.object(qa.time, "sleep"):
+            game5.recover_dropped_beam()
+        self.assertEqual(game5._las98_avatar, 11)
+
 
 if __name__ == "__main__":
     unittest.main()

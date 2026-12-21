@@ -3688,7 +3688,7 @@ class Game:
             tx = cx + 35.0 * math.cos(heading)
             ty = cy + 35.0 * math.sin(heading)
             if face_waypoint(self.ctrl, self.input, tx, ty):
-                self.act(keys=("W", "SHIFT"), seconds=2.1)
+                self.act(keys=("W", "SHIFT"), seconds=1.8)
             else:
                 self.act(keys=("W", "SHIFT"), seconds=1.6)
             leg_steps += 1
@@ -3825,18 +3825,22 @@ class Game:
             return
         drop_pos = getattr(self, "_las98_pos", None)
         if drop_pos:
-            self.approach({"position": drop_pos}, 2.0, steps=28)
-            for ang in (0.0, 90.0, -90.0, 180.0):
-                if ang:
-                    self.act(dx=round(ang / 0.042), seconds=.12)
-                    self.act(keys=("W",), seconds=.25)
-                self.key("E", .55)
-                if self.verify_beam_equipped():
-                    st_now = self.view()
-                    if st_now:
-                        self._las98_avatar = st_now["avatar"]
-                        self._las98_pos = list(st_now["position"])
-                    return
+            self.approach({"position": drop_pos}, 1.8, steps=28)
+            self.act(dy=360, seconds=.14)
+            try:
+                for step_i in range(6):
+                    if step_i > 0:
+                        self.act(dx=1400, seconds=.14)
+                        self.act(keys=("W",), seconds=.25)
+                    self.key("E", .55)
+                    if self.verify_beam_equipped():
+                        st_now = self.view()
+                        if st_now:
+                            self._las98_avatar = st_now["avatar"]
+                            self._las98_pos = list(st_now["position"])
+                        return
+            finally:
+                self.act(dy=-360, seconds=.14)
         self.select_support_weapon()
 
     def get_laser(self):
