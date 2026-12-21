@@ -358,7 +358,9 @@ def walker_ref(probe, layout, vehicle):
 
 
 def hatch_prompt(text):
-    target = r"(?:the )?(?:at te|walker|exosuit|exo suit|hatch|scout walker|heavy walker|assault walker)\b"
+    # Like 12 - ULTRAKILL ('ULTRAHILL'), WinRT OCR classifies FS Sinclair's serifed 'K' in WALKER as 'K' or 'H'.
+    w_word = r"wal[kh]er"
+    target = rf"(?:the )?(?:at te|{w_word}|exosuit|exo suit|hatch|scout {w_word}|heavy {w_word}|assault {w_word})\b"
     verb = r"(?:(?:to )?(?:enter|board|mount|pilot|use|interact with) )?"
     label = words(text)
     require(re.search(r"\be " + verb + target, label)
@@ -369,7 +371,8 @@ def any_walker_hatch_prompt(text, mode):
     if mode == "clones":
         hatch_prompt(text)
         return
-    target = r"(?:the )?(?:at st|walker|exosuit|exo suit|hatch|scout walker|heavy walker|assault walker)\b"
+    w_word = r"wal[kh]er"
+    target = rf"(?:the )?(?:at st|{w_word}|exosuit|exo suit|hatch|scout {w_word}|heavy {w_word}|assault {w_word})\b"
     verb = r"(?:(?:to )?(?:enter|board|mount|pilot|use|interact with) )?"
     label = words(text)
     require(re.search(r"\be " + verb + target, label)
@@ -2712,7 +2715,55 @@ class Game:
     def white_hud_text(self, shot):
         if not getattr(self, "ui", None) or not isinstance(shot, Path) or not shot.is_file():
             return ""
+        strips = []
         with Image.open(shot) as im:
+            rgb0 = np.asarray(im.convert("RGB"), dtype=np.float32)
+            lum0 = 0.299 * rgb0[:, :, 0] + 0.587 * rgb0[:, :, 1] + 0.114 * rgb0[:, :, 2]
+            chr0 = rgb0.max(axis=2) - rgb0.min(axis=2)
+            white0 = (lum0 >= 165.0) & (chr0 <= 45.0)
+            visited = np.zeros_like(white0, dtype=bool)
+            h0, w0 = white0.shape
+            ys, xs = np.where(white0)
+            for y0, x0 in zip(ys, xs):
+                if visited[y0, x0]:
+                    continue
+                stack = [(int(y0), int(x0))]
+                visited[y0, x0] = True
+                pts = 0
+                minx = maxx = int(x0)
+                miny = maxy = int(y0)
+                while stack:
+                    cy, cx = stack.pop()
+                    pts += 1
+                    if pts > 650:
+                        break
+                    for ny in range(max(0, cy - 1), min(h0, cy + 2)):
+                        for nx in range(max(0, cx - 1), min(w0, cx + 2)):
+                            if white0[ny, nx] and not visited[ny, nx]:
+                                visited[ny, nx] = True
+                                stack.append((ny, nx))
+                                minx, maxx = min(minx, nx), max(maxx, nx)
+                                miny, maxy = min(miny, ny), max(maxy, ny)
+                bw_w, bw_h = maxx - minx + 1, maxy - miny + 1
+                if (10 <= bw_w <= 26 and 10 <= bw_h <= 26
+                        and 0.72 <= bw_w / bw_h <= 1.38 and 0.42 <= pts / (bw_w * bw_h) <= 0.92):
+                    sx1, sy1 = max(0, minx - 8), max(0, miny - 8)
+                    sx2, sy2 = min(w0, maxx + 220), min(h0, maxy + 9)
+                    crop = im.convert("RGB").crop((sx1, sy1, sx2, sy2)).resize(
+                        ((sx2 - sx1) * 5, (sy2 - sy1) * 5), Image.Resampling.BICUBIC)
+                    carr = np.asarray(crop, dtype=np.float32)
+                    clum = 0.299 * carr[:, :, 0] + 0.587 * carr[:, :, 1] + 0.114 * carr[:, :, 2]
+                    cchr = carr.max(axis=2) - carr.min(axis=2)
+                    csc = np.clip((clum - 128.0) / 75.0, 0.0, 1.0) * np.clip((55.0 - cchr) / 30.0, 0.0, 1.0)
+                    out = (1.0 - csc) * 255.0
+                    kx1, ky1 = (minx - sx1) * 5, (miny - sy1) * 5
+                    kx2, ky2 = (maxx + 1 - sx1) * 5, (maxy + 1 - sy1) * 5
+                    patch = np.clip((clum[ky1:ky2, kx1:kx2] - 145.0) / 65.0, 0.0, 1.0) * 255.0
+                    out[ky1:ky2, kx1:kx2] = 255.0
+                    pad = 7
+                    if ky2 - ky1 > 2 * pad and kx2 - kx1 > 2 * pad:
+                        out[ky1 + pad:ky2 - pad, kx1 + pad:kx2 - pad] = patch[pad:-pad, pad:-pad]
+                    strips.append(out)
             up = im.convert("RGB").resize((im.width * 4, im.height * 4), Image.Resampling.BICUBIC)
             arr = np.asarray(up, dtype=np.float32)
             lum = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
@@ -2721,7 +2772,25 @@ class Game:
             bw = Image.fromarray(((1.0 - score) * 255.0).astype(np.uint8))
             path = self.dir / f"ocr-hud-{uuid.uuid4().hex}.png"
             bw.save(path, compress_level=1)
-        return self.ui.ocr(path)
+        try:
+            base_txt = self.ui.ocr(path)
+        finally:
+            path.unlink(missing_ok=True)
+        if not strips:
+            return base_txt
+        max_w = max(s.shape[1] for s in strips) + 40
+        canvas = np.full((sum(s.shape[0] + 24 for s in strips) + 24, max_w), 255, dtype=np.uint8)
+        cy = 12
+        for s in strips:
+            canvas[cy:cy + s.shape[0], 20:20 + s.shape[1]] = s.astype(np.uint8)
+            cy += s.shape[0] + 24
+        kpath = self.dir / f"ocr-keycap-{uuid.uuid4().hex}.png"
+        Image.fromarray(canvas).save(kpath, compress_level=1)
+        try:
+            keycap_txt = self.ui.ocr(kpath)
+        finally:
+            kpath.unlink(missing_ok=True)
+        return f"{base_txt}\n{keycap_txt}".strip()
 
     def hud_prompt_match(self, shot, prompt):
         if includes(self.text(shot), prompt):

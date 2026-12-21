@@ -2113,7 +2113,7 @@ class SessionSafety(unittest.TestCase):
             self.assertTrue(game.empire_finish_dual())
             self.assertFalse(game.empire_dual_pending)
             self.assertEqual(game.report["dual"], [41, 59])
-        for prompt in ("[E] SCOUT WALKER", "[E] AT-TE", "[E] HEAVY WALKER", "[E] Enter AT-TE"):
+        for prompt in ("[E] SCOUT WALKER", "E SCOUT WALHER", "[E] AT-TE", "[E] HEAVY WALKER", "E HEAVY WALHER", "[E] Enter AT-TE"):
             qa.hatch_prompt(prompt)
         qa.any_walker_hatch_prompt("[E] SCOUT WALKER", "empire")
         qa.any_walker_hatch_prompt("[E] AT-ST", "empire")
