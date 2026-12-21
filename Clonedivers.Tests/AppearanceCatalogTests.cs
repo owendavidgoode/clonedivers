@@ -272,7 +272,7 @@ internal static class AppearanceCatalogTests
                 }), $"2.5.4 {mode}/{tier}/{enemy}/{squid}/aim={aimpoints} verifies exact r70/r52 deltas and preserves unchanged archive URLs");
             var v255 = HellForgePack.PinnedSelection(mode, tier, options);
             var v255Revision = empire ? "2026.12.20-r72" : "2026.12.20-r54";
-            var v255Digest = empire ? "f62d0bab4e1753b2e3d72008b95b0de4684426e5989e0e2429a0576fa209d119" :
+            var v255Digest = empire ? "d3ecc5ff560961390ed107a8ca1089347f5134c22cdd564b7449903e79e012f3" :
                 "4f76f7cedb15fdc6af10842969441ecd3fece3d5a429a8964cb0c5644669bf08";
             var v255AddedFiles = empire ? (enemy == "native" ? 27 : 33) : (enemy == "native" ? 6 : 12);
             var v255Url = $"https://github.com/owendavidgoode/clonedivers/releases/download/pack-{v255Revision}-files/";

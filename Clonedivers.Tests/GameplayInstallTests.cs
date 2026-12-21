@@ -15,7 +15,7 @@ internal static class GameplayInstallTests
         check(catalog.Artifacts.Where(a => !a.Optional).All(a =>
                 HellForgePreset.Required.Any(required => required.Id == a.Id && required.Version == a.Version)),
             "every required downloadable artifact matches the launcher's required preset version");
-        check(catalog.Id == "build25480438-r30" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8955851 &&
+        check(catalog.Id == "build25480438-r30" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8956252 &&
             SquadFingerprint.Compute(catalog) == "r30-8607",
             "the r30 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r30-8607");
         check(catalog.Artifacts.Count(a => a.Url.Contains("/owendavidgoode/clonedivers/")) == 17 && catalog.Artifacts.Count(a => !a.Url.Contains("/owendavidgoode/clonedivers/")) == 2 &&
@@ -71,9 +71,9 @@ internal static class GameplayInstallTests
             HellForgePreset.RequiredCompanionsForMode("clonedivers").Contains(HellForgePreset.EmpireTieSwitch) &&
             HellForgePreset.RequiredCompanionsForMode("empire").Contains(HellForgePreset.EmpireTieSwitch),
             "Star Wars Per-Attack Air Wing 0.4.9 is optional and enabled across both Empire and Clonedivers mode presets");
-        check(cameraPullback.Name == "Empire & Clone Camera Pullback" && cameraPullback.Version == "0.1.15" && cameraPullback.Bytes == 58295 &&
-            cameraPullback.Sha256 == "b6841dd8ce5726d22c240460b6736b71555fa946342a521f299a6327dc30dbca" &&
-            cameraPullback.ContentHash == "64242db8de5e5f6d50d6451e09d3b94653c9491be779452a97952fe75d407c52" &&
+        check(cameraPullback.Name == "Empire & Clone Camera Pullback" && cameraPullback.Version == "0.1.15" && cameraPullback.Bytes == 58696 &&
+            cameraPullback.Sha256 == "99e560cc3206829ea6e675fa6e4f89e886011ba8a174e87c57ff826a223e3712" &&
+            cameraPullback.ContentHash == "e361a5d1dbf16519bf74c594042719e8844787fe5d665af550ac7e85b4b31883" &&
             cameraPullback.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/empire-camera-pullback-0.1.15.zip",
             "Empire & Clone Camera Pullback is optional with the exact 0.1.15 AT-TE zoom and weapon mount pins");
         check(walkerHud.Name == "AT-TE Titanfall Tactical Cockpit HUD" && walkerHud.Version == "0.1.12" && walkerHud.Bytes == 33750 &&

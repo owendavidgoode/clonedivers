@@ -189,7 +189,7 @@ class Scope(unittest.TestCase):
         self.assertTrue(data["mods"]["clonedivers.empire-atst-writer"]["fromProduction"])
         for mode, version, added, removed, digest in (
             ("commandos", "2026.12.20-r54", 129, 32, "cccdef3937af55fa730104f509d750537637b3152346426c0bc428e460f873ff"),
-            ("empire", "2026.12.20-r72", 701, 551, "6a9850dc4181b2679fec972e661918e0eaa0d63844ea2e26f76298a46f0809de"),
+            ("empire", "2026.12.20-r72", 701, 551, "e36d64300a74e404b2eba0e307524d390aa5242dcc6df6f9a1f8b3a902cc1c92"),
         ):
             with self.subTest(mode=mode):
                 pack = data["packs"][mode]
@@ -268,7 +268,7 @@ class Scope(unittest.TestCase):
         self.assertEqual(current, self.versions[-1]["catalog"])
         self.assertEqual(current["Order"], previous["Order"])
         artifacts = {a["Id"]: a for a in current["Artifacts"]}
-        self.assertEqual(sum(a["Bytes"] for a in artifacts.values()), 8_955_851)
+        self.assertEqual(sum(a["Bytes"] for a in artifacts.values()), 8_956_252)
         moved = changed = 0
         for old in previous["Artifacts"]:
             new = artifacts[old["Id"]]

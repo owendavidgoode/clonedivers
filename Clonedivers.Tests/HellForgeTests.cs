@@ -1200,7 +1200,7 @@ static class HellForgeTests
         check(oldEmpire.SelectionKey == $"r72/{HellForgePack.SupportedBuild}/empire/lighter/False/True" &&
             !new HellForgePreferences { Mode = "empire", Texture = "lighter" }.SelectionKey.Contains("deathtrooper", StringComparison.OrdinalIgnoreCase) &&
             oldEmpire.AppliedSelection != oldEmpire.SelectionKey && newEmpire.Version == "2026.12.20-r72" &&
-            newEmpire.ManifestSha256 == "f62d0bab4e1753b2e3d72008b95b0de4684426e5989e0e2429a0576fa209d119" &&
+            newEmpire.ManifestSha256 == "d3ecc5ff560961390ed107a8ca1089347f5134c22cdd564b7449903e79e012f3" &&
             newEmpire.Texture == "lighter" && !newEmpire.Options["droids"] && newEmpire.Options["covenant"] && !newEmpire.Options.GetValueOrDefault("deathtrooper") && newEmpire.Files.Count == 234 &&
             newEmpire.Files.Sum(f => f.Size) == 20354387683L,
             "Empire honors saved texture, droid, and Covenant choices with DeathTrooperVoice removed while requiring preparation of the r72 catalog");
