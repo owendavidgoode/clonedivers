@@ -1,4 +1,4 @@
-/* Star Wars Localization Bridge (clonedivers.starwars-localization)
+/* Star Wars Localization Bridge 0.2.26 (clonedivers.starwars-localization)
  * Target: Helldivers 2 Steam build 25480438, HellForge Mod SDK 16-20.
  *
  * Restores pack text when the Forge Credits patch wins. In either load order
@@ -326,7 +326,7 @@ HF_MOD_EXPORT int hellforge_mod_unload(const HfApi* api, HfMod* mod, uint32_t re
             g_hooked_target = 0;
         }
     }
-    /* Published immutable table storage (~180 KB) and g_orig_text_slot stay alive for the process
+    /* Published immutable table storage and g_orig_text_slot stay alive for the process
      * lifetime (hellforge_mod.h:26-27, 1317-1318, 1629-1631) so in-flight detours and engine
      * callers holding returned pool pointers never read reclaimed memory. */
     return 0;
