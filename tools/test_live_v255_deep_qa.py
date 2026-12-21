@@ -2185,6 +2185,43 @@ class SessionSafety(unittest.TestCase):
             game3.act.reset_mock()
             self.assertFalse(game3.approach({"position": [12.0, 0.0, 0.0]}, 1.85, steps=14))
 
+        # beam_shuttle holds shoulder-aim (RMB) + beam (LMB) and always releases both on crash dive.
+        game4 = CombatTests.game()
+        game4.ui = Mock()
+        game4.mode = "empire"
+        sent_flags = []
+        game4.input = SimpleNamespace(
+            manifest={},
+            window=101,
+            user=SimpleNamespace(GetForegroundWindow=lambda: 101),
+            _focus=Mock(),
+            _key=Mock(),
+            _send=lambda inp: sent_flags.append((inp.kind, inp.payload.mouse.flags)),
+        )
+        game4.view = Mock(return_value={
+            "avatar": 1, "position": [0.0, 0.0, 0.0],
+            "camera": {"position": [0.0, 0.0, 1.5], "forward": [0.0, 1.0, 0.5]},
+        })
+        shuttle_res = next(iter(qa.SHUTTLES))
+        game4.nearby = Mock(return_value=[{"entity": 777, "resource": shuttle_res, "position": [2.0, 40.0, 30.0], "distance": 50.0}])
+        game4.capture = Mock()
+        game4.log = Mock(side_effect=lambda mid: "ECP_LAMBDA crash dive entity=777 source=heavy_seaf\n" if mid == qa.CAMERA else "")
+        fake_pi = SimpleNamespace(
+            Input=lambda kind, payload: SimpleNamespace(kind=kind, payload=payload),
+            Payload=lambda mouse=None, key=None: SimpleNamespace(mouse=mouse, key=key),
+            Mouse=lambda dx, dy, data, flags, t, extra: SimpleNamespace(dx=dx, dy=dy, flags=flags),
+        )
+        with patch.dict(qa.sys.modules, {"hd2h": SimpleNamespace(player_input=fake_pi), "hd2h.player_input": fake_pi}), \
+                patch.object(qa.time, "sleep"):
+            self.assertTrue(game4.beam_shuttle(777, "", "", {}))
+        self.assertEqual([f for _, f in sent_flags], [8, 2, 4, 16])
+        aat_log = (
+            "19:06:06.977 adding entity clonedivers/chaos/v34/owned_bots_9 "
+            "(43e16349762ae8e8) as a copy of d37e8d120d2836e3, 1 record(s) of its own\n"
+        )
+        self.assertIn("43e16349762ae8e8", qa.aat_resources(aat_log))
+        self.assertIn("d37e8d120d2836e3", qa.aat_resources(aat_log))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -500,6 +500,31 @@ def verify_berserker(data, resource):
     return {"build": BUILD, "archive": archive, "resource": f"{resource:016x}", "unitSha256": digest}
 
 
+AAT_NATIVES = {
+    "d37e8d120d2836e3",
+    "1127b5b2e2e60f62",
+    "a8e00ec2c637c631",
+    "5a060b2697719b81",
+    "00bcf8247a544cdc",
+    "49674794a165eda8",
+    "5d142c3a73ebc634",
+    "b8fe3a0fe1a58465",
+}
+
+
+def aat_resources(text: str) -> list[str]:
+    """Match native Automaton tank entities and their session-registered Chaos owned_bots_* aliases."""
+    copies = set(AAT_NATIVES)
+    for name, alias, source in re.findall(
+            r"^(?:\d\d:\d\d:\d\d\.\d+\s+)?adding entity (\S+) \(([0-9a-f]{16})\) "
+            r"as a copy of ([0-9a-f]{16})(?=,|\s|$)", text, re.M | re.I):
+        alias, source = alias.lower(), source.lower()
+        if re.fullmatch(r"clonedivers/chaos/v\d+/owned_bots_\d+", name) and source in AAT_NATIVES:
+            if int(alias, 16) and alias not in CARRIER_SHIPS:
+                copies.add(alias)
+    return sorted(copies)
+
+
 def berserker_resources(text: str) -> list[str]:
     """Only an owned Bot registration in this session can extend the pinned native ID."""
     native = f"{BERSERKER:016x}"
@@ -4053,8 +4078,9 @@ class Game:
         self.key("3", .35)
         time.sleep(1.15)
         self.trigger("las98", "left", 3.2)
-        for _ in range(4):
-            self.act(keys=("S", "SHIFT"), seconds=1.6)
+        self.act(dx=1800, seconds=.2)
+        for _ in range(2):
+            self.act(keys=("W", "SHIFT"), seconds=1.3)
 
     def empire_finish_dual(self):
         if not getattr(self, "empire_dual_pending", False):
@@ -4110,37 +4136,222 @@ class Game:
         self.empire_dual_pending = False
         return True
 
+    @staticmethod
+    def _bearing_vec(v):
+        return (
+            math.degrees(math.atan2(v[0], v[1])),
+            math.degrees(math.atan2(v[2], math.hypot(v[0], v[1]))),
+        )
+
+    @staticmethod
+    def _wrap_deg(d):
+        return (d + 180.0) % 360.0 - 180.0
+
+    def aim_aerial(self, position, *, tolerance=8.5, steps=4):
+        for _ in range(steps):
+            self.check()
+            view = self.ctrl.call("tactical")
+            if not view.get("ready"):
+                return False
+            vector = [a - b for a, b in zip(position, view["camera"]["position"])]
+            yaw, pitch = self._bearing_vec(vector)
+            cy, cp = self._bearing_vec(view["camera"]["forward"])
+            horizontal, vertical = self._wrap_deg(yaw - cy), pitch - cp
+            if abs(horizontal) <= tolerance and abs(vertical) <= tolerance:
+                return True
+            self.input.perform(
+                dx=round(max(-1800, min(1800, horizontal / .042))),
+                dy=round(max(-750, min(750, -vertical / .042))),
+                seconds=.05,
+            )
+        return False
+
+    def beam_shuttle(self, eid, seaf_before, cam_before, motion):
+        """Hold shoulder-aim (RMB) + continuous LAS-98 beam (LMB) while smoothly tracking an airborne shuttle."""
+        from hd2h.player_input import Input, Mouse, Payload
+        kb_mouse = bool((getattr(self.input, "manifest", None) or {}).get("lab_keyboard_mouse"))
+        rmb_down = self.input._key("K") if kb_mouse else Input(0, Payload(mouse=Mouse(0, 0, 0, 8, 0, 0)))
+        rmb_up = self.input._key("K", True) if kb_mouse else Input(0, Payload(mouse=Mouse(0, 0, 0, 16, 0, 0)))
+        lmb_down = self.input._key("J") if kb_mouse else Input(0, Payload(mouse=Mouse(0, 0, 0, 2, 0, 0)))
+        lmb_up = self.input._key("J", True) if kb_mouse else Input(0, Payload(mouse=Mouse(0, 0, 0, 4, 0, 0)))
+
+        def update_vel(craft):
+            now_t = time.monotonic()
+            pos = list(craft["position"])
+            prev = motion.get(eid)
+            motion[eid] = (pos, now_t)
+            if not prev or now_t - prev[1] <= 0.02:
+                return [0.0, 0.0, 0.0]
+            dt = now_t - prev[1]
+            raw_v = [(a - b) / dt for a, b in zip(pos, prev[0])]
+            spd = math.sqrt(sum(v * v for v in raw_v))
+            if spd > 38.0:
+                raw_v = [v * 38.0 / spd for v in raw_v]
+            return raw_v
+
+        self.check()
+        self.input._focus()
+        t_start = time.monotonic()
+        fired_full = False
+        rmb_sent = lmb_sent = False
+        try:
+            self.input._send(rmb_down)
+            rmb_sent = True
+            time.sleep(.18)
+            self.check()
+            self.input._send(lmb_down)
+            lmb_sent = True
+            tick = 0
+            while time.monotonic() - t_start < 7.4:
+                self.check()
+                if self.input.user.GetForegroundWindow() != self.input.window:
+                    raise Blocked("game lost focus during shuttle beam")
+                cur_view = self.view()
+                if not cur_view:
+                    break
+                cur_craft = next((r for r in self.nearby() if r["entity"] == eid and r["resource"] in SHUTTLES), None)
+                if not cur_craft or cur_craft["position"][2] <= cur_view["position"][2] + 13.5:
+                    break
+                if any(int(r.get("entity", 0)) == eid and r.get("source") == "heavy_seaf"
+                       for r in rows(fresh_text(cam_before, self.log(CAMERA)), "ECP_LAMBDA crash dive")):
+                    return True
+                if any(int(e.get("shuttle", 0)) == eid
+                       for e in rows(fresh_text(seaf_before, self.log(SEAF)), "SEAF_LAAT_SHOTDOWN:")):
+                    return True
+                vel = update_vel(cur_craft)
+                lead = [p + v * 0.16 for p, v in zip(cur_craft["position"], vel)]
+                vec = [a - b for a, b in zip(lead, cur_view["camera"]["position"])]
+                yaw, pitch = self._bearing_vec(vec)
+                cy, cp = self._bearing_vec(cur_view["camera"]["forward"])
+                horiz, vert = self._wrap_deg(yaw - cy), pitch - cp
+                dx = round(max(-1250, min(1250, horiz / .042)))
+                dy = round(max(-680, min(680, -vert / .042)))
+                if dx or dy:
+                    self.input._send(Input(0, Payload(mouse=Mouse(dx, dy, 0, 1, 0, 0))))
+                tick += 1
+                if tick % 3 == 0:
+                    self.capture("dive", "impact")
+                time.sleep(.10)
+            else:
+                fired_full = True
+        finally:
+            for sent, rel in ((lmb_sent, lmb_up), (rmb_sent, rmb_up)):
+                if sent:
+                    try:
+                        self.input._send(rel)
+                    except OSError:
+                        pass
+            self.event("shuttle_beam", entity=eid, seconds=round(time.monotonic() - t_start, 2))
+        if fired_full:
+            self.key("R", .2)
+            time.sleep(2.3)
+        return False
+
     def shuttle(self):
         """Attack only verified Heavy SEAF aircraft. Never target evacuation or cargo craft."""
+        if not getattr(self, "ui", None):
+            previous = self.log(SEAF)
+            self.throw("seaf")
+            deadline = time.monotonic()+62
+            labels = ("laat",) if self.mode == "clones" else ("dive", "impact")
+            seen = set()
+            while time.monotonic() < deadline:
+                view = self.view()
+                if not view:
+                    time.sleep(.3)
+                    continue
+                shuttles = [r for r in self.nearby() if r["resource"] in SHUTTLES
+                            and r["position"][2] > view["position"][2]+14]
+                for craft in shuttles[:1]:
+                    seen.add(craft["entity"])
+                    if not self.aim(craft["position"]):
+                        continue
+                    with self.during(*labels, period=.06):
+                        if self.mode == "empire":
+                            self.act(mouse="left", seconds=1.3)
+                        else:
+                            time.sleep(.65)
+                text = fresh_text(previous, self.log(SEAF))
+                key = "SEAF_LAAT_SHOTDOWN:" if self.mode == "empire" else "SEAF_LAAT_CAS:"
+                events = [e for e in rows(text, key) if int(e.get("shuttle", 0)) in seen]
+                if events and self.report["frames"].get(labels[0]):
+                    self.report["shuttle"] = events[-1]
+                    self.act(dy=280)
+                    self.burst(4.2 if self.mode == "empire" else 2.0, *labels, period=.18)
+                    return
+                time.sleep(.14)
+            raise Blocked("no matching airborne CAS / shootdown receipt")
+
         self.wait_alive()
+        if self.mode == "empire":
+            self.key("3", .35)
+            time.sleep(.45)
         previous = self.log(SEAF)
+        cam_before = self.log(CAMERA) if self.mode == "empire" else ""
         self.throw("seaf")
-        deadline = time.monotonic()+62
+        deadline = time.monotonic() + 90
         labels = ("laat",) if self.mode == "clones" else ("dive", "impact")
         seen = set()
+        motion = {}
         while time.monotonic() < deadline:
             view = self.view()
             if not view:
-                time.sleep(.3)
+                self.wait_alive()
                 continue
-            shuttles = [r for r in self.nearby() if r["resource"] in SHUTTLES
-                        and r["position"][2] > view["position"][2]+14]
+            if self.mode == "empire":
+                # Keep LAS-98 selected after any auto-reinforce respawn if still present, or fall back to primary.
+                for foe in [t for t in live_targets(view) if t["distance"] < 5.5][:1]:
+                    if self.aim([foe["position"][0], foe["position"][1], foe["position"][2] + .8]):
+                        self.act(mouse="left", seconds=.55)
+            shuttles = sorted(
+                [r for r in self.nearby() if r["resource"] in SHUTTLES
+                 and r["position"][2] > view["position"][2] + 14.2 and r["distance"] <= 220],
+                key=lambda r: r["distance"],
+            )
             for craft in shuttles[:1]:
-                seen.add(craft["entity"])
-                if not self.aim(craft["position"]):
+                eid = craft["entity"]
+                seen.add(eid)
+                now_t = time.monotonic()
+                prev = motion.get(eid)
+                vel = [0.0, 0.0, 0.0]
+                if prev and now_t - prev[1] > 0.02:
+                    dt = now_t - prev[1]
+                    vel = [(a - b) / dt for a, b in zip(craft["position"], prev[0])]
+                motion[eid] = (list(craft["position"]), now_t)
+                lead = [p + v * 0.18 for p, v in zip(craft["position"], vel)]
+                if not self.aim_aerial(lead, tolerance=9.5, steps=4):
                     continue
-                with self.during(*labels, period=.06):
-                    if self.mode == "empire":
-                        self.act(mouse="left", seconds=1.3)
-                    else:
-                        time.sleep(.65)
+                if self.mode == "empire":
+                    diving_started = self.beam_shuttle(eid, previous, cam_before, motion)
+                    if diving_started:
+                        # Follow the nose-diving Lambda smoothly all the way to ground impact fireball.
+                        dive_end = time.monotonic() + 6.5
+                        last_pos = list(craft["position"])
+                        while time.monotonic() < dive_end:
+                            cur_c = next((r for r in self.nearby() if r["entity"] == eid), None)
+                            if cur_c:
+                                last_pos = list(cur_c["position"])
+                                self.aim_aerial(last_pos, tolerance=11.0, steps=1)
+                            self.capture(*labels)
+                            shots = [e for e in rows(fresh_text(previous, self.log(SEAF)), "SEAF_LAAT_SHOTDOWN:")
+                                     if int(e.get("shuttle", 0)) in seen]
+                            if shots:
+                                self.burst(1.4, *labels, period=.14)
+                                break
+                            time.sleep(.11)
+                else:
+                    with self.during(*labels, period=.08):
+                        for _ in range(5):
+                            cur_c = next((r for r in self.nearby() if r["entity"] == eid), None)
+                            if cur_c:
+                                self.aim_aerial(cur_c["position"], tolerance=9.5, steps=1)
+                            time.sleep(.16)
             text = fresh_text(previous, self.log(SEAF))
             key = "SEAF_LAAT_SHOTDOWN:" if self.mode == "empire" else "SEAF_LAAT_CAS:"
             events = [e for e in rows(text, key) if int(e.get("shuttle", 0)) in seen]
             if events and self.report["frames"].get(labels[0]):
                 self.report["shuttle"] = events[-1]
-                self.act(dy=280)
-                self.burst(4.2 if self.mode == "empire" else 2.0, *labels, period=.18)
+                self.burst(1.8, *labels, period=.16)
                 return
             time.sleep(.14)
         raise Blocked("no matching airborne CAS / shootdown receipt")
@@ -4235,28 +4446,46 @@ class Game:
 
     def tank(self, target):
         identity = target["entity"]
-        if not self.aim(target["position"]):
+        if getattr(self, "ui", None) and target.get("distance", 0) > 30.0:
+            self.approach(target, 27.0, steps=12)
+            cur0 = self.view()
+            if cur0:
+                refreshed = next((t for t in identified_targets(live_targets(cur0), self.nearby)
+                                  if t["entity"] == identity), None)
+                if refreshed:
+                    target = refreshed
+        aim_pt = [target["position"][0], target["position"][1], target["position"][2] + (1.0 if getattr(self, "ui", None) else 0.0)]
+        if not self.aim(aim_pt):
             return False
         self.tracking = {"strike": time.perf_counter_ns(), "entity": identity}
         try:
             self.event("aat_target", **self.tracking, resource=target.get("resource"))
             self.capture("aat_live")
             self.throw("orbital")
+            if getattr(self, "ui", None) and "air" in DIALS:
+                time.sleep(.45)
+                self.aim(aim_pt)
+                self.throw("air")
+                self.act(keys=("S", "SHIFT"), seconds=1.2)
+            loops = 22 if getattr(self, "ui", None) else 16
             with self.during("aat", period=.27):
-                for _ in range(16):
+                for _ in range(loops):
                     current = self.view()
                     if not current:
-                        return False
+                        if getattr(self, "ui", None):
+                            current = self.wait_alive()
+                        if not current:
+                            return False
                     targets = identified_targets(live_targets(current), self.nearby)
                     found = next((t for t in targets if t["entity"] == identity), None)
                     if not found:
                         # Loss of tracking only nominates candidates. A paired
                         # visual review must show the same wreck and turret.
                         self.aim(target["position"])
-                        time.sleep(3)
+                        time.sleep(3.5 if getattr(self, "ui", None) else 3)
                         return True
                     target = found
-                    if self.aim(found["position"]):
+                    if self.aim([found["position"][0], found["position"][1], found["position"][2] + .9]):
                         self.act(mouse="left", seconds=.8)
                     time.sleep(.4)
             return False
@@ -4307,8 +4536,15 @@ class Game:
             if not targets:
                 self.act(keys=("W", "SHIFT"), seconds=1., dx=190)
                 continue
-            heavy = next((r for r in targets if r["health"]["maximum"] >= 1200), None)
-            if heavy and time.monotonic()-last_tank > 95:
+            if getattr(self, "ui", None):
+                if "aat_copies" not in tracked:
+                    tracked["aat_copies"] = set(aat_resources(self.log(CHAOS)))
+                heavy = next((r for r in targets if str(r.get("resource", "")).lower() in tracked["aat_copies"]), None)
+                tank_cd = 115.0 if tank_seen else 32.0
+            else:
+                heavy = next((r for r in targets if r["health"]["maximum"] >= 1200), None)
+                tank_cd = 95.0
+            if heavy and time.monotonic()-last_tank > tank_cd:
                 tank_seen = self.tank(heavy) or tank_seen
                 last_tank = time.monotonic()
                 continue
