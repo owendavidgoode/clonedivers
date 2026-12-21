@@ -3570,7 +3570,8 @@ class Game:
                         continue
             x, y = row["position"][:2]
             if face_waypoint(self.ctrl, self.input, x, y):
-                self.act(keys=("W",), seconds=.38)
+                move_keys = ("W", "SHIFT") if (getattr(self, "ui", None) and dist > 2.8) else ("W",)
+                self.act(keys=move_keys, seconds=.38)
         state_end = self.view()
         if getattr(self, "ui", None) and state_end:
             return math.dist(state_end["position"][:2], row["position"][:2]) <= max(radius + 0.85, 2.75)
@@ -3698,6 +3699,9 @@ class Game:
         self.check()
         self.wait_alive()
         self.ensure_unjammed()
+        if getattr(self, "ui", None):
+            # Stand up out of prone if a nearby blast wave ragdolled the avatar before dialing.
+            self.act(keys=("W", "SHIFT"), seconds=.2)
         before = {r["entity"] for r in self.nearby()}
         code = self.route.get("dials", {}).get(label, DIALS[label])
         require(re.fullmatch("[WASD]{3,12}", code), "invalid directional code")
@@ -3874,10 +3878,14 @@ class Game:
                         self.act(mouse="left", seconds=.65)
                         continue
             time.sleep(.35)
-        end = time.monotonic() + 70
+        end = time.monotonic() + 75
+        thrown_at = time.monotonic()
+        retried_throw = False
         excluded_res = set(EXOS) | CARRIER_SHIPS | SHUTTLES
         while time.monotonic() < end:
             st_pre = self.wait_alive()
+            if getattr(self, "ui", None):
+                self.act(keys=("W", "SHIFT"), seconds=.18)
             if getattr(self, "ui", None) and origin and st_pre and math.dist(st_pre["position"][:2], origin) > 16.0:
                 self.approach({"position": [origin[0], origin[1], st_pre["position"][2]]}, 6.0, steps=30)
             snap1 = {r["entity"]: r for r in self.nearby()
@@ -3897,6 +3905,17 @@ class Game:
                 if not prev or math.dist(r["position"][:2], prev["position"][:2]) > 0.18:
                     continue
                 stationary.append(r)
+            if (getattr(self, "ui", None) and not stationary and not retried_throw
+                    and time.monotonic() - thrown_at > 18.0):
+                # A blast ragdoll mid-dial can cancel the first beacon throw without spending cooldown.
+                retried_throw = True
+                st_re = self.wait_alive()
+                if st_re:
+                    origin = list(st_re["position"][:2])
+                self.act(dy=240, seconds=.14)
+                self.throw("las98")
+                time.sleep(6.5)
+                continue
             for item in sorted(stationary, key=lambda x: x["distance"])[:4]:
                 st_cur = self.view()
                 if st_cur:
