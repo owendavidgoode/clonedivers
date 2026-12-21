@@ -2736,30 +2736,32 @@ class Game:
                         break
                     self.act(keys=("W",), seconds=.34)
             elif name == "pod":
-                # The 4 Drop Pod tubes sit at the top of the two lateral staircases flanking the
-                # holotable (stairs foot at X ~ +-2.3, Y ~ +14.3, climbing outward along +-X to X ~ +-5.6).
+                # The two Drop Pod staircases (X ~ +-4.5, Y = 14.8 -> 18.0) climb +Y (forward) onto
+                # the continuous bow Drop Pod deck (Z ~ 20.25, Y ~ 18.0..20.2, X in -3.2..+3.2) where
+                # all 4 open Drop Pods sit along the bow windows facing +Y (0 deg).
                 if pos[1] < 2.0:
                     self.ship_goto(0.0, 3.8, tol=0.55, max_steps=16)
                 self.ship_goto(0.0, 10.8, tol=0.55, max_steps=16)
                 pod_wings = [
-                    ([(2.3, 12.2), (2.3, 14.3)],
-                     [(8.2, 14.3, 90.0), (7.4, 15.8, 0.0), (7.4, 15.8, 90.0), (7.4, 13.0, 180.0), (5.5, 15.8, 0.0)]),
-                    ([(-2.3, 12.2), (-2.3, 14.3)],
-                     [(-8.2, 14.3, -90.0), (-7.4, 15.8, 0.0), (-7.4, 15.8, -90.0), (-7.4, 13.0, 180.0), (-5.5, 15.8, 0.0)]),
+                    ([(-3.4, 12.2), (-4.5, 14.6), (-4.5, 18.1)],
+                     [(-3.0, 20.2, 0.0), (-1.2, 20.2, 0.0), (1.2, 20.2, 0.0), (3.0, 20.2, 0.0),
+                      (-2.8, 18.5, 0.0), (-1.1, 18.5, 0.0), (1.1, 18.5, 0.0), (2.8, 18.5, 0.0)]),
+                    ([(3.4, 12.2), (4.5, 14.6), (4.5, 18.1)],
+                     [(3.0, 20.2, 0.0), (1.2, 20.2, 0.0), (-1.2, 20.2, 0.0), (-3.0, 20.2, 0.0)]),
                 ]
                 for approach_pts, wing_pts in pod_wings:
                     if matched_arrival:
                         break
                     self.ship_goto(0.0, 10.8, tol=0.55, max_steps=10)
                     for ax, ay in approach_pts:
-                        if self.ship_goto(ax, ay, prompt=prompt, tol=0.45, max_steps=10):
+                        if self.ship_goto(ax, ay, prompt=prompt, tol=0.45, max_steps=14):
                             if self.prompt_visible("arrival", prompt):
                                 matched_arrival = True
                                 break
                     if matched_arrival:
                         break
                     for tx, ty, look in wing_pts:
-                        if self.ship_goto(tx, ty, prompt=prompt, tol=0.4, max_steps=16):
+                        if self.ship_goto(tx, ty, prompt=prompt, tol=0.4, max_steps=14):
                             if self.prompt_visible("arrival", prompt):
                                 matched_arrival = True
                                 break
@@ -2768,9 +2770,10 @@ class Game:
                             matched_arrival = True
                             break
                     if not matched_arrival:
-                        sx = approach_pts[-1][0]
-                        self.ship_goto(sx, 14.3, tol=0.55, max_steps=10)
-                        self.ship_goto(sx, 11.8, tol=0.55, max_steps=10)
+                        sx = approach_pts[1][0]
+                        self.ship_goto(sx, 18.0, tol=0.6, max_steps=10)
+                        self.ship_goto(sx, 14.5, tol=0.6, max_steps=12)
+                        self.ship_goto(sx * 0.75, 11.8, tol=0.6, max_steps=10)
             else:
                 for _ in range(20):
                     shot = self.capture("walk")
