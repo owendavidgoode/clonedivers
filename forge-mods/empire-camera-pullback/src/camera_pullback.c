@@ -242,6 +242,9 @@ static struct {
     float target[3];
     int has_last_written;
     EcpCameraOwner last_owner;
+    uintptr_t last_walker_unit;
+    uint32_t last_walker_ref;
+    EcpGraphView last_chassis;
     float last_base_pose[16];
     float last_written_pose[16];
 
@@ -545,7 +548,7 @@ static int EcpSeparateSpans(uintptr_t a, size_t an, uintptr_t b, size_t bn)
            (a + an <= b || b + bn <= a);
 }
 
-static int EcpSeparateWeapon(const EcpGraphView* child, const EcpGraphView* parent)
+static int EcpSeparateChassis(const EcpGraphView* child, const EcpGraphView* parent)
 {
     if (!child->nodes || child->nodes > ECP_GRAPH_MAX_NODES || !parent->nodes ||
         parent->nodes > ECP_GRAPH_MAX_NODES || (parent->bits >> 5) <= (parent->nodes >> 5)) return 0;
@@ -566,6 +569,36 @@ static int EcpSameRigBuffers(const EcpGraphView* a, const EcpGraphView* b)
            a->dirty == b->dirty && a->bits == b->bits;
 }
 
+/* Early bypasses can precede mount resolution. Protect the original spans
+ * even after unlink, and the current buffers of every still-owned rig. */
+static int EcpCameraBuffersSeparate(const EcpGraphView* camera, int restoring)
+{
+    EcpGraphView live;
+    if (g_rt.has_last_written && g_rt.last_walker_unit) {
+        if (!EcpSeparateChassis(camera, &g_rt.last_chassis)) return 0;
+        if ((g_rt.last_walker_unit != g_rt.walker_unit || g_rt.last_walker_ref != g_rt.walker_ref) &&
+            g_lookupUnit(g_rt.last_walker_ref) == g_rt.last_walker_unit &&
+            (!EcpReadGraphView(EcpOwnedGraph(g_rt.last_walker_unit, g_rt.last_walker_ref), &live) ||
+             !EcpSeparateChassis(camera, &live))) return 0;
+    }
+    if (g_rt.mounted_rig.nodes && !EcpSeparateChassis(camera, &g_rt.mounted_rig)) return 0;
+    if (!g_rt.walker_unit) return 1;
+    if (restoring && g_lookupUnit(g_rt.walker_ref) != g_rt.walker_unit) return 1;
+    uintptr_t graph = EcpOwnedGraph(g_rt.walker_unit, g_rt.walker_ref);
+    return EcpReadGraphView(graph, &live) && EcpSeparateChassis(camera, &live) &&
+           (restoring || (graph == g_rt.mounted_graph && EcpSameRigBuffers(&live, &g_rt.mounted_rig)));
+}
+
+static int EcpWriteCamera(const EcpCameraOwner* owner, const EcpGraphView* camera,
+                          const float pose[16], int restoring)
+{
+    if (!g_setLocalPose || !g_updateUnit || !EcpPoseWritable(camera, owner->poses, 0) ||
+        !EcpCameraBuffersSeparate(camera, restoring)) return 0;
+    g_setLocalPose(owner->ref, 0, pose);
+    g_updateUnit(owner->world, owner->unit);
+    return 1;
+}
+
 /* Recheck the setter's two destination buffers on both aim and release.
  * A valid child UnitRef does not imply that its buffers are independent. */
 static int EcpWriteWeapon(const EcpWeaponSlot* slot, const float pose[16], int restoring)
@@ -573,10 +606,10 @@ static int EcpWriteWeapon(const EcpWeaponSlot* slot, const float pose[16], int r
     EcpGraphView child, chassis;
     if (!g_setLocalPose || EcpOwnedGraph(slot->weapon_unit, slot->weapon_ref) != slot->graph ||
         !EcpReadGraphView(slot->graph, &child) || !EcpPoseWritable(&child, slot->locals, 0) ||
-        !EcpSeparateWeapon(&child, &slot->chassis)) return 0;
+        !EcpSeparateChassis(&child, &slot->chassis)) return 0;
     if (!restoring || g_lookupUnit(slot->walker_ref) == slot->walker_unit) {
         uintptr_t graph = EcpOwnedGraph(slot->walker_unit, slot->walker_ref);
-        if (!EcpReadGraphView(graph, &chassis) || !EcpSeparateWeapon(&child, &chassis) ||
+        if (!EcpReadGraphView(graph, &chassis) || !EcpSeparateChassis(&child, &chassis) ||
             (!restoring && (graph != g_rt.mounted_graph || !EcpSameRigBuffers(&chassis, &slot->chassis) ||
                             child.link != chassis.world))) return 0;
     }
@@ -735,12 +768,10 @@ static void EcpRestoreBasePose(int invalidated_ray)
     if (EcpWeaponPoseMatches(cur_pose, g_rt.last_written_pose)) {
         EcpGraphView view;
         if (!EcpReadGraphView(graph, &view)) return;
-        if (!EcpPoseWritable(&view, owner.poses, 0)) {
+        if (!EcpWriteCamera(&owner, &view, g_rt.last_base_pose, 1)) {
             if (invalidated_ray) g_rt.has_last_written = 0;
             return;
         }
-        g_setLocalPose(owner.ref, 0, g_rt.last_base_pose);
-        g_updateUnit(owner.world, owner.unit);
     }
     g_rt.has_last_written = 0;
 }
@@ -1907,6 +1938,7 @@ static EcpProfileKind EcpSelectActiveProfile(
         if (!EcpReadGraphView(g_rt.mounted_graph, &rig) ||
             (rig.nodes != ECP_ATTE_NODES && rig.nodes != ECP_ATST_SCALED_NODES) ||
             (g_rt.walker_res == ECP_ALT_PATRIOT && rig.nodes != ECP_ATTE_NODES)) return ECP_PROFILE_NONE;
+        g_rt.mounted_rig = rig;
         uint32_t wnodes = rig.nodes;
         uintptr_t wwposes = rig.world;
         if (wwposes != 0 && EcpRead(wwposes, wm, sizeof(wm)) && ecp_world_pose_valid(wm, &wroot, NULL)) {
@@ -1986,7 +2018,6 @@ static EcpProfileKind EcpSelectActiveProfile(
                 }
 
                 *out_bypass = ECP_BYPASS_NONE;
-                g_rt.mounted_rig = rig;
                 g_rt.pilot_linked = cur_link == wwposes;
                 if (film_scale_atst) {
                     float eff_pb = g_opts.atst_scaled_pullback_distance;
@@ -2108,7 +2139,7 @@ static int EcpAimWeapon(uintptr_t child, const EcpGraphView* chassis,
     if (!pin) return 0;
     uintptr_t graph = EcpGraphFromOwner(child, &header);
     float raw[16], mount[16];
-    if (!EcpReadGraphView(graph, &buffers) || buffers.link != wwposes || !EcpSeparateWeapon(&buffers, chassis) ||
+    if (!EcpReadGraphView(graph, &buffers) || buffers.link != wwposes || !EcpSeparateChassis(&buffers, chassis) ||
         !EcpReadPtr(child + ECP_UNIT_TOPO_OFFSET, &topo) || !EcpRead(topo, &root, sizeof(root)) ||
         root.type != 2 || root.parent >= chassis->nodes ||
         !EcpRead(buffers.locals, raw, sizeof(raw)) ||
@@ -2711,12 +2742,12 @@ static void EcpApplyFrame(void)
         InterlockedCompareExchange(&g_cacheEpoch, 0, 0) != epoch ||
         g_mainWorld() != world || g_lookupUnit(g_rt.cam_ref) != cam_unit ||
         g_hf->game_state(g_mod) != state ||
-        (has_wroot && (!EcpCameraStillOwned(&owner, world, g_rt.cam_ref) ||
-                       !EcpMountStillOwned(&chassis, frame_t0, aiming) || EcpIsPeerFirstPersonActive() ||
+        (has_wroot && (!EcpMountStillOwned(&chassis, frame_t0, aiming) || EcpIsPeerFirstPersonActive() ||
                        !EcpTerminalCameraIdle() || EcpUnitCamera(cam_unit, 0) != cam_obj ||
                        !EcpRead(cam_obj + ECP_CAMERA_VERTICAL_FOV, &live_fov, sizeof(live_fov)) ||
                        live_fov != cam_fov || !EcpRead(local_poses, live_pose, sizeof(live_pose)) ||
-                       !EcpWeaponPoseMatches(raw_pose, live_pose)))) goto invalidated;
+                       !EcpWeaponPoseMatches(raw_pose, live_pose))) ||
+        !EcpCameraStillOwned(&owner, world, g_rt.cam_ref)) goto invalidated;
     if (ray_hit) {
         g_rt.raycast_hits++;
     }
@@ -2726,12 +2757,16 @@ static void EcpApplyFrame(void)
         return;
     }
 
-    if (!EcpTrySetLocalPose(cam_unit, g_rt.cam_ref, cam_graph, local_poses, 0, out_pose)) goto invalidated;
-    g_updateUnit(world, cam_unit);
+    EcpGraphView camera;
+    if (!EcpReadGraphView(owner.graph, &camera) ||
+        !EcpWriteCamera(&owner, &camera, out_pose, 0)) goto invalidated;
 
     memcpy(g_rt.last_base_pose, game_pose, sizeof(g_rt.last_base_pose));
     memcpy(g_rt.last_written_pose, out_pose, sizeof(g_rt.last_written_pose));
     g_rt.last_owner = owner;
+    g_rt.last_walker_unit = g_rt.walker_unit;
+    g_rt.last_walker_ref = g_rt.walker_ref;
+    g_rt.last_chassis = g_rt.mounted_rig;
     g_rt.has_last_written = 1;
     g_rt.applied_frames++;
     if (profile == ECP_PROFILE_WALKER) {

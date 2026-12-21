@@ -3331,13 +3331,15 @@ static void InvalidateMount(void)
         case 35: g_walker_unit.graph.local_poses = (uintptr_t)g_leg_buffers; break;
         case 36: g_walker_unit.graph.dirty_words = (uintptr_t)g_walker_unit_b.graph.dirty_storage; break;
         case 37: g_walker_unit.graph.dirty_num_bits += 32; break;
+        case 38: g_cam_unit.graph.dirty_words = g_walker_unit.graph.dirty_words; break;
+        case 39: g_walker_unit.graph.local_poses = g_cam_unit.graph.local_poses; break;
     }
 }
 
 static void test_mid_ray_invalidation(void)
 {
     for (unsigned rig = 0; rig < 4; ++rig) {
-        for (g_fault = 0; g_fault <= 37; ++g_fault) {
+        for (g_fault = 0; g_fault <= 39; ++g_fault) {
             InitMockAtte(rig == 1, 2);
             if (g_fault == 27) g_diver_unit.parent = (uintptr_t)&g_walker_unit;
             if (rig == 2) {
@@ -3361,7 +3363,12 @@ static void test_mid_ray_invalidation(void)
                        "mid-aim invalidation cannot count a frame, publish a sight line or log convergence");
             TEST_CHECK(g_weapon_calls == (rig == 3 ? 0 : 4) && !memcmp(weapons[0], g_weapons[0].local_poses, 64) &&
                        !memcmp(weapons[1], g_weapons[1].local_poses, 64), "both guns restored on invalidated frame");
-            if (g_fault < 20 || g_fault > 25) {
+            if (g_fault == 38 || g_fault == 39) {
+                TEST_CHECK(g_set_pose_calls == 1 && !g_rt.has_last_written &&
+                           !memcmp(g_cam_unit.local_poses, g_last_set_pose, sizeof(camera)) &&
+                           !memcmp(g_walker_unit.graph.dirty_storage, (uint32_t[7]){0}, 7 * sizeof(uint32_t)),
+                           "mid-ray alias blocks both camera commit and invalidated-ray restore");
+            } else if (g_fault < 20 || g_fault > 25) {
                 TEST_CHECK(!g_rt.has_last_written && g_set_pose_calls == 2 &&
                            !memcmp(camera, g_cam_unit.local_poses, sizeof(camera)),
                            "mid-ray dismount restores the exact camera base in the same frame as both guns");
@@ -3456,6 +3463,49 @@ static void test_atte_stat_evidence(void)
     TEST_CHECK(g_log_count == count, "no shot credit after mid-ray dismount");
 }
 
+/* Seed a valid camera pose even where the alias would normally contain
+ * bone/bitset data. During release move the rig under the owned camera,
+ * so the unchanged-camera check alone cannot make this test pass. */
+static void CheckCameraAlias(unsigned span, unsigned index, int dirty, int restore)
+{
+    InitMockAtte(1, 1);
+    MockSceneGraph *camera = &g_cam_unit.graph, *walker = &g_walker_unit.graph;
+    uintptr_t* buffer = span == 0 ? &walker->local_poses : span == 1 ? &walker->world_poses : &walker->dirty_words;
+    uintptr_t original = *buffer, storage = (uintptr_t)g_leg_buffers;
+    uintptr_t alias = span == 2 ? storage + index * sizeof(uint32_t) : (uintptr_t)g_leg_buffers[index][1];
+    float expected[6][33][16];
+    memcpy(g_leg_buffers, g_walker_unit.world_poses, sizeof(g_leg_buffers));
+    if (!dirty) {
+        memcpy((void*)alias, g_cam_unit.local_poses, 64);
+        camera->local_poses = alias;
+    }
+    if (restore) {
+        EcpStepDetour(NULL);
+        TEST_CHECK(g_rt.has_last_written && g_set_pose_calls == 1, "separate camera applied before alias");
+        InterlockedExchange(&g_userToggledOff, 1); /* Before profile selection on the next frame. */
+    }
+    *buffer = storage;
+    if (span == 1) g_diver_unit.graph.link_parent = storage;
+    if (dirty) camera->dirty_words = alias;
+    memcpy(expected, g_leg_buffers, sizeof(expected));
+    g_guard_legs = 1;
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_set_pose_calls == restore && g_rt.has_last_written == restore &&
+               g_rt.applied_frames == (unsigned)restore && !g_invalid_pose_calls &&
+               !g_chassis_setter_hits && !memcmp(expected, g_leg_buffers, sizeof(expected)),
+               "no camera setter or bit writes into a leg, world pose or chassis dirty word");
+    if (!restore) {
+        TEST_CHECK(g_ray_count == 2 && !g_update_unit_calls && !g_weapon_calls &&
+                   g_rt.last_bypass == ECP_BYPASS_CAM_POSE_INVALID, "alias reached the final camera guard");
+    } else {
+        g_guard_legs = 0;
+        *buffer = original;
+        camera->dirty_words = (uintptr_t)camera->dirty_storage;
+        EcpStepDetour(NULL);
+        TEST_CHECK(!g_rt.has_last_written && g_set_pose_calls == 2, "separate camera restore retries once");
+    }
+}
+
 static void test_atte_chassis_canaries(void)
 {
     float expected[6][33][16];
@@ -3496,6 +3546,22 @@ static void test_atte_chassis_canaries(void)
                    !memcmp(g_walker_unit.graph.dirty_storage, (uint32_t[7]){0}, 7 * sizeof(uint32_t)),
                    "six leg buffers and every chassis dirty word unchanged throughout");
     }
+    for (unsigned span = 0; span < 3; ++span)
+        for (unsigned index = 0; index < (span == 2 ? 7u : 6u); ++index)
+            for (int dirty = 0; dirty <= 1; ++dirty)
+                for (int restore = 0; restore <= 1; ++restore)
+                    CheckCameraAlias(span, index, dirty, restore);
+
+    InitMockAtte(1, 1);
+    g_walker_unit.graph.local_poses = (uintptr_t)g_leg_buffers;
+    EcpStepDetour(NULL);
+    g_guard_legs = 1;
+    g_cam_unit.graph.dirty_words = (uintptr_t)g_leg_buffers + sizeof(g_leg_buffers) - 2;
+    g_walker_unit.graph.local_poses = (uintptr_t)g_walker_unit.local_poses;
+    g_diver_unit.graph.link_parent = 0;
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_set_pose_calls == 1 && !g_chassis_setter_hits && g_rt.has_last_written,
+               "a partial overlap with the pre-unlink chassis also blocks camera restoration");
     TEST_CHECK(EcpSeparateSpans(0x10000, 64, 0x10040, 4) && !EcpSeparateSpans(0x10000, 64, 0x1003f, 4),
                "half-open spans admit adjacency and reject one byte of overlap");
 }

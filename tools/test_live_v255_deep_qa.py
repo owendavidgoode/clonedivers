@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from collections import Counter
 import hashlib
 import io
 import json
@@ -11,6 +12,7 @@ from pathlib import Path
 import shutil
 import struct
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -20,13 +22,26 @@ import zlib
 import numpy as np
 from PIL import Image
 
-import live_v255_deep_qa as qa
+if __package__:
+    from . import live_v255_deep_qa as qa
+else:
+    import live_v255_deep_qa as qa
 
 LEFT, RIGHT = (.1, .1, .35, .35), (.6, .1, .85, .35)
 LOW, SKY = (.1, .6, .4, .8), (.6, .6, .9, .8)
 PATRIOT = "79e4b3d2da5e45e3"
 EMANCIPATOR = "c2d449ecf7facab1"
 HUD_LOG = "titanfall-walker-hud v0.1.12: installed camera & telemetry pipeline\n"
+
+
+def setUpModule():
+    # Keep the real catalogue scanner and substitute only the archive reader.
+    names = dict(enumerate(("Trooper", "Troopers", "Baneful Sentinel", "Baneful Sentinels")))
+    reader = patch.object(qa.CATALOGUE, "native_tables", return_value=({0x62E20C40739E2DEC: names}, {}))
+    reader.start()
+    unittest.addModuleCleanup(reader.stop)
+    qa.native_leaks.cache_clear()
+    unittest.addModuleCleanup(qa.native_leaks.cache_clear)
 
 
 def baseline_fixture():
@@ -49,20 +64,22 @@ def scratch():
         shutil.rmtree(root)
 
 
-def mount_fixture(resource=PATRIOT, handle=42, offset=0):
+def mount_fixture(resource=PATRIOT, handle=42, offset=0, tick=1):
     variant = qa.EXOS[resource]
     source = sorted(qa.GUNS[variant])[0]
-    delivery = dict(entity=handle+300, unitRef=handle, resource=resource, ns=offset+10)
+    def stamp(n):
+        return offset+n*tick
+    delivery = dict(entity=handle+300, unitRef=handle, resource=resource, ns=stamp(10))
     hatch = dict(delivery, key="E", prompt="[E] Enter AT-TE", png=f"hatch-{handle}.png",
-                 startNs=offset+20, endNs=offset+25)
-    trigger = dict(weapon="atte_"+variant[-2:], button="left", aimDownNs=offset+50, downNs=offset+60,
-                   upNs=offset+100, aimUpNs=offset+110)
+                 startNs=stamp(20), endNs=stamp(25))
+    trigger = dict(weapon="atte_"+variant[-2:], button="left", aimDownNs=stamp(50), downNs=stamp(60),
+                   upNs=stamp(100), aimUpNs=stamp(110))
     def sample(frame, fov):
         return (f"ECP_CAMERA AT-TE convergence walker=0x{handle:08X} nodes=198 weapons=2 "
-                f"resource=0x{resource.upper()} frame={frame} fov={fov} qpc_ns={offset+frame}\n")
+                f"resource=0x{resource.upper()} frame={frame} fov={fov} qpc_ns={stamp(frame)}\n")
     camera = ("ECP_CAMERA profile_change from=none to=walker bypass_reason=active\n" + sample(31, .91)
               + sample(72, .56) +
-              f"ECP_CAMERA AT-TE shots walker=0x{handle:08X} source=0x{source} added=2 qpc_ns={offset+75}\n"
+              f"ECP_CAMERA AT-TE shots walker=0x{handle:08X} source=0x{source} added=2 qpc_ns={stamp(75)}\n"
               + sample(120, .91))
     return camera, HUD_LOG, delivery, hatch, trigger
 
@@ -97,10 +114,42 @@ CHAOS_LEDGER_TOTAL: reason=reset seen=6 sent=6 queued=0 dropped=0 highwater=6 bi
 """
 
 
-def filmed_passengers(evidence):
-    return [dict(p, shipPosition=[1, 2, 9], ns=p["ms"]*1_000_000,
-                 located=[dict(entity=p["entity"], resource=p["resource"], position=[2, 2, 3])])
+COPY = "d0bddb38ddb80d2b"
+REGISTRATION = ("22:30:32.938 adding entity clonedivers/chaos/v34/owned_bots_4 ("+COPY+") "
+                "as a copy of a6a68d8af177f3a1, 1 record(s) of its own\n")
+
+
+def warp_journal():
+    text = journal().replace("droid_invasion", "squid_ships").replace("db90077e76faa025", qa.WARP_SHIP)
+    text = text.replace("a6a68d8af177f3a1", "453fe22c634eb30f").replace("db34", "78e1497571012c47")
+    return REGISTRATION + (text.replace(",3,0,", ",3,1,").replace("bots=2 squids=0", "bots=0 squids=2")
+                           .replace("births=2,0,0", "births=0,2,0"))
+
+
+def combat_frame(ns, eid, resource, **info):
+    enemy = dict(entity=eid, resource=resource, position=[2, 2, 2], firstSeenNs=ns-10,
+                 health=dict(life=1, current=20, maximum=30))
+    return dict(world=True, avatar=99, playerPosition=[0, 0, 0], observedNs=ns-3,
+                startNs=ns-1, ns=ns, endNs=ns+1, located=[enemy], **info)
+
+
+def filmed_passengers(evidence, offset=0):
+    return [combat_frame(offset+p["ms"]*1_000_000, p["entity"], p["resource"],
+                         shipPosition=[1, 2, 9], arrivalNs=offset+p["carrierMs"]*1_000_000,
+                         **next(f for f in evidence["flights"] if f["ship"] == p["ship"]))
             for p in evidence["passengers"]]
+
+
+def wave_report(evidence, one, two, berserker):
+    return dict(dropships=evidence, frames={"wave_1": [one], "wave_2": [two], "berserker": [berserker]},
+                combatStartNs=1, finishedNs=600_000_000_000, transportIds=[one["ship"], two["ship"]])
+
+
+def textured_scene():
+    y, x = np.indices((720, 1280), dtype=np.float32)
+    light = 75 + 24*np.sin(x/41 + y/19) + 17*np.cos(y/7) + 9*np.sin(x/5)
+    grain = np.random.default_rng(9).integers(-10, 11, light.shape)
+    return Image.fromarray((light + grain).astype(np.uint8)).convert("RGB")
 
 
 class VisualTests(unittest.TestCase):
@@ -167,10 +216,14 @@ class VisualTests(unittest.TestCase):
                 qa.permit_text(text, label)
 
     def test_difficulty_strict(self):
-        qa.difficulty(12, "L12 ULTRA-KILL")
-        qa.difficulty(12, "L12 ULTRAKILL")
+        for label in ("L12 ULTRA-KILL", "L12 ULTRAKILL", "12 ULTRAKILL", "12 - ULTRAKILL",
+                      "12–Ultra Kill", "Difficulty 12 — ULTRAKILL", "12: ULTRA\nKILL"):
+            with self.subTest(label=label):
+                qa.difficulty(12, label)
         for level, text in ((1, "L12 ULTRAKILL"), (12, "SUPER HELLDIVE"), (12, "D1 L12 ULTRAKILL"),
-                            (12, "12 Super Helldive"), (12, "12 ULTRAKILL"), (12, "L12 ULTRAKILL / TOTAL-WAR"),
+                            (12, "12 Super Helldive"), (12, "112 ULTRAKILL"), (12, "L12 ULTRAKILL / TOTAL-WAR"),
+                            (1, "12 - ULTRAKILL"), (12, "12 - ULTRAKILL L1"), (12, "ULTRAKILL"),
+                            (12, "Difficulty 1 12 ULTRAKILL"), (12, "12 ULTRAKILL Eliminate The Devastator"),
                             (12, "L12 ULTRAKILL Super Helldive"), (12, "L12 TOTAL WAR"),
                             (12, "ELIMINATE DEVASTATOR"), (12, "L12 ULTRAKILL ELIMINATE DEVASTATOR")):
             with self.assertRaises(qa.Blocked):
@@ -251,6 +304,10 @@ class VisualTests(unittest.TestCase):
                 game.text = Mock(return_value=label)
                 with self.assertRaises(qa.Blocked):
                     game.picker(i, name, qa.ATTE[name])
+            game.text = Mock(return_value="DC-15L Sustained Beam Cannon")
+            game.ctrl.call.return_value = {"stratagems": [27, 10, 62]}
+            with self.assertRaisesRegex(qa.Blocked, "wrong stratagem ID for las98"):
+                game.picker(2, "las98", qa.BEAM["clones"])
 
 
 class NativeTests(unittest.TestCase):
@@ -354,7 +411,56 @@ class NativeTests(unittest.TestCase):
         with patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
             qa.arguments(["--phase", "whisper-audit", "--out", "offline", "--berserker", "cd86"])
 
-    def test_no_time_only_join_squid_credit_or_multi_ship_double_count(self):
+    def test_solo_automaton_warp_ships_and_separate_berserker_registration(self):
+        text = warp_journal()
+        report = qa.dropships(text, 12, active_seconds=480)
+        self.assertEqual(report["births"], [0, 2, 0])
+        self.assertEqual(report["carriers"], [16, 17])
+        self.assertEqual([r["faction"] for r in report["passengers"]], ["1", "1"])
+        self.assertEqual(report["berserkers"], [])
+        self.assertEqual(report["berserkerResources"], ["a6a68d8af177f3a1", COPY])
+        for bad in (REGISTRATION.replace("a6a68d8af177f3a1", "a6a68d8af177f3a2"),
+                    REGISTRATION.replace("owned_bots", "owned_bugs"),
+                    REGISTRATION.replace("adding entity", "failed adding entity"), ""):
+            self.assertEqual(qa.berserker_resources(bad), ["a6a68d8af177f3a1"])
+        with self.assertRaisesRegex(qa.Blocked, "conflicting"):
+            qa.berserker_resources(REGISTRATION + REGISTRATION.replace("a6a68d8af177f3a1", "a6a68d8af177f3a2"))
+        for old, new in (("squid_ships", "droid_invasion"), (qa.WARP_SHIP, "db90077e76faa025"),
+                         ("mode=transport", "mode=transport faction=0"), ("T,100,3,1", "T,100,3,0"),
+                         ("C,2400,3,1", "C,2400,3,2"), ("C,2400", "A,2400"),
+                         ("12,0,7,16,1", "12,0,7,16,0"), ("3,1,16,0,7,1,1", "3,1,16,0,7,1,0"),
+                         ("TRACE_BIRTH: entity=12", "TRACE_BIRTH: entity=91"), ("via_transport=2", "via_transport=0"),
+                         ("via_transport=2", "via_transport=1"), ("bots=0", "window_spawns=1 bots=0"),
+                         ("known=25,4,6", "known=25,4"), ("native_faction=0", "host=0 native_faction=0"),
+                         ("12,0,7,16,1", "12,db34,7,16,1"), ("native_faction=0", "native_faction=1")):
+            with self.subTest(old=old, new=new), self.assertRaises(qa.Blocked):
+                qa.dropships(text.replace(old, new, 1), 12, active_seconds=480)
+
+    def test_short_journal_one_populated_wave_long_combat_two(self):
+        text = warp_journal()
+        # One ship has a T and no C or B. Seats alone cannot count as a second wave.
+        text = (text.replace("start=3 count=3", "start=3 count=1")
+                .replace("C,83100,3,1,14,0,9,17,1|B,83100,3,1,14,78e1497571012c47,0,1,9|", "")
+                .replace("CHAOS_TRACE_BIRTH: entity=14 resource=78e1497571012c47\n", "")
+                .replace("squids=2", "squids=1").replace("birth=2", "birth=1")
+                .replace("seen=6 sent=6", "seen=4 sent=4").replace("births=0,2,0", "births=0,1,0")
+                .replace("near=2", "near=1"))
+        self.assertEqual(qa.dropships(text, 12, active_seconds=479.9)["carriers"], [16])
+        with self.assertRaisesRegex(qa.Blocked, "populated"):
+            qa.dropships(text, 12, active_seconds=480)
+        with self.assertRaisesRegex(qa.Blocked, "populated"):
+            qa.dropships(text.replace("T,81000", "T,480000"), 12)
+        # No births after the second launch, so a valid last summary may predate it.
+        summary = "CHAOS_SPAWN_SUMMARY: bots=0 squids=1 bugs=0 via_transport=2\n"
+        prefix, dispatch, tail = text.replace(summary, "").rpartition("CHAOS_WAVE_DISPATCH:")
+        late = prefix + summary.replace("via_transport=2", "via_transport=1") + dispatch + tail
+        self.assertEqual(qa.dropships(late, 12)["carriers"], [16])
+        for old, new in (("C,2400", "X,2400"), ("12,0,7,16,1", "12,0,7,16,0"),
+                         ("12,0,7,16,1", "12,0,7,17,1"), ("T,100", "L,100")):
+            with self.assertRaises(qa.Blocked):
+                qa.dropships(text.replace(old, new), 12)
+
+    def test_no_time_only_join_wrong_faction_or_multi_ship_double_count(self):
         for old, new in (("droid_invasion", "squid_ships"), ("db90077e76faa025", "75be82ed8592a6b3"),
                          ("C,2400", "X,2400"), ("C,2400,3,0", "C,2400,4,0"), ("C,2400,3,0", "C,2400,3,1"),
                          ("12,0,7,16,1", "13,0,7,16,1"), ("12,0,7,16,1", "12,0,7,17,1"),
@@ -385,6 +491,13 @@ class NativeTests(unittest.TestCase):
             qa.dropships(journal(), 1)
         with self.assertRaises(qa.Blocked):
             qa.dropships(journal()*2, 12)
+
+    def test_retired_transport_cannot_claim_later_passengers(self):
+        text = warp_journal().replace("count=3 dropped=0", "count=4 dropped=0", 1)
+        text = (text.replace("|C,2400", "|L,2200,3,1,16,0,7,1,0|C,2400")
+                .replace("start=3", "start=4").replace("seen=6 sent=6", "seen=7 sent=7"))
+        with self.assertRaisesRegex(qa.Blocked, "located birth"):
+            qa.dropships(text, 12)
 
     def test_combat_credit(self):
         records = [dict(startNs=i*2_000_000_000, endNs=(i+1)*2_000_000_000, target=13+i%3, alive=True, action="fire")
@@ -427,7 +540,7 @@ class SpeechTests(unittest.TestCase):
     def test_no_word_substring_or_arbitrary_time_join(self):
         values = self.segments()
         values.extend((dict(start=88, end=89, text="Super"), dict(start=130, end=131, text="Earthquake"),
-                       dict(start=134, end=135, text="bot"), dict(start=152, end=153, text="outpost")))
+                       dict(start=134, end=135, text="bile"), dict(start=152, end=153, text="titan")))
         report = qa.speech_report(values, 0, 200)
         self.assertEqual(report["vanilla"], [])
         qa.check_speech(report, "clones")
@@ -447,8 +560,46 @@ class SpeechTests(unittest.TestCase):
                 for mode in qa.MODES:
                     with self.assertRaises(qa.Blocked):
                         qa.check_speech(report, mode)
-        values = self.segments() + [dict(start=71., end=75., text="Eagle 11 seafarer hulking harvesterly")]
+        values = self.segments() + [dict(start=71., end=75., text="Eaglet 11 seafarer hulking harvesterly")]
         qa.check_speech(qa.speech_report(values, 0, 80), "empire")
+
+    def test_catalogue_leaks_on_bridge_and_in_speech(self):
+        panel = np.tile([40., 110., 200.], (18, 18, 1))
+        self.assertEqual(qa.words("Ministry of Truth’s order"), "ministry of truth order")
+        self.assertEqual(qa.words("Ministry of Truth's order"), "ministry of truth order")
+        for phrase in ("Ministry of Truth’s", "Ministry of Truth's", "Ministry of Humanity",
+                       "Ministry of Expansion", "Ministry of Unity", "Ministries of Defence",
+                       "Super Helldive", "Charger Behemoth", "Charger Behemoths", "Spore Charger",
+                       "Spore Chargers", "SES Executor", "S.E.S. Pride of Dawn", "SES <Name>",
+                       "D.S.S.", "I.C.E.", "M.O.D.", "L-A-V", "F-R-V", "E-710", "C-01",
+                       "Dive, dive again", "Strohmann", "Milky Way", "Quantum Staff", "Berserkers",
+                       "Bot", "Eagle 11", "Jet Brigade", "Supercolonies", "Stratagem Jammer",
+                       "Cyborgs", "Warp Ships", "Tactical video camera", "HEAVY FUSION REPEATER"):
+            with self.subTest(phrase=phrase):
+                first, _, tail = phrase.partition(" ")
+                segments = [dict(start=1, end=2, text=first), dict(start=2.2, end=3, text=tail)]
+                report = qa.speech_report(segments, 0, 4)
+                self.assertTrue(report["vanilla"])
+                self.assertEqual(report["vanilla"][0]["at"], 2.2 if phrase == "HEAVY FUSION REPEATER" else 1)
+                for mode, title, prefix in (("clones", "Republic Fleet Command", "RSD Resolute"),
+                                            ("empire", "Imperial Fleet Command", "ISD Executor")):
+                    with self.assertRaisesRegex(qa.Blocked, "vanilla speech"):
+                        qa.check_speech(report, mode)
+                    with self.assertRaisesRegex(qa.Blocked, "vanilla bridge"):
+                        qa.bridge_text(mode, title+" "+phrase, prefix, panel)
+                    with self.assertRaisesRegex(qa.Blocked, "vanilla bridge"):
+                        qa.bridge_text(mode, title, prefix+" "+phrase, panel)
+        clean = "debug buggy robotics Bottom Botelho seafood dive to the ground"
+        self.assertFalse(qa.speech_report([dict(start=0, end=1, text=clean)], 0, 2)["vanilla"])
+
+    def test_full_native_name_pairs_are_used_on_both_surfaces(self):
+        qa.native_leaks.cache_clear()
+        qa.CATALOGUE.native_tables.reset_mock()
+        line = "Baneful Sentinels"
+        self.assertTrue(qa.speech_report([dict(start=0, end=1, text=line)], 0, 2)["vanilla"])
+        with self.assertRaisesRegex(qa.Blocked, "vanilla bridge"):
+            qa.bridge_text("clones", "Republic Fleet Command "+line, "RSD", None)
+        qa.CATALOGUE.native_tables.assert_called_once_with(qa.HF / "game/data")
 
     def test_spam_within_line_and_across_segments(self):
         for line in qa.DROID:
@@ -961,6 +1112,10 @@ class Observations(unittest.TestCase):
         with self.assertRaises(qa.Blocked):
             qa.check_scene("atte_45", "clones", frame, boxes, lambda _: "Mounted")
         frame.paste((78, 84, 97), (0, 0, 1280, 270))
+        with self.assertRaises(qa.Blocked):
+            qa.check_scene("atte_45", "clones", frame, boxes, lambda _: "Mounted")
+        frame = textured_scene()
+        frame.paste((220, 230, 240), (632, 326, 668, 334))
         result = qa.check_scene("atte_45", "clones", frame, boxes, lambda _: "Mounted")
         self.assertLess(result["reticleError"], .025)
         with self.assertRaises(qa.Blocked):
@@ -969,8 +1124,7 @@ class Observations(unittest.TestCase):
             qa.converge_geometry(boxes["reticle"], (.8, .66, .84, .68))
 
     def test_distinct_muzzle_bolt_and_impact_progression(self):
-        first = Image.new("RGB", (1280, 720), (39, 37, 30))
-        first.paste((70, 90, 125), (0, 0, 1280, 240))
+        first = textured_scene()
         last = first.copy()
         muzzle, bolt, impact = (.25, .55, .30, .6), (.36, .50, .39, .54), (.495, .44, .515, .48)
         first.paste((246, 203, 145), (335, 404, 355, 422))
@@ -989,6 +1143,43 @@ class Observations(unittest.TestCase):
         with self.assertRaises(qa.Blocked):
             qa.gun_progression(first, stale, muzzle, bolt, impact)
 
+    def test_two_flat_bands_and_bright_cross_stamps_are_not_atte_shots(self):
+        muzzle, bolt = (.25, .55, .30, .60), (.36, .50, .39, .54)
+        reticle, impact = (.48, .44, .50, .48), (.50, .44, .52, .48)
+
+        def cross(image, x, y):
+            image.paste("white", (x-7, y-1, x+8, y+2))
+            image.paste("white", (x-1, y-7, x+2, y+8))
+
+        flat = Image.new("RGB", (1280, 720), (39, 37, 30))
+        flat.paste((70, 90, 125), (0, 0, 1280, 240))
+        for background in (flat, textured_scene()):
+            first, last = background.copy(), background.copy()
+            cross(first, 352, 414)
+            cross(first, 480, 374)
+            cross(last, 627, 331)
+            cross(last, 653, 331)
+            if background is flat:
+                for image in (first, last):
+                    with self.assertRaisesRegex(qa.Blocked, "world texture"):
+                        qa.world_image(image)
+            else:
+                qa.world_image(first)
+                qa.world_image(last)
+            for exo in ("atte_45", "atte_49"):
+                with self.assertRaises(qa.Blocked):
+                    qa.check_scene(exo+"_muzzle", "clones", first, dict(muzzle=muzzle, bolt=bolt), lambda _: "")
+                with self.assertRaises(qa.Blocked):
+                    qa.check_scene(exo, "clones", last, dict(reticle=reticle, impact=impact), lambda _: "")
+            with self.assertRaises(qa.Blocked):
+                qa.gun_progression(first, last, muzzle, bolt, impact)
+        # Texture elsewhere in the scene cannot excuse a flat pasted aim patch.
+        last.paste((45, 45, 45), (590, 290, 700, 370))
+        cross(last, 627, 331)
+        last.paste("white", (646, 324, 662, 340))
+        with self.assertRaisesRegex(qa.Blocked, "flat background"):
+            qa.check_scene("atte_45", "clones", last, dict(reticle=reticle, impact=impact), lambda _: "")
+
     def test_hud_only_and_flat_gray_never_enter_capture(self):
         game = CombatTests.game()
         game.pid, game.dir, game.index, game.tracking = 123, Path("offline"), 0, None
@@ -1006,8 +1197,20 @@ class Observations(unittest.TestCase):
                 game.capture("atte_49")
             self.assertEqual(game.report["frames"], {})
             image.paste((36, 54, 81), (0, 0, 640, 720))
+            with self.assertRaises(qa.Blocked):
+                game.capture("atte_49")
+            opened.return_value.__enter__.return_value = textured_scene()
             game.capture("atte_49")
             self.assertIs(game.report["frames"]["atte_49"][0]["world"], True)
+
+    def test_smoothed_terrain_retains_texture_but_one_axis_stripes_do_not(self):
+        y, x = np.indices((720, 1280), dtype=np.float32)
+        smooth = 95 + 9*np.sin(x/12) + 11*np.cos(y/12)
+        qa.world_image(Image.fromarray(smooth.astype(np.uint8)).convert("RGB"))
+        for axis in (x, y):
+            stripes = 95 + 25*np.sin(axis/5)
+            with self.assertRaisesRegex(qa.Blocked, "world texture"):
+                qa.world_image(Image.fromarray(stripes.astype(np.uint8)).convert("RGB"))
 
     def test_launcher_review_scope(self):
         self.assertEqual(len(qa.KITS), 11)
@@ -1046,19 +1249,81 @@ class Observations(unittest.TestCase):
     def test_two_physical_rows(self):
         empty = Image.new("L", (1280, 720), color=20)
         full = empty.copy()
-        for i in range(8):
+        positions = [(x, 529) for x in (63, 120, 177, 234, 291)] + [(x, 586) for x in (63, 120, 177, 234)]
+        for i, (x, y) in enumerate(positions):
             icon = Image.fromarray(np.random.default_rng(i).integers(0, 245, size=(38, 38), dtype=np.uint8))
-            full.paste(icon, (44+57*(i % 4), 510+57*(i//4)))
-        self.assertEqual(len(qa.visible_slots(empty, full)), 8)
+            full.paste(icon, (x-19, y-19))
+        self.assertEqual(len(qa.visible_slots(empty, full)), 9)
+        for x, y in positions:
+            missing = full.copy()
+            missing.paste(20, (x-19, y-19, x+19, y+19))
+            missing.paste(icon, (272, 567))  # A booster never substitutes for a stratagem.
+            with self.subTest(position=(x, y)), self.assertRaises(qa.Blocked):
+                qa.visible_slots(empty, missing)
         for broken in [empty, full.copy()]:
             if broken is not empty:
                 broken.paste(broken.crop((44, 510, 82, 548)), (101, 510))
             with self.assertRaises(qa.Blocked):
                 qa.visible_slots(empty, broken)
-        qa.briefing_slots([27, 10, 2, 4, 5, 6, 7, 8])
-        for values in ([27, 10, 1, 1], [27, 2, 3, 4], [10, 27], [10, 27, 1, 0], [10, 27, 1, 3]):
+        for slots in (4, 8, 9):
+            qa.briefing_slots([27, 10, 63, 18, 65, 116, 118, 4, 83][:slots])
+        for values in ([27, 10, 1, 1], [27, 10, 2, 4], [27, 10, 63, 63], [27, 10, 63, 0],
+                       [27, 2, 3, 4], [10, 27], [10, 27, 1, 0], [10, 27, 1, 3]):
             with self.assertRaises(qa.Blocked):
                 qa.briefing_slots(values)
+
+    def test_prep_never_clicks_a_slot_through_the_open_catalogue(self):
+        for mode, fighter, exos, squad in (
+                ("clones", "ARC-170", ["AT-TE Scout Walker", "AT-TE Heavy Walker"], "Republic Clone Squad"),
+                ("empire", "TIE", ["AT-ST Scout Walker", "AT-ST Assault Walker"], "Imperial Squad Reinforcement")):
+            with self.subTest(mode=mode), scratch() as folder, patch.object(qa.time, "sleep"):
+                game = CombatTests.game()
+                game.mode, game.driver, game.ctrl, game.route = mode, Mock(), Mock(), {}
+                game.driver.probe.loadout.return_value = dict(screen=5, phase=0, host=1, exiting=0,
+                                                              aborted=0, launching=0)
+                labels = [*exos, "Sustained Beam Cannon", fighter+" Airstrike", fighter+" Cluster Bomb",
+                          squad, "Turbolaser Precision Strike", "Turbolaser Gatling Barrage", "Flak Airburst Strike"]
+                ids = [27, 10, 63, 18, 65, 116, 118, 4, 83]
+                slots, clicks = [], []
+                opened = False
+                image = Image.new("L", (1280, 720), 20)
+
+                def act(*, click):
+                    nonlocal opened
+                    self.assertFalse(opened, "slot click fell in the catalogue")
+                    self.assertNotEqual(click, [291, 586])
+                    clicks.append(click)
+                    opened = True
+
+                def key(key, *args):
+                    nonlocal opened
+                    self.assertTrue(opened, "sent picker input to the closed loadout")
+                    if key == "SPACE":
+                        x, y = clicks[-1]
+                        icon = np.random.default_rng(len(slots)).integers(0, 245, (38, 38), dtype=np.uint8)
+                        image.paste(Image.fromarray(icon), (x-19, y-19))
+                        slots.append(ids[len(slots)])
+                        opened = len(slots) not in (5, 9)
+                    elif key == "ESC":
+                        opened = False
+                    else:
+                        self.assertEqual(key, "Z")
+
+                def capture(scene):
+                    if scene in ("drop_empty", "drop_prep"):
+                        self.assertFalse(opened)
+                        path = folder / (scene+".png")
+                        image.save(path)
+                        return path
+                    self.assertTrue(opened)
+                    return labels[len(slots)]
+
+                game.act, game.key, game.capture, game.text = act, key, capture, lambda text: text
+                game.ctrl.call.side_effect = lambda _: dict(stratagems=slots.copy(), life=3, state=3, avatar=7)
+                game.prep()
+                self.assertEqual(game.report["slots"], ids)
+                self.assertEqual(clicks, [[63+57*i, 529] for i in range(5)]+[[63+57*i, 586] for i in range(4)])
+                self.assertEqual(len(game.report["iconChanges"]), 9)
 
     def test_route_bounded(self):
         qa.validate_route({"keys": ["W", "SHIFT"], "seconds": 1.6})
@@ -1103,22 +1368,68 @@ class Observations(unittest.TestCase):
     def test_frame_binding_and_log_truncation(self):
         evidence = qa.dropships(journal(), 12)
         one, two = filmed_passengers(evidence)
-        frames = {label: [one, two, {"ship": 18}] for label in ("wave_1", "wave_2", "berserker")}
-        qa.bind_waves(dict(dropships=evidence, frames=frames))
-        self.assertEqual(frames["berserker"], [one])
+        berserker = combat_frame(30_000_000_000, 312, "a6a68d8af177f3a1")
+        report = wave_report(evidence, one, two, berserker)
+        report["frames"]["wave_1"] += [two, {"ship": 18}]
+        report["frames"]["berserker"] += [two, {"ship": 18}]
+        qa.bind_waves(report)
+        self.assertEqual(report["frames"]["berserker"], [berserker])
+        self.assertEqual(report["frames"]["wave_1"], [one])
         passenger = one["located"][0]
         for bad in (two, dict(one, dispatch=2), dict(one, zone=9), dict(one, missionEpoch=4),
                     dict(one, ship=17), dict(one, shipResource="d84ffc32a6e640a8"),
+                    dict(one, shipPosition=[0, 0, 3]), dict(one, playerPosition=[0, 0, 8]),
                     dict(one, located=[]), dict(one, located=two["located"]),
                     dict(one, located=[dict(passenger, position=None)]),
                     dict(one, located=[dict(passenger, position=[1., 2., float("nan")])]),
-                    dict(one, located=[dict(passenger, resource="cd86")])):
-            with self.assertRaises(qa.Blocked):
-                qa.bind_waves(dict(dropships=evidence, frames=frames | {"berserker": [bad]}))
+                    dict(one, located=[dict(passenger, position=[47, 2, 0])]),
+                    dict(one, located=[dict(passenger, position=[1, 2, 10])]),
+                    dict(one, located=[dict(passenger, resource="000000000000cd86")])):
+            with self.subTest(bad=bad), self.assertRaises(qa.Blocked):
+                qa.bind_waves(wave_report(evidence, bad, two, berserker))
         with self.assertRaises(qa.Blocked):
-            qa.bind_waves(dict(dropships=evidence, frames=frames | {"wave_2": [one]}))
+            qa.bind_waves(wave_report(evidence, one, one, berserker))
         with self.assertRaises(qa.Blocked):
             qa.fresh_text("old", "replacement\n")
+
+    def test_native_unloads_need_fresh_nearby_ground_hostiles_and_separate_live_berserker(self):
+        evidence = qa.dropships(warp_journal(), 12)
+        one = combat_frame(10_000_000_000, 601, "1111111111111111", ship=60, shipResource="db90077e76faa025",
+                           arrivalNs=8_000_000_000, shipPosition=[0, 0, 5])
+        two = combat_frame(40_000_000_000, 602, "2222222222222222", ship=61, shipResource="d84ffc32a6e640a8",
+                           arrivalNs=38_000_000_000, shipPosition=[0, 0, 5])
+        one["located"][0]["position"] = [27, 36, 3]  # exactly 45m horizontally
+        berserker = combat_frame(28_000_000_000, 603, COPY)
+        qa.bind_waves(wave_report(evidence, one, two, berserker))
+        passenger = one["located"][0]
+        for row in (dict(passenger, firstSeenNs=one["arrivalNs"]), dict(passenger, firstSeenNs=1),
+                    dict(passenger, position=[27.01, 36, 3]), dict(passenger, position=[2, 2, 3.1]),
+                    dict(passenger, entity=60), dict(passenger, resource=qa.WARP_SHIP),
+                    dict(passenger, health=dict(life=2, current=0, maximum=30))):
+            with self.subTest(row=row), self.assertRaises(qa.Blocked):
+                qa.bind_waves(wave_report(evidence, dict(one, located=[row]), two, berserker))
+        for bad in (dict(two, ship=60), dict(two, arrivalNs=37_999_999_999), dict(two, ns=39_999_999_999),
+                    dict(two, shipResource=qa.WARP_SHIP), dict(two, shipPosition=[0, 0, 3]), dict(two, dispatch=1),
+                    dict(two, ship=two["avatar"]), dict(two, shipPosition=[2, 2, 95]),
+                    dict(two, located=[dict(two["located"][0], entity=601)])):
+            with self.assertRaises(qa.Blocked):
+                qa.bind_waves(wave_report(evidence, one, bad, berserker))
+        target = berserker["located"][0]
+        for bad in (dict(berserker, ns=0), dict(berserker, observedNs=1), dict(berserker, world=False),
+                    dict(berserker, located=[]), dict(berserker, located=[dict(target, position=None)]),
+                    dict(berserker, located=[dict(target, resource="1234567812345678")]),
+                    dict(berserker, located=[dict(target, health=dict(life=1, current=0, maximum=30))])):
+            with self.assertRaises(qa.Blocked):
+                qa.bind_waves(wave_report(evidence, one, two, bad))
+        unverified = qa.dropships(warp_journal().replace(REGISTRATION, ""), 12)
+        with self.assertRaises(qa.Blocked):
+            qa.bind_waves(wave_report(unverified, one, two, berserker))
+        with self.assertRaises(qa.Blocked):
+            qa.bind_waves(wave_report(dict(evidence, otherSources=[601]), one, two, berserker))
+        # The same passenger on an exact ledger chain does not need the fresh-arrival fallback.
+        warp = filmed_passengers(evidence)[1]
+        warp["located"][0]["firstSeenNs"] = 2
+        qa.bind_waves(wave_report(evidence, one, warp, berserker))
 
     def test_mixed_or_wrong_exit_owner(self):
         versions = {k: "test" for k in (qa.CHAOS, qa.CLEAN, qa.CAMERA, qa.HUD, qa.SEAF,
@@ -1185,6 +1496,162 @@ class CombatTests(unittest.TestCase):
         game.opts = SimpleNamespace(combat_seconds=540)
         return game
 
+    def record_unloads(self, game, clock):
+        """Use the separate tactical (health) and nearby (resource) readbacks from hd2h."""
+        base = clock[0]
+        game.report["combatStartNs"] = base
+        tracked = {"first": {}, "arrivals": {}, "counts": Counter(), "seen": set()}
+        game.log = Mock(return_value=warp_journal())
+        game.view, game.nearby = Mock(), Mock()
+        old = dict(entity=600, resource="1111111111111111", position=[3, 4, 0])
+        new = dict(old, entity=601)
+        native = dict(entity=60, resource="db90077e76faa025", position=[3, 4, 9])
+        warp = dict(entity=17, resource=qa.WARP_SHIP, position=[2, 4, 12])
+        squids = dict(old, entity=14, resource="78e1497571012c47")
+
+        def sample(seconds, nearby, dead=()):
+            clock[0] = base+seconds*1_000_000_000
+            game.nearby.return_value = nearby
+            targets = [dict(entity=r["entity"], position=r["position"], distance=5, mask=2,
+                            health=dict(life=1, current=0 if r["entity"] in dead else 20, maximum=30))
+                       for r in nearby if r["resource"] not in qa.CARRIER_SHIPS]
+            state = dict(ready=True, state=4, life=3, avatar=91, position=[0, 0, 0],
+                         health=dict(current=80, maximum=100), targets=targets)
+            game.view.return_value = state
+            game.waves(state, tracked)
+
+        sample(1, [old])
+        sample(2, [old, dict(native, position=[3, 4, 3])])
+        sample(3, [old, native])
+        self.assertFalse(tracked["seen"])
+        sample(5, [old, native, new])
+        self.assertEqual(tracked["seen"], {60})
+        self.assertEqual([r["entity"] for r in game.report["frames"]["wave_1"][0]["located"]], [601])
+        sample(8, [dict(old, entity=620, resource=COPY)], dead=(620,))
+        self.assertNotIn("berserker", game.report["frames"])
+        sample(10, [dict(old, entity=621, resource=COPY)])
+        sample(37, [squids])
+        sample(42, [warp, squids])
+        self.assertEqual(tracked["seen"], {60, 17})
+        self.assertIsNone(game.tracking)
+        game.report.update(transportIds=sorted(tracked["seen"]), activeSeconds=480, finishedNs=base+490_000_000_000)
+        game.report["combat"] = [dict(action="fight", startNs=base+i*10**9, endNs=base+(i+1)*10**9,
+                                      target=100+i%3, alive=True) for i in range(480)]
+
+    def test_board_251ms_input_through_events_and_capture_receipt(self):
+        directory = self.enterContext(scratch()) / "clones-d12"
+        (directory/"frames").mkdir(parents=True)
+        (directory/"logs").mkdir()
+        game = self.game()
+        del game.event  # Exercise Game.event, Game.act, Game.board and Game.capture together.
+        game.dir, game.events, game.lock = directory, directory/"events.jsonl", threading.Lock()
+        game.pid, game.mode, game.index, game.tracking = 123, "clones", 0, None
+        game.driver = Mock()
+        game.ctrl = Mock(config={"entity_layout": {"capacity": 100, "records_offset": 256}})
+        game.approach = game.aim = Mock(return_value=True)
+        game.text = Mock(return_value="[E] Enter AT-TE")
+        game.report.update(mounts=[], phase=directory.name, txId="offline", mode="clones", d3d12=True,
+                           renderer=["dxgi.dll", "d3d12.dll", "d3d12core.dll"], difficulty=12,
+                           briefing="12 - ULTRAKILL", slots=[27, 10, 63, 18, 65, 116, 118, 4, 83],
+                           exit=dict(shutdown="unassisted-quit", dumps=0, game=0, runner=0))
+        clock, tick = [1], 50_200_000
+        self.enterContext(patch.object(qa.time, "perf_counter_ns", side_effect=lambda: clock[0]))
+        image = textured_scene()
+
+        def shoot(pid, path):
+            image.putpixel((0, 0), (game.index, 1, 2))
+            image.save(path, compress_level=1)
+            clock[0] += 2*tick
+            return {"world": True, "detail": 1}
+
+        self.enterContext(patch.dict(qa.sys.modules, {"hd2h": SimpleNamespace(capture=SimpleNamespace(shoot=shoot))}))
+        empty = game.capture("drop_empty")
+        for i, (x, y) in enumerate(qa.DROP_SLOTS):
+            icon = np.random.default_rng(i).integers(0, 245, (38, 38), dtype=np.uint8)
+            image.paste(Image.fromarray(icon), (x-19, y-19))
+        full = game.capture("drop_prep")
+        with Image.open(empty) as before, Image.open(full) as after:
+            game.report["iconChanges"] = qa.visible_slots(before, after)
+
+        def perform(*, keys, seconds, before_send):
+            self.assertEqual((keys, seconds), (("E",), .1))
+            before_send()
+            clock[0] += 251_000_000
+
+        game.input.perform.side_effect = perform
+        logs = {qa.CAMERA: "", qa.HUD: HUD_LOG, qa.CHAOS: warp_journal()}
+        for handle, resource in enumerate((PATRIOT, EMANCIPATOR), 42):
+            base = (handle-41)*10_000_000_000
+            camera, hud, delivery, _, trigger = mount_fixture(resource, handle, base, tick)
+            probe = game.driver.probe
+            probe.g.return_value, probe._hashed.return_value = 65536, 3
+            probe.read.return_value = struct.pack("<QII", int(resource, 16), delivery["entity"], handle)
+            game.nearby = Mock(return_value=[dict(delivery, position=[2, 3, 4])])
+            clock[0] = delivery["ns"]
+            game.event("delivered", entity=delivery["entity"], resource=resource, unitRef=handle, deliveryNs=clock[0])
+            prior = logs[qa.CAMERA]
+            samples = iter([prior, prior+"".join(camera.splitlines(keepends=True)[:2])])
+
+            def read_camera(_):
+                clock[0] += tick
+                return next(samples)
+
+            game.log = read_camera
+            clock[0] = base+17*tick
+            start, hatch = game.board(delivery)
+            self.assertEqual(hatch["endNs"]-hatch["startNs"], 251_000_000)
+            for n in (72, 89):
+                clock[0] = base+n*tick
+                game.capture(trigger["weapon"], trigger["weapon"]+"_muzzle")
+            game.event("trigger", **trigger)
+            proof = qa.mounted(camera, hud, delivery, hatch, trigger)
+            logs[qa.CAMERA] += camera
+            proof.update(cameraStart=len(start), cameraEnd=len(logs[qa.CAMERA]), hudEnd=len(hud))
+            game.report["mounts"].append(proof)
+        self.record_unloads(game, clock)
+        qa.save(directory/"actions.json", game.report)
+        report = game.report
+        report["dropships"] = qa.dropships(logs[qa.CHAOS], 12, active_seconds=480)
+        qa.bind_waves(report)
+        for mid, text in logs.items():
+            (directory/"logs"/f"mod-{mid}.log").write_text(text, encoding="utf-8", newline="\n")
+        report["logHashes"] = {p.name: qa.sha(p) for p in (directory/"logs").iterdir()}
+        qa.save(directory/"restore.json", dict(txId="offline", restored=True,
+                after=dict(matches=1427, files=1427, fullModsHash=True),
+                verifyAfter=dict(matches=135, files=135, build=qa.BUILD)))
+        qa.save(directory/"prelaunch.json", {})
+        report["audio"] = {}
+        for name in ("system-audio.wav", "system-audio.json"):
+            (directory/name).write_bytes(b"offline receipt fixture")
+            report["audio"][name] = qa.sha(directory/name)
+        report.update(restore=qa.sha(directory/"restore.json"), prelaunch=qa.sha(directory/"prelaunch.json"),
+                      eventsSha256=qa.sha(game.events), actionsSha256=qa.sha(directory/"actions.json"))
+        qa.save(directory/"capture.json", report)
+        receipt = qa.capture_receipt(directory)
+        self.assertEqual(receipt["mounts"], report["mounts"])
+        self.assertEqual(receipt["frames"]["wave_1"][0]["ship"], 60)
+        self.assertEqual(receipt["frames"]["wave_2"][0]["ship"], 17)
+        self.assertEqual(receipt["frames"]["berserker"][0]["located"][0]["resource"], COPY)
+        qa.save(directory/"capture.json", dict(report, slots=report["slots"][:4]))
+        with self.assertRaisesRegex(qa.Blocked, "Drop Prep IDs"):
+            qa.capture_receipt(directory)
+        qa.save(directory/"capture.json", dict(report, iconChanges=[1.0]*9))
+        with self.assertRaisesRegex(qa.Blocked, "Drop Prep icons"):
+            qa.capture_receipt(directory)
+        events = qa.read_events(directory)
+        # Even a rehashed event stream cannot promote a pre-existing passenger or shorten the E receipt.
+        for kind, why in (("sightings", "changed first sighting"), ("input", "unbound input")):
+            changed = [dict(e) for e in events]
+            row = next(e for e in changed if e["event"] == kind)
+            if kind == "input":
+                row["endNs"] = row["startNs"]+100_000_000
+            else:
+                row["entities"] = [*row["entities"], 601]
+            game.events.write_text("".join(json.dumps(e)+"\n" for e in changed), encoding="utf-8")
+            qa.save(directory/"capture.json", dict(report, eventsSha256=qa.sha(game.events)))
+            with self.assertRaisesRegex(qa.Blocked, why):
+                qa.capture_receipt(directory)
+
     def test_tactical_identity_and_respawn(self):
         enemy = dict(position=[3., 12., 0], distance=12., health=dict(life=1, current=25, maximum=30))
         view = dict(ready=True, life=3, state=4, health=dict(current=10, maximum=100), avatar=9,
@@ -1225,8 +1692,9 @@ class CombatTests(unittest.TestCase):
         game.aim, game.tank = Mock(return_value=True), Mock(return_value=True)
         game.waves = lambda state, tracked: tracked["seen"].update([16, 17])
         game.log = Mock(side_effect=[journal().split("T,81000")[0].rsplit("CHAOS_LEDGER:", 1)[0], journal()])
-        footage = filmed_passengers(qa.dropships(journal(), 12))
-        game.report["frames"] = {label: footage for label in ("wave_1", "wave_2", "berserker")}
+        footage = filmed_passengers(qa.dropships(journal(), 12), offset=int(clock[0]*1e9))
+        game.report["frames"] = {"wave_1": footage, "wave_2": footage,
+                                "berserker": [combat_frame(1_060_000_000_000, 33, "a6a68d8af177f3a1")]}
         with patch.object(qa.time, "monotonic", side_effect=lambda: clock[0]), \
              patch.object(qa.time, "perf_counter_ns", side_effect=lambda: int(clock[0]*1e9)), \
              patch.object(qa.time, "sleep", side_effect=lambda seconds: clock.__setitem__(0, clock[0]+seconds)):
