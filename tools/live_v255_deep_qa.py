@@ -4381,7 +4381,7 @@ class Game:
             return False
         self.wait_alive()
         for _ in range(6):
-            if self.approach(self.empire_first_scout, 24.0):
+            if self.approach(self.empire_first_scout, 14.0):
                 break
         first_alive = next((r for r in self.nearby() if r["entity"] == self.empire_first_scout["entity"]
                             and r["resource"] in EXOS), None)
@@ -4390,41 +4390,77 @@ class Game:
             replacement = self.deliver("scout", capture_lambda=False)
             self.empire_first_scout = replacement
             self.empire_first_scout_t = time.monotonic()
-            for _ in range(4):
-                self.act(keys=("S", "SHIFT"), seconds=1.6)
+            self.act(dx=1800, seconds=.2)
+            for _ in range(2):
+                self.act(keys=("W", "SHIFT"), seconds=1.4)
             return False
+        first_pos = list(first_alive["position"])
         second = self.deliver("scout", capture_lambda=False)
         self.wait_alive()
         both = {first_alive["entity"], second["entity"]}
         require(len(both) == 2, "second call reused the first walker")
-        active = [r for r in self.nearby() if r["entity"] in both and r["resource"] in EXOS]
+        mid0 = [(a + b) / 2.0 for a, b in zip(first_pos, second["position"])]
+        for _ in range(4):
+            active = [r for r in self.nearby() if r["entity"] in both and r["resource"] in EXOS]
+            if len(active) == 2:
+                break
+            self.approach({"position": mid0}, 20.0, steps=22)
+            self.wait_alive()
+        else:
+            active = [r for r in self.nearby() if r["entity"] in both and r["resource"] in EXOS]
+        if len(active) < 2 and getattr(self, "_empire_dual_retries", 0) < 1:
+            # If the first walker was destroyed while the second descended, keep the new walker and wait one cooldown.
+            self._empire_dual_retries = getattr(self, "_empire_dual_retries", 0) + 1
+            self.empire_first_scout = second
+            self.empire_first_scout_t = time.monotonic()
+            return False
         require(len(active) == 2, "second active AT-ST absent")
         self.report["dual"] = sorted(both)
         before = self.log(WRITER)
         midpoint = np.mean([r["position"] for r in active], axis=0).tolist()
+        self.approach({"position": midpoint}, 22.0, steps=16)
         self.aim(midpoint)
         self.act(keys=("S",), seconds=1.7)
         self.aim(midpoint)
         self.burst(2, "dual")
         wait_for(self.check, lambda: any(int(r["walkers"]) >= 2 for r in
-                 rows(fresh_text(before, self.log(WRITER)), "ATST_WRITER health")), 40, "dual AT-ST registry")
+                 rows(fresh_text(before, self.log(WRITER)), "ATST_WRITER health")), 45, "dual AT-ST registry")
         self.wait_alive()
         target = next((r for r in self.nearby() if r["entity"] == first_alive["entity"]), first_alive)
+        if target.get("distance", 0) > 20.0:
+            self.approach(target, 16.0, steps=16)
+            target = next((r for r in self.nearby() if r["entity"] == first_alive["entity"]), target)
         require(self.aim(target["position"]), "missing AT-ST wreck target")
         self.throw("orbital")
         if "air" in DIALS:
             time.sleep(.6)
             self.aim(target["position"])
             self.throw("air")
+        if "strike" in DIALS:
+            time.sleep(.5)
+            self.aim(target["position"])
+            self.throw("strike")
         self.act(keys=("S", "SHIFT"), seconds=1.8)
+        self.act(keys=("S", "SHIFT"), seconds=1.4)
         with self.during("atst_wreck"):
-            for _ in range(10):
-                if self.aim([*target["position"][:2], target["position"][2]+2.]):
-                    self.act(mouse="left", seconds=1.)
-                time.sleep(.65)
-        self.burst(1.5, "atst_wreck")
+            for i_w in range(12):
+                cur_t = next((r for r in self.nearby() if r["entity"] == first_alive["entity"]), target)
+                target = cur_t
+                if self.aim([*target["position"][:2], target["position"][2] + 1.8]):
+                    if getattr(self, "ui", None) and hasattr(self.input, "fire"):
+                        self.select_support_weapon() if i_w == 0 else None
+                        self.input.fire(seconds=1.1, before_send=self.check)
+                    else:
+                        self.act(mouse="left", seconds=1.)
+                if any(int(r["wrecks"]) >= 1 for r in rows(self.log(WRITER), "ATST_WRITER health")):
+                    break
+                time.sleep(.55)
+        self.aim(target["position"])
+        self.burst(1.8, "atst_wreck")
         wait_for(self.check, lambda: any(int(r["wrecks"]) >= 1 for r in
-                 rows(self.log(WRITER), "ATST_WRITER health")), 40, "AT-ST wreck registry")
+                 rows(self.log(WRITER), "ATST_WRITER health")), 65, "AT-ST wreck registry")
+        self.aim(target["position"])
+        self.burst(1.5, "atst_wreck")
         self.empire_dual_pending = False
         return True
 
@@ -4823,6 +4859,45 @@ class Game:
                 self.empire_finish_dual()
                 continue
             self.waves(state, tracked)
+            if getattr(self, "ui", None):
+                if "copies" not in tracked:
+                    tracked["copies"] = berserker_resources(self.log(CHAOS))
+                if "aat_copies" not in tracked:
+                    tracked["aat_copies"] = set(aat_resources(self.log(CHAOS)))
+                nb_now = self.nearby()
+                # Close within <60m 3D range of arriving carrier ships so unloading() captures troops hitting the ground.
+                if len(tracked["seen"]) < 2:
+                    air_carriers = [
+                        r for r in nb_now
+                        if r["resource"] in CARRIER_SHIPS
+                        and airborne(r.get("position"), state["position"])
+                        and r["entity"] not in tracked["seen"]
+                        and math.dist(r["position"][:2], state["position"][:2]) <= 115.0
+                    ]
+                    if air_carriers:
+                        c0 = min(air_carriers, key=lambda r: r["distance"])
+                        if math.dist(c0["position"][:2], state["position"][:2]) > 38.0:
+                            self.approach(c0, 36.0, steps=5)
+                        for _ in range(3):
+                            st_w = self.view()
+                            if st_w:
+                                self.waves(st_w, tracked)
+                            if c0["entity"] in tracked["seen"]:
+                                break
+                            time.sleep(.45)
+                # Close on a sighted Berserker or CIS AAT if not yet filmed.
+                if tracked["counts"]["berserker"] == 0:
+                    bz = next((r for r in nb_now if r["resource"] in tracked["copies"] and r["distance"] > 22.0), None)
+                    if bz:
+                        self.approach(bz, 20.0, steps=7)
+                        st_bz = self.view()
+                        if st_bz:
+                            self.waves(st_bz, tracked)
+                if not tank_seen and time.monotonic() - last_tank > 30.0:
+                    aat_nb = next((r for r in nb_now if str(r.get("resource", "")).lower() in tracked["aat_copies"]
+                                   and r["distance"] > 28.0), None)
+                    if aat_nb:
+                        self.approach(aat_nb, 25.0, steps=10)
             state = self.view()
             if not state:
                 continue
@@ -4831,9 +4906,9 @@ class Game:
                 self.act(keys=("W", "SHIFT"), seconds=1., dx=190)
                 continue
             if getattr(self, "ui", None):
-                if "aat_copies" not in tracked:
-                    tracked["aat_copies"] = set(aat_resources(self.log(CHAOS)))
-                heavy = next((r for r in targets if str(r.get("resource", "")).lower() in tracked["aat_copies"]), None)
+                res_by_id = {n["entity"]: str(n.get("resource", "")).lower() for n in self.nearby()}
+                heavy = next((dict(r, resource=res_by_id.get(r["entity"], "")) for r in targets
+                              if str(r.get("resource") or res_by_id.get(r["entity"], "")).lower() in tracked["aat_copies"]), None)
                 tank_cd = 115.0 if tank_seen else 32.0
             else:
                 heavy = next((r for r in targets if r["health"]["maximum"] >= 1200), None)
@@ -4842,9 +4917,19 @@ class Game:
                 tank_seen = self.tank(heavy) or tank_seen
                 last_tank = time.monotonic()
                 continue
-            target = targets[0]
-            x, y, z = target["position"]
-            if not self.aim([x, y, z+.85]):
+            if getattr(self, "ui", None):
+                ordered = sorted(targets, key=lambda r: (0 if 5.5 <= r["distance"] <= 55.0 else 1, r["distance"]))
+            else:
+                ordered = targets
+            target = None
+            for cand in ordered[:4]:
+                cx, cy, cz = cand["position"]
+                if self.aim([cx, cy, cz + .85]):
+                    target = cand
+                    break
+            if not target:
+                if getattr(self, "ui", None) and ordered and ordered[0]["distance"] < 5.5:
+                    self.act(keys=("S", "SHIFT"), seconds=.7)
                 continue
             counter += 1
             if counter % 4:

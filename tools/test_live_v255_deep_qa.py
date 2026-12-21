@@ -2105,7 +2105,7 @@ class SessionSafety(unittest.TestCase):
         game.during = contextmanager(lambda *a, **kw: iter([None]))
         w_before = "ATST_WRITER health walkers=1 wrecks=0\n"
         w_after = w_before + "ATST_WRITER health walkers=2 wrecks=1\n"
-        game.log = Mock(side_effect=[w_before, w_after, w_after])
+        game.log = Mock(side_effect=[w_before, w_after, w_after, w_after])
         with patch.object(qa.time, "monotonic", return_value=500.):
             self.assertFalse(game.empire_finish_dual())
             self.assertTrue(game.empire_dual_pending)
