@@ -1,4 +1,4 @@
-# Chaos Invasions 0.5.102
+# Chaos Invasions 0.5.103
 
 ## Mission transitions and reinforcements in both packs
 
@@ -17,6 +17,8 @@ On solo D11 and D12, an existing nest or flying cohort can support up to two Shr
 Venators and Imperial Star Destroyers now use terrain-projected 120 mm impacts and an orbital precision finisher. `CHAOS_SKYBOX_FIRE` records one new explosion queue entry for the round. Check the actual blast and damage in game. The brief bolt follows the live hull direction. An invalid target, unavailable payload or refused queue entry produces no bolt. Air passes use a grounded beam and closing ring. Inbound text updates silently.
 
 ## Launcher Total War with Clone Wars theater
+
+With two or more living players on D12, the launcher's default 55–365 m setting now draws breach sites at 75–100 m and ship landing sites at 85–100 m before terrain projection. This shortens the approach without increasing wave sizes or changing cooldowns. Solo, D10, D11 and custom ranges retain their previous placement rules.
 
 At D10 the timer offers ten units every 25 seconds with a mission budget of 3,600. D11 rotates its opening drops between living players, then offers ten units every ten seconds with a budget of 10,000. D12 retains the 25,000 budget and shifts more arrivals to carriers, breach portals and outpost doors. The D12 director patrol setting is 60 with a 24-second interval. See src/chaos_invasions.c (ChaosScaleDefaults and ChaosTierChoice) and src/ultrakill_d12.h.
 

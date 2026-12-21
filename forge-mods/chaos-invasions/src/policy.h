@@ -1,9 +1,9 @@
-/* Chaos Invasions 0.5.102 policy, native pins, geometry/cap/map guards, co-op sync packets, and faction helpers.
+/* Chaos Invasions 0.5.103 policy, native pins, geometry/cap/map guards, co-op sync packets, and faction helpers.
  * Pure C helpers have no engine dependencies and are directly unit-tested offline. */
 #ifndef CHAOS_POLICY_H
 #define CHAOS_POLICY_H
 
-#define CHAOS_MOD_VERSION "0.5.102"
+#define CHAOS_MOD_VERSION "0.5.103"
 #define CHAOS_HAS_CLONE_WARS_D12_RATIO 1
 #define CHAOS_D12_CW_FOREIGN_DIVISOR 2
 #define CHAOS_D12_CW_FOREIGN_FLOOR 74
@@ -11,6 +11,7 @@
 #define CHAOS_D12_CW_WALKING_SOFT_CEIL 460
 #define CHAOS_D12_CW_NATIVE_STARVATION_FLOOR 150
 #define CHAOS_D12_CW_NATIVE_REINFORCE_BATCH 12
+#define CHAOS_D12_COOP_RING_MAX_M 100.0f
 #define CHAOS_D12_CW_MIN_TRANSPORT_SQ 4
 #define CHAOS_D12_CW_TRANSPORT_CD_S 8.0
 #define CHAOS_D12_CW_TRANSPORT_GLOBAL_STAGGER_S 4.0

@@ -589,7 +589,7 @@ def build_receipts(paths: list[Path], version: str) -> Json:
 
 def make_report(args: argparse.Namespace) -> Json:
     raw, cells = read_model(args.simulation)
-    require(raw["version"] == "0.5.102", "Unexpected mod version")
+    require(raw["version"] == "0.5.103", "Unexpected mod version")
     empire = telemetry(args.empire, "Overgoe Prime")
     clones = telemetry(args.clones, "Fury-I")
     require(empire["native_faction"] == "Bugs" and clones["native_faction"] == "Bots", "Swapped logs")
@@ -626,6 +626,11 @@ def make_report(args: argparse.Namespace) -> Json:
             "The floor is a target. A constrained front may stay below it when the only available "
             "source would deepen an imbalance. Deaths can raise the observed share after admission."
         ],
+        "policy_changes_0_5_103": {
+            "D12": "With at least two living players and the default 55-365 m launcher range, "
+                   "draw breach sites at 75-100 m and ship sites at 85-100 m before projection. "
+                   "Keep solo and D10/D11 placement, physical delivery, pacing and capacity checks."
+        },
         "policy_changes_0_5_102": {
             "combat_floor": "D10 unchanged. Targets remain 72 and 132 within 260 m after 60 s. "
                             "Wait two seconds on a positive gap below eight or a failed offer. "
