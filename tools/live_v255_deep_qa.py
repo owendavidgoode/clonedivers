@@ -3494,21 +3494,46 @@ class Game:
         self.check()
         return aim_at(self.ctrl, self.input, position)
 
-    def approach(self, row, radius, *, steps=None):
+    def approach(self, row, radius, *, steps=26):
         from mission_driver import face_waypoint
-        limit = steps if steps is not None else (60 if getattr(self, "ui", None) else 26)
-        for _ in range(limit):
+        anchor_xy = None
+        anchor_step = 0
+        sidesteps = 0
+        for step in range(steps):
             state = self.view()
             if not state:
                 if getattr(self, "ui", None):
                     state = self.wait_alive()
                 if not state:
                     return False
-            if math.dist(state["position"][:2], row["position"][:2]) < radius:
+            cur_xy = state["position"][:2]
+            dist = math.dist(cur_xy, row["position"][:2])
+            if dist < radius:
                 return True
+            if getattr(self, "ui", None):
+                if anchor_xy is None:
+                    anchor_xy = cur_xy
+                    anchor_step = step
+                elif step - anchor_step >= 3:
+                    moved = math.dist(cur_xy, anchor_xy)
+                    anchor_xy = cur_xy
+                    anchor_step = step
+                    if moved < 0.30:
+                        # Colliding directly against the target's physical hull/pod cylinder counts as arrival.
+                        if dist <= max(radius + 0.95, 2.85):
+                            return True
+                        sidesteps += 1
+                        if sidesteps > 2:
+                            return False
+                        lat = "A" if sidesteps % 2 else "D"
+                        self.act(keys=(lat, "W", "SHIFT"), seconds=.6)
+                        continue
             x, y = row["position"][:2]
             if face_waypoint(self.ctrl, self.input, x, y):
                 self.act(keys=("W",), seconds=.38)
+        state_end = self.view()
+        if getattr(self, "ui", None) and state_end:
+            return math.dist(state_end["position"][:2], row["position"][:2]) <= max(radius + 0.85, 2.75)
         return False
 
     def trigger(self, label, button, seconds, *, evidence=True, aimed=False):
@@ -3660,6 +3685,16 @@ class Game:
     def get_laser(self):
         from mission_driver import face_waypoint
         st0 = self.wait_alive()
+        if getattr(self, "ui", None) and st0:
+            near_walker = next((r for r in self.nearby() if r["resource"] in EXOS and r["distance"] < 6.0), None)
+            if near_walker:
+                wx0, wy0 = near_walker["position"][:2]
+                px0, py0 = st0["position"][:2]
+                away_x = px0 + (px0 - wx0 if math.hypot(px0 - wx0, py0 - wy0) > 0.2 else 4.0) * 2.5
+                away_y = py0 + (py0 - wy0 if math.hypot(px0 - wx0, py0 - wy0) > 0.2 else 0.0) * 2.5
+                if face_waypoint(self.ctrl, self.input, away_x, away_y):
+                    self.act(keys=("W", "SHIFT"), seconds=1.4)
+                st0 = self.wait_alive()
         origin = list(st0["position"][:2]) if st0 else None
         base_shot = self.capture("pickup")
         hud_box = (112, 620, 226, 658)
@@ -3667,7 +3702,7 @@ class Game:
         if base_shot is not None and isinstance(base_shot, Path) and base_shot.is_file():
             with Image.open(base_shot) as im0:
                 hud_before = np.asarray(im0.crop(hud_box).convert("L"), dtype=np.float32)
-        self.act(dy=130)
+        self.act(dy=210 if getattr(self, "ui", None) else 130)
         old = self.throw("las98")
         # Let the support-weapon Hellpod impact and telescope open while clearing melee-range hostiles.
         settle_until = time.monotonic() + 7.5
@@ -3683,7 +3718,7 @@ class Game:
                         self.act(mouse="left", seconds=.65)
                         continue
             time.sleep(.35)
-        end = time.monotonic() + 45
+        end = time.monotonic() + 55
         excluded_res = set(EXOS) | CARRIER_SHIPS | SHUTTLES
         while time.monotonic() < end:
             self.wait_alive()
@@ -3710,7 +3745,9 @@ class Game:
                     for foe in [t for t in live_targets(st_cur) if t["distance"] < 6.0][:1]:
                         if self.aim([foe["position"][0], foe["position"][1], foe["position"][2] + .8]):
                             self.act(mouse="left", seconds=.65)
-                if not self.approach(item, 1.85):
+                reached = self.approach(item, 2.35, steps=14)
+                cur_probe = next((r for r in self.nearby() if r["entity"] == item["entity"]), None)
+                if not reached and (not cur_probe or cur_probe["distance"] > 2.95):
                     continue
                 st_ang = self.view()
                 p_xy = st_ang["position"][:2] if st_ang else (item["position"][0] - 1.4, item["position"][1])

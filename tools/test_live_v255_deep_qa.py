@@ -2173,6 +2173,18 @@ class SessionSafety(unittest.TestCase):
             12, planet=114, faction="automaton", fixture=fixtures[2]
         )
 
+        # Colliding with a Hellpod cylinder at ~2.05m stops approach() instead of grinding W for 45s.
+        game3 = CombatTests.game()
+        game3.ui = Mock()
+        game3.ctrl = Mock()
+        game3.act = Mock()
+        game3.view = Mock(return_value={"avatar": 9, "position": [0.0, 0.0, 0.0]})
+        with patch.dict(qa.sys.modules, {"mission_driver": SimpleNamespace(face_waypoint=lambda *a: True)}):
+            self.assertTrue(game3.approach({"position": [2.05, 0.0, 0.0]}, 1.85, steps=14))
+            self.assertLessEqual(game3.act.call_count, 4)
+            game3.act.reset_mock()
+            self.assertFalse(game3.approach({"position": [12.0, 0.0, 0.0]}, 1.85, steps=14))
+
 
 if __name__ == "__main__":
     unittest.main()
