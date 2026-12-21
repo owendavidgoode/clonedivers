@@ -3562,6 +3562,21 @@ static void test_atte_chassis_canaries(void)
     EcpStepDetour(NULL);
     TEST_CHECK(g_set_pose_calls == 1 && !g_chassis_setter_hits && g_rt.has_last_written,
                "a partial overlap with the pre-unlink chassis also blocks camera restoration");
+    InitMockAtte(1, 1);
+    float transient_cam[16];
+    memcpy(transient_cam, g_cam_unit.local_poses, sizeof(transient_cam));
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_rt.has_last_written && g_set_pose_calls == 1, "camera pose applied before transient walker read fault");
+    g_fail_hf_read_addr_a = (uintptr_t)&g_walker_unit.graph + ECP_GRAPH_NODE_COUNT;
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_rt.has_last_written && g_set_pose_calls == 1,
+               "transient walker-graph read fault during ray invalidation retains pending camera restoration");
+    g_fail_hf_read_addr_a = 0;
+    g_diver_unit.graph.link_parent = 0;
+    EcpStepDetour(NULL);
+    TEST_CHECK(!g_rt.has_last_written && g_set_pose_calls == 2 &&
+               !memcmp(transient_cam, g_cam_unit.local_poses, sizeof(transient_cam)),
+               "camera restoration completes once walker graph becomes readable");
     TEST_CHECK(EcpSeparateSpans(0x10000, 64, 0x10040, 4) && !EcpSeparateSpans(0x10000, 64, 0x1003f, 4),
                "half-open spans admit adjacency and reject one byte of overlap");
 }

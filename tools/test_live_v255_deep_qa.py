@@ -1283,7 +1283,7 @@ class Observations(unittest.TestCase):
                                                               aborted=0, launching=0)
                 labels = [*exos, "Sustained Beam Cannon", fighter+" Airstrike", fighter+" Cluster Bomb",
                           squad, "Turbolaser Precision Strike", "Turbolaser Gatling Barrage", "Flak Airburst Strike"]
-                ids = [27, 10, 63, 18, 65, 116, 118, 4, 83]
+                ids = [27, 10, 63, 18, 65, 150, 118, 4, 83]
                 slots, clicks = [], []
                 opened = False
                 image = Image.new("L", (1280, 720), 20)
@@ -1319,9 +1319,14 @@ class Observations(unittest.TestCase):
                     return labels[len(slots)]
 
                 game.act, game.key, game.capture, game.text = act, key, capture, lambda text: text
-                game.ctrl.call.side_effect = lambda _: dict(stratagems=slots.copy(), life=3, state=3, avatar=7)
+                game.ctrl.call.side_effect = lambda _: dict(
+                    stratagems=[s for s in slots if s <= 149], life=3, state=3, avatar=7)
                 game.prep()
-                self.assertEqual(game.report["slots"], ids)
+                self.assertEqual(game.report["slots"], [27, 10, 63, 18, 65, 118, 4, 83])
+                self.assertEqual(qa.doubled_loadout(
+                    "Drop Prep 5+4 peer=1\nmission build before=9 native=14 after=14 live_diff=12 first=5 "
+                    "types=[124,145,33,123,128,27,10,63,18,65,150,118,4,83]\n",
+                    game.report["slots"]), ids)
                 self.assertEqual(clicks, [[63+57*i, 529] for i in range(5)]+[[63+57*i, 586] for i in range(4)])
                 self.assertEqual(len(game.report["iconChanges"]), 9)
 
@@ -1468,6 +1473,8 @@ class Observations(unittest.TestCase):
         report = qa.speech_report(segments, 0, 15, [(3, 8)])
         self.assertEqual(report["histogram"], {"nearby threats": 1})
         self.assertEqual(report["vanilla"][0]["at"], 18)
+        for contraction in ("Helldivers'll", "Cyborgs'll", "Helldivers're", "Ministry of Truth’s"):
+            self.assertTrue(qa.speech_report([dict(start=1, end=2, text=contraction)], 0, 5)["vanilla"], contraction)
 
     def test_cli_offline_dispatch_and_invalid_shortcuts(self):
         root = r"D:\v255-staging\wave3\synthetic"
@@ -1552,7 +1559,7 @@ class CombatTests(unittest.TestCase):
         game.text = Mock(return_value="[E] Enter AT-TE")
         game.report.update(mounts=[], phase=directory.name, txId="offline", mode="clones", d3d12=True,
                            renderer=["dxgi.dll", "d3d12.dll", "d3d12core.dll"], difficulty=12,
-                           briefing="12 - ULTRAKILL", slots=[27, 10, 63, 18, 65, 116, 118, 4, 83],
+                           briefing="12 - ULTRAKILL", slots=[27, 10, 63, 18, 65, 118, 4, 83],
                            exit=dict(shutdown="unassisted-quit", dumps=0, game=0, runner=0))
         clock, tick = [1], 50_200_000
         self.enterContext(patch.object(qa.time, "perf_counter_ns", side_effect=lambda: clock[0]))
@@ -1579,7 +1586,14 @@ class CombatTests(unittest.TestCase):
             clock[0] += 251_000_000
 
         game.input.perform.side_effect = perform
-        logs = {qa.CAMERA: "", qa.HUD: HUD_LOG, qa.CHAOS: warp_journal()}
+        logs = {
+            qa.CAMERA: "",
+            qa.HUD: HUD_LOG,
+            qa.CHAOS: warp_journal(),
+            qa.DOUBLED: ("Drop Prep 5+4 peer=1\n"
+                         "mission build before=9 native=14 after=14 live_diff=12 first=5 "
+                         "types=[124,145,33,123,128,27,10,63,18,65,150,118,4,83]\n"),
+        }
         for handle, resource in enumerate((PATRIOT, EMANCIPATOR), 42):
             base = (handle-41)*10_000_000_000
             camera, hud, delivery, _, trigger = mount_fixture(resource, handle, base, tick)
@@ -1638,6 +1652,23 @@ class CombatTests(unittest.TestCase):
         qa.save(directory/"capture.json", dict(report, iconChanges=[1.0]*9))
         with self.assertRaisesRegex(qa.Blocked, "Drop Prep icons"):
             qa.capture_receipt(directory)
+        # Wrong-faction Bug/Squid ledger births or loading flat frames cannot pass or crash background capture.
+        bug_evidence = qa.carrier_evidence(
+            warp_journal(), closed=True,
+            events=[*qa.bot_ledger(warp_journal()), ("B", 99000, 1, "2", 601, 0x9999999999999999, 0, 1, 0)])
+        self.assertIn(601, bug_evidence["otherSources"])
+        self.assertIn("9999999999999999", bug_evidence["nonBotResources"])
+        with self.assertRaises(qa.Blocked):
+            qa.bind_waves(wave_report(bug_evidence, combat_frame(
+                10_000_000_000, 601, "9999999999999999", ship=60, shipResource="db90077e76faa025",
+                arrivalNs=8_000_000_000, shipPosition=[0, 0, 5]),
+                filmed_passengers(bug_evidence)[1], combat_frame(28_000_000_000, 603, COPY)))
+        flat = Image.new("RGB", (1280, 720), (15, 20, 30))
+        with patch.dict(qa.sys.modules, {"hd2h": SimpleNamespace(capture=SimpleNamespace(
+                shoot=lambda pid, path: (flat.save(path), {"world": True, "detail": 1})[1]))}):
+            self.assertIsNone(game.capture("fleet"))
+            with self.assertRaises(qa.Blocked):
+                game.capture("bridge")
         events = qa.read_events(directory)
         # Even a rehashed event stream cannot promote a pre-existing passenger or shorten the E receipt.
         for kind, why in (("sightings", "changed first sighting"), ("input", "unbound input")):

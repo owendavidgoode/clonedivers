@@ -569,6 +569,26 @@ static int EcpSameRigBuffers(const EcpGraphView* a, const EcpGraphView* b)
            a->dirty == b->dirty && a->bits == b->bits;
 }
 
+static int EcpLiveWalkerSeparate(const EcpGraphView* camera, uintptr_t unit, uint32_t ref,
+                                 int restoring, EcpGraphView* out_live, uintptr_t* out_graph)
+{
+    if (!unit || !ref || ref == UINT32_MAX || !g_lookupUnit || !g_exeBase) return restoring ? 1 : 0;
+    if (g_lookupUnit(ref) != unit) return restoring ? 1 : 0;
+    EcpUnitHeader header;
+    if (!EcpRead(unit, &header, sizeof(header))) return -1;
+    if (header.vtable != g_exeBase + ECP_EXE_UNIT_VTABLE || header.ref != ref ||
+        g_lookupUnit(ref) != unit) return restoring ? 1 : 0;
+    uintptr_t fn = 0;
+    if (!EcpRead(header.vtable + ECP_UNIT_VTABLE_GRAPH, &fn, sizeof(fn))) return -1;
+    if (fn < 0x10000u) return restoring ? 1 : 0;
+    uintptr_t graph = ((EcpUnitGraphFn)fn)(unit);
+    if (graph < 0x10000u) return restoring ? 1 : 0;
+    if (!EcpReadGraphView(graph, out_live)) return -1;
+    if (!EcpSeparateChassis(camera, out_live)) return 0;
+    if (out_graph) *out_graph = graph;
+    return 1;
+}
+
 /* Early bypasses can precede mount resolution. Protect the original spans
  * even after unlink, and the current buffers of every still-owned rig. */
 static int EcpCameraBuffersSeparate(const EcpGraphView* camera, int restoring)
@@ -576,24 +596,25 @@ static int EcpCameraBuffersSeparate(const EcpGraphView* camera, int restoring)
     EcpGraphView live;
     if (g_rt.has_last_written && g_rt.last_walker_unit) {
         if (!EcpSeparateChassis(camera, &g_rt.last_chassis)) return 0;
-        if ((g_rt.last_walker_unit != g_rt.walker_unit || g_rt.last_walker_ref != g_rt.walker_ref) &&
-            g_lookupUnit(g_rt.last_walker_ref) == g_rt.last_walker_unit &&
-            (!EcpReadGraphView(EcpOwnedGraph(g_rt.last_walker_unit, g_rt.last_walker_ref), &live) ||
-             !EcpSeparateChassis(camera, &live))) return 0;
+        if (g_rt.last_walker_unit != g_rt.walker_unit || g_rt.last_walker_ref != g_rt.walker_ref) {
+            int last_sep = EcpLiveWalkerSeparate(camera, g_rt.last_walker_unit, g_rt.last_walker_ref, 1, &live, NULL);
+            if (last_sep <= 0) return last_sep;
+        }
     }
     if (g_rt.mounted_rig.nodes && !EcpSeparateChassis(camera, &g_rt.mounted_rig)) return 0;
     if (!g_rt.walker_unit) return 1;
-    if (restoring && g_lookupUnit(g_rt.walker_ref) != g_rt.walker_unit) return 1;
-    uintptr_t graph = EcpOwnedGraph(g_rt.walker_unit, g_rt.walker_ref);
-    return EcpReadGraphView(graph, &live) && EcpSeparateChassis(camera, &live) &&
-           (restoring || (graph == g_rt.mounted_graph && EcpSameRigBuffers(&live, &g_rt.mounted_rig)));
+    uintptr_t graph = 0;
+    int sep = EcpLiveWalkerSeparate(camera, g_rt.walker_unit, g_rt.walker_ref, restoring, &live, &graph);
+    if (sep <= 0) return sep;
+    return (restoring || (graph == g_rt.mounted_graph && EcpSameRigBuffers(&live, &g_rt.mounted_rig))) ? 1 : 0;
 }
 
 static int EcpWriteCamera(const EcpCameraOwner* owner, const EcpGraphView* camera,
                           const float pose[16], int restoring)
 {
-    if (!g_setLocalPose || !g_updateUnit || !EcpPoseWritable(camera, owner->poses, 0) ||
-        !EcpCameraBuffersSeparate(camera, restoring)) return 0;
+    if (!g_setLocalPose || !g_updateUnit || !EcpPoseWritable(camera, owner->poses, 0)) return 0;
+    int sep = EcpCameraBuffersSeparate(camera, restoring);
+    if (sep <= 0) return sep;
     g_setLocalPose(owner->ref, 0, pose);
     g_updateUnit(owner->world, owner->unit);
     return 1;
@@ -768,8 +789,9 @@ static void EcpRestoreBasePose(int invalidated_ray)
     if (EcpWeaponPoseMatches(cur_pose, g_rt.last_written_pose)) {
         EcpGraphView view;
         if (!EcpReadGraphView(graph, &view)) return;
-        if (!EcpWriteCamera(&owner, &view, g_rt.last_base_pose, 1)) {
-            if (invalidated_ray) g_rt.has_last_written = 0;
+        int written = EcpWriteCamera(&owner, &view, g_rt.last_base_pose, 1);
+        if (written <= 0) {
+            if (invalidated_ray && written == 0) g_rt.has_last_written = 0;
             return;
         }
     }
@@ -2759,7 +2781,7 @@ static void EcpApplyFrame(void)
 
     EcpGraphView camera;
     if (!EcpReadGraphView(owner.graph, &camera) ||
-        !EcpWriteCamera(&owner, &camera, out_pose, 0)) goto invalidated;
+        EcpWriteCamera(&owner, &camera, out_pose, 0) <= 0) goto invalidated;
 
     memcpy(g_rt.last_base_pose, game_pose, sizeof(g_rt.last_base_pose));
     memcpy(g_rt.last_written_pose, out_pose, sizeof(g_rt.last_written_pose));

@@ -393,6 +393,16 @@ public sealed partial class HellForgeClient
         try
         {
             var imported = before;
+            if (missing.Any(a => a.Id != HellForgePreset.BingusSharedLoader) &&
+                missing.All(a => a.Id != HellForgePreset.BingusSharedLoader) &&
+                imported.Mods.SingleOrDefault(m => m.Id == HellForgePreset.BingusSharedLoader) is { Enabled: false } priorLoader)
+            {
+                changes.SwitchedByTx.Add(priorLoader.Id, false);
+                WriteGameplayIntent(intent);
+                await RequireGameplayIdleAsync(ct);
+                await commands.RunAsync(["mod-switch", "--id", priorLoader.Id, "--on", "yes"], ct);
+                imported = await ModsAsync(ct);
+            }
             for (int i = 0; i < missing.Count; i++)
             {
                 var artifact = missing[i];
@@ -400,6 +410,19 @@ public sealed partial class HellForgeClient
                 progress?.Report($"Installing {artifact.Name} ({i + 1}/{missing.Count})…");
                 richProgress?.Report(new("Installing gameplay mods", artifact.Name, i + 1, missing.Count, CanCancel: false));
                 imported = await InstallGameplayArtifactAsync(artifact, staged, imported, copies.SingleOrDefault(b => b.Id == artifact.Id), intent, ct);
+                if (artifact.Id == HellForgePreset.BingusSharedLoader && missing.Count > 1 &&
+                    imported.Mods.SingleOrDefault(m => m.Id == artifact.Id) is { Enabled: false } importedLoader)
+                {
+                    var enabledStamp = GameplayModStamp(importedLoader with { Enabled = true });
+                    changes.PendingInstalled = new(artifact.Id, enabledStamp);
+                    WriteGameplayIntent(intent);
+                    await RequireGameplayIdleAsync(ct);
+                    await commands.RunAsync(["mod-switch", "--id", artifact.Id, "--on", "yes"], ct);
+                    changes.InstalledByTx[artifact.Id] = enabledStamp;
+                    changes.PendingInstalled = null;
+                    WriteGameplayIntent(intent);
+                    imported = await ModsAsync(ct);
+                }
             }
             var toVerify = HellForgeGameplayCatalog.Pinned.Artifacts.Where(a => !a.Optional || missing.Contains(a) ||
                 imported.Mods.Any(m => m.Id == a.Id && m.Enabled && m.Version == a.Version)).ToList();
@@ -807,8 +830,11 @@ public sealed partial class HellForgeClient
         var current = ParseMods(listing);
         if (current.Problems.Length != 0) throw new InvalidDataException("Resolve the mod catalog errors before recovering gameplay.");
         // Earlier journals saved the requested sequence before HellForge regrouped it.
+        // A restarted recovery may already have removed newly imported rows on an earlier attempt.
         var effectiveOrder = changes.ReorderedByTx == null ? null : EffectiveGameplayOrder(listing, changes.ReorderedByTx);
-        bool restoreOrder = effectiveOrder != null && current.Mods.Select(m => m.Id).SequenceEqual(effectiveOrder);
+        var presentIds = current.Mods.Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
+        bool restoreOrder = effectiveOrder != null &&
+            current.Mods.Select(m => m.Id).SequenceEqual(effectiveOrder.Where(id => presentIds.Contains(id) || originals.ContainsKey(id)));
         foreach (var (id, stamp) in installed.OrderBy(pair => pair.Key == HellForgePreset.BingusSharedLoader))
         {
             var artifact = artifacts.Single(a => a.Id == id);
@@ -846,7 +872,7 @@ public sealed partial class HellForgeClient
         var touched = snapshot.Mods.Mods.Where(m => RestoreSwitch(m.Id) || changes.OptionsByTx.ContainsKey(m.Id)).ToList();
         IEnumerable<HellForgeOption> RestoreOptions(HellForgeMod old) => (old.Options ?? []).Where(o =>
             Replaced(old.Id) || changes.OptionsByTx.TryGetValue(old.Id, out var prior) && prior.ContainsKey(o.Name));
-        foreach (var old in touched)
+        foreach (var old in touched.OrderBy(m => m.Id == HellForgePreset.BingusSharedLoader))
         {
             var found = (await ModsAsync(ct)).Mods.SingleOrDefault(m => m.Id == old.Id);
             if (found == null || found.Version != old.Version || !installed.ContainsKey(old.Id) &&
@@ -881,7 +907,7 @@ public sealed partial class HellForgeClient
         if (restoreOrder && !verified.Mods.Select(m => m.Id).SequenceEqual(previousOrder) || verified.Problems.Length != 0 ||
             verified.Mods.Any(m => installed.ContainsKey(m.Id) && !originals.ContainsKey(m.Id)))
             throw new InvalidDataException("The previous gameplay mod order could not be confirmed restored.");
-        foreach (var old in touched)
+        foreach (var old in touched.OrderBy(m => m.Id == HellForgePreset.BingusSharedLoader))
         {
             var actual = verified.Mods.Single(m => m.Id == old.Id);
             if (RestoreSwitch(old.Id) && actual.Enabled != old.Enabled ||

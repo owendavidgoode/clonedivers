@@ -62,6 +62,7 @@ WRITER = "clonedivers.empire-atst-writer"
 CLEAN = "clonedivers.clean-exit"
 SEAF = "local.heavy-seaf-presence"
 CHAOS = "clonedivers.chaos-invasions"
+DOUBLED = "clonedivers.doubled-stratagems"
 BOT_SHIPS = {"db90077e76faa025", "d84ffc32a6e640a8"}
 WARP_SHIP = "74e2285c01da4f71"
 CARRIER_SHIPS = BOT_SHIPS | {WARP_SHIP}
@@ -169,7 +170,7 @@ def rows(text, marker):
 
 
 def words(text):
-    text = re.sub(r"(?<=\w)['’]s\b", "", text.lower())
+    text = re.sub(r"(?<=\w)['’](?:s|ll|re|ve|d|m)\b", "", text.lower())
     return " ".join(re.findall(r"[a-z0-9]+", text.replace("’", "").replace("'", "")))
 
 
@@ -583,11 +584,13 @@ def carrier_evidence(text, *, closed, events=None):
         events = list(bot_ledger(text))
     flights = transports(events, dispatches, closed=closed)
     passengers = transport_passengers(events, flights)
+    passenger_ids = {p["entity"] for p in passengers}
     copies = berserker_resources(text)
     associations = [p for p in passengers if p["resource"] in copies]
     return {"dispatches": len(dispatches), "flights": list(flights.values()),
             "carriers": list(dict.fromkeys(p["ship"] for p in passengers)), "passengers": passengers,
-            "otherSources": sorted({r[4] for r in events if r[0] in "QNAX"}),
+            "otherSources": sorted({r[4] for r in events if r[0] in "QNAXBPOE" and r[4] not in passenger_ids}),
+            "nonBotResources": sorted({f"{r[5]:016x}" for r in events if r[3] != "0" and r[5] > 0}),
             "berserkerResources": copies, "berserkers": sorted(p["entity"] for p in associations),
             "associations": associations}
 
@@ -661,7 +664,7 @@ def dropships(text, level, berserker=BERSERKER, *, active_seconds=None):
 # "Bot"). Include the tokenized spellings of punctuated catalogue entries.
 CATALOGUE = importlib.import_module("audit-localization-catalogue")
 SPOKEN = (
-    r"\b(?:factory\s*striders?|bile\s*titans?|ministr(?:y|ies) of "
+    r"\b(?:factory\s*striders?|bile\s*titans?|cyborgs?|ministr(?:y|ies) of "
     r"(?:truth|defen[cs]e|science|prosperity|humanity|expansion|unity)|"
     r"super\s*(?:destroyers?|earths?|hell\s*dive)|hell\s*(?:divers?|pods?|bombs?)|s\s*e\s*a\s*fs?|"
     r"bot\s*outposts?|bug\s*breach(?:es)?|(?:eagle|pelican)\s*(?:1|one)s?|"
@@ -1275,7 +1278,9 @@ def embedded_catalogs(assembly: bytes) -> dict[str, str]:
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 trap { [Console]::Error.WriteLine($_.Exception.ToString()); exit 1 }
-$sdk = Split-Path -Parent (Get-Command dotnet.exe).Source
+$dotnetCmd = Get-Command dotnet.exe -ErrorAction SilentlyContinue
+$dotnetPath = if ($dotnetCmd) { $dotnetCmd.Source } else { 'C:\Users\goode\Clonedivers-QA\toolchains\dotnet8-sdk-8.0.428\sdk\dotnet.exe' }
+$sdk = Split-Path -Parent $dotnetPath
 $tools = Join-Path $sdk 'sdk\8.0.428\Sdks\Microsoft.NET.Sdk\tools\net472'
 foreach ($name in 'System.Collections.Immutable','System.Reflection.Metadata') {
     [void][Reflection.Assembly]::LoadFrom((Join-Path $tools "$name.dll"))
@@ -1523,12 +1528,13 @@ $ErrorActionPreference='Stop'
 $job = ConvertFrom-Json -InputObject ([Console]::ReadLine())
 $startup = ([wmiclass]'Win32_ProcessStartup').CreateInstance()
 if ($job.hidden) { $startup.ShowWindow = 0 }
+$vars = @([Environment]::GetEnvironmentVariables().GetEnumerator() |
+    Where-Object { $_.Key -notlike 'CLONEDIVERS_*' } |
+    ForEach-Object { "$($_.Key)=$($_.Value)" })
 if ($job.prefs) {
-    $vars = @([Environment]::GetEnvironmentVariables().GetEnumerator() |
-        Where-Object { $_.Key -notlike 'CLONEDIVERS_*' } |
-        ForEach-Object { "$($_.Key)=$($_.Value)" })
-    $startup.EnvironmentVariables = $vars + @("CLONEDIVERS_FORGE_PREFS=$($job.prefs)", "CLONEDIVERS_FORGE_SKIP_UPDATE_CHECK=1")
+    $vars = $vars + @("CLONEDIVERS_FORGE_PREFS=$($job.prefs)", "CLONEDIVERS_FORGE_SKIP_UPDATE_CHECK=1")
 }
+$startup.EnvironmentVariables = $vars
 $res = ([wmiclass]'Win32_Process').Create($job.command, $job.cwd, $startup)
 if ($res.ReturnValue -ne 0) { throw "Win32_Process.Create returned $($res.ReturnValue)" }
 [Console]::WriteLine($res.ProcessId)
@@ -2252,7 +2258,8 @@ def unloading(frame, evidence):
         if assigned:
             if any(p["ship"] == ship and p["resource"] == row["resource"] for p in assigned):
                 result.append(row)
-        elif row["firstSeenNs"] > arrival and row["entity"] not in evidence["otherSources"]:
+        elif (row["firstSeenNs"] > arrival and row["entity"] not in evidence["otherSources"]
+              and row["resource"] not in evidence.get("nonBotResources", ())):
             result.append(row)
     return result
 
@@ -2297,10 +2304,37 @@ def briefing_slots(values):
     return values
 
 
-def replay_slots(directory, report, actions):
-    """Check the packed IDs and the original two rows, including a four-ID profile echo."""
-    require(briefing_slots(report["slots"]) == actions["slots"] and len(report["slots"]) in (4, len(DROP_SLOTS)),
+def doubled_loadout(text, slots):
+    require("Drop Prep 5+4" in text, "missing Doubled Stratagems 5+4 Drop Prep bind")
+    matches = list(re.finditer(
+        r"mission build before=(\d+)\b.*?live_diff=(\d+)\s+first=(\d+)\s+types=\[([0-9,]+)\]", text))
+    require(matches, "missing Doubled Stratagems mission build")
+    last = matches[-1]
+    before, diff, first = int(last[1]), int(last[2]), int(last[3])
+    require(before == len(DROP_SLOTS) and diff in (11, 12), "missing 9-pick D12 Doubled Stratagems mission build")
+    types = [int(x) for x in last[4].split(",")]
+    require(0 <= first and first + before <= len(types), "invalid Doubled Stratagems pick slice")
+    picked = types[first:first + before]
+    require(len(set(picked)) == len(DROP_SLOTS) and picked[:3] == [27, 10, 63],
+            "duplicate or wrong first three Doubled Stratagems picks")
+    stock = [t for t in picked if t <= 149]
+    custom = [t for t in picked if t >= 150]
+    if len(slots) == len(DROP_SLOTS) - 1:
+        require(len(custom) == 1 and stock == slots, "8-ID inspect readback disagrees with 9-pick mission build")
+    elif len(slots) == len(DROP_SLOTS):
+        require(picked == slots, "9-ID inspect readback disagrees with 9-pick mission build")
+    else:
+        require(len(slots) == 4 and picked[:4] == slots, "4-ID inspect readback disagrees with 9-pick mission build")
+    return picked
+
+
+def replay_slots(directory, report, actions, doubled_text=None):
+    """Check the packed IDs and the original two rows, including a four-ID or 149-capped echo."""
+    require(briefing_slots(report["slots"]) == actions["slots"]
+            and len(report["slots"]) in (4, len(DROP_SLOTS) - 1, len(DROP_SLOTS)),
             "changed or incomplete Drop Prep IDs")
+    if doubled_text is not None:
+        doubled_loadout(doubled_text, report["slots"])
     paths = []
     for label in ("drop_empty", "drop_prep"):
         frames = report["frames"].get(label, [])
@@ -2392,8 +2426,14 @@ class Game:
                 self.event("loading", png=path.name)
                 return None
             raise Blocked("blank or HUD-only game client")
-        with Image.open(path) as image:
-            world_image(image)
+        try:
+            with Image.open(path) as image:
+                world_image(image)
+        except Blocked:
+            if labels[0] in ("fleet", "orbit", "hellpod"):
+                self.event("loading", png=path.name)
+                return None
+            raise
         row = {"png": path.name, "sha256": sha(path), "ns": (start+end)//2, "startNs": start, "endNs": end,
                "world": True}
         if self.tracking:
@@ -2628,7 +2668,8 @@ class Game:
         observed = self.ctrl.call("inspect")
         require(observed.get("state") == 3 and observed.get("life") == 3 and observed.get("avatar"), "not on ship")
         self.report["slots"] = briefing_slots(observed["stratagems"])
-        require(len(self.report["slots"]) in (4, len(choices)), "incomplete packed Drop Prep loadout")
+        require(len(self.report["slots"]) in (4, len(choices) - 1, len(choices)),
+                "incomplete packed Drop Prep loadout")
 
     def board_state(self, *_):
         self.check()
@@ -3249,6 +3290,8 @@ def native_observations(logs, report):
             "wrong camera or HUD installation")
     require("green bolt unavailable" not in logs[SEAF] and "projectile registration refused" not in logs[SEAF],
             "CAS green projectile unavailable")
+    if "slots" in report or DOUBLED in logs:
+        doubled_loadout(logs[DOUBLED], report["slots"])
     shuttle = report["shuttle"]
     if report["mode"] == "clones":
         require(not logs.get(WRITER), "AT-ST writer running in Clones")
@@ -3294,7 +3337,7 @@ def confirm_exit(directory, report, versions, activation, process_code, berserke
     validate_result(result, run.name, report["pid"], report["mode"], versions, activation)
     logs, folder = {}, directory / "logs"
     folder.mkdir()
-    names = [CLEAN, CAMERA, HUD, CHAOS, SEAF, "local.faster-corpse-cleanup"]
+    names = [CLEAN, CAMERA, HUD, CHAOS, SEAF, DOUBLED, "local.faster-corpse-cleanup"]
     if report["mode"] == "empire" or (run / f"mod-{WRITER}.log").exists():
         names.append(WRITER)
     for mid in names:
@@ -3589,11 +3632,11 @@ def capture_receipt(directory):
         actions = read(directory / "actions.json")
         for key, frames in report["frames"].items():
             require(all(r in actions["frames"][key] for r in frames), "unrecorded frame in capture")
-        replay_slots(directory, report, actions)
         def saved_log(mid):
             name = f"mod-{mid}.log"
             require(name in report["logHashes"], f"unbound {mid} log")
             return decode_log((directory / "logs" / name).read_bytes())
+        replay_slots(directory, report, actions, saved_log(DOUBLED))
         require(all(report[key] == actions[key] for key in ("combatStartNs", "finishedNs", "combat",
                                                              "activeSeconds", "transportIds")),
                 "changed combat window or carrier IDs")
