@@ -3054,34 +3054,44 @@ class Game:
                 self.open_ship_terminal(("star destroyer", "venator", "destroyer", "stratagems", "ship module"))
             if getattr(self, "input", None):
                 self.input.point(640, 360)
-            # Switch from Tab 1 (DESTROYER) to Tab 2 (STRATAGEMS) via click or [E] tab key.
+            # Switch from Tab 1 (STAR DESTROYER / VENATOR) to Tab 2 (STRATAGEMS).
             try:
                 self.click_text("stratagems")
             except Blocked:
                 self.key("E", .55)
             if getattr(self, "input", None):
                 self.input.point(640, 360)
-            txt = self.text(self.capture("permit_list"))
-            if not (includes(txt, "patriotic") or includes(txt, "orbital") or includes(txt, "hangar")
-                    or includes(txt, "robotics") or includes(txt, "bridge")):
-                self.key("E", .55)
+            for _ in range(4):
+                txt = self.text(self.capture("permit_list"))
+                if includes(txt, "stratagem permit") or includes(txt, "stratagem traits") or includes(txt, "call in time"):
+                    break
+                if includes(txt, "ship progression") or includes(txt, "change ship name"):
+                    self.key("E", .55)
+                else:
+                    self.key("Q", .55)
+            # Jump down departments with [C] straight to ROBOTICS WORKSHOP before row-stepping.
+            for _ in range(6):
+                hdr = self.text(self.capture("permit_list"), (.05, .14, .45, .32))
+                if includes(hdr, "robotics"):
+                    break
+                self.key("C", .38)
         for item in ("scout", "assault"):
             label = f"AT-ST {item.title()} Walker"
             if not self.action_route(item+"_permit"):
                 if getattr(self, "input", None):
                     self.input.point(640, 360)
-                nav_keys = (["DOWN"] * 6 + ["UP"] * 12 + ["DOWN"] * 65
-                            if item == "assault" else ["DOWN"] * 62 + ["UP"] * 25)
+                nav_keys = (["DOWN"] * 6 + ["UP"] * 12 + ["DOWN"] * 30
+                            if item == "assault" else ["DOWN"] * 16 + ["UP"] * 16 + ["DOWN"] * 50)
                 for nav_k in nav_keys:
                     shot = self.capture("permit_list")
-                    card_txt = self.text(shot, (.45, .12, .98, .88))
+                    card_txt = self.text(shot, (.45, .40, .98, .78))
                     if includes(card_txt, label):
                         time.sleep(.3)
                         break
-                    self.key(nav_k, .22)
+                    self.key(nav_k, .26)
                 else:
                     try:
-                        self.click_text(words(label))
+                        self.click_text(words(label), f"{item} walker")
                         if getattr(self, "input", None):
                             self.input.point(640, 360)
                         time.sleep(.35)
@@ -3094,14 +3104,16 @@ class Game:
     def picker(self, index, label, pattern):
         self.act(click=list(DROP_SLOTS[index]))
         time.sleep(.65)
+        if getattr(self, "input", None):
+            self.input.point(640, 220)
         if not self.action_route("pick_"+label):
             if label in (*PICK_IDS, "seaf"):
                 self.key("Z", .4)
-            for i in range(132):
+            for i in range(160):
                 shot = self.capture("picker")
                 if re.search(pattern, words(self.text(shot))):
                     break
-                self.key("DOWN" if i % 6 == 5 else "RIGHT" if i//6 % 2 == 0 else "LEFT")
+                self.key("DOWN" if i % 4 == 3 else "RIGHT", .36)
             else:
                 raise Blocked(f"missing Drop Prep selection {label}")
         selected = self.capture("pick_"+label)
