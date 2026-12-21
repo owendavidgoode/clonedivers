@@ -272,6 +272,17 @@ def sky_light(image, mode, boxes):
     return result
 
 
+def stratagems_jammed_image(image) -> bool:
+    """Detect the bright-red STRATAGEMS header shown inside Stratagem Jammer radii and Ion Storms."""
+    w, h = image.size
+    box = (round(18 * w / 1280), round(22 * h / 720), round(122 * w / 1280), round(54 * h / 720))
+    arr = np.asarray(image.convert("RGB").crop(box), dtype=np.float32)
+    r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
+    red_px = int(((r > 125) & (r > 1.75 * g) & (r > 1.75 * b)).sum())
+    white_px = int(((r > 155) & (g > 155) & (b > 155)).sum())
+    return red_px >= 60 and red_px > white_px * 2
+
+
 def emerald(image, box):
     r, g, b = roi(image, box).transpose(2, 0, 1)
     mask = (g > 105) & (g > r*1.5) & (g > b*1.18)
@@ -3625,9 +3636,68 @@ class Game:
         return mark
 
 
+    def stratagems_jammed(self):
+        if not getattr(self, "ui", None):
+            return False
+        from hd2h import capture
+        probe = self.dir / "jammer-probe.png"
+        try:
+            snap = capture.shoot(self.pid, probe)
+            if snap.get("world") is True and probe.is_file():
+                with Image.open(probe) as im:
+                    return stratagems_jammed_image(im)
+            return False
+        finally:
+            probe.unlink(missing_ok=True)
+
+    def ensure_unjammed(self):
+        """Exit any 150m Automaton Stratagem Jammer radius or wait out an Ion Storm before dialing."""
+        if not self.stratagems_jammed():
+            return
+        from mission_driver import face_waypoint
+        t0 = time.monotonic()
+        st = self.wait_alive()
+        px0, py0 = st["position"][:2] if st else (0.0, 0.0)
+        foes = live_targets(st) if st else []
+        if foes:
+            fx = sum(t["position"][0] for t in foes[:4]) / min(4, len(foes))
+            fy = sum(t["position"][1] for t in foes[:4]) / min(4, len(foes))
+            heading = math.atan2(py0 - fy, px0 - fx)
+        else:
+            heading = math.atan2(-py0, -px0) if math.hypot(px0, py0) > 10.0 else 0.0
+        self.event("jammer_detected", position=[px0, py0], heading=round(math.degrees(heading), 1))
+        leg_steps = 0
+        last_xy = (px0, py0)
+        while time.monotonic() - t0 < 95.0:
+            st = self.wait_alive()
+            if not self.stratagems_jammed():
+                self.event("jammer_cleared", seconds=round(time.monotonic() - t0, 2),
+                           position=st.get("position") if st else None)
+                return
+            if st and st["health"]["current"] < .75 * st["health"]["maximum"]:
+                self.key("V", .2)
+            cx, cy = st["position"][:2] if st else last_xy
+            if leg_steps > 0 and math.hypot(cx - last_xy[0], cy - last_xy[1]) < 0.8:
+                self.act(keys=("W", "SPACE"), seconds=.55)
+                heading += 1.95
+            elif leg_steps >= 9:
+                # If still jammed after ~110m, pivot +125 deg to exit chordwise rather than toward the tower.
+                heading += 2.18
+                leg_steps = 0
+            last_xy = (cx, cy)
+            tx = cx + 35.0 * math.cos(heading)
+            ty = cy + 35.0 * math.sin(heading)
+            if face_waypoint(self.ctrl, self.input, tx, ty):
+                self.act(keys=("W", "SHIFT"), seconds=2.1)
+            else:
+                self.act(keys=("W", "SHIFT"), seconds=1.6)
+            leg_steps += 1
+        require(not self.stratagems_jammed(), "unable to clear Stratagem Jammer / Ion Storm within 95s")
+
     def throw(self, label):
         self.check()
         self.wait_alive()
+        self.ensure_unjammed()
         before = {r["entity"] for r in self.nearby()}
         code = self.route.get("dials", {}).get(label, DIALS[label])
         require(re.fullmatch("[WASD]{3,12}", code), "invalid directional code")

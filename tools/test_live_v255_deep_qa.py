@@ -2221,6 +2221,16 @@ class SessionSafety(unittest.TestCase):
         )
         self.assertIn("43e16349762ae8e8", qa.aat_resources(aat_log))
         self.assertIn("d37e8d120d2836e3", qa.aat_resources(aat_log))
+        unjammed = Image.new("RGB", (1280, 720), (20, 20, 20))
+        for xx in range(30, 100):
+            for yy in range(30, 40):
+                unjammed.putpixel((xx, yy), (210, 210, 210))
+        self.assertFalse(qa.stratagems_jammed_image(unjammed))
+        jammed = Image.new("RGB", (1280, 720), (20, 20, 20))
+        for xx in range(30, 100):
+            for yy in range(30, 40):
+                jammed.putpixel((xx, yy), (200, 35, 35))
+        self.assertTrue(qa.stratagems_jammed_image(jammed))
 
 
 if __name__ == "__main__":
