@@ -3544,11 +3544,15 @@ class Game:
                     anchor_xy = cur_xy
                     anchor_step = step
                     if moved < 0.30:
+                        if row["position"][2] > state["position"][2] + 0.60 and sidesteps == 0:
+                            sidesteps += 1
+                            self.act(keys=("W", "SPACE"), seconds=.65)
+                            continue
                         # Colliding directly against the target's physical hull/pod cylinder counts as arrival.
-                        if dist <= max(radius + 0.95, 2.85):
+                        if dist <= max(radius + 0.95, 2.85) and abs(row["position"][2] - state["position"][2]) <= 1.35:
                             return True
                         sidesteps += 1
-                        if sidesteps > 2:
+                        if sidesteps > 3:
                             return False
                         lat = "A" if sidesteps % 2 else "D"
                         self.act(keys=(lat, "W", "SHIFT"), seconds=.6)
@@ -3638,11 +3642,11 @@ class Game:
     def deliver(self, kind, *, capture_lambda=True):
         expected = "EXO-45" if kind == "scout" else "EXO-49"
         self.wait_alive()
-        self.act(dy=195 if getattr(self, "ui", None) else 110)
+        self.act(dy=290 if getattr(self, "ui", None) else 110)
         prior = self.throw(kind)
         if getattr(self, "ui", None):
-            self.act(keys=("S",), seconds=1.2)
-            self.act(dy=-620)
+            self.act(keys=("S",), seconds=1.6)
+            self.act(dy=-710)
         else:
             self.act(dy=-500)
         end = time.monotonic()+55
@@ -3891,10 +3895,15 @@ class Game:
                         if not cur_st or math.hypot(cur_st["position"][0] - wx, cur_st["position"][1] - wy) < 0.75:
                             break
                         if face_waypoint(self.ctrl, self.input, wx, wy):
-                            self.act(keys=("W",), seconds=.34)
+                            climb = cur_st and found["position"][2] > cur_st["position"][2] + 0.65
+                            self.act(keys=("W", "SPACE") if climb else ("W",), seconds=.48 if climb else .34)
                 found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
                 face_waypoint(self.ctrl, self.input, found["position"][0], found["position"][1])
-                self.act(keys=("W",), seconds=.26)
+                st_step = self.view()
+                if st_step and found["position"][2] > st_step["position"][2] + 0.65:
+                    self.act(keys=("W", "SPACE"), seconds=.55)
+                else:
+                    self.act(keys=("W",), seconds=.26)
                 found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
                 face_waypoint(self.ctrl, self.input, found["position"][0], found["position"][1])
                 frame = self.capture("before_board")
@@ -3942,10 +3951,15 @@ class Game:
                         if not cur_st or math.hypot(cur_st["position"][0] - rx, cur_st["position"][1] - ry) < 0.75:
                             break
                         if face_waypoint(self.ctrl, self.input, rx, ry):
-                            self.act(keys=("W",), seconds=.34)
+                            climb_c = cur_st and found["position"][2] > cur_st["position"][2] + 0.65
+                            self.act(keys=("W", "SPACE") if climb_c else ("W",), seconds=.48 if climb_c else .34)
                     found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
                     face_waypoint(self.ctrl, self.input, found["position"][0], found["position"][1])
-                    self.act(keys=("W",), seconds=.26)
+                    st_cret = self.view()
+                    if st_cret and found["position"][2] > st_cret["position"][2] + 0.65:
+                        self.act(keys=("W", "SPACE"), seconds=.55)
+                    else:
+                        self.act(keys=("W",), seconds=.26)
                     retry_frame = self.capture("before_board")
                     cand_prompt = (self.text(retry_frame) + " " + self.white_hud_text(retry_frame)).strip()
                     try:
@@ -3985,7 +3999,11 @@ class Game:
                             self.act(keys=("W",), seconds=.34)
                     found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
                     face_waypoint(self.ctrl, self.input, found["position"][0], found["position"][1])
-                    self.act(keys=("W",), seconds=.28)
+                    st_ret = self.view()
+                    if st_ret and found["position"][2] > st_ret["position"][2] + 0.65:
+                        self.act(keys=("W", "SPACE"), seconds=.55)
+                    else:
+                        self.act(keys=("W",), seconds=.28)
                     self.act(keys=("E",), seconds=.26)
                     time.sleep(1.5)
                     if marker in fresh_text(start, self.log(CAMERA)):
