@@ -4057,54 +4057,73 @@ class Game:
         frame = None
         prompt = ""
         matched_hatch = False
-        # Search initial bearing + perimeter angles at 2.45m and 2.1m radii using avatar-centered face_waypoint
-        # (immune to the 2.6m third-person camera offset behind the player).
-        for radius in (2.45, 2.1):
-            for step_idx in range(9):
-                if not self.view():
-                    self.wait_alive()
-                    found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
-                    self.approach(found, 2.7)
-                if step_idx > 0 or radius != 2.45:
-                    found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
-                    ang = base_ang + (step_idx * math.pi / 4.0)
-                    wx = found["position"][0] + radius * math.cos(ang)
-                    wy = found["position"][1] + radius * math.sin(ang)
-                    for _ in range(5):
-                        cur_st = self.view()
-                        if not cur_st or math.hypot(cur_st["position"][0] - wx, cur_st["position"][1] - wy) < 0.75:
-                            break
-                        if face_waypoint(self.ctrl, self.input, wx, wy):
-                            climb = cur_st and found["position"][2] > cur_st["position"][2] + 0.65
-                            self.act(keys=("W", "SPACE") if climb else ("W",), seconds=.48 if climb else .34)
+        dir_sign = 1.0
+        # Walk tangentially around the walker from the avatar's live bearing (reversing direction if a wall/rock
+        # blocks one side), then step 0.55s deep into <1.4m hatch range so the white diamond expands to [E].
+        for step_idx in range(12):
+            if not self.view():
+                self.wait_alive()
                 found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
-                face_waypoint(self.ctrl, self.input, found["position"][0], found["position"][1])
-                st_step = self.view()
-                if st_step and found["position"][2] > st_step["position"][2] + 0.65:
-                    self.act(keys=("W", "SPACE"), seconds=.55)
-                else:
-                    self.act(keys=("W",), seconds=.26)
+                self.approach(found, 2.6)
+            st_cur = self.view()
+            if st_cur:
+                for foe in [t for t in live_targets(st_cur) if t["distance"] < 7.0][:1]:
+                    if self.aim([foe["position"][0], foe["position"][1], foe["position"][2] + .85]):
+                        self.act(mouse="left", seconds=.65)
+            if step_idx > 0:
                 found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
-                face_waypoint(self.ctrl, self.input, found["position"][0], found["position"][1])
-                frame = self.capture("before_board")
-                prompt = self.text(frame)
-                try:
-                    any_walker_hatch_prompt(prompt, self.mode)
-                    matched_hatch = True
-                    break
-                except Blocked:
-                    hud_extra = self.white_hud_text(frame)
-                    if hud_extra:
-                        combined = f"{prompt} {hud_extra}".strip()
-                        try:
-                            any_walker_hatch_prompt(combined, self.mode)
-                            prompt = combined
-                            matched_hatch = True
-                            break
-                        except Blocked:
-                            pass
-            if matched_hatch:
+                st_b = self.view()
+                fx, fy = found["position"][:2]
+                px_b, py_b = st_b["position"][:2] if st_b else (fx - 2.2, fy)
+                cur_ang = math.atan2(py_b - fy, px_b - fx)
+                if math.hypot(px_b - fx, py_b - fy) < 1.75:
+                    self.act(keys=("S",), seconds=.35)
+                    st_b = self.view() or st_b
+                    if st_b:
+                        px_b, py_b = st_b["position"][:2]
+                        cur_ang = math.atan2(py_b - fy, px_b - fx)
+                tang_ang = cur_ang + dir_sign * 0.85
+                wx = fx + 2.75 * math.cos(tang_ang)
+                wy = fy + 2.75 * math.sin(tang_ang)
+                for _ in range(4):
+                    cur_st = self.view()
+                    if not cur_st or math.hypot(cur_st["position"][0] - wx, cur_st["position"][1] - wy) < 0.75:
+                        break
+                    if face_waypoint(self.ctrl, self.input, wx, wy):
+                        climb = found["position"][2] > cur_st["position"][2] + 0.65
+                        self.act(keys=("W", "SPACE") if climb else ("W", "SHIFT"), seconds=.45 if climb else .34)
+                st_a = self.view()
+                if st_a:
+                    new_ang = math.atan2(st_a["position"][1] - fy, st_a["position"][0] - fx)
+                    d_ang = (new_ang - cur_ang + math.pi) % (2.0 * math.pi) - math.pi
+                    if abs(d_ang) < 0.18:
+                        dir_sign = -dir_sign
+            found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
+            face_waypoint(self.ctrl, self.input, found["position"][0], found["position"][1])
+            st_step = self.view()
+            if st_step and found["position"][2] > st_step["position"][2] + 0.65:
+                self.act(keys=("W", "SPACE"), seconds=.58)
+            else:
+                self.act(keys=("W",), seconds=.52)
+            found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
+            face_waypoint(self.ctrl, self.input, found["position"][0], found["position"][1])
+            frame = self.capture("before_board")
+            prompt = self.text(frame)
+            try:
+                any_walker_hatch_prompt(prompt, self.mode)
+                matched_hatch = True
                 break
+            except Blocked:
+                hud_extra = self.white_hud_text(frame)
+                if hud_extra:
+                    combined = f"{prompt} {hud_extra}".strip()
+                    try:
+                        any_walker_hatch_prompt(combined, self.mode)
+                        prompt = combined
+                        matched_hatch = True
+                        break
+                    except Blocked:
+                        pass
         require(frame is not None, "walker hatch not targeted")
         if self.mode == "clones":
             hatch_prompt(prompt)
@@ -4137,9 +4156,9 @@ class Game:
                     face_waypoint(self.ctrl, self.input, found["position"][0], found["position"][1])
                     st_cret = self.view()
                     if st_cret and found["position"][2] > st_cret["position"][2] + 0.65:
-                        self.act(keys=("W", "SPACE"), seconds=.55)
+                        self.act(keys=("W", "SPACE"), seconds=.58)
                     else:
-                        self.act(keys=("W",), seconds=.26)
+                        self.act(keys=("W",), seconds=.52)
                     retry_frame = self.capture("before_board")
                     cand_prompt = (self.text(retry_frame) + " " + self.white_hud_text(retry_frame)).strip()
                     try:
@@ -4181,9 +4200,9 @@ class Game:
                     face_waypoint(self.ctrl, self.input, found["position"][0], found["position"][1])
                     st_ret = self.view()
                     if st_ret and found["position"][2] > st_ret["position"][2] + 0.65:
-                        self.act(keys=("W", "SPACE"), seconds=.55)
+                        self.act(keys=("W", "SPACE"), seconds=.58)
                     else:
-                        self.act(keys=("W",), seconds=.28)
+                        self.act(keys=("W",), seconds=.52)
                     self.act(keys=("E",), seconds=.26)
                     time.sleep(1.5)
                     if marker in fresh_text(start, self.log(CAMERA)):
