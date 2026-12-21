@@ -38,7 +38,7 @@ GAME = QA / "project/HellForge/game/data"
 INDEX = QA / "project/empire-forge/clones/verification/native-index-25480438.json"
 PRIVATE = GAME.parent.parent / "mods/imperial-command-voice-local"
 AUDIT = STAGE / "w4_vanilla_vo_audit.json"
-BASE = TOOLS.parent / "Clonedivers/Resources/hellforge-clones-r53.json"
+BASE = R53 / "hellforge-clones-r53.json"
 CATALOG = OUT / "hellforge-clones-r54.json"
 CODEC = STAGE / "w4-codec/EmpireBC.exe"
 SDK = QA / "toolchains/dotnet8-sdk-8.0.428/sdk"
@@ -1014,7 +1014,7 @@ def r52_banks(ctx: Inputs) -> Iterator[tuple[int, bytes]]:
     for h, rows in ctx.rows.items():
         for row in rows:
             if row[1] == BANK:
-                yield row[0], V.cpu(P.Resource(ctx.paths[h], row, ()))
+                yield row[0], P.Resource(ctx.paths[h], row, (ctx.paths[h],)).parts()[0]
 
 
 def media_namespace(ctx: Inputs) -> tuple[set[int], set[int]]:

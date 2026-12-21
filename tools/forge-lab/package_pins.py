@@ -21,6 +21,7 @@ def selected(root: Path = ROOT) -> dict[str, Path]:
     for project in ["Clonedivers", "Clonedivers.Linux", "Clonedivers.ForgeBridge"]:
         folder = root / project
         tree = ET.parse(folder / (project + ".csproj"))
+        require([v.text for v in tree.iter("Version")] == ["2.5.5"], f"unexpected {project} version")
         actual = {}
         for node in tree.iter("EmbeddedResource"):
             name = node.get("LogicalName")
@@ -40,6 +41,9 @@ def project_preset(before: dict, inputs: dict[str, Path]) -> dict:
     result = deepcopy(before)
     catalog = read(inputs["gameplay"])
     entries = {a["Id"]: a for a in catalog["Artifacts"]}
+    require(catalog["Id"] == "build25480438-r30" and
+            entries["clonedivers.empire-camera-pullback"]["Version"] == "0.1.15" and
+            entries["clonedivers.starwars-localization"]["Version"] == "0.2.26", "unexpected gameplay pins")
     rows = {m["Id"]: m for m in result["Mods"]}
     expected_downloads = (19 - sum(v["change"] == "removed" for v in MEMBERSHIP.values())
                           + sum(v["change"] == "added" for v in MEMBERSHIP.values()))
@@ -52,9 +56,8 @@ def project_preset(before: dict, inputs: dict[str, Path]) -> dict:
     code = identity(catalog)["match"]
     result["Qualification"] = (
         "Clonedivers 2.5.5 Windows and Linux Forge gameplay and appearance preset targeting official "
-        "HellForge 0.5.0-beta, engine 0.1.58, SDK 20 and game build 25480438. Verified across Windows "
-        "Direct3D 12 and 48 kHz WASAPI QA sessions; multi-PC co-op and native Linux/Proton gameplay "
-        "require live player verification."
+        "HellForge 0.5.0-beta, engine 0.1.58, SDK 20 and game build 25480438. Static checks only. "
+        "Windows Direct3D 12, WASAPI audio, GUI, multiplayer and Linux/Proton gameplay require live verification."
     )
     total = sum(a["Bytes"] for a in entries.values())
     optional = sum(a.get("Optional", False) for a in entries.values())
@@ -63,8 +66,10 @@ def project_preset(before: dict, inputs: dict[str, Path]) -> dict:
         f"{total:,} B, {code}). Every archive has independent SHA-256 and official HellForge content-hash pins."
     )
     appearance = result["Appearance"]
-    for mode, section in (("commandos", appearance["ClonesCatalog"]), ("empire", appearance)):
+    for mode, section, version in (("commandos", appearance["ClonesCatalog"], "2026.12.20-r54"),
+                                   ("empire", appearance, "2026.12.20-r72")):
         pack = read(inputs[mode])["pack"]
+        require(pack["version"] == version, f"unexpected {mode} pack revision")
         require(pack["gameBuild"] == catalog["GameBuild"], "mixed pack builds")
         section["Catalog"] = pack["version"]
         section["CatalogSha256"] = sha(inputs[mode])

@@ -1,7 +1,7 @@
 # Setting Up and Updating Clonedivers — Forge
 
 **Clonedivers 2.5.5** (Windows) and **Clonedivers Forge 2.5.5** (Linux x86-64, with native
-controller `0.5.0` `HellForge.Launcher.ClonediversBridge`) target official **HellForge
+controller `2.5.5` `HellForge.Launcher.ClonediversBridge`) target official **HellForge
 `0.5.0-beta` / engine `0.1.58` / SDK `20` / game `25480438`**. Choose **Regular**, **Clones**,
 or **Empire** in Clonedivers; launch official online Helldivers 2 directly through Steam
 (Steam can stay updated on the latest live build while HellForge runs its isolated `25480438`
@@ -25,7 +25,7 @@ For a new installation, run `Clonedivers.exe`, pick your mode (**Regular**, **Cl
 1. **Step 1 · Preflight Check**: confirms Steam is signed in and at least **70 GB (`70 GiB`)** is free on your chosen local folder outside OneDrive and Steam (for example `D:\HellForge`).
 2. **Step 2 · Forge & Game Copy**: downloads and verifies the official HellForge installer and copies build `25480438` from Steam if present or downloads it via the in-app **Steam Mobile QR** flow (with **Official setup (fallback)** available). Steam sign-in and Windows UAC prompts remain player actions.
 3. **Step 3 · Automated Steam Account Sync (or Play Now, Sync Later)**: automatically validates your Steam proxy, launches Helldivers 2 via Steam, polls for the sealed HD2 → Forge capture, cleanly closes HD2, and imports your real Warbonds, unlocks, and XP locally (or choose **Play Now, Sync Later** to start immediately on HellForge `0.5`'s built-in `live-like` starter profile and sync your Warbonds later from Home or Settings). *(Never share account captures, seal keys, profiles, or import receipts.)*
-4. **Step 4 · Pack Download & Ready**: previews exact download size (skipping redundant modals when files are already cached) and downloads/verifies the `build25480438-r29` gameplay preset (`19` archives, ~`8.73 MB`, Squad Match Code `r29-f5a9`) and your selected Star Wars pack (`Clonedivers 2026.12.20-r53` or `EmpireDivers 2026.12.20-r71`) with resumable `.partial` byte progress (`1 MiB` pooled streaming I/O), automatic completed-backup disk reclamation, and multi-volume space checks.
+4. **Step 4 · Pack Download & Ready**: previews exact download size (skipping redundant modals when files are already cached) and downloads/verifies the `build25480438-r30` gameplay preset (`19` archives, ~`8.95 MB`, Squad Match Code `r30-f5a9`) and your selected Star Wars pack (`Clonedivers 2026.12.20-r54` or `EmpireDivers 2026.12.20-r72`) with resumable `.partial` byte progress (`1 MiB` pooled streaming I/O), automatic completed-backup disk reclamation, and multi-volume space checks.
 
 An existing HellForge `0.4.0-beta` or `0.3.0-beta` installation offers **Upgrade HellForge**, snapshotting
 profile/settings and preserving your enabled mod list (`importDone: true`) across the supported `--unpack` upgrade with automatic
@@ -46,11 +46,11 @@ installations can be chosen with **Locate** and are never silently replaced.
 
 ## First Forge Setup
 
-**Set up selected mode** installs the pinned **`build25480438-r29`** catalog (`8` required
-gameplay/author archives + `11` optional SDK-16/20 defaults enabled once on fresh setup, zero
-`hf-mod.com` URLs; ~`8.73 MB`, `22` load-order entries, Squad Match Code `r29-f5a9`) alongside HellForge's `3` bundled baseline mods and your chosen Star Wars
-pack. Both **Clones (`2026.12.20-r53`)**
-and **Empire (`2026.12.20-r71`)** provide all **5 texture tiers**, **3 Enemy Skins** (`All CIS
+**Set up selected mode** installs the pinned **`build25480438-r30`** catalog (`8` required
+gameplay/author archives + `11` optional SDK-16/20 defaults enabled once on fresh setup, with
+~`8.95 MB` of downloads, `22` load-order entries, Squad Match Code `r30-f5a9`) alongside HellForge's `3` bundled baseline mods and your chosen Star Wars
+pack. Both **Clones (`2026.12.20-r54`)**
+and **Empire (`2026.12.20-r72`)** provide all **5 texture tiers**, **3 Enemy Skins** (`All CIS
 Droids`, `Mixed Bots + CIS Droids` default, `Native Automatons`), and **3-way Covenant + Squids**
 (`Mixed Covenant + Squids` default, `All Covenant`, `Native Squids`), plus **Delta Squad** (ON by default) in
 Clones, **Galactic War** campaign selection (`HellForge War` default, `All Planets Open`, `Live Mirror`, `Custom`), and host-driven
@@ -65,7 +65,7 @@ host mod sharing `OFF` so every squad member runs their own verified setup.
 
 ### Upgrading to 2.5.5
 
-Run **Set up selected mode** once after updating. From `2.5.4`, setup replaces six archives, keeps your optional opt-outs and updates the selected pack to Clones `2026.12.20-r53` or Empire `2026.12.20-r71` across all five texture tiers. Compare the Squad Match Code before joining a squad (`build25480438-r29` defaults to **`r29-f5a9`**), and restart Helldivers 2 after toggling Doubled Stratagems. See the [2.5.5 release notes](https://github.com/owendavidgoode/clonedivers/blob/main/docs/releases/v2.5.5.md) for full gameplay, appearance and audio changes.
+Run **Set up selected mode** once after updating. From `2.5.4`, setup replaces six archives, keeps your optional opt-outs and updates the selected pack to Clones `2026.12.20-r54` or Empire `2026.12.20-r72` across all five texture tiers. Compare the Squad Match Code before joining a squad (`build25480438-r30` defaults to **`r30-f5a9`**), and restart Helldivers 2 after toggling Doubled Stratagems. See the [2.5.5 release notes](https://github.com/owendavidgoode/clonedivers/blob/main/docs/releases/v2.5.5.md) for full gameplay, appearance and audio changes.
 
 ### Upgrading from 2.4.0, 2.5.0, 2.5.1, 2.5.2, 2.5.3, or 2.5.4
 

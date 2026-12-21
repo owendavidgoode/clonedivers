@@ -163,8 +163,8 @@ internal static class ForgePolishTests
             "permission errors still map to folder permissions even if a path mentions pasta");
 
         // QA Bugfix #2 & #4 + Unified Version 2.5.5 checks on Linux
-        check(AppInfo.Version == (ForgeEntryPolicy.ForgeEdition ? "2.5.5" : "0.5.0"),
-            "Linux Forge assembly version is unified to 2.5.5 (0.5.0 when ForgeEdition=false)");
+        check(AppInfo.Version == "2.5.5",
+            "Linux Forge and Legacy assembly versions are both 2.5.5");
         using (var linuxIco = typeof(LinuxForgePlayer).Assembly.GetManifestResourceStream("Clonedivers.Icon.ico"))
         {
             check(linuxIco != null, "Clonedivers.Icon.ico is embedded in Clonedivers.Linux assembly");

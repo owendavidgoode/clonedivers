@@ -68,7 +68,8 @@ def build(out: Path, env: dict[str, str], zig: Path, sdk: Path) -> Path:
     result = subprocess.run([exe, "--controls"], env=env, cwd=out, capture_output=True, text=True)
     (out / "scale_controls.log").write_text(result.stdout + result.stderr, encoding="utf-8")
     result.check_returncode()
-    require(len(result.stdout.splitlines()) == 3 and result.stdout.count("PASS ") == 3, "arrival controls")
+    lines = result.stdout.splitlines()
+    require(len(lines) == 4 and all(x.startswith("PASS ") for x in lines), "arrival controls")
     return exe
 
 
@@ -220,7 +221,7 @@ def report(summary: dict) -> str:
             f"Offline model based on `{meta['git']}`, {meta['missions']:,} missions, "
             f"{meta['reps']} replicates per cell, {meta['workers']} parallel C processes. "
             f"Workers took {meta['simulation_s']:.3f} s. Build through analysis took "
-            f"{meta['elapsed_s']:.3f} s. See tuned_summary.json:2 and controls.log:1-6 and scale_controls.log:1-3.",
+            f"{meta['elapsed_s']:.3f} s. See tuned_summary.json:2 and controls.log:1-6 and scale_controls.log:1-4.",
             "", "## Mission means", "", "| Metric | D10 | D11 | D12 |", "|---|---:|---:|---:|"]
     for name in ("live", "foreign", "near60", "near120", "duty_pct", "lull_s", "arrivals_min",
                  "chaos_min", "foreign_pct", "starve90", "starve120", "species", "births",
@@ -320,7 +321,7 @@ def main() -> int:
     raw = out / "episodes.txt"
     raw.write_text("\n".join(records) + "\n", encoding="ascii")
     meta = dict(git=git, missions=len(grid), workers=workers, reps=args.reps, simulation_s=elapsed,
-                replay_equal=len(replay), controls_passed=6, arrival_controls=3, locked=locked, raw_sha256=digest(raw),
+                replay_equal=len(replay), controls_passed=6, arrival_controls=4, locked=locked, raw_sha256=digest(raw),
                 production={p.name: digest(p) for p in (MOD / "src").iterdir() if p.is_file()},
                 exe_sha256=digest(exe), simulator_sha256=digest(C_SOURCE), runner_sha256=digest(Path(__file__)),
                 elapsed_s=time.perf_counter() - start)

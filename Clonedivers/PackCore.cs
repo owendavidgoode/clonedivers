@@ -1466,11 +1466,15 @@ public static class Pack
         [DllImport("libc", EntryPoint = "statx", SetLastError = true)]
         static extern int Statx(int fd, string path, int flags, uint mask, out LinuxStat info);
 
-        public void RequireUnchanged(string path)
+        public void RequireUnchanged(string path, string digest)
         {
             FileSafety.RejectLink(path);
-            using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.None);
-            if (Read(handle) != this) throw new IOException("Pack file changed since SHA-256 verification.");
+            using var input = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
+            // Without a journal, a same-tick rewrite can leave all Windows timestamps unchanged.
+            if (Read(input.SafeFileHandle) != this ||
+                (OperatingSystem.IsWindows() && Usn == 0 &&
+                 !Convert.ToHexString(SHA256.HashData(input)).Equals(digest, StringComparison.OrdinalIgnoreCase)))
+                throw new IOException("Pack file changed since SHA-256 verification.");
         }
 
         public static FileSnapshot Read(SafeFileHandle handle)
@@ -1549,7 +1553,7 @@ public static class Pack
         var verified = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var destination = Path.Combine(gameDir, plan.TargetActive ? ModFiles.DataFolder : ModFiles.OffFolder);
 
-        var snapshots = new Dictionary<string, FileSnapshot>(PlatformPaths.Comparer);
+        var snapshots = new Dictionary<string, (FileSnapshot Snapshot, string Digest)>(PlatformPaths.Comparer);
         foreach (var file in plan.TargetFiles)
         {
             var target = FileSafety.Child(destination, file.Name);
@@ -1573,7 +1577,7 @@ public static class Pack
                 var digest = Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
                 if (!digest.Equals(file.Sha256, StringComparison.OrdinalIgnoreCase))
                     throw new IOException("Pack file failed SHA-256 verification.");
-                snapshots.Add(path, snapshot);
+                snapshots.Add(path, (snapshot, digest));
                 verified[HashCache.Key(file.Name, file.Size, File.GetLastWriteTimeUtc(input.SafeFileHandle))] = digest;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -1589,9 +1593,9 @@ public static class Pack
 
         // Check the whole batch before moving any companion. Reopen by name because
         // a rename on Unix can replace a path while its original handle stays valid.
-        foreach (var (path, snapshot) in snapshots)
+        foreach (var (path, (snapshot, digest)) in snapshots)
         {
-            try { snapshot.RequireUnchanged(path); }
+            try { snapshot.RequireUnchanged(path, digest); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 r.Failed.Add(Path.GetFileName(path) + " (" + ex.Message + ")");
@@ -1605,7 +1609,8 @@ public static class Pack
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(a.To)!);
                 // Earlier moves can take time. Narrow the final close-to-rename window.
-                snapshots[a.From].RequireUnchanged(a.From);
+                var (snapshot, digest) = snapshots[a.From];
+                snapshot.RequireUnchanged(a.From, digest);
                 File.Move(a.From, a.To);
             });
             if (r.Interrupted) return r;

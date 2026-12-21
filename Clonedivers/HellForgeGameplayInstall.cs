@@ -22,7 +22,7 @@ public sealed partial class HellForgeClient
             if (!string.IsNullOrEmpty(id)) applied.Add(id);
         if (intent.OptionalDefaults == null && (intent.State == "applied" || intent.OptionalDefaultsApplied))
         {
-            if (intent.Catalog == HellForgeGameplayCatalog.Pinned.Id || intent.Catalog is "build25480438-r28" or "build25480438-r27" or "build25480438-r26" or "build25480438-r25" or "build25480438-r24")
+            if (intent.Catalog == HellForgeGameplayCatalog.Pinned.Id || intent.Catalog is "build25480438-r29" or "build25480438-r28" or "build25480438-r27" or "build25480438-r26" or "build25480438-r25" or "build25480438-r24")
                 foreach (var artifact in HellForgeGameplayCatalog.Pinned.Artifacts.Where(a => a.Optional))
                     applied.Add(artifact.Id);
             else if (intent.Catalog is "build25480438-r23" or "build25480438-r22" or "build25480438-r21" or "build25480438-r20" or "build25480438-r19" or "build25480438-r18" or "build25480438-r17")
@@ -52,9 +52,9 @@ public sealed partial class HellForgeClient
         (HellForgePreset.EmpireTieSwitch, "0.4.3" or "0.4.4" or "0.4.5" or "0.4.6") or
         (HellForgePreset.TitanfallWalkerHud, "0.1.3" or "0.1.4" or "0.1.5" or "0.1.6" or "0.1.7" or "0.1.8" or "0.1.9" or "0.1.10" or "0.1.11") or
         (HellForgePreset.EmpireAtstWriter, "0.2.8" or "0.2.9" or "0.2.10" or "0.2.11" or "0.2.12" or "0.2.13") or
-        (HellForgePreset.StarWarsLocalization, "0.2.3" or "0.2.4" or "0.2.5" or "0.2.6" or "0.2.7" or "0.2.8" or "0.2.9" or "0.2.11" or "0.2.12" or "0.2.13" or "0.2.14" or "0.2.15" or "0.2.16" or "0.2.17" or "0.2.18" or "0.2.19" or "0.2.20" or "0.2.22" or "0.2.23" or "0.2.24") or
+        (HellForgePreset.StarWarsLocalization, "0.2.3" or "0.2.4" or "0.2.5" or "0.2.6" or "0.2.7" or "0.2.8" or "0.2.9" or "0.2.11" or "0.2.12" or "0.2.13" or "0.2.14" or "0.2.15" or "0.2.16" or "0.2.17" or "0.2.18" or "0.2.19" or "0.2.20" or "0.2.22" or "0.2.23" or "0.2.24" or "0.2.25") or
         (HellForgePreset.DedicatedMeleeSlot, "1.5.2-clonedivers.7" or "1.5.2-clonedivers.8" or "1.5.2-clonedivers.9" or "1.5.2-clonedivers.10" or "1.5.2-clonedivers.11" or "1.5.2-clonedivers.12" or "1.5.2-clonedivers.13" or "1.5.2-clonedivers.14" or "1.5.2-clonedivers.15" or "1.5.2-clonedivers.17") or
-        (HellForgePreset.EmpireCameraPullback, "0.1.8" or "0.1.9" or "0.1.10" or "0.1.11" or "0.1.12" or "0.1.13") or
+        (HellForgePreset.EmpireCameraPullback, "0.1.8" or "0.1.9" or "0.1.10" or "0.1.11" or "0.1.12" or "0.1.13" or "0.1.14") or
         (HellForgePreset.EmpireLegoYoda, "0.2.3" or "0.2.4" or "0.2.5" or "0.2.6" or "0.2.7" or "0.2.8" or "0.3.0" or "0.3.1" or "0.3.2") or
         (HellForgePreset.LegoCompactLeafWriter, "0.2.5" or "0.2.10" or "0.2.11" or "0.2.12") or
         (HellForgePreset.DoubledStratagems, "0.1.0" or "0.1.1" or "0.1.2" or "0.1.3" or "0.1.4" or "0.1.5" or "0.2.0") or
@@ -73,7 +73,7 @@ public sealed partial class HellForgeClient
         (HellForgePreset.DedicatedMeleeSlot, "1.5.2" or "1.5.2-clonedivers.1" or "1.5.2-clonedivers.2" or "1.5.2-clonedivers.3" or "1.5.2-clonedivers.4" or "1.5.2-clonedivers.5" or "1.5.2-clonedivers.6");
     static bool IsRetiredSameCatalogDefault(string catalogId, string id, string version) =>
         IsPreviousCandidateDefault(id, version) ||
-        (catalogId is "build25480438-r17" or "build25480438-r18" or "build25480438-r19" or "build25480438-r20" or "build25480438-r21" or "build25480438-r22" or "build25480438-r23" or "build25480438-r24" or "build25480438-r25" or "build25480438-r26" or "build25480438-r27" or "build25480438-r28" or "build25480438-r29") && (id, version) is
+        (catalogId is "build25480438-r17" or "build25480438-r18" or "build25480438-r19" or "build25480438-r20" or "build25480438-r21" or "build25480438-r22" or "build25480438-r23" or "build25480438-r24" or "build25480438-r25" or "build25480438-r26" or "build25480438-r27" or "build25480438-r28" or "build25480438-r29" or "build25480438-r30") && (id, version) is
             (HellForgePreset.CleanExit, "0.2.1") or
             (HellForgePreset.EmpireAtstWriter, "0.2.7") or
             (HellForgePreset.LegoCompactLeafWriter, "0.2.4") or

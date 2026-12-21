@@ -14,7 +14,7 @@ internal static class AppearanceCatalogTests
                 ?? throw new InvalidDataException("Missing appearance resource: " + name);
             using var output = new MemoryStream(); stream.CopyTo(output); return output.ToArray();
         }
-        // Keep the previous releases' exact delta checks as historical regressions, plus verify pinned r53/r71.
+        // Keep the previous releases' exact delta checks as historical regressions, plus verify pinned r54/r72.
         CandidateSelections(check, Read("Clonedivers.Tests.Clones.R31.Manifest.json"), Read("Clonedivers.Tests.Empire.R60.Manifest.json"),
             Read("Clonedivers.Tests.Clones.R47.Manifest.json"), Read("Clonedivers.Tests.Empire.R65.Manifest.json"),
             Read("Clonedivers.Tests.Clones.R48.Manifest.json"), Read("Clonedivers.Tests.Empire.R66.Manifest.json"),
@@ -132,36 +132,36 @@ internal static class AppearanceCatalogTests
         };
         var upgradedEmpire = new HellForgePreferences { Mode = "empire", Texture = "lighter",
             AppliedSelection = $"r55/{HellForgePack.SupportedBuild}/empire/lighter/True/True" };
-        check(upgradedEmpire.SelectionKey.StartsWith($"r71/{HellForgePack.SupportedBuild}/empire/", StringComparison.Ordinal) &&
+        check(upgradedEmpire.SelectionKey.StartsWith($"r72/{HellForgePack.SupportedBuild}/empire/", StringComparison.Ordinal) &&
             upgradedEmpire.SelectionKey != upgradedEmpire.AppliedSelection,
-            "Empire r71 selection identity invalidates an applied r55 preparation without rewriting historical receipts");
-        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r71/", "r59/", StringComparison.Ordinal);
+            "Empire r72 selection identity invalidates an applied r55 preparation without rewriting historical receipts");
+        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r72/", "r59/", StringComparison.Ordinal);
         check(upgradedEmpire.AppliedSelection != upgradedEmpire.SelectionKey && upgradedEmpire.Texture == "lighter",
-            "Empire r59 users must verify r71 while their selected tier is retained");
-        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r71/", "r60/", StringComparison.Ordinal);
+            "Empire r59 users must verify r72 while their selected tier is retained");
+        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r72/", "r60/", StringComparison.Ordinal);
         check(upgradedEmpire.AppliedSelection != upgradedEmpire.SelectionKey && upgradedEmpire.Texture == "lighter",
-            "Empire r60 preparation expires on r71");
-        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r71/", "r64/", StringComparison.Ordinal);
+            "Empire r60 preparation expires on r72");
+        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r72/", "r64/", StringComparison.Ordinal);
         check(upgradedEmpire.AppliedSelection != upgradedEmpire.SelectionKey && upgradedEmpire.Texture == "lighter",
             "Empire r64 preparation expires when the relay shell is added and keeps the selected tier");
-        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r71/", "r65/", StringComparison.Ordinal);
+        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r72/", "r65/", StringComparison.Ordinal);
         check(upgradedEmpire.AppliedSelection != upgradedEmpire.SelectionKey && upgradedEmpire.Texture == "lighter",
-            "Empire r65 preparation expires on r71 while keeping the selected tier");
-        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r71/", "r66/", StringComparison.Ordinal);
+            "Empire r65 preparation expires on r72 while keeping the selected tier");
+        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r72/", "r66/", StringComparison.Ordinal);
         check(upgradedEmpire.AppliedSelection != upgradedEmpire.SelectionKey && upgradedEmpire.Texture == "lighter",
-            "Empire r66 preparation expires on r71 while keeping the selected tier");
-        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r71/", "r67/", StringComparison.Ordinal);
+            "Empire r66 preparation expires on r72 while keeping the selected tier");
+        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r72/", "r67/", StringComparison.Ordinal);
         check(upgradedEmpire.AppliedSelection != upgradedEmpire.SelectionKey && upgradedEmpire.Texture == "lighter",
-            "Empire r67 preparation expires on r71 while keeping the selected tier");
-        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r71/", "r68/", StringComparison.Ordinal);
+            "Empire r67 preparation expires on r72 while keeping the selected tier");
+        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r72/", "r68/", StringComparison.Ordinal);
         check(upgradedEmpire.AppliedSelection != upgradedEmpire.SelectionKey && upgradedEmpire.Texture == "lighter",
-            "Empire r68 preparation expires on r71 while keeping the selected tier");
-        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r71/", "r69/", StringComparison.Ordinal);
+            "Empire r68 preparation expires on r72 while keeping the selected tier");
+        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r72/", "r69/", StringComparison.Ordinal);
         check(upgradedEmpire.AppliedSelection != upgradedEmpire.SelectionKey && upgradedEmpire.Texture == "lighter",
-            "Empire r69 preparation expires on r71 while keeping the selected tier");
-        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r71/", "r70/", StringComparison.Ordinal);
+            "Empire r69 preparation expires on r72 while keeping the selected tier");
+        upgradedEmpire.AppliedSelection = upgradedEmpire.SelectionKey.Replace("r72/", "r70/", StringComparison.Ordinal);
         check(upgradedEmpire.AppliedSelection != upgradedEmpire.SelectionKey && upgradedEmpire.Texture == "lighter",
-            "Empire r70 preparation expires on r71 while keeping the selected tier");
+            "Empire r70 preparation expires on r72 while keeping the selected tier");
         int empireCombinations = 0;
         foreach (var tier in new[] { "full", "lighter", "reduced1024", "reduced512", "potato256" })
         foreach (var enemy in new[] { "native", "all", "mixed" })
@@ -271,9 +271,9 @@ internal static class AppearanceCatalogTests
                     return after.Sha256 == before.Sha256 && after.Size == before.Size && after.Url == before.Url;
                 }), $"2.5.4 {mode}/{tier}/{enemy}/{squid}/aim={aimpoints} verifies exact r70/r52 deltas and preserves unchanged archive URLs");
             var v255 = HellForgePack.PinnedSelection(mode, tier, options);
-            var v255Revision = empire ? "2026.12.20-r71" : "2026.12.20-r53";
-            var v255Digest = empire ? "acefc8447d64b6481b2ffdd2350345761a78cbead42fa3cb66e0b53a70722ab9" :
-                "68986be39775d96a78309b5d39ee76427ccd855b5dd688c1093237c1cf2d0676";
+            var v255Revision = empire ? "2026.12.20-r72" : "2026.12.20-r54";
+            var v255Digest = empire ? "6816c4c6a1d3287a58bd4e639f481765ef92ab4965c8fd176e8a1a5f6d28f15f" :
+                "7c7df9611010534aa8d7bc12587d2a78059d3abc7847bbec9a9f90d990a61636";
             var v255AddedFiles = empire ? (enemy == "native" ? 27 : 33) : (enemy == "native" ? 6 : 12);
             var v255Url = $"https://github.com/owendavidgoode/clonedivers/releases/download/pack-{v255Revision}-files/";
             check(v255.Version == v255Revision && v255.ManifestSha256 == v255Digest &&
@@ -287,7 +287,7 @@ internal static class AppearanceCatalogTests
                         after.Sha256 != before.Sha256)
                         return after.Url == v255Url + after.Sha256;
                     return after.Sha256 == before.Sha256 && after.Size == before.Size && after.Url == before.Url;
-                }), $"2.5.5 {mode}/{tier}/{enemy}/{squid}/aim={aimpoints} verifies exact r71/r53 deltas and preserves unchanged archive URLs");
+                }), $"2.5.5 {mode}/{tier}/{enemy}/{squid}/aim={aimpoints} verifies exact r72/r54 deltas and preserves unchanged archive URLs");
             var expectedRevision = empire ? "2026.12.13-r65" : "2026.12.13-r47";
             var expectedHash = empire ? "2f3ba1d2bf3f4ebb287607762c3e354f590a62f48939181f4ccf3194a5aff913" : "f5d08504b75e554f154c6a63e28176dc0a70df5f2b016a01ecc7470a91e203e1";
             var pinnedRevision = empire ? "2026.12.20-r67" : "2026.12.20-r49";

@@ -211,7 +211,7 @@ internal static class Milestone2Tests
                   $"ResolveSelection({mode}) falls back seamlessly on r20/r48: reduced1024 -> lighter and potato256 -> reduced512");
         }
 
-        // Live embedded r53 & r71 matrix (90 Clones r53 + 45 Empire r71 + 45 Empire legacy deathtrooper=true stripped/forced-false check = 180)
+        // Live embedded r54 & r72 matrix (90 Clones r54 + 45 Empire r72 + 45 Empire legacy deathtrooper=true stripped/forced-false check = 180)
         int matrixChecked = 0;
         foreach (var mode in new[] { "clonedivers", "commandos", "empire" })
         foreach (var tex in allFive)
@@ -228,7 +228,7 @@ internal static class Milestone2Tests
             };
             if (mode == "empire" && dtCallerFlag) opts["deathtrooper"] = true;
             var sel = HellForgePack.PinnedSelection(mode, tex, opts);
-            var expectedVer = mode == "empire" ? "2026.12.20-r71" : "2026.12.20-r53";
+            var expectedVer = mode == "empire" ? "2026.12.20-r72" : "2026.12.20-r54";
             var expectedCount = mode == "empire"
                 ? (enemy == "native-automatons" ? 228 : 249)
                 : (enemy == "native-automatons" ? 153 : 177);
@@ -245,7 +245,7 @@ internal static class Milestone2Tests
                 check(false, $"PinnedSelection {mode}/{tex}/{enemy}/{squid}/dt={dtCallerFlag} mismatch");
             matrixChecked++;
         }
-        check(matrixChecked == 180, "PinnedSelection resolves all 180 r53/r71 combinations natively and strips/disables deathtrooper even if caller passes true");
+        check(matrixChecked == 180, "PinnedSelection resolves all 180 r54/r72 combinations natively and strips/disables deathtrooper even if caller passes true");
 
         // r19 / r47 fallback: both reduced1024 and potato256 fall back to lighter when reduced512 is absent
         var r19Bytes = ReadResourceBytes("Clonedivers.Tests.Clones.R19.Manifest.json");
@@ -457,10 +457,10 @@ internal static class Milestone2Tests
 
     static void TestR8CatalogDraftAndSources(Action<bool, string> check)
     {
-        check(HellForgeGameplayCatalog.Pinned.Id == "build25480438-r29" &&
-              HellForgeGameplayCatalog.Current.Id == "build25480438-r29" &&
+        check(HellForgeGameplayCatalog.Pinned.Id == "build25480438-r30" &&
+              HellForgeGameplayCatalog.Current.Id == "build25480438-r30" &&
               HellForgeGameplayCatalog.Pinned.Artifacts.Count == 19,
-              "HellForgeGameplayCatalog activates build25480438-r29 (19 artifacts) as the pinned default");
+              "HellForgeGameplayCatalog activates build25480438-r30 (19 artifacts) as the pinned default");
 
         var r22Json = Encoding.UTF8.GetString(ReadResourceBytes("Clonedivers.Tests.Gameplay.R22.json"));
         var r22 = JsonSerializer.Deserialize<HellForgeGameplayCatalog>(r22Json, HellForgePack.Json)!;
@@ -624,26 +624,26 @@ internal static class Milestone2Tests
                   return next == (old with { Url = old.Url.Replace("forge-mods-2026-12-18-r27/", "forge-mods-2026-12-19-r28/") });
               }), "r28 updates eight packages, moves five intact archives and preserves all six other rows and load order");
 
-        var r29 = HellForgeGameplayCatalog.Pinned;
-        r29.Validate();
-        r29.ValidateDraft();
-        const string r29Release = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r29/";
-        var changedR29 = new HashSet<string>(StringComparer.Ordinal)
+        var r30 = HellForgeGameplayCatalog.Pinned;
+        r30.Validate();
+        r30.ValidateDraft();
+        const string r30Release = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/";
+        var changedR30 = new HashSet<string>(StringComparer.Ordinal)
         {
             HellForgePreset.CleanExit, HellForgePreset.EmpireAtstWriter, HellForgePreset.EmpireCameraPullback,
             HellForgePreset.StarWarsLocalization, HellForgePreset.ChaosInvasions, "local.heavy-seaf-presence"
         };
-        check(r29.Order.SequenceEqual(r28.Order) && SquadFingerprint.Compute(r29) == "r29-f5a9" &&
-              r29.Artifacts.Count(a => a.Url.StartsWith(r29Release, StringComparison.Ordinal)) == 13 &&
+        check(r30.Order.SequenceEqual(r28.Order) && SquadFingerprint.Compute(r30) == "r30-f5a9" &&
+              r30.Artifacts.Count(a => a.Url.StartsWith(r30Release, StringComparison.Ordinal)) == 13 &&
               r28.Artifacts.All(old =>
               {
-                  var next = r29.Artifacts.Single(a => a.Id == old.Id);
-                  if (changedR29.Contains(old.Id))
+                  var next = r30.Artifacts.Single(a => a.Id == old.Id);
+                  if (changedR30.Contains(old.Id))
                       return next.Name == old.Name && next.Optional == old.Optional && next.Version != old.Version &&
                           next.Sha256 != old.Sha256 && next.ContentHash != old.ContentHash &&
-                          next.Url.StartsWith(r29Release, StringComparison.Ordinal);
-                  return next == (old with { Url = old.Url.Replace("forge-mods-2026-12-19-r28/", "forge-mods-2026-12-20-r29/") });
-              }), "r29 updates six packages, moves seven intact archives and preserves all six other rows and load order");
+                          next.Url.StartsWith(r30Release, StringComparison.Ordinal);
+                  return next == (old with { Url = old.Url.Replace("forge-mods-2026-12-19-r28/", "forge-mods-2026-12-20-r30/") });
+              }), "r30 updates six packages, moves seven intact archives and preserves all six other rows and load order");
         var expectedMods = new (string Resource, string Id, bool ExpectedGameplay, bool ExpectedOptional)[]
         {
             ("Clonedivers.Tests.CleanExit.json", HellForgePreset.CleanExit, false, true),
@@ -663,7 +663,7 @@ internal static class Milestone2Tests
 
         foreach (var (resName, id, expectedGameplay, expectedOptional) in expectedMods)
         {
-            var art = r29.Artifacts.Single(a => a.Id == id);
+            var art = r30.Artifacts.Single(a => a.Id == id);
             using var doc = JsonDocument.Parse(ReadResourceBytes(resName));
             var rootEl = doc.RootElement;
             var sourceVersion = art.Version;
@@ -671,14 +671,14 @@ internal static class Milestone2Tests
                   rootEl.GetProperty("version").GetString() == sourceVersion &&
                   rootEl.GetProperty("gameplay").GetBoolean() == expectedGameplay &&
                   art.Optional == expectedOptional &&
-                  art.Url.StartsWith(r29Release, StringComparison.Ordinal) &&
+                  art.Url.StartsWith(r30Release, StringComparison.Ordinal) &&
                   art.Bytes > 0 &&
                   FileSafety.IsSha256(art.Sha256) &&
                   FileSafety.IsSha256(art.ContentHash),
-                  $"r29 artifact '{id}' ({art.Version}) matches expected source {sourceVersion}, the r29 release tag and both digest formats");
+                  $"r30 artifact '{id}' ({art.Version}) matches expected source {sourceVersion}, the r30 release tag and both digest formats");
         }
 
-        // SquadFingerprint client-only vs gameplay classification for r29 mods
+        // SquadFingerprint client-only vs gameplay classification for r30 mods
         var camMod = new HellForgeMod(HellForgePreset.EmpireCameraPullback, "Empire & Clone Camera Pullback", true, "f", []);
         var hudMod = new HellForgeMod(HellForgePreset.TitanfallWalkerHud, "AT-TE Titanfall Tactical Cockpit HUD", true, "f", []);
         var meleeMod = new HellForgeMod(HellForgePreset.DedicatedMeleeSlot, "Dedicated Melee Slot", true, "f", []);
@@ -687,7 +687,7 @@ internal static class Milestone2Tests
               !SquadFingerprint.IsGameplayMod(hudMod) &&
               !SquadFingerprint.IsGameplayMod(meleeMod) &&
               SquadFingerprint.IsGameplayMod(corpseMod) &&
-              SquadFingerprint.Compute(r29) == "r29-f5a9",
+              SquadFingerprint.Compute(r30) == "r30-f5a9",
               "SquadFingerprint excludes per-player camera pullback, walker HUD & melee slot from squad hash while including gameplay corpse cleanup");
     }
 

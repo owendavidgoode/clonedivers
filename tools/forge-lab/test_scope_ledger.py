@@ -129,6 +129,9 @@ class Scope(unittest.TestCase):
             owners, tests = scope.describe(path)
             self.assertIn("L02a", owners.split())
             self.assertIn("Clonedivers.Tests/LauncherRedesignTests.cs", tests)
+        for leaf in ("r72_bridge.py", "r72_officer.py", "r72_proof.py"):
+            self.assertIn("tools/empire-forge/test_r70.py", scope.describe(scope.FORGE + leaf)[1])
+        self.assertIn("tools/test_live_v255_deep_qa.py", scope.describe("tools/live_v255_deep_qa.py")[1])
         for path in scope.CLIENT:
             owners, tests = scope.describe(path)
             self.assertTrue(owners and tests)
@@ -161,8 +164,8 @@ class Scope(unittest.TestCase):
         self.assertTrue(data["mods"]["clonedivers.empire-atst-writer"]["fromControl"])
         self.assertTrue(data["mods"]["clonedivers.empire-atst-writer"]["fromProduction"])
         for mode, version, added, removed, digest in (
-            ("commandos", "2026.12.20-r53", 129, 32, "00e93822733ad4a0efbefd67afb79ae18a35a503f85c339f4a1ab62b77dc17e2"),
-            ("empire", "2026.12.20-r71", 701, 551, "32fd099ea2e2638ab58e2835ff6f2d766fafd8a388afe8431c91f3c2d45bf456"),
+            ("commandos", "2026.12.20-r54", 129, 32, "02b8723b8bd41a2a9b02b64d7085a8f406bb4f95f6b4fbd6668cff2bb8886a11"),
+            ("empire", "2026.12.20-r72", 701, 551, "3b49c5eaabcaf469e73f6ec1d8762e618377a3dfef39c796bc9b581f4730738c"),
         ):
             with self.subTest(mode=mode):
                 pack = data["packs"][mode]
@@ -218,13 +221,30 @@ class Scope(unittest.TestCase):
                 self.assertEqual(new, dict(old, Url=url))
         self.assertEqual((changed, moved), (8, 5))
 
-    def test_r29_release_archives(self):
-        current = self.versions[-1]["catalog"]
+    def test_release_pack_urls_by_content(self):
+        inputs = package.selected()
+        for key, name, shipped, expected_delta in (("empire", "empire", 70, 82), ("commandos", "clones", 52, 41)):
+            previous = q.read(q.RESOURCES / f"hellforge-{name}-r{shipped}.json")["pack"]
+            inherited = {f["sha256"]: f["url"] for f in previous["files"] if f["size"]}
+            current = q.read(inputs[key])["pack"]
+            prefix = f"https://github.com/owendavidgoode/clonedivers/releases/download/pack-{current['version']}-files/"
+            delta = set()
+            for item in current["files"]:
+                digest = item["sha256"]
+                expected = inherited.get(digest, prefix + digest) if item["size"] else ""
+                self.assertEqual(item["url"], expected, (name, item["name"]))
+                if expected.startswith(prefix):
+                    delta.add(digest)
+            self.assertEqual(len(delta), expected_delta, name)
+
+    def test_r30_release_archives(self):
+        current = q.read(package.selected()["gameplay"])
         previous = q.read(q.RESOURCES / "forge-gameplay-build25480438-r28.json")
-        self.assertEqual(q.identity(current)["match"], "r29-f5a9")
+        self.assertEqual(q.identity(current)["match"], "r30-f5a9")
+        self.assertEqual(current, self.versions[-1]["catalog"])
         self.assertEqual(current["Order"], previous["Order"])
         artifacts = {a["Id"]: a for a in current["Artifacts"]}
-        self.assertEqual(sum(a["Bytes"] for a in artifacts.values()), 8_725_189)
+        self.assertEqual(sum(a["Bytes"] for a in artifacts.values()), 8_951_006)
         moved = changed = 0
         for old in previous["Artifacts"]:
             new = artifacts[old["Id"]]

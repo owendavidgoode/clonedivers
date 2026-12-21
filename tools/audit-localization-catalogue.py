@@ -204,7 +204,7 @@ def empire_kits(overrides, bindings):
                 raise ValueError(f"Empire kit {kit} differs at {role} {key:08x}")
         checked[kit] = {role: f"{fields[role]:08x}" for role in expected}
     if len(checked) != 11:
-        raise ValueError("Expected all eleven r71 Armory edits")
+        raise ValueError("Expected all eleven r72 Armory edits")
     return checked
 
 

@@ -1257,11 +1257,13 @@ static class ForgeClarityTests
             for (int scenario = 0; scenario < 5; scenario++)
             {
                 var response = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var previewStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 int previews = 0;
                 HellForgeForm.CreateAccount = path => new HellForgeAccount(path, (args, _) =>
                 {
                     if (args[1] != "import-preview") throw new InvalidOperationException();
                     previews++;
+                    previewStarted.TrySetResult();
                     return response.Task;
                 });
                 Put("inSetup", true);
@@ -1272,6 +1274,8 @@ static class ForgeClarityTests
                 Put("lastAccount", null);
                 var prior = imports;
                 var review = Poll();
+                // Exercise ownership changes during a pending preview, after the background owner check.
+                await previewStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 if (scenario == 0) host.ExitSetup();
                 if (scenario == 1) user = "fixture-b";
                 var switched = scenario == 2 ? Pick(Task.FromResult<string?>(b)) : Task.CompletedTask;

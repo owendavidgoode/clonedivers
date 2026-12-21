@@ -32,7 +32,7 @@ jobs:
           Copy-Item docs/FORGE-0.4-TURNKEY-2026-11-05.md artifacts/windows/FORGE-0.4-INTEGRATION.md
           Copy-Item docs/SEAF-COMPATIBILITY-PERMISSION.md artifacts/windows/SEAF-COMPATIBILITY-PERMISSION.md
           Copy-Item docs/releases/pack-2026.11.09-r47-full.md artifacts/windows/EMPIREDIVERS-CREDITS.md
-          Copy-Item Clonedivers/Resources/forge-gameplay-build25480438-r29.json artifacts/windows/gameplay-catalog.json
+          Copy-Item Clonedivers/Resources/forge-gameplay-build25480438-r30.json artifacts/windows/gameplay-catalog.json
           python tools/forge-lab/package_pins.py --staged artifacts/windows/gameplay-catalog.json
           if ($LASTEXITCODE -ne 0) { throw 'Inconsistent package metadata.' }
           Copy-Item Clonedivers/Licenses/PresentMon.txt artifacts/windows/LICENSE-PresentMon.txt
@@ -138,11 +138,11 @@ jobs:
           cp docs/forge-preset-build25480438.json dist/forge-stage/preset.json
           cp docs/SEAF-COMPATIBILITY-PERMISSION.md dist/forge-stage/SEAF-COMPATIBILITY-PERMISSION.md
           cp docs/releases/pack-2026.11.09-r47-full.md dist/forge-stage/EMPIREDIVERS-CREDITS.md
-          cp Clonedivers/Resources/forge-gameplay-build25480438-r29.json dist/forge-stage/gameplay-catalog.json
+          cp Clonedivers/Resources/forge-gameplay-build25480438-r30.json dist/forge-stage/gameplay-catalog.json
           python3 tools/forge-lab/package_pins.py --staged dist/forge-stage/gameplay-catalog.json
           cp Clonedivers.Linux/THIRD-PARTY-NOTICES.txt dist/forge-stage/licenses/Avalonia-Skia-HarfBuzz.txt
           python3 tools/forge-lab/runtime_notices.py Clonedivers.Linux/obj/project.assets.json linux dist/forge-stage/licenses
-          jq -n '{format:1,channel:"forge",architecture:"x64",gameBuild:"25480438",engine:"0.1.58",hellforge:"0.5.0-beta",versions:{windows:"2.5.5",linux:"2.5.5",bridge:"0.5.0"},qualification:"Launcher/package migration; actual Linux gameplay and multiplayer unqualified",includesGameOrThirdPartyMods:false}' > artifacts/linux/clonedivers-forge-channel.json
+          jq -n '{format:1,channel:"forge",architecture:"x64",gameBuild:"25480438",engine:"0.1.58",hellforge:"0.5.0-beta",versions:{windows:"2.5.5",linux:"2.5.5",bridge:"2.5.5"},qualification:"Launcher/package migration; actual Linux gameplay and multiplayer unqualified",includesGameOrThirdPartyMods:false}' > artifacts/linux/clonedivers-forge-channel.json
           cp artifacts/linux/clonedivers-forge-channel.json dist/forge-stage/clonedivers-forge-channel.json
           bash tools/package-forge-portable.sh dist/forge-stage artifacts/linux/Clonedivers-linux-x64.tar.gz
           bash tools/package-forge-deb.sh dist/forge-stage 2.5.5 artifacts/linux/Clonedivers-linux-x64.deb

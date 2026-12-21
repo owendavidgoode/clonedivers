@@ -533,6 +533,7 @@ V25 = [
      " ".join([*APPEARANCE_CHECKS, "tools/test-empire-audio-v254.py"])),
     (APPEARANCE_OWNERS, "tools/build-empire-audio-v255.py tools/verify-empire-audio-v255.py tools/test-empire-audio-v255.py",
      " ".join([*APPEARANCE_CHECKS, "tools/test-empire-audio-v255.py"])),
+    ("A02 R06 Q02", "tools/live_v255_deep_qa.py tools/test_live_v255_deep_qa.py", "tools/test_live_v255_deep_qa.py"),
     (APPEARANCE_OWNERS, "tools/build_clones_r53.py tools/test_clones_r53.py",
      " ".join([*APPEARANCE_CHECKS, "tools/test_clones_r53.py"])),
     (APPEARANCE_OWNERS + " W02", FORGE + "build_lambda_wings.py " + FORGE + "test_lambda_wings.py",
@@ -543,7 +544,8 @@ V25 = [
         "r70_labels.py", "r70_mesh.py", "r70_motion.py", "r70_package.py", "r70_pose.py",
         "r70_preserve.py", "r70_proof.py", "r70_render.py", "r70_roster.py", "r70_shape.py",
         "r70_storm.py", "r70_title.py", "r70_verify.py",
-        "r71_aat_wreck.py", "r71_helmets.py", "r71_pelican.py", "test_r70.py")),
+        "r71_aat_wreck.py", "r71_helmets.py", "r71_pelican.py",
+        "r72_bridge.py", "r72_officer.py", "r72_proof.py", "test_r70.py")),
      " ".join([*APPEARANCE_CHECKS, FORGE + "test_r70.py"])),
 ]
 V25_FILES = {name: (owners, tests.split()) for owners, names, tests in V25 for name in names.split()}
@@ -655,9 +657,9 @@ def describe(path: str) -> tuple[str, list[str]]:
         if parts[2] == "hellforge-mod.json":
             tests = [*tests, *CATALOG_CHECKS]
         return COMPONENTS[folder], tests
-    if re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r2[23456789]\.json", path):
+    if re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r(?:2[2-8]|30)\.json", path):
         return "L01a A07 R08", CATALOG_CHECKS
-    if re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones-r(?:30|31|41|42|44|45|46|47|48|49|50|51|52|53)|empire-r(?:59|60|64|65|66|67|68|69|70|71))\.json", path):
+    if re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones-r(?:30|31|41|42|44|45|46|47|48|49|50|51|52|54)|empire-r(?:59|60|64|65|66|67|68|69|70|72))\.json", path):
         return APPEARANCE_OWNERS, APPEARANCE_CHECKS
     if path in {"README.md", "manifest.json", "manifest-v3.json", "manifest-v3-current.json",
                 ".gitattributes", ".github/workflows/forge-packages.yml",

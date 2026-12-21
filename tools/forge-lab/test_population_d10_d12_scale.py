@@ -92,7 +92,7 @@ class Accounting(unittest.TestCase):
         tampered["cells"][first_cell]["live"]["mean"] += 0.5
         with self.assertRaises(AssertionError):
             reconcile_summary_episodes(self, tampered, triple_records, triple)
-        valid_run = {"reps": 300, "missions": 108000, "replay_equal": 24, "controls_passed": 6, "arrival_controls": 3}
+        valid_run = {"reps": 300, "missions": 108000, "replay_equal": 24, "controls_passed": 6, "arrival_controls": 4}
         controls_ok = "\n".join(EXPECTED_G04_CONTROLS) + "\n"
         scale_ok = "\n".join(EXPECTED_SCALE_CONTROLS) + "\n"
         self.assertEqual(len(assert_run_controls_and_grid(self, valid_run, controls_ok, scale_ok)), 108000)
@@ -101,12 +101,12 @@ class Accounting(unittest.TestCase):
             dict(valid_run, reps=150),
             dict(valid_run, missions=54000),
             dict(valid_run, controls_passed=5),
-            dict(valid_run, arrival_controls=2),
+            dict(valid_run, arrival_controls=3),
         ):
             with self.subTest(bad_run=bad_run), self.assertRaises(AssertionError):
                 assert_run_controls_and_grid(self, bad_run, controls_ok, scale_ok)
         dup_controls = "\n".join((EXPECTED_G04_CONTROLS[0], *EXPECTED_G04_CONTROLS[:-1])) + "\n"
-        dup_scale = "\n".join((EXPECTED_SCALE_CONTROLS[0], EXPECTED_SCALE_CONTROLS[0], EXPECTED_SCALE_CONTROLS[1])) + "\n"
+        dup_scale = "\n".join((EXPECTED_SCALE_CONTROLS[0], *EXPECTED_SCALE_CONTROLS[:-1])) + "\n"
         with self.assertRaises(AssertionError):
             assert_run_controls_and_grid(self, valid_run, dup_controls, scale_ok)
         with self.assertRaises(AssertionError):
@@ -321,6 +321,7 @@ EXPECTED_SCALE_CONTROLS = (
     "PASS eight far-side jobs staggered 1.5 s and verified at emergence",
     "PASS strict height, ordinal and LOS boundaries",
     "PASS closed and restored D12 patrol valve",
+    "PASS deferred TIMER carrier probe (8-seat and 3-seat) clamps retry to 2 s",
 )
 
 

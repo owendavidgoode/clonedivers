@@ -1,9 +1,9 @@
 {
   "format": 3,
   "pack": {
-    "version": "2026.12.20-r71",
+    "version": "2026.12.20-r72",
     "name": "EmpireDivers Forge",
-    "notes": "Overhauled OT Stormtrooper armors, Biker Scout, KX-Series Security Droid, Jumptroopers, Royal Guard, Phase II Imperial Clones, restored helmet neck seals, articulated Lambda Shuttle folding wings, zero-reverse Star Destroyers, EMPIREDIVERS title screen, restored OT AT-ST & Star Wars combat SFX, Stormtrooper helmet radio crunch, -70% Covenant chatter, and varied creature roars. Use Star Wars Localization 0.2.25 for matching labels and dialogue.",
+    "notes": "Overhauled OT Stormtrooper armors, Biker Scout, KX-Series Security Droid, Jumptroopers, Royal Guard, Phase II Imperial Clones, restored helmet neck seals, articulated Lambda Shuttle folding wings, zero-reverse Star Destroyers, EMPIREDIVERS title screen, restored OT AT-ST & Star Wars combat SFX, Stormtrooper helmet radio crunch, -70% Covenant chatter, and varied creature roars. Use Star Wars Localization 0.2.26 for matching labels and dialogue.",
     "gameBuild": "25480438",
     "gameDepots": [
       "1883032874832282552",
@@ -9880,7 +9880,7 @@
         "name": "9ba626afa44a3aa3.patch_1072",
         "size": 12015456,
         "sha256": "43f37aba5b896fb82df19c1e6e5058b62b4f81feba7d118548701cf5621eefc1",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/43f37aba5b896fb82df19c1e6e5058b62b4f81feba7d118548701cf5621eefc1",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/43f37aba5b896fb82df19c1e6e5058b62b4f81feba7d118548701cf5621eefc1",
         "modes": [
           "empire"
         ],
@@ -9904,7 +9904,7 @@
         "name": "9ba626afa44a3aa3.patch_1072.gpu_resources",
         "size": 359890048,
         "sha256": "d9b7e25020d937afb2daba4226f62aac6489d33c291a81d2565c98d81b0b9ee7",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/d9b7e25020d937afb2daba4226f62aac6489d33c291a81d2565c98d81b0b9ee7",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/d9b7e25020d937afb2daba4226f62aac6489d33c291a81d2565c98d81b0b9ee7",
         "modes": [
           "empire"
         ],
@@ -9916,7 +9916,7 @@
         "name": "9ba626afa44a3aa3.patch_1072",
         "size": 12015456,
         "sha256": "ea1eb86b0dc428ed18edf392082bb01149d64566322fa68b045ea48a9d17e29e",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/ea1eb86b0dc428ed18edf392082bb01149d64566322fa68b045ea48a9d17e29e",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/ea1eb86b0dc428ed18edf392082bb01149d64566322fa68b045ea48a9d17e29e",
         "modes": [
           "empire"
         ],
@@ -9928,7 +9928,7 @@
         "name": "9ba626afa44a3aa3.patch_1072.stream",
         "size": 202726912,
         "sha256": "a3c4123344ba773dacef4c434ec200a385234665f6ff8171bbb6c8dab0a30647",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/a3c4123344ba773dacef4c434ec200a385234665f6ff8171bbb6c8dab0a30647",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/a3c4123344ba773dacef4c434ec200a385234665f6ff8171bbb6c8dab0a30647",
         "modes": [
           "empire"
         ],
@@ -9940,7 +9940,7 @@
         "name": "9ba626afa44a3aa3.patch_1072.gpu_resources",
         "size": 175340672,
         "sha256": "d5bcea3af006174c38e60da487eb15d95d0650035329e24b925d2ea793562cfe",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/d5bcea3af006174c38e60da487eb15d95d0650035329e24b925d2ea793562cfe",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/d5bcea3af006174c38e60da487eb15d95d0650035329e24b925d2ea793562cfe",
         "modes": [
           "empire"
         ],
@@ -9952,7 +9952,7 @@
         "name": "9ba626afa44a3aa3.patch_1072",
         "size": 12015456,
         "sha256": "f7900c13469656e603c1b0708b8dd98d3326c686b252deb2b87d176d69fe7e2b",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/f7900c13469656e603c1b0708b8dd98d3326c686b252deb2b87d176d69fe7e2b",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/f7900c13469656e603c1b0708b8dd98d3326c686b252deb2b87d176d69fe7e2b",
         "modes": [
           "empire"
         ],
@@ -9964,7 +9964,7 @@
         "name": "9ba626afa44a3aa3.patch_1072.stream",
         "size": 73402624,
         "sha256": "4022e185ec48b031fb048f3d617c1b04161fbfce76ec083bac49d66d69b56d94",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/4022e185ec48b031fb048f3d617c1b04161fbfce76ec083bac49d66d69b56d94",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/4022e185ec48b031fb048f3d617c1b04161fbfce76ec083bac49d66d69b56d94",
         "modes": [
           "empire"
         ],
@@ -9976,7 +9976,7 @@
         "name": "9ba626afa44a3aa3.patch_1072.gpu_resources",
         "size": 157645952,
         "sha256": "a6506d57c74214574ea6455b054bf6461aaffff1a1e47f42544bc276c22cdd0c",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/a6506d57c74214574ea6455b054bf6461aaffff1a1e47f42544bc276c22cdd0c",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/a6506d57c74214574ea6455b054bf6461aaffff1a1e47f42544bc276c22cdd0c",
         "modes": [
           "empire"
         ],
@@ -9988,7 +9988,7 @@
         "name": "9ba626afa44a3aa3.patch_1072",
         "size": 12015456,
         "sha256": "a2813bb2c88027b8192a6947ee4e7436e5c632befdecb8c36ebecd2c163bd1eb",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/a2813bb2c88027b8192a6947ee4e7436e5c632befdecb8c36ebecd2c163bd1eb",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/a2813bb2c88027b8192a6947ee4e7436e5c632befdecb8c36ebecd2c163bd1eb",
         "modes": [
           "empire"
         ],
@@ -10000,7 +10000,7 @@
         "name": "9ba626afa44a3aa3.patch_1072.stream",
         "size": 18876672,
         "sha256": "6560b3dff49815e23571a695010f2da806ffe95e1cb7d1a941214297ed7a14b0",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/6560b3dff49815e23571a695010f2da806ffe95e1cb7d1a941214297ed7a14b0",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/6560b3dff49815e23571a695010f2da806ffe95e1cb7d1a941214297ed7a14b0",
         "modes": [
           "empire"
         ],
@@ -10012,7 +10012,7 @@
         "name": "9ba626afa44a3aa3.patch_1072.gpu_resources",
         "size": 157645952,
         "sha256": "a6506d57c74214574ea6455b054bf6461aaffff1a1e47f42544bc276c22cdd0c",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/a6506d57c74214574ea6455b054bf6461aaffff1a1e47f42544bc276c22cdd0c",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/a6506d57c74214574ea6455b054bf6461aaffff1a1e47f42544bc276c22cdd0c",
         "modes": [
           "empire"
         ],
@@ -10024,7 +10024,7 @@
         "name": "9ba626afa44a3aa3.patch_1072",
         "size": 12015456,
         "sha256": "46ddce99255aaba863e709d9eeb838f79b17cb9cdff44a152d50e91dda2e41a2",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/46ddce99255aaba863e709d9eeb838f79b17cb9cdff44a152d50e91dda2e41a2",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/46ddce99255aaba863e709d9eeb838f79b17cb9cdff44a152d50e91dda2e41a2",
         "modes": [
           "empire"
         ],
@@ -10036,7 +10036,7 @@
         "name": "9ba626afa44a3aa3.patch_1072.stream",
         "size": 9974016,
         "sha256": "d30b2e3dd6b2cfb487e1a4b4740e293baa339901cc3d58dff2a594d5d28ff6ce",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/d30b2e3dd6b2cfb487e1a4b4740e293baa339901cc3d58dff2a594d5d28ff6ce",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/d30b2e3dd6b2cfb487e1a4b4740e293baa339901cc3d58dff2a594d5d28ff6ce",
         "modes": [
           "empire"
         ],
@@ -10048,7 +10048,7 @@
         "name": "9ba626afa44a3aa3.patch_1072.gpu_resources",
         "size": 145096384,
         "sha256": "3307e10f4bac22c784265d3b4787fbc250ad1c090947aa57fec0bdd7abab26c3",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/3307e10f4bac22c784265d3b4787fbc250ad1c090947aa57fec0bdd7abab26c3",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/3307e10f4bac22c784265d3b4787fbc250ad1c090947aa57fec0bdd7abab26c3",
         "modes": [
           "empire"
         ],
@@ -10060,7 +10060,7 @@
         "name": "9ba626afa44a3aa3.patch_1073",
         "size": 928960,
         "sha256": "201669c166328391ee23ce12d8b296c9d77d36655d38f873ee495f24b4f91218",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/201669c166328391ee23ce12d8b296c9d77d36655d38f873ee495f24b4f91218",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/201669c166328391ee23ce12d8b296c9d77d36655d38f873ee495f24b4f91218",
         "modes": [
           "empire"
         ],
@@ -10084,7 +10084,7 @@
         "name": "9ba626afa44a3aa3.patch_1073.gpu_resources",
         "size": 14289040,
         "sha256": "01be85a92c96ce0d801cc58360ca68f3451e068208fd9df9bd27db96cfcccb0a",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/01be85a92c96ce0d801cc58360ca68f3451e068208fd9df9bd27db96cfcccb0a",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/01be85a92c96ce0d801cc58360ca68f3451e068208fd9df9bd27db96cfcccb0a",
         "modes": [
           "empire"
         ],
@@ -10096,7 +10096,7 @@
         "name": "9ba626afa44a3aa3.patch_1073",
         "size": 928960,
         "sha256": "201669c166328391ee23ce12d8b296c9d77d36655d38f873ee495f24b4f91218",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/201669c166328391ee23ce12d8b296c9d77d36655d38f873ee495f24b4f91218",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/201669c166328391ee23ce12d8b296c9d77d36655d38f873ee495f24b4f91218",
         "modes": [
           "empire"
         ],
@@ -10120,7 +10120,7 @@
         "name": "9ba626afa44a3aa3.patch_1073.gpu_resources",
         "size": 14289040,
         "sha256": "01be85a92c96ce0d801cc58360ca68f3451e068208fd9df9bd27db96cfcccb0a",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/01be85a92c96ce0d801cc58360ca68f3451e068208fd9df9bd27db96cfcccb0a",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/01be85a92c96ce0d801cc58360ca68f3451e068208fd9df9bd27db96cfcccb0a",
         "modes": [
           "empire"
         ],
@@ -10132,7 +10132,7 @@
         "name": "9ba626afa44a3aa3.patch_1073",
         "size": 928960,
         "sha256": "201669c166328391ee23ce12d8b296c9d77d36655d38f873ee495f24b4f91218",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/201669c166328391ee23ce12d8b296c9d77d36655d38f873ee495f24b4f91218",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/201669c166328391ee23ce12d8b296c9d77d36655d38f873ee495f24b4f91218",
         "modes": [
           "empire"
         ],
@@ -10156,7 +10156,7 @@
         "name": "9ba626afa44a3aa3.patch_1073.gpu_resources",
         "size": 14289040,
         "sha256": "01be85a92c96ce0d801cc58360ca68f3451e068208fd9df9bd27db96cfcccb0a",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/01be85a92c96ce0d801cc58360ca68f3451e068208fd9df9bd27db96cfcccb0a",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/01be85a92c96ce0d801cc58360ca68f3451e068208fd9df9bd27db96cfcccb0a",
         "modes": [
           "empire"
         ],
@@ -10168,7 +10168,7 @@
         "name": "9ba626afa44a3aa3.patch_1073",
         "size": 928960,
         "sha256": "201669c166328391ee23ce12d8b296c9d77d36655d38f873ee495f24b4f91218",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/201669c166328391ee23ce12d8b296c9d77d36655d38f873ee495f24b4f91218",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/201669c166328391ee23ce12d8b296c9d77d36655d38f873ee495f24b4f91218",
         "modes": [
           "empire"
         ],
@@ -10192,7 +10192,7 @@
         "name": "9ba626afa44a3aa3.patch_1073.gpu_resources",
         "size": 14289040,
         "sha256": "01be85a92c96ce0d801cc58360ca68f3451e068208fd9df9bd27db96cfcccb0a",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/01be85a92c96ce0d801cc58360ca68f3451e068208fd9df9bd27db96cfcccb0a",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/01be85a92c96ce0d801cc58360ca68f3451e068208fd9df9bd27db96cfcccb0a",
         "modes": [
           "empire"
         ],
@@ -10204,7 +10204,7 @@
         "name": "9ba626afa44a3aa3.patch_1073",
         "size": 928960,
         "sha256": "7e532e7a7bbaee3f04a6900a7244263ffadcb438601972d814e908ac089d8b7f",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/7e532e7a7bbaee3f04a6900a7244263ffadcb438601972d814e908ac089d8b7f",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/7e532e7a7bbaee3f04a6900a7244263ffadcb438601972d814e908ac089d8b7f",
         "modes": [
           "empire"
         ],
@@ -10228,7 +10228,7 @@
         "name": "9ba626afa44a3aa3.patch_1073.gpu_resources",
         "size": 13826960,
         "sha256": "ef640a7ef969e2e038054509e7121c8c51194315abcc9435eba80afe370c3c7e",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/ef640a7ef969e2e038054509e7121c8c51194315abcc9435eba80afe370c3c7e",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/ef640a7ef969e2e038054509e7121c8c51194315abcc9435eba80afe370c3c7e",
         "modes": [
           "empire"
         ],
@@ -10238,9 +10238,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_1074",
-        "size": 2138672,
-        "sha256": "2a8f95a73aff582cb36ee8bd5780212691008d8414fea90704524691b088c5c3",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/2a8f95a73aff582cb36ee8bd5780212691008d8414fea90704524691b088c5c3",
+        "size": 2172176,
+        "sha256": "78b522367e221cd2ff5c951504cd87cdd08b14d7c622ecb8074639b167bb32ba",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/78b522367e221cd2ff5c951504cd87cdd08b14d7c622ecb8074639b167bb32ba",
         "modes": [
           "empire"
         ],
@@ -10262,9 +10262,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_1074.gpu_resources",
-        "size": 125633728,
-        "sha256": "142f88c8d37596784f20be971a63d13e531399a095e85953a4dfd455cb669994",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/142f88c8d37596784f20be971a63d13e531399a095e85953a4dfd455cb669994",
+        "size": 162408128,
+        "sha256": "a1ff20a135deb4ecb31df32630ffca0b9d9d320426590993e2e406c4844f0ab5",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/a1ff20a135deb4ecb31df32630ffca0b9d9d320426590993e2e406c4844f0ab5",
         "modes": [
           "empire"
         ],
@@ -10274,9 +10274,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_1074",
-        "size": 2138672,
-        "sha256": "13755c754304206089a2c9d610b1fd334d731fda06471386950bb5fed81b833a",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/13755c754304206089a2c9d610b1fd334d731fda06471386950bb5fed81b833a",
+        "size": 2172176,
+        "sha256": "c540bc3433dc250ba8f27b61cba0ff7e7ce3b9ced692b6f4aff2c71c295c9d37",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/c540bc3433dc250ba8f27b61cba0ff7e7ce3b9ced692b6f4aff2c71c295c9d37",
         "modes": [
           "empire"
         ],
@@ -10286,9 +10286,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_1074.stream",
-        "size": 16777344,
-        "sha256": "d8d798ddcc22ce68adadda875167d36930fe3848ff05187d5492c4e4a7e9eae9",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/d8d798ddcc22ce68adadda875167d36930fe3848ff05187d5492c4e4a7e9eae9",
+        "size": 53128576,
+        "sha256": "e4b538f03d430e02f1feb0d55f62f700d5dc31c0a683e5791b281e7f3d1f38e5",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/e4b538f03d430e02f1feb0d55f62f700d5dc31c0a683e5791b281e7f3d1f38e5",
         "modes": [
           "empire"
         ],
@@ -10298,9 +10298,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_1074.gpu_resources",
-        "size": 109905088,
-        "sha256": "5956c1eb3aa01450858124bf5e736ea81a584a399eae5a217ed7e0900a7233a1",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/5956c1eb3aa01450858124bf5e736ea81a584a399eae5a217ed7e0900a7233a1",
+        "size": 115222208,
+        "sha256": "4ca6c08b91302ec14878f9300fd32a2f05f573275b768f0fab22bec3ba093f20",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/4ca6c08b91302ec14878f9300fd32a2f05f573275b768f0fab22bec3ba093f20",
         "modes": [
           "empire"
         ],
@@ -10310,9 +10310,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_1074",
-        "size": 2138672,
-        "sha256": "fdbf643d992a99c7c45473df786a026df9559e2b636f18e6dac1a8c03a488da6",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/fdbf643d992a99c7c45473df786a026df9559e2b636f18e6dac1a8c03a488da6",
+        "size": 2172176,
+        "sha256": "b4dca7ba2a96e38315d3d29e695ec1dcdf7f9e6645e7bb5f1a499e9f1e72b748",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/b4dca7ba2a96e38315d3d29e695ec1dcdf7f9e6645e7bb5f1a499e9f1e72b748",
         "modes": [
           "empire"
         ],
@@ -10322,9 +10322,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_1074.stream",
-        "size": 4194432,
-        "sha256": "cff331b78a5566be5a8abdd4192a894d1a4e8850fa62adc636d6f7813439d5bf",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/cff331b78a5566be5a8abdd4192a894d1a4e8850fa62adc636d6f7813439d5bf",
+        "size": 23768448,
+        "sha256": "13845ea7f393f623564743e5a5f393c95099dbe14979a2ae460e551551e2316d",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/13845ea7f393f623564743e5a5f393c95099dbe14979a2ae460e551551e2316d",
         "modes": [
           "empire"
         ],
@@ -10334,9 +10334,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_1074.gpu_resources",
-        "size": 108922048,
-        "sha256": "e8f8408f15209108a5fa4d366809729e1a5af4376026258d4ea1b917a4377ed0",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/e8f8408f15209108a5fa4d366809729e1a5af4376026258d4ea1b917a4377ed0",
+        "size": 109651648,
+        "sha256": "d38bf33bd19255563b5908e4758a20933c82597c9e49bfc1a47a042b9c739829",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/d38bf33bd19255563b5908e4758a20933c82597c9e49bfc1a47a042b9c739829",
         "modes": [
           "empire"
         ],
@@ -10346,9 +10346,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_1074",
-        "size": 2138672,
-        "sha256": "63fda949421270822a375c3080abbde7ff5d531ad0194777910a5bec7f64aaaa",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/63fda949421270822a375c3080abbde7ff5d531ad0194777910a5bec7f64aaaa",
+        "size": 2172176,
+        "sha256": "321c3a6baf65dbac79993104a5032a7606d08fd68856f4136b6f98db7a272a73",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/321c3a6baf65dbac79993104a5032a7606d08fd68856f4136b6f98db7a272a73",
         "modes": [
           "empire"
         ],
@@ -10358,9 +10358,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_1074.stream",
-        "size": 1048704,
-        "sha256": "33226c8029fce70224c937fd2660d3ce4b5133f27b5d916188903500ecb9207f",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/33226c8029fce70224c937fd2660d3ce4b5133f27b5d916188903500ecb9207f",
+        "size": 5942656,
+        "sha256": "c449cc40af711922c0c8cf1d66e837397af1775918555580023ea1f8d270e242",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/c449cc40af711922c0c8cf1d66e837397af1775918555580023ea1f8d270e242",
         "modes": [
           "empire"
         ],
@@ -10370,9 +10370,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_1074.gpu_resources",
-        "size": 108922048,
-        "sha256": "e8f8408f15209108a5fa4d366809729e1a5af4376026258d4ea1b917a4377ed0",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/e8f8408f15209108a5fa4d366809729e1a5af4376026258d4ea1b917a4377ed0",
+        "size": 109651648,
+        "sha256": "d38bf33bd19255563b5908e4758a20933c82597c9e49bfc1a47a042b9c739829",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/d38bf33bd19255563b5908e4758a20933c82597c9e49bfc1a47a042b9c739829",
         "modes": [
           "empire"
         ],
@@ -10382,9 +10382,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_1074",
-        "size": 2196592,
-        "sha256": "481d358e7c0341dad776e2787e4f7bcc232a6274c15f7dc09ca8c02e473fa304",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/481d358e7c0341dad776e2787e4f7bcc232a6274c15f7dc09ca8c02e473fa304",
+        "size": 2230096,
+        "sha256": "878700bf65864bde86fcc4d17ed5989c84094081c9de97f032d97f952348d9da",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/878700bf65864bde86fcc4d17ed5989c84094081c9de97f032d97f952348d9da",
         "modes": [
           "empire"
         ],
@@ -10394,9 +10394,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_1074.stream",
-        "size": 262272,
-        "sha256": "870e5e933912b7fe3ed7c88b4f309aa045cfb053559ac4d6921d856998e5cd68",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/870e5e933912b7fe3ed7c88b4f309aa045cfb053559ac4d6921d856998e5cd68",
+        "size": 1486208,
+        "sha256": "6e415e3fd9d1510ee4c81db14a4256a082ac37f78793f3192c2fceb1773b9479",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/6e415e3fd9d1510ee4c81db14a4256a082ac37f78793f3192c2fceb1773b9479",
         "modes": [
           "empire"
         ],
@@ -10406,9 +10406,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_1074.gpu_resources",
-        "size": 68189184,
-        "sha256": "4cfcbca1b0a29996e0926190670a64d802f24784530e14e2572cc08be93dfdd3",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/4cfcbca1b0a29996e0926190670a64d802f24784530e14e2572cc08be93dfdd3",
+        "size": 68689408,
+        "sha256": "dfaef033eae021ccf9c98c290bc231a9a48223cc9b2d282a2258a9b106a947a9",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/dfaef033eae021ccf9c98c290bc231a9a48223cc9b2d282a2258a9b106a947a9",
         "modes": [
           "empire"
         ],
@@ -10418,9 +10418,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_1075",
-        "size": 179028,
-        "sha256": "cc4fd907eed536b11746b197ae17ed7f46fa6147c8461891f27103d20d49a0a7",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/cc4fd907eed536b11746b197ae17ed7f46fa6147c8461891f27103d20d49a0a7",
+        "size": 178900,
+        "sha256": "6fdf24ce1cb06c0e057a2a8e418e11461ee726f0c8e53993b273ea331cff74c5",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/6fdf24ce1cb06c0e057a2a8e418e11461ee726f0c8e53993b273ea331cff74c5",
         "modes": [
           "empire"
         ],
@@ -10444,7 +10444,7 @@
         "name": "9ba626afa44a3aa3.patch_1075.gpu_resources",
         "size": 9775392,
         "sha256": "11878cc72a4a79916475fba73322cbebc9b61a02fc4f1d43fc6226bbac21d22a",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/11878cc72a4a79916475fba73322cbebc9b61a02fc4f1d43fc6226bbac21d22a",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/11878cc72a4a79916475fba73322cbebc9b61a02fc4f1d43fc6226bbac21d22a",
         "modes": [
           "empire"
         ],
@@ -10454,9 +10454,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_1075",
-        "size": 179028,
-        "sha256": "ea67212c04b6b1a4fd1903acb5edb34145db034c867b10eea7653d8c1ba78770",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/ea67212c04b6b1a4fd1903acb5edb34145db034c867b10eea7653d8c1ba78770",
+        "size": 178900,
+        "sha256": "b9078bf5827442e02d78f552d23870f0b2318b6c33dbdd7e44d4daa9ae99a9fd",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/b9078bf5827442e02d78f552d23870f0b2318b6c33dbdd7e44d4daa9ae99a9fd",
         "modes": [
           "empire"
         ],
@@ -10468,7 +10468,7 @@
         "name": "9ba626afa44a3aa3.patch_1075.stream",
         "size": 9775392,
         "sha256": "11878cc72a4a79916475fba73322cbebc9b61a02fc4f1d43fc6226bbac21d22a",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/11878cc72a4a79916475fba73322cbebc9b61a02fc4f1d43fc6226bbac21d22a",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/11878cc72a4a79916475fba73322cbebc9b61a02fc4f1d43fc6226bbac21d22a",
         "modes": [
           "empire"
         ],
@@ -10480,7 +10480,7 @@
         "name": "9ba626afa44a3aa3.patch_1075.gpu_resources",
         "size": 714976,
         "sha256": "636a1c4b7e7e2a4312d71dc18f306178000c6bc1c9ab30d56c542c1c6c9fc97e",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/636a1c4b7e7e2a4312d71dc18f306178000c6bc1c9ab30d56c542c1c6c9fc97e",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/636a1c4b7e7e2a4312d71dc18f306178000c6bc1c9ab30d56c542c1c6c9fc97e",
         "modes": [
           "empire"
         ],
@@ -10490,9 +10490,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_1075",
-        "size": 179028,
-        "sha256": "01204051a0e160e61c0b6b34bf9ff97ec524a029cc405609b8b700b105a281f2",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/01204051a0e160e61c0b6b34bf9ff97ec524a029cc405609b8b700b105a281f2",
+        "size": 178900,
+        "sha256": "5e8364d0156169865ae9e70cb9c1732d56a3454abff07bb61e5fcb9266d37925",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/5e8364d0156169865ae9e70cb9c1732d56a3454abff07bb61e5fcb9266d37925",
         "modes": [
           "empire"
         ],
@@ -10504,7 +10504,7 @@
         "name": "9ba626afa44a3aa3.patch_1075.stream",
         "size": 2925904,
         "sha256": "342360510c388bdf1fa3971dac0ceb208109d22faf3d582c08bbdd37cbf9e67c",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/342360510c388bdf1fa3971dac0ceb208109d22faf3d582c08bbdd37cbf9e67c",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/342360510c388bdf1fa3971dac0ceb208109d22faf3d582c08bbdd37cbf9e67c",
         "modes": [
           "empire"
         ],
@@ -10516,7 +10516,7 @@
         "name": "9ba626afa44a3aa3.patch_1075.gpu_resources",
         "size": 45136,
         "sha256": "e32257124b31d1443fc8f0b0a3fe1ce1216fa9308de67eda967ea5f20c899212",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/e32257124b31d1443fc8f0b0a3fe1ce1216fa9308de67eda967ea5f20c899212",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/e32257124b31d1443fc8f0b0a3fe1ce1216fa9308de67eda967ea5f20c899212",
         "modes": [
           "empire"
         ],
@@ -10526,9 +10526,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_1075",
-        "size": 179028,
-        "sha256": "ec73495439b3e8f9c8cc2292a3b3a02a797f506e1884df25c03a8623e38acdcc",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/ec73495439b3e8f9c8cc2292a3b3a02a797f506e1884df25c03a8623e38acdcc",
+        "size": 178900,
+        "sha256": "1dd1119766cb08092e6129363d0f8eaac684de5f7bdf202cd2444428efc5f064",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/1dd1119766cb08092e6129363d0f8eaac684de5f7bdf202cd2444428efc5f064",
         "modes": [
           "empire"
         ],
@@ -10540,7 +10540,7 @@
         "name": "9ba626afa44a3aa3.patch_1075.stream",
         "size": 729872,
         "sha256": "f0998e011c6c0b27761a0cc823848e102c05583192f6e6a66f846cc1740d7050",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/f0998e011c6c0b27761a0cc823848e102c05583192f6e6a66f846cc1740d7050",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/f0998e011c6c0b27761a0cc823848e102c05583192f6e6a66f846cc1740d7050",
         "modes": [
           "empire"
         ],
@@ -10552,7 +10552,7 @@
         "name": "9ba626afa44a3aa3.patch_1075.gpu_resources",
         "size": 45136,
         "sha256": "04282cfeb9b7b331c6de5a94f6d86222106511eb337c0cfe92f729dd05a7b32c",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/04282cfeb9b7b331c6de5a94f6d86222106511eb337c0cfe92f729dd05a7b32c",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/04282cfeb9b7b331c6de5a94f6d86222106511eb337c0cfe92f729dd05a7b32c",
         "modes": [
           "empire"
         ],
@@ -10562,9 +10562,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_1075",
-        "size": 179028,
-        "sha256": "d38029dd463631193bdfddf21aa13a2b00430e65ac80a8b8e4e8d62942652091",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/d38029dd463631193bdfddf21aa13a2b00430e65ac80a8b8e4e8d62942652091",
+        "size": 178900,
+        "sha256": "bd36718db3b4e9c8bf74cd16f19519590c9733e167570a0e4c5074ec1d0e396a",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/bd36718db3b4e9c8bf74cd16f19519590c9733e167570a0e4c5074ec1d0e396a",
         "modes": [
           "empire"
         ],
@@ -10576,7 +10576,7 @@
         "name": "9ba626afa44a3aa3.patch_1075.stream",
         "size": 181904,
         "sha256": "b0657357a3015481f484c73ddf7b425dcdd1a969caabf053cbc453ce04a882e1",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/b0657357a3015481f484c73ddf7b425dcdd1a969caabf053cbc453ce04a882e1",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/b0657357a3015481f484c73ddf7b425dcdd1a969caabf053cbc453ce04a882e1",
         "modes": [
           "empire"
         ],
@@ -10588,7 +10588,7 @@
         "name": "9ba626afa44a3aa3.patch_1075.gpu_resources",
         "size": 11024,
         "sha256": "630fb22fe117140d8485248ab5e006c93ab028cce84891e427b05cf12fd69d7f",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/630fb22fe117140d8485248ab5e006c93ab028cce84891e427b05cf12fd69d7f",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/630fb22fe117140d8485248ab5e006c93ab028cce84891e427b05cf12fd69d7f",
         "modes": [
           "empire"
         ],
@@ -10603,7 +10603,7 @@
         "name": "9ba626afa44a3aa3.patch_1076",
         "sha256": "c2f0c9f0067a11c6a3e29cb163fc920bd975f1ba1fdd54ca7149b19738946f07",
         "size": 607184091,
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/c2f0c9f0067a11c6a3e29cb163fc920bd975f1ba1fdd54ca7149b19738946f07"
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/c2f0c9f0067a11c6a3e29cb163fc920bd975f1ba1fdd54ca7149b19738946f07"
       },
       {
         "modes": [
@@ -10630,7 +10630,7 @@
         "name": "9ba626afa44a3aa3.patch_1077",
         "sha256": "0f75190fef9c7e1b65f9c761cb4d06250095bf8fcb96436908c5825b69e79536",
         "size": 529950712,
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/0f75190fef9c7e1b65f9c761cb4d06250095bf8fcb96436908c5825b69e79536"
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/0f75190fef9c7e1b65f9c761cb4d06250095bf8fcb96436908c5825b69e79536"
       },
       {
         "modes": [
@@ -10657,7 +10657,7 @@
         "name": "9ba626afa44a3aa3.patch_1078",
         "sha256": "eccd6ac8967357b60cd1e24c74e5c0313e25947221ff8e018e0acf59bc785ded",
         "size": 330351550,
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/eccd6ac8967357b60cd1e24c74e5c0313e25947221ff8e018e0acf59bc785ded"
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/eccd6ac8967357b60cd1e24c74e5c0313e25947221ff8e018e0acf59bc785ded"
       },
       {
         "modes": [
@@ -10666,7 +10666,7 @@
         "name": "9ba626afa44a3aa3.patch_1078.stream",
         "sha256": "b1cbd86686f783f151c2b38e8f9632f464e720f8f942ca127a4e1dc3378d2805",
         "size": 348160,
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/b1cbd86686f783f151c2b38e8f9632f464e720f8f942ca127a4e1dc3378d2805"
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/b1cbd86686f783f151c2b38e8f9632f464e720f8f942ca127a4e1dc3378d2805"
       },
       {
         "modes": [
@@ -10684,7 +10684,7 @@
         "name": "9ba626afa44a3aa3.patch_1079",
         "sha256": "a0438ab24ee030439aae6e2239fc8b5018451b7bd24e20415dc9e8434f014fc1",
         "size": 15000916,
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/a0438ab24ee030439aae6e2239fc8b5018451b7bd24e20415dc9e8434f014fc1"
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/a0438ab24ee030439aae6e2239fc8b5018451b7bd24e20415dc9e8434f014fc1"
       },
       {
         "modes": [
@@ -10693,7 +10693,7 @@
         "name": "9ba626afa44a3aa3.patch_1079.stream",
         "sha256": "c1782c35590bb2ff4cb8a0edba6a67eeb0e783412abe359fe868c83b05f915cc",
         "size": 239647488,
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/c1782c35590bb2ff4cb8a0edba6a67eeb0e783412abe359fe868c83b05f915cc"
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/c1782c35590bb2ff4cb8a0edba6a67eeb0e783412abe359fe868c83b05f915cc"
       },
       {
         "modes": [
@@ -10711,7 +10711,7 @@
         "name": "9ba626afa44a3aa3.patch_1080",
         "sha256": "78655d5a0cc2581916e8a552e756380695bbbfe12349d44e88543dad24dd310f",
         "size": 6537272,
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/78655d5a0cc2581916e8a552e756380695bbbfe12349d44e88543dad24dd310f"
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/78655d5a0cc2581916e8a552e756380695bbbfe12349d44e88543dad24dd310f"
       },
       {
         "modes": [
@@ -10720,7 +10720,7 @@
         "name": "9ba626afa44a3aa3.patch_1080.stream",
         "sha256": "844f70a4daafb05e09853b2c571466b08d21e44ffc0ece72baf0133db3499292",
         "size": 787107328,
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/844f70a4daafb05e09853b2c571466b08d21e44ffc0ece72baf0133db3499292"
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/844f70a4daafb05e09853b2c571466b08d21e44ffc0ece72baf0133db3499292"
       },
       {
         "modes": [
@@ -10735,7 +10735,7 @@
         "name": "9ba626afa44a3aa3.patch_1081",
         "size": 206256,
         "sha256": "823b4c96b7c21252bd22824e5ae002009089ed6ae4890bc638da60a7cb977beb",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/823b4c96b7c21252bd22824e5ae002009089ed6ae4890bc638da60a7cb977beb",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/823b4c96b7c21252bd22824e5ae002009089ed6ae4890bc638da60a7cb977beb",
         "modes": [
           "empire"
         ],
@@ -10749,7 +10749,7 @@
         "name": "9ba626afa44a3aa3.patch_1081",
         "size": 206256,
         "sha256": "823b4c96b7c21252bd22824e5ae002009089ed6ae4890bc638da60a7cb977beb",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/823b4c96b7c21252bd22824e5ae002009089ed6ae4890bc638da60a7cb977beb",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/823b4c96b7c21252bd22824e5ae002009089ed6ae4890bc638da60a7cb977beb",
         "modes": [
           "empire"
         ],
@@ -10789,7 +10789,7 @@
         "name": "9ba626afa44a3aa3.patch_1081.gpu_resources",
         "size": 68757824,
         "sha256": "c852dd7a24a060a9ab9f8d9a2b3c42516f01df5a19c4d7cec5b660277fc0e1f3",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/c852dd7a24a060a9ab9f8d9a2b3c42516f01df5a19c4d7cec5b660277fc0e1f3",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/c852dd7a24a060a9ab9f8d9a2b3c42516f01df5a19c4d7cec5b660277fc0e1f3",
         "modes": [
           "empire"
         ],
@@ -10803,7 +10803,7 @@
         "name": "9ba626afa44a3aa3.patch_1081.gpu_resources",
         "size": 68757824,
         "sha256": "c852dd7a24a060a9ab9f8d9a2b3c42516f01df5a19c4d7cec5b660277fc0e1f3",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/c852dd7a24a060a9ab9f8d9a2b3c42516f01df5a19c4d7cec5b660277fc0e1f3",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/c852dd7a24a060a9ab9f8d9a2b3c42516f01df5a19c4d7cec5b660277fc0e1f3",
         "modes": [
           "empire"
         ],
@@ -10816,7 +10816,7 @@
         "name": "9ba626afa44a3aa3.patch_1081",
         "size": 206256,
         "sha256": "8cba701a994eff69f3c38d3161f0305185f2337fbbfa0c2e0f1585874ea15e36",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/8cba701a994eff69f3c38d3161f0305185f2337fbbfa0c2e0f1585874ea15e36",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/8cba701a994eff69f3c38d3161f0305185f2337fbbfa0c2e0f1585874ea15e36",
         "modes": [
           "empire"
         ],
@@ -10830,7 +10830,7 @@
         "name": "9ba626afa44a3aa3.patch_1081",
         "size": 206256,
         "sha256": "8cba701a994eff69f3c38d3161f0305185f2337fbbfa0c2e0f1585874ea15e36",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/8cba701a994eff69f3c38d3161f0305185f2337fbbfa0c2e0f1585874ea15e36",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/8cba701a994eff69f3c38d3161f0305185f2337fbbfa0c2e0f1585874ea15e36",
         "modes": [
           "empire"
         ],
@@ -10843,7 +10843,7 @@
         "name": "9ba626afa44a3aa3.patch_1081.stream",
         "size": 44739328,
         "sha256": "0affe75a33a22018f8b5d62cab09eb4adbaeb34a7c724f3267fd8c96069a0db7",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/0affe75a33a22018f8b5d62cab09eb4adbaeb34a7c724f3267fd8c96069a0db7",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/0affe75a33a22018f8b5d62cab09eb4adbaeb34a7c724f3267fd8c96069a0db7",
         "modes": [
           "empire"
         ],
@@ -10857,7 +10857,7 @@
         "name": "9ba626afa44a3aa3.patch_1081.stream",
         "size": 44739328,
         "sha256": "0affe75a33a22018f8b5d62cab09eb4adbaeb34a7c724f3267fd8c96069a0db7",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/0affe75a33a22018f8b5d62cab09eb4adbaeb34a7c724f3267fd8c96069a0db7",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/0affe75a33a22018f8b5d62cab09eb4adbaeb34a7c724f3267fd8c96069a0db7",
         "modes": [
           "empire"
         ],
@@ -10870,7 +10870,7 @@
         "name": "9ba626afa44a3aa3.patch_1081.gpu_resources",
         "size": 24717632,
         "sha256": "70c4fed6a31e3955001b28f8445a2fc48a7d455ad5d9a03149f79316c5345937",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/70c4fed6a31e3955001b28f8445a2fc48a7d455ad5d9a03149f79316c5345937",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/70c4fed6a31e3955001b28f8445a2fc48a7d455ad5d9a03149f79316c5345937",
         "modes": [
           "empire"
         ],
@@ -10884,7 +10884,7 @@
         "name": "9ba626afa44a3aa3.patch_1081.gpu_resources",
         "size": 24717632,
         "sha256": "70c4fed6a31e3955001b28f8445a2fc48a7d455ad5d9a03149f79316c5345937",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/70c4fed6a31e3955001b28f8445a2fc48a7d455ad5d9a03149f79316c5345937",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/70c4fed6a31e3955001b28f8445a2fc48a7d455ad5d9a03149f79316c5345937",
         "modes": [
           "empire"
         ],
@@ -10897,7 +10897,7 @@
         "name": "9ba626afa44a3aa3.patch_1081",
         "size": 206256,
         "sha256": "1cc60b99c61dbf7ee3ea8078d1bc354b97ca69dfa849d6edcbc74d5fb0844804",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/1cc60b99c61dbf7ee3ea8078d1bc354b97ca69dfa849d6edcbc74d5fb0844804",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/1cc60b99c61dbf7ee3ea8078d1bc354b97ca69dfa849d6edcbc74d5fb0844804",
         "modes": [
           "empire"
         ],
@@ -10911,7 +10911,7 @@
         "name": "9ba626afa44a3aa3.patch_1081",
         "size": 206256,
         "sha256": "1cc60b99c61dbf7ee3ea8078d1bc354b97ca69dfa849d6edcbc74d5fb0844804",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/1cc60b99c61dbf7ee3ea8078d1bc354b97ca69dfa849d6edcbc74d5fb0844804",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/1cc60b99c61dbf7ee3ea8078d1bc354b97ca69dfa849d6edcbc74d5fb0844804",
         "modes": [
           "empire"
         ],
@@ -10924,7 +10924,7 @@
         "name": "9ba626afa44a3aa3.patch_1081.stream",
         "size": 2796288,
         "sha256": "9452f75a4aaab604c9836dde46c0ae0937085265a6b00037633a7a9365c960c7",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/9452f75a4aaab604c9836dde46c0ae0937085265a6b00037633a7a9365c960c7",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/9452f75a4aaab604c9836dde46c0ae0937085265a6b00037633a7a9365c960c7",
         "modes": [
           "empire"
         ],
@@ -10938,7 +10938,7 @@
         "name": "9ba626afa44a3aa3.patch_1081.stream",
         "size": 2796288,
         "sha256": "9452f75a4aaab604c9836dde46c0ae0937085265a6b00037633a7a9365c960c7",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/9452f75a4aaab604c9836dde46c0ae0937085265a6b00037633a7a9365c960c7",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/9452f75a4aaab604c9836dde46c0ae0937085265a6b00037633a7a9365c960c7",
         "modes": [
           "empire"
         ],
@@ -10951,7 +10951,7 @@
         "name": "9ba626afa44a3aa3.patch_1081.gpu_resources",
         "size": 24062272,
         "sha256": "16438b14f978bd470e6ef51930f6f4f3bf17297f8e5093b7fdb25ae02cafd4e6",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/16438b14f978bd470e6ef51930f6f4f3bf17297f8e5093b7fdb25ae02cafd4e6",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/16438b14f978bd470e6ef51930f6f4f3bf17297f8e5093b7fdb25ae02cafd4e6",
         "modes": [
           "empire"
         ],
@@ -10965,7 +10965,7 @@
         "name": "9ba626afa44a3aa3.patch_1081.gpu_resources",
         "size": 24062272,
         "sha256": "16438b14f978bd470e6ef51930f6f4f3bf17297f8e5093b7fdb25ae02cafd4e6",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/16438b14f978bd470e6ef51930f6f4f3bf17297f8e5093b7fdb25ae02cafd4e6",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/16438b14f978bd470e6ef51930f6f4f3bf17297f8e5093b7fdb25ae02cafd4e6",
         "modes": [
           "empire"
         ],
@@ -10978,7 +10978,7 @@
         "name": "9ba626afa44a3aa3.patch_1081",
         "size": 206256,
         "sha256": "5465cb7ea701c1721eef3294e08f16071a507bdd2f96d74ef3183dae65ad0eee",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/5465cb7ea701c1721eef3294e08f16071a507bdd2f96d74ef3183dae65ad0eee",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/5465cb7ea701c1721eef3294e08f16071a507bdd2f96d74ef3183dae65ad0eee",
         "modes": [
           "empire"
         ],
@@ -10992,7 +10992,7 @@
         "name": "9ba626afa44a3aa3.patch_1081",
         "size": 206256,
         "sha256": "5465cb7ea701c1721eef3294e08f16071a507bdd2f96d74ef3183dae65ad0eee",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/5465cb7ea701c1721eef3294e08f16071a507bdd2f96d74ef3183dae65ad0eee",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/5465cb7ea701c1721eef3294e08f16071a507bdd2f96d74ef3183dae65ad0eee",
         "modes": [
           "empire"
         ],
@@ -11005,7 +11005,7 @@
         "name": "9ba626afa44a3aa3.patch_1081.stream",
         "size": 699136,
         "sha256": "a8394c6e465a18953de52fc1911816fb574590aec6cad424ed9d58f1be6dfe14",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/a8394c6e465a18953de52fc1911816fb574590aec6cad424ed9d58f1be6dfe14",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/a8394c6e465a18953de52fc1911816fb574590aec6cad424ed9d58f1be6dfe14",
         "modes": [
           "empire"
         ],
@@ -11019,7 +11019,7 @@
         "name": "9ba626afa44a3aa3.patch_1081.stream",
         "size": 699136,
         "sha256": "a8394c6e465a18953de52fc1911816fb574590aec6cad424ed9d58f1be6dfe14",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/a8394c6e465a18953de52fc1911816fb574590aec6cad424ed9d58f1be6dfe14",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/a8394c6e465a18953de52fc1911816fb574590aec6cad424ed9d58f1be6dfe14",
         "modes": [
           "empire"
         ],
@@ -11032,7 +11032,7 @@
         "name": "9ba626afa44a3aa3.patch_1081.gpu_resources",
         "size": 24062272,
         "sha256": "16438b14f978bd470e6ef51930f6f4f3bf17297f8e5093b7fdb25ae02cafd4e6",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/16438b14f978bd470e6ef51930f6f4f3bf17297f8e5093b7fdb25ae02cafd4e6",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/16438b14f978bd470e6ef51930f6f4f3bf17297f8e5093b7fdb25ae02cafd4e6",
         "modes": [
           "empire"
         ],
@@ -11046,7 +11046,7 @@
         "name": "9ba626afa44a3aa3.patch_1081.gpu_resources",
         "size": 24062272,
         "sha256": "16438b14f978bd470e6ef51930f6f4f3bf17297f8e5093b7fdb25ae02cafd4e6",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/16438b14f978bd470e6ef51930f6f4f3bf17297f8e5093b7fdb25ae02cafd4e6",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/16438b14f978bd470e6ef51930f6f4f3bf17297f8e5093b7fdb25ae02cafd4e6",
         "modes": [
           "empire"
         ],
@@ -11059,7 +11059,7 @@
         "name": "9ba626afa44a3aa3.patch_1081",
         "size": 206496,
         "sha256": "12cb6364fb03d11ef53505e2add64ee30a45dde381b0eaa152e3b39e9723918f",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/12cb6364fb03d11ef53505e2add64ee30a45dde381b0eaa152e3b39e9723918f",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/12cb6364fb03d11ef53505e2add64ee30a45dde381b0eaa152e3b39e9723918f",
         "modes": [
           "empire"
         ],
@@ -11073,7 +11073,7 @@
         "name": "9ba626afa44a3aa3.patch_1081",
         "size": 206496,
         "sha256": "12cb6364fb03d11ef53505e2add64ee30a45dde381b0eaa152e3b39e9723918f",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/12cb6364fb03d11ef53505e2add64ee30a45dde381b0eaa152e3b39e9723918f",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/12cb6364fb03d11ef53505e2add64ee30a45dde381b0eaa152e3b39e9723918f",
         "modes": [
           "empire"
         ],
@@ -11086,7 +11086,7 @@
         "name": "9ba626afa44a3aa3.patch_1081.stream",
         "size": 174848,
         "sha256": "7291408fd2f794eb89e8e68e8f8f1ab1fe32d32811fc3d881193ecf9acd312ee",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/7291408fd2f794eb89e8e68e8f8f1ab1fe32d32811fc3d881193ecf9acd312ee",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/7291408fd2f794eb89e8e68e8f8f1ab1fe32d32811fc3d881193ecf9acd312ee",
         "modes": [
           "empire"
         ],
@@ -11100,7 +11100,7 @@
         "name": "9ba626afa44a3aa3.patch_1081.stream",
         "size": 174848,
         "sha256": "7291408fd2f794eb89e8e68e8f8f1ab1fe32d32811fc3d881193ecf9acd312ee",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/7291408fd2f794eb89e8e68e8f8f1ab1fe32d32811fc3d881193ecf9acd312ee",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/7291408fd2f794eb89e8e68e8f8f1ab1fe32d32811fc3d881193ecf9acd312ee",
         "modes": [
           "empire"
         ],
@@ -11113,7 +11113,7 @@
         "name": "9ba626afa44a3aa3.patch_1081.gpu_resources",
         "size": 15684160,
         "sha256": "95c105dc295be6a0f35a1088cc8f44dcd840f4e6792b29b70b900d6dd7b03873",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/95c105dc295be6a0f35a1088cc8f44dcd840f4e6792b29b70b900d6dd7b03873",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/95c105dc295be6a0f35a1088cc8f44dcd840f4e6792b29b70b900d6dd7b03873",
         "modes": [
           "empire"
         ],
@@ -11127,7 +11127,7 @@
         "name": "9ba626afa44a3aa3.patch_1081.gpu_resources",
         "size": 15684160,
         "sha256": "95c105dc295be6a0f35a1088cc8f44dcd840f4e6792b29b70b900d6dd7b03873",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/95c105dc295be6a0f35a1088cc8f44dcd840f4e6792b29b70b900d6dd7b03873",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/95c105dc295be6a0f35a1088cc8f44dcd840f4e6792b29b70b900d6dd7b03873",
         "modes": [
           "empire"
         ],
@@ -11140,7 +11140,7 @@
         "name": "9ba626afa44a3aa3.patch_1082",
         "size": 448196,
         "sha256": "f40437ec8695138e2c2f4bf4f201df5154a2c3481c73347a34ef8972f5e02b65",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/f40437ec8695138e2c2f4bf4f201df5154a2c3481c73347a34ef8972f5e02b65",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/f40437ec8695138e2c2f4bf4f201df5154a2c3481c73347a34ef8972f5e02b65",
         "modes": [
           "empire"
         ],
@@ -11168,7 +11168,7 @@
         "name": "9ba626afa44a3aa3.patch_1082.gpu_resources",
         "size": 73088160,
         "sha256": "6a22b19f92bb99ff74bd852bb380330e810b8715747535e4990e4fd2e8d28780",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/6a22b19f92bb99ff74bd852bb380330e810b8715747535e4990e4fd2e8d28780",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/6a22b19f92bb99ff74bd852bb380330e810b8715747535e4990e4fd2e8d28780",
         "modes": [
           "empire"
         ],
@@ -11182,7 +11182,7 @@
         "name": "9ba626afa44a3aa3.patch_1082",
         "size": 448196,
         "sha256": "f40437ec8695138e2c2f4bf4f201df5154a2c3481c73347a34ef8972f5e02b65",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/f40437ec8695138e2c2f4bf4f201df5154a2c3481c73347a34ef8972f5e02b65",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/f40437ec8695138e2c2f4bf4f201df5154a2c3481c73347a34ef8972f5e02b65",
         "modes": [
           "empire"
         ],
@@ -11210,7 +11210,7 @@
         "name": "9ba626afa44a3aa3.patch_1082.gpu_resources",
         "size": 73088160,
         "sha256": "6a22b19f92bb99ff74bd852bb380330e810b8715747535e4990e4fd2e8d28780",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/6a22b19f92bb99ff74bd852bb380330e810b8715747535e4990e4fd2e8d28780",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/6a22b19f92bb99ff74bd852bb380330e810b8715747535e4990e4fd2e8d28780",
         "modes": [
           "empire"
         ],
@@ -11224,7 +11224,7 @@
         "name": "9ba626afa44a3aa3.patch_1082",
         "size": 448196,
         "sha256": "f40437ec8695138e2c2f4bf4f201df5154a2c3481c73347a34ef8972f5e02b65",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/f40437ec8695138e2c2f4bf4f201df5154a2c3481c73347a34ef8972f5e02b65",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/f40437ec8695138e2c2f4bf4f201df5154a2c3481c73347a34ef8972f5e02b65",
         "modes": [
           "empire"
         ],
@@ -11252,7 +11252,7 @@
         "name": "9ba626afa44a3aa3.patch_1082.gpu_resources",
         "size": 73088160,
         "sha256": "6a22b19f92bb99ff74bd852bb380330e810b8715747535e4990e4fd2e8d28780",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/6a22b19f92bb99ff74bd852bb380330e810b8715747535e4990e4fd2e8d28780",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/6a22b19f92bb99ff74bd852bb380330e810b8715747535e4990e4fd2e8d28780",
         "modes": [
           "empire"
         ],
@@ -11266,7 +11266,7 @@
         "name": "9ba626afa44a3aa3.patch_1082",
         "size": 448196,
         "sha256": "f40437ec8695138e2c2f4bf4f201df5154a2c3481c73347a34ef8972f5e02b65",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/f40437ec8695138e2c2f4bf4f201df5154a2c3481c73347a34ef8972f5e02b65",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/f40437ec8695138e2c2f4bf4f201df5154a2c3481c73347a34ef8972f5e02b65",
         "modes": [
           "empire"
         ],
@@ -11294,7 +11294,7 @@
         "name": "9ba626afa44a3aa3.patch_1082.gpu_resources",
         "size": 73088160,
         "sha256": "6a22b19f92bb99ff74bd852bb380330e810b8715747535e4990e4fd2e8d28780",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/6a22b19f92bb99ff74bd852bb380330e810b8715747535e4990e4fd2e8d28780",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/6a22b19f92bb99ff74bd852bb380330e810b8715747535e4990e4fd2e8d28780",
         "modes": [
           "empire"
         ],
@@ -11308,7 +11308,7 @@
         "name": "9ba626afa44a3aa3.patch_1082",
         "size": 452260,
         "sha256": "d021c0514fce376c03f8b4f1508ad95eee511f8f4438aa82bb56dc96452ce57d",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/d021c0514fce376c03f8b4f1508ad95eee511f8f4438aa82bb56dc96452ce57d",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/d021c0514fce376c03f8b4f1508ad95eee511f8f4438aa82bb56dc96452ce57d",
         "modes": [
           "empire"
         ],
@@ -11336,7 +11336,7 @@
         "name": "9ba626afa44a3aa3.patch_1082.gpu_resources",
         "size": 69326300,
         "sha256": "af248140fe69547b4f90e1e59b2db1b7aee0125360ab891ac957cde0f8c2d725",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/af248140fe69547b4f90e1e59b2db1b7aee0125360ab891ac957cde0f8c2d725",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/af248140fe69547b4f90e1e59b2db1b7aee0125360ab891ac957cde0f8c2d725",
         "modes": [
           "empire"
         ],
@@ -11350,7 +11350,7 @@
         "name": "9ba626afa44a3aa3.patch_1082",
         "size": 272,
         "sha256": "5f9eda99549174e244d98c78f24afddad0baa0627e38c5c7f92b78dd8b26f2f2",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/5f9eda99549174e244d98c78f24afddad0baa0627e38c5c7f92b78dd8b26f2f2",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/5f9eda99549174e244d98c78f24afddad0baa0627e38c5c7f92b78dd8b26f2f2",
         "modes": [
           "empire"
         ],
@@ -11380,7 +11380,7 @@
         "name": "9ba626afa44a3aa3.patch_1082",
         "size": 103348,
         "sha256": "3cd6c2bbc3992840e583597e71d2b6d59dbe6456cc5cb768437bca2ecbe637fd",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/3cd6c2bbc3992840e583597e71d2b6d59dbe6456cc5cb768437bca2ecbe637fd",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/3cd6c2bbc3992840e583597e71d2b6d59dbe6456cc5cb768437bca2ecbe637fd",
         "modes": [
           "empire"
         ],
@@ -11406,7 +11406,7 @@
         "name": "9ba626afa44a3aa3.patch_1082.gpu_resources",
         "size": 7547936,
         "sha256": "a37871b368601ad6ad6f59e0e1fa1b838b860cb6408a066a775d79f3a25f77a0",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/a37871b368601ad6ad6f59e0e1fa1b838b860cb6408a066a775d79f3a25f77a0",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/a37871b368601ad6ad6f59e0e1fa1b838b860cb6408a066a775d79f3a25f77a0",
         "modes": [
           "empire"
         ],
@@ -11419,7 +11419,7 @@
         "name": "9ba626afa44a3aa3.patch_1082",
         "size": 103348,
         "sha256": "3cd6c2bbc3992840e583597e71d2b6d59dbe6456cc5cb768437bca2ecbe637fd",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/3cd6c2bbc3992840e583597e71d2b6d59dbe6456cc5cb768437bca2ecbe637fd",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/3cd6c2bbc3992840e583597e71d2b6d59dbe6456cc5cb768437bca2ecbe637fd",
         "modes": [
           "empire"
         ],
@@ -11445,7 +11445,7 @@
         "name": "9ba626afa44a3aa3.patch_1082.gpu_resources",
         "size": 7547936,
         "sha256": "a37871b368601ad6ad6f59e0e1fa1b838b860cb6408a066a775d79f3a25f77a0",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/a37871b368601ad6ad6f59e0e1fa1b838b860cb6408a066a775d79f3a25f77a0",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/a37871b368601ad6ad6f59e0e1fa1b838b860cb6408a066a775d79f3a25f77a0",
         "modes": [
           "empire"
         ],
@@ -11458,7 +11458,7 @@
         "name": "9ba626afa44a3aa3.patch_1082",
         "size": 103348,
         "sha256": "3cd6c2bbc3992840e583597e71d2b6d59dbe6456cc5cb768437bca2ecbe637fd",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/3cd6c2bbc3992840e583597e71d2b6d59dbe6456cc5cb768437bca2ecbe637fd",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/3cd6c2bbc3992840e583597e71d2b6d59dbe6456cc5cb768437bca2ecbe637fd",
         "modes": [
           "empire"
         ],
@@ -11484,7 +11484,7 @@
         "name": "9ba626afa44a3aa3.patch_1082.gpu_resources",
         "size": 7547936,
         "sha256": "a37871b368601ad6ad6f59e0e1fa1b838b860cb6408a066a775d79f3a25f77a0",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/a37871b368601ad6ad6f59e0e1fa1b838b860cb6408a066a775d79f3a25f77a0",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/a37871b368601ad6ad6f59e0e1fa1b838b860cb6408a066a775d79f3a25f77a0",
         "modes": [
           "empire"
         ],
@@ -11497,7 +11497,7 @@
         "name": "9ba626afa44a3aa3.patch_1082",
         "size": 103348,
         "sha256": "3cd6c2bbc3992840e583597e71d2b6d59dbe6456cc5cb768437bca2ecbe637fd",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/3cd6c2bbc3992840e583597e71d2b6d59dbe6456cc5cb768437bca2ecbe637fd",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/3cd6c2bbc3992840e583597e71d2b6d59dbe6456cc5cb768437bca2ecbe637fd",
         "modes": [
           "empire"
         ],
@@ -11523,7 +11523,7 @@
         "name": "9ba626afa44a3aa3.patch_1082.gpu_resources",
         "size": 7547936,
         "sha256": "a37871b368601ad6ad6f59e0e1fa1b838b860cb6408a066a775d79f3a25f77a0",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/a37871b368601ad6ad6f59e0e1fa1b838b860cb6408a066a775d79f3a25f77a0",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/a37871b368601ad6ad6f59e0e1fa1b838b860cb6408a066a775d79f3a25f77a0",
         "modes": [
           "empire"
         ],
@@ -11536,7 +11536,7 @@
         "name": "9ba626afa44a3aa3.patch_1082",
         "size": 107412,
         "sha256": "05fb2989276341298a0a1ced2272d31e71fa32e7e161bf3bf4f60824c663a15c",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/05fb2989276341298a0a1ced2272d31e71fa32e7e161bf3bf4f60824c663a15c",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/05fb2989276341298a0a1ced2272d31e71fa32e7e161bf3bf4f60824c663a15c",
         "modes": [
           "empire"
         ],
@@ -11562,7 +11562,7 @@
         "name": "9ba626afa44a3aa3.patch_1082.gpu_resources",
         "size": 3786076,
         "sha256": "2e84fb9f4b2a8dec22ac09f23739bd7f66897f8ed1713616d03ff76454f2854f",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/2e84fb9f4b2a8dec22ac09f23739bd7f66897f8ed1713616d03ff76454f2854f",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/2e84fb9f4b2a8dec22ac09f23739bd7f66897f8ed1713616d03ff76454f2854f",
         "modes": [
           "empire"
         ],
@@ -11575,7 +11575,7 @@
         "name": "9ba626afa44a3aa3.patch_1083",
         "size": 1072840,
         "sha256": "59d05b10af485812fbc550323d70b1dddaf08ff7f78c039715c8ba00c66925f4",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/59d05b10af485812fbc550323d70b1dddaf08ff7f78c039715c8ba00c66925f4",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/59d05b10af485812fbc550323d70b1dddaf08ff7f78c039715c8ba00c66925f4",
         "modes": [
           "empire"
         ],
@@ -11603,7 +11603,7 @@
         "name": "9ba626afa44a3aa3.patch_1083.gpu_resources",
         "size": 189205192,
         "sha256": "45382e69ae178f32aef52430236e9ce534878c246c0140f3d4d627eacb28c7f6",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/45382e69ae178f32aef52430236e9ce534878c246c0140f3d4d627eacb28c7f6",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/45382e69ae178f32aef52430236e9ce534878c246c0140f3d4d627eacb28c7f6",
         "modes": [
           "empire"
         ],
@@ -11617,7 +11617,7 @@
         "name": "9ba626afa44a3aa3.patch_1083",
         "size": 1072840,
         "sha256": "59d05b10af485812fbc550323d70b1dddaf08ff7f78c039715c8ba00c66925f4",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/59d05b10af485812fbc550323d70b1dddaf08ff7f78c039715c8ba00c66925f4",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/59d05b10af485812fbc550323d70b1dddaf08ff7f78c039715c8ba00c66925f4",
         "modes": [
           "empire"
         ],
@@ -11645,7 +11645,7 @@
         "name": "9ba626afa44a3aa3.patch_1083.gpu_resources",
         "size": 189205192,
         "sha256": "45382e69ae178f32aef52430236e9ce534878c246c0140f3d4d627eacb28c7f6",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/45382e69ae178f32aef52430236e9ce534878c246c0140f3d4d627eacb28c7f6",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/45382e69ae178f32aef52430236e9ce534878c246c0140f3d4d627eacb28c7f6",
         "modes": [
           "empire"
         ],
@@ -11659,7 +11659,7 @@
         "name": "9ba626afa44a3aa3.patch_1083",
         "size": 1072840,
         "sha256": "59d05b10af485812fbc550323d70b1dddaf08ff7f78c039715c8ba00c66925f4",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/59d05b10af485812fbc550323d70b1dddaf08ff7f78c039715c8ba00c66925f4",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/59d05b10af485812fbc550323d70b1dddaf08ff7f78c039715c8ba00c66925f4",
         "modes": [
           "empire"
         ],
@@ -11687,7 +11687,7 @@
         "name": "9ba626afa44a3aa3.patch_1083.gpu_resources",
         "size": 189205192,
         "sha256": "45382e69ae178f32aef52430236e9ce534878c246c0140f3d4d627eacb28c7f6",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/45382e69ae178f32aef52430236e9ce534878c246c0140f3d4d627eacb28c7f6",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/45382e69ae178f32aef52430236e9ce534878c246c0140f3d4d627eacb28c7f6",
         "modes": [
           "empire"
         ],
@@ -11701,7 +11701,7 @@
         "name": "9ba626afa44a3aa3.patch_1083",
         "size": 1072840,
         "sha256": "59d05b10af485812fbc550323d70b1dddaf08ff7f78c039715c8ba00c66925f4",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/59d05b10af485812fbc550323d70b1dddaf08ff7f78c039715c8ba00c66925f4",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/59d05b10af485812fbc550323d70b1dddaf08ff7f78c039715c8ba00c66925f4",
         "modes": [
           "empire"
         ],
@@ -11729,7 +11729,7 @@
         "name": "9ba626afa44a3aa3.patch_1083.gpu_resources",
         "size": 189205192,
         "sha256": "45382e69ae178f32aef52430236e9ce534878c246c0140f3d4d627eacb28c7f6",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/45382e69ae178f32aef52430236e9ce534878c246c0140f3d4d627eacb28c7f6",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/45382e69ae178f32aef52430236e9ce534878c246c0140f3d4d627eacb28c7f6",
         "modes": [
           "empire"
         ],
@@ -11743,7 +11743,7 @@
         "name": "9ba626afa44a3aa3.patch_1083",
         "size": 1117448,
         "sha256": "3b0d9a2ffddd20612ee9d0fab049db9a4ef6805fa7e0efb3444f2dfa10928b65",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/3b0d9a2ffddd20612ee9d0fab049db9a4ef6805fa7e0efb3444f2dfa10928b65",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/3b0d9a2ffddd20612ee9d0fab049db9a4ef6805fa7e0efb3444f2dfa10928b65",
         "modes": [
           "empire"
         ],
@@ -11771,7 +11771,7 @@
         "name": "9ba626afa44a3aa3.patch_1083.gpu_resources",
         "size": 85747712,
         "sha256": "f1765a103d608fa48536127a39f0608d9a4d956c3e49b8e6107c249cbd9cb623",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/f1765a103d608fa48536127a39f0608d9a4d956c3e49b8e6107c249cbd9cb623",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/f1765a103d608fa48536127a39f0608d9a4d956c3e49b8e6107c249cbd9cb623",
         "modes": [
           "empire"
         ],
@@ -11785,7 +11785,7 @@
         "name": "9ba626afa44a3aa3.patch_1083",
         "size": 1072840,
         "sha256": "3e84b55b90e4ab80fe7adcd07a6eef91c849e2ae54f5c2be07f2aa4b93e03230",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/3e84b55b90e4ab80fe7adcd07a6eef91c849e2ae54f5c2be07f2aa4b93e03230",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/3e84b55b90e4ab80fe7adcd07a6eef91c849e2ae54f5c2be07f2aa4b93e03230",
         "modes": [
           "empire"
         ],
@@ -11811,7 +11811,7 @@
         "name": "9ba626afa44a3aa3.patch_1083.gpu_resources",
         "size": 189205192,
         "sha256": "45382e69ae178f32aef52430236e9ce534878c246c0140f3d4d627eacb28c7f6",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/45382e69ae178f32aef52430236e9ce534878c246c0140f3d4d627eacb28c7f6",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/45382e69ae178f32aef52430236e9ce534878c246c0140f3d4d627eacb28c7f6",
         "modes": [
           "empire"
         ],
@@ -11824,7 +11824,7 @@
         "name": "9ba626afa44a3aa3.patch_1083",
         "size": 1072840,
         "sha256": "3e84b55b90e4ab80fe7adcd07a6eef91c849e2ae54f5c2be07f2aa4b93e03230",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/3e84b55b90e4ab80fe7adcd07a6eef91c849e2ae54f5c2be07f2aa4b93e03230",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/3e84b55b90e4ab80fe7adcd07a6eef91c849e2ae54f5c2be07f2aa4b93e03230",
         "modes": [
           "empire"
         ],
@@ -11850,7 +11850,7 @@
         "name": "9ba626afa44a3aa3.patch_1083.gpu_resources",
         "size": 189205192,
         "sha256": "45382e69ae178f32aef52430236e9ce534878c246c0140f3d4d627eacb28c7f6",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/45382e69ae178f32aef52430236e9ce534878c246c0140f3d4d627eacb28c7f6",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/45382e69ae178f32aef52430236e9ce534878c246c0140f3d4d627eacb28c7f6",
         "modes": [
           "empire"
         ],
@@ -11863,7 +11863,7 @@
         "name": "9ba626afa44a3aa3.patch_1083",
         "size": 1072840,
         "sha256": "3e84b55b90e4ab80fe7adcd07a6eef91c849e2ae54f5c2be07f2aa4b93e03230",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/3e84b55b90e4ab80fe7adcd07a6eef91c849e2ae54f5c2be07f2aa4b93e03230",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/3e84b55b90e4ab80fe7adcd07a6eef91c849e2ae54f5c2be07f2aa4b93e03230",
         "modes": [
           "empire"
         ],
@@ -11889,7 +11889,7 @@
         "name": "9ba626afa44a3aa3.patch_1083.gpu_resources",
         "size": 189205192,
         "sha256": "45382e69ae178f32aef52430236e9ce534878c246c0140f3d4d627eacb28c7f6",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/45382e69ae178f32aef52430236e9ce534878c246c0140f3d4d627eacb28c7f6",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/45382e69ae178f32aef52430236e9ce534878c246c0140f3d4d627eacb28c7f6",
         "modes": [
           "empire"
         ],
@@ -11902,7 +11902,7 @@
         "name": "9ba626afa44a3aa3.patch_1083",
         "size": 1072840,
         "sha256": "3e84b55b90e4ab80fe7adcd07a6eef91c849e2ae54f5c2be07f2aa4b93e03230",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/3e84b55b90e4ab80fe7adcd07a6eef91c849e2ae54f5c2be07f2aa4b93e03230",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/3e84b55b90e4ab80fe7adcd07a6eef91c849e2ae54f5c2be07f2aa4b93e03230",
         "modes": [
           "empire"
         ],
@@ -11928,7 +11928,7 @@
         "name": "9ba626afa44a3aa3.patch_1083.gpu_resources",
         "size": 189205192,
         "sha256": "45382e69ae178f32aef52430236e9ce534878c246c0140f3d4d627eacb28c7f6",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/45382e69ae178f32aef52430236e9ce534878c246c0140f3d4d627eacb28c7f6",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/45382e69ae178f32aef52430236e9ce534878c246c0140f3d4d627eacb28c7f6",
         "modes": [
           "empire"
         ],
@@ -11941,7 +11941,7 @@
         "name": "9ba626afa44a3aa3.patch_1083",
         "size": 1117448,
         "sha256": "abbc4c5e7074775095dc46db561f4603d20559416e9182cef01002f5b97685ac",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/abbc4c5e7074775095dc46db561f4603d20559416e9182cef01002f5b97685ac",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/abbc4c5e7074775095dc46db561f4603d20559416e9182cef01002f5b97685ac",
         "modes": [
           "empire"
         ],
@@ -11967,7 +11967,7 @@
         "name": "9ba626afa44a3aa3.patch_1083.gpu_resources",
         "size": 85747712,
         "sha256": "f1765a103d608fa48536127a39f0608d9a4d956c3e49b8e6107c249cbd9cb623",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/f1765a103d608fa48536127a39f0608d9a4d956c3e49b8e6107c249cbd9cb623",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/f1765a103d608fa48536127a39f0608d9a4d956c3e49b8e6107c249cbd9cb623",
         "modes": [
           "empire"
         ],
@@ -11983,7 +11983,7 @@
         "name": "9ba626afa44a3aa3.patch_1084",
         "sha256": "70c13acab93110ae65518418b9a564931567ccb3d4280004a30f2475affba5a1",
         "size": 522855827,
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/70c13acab93110ae65518418b9a564931567ccb3d4280004a30f2475affba5a1"
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/70c13acab93110ae65518418b9a564931567ccb3d4280004a30f2475affba5a1"
       },
       {
         "modes": [
@@ -12010,7 +12010,7 @@
         "name": "9ba626afa44a3aa3.patch_1085",
         "sha256": "c3599137dec7e1d6752905069187674c56ad5395d206ef422d5d44d171d69552",
         "size": 522069471,
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/c3599137dec7e1d6752905069187674c56ad5395d206ef422d5d44d171d69552"
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/c3599137dec7e1d6752905069187674c56ad5395d206ef422d5d44d171d69552"
       },
       {
         "modes": [
@@ -12037,7 +12037,7 @@
         "name": "9ba626afa44a3aa3.patch_1086",
         "sha256": "28103695ab16af7b859efa503687cb8f9ef037e8785f1826a6e393058e16319d",
         "size": 517883706,
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r71-files/28103695ab16af7b859efa503687cb8f9ef037e8785f1826a6e393058e16319d"
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.20-r72-files/28103695ab16af7b859efa503687cb8f9ef037e8785f1826a6e393058e16319d"
       },
       {
         "modes": [
@@ -12058,6 +12058,6 @@
         "url": ""
       }
     ],
-    "totalSize": 59875978633
+    "totalSize": 59982239593
   }
 }

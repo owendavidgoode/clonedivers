@@ -12,7 +12,7 @@ internal sealed record LinuxForgePlan(string Install, string Prefix, string Wind
     internal bool NativeControl { get; init; }
     internal const string NativeBridgeName = "HellForge.Launcher.ClonediversBridge";
     internal const string BridgeName = "HellForge.Launcher.ClonediversBridge.exe";
-    internal const string BridgeVersion = "0.5.0";
+    internal const string BridgeVersion = "2.5.5";
     internal const string GameBuild = "25480438";
     internal static bool SupportsArchitecture(Architecture architecture) => architecture == Architecture.X64;
     internal sealed class UpgradeRequiredException() : Exception("Upgrade HellForge 0.4 to 0.5.0-beta in the existing prefix.");

@@ -1,4 +1,4 @@
-"""Rebuild the r29 QA catalog from the published r28 catalog, checked source packages and official Forge content hashes.
+"""Rebuild the r30 QA catalog from the published r28 catalog, checked source packages and official Forge content hashes.
 
 This command never publishes, installs, downloads, or modifies a profile. Run from a
 clean source checkout after the component builds. Supply the previous catalog roots
@@ -21,14 +21,14 @@ from scope_ledger import MEMBERSHIP
 
 REPO = RESOURCES.parents[1]
 RELEASE = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/"
-PLANNED = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r29/"
+PLANNED = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/"
 # Changes relative to the r22 control baseline. IDs refer to the immutable execution
 # plan, independent of file or version names.
 CHANGES = {
     "clonedivers.empire-atst-writer": ("empire-atst-writer", "0.2.14", "W06 C06",
                                         "Soften AT-ST procedural stomp amplitude, reject unreachable ankle planes and expand 3D wreck hull collapse"),
-    "clonedivers.empire-camera-pullback": ("empire-camera-pullback", "0.1.14", "W05 W06 C07",
-                                               "Converge Clonedivers AT-TE weapon aim, lock Lambda cruise wings, start landing fold earlier and drive shootdown dives"),
+    "clonedivers.empire-camera-pullback": ("empire-camera-pullback", "0.1.15", "W05 W06 C07",
+                                               "Align AT-TE weapon aim during zoom and improve weapon mount detection"),
     "clonedivers.empire-lego-yoda": ("empire-lego-yoda", "0.3.3", "C04",
                                      "Support potato256 Stormtrooper Salute chest hashes and gate salute latch on verified SND_NOSTOP playback and cooldown"),
     "clonedivers.lego-compact-leaf-writer": ("lego-compact-leaf-writer", "0.2.13", "C06",
@@ -38,8 +38,8 @@ CHANGES = {
     "clonedivers.empire-tie-switch": ("empire-tie-switch", "0.4.9", "C05 W01 R04",
                                       "Check base, repaired and legacy Empire profiles in order and retain Republic fallback"),
     "clonedivers.titanfall-walker-hud": ("titanfall-walker-hud", "0.1.12", "W05 W06", "Clear walker readings on a change of rider or mission during an update"),
-    "clonedivers.starwars-localization": ("starwars-localization", "0.2.25", "C03 C04 C08 C09 R06 R07",
-                                          "Separate walker model codes from titles, align Empire r71 armory labels and localize remaining equipment strings"),
+    "clonedivers.starwars-localization": ("starwars-localization", "0.2.26", "C03 C04 C08 C09 R06 R07",
+                                          "Align Empire r72 Armory labels, localize enemy and outpost names and ship prefixes, and remove debug citations"),
     "vibeslacker.dedicated-melee-slot": ("dedicated-melee-slot", "1.5.2-clonedivers.18", "C07 R02 R04",
                                          "Anchor Drop Prep melee badge below Ready Up, switch picker toggle to F6 and repair Entrenchment Tool discovery"),
     "clonedivers.chaos-invasions": ("chaos-invasions", "0.5.102", "R01 R02 R04 R05 R06 G01a G02 G03 G04 G05 G06 W01 W03 W04 W05",
@@ -121,7 +121,7 @@ def generate(cli: Path, root: Path = REPO) -> tuple[dict, dict]:
     bases = [read(resources/f"forge-gameplay-build25480438-r{v}.json") for v in (21, 22, 23, 24, 25, 26, 27, 28)]
     result = deepcopy(bases[-1])
     require(result["Id"] == "build25480438-r28", "wrong base")
-    result["Id"] = "build25480438-r29"
+    result["Id"] = "build25480438-r30"
     existing_ids = {a["Id"] for a in result["Artifacts"]}
     removed = {k for k, v in MEMBERSHIP.items() if v["change"] == "removed"} & existing_ids
     result["Artifacts"] = [a for a in result["Artifacts"] if a["Id"] not in removed]
@@ -167,7 +167,7 @@ def main() -> None:
     args = parser.parse_args()
     result, witnesses = generate(args.cli)
     args.out.mkdir(parents=True, exist_ok=False)
-    for leaf, doc in (("forge-gameplay-build25480438-r29.json", result), ("sources.json", witnesses)):
+    for leaf, doc in (("forge-gameplay-build25480438-r30.json", result), ("sources.json", witnesses)):
         (args.out / leaf).write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
     print(identity(result), sum(a["Bytes"] for a in result["Artifacts"]))
 

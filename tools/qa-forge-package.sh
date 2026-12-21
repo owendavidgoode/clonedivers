@@ -42,7 +42,7 @@ extract_checked() {
     if find "$target" -type l -print -quit | grep -q .; then echo 'Unexpected archive link' >&2; return 1; fi
 }
 check_pair() {
-    local root=$1 version=$2 expected_bridge=${3:-0.5.0}
+    local root=$1 version=$2 expected_bridge=${3:-2.5.5}
     [[ -x "$root/clonedivers" && -f "$root/forge/LICENSE-CLONEDIVERS.txt" && -f "$root/preset.json" ]]
     [[ $(jq -r .versions.linux "$root/clonedivers-forge-channel.json") == "$version" ]]
     [[ $(jq -r .versions.bridge "$root/clonedivers-forge-channel.json") == "$expected_bridge" ]]
@@ -75,7 +75,7 @@ extract="$qa/candidate"
 portable="$qa/portable"
 extract_checked "$archive" "$extract"
 cmp "$extract/clonedivers-forge-channel.json" clonedivers-forge-channel.json
-check_pair "$extract" 2.5.5 0.5.0
+check_pair "$extract" 2.5.5 2.5.5
 check_preserved 'fresh portable candidate'
 
 # Upgrade the same portable directory from the real old package. Check the
@@ -84,7 +84,7 @@ extract_checked "$qa/baseline/$archive" "$portable"
 check_pair "$portable" 0.8.0 0.4.0
 check_preserved 'portable 0.8.0'
 extract_checked "$archive" "$portable"
-check_pair "$portable" 2.5.5 0.5.0
+check_pair "$portable" 2.5.5 2.5.5
 for file in clonedivers forge/companion.json forge/HellForge.Launcher.ClonediversBridge clonedivers-forge-channel.json preset.json; do
     cmp "$extract/$file" "$portable/$file"
 done
@@ -100,7 +100,7 @@ check_pair /usr/lib/clonedivers 0.8.0 0.4.0
 check_preserved 'deb 0.8.0 installed'
 sudo apt-get install -y "$artifacts/$deb"
 [[ $(dpkg-query -W -f='${Status} ${Version}' clonedivers) == 'install ok installed 2.5.5' ]]
-check_pair /usr/lib/clonedivers 2.5.5 0.5.0
+check_pair /usr/lib/clonedivers 2.5.5 2.5.5
 /usr/bin/clonedivers --version | grep -Fx 'Clonedivers Forge Linux 2.5.5'
 /usr/bin/clonedivers --help | grep -F 'Clonedivers Forge for Linux'
 /usr/bin/clonedivers --steam --help | grep -F 'Clonedivers Linux'

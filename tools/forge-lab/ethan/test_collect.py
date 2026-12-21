@@ -26,7 +26,7 @@ class CollectionTests(unittest.TestCase):
         for name in ("clonedivers", C.BRIDGE):
             self.put(self.app/name, elf)
         self.put(self.app/"forge/companion.json", dict(format=1, gameBuild="25480438", engine="0.1.58",
-                 hellforge="0.5.0-beta", control="native-linux", bridgeVersion="0.5.0", modSdk=20, bridgeSha256=self.sha))
+                 hellforge="0.5.0-beta", control="native-linux", bridgeVersion="2.5.5", modSdk=20, bridgeSha256=self.sha))
         self.put(self.forge/"app/app-build.json", dict(version="0.5.0-beta (1234567)", engine="0.1.58"))
         self.put(self.forge/"hellforge-install.json", dict(schemaVersion=1, buildId="25480438"))
         for name in (*C.HELPERS, "game/bin/helldivers2.exe", "app/catalogue-default/progression-data.json",
