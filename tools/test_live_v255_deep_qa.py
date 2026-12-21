@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
-"""Offline Wave 1 controls. Never create a game session, GUI, audio device or desktop input."""
+"""Offline Wave 2C controls. Never create a game session, GUI, audio device or desktop input."""
 from __future__ import annotations
 
 from contextlib import contextmanager
+import hashlib
 import io
+import json
+import os
 from pathlib import Path
+import shutil
+import struct
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 import wave
+import zlib
 
 import numpy as np
 from PIL import Image
@@ -22,24 +29,78 @@ EMANCIPATOR = "c2d449ecf7facab1"
 HUD_LOG = "titanfall-walker-hud v0.1.12: installed camera & telemetry pipeline\n"
 
 
-def sample(n, resource=PATRIOT, handle=42):
-    return (f"ECP_CAMERA AT-TE convergence walker=0x{handle:08X} nodes=198 weapons=2 "
-            f"resource=0x{resource.upper()} frame={n}\n")
+def baseline_fixture():
+    rows = []
+    for folder, count in (*qa.BASELINE_PACKS.items(), ("other", 1126)):
+        for index in range(count):
+            name = f"{folder}/f{index}"
+            rows.append(dict(path=name, size=len(name), sha256=hashlib.sha256(name.encode()).hexdigest()))
+    return {"modsInventory": {"files": rows}}
+
+
+@contextmanager
+def scratch():
+    # Python 3.13's 0700 TemporaryDirectory ACL can exclude a restricted Windows test runner.
+    root = Path(tempfile.gettempdir()).resolve() / ("qa-" + qa.uuid.uuid4().hex[:12])
+    root.mkdir()
+    try:
+        yield root
+    finally:
+        shutil.rmtree(root)
+
+
+def mount_fixture(resource=PATRIOT, handle=42, offset=0):
+    variant = qa.EXOS[resource]
+    source = sorted(qa.GUNS[variant])[0]
+    delivery = dict(entity=handle+300, unitRef=handle, resource=resource, ns=offset+10)
+    hatch = dict(delivery, key="E", prompt="[E] Enter AT-TE", png=f"hatch-{handle}.png",
+                 startNs=offset+20, endNs=offset+25)
+    trigger = dict(weapon="atte_"+variant[-2:], button="left", aimDownNs=offset+50, downNs=offset+60,
+                   upNs=offset+100, aimUpNs=offset+110)
+    def sample(frame, fov):
+        return (f"ECP_CAMERA AT-TE convergence walker=0x{handle:08X} nodes=198 weapons=2 "
+                f"resource=0x{resource.upper()} frame={frame} fov={fov} qpc_ns={offset+frame}\n")
+    camera = ("ECP_CAMERA profile_change from=none to=walker bypass_reason=active\n" + sample(31, .91)
+              + sample(72, .56) +
+              f"ECP_CAMERA AT-TE shots walker=0x{handle:08X} source=0x{source} added=2 qpc_ns={offset+75}\n"
+              + sample(120, .91))
+    return camera, HUD_LOG, delivery, hatch, trigger
+
+
+def mount_report(logs, report):
+    report.update(mounts=[], frames={"before_board": []})
+    for resource, handle, offset in ((PATRIOT, 42, 0), (EMANCIPATOR, 43, 200)):
+        camera, hud, delivery, hatch, trigger = mount_fixture(resource, handle, offset)
+        proof = qa.mounted(camera, hud, delivery, hatch, trigger)
+        start = len(logs[qa.CAMERA])
+        logs[qa.CAMERA] += camera
+        proof.update(cameraStart=start, cameraEnd=len(logs[qa.CAMERA]), hudEnd=len(hud))
+        report["mounts"].append(proof)
+        report["frames"]["before_board"].append(dict(png=hatch["png"], world=True, startNs=offset+12, endNs=offset+14))
+        key = trigger["weapon"]
+        report["frames"][key] = report["frames"][key+"_muzzle"] = [
+            dict(sha256=str(i), startNs=offset+i-1, ns=offset+i, endNs=offset+i+1, world=True) for i in (72, 89)]
 
 
 def journal():
     return """CHAOS_LANDING: native_faction=0 difficulty=12
 CHAOS_D12_RATIO_TARGET: known=25,4,6
-CHAOS_WAVE_DISPATCH: mode=transport count=1
-CHAOS_LEDGER: start=0 count=2 dropped=0 rows=T,100,3,0,16,aabb,7,1,1|B,2400,3,0,12,cd86,1,0,0|
-CHAOS_TRACE_BIRTH: entity=12 resource=cd86
-CHAOS_WAVE_DISPATCH: mode=transport count=1
-CHAOS_LEDGER: start=2 count=2 dropped=0 rows=T,81000,3,0,17,aabb,9,1,1|B,83100,3,0,14,db34,2,1,0|
+CHAOS_WAVE_DISPATCH: event=droid_invasion mode=transport ship=db90077e76faa025 ships=1 q=0 count=1
+CHAOS_LEDGER: start=0 count=3 dropped=0 rows=T,100,3,0,16,0,7,1,1|C,2400,3,0,12,0,7,16,1|B,2400,3,0,12,a6a68d8af177f3a1,0,1,7|
+CHAOS_TRACE_BIRTH: entity=12 resource=a6a68d8af177f3a1
+CHAOS_WAVE_DISPATCH: event=droid_invasion mode=transport ship=db90077e76faa025 ships=1 q=0 count=1
+CHAOS_LEDGER: start=3 count=3 dropped=0 rows=T,81000,3,0,17,0,9,1,1|C,83100,3,0,14,0,9,17,1|B,83100,3,0,14,db34,0,1,9|
 CHAOS_TRACE_BIRTH: entity=14 resource=db34
 CHAOS_SPAWN_SUMMARY: bots=2 squids=0 bugs=0 via_transport=2
 CHAOS_TRACE_SUMMARY: birth=2 suppressed_birth=0
-CHAOS_LEDGER_TOTAL: reason=reset seen=4 sent=4 queued=0 dropped=0 highwater=4 births=2,0,0 null_returns=0,0,0 alias=1 near=1 unlocated=0 unrelated_or_late=0
+CHAOS_LEDGER_TOTAL: reason=reset seen=6 sent=6 queued=0 dropped=0 highwater=6 births=2,0,0 null_returns=0,0,0 alias=0 near=2 unlocated=0 unrelated_or_late=0 passengers=0 entered=0 cancelled=0 open=0 ledger_version=2
 """
+
+
+def filmed_passengers(evidence):
+    return [dict(p, shipPosition=[1, 2, 9], ns=p["ms"]*1_000_000,
+                 located=[dict(entity=p["entity"], resource=p["resource"], position=[2, 2, 3])])
+            for p in evidence["passengers"]]
 
 
 class VisualTests(unittest.TestCase):
@@ -107,11 +168,89 @@ class VisualTests(unittest.TestCase):
 
     def test_difficulty_strict(self):
         qa.difficulty(12, "L12 ULTRA-KILL")
-        qa.difficulty(12, "12 Super Helldive")
+        qa.difficulty(12, "L12 ULTRAKILL")
         for level, text in ((1, "L12 ULTRAKILL"), (12, "SUPER HELLDIVE"), (12, "D1 L12 ULTRAKILL"),
+                            (12, "12 Super Helldive"), (12, "12 ULTRAKILL"), (12, "L12 ULTRAKILL / TOTAL-WAR"),
+                            (12, "L12 ULTRAKILL Super Helldive"), (12, "L12 TOTAL WAR"),
                             (12, "ELIMINATE DEVASTATOR"), (12, "L12 ULTRAKILL ELIMINATE DEVASTATOR")):
             with self.assertRaises(qa.Blocked):
                 qa.difficulty(level, text)
+
+    def test_level12_preset_removes_clone_wars_overrides(self):
+        old = dict(chaosIntensity="total-war", theaterPreset="clone-wars", corpseDelaySeconds=0,
+                   corpseTurboReaper=True, targetActiveUnits=820, virtualTheaterBudget=2050, seafWaveCeiling=78)
+        for mode, active in (("empire", "empire"), ("clones", "commandos")):
+            host = qa.ultrakill(old, mode)
+            self.assertEqual((host["theaterPreset"], host["chaosIntensity"], host["activeMode"], host["heavySeaf"]),
+                             ("level12-ultrakill", "ultrakill", active, "constant"))
+            self.assertEqual([host[k] for k in ("targetActiveUnits", "virtualTheaterBudget", "seafWaveCeiling",
+                                                 "spawnRadiusMinM", "spawnRadiusMaxM", "mapRadiusPermille")],
+                             [720, 1650, 54, 55, 365, 920])
+            self.assertFalse({"corpseDelaySeconds", "corpseTurboReaper"} & host.keys())
+
+    def test_visible_pod_entry_before_map_and_drop(self):
+        game = qa.Game.__new__(qa.Game)
+        game.driver = Mock()
+        game.driver.probe.board.return_value = {"sel_difficulty": 12}
+        game.driver.view.side_effect = [{"drop": 0}, {"drop": 1}]
+        game.report, game.check = {}, Mock()
+        events = []
+        game.ship_walk = lambda name: events.append(name)
+        game.key = lambda key: events.append(key)
+        game.driver.wait_for_briefing.side_effect = lambda: events.append("occupied")
+        game.board_state = lambda: {"mission": 9}
+        game.capture = lambda name: events.append(name)
+        game.text = lambda _: "L12 ULTRAKILL"
+        game.action_route = lambda name, actions: events.append(actions[0]["keys"][0])
+        game.visible_briefing()
+        self.assertEqual(events, ["pod", "E", "occupied", "RIGHT", "briefing", "ENTER"])
+        game.driver.brief_and_seat.assert_not_called()
+        game.driver.drop.assert_not_called()
+        game.text = lambda _: "12 Super Helldive"
+        with self.assertRaises(qa.Blocked):
+            game.visible_briefing()
+        self.assertEqual(events.count("ENTER"), 1)
+
+    def test_shipped_table_kit_beam_and_squad_names(self):
+        for mode, table, model, squad, other in (
+                ("empire", "GALACTIC CIVIL WAR", "E-Web L", "Imperial Squad Reinforcement", "DC-15L"),
+                ("clones", "CLONE WARS", "DC-15L", "Republic Clone Squad", "E-Web L")):
+            game = qa.Game.__new__(qa.Game)
+            game.mode, game.action_route, game.capture = mode, Mock(return_value=True), Mock()
+            game.text = lambda _: table
+            game.ship_walk("table")
+            game.text = lambda _: "GALACTIC WAR"
+            with self.assertRaises(qa.Blocked):
+                game.ship_walk("table")
+            for name in (model, "Sustained Beam Cannon"):
+                self.assertRegex(qa.words(name), qa.BEAM[mode])
+            self.assertRegex(qa.words(squad), qa.SQUAD[mode])
+            self.assertNotRegex(qa.words("LAS-98 Laser Cannon " + other), qa.BEAM[mode])
+            self.assertNotRegex(qa.words("SEAF Reinforcement LAAT Lambda"), qa.SQUAD[mode])
+        for name in ("Snowtrooper", "Imperial Hoth Recon Scout"):
+            self.assertEqual(qa.kit_label("snowtrooper", name+" Equipped"), name)
+        self.assertIsNone(qa.kit_label("snowtrooper", "OT Snowtrooper (Hoth Recon)"))
+
+    def test_clone_picker_requires_model_and_exact_type_in_slot(self):
+        game = qa.Game.__new__(qa.Game)
+        game.mode, game.ctrl, game.event = "clones", Mock(), Mock()
+        game.key, game.act, game.action_route, game.capture = Mock(), Mock(), Mock(return_value=True), Mock()
+        with patch.object(qa.time, "sleep"):
+            for i, (name, label, description) in enumerate((
+                    ("scout", "AT-TE Scout Walker", "AT-TE walker platform equipped with anti-armor ordnance"),
+                    ("assault", "AT-TE Heavy Walker", "AT-TE walker with dual heavy mass-driver autocannons"))):
+                game.ctrl.call.return_value = {"stratagems": [27, 10, 5, 8]}
+                for text in (label, description):
+                    game.text = Mock(return_value=text)
+                    game.picker(i, name, qa.ATTE[name])
+                for text in ("AT-TE", "EXO-45", "AT-TE Scout Walker Heavy Walker", "AT-TE Flame Walker"):
+                    game.text = Mock(return_value=text)
+                    with self.assertRaises(qa.Blocked):
+                        game.picker(i, name, qa.ATTE[name])
+                game.ctrl.call.return_value = {"stratagems": [10, 27, 5, 8]}
+                game.text = Mock(return_value=label)
+                with self.assertRaises(qa.Blocked):
+                    game.picker(i, name, qa.ATTE[name])
 
 
 class NativeTests(unittest.TestCase):
@@ -126,49 +265,126 @@ class NativeTests(unittest.TestCase):
 
     def test_both_mounted_variants(self):
         for resource in (PATRIOT, EMANCIPATOR, "058e6dc1d55c0720"):
-            before = "ECP_CAMERA profile_change from=none to=walker bypass_reason=active\n" + sample(21, resource)
-            after = sample(44, resource)
-            receipt = qa.mounted(before, after, HUD_LOG, resource, True)
-            self.assertEqual(receipt["frames"], [21, 44])
+            receipt = qa.mounted(*mount_fixture(resource))
+            self.assertEqual(receipt["frames"], [31, 72, 120])
+            self.assertEqual(receipt["shots"], 2)
+            self.assertEqual(receipt["walker"], 42)
+            self.assertEqual(receipt["fov"], [.91, .56, .91])
 
     def test_foot_stale_wrong_subject_or_camera(self):
-        cases = [
-            ("", "", HUD_LOG, True), (sample(3), "", HUD_LOG, True), (sample(3), sample(4), HUD_LOG, False),
-            (sample(3), sample(3), HUD_LOG, True), (sample(3), sample(5, handle=91), HUD_LOG, True),
-            (sample(3), sample(4, EMANCIPATOR), HUD_LOG, True), (sample(1), sample(2), "", True),
-            (sample(3), "ECP_CAMERA profile_change from=walker to=none\n"+sample(4), HUD_LOG, True),
-            (sample(3), sample(5), HUD_LOG + "TFH_HUD dual_view_toggle mode=1p_canopy", True),
-            (sample(3).replace("198", "106"), sample(4), HUD_LOG, True),
-            (sample(3), sample(4).replace("weapons=2", "weapons=1"), HUD_LOG, True),
-            (sample(3), sample(5)+"ECP_WATCHDOG FAIL-CLOSED", HUD_LOG, True)]
-        for before, after, hud, interact in cases:
-            before = "ECP_CAMERA profile_change from=none to=walker bypass_reason=active\n" + before
-            with self.subTest(before=before, after=after), self.assertRaises(qa.Blocked):
-                qa.mounted(before, after, hud, PATRIOT, interact)
+        camera, hud, delivery, hatch, mark = mount_fixture()
+        for bad in ("", *["\n".join(line for i,line in enumerate(camera.splitlines()) if i != remove)
+                          for remove in range(5)], camera + "ECP_WATCHDOG FAIL-CLOSED",
+                    camera+"ECP_CAMERA profile_change from=walker to=none\n",
+                    camera.replace("frame=72", "frame=31"), camera.replace("198", "106", 1),
+                    camera.replace("weapons=2", "weapons=1", 1), camera.replace("0000002A", "0000005B", 1),
+                    camera.replace(PATRIOT.upper(), EMANCIPATOR.upper()), camera.replace("active", "optics"),
+                    camera.replace("qpc_ns=72", "qpc_ns=59"), camera.replace("qpc_ns=72", "qpc_ns=101"),
+                    camera.replace("qpc_ns=75", "qpc_ns=101"), camera.replace("added=2", "added=0"),
+                    camera.replace("0x08f6089289c83d22", "0xe5f64dcc3bfe9dd1"),
+                    camera.replace("fov=0.56", "fov=0.91"), camera.replace("fov=0.56", "fov=0.449"),
+                    camera.replace("fov=0.91 qpc_ns=120", "fov=0.58 qpc_ns=120")):
+            with self.subTest(camera=bad), self.assertRaises(qa.Blocked):
+                qa.mounted(bad, hud, delivery, hatch, mark)
+        for bad in ("", hud+"TFH_HUD dual_view_toggle mode=1p_canopy"):
+            with self.assertRaises(qa.Blocked):
+                qa.mounted(camera, bad, delivery, hatch, mark)
+        for bad in (False, dict(hatch, prompt="E Reload"), dict(hatch, prompt="Enter AT-TE"),
+                    dict(hatch, prompt="E Enter AT-ST"),
+                    dict(hatch, entity=999), dict(hatch, unitRef=91), dict(hatch, key="Q")):
+            with self.assertRaises(qa.Blocked):
+                qa.mounted(camera, hud, delivery, bad, mark)
+        for bad in (dict(mark, weapon="atte_49"), dict(mark, aimUpNs=95), dict(mark, aimDownNs=None),
+                    dict(mark, aimDownNs=65), dict(mark, button="right")):
+            with self.assertRaises(qa.Blocked):
+                qa.mounted(camera, hud, delivery, hatch, bad)
         with self.assertRaises(qa.Blocked):
-            qa.mounted(sample(2), sample(3), HUD_LOG, PATRIOT, True)
+            qa.mounted(camera, hud, dict(delivery, unitRef=91), dict(hatch, unitRef=91), mark)
+
+    def test_live_walker_unitref_resolves_only_delivered_descriptor(self):
+        probe = Mock()
+        layout = dict(records_offset=512, capacity=2048)
+        vehicle = dict(entity=62, resource=PATRIOT)
+        probe.g.return_value = 0x100000
+        probe._hashed.return_value = 12
+        probe.read.return_value = struct.pack("<QII", int(PATRIOT, 16), 62, 42)
+        self.assertEqual(qa.walker_ref(probe, layout, vehicle), 42)
+        probe.read.assert_called_with(0x100000+512+24*12, 16)
+        for row in (dict(vehicle, unitRef=43), dict(vehicle, entity=63), dict(vehicle, resource=EMANCIPATOR)):
+            with self.assertRaises(qa.Blocked):
+                qa.walker_ref(probe, layout, row)
+        for index in (None, 2048):
+            probe._hashed.return_value = index
+            with self.assertRaises(qa.Blocked):
+                qa.walker_ref(probe, layout, vehicle)
 
     def test_populated_transports(self):
-        result = qa.dropships(journal(), 12, 0xcd86)
+        result = qa.dropships(journal(), 12)
         self.assertEqual(result["berserkers"], [12])
         self.assertEqual(result["carriers"], [16, 17])
+        self.assertEqual([(p["missionEpoch"], p["zone"], p["ship"], p["entity"], p["dispatch"])
+                          for p in result["passengers"]], [(3, 7, 16, 12, 1), (3, 9, 17, 14, 2)])
+
+    def test_two_ships_share_one_dispatch_even_across_ledger_flushes(self):
+        dispatch = qa.bot_dispatches("CHAOS_WAVE_DISPATCH: event=droid_invasion mode=transport "
+                                     "ship=db90077e76faa025 ships=2 q=0 count=10 queued=0 "
+                                     "cargo_patched=1 anchor=(-37.7,-87.4,58.3)")
+        first = "CHAOS_LEDGER: start=0 count=1 dropped=0 rows=T,26017,7,0,1282,0,3,5,1|\n"
+        second = "CHAOS_LEDGER: start=1 count=1 dropped=0 rows=T,26017,7,0,1283,0,4,5,1|\n"
+        self.assertEqual(qa.transports(qa.bot_ledger(first), dispatch, closed=False), {})
+        with self.assertRaises(qa.Blocked):
+            qa.transports(qa.bot_ledger(first), dispatch, closed=True)
+        flights = qa.transports(qa.bot_ledger(first+second), dispatch, closed=True)
+        self.assertEqual([(f["ship"], f["zone"], f["seats"], f["dispatch"]) for f in flights.values()],
+                         [(1282, 3, 5, 1), (1283, 4, 5, 1)])
+
+    def test_archive_preflight_requires_exact_native_identity_and_unit(self):
+        self.assertEqual(qa.BERSERKER, 0xa6a68d8af177f3a1)
+        with self.assertRaises(qa.Blocked):
+            qa.verify_berserker(Path("offline"), 0xDEAD)
+        native = qa.importlib.import_module("hd2-native-archives")
+        with patch.object(native, "NativeSlim") as slim:
+            fetch = slim.return_value.resource
+            named = struct.pack("<QQ16x", 0x5F7203C8F280DAB8, qa.BERSERKER) + b"berserker/cha_berserker\0"
+            for raw in (named.replace(b"cha_berserker", b"cha_berserker_iron"), named[1:], named):
+                fetch.side_effect = [((), (raw, b"", b"")), ((), (b"wrong UNIT", b"", b""))]
+                with self.assertRaises(qa.Blocked):
+                    qa.verify_berserker(Path("offline"), qa.BERSERKER)
+            self.assertEqual(fetch.call_args.args, ("62540171a97848cf", qa.BERSERKER, 0xE0A48D0BE9A7453F))
+        with patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+            qa.arguments(["--phase", "whisper-audit", "--out", "offline", "--berserker", "cd86"])
+
+    def test_no_time_only_join_squid_credit_or_multi_ship_double_count(self):
+        for old, new in (("droid_invasion", "squid_ships"), ("db90077e76faa025", "75be82ed8592a6b3"),
+                         ("C,2400", "X,2400"), ("C,2400,3,0", "C,2400,4,0"), ("C,2400,3,0", "C,2400,3,1"),
+                         ("12,0,7,16,1", "13,0,7,16,1"), ("12,0,7,16,1", "12,0,7,17,1"),
+                         ("12,0,7,16,1", "12,0,7,16,0"), ("12,0,7,16,1", "12,0,9,16,1"),
+                         ("f3a1,0,1,7", "f3a1,0,1,9"), ("f3a1,0,1,7", "f3a1,1,1,7"),
+                         ("7,1,1|", "7,1,0|"), ("a6a68d8af177f3a1,0", "cd86,0")):
+            with self.subTest(old=old, new=new), self.assertRaises(qa.Blocked):
+                qa.dropships(journal().replace(old, new, 1), 12)
+        both = journal().replace("ships=1 q=0 count=1", "ships=2 q=0 count=2", 1)
+        both = both.replace("event=droid_invasion mode=transport ship=db90077e76faa025 ships=1",
+                            "event=squid_ships mode=transport ship=75be82ed8592a6b3 ships=1")
+        with self.assertRaises(qa.Blocked):
+            qa.dropships(both, 12)
 
     def test_ledger_negative_controls(self):
         for old, new in [("mode=transport", "mode=breach"), ("dropped=0", "dropped=1"),
-                         ("reason=reset", "reason=pending"), ("start=2", "start=3"), ("D12_RATIO", "D1_RATIO"),
+                         ("reason=reset", "reason=pending"), ("start=3", "start=4"), ("D12_RATIO", "D1_RATIO"),
                          ("faction=0", "faction=2"), ("0,14,db34", "0,12,db34"),
-                         ("B,83100", "Q,83100"), ("2,1,0|", "2,3,0|"), ("bots=2", "bots=1"),
-                         ("1,0,0|", "1,0,0"), ("difficulty=12", "difficulty=1"), ("17,aabb", "16,aabb"),
+                         ("B,83100", "Q,83100"), ("0,1,9|", "0,3,9|"), ("bots=2", "bots=1"),
+                         ("0,1,7|", "0,1,7"), ("difficulty=12", "difficulty=1"), ("17,0,9", "16,0,9"),
                          ("81000", "810"), ("T,100", "L,100"), ("T,81000", "T,31001"),
                          ("suppressed_birth=0", "suppressed_birth=7")]:
             with self.subTest(old=old, new=new), self.assertRaises(qa.Blocked):
-                qa.dropships(journal().replace(old, new), 12, 0xcd86)
+                qa.dropships(journal().replace(old, new), 12)
         with self.assertRaises(qa.Blocked):
             qa.dropships(journal(), 12, 0xdead)
         with self.assertRaises(qa.Blocked):
-            qa.dropships(journal(), 1, 0xcd86)
+            qa.dropships(journal(), 1)
         with self.assertRaises(qa.Blocked):
-            qa.dropships(journal()*2, 12, 0xcd86)
+            qa.dropships(journal()*2, 12)
 
     def test_combat_credit(self):
         records = [dict(startNs=i*2_000_000_000, endNs=(i+1)*2_000_000_000, target=13+i%3, alive=True, action="fire")
@@ -185,7 +401,7 @@ class NativeTests(unittest.TestCase):
                 "BIKESHED_POOL_GUARD: installed=1 pins=8 hooks=5 tm_present=1\n"
                 "SCENEGRAPH_BOUNDS_GUARD: total=1 parent=0xFFFF action=detach")
         qa.clean_trace({qa.CLEAN: text})
-        for reason in ["0x5b3345", "exe+0x615714", "exe+005B3345", "guard_intervention=1",
+        for reason in ["0x5b3345", "exe+0x615714", "exe+005B3345", "+0xC948A", "exe+0x626296", "guard_intervention=1",
                        "MAIN_THREAD_STALL_SAMPLE", "0xc0000005", "UNHANDLED EXCEPTION"]:
             with self.assertRaises(qa.Blocked):
                 qa.clean_trace({qa.CLEAN: text, "modloader": reason})
@@ -215,6 +431,24 @@ class SpeechTests(unittest.TestCase):
         report = qa.speech_report(values, 0, 200)
         self.assertEqual(report["vanilla"], [])
         qa.check_speech(report, "clones")
+
+    def test_full_leak_vocabulary_plurals_and_split_whisper_captions(self):
+        for term in ("Devastator", "Devastators", "Automaton", "Automatons", "Factory Striders", "Hulks",
+                     "Terminid", "Terminids", "Bile Titans", "Illuminate", "Voteless", "Harvesters",
+                     "Ministry of Truth", "Ministry of Defense", "Ministry of Science", "Ministry of Prosperity",
+                     "Super Destroyers", "Super Earth", "Hell divers", "SEAF", "S E A F", "Bot Outposts",
+                     "Bug Breaches", "Hellpods", "Hell bombs", "Eagle-1", "Pelican-1", "Eagle One",
+                     "Pelican one", "fires of their forges"):
+            split = qa.words(term).split()
+            values = self.segments() + [dict(start=71.+i, end=71.8+i, text=t) for i,t in enumerate(split)]
+            report = qa.speech_report(values, 0., 68.)
+            with self.subTest(term=term):
+                self.assertEqual(report["vanilla"], [{"at": 71., "phrase": " ".join(split)}])
+                for mode in qa.MODES:
+                    with self.assertRaises(qa.Blocked):
+                        qa.check_speech(report, mode)
+        values = self.segments() + [dict(start=71., end=75., text="Eagle 11 seafarer hulking harvesterly")]
+        qa.check_speech(qa.speech_report(values, 0, 80), "empire")
 
     def test_spam_within_line_and_across_segments(self):
         for line in qa.DROID:
@@ -361,18 +595,354 @@ class DesktopTests(unittest.TestCase):
             gate.rollback_transaction.return_value = {"verification": good}
             if restore_fails:
                 gate.rollback_transaction.side_effect = RuntimeError("rollback failed")
-            inventory = {"modsInventory": {"files": [
-                {"path": f"folder/f{i}", "sha256": "0"*64} for i in range(1427)]}}
+            inventory = baseline_fixture()
+            gate.running_guarded_processes.return_value = []
             with (patch.object(qa, "verify_game", return_value={}) as check,
                   patch.object(qa, "read", return_value=inventory), patch.object(qa, "sha", return_value="pin"),
-                  patch.object(qa, "save") as save):
+                  patch.object(qa, "journal"), patch.object(qa, "save") as save):
                 with self.assertRaises(RuntimeError):
                     with qa.transaction(gate, Path("offline"), lambda: True):
                         raise RuntimeError("user input")
                 self.assertEqual(check.call_count, 2)
                 self.assertEqual(gate.rollback_transaction.call_count, int(not begin_fails))
+                self.assertEqual(gate.verify_against_baseline.call_count, 1 + int(begin_fails or restore_fails))
                 self.assertEqual(save.call_args.args[1]["restored"], not (restore_fails or begin_fails))
                 self.assertEqual(gate.TX_SNAPSHOT_ITEMS, ("temp",))
+
+
+class ReleaseInputTests(unittest.TestCase):
+    @staticmethod
+    def bundle(assembly):
+        from verify_published import MARKER
+        raw = bytearray(256)
+        raw[:2] = b"MZ"
+        struct.pack_into("<I", raw, 60, 80)
+        raw[80:86] = b"PE\0\0\x64\x86"
+        raw[128:160] = MARKER
+        packed = zlib.compress(assembly, wbits=-15)
+        raw.extend(packed)
+        struct.pack_into("<Q", raw, 120, len(raw))
+        raw.extend(struct.pack("<iii", 6, 0, 11) + b"\x03app" + bytes(40))
+        for name in [b"Clonedivers.dll", *(f"item{i}".encode() for i in range(10))]:
+            raw.extend(struct.pack("<qqqBB", 256, len(assembly), len(packed), 1, len(name)) + name)
+        return bytes(raw)
+
+    def test_only_named_embedded_resources_from_explicit_bundle(self):
+        from package_pins import RES
+        expected = {name: qa.sha(qa.RESOURCES / qa.CATALOGS[key]) for name, key in RES.items()}
+        catalog = qa.RESOURCES / qa.CATALOGS["gameplay"]
+        with scratch() as root, patch.object(qa, "embedded_catalogs", return_value=expected) as inspect:
+            exe = root / "Clonedivers.exe"
+            dll = b"synthetic assembly"*256
+            exe.write_bytes(self.bundle(dll))
+            receipt = qa.verify_launcher(exe, catalog)
+            inspect.assert_called_once_with(dll)
+            self.assertEqual(receipt["sha256"], qa.sha(exe))
+            self.assertEqual(set(receipt["catalogs"]), set(qa.CATALOGS.values()))
+            for logical in expected:
+                inspect.return_value = dict(expected, **{logical: "0"*64})
+                with self.assertRaisesRegex(qa.Blocked, "resource mismatch"):
+                    qa.verify_launcher(exe, catalog)
+            with self.assertRaisesRegex(qa.Blocked, "r30"):
+                qa.verify_launcher(exe, qa.RESOURCES / qa.CATALOGS["empire"])
+            exe.write_bytes(b"MZ" + b"".join((qa.RESOURCES / name).read_bytes() for name in qa.CATALOGS.values()))
+            with self.assertRaises(qa.Blocked):
+                qa.verify_launcher(exe, catalog)
+
+    def test_launcher_argument_mandatory_for_all_live_phases(self):
+        for phase in (*qa.PHASES[:3], "all"):
+            flags = ["--phase", phase, "--out", "qa", "--catalog", "c", "--zips", "z",
+                     "--empire-pack", "e", "--clones-pack", "c"]
+            with patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+                qa.arguments(flags)
+            self.assertEqual(qa.arguments(flags+["--launcher-exe", "rc/Clonedivers.exe"]).launcher_exe,
+                             Path("rc/Clonedivers.exe"))
+
+    def test_changed_candidate_or_pins_block_launch_after_staging(self):
+        with scratch() as root, patch.object(qa, "RESOURCES", root):
+            exe = root / "Clonedivers.exe"
+            exe.write_bytes(b"verified candidate")
+            for name in qa.CATALOGS.values():
+                (root / name).write_bytes(name.encode())
+            hashes = {name: qa.sha(root / name) for name in qa.CATALOGS.values()}
+            qa.save(root / "prelaunch.json", {"sha256": hashes[qa.CATALOGS["gameplay"]],
+                    "launcher": {"path": str(exe), "sha256": qa.sha(exe), "catalogs": hashes}})
+            self.assertEqual(qa.staged_launcher(root), exe)
+            for path in [*(root / name for name in hashes), exe]:
+                expected = path.read_bytes()
+                path.write_bytes(b"replacement")
+                with self.subTest(changed=path.name), self.assertRaisesRegex(qa.Blocked, "replaced"):
+                    qa.staged_launcher(root)
+                path.write_bytes(expected)
+
+    def test_preflight_rejects_stale_text_or_camera_release(self):
+        catalog = qa.read(qa.RESOURCES / qa.CATALOGS["gameplay"])
+        for mid, old in ((qa.SEAF, "1.2.0-clonedivers.44"), ("clonedivers.starwars-localization", "0.2.25"),
+                         (qa.CAMERA, "0.1.14")):
+            for item in catalog["Artifacts"]:
+                if item["Id"] == qa.SEAF:
+                    item["Version"] = "1.2.0-clonedivers.45"
+                if item["Id"] == mid:
+                    item["Version"] = old
+            with self.assertRaisesRegex(qa.Blocked, mid):
+                qa.artifacts(catalog, [])
+
+    def test_pinned_export_rejects_self_consistent_replacements_and_missing_companions(self):
+        for name, mode in (("empire", "empire"), ("clones", "commandos")):
+            with self.subTest(mode=mode), scratch() as root, patch.object(qa, "RESOURCES", root):
+                manifest = root / qa.CATALOGS[mode]
+                folder = root / "export"
+                folder.mkdir()
+                entries, files = [], []
+                for suffix in ("", ".stream", ".gpu_resources"):
+                    leaf = "9ba626afa44a3aa3.patch_1000" + suffix
+                    effective = leaf if name == "empire" else leaf.replace("1000", "0")
+                    path = folder / effective
+                    path.write_bytes(b"approved")
+                    entries.append(dict(name=leaf, size=8, sha256=qa.sha(path), modes=[mode]))
+                    files.append(dict(Name=effective, Size=8, Sha256=qa.sha(path)))
+                qa.save(manifest, {"pack": dict(version="v", gameBuild=qa.BUILD, files=entries, options=[{"id":"droids"}])})
+                qa.save(folder / "manifest.json", {"Guid": qa.PACK[name][0].removeprefix("pack.")})
+                receipt = dict(Format=1, Selection=dict(Mode=mode, Texture="full", GameBuild=qa.BUILD,
+                               ManifestSha256=qa.sha(manifest), Version="v", Files=files,
+                               Options=dict(empire=name == "empire", commandos=name == "clones", droids=True)))
+                meta = folder / "clonedivers-export.json"
+                qa.save(meta, receipt)
+                self.assertEqual(qa.pack_proof(folder, name)["files"], 3)
+                del receipt["Selection"]["Options"]["droids"]
+                qa.save(meta, receipt)
+                with self.assertRaisesRegex(qa.Blocked, "invalid pack options"):
+                    qa.pack_proof(folder, name)
+                receipt["Selection"]["Options"]["droids"] = True
+                qa.save(meta, receipt)
+                for row in files:
+                    path = folder / row["Name"]
+                    path.write_bytes(b"replaced")
+                    with self.assertRaisesRegex(qa.Blocked, "release bytes"):
+                        qa.pack_proof(folder, name)
+                    row["Sha256"] = qa.sha(path)
+                    qa.save(meta, receipt)
+                    with self.assertRaisesRegex(qa.Blocked, "pinned patch"):
+                        qa.pack_proof(folder, name)
+                    path.write_bytes(b"approved")
+                    row["Sha256"] = qa.sha(path)
+                    qa.save(meta, receipt)
+                (folder / files.pop()["Name"]).unlink()
+                qa.save(meta, receipt)
+                with self.assertRaises(qa.Blocked):
+                    qa.pack_proof(folder, name)
+
+    def test_both_exports_checked_before_either_moves(self):
+        with scratch() as root:
+            export = Mock()
+            export.resolve.return_value = Mock(drive="D:")
+            export.resolve.return_value.iterdir.return_value = []
+            args = SimpleNamespace(launcher_exe=Path("rc"), catalog=qa.RESOURCES / qa.CATALOGS["gameplay"],
+                                   zips=[], empire_pack=export, clones_pack=export, berserker=qa.BERSERKER)
+            with (patch.object(qa, "verify_launcher"), patch.object(qa, "verify_berserker"),
+                  patch.object(qa, "artifacts", return_value=({}, {})),
+                  patch.object(qa, "HF", Path("C:/qa")), patch.object(qa, "stage_pack") as move,
+                  patch.object(qa, "pack_proof", side_effect=[{}, qa.Blocked("bad clones")]) as verify,
+                  self.assertRaisesRegex(qa.Blocked, "bad clones")):
+                qa.stage(Mock(), "tx", lambda: None, args, "regular", root)
+            self.assertEqual(verify.call_count, 2)
+            move.assert_not_called()
+
+
+class TransactionTests(unittest.TestCase):
+    """Small real files, the same inventory cardinalities and the gate's rename/rollback contract."""
+    def setUp(self):
+        self.root = self.enterContext(scratch())
+        self.hf = self.root / "qa"
+        self.mods = self.hf / "mods"
+        self.directory = self.root / "phase"
+        self.directory.mkdir()
+        self.enterContext(patch.object(qa, "HF", self.hf))
+        self.enterContext(patch.object(qa, "BASELINE", self.root / "baseline.json"))
+        self.inventory = baseline_fixture()
+        qa.save(qa.BASELINE, self.inventory)
+        self.expected = {f["path"]: f["sha256"] for f in self.inventory["modsInventory"]["files"]}
+        self.assertEqual(len(self.expected), 1427)
+        for leaf in self.expected:
+            path = self.mods / leaf
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(leaf.encode())
+        self.export = self.root / "export"
+        self.export.mkdir()
+        for name in ("manifest.json", "clonedivers-export.json", "x.patch_0"):
+            (self.export / name).write_bytes(b"candidate")
+        self.gate = Mock(QA_HELLFORGE=self.hf, TX_ROOT=self.root / "tx", TX_SNAPSHOT_ITEMS=("temp",))
+        self.gate.assert_isolated_qa_root = Mock(return_value=self.hf)
+        self.gate.running_guarded_processes.return_value = []
+        self.gate.begin_transaction.side_effect = self.begin
+        self.gate.verify_against_baseline.side_effect = self.verify
+        self.gate.rollback_transaction.side_effect = self.rollback
+        self.game = self.enterContext(patch.object(qa, "verify_game", return_value={"matches": 135, "files": 135}))
+
+    def begin(self, identifier, manifest):
+        self.tx = self.gate.TX_ROOT / identifier
+        (self.tx / "snapshot").mkdir(parents=True)
+        self.state = self.tx / "tx-state.json"
+        qa.save(self.state, {"txId": identifier, "manifestPath": str(manifest), "displacedPackDirs": []})
+
+    def verify(self, manifest, full_mods_hash):
+        self.assertTrue(full_mods_hash)
+        self.assertEqual(manifest, qa.BASELINE)
+        actual = {p.relative_to(self.mods).as_posix(): qa.sha(p) for p in self.mods.rglob("*") if p.is_file()}
+        self.assertEqual(actual, self.expected)
+        return dict(passed=True, fullModsHash=True, activeProcesses=[], issues=[], steam={"ready": True})
+
+    def rollback(self, identifier, full_verify):
+        state = qa.read(self.state)
+        self.assertEqual(state["txId"], identifier)
+        self.assertTrue(full_verify)
+        self.assertEqual(state["modsInventory"], self.inventory["modsInventory"])
+        self.assertIn("mods/other", self.gate.TX_SNAPSHOT_ITEMS)
+        for folder in reversed(state["displacedPackDirs"]):
+            original = self.tx / "displaced_packs" / folder
+            current = self.mods / folder
+            if original.exists():
+                if current.exists():
+                    shutil.rmtree(current)
+                original.rename(current)
+        return {"verification": self.verify(qa.BASELINE, True)}
+
+    def test_fault_at_each_displacement_boundary(self):
+        # Interrupt after each real operation. A completed journal must precede the rename.
+        real_sync, replace, rename, mkdir, copy = os.fsync, Path.replace, Path.rename, Path.mkdir, shutil.copy2
+        for index, folder in enumerate(qa.BASELINE_PACKS):
+            for boundary in ("fsync", "commit", "backup-parent", "rename", "mkdir", "copy1", "copy2", "copy3"):
+                with self.subTest(pack=folder, stop=boundary):
+                    seen = []
+
+                    def step(name):
+                        seen.append(name)
+                        if name == boundary:
+                            raise InterruptedError(boundary)
+
+                    def synced(fd):
+                        real_sync(fd)
+                        step("fsync")
+
+                    def committed(tmp, path):
+                        result = replace(tmp, path)
+                        self.assertEqual(path, self.state)
+                        self.assertEqual(seen, ["fsync"])
+                        step("commit")
+                        return result
+
+                    def moved(source, backup):
+                        state = qa.read(self.state)
+                        self.assertEqual(state["modsInventory"], self.inventory["modsInventory"])
+                        self.assertEqual(state["displacements"][-1], {"source": str(source), "backup_path": str(backup)})
+                        self.assertIn(folder, state["displacedPackDirs"])
+                        self.assertEqual(seen, ["fsync", "commit", "backup-parent"])
+                        result = rename(source, backup)
+                        step("rename")
+                        return result
+
+                    def created(path, *args, **kwargs):
+                        mkdir(path, *args, **kwargs)
+                        step("mkdir" if path.name == folder else "backup-parent")
+
+                    def copied(src, dst):
+                        copy(src, dst)
+                        step("copy" + str(sum(x.startswith("copy") for x in seen) + 1))
+
+                    with self.assertRaisesRegex(InterruptedError, boundary):
+                        with qa.transaction(self.gate, self.directory, lambda: None) as tx:
+                            if index:
+                                qa.stage_pack(self.gate, tx, self.export, next(iter(qa.BASELINE_PACKS)), lambda: None)
+                            with (patch.object(os, "fsync", synced), patch.object(Path, "replace", committed),
+                                  patch.object(Path, "rename", moved), patch.object(Path, "mkdir", created),
+                                  patch.object(shutil, "copy2", copied)):
+                                qa.stage_pack(self.gate, tx, self.export, folder, lambda: None)
+                    status = qa.read(self.directory / "restore.json")
+                    self.assertTrue(status["restored"])
+                    self.assertEqual((status["after"]["matches"], status["verifyAfter"]["matches"]), (1427, 135))
+                    self.assertEqual(self.gate.TX_SNAPSHOT_ITEMS, ("temp",))
+
+    def test_restart_reconciles_unjournaled_backup_and_partial_rollback(self):
+        baseline = qa.inventory(self.inventory)
+        original = qa.sha(qa.BASELINE)
+        for case in ("lost-intent", "torn-state", "missing-state", "candidate-removed", "part-restored"):
+            with self.subTest(crash=case):
+                identifier = "v255-" + qa.uuid.uuid4().hex
+                self.begin(identifier, qa.BASELINE)
+                qa.journal(self.gate, identifier, baseline, original)
+                stale = self.state.read_bytes()
+                for folder in qa.BASELINE_PACKS:
+                    qa.stage_pack(self.gate, identifier, self.export, folder, lambda: None)
+                if case == "lost-intent":
+                    self.state.write_bytes(stale)
+                elif case == "torn-state":
+                    self.state.write_bytes(b'{"displaced')
+                elif case == "missing-state":
+                    self.state.unlink()
+                else:
+                    shutil.rmtree(self.mods / folder)
+                    if case == "part-restored":
+                        (self.tx / "displaced_packs" / folder).rename(self.mods / folder)
+                qa.save(self.directory / "restore.json", dict(txId=identifier, armed=True,
+                                                             baselineSha256=original, restored=False))
+                qa.recover_transaction(self.gate, self.directory)
+                self.assertTrue(qa.read(self.directory / "restore.json")["restored"])
+                with self.assertRaises(qa.Blocked):
+                    qa.recover_transaction(self.gate, self.directory)
+
+    def test_interrupt_after_rollback_cannot_leave_a_pass_receipt(self):
+        def interrupted(*args, **kwargs):
+            self.rollback(*args, **kwargs)
+            raise KeyboardInterrupt
+
+        self.gate.rollback_transaction.side_effect = interrupted
+        with self.assertRaises(KeyboardInterrupt):
+            with qa.transaction(self.gate, self.directory, lambda: None) as tx:
+                for folder in qa.BASELINE_PACKS:
+                    qa.stage_pack(self.gate, tx, self.export, folder, lambda: None)
+        receipt = qa.read(self.directory / "restore.json")
+        self.assertFalse(receipt["restored"])
+        self.assertEqual((receipt["after"]["matches"], receipt["verifyAfter"]["matches"]), (1427, 135))
+        self.gate.rollback_transaction.side_effect = self.rollback
+        qa.recover_transaction(self.gate, self.directory)
+        self.assertTrue(qa.read(self.directory / "restore.json")["restored"])
+
+    def test_launcher_failure_and_slow_termination_quiesce_before_rollback(self):
+        timeline = []
+        app, handle = Mock(pid=111), Mock()
+        app.is_running.side_effect = lambda: "kill" not in timeline
+        app.terminate.side_effect = lambda: timeline.append("terminate")
+        app.kill.side_effect = lambda: timeline.append("kill")
+        handle.Close.side_effect = lambda: timeline.append("closed")
+
+        def wait(timeout):
+            timeline.append("wait")
+            if app.is_running():
+                raise TimeoutError("still running")
+            return 1
+
+        def rollback(*args, **kwargs):
+            self.assertFalse(app.is_running())
+            timeline.append("rollback")
+            return self.rollback(*args, **kwargs)
+
+        app.wait.side_effect = wait
+        self.gate.rollback_transaction.side_effect = rollback
+        modules = {"win32gui": Mock(), "win32con": Mock(), "win32process": Mock()}
+        with self.assertRaisesRegex(TimeoutError, "still running"):
+            with qa.transaction(self.gate, self.directory, lambda: None) as tx:
+                for folder in qa.BASELINE_PACKS:
+                    qa.stage_pack(self.gate, tx, self.export, folder, lambda: None)
+                with (patch.dict(qa.sys.modules, modules), patch.object(qa, "wmi", return_value=app),
+                      patch.object(qa, "staged_launcher", return_value=Path("rc/Clonedivers.exe")),
+                      patch.object(qa, "process_handle", return_value=handle),
+                      patch.object(qa, "gui_window", side_effect=RuntimeError("UIA failed")),
+                      patch.object(qa, "exit_code", side_effect=lambda *_: timeline.append("exited"))):
+                    qa.gui_phase(lambda: None, Mock(), self.directory, {})
+        self.assertEqual(timeline, ["terminate", "wait", "kill", "wait", "exited", "closed", "rollback"])
+        receipt = qa.read(self.directory / "restore.json")
+        self.assertTrue(receipt["restored"])
+        self.assertEqual((receipt["after"]["matches"], receipt["verifyAfter"]["matches"]), (1427, 135))
 
 
 class Observations(unittest.TestCase):
@@ -389,13 +959,58 @@ class Observations(unittest.TestCase):
 
     def test_aim_rejects_misses_and_on_foot(self):
         boxes = {"reticle": (.49, .45, .51, .47), "impact": (.5, .44, .53, .48)}
-        frame = Image.new("RGB", (1280, 720))
+        frame = Image.new("RGB", (1280, 720), (58, 64, 74))
+        frame.paste((220, 230, 240), (632, 326, 668, 334))
+        with self.assertRaises(qa.Blocked):
+            qa.check_scene("atte_45", "clones", frame, boxes, lambda _: "Mounted")
+        frame.paste((78, 84, 97), (0, 0, 1280, 270))
         result = qa.check_scene("atte_45", "clones", frame, boxes, lambda _: "Mounted")
         self.assertLess(result["reticleError"], .025)
         with self.assertRaises(qa.Blocked):
             qa.check_scene("atte_49", "clones", frame, boxes, lambda _: "Press to dive into prone")
         with self.assertRaises(qa.Blocked):
             qa.converge_geometry(boxes["reticle"], (.8, .66, .84, .68))
+
+    def test_distinct_muzzle_bolt_and_impact_progression(self):
+        first = Image.new("RGB", (1280, 720), (39, 37, 30))
+        first.paste((70, 90, 125), (0, 0, 1280, 240))
+        last = first.copy()
+        muzzle, bolt, impact = (.25, .55, .30, .6), (.36, .50, .39, .54), (.495, .44, .515, .48)
+        first.paste((246, 203, 145), (335, 404, 355, 422))
+        first.paste((120, 225, 251), (467, 366, 480, 372))
+        last.paste((250, 245, 199), (640, 323, 656, 337))
+        qa.check_scene("atte_49_muzzle", "clones", first, dict(muzzle=muzzle, bolt=bolt), lambda _: "Mounted")
+        hot = qa.gun_progression(first, last, muzzle, bolt, impact)
+        self.assertGreater(min(hot.values()), 6)
+        for a, b, marker in ((last, first, bolt), (first, first, bolt), (first, last, impact),
+                             (first, last, (.9, .4, .95, .45)), (first, last, (.43, .48, .46, .53))):
+            with self.assertRaises(qa.Blocked):
+                qa.gun_progression(a, b, muzzle, marker, impact)
+        # A new hash from a changing corner cannot turn a static HUD into a shot.
+        stale = first.copy()
+        stale.paste((250, 245, 199), (0, 0, 180, 80))
+        with self.assertRaises(qa.Blocked):
+            qa.gun_progression(first, stale, muzzle, bolt, impact)
+
+    def test_hud_only_and_flat_gray_never_enter_capture(self):
+        game = CombatTests.game()
+        game.pid, game.dir, game.index, game.tracking = 123, Path("offline"), 0, None
+        capture = Mock()
+        image = Image.new("RGB", (1280, 720), "gray")
+        with (patch.dict(qa.sys.modules, {"hd2h": SimpleNamespace(capture=capture)}),
+              patch.object(qa.Image, "open") as opened, patch.object(qa, "sha", return_value="f"*64)):
+            opened.return_value.__enter__.return_value = image
+            capture.shoot.return_value = {"detail": 2., "world": False}
+            with self.assertRaises(qa.Blocked):
+                game.capture("atte_45")
+            self.assertIsNone(game.capture("hellpod"))
+            capture.shoot.return_value = {"detail": 5., "world": True}
+            with self.assertRaises(qa.Blocked):
+                game.capture("atte_49")
+            self.assertEqual(game.report["frames"], {})
+            image.paste((36, 54, 81), (0, 0, 640, 720))
+            game.capture("atte_49")
+            self.assertIs(game.report["frames"]["atte_49"][0]["world"], True)
 
     def test_launcher_review_scope(self):
         self.assertEqual(len(qa.KITS), 11)
@@ -416,7 +1031,7 @@ class Observations(unittest.TestCase):
                 qa.review_form(report)
 
     def test_reviews_bind_hash_and_subject(self):
-        row = {"png": "frame.png", "sha256": "b"*64, "ns": 1000}
+        row = {"png": "frame.png", "sha256": "b"*64, "ns": 1000, "world": True}
         report = {"mode": "empire", "frames": {"officer": [row]}}
         proof = dict(row, observed="Visibly armored bridge officer", passed=True)
         with patch.object(qa, "sha", return_value="b"*64):
@@ -425,6 +1040,9 @@ class Observations(unittest.TestCase):
                         dict(proof, passed=False), dict(proof, passed=None), dict(proof, passed="true")]:
                 with self.assertRaises(qa.Blocked):
                     qa.reviewed_frame(Path("offline"), report, "officer", bad)
+            with self.assertRaises(qa.Blocked):
+                qa.reviewed_frame(Path("offline"), {"mode": "empire", "frames": {"officer": [dict(row, world=False)]}},
+                                  "officer", proof)
         with patch.object(qa, "sha", return_value="a"*64), self.assertRaises(qa.Blocked):
             qa.reviewed_frame(Path("offline"), report, "officer", proof)
 
@@ -441,7 +1059,7 @@ class Observations(unittest.TestCase):
             with self.assertRaises(qa.Blocked):
                 qa.visible_slots(empty, broken)
         qa.briefing_slots([27, 10, 2, 4, 5, 6, 7, 8])
-        for values in ([27, 10, 1, 1], [27, 2, 3, 4], [10, 27], [10, 27, 1, 0]):
+        for values in ([27, 10, 1, 1], [27, 2, 3, 4], [10, 27], [10, 27, 1, 0], [10, 27, 1, 3]):
             with self.assertRaises(qa.Blocked):
                 qa.briefing_slots(values)
 
@@ -473,18 +1091,35 @@ class Observations(unittest.TestCase):
         logs.pop(qa.WRITER)
         logs[qa.SEAF] = "SEAF_LAAT_CAS: shuttle=12 target=92 type=1 altitude=50\n"
         report = dict(mode="clones", shuttle=qa.fields(logs[qa.SEAF]), mounts=[{"exo": "EXO-45"}, {"exo": "EXO-49"}])
+        with self.assertRaises(qa.Blocked):
+            qa.native_observations(logs, report)
+        mount_report(logs, report)
         qa.native_observations(logs, report)
         with self.assertRaises(qa.Blocked):
             qa.native_observations({**logs, qa.WRITER: writer}, report)
+        with self.assertRaises(qa.Blocked):
+            qa.native_observations({**logs, qa.CAMERA: logs[qa.CAMERA].replace("added=2", "added=3")}, report)
+        report["frames"]["atte_45"][0]["startNs"] = 59
+        with self.assertRaises(qa.Blocked):
+            qa.native_observations(logs, report)
 
     def test_frame_binding_and_log_truncation(self):
-        evidence = qa.dropships(journal(), 12, 0xcd86)
-        frames = {label: [{"ship": 16}, {"ship": 17}, {"ship": 18}] for label in ("wave_1", "wave_2", "berserker")}
+        evidence = qa.dropships(journal(), 12)
+        one, two = filmed_passengers(evidence)
+        frames = {label: [one, two, {"ship": 18}] for label in ("wave_1", "wave_2", "berserker")}
         qa.bind_waves(dict(dropships=evidence, frames=frames))
-        self.assertEqual(frames["berserker"], [{"ship": 16}])
-        frames["berserker"] = [{"ship": 17}]
+        self.assertEqual(frames["berserker"], [one])
+        passenger = one["located"][0]
+        for bad in (two, dict(one, dispatch=2), dict(one, zone=9), dict(one, missionEpoch=4),
+                    dict(one, ship=17), dict(one, shipResource="d84ffc32a6e640a8"),
+                    dict(one, located=[]), dict(one, located=two["located"]),
+                    dict(one, located=[dict(passenger, position=None)]),
+                    dict(one, located=[dict(passenger, position=[1., 2., float("nan")])]),
+                    dict(one, located=[dict(passenger, resource="cd86")])):
+            with self.assertRaises(qa.Blocked):
+                qa.bind_waves(dict(dropships=evidence, frames=frames | {"berserker": [bad]}))
         with self.assertRaises(qa.Blocked):
-            qa.bind_waves(dict(dropships=evidence, frames=frames))
+            qa.bind_waves(dict(dropships=evidence, frames=frames | {"wave_2": [one]}))
         with self.assertRaises(qa.Blocked):
             qa.fresh_text("old", "replacement\n")
 
@@ -591,7 +1226,10 @@ class CombatTests(unittest.TestCase):
         game.input.perform.side_effect = send
         game.private, game.capture = Mock(), Mock()
         game.aim, game.tank = Mock(return_value=True), Mock(return_value=True)
-        game.waves = lambda state, tracked: tracked["seen"].update([55, 67])
+        game.waves = lambda state, tracked: tracked["seen"].update([16, 17])
+        game.log = Mock(side_effect=[journal().split("T,81000")[0].rsplit("CHAOS_LEDGER:", 1)[0], journal()])
+        footage = filmed_passengers(qa.dropships(journal(), 12))
+        game.report["frames"] = {label: footage for label in ("wave_1", "wave_2", "berserker")}
         with patch.object(qa.time, "monotonic", side_effect=lambda: clock[0]), \
              patch.object(qa.time, "perf_counter_ns", side_effect=lambda: int(clock[0]*1e9)), \
              patch.object(qa.time, "sleep", side_effect=lambda seconds: clock.__setitem__(0, clock[0]+seconds)):
@@ -599,8 +1237,9 @@ class CombatTests(unittest.TestCase):
         self.assertTrue({"V", "R", "A", "D", "S"} <= set(seen))
         self.assertNotIn("SHIFT", seen)
         self.assertGreater(clock[0]-1000., game.report["activeSeconds"]+90)
-        self.assertTrue(540 <= game.report["activeSeconds"] < 542)
-        self.assertEqual(game.report["transportIds"], [55, 67])
+        self.assertTrue(540 <= game.report["activeSeconds"] < 544)
+        self.assertEqual(game.log.call_count, 2)
+        self.assertEqual(game.report["transportIds"], [16, 17])
         self.assertTrue(all(r["endNs"]-r["startNs"] <= 1_250_000_000 for r in game.report["combat"]))
 
     def test_trigger_holds_bound_original_frames(self):
@@ -630,6 +1269,53 @@ class CombatTests(unittest.TestCase):
         for frame in game.report["frames"]["laser"]:
             self.assertTrue(mark["downNs"] <= frame["startNs"] < frame["endNs"] <= mark["upNs"])
 
+    def test_hatch_through_aim_fire_and_dismount_requires_delivered_walker(self):
+        for resource in (PATRIOT, EMANCIPATOR):
+            camera, hud, vehicle, hatch, mark = mount_fixture(resource)
+            profile, before, held, shots, after = camera.splitlines(keepends=True)
+            mounted = profile + before
+            pre = mounted + before.replace("31", "41")
+            post = pre + held + shots
+            final = post + after
+            for fault in ("prompt", "unitRef", "boarding", "before fire", None):
+                with self.subTest(resource=resource, fault=fault):
+                    game = self.game()
+                    game.mode = "clones"
+                    game.report["mounts"] = []
+                    game.driver = Mock()
+                    game.ctrl = Mock(config={"entity_layout": {"capacity": 100, "records_offset": 256}})
+                    probe = game.driver.probe
+                    probe.g.return_value, probe._hashed.return_value = 65536, 3
+                    probe.read.return_value = struct.pack("<QII", int(resource, 16), vehicle["entity"],
+                                                          75 if fault == "unitRef" else vehicle["unitRef"])
+                    game.nearby = Mock(return_value=[dict(vehicle, position=[2, 3, 4])])
+                    game.approach = game.aim = game.target = Mock(return_value=True)
+                    game.capture = Mock(return_value=Path(hatch["png"]))
+                    game.text = Mock(return_value="E Reload" if fault == "prompt" else hatch["prompt"])
+                    game.act, game.key = Mock(return_value=(20, 25)), Mock()
+                    game.trigger = Mock(return_value=mark)
+                    on_board = mounted.replace("0000002A", "0000004B") if fault == "boarding" else mounted
+                    last_sample = (mounted + before.replace("0000002A", "0000004B")
+                                   if fault == "before fire" else pre)
+                    logs = iter(["", on_board, mounted, last_sample, post, final, final, final,
+                                 final + "ECP_CAMERA profile_change from=walker to=none\n"])
+                    game.log = lambda mod: hud if mod == qa.HUD else next(logs)
+                    with patch.object(qa.time, "sleep"):
+                        if fault:
+                            with self.assertRaises(qa.Blocked):
+                                game.fire_walker(vehicle)
+                            game.trigger.assert_not_called()
+                            if fault in ("prompt", "unitRef"):
+                                game.act.assert_not_called()
+                            continue
+                        game.fire_walker(vehicle)
+                    game.act.assert_called_once_with(keys=("E",))
+                    game.trigger.assert_called_once_with(mark["weapon"], "left", 2.5, aimed=True)
+                    game.key.assert_called_once_with("E", 1)
+                    self.assertEqual(probe.read.call_count, 3)
+                    self.assertEqual(game.report["mounts"][0]["walker"], vehicle["unitRef"])
+                    self.assertEqual(game.report["mounts"][0]["shots"], 2)
+
     def test_trigger_drops_frame_spanning_release(self):
         game = self.game()
         send = game.input._send
@@ -645,6 +1331,45 @@ class CombatTests(unittest.TestCase):
             game.trigger("chin", "right", .1)
         self.assertIs(game.input._send, send)
         self.assertFalse(game.report["weapons"])
+
+    def test_aimed_trigger_uses_guarded_rmb_and_restores_observer_on_abort(self):
+        for abort, right in ((False, True), (True, True), (False, False)):
+            game = self.game()
+            original = game.input._send
+            buttons = []
+            def send(flags):
+                game.input._send(SimpleNamespace(kind=0, payload=SimpleNamespace(mouse=SimpleNamespace(flags=flags))))
+                buttons.append(flags)
+            def fire(seconds, before_send):
+                before_send()
+                if right:
+                    send(8)
+                try:
+                    send(2)
+                    qa.time.sleep(seconds)
+                finally:
+                    send(4)
+                    if right:
+                        send(16)
+            def capture(label):
+                if abort:
+                    raise qa.Blocked("interrupted capture")
+                ns = qa.time.perf_counter_ns()
+                game.report["frames"].setdefault(label, []).append(
+                    dict(startNs=ns, ns=ns+1, endNs=ns+2, world=True, sha256=str(ns)))
+            game.input.fire.side_effect = fire
+            game.capture = capture
+            if abort or not right:
+                with self.assertRaises(qa.Blocked):
+                    game.trigger("atte_45", "left", .27, aimed=True)
+            else:
+                mark = game.trigger("atte_45", "left", .27, aimed=True)
+                self.assertLess(mark["aimDownNs"], mark["downNs"])
+                self.assertLess(mark["upNs"], mark["aimUpNs"])
+                self.assertGreaterEqual(len(game.report["frames"]["atte_45_muzzle"]), 2)
+            self.assertEqual(buttons, [8, 2, 4, 16] if right else [2, 4])
+            self.assertIs(game.input._send, original)
+            game.input.perform.assert_not_called()
 
     def test_dual_registry_before_orbital(self):
         game = self.game()
@@ -685,27 +1410,105 @@ class CombatTests(unittest.TestCase):
         proc.cmdline.return_value.append("--use-d3d11")
         with self.assertRaises(qa.Blocked):
             qa.renderer(proc)
-        proc.exe.return_value, proc.cmdline.return_value = str(qa.APP), []
+        proc.exe.return_value, proc.cmdline.return_value = "Clonedivers.exe", []
         with self.assertRaises(qa.Blocked):
             qa.renderer(proc)
 
     def test_biker_swap_requires_same_kit_at_war_table(self):
-        tk, biker = dict(armor=1, helmet=2), dict(armor=3, helmet=4)
+        tk = dict(armor=0xF7E6F127, helmet=0x8D06EA5A)
+        biker = dict(armor=0x55FD699B, helmet=0x289884F4)
+        amber = dict(armor=0x16E1B9D3, helmet=0x9F3F8A17)
         worn = dict(tk_walkway=tk, biker_scout_walkway=biker, biker_scout_far_lod=biker)
-        self.assertEqual(qa.compare_walkway({"worn": worn}, {})["biker"], biker)
-        for field in [dict(tk_walkway=biker), dict(biker_scout_far_lod=tk), dict(tk_walkway=dict(tk, helmet=4))]:
+        self.assertEqual(qa.compare_walkway({"worn": worn})["biker"], biker)
+        for field in [dict(tk_walkway=biker), dict(biker_scout_far_lod=tk), dict(tk_walkway=dict(tk, helmet=4)),
+                      dict(biker_scout_walkway=amber), dict(biker_scout_walkway=None),
+                      dict(biker_scout_far_lod=dict(biker, helmet=amber["helmet"]))]:
             with self.assertRaises(qa.Blocked):
-                qa.compare_walkway({"worn": worn | field}, {})
-        mask = np.zeros((20, 20), dtype=bool)
-        alternative = mask.copy()
-        alternative[:8] = True
-        subjects = dict(tk_walkway=mask, biker_scout_walkway=alternative, biker_scout_far_lod=alternative)
-        self.assertEqual(qa.compare_walkway({}, subjects)["distanceToBiker"], 0.)
-        with self.assertRaises(qa.Blocked):
-            qa.compare_walkway({}, dict(subjects, biker_scout_far_lod=mask))
+                qa.compare_walkway({"worn": worn | field})
+        game = qa.Game.__new__(qa.Game)
+        game.ctrl, game.burst, game.report = Mock(), Mock(), {}
+        for key, kit in worn.items():
+            game.ctrl.call.return_value = dict(state=3, avatar=88, outfit=kit, loadout={"armor": 1, "helmet": 2})
+            game.equipped_view(key)
+        self.assertEqual(game.report["worn"], worn)
+        for bad in (None, tk, dict(armor=1, helmet=2), dict(armor=biker["armor"], helmet=amber["helmet"])):
+            game.ctrl.call.return_value = dict(state=3, avatar=88, outfit=bad, loadout=biker)
+            with self.assertRaises(qa.Blocked):
+                game.equipped_view("biker_scout_walkway")
+        self.assertEqual(game.burst.call_count, 3)
 
 
 class SessionSafety(unittest.TestCase):
+    def test_stop_first_then_exit_wait_without_game_window_message(self):
+        manifest = {"pid": 7, "session": "owned"}
+        state, session, windows = Mock(), Mock(), Mock()
+        state.return_value.load.return_value = manifest
+        session._session_identity.side_effect = lambda row: row["session"]
+        calls = []
+        session.stop.side_effect = lambda *a, **kw: calls.append(("stop", kw["expected_manifest"]))
+        modules = {"hd2h": SimpleNamespace(session=session), "win32gui": windows,
+                   "hd2h.state": SimpleNamespace(State=state)}
+        with patch.dict(qa.sys.modules, modules), patch.object(qa, "exit_code", side_effect=lambda *a: calls.append("wait")):
+            qa.close_game(Mock(), manifest, Mock())
+        self.assertEqual(calls, [("stop", manifest), "wait"])
+        windows.PostMessage.assert_not_called()
+
+    def test_session_replacement_blocks_stop_retry(self):
+        state, session = Mock(), Mock()
+        session._session_identity.side_effect = lambda row: row["pid"]
+        state.return_value.load.side_effect = [{"pid": 7}, {"pid": 8}]
+        session.stop.side_effect = RuntimeError("failed stop")
+        modules = {"hd2h": SimpleNamespace(session=session), "hd2h.state": SimpleNamespace(State=state)}
+        with patch.dict(qa.sys.modules, modules), self.assertRaisesRegex(RuntimeError, "failed stop"):
+            qa.close_game(Mock(), {"pid": 7}, Mock())
+        self.assertEqual(session.stop.call_count, 1)
+
+    def test_failed_stop_revalidates_before_forced_session_cleanup(self):
+        state, session = Mock(), Mock()
+        manifest = {"pid": 7, "created": 12345, "hellforge_run": "owned"}
+        session._session_identity.side_effect = lambda row: tuple(row.values())
+        state.return_value.load.return_value = manifest
+        session.stop.side_effect = [TimeoutError("no session quit"), None]
+        modules = {"hd2h": SimpleNamespace(session=session), "hd2h.state": SimpleNamespace(State=state)}
+        with patch.dict(qa.sys.modules, modules), self.assertRaisesRegex(TimeoutError, "no session quit"):
+            qa.close_game(Mock(), manifest, Mock())
+        self.assertEqual(state.return_value.load.call_count, 2)
+        self.assertEqual([call.kwargs.get("kill", False) for call in session.stop.call_args_list], [False, True])
+        self.assertTrue(all(call.kwargs["expected_manifest"] is manifest for call in session.stop.call_args_list))
+
+    def test_launcher_ui_errors_or_timeout_still_terminate_and_wait(self):
+        for problem in ("no window", "post failed", "timeout", "handle failed", "wrong owner"):
+            with self.subTest(problem=problem):
+                windows, process, handle = Mock(), Mock(), Mock()
+                app = Mock(pid=47)
+                app.is_running.side_effect = [True, True, False]
+                process.GetWindowThreadProcessId.return_value = (0, 12 if problem == "wrong owner" else 47)
+                if problem == "post failed":
+                    windows.PostMessage.side_effect = RuntimeError("UIA")
+                if problem == "handle failed":
+                    handle = None
+                modules = {"win32gui": windows, "win32con": Mock(), "win32process": process}
+                with (patch.dict(qa.sys.modules, modules), patch.object(qa, "gui_window", return_value=None),
+                      patch.object(qa, "exit_code", side_effect=[qa.Blocked("timeout"), 1] if problem == "timeout"
+                                   else [1]) as wait, self.assertRaises(RuntimeError)):
+                    qa.close_launcher(app, handle, None if problem in ("no window", "handle failed") else 81)
+                app.terminate.assert_called_once()
+                app.wait.assert_called_once()
+                if handle:
+                    handle.Close.assert_called_once()
+                    self.assertEqual(wait.call_count, 2 if problem == "timeout" else 1)
+                if problem == "wrong owner":
+                    windows.PostMessage.assert_not_called()
+
+    def test_handle_open_failure_is_inside_launcher_cleanup(self):
+        app = Mock(pid=41)
+        with (patch.object(qa, "save"), patch.object(qa, "staged_launcher", return_value=Path("rc/Clonedivers.exe")),
+              patch.object(qa, "wmi", return_value=app),
+              patch.object(qa, "process_handle", side_effect=OSError("open handle")),
+              patch.object(qa, "close_launcher", return_value=0) as close, self.assertRaises(OSError)):
+            qa.gui_phase(Mock(), Mock(), Path(), {})
+        close.assert_called_once_with(app, None, None)
+
     def test_interrupted_start_recovers_only_owned_manifest(self):
         # session.start can time out after publishing a session. Exercise only
         # synthetic modules, with an empty preflight state and a late manifest.
@@ -719,10 +1522,12 @@ class SessionSafety(unittest.TestCase):
                 patch.object(qa, "close_game") as close, patch.object(qa, "dump_inventory"), \
                 patch.object(qa, "switches_off", return_value=True), patch.object(qa, "mod_state"), \
                 patch.object(qa, "cli", return_value=dict(mods=[])), patch.object(Path, "iterdir", return_value=[]), \
+                patch.object(qa, "staged_launcher") as verified, \
                 patch.object(qa, "read", return_value={"selectedProfile": qa.PROFILE}):
             with self.assertRaisesRegex(TimeoutError, "handshake"):
                 qa.live_game(Mock(), Mock(), Path("offline"), "empire", {}, Mock())
         self.assertEqual(owned.call_count, 1)
+        verified.assert_called_once_with(Path("offline"))
         self.assertEqual(close.call_count, 1)
         self.assertEqual(close.call_args.args[1]["pid"], 51)
         self.assertFalse(session.start.call_args.kwargs["take_over"])
@@ -753,7 +1558,7 @@ class SessionSafety(unittest.TestCase):
 
     def test_detached_controller_does_not_turn_capture_into_live_pass(self):
         args = ["--phase", "clones-d12", "--out", r"D:\v255-staging\wave3\mock",
-                "--catalog", "m.json", "--zips", "z", "--clones-pack", "p"]
+                "--launcher-exe", "Clonedivers.exe", "--catalog", "m.json", "--zips", "z", "--clones-pack", "p"]
         with patch.object(qa, "wmi", return_value=SimpleNamespace(pid=16)) as launch, \
                 patch.object(qa, "process_handle") as handle, patch.object(qa, "exit_code", return_value=0), \
                 patch.object(Path, "mkdir"), patch.object(Path, "resolve", lambda path: path), \
