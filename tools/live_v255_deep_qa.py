@@ -4119,13 +4119,24 @@ class Game:
             return start, hatch
         from mission_driver import face_waypoint
         self.wait_alive()
-        found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
-        require(found, "cannot reach walker")
-        if found["distance"] < 1.9:
-            self.act(keys=("S",), seconds=.75)
+        reached_walker = False
+        for _ in range(4):
+            self.wait_alive()
             found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
-        else:
-            require(self.approach(found, 2.7), "cannot reach walker")
+            anchor = found if found else (vehicle if "position" in vehicle else None)
+            require(anchor, "cannot reach walker")
+            if found and found["distance"] < 1.9:
+                self.act(keys=("S",), seconds=.75)
+                found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
+                reached_walker = True
+                break
+            if self.approach(anchor, 2.7, steps=32):
+                found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
+                if found:
+                    reached_walker = True
+                    break
+        found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
+        require(found and (reached_walker or found["distance"] <= 3.6), "cannot reach walker")
         st_guard = self.view()
         if st_guard:
             for foe in [t for t in live_targets(st_guard) if t["distance"] < 6.5][:1]:
