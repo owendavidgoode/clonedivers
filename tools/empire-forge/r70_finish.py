@@ -10,12 +10,13 @@ import numpy as np
 from PIL import Image, ImageFilter
 
 from r70_assets import Archive, MAT, TEX, P, V, require
-from r70_mesh import Surface, murmur64
+from r70_mesh import Surface, murmur64, thin
 from r70_render import dds, raster
 
 SEAL = 0x72414b8032c82277
 ORM, NORMAL = 0x756f6fa6, 0xcaed6cd6
 CLONE_DIFFUSE = 0xe67ac0c7
+BASE_METAL, XY_AO_ROUGH, EMISSIVE, OPACITY = 0x848BA63B, 0x1D57DCF3, 0xCA6F2CF1, 0xCBDE381B
 PROFILES = {"full": (None, None), "lighter": (None, 512), "reduced1024": (1024, 128),
             "reduced512": (512, 128), "potato256": (256, 64)}
 
@@ -71,7 +72,8 @@ class Finishes:
         parts = dds.encode_chain(raw, image, fmt, self.proc)
         return self.add(uid(label), TEX, parts, label)
 
-    def material(self, tag: str, changes: dict, source: int = SEAL, other: Archive | None = None) -> int:
+    def material(self, tag: str, changes: dict, source: int = SEAL, other: Archive | None = None,
+                 *, emissive_gain: float | None = None) -> int:
         raw, stream, gpu = (other or self.pack)[source, MAT].parts()
         output = bytearray(raw)
         slots = V.textures(raw)
@@ -79,6 +81,13 @@ class Finishes:
         for i, (slot, _) in enumerate(slots):
             if slot in changes:
                 struct.pack_into("<Q", output, 136 + 4 * len(slots) + i * 8, changes[slot])
+        if emissive_gain is not None:
+            # Reflected float in the four-map packed DX12 child. Its last 56 bytes are constants.
+            require(EMISSIVE in changes and len(raw) == 480 and V.u(raw, 104) == 12
+                    and V.u(raw, 120) == 56 and struct.unpack_from("<II", raw, 192 + 8 * 20)
+                    == (thin("temporary_emissive_remap_range"), 52)
+                    and struct.unpack_from("<f", raw, 476)[0] == 1., "Unexpected emissive remap layout")
+            struct.pack_into("<f", output, 476, emissive_gain)
         return self.add(uid(tag), MAT, (bytes(output), stream, gpu), tag)
 
     def finish(self, tag: str, rgb: tuple, roughness: int, weave: bool = False) -> int:

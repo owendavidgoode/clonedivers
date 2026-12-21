@@ -68,7 +68,7 @@ def archive(path: Path) -> dict:
 
 
 def cpu(resource: P.Resource) -> bytes:
-    with resource.path.open("rb") as handle:
+    with resource.companions[0].open("rb") as handle:
         handle.seek(resource.row[2])
         return handle.read(resource.row[7])
 

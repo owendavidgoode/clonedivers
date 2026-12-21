@@ -1,4 +1,4 @@
-"""Verify the seven r71 visual shards against every Empire tier and enemy selector."""
+"""Verify the seven r72 visual shards against every Empire tier and enemy selector."""
 from __future__ import annotations
 
 from collections import Counter
@@ -26,6 +26,8 @@ import r70_roster as O
 import r70_title as title
 import r71_aat_wreck as aat
 import r71_pelican as pelican
+import r72_bridge as bridge
+import r72_officer as officer
 import visual_asset_audit as audit
 
 verify_dds = importlib.import_module("verify-empire-textures-v25")
@@ -72,7 +74,7 @@ def scene_graphs(base: A.Archive, delta: A.Archive) -> dict:
                 raw = V.cpu(ref)
                 pelican.check_parents(raw)
                 if label == "delta" or (n, kind) not in delta:
-                    require(skin_size(raw) <= 64, "Oversized active skin")
+                    require(skin_size(raw) <= 60, "Oversized active skin")
             except ValueError as exc:
                 raise ValueError(f"{label} UNIT {n:016x}: {exc}") from exc
             counts[label] += 1
@@ -100,7 +102,7 @@ def mapped_binds(raw: bytes, *, compact: bool) -> list:
 
 def option_checks(profile: str, delta: dict) -> dict:
     """Compare both selections to their own tier, including mixed-only material bindings."""
-    base = P.read(A.R70)["pack"]
+    base = P.read(A.R71)["pack"]
     files = P.read(build.CANDIDATE)["pack"]["files"]
     receipts = P.read(A.STAGE / "option-skin-audit.json")[profile]
     checks = {}
@@ -241,7 +243,8 @@ def check_particles(bank: dict, native: A.Native) -> dict:
                 token = struct.pack("<QII", ship, mesh, 0)
                 at = data.find(token)
                 while at >= 0:
-                    require(struct.unpack_from("<Q", data, at + 16)[0] == fleet.ISD_HULL, f"Mesh emitter {name}")
+                    target = fleet.ISD_VISTA_HULL if ship == fleet.VISTA else fleet.ISD_HULL
+                    require(struct.unpack_from("<Q", data, at + 16)[0] == target, f"Mesh emitter {name}")
                     offsets.append(at)
                     at = data.find(token, at + len(token))
             if offsets:
@@ -293,7 +296,9 @@ def formation_checks(archive: A.Archive, native: A.Native) -> dict:
 def fleet_checks(delta: A.Archive, stock: A.Archive, native: A.Native) -> dict:
     hull = fleet.ISD_HULL
     for n in SHIPS:
-        require(hull in A.bindings(V.cpu(delta[n, UNIT])).values(), f"Missing ISD_HULL on {n:016x}")
+        bound = set(A.bindings(V.cpu(delta[n, UNIT])).values())
+        expected = fleet.ISD_VISTA_HULL if n == fleet.VISTA else hull
+        require(bound & {hull, fleet.ISD_VISTA_HULL} == {expected}, f"Wrong hull on {n:016x}")
     maps = dict(V.textures(V.cpu(delta[hull, MAT])))
     rgb = np.asarray(F.top(delta[maps[V.DIFFUSE], TEX].parts()))[:, :, :3].mean((0, 1))
     metal = np.asarray(F.top(delta[maps[F.ORM], TEX].parts()))[:, :, 0]
@@ -325,10 +330,13 @@ def edge_limit(surface, name: int) -> float:
 def unit_checks(n: int, ref, stock: bytes, edit: dict | None, native: A.Native, profile: str, canonical: dict):
     parts = ref.parts()
     raw, _, gpu = parts
+    if n == officer.ADMIRAL:
+        attachment = officer.check(parts, stock)
+        stock = stock[:16] + bytes(8) + stock[24:]
     require(P.unit_safe(parts, stock), f"Nonvisual change {n:016x}")
     require(not A.garments.unit(raw)["errors"], f"Skeleton error {n:016x}")
     levels = C.VC.lod_descriptors(raw)
-    require(bool(levels) == (n not in (fleet.FTL, *aat.DEBRIS)), f"Unexpected LOD layout {n:016x}")
+    require(bool(levels) == (n not in (fleet.FTL, officer.ADMIRAL, *aat.DEBRIS)), f"Unexpected LOD layout {n:016x}")
     result = dict(draws=0, helpers=0, vertices=0, weighted=0, palette=0, lods=len(levels), unitSafe=True)
     if n in SHIPS:
         control = native.parts((n, UNIT))
@@ -339,6 +347,8 @@ def unit_checks(n: int, ref, stock: bytes, edit: dict | None, native: A.Native, 
             # Check its entire triangle multiset before accepting its unbound slot.
             result["helper"] = C.VC.ship_helper_evidence(parts, control, 0x093FC934)
             require(result["helper"], "Unexpected unbound ship helper")
+    elif n == officer.ADMIRAL:
+        result["officer"] = attachment
     elif n in fleet.PODS:
         require(not A.draws(raw), f"Visible belly cannon pod {n:016x}")
         result["visibleTriangles"] = 0
@@ -434,24 +444,34 @@ def texture(parts: A.Parts, *, generated: bool, albedo: bool, profile: str, wrec
             first = next(i for i, (x, y, _) in enumerate(V.levels(raw)) if max(x, y) <= floor)
             require(meta["firstResidentMip"] == first, "Extra resident mips")
         meta["sample"] = verify_dds.stats(parts)
-    if albedo or wreck:
+    if generated or albedo or wreck:
         offset = 0
+        texels = 0
         chain = stream or gpu
         for level, (x, y, size) in enumerate(V.levels(raw)):
             image = F.dds.decode(chain[offset:offset + size], x, y, fmt)
             rgba = np.asarray(image).view("<u4")
-            require(not np.any(rgba == 0xffff00ff), f"Opaque #FF00FF albedo at mip {level}")
+            texels += x * y
+            if generated:
+                require(not np.any((rgba & 0xffffff) == 0xff00ff), f"#FF00FF texel at mip {level}")
+            else:
+                require(not np.any(rgba == 0xffff00ff), f"Opaque #FF00FF albedo at mip {level}")
             if wreck:
                 require(not np.any((rgba & 0x00ffffff) == 0), f"Pure black AAT albedo at mip {level}")
             offset += size
-        require(offset == len(chain), "Unchecked albedo surface")
-        meta.update(opaqueMagenta=0, albedoMips=levels)
+        require(offset == len(chain), "Unchecked texture surface")
+        if generated:
+            meta.update(checkedTexels=texels, magentaTexels=0, invalidBC7Modes=0)
+        if albedo or wreck:
+            meta.update(opaqueMagenta=0, albedoMips=levels)
         if wreck:
             meta["blackTexelsAllMips"] = 0
     return meta
 
 
 def graphics(archive, delta, native, materials, profile):
+    bridge.check_bindings(native, archive)
+    materials = materials | set(bridge.BINDINGS)
     require({n for n, t in delta if t == MAT} <= materials, "Orphan generated material")
 
     @lru_cache(None)
@@ -475,14 +495,14 @@ def graphics(archive, delta, native, materials, profile):
                 refs.setdefault(texture_id, set()).add(slot)
         shaders[f"{name:016x}"] = dict(root=f"{roots.get(name, name):016x}",
                                        format=f"0x{u(raw, 0):04x}", compiledBytes=len(gpu))
-    for n in (title.LOGO, title.BACKDROP):
+    for n in (title.LOGO, title.BACKDROP, bridge.WINGS):
         refs[n] = {V.DIFFUSE}
     require({n for n, t in delta if t == TEX} <= refs.keys(), "Orphan generated texture")
     textures = {}
     for n, slots in sorted(refs.items()):
         key = n, TEX
         parts = archive[key].parts() if key in archive else native.parts(key)
-        albedo = bool(slots.intersection({V.DIFFUSE, F.CLONE_DIFFUSE}))
+        albedo = n in bridge.TEXTURES or n in fleet.VISTA_MAPS.values() or bool(slots & {V.DIFFUSE, F.CLONE_DIFFUSE})
         try:
             info = texture(parts, generated=key in delta, albedo=albedo, profile=profile, wreck=n in AAT_ALBEDOS)
         except ValueError as exc:
@@ -493,22 +513,24 @@ def graphics(archive, delta, native, materials, profile):
 
 
 def prove_clones():
-    export = P.read(A.CLONES / "clonedivers-export.json")["Selection"]
-    options = export["Options"]
-    catalog = P.read(A.CLONES_R52)["pack"]
-    target = {r["name"]: r["sha256"] for r in catalog["files"] if "commandos" in r["modes"] and
-              "full" in r.get("textureProfiles", ["full"]) and options.get(r.get("option"), True)
-              and not options.get(r.get("unlessOption"), False)}
-    present = {r["Name"]: r["Sha256"] for r in export["Files"]}
-    require((export["GameBuild"], export["Texture"], export["Mode"]) == ("25480438", "full", "commandos")
-            and export["Version"] == catalog["version"] == "2026.12.20-r52" and
-            export["ManifestSha256"] == V.digest(A.CLONES_R52), "Clones r52 donor build")
-    require(len(present) == len(export["Files"]) and present == target and
-            {p.name for p in A.CLONES.iterdir() if ".patch_" in p.name} == target.keys(), "Clones selection")
-    for name, digest in present.items():
-        require(V.digest(A.CLONES / name) == digest == target[name], "Clones donor differs " + name)
-    return dict(version=export["Version"], catalog=catalog["version"], matchingFileHashes=present,
-                absentFromMaterializedPack=[])
+    """Read the pinned Full donor from the offline QA data, independent of the active mod export."""
+    source = A.PREVIOUS / "verification/clones-source.json"
+    require(V.digest(source) == "9b6eafd5a2e6c571d67ae2e95b09028bfc0cd3f31a6c66d03cd61301e12ab2c6",
+            "Unrecognized r71 donor receipt")
+    proof = P.read(source)
+    data = A.PROJECT / "HellForge/game/data"
+    present = proof["matchingFileHashes"]
+    require(proof["version"] == proof["catalog"] == "2026.12.20-r52" and not proof["absentFromMaterializedPack"]
+            and len(present) == 168, "Unverified Clones r52 donor build")
+    rows = {r["name"]: r for r in P.read(A.CLONES_R52)["pack"]["files"]
+            if present.get(r["name"]) == r["sha256"] and "commandos" in r["modes"]
+            and "full" in r.get("textureProfiles", ("full",))}
+    require(rows.keys() == present.keys(), "Clones source differs from r52")
+    clones = {}
+    for name in sorted((n for n in present if P.MAIN.fullmatch(n)), key=A.patch_number):
+        clones.update(A.pooled_archive(name, rows, fallback=data))
+    A.save(PROOF / "clones-source.json", proof)
+    return clones
 
 
 def consistency(master: dict, delta: dict, tier: pins.Tier, edits: dict, aircraft: dict) -> None:
@@ -548,7 +570,7 @@ def consistency(master: dict, delta: dict, tier: pins.Tier, edits: dict, aircraf
             require(ref.parts() == old.parts(), f"Cross-tier geometry or material drift {n:016x}")
 
 
-def physical(delta: dict, edits: dict, aircraft: dict, particles: dict) -> None:
+def physical(delta: dict, edits: dict, aircraft: dict, particles: dict, packages: dict) -> None:
     expected = {number: set() for number in build.SHARDS}
     for name, edit in edits["units"].items():
         shard = 1073 if EMPIRE_ONLY.intersection(edit["kitIds"]) else 1072
@@ -557,6 +579,10 @@ def physical(delta: dict, edits: dict, aircraft: dict, particles: dict) -> None:
     ships = expected[1074]
     ships.update(aircraft)
     ships.update(particles)
+    ships.update(packages)
+    ships.update((n, TEX) for n in bridge.TEXTURES | set(fleet.VISTA_MAPS.values()))
+    ships.update({(officer.ADMIRAL, UNIT), (fleet.ISD_VISTA_HULL, MAT)})
+    require(all(delta[k].parts() == ref.parts() for k, ref in packages.items()), "VISTA dependencies")
     ships.update((n, UNIT) for n in (*SHIPS, *fleet.PODS))
     ships.update((n, MAT) for n in (fleet.ENGINES, fleet.WINDOWS, fleet.ISD_HULL))
     ships.update((F.uid(f"{fleet.ISD_TAG}/{slot:08x}"), TEX) for slot in (V.DIFFUSE, F.ORM, F.NORMAL))
@@ -596,9 +622,10 @@ def verify_profile(tier, master, stock, kits, clones, edits, native, poses):
         skin_audit[f"{key[0]:016x}"]["nativeSafe"] = safe
     require(skin_audit == built_skins, "Aircraft skin audit differs from tier sources")
     particles, _ = fleet.ship_particles(native, tier.pack)
-    physical(delta, edits, aircraft, particles)
+    physical(delta, edits, aircraft, particles, fleet.vista_packages(native, tier.pack))
     consistency(master, delta, tier, edits["units"], aircraft)
     merged = {**tier.pack, **delta}
+    officer.check_materials(native, merged)
     fleet_report = fleet_checks(delta, tier.pack, native)
     fleet_report["formations"] = formation_checks(merged, native)
     # Measure the stored spans against the two unscaled donor meshes. Include
@@ -677,6 +704,9 @@ def verify_profile(tier, master, stock, kits, clones, edits, native, poses):
                    shaderRoots0120=len(graphics_report["roots"]), textures=len(maps),
                    generatedTextures=len(generated), generatedFormats=dict(sorted(counts.items())),
                    mipLevels=sum(t["mips"] for t in generated),
+                   checkedTexels=sum(t["checkedTexels"] for t in generated),
+                   magentaTexels=sum(t["magentaTexels"] for t in generated),
+                   invalidBC7Modes=sum(t["invalidBC7Modes"] for t in generated),
                    maxBonesPerPalette=max(r["palette"] for r in (units | primary).values()),
                    weightedVertices=sum(r["weighted"] for r in (units | primary).values()),
                    maxGarmentEdgeMetres=max(r.get("maxGarmentEdgeMetres", 0) for r in units.values()),
@@ -692,7 +722,7 @@ def verify_profile(tier, master, stock, kits, clones, edits, native, poses):
                    protectedDependencies=len(preserve["excludedDependencies"]),
                    missingBase=preserve["unavailableBaseFiles"], passed=True)
     require(results["registry139"] == 139 and results["compactRigs"] == 79 and results["ewebPins"] == 6 and
-            results["maxBonesPerPalette"] <= 64 and not results["missingBase"], "Runtime gates or source coverage")
+            results["maxBonesPerPalette"] <= 60 and not results["missingBase"], "Runtime gates or source coverage")
     files = [A.info(p) for opt in (False, True) for p in sorted(folder(profile, opt).glob("*.patch_*"))]
     A.save(PROOF / (profile + ".json"), dict(summary=results, delta=files, units=units | primary, options=options,
            graphics=graphics_report, fit=assemblies,
@@ -709,7 +739,7 @@ def catalog_index(pack: dict) -> dict:
         if slot in build.SHARDS or not row["size"]:
             path = A.STAGE / "blobs" / sha
         elif slot in build.AUDIO_SLOTS:
-            path = build.AUDIO.parent / "blobs" / sha
+            path = build.AUDIO / sha
         else:
             path = base[sha]
         P.verify_source(path, row)
@@ -751,41 +781,37 @@ def catalog_checks(native: A.Native, profiles: list[dict]) -> dict:
     pack = P.read(build.CANDIDATE)["pack"]
     require("0.2.25" in pack["notes"] and "2.5.5" in pack["statusNotes"], "Stale catalog release notes")
     files = pack["files"]
-    base = P.read(A.R70)["pack"]["files"]
+    base = P.read(A.R71)["pack"]["files"]
     audio_in_cat = [r for r in files if A.patch_number(r["name"]) in build.AUDIO_SLOTS]
     visual = P.read(build.VISUAL)["files"]["empire"]
     rows = [{k: v for k, v in r.items() if v is not None} for r in visual]
-    expected_slots = (set(range(1000, 1076)) | {1081, 1082, 1083} | build.AUDIO_SLOTS) if audio_in_cat else (set(range(1000, 1076)) | {1081, 1082, 1083})
-    require(files == [r for r in base if A.patch_number(r["name"]) <= 1071]
-            + sorted(rows + audio_in_cat, key=lambda r: A.patch_number(r["name"]))
-            and (not audio_in_cat or {A.patch_number(r["name"]) for r in audio_in_cat} == build.AUDIO_SLOTS)
-            and {A.patch_number(r["name"]) for r in files} == expected_slots,
-            "Base, visual or reserved audio row drift")
-    # If empire-audio-r71/blobs is concurrently rebuilding, verify visual + base archives without racing W5's blob dir.
-    audio_settled = bool(audio_in_cat)
-    for row in audio_in_cat:
-        if row["size"]:
-            ap = build.AUDIO.parent / "blobs" / row["sha256"]
-            if not (ap.is_file() and ap.stat().st_size == row["size"] and V.digest(ap) == row["sha256"]):
-                audio_settled = False
-                break
-    scan_pack = pack if audio_settled else {**pack, "files": [r for r in files if A.patch_number(r["name"]) not in build.AUDIO_SLOTS]}
-    scan_files = scan_pack["files"]
-    require([r for r in visual if A.patch_number(r["name"]) == 1081] == P.read(aat.OUT / "files-empire.json"),
-            "Shared wreck selector drift")
-    require({r[k] for r in scan_files for k in ("option", "unlessOption") if k in r}
+    def retarget(row):
+        return dict(row, url=build.URL + row["sha256"] if row["size"] else "")
+
+    require(pack["version"] == build.VERSION and pack["gameBuild"] == "25480438"
+            and pack["totalSize"] == sum(r["size"] for r in files)
+            and all(row == retarget(row) for row in files)
+            and len(audio_in_cat) == 24 and {A.patch_number(r["name"]) for r in audio_in_cat} == build.AUDIO_SLOTS
+            and [r for r in files if A.patch_number(r["name"]) in build.SHARDS] == rows
+            and [r for r in files if A.patch_number(r["name"]) not in (1074, 1075)]
+            == [retarget(r) for r in base if A.patch_number(r["name"]) not in (1074, 1075)]
+            and {A.patch_number(r["name"]) for r in files} == set(range(1000, 1087)),
+            "Base, visual or W5 audio row drift")
+    require([r for r in visual if A.patch_number(r["name"]) == 1081]
+            == [retarget(r) for r in P.read(aat.OUT / "files-empire.json")], "Shared wreck selector drift")
+    require({r[k] for r in files for k in ("option", "unlessOption") if k in r}
             == {"covenant", "mixed-covenant", "droids", "mixed-droids"}, "Unexamined option")
-    index = catalog_index(scan_pack)
+    index = catalog_index(pack)
     groups = profiles[0]["fleet"]["formations"]["fleet"]["stateGroups"]
     synchronized = {int(clip, 16) for group in groups for clip in group}
     archives = {sha: archive_checks(index[sha], synchronized) for sha in dict.fromkeys(
-        r["sha256"] for r in scan_files if P.MAIN.fullmatch(r["name"]))}
+        r["sha256"] for r in files if P.MAIN.fullmatch(r["name"]))}
     particles, selections = {}, []
     raw_units = raw_nodes = 0
     for report in profiles:
         profile = report["profile"]
         options = P.read(PROOF / (profile + ".json"))["options"]
-        tier = [r for r in scan_files if "empire" in r["modes"] and profile in r.get("textureProfiles", F.PROFILES)]
+        tier = [r for r in files if "empire" in r["modes"] and profile in r.get("textureProfiles", F.PROFILES)]
         mains = [r for r in tier if P.MAIN.fullmatch(r["name"])]
         raw_units += sum(len(archives[r["sha256"]]["units"]) for r in mains)
         raw_nodes += sum(archives[r["sha256"]]["nodes"] for r in mains)
@@ -817,8 +843,8 @@ def catalog_checks(native: A.Native, profiles: list[dict]) -> dict:
                     paths = tuple(index[active[name + ext]["sha256"]] for ext in P.SUFFIXES)
                     mats.update({n: P.Resource(paths[0], row, paths) for n, row in info["materials"].items()})
             require(text == (PACK + "1075", report["text"]["sha256"]), "Wrong winning Armory bank")
-            require(all(providers[n] == 1074 for n in (*SHIPS, *pelican.AIRCRAFT)), "Ship or aircraft shadowed")
-            excess = [f"{n:016x}" for n, size in sizes.items() if size > 64]
+            require(all(providers[n] == 1074 for n in (*SHIPS, officer.ADMIRAL, *pelican.AIRCRAFT)), "Ship or aircraft shadowed")
+            excess = [f"{n:016x}" for n, size in sizes.items() if size > 60]
             require(not excess, f"Oversized active skins {profile} {cov} {droid} {excess}")
 
             @lru_cache(None)
@@ -841,7 +867,7 @@ def catalog_checks(native: A.Native, profiles: list[dict]) -> dict:
                                    units=len(sizes), maxSkinBones=max(sizes.values()), oversizeUnits=len(excess),
                                    enemyShaderRoots=len(roots), textSlot=1075, matchedLabels=report["text"]["matched"],
                                    effectiveParticles=particles[signature]["effectiveParticles"]))
-    require(len(selections) == 45 and raw_units == 14930, "Incomplete catalog scan")
+    require(len(selections) == 45 and raw_units == 14935, "Incomplete catalog scan")
     return dict(verifiedBlobs=len(index), mainArchives=len(archives), sceneGraphUnits=raw_units,
                 sceneGraphNodes=raw_nodes, sceneGraphViolations=0, oversizeUnits=0,
                 maxSkinBones=max(s["maxSkinBones"] for s in selections), selections=selections,
@@ -853,12 +879,11 @@ def main():
     stock = A.r69()
     kits = A.selectors(stock)
     native = A.Native()
-    clones = A.read_pack(A.CLONES)
+    clones = prove_clones()
     edits = P.read(A.STAGE / "armory-edits.json")
     require(set(edits["protected"]) == O.protected(kits), "Protected selectors changed")
     require(labels.updates(stock, kits) == P.read(A.STAGE / "localization-updates.json"),
             "Localization output mismatch")
-    A.save(PROOF / "clones-source.json", prove_clones())
     results, poses = [], {}
     for profile in F.PROFILES:
         with pins.at_tier(profile) as tier:
@@ -881,7 +906,7 @@ def main():
         "sceneGraphUnits": catalog["sceneGraphUnits"], "sceneGraphViolations": catalog["sceneGraphViolations"],
         "catalog": catalog,
         "catalogSha256": repeat["catalogSha256"], "visualManifestSha256": repeat["visualManifestSha256"],
-        "limits": "Compiled DX12 roots and opaque magenta albedos are checked offline. No D3D12 draw was made.",
+        "limits": "Compiled DX12 roots and all generated texels are checked offline. No D3D12 draw was made.",
         "profiles": results})
 
 

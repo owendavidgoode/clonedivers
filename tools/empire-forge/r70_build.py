@@ -1,36 +1,29 @@
-"""Build and catalog the seven offline Empire r71 visual shards with EmpireBC."""
+"""Build and catalog the seven offline Empire r72 visual shards with EmpireBC."""
 from __future__ import annotations
 
 import argparse
 from pathlib import Path
 import shutil
-from uuid import uuid4
 
 import r70_assets as A
 from r70_assets import P, V, TEX, UNIT, require
-import r70_beacon as beacon
-import r70_field as field
 import r70_finish as finish
 import r70_fleet as fleet
 import r70_labels as labels
-import r70_motion as motion
-import r70_roster as roster
-import r70_storm as storm
-import r70_title as title
-import r71_aat_wreck as aat_wreck
-import r71_pelican as pelican
+import r72_bridge as bridge
+import r72_officer as officer
 
 PACK = "9ba626afa44a3aa3.patch_"
-BASE = "a031518f7e5f53ed3274587929eb65a5bda489f2"
-VERSION = "2026.12.20-r71"
+BASE = "46f55636ccbb8ce95ac60bbc00ef7f2845afab90"
+VERSION = "2026.12.20-r72"
 URL = f"https://github.com/owendavidgoode/clonedivers/releases/download/pack-{VERSION}-files/"
-AUDIO = A.STAGE.parent / "empire-audio-r71/audio-manifest.json"
+AUDIO = A.STAGE.parent / "release-assets/pack-2026.12.20-r71-files"
 VISUAL = A.STAGE / "visual-manifest.json"
-CANDIDATE = A.STAGE / "hellforge-empire-r71.json"
+CANDIDATE = A.STAGE / "hellforge-empire-r72.json"
 SHARDS = (1072, 1073, 1074, 1075, 1081, 1082, 1083)
 AUDIO_SLOTS = frozenset({1076, 1077, 1078, 1079, 1080, 1084, 1085, 1086})
 DOTNET = A.PROJECT.parent / "toolchains/dotnet8-sdk-8.0.428/sdk/dotnet.exe"
-CODEC = A.STAGE / "bc/EmpireBC.dll"
+CODEC = A.STAGE.parent / "w4-codec/EmpireBC.dll"
 # These kits own Empire units whose names are also used for unrelated compact
 # Clones rigs. Keep the whole kits together in the Empire-only supplement.
 EMPIRE_ONLY = {"a45385cd", "c1611ac9", "ae5978b1", "ed2350ca", "d2a83ca7", "f5cb7633",
@@ -41,146 +34,89 @@ def folder(profile: str, optional: bool = False) -> Path:
     return (A.STAGE / "optional-title" if optional else A.STAGE) / profile
 
 
-def write(profile: str, shards: dict, header: bytes, optional: bool = False):
-    dest = folder(profile, optional)
-    dest.mkdir(parents=True, exist_ok=True)
-    allowed = {PACK + str(i) + ext for i in shards for ext in P.SUFFIXES}
-    require({p.name for p in dest.iterdir()} <= allowed, f"Unexpected files in {dest}")
-    contents = set()
-    for number, group in shards.items():
-        require(group and not contents.intersection(group), f"Duplicate key in {number}")
-        contents.update(group)
-        files = {}
-        for key, item in group.items():
-            # Title and AAT payloads already contain each profile's exact mip split.
-            if key[1] == TEX and number not in (1075, 1081):
-                files[key] = P.Generated(finish.tier(item.parts(), profile))
-            else:
-                files[key] = item
-        target = dest / (PACK + str(number))
-        P.write_archive(target, header, files, stream_alignment=64)
-        output = V.archive(target)
-        require(output.keys() == files.keys() and
-                all(row.parts() == files[key].parts() for key, row in output.items()),
-                f"Archive round trip failed {target}")
+def write(path: Path, header: bytes, files: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    P.write_archive(path, header, files, stream_alignment=64)
+    output = V.archive(path)
+    require(output.keys() == files.keys() and
+            all(row.parts() == files[key].parts() for key, row in output.items()),
+            f"Archive round trip failed {path}")
 
 
-def store(path: Path, profile: str | None, digest: str) -> dict:
-    blob = A.STAGE / "blobs" / digest
-    if not blob.exists():
-        shutil.copyfile(path, blob)
-    size = path.stat().st_size
-    row = dict(name=path.name, size=size, sha256=digest, url=URL + digest if size else "", modes=["empire"])
-    if profile:
-        row["textureProfiles"] = [profile]
-    P.verify_source(blob, row)
-    return row
+def source_rows() -> list[dict]:
+    """Pin r71 including mixed selectors. A staged visual row alone cannot authorize a new gate."""
+    require(V.digest(A.R71) == "acefc8447d64b6481b2ffdd2350345761a78cbead42fa3cb66e0b53a70722ab9",
+            "Unexpected Empire r71 catalog")
+    pack = P.read(A.R71)["pack"]
+    rows = P.read(A.PREVIOUS / "visual-manifest.json")["files"]["empire"]
+    require(len(rows) == 153 and [{k: v for k, v in r.items() if v is not None} for r in rows]
+            == [r for r in pack["files"] if A.patch_number(r["name"]) in SHARDS], "r71 handoff drift")
+    return [dict(r, url=URL + r["sha256"] if r["size"] else "") for r in rows]
 
 
-def variant(number: int, profile: str | None, header: bytes, resources: dict, gate: dict) -> list[dict]:
-    """The same target filename can select different bytes. Store alternatives by digest only."""
-    root = A.STAGE / ("selector-" + uuid4().hex)
-    root.mkdir()
-    try:
-        path = root / (PACK + str(number))
-        P.write_archive(path, header, resources, stream_alignment=64)
-        actual = V.archive(path)
-        require(actual.keys() == resources.keys() and all(actual[k].parts() == v.parts()
-                for k, v in resources.items()), f"Option round trip {number} {profile} {gate}")
-        paths = [root / (path.name + suffix) for suffix in P.SUFFIXES]
-        return [{**store(p, profile, V.digest(p)), **gate} for p in paths]
-    finally:
-        require(root.resolve().parent == A.STAGE, "Unexpected selector scratch")
-        shutil.rmtree(root)
+def variant(row: dict) -> bool:
+    return A.patch_number(row["name"]) in (1082, 1083) and row.get("option") not in ("covenant", "droids")
 
 
 def build(dotnet=DOTNET, codec=CODEC):
+    """Compile the two affected archives. Pin and carry every other visual lane exactly."""
+    A.STAGE.mkdir(parents=True, exist_ok=True)
+    (A.STAGE / "blobs").mkdir(exist_ok=True)
+    rows = source_rows()
+    variants = []
+    for row in rows:
+        if variant(row):
+            path = A.PREVIOUS / "blobs" / row["sha256"]
+            P.verify_source(path, row)
+            variants.append(row)
+        else:
+            profile, = row["textureProfiles"]
+            number = A.patch_number(row["name"])
+            dest = folder(profile, number == 1075) / row["name"]
+            source = A.PREVIOUS / dest.relative_to(A.STAGE)
+            P.verify_source(source, row)
+            if number not in (1074, 1075):
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if not dest.exists() or V.digest(dest) != row["sha256"]:
+                    shutil.copyfile(source, dest)
+    for name in ("armory-edits", "option-skin-audit", "pelican-skin-audit", "aat-wreck-audit",
+                 "ship-motion-audit", "beacon-audit", "title-audit"):
+        shutil.copyfile(A.PREVIOUS / (name + ".json"), A.STAGE / (name + ".json"))
     pack = A.r69()
-    kits = A.selectors(pack)
-    clones = A.read_pack(A.CLONES)
-    native = A.Native()
-    with (A.EMPIRE / (PACK + "1001")).open("rb") as fp:
-        header = fp.read(72)
-    animation, movement = motion.resources(native, pack)
-    A.save(A.STAGE / "ship-motion-audit.json", movement)
-    A.save(A.STAGE / "beacon-audit.json", beacon.audit(native, pack))
-    updates = labels.updates(pack, kits)
+    updates = labels.updates(pack, A.selectors(pack))
     bank = labels.resource(pack, updates)
     A.save(A.STAGE / "localization-updates.json", updates)
-    (A.STAGE / "blobs").mkdir(exist_ok=True)
-    catalog = P.read(A.R70)["pack"]
-    # The third 1043 row is audio-only. Match its unlessOption gate without
-    # injecting enemies or duplicating audio (same empty-package convention as Clones).
-    package = motion.murmur64("package")
-    noop = motion.murmur64("empire/r71/native-squids"), package
-    require(noop not in pack and not native.providers(noop), "Occupied native-squids placeholder")
-    empty = V.cpu(pack[0x7ED1F941859987B4, package])[:8] + bytes(8)
-    variants = variant(1082, None, header, {noop: P.Generated((empty, b"", b""))}, {"unlessOption": "covenant"})
-    option_audit = {}
+    native = A.Native()
+    full = pack | V.archive(A.PREVIOUS / "full" / (PACK + "1074"))
     with finish.codec(dotnet, codec) as proc:
-        ships, geometry = fleet.resources(native, pack, proc)
-        A.save(A.STAGE / "ship-geometry-audit.json", geometry)
-        pelican_tiers, pelican_audit = pelican.pelican_resources(native, A.R70, A.BLOBS)
-        A.save(A.STAGE / "pelican-skin-audit.json", pelican_audit)
-        print("Fleet and aircraft built", flush=True)
-        aat_tiers, aat_audit = aat_wreck.build_aat_wreck_tiers(native, proc, A.R70, A.CLONES_R52, A.BLOBS)
-        A.save(A.STAGE / "aat-wreck-audit.json", aat_audit)
-        print("AAT verified for both droid selectors", flush=True)
-        r = roster.Roster(pack, kits, finish.Finishes(pack, proc))
-        r.kx_and_scout()
-        r.helmets(clones)
-        storm.base_uniform(r)
-        storm.specialists(r)
-        storm.marshals(r)
-        storm.demolition(r)
-        storm.field_armor(r)
-        field.weather(r)
-        field.red_guard(r)
-        field.clones(r)
-        field.jump(r)
-        require(not r.changes.keys() & r.finish.created.keys(), "Material collision")
-        for key in r.finish.created:
-            require(not native.providers(key), f"Unexpected native collision {key}")
-        delta = {**r.changes, **r.finish.created}
-        exclusive = set()
-        for key in r.changes:
-            require(key[1] == UNIT, "Unexpected shared resource override")
-            owners = r.owners[key[0]]
-            if owners & EMPIRE_ONLY:
-                require(owners <= EMPIRE_ONLY, "Cross-kit split")
-                exclusive.add(key)
-            elif r.edits[key[0]]["clonesOnlyNodeCount"]:
-                raise ValueError(f"Unexpected shared camera identity {key[0]:016x}")
-        # Read back the exact Full geometry before making its portrait.
-        for profile in finish.PROFILES:
-            changes = {**delta, **(r.compact if profile == "potato256" else {})}
-            aircraft = pelican_tiers[profile]
-            fleet_shard = {**ships, **animation, **aircraft}
-            require(len(fleet_shard) == len(ships) + len(animation) + len(aircraft), "Fleet key collision")
-            options, option_audit[profile] = {}, {}
-            for option, units in pelican.option_units(profile, catalog, A.BLOBS).items():
-                compacted, option_audit[profile][option] = pelican.compact_archive(units)
-                number = 1082 if option.endswith("covenant") else 1083
-                if option.startswith("mixed-"):
-                    variants.extend(variant(number, profile, header, compacted, {"option": option}))
-                else:
-                    options[number] = compacted
-            write(profile, {1072: {k: v for k, v in changes.items() if k not in exclusive},
-                            1073: {k: v for k, v in changes.items() if k in exclusive},
-                            1074: fleet_shard, 1081: aat_tiers[profile], **options}, header)
-            print(f"{profile}  {len(changes)} armory  {len(fleet_shard)} fleet  {len(aat_tiers[profile])} AAT",
-                  flush=True)
-        final = {**pack, **A.read_pack(folder("full"))}
-        optional, info = title.resources(native, final, clones, kits, proc)
-        for profile in finish.PROFILES:
-            write(profile, {1075: {**optional[profile], labels.BANK: bank}}, header, True)
-    A.save(A.STAGE / "option-skin-audit.json", option_audit)
-    A.save(A.STAGE / "title-audit.json", info)
-    A.save(A.STAGE / "armory-edits.json", {
-        "base": BASE, "protected": sorted(r.frozen),
-        "units": {f"{n:016x}": row for n, row in sorted(r.edits.items())},
-        "private": {"%016x.%016x" % k: v for k, v in sorted(r.finish.names.items())}})
-    print(f"{len(r.edits)} garment units  {len(r.compact)} compact profiles  {len(exclusive)} isolated resources")
+        changes = fleet.vista_resources(native, full, proc)
+        art = bridge.resources(native, full, proc)
+    require(not changes.keys() & art.keys(), "Bridge and fleet key collision")
+    changes.update(art)
+    changes[officer.ADMIRAL, UNIT] = officer.resource(native, full)
+    resources = changes | {labels.BANK: bank}
+    A.save(A.STAGE / "verification/r72-resources.json", {
+        "base": BASE, "baseCatalogSha256": V.digest(A.R71),
+        "resources": [{"id": "%016x.%016x" % k, "patch": 1075 if k == labels.BANK else 1074,
+                       "fullBytes": list(map(len, v.parts())),
+                       "replaces": "r71" if k in full else "native" if native.providers(k) else "private"}
+                      for k, v in sorted(resources.items())],
+        "officer": officer.check(changes[officer.ADMIRAL, UNIT].parts(), full[officer.ADMIRAL, UNIT].parts()[0]),
+        "text": labels.verify_bank(V.cpu(pack[labels.BANK]), bank.parts()[0], updates)})
+    print(f"Validated r71 sources, built {len(changes)} fleet and bridge resources plus TEXT", flush=True)
+    for profile in finish.PROFILES:
+        tier = {k: P.Generated(finish.tier(v.parts(), profile)) if k[1] == TEX else v
+                for k, v in changes.items()}
+        for number, edits in ((1074, tier), (1075, {labels.BANK: bank})):
+            path = folder(profile, number == 1075) / (PACK + str(number))
+            source = A.PREVIOUS / path.relative_to(A.STAGE)
+            old = V.archive(source)
+            expected = {(fleet.VISTA, UNIT), fleet.VISTA_EMITTER} if number == 1074 else {labels.BANK}
+            require(old.keys() & edits.keys() == expected, f"Unexpected patch_{number} collision")
+            with source.open("rb") as handle:
+                header = handle.read(72)
+            write(path, header, old | edits)
+        print(f"{profile}  1074 and 1075 read back", flush=True)
     return variants
 
 
@@ -190,69 +126,76 @@ def shards() -> list[dict]:
 
 
 def manifests(files: list[dict], variants: list[dict]) -> None:
-    """Copy immutable payloads by digest. Keep title placement independent of option gating."""
-    catalog = P.read(A.R70)
+    """Preserve r71 ordering, modes, option gates and W5 audio while publishing no files."""
+    catalog = P.read(A.R71)
     pack = catalog["pack"]
-    require((pack["version"], pack["gameBuild"]) == ("2026.12.20-r70", "25480438"), "Wrong base catalog")
-    visual = []
+    require((pack["version"], pack["gameBuild"]) == ("2026.12.20-r71", "25480438"), "Wrong base catalog")
+    rows = source_rows()
+    require(variants == [r for r in rows if variant(r)], "Selector variant drift")
+    primary = {}
     for info in files:
         path = A.STAGE / info["path"]
-        row = store(path, path.parent.name, info["sha256"])
-        number = A.patch_number(path.name)
-        if number in pelican.OPTIONS:
-            option, _ = pelican.OPTIONS[number]
-            gates = ({"option": option, "unlessOption": "mixed-" + option},)
+        primary[path.name, path.parent.name] = path, info["sha256"]
+    require(len(primary) == 105, "Missing primary visual lanes")
+    visual = []
+    for row in rows:
+        if variant(row):
+            digest = row["sha256"]
+            path = A.PREVIOUS / "blobs" / digest
         else:
-            gates = aat_wreck.GATES if number == 1081 else ({"option": None},)
-        visual.extend({**row, **gate} for gate in gates)
-    visual.extend(variants)
-    visual.sort(key=lambda row: A.patch_number(row["name"]))
+            path, digest = primary[row["name"], row["textureProfiles"][0]]
+        if A.patch_number(row["name"]) not in (1074, 1075):
+            require(digest == row["sha256"], f"Unrelated visual change {row['name']}")
+        dest = A.STAGE / "blobs" / digest
+        if not dest.exists():
+            shutil.copyfile(path, dest)
+        result = dict(row, sha256=digest, size=path.stat().st_size, url=URL + digest if path.stat().st_size else "")
+        P.verify_source(dest, result)
+        visual.append(result)
     A.save(VISUAL, dict(gameBuild=pack["gameBuild"], bases={"empire": pack["version"]},
                         versions={"empire": VERSION}, textureProfiles=list(finish.PROFILES),
                         root="blobs", files={"empire": visual}))
-
-    audio = []
-    if AUDIO.is_file():
-        try:
-            manifest = P.read(AUDIO)
-            rows_audio = manifest["files"]["empire"]
-            expected = {PACK + str(n) + suffix for n in AUDIO_SLOTS for suffix in P.SUFFIXES}
-            require(manifest["bases"]["empire"] == pack["version"] and manifest["versions"]["empire"] == VERSION
-                    and manifest["gameBuild"] == pack["gameBuild"]
-                    and manifest["textureProfiles"] == list(finish.PROFILES)
-                    and len(rows_audio) == len(expected) and {r["name"] for r in rows_audio} == expected,
-                    "Audio slots or base")
-            for row in rows_audio:
-                if row["size"]:
-                    P.verify_source(AUDIO.parent / "blobs" / row["sha256"], row)
-                else:
-                    require(row["sha256"] == P.sha(b""), "Empty audio companion")
-            audio = rows_audio
-        except (OSError, ValueError, KeyError) as exc:
-            print(f"Skipping concurrent audio-manifest.json in local candidate ({exc})", flush=True)
-            audio = []
-    # Serialize the null gate as an absent key in the release catalog, as in r70.
-    # visual_asset_audit selects unconditional draws by key absence.
-    for row in visual:
-        if row.get("option") is None:
-            row.pop("option", None)
-    # The r71 audio manifest is additive. Preserve all existing audio through 1071.
-    retained = [r for r in pack["files"] if A.patch_number(r["name"]) not in SHARDS]
-    require(all(A.patch_number(r["name"]) <= 1071 for r in retained), "Unexpected base slot")
-    pack["files"] = retained + sorted(visual + audio, key=lambda r: A.patch_number(r["name"]))
+    index, audio, changed = {}, [], {}
+    old = {r["sha256"] for r in pack["files"]}
+    replacements = iter(visual)
+    for i, source in enumerate(pack["files"]):
+        number = A.patch_number(source["name"])
+        if number in SHARDS:
+            row = {k: v for k, v in next(replacements).items() if v is not None}
+            require(row["name"] == source["name"], "Visual order changed")
+            path = A.STAGE / "blobs" / row["sha256"]
+        else:
+            row = dict(source, url=URL + source["sha256"] if source["size"] else "")
+            path = (AUDIO if number in AUDIO_SLOTS else A.BLOBS) / row["sha256"]
+            if number in AUDIO_SLOTS:
+                audio.append(row)
+        pack["files"][i] = row
+        digest = row["sha256"]
+        if not row["size"]:
+            require(digest == P.sha(b""), "Bad empty companion")
+            path = A.STAGE / "blobs" / digest
+        P.verify_source(path, row)
+        index[digest] = str(path)
+        if digest not in old:
+            target = changed.setdefault(digest, dict(sha256=digest, size=row["size"], files=[]))
+            target["files"].append(dict(name=row["name"], profile=row["textureProfiles"][0]))
+    expected = {PACK + str(n) + suffix for n in AUDIO_SLOTS for suffix in P.SUFFIXES}
+    require(len(audio) == 24 and {r["name"] for r in audio} == expected, "Incomplete W5 audio")
+    require({A.patch_number(r["name"]) for r in pack["files"]} == set(range(1000, 1087)), "Patch gap")
     pack["version"] = VERSION
-    pack["notes"] = pack["notes"].replace("Star Wars Localization 0.2.24", "Star Wars Localization 0.2.25")
-    pack["statusNotes"] = pack["statusNotes"].replace("EmpireDivers 2.5.4", "EmpireDivers 2.5.5")
-    require("0.2.25" in pack["notes"] and "2.5.5" in pack["statusNotes"], "Stale catalog release notes")
     pack["totalSize"] = sum(r["size"] for r in pack["files"])
     A.save(CANDIDATE, catalog)
+    A.save(A.STAGE / "verification/blob-index.json", index)
+    A.save(A.STAGE / "delta-blobs.json", dict(base=A.R71.name, target=CANDIDATE.name,
+           sha256=V.digest(CANDIDATE), bytes=sum(r["size"] for r in changed.values()), blobs=list(changed.values())))
+    print(f"{len(index)} catalog digests  {len(changed)} new blobs  {len(audio)} pinned W5 lanes", flush=True)
 
 
 def refresh_labels_only() -> None:
     """Update only localization-updates.json, patch_1075 TEXT, blobs, and manifests without touching 1072..1074/1081..1083."""
     pack = A.r69()
     kits = A.selectors(pack)
-    with (A.EMPIRE / (PACK + "1001")).open("rb") as fp:
+    with (A.PREVIOUS / "optional-title/full" / (PACK + "1075")).open("rb") as fp:
         header = fp.read(72)
     upd = labels.updates(pack, kits)
     bank = labels.resource(pack, upd)
@@ -266,12 +209,12 @@ def refresh_labels_only() -> None:
     variants = prev_repeat["selectorVariants"]
     non_title_before = [r for r in shards() if A.patch_number(Path(r["path"]).name) != 1075]
     for profile in finish.PROFILES:
-        write(profile, {1075: {**existing[profile], labels.BANK: bank}}, header, True)
+        write(folder(profile, True) / (PACK + "1075"), header, existing[profile] | {labels.BANK: bank})
     first = shards()
     manifests(first, variants)
     catalogs = V.digest(VISUAL), V.digest(CANDIDATE)
     for profile in finish.PROFILES:
-        write(profile, {1075: {**existing[profile], labels.BANK: bank}}, header, True)
+        write(folder(profile, True) / (PACK + "1075"), header, existing[profile] | {labels.BANK: bank})
     second = shards()
     require(first == second and len(second) == 105, "Non-deterministic 1075 label refresh")
     require([r for r in second if A.patch_number(Path(r["path"]).name) != 1075] == non_title_before,

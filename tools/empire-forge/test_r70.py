@@ -1,8 +1,9 @@
-"""Regression checks for r71. Real-asset corruption tests modify only in-memory copies."""
+"""Regression checks for r72. Real-asset corruption tests modify only in-memory copies."""
 from __future__ import annotations
 
 from collections import Counter
 import io
+import re
 import shutil
 import struct
 import sys
@@ -23,6 +24,9 @@ import r70_motion as motion
 import r70_verify as verify
 import r71_aat_wreck as aat
 import r71_pelican as pelican
+import r72_bridge as bridge
+import r72_officer as officer
+import r72_proof as proof
 
 
 def texture(fmt, levels, payload):
@@ -106,6 +110,11 @@ class Contracts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "albedo at mip 2"):
             verify.texture(parts, generated=False, albedo=True, profile="full")
 
+    def test_transparent_magenta_generated_non_albedo(self):
+        parts = texture(28, 3, bytes(80) + b"\xff\x00\xff\x00")
+        with self.assertRaisesRegex(ValueError, "#FF00FF texel at mip 2"):
+            verify.texture(parts, generated=True, albedo=False, profile="full")
+
     def test_dx12_shader_inheritance(self):
         child = bytes(24) + struct.pack("<Q", 2), b""
         root = bytearray(24)
@@ -143,22 +152,32 @@ class Readback(unittest.TestCase):
 
     def test_catalog_slots_gates_and_blobs(self):
         catalog = P.read(build.CANDIDATE)["pack"]
-        base = P.read(A.R70)["pack"]["files"]
+        base = P.read(A.R71)["pack"]["files"]
         handoff = P.read(build.VISUAL)["files"]["empire"]
-        self.assertEqual(catalog["version"], "2026.12.20-r71")
+        self.assertEqual(catalog["version"], "2026.12.20-r72")
+        self.assertEqual(catalog["gameBuild"], "25480438")
+        self.assertEqual({A.patch_number(r["name"]) for r in catalog["files"]}, set(range(1000, 1087)))
+
+        def retarget(r):
+            return dict(r, url=build.URL + r["sha256"] if r["size"] else "")
+
+        self.assertTrue(all(r == retarget(r) for r in catalog["files"]))
         self.assertIn("0.2.25", catalog["notes"])
         self.assertIn("2.5.5", catalog["statusNotes"])
         self.assertEqual(catalog["totalSize"], sum(r["size"] for r in catalog["files"]))
         self.assertEqual(len(handoff), 153)
-        self.assertEqual([r for r in catalog["files"] if A.patch_number(r["name"]) <= 1071],
-                         [r for r in base if A.patch_number(r["name"]) <= 1071])
+        self.assertEqual([r for r in catalog["files"] if A.patch_number(r["name"]) not in (1074, 1075)],
+                         [retarget(r) for r in base if A.patch_number(r["name"]) not in (1074, 1075)])
         audio_rows = [r for r in catalog["files"] if A.patch_number(r["name"]) in build.AUDIO_SLOTS]
-        if audio_rows:
-            self.assertEqual({A.patch_number(r["name"]) for r in audio_rows}, build.AUDIO_SLOTS)
+        self.assertEqual(len(audio_rows), 24)
+        self.assertEqual({A.patch_number(r["name"]) for r in audio_rows}, build.AUDIO_SLOTS)
+        for row in audio_rows:
+            if row["size"]:
+                P.verify_source(build.AUDIO / row["sha256"], row)
         visual = [r for r in catalog["files"] if A.patch_number(r["name"]) in build.SHARDS]
         self.assertEqual(visual, [{k: v for k, v in row.items() if v is not None} for row in handoff])
         self.assertEqual([r for r in handoff if A.patch_number(r["name"]) == 1081],
-                         P.read(aat.OUT / "files-empire.json"))
+                         [retarget(r) for r in P.read(aat.OUT / "files-empire.json")])
         files = build.shards()
         self.assertEqual(len(files), 105)
         checked = set()
@@ -214,7 +233,12 @@ class Readback(unittest.TestCase):
                 raw = V.cpu(ref)
                 result = labels.verify_bank(before, raw, mapping)
                 self.assertEqual((result["strings"], result["matched"], result["changed"]), (3246, 26, 10))
+                self.assertEqual(result["stripped"], 178)
+                self.assertNotIn(b"(Replaces", raw)
+                self.assertNotIn(b"[Vanilla:", raw)
+                self.assertNotIn(b"(Replaces", ref.companions[0].read_bytes())
                 after, fields = labels.parse_strings(raw)
+                self.assertFalse(any("(Replaces" in s or "[Vanilla:" in s for s in after.values()))
                 for kit, name in (("16e1b9d3", "IMPERIAL BIKER SCOUT"), ("9f3f8a17", "IMPERIAL BIKER SCOUT"),
                                   ("fde8f657", "IMPERIAL SHADOW GUARD"), ("a8bf0ccb", "IMPERIAL SHADOW GUARD"),
                                   ("d2c578e1", "KX-SERIES SECURITY DROID"), ("d11da85b", "KX-SERIES SECURITY DROID")):
@@ -236,15 +260,35 @@ class Readback(unittest.TestCase):
                 encoding="utf-8")
             merged_map = labels.updates(self.pack, self.kits, overrides=scratch)
             self.assertTrue(all("runtimeOverride" not in r for r in merged_map["updates"].values()))
+            target = scratch / "sw_curated_overrides.h"
+            original = labels.empire_headers(A.TOOLS.parent / "forge-mods/starwars-localization/src")
+            stripped = re.sub(r' \(Replaces [^"\n]+\)(?=")', "", original)
+            expected = labels.resource(self.pack, mapping).parts()
+            description = labels.CHANGES["01c2a674"][1]
+            old = description + " (Replaces " + self.kits["01c2a674"]["name"] + ")"
+            fixture = stripped.replace(description, old)
+            self.assertIn(old, fixture)
+            for text in (fixture, stripped):
+                target.write_text(text, encoding="utf8")
+                reconciled = labels.updates(self.pack, self.kits, overrides=scratch)
+                self.assertEqual(labels.resource(self.pack, reconciled).parts(), expected)
+            previous = "\n".join(f'{{ {key}u, "{row["old"]}" }},' for key, row in mapping["updates"].items()
+                                 if row["id"] in labels.PREVIOUS_OVERRIDES)
+            for text in (previous, re.sub(r' \(Replaces [^"\n]+\)(?=")', "", previous)):
+                target.write_text(text, encoding="utf8")
+                stale = labels.updates(self.pack, self.kits, overrides=scratch)
+                self.assertEqual({r["id"] for r in stale["updates"].values() if "runtimeOverride" in r},
+                                 labels.PREVIOUS_OVERRIDES.keys())
+                self.assertEqual(labels.resource(self.pack, stale).parts(), expected)
+            for wrong in (description + " (Replaces Wrong kit)", "Unrelated description"):
+                target.write_text(fixture.replace(old, wrong), encoding="utf8")
+                with self.assertRaisesRegex(ValueError, "Unexpected runtime text"):
+                    labels.updates(self.pack, self.kits, overrides=scratch)
         finally:
             shutil.rmtree(scratch)
-        w2_loc = A.STAGE.parent / "worktrees/w2/forge-mods/starwars-localization/src"
-        if w2_loc.is_dir():
-            w2_map = labels.updates(self.pack, self.kits, overrides=w2_loc)
-            self.assertTrue(all("runtimeOverride" not in r for r in w2_map["updates"].values()))
 
     def test_aircraft_endpoints_and_lambda_wings(self):
-        base = P.read(A.R70)["pack"]["files"]
+        base = P.read(A.R71)["pack"]["files"]
         pins = verify.pins
         pinned = {r[0] for r in pins.parse_tie_pins(pins.TIE / "repaired_streamed_assets.h")}
         self.assertFalse(pelican.AIRCRAFT.intersection(pinned | {n for n, _ in pins.eweb_pins()}))
@@ -364,6 +408,93 @@ class Readback(unittest.TestCase):
                 verify.check_particles(bank | {source: self.native.parts(source)[0]}, self.native)
         for n in fleet.PODS:
             self.assertFalse(A.draws(V.cpu(self.delta[n, A.UNIT])))
+
+    def test_vista_zero_ambient_panel_contrast_and_daylight(self):
+        full = V.archive(A.PREVIOUS / "full" / (build.PACK + "1074"))
+        previous = full[fleet.VISTA, A.UNIT].parts()
+        self.assertNotIn(verify.F.EMISSIVE, dict(V.textures(V.cpu(full[fleet.ISD_HULL, A.MAT]))))
+        self.assertEqual((fleet.VISTA_SCALE, fleet.FLEET_SCALE), (.46, .32))
+        expected = fleet.vista_packages(self.native, self.pack)
+        for profile in verify.F.PROFILES:
+            with self.subTest(profile=profile):
+                stage = verify.read(profile)
+                old = V.archive(A.PREVIOUS / profile / (build.PACK + "1074"))
+                for uid in (fleet.FLEET, fleet.EXTERIOR, fleet.FTL):
+                    self.assertEqual(stage[uid, A.UNIT].parts(), old[uid, A.UNIT].parts())
+                parts = stage[fleet.VISTA, A.UNIT].parts()
+                self.assertEqual(parts[1:], previous[1:])
+                self.assertEqual(parts[0].replace(struct.pack("<Q", fleet.ISD_VISTA_HULL),
+                                                  struct.pack("<Q", fleet.ISD_HULL)), previous[0])
+                for key, row in expected.items():
+                    self.assertEqual(stage[key].parts(), row.parts())
+                for level in fleet.LEVELS:
+                    stats = proof.vista(stage, (392, 245), level)[0]
+                    low, median, high = stats["nightP10_50_90"]
+                    self.assertTrue(60 <= median <= 74)
+                    self.assertGreater(high - low, 15)
+                    self.assertLessEqual(stats["maxMetallic"], .08)
+                    self.assertLess(stats["daylightMax"], 230)
+                    self.assertEqual(stats["clipped"], 0)
+        key = fleet.ISD_VISTA_HULL, A.MAT
+        raw, stream, gpu = self.delta[key].parts()
+        broken = P.Generated((raw[:-4] + bytes(4), stream, gpu))
+        with self.assertRaisesRegex(ValueError, "emission remap"):
+            proof.vista(self.delta | {key: broken})
+
+    def test_bridge_display_stencils_and_companion_mips(self):
+        profiles = {profile: verify.read(profile) for profile in verify.F.PROFILES}
+        bridge.check_bindings(self.native, self.pack | self.delta)
+        report = proof.bridge_mips(self.native, profiles)
+        self.assertEqual(len(report), 11)
+        for profile, archive in profiles.items():
+            with self.subTest(profile=profile):
+                wall = np.asarray(verify.F.top(archive[bridge.SCREEN, A.TEX].parts()))
+                size = wall.shape[0]
+                # Bright emblem and both lines of the heading survive BC7 in both states.
+                for band in (0, size//3):
+                    for a, b in ((70, 392), (425, 513), (545, 601)):
+                        area = wall[band+a*size//2048:band+b*size//2048, 3*size//8:5*size//8, 1]
+                        self.assertGreater(float((area > 130).mean()), .23)
+                        self.assertGreater(int(np.ptp(area)), 140)
+                alpha = np.asarray(verify.F.top(archive[bridge.ALPHA, A.TEX].parts()))[:, :, 0]
+                scale = 1024 // len(alpha)
+                self.assertLess(alpha[:306//scale].max(), 10)
+                for a, b in ((320, 448), (832, 960)):
+                    mask = alpha[a//scale:b//scale] > 128
+                    self.assertTrue(.20 < mask.mean() < .45)
+                self.assertNotIn((bridge.TERMINAL, A.UNIT), archive)
+
+    def test_bridge_officer_embedded_rig_and_face_coverage(self):
+        key = officer.ADMIRAL, A.UNIT
+        stock = self.native.parts(key)[0]
+        parts = self.delta[key].parts()
+        stats = officer.check(parts, stock)
+        self.assertEqual((stats["maxSkin"], stats["invalidParents"]), (3, 0))
+        self.assertLess(stats["bindError"], 1e-5)
+        crew = officer.check_crew(self.native, self.pack | self.delta, parts)
+        self.assertEqual((crew["maleVariants"], crew["exposedVertices"]), (15, 0))
+        self.assertEqual(len(crew["poses"]), 9)
+        for pose in crew["poses"]:
+            self.assertEqual(len(pose["minDepthMetres"]), 8)
+            self.assertGreater(min(pose["minDepthMetres"].values()), .0015)
+        for profile in verify.F.PROFILES:
+            current = verify.read(profile)
+            self.assertEqual(current[key].parts(), parts)
+            self.assertEqual(current[key].path.name, build.PACK + "1074")
+            self.assertNotIn(officer.HUB, current)
+            self.assertNotIn(officer.GROUP, current)
+            peer = current[officer.FIRE_SUPPORT, A.UNIT]
+            self.assertEqual({s.material for s in officer.surfaces(parts)},
+                             {s.material for s in M.surfaces(peer.parts())})
+        for bad in (84, 0xffff):
+            raw = bytearray(parts[0])
+            struct.pack_into("<H", raw, u(raw, 52) + 16 + 128*84 + 4*75 + 2, bad)
+            with self.assertRaises(ValueError):
+                officer.check((bytes(raw), *parts[1:]), stock)
+        raw = bytearray(parts[0])
+        struct.pack_into("<f", raw, table(raw, 88)[0] + 16, 12.)
+        with self.assertRaisesRegex(ValueError, "inverse bind"):
+            officer.check((bytes(raw), *parts[1:]), stock)
 
     def test_native_orbital_placements_and_synchronized_bridge_clips(self):
         report = verify.formation_checks(self.pack | self.delta, self.native)
@@ -517,7 +648,7 @@ class Readback(unittest.TestCase):
             motion.bridge_path(data, hull)
 
     def test_bink_index_and_packet_spans(self):
-        pack = V.archive(A.EMPIRE / (verify.PACK + "1013"))
+        pack = A.pooled_archive(verify.PACK + "1013", A.base_rows("full"))
         data = pack[0x5263c1fe0615c6ad, evidence.BINK].parts()[1]
         result = evidence.inspect_video(io.BytesIO(data), 0, len(data))
         self.assertEqual(result["frames"], 2)
@@ -550,7 +681,7 @@ class Readback(unittest.TestCase):
                 self.assertEqual(V.digest(path), tier.rows[gpu]["sha256"])
                 self.assertNotIn(gpu, tier.missing)
             model = 0x643DD1548BBA9C13, A.UNIT
-            source = V.archive(A.EMPIRE / (verify.PACK + "1041"))[model].parts()
+            source = A.pooled_archive(verify.PACK + "1041", A.base_rows("full"))[model].parts()
             reduced = tier.pack[model].parts()[2]
             self.assertEqual(pins.compact_lego(source, reduced), reduced)
             with self.assertRaisesRegex(ValueError, "Compact LEGO layout"):
@@ -558,7 +689,7 @@ class Readback(unittest.TestCase):
 
     def test_potato_relay_matches_existing_pins(self):
         pins = verify.pins
-        source = V.archive(A.EMPIRE / pins.SHELL_ARCHIVE)
+        source = A.pooled_archive(pins.SHELL_ARCHIVE, A.base_rows("full"))
         self.assertEqual(source.keys(), pins.R65_LOW_PINS.keys())
         for key, ref in source.items():
             original = ref.parts()
