@@ -2633,6 +2633,21 @@ class Game:
             return includes(self.text(self.capture("walk")), prompt)
         return False
 
+    def prompt_visible(self, label, prompt):
+        if includes(self.text(self.capture(label)), prompt):
+            return True
+        if not getattr(self, "input", None):
+            return False
+        # Shift camera slightly if the player's cape stripe overlaps the 11px HUD prompt.
+        for sdx, sdy in ((-240, 0), (480, 0), (-240, -130), (0, 260), (0, -130)):
+            self.act(dx=sdx, dy=sdy, seconds=.1)
+            self.ship_yaw = (getattr(self, "ship_yaw", 0.0) + sdx * 0.042 + 180.0) % 360.0 - 180.0
+            if includes(self.text(self.capture(label)), prompt):
+                if sdy:
+                    self.act(dy=-sdy, seconds=.1)
+                return True
+        return False
+
     def ship_walk(self, name):
         prompt = {"table": TABLE[self.mode], "pod": "Drop Pod"}.get(name, name)
         if not self.action_route(name):
@@ -2640,24 +2655,24 @@ class Game:
             if abs(pos[0]) > 0.65 and name != "pod":
                 self.ship_goto(0.0, pos[1], tol=0.45, max_steps=8)
             if name == "armory":
-                # Armory alcove is on the port (-X) wall at Y ~ -2.8 (opposite Imperial Fleet Command).
+                # Armory alcove is on the port (-X) wall at Y ~ -2.8.. -1.4 (opposite Imperial Fleet Command).
                 # Do not check OCR on the X=0 centerline where the overhead painted ARMORY sign is visible.
-                for y_try in (-2.8, -2.1, -3.5, -1.4):
+                for y_try in (-2.4, -1.5, -3.2):
                     self.ship_goto(0.0, y_try, tol=0.45, max_steps=14)
                     self.ship_turn(-90.0)
                     self.ship_goto(-2.45, y_try, tol=0.25, max_steps=8)
                     p_now, _ = self.ship_pos()
-                    if p_now[0] <= -1.25 and includes(self.text(self.capture("walk")), prompt):
+                    if p_now[0] <= -1.25 and self.prompt_visible("walk", prompt):
                         break
                     self.ship_goto(0.0, y_try, tol=0.45, max_steps=6)
             elif name == "ship management":
                 # Ship Management consoles are the 4 blue terminals under Fleet Command on starboard (+X) at Y ~ -2.8.
-                for y_try in (-2.8, -2.0, -3.6, -1.3):
+                for y_try in (-2.4, -1.5, -3.3):
                     self.ship_goto(0.0, y_try, tol=0.45, max_steps=14)
                     self.ship_turn(90.0)
                     self.ship_goto(2.35, y_try, tol=0.25, max_steps=8)
                     p_now, _ = self.ship_pos()
-                    if p_now[0] >= 1.25 and includes(self.text(self.capture("walk")), prompt):
+                    if p_now[0] >= 1.25 and self.prompt_visible("walk", prompt):
                         break
                     self.ship_goto(0.0, y_try, tol=0.45, max_steps=6)
             elif name == "table":
@@ -2681,7 +2696,7 @@ class Game:
                     if self.ship_goto(tx, ty, prompt=prompt, tol=0.45, max_steps=10):
                         break
                     self.ship_turn(look)
-                    if includes(self.text(self.capture("walk")), prompt):
+                    if self.prompt_visible("walk", prompt):
                         break
             else:
                 for _ in range(20):
@@ -2689,7 +2704,7 @@ class Game:
                     if includes(self.text(shot), prompt):
                         break
                     self.act(keys=("W",), seconds=.38)
-        require(includes(self.text(self.capture("arrival")), prompt), f"missing {prompt} interaction prompt")
+        require(self.prompt_visible("arrival", prompt), f"missing {prompt} interaction prompt")
 
     def open_ship_terminal(self, expected_words):
         for attempt in range(4):
