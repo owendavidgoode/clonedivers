@@ -1,4 +1,4 @@
-"""Audit r71 against the actual selector, camera, torso and aircraft runtime gates."""
+"""Audit r72 against the actual selector, camera, torso and aircraft runtime gates."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -9,7 +9,7 @@ from uuid import uuid4
 import r70_assets as A
 import r70_finish as F
 import r70_roster as O
-import r71_aat_wreck as aat_wreck
+import visual_asset_audit as visual
 from r70_assets import MAT, TEX, UNIT, P, V, garments, require, table, u
 from imperial_pack import groups
 from stage_and_verify_r55 import parse_tie_pins
@@ -26,25 +26,16 @@ def selected(profile: str) -> dict:
 
 
 def source_index(pack: dict) -> dict[str, Path]:
-    """Locate catalog blobs without changing either export or any of the SHA stores."""
-    cache = A.PROJECT.parent / "export-cache"
-    paths = aat_wreck.blob_index({"empire": pack}, A.BLOBS)
-    hashes = cache / "artifact-hashes.json"
-    if hashes.is_file():
-        for name, row in P.read(hashes)["Entries"].items():
-            path = Path(name)
-            if path.is_relative_to(cache) and path.is_file() and path.stat().st_size == row["Size"]:
-                paths.setdefault(row["Sha256"].lower(), path)
-    for row in P.read(A.EMPIRE / "clonedivers-export.json")["Selection"]["Files"]:
-        paths[row["Sha256"].lower()] = A.EMPIRE / row["Name"]
-    return paths
+    """Use only pinned blobs. A local export may reflect another selection or build."""
+    return {r["sha256"]: A.BLOBS / r["sha256"] for r in pack["files"]
+            if r["size"] and (A.BLOBS / r["sha256"]).is_file()}
 
 
 def rebuild(ref: Path, target: Path, profile: str, rows: dict) -> None:
     """Reproduce missing triplets from the Full bytes and check catalog equality."""
-    with ref.open("rb") as source:
+    converted = A.pooled_archive(ref.name, selected("full"))
+    with next(iter(converted.values())).companions[0].open("rb") as source:
         header = source.read(72)
-    converted = V.archive(ref)
     shell = ref.name == SHELL_ARCHIVE and profile == "potato256"
     if shell:
         require((rows[ref.name]["size"], rows[ref.name]["sha256"]) == R65_LOW_MAIN and
@@ -107,10 +98,30 @@ def lego_gpu(name: str):
     # Both factions use the same rendered mesh in these four selectors. Prove
     # equality before borrowing its Potato LODs. Never write either donor.
     source = "9ba626afa44a3aa3.patch_37"
-    clones = V.archive(A.CLONES / source)
-    low = potato_donor(source, A.CLONES_R52)
     model = 0x39C1C13436C0E208, UNIT
-    reduced = low[model].parts()[2]
+    data = A.PROJECT / "HellForge/game/data"
+    rows = [r for r in P.read(A.CLONES_R52)["pack"]["files"] if r["name"] in {source + s for s in P.SUFFIXES}]
+    for row in rows:
+        if "full" in row.get("textureProfiles", ("full",)):
+            P.verify_source(data / row["name"], row)
+    clones = V.archive(data / source)
+    low = {r["name"]: r for r in rows if "potato256" in r.get("textureProfiles", ("potato256",))}
+    if (A.BLOBS / low[source + ".gpu_resources"]["sha256"]).is_file():
+        reduced = potato_donor(source, A.CLONES_R52)[model].parts()[2]
+    else:
+        # The unified pool carries the compact Clones MAIN but omits its GPU. Reconstruct
+        # its shared draws from four separately pinned Empire selectors, keeping the
+        # original Clones helper. The assembled triplet must still match the catalog SHA.
+        main = A.BLOBS / low[source]["sha256"]
+        P.verify_source(main, low[source])
+        entry, = (r for r in P.directory(main) if r[:2] == model)
+        raw = V.cpu(P.Resource(main, entry, (main, None, None)))
+        small = A.pooled_archive(name, selected("potato256"))
+        copies = [r.parts()[2] for k, r in small.items() if k[1] == UNIT and r.row[9] == entry[9]]
+        require(len(copies) == 4 and len({g[1280:] for g in copies}) == 1, "LEGO selector disagreement")
+        reduced = compact_lego(clones[model].parts(), copies[0])
+        require(P.sha(reduced) == "896832c9ba54eda4fbff2983e11494f61ce2f5c4dab5ecb9ec62d7155213d201"
+                and visual.check_draws(raw, reduced) and not visual.unit(raw)["errors"], "Compact Clones donor")
     require(compact_lego(clones[model].parts(), reduced) == reduced, "LEGO donor round trip")
 
     def visible(parts):
@@ -119,7 +130,7 @@ def lego_gpu(name: str):
 
     reference = visible(clones[model].parts())
     result = {}
-    for key, ref in V.archive(A.EMPIRE / name).items():
+    for key, ref in A.pooled_archive(name, selected("full")).items():
         if not ref.row[9]:
             continue
         parts = ref.parts()
@@ -166,7 +177,7 @@ class Tier:
     def stream(self, name: str, main: Path) -> Path:
         """Mixed-droid Potato uses different UNIT buffers. Reconstruct only its texture stream."""
         key = name + ".stream"
-        original = V.archive(A.EMPIRE / name)
+        original = A.pooled_archive(name, selected("full"))
         target = self.scratch / key
         with target.open("xb") as out:
             for row in P.directory(main):
@@ -189,7 +200,7 @@ class Tier:
         if name.endswith("_1041"):
             parts = lego_gpu(name)
         else:
-            parts = {k: r.parts()[2] for k, r in potato_donor(name, A.R70, "droids").items()}
+            parts = {k: r.parts()[2] for k, r in potato_donor(name, A.R71, "droids").items()}
         target = self.scratch / key
         with target.open("xb") as out:
             for row in P.directory(main):
@@ -221,7 +232,7 @@ class Tier:
             if any(p is None and self.rows[n]["size"] for n, p in zip(names, files)):
                 if self.profile != "potato256" or name.endswith(".patch_1049") or name == SHELL_ARCHIVE:
                     target = self.scratch / name
-                    rebuild(A.EMPIRE / name, target, self.profile, self.rows)
+                    rebuild(Path(name), target, self.profile, self.rows)
                     self.rebuilt.append(name)
                     files = [self.scratch / n for n in names]
                 else:

@@ -26,6 +26,17 @@ FTL = 0xA2DF9742247E4D2D
 PODS = (0x03544419135A9935, 0x26EF7DA30B82246D, 0x35035D21C9B68391)
 ISD_TAG = "isd-durasteel-r71/hull"
 ISD_HULL = finish.uid(ISD_TAG)
+VISTA_TAG = "isd-vista-r72/hull"
+ISD_VISTA_HULL = finish.uid(VISTA_TAG)
+VISTA_TEMPLATE = 0xD35DD4EF7AE66A25
+VISTA_SHADER = 0xC6042E3403385D40
+VISTA_GAIN = .086
+VISTA_MASK = 0x12D4692531C1FD35
+VISTA_EMITTER = 0xE8DAF8E422CF5F8B, fx.PARTICLES
+VISTA_LINK = struct.pack("<QII", VISTA, 0xBDBD1176, 0)
+VISTA_MAPS = {slot: finish.uid(f"{VISTA_TAG}/{slot:08x}")
+              for slot in (finish.BASE_METAL, finish.XY_AO_ROUGH, finish.EMISSIVE)}
+PACKAGE = M.murmur64("package")
 ION = (.62, .82, 1.)
 SHIP_ARCHIVES = {"ec0e8f0acb09d2c3", "9aac8a3a538ce3b7", "7ed1f941859987b4",
                  "9e430d763af434c1", "3b2c86dd5b316eb2"}
@@ -241,6 +252,7 @@ def repack(source: Parts, control: Parts, draws: dict, layout: bytes) -> Parts:
 
 def validate(payload: Parts, control: Parts, name: int) -> dict:
     raw = payload[0]
+    hull = ISD_VISTA_HULL if name == VISTA else ISD_HULL
     descriptors = C.VC.lod_descriptors(raw)
     require(descriptors == C.VC.lod_descriptors(control[0]), "Ship LOD bindings")
     if name in (EXTERIOR, VISTA):
@@ -254,10 +266,10 @@ def validate(payload: Parts, control: Parts, name: int) -> dict:
             if not row[4]:
                 continue
             s = surface(payload, i, j, strict=True)
-            if s.material == ISD_HULL:
+            if s.material == hull:
                 worst = min(worst, float(corner_normals(s)[1].min()))
             in_box(struct.unpack_from("<7f", raw, mesh + 8), s.xyz)
-            if s.material in (ISD_HULL, ENGINES, WINDOWS):
+            if s.material in (hull, ENGINES, WINDOWS):
                 points.append(s.xyz)
             grouped[i].append(s)
     require(worst > .48, "Inverted or smoothed-through hull normal")
@@ -269,7 +281,7 @@ def validate(payload: Parts, control: Parts, name: int) -> dict:
     levels = []
     for desc in descriptors or [[0]]:
         visible = [s for i in desc if u(raw, table(raw, 100)[i] + 36) != 14 for s in grouped[i]]
-        body = [s for s in visible if s.material == ISD_HULL]
+        body = [s for s in visible if s.material == hull]
         require(len(body) == 1, "Duplicated or missing hull")
         if name == EXTERIOR:
             # Exterior engines are independent of the native hull LOD list.
@@ -339,7 +351,7 @@ def hulls_cross(left: np.ndarray, right: np.ndarray) -> bool:
 def vista_clearance(parts: Parts, native: Native) -> dict:
     """Check every placement pair against a box enclosing all four LODs, including mixed LOD pairs."""
     hulls = [surface(parts, i) for i in LEVELS]
-    require(all(h.material == ISD_HULL for h in hulls), "Vista hull LOD")
+    require(all(h.material == ISD_VISTA_HULL for h in hulls), "Vista hull LOD")
     xyz = np.concatenate([h.xyz for h in hulls]).astype(float)
     center, extent = (xyz.min(0) + xyz.max(0)) / 2, np.ptp(xyz, axis=0) / 2
     require((abs(center) < extent).all(), "Vista pivot outside hull bounds")
@@ -492,6 +504,78 @@ def durasteel(native: Native, pack: Archive, proc) -> dict:
     return factory.created
 
 
+def vista_packages(native: Native, pack: Archive) -> dict:
+    """Extend all eight physical providers, leaving unrelated aggregate indexes intact."""
+    dependencies = {(VISTA_SHADER, MAT), (ISD_VISTA_HULL, MAT), (VISTA_MASK, TEX)}
+    dependencies.update((n, TEX) for n in VISTA_MAPS.values())
+    providers = {int(row["archive"], 16) for row in native.providers((VISTA, UNIT))}
+    require(len(providers) == 8, "Unexpected VISTA package coverage")
+    changes = {}
+    for identity in sorted(providers):
+        key = identity, PACKAGE
+        raw, stream, gpu = native.parts(key)
+        entries = list(struct.iter_unpack("<QQ", raw[16:]))
+        require(key not in pack and not stream and not gpu and u(raw, 0) == 1 and (UNIT, VISTA) in entries
+                and entries == sorted(set(entries)) and u(raw, 8) == len(entries), f"Package {identity:016x}")
+        merged = sorted(set(entries) | {(t, n) for n, t in dependencies})
+        header = bytearray(raw[:16])
+        struct.pack_into("<I", header, 8, len(merged))
+        body = b"".join(struct.pack("<QQ", *row) for row in merged)
+        changes[key] = P.Generated((bytes(header) + body, b"", b""))
+    return changes
+
+
+def vista_material(native: Native, pack: Archive, proc) -> dict:
+    """Keep r71 UVs and normal detail, using the packed four-map Lucrehulk shader only on VISTA."""
+    template = pack[VISTA_TEMPLATE, MAT].parts()[0]
+    slots = dict(V.textures(template))
+    mask, stream, gpu = pack[VISTA_MASK, TEX].parts()
+    require(struct.unpack_from("<Q", template, 24)[0] == VISTA_SHADER
+            and slots.keys() == {*VISTA_MAPS, finish.OPACITY}
+            and V.dimensions(mask) == (1, 1, 1, 61, 1) and not stream and gpu == b"\xff",
+            "Unexpected packed shader or opacity mask")
+    old = dict(V.textures(pack[ISD_HULL, MAT].parts()[0]))
+    base, orm, normal = (np.array(finish.top(pack[old[s], TEX].parts()))
+                         for s in (V.DIFFUSE, finish.ORM, finish.NORMAL))
+    require(base.shape == orm.shape == normal.shape == (2048, 2048, 4), "Full durasteel maps required")
+    base[:, :, 3] = 10  # Dielectric plate, 0.039 metallic.
+    normal[:, :, 2:] = orm[:, :, [2, 1]]
+    # Emission is additive in linear light. Keep the remap small, bake cavity and relief
+    # into the low-light fill and retain a full normal/AO/roughness response in sunlight.
+    value = base[:, :, 1].astype(np.float32)
+    relief = (normal[:, :, 0].astype(np.float32) - normal[:, :, 1]) * .42
+    floor = (202 + (value - 173) * 1.75 + relief) * (orm[:, :, 2] / 245.)
+    fill = np.rint(floor[:, :, None] * np.array([.965, 1., 1.035], np.float32)).clip(28, 244)
+    factory = finish.Finishes(pack, proc)
+    for slot, pixels in ((finish.BASE_METAL, base), (finish.XY_AO_ROUGH, normal), (finish.EMISSIVE, fill)):
+        # Retain the shader's per-slot Stingray texture usage, including independent alpha.
+        raw = pack[slots[slot], TEX].parts()[0]
+        image = Image.fromarray(pixels.astype(np.uint8)).convert("RGBA")
+        parts = finish.dds.encode_chain(raw, image, 98, proc)
+        factory.add(VISTA_MAPS[slot], TEX, parts, f"{VISTA_TAG}/{slot:08x}")
+    factory.material(VISTA_TAG, VISTA_MAPS | {finish.OPACITY: VISTA_MASK},
+                     source=VISTA_TEMPLATE, emissive_gain=VISTA_GAIN)
+    require(not any(native.providers(k) for k in factory.created), "Native VISTA resource collision")
+    return factory.created | vista_packages(native, pack)
+
+
+def vista_resources(native: Native, pack: Archive, proc) -> dict:
+    """Rebind the single r71 material slot shared by four LODs without re-exporting geometry."""
+    raw, stream, gpu = pack[VISTA, UNIT].parts()
+    names = bindings(raw)
+    require(list(names.values()).count(ISD_HULL) == 1 and names[0x7C7F9988] == ISD_HULL, "r71 VISTA binding")
+    output = bytearray(raw)
+    offset = u(raw, 112) + 4 + 4 * len(names) + 8 * list(names).index(0x7C7F9988)
+    struct.pack_into("<Q", output, offset, ISD_VISTA_HULL)
+    payload = bytes(output), stream, gpu
+    validate(payload, native.parts((VISTA, UNIT)), VISTA)
+    changes = vista_material(native, pack, proc)
+    changes[VISTA, UNIT] = P.Generated(payload)
+    effects, _ = ship_particles(native, pack)
+    require(effects.keys() == {VISTA_EMITTER}, "Unexpected r71 ship particle changes")
+    return changes | effects
+
+
 @lru_cache(maxsize=2048)
 def green_offsets(raw: bytes, stock: bytes) -> tuple[int, ...]:
     graphs = fx.find_color_graphs(raw, stock)
@@ -529,7 +613,8 @@ def ship_particles(native: Native, pack: Archive) -> tuple[dict, dict]:
             continue
         count = green_keys(data, stock)
         stale = sum(data.count(m) for m in LEGACY) if linked else 0
-        if not (count or stale):
+        old_vista = VISTA_LINK + struct.pack("<Q", ISD_HULL)
+        if not (count or stale or old_vista in data):
             continue
         # Restore dedicated ship emitters, including the two short bolt substitutes.
         # On a shared effect, edit only the RGB triples and ship material links.
@@ -549,6 +634,10 @@ def ship_particles(native: Native, pack: Archive) -> tuple[dict, dict]:
         if any(ship in out for ship in SHIP_IDS):
             for material in LEGACY:
                 out = out.replace(material, struct.pack("<Q", ISD_HULL))
+            if old_vista in out:
+                require(key == VISTA_EMITTER and out.count(old_vista) == 1 and out.index(old_vista) == 864,
+                        "Unexpected vista particle link")
+                struct.pack_into("<Q", out, 864 + 16, ISD_VISTA_HULL)
         result = bytes(out)
         require(not green_keys(result, stock), f"Residual green ship light {key[0]:016x}")
         _, stream, gpu = native.parts(key) if restored or key not in pack else pack[key].parts()
@@ -573,7 +662,10 @@ def resources(native: Native, pack: Archive, proc=None) -> tuple[dict, dict]:
     vista = {i: [s.move(np.eye(3) * VISTA_SCALE, np.zeros(3)) for s in g]
              for i, g in exterior.items()}
     vista[1].extend(vista.pop(5))
+    for i in LEVELS:
+        vista[i][0] = replace(vista[i][0], material=ISD_VISTA_HULL)
     changes, report = durasteel(native, pack, proc), {}
+    changes.update(vista_material(native, pack | changes, proc))
     for n, draws in [(EXTERIOR, exterior), (VISTA, vista), (FLEET, fleet)]:
         control = native.parts((n, UNIT))
         payload = repack(old[n], control, draws, C.layout_template(pack))

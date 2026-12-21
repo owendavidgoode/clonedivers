@@ -22,12 +22,14 @@ LAB = PROJECT / "clonedivers-lab"
 FORGE = PROJECT / "empire-forge"
 CATALOG = TOOLS.parent / "Clonedivers/Resources/hellforge-empire-r69.json"
 R70 = CATALOG.with_name("hellforge-empire-r70.json")
+R71 = CATALOG.with_name("hellforge-empire-r71.json")
 CLONES_R52 = CATALOG.with_name("hellforge-clones-r52.json")
 BASE_LAST = 1066
 CAPTURE = Path("D:/PlaytestCaptures/playtest-20261219-1242")
 SESSION = PROJECT / "HellForge/logs/sessions/da5bbb9bf4024f138b182f1bff2ada64"
-STAGE = Path("D:/v255-staging/empire-r71")
-BLOBS = Path("D:/Clonedivers-v252-blob-cache")
+STAGE = Path("D:/v255-staging/empire-r72")
+PREVIOUS = STAGE.parent / "empire-r71"
+BLOBS = STAGE.parent / "unified-blob-pool"
 Key = tuple[int, int]
 Archive = dict[Key, P.Resource]
 Parts = tuple[bytes, bytes, bytes]
@@ -57,12 +59,22 @@ def read_pack(folder: Path, max_patch: int | None = None) -> Archive:
     return resources
 
 
-def base_rows(profile: str, folder: Path = EMPIRE) -> dict[str, dict]:
+def base_rows(profile: str, folder: Path | None = None) -> dict[str, dict]:
     """Select the matching catalog before truncating. r70 also changed 1036, 1038 and 1063."""
+    if folder is None:
+        pack = P.read(R71)["pack"]
+        require((pack["version"], pack["gameBuild"]) == ("2026.12.20-r71", "25480438"), "Wrong r71 base")
+        enabled = {o["id"] for o in pack["options"] if o["default"]}
+        rows = [r for r in pack["files"] if patch_number(r["name"]) <= BASE_LAST
+                and "empire" in r["modes"] and profile in r.get("textureProfiles", [profile])
+                and ("option" not in r or r["option"] in enabled) and r.get("unlessOption") not in enabled]
+        chosen = {r["name"]: r for r in rows}
+        require(chosen and len(chosen) == len(rows), f"Empty or ambiguous r71 selection {profile}")
+        return chosen
     export = P.read(folder / "clonedivers-export.json")["Selection"]
-    catalog = {"2026.12.20-r69": CATALOG, "2026.12.20-r70": R70}.get(export["Version"])
+    catalog = {"2026.12.20-r69": CATALOG, "2026.12.20-r70": R70, "2026.12.20-r71": R71}.get(export["Version"])
     require(catalog and (export["Mode"], export["GameBuild"], export["Texture"]) ==
-            ("empire", "25480438", "full"), "Expected Empire r69 or r70 Full")
+            ("empire", "25480438", "full"), "Expected Empire r69, r70 or r71 Full")
     require(V.digest(catalog) == export["ManifestSha256"].lower(), "Empire manifest mismatch")
     options = export["Options"]
     rows = [r for r in P.read(catalog)["pack"]["files"] if patch_number(r["name"]) <= BASE_LAST
@@ -78,8 +90,34 @@ def base_rows(profile: str, folder: Path = EMPIRE) -> dict[str, dict]:
     return chosen
 
 
-def r69(folder: Path = EMPIRE) -> Archive:
+def pooled_archive(name: str, rows: dict[str, dict], fallback: Path | None = None) -> Archive:
+    """Retain the logical patch name while reading all three lanes by catalog digest."""
+    paths = []
+    for suffix in P.SUFFIXES:
+        row = rows[name + suffix]
+        path = BLOBS / row["sha256"]
+        if row["size"]:
+            if fallback and not path.is_file():
+                path = fallback / row["name"]
+            P.verify_source(path, row)
+        else:
+            require(row["sha256"] == P.sha(b""), "Incorrect empty companion")
+        paths.append(path if row["size"] else None)
+    result = {}
+    for entry in P.directory(paths[0]):
+        require(all(entry[2+i] + entry[7+i] <= rows[name+s]["size"] for i, s in enumerate(P.SUFFIXES)),
+                f"Invalid {name} resource extent")
+        result[entry[:2]] = P.Resource(Path(name), entry, tuple(paths))
+    return result
+
+
+def r69(folder: Path | None = None) -> Archive:
     rows = base_rows("full", folder)
+    if folder is None:
+        resources = {}
+        for name in sorted((k for k in rows if P.MAIN.fullmatch(k)), key=patch_number):
+            resources.update(pooled_archive(name, rows))
+        return resources
     files = {p.name for p in folder.iterdir() if ".patch_" in p.name and patch_number(p.name) <= BASE_LAST}
     require(files == rows.keys(), "Unexpected Empire base file selection")
     for name, row in rows.items():

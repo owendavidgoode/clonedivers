@@ -1,4 +1,4 @@
-"""Build and validate the always-on r71 US Armory bank from the r70 winner."""
+"""Build the r72 US Armory bank without shipping any retired debug suffixes."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -37,17 +37,22 @@ CHANGES = {
     "5f075dc5": (None, "A high collar and a waxed rain cape protect a Mimban sapper on long marches."),
 }
 
-# The curated header may still be at r70 (0.2.24) before W2 (0.2.25) merges.
-# Accept these five superseded r70 strings while rejecting any unexpected override.
+# Accept these five superseded strings, with or without their original suffix.
 PREVIOUS_OVERRIDES = {
-    0xaac8a758: "Amber optics and a vented Scout respirator for Imperial drop teams. (Replaces A-9 Helljumper)",
-    0x5e5c841d: "An Imperial security chassis with reinforced joints and a pair of forward-facing photoreceptors. "
-                "(Replaces RE-824 Bearer of the Standard)",
+    0xaac8a758: "Amber optics and a vented Scout respirator for Imperial drop teams.",
+    0x5e5c841d: "An Imperial security chassis with reinforced joints and a pair of forward-facing photoreceptors.",
     0x6e80edd5: "KX-SERIES SECURITY DROID",
     0xeca42a1f: "KX-Series Security Droid",
-    0x90041851: "A high collar and a waxed rain cape protect a sapper's armor on long marches. "
-                "(Replaces CPG-48 SAPPER)",
+    0x90041851: "A high collar and a waxed rain cape protect a sapper's armor on long marches.",
 }
+SUFFIX = re.compile(rb" (?:\(Replaces [^\0\r\n]+\)|\[Vanilla: [^\0\r\n]+\])(?=\0)")
+
+
+def clean_pool(source: bytes, fields: dict[int, int]) -> bytes:
+    """Clear suffixes in place, including superseded pool strings with no remaining pointer."""
+    start = max(fields.values()) + 4
+    require(min(A.u(source, at) for at in fields.values()) >= start, "Overlapping TEXT pool")
+    return source[:start] + SUFFIX.sub(lambda m: bytes(len(m[0])), source[start:])
 
 
 def empire_headers(overrides: Path) -> str:
@@ -72,8 +77,7 @@ def updates(pack: A.Archive, kits: dict, overrides: Path | None = None) -> dict:
     entries = {}
     for kit, (name, description) in CHANGES.items():
         row = kits[kit]
-        replaced = "CPG-48 Sapper" if kit == "5f075dc5" else row["name"]
-        field_ids = [("description_key", description + " (Replaces " + replaced + ")")]
+        field_ids = [("description_key", description)]
         standalone = kit == "6478678e"
         if name:
             field_ids.append(("name_upper", name.upper()))
@@ -93,16 +97,24 @@ def updates(pack: A.Archive, kits: dict, overrides: Path | None = None) -> dict:
             entries[hexkey] = dict(id=key, old=bank[key], new=text, kitIds=ids, field=field)
             for match in re.finditer(rf"0x{key:08x}(?:u|ul|ull)?\b", headers, re.I):
                 literal = re.match(r'\s*,\s*"([^"]*)"\s*}', headers[match.end():])
-                require(literal and literal[1] in (text, PREVIOUS_OVERRIDES.get(key)),
-                        f"Unexpected runtime text override {hexkey}")
-                if literal[1] != text:
+                current, previous = {text}, set()
+                if key in PREVIOUS_OVERRIDES:
+                    previous.add(PREVIOUS_OVERRIDES[key])
+                # Permit the exact pre-merge description, never an unrelated kit or a changed title.
+                if field == "description_key":
+                    replaced = "CPG-48 Sapper" if kit == "5f075dc5" else row["name"]
+                    current.add(f"{text} (Replaces {replaced})")
+                    if key in PREVIOUS_OVERRIDES:
+                        previous.add(f"{PREVIOUS_OVERRIDES[key]} (Replaces {row['name']})")
+                require(literal and literal[1] in current | previous, f"Unexpected runtime text override {hexkey}")
+                if literal[1] in previous:
                     entries[hexkey]["runtimeOverride"] = literal[1]
             changed[field] = hexkey
         pairs.append(dict(baseKit=row["name"], armor=next((k for k in ids if kits[k]["kind"] == 0), None),
                           helmet=next(k for k in ids if kits[k]["kind"] == 1),
                           display=name or row["display"] or row["title"], keys=changed))
     require(len(bank) == 3246 and len(entries) == 26, "Unexpected US bank or Armory key count")
-    return dict(target="EmpireDivers 2026.12.20-r71", language="US", sourcePatch=ref.path.name,
+    return dict(target="EmpireDivers 2026.12.20-r72", language="US", sourcePatch=ref.path.name,
                 patch=V.BUNDLE + "1075", resource="%016x.%016x" % BANK, sourceMainSha256=P.sha(source),
                 instruction="Patch 1075 supplies these labels in all profiles. Reconcile any listed "
                             "runtimeOverride in the curated US header.", pairs=pairs, updates=entries)
@@ -117,29 +129,34 @@ def verify_bank(source: bytes, edited: bytes, report: dict) -> dict:
     require(len(before) == 3246 and len(rows) == len(expected) == 26 and expected.keys() <= before.keys()
             and P.sha(source) == report["sourceMainSha256"]
             and all(before[r["id"]] == r["old"] for r in rows.values()), "Wrong US TEXT source")
-    require(fields == offsets and after == before | expected, "Armory TEXT mismatch")
+    cleaned = clean_pool(source, fields)
+    clean_strings = parse_strings(cleaned)[0]
+    require(fields == offsets and after == clean_strings | expected, "Armory TEXT mismatch")
+    require(b"(Replaces" not in edited and b"[Vanilla:" not in edited, "Debug suffix in US TEXT")
     original = bytearray(edited[:len(source)])
     end = len(source)
     changed = 0
     for key, value in expected.items():
-        if before[key] == value:
+        if clean_strings[key] == value:
             continue
         at = fields[key]
         require(A.u(edited, at) == end, "Unexpected TEXT string pointer")
         end += len(value.encode("utf-8")) + 1
         original[at:at + 4] = source[at:at + 4]
         changed += 1
-    require(original == source and end == len(edited), "Unrelated TEXT bytes changed")
-    return dict(strings=len(after), matched=len(expected), changed=changed,
-                preserved=len(before) - changed, sha256=P.sha(edited))
+    require(original == cleaned and end == len(edited), "Unrelated TEXT bytes changed")
+    modified = sum(value != after[key] for key, value in before.items())
+    return dict(strings=len(after), matched=len(expected), changed=changed, modified=modified,
+                stripped=sum(value != clean_strings[key] for key, value in before.items()),
+                preserved=len(before) - modified, sha256=P.sha(edited))
 
 
 def resource(pack: A.Archive, report: dict) -> P.Generated:
     source, stream, gpu = pack[BANK].parts()
     require(not stream and not gpu, "External TEXT payload")
-    before, fields = parse_strings(source)
-    edited = bytearray(source)
-    # As in rc-voice-labels, retain the original pool and all unrelated pointers.
+    _, fields = parse_strings(source)
+    edited = bytearray(clean_pool(source, fields))
+    before = parse_strings(bytes(edited))[0]
     for row in report["updates"].values():
         key, value = row["id"], row["new"]
         if before[key] != value:
