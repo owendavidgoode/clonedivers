@@ -1613,6 +1613,39 @@ def gui_window(pid):
     return found[0] if found else None
 
 
+def focus_window(pid, hwnd):
+    """Bring an owned QA window to the foreground once at startup without synthetic input."""
+    import win32gui
+    import win32process
+    from ctypes import wintypes as w
+    require(hwnd and win32process.GetWindowThreadProcessId(hwnd)[1] == pid, "refusing to focus unowned window")
+    if win32gui.GetForegroundWindow() == hwnd and not win32gui.IsIconic(hwnd):
+        return
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    cur_tid = kernel.GetCurrentThreadId()
+    prev = win32gui.GetForegroundWindow()
+    fg_tid = win32process.GetWindowThreadProcessId(prev)[0] if prev else 0
+    win_tid = win32process.GetWindowThreadProcessId(hwnd)[0]
+    attached = []
+    try:
+        for tid in dict.fromkeys((fg_tid, win_tid)):
+            if tid and tid != cur_tid and user.AttachThreadInput(tid, cur_tid, True):
+                attached.append(tid)
+        user.ShowWindow(w.HWND(hwnd), 9 if win32gui.IsIconic(hwnd) else 5)
+        user.SetWindowPos(w.HWND(hwnd), w.HWND(-1), 0, 0, 0, 0, 0x0003)
+        user.SetWindowPos(w.HWND(hwnd), w.HWND(-2), 0, 0, 0, 0, 0x0003)
+        user.BringWindowToTop(w.HWND(hwnd))
+        user.SetForegroundWindow(w.HWND(hwnd))
+        user.SwitchToThisWindow(w.HWND(hwnd), True)
+    finally:
+        for tid in attached:
+            user.AttachThreadInput(tid, cur_tid, False)
+    time.sleep(0.15)
+    require(win32gui.GetForegroundWindow() == hwnd and not win32gui.IsIconic(hwnd),
+            "owned QA window did not acquire initial foreground focus")
+
+
 def window_frame(pid, hwnd):
     import win32gui
     import win32process
@@ -1696,6 +1729,7 @@ def gui_phase(guard, ui, directory, versions):
     try:
         handle = process_handle(app.pid)
         hwnd = wait_for(guard, lambda: gui_window(app.pid), 90, "Clonedivers window")
+        focus_window(app.pid, hwnd)
 
         def elements():
             guard()
@@ -2391,6 +2425,8 @@ class Game:
         self.ctrl = controls.Controls(paths, manifest)
         self.input = foreground_input({**manifest, "lab_keyboard_mouse": False}, guard)
         self.dial = foreground_input({**manifest, "lab_keyboard_mouse": True}, guard)
+        focus_window(self.pid, int(self.input.window))
+        self.input.point(640, 360)
         self.driver = None
         self.cursor = None
         self.index = 0
