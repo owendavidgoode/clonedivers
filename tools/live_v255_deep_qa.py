@@ -3535,19 +3535,94 @@ class Game:
         raise Blocked(f"{expected} delivery not observed")
 
     def get_laser(self):
+        from mission_driver import face_waypoint
+        st0 = self.view()
+        origin = list(st0["position"][:2]) if st0 else None
+        base_shot = self.capture("pickup")
+        hud_box = (112, 620, 226, 658)
+        hud_before = None
+        if base_shot is not None and isinstance(base_shot, Path) and base_shot.is_file():
+            with Image.open(base_shot) as im0:
+                hud_before = np.asarray(im0.crop(hud_box).convert("L"), dtype=np.float32)
         self.act(dy=130)
         old = self.throw("las98")
-        end = time.monotonic()+35
+        # Let the support-weapon Hellpod impact and telescope open while clearing melee-range hostiles.
+        settle_until = time.monotonic() + 7.5
+        while time.monotonic() < settle_until:
+            st = self.view()
+            if st:
+                close_foes = [t for t in live_targets(st) if t["distance"] < 7.5]
+                if close_foes:
+                    fx, fy, fz = close_foes[0]["position"]
+                    if self.aim([fx, fy, fz + .8]):
+                        self.act(mouse="left", seconds=.65)
+                        continue
+            time.sleep(.35)
+        end = time.monotonic() + 42
+        excluded_res = set(EXOS) | CARRIER_SHIPS | SHUTTLES
         while time.monotonic() < end:
-            rows_now = [r for r in self.nearby() if r["entity"] not in old and r["distance"] < 35]
-            for item in sorted(rows_now, key=lambda x: x["distance"])[:3]:
-                if not self.approach(item, 2.8) or not self.aim(item["position"]):
+            snap1 = {r["entity"]: r for r in self.nearby()
+                     if r["entity"] not in old and r["resource"] not in excluded_res}
+            time.sleep(.4)
+            st = self.view()
+            nearby2 = self.nearby()
+            enemy_ids = {t["entity"] for t in identified_targets(live_targets(st), lambda: nearby2)} if st else set()
+            stationary = []
+            for r in nearby2:
+                eid = r["entity"]
+                if eid in old or eid in enemy_ids or r["resource"] in excluded_res or r["distance"] >= 32:
                     continue
-                if re.search(BEAM[self.mode], words(self.text(self.capture("pickup")))):
-                    self.key("E", .8)
-                    self.key("3", .8)
-                    self.capture("laser_equipped")
-                    return
+                if origin and math.dist(r["position"][:2], origin) > 25:
+                    continue
+                prev = snap1.get(eid)
+                if prev and math.dist(r["position"][:2], prev["position"][:2]) > 0.45:
+                    continue
+                stationary.append(r)
+            for item in sorted(stationary, key=lambda x: x["distance"])[:4]:
+                st_cur = self.view()
+                if st_cur:
+                    for foe in [t for t in live_targets(st_cur) if t["distance"] < 6.0][:1]:
+                        if self.aim([foe["position"][0], foe["position"][1], foe["position"][2] + .8]):
+                            self.act(mouse="left", seconds=.65)
+                if not self.approach(item, 1.85):
+                    continue
+                st_ang = self.view()
+                p_xy = st_ang["position"][:2] if st_ang else (item["position"][0] - 1.4, item["position"][1])
+                ang0 = math.atan2(p_xy[1] - item["position"][1], p_xy[0] - item["position"][0])
+                for rot in (0.0, math.pi, math.pi / 2.0, -math.pi / 2.0):
+                    cur_item = next((r for r in self.nearby() if r["entity"] == item["entity"]), None)
+                    if not cur_item:
+                        break
+                    if rot != 0.0:
+                        wx = cur_item["position"][0] + 1.45 * math.cos(ang0 + rot)
+                        wy = cur_item["position"][1] + 1.45 * math.sin(ang0 + rot)
+                        for _ in range(4):
+                            cs = self.view()
+                            if not cs or math.hypot(cs["position"][0] - wx, cs["position"][1] - wy) < 0.65:
+                                break
+                            if face_waypoint(self.ctrl, self.input, wx, wy):
+                                self.act(keys=("W",), seconds=.3)
+                    cur_item = next((r for r in self.nearby() if r["entity"] == item["entity"]), cur_item)
+                    ix, iy, iz = cur_item["position"]
+                    if not self.aim([ix, iy, iz + .95]):
+                        continue
+                    self.act(keys=("W",), seconds=.24)
+                    self.aim([ix, iy, iz + .95])
+                    shot = self.capture("pickup")
+                    ocr_txt = (self.text(shot) + " " + self.white_hud_text(shot)) if shot else ""
+                    ocr_hit = bool(re.search(BEAM[self.mode], words(ocr_txt)))
+                    before_ids = {r["entity"] for r in self.nearby() if r["entity"] not in old}
+                    self.key("E", .75)
+                    self.key("3", .75)
+                    eq = self.capture("laser_equipped")
+                    after_ids = {r["entity"] for r in self.nearby() if r["entity"] not in old}
+                    hud_changed = False
+                    if hud_before is not None and eq is not None and isinstance(eq, Path) and eq.is_file():
+                        with Image.open(eq) as im1:
+                            hud_after = np.asarray(im1.crop(hud_box).convert("L"), dtype=np.float32)
+                        hud_changed = float((np.abs(hud_after - hud_before) > 32).mean()) > 0.12
+                    if ocr_hit or (item["entity"] in before_ids and item["entity"] not in after_ids) or hud_changed:
+                        return
             time.sleep(.25)
         raise Blocked("Sustained Beam Cannon pickup never confirmed")
 
@@ -3751,7 +3826,8 @@ class Game:
         self.fire_walker(scout)
         self.get_laser()
         wait_for(self.check, self.target, 40, "Sustained Beam Cannon target")
-        time.sleep(1.1)
+        self.key("3", .35)
+        time.sleep(1.15)
         self.trigger("las98", "left", 3.2)
         for _ in range(4):
             self.act(keys=("S", "SHIFT"), seconds=1.6)
@@ -3761,8 +3837,8 @@ class Game:
             return True
         if time.monotonic() - getattr(self, "empire_first_scout_t", 0.0) < 508.0:
             return False
-        for _ in range(2):
-            if self.approach(self.empire_first_scout, 26.0):
+        for _ in range(6):
+            if self.approach(self.empire_first_scout, 24.0):
                 break
         first_alive = next((r for r in self.nearby() if r["entity"] == self.empire_first_scout["entity"]
                             and r["resource"] in EXOS), None)
@@ -3836,7 +3912,7 @@ class Game:
             if events and self.report["frames"].get(labels[0]):
                 self.report["shuttle"] = events[-1]
                 self.act(dy=280)
-                self.burst(2., *labels)
+                self.burst(4.2 if self.mode == "empire" else 2.0, *labels, period=.18)
                 return
             time.sleep(.14)
         raise Blocked("no matching airborne CAS / shootdown receipt")
@@ -3983,7 +4059,7 @@ class Game:
                     self.act(dy=1350, seconds=.25)
                 self.event("combat", active=seconds, targets=len(state.get("targets") or []))
                 last_sample = time.monotonic()
-            if state["health"]["current"] < .65*state["health"]["maximum"] and time.monotonic()-stim > 7:
+            if state["health"]["current"] < .78*state["health"]["maximum"] and time.monotonic()-stim > 4.5:
                 self.key("V")
                 stim = time.monotonic()
             if getattr(self, "empire_dual_pending", False) and (
