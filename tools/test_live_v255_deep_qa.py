@@ -2128,6 +2128,8 @@ class SessionSafety(unittest.TestCase):
             game.nearby()
         game.ui = Mock()
         self.assertEqual(game.nearby(), [])
+        game.ctrl.call.side_effect = RuntimeError("run error: avatar is still spawning")
+        self.assertEqual(game.nearby(), [])
         game.ctrl.call.side_effect = RuntimeError("unrelated mailbox breakdown")
         with self.assertRaises(RuntimeError):
             game.nearby()

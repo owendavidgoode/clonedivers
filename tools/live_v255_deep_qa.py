@@ -3556,7 +3556,18 @@ class Game:
             data = self.ctrl.call("nearby")
         except Exception as exc:
             if getattr(self, "ui", None) and any(
-                msg in str(exc).lower() for msg in ("not alive", "not in control", "no local player")
+                msg in str(exc).lower()
+                for msg in (
+                    "not alive",
+                    "not in control",
+                    "no local player",
+                    "avatar is still spawning",
+                    "local avatar is absent",
+                    "avatar is not registered",
+                    "avatar controller is absent",
+                    "cutscene is active",
+                    "unit is absent",
+                )
             ):
                 return []
             raise
