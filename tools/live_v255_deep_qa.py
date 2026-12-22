@@ -4008,8 +4008,32 @@ class Game:
                     if self.aim([foe["position"][0], foe["position"][1], foe["position"][2] + .85]):
                         self.act(mouse="left", seconds=.95, keys=("S",))
                 st_del = self.wait_alive()
+        pitched_flat = False
+        if isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict) and st_del and world_position(st_del.get("position")):
+            # Prove flat, walkable drop ground by physically traversing ~5m across it, then turn 180 deg and
+            # drop the walker beacon onto the exact flat spot our avatar just stood on (never onto an unseen boulder).
+            from mission_driver import face_waypoint
+            for probe_i in range(4):
+                p_a = self.view()
+                if not p_a or not world_position(p_a.get("position")):
+                    break
+                ax, ay, az = p_a["position"]
+                if probe_i > 0:
+                    ang_p = probe_i * (math.pi / 2.0)
+                    face_waypoint(self.ctrl, self.input, ax + 12.0 * math.cos(ang_p), ay + 12.0 * math.sin(ang_p))
+                self.act(keys=("W", "SHIFT"), seconds=.9)
+                p_b = self.view()
+                if p_b and world_position(p_b.get("position")):
+                    bx, by, bz = p_b["position"]
+                    if math.hypot(bx - ax, by - ay) >= 2.7 and abs(bz - az) <= 0.55:
+                        if face_waypoint(self.ctrl, self.input, ax, ay):
+                            self.act(dy=390, seconds=.14)
+                            pitched_flat = True
+                            st_del = p_b
+                            break
         origin_xy = list(st_del["position"][:2]) if (st_del and world_position(st_del.get("position"))) else None
-        self.act(dy=290 if getattr(self, "ui", None) else 110)
+        if not pitched_flat:
+            self.act(dy=290 if getattr(self, "ui", None) else 110)
         prior = self.throw(kind)
         thrown_at = time.monotonic()
         retried_throw = False
@@ -4694,7 +4718,15 @@ class Game:
         self.empire_first_scout = scout
         self.empire_first_scout_t = time.monotonic()
         self.empire_dual_pending = True
-        self.fire_walker(scout)
+        self.empire_fire_on_second = False
+        try:
+            self.fire_walker(scout)
+        except Blocked as exc:
+            if "mounted camera profile" in str(exc) or "cannot reach walker" in str(exc):
+                # Keep the cliff-perched first walker alive for dual and complete mounted chin/missile proof on walker #2.
+                self.empire_fire_on_second = True
+            else:
+                raise
         if getattr(self, "ui", None) and getattr(self, "_drop_pos", None):
             st_dm = self.wait_alive()
             if st_dm and math.dist(st_dm["position"][:2], self._drop_pos[:2]) > 34.0:
@@ -4731,6 +4763,9 @@ class Game:
         if not first_alive:
             # First parked walker was destroyed during early combat; deploy use #2 now and wait for use #3.
             replacement = self.deliver("scout", capture_lambda=False)
+            if getattr(self, "empire_fire_on_second", False):
+                self.fire_walker(replacement)
+                self.empire_fire_on_second = False
             self.empire_first_scout = replacement
             self.empire_first_scout_t = time.monotonic()
             self.act(dx=1800, seconds=.2)
@@ -4740,6 +4775,10 @@ class Game:
         first_pos = list(first_alive["position"])
         second = self.deliver("scout", capture_lambda=False)
         self.wait_alive()
+        if getattr(self, "empire_fire_on_second", False):
+            self.fire_walker(second)
+            self.empire_fire_on_second = False
+            self.wait_alive()
         both = {first_alive["entity"], second["entity"]}
         require(len(both) == 2, "second call reused the first walker")
         mid0 = [(a + b) / 2.0 for a, b in zip(first_pos, second["position"])]
