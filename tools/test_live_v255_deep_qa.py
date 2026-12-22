@@ -2247,6 +2247,18 @@ class SessionSafety(unittest.TestCase):
             game5.recover_dropped_beam()
         self.assertEqual(game5._las98_avatar, 11)
 
+        dispatch_log = (
+            "01:59:24.835 CHAOS_WAVE_DISPATCH: event=squid_ships mode=transport ship=74e2285c01da4f71 "
+            "ships=1 q=0 count=6 queued=0 cargo_patched=1 anchor=(31.4,94.3,10.8)\n"
+            "01:59:40.000 CHAOS_WAVE_DISPATCH: event=bug_breach mode=breach anchor=(1.0,2.0,3.0)\n"
+            "01:59:55.078 CHAOS_WAVE_DISPATCH: event=squid_ships mode=transport ship=74e2285c01da4f71 "
+            "ships=1 q=0 count=6 queued=0 cargo_patched=1 anchor=(-71.0,-3.8,13.1)\n"
+        )
+        self.assertEqual(
+            qa.transport_dispatch_anchors(dispatch_log),
+            [(1, [31.4, 94.3, 10.8]), (2, [-71.0, -3.8, 13.1])],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
