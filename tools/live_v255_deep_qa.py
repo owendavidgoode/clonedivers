@@ -5294,42 +5294,45 @@ class Game:
         try:
             self.event("aat_target", **self.tracking, resource=target.get("resource"))
             self.capture("aat_live")
+            tank_pos = list(target["position"])
             if has_live_ctrl:
-                # Close to 11.5m and pitch down so Precision Strike + Airstrike land directly under the AAT hull
-                # instead of lofting 12m past it.
-                self.approach(target, 11.5, steps=12)
+                # Throw from ~18.5m with a moderate downward pitch so Precision Strike + Airstrike hit the 12m AAT hull
+                # without walking into point-blank 11m cannon/fortress range.
+                if target.get("distance", 22.0) > 20.5:
+                    self.approach(target, 18.5, steps=8)
                 cur1 = self.view()
                 if cur1:
                     ref1 = next((t for t in identified_targets(live_targets(cur1), self.nearby)
                                  if t["entity"] == identity), None)
                     if ref1:
                         target = ref1
+                        tank_pos = list(ref1["position"])
                 from mission_driver import face_waypoint
-                face_waypoint(self.ctrl, self.input, target["position"][0], target["position"][1])
-                self.act(dy=320, seconds=.12)
+                face_waypoint(self.ctrl, self.input, tank_pos[0], tank_pos[1])
+                self.act(dy=240, seconds=.12)
                 self.throw("orbital")
                 if "air" in DIALS:
                     time.sleep(.38)
-                    face_waypoint(self.ctrl, self.input, target["position"][0], target["position"][1])
-                    self.act(dy=320, seconds=.12)
+                    face_waypoint(self.ctrl, self.input, tank_pos[0], tank_pos[1])
+                    self.act(dy=240, seconds=.12)
                     self.throw("air")
                 retreated_t = False
                 try:
                     st_rt = self.view()
                     if st_rt and world_position(st_rt.get("position")):
                         px, py = st_rt["position"][:2]
-                        tx, ty = target["position"][:2]
+                        tx, ty = tank_pos[:2]
                         dx_t, dy_t = (px - tx, py - ty) if math.hypot(px - tx, py - ty) > 0.4 else (1.0, 0.0)
                         if face_waypoint(self.ctrl, self.input, px + dx_t * 4.0, py + dy_t * 4.0):
-                            self.act(keys=("W", "SHIFT"), seconds=1.45)
-                            self.act(keys=("W", "SHIFT"), seconds=1.35)
+                            self.act(keys=("W", "SHIFT"), seconds=1.4)
+                            self.act(keys=("W", "SHIFT"), seconds=1.3)
                             retreated_t = True
                 except Exception:
                     retreated_t = False
                 if not retreated_t:
                     self.act(keys=("S", "SHIFT"), seconds=1.6)
                 self.key("1", .18)
-                self.aim([target["position"][0], target["position"][1], target["position"][2] + .9])
+                self.aim([tank_pos[0], tank_pos[1], tank_pos[2] + .9])
             else:
                 self.throw("orbital")
                 if getattr(self, "ui", None) and "air" in DIALS:
@@ -5350,41 +5353,57 @@ class Game:
                             return False
                     if getattr(self, "ui", None):
                         self.auto_stim(current)
-                        melee_t = [t for t in live_targets(current) if t["distance"] < 8.5 and t.get("entity") != identity]
+                        melee_t = [t for t in live_targets(current) if t["distance"] < 9.0 and t.get("entity") != identity]
                         if melee_t:
                             mx, my, mz = melee_t[0]["position"]
                             if self.aim([mx, my, mz + .85]):
                                 self.act(mouse="left", seconds=.85, keys=("S",))
+                    if has_live_ctrl and math.dist(current["position"][:2], tank_pos[:2]) > 38.0:
+                        # A respawn outside tactical()'s 60m sphere hides live targets; return within 24m before judging death.
+                        self.approach({"position": tank_pos}, 24.0, steps=18)
+                        current = self.view()
+                        if not current:
+                            continue
                     targets = list(identified_targets(live_targets(current), self.nearby))
                     found = next((t for t in targets if t["entity"] == identity), None)
+                    if not found and has_live_ctrl and target.get("resource"):
+                        still_live = [r for r in self._locate_entity_resources(
+                            {target["resource"]}, max_distance=90.0, require_living_health=True
+                        ) if r["entity"] == identity]
+                        if still_live:
+                            found = still_live[0]
                     if not found:
                         # Loss of tracking only nominates candidates. A paired
                         # visual review must show the same wreck and turret.
-                        wreck_pt = [target["position"][0], target["position"][1], target["position"][2] + (0.45 if getattr(self, "ui", None) else 0.0)]
+                        if has_live_ctrl and math.dist(current["position"][:2], tank_pos[:2]) > 26.0:
+                            self.approach({"position": tank_pos}, 22.0, steps=10)
+                        wreck_pt = [tank_pos[0], tank_pos[1], tank_pos[2] + (0.5 if getattr(self, "ui", None) else 0.0)]
                         self.aim(wreck_pt)
                         time.sleep(3.6 if getattr(self, "ui", None) else 3)
                         if getattr(self, "ui", None):
                             self.aim(wreck_pt)
-                            self.burst(1.4, "aat", period=.28)
+                            self.burst(1.5, "aat", period=.28)
                         return True
                     target = found
+                    tank_pos = list(found["position"])
                     if has_live_ctrl and loop_i == 13 and not retried_air_aat and "air" in DIALS:
                         retried_air_aat = True
                         from mission_driver import face_waypoint
-                        self.approach(found, 11.5, steps=12)
-                        face_waypoint(self.ctrl, self.input, found["position"][0], found["position"][1])
-                        self.act(dy=320, seconds=.12)
+                        if found.get("distance", 22.0) > 20.5:
+                            self.approach(found, 18.5, steps=8)
+                        face_waypoint(self.ctrl, self.input, tank_pos[0], tank_pos[1])
+                        self.act(dy=240, seconds=.12)
                         self.throw("air")
                         st_r2 = self.view()
                         if st_r2 and world_position(st_r2.get("position")):
                             px2, py2 = st_r2["position"][:2]
-                            tx2, ty2 = found["position"][:2]
+                            tx2, ty2 = tank_pos[:2]
                             dx2, dy2 = (px2 - tx2, py2 - ty2) if math.hypot(px2 - tx2, py2 - ty2) > 0.4 else (1.0, 0.0)
                             if face_waypoint(self.ctrl, self.input, px2 + dx2 * 4.0, py2 + dy2 * 4.0):
-                                self.act(keys=("W", "SHIFT"), seconds=1.45)
-                                self.act(keys=("W", "SHIFT"), seconds=1.35)
+                                self.act(keys=("W", "SHIFT"), seconds=1.4)
+                                self.act(keys=("W", "SHIFT"), seconds=1.3)
                         self.key("1", .18)
-                    if self.aim([found["position"][0], found["position"][1], found["position"][2] + .9]):
+                    if self.aim([tank_pos[0], tank_pos[1], tank_pos[2] + .9]):
                         self.act(mouse="left", seconds=.8)
                     time.sleep(.4)
             return False
@@ -5431,6 +5450,7 @@ class Game:
         weapon_slot = 1
         last_patrol_t = time.monotonic()
         last_seaf_t = time.monotonic() - 95.0
+        last_seek_counter = 0
         patrol_idx = 0
         patrol_pts: list[tuple[float, float]] = []
         last_chased_dispatch = 0
@@ -5489,6 +5509,8 @@ class Game:
             if is_live:
                 nb_now = getattr(self, "_last_nearby", None) or self.nearby()
                 moved_for_scene = False
+                close_threat_cnt = sum(1 for t in live_targets(state) if t["distance"] < 13.5)
+                can_advance = counter >= 3 and (counter - last_seek_counter >= 4) and close_threat_cnt < 2
                 wave_stamps = tracked["wave_stamps"]
                 need_wave = (
                     len(wave_stamps) == 0
@@ -5497,6 +5519,7 @@ class Game:
                         and max(wave_stamps.values()) - min(wave_stamps.values()) < 30.5
                         and time.monotonic() - min(wave_stamps.values()) >= 31.0)
                 )
+                # 1. Immediate local opportunities already inside <80m nearby() (fast, no long march):
                 if need_wave:
                     air_carriers = [
                         r for r in nb_now
@@ -5508,27 +5531,41 @@ class Game:
                         c0 = min(air_carriers, key=lambda r: r["distance"])
                         self._sample_carrier_unload(c0, tracked)
                         moved_for_scene = True
-                    else:
-                        anchors = transport_dispatch_anchors(tracked.get("chaos_txt", ""))
+                if not moved_for_scene and tracked["counts"]["berserker"] == 0 and close_threat_cnt < 3:
+                    bz_local = next((r for r in nb_now if r["resource"] in tracked["copies"]), None)
+                    if bz_local:
+                        if bz_local["distance"] > 24.0:
+                            self.approach(bz_local, 21.0, steps=6)
+                        st_bz = self.view()
+                        if st_bz:
+                            self.waves(st_bz, tracked)
+                            moved_for_scene = True
+                # 2. At most ONE bounded 6-step (~18m) battlefield advance every 4 combat ticks so we never
+                #    sprint blindly into fortresses without clearing attackers and banking active combat time.
+                if not moved_for_scene and can_advance:
+                    if need_wave:
                         far_carriers = [
                             c for c in self._locate_entity_resources(
-                                CARRIER_SHIPS, max_distance=220.0, require_living_health=False
+                                CARRIER_SHIPS, max_distance=185.0, require_living_health=False
                             )
                             if airborne(c.get("position"), state["position"]) and c["entity"] not in tracked["seen"]
                         ]
                         chase_pt = None
                         if far_carriers:
                             chase_pt = min(far_carriers, key=lambda r: r["distance"])["position"]
-                        elif anchors and anchors[-1][0] > last_chased_dispatch:
-                            last_chased_dispatch, anc = anchors[-1]
-                            if math.dist(anc[:2], state["position"][:2]) <= 215.0:
-                                chase_pt = anc
+                        else:
+                            anchors = transport_dispatch_anchors(tracked.get("chaos_txt", ""))
+                            if anchors and anchors[-1][0] > last_chased_dispatch:
+                                last_chased_dispatch, anc = anchors[-1]
+                                if math.dist(anc[:2], state["position"][:2]) <= 165.0:
+                                    chase_pt = anc
                         if chase_pt is not None:
+                            last_seek_counter = counter
                             moved_for_scene = True
-                            for _ in range(6):
+                            for _ in range(3):
                                 self.approach({"position": chase_pt}, 42.0, steps=3)
                                 st_a = self.view()
-                                if not st_a:
+                                if not st_a or sum(1 for t in live_targets(st_a) if t["distance"] < 10.0) >= 2:
                                     break
                                 self.waves(st_a, tracked)
                                 nb_a = getattr(self, "_last_nearby", None) or []
@@ -5541,63 +5578,41 @@ class Game:
                                 if found_c:
                                     self._sample_carrier_unload(found_c, tracked)
                                     break
-                                if math.dist(chase_pt[:2], st_a["position"][:2]) <= 45.0:
-                                    for _ in range(4):
-                                        time.sleep(.45)
-                                        st_w2 = self.view()
-                                        if st_w2:
-                                            self.waves(st_w2, tracked)
-                                    break
-                    if moved_for_scene:
-                        state = self.view()
-                        if not state:
-                            continue
-                        nb_now = self.nearby()
-                        self._last_nearby = nb_now
-                # Close on a sighted or EntityManager-located living Berserker or CIS AAT if not yet filmed.
-                if tracked["counts"]["berserker"] == 0:
-                    bz = next((r for r in nb_now if r["resource"] in tracked["copies"]), None)
-                    if not bz and time.monotonic() - tracked.get("last_bz_seek_t", 0.0) >= 12.0:
-                        tracked["last_bz_seek_t"] = time.monotonic()
+                    if not moved_for_scene and tracked["counts"]["berserker"] == 0:
                         far_bz = self._locate_entity_resources(
-                            set(tracked["copies"]), max_distance=320.0, require_living_health=True
+                            set(tracked["copies"]), max_distance=280.0, require_living_health=True
                         )
                         if far_bz:
-                            bz = far_bz[0]
-                    if bz:
-                        if bz["distance"] > 22.0:
-                            self.approach(bz, 20.0, steps=28)
-                        st_bz = self.view()
-                        if st_bz:
-                            self.waves(st_bz, tracked)
-                            state = self.view() or st_bz
-                            nb_now = getattr(self, "_last_nearby", None) or nb_now
-                if not tank_seen and time.monotonic() - last_tank > 25.0:
-                    aat_nb = next((r for r in nb_now if str(r.get("resource", "")).lower() in tracked["aat_copies"]), None)
-                    if not aat_nb and time.monotonic() - tracked.get("last_aat_seek_t", 0.0) >= 14.0:
-                        tracked["last_aat_seek_t"] = time.monotonic()
-                        far_aat = self._locate_entity_resources(
-                            tracked["aat_copies"], max_distance=340.0, require_living_health=True
-                        )
-                        if far_aat:
-                            aat_nb = far_aat[0]
-                    if aat_nb and aat_nb["distance"] > 24.0:
-                        self.approach(aat_nb, 22.0, steps=32)
-                        state = self.view()
-                        if not state:
-                            continue
-                        nb_now = self.nearby()
-                        self._last_nearby = nb_now
-                # Periodic battlefield sweep so live AAT tanks & Berserkers outside the initial 80m pocket are reached.
-                if (not tank_seen or tracked["counts"]["berserker"] == 0) and patrol_pts and (
-                        time.monotonic() - last_patrol_t >= 22.0):
-                    last_patrol_t = time.monotonic()
-                    wx, wy = patrol_pts[patrol_idx % len(patrol_pts)]
-                    if math.dist([wx, wy], state["position"][:2]) < 24.0:
-                        patrol_idx += 1
+                            last_seek_counter = counter
+                            moved_for_scene = True
+                            self.approach(far_bz[0], 22.0, steps=6)
+                            st_bz2 = self.view()
+                            if st_bz2:
+                                self.waves(st_bz2, tracked)
+                    if not moved_for_scene and not tank_seen and seconds >= 20.0 and time.monotonic() - last_tank > 25.0:
+                        aat_cand = next((r for r in nb_now if str(r.get("resource", "")).lower() in tracked["aat_copies"]), None)
+                        if not aat_cand:
+                            far_aat = self._locate_entity_resources(
+                                tracked["aat_copies"], max_distance=300.0, require_living_health=True
+                            )
+                            if far_aat:
+                                aat_cand = far_aat[0]
+                        if aat_cand and aat_cand["distance"] > 24.0:
+                            last_seek_counter = counter
+                            moved_for_scene = True
+                            self.approach(aat_cand, 22.0, steps=6)
+                    if not moved_for_scene and (not tank_seen or tracked["counts"]["berserker"] == 0) and patrol_pts and (
+                            time.monotonic() - last_patrol_t >= 26.0):
+                        last_patrol_t = time.monotonic()
+                        last_seek_counter = counter
+                        moved_for_scene = True
                         wx, wy = patrol_pts[patrol_idx % len(patrol_pts)]
-                    self.approach({"position": [wx, wy, state["position"][2]]}, 20.0, steps=4)
-                    patrol_idx += 1
+                        if math.dist([wx, wy], state["position"][:2]) < 24.0:
+                            patrol_idx += 1
+                            wx, wy = patrol_pts[patrol_idx % len(patrol_pts)]
+                        self.approach({"position": [wx, wy, state["position"][2]]}, 20.0, steps=4)
+                        patrol_idx += 1
+                if moved_for_scene:
                     state = self.view()
                     if not state:
                         continue
