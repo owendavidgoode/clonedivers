@@ -4259,18 +4259,23 @@ class Game:
                             self.act(dx=1400, seconds=.14)
                             self.act(keys=("W",), seconds=.25)
                     self.key("E", .55)
-                    if self.verify_beam_equipped():
-                        st_now = self.view()
-                        if st_now:
-                            self._las98_avatar = st_now["avatar"]
-                            if world_position(st_now.get("position")):
-                                self._las98_pos = list(st_now["position"])
-                        return
+                    if not has_real_cfg or step_i in (0, 3, 6, 9):
+                        if self.verify_beam_equipped():
+                            st_now = self.view()
+                            if st_now:
+                                self._las98_avatar = st_now["avatar"]
+                                if world_position(st_now.get("position")):
+                                    self._las98_pos = list(st_now["position"])
+                            return
                     if not has_real_cfg and step_i >= 5:
                         break
             finally:
                 self.act(dy=-360, seconds=.14)
         self.select_support_weapon()
+        if isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict):
+            # Ensure Slot-1 Service Rifle starts with a fresh 45-round magazine after any verify_beam_equipped() probe fire.
+            self.key("R", .2)
+            time.sleep(2.1)
 
     def get_laser(self):
         from mission_driver import face_waypoint
@@ -4963,6 +4968,17 @@ class Game:
             )
         return False
 
+    def nearby_shuttles(self, max_distance=185.0):
+        rows_sh = [r for r in self.nearby() if r["resource"] in SHUTTLES and r["distance"] <= max_distance]
+        far_sh = self._locate_entity_resources(SHUTTLES, max_distance=max_distance, require_living_health=False)
+        if far_sh:
+            seen_ids = {r["entity"] for r in rows_sh}
+            for item in far_sh:
+                if item["entity"] not in seen_ids:
+                    rows_sh.append(item)
+            rows_sh.sort(key=lambda r: r.get("distance", 0.0))
+        return rows_sh
+
     def beam_shuttle(self, eid, seaf_before, cam_before, motion, landed_z=None):
         """Hold shoulder-aim (RMB) + continuous LAS-98 beam (LMB) while smoothly tracking an airborne shuttle."""
         from hd2h.player_input import Input, Mouse, Payload
@@ -5026,9 +5042,13 @@ class Game:
                     using_rifle = True
                 if using_rifle and reloading_until > 0.0 and time.monotonic() >= reloading_until and not lmb_sent:
                     reloading_until = 0.0
+                    if not rmb_sent:
+                        self.input._send(rmb_down)
+                        rmb_sent = True
+                        time.sleep(.12)
                     self.input._send(lmb_down)
                     lmb_sent = True
-                cur_craft = next((r for r in self.nearby() if r["entity"] == eid and r["resource"] in SHUTTLES), None)
+                cur_craft = next((r for r in self.nearby_shuttles(195.0) if r["entity"] == eid and r["resource"] in SHUTTLES), None)
                 if cur_craft is not None:
                     lost_since = None
                     last_vel, cur_spd = update_vel(cur_craft)
@@ -5063,12 +5083,15 @@ class Game:
                     self.input._send(Input(0, Payload(mouse=Mouse(dx, dy, 0, 1, 0, 0))))
                 tick += 1
                 if using_rifle and tick == 38 and lmb_sent:
-                    # 45-round AP2 Service Rifle magazine empties in ~4s; release LMB and reload mid-track
+                    # 45-round AP2 Service Rifle magazine empties in ~4s; release LMB+RMB and reload mid-track
                     # so magazine #2 continues damaging the 1800-HP Armor-2 Lambda shuttle.
                     self.input._send(lmb_up)
                     lmb_sent = False
-                    self.key("R", .15)
-                    reloading_until = time.monotonic() + 1.85
+                    if rmb_sent:
+                        self.input._send(rmb_up)
+                        rmb_sent = False
+                    self.key("R", .18)
+                    reloading_until = time.monotonic() + 2.05
                 if tick % 3 == 0:
                     self.capture("dive", "impact")
                 time.sleep(.10)
@@ -5160,19 +5183,22 @@ class Game:
                         self.recover_dropped_beam()
                     except Exception:
                         pass
-                # Defend against close melee attackers instantly with Slot-1 Rifle, then re-shoulder Slot-3 LAS-98.
-                close_sh = [t for t in live_targets(view) if t["distance"] < 9.5] if view else []
+                # Defend against close melee/spewer attackers (<14.5m) with Slot-1 Rifle, then re-shoulder Slot-3 LAS-98.
+                close_sh = [t for t in live_targets(view) if t["distance"] < 14.5] if view else []
                 if close_sh:
                     self.key("1", .16)
                     for foe in close_sh[:2]:
                         if self.aim([foe["position"][0], foe["position"][1], foe["position"][2] + .85]):
                             self.act(mouse="left", seconds=.95, keys=("S",))
+                    if view["avatar"] != getattr(self, "_las98_avatar", None):
+                        self.key("R", .18)
+                        time.sleep(1.9)
                     self.select_support_weapon()
                     view = self.wait_alive()
                     if not view:
                         continue
             now_t = time.monotonic()
-            nb_sh = [r for r in self.nearby() if r["resource"] in SHUTTLES and r["distance"] <= 220]
+            nb_sh = self.nearby_shuttles(195.0)
             airborne_sh = []
             for r in nb_sh:
                 eid = r["entity"]
@@ -5229,7 +5255,7 @@ class Game:
                         dive_end = time.monotonic() + 6.5
                         last_pos = list(craft["position"])
                         while time.monotonic() < dive_end:
-                            cur_c = next((r for r in self.nearby() if r["entity"] == eid), None)
+                            cur_c = next((r for r in self.nearby_shuttles(210.0) if r["entity"] == eid), None)
                             if cur_c:
                                 last_pos = list(cur_c["position"])
                                 self.aim_aerial(last_pos, tolerance=11.0, steps=1)
@@ -5243,7 +5269,7 @@ class Game:
                 else:
                     with self.during(*labels, period=.08):
                         for _ in range(5):
-                            cur_c = next((r for r in self.nearby() if r["entity"] == eid), None)
+                            cur_c = next((r for r in self.nearby_shuttles(210.0) if r["entity"] == eid), None)
                             if cur_c:
                                 self.aim_aerial(cur_c["position"], tolerance=9.5, steps=1)
                             time.sleep(.16)
