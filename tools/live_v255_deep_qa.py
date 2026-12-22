@@ -3978,14 +3978,15 @@ class Game:
             if not st and getattr(self, "ui", None):
                 st = self.wait_alive()
             if st:
-                close_foes = [t for t in live_targets(st) if t["distance"] < 7.5]
+                self.auto_stim(st)
+                close_foes = [t for t in live_targets(st) if t["distance"] < (18.0 if getattr(self, "ui", None) else 7.5)]
                 if close_foes:
                     fx, fy, fz = close_foes[0]["position"]
-                    if self.aim([fx, fy, fz + .8]):
-                        self.act(mouse="left", seconds=.65)
+                    if self.aim([fx, fy, fz + .85]):
+                        self.act(mouse="left", seconds=.85)
                         continue
             time.sleep(.35)
-        end = time.monotonic() + 75
+        end = time.monotonic() + 95
         thrown_at = time.monotonic()
         retried_throw = False
         excluded_res = set(EXOS) | CARRIER_SHIPS | SHUTTLES
@@ -4362,6 +4363,10 @@ class Game:
             changes = rows(text, "ECP_CAMERA profile_change")
             require(changes and changes[-1]["to"] == "walker_atst_scaled" and "ECP_WATCHDOG" not in text,
                     "lost mounted AT-ST before shot")
+            if getattr(self, "ui", None):
+                # Step the armored walker back out of direct outpost crossfire before dismounting on foot.
+                for _ in range(3):
+                    self.act(keys=("S",), seconds=1.5)
         end = self.log(CAMERA)
         self.key("E", 1)
         wait_for(self.check, lambda: re.search(r"profile_change from=walker(?:_atst_scaled)? to=(?!walker)",
