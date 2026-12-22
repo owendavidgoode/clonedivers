@@ -3999,18 +3999,38 @@ class Game:
                 if face_waypoint(self.ctrl, self.input, px + 30.0 * math.cos(ang), py + 30.0 * math.sin(ang)):
                     for _ in range(3):
                         self.act(keys=("W", "SHIFT"), seconds=1.6)
-                self.wait_alive()
+                st_del = self.wait_alive()
+        if getattr(self, "ui", None) and st_del and st_del.get("targets"):
+            close_del = [t for t in live_targets(st_del) if t["distance"] < 14.5]
+            if close_del:
+                self.key("1", .16)
+                for foe in close_del[:2]:
+                    if self.aim([foe["position"][0], foe["position"][1], foe["position"][2] + .85]):
+                        self.act(mouse="left", seconds=.95, keys=("S",))
+                st_del = self.wait_alive()
+        origin_xy = list(st_del["position"][:2]) if (st_del and world_position(st_del.get("position"))) else None
         self.act(dy=290 if getattr(self, "ui", None) else 110)
         prior = self.throw(kind)
+        thrown_at = time.monotonic()
+        retried_throw = False
+        exo_resources = {res for res, ex in EXOS.items() if ex == expected}
         if getattr(self, "ui", None):
             self.act(keys=("S",), seconds=1.6)
             self.act(dy=-710)
         else:
             self.act(dy=-500)
-        end = time.monotonic()+55
+        end = time.monotonic() + (85 if getattr(self, "ui", None) else 55)
         while time.monotonic() < end:
-            if getattr(self, "ui", None) and not self.view():
-                self.wait_alive()
+            if getattr(self, "ui", None):
+                st_cur = self.view()
+                if not st_cur:
+                    st_cur = self.wait_alive()
+                self.auto_stim(st_cur)
+                if st_cur and origin_xy and math.dist(st_cur["position"][:2], origin_xy) > 52.0:
+                    far_exo = [r for r in self._locate_entity_resources(exo_resources, max_distance=200.0)
+                               if r["entity"] not in prior]
+                    back_pt = far_exo[0]["position"] if far_exo else [origin_xy[0], origin_xy[1], st_cur["position"][2]]
+                    self.approach({"position": back_pt}, 28.0, steps=18)
             if self.mode == "empire" and kind == "scout" and capture_lambda:
                 self.capture("lambda_cruise", "lambda_landing")
             else:
@@ -4018,6 +4038,33 @@ class Game:
             candidates = [r for r in self.nearby() if r["entity"] not in prior
                           and EXOS.get(r["resource"]) == expected and 0 < r["distance"] <= 95]
             require(len(candidates) <= 1, f"ambiguous {expected} delivery")
+            if (getattr(self, "ui", None) and not candidates and not retried_throw
+                    and time.monotonic() - thrown_at > 22.0):
+                far_check = [r for r in self._locate_entity_resources(exo_resources, max_distance=200.0)
+                             if r["entity"] not in prior]
+                if far_check:
+                    self.approach(far_check[0], 30.0, steps=20)
+                    continue
+                # A hit-flinch mid-dial can corrupt ASDWASS/ASDWASW into a shorter prefix (e.g. Smoke Strike)
+                # without spending the walker cooldown; clear close threats and re-dial once.
+                retried_throw = True
+                st_re = self.wait_alive()
+                if st_re and st_re.get("targets"):
+                    close_re = [t for t in live_targets(st_re) if t["distance"] < 15.0]
+                    if close_re:
+                        self.key("1", .16)
+                        for foe in close_re[:2]:
+                            if self.aim([foe["position"][0], foe["position"][1], foe["position"][2] + .85]):
+                                self.act(mouse="left", seconds=.95, keys=("S",))
+                        st_re = self.wait_alive()
+                if st_re and world_position(st_re.get("position")):
+                    origin_xy = list(st_re["position"][:2])
+                self.act(dy=290, seconds=.14)
+                self.throw(kind)
+                thrown_at = time.monotonic()
+                self.act(keys=("S",), seconds=1.4)
+                self.act(dy=-710, seconds=.18)
+                continue
             if candidates:
                 chassis = candidates[0]
                 if getattr(self, "ui", None):
