@@ -4109,11 +4109,49 @@ class Game:
             return
         st = self.wait_alive()
         if not st or st["avatar"] == getattr(self, "_las98_avatar", st["avatar"]):
+            if st and world_position(st.get("position")):
+                self._las98_pos = list(st["position"])
             self.select_support_weapon()
             return
+        if (time.monotonic() - getattr(self, "_las98_called_t", time.monotonic()) >= 482.0
+                and isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)):
+            self.get_laser()
+            return
+        tries = getattr(self, "_las98_recover_tries", None)
+        if tries is None:
+            tries = Counter()
+            self._las98_recover_tries = tries
+        if tries[st["avatar"]] >= 2:
+            self.select_support_weapon()
+            return
+        tries[st["avatar"]] += 1
         drop_pos = getattr(self, "_las98_pos", None)
+        las_res = getattr(self, "_las98_resource", None)
+        if las_res and isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict):
+            found_drop = next((r for r in self.nearby() if r.get("resource") == las_res), None)
+            if not found_drop:
+                far_drops = self._locate_entity_resources({las_res}, max_distance=150.0, require_living_health=False)
+                if far_drops:
+                    found_drop = far_drops[0]
+            if found_drop and world_position(found_drop.get("position")):
+                drop_pos = list(found_drop["position"])
         if drop_pos:
-            self.approach({"position": drop_pos}, 1.8, steps=28)
+            self.approach({"position": drop_pos}, 1.8, steps=32)
+            st_g = self.view()
+            if st_g and st_g.get("targets"):
+                close_g = [t for t in live_targets(st_g) if t["distance"] < 8.5]
+                if close_g:
+                    self.key("1", .16)
+                    for foe in close_g[:2]:
+                        if self.aim([foe["position"][0], foe["position"][1], foe["position"][2] + .85]):
+                            self.act(mouse="left", seconds=.9, keys=("S",))
+                    self.approach({"position": drop_pos}, 1.7, steps=10)
+            if las_res and isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict):
+                ref_d = next((r for r in self.nearby() if r.get("resource") == las_res), None)
+                if ref_d and world_position(ref_d.get("position")):
+                    drop_pos = list(ref_d["position"])
+                    from mission_driver import face_waypoint
+                    face_waypoint(self.ctrl, self.input, drop_pos[0], drop_pos[1])
             self.act(dy=360, seconds=.14)
             try:
                 for step_i in range(6):
@@ -4125,7 +4163,8 @@ class Game:
                         st_now = self.view()
                         if st_now:
                             self._las98_avatar = st_now["avatar"]
-                            self._las98_pos = list(st_now["position"])
+                            if world_position(st_now.get("position")):
+                                self._las98_pos = list(st_now["position"])
                         return
             finally:
                 self.act(dy=-360, seconds=.14)
@@ -4148,6 +4187,7 @@ class Game:
         self.capture("pickup")
         self.act(dy=240 if getattr(self, "ui", None) else 130)
         old = self.throw("las98")
+        self._las98_called_t = time.monotonic()
         # Let the support-weapon Hellpod impact and telescope open while clearing melee-range hostiles.
         settle_until = time.monotonic() + 7.5
         while time.monotonic() < settle_until:
@@ -4246,6 +4286,7 @@ class Game:
                     after_ids = {r["entity"] for r in self.nearby() if r["entity"] not in old}
                     picked = ocr_hit or (item["entity"] in before_ids and item["entity"] not in after_ids)
                     if (picked or rot in (0.0, math.pi)) and self.verify_beam_equipped():
+                        self._las98_resource = cur_item.get("resource")
                         st_ok = self.view()
                         if st_ok:
                             self._las98_avatar = st_ok["avatar"]
@@ -4597,13 +4638,13 @@ class Game:
         self.recover_dropped_beam()
         time.sleep(.65)
         self.trigger("las98", "left", 3.2)
+        self.act(dx=1800, seconds=.2)
+        for _ in range(2):
+            self.act(keys=("W", "SHIFT"), seconds=1.3)
         st_post_las = self.view()
         if st_post_las:
             self._las98_avatar = st_post_las["avatar"]
             self._las98_pos = list(st_post_las["position"])
-        self.act(dx=1800, seconds=.2)
-        for _ in range(2):
-            self.act(keys=("W", "SHIFT"), seconds=1.3)
 
     def empire_finish_dual(self):
         if not getattr(self, "empire_dual_pending", False):
@@ -4960,9 +5001,13 @@ class Game:
                 continue
             self.auto_stim(view)
             if self.mode == "empire":
-                if view["avatar"] != getattr(self, "_las98_avatar", view["avatar"]):
+                if view["avatar"] == getattr(self, "_las98_avatar", None) and world_position(view.get("position")):
+                    self._las98_pos = list(view["position"])
+                elif view["avatar"] != getattr(self, "_las98_avatar", view["avatar"]):
                     self.recover_dropped_beam()
                     view = self.wait_alive()
+                    if view and view["avatar"] == getattr(self, "_las98_avatar", None) and world_position(view.get("position")):
+                        self._las98_pos = list(view["position"])
                 if not retried_seaf and time.monotonic() - seaf_thrown_at > 68.0:
                     retried_seaf = True
                     try:
@@ -4971,10 +5016,17 @@ class Game:
                         self.recover_dropped_beam()
                     except Exception:
                         pass
-                # Clear immediate melee attackers without switching away from LAS-98.
-                for foe in [t for t in live_targets(view) if t["distance"] < 5.5][:1]:
-                    if self.aim([foe["position"][0], foe["position"][1], foe["position"][2] + .8]):
-                        self.act(mouse="left", seconds=.95)
+                # Defend against close melee attackers instantly with Slot-1 Rifle, then re-shoulder Slot-3 LAS-98.
+                close_sh = [t for t in live_targets(view) if t["distance"] < 9.5] if view else []
+                if close_sh:
+                    self.key("1", .16)
+                    for foe in close_sh[:2]:
+                        if self.aim([foe["position"][0], foe["position"][1], foe["position"][2] + .85]):
+                            self.act(mouse="left", seconds=.95, keys=("S",))
+                    self.select_support_weapon()
+                    view = self.wait_alive()
+                    if not view:
+                        continue
             now_t = time.monotonic()
             nb_sh = [r for r in self.nearby() if r["resource"] in SHUTTLES and r["distance"] <= 220]
             airborne_sh = []
