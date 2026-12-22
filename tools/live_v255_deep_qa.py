@@ -4544,6 +4544,8 @@ class Game:
         t_start = time.monotonic()
         fired_full = False
         rmb_sent = lmb_sent = False
+        last_vel = [0.0, 0.0, 0.0]
+        lost_since = None
         try:
             self.input._send(rmb_down)
             rmb_sent = True
@@ -4552,24 +4554,37 @@ class Game:
             self.input._send(lmb_down)
             lmb_sent = True
             tick = 0
-            while time.monotonic() - t_start < 7.4:
+            while time.monotonic() - t_start < 7.6:
                 self.check()
                 if self.input.user.GetForegroundWindow() != self.input.window:
                     raise Blocked("game lost focus during shuttle beam")
-                cur_view = self.view()
-                if not cur_view:
-                    break
-                cur_craft = next((r for r in self.nearby() if r["entity"] == eid and r["resource"] in SHUTTLES), None)
-                if not cur_craft or cur_craft["position"][2] <= cur_view["position"][2] + 13.5:
-                    break
                 if any(int(r.get("entity", 0)) == eid and r.get("source") == "heavy_seaf"
                        for r in rows(fresh_text(cam_before, self.log(CAMERA)), "ECP_LAMBDA crash dive")):
                     return True
                 if any(int(e.get("shuttle", 0)) == eid
                        for e in rows(fresh_text(seaf_before, self.log(SEAF)), "SEAF_LAAT_SHOTDOWN:")):
                     return True
-                vel = update_vel(cur_craft)
-                lead = [p + v * 0.16 for p, v in zip(cur_craft["position"], vel)]
+                cur_view = self.view()
+                if not cur_view:
+                    break
+                cur_craft = next((r for r in self.nearby() if r["entity"] == eid and r["resource"] in SHUTTLES), None)
+                if cur_craft is not None:
+                    if cur_craft["position"][2] <= cur_view["position"][2] + 13.5:
+                        break
+                    lost_since = None
+                    last_vel = update_vel(cur_craft)
+                    cur_pos = cur_craft["position"]
+                else:
+                    prev_m = motion.get(eid)
+                    if tick < 5 or not prev_m or last_vel[2] < -1.5:
+                        break
+                    if lost_since is None:
+                        lost_since = time.monotonic()
+                    elif time.monotonic() - lost_since > 1.8:
+                        break
+                    dt_ext = time.monotonic() - prev_m[1]
+                    cur_pos = [p + v * dt_ext for p, v in zip(prev_m[0], last_vel)]
+                lead = [p + v * 0.16 for p, v in zip(cur_pos, last_vel)]
                 vec = [a - b for a, b in zip(lead, cur_view["camera"]["position"])]
                 yaw, pitch = self._bearing_vec(vec)
                 cy, cp = self._bearing_vec(cur_view["camera"]["forward"])
@@ -4638,10 +4653,13 @@ class Game:
         previous = self.log(SEAF)
         cam_before = self.log(CAMERA) if self.mode == "empire" else ""
         self.throw("seaf")
-        deadline = time.monotonic() + 90
+        seaf_thrown_at = time.monotonic()
+        retried_seaf = False
+        deadline = time.monotonic() + 135
         labels = ("laat",) if self.mode == "clones" else ("dive", "impact")
         seen = set()
         motion = {}
+        beamed_sec = Counter()
         while time.monotonic() < deadline:
             view = self.view()
             if not view:
@@ -4651,15 +4669,29 @@ class Game:
                 if view["avatar"] != getattr(self, "_las98_avatar", view["avatar"]):
                     self.recover_dropped_beam()
                     view = self.wait_alive()
+                if not retried_seaf and time.monotonic() - seaf_thrown_at > 68.0:
+                    retried_seaf = True
+                    try:
+                        self.throw("seaf")
+                        self.select_support_weapon()
+                    except Exception:
+                        pass
                 # Clear immediate melee attackers without switching away from LAS-98.
                 for foe in [t for t in live_targets(view) if t["distance"] < 5.5][:1]:
                     if self.aim([foe["position"][0], foe["position"][1], foe["position"][2] + .8]):
                         self.act(mouse="left", seconds=.95)
+            nb_sh = [r for r in self.nearby() if r["resource"] in SHUTTLES]
             shuttles = sorted(
-                [r for r in self.nearby() if r["resource"] in SHUTTLES
-                 and r["position"][2] > view["position"][2] + 14.2 and r["distance"] <= 220],
-                key=lambda r: r["distance"],
+                [r for r in nb_sh if r["position"][2] > view["position"][2] + 14.2 and r["distance"] <= 220],
+                key=lambda r: (0 if beamed_sec[r["entity"]] >= 0.9 else 1, r["distance"]),
             )
+            if self.mode == "empire" and (not shuttles or beamed_sec[shuttles[0]["entity"]] < 0.9):
+                wounded_low = [r for r in nb_sh if beamed_sec[r["entity"]] >= 0.9
+                               and r["position"][2] <= view["position"][2] + 14.2 and r["distance"] > 19.0]
+                if wounded_low:
+                    # Close distance while the wounded shuttle unloads so climb-out starts at ~18m range.
+                    self.approach(min(wounded_low, key=lambda r: r["distance"]), 18.0, steps=4)
+                    continue
             for craft in shuttles[:1]:
                 eid = craft["entity"]
                 seen.add(eid)
@@ -4674,7 +4706,9 @@ class Game:
                 if not self.aim_aerial(lead, tolerance=9.5, steps=4):
                     continue
                 if self.mode == "empire":
+                    b0 = time.monotonic()
                     diving_started = self.beam_shuttle(eid, previous, cam_before, motion)
+                    beamed_sec[eid] += max(0.0, time.monotonic() - b0 - 0.18)
                     if diving_started:
                         # Follow the nose-diving Lambda smoothly all the way to ground impact fireball.
                         dive_end = time.monotonic() + 6.5
