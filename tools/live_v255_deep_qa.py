@@ -3470,7 +3470,8 @@ class Game:
                         hits = words32 & standard_titles
                         if hits:
                             tag_prio = 0 if rtags == [1] else (1 if 1 in rtags else 2)
-                            title_prio = 0 if 0x86D0F227 in hits else 1
+                            # Prefer open Geological Survey / ICBM / Supply / Evac over roof-turret Command Bunkers.
+                            title_prio = 2 if 0x86D0F227 in hits else (1 if 0x4AD1B9D0 in hits else 0)
                             scored.append(((tag_prio, title_prio), fix))
                     except Exception:
                         continue
@@ -3610,6 +3611,18 @@ class Game:
         self.check()
         return aim_at(self.ctrl, self.input, position)
 
+    def auto_stim(self, state=None):
+        if not getattr(self, "ui", None):
+            return
+        st = state or self.view()
+        if not st:
+            return
+        hp = st.get("health") or {}
+        if (0 < hp.get("current", 0) < 0.78 * hp.get("maximum", 100)
+                and time.monotonic() - getattr(self, "_last_stim_t", 0.0) > 3.8):
+            self._last_stim_t = time.monotonic()
+            self.key("V", .16)
+
     def approach(self, row, radius, *, steps=26):
         from mission_driver import face_waypoint
         anchor_xy = None
@@ -3622,6 +3635,7 @@ class Game:
                     state = self.wait_alive()
                 if not state:
                     return False
+            self.auto_stim(state)
             cur_xy = state["position"][:2]
             dist = math.dist(cur_xy, row["position"][:2])
             if dist < radius:
@@ -3795,7 +3809,20 @@ class Game:
 
     def deliver(self, kind, *, capture_lambda=True):
         expected = "EXO-45" if kind == "scout" else "EXO-49"
-        self.wait_alive()
+        st_del = self.wait_alive()
+        self.auto_stim(st_del)
+        if getattr(self, "ui", None) and capture_lambda and st_del:
+            hot = [t for t in live_targets(st_del) if t["distance"] < 30.0]
+            if len(hot) >= 2:
+                from mission_driver import face_waypoint
+                hx = sum(t["position"][0] for t in hot) / len(hot)
+                hy = sum(t["position"][1] for t in hot) / len(hot)
+                px, py = st_del["position"][:2]
+                ang = math.atan2(py - hy, px - hx)
+                if face_waypoint(self.ctrl, self.input, px + 30.0 * math.cos(ang), py + 30.0 * math.sin(ang)):
+                    for _ in range(3):
+                        self.act(keys=("W", "SHIFT"), seconds=1.6)
+                self.wait_alive()
         self.act(dy=290 if getattr(self, "ui", None) else 110)
         prior = self.throw(kind)
         if getattr(self, "ui", None):
