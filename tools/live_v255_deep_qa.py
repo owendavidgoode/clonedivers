@@ -3063,6 +3063,19 @@ class Game:
             self.burst(.6, name)
             self.act(dx=-900, seconds=.15)
 
+    def safe_orbit(self, yaw, pitch, dist, seconds):
+        for attempt in range(3):
+            try:
+                return self.ctrl.orbit(yaw, pitch, dist, seconds)
+            except Exception:
+                if attempt == 2 or not getattr(self, "ui", None):
+                    raise
+                try:
+                    self.ctrl.call("camera_restore")
+                except Exception:
+                    pass
+                time.sleep(.35)
+
     def capture_lit_kit(self, key):
         if "light_" + key in self.route:
             self.action_route("light_" + key)
@@ -3073,13 +3086,14 @@ class Game:
         self.ship_goto(-0.55, -2.2, tol=0.35, max_steps=7)
         self.ship_turn(-90.0)
         self.act(keys=("W",), seconds=.08)
+        time.sleep(.18)
         try:
             for yaw, pitch, dist in ((162, 4, 1.95), (196, 4, 1.95), (166, 5, 2.35)):
-                self.ctrl.orbit(yaw, pitch, dist, 12)
+                self.safe_orbit(yaw, pitch, dist, 12)
                 time.sleep(.22)
                 self.capture(key)
             if key == "tk":
-                self.ctrl.orbit(164, 5, 2.65, 12)
+                self.safe_orbit(164, 5, 2.65, 12)
                 time.sleep(.22)
                 current = self.ctrl.call("inspect")
                 require(current.get("state") == 3 and current.get("avatar"), "lost the on-ship avatar")
@@ -3126,7 +3140,7 @@ class Game:
         self.ship_turn(-90.0)
         self.act(keys=("W",), seconds=.08)
         try:
-            self.ctrl.orbit(164, 5, 2.30, 12)
+            self.safe_orbit(164, 5, 2.30, 12)
             time.sleep(.22)
             cur_close = self.ctrl.call("inspect")
             require(cur_close.get("state") == 3 and cur_close.get("avatar"), "lost the on-ship avatar")
@@ -3147,7 +3161,7 @@ class Game:
         self.equipped_view("biker_scout_far_lod")
         try:
             for yaw, pitch, dist in ((132, 7, 4.6), (22, 8, 5.2)):
-                self.ctrl.orbit(yaw, pitch, dist, 12)
+                self.safe_orbit(yaw, pitch, dist, 12)
                 time.sleep(.25)
                 self.capture("biker_scout_far_lod")
         finally:
