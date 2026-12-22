@@ -3957,6 +3957,8 @@ class Game:
         while time.monotonic() - t0 < 95.0:
             st = self.wait_alive()
             if not self.stratagems_jammed():
+                if st and world_position(st.get("position")):
+                    self._drop_pos = list(st["position"])
                 self.event("jammer_cleared", seconds=round(time.monotonic() - t0, 2),
                            position=st.get("position") if st else None)
                 return
@@ -4729,6 +4731,8 @@ class Game:
         # Deliver and fire the first AT-ST + LAS-98 now, draw combat away from the parked walker,
         # then call the second AT-ST inside fight() once the 399 s cooldown expires.
         scout = self.deliver("scout", capture_lambda=True)
+        if world_position(scout.get("position")):
+            self._drop_pos = list(scout["position"])
         self.empire_first_scout = scout
         self.empire_first_scout_t = time.monotonic()
         self.empire_dual_pending = True
@@ -4991,6 +4995,8 @@ class Game:
         t_start = time.monotonic()
         fired_full = False
         rmb_sent = lmb_sent = False
+        using_rifle = False
+        reloading_until = 0.0
         last_vel = [0.0, 0.0, 0.0]
         lost_since = None
         slow_ticks = 0
@@ -5015,6 +5021,13 @@ class Game:
                 cur_view = self.view()
                 if not cur_view:
                     break
+                cur_av = cur_view.get("avatar")
+                if cur_av is not None and cur_av != getattr(self, "_las98_avatar", cur_av):
+                    using_rifle = True
+                if using_rifle and reloading_until > 0.0 and time.monotonic() >= reloading_until and not lmb_sent:
+                    reloading_until = 0.0
+                    self.input._send(lmb_down)
+                    lmb_sent = True
                 cur_craft = next((r for r in self.nearby() if r["entity"] == eid and r["resource"] in SHUTTLES), None)
                 if cur_craft is not None:
                     lost_since = None
@@ -5049,6 +5062,13 @@ class Game:
                 if dx or dy:
                     self.input._send(Input(0, Payload(mouse=Mouse(dx, dy, 0, 1, 0, 0))))
                 tick += 1
+                if using_rifle and tick == 38 and lmb_sent:
+                    # 45-round AP2 Service Rifle magazine empties in ~4s; release LMB and reload mid-track
+                    # so magazine #2 continues damaging the 1800-HP Armor-2 Lambda shuttle.
+                    self.input._send(lmb_up)
+                    lmb_sent = False
+                    self.key("R", .15)
+                    reloading_until = time.monotonic() + 1.85
                 if tick % 3 == 0:
                     self.capture("dive", "impact")
                 time.sleep(.10)
@@ -5062,9 +5082,9 @@ class Game:
                     except OSError:
                         pass
             self.event("shuttle_beam", entity=eid, seconds=round(time.monotonic() - t_start, 2))
-        if fired_full:
+        if fired_full or (using_rifle and time.monotonic() - t_start >= 1.8):
             self.key("R", .2)
-            time.sleep(2.3)
+            time.sleep(2.1)
         return False
 
     def shuttle(self):
