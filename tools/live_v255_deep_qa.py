@@ -4675,11 +4675,13 @@ class Game:
             raise Blocked("no matching airborne CAS / shootdown receipt")
 
         self.wait_alive()
-        if self.mode == "empire":
-            self.recover_dropped_beam()
         previous = self.log(SEAF)
         cam_before = self.log(CAMERA) if self.mode == "empire" else ""
         self.throw("seaf")
+        if self.mode == "empire":
+            # Throwing a stratagem ball switches Helldivers 2 back to Slot 1; re-select Slot 3 (LAS-98) AFTER the throw.
+            time.sleep(.45)
+            self.recover_dropped_beam()
         seaf_thrown_at = time.monotonic()
         retried_seaf = False
         deadline = time.monotonic() + 135
@@ -4700,7 +4702,8 @@ class Game:
                     retried_seaf = True
                     try:
                         self.throw("seaf")
-                        self.select_support_weapon()
+                        time.sleep(.45)
+                        self.recover_dropped_beam()
                     except Exception:
                         pass
                 # Clear immediate melee attackers without switching away from LAS-98.
