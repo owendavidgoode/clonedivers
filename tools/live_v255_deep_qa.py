@@ -3573,6 +3573,152 @@ class Game:
         self.act(dy=900, seconds=.24)
         self.capture("surface")
 
+    _ENTITY_LOCATOR_LUA = "\n".join([
+        "local cfg, wanted, max_dist, need_hp = ...",
+        "local ok, out = pcall(function()",
+        "  local ffi = require('ffi')",
+        "  local process = ffi.C.GetCurrentProcess()",
+        "  local function mread(at, size)",
+        "    if not at or at < 65536 or at >= 2^47 then error('bad addr') end",
+        "    local buf = ffi.new('uint8_t[?]', size)",
+        "    local got = ffi.new('size_t[1]')",
+        "    if ffi.C.ReadProcessMemory(process, ffi.cast('void*', at), buf, size, got) == 0 or tonumber(got[0]) ~= size then",
+        "      error('unreadable')",
+        "    end",
+        "    return buf",
+        "  end",
+        "  local function u32(at) return tonumber(ffi.cast('uint32_t*', mread(at, 4))[0]) end",
+        "  local function i32(at) return tonumber(ffi.cast('int32_t*', mread(at, 4))[0]) end",
+        "  local function ptr(at) return tonumber(ffi.cast('uint64_t*', mread(at, 8))[0]) end",
+        "  local function floats(at)",
+        "    local f = ffi.new('float[16]')",
+        "    ffi.copy(f, mread(at, 64), 64)",
+        "    return f",
+        "  end",
+        "  local function hash(header, key, limit)",
+        "    limit = limit or 1048576",
+        "    local buckets, capacity, empty, mult = ptr(header), u32(header + 8), u32(header + 12), u32(header + 16)",
+        "    if not (capacity > 0 and capacity <= limit) then return nil end",
+        "    local start = tonumber(ffi.cast('uint32_t', ffi.new('uint64_t', key) * mult))",
+        "    for j = 0, math.min(capacity, 4096) - 1 do",
+        "      local at = buckets + 8 * ((start + j) % capacity)",
+        "      local found = u32(at)",
+        "      if found == key then",
+        "        local val = u32(at + 4)",
+        "        if val ~= 0xffffffff then return val end",
+        "        return nil",
+        "      end",
+        "      if found == empty then return nil end",
+        "    end",
+        "    return nil",
+        "  end",
+        "  local game_g = ptr(cfg.game + 0x3326340)",
+        "  if u32(game_g + 0xac21c) ~= 4 then return {} end",
+        "  local players = ptr(cfg.game + 0x3326468)",
+        "  if u32(players + 0x2e0) ~= 3 then return {} end",
+        "  local net = u32(players + 0x3a8)",
+        "  if net == 0x7fff then return {} end",
+        "  local em = ptr(cfg.game + 0x346bf98)",
+        "  local layout = cfg.entity_layout",
+        "  local cap, rec_off = layout.capacity, layout.records_offset",
+        "  local av_i = hash(em + 0xf22ec8, net)",
+        "  if not av_i or av_i >= cap then return {} end",
+        "  local av_unit = u32(em + rec_off + 24 * av_i + 12)",
+        "  local unit_pin = cfg.pins.unit",
+        "  local lookup = ffi.cast('uintptr_t (*)(uint32_t)', cfg[unit_pin[1]] + unit_pin[2])",
+        "  local function world_pos(uref)",
+        "    if not uref or uref == 0 then return nil end",
+        "    local obj = tonumber(lookup(uref))",
+        "    if not obj or obj == 0 then return nil end",
+        "    if ptr(obj + 0x78) ~= 0 then",
+        "      local m = floats(ptr(obj + 0x88))",
+        "      return {m[12], m[13], m[14]}, {m[4], m[5], m[6]}",
+        "    end",
+        "    local lp = floats(ptr(obj + 0x80))",
+        "    return {lp[9], lp[10], lp[11]}, {lp[3], lp[4], lp[5]}",
+        "  end",
+        "  local ppos = world_pos(av_unit)",
+        "  if not ppos then return {} end",
+        "  local health, h_count, h_records",
+        "  if need_hp then",
+        "    health = ptr(cfg.game + 0x3326688)",
+        "    h_count = u32(health + 0x1020)",
+        "    if h_count > 65536 then return {} end",
+        "    h_records = ptr(health + 0x1058)",
+        "  end",
+        "  local wanted_hi = {}",
+        "  for res_hex, _ in pairs(wanted) do",
+        "    local hi_num = tonumber(res_hex:sub(1, 8), 16)",
+        "    if hi_num then wanted_hi[hi_num] = true end",
+        "  end",
+        "  local raw = mread(em + rec_off, 24 * cap)",
+        "  local u32s = ffi.cast('uint32_t*', raw)",
+        "  local rows = {}",
+        "  for i = 0, cap - 1 do",
+        "    local hi = tonumber(u32s[i * 6 + 1])",
+        "    if wanted_hi[hi] then",
+        "      local lo = tonumber(u32s[i * 6])",
+        "      local res = string.format('%08x%08x', hi, lo)",
+        "      if wanted[res] then",
+        "        local eid = tonumber(u32s[i * 6 + 2])",
+        "        local uref = tonumber(u32s[i * 6 + 3])",
+        "        if eid > 0 and uref > 0 and hash(em + 0xf1aeb0, eid) == i then",
+        "          local alive_ok = true",
+        "          if need_hp then",
+        "            local hi_i = hash(health + 0x1030, eid)",
+        "            if not hi_i or hi_i >= h_count then",
+        "              alive_ok = false",
+        "            else",
+        "              local rec = h_records + 0x1b8 * hi_i",
+        "              alive_ok = (i32(rec + 0x14) > 0 and u32(rec + 0x19c) < 2)",
+        "            end",
+        "          end",
+        "          if alive_ok then",
+        "            local ok_p, pos, fwd = pcall(world_pos, uref)",
+        "            if ok_p and pos then",
+        "              local dx, dy, dz = pos[1] - ppos[1], pos[2] - ppos[2], pos[3] - ppos[3]",
+        "              local dist = math.sqrt(dx * dx + dy * dy + dz * dz)",
+        "              if dist < max_dist then",
+        "                rows[#rows + 1] = {entity = eid, resource = res, position = pos, forward = fwd, distance = dist}",
+        "              end",
+        "            end",
+        "          end",
+        "        end",
+        "      end",
+        "    end",
+        "  end",
+        "  table.sort(rows, function(a, b) return a.distance < b.distance end)",
+        "  return rows",
+        "end)",
+        "if not ok or type(out) ~= 'table' then return {} end",
+        "return out",
+    ])
+
+    def _locate_entity_resources(self, resources, *, max_distance=80.0, require_living_health=False):
+        """Read-only EntityManager locator for hulls omitted by HfHealthManager (e.g. Warp Ships) and distant patrols."""
+        ctrl = getattr(self, "ctrl", None)
+        cfg = getattr(ctrl, "config", None)
+        mailbox = getattr(ctrl, "mailbox", None)
+        if not getattr(self, "ui", None) or not isinstance(cfg, dict) or mailbox is None or not resources:
+            return []
+        try:
+            from hd2h.controls import lua_value
+            wanted_map = {str(r).lower(): True for r in resources if str(r)}
+            src = "local fn=assert(loadstring(%s)); return fn(%s,%s,%s,%s)" % (
+                lua_value(self._ENTITY_LOCATOR_LUA),
+                lua_value(cfg),
+                lua_value(wanted_map),
+                lua_value(float(max_distance)),
+                lua_value(bool(require_living_health)),
+            )
+            res = mailbox.call(src, timeout=8)[0]
+            if res == {} or not isinstance(res, list):
+                return []
+            return [r for r in res if isinstance(r, dict) and entity_id(r.get("entity"))
+                    and world_position(r.get("position"))]
+        except Exception:
+            return []
+
     def nearby(self):
         self.check()
         try:
@@ -3595,8 +3741,17 @@ class Game:
                 return []
             raise
         if data == {}:
-            return []
+            data = []
         require(isinstance(data, list), "no nearby entity readback")
+        if getattr(self, "ui", None):
+            # Carrier dropship hulls (e.g. Illuminate Warp Ship 74e2285c01da4f71) reside in EntityManager
+            # without an HfHealthManager descriptor; merge live airborne carriers within the same 80m sphere.
+            carriers = self._locate_entity_resources(CARRIER_SHIPS, max_distance=80.0, require_living_health=False)
+            if carriers:
+                existing_ids = {r.get("entity") for r in data}
+                added = [c for c in carriers if c["entity"] not in existing_ids]
+                if added:
+                    data = sorted([*data, *added], key=lambda r: r.get("distance", 0.0))
         return data
 
     def wait_alive(self, timeout=45):
@@ -4511,25 +4666,44 @@ class Game:
                 for foe in close_pre[:2]:
                     if self.aim([foe["position"][0], foe["position"][1], foe["position"][2] + .85]):
                         self.act(mouse="left", seconds=.95, keys=("S",))
-        target = next((r for r in self.nearby() if r["entity"] == first_alive["entity"]), first_alive)
-        if target.get("distance", 0) > 23.0:
-            self.approach(target, 21.0, steps=16)
-            target = next((r for r in self.nearby() if r["entity"] == first_alive["entity"]), target)
-        require(self.aim(target["position"]), "missing AT-ST wreck target")
-        # Use pinpoint single-shell Turbolaser Precision Strike (never 35m Gatling scatter) and sprint 180 deg away to ~38m.
-        self.throw("orbital")
+        live_walkers = [r for r in self.nearby() if r["entity"] in both and r["resource"] in EXOS]
+        if live_walkers:
+            target = min(live_walkers, key=lambda r: r.get("distance", 99.0))
+        else:
+            target = next((r for r in self.nearby() if r["entity"] == first_alive["entity"]), first_alive)
+        wreck_eid = target["entity"]
+        has_live_ctrl = bool(getattr(self, "ctrl", None) and getattr(self, "input", None) and hasattr(self.ctrl, "call"))
+        if has_live_ctrl:
+            # Close to 4.8m and pitch down directly between the closer AT-ST's feet so beacons never sail past it.
+            self.approach(target, 4.8, steps=26)
+            target = next((r for r in self.nearby() if r["entity"] == wreck_eid), target)
+            from mission_driver import face_waypoint
+            face_waypoint(self.ctrl, self.input, target["position"][0], target["position"][1])
+            self.act(dy=520, seconds=.14)
+            self.throw("orbital")
+            if "air" in DIALS:
+                time.sleep(.35)
+                face_waypoint(self.ctrl, self.input, target["position"][0], target["position"][1])
+                self.act(dy=520, seconds=.14)
+                self.throw("air")
+        else:
+            if target.get("distance", 0) > 23.0:
+                self.approach(target, 21.0, steps=16)
+                target = next((r for r in self.nearby() if r["entity"] == wreck_eid), target)
+            require(self.aim(target["position"]), "missing AT-ST wreck target")
+            self.throw("orbital")
         retreated = False
-        if getattr(self, "ctrl", None) and getattr(self, "input", None) and hasattr(self.ctrl, "call"):
+        if has_live_ctrl:
             try:
                 from mission_driver import face_waypoint
                 st_ret = self.view()
                 if st_ret and world_position(st_ret.get("position")):
                     px, py = st_ret["position"][:2]
                     tx, ty = target["position"][:2]
-                    dx_a, dy_a = (px - tx, py - ty) if math.hypot(px - tx, py - ty) > 0.5 else (1.0, 0.0)
-                    if face_waypoint(self.ctrl, self.input, px + dx_a * 3.0, py + dy_a * 3.0):
-                        self.act(keys=("W", "SHIFT"), seconds=1.5)
-                        self.act(keys=("W", "SHIFT"), seconds=1.4)
+                    dx_a, dy_a = (px - tx, py - ty) if math.hypot(px - tx, py - ty) > 0.3 else (1.0, 0.0)
+                    if face_waypoint(self.ctrl, self.input, px + dx_a * 4.0, py + dy_a * 4.0):
+                        for _ in range(3):
+                            self.act(keys=("W", "SHIFT"), seconds=1.35)
                         retreated = True
             except Exception:
                 retreated = False
@@ -4537,10 +4711,9 @@ class Game:
             self.act(keys=("S", "SHIFT"), seconds=1.8)
             self.act(keys=("S", "SHIFT"), seconds=1.4)
         self.aim(target["position"])
-        beam_ready = False
         used_air_backup = False
         with self.during("atst_wreck"):
-            for i_w in range(14):
+            for i_w in range(22):
                 st_w = self.view()
                 if st_w and isinstance(st_w.get("health"), dict):
                     self.auto_stim(st_w)
@@ -4548,28 +4721,35 @@ class Game:
                     melee_w = [t for t in live_targets(st_w) if t["distance"] < 9.5]
                     if melee_w:
                         self.key("1", .16)
-                        beam_ready = False
                         fx, fy, fz = melee_w[0]["position"]
                         if self.aim([fx, fy, fz + .85]):
                             self.act(mouse="left", seconds=1.0, keys=("S",))
                         continue
-                cur_t = next((r for r in self.nearby() if r["entity"] == first_alive["entity"]), target)
-                target = cur_t
-                if (i_w == 7 and not used_air_backup and "air" in DIALS
-                        and target.get("distance", 36.0) >= 25.0):
+                cur_t = next((r for r in self.nearby() if r["entity"] == wreck_eid), None)
+                if cur_t is not None:
+                    target = cur_t
+                if (has_live_ctrl and i_w == 11 and not used_air_backup and cur_t is not None and "air" in DIALS):
+                    # Eagle TIE Airstrike has 3 charges on an 8s re-use timer; drop charge #2 point-blank if needed.
                     used_air_backup = True
-                    if self.aim(target["position"]):
-                        self.throw("air")
-                        beam_ready = False
-                        self.act(keys=("S", "SHIFT"), seconds=1.3)
-                if self.aim([*target["position"][:2], target["position"][2] + 1.8]):
-                    if getattr(self, "ui", None) and hasattr(self.input, "fire"):
-                        if not beam_ready:
-                            self.select_support_weapon()
-                            beam_ready = True
-                        self.input.fire(seconds=1.15, before_send=self.check)
-                    else:
+                    from mission_driver import face_waypoint
+                    self.approach(target, 5.0, steps=22)
+                    target = next((r for r in self.nearby() if r["entity"] == wreck_eid), target)
+                    face_waypoint(self.ctrl, self.input, target["position"][0], target["position"][1])
+                    self.act(dy=520, seconds=.14)
+                    self.throw("air")
+                    st_r2 = self.view()
+                    if st_r2 and world_position(st_r2.get("position")):
+                        px2, py2 = st_r2["position"][:2]
+                        tx2, ty2 = target["position"][:2]
+                        dx2, dy2 = (px2 - tx2, py2 - ty2) if math.hypot(px2 - tx2, py2 - ty2) > 0.3 else (1.0, 0.0)
+                        if face_waypoint(self.ctrl, self.input, px2 + dx2 * 4.0, py2 + dy2 * 4.0):
+                            for _ in range(3):
+                                self.act(keys=("W", "SHIFT"), seconds=1.35)
+                if self.aim([*target["position"][:2], target["position"][2] + 1.2]):
+                    if not getattr(self, "ui", None):
                         self.act(mouse="left", seconds=1.)
+                    else:
+                        time.sleep(.45)
                 if any(int(r["wrecks"]) >= 1 for r in rows(self.log(WRITER), "ATST_WRITER health")):
                     break
                 time.sleep(.55)
@@ -4991,6 +5171,8 @@ class Game:
 
     def tank(self, target):
         identity = target["entity"]
+        has_live_ctrl = bool(getattr(self, "ui", None) and getattr(self, "ctrl", None)
+                             and getattr(self, "input", None) and hasattr(self.ctrl, "call"))
         if getattr(self, "ui", None):
             st_t0 = self.view()
             if st_t0:
@@ -4998,8 +5180,8 @@ class Game:
                 for foe in [t for t in live_targets(st_t0) if t["distance"] < 8.5][:1]:
                     if self.aim([foe["position"][0], foe["position"][1], foe["position"][2] + .85]):
                         self.act(mouse="left", seconds=.9, keys=("S",))
-            if target.get("distance", 0) > 29.0:
-                self.approach(target, 26.0, steps=12)
+            if target.get("distance", 0) > 25.0:
+                self.approach(target, 22.0, steps=16)
                 cur0 = self.view()
                 if cur0:
                     refreshed = next((t for t in identified_targets(live_targets(cur0), self.nearby)
@@ -5013,33 +5195,54 @@ class Game:
         try:
             self.event("aat_target", **self.tracking, resource=target.get("resource"))
             self.capture("aat_live")
-            self.throw("orbital")
-            if getattr(self, "ui", None) and "air" in DIALS:
-                time.sleep(.42)
-                self.aim(aim_pt)
-                self.throw("air")
+            if has_live_ctrl:
+                # Close to 11.5m and pitch down so Precision Strike + Airstrike land directly under the AAT hull
+                # instead of lofting 12m past it.
+                self.approach(target, 11.5, steps=12)
+                cur1 = self.view()
+                if cur1:
+                    ref1 = next((t for t in identified_targets(live_targets(cur1), self.nearby)
+                                 if t["entity"] == identity), None)
+                    if ref1:
+                        target = ref1
+                from mission_driver import face_waypoint
+                face_waypoint(self.ctrl, self.input, target["position"][0], target["position"][1])
+                self.act(dy=320, seconds=.12)
+                self.throw("orbital")
+                if "air" in DIALS:
+                    time.sleep(.38)
+                    face_waypoint(self.ctrl, self.input, target["position"][0], target["position"][1])
+                    self.act(dy=320, seconds=.12)
+                    self.throw("air")
                 retreated_t = False
-                if getattr(self, "ctrl", None) and getattr(self, "input", None) and hasattr(self.ctrl, "call"):
-                    try:
-                        from mission_driver import face_waypoint
-                        st_rt = self.view()
-                        if st_rt and world_position(st_rt.get("position")):
-                            px, py = st_rt["position"][:2]
-                            tx, ty = target["position"][:2]
-                            dx_t, dy_t = (px - tx, py - ty) if math.hypot(px - tx, py - ty) > 0.5 else (1.0, 0.0)
-                            if face_waypoint(self.ctrl, self.input, px + dx_t * 3.0, py + dy_t * 3.0):
-                                self.act(keys=("W", "SHIFT"), seconds=1.35)
-                                self.act(keys=("W", "SHIFT"), seconds=1.25)
-                                retreated_t = True
-                    except Exception:
-                        retreated_t = False
+                try:
+                    st_rt = self.view()
+                    if st_rt and world_position(st_rt.get("position")):
+                        px, py = st_rt["position"][:2]
+                        tx, ty = target["position"][:2]
+                        dx_t, dy_t = (px - tx, py - ty) if math.hypot(px - tx, py - ty) > 0.4 else (1.0, 0.0)
+                        if face_waypoint(self.ctrl, self.input, px + dx_t * 4.0, py + dy_t * 4.0):
+                            self.act(keys=("W", "SHIFT"), seconds=1.45)
+                            self.act(keys=("W", "SHIFT"), seconds=1.35)
+                            retreated_t = True
+                except Exception:
+                    retreated_t = False
                 if not retreated_t:
-                    self.act(keys=("S", "SHIFT"), seconds=1.5)
+                    self.act(keys=("S", "SHIFT"), seconds=1.6)
                 self.key("1", .18)
-                self.aim(aim_pt)
-            loops = 24 if getattr(self, "ui", None) else 16
+                self.aim([target["position"][0], target["position"][1], target["position"][2] + .9])
+            else:
+                self.throw("orbital")
+                if getattr(self, "ui", None) and "air" in DIALS:
+                    time.sleep(.42)
+                    self.aim(aim_pt)
+                    self.throw("air")
+                    self.act(keys=("S", "SHIFT"), seconds=1.5)
+                    self.key("1", .18)
+            loops = 26 if getattr(self, "ui", None) else 16
+            retried_air_aat = False
             with self.during("aat", period=.27):
-                for _ in range(loops):
+                for loop_i in range(loops):
                     current = self.view()
                     if not current:
                         if getattr(self, "ui", None):
@@ -5066,6 +5269,22 @@ class Game:
                             self.burst(1.4, "aat", period=.28)
                         return True
                     target = found
+                    if has_live_ctrl and loop_i == 13 and not retried_air_aat and "air" in DIALS:
+                        retried_air_aat = True
+                        from mission_driver import face_waypoint
+                        self.approach(found, 11.5, steps=12)
+                        face_waypoint(self.ctrl, self.input, found["position"][0], found["position"][1])
+                        self.act(dy=320, seconds=.12)
+                        self.throw("air")
+                        st_r2 = self.view()
+                        if st_r2 and world_position(st_r2.get("position")):
+                            px2, py2 = st_r2["position"][:2]
+                            tx2, ty2 = found["position"][:2]
+                            dx2, dy2 = (px2 - tx2, py2 - ty2) if math.hypot(px2 - tx2, py2 - ty2) > 0.4 else (1.0, 0.0)
+                            if face_waypoint(self.ctrl, self.input, px2 + dx2 * 4.0, py2 + dy2 * 4.0):
+                                self.act(keys=("W", "SHIFT"), seconds=1.45)
+                                self.act(keys=("W", "SHIFT"), seconds=1.35)
+                        self.key("1", .18)
                     if self.aim([found["position"][0], found["position"][1], found["position"][2] + .9]):
                         self.act(mouse="left", seconds=.8)
                     time.sleep(.4)
@@ -5192,54 +5411,79 @@ class Game:
                         moved_for_scene = True
                     else:
                         anchors = transport_dispatch_anchors(tracked.get("chaos_txt", ""))
-                        if anchors and anchors[-1][0] > last_chased_dispatch:
+                        far_carriers = [
+                            c for c in self._locate_entity_resources(
+                                CARRIER_SHIPS, max_distance=220.0, require_living_health=False
+                            )
+                            if airborne(c.get("position"), state["position"]) and c["entity"] not in tracked["seen"]
+                        ]
+                        chase_pt = None
+                        if far_carriers:
+                            chase_pt = min(far_carriers, key=lambda r: r["distance"])["position"]
+                        elif anchors and anchors[-1][0] > last_chased_dispatch:
                             last_chased_dispatch, anc = anchors[-1]
                             if math.dist(anc[:2], state["position"][:2]) <= 215.0:
-                                moved_for_scene = True
-                                for _ in range(5):
-                                    self.approach({"position": anc}, 44.0, steps=2)
-                                    st_a = self.view()
-                                    if not st_a:
-                                        break
-                                    self.waves(st_a, tracked)
-                                    nb_a = getattr(self, "_last_nearby", None) or []
-                                    found_c = next(
-                                        (r for r in nb_a if r["resource"] in CARRIER_SHIPS
-                                         and airborne(r.get("position"), st_a["position"])
-                                         and r["entity"] not in tracked["seen"]),
-                                        None,
-                                    )
-                                    if found_c:
-                                        self._sample_carrier_unload(found_c, tracked)
-                                        break
-                                    if math.dist(anc[:2], st_a["position"][:2]) <= 46.0:
-                                        for _ in range(4):
-                                            time.sleep(.45)
-                                            st_w2 = self.view()
-                                            if st_w2:
-                                                self.waves(st_w2, tracked)
-                                        break
+                                chase_pt = anc
+                        if chase_pt is not None:
+                            moved_for_scene = True
+                            for _ in range(6):
+                                self.approach({"position": chase_pt}, 42.0, steps=3)
+                                st_a = self.view()
+                                if not st_a:
+                                    break
+                                self.waves(st_a, tracked)
+                                nb_a = getattr(self, "_last_nearby", None) or []
+                                found_c = next(
+                                    (r for r in nb_a if r["resource"] in CARRIER_SHIPS
+                                     and airborne(r.get("position"), st_a["position"])
+                                     and r["entity"] not in tracked["seen"]),
+                                    None,
+                                )
+                                if found_c:
+                                    self._sample_carrier_unload(found_c, tracked)
+                                    break
+                                if math.dist(chase_pt[:2], st_a["position"][:2]) <= 45.0:
+                                    for _ in range(4):
+                                        time.sleep(.45)
+                                        st_w2 = self.view()
+                                        if st_w2:
+                                            self.waves(st_w2, tracked)
+                                    break
                     if moved_for_scene:
                         state = self.view()
                         if not state:
                             continue
                         nb_now = self.nearby()
                         self._last_nearby = nb_now
-                # Close on a sighted Berserker or CIS AAT if not yet filmed.
+                # Close on a sighted or EntityManager-located living Berserker or CIS AAT if not yet filmed.
                 if tracked["counts"]["berserker"] == 0:
                     bz = next((r for r in nb_now if r["resource"] in tracked["copies"]), None)
+                    if not bz and time.monotonic() - tracked.get("last_bz_seek_t", 0.0) >= 12.0:
+                        tracked["last_bz_seek_t"] = time.monotonic()
+                        far_bz = self._locate_entity_resources(
+                            set(tracked["copies"]), max_distance=320.0, require_living_health=True
+                        )
+                        if far_bz:
+                            bz = far_bz[0]
                     if bz:
                         if bz["distance"] > 22.0:
-                            self.approach(bz, 20.0, steps=7)
+                            self.approach(bz, 20.0, steps=28)
                         st_bz = self.view()
                         if st_bz:
                             self.waves(st_bz, tracked)
                             state = self.view() or st_bz
                             nb_now = getattr(self, "_last_nearby", None) or nb_now
-                if not tank_seen and time.monotonic() - last_tank > 28.0:
+                if not tank_seen and time.monotonic() - last_tank > 25.0:
                     aat_nb = next((r for r in nb_now if str(r.get("resource", "")).lower() in tracked["aat_copies"]), None)
-                    if aat_nb and aat_nb["distance"] > 28.0:
-                        self.approach(aat_nb, 25.0, steps=10)
+                    if not aat_nb and time.monotonic() - tracked.get("last_aat_seek_t", 0.0) >= 14.0:
+                        tracked["last_aat_seek_t"] = time.monotonic()
+                        far_aat = self._locate_entity_resources(
+                            tracked["aat_copies"], max_distance=340.0, require_living_health=True
+                        )
+                        if far_aat:
+                            aat_nb = far_aat[0]
+                    if aat_nb and aat_nb["distance"] > 24.0:
+                        self.approach(aat_nb, 22.0, steps=32)
                         state = self.view()
                         if not state:
                             continue

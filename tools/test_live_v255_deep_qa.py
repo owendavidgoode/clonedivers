@@ -2258,6 +2258,17 @@ class SessionSafety(unittest.TestCase):
             qa.transport_dispatch_anchors(dispatch_log),
             [(1, [31.4, 94.3, 10.8]), (2, [-71.0, -3.8, 13.1])],
         )
+        game6 = CombatTests.game()
+        game6.ui = Mock()
+        game6.ctrl = SimpleNamespace(
+            call=Mock(return_value=[{"entity": 100, "resource": "14765c8f42e37dd0", "position": [5.0, 0.0, 0.0], "distance": 5.0}]),
+            config={"game": 1, "engine": 2, "pins": {"unit": ["engine", 0, "00"]}, "entity_layout": {"capacity": 8, "records_offset": 0}},
+            mailbox=SimpleNamespace(call=Mock(return_value=[[{"entity": 4195237, "resource": qa.WARP_SHIP, "position": [12.0, 0.0, 22.0], "distance": 25.0}]])),
+        )
+        fake_controls = SimpleNamespace(lua_value=lambda v: repr(v))
+        with patch.dict(qa.sys.modules, {"hd2h": SimpleNamespace(controls=fake_controls), "hd2h.controls": fake_controls}):
+            merged = game6.nearby()
+        self.assertEqual([r["entity"] for r in merged], [100, 4195237])
 
 
 if __name__ == "__main__":
