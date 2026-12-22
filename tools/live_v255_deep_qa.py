@@ -4543,7 +4543,7 @@ class Game:
             )
         return False
 
-    def beam_shuttle(self, eid, seaf_before, cam_before, motion):
+    def beam_shuttle(self, eid, seaf_before, cam_before, motion, landed_z=None):
         """Hold shoulder-aim (RMB) + continuous LAS-98 beam (LMB) while smoothly tracking an airborne shuttle."""
         from hd2h.player_input import Input, Mouse, Payload
         kb_mouse = bool((getattr(self.input, "manifest", None) or {}).get("lab_keyboard_mouse"))
@@ -4551,20 +4551,24 @@ class Game:
         rmb_up = self.input._key("K", True) if kb_mouse else Input(0, Payload(mouse=Mouse(0, 0, 0, 16, 0, 0)))
         lmb_down = self.input._key("J") if kb_mouse else Input(0, Payload(mouse=Mouse(0, 0, 0, 2, 0, 0)))
         lmb_up = self.input._key("J", True) if kb_mouse else Input(0, Payload(mouse=Mouse(0, 0, 0, 4, 0, 0)))
+        if landed_z is None:
+            landed_z = {}
 
         def update_vel(craft):
             now_t = time.monotonic()
             pos = list(craft["position"])
             prev = motion.get(eid)
-            motion[eid] = (pos, now_t)
             if not prev or now_t - prev[1] <= 0.02:
-                return [0.0, 0.0, 0.0]
+                motion[eid] = (pos, now_t, 0.0)
+                return [0.0, 0.0, 0.0], None
             dt = now_t - prev[1]
             raw_v = [(a - b) / dt for a, b in zip(pos, prev[0])]
             spd = math.sqrt(sum(v * v for v in raw_v))
             if spd > 38.0:
                 raw_v = [v * 38.0 / spd for v in raw_v]
-            return raw_v
+                spd = 38.0
+            motion[eid] = (pos, now_t, spd)
+            return raw_v, spd
 
         self.check()
         self.input._focus()
@@ -4573,6 +4577,7 @@ class Game:
         rmb_sent = lmb_sent = False
         last_vel = [0.0, 0.0, 0.0]
         lost_since = None
+        slow_ticks = 0
         try:
             self.input._send(rmb_down)
             rmb_sent = True
@@ -4581,7 +4586,7 @@ class Game:
             self.input._send(lmb_down)
             lmb_sent = True
             tick = 0
-            while time.monotonic() - t_start < 7.6:
+            while time.monotonic() - t_start < 7.8:
                 self.check()
                 if self.input.user.GetForegroundWindow() != self.input.window:
                     raise Blocked("game lost focus during shuttle beam")
@@ -4596,18 +4601,25 @@ class Game:
                     break
                 cur_craft = next((r for r in self.nearby() if r["entity"] == eid and r["resource"] in SHUTTLES), None)
                 if cur_craft is not None:
-                    if cur_craft["position"][2] <= cur_view["position"][2] + 13.5:
-                        break
                     lost_since = None
-                    last_vel = update_vel(cur_craft)
+                    last_vel, cur_spd = update_vel(cur_craft)
                     cur_pos = cur_craft["position"]
+                    if eid in landed_z and cur_pos[2] <= landed_z[eid] + 13.8:
+                        break
+                    if cur_spd is not None and cur_spd < 2.4:
+                        slow_ticks += 1
+                        if slow_ticks >= 3:
+                            landed_z[eid] = min(landed_z.get(eid, cur_pos[2]), cur_pos[2])
+                            break
+                    else:
+                        slow_ticks = 0
                 else:
                     prev_m = motion.get(eid)
-                    if tick < 5 or not prev_m or last_vel[2] < -1.5:
+                    if tick < 4 or not prev_m or last_vel[2] < -2.0:
                         break
                     if lost_since is None:
                         lost_since = time.monotonic()
-                    elif time.monotonic() - lost_since > 1.8:
+                    elif time.monotonic() - lost_since > 2.1:
                         break
                     dt_ext = time.monotonic() - prev_m[1]
                     cur_pos = [p + v * dt_ext for p, v in zip(prev_m[0], last_vel)]
@@ -4688,12 +4700,14 @@ class Game:
         labels = ("laat",) if self.mode == "clones" else ("dive", "impact")
         seen = set()
         motion = {}
+        landed_z = {}
         beamed_sec = Counter()
         while time.monotonic() < deadline:
             view = self.view()
             if not view:
                 self.wait_alive()
                 continue
+            self.auto_stim(view)
             if self.mode == "empire":
                 if view["avatar"] != getattr(self, "_las98_avatar", view["avatar"]):
                     self.recover_dropped_beam()
@@ -4710,34 +4724,58 @@ class Game:
                 for foe in [t for t in live_targets(view) if t["distance"] < 5.5][:1]:
                     if self.aim([foe["position"][0], foe["position"][1], foe["position"][2] + .8]):
                         self.act(mouse="left", seconds=.95)
-            nb_sh = [r for r in self.nearby() if r["resource"] in SHUTTLES]
+            now_t = time.monotonic()
+            nb_sh = [r for r in self.nearby() if r["resource"] in SHUTTLES and r["distance"] <= 220]
+            airborne_sh = []
+            for r in nb_sh:
+                eid = r["entity"]
+                pos = list(r["position"])
+                prev = motion.get(eid)
+                spd = None
+                vel = [0.0, 0.0, 0.0]
+                if prev and now_t - prev[1] > 0.02:
+                    dt = now_t - prev[1]
+                    vel = [(a - b) / dt for a, b in zip(pos, prev[0])]
+                    spd = math.sqrt(sum(v * v for v in vel))
+                    if spd < 2.2:
+                        landed_z[eid] = min(landed_z.get(eid, pos[2]), pos[2])
+                motion[eid] = (pos, now_t, spd, vel)
+                if self.mode == "clones":
+                    if pos[2] > view["position"][2] + 10.0 or (spd is not None and spd >= 4.0):
+                        airborne_sh.append(r)
+                else:
+                    # Do not reject valley approaches when the player stands on a high plateau;
+                    # exclude only landed / <14m ramp-protected pads tracked via landed_z and speed.
+                    if eid in landed_z and pos[2] <= landed_z[eid] + 14.2:
+                        continue
+                    if spd is not None and spd < 2.4 and pos[2] <= view["position"][2] + 14.0:
+                        continue
+                    airborne_sh.append(r)
             shuttles = sorted(
-                [r for r in nb_sh if r["position"][2] > view["position"][2] + 14.2 and r["distance"] <= 220],
-                key=lambda r: (0 if beamed_sec[r["entity"]] >= 0.9 else 1, r["distance"]),
+                airborne_sh,
+                key=lambda r: (0 if beamed_sec[r["entity"]] >= 0.8 else 1, r["distance"]),
             )
-            if self.mode == "empire" and (not shuttles or beamed_sec[shuttles[0]["entity"]] < 0.9):
-                wounded_low = [r for r in nb_sh if beamed_sec[r["entity"]] >= 0.9
-                               and r["position"][2] <= view["position"][2] + 14.2 and r["distance"] > 19.0]
-                if wounded_low:
-                    # Close distance while the wounded shuttle unloads so climb-out starts at ~18m range.
-                    self.approach(min(wounded_low, key=lambda r: r["distance"]), 18.0, steps=4)
+            if self.mode == "empire" and (not shuttles or beamed_sec[shuttles[0]["entity"]] < 0.8):
+                wounded_pad = [r for r in nb_sh if beamed_sec[r["entity"]] >= 0.8 and r["entity"] in landed_z]
+                if wounded_pad:
+                    # Pre-aim directly at the wounded shuttle while it unloads and our LAS-98 cools,
+                    # so climb-out past +14.2m starts with 0-degree slew delay.
+                    wp = min(wounded_pad, key=lambda r: r["distance"])
+                    self.aim_aerial([wp["position"][0], wp["position"][1], wp["position"][2] + 6.0],
+                                    tolerance=8.5, steps=3)
+                    time.sleep(.18)
                     continue
             for craft in shuttles[:1]:
                 eid = craft["entity"]
                 seen.add(eid)
-                now_t = time.monotonic()
-                prev = motion.get(eid)
-                vel = [0.0, 0.0, 0.0]
-                if prev and now_t - prev[1] > 0.02:
-                    dt = now_t - prev[1]
-                    vel = [(a - b) / dt for a, b in zip(craft["position"], prev[0])]
-                motion[eid] = (list(craft["position"]), now_t)
-                lead = [p + v * 0.18 for p, v in zip(craft["position"], vel)]
-                if not self.aim_aerial(lead, tolerance=9.5, steps=4):
+                vel = (motion.get(eid) or (None, 0, None, [0.0, 0.0, 0.0]))[3] if len(motion.get(eid, ())) >= 4 else [0.0, 0.0, 0.0]
+                lead = [p + v * 0.16 for p, v in zip(craft["position"], vel)]
+                aimed = self.aim_aerial(lead, tolerance=11.0, steps=6)
+                if not aimed and self.mode != "empire":
                     continue
                 if self.mode == "empire":
                     b0 = time.monotonic()
-                    diving_started = self.beam_shuttle(eid, previous, cam_before, motion)
+                    diving_started = self.beam_shuttle(eid, previous, cam_before, motion, landed_z)
                     beamed_sec[eid] += max(0.0, time.monotonic() - b0 - 0.18)
                     if diving_started:
                         # Follow the nose-diving Lambda smoothly all the way to ground impact fireball.
