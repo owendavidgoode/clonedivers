@@ -440,13 +440,14 @@ def clean_trace(logs):
     clean = logs[CLEAN]
     for marker in ("SceneGraph guard installed=1 pins=19 failed=none",
                    "RenderWait guard installed=1 pins=18 failed=none",
+                   "PoseOutput guard installed=1 pins=8 failed=none",
                    "BIKESHED_POOL_GUARD: installed=1 pins=8 hooks=5"):
-        require(marker in clean, f"guard receipt missing {marker}")
-    fatal = re.compile(r"(?:0x|(?:exe|dll)\+)0*(?:5b3345|615714|c948a|626296)\b|"
+        require(clean.count(marker) == 1, f"guard receipt missing or duplicated {marker}")
+    fatal = re.compile(r"(?:0x|(?:exe|dll)\+)0*(?:5b3345|58eb98|58edfc|615714|c948a|626296)\b|"
                        r"guard_intervention=1|MAIN_THREAD_STALL_SAMPLE|0xc0000005|EXCEPTION_ACCESS_VIOLATION|"
                        r"unhandled exception|fatal error|\bcrash:|ECP_WATCHDOG FAIL|DXGI_ERROR_DEVICE_(?:HUNG|REMOVED)|"
                        r"timeout_fail_closed|BIKESHED_POOL_GUARD: installed=0|"
-                       r"(?:SceneGraph|RenderWait) guard installed=0", re.I)
+                       r"(?:SceneGraph|RenderWait|PoseOutput|BinkSetInfo) guard (?:installed=0|[^\r\n]*failed=(?!none\b))", re.I)
     for name, text in logs.items():
         problem = fatal.search(text)
         if problem:
@@ -5318,9 +5319,9 @@ class Game:
                     frame["located"].append(enemy)
         return frame, ships
 
-    def _refresh_chaos_cache(self, tracked, *, force=False):
+    def _refresh_chaos_cache(self, tracked, *, force=False, max_age=4.5):
         now_m = time.monotonic()
-        if not force and "chaos_txt" in tracked and now_m - tracked.get("chaos_t", 0.0) < 4.5:
+        if not force and "chaos_txt" in tracked and now_m - tracked.get("chaos_t", 0.0) < max_age:
             return tracked["chaos_txt"]
         txt = self.log(CHAOS)
         tracked["chaos_txt"] = txt
@@ -5334,7 +5335,9 @@ class Game:
         # A native Bot carrier has no Chaos T record. A Warp Ship must have one.
         frame, ships = self.wave_snapshot(state, tracked)
         if getattr(self, "ui", None):
-            chaos_txt = self._refresh_chaos_cache(tracked, force=bool(ships))
+            chaos_txt = self._refresh_chaos_cache(
+                tracked, force=bool(ships), max_age=1.8 if len(tracked.get("wave_stamps", ())) < 2 else 4.5
+            )
         else:
             chaos_txt = None
             if "copies" not in tracked:
@@ -5498,8 +5501,8 @@ class Game:
                     if not found:
                         # Loss of tracking only nominates candidates. A paired
                         # visual review must show the same wreck and turret.
-                        if has_live_ctrl and math.dist(current["position"][:2], tank_pos[:2]) > 26.0:
-                            self.approach({"position": tank_pos}, 22.0, steps=10)
+                        if has_live_ctrl and math.dist(current["position"][:2], tank_pos[:2]) > 18.0:
+                            self.approach({"position": tank_pos}, 15.5, steps=12)
                         wreck_pt = [tank_pos[0], tank_pos[1], tank_pos[2] + (0.5 if getattr(self, "ui", None) else 0.0)]
                         self.aim(wreck_pt)
                         time.sleep(3.6 if getattr(self, "ui", None) else 3)
@@ -5573,6 +5576,7 @@ class Game:
         weapon_slot = 1
         last_patrol_t = time.monotonic()
         last_seaf_t = time.monotonic() - 95.0
+        last_wave_chase_t = 0.0
         last_seek_counter = 0
         patrol_idx = 0
         patrol_pts: list[tuple[float, float]] = []
@@ -5663,44 +5667,49 @@ class Game:
                         if st_bz:
                             self.waves(st_bz, tracked)
                             moved_for_scene = True
+                # 1b. Time-sensitive carrier interception: a Chaos Warp Ship stays airborne for ~13.6s, so close
+                #     immediately (without waiting 4 combat ticks or rejecting valley hulls from a high plateau)
+                #     whenever an unseen carrier or fresh transport anchor spawns within reachable <=150m range.
+                if not moved_for_scene and need_wave and close_threat_cnt < 2 and (
+                        time.monotonic() - last_wave_chase_t >= 11.0):
+                    far_carriers = [
+                        c for c in self._locate_entity_resources(
+                            CARRIER_SHIPS, max_distance=150.0, require_living_health=False
+                        )
+                        if c["entity"] not in tracked["seen"]
+                    ]
+                    chase_pt = None
+                    if far_carriers:
+                        chase_pt = min(far_carriers, key=lambda r: r["distance"])["position"]
+                    else:
+                        anchors = transport_dispatch_anchors(tracked.get("chaos_txt", ""))
+                        if anchors and anchors[-1][0] > last_chased_dispatch:
+                            last_chased_dispatch, anc = anchors[-1]
+                            if math.dist(anc[:2], state["position"][:2]) <= 145.0:
+                                chase_pt = anc
+                    if chase_pt is not None:
+                        last_wave_chase_t = time.monotonic()
+                        last_seek_counter = counter
+                        moved_for_scene = True
+                        for _ in range(4):
+                            self.approach({"position": chase_pt}, 44.0, steps=4)
+                            st_a = self.view()
+                            if not st_a or sum(1 for t in live_targets(st_a) if t["distance"] < 10.0) >= 2:
+                                break
+                            self.waves(st_a, tracked)
+                            nb_a = getattr(self, "_last_nearby", None) or []
+                            found_c = next(
+                                (r for r in nb_a if r["resource"] in CARRIER_SHIPS
+                                 and airborne(r.get("position"), st_a["position"])
+                                 and r["entity"] not in tracked["seen"]),
+                                None,
+                            )
+                            if found_c:
+                                self._sample_carrier_unload(found_c, tracked)
+                                break
                 # 2. At most ONE bounded 6-step (~18m) battlefield advance every 4 combat ticks so we never
                 #    sprint blindly into fortresses without clearing attackers and banking active combat time.
                 if not moved_for_scene and can_advance:
-                    if need_wave:
-                        far_carriers = [
-                            c for c in self._locate_entity_resources(
-                                CARRIER_SHIPS, max_distance=185.0, require_living_health=False
-                            )
-                            if airborne(c.get("position"), state["position"]) and c["entity"] not in tracked["seen"]
-                        ]
-                        chase_pt = None
-                        if far_carriers:
-                            chase_pt = min(far_carriers, key=lambda r: r["distance"])["position"]
-                        else:
-                            anchors = transport_dispatch_anchors(tracked.get("chaos_txt", ""))
-                            if anchors and anchors[-1][0] > last_chased_dispatch:
-                                last_chased_dispatch, anc = anchors[-1]
-                                if math.dist(anc[:2], state["position"][:2]) <= 165.0:
-                                    chase_pt = anc
-                        if chase_pt is not None:
-                            last_seek_counter = counter
-                            moved_for_scene = True
-                            for _ in range(3):
-                                self.approach({"position": chase_pt}, 42.0, steps=3)
-                                st_a = self.view()
-                                if not st_a or sum(1 for t in live_targets(st_a) if t["distance"] < 10.0) >= 2:
-                                    break
-                                self.waves(st_a, tracked)
-                                nb_a = getattr(self, "_last_nearby", None) or []
-                                found_c = next(
-                                    (r for r in nb_a if r["resource"] in CARRIER_SHIPS
-                                     and airborne(r.get("position"), st_a["position"])
-                                     and r["entity"] not in tracked["seen"]),
-                                    None,
-                                )
-                                if found_c:
-                                    self._sample_carrier_unload(found_c, tracked)
-                                    break
                     if not moved_for_scene and tracked["counts"]["berserker"] == 0:
                         far_bz = self._locate_entity_resources(
                             set(tracked["copies"]), max_distance=280.0, require_living_health=True
@@ -5975,11 +5984,15 @@ def confirm_exit(directory, report, versions, activation, process_code, berserke
         shutil.copyfile(path, folder / path.name)
     exo45_logs = directory / "exo45/logs"
     if report["mode"] == "clones" and exo45_logs.is_dir():
-        for mid in (CAMERA, HUD):
+        for mid in (CLEAN, CAMERA, HUD):
             src = exo45_logs / f"mod-{mid}.log"
+            if mid == CLEAN and not src.exists():
+                continue
             dst = folder / f"exo45-mod-{mid}.log"
             logs["exo45-" + mid] = decode_log(src.read_bytes())
             shutil.copyfile(src, dst)
+        if ("exo45-" + CLEAN) in logs:
+            clean_trace({CLEAN: logs["exo45-" + CLEAN]})
     for path in (run / "modloader.log", run / "game/modloader.log"):
         if path.exists():
             logs[str(path)] = decode_log(path.read_bytes())
@@ -6353,6 +6366,9 @@ def capture_receipt(directory):
             name = f"{prefix}mod-{mid}.log"
             require(name in report["logHashes"], f"unbound {prefix}{mid} log")
             return decode_log((directory / "logs" / name).read_bytes())
+        clean_trace({CLEAN: saved_log(CLEAN)})
+        if f"exo45-mod-{CLEAN}.log" in report["logHashes"]:
+            clean_trace({CLEAN: saved_log(CLEAN, "exo45-")})
         replay_slots(directory, report, actions, saved_log(DOUBLED))
         require(all(report[key] == actions[key] for key in ("combatStartNs", "finishedNs", "combat",
                                                              "activeSeconds", "transportIds")),

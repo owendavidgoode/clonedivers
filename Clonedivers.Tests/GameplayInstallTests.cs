@@ -15,7 +15,7 @@ internal static class GameplayInstallTests
         check(catalog.Artifacts.Where(a => !a.Optional).All(a =>
                 HellForgePreset.Required.Any(required => required.Id == a.Id && required.Version == a.Version)),
             "every required downloadable artifact matches the launcher's required preset version");
-        check(catalog.Id == "build25480438-r30" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8956466 &&
+        check(catalog.Id == "build25480438-r30" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8960187 &&
             SquadFingerprint.Compute(catalog) == "r30-8607",
             "the r30 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r30-8607");
         check(catalog.Artifacts.Count(a => a.Url.Contains("/owendavidgoode/clonedivers/")) == 17 && catalog.Artifacts.Count(a => !a.Url.Contains("/owendavidgoode/clonedivers/")) == 2 &&
@@ -44,10 +44,10 @@ internal static class GameplayInstallTests
         var heavySeaf = catalog.Artifacts.Single(a => a.Id == "local.heavy-seaf-presence");
         check(catalog.Artifacts.Where(a => a.Optional).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(HellForgePreset.Optional) &&
             HellForgePreset.Required.All(r => !HellForgePreset.Optional.Contains(r.Id)) &&
-            cleanExit.Version == "0.3.6" && cleanExit.Bytes == 36491 && cleanExit.Sha256 == "0d9a3a09451d1f063fff838aacd9fc9c337d96158b9b9c37c7c96ec46c25190d" &&
-            cleanExit.ContentHash == "4c59e7240fed0c6bc02660a36e561a863f83ebca51b08c9386572997c111966c" &&
-            cleanExit.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/clean-exit-0.3.6.zip",
-            "Clean Exit stays optional with the exact 0.3.6 SceneGraph parent-index bounds and teardown guard pins");
+            cleanExit.Version == "0.3.7" && cleanExit.Bytes == 40212 && cleanExit.Sha256 == "747adf97875af65d6fcd1398f8435dc774bc78a7573728e44b80a039f55a4755" &&
+            cleanExit.ContentHash == "820ac6e6ca0d5a6fb45b88d716fa896734a1e415e96545d9939c8ce6eb0ffafb" &&
+            cleanExit.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/clean-exit-0.3.7.zip",
+            "Clean Exit stays optional with the exact 0.3.7 SceneGraph, PoseOutput and teardown guard pins");
         check(leafWriter.Name == "LEGO Compact Leaf Writer" && leafWriter.Version == "0.2.13" && leafWriter.Bytes == 300128 &&
             leafWriter.Sha256 == "a06572dcaeebd31394060a31a487a0903e2886338415f952f09e45f3336eb7fe" &&
             leafWriter.ContentHash == "c7f2da3a539eaca8d429d34e8eb0eaef84dcaea3527e2c6dfa643465885de7d8" &&
@@ -122,7 +122,7 @@ internal static class GameplayInstallTests
             "Faster Corpse Cleanup (1.0.6-clonedivers.21), VPM Compat (0.2.1-clonedivers.5), and Heavy SEAF Presence (1.2.0-clonedivers.45) are required in r30");
         using (var stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Tests.CleanExit.json")!)
         using (var manifest = JsonDocument.Parse(stream))
-            check(manifest.RootElement.GetProperty("id").GetString() == cleanExit.Id && manifest.RootElement.GetProperty("version").GetString() == "0.3.6" && cleanExit.Version == "0.3.6" &&
+            check(manifest.RootElement.GetProperty("id").GetString() == cleanExit.Id && manifest.RootElement.GetProperty("version").GetString() == "0.3.7" && cleanExit.Version == "0.3.7" &&
                 !manifest.RootElement.GetProperty("gameplay").GetBoolean(), "Clean Exit declares gameplay false so the official runtime excludes it from co-op matching");
         using (var stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Tests.LegoCompactLeafWriter.json")!)
         using (var manifest = JsonDocument.Parse(stream))

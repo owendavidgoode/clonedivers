@@ -111,14 +111,14 @@
     {
       "Id": "clonedivers.clean-exit",
       "Name": "Clonedivers Clean Exit",
-      "Version": "0.3.6",
-      "ArchiveSha256": "0d9a3a09451d1f063fff838aacd9fc9c337d96158b9b9c37c7c96ec46c25190d",
-      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/clean-exit-0.3.6.zip",
-      "License": "MIT. Client-only task pool exhaustion handling, invalid task rejection and stall diagnostics (0.3.6, gameplay false)",
-      "NativeContentHash": "4c59e7240fed0c6bc02660a36e561a863f83ebca51b08c9386572997c111966c",
+      "Version": "0.3.7",
+      "ArchiveSha256": "747adf97875af65d6fcd1398f8435dc774bc78a7573728e44b80a039f55a4755",
+      "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/clean-exit-0.3.7.zip",
+      "License": "MIT. Client-only task pool exhaustion handling, invalid task rejection and stall diagnostics (0.3.7, gameplay false)",
+      "NativeContentHash": "820ac6e6ca0d5a6fb45b88d716fa896734a1e415e96545d9939c8ce6eb0ffafb",
       "Optional": true,
       "Options": [],
-      "ChangeSummary": "Guard Stingray SceneGraph out-of-range parent indices against crash faults and wake renderer teardown waits (0.3.6, gameplay false, per-player)"
+      "ChangeSummary": "Guard Stingray SceneGraph parent indices and linked-object PoseOutput bone bounds against crash faults and wake renderer teardown waits (0.3.7, gameplay false, per-player)"
     },
     {
       "Id": "clonedivers.lego-compact-leaf-writer",
@@ -442,7 +442,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 8,956,466 B, r30-8607). Every archive has independent SHA-256 and official HellForge content-hash pins.",
+  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 8,960,187 B, r30-8607). Every archive has independent SHA-256 and official HellForge content-hash pins.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",

@@ -792,3 +792,232 @@ static void TestSceneGraph(void)
     printf("  PASS SceneGraph crash path (%u workers x %u node+batch, dirty propagation, nested scratch, TOCTOU)\n",
            SCENE_THREADS, SCENE_ITERATIONS);
 }
+
+/* Reconstruct crash-1520.dmp (+0x58EB98 / +0x58EDFC): 106-node CIS AAT PoseOutputContainer
+ * ending right at a PAGE_NOACCESS boundary with 4-word dirty_words followed immediately by
+ * non-zero heap canary words, while subsystem unit_key 0x2F94C carries 10 attached items
+ * including OOB vanilla tank bones 186 (0xBA), 196 (0xC4), same-word OOB bone 115, and
+ * unrepresentable 0xFFFFFFFF sentinel. Native mock executes the exact unchecked BitArray +
+ * 48-byte SQT load sequence for both use_sqt==1 and use_sqt==0. */
+typedef struct MockPoseItemDesc {
+    uint32_t sub_idx;
+    uint32_t node_idx;
+    uint32_t unit_ref;
+    uint32_t flags;
+} MockPoseItemDesc;
+
+static unsigned g_mock_pose_calls;
+static unsigned g_mock_pose_valid_hits;
+static float    g_mock_pose_accum;
+static int      g_mock_pose_inject_toctou;
+static uint32_t *g_mock_pose_toctou_slot;
+
+static void __fastcall MockPoseOutputSync(void *subsys, uint32_t unit_key, const void *pose_ptr, uint8_t use_sqt)
+{
+    ++g_mock_pose_calls;
+    if (g_mock_pose_inject_toctou && g_mock_pose_toctou_slot)
+        *g_mock_pose_toctou_slot = (g_mock_pose_inject_toctou == 2) ? 0xFFFFFFFFu : 186u;
+    const PoseOutputContainer *pose = (const PoseOutputContainer *)pose_ptr;
+    assert(subsys && pose && pose->dirty_words);
+    uint32_t active = *(const uint32_t *)((uintptr_t)subsys + 0x1E8u);
+    if (!active || !pose->dirty_num_bits || !(pose->dirty_words[0] & 1u)) return;
+
+    uint32_t mod = *(const uint32_t *)((uintptr_t)subsys + 0x1ECu);
+    uint32_t cap = *(const uint32_t *)((uintptr_t)subsys + 0x1D0u);
+    const PoseSubsysHashEntry *entries = *(const PoseSubsysHashEntry *const *)((uintptr_t)subsys + 0x1D8u);
+    uint32_t mask = *(const uint32_t *)((uintptr_t)subsys + 0x38u);
+    const MockPoseItemDesc *items = *(const MockPoseItemDesc *const *)((uintptr_t)subsys + 0x1C0u);
+
+    uint32_t h1 = unit_key * 0x5BD1E995u;
+    uint32_t h2 = (h1 ^ (h1 >> 24)) * 0x5BD1E995u;
+    uint32_t idx = h2 % mod;
+    if (idx == (uint32_t)POSE_HASH_CHAIN_END || entries[idx].next == POSE_HASH_EMPTY_SLOT) return;
+    while (entries[idx].key != unit_key) {
+        if (entries[idx].next == POSE_HASH_CHAIN_END) return;
+        idx = (uint32_t)entries[idx].next;
+    }
+    if (idx >= cap) return;
+    while (idx < cap && entries[idx].next < 0) ++idx;
+    if (idx >= cap) return;
+
+    const PoseSubsysHashEntry *e = &entries[idx];
+    const uint32_t *handles = (e->count <= 2u) ? e->u.inline_handles : (const uint32_t *)e->u.handles_ptr;
+    for (uint32_t i = 0; i < e->count; ++i) {
+        uint32_t slot = handles[i] & mask;
+        uint32_t node = items[slot].node_idx;
+        /* Exact unchecked +0x58EB74 / +0x58EDD3 BitArray test & 48-byte SQT load! */
+        uint32_t bit_index = node + 1u;
+        uint32_t word = pose->dirty_words[bit_index >> 5];
+        if ((word & (1u << (bit_index & 31u))) == 0u) continue;
+        const float *sqt = (const float *)(pose->sqt_poses + (size_t)node * POSE_SQT_STRIDE_BYTES);
+        g_mock_pose_accum += use_sqt ? (sqt[0] + sqt[4] + sqt[8]) : (sqt[0] + sqt[8]);
+        ++g_mock_pose_valid_hits;
+    }
+    _mm_setcsr(_mm_getcsr() | _MM_FLUSH_ZERO_ON);
+    SetLastError(ERROR_BUSY);
+}
+
+static void TestPoseOutputGuard(void)
+{
+    HfApi api = {.log = MockHfLog};
+    struct HfMod mod = {&api};
+    g_hf = &api;
+    self = &mod;
+    g_orig_pose_output_sync = MockPoseOutputSync;
+    g_pose_repairs = 0u;
+    g_pose_sample = 0ULL;
+
+    SYSTEM_INFO info;
+    GetSystemInfo(&info);
+    size_t page = info.dwPageSize;
+
+    /* Place 106 * 48 = 5,088-byte SQT pose array flush against a PAGE_NOACCESS page so any read >= 106 faults! */
+    uint8_t *sqt_pages = VirtualAlloc(NULL, 3u * page, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    uint8_t *dirty_pages = VirtualAlloc(NULL, 2u * page, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    assert(sqt_pages && dirty_pages);
+    DWORD old_prot = 0;
+    assert(VirtualProtect(sqt_pages + 2u * page, page, PAGE_NOACCESS, &old_prot));
+    uintptr_t sqt_base = (uintptr_t)(sqt_pages + 2u * page) - 106u * POSE_SQT_STRIDE_BYTES;
+    for (uint32_t b = 0; b < 106u; ++b) {
+        float *f = (float *)(sqt_base + (size_t)b * POSE_SQT_STRIDE_BYTES);
+        f[0] = (float)(b + 1u);
+        f[4] = 2.0f;
+        f[8] = 3.0f;
+    }
+
+    /* 4-word (128-bit) dirty_words followed by 0xFFFFFFFF heap garbage in words 4..31 (including word 5 bit 27 for bone 186
+     * and word 6 bit 5 for bone 196, plus stale 1 bits in bits 107..127 of word 3 for same-word OOB bone 115!). */
+    uint32_t *raw_dirty = (uint32_t *)dirty_pages;
+    memset(raw_dirty, 0xFF, 32u * sizeof(uint32_t));
+
+    PoseOutputContainer live_pose;
+    memset(&live_pose, 0, sizeof(live_pose));
+    live_pose.count = 106u;
+    live_pose.capacity = 106u;
+    live_pose.sqt_poses = sqt_base;
+    live_pose.dirty_words = raw_dirty;
+    live_pose.dirty_num_bits = 128u;
+
+    /* Build subsystem matching crash-1520.dmp: mod=11223 (0x2BD7), cap=15376 (0x3C10), mask=0x7FFF, key=0x2F94C -> bucket 9071. */
+    uint8_t subsys[0x200];
+    memset(subsys, 0, sizeof(subsys));
+    uint32_t cap = 0x3C10u, mod_val = 0x2BD7u, mask = 0x7FFFu, active = 641u, items_cnt = 1024u;
+    PoseSubsysHashEntry *table = (PoseSubsysHashEntry *)calloc(cap, sizeof(PoseSubsysHashEntry));
+    MockPoseItemDesc *items = (MockPoseItemDesc *)calloc(items_cnt, sizeof(MockPoseItemDesc));
+    assert(table && items);
+    for (uint32_t i = 0; i < cap; ++i) table[i].next = POSE_HASH_EMPTY_SLOT;
+
+    uint32_t unit_key = 0x0002F94Cu;
+    uint32_t h1 = unit_key * 0x5BD1E995u;
+    uint32_t h2 = (h1 ^ (h1 >> 24)) * 0x5BD1E995u;
+    uint32_t bucket = h2 % mod_val;
+    assert(bucket == 9071u);
+
+    uint32_t handles[10] = {10, 11, 12, 13, 14, 15, 16, 17, 18, 19};
+    const uint32_t test_nodes[10] = {0, 5, 42, 186, 196, 115, 105, 106, 88, 19};
+    for (uint32_t i = 0; i < 10u; ++i) {
+        items[10u + i].sub_idx = 600u + i;
+        items[10u + i].node_idx = test_nodes[i]; /* 6 valid (<106: 0,5,42,105,88,19) + 4 OOB (186,196,115,106) */
+        items[10u + i].unit_ref = 0x0022F94Cu;
+        items[10u + i].flags = 1u;
+    }
+    table[bucket].key = unit_key;
+    table[bucket].u.handles_ptr = (uintptr_t)handles;
+    table[bucket].count = 10u;
+    table[bucket].capacity = 16u;
+    table[bucket].next = POSE_HASH_CHAIN_END;
+    table[bucket].hash_cache = h2;
+
+    uintptr_t table_ptr = (uintptr_t)table;
+    uintptr_t items_ptr = (uintptr_t)items;
+    memcpy(subsys + 0x38u, &mask, sizeof(mask));
+    memcpy(subsys + 0x1B8u, &items_cnt, sizeof(items_cnt));
+    memcpy(subsys + 0x1C0u, &items_ptr, sizeof(items_ptr));
+    memcpy(subsys + 0x1D0u, &cap, sizeof(cap));
+    memcpy(subsys + 0x1D8u, &table_ptr, sizeof(table_ptr));
+    memcpy(subsys + 0x1E8u, &active, sizeof(active));
+    memcpy(subsys + 0x1ECu, &mod_val, sizeof(mod_val));
+
+    /* Replay both use_sqt == 1 (+0x58EB98) and use_sqt == 0 (+0x58EDFC): 6 valid bones run, all 4 OOB bones skipped! */
+    g_mock_pose_calls = g_mock_pose_valid_hits = 0u;
+    g_mock_pose_accum = 0.0f;
+    unsigned int orig_csr = _mm_getcsr() & ~_MM_FLUSH_ZERO_ON;
+    _mm_setcsr(orig_csr);
+    SetLastError(ERROR_RETRY);
+    Detour_PoseOutput_SyncUnit(subsys, unit_key, &live_pose, 1u);
+    assert(GetLastError() == ERROR_BUSY && (_mm_getcsr() & _MM_FLUSH_ZERO_ON) != 0u);
+    _mm_setcsr(orig_csr);
+    Detour_PoseOutput_SyncUnit(subsys, unit_key, &live_pose, 0u);
+    _mm_setcsr(orig_csr);
+    assert(g_mock_pose_calls == 2u && g_mock_pose_valid_hits == 12u);
+    assert(atomic_load(&g_pose_repairs) == 2u);
+    /* Caller dirty_words and items were never mutated in place. */
+    assert(raw_dirty[3] == 0xFFFFFFFFu && raw_dirty[5] == 0xFFFFFFFFu && items[13].node_idx == 186u);
+    LogPoseRepair();
+    assert(strstr(g_last_hf_log, "POSE_BOUNDS_GUARD: total=2 node=186 count=106 action=oob_bone_masked_clean") != NULL);
+
+    /* Inline <=2 handle array + 0xFFFFFFFF unrepresentable bone sentinel (whose +1 wraps to 0 in 32-bit lea) rejected safely! */
+    table[bucket].count = 2u;
+    table[bucket].u.inline_handles[0] = 10u;
+    table[bucket].u.inline_handles[1] = 13u;
+    items[13].node_idx = 0xFFFFFFFFu;
+    Detour_PoseOutput_SyncUnit(subsys, unit_key, &live_pose, 1u);
+    assert(g_mock_pose_calls == 2u && atomic_load(&g_pose_repairs) == 3u);
+    LogPoseRepair();
+    assert(strstr(g_last_hf_log, "action=unrepresentable_bone_skipped") != NULL);
+
+    /* Inline 2 valid bones pass with 0 repairs; TLS reuse after a 200-bone unit still masks a concurrent TOCTOU bone-186 mutation! */
+    items[13].node_idx = 105u;
+    Detour_PoseOutput_SyncUnit(subsys, unit_key, &live_pose, 1u);
+    assert(g_mock_pose_calls == 3u && g_mock_pose_valid_hits == 14u && atomic_load(&g_pose_repairs) == 3u);
+    {
+        uint8_t big_sqt[200u * POSE_SQT_STRIDE_BYTES];
+        memset(big_sqt, 0, sizeof(big_sqt));
+        PoseOutputContainer big_pose = live_pose;
+        big_pose.count = 200u;
+        big_pose.capacity = 200u;
+        big_pose.sqt_poses = (uintptr_t)big_sqt;
+        big_pose.dirty_num_bits = 224u;
+        items[13].node_idx = 186u;
+        Detour_PoseOutput_SyncUnit(subsys, unit_key, &big_pose, 1u);
+        assert(g_mock_pose_calls == 4u && g_mock_pose_valid_hits == 16u && atomic_load(&g_pose_repairs) == 3u);
+        items[13].node_idx = 105u;
+        g_mock_pose_toctou_slot = &items[13].node_idx;
+        g_mock_pose_inject_toctou = 2; /* concurrent 0xFFFFFFFF mutation on live items[13] mid-call! */
+        Detour_PoseOutput_SyncUnit(subsys, unit_key, &live_pose, 1u);
+        g_mock_pose_inject_toctou = 0;
+        g_mock_pose_toctou_slot = NULL;
+        /* Both valid frozen bones (0 and 105) executed cleanly despite live items[13] turning 0xFFFFFFFF! */
+        assert(items[13].node_idx == 0xFFFFFFFFu);
+        items[13].node_idx = 105u;
+        assert(g_mock_pose_calls == 5u && g_mock_pose_valid_hits == 18u && atomic_load(&g_pose_repairs) == 3u);
+    }
+    Detour_PoseOutput_SyncUnit(subsys, 0x12345u, &live_pose, 1u);
+    assert(g_mock_pose_calls == 5u && atomic_load(&g_pose_repairs) == 3u);
+
+    /* Corrupted negative next on a matched key bails out instead of advancing onto an unrelated neighbor slot! */
+    table[bucket + 1u].key = 0x77777u;
+    table[bucket + 1u].count = 2u;
+    table[bucket + 1u].u.inline_handles[0] = 10u;
+    table[bucket + 1u].u.inline_handles[1] = 11u;
+    table[bucket + 1u].next = POSE_HASH_CHAIN_END;
+    table[bucket].next = -3; /* corrupted free-list marker on matched key */
+    Detour_PoseOutput_SyncUnit(subsys, unit_key, &live_pose, 1u);
+    assert(g_mock_pose_calls == 5u && atomic_load(&g_pose_repairs) == 4u);
+
+    /* Corrupt cyclic hash chain and NULL/unreadable inputs fail closed without hanging or faulting. */
+    table[bucket].key = 0x99999u;
+    table[bucket].next = (int32_t)bucket; /* self-cycle */
+    Detour_PoseOutput_SyncUnit(subsys, unit_key, &live_pose, 1u);
+    assert(g_mock_pose_calls == 5u && atomic_load(&g_pose_repairs) == 5u);
+    Detour_PoseOutput_SyncUnit(NULL, unit_key, &live_pose, 1u);
+    Detour_PoseOutput_SyncUnit(subsys, unit_key, NULL, 1u);
+    assert(g_mock_pose_calls == 5u && atomic_load(&g_pose_repairs) == 7u);
+
+    free(table);
+    free(items);
+    assert(VirtualFree(sqt_pages, 0, MEM_RELEASE) && VirtualFree(dirty_pages, 0, MEM_RELEASE));
+    g_hf = NULL;
+    self = NULL;
+    puts("  PASS PoseOutput bounds guard (crash-1520.dmp AAT bone 186/196, same-word OOB 115, 0xFFFFFFFF wrap, cyclic hash)");
+}

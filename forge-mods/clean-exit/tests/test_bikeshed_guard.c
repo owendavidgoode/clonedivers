@@ -1,4 +1,4 @@
-/* C11 unit & binary-capture verification suite for Clonedivers Clean Exit v0.3.6:
+/* C11 unit & binary-capture verification suite for Clonedivers Clean Exit v0.3.7:
  *   1. Fast path + channel calculation (queue_group + priority * 3, e.g. 1 + 3*3 = 10) + OOB channel safety.
  *   2. Transient 8,192-slot Bikeshed exhaustion rescued via worker wake (+0x625F80) + Channel 10 ExecuteOne
  *      drain (+0x624D00), both live (active_workers > 0 after 15 ms) and teardown (active_workers == 0
@@ -1384,7 +1384,7 @@ static uint8_t* g_fake_exe_image;
 static size_t   g_fake_exe_hooks_count;
 static size_t   g_fail_registration;
 static int      g_reenter_registration;
-static uint32_t g_fake_exe_hooked_rvas[12];
+static uint32_t g_fake_exe_hooked_rvas[16];
 
 static int MockApiRead(uintptr_t address, void* buffer, size_t size)
 {
@@ -1625,7 +1625,8 @@ static void Test4_CapturePinVerification(const char* capture_arg)
     const struct { const BikeshedPinSpec *pins; size_t count, hooks; } groups[] = {
         {kBinkPins, ARRAYSIZE(kBinkPins), 1},
         {kScenePins, ARRAYSIZE(kScenePins), 2},
-        {kRenderPins, ARRAYSIZE(kRenderPins), 3}
+        {kRenderPins, ARRAYSIZE(kRenderPins), 3},
+        {kPosePins, ARRAYSIZE(kPosePins), 1}
     };
     unsigned corruptions = 0;
     for (unsigned group = 0; group < ARRAYSIZE(groups); ++group) {
@@ -1647,33 +1648,49 @@ static void Test4_CapturePinVerification(const char* capture_arg)
             g_fake_exe_image[pin->rva] ^= 1;
             OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
             assert(g_bink_installed == (group != 0) && g_scene_installed == (group != 1));
-            assert(g_render_installed == (group != 2));
-            assert(g_fake_exe_hooks_count == 11 - groups[group].hooks);
+            assert(g_render_installed == (group != 2) && g_pose_installed == (group != 3));
+            assert(g_fake_exe_hooks_count == 12 - groups[group].hooks);
             g_fake_exe_image[pin->rva] ^= 1;
-            g_bink_installed = g_scene_installed = g_render_installed = 0;
+            g_bink_installed = g_scene_installed = g_render_installed = g_pose_installed = 0;
             g_fake_exe_hooks_count = 5;
         }
     }
     for (g_fail_registration = 7; g_fail_registration <= 8; ++g_fail_registration) {
-        /* SceneGraph hook 1 or 2 fails -> unwinds cleanly, no stale registration on retry */
+        /* SceneGraph hook 1 or 2 fails -> unwinds cleanly, no stale registration on retry.
+         * On 8, single-hook PoseOutput succeeds as hook 7 after SceneGraph and Render unwind to 6. */
+        g_pose_installed = 0;
+        g_fake_exe_hooks_count = (g_bink_installed != 0) ? 6u : 5u;
         OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
-        assert(g_bink_installed && !g_scene_installed && !g_render_installed && g_fake_exe_hooks_count == 6);
+        int pose_ok = (g_fail_registration > 7);
+        assert(g_bink_installed && !g_scene_installed && !g_render_installed &&
+               g_pose_installed == pose_ok && g_fake_exe_hooks_count == (size_t)(6 + pose_ok));
     }
     for (g_fail_registration = 9; g_fail_registration <= 11; ++g_fail_registration) {
+        g_pose_installed = 0;
+        g_fake_exe_hooks_count = g_scene_installed ? 8u : 6u;
         OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
-        assert(g_bink_installed && g_scene_installed && !g_render_installed && g_fake_exe_hooks_count == 8);
+        int pose_ok = (g_fail_registration > 9);
+        assert(g_bink_installed && g_scene_installed && !g_render_installed &&
+               g_pose_installed == pose_ok && g_fake_exe_hooks_count == (size_t)(8 + pose_ok));
     }
+    g_pose_installed = 0;
+    g_fake_exe_hooks_count = 8u;
+    g_fail_registration = 12;
+    OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
+    assert(g_bink_installed && g_scene_installed && g_render_installed && !g_pose_installed && g_fake_exe_hooks_count == 11);
     g_fail_registration = 0;
     g_reenter_registration = 1;
     OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
     OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
-    assert(g_bink_installed && g_scene_installed && g_render_installed && g_fake_exe_hooks_count == 11);
+    assert(g_bink_installed && g_scene_installed && g_render_installed && g_pose_installed && g_fake_exe_hooks_count == 12);
     assert(g_fake_exe_hooked_rvas[5] == 0x13F5770 && g_fake_exe_hooked_rvas[6] == 0x5B3170 &&
            g_fake_exe_hooked_rvas[7] == 0x596F80 && g_fake_exe_hooked_rvas[8] == 0x106030 &&
-           g_fake_exe_hooked_rvas[9] == 0x528210 && g_fake_exe_hooked_rvas[10] == 0x6156F0);
-    g_bikeshed_guard_installed = g_bink_installed = g_scene_installed = g_render_installed = 0;
-    printf("  PASS IO/SceneGraph/renderer pins (%u/%u/%u, %u single-byte corruptions, rollback and re-entry)\n",
-           (unsigned)ARRAYSIZE(kBinkPins), (unsigned)ARRAYSIZE(kScenePins), (unsigned)ARRAYSIZE(kRenderPins), corruptions);
+           g_fake_exe_hooked_rvas[9] == 0x528210 && g_fake_exe_hooked_rvas[10] == 0x6156F0 &&
+           g_fake_exe_hooked_rvas[11] == 0x58E9E0);
+    g_bikeshed_guard_installed = g_bink_installed = g_scene_installed = g_render_installed = g_pose_installed = 0;
+    printf("  PASS IO/SceneGraph/renderer/pose pins (%u/%u/%u/%u, %u single-byte corruptions, rollback and re-entry)\n",
+           (unsigned)ARRAYSIZE(kBinkPins), (unsigned)ARRAYSIZE(kScenePins),
+           (unsigned)ARRAYSIZE(kRenderPins), (unsigned)ARRAYSIZE(kPosePins), corruptions);
 
     /* DllMain TLS cleanup check: process exit (lpvReserved != NULL) keeps index; dynamic FreeLibrary (NULL) frees it */
     assert(g_drain_tls_index != TLS_OUT_OF_INDEXES);
@@ -1768,6 +1785,7 @@ int main(int argc, char** argv)
     TestMissionBarrier();
     TestBinkRing();
     TestSceneGraph();
+    TestPoseOutputGuard();
     TestUnreadableReadyHeadsStayPending();
     TestCreateTasksPreservesNativeState();
     TestRenderWait();

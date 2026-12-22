@@ -50,8 +50,10 @@ def inspect(root: Path, minimum_age: float = 20.0) -> dict:
             if stream.read() != b"\n":
                 raise ValueError(f"Truncated trace {path.name}")
     guard_log = root / "mod-clonedivers.clean-exit.log"
+    guard_text = guard_log.read_text(encoding="utf-8-sig")
     guards = [g for g in rows(guard_log, "BIKESHED_POOL_GUARD:") if "installed" in g]
-    versions = re.findall(r"\bclean exit (\S+) loaded\b", guard_log.read_text(encoding="utf-8-sig"))
+    pose_guards = [g for g in rows(guard_log, "PoseOutput guard ") if "installed" in g]
+    versions = re.findall(r"\bclean exit (\S+) loaded\b", guard_text)
     result = json.loads((root / "result.json").read_text(encoding="utf-8-sig"))
     if "runId" in result and (result["runId"] != root.name or not re.fullmatch("[a-f0-9]{32}", root.name)):
         raise ValueError("Session identity mismatch")
@@ -84,11 +86,16 @@ def inspect(root: Path, minimum_age: float = 20.0) -> dict:
                                            "installedExeUnchanged", "installedDllUnchanged")):
         errors.append("Game file verification failed")
     # Clean Exit 0.3.4+ dropped two prologue checks. Historical controls still require ten.
-    pins = {"0.3.0": "10", "0.3.1": "10", "0.3.2": "10", "0.3.3": "10", "0.3.4": "8", "0.3.5": "8", "0.3.6": "8"}
+    pins = {"0.3.0": "10", "0.3.1": "10", "0.3.2": "10", "0.3.3": "10",
+            "0.3.4": "8", "0.3.5": "8", "0.3.6": "8", "0.3.7": "8"}
     expected = pins.get(versions[0]) if len(versions) == 1 else None
     if not expected or len(guards) != 1 or any(guards[0].get(k) != v for k, v in
                                                (("installed", "1"), ("pins", expected), ("hooks", "5"))):
         errors.append("Task pool guard was not fully active")
+    if len(versions) == 1 and versions[0] not in {"0.3.0", "0.3.1", "0.3.2", "0.3.3", "0.3.4", "0.3.5", "0.3.6"}:
+        if len(pose_guards) != 1 or any(pose_guards[0].get(k) != v for k, v in
+                                        (("installed", "1"), ("pins", "8"), ("failed", "none"))):
+            errors.append("PoseOutput guard was not active")
     reserved = int(waves[-1]["mission_spawned"]) - trace
     if trace != sum(totals.values()) or any(
         int(w["window_spawns"]) != sum(int(w[k]) for k in totals) for w in waves

@@ -511,15 +511,26 @@ class NativeTests(unittest.TestCase):
 
     def test_clean_exit_guard(self):
         text = ("SceneGraph guard installed=1 pins=19 failed=none\nRenderWait guard installed=1 pins=18 failed=none\n"
+                "PoseOutput guard installed=1 pins=8 failed=none\n"
                 "BIKESHED_POOL_GUARD: installed=1 pins=8 hooks=5 tm_present=1\n"
-                "SCENEGRAPH_BOUNDS_GUARD: total=1 parent=0xFFFF action=detach")
+                "SCENEGRAPH_BOUNDS_GUARD: total=1 parent=0xFFFF action=detach\n"
+                "POSE_BOUNDS_GUARD: total=1 node=186 count=106 action=oob_bone_masked_clean")
         qa.clean_trace({qa.CLEAN: text})
-        for reason in ["0x5b3345", "exe+0x615714", "exe+005B3345", "+0xC948A", "exe+0x626296", "guard_intervention=1",
+        for reason in ["0x5b3345", "0x58eb98", "exe+0x58edfc", "exe+0x615714", "exe+005B3345", "+0xC948A",
+                       "exe+0x626296", "guard_intervention=1", "PoseOutput guard installed=0",
                        "MAIN_THREAD_STALL_SAMPLE", "0xc0000005", "UNHANDLED EXCEPTION"]:
             with self.assertRaises(qa.Blocked):
                 qa.clean_trace({qa.CLEAN: text, "modloader": reason})
         with self.assertRaises(qa.Blocked):
             qa.clean_trace({qa.CLEAN: text.replace("pins=19", "pins=18")})
+        with self.assertRaises(qa.Blocked):
+            qa.clean_trace({qa.CLEAN: text.replace("PoseOutput guard installed=1 pins=8 failed=none\n", "")})
+        with self.assertRaises(qa.Blocked):
+            qa.clean_trace({qa.CLEAN: text.replace("PoseOutput guard installed=1 pins=8", "PoseOutput guard installed=1 pins=7")})
+        with self.assertRaises(qa.Blocked):
+            qa.clean_trace({qa.CLEAN: text + "\nPoseOutput guard installed=1 pins=8 failed=none"})
+        with self.assertRaises(qa.Blocked):
+            qa.clean_trace({qa.CLEAN: text + "\nPoseOutput guard installed=1 pins=7 failed=PoseSqtBit"})
 
 
 class SpeechTests(unittest.TestCase):
@@ -1341,6 +1352,7 @@ class Observations(unittest.TestCase):
 
     def test_armor_and_shuttle_native_receipts(self):
         clean = ("SceneGraph guard installed=1 pins=19 failed=none\nRenderWait guard installed=1 pins=18 failed=none\n"
+                 "PoseOutput guard installed=1 pins=8 failed=none\n"
                  "BIKESHED_POOL_GUARD: installed=1 pins=8 hooks=5\n")
         camera = "ready v0.1.15\nECP_LAMBDA wing pair active entity=22 height=48\n"
         writer = "ATST_WRITER health walkers=2 pilot_lifts=40 weapon_lifts=10 converged=7 wrecks=1 grounded_feet=80\n"
@@ -1587,6 +1599,10 @@ class CombatTests(unittest.TestCase):
 
         game.input.perform.side_effect = perform
         logs = {
+            qa.CLEAN: ("SceneGraph guard installed=1 pins=19 failed=none\n"
+                       "RenderWait guard installed=1 pins=18 failed=none\n"
+                       "PoseOutput guard installed=1 pins=8 failed=none\n"
+                       "BIKESHED_POOL_GUARD: installed=1 pins=8 hooks=5\n"),
             qa.CAMERA: "",
             qa.HUD: HUD_LOG,
             qa.CHAOS: warp_journal(),
@@ -2269,6 +2285,13 @@ class SessionSafety(unittest.TestCase):
         with patch.dict(qa.sys.modules, {"hd2h": SimpleNamespace(controls=fake_controls), "hd2h.controls": fake_controls}):
             merged = game6.nearby()
         self.assertEqual([r["entity"] for r in merged], [100, 4195237])
+        tracked_cache = {}
+        game6.log = Mock(return_value=dispatch_log)
+        with patch.object(qa.time, "monotonic", side_effect=[10.0, 12.2, 13.0]):
+            game6._refresh_chaos_cache(tracked_cache, max_age=1.8)
+            game6._refresh_chaos_cache(tracked_cache, max_age=1.8)
+            game6._refresh_chaos_cache(tracked_cache, max_age=1.8)
+        self.assertEqual(game6.log.call_count, 2)
 
 
 if __name__ == "__main__":

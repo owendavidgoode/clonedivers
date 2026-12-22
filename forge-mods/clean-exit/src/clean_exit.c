@@ -1,6 +1,6 @@
-/* Clonedivers Clean Exit v0.3.6, game build 25480438, SDK 20.
+/* Clonedivers Clean Exit v0.3.7, game build 25480438, SDK 20.
  *
- * SceneGraph transforms isolate invalid links without editing the worker-shared topology.
+ * SceneGraph transforms and linked-object pose syncs isolate invalid bone links without editing shared engine memory.
  * Short Bink streams fall back to native direct IO on alignment underflow.
  * The renderer shutdown poll may wake only verified, runnable shared work.
  * 1. Stingray Bikeshed Task Pool Guard & Bounds Validator (HF_EVENT_GAME_LOADED):
@@ -826,6 +826,373 @@ static void __fastcall Detour_SceneGraph_TransformBatch(void *core, const void *
     SetLastError(post_err);
 }
 
+/* Linked world attachment pose sync (+0x58E9E0, dispatched for all six world attachment
+ * subsystems at +0x1E86FD..+0x1E877A) tests dirty_words[(item->node_index + 1) >> 5] and
+ * indexes sqt_poses[item->node_index] (48 bytes/bone) without checking item->node_index < pose->count.
+ * When native damage/effect logic attaches vanilla high bone indices (e.g. 186 / 196 from a
+ * 198-node tank) to a 106-node modded skeleton (dirty_num_bits = 128), the unguarded bit test
+ * reads past dirty_words into adjacent heap memory and faults across page boundaries at +0x58EB98
+ * (use_sqt != 0) or +0x58EDFC (use_sqt == 0). Pass a private PoseOutputContainer header backed by
+ * a private zero-extended dirty_words snapshot with bits > pose->count masked to 0 so all valid
+ * bones [0 .. count - 1] update normally while out-of-range bones cleanly take native jnb skip,
+ * with zero writes to shared engine memory. */
+#define POSE_GUARD_MAX_BITS   65536u
+#define POSE_GUARD_MAX_WORDS  (POSE_GUARD_MAX_BITS >> 5)
+#define POSE_SQT_STRIDE_BYTES 48u
+#define POSE_INLINE_ITEMS     256u
+#define POSE_SUBSYS_BYTES     0x1F0u
+#define POSE_HASH_CHAIN_END   0x7FFFFFFF
+#define POSE_HASH_EMPTY_SLOT  (-2)
+
+typedef struct PoseOutputContainer {
+    uintptr_t vtable;          /* +0x00 */
+    uint64_t  flags08;         /* +0x08 */
+    uint32_t  count;           /* +0x10 */
+    uint32_t  capacity;        /* +0x14 */
+    uintptr_t sqt_poses;       /* +0x18 */
+    uintptr_t sqt_alloc;       /* +0x20 */
+    uint32_t  aux_count;       /* +0x28 */
+    uint32_t  aux_capacity;    /* +0x2C */
+    uintptr_t aux_poses;       /* +0x30 */
+    uintptr_t aux_alloc;       /* +0x38 */
+    uint64_t  extra40;         /* +0x40 */
+    uint64_t  extra48;         /* +0x48 */
+    uint32_t *dirty_words;     /* +0x50 */
+    uint32_t  dirty_num_bits;  /* +0x58 */
+    uint32_t  dirty_pad5C;     /* +0x5C */
+    uintptr_t dirty_alloc;     /* +0x60 */
+} PoseOutputContainer;
+
+typedef struct PoseSubsysHashEntry {
+    uint32_t key;              /* +0x00 */
+    uint32_t pad04;            /* +0x04 */
+    union {
+        uint32_t  inline_handles[2];
+        uintptr_t handles_ptr;
+    } u;                       /* +0x08 */
+    uint32_t count;            /* +0x10 */
+    uint32_t capacity;         /* +0x14 */
+    int32_t  next;             /* +0x18 */
+    uint32_t hash_cache;       /* +0x1C */
+} PoseSubsysHashEntry;
+
+typedef struct PoseOutputScratch {
+    _Alignas(16) PoseOutputContainer local_pose;
+    _Alignas(16) uint8_t local_subsys[POSE_SUBSYS_BYTES];
+    PoseSubsysHashEntry local_entry;
+    uint32_t inline_handles[POSE_INLINE_ITEMS];
+    uint8_t  inline_items[POSE_INLINE_ITEMS * 16u];
+    uint32_t dirty_words[POSE_GUARD_MAX_WORDS];
+    uint32_t nonzero_words;
+    int busy;
+} PoseOutputScratch;
+
+HF_ASSERT_OFFSET(PoseOutputContainer, count, 0x10);
+HF_ASSERT_OFFSET(PoseOutputContainer, sqt_poses, 0x18);
+HF_ASSERT_OFFSET(PoseOutputContainer, dirty_words, 0x50);
+HF_ASSERT_OFFSET(PoseOutputContainer, dirty_num_bits, 0x58);
+HF_ASSERT_SIZE(PoseOutputContainer, 0x68);
+HF_ASSERT_OFFSET(PoseSubsysHashEntry, u, 0x08);
+HF_ASSERT_OFFSET(PoseSubsysHashEntry, count, 0x10);
+HF_ASSERT_OFFSET(PoseSubsysHashEntry, next, 0x18);
+HF_ASSERT_SIZE(PoseSubsysHashEntry, 0x20);
+
+typedef void (__fastcall *PoseOutputSyncFn)(void *, uint32_t, const void *, uint8_t);
+static PoseOutputSyncFn g_orig_pose_output_sync;
+static _Thread_local PoseOutputScratch g_tls_pose_scratch;
+
+enum PoseRepair { POSE_INVALID = 1, POSE_OOB_SKIPPED, POSE_UNREPRESENTABLE };
+static atomic_uint g_pose_repairs;
+static _Atomic uint64_t g_pose_sample;
+
+static void NotePoseRepair(uint32_t node, uint16_t count, enum PoseRepair action)
+{
+    unsigned n = atomic_fetch_add_explicit(&g_pose_repairs, 1, memory_order_relaxed) + 1;
+    if (n <= 8 || !(n & (n - 1)))
+        atomic_store(&g_pose_sample, ((uint64_t)node << 32) | ((uint32_t)action << 16) | count);
+}
+
+static void LogPoseRepair(void)
+{
+    if (!atomic_load_explicit(&g_pose_sample, memory_order_relaxed)) return;
+    uint64_t sample = atomic_exchange(&g_pose_sample, 0);
+    if (!sample) return;
+    static const char *const actions[] = {
+        "unknown", "invalid_pose_or_subsys", "oob_bone_masked_clean", "unrepresentable_bone_skipped"
+    };
+    unsigned act = (unsigned)((sample >> 16) & 0xffffu);
+    if (act >= ARRAYSIZE(actions)) act = 0u;
+    char msg[176];
+    snprintf(msg, sizeof(msg), "POSE_BOUNDS_GUARD: total=%u node=%u count=%u action=%s",
+             atomic_load(&g_pose_repairs), (unsigned)(sample >> 32), (unsigned)(sample & 0xffffu),
+             actions[act]);
+    LogBoth(msg);
+}
+
+static void __fastcall Detour_PoseOutput_SyncUnit(void *subsys, uint32_t unit_key, const void *pose, uint8_t use_sqt)
+{
+    DWORD error = GetLastError();
+    if (!subsys || !IsReadableSpan((uintptr_t)subsys, POSE_SUBSYS_BYTES)) {
+        SetLastError(error);
+        NotePoseRepair(0, 0, POSE_INVALID);
+        return;
+    }
+    uint8_t subsys_snap[POSE_SUBSYS_BYTES];
+    memcpy(subsys_snap, subsys, POSE_SUBSYS_BYTES);
+    if (*(const uint32_t *)(subsys_snap + 0x1E8u) == 0u) {
+        SetLastError(error);
+        return;
+    }
+    if (!pose || !IsReadableSpan((uintptr_t)pose, sizeof(PoseOutputContainer))) {
+        SetLastError(error);
+        NotePoseRepair(0, 0, POSE_INVALID);
+        return;
+    }
+
+    PoseOutputContainer snap;
+    memcpy(&snap, pose, sizeof(snap));
+    if (snap.dirty_num_bits == 0u) {
+        SetLastError(error);
+        return;
+    }
+    if (snap.dirty_num_bits > SCENE_MAX_DIRTY_BITS || snap.count > SCENE_NODE_LIMIT) {
+        SetLastError(error);
+        NotePoseRepair(snap.count, 0, POSE_INVALID);
+        return;
+    }
+    uint32_t src_words = (snap.dirty_num_bits + 31u) >> 5;
+    if (!src_words || !snap.dirty_words ||
+        !IsReadableSpan((uintptr_t)snap.dirty_words, (size_t)src_words * sizeof(uint32_t))) {
+        SetLastError(error);
+        NotePoseRepair(snap.count, 0, POSE_INVALID);
+        return;
+    }
+    if ((snap.dirty_words[0] & 1u) == 0u || snap.count == 0u) {
+        SetLastError(error);
+        return;
+    }
+    if (!snap.sqt_poses || !IsReadableSpan(snap.sqt_poses, (size_t)snap.count * POSE_SQT_STRIDE_BYTES)) {
+        SetLastError(error);
+        NotePoseRepair(snap.count, 0, POSE_INVALID);
+        return;
+    }
+
+    uint32_t mod = *(const uint32_t *)(subsys_snap + 0x1ECu);
+    uint32_t cap = *(const uint32_t *)(subsys_snap + 0x1D0u);
+    uintptr_t table = *(const uintptr_t *)(subsys_snap + 0x1D8u);
+    uint32_t mask = *(const uint32_t *)(subsys_snap + 0x38u);
+    uint32_t items_count = *(const uint32_t *)(subsys_snap + 0x1B8u);
+    uintptr_t items_base = *(const uintptr_t *)(subsys_snap + 0x1C0u);
+    if (!mod || !cap || cap > 0x100000u || !table ||
+        !IsReadableSpan(table, (size_t)cap * sizeof(PoseSubsysHashEntry))) {
+        SetLastError(error);
+        NotePoseRepair(0, (uint16_t)snap.count, POSE_INVALID);
+        return;
+    }
+
+    uint32_t h1 = unit_key * 0x5BD1E995u;
+    uint32_t h2 = (h1 ^ (h1 >> 24)) * 0x5BD1E995u;
+    uint32_t idx = h2 % mod;
+    if (idx == (uint32_t)POSE_HASH_CHAIN_END) {
+        SetLastError(error);
+        return;
+    }
+    if (idx >= cap) {
+        SetLastError(error);
+        NotePoseRepair(idx, (uint16_t)snap.count, POSE_INVALID);
+        return;
+    }
+
+    const PoseSubsysHashEntry *entries = (const PoseSubsysHashEntry *)table;
+    if (entries[idx].next == POSE_HASH_EMPTY_SLOT) {
+        SetLastError(error);
+        return;
+    }
+
+    int found = 0;
+    for (uint32_t hops = 0; hops <= cap; ++hops) {
+        if (idx >= cap) {
+            SetLastError(error);
+            NotePoseRepair(idx, (uint16_t)snap.count, POSE_INVALID);
+            return;
+        }
+        if (entries[idx].key == unit_key) {
+            found = 1;
+            break;
+        }
+        int32_t nxt = entries[idx].next;
+        if (nxt == POSE_HASH_CHAIN_END) {
+            SetLastError(error);
+            return;
+        }
+        if (nxt < 0) {
+            SetLastError(error);
+            NotePoseRepair((uint32_t)nxt, (uint16_t)snap.count, POSE_INVALID);
+            return;
+        }
+        idx = (uint32_t)nxt;
+    }
+    if (!found) {
+        SetLastError(error);
+        NotePoseRepair(unit_key, (uint16_t)snap.count, POSE_INVALID);
+        return;
+    }
+    PoseSubsysHashEntry entry;
+    memcpy(&entry, &entries[idx], sizeof(entry));
+    if (entry.key != unit_key || entry.next < 0) {
+        SetLastError(error);
+        NotePoseRepair((uint32_t)entry.next, (uint16_t)snap.count, POSE_INVALID);
+        return;
+    }
+    if (entry.count == 0u) {
+        SetLastError(error);
+        return;
+    }
+    if (entry.count > POSE_GUARD_MAX_BITS) {
+        SetLastError(error);
+        NotePoseRepair(entry.count, (uint16_t)snap.count, POSE_INVALID);
+        return;
+    }
+
+    const uint32_t *handles = (entry.count <= 2u)
+        ? entry.u.inline_handles
+        : (const uint32_t *)entry.u.handles_ptr;
+    if (entry.count > 2u && (!handles || !IsReadableSpan((uintptr_t)handles, (size_t)entry.count * sizeof(uint32_t)))) {
+        SetLastError(error);
+        NotePoseRepair(entry.count, (uint16_t)snap.count, POSE_INVALID);
+        return;
+    }
+    if (!items_base || !items_count) {
+        SetLastError(error);
+        NotePoseRepair(0, (uint16_t)snap.count, POSE_INVALID);
+        return;
+    }
+
+    PoseOutputScratch *scratch = NULL;
+    int heap_owned = 0;
+    if (!g_tls_pose_scratch.busy) {
+        scratch = &g_tls_pose_scratch;
+        scratch->busy = 1;
+    } else {
+        scratch = (PoseOutputScratch *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(PoseOutputScratch));
+        if (!scratch) {
+            SetLastError(error);
+            NotePoseRepair(0, (uint16_t)snap.count, POSE_INVALID);
+            return;
+        }
+        scratch->busy = 1;
+        heap_owned = 1;
+    }
+
+    uint32_t *out_handles = scratch->inline_handles;
+    uint8_t  *out_items   = scratch->inline_items;
+    void     *dyn_items   = NULL;
+    if (entry.count > POSE_INLINE_ITEMS) {
+        dyn_items = HeapAlloc(GetProcessHeap(), 0, (size_t)entry.count * (sizeof(uint32_t) + 16u));
+        if (!dyn_items) {
+            if (heap_owned) HeapFree(GetProcessHeap(), 0, scratch);
+            else scratch->busy = 0;
+            SetLastError(error);
+            NotePoseRepair(entry.count, (uint16_t)snap.count, POSE_INVALID);
+            return;
+        }
+        out_handles = (uint32_t *)dyn_items;
+        out_items   = (uint8_t *)(out_handles + entry.count);
+    }
+
+    uint32_t first_oob = 0u;
+    int has_oob = 0;
+    for (uint32_t i = 0; i < entry.count; ++i) {
+        uint32_t h_raw = 0u;
+        memcpy(&h_raw, &handles[i], sizeof(h_raw));
+        uint32_t slot = h_raw & mask;
+        uintptr_t item_addr = items_base + (size_t)slot * 16u;
+        if (slot >= items_count || !IsReadableSpan(item_addr, 16u)) {
+            if (dyn_items) HeapFree(GetProcessHeap(), 0, dyn_items);
+            if (heap_owned) HeapFree(GetProcessHeap(), 0, scratch);
+            else scratch->busy = 0;
+            SetLastError(error);
+            NotePoseRepair(slot, (uint16_t)snap.count, POSE_INVALID);
+            return;
+        }
+        uint8_t *dst_item = out_items + (size_t)i * 16u;
+        memcpy(dst_item, (const void *)item_addr, 16u);
+        uint32_t node_idx = *(const uint32_t *)(dst_item + 4u);
+        if (node_idx >= POSE_GUARD_MAX_BITS - 1u) {
+            if (dyn_items) HeapFree(GetProcessHeap(), 0, dyn_items);
+            if (heap_owned) HeapFree(GetProcessHeap(), 0, scratch);
+            else scratch->busy = 0;
+            SetLastError(error);
+            NotePoseRepair(node_idx, (uint16_t)snap.count, POSE_UNREPRESENTABLE);
+            return;
+        }
+        if (node_idx >= snap.count && !has_oob) {
+            has_oob = 1;
+            first_oob = node_idx;
+        }
+        out_handles[i] = i;
+    }
+
+    uint32_t valid_bits = snap.count + 1u;
+    uint32_t valid_words = (valid_bits + 31u) >> 5;
+    uint32_t copy_words = src_words < valid_words ? src_words : valid_words;
+
+    /* Both static C11 _Thread_local storage and the HEAP_ZERO_MEMORY fallback start with
+     * dirty_words[0..POSE_GUARD_MAX_WORDS-1] == 0 and nonzero_words == 0; clearing any
+     * words between copy_words and prior nonzero_words preserves the zero-tail invariant. */
+    memcpy(scratch->dirty_words, snap.dirty_words, (size_t)copy_words * sizeof(uint32_t));
+    if (scratch->nonzero_words > copy_words) {
+        memset(scratch->dirty_words + copy_words, 0,
+               (size_t)(scratch->nonzero_words - copy_words) * sizeof(uint32_t));
+    }
+    uint32_t tail_bits = valid_bits & 31u;
+    if (tail_bits != 0u && valid_words > 0u && copy_words == valid_words)
+        scratch->dirty_words[valid_words - 1u] &= (1u << tail_bits) - 1u;
+    scratch->nonzero_words = copy_words;
+
+    if (has_oob) NotePoseRepair(first_oob, (uint16_t)snap.count, POSE_OOB_SKIPPED);
+
+    /* Freeze a single-bucket private subsystem header backed by our immutable item copies
+     * while preserving all live SOA output buffer pointers (+0x70..+0x1A8), so concurrent
+     * mutations to live table/handles/items[slot].node_idx (including 0xFFFFFFFF) cannot race. */
+    memcpy(scratch->local_subsys, subsys_snap, POSE_SUBSYS_BYTES);
+    memset(&scratch->local_entry, 0, sizeof(scratch->local_entry));
+    scratch->local_entry.key = unit_key;
+    scratch->local_entry.count = entry.count;
+    scratch->local_entry.capacity = entry.count;
+    scratch->local_entry.next = POSE_HASH_CHAIN_END;
+    scratch->local_entry.hash_cache = h2;
+    if (entry.count <= 2u) {
+        scratch->local_entry.u.inline_handles[0] = 0u;
+        scratch->local_entry.u.inline_handles[1] = 1u;
+    } else {
+        scratch->local_entry.u.handles_ptr = (uintptr_t)out_handles;
+    }
+    uint32_t one = 1u, full_mask = 0xFFFFFFFFu, snap_items_cnt = entry.count;
+    uintptr_t entry_ptr = (uintptr_t)&scratch->local_entry;
+    uintptr_t items_ptr = (uintptr_t)out_items;
+    memcpy(scratch->local_subsys + 0x38u,  &full_mask, sizeof(full_mask));
+    memcpy(scratch->local_subsys + 0x1B8u, &snap_items_cnt, sizeof(snap_items_cnt));
+    memcpy(scratch->local_subsys + 0x1C0u, &items_ptr, sizeof(items_ptr));
+    memcpy(scratch->local_subsys + 0x1D0u, &one, sizeof(one));
+    memcpy(scratch->local_subsys + 0x1D8u, &entry_ptr, sizeof(entry_ptr));
+    memcpy(scratch->local_subsys + 0x1ECu, &one, sizeof(one));
+
+    scratch->local_pose = snap;
+    scratch->local_pose.dirty_words = scratch->dirty_words;
+    scratch->local_pose.dirty_num_bits = POSE_GUARD_MAX_BITS;
+
+    SetLastError(error);
+    g_orig_pose_output_sync(scratch->local_subsys, unit_key, &scratch->local_pose, use_sqt);
+    DWORD post_err = GetLastError();
+    unsigned int post_csr = _mm_getcsr();
+    if (dyn_items) HeapFree(GetProcessHeap(), 0, dyn_items);
+    if (heap_owned) HeapFree(GetProcessHeap(), 0, scratch);
+    else scratch->busy = 0;
+    _mm_setcsr(post_csr);
+    SetLastError(post_err);
+}
+
 /* Bink calls SetInfo with either an allocation or the (NULL,0) direct
  * read mode. For the 2,408-byte logos Bink caps its allocation at 2,416.
  * The game subtracts the leading 4 KiB alignment gap BEFORE rounding
@@ -1616,7 +1983,17 @@ static const BikeshedPinSpec kRenderPins[] = {
     { "DrainPoll",     RENDER_POLL_RETURN - 26, "48 8B 95 30 12 00 00 48 8B 8D 68 11 00 00 48 8B 92 80 00 00 00 E8 76 C6 41 00 84 C0 75 12" },
     { "PollUnlock",    0x52827F, "FF 15 C3 E4 EC 00 48 8B 6C 24 40 0F B6 C3 48 8B 5C 24 38 48 8B 74 24 48 48 83 C4 20 5F C3" }
 };
-static volatile LONG g_bink_installed, g_scene_installed, g_render_installed;
+static const BikeshedPinSpec kPosePins[] = {
+    { "PoseOutput",    0x58E9E0, "40 55 57 41 56 48 8D 6C 24 D0 48 81 EC 30 01 00 00 83 B9 E8 01 00 00 00 4D 8B F0" },
+    { "PoseHashTable", 0x58EA21, "F7 B1 EC 01 00 00 48 8B 89 D8 01 00 00 8B C2 48 C1 E0 05 83 7C 08 18 FE" },
+    { "PoseDirtyGate", 0x58EAA9, "41 39 5E 58 76 0B 49 8B 46 50 8B 08 83 E1 01" },
+    { "PoseSqtBit",    0x58EB6F, "45 8B 48 04 41 8D 49 01 8B D1 48 C1 E9 05 83 E2 1F 8B 0C 88 0F A3 D1" },
+    { "PoseSqtLoad",   0x58EB8C, "4B 8D 0C 49 48 C1 E1 04 49 03 4E 18 0F 10 59" },
+    { "PoseMatBit",    0x58EDCF, "45 8B 41 04 41 8D 48 01 8B D1 48 C1 E9 05 83 E2 1F 8B 0C 88 0F A3 D1" },
+    { "PoseMatLoad",   0x58EDEC, "4B 8D 0C 40 48 C1 E1 04 49 03 4E" },
+    { "PoseDispatch",  0x1E8726, "48 8B 8E 90 02 00 00 41 B1 01 4D 8B C7 41 8B D4 E8 A5 62 3A 00" }
+};
+static volatile LONG g_bink_installed, g_scene_installed, g_render_installed, g_pose_installed;
 
 typedef struct GuardHook {
     void *detour;
@@ -1668,9 +2045,13 @@ static void OnGameLoaded(HfMod* mod, HfEvent event, void* user)
         { (void*)Detour_RenderPoll, (void**)&g_orig_render_poll },
         { (void*)Detour_WindowPump, (void**)&g_orig_window_pump }
     };
+    static const GuardHook pose[] = {
+        { (void*)Detour_PoseOutput_SyncUnit, (void**)&g_orig_pose_output_sync }
+    };
     InstallGuard(hf, mod, &g_bink_installed, kBinkPins, ARRAYSIZE(kBinkPins), bink, ARRAYSIZE(bink));
     InstallGuard(hf, mod, &g_scene_installed, kScenePins, ARRAYSIZE(kScenePins), scene, ARRAYSIZE(scene));
     InstallGuard(hf, mod, &g_render_installed, kRenderPins, ARRAYSIZE(kRenderPins), render, ARRAYSIZE(render));
+    InstallGuard(hf, mod, &g_pose_installed, kPosePins, ARRAYSIZE(kPosePins), pose, ARRAYSIZE(pose));
 }
 
 /* ---- Non-Destructive 3s Main-Gameplay-Thread Stall Stack Sampler (#49 / #52 Diagnostics) ------------------------ */
@@ -2029,6 +2410,7 @@ static void Tick(HfMod* mod, float dt, void* user)
         renderCloseActive = 0; /* resumed after native teardown */
     InterlockedExchange(&inplayFaultPending, 0);
     LogSceneRepair();
+    LogPoseRepair();
 
     if (InterlockedCompareExchange64(&wmCloseMs, 0, 0) != 0)
     {
@@ -2348,8 +2730,8 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
         }
     }
     InterlockedExchange(&enabled, 1);
-    Record("loaded v0.3.6: SceneGraph and Bikeshed guards armed for GAME_LOADED; monitoring quit binding, WM_CLOSE, window destruction, and 3s stalls");
-    hf->log(mod, "clean exit 0.3.6 loaded; SceneGraph and Bikeshed guards armed for HF_EVENT_GAME_LOADED + shutdown watchdog & 3s stall sampler active");
+    Record("loaded v0.3.7: SceneGraph, PoseOutput and Bikeshed guards armed for GAME_LOADED; monitoring quit binding, WM_CLOSE, window destruction, and 3s stalls");
+    hf->log(mod, "clean exit 0.3.7 loaded; SceneGraph, PoseOutput and Bikeshed guards armed for HF_EVENT_GAME_LOADED + shutdown watchdog & 3s stall sampler active");
     return 0;
 
 failed:

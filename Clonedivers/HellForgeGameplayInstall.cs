@@ -63,7 +63,7 @@ public sealed partial class HellForgeClient
     // Only previously integrated versions belong here. Unselected private
     // iterations between catalog revisions must stay in place.
     static bool IsPreviousCandidateDefault(string id, string version) => (id, version) is
-        (HellForgePreset.CleanExit, "0.3.0" or "0.3.1" or "0.3.2" or "0.3.3" or "0.3.4" or "0.3.5") or
+        (HellForgePreset.CleanExit, "0.3.0" or "0.3.1" or "0.3.2" or "0.3.3" or "0.3.4" or "0.3.5" or "0.3.6") or
         (HellForgePreset.EmpireTieSwitch, "0.4.3" or "0.4.4" or "0.4.5" or "0.4.6") or
         (HellForgePreset.TitanfallWalkerHud, "0.1.3" or "0.1.4" or "0.1.5" or "0.1.6" or "0.1.7" or "0.1.8" or "0.1.9" or "0.1.10" or "0.1.11") or
         (HellForgePreset.EmpireAtstWriter, "0.2.8" or "0.2.9" or "0.2.10" or "0.2.11" or "0.2.12" or "0.2.13") or
