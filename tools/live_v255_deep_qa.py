@@ -4201,10 +4201,23 @@ class Game:
                     face_waypoint(self.ctrl, self.input, drop_pos[0], drop_pos[1])
             self.act(dy=360, seconds=.14)
             try:
-                for step_i in range(6):
+                has_real_cfg = isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
+                for step_i in range(10):
                     if step_i > 0:
-                        self.act(dx=1400, seconds=.14)
-                        self.act(keys=("W",), seconds=.25)
+                        if has_real_cfg:
+                            from mission_driver import face_waypoint
+                            ang_s = (step_i - 1) * 1.35
+                            rad_s = 1.3 + 0.35 * step_i
+                            face_waypoint(
+                                self.ctrl,
+                                self.input,
+                                drop_pos[0] + rad_s * math.cos(ang_s),
+                                drop_pos[1] + rad_s * math.sin(ang_s),
+                            )
+                            self.act(keys=("W",), seconds=.30)
+                        else:
+                            self.act(dx=1400, seconds=.14)
+                            self.act(keys=("W",), seconds=.25)
                     self.key("E", .55)
                     if self.verify_beam_equipped():
                         st_now = self.view()
@@ -4213,6 +4226,8 @@ class Game:
                             if world_position(st_now.get("position")):
                                 self._las98_pos = list(st_now["position"])
                         return
+                    if not has_real_cfg and step_i >= 5:
+                        break
             finally:
                 self.act(dy=-360, seconds=.14)
         self.select_support_weapon()
@@ -4680,14 +4695,23 @@ class Game:
         self.empire_first_scout_t = time.monotonic()
         self.empire_dual_pending = True
         self.fire_walker(scout)
+        if getattr(self, "ui", None) and getattr(self, "_drop_pos", None):
+            st_dm = self.wait_alive()
+            if st_dm and math.dist(st_dm["position"][:2], self._drop_pos[:2]) > 34.0:
+                self.approach({"position": self._drop_pos}, 22.0, steps=14)
         self.get_laser()
         wait_for(self.check, lambda: self.seek_target(mounted_walker=False), 60, "Sustained Beam Cannon target", .35)
         self.recover_dropped_beam()
         time.sleep(.65)
         self.trigger("las98", "left", 3.2)
-        self.act(dx=1800, seconds=.2)
-        for _ in range(2):
-            self.act(keys=("W", "SHIFT"), seconds=1.3)
+        if getattr(self, "ui", None) and getattr(self, "_drop_pos", None):
+            # Retreat back to the quiet drop zone before shuttle() so outpost Rocket Devastators cannot snipe us mid-dial.
+            self.approach({"position": self._drop_pos}, 14.0, steps=18)
+            self.select_support_weapon()
+        else:
+            self.act(dx=1800, seconds=.2)
+            for _ in range(2):
+                self.act(keys=("W", "SHIFT"), seconds=1.3)
         st_post_las = self.view()
         if st_post_las:
             self._las98_avatar = st_post_las["avatar"]
