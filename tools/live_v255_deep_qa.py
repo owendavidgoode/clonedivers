@@ -4286,6 +4286,29 @@ class Game:
             self.key("R", .2)
             time.sleep(2.1)
 
+    def _pitch_flat_drop_ground(self, st_cur, *, dy_pitch=380):
+        if not (isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
+                and st_cur and world_position(st_cur.get("position"))):
+            return False, st_cur
+        from mission_driver import face_waypoint
+        for probe_i in range(4):
+            p_a = self.view()
+            if not p_a or not world_position(p_a.get("position")):
+                break
+            ax, ay, az = p_a["position"]
+            if probe_i > 0:
+                ang_p = probe_i * (math.pi / 2.0)
+                face_waypoint(self.ctrl, self.input, ax + 12.0 * math.cos(ang_p), ay + 12.0 * math.sin(ang_p))
+            self.act(keys=("W", "SHIFT"), seconds=.9)
+            p_b = self.view()
+            if p_b and world_position(p_b.get("position")):
+                bx, by, bz = p_b["position"]
+                if math.hypot(bx - ax, by - ay) >= 2.6 and abs(bz - az) <= 0.6:
+                    if face_waypoint(self.ctrl, self.input, ax, ay):
+                        self.act(dy=dy_pitch, seconds=.14)
+                        return True, p_b
+        return False, self.view() or st_cur
+
     def get_laser(self):
         from mission_driver import face_waypoint
         st0 = self.wait_alive()
@@ -4299,9 +4322,11 @@ class Game:
                 if face_waypoint(self.ctrl, self.input, away_x, away_y):
                     self.act(keys=("W", "SHIFT"), seconds=1.4)
                 st0 = self.wait_alive()
-        origin = list(st0["position"][:2]) if st0 else None
+        pitched_flat, st0 = self._pitch_flat_drop_ground(st0, dy_pitch=380)
+        origin = list(st0["position"][:2]) if (st0 and world_position(st0.get("position"))) else None
         self.capture("pickup")
-        self.act(dy=240 if getattr(self, "ui", None) else 130)
+        if not pitched_flat:
+            self.act(dy=240 if getattr(self, "ui", None) else 130)
         old = self.throw("las98")
         st_after_throw = self.view()
         if st_after_throw and world_position(st_after_throw.get("position")):
@@ -4326,14 +4351,15 @@ class Game:
         thrown_at = time.monotonic()
         retried_throw = False
         excluded_res = set(EXOS) | CARRIER_SHIPS | SHUTTLES
+        rejected_ids: set[int] = set()
         while time.monotonic() < end:
             st_pre = self.wait_alive()
             if getattr(self, "ui", None):
                 self.act(keys=("W", "SHIFT"), seconds=.18)
-            if getattr(self, "ui", None) and origin and st_pre and math.dist(st_pre["position"][:2], origin) > 16.0:
+            if getattr(self, "ui", None) and origin and st_pre and math.dist(st_pre["position"][:2], origin) > 18.0:
                 self.approach({"position": [origin[0], origin[1], st_pre["position"][2]]}, 6.0, steps=30)
             snap1 = {r["entity"]: r for r in self.nearby()
-                     if r["entity"] not in old and r["resource"] not in excluded_res}
+                     if r["entity"] not in old and r["entity"] not in rejected_ids and r["resource"] not in excluded_res}
             time.sleep(.45)
             st = self.wait_alive()
             nearby2 = self.nearby()
@@ -4341,29 +4367,41 @@ class Game:
             stationary = []
             for r in nearby2:
                 eid = r["entity"]
-                if eid in old or eid in enemy_ids or r["resource"] in excluded_res or r["distance"] >= 30:
+                if (eid in old or eid in rejected_ids or eid in enemy_ids
+                        or r["resource"] in excluded_res or r["distance"] >= 30):
                     continue
-                if origin and math.dist(r["position"][:2], origin) > 16.0:
+                if origin and math.dist(r["position"][:2], origin) > 24.0:
                     continue
                 prev = snap1.get(eid)
                 if not prev or math.dist(r["position"][:2], prev["position"][:2]) > 0.18:
                     continue
                 stationary.append(r)
             if (getattr(self, "ui", None) and not stationary and not retried_throw
-                    and time.monotonic() - thrown_at > 18.0):
-                # A blast ragdoll mid-dial can cancel the first beacon throw without spending cooldown.
+                    and time.monotonic() - thrown_at > 15.0):
+                # A boulder bounce or blast ragdoll mid-dial can cancel/deflect the first beacon; clear close threats and re-drop on flat ground.
                 retried_throw = True
                 st_re = self.wait_alive()
-                if st_re:
+                if st_re and st_re.get("targets"):
+                    for foe in [t for t in live_targets(st_re) if t["distance"] < 13.0][:2]:
+                        if self.aim([foe["position"][0], foe["position"][1], foe["position"][2] + .85]):
+                            self.act(mouse="left", seconds=.85, keys=("S",))
+                    st_re = self.wait_alive()
+                pitched_re, st_re = self._pitch_flat_drop_ground(st_re, dy_pitch=380)
+                if st_re and world_position(st_re.get("position")):
                     origin = list(st_re["position"][:2])
-                self.act(dy=240, seconds=.14)
-                self.throw("las98")
+                if not pitched_re:
+                    self.act(dy=260, seconds=.14)
+                old = self.throw("las98")
+                rejected_ids.clear()
                 st_re_after = self.view()
                 if st_re_after and world_position(st_re_after.get("position")):
                     origin = list(st_re_after["position"][:2])
+                thrown_at = time.monotonic()
+                end = max(end, thrown_at + 55.0)
                 time.sleep(6.5)
                 continue
-            for item in sorted(stationary, key=lambda x: x["distance"])[:4]:
+            sort_key = (lambda x: (math.dist(x["position"][:2], origin) if origin else 0.0, x["distance"]))
+            for item in sorted(stationary, key=sort_key)[:4]:
                 st_cur = self.view()
                 if st_cur:
                     for foe in [t for t in live_targets(st_cur) if t["distance"] < 6.0][:1]:
@@ -4414,6 +4452,7 @@ class Game:
                             self._las98_avatar = st_ok["avatar"]
                             self._las98_pos = list(st_ok["position"])
                         return
+                rejected_ids.add(item["entity"])
             time.sleep(.25)
         raise Blocked("Sustained Beam Cannon pickup never confirmed")
 

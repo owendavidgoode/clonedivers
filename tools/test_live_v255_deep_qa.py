@@ -2435,6 +2435,39 @@ class SessionSafety(unittest.TestCase):
         self.assertEqual(len(air_indices), 1)
         self.assertGreater(air_indices[0], first_sprint_after_orbital + 2)
 
+        # get_laser() blacklists non-weapon stationary corpses so retried_throw fires when a boulder bounces throw #1.
+        game9 = CombatTests.game()
+        game9.ui, game9.ctrl, game9.input, game9.mode = Mock(), Mock(), Mock(), "empire"
+        game9.view = Mock(return_value={"avatar": 91, "position": [0.0, 0.0, 0.0], "health": {"current": 100.0, "maximum": 100.0}})
+        game9.wait_alive = Mock(return_value={"avatar": 91, "position": [0.0, 0.0, 0.0], "health": {"current": 100.0, "maximum": 100.0}})
+        game9.auto_stim, game9.act, game9.key, game9.select_support_weapon = Mock(), Mock(), Mock(), Mock()
+        game9.capture, game9.text, game9.white_hud_text = Mock(return_value=None), Mock(return_value=""), Mock(return_value="")
+        game9.aim, game9.approach = Mock(return_value=True), Mock(return_value=True)
+        corpse = {"entity": 901, "resource": "corpse0000000001", "position": [1.5, 0.0, 0.0], "distance": 1.5}
+        real_las = {"entity": 902, "resource": "las9800000000001", "position": [2.0, 0.5, 0.0], "distance": 2.1}
+        throws9 = [0]
+
+        def fake_throw9(key):
+            self.assertEqual(key, "las98")
+            throws9[0] += 1
+            return {100} if throws9[0] == 1 else {100, 901}
+
+        game9.throw = Mock(side_effect=fake_throw9)
+        game9.nearby = Mock(side_effect=lambda: [corpse] if throws9[0] <= 1 else [corpse, real_las])
+        game9.verify_beam_equipped = Mock(side_effect=lambda: throws9[0] >= 2)
+        clock9 = [500.0]
+
+        def tick9():
+            clock9[0] += 3.5
+            return clock9[0]
+
+        with patch.dict(qa.sys.modules, {"mission_driver": SimpleNamespace(face_waypoint=lambda *a: True)}), \
+                patch.object(qa.time, "monotonic", side_effect=tick9), \
+                patch.object(qa.time, "sleep"):
+            game9.get_laser()
+        self.assertEqual(throws9[0], 2)
+        self.assertEqual(game9._las98_resource, "las9800000000001")
+
 
 if __name__ == "__main__":
     unittest.main()
