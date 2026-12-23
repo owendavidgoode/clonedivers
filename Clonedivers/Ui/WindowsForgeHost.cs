@@ -1797,6 +1797,9 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
     {
         if (!inSetup || syncOnly || disposed || setupBusy || setupPicking || setupGameReady || setupStep != 2) return;
         AdvanceSetup();
+        var live = LocalDriveCatalog.EnumerateLocalDrives();
+        if (live.Count > 0 && (setupDrives.Count == 0 || setupDrives.All(d => live.Any(l => string.Equals(l.Root, d.Root, StringComparison.OrdinalIgnoreCase)))))
+            setupDrives = live;
         setupStep = 1;
         setupQrRows = null;
         setupDetail = null;
@@ -1812,9 +1815,18 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         ClearSetupTarget();
         setupSelectedDrive = match.Root;
         setupFolder = match.SuggestedInstallPath;
-        setupInstallRoot = null;
+        string? existing = null;
+        try
+        {
+            if (File.Exists(Path.Combine(match.SuggestedInstallPath, "hellforge-install.json")))
+                existing = HellForgeCommands.ValidateRoot(match.SuggestedInstallPath);
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException) { }
+        setupInstallRoot = existing;
         setupDetail = null;
+        setupReviewPending = existing != null;
         Notify();
+        if (existing != null) _ = RequestSetupPollAsync();
     }
 
     public async Task BrowseSetupFolderAsync(bool existing)
@@ -2108,6 +2120,8 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                     return;
                 }
             }
+            if (setupInstallRoot != null && !string.Equals(setupInstallRoot, preferences.InstallRoot, StringComparison.OrdinalIgnoreCase))
+                UseSetupInstallation(setupInstallRoot);
             setupStep = setupGameReady ? 3 : 2;
             setupDetail = null;
             Notify();

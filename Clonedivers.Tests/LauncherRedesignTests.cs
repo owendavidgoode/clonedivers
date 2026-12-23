@@ -574,10 +574,14 @@ internal static class LauncherRedesignTests
 
         // 16. Step 2 blocked state exposes drive-switch escape hatch, explicit CTA hover classes, and clean Step 3 error detail
         var step2Prefs = new HellForgePreferences { InstallRoot = Path.Combine(Path.GetTempPath(), "clonedivers-step2-test-" + Guid.NewGuid().ToString("N"), "HellForge"), DiscordRpcEnabled = false };
-        Directory.CreateDirectory(step2Prefs.InstallRoot!);
+        Directory.CreateDirectory(Path.Combine(step2Prefs.InstallRoot!, "app", "cli"));
         File.WriteAllText(Path.Combine(step2Prefs.InstallRoot!, "hellforge-install.json"), """{"schemaVersion":1,"buildId":"25480438"}""");
+        File.WriteAllText(Path.Combine(step2Prefs.InstallRoot!, "HellForge.exe"), "fixture");
+        File.WriteAllText(Path.Combine(step2Prefs.InstallRoot!, "app", "cli", "HellForge.Cli.exe"), "fixture");
+        var origSteamReady = HellForgeForm.SteamReadyCheck;
         try
         {
+            HellForgeForm.SteamReadyCheck = () => true;
             const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Static;
             await using var step2Host = new WindowsForgeHost(step2Prefs) { IsGameProcessRunning = () => false };
             typeof(WindowsForgeHost).GetField("inSetup", flags)!.SetValue(step2Host, true);
@@ -589,8 +593,8 @@ internal static class LauncherRedesignTests
                 @"Drive B:\ needs 47.8 GB free for the 70 GB Forge setup budget; 47.0 GB available. Free 824 MB more, then continue. Downloaded files are kept for resume.");
             typeof(WindowsForgeHost).GetField("setupDrives", flags)!.SetValue(step2Host, (IReadOnlyList<LocalDriveOption>)
             [
-                new(@"B:\", "Games", 47L << 30, 500L << 30, false, @"B:\HellForge", IsRecommended: false),
-                new(@"D:\", "Fast NVMe", 420L << 30, 2000L << 30, true, @"D:\HellForge", IsRecommended: true)
+                new(@"B:\", "Games", 47L << 30, 500L << 30, false, step2Prefs.InstallRoot!, IsRecommended: false),
+                new(@"D:\", "Fast NVMe", 420L << 30, 2000L << 30, true, Path.Combine(Path.GetDirectoryName(step2Prefs.InstallRoot!)!, "NewD", "HellForge"), IsRecommended: true)
             ]);
 
             var step2Win = keep(new ForgeShellWindow(step2Host, "setup"));
@@ -612,8 +616,12 @@ internal static class LauncherRedesignTests
             check(step2Host.GetSetupState().Step == 1,
                 "Clicking 'Choose a different drive or folder' on Step 2 returns to Step 1 drive picker");
             step2Host.SelectSetupDrive(@"D:\");
-            check(step2Host.GetSetupState().SelectedDriveRoot == @"D:\" && step2Host.GetSetupState().InstallFolder == @"D:\HellForge",
-                "Returning from Step 2 to Step 1 allows selecting another drive with enough space");
+            check(step2Host.GetSetupState().SelectedDriveRoot == @"D:\" && !step2Host.GetSetupState().HasInstallation,
+                "Returning from Step 2 to Step 1 allows selecting another drive for a fresh install");
+            step2Host.SelectSetupDrive(@"B:\");
+            check(step2Host.GetSetupState().SelectedDriveRoot == @"B:\" && step2Host.GetSetupState().HasInstallation &&
+                  step2Host.GetSetupState().PrimaryActionLabel == "CONTINUE GAME COPY",
+                "Re-selecting the original drive reconnects the unpacked HellForge installation instead of requiring a fresh 70 GB target");
 
             typeof(WindowsForgeHost).GetField("setupStep", flags)!.SetValue(step2Host, 3);
             typeof(WindowsForgeHost).GetField("setupDetail", flags)!.SetValue(step2Host, "Administrator access was cancelled. Click again to retry.");
@@ -622,6 +630,7 @@ internal static class LauncherRedesignTests
         }
         finally
         {
+            HellForgeForm.SteamReadyCheck = origSteamReady;
             var parent = Path.GetDirectoryName(step2Prefs.InstallRoot!);
             if (parent != null && Directory.Exists(parent)) Directory.Delete(parent, recursive: true);
         }
