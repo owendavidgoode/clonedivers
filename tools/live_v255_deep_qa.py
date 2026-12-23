@@ -4286,26 +4286,28 @@ class Game:
             self.key("R", .2)
             time.sleep(2.1)
 
-    def _pitch_flat_drop_ground(self, st_cur, *, dy_pitch=380):
+    def _pitch_flat_drop_ground(self, st_cur, *, dy_pitch=620):
         if not (isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
                 and st_cur and world_position(st_cur.get("position"))):
             return False, st_cur
         from mission_driver import face_waypoint
-        for probe_i in range(4):
+        for probe_i in range(6):
             p_a = self.view()
             if not p_a or not world_position(p_a.get("position")):
                 break
             ax, ay, az = p_a["position"]
             if probe_i > 0:
-                ang_p = probe_i * (math.pi / 2.0)
-                face_waypoint(self.ctrl, self.input, ax + 12.0 * math.cos(ang_p), ay + 12.0 * math.sin(ang_p))
-            self.act(keys=("W", "SHIFT"), seconds=.9)
+                ang_p = probe_i * (math.pi / 3.0)
+                face_waypoint(self.ctrl, self.input, ax + 14.0 * math.cos(ang_p), ay + 14.0 * math.sin(ang_p))
+            # Sprint ~7-8m so pitching straight down drops the beacon ~2m inside the corridor with >=3.5m walkable
+            # clearance on BOTH sides of the Hellpod (never flush against a boulder behind p_a).
+            self.act(keys=("W", "SHIFT"), seconds=1.55)
             p_b = self.view()
             if p_b and world_position(p_b.get("position")):
                 bx, by, bz = p_b["position"]
-                if math.hypot(bx - ax, by - ay) >= 2.6 and abs(bz - az) <= 0.6:
+                if math.hypot(bx - ax, by - ay) >= 4.8 and abs(bz - az) <= 0.9:
                     if face_waypoint(self.ctrl, self.input, ax, ay):
-                        self.act(dy=dy_pitch, seconds=.14)
+                        self.act(dy=dy_pitch, seconds=.16)
                         return True, p_b
         return False, self.view() or st_cur
 
@@ -4313,21 +4315,25 @@ class Game:
         from mission_driver import face_waypoint
         st0 = self.wait_alive()
         if getattr(self, "ui", None) and st0:
-            near_walker = next((r for r in self.nearby() if r["resource"] in EXOS and r["distance"] < 6.0), None)
+            near_walker = next((r for r in self.nearby() if r["resource"] in EXOS and r["distance"] < 10.0), None)
             if near_walker:
                 wx0, wy0 = near_walker["position"][:2]
                 px0, py0 = st0["position"][:2]
-                away_x = px0 + (px0 - wx0 if math.hypot(px0 - wx0, py0 - wy0) > 0.2 else 4.0) * 2.5
-                away_y = py0 + (py0 - wy0 if math.hypot(px0 - wx0, py0 - wy0) > 0.2 else 0.0) * 2.5
+                away_x = px0 + (px0 - wx0 if math.hypot(px0 - wx0, py0 - wy0) > 0.2 else 4.0) * 3.5
+                away_y = py0 + (py0 - wy0 if math.hypot(px0 - wx0, py0 - wy0) > 0.2 else 0.0) * 3.5
                 if face_waypoint(self.ctrl, self.input, away_x, away_y):
-                    self.act(keys=("W", "SHIFT"), seconds=1.4)
+                    self.act(keys=("W", "SHIFT"), seconds=1.9)
                 st0 = self.wait_alive()
-        pitched_flat, st0 = self._pitch_flat_drop_ground(st0, dy_pitch=380)
+        pitched_flat, st0 = self._pitch_flat_drop_ground(st0, dy_pitch=620)
         origin = list(st0["position"][:2]) if (st0 and world_position(st0.get("position"))) else None
         self.capture("pickup")
         if not pitched_flat:
-            self.act(dy=240 if getattr(self, "ui", None) else 130)
+            self.act(dy=360 if getattr(self, "ui", None) else 130)
         old = self.throw("las98")
+        if getattr(self, "ui", None):
+            self.act(keys=("S",), seconds=.85)
+            if pitched_flat:
+                self.act(dy=-420, seconds=.14)
         st_after_throw = self.view()
         if st_after_throw and world_position(st_after_throw.get("position")):
             origin = list(st_after_throw["position"][:2])
@@ -4351,7 +4357,9 @@ class Game:
         thrown_at = time.monotonic()
         retried_throw = False
         excluded_res = set(EXOS) | CARRIER_SHIPS | SHUTTLES
-        rejected_ids: set[int] = set()
+        attempts_by_id: Counter[int] = Counter()
+        has_real_cfg = isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
+        orbit_angles = tuple(k * (math.pi / 4.0) for k in range(8)) if has_real_cfg else (0.0, math.pi, math.pi / 2.0, -math.pi / 2.0)
         while time.monotonic() < end:
             st_pre = self.wait_alive()
             if getattr(self, "ui", None):
@@ -4359,7 +4367,7 @@ class Game:
             if getattr(self, "ui", None) and origin and st_pre and math.dist(st_pre["position"][:2], origin) > 18.0:
                 self.approach({"position": [origin[0], origin[1], st_pre["position"][2]]}, 6.0, steps=30)
             snap1 = {r["entity"]: r for r in self.nearby()
-                     if r["entity"] not in old and r["entity"] not in rejected_ids and r["resource"] not in excluded_res}
+                     if r["entity"] not in old and r["resource"] not in excluded_res}
             time.sleep(.45)
             st = self.wait_alive()
             nearby2 = self.nearby()
@@ -4367,8 +4375,7 @@ class Game:
             stationary = []
             for r in nearby2:
                 eid = r["entity"]
-                if (eid in old or eid in rejected_ids or eid in enemy_ids
-                        or r["resource"] in excluded_res or r["distance"] >= 30):
+                if eid in old or eid in enemy_ids or r["resource"] in excluded_res or r["distance"] >= 30:
                     continue
                 if origin and math.dist(r["position"][:2], origin) > 24.0:
                     continue
@@ -4376,9 +4383,11 @@ class Game:
                 if not prev or math.dist(r["position"][:2], prev["position"][:2]) > 0.18:
                     continue
                 stationary.append(r)
-            if (getattr(self, "ui", None) and not stationary and not retried_throw
+            all_tried_once = bool(stationary) and all(attempts_by_id[r["entity"]] >= 1 for r in stationary)
+            if (getattr(self, "ui", None) and (not stationary or all_tried_once) and not retried_throw
                     and time.monotonic() - thrown_at > 15.0):
-                # A boulder bounce or blast ragdoll mid-dial can cancel/deflect the first beacon; clear close threats and re-drop on flat ground.
+                # Re-dial once without overwriting `old`, so if throw #1 was cancelled mid-dial throw #2 drops a fresh pod
+                # (attempts == 0), while if throw #1 spent the 410s cooldown its pod stays eligible for more orbit passes.
                 retried_throw = True
                 st_re = self.wait_alive()
                 if st_re and st_re.get("targets"):
@@ -4386,13 +4395,15 @@ class Game:
                         if self.aim([foe["position"][0], foe["position"][1], foe["position"][2] + .85]):
                             self.act(mouse="left", seconds=.85, keys=("S",))
                     st_re = self.wait_alive()
-                pitched_re, st_re = self._pitch_flat_drop_ground(st_re, dy_pitch=380)
+                pitched_re, st_re = self._pitch_flat_drop_ground(st_re, dy_pitch=620)
                 if st_re and world_position(st_re.get("position")):
                     origin = list(st_re["position"][:2])
                 if not pitched_re:
-                    self.act(dy=260, seconds=.14)
-                old = self.throw("las98")
-                rejected_ids.clear()
+                    self.act(dy=360, seconds=.14)
+                self.throw("las98")
+                if pitched_re:
+                    self.act(keys=("S",), seconds=.85)
+                    self.act(dy=-420, seconds=.14)
                 st_re_after = self.view()
                 if st_re_after and world_position(st_re_after.get("position")):
                     origin = list(st_re_after["position"][:2])
@@ -4400,7 +4411,9 @@ class Game:
                 end = max(end, thrown_at + 55.0)
                 time.sleep(6.5)
                 continue
-            sort_key = (lambda x: (math.dist(x["position"][:2], origin) if origin else 0.0, x["distance"]))
+            sort_key = (lambda x: (attempts_by_id[x["entity"]],
+                                   math.dist(x["position"][:2], origin) if origin else 0.0,
+                                   x["distance"]))
             for item in sorted(stationary, key=sort_key)[:4]:
                 st_cur = self.view()
                 if st_cur:
@@ -4412,26 +4425,32 @@ class Game:
                 if not reached and (not cur_probe or cur_probe["distance"] > 2.95):
                     continue
                 st_ang = self.view()
-                p_xy = st_ang["position"][:2] if st_ang else (item["position"][0] - 1.4, item["position"][1])
+                p_xy = st_ang["position"][:2] if st_ang else (item["position"][0] - 1.8, item["position"][1])
                 ang0 = math.atan2(p_xy[1] - item["position"][1], p_xy[0] - item["position"][0])
-                for rot in (0.0, math.pi, math.pi / 2.0, -math.pi / 2.0):
+                for rot_idx, rot in enumerate(orbit_angles):
                     cur_item = next((r for r in self.nearby() if r["entity"] == item["entity"]), None)
                     if not cur_item:
                         break
-                    if rot != 0.0:
-                        wx = cur_item["position"][0] + 1.45 * math.cos(ang0 + rot)
-                        wy = cur_item["position"][1] + 1.45 * math.sin(ang0 + rot)
-                        for _ in range(4):
+                    if rot_idx > 0:
+                        # Step tangentially around a 2.15m perimeter so we orbit cleanly around the Hellpod cylinder
+                        # (instead of cutting straight through its center collider) to reach the weapon-rack face.
+                        orbit_r = 2.15 if has_real_cfg else 1.45
+                        wx = cur_item["position"][0] + orbit_r * math.cos(ang0 + rot)
+                        wy = cur_item["position"][1] + orbit_r * math.sin(ang0 + rot)
+                        for _ in range(5 if has_real_cfg else 4):
                             cs = self.view()
                             if not cs or math.hypot(cs["position"][0] - wx, cs["position"][1] - wy) < 0.65:
                                 break
                             if face_waypoint(self.ctrl, self.input, wx, wy):
-                                self.act(keys=("W",), seconds=.3)
+                                self.act(keys=("W", "SHIFT") if has_real_cfg else ("W",), seconds=.28)
                     cur_item = next((r for r in self.nearby() if r["entity"] == item["entity"]), cur_item)
                     ix, iy, iz = cur_item["position"]
                     if cur_item["distance"] < 3.6 or not self.aim([ix, iy, iz + .95]):
                         face_waypoint(self.ctrl, self.input, ix, iy)
-                    self.act(keys=("W",), seconds=.24)
+                    cs_in = self.view()
+                    need_climb = bool(has_real_cfg and cs_in and world_position(cs_in.get("position"))
+                                      and iz > cs_in["position"][2] + 0.45)
+                    self.act(keys=("W", "SPACE") if need_climb else ("W",), seconds=.38 if need_climb else .28)
                     if cur_item["distance"] >= 3.6:
                         self.aim([ix, iy, iz + .95])
                     else:
@@ -4441,18 +4460,24 @@ class Game:
                     ocr_hit = bool(re.search(BEAM[self.mode], words(ocr_txt)))
                     before_ids = {r["entity"] for r in self.nearby() if r["entity"] not in old}
                     self.key("E", .65)
+                    if has_real_cfg and item["entity"] in {r["entity"] for r in self.nearby() if r["entity"] not in old}:
+                        # Elevated Hellpod tubes hold the weapon ~1.1m above the rim; sweep pitch slightly up and press E.
+                        self.act(dy=-170, seconds=.12)
+                        self.key("E", .55)
+                        self.act(dy=170, seconds=.12)
                     self.select_support_weapon()
                     self.capture("laser_equipped")
                     after_ids = {r["entity"] for r in self.nearby() if r["entity"] not in old}
                     picked = ocr_hit or (item["entity"] in before_ids and item["entity"] not in after_ids)
-                    if (picked or rot in (0.0, math.pi)) and self.verify_beam_equipped():
+                    check_probe = picked or (rot_idx in (0, 2, 4, 6) if has_real_cfg else rot in (0.0, math.pi))
+                    if check_probe and self.verify_beam_equipped():
                         self._las98_resource = cur_item.get("resource")
                         st_ok = self.view()
                         if st_ok:
                             self._las98_avatar = st_ok["avatar"]
                             self._las98_pos = list(st_ok["position"])
                         return
-                rejected_ids.add(item["entity"])
+                attempts_by_id[item["entity"]] += 1
             time.sleep(.25)
         raise Blocked("Sustained Beam Cannon pickup never confirmed")
 
