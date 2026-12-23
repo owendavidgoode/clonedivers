@@ -2227,7 +2227,7 @@ class SessionSafety(unittest.TestCase):
         fake_pi = SimpleNamespace(
             Input=lambda kind, payload: SimpleNamespace(kind=kind, payload=payload),
             Payload=lambda mouse=None, key=None: SimpleNamespace(mouse=mouse, key=key),
-            Mouse=lambda dx, dy, data, flags, t, extra: SimpleNamespace(dx=dx, dy=dy, flags=flags),
+            Mouse=lambda dx, dy, data, flags, t, extra: SimpleNamespace(dx=dx, dy=dy, flags=flags, extra=extra),
         )
         with patch.dict(qa.sys.modules, {"hd2h": SimpleNamespace(player_input=fake_pi), "hd2h.player_input": fake_pi}), \
                 patch.object(qa.time, "sleep"):
@@ -2242,13 +2242,19 @@ class SessionSafety(unittest.TestCase):
         game5._las98_avatar = 1864
         rifle_flags = []
         rifle_keys = []
+        posted = qa.qa_input_receipts.Posted() if hasattr(qa, "qa_input_receipts") else __import__("qa_input_receipts").Posted()
+
+        def stamp_and_record(inp):
+            posted.stamp(inp)
+            rifle_flags.append(inp.payload.mouse.flags)
+
         game5.input = SimpleNamespace(
             manifest={},
             window=101,
             user=SimpleNamespace(GetForegroundWindow=lambda: 101),
             _focus=Mock(),
             _key=Mock(),
-            _send=lambda inp: rifle_flags.append(inp.payload.mouse.flags),
+            _send=stamp_and_record,
         )
         game5.key = lambda k, *a: rifle_keys.append(k)
         game5.view = Mock(return_value={

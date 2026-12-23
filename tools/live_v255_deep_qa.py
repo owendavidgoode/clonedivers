@@ -4997,10 +4997,10 @@ class Game:
         """Hold shoulder-aim (RMB) + continuous LAS-98 beam (LMB) while smoothly tracking an airborne shuttle."""
         from hd2h.player_input import Input, Mouse, Payload
         kb_mouse = bool((getattr(self.input, "manifest", None) or {}).get("lab_keyboard_mouse"))
-        rmb_down = self.input._key("K") if kb_mouse else Input(0, Payload(mouse=Mouse(0, 0, 0, 8, 0, 0)))
-        rmb_up = self.input._key("K", True) if kb_mouse else Input(0, Payload(mouse=Mouse(0, 0, 0, 16, 0, 0)))
-        lmb_down = self.input._key("J") if kb_mouse else Input(0, Payload(mouse=Mouse(0, 0, 0, 2, 0, 0)))
-        lmb_up = self.input._key("J", True) if kb_mouse else Input(0, Payload(mouse=Mouse(0, 0, 0, 4, 0, 0)))
+        make_rmb_down = (lambda: self.input._key("K")) if kb_mouse else (lambda: Input(0, Payload(mouse=Mouse(0, 0, 0, 8, 0, 0))))
+        make_rmb_up = (lambda: self.input._key("K", True)) if kb_mouse else (lambda: Input(0, Payload(mouse=Mouse(0, 0, 0, 16, 0, 0))))
+        make_lmb_down = (lambda: self.input._key("J")) if kb_mouse else (lambda: Input(0, Payload(mouse=Mouse(0, 0, 0, 2, 0, 0))))
+        make_lmb_up = (lambda: self.input._key("J", True)) if kb_mouse else (lambda: Input(0, Payload(mouse=Mouse(0, 0, 0, 4, 0, 0))))
         if landed_z is None:
             landed_z = {}
 
@@ -5036,11 +5036,11 @@ class Game:
         lost_since = None
         slow_ticks = 0
         try:
-            self.input._send(rmb_down)
+            self.input._send(make_rmb_down())
             rmb_sent = True
             time.sleep(.18)
             self.check()
-            self.input._send(lmb_down)
+            self.input._send(make_lmb_down())
             lmb_sent = True
             last_fire_sample_t = time.monotonic()
             tick = 0
@@ -5067,10 +5067,10 @@ class Game:
                 if using_rifle and reloading_until > 0.0 and now_fire >= reloading_until and not lmb_sent:
                     reloading_until = 0.0
                     if not rmb_sent:
-                        self.input._send(rmb_down)
+                        self.input._send(make_rmb_down())
                         rmb_sent = True
                         time.sleep(.12)
-                    self.input._send(lmb_down)
+                    self.input._send(make_lmb_down())
                     lmb_sent = True
                     last_fire_sample_t = time.monotonic()
                 cur_craft = next((r for r in self.nearby_shuttles(195.0) if r["entity"] == eid and r["resource"] in SHUTTLES), None)
@@ -5111,10 +5111,10 @@ class Game:
                     # 45-round AP2 Service Rifle magazine empties in ~4.05s; release LMB+RMB and reload mid-track
                     # so magazine #2 continues damaging the 1800-HP Armor-2 Lambda shuttle on the same pass.
                     reloaded_mid_pass = True
-                    self.input._send(lmb_up)
+                    self.input._send(make_lmb_up())
                     lmb_sent = False
                     if rmb_sent:
-                        self.input._send(rmb_up)
+                        self.input._send(make_rmb_up())
                         rmb_sent = False
                     self.key("R", .18)
                     reloading_until = time.monotonic() + 2.15
@@ -5125,10 +5125,10 @@ class Game:
             else:
                 fired_full = True
         finally:
-            for sent, rel in ((lmb_sent, lmb_up), (rmb_sent, rmb_up)):
+            for sent, make_rel in ((lmb_sent, make_lmb_up), (rmb_sent, make_rmb_up)):
                 if sent:
                     try:
-                        self.input._send(rel)
+                        self.input._send(make_rel())
                     except OSError:
                         pass
             self.event("shuttle_beam", entity=eid, seconds=round(time.monotonic() - t_start, 2))
