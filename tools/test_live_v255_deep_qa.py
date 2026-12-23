@@ -2468,6 +2468,45 @@ class SessionSafety(unittest.TestCase):
         self.assertEqual(throws9[0], 2)
         self.assertEqual(game9._las98_resource, "las9800000000001")
 
+        # board() skips a dark canyon-shadow probe angle where capture("before_board") raises Blocked and uses the next lit angle.
+        game10 = CombatTests.game()
+        game10.mode, game10.ui, game10.ctrl, game10.input = "empire", Mock(), Mock(), Mock()
+        walker10 = {"entity": 701, "resource": PATRIOT, "position": [4.0, 0.0, 0.0], "distance": 2.4}
+        game10.check = Mock()
+        game10.nearby = Mock(return_value=[walker10])
+        game10.approach = Mock(return_value=True)
+        game10.view = Mock(return_value={"avatar": 12, "position": [1.8, 0.0, 0.0], "health": {"current": 100.0, "maximum": 100.0}})
+        game10.wait_alive = Mock(return_value={"avatar": 12, "position": [1.8, 0.0, 0.0], "health": {"current": 100.0, "maximum": 100.0}})
+        lit_frame = Path("00557-before_board.png")
+        mounted_frame = Path("00558-mounted.png")
+        cap_calls10 = [0]
+
+        def fake_capture10(label):
+            if label == "mounted":
+                return mounted_frame
+            cap_calls10[0] += 1
+            if cap_calls10[0] == 1:
+                raise qa.Blocked("insufficient two-dimensional world texture behind HUD")
+            return lit_frame
+
+        game10.capture = Mock(side_effect=fake_capture10)
+        game10.text = Mock(return_value="[E] SCOUT WALKER")
+        game10.white_hud_text = Mock(return_value="")
+        game10.act = Mock(return_value=(100, 200))
+        game10.event = Mock()
+        log_calls10 = [0]
+
+        def fake_cam_log10(_ident):
+            log_calls10[0] += 1
+            return "" if log_calls10[0] == 1 else "ECP_CAMERA profile_change from=foot to=walker_atst_scaled bypass_reason=active\n"
+
+        game10.log = Mock(side_effect=fake_cam_log10)
+        with patch.dict(qa.sys.modules, {"mission_driver": SimpleNamespace(face_waypoint=lambda *a: True)}), \
+                patch.object(qa.time, "sleep"):
+            _, hatch10 = game10.board(walker10)
+        self.assertEqual(cap_calls10[0], 2)
+        self.assertEqual(hatch10["png"], "00557-before_board.png")
+
 
 if __name__ == "__main__":
     unittest.main()

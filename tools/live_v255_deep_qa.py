@@ -4025,29 +4025,7 @@ class Game:
                     if self.aim([foe["position"][0], foe["position"][1], foe["position"][2] + .85]):
                         self.act(mouse="left", seconds=.95, keys=("S",))
                 st_del = self.wait_alive()
-        pitched_flat = False
-        if isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict) and st_del and world_position(st_del.get("position")):
-            # Prove flat, walkable drop ground by physically traversing ~5m across it, then turn 180 deg and
-            # drop the walker beacon onto the exact flat spot our avatar just stood on (never onto an unseen boulder).
-            from mission_driver import face_waypoint
-            for probe_i in range(4):
-                p_a = self.view()
-                if not p_a or not world_position(p_a.get("position")):
-                    break
-                ax, ay, az = p_a["position"]
-                if probe_i > 0:
-                    ang_p = probe_i * (math.pi / 2.0)
-                    face_waypoint(self.ctrl, self.input, ax + 12.0 * math.cos(ang_p), ay + 12.0 * math.sin(ang_p))
-                self.act(keys=("W", "SHIFT"), seconds=.9)
-                p_b = self.view()
-                if p_b and world_position(p_b.get("position")):
-                    bx, by, bz = p_b["position"]
-                    if math.hypot(bx - ax, by - ay) >= 2.7 and abs(bz - az) <= 0.55:
-                        if face_waypoint(self.ctrl, self.input, ax, ay):
-                            self.act(dy=390, seconds=.14)
-                            pitched_flat = True
-                            st_del = p_b
-                            break
+        pitched_flat, st_del = self._pitch_flat_drop_ground(st_del, dy_pitch=620)
         origin_xy = list(st_del["position"][:2]) if (st_del and world_position(st_del.get("position"))) else None
         if not pitched_flat:
             self.act(dy=290 if getattr(self, "ui", None) else 110)
@@ -4057,7 +4035,7 @@ class Game:
         exo_resources = {res for res, ex in EXOS.items() if ex == expected}
         if getattr(self, "ui", None):
             self.act(keys=("S",), seconds=1.6)
-            self.act(dy=-710)
+            self.act(dy=-940 if pitched_flat else -710)
         else:
             self.act(dy=-500)
         end = time.monotonic() + (85 if getattr(self, "ui", None) else 55)
@@ -4630,7 +4608,13 @@ class Game:
                 self.act(keys=("W",), seconds=.52)
             found = next((e for e in self.nearby() if e["entity"] == ref and e["resource"] == exo), found)
             face_waypoint(self.ctrl, self.input, found["position"][0], found["position"][1])
-            frame = self.capture("before_board")
+            try:
+                cand_frame = self.capture("before_board")
+            except Blocked:
+                # A dark canyon-wall shadow directly behind the walker legs can fail world_image() on one probe angle;
+                # keep orbiting to a lit angle so hatch["png"] is always a world_image()-validated capture.
+                continue
+            frame = cand_frame
             prompt = self.text(frame)
             try:
                 any_walker_hatch_prompt(prompt, self.mode)
@@ -4682,7 +4666,10 @@ class Game:
                         self.act(keys=("W", "SPACE"), seconds=.58)
                     else:
                         self.act(keys=("W",), seconds=.52)
-                    retry_frame = self.capture("before_board")
+                    try:
+                        retry_frame = self.capture("before_board")
+                    except Blocked:
+                        continue
                     cand_prompt = (self.text(retry_frame) + " " + self.white_hud_text(retry_frame)).strip()
                     try:
                         hatch_prompt(cand_prompt)
@@ -4824,7 +4811,7 @@ class Game:
         try:
             self.fire_walker(scout)
         except Blocked as exc:
-            if "mounted camera profile" in str(exc) or "cannot reach walker" in str(exc):
+            if any(k in str(exc) for k in ("mounted camera profile", "cannot reach walker", "walker hatch not targeted")):
                 # Keep the cliff-perched first walker alive for dual and complete mounted chin/missile proof on walker #2.
                 self.empire_fire_on_second = True
             else:
