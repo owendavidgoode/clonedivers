@@ -4127,12 +4127,28 @@ class Game:
         require(not self.stratagems_jammed(), "unable to clear Stratagem Jammer / Ion Storm within 95s")
 
     def throw(self, label):
+        ground_dy = int(getattr(self, "_throw_ground_dy", 0) or 0)
+        self._throw_ground_dy = 0
         self.check()
+        pre_st = self.view() if (ground_dy and getattr(self, "ui", None)) else None
+        pre_av = (pre_st or {}).get("avatar")
+        pre_xy = list(pre_st["position"][:2]) if (pre_st and world_position(pre_st.get("position"))) else None
         self.wait_alive()
         self.ensure_unjammed()
         if getattr(self, "ui", None):
             # Stand up out of prone if a nearby blast wave ragdolled the avatar before dialing.
             self.act(keys=("W", "SHIFT"), seconds=.2)
+            if ground_dy:
+                post_st = self.view()
+                moved_or_respawned = (
+                    pre_av is None
+                    or not post_st
+                    or post_st.get("avatar") != pre_av
+                    or (pre_xy is not None and world_position(post_st.get("position"))
+                        and math.dist(post_st["position"][:2], pre_xy) > 5.0)
+                )
+                if moved_or_respawned:
+                    self.act(dy=ground_dy, seconds=.14)
         before = {r["entity"] for r in self.nearby()}
         code = self.route.get("dials", {}).get(label, DIALS[label])
         require(re.fullmatch("[WASD]{3,12}", code), "invalid directional code")
@@ -4172,6 +4188,7 @@ class Game:
         origin_xy = list(st_del["position"][:2]) if (st_del and world_position(st_del.get("position"))) else None
         if not pitched_flat:
             self.act(dy=290 if getattr(self, "ui", None) else 110)
+        self._throw_ground_dy = 480 if getattr(self, "ui", None) else 0
         prior = self.throw(kind)
         if getattr(self, "ui", None):
             time.sleep(.62)
@@ -4437,6 +4454,7 @@ class Game:
     def get_laser(self):
         from mission_driver import face_waypoint
         st0 = self.wait_alive()
+        self.auto_stim(st0)
         if getattr(self, "ui", None) and st0:
             near_walker = next((r for r in self.nearby() if r["resource"] in EXOS and r["distance"] < 10.0), None)
             if near_walker:
@@ -4447,6 +4465,28 @@ class Game:
                 if face_waypoint(self.ctrl, self.input, away_x, away_y):
                     self.act(keys=("W", "SHIFT"), seconds=1.9)
                 st0 = self.wait_alive()
+                self.auto_stim(st0)
+        if getattr(self, "ui", None) and st0:
+            hot = [t for t in live_targets(st0) if t["distance"] < 34.0]
+            if len(hot) >= 2 and world_position(st0.get("position")):
+                hx = sum(t["position"][0] for t in hot) / len(hot)
+                hy = sum(t["position"][1] for t in hot) / len(hot)
+                px, py = st0["position"][:2]
+                ang = math.atan2(py - hy, px - hx)
+                if face_waypoint(self.ctrl, self.input, px + 32.0 * math.cos(ang), py + 32.0 * math.sin(ang)):
+                    for _ in range(3):
+                        self.act(keys=("W", "SHIFT"), seconds=1.6)
+                st0 = self.wait_alive()
+                self.auto_stim(st0)
+            if st0 and st0.get("targets"):
+                close_l = [t for t in live_targets(st0) if t["distance"] < 14.5]
+                if close_l:
+                    self.key("1", .16)
+                    for foe in close_l[:2]:
+                        if self.aim([foe["position"][0], foe["position"][1], foe["position"][2] + .85]):
+                            self.act(mouse="left", seconds=.95, keys=("S",))
+                    st0 = self.wait_alive()
+                    self.auto_stim(st0)
         try:
             self.capture("pickup")
         except Blocked:
@@ -4455,6 +4495,7 @@ class Game:
         origin = list(st0["position"][:2]) if (st0 and world_position(st0.get("position"))) else None
         if not pitched_flat:
             self.act(dy=360 if getattr(self, "ui", None) else 130)
+        self._throw_ground_dy = 520 if getattr(self, "ui", None) else 0
         old = self.throw("las98")
         if getattr(self, "ui", None):
             time.sleep(.62)
@@ -4527,6 +4568,7 @@ class Game:
                     origin = list(st_re["position"][:2])
                 if not pitched_re:
                     self.act(dy=360, seconds=.14)
+                self._throw_ground_dy = 520
                 self.throw("las98")
                 time.sleep(.62)
                 if pitched_re:
