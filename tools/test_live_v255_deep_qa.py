@@ -2507,6 +2507,32 @@ class SessionSafety(unittest.TestCase):
         self.assertEqual(cap_calls10[0], 2)
         self.assertEqual(hatch10["png"], "00557-before_board.png")
 
+        # seek_target(mounted_walker=True) marches straight toward distant hostiles (>60m) and sidesteps boulders when stuck.
+        game11 = CombatTests.game()
+        game11.mode, game11.ui, game11.ctrl, game11.input = "empire", Mock(), Mock(), Mock()
+        views11 = [
+            {"avatar": 33, "position": [10.0, 10.0, 0.0], "targets": []},
+            {"avatar": 33, "position": [10.1, 10.1, 0.0], "targets": []},  # stuck (<0.85m) -> back up & sidestep
+            {"avatar": 33, "position": [55.0, 10.0, 0.0], "targets": [
+                {"entity": 801, "position": [80.0, 10.0, 0.0], "distance": 25.0,
+                 "health": {"current": 120, "maximum": 120, "life": 0}}
+            ]},
+        ]
+        game11.view = Mock(side_effect=views11)
+        game11._locate_distant_hostiles = Mock(return_value=[{"entity": 801, "position": [80.0, 10.0, 0.0], "distance": 70.0}])
+        acts11 = []
+        game11.act = Mock(side_effect=lambda **kw: acts11.append((kw.get("keys"), kw.get("dx"))))
+        game11.aim = Mock(return_value=True)
+        faced11 = []
+        with patch.dict(qa.sys.modules, {"mission_driver": SimpleNamespace(
+                face_waypoint=lambda _c, _i, x, y: (faced11.append((round(x, 1), round(y, 1))), True)[1])}):
+            self.assertIsNone(game11.seek_target(mounted_walker=True))
+            self.assertIsNone(game11.seek_target(mounted_walker=True))
+            hit11 = game11.seek_target(mounted_walker=True)
+        self.assertEqual(hit11["entity"], 801)
+        self.assertEqual(faced11[0], (80.0, 10.0))
+        self.assertIn((("S",), None), acts11)
+
 
 if __name__ == "__main__":
     unittest.main()

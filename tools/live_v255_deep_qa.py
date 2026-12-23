@@ -3709,6 +3709,148 @@ class Game:
         "return out",
     ])
 
+    _HOSTILE_LOCATOR_LUA = "\n".join([
+        "local cfg, avatar_eid, own_mask, max_dist = ...",
+        "local ok, out = pcall(function()",
+        "  local ffi, bit = require('ffi'), require('bit')",
+        "  local process = ffi.C.GetCurrentProcess()",
+        "  local function mread(at, size)",
+        "    if not at or at < 65536 or at >= 2^47 then error('bad addr') end",
+        "    local buf = ffi.new('uint8_t[?]', size)",
+        "    local got = ffi.new('size_t[1]')",
+        "    if ffi.C.ReadProcessMemory(process, ffi.cast('void*', at), buf, size, got) == 0 or tonumber(got[0]) ~= size then",
+        "      error('unreadable')",
+        "    end",
+        "    return buf",
+        "  end",
+        "  local function u32(at) return tonumber(ffi.cast('uint32_t*', mread(at, 4))[0]) end",
+        "  local function i32(at) return tonumber(ffi.cast('int32_t*', mread(at, 4))[0]) end",
+        "  local function ptr(at) return tonumber(ffi.cast('uint64_t*', mread(at, 8))[0]) end",
+        "  local function floats(at)",
+        "    local f = ffi.new('float[16]')",
+        "    ffi.copy(f, mread(at, 64), 64)",
+        "    return f",
+        "  end",
+        "  local function hash(header, key, limit)",
+        "    limit = limit or 1048576",
+        "    local buckets, capacity, empty, mult = ptr(header), u32(header + 8), u32(header + 12), u32(header + 16)",
+        "    if not (capacity > 0 and capacity <= limit) then return nil end",
+        "    local start = tonumber(ffi.cast('uint32_t', ffi.new('uint64_t', key) * mult))",
+        "    for j = 0, math.min(capacity, 4096) - 1 do",
+        "      local at = buckets + 8 * ((start + j) % capacity)",
+        "      local found = u32(at)",
+        "      if found == key then",
+        "        local val = u32(at + 4)",
+        "        if val ~= 0xffffffff then return val end",
+        "        return nil",
+        "      end",
+        "      if found == empty then return nil end",
+        "    end",
+        "    return nil",
+        "  end",
+        "  local game_g = ptr(cfg.game + 0x3326340)",
+        "  if u32(game_g + 0xac21c) ~= 4 then return {} end",
+        "  local players = ptr(cfg.game + 0x3326468)",
+        "  if u32(players + 0x2e0) ~= 3 then return {} end",
+        "  local net = u32(players + 0x3a8)",
+        "  if net == 0x7fff then return {} end",
+        "  local em = ptr(cfg.game + 0x346bf98)",
+        "  local layout = cfg.entity_layout",
+        "  local av_i = hash(em + 0xf22ec8, net)",
+        "  if not av_i or av_i >= layout.capacity then return {} end",
+        "  local av_unit = u32(em + layout.records_offset + 24 * av_i + 12)",
+        "  local unit_pin = cfg.pins.unit",
+        "  local lookup = ffi.cast('uintptr_t (*)(uint32_t)', cfg[unit_pin[1]] + unit_pin[2])",
+        "  local function world_pos(uref)",
+        "    if not uref or uref == 0 then return nil end",
+        "    local obj = tonumber(lookup(uref))",
+        "    if not obj or obj == 0 then return nil end",
+        "    if ptr(obj + 0x78) ~= 0 then",
+        "      local m = floats(ptr(obj + 0x88))",
+        "      return {m[12], m[13], m[14]}",
+        "    end",
+        "    local lp = floats(ptr(obj + 0x80))",
+        "    return {lp[9], lp[10], lp[11]}",
+        "  end",
+        "  local ppos = world_pos(av_unit)",
+        "  if not ppos then return {} end",
+        "  local factions = ptr(cfg.game + 0x3326cb8)",
+        "  local fc = u32(factions + 0x12040)",
+        "  if fc > 65536 then return {} end",
+        "  local masks = ptr(factions + 0x12078)",
+        "  if not own_mask or own_mask == 0 then",
+        "    local own = hash(factions + 0x12050, avatar_eid)",
+        "    if not own or own >= fc then return {} end",
+        "    own_mask = u32(masks + 4 * own)",
+        "  end",
+        "  if not own_mask or own_mask == 0 then return {} end",
+        "  local health = ptr(cfg.game + 0x3326688)",
+        "  local h_count = u32(health + 0x1020)",
+        "  if h_count > 65536 then return {} end",
+        "  local descriptors = ptr(health + 0x1048)",
+        "  local h_records = ptr(health + 0x1058)",
+        "  local rows = {}",
+        "  for i = 0, h_count - 1 do",
+        "    local desc = ptr(descriptors + 8 * i)",
+        "    local eid = u32(desc + 8)",
+        "    if eid > 0 and eid ~= avatar_eid then",
+        "      local fi = hash(factions + 0x12050, eid)",
+        "      if fi and fi < fc then",
+        "        local mask = u32(masks + 4 * fi)",
+        "        if mask ~= 0 and bit.band(mask, own_mask) == 0 then",
+        "          local hi = hash(health + 0x1030, eid)",
+        "          if hi and hi < h_count then",
+        "            local rec = h_records + 0x1b8 * hi",
+        "            if i32(rec + 0x14) > 0 and u32(rec + 0x19c) < 2 then",
+        "              local ok_p, pos = pcall(world_pos, u32(desc + 12))",
+        "              if ok_p and pos then",
+        "                local dx, dy, dz = pos[1] - ppos[1], pos[2] - ppos[2], pos[3] - ppos[3]",
+        "                local dist = math.sqrt(dx * dx + dy * dy + dz * dz)",
+        "                if dist < max_dist then",
+        "                  rows[#rows + 1] = {entity = eid, position = pos, distance = dist}",
+        "                end",
+        "              end",
+        "            end",
+        "          end",
+        "        end",
+        "      end",
+        "    end",
+        "  end",
+        "  table.sort(rows, function(a, b) return a.distance < b.distance end)",
+        "  return rows",
+        "end)",
+        "if not ok or type(out) ~= 'table' then return {} end",
+        "return out",
+    ])
+
+    def _locate_distant_hostiles(self, view=None, *, max_distance=350.0):
+        """Read-only HfHealthManager + faction-mask census beyond tactical()'s 60m sphere."""
+        ctrl = getattr(self, "ctrl", None)
+        cfg = getattr(ctrl, "config", None)
+        mailbox = getattr(ctrl, "mailbox", None)
+        if not getattr(self, "ui", None) or not isinstance(cfg, dict) or mailbox is None:
+            return []
+        avatar_eid = int((view or {}).get("avatar") or 0)
+        own_mask = int((view or {}).get("player_mask") or 0)
+        if avatar_eid <= 0:
+            return []
+        try:
+            from hd2h.controls import lua_value
+            src = "local fn=assert(loadstring(%s)); return fn(%s,%s,%s,%s)" % (
+                lua_value(self._HOSTILE_LOCATOR_LUA),
+                lua_value(cfg),
+                lua_value(avatar_eid),
+                lua_value(own_mask),
+                lua_value(float(max_distance)),
+            )
+            res = mailbox.call(src, timeout=8)[0]
+            if res == {} or not isinstance(res, list):
+                return []
+            return [r for r in res if isinstance(r, dict) and entity_id(r.get("entity"))
+                    and world_position(r.get("position"))]
+        except Exception:
+            return []
+
     def _locate_entity_resources(self, resources, *, max_distance=80.0, require_living_health=False):
         """Read-only EntityManager locator for hulls omitted by HfHealthManager (e.g. Warp Ships) and distant patrols."""
         ctrl = getattr(self, "ctrl", None)
@@ -4493,11 +4635,34 @@ class Game:
         if not foes:
             from mission_driver import face_waypoint
             px, py = view["position"][:2]
-            if math.hypot(px, py) > 125.0:
-                face_waypoint(self.ctrl, self.input, 0.0, 0.0)
-                self.act(keys=("W",) if mounted_walker else ("W", "SHIFT"), seconds=1.4)
+            prev_xy = getattr(self, "_seek_prev_xy", None)
+            self._seek_prev_xy = (px, py)
+            far_foes = self._locate_distant_hostiles(view, max_distance=350.0)
+            if far_foes:
+                tx, ty = far_foes[0]["position"][:2]
+            else:
+                step_n = int(getattr(self, "_seek_leg_step", 0))
+                self._seek_leg_step = step_n + 1
+                base_xy = (getattr(self, "_drop_pos", None) or [0.0, 0.0])[:2]
+                leg_ang = ((step_n // 6) % 8) * (math.pi / 4.0)
+                tx = float(base_xy[0]) + 95.0 * math.cos(leg_ang)
+                ty = float(base_xy[1]) + 95.0 * math.sin(leg_ang)
+                if math.hypot(px, py) > 155.0:
+                    tx, ty = 0.0, 0.0
+            if prev_xy is not None and math.hypot(px - prev_xy[0], py - prev_xy[1]) < 0.85:
+                side_sign = -float(getattr(self, "_seek_side_sign", 1.0))
+                self._seek_side_sign = side_sign
+                self.act(keys=("S",), seconds=1.1)
+                ang_away = math.atan2(ty - py, tx - px) + side_sign * 1.22
+                face_waypoint(self.ctrl, self.input, px + 14.0 * math.cos(ang_away), py + 14.0 * math.sin(ang_away))
+                self.act(keys=("W",) if mounted_walker else ("W", "SHIFT"), seconds=1.5)
+                return None
+            if face_waypoint(self.ctrl, self.input, tx, ty):
+                self.act(keys=("W",) if mounted_walker else ("W", "SHIFT"), seconds=1.55)
             else:
                 self.act(keys=("W",) if mounted_walker else ("W", "SHIFT"), seconds=1.35, dx=165)
+        else:
+            self._seek_prev_xy = None
         return None
 
     def board(self, vehicle):
@@ -4722,9 +4887,18 @@ class Game:
         return start, hatch
 
     def fire_walker(self, vehicle):
+        self._seek_prev_xy = None
         start, hatch = self.board(vehicle)
-        wait_for(self.check, lambda: self.seek_target(mounted_walker=True),
-                 75 if getattr(self, "ui", None) else 45, "mounted target", .35)
+        if self.mode == "empire" and getattr(self, "ui", None):
+            def _seek_mounted_atst():
+                changes_now = rows(fresh_text(start, self.log(CAMERA)), "ECP_CAMERA profile_change")
+                if changes_now and changes_now[-1]["to"] != "walker_atst_scaled":
+                    raise Blocked("lost mounted AT-ST before shot")
+                return self.seek_target(mounted_walker=True)
+            wait_for(self.check, _seek_mounted_atst, 95, "mounted target", .35)
+        else:
+            wait_for(self.check, lambda: self.seek_target(mounted_walker=True),
+                     95 if getattr(self, "ui", None) else 45, "mounted target", .35)
         if self.mode == "clones":
             exo = vehicle["resource"]
             label = "atte_" + EXOS[exo][-2:]
@@ -4811,8 +4985,9 @@ class Game:
         try:
             self.fire_walker(scout)
         except Blocked as exc:
-            if any(k in str(exc) for k in ("mounted camera profile", "cannot reach walker", "walker hatch not targeted")):
-                # Keep the cliff-perched first walker alive for dual and complete mounted chin/missile proof on walker #2.
+            if any(k in str(exc) for k in ("mounted camera profile", "cannot reach walker",
+                                           "walker hatch not targeted", "lost mounted AT-ST before shot")):
+                # Keep the cliff-perched first walker alive (or recover on walker #2 if a friendly strike hit walker #1).
                 self.empire_fire_on_second = True
             else:
                 raise
