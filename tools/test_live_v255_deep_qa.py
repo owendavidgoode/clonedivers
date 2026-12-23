@@ -2397,6 +2397,44 @@ class SessionSafety(unittest.TestCase):
         self.assertEqual(game7._las98_avatar, 1864)
         self.assertEqual(approached_targets, [[-4.5, -17.9]])
 
+        # empire_finish_dual() with live ctrl/input throws ONE strike and sprints clear immediately (never dials twice at 4.8m).
+        game8 = CombatTests.game()
+        game8.mode, game8.ui, game8.ctrl, game8.input = "empire", Mock(), Mock(), Mock()
+        game8.view = Mock(return_value={"avatar": 77, "position": [0.0, 0.0, 0.0], "health": {"current": 100.0, "maximum": 100.0}})
+        game8.wait_alive = Mock(return_value={"avatar": 77, "position": [0.0, 0.0, 0.0], "health": {"current": 100.0, "maximum": 100.0}})
+        game8.auto_stim, game8.key, game8.aim, game8.burst = Mock(), Mock(), Mock(return_value=True), Mock()
+        s1 = dict(entity=41, resource=PATRIOT, position=[0.0, 4.5, 0.0], distance=4.5)
+        s2 = dict(entity=59, resource=PATRIOT, position=[0.0, 11.0, 0.0], distance=11.0)
+        game8.empire_first_scout, game8.empire_first_scout_t, game8.empire_dual_pending = s1, 100.0, True
+        game8.approach = Mock(return_value=True)
+        game8.nearby = Mock(return_value=[s1, s2])
+        game8.deliver = Mock(return_value=s2)
+        game8.during = contextmanager(lambda *a, **kw: iter([None]))
+        seq8 = []
+        game8.throw = Mock(side_effect=lambda k: seq8.append(("throw", k)))
+        game8.act = Mock(side_effect=lambda **kw: seq8.append(("act", kw.get("keys"), kw.get("dx"))))
+        w0 = "ATST_WRITER health walkers=1 wrecks=0\n"
+        w2 = w0 + "ATST_WRITER health walkers=2 wrecks=0\n"
+        ww = w2 + "ATST_WRITER health walkers=1 wrecks=1\n"
+        log_idx = [0]
+
+        def fake_writer_log(_name):
+            log_idx[0] += 1
+            return w0 if log_idx[0] == 1 else (w2 if log_idx[0] <= 11 else ww)
+
+        game8.log = Mock(side_effect=fake_writer_log)
+        with patch.dict(qa.sys.modules, {"mission_driver": SimpleNamespace(face_waypoint=lambda *a: True)}), \
+                patch.object(qa.time, "monotonic", return_value=620.0), \
+                patch.object(qa.time, "sleep"):
+            self.assertTrue(game8.empire_finish_dual())
+        orbital_i = seq8.index(("throw", "orbital"))
+        first_sprint_after_orbital = next(
+            i for i in range(orbital_i + 1, len(seq8)) if seq8[i][:2] == ("act", ("W", "SHIFT"))
+        )
+        air_indices = [i for i, x in enumerate(seq8) if x == ("throw", "air")]
+        self.assertEqual(len(air_indices), 1)
+        self.assertGreater(air_indices[0], first_sprint_after_orbital + 2)
+
 
 if __name__ == "__main__":
     unittest.main()

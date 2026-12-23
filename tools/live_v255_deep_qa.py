@@ -4067,6 +4067,14 @@ class Game:
                 if not st_cur:
                     st_cur = self.wait_alive()
                 self.auto_stim(st_cur)
+                if not capture_lambda and st_cur and st_cur.get("targets"):
+                    close_w = [t for t in live_targets(st_cur) if t["distance"] < 11.0]
+                    if close_w:
+                        self.key("1", .16)
+                        fx, fy, fz = close_w[0]["position"]
+                        if self.aim([fx, fy, fz + .85]):
+                            self.act(mouse="left", seconds=.85, keys=("S",))
+                        st_cur = self.view() or self.wait_alive()
                 if st_cur and origin_xy and math.dist(st_cur["position"][:2], origin_xy) > 52.0:
                     far_exo = [r for r in self._locate_entity_resources(exo_resources, max_distance=200.0)
                                if r["entity"] not in prior]
@@ -4862,18 +4870,15 @@ class Game:
         wreck_eid = target["entity"]
         has_live_ctrl = bool(getattr(self, "ctrl", None) and getattr(self, "input", None) and hasattr(self.ctrl, "call"))
         if has_live_ctrl:
-            # Close to 4.8m and pitch down directly between the closer AT-ST's feet so beacons never sail past it.
+            # Close to 4.8m and pitch down directly between the closer AT-ST's feet so the beacon never sails past it.
+            # Throw ONLY ONE strike before sprinting clear — dialing a second stratagem at 4.8m takes ~4.5s and gets hit
+            # by Orbital Precision Strike's 4.45s detonation.
             self.approach(target, 4.8, steps=26)
             target = next((r for r in self.nearby() if r["entity"] == wreck_eid), target)
             from mission_driver import face_waypoint
             face_waypoint(self.ctrl, self.input, target["position"][0], target["position"][1])
             self.act(dy=520, seconds=.14)
             self.throw("orbital")
-            if "air" in DIALS:
-                time.sleep(.35)
-                face_waypoint(self.ctrl, self.input, target["position"][0], target["position"][1])
-                self.act(dy=520, seconds=.14)
-                self.throw("air")
         else:
             if target.get("distance", 0) > 23.0:
                 self.approach(target, 21.0, steps=16)
@@ -4889,20 +4894,27 @@ class Game:
                     px, py = st_ret["position"][:2]
                     tx, ty = target["position"][:2]
                     dx_a, dy_a = (px - tx, py - ty) if math.hypot(px - tx, py - ty) > 0.3 else (1.0, 0.0)
-                    if face_waypoint(self.ctrl, self.input, px + dx_a * 4.0, py + dy_a * 4.0):
+                    if face_waypoint(self.ctrl, self.input, px + dx_a * 8.0, py + dy_a * 8.0):
                         for _ in range(3):
                             self.act(keys=("W", "SHIFT"), seconds=1.35)
                         retreated = True
             except Exception:
                 retreated = False
         if not retreated:
-            self.act(keys=("S", "SHIFT"), seconds=1.8)
-            self.act(keys=("S", "SHIFT"), seconds=1.4)
+            if has_live_ctrl:
+                self.act(dx=1800, seconds=.18)
+                self.act(keys=("W", "SHIFT"), seconds=1.45)
+                self.act(keys=("W", "SHIFT"), seconds=1.45)
+            else:
+                self.act(keys=("S", "SHIFT"), seconds=1.8)
+                self.act(keys=("S", "SHIFT"), seconds=1.4)
         self.aim(target["position"])
-        used_air_backup = False
+        used_air_backups = 0
         with self.during("atst_wreck"):
             for i_w in range(22):
                 st_w = self.view()
+                if not st_w and getattr(self, "ui", None):
+                    st_w = self.wait_alive()
                 if st_w and isinstance(st_w.get("health"), dict):
                     self.auto_stim(st_w)
                 if st_w and st_w.get("targets"):
@@ -4916,23 +4928,29 @@ class Game:
                 cur_t = next((r for r in self.nearby() if r["entity"] == wreck_eid), None)
                 if cur_t is not None:
                     target = cur_t
-                if (has_live_ctrl and i_w == 11 and not used_air_backup and cur_t is not None and "air" in DIALS):
-                    # Eagle TIE Airstrike has 3 charges on an 8s re-use timer; drop charge #2 point-blank if needed.
-                    used_air_backup = True
+                if (has_live_ctrl and i_w in (8, 16) and used_air_backups < 2 and cur_t is not None and "air" in DIALS):
+                    # Eagle TIE Airstrike has 3 charges on an 8s re-use timer; drop one charge and sprint clear immediately.
+                    used_air_backups += 1
                     from mission_driver import face_waypoint
-                    self.approach(target, 5.0, steps=22)
+                    self.approach(target, 5.5, steps=22)
                     target = next((r for r in self.nearby() if r["entity"] == wreck_eid), target)
                     face_waypoint(self.ctrl, self.input, target["position"][0], target["position"][1])
-                    self.act(dy=520, seconds=.14)
+                    self.act(dy=480, seconds=.14)
                     self.throw("air")
+                    retreated_air = False
                     st_r2 = self.view()
                     if st_r2 and world_position(st_r2.get("position")):
                         px2, py2 = st_r2["position"][:2]
                         tx2, ty2 = target["position"][:2]
                         dx2, dy2 = (px2 - tx2, py2 - ty2) if math.hypot(px2 - tx2, py2 - ty2) > 0.3 else (1.0, 0.0)
-                        if face_waypoint(self.ctrl, self.input, px2 + dx2 * 4.0, py2 + dy2 * 4.0):
+                        if face_waypoint(self.ctrl, self.input, px2 + dx2 * 8.0, py2 + dy2 * 8.0):
                             for _ in range(3):
                                 self.act(keys=("W", "SHIFT"), seconds=1.35)
+                            retreated_air = True
+                    if not retreated_air:
+                        self.act(dx=1800, seconds=.18)
+                        self.act(keys=("W", "SHIFT"), seconds=1.45)
+                        self.act(keys=("W", "SHIFT"), seconds=1.45)
                 if self.aim([*target["position"][:2], target["position"][2] + 1.2]):
                     if not getattr(self, "ui", None):
                         self.act(mouse="left", seconds=1.)
@@ -5640,7 +5658,7 @@ class Game:
             if time.monotonic()-last_sample > 15:
                 self.private()
                 self.capture("combat")
-                if counter in (14, 46) and is_live:
+                if counter in (14, 46) and is_live and min((t["distance"] for t in live_targets(state)), default=99.0) > 18.0:
                     self.act(dy=-1350, seconds=.25)
                     for _ in range(4):
                         self.capture("sky")
