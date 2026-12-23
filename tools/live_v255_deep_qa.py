@@ -4173,6 +4173,8 @@ class Game:
         if not pitched_flat:
             self.act(dy=290 if getattr(self, "ui", None) else 110)
         prior = self.throw(kind)
+        if getattr(self, "ui", None):
+            time.sleep(.62)
         thrown_at = time.monotonic()
         retried_throw = False
         exo_resources = {res for res, ex in EXOS.items() if ex == expected}
@@ -4445,13 +4447,17 @@ class Game:
                 if face_waypoint(self.ctrl, self.input, away_x, away_y):
                     self.act(keys=("W", "SHIFT"), seconds=1.9)
                 st0 = self.wait_alive()
+        try:
+            self.capture("pickup")
+        except Blocked:
+            pass
         pitched_flat, st0 = self._pitch_flat_drop_ground(st0, dy_pitch=620)
         origin = list(st0["position"][:2]) if (st0 and world_position(st0.get("position"))) else None
-        self.capture("pickup")
         if not pitched_flat:
             self.act(dy=360 if getattr(self, "ui", None) else 130)
         old = self.throw("las98")
         if getattr(self, "ui", None):
+            time.sleep(.62)
             self.act(keys=("S",), seconds=.85)
             if pitched_flat:
                 self.act(dy=-420, seconds=.14)
@@ -4522,6 +4528,7 @@ class Game:
                 if not pitched_re:
                     self.act(dy=360, seconds=.14)
                 self.throw("las98")
+                time.sleep(.62)
                 if pitched_re:
                     self.act(keys=("S",), seconds=.85)
                     self.act(dy=-420, seconds=.14)
@@ -4576,7 +4583,10 @@ class Game:
                         self.aim([ix, iy, iz + .95])
                     else:
                         face_waypoint(self.ctrl, self.input, ix, iy)
-                    shot = self.capture("pickup")
+                    try:
+                        shot = self.capture("pickup")
+                    except Blocked:
+                        shot = None
                     ocr_txt = (self.text(shot) + " " + self.white_hud_text(shot)) if shot else ""
                     ocr_hit = bool(re.search(BEAM[self.mode], words(ocr_txt)))
                     before_ids = {r["entity"] for r in self.nearby() if r["entity"] not in old}
@@ -4587,7 +4597,10 @@ class Game:
                         self.key("E", .55)
                         self.act(dy=170, seconds=.12)
                     self.select_support_weapon()
-                    self.capture("laser_equipped")
+                    try:
+                        self.capture("laser_equipped")
+                    except Blocked:
+                        pass
                     after_ids = {r["entity"] for r in self.nearby() if r["entity"] not in old}
                     picked = ocr_hit or (item["entity"] in before_ids and item["entity"] not in after_ids)
                     check_probe = picked or (rot_idx in (0, 2, 4, 6) if has_real_cfg else rot in (0.0, math.pi))
