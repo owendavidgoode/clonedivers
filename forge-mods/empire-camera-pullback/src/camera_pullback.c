@@ -1,4 +1,4 @@
-/* Empire & Clone Camera Pullback (clonedivers.empire-camera-pullback 0.1.15)
+/* Empire & Clone Camera Pullback (clonedivers.empire-camera-pullback 0.1.16)
  * Target: Helldivers 2 Steam build 25480438, HellForge Mod SDK 20.
  *
  * Per-player third-person follow-camera pullback and dorsal-hull clearance for occupied
@@ -164,8 +164,11 @@ static uint32_t g_customWalkerCount = 0u;
 static EcpWeaponAlias g_weaponAliases[ECP_MAX_WEAPON_ALIASES];
 static uint32_t g_weaponAliasCount;
 
-/* QPC timing, 30-second health telemetry, and hard frame-budget watchdog (mutated strictly on render thread). */
+/* QPC & render-thread CPU cycle timing, 30-second health telemetry, and hard frame-budget watchdog (mutated strictly on render thread). */
 static uint64_t g_qpf = 0ULL;
+static uint64_t g_cyclesPerUs = 0ULL;
+static int g_cyclesCalibrated = 0;
+static ULONG64 g_frameCycles0 = 0ULL;
 #ifdef ECP_UNIT_TEST
 static uint64_t g_testSyntheticUs = 0ULL;
 static ULONGLONG g_testTickMsOverride = 0ULL;
@@ -325,9 +328,47 @@ static LARGE_INTEGER EcpQpcStart(void)
             g_qpf = 10000000ULL;
         }
     }
+    if (!g_cyclesCalibrated) {
+        g_cyclesCalibrated = 1;
+        uint64_t best_rate = 0ULL;
+        for (int trial = 0; trial < 4; ++trial) {
+            LARGE_INTEGER c_t0, c_t1;
+            ULONG64 cyc0 = 0ULL, cyc1 = 0ULL;
+            if (!QueryPerformanceCounter(&c_t0) || !QueryThreadCycleTime(GetCurrentThread(), &cyc0)) {
+                best_rate = 0ULL;
+                break;
+            }
+            do {
+                QueryPerformanceCounter(&c_t1);
+            } while (c_t1.QuadPart > c_t0.QuadPart &&
+                     (((uint64_t)(c_t1.QuadPart - c_t0.QuadPart) * 1000000ULL) / g_qpf) < 45ULL);
+            if (!QueryThreadCycleTime(GetCurrentThread(), &cyc1) || !QueryPerformanceCounter(&c_t1)) {
+                best_rate = 0ULL;
+                break;
+            }
+            LONGLONG dq = c_t1.QuadPart - c_t0.QuadPart;
+            if (dq > 0 && cyc1 > cyc0) {
+                uint64_t wall_ns = ((uint64_t)dq / g_qpf) * 1000000000ULL +
+                                   (((uint64_t)dq % g_qpf) * 1000000000ULL) / g_qpf;
+                uint64_t dcyc = cyc1 - cyc0;
+                if (wall_ns >= 35000ULL && dcyc <= UINT64_MAX / 1000ULL) {
+                    uint64_t rate = (dcyc * 1000ULL) / wall_ns;
+                    if (rate > best_rate) best_rate = rate;
+                }
+            }
+        }
+        g_cyclesPerUs = (best_rate >= 200ULL && best_rate <= 20000ULL) ? best_rate : 0ULL;
+    }
     LARGE_INTEGER t0;
     QueryPerformanceCounter(&t0);
     return t0;
+}
+
+static ULONG64 EcpThreadCyclesStart(void)
+{
+    ULONG64 c = 0ULL;
+    if (g_cyclesPerUs == 0ULL) return 0ULL;
+    return QueryThreadCycleTime(GetCurrentThread(), &c) ? c : 0ULL;
 }
 
 static uint64_t EcpElapsedUs(LARGE_INTEGER t0)
@@ -336,6 +377,30 @@ static uint64_t EcpElapsedUs(LARGE_INTEGER t0)
     QueryPerformanceCounter(&t1);
     LONGLONG diff = t1.QuadPart - t0.QuadPart;
     uint64_t us = diff > 0 && g_qpf > 0ULL ? (uint64_t)((diff * 1000000LL) / (LONGLONG)g_qpf) : 0ULL;
+#ifdef ECP_UNIT_TEST
+    us += g_testSyntheticUs;
+#endif
+    return us;
+}
+
+/* Charge health telemetry and the fail-closed frame-budget watchdog strictly to actual render-thread
+ * CPU execution time (clamped <= wall QPC), so OS scheduler time-slice preemption or PEB LoaderLock
+ * waits during D12 asset streaming never falsely disarm walker aim or Lambda crash tracking. */
+static uint64_t EcpElapsedThreadCpuUs(LARGE_INTEGER t0, ULONG64 c0)
+{
+    LARGE_INTEGER t1;
+    ULONG64 c1 = 0ULL;
+    int got_c1 = (g_cyclesPerUs != 0ULL && c0 != 0ULL)
+                     ? (QueryThreadCycleTime(GetCurrentThread(), &c1) != 0)
+                     : 0;
+    QueryPerformanceCounter(&t1);
+    LONGLONG diff = t1.QuadPart - t0.QuadPart;
+    uint64_t wall_us = diff > 0 && g_qpf > 0ULL ? (uint64_t)((diff * 1000000LL) / (LONGLONG)g_qpf) : 0ULL;
+    uint64_t us = wall_us;
+    if (got_c1 && c1 >= c0) {
+        uint64_t cpu_us = (c1 - c0) / g_cyclesPerUs;
+        if (cpu_us < us) us = cpu_us;
+    }
 #ifdef ECP_UNIT_TEST
     us += g_testSyntheticUs;
 #endif
@@ -2327,7 +2392,7 @@ static void EcpFinishFrameTelemetry(LARGE_INTEGER frame_t0, EcpBypassReason bypa
         g_rt.logged_profile = g_rt.active_profile;
     }
 
-    uint64_t us = EcpElapsedUs(frame_t0);
+    uint64_t us = EcpElapsedThreadCpuUs(frame_t0, g_frameCycles0);
     g_health.tick_us_sum += us;
     g_health.tick_count++;
     if (us > g_health.tick_us_max) g_health.tick_us_max = us;
@@ -2353,7 +2418,7 @@ static void EcpFinishFrameTelemetry(LARGE_INTEGER frame_t0, EcpBypassReason bypa
                     stage ? stage : "unknown");
             }
         }
-    } else if (us < 200ULL && g_watchdog.slow_score > 0u) {
+    } else if (us <= (ECP_WATCHDOG_WARN_US / 2ULL) && g_watchdog.slow_score > 0u) {
         g_watchdog.slow_score--;
     }
 
@@ -2441,6 +2506,7 @@ static void EcpApplyFrame(void)
     g_rt.prev_frame_written_pos[2] = g_rt.last_written_pose[11];
 
     LARGE_INTEGER frame_t0 = EcpQpcStart();
+    g_frameCycles0 = EcpThreadCyclesStart();
 
     /* Re-verify game_state inside StepDetour to close any race with 4 -> 5 mission-exit teardown (exe+0x1E6B3E). */
     uint32_t state = (g_hf->size >= offsetof(HfApi, game_state) + sizeof(void*) && g_hf->game_state != NULL)
@@ -3034,10 +3100,10 @@ static void EcpOnGameLoaded(HfMod* mod, HfEvent event, void* user)
     EcpUpdateArmForState(cur_state);
 
     if (g_opts.allow_experimental_spring_arm && g_hf->log) {
-        g_hf->log(mod, "note: allow_experimental_spring_arm is set, but raw game.dll .data spring-arm writes remain disabled in 0.1.15; using verified post-solve Havok raycast clamp");
+        g_hf->log(mod, "note: allow_experimental_spring_arm is set, but raw game.dll .data spring-arm writes remain disabled in 0.1.16; using verified post-solve Havok raycast clamp");
     }
     if (g_hf->log) {
-        g_hf->log(mod, "ready v0.1.15 (AT-TE convergence + AT-ST sight line + Lambda flight, watchdog=%lluus): walker=%.2fm/+%.2fm (AT-ST=%.2fm/+%.2fm/sh=%+.2fm/pitch=%+.1fdeg), lego=%s (%.2fm/%+.2fm), margin=%.2fm",
+        g_hf->log(mod, "ready v0.1.16 (AT-TE convergence + AT-ST sight line + Lambda flight, watchdog=%lluus): walker=%.2fm/+%.2fm (AT-ST=%.2fm/+%.2fm/sh=%+.2fm/pitch=%+.1fdeg), lego=%s (%.2fm/%+.2fm), margin=%.2fm",
             (unsigned long long)ECP_WATCHDOG_WARN_US,
             g_opts.walker_pullback_distance, g_opts.walker_lift_z,
             g_opts.atst_scaled_pullback_distance, g_opts.atst_scaled_lift_z,

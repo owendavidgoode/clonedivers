@@ -4760,6 +4760,11 @@ class Game:
         self.recover_dropped_beam()
         time.sleep(.65)
         self.trigger("las98", "left", 3.2)
+        st_fired = self.view()
+        if st_fired and st_fired["avatar"] == getattr(self, "_las98_avatar", st_fired["avatar"]):
+            self.auto_stim(st_fired)
+            if world_position(st_fired.get("position")):
+                self._las98_pos = list(st_fired["position"])
         if getattr(self, "ui", None) and getattr(self, "_drop_pos", None):
             # Retreat back to the quiet drop zone before shuttle() so outpost Rocket Devastators cannot snipe us mid-dial.
             self.approach({"position": self._drop_pos}, 14.0, steps=18)
@@ -4770,8 +4775,10 @@ class Game:
                 self.act(keys=("W", "SHIFT"), seconds=1.3)
         st_post_las = self.view()
         if st_post_las:
-            self._las98_avatar = st_post_las["avatar"]
-            self._las98_pos = list(st_post_las["position"])
+            if getattr(self, "_las98_avatar", None) is None:
+                self._las98_avatar = st_post_las["avatar"]
+            if st_post_las["avatar"] == getattr(self, "_las98_avatar", None) and world_position(st_post_las.get("position")):
+                self._las98_pos = list(st_post_las["position"])
 
     def empire_finish_dual(self):
         if not getattr(self, "empire_dual_pending", False):
@@ -5012,8 +5019,13 @@ class Game:
         t_start = time.monotonic()
         fired_full = False
         rmb_sent = lmb_sent = False
-        using_rifle = False
+        st_init = self.view()
+        init_av = st_init.get("avatar") if isinstance(st_init, dict) else None
+        using_rifle = bool(init_av is not None and init_av != getattr(self, "_las98_avatar", init_av))
         reloading_until = 0.0
+        reloaded_mid_pass = False
+        rifle_fired_s = 0.0
+        last_fire_sample_t = None
         last_vel = [0.0, 0.0, 0.0]
         lost_since = None
         slow_ticks = 0
@@ -5024,8 +5036,9 @@ class Game:
             self.check()
             self.input._send(lmb_down)
             lmb_sent = True
+            last_fire_sample_t = time.monotonic()
             tick = 0
-            while time.monotonic() - t_start < 7.8:
+            while time.monotonic() - t_start < (11.6 if using_rifle else 7.8):
                 self.check()
                 if self.input.user.GetForegroundWindow() != self.input.window:
                     raise Blocked("game lost focus during shuttle beam")
@@ -5041,7 +5054,11 @@ class Game:
                 cur_av = cur_view.get("avatar")
                 if cur_av is not None and cur_av != getattr(self, "_las98_avatar", cur_av):
                     using_rifle = True
-                if using_rifle and reloading_until > 0.0 and time.monotonic() >= reloading_until and not lmb_sent:
+                now_fire = time.monotonic()
+                if last_fire_sample_t is not None and using_rifle and lmb_sent and reloading_until == 0.0:
+                    rifle_fired_s += max(0.0, now_fire - last_fire_sample_t)
+                last_fire_sample_t = now_fire
+                if using_rifle and reloading_until > 0.0 and now_fire >= reloading_until and not lmb_sent:
                     reloading_until = 0.0
                     if not rmb_sent:
                         self.input._send(rmb_down)
@@ -5049,6 +5066,7 @@ class Game:
                         time.sleep(.12)
                     self.input._send(lmb_down)
                     lmb_sent = True
+                    last_fire_sample_t = time.monotonic()
                 cur_craft = next((r for r in self.nearby_shuttles(195.0) if r["entity"] == eid and r["resource"] in SHUTTLES), None)
                 if cur_craft is not None:
                     lost_since = None
@@ -5083,16 +5101,18 @@ class Game:
                 if dx or dy:
                     self.input._send(Input(0, Payload(mouse=Mouse(dx, dy, 0, 1, 0, 0))))
                 tick += 1
-                if using_rifle and tick == 38 and lmb_sent:
-                    # 45-round AP2 Service Rifle magazine empties in ~4s; release LMB+RMB and reload mid-track
-                    # so magazine #2 continues damaging the 1800-HP Armor-2 Lambda shuttle.
+                if using_rifle and not reloaded_mid_pass and lmb_sent and rifle_fired_s >= 4.05:
+                    # 45-round AP2 Service Rifle magazine empties in ~4.05s; release LMB+RMB and reload mid-track
+                    # so magazine #2 continues damaging the 1800-HP Armor-2 Lambda shuttle on the same pass.
+                    reloaded_mid_pass = True
                     self.input._send(lmb_up)
                     lmb_sent = False
                     if rmb_sent:
                         self.input._send(rmb_up)
                         rmb_sent = False
                     self.key("R", .18)
-                    reloading_until = time.monotonic() + 2.05
+                    reloading_until = time.monotonic() + 2.15
+                    last_fire_sample_t = time.monotonic()
                 if tick % 3 == 0:
                     self.capture("dive", "impact")
                 time.sleep(.10)
@@ -5193,7 +5213,7 @@ class Game:
                             self.act(mouse="left", seconds=.95, keys=("S",))
                     if view["avatar"] != getattr(self, "_las98_avatar", None):
                         self.key("R", .18)
-                        time.sleep(1.9)
+                        time.sleep(2.15)
                     self.select_support_weapon()
                     view = self.wait_alive()
                     if not view:
@@ -5921,7 +5941,7 @@ def replay_mounts(camera, hud, report, *, extra_logs=None, expected_exos=("EXO-4
 
 def native_observations(logs, report):
     clean_trace(logs)
-    require("installed camera & telemetry pipeline" in logs[HUD] and "ready v0.1.15" in logs[CAMERA],
+    require("installed camera & telemetry pipeline" in logs[HUD] and "ready v0.1.16" in logs[CAMERA],
             "wrong camera or HUD installation")
     require("green bolt unavailable" not in logs[SEAF] and "projectile registration refused" not in logs[SEAF],
             "CAS green projectile unavailable")

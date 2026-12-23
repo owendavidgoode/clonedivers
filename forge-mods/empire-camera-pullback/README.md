@@ -1,10 +1,12 @@
-# Empire & Clone Camera Pullback (`0.1.15`)
+# Empire & Clone Camera Pullback (`0.1.16`)
 
 Per-player third-person follow-camera framing mod for **Helldivers 2** (Steam build `25480438`, **HellForge Mod SDK 20**).
 
 The camera clears the hull of a Clonedivers AT-TE or an EmpireDivers film-scale AT-ST and offers an optional third-person preset for Compact LEGO kits.
 
-## Walker aim in 0.1.15
+## Walker aim & thread-CPU watchdog in 0.1.15–0.1.16
+
+Frame telemetry and the `1000 µs` fail-closed safety watchdog charge actual render-thread CPU execution time via `QueryThreadCycleTime` (clamped to wall QPC) so OS scheduler preemptions and `PEB` loader-lock waits during heavy Direct3D 12 asset streaming cannot falsely disarm walker weapon convergence or Lambda crash-dive tracking.
 
 When the spawn cache misses a mount, the camera checks the rider's direct parent and the linked pose buffer, then continues a bounded search even beside a parked walker. A high pelvis only selects the legacy scaled profile when the Empire writer is loaded. The 106-node AT-ST keeps its own profile. A linked 198-node AT-TE with a verified local pilot keeps third-person aim down to 0.45 rad. First-person optics still take priority.
 

@@ -1,4 +1,4 @@
-# 0.1.15: -WorkRoot isolates the build, caches and dist folder for parallel packaging.
+# 0.1.16: -WorkRoot isolates the build, caches and dist folder for parallel packaging.
 param(
     [string]$ZigRoot = 'D:\ClaudeWork\empire-forge\tie-prerequisites-astra\source\tools\zig',
     [string]$SdkRoot = 'D:\ClaudeWork\hellforge-0.5-probe\hf05\app\sdk',

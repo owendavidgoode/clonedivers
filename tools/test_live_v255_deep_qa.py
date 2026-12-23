@@ -721,7 +721,7 @@ class DesktopTests(unittest.TestCase):
                 qa.validate_gui(rows, "empire", "", image)
 
     def test_voice_mod_and_companions(self):
-        versions = {qa.WRITER: "0.2.14", qa.CAMERA: "0.1.15", qa.HUD: "0.1.12"}
+        versions = {qa.WRITER: "0.2.14", qa.CAMERA: "0.1.16", qa.HUD: "0.1.12"}
         for mode in ("empire", "clones", "regular"):
             mods = [dict(id=mid, version=version, enabled=qa.enabled(mid, mode)) for mid, version in versions.items()]
             mods += [dict(id=mid, enabled=mode == k) for k, (mid, _) in qa.PACK.items()]
@@ -1354,7 +1354,7 @@ class Observations(unittest.TestCase):
         clean = ("SceneGraph guard installed=1 pins=19 failed=none\nRenderWait guard installed=1 pins=18 failed=none\n"
                  "PoseOutput guard installed=1 pins=8 failed=none\n"
                  "BIKESHED_POOL_GUARD: installed=1 pins=8 hooks=5\n")
-        camera = "ready v0.1.15\nECP_LAMBDA wing pair active entity=22 height=48\n"
+        camera = "ready v0.1.16\nECP_LAMBDA wing pair active entity=22 height=48\n"
         writer = "ATST_WRITER health walkers=2 pilot_lifts=40 weapon_lifts=10 converged=7 wrecks=1 grounded_feet=80\n"
         seaf = "SEAF_LAAT_SHOTDOWN: shuttle=22 phase=takeoff descent=2.5s\n"
         logs = {qa.CLEAN: clean, qa.CAMERA: camera + "ECP_LAMBDA crash dive entity=22 source=heavy_seaf\n",
@@ -2233,6 +2233,50 @@ class SessionSafety(unittest.TestCase):
                 patch.object(qa.time, "sleep"):
             self.assertTrue(game4.beam_shuttle(777, "", "", {}))
         self.assertEqual([f for _, f in sent_flags], [8, 2, 4, 16])
+
+        # Fallback AP2 Service Rifle reloads mid-pass by wall-clock fire duration (~4.05s) even at ~0.6s/tick
+        # and resumes magazine #2 inside the extended 11.6s pass budget before crash dive.
+        game5 = CombatTests.game()
+        game5.ui = Mock()
+        game5.mode = "empire"
+        game5._las98_avatar = 1864
+        rifle_flags = []
+        rifle_keys = []
+        game5.input = SimpleNamespace(
+            manifest={},
+            window=101,
+            user=SimpleNamespace(GetForegroundWindow=lambda: 101),
+            _focus=Mock(),
+            _key=Mock(),
+            _send=lambda inp: rifle_flags.append(inp.payload.mouse.flags),
+        )
+        game5.key = lambda k, *a: rifle_keys.append(k)
+        game5.view = Mock(return_value={
+            "avatar": 4194453, "position": [0.0, 0.0, 0.0],
+            "camera": {"position": [0.0, 0.0, 1.5], "forward": [0.0, 1.0, 0.5]},
+        })
+        clock = [100.0]
+
+        def advance_clock(dt=0.62):
+            clock[0] += dt
+            return clock[0]
+
+        game5.nearby_shuttles = Mock(side_effect=lambda *_: [
+            {"entity": 778, "resource": shuttle_res, "position": [2.0, 40.0 + (clock[0] - 100.0) * 12.0, 35.0], "distance": 52.0}
+        ])
+        game5.capture = Mock()
+        game5.log = Mock(side_effect=lambda mid: (
+            "ECP_LAMBDA crash dive entity=778 source=heavy_seaf\n"
+            if mid == qa.CAMERA and clock[0] >= 108.5 else ""
+        ))
+        with patch.dict(qa.sys.modules, {"hd2h": SimpleNamespace(player_input=fake_pi), "hd2h.player_input": fake_pi}), \
+                patch.object(qa.time, "monotonic", side_effect=lambda: advance_clock(0.18)), \
+                patch.object(qa.time, "sleep"):
+            self.assertTrue(game5.beam_shuttle(778, "", "", {}))
+        self.assertEqual(rifle_keys, ["R"])
+        # Initial RMB(8)+LMB(2) -> mid-pass LMB_UP(4)+RMB_UP(16) -> magazine #2 RMB(8)+LMB(2) -> finally LMB_UP(4)+RMB_UP(16)
+        btn_events = [f for f in rifle_flags if f != 1]
+        self.assertEqual(btn_events, [8, 2, 4, 16, 8, 2, 4, 16])
         aat_log = (
             "19:06:06.977 adding entity clonedivers/chaos/v34/owned_bots_9 "
             "(43e16349762ae8e8) as a copy of d37e8d120d2836e3, 1 record(s) of its own\n"

@@ -27,8 +27,8 @@ PLANNED = "https://github.com/owendavidgoode/clonedivers/releases/download/forge
 CHANGES = {
     "clonedivers.empire-atst-writer": ("empire-atst-writer", "0.2.14", "W06 C06",
                                         "Soften AT-ST procedural stomp amplitude, reject unreachable ankle planes and expand 3D wreck hull collapse"),
-    "clonedivers.empire-camera-pullback": ("empire-camera-pullback", "0.1.15", "W05 W06 C07",
-                                               "Align AT-TE weapon aim during zoom and improve weapon mount detection"),
+    "clonedivers.empire-camera-pullback": ("empire-camera-pullback", "0.1.16", "W05 W06 C07",
+                                               "Align AT-TE weapon aim during zoom, improve weapon mount detection and charge safety watchdog to render-thread CPU cycles"),
     "clonedivers.empire-lego-yoda": ("empire-lego-yoda", "0.3.3", "C04",
                                      "Support potato256 Stormtrooper Salute chest hashes and gate salute latch on verified SND_NOSTOP playback and cooldown"),
     "clonedivers.lego-compact-leaf-writer": ("lego-compact-leaf-writer", "0.2.13", "C06",

@@ -1,4 +1,4 @@
-/* Comprehensive C11 unit, offline-capture & 65,672-unit D11 stress suite for empire-camera-pullback 0.1.15.
+/* Comprehensive C11 unit, offline-capture & 65,672-unit D11 stress suite for empire-camera-pullback 0.1.16.
  * Exercises the exact production implementation in ../src/camera_pullback.c across:
  *   1. INI parsing, defaults, UTF-8 BOM, clamping, and fail-closed allow_experimental_spring_arm.
  *   2. All 79 Compact LEGO (resource, expected_node_count) pairs + vanilla node-count rejection.
@@ -4325,6 +4325,50 @@ static void test_walker_mission_soak(void)
     printf("Camera soak: %d checks\n", g_tests_run - before);
 }
 
+static int PreemptedSleep6MsPeerHook(void)
+{
+    Sleep(6);
+    return 0;
+}
+
+static int RealCpuSpin1500UsPeerHook(void)
+{
+    LARGE_INTEGER f, t0, t1;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&t0);
+    do {
+        QueryPerformanceCounter(&t1);
+    } while (((t1.QuadPart - t0.QuadPart) * 1000000LL) / f.QuadPart < 1500LL);
+    return 0;
+}
+
+static void test_watchdog_ignores_os_preemption_and_trips_on_real_cpu_spin(void)
+{
+    ResetHarnessScene();
+    g_testSyntheticUs = 0ULL;
+    /* Trigger one warm frame so QueryThreadCycleTime calibration finishes before timed assertions. */
+    EcpStepDetour(NULL);
+    TEST_CHECK(g_cyclesPerUs >= 200ULL && !g_watchdog.tripped, "thread cycle calibration initialized cleanly");
+
+    /* 10 consecutive frames suffering 6+ ms OS scheduler preemption / kernel lock waits MUST NOT trip watchdog. */
+    g_testPeerIsFpOverride = PreemptedSleep6MsPeerHook;
+    for (int i = 0; i < 10; ++i) {
+        EcpStepDetour(NULL);
+    }
+    TEST_CHECK(InterlockedCompareExchange(&g_watchdog.tripped, 0, 0) == 0 && g_watchdog.slow_score == 0u,
+               "6+ ms OS thread preemption across 10 consecutive frames does not accumulate slow_score or disarm mod");
+
+    /* 8 consecutive frames of genuine 1500 us render-thread CPU execution MUST still trip fail-closed watchdog. */
+    g_testPeerIsFpOverride = RealCpuSpin1500UsPeerHook;
+    for (int i = 0; i < 8; ++i) {
+        EcpStepDetour(NULL);
+    }
+    g_testPeerIsFpOverride = NULL;
+    TEST_CHECK(InterlockedCompareExchange(&g_watchdog.tripped, 0, 0) == 1 &&
+               LogHistoryContains("ECP_WATCHDOG FAIL-CLOSED"),
+               "genuine 1500 us render-thread CPU overrun across 8 frames still trips fail-closed watchdog");
+}
+
 int main(int argc, char** argv)
 {
     const char* temp_dir = argc > 1 ? argv[1] : NULL;
@@ -4356,6 +4400,7 @@ int main(int argc, char** argv)
     test_local_pose_write_spans();
     test_pose_write_revalidation();
     test_health_telemetry_and_hard_watchdog();
+    test_watchdog_ignores_os_preemption_and_trips_on_real_cpu_spin();
     test_walker_mission_soak();
     test_h1_h2_m3_concurrency_and_vtable_guards();
     test_proton_fallback_substep_caller_filter();
@@ -4381,6 +4426,6 @@ int main(int argc, char** argv)
     test_cf775894_hellpod_drop_camera_0x00400AE0_to_0x00000001_handoff();
     test_wide_atst_rig_framing_zoom_tighten_and_hull_cylinder_skip();
 
-    printf("empire-camera-pullback v0.1.15 unit suite: %d checks run, %d failed\n", g_tests_run, g_tests_failed);
+    printf("empire-camera-pullback v0.1.16 unit suite: %d checks run, %d failed\n", g_tests_run, g_tests_failed);
     return g_tests_failed == 0 ? 0 : 1;
 }

@@ -69,7 +69,7 @@ public sealed partial class HellForgeClient
         (HellForgePreset.EmpireAtstWriter, "0.2.8" or "0.2.9" or "0.2.10" or "0.2.11" or "0.2.12" or "0.2.13") or
         (HellForgePreset.StarWarsLocalization, "0.2.3" or "0.2.4" or "0.2.5" or "0.2.6" or "0.2.7" or "0.2.8" or "0.2.9" or "0.2.11" or "0.2.12" or "0.2.13" or "0.2.14" or "0.2.15" or "0.2.16" or "0.2.17" or "0.2.18" or "0.2.19" or "0.2.20" or "0.2.22" or "0.2.23" or "0.2.24" or "0.2.25") or
         (HellForgePreset.DedicatedMeleeSlot, "1.5.2-clonedivers.7" or "1.5.2-clonedivers.8" or "1.5.2-clonedivers.9" or "1.5.2-clonedivers.10" or "1.5.2-clonedivers.11" or "1.5.2-clonedivers.12" or "1.5.2-clonedivers.13" or "1.5.2-clonedivers.14" or "1.5.2-clonedivers.15" or "1.5.2-clonedivers.17") or
-        (HellForgePreset.EmpireCameraPullback, "0.1.8" or "0.1.9" or "0.1.10" or "0.1.11" or "0.1.12" or "0.1.13" or "0.1.14") or
+        (HellForgePreset.EmpireCameraPullback, "0.1.8" or "0.1.9" or "0.1.10" or "0.1.11" or "0.1.12" or "0.1.13" or "0.1.14" or "0.1.15") or
         (HellForgePreset.EmpireLegoYoda, "0.2.3" or "0.2.4" or "0.2.5" or "0.2.6" or "0.2.7" or "0.2.8" or "0.3.0" or "0.3.1" or "0.3.2") or
         (HellForgePreset.LegoCompactLeafWriter, "0.2.5" or "0.2.10" or "0.2.11" or "0.2.12") or
         (HellForgePreset.DoubledStratagems, "0.1.0" or "0.1.1" or "0.1.2" or "0.1.3" or "0.1.4" or "0.1.5" or "0.2.0") or
