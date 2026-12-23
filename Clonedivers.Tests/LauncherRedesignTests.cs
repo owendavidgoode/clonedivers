@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -570,6 +571,60 @@ internal static class LauncherRedesignTests
         await WindowsForgeHost.RequireUpdateIdleCoreAsync(
             @"D:\HellForge", () => false, () => null, _ => false, _ => false, (_, _) => Task.FromResult(false), default);
         check(true, "RequireUpdateIdleCoreAsync allows self-update when game, capture, and Forge session are all idle");
+
+        // 16. Step 2 blocked state exposes drive-switch escape hatch, explicit CTA hover classes, and clean Step 3 error detail
+        var step2Prefs = new HellForgePreferences { InstallRoot = Path.Combine(Path.GetTempPath(), "clonedivers-step2-test-" + Guid.NewGuid().ToString("N"), "HellForge"), DiscordRpcEnabled = false };
+        Directory.CreateDirectory(step2Prefs.InstallRoot!);
+        File.WriteAllText(Path.Combine(step2Prefs.InstallRoot!, "hellforge-install.json"), """{"schemaVersion":1,"buildId":"25480438"}""");
+        try
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Static;
+            await using var step2Host = new WindowsForgeHost(step2Prefs) { IsGameProcessRunning = () => false };
+            typeof(WindowsForgeHost).GetField("inSetup", flags)!.SetValue(step2Host, true);
+            typeof(WindowsForgeHost).GetField("setupInstallRoot", flags)!.SetValue(step2Host, step2Prefs.InstallRoot);
+            typeof(WindowsForgeHost).GetField("setupFolder", flags)!.SetValue(step2Host, step2Prefs.InstallRoot);
+            typeof(WindowsForgeHost).GetField("setupStep", flags)!.SetValue(step2Host, 2);
+            typeof(WindowsForgeHost).GetField("setupGameReady", flags)!.SetValue(step2Host, false);
+            typeof(WindowsForgeHost).GetField("setupDetail", flags)!.SetValue(step2Host,
+                @"Drive B:\ needs 47.8 GB free for the 70 GB Forge setup budget; 47.0 GB available. Free 824 MB more, then continue. Downloaded files are kept for resume.");
+            typeof(WindowsForgeHost).GetField("setupDrives", flags)!.SetValue(step2Host, (IReadOnlyList<LocalDriveOption>)
+            [
+                new(@"B:\", "Games", 47L << 30, 500L << 30, false, @"B:\HellForge", IsRecommended: false),
+                new(@"D:\", "Fast NVMe", 420L << 30, 2000L << 30, true, @"D:\HellForge", IsRecommended: true)
+            ]);
+
+            var step2Win = keep(new ForgeShellWindow(step2Host, "setup"));
+            typeof(ForgeShellWindow).GetMethod("RefreshSetup", flags)!.Invoke(step2Win, [step2Host.GetSetupState()]);
+            var setupPrimary = (Avalonia.Controls.Button)typeof(ForgeShellWindow).GetField("setupPrimaryButton", flags)!.GetValue(step2Win)!;
+            var changeDriveBtn = (Avalonia.Controls.Button)typeof(ForgeShellWindow).GetField("setupChangeDriveButton", flags)!.GetValue(step2Win)!;
+            check(setupPrimary.Classes.Contains("cta-amber") && !setupPrimary.Classes.Contains("cta-empire"),
+                "Step 2 RETRY GAME SETUP button carries explicit cta-amber hover/pressed class instead of default dark FluentTheme hover");
+            check(changeDriveBtn.IsVisible && changeDriveBtn.IsEnabled,
+                "Step 2 non-busy incomplete game copy exposes 'Choose a different drive or folder' escape hatch");
+
+            if (Environment.GetEnvironmentVariable("CLONEDIVERS_STEP2_PREVIEW_DIR") is { Length: > 0 } previewDir)
+            {
+                await step2Win.RenderSnapshotAsync(previewDir, "step2-retry-drive-switch", [1.0, 1.5]);
+            }
+
+            changeDriveBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            FlushDispatcher();
+            check(step2Host.GetSetupState().Step == 1,
+                "Clicking 'Choose a different drive or folder' on Step 2 returns to Step 1 drive picker");
+            step2Host.SelectSetupDrive(@"D:\");
+            check(step2Host.GetSetupState().SelectedDriveRoot == @"D:\" && step2Host.GetSetupState().InstallFolder == @"D:\HellForge",
+                "Returning from Step 2 to Step 1 allows selecting another drive with enough space");
+
+            typeof(WindowsForgeHost).GetField("setupStep", flags)!.SetValue(step2Host, 3);
+            typeof(WindowsForgeHost).GetField("setupDetail", flags)!.SetValue(step2Host, "Administrator access was cancelled. Click again to retry.");
+            check(!step2Host.GetSetupState().Detail.Contains("Setup then ", StringComparison.Ordinal),
+                "Step 3 error detail is not suffixed with 'Setup then downloads...'");
+        }
+        finally
+        {
+            var parent = Path.GetDirectoryName(step2Prefs.InstallRoot!);
+            if (parent != null && Directory.Exists(parent)) Directory.Delete(parent, recursive: true);
+        }
     }
 
     sealed class ThrowingDisposeHost : IForgeUiHost
@@ -607,6 +662,7 @@ internal static class LauncherRedesignTests
         public void OpenSteamLibrary() { }
         public Task EnterSetupAsync() => Task.CompletedTask;
         public void ExitSetup() { }
+        public void ReturnToSetupDriveSelection() { }
         public void SelectSetupDrive(string driveRoot) { }
         public Task BrowseSetupFolderAsync(bool existing) => Task.CompletedTask;
         public Task SetSetupTextureAsync(string texture) => Task.CompletedTask;

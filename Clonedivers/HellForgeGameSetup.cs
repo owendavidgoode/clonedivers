@@ -47,7 +47,7 @@ internal static partial class HellForgeSetup
         if (!before.GameCopyReady)
         {
             var game = FileSafety.Child(root, "game");
-            var saved = await Task.Run(() => InspectGameCopy(game, ct), ct);
+            var saved = await Task.Run(() => InspectSetupCreditedBytes(root, game, ct), ct);
             if (spaceCheck != null) spaceCheck(game);
             else
             {
@@ -132,6 +132,61 @@ internal static partial class HellForgeSetup
                 // The downloader recreates partial files. Never credit them as completed bytes.
                 else if (saved < SetupBudget && !entry.Name.EndsWith(".partial", StringComparison.OrdinalIgnoreCase))
                     saved += Math.Min(SetupBudget - saved, ((FileInfo)entry).Length);
+            }
+        }
+        return saved;
+    }
+
+    internal static long InspectSetupCreditedBytes(string root, string game, CancellationToken ct)
+    {
+        var saved = InspectGameCopy(game, ct);
+        if (saved >= SetupBudget) return SetupBudget;
+        var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        var fullGame = Path.TrimEndingDirectorySeparator(Path.GetFullPath(game));
+        saved = AddCompletedTreeBytes(fullRoot, saved, ct, skipSubtree: fullGame);
+        if (saved >= SetupBudget) return SetupBudget;
+        string? cacheRoot = null;
+        try { cacheRoot = HellForgeCacheLocation.Resolve(fullRoot); }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException) { }
+        if (cacheRoot != null &&
+            string.Equals(Path.GetPathRoot(cacheRoot), Path.GetPathRoot(fullGame), PlatformPaths.Comparison) &&
+            Directory.Exists(cacheRoot))
+        {
+            saved = AddCompletedTreeBytes(cacheRoot, saved, ct, skipSubtree: null);
+        }
+        return saved;
+    }
+
+    static long AddCompletedTreeBytes(string directoryPath, long saved, CancellationToken ct, string? skipSubtree)
+    {
+        if (!Directory.Exists(directoryPath)) return saved;
+        try { FileSafety.RejectLink(directoryPath); }
+        catch (InvalidDataException) { return saved; }
+        var pending = new Stack<DirectoryInfo>();
+        pending.Push(new(directoryPath));
+        var options = new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = true };
+        while (saved < SetupBudget && pending.TryPop(out var directory))
+        {
+            ct.ThrowIfCancellationRequested();
+            foreach (var entry in directory.EnumerateFileSystemInfos("*", options))
+            {
+                ct.ThrowIfCancellationRequested();
+                var attributes = entry.Attributes;
+                if ((attributes & FileAttributes.ReparsePoint) != 0) continue;
+                if ((attributes & FileAttributes.Directory) != 0)
+                {
+                    var fullEntry = Path.TrimEndingDirectorySeparator(Path.GetFullPath(entry.FullName));
+                    if (skipSubtree != null && string.Equals(fullEntry, skipSubtree, PlatformPaths.Comparison))
+                        continue;
+                    pending.Push(new(entry.FullName));
+                }
+                else if (saved < SetupBudget &&
+                         !entry.Name.EndsWith(".partial", StringComparison.OrdinalIgnoreCase) &&
+                         !entry.Name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) &&
+                         !entry.Name.EndsWith(".migrating", StringComparison.OrdinalIgnoreCase))
+                {
+                    saved += Math.Min(SetupBudget - saved, ((FileInfo)entry).Length);
+                }
             }
         }
         return saved;

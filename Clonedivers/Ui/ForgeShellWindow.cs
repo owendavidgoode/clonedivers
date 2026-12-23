@@ -282,6 +282,7 @@ public sealed class ForgeShellWindow : Window
     readonly ScrollViewer setupViewport = new();
     int visibleSetupStep;
     readonly Image setupQrImage = new() { Width = 210, Height = 210, Stretch = Stretch.Uniform };
+    readonly Button setupChangeDriveButton = ForgeTheme.LinkStyleButton("← Choose a different drive or folder", ForgeTheme.ClonesAccent, 12);
     readonly Button setupOfficialFallbackButton = ForgeTheme.LinkStyleButton("Having trouble with QR? Open official HellForge setup", ForgeTheme.TextSecondary, 12);
 
     readonly StackPanel setupStage3Panel = new() { Spacing = 8 };
@@ -1844,6 +1845,16 @@ public sealed class ForgeShellWindow : Window
             setupStepLabels[i] = lbl;
             stepper.Children.Add(pill);
         }
+        setupStepPills[0].PointerReleased += (_, e) =>
+        {
+            if (e.InitialPressMouseButton != MouseButton.Left) return;
+            var st = host.GetSetupState();
+            if (st.Step == 2 && !st.IsBusy && !st.GameCopyReady)
+            {
+                UiSoundEffects.PlayButtonBlip();
+                host.ReturnToSetupDriveSelection();
+            }
+        };
 
         var expectGrid = new UniformGrid { Columns = 4 };
         var expectItems = new[] { ("~70 GB", "Free disk space"), ("15–35 min", "First-time setup"), ("Steam App", "QR code sign-in"), ("2–3 Prompts", "Windows UAC") };
@@ -1945,13 +1956,25 @@ public sealed class ForgeShellWindow : Window
         qrGrid.Children.Add(qrText);
         setupQrCard.Child = qrGrid;
 
+        AutomationProperties.SetAutomationId(setupChangeDriveButton, "SetupChangeDriveButton");
+        setupChangeDriveButton.Margin = new Thickness(0, 0, 16, 0);
+        setupChangeDriveButton.Click += (_, _) =>
+        {
+            UiSoundEffects.PlayButtonBlip();
+            host.ReturnToSetupDriveSelection();
+        };
         setupOfficialFallbackButton.HorizontalAlignment = HorizontalAlignment.Left;
         setupOfficialFallbackButton.Click += async (_, _) => await host.OpenOfficialSetupFallbackAsync();
+        var stage2Links = new WrapPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Children = { setupChangeDriveButton, setupOfficialFallbackButton }
+        };
 
         setupStage2Panel.Spacing = 9;
         setupStage2Panel.Children.Add(substepsCard);
         setupStage2Panel.Children.Add(setupQrCard);
-        setupStage2Panel.Children.Add(setupOfficialFallbackButton);
+        setupStage2Panel.Children.Add(stage2Links);
 
         for (int i = 0; i < 5; i++)
         {
@@ -3153,6 +3176,8 @@ public sealed class ForgeShellWindow : Window
             setupStepPills[i].BorderBrush = done ? ForgeTheme.SuccessBorder : active ? ForgeTheme.ClonesAccent : ForgeTheme.BorderSubtle;
             setupStepLabels[i].Foreground = done ? ForgeTheme.SuccessText : active ? ForgeTheme.TextPrimary : ForgeTheme.TextMuted;
         }
+        bool canReturnToDrivePicker = st.Step == 2 && !st.IsBusy && !st.GameCopyReady;
+        setupStepPills[0].Cursor = canReturnToDrivePicker ? new Cursor(StandardCursorType.Hand) : Cursor.Default;
 
         setupStage1Panel.IsVisible = st.Step == 1;
         setupStage2Panel.IsVisible = st.Step == 2;
@@ -3255,6 +3280,8 @@ public sealed class ForgeShellWindow : Window
                 }
             }
             else ClearSetupQr();
+            setupChangeDriveButton.IsVisible = canReturnToDrivePicker;
+            setupChangeDriveButton.IsEnabled = canReturnToDrivePicker;
             setupOfficialFallbackButton.IsVisible = st.ShowOfficialFallback;
         }
 
@@ -3353,32 +3380,40 @@ public sealed class ForgeShellWindow : Window
 
     static void ApplyCtaTone(Button button, ForgeHeroTone tone, string mode, bool enabled)
     {
+        string? activeClass = null;
         if (!enabled)
         {
             button.Background = ForgeTheme.BgElevated;
             button.Foreground = ForgeTheme.TextMuted;
-            return;
         }
-        if (tone == ForgeHeroTone.Danger)
+        else if (tone == ForgeHeroTone.Danger)
         {
             button.Background = ForgeTheme.CtaDanger;
             button.Foreground = ForgeTheme.TextPrimary;
+            activeClass = "cta-danger";
         }
         else if (tone == ForgeHeroTone.Running)
         {
             button.Background = ForgeTheme.CtaBlue;
             button.Foreground = ForgeTheme.TextPrimary;
+            activeClass = "cta-blue";
         }
         else if (tone == ForgeHeroTone.Ready)
         {
-            button.Background = mode == "empire" ? ForgeTheme.EmpireAccent : mode == "clonedivers" ? ForgeTheme.CtaPrimary : ForgeTheme.RegularAccent;
-            button.Foreground = mode == "empire" ? ForgeTheme.TextPrimary : ForgeTheme.TextOnAccent;
+            bool empire = mode == "empire";
+            button.Background = empire ? ForgeTheme.EmpireAccent : mode == "clonedivers" ? ForgeTheme.CtaPrimary : ForgeTheme.RegularAccent;
+            button.Foreground = empire ? ForgeTheme.TextPrimary : ForgeTheme.TextOnAccent;
+            activeClass = empire ? "cta-empire" : "cta-amber";
         }
         else
         {
             button.Background = ForgeTheme.CtaPrimary;
             button.Foreground = ForgeTheme.TextOnAccent;
+            activeClass = "cta-amber";
         }
+
+        foreach (var cls in new[] { "cta-amber", "cta-empire", "cta-blue", "cta-danger" })
+            button.Classes.Set(cls, cls == activeClass);
     }
 
     /// <summary>Renders crisp visual QA PNGs at 1.0x, 1.5x, and 2.0x DPI without touching real game/Forge folders.</summary>

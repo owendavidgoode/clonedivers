@@ -127,7 +127,7 @@ SOURCE_RULES = {
     "R03 R04 Q02": "ProcessMemorySampler.cs",
     "R07 C03 C06": "HellForgePack.cs PackArtifactEngine.cs",
     "R08 C09 L02a": "Ui/ForgeUiModels.cs",
-    "L02a": "Ui/ForgeAvaloniaApp.cs Ui/ForgeShellWindow.cs Ui/PreviewForgeHost.cs OperationProgress.cs PerformanceTierAdvisor.cs WhatsNewFetcher.cs",
+    "L02a": "Ui/ForgeAvaloniaApp.cs Ui/ForgeShellWindow.cs Ui/ForgeTheme.cs Ui/PreviewForgeHost.cs OperationProgress.cs PerformanceTierAdvisor.cs WhatsNewFetcher.cs",
 }
 CLIENT = {"Clonedivers/" + k: tasks for tasks, paths in SOURCE_RULES.items() for k in paths.split()}
 CLIENT.update({

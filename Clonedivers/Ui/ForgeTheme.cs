@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using Avalonia;
 using Avalonia.Animation;
 using Avalonia.Controls;
+using Avalonia.Controls.Presenters;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -69,8 +70,15 @@ public static class ForgeTheme
 
     public static readonly IBrush CtaPrimary = Brush.Parse("#F59E0B");
     public static readonly IBrush CtaPrimaryHover = Brush.Parse("#FBBF24");
+    public static readonly IBrush CtaPrimaryPressed = Brush.Parse("#D97706");
+    public static readonly IBrush CtaEmpireHover = Brush.Parse("#F87171");
+    public static readonly IBrush CtaEmpirePressed = Brush.Parse("#DC2626");
     public static readonly IBrush CtaBlue = Brush.Parse("#2563EB");
+    public static readonly IBrush CtaBlueHover = Brush.Parse("#3B82F6");
+    public static readonly IBrush CtaBluePressed = Brush.Parse("#1D4ED8");
     public static readonly IBrush CtaDanger = Brush.Parse("#DC2626");
+    public static readonly IBrush CtaDangerHover = Brush.Parse("#EF4444");
+    public static readonly IBrush CtaDangerPressed = Brush.Parse("#B91C1C");
 
     public static readonly IBrush Success = Brush.Parse("#22C55E");
     public static readonly IBrush SuccessBg = Brush.Parse("#163826");
@@ -145,6 +153,29 @@ public static class ForgeTheme
         var thumbHover = new Style(x => x.OfType<ScrollBar>().Descendant().OfType<Thumb>().Class(":pointerover"));
         thumbHover.Setters.Add(new Setter(TemplatedControl.BackgroundProperty, ScrollThumbHover));
         styles.Add(thumbHover);
+
+        void AddCtaStates(string cls, IBrush hoverBg, IBrush pressedBg, IBrush fg)
+        {
+            var hover = new Style(x => x.OfType<Button>().Class(cls).Class(":pointerover").Template().OfType<ContentPresenter>().Name("PART_ContentPresenter"));
+            hover.Setters.Add(new Setter(ContentPresenter.BackgroundProperty, hoverBg));
+            hover.Setters.Add(new Setter(ContentPresenter.ForegroundProperty, fg));
+            styles.Add(hover);
+
+            var pressed = new Style(x => x.OfType<Button>().Class(cls).Class(":pressed").Template().OfType<ContentPresenter>().Name("PART_ContentPresenter"));
+            pressed.Setters.Add(new Setter(ContentPresenter.BackgroundProperty, pressedBg));
+            pressed.Setters.Add(new Setter(ContentPresenter.ForegroundProperty, fg));
+            styles.Add(pressed);
+
+            var disabled = new Style(x => x.OfType<Button>().Class(cls).Class(":disabled").Template().OfType<ContentPresenter>().Name("PART_ContentPresenter"));
+            disabled.Setters.Add(new Setter(ContentPresenter.BackgroundProperty, BgElevated));
+            disabled.Setters.Add(new Setter(ContentPresenter.ForegroundProperty, TextMuted));
+            styles.Add(disabled);
+        }
+
+        AddCtaStates("cta-amber", CtaPrimaryHover, CtaPrimaryPressed, TextOnAccent);
+        AddCtaStates("cta-empire", CtaEmpireHover, CtaEmpirePressed, TextPrimary);
+        AddCtaStates("cta-blue", CtaBlueHover, CtaBluePressed, TextPrimary);
+        AddCtaStates("cta-danger", CtaDangerHover, CtaDangerPressed, TextPrimary);
 
         return styles;
     }

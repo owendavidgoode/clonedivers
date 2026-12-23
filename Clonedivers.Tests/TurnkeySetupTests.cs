@@ -115,6 +115,59 @@ internal static class TurnkeySetupTests
         File.WriteAllBytes(Path.Combine(resume, "ready.bin"), new byte[70]);
         File.WriteAllBytes(Path.Combine(resume, "unfinished.PARTIAL"), new byte[123]);
         check(HellForgeSetup.InspectGameCopy(resume, default) == 70, "recreated partial files cannot inflate the game's completed space credit");
+        var step2Area = Directory.CreateDirectory(Path.Combine(area, "step2-credited")).FullName;
+        var step2Root = Directory.CreateDirectory(Path.Combine(step2Area, "HellForge")).FullName;
+        var step2Game = Directory.CreateDirectory(Path.Combine(step2Root, "game")).FullName;
+        var step2App = Directory.CreateDirectory(Path.Combine(step2Root, "app")).FullName;
+        var step2Cache = Directory.CreateDirectory(Path.Combine(step2Area, "Clonedivers-HellForge-cache", "installers")).FullName;
+        File.WriteAllBytes(Path.Combine(step2Game, "data.bin"), new byte[1024]);
+        File.WriteAllBytes(Path.Combine(step2Game, "downloading.partial"), new byte[4096]);
+        File.WriteAllBytes(Path.Combine(step2App, "runner.bin"), new byte[600]);
+        File.WriteAllBytes(Path.Combine(step2App, "scratch.tmp"), new byte[999]);
+        File.WriteAllBytes(Path.Combine(step2Cache, "HellForge-Setup.exe"), new byte[518]);
+        File.WriteAllBytes(Path.Combine(step2Cache, "HellForge-Setup.exe.migrating"), new byte[777]);
+        var credited = HellForgeSetup.InspectSetupCreditedBytes(step2Root, step2Game, default);
+        check(credited == 1024 + 600 + 518, $"Step 2 space credit counts completed game, unpacked app, and same-volume installer cache bytes ({credited}) while ignoring .partial/.tmp/.migrating");
+        // Reproduce exact B:\ 824 MB bug: 47.0 GiB free + 22.2 GiB game + 600 MiB app + 518 MiB installer cache = 70.29 GiB total >= 70.0 GiB budget!
+        long bFree = 47L << 30;
+        long bGameOnly = (long)(22.2 * (1L << 30));
+        long bFullCredit = bGameOnly + (600L << 20) + 543_508_916L;
+        bool gameOnlyFailed = false;
+        try { HellForgeSetup.CheckGameSpace(bFree, bGameOnly, @"B:\"); } catch (IOException) { gameOnlyFailed = true; }
+        HellForgeSetup.CheckGameSpace(bFree, bFullCredit, @"B:\");
+        check(gameOnlyFailed, @"crediting unpacked HellForge app + same-drive 518 MiB installer eliminates the self-inflicted 824 MB Step 2 space block on B:\");
+        // Fresh unpacked installation without profiles\default must not throw DirectoryNotFoundException on Step 3 PrepareForCaptureAsync / DisableAutoApply / ImportAsync.
+        var freshUnpack = Directory.CreateDirectory(Path.Combine(area, "step3-fresh-unpack", "HellForge")).FullName;
+        var freshAccount = new HellForgeAccount(freshUnpack, (bArgs, _) =>
+        {
+            if (bArgs.Count >= 3 && bArgs[1] == "import")
+                File.WriteAllText(Path.Combine(bArgs[2], "profile.json"), """{"id":"starter-imported"}""");
+            return Task.FromResult("""{"categories":{"level":{"vanilla":"1,500 XP"}}}""");
+        });
+        check(!Directory.Exists(Path.Combine(freshUnpack, "profiles", "default")) &&
+              !freshAccount.DisableAutoApply() &&
+              !Directory.Exists(Path.Combine(freshUnpack, "profiles", "default")),
+            "DisableAutoApply on a brand-new unpacked install without profiles\\default succeeds without creating stray directories");
+        await freshAccount.PrepareForCaptureAsync(default);
+        check(!Directory.Exists(Path.Combine(freshUnpack, "profiles", "default")),
+            "PrepareForCaptureAsync on a brand-new unpacked install without profiles\\default does not throw DirectoryNotFoundException");
+        var freshSnap = Directory.CreateDirectory(Path.Combine(freshUnpack, "account-snapshot", "default")).FullName;
+        var invBytes = Encoding.UTF8.GetBytes("""{"items":[]}""");
+        var progBytes = Encoding.UTF8.GetBytes("""{"experience":1500}""");
+        File.WriteAllBytes(Path.Combine(freshSnap, "real-inventory.json"), invBytes);
+        File.WriteAllBytes(Path.Combine(freshSnap, "progression.json"), progBytes);
+        File.WriteAllText(Path.Combine(freshSnap, "snapshot.json"), """{"progression":true}""");
+        File.WriteAllText(Path.Combine(freshSnap, "seal.json"), JsonSerializer.Serialize(new
+        {
+            steamAccount = "76561198000000001",
+            capturedUtc = "2026-12-22T19:40:00Z",
+            inventorySha256 = Convert.ToHexString(SHA256.HashData(invBytes)),
+            progressionSha256 = Convert.ToHexString(SHA256.HashData(progBytes))
+        }));
+        await freshAccount.ImportAsync(default);
+        check(File.Exists(Path.Combine(freshUnpack, "profiles", "default", "profile.json")) &&
+              File.Exists(Path.Combine(freshUnpack, "profiles", "default", HellForgeAccount.ReceiptName)),
+            "ImportAsync creates profiles\\default and commits profile.json cleanly even when profiles\\default did not exist beforehand");
         await LinkTests(root, fake, Client(), check);
         foreach (var free in new[] { 1L << 30, 49L << 30 })
         {

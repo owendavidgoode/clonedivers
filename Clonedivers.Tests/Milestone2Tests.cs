@@ -1097,6 +1097,7 @@ internal static class Milestone2Tests
         public void OpenSteamLibrary() { }
         public Task EnterSetupAsync() => Task.CompletedTask;
         public void ExitSetup() { }
+        public void ReturnToSetupDriveSelection() { }
         public void SelectSetupDrive(string driveRoot) { }
         public Task BrowseSetupFolderAsync(bool existing) => Task.CompletedTask;
         public Task SetSetupTextureAsync(string texture) => Task.CompletedTask;

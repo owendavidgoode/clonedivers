@@ -1161,6 +1161,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
 
     public Task EnterSetupAsync() => Task.CompletedTask;
     public void ExitSetup() => SetupVisibilityChanged?.Invoke(false);
+    public void ReturnToSetupDriveSelection() { }
     public void SelectSetupDrive(string driveRoot) { }
     public Task BrowseSetupFolderAsync(bool existing) => Task.CompletedTask;
     public Task SetSetupTextureAsync(string texture) => Task.CompletedTask;

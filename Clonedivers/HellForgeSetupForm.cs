@@ -650,6 +650,7 @@ internal sealed class HellForgeSetupForm : Form
                 await ImportDetectedCaptureAsync(lifetime.Token);
                 return;
             }
+            await CreateClient(InstallationRoot).RequireAccountProfileAsync(lifetime.Token);
             await CreateAccount(InstallationRoot).PrepareForCaptureAsync(lifetime.Token);
             HellForgeForm.OpenManager(InstallationRoot);
             detail.Text = "HellForge opened. Choose Profile > Account sync > Sync Inventory (default), pass HD2's title screen, then close HD2 and HellForge.";

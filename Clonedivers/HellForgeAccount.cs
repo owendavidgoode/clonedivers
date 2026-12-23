@@ -194,6 +194,10 @@ public sealed class HellForgeAccount
 
     bool DisableAutoApplyCore()
     {
+        FileSafety.RejectLinkedAncestors(profile);
+        FileSafety.RejectLink(profile);
+        if (File.Exists(profile)) throw new InvalidDataException("A file blocks the Forge profile folder.");
+        if (!Directory.Exists(profile)) return false;
         using var native = LockProfile();
         var path = Checked(profile, "account-import.json", 64 * 1024);
         if (!File.Exists(path)) return false;
@@ -241,7 +245,11 @@ public sealed class HellForgeAccount
     {
         try
         {
-            return new(FileSafety.Child(profile, "profile.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            var lockPath = FileSafety.Child(profile, "profile.lock");
+            FileSafety.RejectLinkedAncestors(profile);
+            if (File.Exists(profile)) throw new InvalidDataException("A file blocks the Forge profile folder.");
+            if (importing) Directory.CreateDirectory(profile);
+            return new(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         }
         catch (IOException error) when (IsSharingViolation(error))
         {

@@ -1793,6 +1793,16 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         _ = RefreshAsync();
     }
 
+    public void ReturnToSetupDriveSelection()
+    {
+        if (!inSetup || syncOnly || disposed || setupBusy || setupPicking || setupGameReady || setupStep != 2) return;
+        AdvanceSetup();
+        setupStep = 1;
+        setupQrRows = null;
+        setupDetail = null;
+        Notify();
+    }
+
     public void SelectSetupDrive(string driveRoot)
     {
         if (!inSetup || disposed || setupBusy) return;
@@ -1918,7 +1928,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         {
             headline = (syncOnly ? "" : "Step 3 of 4 · ") + syncSnap.Headline;
             detail = setupDetail ?? syncSnap.Detail;
-            if (!syncOnly && !setupBusy && !retryImport && captureBlock == null)
+            if (setupDetail == null && !syncOnly && !setupBusy && !retryImport && captureBlock == null)
                 detail += !sizeKnown
                     ? " Setup then checks local files and downloads missing assets."
                     : cachedSizePreview.DownloadBytes > 0
@@ -2338,6 +2348,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                 if (action == SetupSyncAction.Import) return false;
                 if (action == SetupSyncAction.OpenManager || !HellForgeAccountSync.Available(root))
                 {
+                    await client.RequireAccountProfileAsync(lifetime.Token);
                     await CreateAccount(root).PrepareForCaptureAsync(lifetime.Token);
                     HellForgeForm.OpenManager(root);
                     syncRequested = true;

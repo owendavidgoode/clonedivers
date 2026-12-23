@@ -2337,6 +2337,60 @@ class SessionSafety(unittest.TestCase):
             game6._refresh_chaos_cache(tracked_cache, max_age=1.8)
         self.assertEqual(game6.log.call_count, 2)
 
+        # get_laser() updates origin after throw("las98") sprints out of a Stratagem Jammer (~74m away).
+        game7 = CombatTests.game()
+        game7.ui = Mock()
+        game7.ctrl = Mock()
+        game7.mode = "empire"
+        pos = [[-9.67, 55.32, 0.0]]
+        game7.view = Mock(side_effect=lambda: {"avatar": 1864, "position": list(pos[0]), "health": 1.0, "max_health": 1.0})
+        game7.wait_alive = Mock(side_effect=lambda *a, **kw: {"avatar": 1864, "position": list(pos[0]), "health": 1.0, "max_health": 1.0})
+        game7.auto_stim = Mock()
+        game7.act = Mock()
+        game7.key = Mock()
+        game7.select_support_weapon = Mock()
+        game7.capture = Mock(return_value=None)
+        game7.text = Mock(return_value="LAS-98")
+        game7.white_hud_text = Mock(return_value="LAS-98")
+        game7.aim = Mock(return_value=True)
+        game7.verify_beam_equipped = Mock(return_value=True)
+
+        def jammer_clearing_throw(key):
+            self.assertEqual(key, "las98")
+            pos[0] = [-5.63, -18.79, 0.0]
+            return {100}
+
+        game7.throw = Mock(side_effect=jammer_clearing_throw)
+        pod_weapon = {"entity": 555, "resource": "deadbeef00000001", "position": [-4.5, -17.9, 0.0], "distance": 1.4}
+        nearby_calls = [0]
+
+        def fake_nearby():
+            nearby_calls[0] += 1
+            if nearby_calls[0] == 1:
+                return []  # initial near_walker check before throw
+            return [pod_weapon]
+
+        game7.nearby = Mock(side_effect=fake_nearby)
+        approached_targets = []
+
+        def record_approach(target, tol, steps=14):
+            approached_targets.append(list(target["position"][:2]))
+            return True
+
+        game7.approach = Mock(side_effect=record_approach)
+        clock7 = [200.0]
+
+        def tick7():
+            clock7[0] += 2.6
+            return clock7[0]
+
+        with patch.dict(qa.sys.modules, {"mission_driver": SimpleNamespace(face_waypoint=lambda *a: True)}), \
+                patch.object(qa.time, "monotonic", side_effect=tick7), \
+                patch.object(qa.time, "sleep"):
+            game7.get_laser()
+        self.assertEqual(game7._las98_avatar, 1864)
+        self.assertEqual(approached_targets, [[-4.5, -17.9]])
+
 
 if __name__ == "__main__":
     unittest.main()

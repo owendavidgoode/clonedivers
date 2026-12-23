@@ -216,6 +216,7 @@ public interface IForgeUiHost : IAsyncDisposable
     // Embedded guided setup actions (Windows; optional on Linux)
     Task EnterSetupAsync();
     void ExitSetup();
+    void ReturnToSetupDriveSelection();
     void SelectSetupDrive(string driveRoot);
     Task BrowseSetupFolderAsync(bool existing);
     Task SetSetupTextureAsync(string texture);

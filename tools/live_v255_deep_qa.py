@@ -4295,6 +4295,9 @@ class Game:
         self.capture("pickup")
         self.act(dy=240 if getattr(self, "ui", None) else 130)
         old = self.throw("las98")
+        st_after_throw = self.view()
+        if st_after_throw and world_position(st_after_throw.get("position")):
+            origin = list(st_after_throw["position"][:2])
         self._las98_called_t = time.monotonic()
         # Let the support-weapon Hellpod impact and telescope open while clearing melee-range hostiles.
         settle_until = time.monotonic() + 7.5
@@ -4347,6 +4350,9 @@ class Game:
                     origin = list(st_re["position"][:2])
                 self.act(dy=240, seconds=.14)
                 self.throw("las98")
+                st_re_after = self.view()
+                if st_re_after and world_position(st_re_after.get("position")):
+                    origin = list(st_re_after["position"][:2])
                 time.sleep(6.5)
                 continue
             for item in sorted(stationary, key=lambda x: x["distance"])[:4]:

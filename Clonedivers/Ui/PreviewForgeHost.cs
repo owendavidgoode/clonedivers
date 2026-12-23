@@ -402,6 +402,7 @@ public sealed class PreviewForgeHost : IForgeUiHost
     public void OpenSteamLibrary() { }
     public Task EnterSetupAsync() { SetupVisibilityChanged?.Invoke(true); return Task.CompletedTask; }
     public void ExitSetup() => SetupVisibilityChanged?.Invoke(false);
+    public void ReturnToSetupDriveSelection() { if (setupStep == 2) { setupStep = 1; StateChanged?.Invoke(); } }
     public void SelectSetupDrive(string driveRoot) { selectedDrive = driveRoot; StateChanged?.Invoke(); }
     public Task BrowseSetupFolderAsync(bool existing) => Task.CompletedTask;
     public Task SetSetupTextureAsync(string tex) { texture = tex; StateChanged?.Invoke(); return Task.CompletedTask; }

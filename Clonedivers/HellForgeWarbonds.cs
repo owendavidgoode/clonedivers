@@ -150,7 +150,7 @@ public sealed class HellForgeWarbonds
     {
         var path = FileSafety.Child(profile, "launcher.json");
         try { _ = File.GetAttributes(path); }
-        catch (FileNotFoundException) { return null; }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return null; }
         if (new FileInfo(path).Length > 64 * 1024)
             throw new InvalidDataException("The Warbond profile metadata is oversized.");
         using var doc = JsonDocument.Parse(File.ReadAllText(path));

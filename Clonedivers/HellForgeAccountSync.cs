@@ -176,11 +176,13 @@ public static class HellForgeAccountSync
     static async Task CaptureAsync(string root, int id, IProgress<Update> progress, CancellationToken ct)
     {
         var proxy = ProxyPath(root);
-        var status = await new HellForgeClient(root, HellForgeForm.CreateCommands(root)).RequireIdleAsync(ct);
+        var client = new HellForgeClient(root, HellForgeForm.CreateCommands(root));
+        var status = await client.RequireIdleAsync(ct);
         if (status.RecoveryProblem != null || HellForgeSetup.UpgradeProblem(root) != null)
             throw new InvalidOperationException("Recover your interrupted pack change before syncing your account.");
         if (!HellForgeForm.SteamReadyCheck()) throw new InvalidOperationException("Sign in to Steam before syncing your account.");
         if (!File.Exists(proxy)) throw new FileNotFoundException("The installed HellForge account capture is missing. Repair HellForge first.", proxy);
+        await client.RequireAccountProfileAsync(ct);
         var account = HellForgeForm.CreateAccount(root);
         using var lease = account.Lease();
         await account.PrepareUnderLeaseAsync(ct);
