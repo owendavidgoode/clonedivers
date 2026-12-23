@@ -3922,6 +3922,7 @@ class Game:
         st = wait_for(self.check, self.view, timeout, "player respawn and control", .4)
         if st["avatar"] != getattr(self, "_last_alive_avatar", None):
             self._last_alive_avatar = st["avatar"]
+            self._total_respawns = int(getattr(self, "_total_respawns", 0)) + 1
             self.event("respawned", avatar=st["avatar"], position=st.get("position"))
             self.act(keys=("W", "SHIFT"), seconds=1.1)
         return st
@@ -5807,12 +5808,12 @@ class Game:
             self.tracking = None
 
     def _sample_carrier_unload(self, carrier_row, tracked):
-        """Hold at ~38-55m from an airborne carrier and sample until unloading() records passengers."""
+        """Close within ~25m (<60m tactical passenger sphere and same terrain elevation) and sample until unloading() records passengers."""
         cid = carrier_row["entity"]
         st0 = self.view()
-        if st0 and math.dist(carrier_row["position"][:2], st0["position"][:2]) > 44.0:
-            self.approach(carrier_row, 40.0, steps=6)
-        for _ in range(7):
+        if st0 and math.dist(carrier_row["position"][:2], st0["position"][:2]) > 28.0:
+            self.approach(carrier_row, 25.0, steps=12)
+        for _ in range(8):
             st_w = self.view()
             if not st_w:
                 break
@@ -5844,8 +5845,9 @@ class Game:
         is_live = bool(getattr(self, "ui", None))
         shots_on_life = 0
         weapon_slot = 1
+        fight_seaf_calls = 0
         last_patrol_t = time.monotonic()
-        last_seaf_t = time.monotonic() - 95.0
+        last_seaf_t = time.monotonic()
         last_wave_chase_t = 0.0
         last_seek_counter = 0
         patrol_idx = 0
@@ -5876,6 +5878,7 @@ class Game:
                 continue
             if is_live and state["avatar"] != getattr(self, "_last_alive_avatar", state["avatar"]):
                 self._last_alive_avatar = state["avatar"]
+                self._total_respawns = int(getattr(self, "_total_respawns", 0)) + 1
                 shots_on_life = 0
                 weapon_slot = 1
                 self.event("respawned", avatar=state["avatar"], position=state.get("position"))
@@ -5937,14 +5940,13 @@ class Game:
                         if st_bz:
                             self.waves(st_bz, tracked)
                             moved_for_scene = True
-                # 1b. Time-sensitive carrier interception: a Chaos Warp Ship stays airborne for ~13.6s, so close
-                #     immediately (without waiting 4 combat ticks or rejecting valley hulls from a high plateau)
-                #     whenever an unseen carrier or fresh transport anchor spawns within reachable <=150m range.
+                # 1b. Time-sensitive carrier interception: close to ~25m (<60m tactical passenger sphere) when a live
+                #     airborne carrier is within 135m (or a fresh dispatch anchor is within 80m, reachable before departure).
                 if not moved_for_scene and need_wave and close_threat_cnt < 2 and (
-                        time.monotonic() - last_wave_chase_t >= 11.0):
+                        time.monotonic() - last_wave_chase_t >= 20.0):
                     far_carriers = [
                         c for c in self._locate_entity_resources(
-                            CARRIER_SHIPS, max_distance=150.0, require_living_health=False
+                            CARRIER_SHIPS, max_distance=135.0, require_living_health=False
                         )
                         if c["entity"] not in tracked["seen"]
                     ]
@@ -5955,16 +5957,16 @@ class Game:
                         anchors = transport_dispatch_anchors(tracked.get("chaos_txt", ""))
                         if anchors and anchors[-1][0] > last_chased_dispatch:
                             last_chased_dispatch, anc = anchors[-1]
-                            if math.dist(anc[:2], state["position"][:2]) <= 145.0:
+                            if math.dist(anc[:2], state["position"][:2]) <= 80.0:
                                 chase_pt = anc
                     if chase_pt is not None:
                         last_wave_chase_t = time.monotonic()
                         last_seek_counter = counter
                         moved_for_scene = True
                         for _ in range(4):
-                            self.approach({"position": chase_pt}, 44.0, steps=4)
+                            self.approach({"position": chase_pt}, 26.0, steps=5)
                             st_a = self.view()
-                            if not st_a or sum(1 for t in live_targets(st_a) if t["distance"] < 10.0) >= 2:
+                            if not st_a or sum(1 for t in live_targets(st_a) if t["distance"] < 9.5) >= 2:
                                 break
                             self.waves(st_a, tracked)
                             nb_a = getattr(self, "_last_nearby", None) or []
@@ -5977,8 +5979,7 @@ class Game:
                             if found_c:
                                 self._sample_carrier_unload(found_c, tracked)
                                 break
-                # 2. At most ONE bounded 6-step (~18m) battlefield advance every 4 combat ticks so we never
-                #    sprint blindly into fortresses without clearing attackers and banking active combat time.
+                # 2. Close all the way into <26m sight when an unfilmed Berserker or CIS AAT is located across the map.
                 if not moved_for_scene and can_advance:
                     if not moved_for_scene and tracked["counts"]["berserker"] == 0:
                         far_bz = self._locate_entity_resources(
@@ -5987,11 +5988,11 @@ class Game:
                         if far_bz:
                             last_seek_counter = counter
                             moved_for_scene = True
-                            self.approach(far_bz[0], 22.0, steps=6)
+                            self.approach(far_bz[0], 24.0, steps=18)
                             st_bz2 = self.view()
                             if st_bz2:
                                 self.waves(st_bz2, tracked)
-                    if not moved_for_scene and not tank_seen and seconds >= 20.0 and time.monotonic() - last_tank > 25.0:
+                    if not moved_for_scene and not tank_seen and seconds >= 15.0 and time.monotonic() - last_tank > 25.0:
                         aat_cand = next((r for r in nb_now if str(r.get("resource", "")).lower() in tracked["aat_copies"]), None)
                         if not aat_cand:
                             far_aat = self._locate_entity_resources(
@@ -6002,9 +6003,9 @@ class Game:
                         if aat_cand and aat_cand["distance"] > 24.0:
                             last_seek_counter = counter
                             moved_for_scene = True
-                            self.approach(aat_cand, 22.0, steps=6)
+                            self.approach(aat_cand, 24.0, steps=18)
                     if not moved_for_scene and (not tank_seen or tracked["counts"]["berserker"] == 0) and patrol_pts and (
-                            time.monotonic() - last_patrol_t >= 26.0):
+                            time.monotonic() - last_patrol_t >= 28.0):
                         last_patrol_t = time.monotonic()
                         last_seek_counter = counter
                         moved_for_scene = True
@@ -6012,7 +6013,7 @@ class Game:
                         if math.dist([wx, wy], state["position"][:2]) < 24.0:
                             patrol_idx += 1
                             wx, wy = patrol_pts[patrol_idx % len(patrol_pts)]
-                        self.approach({"position": [wx, wy, state["position"][2]]}, 20.0, steps=4)
+                        self.approach({"position": [wx, wy, state["position"][2]]}, 20.0, steps=6)
                         patrol_idx += 1
                 if moved_for_scene:
                     state = self.view()
@@ -6020,12 +6021,21 @@ class Game:
                         continue
                     self.waves(state, tracked)
                     nb_now = getattr(self, "_last_nearby", None) or self.nearby()
-                # Periodic friendly squad reinforcement for aggro screen, bacta heals, and Star Wars combat voice lines.
+                # Call at most ONE distant friendly squad reinforcement during fight() when reinforcements are healthy;
+                # repeated close-range SEAF calls spawn AI Squad Leaders that drop Orbital Barrages / 500kg Bombs on the player.
                 near_d = min((t["distance"] for t in live_targets(state)), default=99.0)
-                if "seaf" in DIALS and near_d > 9.5 and time.monotonic() - last_seaf_t > 145.0:
+                if ("seaf" in DIALS and fight_seaf_calls < 1 and seconds >= 120.0
+                        and int(getattr(self, "_total_respawns", 0)) <= 1
+                        and near_d > 18.0 and time.monotonic() - last_seaf_t > 160.0):
+                    fight_seaf_calls += 1
                     last_seaf_t = time.monotonic()
                     try:
+                        self.act(dy=-180, seconds=.12)
                         self.throw("seaf")
+                        self.act(dy=180, seconds=.12)
+                        self.act(dx=1800, seconds=.18)
+                        self.act(keys=("W", "SHIFT"), seconds=1.35)
+                        self.act(keys=("W", "SHIFT"), seconds=1.35)
                         self.key("1" if weapon_slot == 1 else "2", .18)
                     except Exception:
                         pass
@@ -6041,6 +6051,12 @@ class Game:
                     continue
                 targets = list(identified_targets(live_targets(state), self.nearby))
             if not targets:
+                if is_live:
+                    from mission_driver import face_waypoint
+                    far_h = self._locate_distant_hostiles(state, max_distance=320.0)
+                    if far_h and face_waypoint(self.ctrl, self.input, far_h[0]["position"][0], far_h[0]["position"][1]):
+                        self.act(keys=("W", "SHIFT"), seconds=1.45)
+                        continue
                 self.act(keys=("W", "SHIFT"), seconds=1., dx=190)
                 continue
             if is_live:
@@ -6081,14 +6097,14 @@ class Game:
                     self.select_support_weapon()
                     weapon_slot = 3
             if counter % 4:
-                action, action_seconds = "fight", 1.25
+                action, action_seconds = "fight", (1.65 if is_live else 1.25)
                 move_key = "S" if (is_live and target["distance"] < 10.5) else ("A" if counter % 2 else "D")
                 start, finish = self.act(mouse="left", seconds=action_seconds, keys=(move_key,))
             else:
                 # Never tactical-reload every 4th tick in live mode (discards 75% of each magazine in Helldivers 2).
                 if not is_live or (weapon_slot in (1, 2) and shots_on_life % 16 == 0):
                     self.act(keys=("R",), seconds=.12)
-                action, action_seconds = "strafe", 1.
+                action, action_seconds = "strafe", (1.15 if is_live else 1.)
                 start, finish = self.act(keys=("W" if target["distance"] > 20 else "S",), seconds=action_seconds)
             after = self.view()
             if after and after["avatar"] == state["avatar"]:
