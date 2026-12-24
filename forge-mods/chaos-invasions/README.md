@@ -1,4 +1,13 @@
-# Chaos Invasions 0.5.104
+# Chaos Invasions 0.5.105
+
+## Changes in 0.5.105
+
+- Hosts wait for a complete, unique squad roster before admitting auxiliary units or foreign cargo. A failed roster read preserves existing readiness.
+- Clients repeat their current readiness every five seconds, even after loading finishes. Hosts block strict remote admissions if the message subscription fails.
+- Reloading host settings keeps D12 patrols stopped until the director reopens them, including on the D11 fallback.
+- D12 faction ratios reuse the current walking counts and still include newly queued and reserved units.
+- Emergency cleanup rotates through distant enemies so known corpses behind living units get checked. Both identity checks and current health evidence still apply.
+- Offline builds reject a stale compiler junction or a Zig version other than 0.17.0 and stage fresh SDK headers.
 
 ## Mission transitions and reinforcements in both packs
 

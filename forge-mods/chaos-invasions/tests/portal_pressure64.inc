@@ -94,7 +94,7 @@ static void TestPortalPressureFor(int native, unsigned retained)
     CHECK(g_roster_calls-before==retained && g_delivery_stats.queue_cancelled-closed==16u-retained);
     CHECK(!ChaosFindBreach(old) && !g_spawn_queue.count && g_owned_alias.pending[CHAOS_BUGS]==retained);
     CHECK(g_owned_alias.planned_pending[CHAOS_BUGS]==retained && !D12AgedNullPlan(CHAOS_BUGS));
-    int estimate[3]={0};D12RatioDeferred(estimate);CHECK(estimate[CHAOS_BUGS]==retained);
+    int estimate[3]={0};D12RatioDeferred(estimate);CHECK((unsigned)estimate[CHAOS_BUGS]==retained);
     clock_state.age=204;ChaosRefreshEmSnapshot(game,clock_state.age);Ratio41View(native==CHAOS_BOTS?80:0,native==CHAOS_SQUIDS?80:0,0);
     CHECK(D12AgedNullPlan(CHAOS_BUGS)==retained);D12RatioDeferred(estimate);
     CHECK(estimate[CHAOS_BUGS]==0 && g_owned_alias.pending[CHAOS_BUGS]==retained && CdAliasOutstanding(&g_owned_alias)==retained);

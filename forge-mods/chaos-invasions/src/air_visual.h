@@ -40,7 +40,6 @@ static int AirVisualStart(uintptr_t gbase,uint32_t seq)
     if(!ChaosWorkOpen() || !seq || !g_air_runs.sortie_ring_count)return 0;
     g_air_visual.active=seq;
     g_air_visual.epoch=g_mission_epoch;
-    if(!IsCoopHost())return Host();
     uint64_t ids[CHAOS_MAX_PEERS]={0};
     int count=CollectRemotePeers(gbase,ids);
     if(count<0 || count>CHAOS_MAX_PEERS)return 0;
@@ -52,7 +51,6 @@ static int AirVisualStart(uintptr_t gbase,uint32_t seq)
 static int AirVisualPeersReady(uintptr_t gbase,uint32_t seq)
 {
     if(!seq || seq!=g_air_visual.active || g_air_visual.epoch!=g_mission_epoch)return 0;
-    if(!IsCoopHost())return Host();
     uint64_t ids[CHAOS_MAX_PEERS]={0};
     int count=CollectRemotePeers(gbase,ids);
     if(count<0 || count>CHAOS_MAX_PEERS)return 0;

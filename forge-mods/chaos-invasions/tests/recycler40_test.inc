@@ -1,4 +1,64 @@
 /* Actual recycler calls with full identity/health fixtures, no native world. */
+static unsigned recycler_positions;
+static int RecyclerPositionRead(uintptr_t address,void* buffer,size_t size)
+{
+    if(address==(uintptr_t)g_tm_data[1]+0x2e0)++recycler_positions;
+    return MockRead(address,buffer,size);
+}
+static void TestEmergencyRecyclerRotation(void)
+{
+    const HfApi* saved=hf;
+    for(unsigned tracked=0;tracked<=129;tracked+=129){
+        D12Setup38(0);ChaosTrackerReset(&g_tracker);landed=1;g_pins_ok=1;
+        uintptr_t game=(uintptr_t)g_arena_game;
+        float farpos[3]={700,200,10},players[1][3]={{100,200,10}};
+        static KV32 positions[1024];
+        memset(positions,0xff,sizeof positions);
+        memcpy(g_tm_mem+0x40,&(uintptr_t){(uintptr_t)positions},8);
+        memcpy(g_tm_mem+0x48,&(uint32_t){1024},4);
+        memcpy(g_tm_data[1]+0x2e0,farpos,12);
+        uint8_t* rows=g_emgr_mem+UK_EM_DESCRIPTORS_OFF;
+        memset(rows,0,(size_t)UK_EM_MAX_DESCRIPTOR_CAP*UK_EM_DESCRIPTOR_STRIDE);
+        for(unsigned i=0;i<700;++i){
+            uint32_t eid=100000u+i;
+            uint8_t* row=rows+i*UK_EM_DESCRIPTOR_STRIDE;
+            memcpy(row,&(uint64_t){0x0002ba767df856f3ull},8);memcpy(row+8,&eid,4);row[0x14]=1;
+            positions[eid%1024]=(KV32){eid,1};
+            if(i<tracked)CHECK(ChaosTrackerRecordSpawnAt(&g_tracker,CHAOS_BUGS,eid,0,0));
+        }
+        g_em_snap.valid=0;ChaosRefreshEmSnapshot(game,200);
+        CHECK(g_em_snap.valid && g_em_snap.walking_ai_slots==700);
+        /* Each populated source starts with 128 living actors, then a witnessed death. */
+        for(unsigned i=128;i<=128+tracked;i+=129){
+            ChaosRecycleObserveKill(100000u+i);CHECK(g_recycle_history[i].killed);
+            memcpy(d12_health38[400+i]+0x14,&(int32_t){0},4);
+            memcpy(d12_health38[400+i]+0x19c,&(uint32_t){2},4);
+        }
+        HfApi hook=*hf;hook.read=RecyclerPositionRead;hf=&hook;
+        unsigned before=g_remove_entity_calls,max_positions=0;
+        int dead=g_mock_dead_count;
+        for(unsigned tick=0;tick<4;++tick){
+            recycler_positions=0;
+            RecycleFarEnemyStragglers(game,players,1,200+tick*.016,.016f);
+            if(!tick)CHECK(g_remove_entity_calls==before);
+            if(max_positions<recycler_positions)max_positions=recycler_positions;
+        }
+        printf("RECYCLER_FAIR tracked=%u removals=%u max_positions=%u\n",tracked,g_remove_entity_calls-before,max_positions);
+        CHECK(g_remove_entity_calls==before+1u+(tracked!=0) && max_positions<=128);
+        CHECK(g_mock_dead_entities[dead]==100128u);
+        if(tracked)CHECK(g_mock_dead_entities[dead+1]==100257u && !ChaosTrackerHasEntity(&g_tracker,100128u));
+        CHECK(g_recycle_cursor.untracked && (!tracked || g_recycle_cursor.tracked));
+        if(tracked){
+            /* Force a capture from a different manager without resetting the mission. */
+            g_em_snap.em_root=(uintptr_t)rows;
+            g_em_snap.valid=0;ChaosRefreshEmSnapshot(game,201);
+            CHECK(g_em_snap.valid && g_em_snap.em_root==(uintptr_t)g_emgr_mem);
+            CHECK(!g_recycle_cursor.tracked && !g_recycle_cursor.untracked && !g_recycle_cursor.untracked_due);
+        }
+        hf=saved;ResetMissionState();
+        CHECK(!g_recycle_cursor.tracked && !g_recycle_cursor.untracked && !g_recycle_cursor.untracked_due);
+    }
+}
 /* Inject changes at the independent poll and the removal return. */
 static unsigned final_trial,final_reads;
 static uint8_t *final_hp,*final_row;

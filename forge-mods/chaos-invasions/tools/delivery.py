@@ -14,7 +14,7 @@ import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '0.5.104'
+VERSION = '0.5.105'
 ZIP = ROOT / f'dist/chaos-invasions-{VERSION}.zip'
 REFERENCE = ROOT.parent / 'heavy-seaf-presence'
 ROW = struct.Struct('<7Q6I')
