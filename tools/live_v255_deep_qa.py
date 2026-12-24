@@ -4583,6 +4583,9 @@ class Game:
         if not pitched_flat:
             self.act(dy=360 if getattr(self, "ui", None) else 130)
         self._throw_ground_dy = 520 if getattr(self, "ui", None) else 0
+        seen_enemies: set[int] = (
+            {t["entity"] for t in live_targets(st0) if entity_id(t.get("entity"))} if st0 else set()
+        )
         old = self.throw("las98")
         if getattr(self, "ui", None):
             time.sleep(.62)
@@ -4590,8 +4593,10 @@ class Game:
             if pitched_flat:
                 self.act(dy=-420, seconds=.14)
         st_after_throw = self.view()
-        if st_after_throw and world_position(st_after_throw.get("position")):
-            origin = list(st_after_throw["position"][:2])
+        if st_after_throw:
+            seen_enemies.update(t["entity"] for t in live_targets(st_after_throw) if entity_id(t.get("entity")))
+            if world_position(st_after_throw.get("position")):
+                origin = list(st_after_throw["position"][:2])
         self._las98_called_t = time.monotonic()
         # Let the support-weapon Hellpod impact and telescope open while clearing melee-range hostiles.
         settle_until = time.monotonic() + 7.5
@@ -4600,6 +4605,7 @@ class Game:
             if not st and getattr(self, "ui", None):
                 st = self.wait_alive()
             if st:
+                seen_enemies.update(t["entity"] for t in live_targets(st) if entity_id(t.get("entity")))
                 self.auto_stim(st)
                 close_foes = [t for t in live_targets(st) if t["distance"] < (18.0 if getattr(self, "ui", None) else 7.5)]
                 if close_foes:
@@ -4608,25 +4614,31 @@ class Game:
                         self.act(mouse="left", seconds=.85)
                         continue
             time.sleep(.35)
-        end = time.monotonic() + 95
+        end = time.monotonic() + 125
         thrown_at = time.monotonic()
         retried_throw = False
         excluded_res = set(EXOS) | CARRIER_SHIPS | SHUTTLES
         attempts_by_id: Counter[int] = Counter()
         has_real_cfg = isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
-        orbit_angles = tuple(k * (math.pi / 4.0) for k in range(8)) if has_real_cfg else (0.0, math.pi, math.pi / 2.0, -math.pi / 2.0)
+        cardinal_angles = (0.0, math.pi, math.pi / 2.0, -math.pi / 2.0)
+        full_angles = tuple(k * (math.pi / 4.0) for k in range(8)) if has_real_cfg else cardinal_angles
         while time.monotonic() < end:
             st_pre = self.wait_alive()
+            if st_pre:
+                seen_enemies.update(t["entity"] for t in live_targets(st_pre) if entity_id(t.get("entity")))
             if getattr(self, "ui", None):
                 self.act(keys=("W", "SHIFT"), seconds=.18)
             if getattr(self, "ui", None) and origin and st_pre and math.dist(st_pre["position"][:2], origin) > 18.0:
                 self.approach({"position": [origin[0], origin[1], st_pre["position"][2]]}, 6.0, steps=30)
             snap1 = {r["entity"]: r for r in self.nearby()
-                     if r["entity"] not in old and r["resource"] not in excluded_res}
+                     if r["entity"] not in old and r["entity"] not in seen_enemies and r["resource"] not in excluded_res}
             time.sleep(.45)
             st = self.wait_alive()
+            if st:
+                seen_enemies.update(t["entity"] for t in live_targets(st) if entity_id(t.get("entity")))
             nearby2 = self.nearby()
-            enemy_ids = {t["entity"] for t in identified_targets(live_targets(st), lambda: nearby2)} if st else set()
+            enemy_ids = ({t["entity"] for t in identified_targets(live_targets(st), lambda: nearby2)} if st else set()) | seen_enemies
+            seen_enemies.update(enemy_ids)
             stationary = []
             for r in nearby2:
                 eid = r["entity"]
@@ -4668,12 +4680,22 @@ class Game:
                 end = max(end, thrown_at + 55.0)
                 time.sleep(6.5)
                 continue
+            live_hp_ids: set[int] = set()
+            if has_real_cfg and stationary:
+                live_hp_ids = {
+                    r["entity"]
+                    for r in self._locate_entity_resources(
+                        {r["resource"] for r in stationary}, max_distance=35.0, require_living_health=True
+                    )
+                }
             sort_key = (lambda x: (attempts_by_id[x["entity"]],
+                                   0 if (not live_hp_ids or x["entity"] in live_hp_ids) else 1,
                                    math.dist(x["position"][:2], origin) if origin else 0.0,
                                    x["distance"]))
             for item in sorted(stationary, key=sort_key)[:4]:
                 st_cur = self.view()
                 if st_cur:
+                    seen_enemies.update(t["entity"] for t in live_targets(st_cur) if entity_id(t.get("entity")))
                     for foe in [t for t in live_targets(st_cur) if t["distance"] < 6.0][:1]:
                         if self.aim([foe["position"][0], foe["position"][1], foe["position"][2] + .8]):
                             self.act(mouse="left", seconds=.65)
@@ -4684,6 +4706,7 @@ class Game:
                 st_ang = self.view()
                 p_xy = st_ang["position"][:2] if st_ang else (item["position"][0] - 1.8, item["position"][1])
                 ang0 = math.atan2(p_xy[1] - item["position"][1], p_xy[0] - item["position"][0])
+                orbit_angles = cardinal_angles if attempts_by_id[item["entity"]] == 0 else full_angles
                 for rot_idx, rot in enumerate(orbit_angles):
                     cur_item = next((r for r in self.nearby() if r["entity"] == item["entity"]), None)
                     if not cur_item:
