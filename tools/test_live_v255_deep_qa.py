@@ -3004,6 +3004,23 @@ class SessionSafety(unittest.TestCase):
         self.assertGreaterEqual(len(sent_moves25), 8)
         self.assertEqual(len(motion25[4195173]), 4)
 
+        # _try_mount_combat_walker skips _preserve_dual_walker_eid while empire_dual_pending is True
+        # so an injured (~42% HP) Walker #1 parked for the 508s dual-AT-ST gate is never re-boarded and destroyed,
+        # and immediately boards Walker #2 once empire_dual_pending clears.
+        game26 = CombatTests.game()
+        game26.ui = Mock()
+        game26.mode = "empire"
+        game26.ctrl = SimpleNamespace(call=Mock(), config={"game": 1})
+        game26.input = Mock()
+        game26.log = Mock(return_value="")
+        game26.empire_dual_pending = True
+        game26._preserve_dual_walker_eid = 777
+        game26._combat_walker_eid = 777
+        game26._locate_entity_resources = Mock(return_value=[
+            {"entity": 777, "resource": "79e4b3d2da5e45e3", "position": [4.0, 0.0, 0.0], "distance": 4.0, "hp": 1100, "max_hp": 3000}
+        ])
+        self.assertFalse(game26._try_mount_combat_walker())
+
 
 if __name__ == "__main__":
     unittest.main()

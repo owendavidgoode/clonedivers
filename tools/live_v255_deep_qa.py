@@ -3720,12 +3720,13 @@ class Game:
         "  end",
         "  local ppos = world_pos(av_unit)",
         "  if not ppos then return {} end",
-        "  local health, h_count, h_records",
+        "  local health, h_count, h_records, h_max_records",
         "  if need_hp then",
         "    health = ptr(cfg.game + 0x3326688)",
         "    h_count = u32(health + 0x1020)",
         "    if h_count > 65536 then return {} end",
         "    h_records = ptr(health + 0x1058)",
+        "    h_max_records = ptr(health + 0x1060)",
         "  end",
         "  local wanted_hi = {}",
         "  for res_hex, _ in pairs(wanted) do",
@@ -3745,13 +3746,16 @@ class Game:
         "        local uref = tonumber(u32s[i * 6 + 3])",
         "        if eid > 0 and uref > 0 and hash(em + 0xf1aeb0, eid) == i then",
         "          local alive_ok = true",
+        "          local cur_hp, max_hp = nil, nil",
         "          if need_hp then",
         "            local hi_i = hash(health + 0x1030, eid)",
         "            if not hi_i or hi_i >= h_count then",
         "              alive_ok = false",
         "            else",
         "              local rec = h_records + 0x1b8 * hi_i",
-        "              alive_ok = (i32(rec + 0x14) > 0 and u32(rec + 0x19c) < 2)",
+        "              cur_hp = i32(rec + 0x14)",
+        "              max_hp = i32(h_max_records + 0x1c * hi_i + 0x14)",
+        "              alive_ok = (cur_hp > 0 and u32(rec + 0x19c) < 2)",
         "            end",
         "          end",
         "          if alive_ok then",
@@ -3760,7 +3764,7 @@ class Game:
         "              local dx, dy, dz = pos[1] - ppos[1], pos[2] - ppos[2], pos[3] - ppos[3]",
         "              local dist = math.sqrt(dx * dx + dy * dy + dz * dz)",
         "              if dist < max_dist then",
-        "                rows[#rows + 1] = {entity = eid, resource = res, position = pos, forward = fwd, distance = dist}",
+        "                rows[#rows + 1] = {entity = eid, resource = res, position = pos, forward = fwd, distance = dist, hp = cur_hp, max_hp = max_hp}",
         "              end",
         "            end",
         "          end",
@@ -5323,8 +5327,8 @@ class Game:
         if not self._empire_second_walker_ready():
             return False
         self.wait_alive()
-        for _ in range(6):
-            if self.approach(self.empire_first_scout, 14.0):
+        for _ in range(10):
+            if self.approach(self.empire_first_scout, 14.0, steps=22):
                 break
         first_alive = next((r for r in self.nearby() if r["entity"] == self.empire_first_scout["entity"]
                             and r["resource"] in EXOS), None)
@@ -5336,6 +5340,8 @@ class Game:
                 self.empire_fire_on_second = False
             self.empire_first_scout = replacement
             self.empire_first_scout_t = time.monotonic()
+            self._combat_walker_eid = replacement["entity"]
+            self._preserve_dual_walker_eid = None
             self.act(dx=1800, seconds=.2)
             for _ in range(2):
                 self.act(keys=("W", "SHIFT"), seconds=1.4)
@@ -5525,6 +5531,7 @@ class Game:
         if getattr(self, "ui", None):
             self.key("1", .18)
         self._combat_walker_eid = next((e for e in both if e != wreck_eid), None)
+        self._preserve_dual_walker_eid = None
         self.empire_dual_pending = False
         return True
 
@@ -5571,9 +5578,10 @@ class Game:
         if spent is None:
             spent = set()
             self._spent_walkers = spent
+        preserve_eid = getattr(self, "_preserve_dual_walker_eid", None) if getattr(self, "empire_dual_pending", False) else None
         live_exos = [
-            r for r in self._locate_entity_resources(set(EXOS), max_distance=85.0, require_living_health=True)
-            if r["entity"] not in spent
+            r for r in self._locate_entity_resources(set(EXOS), max_distance=165.0, require_living_health=True)
+            if r["entity"] not in spent and r["entity"] != preserve_eid
         ]
         pref_eid = getattr(self, "_combat_walker_eid", None)
         cand = next((r for r in live_exos if r["entity"] == pref_eid), None)
@@ -5593,7 +5601,7 @@ class Game:
         if cand is None:
             return False
         from mission_driver import face_waypoint
-        self.approach(cand, 3.1, steps=12)
+        self.approach(cand, 3.1, steps=26)
         st_b0 = self.view()
         if not st_b0 or not world_position(st_b0.get("position")):
             return False
@@ -6585,6 +6593,30 @@ class Game:
                     and getattr(self, "_combat_walker_eid", None) == self.empire_first_scout.get("entity")
                     and world_position(state.get("position"))):
                 self.empire_first_scout["position"] = list(state["position"])
+                if getattr(self, "empire_dual_pending", False) and has_real_cfg and counter % 3 == 0:
+                    first_eid_chk = self.empire_first_scout.get("entity")
+                    w_rows = self._locate_entity_resources(set(EXOS), max_distance=22.0, require_living_health=True)
+                    w_cur = next((r for r in w_rows if r["entity"] == first_eid_chk), None)
+                    w_hp = w_cur.get("hp") if isinstance(w_cur, dict) else None
+                    w_max = (w_cur.get("max_hp") or 3000) if isinstance(w_cur, dict) else 3000
+                    if isinstance(w_hp, (int, float)) and w_hp <= max(950, round(0.42 * max(1000, w_max))):
+                        # Park Walker #1 intact (~42% HP) before it can be destroyed in combat, then draw aggro away
+                        # so walkers=2 succeeds on the very first 508s cooldown and fresh Walker #2 takes over!
+                        foes_near = live_targets(state)
+                        if foes_near:
+                            fx_m = sum(t["position"][0] for t in foes_near[:4]) / min(4, len(foes_near))
+                            fy_m = sum(t["position"][1] for t in foes_near[:4]) / min(4, len(foes_near))
+                            self._retreat_from_strike(fx_m, fy_m, distance=22.0, bursts=2)
+                        st_park = self.view() or state
+                        if world_position(st_park.get("position")):
+                            self.empire_first_scout["position"] = list(st_park["position"])
+                        self._preserve_dual_walker_eid = first_eid_chk
+                        self._dismount_combat_walker()
+                        is_mounted = False
+                        px_w, py_w = self.empire_first_scout["position"][:2]
+                        self._retreat_from_strike(px_w, py_w, distance=28.0, bursts=2)
+                        self.key("1", .18)
+                        state = self.view() or st_park
             wave_stamps = tracked["wave_stamps"]
             need_wave = (
                 len(wave_stamps) == 0
