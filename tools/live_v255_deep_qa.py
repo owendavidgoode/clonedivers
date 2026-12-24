@@ -4257,8 +4257,9 @@ class Game:
                 if not st_cur:
                     st_cur = self.wait_alive()
                 self.auto_stim(st_cur)
-                if not capture_lambda and st_cur and st_cur.get("targets"):
-                    close_w = [t for t in live_targets(st_cur) if t["distance"] < 11.0]
+                if st_cur and st_cur.get("targets"):
+                    defend_r = 8.0 if (capture_lambda and candidates) else (9.5 if capture_lambda else 11.0)
+                    close_w = [t for t in live_targets(st_cur) if t["distance"] < defend_r]
                     if close_w:
                         self.key("1", .16)
                         fx, fy, fz = close_w[0]["position"]
@@ -5141,13 +5142,24 @@ class Game:
                     time.sleep(.6)
             self.burst(1, "atst_wreck")
             return
-        # Live solo D12 loadout enforces stock 1/1 Vehicle exclusivity (USES: 3, COOLDOWN: 399 s).
-        # Deliver and fire the first AT-ST + LAS-98 now, draw combat away from the parked walker,
-        # then call the second AT-ST inside fight() once the 399 s cooldown expires.
+        # Live solo D12 loadout enforces stock 1/1 Vehicle exclusivity (USES: 3, COOLDOWN: 399 s * 1.25 = 499 s).
+        # Clear any immediate landing-zone patrol, deliver and fire the first AT-ST + LAS-98 now, pilot Walker #1
+        # safely during early fight(), then call Walker #2 once the 508 s cooldown expires.
+        if getattr(self, "ui", None):
+            st_lz = self.wait_alive()
+            if st_lz:
+                self.auto_stim(st_lz)
+                lz_foes = [t for t in live_targets(st_lz) if t["distance"] < 22.0]
+                if lz_foes:
+                    self.key("1", .16)
+                    for foe in lz_foes[:3]:
+                        if self.aim([foe["position"][0], foe["position"][1], foe["position"][2] + .85]):
+                            self.act(mouse="left", seconds=1.1, keys=("S",))
         scout = self.deliver("scout", capture_lambda=True)
         if world_position(scout.get("position")):
             self._drop_pos = list(scout["position"])
         self.empire_first_scout = scout
+        self._combat_walker_eid = scout["entity"]
         self.empire_first_scout_t = time.monotonic()
         self.empire_dual_pending = True
         self.empire_fire_on_second = False
@@ -5289,6 +5301,11 @@ class Game:
                 self.act(keys=("W", "SHIFT"), seconds=1.4)
             return False
         first_pos = list(first_alive["position"])
+        if isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict):
+            st_sp = self.view()
+            if st_sp and world_position(st_sp.get("position")) and math.dist(st_sp["position"][:2], first_pos[:2]) < 13.0:
+                # Space Walker #2 ~16m from Walker #1 so the wreck strike on Walker #1 leaves Walker #2 intact.
+                self._retreat_from_strike(first_pos[0], first_pos[1], distance=16.5, bursts=2)
         second = self.deliver("scout", capture_lambda=False)
         self.wait_alive()
         if getattr(self, "empire_fire_on_second", False):
@@ -5336,10 +5353,18 @@ class Game:
         live_walkers = [r for r in self.nearby() if r["entity"] in both and r["resource"] in EXOS]
         if live_walkers:
             pz_ref = float(st_pre["position"][2]) if (st_pre and world_position(st_pre.get("position"))) else None
+            first_eid = first_alive["entity"]
             if pz_ref is not None:
-                target = min(live_walkers, key=lambda r: abs(r["position"][2] - pz_ref) * 2.5 + r.get("distance", 99.0))
+                target = min(
+                    live_walkers,
+                    key=lambda r: (
+                        abs(r["position"][2] - pz_ref) * 2.5
+                        + r.get("distance", 99.0)
+                        + (-25.0 if r["entity"] == first_eid and abs(r["position"][2] - pz_ref) <= 4.5 else 0.0)
+                    ),
+                )
             else:
-                target = min(live_walkers, key=lambda r: r.get("distance", 99.0))
+                target = min(live_walkers, key=lambda r: (-25.0 if r["entity"] == first_eid else 0.0) + r.get("distance", 99.0))
         else:
             target = next((r for r in self.nearby() if r["entity"] == first_alive["entity"]), first_alive)
         wreck_eid = target["entity"]
@@ -5494,8 +5519,7 @@ class Game:
 
     def _try_mount_combat_walker(self):
         if (not getattr(self, "ui", None)
-                or not isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
-                or getattr(self, "empire_dual_pending", False)):
+                or not isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)):
             return False
         if self._is_walker_mounted():
             return True
@@ -5515,7 +5539,8 @@ class Game:
         cand = next((r for r in live_exos if r["entity"] == pref_eid), None)
         if cand is None and live_exos:
             cand = live_exos[0]
-        if cand is None and int(getattr(self, "_walker_uses_called", 1)) < 3:
+        if (cand is None and not getattr(self, "empire_dual_pending", False)
+                and int(getattr(self, "_walker_uses_called", 1)) < 3):
             call_t = getattr(self, "_last_walker_call_t", None)
             if call_t is not None and now_m - call_t >= 512.0:
                 st_m = self.view()
@@ -6353,7 +6378,7 @@ class Game:
         mounted_bursts_by_id: Counter[int] = Counter()
         has_real_cfg = isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
         if is_live and has_real_cfg:
-            if not getattr(self, "empire_dual_pending", False) and self._try_mount_combat_walker():
+            if self._try_mount_combat_walker():
                 pass
             else:
                 st_entry = self.view()
@@ -6428,11 +6453,14 @@ class Game:
                 weapon_slot = 1
                 continue
             is_mounted = self._is_walker_mounted() if (is_live and has_real_cfg) else False
-            if (is_live and has_real_cfg and not is_mounted
-                    and not getattr(self, "empire_dual_pending", False)):
+            if is_live and has_real_cfg and not is_mounted:
                 is_mounted = self._try_mount_combat_walker()
                 if is_mounted:
                     state = self.view() or state
+            if (is_mounted and getattr(self, "empire_first_scout", None)
+                    and getattr(self, "_combat_walker_eid", None) == self.empire_first_scout.get("entity")
+                    and world_position(state.get("position"))):
+                self.empire_first_scout["position"] = list(state["position"])
             wave_stamps = tracked["wave_stamps"]
             need_wave = (
                 len(wave_stamps) == 0

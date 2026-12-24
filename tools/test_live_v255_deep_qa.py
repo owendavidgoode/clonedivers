@@ -2804,8 +2804,12 @@ class SessionSafety(unittest.TestCase):
         game21.log = Mock(side_effect=lambda mid: "".join(cam_lines21) if mid == qa.CAMERA else "")
         self.assertFalse(game21._is_walker_mounted(force=True))
         game21.empire_dual_pending = True
+        game21._locate_entity_resources = Mock(return_value=[])
+        game21._last_walker_call_t = 0.0
+        game21.deliver = Mock()
         self.assertFalse(game21._try_mount_combat_walker())
-        game21.empire_dual_pending = False
+        game21.deliver.assert_not_called()
+        game21._last_mount_try_t = 0.0
         game21._combat_walker_eid = 777
         exo_row21 = {"entity": 777, "resource": "79e4b3d2da5e45e3", "position": [4.0, 0.0, 0.0], "distance": 3.0}
         game21._locate_entity_resources = Mock(return_value=[exo_row21])
