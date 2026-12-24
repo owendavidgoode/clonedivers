@@ -5262,9 +5262,7 @@ class Game:
                 self.act(keys=("W", "SPACE"), seconds=.45)
 
     def _empire_second_walker_ready(self):
-        call_t = getattr(self, "_last_walker_call_t", None)
-        if call_t is not None:
-            return time.monotonic() - call_t >= 406.0
+        # D12 Automaton operations carry Complex Stratagem Plotting (+25%: 399s * 1.25 = 498.75s).
         return time.monotonic() - getattr(self, "empire_first_scout_t", 0.0) >= 508.0
 
     def empire_finish_dual(self):
@@ -5519,7 +5517,7 @@ class Game:
             cand = live_exos[0]
         if cand is None and int(getattr(self, "_walker_uses_called", 1)) < 3:
             call_t = getattr(self, "_last_walker_call_t", None)
-            if call_t is not None and now_m - call_t >= 406.0:
+            if call_t is not None and now_m - call_t >= 512.0:
                 st_m = self.view()
                 if st_m and sum(1 for t in live_targets(st_m) if t["distance"] < 14.0) == 0:
                     w_kind = "scout" if self.mode == "empire" else "assault"
