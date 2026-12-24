@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import ctypes
 from datetime import datetime, timezone
 from functools import cache
@@ -43,6 +43,7 @@ LAB = TOOLS / "forge-lab"
 if __package__:  # Keep sibling CLI modules importable under python -m unittest tools/...
     sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(LAB))
+from operation_receipt import MissionEnded, receipt as operation_receipt
 BASE = Path(r"C:\Users\goode\Clonedivers-QA")
 STAGING = BASE / "v25-work/staging"
 HD2H = BASE / "project/clonedivers-lab/holistic-harness"
@@ -55,7 +56,12 @@ BASELINE = STAGING / "qa-baseline-v255-manifest.json"
 BUILD = "25480438"
 PROFILE = "clonedivers-armory"
 MODES = ("empire", "clones")
-PHASES = ("desktop-gui", "empire-d12", "clones-d12", "whisper-audit", "all", "recover")
+SOAK_PHASES = ("empire-soak", "clones-soak")
+PHASES = ("desktop-gui", "empire-d12", "clones-d12", "whisper-audit", "all", "recover",
+          *SOAK_PHASES, "soak-verdict")
+SOAK_MIN_SECONDS = 540
+SOAK_BUDGET_SECONDS = 45 * 60
+SOAK_MAX_MISSIONS = 6
 CAMERA = "clonedivers.empire-camera-pullback"
 HUD = "clonedivers.titanfall-walker-hud"
 WRITER = "clonedivers.empire-atst-writer"
@@ -124,6 +130,10 @@ class Blocked(RuntimeError):
     """Missing, contradictory, unsafe or incomplete evidence."""
 
 
+class SoakBudget(RuntimeError):
+    """Stop deployment/combat, leaving the independent shutdown budget intact."""
+
+
 def require(ok, why):
     if not ok:
         raise Blocked(why)
@@ -153,7 +163,7 @@ def read(path):
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
-def decode_log(data, *, final=True):
+def decode_log(data, *, final=True, scan=False):
     """Never silently strip embedded NULs or parse incomplete log records."""
     encoding = "utf-8-sig"
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
@@ -164,6 +174,9 @@ def decode_log(data, *, final=True):
             if sample[offset::2].count(0) > len(sample) // 4:
                 encoding = name
                 break
+    if scan:
+        # A crash can leave a torn last line. Salvage fault markers only.
+        return data.decode(encoding, errors="replace")
     if not final:
         import codecs
         text = codecs.getincrementaldecoder(encoding)().decode(data, final=False)
@@ -444,6 +457,17 @@ def mounted(camera, hud, delivery, hatch, trigger):
                 fov=[before[-1], min(held), after[-1]], shots=shots, delivery=delivery, hatch=hatch, trigger=trigger)
 
 
+FATAL_TRACE = re.compile(
+    r"(?:0x|(?:exe|dll)\+)0*(?:5b3345|58eb98|58edfc|615714|c948a|626296)\b|"
+    r"guard_intervention=1|MAIN_THREAD_STALL_SAMPLE|0xc0000005|EXCEPTION_ACCESS_VIOLATION|"
+    r"unhandled exception|fatal error|\bcrash:|ECP_WATCHDOG FAIL|DXGI_ERROR_DEVICE_(?:HUNG|REMOVED)|"
+    r"timeout_fail_closed|BIKESHED_POOL_GUARD: installed=0|"
+    r"(?:SceneGraph|RenderWait|PoseOutput|BinkSetInfo) guard (?:installed=0|[^\r\n]*failed=(?!none\b))", re.I)
+SOAK_FAULT = re.compile(FATAL_TRACE.pattern + r"|(?:unhandled|teardown|native)[ _-]fault|"
+                        r"passed on: (?:exception|severe fault)|TerminateProcess\(|"
+                        r"(?:\b|DXGI_ERROR_)device[ _-](?:hang|hung|removed|reset)\b|0x887a000[567]\b", re.I)
+
+
 def clean_trace(logs):
     clean = logs[CLEAN]
     for marker in ("SceneGraph guard installed=1 pins=19 failed=none",
@@ -451,13 +475,8 @@ def clean_trace(logs):
                    "PoseOutput guard installed=1 pins=8 failed=none",
                    "BIKESHED_POOL_GUARD: installed=1 pins=8 hooks=5"):
         require(clean.count(marker) == 1, f"guard receipt missing or duplicated {marker}")
-    fatal = re.compile(r"(?:0x|(?:exe|dll)\+)0*(?:5b3345|58eb98|58edfc|615714|c948a|626296)\b|"
-                       r"guard_intervention=1|MAIN_THREAD_STALL_SAMPLE|0xc0000005|EXCEPTION_ACCESS_VIOLATION|"
-                       r"unhandled exception|fatal error|\bcrash:|ECP_WATCHDOG FAIL|DXGI_ERROR_DEVICE_(?:HUNG|REMOVED)|"
-                       r"timeout_fail_closed|BIKESHED_POOL_GUARD: installed=0|"
-                       r"(?:SceneGraph|RenderWait|PoseOutput|BinkSetInfo) guard (?:installed=0|[^\r\n]*failed=(?!none\b))", re.I)
     for name, text in logs.items():
-        problem = fatal.search(text)
+        problem = FATAL_TRACE.search(text)
         if problem:
             raise Blocked(f"{name} crash/guard evidence {problem[0]}")
 
@@ -487,9 +506,9 @@ def validate_result(result, run_id, pid, mode, versions, activation):
             "missing native runtime evidence")
 
 
-def combat_seconds(intervals):
+def combat_seconds(intervals, minimum=MIN_COMBAT):
     """Only completed, bounded actions with a live target and valid telemetry at both ends."""
-    total, firing, last = 0., 0., 0
+    total, firing, last = 0, 0, 0
     targets = set()
     for item in intervals:
         a, b = item["startNs"], item["endNs"]
@@ -497,14 +516,14 @@ def combat_seconds(intervals):
                 and type(item["target"]) is int and 0 < item["target"] < 0xffffffff
                 and item["alive"] is True and item["action"] in {"fire", "fight", "strafe", "advance"},
                 "invalid or overlapping combat interval")
-        total += (b-a) / 1e9
+        total += b-a
         if item["action"] in {"fire", "fight"}:
-            firing += (b-a) / 1e9
+            firing += b-a
             targets.add(item["target"])
         last = b
-    require(total >= MIN_COMBAT, f"only {total:.1f} seconds of active combat")
+    require(total >= minimum * 1_000_000_000, f"only {total/1e9:.1f} seconds of active combat")
     require(firing >= total/2 and len(targets) >= 2, "no sustained fire against multiple enemies")
-    return round(total, 3)
+    return round(total / 1e9, 3)
 
 
 def verify_berserker(data, resource):
@@ -956,7 +975,7 @@ def _recorder(pid, created, wav_path, stop, started):
 
 
 @contextmanager
-def record(pid, created, directory):
+def record(pid, created, directory, *, status=None):
     """Separate COM process per game, continuously covering ship, drop and combat."""
     ctx = multiprocessing.get_context("spawn")
     stop, started = ctx.Event(), ctx.Event()
@@ -965,14 +984,20 @@ def record(pid, created, directory):
     worker.start()
     try:
         require(started.wait(18) and worker.is_alive(), "WASAPI startup failed")
+        if status is not None:
+            status["started"] = True
         yield worker
         require(worker.is_alive(), "WASAPI stopped during session")
     finally:
         stop.set()
         worker.join(25)
         if worker.is_alive():
+            if status is not None:
+                status["forced"] = True
             worker.terminate()
             worker.join(5)
+        if status is not None:
+            status.update(exitCode=worker.exitcode, complete=started.is_set() and worker.exitcode == 0)
         require(worker.exitcode == 0, "WASAPI capture failed")
 
 
@@ -1281,6 +1306,12 @@ def restore(gate, directory, status, baseline, armed):
                           "after" in status and "verifyAfter" in status)
             save(directory / "restore.json", status, durable=True)
     require(not errors, f"BLOCKED {identifier} {' / '.join(errors)}")
+
+
+def restored_baseline(receipt, tx):
+    return (receipt["txId"] == tx and receipt["restored"] is True
+            and receipt["after"] == {"matches": 1427, "files": 1427, "fullModsHash": True}
+            and receipt["verifyAfter"] == {"matches": 135, "files": 135, "build": BUILD})
 
 
 def recover_transaction(gate, directory):
@@ -2554,6 +2585,9 @@ FULL = (0, 0, 1, 1)
 
 
 class Game:
+    soaking = False
+    soak_deadline = None
+
     def __init__(self, manifest, paths, directory, mode, guard, ui, recorder, options):
         from hd2h import controls
         from ordinary_windows import foreground_input
@@ -2561,9 +2595,18 @@ class Game:
         self.pid, self.session = manifest["pid"], Path(manifest["hellforge_run"])
         self.guard, self.ui, self.recorder = guard, ui, recorder
         self.opts, self.route = options, read(options.route).get(mode, {}) if options.route else {}
+        self.soaking = getattr(options, "phase", None) in SOAK_PHASES
+        if self.soaking:
+            def bounded_guard():
+                guard()
+                self.check_budget()
+                return True
+            bounded_guard.receipts = guard.receipts
+            self.guard = bounded_guard
         self.ctrl = controls.Controls(paths, manifest)
-        self.input = foreground_input({**manifest, "lab_keyboard_mouse": False}, guard)
-        self.dial = foreground_input({**manifest, "lab_keyboard_mouse": True}, guard)
+        self.input = foreground_input({**manifest, "lab_keyboard_mouse": False}, self.guard)
+        self.dial = foreground_input({**manifest, "lab_keyboard_mouse": True}, self.guard)
+        self.guard()
         focus_window(self.pid, int(self.input.window))
         self.input.point(640, 360)
         self.driver = None
@@ -2580,8 +2623,13 @@ class Game:
         with self.lock, self.events.open("a", encoding="utf-8") as output:
             output.write(json.dumps({"event": event, "ns": time.perf_counter_ns(), **data})+"\n")
 
-    def check(self, *_):
+    def check_budget(self, reserve=0):
+        if self.soak_deadline is not None and time.monotonic() + reserve >= self.soak_deadline:
+            raise SoakBudget("wall-clock budget reached")
+
+    def check(self, reserve=0):
         self.guard()
+        self.check_budget(reserve)
         self.input.foreground()
         require(self.recorder.is_alive(), "audio recorder stopped")
         # MissionTrace advances one append-only cursor shared with the camera thread.
@@ -3431,13 +3479,14 @@ class Game:
             require(observed.get("state") == 3 and observed.get("life") == 3 and observed.get("avatar"), "not on ship")
             self.report["slots"] = briefing_slots(observed["stratagems"])
             return
-        empty = self.capture("drop_empty")
+        empty = None if self.soaking else self.capture("drop_empty")
         if live_ui:
             # Helldivers 2 and doubled-stratagems enforce stock 1/1 Vehicle exclusivity per player loadout.
             # Verify the sibling walker permit in the open 0/1 catalogue first, then pack 9 distinct slots.
-            other_walker = "assault" if walker == "scout" else "scout"
-            self.inspect_walker_in_catalogue(other_walker, walker_map[other_walker])
-            require(idle(), f"left Drop Prep after inspecting {other_walker}")
+            if not self.soaking:
+                other_walker = "assault" if walker == "scout" else "scout"
+                self.inspect_walker_in_catalogue(other_walker, walker_map[other_walker])
+                require(idle(), f"left Drop Prep after inspecting {other_walker}")
             choices = [(walker, walker_map[walker]), ("las98", BEAM[self.mode]),
                        ("air", rf"\b{fighter} airstrike\b"), ("cluster", rf"\b{fighter} cluster bomb\b"),
                        ("walking", r"\bwalking barrage\b"), ("seaf", SQUAD[self.mode]),
@@ -3452,9 +3501,10 @@ class Game:
         for i, (label, pattern) in enumerate(choices):
             self.picker(i, label, pattern)
             require(idle(), f"left Drop Prep after picking {label}")
-        full = self.capture("drop_prep")
-        with Image.open(empty) as before, Image.open(full) as after:
-            self.report["iconChanges"] = visible_slots(before, after)
+        if not self.soaking:
+            full = self.capture("drop_prep")
+            with Image.open(empty) as before, Image.open(full) as after:
+                self.report["iconChanges"] = visible_slots(before, after)
         observed = self.ctrl.call("inspect")
         require(observed.get("state") == 3 and observed.get("life") == 3 and observed.get("avatar"), "not on ship")
         self.report["slots"] = briefing_slots(observed["stratagems"])
@@ -3600,23 +3650,52 @@ class Game:
         self.private()
         d = self.driver
         require(d.view()["state"] == 3 and not d.view().get("menu"), "need idle ship")
+        if self.soaking:
+            wait_for(self.check, lambda: (v := self.ctrl.call("inspect")).get("state") == 3
+                     and v.get("life") == 3 and v.get("avatar") and v.get("position"), 30, "ship control")
+            _, fwd = self.ship_pos()
+            self.ship_yaw = math.degrees(math.atan2(fwd[0], fwd[1])) if fwd else 0.0
         self.select_standard_d12_mission()
         self.check()
-        self.capture("carousel")
+        if not self.soaking:
+            self.capture("carousel")
         self.visible_briefing()
         self.prep(walker=walker, quick=quick)
-        with self.during("hellpod", period=.38):
+        if self.soaking:
+            landings = len(rows(self.log(CHAOS), "CHAOS_LANDING:"))
+            builds = self.log(DOUBLED).count("mission build before=")
+        with nullcontext() if self.soaking else self.during("hellpod", period=.38):
             d.launch(ready=self.ready)
-            d.wait_control()
+            if self.soaking:
+                def controlled():
+                    view = d.view()
+                    if mission.in_control(view) and view["control"].get("avatar"):
+                        return view
+                view = wait_for(self.check, controlled, 180, "D12 control")
+            else:
+                d.wait_control()
         require(self.cursor and self.cursor.read(), "no accepted ordinary mission start")
-        view = d.view()
+        if not self.soaking:
+            view = d.view()
         require(mission.in_control(view) and view["mission_type"] is not None, "no control after drop")
         self.report.update(landedNs=time.perf_counter_ns(), runtime=view["mission_type"])
         self.report["avatar"] = view["control"]["avatar"]
         import psutil
         self.report["renderer"] = renderer(psutil.Process(self.pid))
-        self.capture("landed")
+        if not self.soaking:
+            self.capture("landed")
         self.private()
+        if self.soaking:
+            landing = wait_for(self.check, lambda: rows(self.log(CHAOS), "CHAOS_LANDING:")[landings:],
+                               45, "new Chaos landing")
+            require(len(landing) == 1 and landing[0]["host"] == "1" and landing[0]["native_faction"] == "0",
+                    "not a hosted Automaton drop")
+            text = self.log(DOUBLED)
+            require(text.count("mission build before=") > builds, "missing new mission build")
+            self.report["picks"] = doubled_loadout(text, self.report["slots"])
+            self._last_alive_avatar = self.report["avatar"]
+            self.observe_life({"avatar": self.report["avatar"]}, alive=True)
+            return
         wait_for(self.check, lambda: rows(self.log(CHAOS), "CHAOS_LANDING:"), 45, "Chaos landing")
         require(rows(self.log(CHAOS), "CHAOS_LANDING:")[-1]["native_faction"] == "0", "not an Automaton drop")
         # Step off the elevated open Hellpod cap onto level ground so upward camera tilts never clip into the pod rim.
@@ -4005,7 +4084,10 @@ class Game:
             require(observed["state"] == view["state"] and observed["avatar"] == view.get("avatar", observed["avatar"]),
                     "tactical and inspected avatars disagree")
             view = {**observed, **view}
-        if active_view(view):
+        alive = active_view(view)
+        if self.soaking:
+            self.observe_life(view, alive=alive)
+        if alive:
             require(view["stratagems"] == self.report["slots"]
                     and self.driver.view()["mission_type"] == self.report["runtime"], "changed loadout or mission")
             return view
@@ -6571,10 +6653,54 @@ class Game:
                 time.sleep(.42)
         return cid in tracked["seen"]
 
+    def observe_life(self, view, *, alive):
+        """Count observed deaths and avatar replacements once, never a missing poll."""
+        avatar = view.get("avatar")
+        if alive:
+            if self.living_avatar and avatar != self.living_avatar:
+                self.mission["deaths"] += 1
+            self.living_avatar = avatar
+        elif (self.living_avatar and view.get("state") == 4
+              and ("local player is not alive" in (view.get("wait_reason") or "")
+                   or (avatar == self.living_avatar and (view.get("health") or {}).get("current", 1) <= 0))):
+            # tactical_ready can report death with neither an avatar nor HP.
+            self.mission["deaths"] += 1
+            self.living_avatar = None
+
+    def combat_action(self, state, target, action, **controls):
+        if not self.soaking:
+            return self.act(**controls)
+
+        def sample():
+            view = self.view()
+            if (not view or view["avatar"] != state["avatar"] or not active_view(view)
+                    or not math.isfinite(view["health"]["maximum"])):
+                return None
+            return next((t for t in identified_targets(live_targets(view), self.nearby)
+                         if t["entity"] == target["entity"] and t["entity"] != view["avatar"]), None)
+
+        before = sample()
+        if not before:
+            return 0, 0
+        start, end = self.act(**controls)
+        down, up = self.input.pressed_ns, self.input.released_ns
+        after = sample()
+        if not after:
+            return 0, 0
+        require(start <= down < up <= end, "missing or stale combat input timestamps")
+        up = min(up, down + round(controls["seconds"] * 1e9))
+        self.report["combat"].append(dict(startNs=down, endNs=up, alive=True, action=action,
+                                          mission=self.mission["number"], avatar=state["avatar"],
+                                          target=target["entity"], targetHp=before["health"]["current"],
+                                          targetHpAfter=after["health"]["current"], distance=before["distance"]))
+        self.credited_ns += up - down
+        return down, up
+
     def fight(self):
         """Accumulate active time, excluding loads, death, idle, review, OCR and call-ins."""
         intervals = self.report["combat"]
-        end, seconds, counter = time.monotonic()+1800, 0., 0
+        end = self.soak_deadline if self.soaking else time.monotonic()+1800
+        seconds, counter = 0., 0
         self.report["combatStartNs"] = time.perf_counter_ns()
         tracked = {"first": {}, "arrivals": {}, "counts": Counter(), "seen": set(), "wave_stamps": {}}
         stim = last_sample = last_tank = 0.
@@ -6590,7 +6716,7 @@ class Game:
         patrol_idx = 0
         mounted_bursts_by_id: Counter[int] = Counter()
         has_real_cfg = isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
-        if is_live and has_real_cfg:
+        if is_live and has_real_cfg and not self.soaking:
             if self._try_mount_combat_walker():
                 pass
             else:
@@ -6610,7 +6736,7 @@ class Game:
                 self.act(keys=("S", "D"), seconds=1.50)
         patrol_pts: list[tuple[float, float]] = []
         last_chased_dispatch = 0
-        if is_live:
+        if is_live and not self.soaking:
             if not self._is_walker_mounted():
                 # Switch off slow-spinup Slot-3 LAS-98 onto instant-fire Slot-1 Primary Rifle for melee swarm defense.
                 self.key("1", .2)
@@ -6630,6 +6756,10 @@ class Game:
                 sx, sy = self.empire_first_scout["position"][:2]
                 patrol_pts.insert(1, (float(sx), float(sy)))
         while time.monotonic() < end:
+            if self.soaking:
+                if self.credited_ns >= self.target_ns:
+                    return
+                seconds = self.credited_ns / 1e9
             state = self.view()
             if not state:
                 time.sleep(.35)
@@ -6644,8 +6774,9 @@ class Game:
                 continue
             if time.monotonic()-last_sample > 15:
                 self.private()
-                self.capture("combat")
-                if counter in (14, 46) and is_live and min((t["distance"] for t in live_targets(state)), default=99.0) > 18.0:
+                if not self.soaking:
+                    self.capture("combat")
+                if not self.soaking and counter in (14, 46) and is_live and min((t["distance"] for t in live_targets(state)), default=99.0) > 18.0:
                     self.act(dy=-1350, seconds=.25)
                     for _ in range(4):
                         self.capture("sky")
@@ -6658,15 +6789,15 @@ class Game:
             if state["health"]["current"] < hp_thresh*state["health"]["maximum"] and time.monotonic()-stim > stim_cd:
                 self.key("V")
                 self._last_stim_t = stim = time.monotonic()
-            if getattr(self, "empire_dual_pending", False) and self._empire_second_walker_ready():
+            if not self.soaking and getattr(self, "empire_dual_pending", False) and self._empire_second_walker_ready():
                 if is_live and has_real_cfg:
                     self._dismount_combat_walker()
                 self.empire_finish_dual()
                 self._last_mount_try_t = 0.0
                 weapon_slot = 1
                 continue
-            is_mounted = self._is_walker_mounted() if (is_live and has_real_cfg) else False
-            if is_live and has_real_cfg and not is_mounted:
+            is_mounted = self._is_walker_mounted() if (is_live and has_real_cfg and not self.soaking) else False
+            if is_live and has_real_cfg and not self.soaking and not is_mounted:
                 is_mounted = self._try_mount_combat_walker()
                 if is_mounted:
                     state = self.view() or state
@@ -6707,11 +6838,13 @@ class Game:
                     and time.monotonic() - min(wave_stamps.values()) >= 31.0)
             )
             need_bz = tracked["counts"]["berserker"] == 0 or (tracked["counts"]["berserker"] < 2 and counter % 4 == 0)
-            if (not is_live) or need_wave or need_bz or (counter % 7 == 0):
+            if self.soaking:
+                targets = list(identified_targets(live_targets(state), self.nearby))
+            elif (not is_live) or need_wave or need_bz or (counter % 7 == 0):
                 self.waves(state, tracked)
             elif not tank_seen and (counter % 2 == 0):
                 self._last_nearby = self.nearby()
-            if is_live:
+            if is_live and not self.soaking:
                 nb_now = getattr(self, "_last_nearby", None) or self.nearby()
                 moved_for_scene = False
                 close_threat_cnt = sum(1 for t in live_targets(state) if t["distance"] < 13.5)
@@ -6904,7 +7037,7 @@ class Game:
                     nb_now = self.nearby()
                     self._last_nearby = nb_now
                 targets = list(identified_targets(live_targets(state), lambda: nb_now))
-            else:
+            elif not self.soaking:
                 state = self.view()
                 if not state:
                     continue
@@ -6918,7 +7051,9 @@ class Game:
                         continue
                 self.act(keys=("W", "SHIFT"), seconds=1., dx=190)
                 continue
-            if is_live:
+            if self.soaking:
+                heavy = None
+            elif is_live:
                 res_by_id = {n["entity"]: str(n.get("resource", "")).lower() for n in nb_now}
                 skipped_aats_now = getattr(self, "_skipped_aat_until", None) or {}
                 now_aat_t = time.monotonic()
@@ -7035,12 +7170,14 @@ class Game:
                 on_foot_sec = 1.90 if weapon_slot == 3 else 1.52
                 action, action_seconds = "fight", (on_foot_sec if is_live else 1.25)
                 move_key = "S" if (is_live and target["distance"] < 11.5) else ("A" if counter % 2 else "D")
-                start, finish = self.act(mouse="left", seconds=action_seconds, keys=(move_key,))
+                start, finish = self.combat_action(state, target, action, mouse="left",
+                                                   seconds=action_seconds, keys=(move_key,))
             else:
                 if not is_live:
                     self.act(keys=("R",), seconds=.12)
                     action, action_seconds = "strafe", 1.
-                    start, finish = self.act(keys=("W" if target["distance"] > 20 else "S",), seconds=action_seconds)
+                    start, finish = self.combat_action(state, target, action, seconds=action_seconds,
+                                                       keys=("W" if target["distance"] > 20 else "S",))
                 elif weapon_slot in (1, 2):
                     # Walking without SHIFT never interrupts reloading in Helldivers 2; re-tap R between the two walking
                     # strafes so even a mid-reload Stalker/explosion flinch completes the reload cleanly.
@@ -7048,8 +7185,13 @@ class Game:
                     action, action_seconds = "strafe", 1.65
                     k1 = ("S", "A") if target["distance"] < 26.0 else ("A",)
                     k2 = ("S", "D") if target["distance"] < 26.0 else ("D",)
-                    s1, f1 = self.act(keys=k1, seconds=action_seconds)
-                    if has_real_cfg:
+                    s1, f1 = self.combat_action(state, target, action, keys=k1, seconds=action_seconds)
+                    if self.soaking:
+                        if s1 and self.credited_ns < self.target_ns:
+                            self.act(keys=("R",), seconds=.10)
+                            self.combat_action(state, target, action, keys=k2, seconds=action_seconds)
+                        continue
+                    elif has_real_cfg:
                         mid_st = self.view()
                         if mid_st and mid_st["avatar"] == state["avatar"]:
                             f1_c = min(f1, s1 + round(action_seconds * 1e9))
@@ -7065,7 +7207,9 @@ class Game:
                     # Slot 3 LAS-98 beam cannon needs no R reload; vent heat during one 1.70s lateral walking strafe.
                     action, action_seconds = "strafe", 1.70
                     k3 = ("S", "A" if (counter // 4) % 2 else "D") if target["distance"] < 26.0 else ("A" if (counter // 4) % 2 else "D",)
-                    start, finish = self.act(keys=k3, seconds=action_seconds)
+                    start, finish = self.combat_action(state, target, action, keys=k3, seconds=action_seconds)
+            if self.soaking:
+                continue
             after = self.view()
             if after and after["avatar"] == state["avatar"]:
                 # Preserve the full input receipt, but never credit post-release settling time.
@@ -7081,6 +7225,8 @@ class Game:
                         self.report["frames"], evidence, self.report["combatStartNs"], time.perf_counter_ns()):
                     break
         else:
+            if self.soaking:
+                raise SoakBudget("wall-clock budget reached")
             raise Blocked("combat budget exhausted before active time, AAT, Chaos unloads, carriers or Berserker")
         self.report["activeSeconds"] = combat_seconds(intervals)
         self.report["transportIds"] = sorted(tracked["seen"])
@@ -7088,24 +7234,142 @@ class Game:
         if is_live and has_real_cfg:
             self._dismount_combat_walker()
 
+    def soak_return(self, natural):
+        """Retire this Ready cursor only at its own end or our bounded leave."""
+        cursor = self.cursor
+        require(cursor and cursor.accepted, "end without an accepted Ready")
+        try:
+            cursor.read()  # Also catch the end immediately after the last credited burst.
+        except MissionEnded:
+            natural = True
+        self.cursor = None
+        row = self.mission
+        row["start"] = cursor.accepted
+
+        def receipt():
+            missions = operation_receipt(self.session / "backend")["missions"]
+            latest = missions[-1]
+            require(len(missions) == row["number"] and latest["difficulty"] == 12
+                    and latest["planetIndex"] == self.opts.planet
+                    and latest["start"]["timeUtc"] == cursor.accepted["timeUtc"], "wrong D12 operation")
+            return latest
+
+        if not natural:
+            self.private()
+            try:
+                self.driver.leave(load_timeout=120, settle=0)
+            except Exception:
+                # A normal end can also race the host leave request.
+                if receipt()["state"] != "ended":
+                    raise
+                natural = True
+
+        last_menu, since = None, 0.
+
+        def on_ship():
+            nonlocal last_menu, since
+            view = self.driver.view()
+            if (view.get("state") == 3 and view.get("transition") == 0 and not view.get("popup")
+                    and view.get("menu") in (None, 0, 13)):
+                menu = view.get("menu") or 0
+                if menu != last_menu:
+                    last_menu, since = menu, time.monotonic()
+                if time.monotonic()-since >= 2:
+                    return view
+            else:
+                last_menu = None
+
+        ship = wait_for(self.check, on_ship, 150, "ship or debrief", .5)
+        latest = receipt()
+        if natural or ship.get("menu") == 13:
+            require(latest["state"] == "ended", "unreconciled mission end")
+        if latest["state"] == "ended":
+            require(latest["participants"] == 1, "non-solo D12 result")
+        if ship.get("menu") == 13:
+            # Recheck the menu before dismissing the ordinary solo debrief.
+            if (on_ship() or {}).get("menu") == 13:
+                self.key("ESC")
+        wait_for(self.check, lambda: (v := on_ship()) and not v.get("menu"), 45, "idle ship after D12", .5)
+        self.private()
+        row.update(receipt=latest, returned=True,
+                   outcome=("won" if latest["missionSuccess"] else "lost") if latest["state"] == "ended" else "left")
+
+    def soak_missions(self):
+        self.credited_ns = 0
+        self.target_ns = max(SOAK_MIN_SECONDS, self.opts.combat_seconds) * 1_000_000_000
+        deadline = time.monotonic() + self.opts.soak_budget_seconds
+        self.report.update(missions=[], creditedSeconds=0., deaths=0, stop="aborted")
+        for number in range(1, self.opts.max_missions + 1):
+            if time.monotonic() >= deadline:
+                self.report["stop"] = "wall-clock budget"
+                break
+            self.soak_deadline = deadline
+            self.cursor = self.living_avatar = self._last_alive_avatar = None
+            keys = ("selection", "difficulty", "briefing", "slots", "picks", "runtime", "landedNs", "avatar")
+            for key in keys:
+                self.report.pop(key, None)
+            row = self.mission = dict(number=number, deaths=0, returned=False, outcome="incomplete")
+            self.report["missions"].append(row)
+            start = self.credited_ns
+            ended = expired = False
+            try:
+                try:
+                    self.deploy(walker="scout" if self.mode == "empire" else "assault")
+                    self.fight()
+                    self.check()
+                except MissionEnded as boundary:
+                    require(self.cursor is None or self.cursor is boundary.cursor, "wrong Ready cursor")
+                    self.cursor, ended = boundary.cursor, True
+                except SoakBudget:
+                    expired = True
+                finally:
+                    # Ship return and unassisted shutdown have their own bounded waits.
+                    self.soak_deadline = None
+                if self.cursor or not expired:
+                    self.soak_return(ended)
+            finally:
+                row.update({k: self.report[k] for k in keys if k in self.report})
+                row["creditedSeconds"] = (self.credited_ns - start) / 1e9
+                self.report["creditedSeconds"] = self.credited_ns / 1e9
+                self.report["deaths"] += row["deaths"]
+            if self.credited_ns >= self.target_ns:
+                combat_seconds(self.report["combat"], max(SOAK_MIN_SECONDS, self.opts.combat_seconds))
+                self.report["stop"] = "target reached"
+                return
+            if expired:
+                self.report["stop"] = "wall-clock budget"
+                break
+        else:
+            self.report["stop"] = "mission limit"
+
     def run(self):
         from hd2h import mission, navigate
         exo45_only = bool(getattr(self.opts, "_exo45_only", False))
-        if exo45_only:
+        if self.soaking or exo45_only:
             navigate.to_ship(self.paths, self.manifest, note=lambda *_: self.guard(), settle=5)
             require(self.ctrl.call("inspect")["state"] == 3, "did not reach ship")
-            wait_for(self.check,
-                     lambda: (s := self.capture("ship_ready")) is not None
-                     and includes(self.text(s, (0, 0, .45, .16)), "RSD"),
-                     25, "RSD ship HUD after defrost", .6)
-            _, fwd = self.ship_pos()
-            self.ship_yaw = math.degrees(math.atan2(fwd[0], fwd[1])) if fwd else 0.0
+            if exo45_only:
+                wait_for(self.check,
+                         lambda: (s := self.capture("ship_ready")) is not None
+                         and includes(self.text(s, (0, 0, .45, .16)), "RSD"),
+                         25, "RSD ship HUD after defrost", .6)
+                _, fwd = self.ship_pos()
+                self.ship_yaw = math.degrees(math.atan2(fwd[0], fwd[1])) if fwd else 0.0
         else:
             self.ship()
             if self.mode == "empire":
                 self.permits()
         _, _, reader, self.driver = mission._context(self.paths, self.manifest, lambda *_: self.guard())
         try:
+            if self.soaking:
+                state = self.driver.game_state
+
+                def checked_state():
+                    self.check()
+                    return state()
+
+                self.driver.game_state = checked_state
+                return self.soak_missions()
             if exo45_only:
                 self.deploy(walker="scout", quick=True)
                 self.fire_walker(self.deliver("scout"))
@@ -7126,8 +7390,10 @@ class Game:
                      120, "ship after D12")
             self.capture("returned_to_ship")
         finally:
-            reader.close()
-            save(self.dir / "actions.json", self.report)
+            try:
+                reader.close()
+            finally:
+                save(self.dir / "actions.json", self.report)
 
 
 def replay_mounts(camera, hud, report, *, extra_logs=None, expected_exos=("EXO-45", "EXO-49")):
@@ -7332,8 +7598,9 @@ def replay_sightings(report, events):
                     "changed first sighting of combat target")
 
 
-def owned(manifest, existing, started):
-    require(manifest and manifest.get("hellforge_run") and manifest.get("pid"), "no owned manifest")
+def owned(manifest, existing, started, *, runner=False):
+    require(manifest and manifest.get("hellforge_run") and manifest.get("runner_pid" if runner else "pid"),
+            "no owned manifest")
     session = Path(manifest["hellforge_run"]).resolve(strict=True)
     require(session.parent == HF / "logs/sessions" and session.name not in existing
             and re.fullmatch("[a-f0-9]{32}", session.name) and session.stat().st_ctime >= started - 1,
@@ -7371,21 +7638,32 @@ def exit_code(handle, timeout):
     return win32process.GetExitCodeProcess(handle)
 
 
-def close_game(paths, manifest, handle):
+def close_game(paths, manifest, handle, *, outcome=None):
     from hd2h import session
     from hd2h.state import State
     current = State(paths.state).load()
     require(current and session._session_identity(current) == session._session_identity(manifest),
             "will not stop another session")
+    def stop(kill=False):
+        def progress(message):
+            if outcome is not None and ("WM_CLOSE" in message or "terminating pid" in message
+                                        or "asking it to stop" in message):
+                outcome["assisted"] = True
+        summary = session.stop(paths, kill=kill, note=progress, expected_manifest=manifest)
+        if outcome is not None:
+            outcome.update(how=(summary.get("exit") or {}).get("how"),
+                           runnerEnd=(summary.get("hellforge") or {}).get("runner_end"),
+                           harnessOutcome=summary.get("outcome"), harnessClean=summary.get("clean"))
+
     # Let hd2h reach a safe state and request the game's own quit first.
     try:
-        session.stop(paths, note=lambda *_: None, expected_manifest=manifest)
+        stop()
+        return exit_code(handle, 50) if handle else None
     except Exception:
         current = State(paths.state).load()
         if current and session._session_identity(current) == session._session_identity(manifest):
-            session.stop(paths, kill=True, note=lambda *_: None, expected_manifest=manifest)
+            stop(kill=True)
         raise
-    return exit_code(handle, 50) if handle else None
 
 
 def merge_clones_exo45(directory, main_report, exo45_dir, exo45_report):
@@ -7422,7 +7700,247 @@ def merge_clones_exo45(directory, main_report, exo45_dir, exo45_report):
     save(directory / "actions.json", main_report)
 
 
-def live_game(guard, ui, directory, mode, versions, options):
+@contextmanager
+def soak_step(report, label):
+    """An unavailable witness blocks a pass, but must never suppress the others."""
+    try:
+        yield
+    except (Exception, KeyboardInterrupt) as exc:
+        from idle_desktop import DesktopPause
+        if isinstance(exc, (DesktopPause, KeyboardInterrupt)):
+            report["interrupted"] = True
+        report["errors"].append(f"{label}: {type(exc).__name__} {exc}")
+
+
+def soak_logs(run, directory, report):
+    import session_report
+    folder = directory / "logs"
+    folder.mkdir(exist_ok=True)
+    pid, status = report.get("pid"), report["exit"]
+    failures = report["candidateFailures"]
+    clean = chaos = ""
+    loader = False
+    sources = list(run.rglob("*.log")) + list(run.rglob("*console*.txt"))
+    sources.extend(p for p in (run / "backend-stdout.txt", run / "backend-stderr.txt", run / "cli-output.txt")
+                   if p.is_file())
+    guards = {run / "clean-exit.log", *(HF / "userdata").rglob("clean-exit.log")}
+    for base in (run, HF / "userdata"):
+        guards.update(path.with_suffix(".log") for path in base.rglob("*clean-exit.journal"))
+    for path in sources:
+        if path.name.casefold() in ("clean-exit.log", "clonedivers-clean-exit.log"):
+            guards.add(path)
+            continue
+        with soak_step(report, path.name):
+            data = path.read_bytes()
+            text = decode_log(data, scan=True)
+            rel = path.relative_to(run)
+            for marker in set(SOAK_FAULT.findall(text)):
+                failures.append(f"{rel}: {marker}")
+            dest = folder / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+            if path.name == f"mod-{CLEAN}.log":
+                clean = text
+            if path.name == f"mod-{CHAOS}.log":
+                chaos = text
+            if rel in (Path("modloader.log"), Path("game/modloader.log")):
+                loader = True
+            if data or path.name in ("modloader.log", f"mod-{CLEAN}.log", f"mod-{CHAOS}.log"):
+                decode_log(data)
+    with soak_step(report, "native guard receipts"):
+        require(loader, "missing modloader log")
+        clean_trace({CLEAN: clean})
+    # The engine archive can include earlier processes and reused PIDs.
+    matched = False
+    for index, path in enumerate(sorted(guards)):
+        dest = folder / f"guard-{index}.log"
+        for source in (path, path.with_suffix(".journal")):
+            if not source.is_file() or not source.stat().st_size:
+                continue
+            with soak_step(report, source.name):
+                lines = []
+                for line in decode_log(source.read_bytes(), scan=True).splitlines(keepends=True):
+                    if f" pid={pid} " not in line:
+                        continue
+                    stamp = datetime.fromisoformat(line.split()[0]).timestamp()
+                    first = max(report["launchEpoch"]-1, status.get("startEpoch", 0))
+                    if first <= stamp <= status.get("endEpoch", time.time()):
+                        lines.append(line)
+                        if problem := SOAK_FAULT.search(line):
+                            failures.append(f"{source.name}: {problem[0]}")
+                if lines:
+                    dest.with_suffix(source.suffix).write_text("".join(lines), encoding="utf-8", newline="")
+        with soak_step(report, "shutdown"):
+            verdict = session_report.shutdown(run, dest, status.get("game"))
+            matched |= verdict["clean"]
+            if verdict["fault"] or verdict["guardAssistedQuit"] or verdict["runnerIntervention"]:
+                failures.append(verdict["reason"])
+    status["unassisted"] = matched
+    if not matched:
+        report["errors"].append("no PID- and time-matched unassisted quit")
+    return chaos
+
+
+def soak_result(run, directory, report, versions, activation):
+    status = report["exit"]
+    path = run / "result.json"
+    wait_for(lambda: None, path.is_file, 100, "session result", 1.)
+    result = read(path)
+    if "pid" not in report:
+        # The game may crash before the external harness records a process
+        # handle. This ID is for postmortem correlation only, never control.
+        require(result["runId"] == run.name and result["gameLaunched"] is True
+                and type(result["gamePid"]) is int and result["gamePid"] > 0, "no confirmed game launch")
+        report["pid"] = result["gamePid"]
+    require(result["runId"] == run.name and result["gamePid"] == report["pid"], "wrong session result")
+    # The full result contains the private overlay. Retain the original digest
+    # and only the local process and shutdown fields in the gate evidence.
+    keys = ("runId", "gamePid", "gameLaunched", "startedUtc", "completedUtc", "status", "exitCode",
+            "gameExitCode", "gameExitedNaturally", "jobEmpty", "jobActiveAtStop", "backendStopped",
+            "copyExeUnchanged", "copyDllUnchanged", "installedExeUnchanged", "installedDllUnchanged")
+    status["resultSha256"] = sha(path)
+    save(directory / "result.json", {k: result.get(k) for k in keys})
+    for key, field in (("exitCode", "reportedRunner"), ("gameExitCode", "reportedGame")):
+        with soak_step(report, field):
+            status[field] = int(str(result[key]), 0)
+            if status[field]:
+                report["candidateFailures"].append(f"{key}={status[field]}")
+    if any(result.get(key) is False for key in ("gameExitedNaturally", "backendStopped", "jobEmpty")):
+        report["candidateFailures"].append("runner intervention")
+    status["startEpoch"] = datetime.fromisoformat(result["startedUtc"]).timestamp()
+    status["endEpoch"] = datetime.fromisoformat(result["completedUtc"]).timestamp()
+    validate_result(result, run.name, report["pid"], report["mode"], versions, activation)
+    status["validated"] = True
+
+
+class SoakLaunch:
+    """Own the two process handles and the single, process-long PresentMon trace."""
+
+    def __init__(self, directory, paths, report, existing, started):
+        self.directory, self.paths, self.report = directory, paths, report
+        self.existing, self.started = existing, started
+        self.manifest = self.pending = self.run = self.thread = self.session_id = None
+        self.handles = {}
+        self.cancel = threading.Event()
+        report.update(launchEpoch=started, exit={}, audio=dict(started=False, complete=False))
+
+    def observe(self, current):
+        from hd2h import session
+        if not current:
+            return
+        self.session_id = self.session_id or current["session"]
+        require(self.session_id == current["session"], "launch session changed")
+        if "runnerPid" in self.report:
+            require(current.get("runner_pid") == self.report["runnerPid"], "runner changed during launch")
+        if current.get("runner_pid") and "runner" not in self.handles:
+            self.report["runnerPid"] = current["runner_pid"]
+            with soak_step(self.report, "runner handle"):
+                self.handles["runner"] = process_handle(current["runner_pid"])
+        if not current.get("pid"):
+            if current.get("hellforge_run"):
+                self.run = owned(current, self.existing, self.started, runner=True)
+                self.pending = current
+                self.report["runId"] = self.run.name
+            return
+        if self.manifest:
+            require(session._session_identity(current) == session._session_identity(self.manifest),
+                    "owned game changed during launch")
+            return
+        run = owned(current, self.existing, self.started)
+        require(self.run is None or self.run == run, "run changed during launch")
+        self.run = run
+        self.manifest = current
+        pid, created = current["pid"], current["created"]
+        self.report.update(pid=pid, created=created, runId=self.run.name)
+        self.handles["game"] = process_handle(pid)
+        identity = self.directory / "process.json"
+        save(identity, dict(pid=pid, created=created))
+
+        def capture():
+            import perf_capture
+            with soak_step(self.report, "PresentMon"):
+                perf_capture.capture(identity, self.directory / "performance", 5400,
+                                     presents_only=True, until_exit=True, cancel=self.cancel)
+
+        self.thread = threading.Thread(target=capture, name="soak-PresentMon", daemon=True)
+        self.thread.start()
+
+    def finish(self, prior_dumps, versions, activation, game):
+        import psutil
+        from hd2h.state import State
+        report, directory = self.report, self.directory
+        status, failures = report["exit"], report["candidateFailures"]
+        if not self.manifest:
+            with soak_step(report, "late manifest"):
+                self.observe(State(self.paths.state).load())
+        if self.manifest or self.pending:
+            with soak_step(report, "unassisted quit"):
+                close_game(self.paths, self.manifest or self.pending, self.handles.get("game"), outcome=status)
+        for key, handle in self.handles.items():
+            with soak_step(report, f"{key} exit"):
+                try:
+                    status[key] = exit_code(handle, 50)
+                    if status[key] and self.run:
+                        failures.append(f"{key} process exit {status[key]}")
+                except Blocked:
+                    failures.append(f"{key} did not stop")
+                    raise
+                finally:
+                    handle.Close()
+        if (status.get("assisted") or status.get("how") in ("kill", "close")
+                or status.get("runnerEnd") in ("signalled", "killed", "still-running")):
+            failures.append("assisted termination")
+        if status.get("harnessOutcome") == "crash":
+            failures.append("harness crash")
+        with soak_step(report, "teardown"):
+            wait_for(lambda: None, lambda: switches_off(psutil), 100, "session teardown", 1.)
+        if self.thread:
+            with soak_step(report, "PresentMon teardown"):
+                self.cancel.set()
+                self.thread.join(45)
+                require(not self.thread.is_alive(), "recorder did not stop")
+        with soak_step(report, "dump inventory"):
+            current = dump_inventory()
+            status["dumpDelta"] = {k: current.get(k) for k in current.keys() | prior_dumps.keys()
+                                   if current.get(k) != prior_dumps.get(k)}
+            if any(status["dumpDelta"].values()):
+                failures.append("new or changed game dump")
+            require(not status["dumpDelta"], "dump inventory changed")
+        if not self.run:
+            report["errors"].append("no owned game manifest")
+            return
+        with soak_step(report, "session dumps"):
+            status["sessionDumps"] = [str(p.relative_to(self.run)) for p in self.run.rglob("*.dmp")]
+            if status["sessionDumps"]:
+                failures.append("session crash dump")
+        with soak_step(report, "session result"):
+            soak_result(self.run, directory, report, versions, activation)
+        chaos = ""
+        with soak_step(report, "session logs"):
+            chaos = soak_logs(self.run, directory, report)
+        actions = game.report if game else {}
+        report.update({k: actions[k] for k in ("missions", "creditedSeconds", "deaths", "stop", "renderer")
+                       if k in actions})
+        with soak_step(report, "audio"):
+            audio = read(directory / "system-audio.json")
+            require(report["audio"]["complete"] and audio["pid"] == report["pid"]
+                    and audio["created"] == report["created"] and Path(audio["image"]) == GAME
+                    and audio["packets"] > 0 and audio["frames"] > 0, "missing or wrong process audio")
+            report["audio"]["frames"] = audio["frames"]
+            if holds := actions.get("combat"):
+                require(audio["startNs"] <= holds[0]["startNs"] and holds[-1]["endNs"] <= audio["stopNs"],
+                        "audio recorder did not cover combat")
+                with wave.open(str(directory / "system-audio.wav")) as source:
+                    require(audio_frames(source) == audio["frames"], "audio frame count mismatch")
+        with soak_step(report, "performance"):
+            import soak_performance
+            report["performance"] = soak_performance.analyze(directory / "performance", report["pid"],
+                                                             report["created"], actions.get("combat", []), chaos)
+            report["errors"].extend(report["performance"]["errors"])
+        report["candidateFailures"] = sorted(set(failures))
+
+
+def live_game(guard, ui, directory, mode, versions, options, *, soak=None):
     import psutil
     from types import SimpleNamespace
     from hd2h import hellforge, session
@@ -7431,7 +7949,7 @@ def live_game(guard, ui, directory, mode, versions, options):
     from ordinary_actions import check_manifest
     exo45_only = bool(getattr(options, "_exo45_only", False))
     exo45_dir = exo45_report = None
-    if mode == "clones" and not exo45_only:
+    if mode == "clones" and not exo45_only and soak is None:
         exo45_dir = directory / "exo45"
         exo45_dir.mkdir()
         shutil.copyfile(directory / "prelaunch.json", exo45_dir / "prelaunch.json")
@@ -7454,38 +7972,59 @@ def live_game(guard, ui, directory, mode, versions, options):
     prior_dumps = dump_inventory()
     started = time.time()
     manifest = handle = game = None
+    launch = SoakLaunch(directory, paths, soak, existing, started) if soak is not None else None
+
+    def progress(*_):
+        if launch:
+            current = State(paths.state).load()
+            launch.observe(current)
+            # No player input is sent during startup. Once the runner exists,
+            # let it publish ownership before an interruption unwinds start().
+            if current and current.get("runner_pid") and not current.get("pid"):
+                return
+        guard()
+
+    enabled_versions = {mid: version for mid, version in versions.items() if enabled(mid, mode)}
     try:
         guard()
         manifest = session.start(paths, preset="private", condition="mods", agent=True, privacy="invite",
-                                 take_over=False, hello_timeout=75, note=lambda *_: guard())
+                                 take_over=False, hello_timeout=75, note=progress)
+        if launch:
+            launch.observe(manifest)
+            guard()
         run = owned(manifest, existing, started)
         check_manifest(manifest)
         pid = manifest["pid"]
-        handle = process_handle(pid)
+        if not launch:
+            handle = process_handle(pid)
         proc = psutil.Process(pid)
         require(hellforge.copy_games(paths) == [pid] and Path(proc.exe()).resolve() == GAME
                 and proc.create_time() >= started-1, "foreign or multiple game processes")
-        with record(pid, manifest["created"], directory) as recorder:
+        with record(pid, manifest["created"], directory, status=soak["audio"] if launch else None) as recorder:
             game = Game(manifest, paths, directory, mode, guard, ui, recorder, options)
             game.run()
     finally:
-        try:
-            if manifest is None:
-                manifest = State(paths.state).load()
-            if manifest:
-                owned(manifest, existing, started)
-                code = close_game(paths, manifest, handle)
-        finally:
+        if launch:
+            launch.finish(prior_dumps, enabled_versions, activation, game)
+        else:
             try:
-                if handle:
-                    handle.Close()
+                if manifest is None:
+                    manifest = State(paths.state).load()
+                if manifest:
+                    owned(manifest, existing, started)
+                    code = close_game(paths, manifest, handle)
             finally:
-                # Do not let a cancelled idle guard interrupt process teardown.
-                wait_for(lambda: None, lambda: switches_off(psutil), 100, "session teardown", 1.)
+                try:
+                    if handle:
+                        handle.Close()
+                finally:
+                    # Do not let a cancelled idle guard interrupt process teardown.
+                    wait_for(lambda: None, lambda: switches_off(psutil), 100, "session teardown", 1.)
+    if launch:
+        return soak
     wait_for(guard, lambda: (run / "result.json").is_file(), 100, "session result")
     require(dump_inventory() == prior_dumps, "new or changed crash dump in the isolated installation")
     game.report["d3d12"] = bool(game.report["renderer"])
-    enabled_versions = {mid: version for mid, version in versions.items() if enabled(mid, mode)}
     if exo45_only:
         import session_report
         result = read(run / "result.json")
@@ -7539,9 +8078,175 @@ def live_environment(directory):
                       HD2H_CONTROLS_DLL=str(HD2H / "native/lab-controls/harness_controls.dll"))
 
 
+def soak_candidate(launcher, catalog):
+    return {"launcherSha256": sha(launcher), "catalogSha256": sha(catalog)}
+
+
+def soak_ledger(root, *, errors=None):
+    path = root / "soak-ledger.jsonl"
+    records = []
+    with path.open(encoding="utf-8") as stream:
+        for number, line in enumerate(stream, 1):
+            try:
+                entry = json.loads(line)
+                candidate = entry["candidate"]
+                require(line.endswith("\n") and entry["phase"] in SOAK_PHASES
+                        and set(candidate) == {"launcherSha256", "catalogSha256"}
+                        and all(re.fullmatch("[a-f0-9]{64}", digest) for digest in candidate.values())
+                        and isinstance(entry["candidateFailures"], list), "malformed soak ledger")
+                records.append(entry)
+            except (ValueError, TypeError, KeyError, Blocked) as exc:
+                if errors is None:
+                    raise
+                # A torn entry blocks a pass without hiding any intact fault.
+                errors.append(f"soak ledger line {number}: {exc}")
+    return records
+
+
+def soak_hashes(directory):
+    # The harness subtree duplicates the whole private session. Hash the
+    # evidence we actually consume, including all the visible D12 briefings.
+    files = [p for p in directory.glob("*.json") if p.name != "attempt.json"]
+    files.extend(directory.glob("*.jsonl"))
+    files.extend(directory.glob("*.wav"))
+    files.extend((directory / "frames").glob("*-briefing.png"))
+    for name in ("performance", "logs"):
+        files.extend(p for p in (directory / name).rglob("*") if p.is_file())
+    return {p.relative_to(directory).as_posix(): sha(p) for p in files}
+
+
+def attempt_verdict(report):
+    if report.get("interrupted"):
+        return "interrupted"
+    if report["candidateFailures"]:
+        return "failed"
+    status = report.get("exit", {})
+    perf = report.get("performance", {})
+    target = max(report["requestedSeconds"], SOAK_MIN_SECONDS)
+    if (report["errors"] or not report.get("restored") or report.get("stop") != "target reached"
+            or not report.get("missions") or not all(m["returned"] for m in report["missions"])
+            or not math.isfinite(report["creditedSeconds"]) or report["creditedSeconds"] < target
+            or status.get("game") != 0 or status.get("runner") != 0 or status.get("how") != "quit"
+            or status.get("runnerEnd") != "exited" or not status.get("harnessClean")
+            or not status.get("validated") or not status.get("unassisted")
+            or not report.get("audio", {}).get("complete")
+            or set(perf.get("windows", {})) != {"early", "middle", "late"} or perf.get("errors")):
+        return "incomplete"
+    return "failed" if perf["failures"] else "passed"
+
+
+def publish_soak(root, directory, report, *, interrupted=None):
+    report["finishedUtc"] = now()
+    with soak_step(report, "evidence hashes"):
+        report["evidence"] = soak_hashes(directory)
+    if interrupted is not None and interrupted.is_set() is True:
+        report["interrupted"] = True
+    report["attemptVerdict"] = attempt_verdict(report)
+    receipt = directory / "attempt.json"
+    entry = {k: report[k] for k in ("candidate", "phase", "attemptId", "finishedUtc", "candidateFailures")}
+    with soak_step(report, "attempt receipt"):
+        save(receipt, report, durable=True)
+        entry["receiptSha256"] = sha(receipt)
+    # Record even a fault whose other evidence could not be serialized.
+    with (root / "soak-ledger.jsonl").open("a+b") as stream:
+        if stream.tell():
+            stream.seek(-1, os.SEEK_END)
+            if stream.read(1) != b"\n":
+                stream.write(b"\n")
+        stream.write((json.dumps(entry, allow_nan=False) + "\n").encode("utf-8"))
+        stream.flush()
+        os.fsync(stream.fileno())
+    with soak_step(report, "ledger"):
+        report["blockingFailures"] = [r for r in soak_ledger(root, errors=report["errors"])
+                                      if r["candidate"] == report["candidate"] and r["candidateFailures"]]
+    report["verdict"] = attempt_verdict(report)
+    if report.get("blockingFailures") and report["verdict"] != "interrupted":
+        report["verdict"] = "failed"
+    save(root / report["phase"] / "soak.json", report, durable=True)
+
+
+def soak_verdict(root, candidate=None):
+    result = dict(candidate=candidate, modes={}, errors=[], blockingFailures=[], verdict="incomplete", utc=now())
+    records, reports = [], {}
+    with soak_step(result, "ledger"):
+        records = soak_ledger(root, errors=result["errors"])
+        if records and candidate is None:
+            result["candidate"] = records[-1]["candidate"]
+    for phase in SOAK_PHASES:
+        with soak_step(result, phase):
+            latest = read(root / phase / "soak.json")
+            if result["candidate"] is None:
+                result["candidate"] = latest["candidate"]
+            require(latest["candidate"] == result["candidate"], "different launcher or gameplay catalog")
+            attempt = latest["attemptId"]
+            require(re.fullmatch("[a-f0-9]{32}", attempt), "bad attempt ID")
+            directory = root / phase / "attempts" / attempt
+            receipt = directory / "attempt.json"
+            saved = read(receipt)
+            require(saved["phase"] == phase and saved["attemptId"] == attempt
+                    and all(latest[k] == v for k, v in saved.items()), "changed mode receipt")
+            matches = [r for r in records if r["candidate"] == result["candidate"] and r["phase"] == phase]
+            require(matches and matches[-1]["attemptId"] == attempt and matches[-1]["receiptSha256"] == sha(receipt),
+                    "stale or unrecorded mode receipt")
+            require(saved["evidence"] == soak_hashes(directory), "changed soak evidence")
+            reports[phase] = attempt_verdict(saved)
+            result["modes"][phase] = dict(attemptId=attempt, verdict=reports[phase],
+                                           creditedSeconds=saved["creditedSeconds"], receiptSha256=sha(receipt))
+    result["blockingFailures"] = [r for r in records if r["candidate"] == result["candidate"]
+                                  and r["candidateFailures"]]
+    if result["blockingFailures"] or "failed" in reports.values():
+        result["verdict"] = "failed"
+    elif "interrupted" in reports.values():
+        result["verdict"] = "interrupted"
+    elif not result["errors"] and len(reports) == 2 and set(reports.values()) == {"passed"}:
+        result["verdict"] = "passed"
+    save(root / "soak-verdict.json", result, durable=True)
+    return result
+
+
+def run_soak(args, guard, ui):
+    import psutil
+    mode = args.phase.split("-")[0]
+    root = args.out
+    phase = root / args.phase
+    directory = phase / "attempts" / uuid.uuid4().hex
+    require(phase.resolve() == phase and directory.resolve() == directory, "linked soak directory")
+    directory.mkdir(parents=True)
+    candidate = soak_candidate(args.launcher_exe, args.catalog)
+    report = dict(phase=args.phase, mode=mode, attemptId=directory.name, candidate=candidate, startedUtc=now(),
+                  requestedSeconds=args.combat_seconds, budgetSeconds=args.soak_budget_seconds,
+                  maxMissions=args.max_missions, creditedSeconds=0., missions=[], deaths=0,
+                  candidateFailures=[], performance={"windows": {}}, restored=False, errors=[])
+    # A retried phase must invalidate a previous green result even on owner loss.
+    pending = dict(candidate=candidate, attemptId=directory.name, phase=args.phase, verdict="incomplete")
+    save(root / "soak-verdict.json", pending, durable=True)
+    save(phase / "soak.json", pending, durable=True)
+    try:
+        with soak_step(report, "transaction"):
+            require_desktop()
+            guard()
+            live_environment(directory)
+            import qa_baseline_and_gate as gate
+            with transaction(gate, directory, guard) as tx:
+                report["txId"] = tx
+                with soak_step(report, "live phase"):
+                    versions = stage(gate, tx, guard, args, mode, directory)
+                    receipt = read(directory / "prelaunch.json")
+                    require(receipt["launcher"]["sha256"] == candidate["launcherSha256"]
+                            and receipt["sha256"] == candidate["catalogSha256"], "candidate changed during staging")
+                    guard()
+                    require(switches_off(psutil), "second guarded process before launch")
+                    live_game(guard, ui, directory, mode, versions, args, soak=report)
+    finally:
+        with soak_step(report, "restoration"):
+            restore = read(directory / "restore.json")
+            report["restored"] = restored_baseline(restore, report["txId"])
+        publish_soak(root, directory, report, interrupted=getattr(guard, "interrupted", None))
+
+
 def work(args):
     import psutil
-    from idle_desktop import IdleGuard, idle_seconds
+    from idle_desktop import DesktopPause, IdleGuard, idle_seconds
     controller = psutil.Process(args.owner)
     require(Path(controller.exe()) == Path(sys.executable), "wrong detached controller")
     ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
@@ -7554,9 +8259,15 @@ def work(args):
     wait_for(quiet_desktop, lambda: idle_seconds() >= 120, 300, "120 seconds of desktop idle", 1.)
     with exclusive(), IdleGuard(120) as idle, Automation() as ui:
         def guard():
-            require(controller.is_running(), "controller ended")
+            if not controller.is_running():
+                if args.phase in SOAK_PHASES:
+                    raise DesktopPause("controller ended")
+                raise Blocked("controller ended")
             return idle()
         guard.receipts = idle.receipts
+        guard.interrupted = idle.interrupted
+        if args.phase in SOAK_PHASES:
+            return run_soak(args, guard, ui)
         phases = PHASES[:3] if args.phase == "all" else (args.phase,)
         for phase in phases:
             require_desktop()
@@ -7583,10 +8294,8 @@ def work(args):
 def capture_receipt(directory):
     report = read(directory / "capture.json")
     restore = read(directory / "restore.json")
-    require(report["phase"] == directory.name and report["txId"] == restore["txId"]
-            and report["restore"] == sha(directory / "restore.json") and restore["restored"] is True
-            and restore["after"] == {"matches": 1427, "files": 1427, "fullModsHash": True}
-            and restore["verifyAfter"] == {"matches": 135, "files": 135, "build": BUILD}
+    require(report["phase"] == directory.name and restored_baseline(restore, report["txId"])
+            and report["restore"] == sha(directory / "restore.json")
             and report["prelaunch"] == sha(directory / "prelaunch.json"), "unverified restoration")
     if directory.name == "desktop-gui":
         require(report["exit"] == 0 and [s["mode"] for s in report["screens"]] ==
@@ -7720,7 +8429,10 @@ An incomplete run exits nonzero. No result is inferred from the presence of a fi
     p.add_argument("--voice-dir", type=Path, default=BASE / "project/HellForge/mods" / VOICE_FOLDER)
     p.add_argument("--planet", type=int, default=114, help="Automaton planet, dark or acid biome required in Empire")
     p.add_argument("--mission-pick", type=int, default=0)
-    p.add_argument("--combat-seconds", type=int, default=540, help="active only, 480 to 600")
+    p.add_argument("--combat-seconds", type=int, default=540, help="active only, D12 480 to 600, soak minimum 540")
+    p.add_argument("--soak-budget-seconds", type=int, default=SOAK_BUDGET_SECONDS,
+                   help="wall clock for all deployments and combat in one process (default 2700)")
+    p.add_argument("--max-missions", type=int, default=SOAK_MAX_MISSIONS, help="soak deployment cap (default 6)")
     p.add_argument("--berserker", type=lambda s: int(s, 16), default=BERSERKER,
                    help="optional assertion of the pinned build's cha_berserker ID")
     p.add_argument("--route", type=Path, help="optional per-mode bounded ship/menu movements and dial corrections")
@@ -7729,15 +8441,22 @@ An incomplete run exits nonzero. No result is inferred from the presence of a fi
     args = p.parse_args(argv)
     if args.review and args.phase not in ("all", "empire-d12", "clones-d12"):
         p.error("review is for D12 captures or the full run")
-    if args.planet < 0 or args.mission_pick < 0 or not MIN_COMBAT <= args.combat_seconds <= 600:
+    if args.phase in SOAK_PHASES:
+        if args.combat_seconds < SOAK_MIN_SECONDS or not 1 <= args.soak_budget_seconds <= 3600 or args.max_missions < 1:
+            p.error("soak requires >=540 active seconds, 1..3600 wall seconds and a positive mission cap")
+    elif not MIN_COMBAT <= args.combat_seconds <= 600:
+        p.error("invalid active duration")
+    if args.planet < 0 or args.mission_pick < 0:
         p.error("invalid mission or active duration")
     if args.berserker != BERSERKER:
         p.error("wrong cha_berserker resource for build 25480438")
-    if args.phase not in ("whisper-audit", "recover") and not args.review:
+    if args.phase == "soak-verdict" and bool(args.launcher_exe) != bool(args.catalog):
+        p.error("specify both --launcher-exe and --catalog to select a candidate")
+    if args.phase not in ("whisper-audit", "recover", "soak-verdict") and not args.review:
         if not args.catalog or not args.zips or not args.launcher_exe:
             p.error("live setup requires --launcher-exe, --catalog and --zips")
         for mode in MODES:
-            if args.phase in ("all", "desktop-gui", mode+"-d12") and not getattr(args, mode+"_pack"):
+            if args.phase in ("all", "desktop-gui", mode+"-d12", mode+"-soak") and not getattr(args, mode+"_pack"):
                 p.error(f"live setup requires --{mode}-pack")
     return args
 
@@ -7747,8 +8466,20 @@ def main(argv):
     root = Path(r"D:\v255-staging\wave3")
     require(os.name == "nt" and args.out.is_absolute() and args.out != root and args.out.is_relative_to(root)
             and args.out.resolve() == args.out and ".." not in args.out.parts, "unsafe output location")
+    if args.phase == "soak-verdict":
+        candidate = soak_candidate(args.launcher_exe, args.catalog) if args.catalog else None
+        args.out.mkdir(parents=True, exist_ok=True)
+        with exclusive():
+            result = soak_verdict(args.out, candidate)
+        print(json.dumps(result, indent=2))
+        return 0 if result["verdict"] == "passed" else 2
+    if args.phase in SOAK_PHASES:
+        from perf_capture import require_presentmon
+        require_presentmon()
     if args.phase == "recover":
-        require(args.out.name in PHASES[:3], "recover requires the interrupted phase directory")
+        require(args.out.name in PHASES[:3] or (args.out.parent.parent.name in SOAK_PHASES
+                and args.out.parent.name == "attempts" and re.fullmatch("[a-f0-9]{32}", args.out.name)),
+                "recover requires the interrupted phase or soak attempt directory")
         live_environment(args.out)
         import qa_baseline_and_gate as gate
         with exclusive():
@@ -7768,7 +8499,8 @@ def main(argv):
         return 0
     args.out.mkdir(parents=True, exist_ok=True)
     phases = PHASES[:3] if args.phase == "all" else (args.phase,)
-    require(not any((args.out / name).exists() for name in phases), "use a new output directory for a fresh capture")
+    if args.phase not in SOAK_PHASES:
+        require(not any((args.out / name).exists() for name in phases), "use a new output directory for a fresh capture")
     # Detach the transaction owner itself, before it creates HellForge.Session.
     # It observes controller death and retains responsibility for its own finally.
     worker = wmi([sys.executable, "-B", Path(__file__).resolve(), *argv, "--owner", str(os.getpid())], Path.cwd())
@@ -7778,6 +8510,11 @@ def main(argv):
     finally:
         handle.Close()
     require(code == 0, f"detached worker failed with {code}, see {args.out / (args.phase+'-blocked.txt')}")
+    if args.phase in SOAK_PHASES:
+        path = args.out / args.phase / "soak.json"
+        result = read(path)
+        print(f"{result['verdict'].upper()} {args.phase} {result['creditedSeconds']:.3f}s, see {path}")
+        return 0 if result["verdict"] == "passed" else 2
     for name in phases:
         capture_receipt(args.out / name)
     if args.phase == "all":

@@ -16,6 +16,7 @@ import time
 import uuid
 
 import holistic_qa as qa
+from operation_receipt import MissionEnded
 from hd2h.controls import Controls
 from hd2h.player_input import PlayerInput
 
@@ -70,7 +71,7 @@ class MissionTrace:
             # Never consume a terminal boundary on error. A second poll of this
             # Ready cursor must not make a discarded mission actionable again.
             if event.get('path') == self.END:
-                raise RuntimeError('mission ended before observation finished')
+                raise MissionEnded(self)
             if event.get('path') == '/Operation/Abandon' and self.accepted is not None:
                 raise RuntimeError('operation abandoned or changed during observation')
             if event.get('path') != self.START:

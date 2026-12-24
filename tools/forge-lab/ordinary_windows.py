@@ -61,9 +61,14 @@ def foreground_input(manifest, guard):
             require(guard() is not False, 'operator interruption')
             return self.raw.GetForegroundWindow()
 
+        def SetCursorPos(self, x, y):
+            require(guard() is not False, 'operator interruption')
+            return self.raw.SetCursorPos(x, y)
+
     class ForegroundOnly(PlayerInput):
         dial_check = None
         throw_mark = None
+        pressed_ns = released_ns = None
 
         def __init__(self, manifest):
             super().__init__(manifest)
@@ -87,13 +92,23 @@ def foreground_input(manifest, guard):
                 self.foreground()
                 verify_pointer(self.user, self.window, expected=self.expected_click)
                 self.foreground()
+            release = (value.kind == 0 and value.payload.mouse.flags in (4, 16)
+                       or value.kind == 1 and value.payload.key.flags & 2)
             # Stamp only our own reviewed event, including mandatory releases.
             receipts = getattr(guard, 'receipts', None)
             if receipts is not None:
                 receipts.stamp(value)
+            if not release:
+                require(guard() is not False, 'operator interruption')
+            elif self.released_ns is None:
+                self.released_ns = time.perf_counter_ns()
             super()._send(value)
+            if not release:
+                self.pressed_ns = time.perf_counter_ns()
 
         def perform(self, *, before_send=None, **action):
+            # The common hold runs from the last press to the first release.
+            self.pressed_ns = self.released_ns = None
             def gate(reserve):
                 callback = before_send or self.dial_check
                 if callback is not None:

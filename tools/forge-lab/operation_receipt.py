@@ -16,6 +16,14 @@ OUTCOMES = {CREATE: "operation_created", START: "mission_started",
             CAP: "acknowledged", END: "mission_ended", ABANDON: "acknowledged"}
 
 
+class MissionEnded(RuntimeError):
+    """A trace boundary. The operation receipt must still prove the result."""
+
+    def __init__(self, cursor):
+        super().__init__('mission ended before observation finished')
+        self.cursor = cursor
+
+
 def require(condition, message):
     if not condition:
         raise ValueError(message)

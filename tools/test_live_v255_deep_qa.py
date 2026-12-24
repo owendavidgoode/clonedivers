@@ -1950,6 +1950,606 @@ class CombatTests(unittest.TestCase):
         self.assertEqual(game.burst.call_count, 3)
 
 
+class SoakTests(unittest.TestCase):
+    def setUp(self):
+        self.root = self.enterContext(scratch())
+        self.ns = 10**12
+        self.clock = SimpleNamespace(monotonic=lambda: self.ns/1e9, perf_counter_ns=lambda: self.ns,
+                                     sleep=lambda seconds: setattr(self, "ns", self.ns+round(seconds*1e9)))
+        self.enterContext(patch.object(qa, "time", self.clock))
+
+    def game(self):
+        game = object.__new__(qa.Game)
+        game.soaking, game.mode, game.ui = True, "empire", True
+        game.session = self.root
+        game.opts = SimpleNamespace(combat_seconds=540, soak_budget_seconds=2700, max_missions=6, planet=114)
+        game.input, game.recorder, game.lock = SimpleNamespace(foreground=lambda: None), Mock(), threading.Lock()
+        game.guard = game.private = lambda: True
+        game.event = lambda *a, **kw: None
+        game.ctrl = SimpleNamespace(config={}, call=lambda _: self.frame(20+int(game.credited_ns/1e9) % 3))
+        game.driver = SimpleNamespace(view=lambda: dict(state=3, menu=0, transition=0, mission_type=5), leave=Mock())
+        game.cursor, game.credited_ns, game.living_avatar = None, 0, 10
+        game.report = dict(combat=[], runtime=5, slots=[1, 2, 3, 4])
+        game.mission = dict(number=1, deaths=0)
+        game.aim = lambda *_: True
+
+        def perform(*, before_send, seconds, **action):
+            before_send(seconds+.15)
+            self.clock.sleep(.03)
+            game.input.pressed_ns = self.ns
+            # End the last burst precisely at a mission boundary.
+            remaining = getattr(game, "quota", 10**15) - game.credited_ns
+            self.ns += min(remaining, round(seconds*1e9))
+            game.input.released_ns = self.ns
+            self.clock.sleep(.15)
+        game.input.perform = perform
+        return game
+
+    @staticmethod
+    def frame(entity=20, avatar=10, hp=30):
+        target = dict(entity=entity, distance=17., position=[17., 0, 0], health=dict(current=hp, maximum=30, life=1))
+        return dict(state=4, ready=True, life=3, avatar=avatar, health=dict(current=100, maximum=100),
+                    stratagems=[1, 2, 3, 4], targets=[target])
+
+    def simulate(self, quotas, *, target=540, budget=2700, natural=True):
+        import operation_receipt as op
+        game = self.game()
+        game.opts.max_missions, game.opts.combat_seconds, game.opts.soak_budget_seconds = len(quotas), target, budget
+        backend = self.root / "backend"
+        bodies = backend / "mission-bodies"
+        bodies.mkdir(parents=True)
+        sequence = 0
+
+        def post(route, body):
+            nonlocal sequence
+            sequence += 1
+            stamp = f"00:00:{sequence:02}"
+            event = dict(timeUtc=f"2026-12-20T{stamp}.999Z", path=route, method="POST", status=200,
+                         outcome=op.OUTCOMES[route], authorization="session_known", mode="LocalSession")
+            with (backend / "requests.jsonl").open("a") as stream:
+                print(json.dumps(event), file=stream)
+            qa.save(bodies / (stamp.replace(":", "")+"990-"+route[1:].replace("/", "_")+".json"), body)
+            return event
+
+        def deploy(walker):
+            self.assertEqual(walker, "scout")
+            n = game.mission["number"]
+            game.quota = game.credited_ns + quotas[n-1]*10**9
+            game.report.update(runtime=5, slots=[1, 2, 3, 4], briefing="12 ULTRAKILL", difficulty=12)
+            game._last_alive_avatar = game.living_avatar = 10
+            start = dict(planetIndex=114, operationId=n, missionIndex=0, territoryIndex=77)
+            mid = str(qa.uuid.uuid4())
+            post(op.CREATE, dict(operations=[dict(id=n, planetIndex=114, difficulty=12, missions=[dict(index=0)])]))
+            cursor = game.cursor = SimpleNamespace(accepted=post(op.START, start), ended=False)
+            post(op.CAP, dict(missionId=mid, maxRewards=12))
+
+            def read():
+                if not natural or game.credited_ns < game.quota:
+                    return cursor.accepted
+                if not cursor.ended:
+                    post(op.END, dict(**start, difficultyType=12, missionId=mid, missionSuccess=False,
+                                      objectives=[], participants=[dict(extracted=False)]))
+                    post(op.ABANDON, dict(operationIds=[n]))
+                    cursor.ended = True
+                raise qa.MissionEnded(cursor)
+            cursor.read = read
+
+        game.deploy = deploy
+        game.soak_missions()
+        return game
+
+    def test_three_losses_and_end_exactly_at_target(self):
+        game = self.simulate([215, 190, 135])
+        rows = game.report["missions"]
+        self.assertEqual([m["creditedSeconds"] for m in rows], [215, 190, 135])
+        self.assertTrue(all(m["returned"] and m["outcome"] == "lost" for m in rows))
+        self.assertEqual(qa.combat_seconds(game.report["combat"], 540), 540)
+        self.assertEqual(game.report["stop"], "target reached")
+        self.assertGreater(self.clock.monotonic(), 1540)
+        game.driver.leave.assert_not_called()
+
+    def test_active_final_mission_leaves_at_requested_duration(self):
+        game = self.simulate([560], target=560, natural=False)
+        self.assertEqual(game.report["creditedSeconds"], 560)
+        self.assertEqual(game.report["missions"][0]["outcome"], "left")
+        game.driver.leave.assert_called_once()
+
+    def test_mission_cap_and_480_seconds_cannot_pass(self):
+        game = self.simulate([215, 190, 75])
+        self.assertEqual(game.report["stop"], "mission limit")
+        self.assertEqual(game.report["creditedSeconds"], 480)
+        with self.assertRaisesRegex(qa.Blocked, "480"):
+            qa.combat_seconds(game.report["combat"], 540)
+
+    def test_wall_budget_retires_active_mission(self):
+        game = self.simulate([120, 120], budget=5)
+        self.assertEqual(game.report["stop"], "wall-clock budget")
+        self.assertEqual(len(game.report["missions"]), 1)
+        self.assertLess(game.report["creditedSeconds"], 5)
+        game.driver.leave.assert_called_once()
+
+    def test_mid_burst_death_and_missing_hostile_keep_earlier_credit(self):
+        game = self.game()
+        good = self.frame()
+        dead = dict(good, health=dict(current=0, maximum=100))
+
+        def burst(after):
+            game.ctrl.call = Mock(side_effect=[good, after])
+            return game.combat_action(good, good["targets"][0], "fight", mouse="left", seconds=1.)
+
+        burst(good)
+        first, = game.report["combat"]
+        self.assertEqual(first["startNs"], 10**12+30_000_000)
+        self.assertEqual(first["endNs"], 10**12+1_030_000_000)
+        for after in (dead, self.frame(21), self.frame(hp=0), self.frame(avatar=11), self.frame(hp=float("nan"))):
+            self.assertEqual(burst(after), (0, 0))
+        self.assertEqual(game.credited_ns, 10**9)
+        self.assertEqual(game.report["combat"], [first])
+        self.assertGreaterEqual(game.mission["deaths"], 1)
+
+    def test_absent_avatar_death_is_counted_once_and_respawn_can_earn_credit(self):
+        game = self.game()
+        dead = dict(state=4, ready=False, life=5, wait_reason="controls.lua:95: local player is not alive")
+        after = self.frame(avatar=11)
+        game.ctrl.call = Mock(side_effect=[dead, dead, after, after, after])
+        self.assertIsNone(game.view())
+        self.assertIsNone(game.view())
+        state = game.view()
+        game.combat_action(state, state["targets"][0], "fight", mouse="left", seconds=1.)
+        self.assertEqual((game.mission["deaths"], game.credited_ns), (1, 10**9))
+        self.assertEqual(game.report["combat"][0]["avatar"], 11)
+
+    def test_normal_nine_picks_without_walker_permit_or_icon_review(self):
+        for mode, walker in (("empire", "scout"), ("clones", "assault")):
+            game = self.game()
+            game.mode = mode
+            game.driver.probe = SimpleNamespace(loadout=lambda: dict(phase=0))
+            game.ctrl.call = lambda _: dict(state=3, life=3, avatar=1, stratagems=[qa.PICK_IDS[walker], 63, 18, 65])
+            game.act = game.input.point = Mock()
+            game.picker = Mock()
+            game.inspect_walker_in_catalogue = game.capture = Mock(side_effect=AssertionError("feature path"))
+            game.prep(walker)
+            labels = [call.args[1] for call in game.picker.call_args_list]
+            self.assertEqual(labels, [walker, "las98", "air", "cluster", "walking", "seaf", "orbital", "strike", "barrage"])
+
+    def test_stable_solo_debrief_before_escape(self):
+        game = self.game()
+        game.cursor = SimpleNamespace(accepted={"timeUtc": "stamp"}, read=lambda: True)
+        menu = [13]
+        start = self.ns
+        game.driver.view = lambda: dict(state=3, menu=menu[0], transition=int(self.ns < start+10**9))
+        keys = []
+
+        def key(value):
+            keys.append((value, self.ns-start))
+            menu[0] = 0
+
+        game.key = key
+        mission = dict(start=game.cursor.accepted, planetIndex=114, difficulty=12, participants=1,
+                       state="ended", missionSuccess=True)
+        with patch.object(qa, "operation_receipt", return_value=dict(missions=[mission])):
+            game.soak_return(True)
+        self.assertEqual(keys, [("ESC", 3*10**9)])
+        self.assertEqual(game.mission["outcome"], "won")
+        game.driver.leave.assert_not_called()
+
+    def test_backend_end_racing_a_leave_is_still_reconciled(self):
+        game = self.game()
+        game.cursor = SimpleNamespace(accepted={"timeUtc": "stamp"}, read=lambda: True)
+        game.driver.leave.side_effect = RuntimeError("already in debrief")
+        mission = dict(start=game.cursor.accepted, planetIndex=114, difficulty=12, participants=1,
+                       state="ended", missionSuccess=False)
+        with patch.object(qa, "operation_receipt", return_value=dict(missions=[mission])):
+            game.soak_return(False)
+        self.assertEqual(game.mission["outcome"], "lost")
+        self.assertTrue(game.mission["returned"])
+
+    def test_unreconciled_terminal_rejected(self):
+        with patch.object(qa, "operation_receipt", return_value={"missions": [
+                dict(difficulty=11, planetIndex=114, state="ended")]}):
+            with self.assertRaisesRegex(qa.Blocked, "wrong D12"):
+                self.simulate([1])
+
+    def test_input_after_interruption_only_releases(self):
+        import ordinary_windows
+        from idle_desktop import DesktopPause
+        sent = []
+
+        class Player:
+            def __init__(self, manifest):
+                self.user = SimpleNamespace(WindowFromPoint=Mock(), SetCursorPos=Mock())
+
+            def _send(self, event):
+                sent.append(event)
+
+        guard = Mock(side_effect=DesktopPause("operator"))
+        modules = {"hd2h": SimpleNamespace(winapi=Mock()), "hd2h.player_input": SimpleNamespace(PlayerInput=Player)}
+        with patch.dict(qa.sys.modules, modules):
+            player = ordinary_windows.foreground_input({}, guard)
+        for kind, flags in ((1, 8), (0, 1), (0, 2), (0, 8), (0, 0x800), (1, 10), (0, 4), (0, 16)):
+            body = SimpleNamespace(flags=flags)
+            event = SimpleNamespace(kind=kind, payload=SimpleNamespace(mouse=body, key=body))
+            if flags in (10, 4, 16):
+                player._send(event)
+            else:
+                with self.assertRaises(DesktopPause):
+                    player._send(event)
+        with self.assertRaises(DesktopPause):
+            player.user.SetCursorPos(0, 0)
+        player.user.raw.SetCursorPos.assert_not_called()
+        self.assertEqual([e.payload.mouse.flags for e in sent], [10, 4, 16])
+
+    def test_soak_cli_defaults_and_missing_presentmon_before_launch(self):
+        import perf_capture
+        for phase in qa.SOAK_PHASES:
+            flags = ["--phase", phase, "--out", r"D:\v255-staging\wave3\mock", "--launcher-exe", "rc",
+                     "--catalog", "c", "--zips", "z", "--empire-pack", "e", "--clones-pack", "p"]
+            args = qa.arguments(flags)
+            self.assertEqual((args.combat_seconds, args.soak_budget_seconds, args.max_missions), (540, 2700, 6))
+            with patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+                qa.arguments(flags+["--combat-seconds", "480"])
+            with patch.object(perf_capture, "PRESENTMON", self.root / "missing" / "PresentMon.exe"), \
+                    patch.object(qa, "wmi") as launch, patch.object(qa, "stage") as stage, \
+                    self.assertRaisesRegex(FileNotFoundError, r"missing.*PresentMon.exe"):
+                qa.main(flags)
+            launch.assert_not_called()
+            stage.assert_not_called()
+        self.assertEqual(qa.PHASES[:3], ("desktop-gui", "empire-d12", "clones-d12"))
+        self.assertIsNone(qa.arguments(["--phase", "soak-verdict", "--out", "x"]).catalog)
+
+
+    def report(self, phase="empire-soak", *, candidate=None, failures=()):
+        return dict(phase=phase, attemptId=qa.uuid.uuid4().hex,
+                    candidate=candidate or dict(launcherSha256="a"*64, catalogSha256="b"*64),
+                    creditedSeconds=540, requestedSeconds=540, stop="target reached", restored=True,
+                    missions=[{"returned": True}], candidateFailures=list(failures), errors=[],
+                    exit=dict(game=0, runner=0, how="quit", runnerEnd="exited", harnessClean=True,
+                              unassisted=True, validated=True),
+                    audio=dict(complete=True), performance=dict(windows={"early": {}, "middle": {}, "late": {}},
+                                                               failures=[], errors=[]))
+
+    def publish(self, report):
+        directory = self.root / report["phase"] / "attempts" / report["attemptId"]
+        directory.mkdir(parents=True)
+        qa.save(directory / "result.json", {"gamePid": 99})
+        qa.publish_soak(self.root, directory, report)
+        return directory
+
+    def test_candidate_crash_on_attempt_three_blocks_four_until_human_removes_line(self):
+        self.publish(self.report("clones-soak"))
+        self.publish(self.report())
+        self.assertEqual(qa.soak_verdict(self.root)["verdict"], "passed")
+        self.publish(self.report(failures=["native crash"]))
+        ledger = self.root / "soak-ledger.jsonl"
+        previous = ledger.read_bytes()
+        clean = self.report()
+        self.publish(clean)
+        self.assertTrue(ledger.read_bytes().startswith(previous))
+        self.assertEqual((clean["attemptVerdict"], clean["verdict"]), ("passed", "failed"))
+        self.assertEqual(qa.soak_verdict(self.root)["verdict"], "failed")
+        lines = ledger.read_bytes().splitlines(keepends=True)
+        self.assertEqual(len(lines), 4)
+        ledger.write_bytes(b"".join(lines[:2] + lines[3:]))  # Human disposition in this scratch fixture.
+        self.assertEqual(qa.soak_verdict(self.root)["verdict"], "passed")
+
+    def test_candidate_isolation_missing_mode_and_changed_evidence(self):
+        candidate = dict(launcherSha256="e"*64, catalogSha256="b"*64)
+        self.publish(self.report(failures=["stall"]))
+        self.publish(self.report(candidate=candidate))
+        self.assertEqual(qa.soak_verdict(self.root)["verdict"], "incomplete")
+        path = self.publish(self.report("clones-soak", candidate=candidate))
+        self.assertEqual(qa.soak_verdict(self.root)["verdict"], "passed")
+        qa.save(path / "result.json", {"gamePid": 1})
+        self.assertEqual(qa.soak_verdict(self.root)["verdict"], "incomplete")
+        self.assertIn("changed soak evidence", str(qa.read(self.root / "soak-verdict.json")["errors"]))
+
+    def test_incomplete_interrupted_and_performance_verdict(self):
+        good = self.report()
+        for changes in (dict(creditedSeconds=480), dict(requestedSeconds=541), dict(restored=False),
+                        dict(exit={}), dict(audio={"complete": False}), dict(performance={"windows": {}})):
+            self.assertEqual(qa.attempt_verdict(dict(good, **changes)), "incomplete")
+        self.assertEqual(qa.attempt_verdict(dict(good, interrupted=True)), "interrupted")
+        good["performance"]["failures"].append("late median FPS")
+        self.assertEqual(qa.attempt_verdict(good), "failed")
+
+    def test_malformed_ledger_or_replaced_catalog_never_passes(self):
+        self.publish(self.report())
+        self.publish(self.report("clones-soak", candidate=dict(launcherSha256="a"*64, catalogSha256="d"*64)))
+        self.assertEqual(qa.soak_verdict(self.root)["verdict"], "incomplete")
+        self.publish(self.report("clones-soak"))
+        self.assertEqual(qa.soak_verdict(self.root)["verdict"], "passed")
+        with (self.root / "soak-ledger.jsonl").open("ab") as ledger:
+            ledger.write(b"{")
+        self.assertEqual(qa.soak_verdict(self.root)["verdict"], "incomplete")
+        self.publish(self.report(failures=["stall"]))
+        self.assertEqual(qa.soak_verdict(self.root)["verdict"], "failed")
+
+    def test_interruption_latched_during_finalization(self):
+        report = self.report()
+        directory = self.root / report["phase"] / "attempts" / report["attemptId"]
+        directory.mkdir(parents=True)
+        interrupted = threading.Event()
+        interrupted.set()
+        qa.publish_soak(self.root, directory, report, interrupted=interrupted)
+        self.assertEqual(report["verdict"], "interrupted")
+        self.assertFalse(qa.soak_ledger(self.root)[0]["candidateFailures"])
+
+    def test_late_fps_collapse_despite_healthy_whole_trace_and_birth_batch_delay(self):
+        import perf_capture
+        import soak_performance
+        ns = 10**9
+        intervals = [dict(startNs=self.ns+i*ns, endNs=self.ns+(i+1)*ns) for i in (1, 3, 5)]
+        meta = dict(pid=7, created=9, presentMonSha256=perf_capture.PIN, complete=True, untilExit=True,
+                    processExited=True, originNs=self.ns, startedUtc="2026-12-23T23:59:59Z", sampledSeconds=6)
+        qa.save(self.root / "summary.json", meta)
+        with (self.root / "frames.csv").open("w") as frames:
+            print("Application,ProcessID,SwapChainAddress,TimeInMs,MsBetweenPresents", file=frames)
+            ms = 0
+            while ms < 6000:
+                step = 5 if ms < 3000 else 10 if ms < 5000 else 20
+                ms += step
+                print(f"helldivers2.exe,7,A,{ms},{step}", file=frames)
+        self.assertGreater(perf_capture.frames(self.root / "frames.csv", 7)["A"]["fps"], 125)
+        with (self.root / "memory.jsonl").open("w") as stream:
+            for sec in (1, 2, 4, 6):
+                print(json.dumps(dict(utc=f"2026-12-24T00:00:0{sec-1}Z", pid=7, ns=self.ns+sec*ns,
+                                      privateBytes=100 if sec == 1 else 125, gpuDedicatedBytes=sec)), file=stream)
+        lines = [f"00:00:0{i}.500 CHAOS_LEDGER_LIVE: epoch=7 age={i}.5 sampled={i}.5 "
+                 f"known_live={30+i},0,0 unknown=0,0,0 health=1" for i in range(5)]
+        lines += ["00:00:05.000 CHAOS_LEDGER: start=0 count=4 dropped=0 rows=" +
+                  "".join(f"B,{t},7,0,{t},0,0,0,0|" for t in (500, 1500, 2500, 4500)),
+                  "00:00:05.000 CHAOS_LEDGER_TOTAL: reason=reset seen=4 sent=4 queued=0 dropped=0 highwater=4 "
+                  "births=4,0,0 null_returns=0,0,0 alias=4 near=0 unlocated=0 unrelated_or_late=0"]
+        result = soak_performance.analyze(self.root, 7, 9, intervals, "\n".join(lines))
+        self.assertEqual(result["errors"], [])
+        self.assertEqual(result["failures"], ["late median FPS", "late p95 frame time"])
+        windows = list(result["windows"].values())
+        self.assertEqual([w["birthsPerActiveMinute"] for w in windows], [60, 60, 60])
+        self.assertEqual([w["livePopulation"] for w in windows], [30, 32, 34])
+        self.assertEqual([w["gpuDedicatedBytes"] for w in windows], [2, 4, 6])
+        self.assertEqual(result["privateGrowth"], .25)
+        self.assertEqual(windows[2]["p99Ms"], 20)
+        lost = soak_performance.analyze(self.root, 7, 9, intervals, "\n".join(lines[:-1]))
+        self.assertIn("unclosed", str(lost["errors"]))
+        self.assertIsNone(lost["windows"]["early"]["birthsPerActiveMinute"])
+        self.assertEqual(lost["windows"]["early"]["births"], 1)
+        with self.assertRaisesRegex(ValueError, "foreign"):
+            soak_performance.analyze(self.root, 8, 9, intervals, "")
+
+    def test_split_inside_holds_threshold_equality_and_nonfinite(self):
+        import soak_performance as perf
+        timeline = perf.Timeline([dict(startNs=10, endNs=15), dict(startNs=100, endNs=107)])
+        self.assertEqual([timeline.end(i) for i in range(3)], [14, 103, 107])
+        self.assertEqual([timeline.window(n) for n in (10, 14, 20, 103, 107)],
+                         ["early", "middle", "other", "late", "other"])
+        early = dict(medianFps=100, p95Ms=20, p99Ms=36, privateBytes=100)
+        late = dict(early, medianFps=85, p95Ms=25, privateBytes=125)
+        data = dict(early=early, middle=early, late=late)
+        self.assertFalse(perf.gate(data, 100)["failures"])
+        late["privateBytes"] = 126
+        self.assertEqual(perf.gate(data, 100)["failures"], ["private bytes growth"])
+        late["p95Ms"] = float("nan")
+        with self.assertRaisesRegex(ValueError, "invalid"):
+            perf.gate(data, 100)
+
+    def test_slow_frame_counts_are_strict_and_gaps_excluded(self):
+        import mission_performance
+        path = self.root / "frames.csv"
+        values, t = [], 0
+        for interval in (50, 51, 100, 101, 250, 251, 600):
+            t += interval
+            values.append(f"helldivers2.exe,7,A,{t},{interval}\n")
+        path.write_text("Application,ProcessID,SwapChainAddress,TimeInMs,MsBetweenPresents\n" + "".join(values))
+        data = mission_performance.field_frames(path, 7, 0, [], 2, window_at=lambda end: "early" if end < 1 else "other")
+        row = data["groups"]["early"]["A"]
+        self.assertEqual((row["over50Ms"], row["over100Ms"], row["over250Ms"]), (5, 3, 1))
+
+    def test_performance_recorder_tracks_process_exit_in_soak_mode_only(self):
+        import perf_capture as perf
+        process, gpu, child = Mock(), Mock(), Mock()
+        process.exited.side_effect = [False, True]
+        process.sample.return_value = dict(privateBytes=123)
+        gpu.sample.return_value = {}
+        child.poll.return_value = None
+        child.wait.return_value = 0
+        (self.root / "frames.csv").write_text(
+            "Application,ProcessID,SwapChainAddress,MsBetweenPresents\nhelldivers2.exe,7,A,10\n")
+        with patch.object(perf.subprocess, "Popen", return_value=child) as popen, patch.object(perf, "time", self.clock):
+            meta = perf.record(process, gpu, 7, 9, self.root, 5400, presents_only=True, until_exit=True)
+        self.assertTrue(meta["complete"] and meta["processExited"])
+        command = popen.call_args.args[0]
+        self.assertIn("--terminate_on_proc_exit", command)
+        self.assertEqual(command[command.index("--process_id")+1], "7")
+        process.check.assert_called_once_with(9)
+
+
+class SoakFinalization(unittest.TestCase):
+    """Exercise the real launch/finally/receipt path with no Windows or game calls."""
+
+    def simulate(self, *, interrupted=False, crash=False, missing=False, assisted=False, handshake=False,
+                 early_exit=False, forced=False, restore_failed=False):
+        import perf_capture
+        import soak_performance
+        from idle_desktop import DesktopPause
+        root = self.enterContext(scratch())
+        hf = root / "lab"
+        run = hf / "logs" / "sessions" / ("c"*32)
+        run.parent.mkdir(parents=True)
+        qa.save(hf / "launcher-settings.json", {"selectedProfile": qa.PROFILE})
+        args = SimpleNamespace(phase="clones-soak", out=root, launcher_exe=root / "candidate", catalog=root / "catalog",
+                               combat_seconds=540, soak_budget_seconds=2700, max_missions=6)
+        args.launcher_exe.write_bytes(b"candidate")
+        args.catalog.write_bytes(b"catalog")
+        active, calls = {}, []
+        manifest = dict(session="ours", target="hellforge", pid=17, created=77, runner_pid=19, profile=qa.PROFILE,
+                        preset="private", privacy="invite", run=str(root), hellforge_run=str(run), condition="mods",
+                        facts=dict(build=qa.BUILD), agent=True)
+        state, session, paths, psutil = Mock(), Mock(), Mock(), Mock()
+        state.return_value.load.side_effect = lambda: dict(active) if active else None
+        session._session_identity.side_effect = lambda m: (m["session"], m["pid"])
+        paths.for_hellforge.return_value.exe.resolve.return_value = qa.GAME
+        psutil.Process.return_value.exe.return_value = str(qa.GAME)
+        psutil.Process.return_value.create_time.side_effect = qa.time.time
+        modules = {"hd2h": SimpleNamespace(session=session, hellforge=SimpleNamespace(copy_games=lambda _: [17])),
+                   "psutil": psutil, "hd2h.paths": SimpleNamespace(Paths=paths),
+                   "hd2h.state": SimpleNamespace(State=state), "qa_baseline_and_gate": Mock()}
+        guard = Mock(return_value=True)
+
+        @contextmanager
+        def transaction(gate, directory, guard):
+            try:
+                yield "tx"
+            finally:
+                calls.append("restore")
+                qa.save(directory / "restore.json", dict(txId="tx", restored=not restore_failed,
+                        after=dict(matches=1427, files=1427, fullModsHash=True),
+                        verifyAfter=dict(matches=135, files=135, build=qa.BUILD)))
+                if restore_failed:
+                    raise qa.Blocked("restore failed")
+
+        def stage(*a):
+            qa.save(a[-1] / "prelaunch.json", dict(launcher=dict(sha256=qa.sha(args.launcher_exe)),
+                                                   sha256=qa.sha(args.catalog)))
+            return {}
+
+        def start(paths, *, note, **kwargs):
+            run.mkdir()
+            active.update(manifest, pid=None)
+            note("runner started")
+            if early_exit:
+                raise RuntimeError("game exited before handle opened")
+            active.update(manifest)
+            note("game running")
+            if handshake:
+                raise TimeoutError("hello failed")
+            return manifest
+
+        def stop(paths, **kwargs):
+            self.assertEqual(kwargs["expected_manifest"], active)
+            if forced and not kwargs["kill"]:
+                raise TimeoutError("quit timed out")
+            calls.append("quit")
+            stamp = qa.now()
+            (run / "modloader.log").write_text("loaded\n")
+            (run / f"mod-{qa.CLEAN}.log").write_text(
+                "SceneGraph guard installed=1 pins=19 failed=none\nRenderWait guard installed=1 pins=18 failed=none\n"
+                "PoseOutput guard installed=1 pins=8 failed=none\nBIKESHED_POOL_GUARD: installed=1 pins=8 hooks=5\n")
+            (run / "engine-logs").mkdir()
+            marker = f"{stamp} pid=17 guard_intervention=1\n" if assisted else ""
+            (run / "engine-logs/Clonedivers-clean-exit.log").write_text(
+                "2000-01-01T00:00:00Z pid=17 TerminateProcess(0)\n" +
+                f"{stamp} pid=17 loaded v1\n{stamp} pid=17 quit committed: ok\n" + marker)
+            if crash:
+                (run / "game").mkdir()
+                (run / "game/modloader.log").write_text("crash: c0000005 on thread 1 at game.dll", encoding="utf-16")
+                (run / "device.log").write_text("DXGI_ERROR_DEVICE_HUNG\nMAIN_THREAD_STALL_SAMPLE\n")
+            if not missing:
+                qa.save(run / "result.json", dict(runId=run.name, gamePid=17, gameLaunched=True,
+                                                  exitCode=0, gameExitCode=1 if early_exit else 0,
+                                                  startedUtc="2026-01-01T00:00:00Z", completedUtc=qa.now(),
+                                                  jobEmpty=True, backendStopped=True, gameExitedNaturally=True))
+            active.clear()
+            return dict(exit={"how": "kill" if forced else "quit"}, hellforge={"runner_end": "exited"},
+                        clean=not forced, outcome="clean-quit" if not forced else "ended-by-harness-kill")
+
+        @contextmanager
+        def record(pid, created, directory, *, status):
+            status.update(started=True)
+            try:
+                yield Mock()
+            finally:
+                calls.append("audio")
+                status.update(complete=True, exitCode=0)
+                qa.save(directory / "system-audio.json", dict(pid=pid, created=created, image=str(qa.GAME),
+                                                               packets=10, frames=1))
+
+        def bot():
+            if interrupted:
+                guard.side_effect = DesktopPause("operator input")
+                guard()
+            raise qa.Blocked("bot lost terrain")
+
+        def wait(check, predicate, seconds, what, *rest):
+            self.assertIsNot(check, guard)
+            check()
+            qa.require(predicate(), what)
+
+        session.start.side_effect, session.stop.side_effect = start, stop
+        self.enterContext(patch.dict(qa.sys.modules, modules))
+        game = Mock()
+        game.run.side_effect = bot
+        game.report = dict(combat=[], missions=[], deaths=2, creditedSeconds=0)
+        self.enterContext(patch.multiple(qa, HF=hf, Game=Mock(return_value=game), record=record, stage=stage,
+                          transaction=transaction, cli=Mock(return_value={"mods": []}), mod_state=Mock(),
+                          require_desktop=Mock(), live_environment=Mock(), staged_launcher=Mock(),
+                          dump_inventory=Mock(side_effect=[{}, {"new.dmp": (1, 2)} if crash else {}]),
+                          validate_result=Mock(), switches_off=Mock(return_value=True), wait_for=wait,
+                          process_handle=Mock(side_effect=lambda pid: Mock(pid=pid)), exit_code=Mock(return_value=0)))
+        recorder = self.enterContext(patch.object(perf_capture, "capture"))
+        self.enterContext(patch.object(soak_performance, "analyze", return_value=dict(windows={}, errors=[])))
+        qa.run_soak(args, guard, Mock())
+        if early_exit:
+            recorder.assert_not_called()
+        else:
+            recorder.assert_called_once()
+            self.assertTrue(recorder.call_args.kwargs["until_exit"])
+            self.assertEqual(qa.read(recorder.call_args.args[0]), dict(pid=17, created=77))
+        self.assertEqual(calls, ["quit", "restore"] if handshake or early_exit else ["audio", "quit", "restore"])
+        result = qa.read(root / "clones-soak/soak.json")
+        self.assertEqual(result["restored"], not restore_failed)
+        self.assertEqual(result["exit"]["runner"], 0)
+        if not early_exit:
+            self.assertEqual(result["exit"]["game"], 0)
+        self.assertEqual(qa.soak_ledger(root)[0]["candidateFailures"], result["candidateFailures"])
+        return result
+
+    def test_bot_exception_finalizes_without_blame(self):
+        result = self.simulate()
+        self.assertEqual(result["verdict"], "incomplete")
+        self.assertFalse(result["candidateFailures"])
+        self.assertIn("bot lost terrain", str(result["errors"]))
+        self.assertTrue(result["exit"]["validated"] and result["exit"]["unassisted"])
+        self.assertEqual(result["deaths"], 2)
+        self.assertIn("result.json", result["evidence"])
+        self.assertIn("restore.json", result["evidence"])
+
+    def test_operator_interruption_does_not_block_cleanup(self):
+        result = self.simulate(interrupted=True)
+        self.assertEqual(result["verdict"], "interrupted")
+        self.assertFalse(result["candidateFailures"])
+        self.assertTrue(result["audio"]["complete"] and result["exit"]["unassisted"])
+
+    def test_faults_survive_missing_result_and_bot_exception(self):
+        result = self.simulate(crash=True, missing=True)
+        self.assertEqual(result["verdict"], "failed")
+        self.assertIn("new.dmp", result["exit"]["dumpDelta"])
+        self.assertIn("crash:", str(result["candidateFailures"]))
+        self.assertIn("DXGI_ERROR_DEVICE_HUNG", str(result["candidateFailures"]))
+
+    def test_guard_assistance_is_sticky_even_with_zero_exit_codes(self):
+        result = self.simulate(assisted=True)
+        self.assertEqual(result["verdict"], "failed")
+        self.assertIn("guard_intervention=1", str(result["candidateFailures"]))
+
+    def test_owned_launch_finalized_even_if_agent_hello_raises(self):
+        result = self.simulate(handshake=True)
+        self.assertEqual(result["verdict"], "incomplete")
+        self.assertIn("hello failed", str(result["errors"]))
+        self.assertFalse(result["audio"]["started"])
+        self.assertTrue(result["exit"]["unassisted"])
+
+    def test_partial_launch_records_early_exit_without_attaching_to_stale_pid(self):
+        result = self.simulate(early_exit=True)
+        self.assertEqual(result["verdict"], "failed")
+        self.assertEqual(result["exit"]["reportedGame"], 1)
+
+    def test_failed_restoration_cannot_hide_forced_stop(self):
+        result = self.simulate(forced=True, restore_failed=True)
+        self.assertEqual(result["verdict"], "failed")
+        self.assertIn("assisted termination", result["candidateFailures"])
+        self.assertIn("restore failed", str(result["errors"]))
+
+
 class SessionSafety(unittest.TestCase):
     def test_stop_first_then_exit_wait_without_game_window_message(self):
         manifest = {"pid": 7, "session": "owned"}

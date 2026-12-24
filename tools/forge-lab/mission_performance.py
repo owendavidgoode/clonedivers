@@ -106,7 +106,7 @@ class LowRateWindow:
                     intervals=n, seconds=(last-start)/self.SECOND, fps=n*self.SECOND/(last-start))
 
 
-def field_frames(path, pid, start, fields, length):
+def field_frames(path, pid, start, fields, length, *, window_at=None):
     """Keep swapchains distinct and never lose slow frames to an interval filter."""
     groups = defaultdict(list)
     previous = {}
@@ -125,6 +125,8 @@ def field_frames(path, pid, start, fields, length):
             last = previous.get(chain)
             previous[chain] = end
             if row["MsBetweenPresents"] in ("NA", ""):
+                if window_at:
+                    require(window_at(start + end) == "other", "missing combat present interval")
                 missing[chain] += 1
                 windows.pop(chain, None)
                 phases.pop(chain, None)
@@ -134,7 +136,9 @@ def field_frames(path, pid, start, fields, length):
             if last is not None:
                 require(abs((end-last)*1000 - interval) <= .5, "frame time mismatch")
             point = start + end
-            phase = classify(point-interval/1000, point, fields)
+            # A combat hold can be shorter than the default field margin.
+            # Bucket by present time, retaining the full cost of slow frames.
+            phase = window_at(point) if window_at else classify(point-interval/1000, point, fields)
             groups[phase, chain].append(interval)
             if chain not in windows:
                 windows[chain] = LowRateWindow(rate_limit)
@@ -157,6 +161,9 @@ def field_frames(path, pid, start, fields, length):
         report[phase][chain] = dict(intervalMs=stats(intervals), fps=1000*len(intervals)/sum(intervals),
                                     seconds=sum(intervals)/1000, over50Ms=sum(v > 50 for v in intervals),
                                     over100Ms=sum(v > 100 for v in intervals))
+        if window_at and phase != "other":
+            report[phase][chain].update(medianFps=statistics.median(1000/v for v in intervals),
+                                        over250Ms=sum(v > 250 for v in intervals))
     return dict(groups=dict(report), missing=dict(missing), slow=long_frames, lastByChain=previous,
                 oneFps=dict(secondsThreshold=rate_limit, flagged=bool(first_low),
                             firstByChainAndPhase=list(first_low.values())))

@@ -221,7 +221,14 @@ def validate_duration(seconds, *, presents_only):
         raise ValueError("Unsupported capture duration")
 
 
-def capture(session, out, seconds, *, presents_only=False):
+def require_presentmon():
+    if not PRESENTMON.is_file():
+        raise FileNotFoundError(f"PresentMon 2.5.1 required at {PRESENTMON} (no automatic download)")
+    if hashlib.sha256(PRESENTMON.read_bytes()).hexdigest() != PIN:
+        raise ValueError(f"Expected pinned PresentMon 2.5.1 at {PRESENTMON}")
+
+
+def capture(session, out, seconds, *, presents_only=False, until_exit=False, cancel=None):
     validate_duration(seconds, presents_only=presents_only)
     info = json.loads(session.read_text(encoding="utf-8-sig"))
     pid, created = info["pid"], info["created"]
@@ -229,15 +236,15 @@ def capture(session, out, seconds, *, presents_only=False):
         raise ValueError("Windows x64 required")
     if type(pid) != int or not 0 < pid < 2**32 or type(created) != int or created <= 0:
         raise ValueError("Invalid capture identity")
-    if hashlib.sha256(PRESENTMON.read_bytes()).hexdigest() != PIN:
-        raise ValueError("Expected pinned PresentMon 2.5.1")
+    require_presentmon()
     process = Process(pid)
     try:
         process.check(created)
         out.mkdir(parents=True, exist_ok=False)
         gpu = Counters(pid)
         try:
-            return record(process, gpu, pid, created, out, seconds, presents_only=presents_only)
+            return record(process, gpu, pid, created, out, seconds, presents_only=presents_only,
+                          until_exit=until_exit, cancel=cancel)
         finally:
             gpu.close()
     finally:
@@ -267,7 +274,7 @@ def _retire(child, name, meta, kwargs):
             meta["presentMonExit"] = child.wait(timeout=3)
 
 
-def record(process, gpu, pid, created, out, seconds, *, presents_only=False):
+def record(process, gpu, pid, created, out, seconds, *, presents_only=False, until_exit=False, cancel=None):
     validate_duration(seconds, presents_only=presents_only)
     name = "Clonedivers-QA-" + uuid.uuid4().hex
     csv_path = out / "frames.csv"
@@ -283,22 +290,30 @@ def record(process, gpu, pid, created, out, seconds, *, presents_only=False):
     meta = dict(pid=pid, created=created, startedUtc=utc(), seconds=seconds, presentMonSha256=PIN,
                 sessionName=name, qualified=False, frameMode="presents" if presents_only else "full")
     (out / "capture.json").write_text(json.dumps(meta, indent=2))
-    meta.update(complete=False, processExited=None, presentMonExit=None, stopRequested=False)
-    t0 = time.monotonic()
+    meta.update(complete=False, processExited=None, presentMonExit=None, stopRequested=False,
+                untilExit=until_exit)
     try:
         process.check(created)
         with (out / "presentmon.log").open("xb") as log, (out / "memory.jsonl").open("x") as f:
             kwargs = dict(creationflags=subprocess.CREATE_NO_WINDOW, stdout=log, stderr=subprocess.STDOUT)
+            # Same monotonic clock as the input receipts. PresentMon's relative
+            # CSV origin follows Popen by the ETW startup delay.
+            t0 = time.monotonic()
+            meta.update(originNs=time.perf_counter_ns(), startedUtc=utc())
             child = subprocess.Popen(cmd, **kwargs)
             try:
                 while time.monotonic()-t0 < seconds:
                     if process.exited():
                         meta["processExited"] = True
                         break
+                    if cancel is not None and cancel.is_set():
+                        meta["cancelled"] = True
+                        break
                     t = time.monotonic()-t0
                     if child.poll() is not None:
                         meta.setdefault("recorderExitedAtSeconds", t)
-                    row = dict(utc=utc(), elapsedSeconds=t, pid=pid, **process.sample(), **gpu.sample())
+                    row = dict(utc=utc(), elapsedSeconds=t, ns=time.perf_counter_ns(), pid=pid,
+                               **process.sample(), **gpu.sample())
                     rows.append(row)
                     print(json.dumps(row), file=f, flush=True)
                     time.sleep(max(0, min(t+2, seconds) - (time.monotonic()-t0)))
@@ -306,7 +321,7 @@ def record(process, gpu, pid, created, out, seconds, *, presents_only=False):
                     meta["processExited"] = process.exited()
                 meta["sampledSeconds"] = time.monotonic()-t0
                 try:
-                    meta["presentMonExit"] = child.wait(timeout=1 if meta["processExited"] else 10)
+                    meta["presentMonExit"] = child.wait(timeout=1 if meta["processExited"] and not until_exit else 10)
                 except subprocess.TimeoutExpired:
                     meta["waitTimedOut"] = True
             finally:
@@ -324,9 +339,9 @@ def record(process, gpu, pid, created, out, seconds, *, presents_only=False):
             meta["chains"] = frames(csv_path, pid)
         except (OSError, ValueError, TypeError, AttributeError, KeyError, csv.Error) as exc:
             meta["frameError"] = str(exc)
-        meta["complete"] = (meta["processExited"] is False and meta["presentMonExit"] == 0 and
+        meta["complete"] = (meta["processExited"] is until_exit and meta["presentMonExit"] == 0 and
                             not meta["stopRequested"] and bool(rows) and
-                            not any(key in meta for key in ("waitTimedOut", "retireError", "interruption",
+                            not any(key in meta for key in ("waitTimedOut", "retireError", "interruption", "cancelled",
                                                            "recorderExitedAtSeconds", "frameError")))
         tmp = out / "summary.json.tmp"
         tmp.write_text(json.dumps(meta, indent=2), encoding="utf-8")
