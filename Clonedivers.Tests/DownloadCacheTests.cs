@@ -21,6 +21,7 @@ internal static class DownloadCacheTests
     {
         var area = Path.Combine(root, "download-cache"); Directory.CreateDirectory(area);
         await Appearance(area, check);
+        await PausedAppearanceAsync(Path.Combine(area, "restart"), check);
         await InstallerSpace(area, check);
     }
     static async Task Appearance(string area, Action<bool, string> check)
@@ -58,8 +59,8 @@ internal static class DownloadCacheTests
         await HellForgePack.VerifyAsync(second.Output, selection);
         check(server.Offsets.SequenceEqual(new[] { 0, bytes.Length / 2 }) && File.ReadAllBytes(Path.Combine(second.Output, file.Name)).SequenceEqual(bytes),
             "a new GUID export resumes the retained first asset with HTTP Range for its exact byte count and verifies the completed export");
-        check(!File.Exists(partial) && !File.Exists(old) && Path.GetDirectoryName(cache) == area,
-            "completed cached bytes and obsolete hash entries are pruned outside completed export folders");
+        check(!File.Exists(partial) && File.Exists(old) && File.ReadAllText(old) == "obsolete" && Path.GetDirectoryName(cache) == area,
+            "successful export releases its own cached bytes and retains other hash partials");
         check(reports.Contains((bytes.Length / 2, bytes.Length)) && reports.Any(p => p.done > bytes.Length / 2 && p.done < bytes.Length) &&
             reports.Last() == ((long)bytes.Length, (long)bytes.Length) &&
             reports.Zip(reports.Skip(1)).All(p => p.First.done <= p.Second.done),
@@ -72,6 +73,72 @@ internal static class DownloadCacheTests
             (_, path, ct) => File.WriteAllBytesAsync(path, bytes, ct)); }
         catch (InvalidDataException) { rejected = true; }
         check(rejected && !Directory.Exists(failed.Output), "unverified cached content cannot be copied into an export or publish a receipt");
+    }
+    static async Task PausedAppearanceAsync(string area, Action<bool, string> check)
+    {
+        var root = Path.Combine(area, "Forge");
+        FakeInstall(root);
+        var cache = HellForgeCacheLocation.Resolve(root);
+        string Output() => Path.Combine(cache, "exports", "empire-" + Guid.NewGuid().ToString("N"));
+        var completed = "verified first asset"u8.ToArray();
+        var bytes = new byte[1 << 20];
+        bytes[^1] = 5;
+        static PackFile Asset(string name, byte[] body) => new() { Name = name, Size = body.Length,
+            Sha256 = Convert.ToHexString(SHA256.HashData(body)).ToLowerInvariant(),
+            Url = "https://github.com/owendavidgoode/clonedivers/releases/download/test/" + name };
+        var first = Asset("asset.patch_0", completed);
+        var second = Asset("asset.patch_1", bytes);
+        var selection = new HellForgePack.Selection("empire", "full", "test", HellForgePack.SupportedBuild,
+            first.Sha256, new(), [first, second]);
+        using var server = new HalfAssetServer(bytes);
+        using var cancel = new CancellationTokenSource();
+        int firstRequests = 0;
+        async Task Download(PackFile file, string path, CancellationToken ct)
+        {
+            if (file.Name == first.Name)
+            {
+                firstRequests++;
+                await File.WriteAllBytesAsync(path, completed, ct);
+                return;
+            }
+            var local = file.Clone(); local.Url = server.Url;
+            await Pack.DownloadAsync(local, path, new SyncProgress(p =>
+            {
+                if (p.done == bytes.Length / 2 && !cancel.IsCancellationRequested) cancel.Cancel();
+            }), ct);
+        }
+        var plan = new HellForgePack.Plan(selection, Output(), new());
+        try { await HellForgePack.ExportAsync(plan, true, null, cancel.Token, _ => long.MaxValue, Download); }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+        var verified = Path.Combine(plan.Output, first.Name);
+        var partial = Path.Combine(HellForgePack.DownloadCache(plan.Output), second.Sha256 + ".partial");
+        var aged = DateTime.UtcNow.AddDays(-1);
+        File.SetLastWriteTimeUtc(verified, aged);
+        File.SetLastWriteTimeUtc(partial, aged);
+        Directory.SetLastWriteTimeUtc(plan.Output, aged);
+        var estimate = ForgeDiskManager.Analyze(root);
+        var freed = await ForgeDiskManager.AutoCleanStaleAsync(root);
+        freed += await ForgeDiskManager.CleanSafeFilesAsync(root);
+        freed += ForgeDiskManager.CleanSafeFilesSync(root, reclaimUnpreservedExports: true);
+        var other = selection with { Mode = "clonedivers", Files = [first] };
+        var source = Path.Combine(area, "other-source");
+        File.WriteAllBytes(source, completed);
+        var output = Path.Combine(cache, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
+        await HellForgePack.ExportAsync(new(other, output, new() { [first.Sha256] = source }), false);
+        check(File.Exists(partial) && new FileInfo(partial).Length == bytes.Length / 2 && File.Exists(verified),
+            "preparing a different appearance leaves a paused Empire download intact");
+        Directory.SetLastWriteTimeUtc(output, aged.AddMinutes(-1));
+        var retry = await HellForgePack.PlanAsync(selection, Output(), []);
+        bool retained = File.Exists(verified) && File.Exists(partial) && new FileInfo(partial).Length == bytes.Length / 2;
+        check(retained && freed == 0 && estimate.ReclaimableBytes == 0 &&
+            retry.Local.GetValueOrDefault(first.Sha256) == verified && retry.Missing.Single() == second,
+            "overnight startup, manual and low-space cleanup retain verified export files and the paused asset");
+        if (!retained) return; // A new request from zero would stall the half-asset fixture.
+        await HellForgePack.ExportAsync(retry, true, null, default, _ => long.MaxValue, Download);
+        await HellForgePack.VerifyAsync(retry.Output, selection);
+        check(firstRequests == 1 && server.Offsets.SequenceEqual(new[] { 0, bytes.Length / 2 }) &&
+            !File.Exists(partial) && !Directory.Exists(plan.Output),
+            "after restart only the paused asset resumes at its exact HTTP Range offset and success prunes reused staging");
     }
     static async Task InstallerSpace(string area, Action<bool, string> check)
     {

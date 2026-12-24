@@ -858,14 +858,15 @@ internal static class StorageTests
 
         var deletingBackup = Path.Combine(client.CacheRoot, "backups", "deleting-20260101-000000-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(deletingBackup, "previous-pack"));
+        File.WriteAllText(Path.Combine(deletingBackup, "outcome.json"), """{"outcome":"applied"}""");
         File.WriteAllBytes(Path.Combine(deletingBackup, "previous-pack", "old.patch_0"), [4, 5]);
         var deletingExport = Path.Combine(client.CacheRoot, "exports", "deleting-empire-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(deletingExport);
-        File.WriteAllBytes(Path.Combine(deletingExport, "old.patch_0"), [6, 7]);
+        Directory.Move(await Export("empire", "deleting", -40), deletingExport);
         var outsideSentinelDir = Path.Combine(area, "junction-target"); Directory.CreateDirectory(outsideSentinelDir);
         var outsideSentinel = Path.Combine(outsideSentinelDir, "keep.txt"); File.WriteAllText(outsideSentinel, "untouched");
-        var deletingJunctionBackup = Path.Combine(client.CacheRoot, "backups", "deleting-junction-" + Guid.NewGuid().ToString("N"));
+        var deletingJunctionBackup = Path.Combine(client.CacheRoot, "backups", "deleting-20260101-000000-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(deletingJunctionBackup);
+        File.WriteAllText(Path.Combine(deletingJunctionBackup, "outcome.json"), """{"outcome":"applied"}""");
         var junctionPath = Path.Combine(deletingJunctionBackup, "previous-pack");
         bool junctionCreated = TryCreateJunction(junctionPath, outsideSentinelDir);
         client.PrunePackStorage(restoredBackup, new(commands.Mods, [], null));
@@ -874,6 +875,56 @@ internal static class StorageTests
             "PrunePackStorage retries unlinked deleting-* folders and refuses linked deleting-* folders without touching targets");
         if (junctionCreated) Directory.Delete(junctionPath);
         if (Directory.Exists(deletingJunctionBackup)) Directory.Delete(deletingJunctionBackup, true);
+
+        var extras = await Export("empire", "player-files", -40);
+        var noFormat = Path.Combine(await Export("empire", "missing-format", -40), HellForgePack.ReceiptName);
+        var damaged = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(noFormat))!.AsObject();
+        damaged.Remove("Format");
+        File.WriteAllText(noFormat, damaged.ToJsonString());
+        var ambiguous = Path.Combine(await Export("empire", "duplicate-format", -40), HellForgePack.ReceiptName);
+        var repeated = "{\"format\":2," + File.ReadAllText(ambiguous)[1..];
+        File.WriteAllText(ambiguous, repeated);
+        var personal = Directory.CreateDirectory(Path.Combine(client.CacheRoot, "backups", "personal.bak")).FullName;
+        File.WriteAllText(Path.Combine(personal, "sentinel"), "keep");
+        File.WriteAllText(Path.Combine(transactionsDir, "obsolete.json"), JsonSerializer.Serialize(new { State = "applied", Backup = personal }));
+        var aged = DateTime.UtcNow.AddDays(-1);
+        var unknown = new[] { "personal.bak", "deleting-personal", "backups/deleting-personal",
+            "exports/deleting-personal", "exports/old.bak", "gameplay/manual", "gameplay/" + HellForgeGameplayCatalog.Pinned.Id + "/imports/manual" }
+            .Select(name => Directory.CreateDirectory(Path.Combine(client.CacheRoot, name)).FullName)
+            .Append(extras).Append(corruptExport).ToArray();
+        foreach (var path in unknown)
+        {
+            File.WriteAllText(Path.Combine(path, "sentinel"), "keep");
+            Directory.SetLastWriteTimeUtc(path, aged);
+        }
+        Directory.SetLastWriteTimeUtc(manual, aged);
+        var heldExport = await Export("empire", "held", -60);
+        var heldBackup = Backup("applied");
+        var downloadLock = Path.Combine(client.CacheRoot, "appearance-downloads", "download.lock");
+        using (new FileStream(downloadLock, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+        {
+            client.PrunePackStorage(restoredBackup, new(commands.Mods, [], null));
+            await ForgeDiskManager.AutoCleanStaleAsync(root);
+            ForgeDiskManager.CleanSafeFilesSync(root, reclaimUnpreservedExports: true);
+            check(Directory.Exists(heldExport) && Directory.Exists(heldBackup) && ForgeDiskManager.Analyze(root).ReclaimableBytes == 0,
+                "the active appearance download lease protects exports and reusable backups from cleanup and reclaim estimates");
+        }
+        client.PrunePackStorage(restoredBackup, new(commands.Mods, [], null));
+        await ForgeDiskManager.AutoCleanStaleAsync(root);
+        await ForgeDiskManager.CleanSafeFilesAsync(root);
+        ForgeDiskManager.CleanSafeFilesSync(root, reclaimUnpreservedExports: true);
+        check(File.Exists(noFormat) && File.ReadAllText(noFormat) == damaged.ToJsonString(),
+            "a missing receipt format cannot default to proof of export ownership");
+        check(File.Exists(ambiguous) && File.ReadAllText(ambiguous) == repeated,
+            "conflicting receipt formats are never evidence of export ownership");
+        check(File.Exists(Path.Combine(personal, "sentinel")) && File.ReadAllText(Path.Combine(personal, "sentinel")) == "keep",
+            "a terminal transaction path cannot authorize removal of a generic backup name");
+        check(!Directory.Exists(heldExport) && !Directory.Exists(heldBackup) && Directory.Exists(unfinished) && Directory.Exists(empireCopy) &&
+            unknown.Append(manual).All(path => File.Exists(Path.Combine(path, "sentinel")) &&
+                File.ReadAllText(Path.Combine(path, "sentinel")) == "keep") &&
+            File.ReadAllText(Path.Combine(corruptExport, HellForgePack.ReceiptName)) == "{broken",
+            "storage pruning and ForgeDiskManager preserve manual exports, unknown cache folders, extra files and damaged receipts");
+
         var progress = new List<(long Done, long Total)>();
         var duplicate = file.Clone(); duplicate.Name = "duplicate.patch_0";
         var plan = new HellForgePack.Plan(selection with { Files = [file, duplicate] }, Path.Combine(area, "progress-export"), new() { [hash] = local });

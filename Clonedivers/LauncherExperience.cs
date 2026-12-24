@@ -179,10 +179,9 @@ public sealed partial class MainForm
             var close = new Button { Text = "Close", AutoSize = true, DialogResult = DialogResult.Cancel };
             var copy = new Button { Text = "Copy report", AutoSize = true };
             var save = new Button { Text = "Save report…", AutoSize = true };
-            var import = new Button { Text = "Install from ZIP…", AutoSize = true };
             var performance = new Button { Text = "Performance sharing…", AutoSize = true };
             performance.Click += (_, _) => ShowPerformanceSettings(dialog);
-            foreach (var button in new[] { close, copy, save, import, performance }) { Style(button, Slate, SlateHot, TextMain, 10F); button.Padding = new Padding(10, 5, 10, 5); buttons.Controls.Add(button); }
+            foreach (var button in new[] { close, copy, save, performance }) { Style(button, Slate, SlateHot, TextMain, 10F); button.Padding = new Padding(10, 5, 10, 5); buttons.Controls.Add(button); }
             save.Click += (_, _) => {
                 using var picker = new SaveFileDialog { Filter = "Support report (*.txt)|*.txt", FileName = $"clonedivers-support-{DateTime.Now:yyyyMMdd-HHmmss}.txt", AddExtension = true, DefaultExt = "txt" };
                 if (picker.ShowDialog(dialog) != DialogResult.OK) return;
@@ -193,12 +192,9 @@ public sealed partial class MainForm
                 try { Clipboard.SetText(report); copy.Text = "Copied"; }
                 catch (System.Runtime.InteropServices.ExternalException) { copy.Text = "Try copying again"; }
             };
-            bool installZip = false;
-            import.Click += (_, _) => { installZip = true; dialog.Close(); };
             layout.Controls.Add(buttons, 0, 2);
             dialog.Controls.Add(layout); dialog.CancelButton = close;
             dialog.ShowDialog(this);
-            if (installZip) OnInstallFromFile();
         }
         catch (Exception e)
         {

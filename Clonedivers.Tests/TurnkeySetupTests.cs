@@ -1114,6 +1114,11 @@ internal static class TurnkeySetupTests
                     cancelBtn.Enabled && cancelBtn.Text == "Close",
                     "Step 4 enables Pause download with matching AccessibleName during export and preserves pause notice + partial export folder");
 
+                Directory.SetLastWriteTimeUtc(firstPlan.Output, DateTime.UtcNow.AddDays(-1));
+                await ForgeDiskManager.AutoCleanStaleAsync(wizRoot);
+                check(File.Exists(Path.Combine(firstPlan.Output, "9ba626afa44a3aa3.patch_0")),
+                    "Step 4 verified bytes survive startup cleanup after an overnight pause");
+
                 // Second attempt: replans into a fresh output folder reusing verified patch_0, finishes export, then hits simulated InstallPackAsync failure.
                 var pollStatus = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
                 fake.StatusOverride = pollStatus.Task;

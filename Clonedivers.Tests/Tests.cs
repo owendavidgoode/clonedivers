@@ -262,6 +262,7 @@ static class TestProgram
         try
         {
             PatchNameTests();
+            SteamMigrationCollisionTests(root);
             MoveAndRoundTripTests(root);
             LockedAndReadOnlyTests(root);
             StateTests(root);
@@ -462,20 +463,40 @@ static class TestProgram
         Check(!ModFiles.IsPatchFile("9ba626afa44a3aa3.patch_0.disabled"), "hand-parked .patch_0.disabled is NOT an active mod");
     }
 
+    static void SteamMigrationCollisionTests(string root)
+    {
+        foreach (var readOnly in new[] { false, true })
+        {
+            var game = MakeGame(root, "Steam collision " + readOnly);
+            var data = Path.Combine(game, "data");
+            var off = Directory.CreateDirectory(Path.Combine(game, "mods_off")).FullName;
+            var names = new[] { "1111111111111111.patch_0", "3333333333333333.patch_0.stream" };
+            foreach (var name in names) File.WriteAllText(Path.Combine(data, name), "active:" + name);
+            var parked = Path.Combine(off, names[1]);
+            File.WriteAllText(parked, "previous revision");
+            if (readOnly) File.SetAttributes(parked, FileAttributes.ReadOnly);
+            try
+            {
+                IOException? conflict = null;
+                try { ModFiles.Toggle(game); } catch (IOException ex) { conflict = ex; }
+                Check(conflict?.Message.Contains(names[1]) == true && SameSet(Names(data), names) &&
+                    names.All(n => File.ReadAllText(Path.Combine(data, n)) == "active:" + n),
+                    "a late Steam migration collision refuses every move before touching active patches");
+                Check(SameSet(Names(off), [names[1]]) && File.ReadAllText(parked) == "previous revision" &&
+                    new FileInfo(parked).IsReadOnly == readOnly, "parked bytes and attributes survive collision, read-only " + readOnly);
+            }
+            finally { File.SetAttributes(parked, FileAttributes.Normal); }
+        }
+    }
+
     static void LockedAndReadOnlyTests(string root)
     {
-        Console.WriteLine("A locked file does not strand the others; a read-only stale copy is still overwritten");
+        Console.WriteLine("A locked file does not strand the other noncolliding patches");
         var game = MakeGame(root, "Locked Game");
         var data = Path.Combine(game, "data");
         var off = Path.Combine(game, "mods_off");
         string[] mods = { "1111111111111111.patch_0", "2222222222222222.patch_0", "3333333333333333.patch_0" };
         foreach (var f in mods) File.WriteAllText(Path.Combine(data, f), "fresh:" + f);
-
-        // Read-only stale copy waiting in mods_off\ (e.g. someone marked it read-only by hand).
-        Directory.CreateDirectory(off);
-        var stale = Path.Combine(off, mods[0]);
-        File.WriteAllText(stale, "STALE");
-        File.SetAttributes(stale, FileAttributes.ReadOnly);
 
         // Another process holds the middle file open with no sharing (antivirus mid-scan, browser still writing).
         using (var lock_ = new FileStream(Path.Combine(data, mods[1]), FileMode.Open, FileAccess.Read, FileShare.None))
@@ -486,8 +507,8 @@ static class TestProgram
             Check(thrown?.Message.Contains(mods[1]) == true, "the error names the locked file");
             Check(File.Exists(Path.Combine(off, mods[0])) && File.Exists(Path.Combine(off, mods[2])), "the other two files still moved");
             Check(File.Exists(Path.Combine(data, mods[1])), "the locked file stayed put");
-            Check(File.ReadAllText(Path.Combine(off, mods[0])) == "fresh:" + mods[0], "read-only stale copy was overwritten");
-            Check((File.GetAttributes(Path.Combine(off, mods[0])) & FileAttributes.ReadOnly) == 0, "read-only flag is gone from the replaced file");
+            Check(File.ReadAllText(Path.Combine(off, mods[0])) == "fresh:" + mods[0], "the noncolliding file moved with its original bytes");
+            Check((File.GetAttributes(Path.Combine(off, mods[0])) & FileAttributes.ReadOnly) == 0, "the moved file retains its writable attributes");
             Check(ModFiles.GetState(game) == ModState.On, "mixed state still reads as ON");
         }
 
@@ -519,17 +540,13 @@ static class TestProgram
         foreach (var f in baseFiles) File.WriteAllText(Path.Combine(data, f), "base:" + f);
         foreach (var f in modFiles) File.WriteAllText(Path.Combine(data, f), "fresh:" + f);
 
-        // A stale copy of one mod is already sitting in mods_off\ from an earlier session.
-        Directory.CreateDirectory(off);
-        File.WriteAllText(Path.Combine(off, "9ba626afa44a3aa3.patch_0"), "STALE");
-
         Check(ModFiles.GetState(game) == ModState.On, "state is ON while patch files sit in data\\");
 
         var moved = ModFiles.Toggle(game);
         Check(moved, modFiles.Length, "ON→OFF moved exactly the mod files");
         Check(SameSet(Names(data), baseFiles), "data\\ now holds only base archives + decoys");
         Check(SameSet(Names(off), modFiles), "mods_off\\ holds exactly the mod files");
-        Check(File.ReadAllText(Path.Combine(off, "9ba626afa44a3aa3.patch_0")) == "fresh:9ba626afa44a3aa3.patch_0", "stale collision in mods_off\\ was overwritten by the fresh file");
+        Check(File.ReadAllText(Path.Combine(off, "9ba626afa44a3aa3.patch_0")) == "fresh:9ba626afa44a3aa3.patch_0", "parked mod bytes are unchanged");
         Check(File.ReadAllText(Path.Combine(data, "game.patch")) == "base:game.patch", "decoy game.patch untouched");
         Check(ModFiles.GetState(game) == ModState.Off, "state is OFF");
 
@@ -596,7 +613,10 @@ static class TestProgram
 
     static void PackZipTests(string root)
     {
-        Console.WriteLine("Pack zip: extracts only patch files, flat, overwriting; rejects options packages");
+        Console.WriteLine("Legacy ZIP inspection remains read-only");
+        const System.Reflection.BindingFlags handlers = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        Check(typeof(MainForm).GetMethod("OnInstallFromFile", handlers) == null && typeof(MainForm).GetMethod("InstallFromFilesAsync", handlers) == null,
+            "Steam Diagnostics has no ZIP installation command handler");
         var game = MakeGame(root, "Pack Game");
         var data = Path.Combine(game, "data");
         var zip = MakeZip(Path.Combine(root, "pack.zip"),
@@ -620,14 +640,18 @@ static class TestProgram
 
         long lastDone = 0, lastTotal = 0;
         var progress = new SyncProgress<(long done, long total)>(p => { lastDone = p.done; lastTotal = p.total; });
-        var count = Pack.ExtractPatchFiles(zip, data, progress, CancellationToken.None);
-        Check(count, 5, "ExtractPatchFiles extracted five files");
-        Check(SameSet(Names(data), new[] { "02582f3da1f8daf5", "9ba626afa44a3aa3.patch_0", "9ba626afa44a3aa3.patch_0.gpu_resources", "9ba626afa44a3aa3.patch_0.stream", "abcdef0123456789.patch_1", "1111111111111111.patch_2" }),
-            "data\\ holds the base archive plus exactly the five pack files, flat (folders dropped), no manifest/readme/icon, no partial");
-        Check(File.ReadAllText(Path.Combine(data, "abcdef0123456789.patch_1")) == "blasters", "stale read-only file overwritten by the pack");
-        Check(File.ReadAllText(Path.Combine(data, "1111111111111111.patch_2")) == "deep", "deeply nested entry landed flat in data\\");
-        Check(lastDone == lastTotal && lastTotal > 0, "progress reached total");
-        Check(ModFiles.GetState(game) == ModState.On, "state is ON after install");
+        bool disabled = false;
+        try { Pack.ExtractPatchFiles(zip, data, progress, CancellationToken.None); } catch (NotSupportedException) { disabled = true; }
+        Check(disabled && SameSet(names, new[] { "9ba626afa44a3aa3.patch_0", "9ba626afa44a3aa3.patch_0.gpu_resources", "9ba626afa44a3aa3.patch_0.stream", "abcdef0123456789.patch_1", "1111111111111111.patch_2" }),
+            "ZIP inspection lists only the five flattened patches and extraction is disabled");
+        Check(SameSet(Names(data), new[] { "02582f3da1f8daf5", "abcdef0123456789.patch_1", "zzz.patch_0.clonedivers-partial" }) &&
+            File.ReadAllText(Path.Combine(data, "zzz.patch_0.clonedivers-partial")) == "junk", "ZIP extraction leaves unrelated partials intact");
+        var readOnly = new FileInfo(Path.Combine(data, "abcdef0123456789.patch_1"));
+        Check(readOnly.IsReadOnly && File.ReadAllText(readOnly.FullName) == "STALE", "ZIP extraction preserves the read-only patch and its attributes");
+        readOnly.IsReadOnly = false;
+        Check(!File.Exists(Path.Combine(data, "1111111111111111.patch_2")), "no nested ZIP entry landed in data\\");
+        Check(lastDone == 0 && lastTotal == 0, "disabled ZIP extraction never starts writing");
+        Check(ModFiles.GetState(game) == ModState.On, "ZIP refusal preserves the original active state");
 
         var options = MakeZip(Path.Combine(root, "options.zip"),
             ("Phase 1/9ba626afa44a3aa3.patch_0", "p1"),
@@ -641,45 +665,48 @@ static class TestProgram
         try { Pack.ExtractPatchFiles(empty, data, null, CancellationToken.None); } catch (InvalidDataException e) { ex = e; }
         Check(ex is not null, "a zip with no patch files is rejected");
 
-        Console.WriteLine("Pack install: parked files come back, stale mods go to mods_old\\, ends ON");
+        Console.WriteLine("Legacy multipart ZIP installation is disabled before any moves");
         var game2 = MakeGame(root, "Install Game");
         var data2 = Path.Combine(game2, "data");
         var off2 = Path.Combine(game2, "mods_off");
         var old2 = Path.Combine(game2, "mods_old");
         Directory.CreateDirectory(off2);
         File.WriteAllText(Path.Combine(data2, "02582f3da1f8daf5"), "base");
-        File.WriteAllText(Path.Combine(data2, "9ba626afa44a3aa3.patch_0"), "old armory");        // in pack: gets overwritten
-        File.WriteAllText(Path.Combine(data2, "feedfeedfeedfeed.patch_0"), "hand-installed");    // not in pack: parked
-        File.WriteAllText(Path.Combine(off2, "abcdef0123456789.patch_1"), "parked blasters");    // parked, in pack: comes back then overwritten
-        File.WriteAllText(Path.Combine(off2, "dead0000dead0000.patch_3"), "parked stale");       // parked, not in pack: goes to mods_old
+        File.WriteAllText(Path.Combine(data2, "9ba626afa44a3aa3.patch_0"), "old armory");
+        File.WriteAllText(Path.Combine(data2, "feedfeedfeedfeed.patch_0"), "hand-installed");
+        File.WriteAllText(Path.Combine(off2, "abcdef0123456789.patch_1"), "parked blasters");
+        File.WriteAllText(Path.Combine(off2, "dead0000dead0000.patch_3"), "parked stale");
         var partA = MakeZip(Path.Combine(root, "packA.zip"), ("9ba626afa44a3aa3.patch_0", "new armory"), ("9ba626afa44a3aa3.patch_0.stream", "s"));
         var partB = MakeZip(Path.Combine(root, "packB.zip"), ("abcdef0123456789.patch_1", "new blasters"));
-        var (installed, parked) = Pack.Install(game2, new[] { partA, partB }, null, CancellationToken.None);
-        Check(installed, 3, "three files installed across two parts");
-        Check(parked, 2, "two stale files parked");
-        Check(SameSet(Names(data2), new[] { "02582f3da1f8daf5", "9ba626afa44a3aa3.patch_0", "9ba626afa44a3aa3.patch_0.stream", "abcdef0123456789.patch_1" }), "data\\ = base archive + exactly the pack");
-        Check(SameSet(Names(old2), new[] { "feedfeedfeedfeed.patch_0", "dead0000dead0000.patch_3" }), "mods_old\\ holds the two files the pack did not contain");
-        Check(Names(off2).Length, 0, "mods_off\\ is empty afterwards");
-        Check(File.ReadAllText(Path.Combine(data2, "9ba626afa44a3aa3.patch_0")) == "new armory" && File.ReadAllText(Path.Combine(data2, "abcdef0123456789.patch_1")) == "new blasters", "pack content replaced both the active and the parked copies");
-        Check(ModFiles.GetState(game2) == ModState.On, "state is ON after install");
+        disabled = false;
+        try { Pack.Install(game2, [partA, partB], null, CancellationToken.None); } catch (NotSupportedException) { disabled = true; }
+        Check(disabled && !File.Exists(Path.Combine(data2, "9ba626afa44a3aa3.patch_0.stream")), "neither ZIP part can publish files");
+        Check(!Directory.Exists(old2), "ZIP installation does not park any files");
+        Check(SameSet(Names(data2), new[] { "02582f3da1f8daf5", "9ba626afa44a3aa3.patch_0", "feedfeedfeedfeed.patch_0" }), "data\\ retains exactly its original files");
+        Check(SameSet(Names(off2), new[] { "abcdef0123456789.patch_1", "dead0000dead0000.patch_3" }), "mods_off\\ retains both parked revisions");
+        Check(disabled && File.ReadAllText(Path.Combine(data2, "feedfeedfeedfeed.patch_0")) == "hand-installed" &&
+            File.ReadAllText(Path.Combine(off2, "dead0000dead0000.patch_3")) == "parked stale", "ZIP refusal preserves hand-installed files");
+        Check(disabled && File.ReadAllText(Path.Combine(data2, "9ba626afa44a3aa3.patch_0")) == "old armory" && File.ReadAllText(Path.Combine(off2, "abcdef0123456789.patch_1")) == "parked blasters", "ZIP refusal preserves both colliding patches");
+        Check(ModFiles.GetState(game2) == ModState.On, "state stays ON after ZIP refusal");
 
         var partDup = MakeZip(Path.Combine(root, "packDup.zip"), ("9ba626afa44a3aa3.patch_0", "again"));
         ex = null;
         try { Pack.Install(game2, new[] { partA, partDup }, null, CancellationToken.None); } catch (InvalidDataException e) { ex = e; }
         Check(ex is not null && ex.Message.Contains("more than one"), "the same file in two selected zips is rejected before anything moves");
-        Check(File.ReadAllText(Path.Combine(data2, "9ba626afa44a3aa3.patch_0")) == "new armory", "and data\\ was left untouched");
+        Check(File.ReadAllText(Path.Combine(data2, "9ba626afa44a3aa3.patch_0")) == "old armory", "and data\\ was left untouched");
 
         var before = Names(data2);
         ex = null;
         try { Pack.Install(game2, new[] { partA, empty }, null, CancellationToken.None); } catch (InvalidDataException e) { ex = e; }
         Check(ex is not null && SameSet(before, Names(data2)), "a later empty ZIP is rejected before the first part changes any files");
         Put(data2, "stale.patch_0", "recent"); Put(old2, "stale.patch_0", "older");
-        Pack.Install(game2, new[] { partA, partB }, null, CancellationToken.None);
-        Check(File.ReadAllText(Path.Combine(old2, "stale.patch_0")) == "older" && File.ReadAllText(Path.Combine(old2, "stale.patch_0.1")) == "recent", "ZIP install preserves both versions of a colliding backup");
+        disabled = false;
+        try { Pack.Install(game2, [partA, partB], null, CancellationToken.None); } catch (NotSupportedException) { disabled = true; }
+        Check(disabled && File.ReadAllText(Path.Combine(old2, "stale.patch_0")) == "older" && File.ReadAllText(Path.Combine(data2, "stale.patch_0")) == "recent", "ZIP refusal preserves both versions of a colliding backup in place");
         using var cancelled = new CancellationTokenSource(); cancelled.Cancel();
         bool stopped = false;
         try { Pack.Install(game2, new[] { partA }, null, cancelled.Token); } catch (OperationCanceledException) { stopped = true; }
-        Check(stopped && File.Exists(Path.Combine(data2, "abcdef0123456789.patch_1")), "pre-cancelled ZIP install does not park the existing files");
+        Check(stopped && File.Exists(Path.Combine(off2, "abcdef0123456789.patch_1")), "pre-cancelled ZIP install does not move existing files");
     }
 
     static void ManifestTests()

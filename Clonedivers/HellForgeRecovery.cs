@@ -12,7 +12,8 @@ public sealed partial class HellForgeClient
     sealed record PackIntent(int Format, string Root, string Backup, string Mode, string BeforeSha256, string State,
         string[]? SwitchedByTx = null);
     const int PackIntentLimit = 16384;
-    sealed record PackSnapshot(HellForgeMods Mods, HellForgeStatus Status, List<PackBackupFile> Files);
+    sealed record PackImport(HellForgePack.Selection Selection, string ManifestSha256, string ReceiptSha256);
+    sealed record PackSnapshot(HellForgeMods Mods, HellForgeStatus Status, List<PackBackupFile> Files, PackImport? Incoming = null);
     static StringComparison RecoveryPathComparison => OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
     internal string PackIntentPath => Path.Combine(CacheRoot, "transactions", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
         OperatingSystem.IsWindows() ? Root.ToUpperInvariant() : Root))).ToLowerInvariant() + ".json");
@@ -207,7 +208,7 @@ public sealed partial class HellForgeClient
             throw new InvalidDataException("Other gameplay mods changed after the interrupted appearance operation. Review the saved snapshot before recovering; those choices were not overwritten.");
         await RequireIdleAsync(ct);
         RequireCliQuiescent();
-        await RestorePackChangeAsync(snapshot.Mods, snapshot.Status, intent.Mode, old, intent.Backup, snapshot.Files, ct, switchedByTx);
+        await RestorePackChangeAsync(snapshot.Mods, snapshot.Status, intent.Mode, old, intent.Backup, snapshot.Files, ct, switchedByTx, snapshot.Incoming);
         SavePackOutcome(intent.Backup, "restored");
         WritePackIntent(intent with { State = "restored" });
         PrunePackStorage(intent.Backup, snapshot.Mods);

@@ -23,7 +23,7 @@ public static class ForgeDiskManager
     internal static long ReportBytes(Int128 bytes) => (long)Int128.Clamp(bytes, 0, long.MaxValue);
 
     static readonly Regex ZipHashPartial = new(@"^\.zip-hashes\.json\.[0-9a-f]{8}\.partial$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    static readonly Regex LauncherExportName = new(@"^(clonedivers|commandos|empire|linux)-[0-9a-f]{32}$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    static readonly Regex GameplayImport = new(@"^[0-9a-f]{32}\.zip$", RegexOptions.CultureInvariant);
 
     public static string? GetCacheRoot(string? installRoot)
     {
@@ -60,16 +60,17 @@ public static class ForgeDiskManager
         if (cacheRoot == null) return new(0, 0, 0, 0, 0, 0, 0);
         bool backupsReadable = TryGetBackupStates(cacheRoot, out var protectedBackups, out var completedBackups);
         bool txLockHeld = IsAnyTransactionLockHeld(cacheRoot);
-        bool canCleanBackups = backupsReadable && !txLockHeld;
+        var appearanceDownloads = Path.Combine(cacheRoot, "appearance-downloads");
+        bool canCleanPacks = !txLockHeld && !IsReparsePoint(appearanceDownloads) &&
+            !IsLockHeld(Path.Combine(appearanceDownloads, "download.lock"));
         var installedSelections = GetInstalledPackIdentities(root);
-        var registeredModFolders = GetRegisteredModFolders(root);
 
         long gameCopyBytes = SumDirectoryBytes(Path.Combine(root, "game"));
         long logsBytes = SumDirectoryBytes(Path.Combine(root, "logs"));
 
         Int128 activePackBytes = 0, oldBackupsBytes = 0, downloadCacheBytes = 0, reclaimableBytes = 0;
 
-        // 1. Inspect <installRoot>/mods (separate active mods from .zip-hashes.*.partial and unregistered *.bak* leftovers)
+        // Only the launcher's hash partials in .unpacked are disposable in mods.
         var modsRoot = Path.Combine(root, "mods");
         if (Directory.Exists(modsRoot) && !IsReparsePoint(modsRoot))
         {
@@ -78,30 +79,22 @@ public static class ForgeDiskManager
                 foreach (var entry in new DirectoryInfo(modsRoot).EnumerateFileSystemInfos())
                 {
                     if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
-                    var fullEntry = Path.TrimEndingDirectorySeparator(entry.FullName);
-
                     if (entry is DirectoryInfo subDir)
                     {
                         if (subDir.Name.Equals(".unpacked", StringComparison.OrdinalIgnoreCase))
                         {
                             foreach (var f in EnumerateSafeFiles(subDir.FullName))
                             {
-                                if (ZipHashPartial.IsMatch(f.Name))
+                                if (f.DirectoryName == subDir.FullName && ZipHashPartial.IsMatch(f.Name))
                                 {
                                     downloadCacheBytes += f.Length;
-                                    reclaimableBytes += f.Length;
+                                    if (!txLockHeld) reclaimableBytes += f.Length;
                                 }
                                 else
                                 {
                                     activePackBytes += f.Length;
                                 }
                             }
-                        }
-                        else if (IsBackupName(subDir.Name) && !registeredModFolders.Contains(fullEntry) && !IsPackFolder(subDir))
-                        {
-                            var sz = SumDirectoryBytes(subDir.FullName);
-                            oldBackupsBytes += sz;
-                            reclaimableBytes += sz;
                         }
                         else
                         {
@@ -110,15 +103,7 @@ public static class ForgeDiskManager
                     }
                     else if (entry is FileInfo modFile)
                     {
-                        if (!registeredModFolders.Contains(fullEntry) && (IsBackupName(modFile.Name) || IsStaleTempFileName(modFile.Name)))
-                        {
-                            oldBackupsBytes += modFile.Length;
-                            reclaimableBytes += modFile.Length;
-                        }
-                        else
-                        {
-                            activePackBytes += modFile.Length;
-                        }
+                        activePackBytes += modFile.Length;
                     }
                 }
             }
@@ -142,31 +127,25 @@ public static class ForgeDiskManager
                             var sz = SumDirectoryBytes(bDir.FullName);
                             oldBackupsBytes += sz;
                             var norm = Path.TrimEndingDirectorySeparator(Path.GetFullPath(bDir.FullName));
-                            if (canCleanBackups && !protectedBackups.Contains(norm) && IsCompletedOrDeletingBackup(bDir, completedBackups))
+                            if (backupsReadable && canCleanPacks && !protectedBackups.Contains(norm) && IsCompletedOrDeletingBackup(bDir, completedBackups))
                                 reclaimableBytes += sz;
                         }
                         else if (entry is FileInfo bFile)
                         {
                             oldBackupsBytes += bFile.Length;
-                            if (canCleanBackups && !protectedBackups.Contains(bFile.FullName))
-                                reclaimableBytes += bFile.Length;
                         }
                     }
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
             }
 
-            // 2b. Appearance partial downloads
-            var appearanceDownloads = Path.Combine(cacheRoot, "appearance-downloads");
+            // 2b. Paused downloads remain available across launcher restarts.
             if (Directory.Exists(appearanceDownloads) && !IsReparsePoint(appearanceDownloads))
             {
-                var lockHeld = IsLockHeld(Path.Combine(appearanceDownloads, "download.lock"));
                 foreach (var f in EnumerateSafeFiles(appearanceDownloads))
                 {
                     if (f.Name.Equals("download.lock", StringComparison.OrdinalIgnoreCase)) continue;
                     downloadCacheBytes += f.Length;
-                    if (!lockHeld && (f.Name.EndsWith(".partial", StringComparison.OrdinalIgnoreCase) || IsStaleTempFileName(f.Name) || IsBackupName(f.Name)))
-                        reclaimableBytes += f.Length;
                 }
             }
 
@@ -174,7 +153,7 @@ public static class ForgeDiskManager
             var exportsDir = Path.Combine(cacheRoot, "exports");
             if (Directory.Exists(exportsDir) && !IsReparsePoint(exportsDir))
             {
-                var reclaimableExports = FindReclaimableExports(exportsDir, installedSelections);
+                var reclaimableExports = canCleanPacks ? FindReclaimableExports(exportsDir, installedSelections) : [];
                 try
                 {
                     foreach (var entry in new DirectoryInfo(exportsDir).EnumerateFileSystemInfos())
@@ -185,14 +164,12 @@ public static class ForgeDiskManager
                             var sz = SumDirectoryBytes(eDir.FullName);
                             downloadCacheBytes += sz;
                             var norm = Path.TrimEndingDirectorySeparator(Path.GetFullPath(eDir.FullName));
-                            if (!txLockHeld && reclaimableExports.Contains(norm))
+                            if (reclaimableExports.Contains(norm))
                                 reclaimableBytes += sz;
                         }
                         else if (entry is FileInfo eFile)
                         {
                             downloadCacheBytes += eFile.Length;
-                            if (!txLockHeld && (IsStaleTempFileName(eFile.Name) || IsBackupName(eFile.Name)))
-                                reclaimableBytes += eFile.Length;
                         }
                     }
                 }
@@ -201,59 +178,18 @@ public static class ForgeDiskManager
 
             // 2d. Gameplay archive staging cache
             var gameplayDir = Path.Combine(cacheRoot, "gameplay");
-            if (Directory.Exists(gameplayDir) && !IsReparsePoint(gameplayDir))
-            {
-                try
-                {
-                    foreach (var entry in new DirectoryInfo(gameplayDir).EnumerateFileSystemInfos())
-                    {
-                        if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
-                        if (entry is DirectoryInfo gDir)
-                        {
-                            bool isCurrentCatalog = string.Equals(gDir.Name, HellForgeGameplayCatalog.Pinned.Id, StringComparison.Ordinal);
-                            if (!isCurrentCatalog)
-                            {
-                                var sz = SumDirectoryBytes(gDir.FullName);
-                                downloadCacheBytes += sz;
-                                if (!txLockHeld)
-                                    reclaimableBytes += sz;
-                            }
-                            else
-                            {
-                                foreach (var f in EnumerateSafeFiles(gDir.FullName))
-                                {
-                                    downloadCacheBytes += f.Length;
-                                    var rel = Path.GetRelativePath(gDir.FullName, f.FullName);
-                                    if (!txLockHeld && (rel.StartsWith("imports" + Path.DirectorySeparatorChar, PlatformPaths.Comparison) ||
-                                        IsStaleTempFileName(f.Name) || IsBackupName(f.Name)))
-                                    {
-                                        reclaimableBytes += f.Length;
-                                    }
-                                }
-                            }
-                        }
-                        else if (entry is FileInfo gFile)
-                        {
-                            downloadCacheBytes += gFile.Length;
-                            if (!txLockHeld)
-                                reclaimableBytes += gFile.Length;
-                        }
-                    }
-                }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-            }
+            downloadCacheBytes += SumDirectoryBytes(gameplayDir);
+            if (!txLockHeld)
+                foreach (var import in GameplayImports(gameplayDir)) reclaimableBytes += import.Length;
 
-            // 2e. Installer cache + any stray top-level *.bak* / *.tmp in cacheRoot
+            // 2e. Installer cache and extra backup files count towards usage only.
             var installersDir = Path.Combine(cacheRoot, "installers");
             if (Directory.Exists(installersDir) && !IsReparsePoint(installersDir))
             {
-                var lockHeld = IsLockHeld(Path.Combine(installersDir, "forge-setup.lock"));
                 foreach (var f in EnumerateSafeFiles(installersDir))
                 {
                     if (f.Name.Equals("forge-setup.lock", StringComparison.OrdinalIgnoreCase)) continue;
                     downloadCacheBytes += f.Length;
-                    if (!lockHeld && (IsStaleTempFileName(f.Name) || IsBackupName(f.Name)))
-                        reclaimableBytes += f.Length;
                 }
             }
 
@@ -268,12 +204,10 @@ public static class ForgeDiskManager
                     {
                         var sz = SumDirectoryBytes(extraDir.FullName);
                         oldBackupsBytes += sz;
-                        reclaimableBytes += sz;
                     }
                     else if (entry is FileInfo extraFile && (IsBackupName(extraFile.Name) || IsStaleTempFileName(extraFile.Name)))
                     {
                         oldBackupsBytes += extraFile.Length;
-                        reclaimableBytes += extraFile.Length;
                     }
                 }
             }
@@ -304,7 +238,7 @@ public static class ForgeDiskManager
 
     /// <summary>
     /// Non-blocking startup/post-install background sweep. Never throws, skips active downloads/sessions,
-    /// and removes stale partial files, deleting-* remnants, and completed old backups.
+    /// and removes stale hash partials, import copies and completed old backups.
     /// </summary>
     public static async Task<long> AutoCleanStaleAsync(string? installRoot, CancellationToken ct = default)
     {
@@ -367,14 +301,12 @@ public static class ForgeDiskManager
         FileSafety.RejectLinkedAncestors(root);
         bool backupsReadable = TryGetBackupStates(cacheRoot, out var protectedBackups, out var completedBackups);
         bool txLockHeld = IsAnyTransactionLockHeld(cacheRoot, callerOwnedLockPath);
-        bool canCleanBackups = backupsReadable && !txLockHeld;
         var installedSelections = GetInstalledPackIdentities(root);
-        var registeredModFolders = GetRegisteredModFolders(root);
         var staleCutoffUtc = DateTime.UtcNow.AddMinutes(-15);
 
         Int128 freed = 0;
 
-        // 1. Clean <installRoot>/mods/.unpacked/.zip-hashes.json.*.partial and unregistered *.bak* / *.tmp in mods/
+        // 1. A backup or temporary-looking name in mods says nothing about ownership.
         var modsRoot = Path.Combine(root, "mods");
         if (!txLockHeld && Directory.Exists(modsRoot) && !IsReparsePoint(modsRoot))
         {
@@ -389,36 +321,17 @@ public static class ForgeDiskManager
                     freed += TryDeleteFile(f);
                 }
             }
-
-            try
-            {
-                foreach (var entry in new DirectoryInfo(modsRoot).EnumerateFileSystemInfos())
-                {
-                    ct.ThrowIfCancellationRequested();
-                    if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
-                    var fullEntry = Path.TrimEndingDirectorySeparator(entry.FullName);
-                    if (entry is DirectoryInfo subDir && !subDir.Name.Equals(".unpacked", StringComparison.OrdinalIgnoreCase) &&
-                        IsBackupName(subDir.Name) && !registeredModFolders.Contains(fullEntry) && !IsPackFolder(subDir))
-                    {
-                        if (staleOnly && subDir.LastWriteTimeUtc >= staleCutoffUtc) continue;
-                        freed += TryDeleteDirectorySafe(modsRoot, subDir.FullName);
-                    }
-                    else if (entry is FileInfo modFile && !registeredModFolders.Contains(fullEntry) && (IsBackupName(modFile.Name) || IsStaleTempFileName(modFile.Name)))
-                    {
-                        if (staleOnly && modFile.LastWriteTimeUtc >= staleCutoffUtc) continue;
-                        freed += TryDeleteFile(modFile);
-                    }
-                }
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
 
         if (!Directory.Exists(cacheRoot) || IsReparsePoint(cacheRoot))
             return ReportBytes(freed);
 
-        // 2. Clean completed/superseded backups (never non-terminal or transaction-referenced backups; fail-closed on corrupt tx JSON!)
+        // Export can read both previous-pack backups and earlier exports. Hold its lease throughout cleanup.
         var backupsDir = Path.Combine(cacheRoot, "backups");
-        if (canCleanBackups && Directory.Exists(backupsDir) && !IsReparsePoint(backupsDir))
+        var exportsDir = Path.Combine(cacheRoot, "exports");
+        using var lease = !txLockHeld && (Directory.Exists(backupsDir) || Directory.Exists(exportsDir))
+            ? HellForgePack.TryLockDownloads(cacheRoot) : null;
+        if (lease != null && backupsReadable && Directory.Exists(backupsDir) && !IsReparsePoint(backupsDir))
         {
             try
             {
@@ -433,167 +346,43 @@ public static class ForgeDiskManager
                         if (!IsCompletedOrDeletingBackup(bDir, completedBackups, staleOnly, staleCutoffUtc)) continue;
                         freed += TryDeleteDirectorySafe(cacheRoot, bDir.FullName);
                     }
-                    else if (entry is FileInfo bFile)
-                    {
-                        if (protectedBackups.Contains(bFile.FullName) || preservedFiles.Contains(Path.GetFullPath(bFile.FullName))) continue;
-                        if (staleOnly && bFile.LastWriteTimeUtc >= staleCutoffUtc) continue;
-                        freed += TryDeleteFile(bFile);
-                    }
                 }
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
 
-        // 3. Clean unlocked stale partial files in appearance-downloads
-        var appearanceDownloads = Path.Combine(cacheRoot, "appearance-downloads");
-        if (Directory.Exists(appearanceDownloads) && !IsReparsePoint(appearanceDownloads) && !IsLockHeld(Path.Combine(appearanceDownloads, "download.lock")))
-        {
-            foreach (var f in SafeGetFiles(appearanceDownloads))
-            {
-                ct.ThrowIfCancellationRequested();
-                if (f.Name.Equals("download.lock", StringComparison.OrdinalIgnoreCase)) continue;
-                if (preservedFiles.Contains(Path.GetFullPath(f.FullName))) continue;
-                if (!(f.Name.EndsWith(".partial", StringComparison.OrdinalIgnoreCase) || IsStaleTempFileName(f.Name) || IsBackupName(f.Name)))
-                    continue;
-                if (staleOnly && f.LastWriteTimeUtc >= staleCutoffUtc) continue;
-                freed += TryDeleteFile(f);
-            }
-        }
-
-        // 4. Clean superseded / abandoned / deleting-* exports
-        var exportsDir = Path.Combine(cacheRoot, "exports");
-        if (!txLockHeld && Directory.Exists(exportsDir) && !IsReparsePoint(exportsDir))
+        // 3. Leave partial downloads intact and reclaim only completed launcher exports.
+        if (lease != null && Directory.Exists(exportsDir) && !IsReparsePoint(exportsDir))
         {
             var reclaimableExports = FindReclaimableExports(exportsDir, installedSelections, reclaimUnpreservedExports);
-            try
-            {
-                foreach (var entry in new DirectoryInfo(exportsDir).EnumerateFileSystemInfos())
-                {
-                    ct.ThrowIfCancellationRequested();
-                    if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
-                    if (entry is DirectoryInfo eDir)
-                    {
-                        var norm = Path.TrimEndingDirectorySeparator(Path.GetFullPath(eDir.FullName));
-                        if (!reclaimableExports.Contains(norm) || IsPreservedTree(norm)) continue;
-                        if (staleOnly && !eDir.Name.StartsWith("deleting-", StringComparison.OrdinalIgnoreCase) && eDir.LastWriteTimeUtc >= staleCutoffUtc)
-                            continue;
-                        freed += TryDeleteDirectorySafe(cacheRoot, eDir.FullName);
-                    }
-                    else if (entry is FileInfo eFile && (IsStaleTempFileName(eFile.Name) || IsBackupName(eFile.Name)))
-                    {
-                        if (staleOnly && eFile.LastWriteTimeUtc >= staleCutoffUtc) continue;
-                        freed += TryDeleteFile(eFile);
-                    }
-                }
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-        }
-
-        // 5. Clean retired gameplay catalogs and temporary gameplay/imports/*.zip copies (skip when transactions/*.lock held!)
-        var gameplayDir = Path.Combine(cacheRoot, "gameplay");
-        if (!txLockHeld && Directory.Exists(gameplayDir) && !IsReparsePoint(gameplayDir))
-        {
-            try
-            {
-                foreach (var entry in new DirectoryInfo(gameplayDir).EnumerateFileSystemInfos())
-                {
-                    ct.ThrowIfCancellationRequested();
-                    if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
-                    if (entry is DirectoryInfo gDir)
-                    {
-                        if (!string.Equals(gDir.Name, HellForgeGameplayCatalog.Pinned.Id, StringComparison.Ordinal))
-                        {
-                            if (staleOnly && gDir.LastWriteTimeUtc >= staleCutoffUtc) continue;
-                            freed += TryDeleteDirectorySafe(cacheRoot, gDir.FullName);
-                        }
-                        else
-                        {
-                            var importsDir = Path.Combine(gDir.FullName, "imports");
-                            if (Directory.Exists(importsDir) && !IsReparsePoint(importsDir))
-                            {
-                                if (!staleOnly)
-                                {
-                                    freed += TryDeleteDirectorySafe(cacheRoot, importsDir);
-                                }
-                                else
-                                {
-                                    foreach (var importEntry in new DirectoryInfo(importsDir).EnumerateFileSystemInfos())
-                                    {
-                                        ct.ThrowIfCancellationRequested();
-                                        if (importEntry.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
-                                        if (importEntry.LastWriteTimeUtc >= staleCutoffUtc) continue;
-                                        if (importEntry is FileInfo importFile)
-                                            freed += TryDeleteFile(importFile);
-                                        else if (importEntry is DirectoryInfo importSubDir)
-                                            freed += TryDeleteDirectorySafe(cacheRoot, importSubDir.FullName);
-                                    }
-                                    try
-                                    {
-                                        var dirInfo = new DirectoryInfo(importsDir);
-                                        if (dirInfo.LastWriteTimeUtc < staleCutoffUtc && !Directory.EnumerateFileSystemEntries(importsDir).Any())
-                                            Directory.Delete(importsDir, recursive: false);
-                                    }
-                                    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-                                }
-                            }
-
-                            foreach (var f in SafeGetFiles(gDir.FullName))
-                            {
-                                if (IsStaleTempFileName(f.Name) || IsBackupName(f.Name))
-                                {
-                                    if (staleOnly && f.LastWriteTimeUtc >= staleCutoffUtc) continue;
-                                    freed += TryDeleteFile(f);
-                                }
-                            }
-                        }
-                    }
-                    else if (entry is FileInfo gFile)
-                    {
-                        if (staleOnly && gFile.LastWriteTimeUtc >= staleCutoffUtc) continue;
-                        freed += TryDeleteFile(gFile);
-                    }
-                }
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-        }
-
-        // 6. Clean installer temp/partial files + stray top-level *.bak* / deleting-* in cacheRoot
-        var installersDir = Path.Combine(cacheRoot, "installers");
-        if (Directory.Exists(installersDir) && !IsReparsePoint(installersDir) && !IsLockHeld(Path.Combine(installersDir, "forge-setup.lock")))
-        {
-            foreach (var f in SafeGetFiles(installersDir))
+            foreach (var folder in reclaimableExports)
             {
                 ct.ThrowIfCancellationRequested();
-                if (f.Name.Equals("forge-setup.lock", StringComparison.OrdinalIgnoreCase)) continue;
-                if (IsStaleTempFileName(f.Name) || IsBackupName(f.Name))
-                {
-                    if (staleOnly && f.LastWriteTimeUtc >= staleCutoffUtc) continue;
-                    freed += TryDeleteFile(f);
-                }
+                if (IsPreservedTree(folder)) continue;
+                if (staleOnly && Directory.GetLastWriteTimeUtc(folder) >= staleCutoffUtc) continue;
+                freed += TryDeleteDirectorySafe(cacheRoot, folder);
             }
         }
 
-        try
+        // 4. The importer creates GUID-named ZIP copies here. Retired catalogs have no ownership record.
+        if (!txLockHeld)
         {
-            foreach (var entry in new DirectoryInfo(cacheRoot).EnumerateFileSystemInfos())
+            foreach (var import in GameplayImports(Path.Combine(cacheRoot, "gameplay")))
             {
                 ct.ThrowIfCancellationRequested();
-                if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
-                if (entry.Name is "backups" or "appearance-downloads" or "exports" or "gameplay" or "installers" or "transactions" or "accounts")
-                    continue;
-                if (entry is DirectoryInfo extraDir && (IsBackupName(extraDir.Name) || extraDir.Name.StartsWith("deleting-", StringComparison.OrdinalIgnoreCase)))
-                {
-                    freed += TryDeleteDirectorySafe(cacheRoot, extraDir.FullName);
-                }
-                else if (entry is FileInfo extraFile && (IsBackupName(extraFile.Name) || IsStaleTempFileName(extraFile.Name)))
-                {
-                    freed += TryDeleteFile(extraFile);
-                }
+                if (preservedFiles.Contains(import.FullName) || staleOnly && import.LastWriteTimeUtc >= staleCutoffUtc) continue;
+                freed += TryDeleteFile(import);
             }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
 
         return ReportBytes(freed);
+    }
+
+    static IEnumerable<FileInfo> GameplayImports(string gameplayDir)
+    {
+        var catalog = Path.Combine(gameplayDir, HellForgeGameplayCatalog.Pinned.Id);
+        if (IsReparsePoint(gameplayDir) || IsReparsePoint(catalog)) return [];
+        return SafeGetFiles(Path.Combine(catalog, "imports")).Where(f => GameplayImport.IsMatch(f.Name));
     }
 
     static HashSet<string> FindReclaimableExports(
@@ -608,33 +397,9 @@ public static class ForgeDiskManager
             foreach (var dir in new DirectoryInfo(exportsDir).EnumerateDirectories())
             {
                 if (dir.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
-                var norm = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dir.FullName));
-                if (dir.Name.StartsWith("deleting-", StringComparison.OrdinalIgnoreCase) || IsBackupName(dir.Name))
-                {
-                    reclaimable.Add(norm);
-                    continue;
-                }
-
-                var receiptPath = Path.Combine(dir.FullName, HellForgePack.ReceiptName);
-                if (!File.Exists(receiptPath))
-                {
-                    // Unfinished / abandoned staging export without a completed receipt
-                    reclaimable.Add(norm);
-                    continue;
-                }
-
-                try
-                {
-                    var sel = HellForgePack.ReadStorageReceipt(dir.FullName);
-                    if (sel != null)
-                        validByMode.Add((dir, sel, HellForgePack.SelectionIdentity(sel)));
-                    else
-                        reclaimable.Add(norm);
-                }
-                catch
-                {
-                    reclaimable.Add(norm);
-                }
+                if (HellForgePack.OwnedExport(dir) is not { } sel) continue;
+                if (dir.Name.StartsWith("deleting-", StringComparison.Ordinal)) reclaimable.Add(dir.FullName);
+                else validByMode.Add((dir, sel, HellForgePack.SelectionIdentity(sel)));
             }
 
             // Any receipted export that is already installed in mods/ (duplicate copy) or superseded by a newer export of the same mode is reclaimable.
@@ -646,8 +411,7 @@ public static class ForgeDiskManager
                 {
                     var item = ordered[i];
                     var norm = Path.TrimEndingDirectorySeparator(Path.GetFullPath(item.Dir.FullName));
-                    bool isLauncherStaging = LauncherExportName.IsMatch(item.Dir.Name);
-                    if (installedSelections.Contains(item.Identity) || (i > 0 && isLauncherStaging) || (reclaimUnpreservedExports && isLauncherStaging))
+                    if (installedSelections.Contains(item.Identity) || i > 0 || reclaimUnpreservedExports)
                         reclaimable.Add(norm);
                 }
             }
@@ -778,39 +542,13 @@ public static class ForgeDiskManager
         return set;
     }
 
-    static HashSet<string> GetRegisteredModFolders(string installRoot)
-    {
-        var folders = new HashSet<string>(PlatformPaths.Comparer);
-        var modsDir = Path.Combine(installRoot, "mods");
-        var modsJson = Path.Combine(modsDir, "hellforge-mods.json");
-        if (!File.Exists(modsJson) || IsReparsePoint(modsJson)) return folders;
-        try
-        {
-            if (new FileInfo(modsJson).Length > 2 * 1024 * 1024) return folders;
-            using var doc = JsonDocument.Parse(File.ReadAllText(modsJson));
-            if (doc.RootElement.ValueKind != JsonValueKind.Object) return folders;
-            foreach (var prop in doc.RootElement.EnumerateObject())
-            {
-                if (prop.Value.ValueKind == JsonValueKind.Array)
-                {
-                    foreach (var item in prop.Value.EnumerateArray())
-                    {
-                        if (item.ValueKind == JsonValueKind.Object && item.TryGetProperty("folder", out var fProp) && fProp.ValueKind == JsonValueKind.String && fProp.GetString() is { Length: > 0 } f)
-                            folders.Add(Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.IsPathRooted(f) ? f : Path.Combine(modsDir, f))));
-                    }
-                }
-            }
-        }
-        catch { }
-        return folders;
-    }
-
     static bool IsCompletedOrDeletingBackup(DirectoryInfo dir, HashSet<string> completedBackups, bool staleOnly = false, DateTime staleCutoffUtc = default)
     {
-        if (dir.Name.StartsWith("deleting-", StringComparison.OrdinalIgnoreCase)) return true;
         if (staleOnly && dir.Name.StartsWith("gameplay-", StringComparison.OrdinalIgnoreCase) && dir.LastWriteTimeUtc >= staleCutoffUtc)
             return false;
         var norm = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dir.FullName));
+        if (!HellForgePack.IsPackBackup(HellForgePack.StorageName(dir.Name)))
+            return completedBackups.Contains(norm) && Regex.IsMatch(dir.Name, "^gameplay-[0-9a-f]{32}$");
         if (completedBackups.Contains(norm)) return true;
         var outcomePath = Path.Combine(dir.FullName, "outcome.json");
         try
@@ -826,12 +564,6 @@ public static class ForgeDiskManager
         catch { return false; }
     }
 
-    // HellForge stores disabled IDs separately from discovered mod directories.
-    static bool IsPackFolder(DirectoryInfo dir) =>
-        File.Exists(Path.Combine(dir.FullName, "manifest.json")) ||
-        File.Exists(Path.Combine(dir.FullName, HellForgePack.ReceiptName)) ||
-        File.Exists(Path.Combine(dir.FullName, "hellforge-mod.json"));
-
     static bool IsBackupName(string name) =>
         name.Contains(".bak", StringComparison.OrdinalIgnoreCase) ||
         name.EndsWith("~", StringComparison.Ordinal);
@@ -842,6 +574,7 @@ public static class ForgeDiskManager
 
     static bool IsLockHeld(string lockFilePath)
     {
+        if (IsReparsePoint(lockFilePath)) return true;
         if (!File.Exists(lockFilePath)) return false;
         try
         {

@@ -64,6 +64,7 @@ internal static class ModeRollbackTests
         }
         await InstalledSwitchAsync(Path.Combine(area, "installed"), check);
         await InterruptedPackImportAsync(Path.Combine(area, "interrupted-import"), check);
+        await IndependentReplacementAsync(Path.Combine(area, "changed-target"), check);
         foreach (var scenario in new[] { "relay-only", "already-enabled", "legacy-status", "restore-not-applied" })
         {
             var root = Path.Combine(area, scenario, "Forge"); Directory.CreateDirectory(Path.Combine(root, "mods"));
@@ -164,6 +165,146 @@ internal static class ModeRollbackTests
         }
     }
 
+    static async Task IndependentReplacementAsync(string area, Action<bool, string> check)
+    {
+        foreach (var scenario in new[] { "first install", "replacement", "changed bytes", "changed manifest", "changed receipt", "extra file", "removed", "legacy", "immediate", "late edit" })
+        {
+            var dir = Path.Combine(area, scenario);
+            var root = Path.Combine(dir, "Forge");
+            bool hadPack = scenario is "replacement" or "removed" or "immediate" or "late edit";
+            var commands = new Commands(root, hadPack ? "empire" : "clonedivers");
+            HellForgeClient Client() => new(root, commands) { RequireCliQuiescent = () => { }, AvailablePackBytes = _ => long.MaxValue };
+            var client = Client();
+            var target = Path.Combine(root, "mods", HellForgePack.PackId("empire"));
+            const string name = "appearance.patch_0";
+            async Task<HellForgePack.Selection> Export(string folder, string version)
+            {
+                var source = Path.Combine(dir, "source");
+                await File.WriteAllTextAsync(source, version);
+                var hash = await HellForgePack.HashAsync(source);
+                var selection = new HellForgePack.Selection("empire", "full", version, HellForgePack.SupportedBuild, hash, new(),
+                    [new PackFile { Name = name, Size = new FileInfo(source).Length, Sha256 = hash }]);
+                await HellForgePack.ExportAsync(new(selection, folder, new() { [hash] = source }), false);
+                return selection;
+            }
+            if (hadPack)
+            {
+                File.Delete(Path.Combine(target, "sentinel"));
+                Directory.Delete(target);
+                await Export(target, "old");
+            }
+            var export = Path.Combine(dir, "incoming");
+            var incoming = await Export(export, "launcher");
+            commands.AfterImport = () =>
+            {
+                if (scenario == "immediate")
+                {
+                    File.WriteAllText(Path.Combine(target, name), "personal");
+                    throw new IOException("failed import with a concurrent target edit");
+                }
+                throw new HellForgeCommandOutcomeUnknownException("Lost mod-add reply");
+            };
+            try { await client.InstallPackAsync(export, incoming); }
+            catch (IOException) { }
+            if (scenario == "immediate")
+            {
+                check(commands.Writes == 1 && File.ReadAllText(Path.Combine(target, name)) == "personal" &&
+                    client.InterruptedPackProblem() != null, "immediate appearance rollback refuses independently changed bytes");
+                continue;
+            }
+            var intent = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(client.PackIntentPath))!;
+            var snapshot = Path.Combine(intent["Backup"]!.GetValue<string>(), "before.json");
+            switch (scenario)
+            {
+                case "first install":
+                case "replacement":
+                    Directory.Delete(target, true);
+                    await Export(target, "personal");
+                    break;
+                case "changed bytes": File.WriteAllText(Path.Combine(target, name), "personal"); break;
+                case "changed manifest": File.AppendAllText(Path.Combine(target, "manifest.json"), " "); break;
+                case "changed receipt": File.AppendAllText(Path.Combine(target, HellForgePack.ReceiptName), " "); break;
+                case "extra file": File.WriteAllText(Path.Combine(target, "keep"), "personal"); break;
+                case "removed": commands.Mods.RemoveAll(m => m.Id == HellForgePack.PackId("empire")); break;
+                case "legacy":
+                    var saved = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(snapshot))!.AsObject();
+                    foreach (var key in saved.Select(p => p.Key).Except(new[] { "mods", "status", "files" }).ToArray()) saved.Remove(key);
+                    File.WriteAllText(snapshot, saved.ToJsonString());
+                    intent["BeforeSha256"] = await HellForgePack.HashAsync(snapshot);
+                    File.WriteAllText(client.PackIntentPath, intent.ToJsonString());
+                    break;
+            }
+            var prior = commands.Mods.ToArray();
+            int writes = commands.Writes;
+            var files = Directory.GetFiles(target).ToDictionary(p => p, File.ReadAllBytes);
+            var pending = File.ReadAllBytes(client.PackIntentPath);
+            var recovery = Client();
+            if (scenario == "late edit")
+                recovery.AvailablePackBytes = _ =>
+                {
+                    var asset = Path.Combine(target, name);
+                    files[asset] = "personal"u8.ToArray();
+                    File.WriteAllBytes(asset, files[asset]);
+                    return long.MaxValue;
+                };
+            bool refused = false;
+            try { await recovery.RecoverInterruptedPackAsync(); } catch (InvalidDataException) { refused = true; }
+            check(refused && commands.Writes == writes && commands.Mods.SequenceEqual(prior) &&
+                files.All(f => File.Exists(f.Key) && File.ReadAllBytes(f.Key).SequenceEqual(f.Value)) &&
+                File.Exists(snapshot) && File.ReadAllBytes(client.PackIntentPath).SequenceEqual(pending),
+                scenario + " recovery refuses an unproven appearance target before any write and retains the pending backup");
+        }
+    }
+
+    static async Task BackupBeforeImportAsync(HellForgeClient client, Commands commands, string export,
+        HellForgePack.Selection selection, Action<bool, string> check)
+    {
+        var backups = Path.Combine(client.CacheRoot, "backups");
+        var unrelated = Directory.CreateDirectory(Path.Combine(backups, "20260101-000000-" + Guid.NewGuid().ToString("N"))).FullName;
+        File.WriteAllText(Path.Combine(unrelated, "sentinel"), "keep");
+        bool OnlyUnrelated() => Directory.GetDirectories(backups).SequenceEqual([unrelated]) &&
+            File.ReadAllText(Path.Combine(unrelated, "sentinel")) == "keep";
+        using var cancel = new CancellationTokenSource();
+        int filesCopied = 0;
+        var pause = new SyncProgress<OperationProgress>(p =>
+        {
+            if (p.Stage != "Backing up current appearance" || p.ItemIndex != 2) return;
+            filesCopied = Directory.GetFiles(backups, "*", SearchOption.AllDirectories).Length - 1;
+            cancel.Cancel();
+        });
+        bool cancelled = false;
+        try { await client.InstallPackAsync(export, selection, pause, cancel.Token); }
+        catch (OperationCanceledException) { cancelled = true; }
+        check(cancelled && filesCopied == 2 && commands.Writes == 0 && !File.Exists(client.PackIntentPath) && OnlyUnrelated(),
+            "cancellation after two backup files reclaims only this attempt before import");
+
+        var change = new SyncProgress<OperationProgress>(p =>
+        {
+            if (p.Stage == "Backing up current appearance" && p.BytesDone == p.BytesTotal) commands.SwapUnrelated();
+        });
+        bool rejected = false;
+        try { await client.InstallPackAsync(export, selection, change); }
+        catch (InvalidOperationException e) { rejected = e.Message.Contains("Nothing was imported"); }
+        check(rejected && commands.Writes == 0 && !File.Exists(client.PackIntentPath) && OnlyUnrelated(),
+            "a failed appearance checkpoint reclaims its unpublished backup and preserves unrelated incomplete backups");
+        commands.SwapUnrelated();
+
+        var stop = new SyncProgress<OperationProgress>(p =>
+        {
+            if (p.Stage == "Importing pack into HellForge") throw new HellForgeCommandOutcomeUnknownException("interrupted after intent");
+        });
+        try { await client.InstallPackAsync(export, selection, stop); } catch (HellForgeCommandOutcomeUnknownException) { }
+        using var intent = JsonDocument.Parse(File.ReadAllText(client.PackIntentPath));
+        var retained = intent.RootElement.GetProperty("Backup").GetString()!;
+        await ForgeDiskManager.CleanSafeFilesAsync(client.Root);
+        check(commands.Writes == 0 && client.InterruptedPackProblem() != null &&
+            File.Exists(Path.Combine(retained, "before.json")) && File.Exists(Path.Combine(retained, "previous-pack", "appearance.patch_0")),
+            "interruption after publication retains the original appearance and pending recovery evidence");
+        await client.RecoverInterruptedPackAsync();
+        check(commands.Writes == 0 && client.InterruptedPackProblem() == null,
+            "recovery recognizes the untouched original without issuing a replacement");
+    }
+
     static async Task InterruptedPackImportAsync(string area, Action<bool, string> check)
     {
         var root = Path.Combine(area, "Forge");
@@ -187,6 +328,7 @@ internal static class ModeRollbackTests
         var export = Path.Combine(area, "export");
         var replacement = await Export("replacement", export);
         var before = commands.Mods.ToArray();
+        await BackupBeforeImportAsync(client, commands, export, replacement, check);
         commands.AfterImport = () => throw new HellForgeCommandOutcomeUnknownException("Lost mod-add reply");
         try { await client.InstallPackAsync(export, replacement); }
         catch (HellForgeCommandOutcomeUnknownException) { }
