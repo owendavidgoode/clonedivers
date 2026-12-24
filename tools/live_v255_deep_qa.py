@@ -5460,7 +5460,7 @@ class Game:
             lmb_sent = True
             last_fire_sample_t = time.monotonic()
             tick = 0
-            while time.monotonic() - t_start < (11.6 if using_rifle else 7.8):
+            while time.monotonic() - t_start < (11.6 if using_rifle else 5.3):
                 self.check()
                 if self.input.user.GetForegroundWindow() != self.input.window:
                     raise Blocked("game lost focus during shuttle beam")
@@ -5489,7 +5489,7 @@ class Game:
                     self.input._send(make_lmb_down())
                     lmb_sent = True
                     last_fire_sample_t = time.monotonic()
-                cur_craft = next((r for r in self.nearby_shuttles(195.0) if r["entity"] == eid and r["resource"] in SHUTTLES), None)
+                cur_craft = next((r for r in self.nearby_shuttles(245.0) if r["entity"] == eid and r["resource"] in SHUTTLES), None)
                 if cur_craft is not None:
                     lost_since = None
                     last_vel, cur_spd = update_vel(cur_craft)
@@ -5516,6 +5516,9 @@ class Game:
                 lead = [p + v * 0.16 for p, v in zip(cur_pos, last_vel)]
                 vec = [a - b for a, b in zip(lead, cur_view["camera"]["position"])]
                 yaw, pitch = self._bearing_vec(vec)
+                if tick >= 4 and isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict) and pitch < 3.0:
+                    # Stop burning heatsink/ammo into terrain once a shuttle drops below the horizon ridge.
+                    break
                 cy, cp = self._bearing_vec(cur_view["camera"]["forward"])
                 horiz, vert = self._wrap_deg(yaw - cy), pitch - cp
                 dx = round(max(-1250, min(1250, horiz / .042)))
@@ -5548,12 +5551,15 @@ class Game:
                     except OSError:
                         pass
             self.event("shuttle_beam", entity=eid, seconds=round(time.monotonic() - t_start, 2))
-        if fired_full or (using_rifle and time.monotonic() - t_start >= 1.8):
+        if using_rifle and (fired_full or time.monotonic() - t_start >= 1.8):
             self.key("R", .2)
             time.sleep(3.1)
             self._rifle_needs_reload = False
         elif using_rifle and rifle_fired_s > 0.35:
             self._rifle_needs_reload = True
+        elif not using_rifle and (fired_full or time.monotonic() - t_start >= 4.2):
+            # Cool LAS-98 heatsink passively; NEVER press R on LAS-98 (pressing R discards one of 2 spare heatsinks).
+            time.sleep(1.35)
         return False
 
     def shuttle(self):
@@ -5591,27 +5597,20 @@ class Game:
                 time.sleep(.14)
             raise Blocked("no matching airborne CAS / shootdown receipt")
 
-        st_seaf0 = self.wait_alive()
+        self.wait_alive()
         previous = self.log(SEAF)
         cam_before = self.log(CAMERA) if self.mode == "empire" else ""
         has_real_cfg = isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
         if has_real_cfg:
-            self.act(dy=-160, seconds=.12)
+            self.act(dy=-180, seconds=.12)
         self.throw("seaf")
         if self.mode == "empire":
             if has_real_cfg:
                 time.sleep(.68)
-                self.act(dy=160, seconds=.12)
-                # Step ~18m back from the SEAF landing pad so friendly AI Squad Leaders do not drop TIE Airstrike on us
-                # and the descending Lambda shuttle stays in open sky rather than behind a cliff overhang.
-                st_s = self.view() or st_seaf0
-                if st_s and world_position(st_s.get("position")):
-                    fwd = ((st_s.get("camera") or {}).get("forward") or [0.0, 1.0, 0.0])
-                    fh = math.hypot(fwd[0], fwd[1]) or 1.0
-                    tx_s = st_s["position"][0] + (fwd[0] / fh) * 26.0
-                    ty_s = st_s["position"][1] + (fwd[1] / fh) * 26.0
-                    self._retreat_from_strike(tx_s, ty_s, distance=20.0, bursts=2)
-                time.sleep(.35)
+                self.act(dy=180, seconds=.12)
+                # Back up ~8m while keeping the camera facing the ~28m forward beacon (~36m friendly-airstrike standoff
+                # with 0-degree turn delay so Shuttle #1 is tracked from initial high-altitude arrival).
+                self.act(keys=("S", "SHIFT"), seconds=1.45)
             else:
                 # Throwing a stratagem ball switches Helldivers 2 back to Slot 1; re-select Slot 3 (LAS-98) AFTER the throw.
                 time.sleep(.45)
@@ -5642,22 +5641,12 @@ class Game:
                     retried_seaf = True
                     try:
                         if has_real_cfg:
-                            self.act(dy=-160, seconds=.12)
+                            self.act(dy=-180, seconds=.12)
                         self.throw("seaf")
                         if has_real_cfg:
                             time.sleep(.68)
-                            self.act(dy=160, seconds=.12)
-                            st_s2 = self.view()
-                            if st_s2 and world_position(st_s2.get("position")):
-                                fwd2 = ((st_s2.get("camera") or {}).get("forward") or [0.0, 1.0, 0.0])
-                                fh2 = math.hypot(fwd2[0], fwd2[1]) or 1.0
-                                self._retreat_from_strike(
-                                    st_s2["position"][0] + (fwd2[0] / fh2) * 26.0,
-                                    st_s2["position"][1] + (fwd2[1] / fh2) * 26.0,
-                                    distance=20.0,
-                                    bursts=2,
-                                )
-                            time.sleep(.35)
+                            self.act(dy=180, seconds=.12)
+                            self.act(keys=("S", "SHIFT"), seconds=1.45)
                         else:
                             time.sleep(.45)
                         self.recover_dropped_beam()
@@ -5678,8 +5667,9 @@ class Game:
                     if not view:
                         continue
             now_t = time.monotonic()
-            nb_sh = self.nearby_shuttles(195.0)
+            nb_sh = self.nearby_shuttles(245.0 if self.mode == "empire" else 195.0)
             airborne_sh = []
+            cam_pos = ((view.get("camera") or {}).get("position") or view["position"])
             for r in nb_sh:
                 eid = r["entity"]
                 pos = list(r["position"])
@@ -5697,12 +5687,21 @@ class Game:
                     if pos[2] > view["position"][2] + 10.0 or (spd is not None and spd >= 4.0):
                         airborne_sh.append(r)
                 else:
+                    is_wounded = beamed_sec[eid] >= 0.8
+                    if not is_wounded and r.get("distance", 0.0) > 190.0:
+                        continue
                     # Do not reject valley approaches when the player stands on a high plateau;
-                    # exclude only landed / <14m ramp-protected pads tracked via landed_z and speed.
+                    # exclude only landed / <14m ramp-protected pads and below-horizon targets behind hills.
                     if eid in landed_z and pos[2] <= landed_z[eid] + 14.2:
                         continue
                     if spd is not None and spd < 2.4 and pos[2] <= view["position"][2] + 14.0:
                         continue
+                    if has_real_cfg:
+                        el_deg = math.degrees(
+                            math.atan2(pos[2] - cam_pos[2], max(0.5, math.hypot(pos[0] - cam_pos[0], pos[1] - cam_pos[1])))
+                        )
+                        if el_deg < (2.5 if is_wounded else 5.0):
+                            continue
                     airborne_sh.append(r)
             shuttles = sorted(
                 airborne_sh,

@@ -2610,6 +2610,37 @@ class SessionSafety(unittest.TestCase):
                 ignited_beam.putpixel((xx, yy), (95, 248, 150))
         self.assertGreaterEqual(qa.beam_core_pixels(ignited_beam), 100)
 
+        # beam_shuttle with LAS-98 (not using_rifle) caps bursts below overheat (~5.3s) and NEVER presses R (which ejects spare heatsinks).
+        game14 = CombatTests.game()
+        game14.ui = Mock()
+        game14.mode = "empire"
+        game14._las98_avatar = 1
+        las_keys14 = []
+        game14.key = lambda k, *a: las_keys14.append(k)
+        game14.input = SimpleNamespace(
+            manifest={},
+            window=101,
+            user=SimpleNamespace(GetForegroundWindow=lambda: 101),
+            _focus=Mock(),
+            _key=Mock(),
+            _send=lambda _inp: None,
+        )
+        game14.view = Mock(return_value={
+            "avatar": 1, "position": [0.0, 0.0, 0.0],
+            "camera": {"position": [0.0, 0.0, 1.5], "forward": [0.0, 1.0, 0.5]},
+        })
+        clock14 = [300.0]
+        game14.nearby_shuttles = Mock(side_effect=lambda *_: [
+            {"entity": 799, "resource": shuttle_res, "position": [2.0, 45.0 + (clock14[0] - 300.0) * 8.0, 32.0], "distance": 60.0}
+        ])
+        game14.capture = Mock()
+        game14.log = Mock(return_value="")
+        with patch.dict(qa.sys.modules, {"hd2h": SimpleNamespace(player_input=fake_pi), "hd2h.player_input": fake_pi}), \
+                patch.object(qa.time, "monotonic", side_effect=lambda: (clock14.__setitem__(0, clock14[0] + 0.45), clock14[0])[1]), \
+                patch.object(qa.time, "sleep"):
+            self.assertFalse(game14.beam_shuttle(799, "", "", {}))
+        self.assertEqual(las_keys14, [])
+
 
 if __name__ == "__main__":
     unittest.main()
