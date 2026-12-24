@@ -2860,6 +2860,72 @@ class SessionSafety(unittest.TestCase):
             delivered22 = game22.deliver("scout", capture_lambda=True)
         self.assertEqual(delivered22["entity"], 500)
 
+        # shuttle() in empire mode never overwrites landed_z with a mid-climb-out altitude or abandons a 420-HP
+        # wounded Lambda for recover_dropped_beam() before finishing the takeoff shootdown.
+        game23 = CombatTests.game()
+        game23.ui = Mock()
+        game23.mode = "empire"
+        game23.ctrl = SimpleNamespace(call=Mock(), config={"game": 1})
+        game23.input = Mock()
+        game23._las98_avatar = 1
+        game23._las98_pos = [90.0, 90.0, 0.0]
+        game23._las98_resource = "hellpod_rack_res"
+        game23.auto_stim = Mock()
+        game23.throw = Mock(return_value={1})
+        game23._retreat_from_strike = Mock()
+        game23.recover_dropped_beam = Mock()
+        game23.aim_aerial = Mock(return_value=True)
+        game23.act = Mock(return_value=(1, 2))
+        game23.key = Mock()
+        game23.burst = Mock()
+        game23.capture = Mock(side_effect=lambda *lbls: game23.report["frames"].setdefault(lbls[0], []).append({"png": "001-dive.png"}))
+        seaf_lines23 = []
+        game23.log = Mock(side_effect=lambda mid: "".join(seaf_lines23) if mid == qa.SEAF else "")
+        sh_alts23 = [36.0, 4.0, 22.0]
+        sh_idx23 = [0]
+
+        def fake_shuttles23(_max_d=245.0):
+            z = sh_alts23[min(sh_idx23[0], len(sh_alts23) - 1)]
+            return [{"entity": 4194602, "resource": shuttle_res, "position": [0.0, 35.0, z], "distance": 38.0}]
+
+        game23.nearby_shuttles = Mock(side_effect=fake_shuttles23)
+        av23 = [1]
+        game23.view = Mock(side_effect=lambda: {
+            "avatar": av23[0], "position": [0.0, 0.0, 0.0],
+            "camera": {"position": [0.0, 0.0, 1.5], "forward": [0.0, 1.0, 0.3]},
+            "targets": [],
+        })
+        game23.wait_alive = game23.view
+        beam_calls23 = []
+
+        def fake_beam23(eid, _prev, _cam, _mot, _lz, mz=None):
+            beam_calls23.append(eid)
+            if len(beam_calls23) == 1:
+                if mz is not None:
+                    mz[eid] = 4.0
+                # Simulate arrival firing right after Pass 1 + player respawning as avatar 2 before takeoff pass.
+                seaf_lines23.append("12:54:46.432 SEAF_LAAT_ARRIVAL: shuttle=4194602 outcome=cargo_released age=11.7s hp=420 bolts=21\n")
+                av23[0] = 2
+                sh_idx23[0] = 2
+                return False
+            seaf_lines23.append("12:54:51.100 SEAF_LAAT_SHOTDOWN: shuttle=4194602 res=0x3ec790806d0b0540 phase=takeoff descent=2.4s\n")
+            return True
+
+        game23.beam_shuttle = Mock(side_effect=fake_beam23)
+        t23 = [100.0]
+
+        def mono23():
+            t23[0] += 2.2
+            return t23[0]
+
+        with patch.dict(qa.sys.modules, {"mission_driver": SimpleNamespace(face_waypoint=lambda *_a: True)}), \
+                patch.object(qa.time, "monotonic", side_effect=mono23), \
+                patch.object(qa.time, "sleep"):
+            game23.shuttle()
+        self.assertEqual(beam_calls23, [4194602, 4194602])
+        # Initial pre-loop recover_dropped_beam() ran once (while avatar==1), and NEVER ran after avatar=2 respawn while 4194602 was wounded!
+        self.assertEqual(game23.recover_dropped_beam.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

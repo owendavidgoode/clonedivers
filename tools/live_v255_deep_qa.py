@@ -4433,18 +4433,9 @@ class Game:
             self.select_support_weapon()
             return
         tries[st["avatar"]] += 1
-        drop_pos = getattr(self, "_las98_pos", None)
-        las_res = getattr(self, "_las98_resource", None)
-        if las_res and isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict):
-            found_drop = next((r for r in self.nearby() if r.get("resource") == las_res), None)
-            if not found_drop:
-                far_drops = self._locate_entity_resources({las_res}, max_distance=150.0, require_living_health=False)
-                if far_drops:
-                    found_drop = far_drops[0]
-            if found_drop and world_position(found_drop.get("position")):
-                drop_pos = list(found_drop["position"])
+        drop_pos = list(self._las98_pos) if world_position(getattr(self, "_las98_pos", None)) else None
         if drop_pos:
-            self.approach({"position": drop_pos}, 1.8, steps=32)
+            self.approach({"position": drop_pos}, 1.5, steps=24)
             st_g = self.view()
             if st_g and st_g.get("targets"):
                 close_g = [t for t in live_targets(st_g) if t["distance"] < 8.5]
@@ -4453,44 +4444,52 @@ class Game:
                     for foe in close_g[:2]:
                         if self.aim([foe["position"][0], foe["position"][1], foe["position"][2] + .85]):
                             self.act(mouse="left", seconds=.9, keys=("S",))
-                    self.approach({"position": drop_pos}, 1.7, steps=10)
-            has_real_cfg = isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
+                    self._rifle_needs_reload = True
+                    self.approach({"position": drop_pos}, 1.4, steps=10)
             if has_real_cfg:
                 from mission_driver import face_waypoint
-                for step_i in range(6):
-                    if las_res:
-                        ref_d = next((r for r in self.nearby() if r.get("resource") == las_res), None)
-                        if ref_d and world_position(ref_d.get("position")):
-                            drop_pos = list(ref_d["position"])
+                for step_i in range(4):
                     if step_i > 0:
-                        ang_s = (step_i - 1) * (2.0 * math.pi / 5.0)
-                        rad_s = 0.90
+                        ang_s = (step_i - 1) * (2.0 * math.pi / 3.0)
+                        rad_s = 0.85
                         face_waypoint(
                             self.ctrl,
                             self.input,
                             drop_pos[0] + rad_s * math.cos(ang_s),
                             drop_pos[1] + rad_s * math.sin(ang_s),
                         )
-                        self.act(keys=("W",), seconds=.28)
+                        self.act(keys=("W",), seconds=.24)
                     face_waypoint(self.ctrl, self.input, drop_pos[0], drop_pos[1]) or face_waypoint(
                         self.ctrl, self.input, drop_pos[0], drop_pos[1]
                     )
-                    before_las = bool(las_res and any(r.get("resource") == las_res for r in self.nearby()))
-                    self.act(dy=360, seconds=.14)
+                    st_p = self.view()
+                    cam_f = ((st_p or {}).get("camera") or {}).get("forward")
+                    if cam_f and len(cam_f) == 3:
+                        _, cp = self._bearing_vec(cam_f)
+                        down_dy = max(-1800, min(1800, round((-52.0 - cp) / -0.042)))
+                    else:
+                        down_dy = 950
+                    if down_dy != 0:
+                        self.act(dy=down_dy, seconds=.14)
+                    mid_dy = -420
+                    restored_mid = False
                     try:
-                        self.key("E", .55)
+                        self.key("E", .50)
+                        self.act(dy=mid_dy, seconds=.12)
+                        restored_mid = True
+                        self.key("E", .45)
                     finally:
-                        self.act(dy=-360, seconds=.14)
-                    picked_ground = bool(before_las and not any(r.get("resource") == las_res for r in self.nearby()))
-                    if picked_ground or step_i in (0, 5):
-                        if self.verify_beam_equipped():
-                            self._rifle_needs_reload = False
-                            st_now = self.view()
-                            if st_now:
-                                self._las98_avatar = st_now["avatar"]
-                                if world_position(st_now.get("position")):
-                                    self._las98_pos = list(st_now["position"])
-                            return
+                        undo_dy = max(-1800, min(1800, -(down_dy + (mid_dy if restored_mid else 0))))
+                        if undo_dy != 0:
+                            self.act(dy=undo_dy, seconds=.14)
+                    if step_i in (0, 1, 3) and self.verify_beam_equipped():
+                        self._rifle_needs_reload = False
+                        st_now = self.view()
+                        if st_now:
+                            self._las98_avatar = st_now["avatar"]
+                            if world_position(st_now.get("position")):
+                                self._las98_pos = list(st_now["position"])
+                        return
             else:
                 self.act(dy=360, seconds=.14)
                 try:
@@ -5635,7 +5634,7 @@ class Game:
             rows_sh.sort(key=lambda r: r.get("distance", 0.0))
         return rows_sh
 
-    def beam_shuttle(self, eid, seaf_before, cam_before, motion, landed_z=None):
+    def beam_shuttle(self, eid, seaf_before, cam_before, motion, landed_z=None, min_z=None):
         """Hold shoulder-aim (RMB) + continuous LAS-98 beam (LMB) while smoothly tracking an airborne shuttle."""
         from hd2h.player_input import Input, Mouse, Payload
         kb_mouse = bool((getattr(self.input, "manifest", None) or {}).get("lab_keyboard_mouse"))
@@ -5645,6 +5644,8 @@ class Game:
         make_lmb_up = (lambda: self.input._key("J", True)) if kb_mouse else (lambda: Input(0, Payload(mouse=Mouse(0, 0, 0, 4, 0, 0))))
         if landed_z is None:
             landed_z = {}
+        if min_z is None:
+            min_z = {}
 
         def update_vel(craft):
             now_t = time.monotonic()
@@ -5732,17 +5733,18 @@ class Game:
                     lost_since = None
                     last_vel, cur_spd = update_vel(cur_craft)
                     cur_pos = cur_craft["position"]
+                    min_z[eid] = min(min_z.get(eid, cur_pos[2]), cur_pos[2])
                     if arrived_now:
-                        landed_z[eid] = cur_pos[2]
+                        landed_z[eid] = min_z.get(eid, cur_pos[2])
                         broke_on_arrival = True
                         break
-                    if eid in landed_z and cur_pos[2] <= landed_z[eid] + 15.0:
+                    if eid in landed_z and cur_pos[2] <= landed_z[eid] + 14.3:
                         broke_on_arrival = True
                         break
-                    if cur_spd is not None and cur_spd < 2.4:
+                    if cur_spd is not None and cur_spd < 2.4 and cur_pos[2] <= cur_view["position"][2] + 8.5:
                         slow_ticks += 1
                         if slow_ticks >= 3:
-                            landed_z[eid] = min(landed_z.get(eid, cur_pos[2]), cur_pos[2])
+                            landed_z[eid] = min(landed_z.get(eid, min_z[eid]), min_z[eid], cur_pos[2])
                             broke_on_arrival = True
                             break
                     else:
@@ -5771,9 +5773,9 @@ class Game:
                 if dx or dy:
                     self.input._send(Input(0, Payload(mouse=Mouse(dx, dy, 0, 1, 0, 0))))
                 tick += 1
-                if using_rifle and not reloaded_mid_pass and lmb_sent and rifle_fired_s >= 4.05:
-                    # 45-round AP2 Service Rifle magazine empties in ~4.05s; release LMB+RMB and reload mid-track
-                    # so magazine #2 continues damaging the 1800-HP Armor-2 Lambda shuttle on the same pass.
+                if using_rifle and not reloaded_mid_pass and lmb_sent and rifle_fired_s >= 3.55:
+                    # Tactical-reload the 45-round AP2 Service Rifle at ~3.55s (~38 rounds) BEFORE emptying the chamber
+                    # so reload finishes in ~2.05s instead of 3.1s and Magazine #2 kills the 1800-HP (360-HP crash gate) Lambda.
                     reloaded_mid_pass = True
                     self.input._send(make_lmb_up())
                     lmb_sent = False
@@ -5781,7 +5783,7 @@ class Game:
                         self.input._send(make_rmb_up())
                         rmb_sent = False
                     self.key("R", .18)
-                    reloading_until = time.monotonic() + 3.1
+                    reloading_until = time.monotonic() + 2.05
                     last_fire_sample_t = time.monotonic()
                 if tick % 3 == 0:
                     self.capture("dive", "impact")
@@ -5862,7 +5864,7 @@ class Game:
                     fh = math.hypot(fwd[0], fwd[1]) or 1.0
                     tx_s = st_s["position"][0] + (fwd[0] / fh) * 28.0
                     ty_s = st_s["position"][1] + (fwd[1] / fh) * 28.0
-                    self._retreat_from_strike(tx_s, ty_s, distance=22.0, bursts=2)
+                    self._retreat_from_strike(tx_s, ty_s, distance=32.0, bursts=3)
                     face_waypoint(self.ctrl, self.input, tx_s, ty_s) or face_waypoint(self.ctrl, self.input, tx_s, ty_s)
             else:
                 # Throwing a stratagem ball switches Helldivers 2 back to Slot 1; re-select Slot 3 (LAS-98) AFTER the throw.
@@ -5870,12 +5872,15 @@ class Game:
             self.recover_dropped_beam()
         seaf_thrown_at = time.monotonic()
         retried_seaf = False
+        shuttle_recover_attempts = 0
         deadline = time.monotonic() + 135
         labels = ("laat",) if self.mode == "clones" else ("dive", "impact")
         seen = set()
         motion = {}
         landed_z = {}
+        min_z = {}
         arrived_hp = {}
+        arrived_seen_t = {}
         arrival_sidestepped = set()
         beamed_sec = Counter()
         pass_n = 0
@@ -5885,16 +5890,51 @@ class Game:
                 self.wait_alive()
                 continue
             self.auto_stim(view)
+            now_t = time.monotonic()
+            if self.mode == "empire":
+                for ar in rows(fresh_text(previous, self.log(SEAF)), "SEAF_LAAT_ARRIVAL:"):
+                    sh_id = int(ar.get("shuttle", 0))
+                    if sh_id > 0:
+                        arrived_seen_t.setdefault(sh_id, now_t)
+                        try:
+                            arrived_hp[sh_id] = int(ar.get("hp", 1800))
+                        except ValueError:
+                            arrived_hp[sh_id] = 1800
+                if any(hp <= 750 for hp in arrived_hp.values()) or any(v >= 2.5 for v in beamed_sec.values()):
+                    # Never expire 2s before a heavily beamed or 420-HP shuttle finishes its climb-out / second pass.
+                    deadline = max(deadline, min(seaf_thrown_at + 235.0, now_t + 26.0))
+            nb_sh = self.nearby_shuttles(245.0 if self.mode == "empire" else 195.0)
+            has_wounded_shuttle = (
+                self.mode == "empire"
+                and any(beamed_sec[r["entity"]] >= 0.8 or arrived_hp.get(r["entity"], 1800) <= 1450 for r in nb_sh)
+            )
             if self.mode == "empire":
                 if view["avatar"] == getattr(self, "_las98_avatar", None) and world_position(view.get("position")):
                     self._las98_pos = list(view["position"])
-                elif view["avatar"] != getattr(self, "_las98_avatar", view["avatar"]):
-                    self.recover_dropped_beam()
-                    view = self.wait_alive()
-                    if view and view["avatar"] == getattr(self, "_las98_avatar", None) and world_position(view.get("position")):
-                        self._las98_pos = list(view["position"])
+                elif (view["avatar"] != getattr(self, "_las98_avatar", view["avatar"])
+                        and not has_wounded_shuttle
+                        and shuttle_recover_attempts < 1):
+                    d_pos = getattr(self, "_las98_pos", None)
+                    can_recover = bool(
+                        not has_real_cfg
+                        or (
+                            world_position(d_pos)
+                            and world_position(view.get("position"))
+                            and math.dist(view["position"][:2], d_pos[:2]) <= 22.0
+                            and sum(1 for t in live_targets(view)
+                                    if math.dist(t["position"][:2], d_pos[:2]) < 13.0) < 2
+                        )
+                    )
+                    shuttle_recover_attempts += 1
+                    if can_recover:
+                        self.recover_dropped_beam()
+                        view = self.wait_alive()
+                        if not view:
+                            continue
+                        if view["avatar"] == getattr(self, "_las98_avatar", None) and world_position(view.get("position")):
+                            self._las98_pos = list(view["position"])
                 if (not retried_seaf and time.monotonic() - seaf_thrown_at > 78.0
-                        and not self.nearby_shuttles(245.0)):
+                        and not nb_sh):
                     retried_seaf = True
                     try:
                         if has_real_cfg:
@@ -5911,48 +5951,41 @@ class Game:
                                 fh2 = math.hypot(fwd2[0], fwd2[1]) or 1.0
                                 tx2 = st_s2["position"][0] + (fwd2[0] / fh2) * 28.0
                                 ty2 = st_s2["position"][1] + (fwd2[1] / fh2) * 28.0
-                                self._retreat_from_strike(tx2, ty2, distance=22.0, bursts=2)
+                                self._retreat_from_strike(tx2, ty2, distance=30.0, bursts=3)
                                 face_waypoint(self.ctrl, self.input, tx2, ty2) or face_waypoint(self.ctrl, self.input, tx2, ty2)
                         else:
                             time.sleep(.45)
-                        self.recover_dropped_beam()
+                        if view["avatar"] == getattr(self, "_las98_avatar", None):
+                            self.select_support_weapon()
                     except Exception:
                         pass
-                # Defend against close melee/spewer attackers (<14.5m) with Slot-1 Rifle, then re-shoulder Slot-3 LAS-98.
-                close_sh = [t for t in live_targets(view) if t["distance"] < 14.5] if view else []
+                # Defend against close melee/spewer attackers (<14.5m, or <8.5m when a wounded shuttle is lifting off)
+                defend_sh_r = 8.5 if has_wounded_shuttle else 14.5
+                close_sh = [t for t in live_targets(view) if t["distance"] < defend_sh_r] if view else []
                 if close_sh:
                     self.key("1", .16)
                     for foe in close_sh[:2]:
                         if self.aim([foe["position"][0], foe["position"][1], foe["position"][2] + .85]):
                             self.act(mouse="left", seconds=.95, keys=("S",))
+                    self._rifle_needs_reload = True
                     if view["avatar"] != getattr(self, "_las98_avatar", None):
                         self.key("R", .18)
-                        time.sleep(3.1)
-                    self.select_support_weapon()
+                        time.sleep(2.15)
+                        self._rifle_needs_reload = False
+                    else:
+                        self.select_support_weapon()
                     view = self.wait_alive()
                     if not view:
                         continue
+                nb_sh = self.nearby_shuttles(245.0)
             now_t = time.monotonic()
-            if self.mode == "empire":
-                for ar in rows(fresh_text(previous, self.log(SEAF)), "SEAF_LAAT_ARRIVAL:"):
-                    sh_id = int(ar.get("shuttle", 0))
-                    if sh_id > 0:
-                        try:
-                            arrived_hp[sh_id] = int(ar.get("hp", 1800))
-                        except ValueError:
-                            arrived_hp[sh_id] = 1800
-                if any(hp <= 650 for hp in arrived_hp.values()) or any(v >= 3.0 for v in beamed_sec.values()):
-                    # Never expire 2s before a heavily beamed or 420-HP shuttle finishes its climb-out / second pass.
-                    deadline = max(deadline, min(seaf_thrown_at + 235.0, now_t + 24.0))
-            nb_sh = self.nearby_shuttles(245.0 if self.mode == "empire" else 195.0)
             airborne_sh = []
             el_by_id = {}
             cam_pos = ((view.get("camera") or {}).get("position") or view["position"])
             for r in nb_sh:
                 eid = r["entity"]
                 pos = list(r["position"])
-                if eid in arrived_hp and eid not in landed_z:
-                    landed_z[eid] = pos[2]
+                min_z[eid] = min(min_z.get(eid, pos[2]), pos[2])
                 prev = motion.get(eid)
                 spd = None
                 vel = [0.0, 0.0, 0.0]
@@ -5960,8 +5993,11 @@ class Game:
                     dt = now_t - prev[1]
                     vel = [(a - b) / dt for a, b in zip(pos, prev[0])]
                     spd = math.sqrt(sum(v * v for v in vel))
-                    if spd < 2.2:
-                        landed_z[eid] = min(landed_z.get(eid, pos[2]), pos[2])
+                    if spd < 2.2 and pos[2] <= view["position"][2] + 6.5:
+                        landed_z[eid] = min(landed_z.get(eid, min_z[eid]), min_z[eid], pos[2])
+                if eid in arrived_hp and min_z[eid] <= view["position"][2] + 12.0:
+                    # Always anchor landed_z to the true lowest ground pad z, never a mid-air SEAF_LAAT_HOLD hover or climb-out.
+                    landed_z[eid] = min(landed_z.get(eid, min_z[eid]), min_z[eid])
                 motion[eid] = (pos, now_t, spd, vel)
                 if self.mode == "clones":
                     if pos[2] > view["position"][2] + 10.0 or (spd is not None and spd >= 4.0):
@@ -5970,10 +6006,14 @@ class Game:
                     is_wounded = beamed_sec[eid] >= 0.8 or arrived_hp.get(eid, 1800) <= 1450
                     if not is_wounded and r.get("distance", 0.0) > 190.0:
                         continue
-                    # Do not reject valley approaches when the player stands on a high plateau;
-                    # exclude only landed / <15.2m ramp-protected pads (seaf_laat_combat.h alt_above_ground < 14.0f)
-                    # and below-horizon targets behind hills.
-                    if eid in landed_z and pos[2] <= landed_z[eid] + 15.2:
+                    # Exclude landed / <14.3m ramp-protected pads (seaf_laat_combat.h alt_above_ground < 14.0f),
+                    # unless >=5.0s have elapsed since SEAF_LAAT_ARRIVAL and the shuttle is actively climbing out.
+                    depart_climbing = (
+                        eid in arrived_seen_t
+                        and (now_t - arrived_seen_t[eid]) >= 5.0
+                        and vel[2] >= 1.8
+                    )
+                    if eid in landed_z and pos[2] <= landed_z[eid] + 14.3 and not depart_climbing:
                         continue
                     if spd is not None and spd < 2.4 and pos[2] <= view["position"][2] + 14.0:
                         continue
@@ -6026,8 +6066,16 @@ class Game:
                     continue
                 if self.mode == "empire":
                     b0 = time.monotonic()
-                    diving_started = self.beam_shuttle(eid, previous, cam_before, motion, landed_z)
+                    diving_started = self.beam_shuttle(eid, previous, cam_before, motion, landed_z, min_z)
                     beamed_sec[eid] += max(0.0, time.monotonic() - b0 - 0.18)
+                    for ar_post in rows(fresh_text(previous, self.log(SEAF)), "SEAF_LAAT_ARRIVAL:"):
+                        sh_post = int(ar_post.get("shuttle", 0))
+                        if sh_post > 0:
+                            arrived_seen_t.setdefault(sh_post, time.monotonic())
+                            try:
+                                arrived_hp[sh_post] = int(ar_post.get("hp", 1800))
+                            except ValueError:
+                                arrived_hp[sh_post] = 1800
                     if diving_started:
                         # Follow the nose-diving Lambda smoothly all the way to ground impact fireball.
                         dive_end = time.monotonic() + 6.5
@@ -6047,8 +6095,9 @@ class Game:
                                 self.burst(1.1, *labels, period=.14)
                                 break
                             time.sleep(.11)
-                    elif isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict) and eid not in landed_z:
-                        # Traverse out of narrow rock pockets across passes instead of oscillating D/A in place.
+                    elif (isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
+                            and eid not in landed_z and eid not in arrived_hp and beamed_sec[eid] < 1.8):
+                        # Traverse out of narrow rock pockets only when an unwounded shuttle could not be tracked.
                         pass_n += 1
                         lat_k = ("D", "D", "S", "A", "A", "W")[pass_n % 6]
                         self.act(keys=(lat_k, "SHIFT"), seconds=1.55)
