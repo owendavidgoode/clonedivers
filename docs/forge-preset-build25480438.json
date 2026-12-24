@@ -112,10 +112,10 @@
       "Id": "clonedivers.clean-exit",
       "Name": "Clonedivers Clean Exit",
       "Version": "0.3.8",
-      "ArchiveSha256": "0455ff4bd31bd09936c4e27d1b5fb247f9615f13b56bf835bb954fd3724874ca",
+      "ArchiveSha256": "d5be5fde23bbe0c56890c04515ae800f606da0234b75d3569b50903ea1c8c20e",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/clean-exit-0.3.8.zip",
       "License": "MIT. Client-only task pool exhaustion handling, cloth pool expansion, invalid task rejection and stall diagnostics (0.3.8, gameplay false)",
-      "NativeContentHash": "bd6d30023d50e2621fe6d479d62fa83323756df416ba1415be47f3107a8e4d5a",
+      "NativeContentHash": "c0a16a660c5eb28ecc30a40cd7d5a7e4977b8e32c7977e29fad3d233d1c0b973",
       "Optional": true,
       "Options": [],
       "ChangeSummary": "Expand Stingray cloth pools, guard SceneGraph/PoseOutput/cloth handles with cached VirtualQuery spans, and wake renderer teardown waits (0.3.8, gameplay false, per-player)"
@@ -442,7 +442,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 8,966,958 B, r30-8cd3). Every archive has independent SHA-256 and official HellForge content-hash pins.",
+  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 8,970,239 B, r30-8cd3). Every archive has independent SHA-256 and official HellForge content-hash pins.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",

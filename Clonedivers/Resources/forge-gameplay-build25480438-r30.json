@@ -8,9 +8,9 @@
       "Name": "Clonedivers Clean Exit",
       "Version": "0.3.8",
       "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/clean-exit-0.3.8.zip",
-      "Bytes": 45990,
-      "Sha256": "0455ff4bd31bd09936c4e27d1b5fb247f9615f13b56bf835bb954fd3724874ca",
-      "ContentHash": "bd6d30023d50e2621fe6d479d62fa83323756df416ba1415be47f3107a8e4d5a",
+      "Bytes": 49271,
+      "Sha256": "d5be5fde23bbe0c56890c04515ae800f606da0234b75d3569b50903ea1c8c20e",
+      "ContentHash": "c0a16a660c5eb28ecc30a40cd7d5a7e4977b8e32c7977e29fad3d233d1c0b973",
       "Source": "Expand Stingray cloth pools, guard SceneGraph/PoseOutput/cloth handles with cached VirtualQuery spans, and wake renderer teardown waits (0.3.8, gameplay false, per-player)",
       "Optional": true
     },

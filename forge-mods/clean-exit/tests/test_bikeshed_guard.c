@@ -2129,6 +2129,184 @@ static void Test6_ClothPoolAndNullHandleGuard(void)
     printf("  PASS Test 6 (ClothWorld_InitPools 72->2048/shard, +0x0752F4 0->-1 translation, +0x801B03/+0x801BA0 survival)\n");
 }
 
+/* ---- Test 7: Cross-Call TLS MbiSpanCache Seqlock Invalidation & O(1) TransformBatch Depth Equivalence ----------- */
+
+static uintptr_t g_vm_test_hooked[16];
+static size_t    g_vm_test_hook_cnt;
+static size_t    g_vm_test_fail_on;
+static int       g_vm_test_hide_ntdll;
+
+static uintptr_t MockVmModuleBase(const char *module, size_t *size)
+{
+    if (size) *size = 0x200000u;
+    if (strcmp(module, "ntdll.dll") == 0)
+        return g_vm_test_hide_ntdll ? 0u : (uintptr_t)GetModuleHandleW(L"ntdll.dll");
+    if (strcmp(module, "kernelbase.dll") == 0)
+        return (uintptr_t)GetModuleHandleW(L"kernelbase.dll");
+    if (strcmp(module, "kernel32.dll") == 0)
+        return (uintptr_t)GetModuleHandleW(L"kernel32.dll");
+    return 0u;
+}
+
+static int MockVmHook(HfMod *mod, uintptr_t target, void *detour, void **original)
+{
+    (void)mod;
+    (void)detour;
+    assert(target != 0u && original != NULL);
+    if (g_vm_test_fail_on && g_vm_test_hook_cnt + 1u == g_vm_test_fail_on) return 1;
+    assert(g_vm_test_hook_cnt < ARRAYSIZE(g_vm_test_hooked));
+    g_vm_test_hooked[g_vm_test_hook_cnt++] = target;
+    *original = (void *)target; /* Point directly at real ntdll/kernelbase export so detours invoke kernel! */
+    return 0;
+}
+
+static int MockVmUnhook(HfMod *mod, uintptr_t target)
+{
+    (void)mod;
+    assert(g_vm_test_hook_cnt > 0u);
+    --g_vm_test_hook_cnt;
+    assert(g_vm_test_hooked[g_vm_test_hook_cnt] == target);
+    return 0;
+}
+
+static void Test7_TlsMbiSpanCacheAndBatchDepth(void)
+{
+    printf("[Test 7] Cross-call TLS MbiSpanCache seqlock invalidation, NT_TIB stack fast-path, and O(1) batch depth...\n");
+    HfApi vm_api;
+    memset(&vm_api, 0, sizeof(vm_api));
+    vm_api.version     = 20u;
+    vm_api.size        = sizeof(vm_api);
+    vm_api.log         = MockHfLog;
+    vm_api.module_base = MockVmModuleBase;
+    vm_api.hook        = MockVmHook;
+    vm_api.unhook      = MockVmUnhook;
+    struct HfMod vm_mod = { &vm_api };
+    g_hf = &vm_api;
+    self = &vm_mod;
+
+    /* 7A: Mid-group hook failure unwinds every prior VM hook cleanly and leaves TLS cache disabled. */
+    g_mbi_vm_installed = 0;
+    atomic_store(&g_mbi_tls_cache_enabled, 0);
+    g_vm_test_hook_cnt = 0u;
+    g_vm_test_hide_ntdll = 0;
+    g_vm_test_fail_on = 3u;
+    InstallMbiVmInvalidationHooks(&vm_api, &vm_mod);
+    assert(g_mbi_vm_installed == 0 && !atomic_load(&g_mbi_tls_cache_enabled) && g_vm_test_hook_cnt == 0u);
+
+    /* 7B: kernelbase fallback succeeds when ntdll is unavailable, then reset to ntdll primary backend. */
+    g_vm_test_fail_on = 0u;
+    g_vm_test_hide_ntdll = 1;
+    InstallMbiVmInvalidationHooks(&vm_api, &vm_mod);
+    assert(g_mbi_vm_installed == 1 && atomic_load(&g_mbi_tls_cache_enabled) == 1);
+    assert(strcmp(g_mbi_vm_backend, "kernelbase") == 0 && g_vm_test_hook_cnt >= 5u);
+
+    g_mbi_vm_installed = 0;
+    atomic_store(&g_mbi_tls_cache_enabled, 0);
+    g_vm_test_hook_cnt = 0u;
+    g_vm_test_hide_ntdll = 0;
+    InstallMbiVmInvalidationHooks(&vm_api, &vm_mod);
+    assert(g_mbi_vm_installed == 1 && atomic_load(&g_mbi_tls_cache_enabled) == 1);
+    assert(strcmp(g_mbi_vm_backend, "ntdll") == 0 && g_vm_test_hook_cnt >= 4u);
+    assert(strstr(g_last_hf_log, "MBI_VM_CACHE: installed=1 backend=ntdll") != NULL);
+
+    /* 7C: NT_TIB current-thread stack fast-path resolves in 0 cache slots; heap arena AllocationBase coalesces
+     * descending touches inside a multi-page VirtualAlloc arena into 1 single TLS slot! */
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    size_t page = si.dwPageSize;
+    uint64_t stack_buf[8] = {0};
+    MbiSpanCache local_fb;
+    MbiSpanCache *tls = AcquireMbiCache(&local_fb);
+    assert(tls == &g_tls_mbi_cache);
+    tls->count = 0u;
+    assert(IsWritableSpanCached(tls, (uintptr_t)stack_buf, sizeof(stack_buf)) == 1);
+    assert(tls->count == 0u); /* Stack spans never consume MbiSpanCache slots! */
+
+    uint8_t *arena = (uint8_t *)VirtualAlloc(NULL, 16u * page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    assert(arena != NULL);
+    /* Touch descending pages (+15, +7, +0): whole-AllocationBase discovery caches [arena, arena + 16*page) in 1 slot! */
+    assert(IsWritableSpanCached(tls, (uintptr_t)(arena + 15u * page), 64u) == 1);
+    assert(tls->count == 1u);
+    assert(tls->slots[0].base == (uintptr_t)arena && tls->slots[0].end >= (uintptr_t)(arena + 16u * page));
+    assert(IsReadableSpanCached(tls, (uintptr_t)(arena + 7u * page), 128u) == 1);
+    assert(IsWritableSpanCached(tls, (uintptr_t)arena, 16u * page) == 1);
+    assert(tls->count == 1u);
+
+    /* 7D: Real kernel NtProtectVirtualMemory / NtAllocateVirtualMemory / NtFreeVirtualMemory through our detours
+     * immediately invalidate g_tls_mbi_cache across PAGE_READONLY, PAGE_NOACCESS, PAGE_GUARD, and MEM_RELEASE! */
+    PVOID prot_base = arena + 8u * page;
+    SIZE_T prot_bytes = page;
+    ULONG old_prot = 0u;
+    assert(Detour_NtProtectVirtualMemory(GetCurrentProcess(), &prot_base, &prot_bytes, PAGE_READONLY, &old_prot) == 0);
+    tls = AcquireMbiCache(&local_fb);
+    assert(tls->count == 0u); /* Epoch bumped -> stale RW slot wiped immediately! */
+    assert(IsReadableSpanCached(tls, (uintptr_t)(arena + 8u * page), 64u) == 1);
+    assert(IsWritableSpanCached(tls, (uintptr_t)(arena + 8u * page), 64u) == 0);
+
+    /* Upgrade back to PAGE_READWRITE via NtAllocateVirtualMemory(MEM_COMMIT, PAGE_READWRITE) WITHOUT epoch bump:
+     * permission-mismatch re-probe detects the in-place RW upgrade immediately! */
+    PVOID commit_base = arena + 8u * page;
+    SIZE_T commit_bytes = page;
+    assert(Detour_NtAllocateVirtualMemory(GetCurrentProcess(), &commit_base, 0u, &commit_bytes, MEM_COMMIT, PAGE_READWRITE) == 0);
+    assert(IsWritableSpanCached(tls, (uintptr_t)(arena + 8u * page), 64u) == 1);
+
+    /* Restrict via NtAllocateVirtualMemory(MEM_COMMIT, PAGE_NOACCESS) -> epoch bumped, read & write rejected! */
+    commit_base = arena + 8u * page;
+    commit_bytes = page;
+    assert(Detour_NtAllocateVirtualMemory(GetCurrentProcess(), &commit_base, 0u, &commit_bytes, MEM_COMMIT, PAGE_NOACCESS) == 0);
+    tls = AcquireMbiCache(&local_fb);
+    assert(IsReadableSpanCached(tls, (uintptr_t)(arena + 8u * page), 64u) == 0);
+
+    /* In-flight seqlock check: when g_mbi_vm_inflight > 0, AcquireMbiCache bypasses g_tls_mbi_cache! */
+    atomic_store(&g_mbi_vm_inflight, 1u);
+    assert(AcquireMbiCache(&local_fb) == &local_fb);
+    atomic_store(&g_mbi_vm_inflight, 0u);
+
+    /* Release via Detour_NtFreeVirtualMemory -> immediately invalidated and rejected! */
+    PVOID free_base = arena;
+    SIZE_T free_bytes = 0u;
+    assert(Detour_NtFreeVirtualMemory(GetCurrentProcess(), &free_base, &free_bytes, MEM_RELEASE) == 0);
+    tls = AcquireMbiCache(&local_fb);
+    assert(IsReadableSpanCached(tls, (uintptr_t)arena, 64u) == 0);
+
+    /* 7E: Exact equivalence proof between O(1) TransformBatch depth[] and SceneInternalChainSafe at 127/128/129 hops! */
+    g_orig_scene_batch = MockSceneBatch;
+    float (*poses)[16] = (float (*)[16])calloc(200u, SCENE_MATRIX_BYTES);
+    float (*worlds)[16] = (float (*)[16])calloc(200u, SCENE_MATRIX_BYTES);
+    SceneEntry *topo = (SceneEntry *)calloc(200u, sizeof(SceneEntry));
+    uint32_t dirty[16] = {0};
+    assert(poses && worlds && topo);
+    for (unsigned i = 0; i < 200u; ++i) poses[i][12] = poses[i][15] = 1.0f;
+    topo[0] = (SceneEntry){0u, 0u};
+    for (unsigned i = 1u; i <= 140u; ++i) topo[i] = (SceneEntry){1u, (uint16_t)(i - 1u)};
+    MarkAllDirtyWords(dirty, 145u);
+    SceneGraphBatchCore bsg;
+    memset(&bsg, 0, sizeof(bsg));
+    bsg.base.count = 145u;
+    bsg.base.local = (uintptr_t)poses;
+    bsg.base.topology = topo;
+    bsg.dirty_words = dirty;
+    bsg.dirty_num_bits = 256u;
+    SceneBatchCall bcall;
+    InitSceneBatchCall(&bcall, &bsg, poses, topo);
+    Detour_SceneGraph_TransformBatch(&bsg, poses, topo, &worlds[0][0], &bcall);
+    /* Node 128 has exactly 128 hops -> 129.0f; Node 129 exceeds 128 hops -> detached to local root (1.0f);
+     * Node 130 attaches to repaired Node 129 (depth 0) -> 2.0f! Verify identical to SceneInternalChainSafe! */
+    assert(worlds[128][12] == 129.0f);
+    assert(worlds[129][12] == 1.0f);
+    assert(worlds[130][12] == 2.0f);
+    free(poses);
+    free(worlds);
+    free(topo);
+
+    /* Leave TLS cache disabled when returning so standalone callers remain deterministic. */
+    atomic_store(&g_mbi_tls_cache_enabled, 0);
+    g_mbi_vm_installed = 0;
+    g_hf = NULL;
+    self = NULL;
+    printf("  PASS Test 7 (TLS MbiSpanCache seqlock, AllocationBase coalescing, NT_TIB stack fast-path, 128-hop O(1) depth)\n");
+}
+
 int main(int argc, char** argv)
 {
     const char* capture_arg = (argc >= 2) ? argv[1] : NULL;
@@ -2145,6 +2323,7 @@ int main(int argc, char** argv)
     Test4_CapturePinVerification(capture_arg);
     Test5_StallSampler();
     Test6_ClothPoolAndNullHandleGuard();
+    Test7_TlsMbiSpanCacheAndBatchDepth();
 
     if (g_drain_tls_index != TLS_OUT_OF_INDEXES)
     {

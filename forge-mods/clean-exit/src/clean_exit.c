@@ -1,4 +1,4 @@
-/* Clonedivers Clean Exit v0.3.7, game build 25480438, SDK 20.
+/* Clonedivers Clean Exit v0.3.8, game build 25480438, SDK 20.
  *
  * SceneGraph transforms and linked-object pose syncs isolate invalid bone links without editing shared engine memory.
  * Short Bink streams fall back to native direct IO on alignment underflow.
@@ -251,11 +251,14 @@ static int IsWritableSpan(uintptr_t start, size_t bytes)
     return ok;
 }
 
-/* Stack-local intra-call VirtualQuery region cache. Coalesces repeated span checks
- * against the same 64 MiB+ Stingray VirtualAlloc heap region inside a single detour
- * invocation down to 1 syscall, eliminating multi-million/sec kernel VmWorkingSetLock
- * contention across 16 worker threads while never carrying stale state across calls. */
-#define MBI_SPAN_CACHE_SLOTS 8u
+/* Per-thread VirtualQuery region cache with NT_TIB current-thread stack fast-path,
+ * whole-AllocationBase arena coalescing, and synchronous VM free/protect/unmap
+ * epoch + in-flight seqlock invalidation. Eliminates multi-million/sec kernel
+ * VmWorkingSetLock contention across 16 Stingray worker threads while failing
+ * closed to a stack-local intra-call cache whenever VM hooks are absent, a VM
+ * unmap/reprotect is in flight, or teardown begins. */
+#define MBI_SPAN_CACHE_SLOTS     64u
+#define MBI_SPAN_CACHE_HOT_SLOTS 32u
 typedef struct MbiCachedSpan {
     uintptr_t base;
     uintptr_t end;
@@ -263,20 +266,63 @@ typedef struct MbiCachedSpan {
 } MbiCachedSpan;
 
 typedef struct MbiSpanCache {
-    MbiCachedSpan slots[MBI_SPAN_CACHE_SLOTS];
+    uint64_t      epoch;
     unsigned      count;
     unsigned      next;
+    MbiCachedSpan slots[MBI_SPAN_CACHE_SLOTS];
 } MbiSpanCache;
+
+static _Thread_local MbiSpanCache g_tls_mbi_cache;
+static _Atomic uint64_t g_mbi_cache_epoch = 1ULL;
+static _Atomic uint32_t g_mbi_vm_inflight;
+static _Atomic uint64_t g_mbi_vm_invalidations;
+static _Atomic int      g_mbi_tls_cache_enabled;
+static volatile LONG    g_mbi_vm_installed;
+static volatile LONGLONG g_last_mbi_tick_refresh_ms;
+static volatile LONGLONG g_last_mbi_stats_log_ms;
+static const char      *g_mbi_vm_backend = "none";
+
+static inline int IsCurrentThreadStackSpan(uintptr_t start, uintptr_t end)
+{
+    const NT_TIB *tib = (const NT_TIB *)NtCurrentTeb();
+    if (!tib) return 0;
+    uintptr_t stack_hi = (uintptr_t)tib->StackBase;
+    uintptr_t stack_lo = (uintptr_t)tib->StackLimit;
+    return stack_lo >= 0x10000u && stack_hi > stack_lo && start >= stack_lo && end <= stack_hi;
+}
+
+static inline MbiSpanCache *AcquireMbiCache(MbiSpanCache *local_fallback)
+{
+    if (atomic_load_explicit(&g_mbi_tls_cache_enabled, memory_order_acquire) &&
+        !atomic_load_explicit(&renderCloseActive, memory_order_relaxed) &&
+        quitMs == 0 && wmCloseMs == 0 && windowClosed == 0 &&
+        atomic_load_explicit(&g_mbi_vm_inflight, memory_order_acquire) == 0u) {
+        MbiSpanCache *tls = &g_tls_mbi_cache;
+        uint64_t ep = atomic_load_explicit(&g_mbi_cache_epoch, memory_order_acquire);
+        if (tls->epoch != ep) {
+            tls->count = 0u;
+            tls->next  = 0u;
+            tls->epoch = ep;
+        }
+        return tls;
+    }
+    local_fallback->epoch = 0ULL;
+    local_fallback->count = 0u;
+    local_fallback->next  = 0u;
+    return local_fallback;
+}
 
 static int IsSpanValidCached(MbiSpanCache *cache, uintptr_t start, size_t bytes, int need_write)
 {
     if (start < 0x10000u || !bytes || bytes > UINTPTR_MAX - start) return 0;
+    uintptr_t end = start + bytes;
+    if (IsCurrentThreadStackSpan(start, end)) return 1;
     if (!cache) return need_write ? IsWritableSpan(start, bytes) : IsReadableSpan(start, bytes);
     const DWORD mask = need_write
         ? (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)
         : (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
            PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY);
-    uintptr_t end = start + bytes;
+    const int is_tls = (cache->epoch != 0ULL);
     DWORD saved_err = 0;
     int err_saved = 0;
     while (start < end) {
@@ -284,10 +330,19 @@ static int IsSpanValidCached(MbiSpanCache *cache, uintptr_t start, size_t bytes,
         for (unsigned i = 0; i < cache->count; ++i) {
             if (start >= cache->slots[i].base && start < cache->slots[i].end) {
                 if ((cache->slots[i].protect & mask) == 0u) {
-                    if (err_saved) SetLastError(saved_err);
-                    return 0;
+                    if (!is_tls) {
+                        if (err_saved) SetLastError(saved_err);
+                        return 0;
+                    }
+                    break; /* Re-probe via VirtualQuery in case protection was upgraded in place. */
                 }
                 start = cache->slots[i].end;
+                if (i > 0u) {
+                    unsigned p = (i - 1u) >> 1;
+                    MbiCachedSpan tmp = cache->slots[p];
+                    cache->slots[p] = cache->slots[i];
+                    cache->slots[i] = tmp;
+                }
                 hit = 1;
                 break;
             }
@@ -297,9 +352,12 @@ static int IsSpanValidCached(MbiSpanCache *cache, uintptr_t start, size_t bytes,
             saved_err = GetLastError();
             err_saved = 1;
         }
+        uint64_t ep_before = is_tls ? atomic_load_explicit(&g_mbi_cache_epoch, memory_order_acquire) : 0ULL;
+        uint32_t inf_before = is_tls ? atomic_load_explicit(&g_mbi_vm_inflight, memory_order_acquire) : 0u;
         MEMORY_BASIC_INFORMATION mbi;
         if (VirtualQuery((const void *)start, &mbi, sizeof(mbi)) != sizeof(mbi) ||
             mbi.State != MEM_COMMIT || (mbi.Protect & PAGE_GUARD)) {
+            if (is_tls) cache->count = 0u;
             SetLastError(saved_err);
             return 0;
         }
@@ -309,9 +367,55 @@ static int IsSpanValidCached(MbiSpanCache *cache, uintptr_t start, size_t bytes,
             SetLastError(saved_err);
             return 0;
         }
-        cache->slots[cache->next] = (MbiCachedSpan){ reg_base, reg_end, mbi.Protect };
-        cache->next = (cache->next + 1u) & (MBI_SPAN_CACHE_SLOTS - 1u);
-        if (cache->count < MBI_SPAN_CACHE_SLOTS) ++cache->count;
+        uintptr_t alloc_base = (uintptr_t)mbi.AllocationBase;
+        if (is_tls && alloc_base >= 0x10000u && alloc_base < reg_base) {
+            MEMORY_BASIC_INFORMATION mbi_full;
+            if (VirtualQuery((const void *)alloc_base, &mbi_full, sizeof(mbi_full)) == sizeof(mbi_full) &&
+                mbi_full.State == MEM_COMMIT &&
+                mbi_full.Protect == mbi.Protect &&
+                (uintptr_t)mbi_full.BaseAddress == alloc_base) {
+                uintptr_t full_end = alloc_base + mbi_full.RegionSize;
+                if (full_end >= reg_end && full_end > alloc_base) {
+                    reg_base = alloc_base;
+                    reg_end  = full_end;
+                }
+            }
+        }
+        int can_store = 1;
+        if (is_tls) {
+            uint32_t inf_after = atomic_load_explicit(&g_mbi_vm_inflight, memory_order_acquire);
+            uint64_t ep_after  = atomic_load_explicit(&g_mbi_cache_epoch, memory_order_acquire);
+            if (inf_before != 0u || inf_after != 0u || ep_before != ep_after || ep_after != cache->epoch) {
+                cache->count = 0u;
+                can_store = 0;
+            }
+        }
+        if (can_store) {
+            int merged = 0;
+            for (unsigned j = 0; j < cache->count; ++j) {
+                if (cache->slots[j].protect == mbi.Protect &&
+                    reg_base <= cache->slots[j].end && reg_end >= cache->slots[j].base) {
+                    if (reg_base < cache->slots[j].base) cache->slots[j].base = reg_base;
+                    if (reg_end > cache->slots[j].end)   cache->slots[j].end  = reg_end;
+                    merged = 1;
+                    break;
+                }
+                if (start >= cache->slots[j].base && start < cache->slots[j].end) {
+                    cache->slots[j] = (MbiCachedSpan){ reg_base, reg_end, mbi.Protect };
+                    merged = 1;
+                    break;
+                }
+            }
+            if (!merged) {
+                if (cache->count < MBI_SPAN_CACHE_SLOTS) {
+                    cache->slots[cache->count++] = (MbiCachedSpan){ reg_base, reg_end, mbi.Protect };
+                } else {
+                    unsigned ev = MBI_SPAN_CACHE_HOT_SLOTS +
+                                  (cache->next++ & (MBI_SPAN_CACHE_SLOTS - MBI_SPAN_CACHE_HOT_SLOTS - 1u));
+                    cache->slots[ev] = (MbiCachedSpan){ reg_base, reg_end, mbi.Protect };
+                }
+            }
+        }
         if ((mbi.Protect & mask) == 0u) {
             SetLastError(saved_err);
             return 0;
@@ -320,6 +424,246 @@ static int IsSpanValidCached(MbiSpanCache *cache, uintptr_t start, size_t bytes,
     }
     if (err_saved) SetLastError(saved_err);
     return 1;
+}
+
+typedef LONG (NTAPI *NtFreeVirtualMemoryFn)(HANDLE, PVOID *, PSIZE_T, ULONG);
+typedef LONG (NTAPI *NtProtectVirtualMemoryFn)(HANDLE, PVOID *, PSIZE_T, ULONG, PULONG);
+typedef LONG (NTAPI *NtUnmapViewOfSectionFn)(HANDLE, PVOID);
+typedef LONG (NTAPI *NtUnmapViewOfSectionExFn)(HANDLE, PVOID, ULONG);
+typedef LONG (NTAPI *NtAllocateVirtualMemoryFn)(HANDLE, PVOID *, ULONG_PTR, PSIZE_T, ULONG, ULONG);
+typedef LONG (NTAPI *NtAllocateVirtualMemoryExFn)(HANDLE, PVOID *, PSIZE_T, ULONG, ULONG, PVOID, ULONG);
+typedef BOOL (WINAPI *Win32VirtualFreeFn)(LPVOID, SIZE_T, DWORD);
+typedef BOOL (WINAPI *Win32VirtualFreeExFn)(HANDLE, LPVOID, SIZE_T, DWORD);
+typedef BOOL (WINAPI *Win32VirtualProtectFn)(LPVOID, SIZE_T, DWORD, PDWORD);
+typedef BOOL (WINAPI *Win32VirtualProtectExFn)(HANDLE, LPVOID, SIZE_T, DWORD, PDWORD);
+typedef BOOL (WINAPI *Win32UnmapViewOfFileFn)(LPCVOID);
+typedef BOOL (WINAPI *Win32UnmapViewOfFileExFn)(PVOID, ULONG);
+
+static NtFreeVirtualMemoryFn       g_orig_nt_free_vm;
+static NtProtectVirtualMemoryFn    g_orig_nt_protect_vm;
+static NtUnmapViewOfSectionFn      g_orig_nt_unmap_sec;
+static NtUnmapViewOfSectionExFn    g_orig_nt_unmap_sec_ex;
+static NtAllocateVirtualMemoryFn   g_orig_nt_alloc_vm;
+static NtAllocateVirtualMemoryExFn g_orig_nt_alloc_vm_ex;
+static Win32VirtualFreeFn          g_orig_virtual_free;
+static Win32VirtualFreeExFn        g_orig_virtual_free_ex;
+static Win32VirtualProtectFn       g_orig_virtual_protect;
+static Win32VirtualProtectExFn     g_orig_virtual_protect_ex;
+static Win32UnmapViewOfFileFn      g_orig_unmap_view;
+static Win32UnmapViewOfFileExFn    g_orig_unmap_view_ex;
+
+static inline void MbiBeginVmInvalidation(void)
+{
+    atomic_fetch_add_explicit(&g_mbi_vm_inflight, 1u, memory_order_acq_rel);
+    atomic_fetch_add_explicit(&g_mbi_cache_epoch, 1ULL, memory_order_acq_rel);
+    atomic_fetch_add_explicit(&g_mbi_vm_invalidations, 1ULL, memory_order_relaxed);
+}
+
+static inline void MbiEndVmInvalidation(void)
+{
+    atomic_fetch_add_explicit(&g_mbi_cache_epoch, 1ULL, memory_order_acq_rel);
+    atomic_fetch_sub_explicit(&g_mbi_vm_inflight, 1u, memory_order_acq_rel);
+}
+
+static inline int MbiProtectMayRestrictReadWrite(ULONG prot)
+{
+    const ULONG rw_mask = PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    return (prot & (PAGE_GUARD | PAGE_NOACCESS)) != 0u || (prot & rw_mask) == 0u;
+}
+
+static LONG NTAPI Detour_NtFreeVirtualMemory(HANDLE proc, PVOID *base, PSIZE_T size, ULONG free_type)
+{
+    MbiBeginVmInvalidation();
+    LONG st = g_orig_nt_free_vm(proc, base, size, free_type);
+    MbiEndVmInvalidation();
+    return st;
+}
+
+static LONG NTAPI Detour_NtProtectVirtualMemory(HANDLE proc, PVOID *base, PSIZE_T size, ULONG new_prot, PULONG old_prot)
+{
+    MbiBeginVmInvalidation();
+    LONG st = g_orig_nt_protect_vm(proc, base, size, new_prot, old_prot);
+    MbiEndVmInvalidation();
+    return st;
+}
+
+static LONG NTAPI Detour_NtUnmapViewOfSection(HANDLE proc, PVOID base)
+{
+    MbiBeginVmInvalidation();
+    LONG st = g_orig_nt_unmap_sec(proc, base);
+    MbiEndVmInvalidation();
+    return st;
+}
+
+static LONG NTAPI Detour_NtUnmapViewOfSectionEx(HANDLE proc, PVOID base, ULONG flags)
+{
+    MbiBeginVmInvalidation();
+    LONG st = g_orig_nt_unmap_sec_ex(proc, base, flags);
+    MbiEndVmInvalidation();
+    return st;
+}
+
+static LONG NTAPI Detour_NtAllocateVirtualMemory(HANDLE proc, PVOID *base, ULONG_PTR zero_bits,
+                                                 PSIZE_T size, ULONG alloc_type, ULONG prot)
+{
+    if (!MbiProtectMayRestrictReadWrite(prot))
+        return g_orig_nt_alloc_vm(proc, base, zero_bits, size, alloc_type, prot);
+    MbiBeginVmInvalidation();
+    LONG st = g_orig_nt_alloc_vm(proc, base, zero_bits, size, alloc_type, prot);
+    MbiEndVmInvalidation();
+    return st;
+}
+
+static LONG NTAPI Detour_NtAllocateVirtualMemoryEx(HANDLE proc, PVOID *base, PSIZE_T size,
+                                                   ULONG alloc_type, ULONG prot, PVOID ext, ULONG ext_cnt)
+{
+    if (!MbiProtectMayRestrictReadWrite(prot))
+        return g_orig_nt_alloc_vm_ex(proc, base, size, alloc_type, prot, ext, ext_cnt);
+    MbiBeginVmInvalidation();
+    LONG st = g_orig_nt_alloc_vm_ex(proc, base, size, alloc_type, prot, ext, ext_cnt);
+    MbiEndVmInvalidation();
+    return st;
+}
+
+static BOOL WINAPI Detour_VirtualFree(LPVOID addr, SIZE_T size, DWORD free_type)
+{
+    MbiBeginVmInvalidation();
+    BOOL ok = g_orig_virtual_free(addr, size, free_type);
+    MbiEndVmInvalidation();
+    return ok;
+}
+
+static BOOL WINAPI Detour_VirtualFreeEx(HANDLE proc, LPVOID addr, SIZE_T size, DWORD free_type)
+{
+    MbiBeginVmInvalidation();
+    BOOL ok = g_orig_virtual_free_ex(proc, addr, size, free_type);
+    MbiEndVmInvalidation();
+    return ok;
+}
+
+static BOOL WINAPI Detour_VirtualProtect(LPVOID addr, SIZE_T size, DWORD new_prot, PDWORD old_prot)
+{
+    MbiBeginVmInvalidation();
+    BOOL ok = g_orig_virtual_protect(addr, size, new_prot, old_prot);
+    MbiEndVmInvalidation();
+    return ok;
+}
+
+static BOOL WINAPI Detour_VirtualProtectEx(HANDLE proc, LPVOID addr, SIZE_T size, DWORD new_prot, PDWORD old_prot)
+{
+    MbiBeginVmInvalidation();
+    BOOL ok = g_orig_virtual_protect_ex(proc, addr, size, new_prot, old_prot);
+    MbiEndVmInvalidation();
+    return ok;
+}
+
+static BOOL WINAPI Detour_UnmapViewOfFile(LPCVOID addr)
+{
+    MbiBeginVmInvalidation();
+    BOOL ok = g_orig_unmap_view(addr);
+    MbiEndVmInvalidation();
+    return ok;
+}
+
+static BOOL WINAPI Detour_UnmapViewOfFileEx(PVOID addr, ULONG flags)
+{
+    MbiBeginVmInvalidation();
+    BOOL ok = g_orig_unmap_view_ex(addr, flags);
+    MbiEndVmInvalidation();
+    return ok;
+}
+
+typedef struct VmHookSpec {
+    const char *name;
+    int         required;
+    void       *detour;
+    void      **orig;
+} VmHookSpec;
+
+static int TryInstallVmHookGroup(const HfApi *hf, HfMod *mod, HMODULE primary, HMODULE secondary,
+                                 const VmHookSpec *specs, size_t spec_count, size_t *out_installed)
+{
+    uintptr_t hooked_targets[8];
+    size_t hooked = 0u;
+    for (size_t i = 0u; i < spec_count; ++i) {
+        uintptr_t target = primary ? (uintptr_t)GetProcAddress(primary, specs[i].name) : 0u;
+        if (!target && secondary) target = (uintptr_t)GetProcAddress(secondary, specs[i].name);
+        if (!target) {
+            if (!specs[i].required) continue;
+            while (hooked) (void)hf->unhook(mod, hooked_targets[--hooked]);
+            return 0;
+        }
+        int dup = 0;
+        for (size_t j = 0u; j < hooked; ++j) {
+            if (hooked_targets[j] == target) { dup = 1; break; }
+        }
+        if (dup) continue;
+        if (hooked >= ARRAYSIZE(hooked_targets) ||
+            hf->hook(mod, target, specs[i].detour, specs[i].orig) != 0) {
+            while (hooked) (void)hf->unhook(mod, hooked_targets[--hooked]);
+            return 0;
+        }
+        hooked_targets[hooked++] = target;
+    }
+    if (out_installed) *out_installed = hooked;
+    return hooked > 0u;
+}
+
+static void InstallMbiVmInvalidationHooks(const HfApi *hf, HfMod *mod)
+{
+    if (!hf || !mod || hf->version < 20u ||
+        hf->size < offsetof(HfApi, unhook) + sizeof(hf->unhook) ||
+        !hf->hook || !hf->unhook || !hf->module_base) return;
+    if (InterlockedCompareExchange(&g_mbi_vm_installed, -1, 0) != 0) return;
+
+    static const VmHookSpec kNtSpecs[] = {
+        { "NtFreeVirtualMemory",       1, (void *)(uintptr_t)Detour_NtFreeVirtualMemory,       (void **)(void *)&g_orig_nt_free_vm },
+        { "NtProtectVirtualMemory",    1, (void *)(uintptr_t)Detour_NtProtectVirtualMemory,    (void **)(void *)&g_orig_nt_protect_vm },
+        { "NtUnmapViewOfSection",      1, (void *)(uintptr_t)Detour_NtUnmapViewOfSection,      (void **)(void *)&g_orig_nt_unmap_sec },
+        { "NtUnmapViewOfSectionEx",    0, (void *)(uintptr_t)Detour_NtUnmapViewOfSectionEx,    (void **)(void *)&g_orig_nt_unmap_sec_ex },
+        { "NtAllocateVirtualMemory",   1, (void *)(uintptr_t)Detour_NtAllocateVirtualMemory,   (void **)(void *)&g_orig_nt_alloc_vm },
+        { "NtAllocateVirtualMemoryEx", 0, (void *)(uintptr_t)Detour_NtAllocateVirtualMemoryEx, (void **)(void *)&g_orig_nt_alloc_vm_ex }
+    };
+    static const VmHookSpec kWin32Specs[] = {
+        { "VirtualFree",       1, (void *)(uintptr_t)Detour_VirtualFree,       (void **)(void *)&g_orig_virtual_free },
+        { "VirtualFreeEx",     1, (void *)(uintptr_t)Detour_VirtualFreeEx,     (void **)(void *)&g_orig_virtual_free_ex },
+        { "VirtualProtect",    1, (void *)(uintptr_t)Detour_VirtualProtect,    (void **)(void *)&g_orig_virtual_protect },
+        { "VirtualProtectEx",  1, (void *)(uintptr_t)Detour_VirtualProtectEx,  (void **)(void *)&g_orig_virtual_protect_ex },
+        { "UnmapViewOfFile",   1, (void *)(uintptr_t)Detour_UnmapViewOfFile,   (void **)(void *)&g_orig_unmap_view },
+        { "UnmapViewOfFileEx", 0, (void *)(uintptr_t)Detour_UnmapViewOfFileEx, (void **)(void *)&g_orig_unmap_view_ex }
+    };
+
+    size_t ntdll_size = 0u, kb_size = 0u, k32_size = 0u, installed = 0u;
+    HMODULE h_ntdll = (HMODULE)hf->module_base("ntdll.dll", &ntdll_size);
+    HMODULE h_kb    = (HMODULE)hf->module_base("kernelbase.dll", &kb_size);
+    HMODULE h_k32   = (HMODULE)hf->module_base("kernel32.dll", &k32_size);
+    const char *backend = "none";
+
+    if (h_ntdll && TryInstallVmHookGroup(hf, mod, h_ntdll, NULL, kNtSpecs, ARRAYSIZE(kNtSpecs), &installed)) {
+        backend = "ntdll";
+    } else if ((h_kb || h_k32) &&
+               TryInstallVmHookGroup(hf, mod, h_kb, h_k32, kWin32Specs, ARRAYSIZE(kWin32Specs), &installed)) {
+        backend = h_kb ? "kernelbase" : "kernel32";
+    }
+
+    if (installed > 0u) {
+        g_mbi_vm_backend = backend;
+        atomic_fetch_add_explicit(&g_mbi_cache_epoch, 1ULL, memory_order_acq_rel);
+        atomic_store_explicit(&g_mbi_tls_cache_enabled, 1, memory_order_release);
+        InterlockedExchange(&g_mbi_vm_installed, 1);
+        char msg[160];
+        snprintf(msg, sizeof(msg), "MBI_VM_CACHE: installed=1 backend=%s hooks=%u slots=%u",
+                 backend, (unsigned)installed, (unsigned)MBI_SPAN_CACHE_SLOTS);
+        LogBoth(msg);
+        return;
+    }
+
+    g_mbi_vm_backend = "none";
+    atomic_store_explicit(&g_mbi_tls_cache_enabled, 0, memory_order_release);
+    InterlockedExchange(&g_mbi_vm_installed, 0);
+    if (h_ntdll || h_kb || h_k32) {
+        LogBoth("MBI_VM_CACHE: installed=0 backend=none fallback=intra_call_stack_cache");
+    }
 }
 
 static inline int IsReadableSpanCached(MbiSpanCache *cache, uintptr_t start, size_t bytes)
@@ -622,6 +966,7 @@ typedef struct SceneNodeScratch {
 static _Thread_local SceneNodeScratch g_tls_node_scratch;
 static _Thread_local SceneNodeScratch *g_tls_active_scratch;
 static _Thread_local SceneEntry g_tls_batch_topo[SCENE_NODE_LIMIT];
+static _Thread_local uint8_t    g_tls_batch_depth[SCENE_NODE_LIMIT];
 static _Thread_local int g_tls_batch_busy;
 
 static float *__fastcall Detour_SceneGraph_TransformNode(float *out, const void *core, uint32_t node,
@@ -641,13 +986,14 @@ static float *__fastcall Detour_SceneGraph_TransformNode(float *out, const void 
     }
 
     DWORD error = GetLastError();
-    MbiSpanCache cache = {0};
-    if (!out || !IsWritableSpanCached(&cache, (uintptr_t)out, SCENE_MATRIX_BYTES)) {
+    MbiSpanCache local_cache;
+    MbiSpanCache *cache = AcquireMbiCache(&local_cache);
+    if (!out || !IsWritableSpanCached(cache, (uintptr_t)out, SCENE_MATRIX_BYTES)) {
         SetLastError(error);
         NoteSceneRepair(node, 0, SCENE_IDENTITY);
         return out;
     }
-    if (!core || !remap || !IsReadableSpanCached(&cache, (uintptr_t)core, sizeof(SceneGraphCore))) {
+    if (!core || !remap || !IsReadableSpanCached(cache, (uintptr_t)core, sizeof(SceneGraphCore))) {
         static const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
         memcpy(out, identity, sizeof(identity));
         SetLastError(error);
@@ -659,9 +1005,9 @@ static float *__fastcall Detour_SceneGraph_TransformNode(float *out, const void 
     memcpy(&snap, core, sizeof(snap));
     uint32_t count = snap.count;
     if (!count || count > SCENE_NODE_LIMIT || node >= count || !snap.local || !snap.topology ||
-        !IsReadableSpanCached(&cache, (uintptr_t)snap.topology, (size_t)count * sizeof(SceneEntry)) ||
-        !IsReadableSpanCached(&cache, (uintptr_t)remap, (size_t)count * sizeof(int32_t)) ||
-        !IsReadableSpanCached(&cache, snap.local, (size_t)count * SCENE_MATRIX_BYTES)) {
+        !IsReadableSpanCached(cache, (uintptr_t)snap.topology, (size_t)count * sizeof(SceneEntry)) ||
+        !IsReadableSpanCached(cache, (uintptr_t)remap, (size_t)count * sizeof(int32_t)) ||
+        !IsReadableSpanCached(cache, snap.local, (size_t)count * SCENE_MATRIX_BYTES)) {
         static const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
         memcpy(out, identity, sizeof(identity));
         SetLastError(error);
@@ -694,7 +1040,7 @@ static float *__fastcall Detour_SceneGraph_TransformNode(float *out, const void 
     scratch->count = count;
     scratch->orig_core = owner_core;
     /* +5B3170 reads only blend+0x08/+0x10/+0x18. Native gets the private copy. */
-    int has_bp = blend && IsReadableSpanCached(&cache, (uintptr_t)blend, sizeof(SceneBlendPose));
+    int has_bp = blend && IsReadableSpanCached(cache, (uintptr_t)blend, sizeof(SceneBlendPose));
     if (has_bp) memcpy(&scratch->bp, blend, sizeof(scratch->bp));
     else memset(&scratch->bp, 0, sizeof(scratch->bp));
     scratch->blend = has_bp ? (const void *)&scratch->bp : NULL;
@@ -702,7 +1048,7 @@ static float *__fastcall Detour_SceneGraph_TransformNode(float *out, const void 
     uint32_t cur = node;
     for (unsigned hops = 0; hops <= SCENE_MAX_ANCESTRY_HOPS; ++hops) {
         int32_t r_idx = scratch->remap[cur];
-        if (!SceneBlendIndexValid(&cache, &scratch->bp, has_bp, r_idx)) {
+        if (!SceneBlendIndexValid(cache, &scratch->bp, has_bp, r_idx)) {
             scratch->remap[cur] = -1;
             NoteSceneRepair(cur, (uint16_t)(uint32_t)r_idx, SCENE_INTERNAL);
         }
@@ -710,12 +1056,12 @@ static float *__fastcall Detour_SceneGraph_TransformNode(float *out, const void 
         if (e.type == 0) {
             break;
         } else if (e.type == 2) {
-            uint32_t limit = ResolveExternalNodeLimit(&cache, owner_core, snap.linked);
+            uint32_t limit = ResolveExternalNodeLimit(cache, owner_core, snap.linked);
             if (e.parent < limit &&
-                IsReadableSpanCached(&cache, snap.linked, (e.parent + 1u) * SCENE_MATRIX_BYTES)) {
+                IsReadableSpanCached(cache, snap.linked, (e.parent + 1u) * SCENE_MATRIX_BYTES)) {
                 break;
             }
-            int root_ok = limit > 0u && IsReadableSpanCached(&cache, snap.linked, SCENE_MATRIX_BYTES);
+            int root_ok = limit > 0u && IsReadableSpanCached(cache, snap.linked, SCENE_MATRIX_BYTES);
             scratch->topo[cur] = (SceneEntry){root_ok ? 2u : 0u, 0u};
             NoteSceneRepair(cur, e.parent, root_ok ? SCENE_EXTERNAL : SCENE_DETACH);
             break;
@@ -787,8 +1133,9 @@ static void __fastcall Detour_SceneGraph_TransformBatch(void *core, const void *
                                                         float *worlds, void *listener)
 {
     DWORD error = GetLastError();
-    MbiSpanCache cache = {0};
-    if (!core || !IsReadableSpanCached(&cache, (uintptr_t)core, sizeof(SceneGraphBatchCore))) {
+    MbiSpanCache local_cache;
+    MbiSpanCache *cache = AcquireMbiCache(&local_cache);
+    if (!core || !IsReadableSpanCached(cache, (uintptr_t)core, sizeof(SceneGraphBatchCore))) {
         SetLastError(error);
         NoteSceneRepair(0, 0, SCENE_IDENTITY);
         return;
@@ -803,10 +1150,10 @@ static void __fastcall Detour_SceneGraph_TransformBatch(void *core, const void *
                    (clear_words >= need_words) &&
                    (dirty_span_words == 0u ||
                     (local_sg.dirty_words != NULL &&
-                     IsWritableSpanCached(&cache, (uintptr_t)local_sg.dirty_words,
+                     IsWritableSpanCached(cache, (uintptr_t)local_sg.dirty_words,
                                           (size_t)dirty_span_words * sizeof(uint32_t))));
 
-    void *safe_listener = ValidateSceneBatchListener(&cache, listener, count);
+    void *safe_listener = ValidateSceneBatchListener(cache, listener, count);
     if (listener && !safe_listener) NoteSceneRepair(0, 0, SCENE_IDENTITY);
 
     if (!count) {
@@ -820,11 +1167,11 @@ static void __fastcall Detour_SceneGraph_TransformBatch(void *core, const void *
         return;
     }
     if (count > SCENE_NODE_LIMIT || !dirty_ok || !locals || !topo || !worlds ||
-        !IsWritableSpanCached(&cache, (uintptr_t)worlds, (size_t)count * SCENE_MATRIX_BYTES) ||
-        !IsReadableSpanCached(&cache, (uintptr_t)topo, (size_t)count * sizeof(SceneEntry)) ||
-        !IsReadableSpanCached(&cache, (uintptr_t)locals, (size_t)count * SCENE_MATRIX_BYTES)) {
+        !IsWritableSpanCached(cache, (uintptr_t)worlds, (size_t)count * SCENE_MATRIX_BYTES) ||
+        !IsReadableSpanCached(cache, (uintptr_t)topo, (size_t)count * sizeof(SceneEntry)) ||
+        !IsReadableSpanCached(cache, (uintptr_t)locals, (size_t)count * SCENE_MATRIX_BYTES)) {
         if (worlds && count <= SCENE_NODE_LIMIT &&
-            IsWritableSpanCached(&cache, (uintptr_t)worlds, (size_t)count * SCENE_MATRIX_BYTES)) {
+            IsWritableSpanCached(cache, (uintptr_t)worlds, (size_t)count * SCENE_MATRIX_BYTES)) {
             static const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
             for (uint32_t i = 0; i < count; ++i)
                 memcpy(worlds + (size_t)i * 16u, identity, sizeof(identity));
@@ -835,12 +1182,15 @@ static void __fastcall Detour_SceneGraph_TransformBatch(void *core, const void *
     }
 
     SceneEntry *safe_topo = NULL;
+    uint8_t    *depth     = NULL;
     int heap_owned = 0;
     if (!g_tls_batch_busy) {
         safe_topo = g_tls_batch_topo;
+        depth     = g_tls_batch_depth;
         g_tls_batch_busy = 1;
     } else {
-        safe_topo = (SceneEntry *)HeapAlloc(GetProcessHeap(), 0, (size_t)count * sizeof(SceneEntry));
+        safe_topo = (SceneEntry *)HeapAlloc(GetProcessHeap(), 0,
+                                            (size_t)count * (sizeof(SceneEntry) + sizeof(uint8_t)));
         if (!safe_topo) {
             static const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
             for (uint32_t i = 0; i < count; ++i)
@@ -849,37 +1199,44 @@ static void __fastcall Detour_SceneGraph_TransformBatch(void *core, const void *
             NoteSceneRepair(0, 0, SCENE_IDENTITY);
             return;
         }
+        depth = (uint8_t *)(safe_topo + count);
         heap_owned = 1;
     }
 
     /* Native +596F80 reads safe_topo[0 .. count - 1], and every internal parent
-     * index is clamped < i < count below. */
+     * index is clamped < i < count below. Because all j < i are already verified
+     * acyclic with terminal type in {0, 2}, depth[e.parent] + 1 is O(1) and
+     * mathematically identical to SceneInternalChainSafe(..., SCENE_MAX_ANCESTRY_HOPS). */
     memcpy(safe_topo, topo, (size_t)count * sizeof(SceneEntry));
 
     int has_ext = 0;
     for (uint32_t i = 0; i < count; ++i) {
         if (safe_topo[i].type == 2) { has_ext = 1; break; }
     }
-    uint32_t limit = has_ext ? ResolveExternalNodeLimit(&cache, core, local_sg.base.linked) : 0u;
-    int root_ok = has_ext && limit > 0u && IsReadableSpanCached(&cache, local_sg.base.linked, SCENE_MATRIX_BYTES);
+    uint32_t limit = has_ext ? ResolveExternalNodeLimit(cache, core, local_sg.base.linked) : 0u;
+    int root_ok = has_ext && limit > 0u && IsReadableSpanCached(cache, local_sg.base.linked, SCENE_MATRIX_BYTES);
     uint32_t verified_readable_ext = 0u;
 
     for (uint32_t i = 0; i < count; ++i) {
         SceneEntry e = safe_topo[i];
         int repaired = 0;
         if (e.type == 0) {
+            depth[i] = 0u;
             continue;
         } else if (e.type == 1) {
-            if (e.parent >= i || !SceneInternalChainSafe(safe_topo, count, i, e.parent, SCENE_MAX_ANCESTRY_HOPS)) {
+            if (e.parent >= i || depth[e.parent] >= SCENE_MAX_ANCESTRY_HOPS) {
                 safe_topo[i] = (SceneEntry){0u, 0u};
+                depth[i] = 0u;
                 NoteSceneRepair(i, e.parent, SCENE_INTERNAL);
                 repaired = 1;
+            } else {
+                depth[i] = (uint8_t)(depth[e.parent] + 1u);
             }
         } else if (e.type == 2) {
             uint32_t need = (uint32_t)e.parent + 1u;
             int span_ok = (e.parent < limit) &&
                           (need <= verified_readable_ext ||
-                           IsReadableSpanCached(&cache, local_sg.base.linked, (size_t)need * SCENE_MATRIX_BYTES));
+                           IsReadableSpanCached(cache, local_sg.base.linked, (size_t)need * SCENE_MATRIX_BYTES));
             if (span_ok) {
                 if (need > verified_readable_ext) verified_readable_ext = need;
             } else {
@@ -887,8 +1244,10 @@ static void __fastcall Detour_SceneGraph_TransformBatch(void *core, const void *
                 NoteSceneRepair(i, e.parent, root_ok ? SCENE_EXTERNAL : SCENE_DETACH);
                 repaired = 1;
             }
+            depth[i] = 0u;
         } else {
             safe_topo[i] = (SceneEntry){0u, 0u};
+            depth[i] = 0u;
             NoteSceneRepair(i, e.parent, SCENE_UNKNOWN);
             repaired = 1;
         }
@@ -1015,8 +1374,9 @@ static void LogPoseRepair(void)
 static void __fastcall Detour_PoseOutput_SyncUnit(void *subsys, uint32_t unit_key, const void *pose, uint8_t use_sqt)
 {
     DWORD error = GetLastError();
-    MbiSpanCache cache = {0};
-    if (!subsys || !IsReadableSpanCached(&cache, (uintptr_t)subsys, POSE_SUBSYS_BYTES)) {
+    MbiSpanCache local_cache;
+    MbiSpanCache *cache = AcquireMbiCache(&local_cache);
+    if (!subsys || !IsReadableSpanCached(cache, (uintptr_t)subsys, POSE_SUBSYS_BYTES)) {
         SetLastError(error);
         NotePoseRepair(0, 0, POSE_INVALID);
         return;
@@ -1028,7 +1388,7 @@ static void __fastcall Detour_PoseOutput_SyncUnit(void *subsys, uint32_t unit_ke
         SetLastError(error);
         return;
     }
-    if (!pose || !IsReadableSpanCached(&cache, (uintptr_t)pose, sizeof(PoseOutputContainer))) {
+    if (!pose || !IsReadableSpanCached(cache, (uintptr_t)pose, sizeof(PoseOutputContainer))) {
         SetLastError(error);
         NotePoseRepair(0, 0, POSE_INVALID);
         return;
@@ -1047,7 +1407,7 @@ static void __fastcall Detour_PoseOutput_SyncUnit(void *subsys, uint32_t unit_ke
     }
     uint32_t src_words = (snap.dirty_num_bits + 31u) >> 5;
     if (!src_words || !snap.dirty_words ||
-        !IsReadableSpanCached(&cache, (uintptr_t)snap.dirty_words, (size_t)src_words * sizeof(uint32_t))) {
+        !IsReadableSpanCached(cache, (uintptr_t)snap.dirty_words, (size_t)src_words * sizeof(uint32_t))) {
         SetLastError(error);
         NotePoseRepair(snap.count, 0, POSE_INVALID);
         return;
@@ -1071,7 +1431,7 @@ static void __fastcall Detour_PoseOutput_SyncUnit(void *subsys, uint32_t unit_ke
     memcpy(&table,       subsys_snap + 0x1D8u, sizeof(table));
     memcpy(&mod,         subsys_snap + 0x1ECu, sizeof(mod));
     if (!mod || !cap || cap > 0x100000u || !table ||
-        !IsReadableSpanCached(&cache, table, (size_t)cap * sizeof(PoseSubsysHashEntry))) {
+        !IsReadableSpanCached(cache, table, (size_t)cap * sizeof(PoseSubsysHashEntry))) {
         SetLastError(error);
         NotePoseRepair(0, (uint16_t)snap.count, POSE_INVALID);
         return;
@@ -1090,7 +1450,6 @@ static void __fastcall Detour_PoseOutput_SyncUnit(void *subsys, uint32_t unit_ke
         return;
     }
 
-    /* Unattached units (>90% of subsystem probes) exit here before copying 496B subsys or probing sqt_poses. */
     const PoseSubsysHashEntry *entries = (const PoseSubsysHashEntry *)table;
     if (entries[idx].next == POSE_HASH_EMPTY_SLOT) {
         SetLastError(error);
@@ -1141,7 +1500,7 @@ static void __fastcall Detour_PoseOutput_SyncUnit(void *subsys, uint32_t unit_ke
         NotePoseRepair(entry.count, (uint16_t)snap.count, POSE_INVALID);
         return;
     }
-    if (!snap.sqt_poses || !IsReadableSpanCached(&cache, snap.sqt_poses, (size_t)snap.count * POSE_SQT_STRIDE_BYTES)) {
+    if (!snap.sqt_poses || !IsReadableSpanCached(cache, snap.sqt_poses, (size_t)snap.count * POSE_SQT_STRIDE_BYTES)) {
         SetLastError(error);
         NotePoseRepair(snap.count, 0, POSE_INVALID);
         return;
@@ -1150,7 +1509,7 @@ static void __fastcall Detour_PoseOutput_SyncUnit(void *subsys, uint32_t unit_ke
     const uint32_t *handles = (entry.count <= 2u)
         ? entry.u.inline_handles
         : (const uint32_t *)entry.u.handles_ptr;
-    if (entry.count > 2u && (!handles || !IsReadableSpanCached(&cache, (uintptr_t)handles, (size_t)entry.count * sizeof(uint32_t)))) {
+    if (entry.count > 2u && (!handles || !IsReadableSpanCached(cache, (uintptr_t)handles, (size_t)entry.count * sizeof(uint32_t)))) {
         SetLastError(error);
         NotePoseRepair(entry.count, (uint16_t)snap.count, POSE_INVALID);
         return;
@@ -1200,7 +1559,7 @@ static void __fastcall Detour_PoseOutput_SyncUnit(void *subsys, uint32_t unit_ke
         memcpy(&h_raw, &handles[i], sizeof(h_raw));
         uint32_t slot = h_raw & mask;
         uintptr_t item_addr = items_base + (size_t)slot * 16u;
-        if (slot >= items_count || !IsReadableSpanCached(&cache, item_addr, 16u)) {
+        if (slot >= items_count || !IsReadableSpanCached(cache, item_addr, 16u)) {
             if (dyn_items) HeapFree(GetProcessHeap(), 0, dyn_items);
             if (heap_owned) HeapFree(GetProcessHeap(), 0, scratch);
             else scratch->busy = 0;
@@ -1441,8 +1800,8 @@ static uintptr_t ClothLookupSlotCached(MbiSpanCache *cache, enum ClothPoolKind k
 
 static inline __attribute__((unused)) uintptr_t ClothLookupSlot(enum ClothPoolKind kind, uint32_t handle)
 {
-    MbiSpanCache cache = {0};
-    return ClothLookupSlotCached(&cache, kind, handle);
+    MbiSpanCache local_cache;
+    return ClothLookupSlotCached(AcquireMbiCache(&local_cache), kind, handle);
 }
 
 /* +0x7FED40 and +0x800430..+0x801530 resolve p130 = fn_130(h130) and immediately
@@ -1459,21 +1818,22 @@ static inline int ClothChain130ValidCached(MbiSpanCache *cache, uint32_t h130)
 
 static inline __attribute__((unused)) int ClothChain130Valid(uint32_t h130)
 {
-    MbiSpanCache cache = {0};
-    return ClothChain130ValidCached(&cache, h130);
+    MbiSpanCache local_cache;
+    return ClothChain130ValidCached(AcquireMbiCache(&local_cache), h130);
 }
 
 static inline int ClothGuard130AndChild(uint32_t h130, enum ClothPoolKind child_kind,
                                         uint32_t h_child, const void *req_ptr)
 {
-    MbiSpanCache cache = {0};
-    if (!ClothReadManagerCached(&cache) || h130 == 0xFFFFFFFFu || h_child == 0xFFFFFFFFu) return 0;
+    MbiSpanCache local_cache;
+    MbiSpanCache *cache = AcquireMbiCache(&local_cache);
+    if (!ClothReadManagerCached(cache) || h130 == 0xFFFFFFFFu || h_child == 0xFFFFFFFFu) return 0;
     if (!req_ptr) {
         NoteClothRepair(h130, CLOTH_INVALID_ARG);
         return 0;
     }
-    int child_ok = ClothLookupSlotCached(&cache, child_kind, h_child) != 0u;
-    if (!child_ok || !ClothChain130ValidCached(&cache, h130)) {
+    int child_ok = ClothLookupSlotCached(cache, child_kind, h_child) != 0u;
+    if (!child_ok || !ClothChain130ValidCached(cache, h130)) {
         NoteClothRepair(child_ok ? h130 : h_child, CLOTH_STALE_HANDLE);
         return 0;
     }
@@ -1483,14 +1843,15 @@ static inline int ClothGuard130AndChild(uint32_t h130, enum ClothPoolKind child_
 static inline int ClothGuardSingle(enum ClothPoolKind kind, uint32_t h, int chain130,
                                    int need_ptr, const void *req_ptr)
 {
-    MbiSpanCache cache = {0};
-    if (!ClothReadManagerCached(&cache) || h == 0xFFFFFFFFu) return 0;
+    MbiSpanCache local_cache;
+    MbiSpanCache *cache = AcquireMbiCache(&local_cache);
+    if (!ClothReadManagerCached(cache) || h == 0xFFFFFFFFu) return 0;
     if (need_ptr && !req_ptr) {
         NoteClothRepair(h, CLOTH_INVALID_ARG);
         return 0;
     }
-    int ok = chain130 ? ClothChain130ValidCached(&cache, h)
-                      : (ClothLookupSlotCached(&cache, kind, h) != 0u);
+    int ok = chain130 ? ClothChain130ValidCached(cache, h)
+                      : (ClothLookupSlotCached(cache, kind, h) != 0u);
     if (!ok) {
         NoteClothRepair(h, CLOTH_STALE_HANDLE);
         return 0;
@@ -1552,8 +1913,9 @@ static uint32_t __fastcall Detour_ClothPools_CalcBytes(const uint32_t *caps)
 
 static uint32_t __fastcall Detour_ClothAlloc_0E0(void *resource, void *arg2)
 {
-    MbiSpanCache cache = {0};
-    if (!ClothReadManagerCached(&cache)) return 0xFFFFFFFFu;
+    MbiSpanCache local_cache;
+    MbiSpanCache *cache = AcquireMbiCache(&local_cache);
+    if (!ClothReadManagerCached(cache)) return 0xFFFFFFFFu;
     if (!resource) {
         NoteClothRepair(0u, CLOTH_INVALID_ARG);
         return 0xFFFFFFFFu;
@@ -1568,10 +1930,11 @@ static uint32_t __fastcall Detour_ClothAlloc_0E0(void *resource, void *arg2)
 
 static uint32_t __fastcall Detour_ClothAlloc_130(uint32_t pool_idx, uint32_t h0e0)
 {
-    MbiSpanCache cache = {0};
-    if (!ClothReadManagerCached(&cache)) return 0xFFFFFFFFu;
-    uintptr_t p0e0 = (pool_idx < 4u) ? ClothLookupSlotCached(&cache, CLOTH_POOL_0E0, h0e0) : 0u;
-    if (!p0e0 || !IsReadableSpanCached(&cache, p0e0 + 8u, sizeof(uintptr_t)) ||
+    MbiSpanCache local_cache;
+    MbiSpanCache *cache = AcquireMbiCache(&local_cache);
+    if (!ClothReadManagerCached(cache)) return 0xFFFFFFFFu;
+    uintptr_t p0e0 = (pool_idx < 4u) ? ClothLookupSlotCached(cache, CLOTH_POOL_0E0, h0e0) : 0u;
+    if (!p0e0 || !IsReadableSpanCached(cache, p0e0 + 8u, sizeof(uintptr_t)) ||
         *(const uintptr_t *)(p0e0 + 8u) == 0u) {
         NoteClothRepair(h0e0, (pool_idx >= 4u) ? CLOTH_INVALID_ARG : CLOTH_STALE_HANDLE);
         return 0xFFFFFFFFu;
@@ -1603,12 +1966,13 @@ static uint32_t __fastcall Detour_ClothAlloc_190(uint32_t h130, const void *desc
 
 static uint8_t __fastcall Detour_ClothTryAlloc_1F0(uint32_t *out_handle, uint32_t *out_index, uint32_t pool_idx)
 {
-    MbiSpanCache cache = {0};
+    MbiSpanCache local_cache;
+    MbiSpanCache *cache = AcquireMbiCache(&local_cache);
     if (!out_handle || !out_index) {
         NoteClothRepair(pool_idx, CLOTH_INVALID_ARG);
         return 0u;
     }
-    if (!ClothReadManagerCached(&cache) || pool_idx >= 4u) {
+    if (!ClothReadManagerCached(cache) || pool_idx >= 4u) {
         *out_handle = 0xFFFFFFFFu;
         *out_index  = 0xFFFFFFFFu;
         if (pool_idx >= 4u) NoteClothRepair(pool_idx, CLOTH_INVALID_ARG);
@@ -1626,8 +1990,9 @@ static uint8_t __fastcall Detour_ClothTryAlloc_1F0(uint32_t *out_handle, uint32_
 
 static uint32_t __fastcall Detour_ClothAlloc_1F0_A(uint32_t h_tag)
 {
-    MbiSpanCache cache = {0};
-    if (!ClothReadManagerCached(&cache) || h_tag == 0xFFFFFFFFu) return 0xFFFFFFFFu;
+    MbiSpanCache local_cache;
+    MbiSpanCache *cache = AcquireMbiCache(&local_cache);
+    if (!ClothReadManagerCached(cache) || h_tag == 0xFFFFFFFFu) return 0xFFFFFFFFu;
     uint32_t h = g_orig_cloth_alloc_1f0_a(h_tag);
     if (h == 0u || h == 0xFFFFFFFFu) {
         if (h == 0u) NoteClothRepair(h_tag, CLOTH_ALLOC_EXHAUSTED);
@@ -1638,8 +2003,9 @@ static uint32_t __fastcall Detour_ClothAlloc_1F0_A(uint32_t h_tag)
 
 static uint32_t __fastcall Detour_ClothAlloc_1F0_B(uint32_t h_tag)
 {
-    MbiSpanCache cache = {0};
-    if (!ClothReadManagerCached(&cache) || h_tag == 0xFFFFFFFFu) return 0xFFFFFFFFu;
+    MbiSpanCache local_cache;
+    MbiSpanCache *cache = AcquireMbiCache(&local_cache);
+    if (!ClothReadManagerCached(cache) || h_tag == 0xFFFFFFFFu) return 0xFFFFFFFFu;
     uint32_t h = g_orig_cloth_alloc_1f0_b(h_tag);
     if (h == 0u || h == 0xFFFFFFFFu) {
         if (h == 0u) NoteClothRepair(h_tag, CLOTH_ALLOC_EXHAUSTED);
@@ -1650,8 +2016,9 @@ static uint32_t __fastcall Detour_ClothAlloc_1F0_B(uint32_t h_tag)
 
 static uint32_t __fastcall Detour_ClothAlloc_1F0_C(uint32_t h_tag, const void *desc)
 {
-    MbiSpanCache cache = {0};
-    if (!ClothReadManagerCached(&cache) || h_tag == 0xFFFFFFFFu) return 0xFFFFFFFFu;
+    MbiSpanCache local_cache;
+    MbiSpanCache *cache = AcquireMbiCache(&local_cache);
+    if (!ClothReadManagerCached(cache) || h_tag == 0xFFFFFFFFu) return 0xFFFFFFFFu;
     if (!desc) {
         NoteClothRepair(h_tag, CLOTH_INVALID_ARG);
         return 0xFFFFFFFFu;
@@ -1789,10 +2156,10 @@ static uint8_t RenderWait(void *renderer, uint32_t ticket, uintptr_t caller)
 {
     uintptr_t site = caller - exeBase;
     int app = site == RENDER_APP_BEGIN_RETURN || site == RENDER_APP_END_RETURN;
-    int valid_renderer = renderer && IsReadableSpan((uintptr_t)renderer, 0x1238u);
     if ((!app && site != RENDER_FLUSH_RETURN && site != RENDER_CLOSE_RETURN) ||
-        !valid_renderer || (DWORD)gameThread != GetCurrentThreadId() || g_wait_renderer ||
-        (!app && !renderCloseActive && lastState != HF_STATE_SHIP) || crashPassed || inplayFaultPending)
+        !renderer || (DWORD)gameThread != GetCurrentThreadId() || g_wait_renderer ||
+        (!app && !renderCloseActive && lastState != HF_STATE_SHIP) || crashPassed || inplayFaultPending ||
+        !IsReadableSpan((uintptr_t)renderer, 0x1238u))
         return g_orig_render_wait(renderer, ticket);
 
     int keep = app || renderCloseActive;
@@ -2992,8 +3359,26 @@ static void Tick(HfMod* mod, float dt, void* user)
         EnsureThreadCloseHook(tid);
     }
     LONGLONG curTicks = InterlockedIncrement64(&tickCount);
-    InterlockedExchange64(&lastTickMs, (LONGLONG)GetTickCount64());
+    LONGLONG nowMs = (LONGLONG)GetTickCount64();
+    InterlockedExchange64(&lastTickMs, nowMs);
     InterlockedExchange(&lastState, (LONG)HF_API(mod)->game_state(mod));
+    if (atomic_load_explicit(&g_mbi_tls_cache_enabled, memory_order_relaxed)) {
+        LONGLONG prevRefresh = g_last_mbi_tick_refresh_ms;
+        if (!prevRefresh || nowMs - prevRefresh >= 250) {
+            g_last_mbi_tick_refresh_ms = nowMs;
+            atomic_fetch_add_explicit(&g_mbi_cache_epoch, 1ULL, memory_order_release);
+        }
+        LONGLONG prevStats = g_last_mbi_stats_log_ms;
+        if (!prevStats || nowMs - prevStats >= 30000) {
+            g_last_mbi_stats_log_ms = nowMs;
+            char stats_msg[176];
+            snprintf(stats_msg, sizeof(stats_msg), "MBI_VM_CACHE: backend=%s epoch=%llu invalidations=%llu",
+                     g_mbi_vm_backend,
+                     (unsigned long long)atomic_load_explicit(&g_mbi_cache_epoch, memory_order_relaxed),
+                     (unsigned long long)atomic_load_explicit(&g_mbi_vm_invalidations, memory_order_relaxed));
+            LogBoth(stats_msg);
+        }
+    }
     if (renderCloseActive && tid == (DWORD)gameThread && !g_wait_renderer)
         renderCloseActive = 0; /* resumed after native teardown */
     InterlockedExchange(&inplayFaultPending, 0);
@@ -3313,6 +3698,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     if (hf->hook(mod, pcall, (void*)(uintptr_t)Pcall, (void**)(void*)&originalPcall) != 0) goto failed;
     if (hf->on != NULL)
     {
+        InstallMbiVmInvalidationHooks(hf, mod);
         if (hf->on(mod, HF_EVENT_GAME_LOADED, OnGameLoaded, NULL) != 0)
         {
             LogBoth("ERROR BIKESHED_POOL_GUARD: installed=0 reason=on_game_loaded_refused");
