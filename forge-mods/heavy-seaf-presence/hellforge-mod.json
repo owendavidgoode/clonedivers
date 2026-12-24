@@ -2,7 +2,7 @@
   "format": 1,
   "id": "local.heavy-seaf-presence",
   "name": "Heavy SEAF Presence Everywhere",
-  "version": "1.2.0-clonedivers.46",
+  "version": "1.2.0-clonedivers.47",
   "description": "Heavy SEAF for build 25480438 and SDK 20. Bundled Stealth, Riot Control and Tank Hunter roster with native host steering. Enable SEAF Squad Stratagems (local.mod-9fd7880666f6) alongside and keep standalone Smarter SEAF disabled.",
   "gameplay": true,
   "code": {

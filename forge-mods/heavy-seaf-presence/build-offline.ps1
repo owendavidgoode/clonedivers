@@ -11,6 +11,7 @@ param(
 $ErrorActionPreference='Stop'
 $mod=$PSScriptRoot
 if (!$BuildDir) { $BuildDir = Join-Path $mod 'build' }
+$BuildDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BuildDir)
 if (!$CliPath) {
     if (!$ZigRoot) { $ZigRoot = Split-Path -Path (Get-Command -Name 'zig.exe' -CommandType Application).Source -Parent }
     $CliPath = Join-Path (Split-Path (Split-Path $ZigRoot -Parent) -Parent) 'app\cli\HellForge.Cli.exe'
@@ -27,26 +28,48 @@ $compiler=Join-Path $workspace 'tools\zig'
 $out=Join-Path $mod 'dist'
 $fixture=Join-Path $BuildDir ('fixture-'+[guid]::NewGuid().ToString('N'))
 
-if (Test-Path -LiteralPath $stage) {
-    $stageItem = Get-Item -LiteralPath $stage -Force
-    if ($stageItem.FullName -ne [IO.Path]::GetFullPath($stage) -or
-        ($stageItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unsafe build staging directory' }
-    Remove-Item -LiteralPath $stageItem.FullName -Recurse -Force
+foreach ($dir in $BuildDir,$workspace,(Split-Path $compiler),(Split-Path $stage),(Split-Path $sdk)) {
+    if ((Test-Path -LiteralPath $dir) -and
+        ((Get-Item -LiteralPath $dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Unsafe build directory: $dir"
+    }
 }
-New-Item -ItemType Directory -Force $stage,$sdk,(Split-Path $compiler),$fixture,$out,$globalZigCache | Out-Null
+$ZigRoot = (Resolve-Path -LiteralPath $ZigRoot).ProviderPath.TrimEnd('\','/')
+if (!(Test-Path -LiteralPath $compiler)) {
+    New-Item -ItemType Directory -Force -Path (Split-Path $compiler) | Out-Null
+    New-Item -ItemType Junction -Path $compiler -Target $ZigRoot | Out-Null
+}
+$compilerLink = Get-Item -LiteralPath $compiler -Force
+if ($compilerLink.LinkType -ne 'Junction' -or
+    [IO.Path]::GetFullPath(@($compilerLink.Target)[0]).TrimEnd('\','/') -ne $ZigRoot) {
+    throw "Compiler junction target differs from $ZigRoot at $compiler"
+}
+$zigVersion = (& "$compiler\zig.exe" version | Out-String).Trim()
+if ($LASTEXITCODE -ne 0 -or $zigVersion -cne '0.17.0') {
+    throw "Expected Zig 0.17.0 at $ZigRoot, got '$zigVersion' (exit $LASTEXITCODE)"
+}
+Write-Host "ZigVersion=$zigVersion"
+"ZigVersion=$zigVersion","ZigRoot=$ZigRoot" | Set-Content -LiteralPath "$BuildDir\compiler.log"
+
 $sdkSource = Join-Path $cliRoot 'app\sdk'
 if (!(Test-Path -LiteralPath (Join-Path $sdkSource 'hellforge_mod.h'))) { throw 'HellForge CLI SDK missing' }
+if ((Resolve-Path -LiteralPath $sdkSource).ProviderPath -eq $sdk) { throw 'SDK source overlaps staging' }
+foreach ($dir in $stage,$sdk) {
+    if (!(Test-Path -LiteralPath $dir)) { continue }
+    $stageItem = Get-Item -LiteralPath $dir -Force
+    if (!$stageItem.PSIsContainer -or $stageItem.FullName -ne [IO.Path]::GetFullPath($dir) -or
+        ($stageItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unsafe build staging directory' }
+    if ($dir -eq $sdk -and (Get-ChildItem -LiteralPath $dir -Force | Where-Object {
+        $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        ($_.Extension -ne '.h' -and $_.Name -ne 'tools.json')
+    })) { throw 'Unexpected SDK staging contents' }
+    Remove-Item -LiteralPath $stageItem.FullName -Recurse -Force
+}
+New-Item -ItemType Directory -Force $stage,$sdk,$fixture,$out,$globalZigCache | Out-Null
 Get-ChildItem -LiteralPath $sdkSource -File -Filter '*.h' | ForEach-Object {
     Copy-Item -LiteralPath $_.FullName -Destination $sdk -Force
 }
 if (Test-Path -LiteralPath (Join-Path $sdkSource 'tools.json')) { Copy-Item -LiteralPath (Join-Path $sdkSource 'tools.json') -Destination $sdk -Force }
-if ((Test-Path -LiteralPath $compiler) -and !(Test-Path -LiteralPath (Join-Path $compiler 'zig.exe'))) {
-    $staleCompiler = Get-Item -LiteralPath $compiler -Force
-    if ($staleCompiler.Attributes -band [IO.FileAttributes]::ReparsePoint) { $staleCompiler.Delete() }
-}
-if (!(Test-Path -LiteralPath $compiler)) {
-    New-Item -ItemType Junction -Path $compiler -Target $zigRoot | Out-Null
-}
 $gameLink = Join-Path $workspace 'game'
 # Offline compilation and source packaging never need a game-directory junction.
 if (Test-Path -LiteralPath $gameLink) {

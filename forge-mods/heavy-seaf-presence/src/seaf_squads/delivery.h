@@ -4,6 +4,7 @@
 #include "loadouts.h"
 #include <memory>
 extern "C" int heavy_seaf_safe_site(uintptr_t game, float* position, unsigned attempt);
+extern "C" int heavy_seaf_admit_support(uintptr_t game, const float* landing);
 namespace seaf {
 struct BeaconTarget {uint32_t entity;std::array<float,3> position;};
 inline BeaconTarget beacon_target(unsigned type,const float* dispatched){
@@ -74,7 +75,7 @@ inline void prune_deliveries(){
  }
 }
 inline void clear_deliveries(){deliveries.clear();deliveries.shrink_to_fit();}
-inline uint32_t deliver(float* position,const Loadout* roster,uint64_t shuttle,const bool& retired,unsigned attempt){
+inline uint32_t deliver(float* position,const Loadout* roster,uint64_t shuttle,const bool& retired,unsigned attempt,bool direct,bool& entered){
  require(shuttle==shuttle_resource,"unexpected SEAF delivery hull");
  // The queued beacon can be occupied by the time the constructor runs.
  int clear=heavy_seaf_safe_site(game,position,attempt);
@@ -84,6 +85,12 @@ inline uint32_t deliver(float* position,const Loadout* roster,uint64_t shuttle,c
  auto root=ptr(game+0x346BF98);require(read<uint16_t>(root+0xF3F828)==1,"constructor busy");require(has_free_entity_slot(root,em_layout()),"no free shuttle slot");
  auto defaults=bytes(root+15986472,0x8A0);require(std::all_of(defaults.begin(),defaults.end(),[](unsigned char b){return b==0;}),"default spawn context changed");
  auto d=std::make_unique<Delivery>(position,roster);auto p=d.get();deliveries.push_back(std::move(d));
+ if(retired)return 0;
+ if(direct&&!heavy_seaf_admit_support(game,position)){
+  deliveries.pop_back();
+  throw std::runtime_error("population gate refused support shuttle");
+ }
+ entered=true;
  native<uint32_t*(*)(uint32_t*,uint64_t,void*)>(0xFD9710)(&p->out,shuttle,p->creation);
  if(retired)return 0;
  auto desc=network_descriptor(p->out);

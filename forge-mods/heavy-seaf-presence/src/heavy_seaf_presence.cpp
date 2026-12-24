@@ -1169,7 +1169,7 @@ static uint32_t WaveCallTypeFor(int support_squads, uint32_t pending_type = 0u)
     if (!support_squads) return 116u;
     if (!heavy_seaf_squads_ready()) return 116u;
     if (!heavy_seaf_squads_can_spawn()) {
-        if (!g_custom_cap_waiting) { g_custom_cap_waiting = 1; Log("custom SEAF limit reached (18 living troops); wave will resume after casualties"); }
+        if (!g_custom_cap_waiting) { g_custom_cap_waiting = 1; Log("custom SEAF limit reached, wave waiting for six of 18 troop slots"); }
         return CUSTOM_SQUAD_WAIT;
     }
     g_custom_cap_waiting = 0;
@@ -1435,14 +1435,64 @@ static int HeavyIsProvenNonWalkingResource(uint64_t res)
     }
 }
 
+// Chaos v34 owned_alias_specs.h, in registration order. Resolve for the
+// population census only. Combat still requires a known native target.
+static uint64_t HeavyWalkingBase(uint64_t res)
+{
+    switch (res) {
+        case 0x00c3ef3a07ff260bULL: return 0x4019623142351cb6ULL; // owned_bots_0
+        case 0x1b842496c28542e1ULL: return 0x78e1497571012c47ULL; // owned_squids_0
+        case 0x536c147cff9f09e9ULL: return 0x51eea86bf6997e4eULL; // owned_bugs_0
+        case 0x455c1fab9b97b7a9ULL: return 0xd8cbc4a807a6d035ULL; // owned_bots_1
+        case 0x5cdc279800556284ULL: return 0x0adc9f9173ad8e1dULL; // owned_squids_1
+        case 0x096285ed1a0327c7ULL: return 0x72a83e49ced6db3dULL; // owned_bugs_1
+        case 0xfcbcbb88efd56aefULL: return 0x2a12104f2853ae16ULL; // owned_bots_2
+        case 0x592b5071570df8efULL: return 0x44458a2c52b002fbULL; // owned_squids_2
+        case 0x14765c8f42e37dd0ULL: return 0xaab438596f5e8fd9ULL; // owned_bugs_2
+        case 0x2d94783eef340833ULL: return 0xa71aafd82c6ebc92ULL; // owned_bots_3
+        case 0x37432411764a3727ULL: return 0xda40bb347c7447f2ULL; // owned_squids_3
+        case 0x3d32afe2418300a9ULL: return 0xbe39e313a1e46bb9ULL; // owned_bugs_3
+        case 0xd0bddb38ddb80d2bULL: return 0xa6a68d8af177f3a1ULL; // owned_bots_4
+        case 0x0f457f9704edbd08ULL: return 0x604a794ec45bb820ULL; // owned_squids_4
+        case 0x50266045fe378dcaULL: return 0x3d0e03e2d574e1caULL; // owned_bugs_4
+        case 0xe35557312e70617fULL: return 0xae63e525853d7044ULL; // owned_bots_5
+        case 0xf386801c512958c7ULL: return 0xe8f19a0aa958e46dULL; // owned_squids_5
+        case 0x2017c59865c37a84ULL: return 0xa1f37bf2a40fbde4ULL; // owned_bugs_5
+        case 0x2f54a057d228eb46ULL: return 0x3e0537d606438feaULL; // owned_bots_6
+        case 0x8afbccf6a5001950ULL: return 0x965eae5a51acdd4aULL; // owned_squids_6
+        case 0xdad7717f15bcb3aeULL: return 0x1a7fcdff98c664b0ULL; // owned_bugs_6
+        case 0x7c42af4f903979a5ULL: return 0x53d8919d7b8abd67ULL; // owned_bots_7
+        case 0x51c20abf89e4071eULL: return 0x67dc32dca4f02d33ULL; // owned_squids_7
+        case 0x887d4a39cf1efedfULL: return 0xa05bd1ec67b3ac4cULL; // owned_bugs_7
+        case 0xa1ff97634889be06ULL: return 0x63df3d07b7424588ULL; // owned_bots_8
+        case 0x75c2b774ba531d3bULL: return 0x20b9c7734daead65ULL; // owned_squids_8
+        case 0x29f970914108302dULL: return 0x9e2e17f2ccccafddULL; // owned_bugs_8
+        case 0x43e16349762ae8e8ULL: return 0xd37e8d120d2836e3ULL; // owned_bots_9
+        case 0x237c8d903b4d3344ULL: return 0x453fe22c634eb30fULL; // owned_squids_9
+        case 0x4d75dd6332704884ULL: return 0xdcf8e74212fbee3bULL; // owned_bugs_9
+        case 0x2a100f2155bd5297ULL: return 0xef570293245a17c2ULL; // owned_bots_10
+        case 0xa22c3497e5c1944bULL: return 0x905809a4c28d8a45ULL; // owned_squids_10
+        case 0xc464945b941cdea7ULL: return 0xf79cd8bb654397dfULL; // owned_bugs_10
+        case 0x6f1f242b8d812964ULL: return 0xbc242702fb46b7e7ULL; // owned_bots_11
+        case 0x9b9f34a7d441eee1ULL: return 0xcc188f0c80505c6cULL; // owned_squids_11
+        case 0xd8217967af040989ULL: return 0x6b202392f4ab605eULL; // owned_bugs_11
+        default: return res;
+    }
+}
+
 static int HeavyIsWalkingAiResource(uint64_t res)
 {
+    res = HeavyWalkingBase(res);
     if (!res || HeavyIsProvenNonWalkingResource(res)) return 0;
     return HeavyIsSeafSoldierResource(res) || HeavyIsKnownEnemyResource(res);
 }
 
+static inline int HeavyIsShootableSeafLaatResource(uint64_t res);
+static uint32_t HeavyCensusHullBit(uint32_t entity, uint64_t resource);
+
 static int HeavyInspectEmAndWalkingAi(uintptr_t game, CdEmLayout* out_layout, uint32_t* out_free_slots,
-                                      uint32_t* out_live_em, uint32_t* out_walking_ai, int* out_em_seaf)
+                                      uint32_t* out_live_em, uint32_t* out_walking_ai, int* out_em_seaf,
+                                      uint32_t* out_present_hulls = nullptr)
 {
     static uint8_t s_em_desc_buf[CD_EM_MAX_CAPACITY * CD_EM_RECORD_STRIDE];
     uintptr_t factory = 0, desc_base = 0;
@@ -1454,6 +1504,7 @@ static int HeavyInspectEmAndWalkingAi(uintptr_t game, CdEmLayout* out_layout, ui
     if (out_live_em) *out_live_em = 0u;
     if (out_walking_ai) *out_walking_ai = 0u;
     if (out_em_seaf) *out_em_seaf = 0;
+    if (out_present_hulls) *out_present_hulls = 0u;
 
     if (game == 0 || !g_api || !ApiRd(game + 0x346bf98u, &factory, 8) || factory < 0x10000u) return 0;
     if (!ApiRd(game + 0x348456cu, &invalid, 4)) return 0;
@@ -1473,6 +1524,8 @@ static int HeavyInspectEmAndWalkingAi(uintptr_t game, CdEmLayout* out_layout, ui
             continue;
         }
         ++live_em;
+        if (out_present_hulls && HeavyIsShootableSeafLaatResource(res))
+            *out_present_hulls |= HeavyCensusHullBit(eid, res);
         if (HeavyIsWalkingAiResource(res)) {
             ++walking_ai;
         }
@@ -1487,17 +1540,6 @@ static int HeavyInspectEmAndWalkingAi(uintptr_t game, CdEmLayout* out_layout, ui
     if (out_em_seaf) *out_em_seaf = em_seaf;
     return 1;
 }
-
-#ifdef HEAVY_SEAF_UNIT_TEST
-static int HeavyHasEntityHeadroom(uintptr_t game, uint32_t min_free)
-{
-    CdEmLayout layout;
-    uint32_t free_slots = 0u, walking_ai = 0u;
-    if (!HeavyInspectEmAndWalkingAi(game, &layout, &free_slots, NULL, &walking_ai, NULL)) return 0;
-    if (walking_ai >= HEAVY_MAX_WALKING_AI_GATE) return 0;
-    return free_slots >= min_free;
-}
-#endif
 
 #define HEAVY_PELICAN_CARGO_TROOPS   6
 #define HEAVY_PELICAN_INFLIGHT_MS    25000ULL
@@ -1516,6 +1558,17 @@ struct HeavyInflightShuttle {
 };
 
 static HeavyInflightShuttle g_inflight_shuttles[HEAVY_MAX_INFLIGHT_SHUTTLES];
+// Only a bound, matching hull in this census already occupies a descriptor.
+static uint32_t HeavyCensusHullBit(uint32_t entity, uint64_t resource)
+{
+    static_assert(HEAVY_MAX_INFLIGHT_SHUTTLES <= 32);
+    for (int i = 0; i < HEAVY_MAX_INFLIGHT_SHUTTLES; ++i) {
+        const auto& s = g_inflight_shuttles[i];
+        if (s.bound_entity == entity && s.expected_resource == resource) return 1u << i;
+    }
+    return 0;
+}
+
 static int g_inflight_last_living = -1;
 static volatile LONG g_in_admitted_1401_spawn_scope = 0;
 static float g_last_seaf_landing[3];
@@ -1660,7 +1713,9 @@ static int HeavyCanAdmitSeafSpawn(uintptr_t game, int eff_ceiling, int* out_livi
     int em_seaf = 0;
     int cap = (eff_ceiling > 0 && eff_ceiling <= HEAVY_MAX_BOT_SAFE_SEAF_CEILING)
               ? eff_ceiling : HEAVY_MAX_BOT_SAFE_SEAF_CEILING;
-    if (!HeavyInspectEmAndWalkingAi(game, &layout, &free_slots, &live_em, &walking_ai, &em_seaf)) {
+    if (brain.cfg.game && OptionsSmarterSeaf() && cap > steer::max_soldiers) cap = steer::max_soldiers;
+    uint32_t present_hulls = 0;
+    if (!HeavyInspectEmAndWalkingAi(game, &layout, &free_slots, &live_em, &walking_ai, &em_seaf, &present_hulls)) {
         if (out_living_seaf) *out_living_seaf = cap;
         if (out_walking_ai) *out_walking_ai = HEAVY_MAX_WALKING_AI_GATE;
         if (out_live_em) *out_live_em = HEAVY_MAX_LIVE_EM_GATE;
@@ -1670,14 +1725,17 @@ static int HeavyCanAdmitSeafSpawn(uintptr_t game, int eff_ceiling, int* out_livi
     int living = (em_seaf > pool_seaf) ? em_seaf : pool_seaf;
     int inflight = HeavyReconcileInflightSeaf(HeavyNowMs(), living);
     int committed = living + inflight;
-    int shuttle_cost = (cap >= HEAVY_PELICAN_CARGO_TROOPS) ? HEAVY_PELICAN_CARGO_TROOPS : 1;
     if (out_living_seaf) *out_living_seaf = committed;
     if (out_walking_ai) *out_walking_ai = walking_ai;
     if (out_live_em) *out_live_em = live_em;
 
-    if (committed + shuttle_cost > cap) return 0;
-    if (walking_ai + (uint32_t)inflight >= HEAVY_MAX_WALKING_AI_GATE) return 0;
-    if (free_slots < HEAVY_EM_FREE_RESERVE_SLOTS + (uint32_t)inflight) return 0;
+    if (committed + HEAVY_PELICAN_CARGO_TROOPS > cap) return 0;
+    const uint32_t passengers = (uint32_t)inflight + HEAVY_PELICAN_CARGO_TROOPS;
+    if (walking_ai + passengers > HEAVY_MAX_WALKING_AI_GATE) return 0;
+    uint32_t hulls = 1; // Proposed flight, plus booked hulls not yet in the census.
+    for (int i = 0; i < HEAVY_MAX_INFLIGHT_SHUTTLES; ++i)
+        if (g_inflight_shuttles[i].remaining_troops > 0 && !(present_hulls & (1u << i))) ++hulls;
+    if (free_slots < HEAVY_EM_FREE_RESERVE_SLOTS + passengers + hulls) return 0;
     return 1;
 }
 
@@ -1736,7 +1794,6 @@ static void HeavyClearRecentSeafSpawns(void)
     InterlockedExchange(&g_seaf_cull_urgent, 0);
 }
 
-static inline int HeavyIsShootableSeafLaatResource(uint64_t res);
 static inline void HeavyLaatNotifySpawn(uint32_t entity, uint64_t resource);
 static inline void HeavyLaatMissionBoundary(bool entering);
 static bool HeavyVehicle(uint64_t type);
@@ -2507,13 +2564,13 @@ static void RegisterCallIn(void)
     // Use the same verified pack order as the shuttle guns, even on joiners.
     if (OptionsVerifiedEmpirePack()) {
         call.title = "Imperial Squad Reinforcement";
-        call.description = "The local Imperial garrison sends three stormtrooper squads to the beacon.";
+        call.description = "The local Imperial garrison sends a stormtrooper squad to the beacon. Host and solo calls can receive two additional squads if capacity allows.";
     } else if (OptionsVerifiedClonesPack()) {
         call.title = "Republic Clone Squad";
-        call.description = "The Grand Army of the Republic deploys three clone trooper squads at the beacon.";
+        call.description = "The Grand Army of the Republic deploys a clone trooper squad to the beacon. Host and solo calls can receive two additional squads if capacity allows.";
     } else {
         call.title = "SEAF Reinforcement";
-        call.description = "A Heavy SEAF Presence wave at the beacon: three squads. Turn off Constant drops on the MODS page when you want SEAF only on call.";
+        call.description = "Heavy SEAF Presence sends a squad to the beacon. Host and solo calls can receive two additional squads if capacity allows.";
     }
     call.code = "LRLRUD";
     call.cooldown = 90.0f;
@@ -2555,7 +2612,7 @@ static void PrepareCallIn(void)
     if (delivery == 6u && ours == (uint64_t)(uintptr_t)g_seaf_payload) {
         if (!g_call_ready) {
             g_call_ready = 1;
-            Log("SEAF Reinforcement starts a wave of 3. Constant drops are %s.", OptionsConstant() ? "on" : "off");
+            Log("SEAF Reinforcement ready. Host and solo calls can receive up to two extra squads. Constant drops are %s.", OptionsConstant() ? "on" : "off");
         }
         return;
     }
@@ -2588,7 +2645,7 @@ static void PrepareCallIn(void)
         ApiWr(to + 0xb0, &icon, 8);
 }
 
-/* The throw lands squad 1 at the beacon. These two finish the Heavy SEAF Presence wave of 3. */
+/* The native throw requests one squad. Only host and solo throws can queue follow-ups. */
 static int g_call_left;
 static int g_call_k;
 static float g_beacon[3];
@@ -2754,6 +2811,21 @@ static int HeavyIsHostOrSolo(void)
 #include "seaf_laat_combat.h"
 #include "seaf_squads/friendly_fire.h"
 
+// Direct beacons have no director reservation. Book only a cleared flight,
+// before the native constructor can re-enter the host's spawn handlers.
+extern "C" int heavy_seaf_admit_support(uintptr_t game, const float* landing)
+{
+    const uint64_t epoch = g_wave_epoch;
+    if (!HeavyFlightAuthority(epoch)) return 0;
+    const int difficulty = HeavyReadMissionDifficulty(game);
+    if (!difficulty) return 0;
+    int ceiling = 0;
+    OptionsResolveForDifficulty(difficulty, nullptr, nullptr, nullptr, nullptr, &ceiling);
+    if (!HeavyCanAdmitSeafSpawn(game, ceiling, nullptr, nullptr, nullptr) || !HeavyFlightAuthority(epoch)) return 0;
+    HeavyRecordAdmittedSeafShuttle(HeavyNowMs(), g_inflight_last_living, seaf::shuttle_resource, landing);
+    return 1;
+}
+
 // Full entity identities, never engine pointers. A new avatar or an unreadable
 // player restarts the observation window for the whole squad.
 struct HeavySeparation {
@@ -2882,7 +2954,7 @@ static void OnCallIn(HfMod* mod, const HfEventInfo* event, void* user)
         return;
     }
     HeavyBeginCall(request);
-    Log("SEAF Reinforcement: wave of 3 at the beacon");
+    Log("SEAF Reinforcement: two follow-ups requested at the beacon");
 }
 
 static bool HeavySiteCanContinue(bool manual, int squad)
@@ -3481,7 +3553,10 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
 {
     HANDLE thread;
     const char* build;
-    if (hf == NULL || mod == NULL || hf->version < 20 || hf->session == NULL || hf->game_state == NULL) return 1;
+    if (!hf || !mod || hf->version < 20 || hf->size < offsetof(HfApi, set_status) + sizeof hf->set_status ||
+        !hf->build_id || !hf->session || !hf->game_state) return 1;
+    build = hf->build_id();
+    if (!build || strcmp(build, "25480438") != 0) return 1;
     g_api = hf;
     g_mod = mod;
     g_rescan = 1;
@@ -3491,12 +3566,11 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     InitSig();
     InitializeCriticalSection(&g_lock);
     HeavyClearRecentSeafSpawns();
-    build = hf->build_id();
     OptionsMenuStart(hf, mod);
     HeavyInstallProtection(build);
-    if (build && !strcmp(build, "25480438")) HeavyRegisterBolt();
-    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.46: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
-        MODIFIER, MARKER, SquadStep(), OptionsConstant(), OptionsWaveCeiling(), build != NULL ? build : "?");
+    HeavyRegisterBolt();
+    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.47: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
+        MODIFIER, MARKER, SquadStep(), OptionsConstant(), OptionsWaveCeiling(), build);
     g_squads_tick_joined = (heavy_seaf_squads_init(hf, mod) == 0) ? 1 : 0;
     if (!g_squads_tick_joined) Log("custom squad delivery did not initialize; waves will use regular SEAF");
     /* Clonedivers local repair: the pool needs decoded game.dll; initialize in OnGameLoaded. */

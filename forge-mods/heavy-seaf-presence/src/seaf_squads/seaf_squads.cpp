@@ -11,6 +11,7 @@
 #include "maintenance.h"
 #include "mission_lifetime.h"
 #include "assets.h"
+#include <atomic>
 #include <deque>
 #include <set>
 namespace seaf {
@@ -25,8 +26,10 @@ static constexpr size_t max_live_custom_troops=18;
 struct Job {unsigned squad;Descriptor shuttle;float elapsed{};bool grouped{},equipped{};unsigned next_slot{};std::vector<Soldier> troops;};
 static std::deque<Job> jobs;static std::vector<Soldier> soldiers;
 static std::vector<Descriptor> live_troops;
-struct PendingCall {unsigned squad;std::array<float,3> position;unsigned attempt;};
+struct PendingCall {unsigned squad;std::array<float,3> position;unsigned attempt;bool direct;};
 static std::deque<PendingCall> pending_calls;
+static unsigned unverified_troops;
+static std::atomic<bool> delivery_registered{false};
 static bool deliveries_retired;
 struct Arrival {unsigned squad;Descriptor identity;float elapsed{};};
 static std::vector<Arrival> arrivals;
@@ -51,7 +54,7 @@ static bool capacity_for_squad(){
  size_t pending=pending_calls.size()*6;
  if(deliveries_retired)return pending+6<=max_live_custom_troops;
  for(const auto& job:jobs){if(!job.equipped)pending+=6;else for(const auto& troop:job.troops)if(!troop.landed)pending++;}
- return live_troops.size()+pending+6<=max_live_custom_troops;
+ return live_troops.size()+unverified_troops+pending+6<=max_live_custom_troops;
 }
 static bool equip(Job& job){
  auto roster=squads[job.squad].roster;
@@ -107,19 +110,28 @@ static void DispatchCalls(){
  // Activation notifications can run inside the native beacon dispatcher. Only
  // construct entities after that stack has returned, from the update callback.
  while(!deliveries_retired && !pending_calls.empty()){
-  auto call=pending_calls.front();pending_calls.pop_front();auto& s=squads[call.squad];
+  // Keep this call in the custom troop count across native re-entry.
+  auto call=pending_calls.front();auto& s=squads[call.squad];
+  bool entered=false;
   try{mission();prove();population();if(deliveries_retired)return;
-   auto id=deliver(call.position.data(),s.roster,s.shuttle,deliveries_retired,call.attempt);
+   auto id=deliver(call.position.data(),s.roster,s.shuttle,deliveries_retired,call.attempt,call.direct,entered);
    if(deliveries_retired)return;
    if(!id){
     require(++call.attempt<16,"no clear landing site");
     pending_calls.push_back(call);
+    pending_calls.pop_front();
     return; // one terrain retry per update
    }
    auto d=descriptor(id);
+   if(deliveries_retired)return;
    require(jobs.size()<128,"too many pending deliveries");jobs.push_back(Job{call.squad,d,0.0f,false,false,0u,{}});
+   entered=false; // The job now accounts for all six seats.
    arrivals.push_back(Arrival{call.squad,d,0.0f});api->log(mod,"SQUAD_CALLED: %s; shuttle %u; network %u; target %.1f %.1f %.1f",s.title,id,d.network,call.position[0],call.position[1],call.position[2]);
-  }catch(const std::exception& e){api->log(mod,"SQUAD_CALL_REFUSED: %s: %s",s.title,e.what());}
+  }catch(const std::exception& e){
+   if(entered)unverified_troops+=6; // No reliable passenger identities until mission reset.
+   api->log(mod,"SQUAD_CALL_REFUSED: %s: %s",s.title,e.what());
+  }
+  if(!deliveries_retired)pending_calls.pop_front();
  }
 }
 static void Prepare(HfMod*,HfEvent,void*){
@@ -127,7 +139,7 @@ static void Prepare(HfMod*,HfEvent,void*){
  catch(const std::exception& e){failed=true;api->log(mod,"SQUADS_REFUSED: %s",e.what());}
 }
 static void Tick(HfMod*,float dt,void*){
- if(squad_tick_busy)return;
+ if(!delivery_registered||squad_tick_busy)return;
  SquadTickScope scope;
  static float live_check;
  static bool was_host;
@@ -139,7 +151,7 @@ static void Tick(HfMod*,float dt,void*){
   const bool retired=deliveries_retired;
   deliveries_retired=false;
   if(!active)pending_calls.clear(); // an accepted exit already discarded older calls
-  jobs.clear();soldiers.clear();live_troops.clear();arrivals.clear();clear_deliveries();
+  jobs.clear();soldiers.clear();live_troops.clear();unverified_troops=0;arrivals.clear();clear_deliveries();
   live_check=0;
   reset_squad_buffers(retired);
  }
@@ -190,29 +202,33 @@ extern "C" void heavy_seaf_squads_exit(void){
 }
 
 extern "C" int heavy_seaf_squads_init(const HfApi* hf,HfMod* owner){
- using namespace seaf;api=hf;mod=owner;
+ using namespace seaf;
+ if(delivery_registered)return hf==api&&owner==mod?0:1;
+ api=hf;mod=owner;
  try {require(hf&&hf->version>=9,"HellForge SDK 9 is required");require(hf->build_id()&&!strcmp(hf->build_id(),"25480438"),"game layout has not been validated");
   for(auto& s:squads)s.shuttle=shuttle_resource;
-  require(!hf->on(owner,HF_EVENT_ENTITIES_READY,Prepare,nullptr),"ready subscription failed");
   require(tm_tick_join(hf,owner,Tick,nullptr,"Heavy SEAF squads")!=0,"shared game-thread update unavailable");
+  require(hf->on&&!hf->on(owner,HF_EVENT_ENTITIES_READY,Prepare,nullptr),"ready subscription failed");
+  delivery_registered=true;
   hf->log(owner,"Bundled SEAF squad delivery initialized");return 0;
- }catch(const std::exception& e){if(hf)hf->log(owner,"SQUAD_REGISTRATION_FAILED: %s",e.what());return 1;}
+ }catch(const std::exception& e){tm_tick_leave(Tick,nullptr);if(hf)hf->log(owner,"SQUAD_REGISTRATION_FAILED: %s",e.what());return 1;}
 }
 
 extern "C" int heavy_seaf_support_call(unsigned squad,unsigned type,const float* dispatched){
  using namespace seaf;
  if(!host()||squad>=4||type==0||dispatched==nullptr||!api||!mod)return 0;
  try{
-  require(prepared&&!failed&&assets_ready,"squad assets are not ready");
+  require(delivery_registered&&prepared&&!failed&&assets_ready,"squad assets are not ready");
   require(pending_calls.size()<128,"delivery queue full");
   auto target=beacon_target(type,dispatched);
-  PendingCall call{};call.squad=squad;for(unsigned n=0;n<3;n++)call.position[n]=target.position[n];pending_calls.push_back(call);
+  require(capacity_for_squad(),"custom squad limit reached (18 troops)");
+  PendingCall call{};call.squad=squad;call.direct=true;for(unsigned n=0;n<3;n++)call.position[n]=target.position[n];pending_calls.push_back(call);
   api->log(mod,"SUPPORT_SQUAD_QUEUED: %s; beacon %u; landing %.1f %.1f %.1f; dispatch %.1f %.1f %.1f",squads[squad].title,target.entity,call.position[0],call.position[1],call.position[2],dispatched[0],dispatched[1],dispatched[2]);
   return 1;
  }catch(const std::exception& e){api->log(mod,"SUPPORT_SQUAD_REFUSED: %s: %s",squads[squad].title,e.what());return 0;}
 }
 
-extern "C" int heavy_seaf_squads_ready(void){return seaf::prepared&&!seaf::failed&&seaf::assets_ready;}
+extern "C" int heavy_seaf_squads_ready(void){return seaf::delivery_registered&&seaf::prepared&&!seaf::failed&&seaf::assets_ready;}
 extern "C" int heavy_delivery_role(uint32_t id) {
     if (!seaf::deliveries_retired)
         for (const auto& t : seaf::soldiers)
@@ -233,7 +249,7 @@ extern "C" int heavy_seaf_squad_owned(uint32_t id){
 extern "C" int heavy_seaf_squads_can_spawn(void){return seaf::capacity_for_squad();}
 extern "C" int heavy_seaf_spawn_squad(unsigned squad,const float* position){
  using namespace seaf;
- if(!host()||squad>=4||position==nullptr||!heavy_seaf_squads_ready()||pending_calls.size()>=128)return 0;
+ if(!host()||squad>=4||position==nullptr||!heavy_seaf_squads_ready()||pending_calls.size()>=128||!capacity_for_squad())return 0;
  try{for(unsigned n=0;n<3;n++)require(std::isfinite(position[n])&&std::abs(position[n])<99000,"invalid landing point");
   PendingCall call{};call.squad=squad;for(unsigned n=0;n<3;n++)call.position[n]=position[n];pending_calls.push_back(call);
   api->log(mod,"SQUAD_QUEUED: %s; landing %.1f %.1f %.1f",squads[squad].title,position[0],position[1],position[2]);return 1;
