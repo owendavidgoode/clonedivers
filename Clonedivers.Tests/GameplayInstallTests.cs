@@ -365,6 +365,14 @@ internal static class GameplayInstallTests
                 catalog.Artifacts[i] = updated;
             }
 
+            // Sibling installations share the staged fixtures but have independent journals.
+            if (!retainArchives)
+                foreach (bool legacy in new[] { false, true })
+                {
+                    await InterruptedImportAsync(client, legacy, check);
+                    await LostLoaderSwitchAckAsync(Path.GetDirectoryName(install)!, legacy, check);
+                }
+
             cli.FailNextModPack = true;
             bool freshRestored = false;
             try { await client.InstallGameplayAsync(client.GameplayCache, activeMode: "empire"); }
@@ -641,6 +649,167 @@ internal static class GameplayInstallTests
                     "Gameplay rollback reverses its own order change when the applied sequence still matches");
             mods.Clear();
             mods.AddRange(original);
+        }
+    }
+
+    static async Task InterruptedImportAsync(HellForgeClient fixture, bool legacy, Action<bool, string> check)
+    {
+        const string id = HellForgePreset.CleanExit;
+        var artifact = HellForgeGameplayCatalog.Pinned.Artifacts.Single(a => a.Id == id);
+        foreach (var state in new[] { "absent", "original", "exact", "changed", "switched", "removed", "unreadable" })
+        {
+            var root = Path.Combine(Path.GetDirectoryName(fixture.Root)!, $"interrupted-{state}-{legacy}");
+            var cli = new Fake050CliCommands(root);
+            var folder = Path.Combine(root, "mods", id);
+            var file = Path.Combine(folder, "payload.bin");
+            bool replacement = state is "original" or "changed" or "switched" or "removed";
+            if (replacement)
+            {
+                await cli.RunAsync(["mod-add", "--file", Path.Combine(fixture.GameplayCache, artifact.FileName)]);
+                File.WriteAllText(file, "previous payload");
+            }
+
+            // Bingus is confirmed first. Stop before the first catalog read after Clean Exit's successful mod-add.
+            int imports = cli.Imports;
+            var stop = new LoseAcknowledgement(cli, args => args[0] == "mods" && cli.Imports == imports + 2, apply: false);
+            var setup = new HellForgeClient(root, stop) { RequireCliQuiescent = () => { } };
+            bool interrupted = false;
+            try { await setup.InstallGameplayAsync(setup.GameplayCache); }
+            catch (HellForgeCommandOutcomeUnknownException) { interrupted = true; }
+            var path = setup.PackIntentPath + ".gameplay.json";
+            var journal = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!;
+            var changes = journal["Changes"]!;
+            var installed = changes["InstalledByTx"]!;
+            var backup = journal["Backup"]!.GetValue<string>();
+            var archive = Path.Combine(backup, artifact.FileName);
+            var saved = replacement ? File.ReadAllBytes(archive) : null;
+            check(interrupted && cli.Calls[^1][0] == "mod-add" && File.ReadAllText(file).StartsWith("clean-mod-payload:") &&
+                installed[HellForgePreset.BingusSharedLoader]?.GetValue<string>().Length == 64 &&
+                changes["PendingImport"]?.GetValue<string>() == id && installed[id] == null,
+                $"A successful mod-add without readback stays separate from confirmed imports ({state}, legacy={legacy})");
+            if (legacy)
+            {
+                changes.AsObject().Remove("PendingImport");
+                installed[id] = "";
+                // An interrupted upgrade must keep previous opt-outs even when the journal is retired.
+                journal["PriorCatalog"] = HellForgeGameplayCatalog.Pinned.Id;
+                journal["OptionalDefaults"] = new System.Text.Json.Nodes.JsonArray(HellForgePreset.DoubledStratagems);
+                File.WriteAllText(path, journal.ToJsonString());
+            }
+            var pending = File.ReadAllText(path);
+            if (state is "absent" or "removed") await cli.RunAsync(["mod-remove", "--id", id]);
+            if (state is "original" or "switched") File.WriteAllText(file, "previous payload");
+            if (state == "switched") await cli.RunAsync(["mod-switch", "--id", id, "--on", "no"]);
+            if (state == "changed") File.WriteAllText(file, "another window's payload");
+            if (state == "unreadable") File.Delete(Path.Combine(folder, "hellforge-mod.json"));
+            var payload = File.Exists(file) ? File.ReadAllText(file) : null;
+            cli.Calls.Clear();
+            var recovery = new HellForgeClient(root, cli) { RequireCliQuiescent = () => { } };
+            string? message = null;
+            try { await recovery.RecoverGameplayAsync(); }
+            catch (Exception e) when (e is InvalidOperationException or InvalidDataException) { message = e.Message; }
+            bool unchanged = (File.Exists(file) ? File.ReadAllText(file) : null) == payload &&
+                (saved == null || File.ReadAllBytes(archive).SequenceEqual(saved));
+            if (state is "absent" or "original")
+                check(message == null && unchanged && recovery.InterruptedGameplayProblem() == null &&
+                    cli.Calls.Where(c => c[0] is "mod-remove" or "mod-add").Single()
+                        .SequenceEqual(["mod-remove", "--id", HellForgePreset.BingusSharedLoader]),
+                    $"Restart leaves the {state} target alone and undoes only confirmed imports (legacy={legacy})");
+            else
+                check(message?.Contains(backup) == true && message.Contains("Prepare again") && unchanged &&
+                    message.Contains("matches the preset") == (state == "exact") &&
+                    (payload == null || cli.Calls.Any(c => c.SequenceEqual(["mod-hash", "--mod", folder]))) &&
+                    recovery.InterruptedGameplayProblem() == null && cli.Calls.All(c => c[0] is "status" or "mods" or "mod-hash") &&
+                    File.Exists(Path.Combine(backup, "before.json")) && !File.Exists(Path.Combine(backup, "outcome.json")) &&
+                    Directory.EnumerateFiles(Path.GetDirectoryName(path)!, Path.GetFileName(path) + ".retired-*")
+                        .Any(p => File.ReadAllText(p) == pending),
+                    $"Restart preserves the {state} target, exact journal and backup for a safe replan (legacy={legacy})");
+            var retry = new HellForgeClient(root, cli) { RequireCliQuiescent = () => { } };
+            var missing = await retry.MissingGameplayAsync();
+            check(retry.InterruptedGameplayProblem() == null && missing.Contains(artifact) == (state is not ("exact" or "switched")) &&
+                missing.Any(a => a.Id == HellForgePreset.DoubledStratagems) == !legacy,
+                $"Prepare replans from live content after a no-readback import ({state}, legacy={legacy})");
+            if (state == "exact")
+            {
+                int before = cli.Imports;
+                await retry.InstallGameplayAsync(retry.GameplayCache);
+                check(cli.Imports == before + missing.Count && (await retry.MissingGameplayAsync()).Count == 0 &&
+                    File.Exists(Path.Combine(backup, "before.json")),
+                    $"Retry reuses the unconfirmed pinned import and completes setup with its backup intact (legacy={legacy})");
+            }
+        }
+    }
+
+    static async Task LostLoaderSwitchAckAsync(string parent, bool legacy, Action<bool, string> check)
+    {
+        const string id = HellForgePreset.BingusSharedLoader;
+        var artifact = HellForgeGameplayCatalog.Pinned.Artifacts.Single(a => a.Id == id);
+        foreach (bool applied in new[] { false, true })
+        {
+            var root = Path.Combine(parent, $"loader-switch-{applied}-{legacy}");
+            var cli = new Fake050CliCommands(root);
+            var fault = new LoseAcknowledgement(cli, args => args[0] == "mod-switch" && args[2] == id, applied);
+            var setup = new HellForgeClient(root, fault) { RequireCliQuiescent = () => { } };
+            await cli.RunAsync(["mod-add", "--file", Path.Combine(setup.GameplayCache, artifact.FileName)]);
+            await cli.RunAsync(["mod-switch", "--id", id, "--on", "no"]);
+            var file = Path.Combine(root, "mods", id, "core", "0000000000000001.patch_0");
+            File.WriteAllText(file, "previous loader");
+            bool interrupted = false;
+            try { await setup.InstallGameplayAsync(setup.GameplayCache); }
+            catch (HellForgeCommandOutcomeUnknownException) { interrupted = true; }
+            var path = setup.PackIntentPath + ".gameplay.json";
+            var journal = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!;
+            var changes = journal["Changes"]!;
+            var index = cli.Mods.FindIndex(m => m.Id == id);
+            var imported = cli.Mods[index];
+            check(interrupted && imported.Enabled == applied && File.ReadAllText(file) == "clean-pack-payload:" + id &&
+                changes["PendingInstalled"]?["Id"]?.GetValue<string>() == id && changes["SwitchedByTx"]![id]?.GetValue<bool>() == false,
+                $"Replacement loader records its disabled state before switching (applied={applied}, legacy={legacy})");
+            if (legacy)
+            {
+                changes.AsObject().Remove("PendingImport");
+                changes["SwitchedByTx"]!.AsObject().Remove(id);
+                File.WriteAllText(path, journal.ToJsonString());
+            }
+            cli.Calls.Clear();
+            var recovery = new HellForgeClient(root, cli) { RequireCliQuiescent = () => { } };
+            cli.Mods[index] = imported with { Name = "Edited elsewhere" };
+            bool refused = false;
+            try { await recovery.RecoverGameplayAsync(); } catch (InvalidDataException) { refused = true; }
+            check(refused && recovery.InterruptedGameplayProblem() != null && cli.Calls.All(c => c[0] is "status" or "mods" or "mod-hash"),
+                $"Interrupted loader switch refuses a third state (applied={applied}, legacy={legacy})");
+            cli.Mods[index] = imported;
+            if (legacy)
+            {
+                // Keep the live stamp valid but break the other half of the disabled-to-enabled pair.
+                var broken = journal.DeepClone();
+                if (applied) broken["Changes"]!["InstalledByTx"]![id] = new string('a', 64);
+                else broken["Changes"]!["PendingInstalled"]!["Stamp"] = new string('a', 64);
+                File.WriteAllText(path, broken.ToJsonString());
+                // Even if someone has put the old payload back, the journal must not authorize a switch.
+                if (applied) File.WriteAllText(file, "previous loader");
+                refused = false;
+                try { await recovery.RecoverGameplayAsync(); } catch (InvalidDataException) { refused = true; }
+                check(refused && recovery.InterruptedGameplayProblem() != null && cli.Calls.All(c => c[0] is "status" or "mods" or "mod-hash"),
+                    $"Legacy loader recovery requires both switch stamps (applied={applied})");
+                if (applied) File.WriteAllText(file, "clean-pack-payload:" + id);
+                File.WriteAllText(path, journal.ToJsonString());
+            }
+            if (legacy && applied)
+            {
+                var retry = new HellForgeClient(root, new LoseAcknowledgement(cli)) { RequireCliQuiescent = () => { } };
+                bool lost = false;
+                try { await retry.RecoverGameplayAsync(); } catch (HellForgeCommandOutcomeUnknownException) { lost = true; }
+                var repaired = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!;
+                check(lost && repaired["Changes"]!["SwitchedByTx"]![id]?.GetValue<bool>() == false &&
+                    File.ReadAllText(file) == "previous loader" && recovery.InterruptedGameplayProblem() != null,
+                    "Legacy loader switch evidence survives a second interruption while restoring the old archive");
+            }
+            await new HellForgeClient(root, cli) { RequireCliQuiescent = () => { } }.RecoverGameplayAsync();
+            check(recovery.InterruptedGameplayProblem() == null && File.ReadAllText(file) == "previous loader" &&
+                !cli.Mods.Single(m => m.Id == id).Enabled && cli.Calls.Count(c => c[0] == "mod-add") == 1 &&
+                cli.Calls.All(c => c[0] != "mod-remove"),
+                $"Restart restores the disabled replacement loader across a lost switch acknowledgement (applied={applied}, legacy={legacy})");
         }
     }
 
