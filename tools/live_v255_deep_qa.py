@@ -5729,13 +5729,14 @@ class Game:
                     view = self.wait_alive()
                     if view and view["avatar"] == getattr(self, "_las98_avatar", None) and world_position(view.get("position")):
                         self._las98_pos = list(view["position"])
-                if not retried_seaf and time.monotonic() - seaf_thrown_at > 68.0:
+                if not retried_seaf and time.monotonic() - seaf_thrown_at > 78.0:
                     retried_seaf = True
                     try:
                         if has_real_cfg:
                             from mission_driver import face_waypoint
                             self.act(dy=-180, seconds=.12)
                         self.throw("seaf")
+                        deadline = max(deadline, time.monotonic() + 115.0)
                         if has_real_cfg:
                             time.sleep(.68)
                             self.act(dy=180, seconds=.12)
@@ -5775,11 +5776,12 @@ class Game:
                             arrived_hp[sh_id] = int(ar.get("hp", 1800))
                         except ValueError:
                             arrived_hp[sh_id] = 1800
-                if any(hp <= 650 for hp in arrived_hp.values()):
-                    # Never expire 4s before a 420-HP shuttle lifts off its pad into the +15.2m crash window.
-                    deadline = max(deadline, min(seaf_thrown_at + 185.0, now_t + 22.0))
+                if any(hp <= 650 for hp in arrived_hp.values()) or any(v >= 3.0 for v in beamed_sec.values()):
+                    # Never expire 2s before a heavily beamed or 420-HP shuttle finishes its climb-out / second pass.
+                    deadline = max(deadline, min(seaf_thrown_at + 235.0, now_t + 24.0))
             nb_sh = self.nearby_shuttles(245.0 if self.mode == "empire" else 195.0)
             airborne_sh = []
+            el_by_id = {}
             cam_pos = ((view.get("camera") or {}).get("position") or view["position"])
             for r in nb_sh:
                 eid = r["entity"]
@@ -5810,11 +5812,12 @@ class Game:
                         continue
                     if spd is not None and spd < 2.4 and pos[2] <= view["position"][2] + 14.0:
                         continue
+                    el_deg = math.degrees(
+                        math.atan2(pos[2] - cam_pos[2], max(0.5, math.hypot(pos[0] - cam_pos[0], pos[1] - cam_pos[1])))
+                    )
+                    el_by_id[eid] = el_deg
                     if has_real_cfg:
-                        el_deg = math.degrees(
-                            math.atan2(pos[2] - cam_pos[2], max(0.5, math.hypot(pos[0] - cam_pos[0], pos[1] - cam_pos[1])))
-                        )
-                        if el_deg < (2.5 if is_wounded else 5.0):
+                        if el_deg < (2.5 if is_wounded else 6.5):
                             continue
                     airborne_sh.append(r)
             shuttles = sorted(
@@ -5822,6 +5825,7 @@ class Game:
                 key=lambda r: (
                     0 if arrived_hp.get(r["entity"], 1800) <= 750
                     else (1 if (beamed_sec[r["entity"]] >= 0.8 or arrived_hp.get(r["entity"], 1800) <= 1450) else 2),
+                    0 if el_by_id.get(r["entity"], 20.0) >= 16.0 else 1,
                     r["distance"],
                 ),
             )
@@ -5876,10 +5880,10 @@ class Game:
                                 break
                             time.sleep(.11)
                     elif isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict) and eid not in landed_z:
-                        # Step laterally ~7.5m between airborne passes; pad landings sidestep inside wounded_pad instead.
+                        # Traverse out of narrow rock pockets across passes instead of oscillating D/A in place.
                         pass_n += 1
-                        lat_k = "D" if pass_n % 2 else "A"
-                        self.act(keys=(lat_k, "SHIFT"), seconds=1.45)
+                        lat_k = ("D", "D", "S", "A", "A", "W")[pass_n % 6]
+                        self.act(keys=(lat_k, "SHIFT"), seconds=1.55)
                 else:
                     with self.during(*labels, period=.08):
                         for _ in range(5):
