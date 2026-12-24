@@ -4422,9 +4422,9 @@ class Game:
                 self.act(dy=-360, seconds=.14)
         self.select_support_weapon()
         if isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict):
-            # Ensure Slot-1 Service Rifle starts with a fresh 45-round magazine after any verify_beam_equipped() probe fire.
+            # Ensure Slot-1 Service Rifle completes full empty-chamber bolt rack (~2.9s) after any verify_beam_equipped() probe fire.
             self.key("R", .2)
-            time.sleep(2.1)
+            time.sleep(3.1)
 
     def _pitch_flat_drop_ground(self, st_cur, *, dy_pitch=620):
         if not (isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
@@ -5436,7 +5436,7 @@ class Game:
                         self.input._send(make_rmb_up())
                         rmb_sent = False
                     self.key("R", .18)
-                    reloading_until = time.monotonic() + 2.15
+                    reloading_until = time.monotonic() + 3.1
                     last_fire_sample_t = time.monotonic()
                 if tick % 3 == 0:
                     self.capture("dive", "impact")
@@ -5453,7 +5453,7 @@ class Game:
             self.event("shuttle_beam", entity=eid, seconds=round(time.monotonic() - t_start, 2))
         if fired_full or (using_rifle and time.monotonic() - t_start >= 1.8):
             self.key("R", .2)
-            time.sleep(2.1)
+            time.sleep(3.1)
         return False
 
     def shuttle(self):
@@ -5538,7 +5538,7 @@ class Game:
                             self.act(mouse="left", seconds=.95, keys=("S",))
                     if view["avatar"] != getattr(self, "_las98_avatar", None):
                         self.key("R", .18)
-                        time.sleep(2.15)
+                        time.sleep(3.1)
                     self.select_support_weapon()
                     view = self.wait_alive()
                     if not view:
@@ -5612,6 +5612,10 @@ class Game:
                                 self.burst(1.4, *labels, period=.14)
                                 break
                             time.sleep(.11)
+                    elif isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict):
+                        # Step laterally 4-5m between passes so a narrow rock pillar cannot occlude consecutive passes.
+                        lat_k = "D" if len(seen) % 2 else "A"
+                        self.act(keys=(lat_k, "SHIFT"), seconds=1.15)
                 else:
                     with self.during(*labels, period=.08):
                         for _ in range(5):
