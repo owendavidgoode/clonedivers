@@ -290,6 +290,14 @@ def emerald(image, box):
     return int(mask.sum())
 
 
+def beam_core_pixels(image, box=(0.36, 0.36, 0.66, 0.70)):
+    """Count ignited high-luminance green laser core pixels, rejecting dim acid-planet sky/moss."""
+    crop = np.asarray(roi(image, box), dtype=np.int16)
+    r, g, b = crop[:, :, 0], crop[:, :, 1], crop[:, :, 2]
+    core = (g >= 220) & ((g - r) >= 55) & (g >= b + 20)
+    return int(core.sum())
+
+
 def bridge_text(mode, monitor, prefix, panel):
     expected, code = {"empire": ("Imperial", "ISD"), "clones": ("Republic", "RSD")}[mode]
     require(includes(monitor, f"{expected} Fleet Command"), "wrong or unreadable wall monitor")
@@ -4342,19 +4350,34 @@ class Game:
         from concurrent.futures import ThreadPoolExecutor
         from hd2h import capture
         self.select_support_weapon()
+        pre_probe = self.dir / "beam-pre-probe.png"
         probe = self.dir / "beam-probe.png"
+        pre_core = 0
+        try:
+            pre_snap = capture.shoot(self.pid, pre_probe)
+            if pre_snap.get("world") is True and pre_probe.is_file():
+                with Image.open(pre_probe) as im_pre:
+                    pre_core = beam_core_pixels(im_pre)
+        except Exception:
+            pre_core = 0
+        finally:
+            pre_probe.unlink(missing_ok=True)
         matched = False
         with ThreadPoolExecutor(max_workers=1) as pool:
-            fut = pool.submit(self.input.fire, seconds=1.1, before_send=self.check)
-            time.sleep(.78)
-            for _ in range(2):
+            # LAS-98 spins up for ~0.85s before igniting; hold 1.40s and require an ignited high-luminance core delta
+            # over pre_core so green acid-planet sky/fog can never false-positive as an equipped beam cannon.
+            fut = pool.submit(self.input.fire, seconds=1.40, before_send=self.check)
+            time.sleep(.92)
+            for _ in range(3):
                 if fut.done():
                     break
                 try:
                     snap = capture.shoot(self.pid, probe)
                     if snap.get("world") is True and probe.is_file():
                         with Image.open(probe) as im:
-                            if emerald(im, (0.34, 0.28, 0.72, 0.68)) >= 12:
+                            fire_core = beam_core_pixels(im)
+                            if (fire_core >= 42 and (fire_core - pre_core) >= 32
+                                    and emerald(im, (0.34, 0.28, 0.72, 0.68)) >= 12):
                                 matched = True
                                 break
                 except Exception:
@@ -4362,6 +4385,8 @@ class Game:
                 time.sleep(.14)
             fut.result()
         probe.unlink(missing_ok=True)
+        if not matched and isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict):
+            self._rifle_needs_reload = True
         return matched
 
     def recover_dropped_beam(self):
@@ -4406,33 +4431,51 @@ class Game:
                         if self.aim([foe["position"][0], foe["position"][1], foe["position"][2] + .85]):
                             self.act(mouse="left", seconds=.9, keys=("S",))
                     self.approach({"position": drop_pos}, 1.7, steps=10)
-            if las_res and isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict):
-                ref_d = next((r for r in self.nearby() if r.get("resource") == las_res), None)
-                if ref_d and world_position(ref_d.get("position")):
-                    drop_pos = list(ref_d["position"])
-                    from mission_driver import face_waypoint
-                    face_waypoint(self.ctrl, self.input, drop_pos[0], drop_pos[1])
-            self.act(dy=360, seconds=.14)
-            try:
-                has_real_cfg = isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
+            has_real_cfg = isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
+            if has_real_cfg:
+                from mission_driver import face_waypoint
                 for step_i in range(10):
+                    if las_res:
+                        ref_d = next((r for r in self.nearby() if r.get("resource") == las_res), None)
+                        if ref_d and world_position(ref_d.get("position")):
+                            drop_pos = list(ref_d["position"])
                     if step_i > 0:
-                        if has_real_cfg:
-                            from mission_driver import face_waypoint
-                            ang_s = (step_i - 1) * 1.35
-                            rad_s = 1.3 + 0.35 * step_i
-                            face_waypoint(
-                                self.ctrl,
-                                self.input,
-                                drop_pos[0] + rad_s * math.cos(ang_s),
-                                drop_pos[1] + rad_s * math.sin(ang_s),
-                            )
-                            self.act(keys=("W",), seconds=.30)
-                        else:
+                        ang_s = (step_i - 1) * (math.pi / 4.0)
+                        rad_s = 0.85 if step_i <= 8 else 1.35
+                        face_waypoint(
+                            self.ctrl,
+                            self.input,
+                            drop_pos[0] + rad_s * math.cos(ang_s),
+                            drop_pos[1] + rad_s * math.sin(ang_s),
+                        )
+                        self.act(keys=("W",), seconds=.28)
+                    face_waypoint(self.ctrl, self.input, drop_pos[0], drop_pos[1]) or face_waypoint(
+                        self.ctrl, self.input, drop_pos[0], drop_pos[1]
+                    )
+                    before_las = bool(las_res and any(r.get("resource") == las_res for r in self.nearby()))
+                    self.act(dy=360, seconds=.14)
+                    try:
+                        self.key("E", .55)
+                    finally:
+                        self.act(dy=-360, seconds=.14)
+                    picked_ground = bool(before_las and not any(r.get("resource") == las_res for r in self.nearby()))
+                    if picked_ground or step_i in (0, 3, 6, 9):
+                        if self.verify_beam_equipped():
+                            self._rifle_needs_reload = False
+                            st_now = self.view()
+                            if st_now:
+                                self._las98_avatar = st_now["avatar"]
+                                if world_position(st_now.get("position")):
+                                    self._las98_pos = list(st_now["position"])
+                            return
+            else:
+                self.act(dy=360, seconds=.14)
+                try:
+                    for step_i in range(6):
+                        if step_i > 0:
                             self.act(dx=1400, seconds=.14)
                             self.act(keys=("W",), seconds=.25)
-                    self.key("E", .55)
-                    if not has_real_cfg or step_i in (0, 3, 6, 9):
+                        self.key("E", .55)
                         if self.verify_beam_equipped():
                             st_now = self.view()
                             if st_now:
@@ -4440,15 +4483,14 @@ class Game:
                                 if world_position(st_now.get("position")):
                                     self._las98_pos = list(st_now["position"])
                             return
-                    if not has_real_cfg and step_i >= 5:
-                        break
-            finally:
-                self.act(dy=-360, seconds=.14)
+                finally:
+                    self.act(dy=-360, seconds=.14)
         self.select_support_weapon()
         if isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict):
             # Ensure Slot-1 Service Rifle completes full empty-chamber bolt rack (~2.9s) after any verify_beam_equipped() probe fire.
             self.key("R", .2)
             time.sleep(3.1)
+            self._rifle_needs_reload = False
 
     def _pitch_flat_drop_ground(self, st_cur, *, dy_pitch=620):
         if not (isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
@@ -5398,6 +5440,10 @@ class Game:
         st_init = self.view()
         init_av = st_init.get("avatar") if isinstance(st_init, dict) else None
         using_rifle = bool(init_av is not None and init_av != getattr(self, "_las98_avatar", init_av))
+        if using_rifle and getattr(self, "_rifle_needs_reload", False):
+            self.key("R", .2)
+            time.sleep(3.1)
+            self._rifle_needs_reload = False
         reloading_until = 0.0
         reloaded_mid_pass = False
         rifle_fired_s = 0.0
@@ -5505,6 +5551,9 @@ class Game:
         if fired_full or (using_rifle and time.monotonic() - t_start >= 1.8):
             self.key("R", .2)
             time.sleep(3.1)
+            self._rifle_needs_reload = False
+        elif using_rifle and rifle_fired_s > 0.35:
+            self._rifle_needs_reload = True
         return False
 
     def shuttle(self):
@@ -5542,13 +5591,30 @@ class Game:
                 time.sleep(.14)
             raise Blocked("no matching airborne CAS / shootdown receipt")
 
-        self.wait_alive()
+        st_seaf0 = self.wait_alive()
         previous = self.log(SEAF)
         cam_before = self.log(CAMERA) if self.mode == "empire" else ""
+        has_real_cfg = isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
+        if has_real_cfg:
+            self.act(dy=-160, seconds=.12)
         self.throw("seaf")
         if self.mode == "empire":
-            # Throwing a stratagem ball switches Helldivers 2 back to Slot 1; re-select Slot 3 (LAS-98) AFTER the throw.
-            time.sleep(.45)
+            if has_real_cfg:
+                time.sleep(.68)
+                self.act(dy=160, seconds=.12)
+                # Step ~18m back from the SEAF landing pad so friendly AI Squad Leaders do not drop TIE Airstrike on us
+                # and the descending Lambda shuttle stays in open sky rather than behind a cliff overhang.
+                st_s = self.view() or st_seaf0
+                if st_s and world_position(st_s.get("position")):
+                    fwd = ((st_s.get("camera") or {}).get("forward") or [0.0, 1.0, 0.0])
+                    fh = math.hypot(fwd[0], fwd[1]) or 1.0
+                    tx_s = st_s["position"][0] + (fwd[0] / fh) * 26.0
+                    ty_s = st_s["position"][1] + (fwd[1] / fh) * 26.0
+                    self._retreat_from_strike(tx_s, ty_s, distance=20.0, bursts=2)
+                time.sleep(.35)
+            else:
+                # Throwing a stratagem ball switches Helldivers 2 back to Slot 1; re-select Slot 3 (LAS-98) AFTER the throw.
+                time.sleep(.45)
             self.recover_dropped_beam()
         seaf_thrown_at = time.monotonic()
         retried_seaf = False
@@ -5575,8 +5641,25 @@ class Game:
                 if not retried_seaf and time.monotonic() - seaf_thrown_at > 68.0:
                     retried_seaf = True
                     try:
+                        if has_real_cfg:
+                            self.act(dy=-160, seconds=.12)
                         self.throw("seaf")
-                        time.sleep(.45)
+                        if has_real_cfg:
+                            time.sleep(.68)
+                            self.act(dy=160, seconds=.12)
+                            st_s2 = self.view()
+                            if st_s2 and world_position(st_s2.get("position")):
+                                fwd2 = ((st_s2.get("camera") or {}).get("forward") or [0.0, 1.0, 0.0])
+                                fh2 = math.hypot(fwd2[0], fwd2[1]) or 1.0
+                                self._retreat_from_strike(
+                                    st_s2["position"][0] + (fwd2[0] / fh2) * 26.0,
+                                    st_s2["position"][1] + (fwd2[1] / fh2) * 26.0,
+                                    distance=20.0,
+                                    bursts=2,
+                                )
+                            time.sleep(.35)
+                        else:
+                            time.sleep(.45)
                         self.recover_dropped_beam()
                     except Exception:
                         pass

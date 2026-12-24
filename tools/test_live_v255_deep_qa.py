@@ -2597,6 +2597,19 @@ class SessionSafety(unittest.TestCase):
             self.assertTrue(game13.empire_finish_dual())
         self.assertEqual(throws13, ["orbital"])
 
+        # beam_core_pixels rejects dim green acid-planet sky/moss (which satisfies emerald >= 12) while accepting ignited LAS-98 beam core.
+        acid_sky = Image.new("RGB", (320, 180), (20, 35, 25))
+        for xx in range(120, 200):
+            for yy in range(70, 110):
+                acid_sky.putpixel((xx, yy), (45, 155, 85))
+        self.assertGreater(qa.emerald(acid_sky, (0.34, 0.28, 0.72, 0.68)), 200)
+        self.assertEqual(qa.beam_core_pixels(acid_sky), 0)
+        ignited_beam = acid_sky.copy()
+        for xx in range(145, 156):
+            for yy in range(82, 92):
+                ignited_beam.putpixel((xx, yy), (95, 248, 150))
+        self.assertGreaterEqual(qa.beam_core_pixels(ignited_beam), 100)
+
 
 if __name__ == "__main__":
     unittest.main()
