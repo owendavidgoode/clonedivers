@@ -3021,6 +3021,28 @@ class SessionSafety(unittest.TestCase):
         ])
         self.assertFalse(game26._try_mount_combat_walker())
 
+        # _try_mount_combat_walker blacklists a boulder-perched walker in _spent_walkers after 2 close-range
+        # boarding failures so fight() never burns 200+ uncredited seconds marching back to an unreachable hatch.
+        game27 = CombatTests.game()
+        game27.ui = Mock()
+        game27.mode = "empire"
+        game27.ctrl = SimpleNamespace(call=Mock(), config={"game": 1})
+        game27.input = Mock()
+        game27.log = Mock(return_value="")
+        game27.approach = Mock(return_value=True)
+        game27.act = Mock(return_value=(1, 2))
+        game27.view = Mock(return_value={"avatar": 10, "position": [1.5, 0.0, 0.0], "targets": []})
+        boulder_exo = {"entity": 8390416, "resource": "79e4b3d2da5e45e3", "position": [3.5, 0.0, 2.2], "distance": 3.5, "hp": 3000, "max_hp": 3000}
+        game27._locate_entity_resources = Mock(return_value=[boulder_exo])
+        with patch.dict(qa.sys.modules, {"mission_driver": SimpleNamespace(face_waypoint=lambda *_a: True)}), \
+                patch.object(qa.time, "sleep"):
+            game27._last_mount_try_t = -999.0
+            self.assertFalse(game27._try_mount_combat_walker())
+            self.assertNotIn(8390416, game27._spent_walkers)
+            game27._last_mount_try_t = -999.0
+            self.assertFalse(game27._try_mount_combat_walker())
+            self.assertIn(8390416, game27._spent_walkers)
+
 
 if __name__ == "__main__":
     unittest.main()
