@@ -1,4 +1,4 @@
-Heavy SEAF Presence 1.2.0-clonedivers.46
+Heavy SEAF Presence 1.2.0-clonedivers.47
 
 Clonedivers and EmpireDivers **v2.5.5** for build **25480438**, HellForge 0.5.0-beta, engine 0.1.58 and SDK 20. Modifier **1401** is what makes Pelicans bring SEAF squads into a mission. Effect **1400** is the galactic-map name. HellForge's backend serves an empty galactic-effect catalog, so the mission never learns what 1401 does. This mod gives the game that catalog at startup, adds both ids to every planet when the war status is parsed, and writes them again if the game rebuilds the planet table.
 
@@ -21,7 +21,7 @@ On a host or solo game the Clonedivers launcher's host options (`mods/clonediver
 
 ## Automatic waves
 
-Clone Wars and the D12 Empire preset use two six-seat shuttles every 24 seconds after a seven-second landing grace. The host reads `seafWaveCeiling` from `mods/clonedivers-host-options.json`, defaults to 78 and clamps to 48 through 96. The ordinary and D11 launcher profiles retain 24 and 36. Each admission includes in-flight seats, the walking AI limit and the entity reserve.
+Clone Wars and the D12 Empire preset use two six-seat shuttles every 24 seconds after a seven-second landing grace. The host reads `seafWaveCeiling` from `mods/clonedivers-host-options.json`, defaults to 78 and clamps to 48 through 96. The ordinary and D11 launcher profiles retain 24 and 36. When **SMARTER ALLIES** is active, Heavy limits new flights to its 64 steering slots. Each flight must leave at most 510 walking AI and at least 256 free entity slots after counting passengers and incoming shuttles.
 
 When the field is within six troops of the ceiling, the host can retire one distant soldier per director service. Every living player must be more than 220 m away and terrain or other cover must block both sightlines for at least 25 seconds of observations. Unknown players, missing physics queries and breaks in sampling cancel eligibility. The count falls only after removal. The separate emergency overflow guard still protects the entity and navigation pools.
 
@@ -48,7 +48,7 @@ The native patrol template cap stays at the game's default (about 18 SEAF) unles
 
 The supply stratagem uses the active visual pack in `hellforge-mods.json`. Empire shows **Imperial Squad Reinforcement**. Clones and Commandos show **Republic Clone Squad**. Regular, missing or ambiguous pack orders keep **SEAF Reinforcement**.
 
-Enter `LRLRUD` and throw the beacon to call three squads. The cooldown is 90 seconds. **CONSTANT DROPS** adds timed waves without changing the call-in or native patrols.
+Enter `LRLRUD` and throw the beacon to request one squad. Host and solo calls can receive two additional squads if capacity and landing space allow. Joining players get the native request only. The cooldown is 90 seconds. **CONSTANT DROPS** adds timed waves without changing the call-in or native patrols.
 
 All six rows appear when a menu loads. **Universal Mod Menu** (the MODS page inside giblett's megapack v42) is a code mod, and this mod registers with its C API. The native **Vanilla Plus Megapack** replaced that menu with its own Mod Options Menu, which only Lua addons can register into: this mod ships a small Lua addon (`data/9ba626afa44a3aa3.patch_900`) that adds the same six rows there and passes values back and forth through `HeavySeafMenu.values` beside the game's logs. With neither menu, `options.ini` is the only place.
 
@@ -70,7 +70,9 @@ In Clone Wars and Total War, only the session host applies the shield buffs. FX-
 
 ## Custom squads
 
-Tagged host missions add Stealth, Riot Control and Tank Hunter squads alongside the ordinary patrol. JohnnyGrease's SEAF Squad Stratagems 0.1.7 supplied the compositions and equipment routines, and the permission for bundling them requires that mod to be enabled. The Clonedivers preset therefore requires SEAF Squad Stratagems (`local.mod-9fd7880666f6`) and enables it alongside Heavy SEAF. Its four beacons dispatch through the delivery bundled here.
+Tagged host missions add Stealth, Riot Control and Tank Hunter squads alongside the ordinary patrol. JohnnyGrease's SEAF Squad Stratagems 0.1.7 supplied the compositions and equipment routines, and the permission for bundling them requires that mod to be enabled. The Clonedivers preset therefore requires SEAF Squad Stratagems (`local.mod-9fd7880666f6`) and enables it alongside Heavy SEAF.
+
+Heavy handles Patrol, Stealth, Riot Control and Tank Hunter beacons thrown by the host or a solo player. Queued, arriving and living custom troops share 18 places. Heavy checks the field again before sending a shuttle. If Heavy cannot verify a shuttle after dispatch, it holds those six places until the mission resets. A refused beacon can still use its cooldown. Check the log for `SUPPORT_SQUAD_REFUSED` or `SQUAD_CALL_REFUSED`.
 
 **CUSTOM SQUADS IN WAVES** selects bundled deliveries when ready (`support_squads=1`). With this off, ordinary drops still draw from the expanded roster.
 
@@ -109,3 +111,14 @@ Do not run this beside **SEAF Squad Pool**; the roster integration is bundled he
 - `SEAF cap configured …` or `SEAF native template gated …` only while the cap differs from the game's own, `SEAF cap restored to native defaults 12/18, admission 10/18` when it is put back, and `SEAF cap given up: native defaults … put back` if a template write was refused
 
 If the table is not found, nothing is written.
+
+## Changes in 1.2.0-clonedivers.47
+
+- All four bundled beacons respect the custom troop limit and reserve one flight after landing clearance.
+- All three reinforcement descriptions explain who can receive two extra squads and when.
+- Walking AI counts include all 36 private Chaos enemy variants. Shuttle targeting is unchanged.
+- Flight admission counts all six new passengers and reserves space for incoming hulls.
+- Smarter Allies limits new admissions to the 64 soldiers it can steer.
+- Failed roster and delivery registrations leave their update callbacks inactive.
+- Heavy refuses unsupported game builds before starting any subsystem.
+- Offline builds verify Zig 0.17.0 and its installation path and stage fresh SDK headers.

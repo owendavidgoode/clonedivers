@@ -3,6 +3,7 @@
  * that already carry the SEAF tag it appends roster entries to the mission
  * director, then equips the six troopers of each squad the game drops.
  * Shuttles of a player-called delivery belong to seaf_squads.cpp, not to it. */
+#include <atomic>
 #include <cmath>
 #include "engine.h"
 #include "flight.h"
@@ -101,6 +102,7 @@ static void AssetsStep(float dt) {
 
 /* ---------------------------------------------------------------- spawns */
 static SpawnInbox inbox;
+static std::atomic<bool> pool_registered{false};
 static bool pool_retired;
 static SpawnBatch history{}; // game thread only
 static SpawnLogBudget spawn_log;
@@ -792,7 +794,7 @@ static void MaintainTracked(float dt) {
     }
 }
 static void Tick(HfMod*, float dt, void*) {
-    if (squad_tick_busy) return;
+    if (!pool_registered || squad_tick_busy) return;
     if (!std::isfinite(dt) || dt < 0) dt=0;
     SquadTickScope scope;
     auto state = api->game_state(mod);
@@ -831,6 +833,7 @@ static void Tick(HfMod*, float dt, void*) {
 
 extern "C" int heavy_squad_pool_init(const HfApi* hf, HfMod* owner) {
     using namespace seaf;
+    if (pool_registered) return hf == api && owner == mod ? 0 : 1;
     api = hf;
     mod = owner;
     try {
@@ -845,10 +848,12 @@ extern "C" int heavy_squad_pool_init(const HfApi* hf, HfMod* owner) {
             require(soldier_resource[n], "a SEAF soldier resource name was not resolved");
         }
         require(tm_tick_join(hf, owner, Tick, NULL, "SEAF Squad Pool") != 0, "shared game-thread update unavailable");
-        require(hf->subscribe(owner, HF_ON_SPAWN, OnSpawn, NULL, 0) != 0, "spawn subscription failed");
+        require(hf->subscribe && hf->subscribe(owner, HF_ON_SPAWN, OnSpawn, NULL, 0) != 0, "spawn subscription failed");
+        pool_registered = true;
         hf->log(owner, "SEAF Squad Pool ready: stealth, riot and tank join the SEAF roster on tagged host missions");
         return 0;
     } catch (const std::exception& error) {
+        tm_tick_leave(Tick, NULL); // A refused slot can still be waiting on another owner.
         if (hf) hf->log(owner, "POOL_REGISTRATION_FAILED: %s", error.what());
         return 1;
     }

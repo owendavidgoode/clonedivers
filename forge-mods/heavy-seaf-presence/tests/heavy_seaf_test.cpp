@@ -1,10 +1,18 @@
-/* Unit tests for Heavy SEAF Presence 1.2.0-clonedivers.46:
+/* Unit tests for Heavy SEAF Presence 1.2.0-clonedivers.47:
  *   1. 10-argument ActivateStratagemBeacon (0x6ABDB0) ABI contract (verifying s7..s10 == 0 under stack poison)
  *   2. Positive mission-ground landing gate (immune to stale ship spawn, 15s grace, 4->5 reset, demotion reset)
  *   3. 1-unit/tick synchronous squad equip budget & QPC ring-buffer breadcrumbs
  *   4. clonedivers-host-options.json ("standard" / "heavy" / "constant") + default constant=0 + mtime precedence
  */
 #define HEAVY_SEAF_UNIT_TEST 1
+#include <process.h>
+#define SEAF_TEST
+// Retain the enqueue fault injection and exit counter around the real delivery code.
+#define heavy_seaf_spawn_squad bundled_spawn_squad
+#define heavy_seaf_squads_exit bundled_squads_exit
+#include "../src/seaf_squads/seaf_squads.cpp"
+#undef heavy_seaf_squads_exit
+#undef heavy_seaf_spawn_squad
 #include "../src/heavy_seaf_presence.cpp"
 #include "../src/options_menu.cpp"
 #include "../src/tm_tick.cpp"
@@ -13,23 +21,17 @@
 #define HEAVY_LAAT_UNTARGETED_BIT (1ULL << 35)
 #endif
 
-/* Stubs for squad delivery externs so heavy_seaf_presence + options_menu link cleanly in isolation */
-extern "C" int heavy_seaf_squads_init(const HfApi*, HfMod*) { return 0; }
+/* The separate roster fixture exercises the pool. */
 extern "C" int heavy_squad_pool_init(const HfApi*, HfMod*) { return 0; }
 static unsigned delivery_exits, pool_exits, pool_entries;
-extern "C" void heavy_seaf_squads_exit(void) { ++delivery_exits; }
+extern "C" void heavy_seaf_squads_exit(void) { ++delivery_exits; bundled_squads_exit(); }
 extern "C" void heavy_squad_pool_exit(void) { ++pool_exits; }
 extern "C" void heavy_squad_pool_enter(void) { ++pool_entries; }
-extern "C" int heavy_delivery_role(uint32_t) { return 0; }
 extern "C" int heavy_pool_role(uint32_t) { return 0; }
-static int mock_delivery_ready;
-extern "C" int heavy_seaf_squads_ready(void) { return mock_delivery_ready; }
-extern "C" int heavy_seaf_squads_can_spawn(void) { return 1; }
 static int (*custom_queue_result)();
-extern "C" int heavy_seaf_spawn_squad(unsigned, const float*) {
-    return custom_queue_result ? custom_queue_result() : 1;
+extern "C" int heavy_seaf_spawn_squad(unsigned squad, const float* position) {
+    return custom_queue_result ? custom_queue_result() : bundled_spawn_squad(squad, position);
 }
-extern "C" int heavy_seaf_support_call(unsigned, unsigned, const float*) { return 1; }
 extern "C" int heavy_seaf_live_troops(void) { return 0; }
 
 static unsigned g_checks = 0;
@@ -1166,7 +1168,7 @@ static void verify_custom_queue_site()
     const ULONGLONG saved=g_test_now_ms_override;
     const unsigned native=g_activate_calls;
     const float site[3]={1100.0f,100.0f,0.0f};
-    mock_delivery_ready=1;
+    seaf::prepared=seaf::assets_ready=true;
     g_support_count=0; // Bundled waves work without external beacon registrations.
     g_call_type=2001u;
     for (int mode=0;mode<3;++mode) {
@@ -1228,7 +1230,7 @@ static void verify_custom_queue_site()
     custom_queue_result=NULL;
     test_manual_site=NULL;
     g_test_now_ms_override=saved;
-    mock_delivery_ready=0;
+    seaf::prepared=seaf::assets_ready=false;
     g_support_count=saved_support;g_rng=saved_rng;g_call_type=saved_type;
     HeavyResetCallSession();
     HeavyClearInflightSeaf();
@@ -2612,6 +2614,307 @@ static void verify_pelican_turret(const unsigned& realized)
 
 #include "flight_safety.h"
 
+// Only the fixture depends on Chaos. The installed mod must stand alone.
+#include "../../chaos-invasions/src/owned_alias_specs.h"
+
+static void census_slot(unsigned slot, uint64_t type, uint32_t id)
+{
+    const HeavyActor actor{type, id, slot + 1000, 0x7FFF, 1};
+    memcpy(g_factory_obj + CD_EM_DEFAULT_OFFSET + slot * sizeof actor, &actor, sizeof actor);
+}
+
+static void verify_walking_aliases()
+{
+    HeavyClearInflightSeaf();
+    HeavyEnsureSeafSoldierHashes();
+    const auto old_role = g_mock_role, old_state = g_mock_state;
+    g_mock_role = HF_SESSION_HOST;
+    g_mock_state = HF_STATE_MISSION;
+    constexpr uint64_t prop = 0x123456789abcdef0ULL, corpse = 0x62928899DAC02979ULL;
+    CHECK(!HeavyIsWalkingAiResource(prop) && !HeavyIsWalkingAiResource(corpse) &&
+          !HeavyIsWalkingAiResource(0x49674794A165EDA8ULL) && !HeavyIsWalkingAiResource(seaf::shuttle_resource),
+          "static props, corpses, dismembered parts and shuttles are not walkers");
+    for (unsigned i = 0; i < 36; ++i) {
+        const uint64_t alias = HeavyMurmur64A(kCdAliasNames[i]);
+        CHECK(HeavyWalkingBase(alias) == kCdAliasSpecs[i].base &&
+              HeavyIsWalkingAiResource(kCdAliasSpecs[i].base) && HeavyIsWalkingAiResource(alias),
+              kCdAliasNames[i]);
+        CHECK(!HeavyIsSeafSoldierResource(alias) && !HeavyGroundEnemy(alias),
+              "counting a private enemy never gives it a friendly slot or a new LAAT target");
+        census_slot(i, alias, i + 1);
+    }
+    census_slot(36, prop, 37);
+    census_slot(37, corpse, 38);
+    uint32_t walkers = 0, live = 0;
+    int friendly = -1;
+    CHECK(HeavyInspectEmAndWalkingAi(g_fake_game, nullptr, nullptr, &live, &walkers, &friendly) &&
+          walkers == 36 && live == 38 && !friendly, "all 36 Chaos aliases count once");
+    for (unsigned i = 38; i < 506; ++i) census_slot(i, kCdAliasBases[0], i + 1);
+    CHECK(HeavyCanAdmitSeafSpawn(g_fake_game, 24, nullptr, &walkers, nullptr) && walkers == 504,
+          "a full shuttle fits at 504 walkers including private enemies");
+    census_slot(506, HeavyMurmur64A(kCdAliasNames[0]), 507);
+    CHECK(!HeavyCanAdmitSeafSpawn(g_fake_game, 24, nullptr, &walkers, nullptr) && walkers == 505,
+          "one more private bot consumes the last full shuttle margin");
+    for (unsigned i = 507; i < 680; ++i) census_slot(i, kCdAliasBases[0], i + 1);
+    census_slot(680, g_seaf_soldier_hashes[0], 681);
+    const auto old_remove = g_test_remove_entity_override;
+    g_test_remove_entity_override = [](void*, uint32_t id) { CHECK(id == 681, "only the SEAF soldier can be culled"); };
+    CHECK(!HeavyCullExcessSeafOnGameThread(g_fake_game, 24), "679 walkers do not trigger emergency removal");
+    census_slot(681, HeavyMurmur64A(kCdAliasNames[35]), 682);
+    CHECK(HeavyCullExcessSeafOnGameThread(g_fake_game, 24) == 1, "an alias reaches the 680 emergency threshold");
+    g_test_remove_entity_override = old_remove;
+    g_mock_role = old_role;
+    g_mock_state = old_state;
+    HeavyClearInflightSeaf();
+}
+
+static void verify_shuttle_headroom()
+{
+    constexpr uint64_t enemy = 0x0002BA767DF856F3ULL, prop = 0x123456789abcdef0ULL;
+    HeavyClearInflightSeaf();
+    auto admit = [] { return HeavyCanAdmitSeafSpawn(g_fake_game, 24, nullptr, nullptr, nullptr); };
+    for (unsigned walkers = 504; walkers <= 510; ++walkers) {
+        for (unsigned i = 0; i < 2048; ++i)
+            census_slot(i, i < walkers ? enemy : prop, i + 1);
+        for (unsigned free = 1; free <= 263; ++free) {
+            census_slot(2048 - free, 0, 0);
+            if (free >= 255)
+                CHECK(admit() == (walkers == 504 && free == 263), "book six walkers and seven entity slots");
+        }
+    }
+    for (unsigned i = 498; i < 510; ++i) census_slot(i, prop, i + 1);
+    for (unsigned i = 264; i <= 269; ++i) census_slot(2048 - i, 0, 0);
+    const auto now = HeavyNowMs();
+    HeavyRecordAdmittedSeafShuttle(now, 0);
+    CHECK(!admit(), "269 free slots cannot cover two incoming hulls and twelve passengers");
+    census_slot(2048 - 270, 0, 0);
+    CHECK(admit(), "two complete flights leave exactly 256 free slots at 498 walkers");
+    census_slot(498, enemy, 499);
+    CHECK(!admit(), "499 walkers and twelve booked passengers would exceed 510");
+    census_slot(498, prop, 499);
+    CHECK(HeavyBindInflightShuttleEntity(9000, seaf::shuttle_resource, 1, now, 0, 0, nullptr, 0),
+          "a spawn can bind the reservation before the census sees its hull");
+    census_slot(2048 - 270, seaf::shuttle_resource, 9001);
+    CHECK(!admit(), "an unrelated hull does not settle a booked slot");
+    census_slot(2048 - 270, prop, 9000);
+    CHECK(!admit(), "a reused ID cannot settle the hull slot");
+    census_slot(2048 - 270, seaf::shuttle_resource, 9000);
+    CHECK(admit(), "a bound hull present in the census costs no second descriptor");
+    census_slot(2048 - 269, prop, 9002);
+    CHECK(!admit(), "the six passengers remain booked after hull materialization");
+    HeavyClearInflightSeaf();
+}
+
+static void verify_steering_admission()
+{
+    const auto saved_game = brain.cfg.game;
+    const int saved_smart = g_smarter_seaf;
+    brain.cfg.game = g_fake_game;
+    g_smarter_seaf = 1;
+    HeavyClearInflightSeaf();
+    memset(g_factory_obj + CD_EM_DEFAULT_OFFSET, 0, 2048 * CD_EM_RECORD_STRIDE);
+    for (unsigned i = 0; i < 58; ++i) census_slot(i, g_seaf_soldier_hashes[0], i + 1);
+    CHECK(HeavyCanAdmitSeafSpawn(g_fake_game, 78, nullptr, nullptr, nullptr), "58 + 6 fits the steering table");
+    HeavyRecordAdmittedSeafShuttle(HeavyNowMs(), 58);
+    CHECK(!HeavyCanAdmitSeafSpawn(g_fake_game, 96, nullptr, nullptr, nullptr), "booked seats count against steering capacity");
+    HeavyClearInflightSeaf();
+    census_slot(58, g_seaf_soldier_hashes[0], 59);
+    CHECK(!HeavyCanAdmitSeafSpawn(g_fake_game, 78, nullptr, nullptr, nullptr), "59 + 6 would exceed steering capacity");
+    g_smarter_seaf = 0;
+    CHECK(HeavyCanAdmitSeafSpawn(g_fake_game, 78, nullptr, nullptr, nullptr), "native AI retains the configured wave ceiling");
+    g_smarter_seaf = saved_smart;
+    brain.cfg.game = saved_game;
+    HeavyClearInflightSeaf();
+}
+
+static unsigned support_constructors, late_support_fault;
+static bool uncertain_hull, full_queue;
+static uint32_t* mock_squad_constructor(uint32_t* out, uint64_t type, void* creation)
+{
+    ++support_constructors;
+    const auto& d = *seaf::deliveries.back();
+    CHECK(creation == d.creation && type == seaf::shuttle_resource, "bundled constructor receives the cleared shuttle");
+    CHECK(g_inflight_shuttles[support_constructors-1].remaining_troops == 6 &&
+          !g_inflight_shuttles[support_constructors].remaining_troops, "one reservation per flight before native re-entry");
+    if (full_queue) CHECK(!heavy_seaf_squads_can_spawn(), "the constructing call still occupies its six custom seats");
+    if (uncertain_hull) return out;
+    *out = 0x9000 + support_constructors;
+    const seaf::Descriptor desc{type, *out, 10 + support_constructors, 21 + support_constructors, 1};
+    auto* row = g_factory_obj + CD_EM_DEFAULT_OFFSET + support_constructors * sizeof desc;
+    memcpy(row, &desc, sizeof desc);
+    mock_map_put(mock_id_map, 128, *out, support_constructors);
+    mock_map_put(g_net_map_buckets, 16, desc.network, support_constructors);
+    mock_map_put(g_anchor_buckets, 256, *out, 0);
+    memcpy(g_anchor_rows, d.target, 12);
+    mock_map_put(g_passenger_buckets, 256, *out, 0);
+    uintptr_t owner = (uintptr_t)row, list = (uintptr_t)g_factory_obj + 0x8000, roles = list + 8;
+    memcpy((void*)list, &owner, 8);
+    memcpy(g_passenger_mgr + 0x38, &list, 8);
+    memcpy(g_passenger_mgr + 0x50, &roles, 8);
+    const unsigned roster[] = {1, 6, 0, 1, 2, 3, 4, 5};
+    memcpy((void*)roles, roster, sizeof roster);
+    for (unsigned i = 0; i < 6; ++i) memcpy(g_factory_obj + 0x9000 + i*0x80, &d.roles[i], 4);
+    return out;
+}
+
+void* seaf::test_native(unsigned rva)
+{
+    require(rva == 0xFD9710, "unexpected native call in delivery fixture");
+    return (void*)mock_squad_constructor;
+}
+
+static void verify_support_beacons(HfApi& api)
+{
+    const auto saved = api;
+    const auto old_state = g_mock_state, old_role = g_mock_role;
+    g_mock_state = HF_STATE_MISSION;
+    g_mock_role = HF_SESSION_HOST;
+    seaf::game = g_fake_game;
+    seaf::prepared = seaf::assets_ready = true;
+    api.read_code = [](uintptr_t at, void* out, size_t n) {
+        for (const auto& pin : seaf_pins) if (at == g_fake_game + pin.rva && n == strlen(pin.hex)/2) {
+            for (size_t i = 0; i < n; ++i) sscanf(pin.hex + i*2, "%2hhx", (unsigned char*)out + i);
+            return 0;
+        }
+        return 1;
+    };
+    api.read = [](uintptr_t at, void* out, size_t n) {
+        const unsigned def[0x118/4] = {3257524892u,2,0,222864895u,1,0,4203048215u,2,0,2356301476u,1,0,
+                                       0,0,0,0,0,0,0,0,0,0,0,0,SEAF_TAG};
+        const auto base = g_fake_game + SEAF_DEF_RVA;
+        if (at >= base && at + n <= base + sizeof def) { memcpy(out, (const uint8_t*)def + (at - base), n); return 0; }
+        if (at == (uintptr_t)g_factory_obj + 15986472 && n == 0x8A0) {
+            if (late_support_fault == 1) g_mock_fail_desc_read = 1;
+            if (late_support_fault == 2) g_mock_role = HF_SESSION_JOINER;
+        }
+        if (at == g_fake_game + 0x21CB890 && n == 8) { uintptr_t p = (uintptr_t)g_factory_obj + 0x9000; memcpy(out, &p, n); return 0; }
+        if (at == g_fake_game + 0x21CB898 && n == 4) { unsigned count = 6; memcpy(out, &count, n); return 0; }
+        return mock_read(at, out, n);
+    };
+    auto reset = [] {
+        init_mock_world();
+        HeavyResetCallSession();
+        HeavyClearInflightSeaf();
+        bundled_squads_exit();
+        seaf::Tick(g_mod, .016f, nullptr);
+        support_constructors = late_support_fault = 0;
+        uncertain_hull = full_queue = false;
+        g_settings_obj[CD_LG_DIFFICULTY_OFF] = 7;
+        g_factory_obj[0xF3F828] = 1;
+        memset(g_factory_obj + CD_EM_DEFAULT_OFFSET, 0xff, 24);
+        mock_map_clear(mock_id_map, 128);
+        const uintptr_t map = (uintptr_t)mock_id_map;
+        const uint32_t meta[] = {128, UINT32_MAX, 1};
+        memcpy(g_factory_obj + 0xF1AEB0, &map, 8);
+        memcpy(g_factory_obj + 0xF1AEB8, meta, sizeof meta);
+    };
+    const float pad[3] = {300, 200, 15};
+    auto beacon = [&](unsigned squad) {
+        HfStratagemEvent e{};
+        e.info.kind = HF_ON_STRATAGEM; e.info.size = sizeof e; e.info.update = squad + 1;
+        e.type = g_support_types[squad] = 601 + squad;
+        e.position[2] = 80;
+        auto* manager = g_factory_obj + 0x13C0;
+        const uintptr_t handles = (uintptr_t)g_factory_obj + 0x2000, identity = handles + 8;
+        const uintptr_t elements = handles + 64, states = handles + 128;
+        manager[52] = manager[56] = 1;
+        memcpy(manager + 96, &handles, 8); memcpy(manager + 104, &states, 8); memcpy(manager + 120, &elements, 8);
+        const seaf::Descriptor d{1, 99, 0, 0, 1};
+        memcpy((void*)handles, &identity, 8); memcpy((void*)identity, &d, sizeof d);
+        memcpy((void*)(elements + 12), &e.type, 4); memcpy((void*)(elements + 28), pad, 12);
+        *(uint8_t*)(elements + 60) = 1;
+        memcpy((void*)(states + 48), e.position, 12);
+        OnCallIn(g_mod, &e.info, nullptr);
+    };
+    for (unsigned squad = 0; squad < 4; ++squad) {
+        reset();
+        seaf::live_troops.resize(18);
+        beacon(squad);
+        CHECK(seaf::pending_calls.empty() && !support_constructors &&
+              strstr(g_mock_logs[(g_mock_log_count-1)%64], "custom squad limit"), "18 custom troops block every beacon");
+        for (unsigned limit = 0; limit < 4; ++limit) {
+            reset();
+            beacon(squad);
+            CHECK(seaf::pending_calls.size() == 1, "valid owned support beacon queues");
+            if (limit == 0) for (unsigned i = 0; i < 510; ++i) census_slot(10+i, kCdAliasBases[0], 100+i);
+            if (limit == 1) for (unsigned i = 0; i < 1848; ++i) census_slot(10+i, 0x123456789abcdef0ULL, 100+i);
+            if (limit == 2) for (unsigned i = 0; i < 19; ++i) put_actor(10+i, 100+i, g_seaf_soldier_hashes[0], 100, 200, 15);
+            if (limit == 3) g_settings_obj[CD_LG_DIFFICULTY_OFF] = 0;
+            seaf::DispatchCalls();
+            CHECK(!support_constructors && seaf::pending_calls.empty() && !g_inflight_shuttles[0].remaining_troops &&
+                  strstr(g_mock_logs[(g_mock_log_count-1)%64], "population gate"), "recheck walking, entity, friendly and difficulty limits at dispatch");
+        }
+        reset();
+        beacon(squad);
+        g_mock_fail_desc_read = 1;
+        seaf::DispatchCalls();
+        g_mock_fail_desc_read = 0;
+        CHECK(!support_constructors && !g_inflight_shuttles[0].remaining_troops &&
+              seaf::pending_calls.size() == 1 && seaf::pending_calls.front().attempt == 1,
+              "a site retry holds custom capacity without charging a flight");
+        seaf::DispatchCalls();
+        CHECK(support_constructors == 1 && seaf::jobs.size() == 1 && seaf::jobs.front().squad == squad &&
+              !memcmp(g_inflight_shuttles[0].expected_anchor, pad, 12), "each cleared beacon delivers once at its landing point");
+    }
+    reset();
+    for (unsigned i = 0; i < 4; ++i) beacon(i);
+    CHECK(seaf::pending_calls.size() == 3, "only three six-seat calls can queue together");
+    for (unsigned i = 0; i < 504; ++i) census_slot(10+i, kCdAliasBases[0], 100+i);
+    full_queue = true;
+    seaf::DispatchCalls();
+    CHECK(support_constructors == 1 && seaf::pending_calls.empty() && !g_inflight_shuttles[1].remaining_troops,
+          "the last six walking slots can be claimed only once");
+    reset();
+    for (unsigned i = 0; i < 4; ++i) beacon(i);
+    full_queue = true;
+    seaf::DispatchCalls();
+    CHECK(support_constructors == 3 && seaf::jobs.size() == 3 && seaf::pending_calls.empty() &&
+          HeavyReconcileInflightSeaf(HeavyNowMs(), 0) == 18, "three overlapping flights can fill all 18 seats exactly once");
+    for (unsigned fault = 1; fault <= 2; ++fault) {
+        reset();
+        beacon(0);
+        late_support_fault = fault;
+        seaf::DispatchCalls();
+        CHECK(!support_constructors && seaf::pending_calls.empty() && seaf::deliveries.empty() &&
+              !g_inflight_shuttles[0].remaining_troops, "loss of census or authority after site clearance cancels the flight");
+        g_mock_fail_desc_read = 0;
+        g_mock_role = HF_SESSION_HOST;
+    }
+    reset();
+    beacon(0);
+    g_mock_role = HF_SESSION_JOINER;
+    seaf::Tick(g_mod, .016f, nullptr);
+    beacon(1);
+    CHECK(seaf::pending_calls.empty() && !support_constructors && !g_inflight_shuttles[0].remaining_troops,
+          "demotion retires pending deliveries and a joiner cannot replace them");
+    g_mock_role = HF_SESSION_SOLO;
+    reset();
+    beacon(0);
+    uncertain_hull = true;
+    seaf::DispatchCalls();
+    CHECK(support_constructors == 1 && seaf::jobs.empty() && g_inflight_shuttles[0].remaining_troops == 6,
+          "an uncertain native outcome retains the flight reservation");
+    seaf::live_troops.resize(12);
+    beacon(1);
+    CHECK(seaf::pending_calls.empty(), "an unverified constructor cannot free six custom seats for another beacon");
+    reset();
+    seaf::live_troops.resize(12);
+    CHECK(heavy_seaf_squads_can_spawn(), "retiring the mission clears the uncertain custom seats");
+    HeavyRecordAdmittedSeafShuttle(HeavyNowMs(), 0, seaf::shuttle_resource, pad);
+    CHECK(heavy_seaf_spawn_squad(0, pad), "director queues a pre-booked custom flight");
+    seaf::DispatchCalls();
+    CHECK(support_constructors == 1 && !g_inflight_shuttles[1].remaining_troops, "director is never charged twice");
+    beacon(1);
+    CHECK(seaf::pending_calls.empty(), "an outstanding director job and living custom troops share the limit");
+    reset();
+    seaf::prepared = seaf::assets_ready = false;
+    memset(g_support_types, 0, sizeof g_support_types);
+    api = saved;
+    g_mock_state = old_state;
+    g_mock_role = old_role;
+    init_mock_world();
+}
+
 static bool cliff, clear_remote, self_hit;
 static uint32_t mock_density_ray(uint32_t query, const float* eye, const float* dir, float length,
                                  uint32_t filter, void* out, uint32_t capacity)
@@ -3789,6 +4092,58 @@ static void verify_patch_900(const char* path)
     CHECK(sai && bolt, "patch_900 includes the 47-entry SAI package and private Republic particle");
 }
 
+static void verify_offline_compiler(const char* root, const char* exe)
+{
+    // Probe the real script in a separate workspace. No SDK or CLI is required
+    // to reject a switched compiler root, an ordinary directory or a wrong Zig.
+    _putenv_s("HEAVY_TEST_ROOT", root);
+    _putenv_s("HEAVY_TEST_EXE", exe);
+    _putenv_s("HEAVY_TEST_FILE", __FILE__);
+    const char* probe = R"(
+        $ErrorActionPreference='Stop'
+        $script=Join-Path (Split-Path -Parent $env:HEAVY_TEST_FILE) '..\build-offline.ps1'
+        $work=Join-Path $env:HEAVY_TEST_ROOT ('compiler-'+[guid]::NewGuid().ToString('N'))
+        $a=Join-Path $work 'A'
+        $b=Join-Path $work 'B'
+        $link=Join-Path $work 'workspace\tools\zig'
+        New-Item -ItemType Directory -Force -Path $a,$b,(Split-Path $link) | Out-Null
+        Copy-Item -LiteralPath $env:HEAVY_TEST_EXE -Destination (Join-Path $a 'zig.exe')
+        function Assert-CompilerRefused($target,$expected) {
+            try { & $script -BuildDir $work -ZigRoot $target -CliPath (Join-Path $work 'app\cli\missing.exe') }
+            catch { if ($_.Exception.Message -like $expected) { return }; throw }
+            throw 'Unexpected build success'
+        }
+        $junction=New-Item -ItemType Junction -Path $link -Target $a
+        try {
+            Assert-CompilerRefused $b 'Compiler junction target differs*'
+            Assert-CompilerRefused ($a+'/./') 'Expected Zig 0.17.0*'
+        } finally { $junction.Delete() }
+        New-Item -ItemType Directory -Path $link | Out-Null
+        Assert-CompilerRefused $a 'Compiler junction target differs*'
+    )";
+    CHECK(_spawnlp(_P_WAIT, "powershell.exe", "powershell.exe", "-NoProfile", "-NonInteractive",
+                   "-ExecutionPolicy", "Bypass", "-Command", probe, nullptr) == 0, "offline compiler pin and junction checks");
+}
+
+static void verify_build_rejection(HfApi api, HfMod* mod)
+{
+    const auto before = g_mock_log_count;
+    InterlockedExchange(&g_worker_stop, 1);
+    for (unsigned test = 0; test < 4; ++test) {
+        HfApi bad = api;
+        if (test == 0) bad.build_id = [] { return "254804380"; };
+        if (test == 1) bad.build_id = []() -> const char* { return nullptr; };
+        if (test == 2) bad.build_id = nullptr;
+        if (test == 3) bad.size = offsetof(HfApi, game_state);
+        const int refused = hellforge_mod_init(&bad, mod);
+        CHECK(refused == 1 && !g_api && !g_mod && WorkerStopped() && !g_rescan &&
+              !g_tick_cb && !g_game_loaded_cb && !g_entities_ready_cb && !g_session_end_cb &&
+              !pre_listener && !registered_call.name && !g_tpl && !g_native_1401_spawn &&
+              g_mock_log_count == before, "invalid build or short API rejected before startup");
+        if (!refused) break;
+    }
+}
+
 static void check_call_in_labels(const char* mods_dir)
 {
     char order[512];
@@ -3802,11 +4157,11 @@ static void check_call_in_labels(const char* mods_dir)
         const char* description;
     } cases[] = {
         {R"({"order":["pack.ef3458f5-f409-4f24-8933-05fdc10a2101"]})",
-         "Imperial Squad Reinforcement", "Imperial garrison sends three stormtrooper squads"},
+         "Imperial Squad Reinforcement", "Imperial garrison sends a stormtrooper squad"},
         {R"({"order":["pack.b7b312b3-d764-4c7e-a287-3ce7e6b62101"]})",
-         "Republic Clone Squad", "Grand Army of the Republic deploys three clone trooper squads"},
+         "Republic Clone Squad", "Grand Army of the Republic deploys a clone trooper squad"},
         {R"({"order":["pack.e9f12495-c8e7-49f8-89d3-53538a9e9938"]})",
-         "Republic Clone Squad", "Grand Army of the Republic deploys three clone trooper squads"},
+         "Republic Clone Squad", "Grand Army of the Republic deploys a clone trooper squad"},
         {R"({"order":["local.heavy-seaf-presence"]})", regular, "Heavy SEAF Presence"},
         {R"({"order":["pack.ef3458f5-f409-4f24-8933-05fdc10a2101"],"disabled":["pack.ef3458f5-f409-4f24-8933-05fdc10a2101"]})",
          regular, "Heavy SEAF Presence"},
@@ -3819,10 +4174,19 @@ static void check_call_in_labels(const char* mods_dir)
         g_last_host_opts.active_mode = CD_MODE_EMPIRE; // A stale preference cannot enable a pack.
         registered_call = {};
         RegisterCallIn();
-        const auto& call = registered_call;
+        const auto call = registered_call;
         CHECK(call.title && !strcmp(call.title, c.title), c.title);
         CHECK(call.description && strstr(call.description, c.description) && strstr(call.description, "beacon") &&
               (!strcmp(c.title, regular) || !strstr(call.description, "SEAF")), "call-in description matches active pack");
+        CHECK(call.description && strstr(call.description, "Host and solo calls can receive two additional squads if capacity allows."),
+              "only host and solo calls advertise conditional follow-ups");
+        const auto role = g_mock_role;
+        g_mock_role = HF_SESSION_JOINER;
+        registered_call = {};
+        RegisterCallIn();
+        CHECK(call.description && registered_call.description && !strcmp(registered_call.description, call.description) &&
+              registered_call.title && !strcmp(registered_call.title, c.title), "joiners register the same title and description");
+        g_mock_role = role;
         CHECK(call.name && !strcmp(call.name, "local/heavy_seaf_presence/reinforcement") &&
               call.code && !strcmp(call.code, "LRLRUD") && call.cooldown == 90.0f && call.uses == -1 &&
               call.category == HF_CATEGORY_SUPPLY && call.beam == HF_BEAM_BLUE && g_call_type == 501u,
@@ -3834,6 +4198,7 @@ static void check_call_in_labels(const char* mods_dir)
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && strstr(argv[0], "zig.exe") && !strcmp(argv[1], "version")) { puts("0.16.0"); return 0; } // fixture Zig
     if ((argc != 2 && argc != 3) || !argv[1][0]) {
         fprintf(stderr, "Provide the test fixture directory and optionally the staged patch_900 path.\n");
         return 2;
@@ -3850,6 +4215,7 @@ int main(int argc, char** argv)
     snprintf(host_json, sizeof host_json, "%s\\mods\\clonedivers-host-options.json", root);
 
     CreateDirectoryA(root, NULL);
+    verify_offline_compiler(root, argv[0]);
     CreateDirectoryA(mods_dir, NULL);
     CreateDirectoryA(unpacked_base, NULL);
     CreateDirectoryA(unpacked_pkg, NULL);
@@ -3917,11 +4283,14 @@ int main(int argc, char** argv)
     api.version = 19;
     CHECK(hellforge_mod_init(&api, fake_mod) == 1, "refuse SDK < 20");
     api.version = 20;
+    verify_build_rejection(api, fake_mod);
+    CHECK(!registrations, "rejected builds register no projectiles");
     CHECK(hellforge_mod_init(&api, fake_mod) == 0, "init succeeds on SDK 20");
     CHECK(registrations == 2 && ca_imperial_bolt.type == 351 && ca_republic_bolt.type == 352,
           "initialization always requests Empire followed by Republic");
     CHECK(!OptionsEmpire() && !OptionsClones(), "standalone startup has no Star Wars mode");
     check_call_in_labels(mods_dir);
+    verify_support_beacons(api);
     CHECK(ca_republic_bolt.count == 1 && ca_republic_bolt.packages[0] == CA_SAI_PACKAGE &&
           !ca_republic_bolt.packages[1] && ca_imperial_bolt.count == 2 &&
           ca_imperial_bolt.packages[0] == CA_SAI_PACKAGE && ca_imperial_bolt.packages[1] == CA_GREEN_PACKAGE,
@@ -4009,18 +4378,22 @@ int main(int argc, char** argv)
         BridgeWrite();
     }
 
-    /* Verify HeavyHasEntityHeadroom (<1,024 GwNav::Bot governor: <= 510 walking AI & <= 590 live EM) fails closed on read errors */
+    /* Exercise the production admission gate, including every failed census read. */
     memset(g_factory_obj + 0xF32F18u, 0, 2048u * 24u);
-    CHECK(HeavyHasEntityHeadroom(g_fake_game, HEAVY_GWNAV_RESERVE_2048) == 1, "empty EntityManager grants 2048 >= 1458 headroom");
-    CHECK(HeavyHasEntityHeadroom(0u, HEAVY_GWNAV_RESERVE_2048) == 0, "null game base fails closed");
+    verify_walking_aliases();
+    verify_shuttle_headroom();
+    verify_steering_admission();
+    memset(g_factory_obj + 0xF32F18u, 0, 2048u * 24u);
+    CHECK(HeavyCanAdmitSeafSpawn(g_fake_game, 24, NULL, NULL, NULL) == 1, "empty EntityManager admits a shuttle");
+    CHECK(HeavyCanAdmitSeafSpawn(0u, 24, NULL, NULL, NULL) == 0, "null game base fails closed");
     g_mock_fail_factory_read = 1;
-    CHECK(HeavyHasEntityHeadroom(g_fake_game, HEAVY_GWNAV_RESERVE_2048) == 0, "failed factory pointer read fails closed");
+    CHECK(HeavyCanAdmitSeafSpawn(g_fake_game, 24, NULL, NULL, NULL) == 0, "failed factory pointer read fails closed");
     g_mock_fail_factory_read = 0;
     g_mock_fail_invalid_read = 1;
-    CHECK(HeavyHasEntityHeadroom(g_fake_game, HEAVY_GWNAV_RESERVE_2048) == 0, "failed sentinel read fails closed");
+    CHECK(HeavyCanAdmitSeafSpawn(g_fake_game, 24, NULL, NULL, NULL) == 0, "failed sentinel read fails closed");
     g_mock_fail_invalid_read = 0;
     g_mock_fail_desc_read = 1;
-    CHECK(HeavyHasEntityHeadroom(g_fake_game, HEAVY_GWNAV_RESERVE_2048) == 0, "failed descriptor bulk read fails closed");
+    CHECK(HeavyCanAdmitSeafSpawn(g_fake_game, 24, NULL, NULL, NULL) == 0, "failed descriptor bulk read fails closed");
     g_mock_fail_desc_read = 0;
     for (uint32_t i = 0; i < 510u; ++i) {
         uint64_t res = 0x0002BA767DF856F3ULL;
@@ -4028,7 +4401,8 @@ int main(int argc, char** argv)
         memcpy(g_factory_obj + 0xF32F18u + (size_t)i * 24u + 0u, &res, 8);
         memcpy(g_factory_obj + 0xF32F18u + (size_t)i * 24u + 8u, &eid, 4);
     }
-    CHECK(HeavyHasEntityHeadroom(g_fake_game, HEAVY_GWNAV_RESERVE_2048) == 0, "510 walking AI units blocks SEAF spawn before GwNav::Bot 1,024 pool");
+    CHECK(HeavyCanAdmitSeafSpawn(g_fake_game, 24, NULL, NULL, NULL) == 0, "510 walking AI units blocks SEAF spawn before GwNav::Bot 1,024 pool");
+    HeavyClearInflightSeaf();
     init_mock_world();
 
     /* Restore constant mode for the wave-1 landing gate assertions below */
@@ -4517,7 +4891,7 @@ int main(int argc, char** argv)
             CHECK(HeavyInspectEmAndWalkingAi(g_fake_game, NULL, &free_slots, &live, &walk, NULL) &&
                   walk == 480u && live == 1280u && free_slots == 2816u,
                   "800 map props occupy descriptors but do not consume walking AI headroom");
-            CHECK(HeavyHasEntityHeadroom(g_fake_game, HEAVY_GWNAV_RESERVE_2048) == 1,
+            CHECK(HeavyCanAdmitSeafSpawn(g_fake_game, 24, NULL, NULL, NULL) == 1,
                   "4,096-slot relocated EM allows wave with 480 walking AI plus 800 props");
             /* Add 30 more walking AI (510 walking AI == HEAVY_MAX_WALKING_AI_GATE -> BLOCK!) */
             for (uint32_t i = 480u; i < 510u; ++i) {
@@ -4526,7 +4900,7 @@ int main(int argc, char** argv)
                 memcpy(g_mock_reloc_em_base + (size_t)i * 24u + 0u, &res, 8u);
                 memcpy(g_mock_reloc_em_base + (size_t)i * 24u + 8u, &eid, 4u);
             }
-            CHECK(HeavyHasEntityHeadroom(g_fake_game, HEAVY_GWNAV_RESERVE_2048) == 0,
+            CHECK(HeavyCanAdmitSeafSpawn(g_fake_game, 24, NULL, NULL, NULL) == 0,
                   "4,096-slot relocated EM blocks wave at 510 walking AI to protect <1,024 GwNav::Bot ceiling");
 
             /* Move local host player's network map entry (net_id=0x33 -> char_id=0x555) to relocated slot 2,800 (> 2,048!) */
@@ -7119,7 +7493,7 @@ int main(int argc, char** argv)
     umm_value smart_value = Bool(1);
     OnChange(&g_callback[5],1,&smart_value,NULL,NULL,0,0);
     CHECK(OptionsSmarterSeaf(), "UMM switches steering back on");
-    CHECK(!mock_delivery_ready && WaveCallTypeFor(1)==116u, "unready bundled delivery uses native fallback");
+    CHECK(!heavy_seaf_squads_ready() && WaveCallTypeFor(1)==116u, "unready bundled delivery uses native fallback");
 
     /* Startup derives tank_hunters from the launcher preset; in-session toggles survive preset reloads. */
     const uint64_t restart = MenuNowFileTime100ns() + 1000000000ULL;

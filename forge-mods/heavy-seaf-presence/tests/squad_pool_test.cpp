@@ -62,6 +62,71 @@ static int write_stub(uintptr_t at,const void *p,size_t n) {
     if (n > sizeof director || at-ai > sizeof director-n) return 1;
     memcpy((void*)at,p,n); ++writes; return 0;
 }
+extern "C" int heavy_seaf_squads_init(const HfApi*, HfMod*);
+static int verify_pool_registration(HfApi& hf) {
+    using namespace seaf;
+    static unsigned subscriptions, accepted, game_reads, ready_events;
+    hf.size=sizeof hf; hf.version=20;
+    hf.build_id=[] { return "25480438"; };
+    hf.module_base=[](const char*,size_t*) { return game; };
+    hf.resource_hash=[](const char*) -> uint64_t { return 1; };
+    hf.load_package=[](HfMod*,uint64_t) { return 0; };
+    hf.read_code=[](uintptr_t at,void* out,size_t n) {
+        for (const auto& pin : seaf_pins) if (at==game+pin.rva && n==strlen(pin.hex)/2) {
+            for (size_t i=0;i<n;++i) sscanf(pin.hex+i*2,"%2hhx",(unsigned char*)out+i);
+            return 0;
+        }
+        return 1;
+    };
+    hf.game_state=[](HfMod*) -> uint32_t { ++game_reads; return HF_STATE_MISSION; };
+    hf.on=[](HfMod*,HfEvent,HfEventCallback,void*) {
+        ++ready_events;
+        tm_tick_hub_get()->run(mod,.016f,nullptr);
+        return accepted ? 0 : 1;
+    };
+    hf.on_game_thread=[](HfMod*,HfTickCallback,void*) { return 0; };
+    hf.subscribe=[](HfMod*,uint32_t kind,HfListener fn,void*,int32_t) {
+        ++subscriptions;
+        // The hub can run before subscribe has returned success.
+        tm_tick_hub_get()->run(mod,.016f,nullptr);
+        return int(accepted && kind==HF_ON_SPAWN && fn==OnSpawn);
+    };
+    role=HF_SESSION_HOST;
+    uint32_t one=1;
+    memcpy(director+ROSTER_COUNT_RVA,&one,4);
+    writes=0;
+    CHECK(heavy_seaf_squads_init(&hf,mod)==1 && !ready_events);
+    CHECK(heavy_squad_pool_init(&hf,mod)==1 && !subscriptions);
+    CHECK(!strcmp(tm_tick_role(),"waiting"));
+    hf.on_game_thread=[](HfMod*,HfTickCallback,void*) { return 1; };
+    CHECK(tm_tick_join(&hf,mod,[](HfMod*,float,void*){},nullptr,"later owner")==1);
+    const auto* hub=tm_tick_hub_get();
+    HeavyEquipBeginFrame();
+    CHECK(HeavyEquipConsumeOne());
+    hub->run(mod,.016f,nullptr);
+    mission_at=GetTickCount64()-2000;
+    hub->run(mod,.016f,nullptr);
+    CHECK(!game_reads && !writes && !HeavyEquipConsumeOne()); // no second budget reset
+    CHECK(heavy_seaf_squads_init(&hf,mod)==1 && ready_events==1);
+    hub->run(mod,.016f,nullptr);
+    CHECK(!game_reads && !writes && !HeavyEquipConsumeOne());
+    CHECK(heavy_squad_pool_init(&hf,mod)==1 && subscriptions==1);
+    hub->run(mod,.016f,nullptr);
+    Tick(mod,.016f,nullptr); // already captured callback must also be inert
+    CHECK(!game_reads && !writes);
+    accepted=1;
+    CHECK(!heavy_squad_pool_init(&hf,mod) && !game_reads);
+    CHECK(!heavy_squad_pool_init(&hf,mod) && subscriptions==2);
+    hub->run(mod,.016f,nullptr);
+    mission_at=GetTickCount64()-2000;
+    hub->run(mod,.016f,nullptr);
+    Director active{};
+    CHECK(writes==4 && read_director(active) && active.count==4 && pool.done);
+    CHECK(!heavy_seaf_squads_init(&hf,mod) && !heavy_seaf_squads_init(&hf,mod) && ready_events==2);
+    hub->run(mod,.016f,nullptr);
+    CHECK(writes==4 && HeavyEquipConsumeOne() && !HeavyEquipConsumeOne());
+    return 0;
+}
 int main() {
     using namespace seaf;
     const float pad[] = {-97.25f, 145.5f, -12.75f};
@@ -228,5 +293,6 @@ int main() {
         CHECK(heavy_pool_role(42)==(i<max_read_failures ? 2 : 0));
     }
     CHECK(tracked.empty() && !live);
+    if (verify_pool_registration(hf)) return 1;
     printf("PASS %u bundled roster checks\n",checks);
 }
