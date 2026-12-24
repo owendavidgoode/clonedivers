@@ -2641,6 +2641,55 @@ class SessionSafety(unittest.TestCase):
             self.assertFalse(game14.beam_shuttle(799, "", "", {}))
         self.assertEqual(las_keys14, [])
 
+        # _sample_carrier_unload samples waves() BEFORE moving and hops in 2-step increments to ~44m (<60m tactical sphere).
+        game15 = CombatTests.game()
+        game15.ui = Mock()
+        carrier15 = {"entity": 4196410, "resource": qa.WARP_SHIP, "position": [-42.8, 159.0, 59.1], "distance": 76.0}
+        pos15 = [[-59.7, 84.9, 35.5]]
+        game15.view = Mock(side_effect=lambda: {"avatar": 1, "position": list(pos15[0]), "health": {"current": 100, "maximum": 100}, "targets": []})
+        game15.auto_stim = Mock()
+        events15 = []
+
+        def fake_waves15(_st, tr):
+            events15.append(("waves", round(qa.math.dist(carrier15["position"][:2], pos15[0][:2]), 1)))
+            game15._last_nearby = [carrier15]
+            if qa.math.dist(carrier15["position"][:2], pos15[0][:2]) < 58.0:
+                tr["seen"].add(4196410)
+
+        def fake_approach15(_row, radius, steps=26):
+            events15.append(("approach", radius, steps))
+            pos15[0] = [-48.0, 114.0, 35.5]
+            return True
+
+        game15.waves = fake_waves15
+        game15.approach = fake_approach15
+        tracked15 = {"seen": set()}
+        with patch.object(qa.time, "sleep"):
+            self.assertTrue(game15._sample_carrier_unload(carrier15, tracked15))
+        self.assertEqual(events15[0][0], "waves")
+        self.assertEqual(events15[1], ("approach", 44.0, 2))
+        self.assertEqual(events15[2][0], "waves")
+
+        # Long-range approach (radius >= 18m) aborts on >=2 close (<12m) ambushers after step >= 2, while short-range (4.8m) continues.
+        game16 = CombatTests.game()
+        game16.ui = Mock()
+        game16.ctrl = SimpleNamespace(call=Mock(), config={"game": 1})
+        game16.input = Mock()
+        game16.auto_stim = Mock()
+        game16.act = Mock()
+        ambush_foes = [
+            {"entity": 1, "position": [4.0, 0.0, 0.0], "distance": 6.5, "health": {"current": 100, "maximum": 100, "life": 0}},
+            {"entity": 2, "position": [5.0, 2.0, 0.0], "distance": 8.0, "health": {"current": 100, "maximum": 100, "life": 0}},
+        ]
+        step16 = [0]
+        game16.view = Mock(side_effect=lambda: (
+            step16.__setitem__(0, step16[0] + 1),
+            {"avatar": 9, "position": [float(step16[0]), 0.0, 0.0], "targets": ambush_foes},
+        )[1])
+        with patch.dict(qa.sys.modules, {"mission_driver": SimpleNamespace(face_waypoint=lambda *a: True)}):
+            self.assertFalse(game16.approach({"position": [120.0, 0.0, 0.0]}, 24.0, steps=10))
+            self.assertLessEqual(game16.act.call_count, 3)
+
 
 if __name__ == "__main__":
     unittest.main()
