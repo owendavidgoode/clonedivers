@@ -2719,6 +2719,41 @@ class SessionSafety(unittest.TestCase):
             game17.ensure_unjammed()
         self.assertGreaterEqual(qa.math.hypot(p17[0] - jam_center[0], p17[1] - jam_center[1]), 150.0)
 
+        # beam_shuttle stamps landed_z and stops immediately on SEAF_LAAT_ARRIVAL (420 HP ramp-protection gate)
+        # so heat is conserved for the +15.2m climb-out exit gate.
+        game18 = CombatTests.game()
+        game18.ui = Mock()
+        game18.mode = "empire"
+        game18._las98_avatar = 1
+        game18.input = SimpleNamespace(
+            manifest={},
+            window=101,
+            user=SimpleNamespace(GetForegroundWindow=lambda: 101),
+            _focus=Mock(),
+            _key=Mock(),
+            _send=lambda _inp: None,
+        )
+        game18.view = Mock(return_value={
+            "avatar": 1, "position": [0.0, 0.0, 0.0],
+            "camera": {"position": [0.0, 0.0, 1.5], "forward": [0.0, 1.0, 0.3]},
+            "targets": [],
+        })
+        game18.nearby_shuttles = Mock(return_value=[
+            {"entity": 4194402, "resource": shuttle_res, "position": [4.0, 38.0, 19.5], "distance": 42.0}
+        ])
+        game18.capture = Mock()
+        game18.log = Mock(side_effect=lambda mid: (
+            "03:18:17.965 SEAF_LAAT_ARRIVAL: shuttle=4194402 outcome=cargo_released age=15.0s hp=420 bolts=0\n"
+            if mid == qa.SEAF else ""
+        ))
+        landed18 = {}
+        sleeps18 = []
+        with patch.dict(qa.sys.modules, {"hd2h": SimpleNamespace(player_input=fake_pi), "hd2h.player_input": fake_pi}), \
+                patch.object(qa.time, "sleep", side_effect=lambda s: sleeps18.append(round(s, 2))):
+            self.assertFalse(game18.beam_shuttle(4194402, "", "", {}, landed18))
+        self.assertEqual(landed18.get(4194402), 19.5)
+        self.assertNotIn(1.65, sleeps18)
+
 
 if __name__ == "__main__":
     unittest.main()

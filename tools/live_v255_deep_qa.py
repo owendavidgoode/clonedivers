@@ -5470,6 +5470,8 @@ class Game:
         last_vel = [0.0, 0.0, 0.0]
         lost_since = None
         slow_ticks = 0
+        broke_on_arrival = False
+        has_real_cfg = isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
         try:
             self.input._send(make_rmb_down())
             rmb_sent = True
@@ -5486,11 +5488,17 @@ class Game:
                 if any(int(r.get("entity", 0)) == eid and r.get("source") == "heavy_seaf"
                        for r in rows(fresh_text(cam_before, self.log(CAMERA)), "ECP_LAMBDA crash dive")):
                     return True
+                seaf_fresh = fresh_text(seaf_before, self.log(SEAF))
                 if any(int(e.get("shuttle", 0)) == eid
-                       for e in rows(fresh_text(seaf_before, self.log(SEAF)), "SEAF_LAAT_SHOTDOWN:")):
+                       for e in rows(seaf_fresh, "SEAF_LAAT_SHOTDOWN:")):
                     return True
+                arrived_now = eid not in landed_z and any(
+                    int(e.get("shuttle", 0)) == eid for e in rows(seaf_fresh, "SEAF_LAAT_ARRIVAL:")
+                )
                 cur_view = self.view()
                 if not cur_view:
+                    break
+                if has_real_cfg and any(t["distance"] < 7.5 for t in live_targets(cur_view)):
                     break
                 cur_av = cur_view.get("avatar")
                 if cur_av is not None and cur_av != getattr(self, "_las98_avatar", cur_av):
@@ -5513,12 +5521,18 @@ class Game:
                     lost_since = None
                     last_vel, cur_spd = update_vel(cur_craft)
                     cur_pos = cur_craft["position"]
-                    if eid in landed_z and cur_pos[2] <= landed_z[eid] + 13.8:
+                    if arrived_now:
+                        landed_z[eid] = cur_pos[2]
+                        broke_on_arrival = True
+                        break
+                    if eid in landed_z and cur_pos[2] <= landed_z[eid] + 15.0:
+                        broke_on_arrival = True
                         break
                     if cur_spd is not None and cur_spd < 2.4:
                         slow_ticks += 1
                         if slow_ticks >= 3:
                             landed_z[eid] = min(landed_z.get(eid, cur_pos[2]), cur_pos[2])
+                            broke_on_arrival = True
                             break
                     else:
                         slow_ticks = 0
@@ -5577,8 +5591,8 @@ class Game:
             self._rifle_needs_reload = False
         elif using_rifle and rifle_fired_s > 0.35:
             self._rifle_needs_reload = True
-        elif not using_rifle and (fired_full or time.monotonic() - t_start >= 4.5):
-            # Cool LAS-98 heatsink passively; NEVER press R on LAS-98 (pressing R discards one of 2 spare heatsinks).
+        elif not using_rifle and not broke_on_arrival and (fired_full or time.monotonic() - t_start >= 4.5):
+            # Cool LAS-98 heatsink passively; skip sleep when broke_on_arrival so wounded_pad pre-aims while unloading.
             time.sleep(1.65)
         return False
 
@@ -5650,6 +5664,8 @@ class Game:
         seen = set()
         motion = {}
         landed_z = {}
+        arrived_hp = {}
+        arrival_sidestepped = set()
         beamed_sec = Counter()
         pass_n = 0
         while time.monotonic() < deadline:
@@ -5704,12 +5720,22 @@ class Game:
                     if not view:
                         continue
             now_t = time.monotonic()
+            if self.mode == "empire":
+                for ar in rows(fresh_text(previous, self.log(SEAF)), "SEAF_LAAT_ARRIVAL:"):
+                    sh_id = int(ar.get("shuttle", 0))
+                    if sh_id > 0:
+                        try:
+                            arrived_hp[sh_id] = int(ar.get("hp", 1800))
+                        except ValueError:
+                            arrived_hp[sh_id] = 1800
             nb_sh = self.nearby_shuttles(245.0 if self.mode == "empire" else 195.0)
             airborne_sh = []
             cam_pos = ((view.get("camera") or {}).get("position") or view["position"])
             for r in nb_sh:
                 eid = r["entity"]
                 pos = list(r["position"])
+                if eid in arrived_hp and eid not in landed_z:
+                    landed_z[eid] = pos[2]
                 prev = motion.get(eid)
                 spd = None
                 vel = [0.0, 0.0, 0.0]
@@ -5724,12 +5750,13 @@ class Game:
                     if pos[2] > view["position"][2] + 10.0 or (spd is not None and spd >= 4.0):
                         airborne_sh.append(r)
                 else:
-                    is_wounded = beamed_sec[eid] >= 0.8
+                    is_wounded = beamed_sec[eid] >= 0.8 or arrived_hp.get(eid, 1800) <= 1450
                     if not is_wounded and r.get("distance", 0.0) > 190.0:
                         continue
                     # Do not reject valley approaches when the player stands on a high plateau;
-                    # exclude only landed / <14m ramp-protected pads and below-horizon targets behind hills.
-                    if eid in landed_z and pos[2] <= landed_z[eid] + 14.2:
+                    # exclude only landed / <15.2m ramp-protected pads (seaf_laat_combat.h alt_above_ground < 14.0f)
+                    # and below-horizon targets behind hills.
+                    if eid in landed_z and pos[2] <= landed_z[eid] + 15.2:
                         continue
                     if spd is not None and spd < 2.4 and pos[2] <= view["position"][2] + 14.0:
                         continue
@@ -5742,17 +5769,33 @@ class Game:
                     airborne_sh.append(r)
             shuttles = sorted(
                 airborne_sh,
-                key=lambda r: (0 if beamed_sec[r["entity"]] >= 0.8 else 1, r["distance"]),
+                key=lambda r: (
+                    0 if arrived_hp.get(r["entity"], 1800) <= 750
+                    else (1 if (beamed_sec[r["entity"]] >= 0.8 or arrived_hp.get(r["entity"], 1800) <= 1450) else 2),
+                    r["distance"],
+                ),
             )
-            if self.mode == "empire" and (not shuttles or beamed_sec[shuttles[0]["entity"]] < 0.8):
-                wounded_pad = [r for r in nb_sh if beamed_sec[r["entity"]] >= 0.8 and r["entity"] in landed_z]
+            if self.mode == "empire" and (
+                not shuttles
+                or not (beamed_sec[shuttles[0]["entity"]] >= 0.8 or arrived_hp.get(shuttles[0]["entity"], 1800) <= 1450)
+            ):
+                wounded_pad = [
+                    r for r in nb_sh
+                    if (beamed_sec[r["entity"]] >= 0.8 or arrived_hp.get(r["entity"], 1800) <= 1450)
+                    and r["entity"] in landed_z
+                ]
                 if wounded_pad:
-                    # Pre-aim directly at the wounded shuttle while it unloads and our LAS-98 cools,
-                    # so climb-out past +14.2m starts with 0-degree slew delay.
-                    wp = min(wounded_pad, key=lambda r: r["distance"])
-                    self.aim_aerial([wp["position"][0], wp["position"][1], wp["position"][2] + 6.0],
-                                    tolerance=8.5, steps=3)
-                    time.sleep(.18)
+                    # Step laterally once while the wounded shuttle unloads on its pad so rock spires clear, then
+                    # pre-aim right at the +15.5m ramp-protection exit gate while LAS-98 cools passively.
+                    wp = min(wounded_pad, key=lambda r: (arrived_hp.get(r["entity"], 1800), r["distance"]))
+                    if has_real_cfg and wp["entity"] not in arrival_sidestepped:
+                        arrival_sidestepped.add(wp["entity"])
+                        pass_n += 1
+                        self.act(keys=("D" if pass_n % 2 else "A", "SHIFT"), seconds=1.25)
+                    pad_z = landed_z.get(wp["entity"], wp["position"][2])
+                    self.aim_aerial([wp["position"][0], wp["position"][1], pad_z + 15.5],
+                                    tolerance=7.5, steps=3)
+                    time.sleep(.16)
                     continue
             for craft in shuttles[:1]:
                 eid = craft["entity"]
@@ -5782,8 +5825,8 @@ class Game:
                                 self.burst(1.4, *labels, period=.14)
                                 break
                             time.sleep(.11)
-                    elif isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict):
-                        # Step laterally ~7.5m between passes using pass_n so rock spires never occlude consecutive passes.
+                    elif isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict) and eid not in landed_z:
+                        # Step laterally ~7.5m between airborne passes; pad landings sidestep inside wounded_pad instead.
                         pass_n += 1
                         lat_k = "D" if pass_n % 2 else "A"
                         self.act(keys=(lat_k, "SHIFT"), seconds=1.45)
