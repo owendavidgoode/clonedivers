@@ -3048,6 +3048,60 @@ class SessionSafety(unittest.TestCase):
         self.assertIn("pos and pos[1] and pos[2] and pos[3]", qa.Game._ENTITY_LOCATOR_LUA)
         self.assertIn("pos and pos[1] and pos[2] and pos[3]", qa.Game._HOSTILE_LOCATOR_LUA)
 
+        # shuttle() de-prioritizes a cliff-occluded shuttle (beamed >=5.2s with no arrival HP drop) behind a
+        # high-elevation overhead shuttle and traverses out of the rock pocket instead of shooting granite 3x.
+        game28 = CombatTests.game()
+        game28.ui = Mock()
+        game28.mode = "empire"
+        game28.ctrl = SimpleNamespace(call=Mock(), config={"game": 1})
+        game28.input = Mock()
+        game28._las98_avatar = 1
+        game28.auto_stim = Mock()
+        game28.throw = Mock(return_value={1})
+        game28._retreat_from_strike = Mock()
+        game28.recover_dropped_beam = Mock()
+        game28.aim_aerial = Mock(return_value=True)
+        acts28 = []
+        game28.act = Mock(side_effect=lambda **kw: (acts28.append(kw), (1, 2))[1])
+        game28.key = Mock()
+        game28.burst = Mock()
+        game28.capture = Mock(side_effect=lambda *lbls: game28.report["frames"].setdefault(lbls[0], []).append({"png": "001-dive.png"}))
+        seaf28 = []
+        game28.log = Mock(side_effect=lambda mid: "".join(seaf28) if mid == qa.SEAF else "")
+        game28.nearby_shuttles = Mock(return_value=[
+            {"entity": 9001, "resource": shuttle_res, "position": [0.0, 45.0, 16.5], "distance": 47.0},
+            {"entity": 9002, "resource": shuttle_res, "position": [0.0, 55.0, 45.0], "distance": 71.0},
+        ])
+        game28.view = Mock(return_value={
+            "avatar": 1, "position": [0.0, 5.0, 0.0],
+            "camera": {"position": [0.0, 5.0, 1.5], "forward": [0.0, 1.0, 0.3]},
+            "targets": [],
+        })
+        game28.wait_alive = game28.view
+        beamed28 = []
+        t28 = [100.0]
+
+        def mono28():
+            t28[0] += 0.2
+            return t28[0]
+
+        def fake_beam28(eid, *_a, **_kw):
+            beamed28.append(eid)
+            t28[0] += 6.2
+            if eid == 9002 and beamed28.count(9002) >= 2:
+                seaf28.append("16:00:00.000 SEAF_LAAT_SHOTDOWN: shuttle=9002 res=0x3ec790806d0b0540 phase=approach descent=1.2s\n")
+                return True
+            return False
+
+        game28.beam_shuttle = Mock(side_effect=fake_beam28)
+        with patch.dict(qa.sys.modules, {"mission_driver": SimpleNamespace(face_waypoint=lambda *_a: True)}), \
+                patch.object(qa.time, "monotonic", side_effect=mono28), \
+                patch.object(qa.time, "sleep"):
+            game28.shuttle()
+        # High-elevation 9002 (>=25 deg) is chosen first; after 1 occluded pass (>=5.2s), shuttle() switches to 9001,
+        # then back to 9002 once 9001 is also marked occluded — never beaming an occluded craft twice in a row!
+        self.assertEqual(beamed28[:2], [9002, 9001])
+
 
 if __name__ == "__main__":
     unittest.main()

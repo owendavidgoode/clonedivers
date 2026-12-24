@@ -5982,6 +5982,20 @@ class Game:
                     ty_s = st_s["position"][1] + (fwd[1] / fh) * 28.0
                     self._retreat_from_strike(tx_s, ty_s, distance=32.0, bursts=3)
                     face_waypoint(self.ctrl, self.input, tx_s, ty_s) or face_waypoint(self.ctrl, self.input, tx_s, ty_s)
+                    # Verify forward line-of-sight is not pressed flush against a rock wall or Hellpod wreck.
+                    st_c1 = self.view()
+                    if st_c1 and world_position(st_c1.get("position")):
+                        self.act(keys=("W", "SHIFT"), seconds=.85)
+                        st_c2 = self.view()
+                        if (st_c2 and world_position(st_c2.get("position"))
+                                and math.dist(st_c1["position"][:2], st_c2["position"][:2]) < 1.8):
+                            ang_esc = math.atan2(ty_s - st_c2["position"][1], tx_s - st_c2["position"][0]) + 1.75
+                            ex_s = st_c2["position"][0] + 24.0 * math.cos(ang_esc)
+                            ey_s = st_c2["position"][1] + 24.0 * math.sin(ang_esc)
+                            if face_waypoint(self.ctrl, self.input, ex_s, ey_s):
+                                self.act(keys=("W", "SHIFT"), seconds=1.55)
+                                self.act(keys=("W", "SHIFT"), seconds=1.55)
+                            face_waypoint(self.ctrl, self.input, tx_s, ty_s) or face_waypoint(self.ctrl, self.input, tx_s, ty_s)
             else:
                 # Throwing a stratagem ball switches Helldivers 2 back to Slot 1; re-select Slot 3 (LAS-98) AFTER the throw.
                 time.sleep(.45)
@@ -6019,10 +6033,23 @@ class Game:
                 if any(hp <= 750 for hp in arrived_hp.values()) or any(v >= 2.5 for v in beamed_sec.values()):
                     # Never expire 2s before a heavily beamed or 420-HP shuttle finishes its climb-out / second pass.
                     deadline = max(deadline, min(seaf_thrown_at + 235.0, now_t + 26.0))
+            def _shuttle_tier(sh_id):
+                hp_v = arrived_hp.get(sh_id, 1800)
+                if hp_v <= 750:
+                    return 0
+                if hp_v <= 1550:
+                    return 1
+                if beamed_sec[sh_id] >= 5.2:
+                    # Full 6s beam pass neither downed the craft nor lowered arrival HP -> terrain-occluded behind cliff.
+                    return 4
+                if beamed_sec[sh_id] >= 0.8:
+                    return 2
+                return 3
+
             nb_sh = self.nearby_shuttles(196.0 if self.mode == "empire" else 195.0)
             has_wounded_shuttle = (
                 self.mode == "empire"
-                and any(beamed_sec[r["entity"]] >= 0.8 or arrived_hp.get(r["entity"], 1800) <= 1450 for r in nb_sh)
+                and any(_shuttle_tier(r["entity"]) <= 2 for r in nb_sh)
             )
             if self.mode == "empire":
                 if view["avatar"] == getattr(self, "_las98_avatar", None) and world_position(view.get("position")):
@@ -6076,8 +6103,8 @@ class Game:
                             self.select_support_weapon()
                     except Exception:
                         pass
-                # Defend against close melee/spewer/gunner attackers (<18.5m, or <9.5m when a wounded shuttle is lifting off)
-                defend_sh_r = 9.5 if has_wounded_shuttle else 18.5
+                # Defend against close melee/spewer attackers (<14.5m, or <9.0m when a wounded shuttle is lifting off)
+                defend_sh_r = 9.0 if has_wounded_shuttle else 14.5
                 close_sh = [t for t in live_targets(view) if t["distance"] < defend_sh_r] if view else []
                 if close_sh:
                     self.key("1", .16)
@@ -6120,7 +6147,8 @@ class Game:
                     if pos[2] > view["position"][2] + 10.0 or (spd is not None and spd >= 4.0):
                         airborne_sh.append(r)
                 else:
-                    is_wounded = beamed_sec[eid] >= 0.8 or arrived_hp.get(eid, 1800) <= 1450
+                    tier_e = _shuttle_tier(eid)
+                    is_wounded = tier_e <= 2
                     if r.get("distance", 0.0) > (194.0 if is_wounded else 175.0):
                         continue
                     # Exclude landed / <14.3m ramp-protected pads (seaf_laat_combat.h alt_above_ground < 14.0f),
@@ -6139,25 +6167,24 @@ class Game:
                     )
                     el_by_id[eid] = el_deg
                     if has_real_cfg:
-                        if el_deg < (2.5 if is_wounded else 6.5):
+                        if el_deg < (2.5 if tier_e <= 1 else 6.5):
                             continue
                     airborne_sh.append(r)
             shuttles = sorted(
                 airborne_sh,
                 key=lambda r: (
-                    0 if arrived_hp.get(r["entity"], 1800) <= 750
-                    else (1 if (beamed_sec[r["entity"]] >= 0.8 or arrived_hp.get(r["entity"], 1800) <= 1450) else 2),
-                    0 if el_by_id.get(r["entity"], 20.0) >= 16.0 else 1,
+                    _shuttle_tier(r["entity"]),
+                    0 if el_by_id.get(r["entity"], 20.0) >= 25.0 else (1 if el_by_id.get(r["entity"], 20.0) >= 15.0 else 2),
                     r["distance"],
                 ),
             )
             if self.mode == "empire" and (
                 not shuttles
-                or not (beamed_sec[shuttles[0]["entity"]] >= 0.8 or arrived_hp.get(shuttles[0]["entity"], 1800) <= 1450)
+                or _shuttle_tier(shuttles[0]["entity"]) >= 3
             ):
                 wounded_pad = [
                     r for r in nb_sh
-                    if (beamed_sec[r["entity"]] >= 0.8 or arrived_hp.get(r["entity"], 1800) <= 1450)
+                    if _shuttle_tier(r["entity"]) <= 1
                     and r["entity"] in landed_z
                 ]
                 if wounded_pad:
@@ -6217,11 +6244,13 @@ class Game:
                                 break
                             time.sleep(.11)
                     elif (isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
-                            and eid not in landed_z and eid not in arrived_hp and beamed_sec[eid] < 1.8):
-                        # Traverse out of narrow rock pockets only when an unwounded shuttle could not be tracked.
-                        pass_n += 1
-                        lat_k = ("D", "D", "S", "A", "A", "W")[pass_n % 6]
-                        self.act(keys=(lat_k, "SHIFT"), seconds=1.55)
+                            and eid not in landed_z and arrived_hp.get(eid, 1800) > 1550):
+                        # Traverse out of narrow canyon/rock pockets whenever a pass failed to crash or confirm pad damage.
+                        steps_esc = 2 if beamed_sec[eid] >= 5.2 else 1
+                        for _ in range(steps_esc):
+                            pass_n += 1
+                            lat_k = ("D", "D", "W", "A", "A", "S")[pass_n % 6]
+                            self.act(keys=(lat_k, "SHIFT"), seconds=1.55)
                 else:
                     with self.during(*labels, period=.08):
                         for _ in range(5):
