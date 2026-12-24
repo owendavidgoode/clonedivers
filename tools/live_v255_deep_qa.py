@@ -574,14 +574,32 @@ def bot_dispatches(text):
     return dispatches
 
 
-def transport_dispatch_anchors(text: str) -> list[tuple[int, list[float]]]:
+def transport_dispatch_anchors(
+    text: str,
+    *,
+    max_age_seconds: float | None = None,
+    now_utc: datetime | None = None,
+) -> list[tuple[int, list[float]]]:
     """Extract (dispatch_ordinal, [x, y, z]) from CHAOS_WAVE_DISPATCH transport lines."""
     out: list[tuple[int, list[float]]] = []
     idx = 0
+    now_sec: float | None = None
+    if max_age_seconds is not None:
+        ref = now_utc if now_utc is not None else datetime.now(timezone.utc)
+        now_sec = ref.hour * 3600.0 + ref.minute * 60.0 + ref.second + ref.microsecond / 1_000_000.0
     for line in text.splitlines():
         if "CHAOS_WAVE_DISPATCH:" not in line or "mode=transport" not in line:
             continue
         idx += 1
+        if now_sec is not None:
+            tm = re.match(r"\s*(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?\b", line)
+            if not tm:
+                continue
+            frac = float(f"0.{tm[4]}") if tm[4] else 0.0
+            line_sec = int(tm[1]) * 3600.0 + int(tm[2]) * 60.0 + int(tm[3]) + frac
+            age = (now_sec - line_sec) % 86400.0
+            if age > max_age_seconds:
+                continue
         m = re.search(
             r"anchor=\(\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)\s*\)",
             line,
@@ -3999,8 +4017,14 @@ class Game:
                         continue
             x, y = row["position"][:2]
             if face_waypoint(self.ctrl, self.input, x, y):
+                has_real_cfg = isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
                 move_keys = ("W", "SHIFT") if (getattr(self, "ui", None) and dist > 2.8) else ("W",)
-                self.act(keys=move_keys, seconds=.38)
+                if has_real_cfg and getattr(self, "ui", None):
+                    gap = dist - radius
+                    step_sec = 1.25 if gap > 22.0 else (0.72 if gap > 9.0 else .38)
+                else:
+                    step_sec = .38
+                self.act(keys=move_keys, seconds=step_sec)
         state_end = self.view()
         if getattr(self, "ui", None) and state_end:
             return math.dist(state_end["position"][:2], row["position"][:2]) <= max(radius + 0.85, 2.75)
@@ -5040,6 +5064,9 @@ class Game:
         self.empire_fire_on_second = False
         try:
             self.fire_walker(scout)
+            cur_scout = next((r for r in self.nearby() if r["entity"] == scout["entity"] and r["resource"] in EXOS), None)
+            if cur_scout is not None:
+                self.empire_first_scout = cur_scout
         except Blocked as exc:
             if any(k in str(exc) for k in ("mounted camera profile", "cannot reach walker",
                                            "walker hatch not targeted", "lost mounted AT-ST before shot")):
@@ -5075,6 +5102,58 @@ class Game:
                 self._las98_avatar = st_post_las["avatar"]
             if st_post_las["avatar"] == getattr(self, "_las98_avatar", None) and world_position(st_post_las.get("position")):
                 self._las98_pos = list(st_post_las["position"])
+
+    def _retreat_from_strike(self, tx, ty, *, distance=26.0, bursts=3):
+        """Turn 180 deg away from (tx, ty) using up to 8 micro-turns (never blind dx=1800) and sprint clear,
+        vaulting/angling around boulders if live displacement stalls."""
+        has_live_ctrl = bool(getattr(self, "ctrl", None) and getattr(self, "input", None) and hasattr(self.ctrl, "call"))
+        if not has_live_ctrl:
+            self.act(keys=("S", "SHIFT"), seconds=1.8)
+            self.act(keys=("S", "SHIFT"), seconds=1.4)
+            return
+        has_real_cfg = isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
+        aligned = False
+        px0 = py0 = 0.0
+        base_ang = 0.0
+        try:
+            from mission_driver import face_waypoint
+            st_ret = self.view()
+            if st_ret and world_position(st_ret.get("position")):
+                px0, py0 = float(st_ret["position"][0]), float(st_ret["position"][1])
+                if math.hypot(px0 - tx, py0 - ty) > 0.3:
+                    base_ang = math.atan2(py0 - ty, px0 - tx)
+                rx = px0 + math.cos(base_ang) * distance
+                ry = py0 + math.sin(base_ang) * distance
+                # A 180 deg turn takes ~3-5 micro-turns at 75.6 deg/step; chain two face_waypoint calls so a nearly
+                # completed 178 deg turn finishes cleanly and NEVER triggers a perpendicular +75.6 deg dx=1800 spin.
+                aligned = bool(
+                    face_waypoint(self.ctrl, self.input, rx, ry)
+                    or face_waypoint(self.ctrl, self.input, rx, ry)
+                )
+        except Exception:
+            aligned = False
+        if not aligned:
+            self.act(keys=("S", "SHIFT"), seconds=1.6)
+            self.act(keys=("S", "SHIFT"), seconds=1.5)
+            return
+        prev_x, prev_y = px0, py0
+        for leg in range(bursts):
+            self.act(keys=("W", "SHIFT"), seconds=1.35)
+            if not has_real_cfg or leg + 1 >= bursts:
+                continue
+            st_leg = self.view()
+            if not st_leg or not world_position(st_leg.get("position")):
+                continue
+            cx, cy = float(st_leg["position"][0]), float(st_leg["position"][1])
+            moved = math.hypot(cx - prev_x, cy - prev_y)
+            prev_x, prev_y = cx, cy
+            if moved < 1.8:
+                from mission_driver import face_waypoint
+                detour_ang = base_ang + (1.13 if leg % 2 == 0 else -1.13)
+                dx_w = cx + math.cos(detour_ang) * 18.0
+                dy_w = cy + math.sin(detour_ang) * 18.0
+                face_waypoint(self.ctrl, self.input, dx_w, dy_w) or face_waypoint(self.ctrl, self.input, dx_w, dy_w)
+                self.act(keys=("W", "SPACE"), seconds=.45)
 
     def empire_finish_dual(self):
         if not getattr(self, "empire_dual_pending", False):
@@ -5151,6 +5230,7 @@ class Game:
             target = next((r for r in self.nearby() if r["entity"] == first_alive["entity"]), first_alive)
         wreck_eid = target["entity"]
         has_live_ctrl = bool(getattr(self, "ctrl", None) and getattr(self, "input", None) and hasattr(self.ctrl, "call"))
+        has_real_cfg = isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
         if has_live_ctrl:
             # Close to 4.8m and pitch down directly between the closer AT-ST's feet so the beacon never sails past it.
             # Hold facing the AT-ST for 0.68s after mouse-up so Helldivers 2's overhand throw windup releases the ball
@@ -5169,29 +5249,7 @@ class Game:
                 target = next((r for r in self.nearby() if r["entity"] == wreck_eid), target)
             require(self.aim(target["position"]), "missing AT-ST wreck target")
             self.throw("orbital")
-        retreated = False
-        if has_live_ctrl:
-            try:
-                from mission_driver import face_waypoint
-                st_ret = self.view()
-                if st_ret and world_position(st_ret.get("position")):
-                    px, py = st_ret["position"][:2]
-                    tx, ty = target["position"][:2]
-                    dx_a, dy_a = (px - tx, py - ty) if math.hypot(px - tx, py - ty) > 0.3 else (1.0, 0.0)
-                    if face_waypoint(self.ctrl, self.input, px + dx_a * 10.0, py + dy_a * 10.0):
-                        for _ in range(3):
-                            self.act(keys=("W", "SHIFT"), seconds=1.35)
-                        retreated = True
-            except Exception:
-                retreated = False
-        if not retreated:
-            if has_live_ctrl:
-                self.act(dx=1800, seconds=.18)
-                self.act(keys=("W", "SHIFT"), seconds=1.45)
-                self.act(keys=("W", "SHIFT"), seconds=1.45)
-            else:
-                self.act(keys=("S", "SHIFT"), seconds=1.8)
-                self.act(keys=("S", "SHIFT"), seconds=1.4)
+        self._retreat_from_strike(target["position"][0], target["position"][1], distance=26.0, bursts=3)
         self.aim(target["position"])
         used_air_backups = 0
         beamed_wreck = False
@@ -5206,35 +5264,28 @@ class Game:
                 if cur_t is not None:
                     target = cur_t
                 if (has_live_ctrl and i_w in (8, 16) and used_air_backups < 2 and cur_t is not None and "air" in DIALS):
-                    # Check backup airstrike BEFORE melee self-defense `continue` so i_w == 8/16 is never skipped.
-                    used_air_backups += 1
-                    if st_w and st_w.get("targets"):
-                        for mf in [t for t in live_targets(st_w) if t["distance"] < 8.5][:1]:
-                            self.key("1", .16)
-                            if self.aim([mf["position"][0], mf["position"][1], mf["position"][2] + .85]):
-                                self.act(mouse="left", seconds=.85, keys=("S",))
-                    from mission_driver import face_waypoint
-                    self.approach(target, 5.5, steps=22)
-                    target = next((r for r in self.nearby() if r["entity"] == wreck_eid), target)
-                    face_waypoint(self.ctrl, self.input, target["position"][0], target["position"][1])
-                    self.act(dy=480, seconds=.14)
-                    self.throw("air")
-                    time.sleep(.68)
-                    self.act(dy=-440, seconds=.12)
-                    retreated_air = False
-                    st_r2 = self.view()
-                    if st_r2 and world_position(st_r2.get("position")):
-                        px2, py2 = st_r2["position"][:2]
-                        tx2, ty2 = target["position"][:2]
-                        dx2, dy2 = (px2 - tx2, py2 - ty2) if math.hypot(px2 - tx2, py2 - ty2) > 0.3 else (1.0, 0.0)
-                        if face_waypoint(self.ctrl, self.input, px2 + dx2 * 10.0, py2 + dy2 * 10.0):
-                            for _ in range(3):
-                                self.act(keys=("W", "SHIFT"), seconds=1.35)
-                            retreated_air = True
-                    if not retreated_air:
-                        self.act(dx=1800, seconds=.18)
-                        self.act(keys=("W", "SHIFT"), seconds=1.45)
-                        self.act(keys=("W", "SHIFT"), seconds=1.45)
+                    # Skip walking back in for backup airstrikes if HfHealthManager already marks wreck_eid dead
+                    # (ATST_WRITER only flushes its health summary row every 30 seconds).
+                    still_alive = (not has_real_cfg) or any(
+                        r["entity"] == wreck_eid
+                        for r in self._locate_entity_resources(set(EXOS), max_distance=85.0, require_living_health=True)
+                    )
+                    if still_alive:
+                        used_air_backups += 1
+                        if st_w and st_w.get("targets"):
+                            for mf in [t for t in live_targets(st_w) if t["distance"] < 8.5][:1]:
+                                self.key("1", .16)
+                                if self.aim([mf["position"][0], mf["position"][1], mf["position"][2] + .85]):
+                                    self.act(mouse="left", seconds=.85, keys=("S",))
+                        from mission_driver import face_waypoint
+                        self.approach(target, 5.5, steps=22)
+                        target = next((r for r in self.nearby() if r["entity"] == wreck_eid), target)
+                        face_waypoint(self.ctrl, self.input, target["position"][0], target["position"][1])
+                        self.act(dy=480, seconds=.14)
+                        self.throw("air")
+                        time.sleep(.68)
+                        self.act(dy=-440, seconds=.12)
+                        self._retreat_from_strike(target["position"][0], target["position"][1], distance=26.0, bursts=3)
                 if st_w and st_w.get("targets"):
                     melee_w = [t for t in live_targets(st_w) if t["distance"] < 9.5]
                     if melee_w:
@@ -5794,21 +5845,7 @@ class Game:
                     self.throw("air")
                     time.sleep(.65)
                     self.act(dy=-220, seconds=.10)
-                retreated_t = False
-                try:
-                    st_rt = self.view()
-                    if st_rt and world_position(st_rt.get("position")):
-                        px, py = st_rt["position"][:2]
-                        tx, ty = tank_pos[:2]
-                        dx_t, dy_t = (px - tx, py - ty) if math.hypot(px - tx, py - ty) > 0.4 else (1.0, 0.0)
-                        if face_waypoint(self.ctrl, self.input, px + dx_t * 4.0, py + dy_t * 4.0):
-                            self.act(keys=("W", "SHIFT"), seconds=1.4)
-                            self.act(keys=("W", "SHIFT"), seconds=1.3)
-                            retreated_t = True
-                except Exception:
-                    retreated_t = False
-                if not retreated_t:
-                    self.act(keys=("S", "SHIFT"), seconds=1.6)
+                self._retreat_from_strike(tank_pos[0], tank_pos[1], distance=24.0, bursts=2)
                 self.key("1", .18)
                 self.aim([tank_pos[0], tank_pos[1], tank_pos[2] + .9])
             else:
@@ -6024,12 +6061,14 @@ class Game:
                             self.waves(st_bz, tracked)
                             moved_for_scene = True
                 # 1b. Time-sensitive carrier interception: close to ~25m (<60m tactical passenger sphere) when a live
-                #     airborne carrier is within 135m (or a fresh dispatch anchor is within 80m, reachable before departure).
+                #     airborne carrier is within 145m (or a fresh <=7.5s dispatch anchor is within 145m, reachable via
+                #     1.25s long-stride approach bursts well inside the ~13.7s unload window).
                 if not moved_for_scene and need_wave and close_threat_cnt < 2 and (
-                        time.monotonic() - last_wave_chase_t >= 20.0):
+                        time.monotonic() - last_wave_chase_t >= 18.0):
+                    self._refresh_chaos_cache(tracked, max_age=1.5)
                     far_carriers = [
                         c for c in self._locate_entity_resources(
-                            CARRIER_SHIPS, max_distance=135.0, require_living_health=False
+                            CARRIER_SHIPS, max_distance=145.0, require_living_health=False
                         )
                         if c["entity"] not in tracked["seen"]
                     ]
@@ -6037,17 +6076,18 @@ class Game:
                     if far_carriers:
                         chase_pt = min(far_carriers, key=lambda r: r["distance"])["position"]
                     else:
-                        anchors = transport_dispatch_anchors(tracked.get("chaos_txt", ""))
+                        anchors = transport_dispatch_anchors(tracked.get("chaos_txt", ""), max_age_seconds=7.5)
                         if anchors and anchors[-1][0] > last_chased_dispatch:
-                            last_chased_dispatch, anc = anchors[-1]
-                            if math.dist(anc[:2], state["position"][:2]) <= 80.0:
+                            cand_ord, anc = anchors[-1]
+                            if math.dist(anc[:2], state["position"][:2]) <= 145.0:
+                                last_chased_dispatch = cand_ord
                                 chase_pt = anc
                     if chase_pt is not None:
                         last_wave_chase_t = time.monotonic()
                         last_seek_counter = counter
                         moved_for_scene = True
                         for _ in range(4):
-                            self.approach({"position": chase_pt}, 26.0, steps=5)
+                            self.approach({"position": chase_pt}, 26.0, steps=4)
                             st_a = self.view()
                             if not st_a or sum(1 for t in live_targets(st_a) if t["distance"] < 9.5) >= 2:
                                 break

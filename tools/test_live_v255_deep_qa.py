@@ -2324,6 +2324,22 @@ class SessionSafety(unittest.TestCase):
             qa.transport_dispatch_anchors(dispatch_log),
             [(1, [31.4, 94.3, 10.8]), (2, [-71.0, -3.8, 13.1])],
         )
+        self.assertEqual(
+            qa.transport_dispatch_anchors(
+                dispatch_log,
+                max_age_seconds=7.5,
+                now_utc=qa.datetime(2026, 12, 23, 2, 0, 1, 0, tzinfo=qa.timezone.utc),
+            ),
+            [(2, [-71.0, -3.8, 13.1])],
+        )
+        self.assertEqual(
+            qa.transport_dispatch_anchors(
+                dispatch_log,
+                max_age_seconds=7.5,
+                now_utc=qa.datetime(2026, 12, 23, 2, 0, 10, 0, tzinfo=qa.timezone.utc),
+            ),
+            [],
+        )
         game6 = CombatTests.game()
         game6.ui = Mock()
         game6.ctrl = SimpleNamespace(
@@ -2532,6 +2548,54 @@ class SessionSafety(unittest.TestCase):
         self.assertEqual(hit11["entity"], 801)
         self.assertEqual(faced11[0], (80.0, 10.0))
         self.assertIn((("S",), None), acts11)
+
+        # _retreat_from_strike chains two face_waypoint attempts (180 deg turn) without ever spinning dx=1800,
+        # vaults around boulders if stalled in live mode, and empire_finish_dual skips backup air once wreck_eid is dead.
+        game12 = CombatTests.game()
+        game12.mode, game12.ui = "empire", Mock()
+        game12.ctrl = SimpleNamespace(call=Mock(), config={"game": 1})
+        game12.input = Mock()
+        views12 = iter([
+            {"avatar": 50, "position": [0.0, 0.0, 0.0]},
+            {"avatar": 50, "position": [0.2, -0.3, 0.0]},  # blocked by boulder (<1.8m) -> detour + vault
+            {"avatar": 50, "position": [7.5, -8.0, 0.0]},  # cleared boulder
+        ])
+        game12.view = Mock(side_effect=lambda: next(views12))
+        acts12 = []
+        game12.act = Mock(side_effect=lambda **kw: acts12.append((kw.get("keys"), kw.get("dx"))))
+        fw_calls12 = [0]
+
+        def two_pass_face(_c, _i, _x, _y):
+            fw_calls12[0] += 1
+            return fw_calls12[0] % 2 == 0
+
+        with patch.dict(qa.sys.modules, {"mission_driver": SimpleNamespace(face_waypoint=two_pass_face)}):
+            game12._retreat_from_strike(0.0, 5.0, distance=26.0, bursts=3)
+        self.assertTrue(all(dx is None for _, dx in acts12))
+        self.assertIn((("W", "SPACE"), None), acts12)
+        self.assertEqual(sum(1 for keys, _ in acts12 if keys == ("W", "SHIFT")), 3)
+
+        game13 = CombatTests.game()
+        game13.mode, game13.ui = "empire", Mock()
+        game13.ctrl = SimpleNamespace(call=Mock(), config={"game": 1})
+        game13.input = Mock()
+        game13.view = Mock(return_value={"avatar": 77, "position": [0.0, 0.0, 0.0], "health": {"current": 100.0, "maximum": 100.0}})
+        game13.wait_alive = Mock(return_value={"avatar": 77, "position": [0.0, 0.0, 0.0], "health": {"current": 100.0, "maximum": 100.0}})
+        game13.auto_stim, game13.key, game13.aim, game13.burst = Mock(), Mock(), Mock(return_value=True), Mock()
+        game13.empire_first_scout, game13.empire_first_scout_t, game13.empire_dual_pending = s1, 100.0, True
+        game13.approach, game13.nearby, game13.deliver = Mock(return_value=True), Mock(return_value=[s1, s2]), Mock(return_value=s2)
+        game13.during = contextmanager(lambda *a, **kw: iter([None]))
+        game13._locate_entity_resources = Mock(return_value=[s2])  # s1 (wreck_eid=41) already dead in HfHealthManager!
+        throws13 = []
+        game13.throw = Mock(side_effect=lambda k: throws13.append(k))
+        game13.act = Mock()
+        lidx13 = [0]
+        game13.log = Mock(side_effect=lambda _n: (lidx13.__setitem__(0, lidx13[0] + 1), w0 if lidx13[0] == 1 else (w2 if lidx13[0] <= 18 else ww))[1])
+        with patch.dict(qa.sys.modules, {"mission_driver": SimpleNamespace(face_waypoint=lambda *a: True)}), \
+                patch.object(qa.time, "monotonic", return_value=620.0), \
+                patch.object(qa.time, "sleep"):
+            self.assertTrue(game13.empire_finish_dual())
+        self.assertEqual(throws13, ["orbital"])
 
 
 if __name__ == "__main__":
