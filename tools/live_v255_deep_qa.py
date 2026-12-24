@@ -4351,6 +4351,8 @@ class Game:
                     self.burst(2.5, "lambda_landing")
                 self.event("delivered", entity=chassis["entity"], resource=chassis["resource"],
                            unitRef=chassis.get("unitRef"), deliveryNs=chassis.get("ns"))
+                self._last_walker_call_t = thrown_at
+                self._walker_uses_called = int(getattr(self, "_walker_uses_called", 0)) + 1
                 return chassis
             time.sleep(.18)
         raise Blocked(f"{expected} delivery not observed")
@@ -5077,6 +5079,9 @@ class Game:
         self.key("E", 1)
         wait_for(self.check, lambda: re.search(r"profile_change from=walker(?:_atst_scaled)? to=(?!walker)",
                                                 fresh_text(end, self.log(CAMERA))), 14, "dismount")
+        if self.mode == "clones" and not getattr(self.opts, "_exo45_only", False):
+            self._combat_walker_eid = vehicle["entity"]
+            self._walker_mount_cache = (time.monotonic(), False)
 
     def empire_walkers(self):
         if not getattr(self, "ui", None) or 10 in (self.report.get("slots") or []):
@@ -5233,10 +5238,16 @@ class Game:
                 face_waypoint(self.ctrl, self.input, dx_w, dy_w) or face_waypoint(self.ctrl, self.input, dx_w, dy_w)
                 self.act(keys=("W", "SPACE"), seconds=.45)
 
+    def _empire_second_walker_ready(self):
+        call_t = getattr(self, "_last_walker_call_t", None)
+        if call_t is not None:
+            return time.monotonic() - call_t >= 406.0
+        return time.monotonic() - getattr(self, "empire_first_scout_t", 0.0) >= 508.0
+
     def empire_finish_dual(self):
         if not getattr(self, "empire_dual_pending", False):
             return True
-        if time.monotonic() - getattr(self, "empire_first_scout_t", 0.0) < 508.0:
+        if not self._empire_second_walker_ready():
             return False
         self.wait_alive()
         for _ in range(6):
@@ -5427,8 +5438,114 @@ class Game:
         self.burst(1.5, "atst_wreck")
         if getattr(self, "ui", None):
             self.key("1", .18)
+        self._combat_walker_eid = next((e for e in both if e != wreck_eid), None)
         self.empire_dual_pending = False
         return True
+
+    def _is_walker_mounted(self, *, force=False):
+        if not getattr(self, "ui", None) or not isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict):
+            return False
+        now_m = time.monotonic()
+        cached = getattr(self, "_walker_mount_cache", None)
+        if not force and cached is not None and now_m - cached[0] < 1.1:
+            return cached[1]
+        try:
+            changes = rows(self.log(CAMERA), "ECP_CAMERA profile_change")
+            is_m = bool(changes and str(changes[-1].get("to", "")).startswith("walker"))
+        except Exception:
+            is_m = False
+        self._walker_mount_cache = (now_m, is_m)
+        return is_m
+
+    def _dismount_combat_walker(self):
+        if not self._is_walker_mounted(force=True):
+            return
+        self.key("E", 1.0)
+        deadline_d = time.monotonic() + 5.0
+        retried_d = False
+        while time.monotonic() < deadline_d:
+            if not self._is_walker_mounted(force=True):
+                return
+            if not retried_d and deadline_d - time.monotonic() < 2.5:
+                retried_d = True
+                self.key("E", 1.0)
+            time.sleep(.22)
+
+    def _try_mount_combat_walker(self):
+        if (not getattr(self, "ui", None)
+                or not isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
+                or getattr(self, "empire_dual_pending", False)):
+            return False
+        if self._is_walker_mounted():
+            return True
+        now_m = time.monotonic()
+        if now_m - getattr(self, "_last_mount_try_t", 0.0) < 16.0:
+            return False
+        self._last_mount_try_t = now_m
+        spent = getattr(self, "_spent_walkers", None)
+        if spent is None:
+            spent = set()
+            self._spent_walkers = spent
+        live_exos = [
+            r for r in self._locate_entity_resources(set(EXOS), max_distance=85.0, require_living_health=True)
+            if r["entity"] not in spent
+        ]
+        pref_eid = getattr(self, "_combat_walker_eid", None)
+        cand = next((r for r in live_exos if r["entity"] == pref_eid), None)
+        if cand is None and live_exos:
+            cand = live_exos[0]
+        if cand is None and int(getattr(self, "_walker_uses_called", 1)) < 3:
+            call_t = getattr(self, "_last_walker_call_t", None)
+            if call_t is not None and now_m - call_t >= 406.0:
+                st_m = self.view()
+                if st_m and sum(1 for t in live_targets(st_m) if t["distance"] < 14.0) == 0:
+                    w_kind = "scout" if self.mode == "empire" else "assault"
+                    try:
+                        cand = self.deliver(w_kind, capture_lambda=False)
+                    except Exception:
+                        cand = None
+        if cand is None:
+            return False
+        from mission_driver import face_waypoint
+        self.approach(cand, 3.1, steps=12)
+        st_b0 = self.view()
+        if not st_b0 or not world_position(st_b0.get("position")):
+            return False
+        base_ang = math.atan2(st_b0["position"][1] - cand["position"][1], st_b0["position"][0] - cand["position"][0])
+        for retry_ang in (0.0, math.pi / 2.0, -math.pi / 2.0, math.pi):
+            cur_list = [
+                r for r in self._locate_entity_resources(set(EXOS), max_distance=35.0, require_living_health=True)
+                if r["entity"] == cand["entity"]
+            ]
+            if not cur_list:
+                return False
+            cur_w = cur_list[0]
+            if retry_ang != 0.0:
+                rx = cur_w["position"][0] + 2.3 * math.cos(base_ang + retry_ang)
+                ry = cur_w["position"][1] + 2.3 * math.sin(base_ang + retry_ang)
+                for _ in range(4):
+                    cs = self.view()
+                    if not cs or math.hypot(cs["position"][0] - rx, cs["position"][1] - ry) < 0.8:
+                        break
+                    if face_waypoint(self.ctrl, self.input, rx, ry):
+                        self.act(keys=("W",), seconds=.34)
+            face_waypoint(self.ctrl, self.input, cur_w["position"][0], cur_w["position"][1])
+            st_step = self.view()
+            climb_w = st_step and cur_w["position"][2] > st_step["position"][2] + 0.65
+            self.act(keys=("W", "SPACE") if climb_w else ("W",), seconds=.50)
+            self.act(keys=("E",), seconds=.28)
+            time.sleep(1.35)
+            if self._is_walker_mounted(force=True):
+                self._combat_walker_eid = cand["entity"]
+                return True
+        return False
+
+    def _combat_aim(self, position, *, mounted=False):
+        if self.aim(position):
+            return True
+        if mounted and getattr(self, "ui", None):
+            return bool(self.aim_aerial(position, tolerance=5.5, steps=3))
+        return False
 
     @staticmethod
     def _bearing_vec(v):
@@ -5729,7 +5846,8 @@ class Game:
                     view = self.wait_alive()
                     if view and view["avatar"] == getattr(self, "_las98_avatar", None) and world_position(view.get("position")):
                         self._las98_pos = list(view["position"])
-                if not retried_seaf and time.monotonic() - seaf_thrown_at > 78.0:
+                if (not retried_seaf and time.monotonic() - seaf_thrown_at > 78.0
+                        and not self.nearby_shuttles(245.0)):
                     retried_seaf = True
                     try:
                         if has_real_cfg:
@@ -5868,6 +5986,9 @@ class Game:
                         dive_end = time.monotonic() + 6.5
                         last_pos = list(craft["position"])
                         while time.monotonic() < dive_end:
+                            st_dv = self.view()
+                            if st_dv:
+                                self.auto_stim(st_dv)
                             cur_c = next((r for r in self.nearby_shuttles(210.0) if r["entity"] == eid), None)
                             if cur_c:
                                 last_pos = list(cur_c["position"])
@@ -5876,7 +5997,7 @@ class Game:
                             shots = [e for e in rows(fresh_text(previous, self.log(SEAF)), "SEAF_LAAT_SHOTDOWN:")
                                      if int(e.get("shuttle", 0)) in seen]
                             if shots:
-                                self.burst(1.4, *labels, period=.14)
+                                self.burst(1.1, *labels, period=.14)
                                 break
                             time.sleep(.11)
                     elif isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict) and eid not in landed_z:
@@ -5896,7 +6017,8 @@ class Game:
             events = [e for e in rows(text, key) if int(e.get("shuttle", 0)) in seen]
             if events and self.report["frames"].get(labels[0]):
                 self.report["shuttle"] = events[-1]
-                self.burst(1.8, *labels, period=.16)
+                tail_s = .6 if (getattr(self, "ui", None) and len(self.report["frames"].get(labels[0], ())) >= 8) else 1.8
+                self.burst(tail_s, *labels, period=.16)
                 return
             time.sleep(.14)
         raise Blocked("no matching airborne CAS / shootdown receipt")
@@ -5977,8 +6099,10 @@ class Game:
                 x, y, z = enemy["position"]
                 candidates.append((enemy["entity"], [x, y, z+.85], ("berserker",)))
                 break
+        mounted_w = self._is_walker_mounted()
         for eid, point, labels in candidates:
-            if not (self.aim(point) or (getattr(self, "ui", None) and self.aim(point))):
+            if not (self._combat_aim(point, mounted=mounted_w)
+                    or (getattr(self, "ui", None) and self._combat_aim(point, mounted=mounted_w))):
                 continue
             # Reacquire after aiming. Never stamp pre-aim coordinates on a later PNG.
             live = self.view()
@@ -6205,27 +6329,32 @@ class Game:
         last_wave_chase_t = 0.0
         last_seek_counter = 0
         patrol_idx = 0
+        mounted_bursts_by_id: Counter[int] = Counter()
         has_real_cfg = isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
         if is_live and has_real_cfg:
-            st_entry = self.view()
-            if st_entry:
-                self.auto_stim(st_entry)
-                entry_foes = live_targets(st_entry)
-                if len(entry_foes) >= 6:
-                    # Break out of any 15+ enemy encirclement that converged while filming shuttle() overhead.
-                    near_pack = entry_foes[:6]
-                    mx = sum(t["position"][0] for t in near_pack) / len(near_pack)
-                    my = sum(t["position"][1] for t in near_pack) / len(near_pack)
-                    self._retreat_from_strike(mx, my, distance=28.0, bursts=2)
-            self.key("1", .18)
-            self.act(keys=("R",), seconds=.14)
-            self.act(keys=("S", "A"), seconds=1.55)
-            self.act(keys=("S", "D"), seconds=1.50)
+            if not getattr(self, "empire_dual_pending", False) and self._try_mount_combat_walker():
+                pass
+            else:
+                st_entry = self.view()
+                if st_entry:
+                    self.auto_stim(st_entry)
+                    entry_foes = live_targets(st_entry)
+                    if len(entry_foes) >= 6:
+                        # Break out of any 15+ enemy encirclement that converged while filming shuttle() overhead.
+                        near_pack = entry_foes[:6]
+                        mx = sum(t["position"][0] for t in near_pack) / len(near_pack)
+                        my = sum(t["position"][1] for t in near_pack) / len(near_pack)
+                        self._retreat_from_strike(mx, my, distance=28.0, bursts=2)
+                self.key("1", .18)
+                self.act(keys=("R",), seconds=.14)
+                self.act(keys=("S", "A"), seconds=1.55)
+                self.act(keys=("S", "D"), seconds=1.50)
         patrol_pts: list[tuple[float, float]] = []
         last_chased_dispatch = 0
         if is_live:
-            # Switch off slow-spinup Slot-3 LAS-98 onto instant-fire Slot-1 Primary Rifle for melee swarm defense.
-            self.key("1", .2)
+            if not self._is_walker_mounted():
+                # Switch off slow-spinup Slot-3 LAS-98 onto instant-fire Slot-1 Primary Rifle for melee swarm defense.
+                self.key("1", .2)
             init_chaos = self._refresh_chaos_cache(tracked, force=True)
             anchors0 = transport_dispatch_anchors(init_chaos)
             last_chased_dispatch = anchors0[-1][0] if anchors0 else 0
@@ -6270,11 +6399,19 @@ class Game:
             if state["health"]["current"] < hp_thresh*state["health"]["maximum"] and time.monotonic()-stim > stim_cd:
                 self.key("V")
                 self._last_stim_t = stim = time.monotonic()
-            if getattr(self, "empire_dual_pending", False) and (
-                    time.monotonic() - getattr(self, "empire_first_scout_t", 0.0) >= 508.0):
+            if getattr(self, "empire_dual_pending", False) and self._empire_second_walker_ready():
+                if is_live and has_real_cfg:
+                    self._dismount_combat_walker()
                 self.empire_finish_dual()
+                self._last_mount_try_t = 0.0
                 weapon_slot = 1
                 continue
+            is_mounted = self._is_walker_mounted() if (is_live and has_real_cfg) else False
+            if (is_live and has_real_cfg and not is_mounted
+                    and not getattr(self, "empire_dual_pending", False)):
+                is_mounted = self._try_mount_combat_walker()
+                if is_mounted:
+                    state = self.view() or state
             wave_stamps = tracked["wave_stamps"]
             need_wave = (
                 len(wave_stamps) == 0
@@ -6459,7 +6596,7 @@ class Game:
                 # Call at most ONE distant friendly squad reinforcement during fight() when reinforcements are healthy;
                 # repeated close-range SEAF calls spawn AI Squad Leaders that drop Orbital Barrages / 500kg Bombs on the player.
                 near_d = min((t["distance"] for t in live_targets(state)), default=99.0)
-                if ("seaf" in DIALS and fight_seaf_calls < 1 and seconds >= 120.0
+                if ("seaf" in DIALS and not is_mounted and fight_seaf_calls < 1 and seconds >= 120.0
                         and int(getattr(self, "_total_respawns", 0)) <= 1
                         and near_d > 18.0 and time.monotonic() - last_seaf_t > 160.0):
                     fight_seaf_calls += 1
@@ -6517,27 +6654,43 @@ class Game:
                 heavy = next((r for r in targets if r["health"]["maximum"] >= 1200), None)
                 tank_cd = 95.0
             if heavy and time.monotonic()-last_tank > tank_cd:
+                if is_live and has_real_cfg and is_mounted:
+                    if heavy.get("distance", 0.0) > 26.0:
+                        self.approach(heavy, 24.5, steps=6)
+                    st_pre_t = self.view()
+                    if st_pre_t:
+                        w_btn = "right" if self.mode == "empire" else "left"
+                        for esc_f in [t for t in live_targets(st_pre_t)
+                                      if t["distance"] < 15.0 and t.get("entity") != heavy["entity"]][:2]:
+                            if self._combat_aim([esc_f["position"][0], esc_f["position"][1], esc_f["position"][2] + .85],
+                                                mounted=True):
+                                self.act(mouse=w_btn, seconds=1.25, keys=("S",))
+                    self._dismount_combat_walker()
+                    is_mounted = False
                 tank_seen = self.tank(heavy) or tank_seen
                 last_tank = time.monotonic()
                 if is_live:
+                    self._last_mount_try_t = 0.0
                     weapon_slot = 1
                 continue
             if is_live:
-                ordered = sorted(targets, key=lambda r: (0 if 4.5 <= r["distance"] <= 55.0 else 1, r["distance"]))
+                min_pref = 9.0 if is_mounted else 4.5
+                max_pref = 78.0 if is_mounted else 55.0
+                ordered = sorted(targets, key=lambda r: (0 if min_pref <= r["distance"] <= max_pref else 1, r["distance"]))
             else:
                 ordered = targets
             target = None
             for cand in ordered[:4]:
                 cx, cy, cz = cand["position"]
-                if self.aim([cx, cy, cz + .85]):
+                if self._combat_aim([cx, cy, cz + .85], mounted=is_mounted):
                     target = cand
                     break
             if not target:
-                if is_live and ordered and ordered[0]["distance"] < 5.5:
-                    self.act(keys=("S", "SHIFT"), seconds=.7)
+                if is_live and ordered and ordered[0]["distance"] < (9.5 if is_mounted else 5.5):
+                    self.act(keys=("S",) if is_mounted else ("S", "SHIFT"), seconds=.9 if is_mounted else .7)
                 continue
             counter += 1
-            if is_live:
+            if is_live and not is_mounted:
                 shots_on_life += 1
                 # Slot 1 carries 8 spare magazines (~32 4-tick cycles); switch at 28 ticks (7 mags used, 1+ in reserve)
                 # so the player never dry-fires an empty rifle, then switch at 44 ticks to infinite-ammo Slot 3 LAS-98.
@@ -6561,8 +6714,39 @@ class Game:
                     elif shots_on_life == 44 and weapon_slot == 2:
                         self.key("1", .18)
                         weapon_slot = 1
-            if counter % 4:
-                action, action_seconds = "fight", (1.85 if is_live else 1.25)
+            if is_live and is_mounted:
+                cur_w_eid = int(getattr(self, "_combat_walker_eid", 0) or 0)
+                if counter % 4:
+                    action = "fight"
+                    action_seconds = 1.85 if self.mode == "empire" else 1.45
+                    w_mouse = (
+                        "left"
+                        if (self.mode != "empire"
+                            or (counter % 11 == 0 and target["health"]["maximum"] >= 450 and target["distance"] >= 14.0))
+                        else "right"
+                    )
+                    move_key = "S" if target["distance"] < 12.0 else ("A" if counter % 2 else "D")
+                    start, finish = self.act(mouse=w_mouse, seconds=action_seconds, keys=(move_key,))
+                    mounted_bursts_by_id[cur_w_eid] += 1
+                    max_w_bursts = 46 if self.mode == "clones" else 48
+                    if cur_w_eid > 0 and mounted_bursts_by_id[cur_w_eid] >= max_w_bursts:
+                        spent = getattr(self, "_spent_walkers", None)
+                        if spent is None:
+                            spent = set()
+                            self._spent_walkers = spent
+                        spent.add(cur_w_eid)
+                        self._dismount_combat_walker()
+                        self.key("1", .18)
+                        weapon_slot = 1
+                else:
+                    action, action_seconds = "strafe", 1.40
+                    w_strafe = ("S",) if target["distance"] < 16.0 else ("A" if (counter // 4) % 2 else "D",)
+                    start, finish = self.act(keys=w_strafe, seconds=action_seconds)
+            elif counter % 4:
+                # 3 x 1.52s bursts (4.56s) leaves 3-4 rounds chambered in the 45-round magazine so burst #3 never dry-fires
+                # and R triggers a fast ~1.8s tactical reload rather than a 3.0s empty-chamber bolt rack.
+                on_foot_sec = 1.80 if weapon_slot == 3 else 1.52
+                action, action_seconds = "fight", (on_foot_sec if is_live else 1.25)
                 move_key = "S" if (is_live and target["distance"] < 11.5) else ("A" if counter % 2 else "D")
                 start, finish = self.act(mouse="left", seconds=action_seconds, keys=(move_key,))
             else:
@@ -6571,10 +6755,10 @@ class Game:
                     action, action_seconds = "strafe", 1.
                     start, finish = self.act(keys=("W" if target["distance"] > 20 else "S",), seconds=action_seconds)
                 elif weapon_slot in (1, 2):
-                    # Walking without SHIFT never interrupts reloading in Helldivers 2: two 1.65s lateral/back-diagonal
-                    # walking strafes (3.30s >= 3.0s empty-chamber bolt rack) dodge incoming fire while crediting active time.
-                    self.act(keys=("R",), seconds=.12)
-                    action, action_seconds = "strafe", 1.65
+                    # Walking without SHIFT never interrupts reloading in Helldivers 2; re-tap R between the two walking
+                    # strafes so even a mid-reload Stalker/explosion flinch completes the reload cleanly.
+                    self.act(keys=("R",), seconds=.14)
+                    action, action_seconds = "strafe", 1.55
                     k1 = ("S", "A") if target["distance"] < 26.0 else ("A",)
                     k2 = ("S", "D") if target["distance"] < 26.0 else ("D",)
                     s1, f1 = self.act(keys=k1, seconds=action_seconds)
@@ -6586,6 +6770,7 @@ class Game:
                                                   target=target["entity"], targetHp=target["health"]["current"],
                                                   avatar=mid_st["avatar"], distance=target["distance"]))
                             seconds += (f1_c - s1) / 1e9
+                        self.act(keys=("R",), seconds=.10)
                         start, finish = self.act(keys=k2, seconds=action_seconds)
                     else:
                         start, finish = s1, f1
@@ -6613,6 +6798,8 @@ class Game:
         self.report["activeSeconds"] = combat_seconds(intervals)
         self.report["transportIds"] = sorted(tracked["seen"])
         self.report["finishedNs"] = time.perf_counter_ns()
+        if is_live and has_real_cfg:
+            self._dismount_combat_walker()
 
     def run(self):
         from hd2h import mission, navigate

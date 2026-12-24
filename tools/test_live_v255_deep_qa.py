@@ -2793,6 +2793,41 @@ class SessionSafety(unittest.TestCase):
         self.assertEqual(events20[0][0], "aat_target")
         self.assertEqual(events20[0][1]["resource"], aat_res)
 
+        # _is_walker_mounted, _try_mount_combat_walker, and _dismount_combat_walker track ECP_CAMERA profile transitions
+        # and respect empire_dual_pending before Walker #2 is photographed.
+        game21 = CombatTests.game()
+        game21.ui = Mock()
+        game21.mode = "empire"
+        game21.ctrl = SimpleNamespace(call=Mock(), config={"game": 1})
+        game21.input = Mock()
+        cam_lines21 = ["01:00:00.000 ECP_CAMERA profile_change: from=walker_atst_scaled to=on_foot bypass_reason=active\n"]
+        game21.log = Mock(side_effect=lambda mid: "".join(cam_lines21) if mid == qa.CAMERA else "")
+        self.assertFalse(game21._is_walker_mounted(force=True))
+        game21.empire_dual_pending = True
+        self.assertFalse(game21._try_mount_combat_walker())
+        game21.empire_dual_pending = False
+        game21._combat_walker_eid = 777
+        exo_row21 = {"entity": 777, "resource": "79e4b3d2da5e45e3", "position": [4.0, 0.0, 0.0], "distance": 3.0}
+        game21._locate_entity_resources = Mock(return_value=[exo_row21])
+        game21.approach = Mock(return_value=True)
+        game21.view = Mock(return_value={"avatar": 10, "position": [1.5, 0.0, 0.0], "targets": []})
+
+        def act21(**kw):
+            if "E" in (kw.get("keys") or ()):
+                cam_lines21.append("01:00:02.000 ECP_CAMERA profile_change: from=on_foot to=walker_atst_scaled bypass_reason=active\n")
+            return (1, 2)
+
+        game21.act = Mock(side_effect=act21)
+        game21.key = Mock(side_effect=lambda k, *_a: cam_lines21.append(
+            "01:00:10.000 ECP_CAMERA profile_change: from=walker_atst_scaled to=on_foot bypass_reason=active\n"
+        ) if k == "E" else None)
+        with patch.dict(qa.sys.modules, {"mission_driver": SimpleNamespace(face_waypoint=lambda *_a: True)}), \
+                patch.object(qa.time, "sleep"):
+            self.assertTrue(game21._try_mount_combat_walker())
+            self.assertTrue(game21._is_walker_mounted(force=True))
+            game21._dismount_combat_walker()
+            self.assertFalse(game21._is_walker_mounted(force=True))
+
 
 if __name__ == "__main__":
     unittest.main()
