@@ -4410,7 +4410,8 @@ class Game:
         if tries is None:
             tries = Counter()
             self._las98_recover_tries = tries
-        if tries[st["avatar"]] >= 2:
+        has_real_cfg = isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
+        if tries[st["avatar"]] >= (1 if has_real_cfg else 2):
             self.select_support_weapon()
             return
         tries[st["avatar"]] += 1
@@ -4438,14 +4439,14 @@ class Game:
             has_real_cfg = isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
             if has_real_cfg:
                 from mission_driver import face_waypoint
-                for step_i in range(10):
+                for step_i in range(6):
                     if las_res:
                         ref_d = next((r for r in self.nearby() if r.get("resource") == las_res), None)
                         if ref_d and world_position(ref_d.get("position")):
                             drop_pos = list(ref_d["position"])
                     if step_i > 0:
-                        ang_s = (step_i - 1) * (math.pi / 4.0)
-                        rad_s = 0.85 if step_i <= 8 else 1.35
+                        ang_s = (step_i - 1) * (2.0 * math.pi / 5.0)
+                        rad_s = 0.90
                         face_waypoint(
                             self.ctrl,
                             self.input,
@@ -4463,7 +4464,7 @@ class Game:
                     finally:
                         self.act(dy=-360, seconds=.14)
                     picked_ground = bool(before_las and not any(r.get("resource") == las_res for r in self.nearby()))
-                    if picked_ground or step_i in (0, 3, 6, 9):
+                    if picked_ground or step_i in (0, 5):
                         if self.verify_beam_equipped():
                             self._rifle_needs_reload = False
                             st_now = self.view()
@@ -5464,7 +5465,7 @@ class Game:
             lmb_sent = True
             last_fire_sample_t = time.monotonic()
             tick = 0
-            while time.monotonic() - t_start < (11.6 if using_rifle else 5.3):
+            while time.monotonic() - t_start < (11.6 if using_rifle else 6.25):
                 self.check()
                 if self.input.user.GetForegroundWindow() != self.input.window:
                     raise Blocked("game lost focus during shuttle beam")
@@ -5525,8 +5526,9 @@ class Game:
                     break
                 cy, cp = self._bearing_vec(cur_view["camera"]["forward"])
                 horiz, vert = self._wrap_deg(yaw - cy), pitch - cp
-                dx = round(max(-1250, min(1250, horiz / .042)))
-                dy = round(max(-680, min(680, -vert / .042)))
+                zoom_gain = .027 if rmb_sent else .042
+                dx = round(max(-1450, min(1450, horiz / zoom_gain)))
+                dy = round(max(-780, min(780, -vert / zoom_gain)))
                 if dx or dy:
                     self.input._send(Input(0, Payload(mouse=Mouse(dx, dy, 0, 1, 0, 0))))
                 tick += 1
@@ -5561,9 +5563,9 @@ class Game:
             self._rifle_needs_reload = False
         elif using_rifle and rifle_fired_s > 0.35:
             self._rifle_needs_reload = True
-        elif not using_rifle and (fired_full or time.monotonic() - t_start >= 4.2):
+        elif not using_rifle and (fired_full or time.monotonic() - t_start >= 4.5):
             # Cool LAS-98 heatsink passively; NEVER press R on LAS-98 (pressing R discards one of 2 spare heatsinks).
-            time.sleep(1.35)
+            time.sleep(1.65)
         return False
 
     def shuttle(self):
@@ -5601,7 +5603,7 @@ class Game:
                 time.sleep(.14)
             raise Blocked("no matching airborne CAS / shootdown receipt")
 
-        self.wait_alive()
+        st_seaf0 = self.wait_alive()
         previous = self.log(SEAF)
         cam_before = self.log(CAMERA) if self.mode == "empire" else ""
         has_real_cfg = isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
@@ -5610,11 +5612,19 @@ class Game:
         self.throw("seaf")
         if self.mode == "empire":
             if has_real_cfg:
+                from mission_driver import face_waypoint
                 time.sleep(.68)
                 self.act(dy=180, seconds=.12)
-                # Back up ~8m while keeping the camera facing the ~28m forward beacon (~36m friendly-airstrike standoff
-                # with 0-degree turn delay so Shuttle #1 is tracked from initial high-altitude arrival).
-                self.act(keys=("S", "SHIFT"), seconds=1.45)
+                # Sprint ~20m clear of the ~28m forward SEAF beacon (~48m total standoff from friendly TIE Cluster Bomb /
+                # Airstrike) and immediately turn back toward the beacon so Shuttle #1 is tracked from high altitude.
+                st_s = self.view() or st_seaf0
+                if st_s and world_position(st_s.get("position")):
+                    fwd = ((st_s.get("camera") or {}).get("forward") or [0.0, 1.0, 0.0])
+                    fh = math.hypot(fwd[0], fwd[1]) or 1.0
+                    tx_s = st_s["position"][0] + (fwd[0] / fh) * 28.0
+                    ty_s = st_s["position"][1] + (fwd[1] / fh) * 28.0
+                    self._retreat_from_strike(tx_s, ty_s, distance=22.0, bursts=2)
+                    face_waypoint(self.ctrl, self.input, tx_s, ty_s) or face_waypoint(self.ctrl, self.input, tx_s, ty_s)
             else:
                 # Throwing a stratagem ball switches Helldivers 2 back to Slot 1; re-select Slot 3 (LAS-98) AFTER the throw.
                 time.sleep(.45)
@@ -5627,6 +5637,7 @@ class Game:
         motion = {}
         landed_z = {}
         beamed_sec = Counter()
+        pass_n = 0
         while time.monotonic() < deadline:
             view = self.view()
             if not view:
@@ -5645,12 +5656,20 @@ class Game:
                     retried_seaf = True
                     try:
                         if has_real_cfg:
+                            from mission_driver import face_waypoint
                             self.act(dy=-180, seconds=.12)
                         self.throw("seaf")
                         if has_real_cfg:
                             time.sleep(.68)
                             self.act(dy=180, seconds=.12)
-                            self.act(keys=("S", "SHIFT"), seconds=1.45)
+                            st_s2 = self.view()
+                            if st_s2 and world_position(st_s2.get("position")):
+                                fwd2 = ((st_s2.get("camera") or {}).get("forward") or [0.0, 1.0, 0.0])
+                                fh2 = math.hypot(fwd2[0], fwd2[1]) or 1.0
+                                tx2 = st_s2["position"][0] + (fwd2[0] / fh2) * 28.0
+                                ty2 = st_s2["position"][1] + (fwd2[1] / fh2) * 28.0
+                                self._retreat_from_strike(tx2, ty2, distance=22.0, bursts=2)
+                                face_waypoint(self.ctrl, self.input, tx2, ty2) or face_waypoint(self.ctrl, self.input, tx2, ty2)
                         else:
                             time.sleep(.45)
                         self.recover_dropped_beam()
@@ -5750,9 +5769,10 @@ class Game:
                                 break
                             time.sleep(.11)
                     elif isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict):
-                        # Step laterally 4-5m between passes so a narrow rock pillar cannot occlude consecutive passes.
-                        lat_k = "D" if len(seen) % 2 else "A"
-                        self.act(keys=(lat_k, "SHIFT"), seconds=1.15)
+                        # Step laterally ~7.5m between passes using pass_n so rock spires never occlude consecutive passes.
+                        pass_n += 1
+                        lat_k = "D" if pass_n % 2 else "A"
+                        self.act(keys=(lat_k, "SHIFT"), seconds=1.45)
                 else:
                     with self.during(*labels, period=.08):
                         for _ in range(5):
