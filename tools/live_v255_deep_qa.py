@@ -3091,17 +3091,57 @@ class Game:
             self.act(dx=-900, seconds=.15)
 
     def safe_orbit(self, yaw, pitch, dist, seconds):
-        for attempt in range(3):
+        patched_nan_units = False
+        for attempt in range(6):
             try:
                 return self.ctrl.orbit(yaw, pitch, dist, seconds)
-            except Exception:
-                if attempt == 2 or not getattr(self, "ui", None):
+            except Exception as err:
+                if attempt == 5 or not getattr(self, "ui", None):
                     raise
                 try:
                     self.ctrl.call("camera_restore")
                 except Exception:
                     pass
-                time.sleep(.35)
+                if (not patched_nan_units
+                        and "attempt to perform arithmetic on a nil value" in str(err)
+                        and isinstance(getattr(self.ctrl, "config", None), dict)
+                        and getattr(self.ctrl, "mailbox", None) is not None
+                        and getattr(self.ctrl, "root", None) is not None):
+                    patched_nan_units = True
+                    try:
+                        from hd2h.controls import lua_value
+                        src_path = Path(self.ctrl.root) / "agent/controls.lua"
+                        raw_src = src_path.read_text(encoding="utf-8")
+                        old_block = (
+                            "    if u32(object+0x110)>0 then\n"
+                            "      local v=floats(ptr(object+0x80))\n"
+                            "      local d=(v[9]-render[12])^2+(v[10]-render[13])^2+(v[11]-render[14])^2\n"
+                            "      if d<1 and (not distance or d<distance) then best=u32(object+8);distance=d end\n"
+                            "    end"
+                        )
+                        new_block = (
+                            "    if object and object>=65536 and u32(object+0x110)>0 then\n"
+                            "      local ok_v,v=pcall(floats,ptr(object+0x80))\n"
+                            "      if ok_v and v[9] and v[10] and v[11] and render[12] and render[13] and render[14] then\n"
+                            "        local d=(v[9]-render[12])^2+(v[10]-render[13])^2+(v[11]-render[14])^2\n"
+                            "        if d<1 and (not distance or d<distance) then best=u32(object+8);distance=d end\n"
+                            "      end\n"
+                            "    end"
+                        )
+                        if old_block in raw_src:
+                            patched_src = raw_src.replace(old_block, new_block, 1)
+                            self.ctrl.mailbox.call(
+                                "agent.controls = nil; local init=assert(loadstring(%s)); init(agent,%s); return true"
+                                % (lua_value(patched_src), lua_value(self.ctrl.config))
+                            )
+                    except Exception:
+                        pass
+                if getattr(self, "input", None):
+                    try:
+                        self.act(keys=("W",), seconds=.06)
+                    except Exception:
+                        pass
+                time.sleep(.40)
 
     def capture_lit_kit(self, key):
         if "light_" + key in self.route:

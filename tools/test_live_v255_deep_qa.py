@@ -2926,6 +2926,34 @@ class SessionSafety(unittest.TestCase):
         # Initial pre-loop recover_dropped_beam() ran once (while avatar==1), and NEVER ran after avatar=2 respawn while 4194602 was wounded!
         self.assertEqual(game23.recover_dropped_beam.call_count, 1)
 
+        # safe_orbit recovers when an Armory loadout rebuild leaves a transient NaN (nil) non-camera unit matrix in find_camera.
+        game24 = CombatTests.game()
+        game24.ui = Mock()
+        game24.input = None
+        orbit_calls24 = [0]
+
+        def fake_orbit24(*_a):
+            orbit_calls24[0] += 1
+            if orbit_calls24[0] == 1:
+                raise RuntimeError("run error: controls.lua:425: attempt to perform arithmetic on a nil value")
+            return {"active": True, "frames": 5}
+
+        mailbox_calls24 = []
+        game24.ctrl = SimpleNamespace(
+            orbit=Mock(side_effect=fake_orbit24),
+            call=Mock(return_value={"status": "restored"}),
+            config={"game": 1},
+            root=qa.HD2H,
+            mailbox=SimpleNamespace(call=Mock(side_effect=lambda s: (mailbox_calls24.append(s), [True])[1])),
+        )
+        fake_ctrl_mod24 = SimpleNamespace(lua_value=lambda v: repr(v))
+        with patch.dict(qa.sys.modules, {"hd2h": SimpleNamespace(controls=fake_ctrl_mod24), "hd2h.controls": fake_ctrl_mod24}), \
+                patch.object(qa.time, "sleep"):
+            res24 = game24.safe_orbit(162, 4, 1.95, 12)
+        self.assertEqual(res24["frames"], 5)
+        self.assertEqual(len(mailbox_calls24), 1)
+        self.assertIn("ok_v and v[9] and v[10] and v[11]", mailbox_calls24[0])
+
 
 if __name__ == "__main__":
     unittest.main()
