@@ -631,9 +631,10 @@ internal static class Milestone2Tests
         var changedR30 = new HashSet<string>(StringComparer.Ordinal)
         {
             HellForgePreset.CleanExit, HellForgePreset.EmpireAtstWriter, HellForgePreset.EmpireCameraPullback,
-            HellForgePreset.StarWarsLocalization, HellForgePreset.ChaosInvasions, "local.heavy-seaf-presence"
+            HellForgePreset.StarWarsLocalization, HellForgePreset.ChaosInvasions, HellForgePreset.FasterCorpseCleanup,
+            "local.heavy-seaf-presence"
         };
-        check(r30.Order.SequenceEqual(r28.Order) && SquadFingerprint.Compute(r30) == "r30-8607" &&
+        check(r30.Order.SequenceEqual(r28.Order) && SquadFingerprint.Compute(r30) == "r30-8cd3" &&
               r30.Artifacts.Count(a => a.Url.StartsWith(r30Release, StringComparison.Ordinal)) == 13 &&
               r28.Artifacts.All(old =>
               {
@@ -643,7 +644,7 @@ internal static class Milestone2Tests
                           next.Sha256 != old.Sha256 && next.ContentHash != old.ContentHash &&
                           next.Url.StartsWith(r30Release, StringComparison.Ordinal);
                   return next == (old with { Url = old.Url.Replace("forge-mods-2026-12-19-r28/", "forge-mods-2026-12-20-r30/") });
-              }), "r30 updates six packages, moves seven intact archives and preserves all six other rows and load order");
+              }), "r30 updates seven packages, moves six intact archives and preserves all six other rows and load order");
         var expectedMods = new (string Resource, string Id, bool ExpectedGameplay, bool ExpectedOptional)[]
         {
             ("Clonedivers.Tests.CleanExit.json", HellForgePreset.CleanExit, false, true),
@@ -687,7 +688,7 @@ internal static class Milestone2Tests
               !SquadFingerprint.IsGameplayMod(hudMod) &&
               !SquadFingerprint.IsGameplayMod(meleeMod) &&
               SquadFingerprint.IsGameplayMod(corpseMod) &&
-              SquadFingerprint.Compute(r30) == "r30-8607",
+              SquadFingerprint.Compute(r30) == "r30-8cd3",
               "SquadFingerprint excludes per-player camera pullback, walker HUD & melee slot from squad hash while including gameplay corpse cleanup");
     }
 

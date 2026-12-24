@@ -25,7 +25,7 @@ class SmokeEvidence(unittest.TestCase):
                                 "Cleanup templates: writes=142 restores=142 conflicts=0\n")
         self.guard = self.root / "mod-clonedivers.clean-exit.log"
         self.guard.write_text(
-            "22:41:53.825 clean exit 0.3.7 loaded\n"
+            "22:41:53.825 clean exit 0.3.8 loaded\n"
             "BIKESHED_POOL_GUARD: installed=1 pins=8 hooks=5 tm_present=1 initial_max_tasks=8192\n"
             "PoseOutput guard installed=1 pins=8 failed=none\n")
         (self.root / "result.json").write_text(json.dumps(dict(
@@ -39,24 +39,27 @@ class SmokeEvidence(unittest.TestCase):
 
     def test_guard_pins_match_the_loaded_version(self):
         current = self.guard.read_text()
+        prior_037 = current.replace("0.3.8", "0.3.7")
+        self.guard.write_text(prior_037)
+        self.assertEqual(inspect(self.root)["errors"], [])
         legacy_base = current.replace("PoseOutput guard installed=1 pins=8 failed=none\n", "")
-        prior_036 = legacy_base.replace("0.3.7", "0.3.6")
+        prior_036 = legacy_base.replace("0.3.8", "0.3.6")
         self.guard.write_text(prior_036)
         self.assertEqual(inspect(self.root)["errors"], [])
-        prior_035 = legacy_base.replace("0.3.7", "0.3.5")
+        prior_035 = legacy_base.replace("0.3.8", "0.3.5")
         self.guard.write_text(prior_035)
         self.assertEqual(inspect(self.root)["errors"], [])
-        prior_034 = legacy_base.replace("0.3.7", "0.3.4")
+        prior_034 = legacy_base.replace("0.3.8", "0.3.4")
         self.guard.write_text(prior_034)
         self.assertEqual(inspect(self.root)["errors"], [])
-        previous = legacy_base.replace("0.3.7", "0.3.3").replace("pins=8", "pins=10")
+        previous = legacy_base.replace("0.3.8", "0.3.3").replace("pins=8", "pins=10")
         self.guard.write_text(previous)
         self.assertEqual(inspect(self.root)["errors"], [])
         for invalid in (current.replace("BIKESHED_POOL_GUARD: installed=1 pins=8", "BIKESHED_POOL_GUARD: installed=1 pins=10"),
                         previous.replace("pins=10", "pins=8"),
                         current.replace("hooks=5", "hooks=4"),
                         current.replace("BIKESHED_POOL_GUARD: installed=1", "BIKESHED_POOL_GUARD: installed=0"),
-                        current.replace("0.3.7", "unknown"), current + previous):
+                        current.replace("0.3.8", "unknown"), current + previous):
             with self.subTest(log=invalid):
                 self.guard.write_text(invalid)
                 self.assertIn("Task pool guard was not fully active", inspect(self.root)["errors"])

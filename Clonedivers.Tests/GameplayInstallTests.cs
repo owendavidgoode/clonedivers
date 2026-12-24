@@ -15,9 +15,9 @@ internal static class GameplayInstallTests
         check(catalog.Artifacts.Where(a => !a.Optional).All(a =>
                 HellForgePreset.Required.Any(required => required.Id == a.Id && required.Version == a.Version)),
             "every required downloadable artifact matches the launcher's required preset version");
-        check(catalog.Id == "build25480438-r30" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8961100 &&
-            SquadFingerprint.Compute(catalog) == "r30-8607",
-            "the r30 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r30-8607");
+        check(catalog.Id == "build25480438-r30" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8966958 &&
+            SquadFingerprint.Compute(catalog) == "r30-8cd3",
+            "the r30 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r30-8cd3");
         check(catalog.Artifacts.Count(a => a.Url.Contains("/owendavidgoode/clonedivers/")) == 17 && catalog.Artifacts.Count(a => !a.Url.Contains("/owendavidgoode/clonedivers/")) == 2 &&
             catalog.Artifacts.All(a => !a.Url.Contains("hf-mod.com", StringComparison.OrdinalIgnoreCase)) &&
             catalog.Artifacts.All(a => !a.FileName.Contains("clear-skies", StringComparison.OrdinalIgnoreCase)) &&
@@ -44,10 +44,10 @@ internal static class GameplayInstallTests
         var heavySeaf = catalog.Artifacts.Single(a => a.Id == "local.heavy-seaf-presence");
         check(catalog.Artifacts.Where(a => a.Optional).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(HellForgePreset.Optional) &&
             HellForgePreset.Required.All(r => !HellForgePreset.Optional.Contains(r.Id)) &&
-            cleanExit.Version == "0.3.7" && cleanExit.Bytes == 40212 && cleanExit.Sha256 == "747adf97875af65d6fcd1398f8435dc774bc78a7573728e44b80a039f55a4755" &&
-            cleanExit.ContentHash == "820ac6e6ca0d5a6fb45b88d716fa896734a1e415e96545d9939c8ce6eb0ffafb" &&
-            cleanExit.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/clean-exit-0.3.7.zip",
-            "Clean Exit stays optional with the exact 0.3.7 SceneGraph, PoseOutput and teardown guard pins");
+            cleanExit.Version == "0.3.8" && cleanExit.Bytes == 45990 && cleanExit.Sha256 == "0455ff4bd31bd09936c4e27d1b5fb247f9615f13b56bf835bb954fd3724874ca" &&
+            cleanExit.ContentHash == "bd6d30023d50e2621fe6d479d62fa83323756df416ba1415be47f3107a8e4d5a" &&
+            cleanExit.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/clean-exit-0.3.8.zip",
+            "Clean Exit stays optional with the exact 0.3.8 cloth pool, SceneGraph, PoseOutput and teardown guard pins");
         check(leafWriter.Name == "LEGO Compact Leaf Writer" && leafWriter.Version == "0.2.13" && leafWriter.Bytes == 300128 &&
             leafWriter.Sha256 == "a06572dcaeebd31394060a31a487a0903e2886338415f952f09e45f3336eb7fe" &&
             leafWriter.ContentHash == "c7f2da3a539eaca8d429d34e8eb0eaef84dcaea3527e2c6dfa643465885de7d8" &&
@@ -94,35 +94,35 @@ internal static class GameplayInstallTests
             swLoc.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/starwars-localization-0.2.26.zip" &&
             !swLoc.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal),
             "Star Wars Localization Bridge is optional with the exact 0.2.26 enemy, outpost, ship and Empire r72 Armory label pins");
-        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.103" && chaos.Bytes == 334775 &&
-            chaos.Sha256 == "2c8902d9d1a80f64ea61e653ac233cacf4f853d148be7ac1bc85eb0ad1e23281" &&
-            chaos.ContentHash == "7e863df7c0b073f4edc9db75b678e6830cbe47e65aeb85d049df90f9b3dcdf4b" &&
-            chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/chaos-invasions-0.5.103.zip",
-            "Chaos Invasions is optional with the exact 0.5.103 D10-D12 combat-floor, carrier-stagger, and retry pins");
+        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.104" && chaos.Bytes == 334802 &&
+            chaos.Sha256 == "5859c88657600adb613f9b2e28e1ff101233729203bea643dfa57998f3a8c251" &&
+            chaos.ContentHash == "c656f7ddd4a317a4667f4ba4c4d92f2e41fc8676c37c82c2bb25768bbb45e83b" &&
+            chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/chaos-invasions-0.5.104.zip",
+            "Chaos Invasions is optional with the exact 0.5.104 D10-D12 combat-floor, carrier-stagger, retry, and host-options pins");
         check(doubled.Name == "Doubled Stratagems" && doubled.Optional && doubled.Version == "0.2.1" && doubled.Bytes == 43542 &&
             doubled.Sha256 == "b9c6c5d2e313cf651105d74461593388defbb094f3fa281eb6561742d1f214e7" &&
             doubled.ContentHash == "b8dc94dff86aee4e972c9579032460ff2bbcc61bd2187706b270bf785fd98a41" &&
             doubled.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/doubled-stratagems-0.2.1.zip" &&
             !doubled.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal),
             "Doubled Stratagems 0.2.1 is optional and default-enabled in r30 with exact archive and content-hash pins");
-        check(!corpseCleanup.Optional && corpseCleanup.Version == "1.0.6-clonedivers.21" && corpseCleanup.Bytes == 107977 &&
-            corpseCleanup.Sha256 == "4ac9970b73329052f5065921f11c6382db25bbb12174b05a4ff8da36b6e4a71e" &&
-            corpseCleanup.ContentHash == "cf10f0c418d64e0c9e1f1c9e16e63a1e7464a9b203f05cce57588c0a608d9776" &&
-            corpseCleanup.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/faster-corpse-cleanup-1.0.6-clonedivers.21.zip" &&
+        check(!corpseCleanup.Optional && corpseCleanup.Version == "1.0.6-clonedivers.22" && corpseCleanup.Bytes == 108003 &&
+            corpseCleanup.Sha256 == "51ef6c807aabe60a2a2384c9c7055da37fb8c7d2baa00dd6c4fc57b0e3f8c756" &&
+            corpseCleanup.ContentHash == "266aadc1a0543a8afc969434e1b05b34d08228562e8e0d6544c89fb53cc1ad99" &&
+            corpseCleanup.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/faster-corpse-cleanup-1.0.6-clonedivers.22.zip" &&
             !vpm.Optional && vpm.Version == "0.2.1-clonedivers.5" && vpm.Bytes == 847473 &&
             vpm.Sha256 == "6a45bda5218560d0b528d96f22340fb210fd6ecfb806ad354cc9b684e3aa1c2a" &&
             vpm.ContentHash == "ff2b3de37d5b096005a6b2d86f19bffb76dbf72a69bf2dcc4254dc71caaabacd" &&
             vpm.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/vpm-compat-0.2.1-clonedivers.5.zip" &&
-            !heavySeaf.Optional && heavySeaf.Version == "1.2.0-clonedivers.45" && heavySeaf.Bytes == 222204 &&
-            heavySeaf.Sha256 == "652620e3e22e03136be329798ed9f1fec7deb53239e5284f0bd64f50634132f5" &&
-            heavySeaf.ContentHash == "aaf604b296615a51686c721826a9238a384123b8b64d15b314489636dff9a0a0" &&
-            heavySeaf.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.45.zip" &&
+            !heavySeaf.Optional && heavySeaf.Version == "1.2.0-clonedivers.46" && heavySeaf.Bytes == 222231 &&
+            heavySeaf.Sha256 == "38a03b062f54ccf48fba92a4a864c2bc7c0aef70f61462683e25ceb2cb37c967" &&
+            heavySeaf.ContentHash == "ecc28f67d0cfaa2334c8e84e35f7df42490df9138d77a4d99a7060afbef819a8" &&
+            heavySeaf.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.46.zip" &&
             !heavySeaf.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal) &&
             !heavySeaf.Source.Contains("Distribution held", StringComparison.Ordinal),
-            "Faster Corpse Cleanup (1.0.6-clonedivers.21), VPM Compat (0.2.1-clonedivers.5), and Heavy SEAF Presence (1.2.0-clonedivers.45) are required in r30");
+            "Faster Corpse Cleanup (1.0.6-clonedivers.22), VPM Compat (0.2.1-clonedivers.5), and Heavy SEAF Presence (1.2.0-clonedivers.46) are required in r30");
         using (var stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Tests.CleanExit.json")!)
         using (var manifest = JsonDocument.Parse(stream))
-            check(manifest.RootElement.GetProperty("id").GetString() == cleanExit.Id && manifest.RootElement.GetProperty("version").GetString() == "0.3.7" && cleanExit.Version == "0.3.7" &&
+            check(manifest.RootElement.GetProperty("id").GetString() == cleanExit.Id && manifest.RootElement.GetProperty("version").GetString() == "0.3.8" && cleanExit.Version == "0.3.8" &&
                 !manifest.RootElement.GetProperty("gameplay").GetBoolean(), "Clean Exit declares gameplay false so the official runtime excludes it from co-op matching");
         using (var stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Tests.LegoCompactLeafWriter.json")!)
         using (var manifest = JsonDocument.Parse(stream))
@@ -162,9 +162,9 @@ internal static class GameplayInstallTests
             using var stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Tests.ChaosInvasions.json")!;
             using var manifest = JsonDocument.Parse(stream);
             check(manifest.RootElement.GetProperty("id").GetString() == chaos.Id &&
-                r8Chaos.Version == "0.5.103" && manifest.RootElement.GetProperty("version").GetString() == "0.5.103" &&
+                r8Chaos.Version == "0.5.104" && manifest.RootElement.GetProperty("version").GetString() == "0.5.104" &&
                 manifest.RootElement.GetProperty("gameplay").GetBoolean(),
-                "Chaos Invasions source 0.5.103 matches r30 and declares gameplay true as a host-driven optional gameplay mod");
+                "Chaos Invasions source 0.5.104 matches r30 and declares gameplay true as a host-driven optional gameplay mod");
         }
         var clone = JsonSerializer.Deserialize<HellForgeGameplayCatalog>(JsonSerializer.Serialize(catalog, HellForgePack.Json), HellForgePack.Json)!;
         clone.Artifacts[clone.Artifacts.FindIndex(a => a.Id == yoda.Id)] = yoda with { Optional = false };
@@ -585,7 +585,7 @@ internal static class GameplayInstallTests
             cli.Mods[index] = chaos with { Version = "0.5.102", Enabled = false };
             check((await client.MissingGameplayAsync()).Count == 0, revision + " preserves disabled Chaos 0.5.102");
             cli.Mods[index] = chaos with { Version = "0.5.102", Enabled = true };
-            check(await client.MissingGameplayAsync() is [{ Id: HellForgePreset.ChaosInvasions, Version: "0.5.103" }],
+            check(await client.MissingGameplayAsync() is [{ Id: HellForgePreset.ChaosInvasions, Version: "0.5.104" }],
                 revision + " selects only the enabled Chaos 0.5.102 upgrade with every other artifact at r30");
             cli.Calls.Clear();
             bool refused = false;
@@ -596,8 +596,8 @@ internal static class GameplayInstallTests
         cli.Mods.RemoveAll(m => m.Id == packId);
         var imports = cli.Imports;
         await client.InstallGameplayAsync(client.GameplayCache, activeMode: "empire");
-        check(cli.Imports == imports + 1 && cli.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.103" } &&
-            (await client.MissingGameplayAsync()).Count == 0, "RC2 setup upgrades only Chaos to 0.5.103 and verifies the result");
+        check(cli.Imports == imports + 1 && cli.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.104" } &&
+            (await client.MissingGameplayAsync()).Count == 0, "RC2 setup upgrades only Chaos to 0.5.104 and verifies the result");
     }
 
     static async Task GameplayOrderRollbackAsync(HellForgeClient client, Fake050CliCommands cli, Action<bool, string> check)

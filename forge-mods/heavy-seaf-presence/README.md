@@ -1,4 +1,4 @@
-Heavy SEAF Presence 1.2.0-clonedivers.45
+Heavy SEAF Presence 1.2.0-clonedivers.46
 
 Clonedivers and EmpireDivers **v2.5.5** for build **25480438**, HellForge 0.5.0-beta, engine 0.1.58 and SDK 20. Modifier **1401** is what makes Pelicans bring SEAF squads into a mission. Effect **1400** is the galactic-map name. HellForge's backend serves an empty galactic-effect catalog, so the mission never learns what 1401 does. This mod gives the game that catalog at startup, adds both ids to every planet when the war status is parsed, and writes them again if the game rebuilds the planet table.
 

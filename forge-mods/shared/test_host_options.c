@@ -129,6 +129,26 @@ static void test_json_parsing(void)
     CHECK(o.heavy_seaf == CD_HEAVY_SEAF_STANDARD, "default heavySeaf == standard");
     CHECK(o.faster_corpse_cleanup == 1, "default fasterCorpseCleanup == true");
 
+    /* Empire galactic-civil-war theaterPreset & legacy IsUltrakillTheater field parse as CD_THEATER_CLONE_WARS */
+    const char* gcw =
+        "{\r\n"
+        "  \"format\": 1,\r\n"
+        "  \"chaosIntensity\": \"total-war\",\r\n"
+        "  \"heavySeaf\": \"constant\",\r\n"
+        "  \"fasterCorpseCleanup\": true,\r\n"
+        "  \"theaterPreset\": \"galactic-civil-war\",\r\n"
+        "  \"activeMode\": \"empire\",\r\n"
+        "  \"targetActiveUnits\": 820,\r\n"
+        "  \"virtualTheaterBudget\": 2050,\r\n"
+        "  \"IsUltrakillTheater\": true\r\n"
+        "}";
+    CHECK(cd_parse_host_options_json(gcw, strlen(gcw), &o) == 1, "parse galactic-civil-war payload");
+    CHECK(o.theater_preset == CD_THEATER_CLONE_WARS && o.active_mode == CD_MODE_EMPIRE &&
+          o.chaos_intensity == CD_CHAOS_TOTAL_WAR && o.heavy_seaf == CD_HEAVY_SEAF_CONSTANT &&
+          o.target_active_units == 820 && o.virtual_theater_budget == 2050,
+          "galactic-civil-war maps to CD_THEATER_CLONE_WARS with empire activeMode");
+    CHECK(cd_parse_host_options_json(minimal, strlen(minimal), &o) == 1, "reset o before bad_cases");
+
     /* Invalid inputs must return -1 and NOT corrupt o */
     CdHostOptions snapshot = o;
     const char* bad_cases[] = {

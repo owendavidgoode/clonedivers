@@ -322,14 +322,14 @@ MEMBERSHIP = {
 # Check both archive bytes and HellForge identity before projecting a preset or staging QA.
 R30_PINS = {
     "clonedivers.chaos-invasions": (
-        "0.5.103", "2c8902d9d1a80f64ea61e653ac233cacf4f853d148be7ac1bc85eb0ad1e23281",
-        "7e863df7c0b073f4edc9db75b678e6830cbe47e65aeb85d049df90f9b3dcdf4b"),
+        "0.5.104", "5859c88657600adb613f9b2e28e1ff101233729203bea643dfa57998f3a8c251",
+        "c656f7ddd4a317a4667f4ba4c4d92f2e41fc8676c37c82c2bb25768bbb45e83b"),
     "clonedivers.starwars-localization": (
         "0.2.26", "7bb26c27032662f103d978b50edda670f1ce705ba5e82c32da104f5b27e96227",
         "7c185a80957513c90828e5ef78f50d845487cbd65df09cb667738602b954e026"),
     "local.heavy-seaf-presence": (
-        "1.2.0-clonedivers.45", "652620e3e22e03136be329798ed9f1fec7deb53239e5284f0bd64f50634132f5",
-        "aaf604b296615a51686c721826a9238a384123b8b64d15b314489636dff9a0a0"),
+        "1.2.0-clonedivers.46", "38a03b062f54ccf48fba92a4a864c2bc7c0aef70f61462683e25ceb2cb37c967",
+        "ecc28f67d0cfaa2334c8e84e35f7df42490df9138d77a4d99a7060afbef819a8"),
     "clonedivers.empire-camera-pullback": (
         "0.1.16", "85152f28b9ec340b32b0850efcb3a739d737d88c9ba282b2be142ff8ebc792e9",
         "6e9c5c00651d61b6549876eece16f7cdbad1c9828dd5d436837257050e2c93e9"),

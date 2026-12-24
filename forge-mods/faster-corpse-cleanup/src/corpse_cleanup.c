@@ -13,7 +13,7 @@
 #include "clonedivers_host_options.h"
 
 #define CC_BUILD "25480438"
-#define CC_VERSION "1.0.6-clonedivers.21"
+#define CC_VERSION "1.0.6-clonedivers.22"
 #define CC_DEFAULT_ENDPOINT 120
 #define CC_DEFAULT_NATURAL_DECAY_S 15
 #define CC_THEATER_NATURAL_DECAY_S 20.0f

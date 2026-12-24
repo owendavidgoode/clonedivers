@@ -1,4 +1,4 @@
-## 1.0.6-clonedivers.21 - Mission end and squad wipes
+## 1.0.6-clonedivers.22 - Mission end and squad wipes
 
 Cleanup waits for an active mission and at least one spawned player with an avatar network ID, in both Clones and Empire. The SDK `ChangeState` hook pauses cleanup before the old state exits. Player-down and mission-end events also interrupt a removal batch while the game still reports state 4, even if the hook is unavailable. A wipe clears stored ages and work credit. Respawning starts a fresh scan, and a mission-end event stays closed until the next mission or a state change. The game always receives its queue update. Owned template changes can be restored on the ship.
 

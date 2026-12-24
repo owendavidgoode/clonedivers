@@ -264,11 +264,11 @@ class Scope(unittest.TestCase):
     def test_r30_release_archives(self):
         current = q.read(package.selected()["gameplay"])
         previous = q.read(q.RESOURCES / "forge-gameplay-build25480438-r28.json")
-        self.assertEqual(q.identity(current)["match"], "r30-8607")
+        self.assertEqual(q.identity(current)["match"], "r30-8cd3")
         self.assertEqual(current, self.versions[-1]["catalog"])
         self.assertEqual(current["Order"], previous["Order"])
         artifacts = {a["Id"]: a for a in current["Artifacts"]}
-        self.assertEqual(sum(a["Bytes"] for a in artifacts.values()), 8_961_100)
+        self.assertEqual(sum(a["Bytes"] for a in artifacts.values()), 8_966_958)
         moved = changed = 0
         for old in previous["Artifacts"]:
             new = artifacts[old["Id"]]
@@ -281,7 +281,7 @@ class Scope(unittest.TestCase):
                 url = old["Url"].replace(candidate_catalog.RELEASE, candidate_catalog.PLANNED)
                 moved += url != old["Url"]
                 self.assertEqual(new, dict(old, Url=url))
-        self.assertEqual((changed, moved), (6, 7))
+        self.assertEqual((changed, moved), (7, 6))
 
     def test_integrated_packages_have_a_matching_owner_and_source_test(self):
         plan = scope.changed_content(self.versions, self.flags)["mods"]

@@ -2,7 +2,7 @@
   "format": 1,
   "id": "clonedivers.chaos-invasions",
   "name": "Chaos Invasions",
-  "version": "0.5.103",
+  "version": "0.5.104",
   "description": "Clones and Empire reinforcements for build 25480438 and SDK 20. Opens with the planet faction, uses physical carriers and live outposts, grounds orbital impacts, and pauses during wipes. Mission cleanup preserves issued reservations and releases owned packages.",
   "gameplay": true,
   "code": {

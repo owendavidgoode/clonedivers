@@ -694,7 +694,7 @@ class DesktopTests(unittest.TestCase):
     def screen(self, name="Empire", cta="LAUNCH EMPIREDIVERS"):
         return [dict(name=text, id="HeroPrimaryButton" if i == 1 else str(i),
                      status="Selected" if i == 0 else "", enabled=True)
-                for i, text in enumerate((name, cta, "Ready to play", "r30-8607 · v2.5.5", "Active"))]
+                for i, text in enumerate((name, cta, "Ready to play", "r30-8cd3 · v2.5.5", "Active"))]
 
     def test_gui_states(self):
         for name, cta, palette in [("Empire", "LAUNCH EMPIREDIVERS", "#ef4444"),

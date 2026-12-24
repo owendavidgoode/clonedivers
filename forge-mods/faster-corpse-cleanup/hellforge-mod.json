@@ -2,7 +2,7 @@
   "format": 1,
   "id": "local.faster-corpse-cleanup",
   "name": "Faster Corpse Cleanup",
-  "version": "1.0.6-clonedivers.21",
+  "version": "1.0.6-clonedivers.22",
   "description": "Host-gated cleanup for Clonedivers and EmpireDivers on build 25480438. Pauses during squad wipes and mission transitions. Preserves natural 15s standard and 20s D12 decay, oldest and off-screen priority, view protection and terminal health guards.",
   "gameplay": true,
   "code": {

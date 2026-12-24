@@ -598,7 +598,8 @@ static inline int cd_parse_host_options_json(const char* text, size_t len, CdHos
             else if (strcmp(val, "off") == 0) parsed.chaos_intensity = CD_CHAOS_OFF;
             else if (strcmp(val, "total-war") == 0) parsed.chaos_intensity = CD_CHAOS_TOTAL_WAR;
             else if (strcmp(val, "ultrakill") == 0) parsed.chaos_intensity = CD_CHAOS_ULTRAKILL;
-            else if (strcmp(val, "clone-wars") == 0) parsed.chaos_intensity = CD_CHAOS_CLONE_WARS;
+            else if (strcmp(val, "clone-wars") == 0 || strcmp(val, "galactic-civil-war") == 0)
+                parsed.chaos_intensity = CD_CHAOS_CLONE_WARS;
             else return -1;
         } else if (cd_ascii_ieq_span_(key, klen, "heavySeaf")) {
             char val[32];
@@ -606,7 +607,8 @@ static inline int cd_parse_host_options_json(const char* text, size_t len, CdHos
             if (strcmp(val, "standard") == 0) parsed.heavy_seaf = CD_HEAVY_SEAF_STANDARD;
             else if (strcmp(val, "heavy") == 0) parsed.heavy_seaf = CD_HEAVY_SEAF_HEAVY;
             else if (strcmp(val, "constant") == 0) parsed.heavy_seaf = CD_HEAVY_SEAF_CONSTANT;
-            else if (strcmp(val, "clone-wars") == 0) parsed.heavy_seaf = CD_HEAVY_SEAF_CLONE_WARS;
+            else if (strcmp(val, "clone-wars") == 0 || strcmp(val, "galactic-civil-war") == 0)
+                parsed.heavy_seaf = CD_HEAVY_SEAF_CLONE_WARS;
             else return -1;
         } else if (cd_ascii_ieq_span_(key, klen, "theaterPreset")) {
             if (!cd_json_parse_null_(&c)) {
@@ -615,7 +617,7 @@ static inline int cd_parse_host_options_json(const char* text, size_t len, CdHos
                 if (strcmp(val, "standard") == 0) parsed.theater_preset = CD_THEATER_STANDARD;
                 else if (strcmp(val, "level12-ultrakill") == 0 || strcmp(val, "ultrakill") == 0)
                     parsed.theater_preset = CD_THEATER_LEVEL12_ULTRAKILL;
-                else if (strcmp(val, "clone-wars") == 0)
+                else if (strcmp(val, "clone-wars") == 0 || strcmp(val, "galactic-civil-war") == 0)
                     parsed.theater_preset = CD_THEATER_CLONE_WARS;
                 else return -1;
             }
@@ -624,7 +626,7 @@ static inline int cd_parse_host_options_json(const char* text, size_t len, CdHos
                 char val[32];
                 if (!cd_json_parse_string_(&c, val, sizeof val)) return -1;
                 if (strcmp(val, "empire") == 0) parsed.active_mode = CD_MODE_EMPIRE;
-                else if (strcmp(val, "clonedivers") == 0 || strcmp(val, "commandos") == 0)
+                else if (strcmp(val, "clonedivers") == 0 || strcmp(val, "clones") == 0 || strcmp(val, "commandos") == 0)
                     parsed.active_mode = CD_MODE_CLONES;
                 else if (strcmp(val, "regular") == 0) parsed.active_mode = CD_MODE_REGULAR;
                 else if (strcmp(val, "auto") == 0) parsed.active_mode = CD_MODE_AUTO;

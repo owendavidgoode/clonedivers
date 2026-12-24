@@ -1,4 +1,4 @@
-/* Unit tests for Heavy SEAF Presence 1.2.0-clonedivers.45:
+/* Unit tests for Heavy SEAF Presence 1.2.0-clonedivers.46:
  *   1. 10-argument ActivateStratagemBeacon (0x6ABDB0) ABI contract (verifying s7..s10 == 0 under stack poison)
  *   2. Positive mission-ground landing gate (immune to stale ship spawn, 15s grace, 4->5 reset, demotion reset)
  *   3. 1-unit/tick synchronous squad equip budget & QPC ring-buffer breadcrumbs

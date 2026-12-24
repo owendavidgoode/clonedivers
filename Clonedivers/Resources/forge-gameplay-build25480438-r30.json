@@ -6,12 +6,12 @@
     {
       "Id": "clonedivers.clean-exit",
       "Name": "Clonedivers Clean Exit",
-      "Version": "0.3.7",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/clean-exit-0.3.7.zip",
-      "Bytes": 40212,
-      "Sha256": "747adf97875af65d6fcd1398f8435dc774bc78a7573728e44b80a039f55a4755",
-      "ContentHash": "820ac6e6ca0d5a6fb45b88d716fa896734a1e415e96545d9939c8ce6eb0ffafb",
-      "Source": "Guard Stingray SceneGraph parent indices and linked-object PoseOutput bone bounds against crash faults and wake renderer teardown waits (0.3.7, gameplay false, per-player)",
+      "Version": "0.3.8",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/clean-exit-0.3.8.zip",
+      "Bytes": 45990,
+      "Sha256": "0455ff4bd31bd09936c4e27d1b5fb247f9615f13b56bf835bb954fd3724874ca",
+      "ContentHash": "bd6d30023d50e2621fe6d479d62fa83323756df416ba1415be47f3107a8e4d5a",
+      "Source": "Expand Stingray cloth pools, guard SceneGraph/PoseOutput/cloth handles with cached VirtualQuery spans, and wake renderer teardown waits (0.3.8, gameplay false, per-player)",
       "Optional": true
     },
     {
@@ -105,12 +105,12 @@
     {
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
-      "Version": "0.5.103",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/chaos-invasions-0.5.103.zip",
-      "Bytes": 334775,
-      "Sha256": "2c8902d9d1a80f64ea61e653ac233cacf4f853d148be7ac1bc85eb0ad1e23281",
-      "ContentHash": "7e863df7c0b073f4edc9db75b678e6830cbe47e65aeb85d049df90f9b3dcdf4b",
-      "Source": "Cap foreign combat-floor growth, stagger carrier launches and smooth D10-D12 wave retries (0.5.103, gameplay true)",
+      "Version": "0.5.104",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/chaos-invasions-0.5.104.zip",
+      "Bytes": 334802,
+      "Sha256": "5859c88657600adb613f9b2e28e1ff101233729203bea643dfa57998f3a8c251",
+      "ContentHash": "c656f7ddd4a317a4667f4ba4c4d92f2e41fc8676c37c82c2bb25768bbb45e83b",
+      "Source": "Cap foreign combat-floor growth, stagger carrier launches, smooth D10-D12 wave retries and accept legacy galactic-civil-war host options (0.5.104, gameplay true)",
       "Optional": true
     },
     {
@@ -136,12 +136,12 @@
     {
       "Id": "local.faster-corpse-cleanup",
       "Name": "Faster Corpse Cleanup",
-      "Version": "1.0.6-clonedivers.21",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/faster-corpse-cleanup-1.0.6-clonedivers.21.zip",
-      "Bytes": 107977,
-      "Sha256": "4ac9970b73329052f5065921f11c6382db25bbb12174b05a4ff8da36b6e4a71e",
-      "ContentHash": "cf10f0c418d64e0c9e1f1c9e16e63a1e7464a9b203f05cce57588c0a608d9776",
-      "Source": "Pause cleanup during squad wipes and mission transitions while protecting visible wrecks (1.0.6-clonedivers.21, gameplay true)"
+      "Version": "1.0.6-clonedivers.22",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/faster-corpse-cleanup-1.0.6-clonedivers.22.zip",
+      "Bytes": 108003,
+      "Sha256": "51ef6c807aabe60a2a2384c9c7055da37fb8c7d2baa00dd6c4fc57b0e3f8c756",
+      "ContentHash": "266aadc1a0543a8afc969434e1b05b34d08228562e8e0d6544c89fb53cc1ad99",
+      "Source": "Pause cleanup during squad wipes and mission transitions, protect visible wrecks and accept legacy galactic-civil-war host options (1.0.6-clonedivers.22, gameplay true)"
     },
     {
       "Id": "cowboybingus.vanilla-plus-megapack",
@@ -156,12 +156,12 @@
     {
       "Id": "local.heavy-seaf-presence",
       "Name": "Heavy SEAF Presence Everywhere",
-      "Version": "1.2.0-clonedivers.45",
-      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.45.zip",
-      "Bytes": 222204,
-      "Sha256": "652620e3e22e03136be329798ed9f1fec7deb53239e5284f0bd64f50634132f5",
-      "ContentHash": "aaf604b296615a51686c721826a9238a384123b8b64d15b314489636dff9a0a0",
-      "Source": "Eliminate backwards shuttle flight, vary shallow cross-map approaches and fire green Republic LAAT chin lasers (1.2.0-clonedivers.45, gameplay true)"
+      "Version": "1.2.0-clonedivers.46",
+      "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.46.zip",
+      "Bytes": 222231,
+      "Sha256": "38a03b062f54ccf48fba92a4a864c2bc7c0aef70f61462683e25ceb2cb37c967",
+      "ContentHash": "ecc28f67d0cfaa2334c8e84e35f7df42490df9138d77a4d99a7060afbef819a8",
+      "Source": "Eliminate backwards shuttle flight, vary shallow cross-map approaches, fire green Republic LAAT chin lasers and accept legacy galactic-civil-war host options (1.2.0-clonedivers.46, gameplay true)"
     },
     {
       "Id": "local.mod-9fd7880666f6",

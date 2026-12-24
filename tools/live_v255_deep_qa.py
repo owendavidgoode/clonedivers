@@ -5775,6 +5775,9 @@ class Game:
                             arrived_hp[sh_id] = int(ar.get("hp", 1800))
                         except ValueError:
                             arrived_hp[sh_id] = 1800
+                if any(hp <= 650 for hp in arrived_hp.values()):
+                    # Never expire 4s before a 420-HP shuttle lifts off its pad into the +15.2m crash window.
+                    deadline = max(deadline, min(seaf_thrown_at + 185.0, now_t + 22.0))
             nb_sh = self.nearby_shuttles(245.0 if self.mode == "empire" else 195.0)
             airborne_sh = []
             cam_pos = ((view.get("camera") or {}).get("position") or view["position"])

@@ -371,7 +371,7 @@ internal static class Milestone1CoreTests
             foreach (var req in HellForgePreset.Required)
                 list.Add(new(req.Id, req.Name, true, "fixture", ["gameplay"], req.Id == "skyeshade.hell-forge" ? difficultyVersion : req.Version));
             list.Add(new("skyeshade.vanilla-plus", "Vanilla Plus", true, "fixture", ["gameplay"], ""));
-            list.Add(new(HellForgePreset.ChaosInvasions, "Chaos Invasions", enableChaos, "fixture", ["gameplay", "code"], "0.5.103"));
+            list.Add(new(HellForgePreset.ChaosInvasions, "Chaos Invasions", enableChaos, "fixture", ["gameplay", "code"], "0.5.104"));
             list.Add(new(HellForgePreset.DoubledStratagems, "Doubled Stratagems", true, "fixture", ["gameplay", "code"], "0.2.1"));
 
             foreach (var clientId in new[] { HellForgePreset.CleanExit, HellForgePreset.LegoCompactLeafWriter, HellForgePreset.EmpireLegoYoda, HellForgePreset.EmpireAtstWriter, HellForgePreset.EmpireTieSwitch, HellForgePreset.EmpireCameraPullback, HellForgePreset.TitanfallWalkerHud, HellForgePreset.StarWarsLocalization, HellForgePreset.DedicatedMeleeSlot })
@@ -1050,11 +1050,11 @@ internal static class Milestone1CoreTests
             await regClient.InstallGameplayAsync(regClient.GameplayCache, activeMode: "empire");
             var afterR28UpgradeCancel = await regClient.ModsAsync();
             var startedRegAfterR28UpgradeCancel = await regClient.PlayRegularAsync();
-            check(afterR28UpgradeCancel.Mods.Single(m => m.Id == "local.heavy-seaf-presence").Version == "1.2.0-clonedivers.45" &&
+            check(afterR28UpgradeCancel.Mods.Single(m => m.Id == "local.heavy-seaf-presence").Version == "1.2.0-clonedivers.46" &&
                   !afterR28UpgradeCancel.Mods.Any(m => m.Enabled && HellForgePreset.IsModeCompanion(m.Id)) &&
                   HellForgePreset.ModeCompanionProblem(afterR28UpgradeCancel, "regular") == null &&
                   startedRegAfterR28UpgradeCancel.GetProperty("event").GetString() == "started",
-                  "2.5.4 (r28) Regular-only upgrade targeting Empire upgrades Heavy SEAF .43 -> .44 while keeping Star Wars companions disabled if pack download is cancelled");
+                  "2.5.4 (r28) Regular-only upgrade targeting Empire upgrades Heavy SEAF .43 -> .46 while keeping Star Wars companions disabled if pack download is cancelled");
         }
         finally
         {

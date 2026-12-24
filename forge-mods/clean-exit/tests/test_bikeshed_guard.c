@@ -1384,7 +1384,7 @@ static uint8_t* g_fake_exe_image;
 static size_t   g_fake_exe_hooks_count;
 static size_t   g_fail_registration;
 static int      g_reenter_registration;
-static uint32_t g_fake_exe_hooked_rvas[16];
+static uint32_t g_fake_exe_hooked_rvas[64];
 
 static int MockApiRead(uintptr_t address, void* buffer, size_t size)
 {
@@ -1626,8 +1626,14 @@ static void Test4_CapturePinVerification(const char* capture_arg)
         {kBinkPins, ARRAYSIZE(kBinkPins), 1},
         {kScenePins, ARRAYSIZE(kScenePins), 2},
         {kRenderPins, ARRAYSIZE(kRenderPins), 3},
-        {kPosePins, ARRAYSIZE(kPosePins), 1}
+        {kPosePins, ARRAYSIZE(kPosePins), 1},
+        {kClothPins, ARRAYSIZE(kClothPins), 20}
     };
+    /* Verify RIP-relative displacement at +0x7FE0E0 resolves to CLOTH_RVA_MGR_SINGLETON (+0x27C6080)! */
+    int32_t cloth_disp = 0;
+    memcpy(&cloth_disp, g_fake_exe_image + 0x7FE0E0u + 3u, sizeof(cloth_disp));
+    assert(0x7FE0E0u + 7u + (uint32_t)cloth_disp == CLOTH_RVA_MGR_SINGLETON);
+
     unsigned corruptions = 0;
     for (unsigned group = 0; group < ARRAYSIZE(groups); ++group) {
         for (size_t i = 0; i < groups[group].count; ++i) {
@@ -1649,48 +1655,61 @@ static void Test4_CapturePinVerification(const char* capture_arg)
             OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
             assert(g_bink_installed == (group != 0) && g_scene_installed == (group != 1));
             assert(g_render_installed == (group != 2) && g_pose_installed == (group != 3));
-            assert(g_fake_exe_hooks_count == 12 - groups[group].hooks);
+            assert(g_cloth_installed == (group != 4));
+            assert(g_fake_exe_hooks_count == 32 - groups[group].hooks);
             g_fake_exe_image[pin->rva] ^= 1;
-            g_bink_installed = g_scene_installed = g_render_installed = g_pose_installed = 0;
+            g_bink_installed = g_scene_installed = g_render_installed = g_pose_installed = g_cloth_installed = 0;
             g_fake_exe_hooks_count = 5;
         }
     }
     for (g_fail_registration = 7; g_fail_registration <= 8; ++g_fail_registration) {
         /* SceneGraph hook 1 or 2 fails -> unwinds cleanly, no stale registration on retry.
          * On 8, single-hook PoseOutput succeeds as hook 7 after SceneGraph and Render unwind to 6. */
-        g_pose_installed = 0;
+        g_pose_installed = g_cloth_installed = 0;
         g_fake_exe_hooks_count = (g_bink_installed != 0) ? 6u : 5u;
         OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
         int pose_ok = (g_fail_registration > 7);
         assert(g_bink_installed && !g_scene_installed && !g_render_installed &&
-               g_pose_installed == pose_ok && g_fake_exe_hooks_count == (size_t)(6 + pose_ok));
+               g_pose_installed == pose_ok && !g_cloth_installed &&
+               g_fake_exe_hooks_count == (size_t)(6 + pose_ok));
     }
     for (g_fail_registration = 9; g_fail_registration <= 11; ++g_fail_registration) {
-        g_pose_installed = 0;
+        g_pose_installed = g_cloth_installed = 0;
         g_fake_exe_hooks_count = g_scene_installed ? 8u : 6u;
         OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
         int pose_ok = (g_fail_registration > 9);
         assert(g_bink_installed && g_scene_installed && !g_render_installed &&
-               g_pose_installed == pose_ok && g_fake_exe_hooks_count == (size_t)(8 + pose_ok));
+               g_pose_installed == pose_ok && !g_cloth_installed &&
+               g_fake_exe_hooks_count == (size_t)(8 + pose_ok));
     }
-    g_pose_installed = 0;
+    g_pose_installed = g_cloth_installed = 0;
     g_fake_exe_hooks_count = 8u;
     g_fail_registration = 12;
     OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
-    assert(g_bink_installed && g_scene_installed && g_render_installed && !g_pose_installed && g_fake_exe_hooks_count == 11);
+    assert(g_bink_installed && g_scene_installed && g_render_installed && !g_pose_installed &&
+           !g_cloth_installed && g_fake_exe_hooks_count == 11);
+    g_pose_installed = g_cloth_installed = 0;
+    g_fake_exe_hooks_count = 11u;
+    g_fail_registration = 25; /* Mid-way failure in 20-hook Cloth guard unwinds all prior Cloth hooks cleanly! */
+    OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
+    assert(g_bink_installed && g_scene_installed && g_render_installed && g_pose_installed &&
+           !g_cloth_installed && g_fake_exe_hooks_count == 12);
     g_fail_registration = 0;
     g_reenter_registration = 1;
     OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
     OnGameLoaded(&mock_mod, HF_EVENT_GAME_LOADED, NULL);
-    assert(g_bink_installed && g_scene_installed && g_render_installed && g_pose_installed && g_fake_exe_hooks_count == 12);
+    assert(g_bink_installed && g_scene_installed && g_render_installed && g_pose_installed &&
+           g_cloth_installed && g_fake_exe_hooks_count == 32);
     assert(g_fake_exe_hooked_rvas[5] == 0x13F5770 && g_fake_exe_hooked_rvas[6] == 0x5B3170 &&
            g_fake_exe_hooked_rvas[7] == 0x596F80 && g_fake_exe_hooked_rvas[8] == 0x106030 &&
            g_fake_exe_hooked_rvas[9] == 0x528210 && g_fake_exe_hooked_rvas[10] == 0x6156F0 &&
-           g_fake_exe_hooked_rvas[11] == 0x58E9E0);
-    g_bikeshed_guard_installed = g_bink_installed = g_scene_installed = g_render_installed = g_pose_installed = 0;
-    printf("  PASS IO/SceneGraph/renderer/pose pins (%u/%u/%u/%u, %u single-byte corruptions, rollback and re-entry)\n",
+           g_fake_exe_hooked_rvas[11] == 0x58E9E0 && g_fake_exe_hooked_rvas[12] == 0x789F80 &&
+           g_fake_exe_hooked_rvas[30] == 0x801AE0 && g_fake_exe_hooked_rvas[31] == 0x801BA0);
+    g_bikeshed_guard_installed = g_bink_installed = g_scene_installed = g_render_installed = g_pose_installed = g_cloth_installed = 0;
+    printf("  PASS IO/SceneGraph/renderer/pose/cloth pins (%u/%u/%u/%u/%u, %u single-byte corruptions, rollback and re-entry)\n",
            (unsigned)ARRAYSIZE(kBinkPins), (unsigned)ARRAYSIZE(kScenePins),
-           (unsigned)ARRAYSIZE(kRenderPins), (unsigned)ARRAYSIZE(kPosePins), corruptions);
+           (unsigned)ARRAYSIZE(kRenderPins), (unsigned)ARRAYSIZE(kPosePins),
+           (unsigned)ARRAYSIZE(kClothPins), corruptions);
 
     /* DllMain TLS cleanup check: process exit (lpvReserved != NULL) keeps index; dynamic FreeLibrary (NULL) frees it */
     assert(g_drain_tls_index != TLS_OUT_OF_INDEXES);
@@ -1776,6 +1795,340 @@ static void Test5_StallSampler(void)
     printf("  PASS Test 5 (3s stall sampler)\n");
 }
 
+/* ---- Test 6: Cloth Pool Expansion (+0x789F80), +0x0752F4 0->-1 Translation, +0x801B03/+0x801BA0 Crash Replay ---- */
+
+typedef struct MockClothPool {
+    uintptr_t data_base;    /* +0x00 */
+    uintptr_t alloc_fn;     /* +0x08 */
+    uintptr_t free_fn;      /* +0x10 */
+    uint32_t  flags18;      /* +0x18 */
+    uint32_t  layout;       /* +0x1C: low16=stride, byte2=tag_off, byte3=payload_off */
+    uint32_t  live_count;   /* +0x20 */
+    uint32_t  capacity;     /* +0x24 */
+    uint32_t  index_mask;   /* +0x28 */
+    uint32_t  pad2C;        /* +0x2C */
+    uint32_t  pad30;        /* +0x30 */
+    uint32_t  active_mask;  /* +0x34 */
+    uint32_t  peak_count;   /* +0x38 */
+    uint32_t  total_allocs; /* +0x3C */
+} MockClothPool;
+
+HF_ASSERT_OFFSET(MockClothPool, layout, 0x1C);
+HF_ASSERT_OFFSET(MockClothPool, capacity, 0x24);
+HF_ASSERT_OFFSET(MockClothPool, index_mask, 0x28);
+HF_ASSERT_OFFSET(MockClothPool, active_mask, 0x34);
+
+static uint32_t g_mock_cloth_init_caps[6];
+static unsigned g_mock_cloth_calls;
+static int      g_mock_cloth_exhaust;
+static void    *g_mock_cloth_last_cfg;
+static void    *g_mock_cloth_last_arg5;
+static float    g_mock_cloth_last_arg4;
+static uint32_t g_mock_cloth_next_handle;
+
+static void __fastcall MockClothWorldInit(void *engine, void *alloc, void *cfg)
+{
+    (void)engine;
+    (void)alloc;
+    ++g_mock_cloth_calls;
+    g_mock_cloth_last_cfg = cfg;
+    memcpy(g_mock_cloth_init_caps, (const uint8_t *)cfg + CLOTH_CFG_CAPS_OFFSET, sizeof(g_mock_cloth_init_caps));
+}
+
+static uint32_t __fastcall MockClothCalcBytes(const uint32_t *caps)
+{
+    /* Exact +0x7FE250 / +0x78A491 byte formula! */
+    uint32_t sum345 = caps[5] + caps[4] + caps[3];
+    uint32_t part = caps[2] * 0x54u + sum345 * 18u + caps[1] * 24u + (caps[0] + 0x52u);
+    return part << 4;
+}
+
+static uint32_t __fastcall MockClothAlloc0E0(void *res, void *arg2)
+{
+    (void)res; (void)arg2;
+    ++g_mock_cloth_calls;
+    return g_mock_cloth_exhaust ? 0u : g_mock_cloth_next_handle;
+}
+
+static uint32_t __fastcall MockClothAlloc130(uint32_t pool_idx, uint32_t h0e0)
+{
+    (void)pool_idx; (void)h0e0;
+    ++g_mock_cloth_calls;
+    return g_mock_cloth_exhaust ? 0u : g_mock_cloth_next_handle;
+}
+
+static void __fastcall MockClothFree130(uint32_t h130)
+{
+    assert(ClothLookupSlot(CLOTH_POOL_130, h130) != 0u);
+    ++g_mock_cloth_calls;
+}
+
+static uint32_t __fastcall MockClothAlloc190(uint32_t h130, const void *desc)
+{
+    assert(desc != NULL && ClothChain130Valid(h130));
+    ++g_mock_cloth_calls;
+    return g_mock_cloth_exhaust ? 0u : g_mock_cloth_next_handle;
+}
+
+static uint8_t __fastcall MockClothTryAlloc1F0(uint32_t *out_h, uint32_t *out_idx, uint32_t pool_idx)
+{
+    (void)pool_idx;
+    ++g_mock_cloth_calls;
+    if (g_mock_cloth_exhaust) {
+        *out_h = 0u; /* exact +0x0752F4 bug! */
+        *out_idx = 0xFFFFFFFFu;
+        return 0u;
+    }
+    *out_h = g_mock_cloth_next_handle;
+    *out_idx = g_mock_cloth_next_handle & 0x7Fu;
+    return 1u;
+}
+
+static uint32_t __fastcall MockClothAlloc1F0Tag(uint32_t h_tag)
+{
+    (void)h_tag;
+    ++g_mock_cloth_calls;
+    return g_mock_cloth_exhaust ? 0u : g_mock_cloth_next_handle;
+}
+
+static uint32_t __fastcall MockClothAlloc1F0Desc(uint32_t h_tag, const void *desc)
+{
+    (void)h_tag;
+    assert(desc != NULL);
+    ++g_mock_cloth_calls;
+    return g_mock_cloth_exhaust ? 0u : g_mock_cloth_next_handle;
+}
+
+static void __fastcall MockClothFree1901F0(uint32_t h)
+{
+    enum ClothPoolKind kind = (h & (1u << 24)) ? CLOTH_POOL_1F0 : CLOTH_POOL_190;
+    assert(ClothLookupSlot(kind, h) != 0u);
+    ++g_mock_cloth_calls;
+}
+
+static float __fastcall MockCloth800430(uint32_t h130, uint32_t h190, const void *a3, float a4, void *a5)
+{
+    assert(a3 && ClothChain130Valid(h130) && ClothLookupSlot(CLOTH_POOL_190, h190));
+    g_mock_cloth_last_arg4 = a4;
+    g_mock_cloth_last_arg5 = a5;
+    ++g_mock_cloth_calls;
+    return a4 + 2.5f;
+}
+
+static void __fastcall MockClothStepFloat(uint32_t h130, uint32_t h1f0, const void *a3, float a4, void *a5)
+{
+    assert(a3 && ClothChain130Valid(h130) && ClothLookupSlot(CLOTH_POOL_1F0, h1f0));
+    g_mock_cloth_last_arg4 = a4;
+    g_mock_cloth_last_arg5 = a5;
+    ++g_mock_cloth_calls;
+}
+
+static void __fastcall MockCloth800BF0(uint32_t h130, uint32_t h1f0, const void *a3, uint64_t a4, void *a5)
+{
+    (void)a4;
+    assert(a3 && ClothChain130Valid(h130) && ClothLookupSlot(CLOTH_POOL_1F0, h1f0));
+    g_mock_cloth_last_arg5 = a5;
+    ++g_mock_cloth_calls;
+}
+
+static void __fastcall MockClothStepBatch(uint32_t h130, void *a2, uint32_t a3, void *a4)
+{
+    (void)a2; (void)a3; (void)a4;
+    assert(ClothChain130Valid(h130));
+    ++g_mock_cloth_calls;
+}
+
+static uint8_t __fastcall MockCloth801A00(uint32_t h1f0, uint32_t key, void *a3)
+{
+    (void)key;
+    assert(a3 && ClothLookupSlot(CLOTH_POOL_1F0, h1f0));
+    ++g_mock_cloth_calls;
+    return 1u;
+}
+
+static uint8_t __fastcall MockCloth801AE0(uint32_t h1f0, uint32_t key, const void *mtx)
+{
+    (void)key;
+    uintptr_t slot = ClothLookupSlot(CLOTH_POOL_1F0, h1f0);
+    assert(mtx && slot != 0u); /* crash-23744.dmp faulted at +0x801B03 when slot == 0! */
+    ++g_mock_cloth_calls;
+    return (*(const uint8_t *)(slot + 6u) & 1u) ? 1u : 1u;
+}
+
+static uint32_t __fastcall MockCloth801BA0(uint32_t h190, void *p, void *r, void *o)
+{
+    (void)p; (void)r; (void)o;
+    uintptr_t slot = ClothLookupSlot(CLOTH_POOL_190, h190);
+    assert(slot != 0u); /* native +0x801BD4 executes `mov rax, [8]` when slot == 0! */
+    ++g_mock_cloth_calls;
+    return 2u;
+}
+
+static void Test6_ClothPoolAndNullHandleGuard(void)
+{
+    printf("[Test 6] Cloth pool expansion (+0x789F80), +0x0752F4 0->-1 translation, and +0x801B03 crash replay...\n");
+    HfApi mock_api = { .log = MockHfLog };
+    struct HfMod mock_mod = { &mock_api };
+    g_hf = &mock_api;
+    self = &mock_mod;
+
+    g_orig_cloth_world_init    = MockClothWorldInit;
+    g_orig_cloth_calc_bytes    = MockClothCalcBytes;
+    g_orig_cloth_alloc_0e0     = MockClothAlloc0E0;
+    g_orig_cloth_alloc_130     = MockClothAlloc130;
+    g_orig_cloth_free_130      = MockClothFree130;
+    g_orig_cloth_alloc_190     = MockClothAlloc190;
+    g_orig_cloth_try_alloc_1f0 = MockClothTryAlloc1F0;
+    g_orig_cloth_alloc_1f0_a   = MockClothAlloc1F0Tag;
+    g_orig_cloth_alloc_1f0_b   = MockClothAlloc1F0Tag;
+    g_orig_cloth_alloc_1f0_c   = MockClothAlloc1F0Desc;
+    g_orig_cloth_free_190_1f0  = MockClothFree1901F0;
+    g_orig_cloth_800430        = MockCloth800430;
+    g_orig_cloth_8008a0        = MockClothStepFloat;
+    g_orig_cloth_800bf0        = MockCloth800BF0;
+    g_orig_cloth_800e10        = MockClothStepFloat;
+    g_orig_cloth_8010f0        = MockClothStepBatch;
+    g_orig_cloth_801530        = MockClothStepBatch;
+    g_orig_cloth_801a00        = MockCloth801A00;
+    g_orig_cloth_801ae0        = MockCloth801AE0;
+    g_orig_cloth_801ba0        = MockCloth801BA0;
+    g_cloth_repairs = 0u;
+    g_cloth_sample  = 0ULL;
+
+    /* 6A: ClothWorld_InitPools expands vanilla 72-slot pool1F0 (32+20+20) -> 2,048/shard (8,192 total),
+     * passes writable cfg directly without truncating fields past 0x8C, and matches ClothPools_CalcBytes! */
+    _Alignas(16) uint8_t cfg[0xB0];
+    memset(cfg, 0, sizeof(cfg));
+    cfg[0xA8] = 0x5Au;
+    const uint32_t vanilla_caps[6] = { 64u, 64u, 64u, 32u, 20u, 20u };
+    memcpy(cfg + CLOTH_CFG_CAPS_OFFSET, vanilla_caps, sizeof(vanilla_caps));
+    Detour_ClothWorld_InitPools((void *)0x1, (void *)0x2, cfg);
+    assert(g_mock_cloth_last_cfg == cfg && cfg[0xA8] == 0x5Au);
+    assert(g_mock_cloth_init_caps[0] == 1024u && g_mock_cloth_init_caps[1] == 1024u &&
+           g_mock_cloth_init_caps[2] == 1024u && g_mock_cloth_init_caps[3] == 1024u &&
+           g_mock_cloth_init_caps[4] == 512u  && g_mock_cloth_init_caps[5] == 512u);
+    assert(atomic_load(&g_cloth_expanded_pool1f0) == 2048u);
+    assert(strstr(g_last_hf_log, "CLOTH_POOL_GUARD: expanded=1 orig=64,64,64,32,20,20 caps=1024,1024,1024,1024,512,512 pool1f0_per_shard=2048") != NULL);
+    assert(Detour_ClothPools_CalcBytes(vanilla_caps) == MockClothCalcBytes(g_mock_cloth_init_caps));
+
+    /* 6B: Build synthetic [0x27C6080] manager matching crash-23744.dmp pool layouts (0E0, 130, 190, 1F0). */
+    uint8_t mgr_buf[0x90];
+    memset(mgr_buf, 0, sizeof(mgr_buf));
+    MockClothPool pool0e0 = {0}, pool130 = {0}, pool190 = {0}, pool1f0 = {0};
+    uint8_t slots0e0[4 * 0x18]  = {0};
+    uint8_t slots130[4 * 0x64]  = {0};
+    uint8_t slots190[4 * 0x154] = {0};
+    uint8_t slots1f0[4 * 0x4C]  = {0};
+
+    /* Layout encoding verified from +0x7FE0E0..+0x7FE244:
+     * low16 = stride, bits 16..23 = tag_off (0), bits 24..31 = payload_off (4). */
+    pool0e0 = (MockClothPool){ .data_base = (uintptr_t)slots0e0, .layout = (4u << 24) | 0x18u,  .capacity = 4u, .index_mask = 3u, .active_mask = 0x80u };
+    pool130 = (MockClothPool){ .data_base = (uintptr_t)slots130, .layout = (4u << 24) | 0x64u,  .capacity = 4u, .index_mask = 3u, .active_mask = 0x80u };
+    pool190 = (MockClothPool){ .data_base = (uintptr_t)slots190, .layout = (4u << 24) | 0x154u, .capacity = 4u, .index_mask = 3u, .active_mask = 0x80u };
+    pool1f0 = (MockClothPool){ .data_base = (uintptr_t)slots1f0, .layout = (4u << 24) | 0x4Cu,  .capacity = 4u, .index_mask = 3u, .active_mask = 0x80u };
+
+    uintptr_t p0e0_addr = (uintptr_t)&pool0e0, p130_addr = (uintptr_t)&pool130;
+    uintptr_t p190_addr = (uintptr_t)&pool190, p1f0_addr = (uintptr_t)&pool1f0;
+    memcpy(mgr_buf + 0x20u, &p0e0_addr, sizeof(uintptr_t));
+    memcpy(mgr_buf + 0x28u, &p130_addr, sizeof(uintptr_t));
+    memcpy(mgr_buf + 0x48u, &p190_addr, sizeof(uintptr_t));
+    memcpy(mgr_buf + 0x68u, &p1f0_addr, sizeof(uintptr_t));
+    uintptr_t mgr_ptr = (uintptr_t)mgr_buf;
+    g_cloth_mgr_cell = (uintptr_t)&mgr_ptr;
+
+    const uint32_t h0e0 = 0x08400081u; /* slot 1 */
+    const uint32_t h130 = 0x04400082u; /* slot 2 */
+    const uint32_t h190 = 0x02400081u; /* slot 1 */
+    const uint32_t h1f0 = 0x01400083u; /* slot 3 */
+    uintptr_t dummy_res = 0x12345678u;
+    memcpy(slots0e0 + 1u * 0x18u + 0u,  &h0e0, sizeof(h0e0));
+    memcpy(slots0e0 + 1u * 0x18u + 4u + 8u, &dummy_res, sizeof(dummy_res));
+    memcpy(slots130 + 2u * 0x64u + 0u,  &h130, sizeof(h130));
+    memcpy(slots130 + 2u * 0x64u + 4u + 0x58u, &h0e0, sizeof(h0e0));
+    memcpy(slots190 + 1u * 0x154u + 0u, &h190, sizeof(h190));
+    memcpy(slots1f0 + 3u * 0x4Cu + 0u,  &h1f0, sizeof(h1f0));
+
+    /* 6C: Exact crash-23744.dmp replay: exhausted allocators returning 0 translate to 0xFFFFFFFFu! */
+    g_mock_cloth_exhaust = 1;
+    uint32_t try_h = 0x1111u, try_i = 0x2222u;
+    uint64_t dummy_desc[8] = {1};
+    assert(Detour_ClothAlloc_0E0(&dummy_res, NULL) == 0xFFFFFFFFu);
+    assert(Detour_ClothAlloc_130(0u, h0e0) == 0xFFFFFFFFu);
+    assert(Detour_ClothAlloc_190(h130, dummy_desc) == 0xFFFFFFFFu);
+    assert(Detour_ClothTryAlloc_1F0(&try_h, &try_i, 0u) == 0u && try_h == 0xFFFFFFFFu && try_i == 0xFFFFFFFFu);
+    assert(Detour_ClothAlloc_1F0_A(0u) == 0xFFFFFFFFu);
+    assert(Detour_ClothAlloc_1F0_B(h130) == 0xFFFFFFFFu);
+    assert(Detour_ClothAlloc_1F0_C(h130, dummy_desc) == 0xFFFFFFFFu);
+    assert(atomic_load(&g_cloth_repairs) == 7u);
+    LogClothRepair();
+    assert(strstr(g_last_hf_log, "CLOTH_POOL_GUARD: total=7") != NULL);
+
+    /* 6D: Direct 0x00000000 and stale/generation-mismatched handles into +0x801AE0, +0x801BA0, and all consumers
+     * must return safe native defaults without invoking native NULL dereferences! */
+    g_mock_cloth_calls = 0u;
+    float mtx[16] = {0};
+    const uint32_t stale_1f0 = 0x01400183u; /* wrong generation vs slot 3's 0x01400083 */
+    const uint32_t stale_190 = 0x02400181u;
+    const uint32_t stale_130 = 0x04400182u;
+    assert(Detour_ClothUpdate_801AE0(0u, 0u, mtx) == 0u);
+    assert(Detour_ClothUpdate_801AE0(0xFFFFFFFFu, 0u, mtx) == 0u);
+    assert(Detour_ClothUpdate_801AE0(stale_1f0, 0u, mtx) == 0u);
+    assert(Detour_ClothQuery_801A00(0u, 0u, mtx) == 0u);
+    assert(Detour_ClothQuery_801BA0(0u, mtx, mtx, mtx) == 0u);
+    assert(Detour_ClothQuery_801BA0(stale_190, mtx, mtx, mtx) == 0u);
+    Detour_ClothFree_130(0u);
+    Detour_ClothFree_130(stale_130);
+    Detour_ClothFree_190_1F0(0u);
+    Detour_ClothFree_190_1F0(stale_1f0);
+    Detour_ClothFree_190_1F0(stale_190);
+    assert(Detour_ClothStep_800430(stale_130, h190, mtx, 1.0f, mtx) == 0.0f);
+    assert(Detour_ClothStep_800430(h130, stale_190, mtx, 1.0f, mtx) == 0.0f);
+    Detour_ClothStep_8008A0(h130, stale_1f0, mtx, 1.0f, mtx);
+    Detour_ClothStep_800BF0(h130, stale_1f0, mtx, 0u, mtx);
+    Detour_ClothStep_800E10(h130, stale_1f0, mtx, 1.0f, mtx);
+    Detour_ClothStep_8010F0(stale_130, mtx, 1u, mtx);
+    Detour_ClothStep_801530(stale_130, mtx, 1u, mtx);
+    assert(g_mock_cloth_calls == 0u); /* Zero native calls reached on any zero/stale handle! */
+
+    /* Chained p130->h0e0 retirement: h130 is still live, but its referenced h0e0 was freed -> must also skip! */
+    uint32_t dead_0e0 = 0x08400181u;
+    memcpy(slots130 + 2u * 0x64u + 4u + 0x58u, &dead_0e0, sizeof(dead_0e0));
+    assert(Detour_ClothStep_800430(h130, h190, mtx, 1.0f, mtx) == 0.0f);
+    Detour_ClothStep_8010F0(h130, mtx, 1u, mtx);
+    assert(g_mock_cloth_calls == 0u);
+    memcpy(slots130 + 2u * 0x64u + 4u + 0x58u, &h0e0, sizeof(h0e0));
+
+    /* 6E: Valid handles & 5th stack arguments forward cleanly with exact return values! */
+    g_mock_cloth_exhaust = 0;
+    g_mock_cloth_next_handle = h1f0;
+    assert(Detour_ClothAlloc_1F0_A(h130) == h1f0);
+    void *sentinel_arg5 = (void *)(uintptr_t)0xCAFEBABE1234ULL;
+    assert(Detour_ClothStep_800430(h130, h190, mtx, 3.25f, sentinel_arg5) == 5.75f);
+    assert(g_mock_cloth_last_arg4 == 3.25f && g_mock_cloth_last_arg5 == sentinel_arg5);
+    g_mock_cloth_last_arg5 = NULL;
+    Detour_ClothStep_800BF0(h130, h1f0, mtx, 77ULL, sentinel_arg5);
+    assert(g_mock_cloth_last_arg5 == sentinel_arg5);
+    assert(Detour_ClothUpdate_801AE0(h1f0, 0u, mtx) == 1u);
+    assert(Detour_ClothQuery_801BA0(h190, mtx, mtx, mtx) == 2u);
+    Detour_ClothFree_190_1F0(h1f0);
+    Detour_ClothFree_190_1F0(h190);
+    Detour_ClothFree_130(h130);
+    assert(g_mock_cloth_calls == 8u);
+
+    /* 6F: Teardown / freed-pool race safety: unmapped data_base or unmapped mgr is rejected cleanly without faulting! */
+    pool1f0.data_base = (uintptr_t)0x7FFF0000DEAD0000ULL;
+    assert(Detour_ClothUpdate_801AE0(h1f0, 0u, mtx) == 0u);
+    uintptr_t bad_mgr = (uintptr_t)0x7FFF0000BEEF0000ULL;
+    g_cloth_mgr_cell = (uintptr_t)&bad_mgr;
+    assert(Detour_ClothUpdate_801AE0(h1f0, 0u, mtx) == 0u);
+    assert(g_mock_cloth_calls == 8u);
+
+    g_cloth_mgr_cell = 0u;
+    g_hf = NULL;
+    self = NULL;
+    printf("  PASS Test 6 (ClothWorld_InitPools 72->2048/shard, +0x0752F4 0->-1 translation, +0x801B03/+0x801BA0 survival)\n");
+}
+
 int main(int argc, char** argv)
 {
     const char* capture_arg = (argc >= 2) ? argv[1] : NULL;
@@ -1791,6 +2144,7 @@ int main(int argc, char** argv)
     TestRenderWait();
     Test4_CapturePinVerification(capture_arg);
     Test5_StallSampler();
+    Test6_ClothPoolAndNullHandleGuard();
 
     if (g_drain_tls_index != TLS_OUT_OF_INDEXES)
     {

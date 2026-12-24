@@ -251,6 +251,87 @@ static int IsWritableSpan(uintptr_t start, size_t bytes)
     return ok;
 }
 
+/* Stack-local intra-call VirtualQuery region cache. Coalesces repeated span checks
+ * against the same 64 MiB+ Stingray VirtualAlloc heap region inside a single detour
+ * invocation down to 1 syscall, eliminating multi-million/sec kernel VmWorkingSetLock
+ * contention across 16 worker threads while never carrying stale state across calls. */
+#define MBI_SPAN_CACHE_SLOTS 8u
+typedef struct MbiCachedSpan {
+    uintptr_t base;
+    uintptr_t end;
+    DWORD     protect;
+} MbiCachedSpan;
+
+typedef struct MbiSpanCache {
+    MbiCachedSpan slots[MBI_SPAN_CACHE_SLOTS];
+    unsigned      count;
+    unsigned      next;
+} MbiSpanCache;
+
+static int IsSpanValidCached(MbiSpanCache *cache, uintptr_t start, size_t bytes, int need_write)
+{
+    if (start < 0x10000u || !bytes || bytes > UINTPTR_MAX - start) return 0;
+    if (!cache) return need_write ? IsWritableSpan(start, bytes) : IsReadableSpan(start, bytes);
+    const DWORD mask = need_write
+        ? (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)
+        : (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+           PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY);
+    uintptr_t end = start + bytes;
+    DWORD saved_err = 0;
+    int err_saved = 0;
+    while (start < end) {
+        int hit = 0;
+        for (unsigned i = 0; i < cache->count; ++i) {
+            if (start >= cache->slots[i].base && start < cache->slots[i].end) {
+                if ((cache->slots[i].protect & mask) == 0u) {
+                    if (err_saved) SetLastError(saved_err);
+                    return 0;
+                }
+                start = cache->slots[i].end;
+                hit = 1;
+                break;
+            }
+        }
+        if (hit) continue;
+        if (!err_saved) {
+            saved_err = GetLastError();
+            err_saved = 1;
+        }
+        MEMORY_BASIC_INFORMATION mbi;
+        if (VirtualQuery((const void *)start, &mbi, sizeof(mbi)) != sizeof(mbi) ||
+            mbi.State != MEM_COMMIT || (mbi.Protect & PAGE_GUARD)) {
+            SetLastError(saved_err);
+            return 0;
+        }
+        uintptr_t reg_base = (uintptr_t)mbi.BaseAddress;
+        uintptr_t reg_end  = reg_base + mbi.RegionSize;
+        if (reg_end <= start) {
+            SetLastError(saved_err);
+            return 0;
+        }
+        cache->slots[cache->next] = (MbiCachedSpan){ reg_base, reg_end, mbi.Protect };
+        cache->next = (cache->next + 1u) & (MBI_SPAN_CACHE_SLOTS - 1u);
+        if (cache->count < MBI_SPAN_CACHE_SLOTS) ++cache->count;
+        if ((mbi.Protect & mask) == 0u) {
+            SetLastError(saved_err);
+            return 0;
+        }
+        start = reg_end;
+    }
+    if (err_saved) SetLastError(saved_err);
+    return 1;
+}
+
+static inline int IsReadableSpanCached(MbiSpanCache *cache, uintptr_t start, size_t bytes)
+{
+    return IsSpanValidCached(cache, start, bytes, 0);
+}
+
+static inline int IsWritableSpanCached(MbiSpanCache *cache, uintptr_t start, size_t bytes)
+{
+    return IsSpanValidCached(cache, start, bytes, 1);
+}
+
 /* Identity hint for engine hook paths only, where the native call is about to
  * use the same manager. Nothing is woken without ReadVerifiedActiveShed. */
 static inline void* ReadTaskManagerForShed(const void* shed)
@@ -468,23 +549,23 @@ static void LogSceneRepair(void)
  * Unverified/non-Unit graphs lack a proven allocation bound beyond root matrix
  * 0 (1u when a single matrix span is readable), so stale indices > 0 clamp to
  * parent root 0 instead of reading adjacent memory on the same page. */
-static uint32_t ResolveExternalNodeLimit(const void *core_addr, uintptr_t linked)
+static uint32_t ResolveExternalNodeLimit(MbiSpanCache *cache, const void *core_addr, uintptr_t linked)
 {
     if (!linked) return 0u;
     if (exeBase && core_addr && (uintptr_t)core_addr >= 0x10000u + UNIT_INLINE_SG_OFFSET) {
         uintptr_t unit = (uintptr_t)core_addr - UNIT_INLINE_SG_OFFSET;
         uintptr_t vtable = exeBase + UNIT_VTABLE_RVA;
-        if (IsReadableSpan(unit, sizeof(uintptr_t)) && *(const uintptr_t *)unit == vtable) {
-            if (!IsReadableSpan(unit, UNIT_PARENT_OFFSET + sizeof(uintptr_t))) return 0u;
+        if (IsReadableSpanCached(cache, unit, sizeof(uintptr_t)) && *(const uintptr_t *)unit == vtable) {
+            if (!IsReadableSpanCached(cache, unit, UNIT_PARENT_OFFSET + sizeof(uintptr_t))) return 0u;
             uintptr_t parent = *(const uintptr_t *)(unit + UNIT_PARENT_OFFSET);
-            if (!IsReadableSpan(parent, UNIT_WORLD_OFFSET + sizeof(uintptr_t)) ||
+            if (!IsReadableSpanCached(cache, parent, UNIT_WORLD_OFFSET + sizeof(uintptr_t)) ||
                 *(const uintptr_t *)parent != vtable ||
                 *(const uintptr_t *)(parent + UNIT_WORLD_OFFSET) != linked) return 0u;
             uint32_t parent_nodes = *(const uint32_t *)(parent + UNIT_INLINE_SG_OFFSET);
             return (parent_nodes > 0u && parent_nodes <= SCENE_NODE_LIMIT) ? parent_nodes : 0u;
         }
     }
-    return IsReadableSpan(linked, SCENE_MATRIX_BYTES) ? 1u : 0u;
+    return IsReadableSpanCached(cache, linked, SCENE_MATRIX_BYTES) ? 1u : 0u;
 }
 
 /* Walk an internal type==1 chain for up to max_hops edges, rejecting OOB
@@ -513,7 +594,7 @@ static int SceneInternalChainSafe(const SceneEntry *topo, uint32_t count, uint32
     return 0;
 }
 
-static int SceneBlendIndexValid(const SceneBlendPose *bp, int has_bp, int32_t idx)
+static int SceneBlendIndexValid(MbiSpanCache *cache, const SceneBlendPose *bp, int has_bp, int32_t idx)
 {
     if (idx == 0 || idx == -1) return 1;
     if (!has_bp || idx < 0) return 0;
@@ -521,9 +602,9 @@ static int SceneBlendIndexValid(const SceneBlendPose *bp, int has_bp, int32_t id
     if (bp->count == 0u || bp->count > SCENE_NODE_LIMIT || u >= bp->count) return 0;
     size_t need = (size_t)u + 1u;
     return bp->quats != 0u && bp->trans != 0u && bp->scales != 0u &&
-           IsReadableSpan(bp->quats, need * 16u) &&
-           IsReadableSpan(bp->trans, need * 12u) &&
-           IsReadableSpan(bp->scales, need * 12u);
+           IsReadableSpanCached(cache, bp->quats, need * 16u) &&
+           IsReadableSpanCached(cache, bp->trans, need * 12u) &&
+           IsReadableSpanCached(cache, bp->scales, need * 12u);
 }
 
 typedef struct SceneNodeScratch {
@@ -560,12 +641,13 @@ static float *__fastcall Detour_SceneGraph_TransformNode(float *out, const void 
     }
 
     DWORD error = GetLastError();
-    if (!out || !IsWritableSpan((uintptr_t)out, SCENE_MATRIX_BYTES)) {
+    MbiSpanCache cache = {0};
+    if (!out || !IsWritableSpanCached(&cache, (uintptr_t)out, SCENE_MATRIX_BYTES)) {
         SetLastError(error);
         NoteSceneRepair(node, 0, SCENE_IDENTITY);
         return out;
     }
-    if (!core || !remap || !IsReadableSpan((uintptr_t)core, sizeof(SceneGraphCore))) {
+    if (!core || !remap || !IsReadableSpanCached(&cache, (uintptr_t)core, sizeof(SceneGraphCore))) {
         static const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
         memcpy(out, identity, sizeof(identity));
         SetLastError(error);
@@ -577,9 +659,9 @@ static float *__fastcall Detour_SceneGraph_TransformNode(float *out, const void 
     memcpy(&snap, core, sizeof(snap));
     uint32_t count = snap.count;
     if (!count || count > SCENE_NODE_LIMIT || node >= count || !snap.local || !snap.topology ||
-        !IsReadableSpan((uintptr_t)snap.topology, (size_t)count * sizeof(SceneEntry)) ||
-        !IsReadableSpan((uintptr_t)remap, (size_t)count * sizeof(int32_t)) ||
-        !IsReadableSpan(snap.local, (size_t)count * SCENE_MATRIX_BYTES)) {
+        !IsReadableSpanCached(&cache, (uintptr_t)snap.topology, (size_t)count * sizeof(SceneEntry)) ||
+        !IsReadableSpanCached(&cache, (uintptr_t)remap, (size_t)count * sizeof(int32_t)) ||
+        !IsReadableSpanCached(&cache, snap.local, (size_t)count * SCENE_MATRIX_BYTES)) {
         static const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
         memcpy(out, identity, sizeof(identity));
         SetLastError(error);
@@ -612,7 +694,7 @@ static float *__fastcall Detour_SceneGraph_TransformNode(float *out, const void 
     scratch->count = count;
     scratch->orig_core = owner_core;
     /* +5B3170 reads only blend+0x08/+0x10/+0x18. Native gets the private copy. */
-    int has_bp = blend && IsReadableSpan((uintptr_t)blend, sizeof(SceneBlendPose));
+    int has_bp = blend && IsReadableSpanCached(&cache, (uintptr_t)blend, sizeof(SceneBlendPose));
     if (has_bp) memcpy(&scratch->bp, blend, sizeof(scratch->bp));
     else memset(&scratch->bp, 0, sizeof(scratch->bp));
     scratch->blend = has_bp ? (const void *)&scratch->bp : NULL;
@@ -620,7 +702,7 @@ static float *__fastcall Detour_SceneGraph_TransformNode(float *out, const void 
     uint32_t cur = node;
     for (unsigned hops = 0; hops <= SCENE_MAX_ANCESTRY_HOPS; ++hops) {
         int32_t r_idx = scratch->remap[cur];
-        if (!SceneBlendIndexValid(&scratch->bp, has_bp, r_idx)) {
+        if (!SceneBlendIndexValid(&cache, &scratch->bp, has_bp, r_idx)) {
             scratch->remap[cur] = -1;
             NoteSceneRepair(cur, (uint16_t)(uint32_t)r_idx, SCENE_INTERNAL);
         }
@@ -628,12 +710,12 @@ static float *__fastcall Detour_SceneGraph_TransformNode(float *out, const void 
         if (e.type == 0) {
             break;
         } else if (e.type == 2) {
-            uint32_t limit = ResolveExternalNodeLimit(owner_core, snap.linked);
+            uint32_t limit = ResolveExternalNodeLimit(&cache, owner_core, snap.linked);
             if (e.parent < limit &&
-                IsReadableSpan(snap.linked, (e.parent + 1u) * SCENE_MATRIX_BYTES)) {
+                IsReadableSpanCached(&cache, snap.linked, (e.parent + 1u) * SCENE_MATRIX_BYTES)) {
                 break;
             }
-            int root_ok = limit > 0u && IsReadableSpan(snap.linked, SCENE_MATRIX_BYTES);
+            int root_ok = limit > 0u && IsReadableSpanCached(&cache, snap.linked, SCENE_MATRIX_BYTES);
             scratch->topo[cur] = (SceneEntry){root_ok ? 2u : 0u, 0u};
             NoteSceneRepair(cur, e.parent, root_ok ? SCENE_EXTERNAL : SCENE_DETACH);
             break;
@@ -670,9 +752,9 @@ static float *__fastcall Detour_SceneGraph_TransformNode(float *out, const void 
     return res;
 }
 
-static void *ValidateSceneBatchListener(void *listener, uint32_t count)
+static void *ValidateSceneBatchListener(MbiSpanCache *cache, void *listener, uint32_t count)
 {
-    if (!listener || !IsWritableSpan((uintptr_t)listener, 0x10u)) return NULL;
+    if (!listener || !IsWritableSpanCached(cache, (uintptr_t)listener, 0x10u)) return NULL;
     if (!count) return listener;
     uint32_t num_bits = *(const uint32_t *)((uintptr_t)listener + 0x08u);
     uintptr_t words = *(const uintptr_t *)listener;
@@ -680,19 +762,19 @@ static void *ValidateSceneBatchListener(void *listener, uint32_t count)
         uint32_t dst_words = num_bits >> 5;
         uint32_t src_words = (count >> 5) + 1u;
         uint32_t or_words = dst_words < src_words ? dst_words : src_words;
-        if (or_words == 0u || (words != 0u && IsWritableSpan(words, (size_t)or_words * sizeof(uint32_t))))
+        if (or_words == 0u || (words != 0u && IsWritableSpanCached(cache, words, (size_t)or_words * sizeof(uint32_t))))
             return listener;
         return NULL;
     }
-    if (!IsWritableSpan((uintptr_t)listener, sizeof(SceneBitArray))) return NULL;
+    if (!IsWritableSpanCached(cache, (uintptr_t)listener, sizeof(SceneBitArray))) return NULL;
     SceneBitArray ba;
     memcpy(&ba, listener, sizeof(ba));
     uint32_t old_words = ba.num_bits >> 5;
-    if (old_words > 0u && (!ba.words || !IsWritableSpan((uintptr_t)ba.words, (size_t)old_words * sizeof(uint32_t))))
+    if (old_words > 0u && (!ba.words || !IsWritableSpanCached(cache, (uintptr_t)ba.words, (size_t)old_words * sizeof(uint32_t))))
         return NULL;
-    if (!ba.allocator || !IsReadableSpan(ba.allocator, sizeof(uintptr_t))) return NULL;
+    if (!ba.allocator || !IsReadableSpanCached(cache, ba.allocator, sizeof(uintptr_t))) return NULL;
     uintptr_t vtbl = *(const uintptr_t *)ba.allocator;
-    if (!IsReadableSpan(vtbl, 0x48u)) return NULL;
+    if (!IsReadableSpanCached(cache, vtbl, 0x48u)) return NULL;
     return listener;
 }
 
@@ -705,7 +787,8 @@ static void __fastcall Detour_SceneGraph_TransformBatch(void *core, const void *
                                                         float *worlds, void *listener)
 {
     DWORD error = GetLastError();
-    if (!core || !IsReadableSpan((uintptr_t)core, sizeof(SceneGraphBatchCore))) {
+    MbiSpanCache cache = {0};
+    if (!core || !IsReadableSpanCached(&cache, (uintptr_t)core, sizeof(SceneGraphBatchCore))) {
         SetLastError(error);
         NoteSceneRepair(0, 0, SCENE_IDENTITY);
         return;
@@ -720,10 +803,10 @@ static void __fastcall Detour_SceneGraph_TransformBatch(void *core, const void *
                    (clear_words >= need_words) &&
                    (dirty_span_words == 0u ||
                     (local_sg.dirty_words != NULL &&
-                     IsWritableSpan((uintptr_t)local_sg.dirty_words,
-                                    (size_t)dirty_span_words * sizeof(uint32_t))));
+                     IsWritableSpanCached(&cache, (uintptr_t)local_sg.dirty_words,
+                                          (size_t)dirty_span_words * sizeof(uint32_t))));
 
-    void *safe_listener = ValidateSceneBatchListener(listener, count);
+    void *safe_listener = ValidateSceneBatchListener(&cache, listener, count);
     if (listener && !safe_listener) NoteSceneRepair(0, 0, SCENE_IDENTITY);
 
     if (!count) {
@@ -737,11 +820,11 @@ static void __fastcall Detour_SceneGraph_TransformBatch(void *core, const void *
         return;
     }
     if (count > SCENE_NODE_LIMIT || !dirty_ok || !locals || !topo || !worlds ||
-        !IsWritableSpan((uintptr_t)worlds, (size_t)count * SCENE_MATRIX_BYTES) ||
-        !IsReadableSpan((uintptr_t)topo, (size_t)count * sizeof(SceneEntry)) ||
-        !IsReadableSpan((uintptr_t)locals, (size_t)count * SCENE_MATRIX_BYTES)) {
+        !IsWritableSpanCached(&cache, (uintptr_t)worlds, (size_t)count * SCENE_MATRIX_BYTES) ||
+        !IsReadableSpanCached(&cache, (uintptr_t)topo, (size_t)count * sizeof(SceneEntry)) ||
+        !IsReadableSpanCached(&cache, (uintptr_t)locals, (size_t)count * SCENE_MATRIX_BYTES)) {
         if (worlds && count <= SCENE_NODE_LIMIT &&
-            IsWritableSpan((uintptr_t)worlds, (size_t)count * SCENE_MATRIX_BYTES)) {
+            IsWritableSpanCached(&cache, (uintptr_t)worlds, (size_t)count * SCENE_MATRIX_BYTES)) {
             static const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
             for (uint32_t i = 0; i < count; ++i)
                 memcpy(worlds + (size_t)i * 16u, identity, sizeof(identity));
@@ -757,7 +840,7 @@ static void __fastcall Detour_SceneGraph_TransformBatch(void *core, const void *
         safe_topo = g_tls_batch_topo;
         g_tls_batch_busy = 1;
     } else {
-        safe_topo = (SceneEntry *)HeapAlloc(GetProcessHeap(), 0, SCENE_NODE_LIMIT * sizeof(SceneEntry));
+        safe_topo = (SceneEntry *)HeapAlloc(GetProcessHeap(), 0, (size_t)count * sizeof(SceneEntry));
         if (!safe_topo) {
             static const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
             for (uint32_t i = 0; i < count; ++i)
@@ -769,16 +852,16 @@ static void __fastcall Detour_SceneGraph_TransformBatch(void *core, const void *
         heap_owned = 1;
     }
 
+    /* Native +596F80 reads safe_topo[0 .. count - 1], and every internal parent
+     * index is clamped < i < count below. */
     memcpy(safe_topo, topo, (size_t)count * sizeof(SceneEntry));
-    if (count < SCENE_NODE_LIMIT)
-        memset(safe_topo + count, 0, (size_t)(SCENE_NODE_LIMIT - count) * sizeof(SceneEntry));
 
     int has_ext = 0;
     for (uint32_t i = 0; i < count; ++i) {
         if (safe_topo[i].type == 2) { has_ext = 1; break; }
     }
-    uint32_t limit = has_ext ? ResolveExternalNodeLimit(core, local_sg.base.linked) : 0u;
-    int root_ok = has_ext && limit > 0u && IsReadableSpan(local_sg.base.linked, SCENE_MATRIX_BYTES);
+    uint32_t limit = has_ext ? ResolveExternalNodeLimit(&cache, core, local_sg.base.linked) : 0u;
+    int root_ok = has_ext && limit > 0u && IsReadableSpanCached(&cache, local_sg.base.linked, SCENE_MATRIX_BYTES);
     uint32_t verified_readable_ext = 0u;
 
     for (uint32_t i = 0; i < count; ++i) {
@@ -796,7 +879,7 @@ static void __fastcall Detour_SceneGraph_TransformBatch(void *core, const void *
             uint32_t need = (uint32_t)e.parent + 1u;
             int span_ok = (e.parent < limit) &&
                           (need <= verified_readable_ext ||
-                           IsReadableSpan(local_sg.base.linked, (size_t)need * SCENE_MATRIX_BYTES));
+                           IsReadableSpanCached(&cache, local_sg.base.linked, (size_t)need * SCENE_MATRIX_BYTES));
             if (span_ok) {
                 if (need > verified_readable_ext) verified_readable_ext = need;
             } else {
@@ -932,18 +1015,20 @@ static void LogPoseRepair(void)
 static void __fastcall Detour_PoseOutput_SyncUnit(void *subsys, uint32_t unit_key, const void *pose, uint8_t use_sqt)
 {
     DWORD error = GetLastError();
-    if (!subsys || !IsReadableSpan((uintptr_t)subsys, POSE_SUBSYS_BYTES)) {
+    MbiSpanCache cache = {0};
+    if (!subsys || !IsReadableSpanCached(&cache, (uintptr_t)subsys, POSE_SUBSYS_BYTES)) {
         SetLastError(error);
         NotePoseRepair(0, 0, POSE_INVALID);
         return;
     }
-    uint8_t subsys_snap[POSE_SUBSYS_BYTES];
-    memcpy(subsys_snap, subsys, POSE_SUBSYS_BYTES);
-    if (*(const uint32_t *)(subsys_snap + 0x1E8u) == 0u) {
+    const uint8_t *subsys_bytes = (const uint8_t *)subsys;
+    uint32_t active_cnt = 0u;
+    memcpy(&active_cnt, subsys_bytes + 0x1E8u, sizeof(active_cnt));
+    if (active_cnt == 0u) {
         SetLastError(error);
         return;
     }
-    if (!pose || !IsReadableSpan((uintptr_t)pose, sizeof(PoseOutputContainer))) {
+    if (!pose || !IsReadableSpanCached(&cache, (uintptr_t)pose, sizeof(PoseOutputContainer))) {
         SetLastError(error);
         NotePoseRepair(0, 0, POSE_INVALID);
         return;
@@ -962,29 +1047,31 @@ static void __fastcall Detour_PoseOutput_SyncUnit(void *subsys, uint32_t unit_ke
     }
     uint32_t src_words = (snap.dirty_num_bits + 31u) >> 5;
     if (!src_words || !snap.dirty_words ||
-        !IsReadableSpan((uintptr_t)snap.dirty_words, (size_t)src_words * sizeof(uint32_t))) {
+        !IsReadableSpanCached(&cache, (uintptr_t)snap.dirty_words, (size_t)src_words * sizeof(uint32_t))) {
         SetLastError(error);
         NotePoseRepair(snap.count, 0, POSE_INVALID);
         return;
     }
+    /* Settled corpses and idle skeletons exit here before touching hash tables or sqt_poses. */
     if ((snap.dirty_words[0] & 1u) == 0u || snap.count == 0u) {
         SetLastError(error);
         return;
     }
-    if (!snap.sqt_poses || !IsReadableSpan(snap.sqt_poses, (size_t)snap.count * POSE_SQT_STRIDE_BYTES)) {
-        SetLastError(error);
-        NotePoseRepair(snap.count, 0, POSE_INVALID);
-        return;
-    }
 
-    uint32_t mod = *(const uint32_t *)(subsys_snap + 0x1ECu);
-    uint32_t cap = *(const uint32_t *)(subsys_snap + 0x1D0u);
-    uintptr_t table = *(const uintptr_t *)(subsys_snap + 0x1D8u);
-    uint32_t mask = *(const uint32_t *)(subsys_snap + 0x38u);
-    uint32_t items_count = *(const uint32_t *)(subsys_snap + 0x1B8u);
-    uintptr_t items_base = *(const uintptr_t *)(subsys_snap + 0x1C0u);
+    /* Snapshot the 496-byte subsystem header once so hash metadata and SOA pointers cannot race. */
+    _Alignas(16) uint8_t subsys_snap[POSE_SUBSYS_BYTES];
+    memcpy(subsys_snap, subsys_bytes, POSE_SUBSYS_BYTES);
+
+    uint32_t mod = 0u, cap = 0u, mask = 0u, items_count = 0u;
+    uintptr_t table = 0u, items_base = 0u;
+    memcpy(&mask,        subsys_snap + 0x38u,  sizeof(mask));
+    memcpy(&items_count, subsys_snap + 0x1B8u, sizeof(items_count));
+    memcpy(&items_base,  subsys_snap + 0x1C0u, sizeof(items_base));
+    memcpy(&cap,         subsys_snap + 0x1D0u, sizeof(cap));
+    memcpy(&table,       subsys_snap + 0x1D8u, sizeof(table));
+    memcpy(&mod,         subsys_snap + 0x1ECu, sizeof(mod));
     if (!mod || !cap || cap > 0x100000u || !table ||
-        !IsReadableSpan(table, (size_t)cap * sizeof(PoseSubsysHashEntry))) {
+        !IsReadableSpanCached(&cache, table, (size_t)cap * sizeof(PoseSubsysHashEntry))) {
         SetLastError(error);
         NotePoseRepair(0, (uint16_t)snap.count, POSE_INVALID);
         return;
@@ -1003,6 +1090,7 @@ static void __fastcall Detour_PoseOutput_SyncUnit(void *subsys, uint32_t unit_ke
         return;
     }
 
+    /* Unattached units (>90% of subsystem probes) exit here before copying 496B subsys or probing sqt_poses. */
     const PoseSubsysHashEntry *entries = (const PoseSubsysHashEntry *)table;
     if (entries[idx].next == POSE_HASH_EMPTY_SLOT) {
         SetLastError(error);
@@ -1053,11 +1141,16 @@ static void __fastcall Detour_PoseOutput_SyncUnit(void *subsys, uint32_t unit_ke
         NotePoseRepair(entry.count, (uint16_t)snap.count, POSE_INVALID);
         return;
     }
+    if (!snap.sqt_poses || !IsReadableSpanCached(&cache, snap.sqt_poses, (size_t)snap.count * POSE_SQT_STRIDE_BYTES)) {
+        SetLastError(error);
+        NotePoseRepair(snap.count, 0, POSE_INVALID);
+        return;
+    }
 
     const uint32_t *handles = (entry.count <= 2u)
         ? entry.u.inline_handles
         : (const uint32_t *)entry.u.handles_ptr;
-    if (entry.count > 2u && (!handles || !IsReadableSpan((uintptr_t)handles, (size_t)entry.count * sizeof(uint32_t)))) {
+    if (entry.count > 2u && (!handles || !IsReadableSpanCached(&cache, (uintptr_t)handles, (size_t)entry.count * sizeof(uint32_t)))) {
         SetLastError(error);
         NotePoseRepair(entry.count, (uint16_t)snap.count, POSE_INVALID);
         return;
@@ -1107,7 +1200,7 @@ static void __fastcall Detour_PoseOutput_SyncUnit(void *subsys, uint32_t unit_ke
         memcpy(&h_raw, &handles[i], sizeof(h_raw));
         uint32_t slot = h_raw & mask;
         uintptr_t item_addr = items_base + (size_t)slot * 16u;
-        if (slot >= items_count || !IsReadableSpan(item_addr, 16u)) {
+        if (slot >= items_count || !IsReadableSpanCached(&cache, item_addr, 16u)) {
             if (dyn_items) HeapFree(GetProcessHeap(), 0, dyn_items);
             if (heap_owned) HeapFree(GetProcessHeap(), 0, scratch);
             else scratch->busy = 0;
@@ -1153,7 +1246,7 @@ static void __fastcall Detour_PoseOutput_SyncUnit(void *subsys, uint32_t unit_ke
     if (has_oob) NotePoseRepair(first_oob, (uint16_t)snap.count, POSE_OOB_SKIPPED);
 
     /* Freeze a single-bucket private subsystem header backed by our immutable item copies
-     * while preserving all live SOA output buffer pointers (+0x70..+0x1A8), so concurrent
+     * while preserving all snapshotted SOA output buffer pointers (+0x70..+0x1A8), so concurrent
      * mutations to live table/handles/items[slot].node_idx (including 0xFFFFFFFF) cannot race. */
     memcpy(scratch->local_subsys, subsys_snap, POSE_SUBSYS_BYTES);
     memset(&scratch->local_entry, 0, sizeof(scratch->local_entry));
@@ -1177,6 +1270,7 @@ static void __fastcall Detour_PoseOutput_SyncUnit(void *subsys, uint32_t unit_ke
     memcpy(scratch->local_subsys + 0x1D0u, &one, sizeof(one));
     memcpy(scratch->local_subsys + 0x1D8u, &entry_ptr, sizeof(entry_ptr));
     memcpy(scratch->local_subsys + 0x1ECu, &one, sizeof(one));
+    memcpy(scratch->local_subsys + 0x1E8u, &one, sizeof(one));
 
     scratch->local_pose = snap;
     scratch->local_pose.dirty_words = scratch->dirty_words;
@@ -1191,6 +1285,444 @@ static void __fastcall Detour_PoseOutput_SyncUnit(void *subsys, uint32_t unit_ke
     else scratch->busy = 0;
     _mm_setcsr(post_csr);
     SetLastError(post_err);
+}
+
+/* ---- Stingray Cloth / Garment Handle Pool Expansion & Null-Handle Guard (Build 25480438, +0x801B03 Crash Fix) ----
+ *
+ * Root cause of live Clonedivers D12 crash-23744.dmp (+0x801B03 reading 0x0000000000000006):
+ *   1. HellForge's Havok physics pool expander enlarges [cfg + 0x20..0x3C] before +0x789F80, leaving
+ *      Stingray's 13 cloth handle pools at [cfg + 0x70..0x84] ([+0x27C6080]) at vanilla capacity 72
+ *      (caps[3]+caps[4]+caps[5] = 32+20+20 = 72). Heavy Clone/SEAF + cape + corpse load hits 72/72.
+ *   2. On pool exhaustion, Pool_Alloc (+0x075230 -> +0x0752F4) writes *out_handle = 0x00000000 and
+ *      returns -1, but ClothAlloc_0E0 (+0x7FE9D0), ClothAlloc_130 (+0x7FEB70), ClothAlloc_190 (+0x7FED40),
+ *      and ClothAlloc_1F0_A/B/C (+0x7FF400/+0x7FF470/+0x7FF4E0) return *out_handle (0x00000000) instead
+ *      of 0xFFFFFFFF! Subsequent calls to +0x801AE0(0, ...) bypass `cmp ecx, -1`, `fn_7fe1f0(0)` returns
+ *      NULL, and `test byte ptr [rax + 6], 1` at +0x801B03 faults reading 0x6 (and +0x801BA0 even has an
+ *      inverted null check `test rax, rax; jne exit; mov rax, [8]`!).
+ *   Fix:
+ *   1. Hook +0x789F80 and +0x7FE250 to raise [cfg + 0x70..0x84] minimum floors to
+ *      { 1024, 1024, 1024, 1024, 512, 512 } (pool1F0 = 2,048 x 4 = 8,192 handles, ~2.3 MiB total).
+ *   2. Hook all 7 cloth handle allocators to pre-validate parent handles and translate exhausted 0 -> 0xFFFFFFFFu.
+ *   3. Hook all 11 cloth handle consumers/releasers to pre-validate active pool handles (including chained
+ *      p130->h0e0 at +0x58) so stale, zero, or retired handles fail closed without faulting. */
+#define CLOTH_RVA_MGR_SINGLETON 0x27C6080u
+#define CLOTH_CFG_MIN_BYTES     0x8Cu
+#define CLOTH_CFG_CAPS_OFFSET   0x70u
+#define CLOTH_CAP_MAX_SAFE      65536u
+
+enum ClothPoolKind {
+    CLOTH_POOL_0E0 = 0,
+    CLOTH_POOL_130 = 1,
+    CLOTH_POOL_190 = 2,
+    CLOTH_POOL_1F0 = 3
+};
+
+enum ClothRepairAction {
+    CLOTH_ALLOC_EXHAUSTED = 1,
+    CLOTH_STALE_HANDLE    = 2,
+    CLOTH_INVALID_ARG     = 3
+};
+
+typedef void     (__fastcall *ClothWorldInitFn)(void *, void *, void *);
+typedef uint32_t (__fastcall *ClothCalcBytesFn)(const uint32_t *);
+typedef uint32_t (__fastcall *ClothAlloc0E0Fn)(void *, void *);
+typedef uint32_t (__fastcall *ClothAlloc130Fn)(uint32_t, uint32_t);
+typedef void     (__fastcall *ClothFree130Fn)(uint32_t);
+typedef uint32_t (__fastcall *ClothAlloc190Fn)(uint32_t, const void *);
+typedef uint8_t  (__fastcall *ClothTryAlloc1F0Fn)(uint32_t *, uint32_t *, uint32_t);
+typedef uint32_t (__fastcall *ClothAlloc1F0TagFn)(uint32_t);
+typedef uint32_t (__fastcall *ClothAlloc1F0DescFn)(uint32_t, const void *);
+typedef void     (__fastcall *ClothFree1901F0Fn)(uint32_t);
+typedef float    (__fastcall *ClothStep800430Fn)(uint32_t, uint32_t, const void *, float, void *);
+typedef void     (__fastcall *ClothStepFloatFn)(uint32_t, uint32_t, const void *, float, void *);
+typedef void     (__fastcall *ClothStep800BF0Fn)(uint32_t, uint32_t, const void *, uint64_t, void *);
+typedef void     (__fastcall *ClothStepBatchFn)(uint32_t, void *, uint32_t, void *);
+typedef uint8_t  (__fastcall *ClothQuery801A00Fn)(uint32_t, uint32_t, void *);
+typedef uint8_t  (__fastcall *ClothUpdate801AE0Fn)(uint32_t, uint32_t, const void *);
+typedef uint32_t (__fastcall *ClothQuery801BA0Fn)(uint32_t, void *, void *, void *);
+
+static ClothWorldInitFn    g_orig_cloth_world_init;
+static ClothCalcBytesFn    g_orig_cloth_calc_bytes;
+static ClothAlloc0E0Fn     g_orig_cloth_alloc_0e0;
+static ClothAlloc130Fn     g_orig_cloth_alloc_130;
+static ClothFree130Fn      g_orig_cloth_free_130;
+static ClothAlloc190Fn     g_orig_cloth_alloc_190;
+static ClothTryAlloc1F0Fn  g_orig_cloth_try_alloc_1f0;
+static ClothAlloc1F0TagFn  g_orig_cloth_alloc_1f0_a;
+static ClothAlloc1F0TagFn  g_orig_cloth_alloc_1f0_b;
+static ClothAlloc1F0DescFn g_orig_cloth_alloc_1f0_c;
+static ClothFree1901F0Fn   g_orig_cloth_free_190_1f0;
+static ClothStep800430Fn   g_orig_cloth_800430;
+static ClothStepFloatFn    g_orig_cloth_8008a0;
+static ClothStep800BF0Fn   g_orig_cloth_800bf0;
+static ClothStepFloatFn    g_orig_cloth_800e10;
+static ClothStepBatchFn    g_orig_cloth_8010f0;
+static ClothStepBatchFn    g_orig_cloth_801530;
+static ClothQuery801A00Fn  g_orig_cloth_801a00;
+static ClothUpdate801AE0Fn g_orig_cloth_801ae0;
+static ClothQuery801BA0Fn  g_orig_cloth_801ba0;
+
+static uintptr_t   g_cloth_mgr_cell;
+static atomic_uint g_cloth_repairs;
+static atomic_uint g_cloth_expanded_pool1f0;
+static _Atomic uint64_t g_cloth_sample;
+
+static void NoteClothRepair(uint32_t handle, enum ClothRepairAction action)
+{
+    unsigned n = atomic_fetch_add_explicit(&g_cloth_repairs, 1, memory_order_relaxed) + 1;
+    if (n <= 8 || !(n & (n - 1)))
+        atomic_store(&g_cloth_sample, ((uint64_t)handle << 32) | (uint32_t)action);
+}
+
+static void LogClothRepair(void)
+{
+    if (!atomic_load_explicit(&g_cloth_sample, memory_order_relaxed)) return;
+    uint64_t sample = atomic_exchange(&g_cloth_sample, 0);
+    if (!sample) return;
+    static const char *const actions[] = {
+        "unknown", "pool_exhausted_zero_to_invalid", "stale_or_zero_handle_skipped", "invalid_argument_skipped"
+    };
+    unsigned act = (unsigned)(sample & 0xffffu);
+    if (act >= ARRAYSIZE(actions)) act = 0u;
+    char msg[176];
+    snprintf(msg, sizeof(msg), "CLOTH_POOL_GUARD: total=%u handle=0x%08X action=%s",
+             atomic_load(&g_cloth_repairs), (unsigned)(sample >> 32), actions[act]);
+    LogBoth(msg);
+}
+
+static void ClothApplyCapFloors(const uint32_t in_caps[6], uint32_t out_caps[6])
+{
+    static const uint32_t kFloors[6] = { 1024u, 1024u, 1024u, 1024u, 512u, 512u };
+    for (unsigned i = 0; i < 6u; ++i) {
+        uint32_t v = in_caps[i];
+        if (v < kFloors[i]) v = kFloors[i];
+        if (v > CLOTH_CAP_MAX_SAFE) v = CLOTH_CAP_MAX_SAFE;
+        out_caps[i] = v;
+    }
+}
+
+static inline uintptr_t ClothReadManagerCached(MbiSpanCache *cache)
+{
+    uintptr_t cell = g_cloth_mgr_cell;
+    if (cell < 0x10000u || !IsReadableSpanCached(cache, cell, sizeof(uintptr_t))) return 0u;
+    uintptr_t mgr = __atomic_load_n((const uintptr_t *)cell, __ATOMIC_ACQUIRE);
+    return (mgr >= 0x10000u) ? mgr : 0u;
+}
+
+/* Replicates +0x7FE0E0 / +0x7FE130 / +0x7FE190 / +0x7FE1F0 with span-verified manager,
+ * sub-pool, and data_base reads so teardown/free races cannot fault. Handle 0 always fails. */
+static uintptr_t ClothLookupSlotCached(MbiSpanCache *cache, enum ClothPoolKind kind, uint32_t handle)
+{
+    if (handle == 0u || handle == 0xFFFFFFFFu) return 0u;
+    uintptr_t mgr = ClothReadManagerCached(cache);
+    if (!mgr) return 0u;
+    size_t pool_off = (kind == CLOTH_POOL_0E0)
+        ? 0x20u
+        : (((kind == CLOTH_POOL_130) ? 0x28u : ((kind == CLOTH_POOL_190) ? 0x48u : 0x68u)) +
+           (size_t)(handle >> 30) * sizeof(uintptr_t));
+    if (!IsReadableSpanCached(cache, mgr + pool_off, sizeof(uintptr_t))) return 0u;
+    uintptr_t pool = *(const uintptr_t *)(mgr + pool_off);
+    if (pool < 0x10000u || !IsReadableSpanCached(cache, pool, 0x38u)) return 0u;
+    uint32_t cap = *(const uint32_t *)(pool + 0x24u);
+    uint32_t idx = handle & *(const uint32_t *)(pool + 0x28u);
+    if (idx >= cap || (*(const uint32_t *)(pool + 0x34u) & handle) == 0u) return 0u;
+    uint32_t layout = *(const uint32_t *)(pool + 0x1Cu);
+    uintptr_t data_base = *(const uintptr_t *)pool;
+    uint32_t stride = layout & 0xFFFFu;
+    uint32_t tag_off = (layout >> 16) & 0xFFu;
+    uint32_t payload_off = layout >> 24;
+    if (data_base < 0x10000u || stride == 0u ||
+        tag_off + sizeof(uint32_t) > stride || payload_off > stride) return 0u;
+    uintptr_t entry = data_base + (size_t)idx * (size_t)stride;
+    if (!IsReadableSpanCached(cache, entry, (size_t)stride)) return 0u;
+    if (*(const uint32_t *)(entry + tag_off) != handle) return 0u;
+    return entry + payload_off;
+}
+
+static inline __attribute__((unused)) uintptr_t ClothLookupSlot(enum ClothPoolKind kind, uint32_t handle)
+{
+    MbiSpanCache cache = {0};
+    return ClothLookupSlotCached(&cache, kind, handle);
+}
+
+/* +0x7FED40 and +0x800430..+0x801530 resolve p130 = fn_130(h130) and immediately
+ * chain p0e0 = fn_0e0(*(uint32_t*)(p130 + 0x58)), dereferencing *(uintptr_t*)(p0e0 + 8). */
+static inline int ClothChain130ValidCached(MbiSpanCache *cache, uint32_t h130)
+{
+    uintptr_t p130 = ClothLookupSlotCached(cache, CLOTH_POOL_130, h130);
+    if (!p130 || !IsReadableSpanCached(cache, p130 + 0x58u, sizeof(uint32_t))) return 0;
+    uint32_t h0e0 = *(const uint32_t *)(p130 + 0x58u);
+    uintptr_t p0e0 = ClothLookupSlotCached(cache, CLOTH_POOL_0E0, h0e0);
+    if (!p0e0 || !IsReadableSpanCached(cache, p0e0 + 8u, sizeof(uintptr_t))) return 0;
+    return *(const uintptr_t *)(p0e0 + 8u) != 0u;
+}
+
+static inline __attribute__((unused)) int ClothChain130Valid(uint32_t h130)
+{
+    MbiSpanCache cache = {0};
+    return ClothChain130ValidCached(&cache, h130);
+}
+
+static inline int ClothGuard130AndChild(uint32_t h130, enum ClothPoolKind child_kind,
+                                        uint32_t h_child, const void *req_ptr)
+{
+    MbiSpanCache cache = {0};
+    if (!ClothReadManagerCached(&cache) || h130 == 0xFFFFFFFFu || h_child == 0xFFFFFFFFu) return 0;
+    if (!req_ptr) {
+        NoteClothRepair(h130, CLOTH_INVALID_ARG);
+        return 0;
+    }
+    int child_ok = ClothLookupSlotCached(&cache, child_kind, h_child) != 0u;
+    if (!child_ok || !ClothChain130ValidCached(&cache, h130)) {
+        NoteClothRepair(child_ok ? h130 : h_child, CLOTH_STALE_HANDLE);
+        return 0;
+    }
+    return 1;
+}
+
+static inline int ClothGuardSingle(enum ClothPoolKind kind, uint32_t h, int chain130,
+                                   int need_ptr, const void *req_ptr)
+{
+    MbiSpanCache cache = {0};
+    if (!ClothReadManagerCached(&cache) || h == 0xFFFFFFFFu) return 0;
+    if (need_ptr && !req_ptr) {
+        NoteClothRepair(h, CLOTH_INVALID_ARG);
+        return 0;
+    }
+    int ok = chain130 ? ClothChain130ValidCached(&cache, h)
+                      : (ClothLookupSlotCached(&cache, kind, h) != 0u);
+    if (!ok) {
+        NoteClothRepair(h, CLOTH_STALE_HANDLE);
+        return 0;
+    }
+    return 1;
+}
+
+static void __fastcall Detour_ClothWorld_InitPools(void *engine, void *alloc, void *cfg)
+{
+    DWORD err = GetLastError();
+    unsigned int csr = _mm_getcsr();
+    if (cfg && IsReadableSpan((uintptr_t)cfg, CLOTH_CFG_MIN_BYTES)) {
+        uint32_t orig_caps[6], new_caps[6];
+        memcpy(orig_caps, (const uint8_t *)cfg + CLOTH_CFG_CAPS_OFFSET, sizeof(orig_caps));
+        ClothApplyCapFloors(orig_caps, new_caps);
+        uint32_t pool1f0 = new_caps[3] + new_caps[4] + new_caps[5];
+        atomic_store(&g_cloth_expanded_pool1f0, pool1f0);
+        char msg[208];
+        snprintf(msg, sizeof(msg),
+                 "CLOTH_POOL_GUARD: expanded=1 orig=%u,%u,%u,%u,%u,%u caps=%u,%u,%u,%u,%u,%u pool1f0_per_shard=%u",
+                 orig_caps[0], orig_caps[1], orig_caps[2], orig_caps[3], orig_caps[4], orig_caps[5],
+                 new_caps[0], new_caps[1], new_caps[2], new_caps[3], new_caps[4], new_caps[5], pool1f0);
+        LogBoth(msg);
+        if (IsWritableSpan((uintptr_t)cfg + CLOTH_CFG_CAPS_OFFSET, sizeof(new_caps))) {
+            memcpy((uint8_t *)cfg + CLOTH_CFG_CAPS_OFFSET, new_caps, sizeof(new_caps));
+            _mm_setcsr(csr);
+            SetLastError(err);
+            g_orig_cloth_world_init(engine, alloc, cfg);
+            return;
+        }
+        _Alignas(16) uint8_t local_cfg[0x90];
+        memset(local_cfg, 0, sizeof(local_cfg));
+        memcpy(local_cfg, cfg, CLOTH_CFG_MIN_BYTES);
+        memcpy(local_cfg + CLOTH_CFG_CAPS_OFFSET, new_caps, sizeof(new_caps));
+        _mm_setcsr(csr);
+        SetLastError(err);
+        g_orig_cloth_world_init(engine, alloc, local_cfg);
+        return;
+    }
+    _mm_setcsr(csr);
+    SetLastError(err);
+    g_orig_cloth_world_init(engine, alloc, cfg);
+}
+
+static uint32_t __fastcall Detour_ClothPools_CalcBytes(const uint32_t *caps)
+{
+    DWORD err = GetLastError();
+    if (!caps || !IsReadableSpan((uintptr_t)caps, 6u * sizeof(uint32_t))) {
+        SetLastError(err);
+        NoteClothRepair(0u, CLOTH_INVALID_ARG);
+        return 0u;
+    }
+    uint32_t orig_caps[6], new_caps[6];
+    memcpy(orig_caps, caps, sizeof(orig_caps));
+    ClothApplyCapFloors(orig_caps, new_caps);
+    SetLastError(err);
+    return g_orig_cloth_calc_bytes(new_caps);
+}
+
+static uint32_t __fastcall Detour_ClothAlloc_0E0(void *resource, void *arg2)
+{
+    MbiSpanCache cache = {0};
+    if (!ClothReadManagerCached(&cache)) return 0xFFFFFFFFu;
+    if (!resource) {
+        NoteClothRepair(0u, CLOTH_INVALID_ARG);
+        return 0xFFFFFFFFu;
+    }
+    uint32_t h = g_orig_cloth_alloc_0e0(resource, arg2);
+    if (h == 0u || h == 0xFFFFFFFFu) {
+        if (h == 0u) NoteClothRepair(0u, CLOTH_ALLOC_EXHAUSTED);
+        return 0xFFFFFFFFu;
+    }
+    return h;
+}
+
+static uint32_t __fastcall Detour_ClothAlloc_130(uint32_t pool_idx, uint32_t h0e0)
+{
+    MbiSpanCache cache = {0};
+    if (!ClothReadManagerCached(&cache)) return 0xFFFFFFFFu;
+    uintptr_t p0e0 = (pool_idx < 4u) ? ClothLookupSlotCached(&cache, CLOTH_POOL_0E0, h0e0) : 0u;
+    if (!p0e0 || !IsReadableSpanCached(&cache, p0e0 + 8u, sizeof(uintptr_t)) ||
+        *(const uintptr_t *)(p0e0 + 8u) == 0u) {
+        NoteClothRepair(h0e0, (pool_idx >= 4u) ? CLOTH_INVALID_ARG : CLOTH_STALE_HANDLE);
+        return 0xFFFFFFFFu;
+    }
+    uint32_t h = g_orig_cloth_alloc_130(pool_idx, h0e0);
+    if (h == 0u || h == 0xFFFFFFFFu) {
+        if (h == 0u) NoteClothRepair(h0e0, CLOTH_ALLOC_EXHAUSTED);
+        return 0xFFFFFFFFu;
+    }
+    return h;
+}
+
+static void __fastcall Detour_ClothFree_130(uint32_t h130)
+{
+    if (!ClothGuardSingle(CLOTH_POOL_130, h130, 0, 0, NULL)) return;
+    g_orig_cloth_free_130(h130);
+}
+
+static uint32_t __fastcall Detour_ClothAlloc_190(uint32_t h130, const void *desc)
+{
+    if (!ClothGuardSingle(CLOTH_POOL_130, h130, 1, 1, desc)) return 0xFFFFFFFFu;
+    uint32_t h = g_orig_cloth_alloc_190(h130, desc);
+    if (h == 0u || h == 0xFFFFFFFFu) {
+        if (h == 0u) NoteClothRepair(h130, CLOTH_ALLOC_EXHAUSTED);
+        return 0xFFFFFFFFu;
+    }
+    return h;
+}
+
+static uint8_t __fastcall Detour_ClothTryAlloc_1F0(uint32_t *out_handle, uint32_t *out_index, uint32_t pool_idx)
+{
+    MbiSpanCache cache = {0};
+    if (!out_handle || !out_index) {
+        NoteClothRepair(pool_idx, CLOTH_INVALID_ARG);
+        return 0u;
+    }
+    if (!ClothReadManagerCached(&cache) || pool_idx >= 4u) {
+        *out_handle = 0xFFFFFFFFu;
+        *out_index  = 0xFFFFFFFFu;
+        if (pool_idx >= 4u) NoteClothRepair(pool_idx, CLOTH_INVALID_ARG);
+        return 0u;
+    }
+    uint8_t ok = g_orig_cloth_try_alloc_1f0(out_handle, out_index, pool_idx);
+    if (!ok || *out_handle == 0u || *out_handle == 0xFFFFFFFFu) {
+        if (*out_handle == 0u) NoteClothRepair(pool_idx, CLOTH_ALLOC_EXHAUSTED);
+        *out_handle = 0xFFFFFFFFu;
+        *out_index  = 0xFFFFFFFFu;
+        return 0u;
+    }
+    return ok;
+}
+
+static uint32_t __fastcall Detour_ClothAlloc_1F0_A(uint32_t h_tag)
+{
+    MbiSpanCache cache = {0};
+    if (!ClothReadManagerCached(&cache) || h_tag == 0xFFFFFFFFu) return 0xFFFFFFFFu;
+    uint32_t h = g_orig_cloth_alloc_1f0_a(h_tag);
+    if (h == 0u || h == 0xFFFFFFFFu) {
+        if (h == 0u) NoteClothRepair(h_tag, CLOTH_ALLOC_EXHAUSTED);
+        return 0xFFFFFFFFu;
+    }
+    return h;
+}
+
+static uint32_t __fastcall Detour_ClothAlloc_1F0_B(uint32_t h_tag)
+{
+    MbiSpanCache cache = {0};
+    if (!ClothReadManagerCached(&cache) || h_tag == 0xFFFFFFFFu) return 0xFFFFFFFFu;
+    uint32_t h = g_orig_cloth_alloc_1f0_b(h_tag);
+    if (h == 0u || h == 0xFFFFFFFFu) {
+        if (h == 0u) NoteClothRepair(h_tag, CLOTH_ALLOC_EXHAUSTED);
+        return 0xFFFFFFFFu;
+    }
+    return h;
+}
+
+static uint32_t __fastcall Detour_ClothAlloc_1F0_C(uint32_t h_tag, const void *desc)
+{
+    MbiSpanCache cache = {0};
+    if (!ClothReadManagerCached(&cache) || h_tag == 0xFFFFFFFFu) return 0xFFFFFFFFu;
+    if (!desc) {
+        NoteClothRepair(h_tag, CLOTH_INVALID_ARG);
+        return 0xFFFFFFFFu;
+    }
+    uint32_t h = g_orig_cloth_alloc_1f0_c(h_tag, desc);
+    if (h == 0u || h == 0xFFFFFFFFu) {
+        if (h == 0u) NoteClothRepair(h_tag, CLOTH_ALLOC_EXHAUSTED);
+        return 0xFFFFFFFFu;
+    }
+    return h;
+}
+
+static void __fastcall Detour_ClothFree_190_1F0(uint32_t h)
+{
+    enum ClothPoolKind kind = (h & (1u << 24)) ? CLOTH_POOL_1F0 : CLOTH_POOL_190;
+    if (!ClothGuardSingle(kind, h, 0, 0, NULL)) return;
+    g_orig_cloth_free_190_1f0(h);
+}
+
+static float __fastcall Detour_ClothStep_800430(uint32_t h130, uint32_t h190, const void *arg3, float arg4, void *arg5)
+{
+    if (!ClothGuard130AndChild(h130, CLOTH_POOL_190, h190, arg3)) return 0.0f;
+    return g_orig_cloth_800430(h130, h190, arg3, arg4, arg5);
+}
+
+static void __fastcall Detour_ClothStep_8008A0(uint32_t h130, uint32_t h1f0, const void *arg3, float arg4, void *arg5)
+{
+    if (!ClothGuard130AndChild(h130, CLOTH_POOL_1F0, h1f0, arg3)) return;
+    g_orig_cloth_8008a0(h130, h1f0, arg3, arg4, arg5);
+}
+
+static void __fastcall Detour_ClothStep_800BF0(uint32_t h130, uint32_t h1f0, const void *arg3, uint64_t arg4, void *arg5)
+{
+    if (!ClothGuard130AndChild(h130, CLOTH_POOL_1F0, h1f0, arg3)) return;
+    g_orig_cloth_800bf0(h130, h1f0, arg3, arg4, arg5);
+}
+
+static void __fastcall Detour_ClothStep_800E10(uint32_t h130, uint32_t h1f0, const void *arg3, float arg4, void *arg5)
+{
+    if (!ClothGuard130AndChild(h130, CLOTH_POOL_1F0, h1f0, arg3)) return;
+    g_orig_cloth_800e10(h130, h1f0, arg3, arg4, arg5);
+}
+
+static void __fastcall Detour_ClothStep_8010F0(uint32_t h130, void *arg2, uint32_t arg3, void *arg4)
+{
+    if (!ClothGuardSingle(CLOTH_POOL_130, h130, 1, 0, NULL)) return;
+    g_orig_cloth_8010f0(h130, arg2, arg3, arg4);
+}
+
+static void __fastcall Detour_ClothStep_801530(uint32_t h130, void *arg2, uint32_t arg3, void *arg4)
+{
+    if (!ClothGuardSingle(CLOTH_POOL_130, h130, 1, 0, NULL)) return;
+    g_orig_cloth_801530(h130, arg2, arg3, arg4);
+}
+
+static uint8_t __fastcall Detour_ClothQuery_801A00(uint32_t h1f0, uint32_t key, void *arg3)
+{
+    if (!ClothGuardSingle(CLOTH_POOL_1F0, h1f0, 0, 1, arg3)) return 0u;
+    return g_orig_cloth_801a00(h1f0, key, arg3);
+}
+
+static uint8_t __fastcall Detour_ClothUpdate_801AE0(uint32_t h1f0, uint32_t key, const void *mtx)
+{
+    if (!ClothGuardSingle(CLOTH_POOL_1F0, h1f0, 0, 1, mtx)) return 0u;
+    return g_orig_cloth_801ae0(h1f0, key, mtx);
+}
+
+static uint32_t __fastcall Detour_ClothQuery_801BA0(uint32_t h190, void *out_pos, void *out_rad, void *out_opt)
+{
+    if (!ClothGuardSingle(CLOTH_POOL_190, h190, 0, 0, NULL)) return 0u;
+    return g_orig_cloth_801ba0(h190, out_pos, out_rad, out_opt);
 }
 
 /* Bink calls SetInfo with either an allocation or the (NULL,0) direct
@@ -1993,7 +2525,37 @@ static const BikeshedPinSpec kPosePins[] = {
     { "PoseMatLoad",   0x58EDEC, "4B 8D 0C 40 48 C1 E1 04 49 03 4E" },
     { "PoseDispatch",  0x1E8726, "48 8B 8E 90 02 00 00 41 B1 01 4D 8B C7 41 8B D4 E8 A5 62 3A 00" }
 };
-static volatile LONG g_bink_installed, g_scene_installed, g_render_installed, g_pose_installed;
+static const BikeshedPinSpec kClothPins[] = {
+    { "ClothWorldInit",    0x789F80, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57" },
+    { "ClothCalcBytes",    0x7FE250, "8B 41 14 03 41 10 03 41 0C 8D 14 C0 6B 41 08 54" },
+    { "ClothAlloc0E0",     0x7FE9D0, "48 89 5C 24 18 48 89 54 24 10 56 48 83 EC 30 48" },
+    { "ClothAlloc130",     0x7FEB70, "40 56 48 83 EC 20 4C 8B 05 03 75 FC 01 8B F2 4D" },
+    { "ClothFree130",      0x7FECC0, "40 57 48 83 EC 20 48 83 3D B2 73 FC 01 00 8B F9" },
+    { "ClothAlloc190",     0x7FED40, "48 89 5C 24 10 55 56 41 56 48 8D AC 24 10 FF FF FF" },
+    { "ClothTryAlloc1F0",  0x7FF3C0, "40 53 48 83 EC 20 48 8B 05 B3 6C FC 01 48 8B DA" },
+    { "ClothAlloc1F0A",    0x7FF400, "48 83 EC 28 4C 8B 0D 75 6C FC 01 4D 85 C9 74 53" },
+    { "ClothAlloc1F0B",    0x7FF470, "48 83 EC 28 4C 8B 0D 05 6C FC 01 4D 85 C9 74 53" },
+    { "ClothAlloc1F0C",    0x7FF4E0, "40 57 48 83 EC 20 4C 8B 0D 93 6B FC 01 48 8B FA" },
+    { "ClothFree1901F0",   0x7FF5E0, "48 89 5C 24 10 57 48 83 EC 20 48 8B 3D 8F 6A FC 01" },
+    { "ClothStep800430",   0x800430, "48 8B C4 F3 0F 11 58 20 55 53 56 41 56 48 8D A8 B8 FE FF FF" },
+    { "ClothStep8008A0",   0x8008A0, "48 8B C4 F3 0F 11 58 20 55 53 56 57 48 8D A8 08 FF FF FF" },
+    { "ClothStep800BF0",   0x800BF0, "48 8B C4 48 89 58 20 55 56 57 48 8D 68 A8 48 81 EC 40 01 00 00" },
+    { "ClothStep800E10",   0x800E10, "48 8B C4 F3 0F 11 58 20 55 53 56 57 48 8D 68 D8" },
+    { "ClothStep8010F0",   0x8010F0, "48 8B C4 48 89 50 10 55 53 57 41 55 41 56 48 8D 68 B8" },
+    { "ClothStep801530",   0x801530, "48 8B C4 48 89 50 10 55 53 57 41 56 41 57 48 8D 68 C8" },
+    { "ClothQuery801A00",  0x801A00, "48 89 5C 24 08 57 48 83 EC 30 48 83 3D 6E 46 FC 01 00" },
+    { "ClothUpdate801AE0", 0x801AE0, "48 89 5C 24 08 57 48 83 EC 20 48 83 3D 8E 45 FC 01 00" },
+    { "ClothQuery801BA0",  0x801BA0, "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 48" },
+    { "ClothInitCaps",     0x78A491, "41 8B 87 84 00 00 00 41 03 87 80 00 00 00 41 03 47 7C 41 B8" },
+    { "ClothPoolExhaust",  0x0752F4, "41 C7 06 00 00 00 00 B8 FF FF FF FF" },
+    { "ClothLookup0E0",    0x7FE0E0, "48 8B 05 99 7F FC 01 44 8B C9 4C 8B 40 20 8B C1 41 23" },
+    { "ClothLookup130",    0x7FE130, "48 8B 05 49 7F FC 01 8B D1 48 C1 EA 1E 44 8B C9 4C 8B 44 D0 28" },
+    { "ClothLookup190",    0x7FE190, "48 8B 05 E9 7E FC 01 8B D1 48 C1 EA 1E 44 8B C9 4C 8B 44 D0 48" },
+    { "ClothLookup1F0",    0x7FE1F0, "48 8B 05 89 7E FC 01 8B D1 48 C1 EA 1E 44 8B C9 4C 8B 44 D0 68" },
+    { "ClothFault801B03",  0x801AFE, "E8 ED C6 FF FF F6 40 06 01 74 62" },
+    { "ClothFault801BD4",  0x801BCF, "E8 BC C5 FF FF 48 85 C0 0F 85 AF 00 00 00 48 8B 04 25" }
+};
+static volatile LONG g_bink_installed, g_scene_installed, g_render_installed, g_pose_installed, g_cloth_installed;
 
 typedef struct GuardHook {
     void *detour;
@@ -2048,10 +2610,36 @@ static void OnGameLoaded(HfMod* mod, HfEvent event, void* user)
     static const GuardHook pose[] = {
         { (void*)Detour_PoseOutput_SyncUnit, (void**)&g_orig_pose_output_sync }
     };
+    static const GuardHook cloth[] = {
+        { (void*)Detour_ClothWorld_InitPools, (void**)&g_orig_cloth_world_init },
+        { (void*)Detour_ClothPools_CalcBytes, (void**)&g_orig_cloth_calc_bytes },
+        { (void*)Detour_ClothAlloc_0E0,       (void**)&g_orig_cloth_alloc_0e0 },
+        { (void*)Detour_ClothAlloc_130,       (void**)&g_orig_cloth_alloc_130 },
+        { (void*)Detour_ClothFree_130,        (void**)&g_orig_cloth_free_130 },
+        { (void*)Detour_ClothAlloc_190,       (void**)&g_orig_cloth_alloc_190 },
+        { (void*)Detour_ClothTryAlloc_1F0,    (void**)&g_orig_cloth_try_alloc_1f0 },
+        { (void*)Detour_ClothAlloc_1F0_A,     (void**)&g_orig_cloth_alloc_1f0_a },
+        { (void*)Detour_ClothAlloc_1F0_B,     (void**)&g_orig_cloth_alloc_1f0_b },
+        { (void*)Detour_ClothAlloc_1F0_C,     (void**)&g_orig_cloth_alloc_1f0_c },
+        { (void*)Detour_ClothFree_190_1F0,    (void**)&g_orig_cloth_free_190_1f0 },
+        { (void*)Detour_ClothStep_800430,     (void**)&g_orig_cloth_800430 },
+        { (void*)Detour_ClothStep_8008A0,     (void**)&g_orig_cloth_8008a0 },
+        { (void*)Detour_ClothStep_800BF0,     (void**)&g_orig_cloth_800bf0 },
+        { (void*)Detour_ClothStep_800E10,     (void**)&g_orig_cloth_800e10 },
+        { (void*)Detour_ClothStep_8010F0,     (void**)&g_orig_cloth_8010f0 },
+        { (void*)Detour_ClothStep_801530,     (void**)&g_orig_cloth_801530 },
+        { (void*)Detour_ClothQuery_801A00,    (void**)&g_orig_cloth_801a00 },
+        { (void*)Detour_ClothUpdate_801AE0,   (void**)&g_orig_cloth_801ae0 },
+        { (void*)Detour_ClothQuery_801BA0,    (void**)&g_orig_cloth_801ba0 }
+    };
     InstallGuard(hf, mod, &g_bink_installed, kBinkPins, ARRAYSIZE(kBinkPins), bink, ARRAYSIZE(bink));
     InstallGuard(hf, mod, &g_scene_installed, kScenePins, ARRAYSIZE(kScenePins), scene, ARRAYSIZE(scene));
     InstallGuard(hf, mod, &g_render_installed, kRenderPins, ARRAYSIZE(kRenderPins), render, ARRAYSIZE(render));
     InstallGuard(hf, mod, &g_pose_installed, kPosePins, ARRAYSIZE(kPosePins), pose, ARRAYSIZE(pose));
+    if (exeSize >= (size_t)CLOTH_RVA_MGR_SINGLETON + sizeof(uintptr_t)) {
+        g_cloth_mgr_cell = exeBase + (uintptr_t)CLOTH_RVA_MGR_SINGLETON;
+        InstallGuard(hf, mod, &g_cloth_installed, kClothPins, ARRAYSIZE(kClothPins), cloth, ARRAYSIZE(cloth));
+    }
 }
 
 /* ---- Non-Destructive 3s Main-Gameplay-Thread Stall Stack Sampler (#49 / #52 Diagnostics) ------------------------ */
@@ -2411,6 +2999,7 @@ static void Tick(HfMod* mod, float dt, void* user)
     InterlockedExchange(&inplayFaultPending, 0);
     LogSceneRepair();
     LogPoseRepair();
+    LogClothRepair();
 
     if (InterlockedCompareExchange64(&wmCloseMs, 0, 0) != 0)
     {
@@ -2730,8 +3319,8 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
         }
     }
     InterlockedExchange(&enabled, 1);
-    Record("loaded v0.3.7: SceneGraph, PoseOutput and Bikeshed guards armed for GAME_LOADED; monitoring quit binding, WM_CLOSE, window destruction, and 3s stalls");
-    hf->log(mod, "clean exit 0.3.7 loaded; SceneGraph, PoseOutput and Bikeshed guards armed for HF_EVENT_GAME_LOADED + shutdown watchdog & 3s stall sampler active");
+    Record("loaded v0.3.8: ClothPool, SceneGraph, PoseOutput and Bikeshed guards armed for GAME_LOADED; monitoring quit binding, WM_CLOSE, window destruction, and 3s stalls");
+    hf->log(mod, "clean exit 0.3.8 loaded; ClothPool, SceneGraph, PoseOutput and Bikeshed guards armed for HF_EVENT_GAME_LOADED + shutdown watchdog & 3s stall sampler active");
     return 0;
 
 failed:

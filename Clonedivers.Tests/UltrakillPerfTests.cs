@@ -218,8 +218,21 @@ internal static class UltrakillPerfTests
               cwCleanupOffRead.CorpseTurboReaper == null &&
               !ukCleanupOff.FasterCorpseCleanup &&
               ukCleanupOff.CorpseDelaySeconds == null &&
-              ukCleanupOff.CorpseTurboReaper == null,
-              "Clone Wars & Level 12 ULTRAKILL HostMutatorConfig.BuildOptions honors fasterCorpseCleanup=false and leaves CorpseDelaySeconds/CorpseTurboReaper null");
+              ukCleanupOff.CorpseTurboReaper == null &&
+              !cwJson.Contains("IsUltrakillTheater", StringComparison.OrdinalIgnoreCase),
+              "Clone Wars & Level 12 ULTRAKILL HostMutatorConfig.BuildOptions honors fasterCorpseCleanup=false, omits IsUltrakillTheater property, and leaves CorpseDelaySeconds/CorpseTurboReaper null");
+
+        File.WriteAllText(HostMutatorConfig.GetFilePath(installRoot),
+            """{"format":1,"chaosIntensity":"total-war","heavySeaf":"constant","fasterCorpseCleanup":true,"theaterPreset":"galactic-civil-war","activeMode":"empire","targetActiveUnits":820,"virtualTheaterBudget":2050,"IsUltrakillTheater":true}""");
+        var gcwRead = HostMutatorConfig.Read(installRoot);
+        HostMutatorConfig.Write(installRoot, HostMutatorConfig.BuildOptions("total-war", "constant", true, "galactic-civil-war", activeMode: "empire"));
+        var gcwWritten = File.ReadAllText(HostMutatorConfig.GetFilePath(installRoot));
+        check(gcwRead.IsUltrakillTheater &&
+              gcwRead.TheaterPreset == "clone-wars" &&
+              gcwRead.Extra == null &&
+              !gcwWritten.Contains("galactic-civil-war", StringComparison.Ordinal) &&
+              !gcwWritten.Contains("IsUltrakillTheater", StringComparison.OrdinalIgnoreCase),
+              "HostMutatorConfig accepts and normalizes galactic-civil-war alias to clone-wars and strips legacy IsUltrakillTheater");
     }
 
     static async Task TestUltrakillRuntimeProfileAsync(string dir, Action<bool, string> check)
