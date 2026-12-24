@@ -2765,6 +2765,34 @@ class SessionSafety(unittest.TestCase):
         self.assertTrue(game19._aim_stratagem_point([0.0, 23.0, 14.0], base_lift=0.85))
         self.assertGreater(aimed_pts19[1][2], 19.5)
 
+        # tank() records tank_start_av at entry, preserves target resource across identified_targets refresh,
+        # and aborts before throwing orbital if a mid-approach death respawns the player far away.
+        game20 = CombatTests.game()
+        game20.ui = Mock()
+        game20.ctrl = SimpleNamespace(call=Mock(), config={"game": 1})
+        game20.input = Mock()
+        game20.auto_stim = Mock()
+        game20.aim = Mock(return_value=True)
+        game20.approach = Mock(return_value=True)
+        game20.capture = Mock()
+        game20.throw = Mock()
+        events20 = []
+        game20.event = lambda kind, **kw: events20.append((kind, kw))
+        aat_res = "1122334455667788"
+        views20 = iter([
+            {"avatar": 100, "position": [0.0, 0.0, 0.0], "targets": []},
+            {"avatar": 100, "position": [0.0, 5.0, 0.0], "targets": [
+                {"entity": 555, "position": [0.0, 30.0, 0.0], "distance": 26.5,
+                 "health": {"current": 1500, "maximum": 1500, "life": 0}},
+            ]},
+            {"avatar": 201, "position": [90.0, 90.0, 0.0], "targets": []},
+        ])
+        game20.view = Mock(side_effect=lambda: next(views20))
+        self.assertFalse(game20.tank({"entity": 555, "resource": aat_res, "position": [0.0, 30.0, 0.0], "distance": 30.0}))
+        game20.throw.assert_not_called()
+        self.assertEqual(events20[0][0], "aat_target")
+        self.assertEqual(events20[0][1]["resource"], aat_res)
+
 
 if __name__ == "__main__":
     unittest.main()
