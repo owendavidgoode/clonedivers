@@ -2954,6 +2954,56 @@ class SessionSafety(unittest.TestCase):
         self.assertEqual(len(mailbox_calls24), 1)
         self.assertIn("ok_v and v[9] and v[10] and v[11]", mailbox_calls24[0])
 
+        # beam_shuttle() in live mode (has_real_cfg) performs 26 Hz predictive sub-step velocity slewing
+        # along a fast-climbing takeoff vector and stops once a departing shuttle exceeds 196m LAS-98 range.
+        game25 = CombatTests.game()
+        game25.ui = Mock()
+        game25.mode = "empire"
+        game25._las98_avatar = 1
+        game25.ctrl = SimpleNamespace(call=Mock(), config={"game": 1})
+        sent_moves25 = []
+        game25.input = SimpleNamespace(
+            manifest={},
+            window=101,
+            user=SimpleNamespace(GetForegroundWindow=lambda: 101),
+            _focus=Mock(),
+            _key=Mock(),
+            _send=lambda inp: sent_moves25.append(inp),
+        )
+        game25.view = Mock(return_value={
+            "avatar": 1, "position": [0.0, 0.0, 0.0],
+            "camera": {"position": [0.0, 0.0, 1.5], "forward": [0.0, 1.0, 0.25]},
+            "targets": [],
+        })
+        locate_idx25 = [0]
+        locate_rows25 = [
+            [{"entity": 4195173, "resource": shuttle_res, "position": [-8.0, 45.0, 26.0], "distance": 52.0}],
+            [{"entity": 4195173, "resource": shuttle_res, "position": [-90.0, 178.0, 75.0], "distance": 212.0}],
+        ]
+
+        def fake_locate25(*_a, **_kw):
+            r = locate_rows25[min(locate_idx25[0], len(locate_rows25) - 1)]
+            locate_idx25[0] += 1
+            return r
+
+        game25._locate_entity_resources = Mock(side_effect=fake_locate25)
+        game25.capture = Mock()
+        game25.log = Mock(return_value="")
+        motion25 = {4195173: ([0.0, 45.0, 18.0], 99.6, 25.0, [-20.0, 0.0, 20.0])}
+        t25 = [100.0]
+
+        def mono25():
+            t25[0] += 0.25
+            return t25[0]
+
+        with patch.dict(qa.sys.modules, {"hd2h": SimpleNamespace(player_input=fake_pi), "hd2h.player_input": fake_pi}), \
+                patch.object(qa.time, "monotonic", side_effect=mono25), \
+                patch.object(qa.time, "sleep"):
+            self.assertFalse(game25.beam_shuttle(4195173, "", "", motion25))
+        # RMB down + LMB down + 4 smooth predictive mouse moves on tick 0 + LMB up + RMB up >= 8 sends!
+        self.assertGreaterEqual(len(sent_moves25), 8)
+        self.assertEqual(len(motion25[4195173]), 4)
+
 
 if __name__ == "__main__":
     unittest.main()

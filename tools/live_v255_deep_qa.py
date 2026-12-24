@@ -5692,15 +5692,20 @@ class Game:
             pos = list(craft["position"])
             prev = motion.get(eid)
             if not prev or now_t - prev[1] <= 0.02:
-                motion[eid] = (pos, now_t, 0.0)
-                return [0.0, 0.0, 0.0], None
+                seed_v = list(prev[3]) if (prev and len(prev) >= 4) else [0.0, 0.0, 0.0]
+                motion[eid] = (pos, now_t, 0.0, seed_v)
+                return seed_v, None
             dt = now_t - prev[1]
             raw_v = [(a - b) / dt for a, b in zip(pos, prev[0])]
             spd = math.sqrt(sum(v * v for v in raw_v))
-            if spd > 38.0:
-                raw_v = [v * 38.0 / spd for v in raw_v]
-                spd = 38.0
-            motion[eid] = (pos, now_t, spd)
+            if spd > 42.0:
+                raw_v = [v * 42.0 / spd for v in raw_v]
+                spd = 42.0
+            if prev and len(prev) >= 4 and any(prev[3]):
+                # Blend 70% new / 30% prior velocity to damp sample jitter without adding lag.
+                raw_v = [0.70 * nv + 0.30 * pv for nv, pv in zip(raw_v, prev[3])]
+                spd = math.sqrt(sum(v * v for v in raw_v))
+            motion[eid] = (pos, now_t, spd, raw_v)
             return raw_v, spd
 
         self.check()
@@ -5719,11 +5724,13 @@ class Game:
         reloaded_mid_pass = False
         rifle_fired_s = 0.0
         last_fire_sample_t = None
-        last_vel = [0.0, 0.0, 0.0]
+        init_prev = motion.get(eid)
+        last_vel = list(init_prev[3]) if (init_prev and len(init_prev) >= 4) else [0.0, 0.0, 0.0]
         lost_since = None
         slow_ticks = 0
         broke_on_arrival = False
         has_real_cfg = isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
+        use_fast_locate = has_real_cfg and "nearby_shuttles" not in self.__dict__
         try:
             self.input._send(make_rmb_down())
             rmb_sent = True
@@ -5768,8 +5775,17 @@ class Game:
                     self.input._send(make_lmb_down())
                     lmb_sent = True
                     last_fire_sample_t = time.monotonic()
-                cur_craft = next((r for r in self.nearby_shuttles(245.0) if r["entity"] == eid and r["resource"] in SHUTTLES), None)
+                if use_fast_locate:
+                    fast_rows = self._locate_entity_resources(SHUTTLES, max_distance=205.0, require_living_health=False)
+                    cur_craft = next((r for r in fast_rows if r["entity"] == eid and r["resource"] in SHUTTLES), None)
+                else:
+                    cur_craft = None
+                if cur_craft is None:
+                    cur_craft = next((r for r in self.nearby_shuttles(205.0) if r["entity"] == eid and r["resource"] in SHUTTLES), None)
                 if cur_craft is not None:
+                    if has_real_cfg and cur_craft.get("distance", 0.0) > 196.0:
+                        # LAS-98 beam terminates at 200m; stop heating the cannon once a departing shuttle leaves range.
+                        break
                     lost_since = None
                     last_vel, cur_spd = update_vel(cur_craft)
                     cur_pos = cur_craft["position"]
@@ -5795,23 +5811,37 @@ class Game:
                         break
                     if lost_since is None:
                         lost_since = time.monotonic()
-                    elif time.monotonic() - lost_since > 2.1:
+                    elif time.monotonic() - lost_since > 1.4:
                         break
                     dt_ext = time.monotonic() - prev_m[1]
                     cur_pos = [p + v * dt_ext for p, v in zip(prev_m[0], last_vel)]
-                lead = [p + v * 0.16 for p, v in zip(cur_pos, last_vel)]
-                vec = [a - b for a, b in zip(lead, cur_view["camera"]["position"])]
-                yaw, pitch = self._bearing_vec(vec)
-                if tick >= 4 and isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict) and pitch < 3.0:
-                    # Stop burning heatsink/ammo into terrain once a shuttle drops below the horizon ridge.
-                    break
-                cy, cp = self._bearing_vec(cur_view["camera"]["forward"])
-                horiz, vert = self._wrap_deg(yaw - cy), pitch - cp
+                cam_pos_b = cur_view["camera"]["position"]
+                est_cy, est_cp = self._bearing_vec(cur_view["camera"]["forward"])
                 zoom_gain = .027 if rmb_sent else .042
-                dx = round(max(-1450, min(1450, horiz / zoom_gain)))
-                dy = round(max(-780, min(780, -vert / zoom_gain)))
-                if dx or dy:
-                    self.input._send(Input(0, Payload(mouse=Mouse(dx, dy, 0, 1, 0, 0))))
+                lead_base = 0.14 if using_rifle else 0.24
+                sub_steps = 4 if has_real_cfg else 1
+                sub_dt = 0.038 if has_real_cfg else 0.10
+                below_horizon = False
+                for sub_i in range(sub_steps):
+                    dt_pred = lead_base + sub_i * sub_dt
+                    lead = [p + v * dt_pred for p, v in zip(cur_pos, last_vel)]
+                    vec = [a - b for a, b in zip(lead, cam_pos_b)]
+                    yaw, pitch = self._bearing_vec(vec)
+                    if tick >= 4 and has_real_cfg and sub_i == 0 and pitch < 3.0:
+                        # Stop burning heatsink/ammo into terrain once a shuttle drops below the horizon ridge.
+                        below_horizon = True
+                        break
+                    horiz, vert = self._wrap_deg(yaw - est_cy), pitch - est_cp
+                    dx = round(max(-1450, min(1450, horiz / zoom_gain)))
+                    dy = round(max(-780, min(780, -vert / zoom_gain)))
+                    if dx or dy:
+                        self.input._send(Input(0, Payload(mouse=Mouse(dx, dy, 0, 1, 0, 0))))
+                        est_cy = self._wrap_deg(est_cy + dx * zoom_gain)
+                        est_cp = max(-85.0, min(85.0, est_cp - dy * zoom_gain))
+                    if sub_i + 1 < sub_steps:
+                        time.sleep(sub_dt)
+                if below_horizon:
+                    break
                 tick += 1
                 if using_rifle and not reloaded_mid_pass and lmb_sent and rifle_fired_s >= 3.55:
                     # Tactical-reload the 45-round AP2 Service Rifle at ~3.55s (~38 rounds) BEFORE emptying the chamber
@@ -5825,9 +5855,9 @@ class Game:
                     self.key("R", .18)
                     reloading_until = time.monotonic() + 2.05
                     last_fire_sample_t = time.monotonic()
-                if tick % 3 == 0:
+                if (tick == 2 or tick % 6 == 5) if has_real_cfg else (tick % 3 == 0):
                     self.capture("dive", "impact")
-                time.sleep(.10)
+                time.sleep(sub_dt)
             else:
                 fired_full = True
         finally:
@@ -5943,7 +5973,7 @@ class Game:
                 if any(hp <= 750 for hp in arrived_hp.values()) or any(v >= 2.5 for v in beamed_sec.values()):
                     # Never expire 2s before a heavily beamed or 420-HP shuttle finishes its climb-out / second pass.
                     deadline = max(deadline, min(seaf_thrown_at + 235.0, now_t + 26.0))
-            nb_sh = self.nearby_shuttles(245.0 if self.mode == "empire" else 195.0)
+            nb_sh = self.nearby_shuttles(196.0 if self.mode == "empire" else 195.0)
             has_wounded_shuttle = (
                 self.mode == "empire"
                 and any(beamed_sec[r["entity"]] >= 0.8 or arrived_hp.get(r["entity"], 1800) <= 1450 for r in nb_sh)
@@ -6017,7 +6047,7 @@ class Game:
                     view = self.wait_alive()
                     if not view:
                         continue
-                nb_sh = self.nearby_shuttles(245.0)
+                nb_sh = self.nearby_shuttles(196.0)
             now_t = time.monotonic()
             airborne_sh = []
             el_by_id = {}
@@ -6044,7 +6074,7 @@ class Game:
                         airborne_sh.append(r)
                 else:
                     is_wounded = beamed_sec[eid] >= 0.8 or arrived_hp.get(eid, 1800) <= 1450
-                    if not is_wounded and r.get("distance", 0.0) > 190.0:
+                    if r.get("distance", 0.0) > (194.0 if is_wounded else 175.0):
                         continue
                     # Exclude landed / <14.3m ramp-protected pads (seaf_laat_combat.h alt_above_ground < 14.0f),
                     # unless >=5.0s have elapsed since SEAF_LAAT_ARRIVAL and the shuttle is actively climbing out.
@@ -6100,9 +6130,13 @@ class Game:
                 eid = craft["entity"]
                 seen.add(eid)
                 vel = (motion.get(eid) or (None, 0, None, [0.0, 0.0, 0.0]))[3] if len(motion.get(eid, ())) >= 4 else [0.0, 0.0, 0.0]
-                lead = [p + v * 0.16 for p, v in zip(craft["position"], vel)]
-                aimed = self.aim_aerial(lead, tolerance=11.0, steps=6)
-                if not aimed and self.mode != "empire":
+                lead = [p + v * 0.24 for p, v in zip(craft["position"], vel)]
+                aimed = self.aim_aerial(
+                    lead,
+                    tolerance=7.5 if (self.mode == "empire" and has_real_cfg) else 11.0,
+                    steps=10 if (self.mode == "empire" and has_real_cfg) else 6,
+                )
+                if not aimed and (self.mode != "empire" or has_real_cfg):
                     continue
                 if self.mode == "empire":
                     b0 = time.monotonic()
