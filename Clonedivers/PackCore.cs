@@ -194,12 +194,18 @@ public static class ModFiles
             .ToArray();
     }
 
-    /// <summary>Moves (renames) every patch file in <paramref name="fromDir"/> into <paramref name="toDir"/>,
-    /// overwriting any stale copy already there. Returns how many files moved.</summary>
+    /// <summary>Move patches only when all destination names are free.</summary>
     public static int MoveAllPatchFiles(string fromDir, string toDir)
     {
         var files = ListPatchFiles(fromDir);
         if (files.Length == 0) return 0;
+        FileSafety.RejectLinkedAncestors(toDir);
+        foreach (var src in files)
+        {
+            var dst = FileSafety.Child(toDir, Path.GetFileName(src));
+            if (File.Exists(dst) || Directory.Exists(dst))
+                throw new IOException($"A patch named {Path.GetFileName(src)} already exists in {toDir}. Nothing was moved. Keep both revisions safe and resolve the duplicate before retrying.");
+        }
         Directory.CreateDirectory(toDir);
 
         // Keep going past a locked file (antivirus mid-scan, a download still finishing) so one bad file
@@ -213,10 +219,7 @@ public static class ModFiles
             {
                 FileSafety.Child(fromDir, Path.GetFileName(src));
                 FileSafety.Child(toDir, Path.GetFileName(dst));
-                // A stale copy at the destination may be read-only; it is being replaced anyway.
-                if (File.Exists(dst) && (File.GetAttributes(dst) & FileAttributes.ReadOnly) != 0)
-                    File.SetAttributes(dst, FileAttributes.Normal);
-                File.Move(src, dst, overwrite: true);
+                File.Move(src, dst, overwrite: false);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -727,9 +730,7 @@ sealed class PlanFileAction
     public long Size { get; set; }
 }
 
-/// <summary>Pack install. Two paths: the legacy zip path (Install pack from file…) and the per-file path (manifest.json):
-/// inventory what is on disk by hash, plan renames/copies/downloads, download only what is missing, then apply.
-/// Still just files — a zip reader, a hasher and a downloader, nothing that knows the game exists.</summary>
+/// <summary>Per-file pack installation and read-only inspection of legacy ZIP packs.</summary>
 public static class Pack
 {
     // The API view is fresh the moment a push lands; the raw CDN can lag up to five minutes, so it is the fallback.
@@ -782,7 +783,7 @@ public static class Pack
         { throw new TimeoutException("The manifest request timed out: " + url, error); }
     }
 
-    // ---------------------------------------------------------------- legacy zip path (Install pack from file…)
+    // ---------------------------------------------------------------- legacy ZIP inspection
 
     /// <summary>Flattened names of the patch files inside a zip. Throws if the zip is an options package
     /// (same file name under several folders) rather than a deployed pack.</summary>
@@ -807,79 +808,22 @@ public static class Pack
         return zip.Entries.Where(e => e.Name.Length > 0 && ModFiles.IsPatchFile(e.Name)).Sum(e => e.Length);
     }
 
-    /// <summary>Extracts every *.patch_* entry to <paramref name="dataDir"/> (flat, folders ignored), overwriting.
-    /// Writes to a temp name first so a crash never leaves a half-written file that looks like a mod.</summary>
+    // Keep validation for legacy callers, but never extract directly into a Steam installation.
     public static int ExtractPatchFiles(string zipPath, string dataDir, IProgress<(long done, long total)>? progress, CancellationToken ct)
     {
-        ListPatchEntries(zipPath);   // duplicate / empty check up front
-        FileSafety.RejectLink(dataDir);
-        Directory.CreateDirectory(dataDir);
-        foreach (var leftover in Directory.EnumerateFiles(dataDir, "*" + PartialSuffix)) File.Delete(leftover);
-
-        using var zip = ZipFile.OpenRead(zipPath);
-        var entries = zip.Entries.Where(e => e.Name.Length > 0 && ModFiles.IsPatchFile(e.Name)).ToList();
-        if (entries.Count == 0) throw new InvalidDataException($"No *.patch_* files inside {Path.GetFileName(zipPath)}.");
-
-        long total = entries.Sum(e => e.Length), done = 0;
-        var buffer = new byte[1 << 20];
-        foreach (var e in entries)
-        {
-            ct.ThrowIfCancellationRequested();
-            var dest = FileSafety.Child(dataDir, e.Name);
-            var tmp = FileSafety.Child(dataDir, e.Name + PartialSuffix);
-            using (var src = e.Open())
-            using (var dst = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, buffer.Length))
-            {
-                int n;
-                while ((n = src.Read(buffer, 0, buffer.Length)) > 0)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    dst.Write(buffer, 0, n);
-                    done += n;
-                    progress?.Report((done, total));
-                }
-            }
-            ClearReadOnly(dest);
-            File.Move(tmp, dest, overwrite: true);
-        }
-        return entries.Count;
+        ct.ThrowIfCancellationRequested();
+        ListPatchEntries(zipPath);
+        throw new NotSupportedException("Legacy ZIP installation is disabled.");
     }
 
-    /// <summary>The zip install, file-side: bring parked files back, park anything the pack does not contain
-    /// in mods_old\, extract every zip into data\. Ends with the game in the ON state. Returns (installed, parked).
-    /// Refused while an interrupted per-file update has staged files in data\ (Finish update first).</summary>
     public static (int installed, int parked) Install(string gameDir, IReadOnlyList<string> zips,
         Func<int, IProgress<(long done, long total)>?>? progressForZip, CancellationToken ct)
     {
-        var data = Path.Combine(gameDir, ModFiles.DataFolder);
-        var off = Path.Combine(gameDir, ModFiles.OffFolder);
-        var old = Path.Combine(gameDir, OldFolder);
-        FileSafety.RejectLink(old);
-        if (ModFiles.HasStagedFiles(gameDir))
-            throw new InvalidOperationException("A pack update was interrupted. Click Finish update first, then install from file.");
-
-        var incoming = new HashSet<string>(zips.SelectMany(ListPatchEntries), StringComparer.OrdinalIgnoreCase);
+        ct.ThrowIfCancellationRequested();
         var dupAcross = zips.SelectMany(ListPatchEntries).GroupBy(n => n, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1);
         if (dupAcross is not null)
             throw new InvalidDataException($"'{dupAcross.Key}' is in more than one of the selected zips. Pick the parts of one pack only.");
-
-        ct.ThrowIfCancellationRequested();
-        ModFiles.MoveAllPatchFiles(off, data);
-        int parked = 0;
-        foreach (var f in ModFiles.ListPatchFiles(data))
-        {
-            ct.ThrowIfCancellationRequested();
-            if (incoming.Contains(Path.GetFileName(f))) continue;
-            Directory.CreateDirectory(old);
-            var dest = Path.Combine(old, Path.GetFileName(f));
-            File.Move(f, FreeName(dest));
-            parked++;
-        }
-
-        int installed = 0;
-        for (int i = 0; i < zips.Count; i++)
-            installed += ExtractPatchFiles(zips[i], data, progressForZip?.Invoke(i), ct);
-        return (installed, parked);
+        throw new NotSupportedException("Legacy ZIP installation is disabled.");
     }
 
     // ---------------------------------------------------------------- downloads

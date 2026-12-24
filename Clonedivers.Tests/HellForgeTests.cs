@@ -674,8 +674,8 @@ static class HellForgeTests
         check(cacheReusePlan.Missing.Count == 0, "completed downloads can be the only verified offline export sources");
         await HellForgePack.ExportAsync(cacheReusePlan, false);
         await HellForgePack.VerifyAsync(cacheReuseOutput, selection);
-        check(File.Exists(renamedSource) && !File.Exists(staleDownload),
-            "export cache pruning preserves planned local sources by path while removing unrelated stale downloads");
+        check(File.Exists(renamedSource) && File.Exists(staleDownload) && File.ReadAllText(staleDownload) == "unused incomplete download",
+            "offline export preserves planned local sources and unrelated incomplete downloads");
 
         async Task<bool> Reject(Func<Task> action)
         {
@@ -1637,7 +1637,20 @@ static class HellForgeTests
             var leakSel = new HellForgePack.Selection("empire", "full", "r51", HellForgePack.SupportedBuild, new string('c', 64), [], [dlFile, localFile]);
             var leakPlan = new HellForgePack.Plan(leakSel, leakOut, new(StringComparer.OrdinalIgnoreCase) { [localFile.Sha256] = Path.Combine(leakRoot, "src.bin") });
             HellForgePack.ReclaimFailedInstallExport(leakPlan, new IOException("Not enough space for the appearance backup and replacement reserve"));
+            check(File.Exists(Path.Combine(leakOut, dlFile.Name)) && File.Exists(Path.Combine(leakOut, localFile.Name)),
+                "a failed install cannot reclaim a receiptless folder based on the output path alone");
+            File.WriteAllText(Path.Combine(leakOut, "manifest.json"), JsonSerializer.Serialize(new {
+                Guid = HellForgePack.PackId("empire")["pack.".Length..], Options = Array.Empty<object>() }));
+            File.WriteAllText(Path.Combine(leakOut, HellForgePack.ReceiptName),
+                JsonSerializer.Serialize(new HellForgePack.Receipt { Selection = leakSel }, HellForgePack.Json));
             var preservedDl = Path.Combine(leakRoot, "Clonedivers-HellForge-cache", "appearance-downloads", dlSha + ".partial");
+            Directory.CreateDirectory(Path.GetDirectoryName(preservedDl)!);
+            File.WriteAllText(preservedDl, "paused");
+            HellForgePack.ReclaimFailedInstallExport(leakPlan, new IOException("Not enough space"));
+            check(File.ReadAllText(preservedDl) == "paused" && File.Exists(Path.Combine(leakOut, dlFile.Name)),
+                "failed install cleanup keeps the verified export when a paused download occupies the cache path");
+            File.Delete(preservedDl);
+            HellForgePack.ReclaimFailedInstallExport(leakPlan, new IOException("Not enough space for the appearance backup and replacement reserve"));
             check(!Directory.Exists(leakOut) && File.Exists(preservedDl),
                 "ReclaimFailedInstallExport deletes orphaned export folder on low-space install failure while preserving downloaded files in appearance-downloads");
 
@@ -1656,8 +1669,8 @@ static class HellForgeTests
 
             // Regression (P1): when low-space cleanup runs during EnsureExportAndInstallCapacityAsync and frees space,
             // it preserves plan.Local sources inside completed backups / abandoned exports while reclaiming unreferenced backups, so ExportAsync succeeds!
-            var bkUsed = Path.Combine(lowClient.CacheRoot, "backups", "20261120-000000-001");
-            var bkFree = Path.Combine(lowClient.CacheRoot, "backups", "20261120-000000-002");
+            var bkUsed = Path.Combine(lowClient.CacheRoot, "backups", "20261120-000000-" + Guid.NewGuid().ToString("N"));
+            var bkFree = Path.Combine(lowClient.CacheRoot, "backups", "20261120-000000-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(bkUsed);
             Directory.CreateDirectory(bkFree);
             File.WriteAllText(Path.Combine(bkUsed, "outcome.json"), """{"outcome":"applied"}""");

@@ -581,14 +581,12 @@ internal static class UltrakillPerfTests
                 new() { ["droids"] = true }, [new PackFile { Name = "9ba626afa44a3aa3.patch_1000", Size = sampleBytes.Length, Sha256 = sampleSha }]);
 
             var staleExport = Path.Combine(exportsDir, "clonedivers-" + new string('b', 32));
-            Directory.CreateDirectory(staleExport);
-            await File.WriteAllBytesAsync(Path.Combine(staleExport, "9ba626afa44a3aa3.patch_0"), new byte[16384]);
-            await File.WriteAllTextAsync(Path.Combine(staleExport, HellForgePack.ReceiptName),
-                JsonSerializer.Serialize(new HellForgePack.Receipt
-                {
-                    Selection = new HellForgePack.Selection("clonedivers", "full", "2026.11.27-r25", HellForgePack.SupportedBuild, new string('c', 64),
-                        new() { ["droids"] = true }, [])
-                }, HellForgePack.Json));
+            var staleSource = Path.Combine(dir, "stale-source");
+            await File.WriteAllBytesAsync(staleSource, new byte[16384]);
+            var staleSha = await HellForgePack.HashAsync(staleSource);
+            var staleSelection = sampleSel with { Mode = "clonedivers", Version = "2026.11.27-r25",
+                Files = [new PackFile { Name = "9ba626afa44a3aa3.patch_0", Size = 16384, Sha256 = staleSha }] };
+            await HellForgePack.ExportAsync(new(staleSelection, staleExport, new() { [staleSha] = staleSource }), false);
 
             var targetExport = Path.Combine(exportsDir, "empire-" + new string('e', 32));
             var plan = new HellForgePack.Plan(sampleSel, targetExport, new());

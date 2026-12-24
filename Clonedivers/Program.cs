@@ -989,20 +989,6 @@ public sealed partial class MainForm : Form
         "No game window open? It may have crashed and left helldivers2.exe behind — end it in Task Manager (Ctrl+Shift+Esc).",
         "Clonedivers", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 
-    void OnInstallFromFile()
-    {
-        if (!installArmed || gameDir is null) return;
-        if (Game.IsRunning()) { ShowRunningWarning(); return; }
-        using var dlg = new OpenFileDialog
-        {
-            Title = "Pick the Clonedivers pack zip (select all parts if there are several)",
-            Filter = "Pack zip files (*.zip)|*.zip|All files (*.*)|*.*",
-            Multiselect = true,
-        };
-        if (dlg.ShowDialog(this) != DialogResult.OK || dlg.FileNames.Length == 0) return;
-        _ = InstallFromFilesAsync(dlg.FileNames);
-    }
-
     void OnDownloadOrCancel()
     {
         if (Busy) { if (busy != BusyKind.Apply) opCts?.Cancel(); return; }
@@ -1043,46 +1029,6 @@ public sealed partial class MainForm : Form
         }
         if (AvailableTextureProfile(pack) is null) { ShowProgressDone("Choose an available texture profile first."); return; }
         _ = RunPackAsync(pack, verify: false, optionChange: (o, turnOn));
-    }
-
-    bool ConfirmInstall(string headline)
-    {
-        var text = headline + "\n\nMod files already in data\\ that are not part of the pack are moved to mods_old\\ " +
-                   "(delete that folder later to free space). Nothing is deleted.";
-        return MessageBox.Show(this, text, "Clonedivers", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
-    }
-
-    async Task InstallFromFilesAsync(IReadOnlyList<string> zips)
-    {
-        var names = string.Join(", ", zips.Select(Path.GetFileName));
-        if (!ConfirmInstall($"Install {names} into data\\?")) return;
-        SetBusy(BusyKind.Download);
-        var cts = opCts = new CancellationTokenSource();
-        try
-        {
-            // Patch bytes per zip come from the zip directories (no decompression), so the bar can span all parts instead of restarting per zip.
-            var sizes = await Task.Run(() => zips.Select(Pack.PatchBytes).ToArray(), cts.Token);
-            long grand = sizes.Sum();
-            var starts = new long[sizes.Length];
-            for (int i = 1; i < starts.Length; i++) starts[i] = starts[i - 1] + sizes[i - 1];
-            var reporters = zips.Select((_, i) => new Progress<(long done, long total)>(p => ShowProgress("Installing pack", starts[i] + p.done, grand))).ToList();
-            var result = await Task.Run(() =>
-            {
-                if (Game.IsRunning()) throw new InvalidOperationException("Helldivers 2 started while installing. Close it and try again.");
-                return Pack.Install(gameDir!, zips, i => reporters[i], cts.Token);
-            }, cts.Token);
-            settings.InstalledPackVersion = null;   // a zip install is of unknown version; Update pack will verify and record it
-            settings.InstalledGameBuild = null;
-            settings.LastVerifiedUtc = null;
-            InstallReceipt.Invalidate(Settings.ReceiptPathFor(gameDir!));
-            settings.Save();
-            ShowProgressDone($"Pack installed: {result.installed:N0} files in data\\"
-                + (result.parked > 0 ? $", {result.parked:N0} old file{(result.parked == 1 ? "" : "s")} parked in mods_old\\" : "")
-                + ". Ready to launch.");
-        }
-        catch (OperationCanceledException) { ShowProgressDone("Cancelled. The mode selection shows what is installed now."); }
-        catch (Exception ex) { ShowProgressDone("Install failed."); MessageBox.Show(this, ex.Message, "Clonedivers", MessageBoxButtons.OK, MessageBoxIcon.Error); }
-        finally { SetBusy(BusyKind.None); }
     }
 
     /// <summary>The per-file flow: inventory → plan → confirm → download what is missing → apply. <paramref name="verify"/> re-hashes
@@ -1390,9 +1336,7 @@ public sealed partial class MainForm : Form
         {
             MessageBox.Show(this,
                 ex.Message +
-                "\n\nUsually another program has that file open — an antivirus scan, a download still finishing, or the game itself. " +
-                "The other files moved. Once it's free, select Helldivers again to park the remaining files. " +
-                "The selected mode reflects the files currently installed.",
+                "\n\nCheck both data and mods_off before retrying. If a file is open in another program, close it first.",
                 "Clonedivers", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         return false;

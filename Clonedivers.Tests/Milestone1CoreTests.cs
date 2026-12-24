@@ -21,6 +21,7 @@ internal static class Milestone1CoreTests
         TestPreferencesDefaultsAndMigration(Path.Combine(area, "prefs"), check);
         TestPerformanceTierAdvisor(Path.Combine(area, "tiers"), check);
         await TestForgeDiskManagerAsync(Path.Combine(area, "disk"), check);
+        await PlayerOwnedModsAsync(Path.Combine(area, "player-mods"), check);
         TestSquadFingerprint(Path.Combine(area, "fingerprint"), check);
         TestCrashTriage(Path.Combine(area, "triage"), check);
         await TestForgeVerifierAsync(Path.Combine(area, "verifier"), check);
@@ -214,6 +215,46 @@ internal static class Milestone1CoreTests
               "ScanHardware executes safely on the current machine");
     }
 
+    static async Task PlayerOwnedModsAsync(string dir, Action<bool, string> check)
+    {
+        foreach (var sweep in new[] { "startup", "manual", "low space" })
+        {
+            var root = Path.Combine(dir, sweep, "Forge");
+            var mods = Path.Combine(root, "mods");
+            var backup = Directory.CreateDirectory(Path.Combine(mods, "previous.bak")).FullName;
+            var saved = Path.Combine(backup, "only-copy.bin");
+            var files = new[] { saved, Path.Combine(mods, "my.bak.1"), Path.Combine(mods, "edit~"),
+                Path.Combine(mods, "revision.tmp"), Path.Combine(mods, "work.partial") };
+            var aged = DateTime.UtcNow.AddDays(-1);
+            foreach (var path in files)
+            {
+                File.WriteAllText(path, "mine");
+                File.SetLastWriteTimeUtc(path, aged);
+            }
+            Directory.SetLastWriteTimeUtc(backup, aged);
+            File.SetAttributes(saved, FileAttributes.ReadOnly);
+            try
+            {
+                File.WriteAllText(Path.Combine(mods, "hellforge-mods.json"), "{broken");
+                var unpacked = Directory.CreateDirectory(Path.Combine(mods, ".unpacked")).FullName;
+                var partial = Path.Combine(unpacked, ".zip-hashes.json.1234abcd.partial");
+                File.WriteAllBytes(partial, [1, 2, 3]);
+                File.SetLastWriteTimeUtc(partial, aged);
+                var estimate = ForgeDiskManager.Analyze(root);
+                var freed = sweep switch
+                {
+                    "startup" => await ForgeDiskManager.AutoCleanStaleAsync(root),
+                    "manual" => await ForgeDiskManager.CleanSafeFilesAsync(root),
+                    _ => ForgeDiskManager.CleanSafeFilesSync(root, reclaimUnpreservedExports: true)
+                };
+                check(estimate.ReclaimableBytes == 3 && freed == 3 && !File.Exists(partial) &&
+                    files.All(p => File.Exists(p) && File.ReadAllText(p) == "mine") && new FileInfo(saved).IsReadOnly,
+                    sweep + " cleanup preserves unregistered read-only mod backups and loose files with a damaged registry");
+            }
+            finally { if (File.Exists(saved)) File.SetAttributes(saved, FileAttributes.Normal); }
+        }
+    }
+
     static async Task TestForgeDiskManagerAsync(string dir, Action<bool, string> check)
     {
         var install = Path.Combine(dir, "HellForge");
@@ -229,8 +270,8 @@ internal static class Milestone1CoreTests
 
         Directory.CreateDirectory(Path.Combine(cache, "appearance-downloads"));
         Directory.CreateDirectory(Path.Combine(cache, "exports", "abandoned-export"));
-        Directory.CreateDirectory(Path.Combine(cache, "backups", "20261120-120000-completed"));
-        Directory.CreateDirectory(Path.Combine(cache, "backups", "20261121-120000-pending"));
+        var completedBackupDir = Directory.CreateDirectory(Path.Combine(cache, "backups", "20261120-120000-" + Guid.NewGuid().ToString("N"))).FullName;
+        var pendingBackupDir = Directory.CreateDirectory(Path.Combine(cache, "backups", "20261121-120000-" + Guid.NewGuid().ToString("N"))).FullName;
         Directory.CreateDirectory(Path.Combine(cache, "transactions"));
         Directory.CreateDirectory(Path.Combine(cache, "gameplay", "build25480438-r5")); // retired catalog
 
@@ -245,9 +286,8 @@ internal static class Milestone1CoreTests
         File.WriteAllBytes(Path.Combine(cache, "appearance-downloads", new string('a', 64) + ".partial"), new byte[600]);
         File.WriteAllBytes(Path.Combine(cache, "exports", "abandoned-export", "part.bin"), new byte[700]);
         var completedOutcome = Encoding.UTF8.GetBytes("{\"outcome\":\"applied\"}");
-        File.WriteAllBytes(Path.Combine(cache, "backups", "20261120-120000-completed", "outcome.json"), completedOutcome);
-        File.WriteAllBytes(Path.Combine(cache, "backups", "20261120-120000-completed", "old.bin"), new byte[1000]);
-        var pendingBackupDir = Path.Combine(cache, "backups", "20261121-120000-pending");
+        File.WriteAllBytes(Path.Combine(completedBackupDir, "outcome.json"), completedOutcome);
+        File.WriteAllBytes(Path.Combine(completedBackupDir, "old.bin"), new byte[1000]);
         File.WriteAllBytes(Path.Combine(pendingBackupDir, "must-keep.bin"), new byte[800]);
         File.WriteAllText(Path.Combine(cache, "transactions", "pending.json"),
             JsonSerializer.Serialize(new { State = "pending", Backup = pendingBackupDir }));
@@ -255,16 +295,16 @@ internal static class Milestone1CoreTests
 
         var before = ForgeDiskManager.Analyze(install);
         long expectedCache = 150 + 600 + 700 + 500;
-        long expectedBackups = 250 + completedOutcome.Length + 1000 + 800;
-        long expectedReclaimable = 150 + 250 + 600 + 700 + completedOutcome.Length + 1000 + 500; // pending 800 excluded!
+        long expectedBackups = completedOutcome.Length + 1000 + 800;
+        long expectedReclaimable = 150 + completedOutcome.Length + 1000;
 
         check(before.GameCopyBytes == 4000 &&
-              before.ActivePackBytes == 2000 &&
+              before.ActivePackBytes == 2250 &&
               before.LogsBytes == 300 &&
               before.DownloadCacheBytes == expectedCache &&
               before.OldBackupsBytes == expectedBackups &&
               before.ReclaimableBytes == expectedReclaimable &&
-              before.TotalBytes == 4000 + 2000 + 300 + expectedCache + expectedBackups,
+              before.TotalBytes == 4000 + 2250 + 300 + expectedCache + expectedBackups,
               "ForgeDiskManager.Analyze computes exact category totals and protects pending recovery backups from reclaimable count");
 
         var freed = await ForgeDiskManager.CleanSafeFilesAsync(install);
@@ -272,7 +312,9 @@ internal static class Milestone1CoreTests
         check(freed == expectedReclaimable &&
               after.ReclaimableBytes == 0 &&
               after.GameCopyBytes == 4000 &&
-              after.ActivePackBytes == 2000 &&
+              after.ActivePackBytes == 2250 &&
+              after.DownloadCacheBytes == 600 + 700 + 500 &&
+              File.Exists(Path.Combine(install, "mods", "old-test.bak", "stale.bin")) &&
               File.Exists(Path.Combine(pendingBackupDir, "must-keep.bin")) &&
               File.ReadAllText(Path.Combine(install, "profiles", "default", "profile.json")) == "{\"xp\":9999}" &&
               File.ReadAllText(Path.Combine(install, "account-snapshot", "default", "seal.json")) == "{\"seal\":1}",
@@ -291,12 +333,12 @@ internal static class Milestone1CoreTests
         Directory.CreateDirectory(h1Backups);
         Directory.CreateDirectory(h1Tx);
 
-        var unknownBackup = Path.Combine(h1Backups, "20261121-010000-outcome-unknown");
-        var recoveryNeededBackup = Path.Combine(h1Backups, "20261121-020000-recovery-needed");
-        var inProgressBackup = Path.Combine(h1Backups, "20261121-030000-in-progress");
-        var pendingTxBackup = Path.Combine(h1Backups, "20261121-035000-pending-tx");
-        var appliedTxBackup = Path.Combine(h1Backups, "20261121-040000-applied-tx");
-        var deletableCompleted = Path.Combine(h1Backups, "20261121-050000-unreferenced-completed");
+        var unknownBackup = Path.Combine(h1Backups, "20261121-010000-" + Guid.NewGuid().ToString("N"));
+        var recoveryNeededBackup = Path.Combine(h1Backups, "20261121-020000-" + Guid.NewGuid().ToString("N"));
+        var inProgressBackup = Path.Combine(h1Backups, "20261121-030000-" + Guid.NewGuid().ToString("N"));
+        var pendingTxBackup = Path.Combine(h1Backups, "20261121-035000-" + Guid.NewGuid().ToString("N"));
+        var appliedTxBackup = Path.Combine(h1Backups, "20261121-040000-" + Guid.NewGuid().ToString("N"));
+        var deletableCompleted = Path.Combine(h1Backups, "20261121-050000-" + Guid.NewGuid().ToString("N"));
         foreach (var b in new[] { unknownBackup, recoveryNeededBackup, inProgressBackup, pendingTxBackup, appliedTxBackup, deletableCompleted })
         {
             Directory.CreateDirectory(b);
@@ -332,8 +374,8 @@ internal static class Milestone1CoreTests
         // Gameplay imports age & transactions/*.lock synchronization check
         var importsDir = Path.Combine(h1Cache, "gameplay", HellForgeGameplayCatalog.Pinned.Id, "imports");
         Directory.CreateDirectory(importsDir);
-        var freshImport = Path.Combine(importsDir, "fresh.zip");
-        var staleImport = Path.Combine(importsDir, "stale.zip");
+        var freshImport = Path.Combine(importsDir, Guid.NewGuid().ToString("N") + ".zip");
+        var staleImport = Path.Combine(importsDir, Guid.NewGuid().ToString("N") + ".zip");
         File.WriteAllBytes(freshImport, new byte[300]);
         File.WriteAllBytes(staleImport, new byte[500]);
         File.SetLastWriteTimeUtc(staleImport, DateTime.UtcNow.AddMinutes(-30));

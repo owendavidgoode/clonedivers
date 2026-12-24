@@ -439,27 +439,18 @@ public static class HellForgePack
             if (parent == null || !string.Equals(Path.GetFileName(parent), "exports", StringComparison.OrdinalIgnoreCase)) return;
             FileSafety.RejectLink(parent);
             FileSafety.RejectLink(full);
+            var cacheRoot = Path.GetDirectoryName(parent)!;
+            using var lease = TryLockDownloads(cacheRoot);
+            if (lease == null || OwnedExport(new DirectoryInfo(full)) is not { } selection ||
+                SelectionIdentity(selection) != SelectionIdentity(plan.Selection)) return;
 
-            if (plan.Missing.Count > 0)
+            var cache = DownloadCache(full);
+            foreach (var dl in plan.Missing)
             {
-                var cache = DownloadCache(full);
-                FileSafety.RejectLink(cache);
-                Directory.CreateDirectory(cache);
-                foreach (var dl in plan.Missing.Where(f => f.Size > 0))
-                {
-                    var exported = FileSafety.Child(full, dl.Name);
-                    var cached = CachedAsset(cache, dl);
-                    if (File.Exists(exported) && !File.Exists(cached))
-                    {
-                        try { FileSafety.RejectLink(exported); File.Move(exported, cached, overwrite: false); }
-                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-                    }
-                }
+                // If the cache path is busy or already holds a partial, preserve both copies.
+                File.Move(FileSafety.Child(full, dl.Name), CachedAsset(cache, dl), overwrite: false);
             }
-
-            foreach (var entry in Directory.EnumerateFileSystemEntries(full, "*", SearchOption.AllDirectories))
-                FileSafety.RejectLink(entry);
-            Directory.Delete(full, recursive: true);
+            DeleteStorageFolder(cacheRoot, full);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { }
     }
@@ -500,8 +491,9 @@ public static class HellForgePack
         {
             RejectInstallationOutput(cache); FileSafety.RejectLink(cache); Directory.CreateDirectory(cache);
             using var lease = new FileStream(FileSafety.Child(cache, "download.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-            PruneDownloadCache(cache, plan.Missing, plan.Local.Values);
             await ExportFilesAsync(plan, download, cache, progress, ct, target => unverified = target, availableBytes, downloadFile, bytes, downloadWithProgress, richProgress);
+            try { PruneAbandonedExports(plan, started); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) { }
         }
         catch
         {
@@ -512,11 +504,25 @@ public static class HellForgePack
                 foreach (var path in new[] { unverified, Path.Combine(plan.Output, ReceiptName), Path.Combine(plan.Output, ReceiptName + ".tmp"), Path.Combine(plan.Output, "manifest.json") })
                     if (path != null) File.Delete(path);
                 if (!Directory.EnumerateFileSystemEntries(plan.Output).Any()) Directory.Delete(plan.Output);
+                else if (IsLauncherExport(Path.GetFileName(plan.Output)))
+                {
+                    using var marker = File.Open(FileSafety.Child(plan.Output, ResumeMarker), FileMode.CreateNew, FileAccess.Write);
+                }
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) { }
             throw;
         }
-        PruneAbandonedExports(plan.Output, started);
+    }
+    internal static FileStream? TryLockDownloads(string cacheRoot)
+    {
+        try
+        {
+            var downloads = FileSafety.Child(cacheRoot, "appearance-downloads");
+            FileSafety.RejectLinkedAncestors(downloads);
+            Directory.CreateDirectory(downloads);
+            return new FileStream(FileSafety.Child(downloads, "download.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) { return null; }
     }
     internal static string DownloadCache(string output)
     {
@@ -525,21 +531,6 @@ public static class HellForgePack
         return Path.Combine(parent.Name == "exports" ? parent.Parent!.FullName : parent.FullName, "appearance-downloads");
     }
     static string CachedAsset(string cache, PackFile file) => FileSafety.Child(cache, file.Sha256.ToLowerInvariant() + ".partial");
-    internal static void PruneDownloadCache(string cache, IEnumerable<PackFile> files, IEnumerable<string>? localSources = null)
-    {
-        var wanted = files.Where(f => f.Size > 0).Select(f => f.Sha256 + ".partial").ToHashSet(StringComparer.OrdinalIgnoreCase);
-        // Planning can hash a completed download as a local source. It is then
-        // absent from Missing, but must survive pruning until export copies it.
-        var preserved = (localSources ?? []).Select(Path.GetFullPath).ToHashSet(
-            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-        foreach (var path in Directory.EnumerateFiles(cache, "*.partial"))
-        {
-            var name = Path.GetFileName(path);
-            if (!FileSafety.IsSha256(name[..^8]) || wanted.Contains(name) || preserved.Contains(Path.GetFullPath(path))) continue;
-            try { FileSafety.RejectLink(path); File.Delete(path); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-        }
-    }
     static async Task ExportFilesAsync(Plan plan, bool download, string cache, IProgress<string>? progress, CancellationToken ct, Action<string?> writing,
         Func<string, long?> availableBytes, Func<PackFile, string, CancellationToken, Task>? downloadFile, IProgress<(long Done, long Total)>? bytes,
         Func<PackFile, string, IProgress<(long Done, long Total)>, CancellationToken, Task>? downloadWithProgress,
@@ -618,7 +609,7 @@ public static class HellForgePack
             written.Add((info, actualSha, Pack.FileSnapshot.ForCache(target)));
             writing(null); exported.TryAdd(file.Sha256, target);
             Report(file.Size); completed += file.Size;
-            // The verified export is now the reusable copy. Keep only unfinished downloads.
+            // Only this asset is known to be complete. Other hashes can belong to paused selections.
             if (cached != null) File.Delete(cached);
             if (++done % 100 == 0) progress?.Report($"Verified {Math.Min(done, plan.Selection.Files.Count)}/{plan.Selection.Files.Count} files…");
         }
@@ -660,20 +651,25 @@ public static class HellForgePack
     }
     internal sealed class ByteProgress(Action<(long Done, long Total)> report) : IProgress<(long Done, long Total)>
     { public void Report((long Done, long Total) value) => report(value); }
-    // After a complete export, earlier interrupted ones (launcher-named, no
-    // receipt, untouched since this one began) were reuse sources; drop them.
-    internal static void PruneAbandonedExports(string output, DateTime before)
+    const string ResumeMarker = ".clonedivers-resume";
+    static bool IsLauncherExport(string name) =>
+        System.Text.RegularExpressions.Regex.IsMatch(name, "^(clonedivers|commandos|empire|linux)-[0-9a-f]{32}$");
+
+    // Only discard a marked interrupted export once all its files have been reused.
+    static void PruneAbandonedExports(Plan plan, DateTime before)
     {
-        var exports = new DirectoryInfo(Path.GetDirectoryName(Path.GetFullPath(output))!);
+        var exports = new DirectoryInfo(Path.GetDirectoryName(Path.GetFullPath(plan.Output))!);
         if (exports.Name != "exports" || !exports.Exists || exports.Attributes.HasFlag(FileAttributes.ReparsePoint)) return;
+        var reused = plan.Local.Values.Select(Path.GetFullPath).ToHashSet(PlatformPaths.Comparer);
         foreach (var folder in exports.EnumerateDirectories())
             try
             {
                 if (folder.Attributes.HasFlag(FileAttributes.ReparsePoint) || folder.LastWriteTimeUtc >= before || File.Exists(Path.Combine(folder.FullName, ReceiptName)) ||
-                    !System.Text.RegularExpressions.Regex.IsMatch(folder.Name, "^[a-z]{1,16}-[0-9a-f]{32}$")) continue;
-                folder.Delete(true);
+                    !IsLauncherExport(folder.Name) || !File.Exists(FileSafety.Child(folder.FullName, ResumeMarker)) ||
+                    folder.EnumerateFileSystemInfos().Any(f => f.Name != ResumeMarker && !reused.Contains(f.FullName))) continue;
+                DeleteStorageFolder(exports.Parent!.FullName, folder.FullName);
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) { }
     }
 
     internal static Selection? ReadStorageReceipt(string folder)
@@ -682,8 +678,13 @@ public static class HellForgePack
         for (var parent = new DirectoryInfo(folder); parent != null; parent = parent.Parent) FileSafety.RejectLink(parent.FullName);
         FileSafety.RejectLink(path);
         if (!File.Exists(path)) return null;
-        if (new FileInfo(path).Length > 4 * 1024 * 1024) throw new InvalidDataException("Oversized export receipt.");
-        var receipt = JsonSerializer.Deserialize<Receipt>(File.ReadAllText(path), Json);
+        using var document = JsonDocument.Parse(FileSafety.ReadMetadata(path, 4 * 1024 * 1024));
+        // Receipt.Format defaults to 1 for new exports. Cleanup needs an explicit format on disk.
+        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (document.RootElement.ValueKind != JsonValueKind.Object ||
+            document.RootElement.EnumerateObject().Any(p => !keys.Add(p.Name)) || !keys.Contains(nameof(Receipt.Format)))
+            throw new InvalidDataException("Invalid export receipt.");
+        var receipt = document.RootElement.Deserialize<Receipt>(Json);
         if (receipt?.Format != 1 || receipt.Selection == null || receipt.Selection.Options == null ||
             receipt.Selection.Version == null || receipt.Selection.Texture == null ||
             receipt.Selection.GameBuild == null || receipt.Selection.ManifestSha256 == null)
@@ -696,6 +697,37 @@ public static class HellForgePack
         Options = s.Options.OrderBy(p => p.Key, StringComparer.Ordinal),
         Files = s.Files.OrderBy(f => f.Name, StringComparer.Ordinal).Select(f => new { f.Name, f.Size, f.Sha256 })
     });
+    internal static string StorageName(string name) =>
+        System.Text.RegularExpressions.Regex.Replace(name, "^deleting-([0-9a-f]{32}-)?", "");
+
+    internal static bool IsPackBackup(string name) =>
+        System.Text.RegularExpressions.Regex.IsMatch(name, @"^\d{8}-\d{6}-(regular-)?[0-9a-f]{32}$");
+
+    internal static Selection? OwnedExport(DirectoryInfo folder)
+    {
+        try
+        {
+            var name = StorageName(folder.Name);
+            if (!IsLauncherExport(name) || ReadStorageReceipt(folder.FullName) is not { } selection ||
+                !FileSafety.IsSha256(selection.ManifestSha256) || string.IsNullOrWhiteSpace(selection.Version) ||
+                string.IsNullOrWhiteSpace(selection.Texture) || string.IsNullOrWhiteSpace(selection.GameBuild) ||
+                !(name.StartsWith(selection.Mode + "-", StringComparison.Ordinal) || name.StartsWith("linux-", StringComparison.Ordinal))) return null;
+            var expected = selection.Files.ToDictionary(f => f.Name, f => f.Size, PlatformPaths.Comparer);
+            bool hasManifest = false;
+            foreach (var entry in folder.EnumerateFileSystemInfos())
+            {
+                if (entry is not FileInfo file || file.Attributes.HasFlag(FileAttributes.ReparsePoint)) return null;
+                if (file.Name == ReceiptName) continue;
+                if (file.Name == "manifest.json") { hasManifest = true; continue; }
+                if (!expected.Remove(file.Name, out var size) || file.Length != size) return null;
+            }
+            // An interrupted DeleteStorageFolder can leave only part of the recorded inventory.
+            if (folder.Name == name && (!hasManifest || expected.Count != 0)) return null;
+            return selection;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or ArgumentException or InvalidOperationException or NotSupportedException)
+        { return null; }
+    }
     internal static List<string> SupersededExports(string exports, HashSet<string> selections)
     {
         FileSafety.RejectLink(exports);
@@ -703,15 +735,7 @@ public static class HellForgePack
         var receipts = new List<(DirectoryInfo Folder, Selection Selection)>();
         foreach (var folder in new DirectoryInfo(exports).EnumerateDirectories())
         {
-            if (!System.Text.RegularExpressions.Regex.IsMatch(folder.Name, "^[a-z]{1,16}-[0-9a-f]{32}$")) continue;
-            try
-            {
-                if (ReadStorageReceipt(folder.FullName) is { } selection) receipts.Add((folder, selection));
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or ArgumentException or InvalidOperationException or NullReferenceException or NotSupportedException)
-            {
-                // Damaged or unreadable export receipts stay kept as non-candidates without aborting cleanup.
-            }
+            if (IsLauncherExport(folder.Name) && OwnedExport(folder) is { } selection) receipts.Add((folder, selection));
         }
         return receipts.GroupBy(r => r.Selection.Mode).SelectMany(group => group.OrderByDescending(r => r.Folder.LastWriteTimeUtc)
             .ThenBy(r => r.Folder.Name, StringComparer.Ordinal).Skip(1))
