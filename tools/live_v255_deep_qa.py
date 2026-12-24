@@ -4251,6 +4251,7 @@ class Game:
         else:
             self.act(dy=-500)
         end = time.monotonic() + (85 if getattr(self, "ui", None) else 55)
+        candidates = []
         while time.monotonic() < end:
             if getattr(self, "ui", None):
                 st_cur = self.view()

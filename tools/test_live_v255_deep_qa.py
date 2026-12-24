@@ -2832,6 +2832,34 @@ class SessionSafety(unittest.TestCase):
             game21._dismount_combat_walker()
             self.assertFalse(game21._is_walker_mounted(force=True))
 
+        # deliver(..., capture_lambda=True) defends against close (<9.5m) rushers on iteration 0 before candidates is populated.
+        game22 = CombatTests.game()
+        game22.ui = Mock()
+        game22.mode = "empire"
+        game22.ctrl = SimpleNamespace(call=Mock(), config={"game": 1})
+        game22.input = Mock()
+        game22.auto_stim = Mock()
+        game22._pitch_flat_drop_ground = Mock(return_value=(True, {"avatar": 1, "position": [0.0, 0.0, 0.0], "targets": []}))
+        game22.throw = Mock(return_value={10})
+        game22.capture = Mock()
+        game22.key = Mock()
+        game22.aim = Mock(return_value=True)
+        game22.act = Mock(return_value=(1, 2))
+        game22.burst = Mock()
+        game22.event = Mock()
+        game22.wait_alive = Mock(return_value={"avatar": 1, "position": [0.0, 0.0, 0.0], "targets": []})
+        game22.view = Mock(return_value={
+            "avatar": 1, "position": [0.0, 0.0, 0.0],
+            "targets": [{"entity": 91, "position": [0.0, 7.0, 0.0], "distance": 7.0,
+                         "health": {"current": 100, "maximum": 100, "life": 0}}],
+        })
+        game22.nearby = Mock(return_value=[
+            {"entity": 500, "resource": "79e4b3d2da5e45e3", "position": [0.0, 8.0, 0.0], "distance": 8.0}
+        ])
+        with patch.object(qa.time, "sleep"):
+            delivered22 = game22.deliver("scout", capture_lambda=True)
+        self.assertEqual(delivered22["entity"], 500)
+
 
 if __name__ == "__main__":
     unittest.main()
