@@ -3719,7 +3719,7 @@ class Game:
         "    return {lp[9], lp[10], lp[11]}, {lp[3], lp[4], lp[5]}",
         "  end",
         "  local ppos = world_pos(av_unit)",
-        "  if not ppos then return {} end",
+        "  if not (ppos and ppos[1] and ppos[2] and ppos[3]) then return {} end",
         "  local health, h_count, h_records, h_max_records",
         "  if need_hp then",
         "    health = ptr(cfg.game + 0x3326688)",
@@ -3760,7 +3760,7 @@ class Game:
         "          end",
         "          if alive_ok then",
         "            local ok_p, pos, fwd = pcall(world_pos, uref)",
-        "            if ok_p and pos then",
+        "            if ok_p and pos and pos[1] and pos[2] and pos[3] then",
         "              local dx, dy, dz = pos[1] - ppos[1], pos[2] - ppos[2], pos[3] - ppos[3]",
         "              local dist = math.sqrt(dx * dx + dy * dy + dz * dz)",
         "              if dist < max_dist then",
@@ -3843,7 +3843,7 @@ class Game:
         "    return {lp[9], lp[10], lp[11]}",
         "  end",
         "  local ppos = world_pos(av_unit)",
-        "  if not ppos then return {} end",
+        "  if not (ppos and ppos[1] and ppos[2] and ppos[3]) then return {} end",
         "  local factions = ptr(cfg.game + 0x3326cb8)",
         "  local fc = u32(factions + 0x12040)",
         "  if fc > 65536 then return {} end",
@@ -3873,7 +3873,7 @@ class Game:
         "            local rec = h_records + 0x1b8 * hi",
         "            if i32(rec + 0x14) > 0 and u32(rec + 0x19c) < 2 then",
         "              local ok_p, pos = pcall(world_pos, u32(desc + 12))",
-        "              if ok_p and pos then",
+        "              if ok_p and pos and pos[1] and pos[2] and pos[3] then",
         "                local dx, dy, dz = pos[1] - ppos[1], pos[2] - ppos[2], pos[3] - ppos[3]",
         "                local dist = math.sqrt(dx * dx + dy * dy + dz * dz)",
         "                if dist < max_dist then",
@@ -4492,9 +4492,9 @@ class Game:
                     self.approach({"position": drop_pos}, 1.4, steps=10)
             if has_real_cfg:
                 from mission_driver import face_waypoint
-                for step_i in range(4):
+                for step_i in range(2):
                     if step_i > 0:
-                        ang_s = (step_i - 1) * (2.0 * math.pi / 3.0)
+                        ang_s = math.pi
                         rad_s = 0.85
                         face_waypoint(
                             self.ctrl,
@@ -4518,15 +4518,15 @@ class Game:
                     mid_dy = -420
                     restored_mid = False
                     try:
-                        self.key("E", .50)
+                        self.key("E", .45)
                         self.act(dy=mid_dy, seconds=.12)
                         restored_mid = True
-                        self.key("E", .45)
+                        self.key("E", .40)
                     finally:
                         undo_dy = max(-1800, min(1800, -(down_dy + (mid_dy if restored_mid else 0))))
                         if undo_dy != 0:
                             self.act(dy=undo_dy, seconds=.14)
-                    if step_i in (0, 1, 3) and self.verify_beam_equipped():
+                    if self.verify_beam_equipped():
                         self._rifle_needs_reload = False
                         st_now = self.view()
                         if st_now:
@@ -5953,6 +5953,17 @@ class Game:
         previous = self.log(SEAF)
         cam_before = self.log(CAMERA) if self.mode == "empire" else ""
         has_real_cfg = isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
+        if has_real_cfg and st_seaf0 and st_seaf0.get("targets"):
+            pre_sh = [t for t in live_targets(st_seaf0) if t["distance"] < 21.0]
+            if pre_sh:
+                self.key("1", .16)
+                for foe_p in pre_sh[:2]:
+                    if self.aim([foe_p["position"][0], foe_p["position"][1], foe_p["position"][2] + .85]):
+                        self.act(mouse="left", seconds=.95, keys=("S",))
+                self._rifle_needs_reload = True
+                if st_seaf0.get("avatar") == getattr(self, "_las98_avatar", None):
+                    self.select_support_weapon()
+                st_seaf0 = self.wait_alive()
         if has_real_cfg:
             self.act(dy=-180, seconds=.12)
         self.throw("seaf")
@@ -6025,9 +6036,10 @@ class Game:
                         or (
                             world_position(d_pos)
                             and world_position(view.get("position"))
-                            and math.dist(view["position"][:2], d_pos[:2]) <= 22.0
+                            and math.dist(view["position"][:2], d_pos[:2]) <= 18.0
+                            and len(live_targets(view)) < 3
                             and sum(1 for t in live_targets(view)
-                                    if math.dist(t["position"][:2], d_pos[:2]) < 13.0) < 2
+                                    if math.dist(t["position"][:2], d_pos[:2]) < 13.0) == 0
                         )
                     )
                     shuttle_recover_attempts += 1
@@ -6064,8 +6076,8 @@ class Game:
                             self.select_support_weapon()
                     except Exception:
                         pass
-                # Defend against close melee/spewer attackers (<14.5m, or <8.5m when a wounded shuttle is lifting off)
-                defend_sh_r = 8.5 if has_wounded_shuttle else 14.5
+                # Defend against close melee/spewer/gunner attackers (<18.5m, or <9.5m when a wounded shuttle is lifting off)
+                defend_sh_r = 9.5 if has_wounded_shuttle else 18.5
                 close_sh = [t for t in live_targets(view) if t["distance"] < defend_sh_r] if view else []
                 if close_sh:
                     self.key("1", .16)
@@ -6674,11 +6686,12 @@ class Game:
                 nb_now = getattr(self, "_last_nearby", None) or self.nearby()
                 moved_for_scene = False
                 close_threat_cnt = sum(1 for t in live_targets(state) if t["distance"] < 13.5)
+                ambient_cap = 14 if is_mounted else 10
                 can_advance = (
                     counter >= 3
                     and (counter - last_seek_counter >= 7)
-                    and close_threat_cnt < 2
-                    and len(live_targets(state)) <= 6
+                    and close_threat_cnt < (3 if is_mounted else 2)
+                    and len(live_targets(state)) <= ambient_cap
                 )
                 wave_stamps = tracked["wave_stamps"]
                 need_wave = (
@@ -6701,7 +6714,7 @@ class Game:
                         self._sample_carrier_unload(c0, tracked)
                         moved_for_scene = True
                 if (not moved_for_scene and tracked["counts"]["berserker"] == 0
-                        and close_threat_cnt == 0 and len(live_targets(state)) <= 4):
+                        and (is_mounted or close_threat_cnt == 0) and len(live_targets(state)) <= ambient_cap):
                     bz_local = next((r for r in nb_now if r["resource"] in tracked["copies"]), None)
                     if bz_local:
                         if bz_local["distance"] > 24.0:
@@ -6711,11 +6724,10 @@ class Game:
                             self.waves(st_bz, tracked)
                             moved_for_scene = True
                 # 1b. Time-sensitive carrier interception: track live airborne carriers out to 185m (matching Chaos
-                #     FindDiegeticRingAnchor 85..175m) and update chase_pt to the ship's live hover position each hop,
-                #     breaking immediately if the ship departs and never turning our back on >=5 active gunners.
-                if (not moved_for_scene and need_wave and close_threat_cnt == 0
-                        and len(live_targets(state)) <= 4
-                        and time.monotonic() - last_wave_chase_t >= 24.0):
+                #     FindDiegeticRingAnchor 85..175m) and close ~90m across up to 5 hops into <50m unload range.
+                if (not moved_for_scene and need_wave and (is_mounted or close_threat_cnt == 0)
+                        and len(live_targets(state)) <= ambient_cap
+                        and time.monotonic() - last_wave_chase_t >= 20.0):
                     self._refresh_chaos_cache(tracked, max_age=1.5)
                     far_carriers = [
                         c for c in self._locate_entity_resources(
@@ -6742,10 +6754,10 @@ class Game:
                     if chase_pt is not None:
                         last_wave_chase_t = time.monotonic()
                         moved_for_scene = True
-                        for _ in range(3):
-                            self.approach({"position": chase_pt}, 36.0, steps=2)
+                        for _ in range(5):
+                            self.approach({"position": chase_pt}, 34.0, steps=4)
                             st_a = self.view()
-                            if not st_a or sum(1 for t in live_targets(st_a) if t["distance"] < 10.5) >= 2:
+                            if not st_a or (not is_mounted and sum(1 for t in live_targets(st_a) if t["distance"] < 9.5) >= 2):
                                 break
                             self.waves(st_a, tracked)
                             if chase_cid is not None and chase_cid in tracked["seen"]:
@@ -6892,7 +6904,10 @@ class Game:
                 )
                 heavy = (
                     aat_targets[0]
-                    if (aat_targets
+                    if (not tank_seen
+                        and aat_targets
+                        and (not is_mounted or seconds >= 190.0 or not getattr(self, "empire_dual_pending", False))
+                        and (not is_mounted or mounted_bursts_by_id[int(getattr(self, "_combat_walker_eid", 0) or 0)] >= 14 or seconds >= 280.0)
                         and sum(1 for t in live_targets(state)
                                 if t["distance"] < 9.5 and t.get("entity") != aat_targets[0]["entity"]) < 2
                         and (len(tracked["seen"]) >= 1 or seconds >= 35.0))
@@ -6950,19 +6965,13 @@ class Game:
                     if state["avatar"] == getattr(self, "_las98_avatar", None):
                         self.select_support_weapon()
                         weapon_slot = 3
-                    elif ("las98" in DIALS and near_d > (11.0 if shots_on_life >= 52 else 15.5)
-                          and time.monotonic() - getattr(self, "_last_las_call_t", 0.0) > 415.0):
-                        self._last_las_call_t = time.monotonic()
-                        try:
-                            self.get_laser()
-                            self.select_support_weapon()
-                            weapon_slot = 3
-                        except Exception:
-                            self.key("1", .18)
-                            weapon_slot = 1
                     elif shots_on_life == 44 and weapon_slot == 2:
                         self.key("1", .18)
                         weapon_slot = 1
+                    elif shots_on_life % 16 == 0:
+                        next_slot = 2 if weapon_slot == 1 else 1
+                        self.key(str(next_slot), .18)
+                        weapon_slot = next_slot
             if is_live and is_mounted:
                 cur_w_eid = int(getattr(self, "_combat_walker_eid", 0) or 0)
                 if counter % 8:

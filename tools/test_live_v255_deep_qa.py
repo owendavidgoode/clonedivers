@@ -3043,6 +3043,11 @@ class SessionSafety(unittest.TestCase):
             self.assertFalse(game27._try_mount_combat_walker())
             self.assertIn(8390416, game27._spent_walkers)
 
+        # Verify _ENTITY_LOCATOR_LUA and _HOSTILE_LOCATOR_LUA guard non-finite nil pos[1..3] coordinates.
+        self.assertIn("ppos[1] and ppos[2] and ppos[3]", qa.Game._ENTITY_LOCATOR_LUA)
+        self.assertIn("pos and pos[1] and pos[2] and pos[3]", qa.Game._ENTITY_LOCATOR_LUA)
+        self.assertIn("pos and pos[1] and pos[2] and pos[3]", qa.Game._HOSTILE_LOCATOR_LUA)
+
 
 if __name__ == "__main__":
     unittest.main()
