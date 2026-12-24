@@ -2754,6 +2754,17 @@ class SessionSafety(unittest.TestCase):
         self.assertEqual(landed18.get(4194402), 19.5)
         self.assertNotIn(1.65, sleeps18)
 
+        # _aim_stratagem_point aims above ridge-top z (accounting for elevation + ballistic gravity drop)
+        # instead of pitching downward into the cliff base below an elevated AT-ST / CIS AAT.
+        game19 = CombatTests.game()
+        game19.view = Mock(return_value={"avatar": 1, "position": [0.0, 0.0, 10.0]})
+        aimed_pts19 = []
+        game19.aim = Mock(side_effect=lambda pt: (aimed_pts19.append(pt), True)[1])
+        self.assertTrue(game19._aim_stratagem_point([0.0, 11.0, 16.0], base_lift=0.25))
+        self.assertGreater(aimed_pts19[0][2], 16.8)
+        self.assertTrue(game19._aim_stratagem_point([0.0, 23.0, 14.0], base_lift=0.85))
+        self.assertGreater(aimed_pts19[1][2], 19.5)
+
 
 if __name__ == "__main__":
     unittest.main()

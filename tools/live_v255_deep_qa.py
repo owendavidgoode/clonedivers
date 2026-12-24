@@ -5164,6 +5164,23 @@ class Game:
             if st_post_las["avatar"] == getattr(self, "_las98_avatar", None) and world_position(st_post_las.get("position")):
                 self._las98_pos = list(st_post_las["position"])
 
+    def _aim_stratagem_point(self, pos, *, base_lift=0.35):
+        """3D elevation- and gravity-compensated stratagem aim so ridge-top walkers/tanks never get under-thrown."""
+        d2 = 6.0
+        st = self.view()
+        if st and world_position(st.get("position")):
+            d2 = math.dist(st["position"][:2], pos[:2])
+        arc_lift = max(0.0, 0.0136 * d2 * d2 - 0.082 * d2) + base_lift
+        if self.aim([pos[0], pos[1], pos[2] + arc_lift]):
+            return True
+        if getattr(self, "ctrl", None) and getattr(self, "input", None) and hasattr(self.ctrl, "call"):
+            from mission_driver import face_waypoint
+            return bool(
+                face_waypoint(self.ctrl, self.input, pos[0], pos[1])
+                or face_waypoint(self.ctrl, self.input, pos[0], pos[1])
+            )
+        return False
+
     def _retreat_from_strike(self, tx, ty, *, distance=26.0, bursts=3):
         """Turn 180 deg away from (tx, ty) using up to 8 micro-turns (never blind dx=1800) and sprint clear,
         vaulting/angling around boulders if live displacement stalls."""
@@ -5286,24 +5303,24 @@ class Game:
                         self.act(mouse="left", seconds=.95, keys=("S",))
         live_walkers = [r for r in self.nearby() if r["entity"] in both and r["resource"] in EXOS]
         if live_walkers:
-            target = min(live_walkers, key=lambda r: r.get("distance", 99.0))
+            pz_ref = float(st_pre["position"][2]) if (st_pre and world_position(st_pre.get("position"))) else None
+            if pz_ref is not None:
+                target = min(live_walkers, key=lambda r: abs(r["position"][2] - pz_ref) * 2.5 + r.get("distance", 99.0))
+            else:
+                target = min(live_walkers, key=lambda r: r.get("distance", 99.0))
         else:
             target = next((r for r in self.nearby() if r["entity"] == first_alive["entity"]), first_alive)
         wreck_eid = target["entity"]
         has_live_ctrl = bool(getattr(self, "ctrl", None) and getattr(self, "input", None) and hasattr(self.ctrl, "call"))
         has_real_cfg = isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
         if has_live_ctrl:
-            # Close to 4.8m and pitch down directly between the closer AT-ST's feet so the beacon never sails past it.
-            # Hold facing the AT-ST for 0.68s after mouse-up so Helldivers 2's overhand throw windup releases the ball
-            # forward onto the AT-ST BEFORE restoring pitch and turning 180 deg to sprint clear.
-            self.approach(target, 4.8, steps=26)
+            # Close toward ~5.2m and aim in 3D at the walker's feet + ballistic arc lift so even a ridge-perched AT-ST
+            # receives the beacon directly on its chassis instead of into the cliff base below it.
+            self.approach(target, 5.2, steps=26)
             target = next((r for r in self.nearby() if r["entity"] == wreck_eid), target)
-            from mission_driver import face_waypoint
-            face_waypoint(self.ctrl, self.input, target["position"][0], target["position"][1])
-            self.act(dy=520, seconds=.14)
+            self._aim_stratagem_point(target["position"], base_lift=0.25)
             self.throw("orbital")
             time.sleep(.68)
-            self.act(dy=-480, seconds=.12)
         else:
             if target.get("distance", 0) > 23.0:
                 self.approach(target, 21.0, steps=16)
@@ -5338,14 +5355,11 @@ class Game:
                                 self.key("1", .16)
                                 if self.aim([mf["position"][0], mf["position"][1], mf["position"][2] + .85]):
                                     self.act(mouse="left", seconds=.85, keys=("S",))
-                        from mission_driver import face_waypoint
-                        self.approach(target, 5.5, steps=22)
+                        self.approach(target, 6.0, steps=22)
                         target = next((r for r in self.nearby() if r["entity"] == wreck_eid), target)
-                        face_waypoint(self.ctrl, self.input, target["position"][0], target["position"][1])
-                        self.act(dy=480, seconds=.14)
+                        self._aim_stratagem_point(target["position"], base_lift=0.25)
                         self.throw("air")
                         time.sleep(.68)
-                        self.act(dy=-440, seconds=.12)
                         self._retreat_from_strike(target["position"][0], target["position"][1], distance=26.0, bursts=3)
                 if st_w and st_w.get("targets"):
                     melee_w = [t for t in live_targets(st_w) if t["distance"] < 9.5]
@@ -5374,6 +5388,39 @@ class Game:
                 time.sleep(.55)
         self.aim(target["position"])
         self.burst(1.8, "atst_wreck")
+        if has_real_cfg:
+            t_wait0 = time.monotonic()
+            extra_strike = False
+            while time.monotonic() - t_wait0 < 75.0:
+                self.check()
+                if any(int(r["wrecks"]) >= 1 for r in rows(self.log(WRITER), "ATST_WRITER health")):
+                    break
+                st_wf = self.view() or self.wait_alive()
+                if st_wf and isinstance(st_wf.get("health"), dict):
+                    self.auto_stim(st_wf)
+                if st_wf and st_wf.get("targets"):
+                    close_wf = [t for t in live_targets(st_wf) if t["distance"] < 11.5]
+                    if close_wf:
+                        self.key("1", .16)
+                        fx, fy, fz = close_wf[0]["position"]
+                        if self.aim([fx, fy, fz + .85]):
+                            self.act(mouse="left", seconds=.95, keys=("S",))
+                if not extra_strike and time.monotonic() - t_wait0 >= 32.0:
+                    still_up = [
+                        r for r in self._locate_entity_resources(set(EXOS), max_distance=95.0, require_living_health=True)
+                        if r["entity"] == wreck_eid
+                    ]
+                    if still_up:
+                        extra_strike = True
+                        target = still_up[0]
+                        self.approach(target, 7.0, steps=16)
+                        cur_u = next((r for r in self.nearby() if r["entity"] == wreck_eid), target)
+                        target = cur_u
+                        self._aim_stratagem_point(target["position"], base_lift=0.25)
+                        self.throw("air" if "air" in DIALS else "orbital")
+                        time.sleep(.68)
+                        self._retreat_from_strike(target["position"][0], target["position"][1], distance=26.0, bursts=3)
+                time.sleep(.85)
         wait_for(self.check, lambda: any(int(r["wrecks"]) >= 1 for r in
                  rows(self.log(WRITER), "ATST_WRITER health")), 65, "AT-ST wreck registry")
         self.aim(target["position"])
@@ -5984,11 +6031,11 @@ class Game:
             self.event("aat_target", **self.tracking, resource=target.get("resource"))
             self.capture("aat_live")
             tank_pos = list(target["position"])
+            has_real_cfg = isinstance(getattr(getattr(self, "ctrl", None), "config", None), dict)
             if has_live_ctrl:
-                # Throw ONE fast 3-key Precision Strike from ~24.5m standoff and immediately sprint clear
-                # (never stand motionless at 18m in front of the AAT main cannon dialing two stratagems back-to-back).
-                if target.get("distance", 25.0) > 27.0:
-                    self.approach(target, 24.5, steps=5)
+                # Throw ONE 3D-aimed Precision Strike from ~23.5m standoff and immediately sprint clear.
+                if target.get("distance", 24.0) > 26.0:
+                    self.approach(target, 23.5, steps=5)
                 cur1 = self.view()
                 if cur1:
                     self.auto_stim(cur1)
@@ -5997,14 +6044,9 @@ class Game:
                     if ref1:
                         target = ref1
                         tank_pos = list(ref1["position"])
-                from mission_driver import face_waypoint
-                face_waypoint(self.ctrl, self.input, tank_pos[0], tank_pos[1]) or face_waypoint(
-                    self.ctrl, self.input, tank_pos[0], tank_pos[1]
-                )
-                self.act(dy=90, seconds=.10)
+                self._aim_stratagem_point(tank_pos, base_lift=0.85)
                 self.throw("orbital")
                 time.sleep(.62)
-                self.act(dy=-90, seconds=.10)
                 self._retreat_from_strike(tank_pos[0], tank_pos[1], distance=26.0, bursts=2)
                 self.key("1", .18)
                 self.aim([tank_pos[0], tank_pos[1], tank_pos[2] + .9])
@@ -6018,6 +6060,7 @@ class Game:
                     self.key("1", .18)
             loops = 26 if getattr(self, "ui", None) else 16
             used_air_aat = 0
+            tank_start_av = (self.view() or {}).get("avatar") if has_real_cfg else None
             with self.during("aat", period=.27):
                 for loop_i in range(loops):
                     current = self.view()
@@ -6026,6 +6069,10 @@ class Game:
                             current = self.wait_alive()
                         if not current:
                             return False
+                    if has_real_cfg and tank_start_av is not None and current.get("avatar") != tank_start_av:
+                        # Do not march back 75m into a heavy strider/fortress killzone across consecutive lives;
+                        # resume normal combat until strike cooldown refreshes.
+                        return False
                     if getattr(self, "ui", None):
                         self.auto_stim(current)
                         melee_t = [t for t in live_targets(current) if t["distance"] < 9.0 and t.get("entity") != identity]
@@ -6063,16 +6110,11 @@ class Game:
                     tank_pos = list(found["position"])
                     if has_live_ctrl and loop_i in (10, 19) and used_air_aat < 2 and "air" in DIALS:
                         used_air_aat += 1
-                        from mission_driver import face_waypoint
-                        if found.get("distance", 25.0) > 27.0:
-                            self.approach(found, 24.5, steps=5)
-                        face_waypoint(self.ctrl, self.input, tank_pos[0], tank_pos[1]) or face_waypoint(
-                            self.ctrl, self.input, tank_pos[0], tank_pos[1]
-                        )
-                        self.act(dy=90, seconds=.10)
+                        if found.get("distance", 24.0) > 26.0:
+                            self.approach(found, 23.5, steps=5)
+                        self._aim_stratagem_point(tank_pos, base_lift=0.85)
                         self.throw("air")
                         time.sleep(.65)
-                        self.act(dy=-90, seconds=.10)
                         self._retreat_from_strike(tank_pos[0], tank_pos[1], distance=26.0, bursts=2)
                         self.key("1", .18)
                     if self.aim([tank_pos[0], tank_pos[1], tank_pos[2] + .9]):
@@ -6292,7 +6334,9 @@ class Game:
                             st_bz2 = self.view()
                             if st_bz2:
                                 self.waves(st_bz2, tracked)
-                    if not moved_for_scene and not tank_seen and seconds >= 15.0 and time.monotonic() - last_tank > 25.0:
+                    if (not moved_for_scene and not tank_seen
+                            and (len(tracked["seen"]) >= 1 or seconds >= 70.0)
+                            and time.monotonic() - last_tank > 52.0):
                         aat_cand = next((r for r in nb_now if str(r.get("resource", "")).lower() in tracked["aat_copies"]), None)
                         if not aat_cand:
                             far_aat = self._locate_entity_resources(
@@ -6374,9 +6418,16 @@ class Game:
                 continue
             if is_live:
                 res_by_id = {n["entity"]: str(n.get("resource", "")).lower() for n in nb_now}
-                heavy = next((dict(r, resource=res_by_id.get(r["entity"], "")) for r in targets
-                              if str(r.get("resource") or res_by_id.get(r["entity"], "")).lower() in tracked["aat_copies"]), None)
-                tank_cd = 115.0 if tank_seen else 28.0
+                aat_targets = sorted(
+                    (
+                        dict(r, resource=res_by_id.get(r["entity"], ""))
+                        for r in targets
+                        if str(r.get("resource") or res_by_id.get(r["entity"], "")).lower() in tracked["aat_copies"]
+                    ),
+                    key=lambda r: (r.get("health", {}).get("maximum", 9999), r.get("distance", 99.0)),
+                )
+                heavy = aat_targets[0] if (aat_targets and (len(tracked["seen"]) >= 1 or seconds >= 70.0)) else None
+                tank_cd = 115.0 if tank_seen else 52.0
             else:
                 heavy = next((r for r in targets if r["health"]["maximum"] >= 1200), None)
                 tank_cd = 95.0
