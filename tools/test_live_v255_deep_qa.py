@@ -2690,6 +2690,35 @@ class SessionSafety(unittest.TestCase):
             self.assertFalse(game16.approach({"position": [120.0, 0.0, 0.0]}, 24.0, steps=10))
             self.assertLessEqual(game16.act.call_count, 3)
 
+        # ensure_unjammed marches straight out of a 150m-radius (300m chord) Stratagem Jammer without looping in a 9-step +125deg triangle.
+        game17 = CombatTests.game()
+        game17.ui, game17.ctrl, game17.input = Mock(), Mock(), Mock()
+        jam_center = (120.0, 0.0)
+        p17 = [0.0, 0.0, 0.0]
+        aim_dir17 = [1.0, 0.0]
+        clock17 = [500.0]
+        game17.wait_alive = Mock(side_effect=lambda: {"avatar": 1, "position": list(p17), "health": {"current": 100, "maximum": 100}, "targets": []})
+        game17.auto_stim = Mock()
+        game17.stratagems_jammed = Mock(side_effect=lambda: qa.math.hypot(p17[0] - jam_center[0], p17[1] - jam_center[1]) < 150.0)
+
+        def face17(_c, _i, tx, ty):
+            d = qa.math.hypot(tx - p17[0], ty - p17[1]) or 1.0
+            aim_dir17[0], aim_dir17[1] = (tx - p17[0]) / d, (ty - p17[1]) / d
+            return True
+
+        def act17(**kw):
+            s = kw.get("seconds", 0.2)
+            clock17[0] += s
+            if "W" in (kw.get("keys") or ()):
+                p17[0] += aim_dir17[0] * 10.5
+                p17[1] += aim_dir17[1] * 10.5
+
+        game17.act = Mock(side_effect=act17)
+        with patch.dict(qa.sys.modules, {"mission_driver": SimpleNamespace(face_waypoint=face17)}), \
+                patch.object(qa.time, "monotonic", side_effect=lambda: clock17[0]):
+            game17.ensure_unjammed()
+        self.assertGreaterEqual(qa.math.hypot(p17[0] - jam_center[0], p17[1] - jam_center[1]), 150.0)
+
 
 if __name__ == "__main__":
     unittest.main()

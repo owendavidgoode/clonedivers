@@ -4117,7 +4117,7 @@ class Game:
             probe.unlink(missing_ok=True)
 
     def ensure_unjammed(self):
-        """Exit any 150m Automaton Stratagem Jammer radius or wait out an Ion Storm before dialing."""
+        """Exit any 150m Automaton Stratagem Jammer radius (up to 300m diameter chord) or wait out an Ion Storm."""
         if not self.stratagems_jammed():
             return
         from mission_driver import face_waypoint
@@ -4133,8 +4133,11 @@ class Game:
             heading = math.atan2(-py0, -px0) if math.hypot(px0, py0) > 10.0 else 0.0
         self.event("jammer_detected", position=[px0, py0], heading=round(math.degrees(heading), 1))
         leg_steps = 0
+        detours = 0
         last_xy = (px0, py0)
-        while time.monotonic() - t0 < 95.0:
+        window_xy = (px0, py0)
+        window_step = 0
+        while time.monotonic() - t0 < 130.0:
             st = self.wait_alive()
             if not self.stratagems_jammed():
                 if st and world_position(st.get("position")):
@@ -4142,25 +4145,36 @@ class Game:
                 self.event("jammer_cleared", seconds=round(time.monotonic() - t0, 2),
                            position=st.get("position") if st else None)
                 return
-            if st and st["health"]["current"] < .75 * st["health"]["maximum"]:
-                self.key("V", .2)
+            self.auto_stim(st)
             cx, cy = st["position"][:2] if st else last_xy
-            if leg_steps > 0 and math.hypot(cx - last_xy[0], cy - last_xy[1]) < 0.8:
+            stalled_step = leg_steps > 0 and math.hypot(cx - last_xy[0], cy - last_xy[1]) < 2.1
+            stalled_window = (leg_steps - window_step >= 3) and math.hypot(cx - window_xy[0], cy - window_xy[1]) < 8.5
+            if leg_steps - window_step >= 3:
+                window_xy = (cx, cy)
+                window_step = leg_steps
+            if stalled_step or stalled_window:
+                detours += 1
                 self.act(keys=("W", "SPACE"), seconds=.55)
-                heading += 1.95
-            elif leg_steps >= 9:
-                # If still jammed after ~110m, pivot +125 deg to exit chordwise rather than toward the tower.
-                heading += 2.18
-                leg_steps = 0
+                if math.hypot(cx, cy) > 255.0:
+                    heading = math.atan2(-cy, -cx) + (0.72 if detours % 2 else -0.72)
+                else:
+                    heading += 1.13 if detours % 2 else -1.55
+                window_xy = (cx, cy)
+                window_step = leg_steps
+            elif math.hypot(cx, cy) > 275.0 and (cx * math.cos(heading) + cy * math.sin(heading)) > 0:
+                # Redirect inward along a tangent before hitting the outer mission boundary.
+                heading = math.atan2(-cy, -cx) + 0.78
+                window_xy = (cx, cy)
+                window_step = leg_steps
             last_xy = (cx, cy)
-            tx = cx + 35.0 * math.cos(heading)
-            ty = cy + 35.0 * math.sin(heading)
-            if face_waypoint(self.ctrl, self.input, tx, ty):
+            tx = cx + 40.0 * math.cos(heading)
+            ty = cy + 40.0 * math.sin(heading)
+            if face_waypoint(self.ctrl, self.input, tx, ty) or face_waypoint(self.ctrl, self.input, tx, ty):
                 self.act(keys=("W", "SHIFT"), seconds=1.8)
             else:
                 self.act(keys=("W", "SHIFT"), seconds=1.6)
             leg_steps += 1
-        require(not self.stratagems_jammed(), "unable to clear Stratagem Jammer / Ion Storm within 95s")
+        require(not self.stratagems_jammed(), "unable to clear Stratagem Jammer / Ion Storm within 130s")
 
     def throw(self, label):
         ground_dy = int(getattr(self, "_throw_ground_dy", 0) or 0)
