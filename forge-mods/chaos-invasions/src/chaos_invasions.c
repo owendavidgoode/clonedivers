@@ -205,6 +205,7 @@ static ChaosTracker g_tracker;
 static ChaosPendingWave g_pending;
 static int g_native_breach_requested, g_native_breach_resident;
 static ChaosEmSnapshot g_em_snap;
+static struct { int tracked, untracked_due; uint32_t untracked; } g_recycle_cursor;
 /* Observation cache identity only; increment on each successful capture, even at reused ages. */
 static uint64_t g_em_capture_serial;
 static ChaosSpawnQueue g_spawn_queue;
@@ -293,7 +294,8 @@ static void ChaosStampPassenger(ChaosSpawnJob* job)
 static uint32_t g_wave_seq = 0u;
 static uint8_t g_last_sent_resident_mask = 0xFFu;
 static uint8_t g_last_sent_in_mission = 0xFFu;
-static double g_last_client_status_sent = -10.0;
+static ULONGLONG g_next_client_status_ms;
+static int g_message_subscribed;
 static float g_share_poll = 0.0f;
 static int g_shared_dirty = 0;
 static int g_shared_applied = 0;
@@ -1266,6 +1268,7 @@ static void ChaosRefreshEmSnapshot(uintptr_t gbase, double now_age)
     }
 #endif
     uint32_t walking_ai = (g_last_active_perceivers > em_walking_ai) ? g_last_active_perceivers : em_walking_ai;
+    if (g_em_snap.em_root != em) memset(&g_recycle_cursor, 0, sizeof g_recycle_cursor);
     g_em_snap.em_root = em;
     g_em_snap.desc_base = dbase;
     g_em_snap.desc_end = dbase + snap_bytes;
@@ -1722,32 +1725,42 @@ static uint8_t ChaosRequiredClientMask(int native_faction)
     return m;
 }
 
+static uint32_t ChaosDeclaredPlayers(uintptr_t gbase, uintptr_t* pm)
+{
+    uint32_t count = 0;
+    if (!gbase || !ReadPtr(gbase + CHAOS_PLAYERS_RVA, pm) ||
+        !ReadMem(*pm + 0x84u, &count, 4) || count > CHAOS_MAX_PEERS) return 0;
+    return count;
+}
+
 static int CollectRemotePeers(uintptr_t gbase, uint64_t remote_out[CHAOS_MAX_PEERS])
 {
     uintptr_t pm = 0, user = 0;
-    uint32_t count = 0;
     uint64_t local_peer = 0;
     int remote_count = 0;
 
-    if (!gbase || !ReadPtr(gbase + CHAOS_PLAYERS_RVA, &pm) ||
-        !ReadMem(pm + 0x84u, &count, 4) || count == 0u || count > 4u)
-        return -1;
+    HfSession session = {.role = UINT32_MAX};
+    if (!hf || !hf->session) return -1;
+    hf->session(self, &session);
+    uint32_t count = ChaosDeclaredPlayers(gbase, &pm);
+    if (!count || (session.role != HF_SESSION_HOST &&
+                   !(session.role == HF_SESSION_SOLO && count == 1))) return -1;
 
-    if (ReadPtr(gbase + CHAOS_LOCAL_USER_RVA, &user)) {
-        ReadMem(user + 0xB398u, &local_peer, 8);
-    }
+    if (!ReadPtr(gbase + CHAOS_LOCAL_USER_RVA, &user) ||
+        !ReadMem(user + 0xB398u, &local_peer, 8) || !local_peer) return -1;
 
     for (uint32_t i = 0; i < count; i++) {
         uint64_t p = 0;
-        if (!ReadMem(pm + 0x2C8u + (uintptr_t)i * 0x38u, &p, 8) || p == 0ULL) continue;
-        if (local_peer && p == local_peer) continue;
-        int dup = 0;
+        if (!ReadMem(pm + 0x2C8u + (uintptr_t)i * 0x38u, &p, 8) ||
+            !p || p == HF_TO_ALL || p == HF_TO_HOST) return -1;
+        if (p == local_peer) continue;
         for (int j = 0; j < remote_count; j++) {
-            if (remote_out[j] == p) { dup = 1; break; }
+            if (remote_out[j] == p) return -1;
         }
-        if (!dup && remote_count < CHAOS_MAX_PEERS) remote_out[remote_count++] = p;
+        remote_out[remote_count++] = p;
     }
-    return remote_count;
+    /* Exactly one declared slot must belong to this machine. */
+    return remote_count == (int)count - 1 ? remote_count : -1;
 }
 
 static void PublishSharedState(int force)
@@ -1820,12 +1833,12 @@ static void ApplySharedState(const ChaosSharedState* st)
     g_shared_applied = 1;
 }
 
-static void ReconcilePeers(uintptr_t gbase)
+/* Return the count from this same snapshot. An incomplete roster cannot prove a departure. */
+static int ReconcilePeers(uintptr_t gbase)
 {
-    if (!IsCoopHost()) return;
     uint64_t remote[CHAOS_MAX_PEERS] = {0};
     int remote_count = CollectRemotePeers(gbase, remote);
-    if (remote_count < 0) return;
+    if (remote_count < 0) return -1;
 
     /* Prune peers that left PlayerManager */
     for (int i = 0; i < CHAOS_MAX_PEERS; i++) {
@@ -1862,6 +1875,7 @@ static void ReconcilePeers(uintptr_t gbase)
                     (unsigned long long)remote[j], clock_state.age);
         }
     }
+    return remote_count;
 }
 
 static int PeersReadyForMask(uintptr_t gbase, uint8_t req_mask)
@@ -1903,50 +1917,45 @@ static int PeersReadyForFaction(uintptr_t gbase, int chosen)
 /* Strict fail-closed peer barrier for auxiliary mod stratagems & hull entities (Eagle/Vulture, Gunships, AT-TE):
  * while ANY active remote peer is connected, require hello_seen && in_mission && (resident_mask & aux_mask) == aux_mask
  * with NO fail-open grace timeout so missing custom packages on a connected joiner are never spawned against. */
-static int PeersReadyForAuxMask(uintptr_t gbase, uint8_t aux_mask)
+static int StrictPeersReadyForMask(int remote_count, uint8_t aux_mask)
 {
-    if (!IsCoopHost() || aux_mask == 0u) return 1;
-    uint64_t remote[CHAOS_MAX_PEERS] = {0};
-    int rc = CollectRemotePeers(gbase, remote);
-    if (rc < 0) return 0;
-    ReconcilePeers(gbase);
-    if (rc == 0) return 1;
-    if (!HasChannelSend()) return 0;
+    if (remote_count < 0) return 0;
+    if (!remote_count || !aux_mask) return 1;
+    if (!HasChannelSend() || !g_message_subscribed) return 0;
 
-    for (int j = 0; j < rc; ++j) {
-        int matched = 0;
-        for (int i = 0; i < CHAOS_MAX_PEERS; ++i) {
-            if (g_peer_sync[i].active && g_peer_sync[i].peer == remote[j]) {
-                matched = 1;
-                break;
-            }
-        }
-        if (!matched) return 0;
-    }
+    int ready = 0;
     for (int i = 0; i < CHAOS_MAX_PEERS; ++i) {
         const ChaosPeerSync* p = &g_peer_sync[i];
         if (!p->active) continue;
         if (!p->hello_seen || !p->in_mission) return 0;
         if ((p->resident_mask & aux_mask) != aux_mask) return 0;
+        ++ready;
     }
-    return 1;
+    return ready == remote_count;
 }
 
-static int ChaosCargoSafeForPeers(uintptr_t gbase,int faction,int has_remote_peers)
+static int PeersReadyForAuxMask(uintptr_t gbase, uint8_t aux_mask)
 {
-    return !has_remote_peers || faction==g_native_faction ||
-        (faction>=0 && faction<3 && g_passenger_hooks_ready && PeersReadyForAuxMask(gbase,(uint8_t)(1u<<faction)));
+    return StrictPeersReadyForMask(ReconcilePeers(gbase), aux_mask);
+}
+
+static int ChaosCargoSafeForPeers(int faction, int remote_count)
+{
+    return !remote_count || faction==g_native_faction ||
+        (faction>=0 && faction<3 && g_passenger_hooks_ready && StrictPeersReadyForMask(remote_count,(uint8_t)(1u<<faction)));
 }
 static void SendClientStatusIfNeeded(unsigned now, uint8_t required_mask)
 {
     if (Host() || !HasChannelSend()) return;
     uint8_t mask = CurrentForeignResidentMask();
     uint8_t in_mission = (now == HF_STATE_MISSION) ? 1u : 0u;
+    /* A host can discard a queued status while down. Retry even with a full mask
+     * and a paused landing clock, using the existing status message. */
+    ULONGLONG now_ms = GetTickCount64();
     int need = (g_last_sent_status_epoch != g_mission_epoch) ||
                (mask != g_last_sent_resident_mask) ||
                (in_mission != g_last_sent_in_mission) ||
-               (required_mask && ((mask & required_mask) != required_mask) &&
-                (clock_state.age - g_last_client_status_sent) >= 5.0);
+               (required_mask && now_ms >= g_next_client_status_ms);
     if (!need) return;
 
     ChaosPeerMsg msg;
@@ -1961,7 +1970,7 @@ static void SendClientStatusIfNeeded(unsigned now, uint8_t required_mask)
         g_last_sent_status_epoch = g_mission_epoch;
         g_last_sent_resident_mask = mask;
         g_last_sent_in_mission = in_mission;
-        g_last_client_status_sent = clock_state.age;
+        g_next_client_status_ms = now_ms + 5000u;
     }
 }
 
@@ -2436,8 +2445,9 @@ static void ChaosUpdateCoopSeenInMission(uintptr_t gbase)
     hf->session(self, &sess);
     int coop_now = (sess.role == HF_SESSION_HOST || sess.role == HF_SESSION_JOINER);
     if (!coop_now && gbase) {
-        uint64_t remote[CHAOS_MAX_PEERS] = {0};
-        if (CollectRemotePeers(gbase, remote) > 0) coop_now = 1;
+        /* Even a partially populated squad precludes solo-only ownership. */
+        uintptr_t pm = 0;
+        if (ChaosDeclaredPlayers(gbase, &pm) > 1) coop_now = 1;
     }
     if (coop_now) {
         g_coop_seen_in_mission = 1;
@@ -2690,10 +2700,12 @@ static void ChaosPrepareRecycleDeathPass(ChaosRecycleDeathPass* pass,uintptr_t g
     CdEmLayout layout=cd_em_resolve_hf(gbase,hf ? hf->read : NULL);
     pass->records=cd_em_records_base(g_em_snap.em_root,layout.records_offset);
 }
-static int ChaosRecyclePositiveDeath(ChaosRecycleDeathPass* pass,uint32_t entity)
+static int ChaosRecyclePositiveDeathAt(ChaosRecycleDeathPass* pass,uint32_t entity,uint32_t index)
 {
     if(pass->checks>=128u || !pass->records){++pass->unknown;return 0;}++pass->checks;
-    for(uint32_t i=0;i<g_em_snap.em_cap;++i){
+    /* The emergency descriptor walk already knows the exact slot. */
+    uint32_t end=index<g_em_snap.em_cap ? index+1 : g_em_snap.em_cap;
+    for(uint32_t i=index==UINT32_MAX ? 0 : index;i<end;++i){
         const uint8_t* row=g_em_snap.raw+(size_t)i*UK_EM_DESCRIPTOR_STRIDE;
         uint32_t eid=0;uint64_t resource=0;memcpy(&eid,row+8,4);memcpy(&resource,row,8);
         if(eid!=entity || ChaosEnemyFamilyEx(resource)<0)continue;
@@ -2712,6 +2724,10 @@ static int ChaosRecyclePositiveDeath(ChaosRecycleDeathPass* pass,uint32_t entity
         ++pass->dead;return 1;
     }
     ++pass->unknown;return 0;
+}
+static int ChaosRecyclePositiveDeath(ChaosRecycleDeathPass* pass,uint32_t entity)
+{
+    return ChaosRecyclePositiveDeathAt(pass,entity,UINT32_MAX);
 }
 
 static int ChaosSameTrackedActor(uint32_t epoch,uintptr_t root,const ChaosTrackedUnit* slot,
@@ -2890,7 +2906,13 @@ static void RecycleFarEnemyStragglers(uintptr_t gbase, const float (*living_pos)
 
     int limit = (g_tracker.high_water > 0 && g_tracker.high_water <= CHAOS_MAX_TRACKED)
                 ? g_tracker.high_water : CHAOS_MAX_TRACKED;
-    for (int i = 0; i < limit && budget > 0; ++i) {
+    /* Leave half the emergency observations for the descriptor walk. If the
+     * tracked pass spent all hash reads or removals, give that walk first turn. */
+    unsigned tracked_checks = emergency_shed ? 64u : 128u;
+    if (emergency_shed && g_recycle_cursor.untracked_due) limit = 0;
+    for (int k = 0; k < limit && budget > 0 && death_pass.checks < tracked_checks && death_pass.hash_budget; ++k) {
+        if (g_recycle_cursor.tracked >= limit) g_recycle_cursor.tracked = 0;
+        int i = g_recycle_cursor.tracked++;
         ChaosTrackedUnit* u = &g_tracker.units[i];
         if (!u->active) continue;
         double age = now_age - u->spawn_age;
@@ -2926,12 +2948,12 @@ static void RecycleFarEnemyStragglers(uintptr_t gbase, const float (*living_pos)
         }
     }
 
-    if (emergency_shed && budget > 0) {
-        static uint32_t s_scan_cursor = 0u;
+    if (emergency_shed) g_recycle_cursor.untracked_due = !budget || !death_pass.hash_budget;
+    if (emergency_shed && budget > 0 && death_pass.hash_budget) {
         uint32_t cap = g_em_snap.em_cap;
-        uint32_t steps = emergency_shed ? cap : (cap < 512u ? cap : 512u);
-        for (uint32_t k = 0; k < steps && budget > 0; ++k) {
-            uint32_t idx = (s_scan_cursor + k) % (cap ? cap : 1u);
+        for (uint32_t k = 0; k < cap && budget > 0 && death_pass.checks < 128u && death_pass.hash_budget; ++k) {
+            if (g_recycle_cursor.untracked >= cap) g_recycle_cursor.untracked = 0;
+            uint32_t idx = g_recycle_cursor.untracked++;
             const uint8_t* slot = g_em_snap.raw + (size_t)idx * UK_EM_DESCRIPTOR_STRIDE;
             uint64_t res = 0ULL;
             uint32_t eid = 0u;
@@ -2951,7 +2973,7 @@ static void RecycleFarEnemyStragglers(uintptr_t gbase, const float (*living_pos)
                 float d2 = dx * dx + dy * dy;
                 if (d2 < min_d2) min_d2 = d2;
             }
-            if (min_d2 > max_d2 && EntityAuthorityAllowed(eid, 1u) && ChaosRecyclePositiveDeath(&death_pass,eid)) {
+            if (min_d2 > max_d2 && EntityAuthorityAllowed(eid, 1u) && ChaosRecyclePositiveDeathAt(&death_pass,eid,idx)) {
                 ChaosTraceRemoval(eid,"emergency_untracked",sqrtf(min_d2),-1.0);
                 CallRemoveEntity(gbase, (void*)g_em_snap.em_root, eid);
                 --budget;
@@ -2959,7 +2981,6 @@ static void RecycleFarEnemyStragglers(uintptr_t gbase, const float (*living_pos)
                 ++g_ultrakill.stragglers_recycled_total;
             }
         }
-        s_scan_cursor = (s_scan_cursor + steps) % (cap ? cap : 1u);
     }
 
     if(death_pass.live || death_pass.unknown){
@@ -3931,7 +3952,9 @@ static int D12HostRatioView(int raw[3],int deferred[3])
     memset(raw,0,3*sizeof *raw);memset(deferred,0,3*sizeof *deferred);
     if(!g_em_snap.valid || g_em_snap.em_cap>UK_EM_MAX_DESCRIPTOR_CAP ||
        g_spawn_queue.count>UK_SPAWN_QUEUE_CAP)return 0;
-    for(uint32_t i=0;i<g_em_snap.em_cap;++i){
+    if(g_em_snap.walking_family_valid)
+        memcpy(raw,g_em_snap.walking_family,sizeof g_em_snap.walking_family);
+    else for(uint32_t i=0;i<g_em_snap.em_cap;++i){
         const uint8_t* row=g_em_snap.raw+(size_t)i*UK_EM_DESCRIPTOR_STRIDE;
         uint64_t resource=0;uint32_t entity=0;memcpy(&resource,row,8);memcpy(&entity,row+8,4);
         int f=ChaosEnemyFamilyEx(resource);
@@ -5687,18 +5710,6 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
     uint32_t cargo_faction = ChaosCargoFactionFromFaction(faction);
     uint64_t ship_hash = (faction == CHAOS_BOTS) ? CHAOS_ENTITY_DROPSHIP : CHAOS_ENTITY_WARPSHIP;
 
-    int has_remote_peers = 0;
-    if (IsCoopHost()) {
-        ReconcilePeers(gbase);
-        for (int pi = 0; pi < CHAOS_MAX_PEERS; ++pi) {
-            if (g_peer_sync[pi].active) { has_remote_peers = 1; break; }
-        }
-        if (!has_remote_peers) {
-            uint64_t remote_tmp[CHAOS_MAX_PEERS] = {0};
-            if (CollectRemotePeers(gbase, remote_tmp) != 0) has_remote_peers = 1;
-        }
-    }
-
     int cd_ready = !pace_carrier || !ChaosCarrierStagger(faction);
     if (cw_d12 && isfinite(clock_state.age)) {
         if (g_last_faction_transport_age[faction] > -100.0 &&
@@ -5733,10 +5744,11 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
         int n=D12NativeBotEscort(gbase,director,peek_sq,living_pos,living_players,automatic_epoch);
         if (n || !ChaosStreamCurrent(automatic_epoch)) return n;
     }
+    int remote_count = ReconcilePeers(gbase);
     int can_transport = !native_bot_fallback && cd_ready &&
                         flights_avail &&
                         director != 0u &&
-                        ChaosCargoSafeForPeers(gbase, faction, has_remote_peers) &&
+                        ChaosCargoSafeForPeers(faction, remote_count) &&
                         cargo_faction != 0u &&
                         ReadPtr(gbase + CHAOS_ENCOUNTER_RVA, &em) &&
                         ReadMem(em + 0x918u, &q_transports, 4) && q_transports < max_q_transports &&
@@ -5810,7 +5822,7 @@ static int ChaosDispatchDiegeticPlatoonFrom(uintptr_t gbase, uintptr_t director,
                  first_mountable_row<6 && ChaosDryWarpWindow())) &&
                 /* A surge can price as two hulls, or one when quota is
                  * 6..9. Price the dry single-hull fallback independently. */
-                !extra_escort && !has_remote_peers &&
+                !extra_escort && !remote_count &&
                 ((automatic_epoch && sq>=12 &&
                   ((want_ships==2 && est_troops>=10) ||
                    (sq<=18 && peek_sq>=6 && peek_sq<=9 &&
@@ -6812,6 +6824,18 @@ static void ChaosEnsureD12SlotAndItem(void)
     ChaosEnsureD12SlotAndItemEx(0);
 }
 
+static void UltrakillCloseDirectorRow(HfDifficultySettings* row)
+{
+    for (int f = 0; f < 3; ++f) {
+        row->patrol_cap[f] = 0u;
+        row->patrol_interval[f] = 9999.0f;
+    }
+    row->encounter_points = 0.0f;
+    row->spawner_cooldown = 9999.0f;
+    uint32_t zero_reinf = 0u;
+    memcpy((uint8_t*)row + UK_DIFF_REINFORCE_CAP_OFF, &zero_reinf, sizeof zero_reinf);
+}
+
 static void UltrakillSyncDifficulty12(void)
 {
     if (!hf || hf->size < offsetof(HfApi, difficulty_row) + sizeof(hf->difficulty_row) || !hf->difficulty_row) return;
@@ -6825,12 +6849,16 @@ static void UltrakillSyncDifficulty12(void)
         g_ultrakill.d11_snapshot_valid = 1;
     }
 
+    /* Both row builders restore normal patrol settings, even on an unchanged reload. */
+    if (g_ultrakill.director_valve_closed && (!Host() || g_host_opts.chaos_intensity == CD_CHAOS_OFF))
+        g_ultrakill.director_valve_closed = 0;
     if (g_d12_slot.state == 1 && g_d12_slot.row12 != NULL) {
         if (g_ultrakill.d12_applied) {
             memcpy(row, g_ultrakill.d11_baseline, sizeof(HfDifficultySettings));
             g_ultrakill.d12_applied = 0;
         }
         D12PopulateRow12(&g_d12_slot, &g_host_opts);
+        if (g_ultrakill.director_valve_closed) UltrakillCloseDirectorRow(g_d12_slot.row12);
         return;
     }
 
@@ -6839,6 +6867,7 @@ static void UltrakillSyncDifficulty12(void)
                            g_host_opts.chaos_intensity == CD_CHAOS_ULTRAKILL);
     if (force_all_diffs) {
         UltrakillApplyDifficultyRow12(row, g_ultrakill.d11_baseline, &g_host_opts);
+        if (g_ultrakill.director_valve_closed) UltrakillCloseDirectorRow(row);
         if (!g_ultrakill.d12_applied) {
             g_ultrakill.d12_applied = 1;
             hf->log(self,
@@ -6851,6 +6880,7 @@ static void UltrakillSyncDifficulty12(void)
     } else if (g_ultrakill.d12_applied) {
         memcpy(row, g_ultrakill.d11_baseline, sizeof(HfDifficultySettings));
         g_ultrakill.d12_applied = 0;
+        g_ultrakill.director_valve_closed = 0;
         hf->log(self, "CHAOS_ULTRAKILL_D12: armed=0 restored baseline Difficulty 11 settings");
     }
 }
@@ -8456,14 +8486,7 @@ static void UltrakillSyncDirectorPatrolValve(int close_valve)
     (void)base_row;
     if (close_valve) {
         if (!g_ultrakill.director_valve_closed) {
-            for (int f = 0; f < 3; ++f) {
-                active_row->patrol_cap[f] = 0u;
-                active_row->patrol_interval[f] = 9999.0f;
-            }
-            active_row->encounter_points = 0.0f;
-            active_row->spawner_cooldown = 9999.0f;
-            uint32_t zero_reinf = 0u;
-            memcpy((uint8_t*)active_row + UK_DIFF_REINFORCE_CAP_OFF, &zero_reinf, sizeof zero_reinf);
+            UltrakillCloseDirectorRow(active_row);
             g_ultrakill.director_valve_closed = 1;
         }
     } else if (g_ultrakill.director_valve_closed) {
@@ -11179,6 +11202,7 @@ static void ResetMissionStateLocked(int cleanup_active_world)
     memset(g_d12_null_plan, 0, sizeof g_d12_null_plan);
     memset(g_population_health_history,0,sizeof g_population_health_history);
     memset(g_recycle_history,0,sizeof g_recycle_history);
+    memset(&g_recycle_cursor,0,sizeof g_recycle_cursor);
     g_patrol_next=g_patrol_cooldown=0;
     g_patrol_cursor=0;
     g_patrol_root=0;
@@ -11275,7 +11299,7 @@ static void ResetMissionStateLocked(int cleanup_active_world)
     g_last_active_perceivers = 0u;
     g_last_sent_resident_mask = 0xFFu;
     g_last_sent_in_mission = 0xFFu;
-    g_last_client_status_sent = -10.0;
+    g_next_client_status_ms = 0;
     g_share_poll = 0.0f;
     g_shared_dirty = 0;
     g_shared_applied = 0;
@@ -11501,7 +11525,7 @@ static void HandleHostMigration(unsigned old_host, unsigned new_host)
         g_shared_applied = 0;
         g_last_sent_resident_mask = 0xFFu;
         g_last_sent_in_mission = 0xFFu;
-        g_last_client_status_sent = -10.0;
+        g_next_client_status_ms = 0;
         memset(g_ultrakill.battalions, 0, sizeof g_ultrakill.battalions);
         g_ultrakill.virtual_units_total = 0u;
         g_ultrakill.virtual_regiments_active = 0u;
@@ -12762,7 +12786,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     if (api->size >= offsetof(HfApi, add_entity) + sizeof(api->add_entity) &&
         api->add_entity != NULL) {
         static const char* const kVultureOwnComps[] = {"UnitComponentData", "EagleComponentData", NULL};
-        HfEntity vulture_ent = {sizeof vulture_ent};
+        HfEntity vulture_ent = {.size = sizeof vulture_ent};
         vulture_ent.base = CHAOS_ENTITY_EAGLE_STRAFE;
         vulture_ent.name = CHAOS_ENEMY_VULTURE_NAME;
         vulture_ent.own_components = kVultureOwnComps;
@@ -12794,7 +12818,9 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     }
     if (!api->hook_function || hf_hook_ChangeState(mod,ChaosChangeState,&g_change_state,100))
         api->log(mod,"CHAOS_TRANSITION: ChangeState unavailable, using mission events and world checks");
-    if (HasChannelSend()) api->subscribe(mod, HF_ON_MESSAGE, OnMessage, NULL, 0);
+    g_message_subscribed = HasChannelSend() && api->subscribe(mod, HF_ON_MESSAGE, OnMessage, NULL, 0);
+    if (!g_message_subscribed)
+        api->log(mod, "CHAOS_PEER_CHANNEL: HF_ON_MESSAGE unavailable, strict remote admissions disabled");
     if (HasChannelShare()) api->subscribe(mod, HF_ON_SHARE, OnShare, NULL, 0);
 
     SetStatusOnce("Chaos Invasions " CHAOS_MOD_VERSION " ready");

@@ -41,6 +41,9 @@
     v.sequence--;CHECK(TEST_VIS_RX() && !AirVisualPeersReady(gb,seq));v.sequence++;
     e.from=3003;CHECK(TEST_VIS_RX() && !AirVisualPeersReady(gb,seq));
     e.from=2002;CHECK(TEST_VIS_RX() && AirVisualPeersReady(gb,seq));
+    uint64_t incomplete[4]={1001,0};
+    SetMockLobbyPeers(2,incomplete);CHECK(!AirVisualPeersReady(gb,seq));
+    role=HF_SESSION_SOLO;CHECK(!AirVisualPeersReady(gb,seq));role=HF_SESSION_HOST;
     SetMockLobbyPeers(3,roster);CHECK(!AirVisualPeersReady(gb,seq));
     SetMockLobbyPeers(2,roster);
     g_air_visual.peers[0].seen=GetTickCount64()-551;CHECK(!AirVisualPeersReady(gb,seq));

@@ -22,7 +22,10 @@ static BOOL ListFixtureFree(HANDLE heap, DWORD flags, void* block)
 /* Count direct scans by the production caller without changing the pool. */
 #include "hellforge_mod.h"
 #include "../src/owned_aliases.h"
-static unsigned full_scans38,family_scans38;
+static unsigned full_scans38,family_scans38,descriptor_checks38;
+static int DescriptorFamily38(const CdAliasPool* pool,uint64_t resource){
+ ++descriptor_checks38;return CdAliasFamily(pool,resource);
+}
 static unsigned FullCount38(const CdAliasPool* pool,unsigned out[3]){
  ++full_scans38;return CdAliasD12Counts(pool,out);
 }
@@ -31,16 +34,22 @@ static unsigned FamilyCount38(const CdAliasPool* pool,int f){
 }
 #define CdAliasD12Counts FullCount38
 #define CdAliasKnown FamilyCount38
+#define CdAliasFamily DescriptorFamily38
 #define CHAOS_LIST_FIXTURE 1
 #define HeapAlloc ListFixtureAlloc
 #define HeapFree ListFixtureFree
 /* Every real init mixes its process token into the PRNG. Give isolated
  * fixtures a stable token, including on hot reload and co-op reinit. */
 #define GetCurrentProcessId() ((DWORD)25480u)
+static ULONGLONG mock_status_ms;
+static ULONGLONG FixtureTickCount(void) { return mock_status_ms ? mock_status_ms : GetTickCount64(); }
+#define GetTickCount64() FixtureTickCount()
 #include "../src/chaos_invasions.c"
+#undef GetTickCount64
 #undef GetCurrentProcessId
 #undef CdAliasKnown
 #undef CdAliasD12Counts
+#undef CdAliasFamily
 #undef HeapFree
 #undef HeapAlloc
 #undef CHAOS_LIST_FIXTURE
@@ -89,6 +98,7 @@ static const float* g_last_activate_pos = NULL;
 static uint64_t g_last_activate_s[4] = {0};
 static unsigned air_payload_wait_logs, air_payload_ok_logs, air_payload_expired_logs;
 static unsigned peer_observe_logs, host_migration_logs, peer_leave_logs;
+static unsigned peer_channel_refusals;
 static unsigned role = HF_SESSION_SOLO, game_state = HF_STATE_MISSION;
 static char fixture[1800];
 static uint32_t g_mock_dead_entities[64];
@@ -245,7 +255,7 @@ static void Log(HfMod* m, const char* format, ...)
     if (strstr(buf, "CHAOS_BEACON_INTERCEPT:")) ++beacon_intercept_logs;
     if (strstr(buf, "CHAOS_BEACON_PIN_REFUSED:")) ++beacon_refused_logs;
     if (strstr(buf, "CHAOS_BEACON_HOOK: live=1")) ++beacon_hook_live_logs;
-    if (strstr(buf, "CHAOS_INIT: version=0.5.104 ")) ++chaos_init_0551_logs;
+    if (strstr(buf, "CHAOS_INIT: version=0.5.105 ")) ++chaos_init_0551_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=complete")) ++wave_complete_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=timeout")) ++wave_timeout_logs;
     if (strstr(buf, "CHAOS_PEER_OBSERVE:")) ++peer_observe_logs;
@@ -255,6 +265,7 @@ static void Log(HfMod* m, const char* format, ...)
         snprintf(receipt_failure,sizeof receipt_failure,"%s",buf);
     }
     if (strstr(buf, "CHAOS_PEER_LEAVE:")) ++peer_leave_logs;
+    if (strstr(buf, "CHAOS_PEER_CHANNEL:")) ++peer_channel_refusals;
 }
 
 static void Status(HfMod* m, const char* s) { (void)m; (void)s; }
@@ -1139,6 +1150,7 @@ static void InitMockGameArenas(uint32_t native_director_mask, uint32_t difficult
     p=&active_mode;memcpy(g_arena_game+0x33266A0u,&p,8);
     p = g_pm_mem; memcpy(g_arena_game + CHAOS_PLAYERS_RVA, &p, 8);
     memcpy(g_pm_mem + 0x84u, &pcount, 4);
+    memcpy(g_pm_mem + 0x2C8u, &(uint64_t){1001}, 8); /* Single declared player is the local peer. */
     memcpy(g_pm_mem + 0x2E0u, &plife, 4);
     memcpy(g_pm_mem + 0x3A8u, &pnet, 4);
     p = g_emgr_mem; memcpy(g_arena_game + CHAOS_ENTITIES_RVA, &p, 8);
@@ -1729,6 +1741,174 @@ static void SetMockLobbyPeers(uint32_t count, const uint64_t peers[4])
         uint64_t p = (i < count) ? peers[i] : 0ULL;
         memcpy(g_pm_mem + 0x2C8u + (uintptr_t)i * 0x38u, &p, 8);
     }
+}
+
+static void TestStrictPeerRoster(void)
+{
+    InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT, 5u);
+    role = HF_SESSION_HOST;
+    game_state = HF_STATE_MISSION;
+    ResetMockCountersAndModState();
+    uintptr_t game = (uintptr_t)g_arena_game;
+    const uint64_t peers[4] = {1001, 2002, 3003, 4004};
+    const uint64_t bad[][4] = {{1001, 0}, {1001, 1001}, {2002, 3003}, {1001, 2002, 2002}};
+    SetMockLobbyPeers(2, peers);
+    CHECK(!PeersReadyForAuxMask(game, CHAOS_RES_MASK_EAGLE));
+    HfMessageEvent e = {0};
+    e.info.size = sizeof e; e.info.kind = HF_ON_MESSAGE; e.from = peers[1];
+    ChaosPeerMsg msg = {CHAOS_SYNC_MAGIC, CHAOS_SYNC_VERSION, CHAOS_MSG_PEER_STATUS,
+                        CHAOS_RES_MASK_EAGLE, 1u, {0}, g_mission_epoch};
+    memcpy(e.data, &msg, sizeof msg); e.bytes = sizeof msg;
+    OnMessage(self, &e.info, NULL);
+    CHECK(PeersReadyForAuxMask(game, CHAOS_RES_MASK_EAGLE));
+    ChaosPeerSync saved[CHAOS_MAX_PEERS];
+    memcpy(saved, g_peer_sync, sizeof saved);
+    for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
+        SetMockLobbyPeers(i == 3 ? 3 : 2, bad[i]);
+        CHECK(!PeersReadyForAuxMask(game, CHAOS_RES_MASK_EAGLE));
+        ReconcilePeers(game);
+        CHECK(!memcmp(saved, g_peer_sync, sizeof saved));
+    }
+    SetMockLobbyPeers(2, peers);
+    memset(g_mock_local_user_mem + 0xB398u, 0, 8);
+    CHECK(!PeersReadyForAuxMask(game, CHAOS_RES_MASK_EAGLE));
+    CHECK(!memcmp(saved, g_peer_sync, sizeof saved));
+    memcpy(g_mock_local_user_mem + 0xB398u, peers, 8);
+    g_mock_fail_read_addr = (uintptr_t)g_pm_mem + 0x2C8u + 0x38u;
+    g_mock_fail_read_countdown = 0;
+    CHECK(!PeersReadyForAuxMask(game, CHAOS_RES_MASK_EAGLE));
+    CHECK(!memcmp(saved, g_peer_sync, sizeof saved));
+    /* A second observation would lose the peer between admission and reconciliation. */
+    unsigned failures = ref_failures;
+    g_mock_fail_read_countdown = 1;
+    CHECK(PeersReadyForAuxMask(game, CHAOS_RES_MASK_EAGLE));
+    CHECK(!g_mock_fail_read_countdown && ref_failures == failures);
+    g_mock_fail_read_addr = 0;
+    g_mock_fail_read_countdown = -1;
+    SetMockLobbyPeers(1, peers);
+    CHECK(PeersReadyForAuxMask(game, CHAOS_RES_MASK_EAGLE) && peer_leave_logs == 1);
+    SetMockLobbyPeers(2, peers);
+    CHECK(!PeersReadyForAuxMask(game, CHAOS_RES_MASK_EAGLE));
+    OnMessage(self, &e.info, NULL);
+    CHECK(PeersReadyForAuxMask(game, CHAOS_RES_MASK_EAGLE));
+    role = HF_SESSION_SOLO;
+    /* During handoff the session role can change before the declared roster. */
+    g_native_faction = CHAOS_BUGS;
+    SetMockLobbyPeers(3, (uint64_t[4]){1001, 2002, 0});
+    CHECK(!PeersReadyForAuxMask(game, CHAOS_RES_MASK_EAGLE));
+    CHECK(!ChaosCargoSafeForPeers(CHAOS_BOTS, ReconcilePeers(game)));
+    ChaosUpdateCoopSeenInMission(game);
+    CHECK(g_coop_seen_in_mission);
+    SetMockLobbyPeers(1, peers);
+    CHECK(PeersReadyForAuxMask(game, CHAOS_RES_MASK_EAGLE));
+}
+
+static void TestClientStatusHeartbeat(void)
+{
+    InitMockGameArenas(CHAOS_NATIVE_BOTS_BIT, 11u);
+    game_state = HF_STATE_MISSION;
+    role = HF_SESSION_JOINER;
+    ResetMockCountersAndModState();
+    uintptr_t game = (uintptr_t)g_arena_game;
+    uint64_t peers[4] = {1001, 2002};
+    SetMockLobbyPeers(2, peers);
+    g_native_faction = CHAOS_BOTS;
+    g_faction_resident[CHAOS_SQUIDS] = g_faction_resident[CHAOS_BUGS] = 1;
+    g_air_runs.eagle_pkg_resident = g_air_runs.gunship_pkg_resident = g_atte.pkg_resident = 1;
+    uint8_t required = ChaosRequiredClientMask(g_native_faction);
+    CHECK((CurrentForeignResidentMask() & required) == required);
+    mock_status_ms = 10000;
+    SendClientStatusIfNeeded(game_state, required);
+    CHECK(g_mock_send_calls == 1 && g_mock_last_send_to == HF_TO_HOST &&
+          g_mock_last_send_bytes == sizeof(ChaosPeerMsg));
+    HfMessageEvent e = {0};
+    e.info.size = sizeof e; e.info.kind = HF_ON_MESSAGE; e.from = peers[1];
+    e.bytes = g_mock_last_send_bytes;
+    memcpy(e.data, g_mock_last_send_buf, e.bytes);
+
+    role = HF_SESSION_HOST;
+    HfEventInfo down = {.kind = HF_ON_PLAYER_DOWN};
+    OnPlayerChange(self, &down, NULL);
+    OnMessage(self, &e.info, NULL);
+    g_player_down = 0;
+    CHECK(!PeersReadyForAuxMask(game, required));
+    role = HF_SESSION_JOINER;
+    /* The landing clock stays frozen. Multiple checks on one tick must coalesce. */
+    mock_status_ms += 4999;
+    SendClientStatusIfNeeded(game_state, required);
+    CHECK(g_mock_send_calls == 1);
+    ++mock_status_ms;
+    SendClientStatusIfNeeded(game_state, required);
+    SendClientStatusIfNeeded(game_state, required);
+    CHECK(g_mock_send_calls == 2 && !memcmp(e.data, g_mock_last_send_buf, e.bytes));
+    role = HF_SESSION_HOST;
+    OnMessage(self, &e.info, NULL);
+    CHECK(PeersReadyForAuxMask(game, required));
+
+    HandleHostMigration(0, 1);
+    OnMessage(self, &e.info, NULL); /* Prior epoch cannot authorize the new host. */
+    CHECK(!PeersReadyForAuxMask(game, required));
+    role = HF_SESSION_JOINER;
+    SendClientStatusIfNeeded(game_state, required);
+    CHECK(g_mock_send_calls == 3 && memcmp(e.data, g_mock_last_send_buf, e.bytes));
+    memcpy(e.data, g_mock_last_send_buf, e.bytes);
+    role = HF_SESSION_HOST;
+    peers[1] = 0;
+    SetMockLobbyPeers(2, peers);
+    OnMessage(self, &e.info, NULL);
+    CHECK(!PeersReadyForAuxMask(game, required));
+    peers[1] = e.from;
+    SetMockLobbyPeers(2, peers);
+    CHECK(PeersReadyForAuxMask(game, required));
+    /* A complete one-player snapshot really does retire the receipt. The
+     * returning peer still has the same epoch, mission state and full mask. */
+    SetMockLobbyPeers(1, peers);
+    CHECK(PeersReadyForAuxMask(game, required));
+    SetMockLobbyPeers(2, peers);
+    CHECK(!PeersReadyForAuxMask(game, required));
+    role = HF_SESSION_JOINER;
+    mock_status_ms += 5000;
+    SendClientStatusIfNeeded(game_state, required);
+    CHECK(g_mock_send_calls == 4 && !memcmp(e.data, g_mock_last_send_buf, e.bytes));
+    role = HF_SESSION_HOST;
+    OnMessage(self, &e.info, NULL);
+    CHECK(PeersReadyForAuxMask(game, required));
+    role = HF_SESSION_JOINER;
+    g_air_runs.eagle_pkg_resident = 0;
+    SendClientStatusIfNeeded(game_state, required);
+    CHECK(g_mock_send_calls == 5);
+    memcpy(e.data, g_mock_last_send_buf, e.bytes);
+    role = HF_SESSION_HOST;
+    OnMessage(self, &e.info, NULL);
+    clock_state.age += 300;
+    CHECK(!PeersReadyForAuxMask(game, required));
+    mock_status_ms = 0;
+    role = HF_SESSION_SOLO;
+}
+
+static void TestPeerMessageRefusal(HfApi* api)
+{
+    InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT, 5u);
+    role = HF_SESSION_HOST;
+    game_state = HF_STATE_MISSION;
+    ResetMockCountersAndModState();
+    subscriptions = ticks = peer_channel_refusals = 0;
+    fail_subscription = 6; /* HF_ON_MESSAGE after the five required registrations. */
+    CHECK(hellforge_mod_init(api, (HfMod*)&ownership_test_api) == 0 && subscriptions == 7);
+    fail_subscription = 0;
+    uint64_t peers[4] = {1001, 2002};
+    SetMockLobbyPeers(2, peers);
+    uintptr_t game = (uintptr_t)g_arena_game;
+    ReconcilePeers(game);
+    g_peer_sync[0].hello_seen = g_peer_sync[0].in_mission = 1;
+    g_peer_sync[0].resident_mask = 0x3fu;
+    CHECK(!PeersReadyForAuxMask(game, CHAOS_RES_MASK_ATTE) && peer_channel_refusals == 1);
+    g_passenger_hooks_ready = 1;
+    g_native_faction = CHAOS_BUGS;
+    CHECK(!ChaosCargoSafeForPeers(CHAOS_BOTS, ReconcilePeers(game)));
+    SetMockLobbyPeers(1, peers);
+    CHECK(PeersReadyForAuxMask(game, CHAOS_RES_MASK_ATTE));
+    role = HF_SESSION_SOLO;
 }
 
 static void TestHostClientSplitAndLateJoin(HfApi* channel_api)
@@ -5827,6 +6007,45 @@ static void TestV230OvernightDeliverables(HfApi* api)
     CHECK(hellforge_mod_init(api, (HfMod*)&ownership_test_api) == 0);
 }
 
+static void TestD12RatioSnapshot(uintptr_t game, uint8_t* records)
+{
+    unsigned saved_role = role;
+    role = HF_SESSION_HOST;
+    g_native_faction = CHAOS_BOTS;
+    g_d12_config_active = 1;
+    uint64_t saved_alias = g_owned_alias.resources[0];
+    g_owned_alias.resources[0] = CdAliasHash(kCdAliasNames[0]);
+    uint64_t resources[] = {kCdAliasBases[0], g_owned_alias.resources[0], kCdAliasBases[1],
+                            kCdAliasBases[2], CHAOS_ENTITY_DROPSHIP};
+    for (unsigned i = 0; i < sizeof resources / sizeof resources[0]; ++i)
+        memcpy(records + i * UK_EM_DESCRIPTOR_STRIDE, &resources[i], 8);
+    ChaosRefreshEmSnapshot(game, 11.0);
+    CHECK(ChaosCloneWarsD12Active() && g_em_snap.walking_family_valid && g_em_snap.em_cap == 4096);
+    descriptor_checks38 = 0;
+    UltrakillSyncMissionTheater(game, (uintptr_t)g_director_mem, .016f);
+    printf("RATIO_CACHE slots=%u theater_classifications=%u\n", g_em_snap.em_cap, descriptor_checks38);
+    CHECK(!descriptor_checks38);
+    int cached[3], raw[3], deferred[3];
+    CHECK(D12HostRatioView(cached, deferred) && cached[0] == 2 && cached[1] == 1 && cached[2] == 1);
+    CHECK(!deferred[0] && !deferred[1] && !deferred[2]);
+    g_tracker.reserved[CHAOS_BOTS] = 3;
+    ChaosSpawnJob job = {.faction=CHAOS_BUGS};
+    CHECK(ChaosSpawnQueuePush(&g_spawn_queue, &job));
+    CHECK(D12HostRatioView(raw, deferred) && !memcmp(raw, cached, sizeof raw) && !descriptor_checks38);
+    CHECK(deferred[0] == 3 && !deferred[1] && deferred[2] == 1);
+    g_rosters_loaded[CHAOS_BOTS] = 0;
+    CHECK(ResolveCuratedRosterForFaction(game, CHAOS_BOTS) && !g_em_snap.walking_family_valid);
+    descriptor_checks38 = 0;
+    CHECK(D12HostRatioView(raw, deferred) && !memcmp(raw, cached, sizeof raw));
+    CHECK(descriptor_checks38 == g_em_snap.em_cap && deferred[0] == 3 && deferred[2] == 1);
+    ChaosSpawnQueueReset(&g_spawn_queue);
+    g_tracker.reserved[CHAOS_BOTS] = 0;
+    g_owned_alias.resources[0] = saved_alias;
+    g_em_snap.valid = 0;
+    g_d12_config_active = 0;
+    role = saved_role;
+}
+
 static void TestV052HellForge05RelocatedEmAndPools(HfApi* api)
 {
     InitMockGameArenas(CHAOS_NATIVE_BOTS_BIT, 11u);
@@ -5975,6 +6194,7 @@ static void TestV052HellForge05RelocatedEmAndPools(HfApi* api)
     CHECK(g_em_snap.live_slots == 501u);
     CHECK(g_em_snap.walking_ai_slots == 0u); /* Static props and avatar are not walking AI. */
     CHECK(g_em_snap.free_slots == 4096u - 501u);
+    TestD12RatioSnapshot(gbase, reloc_recs);
 
     float out_pos[4][3] = {{0}};
     uint32_t out_av[4] = {0};
@@ -8226,6 +8446,71 @@ static void TestD12CargoDebtDecay49(void)
 #include "d12_host_cardinality42_test.inc"
 #include "factory_mode_test.inc"
 
+static void TestDirectorValveReload(void)
+{
+    const HfApi* saved = hf;
+    const char* enabled = "{\"format\":1,\"theaterPreset\":\"level12-ultrakill\",\"chaosIntensity\":\"clone-wars\"}";
+    uint64_t stamp = 134400000000000000ULL;
+    for (int native_slot = 0; native_slot <= 1; ++native_slot) {
+        D12Setup38(100);
+        uintptr_t game = (uintptr_t)g_arena_game, director = (uintptr_t)g_director_mem;
+        role = HF_SESSION_HOST;
+        alias_test_api.difficulty_row = MockDifficultyRow;
+        g_mock_d11_row = (HfDifficultySettings){.level=11, .encounter_points=1500.0f};
+        HfDifficultySettings row12 = {0};
+        HfDifficultySettings* row = native_slot ? &row12 : &g_mock_d11_row;
+        memset(&g_d12_slot, 0, sizeof g_d12_slot);
+        g_d12_slot.state = native_slot;
+        g_d12_slot.row12 = native_slot ? &row12 : NULL;
+        g_ultrakill.d11_snapshot_valid = 0;
+        g_bridge_user_edit_mtime = 0;
+        snprintf(g_host_options_path, sizeof g_host_options_path, "%s\\valve.json", fixture);
+        CHECK(WriteTextWithMtime(g_host_options_path, enabled, stamp += 10000000));
+        LoadHostOptions(1);
+        CHECK(g_host_options_mtime == stamp && row->patrol_cap[0] == UK_D12_PATROL_CAP);
+        HfDifficultySettings open = *row;
+        /* Keep native population and free slots away from their independent stops. */
+        Host42View(200, 200, 100);
+        CHECK(g_em_snap.walking_ai_slots == 500 && g_em_snap.free_slots >= UK_EM_RESERVE_SLOTS + 64);
+        UltrakillSyncMissionTheater(game, director, .1f);
+        CHECK(g_ultrakill.director_valve_closed && !row->patrol_cap[0] && !row->encounter_points);
+        HfDifficultySettings closed = *row;
+        CHECK(WriteTextWithMtime(g_host_options_path, enabled, stamp += 10000000));
+        LoadHostOptions(1);
+        CHECK(g_host_options_mtime == stamp && !memcmp(row, &closed, sizeof closed));
+        float budget = 500.0f;
+        memcpy(g_director_mem + UK_DIR_REINFORCE_BUDGET_OFF, &budget, sizeof budget);
+        UltrakillSyncMissionTheater(game, director, .1f);
+        CHECK(!ReadU32(director + UK_DIR_REINFORCE_BUDGET_OFF, 1) && !memcmp(row, &closed, sizeof closed));
+        Host42View(175, 175, 100);
+        UltrakillSyncMissionTheater(game, director, .1f);
+        CHECK(g_ultrakill.director_valve_closed && !memcmp(row, &closed, sizeof closed));
+        Host42View(165, 165, 100);
+        UltrakillSyncMissionTheater(game, director, .1f);
+        CHECK(!g_ultrakill.director_valve_closed && !memcmp(row, &open, sizeof open));
+        UltrakillSyncDirectorPatrolValve(1);
+        role = HF_SESSION_JOINER;
+        HandleHostMigration(1, 0);
+        CHECK(!g_ultrakill.director_valve_closed && row->encounter_points > 0);
+        role = HF_SESSION_HOST;
+        HandleHostMigration(0, 1);
+        UltrakillSyncDirectorPatrolValve(1);
+        ResetMissionState();
+        CHECK(!g_ultrakill.director_valve_closed && !memcmp(row, &open, sizeof open));
+        UltrakillSyncDirectorPatrolValve(1);
+        CHECK(WriteTextWithMtime(g_host_options_path, "{\"format\":1,\"chaosIntensity\":\"off\"}", stamp += 10000000));
+        LoadHostOptions(1);
+        CHECK(!config.enabled && !g_ultrakill.director_valve_closed && row->encounter_points > 0);
+        CHECK(DeleteFileA(g_host_options_path));
+        g_host_options_path[0] = 0;
+        g_host_options_mtime = 0;
+        memset(&g_d12_slot, 0, sizeof g_d12_slot);
+        memset(&g_owned_alias, 0, sizeof g_owned_alias);
+        hf = saved;
+        ResetMissionState();
+    }
+}
+
 static void TestAirRetireAfterBusyStream(void)
 {
     /* Simulate a reader temporarily denying atomic replacement at exit. */
@@ -8540,6 +8825,7 @@ int main(int argc, char** argv)
     TestD12CargoDebtDecay49();
     if(getenv("CHAOS_D12_RATIO_ONLY")){printf("PASS %u D12 ratio checks\n",checks);return 0;}
     TestDeadOnlyRecycler40();
+    TestEmergencyRecyclerRotation();
     if(getenv("CHAOS_RECYCLER_ONLY")){printf("PASS %u recycler checks\n",checks);return 0;}
     TestD12Observation36();
     TestD12PhysicalAndGrace37();
@@ -8575,6 +8861,8 @@ int main(int argc, char** argv)
         return 0;
     }
     TestHostClientSplitAndLateJoin(&api);
+    TestStrictPeerRoster();
+    TestClientStatusHeartbeat();
     TestMidMissionHostMigration();
     TestInvasionMissionSoak();
     TestGroundHandoff54();
@@ -8613,7 +8901,7 @@ int main(int argc, char** argv)
 
     /* Visual-only air markers, D12 quota, cargo expiry and gunship cap. */
     {
-        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.104") == 0);
+        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.105") == 0);
         CHECK(chaos_init_0551_logs >= 2u);
 
         InitMockGameArenas(CHAOS_NATIVE_SQUIDS_BIT, 12u);
@@ -8754,8 +9042,10 @@ int main(int argc, char** argv)
     CHECK(stopped == 1); /* latched until session restart */
 
     TestD12ScanReuse38();
-    printf("PASS %u checks; 0.3.4 co-op policy, partial-headroom/fallback, Mega City anchor & stranded pruner, %u code pins verified\n",
-           checks, (unsigned)CPIN_COUNT);
+    TestDirectorValveReload();
+    TestPeerMessageRefusal(&api);
+    printf("PASS %u checks; Chaos %s co-op policy, partial-headroom/fallback, Mega City anchor & stranded pruner, %u code pins verified\n",
+           checks, CHAOS_MOD_VERSION, (unsigned)CPIN_COUNT);
     return 0;
 }
 

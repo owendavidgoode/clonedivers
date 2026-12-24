@@ -892,6 +892,7 @@ static void InitMockGameArenas(uint32_t native_director_mask, uint32_t difficult
     p=&active_mode;memcpy(g_arena_game+0x33266A0u,&p,8);
     p = g_pm_mem; memcpy(g_arena_game + CHAOS_PLAYERS_RVA, &p, 8);
     memcpy(g_pm_mem + 0x84u, &pcount, 4);
+    memcpy(g_pm_mem + 0x2C8u, &(uint64_t){1001}, 8); /* Single declared player is the local peer. */
     memcpy(g_pm_mem + 0x2E0u, &plife, 4);
     memcpy(g_pm_mem + 0x3A8u, &pnet, 4);
     p = g_emgr_mem; memcpy(g_arena_game + CHAOS_ENTITIES_RVA, &p, 8);

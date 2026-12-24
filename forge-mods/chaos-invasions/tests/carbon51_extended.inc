@@ -57,18 +57,22 @@ static void CarbonAbiTests51(HfApi* api)
     }
     CHECK(c51_init_calls==2 && c51_attach_calls==6);memset(&g_tls_transport_init,0,sizeof g_tls_transport_init);
     /* Strict remote gate never inherits the foreign preloader's timed fail-open grace. */
-    api->send=MockSend;role=HF_SESSION_HOST;g_native_faction=CHAOS_BUGS;
+    api->send=MockSend;g_message_subscribed=1;role=HF_SESSION_HOST;g_native_faction=CHAOS_BUGS;
     uint64_t peers[4]={1001,2002,0,0};SetMockLobbyPeers(2,peers);ReconcilePeers(gb);
     clock_state.age=1000;g_passenger_hooks_ready=1;
     for(int i=0;i<CHAOS_MAX_PEERS;++i)if(g_peer_sync[i].active){g_peer_sync[i].joined_age=0;g_peer_sync[i].hello_seen=0;g_peer_sync[i].resident_mask=0;}
-    CHECK(!ChaosCargoSafeForPeers(gb,CHAOS_BOTS,1) && !ChaosCargoSafeForPeers(gb,CHAOS_SQUIDS,1));
+    CHECK(!ChaosCargoSafeForPeers(CHAOS_BOTS,ReconcilePeers(gb)) && !ChaosCargoSafeForPeers(CHAOS_SQUIDS,ReconcilePeers(gb)));
     for(int i=0;i<CHAOS_MAX_PEERS;++i)if(g_peer_sync[i].active){g_peer_sync[i].hello_seen=1;g_peer_sync[i].in_mission=1;g_peer_sync[i].resident_mask=7;}
-    CHECK(ChaosCargoSafeForPeers(gb,CHAOS_BOTS,1) && ChaosCargoSafeForPeers(gb,CHAOS_SQUIDS,1));
+    CHECK(ChaosCargoSafeForPeers(CHAOS_BOTS,ReconcilePeers(gb)) && ChaosCargoSafeForPeers(CHAOS_SQUIDS,ReconcilePeers(gb)));
     config=ChaosDefaults();g_host_opts=cd_host_options_defaults();g_d12_config_active=0;
     g_detected_mods_mode=CD_MODE_AUTO;float drop[3]={250,250,10},target[3]={100,200,10};
     for(int f=CHAOS_BOTS;f<=CHAOS_SQUIDS;++f){
         CHECK(ResolveCuratedRosterForFaction(gb,f));g_faction_resident[f]=1;
         unsigned ships=g_transport_calls;g_last_chaos_transport_age=-1000;
+        peers[1]=0;SetMockLobbyPeers(2,peers);
+        DispatchChaosWave(gb,(uintptr_t)g_director_mem,f,5,6,drop,target);
+        CHECK(g_transport_calls==ships && g_peer_sync[0].hello_seen);
+        peers[1]=2002;SetMockLobbyPeers(2,peers);
         DispatchChaosWave(gb,(uintptr_t)g_director_mem,f,5,6,drop,target);
         CHECK(g_transport_calls==ships+1 && g_last_ship==(f==CHAOS_BOTS?CHAOS_ENTITY_DROPSHIP:CHAOS_ENTITY_WARPSHIP));
         CHECK(!g_tls_transport_init.active);
@@ -76,8 +80,8 @@ static void CarbonAbiTests51(HfApi* api)
         DispatchChaosWave(gb,(uintptr_t)g_director_mem,f,5,6,drop,target);
         CHECK(g_transport_calls==ships);c51_mount_missing=0;
     }
-    g_passenger_hooks_ready=0;CHECK(!ChaosCargoSafeForPeers(gb,CHAOS_BOTS,1));
-    CHECK(ChaosCargoSafeForPeers(gb,CHAOS_BUGS,1));
+    g_passenger_hooks_ready=0;CHECK(!ChaosCargoSafeForPeers(CHAOS_BOTS,ReconcilePeers(gb)));
+    CHECK(ChaosCargoSafeForPeers(CHAOS_BUGS,ReconcilePeers(gb)));
     peers[1]=0;SetMockLobbyPeers(1,peers);ReconcilePeers(gb);role=HF_SESSION_SOLO;
     g_test_ship_meta=TestDefaultShipMeta;g_test_mount_table=TestDefaultMountTable;
     CHECK(!g_mock_installed_beacon_detour && !beacon_spawn_logs);

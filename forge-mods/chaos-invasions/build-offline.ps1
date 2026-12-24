@@ -15,20 +15,41 @@ $fixture=Join-Path $mod ('build\fixture-'+[guid]::NewGuid().ToString('N'))
 $catchupFixture=Join-Path $mod ('build\catchup-fixture-'+[guid]::NewGuid().ToString('N'))
 $aliasFixture=Join-Path $mod ('build\alias-fixture-'+[guid]::NewGuid().ToString('N'))
 
-if (Test-Path -LiteralPath $stage) {
-    $stageItem = Get-Item -LiteralPath $stage -Force
-    if ($stageItem.FullName -ne [IO.Path]::GetFullPath($stage) -or
-        ($stageItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unsafe build staging directory' }
+foreach ($parent in @((Join-Path $mod 'build'),$workspace,(Split-Path $compiler),(Split-Path $stage),(Split-Path $sdk))) {
+    if ((Test-Path -LiteralPath $parent) -and ((Get-Item -LiteralPath $parent -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Unsafe build directory: $parent"
+    }
+}
+$zigRoot = (Resolve-Path -LiteralPath $zigRoot).ProviderPath.TrimEnd('\','/')
+New-Item -ItemType Directory -Force (Split-Path $compiler) | Out-Null
+if (!(Test-Path -LiteralPath $compiler)) {
+    New-Item -ItemType Junction -Path $compiler -Target $zigRoot | Out-Null
+}
+$compilerLink = Get-Item -LiteralPath $compiler -Force
+if ($compilerLink.LinkType -ne 'Junction' -or [IO.Path]::GetFullPath(@($compilerLink.Target)[0]).TrimEnd('\','/') -ne $zigRoot) {
+    throw "Compiler junction target differs from requested Zig root '$zigRoot' at '$compiler'. Refusing build."
+}
+$zigVersion = & "$compiler\zig.exe" version
+if ($LASTEXITCODE -ne 0 -or "$zigVersion" -cne '0.17.0') {
+    throw "Expected Zig 0.17.0 at '$zigRoot', got '$zigVersion' (exit $LASTEXITCODE)."
+}
+Write-Host "Zig=$zigVersion Root=$zigRoot"
+
+foreach ($ownedStage in @($stage,$sdk)) {
+    if (!(Test-Path -LiteralPath $ownedStage)) { continue }
+    $stageItem = Get-Item -LiteralPath $ownedStage -Force
+    if (!$stageItem.PSIsContainer -or $stageItem.FullName -ne [IO.Path]::GetFullPath($ownedStage) -or
+        ($stageItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        (Get-ChildItem -LiteralPath $ownedStage -Recurse -Force -Attributes ReparsePoint | Select-Object -First 1)) {
+        throw "Unsafe build staging directory: $ownedStage"
+    }
     Remove-Item -LiteralPath $stageItem.FullName -Recurse -Force
 }
-New-Item -ItemType Directory -Force $stage,$sdk,(Split-Path $compiler),$fixture,$catchupFixture,$aliasFixture,$out,$globalZigCache | Out-Null
+New-Item -ItemType Directory -Force $stage,$sdk,$fixture,$catchupFixture,$aliasFixture,$out,$globalZigCache | Out-Null
 $cliSdk = Join-Path (Split-Path (Split-Path $CliPath -Parent) -Parent) 'sdk'
 $sdkSource = if (Test-Path -LiteralPath (Join-Path $cliSdk 'hellforge_mod.h')) { $cliSdk } else { 'D:\ClaudeWork\hellforge-src\native\mod-sdk' }
 Copy-Item (Join-Path $sdkSource '*.h') $sdk -Force
 if (Test-Path -LiteralPath (Join-Path $sdkSource 'tools.json')) { Copy-Item -LiteralPath (Join-Path $sdkSource 'tools.json') -Destination $sdk -Force }
-if (!(Test-Path -LiteralPath $compiler)) {
-    New-Item -ItemType Junction -Path $compiler -Target $zigRoot | Out-Null
-}
 $sharedAssetCache = Join-Path $mod 'build\asset-kit-cache'
 New-Item -ItemType Directory -Force $sharedAssetCache,(Join-Path $workspace 'temp') | Out-Null
 Set-Content -LiteralPath (Join-Path $workspace 'hellforge-install.json') -Value '{"schemaVersion":1,"buildId":"25480438","createdUtc":"2026-11-28T00:00:00Z"}' -Encoding UTF8
@@ -64,9 +85,9 @@ try {
     $env:ZIG_GLOBAL_CACHE_DIR=$globalZigCache
     if (!$env:ZIG_LOCAL_CACHE_DIR) { $env:ZIG_LOCAL_CACHE_DIR=Join-Path $mod 'build\zig-local' }
 
-    # 1. Explicit strict zig cc -O2 -Wall -Werror check
-    & "$compiler\zig.exe" cc -std=c11 -target x86_64-windows-gnu -shared -O2 -Wall -Werror -Wno-unused-function -s -I $sdk -I "$stage\src" "$stage\src\chaos_invasions.c" -o "$mod\build\strict_chaos_invasions.dll"
-    if ($LASTEXITCODE -ne 0) { throw 'Strict zig cc -Wall -Werror DLL build failed' }
+    # 1. Explicit strict zig cc -O2 -Wall -Wextra -Werror check
+    & "$compiler\zig.exe" cc -std=c11 -target x86_64-windows-gnu -shared -O2 -Wall -Wextra -Werror -Wno-unused-function -s -I $sdk -I "$stage\src" "$stage\src\chaos_invasions.c" -o "$mod\build\strict_chaos_invasions.dll"
+    if ($LASTEXITCODE -ne 0) { throw 'Strict zig cc -Wall -Wextra -Werror DLL build failed' }
 
     # 2. Official HellForge.Cli build-mod
     $buildJson = & $CliPath build-mod --mod $stage | Tee-Object "$mod\build\build.log"
@@ -85,7 +106,7 @@ try {
     } else { throw 'Unexpected Chaos compiler output path' }
 
     # 3. Full C11 unit test suite
-    & "$compiler\zig.exe" cc -std=c11 -target x86_64-windows-gnu -O2 -Wall -Werror -Wno-unused-function -DCHAOS_UNIT_TEST -I $sdk -I "$mod\src" -I "$mod\..\shared" "$mod\tests\chaos_test.c" -o "$mod\build\chaos_test.exe"
+    & "$compiler\zig.exe" cc -std=c11 -target x86_64-windows-gnu -O2 -Wall -Wextra -Werror -Wno-unused-function -DCHAOS_UNIT_TEST -I $sdk -I "$mod\src" -I "$mod\..\shared" "$mod\tests\chaos_test.c" -o "$mod\build\chaos_test.exe"
     if ($LASTEXITCODE -ne 0) { throw 'Fixture build failed' }
     & "$mod\build\chaos_test.exe" $fixture | Tee-Object "$mod\build\tests.log"
     if ($LASTEXITCODE -ne 0) { throw 'Fixture failed' }
@@ -201,7 +222,7 @@ try {
     # package-mod now scans both installed game trees. Package only this explicit
     # source stage offline instead; delivery.py verifies every byte against source.
     Add-Type -AssemblyName System.IO.Compression
-    $zipPath=Join-Path $out 'chaos-invasions-0.5.104.zip'
+    $zipPath=Join-Path $out 'chaos-invasions-0.5.105.zip'
     $partialZip=$zipPath+'.partial'
     $zipStream=[IO.File]::Open($partialZip,[IO.FileMode]::Create)
     $archive=[IO.Compression.ZipArchive]::new($zipStream,[IO.Compression.ZipArchiveMode]::Create,$false)
@@ -218,11 +239,11 @@ try {
         }
     } finally { $archive.Dispose(); $zipStream.Dispose() }
     Move-Item -LiteralPath $partialZip -Destination $zipPath -Force
-    'Offline source ZIP; installed game trees not accessed by packaging.' | Set-Content "$mod\build\package.log"
+    'Offline source ZIP; installed game trees not accessed by packaging.',"Zig=$zigVersion Root=$zigRoot" | Set-Content "$mod\build\package.log"
     & 'C:\Users\goode\AppData\Local\Programs\Python\Python313\python.exe' "$mod\tools\delivery.py" verify | Tee-Object "$mod\build\verify.log"
     if ($LASTEXITCODE -ne 0) { throw 'Delivery verification failed' }
 
-    $zipPath=Join-Path $out 'chaos-invasions-0.5.104.zip'
+    $zipPath=Join-Path $out 'chaos-invasions-0.5.105.zip'
     $zipItem=Get-Item -LiteralPath $zipPath
     $zipSha=(Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $folderHashJson=& $CliPath mod-hash --mod $stage

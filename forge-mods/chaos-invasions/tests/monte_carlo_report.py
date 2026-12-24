@@ -589,7 +589,7 @@ def build_receipts(paths: list[Path], version: str) -> Json:
 
 def make_report(args: argparse.Namespace) -> Json:
     raw, cells = read_model(args.simulation)
-    require(raw["version"] == "0.5.104", "Unexpected mod version")
+    require(raw["version"] == "0.5.105", "Unexpected mod version")
     empire = telemetry(args.empire, "Overgoe Prime")
     clones = telemetry(args.clones, "Fury-I")
     require(empire["native_faction"] == "Bugs" and clones["native_faction"] == "Bots", "Swapped logs")
