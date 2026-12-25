@@ -21,6 +21,8 @@ internal static class StorageTests
         await Installers(Path.Combine(area, "installers"), check);
         await Appearance(Path.Combine(area, "appearance"), check);
         await ToggleReuse(Path.Combine(area, "toggle"), check);
+        ReleaseSignatureVerification(Path.Combine(area, "release-signing"), check);
+        await BinaryDeltaPackPatchingAsync(Path.Combine(area, "binary-deltas"), check);
     }
     static bool Refuses<T>(Action operation) where T : Exception
     {
@@ -1030,6 +1032,498 @@ internal static class StorageTests
         var probePlan = await HellForgePack.PlanAsync(probeSelection, Path.Combine(client.CacheRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N")), []);
         check(probePlan.Local.ContainsKey(restoredOnly.File.Sha256) && probePlan.Missing.Select(m => m.Sha256).SequenceEqual([unknownOnly.File.Sha256]),
             "PlanAsync reuses previous-pack from restored backups and excludes incomplete or outcome-unknown backups");
+    }
+
+    static void ReleaseSignatureVerification(string area, Action<bool, string> check)
+    {
+        Directory.CreateDirectory(area);
+        var payloadBytes = new byte[] { 1, 2, 3 };
+        var payloadSha = Convert.ToHexString(SHA256.HashData(payloadBytes)).ToLowerInvariant();
+        const string prodSig991 = "hTlNS+OD8k2akofyIOmK9RREi4n5xhBnvkJzD05Ywr/8e8e5xHMQM0VXhwO780R9LrsrJTi9JGQhwpHCE++kXw==";
+
+        AppRelease ValidProdOffer() => new()
+        {
+            Channel = "forge",
+            Version = "99.1.0",
+            Url = "https://github.com/owendavidgoode/clonedivers/releases/download/v99.1.0/Clonedivers.exe",
+            Size = payloadBytes.Length,
+            Sha256 = payloadSha,
+            Signature = prodSig991
+        };
+
+        var valid = ValidProdOffer();
+        check(valid.HasValidSignature && valid.CanSelfUpdate(null, "2.6.1") && ForgeLauncherUpdate.IsOffer(valid, "2.6.1"),
+            "production ECDSA P-256 signature authorizes matching pinned Forge self-update offer");
+
+        var downloadedExe = Path.Combine(area, "Clonedivers.update.exe");
+        File.WriteAllBytes(downloadedExe, payloadBytes);
+        ForgeLauncherUpdate.RequireSignedOfferBeforeSwap(valid, "2.6.1", downloadedExe);
+        check(true, "RequireSignedOfferBeforeSwap passes when ECDSA signature, size, and SHA-256 all match");
+
+        // Fail-closed rejection on missing, empty, malformed, oversized, or zeroed signatures
+        foreach (var badSig in new string?[] { null, "", "   ", "not-valid-base64!!!", Convert.ToBase64String(new byte[63]), Convert.ToBase64String(new byte[64]), new string('A', 300) })
+        {
+            var unsignedOrBad = ValidProdOffer();
+            unsignedOrBad.Signature = badSig;
+            check(!unsignedOrBad.HasValidSignature && !unsignedOrBad.CanSelfUpdate(null, "2.6.1") && !ForgeLauncherUpdate.IsOffer(unsignedOrBad, "2.6.1"),
+                $"self-update fails closed on missing or malformed signature ({badSig?.Length.ToString() ?? "null"})");
+            check(Refuses<InvalidDataException>(() => ForgeLauncherUpdate.RequireSignedOfferBeforeSwap(unsignedOrBad, "2.6.1", downloadedExe)),
+                "swap guard fails closed before replacing exe when signature is missing or malformed");
+        }
+
+        // Fail-closed rejection on tampered version, channel, URL, size, or SHA-256
+        var tamperedVersion = ValidProdOffer();
+        tamperedVersion.Version = "99.1.1";
+        tamperedVersion.Url = tamperedVersion.PinnedUrl;
+        check(!tamperedVersion.HasValidSignature && !ForgeLauncherUpdate.IsOffer(tamperedVersion, "2.6.1"),
+            "tampered release version invalidates detached ECDSA P-256 signature");
+
+        var tamperedSize = ValidProdOffer();
+        tamperedSize.Size = payloadBytes.Length + 1;
+        check(!tamperedSize.HasValidSignature && !ForgeLauncherUpdate.IsOffer(tamperedSize, "2.6.1"),
+            "tampered release size invalidates detached ECDSA P-256 signature");
+
+        var tamperedSha = ValidProdOffer();
+        tamperedSha.Sha256 = (payloadSha[0] == 'a' ? 'b' : 'a') + payloadSha[1..];
+        check(!tamperedSha.HasValidSignature && !ForgeLauncherUpdate.IsOffer(tamperedSha, "2.6.1"),
+            "tampered release SHA-256 invalidates detached ECDSA P-256 signature");
+
+        var tamperedChannel = ValidProdOffer();
+        tamperedChannel.Channel = null;
+        check(!tamperedChannel.HasValidSignature && !tamperedChannel.CanSelfUpdate(null, "2.6.1"),
+            "stripping channel from a signed Forge offer invalidates canonical domain separation");
+
+        var tamperedUrlCase = ValidProdOffer();
+        tamperedUrlCase.Url = tamperedUrlCase.Url.Replace("Clonedivers.exe", "clonedivers.exe", StringComparison.Ordinal);
+        check(!tamperedUrlCase.IsPinned && !tamperedUrlCase.HasValidSignature && !ForgeLauncherUpdate.IsOffer(tamperedUrlCase, "2.6.1"),
+            "altered asset filename casing fails strict ordinal URL pinning and signature verification");
+
+        // Delimiter injection & URL pinning guards
+        check(!ReleaseSigning.TryBuildCanonicalPayload("forge|99.1.0", "99.1.0", valid.Url, 3, payloadSha, out _) &&
+              !ReleaseSigning.TryBuildCanonicalPayload("forge", "99.1.0|x", valid.Url, 3, payloadSha, out _) &&
+              !ReleaseSigning.IsPinnedReleaseAssetUrl("http://github.com/owendavidgoode/clonedivers/releases/download/v1.0.0/Clonedivers.exe") &&
+              !ReleaseSigning.IsPinnedReleaseAssetUrl("https://evilgithub.com/owendavidgoode/clonedivers/releases/download/v1.0.0/Clonedivers.exe") &&
+              !ReleaseSigning.IsPinnedReleaseAssetUrl("https://github.com/other/clonedivers/releases/download/v1.0.0/Clonedivers.exe") &&
+              !ReleaseSigning.IsPinnedReleaseAssetUrl("https://github.com/owendavidgoode/clonedivers/releases/download/v1.0.0/Clonedivers.exe?x=1") &&
+              !ReleaseSigning.IsPinnedReleaseAssetUrl("https://github.com/owendavidgoode/clonedivers/releases/download/../v1.0.0/Clonedivers.exe"),
+            "canonical payload builder rejects pipe-delimiter injection, non-HTTPS, foreign hosts, queries, and path traversal");
+
+        // Wrong ECDSA P-256 keypair rejection + custom public-key overload + Linux clonedivers-forge-channel.json verification
+        using var ephemeralKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var ephemeralSpki = ephemeralKey.ExportSubjectPublicKeyInfo();
+        var attackerSigned = ValidProdOffer();
+        attackerSigned.Signature = ReleaseSigning.Sign("forge", attackerSigned.Version, attackerSigned.Url, attackerSigned.Size, attackerSigned.Sha256, ephemeralKey);
+        check(!attackerSigned.HasValidSignature && !attackerSigned.CanSelfUpdate(null, "2.6.1") && !ForgeLauncherUpdate.IsOffer(attackerSigned, "2.6.1"),
+            "valid P-256 signature from an unpinned keypair is rejected fail-closed by production verifier");
+        check(ReleaseSigning.Verify("forge", attackerSigned.Version, attackerSigned.Url, attackerSigned.Size, attackerSigned.Sha256, attackerSigned.Signature, ephemeralSpki) &&
+              !ReleaseSigning.Verify("forge", attackerSigned.Version, attackerSigned.Url, attackerSigned.Size, attackerSigned.Sha256, attackerSigned.Signature, ReadOnlySpan<byte>.Empty),
+            "explicit public-key overload verifies matching SPKI and rejects empty SPKI fail-closed");
+
+        const string linuxTag = "linux-v2.7.0";
+        const string linuxVer = "2.7.0";
+        const string linuxUrl = "https://github.com/owendavidgoode/clonedivers/releases/download/linux-v2.7.0/Clonedivers-linux-x64.tar.gz";
+        const long linuxSize = 67825958;
+        var linuxSha = new string('c', 64);
+        var linuxSig = ReleaseSigning.Sign("forge", linuxVer, linuxUrl, linuxSize, linuxSha, ephemeralKey);
+        string ChannelJson(string ver = linuxVer, string arch = "x64", string url = linuxUrl, long size = linuxSize, string sha = "", string? sig = null) =>
+            JsonSerializer.Serialize(new
+            {
+                format = 1,
+                channel = "forge",
+                architecture = arch,
+                versions = new { windows = ver, linux = ver, bridge = ver },
+                url,
+                size,
+                sha256 = sha.Length == 0 ? linuxSha : sha,
+                signature = sig ?? linuxSig
+            });
+        check(ReleaseSigning.VerifyForgeChannelJson(ChannelJson(), linuxTag, linuxVer, "x64", ephemeralSpki, linuxSize, "sha256:" + linuxSha),
+            "Linux clonedivers-forge-channel.json verifies valid ECDSA P-256 signature and asset size/digest binding");
+        check(!ReleaseSigning.VerifyForgeChannelJson(ChannelJson(), linuxTag, linuxVer, "x64", linuxSize, "sha256:" + linuxSha) &&
+              !ReleaseSigning.VerifyForgeChannelJson(ChannelJson(ver: "2.7.1"), "linux-v2.7.1", "2.7.1", "x64", ephemeralSpki) &&
+              !ReleaseSigning.VerifyForgeChannelJson(ChannelJson(size: linuxSize + 1), linuxTag, linuxVer, "x64", ephemeralSpki) &&
+              !ReleaseSigning.VerifyForgeChannelJson(ChannelJson(sha: new string('d', 64)), linuxTag, linuxVer, "x64", ephemeralSpki) &&
+              !ReleaseSigning.VerifyForgeChannelJson(ChannelJson(), linuxTag, linuxVer, "arm64", ephemeralSpki) &&
+              !ReleaseSigning.VerifyForgeChannelJson(ChannelJson(), linuxTag, linuxVer, "x64", ephemeralSpki, expectedAssetSize: linuxSize + 4),
+            "Linux clonedivers-forge-channel.json fails closed on wrong key, tampered version/size/hash/arch, or GitHub asset mismatch");
+
+        // End-to-end tools/sign-release.ps1 verification when running on workstation with external production key
+        const string externalKeyPath = @"C:\Users\goode\Clonedivers-QA\keys\clonedivers-release-signing-p256.pem";
+        var repoRoot = FindRepoRoot();
+        var signScript = repoRoot is null ? null : Path.Combine(repoRoot, "tools", "sign-release.ps1");
+        if (OperatingSystem.IsWindows() && signScript is not null && File.Exists(signScript) && File.Exists(externalKeyPath))
+        {
+            var testManifest = Path.Combine(area, "signed-manifest.json");
+            File.WriteAllText(testManifest, JsonSerializer.Serialize(new
+            {
+                format = 2,
+                app = new
+                {
+                    channel = "forge",
+                    version = "2.7.0",
+                    url = "https://github.com/owendavidgoode/clonedivers/releases/download/v2.7.0/Clonedivers.exe",
+                    size = 76831214L,
+                    sha256 = "2e915dc658ef6f49214ac76ec2a5d8ed1bb6b886cc35f74b6efd577d2c396d97"
+                }
+            }));
+            check(RunPowerShellScript(signScript, "-Action", "Sign", "-KeyPath", externalKeyPath, "-ManifestPath", testManifest) == 0 &&
+                  RunPowerShellScript(signScript, "-Action", "Verify", "-ManifestPath", testManifest) == 0,
+                "tools/sign-release.ps1 signs and self-verifies manifest.json using external P-256 key");
+            var signedParsed = Manifest.Parse(File.ReadAllText(testManifest));
+            check(signedParsed.App is not null && ForgeLauncherUpdate.IsOffer(signedParsed.App, "2.6.1"),
+                "C# ForgeLauncherUpdate.IsOffer accepts manifest.json signed by tools/sign-release.ps1");
+
+            var tarPath = Path.Combine(area, "Clonedivers-linux-x64.tar.gz");
+            var tarBytes = "linux-release-tarball-payload"u8.ToArray();
+            File.WriteAllBytes(tarPath, tarBytes);
+            var tarSha = Convert.ToHexString(SHA256.HashData(tarBytes)).ToLowerInvariant();
+            var channelPath = Path.Combine(area, "clonedivers-forge-channel.json");
+            File.WriteAllText(channelPath, """{"format":1,"channel":"forge","architecture":"x64","versions":{"windows":"2.7.0","linux":"2.7.0","bridge":"2.7.0"}}""");
+            check(RunPowerShellScript(signScript, "-Action", "Sign", "-KeyPath", externalKeyPath, "-ForgeChannelPath", channelPath, "-LinuxTarballPath", tarPath, "-ReleaseTag", "linux-v2.7.0") == 0 &&
+                  ReleaseSigning.VerifyForgeChannelJson(File.ReadAllText(channelPath), "linux-v2.7.0", "2.7.0", "x64", tarBytes.Length, "sha256:" + tarSha),
+                "C# ReleaseSigning.VerifyForgeChannelJson accepts clonedivers-forge-channel.json signed by tools/sign-release.ps1");
+        }
+    }
+
+    static async Task BinaryDeltaPackPatchingAsync(string area, Action<bool, string> check)
+    {
+        Directory.CreateDirectory(area);
+        // Build a 2 MiB high-entropy pseudo-BC7 GPU shard and a shifted 2 MiB + 512 B target shard (1 KiB mid-file edit shifting second half)
+        var baseBytes = new byte[2 * 1024 * 1024];
+        for (int i = 0; i < baseBytes.Length; i += 64)
+        {
+            var block = SHA512.HashData(Encoding.UTF8.GetBytes($"bc7-gpu-shard-block-{i}"));
+            block.CopyTo(baseBytes.AsSpan(i, 64));
+        }
+        // Plant deterministic CDC sync markers in both halves so shifted anchors lock immediately
+        baseBytes[524288] = 0xA7; baseBytes[524289] = 0x05;
+        baseBytes[1052672] = 0xA7; baseBytes[1052673] = 0x03;
+        baseBytes[1572864] = 0xA7; baseBytes[1572865] = 0x09;
+
+        var editInsert = new byte[1536];
+        new Random(2706).NextBytes(editInsert);
+        var targetBytes = new byte[1048576 + editInsert.Length + (baseBytes.Length - 1049600)];
+        Buffer.BlockCopy(baseBytes, 0, targetBytes, 0, 1048576);
+        Buffer.BlockCopy(editInsert, 0, targetBytes, 1048576, editInsert.Length);
+        Buffer.BlockCopy(baseBytes, 1049600, targetBytes, 1048576 + editInsert.Length, baseBytes.Length - 1049600);
+
+        var baseSha = Convert.ToHexString(SHA256.HashData(baseBytes)).ToLowerInvariant();
+        var targetSha = Convert.ToHexString(SHA256.HashData(targetBytes)).ToLowerInvariant();
+
+        var csharpDelta = PackArtifactEngine.BuildDeltaPatch(baseBytes, targetBytes);
+        var csharpDeltaSha = Convert.ToHexString(SHA256.HashData(csharpDelta)).ToLowerInvariant();
+        check(csharpDelta.Length * 50L < targetBytes.Length,
+            $"CDELTA1 patch ({csharpDelta.Length:N0} B) is >50x smaller than full 2 MiB shifted shard ({targetBytes.Length:N0} B)");
+
+        // Cross-test Python tools/build-pack-deltas.py -> C# PackArtifactEngine.ApplyDeltaAsync when Python is available
+        var repoRoot = FindRepoRoot();
+        var pyBuilder = repoRoot is null ? null : Path.Combine(repoRoot, "tools", "build-pack-deltas.py");
+        const string pinnedPy = @"C:\Users\goode\AppData\Local\Programs\Python\Python313\python.exe";
+        if (pyBuilder is not null && File.Exists(pyBuilder) && File.Exists(pinnedPy))
+        {
+            var pyBase = Path.Combine(area, "py-base.bin");
+            var pyTarget = Path.Combine(area, "py-target.bin");
+            var pyDelta = Path.Combine(area, "py.cdelta");
+            var pyApplied = Path.Combine(area, "py-applied.bin");
+            await File.WriteAllBytesAsync(pyBase, baseBytes);
+            await File.WriteAllBytesAsync(pyTarget, targetBytes);
+            using var pyProc = Process.Start(new ProcessStartInfo(pinnedPy)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                ArgumentList = { pyBuilder, "--base-file", pyBase, "--target-file", pyTarget, "--output", pyDelta }
+            })!;
+            await pyProc.WaitForExitAsync();
+            var pyDeltaLen = new FileInfo(pyDelta).Length;
+            var pyReconstructedSha = await PackArtifactEngine.ApplyDeltaAsync(pyBase, pyDelta, pyApplied, targetBytes.Length, targetSha, baseSha);
+            check(pyProc.ExitCode == 0 && pyDeltaLen * 50L < targetBytes.Length &&
+                  pyReconstructedSha == targetSha && (await File.ReadAllBytesAsync(pyApplied)).SequenceEqual(targetBytes),
+                $"Python build-pack-deltas.py patch ({pyDeltaLen:N0} B, >50x smaller) reconstructs byte-for-byte in C# PackArtifactEngine");
+        }
+
+        // 1. End-to-end PlanAsync + ExportAsync delta apply from installed mods/ (using deltas list) AND from Clonedivers-HellForge-cache backup (using deltaFrom without BaseSize!)
+        var forgeRoot = Path.Combine(area, "Forge");
+        FakeInstall(forgeRoot);
+        var installedModDir = Directory.CreateDirectory(Path.Combine(forgeRoot, "mods", "selected")).FullName;
+        var baseInMods = Path.Combine(installedModDir, "9ba626afa44a3aa3.patch_0.gpu_resources");
+        await File.WriteAllBytesAsync(baseInMods, baseBytes);
+
+        const string fullUrl = "https://github.com/owendavidgoode/clonedivers/releases/download/pack-r73/fullshard";
+        const string deltaUrl = "https://github.com/owendavidgoode/clonedivers/releases/download/pack-r73/deltashard.cdelta";
+
+        var targetPackFile = new PackFile
+        {
+            Name = "9ba626afa44a3aa3.patch_0.gpu_resources",
+            Size = targetBytes.Length,
+            Sha256 = targetSha,
+            Url = fullUrl,
+            Deltas =
+            [
+                new PackFileDelta
+                {
+                    BaseSha256 = baseSha,
+                    BaseSize = baseBytes.Length,
+                    Url = deltaUrl,
+                    Size = csharpDelta.Length,
+                    Sha256 = csharpDeltaSha
+                }
+            ]
+        };
+        var selection = new HellForgePack.Selection("empire", "full", "2026.12.25-r73", HellForgePack.SupportedBuild, targetSha, new(), [targetPackFile]);
+        var cacheRoot = HellForgeCacheLocation.Resolve(forgeRoot);
+        string NextExport() => Path.Combine(cacheRoot, "exports", "empire-" + Guid.NewGuid().ToString("N"));
+
+        var deltaPlan = await HellForgePack.PlanAsync(selection, NextExport(), [Path.Combine(forgeRoot, "mods")]);
+        check(deltaPlan.BaseLocal.TryGetValue(baseSha, out var discoveredBase) && discoveredBase == baseInMods,
+            "PlanAsync discovers verified delta base shard inside installed mods/");
+
+        int deltaFetches = 0, fullFetches = 0;
+        long networkBytesTransferred = 0;
+        await HellForgePack.ExportAsync(deltaPlan, download: true, null, CancellationToken.None, _ => long.MaxValue,
+            downloadFile: async (asset, dest, token) =>
+            {
+                if (asset.Url == deltaUrl)
+                {
+                    deltaFetches++;
+                    networkBytesTransferred += csharpDelta.Length;
+                    await File.WriteAllBytesAsync(dest, csharpDelta, token);
+                }
+                else
+                {
+                    fullFetches++;
+                    networkBytesTransferred += targetBytes.Length;
+                    await File.WriteAllBytesAsync(dest, targetBytes, token);
+                }
+            });
+        await HellForgePack.VerifyAsync(deltaPlan.Output, selection);
+        check(deltaFetches == 1 && fullFetches == 0 && networkBytesTransferred * 50L < targetBytes.Length &&
+              (await File.ReadAllBytesAsync(Path.Combine(deltaPlan.Output, targetPackFile.Name))).SequenceEqual(targetBytes) &&
+              !Directory.EnumerateFiles(deltaPlan.Output, "*.cdelta-tmp").Any(),
+            "ExportAsync applies 50x-smaller CDELTA1 patch from mods/ with zero full-shard download and cleans staging files");
+
+        // Also verify discovery from Clonedivers-HellForge-cache completed backup via deltaFrom (with BaseSize omitted!)
+        File.Delete(baseInMods);
+        Directory.Delete(deltaPlan.Output, true);
+        var backupFolder = Path.Combine(cacheRoot, "backups", "20261225-000000-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(backupFolder, "previous-pack"));
+        await File.WriteAllBytesAsync(Path.Combine(backupFolder, "previous-pack", targetPackFile.Name), baseBytes);
+        await File.WriteAllTextAsync(Path.Combine(backupFolder, "outcome.json"), """{"outcome":"applied"}""");
+
+        var deltaFromFile = new PackFile
+        {
+            Name = targetPackFile.Name,
+            Size = targetBytes.Length,
+            Sha256 = targetSha,
+            Url = fullUrl,
+            DeltaFrom = new PackFileDelta
+            {
+                BaseSha256 = baseSha,
+                BaseSize = null, // Exercise unsized base discovery on resized shard!
+                Url = deltaUrl,
+                Size = csharpDelta.Length,
+                Sha256 = csharpDeltaSha
+            }
+        };
+        var deltaFromSelection = selection with { Files = [deltaFromFile] };
+        var cacheDeltaPlan = await HellForgePack.PlanAsync(deltaFromSelection, NextExport(), []);
+        deltaFetches = 0; fullFetches = 0;
+        await HellForgePack.ExportAsync(cacheDeltaPlan, download: true, null, CancellationToken.None, _ => long.MaxValue,
+            downloadFile: async (asset, dest, token) =>
+            {
+                if (asset.Url == deltaUrl) { deltaFetches++; await File.WriteAllBytesAsync(dest, csharpDelta, token); }
+                else { fullFetches++; await File.WriteAllBytesAsync(dest, targetBytes, token); }
+            });
+        await HellForgePack.VerifyAsync(cacheDeltaPlan.Output, deltaFromSelection);
+        check(deltaFetches == 1 && fullFetches == 0,
+            "PlanAsync + ExportAsync discovers resized base shard from Clonedivers-HellForge-cache backup even when baseSize is omitted");
+
+        // 2. Corrupt delta fallback to full shard download (both outer-hash-mismatch delta AND valid-outer-hash corrupt CDELTA1 stream)
+        Directory.Delete(cacheDeltaPlan.Output, true);
+
+        var outerMismatchPlan = await HellForgePack.PlanAsync(deltaFromSelection, NextExport(), []);
+        deltaFetches = 0; fullFetches = 0;
+        await HellForgePack.ExportAsync(outerMismatchPlan, download: true, null, CancellationToken.None, _ => long.MaxValue,
+            downloadFile: async (asset, dest, token) =>
+            {
+                if (asset.Url == deltaUrl) { deltaFetches++; await File.WriteAllBytesAsync(dest, "corrupt-bytes"u8.ToArray(), token); }
+                else { fullFetches++; await File.WriteAllBytesAsync(dest, targetBytes, token); }
+            });
+        await HellForgePack.VerifyAsync(outerMismatchPlan.Output, deltaFromSelection);
+        check(deltaFetches == 1 && fullFetches == 1,
+            "delta SHA-256 download mismatch deletes partial delta and falls back to full shard download");
+        Directory.Delete(outerMismatchPlan.Output, true);
+
+        var corruptDeltaBytes = csharpDelta.ToArray();
+        corruptDeltaBytes[^2] ^= 0xFF;
+        var corruptOuterSha = Convert.ToHexString(SHA256.HashData(corruptDeltaBytes)).ToLowerInvariant();
+        var corruptDeltaFile = deltaFromFile.Clone();
+        corruptDeltaFile.DeltaFrom!.Sha256 = corruptOuterSha;
+        corruptDeltaFile.DeltaFrom.Size = corruptDeltaBytes.Length;
+        var corruptSelection = selection with { Files = [corruptDeltaFile] };
+        var corruptPlan = await HellForgePack.PlanAsync(corruptSelection, NextExport(), []);
+        deltaFetches = 0; fullFetches = 0;
+        await HellForgePack.ExportAsync(corruptPlan, download: true, null, CancellationToken.None, _ => long.MaxValue,
+            downloadFile: async (asset, dest, token) =>
+            {
+                if (asset.Url == deltaUrl) { deltaFetches++; await File.WriteAllBytesAsync(dest, corruptDeltaBytes, token); }
+                else { fullFetches++; await File.WriteAllBytesAsync(dest, targetBytes, token); }
+            });
+        await HellForgePack.VerifyAsync(corruptPlan.Output, corruptSelection);
+        check(deltaFetches == 1 && fullFetches == 1 &&
+              (await File.ReadAllBytesAsync(Path.Combine(corruptPlan.Output, corruptDeltaFile.Name))).SequenceEqual(targetBytes),
+            "corrupt CDELTA1 stream cleanly discards staging artifacts and falls back to verified full shard download");
+
+        // Missing base file fallback to full shard download
+        Directory.Delete(backupFolder, true);
+        Directory.Delete(corruptPlan.Output, true);
+        var noBasePlan = await HellForgePack.PlanAsync(deltaFromSelection, NextExport(), []);
+        deltaFetches = 0; fullFetches = 0;
+        await HellForgePack.ExportAsync(noBasePlan, download: true, null, CancellationToken.None, _ => long.MaxValue,
+            downloadFile: async (asset, dest, token) =>
+            {
+                if (asset.Url == deltaUrl) { deltaFetches++; await File.WriteAllBytesAsync(dest, csharpDelta, token); }
+                else { fullFetches++; await File.WriteAllBytesAsync(dest, targetBytes, token); }
+            });
+        await HellForgePack.VerifyAsync(noBasePlan.Output, deltaFromSelection);
+        check(deltaFetches == 0 && fullFetches == 1,
+            "absent local base shard skips delta request and downloads full shard cleanly");
+
+        // 3. Zip-bomb / decompression bounds & unpinned delta URL rejection
+        foreach (var badUrl in new[]
+        {
+            "http://github.com/owendavidgoode/clonedivers/releases/download/r1/a.cdelta",
+            "https://evil.invalid/owendavidgoode/clonedivers/releases/download/r1/a.cdelta",
+            "https://github.com/evil/clonedivers/releases/download/r1/a.cdelta",
+            "https://github.com/owendavidgoode/clonedivers/releases/download/r1/a.cdelta?token=leak"
+        })
+        {
+            var badJson = JsonSerializer.Serialize(new
+            {
+                format = 3,
+                pack = new
+                {
+                    version = "1",
+                    textureProfiles = new[] { new { id = "full", name = "Full", description = "Full" } },
+                    options = Array.Empty<object>(),
+                    files = new[]
+                    {
+                        new
+                        {
+                            name = "9ba626afa44a3aa3.patch_0",
+                            size = targetBytes.Length,
+                            sha256 = targetSha,
+                            url = fullUrl,
+                            deltaFrom = new { baseSha256 = baseSha, url = badUrl, size = 100, sha256 = csharpDeltaSha }
+                        }
+                    }
+                }
+            });
+            check(Refuses<InvalidDataException>(() => Manifest.Parse(badJson)),
+                "Manifest.Parse rejects unpinned delta URL: " + badUrl);
+        }
+
+        // Craft a malicious zip-bomb CDELTA1 claiming INSERT of 64 MiB for a 64-byte target
+        var smallBase = new byte[64];
+        var smallTarget = new byte[64];
+        Array.Fill(smallTarget, (byte)0x42);
+        var smallBasePath = Path.Combine(area, "small-base.bin");
+        var bombPatchPath = Path.Combine(area, "bomb.cdelta");
+        var bombOutPath = Path.Combine(area, "bomb-out.bin");
+        await File.WriteAllBytesAsync(smallBasePath, smallBase);
+        using (var bombMs = new MemoryStream())
+        {
+            var hdr = new byte[PackArtifactEngine.DeltaHeaderSize];
+            "CDELTA1\0"u8.CopyTo(hdr);
+            hdr[8] = PackArtifactEngine.DeltaCodecBrotli;
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(hdr.AsSpan(12, 4), 1u);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(hdr.AsSpan(16, 8), smallBase.Length);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(hdr.AsSpan(24, 8), smallTarget.Length);
+            SHA256.HashData(smallBase).CopyTo(hdr.AsSpan(32, 32));
+            SHA256.HashData(smallTarget).CopyTo(hdr.AsSpan(64, 32));
+            bombMs.Write(hdr);
+            using (var brotli = new System.IO.Compression.BrotliStream(bombMs, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
+            {
+                var op = new byte[5];
+                op[0] = PackArtifactEngine.DeltaOpInsert;
+                System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(op.AsSpan(1, 4), 64 * 1024 * 1024);
+                brotli.Write(op);
+                brotli.Write(new byte[4096]);
+            }
+            await File.WriteAllBytesAsync(bombPatchPath, bombMs.ToArray());
+        }
+        bool bombRejected = false;
+        try
+        {
+            await PackArtifactEngine.ApplyDeltaAsync(smallBasePath, bombPatchPath, bombOutPath, smallTarget.Length,
+                Convert.ToHexString(SHA256.HashData(smallTarget)).ToLowerInvariant());
+        }
+        catch (InvalidDataException) { bombRejected = true; }
+        check(bombRejected && !File.Exists(bombOutPath) && !Directory.EnumerateFiles(area, "*.cdelta-tmp").Any(),
+            "CDELTA1 rejects oversized INSERT length (zip-bomb guard) before writing or leaving staged files");
+
+        // 4. Symlink / junction (ReparsePoint) refusal on base, delta, and target paths
+        var realDir = Directory.CreateDirectory(Path.Combine(area, "real-dir")).FullName;
+        var realBase = Path.Combine(realDir, "base.bin");
+        var realDelta = Path.Combine(realDir, "patch.cdelta");
+        await File.WriteAllBytesAsync(realBase, baseBytes);
+        await File.WriteAllBytesAsync(realDelta, csharpDelta);
+        var linkedDir = Path.Combine(area, "linked-dir");
+        if (TryCreateJunction(linkedDir, realDir))
+        {
+            try
+            {
+                bool baseLinkRefused = false, deltaLinkRefused = false, targetLinkRefused = false;
+                try { await PackArtifactEngine.ApplyDeltaAsync(Path.Combine(linkedDir, "base.bin"), realDelta, Path.Combine(area, "out1.bin"), targetBytes.Length, targetSha); }
+                catch (InvalidDataException) { baseLinkRefused = true; }
+                try { await PackArtifactEngine.ApplyDeltaAsync(realBase, Path.Combine(linkedDir, "patch.cdelta"), Path.Combine(area, "out2.bin"), targetBytes.Length, targetSha); }
+                catch (InvalidDataException) { deltaLinkRefused = true; }
+                try { await PackArtifactEngine.ApplyDeltaAsync(realBase, realDelta, Path.Combine(linkedDir, "out3.bin"), targetBytes.Length, targetSha); }
+                catch (InvalidDataException) { targetLinkRefused = true; }
+
+                // Also verify ExportAsync refuses a linked base path fail-closed (never silently swallowing a reparse-point violation)
+                var linkedExportPlan = new HellForgePack.Plan(deltaFromSelection, NextExport(), new())
+                {
+                    BaseLocal = new(StringComparer.OrdinalIgnoreCase) { [baseSha] = Path.Combine(linkedDir, "base.bin") }
+                };
+                bool exportLinkRefused = false;
+                try
+                {
+                    await HellForgePack.ExportAsync(linkedExportPlan, download: true, null, CancellationToken.None, _ => long.MaxValue,
+                        downloadFile: (_, dest, token) => File.WriteAllBytesAsync(dest, csharpDelta, token));
+                }
+                catch (InvalidDataException) { exportLinkRefused = true; }
+
+                check(baseLinkRefused && deltaLinkRefused && targetLinkRefused && exportLinkRefused && !File.Exists(Path.Combine(realDir, "out3.bin")),
+                    "ApplyDeltaAsync and ExportAsync refuse reparse-point / symlinked base, delta, and target paths fail-closed");
+            }
+            finally
+            {
+                if (Directory.Exists(linkedDir)) Directory.Delete(linkedDir);
+            }
+        }
+    }
+
+    static string? FindRepoRoot()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
+            if (File.Exists(Path.Combine(dir.FullName, "Clonedivers", "PackCore.cs")))
+                return dir.FullName;
+        return null;
+    }
+
+    static int RunPowerShellScript(string scriptPath, params string[] arguments)
+    {
+        var info = new ProcessStartInfo("powershell.exe") { UseShellExecute = false, CreateNoWindow = true };
+        info.ArgumentList.Add("-NoProfile");
+        info.ArgumentList.Add("-NonInteractive");
+        info.ArgumentList.Add("-ExecutionPolicy");
+        info.ArgumentList.Add("Bypass");
+        info.ArgumentList.Add("-File");
+        info.ArgumentList.Add(scriptPath);
+        foreach (var arg in arguments) info.ArgumentList.Add(arg);
+        using var proc = Process.Start(info)!;
+        proc.WaitForExit();
+        return proc.ExitCode;
     }
     internal static bool TryCreateJunction(string link, string target)
     {

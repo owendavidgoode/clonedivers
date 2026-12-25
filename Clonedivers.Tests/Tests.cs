@@ -1229,7 +1229,7 @@ static class TestProgram
         Rejects(() => Pack.Install(game, new[] { unsafeZip }, null, CancellationToken.None), "ZIP install rejects Windows device names before mutation");
         Check(File.ReadAllText(outside) == "sentinel" && File.ReadAllText(Path.Combine(data, "A.patch_0")) == "installed", "all hostile metadata tests preserve the outside and installed files");
 
-        var app = new AppRelease { Version = "1.3.3", Size = 5, Sha256 = new string('a', 64) }; app.Url = app.PinnedUrl;
+        var app = new AppRelease { Version = "1.3.3", Size = 5, Sha256 = new string('a', 64), Signature = "l1X6mgugwVjSuu95XV9jGzd35CiK58Wq/nQHVzv2Xf2E3boNw3YqaxkRNnZCvN94MiyddTDacBbv/yA66m+mmg==" }; app.Url = app.PinnedUrl;
         Check(app.CanSelfUpdate(null, "1.3.2"), "a valid pinned newer release can self-update normally");
         Check(!app.CanSelfUpdate("http://localhost/manifest.json", "1.3.2") && !app.CanSelfUpdate(Pack.ManifestUrl, "1.3.2"), "any explicit manifest override disables executable self-update, even with a pinned app URL");
         app.Url = "https://example.com/Clonedivers.exe";

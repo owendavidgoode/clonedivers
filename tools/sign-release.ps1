@@ -1,0 +1,308 @@
+# Detached ECDSA P-256 release metadata signer and verifier (Windows PowerShell 5.1 & PowerShell 7+).
+# Signs canonical release payloads ("clonedivers-release-v1|{channel}|{version}|{url}|{size}|{sha256}")
+# for Windows manifest feeds (app.signature) and Linux clonedivers-forge-channel.json.
+param(
+    [ValidateSet('Sign', 'Verify', 'SignCanonical')]
+    [string]$Action = 'Sign',
+    [string]$KeyPath = 'C:\Users\goode\Clonedivers-QA\keys\clonedivers-release-signing-p256.pem',
+    [string[]]$ManifestPath = @(),
+    [string]$ForgeChannelPath = '',
+    [string]$LinuxTarballPath = '',
+    [string]$ReleaseTag = '',
+    [AllowEmptyString()]
+    [string]$CanonicalChannel = '',
+    [string]$CanonicalVersion = '',
+    [string]$CanonicalUrl = '',
+    [long]$CanonicalSize = 0,
+    [string]$CanonicalSha256 = '',
+    [string]$PublicKeySpkiBase64 = 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEWawN8GbKwKWtHL0bC35cQTFsSsFpT2hiNV4Cc7zsvGGB30lnCAd+Y6v+GJalEoyjx96NeTE6Voo1WvlOmnjKsg==',
+    [switch]$AllowExternalTestKey
+)
+
+$ErrorActionPreference = 'Stop'
+$repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+function Test-PinnedReleaseUrl([string]$Url) {
+    if ([string]::IsNullOrWhiteSpace($Url)) { return $false }
+    if ($Url.IndexOfAny([char[]]@('|', "`r", "`n", "`0")) -ge 0) { return $false }
+    $uri = $null
+    if (-not [Uri]::TryCreate($Url, [UriKind]::Absolute, [ref]$uri)) { return $false }
+    if ($uri.Scheme -cne 'https' -or $uri.Host -cne 'github.com' -or -not $uri.IsDefaultPort) { return $false }
+    if (-not [string]::IsNullOrEmpty($uri.UserInfo) -or -not [string]::IsNullOrEmpty($uri.Query) -or -not [string]::IsNullOrEmpty($uri.Fragment)) { return $false }
+    if (-not $uri.AbsolutePath.StartsWith('/owendavidgoode/clonedivers/releases/download/', [StringComparison]::Ordinal)) { return $false }
+    $rest = $uri.AbsolutePath.Substring('/owendavidgoode/clonedivers/releases/download/'.Length)
+    if ($rest -notmatch '\A[^/\\]+\/[^/\\]+\z' -or $rest.Contains('..') -or $Url.IndexOf('%2e', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or $Url.IndexOf('%2f', [StringComparison]::OrdinalIgnoreCase) -ge 0 -or $Url.IndexOf('%5c', [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        return $false
+    }
+    return $true
+}
+
+function Get-CanonicalReleasePayload([string]$Channel, [string]$Version, [string]$Url, [long]$Size, [string]$Sha256) {
+    $normChannel = if ($null -eq $Channel) { '' } else { $Channel.Trim() }
+    if ($normChannel -notmatch '\A[a-z0-9-]*\z') {
+        throw "Invalid release channel '$normChannel'."
+    }
+    if ([string]::IsNullOrWhiteSpace($Version) -or $Version -notmatch '\A\d+\.\d+\.\d+\z') {
+        throw "Invalid release version '$Version'."
+    }
+    if (-not (Test-PinnedReleaseUrl $Url)) {
+        throw "Release URL is not a pinned Clonedivers GitHub release asset: $Url"
+    }
+    if ($Size -le 0) {
+        throw "Release asset size must be positive: $Size"
+    }
+    if ([string]::IsNullOrWhiteSpace($Sha256) -or $Sha256.Trim() -notmatch '\A[0-9a-fA-F]{64}\z') {
+        throw "Invalid release SHA-256 digest."
+    }
+    $normSha = $Sha256.Trim().ToLowerInvariant()
+    $sizeText = $Size.ToString([System.Globalization.CultureInfo]::InvariantCulture)
+    return "clonedivers-release-v1|$normChannel|$Version|$Url|$sizeText|$normSha"
+}
+
+function Import-P256PublicKeyFromSpki([string]$SpkiBase64) {
+    $spki = [Convert]::FromBase64String($SpkiBase64)
+    # Standard P-256 SPKI DER is 91 bytes ending with 0x03 0x42 0x00 0x04 <X:32> <Y:32>
+    if ($spki.Length -ne 91 -or $spki[23] -ne 0x03 -or $spki[24] -ne 0x42 -or $spki[25] -ne 0x00 -or $spki[26] -ne 0x04) {
+        throw 'Unsupported ECDSA P-256 SubjectPublicKeyInfo format.'
+    }
+    # ECS1 magic = 0x31534345, cbKey = 32
+    [byte[]]$header = @(0x45, 0x43, 0x53, 0x31, 0x20, 0x00, 0x00, 0x00)
+    [byte[]]$xy = $spki[27..90]
+    [byte[]]$blob = $header + $xy
+    $cngKey = [System.Security.Cryptography.CngKey]::Import($blob, [System.Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob)
+    $ecdsa = New-Object System.Security.Cryptography.ECDsaCng($cngKey)
+    $ecdsa.HashAlgorithm = [System.Security.Cryptography.CngAlgorithm]::Sha256
+    return $ecdsa
+}
+
+function Import-P256PrivateKeyFromPem([string]$PemFile) {
+    $fullKeyPath = [IO.Path]::GetFullPath($PemFile)
+    $repoPrefix = $repoRoot.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+    if ($fullKeyPath.Equals($repoRoot, [StringComparison]::OrdinalIgnoreCase) -or $fullKeyPath.StartsWith($repoPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Refusing private key inside git repository: $fullKeyPath"
+    }
+    if (-not (Test-Path -LiteralPath $fullKeyPath -PathType Leaf)) {
+        throw "Signing private key not found at: $fullKeyPath"
+    }
+    $attr = [IO.File]::GetAttributes($fullKeyPath)
+    if (($attr -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Refusing symlinked or reparse-point private key: $fullKeyPath"
+    }
+    $pem = [IO.File]::ReadAllText($fullKeyPath)
+    if ($pem -notmatch '(?s)-----BEGIN PRIVATE KEY-----(.+?)-----END PRIVATE KEY-----') {
+        throw 'Expected PKCS#8 PEM (-----BEGIN PRIVATE KEY-----) for P-256 release signing key.'
+    }
+    $b64 = ($Matches[1] -replace '\s+', '')
+    $der = [Convert]::FromBase64String($b64)
+    # Locate prime256v1 OID (06 08 2A 86 48 CE 3D 03 01 07) and 32-byte private scalar (04 20 <d:32>) + uncompressed point (00 04 <X:32> <Y:32>)
+    [byte[]]$p256Oid = @(0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07)
+    $hasOid = $false
+    for ($i = 0; $i -le $der.Length - $p256Oid.Length; $i++) {
+        $match = $true
+        for ($j = 0; $j -lt $p256Oid.Length; $j++) {
+            if ($der[$i + $j] -ne $p256Oid[$j]) { $match = $false; break }
+        }
+        if ($match) { $hasOid = $true; break }
+    }
+    if (-not $hasOid) { throw 'PKCS#8 key is not an ECDSA nistP256 (prime256v1) key.' }
+
+    $dOffset = -1
+    for ($i = 20; $i -le $der.Length - 34; $i++) {
+        if ($der[$i] -eq 0x02 -and $der[$i + 1] -eq 0x01 -and $der[$i + 2] -eq 0x01 -and $der[$i + 3] -eq 0x04 -and $der[$i + 4] -eq 0x20) {
+            $dOffset = $i + 5
+            break
+        }
+    }
+    if ($dOffset -lt 0) { throw 'Could not parse 32-byte P-256 scalar from PKCS#8 structure.' }
+    [byte[]]$d = $der[$dOffset..($dOffset + 31)]
+
+    $pubOffset = -1
+    for ($i = $dOffset + 32; $i -le $der.Length - 66; $i++) {
+        if ($der[$i] -eq 0x03 -and $der[$i + 1] -eq 0x42 -and $der[$i + 2] -eq 0x00 -and $der[$i + 3] -eq 0x04) {
+            $pubOffset = $i + 4
+            break
+        }
+    }
+    if ($pubOffset -lt 0) { throw 'PKCS#8 P-256 key must include the uncompressed public point.' }
+    [byte[]]$x = $der[$pubOffset..($pubOffset + 31)]
+    [byte[]]$y = $der[($pubOffset + 32)..($pubOffset + 63)]
+
+    [byte[]]$spkiPrefix = @(
+        0x30, 0x59,
+        0x30, 0x13,
+          0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01,
+          0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07,
+        0x03, 0x42, 0x00, 0x04
+    )
+    $derivedSpkiBase64 = [Convert]::ToBase64String(($spkiPrefix + $x + $y))
+    if (-not $AllowExternalTestKey -and $derivedSpkiBase64 -cne $PublicKeySpkiBase64) {
+        throw 'Private key does not match the embedded production Clonedivers public key.'
+    }
+
+    # ECS2 magic = 0x32534345, cbKey = 32
+    [byte[]]$header = @(0x45, 0x43, 0x53, 0x32, 0x20, 0x00, 0x00, 0x00)
+    [byte[]]$blob = $header + $x + $y + $d
+    $cngKey = [System.Security.Cryptography.CngKey]::Import($blob, [System.Security.Cryptography.CngKeyBlobFormat]::EccPrivateBlob)
+    $ecdsa = New-Object System.Security.Cryptography.ECDsaCng($cngKey)
+    $ecdsa.HashAlgorithm = [System.Security.Cryptography.CngAlgorithm]::Sha256
+    return @{ Signer = $ecdsa; PublicSpkiBase64 = $derivedSpkiBase64 }
+}
+
+function Sign-CanonicalString([System.Security.Cryptography.ECDsa]$Signer, [System.Security.Cryptography.ECDsa]$Verifier, [string]$Canonical) {
+    $data = $utf8NoBom.GetBytes($Canonical)
+    $sig = $Signer.SignData($data)
+    if ($sig.Length -ne 64) { throw "Unexpected P-256 IEEE P1363 signature byte length: $($sig.Length)" }
+    if (-not $Verifier.VerifyData($data, $sig)) {
+        throw 'Self-verification of generated ECDSA P-256 signature failed.'
+    }
+    return [Convert]::ToBase64String($sig)
+}
+
+function Test-CanonicalSignature([System.Security.Cryptography.ECDsa]$Verifier, [string]$Canonical, [string]$SignatureBase64) {
+    if ([string]::IsNullOrWhiteSpace($SignatureBase64) -or $SignatureBase64.Length -gt 256) { return $false }
+    try {
+        $sig = [Convert]::FromBase64String($SignatureBase64.Trim())
+    } catch {
+        return $false
+    }
+    if ($sig.Length -ne 64) { return $false }
+    $data = $utf8NoBom.GetBytes($Canonical)
+    return $Verifier.VerifyData($data, $sig)
+}
+
+function Get-FileSha256Lower([string]$FilePath) {
+    (Get-FileHash -Algorithm SHA256 -LiteralPath $FilePath).Hash.ToLowerInvariant()
+}
+
+function Write-AtomicUtf8([string]$TargetPath, [string]$Content) {
+    $full = [IO.Path]::GetFullPath($TargetPath)
+    if ((Test-Path -LiteralPath $full) -and (([IO.File]::GetAttributes($full) -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
+        throw "Refusing to overwrite symlinked file: $full"
+    }
+    $dir = [IO.Path]::GetDirectoryName($full)
+    $tmp = Join-Path $dir ('.' + [IO.Path]::GetFileName($full) + '.' + [Guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        [IO.File]::WriteAllText($tmp, $Content, $utf8NoBom)
+        if (Test-Path -LiteralPath $full) { [IO.File]::Delete($full) }
+        [IO.File]::Move($tmp, $full)
+    } finally {
+        if (Test-Path -LiteralPath $tmp) { [IO.File]::Delete($tmp) }
+    }
+}
+
+if ($Action -eq 'SignCanonical') {
+    $loaded = Import-P256PrivateKeyFromPem $KeyPath
+    $signer = $loaded.Signer
+    $verifier = Import-P256PublicKeyFromSpki $loaded.PublicSpkiBase64
+    try {
+        $canonical = Get-CanonicalReleasePayload $CanonicalChannel $CanonicalVersion $CanonicalUrl $CanonicalSize $CanonicalSha256
+        $sig = Sign-CanonicalString $signer $verifier $canonical
+        Write-Output $sig
+        return
+    } finally {
+        $verifier.Dispose()
+        $signer.Dispose()
+    }
+}
+
+if ($ManifestPath.Count -eq 0 -and [string]::IsNullOrWhiteSpace($ForgeChannelPath)) {
+    throw 'Specify at least one -ManifestPath and/or -ForgeChannelPath.'
+}
+
+$keyMaterial = $null
+$signer = $null
+$verifier = $null
+try {
+    if ($Action -eq 'Sign') {
+        $keyMaterial = Import-P256PrivateKeyFromPem $KeyPath
+        $signer = $keyMaterial.Signer
+        $verifier = Import-P256PublicKeyFromSpki $keyMaterial.PublicSpkiBase64
+    } else {
+        $verifier = Import-P256PublicKeyFromSpki $PublicKeySpkiBase64
+    }
+
+    foreach ($mPath in $ManifestPath) {
+        $fullM = [IO.Path]::GetFullPath($mPath)
+        if (-not (Test-Path -LiteralPath $fullM -PathType Leaf)) { throw "Manifest not found: $fullM" }
+        $raw = [IO.File]::ReadAllText($fullM, $utf8NoBom)
+        $manifest = $raw | ConvertFrom-Json
+        if (-not $manifest.app) { throw "Manifest has no 'app' release block: $fullM" }
+        $app = $manifest.app
+        $channel = if ($null -ne $app.PSObject.Properties['channel'] -and $null -ne $app.channel) { [string]$app.channel } else { '' }
+        $expectedUrl = "https://github.com/owendavidgoode/clonedivers/releases/download/v$($app.version)/Clonedivers.exe"
+        if ([string]$app.url -cne $expectedUrl) {
+            throw "App URL '$($app.url)' does not match pinned release URL '$expectedUrl'."
+        }
+        $canonical = Get-CanonicalReleasePayload $channel ([string]$app.version) ([string]$app.url) ([long]$app.size) ([string]$app.sha256)
+        if ($Action -eq 'Sign') {
+            $sig = Sign-CanonicalString $signer $verifier $canonical
+            $app | Add-Member -Force -NotePropertyName signature -NotePropertyValue $sig
+            $jsonOut = ($manifest | ConvertTo-Json -Depth 16) + "`n"
+            Write-AtomicUtf8 $fullM $jsonOut
+            Write-Host "SIGNED manifest app v$($app.version) ($channel): $fullM"
+        } else {
+            $existingSig = if ($null -ne $app.PSObject.Properties['signature']) { [string]$app.signature } else { '' }
+            if (-not (Test-CanonicalSignature $verifier $canonical $existingSig)) {
+                throw "Signature verification FAILED for manifest: $fullM"
+            }
+            Write-Host "VERIFIED manifest app v$($app.version) ($channel): $fullM"
+        }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($ForgeChannelPath)) {
+        $fullC = [IO.Path]::GetFullPath($ForgeChannelPath)
+        if (-not (Test-Path -LiteralPath $fullC -PathType Leaf)) { throw "Forge channel metadata not found: $fullC" }
+        $channelObj = [IO.File]::ReadAllText($fullC, $utf8NoBom) | ConvertFrom-Json
+        if ([string]$channelObj.channel -cne 'forge') { throw "Forge channel metadata must have channel='forge'." }
+        $arch = [string]$channelObj.architecture
+        if ($arch -notin @('x64', 'arm64')) { throw "Unsupported architecture in Forge channel metadata: $arch" }
+        $linuxVersion = [string]$channelObj.versions.linux
+        if ($linuxVersion -notmatch '\A\d+\.\d+\.\d+\z') { throw "Invalid versions.linux in Forge channel metadata: $linuxVersion" }
+
+        if ($Action -eq 'Sign') {
+            if ([string]::IsNullOrWhiteSpace($LinuxTarballPath) -or -not (Test-Path -LiteralPath $LinuxTarballPath -PathType Leaf)) {
+                throw 'Signing clonedivers-forge-channel.json requires -LinuxTarballPath pointing to Clonedivers-linux-<arch>.tar.gz.'
+            }
+            $tag = if (-not [string]::IsNullOrWhiteSpace($ReleaseTag)) { $ReleaseTag.Trim() } else { "linux-v$linuxVersion" }
+            if ($tag -cne "linux-v$linuxVersion" -and $tag -cne "v$linuxVersion") {
+                throw "ReleaseTag '$tag' does not match versions.linux '$linuxVersion'."
+            }
+            $tarItem = Get-Item -LiteralPath $LinuxTarballPath
+            $expectedTarName = "Clonedivers-linux-$arch.tar.gz"
+            if ($tarItem.Name -cne $expectedTarName) {
+                throw "Linux tarball file name '$($tarItem.Name)' must be '$expectedTarName'."
+            }
+            $tarSize = [long]$tarItem.Length
+            $tarSha = Get-FileSha256Lower $tarItem.FullName
+            $tarUrl = "https://github.com/owendavidgoode/clonedivers/releases/download/$tag/$expectedTarName"
+            $canonical = Get-CanonicalReleasePayload 'forge' $linuxVersion $tarUrl $tarSize $tarSha
+            $sig = Sign-CanonicalString $signer $verifier $canonical
+            $channelObj | Add-Member -Force -NotePropertyName url -NotePropertyValue $tarUrl
+            $channelObj | Add-Member -Force -NotePropertyName size -NotePropertyValue $tarSize
+            $channelObj | Add-Member -Force -NotePropertyName sha256 -NotePropertyValue $tarSha
+            $channelObj | Add-Member -Force -NotePropertyName signature -NotePropertyValue $sig
+            $jsonOut = ($channelObj | ConvertTo-Json -Depth 12 -Compress) + "`n"
+            Write-AtomicUtf8 $fullC $jsonOut
+            Write-Host "SIGNED Linux Forge channel v$linuxVersion ($arch, $tag): $fullC"
+        } else {
+            $tarUrl = [string]$channelObj.url
+            $tarSize = [long]$channelObj.size
+            $tarSha = [string]$channelObj.sha256
+            $existingSig = [string]$channelObj.signature
+            $tag = if (-not [string]::IsNullOrWhiteSpace($ReleaseTag)) { $ReleaseTag.Trim() } else { '' }
+            if ($tag) {
+                $expectedUrl = "https://github.com/owendavidgoode/clonedivers/releases/download/$tag/Clonedivers-linux-$arch.tar.gz"
+                if ($tarUrl -cne $expectedUrl) { throw "Forge channel URL '$tarUrl' does not match expected '$expectedUrl'." }
+            }
+            $canonical = Get-CanonicalReleasePayload 'forge' $linuxVersion $tarUrl $tarSize $tarSha
+            if (-not (Test-CanonicalSignature $verifier $canonical $existingSig)) {
+                throw "Signature verification FAILED for Forge channel metadata: $fullC"
+            }
+            Write-Host "VERIFIED Linux Forge channel v$linuxVersion ($arch): $fullC"
+        }
+    }
+} finally {
+    if ($null -ne $verifier) { $verifier.Dispose() }
+    if ($null -ne $signer) { $signer.Dispose() }
+}

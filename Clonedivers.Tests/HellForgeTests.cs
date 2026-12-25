@@ -380,7 +380,7 @@ static class HellForgeTests
 
     internal static void FormLayoutTests(Action<bool, string> check)
     {
-        var futureSteamRelease = new AppRelease { Version = "999.0.0", Url = "https://github.com/owendavidgoode/clonedivers/releases/download/v999.0.0/Clonedivers.exe", Size = 1, Sha256 = new string('a', 64) };
+        var futureSteamRelease = new AppRelease { Version = "999.0.0", Url = "https://github.com/owendavidgoode/clonedivers/releases/download/v999.0.0/Clonedivers.exe", Size = 1, Sha256 = new string('a', 64), Signature = "G1pudwW/8tIMnSgR/fenifTv3KfaYVp8NnDpWPnGpVPYvrljbgfTtPmOlpbiVcJBUatmFU9Wk+v4XSpW4sObMg==" };
         using (var fallback = new MainForm(new Settings(), null, preview: true, allowAppUpdates: false))
             check(!fallback.CanUpdateApp(futureSteamRelease), "Forge's Steam fallback cannot replace the Forge executable with a future legacy-channel release");
         using (var legacy = new MainForm(new Settings(), null, preview: true))

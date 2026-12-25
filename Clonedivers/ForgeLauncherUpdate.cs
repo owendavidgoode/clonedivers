@@ -8,7 +8,18 @@ internal static class ForgeLauncherUpdate
     static string Hash(string path) { using var stream = File.OpenRead(path); return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant(); }
     internal static bool IsOffer(AppRelease? app, string current) => app is { Channel: "forge" }
         && System.Version.TryParse(app.Version, out var version) && version >= new System.Version(1, 10, 0)
+        && app.HasValidSignature
         && app.CanSelfUpdate(null, current);
+
+    internal static void RequireSignedOfferBeforeSwap(AppRelease? app, string current, string downloadedPath)
+    {
+        if (!IsOffer(app, current))
+            throw new InvalidDataException("Refusing self-update swap without a valid ECDSA P-256 release signature.");
+        FileSafety.RejectLink(downloadedPath);
+        var info = new FileInfo(downloadedPath);
+        if (!info.Exists || info.Length != app!.Size || !Hash(downloadedPath).Equals(app.Sha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Downloaded launcher failed size or SHA-256 verification before swap.");
+    }
 
     internal static async Task<AppRelease?> CheckAsync(string current, CancellationToken ct,
         Func<CancellationToken, Task<Manifest>>? fetch = null)

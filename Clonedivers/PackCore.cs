@@ -112,6 +112,15 @@ public static class FileSafety
         if (named) ValidatePatchName(file.Name);
         if (file.Size == 0 && !string.Equals(file.Sha256, PackFile.EmptySha, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("An empty file must have the empty-file SHA-256.");
+        if (file.DeltaFrom is not null) file.DeltaFrom.Validate();
+        if (file.Deltas is not null)
+        {
+            foreach (var delta in file.Deltas)
+            {
+                if (delta is null) throw new InvalidDataException("Pack delta list contains a null descriptor.");
+                delta.Validate();
+            }
+        }
     }
 
     public static void ValidateTargets(IReadOnlyList<PackFile>? files)
@@ -471,6 +480,40 @@ public static class Game
         Process.Start(new ProcessStartInfo("steam://rungameid/" + GameLocator.SteamAppId) { UseShellExecute = true });
 }
 
+/// <summary>Optional sub-archive binary delta patch (CDELTA1 + Brotli) reconstructing a pack shard from a verified local base shard.</summary>
+public sealed class PackFileDelta
+{
+    public const long MaxDeltaBytes = 512L * 1024 * 1024;
+    public const long MaxBaseBytes = 4L * 1024 * 1024 * 1024;
+
+    public string BaseSha256 { get; set; } = "";
+    public long? BaseSize { get; set; }
+    public string Url { get; set; } = "";
+    public long Size { get; set; }
+    public string Sha256 { get; set; } = "";
+
+    public void Normalize()
+    {
+        BaseSha256 = (BaseSha256 ?? "").Trim().ToLowerInvariant();
+        Sha256 = (Sha256 ?? "").Trim().ToLowerInvariant();
+        Url = (Url ?? "").Trim();
+    }
+
+    public void Validate()
+    {
+        if (!FileSafety.IsSha256(BaseSha256) || !FileSafety.IsSha256(Sha256))
+            throw new InvalidDataException("Pack delta descriptors require valid hexadecimal baseSha256 and sha256 digests.");
+        if (Size <= 0 || Size > MaxDeltaBytes)
+            throw new InvalidDataException("Pack delta descriptors require a positive bounded patch size.");
+        if (BaseSize is < 0 or > MaxBaseBytes)
+            throw new InvalidDataException("Pack delta baseSize is out of bounds.");
+        if (!ReleaseSigning.IsPinnedReleaseAssetUrl(Url))
+            throw new InvalidDataException("Pack delta URLs must point strictly to Clonedivers GitHub release assets.");
+    }
+
+    public PackFileDelta Clone() => new() { BaseSha256 = BaseSha256, BaseSize = BaseSize, Url = Url, Size = Size, Sha256 = Sha256 };
+}
+
 /// <summary>One file of the pack. Format 2 (manifest.json) lists every *.patch_* file by its final name;
 /// format 1 (the frozen pack.json for 1.2.0) lists zip parts without names.</summary>
 public sealed class PackFile
@@ -483,12 +526,27 @@ public sealed class PackFile
     public string? UnlessOption { get; set; }    // skipped while this option is ON (the base file a variant replaces)
     public List<string>? Modes { get; set; }     // format 3: allowed visual modes; null means both modded modes
     public List<string>? TextureProfiles { get; set; } // format 3: allowed texture profile IDs; null means all
+    public PackFileDelta? DeltaFrom { get; set; }
+    public List<PackFileDelta>? Deltas { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IEnumerable<PackFileDelta> EffectiveDeltas
+    {
+        get
+        {
+            if (DeltaFrom is not null) yield return DeltaFrom;
+            if (Deltas is not null)
+                foreach (var d in Deltas)
+                    if (d is not null) yield return d;
+        }
+    }
 
     /// <summary>SHA-256 of an empty file. 182 of the 604 r3 files are empty companions, so it is special-cased everywhere.</summary>
     public const string EmptySha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
     public PackFile Clone() => new() { Name = Name, Url = Url, Size = Size, Sha256 = Sha256, Option = Option, UnlessOption = UnlessOption,
-        Modes = Modes?.ToList(), TextureProfiles = TextureProfiles?.ToList() };
+        Modes = Modes?.ToList(), TextureProfiles = TextureProfiles?.ToList(),
+        DeltaFrom = DeltaFrom?.Clone(), Deltas = Deltas?.Select(d => d.Clone()).ToList() };
 }
 
 /// <summary>A group of pack files friends can switch on or off (the Republic Commando squad, say). Files carry the option id;
@@ -524,6 +582,224 @@ public sealed class PackManifest
     public bool IsPerFile => Files.Count > 0 && Files.All(f => f.Name.Length > 0);
 }
 
+/// <summary>Detached ECDSA P-256 (nistP256 + SHA-256) signature verification over canonical Clonedivers release metadata.</summary>
+public static class ReleaseSigning
+{
+    public const string DomainPrefix = "clonedivers-release-v1";
+    public const string ReleaseDownloadPrefix = "/owendavidgoode/clonedivers/releases/download/";
+    public const string PinnedPublicKeySpkiBase64 =
+        "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEWawN8GbKwKWtHL0bC35cQTFsSsFpT2hiNV4Cc7zsvGGB30lnCAd+Y6v+GJalEoyjx96NeTE6Voo1WvlOmnjKsg==";
+
+    static readonly byte[] PinnedPublicKeySpkiBytes = Convert.FromBase64String(PinnedPublicKeySpkiBase64);
+    const int P256P1363SignatureBytes = 64;
+    const int MaxSignatureBase64Chars = 256;
+    const int MaxChannelJsonBytes = 65536;
+
+    public static ReadOnlySpan<byte> PinnedPublicKeySpki => PinnedPublicKeySpkiBytes;
+
+    public static bool IsPinnedReleaseAssetUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || url.IndexOfAny(['|', '\r', '\n', '\0', '\\']) >= 0)
+            return false;
+        if (url.Contains("%2e", StringComparison.OrdinalIgnoreCase) ||
+            url.Contains("%2f", StringComparison.OrdinalIgnoreCase) ||
+            url.Contains("%5c", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            return false;
+        if (!string.Equals(uri.Scheme, "https", StringComparison.Ordinal) ||
+            !string.Equals(uri.Host, "github.com", StringComparison.Ordinal) ||
+            !uri.IsDefaultPort ||
+            !string.IsNullOrEmpty(uri.UserInfo) ||
+            !string.IsNullOrEmpty(uri.Query) ||
+            !string.IsNullOrEmpty(uri.Fragment) ||
+            !uri.AbsolutePath.StartsWith(ReleaseDownloadPrefix, StringComparison.Ordinal))
+            return false;
+        var rest = uri.AbsolutePath[ReleaseDownloadPrefix.Length..];
+        int slash = rest.IndexOf('/');
+        if (slash <= 0 || slash >= rest.Length - 1 || rest.IndexOf('/', slash + 1) >= 0)
+            return false;
+        var tag = rest[..slash];
+        var asset = rest[(slash + 1)..];
+        return tag is not ("." or "..") && asset is not ("." or "..") && !tag.Contains("..") && !asset.Contains("..");
+    }
+
+    public static bool TryBuildCanonicalPayload(
+        string? channel,
+        string? version,
+        string? url,
+        long size,
+        string? sha256,
+        out string canonical)
+    {
+        canonical = "";
+        var normChannel = (channel ?? "").Trim();
+        if (!normChannel.All(c => c is (>= 'a' and <= 'z') or (>= '0' and <= '9') or '-'))
+            return false;
+        if (string.IsNullOrWhiteSpace(version) || !Regex.IsMatch(version, @"\A\d+\.\d+\.\d+\z") || !System.Version.TryParse(version, out _))
+            return false;
+        if (!IsPinnedReleaseAssetUrl(url) || size <= 0 || !FileSafety.IsSha256(sha256))
+            return false;
+        var normSha = sha256!.ToLowerInvariant();
+        var sizeStr = size.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        canonical = $"{DomainPrefix}|{normChannel}|{version}|{url}|{sizeStr}|{normSha}";
+        return true;
+    }
+
+    public static bool Verify(
+        string? channel,
+        string? version,
+        string? url,
+        long size,
+        string? sha256,
+        string? signatureBase64) =>
+        Verify(channel, version, url, size, sha256, signatureBase64, PinnedPublicKeySpkiBytes);
+
+    public static bool Verify(
+        string? channel,
+        string? version,
+        string? url,
+        long size,
+        string? sha256,
+        string? signatureBase64,
+        ReadOnlySpan<byte> publicKeySpki)
+    {
+        if (publicKeySpki.IsEmpty || string.IsNullOrWhiteSpace(signatureBase64))
+            return false;
+        var trimmedSig = signatureBase64.Trim();
+        if (trimmedSig.Length == 0 || trimmedSig.Length > MaxSignatureBase64Chars)
+            return false;
+        if (!TryBuildCanonicalPayload(channel, version, url, size, sha256, out var canonical))
+            return false;
+        Span<byte> sigBytes = stackalloc byte[P256P1363SignatureBytes + 8];
+        if (!Convert.TryFromBase64String(trimmedSig, sigBytes, out int written) || written != P256P1363SignatureBytes)
+            return false;
+        try
+        {
+            using var ecdsa = ECDsa.Create();
+            ecdsa.ImportSubjectPublicKeyInfo(publicKeySpki, out int bytesRead);
+            if (bytesRead != publicKeySpki.Length || ecdsa.KeySize != 256)
+                return false;
+            var parameters = ecdsa.ExportParameters(false);
+            if (parameters.Curve.Oid?.Value is { } oid && oid != "1.2.840.10045.3.1.7")
+                return false;
+            var payloadBytes = System.Text.Encoding.UTF8.GetBytes(canonical);
+            return ecdsa.VerifyData(
+                payloadBytes,
+                sigBytes[..P256P1363SignatureBytes],
+                HashAlgorithmName.SHA256,
+                DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+        }
+        catch (CryptographicException)
+        {
+            return false;
+        }
+    }
+
+    internal static string Sign(
+        string? channel,
+        string version,
+        string url,
+        long size,
+        string sha256,
+        ECDsa privateKey)
+    {
+        ArgumentNullException.ThrowIfNull(privateKey);
+        if (!TryBuildCanonicalPayload(channel, version, url, size, sha256, out var canonical))
+            throw new InvalidDataException("Cannot sign invalid canonical release metadata.");
+        var sig = privateKey.SignData(
+            System.Text.Encoding.UTF8.GetBytes(canonical),
+            HashAlgorithmName.SHA256,
+            DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+        if (sig.Length != P256P1363SignatureBytes)
+            throw new CryptographicException("Unexpected ECDSA P-256 signature length.");
+        return Convert.ToBase64String(sig);
+    }
+
+    public static bool VerifyForgeChannelJson(
+        string? channelJson,
+        string expectedTag,
+        string expectedVersion,
+        string expectedArchitecture,
+        long? expectedAssetSize = null,
+        string? expectedAssetDigest = null) =>
+        VerifyForgeChannelJson(channelJson, expectedTag, expectedVersion, expectedArchitecture, PinnedPublicKeySpkiBytes, expectedAssetSize, expectedAssetDigest);
+
+    public static bool VerifyForgeChannelJson(
+        string? channelJson,
+        string expectedTag,
+        string expectedVersion,
+        string expectedArchitecture,
+        ReadOnlySpan<byte> publicKeySpki,
+        long? expectedAssetSize = null,
+        string? expectedAssetDigest = null)
+    {
+        if (publicKeySpki.IsEmpty || string.IsNullOrWhiteSpace(channelJson) || channelJson.Length > MaxChannelJsonBytes)
+            return false;
+        if (string.IsNullOrWhiteSpace(expectedTag) || string.IsNullOrWhiteSpace(expectedVersion) ||
+            expectedArchitecture is not ("x64" or "arm64"))
+            return false;
+        if (expectedTag != "linux-v" + expectedVersion && expectedTag != "v" + expectedVersion)
+            return false;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(channelJson);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return false;
+            if (!root.TryGetProperty("channel", out var chanEl) || chanEl.ValueKind != JsonValueKind.String ||
+                !string.Equals(chanEl.GetString(), "forge", StringComparison.Ordinal))
+                return false;
+            if (!root.TryGetProperty("versions", out var versEl) || versEl.ValueKind != JsonValueKind.Object ||
+                !versEl.TryGetProperty("linux", out var linuxVerEl) || linuxVerEl.ValueKind != JsonValueKind.String ||
+                !string.Equals(linuxVerEl.GetString(), expectedVersion, StringComparison.Ordinal))
+                return false;
+
+            JsonElement pkgNode = root;
+            if (root.TryGetProperty("packages", out var packagesEl) && packagesEl.ValueKind == JsonValueKind.Object &&
+                packagesEl.TryGetProperty(expectedArchitecture, out var archPkgEl) && archPkgEl.ValueKind == JsonValueKind.Object)
+            {
+                pkgNode = archPkgEl;
+            }
+            else
+            {
+                if (!root.TryGetProperty("architecture", out var archEl) || archEl.ValueKind != JsonValueKind.String ||
+                    !string.Equals(archEl.GetString(), expectedArchitecture, StringComparison.Ordinal))
+                    return false;
+            }
+
+            if (!pkgNode.TryGetProperty("url", out var urlEl) || urlEl.ValueKind != JsonValueKind.String ||
+                !pkgNode.TryGetProperty("size", out var sizeEl) || sizeEl.ValueKind != JsonValueKind.Number || !sizeEl.TryGetInt64(out var size) ||
+                !pkgNode.TryGetProperty("sha256", out var shaEl) || shaEl.ValueKind != JsonValueKind.String ||
+                !pkgNode.TryGetProperty("signature", out var sigEl) || sigEl.ValueKind != JsonValueKind.String)
+                return false;
+
+            var url = urlEl.GetString()!;
+            var sha = shaEl.GetString()!;
+            var sig = sigEl.GetString()!;
+            var expectedUrl = $"https://github.com/owendavidgoode/clonedivers/releases/download/{expectedTag}/Clonedivers-linux-{expectedArchitecture}.tar.gz";
+            if (!string.Equals(url, expectedUrl, StringComparison.Ordinal))
+                return false;
+            if (expectedAssetSize is { } actualSize && actualSize != size)
+                return false;
+            if (!string.IsNullOrWhiteSpace(expectedAssetDigest))
+            {
+                var normDigest = expectedAssetDigest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)
+                    ? expectedAssetDigest[7..]
+                    : expectedAssetDigest;
+                if (!string.Equals(normDigest, sha, StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+            return Verify("forge", expectedVersion, url, size, sha, sig, publicKeySpki);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+}
+
 /// <summary>The newest Clonedivers exe, so the app can update itself.</summary>
 public sealed class AppRelease
 {
@@ -532,12 +808,15 @@ public sealed class AppRelease
     public string Url { get; set; } = "";
     public long Size { get; set; }
     public string Sha256 { get; set; } = "";
+    [System.Text.Json.Serialization.JsonPropertyName("signature")]
+    public string? Signature { get; set; }
 
     /// <summary>The only URL the self-updater accepts: this repo's own release asset for exactly this version.</summary>
     public string PinnedUrl => $"https://github.com/owendavidgoode/clonedivers/releases/download/v{Version}/Clonedivers.exe";
-    public bool IsPinned => string.Equals(Url, PinnedUrl, StringComparison.OrdinalIgnoreCase);
+    public bool IsPinned => string.Equals(Url, PinnedUrl, StringComparison.Ordinal);
+    public bool HasValidSignature => ReleaseSigning.Verify(Channel, Version, Url, Size, Sha256, Signature);
     public bool CanSelfUpdate(string? manifestOverride, string currentVersion) =>
-        string.IsNullOrWhiteSpace(manifestOverride) && IsPinned && IsNewerThan(currentVersion) && Size > 0 && FileSafety.IsSha256(Sha256);
+        string.IsNullOrWhiteSpace(manifestOverride) && IsPinned && IsNewerThan(currentVersion) && Size > 0 && FileSafety.IsSha256(Sha256) && HasValidSignature;
     public bool IsNewerThan(string current) =>
         System.Version.TryParse(Version, out var v) && System.Version.TryParse(current, out var c)
         && new System.Version(v.Major, v.Minor, Math.Max(v.Build, 0)) > new System.Version(c.Major, c.Minor, Math.Max(c.Build, 0));
@@ -579,6 +858,9 @@ public sealed class Manifest
                 f.Sha256 = (f.Sha256 ?? "").Trim().ToLowerInvariant();
                 f.Url = (f.Url ?? "").Trim();
                 f.Name ??= "";
+                f.DeltaFrom?.Normalize();
+                if (f.Deltas is not null)
+                    foreach (var delta in f.Deltas) delta?.Normalize();
                 if (f.Size == 0) f.Sha256 = PackFile.EmptySha;
                 FileSafety.ValidateFile(f, named: f.Name.Length > 0);
                 if (f.Name.Length == 0) { if (m.Format == 3) throw new InvalidDataException("Format 3 requires named patch files."); continue; }   // format-1 zip part
