@@ -93,7 +93,7 @@ if ($GameText) {
 }
 
 Copy-Item -LiteralPath "$mod\src","$mod\data" -Destination $stage -Recurse -Force
-Copy-Item -LiteralPath "$mod\..\shared\clonedivers_host_options.h","$mod\..\shared\clonedivers_em_layout.h" -Destination "$stage\src" -Force
+Copy-Item -LiteralPath "$mod\..\shared\clonedivers_em_layout.h" -Destination "$stage\src" -Force
 Copy-Item -LiteralPath "$mod\CMakeLists.txt","$mod\CMakePresets.json","$mod\galactic-war-effects.json","$mod\hellforge-mod.json","$mod\options.ini","$mod\README.md" -Destination $stage -Force
 
 $oldTemp=$env:TEMP; $oldTmp=$env:TMP; $oldGlobal=$env:ZIG_GLOBAL_CACHE_DIR; $oldLocal=$env:ZIG_LOCAL_CACHE_DIR

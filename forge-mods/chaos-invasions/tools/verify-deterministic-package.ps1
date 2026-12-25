@@ -34,8 +34,8 @@ function Test-OfflineCompiler {
  Write-Output 'PASS 3 offline compiler checks'
 }
 Test-OfflineCompiler
-$original=Join-Path $mod 'dist\chaos-invasions-0.5.105.zip'
-$repeat=Join-Path $mod 'build\chaos-invasions-0.5.105-repeat.zip'
+$original=Join-Path $mod 'dist\chaos-invasions-0.5.106.zip'
+$repeat=Join-Path $mod 'build\chaos-invasions-0.5.106-repeat.zip'
 Add-Type -AssemblyName System.IO.Compression
 $stream=[IO.File]::Open($repeat,[IO.FileMode]::Create)
 $archive=[IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::Create,$false)

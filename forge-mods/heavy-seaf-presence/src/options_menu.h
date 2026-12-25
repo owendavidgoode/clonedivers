@@ -2,6 +2,7 @@
 #define HEAVY_SEAF_OPTIONS_MENU_H
 
 #include "hellforge_mod.h"
+#include "clonedivers_host_options.h"
 
 /* CONSTANT DROPS defaults OFF unless clonedivers-host-options.json sets "constant"
  * or the player enables it in-game on the MODS page. */
@@ -24,6 +25,8 @@ bool OptionsClones(void);
 bool OptionsVerifiedClonesPack(void);
 bool OptionsVerifiedEmpirePack(void);
 int OptionsForgiveness(int live_diff);
+CdDirectorMode OptionsDirectorMode(void);
+void OptionsForceHostPoll(void);
 void OptionsResolveForDifficulty(
     int live_diff,
     int* out_clone_wars,

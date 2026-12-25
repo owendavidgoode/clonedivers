@@ -255,7 +255,7 @@ static void Log(HfMod* m, const char* format, ...)
     if (strstr(buf, "CHAOS_BEACON_INTERCEPT:")) ++beacon_intercept_logs;
     if (strstr(buf, "CHAOS_BEACON_PIN_REFUSED:")) ++beacon_refused_logs;
     if (strstr(buf, "CHAOS_BEACON_HOOK: live=1")) ++beacon_hook_live_logs;
-    if (strstr(buf, "CHAOS_INIT: version=0.5.105 ")) ++chaos_init_0551_logs;
+    if (strstr(buf, "CHAOS_INIT: version=0.5.106 ")) ++chaos_init_0551_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=complete")) ++wave_complete_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=timeout")) ++wave_timeout_logs;
     if (strstr(buf, "CHAOS_PEER_OBSERVE:")) ++peer_observe_logs;
@@ -8494,6 +8494,108 @@ static void TestD12CargoDebtDecay49(void)
 #include "d12_host_cardinality42_test.inc"
 #include "factory_mode_test.inc"
 
+static void TestDynamicBattleDirectorModesAndHotReload(const HfApi* api)
+{
+    /* 1. JSON parsing & stat-change detection (same-mtime size delta + invalid directorMode rejection) */
+    CdHostOptions parsed;
+    const char* arc_json = "{\"format\":1,\"chaosIntensity\":\"clone-wars\",\"heavySeaf\":\"clone-wars\",\"theaterPreset\":\"clone-wars\",\"directorMode\":\"campaign-arc\",\"fasterCorpseCleanup\":true}";
+    CHECK(cd_parse_host_options_json(arc_json, strlen(arc_json), &parsed) == 1 &&
+          parsed.director_mode == CD_DIRECTOR_CAMPAIGN_ARC);
+    const char* bad_dir = "{\"format\":1,\"chaosIntensity\":\"standard\",\"heavySeaf\":\"standard\",\"directorMode\":\"bogus\",\"fasterCorpseCleanup\":true}";
+    CHECK(cd_parse_host_options_json(bad_dir, strlen(bad_dir), &parsed) == -1);
+    CHECK(cd_host_file_stat_changed(100ULL, 128u, 100ULL, 144ULL) == 1);
+    CHECK(cd_host_file_stat_changed(100ULL, 128u, 100ULL, 128ULL) == 0);
+
+    /* 2. Campaign Arc 3-phase progression + cross-mission Operation Momentum */
+    int lull = -1;
+    CHECK(cd_resolve_campaign_phase(30.0, 0, &lull) == CD_ARC_RECON_BEACHHEAD && lull == 0);
+    CHECK(cd_resolve_campaign_phase(170.0, 0, &lull) == CD_ARC_COUNTER_ATTACK_SURGE && lull == 0);
+    CHECK(cd_resolve_campaign_phase(240.0, 0, &lull) == CD_ARC_COUNTER_ATTACK_SURGE && lull == 1);
+    CHECK(cd_resolve_campaign_phase(90.0, 1, &lull) == CD_ARC_EXTRACTION_CLIMAX && lull == 0);
+
+    CdOperationMomentum mom;
+    cd_operation_momentum_reset_session(&mom);
+    /* Mission 1: Clean extraction victory -> momentum +1 */
+    cd_operation_momentum_observe_tick(&mom, 4, 0, 120.0);
+    cd_operation_momentum_observe_tick(&mom, 3, 1, 5.0); /* 1 death during extraction */
+    CHECK(cd_operation_momentum_complete_mission(&mom) == 1 && mom.missions_played == 1u);
+    /* Mission 2: Squad wipe before extraction -> momentum drops from +1 back to 0, then Mission 3 wipe -> -1 */
+    cd_operation_momentum_observe_tick(&mom, 4, 0, 45.0);
+    cd_operation_momentum_observe_tick(&mom, 0, 0, 1.0);
+    CHECK(mom.mission_wiped == 1 && cd_operation_momentum_complete_mission(&mom) == 0);
+    cd_operation_momentum_observe_tick(&mom, 4, 0, 45.0);
+    cd_operation_momentum_observe_tick(&mom, 0, 0, 1.0);
+    CHECK(cd_operation_momentum_complete_mission(&mom) == -1);
+    /* Desperate encirclement (-1) tightens spawn rings and shortens cooldown compared to Recon (+1) */
+    float rmin_pos = 100.0f, rmax_pos = 200.0f, rmin_neg = 100.0f, rmax_neg = 200.0f;
+    cd_director_scale_spawn_ring(CD_DIRECTOR_CAMPAIGN_ARC, &rmin_pos, &rmax_pos, CD_ARC_RECON_BEACHHEAD, 1, NULL, 0);
+    cd_director_scale_spawn_ring(CD_DIRECTOR_CAMPAIGN_ARC, &rmin_neg, &rmax_neg, CD_ARC_EXTRACTION_CLIMAX, -1, NULL, 0);
+    CHECK(rmin_neg < rmin_pos && rmax_neg < rmax_pos);
+    int cd_recon = cd_director_scale_cooldown(CD_DIRECTOR_CAMPAIGN_ARC, 20, CD_ARC_RECON_BEACHHEAD, 0, 1, NULL);
+    int cd_siege = cd_director_scale_cooldown(CD_DIRECTOR_CAMPAIGN_ARC, 20, CD_ARC_EXTRACTION_CLIMAX, 0, -1, NULL);
+    CHECK(cd_siege < cd_recon);
+
+    /* 3. Adaptive Frontline: frame-time EMA shed & lone-split-player protection */
+    CdAdaptiveFrontline af;
+    cd_adaptive_frontline_init(&af);
+    const float split_players[3][3] = {{0.0f, 0.0f, 0.0f}, {12.0f, 0.0f, 0.0f}, {220.0f, 0.0f, 0.0f}};
+    for (int k = 0; k < 40; ++k) cd_adaptive_frontline_update(&af, 0.040f, split_players, 3); /* ~25 FPS */
+    CHECK(af.frame_dt_ema_s > 0.030f && af.max_spread_m > 210.0f);
+    CHECK(cd_adaptive_is_player_isolated(split_players[2], split_players, 3, 85.0f) == 1);
+    CHECK(cd_adaptive_is_player_isolated(split_players[0], split_players, 3, 85.0f) == 0);
+    int virt_low_fps = cd_director_scale_virtual_budget(CD_DIRECTOR_ADAPTIVE_FRONTLINE, 2050, CD_ARC_RECON_BEACHHEAD, 0, &af);
+    CHECK(virt_low_fps <= 1050); /* Sheds ~50%+ outer virtual projectiles under heavy FPS drop */
+    int lone_sq = cd_director_scale_wave_batch(CD_DIRECTOR_ADAPTIVE_FRONTLINE, 20, CD_ARC_RECON_BEACHHEAD, 0, 0, &af, 1);
+    CHECK(lone_sq <= 12);
+    float split_min = 60.0f, split_max = 160.0f;
+    cd_director_scale_spawn_ring(CD_DIRECTOR_ADAPTIVE_FRONTLINE, &split_min, &split_max, CD_ARC_RECON_BEACHHEAD, 0, &af, 1);
+    CHECK(split_min >= 72.0f && split_max > 190.0f);
+
+    /* 4. Live 2s mid-session hot-reload (including same-mtime size change) & HF_SESSION_JOINER 100% no-op */
+    char saved_fixture[1800], mod_dir[1900], host_json[1900];
+    strcpy(saved_fixture, fixture);
+    snprintf(mod_dir, sizeof mod_dir, "%s\\mods\\chaos-invasions", saved_fixture);
+    snprintf(host_json, sizeof host_json, "%s\\mods\\clonedivers-host-options.json", saved_fixture);
+    CreateDirectoryA(mod_dir, NULL);
+    const uint64_t t_base = 134900000000000000ULL;
+    CHECK(WriteTextWithMtime(
+        host_json,
+        "{\"format\":1,\"chaosIntensity\":\"total-war\",\"heavySeaf\":\"standard\",\"directorMode\":\"standard\",\"fasterCorpseCleanup\":true}",
+        t_base));
+    strcpy(fixture, mod_dir);
+    InitMockGameArenas(CHAOS_NATIVE_BOTS_BIT, 8u);
+    ResetMockCountersAndModState();
+    /* Boot as HF_SESSION_JOINER: must NOT read clonedivers-host-options.json or apply total-war! */
+    role = HF_SESSION_JOINER;
+    game_state = HF_STATE_MISSION;
+    stopped = 0;
+    CHECK(hellforge_mod_init(api, (HfMod*)&ownership_test_api) == 0);
+    CHECK(g_host_opts.loaded_from_file == 0 && config.cooldown == 150 && g_host_opts.director_mode == CD_DIRECTOR_STANDARD);
+    CHECK(WriteTextWithMtime(
+        host_json,
+        "{\"format\":1,\"chaosIntensity\":\"total-war\",\"heavySeaf\":\"standard\",\"directorMode\":\"campaign-arc\",\"fasterCorpseCleanup\":true}",
+        t_base + 10000000ULL));
+    Tick(self, 2.1f, NULL);
+    CHECK(g_host_opts.loaded_from_file == 0 && config.cooldown == 150); /* Joiner 100% no-op on poll! */
+
+    /* Promote to HOST mid-session -> immediately adopts campaign-arc within <=2s, and same-mtime size change hot-reloads behind-enemy-lines! */
+    role = HF_SESSION_HOST;
+    Tick(self, 0.25f, NULL);
+    CHECK(g_host_opts.loaded_from_file == 1 && g_host_opts.director_mode == CD_DIRECTOR_CAMPAIGN_ARC && config.cooldown == 45);
+    /* Write DIFFERENT length JSON with IDENTICAL mtime (t_base + 10000000ULL) -> size poll catches it within 2s! */
+    CHECK(WriteTextWithMtime(
+        host_json,
+        "{\"format\":1,\"chaosIntensity\":\"total-war\",\"heavySeaf\":\"standard\",\"directorMode\":\"behind-enemy-lines\",\"fasterCorpseCleanup\":true,\"spawnRadiusMinM\":38,\"spawnRadiusMaxM\":160}",
+        t_base + 10000000ULL));
+    Tick(self, 2.0f, NULL);
+    CHECK(g_host_opts.director_mode == CD_DIRECTOR_BEHIND_ENEMY_LINES &&
+          config.atte_walker_support == 0 &&
+          config.cooldown == 38);
+
+    DeleteFileA(host_json);
+    strcpy(fixture, saved_fixture);
+}
+
 static void TestDirectorValveReload(void)
 {
     const HfApi* saved = hf;
@@ -8950,7 +9052,7 @@ int main(int argc, char** argv)
 
     /* Visual-only air markers, D12 quota, cargo expiry and gunship cap. */
     {
-        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.105") == 0);
+        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.106") == 0);
         CHECK(chaos_init_0551_logs >= 2u);
 
         InitMockGameArenas(CHAOS_NATIVE_SQUIDS_BIT, 12u);
@@ -9091,6 +9193,7 @@ int main(int argc, char** argv)
     CHECK(stopped == 1); /* latched until session restart */
 
     TestD12ScanReuse38();
+    TestDynamicBattleDirectorModesAndHotReload(&api);
     TestDirectorValveReload();
     TestPeerMessageRefusal(&api);
     printf("PASS %u checks; Chaos %s co-op policy, partial-headroom/fallback, Mega City anchor & stranded pruner, %u code pins verified\n",

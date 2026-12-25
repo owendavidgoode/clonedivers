@@ -14,7 +14,7 @@ import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '0.5.105'
+VERSION = '0.5.106'
 ZIP = ROOT / f'dist/chaos-invasions-{VERSION}.zip'
 REFERENCE = ROOT.parent / 'heavy-seaf-presence'
 ROW = struct.Struct('<7Q6I')
@@ -130,7 +130,7 @@ def verify() -> None:
             relative = Path(name).relative_to('chaos-invasions')
             source = (
                 shared_dir / relative.name
-                if relative in (Path('src/clonedivers_host_options.h'), Path('src/clonedivers_em_layout.h'))
+                if relative == Path('src/clonedivers_em_layout.h')
                 else (ROOT / relative)
             )
             if not source.is_file() or archive.read(name) != source.read_bytes():

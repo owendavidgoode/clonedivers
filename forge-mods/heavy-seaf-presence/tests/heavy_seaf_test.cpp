@@ -1,4 +1,4 @@
-/* Unit tests for Heavy SEAF Presence 1.2.0-clonedivers.47:
+/* Unit tests for Heavy SEAF Presence 1.2.0-clonedivers.48:
  *   1. 10-argument ActivateStratagemBeacon (0x6ABDB0) ABI contract (verifying s7..s10 == 0 under stack poison)
  *   2. Positive mission-ground landing gate (immune to stale ship spawn, 15s grace, 4->5 reset, demotion reset)
  *   3. 1-unit/tick synchronous squad equip budget & QPC ring-buffer breadcrumbs
@@ -7634,6 +7634,75 @@ int main(int argc, char** argv)
               elapsed == g_tracked_laats[1].crash_elapsed_s,
               "repeated behaviour 202 cannot freeze the other camera target");
     }
+    {
+        /* v1.2.0-clonedivers.48: Dynamic Battle Director modes, 2s mtime+size hot-reload, & HF_SESSION_JOINER no-op */
+        const auto saved_role = g_mock_role;
+        const auto saved_state = g_mock_state;
+        const uint64_t t_dir = 135100000000000000ULL;
+
+        /* 1. HF_SESSION_JOINER must ignore clonedivers-host-options.json changes completely */
+        CHECK(write_file_mtime(host_json,
+              "{\"format\":1,\"theaterPreset\":\"clone-wars\",\"chaosIntensity\":\"clone-wars\",\"heavySeaf\":\"clone-wars\",\"directorMode\":\"standard\",\"fasterCorpseCleanup\":true}",
+              t_dir), "write standard clone-wars baseline");
+        g_mock_role = HF_SESSION_HOST;
+        g_session_edit_mask = 0u;
+        OptionsMenuPoll(1.5f);
+        CHECK(OptionsDirectorMode() == CD_DIRECTOR_STANDARD && OptionsConstant() == 1 && OptionsWaveCeiling() == 78,
+              "host adopts standard clone-wars baseline");
+
+        g_mock_role = HF_SESSION_JOINER;
+        CHECK(write_file_mtime(host_json,
+              "{\"format\":1,\"theaterPreset\":\"clone-wars\",\"chaosIntensity\":\"clone-wars\",\"heavySeaf\":\"clone-wars\",\"directorMode\":\"behind-enemy-lines\",\"fasterCorpseCleanup\":true,\"seafWaveCeiling\":8}",
+              t_dir + 10000000ULL), "write behind-enemy-lines while joiner");
+        OptionsMenuPoll(1.5f);
+        CHECK(OptionsConstant() == 1 && OptionsWaveCeiling() == 78 && OptionsDirectorMode() == CD_DIRECTOR_STANDARD,
+              "HF_SESSION_JOINER hot-reload poll is a 100% no-op");
+
+        /* 2. Host promotion + same-mtime size change hot-reload */
+        g_mock_role = HF_SESSION_HOST;
+        OptionsMenuPoll(1.5f);
+        CHECK(OptionsDirectorMode() == CD_DIRECTOR_BEHIND_ENEMY_LINES && OptionsConstant() == 0 && OptionsWaveCeiling() == 8,
+              "behind-enemy-lines suppresses routine constant SEAF dropships and sets minimal beacon ceiling=8");
+        int bel_cw = -1, bel_con = -1, bel_sq = 0, bel_iv = 0, bel_ceil = 0;
+        OptionsResolveForDifficulty(12, &bel_cw, &bel_con, &bel_sq, &bel_iv, &bel_ceil);
+        CHECK(bel_con == 0 && bel_cw == 0 && bel_ceil == 8,
+              "OptionsResolveForDifficulty(12) suppresses automatic Clone Wars waves in behind-enemy-lines");
+
+        /* Write DIFFERENT size JSON with IDENTICAL mtime -> size delta hot-reloads campaign-arc within <= 2s! */
+        CHECK(write_file_mtime(host_json,
+              "{\"format\":1,\"theaterPreset\":\"clone-wars\",\"chaosIntensity\":\"clone-wars\",\"heavySeaf\":\"clone-wars\",\"directorMode\":\"campaign-arc\",\"fasterCorpseCleanup\":true,\"seafWaveCeiling\":84}",
+              t_dir + 10000000ULL), "same-mtime size change to campaign-arc");
+        OptionsMenuPoll(1.5f);
+        CHECK(OptionsDirectorMode() == CD_DIRECTOR_CAMPAIGN_ARC && OptionsConstant() == 1 && OptionsWaveCeiling() == 84,
+              "same-mtime payload size change triggers live hot-reload to campaign-arc");
+
+        /* 3. Campaign Arc 3-phase allied push + Operation Momentum & Adaptive Frontline SEAF scaling */
+        int arc_con = 1, arc_sq = 2, arc_iv = 24000, arc_ex = 0, arc_ceil = 78, sup1401 = 0;
+        uint64_t arc_grace = 7000ULL;
+        cd_director_apply_seaf_policy(CD_DIRECTOR_CAMPAIGN_ARC, CD_ARC_RECON_BEACHHEAD, 0, 0, nullptr,
+                                      &arc_con, &arc_sq, &arc_iv, &arc_ex, &arc_ceil, &arc_grace, &sup1401);
+        int surge_con = 1, surge_sq = 2, surge_iv = 24000, surge_ex = 0, surge_ceil = 78;
+        uint64_t surge_grace = 7000ULL;
+        cd_director_apply_seaf_policy(CD_DIRECTOR_CAMPAIGN_ARC, CD_ARC_COUNTER_ATTACK_SURGE, 0, 2, nullptr,
+                                      &surge_con, &surge_sq, &surge_iv, &surge_ex, &surge_ceil, &surge_grace, &sup1401);
+        CHECK(surge_sq > arc_sq && surge_iv < arc_iv && surge_ceil > arc_ceil && surge_ceil <= HEAVY_MAX_BOT_SAFE_SEAF_CEILING &&
+              surge_grace < arc_grace,
+              "Campaign Arc surge + positive momentum accelerates LAAT/Lambda readiness while staying <= 96 bot-safe ceiling");
+
+        CdAdaptiveFrontline af_low{};
+        cd_adaptive_frontline_init(&af_low);
+        for (int i = 0; i < 40; ++i) cd_adaptive_frontline_update(&af_low, 0.038f, nullptr, 2);
+        int ad_con = 1, ad_sq = 2, ad_iv = 24000, ad_ex = 0, ad_ceil = 78;
+        uint64_t ad_grace = 7000ULL;
+        cd_director_apply_seaf_policy(CD_DIRECTOR_ADAPTIVE_FRONTLINE, CD_ARC_RECON_BEACHHEAD, 0, 0, &af_low,
+                                      &ad_con, &ad_sq, &ad_iv, &ad_ex, &ad_ceil, &ad_grace, &sup1401);
+        CHECK(ad_ceil < 50 && ad_iv > 24000,
+              "Adaptive Frontline trims allied SEAF ceiling and stretches drop cadence when frame time rises");
+
+        g_mock_role = saved_role;
+        g_mock_state = saved_state;
+    }
+
     const LONG64 before_retire = HeavyLaatCrashRevision();
     HeavyLaatRetire(g_tracked_laats[0], g_wave_epoch);
     CHECK(HeavyLaatCrashRevision() == before_retire + 1 && g_laat_crash_pub_table.count == 1,

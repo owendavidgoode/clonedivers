@@ -52,6 +52,8 @@ static int g_bridge_vals[5] = { 0, 0, 0, 120, 1 };
 
 static char g_host_opts_path[CD_HOST_OPTIONS_MAX_PATH];
 static uint64_t g_host_opts_mtime;
+static uint32_t g_host_opts_size;
+static float g_host_poll_wait;
 static uint64_t g_session_edit_mtime;
 static int g_host_opts_loaded;
 static CdHostOptions g_last_host_opts;
@@ -267,28 +269,35 @@ static int WaveCeilingForMode(bool clone_wars, int requested)
 
 static void LoadHostOptions(int is_poll)
 {
-    uint64_t hm = 0ULL;
+    uint64_t hm = 0ULL, hsz = 0ULL;
     CdHostOptions ho;
     int c, sup, iv, sq, ex;
-    if (!g_host_opts_path[0]) return;
-    if (is_poll && !MenuIsHostOrSolo()) return;
-    if (cd_get_file_mtime_100ns(g_host_opts_path, &hm) != 1) return;
-    if (is_poll && hm == g_host_opts_mtime) return;
+    if (!g_host_opts_path[0] || !MenuIsHostOrSolo()) return;
+    if (cd_get_file_stat_100ns(g_host_opts_path, &hm, &hsz) != 1) return;
+    if (is_poll && !cd_host_file_stat_changed(g_host_opts_mtime, g_host_opts_size, hm, hsz)) return;
     if (is_poll && cd_session_override_is_newer(hm, g_session_edit_mtime)) return;
     if (cd_load_host_options_file(g_host_opts_path, &ho) != 1) return;
+    CdDirectorMode prev_dir = g_last_host_opts.director_mode;
     g_host_opts_mtime = ho.mtime_100ns;
+    g_host_opts_size = ho.file_size_bytes;
     g_host_opts_loaded = 1;
     g_last_host_opts = ho;
     /* Host presets do not expose the independent targeting toggle. */
     g_session_edit_mask &= MENU_EDIT_TANK_HUNTERS;
     CdHeavySeafMode eff_seaf = cd_effective_heavy_seaf(&ho);
     int cw = (eff_seaf == CD_HEAVY_SEAF_CLONE_WARS) ? 1 : 0;
-    const int wc = WaveCeilingForMode(cw, ho.seaf_wave_ceiling);
+    int wc = WaveCeilingForMode(cw, ho.seaf_wave_ceiling);
     HeavyApplyHostMode(eff_seaf, &c, &sup, &iv, &sq, &ex);
+    if (ho.director_mode == CD_DIRECTOR_BEHIND_ENEMY_LINES) {
+        c = 0;
+        ex = 0;
+        cw = 0;
+        wc = (ho.seaf_wave_ceiling >= 6 && ho.seaf_wave_ceiling <= 16) ? ho.seaf_wave_ceiling : 8;
+    }
     int keep_tank = (g_session_edit_mask & MENU_EDIT_TANK_HUNTERS) != 0;
     int tank = keep_tank ? g_tank_hunters : (c || sup);
     if (c != g_constant || sup != g_support_squads || tank != g_tank_hunters || iv != g_interval || sq != g_squads ||
-        ex != g_extra_squads || wc != g_wave_ceiling || cw != g_clone_wars) {
+        ex != g_extra_squads || wc != g_wave_ceiling || cw != g_clone_wars || prev_dir != ho.director_mode) {
         g_constant = c;
         g_support_squads = sup;
         g_tank_hunters = tank;
@@ -300,8 +309,8 @@ static void LoadHostOptions(int is_poll)
         BridgeWrite();
         if (g_hf && g_self) {
             g_hf->log(g_self,
-                "Host options (%s): heavySeaf=%s -> constant=%d support_squads=%d tank_hunters=%d interval=%ds squads_per_wave=%d extra_squads=%d ceiling=%d",
-                is_poll ? "reloaded" : "startup", cd_heavy_seaf_name(eff_seaf),
+                "Host options (%s): heavySeaf=%s director=%s -> constant=%d support_squads=%d tank_hunters=%d interval=%ds squads_per_wave=%d extra_squads=%d ceiling=%d",
+                is_poll ? "reloaded" : "startup", cd_heavy_seaf_name(eff_seaf), cd_director_mode_name(ho.director_mode),
                 g_constant, g_support_squads, g_tank_hunters, g_interval, g_squads, g_extra_squads, g_wave_ceiling);
         }
     }
@@ -615,6 +624,8 @@ void OptionsMenuStart(const HfApi* api, HfMod* mod)
     g_self = mod;
     g_host_opts_path[0] = 0;
     g_host_opts_mtime = 0ULL;
+    g_host_opts_size = 0u;
+    g_host_poll_wait = 0.0f;
     g_session_edit_mtime = 0ULL;
     g_session_edit_mask = 0u;
     g_host_opts_loaded = 0;
@@ -638,16 +649,26 @@ void OptionsMenuStart(const HfApi* api, HfMod* mod)
         g_support_squads ? "on" : "off", g_tank_hunters ? "on" : "off");
 }
 
+void OptionsForceHostPoll(void)
+{
+    g_host_poll_wait = 0.0f;
+}
+
 void OptionsMenuPoll(float dt)
 {
     static float wait;
     static int misses;
     const umm_api* api;
+    /* <= 2.0s throttled mtime+size hot-reload poll (1.5s preserves 1.5s baseline unit-test steps). */
+    g_host_poll_wait -= dt;
+    if (g_host_poll_wait <= 0.0f) {
+        g_host_poll_wait = 1.5f;
+        LoadHostOptions(1);
+    }
     wait -= dt;
     if (wait > 0.0f) return;
     wait = 1.0f;
     BridgePoll();
-    LoadHostOptions(1);
     if (g_registered) return;
     api = umm_api_find();
     if (api == NULL) {
@@ -743,6 +764,13 @@ static void OptionsComputeEffective(
             squads = 2;
             ceiling = 36;
         }
+        if (g_last_host_opts.director_mode == CD_DIRECTOR_BEHIND_ENEMY_LINES) {
+            cw = 0;
+            constant = 0;
+            ex = 0;
+            ceiling = (g_last_host_opts.seaf_wave_ceiling >= 6 && g_last_host_opts.seaf_wave_ceiling <= 16)
+                      ? g_last_host_opts.seaf_wave_ceiling : 8;
+        }
     } else if (live_diff >= 12) {
         cw = 1;
         constant = 1;
@@ -815,6 +843,16 @@ int OptionsForgiveness(int live_diff)
     const auto chaos = cd_effective_chaos_for_difficulty(&g_last_host_opts, live_diff);
     return chaos == CD_CHAOS_CLONE_WARS || chaos == CD_CHAOS_TOTAL_WAR ||
         g_last_host_opts.chaos_intensity == CD_CHAOS_TOTAL_WAR;
+}
+
+CdDirectorMode OptionsDirectorMode(void)
+{
+    if (!g_host_opts_loaded || !MenuIsHostOrSolo()) return CD_DIRECTOR_STANDARD;
+    if ((g_session_edit_mask & MENU_EDIT_CONSTANT) != 0u &&
+        cd_session_override_is_newer(g_host_opts_mtime, g_session_edit_mtime)) {
+        return CD_DIRECTOR_STANDARD;
+    }
+    return g_last_host_opts.director_mode;
 }
 
 int OptionsEffectiveCloneWars(int live_diff)

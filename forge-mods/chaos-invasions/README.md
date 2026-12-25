@@ -1,4 +1,13 @@
-# Chaos Invasions 0.5.105
+# Chaos Invasions 0.5.106
+
+## Changes in 0.5.106
+
+- Added 2-second throttled `mtime` + file-size hot-reload of `mods/clonedivers-host-options.json` on host/solo (both on ship and mid-mission) while remaining a strict no-op on `HF_SESSION_JOINER`.
+- Added Dynamic Galactic Battle Director modes (`directorMode`: `"standard"`, `"campaign-arc"`, `"adaptive-frontline"`, `"behind-enemy-lines"`):
+  - `"standard"`: Preserves deterministic D12 / Clone Wars / standard wave pacing unchanged.
+  - `"campaign-arc"`: 3-phase battle escalation (*Recon/Beachhead* -> *Counter-Attack Surge* -> *Extraction Siege Climax*) plus cross-mission session Operation Momentum (`[-3, +3]`).
+  - `"adaptive-frontline"`: Live frame-time EMA and squad-spread self-balancer scaling outer virtual-regiment firefights, salvo rates, spawn ring radii, and lone-split-player wave sizes.
+  - `"behind-enemy-lines"`: Commando infiltration tightening ambush rings, suppressing autonomous AT-TE armor columns, and shifting horizon skirmishes to enemy-held patrols.
 
 ## Changes in 0.5.105
 

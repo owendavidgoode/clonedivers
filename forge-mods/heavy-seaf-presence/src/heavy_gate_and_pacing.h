@@ -1,4 +1,4 @@
-/* Heavy SEAF Presence 1.2.0-clonedivers.47 — Positive mission-ground landing gate,
+/* Heavy SEAF Presence 1.2.0-clonedivers.48 — Positive mission-ground landing gate,
  * 1-unit/tick synchronous equip budget, lock-free QPC state breadcrumbs (zero FlushFileBuffers),
  * and clonedivers-host-options.json preset mapping.
  */

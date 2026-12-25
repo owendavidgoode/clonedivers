@@ -25,6 +25,7 @@ internal static class UltrakillPerfTests
         TestUltrakillCopyFormatting(check);
         await TestV221DefaultTheaterAndDiskReclaimAsync(Path.Combine(area, "v221-disk-reclaim"), check);
         await TestV222StormtrooperAndGoodiesDefaultsAsync(Path.Combine(area, "v222-stormtrooper-goodies"), check);
+        TestDynamicBattleDirectorPresets(Path.Combine(area, "v270-dynamic-director"), check);
     }
 
     internal static void RunHeadlessUiChecks(Action<bool, string> check)
@@ -947,5 +948,78 @@ internal static class UltrakillPerfTests
             check(winSys.TotalRamBytes > 0 && winSys.CommittedBytes > 0 && winSys.SwapUsedBytes <= winSys.SwapTotalBytes,
                   "Finding #13: Windows CaptureSystem queries K32EnumPageFilesW pagefile occupancy with SwapUsedBytes <= SwapTotalBytes");
         }
+    }
+
+    static void TestDynamicBattleDirectorPresets(string dir, Action<bool, string> check)
+    {
+        var installRoot = Path.Combine(dir, "HellForge");
+        Directory.CreateDirectory(Path.Combine(installRoot, "mods"));
+
+        check(HostMutatorConfig.ValidDirectorModes.SequenceEqual(
+                  ["standard", "campaign-arc", "adaptive-frontline", "behind-enemy-lines"]) &&
+              HostMutatorConfig.ValidDirectorModes.All(HostMutatorConfig.IsValidDirectorMode) &&
+              !HostMutatorConfig.IsValidDirectorMode("invalid-mode"),
+              "HostMutatorConfig exposes all four canonical Battle Director modes and rejects unknown values");
+
+        // Legacy JSON omitting directorMode or setting directorMode:null normalizes cleanly to "standard"
+        var filePath = HostMutatorConfig.GetFilePath(installRoot);
+        File.WriteAllText(filePath, """{"format":1,"chaosIntensity":"clone-wars","heavySeaf":"clone-wars","theaterPreset":"clone-wars","fasterCorpseCleanup":true}""");
+        var omittedRead = HostMutatorConfig.Read(installRoot);
+        File.WriteAllText(filePath, """{"format":1,"chaosIntensity":"standard","heavySeaf":"standard","directorMode":null,"fasterCorpseCleanup":true}""");
+        var nullRead = HostMutatorConfig.Read(installRoot);
+        check(omittedRead.DirectorMode == "standard" && nullRead.DirectorMode == "standard",
+              "HostMutatorConfig.Read defaults omitted or null directorMode to 'standard'");
+
+        bool rejectedInvalid = false;
+        File.WriteAllText(filePath, """{"format":1,"chaosIntensity":"standard","heavySeaf":"standard","directorMode":"rogue","fasterCorpseCleanup":true}""");
+        try { _ = HostMutatorConfig.Read(installRoot); }
+        catch (InvalidDataException) { rejectedInvalid = true; }
+        check(rejectedInvalid, "HostMutatorConfig.Read rejects unsupported directorMode values");
+        File.Delete(filePath);
+
+        var arc = HostMutatorConfig.ApplyDirectorPreset("campaign-arc", theaterPreset: "clone-wars", activeMode: "empire");
+        HostMutatorConfig.Write(installRoot, arc);
+        var arcRead = HostMutatorConfig.Read(installRoot);
+        check(arcRead.DirectorMode == "campaign-arc" &&
+              arcRead.IsUltrakillTheater &&
+              arcRead.TargetActiveUnits == 820 &&
+              arcRead.VirtualTheaterBudget == 2150 &&
+              arcRead.SeafWaveCeiling == 84 &&
+              arcRead.SpawnRadiusMinM == 50 &&
+              arcRead.SpawnRadiusMaxM == 380,
+              "Campaign Arc preset round-trips directorMode='campaign-arc' and 3-phase Clone Wars escalation budgets");
+
+        var adaptive = arcRead.WithDirectorPreset("adaptive-frontline");
+        HostMutatorConfig.Write(installRoot, adaptive);
+        var adaptiveRead = HostMutatorConfig.Read(installRoot);
+        check(adaptiveRead.DirectorMode == "adaptive-frontline" &&
+              adaptiveRead.TargetActiveUnits == 820 &&
+              adaptiveRead.VirtualTheaterBudget == 2050 &&
+              adaptiveRead.SeafWaveCeiling == 78 &&
+              adaptiveRead.SpawnRadiusMinM == 55 &&
+              adaptiveRead.SpawnRadiusMaxM == 365,
+              "Adaptive Frontline preset round-trips directorMode='adaptive-frontline' with balanced D12 theater envelopes");
+
+        var commando = adaptiveRead.WithDirectorPreset("behind-enemy-lines");
+        HostMutatorConfig.Write(installRoot, commando);
+        var commandoJson = File.ReadAllText(filePath);
+        var commandoRead = HostMutatorConfig.Read(installRoot);
+        check(commandoRead.DirectorMode == "behind-enemy-lines" &&
+              commandoRead.SeafWaveCeiling == 8 &&
+              commandoRead.SpawnRadiusMinM == 38 &&
+              commandoRead.SpawnRadiusMaxM == 220 &&
+              commandoRead.TargetActiveUnits == 680 &&
+              commandoJson.Contains("\"directorMode\": \"behind-enemy-lines\"", StringComparison.Ordinal),
+              "Behind Enemy Lines preset round-trips tightened ambush rings (38..220m) and beacon-only SEAF ceiling (8)");
+
+        var stdNonUk = HostMutatorConfig.BuildOptions("total-war", "standard", true, "standard", directorMode: "behind-enemy-lines");
+        var backToStd = stdNonUk.WithDirectorPreset("standard");
+        check(stdNonUk.DirectorMode == "behind-enemy-lines" &&
+              stdNonUk.SeafWaveCeiling == 8 &&
+              stdNonUk.SpawnRadiusMinM == 38 &&
+              backToStd.DirectorMode == "standard" &&
+              backToStd.SeafWaveCeiling == null &&
+              backToStd.SpawnRadiusMinM == null,
+              "Switching non-D12 HostMutatorOptions from behind-enemy-lines back to standard clears tactical overrides");
     }
 }
