@@ -164,7 +164,7 @@ public static class ForgeDiskManager
                             var sz = SumDirectoryBytes(eDir.FullName);
                             downloadCacheBytes += sz;
                             var norm = Path.TrimEndingDirectorySeparator(Path.GetFullPath(eDir.FullName));
-                            if (reclaimableExports.Contains(norm))
+                            if (reclaimableExports.Contains(norm) && HellForgePack.OwnedExport(eDir) != null)
                                 reclaimableBytes += sz;
                         }
                         else if (entry is FileInfo eFile)
@@ -360,6 +360,7 @@ public static class ForgeDiskManager
                 ct.ThrowIfCancellationRequested();
                 if (IsPreservedTree(folder)) continue;
                 if (staleOnly && Directory.GetLastWriteTimeUtc(folder) >= staleCutoffUtc) continue;
+                if (HellForgePack.OwnedExport(new DirectoryInfo(folder)) == null) continue;
                 freed += TryDeleteDirectorySafe(cacheRoot, folder);
             }
         }
@@ -397,7 +398,8 @@ public static class ForgeDiskManager
             foreach (var dir in new DirectoryInfo(exportsDir).EnumerateDirectories())
             {
                 if (dir.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
-                if (HellForgePack.OwnedExport(dir) is not { } sel) continue;
+                // Defer full hashes until the folder is eligible for reclamation.
+                if (HellForgePack.OwnedExport(dir, verifyPayloads: false) is not { } sel) continue;
                 if (dir.Name.StartsWith("deleting-", StringComparison.Ordinal)) reclaimable.Add(dir.FullName);
                 else validByMode.Add((dir, sel, HellForgePack.SelectionIdentity(sel)));
             }

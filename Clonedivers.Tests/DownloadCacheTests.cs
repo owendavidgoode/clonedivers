@@ -22,6 +22,7 @@ internal static class DownloadCacheTests
         var area = Path.Combine(root, "download-cache"); Directory.CreateDirectory(area);
         await Appearance(area, check);
         await PausedAppearanceAsync(Path.Combine(area, "restart"), check);
+        await ResumedInventoryAsync(Path.Combine(area, "resume-inventory"), check);
         await InstallerSpace(area, check);
     }
     static async Task Appearance(string area, Action<bool, string> check)
@@ -87,9 +88,10 @@ internal static class DownloadCacheTests
             Sha256 = Convert.ToHexString(SHA256.HashData(body)).ToLowerInvariant(),
             Url = "https://github.com/owendavidgoode/clonedivers/releases/download/test/" + name };
         var first = Asset("asset.patch_0", completed);
+        var empty = Asset("asset.patch_0.gpu_resources", []);
         var second = Asset("asset.patch_1", bytes);
         var selection = new HellForgePack.Selection("empire", "full", "test", HellForgePack.SupportedBuild,
-            first.Sha256, new(), [first, second]);
+            first.Sha256, new(), [first, empty, second]);
         using var server = new HalfAssetServer(bytes);
         using var cancel = new CancellationTokenSource();
         int firstRequests = 0;
@@ -111,6 +113,8 @@ internal static class DownloadCacheTests
         try { await HellForgePack.ExportAsync(plan, true, null, cancel.Token, _ => long.MaxValue, Download); }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
         var verified = Path.Combine(plan.Output, first.Name);
+        check(new FileInfo(Path.Combine(plan.Output, empty.Name)).Length == 0,
+            "an interrupted appearance export retains its verified empty companion");
         var partial = Path.Combine(HellForgePack.DownloadCache(plan.Output), second.Sha256 + ".partial");
         var aged = DateTime.UtcNow.AddDays(-1);
         File.SetLastWriteTimeUtc(verified, aged);
@@ -120,7 +124,7 @@ internal static class DownloadCacheTests
         var freed = await ForgeDiskManager.AutoCleanStaleAsync(root);
         freed += await ForgeDiskManager.CleanSafeFilesAsync(root);
         freed += ForgeDiskManager.CleanSafeFilesSync(root, reclaimUnpreservedExports: true);
-        var other = selection with { Mode = "clonedivers", Files = [first] };
+        var other = selection with { Mode = "clonedivers", Files = [first, empty] };
         var source = Path.Combine(area, "other-source");
         File.WriteAllBytes(source, completed);
         var output = Path.Combine(cache, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
@@ -138,7 +142,50 @@ internal static class DownloadCacheTests
         await HellForgePack.VerifyAsync(retry.Output, selection);
         check(firstRequests == 1 && server.Offsets.SequenceEqual(new[] { 0, bytes.Length / 2 }) &&
             !File.Exists(partial) && !Directory.Exists(plan.Output),
-            "after restart only the paused asset resumes at its exact HTTP Range offset and success prunes reused staging");
+            "after restart only the paused asset resumes at its exact HTTP Range offset and success prunes staging with an empty companion");
+    }
+    static async Task ResumedInventoryAsync(string area, Action<bool, string> check)
+    {
+        Directory.CreateDirectory(area);
+        string Output() => Path.Combine(area, "exports", "empire-" + Guid.NewGuid().ToString("N"));
+        var source = Path.Combine(area, "source");
+        File.WriteAllText(source, "same");
+        var first = new PackFile { Name = "first.patch_0", Size = 4, Sha256 = await HellForgePack.HashAsync(source) };
+        var duplicate = first.Clone(); duplicate.Name = "duplicate.patch_1";
+        var last = new PackFile { Name = "last.patch_2", Size = 1, Sha256 = Convert.ToHexString(SHA256.HashData("x"u8)).ToLowerInvariant(),
+            Url = "https://github.com/owendavidgoode/clonedivers/releases/download/test/last" };
+        var selection = new HellForgePack.Selection("empire", "full", "test", HellForgePack.SupportedBuild,
+            first.Sha256, new(), [first, duplicate, last]);
+        async Task<string> Pause()
+        {
+            var plan = new HellForgePack.Plan(selection, Output(), new() { [first.Sha256] = source });
+            using var cancel = new CancellationTokenSource();
+            try
+            {
+                await HellForgePack.ExportAsync(plan, true, null, cancel.Token, _ => long.MaxValue,
+                    (_, _, ct) => { cancel.Cancel(); return Task.FromCanceled(ct); });
+            }
+            catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+            return plan.Output;
+        }
+        var edited = Path.Combine(await Pause(), duplicate.Name);
+        File.WriteAllText(edited, "mine");
+        Directory.SetLastWriteTimeUtc(Path.GetDirectoryName(edited)!, DateTime.UtcNow.AddDays(-1));
+        var extra = Path.Combine(await Pause(), "personal.txt");
+        File.WriteAllText(extra, "keep");
+        Directory.SetLastWriteTimeUtc(Path.GetDirectoryName(extra)!, DateTime.UtcNow.AddDays(-1));
+        var paused = await Pause();
+        Directory.SetLastWriteTimeUtc(paused, DateTime.UtcNow.AddMinutes(-1));
+        var retry = await HellForgePack.PlanAsync(selection, Output(), []);
+        check(retry.Local.Count == 1 && Path.GetDirectoryName(retry.Local[first.Sha256]) == paused && retry.Missing.Single() == last &&
+            File.Exists(Path.Combine(paused, first.Name)) && File.Exists(Path.Combine(paused, duplicate.Name)),
+            "the resume plan uses one source for two completed files with the same digest");
+        await HellForgePack.ExportAsync(retry, true, null, default, _ => long.MaxValue,
+            (_, path, ct) => File.WriteAllTextAsync(path, "x", ct));
+        await HellForgePack.VerifyAsync(retry.Output, selection);
+        check(!Directory.Exists(paused), "successful resume reclaims both copies of a duplicate payload");
+        check(File.Exists(edited) && File.ReadAllText(edited) == "mine" && File.Exists(extra) && File.ReadAllText(extra) == "keep",
+            "successful resume preserves marked folders containing modified duplicates or unexpected files");
     }
     static async Task InstallerSpace(string area, Action<bool, string> check)
     {

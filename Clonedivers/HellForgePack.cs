@@ -613,11 +613,7 @@ public static class HellForgePack
             if (cached != null) File.Delete(cached);
             if (++done % 100 == 0) progress?.Report($"Verified {Math.Min(done, plan.Selection.Files.Count)}/{plan.Selection.Files.Count} files…");
         }
-        var name = plan.Selection.Mode == "empire" ? "EmpireDivers" : "Clonedivers";
-        await File.WriteAllTextAsync(Path.Combine(plan.Output, "manifest.json"), JsonSerializer.Serialize(new {
-            Version = 1, Guid = GuidFor(plan.Selection.Mode), Name = $"{name} {plan.Selection.Version} ({plan.Selection.Texture})",
-            Description = "Star Wars pack for HellForge. Choose difficulties 1–12 in game. Gameplay and multiplayer validation pending.", Options = Array.Empty<object>()
-        }, Json), ct);
+        await File.WriteAllBytesAsync(Path.Combine(plan.Output, "manifest.json"), ExportManifest(plan.Selection), ct);
         var receiptPath = FileSafety.Child(plan.Output, ReceiptName);
         var receiptTemp = receiptPath + ".tmp";
         FileSafety.RejectLink(receiptTemp);
@@ -651,22 +647,44 @@ public static class HellForgePack
     }
     internal sealed class ByteProgress(Action<(long Done, long Total)> report) : IProgress<(long Done, long Total)>
     { public void Report((long Done, long Total) value) => report(value); }
+    static byte[] ExportManifest(Selection selection)
+    {
+        var name = selection.Mode == "empire" ? "EmpireDivers" : "Clonedivers";
+        return JsonSerializer.SerializeToUtf8Bytes(new {
+            Version = 1, Guid = GuidFor(selection.Mode), Name = $"{name} {selection.Version} ({selection.Texture})",
+            Description = "Star Wars pack for HellForge. Choose difficulties 1–12 in game. Gameplay and multiplayer validation pending.", Options = Array.Empty<object>()
+        }, Json);
+    }
+    static bool MatchesPayload(FileInfo file, PackFile expected)
+    {
+        if (file.Length != expected.Size) return false;
+        using var stream = file.OpenRead();
+        return Convert.ToHexString(SHA256.HashData(stream)).Equals(expected.Sha256, StringComparison.OrdinalIgnoreCase);
+    }
     const string ResumeMarker = ".clonedivers-resume";
     static bool IsLauncherExport(string name) =>
         System.Text.RegularExpressions.Regex.IsMatch(name, "^(clonedivers|commandos|empire|linux)-[0-9a-f]{32}$");
+    static bool MatchesExportMode(string name, string mode) =>
+        name.StartsWith(mode + "-", StringComparison.Ordinal) || name.StartsWith("linux-", StringComparison.Ordinal);
 
-    // Only discard a marked interrupted export once all its files have been reused.
+    // The completed selection includes empty companions and duplicate payloads omitted from plan.Local.
     static void PruneAbandonedExports(Plan plan, DateTime before)
     {
         var exports = new DirectoryInfo(Path.GetDirectoryName(Path.GetFullPath(plan.Output))!);
         if (exports.Name != "exports" || !exports.Exists || exports.Attributes.HasFlag(FileAttributes.ReparsePoint)) return;
-        var reused = plan.Local.Values.Select(Path.GetFullPath).ToHashSet(PlatformPaths.Comparer);
+        var completed = plan.Selection.Files.ToDictionary(f => f.Name, PlatformPaths.Comparer);
+        bool Unexpected(FileSystemInfo entry)
+        {
+            if (entry is not FileInfo file || file.Attributes.HasFlag(FileAttributes.ReparsePoint)) return true;
+            if (file.Name == ResumeMarker) return file.Length != 0;
+            return !completed.TryGetValue(file.Name, out var payload) || !MatchesPayload(file, payload);
+        }
         foreach (var folder in exports.EnumerateDirectories())
             try
             {
                 if (folder.Attributes.HasFlag(FileAttributes.ReparsePoint) || folder.LastWriteTimeUtc >= before || File.Exists(Path.Combine(folder.FullName, ReceiptName)) ||
-                    !IsLauncherExport(folder.Name) || !File.Exists(FileSafety.Child(folder.FullName, ResumeMarker)) ||
-                    folder.EnumerateFileSystemInfos().Any(f => f.Name != ResumeMarker && !reused.Contains(f.FullName))) continue;
+                    !IsLauncherExport(folder.Name) || !MatchesExportMode(folder.Name, plan.Selection.Mode) ||
+                    !File.Exists(FileSafety.Child(folder.FullName, ResumeMarker)) || folder.EnumerateFileSystemInfos().Any(Unexpected)) continue;
                 DeleteStorageFolder(exports.Parent!.FullName, folder.FullName);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) { }
@@ -703,7 +721,7 @@ public static class HellForgePack
     internal static bool IsPackBackup(string name) =>
         System.Text.RegularExpressions.Regex.IsMatch(name, @"^\d{8}-\d{6}-(regular-)?[0-9a-f]{32}$");
 
-    internal static Selection? OwnedExport(DirectoryInfo folder)
+    internal static Selection? OwnedExport(DirectoryInfo folder, bool verifyPayloads = true)
     {
         try
         {
@@ -711,15 +729,22 @@ public static class HellForgePack
             if (!IsLauncherExport(name) || ReadStorageReceipt(folder.FullName) is not { } selection ||
                 !FileSafety.IsSha256(selection.ManifestSha256) || string.IsNullOrWhiteSpace(selection.Version) ||
                 string.IsNullOrWhiteSpace(selection.Texture) || string.IsNullOrWhiteSpace(selection.GameBuild) ||
-                !(name.StartsWith(selection.Mode + "-", StringComparison.Ordinal) || name.StartsWith("linux-", StringComparison.Ordinal))) return null;
-            var expected = selection.Files.ToDictionary(f => f.Name, f => f.Size, PlatformPaths.Comparer);
+                !MatchesExportMode(name, selection.Mode)) return null;
+            var expected = selection.Files.ToDictionary(f => f.Name, PlatformPaths.Comparer);
             bool hasManifest = false;
             foreach (var entry in folder.EnumerateFileSystemInfos())
             {
                 if (entry is not FileInfo file || file.Attributes.HasFlag(FileAttributes.ReparsePoint)) return null;
                 if (file.Name == ReceiptName) continue;
-                if (file.Name == "manifest.json") { hasManifest = true; continue; }
-                if (!expected.Remove(file.Name, out var size) || file.Length != size) return null;
+                if (file.Name == "manifest.json")
+                {
+                    var generated = ExportManifest(selection);
+                    if (file.Length != generated.Length || !FileSafety.ReadMetadata(file.FullName, generated.Length).Span.SequenceEqual(generated)) return null;
+                    hasManifest = true;
+                    continue;
+                }
+                if (!expected.Remove(file.Name, out var payload) || file.Length != payload.Size ||
+                    verifyPayloads && !MatchesPayload(file, payload)) return null;
             }
             // An interrupted DeleteStorageFolder can leave only part of the recorded inventory.
             if (folder.Name == name && (!hasManifest || expected.Count != 0)) return null;
@@ -735,11 +760,12 @@ public static class HellForgePack
         var receipts = new List<(DirectoryInfo Folder, Selection Selection)>();
         foreach (var folder in new DirectoryInfo(exports).EnumerateDirectories())
         {
-            if (IsLauncherExport(folder.Name) && OwnedExport(folder) is { } selection) receipts.Add((folder, selection));
+            if (IsLauncherExport(folder.Name) && OwnedExport(folder, verifyPayloads: false) is { } selection) receipts.Add((folder, selection));
         }
         return receipts.GroupBy(r => r.Selection.Mode).SelectMany(group => group.OrderByDescending(r => r.Folder.LastWriteTimeUtc)
             .ThenBy(r => r.Folder.Name, StringComparer.Ordinal).Skip(1))
-            .Where(r => !selections.Contains(SelectionIdentity(r.Selection))).Select(r => r.Folder.FullName).ToList();
+            .Where(r => !selections.Contains(SelectionIdentity(r.Selection)) && OwnedExport(r.Folder) != null)
+            .Select(r => r.Folder.FullName).ToList();
     }
     internal static void DeleteStorageFolder(string cache, string folder)
     {

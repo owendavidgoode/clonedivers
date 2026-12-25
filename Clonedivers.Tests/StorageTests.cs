@@ -898,6 +898,11 @@ internal static class StorageTests
             Directory.SetLastWriteTimeUtc(path, aged);
         }
         Directory.SetLastWriteTimeUtc(manual, aged);
+        var edited = Path.Combine(await Export("empire", "edited", -50), file.Name);
+        var written = File.GetLastWriteTimeUtc(edited);
+        var changed = body.ToArray(); changed[^1] = 1;
+        File.WriteAllBytes(edited, changed);
+        File.SetLastWriteTimeUtc(edited, written);
         var heldExport = await Export("empire", "held", -60);
         var heldBackup = Backup("applied");
         var downloadLock = Path.Combine(client.CacheRoot, "appearance-downloads", "download.lock");
@@ -910,9 +915,13 @@ internal static class StorageTests
                 "the active appearance download lease protects exports and reusable backups from cleanup and reclaim estimates");
         }
         client.PrunePackStorage(restoredBackup, new(commands.Mods, [], null));
+        check(File.Exists(edited) && File.ReadAllBytes(edited).SequenceEqual(changed),
+            "superseded export cleanup preserves a patch edited in place with its original size and timestamp");
         await ForgeDiskManager.AutoCleanStaleAsync(root);
         await ForgeDiskManager.CleanSafeFilesAsync(root);
         ForgeDiskManager.CleanSafeFilesSync(root, reclaimUnpreservedExports: true);
+        check(File.Exists(edited) && File.ReadAllBytes(edited).SequenceEqual(changed) && ForgeDiskManager.Analyze(root).ReclaimableBytes == 0,
+            "disk cleanup and reclaim estimates exclude a same-size edited export");
         check(File.Exists(noFormat) && File.ReadAllText(noFormat) == damaged.ToJsonString(),
             "a missing receipt format cannot default to proof of export ownership");
         check(File.Exists(ambiguous) && File.ReadAllText(ambiguous) == repeated,
@@ -989,8 +998,16 @@ internal static class StorageTests
         client.AvailablePackBytes = _ => reserve;
         client.PrunePackStorage(backup, new(commands.Mods, [], null));
         check(Directory.Exists(backup), "32 GiB free keeps the latest applied backup");
+        var modified = Path.Combine(client.CacheRoot, "exports", "empire-" + Guid.NewGuid().ToString("N"));
+        await HellForgePack.ExportAsync(new(empire, modified,
+            new() { [shared.File.Sha256] = shared.Path, [fullOnly.File.Sha256] = fullOnly.Path }), false);
+        var manifest = Path.Combine(modified, "manifest.json");
+        var personal = File.ReadAllText(manifest).Replace("EmpireDivers", "PlayerDivers");
+        File.WriteAllText(manifest, personal);
         client.AvailablePackBytes = _ => reserve - 1;
         client.PrunePackStorage(backup, new(commands.Mods, [], null));
+        check(File.Exists(manifest) && File.ReadAllText(manifest) == personal && File.Exists(Path.Combine(modified, fullOnly.File.Name)),
+            "low-space post-apply cleanup preserves an edited generated manifest with the original GUID and options");
         await HellForgePack.VerifyAsync(inactive, empire);
         check(!Directory.Exists(backup) && !Directory.Exists(replan.Output) &&
               commands.Mods.Contains(disabled) && File.ReadAllText(registry) == settings,
