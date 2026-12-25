@@ -22,12 +22,12 @@ Choose **Regular**, **Clones** or **Empire** on a separate HellForge game copy. 
 
 Close the game before updating. Windows can update through the launcher. On Linux install the complete `.deb` or extract the entire portable archive, keeping `forge/` beside `clonedivers`. The Linux launcher and controller are both `2.6.0`. Use **Set up Forge** for a new installation or **Locate Existing** for an existing one. Use a dedicated Proton prefix and the official network namespace with `pasta` from `passt`.
 
-Prepare the selected mode on **each PC**. Setup verifies SHA-256 and HellForge content hashes. Seven archives changed since 2.5.4. Disabled or removed optional defaults stay off, except for companions required by your selected mode. Automatic host mod sharing stays off. Compare your enabled gameplay mods and Squad Match Code before joining. The default is **`r31-2f2f`**.
+Prepare the selected mode on **each PC**. Setup verifies SHA-256 and HellForge content hashes. Seven archives changed since 2.5.4. Disabled or removed optional defaults stay off, except for companions required by your selected mode. Automatic host mod sharing stays off. Compare your enabled gameplay mods and Squad Match Code before joining. The default is **`r31-85d9`**.
 
 | 2.6.0 release input | Pin |
 | --- | --- |
 | HellForge | `0.5.0-beta`, engine `0.1.58`, SDK `20`, game `25480438` |
-| [Gameplay catalog](Clonedivers/Resources/forge-gameplay-build25480438-r31.json) | `build25480438-r31`, 19 downloads (8 required and 11 optional defaults), 8,973,575 bytes |
+| [Gameplay catalog](Clonedivers/Resources/forge-gameplay-build25480438-r31.json) | `build25480438-r31`, 19 downloads (8 required and 11 optional defaults), 8,974,025 bytes |
 | [Load order and sources](docs/forge-preset-build25480438.json) | 22 entries before the appearance pack, including three bundled mods |
 | Clones and Empire | `2026.12.20-r54` and `2026.12.20-r72` |
 

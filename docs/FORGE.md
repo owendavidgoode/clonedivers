@@ -4,7 +4,7 @@ Windows, Linux Forge and its native controller use **2.6.0**. Both platforms tar
 
 ## Gameplay and appearance in 2.6.0
 
-The [r31 catalog](../Clonedivers/Resources/forge-gameplay-build25480438-r31.json) pins 19 downloads (8 required and 11 optional defaults) totaling 8,973,575 bytes. The default Squad Match Code is **`r31-2f2f`**. The three bundled mods bring the load order to 22 entries before Clones `2026.12.20-r54` or Empire `2026.12.20-r72`. Regular uses the gameplay preset alone.
+The [r31 catalog](../Clonedivers/Resources/forge-gameplay-build25480438-r31.json) pins 19 downloads (8 required and 11 optional defaults) totaling 8,974,025 bytes. The default Squad Match Code is **`r31-85d9`**. The three bundled mods bring the load order to 22 entries before Clones `2026.12.20-r54` or Empire `2026.12.20-r72`. Regular uses the gameplay preset alone.
 
 [Windows notes](releases/v2.6.0.md) and [Linux notes](releases/linux-v2.6.0.md) list all seven changes since the published r28 preset. Gameplay verification was limited to single-PC Windows Direct3D 12. Multi-PC co-op and native Linux/Proton gameplay were not run.
 

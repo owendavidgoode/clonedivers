@@ -331,14 +331,14 @@ R31_PINS = {
         "0.3.8", "d5be5fde23bbe0c56890c04515ae800f606da0234b75d3569b50903ea1c8c20e",
         "c0a16a660c5eb28ecc30a40cd7d5a7e4977b8e32c7977e29fad3d233d1c0b973"),
     "clonedivers.chaos-invasions": (
-        "0.5.105", "6a1589c58bcad397f149cb128aaaa8eb0c5045139e303d7744b48c368a8f84d1",
-        "aa3db69302032fac48ca910c439c882b7190968e983ead5907969e801ef4532b"),
+        "0.5.105", "9d23c43d1cb007da031910c113c40df6da2bf2af89c177ec539c372ab1aed2ae",
+        "f0f10ed614045e004f781f348f7dd51193fdf0007eee3da1bbda5b260dfe16f3"),
     "clonedivers.starwars-localization": (
         "0.2.26", "7bb26c27032662f103d978b50edda670f1ce705ba5e82c32da104f5b27e96227",
         "7c185a80957513c90828e5ef78f50d845487cbd65df09cb667738602b954e026"),
     "local.heavy-seaf-presence": (
-        "1.2.0-clonedivers.47", "ee1071b0693213336295dc3c751ae0e3cc2f4f48c21967ee78af80202e77001c",
-        "7d8aadefd41a55ae86fc39d7fb66c199fcb5fadcaa13aa06e74ef15ead72cf95"),
+        "1.2.0-clonedivers.47", "9de3c64c462ea315efa52b6e0254f838c941bf6d3b465453b7d72f6462d8ce49",
+        "149b284caf9e0b528ac78b65878a13ce859cc070f9170e33d3ec69d59e14e969"),
     "clonedivers.empire-atst-writer": (
         "0.2.14", "418ed9dd9fd7ddeb92c90ca23127d95f6b506fa7d7da844431ffd236048af6bc",
         "c598bba9d9d2686e5678bb7364ceab61e08ec7b67213469ee6cf10a1e80038c6"),

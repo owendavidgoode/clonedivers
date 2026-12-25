@@ -8,7 +8,7 @@
 
 Close the launcher and game. Install `Clonedivers-linux-x64.deb` or extract all of `Clonedivers-linux-x64.tar.gz`. Keep `forge/` beside `clonedivers` so the launcher and `HellForge.Launcher.ClonediversBridge` update together. Use the separate Forge installation and its dedicated Proton prefix.
 
-Use **Set up mode** or **Update & Launch** to prepare the selected mode. Compare Squad Match Codes before joining. The default is **`r31-2f2f`**. Setup respects optional mods you turned off or removed. Required companions still follow the selected mode. Restart the game after toggling Doubled Stratagems.
+Use **Set up mode** or **Update & Launch** to prepare the selected mode. Compare Squad Match Codes before joining. The default is **`r31-85d9`**. Setup respects optional mods you turned off or removed. Required companions still follow the selected mode. Restart the game after toggling Doubled Stratagems.
 
 Linux now checks required mod order before launch and keeps the saved war choice. Setup no longer counts a Steam file as reusable based on size alone. If you cancel after a mode switch has finished, the launcher shows the applied mode and leaves account sync pending. `clonedivers --forge report` saves a support ZIP offline. Live status requires `--allow-maintenance`.
 
@@ -26,9 +26,9 @@ Faster Corpse Cleanup pauses during squad wipes and transitions and protects vis
 
 Windows, Linux and the Linux controller use `2.6.0`. Both platforms target the separate game build `25480438` with HellForge `0.5.0-beta`, engine `0.1.58` and SDK `20`.
 
-The default `build25480438-r31` catalog has **19 downloads** (8 required and 11 optional defaults), **8,973,575 bytes** and 22 load-order entries before the appearance pack. The appearance packs are Clones `2026.12.20-r54` and Empire `2026.12.20-r72`.
+The default `build25480438-r31` catalog has **19 downloads** (8 required and 11 optional defaults), **8,974,025 bytes** and 22 load-order entries before the appearance pack. The appearance packs are Clones `2026.12.20-r54` and Empire `2026.12.20-r72`.
 
-The launcher gets 13 ZIPs (2,025,712 bytes) from `forge-mods-2026-12-24-r31` and four from earlier Clonedivers releases. Smarter Guard Dogs & Sentries 5.2.0 and Bingus Shared Loader v20 download directly from their authors.
+The launcher gets 13 ZIPs (2,026,162 bytes) from `forge-mods-2026-12-24-r31` and four from earlier Clonedivers releases. Smarter Guard Dogs & Sentries 5.2.0 and Bingus Shared Loader v20 download directly from their authors.
 
 Seven archives changed since 2.5.4 (r28).
 

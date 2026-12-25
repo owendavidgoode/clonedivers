@@ -8,7 +8,7 @@ Install the complete x86-64 package or extract the whole archive, keeping `forge
 
 The launcher verifies the official HellForge `0.5.0-beta` installer. Complete system approval, Steam ownership and game-copy setup yourself. The official network namespace requires `pasta` from `passt`. A distribution such as Ubuntu 22.04 may be able to install the launcher while still missing this gameplay prerequisite.
 
-Use game build `25480438`, engine `0.1.58` and SDK `20`. Run setup for your selected mode on every PC. Catalog `build25480438-r31` has 19 downloads (8 required and 11 optional defaults), 8,973,575 bytes and 22 load-order entries before Clones `2026.12.20-r54` or Empire `2026.12.20-r72`. Automatic host sharing stays off. The default Squad Match Code is **`r31-2f2f`**.
+Use game build `25480438`, engine `0.1.58` and SDK `20`. Run setup for your selected mode on every PC. Catalog `build25480438-r31` has 19 downloads (8 required and 11 optional defaults), 8,974,025 bytes and 22 load-order entries before Clones `2026.12.20-r54` or Empire `2026.12.20-r72`. Automatic host sharing stays off. The default Squad Match Code is **`r31-85d9`**.
 
 Account import is one-way. Use **Play Now, Sync Later** or import your own fresh capture. Linux checks the mod order and keeps the saved Galactic War selection. For an offline support ZIP, run `clonedivers --forge report`. Live diagnostics require explicit `--allow-maintenance` because connecting can change local state.
 

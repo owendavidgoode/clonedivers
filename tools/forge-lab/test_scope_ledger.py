@@ -286,11 +286,11 @@ class Scope(unittest.TestCase):
     def test_r31_release_archives(self):
         current = q.read(package.selected()["gameplay"])
         previous = q.read(q.RESOURCES / "forge-gameplay-build25480438-r28.json")
-        self.assertEqual(q.identity(current)["match"], "r31-2f2f")
+        self.assertEqual(q.identity(current)["match"], "r31-85d9")
         self.assertEqual(current, self.versions[-1]["catalog"])
         self.assertEqual(current["Order"], previous["Order"])
         artifacts = {a["Id"]: a for a in current["Artifacts"]}
-        self.assertEqual(sum(a["Bytes"] for a in artifacts.values()), 8_973_575)
+        self.assertEqual(sum(a["Bytes"] for a in artifacts.values()), 8_974_025)
         moved = changed = 0
         for old in previous["Artifacts"]:
             new = artifacts[old["Id"]]
@@ -313,7 +313,7 @@ class Scope(unittest.TestCase):
         self.assertEqual(len(kept), 6)
         self.assertEqual(candidate_catalog.KEEP_EXISTING_URL, kept.keys())
         uploads = [a for a in current["Artifacts"] if a["Url"].startswith(candidate_catalog.PLANNED)]
-        self.assertEqual((len(uploads), sum(a["Bytes"] for a in uploads)), (13, 2_025_712))
+        self.assertEqual((len(uploads), sum(a["Bytes"] for a in uploads)), (13, 2_026_162))
         self.assertEqual({a["Id"]: a for a in current["Artifacts"] if a not in uploads}, kept)
         # Rebuild from bare ZIP names so a no-op generator cannot pass this check.
         generated = deepcopy(current)

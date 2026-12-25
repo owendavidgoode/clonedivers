@@ -220,10 +220,10 @@
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
       "Version": "0.5.105",
-      "ArchiveSha256": "6a1589c58bcad397f149cb128aaaa8eb0c5045139e303d7744b48c368a8f84d1",
+      "ArchiveSha256": "9d23c43d1cb007da031910c113c40df6da2bf2af89c177ec539c372ab1aed2ae",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-24-r31/chaos-invasions-0.5.105.zip",
       "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.105, gameplay true)",
-      "NativeContentHash": "aa3db69302032fac48ca910c439c882b7190968e983ead5907969e801ef4532b",
+      "NativeContentHash": "f0f10ed614045e004f781f348f7dd51193fdf0007eee3da1bbda5b260dfe16f3",
       "Optional": true,
       "Options": [],
       "ChangeSummary": "Wait for a complete co-op roster, repeat client readiness, preserve D12 patrol limits and reuse walking counts (0.5.105, gameplay true)"
@@ -288,10 +288,10 @@
       "Id": "local.heavy-seaf-presence",
       "Name": "Heavy SEAF Presence Everywhere",
       "Version": "1.2.0-clonedivers.47",
-      "ArchiveSha256": "ee1071b0693213336295dc3c751ae0e3cc2f4f48c21967ee78af80202e77001c",
+      "ArchiveSha256": "9de3c64c462ea315efa52b6e0254f838c941bf6d3b465453b7d72f6462d8ce49",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-24-r31/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.47.zip",
       "License": "NontoxicKappa. The 2026-11-05 permission record covers earlier builds. Confirm coverage of this SDK-20 compatibility package before distribution (1.2.0-clonedivers.47 RideManager/PassengerComponent seated-ramp protection preventing pad-unload kills, 3-cohort approach/takeoff/survivor LAAT AA fate split with takeoff crash window after passengers_cleared==0, uncredited SEAF trooper emitter fallback for Stratagem-116 LAAT hull explosions, current Clones pack mode detection, and legacy galactic-civil-war host options normalization); gameplay true",
-      "NativeContentHash": "7d8aadefd41a55ae86fc39d7fb66c199fcb5fadcaa13aa06e74ef15ead72cf95",
+      "NativeContentHash": "149b284caf9e0b528ac78b65878a13ce859cc070f9170e33d3ec69d59e14e969",
       "Options": [],
       "ChangeSummary": "Limit beacon reinforcements by squad role and capacity, count Chaos variants and cap new SEAF admissions at 64 with Smarter Allies (1.2.0-clonedivers.47, gameplay true)"
     },
@@ -447,7 +447,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 8,973,575 B, r31-2f2f). Every archive has independent SHA-256 and official HellForge content-hash pins.",
+  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 8,974,025 B, r31-85d9). Every archive has independent SHA-256 and official HellForge content-hash pins.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",
