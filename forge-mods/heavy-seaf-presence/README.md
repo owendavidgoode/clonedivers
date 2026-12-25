@@ -23,7 +23,7 @@ On a host or solo game the Clonedivers launcher's host options (`mods/clonediver
 
 Clone Wars and the D12 Empire preset use two six-seat shuttles every 24 seconds after a seven-second landing grace. The host reads `seafWaveCeiling` from `mods/clonedivers-host-options.json`, defaults to 78 and clamps to 48 through 96. The ordinary and D11 launcher profiles retain 24 and 36. When **SMARTER ALLIES** is active, Heavy limits new flights to its 64 steering slots. Each flight must leave at most 510 walking AI and at least 256 free entity slots after counting passengers and incoming shuttles.
 
-When the field is within six troops of the ceiling, the host can retire one distant soldier per director service. Every living player must be more than 220 m away and terrain or other cover must block both sightlines for at least 25 seconds of observations. Unknown players, missing physics queries and breaks in sampling cancel eligibility. The count falls only after removal. The separate emergency overflow guard still protects the entity and navigation pools.
+When the field is within six troops of the effective flight ceiling, the host can retire one distant soldier per director service. Every living player must be more than 220 m away and terrain or other cover must block both sightlines for at least 25 seconds of observations. Unknown players, missing physics queries and breaks in sampling cancel eligibility. The count falls only after removal. The separate emergency overflow guard still uses the configured ceiling.
 
 After all 165 native terrain probes miss, a second pass checks up to 32 points at 45 to 115 m from the host. It projects onto the ground, repeats native placement and checks the centre and four edges for level footing. The same clearance rules and flight checks apply. Manual beacon placement stays local to the beacon.
 
@@ -72,7 +72,7 @@ In Clone Wars and Total War, only the session host applies the shield buffs. FX-
 
 Tagged host missions add Stealth, Riot Control and Tank Hunter squads alongside the ordinary patrol. JohnnyGrease's SEAF Squad Stratagems 0.1.7 supplied the compositions and equipment routines, and the permission for bundling them requires that mod to be enabled. The Clonedivers preset therefore requires SEAF Squad Stratagems (`local.mod-9fd7880666f6`) and enables it alongside Heavy SEAF.
 
-Heavy handles Patrol, Stealth, Riot Control and Tank Hunter beacons thrown by the host or a solo player. Queued, arriving and living custom troops share 18 places. Heavy checks the field again before sending a shuttle. If Heavy cannot verify a shuttle after dispatch, it holds those six places until the mission resets. A refused beacon can still use its cooldown. Check the log for `SUPPORT_SQUAD_REFUSED` or `SQUAD_CALL_REFUSED`.
+Heavy handles Patrol, Stealth, Riot Control and Tank Hunter beacons thrown by the host or a solo player. Queued, arriving and living custom troops share 18 places. Heavy checks the field again before sending a shuttle. If the game confirms that no shuttle was created, Heavy immediately frees its six places and cancels its flight reservation. If the game returns a shuttle ID that Heavy cannot verify, the six places stay reserved. A refused beacon can still use its cooldown. Check the log for `SUPPORT_SQUAD_REFUSED` or `SQUAD_CALL_REFUSED`.
 
 **CUSTOM SQUADS IN WAVES** selects bundled deliveries when ready (`support_squads=1`). With this off, ordinary drops still draw from the expanded roster.
 
@@ -114,11 +114,11 @@ If the table is not found, nothing is written.
 
 ## Changes in 1.2.0-clonedivers.47
 
-- All four bundled beacons respect the custom troop limit and reserve one flight after landing clearance.
+- All four bundled beacons respect the custom troop limit and release their reservation if no shuttle is created.
 - All three reinforcement descriptions explain who can receive two extra squads and when.
 - Walking AI counts include all 36 private Chaos enemy variants. Shuttle targeting is unchanged.
 - Flight admission counts all six new passengers and reserves space for incoming hulls.
-- Smarter Allies limits new admissions to the 64 soldiers it can steer.
+- Smarter Allies uses the same 64-soldier limit for new flights and distant-soldier retirement.
 - Failed roster and delivery registrations leave their update callbacks inactive.
 - Heavy refuses unsupported game builds before starting any subsystem.
 - Offline builds verify Zig 0.17.0 and its installation path and stage fresh SDK headers.

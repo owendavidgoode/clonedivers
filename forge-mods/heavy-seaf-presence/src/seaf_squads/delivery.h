@@ -4,7 +4,8 @@
 #include "loadouts.h"
 #include <memory>
 extern "C" int heavy_seaf_safe_site(uintptr_t game, float* position, unsigned attempt);
-extern "C" int heavy_seaf_admit_support(uintptr_t game, const float* landing);
+extern "C" uint64_t heavy_seaf_admit_support(uintptr_t game, const float* landing);
+extern "C" void heavy_seaf_cancel_support(uint64_t reservation);
 namespace seaf {
 struct BeaconTarget {uint32_t entity;std::array<float,3> position;};
 inline BeaconTarget beacon_target(unsigned type,const float* dispatched){
@@ -75,7 +76,7 @@ inline void prune_deliveries(){
  }
 }
 inline void clear_deliveries(){deliveries.clear();deliveries.shrink_to_fit();}
-inline uint32_t deliver(float* position,const Loadout* roster,uint64_t shuttle,const bool& retired,unsigned attempt,bool direct,bool& entered){
+inline uint32_t deliver(float* position,const Loadout* roster,uint64_t shuttle,const bool& retired,unsigned attempt,uint64_t reservation,bool& entered){
  require(shuttle==shuttle_resource,"unexpected SEAF delivery hull");
  // The queued beacon can be occupied by the time the constructor runs.
  int clear=heavy_seaf_safe_site(game,position,attempt);
@@ -86,13 +87,20 @@ inline uint32_t deliver(float* position,const Loadout* roster,uint64_t shuttle,c
  auto defaults=bytes(root+15986472,0x8A0);require(std::all_of(defaults.begin(),defaults.end(),[](unsigned char b){return b==0;}),"default spawn context changed");
  auto d=std::make_unique<Delivery>(position,roster);auto p=d.get();deliveries.push_back(std::move(d));
  if(retired)return 0;
- if(direct&&!heavy_seaf_admit_support(game,position)){
+ if(!reservation)reservation=heavy_seaf_admit_support(game,position);
+ if(!reservation){
   deliveries.pop_back();
   throw std::runtime_error("population gate refused support shuttle");
  }
  entered=true;
  native<uint32_t*(*)(uint32_t*,uint64_t,void*)>(0xFD9710)(&p->out,shuttle,p->creation);
  if(retired)return 0;
+ if(!p->out){ // RequestEntitySpawn explicitly reports that no entity was made.
+  entered=false;
+  heavy_seaf_cancel_support(reservation);
+  deliveries.pop_back();
+  throw std::runtime_error("no shuttle created");
+ }
  auto desc=network_descriptor(p->out);
  require(desc.type==shuttle&&desc.unit!=0x7FFF&&desc.network!=0x7FFF&&(desc.flags&1),"shuttle ownership or identity not verified");
  auto anchors=ptr(game+53634648);auto ai=index(anchors+48,p->out);require(ai>=0&&ai<65536,"dropship destination missing");auto anchor=ptr(anchors+96)+(size_t)ai*32;
