@@ -24,6 +24,10 @@ def require_private(manifest, reads):
             and reads.get('privacy') == 2, 'invite-only lab state lost')
 
 
+class WindowObstructed(RuntimeError):
+    """Focus or hit testing can recover. Owner and coordinate errors cannot."""
+
+
 def verify_pointer(user, window, *, destination=None, expected=None):
     """A foreground game may still have the system cursor over another app."""
     from ctypes import wintypes as w
@@ -34,7 +38,8 @@ def verify_pointer(user, window, *, destination=None, expected=None):
     else:
         point.x, point.y = destination
         require(user.ClientToScreen(hwnd, ctypes.byref(point)), 'cannot map QA pointer')
-    require(user.WindowFromPoint(point) == window, 'pointer does not target the QA window')
+    if user.WindowFromPoint(point) != window:
+        raise WindowObstructed('pointer does not target the QA window')
     require(user.ScreenToClient(hwnd, ctypes.byref(point)) and user.GetClientRect(hwnd, ctypes.byref(rect)),
             'cannot check QA client bounds')
     require(rect.left <= point.x < rect.right and rect.top <= point.y < rect.bottom,
@@ -43,7 +48,7 @@ def verify_pointer(user, window, *, destination=None, expected=None):
         require((point.x, point.y) == tuple(expected), 'pointer moved from reviewed target')
 
 
-def foreground_input(manifest, guard):
+def foreground_input(manifest, guard, *, restore_focus=None, focus_timeout=60):
     """Never call the harness focus-acquisition branch, even during a multi-key dial."""
     from hd2h.player_input import PlayerInput
     from hd2h import winapi
@@ -77,21 +82,18 @@ def foreground_input(manifest, guard):
             self.user.WindowFromPoint.restype = w.HWND
             self.user = GuardedUser(self.user)
             self.expected_click = None
+            self.held = 0
 
         def point(self, x, y):
-            self.foreground()
-            verify_pointer(self.user, self.window, destination=(x, y))
+            self.foreground(pointer=True, destination=(x, y))
             super().point(x, y)
-            self.foreground()
-            verify_pointer(self.user, self.window, expected=(x, y))
+            self.foreground(pointer=True, expected=(x, y))
 
         def _send(self, value):
             # The Windows cursor can escape the game even when its camera is
             # moving as expected. Check at dispatch. Never block a button-up.
             if value.kind == 0 and value.payload.mouse.flags & (0x0002 | 0x0008 | 0x0800):
-                self.foreground()
-                verify_pointer(self.user, self.window, expected=self.expected_click)
-                self.foreground()
+                self.foreground(pointer=True, expected=self.expected_click)
             release = (value.kind == 0 and value.payload.mouse.flags in (4, 16)
                        or value.kind == 1 and value.payload.key.flags & 2)
             # Stamp only our own reviewed event, including mandatory releases.
@@ -103,12 +105,17 @@ def foreground_input(manifest, guard):
             elif self.released_ns is None:
                 self.released_ns = time.perf_counter_ns()
             super()._send(value)
-            if not release:
+            if release:
+                self.held = max(0, self.held - 1)
+            else:
+                if value.kind == 1 or value.payload.mouse.flags in (2, 8):
+                    self.held += 1
                 self.pressed_ns = time.perf_counter_ns()
 
         def perform(self, *, before_send=None, **action):
             # The common hold runs from the last press to the first release.
             self.pressed_ns = self.released_ns = None
+            self.focus_lost = False
             def gate(reserve):
                 callback = before_send or self.dial_check
                 if callback is not None:
@@ -116,18 +123,65 @@ def foreground_input(manifest, guard):
                 if self.throw_mark and action.get('mouse') == 'left':
                     self.throw_mark()
                 self.foreground()
-            super().perform(before_send=gate, **action)
+            try:
+                super().perform(before_send=gate, **action)
+            except RuntimeError as exc:
+                if not restore_focus or (not isinstance(exc, WindowObstructed)
+                                         and str(exc) != 'Game lost focus during action'):
+                    raise
+                # PlayerInput has released the action. Never replay a partial
+                # press, credit the interrupted burst, or wait with CTRL down.
+                if self.held:
+                    raise WindowObstructed(str(exc)) from exc
+                self.focus_lost = True
+                self.foreground(pointer=True)
 
+        def stratagem(self, code, *, throw=True):
+            try:
+                super().stratagem(code, throw=throw)
+            except WindowObstructed as exc:
+                if not restore_focus:
+                    raise
+                self.foreground(pointer=True)
+                # The partial dial cannot safely be followed by a throw.
+                from idle_desktop import DesktopPause
+                raise DesktopPause('focus lost during dial') from exc
 
-        def foreground(self):
+        def _foreground(self):
             require(guard() is not False, 'operator interruption')
             owner = ctypes.c_ulong()
             window = self.user.GetForegroundWindow()
-            require(window and window == self.window, 'lab window lost focus')
-            self.user.GetWindowThreadProcessId(ctypes.c_void_p(window), ctypes.byref(owner))
+            if not restore_focus and window != self.window:
+                raise WindowObstructed('lab window lost focus')
+            self.user.GetWindowThreadProcessId(ctypes.c_void_p(self.window), ctypes.byref(owner))
             require(owner.value == manifest['pid'], 'foreground PID changed')
             with winapi.Process(manifest['pid']) as proc:
                 require(proc.creation_time() == manifest['created'], 'game PID reused')
+            if not window or window != self.window:
+                raise WindowObstructed('lab window lost focus')
+
+        def foreground(self, *, pointer=False, destination=None, expected=None):
+            deadline = None
+            while True:
+                try:
+                    self._foreground()
+                    if pointer or deadline is not None:
+                        verify_pointer(self.user, self.window, destination=destination, expected=expected)
+                        self._foreground()
+                    return
+                except WindowObstructed as exc:
+                    if not restore_focus or self.held:
+                        raise
+                    if deadline is None:
+                        deadline = time.monotonic() + focus_timeout
+                    if time.monotonic() >= deadline:
+                        from idle_desktop import DesktopPause
+                        if getattr(guard, 'interrupted', None) is not None:
+                            guard.interrupted.set()
+                        raise DesktopPause(f'QA window obstructed for {focus_timeout}s: {exc}') from exc
+                    require(guard() is not False, 'operator interruption')
+                    restore_focus(manifest['pid'], int(self.window))
+                    time.sleep(min(.5, max(0, deadline - time.monotonic())))
 
         def _focus(self):
             self.foreground()

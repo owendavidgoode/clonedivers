@@ -4,10 +4,16 @@ r"""Wave 3 only. Run in an unlocked, idle Windows desktop session.
     python tools/live_v255_deep_qa.py --phase all --out D:\v255-staging\wave3\run1 --launcher-exe RC\Clonedivers.exe --catalog CATALOG --zips ZIP_DIR --empire-pack FULL_EXPORT --clones-pack FULL_EXPORT
     python tools/live_v255_deep_qa.py --phase recover --out D:\v255-staging\wave3\run1\desktop-gui
     python tools/live_v255_deep_qa.py --phase whisper-audit --out D:\v255-staging\wave3\run1
+    python tools/live_v255_deep_qa.py --phase soak-adjudicate --out D:\v255-staging\wave3\run1 --attempt <id> --reason "<review evidence>"
+    python tools/live_v255_deep_qa.py --phase soak-verdict --out D:\v255-staging\wave3\run1
 
 Use a new output directory per qualification. Single phases share that directory.
 Live phases use the isolated QA copy, never the Steam game. Evidence requirements
 and pending visual checks are written beside the original frames. See --help.
+
+After human review, soak-adjudicate appends a decision for one failed attempt
+in that output root. It preserves the failure and its receipt. Rerun soak-verdict
+to list decisions and remaining blockers. Both modes still need a passing run.
 """
 from __future__ import annotations
 
@@ -58,9 +64,10 @@ PROFILE = "clonedivers-armory"
 MODES = ("empire", "clones")
 SOAK_PHASES = ("empire-soak", "clones-soak")
 PHASES = ("desktop-gui", "empire-d12", "clones-d12", "whisper-audit", "all", "recover",
-          *SOAK_PHASES, "soak-verdict")
+          *SOAK_PHASES, "soak-verdict", "soak-adjudicate")
 SOAK_MIN_SECONDS = 540
 SOAK_BUDGET_SECONDS = 45 * 60
+SOAK_FOCUS_SECONDS = 60
 SOAK_MAX_MISSIONS = 6
 CAMERA = "clonedivers.empire-camera-pullback"
 HUD = "clonedivers.titanfall-walker-hud"
@@ -1329,14 +1336,14 @@ def recover_transaction(gate, directory):
 
 
 @contextmanager
-def transaction(gate, directory, guard):
+def transaction(gate, directory, guard, *, verify_preflight_abort=True):
     """Use the existing backup/restore code. Do both integrity checks even after an exception."""
     require(gate.QA_HELLFORGE == HF and gate.assert_isolated_qa_root(HF) == HF, "wrong isolated QA target")
     baseline = inventory(read(BASELINE))
     original = sha(BASELINE)
     identifier = "v255-" + uuid.uuid4().hex
     status = {"txId": identifier, "started": now(), "restored": False, "baselineSha256": original}
-    armed = False
+    attempted = armed = False
     previous = gate.TX_SNAPSHOT_ITEMS
     gate.TX_SNAPSHOT_ITEMS = snapshot_items(previous, baseline)
     try:
@@ -1346,15 +1353,18 @@ def transaction(gate, directory, guard):
         require(preflight["steam"]["ready"], "Steam must be signed in on the unlocked desktop")
         status["verifyBefore"] = verify_game(directory, "before")
         guard()
+        # From here on even a failed snapshot requires both integrity checks.
+        attempted = True
         gate.begin_transaction(identifier, BASELINE)
         armed = True
-        journal(gate, identifier, baseline, original)
         status["armed"] = True
+        journal(gate, identifier, baseline, original)
         save(directory / "restore.json", status, durable=True)
         yield identifier
     finally:
         try:
-            restore(gate, directory, status, baseline, armed)
+            if attempted or verify_preflight_abort:
+                restore(gate, directory, status, baseline, armed)
         finally:
             gate.TX_SNAPSHOT_ITEMS = previous
 
@@ -1760,13 +1770,13 @@ def gui_window(pid):
     return found[0] if found else None
 
 
-def focus_window(pid, hwnd):
-    """Bring an owned QA window to the foreground once at startup without synthetic input."""
+def focus_window(pid, hwnd, *, retry=False):
+    """Bring an owned QA window forward without sending any synthetic input."""
     import win32gui
     import win32process
     from ctypes import wintypes as w
     require(hwnd and win32process.GetWindowThreadProcessId(hwnd)[1] == pid, "refusing to focus unowned window")
-    if win32gui.GetForegroundWindow() == hwnd and not win32gui.IsIconic(hwnd):
+    if not retry and win32gui.GetForegroundWindow() == hwnd and not win32gui.IsIconic(hwnd):
         return
     user = ctypes.WinDLL("user32", use_last_error=True)
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -1790,10 +1800,11 @@ def focus_window(pid, hwnd):
     finally:
         for tid in attached:
             user.AttachThreadInput(tid, cur_tid, False)
-    time.sleep(0.15)
-    require(win32gui.IsWindowVisible(hwnd) and win32gui.GetForegroundWindow() == hwnd
-            and not win32gui.IsIconic(hwnd),
-            "owned QA window did not acquire initial foreground focus")
+    if not retry:  # The soak adapter polls foreground ownership and hit testing together.
+        time.sleep(0.15)
+        require(win32gui.IsWindowVisible(hwnd) and win32gui.GetForegroundWindow() == hwnd
+                and not win32gui.IsIconic(hwnd),
+                "owned QA window did not acquire initial foreground focus")
 
 
 def window_frame(pid, hwnd):
@@ -2596,18 +2607,25 @@ class Game:
         self.guard, self.ui, self.recorder = guard, ui, recorder
         self.opts, self.route = options, read(options.route).get(mode, {}) if options.route else {}
         self.soaking = getattr(options, "phase", None) in SOAK_PHASES
+        recovery = {}
         if self.soaking:
             def bounded_guard():
                 guard()
                 self.check_budget()
                 return True
             bounded_guard.receipts = guard.receipts
+            bounded_guard.interrupted = getattr(guard, "interrupted", None)
             self.guard = bounded_guard
+            recovery = dict(restore_focus=lambda pid, hwnd: focus_window(pid, hwnd, retry=True),
+                            focus_timeout=getattr(options, "soak_focus_seconds", SOAK_FOCUS_SECONDS))
         self.ctrl = controls.Controls(paths, manifest)
-        self.input = foreground_input({**manifest, "lab_keyboard_mouse": False}, self.guard)
-        self.dial = foreground_input({**manifest, "lab_keyboard_mouse": True}, self.guard)
+        self.input = foreground_input({**manifest, "lab_keyboard_mouse": False}, self.guard, **recovery)
+        self.dial = foreground_input({**manifest, "lab_keyboard_mouse": True}, self.guard, **recovery)
         self.guard()
-        focus_window(self.pid, int(self.input.window))
+        if self.soaking:
+            self.input.foreground(pointer=True)
+        else:
+            focus_window(self.pid, int(self.input.window))
         self.input.point(640, 360)
         self.driver = None
         self.cursor = None
@@ -3541,6 +3559,8 @@ class Game:
                 "landing point or stratagems changed")
         outcome = ordinary_ready(self.manifest, inputs=self.input, check=self.board_state)
         self.cursor = outcome[2]
+        if self.soaking:
+            self.mission["start"] = self.cursor.accepted
         return outcome[:2]
 
     def visible_briefing(self):
@@ -6685,7 +6705,7 @@ class Game:
         start, end = self.act(**controls)
         down, up = self.input.pressed_ns, self.input.released_ns
         after = sample()
-        if not after:
+        if not after or getattr(self.input, "focus_lost", False):
             return 0, 0
         require(start <= down < up <= end, "missing or stale combat input timestamps")
         up = min(up, down + round(controls["seconds"] * 1e9))
@@ -7646,14 +7666,30 @@ def close_game(paths, manifest, handle, *, outcome=None):
             "will not stop another session")
     def stop(kill=False):
         def progress(message):
-            if outcome is not None and ("WM_CLOSE" in message or "terminating pid" in message
-                                        or "asking it to stop" in message):
+            if outcome is None:
+                return
+            # hd2h._before_quit navigates before requesting agent.quit(). Keep
+            # the last state observed by that navigation, even on a boot abort.
+            if message == "already on the ship":
+                outcome["stateAtQuit"] = "ship"
+            elif message.startswith("game state: "):
+                outcome["stateAtQuit"] = message.removeprefix("game state: ")
+            elif message == "asked the game to quit":
+                outcome["gameQuitRequested"] = True
+                outcome["quitRequestEpoch"] = time.time()
+            elif "asking it to stop" in message:
+                outcome["runnerStopRequested"] = True
+            elif "WM_CLOSE" in message or "terminating pid" in message:
                 outcome["assisted"] = True
         summary = session.stop(paths, kill=kill, note=progress, expected_manifest=manifest)
         if outcome is not None:
             outcome.update(how=(summary.get("exit") or {}).get("how"),
                            runnerEnd=(summary.get("hellforge") or {}).get("runner_end"),
                            harnessOutcome=summary.get("outcome"), harnessClean=summary.get("clean"))
+            if outcome["how"] == "quit":
+                outcome["gameQuitRequested"] = True
+            if outcome["runnerEnd"] == "signalled":
+                outcome["runnerStopRequested"] = True
 
     # Let hd2h reach a safe state and request the game's own quit first.
     try:
@@ -7766,6 +7802,11 @@ def soak_logs(run, directory, report):
                     first = max(report["launchEpoch"]-1, status.get("startEpoch", 0))
                     if first <= stamp <= status.get("endEpoch", time.time()):
                         lines.append(line)
+                        marker = line.partition(f" pid={pid} ")[2]
+                        if marker.startswith("loaded v"):
+                            status.setdefault("loadEpoch", stamp)
+                        elif marker.startswith("quit committed:"):
+                            status.setdefault("quitEpoch", stamp)
                         if problem := SOAK_FAULT.search(line):
                             failures.append(f"{source.name}: {problem[0]}")
                 if lines:
@@ -7773,11 +7814,14 @@ def soak_logs(run, directory, report):
         with soak_step(report, "shutdown"):
             verdict = session_report.shutdown(run, dest, status.get("game"))
             matched |= verdict["clean"]
-            if verdict["fault"] or verdict["guardAssistedQuit"] or verdict["runnerIntervention"]:
-                failures.append(verdict["reason"])
+            # shutdown also folds nonzero codes into fault/runnerIntervention.
+            # Keep its strict pass check, but classify codes once, after the
+            # independent dump, native log and guard scans have all finished.
+            if verdict["guardAssistedQuit"]:
+                failures.append("Clean Exit guard intervention")
     status["unassisted"] = matched
     if not matched:
-        report["errors"].append("no PID- and time-matched unassisted quit")
+        report["errors"].append("could not verify a clean unassisted exit")
     return chaos
 
 
@@ -7797,20 +7841,78 @@ def soak_result(run, directory, report, versions, activation):
     # and only the local process and shutdown fields in the gate evidence.
     keys = ("runId", "gamePid", "gameLaunched", "startedUtc", "completedUtc", "status", "exitCode",
             "gameExitCode", "gameExitedNaturally", "jobEmpty", "jobActiveAtStop", "backendStopped",
-            "copyExeUnchanged", "copyDllUnchanged", "installedExeUnchanged", "installedDllUnchanged")
-    status["resultSha256"] = sha(path)
-    save(directory / "result.json", {k: result.get(k) for k in keys})
+            "copyExeUnchanged", "copyDllUnchanged", "installedExeUnchanged", "installedDllUnchanged",
+            "gameClose", "observationStoppedBySignal", "jobStopTimeout")
+    status.update(gameExitedNaturally=result.get("gameExitedNaturally"),
+                  jobActiveAtStop=result.get("jobActiveAtStop"))
+    if result.get("observationStoppedBySignal"):
+        status["runnerStopRequested"] = True
+    if result.get("gameCrashed") or result.get("loaderCrash") or isinstance(result.get("windowsCrash"), dict):
+        report["candidateFailures"].append("HellForge crash evidence")
+    if result.get("gameHung") not in (None, False) or result.get("jobStopTimeout"):
+        report["candidateFailures"].append("game or runner hang")
+    close = result["gameClose"].get("outcome") if isinstance(result.get("gameClose"), dict) else None
+    status["runnerForcedStop"] = (result.get("stuckQuitting") not in (None, False)
+                                  or close in ("TimedOut", "Hung", "NoWindow", "EndedAtOnce"))
+    if status["runnerForcedStop"]:
+        report["candidateFailures"].append("runner forced game termination")
+    elif result.get("gameExitedNaturally") is False and close not in ("AlreadyExited", "ClosedByItself"):
+        report["candidateFailures"].append("game did not exit naturally")
+    for key in ("backendStopped", "jobEmpty"):
+        if result.get(key) is False:
+            report["candidateFailures"].append(f"{key}=false")
     for key, field in (("exitCode", "reportedRunner"), ("gameExitCode", "reportedGame")):
         with soak_step(report, field):
             status[field] = int(str(result[key]), 0)
-            if status[field]:
-                report["candidateFailures"].append(f"{key}={status[field]}")
-    if any(result.get(key) is False for key in ("gameExitedNaturally", "backendStopped", "jobEmpty")):
-        report["candidateFailures"].append("runner intervention")
+            require(-(2**31) <= status[field] < 2**32, "invalid process exit code")
+    status["resultSha256"] = sha(path)
+    save(directory / "result.json", {k: result.get(k) for k in keys})
     status["startEpoch"] = datetime.fromisoformat(result["startedUtc"]).timestamp()
     status["endEpoch"] = datetime.fromisoformat(result["completedUtc"]).timestamp()
     validate_result(result, run.name, report["pid"], report["mode"], versions, activation)
     status["validated"] = True
+
+
+def classify_soak_exit(report, run):
+    """Only a harness-requested early quit can explain an isolated nonzero code."""
+    status, failures = report["exit"], report["candidateFailures"]
+    codes = {key: status[key] for key in ("game", "runner", "reportedGame", "reportedRunner")
+             if status.get(key)}
+    if not codes:
+        return
+    unsigned = {code & 0xffffffff for code in codes.values()}
+    # HellForge 0.1.58 HostBoundedProcess.Stop calls TerminateJobObject(0xB7520003).
+    # PlaySession.CleanUp records the game's exit *before* StopJobBounded, which
+    # runs even after a natural exit. WatchQuit can also stop a stuck game with
+    # this code. A job stop alone identifies neither a quit request nor a hang.
+    if 0xB7520003 in unsigned:
+        status["runnerJobStopCode"] = "0xB7520003"
+        if not (status.get("gameExitedNaturally") is True and status.get("reportedGame") == 0):
+            failures.append("HellForge job stop without prior natural game exit")
+    if unsigned & {0xB7520001, 0xB7520002, 0xB7520004}:
+        failures.append("HellForge watchdog or forced termination")
+
+    if (not failures and len(unsigned) == 1 and status.get("cutShort") and status.get("how") == "quit"
+            and "game" in status and not status.get("missionAccepted")
+            and all(-(2**31) <= code < 2**32 for code in codes.values())):
+        # Ready can have reached the backend just before a guard interrupted
+        # the polling loop. A deployment row alone proves neither outcome.
+        with soak_step(report, "verify pre-mission quit"):
+            raw = (run / "backend/requests.jsonl").read_bytes()
+            status["requestsSha256"] = hashlib.sha256(raw).hexdigest()
+            status["missionAccepted"] = any(
+                row["path"] == "/Operation/Mission/Start" and row["status"] == 200
+                for row in map(json.loads, decode_log(raw).splitlines()))
+        if status.get("missionAccepted") is False:
+            loaded, quit_at = status.get("loadEpoch"), status.get("quitEpoch", status.get("quitRequestEpoch"))
+            elapsed = None
+            if loaded is not None and quit_at is not None and quit_at >= loaded:
+                elapsed = round(quit_at - loaded, 3)
+            report["anomalies"].append(dict(codeHex=f"0x{next(iter(unsigned)):08X}", sources=list(codes),
+                                            secondsSinceLoad=elapsed, stateAtQuit=status.get("stateAtQuit", "unknown")))
+            return
+    for key, code in codes.items():
+        failures.append(f"{key} process exit {code}")
 
 
 class SoakLaunch:
@@ -7822,7 +7924,8 @@ class SoakLaunch:
         self.manifest = self.pending = self.run = self.thread = self.session_id = None
         self.handles = {}
         self.cancel = threading.Event()
-        report.update(launchEpoch=started, exit={}, audio=dict(started=False, complete=False))
+        report.update(launchEpoch=started, exit=dict(runnerStopRequested=False, gameQuitRequested=False),
+                      audio=dict(started=False, complete=False))
 
     def observe(self, current):
         from hd2h import session
@@ -7880,15 +7983,13 @@ class SoakLaunch:
             with soak_step(report, f"{key} exit"):
                 try:
                     status[key] = exit_code(handle, 50)
-                    if status[key] and self.run:
-                        failures.append(f"{key} process exit {status[key]}")
                 except Blocked:
                     failures.append(f"{key} did not stop")
                     raise
                 finally:
                     handle.Close()
         if (status.get("assisted") or status.get("how") in ("kill", "close")
-                or status.get("runnerEnd") in ("signalled", "killed", "still-running")):
+                or status.get("runnerEnd") in ("killed", "still-running")):
             failures.append("assisted termination")
         if status.get("harnessOutcome") == "crash":
             failures.append("harness crash")
@@ -7921,6 +8022,10 @@ class SoakLaunch:
         actions = game.report if game else {}
         report.update({k: actions[k] for k in ("missions", "creditedSeconds", "deaths", "stop", "renderer")
                        if k in actions})
+        status["cutShort"] = actions.get("stop") != "target reached"
+        if report["creditedSeconds"] or any(m.get("start") or m.get("landedNs") for m in report["missions"]):
+            status["missionAccepted"] = True
+        classify_soak_exit(report, self.run)
         with soak_step(report, "audio"):
             audio = read(directory / "system-audio.json")
             require(report["audio"]["complete"] and audio["pid"] == report["pid"]
@@ -8085,15 +8190,30 @@ def soak_candidate(launcher, catalog):
 def soak_ledger(root, *, errors=None):
     path = root / "soak-ledger.jsonl"
     records = []
+    attempts, adjudicated = {}, set()
     with path.open(encoding="utf-8") as stream:
         for number, line in enumerate(stream, 1):
             try:
                 entry = json.loads(line)
                 candidate = entry["candidate"]
+                attempt = entry["attemptId"]
                 require(line.endswith("\n") and entry["phase"] in SOAK_PHASES
+                        and re.fullmatch("[a-f0-9]{32}", attempt) and isinstance(candidate, dict)
                         and set(candidate) == {"launcherSha256", "catalogSha256"}
-                        and all(re.fullmatch("[a-f0-9]{64}", digest) for digest in candidate.values())
-                        and isinstance(entry["candidateFailures"], list), "malformed soak ledger")
+                        and all(re.fullmatch("[a-f0-9]{64}", digest) for digest in candidate.values()),
+                        "malformed soak ledger")
+                if entry.get("type") == "adjudication":
+                    target = attempts.get(attempt)
+                    require(target and target["candidateFailures"] and attempt not in adjudicated
+                            and all(entry.get(k) == target.get(k) for k in ("candidate", "phase", "receiptSha256"))
+                            and entry["adjudicatedFailures"] == target["candidateFailures"]
+                            and isinstance(entry["reason"], str) and entry["reason"].strip() and entry["utc"],
+                            "unmatched or duplicate adjudication")
+                    adjudicated.add(attempt)
+                else:
+                    require("type" not in entry and isinstance(entry["candidateFailures"], list)
+                            and attempt not in attempts, "invalid or duplicate soak attempt")
+                    attempts[attempt] = entry
                 records.append(entry)
             except (ValueError, TypeError, KeyError, Blocked) as exc:
                 if errors is None:
@@ -8101,6 +8221,37 @@ def soak_ledger(root, *, errors=None):
                 # A torn entry blocks a pass without hiding any intact fault.
                 errors.append(f"soak ledger line {number}: {exc}")
     return records
+
+
+def append_soak_record(root, entry):
+    with (root / "soak-ledger.jsonl").open("a+b") as stream:
+        if stream.tell():
+            stream.seek(-1, os.SEEK_END)
+            if stream.read(1) != b"\n":
+                stream.write(b"\n")
+        stream.write((json.dumps(entry, allow_nan=False) + "\n").encode("utf-8"))
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def soak_adjudicate(root, attempt, reason):
+    require(reason.strip(), "adjudication needs a reason")
+    matches = [r for r in soak_ledger(root) if r["attemptId"] == attempt]
+    require(len(matches) == 1 and matches[0].get("candidateFailures"),
+            "expected one unadjudicated attempt with candidate failures")
+    target = matches[0]
+    decision = dict(type="adjudication", candidate=target["candidate"], phase=target["phase"],
+                    attemptId=attempt, receiptSha256=target.get("receiptSha256"),
+                    adjudicatedFailures=target["candidateFailures"], reason=reason.strip(), utc=now())
+    append_soak_record(root, decision)
+    return decision
+
+
+def soak_failures(records, candidate):
+    selected = [r for r in records if r["candidate"] == candidate]
+    decisions = {r["attemptId"]: r for r in selected if r.get("type") == "adjudication"}
+    blocking = [r for r in selected if r.get("candidateFailures") and r["attemptId"] not in decisions]
+    return blocking, decisions
 
 
 def soak_hashes(directory):
@@ -8115,24 +8266,27 @@ def soak_hashes(directory):
     return {p.relative_to(directory).as_posix(): sha(p) for p in files}
 
 
-def attempt_verdict(report):
+def attempt_verdict(report, *, adjudicated=False):
     if report.get("interrupted"):
         return "interrupted"
-    if report["candidateFailures"]:
+    if report["candidateFailures"] and not adjudicated:
         return "failed"
     status = report.get("exit", {})
     perf = report.get("performance", {})
     target = max(report["requestedSeconds"], SOAK_MIN_SECONDS)
-    if (report["errors"] or not report.get("restored") or report.get("stop") != "target reached"
+    if (report["errors"] or report.get("anomalies") or not report.get("restored")
+            or report.get("stop") != "target reached"
             or not report.get("missions") or not all(m["returned"] for m in report["missions"])
             or not math.isfinite(report["creditedSeconds"]) or report["creditedSeconds"] < target
             or status.get("game") != 0 or status.get("runner") != 0 or status.get("how") != "quit"
-            or status.get("runnerEnd") != "exited" or not status.get("harnessClean")
+            or status.get("runnerEnd") != "exited" or status.get("runnerStopRequested") or not status.get("harnessClean")
             or not status.get("validated") or not status.get("unassisted")
             or not report.get("audio", {}).get("complete")
             or set(perf.get("windows", {})) != {"early", "middle", "late"} or perf.get("errors")):
         return "incomplete"
-    return "failed" if perf["failures"] else "passed"
+    if perf["failures"]:
+        return "failed"
+    return "incomplete" if adjudicated else "passed"
 
 
 def publish_soak(root, directory, report, *, interrupted=None):
@@ -8144,21 +8298,15 @@ def publish_soak(root, directory, report, *, interrupted=None):
     report["attemptVerdict"] = attempt_verdict(report)
     receipt = directory / "attempt.json"
     entry = {k: report[k] for k in ("candidate", "phase", "attemptId", "finishedUtc", "candidateFailures")}
+    entry["anomalies"] = report.get("anomalies", [])
     with soak_step(report, "attempt receipt"):
         save(receipt, report, durable=True)
         entry["receiptSha256"] = sha(receipt)
     # Record even a fault whose other evidence could not be serialized.
-    with (root / "soak-ledger.jsonl").open("a+b") as stream:
-        if stream.tell():
-            stream.seek(-1, os.SEEK_END)
-            if stream.read(1) != b"\n":
-                stream.write(b"\n")
-        stream.write((json.dumps(entry, allow_nan=False) + "\n").encode("utf-8"))
-        stream.flush()
-        os.fsync(stream.fileno())
+    append_soak_record(root, entry)
     with soak_step(report, "ledger"):
-        report["blockingFailures"] = [r for r in soak_ledger(root, errors=report["errors"])
-                                      if r["candidate"] == report["candidate"] and r["candidateFailures"]]
+        records = soak_ledger(root, errors=report["errors"])
+        report["blockingFailures"], _ = soak_failures(records, report["candidate"])
     report["verdict"] = attempt_verdict(report)
     if report.get("blockingFailures") and report["verdict"] != "interrupted":
         report["verdict"] = "failed"
@@ -8167,11 +8315,14 @@ def publish_soak(root, directory, report, *, interrupted=None):
 
 def soak_verdict(root, candidate=None):
     result = dict(candidate=candidate, modes={}, errors=[], blockingFailures=[], verdict="incomplete", utc=now())
-    records, reports = [], {}
+    records, attempts, reports = [], [], {}
     with soak_step(result, "ledger"):
         records = soak_ledger(root, errors=result["errors"])
-        if records and candidate is None:
-            result["candidate"] = records[-1]["candidate"]
+        attempts = [r for r in records if r.get("type") != "adjudication"]
+        if attempts and candidate is None:
+            result["candidate"] = attempts[-1]["candidate"]
+    result["blockingFailures"], decisions = soak_failures(records, result["candidate"])
+    result["adjudications"] = list(decisions.values())
     for phase in SOAK_PHASES:
         with soak_step(result, phase):
             latest = read(root / phase / "soak.json")
@@ -8185,15 +8336,15 @@ def soak_verdict(root, candidate=None):
             saved = read(receipt)
             require(saved["phase"] == phase and saved["attemptId"] == attempt
                     and all(latest[k] == v for k, v in saved.items()), "changed mode receipt")
-            matches = [r for r in records if r["candidate"] == result["candidate"] and r["phase"] == phase]
-            require(matches and matches[-1]["attemptId"] == attempt and matches[-1]["receiptSha256"] == sha(receipt),
+            matches = [r for r in attempts if r["candidate"] == result["candidate"] and r["phase"] == phase]
+            require(matches and matches[-1]["attemptId"] == attempt and matches[-1]["receiptSha256"] == sha(receipt)
+                    and matches[-1]["candidateFailures"] == saved["candidateFailures"],
                     "stale or unrecorded mode receipt")
             require(saved["evidence"] == soak_hashes(directory), "changed soak evidence")
-            reports[phase] = attempt_verdict(saved)
+            reports[phase] = attempt_verdict(saved, adjudicated=attempt in decisions)
             result["modes"][phase] = dict(attemptId=attempt, verdict=reports[phase],
+                                           anomalies=saved.get("anomalies", []),
                                            creditedSeconds=saved["creditedSeconds"], receiptSha256=sha(receipt))
-    result["blockingFailures"] = [r for r in records if r["candidate"] == result["candidate"]
-                                  and r["candidateFailures"]]
     if result["blockingFailures"] or "failed" in reports.values():
         result["verdict"] = "failed"
     elif "interrupted" in reports.values():
@@ -8202,6 +8353,28 @@ def soak_verdict(root, candidate=None):
         result["verdict"] = "passed"
     save(root / "soak-verdict.json", result, durable=True)
     return result
+
+
+def soak_summary(report):
+    perf = report["performance"]
+    ratio = perf.get("fpsRatio")
+    if ratio is None:
+        windows = perf.get("windows", {})
+        early = windows.get("early", {}).get("medianFps")
+        late = windows.get("late", {}).get("medianFps")
+        if early and late is not None:
+            ratio = late / early
+    fps = f"{ratio:.3f}" if ratio is not None else "n/a"
+    failures = ", ".join(report["candidateFailures"]) or "none"
+    anomalies = ", ".join(a["codeHex"] for a in report.get("anomalies", [])) or "none"
+    verdict = report["verdict"].upper()
+    if report.get("attemptVerdict", report["verdict"]) != report["verdict"]:
+        verdict += f" (attempt {report['attemptVerdict']})"
+    line = (f"{verdict} {report['phase']} {report['attemptId']} "
+            f"credited={report['creditedSeconds']:.3f}s missions={len(report['missions'])} deaths={report['deaths']} "
+            f"candidate failures=[{failures}] anomalies=[{anomalies}] late/early FPS={fps} "
+            f"blocking attempts={len(report.get('blockingFailures', []))}")
+    return " ".join(line.split())
 
 
 def run_soak(args, guard, ui):
@@ -8216,7 +8389,8 @@ def run_soak(args, guard, ui):
     report = dict(phase=args.phase, mode=mode, attemptId=directory.name, candidate=candidate, startedUtc=now(),
                   requestedSeconds=args.combat_seconds, budgetSeconds=args.soak_budget_seconds,
                   maxMissions=args.max_missions, creditedSeconds=0., missions=[], deaths=0,
-                  candidateFailures=[], performance={"windows": {}}, restored=False, errors=[])
+                  candidateFailures=[], anomalies=[], performance={"windows": {}},
+                  restoreRequired=False, restored=False, errors=[])
     # A retried phase must invalidate a previous green result even on owner loss.
     pending = dict(candidate=candidate, attemptId=directory.name, phase=args.phase, verdict="incomplete")
     save(root / "soak-verdict.json", pending, durable=True)
@@ -8227,8 +8401,8 @@ def run_soak(args, guard, ui):
             guard()
             live_environment(directory)
             import qa_baseline_and_gate as gate
-            with transaction(gate, directory, guard) as tx:
-                report["txId"] = tx
+            with transaction(gate, directory, guard, verify_preflight_abort=False) as tx:
+                report.update(txId=tx, restoreRequired=True)
                 with soak_step(report, "live phase"):
                     versions = stage(gate, tx, guard, args, mode, directory)
                     receipt = read(directory / "prelaunch.json")
@@ -8239,9 +8413,18 @@ def run_soak(args, guard, ui):
                     live_game(guard, ui, directory, mode, versions, args, soak=report)
     finally:
         with soak_step(report, "restoration"):
-            restore = read(directory / "restore.json")
-            report["restored"] = restored_baseline(restore, report["txId"])
+            # A failed snapshot may leave an unarmed receipt. Conversely,
+            # journaling can fail after the snapshot but before yield.
+            path = directory / "restore.json"
+            if report["restoreRequired"] or path.exists():
+                restore = read(path)
+                if report["restoreRequired"] or restore.get("armed"):
+                    report["restoreRequired"] = True
+                    tx = report.setdefault("txId", restore["txId"])
+                    report["restored"] = restored_baseline(restore, tx)
         publish_soak(root, directory, report, interrupted=getattr(guard, "interrupted", None))
+        if not getattr(args, "owner", None):
+            print(soak_summary(report), flush=True)
 
 
 def work(args):
@@ -8421,6 +8604,8 @@ if using independent phases, then --phase all --review. Review and Whisper never
 An incomplete run exits nonzero. No result is inferred from the presence of a file.""")
     p.add_argument("--phase", choices=PHASES, required=True)
     p.add_argument("--out", type=Path, required=True, help="D: evidence folder under v255-staging/wave3")
+    p.add_argument("--attempt", help="failed attempt ID for soak-adjudicate")
+    p.add_argument("--reason", help="human review rationale for soak-adjudicate")
     p.add_argument("--catalog", type=Path, help="Wave 2 gameplay JSON")
     p.add_argument("--launcher-exe", type=Path, help="explicit release-candidate Clonedivers.exe")
     p.add_argument("--zips", type=Path, action="append", help="repeat for carried/cache ZIPs")
@@ -8432,6 +8617,8 @@ An incomplete run exits nonzero. No result is inferred from the presence of a fi
     p.add_argument("--combat-seconds", type=int, default=540, help="active only, D12 480 to 600, soak minimum 540")
     p.add_argument("--soak-budget-seconds", type=int, default=SOAK_BUDGET_SECONDS,
                    help="wall clock for all deployments and combat in one process (default 2700)")
+    p.add_argument("--soak-focus-seconds", type=int, default=SOAK_FOCUS_SECONDS,
+                   help="wait for focus and an unobstructed QA pointer, 1..300 seconds (default 60)")
     p.add_argument("--max-missions", type=int, default=SOAK_MAX_MISSIONS, help="soak deployment cap (default 6)")
     p.add_argument("--berserker", type=lambda s: int(s, 16), default=BERSERKER,
                    help="optional assertion of the pinned build's cha_berserker ID")
@@ -8439,9 +8626,16 @@ An incomplete run exits nonzero. No result is inferred from the presence of a fi
     p.add_argument("--review", action="store_true", help="validate existing reviewed captures without live play")
     p.add_argument("--owner", type=int, help=argparse.SUPPRESS)
     args = p.parse_args(argv)
+    if args.phase == "soak-adjudicate":
+        if not re.fullmatch("[a-f0-9]{32}", args.attempt or "") or not (args.reason or "").strip():
+            p.error("soak-adjudicate requires --attempt <32 hex ID> and a nonempty --reason")
+    elif args.attempt is not None or args.reason is not None:
+        p.error("--attempt and --reason are only for soak-adjudicate")
     if args.review and args.phase not in ("all", "empire-d12", "clones-d12"):
         p.error("review is for D12 captures or the full run")
     if args.phase in SOAK_PHASES:
+        if not 1 <= args.soak_focus_seconds <= 300:
+            p.error("--soak-focus-seconds must be 1..300")
         if args.combat_seconds < SOAK_MIN_SECONDS or not 1 <= args.soak_budget_seconds <= 3600 or args.max_missions < 1:
             p.error("soak requires >=540 active seconds, 1..3600 wall seconds and a positive mission cap")
     elif not MIN_COMBAT <= args.combat_seconds <= 600:
@@ -8452,7 +8646,7 @@ An incomplete run exits nonzero. No result is inferred from the presence of a fi
         p.error("wrong cha_berserker resource for build 25480438")
     if args.phase == "soak-verdict" and bool(args.launcher_exe) != bool(args.catalog):
         p.error("specify both --launcher-exe and --catalog to select a candidate")
-    if args.phase not in ("whisper-audit", "recover", "soak-verdict") and not args.review:
+    if args.phase not in ("whisper-audit", "recover", "soak-verdict", "soak-adjudicate") and not args.review:
         if not args.catalog or not args.zips or not args.launcher_exe:
             p.error("live setup requires --launcher-exe, --catalog and --zips")
         for mode in MODES:
@@ -8466,6 +8660,11 @@ def main(argv):
     root = Path(r"D:\v255-staging\wave3")
     require(os.name == "nt" and args.out.is_absolute() and args.out != root and args.out.is_relative_to(root)
             and args.out.resolve() == args.out and ".." not in args.out.parts, "unsafe output location")
+    if args.phase == "soak-adjudicate":
+        with exclusive():
+            decision = soak_adjudicate(args.out, args.attempt, args.reason)
+        print(json.dumps(decision, indent=2))
+        return 0
     if args.phase == "soak-verdict":
         candidate = soak_candidate(args.launcher_exe, args.catalog) if args.catalog else None
         args.out.mkdir(parents=True, exist_ok=True)
@@ -8513,7 +8712,8 @@ def main(argv):
     if args.phase in SOAK_PHASES:
         path = args.out / args.phase / "soak.json"
         result = read(path)
-        print(f"{result['verdict'].upper()} {args.phase} {result['creditedSeconds']:.3f}s, see {path}")
+        # WMI runs the transaction owner without the controller's stdout.
+        print(soak_summary(result), flush=True)
         return 0 if result["verdict"] == "passed" else 2
     for name in phases:
         capture_receipt(args.out / name)

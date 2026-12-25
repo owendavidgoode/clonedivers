@@ -1950,6 +1950,123 @@ class CombatTests(unittest.TestCase):
         self.assertEqual(game.burst.call_count, 3)
 
 
+class SoakWindowTests(unittest.TestCase):
+    """Run Game's first pointer move and the real foreground/dispatch guards offline."""
+
+    def setUp(self):
+        import ordinary_windows
+        from idle_desktop import DesktopPause
+        self.pause = DesktopPause
+        self.root = self.enterContext(scratch())
+        self.elapsed, self.sent = 0., []
+        self.clock = SimpleNamespace(monotonic=lambda: self.elapsed, perf_counter_ns=lambda: int(self.elapsed*1e9),
+                                     sleep=lambda seconds: setattr(self, "elapsed", self.elapsed+seconds))
+        self.enterContext(patch.object(ordinary_windows, "time", self.clock))
+        self.guard = Mock(receipts=None, interrupted=threading.Event(), return_value=True)
+        self.focus = self.enterContext(patch.object(qa, "focus_window"))
+        raw = self.raw = Mock()
+        raw.GetForegroundWindow.return_value = raw.WindowFromPoint.return_value = 2
+        raw.GetWindowThreadProcessId.side_effect = lambda hwnd, out: setattr(out._obj, "value", 17)
+        raw.GetClientRect.side_effect = lambda hwnd, out: (setattr(out._obj, "right", 1280),
+                                                          setattr(out._obj, "bottom", 720))
+        raw.GetCursorPos.side_effect = lambda out: (setattr(out._obj, "x", 640), setattr(out._obj, "y", 360))
+        self.proc = Mock()
+        self.proc.creation_time.return_value = 77
+        sent = self.sent
+
+        class Player:
+            def __init__(self, manifest):
+                self.user, self.window = raw, 2
+
+            def point(self, x, y):
+                self._focus()
+                self.user.SetCursorPos(x, y)
+
+            def _send(self, event):
+                sent.append(event.payload.mouse.flags)
+
+            def perform(self, *, before_send, **action):
+                before_send(.1)
+                self._send(SoakWindowTests.mouse(2))
+                try:
+                    raw.GetForegroundWindow.return_value = 9
+                    raise RuntimeError("Game lost focus during action")
+                finally:
+                    self._send(SoakWindowTests.mouse(4))
+
+        self.enterContext(patch.dict(qa.sys.modules, {
+            "hd2h": SimpleNamespace(controls=Mock(), winapi=SimpleNamespace(Process=lambda _: qa.nullcontext(self.proc))),
+            "hd2h.player_input": SimpleNamespace(PlayerInput=Player)}))
+
+    @staticmethod
+    def mouse(flags):
+        return SimpleNamespace(kind=0, payload=SimpleNamespace(mouse=SimpleNamespace(flags=flags)))
+
+    def start(self):
+        options = SimpleNamespace(route=None, phase="empire-soak", soak_focus_seconds=60)
+        return qa.Game(dict(pid=17, created=77, hellforge_run=str(self.root)), Mock(), self.root, "empire",
+                       self.guard, Mock(), Mock(), options)
+
+    def test_first_input_waits_for_both_foreground_and_unobstructed_pointer(self):
+        self.raw.GetForegroundWindow.return_value = 9
+        self.raw.WindowFromPoint.side_effect = [9, 2, 9, 2, 2]
+
+        def restore(pid, hwnd, *, retry):
+            self.assertEqual((pid, hwnd, retry), (17, 2, True))
+            self.raw.SetCursorPos.assert_not_called()
+            self.raw.GetForegroundWindow.return_value = 2
+
+        self.focus.side_effect = restore
+        self.start()
+        self.assertEqual(self.focus.call_count, 3)
+        self.raw.SetCursorPos.assert_called_once_with(640, 360)
+
+    def test_persistent_obstruction_interrupts_before_any_input(self):
+        self.raw.WindowFromPoint.return_value = 9
+        with self.assertRaisesRegex(self.pause, "pointer does not target"):
+            self.start()
+        self.assertEqual(self.elapsed, 60)
+        self.assertTrue(self.guard.interrupted.is_set())
+        self.raw.SetCursorPos.assert_not_called()
+        self.assertFalse(self.sent)
+
+    def test_dispatch_rechecks_pointer_and_stops_polling_on_operator_input(self):
+        player = self.start().input
+        self.raw.WindowFromPoint.side_effect = [9, 2]
+        player._send(self.mouse(2))
+        player._send(self.mouse(4))
+        self.assertEqual(self.sent, [2, 4])
+        self.raw.WindowFromPoint.side_effect = None
+        self.raw.WindowFromPoint.return_value = 9
+        self.focus.side_effect = lambda *a, **kw: setattr(self.guard, "side_effect", self.pause("operator"))
+        with self.assertRaisesRegex(self.pause, "operator"):
+            player._send(self.mouse(2))
+        player._send(self.mouse(4))
+        self.assertEqual(self.sent, [2, 4, 4])
+        self.assertLess(self.elapsed, 2)
+
+    def test_focus_loss_releases_before_wait_and_never_replays_a_press(self):
+        player = self.start().input
+
+        def restore(*args, **kwargs):
+            self.assertEqual(self.sent, [2, 4])
+            self.raw.GetForegroundWindow.return_value = 2
+
+        self.focus.side_effect = restore
+        player.perform(mouse="left")
+        self.assertTrue(player.focus_lost)
+        self.assertEqual(self.sent, [2, 4])
+        self.focus.assert_called_once()
+
+    def test_wrong_owner_is_never_refocused(self):
+        self.raw.GetForegroundWindow.return_value = 9
+        self.proc.creation_time.return_value = 88
+        with self.assertRaisesRegex(RuntimeError, "PID reused"):
+            self.start()
+        self.focus.assert_not_called()
+        self.raw.SetCursorPos.assert_not_called()
+
+
 class SoakTests(unittest.TestCase):
     def setUp(self):
         self.root = self.enterContext(scratch())
@@ -2099,6 +2216,13 @@ class SoakTests(unittest.TestCase):
         self.assertEqual((game.mission["deaths"], game.credited_ns), (1, 10**9))
         self.assertEqual(game.report["combat"][0]["avatar"], 11)
 
+    def test_recovered_focus_does_not_credit_a_partial_burst(self):
+        game, state = self.game(), self.frame()
+        game.input.focus_lost = True
+        self.assertEqual(game.combat_action(state, state["targets"][0], "fight", mouse="left", seconds=1.), (0, 0))
+        self.assertFalse(game.report["combat"])
+        self.assertEqual(game.credited_ns, 0)
+
     def test_normal_nine_picks_without_walker_permit_or_icon_review(self):
         for mode, walker in (("empire", "scout"), ("clones", "assault")):
             game = self.game()
@@ -2186,6 +2310,10 @@ class SoakTests(unittest.TestCase):
                      "--catalog", "c", "--zips", "z", "--empire-pack", "e", "--clones-pack", "p"]
             args = qa.arguments(flags)
             self.assertEqual((args.combat_seconds, args.soak_budget_seconds, args.max_missions), (540, 2700, 6))
+            self.assertEqual(args.soak_focus_seconds, 60)
+            self.assertEqual(qa.arguments(flags+["--soak-focus-seconds", "12"]).soak_focus_seconds, 12)
+            with patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+                qa.arguments(flags+["--soak-focus-seconds", "0"])
             with patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
                 qa.arguments(flags+["--combat-seconds", "480"])
             with patch.object(perf_capture, "PRESENTMON", self.root / "missing" / "PresentMon.exe"), \
@@ -2242,6 +2370,88 @@ class SoakTests(unittest.TestCase):
         qa.save(path / "result.json", {"gamePid": 1})
         self.assertEqual(qa.soak_verdict(self.root)["verdict"], "incomplete")
         self.assertIn("changed soak evidence", str(qa.read(self.root / "soak-verdict.json")["errors"]))
+
+    def test_adjudication_cli_appends_without_qualifying_the_failed_run(self):
+        self.publish(self.report("clones-soak"))
+        failed = self.report(failures=["game process exit -1219362813", "runner-intervention"])
+        folder = self.publish(failed)
+        ledger, receipt = self.root / "soak-ledger.jsonl", folder / "attempt.json"
+        before, original = ledger.read_bytes(), receipt.read_bytes()
+        reason = "Reviewed job cleanup, no mission started"
+        args = ["--phase", "soak-adjudicate", "--out", str(self.root), "--attempt", failed["attemptId"],
+                "--reason", reason]
+        # Substitute the CLI's allowed output root, never operate on real evidence.
+        def fixture_path(value):
+            return self.root.parent if value == r"D:\v255-staging\wave3" else Path(value)
+
+        with patch.object(qa, "Path", fixture_path), patch.object(qa, "exclusive", qa.nullcontext), \
+                patch.object(qa, "wmi") as launch, patch("sys.stdout", io.StringIO()) as output:
+            self.assertEqual(qa.main(args), 0)
+        launch.assert_not_called()
+        decision = json.loads(output.getvalue())
+        self.assertEqual((decision["type"], decision["reason"]), ("adjudication", reason))
+        self.assertEqual(decision["receiptSha256"], qa.sha(receipt))
+        self.assertEqual(decision["adjudicatedFailures"], failed["candidateFailures"])
+        self.assertTrue(ledger.read_bytes().startswith(before))
+        self.assertEqual(len(ledger.read_bytes().splitlines()), 3)
+        self.assertEqual(receipt.read_bytes(), original)
+        verdict = qa.soak_verdict(self.root)
+        self.assertEqual(verdict["adjudications"], [decision])
+        self.assertEqual(verdict["blockingFailures"], [])
+        self.assertEqual(verdict["verdict"], "incomplete")
+        retry = self.report()
+        self.publish(retry)
+        self.assertEqual(retry["verdict"], "passed")
+        self.assertEqual(qa.soak_verdict(self.root)["verdict"], "passed")
+        self.publish(self.report(failures=["different crash"]))
+        self.assertEqual(qa.soak_verdict(self.root)["verdict"], "failed")
+
+    def test_adjudication_of_older_failure_preserves_latest_receipts_and_candidate(self):
+        previous = self.report(failures=["prior candidate"])
+        self.publish(previous)
+        new = dict(launcherSha256="f"*64, catalogSha256="b"*64)
+        self.publish(self.report("clones-soak", candidate=new))
+        bad = self.report(candidate=new, failures=["suspect exit"])
+        self.publish(bad)
+        self.publish(self.report(candidate=new))
+        qa.soak_adjudicate(self.root, bad["attemptId"], "independent review")
+        qa.soak_adjudicate(self.root, previous["attemptId"], "older candidate reviewed")
+        verdict = qa.soak_verdict(self.root)
+        self.assertEqual(verdict["candidate"], new)
+        self.assertEqual(verdict["verdict"], "passed")
+        self.assertEqual([r["attemptId"] for r in verdict["adjudications"]], [bad["attemptId"]])
+
+    def test_invalid_or_forged_adjudication_never_clears_a_failure(self):
+        good = self.report("clones-soak")
+        bad = self.report(failures=["guard-assisted"])
+        self.publish(good)
+        self.publish(bad)
+        ledger = self.root / "soak-ledger.jsonl"
+        prefix = ledger.read_bytes()
+        for attempt, reason in ((good["attemptId"], "ok"), ("9"*32, "ok"), (bad["attemptId"], " \t")):
+            with self.assertRaises(qa.Blocked):
+                qa.soak_adjudicate(self.root, attempt, reason)
+        with self.assertRaises(SystemExit), patch("sys.stderr", io.StringIO()):
+            qa.arguments(["--phase", "soak-adjudicate", "--out", "x", "--attempt", bad["attemptId"]])
+        self.assertEqual(ledger.read_bytes(), prefix)
+        decision = qa.soak_adjudicate(self.root, bad["attemptId"], "checked")
+        with self.assertRaises(qa.Blocked):
+            qa.soak_adjudicate(self.root, bad["attemptId"], "again")
+        ledger.write_bytes(prefix + json.dumps(dict(decision, receiptSha256="e"*64)).encode()+b"\n")
+        verdict = qa.soak_verdict(self.root)
+        self.assertEqual(verdict["adjudications"], [])
+        self.assertEqual(verdict["verdict"], "failed")
+        self.assertTrue(verdict["errors"])
+
+    def test_summary_is_one_line_and_includes_late_over_early_fps(self):
+        report = self.report(failures=["bad\nexit"])
+        report.update(verdict="failed", deaths=3, anomalies=[dict(codeHex="0xB7520003")])
+        report["performance"]["fpsRatio"] = .825
+        line = qa.soak_summary(report)
+        self.assertEqual(len(line.splitlines()), 1)
+        for field in ("FAILED", "credited=540.000s", "missions=1", "deaths=3", "bad exit",
+                      "anomalies=[0xB7520003]", "late/early FPS=0.825"):
+            self.assertIn(field, line)
 
     def test_incomplete_interrupted_and_performance_verdict(self):
         good = self.report()
@@ -2367,7 +2577,8 @@ class SoakFinalization(unittest.TestCase):
     """Exercise the real launch/finally/receipt path with no Windows or game calls."""
 
     def simulate(self, *, interrupted=False, crash=False, missing=False, assisted=False, handshake=False,
-                 early_exit=False, forced=False, restore_failed=False):
+                 early_exit=False, forced=False, restore_failed=False, game_exit=0, result_fields=None,
+                 accepted=False, obstructed=False, signalled=False, how="quit"):
         import perf_capture
         import soak_performance
         from idle_desktop import DesktopPause
@@ -2396,7 +2607,8 @@ class SoakFinalization(unittest.TestCase):
         guard = Mock(return_value=True)
 
         @contextmanager
-        def transaction(gate, directory, guard):
+        def transaction(gate, directory, guard, *, verify_preflight_abort):
+            self.assertFalse(verify_preflight_abort)
             try:
                 yield "tx"
             finally:
@@ -2429,7 +2641,19 @@ class SoakFinalization(unittest.TestCase):
             if forced and not kwargs["kill"]:
                 raise TimeoutError("quit timed out")
             calls.append("quit")
+            if how == "quit" and not forced and not early_exit:
+                kwargs["note"]("already on the ship")
+                kwargs["note"]("asked the game to quit")
+            if signalled:
+                kwargs["note"]("the session runner is still running; asking it to stop")
             stamp = qa.now()
+            quit_at = qa.datetime.fromtimestamp(qa.datetime.fromisoformat(stamp).timestamp()+33.401,
+                                                 qa.timezone.utc).isoformat()
+            (run / "backend").mkdir()
+            request = dict(path="/Operation/Mission/Start" if accepted else "/other", status=200,
+                           method="POST", outcome="mission_started" if accepted else "acknowledged",
+                           mode="LocalSession", authorization="session_known")
+            (run / "backend/requests.jsonl").write_text(json.dumps(request)+"\n")
             (run / "modloader.log").write_text("loaded\n")
             (run / f"mod-{qa.CLEAN}.log").write_text(
                 "SceneGraph guard installed=1 pins=19 failed=none\nRenderWait guard installed=1 pins=18 failed=none\n"
@@ -2438,19 +2662,21 @@ class SoakFinalization(unittest.TestCase):
             marker = f"{stamp} pid=17 guard_intervention=1\n" if assisted else ""
             (run / "engine-logs/Clonedivers-clean-exit.log").write_text(
                 "2000-01-01T00:00:00Z pid=17 TerminateProcess(0)\n" +
-                f"{stamp} pid=17 loaded v1\n{stamp} pid=17 quit committed: ok\n" + marker)
+                f"{stamp} pid=17 loaded v1\n{quit_at} pid=17 quit committed: ok\n" + marker)
             if crash:
                 (run / "game").mkdir()
                 (run / "game/modloader.log").write_text("crash: c0000005 on thread 1 at game.dll", encoding="utf-16")
                 (run / "device.log").write_text("DXGI_ERROR_DEVICE_HUNG\nMAIN_THREAD_STALL_SAMPLE\n")
             if not missing:
-                qa.save(run / "result.json", dict(runId=run.name, gamePid=17, gameLaunched=True,
-                                                  exitCode=0, gameExitCode=1 if early_exit else 0,
-                                                  startedUtc="2026-01-01T00:00:00Z", completedUtc=qa.now(),
-                                                  jobEmpty=True, backendStopped=True, gameExitedNaturally=True))
+                result = dict(runId=run.name, gamePid=17, gameLaunched=True,
+                              exitCode=0, gameExitCode=1 if early_exit else 0,
+                              startedUtc="2026-01-01T00:00:00Z", completedUtc=quit_at,
+                              jobEmpty=True, backendStopped=True, gameExitedNaturally=True)
+                qa.save(run / "result.json", {**result, **(result_fields or {})})
             active.clear()
-            return dict(exit={"how": "kill" if forced else "quit"}, hellforge={"runner_end": "exited"},
-                        clean=not forced, outcome="clean-quit" if not forced else "ended-by-harness-kill")
+            return dict(exit={"how": "kill" if forced else how},
+                        hellforge={"runner_end": "signalled" if signalled else "exited"},
+                        clean=not forced and not game_exit, outcome="clean-quit" if not forced else "ended-by-harness-kill")
 
         @contextmanager
         def record(pid, created, directory, *, status):
@@ -2479,15 +2705,20 @@ class SoakFinalization(unittest.TestCase):
         game = Mock()
         game.run.side_effect = bot
         game.report = dict(combat=[], missions=[], deaths=2, creditedSeconds=0)
-        self.enterContext(patch.multiple(qa, HF=hf, Game=Mock(return_value=game), record=record, stage=stage,
+        create_game = Mock(return_value=game)
+        if obstructed:
+            create_game.side_effect = DesktopPause("QA window obstructed for 60s")
+        self.enterContext(patch.multiple(qa, HF=hf, Game=create_game, record=record, stage=stage,
                           transaction=transaction, cli=Mock(return_value={"mods": []}), mod_state=Mock(),
                           require_desktop=Mock(), live_environment=Mock(), staged_launcher=Mock(),
                           dump_inventory=Mock(side_effect=[{}, {"new.dmp": (1, 2)} if crash else {}]),
                           validate_result=Mock(), switches_off=Mock(return_value=True), wait_for=wait,
-                          process_handle=Mock(side_effect=lambda pid: Mock(pid=pid)), exit_code=Mock(return_value=0)))
+                          process_handle=Mock(side_effect=lambda pid: Mock(pid=pid)),
+                          exit_code=lambda handle, _: game_exit if handle.pid == 17 else 0))
         recorder = self.enterContext(patch.object(perf_capture, "capture"))
         self.enterContext(patch.object(soak_performance, "analyze", return_value=dict(windows={}, errors=[])))
-        qa.run_soak(args, guard, Mock())
+        with patch("sys.stdout", io.StringIO()) as output:
+            qa.run_soak(args, guard, Mock())
         if early_exit:
             recorder.assert_not_called()
         else:
@@ -2496,11 +2727,13 @@ class SoakFinalization(unittest.TestCase):
             self.assertEqual(qa.read(recorder.call_args.args[0]), dict(pid=17, created=77))
         self.assertEqual(calls, ["quit", "restore"] if handshake or early_exit else ["audio", "quit", "restore"])
         result = qa.read(root / "clones-soak/soak.json")
+        self.assertEqual(output.getvalue().splitlines(), [qa.soak_summary(result)])
         self.assertEqual(result["restored"], not restore_failed)
         self.assertEqual(result["exit"]["runner"], 0)
         if not early_exit:
-            self.assertEqual(result["exit"]["game"], 0)
+            self.assertEqual(result["exit"]["game"], game_exit)
         self.assertEqual(qa.soak_ledger(root)[0]["candidateFailures"], result["candidateFailures"])
+        self.assertEqual(qa.soak_ledger(root)[0]["anomalies"], result["anomalies"])
         return result
 
     def test_bot_exception_finalizes_without_blame(self):
@@ -2512,6 +2745,113 @@ class SoakFinalization(unittest.TestCase):
         self.assertEqual(result["deaths"], 2)
         self.assertIn("result.json", result["evidence"])
         self.assertIn("restore.json", result["evidence"])
+
+    def test_obstruction_during_boot_with_natural_exit_and_job_cleanup_is_nonsticky(self):
+        result = self.simulate(obstructed=True, game_exit=-1219362813,
+                               result_fields=dict(gameExitCode="0x00000000", jobActiveAtStop=1))
+        self.assertEqual(result["verdict"], "interrupted")
+        self.assertEqual(result["candidateFailures"], [])
+        status = result["exit"]
+        self.assertTrue(status["gameQuitRequested"] and status["gameExitedNaturally"])
+        self.assertFalse(status["runnerStopRequested"] or status.get("runnerForcedStop"))
+        self.assertEqual(status["runnerJobStopCode"], "0xB7520003")
+        self.assertEqual(result["anomalies"], [dict(codeHex="0xB7520003", secondsSinceLoad=33.401,
+                                                    stateAtQuit="ship", sources=["game"])])
+        self.assertTrue(result["restored"])
+
+    def test_harness_abort_before_ready_keeps_matching_nonzero_codes_as_one_anomaly(self):
+        result = self.simulate(game_exit=7, result_fields=dict(gameExitCode="0x00000007"))
+        self.assertEqual(result["verdict"], "incomplete")
+        self.assertEqual(result["candidateFailures"], [])
+        self.assertEqual([a["codeHex"] for a in result["anomalies"]], ["0x00000007"])
+        self.assertFalse(result["exit"]["missionAccepted"])
+
+    def test_accepted_ready_before_telemetry_is_sticky_even_with_no_credit(self):
+        result = self.simulate(accepted=True, game_exit=0xB7520003)
+        self.assertTrue(result["exit"]["missionAccepted"])
+        self.assertFalse(result["missions"] or result["creditedSeconds"] or result["anomalies"])
+        self.assertEqual(result["verdict"], "failed")
+        self.assertIn("game process exit", str(result["candidateFailures"]))
+
+    def test_early_unrequested_exit_is_sticky(self):
+        result = self.simulate(game_exit=7, how=None)
+        self.assertEqual(result["verdict"], "failed")
+        self.assertFalse(result["anomalies"])
+
+    def test_watchdog_and_interrupted_crash_still_block_the_candidate(self):
+        watchdog = self.simulate(game_exit=0xB7520001)
+        self.assertEqual(watchdog["verdict"], "failed")
+        self.assertFalse(watchdog["anomalies"])
+        interrupted = self.simulate(interrupted=True, crash=True)
+        self.assertEqual(interrupted["verdict"], "interrupted")
+        self.assertEqual(interrupted["blockingFailures"][0]["attemptId"], interrupted["attemptId"])
+        self.assertTrue(interrupted["candidateFailures"])
+
+    def test_guard_or_fault_evidence_overrides_early_quit(self):
+        for options in (dict(assisted=True), dict(crash=True), dict(forced=True),
+                        dict(result_fields={"stuckQuitting": {}}), dict(result_fields={"gameHung": {}}),
+                        dict(result_fields={"windowsCrash": {"code": "0xC0000005"}}),
+                        dict(result_fields={"gameClose": {"outcome": "TimedOut"}}),
+                        dict(result_fields={"gameExitedNaturally": False, "gameExitCode": "0xB7520003"})):
+            with self.subTest(options=options):
+                result = self.simulate(game_exit=-1219362813, **options)
+                self.assertEqual(result["verdict"], "failed")
+                self.assertTrue(result["candidateFailures"])
+                self.assertFalse(result["anomalies"])
+
+    def test_runner_request_distinct_from_forcing_live_process_to_stop(self):
+        signalled = self.simulate(signalled=True)
+        self.assertTrue(signalled["exit"]["runnerStopRequested"])
+        self.assertEqual(signalled["verdict"], "incomplete")
+        self.assertFalse(signalled["candidateFailures"])
+        killed = self.simulate(result_fields=dict(gameClose=dict(outcome="EndedAtOnce")))
+        self.assertTrue(killed["exit"]["runnerForcedStop"])
+        self.assertEqual(killed["verdict"], "failed")
+
+    def abort_during_setup(self, guard):
+        with scratch() as root:
+            args = SimpleNamespace(out=root, phase="clones-soak", launcher_exe=root / "rc", catalog=root / "cat",
+                                   combat_seconds=540, soak_budget_seconds=2700, max_missions=6)
+            args.launcher_exe.write_bytes(b"rc")
+            args.catalog.write_bytes(b"catalog")
+            qa.save(root / "baseline.json", baseline_fixture())
+            gate = Mock(QA_HELLFORGE=qa.HF, TX_SNAPSHOT_ITEMS=())
+            gate.assert_isolated_qa_root = Mock(return_value=qa.HF)
+            gate.running_guarded_processes.return_value = []
+            good = dict(passed=True, fullModsHash=True, issues=[], activeProcesses=[], steam={"ready": True})
+            gate.verify_against_baseline.return_value = good
+            gate.rollback_transaction.return_value = {"verification": good}
+            with patch.dict(qa.sys.modules, {"qa_baseline_and_gate": gate}), \
+                    patch.multiple(qa, BASELINE=root / "baseline.json", live_environment=Mock(), require_desktop=Mock(),
+                                   verify_game=Mock(return_value=dict(build=qa.BUILD, files=135, matches=135)),
+                                   journal=Mock(side_effect=[qa.Blocked("journal failed"), None])), \
+                    patch.object(qa, "stage") as stage, patch("sys.stdout", io.StringIO()) as output:
+                qa.run_soak(args, guard, Mock())
+            stage.assert_not_called()
+            result = qa.read(root / "clones-soak/soak.json")
+            self.assertEqual(output.getvalue().splitlines(), [qa.soak_summary(result)])
+            return gate, result
+
+    def test_interruption_before_transaction_has_nothing_to_restore(self):
+        from idle_desktop import DesktopPause
+        for at_preflight in (True, False):
+            with self.subTest(at_preflight=at_preflight):
+                guard = Mock(side_effect=([True, True] if at_preflight else []) + [DesktopPause("operator input")])
+                gate, result = self.abort_during_setup(guard)
+                gate.begin_transaction.assert_not_called()
+                gate.rollback_transaction.assert_not_called()
+                self.assertEqual(gate.verify_against_baseline.call_count, int(at_preflight))
+                self.assertEqual(result["errors"], ["transaction: DesktopPause operator input"])
+                self.assertNotIn("restore.json", result["evidence"])
+                self.assertNotIn("txId", result)
+                self.assertFalse(result["restoreRequired"] or result["restored"])
+                self.assertEqual(result["verdict"], "interrupted")
+
+    def test_armed_snapshot_that_fails_before_yield_still_rolls_back(self):
+        gate, result = self.abort_during_setup(Mock())
+        self.assertEqual(result["verdict"], "incomplete")
+        self.assertTrue(result["restoreRequired"] and result["restored"])
+        gate.rollback_transaction.assert_called_once_with(result["txId"], full_verify=True)
 
     def test_operator_interruption_does_not_block_cleanup(self):
         result = self.simulate(interrupted=True)
