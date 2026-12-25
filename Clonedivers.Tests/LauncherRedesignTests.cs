@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Avalonia;
+using Avalonia.LogicalTree;
 using Clonedivers.Ui;
 
 namespace Clonedivers.Tests;
@@ -474,6 +475,22 @@ internal static class LauncherRedesignTests
         await using (var winHost = new WindowsForgeHost(winPrefs))
         {
             check(winHost.GetHomeState().MinimizeToTray, "WindowsForgeHost populates ForgeHomeState.MinimizeToTray from saved preferences on startup (H4)");
+            var saved = Environment.GetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS");
+            try
+            {
+                var file = Path.Combine(area, "report-toggle.json");
+                Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS", file);
+                var settings = keep(new ForgeShellWindow(winHost));
+                var toggle = settings.GetLogicalDescendants().OfType<Avalonia.Controls.CheckBox>()
+                    .Single(c => c.Content?.ToString() == "Share session and crash reports");
+                check(toggle.IsChecked == true && settings.GetLogicalDescendants().OfType<Avalonia.Controls.TextBlock>()
+                      .Any(label => label.Text?.Contains("clonedivers-telemetry.goodecraft.com") == true),
+                      "Forge settings show the enabled report toggle and disclose the destination");
+                toggle.IsChecked = false;
+                check(!winPrefs.ShareSessionReports && !HellForgePreferences.Load(file).ShareSessionReports,
+                      "the shared settings checkbox turns off automatic reporting immediately and on the next start");
+            }
+            finally { Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS", saved); }
         }
         var trayField = typeof(ForgeShellWindow).GetField("minimizeToTrayActive", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
         var startupTrayWin = keep(new ForgeShellWindow(trayHost));

@@ -13,7 +13,7 @@
 # pack.json (the 1.2.0 zip pack) is never touched. Pack releases must never be deleted by hand: later manifests reuse
 # their assets (see docs\PUBLISHING.md).
 param(
-    [Parameter(Mandatory = $true)][string]$Version,
+    [string]$Version,
     [string]$Notes = "",
     [ValidateSet('ok', 'broken')][string]$Status = 'ok',
     [string]$StatusNotes = "",
@@ -27,6 +27,7 @@ param(
     [switch]$Detach,
     [switch]$PlanOnly
 )
+throw 'Retired: use tools/release.ps1 (see docs/PUBLISHING.md).'
 $ErrorActionPreference = 'Stop'
 $root = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 $dist = Join-Path $root "dist"

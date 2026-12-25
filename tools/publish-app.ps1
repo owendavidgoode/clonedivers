@@ -12,6 +12,7 @@ param(
     [switch]$NoPush,
     [switch]$SkipTests
 )
+throw 'Retired: use tools/release.ps1 (see docs/PUBLISHING.md).'
 $ErrorActionPreference = 'Stop'
 $root = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 . (Join-Path $PSScriptRoot "gh-common.ps1")

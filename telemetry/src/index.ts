@@ -12,7 +12,14 @@ type Device = { id: string; token_hash: string; revoked: number };
 
 const GITHUB_ISSUES_URL = 'https://api.github.com/repos/owendavidgoode/clonedivers/issues';
 const GITHUB_ISSUE_URL_RE = /^https:\/\/github\.com\/owendavidgoode\/clonedivers\/issues\/\d+$/;
-const HOURLY_ISSUE_LIMIT = 5;
+const DAILY_ISSUE_LIMIT = 5;
+const DAILY_REPORT_LIMIT = 1000; // Per table, across all senders.
+const HOURLY_DISCORD_LIMIT = 120;
+// Each accepted session or crash reserves at most one webhook. Check the combined
+// count inside the INSERT so concurrent requests cannot spend the same slot.
+const DISCORD_BUDGET = `(? = 0 OR
+  (SELECT COUNT(*) FROM squad_sessions WHERE received_utc >= ?) +
+  (SELECT COUNT(*) FROM crash_reports WHERE received_utc >= ?) < ?)`;
 const AUTO_ISSUE_CRASH_CLASSES = new Set(['OutOfVram', 'UnexpectedCrash']);
 const ISSUE_RESERVATION_PREFIX = 'pending:';
 
@@ -48,7 +55,7 @@ export function formatSafeCodeCell(raw: string): string {
 
 export function formatSafeCodeBlock(raw: string, maxChars = 4000): string {
   return neutralizeGitHubIssueText(raw)
-    .replace(/`{3,}/g, "'''")
+    .replaceAll('`', "'")
     .replace(/~{3,}/g, '---')
     .slice(0, maxChars);
 }
@@ -76,12 +83,6 @@ async function createCrashGitHubIssue(githubToken: string, c: CrashReportInput, 
   const modeTier = [c.mode, c.perf_tier].filter(Boolean).join(' · ');
   const gpuRam = [c.gpu, c.ram_gb !== null ? `${c.ram_gb} GB` : ''].filter(Boolean).join(' · ');
   const safeSummary = formatSafeCodeBlock(c.summary, 500);
-  const safeTail = formatSafeCodeBlock(c.log_tail, 4000);
-  const safeTitleSummary = neutralizeGitHubIssueText(c.summary)
-    .replace(/[\r\n`|\[\]<>!]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 90);
   const bodyLines = [
     `### Automated Squad Crash Report (${formatSafeCodeCell(c.crash_class)})`,
     '',
@@ -92,19 +93,18 @@ async function createCrashGitHubIssue(githubToken: string, c: CrashReportInput, 
     `| **Launcher Version** | ${formatSafeCodeCell(c.launcher_version)} |`,
     `| **Crash Class** | ${formatSafeCodeCell(c.crash_class)} |`,
     `| **Exit Code** | \`${c.exit_code}\` |`,
-    `| **Player** | ${formatSafeCodeCell(c.player)} |`,
-    `| **Mode / Tier** | ${formatSafeCodeCell(modeTier)} |`,
     `| **Match Hash** | ${c.match_hash ? formatSafeCodeCell(c.match_hash) : '—'} |`,
-    `| **GPU / RAM** | ${formatSafeCodeCell(gpuRam)} |`,
+    '',
+    '#### Environment',
+    '```text',
+    formatSafeCodeBlock(`Mode / Tier: ${modeTier || '—'}\nGPU / RAM: ${gpuRam || '—'}`),
+    '```',
     '',
     '#### Summary',
     '```text',
     safeSummary,
     '```',
   ];
-  if (safeTail) {
-    bodyLines.push('', '#### Log Tail', '```text', safeTail, '```');
-  }
   bodyLines.push('', '_Deduplicated per `(crash_class, launcher_version)` over a 24h window by `clonedivers-telemetry`._');
 
   try {
@@ -118,7 +118,7 @@ async function createCrashGitHubIssue(githubToken: string, c: CrashReportInput, 
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        title: `[Crash] ${c.crash_class} (${c.launcher_version}): ${safeTitleSummary}`,
+        title: `[Crash] ${c.crash_class} (${c.launcher_version})`,
         body: bodyLines.join('\n'),
         labels: ['crash-report'],
       }),
@@ -140,16 +140,17 @@ async function createCrashGitHubIssue(githubToken: string, c: CrashReportInput, 
 
 function buildSessionEmbed(s: SquadSessionInput, receivedUtc: string): Record<string, unknown> {
   const fields = [
-    { name: 'Mode / Tier', value: [s.mode, s.perf_tier].filter(Boolean).join(' · ') || '—', inline: true },
-    { name: 'Match Hash', value: s.match_hash ? `\`${s.match_hash.slice(0, 12)}\`` : '—', inline: true },
+    { name: 'Player', value: formatSafeCodeCell(s.player), inline: true },
+    { name: 'Mode / Tier', value: formatSafeCodeCell([s.mode, s.perf_tier].filter(Boolean).join(' · ')), inline: true },
+    { name: 'Match Hash', value: formatSafeCodeCell(s.match_hash.slice(0, 12)), inline: true },
     { name: 'Avg / 1% Low', value: fmtFpsPair(s.avg_fps, s.low1_fps), inline: true },
     { name: 'Exit / Duration', value: `Exit ${s.exit_code}` + (s.duration_sec !== null ? ` (${Math.round(s.duration_sec / 60)}m)` : ''), inline: true },
-    { name: 'GPU / RAM', value: [s.gpu, s.ram_gb !== null ? `${s.ram_gb} GB` : ''].filter(Boolean).join(' · ') || '—', inline: true },
+    { name: 'GPU / RAM', value: formatSafeCodeCell([s.gpu, s.ram_gb !== null ? `${s.ram_gb} GB` : ''].filter(Boolean).join(' · ')), inline: true },
   ];
-  if (s.host_label) fields.push({ name: 'Host', value: s.host_label, inline: true });
+  if (s.host_label) fields.push({ name: 'Host', value: formatSafeCodeCell(s.host_label), inline: true });
   return {
-    title: `Squad Session · ${s.player} (${s.launcher_version})`,
-    description: s.status_summary || undefined,
+    title: `Squad Session · ${s.launcher_version}`,
+    description: s.status_summary ? formatSafeCodeCell(s.status_summary) : undefined,
     color: s.exit_code === 0 ? 0x2ecc71 : 0xf39c12,
     fields,
     timestamp: receivedUtc,
@@ -158,18 +159,18 @@ function buildSessionEmbed(s: SquadSessionInput, receivedUtc: string): Record<st
 
 function buildCrashEmbed(c: CrashReportInput, receivedUtc: string, issueUrl: string | null): Record<string, unknown> {
   const fields = [
-    { name: 'Player', value: c.player, inline: true },
+    { name: 'Player', value: formatSafeCodeCell(c.player), inline: true },
     { name: 'Crash Class', value: `\`${c.crash_class}\` (exit ${c.exit_code})`, inline: true },
-    { name: 'Mode / Tier', value: [c.mode, c.perf_tier].filter(Boolean).join(' · ') || '—', inline: true },
-    { name: 'Match Hash', value: c.match_hash ? `\`${c.match_hash.slice(0, 12)}\`` : '—', inline: true },
-    { name: 'GPU / RAM', value: [c.gpu, c.ram_gb !== null ? `${c.ram_gb} GB` : ''].filter(Boolean).join(' · ') || '—', inline: true },
+    { name: 'Mode / Tier', value: formatSafeCodeCell([c.mode, c.perf_tier].filter(Boolean).join(' · ')), inline: true },
+    { name: 'Match Hash', value: formatSafeCodeCell(c.match_hash.slice(0, 12)), inline: true },
+    { name: 'GPU / RAM', value: formatSafeCodeCell([c.gpu, c.ram_gb !== null ? `${c.ram_gb} GB` : ''].filter(Boolean).join(' · ')), inline: true },
   ];
   if (issueUrl) fields.push({ name: 'GitHub Issue', value: issueUrl, inline: true });
-  const tailSnippet = c.log_tail ? `\n\`\`\`text\n${c.log_tail.replaceAll('```', "'''").slice(-600)}\n\`\`\`` : '';
+  const tailSnippet = c.log_tail ? `\n\`\`\`text\n${formatSafeCodeBlock(c.log_tail.slice(-600))}\n\`\`\`` : '';
   return {
     title: `Crash Report · ${c.crash_class} (${c.launcher_version})`,
     url: issueUrl || undefined,
-    description: (c.summary + tailSnippet).slice(0, 2000),
+    description: formatSafeCodeCell(c.summary) + tailSnippet,
     color: 0xe74c3c,
     fields,
     timestamp: receivedUtc,
@@ -235,13 +236,20 @@ export default {
       if (request.method === 'POST' && path === '/session') {
         const s = validateSession(JSON.parse(new TextDecoder().decode(await boundedBody(request, MAX_SQUAD_BYTES))));
         const id = crypto.randomUUID().replaceAll('-', '');
-        const receivedUtc = new Date().toISOString();
-        await env.DB.prepare(
-          'INSERT INTO squad_sessions(id,received_utc,player,host_label,launcher_version,match_hash,mode,perf_tier,gpu,ram_gb,duration_sec,exit_code,avg_fps,low1_fps,status_summary) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
-        ).bind(
+        const now = Date.now();
+        const receivedUtc = new Date(now).toISOString();
+        const cutoff24h = new Date(now - 24 * 3600_000).toISOString();
+        const cutoff1h = new Date(now - 3600_000).toISOString();
+        const inserted = await env.DB.prepare(`
+          INSERT INTO squad_sessions(id,received_utc,player,host_label,launcher_version,match_hash,mode,perf_tier,gpu,ram_gb,duration_sec,exit_code,avg_fps,low1_fps,status_summary)
+          SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
+          WHERE (SELECT COUNT(*) FROM squad_sessions WHERE received_utc >= ?) < ? AND ${DISCORD_BUDGET}
+        `).bind(
           id, receivedUtc, s.player, s.host_label, s.launcher_version, s.match_hash,
-          s.mode, s.perf_tier, s.gpu, s.ram_gb, s.duration_sec, s.exit_code, s.avg_fps, s.low1_fps, s.status_summary
+          s.mode, s.perf_tier, s.gpu, s.ram_gb, s.duration_sec, s.exit_code, s.avg_fps, s.low1_fps, s.status_summary,
+          cutoff24h, DAILY_REPORT_LIMIT, env.DISCORD_WEBHOOK_URL ? 1 : 0, cutoff1h, cutoff1h, HOURLY_DISCORD_LIMIT
         ).run();
+        if (!inserted.meta.changes) return json({ error: 'Try later' }, 429);
         await postDiscordWebhook(env.DISCORD_WEBHOOK_URL, buildSessionEmbed(s, receivedUtc));
         return json({ ok: true, id });
       }
@@ -256,8 +264,8 @@ export default {
         const eligibleForIssue = Boolean(githubToken) && AUTO_ISSUE_CRASH_CLASSES.has(c.crash_class);
         const reservationToken = `${ISSUE_RESERVATION_PREFIX}${id}`;
 
-        // Atomically insert and reserve the 24h dedup + hourly issue cap slot in D1 BEFORE calling GitHub API.
-        await env.DB.prepare(`
+        // Reserve against the global rolling daily limit as well as suppressing duplicates.
+        const inserted = await env.DB.prepare(`
           INSERT INTO crash_reports(
             id, received_utc, player, launcher_version, match_hash, mode, perf_tier,
             gpu, ram_gb, exit_code, crash_class, summary, log_tail, github_issue_url
@@ -290,15 +298,18 @@ export default {
                 LIMIT 1
               )
             END
+          WHERE (SELECT COUNT(*) FROM crash_reports WHERE received_utc >= ?) < ? AND ${DISCORD_BUDGET}
         `).bind(
           id, receivedUtc, c.player, c.launcher_version, c.match_hash, c.mode, c.perf_tier,
           c.gpu, c.ram_gb, c.exit_code, c.crash_class, c.summary, c.log_tail,
           eligibleForIssue ? 1 : 0,
           c.crash_class, c.launcher_version, cutoff24h,
-          cutoff1h, HOURLY_ISSUE_LIMIT,
+          cutoff24h, DAILY_ISSUE_LIMIT,
           reservationToken,
-          c.crash_class, c.launcher_version, cutoff24h
+          c.crash_class, c.launcher_version, cutoff24h,
+          cutoff24h, DAILY_REPORT_LIMIT, env.DISCORD_WEBHOOK_URL ? 1 : 0, cutoff1h, cutoff1h, HOURLY_DISCORD_LIMIT
         ).run();
+        if (!inserted.meta.changes) return json({ error: 'Try later' }, 429);
 
         const state = await env.DB.prepare(`
           SELECT

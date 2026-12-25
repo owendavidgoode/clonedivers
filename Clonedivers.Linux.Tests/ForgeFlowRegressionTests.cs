@@ -25,6 +25,7 @@ internal static class ForgeFlowRegressionTests
                 progress.Single() is { Stage: "Checking installed pack", IsIndeterminate: true, CanCancel: false } && connection.ModeWrites == 1,
                 "installed check starts immediately and reports no fictitious percent or extra selection");
             await CommittedActivationAsync(root, check);
+            await SessionReportOptOutAsync(root, check);
             await player.RefreshAsync(); await player.BeginAccountSyncAsync(); await player.RefreshAsync();
             check(player.RequestedAccountSync && ForgePresentation.Resolve(player.State, connected: true, syncing: player.RequestedAccountSync).Action == ForgeAction.Refresh,
                 "a requested sync waits while no verified capture is available");
@@ -92,6 +93,23 @@ internal static class ForgeFlowRegressionTests
             await VerifyRunHandoff(check);
         }
         finally { Game.IsRunningCheck = wasRunning; }
+    }
+
+    static async Task SessionReportOptOutAsync(string root, Action<bool, string> check)
+    {
+        var path = Path.Combine(root, "session-sharing.json");
+        await File.WriteAllTextAsync(path, """{"Format":1,"DiscordRpcEnabled":false}""");
+        var prefs = LinuxForgePreferences.Load(path);
+        check(prefs.ShareSessionReports, "Linux keeps session sharing on for existing preferences without the setting");
+        prefs.ShareSessionReports = false;
+        prefs.Save(path);
+        await using var host = new LinuxForgeHost(["--forge"], LinuxForgePreferences.Load(path));
+        // Prove that the host never enters the uploader, even before background dispatch.
+        typeof(LinuxForgeHost).GetField("squadReporter", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(host, null);
+        var crash = new CrashTriageResult(CrashKind.UnexpectedCrash, 1, "Local crash advice", null, false, null, true, ["error: fixture"]);
+        host.CompleteSessionTriage(crash, "high", 10d);
+        check(!((Clonedivers.Ui.ISessionReportSettings)host).ShareSessionReports && host.GetHomeState().ToastNotice == crash.Summary,
+            "Linux persists opt-out and retains crash advice without dispatching session or crash requests");
     }
 
     static async Task CommittedActivationAsync(string root, Action<bool, string> check)

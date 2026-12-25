@@ -55,6 +55,7 @@ internal sealed class LinuxForgePreferences
     public bool PlayWithoutAccountSync { get; set; }
     public string? GalacticWar { get; set; }
     public string? PlayerLabel { get; set; }
+    public bool ShareSessionReports { get; set; } = true;
     internal static string PathName => Path.Combine(PlatformPaths.ConfigDirectory, "forge.json");
 
     internal void ApplyPerformanceTier(string tierId, HardwarePerformanceRecommendation? hardware = null)

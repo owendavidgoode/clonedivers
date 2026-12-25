@@ -18,7 +18,9 @@ internal static class UltrakillPerfTests
         await TestPackArtifactEngineAsync(Path.Combine(area, "engine"), check);
         TestPinnedPackCatalogImmutability(check);
         TestHostMutatorUltrakillContract(Path.Combine(area, "host-options"), check);
-        await TestUltrakillRuntimeProfileAsync(Path.Combine(area, "runtime-profile"), check);
+        await TestUltrakillRuntimeProfileAsync(Path.Combine(area, "pristine-profile"), check, edited: false);
+        await TestUltrakillRuntimeProfileAsync(Path.Combine(area, "runtime-profile"), check, edited: true);
+        await TestRestoreRetryAsync(Path.Combine(area, "restore-retry"), check);
         TestUltrakillCopyFormatting(check);
         await TestV221DefaultTheaterAndDiskReclaimAsync(Path.Combine(area, "v221-disk-reclaim"), check);
         await TestV222StormtrooperAndGoodiesDefaultsAsync(Path.Combine(area, "v222-stormtrooper-goodies"), check);
@@ -235,7 +237,7 @@ internal static class UltrakillPerfTests
               "HostMutatorConfig accepts and normalizes galactic-civil-war alias to clone-wars and strips legacy IsUltrakillTheater");
     }
 
-    static async Task TestUltrakillRuntimeProfileAsync(string dir, Action<bool, string> check)
+    static async Task TestUltrakillRuntimeProfileAsync(string dir, Action<bool, string> check, bool edited)
     {
         var installRoot = Path.Combine(dir, "HellForge");
         Directory.CreateDirectory(Path.Combine(installRoot, "game", "data"));
@@ -286,6 +288,7 @@ internal static class UltrakillPerfTests
         var saveUserSettingsPath = Path.Combine(installRoot, "userdata", "profiles", "default", "saves", "110000104043926_user_settings.config");
         var origIniBytes = Encoding.UTF8.GetBytes(origSettingsIni);
         var origCfgBytes = Encoding.UTF8.GetBytes(origUserSettings);
+        if (!edited) origCfgBytes = [.. Encoding.UTF8.GetPreamble(), .. origCfgBytes];
         await File.WriteAllBytesAsync(settingsIniPath, origIniBytes);
         await File.WriteAllBytesAsync(userSettingsPath, origCfgBytes);
         await File.WriteAllBytesAsync(saveUserSettingsPath, origCfgBytes);
@@ -311,6 +314,18 @@ internal static class UltrakillPerfTests
               patchedCfg.Contains("5120", StringComparison.Ordinal) &&
               patchedSaveCfg == patchedCfg,
               "UltrakillRuntimeProfile.SyncEngineFiles patches Stingray fiber/Wwise/D3D12 & crowd shadow settings while preserving lod_selection_multiplier, resolution, & FOV");
+
+        if (!edited)
+        {
+            bool restored = UltrakillRuntimeProfile.SyncEngineFiles(installRoot, enableUltrakill: false);
+            check(restored &&
+                  (await File.ReadAllBytesAsync(settingsIniPath)).SequenceEqual(origIniBytes) &&
+                  (await File.ReadAllBytesAsync(userSettingsPath)).SequenceEqual(origCfgBytes) &&
+                  (await File.ReadAllBytesAsync(saveUserSettingsPath)).SequenceEqual(origCfgBytes) &&
+                  !File.Exists(Path.Combine(UltrakillRuntimeProfile.GetBackupDirectory(installRoot), UltrakillRuntimeProfile.ManifestFileName)),
+                  "UltrakillRuntimeProfile.SyncEngineFiles(false) restores pristine settings.ini and user_settings.config byte-for-byte with SHA-256 verification");
+            return;
+        }
 
         // Simulate a pre-v2.2.1 install whose manifest lacks LodMigratedVersion (0) and whose live user_settings.config had
         // lod_selection_multiplier = 0.6 written by v2.2.0 (plus an in-game FOV edit to 92):
@@ -350,14 +365,24 @@ internal static class UltrakillPerfTests
               afterResync06.Contains("lod_selection_multiplier = 0.6", StringComparison.Ordinal),
               "Post-migration player edits to lod_selection_multiplier (1.2 and 0.6) are preserved across subsequent SyncEngineFiles(true) runs");
 
-        // Disarm -> restores byte-exact originals!
-        bool restored = UltrakillRuntimeProfile.SyncEngineFiles(installRoot, enableUltrakill: false);
-        check(restored &&
-              (await File.ReadAllBytesAsync(settingsIniPath)).SequenceEqual(origIniBytes) &&
-              (await File.ReadAllBytesAsync(userSettingsPath)).SequenceEqual(origCfgBytes) &&
-              (await File.ReadAllBytesAsync(saveUserSettingsPath)).SequenceEqual(origCfgBytes) &&
-              !File.Exists(Path.Combine(UltrakillRuntimeProfile.GetBackupDirectory(installRoot), UltrakillRuntimeProfile.ManifestFileName)),
-              "UltrakillRuntimeProfile.SyncEngineFiles(false) restores settings.ini and user_settings.config byte-for-byte with SHA-256 verification");
+        await File.WriteAllTextAsync(userSettingsPath, afterResync06.Replace("5120", "3440")
+            .Replace("shadows = 2", "shadows = 3").Replace("particle_quality = 1", "particle_quality = 1 # keep note"), Encoding.UTF8);
+        await File.WriteAllTextAsync(saveUserSettingsPath, upgradedSaveCfg.Replace("2048", "1024").Replace("1440", "1080") + "\ncustom = true");
+        await File.WriteAllTextAsync(settingsIniPath, patchedIni.Replace("scratch_space = 256", "scratch_space = 96")
+            .Replace("num_samples_per_frame = 1024", "num_samples_per_frame = 512") + "\nother = {\n\tpool_size = 67108864\n}\n");
+        var expectedIni = origSettingsIni.Replace("scratch_space = 128", "scratch_space = 96")
+            .Replace("num_samples_per_frame = 1024", "num_samples_per_frame = 512") + "\nother = {\n\tpool_size = 67108864\n}\n";
+        var expectedUser = origUserSettings.Replace("vertical_fov = 85", "vertical_fov = 92").Replace("1.5", "0.6")
+            .Replace("5120", "3440").Replace("shadows = 4", "shadows = 3").Replace("particle_quality = 3", "particle_quality = 3 # keep note");
+        var expectedSave = origUserSettings.Replace("vertical_fov = 85", "vertical_fov = 92")
+            .Replace("4096", "1024").Replace("1440", "1080") + "\ncustom = true";
+        check(UltrakillRuntimeProfile.SyncEngineFiles(installRoot, enableUltrakill: false) &&
+              await File.ReadAllTextAsync(settingsIniPath) == expectedIni &&
+              (await File.ReadAllBytesAsync(userSettingsPath)).SequenceEqual(Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(expectedUser))) &&
+              await File.ReadAllTextAsync(saveUserSettingsPath) == expectedSave &&
+              !File.Exists(liveManifestPath),
+              "Standard restores only unchanged ULTRAKILL keys, preserving FOV, resolution, LOD, custom blocks and manual per-save overrides");
+        await File.WriteAllBytesAsync(settingsIniPath, origIniBytes);
 
         // Refuse Steam library paths!
         bool rejectedSteam = false;
@@ -410,6 +435,11 @@ internal static class UltrakillPerfTests
         catch (InvalidDataException) { refusedMalformedManifest = true; }
         check(refusedMalformedManifest && (await File.ReadAllBytesAsync(sentinelOrig)).SequenceEqual(sentinelBytes),
             "UltrakillRuntimeProfile rejects malformed manifest JSON without clobbering existing backup files");
+        bool refusedMalformedRestore = false;
+        try { UltrakillRuntimeProfile.RestoreOriginals(installRoot); }
+        catch (InvalidDataException) { refusedMalformedRestore = true; }
+        check(refusedMalformedRestore && File.Exists(badManifestPath) && (await File.ReadAllBytesAsync(sentinelOrig)).SequenceEqual(sentinelBytes),
+            "Standard rejects malformed manifest JSON without retiring the manifest or originals");
         File.Delete(badManifestPath);
         File.Delete(sentinelOrig);
 
@@ -441,6 +471,37 @@ internal static class UltrakillPerfTests
               cliCalls.Contains($"mod-pack --id {HellForgePreset.GuardDogs} --option Sentry Safety --on no") &&
               cliCalls.Contains($"mod-pack --id {HellForgePreset.GuardDogs} --option Targeting Laser --on no"),
               "UltrakillRuntimeProfile.SyncCompanionModOptionsAsync suppresses Smarter SEAF & turns off Guard Dogs SEAF Safety, Sentry Safety, and Targeting Laser");
+    }
+
+    static async Task TestRestoreRetryAsync(string dir, Action<bool, string> check)
+    {
+        var root = Directory.CreateDirectory(Path.Combine(dir, "HellForge")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(root, "hellforge-install.json"), "{}");
+        var ini = Path.Combine(Directory.CreateDirectory(Path.Combine(root, "game", "data")).FullName, "settings.ini");
+        await File.WriteAllTextAsync(ini, "max_num_jobs = 8192");
+        UltrakillRuntimeProfile.SyncEngineFiles(root, true);
+        var backup = UltrakillRuntimeProfile.GetBackupDirectory(root);
+        var manifest = Path.Combine(backup, UltrakillRuntimeProfile.ManifestFileName);
+        var original = Directory.GetFiles(Path.Combine(backup, "originals")).Single();
+        var patched = await File.ReadAllTextAsync(ini);
+        var ambiguous = patched + "\ncustom = {\n\tmax_num_jobs = 32768\n}";
+        await File.WriteAllTextAsync(ini, ambiguous);
+        bool refused = false;
+        try { UltrakillRuntimeProfile.RestoreOriginals(root); }
+        catch (InvalidDataException) { refused = true; }
+        check(refused && await File.ReadAllTextAsync(ini) == ambiguous && File.Exists(manifest) && File.Exists(original),
+              "a newly duplicated preset key cannot overwrite the player's separate setting or retire its backup");
+        await File.WriteAllTextAsync(ini, patched);
+        bool failed = false;
+        using (File.Open(manifest, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            try { UltrakillRuntimeProfile.RestoreOriginals(root); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { failed = true; }
+        }
+        await File.AppendAllTextAsync(ini, "\nplayer_edit = 42");
+        check(failed && File.Exists(manifest) && File.Exists(original) && UltrakillRuntimeProfile.RestoreOriginals(root) &&
+              !File.Exists(manifest) && !File.Exists(original) && await File.ReadAllTextAsync(ini) == "max_num_jobs = 8192\nplayer_edit = 42",
+              "a locked ULTRAKILL manifest reports failure and retains verified originals for retry");
     }
 
     static void TestUltrakillCopyFormatting(Action<bool, string> check)

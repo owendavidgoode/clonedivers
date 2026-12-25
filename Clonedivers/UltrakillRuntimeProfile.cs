@@ -49,8 +49,8 @@ public static class UltrakillRuntimeProfile
     /// <summary>
     /// Synchronizes Stingray job/Wwise/D3D12 settings in &lt;installRoot&gt;/game/data/settings.ini and
     /// crowd-rendering overrides in &lt;installRoot&gt;/userdata/profiles/*/user_settings.config.
-    /// Captures byte-exact originals once before the first ULTRAKILL apply, and restores byte-for-byte
-    /// (verifying SHA-256) when returning to Standard (D1–11).
+    /// Captures byte-exact originals before the first apply. Standard restores pristine files
+    /// byte-for-byte and rolls back only unchanged preset values in player-edited files.
     /// </summary>
     public static bool SyncEngineFiles(string installRoot, bool enableUltrakill)
     {
@@ -170,19 +170,37 @@ public static class UltrakillRuntimeProfile
             for (var dir = new DirectoryInfo(Path.GetDirectoryName(targetPath)!); dir != null && dir.FullName.Length >= root.Length; dir = dir.Parent)
                 FileSafety.RejectLink(dir.FullName);
 
-            Directory.CreateDirectory(Path.GetDirectoryName(targetPath)!);
-            WriteBytesAtomic(targetPath, origBytes);
+            FileSafety.RejectLink(targetPath);
+            var liveBytes = File.ReadAllBytes(targetPath);
+            if (liveBytes.AsSpan().SequenceEqual(origBytes)) continue; // Retry after an interrupted restore.
+
+            using var reader = new StreamReader(new MemoryStream(origBytes), Encoding.UTF8);
+            var original = reader.ReadToEnd();
+            bool ini = entry.RelativeInstallPath.Equals("game/data/settings.ini", StringComparison.OrdinalIgnoreCase);
+            var preset = ini ? ApplySettingsIniOverrides(original) : ApplyUserSettingsOverrides(original);
+            if (preset == original) continue;
+            if (liveBytes.AsSpan().SequenceEqual(Utf8NoBom.GetBytes(preset)))
+            {
+                WriteBytesAtomic(targetPath, origBytes);
+                continue;
+            }
+
+            // Use the same keys, blocks and values as activation. Never normalize unrelated edits.
+            using var liveReader = new StreamReader(new MemoryStream(liveBytes), new UTF8Encoding(false, true));
+            var live = liveReader.ReadToEnd();
+            var restored = ini ? ApplySettingsIniOverrides(live, original) : ApplyUserSettingsOverrides(live, original);
+            if (restored == live) continue;
+            var encoding = liveReader.CurrentEncoding;
+            WriteBytesAtomic(targetPath, [.. encoding.GetPreamble(), .. encoding.GetBytes(restored)]);
         }
 
-        // Remove armed backup artifacts after all restored files pass SHA-256 verification.
+        // A failed retirement must leave every verified original available for retry.
+        File.Delete(manifestPath);
         foreach (var entry in manifest.Files)
         {
             var backupFile = FileSafety.Child(originalsDir, entry.BackupFileName);
-            try { if (File.Exists(backupFile)) File.Delete(backupFile); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            File.Delete(backupFile);
         }
-        try { File.Delete(manifestPath); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         try
         {
             if (Directory.Exists(originalsDir) && !Directory.EnumerateFileSystemEntries(originalsDir).Any())
@@ -232,30 +250,34 @@ public static class UltrakillRuntimeProfile
         }
     }
 
-    public static string ApplySettingsIniOverrides(string sjson)
+    public static string ApplySettingsIniOverrides(string sjson) => ApplySettingsIniOverrides(sjson, null);
+
+    static string ApplySettingsIniOverrides(string sjson, string? restoreFrom)
     {
         ArgumentNullException.ThrowIfNull(sjson);
         var newline = sjson.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
-        var updated = ReplaceScalarKey(sjson, "max_num_jobs", "32768");
-        updated = ReplaceScalarKeyInBlock(updated, "d3d12", "scratch_space", "256");
-        updated = ReplaceScalarKeyInBlock(updated, "sound_engine", "command_queue_size", "2097152");
-        updated = ReplaceScalarKeyInBlock(updated, "sound_engine", "pool_size", "67108864");
-        return NormalizeLineEndings(updated, newline);
+        var updated = ReplaceScalarKey(sjson, "max_num_jobs", "32768", restoreFrom);
+        updated = ReplaceScalarKeyInBlock(updated, "d3d12", "scratch_space", "256", restoreFrom);
+        updated = ReplaceScalarKeyInBlock(updated, "sound_engine", "command_queue_size", "2097152", restoreFrom);
+        updated = ReplaceScalarKeyInBlock(updated, "sound_engine", "pool_size", "67108864", restoreFrom);
+        return restoreFrom == null ? NormalizeLineEndings(updated, newline) : updated;
     }
 
-    public static string ApplyUserSettingsOverrides(string sjson)
+    public static string ApplyUserSettingsOverrides(string sjson) => ApplyUserSettingsOverrides(sjson, null);
+
+    static string ApplyUserSettingsOverrides(string sjson, string? restoreFrom)
     {
         ArgumentNullException.ThrowIfNull(sjson);
         var newline = sjson.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
-        var updated = ReplaceScalarKey(sjson, "enable_resource_lock_debug", "false");
-        updated = ReplaceScalarKey(updated, "hq_bubble_enabled", "true");
-        updated = ReplaceScalarKey(updated, "terrain_trample_enabled", "false");
-        updated = ReplaceScalarKey(updated, "shadows", "2");
-        updated = ReplaceScalarKey(updated, "forward_local_lights_cast_shadows", "false");
-        updated = ReplaceScalarKey(updated, "particles_receive_shadows", "false");
-        updated = ReplaceScalarKey(updated, "particle_quality", "1");
-        updated = ReplaceTwoIntArrayKey(updated, "sun_shadow_map_size", 2048, 2048, newline);
-        return NormalizeLineEndings(updated, newline);
+        var updated = ReplaceScalarKey(sjson, "enable_resource_lock_debug", "false", restoreFrom);
+        updated = ReplaceScalarKey(updated, "hq_bubble_enabled", "true", restoreFrom);
+        updated = ReplaceScalarKey(updated, "terrain_trample_enabled", "false", restoreFrom);
+        updated = ReplaceScalarKey(updated, "shadows", "2", restoreFrom);
+        updated = ReplaceScalarKey(updated, "forward_local_lights_cast_shadows", "false", restoreFrom);
+        updated = ReplaceScalarKey(updated, "particles_receive_shadows", "false", restoreFrom);
+        updated = ReplaceScalarKey(updated, "particle_quality", "1", restoreFrom);
+        updated = ReplaceTwoIntArrayKey(updated, "sun_shadow_map_size", 2048, 2048, newline, restoreFrom);
+        return restoreFrom == null ? NormalizeLineEndings(updated, newline) : updated;
     }
 
     static byte[] ReadVerifiedBackupBytesOrThrow(string originalsDir, BackedUpFileEntry entry)
@@ -279,25 +301,52 @@ public static class UltrakillRuntimeProfile
         return match.Success ? match.Groups[1].Value.Trim() : null;
     }
 
-    static string ReplaceScalarKey(string text, string key, string newValue)
+    static Match? OriginalSetting(string text, string restoreFrom, string pattern, string key)
+    {
+        var original = Regex.Match(restoreFrom, pattern, RegexOptions.Multiline);
+        var current = Regex.Match(text, pattern, RegexOptions.Multiline);
+        if (!original.Success || !current.Success) return null;
+        if (original.NextMatch().Success || current.NextMatch().Success)
+            throw new InvalidDataException($"Cannot safely restore duplicate ULTRAKILL setting '{key}'. The backup was kept.");
+        return original;
+    }
+
+    static string ReplaceScalarKey(string text, string key, string newValue, string? restoreFrom = null)
     {
         var pattern = $@"(^[ \t]*{Regex.Escape(key)}[ \t]*=[ \t]*)([^\r\n#]+)";
+        if (restoreFrom != null)
+        {
+            var original = OriginalSetting(text, restoreFrom, pattern, key)?.Groups[2].Value.Trim();
+            if (original == null || original == newValue) return text;
+            return Regex.Replace(text, pattern, m => m.Groups[2].Value.TrimEnd() == newValue
+                ? m.Groups[1].Value + original + m.Groups[2].Value[newValue.Length..] : m.Value,
+                RegexOptions.Multiline | RegexOptions.CultureInvariant);
+        }
         return Regex.Replace(text, pattern, m => m.Groups[1].Value + newValue, RegexOptions.Multiline | RegexOptions.CultureInvariant);
     }
 
-    static string ReplaceScalarKeyInBlock(string text, string blockName, string key, string newValue)
+    static string ReplaceScalarKeyInBlock(string text, string blockName, string key, string newValue, string? restoreFrom)
     {
         var blockPattern = $@"(\b{Regex.Escape(blockName)}[ \t]*=[ \t]*\{{)([^{{}}]*?)(\}})";
+        var originalBody = restoreFrom == null ? null : OriginalSetting(text, restoreFrom, blockPattern, blockName)?.Groups[2].Value;
+        if (restoreFrom != null && originalBody == null) return text;
         return Regex.Replace(text, blockPattern, m =>
         {
-            var body = ReplaceScalarKey(m.Groups[2].Value, key, newValue);
+            var body = ReplaceScalarKey(m.Groups[2].Value, key, newValue, originalBody);
             return m.Groups[1].Value + body + m.Groups[3].Value;
         }, RegexOptions.Singleline | RegexOptions.CultureInvariant);
     }
 
-    static string ReplaceTwoIntArrayKey(string text, string key, int first, int second, string nl)
+    static string ReplaceTwoIntArrayKey(string text, string key, int first, int second, string nl, string? restoreFrom)
     {
         var pattern = $@"(^[ \t]*)({Regex.Escape(key)}[ \t]*=[ \t]*\[)([^\]]*)(\])";
+        if (restoreFrom != null)
+        {
+            var original = OriginalSetting(text, restoreFrom, pattern, key);
+            if (original == null) return text;
+            return Regex.Replace(text, pattern, m => Regex.IsMatch(m.Groups[3].Value, $@"^\s*{first}(?:\s*,\s*|\s+){second}\s*$")
+                ? m.Groups[1].Value + m.Groups[2].Value + original.Groups[3].Value + "]" : m.Value, RegexOptions.Multiline);
+        }
         return Regex.Replace(text, pattern, m =>
         {
             var indent = m.Groups[1].Value;

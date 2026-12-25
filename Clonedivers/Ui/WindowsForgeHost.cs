@@ -6,7 +6,7 @@ using Avalonia.Threading;
 namespace Clonedivers.Ui;
 
 /// <summary>Production Windows HellForge controller backing the unified Avalonia launcher shell.</summary>
-public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
+public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, ISessionReportSettings
 {
     readonly HellForgePreferences preferences;
     readonly CancellationTokenSource lifetime = new();
@@ -300,17 +300,10 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
 
     void TrySyncHostMutatorFile(string? installRoot)
     {
-        if (string.IsNullOrWhiteSpace(installRoot) || installationMissing) return;
-        try
-        {
-            if (Directory.Exists(installRoot))
-            {
-                var opts = preferences.ToHostMutatorOptions();
-                HostMutatorConfig.Write(installRoot, opts);
-                UltrakillRuntimeProfile.SyncEngineFiles(installRoot, opts.IsUltrakillTheater);
-            }
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException) { }
+        if (string.IsNullOrWhiteSpace(installRoot) || installationMissing || !Directory.Exists(installRoot)) return;
+        var opts = preferences.ToHostMutatorOptions();
+        HostMutatorConfig.Write(installRoot, opts);
+        UltrakillRuntimeProfile.SyncEngineFiles(installRoot, opts.IsUltrakillTheater);
     }
 
     // Session history grows with each launch. Reading every result and the
@@ -354,6 +347,17 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         CompleteSessionTriage(triage, currentTier, durationSec);
     }
 
+    bool ISessionReportSettings.ShareSessionReports
+    {
+        get => preferences.ShareSessionReports;
+        set
+        {
+            preferences.ShareSessionReports = value;
+            IForgePreferenceFeedback.Save(SavePrefs, PreferenceSaveFailed);
+            Notify();
+        }
+    }
+
     void CompleteSessionTriage(CrashTriageResult triage, string currentTier, double? durationSec)
     {
         if (!SquadReportClient.ShouldReportSessionCompletion(triage))
@@ -385,6 +389,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                 : $"{triage.Summary} {triage.RecommendedAction}";
         }
 
+        if (!preferences.ShareSessionReports) return;
         var report = new SquadSessionReport(
             Player: preferences.PlayerLabel ?? "Anonymous",
             LauncherVersion: AppInfo.Version,
@@ -399,7 +404,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             AvgFps: null,
             Low1Fps: null,
             StatusSummary: triage.Summary);
-        squadReporter.ReportSessionCompletedFireAndForget(report, triage);
+        squadReporter.ReportSessionCompletedFireAndForget(report, triage, () => preferences.ShareSessionReports);
     }
 
     // Progress<T> posts asynchronously. Finishing a job must retire both its
@@ -2680,7 +2685,8 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             AppVersion: AppInfo.Version,
             AccountSummary: lastAccount?.Message ?? "One-way HD2 → Forge account import. Forge rewards save locally.",
             HealthChecks: health,
-            RawReportText: sb.ToString(),
+            RawReportText: string.Join(Environment.NewLine, sb.ToString().ReplaceLineEndings("\n").Split('\n')
+                .Select(line => SquadReportClient.ScrubDiagnosticText(line, 2000, keepUrl: true))),
             DiscordReportText: discordReport,
             DiskUsageSummary: ForgeTacticalCopy.FormatDiskUsageSummary(disk, hasInstall),
             CanOpenManager: !working && hasInstall,

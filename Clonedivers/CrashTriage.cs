@@ -1449,9 +1449,13 @@ public static class CrashTriage
     internal static bool IsRelevantDiagnosticLine(string line) =>
         HasDiagnosticMarker(line) || HasGraphicsIncident(line);
 
-    internal sealed class PreselectedLogLines(IEnumerable<string> items) : List<string>(items);
+    internal sealed class PreselectedLogLines(IEnumerable<string> items, bool tailFallback) : List<string>(items)
+    {
+        internal bool TailFallback { get; } = tailFallback;
+    }
 
-    internal static IReadOnlyList<string> SelectDiagnosticLines(IReadOnlyList<string> lines, int maxLines, bool preserveAllNonFrames = false)
+    internal static IReadOnlyList<string> SelectDiagnosticLines(IReadOnlyList<string> lines, int maxLines,
+        bool preserveAllNonFrames = false, bool allowFallback = true)
     {
         if (maxLines <= 0 || lines.Count == 0) return [];
         var result = new List<string>(Math.Min(lines.Count, maxLines));
@@ -1474,7 +1478,7 @@ public static class CrashTriage
             idx--;
         }
 
-        if (result.Count == 0)
+        if (result.Count == 0 && allowFallback)
             return lines.Count <= maxLines ? lines : lines.TakeLast(maxLines).ToList();
 
         result.Reverse();
@@ -1485,7 +1489,10 @@ public static class CrashTriage
     {
         if (allLines.Count == 0) return [];
         var scrubbed = SquadReportClient.ScrubMultilineLines(allLines);
-        return new PreselectedLogLines(SelectDiagnosticLines(scrubbed, maxLines).Select(SanitizeLogLine));
+        var selected = SelectDiagnosticLines(scrubbed, maxLines, allowFallback: false);
+        // Keep context for the local Copy Report, but never treat it as uploadable evidence.
+        bool fallback = selected.Count == 0;
+        return new PreselectedLogLines((fallback ? scrubbed.TakeLast(maxLines) : selected).Select(SanitizeLogLine), fallback);
     }
 
     public static string SanitizeLogLine(string line)

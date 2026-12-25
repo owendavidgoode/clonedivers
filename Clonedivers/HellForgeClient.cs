@@ -52,6 +52,7 @@ public sealed class HellForgePreferences
     public bool PlayWithoutAccountSync { get; set; }
     public string? GalacticWar { get; set; }
     public string? PlayerLabel { get; set; }
+    public bool ShareSessionReports { get; set; } = true;
     public string? PreparedPack { get; set; }
     public string? AppliedSelection { get; set; }
     public bool IsRegular => Mode == "regular";

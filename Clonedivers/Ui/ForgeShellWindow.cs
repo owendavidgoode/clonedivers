@@ -34,6 +34,11 @@ using Size = Avalonia.Size;
 using TextBox = Avalonia.Controls.TextBox;
 using ToolTip = Avalonia.Controls.ToolTip;
 
+internal interface ISessionReportSettings
+{
+    bool ShareSessionReports { get; set; }
+}
+
 /// <summary>Unified modern Star Wars holoterminal launcher window shared across Windows and Linux.</summary>
 public sealed class ForgeShellWindow : Window
 {
@@ -2316,6 +2321,21 @@ public sealed class ForgeShellWindow : Window
             }
         };
 
+        var reportPrefs = new StackPanel { IsVisible = host is ISessionReportSettings };
+        if (host is ISessionReportSettings reports)
+        {
+            var share = new CheckBox
+            {
+                Content = "Share session and crash reports", IsChecked = reports.ShareSessionReports,
+                FontSize = 12, Foreground = ForgeTheme.TextPrimary
+            };
+            share.IsCheckedChanged += (_, _) => reports.ShareSessionReports = share.IsChecked == true;
+            reportPrefs.Children.Add(share);
+            reportPrefs.Children.Add(ForgeTheme.Label(
+                "After each session, Clonedivers sends your player label, version, squad code, mode, tier, GPU, RAM, duration, exit status and scrubbed crash excerpts to clonedivers-telemetry.goodecraft.com for Discord updates and public GitHub crash summaries.",
+                12, ForgeTheme.TextSecondary));
+        }
+
         var accountUpdateCard = new Border
         {
             Background = ForgeTheme.BgElevated,
@@ -2340,7 +2360,8 @@ public sealed class ForgeShellWindow : Window
                             WithMargin(settingsCheckUpdatesButton, new Thickness(0, 0, 0, 4))
                         }
                     },
-                    prefsWrap
+                    prefsWrap,
+                    reportPrefs
                 }
             }
         };

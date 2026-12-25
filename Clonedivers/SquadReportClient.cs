@@ -84,19 +84,21 @@ public sealed class SquadReportClient
     /// <summary>Fire-and-forget post-session upload: sends /session, and sends /crash ONLY on real unexpected crashes (never HarmlessQuit).</summary>
     public void ReportSessionCompletedFireAndForget(
         SquadSessionReport session,
-        CrashTriageResult? triage = null)
+        CrashTriageResult? triage = null,
+        Func<bool>? sharingEnabled = null)
     {
         if (!ShouldReportSessionCompletion(triage)) return;
-        _ = Task.Run(() => ReportSessionCompletedAsync(session, triage));
+        _ = Task.Run(() => ReportSessionCompletedAsync(session, triage, sharingEnabled));
     }
 
-    internal async Task ReportSessionCompletedAsync(SquadSessionReport session, CrashTriageResult? triage)
+    internal async Task ReportSessionCompletedAsync(SquadSessionReport session, CrashTriageResult? triage, Func<bool>? sharingEnabled = null)
     {
         if (!ShouldReportSessionCompletion(triage)) return;
         try
         {
+            if (sharingEnabled?.Invoke() == false) return;
             await SendSessionAsync(session).ConfigureAwait(false);
-            if (ShouldUploadCrash(triage))
+            if (ShouldUploadCrash(triage) && sharingEnabled?.Invoke() != false)
             {
                 var crash = BuildCrashReportFromSession(session, triage!);
                 await SendCrashAsync(crash, triage).ConfigureAwait(false);
@@ -133,10 +135,10 @@ public sealed class SquadReportClient
 
     public static SquadCrashReport BuildCrashReportFromSession(SquadSessionReport session, CrashTriageResult triage)
     {
-        bool preselected = triage.RelevantLogLines is CrashTriage.PreselectedLogLines;
-        var logTail = triage.RelevantLogLines.Count == 0
-            ? null
-            : string.Join("\n", CrashTriage.SelectDiagnosticLines(ScrubMultilineLines(triage.RelevantLogLines), 8, preserveAllNonFrames: preselected));
+        var preselected = triage.RelevantLogLines as CrashTriage.PreselectedLogLines;
+        var lines = preselected?.TailFallback == true ? [] : CrashTriage.SelectDiagnosticLines(
+            ScrubMultilineLines(triage.RelevantLogLines), 8, preserveAllNonFrames: preselected != null, allowFallback: false);
+        var logTail = lines.Count == 0 ? null : string.Join("\n", lines);
         return new(
             Player: session.Player,
             LauncherVersion: session.LauncherVersion,
@@ -193,7 +195,7 @@ public sealed class SquadReportClient
             DurationSec = CleanFinite(r.DurationSec),
             AvgFps = CleanFinite(r.AvgFps),
             Low1Fps = CleanFinite(r.Low1Fps),
-            StatusSummary = string.IsNullOrWhiteSpace(r.StatusSummary) ? null : ScrubDiagnosticText(r.StatusSummary, 240)
+            StatusSummary = string.IsNullOrWhiteSpace(r.StatusSummary) ? null : ScrubUploadText(r.StatusSummary, 240)
         };
 
     public static SquadCrashReport SanitizeCrashReport(SquadCrashReport r)
@@ -205,7 +207,7 @@ public sealed class SquadReportClient
             Player = NormalizePlayer(r.Player),
             LauncherVersion = SanitizeToken(r.LauncherVersion, 32),
             CrashClass = SanitizeToken(r.CrashClass, 32),
-            Summary = ScrubDiagnosticText(string.IsNullOrWhiteSpace(r.Summary) ? "Unexpected game exit." : r.Summary, 240),
+            Summary = ScrubUploadText(string.IsNullOrWhiteSpace(r.Summary) ? "Unexpected game exit." : r.Summary, 240),
             MatchHash = string.IsNullOrWhiteSpace(r.MatchHash) ? null : SanitizeToken(r.MatchHash, 24),
             Mode = string.IsNullOrWhiteSpace(r.Mode) ? null : SanitizeToken(r.Mode, 24),
             PerfTier = string.IsNullOrWhiteSpace(r.PerfTier) ? null : SanitizeToken(r.PerfTier, 24),
@@ -239,14 +241,41 @@ public sealed class SquadReportClient
         var multilineScrubbed = ScrubStructuredOrPlain(normalized, new(FullSensitive: true), depth: 0);
         var allLines = multilineScrubbed
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var cleanedLines = CrashTriage.SelectDiagnosticLines(allLines, 8, preserveAllNonFrames)
-            .Select(l => ScrubDiagnosticText(l, 220))
+        var cleanedLines = CrashTriage.SelectDiagnosticLines(allLines, 8, preserveAllNonFrames, allowFallback: false)
+            .Select(l => ScrubUploadText(l, 220))
             .Where(l => l.Length > 0)
             .ToList();
         return cleanedLines.Count == 0 ? null : string.Join("\n", cleanedLines);
     }
 
     static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(250);
+
+    const string Octet = @"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9]?[0-9])";
+    static readonly Regex UploadIpv4 = new($@"(?<![0-9.]){Octet}(?:\.{Octet}){{3}}(?![0-9.])", RegexOptions.None, RegexTimeout);
+    static readonly Regex UploadIpv6 = new(@"(?i)(?:\b[0-9a-f]{1,4}:[0-9a-f]{0,4}:|::)[0-9a-f:.]*(?:%[\w.-]+)?", RegexOptions.NonBacktracking);
+    static readonly Regex UploadUrl = new(@"(?i)(?:\b[a-z][a-z0-9+.-]+:)?(?:\\*/){2}[^\s""]*", RegexOptions.NonBacktracking);
+    static readonly Regex UploadUncHost = new(@"(?<![\w:\\/])\\{2,}[^\\/\s""]+", RegexOptions.None, RegexTimeout);
+    static readonly Regex UploadProfile = new(@"(?i)([\\/]+(?:Users|home)[\\/]+|(?<![\w./-])/(?:run/)?media/)[^\\/""\r\n]+", RegexOptions.None, RegexTimeout);
+
+    // Mask complete identifiers before clipping. Keep this off the shared token path
+    // where a four-part launcher version can look just like an IPv4 address.
+    static string ScrubUploadText(string value, int limit)
+    {
+        var text = ScrubDiagnosticText(value, int.MaxValue);
+        try
+        {
+            text = UploadUrl.Replace(text, "<url-redacted>");
+            text = SupportEmailRegex.Replace(text, "<email>");
+            text = UploadIpv6.Replace(text, m => System.Net.IPAddress.TryParse(m.ValueSpan.TrimEnd('.'), out _) ? "<ip>" : m.Value);
+            text = UploadIpv4.Replace(text, "<ip>");
+            text = UploadProfile.Replace(text, "$1<user>");
+            text = UploadUncHost.Replace(text, "<host>");
+            text = text.Replace(Environment.MachineName, "<host>", StringComparison.OrdinalIgnoreCase);
+            text = SupportIdRegex.Replace(text, "<steam-id>");
+            return text.Length <= limit ? text : ScrubDiagnosticText(text, limit);
+        }
+        catch (RegexMatchTimeoutException) { return "[redacted]"; }
+    }
 
     static readonly string[] SecretKeySuffixes =
     [

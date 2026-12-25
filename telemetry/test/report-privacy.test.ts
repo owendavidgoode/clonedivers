@@ -1,0 +1,98 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import worker, { type Secrets } from '../src/index.ts';
+import { validateCrash } from '../src/schema.ts';
+
+const crash = { player: 'PrivatePlayer', launcherVersion: '2.6.0.1', crashClass: 'UnexpectedCrash', summary: 'Lost device' };
+
+test('crash ingestion masks diagnostic identifiers and keeps only the final 2048 characters', () => {
+  const summary = '04:41:01 error 203.0.113.4:27015 [2001:db8::1] jane@example.org /run/media/My PrivateMount/Game';
+  const input = validateCrash({ ...crash, summary, logTail: 'x'.repeat(17000) + '\n' + summary +
+    '\n\\\\PrivateHost\\share /media/PrivateDisk/Game /home/PrivateUser/Game C:\\Users\\Private Windows\\game 12345678901234567 https://example.org/PrivatePath' });
+  assert.equal(input.launcher_version, '2.6.0.1');
+  assert.equal(input.summary, '04:41:01 error <ip>:27015 [<ip>] <email> /run/media/<user>/Game');
+  assert.equal(input.log_tail.length, 2048);
+  assert.doesNotMatch(input.log_tail, /Private|example.org|203\.0\.113|2001:db8|12345678901234567/);
+  assert.ok(input.log_tail.endsWith('<url-redacted>'));
+});
+
+function fixture() {
+  const db = new DatabaseSync(':memory:');
+  db.exec(readFileSync(fileURLToPath(import.meta.resolve('../migrations/0002_squad_and_crashes.sql')), 'utf8'));
+  const env = {
+    DB: {
+      prepare(sql: string) {
+        const stmt = db.prepare(sql);
+        return { bind: (...args: SQLInputValue[]) => ({
+          run: () => ({ meta: stmt.run(...args) }),
+          first: () => stmt.get(...args),
+        }) };
+      },
+    },
+    INGEST_LIMIT: { limit: () => ({ success: true }) },
+    GITHUB_TOKEN: 'fixture',
+    DISCORD_WEBHOOK_URL: 'https://discord.invalid/fixture',
+  } as unknown as Env & Secrets;
+  const post = (path: string, data: object) => worker.fetch(new Request('https://telemetry.test/' + path,
+    { method: 'POST', body: JSON.stringify(data) }), env);
+  return { db, post };
+}
+
+test('Discord encloses free text in code and public issues omit player, tail and free-text title', async t => {
+  const { db, post } = fixture();
+  t.after(() => db.close());
+  const issues: Array<{ title: string; body: string }> = [];
+  const embeds: Array<{ title: string; description: string; fields: Array<{ name: string; value: string }> }> = [];
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? '{}'));
+    if (String(input).includes('api.github.com')) {
+      issues.push(body);
+      return Response.json({ html_url: 'https://github.com/owendavidgoode/clonedivers/issues/1' });
+    }
+    embeds.push(body.embeds[0]);
+    return new Response(null, { status: 204 });
+  });
+  const text = "sentinel`[link](target)`";
+  const fields = { ...crash, player: crash.player + text, mode: text, perfTier: text, gpu: text, matchHash: text };
+  assert.equal((await post('session', { ...fields, hostLabel: text, statusSummary: text })).status, 200);
+  assert.equal((await post('crash', { ...fields, summary: text, logTail: "PrivateTail```" })).status, 200);
+  assert.equal(issues[0].title, '[Crash] UnexpectedCrash (2.6.0.1)');
+  assert.doesNotMatch(issues[0].body, /PrivatePlayer|PrivateTail|Log Tail|\*\*Player\*\*/);
+  assert.match(issues[0].body, /Summary\n```text\nsentinel'\[link\]\(target\)'/);
+  assert.equal(embeds.length, 2);
+  for (const embed of embeds) {
+    assert.doesNotMatch(embed.title, /sentinel/);
+    assert.match(embed.description, /^`sentinel'\[link\]\(target\)'`/);
+    for (const field of embed.fields.filter(f => /Player|Host|Tier|GPU|Match/.test(f.name)))
+      assert.match(field.value, /^`[^`]*sentinel[^`]*`$/);
+  }
+  assert.match(embeds[1].description, /PrivateTail'''\n```$/);
+  assert.match(String(db.prepare('SELECT log_tail FROM crash_reports').get()?.log_tail), /PrivateTail/);
+});
+
+test('global issue and ingestion budgets apply before outbound calls', async t => {
+  const { db, post } = fixture();
+  t.after(() => db.close());
+  const calls = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 204 }));
+  const earlier = new Date(Date.now() - 2 * 3600_000).toISOString();
+  const seed = db.prepare("INSERT INTO crash_reports(id,received_utc,player,launcher_version,exit_code,crash_class,summary,github_issue_url) VALUES(?,?,'p',?,1,'UnexpectedCrash','s',?)");
+  for (let i = 0; i < 5; i++) seed.run(String(i), earlier, 'old' + i, 'pending:' + i);
+  assert.equal((await post('crash', crash)).status, 200);
+  assert.equal(calls.mock.callCount(), 1); // Only Discord, even for a fresh launcher version.
+  const session = db.prepare("INSERT INTO squad_sessions(id,received_utc,player,launcher_version,exit_code) VALUES(?,?,'p','v',0)");
+  for (let i = 0; i < 119; i++) session.run(String(i), new Date().toISOString());
+  assert.equal((await post('crash', crash)).status, 429);
+  assert.equal((await post('session', crash)).status, 429);
+  db.prepare('UPDATE squad_sessions SET received_utc = ?').run(earlier);
+  for (let i = 119; i < 1000; i++) session.run(String(i), earlier);
+  assert.equal((await post('session', crash)).status, 429);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM squad_sessions').get()?.n, 1000);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM crash_reports').get()?.n, 6);
+  for (let i = 5; i < 999; i++) seed.run(String(i), earlier, 'old' + i, null);
+  assert.equal((await post('crash', crash)).status, 429);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM crash_reports').get()?.n, 1000);
+  assert.equal(calls.mock.callCount(), 1);
+});

@@ -8,6 +8,7 @@ namespace Clonedivers;
 public static class ManifestStore
 {
     public const string ProfileFeed = "https://raw.githubusercontent.com/owendavidgoode/clonedivers/main/manifest-v3-current.json";
+    const string PublicCacheFile = "metadata-public-v3.json";
 
     // Keep a usable profile pack during a feed outage, but do not lose the independent
     // launcher upgrade advertised by the legacy fallback. CanSelfUpdate still checks
@@ -42,9 +43,22 @@ public static class ManifestStore
     public static string CachePath(string? source, string? directory = null)
     {
         directory ??= Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Clonedivers");
-        var name = string.IsNullOrWhiteSpace(source) ? "public-v3" :
-            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source))).ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(source)) return Path.Combine(directory, PublicCacheFile);
+        var name = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source))).ToLowerInvariant();
         return Path.Combine(directory, $"metadata-{name}.json");
+    }
+
+    static void RequireReleaseUrls(Manifest manifest)
+    {
+        if (manifest.Pack == null) return;
+        foreach (var file in manifest.Pack.Files)
+        {
+            if (file.Url.Length == 0 || (manifest.Format == 1 && file.Name.Length == 0)) continue;
+            if (!Uri.TryCreate(file.Url, UriKind.Absolute, out var uri) || uri.Scheme != "https" || uri.Host != "github.com" ||
+                !uri.IsDefaultPort || uri.UserInfo.Length != 0 ||
+                !uri.AbsolutePath.StartsWith("/owendavidgoode/clonedivers/releases/download/", StringComparison.Ordinal))
+                throw new InvalidDataException("Only Clonedivers GitHub release assets may be downloaded.");
+        }
     }
 
     public static Manifest? Load(string path)
@@ -56,6 +70,7 @@ public static class ManifestStore
             if (!File.Exists(path) || new FileInfo(path).Length > 16 * 1024 * 1024) return null;
             var manifest = Manifest.Parse(File.ReadAllText(path));
             ValidateForUse(manifest);
+            if (string.Equals(Path.GetFileName(path), PublicCacheFile, PlatformPaths.Comparison)) RequireReleaseUrls(manifest);
             return manifest;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or JsonException or ArgumentException)
@@ -83,12 +98,15 @@ public static class ManifestStore
         {
             var current = await Pack.FetchManifestAsync(ProfileFeed, ct);
             if (current.Format != 3) throw new InvalidDataException("The profile feed has an unsupported format.");
+            RequireReleaseUrls(current);
             return current;
         }
         catch (Exception) when (!ct.IsCancellationRequested)
         {
             // The old feed remains readable throughout the coordinated launcher rollout.
-            return MarkLegacyFallback(await Pack.FetchManifestAsync(null, ct));
+            var legacy = await Pack.FetchManifestAsync(null, ct);
+            RequireReleaseUrls(legacy);
+            return MarkLegacyFallback(legacy);
         }
     }
 }

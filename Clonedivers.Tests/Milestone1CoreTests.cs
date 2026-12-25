@@ -30,6 +30,8 @@ internal static class Milestone1CoreTests
         await AccessibilityIntegrationTests.Discord(check);
         TestSelfInstallHelper(Path.Combine(area, "self-install"), check);
         await TestSquadReportClientAsync(check);
+        TestUploadMask(check);
+        TestCrashTailFallback(Path.Combine(area, "tail-fallback"), check);
         await TestWhatsNewFetcherAsync(check);
         await TestUiSoundEffects(Path.Combine(area, "ui-sounds"), check);
         TestDiscordReportFormatter(check);
@@ -1414,6 +1416,54 @@ internal static class Milestone1CoreTests
               !File.Exists(plantedMarker) &&
               missingSysRejected,
               "SelfInstallHelper resolves fully-qualified System32 powershell.exe without unread pipe redirection or Downloads hijacking (H2)");
+    }
+
+    static void TestUploadMask(Action<bool, string> check)
+    {
+        const string version = "2.6.0.1";
+        const string summary = "error 203.0.113.7:27015 jane.doe+test@example.com https://example.org/private/CanaryPath";
+        var tail = string.Join('\n',
+            summary,
+            "04:41:01 error [2001:db8::1]:443 ::1 fe80::23%12 2001:db8:0:0:1:2:3:4 ::ffff:192.0.2.5",
+            $@"error {Environment.MachineName.ToLowerInvariant()}\local \\CanaryMachine\share 12345678901234567",
+            @"error C:\Users\Canary User\Games\log.txt /home/CanaryHome/x /run/media/CanaryMount/Game /media/CanaryDisk/Game",
+            @"error C:\Games\media\textures\ok.dds https://example.org/CanaryHook?token=CanaryQuery",
+            "error {\"who\":\"name@example.net\",\"url\":\"https://example.org/CanaryUrl\"}",
+            "error:2001:db8:1234::5. failed to load //cdn.example.org/CanaryRelative?key=value",
+            "error " + new string('x', 205) + " private@example.org");
+        var crash = SquadReportClient.SanitizeCrashReport(new("Rex", version, 1, "UnexpectedCrash", summary, LogTail: tail));
+        var session = SquadReportClient.SanitizeSessionReport(new("Rex", version, 1, StatusSummary: summary));
+        check(session.LauncherVersion == version && crash.LauncherVersion == version &&
+              new[] { session.StatusSummary, crash.Summary, crash.LogTail }.All(s => s != null &&
+                  s.Contains("<ip>:27015") && s.Contains("<email>") && s.Contains("<url-redacted>") &&
+                  !s.Contains("203.0.113") && !s.Contains("example.") && !s.Contains("Canary")),
+              "upload-only masks cover session and crash summaries and every log line without changing four-part versions");
+        check(crash.LogTail is { } text && text.Split('\n').Length == 8 && text.Split('\n').All(l => l.Length <= 220) &&
+              text.Contains("04:41:01") && text.Contains("[<ip>]:443") && text.Contains(@"C:\Games\media\textures\ok.dds") &&
+              !text.Contains(Environment.MachineName, StringComparison.OrdinalIgnoreCase) &&
+              !new[] { "2001:", "::1", "fe80:", "::ffff", "192.0.2", "12345678901234567", "private@" }.Any(text.Contains),
+              "uploaded diagnostics mask IPv6, local and UNC hosts, IDs and profile paths before clipping, preserving timestamps and game media");
+        var bounds = SquadReportClient.SanitizeCrashReport(new("Rex", version, 1, "UnexpectedCrash",
+            "0.0.0.0 255.255.255.255 256.0.0.1 1.2.3.4.5 09:23:41"));
+        check(bounds.Summary == "<ip> <ip> 256.0.0.1 1.2.3.4.5 09:23:41",
+            "upload IPv4 matching enforces octet and digit boundaries without eating clocks");
+    }
+
+    static void TestCrashTailFallback(string root, Action<bool, string> check)
+    {
+        var session = Directory.CreateDirectory(Path.Combine(root, "logs", "sessions", Guid.NewGuid().ToString("N")));
+        File.WriteAllText(Path.Combine(session.FullName, "result.json"), """{"gameExitCode":1,"status":"failed"}""");
+        var log = Path.Combine(session.CreateSubdirectory("game").FullName, "modloader.log");
+        File.WriteAllLines(log, Enumerable.Range(1, 10).Select(i => $"Lobby member {i}"));
+        var triage = CrashTriage.AnalyzeLastSession(root, null, "auto");
+        var report = SquadReportClient.BuildCrashReportFromSession(new("Rex", "2.6.0", 1), triage);
+        check(triage.ShouldUploadCrash && triage.RelevantLogLines.Count == 8 && triage.RelevantLogLines.Last() == "Lobby member 10" &&
+              report.LogTail == null && SquadReportClient.SanitizeCrashReport(report with { LogTail = "Lobby member 10" }).LogTail == null,
+              "non-diagnostic tail remains available locally but never enters a session or direct crash upload");
+        File.AppendAllText(log, "error: lost graphics device\nLobby member 11\n");
+        var relevant = CrashTriage.AnalyzeLastSession(root, null, "auto");
+        check(SquadReportClient.BuildCrashReportFromSession(new("Rex", "2.6.0", 1), relevant).LogTail == "error: lost graphics device",
+              "a real diagnostic still uploads without surrounding lobby chatter");
     }
 
     static async Task TestSquadReportClientAsync(Action<bool, string> check)

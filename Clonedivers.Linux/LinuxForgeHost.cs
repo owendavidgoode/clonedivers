@@ -6,7 +6,7 @@ using Clonedivers.Ui;
 namespace Clonedivers;
 
 /// <summary>Linux HellForge controller backing the shared unified Avalonia launcher shell.</summary>
-internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
+internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, ISessionReportSettings
 {
     readonly LinuxForgePreferences preferences;
     readonly string resources;
@@ -285,6 +285,22 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
         var triage = await Task.Run(() => CrashTriage.AnalyzeLastSession(installRoot, status, currentTier));
         if (disposed || sessionWasActive) return;
         lastTriage = triage;
+        CompleteSessionTriage(triage, currentTier, durationSec);
+    }
+
+    bool ISessionReportSettings.ShareSessionReports
+    {
+        get => preferences.ShareSessionReports;
+        set
+        {
+            preferences.ShareSessionReports = value;
+            if (!preview) IForgePreferenceFeedback.Save(() => preferences.Save(), PreferenceSaveFailed);
+            Notify();
+        }
+    }
+
+    internal void CompleteSessionTriage(CrashTriageResult triage, string currentTier, double? durationSec)
+    {
         if (!SquadReportClient.ShouldReportSessionCompletion(triage))
         {
             toastNotice = triage.Summary;
@@ -314,7 +330,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
                 : $"{triage.Summary} {triage.RecommendedAction}";
         }
 
-        if (!preview)
+        if (!preview && preferences.ShareSessionReports)
         {
             var report = new SquadSessionReport(
                 Player: preferences.PlayerLabel ?? "Anonymous",
@@ -330,7 +346,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
                 AvgFps: null,
                 Low1Fps: null,
                 StatusSummary: triage.Summary);
-            squadReporter.ReportSessionCompletedFireAndForget(report, triage);
+            squadReporter.ReportSessionCompletedFireAndForget(report, triage, () => preferences.ShareSessionReports);
         }
     }
 

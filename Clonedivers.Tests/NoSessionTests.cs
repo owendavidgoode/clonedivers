@@ -51,6 +51,11 @@ static class NoSessionTests
         check(handler.Paths.SequenceEqual(new[] { "/session", "/session", "/crash" }),
             "Recorded unexpected crash retains session and crash dispatch");
         handler.Paths.Clear();
+        await client.ReportSessionCompletedAsync(session, crash, () => false);
+        check(handler.Paths.Count == 0, "opting out before queued work starts sends no session or crash request");
+        await client.ReportSessionCompletedAsync(session, crash, () => handler.Paths.Count == 0);
+        check(handler.Paths.SequenceEqual(new[] { "/session" }), "opting out during a session upload suppresses the subsequent crash request");
+        handler.Paths.Clear();
         var absentCrash = SquadReportClient.BuildCrashReportFromSession(session, missing);
         check(!await client.SendCrashAsync(absentCrash) && handler.Paths.Count == 0,
             "Direct crash upload rejects NoSession without an optional triage guard");

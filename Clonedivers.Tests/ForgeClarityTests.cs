@@ -183,6 +183,48 @@ static class ForgeClarityTests
         }
     }
 
+    static async Task WindowsReportTests(string area, Action<bool, string> check)
+    {
+        var root = Path.Combine(area, "reports", "Users", "CanaryInstall", "HellForge");
+        Directory.CreateDirectory(Path.Combine(root, "mods"));
+        var saved = Environment.GetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS");
+        try
+        {
+            var path = Path.Combine(area, "reports", "prefs.json");
+            Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS", path);
+            var prefs = new HellForgePreferences { InstallRoot = root, DiscordRpcEnabled = false, AutoPerformanceTier = false };
+            await using var host = new WindowsForgeHost(prefs) { IsGameProcessRunning = () => true };
+            var sharing = (ISessionReportSettings)host;
+            check(sharing.ShareSessionReports && HellForgePreferences.Load(path).ShareSessionReports,
+                "Windows session sharing defaults on for new preferences");
+            sharing.ShareSessionReports = false;
+            // A call into the uploader fails synchronously, even before it can queue an HTTP request.
+            typeof(WindowsForgeHost).GetField("squadReporter", Members)!.SetValue(host, null);
+            var crash = new CrashTriageResult(CrashKind.UnexpectedCrash, 1, "Local crash advice", null, false, null, true, ["error: fixture"]);
+            typeof(WindowsForgeHost).GetMethod("CompleteSessionTriage", Members)!.Invoke(host, [crash, "high", 10d]);
+            check(!HellForgePreferences.Load(path).ShareSessionReports && host.GetHomeState().ToastNotice == crash.Summary,
+                "Windows persists opt-out and retains crash advice without dispatching session or crash requests");
+            var output = Path.Combine(area, "reports", "support.txt");
+            host.AttachUiCallbacks(_ => Task.FromResult(false), _ => Task.FromResult<string?>(null), (_, _) => Task.FromResult<string?>(output));
+            typeof(WindowsForgeHost).GetField("failureDetail", Members)!.SetValue(host,
+                "Exception: token=CanaryToken\r\nat C:\\Users\\CanaryStack\\file.cs\nhttps://example.org/info?q=CanaryQuery\n12345678901234567");
+            var report = (await host.GetDiagnosticsAsync()).RawReportText;
+            check(await host.SaveSupportReportAsync() == output && await File.ReadAllTextAsync(output) == report &&
+                  !report.Contains("Canary") && !report.Contains("12345678901234567") &&
+                  report.Contains(@"Users\<user>\HellForge") && report.Contains(@"Users\<user>\file.cs") &&
+                  report.Contains("https://example.org/info?[query omitted]"),
+                  "Save support report scrubs installation, multiline exceptions, credentials, IDs and URL queries while keeping useful paths");
+
+            var hostFile = HostMutatorConfig.GetFilePath(root);
+            await File.WriteAllTextAsync(hostFile, "{broken");
+            await host.UpdateHostMutatorsAsync("standard", "standard", true, "standard");
+            check(host.GetHomeState().ToastNotice?.Contains("Invalid host options") == true &&
+                  await File.ReadAllTextAsync(hostFile) == "{broken",
+                  "Windows surfaces host synchronization failure without replacing corrupt JSON");
+        }
+        finally { Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS", saved); }
+    }
+
     internal static void Run(string area, Action<bool, string> check)
     {
         var game = Game.IsRunningCheck; var steam = HellForgeForm.SteamReadyCheck; var open = HellForgeForm.OpenManager;
@@ -231,6 +273,7 @@ static class ForgeClarityTests
             Game.IsRunningCheck = () => false;
             WindowActivationTests(check);
             Task.Run(() => WarbondProcessTests(area, check)).GetAwaiter().GetResult();
+            Task.Run(() => WindowsReportTests(area, check)).GetAwaiter().GetResult();
             States(area, check);
             Task.Run(() => ClassicResyncAfterRestore(area, check)).GetAwaiter().GetResult();
             Task.Run(() => MissingInstallEstimate(area, check)).GetAwaiter().GetResult();

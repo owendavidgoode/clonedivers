@@ -2,6 +2,26 @@ namespace Clonedivers.Tests;
 
 static class ExperienceTests
 {
+    static void TestReleaseUrls(string publicPath, string customPath, Action<bool, string> check)
+    {
+        const string asset = "https://github.com/owendavidgoode/clonedivers/releases/download/pack-r1/asset";
+        var file = new PackFile { Name = "release.patch_0", Size = 1, Sha256 = new string('a', 64), Url = asset };
+        var manifest = new Manifest { Pack = new PackManifest { Files = [file, new() { Name = "empty.patch_0" }] } };
+        ManifestStore.Save(publicPath, manifest);
+        check(ManifestStore.Load(publicPath)?.Pack?.Files.Count == 2, "public metadata accepts release assets and empty zero-byte URLs");
+        foreach (var url in new[] { asset.Replace("https:", "http:"), asset.Replace("github.com", "other.invalid"),
+                     asset.Replace("github.com", "github.com:8080"), asset.Replace("github.com", "user@github.com"),
+                     asset.Replace("/clonedivers/", "/other/"), asset.Replace("download/", "downloads/"), "relative/path" })
+        {
+            file.Url = url;
+            var json = System.Text.Json.JsonSerializer.Serialize(manifest);
+            File.WriteAllText(publicPath, json);
+            File.WriteAllText(customPath, json);
+            check(ManifestStore.Load(publicPath) == null && ManifestStore.Load(customPath)?.Pack?.Files[0].Url == url,
+                $"only explicit test metadata accepts an off-feed asset: {url}");
+        }
+    }
+
     public static void Run(string root, Action<bool, string> check)
     {
         var directory = Path.Combine(root, "metadata-cache");
@@ -18,6 +38,7 @@ static class ExperienceTests
         var saved = ManifestStore.Load(publicPath);
         check(saved?.Pack?.Version == "test", "usable metadata survives offline cold start");
         check(ManifestStore.Load(customPath) is null, "an uncached test feed cannot borrow public metadata");
+        TestReleaseUrls(publicPath, customPath, check);
         File.WriteAllText(publicPath, "{bad json");
         check(ManifestStore.Load(publicPath) is null, "corrupt metadata is ignored rather than claimed valid");
         File.WriteAllText(publicPath, "{\"format\":99}");
