@@ -1,10 +1,9 @@
-"""Rebuild the r30 QA catalog from the published r28 catalog, checked source packages and official Forge content hashes.
+"""Rebuild the r31 QA catalog from the published r28 catalog, checked source packages and official Forge content hashes.
 
 This command never publishes, installs, downloads, or modifies a profile. Run from a
-clean source checkout after the component builds. Supply the previous catalog roots
-when checking unchanged offline release files with the separate scope verifier.
-Only components whose version differs from r28 are rebuilt. Reviewed membership
-changes come from scope_ledger.MEMBERSHIP.
+clean source checkout after the component builds. With --archives, verify all 19
+local QA inputs. Only the 13 ZIPs assigned to PLANNED belong in upload staging.
+Check changed packages against their sources. Reviewed membership changes come from scope_ledger.MEMBERSHIP.
 """
 from __future__ import annotations
 
@@ -17,11 +16,23 @@ import subprocess
 import zipfile
 
 from qa_manifest import RESOURCES, check_identity, identity, policy, read, require, sha
-from scope_ledger import MEMBERSHIP
+from scope_ledger import MEMBERSHIP, R31_RELEASE as PLANNED, check_r31_pins
 
 REPO = RESOURCES.parents[1]
-RELEASE = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/"
-PLANNED = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/"
+
+# Keep the exact r30 URLs for these six artifacts. The others move to the new tag.
+KEEP_EXISTING_URL = {
+    # Direct from the authors. Guard Dogs prohibits mirroring.
+    "pack.6f1d2c8e-5a47-4b93-9e0a-3c7b1f4d8a21",  # Smarter Guard Dogs & Sentries
+    "pack.612eaf70-d682-43c7-9efd-16dcc695f977",  # Bingus Shared Loader
+    # Already published in forge-gameplay-build25480438-r5.
+    "local.hf-shared-dispatcher",
+    "local.operation-reroller",
+    "local.mod-9fd7880666f6",
+    # VPM Compat is already on forge-mods-2026-12-12.
+    "cowboybingus.vanilla-plus-megapack",
+}
+
 # Changes relative to the r22 control baseline. IDs refer to the immutable execution
 # plan, independent of file or version names.
 CHANGES = {
@@ -42,14 +53,14 @@ CHANGES = {
                                           "Align Empire r72 Armory labels, localize enemy and outpost names and ship prefixes, and remove debug citations"),
     "vibeslacker.dedicated-melee-slot": ("dedicated-melee-slot", "1.5.2-clonedivers.18", "C07 R02 R04",
                                          "Anchor Drop Prep melee badge below Ready Up, switch picker toggle to F6 and repair Entrenchment Tool discovery"),
-    "clonedivers.chaos-invasions": ("chaos-invasions", "0.5.104", "R01 R02 R04 R05 R06 G01a G02 G03 G04 G05 G06 W01 W03 W04 W05",
-                                    "Cap foreign combat-floor growth, stagger carrier launches, smooth D10-D12 wave retries and accept legacy galactic-civil-war host options"),
+    "clonedivers.chaos-invasions": ("chaos-invasions", "0.5.105", "R01 R02 R04 R05 R06 G01a G02 G03 G04 G05 G06 W01 W03 W04 W05",
+                                    "Wait for a complete co-op roster, repeat client readiness, preserve D12 patrol limits and reuse walking counts"),
     "local.faster-corpse-cleanup": ("faster-corpse-cleanup", "1.0.6-clonedivers.22", "R02 R04 G03",
                                     "Pause cleanup during squad wipes and mission transitions, protect visible wrecks and accept legacy galactic-civil-war host options"),
     "cowboybingus.vanilla-plus-megapack": ("vpm-compat", "0.2.1-clonedivers.5", "G08",
                                            "CowboyBingus compatibility adapter with bounded retries for unreadable startup data"),
-    "local.heavy-seaf-presence": ("heavy-seaf-presence", "1.2.0-clonedivers.46", "R01 R02 R04 R05 W01 W02 W05",
-                                  "Eliminate backwards shuttle flight, vary shallow cross-map approaches, fire green Republic LAAT chin lasers and accept legacy galactic-civil-war host options"),
+    "local.heavy-seaf-presence": ("heavy-seaf-presence", "1.2.0-clonedivers.47", "R01 R02 R04 R05 W01 W02 W05",
+                                  "Limit beacon reinforcements by squad role and capacity, count Chaos variants and cap new SEAF admissions at 64 with Smarter Allies"),
     "clonedivers.doubled-stratagems": ("doubled-stratagems", "0.2.1", "X01 R06 A07",
                                        "Choose up to nine unique stratagems in a 5+4 D11 and D12 Drop Prep grid with a vertical mission HUD"),
 }
@@ -116,12 +127,25 @@ def content_hash(cli: Path, path: Path) -> str:
     return digest
 
 
-def generate(cli: Path, root: Path = REPO) -> tuple[dict, dict]:
+def assign_download_urls(catalog: dict, previous: dict) -> None:
+    """Apply the r31 hosting policy to verified artifacts without changing their identities."""
+    prior = {a["Id"]: a for a in previous["Artifacts"]}
+    for art in catalog["Artifacts"]:
+        mid = art["Id"]
+        if mid in KEEP_EXISTING_URL:
+            require(art["Sha256"] == prior[mid]["Sha256"], f"changed archive cannot reuse the old URL: {mid}")
+            art["Url"] = prior[mid]["Url"]
+        else:
+            art["Url"] = PLANNED + art["Url"].rsplit("/", 1)[-1]
+    check_r31_pins(catalog)
+
+
+def generate(cli: Path, root: Path = REPO, archives: Path | None = None) -> tuple[dict, dict]:
     resources = root / "Clonedivers/Resources"
     bases = [read(resources/f"forge-gameplay-build25480438-r{v}.json") for v in (21, 22, 23, 24, 25, 26, 27, 28)]
     result = deepcopy(bases[-1])
     require(result["Id"] == "build25480438-r28", "wrong base")
-    result["Id"] = "build25480438-r30"
+    result["Id"] = "build25480438-r31"
     existing_ids = {a["Id"] for a in result["Artifacts"]}
     removed = {k for k, v in MEMBERSHIP.items() if v["change"] == "removed"} & existing_ids
     result["Artifacts"] = [a for a in result["Artifacts"] if a["Id"] not in removed]
@@ -136,10 +160,15 @@ def generate(cli: Path, root: Path = REPO) -> tuple[dict, dict]:
     for art in result["Artifacts"]:
         mid = art["Id"]
         if mid not in CHANGES or art["Version"] == CHANGES[mid][1]:
-            if art["Url"].startswith(RELEASE):
-                art["Url"] = PLANNED + art["Url"].removeprefix(RELEASE)
+            leaf = art["Url"].rsplit("/", 1)[-1]
+            if archives is not None:
+                path = archives / leaf
+                require(path.stat().st_size == art["Bytes"] and sha(path) == art["Sha256"]
+                        and content_hash(cli, path) == art["ContentHash"], f"wrong staged archive for {mid}")
             continue
         path = package_path(mid, root)
+        if archives is not None:
+            path = archives / path.name
         name, version, owners, description = CHANGES[mid]
         check = archive_inputs(path, root / "forge-mods" / name, mid, version)
         added = not art["Version"]
@@ -149,13 +178,15 @@ def generate(cli: Path, root: Path = REPO) -> tuple[dict, dict]:
         digest = content_hash(cli, path)
         require(art["Version"] != version and art["ContentHash"] != digest and art["Sha256"] != sha(path),
                 f"unversioned, repacked or unchanged component {mid}")
-        art.update(Version=version, Url=PLANNED + path.name, Bytes=path.stat().st_size, Sha256=sha(path),
+        art.update(Version=version, Url=path.name, Bytes=path.stat().st_size, Sha256=sha(path),
                    ContentHash=digest, Source=f"{description} ({version}, {flag})")
         if added:
             art["Name"] = check["manifest"]["name"]
         witnesses[mid] = {"owners": owners.split(), "archive": art["Sha256"], "content": digest,
                           "members": check["members"]}
     require(witnesses, "no changed component")
+    bases.append(read(resources / "forge-gameplay-build25480438-r30.json"))
+    assign_download_urls(result, bases[-1])
     check_identity(identity(result), [identity(doc) for doc in bases])
     return result, witnesses
 
@@ -164,10 +195,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", required=True, type=Path)
     parser.add_argument("--out", type=Path, required=True, help="fresh local QA directory")
+    parser.add_argument("--archives", type=Path, help="all 19 local QA ZIPs, named as in the catalog")
     args = parser.parse_args()
-    result, witnesses = generate(args.cli)
+    result, witnesses = generate(args.cli, archives=args.archives)
     args.out.mkdir(parents=True, exist_ok=False)
-    for leaf, doc in (("forge-gameplay-build25480438-r30.json", result), ("sources.json", witnesses)):
+    for leaf, doc in ((f"forge-gameplay-{result['Id']}.json", result), ("sources.json", witnesses)):
         (args.out / leaf).write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
     print(identity(result), sum(a["Bytes"] for a in result["Artifacts"]))
 

@@ -1,4 +1,6 @@
-# Performance support capture
+# Historical Steam performance capture
+
+The procedure below covers the old Steam texture profiles. Forge 2.6.0 has five tiers. For comparable results use multiple fresh processes with the same save, settings and camera, changing only the tier under test. See the [Forge guide](FORGE-MIGRATION.md).
 
 Use this workflow on the affected PC before choosing a reduced-texture default.
 File size reductions are not measured VRAM or FPS improvements. The historical r6

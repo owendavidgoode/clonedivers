@@ -949,7 +949,11 @@ The final release inputs are under `dist/release-final/`; its `staged-verified/r
 records publication completion and the feed commit. Earlier stages containing
 additional RC streaming assets are superseded and must not be published.
 
-## Validation and performance limits
+## Historical Steam release notes
+
+The remaining sections describe the September 2026 Steam release. Use the [Forge guide](FORGE-MIGRATION.md) and [Forge publishing sequence](PUBLISHING.md) for the separate HellForge installation.
+
+### Validation and performance limits
 
 - Native launcher suite passes; profile, diagnostics, release, builder and recovery
   fixtures pass. The new launcher preview was rendered and visually inspected.
@@ -965,7 +969,7 @@ additional RC streaming assets are superseded and must not be published.
   private. None is included in r9. Weak-PC performance remains unproven; this
   launcher release does not claim a gameplay FPS improvement.
 
-## Existing game content
+### Existing game content
 
 - Modes: **Helldivers**, **Clonedivers**, **Commandodivers**. Commando help starts
   with “Delta Squad is elite.” Scope removal is included in both modded modes.
@@ -981,7 +985,7 @@ additional RC streaming assets are superseded and must not be published.
   player, and reinforcement/fallback behavior still need multiplayer acceptance.
   See [playtest](PLAYTEST.md). Hash checks do not establish multiplayer behavior.
 
-## Build state and recovery
+### Build state and recovery
 
 The complete deployment report includes all 34 RC-only files. Deployment and
 variant receipts bind the recipe/report to exact hashes. The verified existing

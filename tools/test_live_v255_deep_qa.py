@@ -694,7 +694,7 @@ class DesktopTests(unittest.TestCase):
     def screen(self, name="Empire", cta="LAUNCH EMPIREDIVERS"):
         return [dict(name=text, id="HeroPrimaryButton" if i == 1 else str(i),
                      status="Selected" if i == 0 else "", enabled=True)
-                for i, text in enumerate((name, cta, "Ready to play", "r30-8cd3 · v2.5.5", "Active"))]
+                for i, text in enumerate((name, cta, "Ready to play", "r31-2f2f · v2.6.0", "Active"))]
 
     def test_gui_states(self):
         for name, cta, palette in [("Empire", "LAUNCH EMPIREDIVERS", "#ef4444"),
@@ -714,7 +714,7 @@ class DesktopTests(unittest.TestCase):
         for warning in ("Review duplicate or custom mods", "HellForge flagged mod conflicts"):
             with self.assertRaises(qa.Blocked):
                 qa.validate_gui(self.screen(), "empire", warning, image)
-        for code in ("r30-0000 · v2.5.5", "r30-AAAA · v2.5.4", "v2.5.5"):
+        for code in ("r31-0000 · v2.6.0", "r31-AAAA · v2.5.4", "r28-7233 · v2.6.0", "v2.6.0"):
             rows = self.screen()
             rows[3]["name"] = code
             with self.assertRaises(qa.Blocked):
@@ -805,7 +805,7 @@ class ReleaseInputTests(unittest.TestCase):
                 inspect.return_value = dict(expected, **{logical: "0"*64})
                 with self.assertRaisesRegex(qa.Blocked, "resource mismatch"):
                     qa.verify_launcher(exe, catalog)
-            with self.assertRaisesRegex(qa.Blocked, "r30"):
+            with self.assertRaisesRegex(qa.Blocked, "r31"):
                 qa.verify_launcher(exe, qa.RESOURCES / qa.CATALOGS["empire"])
             exe.write_bytes(b"MZ" + b"".join((qa.RESOURCES / name).read_bytes() for name in qa.CATALOGS.values()))
             with self.assertRaises(qa.Blocked):
@@ -837,9 +837,18 @@ class ReleaseInputTests(unittest.TestCase):
                     qa.staged_launcher(root)
                 path.write_bytes(expected)
 
-    def test_preflight_rejects_stale_r30_archives(self):
-        for mid, old in ((qa.SEAF, "1.2.0-clonedivers.44"), ("clonedivers.starwars-localization", "0.2.25"),
-                         (qa.CAMERA, "0.1.14"), (qa.CHAOS, "0.5.102")):
+    def test_preflight_rejects_rehosted_archives_before_local_lookup(self):
+        catalog = qa.read(qa.RESOURCES / qa.CATALOGS["gameplay"])
+        target = next(a for a in catalog["Artifacts"] if "Th3chef/" in a["Url"])
+        prefix = next(a for a in catalog["Artifacts"] if a["Id"] == qa.CHAOS)["Url"].rsplit("/", 1)[0]
+        target["Url"] = prefix + "/" + Path(target["Url"]).name
+        with self.assertRaisesRegex(qa.Blocked, "changed retained download"):
+            qa.artifacts(catalog, [])
+
+    def test_preflight_rejects_stale_r31_archives(self):
+        for mid, old in ((qa.SEAF, "1.2.0-clonedivers.46"), (qa.CLEAN, "0.3.7"), ("clonedivers.starwars-localization", "0.2.25"),
+                         ("clonedivers.empire-atst-writer", "0.2.13"), ("local.faster-corpse-cleanup", "1.0.6-clonedivers.21"),
+                         (qa.CAMERA, "0.1.15"), (qa.CHAOS, "0.5.104")):
             for field, stale in (("Version", old), ("Sha256", "0"*64), ("ContentHash", "0"*64)):
                 catalog = qa.read(qa.RESOURCES / qa.CATALOGS["gameplay"])
                 next(row for row in catalog["Artifacts"] if row["Id"] == mid)[field] = stale

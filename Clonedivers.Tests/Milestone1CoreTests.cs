@@ -401,8 +401,8 @@ internal static class Milestone1CoreTests
         Directory.CreateDirectory(dir);
 
         var catalogCode = SquadFingerprint.Compute(HellForgeGameplayCatalog.Current);
-        check(System.Text.RegularExpressions.Regex.IsMatch(catalogCode, @"^r30-[0-9a-f]{4}$"),
-              $"SquadFingerprint.Compute(Current) produces short deterministic r30 match code ({catalogCode})");
+        check(System.Text.RegularExpressions.Regex.IsMatch(catalogCode, @"^r31-[0-9a-f]{4}$"),
+              $"SquadFingerprint.Compute(Current) produces short deterministic r31 match code ({catalogCode})");
 
         // Build two player mod lists:
         // Player A: Clonedivers pack + all gameplay:false client code mods enabled + r16 gameplay preset
@@ -413,7 +413,7 @@ internal static class Milestone1CoreTests
             foreach (var req in HellForgePreset.Required)
                 list.Add(new(req.Id, req.Name, true, "fixture", ["gameplay"], req.Id == "skyeshade.hell-forge" ? difficultyVersion : req.Version));
             list.Add(new("skyeshade.vanilla-plus", "Vanilla Plus", true, "fixture", ["gameplay"], ""));
-            list.Add(new(HellForgePreset.ChaosInvasions, "Chaos Invasions", enableChaos, "fixture", ["gameplay", "code"], "0.5.104"));
+            list.Add(new(HellForgePreset.ChaosInvasions, "Chaos Invasions", enableChaos, "fixture", ["gameplay", "code"], "0.5.105"));
             list.Add(new(HellForgePreset.DoubledStratagems, "Doubled Stratagems", true, "fixture", ["gameplay", "code"], "0.2.1"));
 
             foreach (var clientId in new[] { HellForgePreset.CleanExit, HellForgePreset.LegoCompactLeafWriter, HellForgePreset.EmpireLegoYoda, HellForgePreset.EmpireAtstWriter, HellForgePreset.EmpireTieSwitch, HellForgePreset.EmpireCameraPullback, HellForgePreset.TitanfallWalkerHud, HellForgePreset.StarWarsLocalization, HellForgePreset.DedicatedMeleeSlot })
@@ -838,14 +838,14 @@ internal static class Milestone1CoreTests
             extraSearchFolders: [localSourceDir]);
 
         check(report.Healthy && report.Steps.Count == 5 && report.Steps.All(s => s.Passed) &&
-              report.Steps[2].Name == "Gameplay preset (r30)" &&
+              report.Steps[2].Name == "Gameplay preset (r31)" &&
               !report.Steps[2].Detail.Contains("r8", StringComparison.OrdinalIgnoreCase) &&
               report.GameplayModsRepaired >= 1 && report.PackVerified && report.PackRepaired &&
               report.BytesReclaimed >= 512 && !File.Exists(stalePartial) &&
               File.ReadAllText(profilePath) == profileBytes &&
               File.ReadAllText(sealPath) == sealBytes &&
               progressEvents.Count >= 5,
-              "ForgeVerifier runs all 5 check & repair steps, labels Step 3 with dynamic r30 tag, repairs drifted preset & pack, reclaims stale cache, and leaves saves/account untouched");
+              "ForgeVerifier runs all 5 check & repair steps, labels Step 3 with dynamic r31 tag, repairs drifted preset & pack, reclaims stale cache, and leaves saves/account untouched");
 
         // Second run when already healthy performs 0 repairs
         var second = await ForgeVerifier.VerifyAndRepairCoreAsync(
@@ -858,9 +858,9 @@ internal static class Milestone1CoreTests
             selectionOverride: () => fixtureSelection,
             extraSearchFolders: [localSourceDir]);
         check(second.Healthy && second.Steps.Count == 5 && second.GameplayModsRepaired == 0 && !second.PackRepaired &&
-              second.Summary.Contains("r30 gameplay preset", StringComparison.Ordinal) &&
+              second.Summary.Contains("r31 gameplay preset", StringComparison.Ordinal) &&
               !second.Summary.Contains("r8", StringComparison.OrdinalIgnoreCase),
-              "ForgeVerifier second pass confirms clean state with zero redundant repairs and dynamic r30 summary");
+              "ForgeVerifier second pass confirms clean state with zero redundant repairs and dynamic r31 summary");
 
         // Warm-switch & ForgeVerifier handling for mode-scoped local pack.* overlays (e.g. imperial-command-voice-local)
         var empireOverlayDir = Path.Combine(install, "mods", "imperial-command-voice-local");
@@ -1033,7 +1033,7 @@ internal static class Milestone1CoreTests
               HellForgePreset.ModeCompanionProblem(await overlayClient.ModsAsync(), "commandos") == null,
               "independent InstallGameplayAsync(clonedivers) when Clones is already active repairs an unwanted enabled Empire-only companion");
 
-        // Regular-only installation (zero Star Wars overhaul packs installed, including an applied 2.5.4/r28 install upgrading Heavy SEAF .43 -> .44)
+        // Regular-only installation (zero Star Wars overhaul packs installed, including an applied 2.5.4/r28 install upgrading Heavy SEAF .43 -> .47)
         // transitioning to its first Star Wars pack: cancelling before pack download OR failing first InstallPackAsync leaves Regular 100% ready for PlayRegularAsync.
         var regOnlyInstall = Path.Combine(dir, "HellForge-RegularOnly");
         Directory.CreateDirectory(Path.Combine(regOnlyInstall, "mods", ".unpacked"));
@@ -1048,7 +1048,7 @@ internal static class Milestone1CoreTests
               !regFake.Mods.Any(m => m.Enabled && HellForgePreset.IsModeCompanion(m.Id)),
               "Regular-only setup completes with zero overhaul packs and all Star Wars companions disabled");
 
-        // Downgrade Heavy SEAF to 2.5.4/r28 (.43) with an applied r28 gameplay receipt, then run Stage 1 gameplay upgrade targeting "empire"
+        // Upgrade from live and local receipts using the current Heavy SEAF archive.
         var pinnedCat = HellForgeGameplayCatalog.Pinned;
         var heavyArtIdx = pinnedCat.Artifacts.FindIndex(a => a.Id == "local.heavy-seaf-presence");
         var origHeavyArt = pinnedCat.Artifacts[heavyArtIdx];
@@ -1056,7 +1056,7 @@ internal static class Milestone1CoreTests
         try
         {
             Directory.CreateDirectory(regClient.GameplayCache);
-            var stagedHeavyZip = Path.Combine(dir, "staged-heavy-44.zip");
+            var stagedHeavyZip = Path.Combine(dir, "staged-heavy.zip");
             if (File.Exists(stagedHeavyZip)) File.Delete(stagedHeavyZip);
             using (var zf = System.IO.Compression.ZipFile.Open(stagedHeavyZip, System.IO.Compression.ZipArchiveMode.Create))
             {
@@ -1070,33 +1070,40 @@ internal static class Milestone1CoreTests
             File.Move(stagedHeavyZip, stagedHeavyCacheZip, overwrite: true);
             pinnedCat.Artifacts[heavyArtIdx] = updatedHeavyArt;
 
-            var regHeavyIdx = regFake.Mods.FindIndex(m => m.Id == "local.heavy-seaf-presence");
-            var regHeavyMod = regFake.Mods[regHeavyIdx];
-            File.WriteAllText(Path.Combine(regHeavyMod.Folder, "hellforge-mod.json"),
-                JsonSerializer.Serialize(new { id = regHeavyMod.Id, name = regHeavyMod.Name, version = "1.2.0-clonedivers.43", gameplay = true }));
-            regFake.Mods[regHeavyIdx] = regHeavyMod with { Version = "1.2.0-clonedivers.43" };
-            var r28Backup = Path.Combine(regClient.CacheRoot, "backups", "gameplay-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(r28Backup);
-            File.WriteAllText(regClient.PackIntentPath + ".gameplay.json", JsonSerializer.Serialize(new
+            foreach (var (revision, previous) in new[]
             {
-                Root = regClient.Root,
-                Catalog = "build25480438-r28",
-                Backup = r28Backup,
-                SnapshotSha256 = new string('b', 64),
-                State = "applied",
-                OptionalDefaultsApplied = true,
-                OptionalDefaults = pinnedCat.Artifacts.Where(a => a.Optional).Select(a => a.Id).OrderBy(id => id, StringComparer.Ordinal).ToArray()
-            }));
+                ("r28", "1.2.0-clonedivers.43"), ("r30", "1.2.0-clonedivers.44"),
+                ("r30", "1.2.0-clonedivers.45"), ("r30", "1.2.0-clonedivers.46")
+            })
+            {
+                var regHeavyIdx = regFake.Mods.FindIndex(m => m.Id == "local.heavy-seaf-presence");
+                var regHeavyMod = regFake.Mods[regHeavyIdx];
+                File.WriteAllText(Path.Combine(regHeavyMod.Folder, "hellforge-mod.json"),
+                    JsonSerializer.Serialize(new { id = regHeavyMod.Id, name = regHeavyMod.Name, version = previous, gameplay = true }));
+                regFake.Mods[regHeavyIdx] = regHeavyMod with { Version = previous };
+                var backup = Path.Combine(regClient.CacheRoot, "backups", "gameplay-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(backup);
+                File.WriteAllText(regClient.PackIntentPath + ".gameplay.json", JsonSerializer.Serialize(new
+                {
+                    Root = regClient.Root,
+                    Catalog = $"build25480438-{revision}",
+                    Backup = backup,
+                    SnapshotSha256 = new string('b', 64),
+                    State = "applied",
+                    OptionalDefaultsApplied = true,
+                    OptionalDefaults = pinnedCat.Artifacts.Where(a => a.Optional).Select(a => a.Id).OrderBy(id => id, StringComparer.Ordinal).ToArray()
+                }));
 
-            // Player selects Empire immediately after upgrading from 2.5.4 -> 2.5.5, runs Stage 1 gameplay upgrade (.43 -> .44), then cancels pack download
-            await regClient.InstallGameplayAsync(regClient.GameplayCache, activeMode: "empire");
-            var afterR28UpgradeCancel = await regClient.ModsAsync();
-            var startedRegAfterR28UpgradeCancel = await regClient.PlayRegularAsync();
-            check(afterR28UpgradeCancel.Mods.Single(m => m.Id == "local.heavy-seaf-presence").Version == "1.2.0-clonedivers.46" &&
-                  !afterR28UpgradeCancel.Mods.Any(m => m.Enabled && HellForgePreset.IsModeCompanion(m.Id)) &&
-                  HellForgePreset.ModeCompanionProblem(afterR28UpgradeCancel, "regular") == null &&
-                  startedRegAfterR28UpgradeCancel.GetProperty("event").GetString() == "started",
-                  "2.5.4 (r28) Regular-only upgrade targeting Empire upgrades Heavy SEAF .43 -> .46 while keeping Star Wars companions disabled if pack download is cancelled");
+                // Stage 1 succeeds, then the player cancels the Empire download.
+                await regClient.InstallGameplayAsync(regClient.GameplayCache, activeMode: "empire");
+                var afterUpgrade = await regClient.ModsAsync();
+                var startedRegular = await regClient.PlayRegularAsync();
+                check(afterUpgrade.Mods.Single(m => m.Id == "local.heavy-seaf-presence").Version == "1.2.0-clonedivers.47" &&
+                      !afterUpgrade.Mods.Any(m => m.Enabled && HellForgePreset.IsModeCompanion(m.Id)) &&
+                      HellForgePreset.ModeCompanionProblem(afterUpgrade, "regular") == null &&
+                      startedRegular.GetProperty("event").GetString() == "started",
+                      $"{revision} upgrades Heavy SEAF {previous} to .47 while keeping Regular playable and Star Wars companions disabled after cancellation");
+            }
         }
         finally
         {
@@ -1482,6 +1489,17 @@ internal static class Milestone1CoreTests
 
     static async Task TestWhatsNewFetcherAsync(Action<bool, string> check)
     {
+        foreach (var platform in new[] { "Windows", "Linux" })
+        {
+            using var reader = new StreamReader(typeof(Milestone1CoreTests).Assembly
+                .GetManifestResourceStream($"Clonedivers.Tests.{platform}Notes.md")!);
+            var notes = reader.ReadToEnd();
+            var highlights = WhatsNewFetcher.ExtractBullets(notes);
+            check(highlights.Count == 5 && highlights.SequenceEqual(WhatsNewFetcher.BuildFallback().Bullets) &&
+                notes.Split('\n').Take(5).Select(line => line.TrimEnd()).SequenceEqual(highlights.Select(line => "- " + line)),
+                $"{platform} release opens with the five complete offline What's New bullets");
+        }
+
         const string sampleReleaseBody = """
             > [!NOTE]
             > Prerelease build status banner that should be stripped.
@@ -3292,9 +3310,9 @@ internal static class Milestone1CoreTests
                 foldedSchemesLog +
                 "error: diagnostic_after_empty_schemes\npassword=abc[error_CanaryUnclosedTriage\nAuthorization: Digest username=\"alice\",\r\n  response=\"error_CanaryDigest\"\ncrash: unexpected fault\n");
             var endToEndTriage = CrashTriage.AnalyzeLastSession(triageRoot, null, "auto");
-            var endToEndDiscord = DiscordReportFormatter.Format("2.5.5", "r30-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, endToEndTriage);
+            var endToEndDiscord = DiscordReportFormatter.Format("2.6.0", "r31-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, endToEndTriage);
             var endToEndCrash = SquadReportClient.SanitizeCrashReport(SquadReportClient.BuildCrashReportFromSession(
-                new SquadSessionReport("Rex", "2.5.5", 1), endToEndTriage));
+                new SquadSessionReport("Rex", "2.6.0", 1), endToEndTriage));
             var triageJoined = string.Join("\n", endToEndTriage.RelevantLogLines);
             check(endToEndTriage.Kind == CrashKind.UnexpectedCrash &&
                   endToEndCrash.LogTail != null &&
@@ -3321,9 +3339,9 @@ internal static class Milestone1CoreTests
                 "error: esc_url {\"url\":\"https://example.org/cb?x=1;password=\\\"private CanaryTriageEscPw\\\";code=CanaryTriageAfterEscPw\", oops}\n" +
                 "crash: survived_triage_url_tail\n");
             var urlTriage = CrashTriage.AnalyzeLastSession(triageRoot, null, "auto");
-            var urlDiscord = DiscordReportFormatter.Format("2.5.5", "r30-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, urlTriage);
+            var urlDiscord = DiscordReportFormatter.Format("2.6.0", "r31-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, urlTriage);
             var urlCrash = SquadReportClient.SanitizeCrashReport(SquadReportClient.BuildCrashReportFromSession(
-                new SquadSessionReport("Rex", "2.5.5", 1), urlTriage));
+                new SquadSessionReport("Rex", "2.6.0", 1), urlTriage));
             var urlTriageJoined = string.Join("\n", urlTriage.RelevantLogLines);
             check(urlTriage.Kind == CrashKind.UnexpectedCrash &&
                   urlCrash.LogTail != null &&
@@ -3351,11 +3369,11 @@ internal static class Milestone1CoreTests
             using var parsedPrettyCred = System.Text.Json.JsonDocument.Parse(SquadReportClient.ScrubCredentials(prettyJsonLog));
             File.WriteAllText(Path.Combine(sessionDir, "game", "modloader.log"), prettyJsonLog);
             var prettyTriage = CrashTriage.AnalyzeLastSession(triageRoot, null, "auto");
-            var prettyDiscord = DiscordReportFormatter.Format("2.5.5", "r30-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, prettyTriage);
+            var prettyDiscord = DiscordReportFormatter.Format("2.6.0", "r31-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, prettyTriage);
             var prettyCrash = SquadReportClient.SanitizeCrashReport(SquadReportClient.BuildCrashReportFromSession(
-                new SquadSessionReport("Rex", "2.5.5", 1), prettyTriage));
+                new SquadSessionReport("Rex", "2.6.0", 1), prettyTriage));
             var prettyDirectCrash = SquadReportClient.SanitizeCrashReport(
-                new SquadCrashReport("Rex", "2.5.5", 1, "UnexpectedCrash", "Unexpected", LogTail: prettyJsonLog));
+                new SquadCrashReport("Rex", "2.6.0", 1, "UnexpectedCrash", "Unexpected", LogTail: prettyJsonLog));
             var prettyTriageJoined = string.Join("\n", prettyTriage.RelevantLogLines);
             check(prettyTriage.Kind == CrashKind.UnexpectedCrash &&
                   parsedPrettyCred.RootElement.GetProperty("message").GetString() == "crash: device lost" &&
@@ -3369,9 +3387,9 @@ internal static class Milestone1CoreTests
             File.WriteAllText(Path.Combine(sessionDir, "game", "modloader.log"),
                 "Loading default settings\nAccess violation at game.dll\n");
             var avTriage = CrashTriage.AnalyzeLastSession(triageRoot, null, "auto");
-            var avDiscord = DiscordReportFormatter.Format("2.5.5", "r30-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, avTriage);
+            var avDiscord = DiscordReportFormatter.Format("2.6.0", "r31-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, avTriage);
             var avCrash = SquadReportClient.SanitizeCrashReport(SquadReportClient.BuildCrashReportFromSession(
-                new SquadSessionReport("Rex", "2.5.5", 1), avTriage));
+                new SquadSessionReport("Rex", "2.6.0", 1), avTriage));
             var avTriageJoined = string.Join("\n", avTriage.RelevantLogLines);
             check(avTriage.Kind == CrashKind.UnexpectedCrash &&
                   avCrash.LogTail != null &&
@@ -3383,11 +3401,11 @@ internal static class Milestone1CoreTests
             var stackLog = "Loading default settings\nSystem.InvalidOperationException: boom\n  at Clonedivers.Program.Main()\n";
             File.WriteAllText(Path.Combine(sessionDir, "game", "modloader.log"), stackLog);
             var stackTriage = CrashTriage.AnalyzeLastSession(triageRoot, null, "auto");
-            var stackDiscord = DiscordReportFormatter.Format("2.5.5", "r30-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, stackTriage);
+            var stackDiscord = DiscordReportFormatter.Format("2.6.0", "r31-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, stackTriage);
             var stackCrash = SquadReportClient.SanitizeCrashReport(SquadReportClient.BuildCrashReportFromSession(
-                new SquadSessionReport("Rex", "2.5.5", 1), stackTriage));
+                new SquadSessionReport("Rex", "2.6.0", 1), stackTriage));
             var stackDirectCrash = SquadReportClient.SanitizeCrashReport(new SquadCrashReport(
-                "Rex", "2.5.5", 1, "crash", "boom", LogTail: stackLog));
+                "Rex", "2.6.0", 1, "crash", "boom", LogTail: stackLog));
             var stackTriageJoined = string.Join("\n", stackTriage.RelevantLogLines);
             check(stackCrash.LogTail != null &&
                   stackDirectCrash.LogTail != null &&
@@ -3402,9 +3420,9 @@ internal static class Milestone1CoreTests
             var deepStackLog = $"Loading default settings\nSystem.InvalidOperationException: deep boom\n{deepFrames}\n";
             File.WriteAllText(Path.Combine(sessionDir, "game", "modloader.log"), deepStackLog);
             var deepTriage = CrashTriage.AnalyzeLastSession(triageRoot, null, "auto");
-            var deepDiscord = DiscordReportFormatter.Format("2.5.5", "r30-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, deepTriage);
+            var deepDiscord = DiscordReportFormatter.Format("2.6.0", "r31-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, deepTriage);
             var deepDirectCrash = SquadReportClient.SanitizeCrashReport(new SquadCrashReport(
-                "Rex", "2.5.5", 1, "crash", "deep boom", LogTail: deepStackLog));
+                "Rex", "2.6.0", 1, "crash", "deep boom", LogTail: deepStackLog));
             var deepTriageJoined = string.Join("\n", deepTriage.RelevantLogLines);
             check(deepTriage.RelevantLogLines.Count == 8 &&
                   deepDirectCrash.LogTail != null &&
@@ -3426,9 +3444,9 @@ internal static class Milestone1CoreTests
                 "  at Second.Step2()\n";
             File.WriteAllText(Path.Combine(sessionDir, "game", "modloader.log"), twoDiagLog);
             var twoTriage = CrashTriage.AnalyzeLastSession(triageRoot, null, "auto");
-            var twoDiscord = DiscordReportFormatter.Format("2.5.5", "r30-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, twoTriage);
+            var twoDiscord = DiscordReportFormatter.Format("2.6.0", "r31-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, twoTriage);
             var twoDirectCrash = SquadReportClient.SanitizeCrashReport(new SquadCrashReport(
-                "Rex", "2.5.5", 1, "crash", "second failure", LogTail: twoDiagLog));
+                "Rex", "2.6.0", 1, "crash", "second failure", LogTail: twoDiagLog));
             check(twoTriage.RelevantLogLines.Count == 8 &&
                   twoTriage.RelevantLogLines[0] == "System.InvalidOperationException: first failure" &&
                   twoDiscord.Contains("System.InvalidOperationException: first failure", StringComparison.Ordinal) &&
@@ -3443,11 +3461,11 @@ internal static class Milestone1CoreTests
             var bannerStackLog = $"Loading default settings\n--- Crash report ---\n{bannerFrames}\n";
             File.WriteAllText(Path.Combine(sessionDir, "game", "modloader.log"), bannerStackLog);
             var bannerTriage = CrashTriage.AnalyzeLastSession(triageRoot, null, "auto");
-            var bannerDiscord = DiscordReportFormatter.Format("2.5.5", "r30-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, bannerTriage);
+            var bannerDiscord = DiscordReportFormatter.Format("2.6.0", "r31-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, bannerTriage);
             var bannerSessionCrash = SquadReportClient.SanitizeCrashReport(SquadReportClient.BuildCrashReportFromSession(
-                new SquadSessionReport("Rex", "2.5.5", 1), bannerTriage));
+                new SquadSessionReport("Rex", "2.6.0", 1), bannerTriage));
             var bannerDirectCrash = SquadReportClient.SanitizeCrashReport(new SquadCrashReport(
-                "Rex", "2.5.5", 1, "crash", "banner", LogTail: bannerStackLog));
+                "Rex", "2.6.0", 1, "crash", "banner", LogTail: bannerStackLog));
             check(bannerTriage.RelevantLogLines.Count == 8 &&
                   bannerTriage.RelevantLogLines[0] == "--- Crash report ---" &&
                   bannerSessionCrash.LogTail != null &&
@@ -3467,10 +3485,10 @@ internal static class Milestone1CoreTests
                 $"{laterSixFrames}\n";
             File.WriteAllText(Path.Combine(sessionDir, "game", "modloader.log"), nonKeywordTwoBlockLog);
             var btTriage = CrashTriage.AnalyzeLastSession(triageRoot, null, "auto");
-            var btSessionRaw = SquadReportClient.BuildCrashReportFromSession(new SquadSessionReport("Rex", "2.5.5", 1), btTriage);
+            var btSessionRaw = SquadReportClient.BuildCrashReportFromSession(new SquadSessionReport("Rex", "2.6.0", 1), btTriage);
             var btSessionSanitized = SquadReportClient.SanitizeCrashReport(btSessionRaw);
             var btDirectOnce = SquadReportClient.SanitizeCrashReport(new SquadCrashReport(
-                "Rex", "2.5.5", 1, "crash", "later boom", LogTail: nonKeywordTwoBlockLog));
+                "Rex", "2.6.0", 1, "crash", "later boom", LogTail: nonKeywordTwoBlockLog));
             var btDirectTwice = SquadReportClient.SanitizeCrashReport(btDirectOnce);
             var btDiscordShortLog =
                 "Loading default settings\n" +
@@ -3481,7 +3499,7 @@ internal static class Milestone1CoreTests
                 "  at Later.Frame2()\n";
             File.WriteAllText(Path.Combine(sessionDir, "game", "modloader.log"), btDiscordShortLog);
             var btShortTriage = CrashTriage.AnalyzeLastSession(triageRoot, null, "auto");
-            var btShortDiscord = DiscordReportFormatter.Format("2.5.5", "r30-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, btShortTriage);
+            var btShortDiscord = DiscordReportFormatter.Format("2.6.0", "r31-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, btShortTriage);
             check(btTriage.RelevantLogLines.Count == 8 &&
                   btTriage.RelevantLogLines[0] == "--- Backtrace ---" &&
                   btSessionRaw.LogTail != null &&
@@ -3501,9 +3519,9 @@ internal static class Milestone1CoreTests
             File.WriteAllText(Path.Combine(sessionDir, "game", "modloader.log"),
                 "passt installation verified\nE_OUTOFMEMORY (0x8007000e)\n");
             var oomTriage = CrashTriage.AnalyzeLastSession(triageRoot, null, "auto");
-            var oomDiscord = DiscordReportFormatter.Format("2.5.5", "r30-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, oomTriage);
+            var oomDiscord = DiscordReportFormatter.Format("2.6.0", "r31-test", "clonedivers", "mixed-droids", true, true, "auto", "full", hw, triageRoot, oomTriage);
             var oomSessionCrash = SquadReportClient.SanitizeCrashReport(SquadReportClient.BuildCrashReportFromSession(
-                new SquadSessionReport("Rex", "2.5.5", 1), oomTriage));
+                new SquadSessionReport("Rex", "2.6.0", 1), oomTriage));
             check(oomTriage.Kind == CrashKind.UnexpectedCrash &&
                   oomTriage.RelevantLogLines.Count == 2 &&
                   oomSessionCrash.LogTail != null &&

@@ -1,4 +1,6 @@
-# Existing-release multiplayer check
+# Historical multiplayer check for Steam 1.4.1
+
+For Forge 2.6.0, use the [squad acceptance checklist](HELLFORGE-SQUAD-ACCEPTANCE.md). The steps below cover the old Steam launcher.
 
 Use installed launcher **1.4.1 / r8**; this check requires no new release. It needs two
 players and is still pending. Use English game audio/text, Brawny body type, and select

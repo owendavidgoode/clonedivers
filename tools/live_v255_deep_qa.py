@@ -56,7 +56,7 @@ HD2H = BASE / "project/clonedivers-lab/holistic-harness"
 HF = BASE / "qa/r22-24/HellForge"
 GAME = HF / "game/bin/helldivers2.exe"
 RESOURCES = TOOLS.parent / "Clonedivers/Resources"
-CATALOGS = {"gameplay": "forge-gameplay-build25480438-r30.json",
+CATALOGS = {"gameplay": "forge-gameplay-build25480438-r31.json",
             "empire": "hellforge-empire-r72.json", "commandos": "hellforge-clones-r54.json"}
 BASELINE = STAGING / "qa-baseline-v255-manifest.json"
 BUILD = "25480438"
@@ -364,9 +364,9 @@ def validate_gui(elements, mode, screen_text, button):
     if not play:
         palette = (r > 140) & (b < 120) & ((g < .6*r) if mode == "empire" else (g > .45*r) & (g < .9*r))
     require(palette.mean() >= .15, "inactive launch color")
-    match = re.search(r"\b(r\d+[a-z0-9]*-[a-f0-9]{4})\s*[·•\-]?\s*v2\.5\.5(?![.\w])", visible, re.I)
+    match = re.search(r"\b(r31-[a-f0-9]{4})\s*[·•\-]?\s*v2\.6\.0(?![.\w])", visible, re.I)
     require(match and not match[1].endswith("-0000"), "footer version or match code missing")
-    return {"mode": mode, "code": match[1], "version": "2.5.5", "warnings": 0, "cta": cta[0]["name"]}
+    return {"mode": mode, "code": match[1], "version": "2.6.0", "warnings": 0, "cta": cta[0]["name"]}
 
 
 # Native receipts must come from one new session, after E, and on both sides
@@ -1482,7 +1482,7 @@ def verify_launcher(exe: Path, catalog: Path) -> dict:
     from package_pins import RES, selected
     pinned = selected()
     require(pinned == {key: RESOURCES / name for key, name in CATALOGS.items()}, "wrong project catalog pins")
-    require(catalog.read_bytes() == pinned["gameplay"].read_bytes(), "gameplay JSON differs from pinned r30")
+    require(catalog.read_bytes() == pinned["gameplay"].read_bytes(), "gameplay JSON differs from pinned r31")
     path = exe.resolve(strict=True)
     require(path.name.casefold() == "clonedivers.exe" and path.is_file(), "expected explicit Clonedivers.exe")
     binary = path.read_bytes()
@@ -1508,9 +1508,9 @@ def staged_launcher(directory):
 def artifacts(catalog, roots):
     require(str(catalog["GameBuild"]) == BUILD and re.fullmatch(rf"build{BUILD}-r\d+[a-z0-9]*", catalog["Id"]),
             "wrong gameplay catalog")
-    from scope_ledger import check_r30_pins
+    from scope_ledger import check_r31_pins
     try:
-        check_r30_pins(catalog)
+        check_r31_pins(catalog)
     except ValueError as error:
         raise Blocked(str(error)) from error
     versions, paths = {}, {}
@@ -1720,7 +1720,7 @@ def exclusive():
     name = r"Local\Clonedivers-Wave3-v255"
     mutex = win32event.CreateMutex(None, True, name)
     try:
-        require(win32api.GetLastError() != 183, "another v2.5.5 qualification is running")
+        require(win32api.GetLastError() != 183, "another v2.6.0 qualification is running")
         yield
     finally:
         mutex.Close()
@@ -8608,7 +8608,7 @@ An incomplete run exits nonzero. No result is inferred from the presence of a fi
     p.add_argument("--reason", help="human review rationale for soak-adjudicate")
     p.add_argument("--catalog", type=Path, help="Wave 2 gameplay JSON")
     p.add_argument("--launcher-exe", type=Path, help="explicit release-candidate Clonedivers.exe")
-    p.add_argument("--zips", type=Path, action="append", help="repeat for carried/cache ZIPs")
+    p.add_argument("--zips", type=Path, action="append", help="repeat for the 13 r31 uploads and the six retained downloads, or supply all 19 QA inputs")
     for mode in MODES:
         p.add_argument("--"+mode+"-pack", type=Path)
     p.add_argument("--voice-dir", type=Path, default=BASE / "project/HellForge/mods" / VOICE_FOLDER)

@@ -15,18 +15,26 @@ internal static class GameplayInstallTests
         check(catalog.Artifacts.Where(a => !a.Optional).All(a =>
                 HellForgePreset.Required.Any(required => required.Id == a.Id && required.Version == a.Version)),
             "every required downloadable artifact matches the launcher's required preset version");
-        check(catalog.Id == "build25480438-r30" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8970239 &&
-            SquadFingerprint.Compute(catalog) == "r30-8cd3",
-            "the r30 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r30-8cd3");
-        check(catalog.Artifacts.Count(a => a.Url.Contains("/owendavidgoode/clonedivers/")) == 17 && catalog.Artifacts.Count(a => !a.Url.Contains("/owendavidgoode/clonedivers/")) == 2 &&
-            catalog.Artifacts.All(a => !a.Url.Contains("hf-mod.com", StringComparison.OrdinalIgnoreCase)) &&
+        check(catalog.Id == "build25480438-r31" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 8973575 &&
+            SquadFingerprint.Compute(catalog) == "r31-2f2f",
+            "the r31 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r31-2f2f");
+        const string release = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-24-r31/";
+        var uploads = catalog.Artifacts.Where(a => a.Url.StartsWith(release, StringComparison.Ordinal)).ToList();
+        check(uploads.Count == 13 && uploads.Sum(a => a.Bytes) == 2_025_712,
+            "only the thirteen r31 uploads count toward the tag download size");
+        check(catalog.Artifacts.Single(a => a.Id == HellForgePreset.GuardDogs).Url ==
+                "https://github.com/Th3chef/Smarter-Guard-Dogs-and-Sentries/releases/download/v5.2.0/Smarter-Guard-Dogs-and-Sentries-5.2.0.zip" &&
+            catalog.Artifacts.Single(a => a.Id == HellForgePreset.BingusSharedLoader).Url ==
+                "https://github.com/CowboyBingus/BingusSharedLoader/releases/download/v20/Bingus-Shared-Loader-v20.zip",
+            "Guard Dogs and Bingus Shared Loader must come directly from their authors");
+        check(catalog.Artifacts.All(a => !a.Url.Contains("hf-mod.com", StringComparison.OrdinalIgnoreCase)) &&
             catalog.Artifacts.All(a => !a.FileName.Contains("clear-skies", StringComparison.OrdinalIgnoreCase)) &&
             catalog.Artifacts.All(a => a.Id != HellForgePreset.SmarterSeaf) &&
             catalog.Artifacts.Any(a => a.Id == "local.mod-9fd7880666f6" && !a.Optional) &&
             HellForgePreset.IsConflictingAlternative(new(HellForgePreset.SmarterSeaf, "Smarter SEAF 1.0.4", true, "f", ["gameplay"])) &&
             HellForgePreset.IsConflictingAlternative(new("chef.smarter-seaf", "Smarter SEAF", true, "f", ["gameplay"])) &&
             !HellForgePreset.IsConflictingAlternative(new("local.mod-9fd7880666f6", "SEAF Squad Stratagems", true, "f", ["gameplay"], "0.1.4-clonedivers.3")),
-            "r24 supersedes standalone Smarter SEAF 1.0.4 and chef.smarter-seaf while keeping SEAF Squad Stratagems required alongside two direct author GitHub releases");
+            "r31 retires standalone Smarter SEAF and keeps SEAF Squad Stratagems required");
         check(catalog.Artifacts.All(a => FileSafety.IsSha256(a.ContentHash) && FileSafety.IsSha256(a.Sha256)), "every gameplay dependency has independent archive and official content-hash pins");
         var cleanExit = catalog.Artifacts.Single(a => a.Id == HellForgePreset.CleanExit);
         var leafWriter = catalog.Artifacts.Single(a => a.Id == HellForgePreset.LegoCompactLeafWriter);
@@ -46,80 +54,80 @@ internal static class GameplayInstallTests
             HellForgePreset.Required.All(r => !HellForgePreset.Optional.Contains(r.Id)) &&
             cleanExit.Version == "0.3.8" && cleanExit.Bytes == 49271 && cleanExit.Sha256 == "d5be5fde23bbe0c56890c04515ae800f606da0234b75d3569b50903ea1c8c20e" &&
             cleanExit.ContentHash == "c0a16a660c5eb28ecc30a40cd7d5a7e4977b8e32c7977e29fad3d233d1c0b973" &&
-            cleanExit.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/clean-exit-0.3.8.zip",
+            cleanExit.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-24-r31/clean-exit-0.3.8.zip",
             "Clean Exit stays optional with the exact 0.3.8 cloth pool, SceneGraph, PoseOutput and teardown guard pins");
         check(leafWriter.Name == "LEGO Compact Leaf Writer" && leafWriter.Version == "0.2.13" && leafWriter.Bytes == 300128 &&
             leafWriter.Sha256 == "a06572dcaeebd31394060a31a487a0903e2886338415f952f09e45f3336eb7fe" &&
             leafWriter.ContentHash == "c7f2da3a539eaca8d429d34e8eb0eaef84dcaea3527e2c6dfa643465885de7d8" &&
-            leafWriter.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/lego-compact-leaf-writer-0.2.13.zip",
+            leafWriter.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-24-r31/lego-compact-leaf-writer-0.2.13.zip",
             "LEGO Compact Leaf Writer is optional with the exact 0.2.13 local mixed-armor and existing grip pins");
         check(yoda.Name == "Empire LEGO Yoda Death & Stormtrooper Salute" && yoda.Version == "0.3.3" && yoda.Bytes == 116673 &&
             yoda.Sha256 == "a2b52267122dbab956e33933eac10ab96fe5e0d2c3ab2f4f3232aa158c966669" &&
             yoda.ContentHash == "8d823cd60a81048d62b16af12bb28b83b2a5d5353931adfb340b41df559c20e4" &&
-            yoda.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/empire-lego-yoda-0.3.3.zip" &&
+            yoda.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-24-r31/empire-lego-yoda-0.3.3.zip" &&
             !yoda.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal),
             "Empire LEGO Yoda Death & Stormtrooper Salute is optional with the exact 0.3.3 potato256 salute and retry back-off pins");
         check(atst.Name == "Empire AT-ST Film-Scale Leaf Writer" && atst.Version == "0.2.14" && atst.Bytes == 82064 &&
             atst.Sha256 == "418ed9dd9fd7ddeb92c90ca23127d95f6b506fa7d7da844431ffd236048af6bc" &&
             atst.ContentHash == "c598bba9d9d2686e5678bb7364ceab61e08ec7b67213469ee6cf10a1e80038c6" &&
-            atst.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/empire-atst-writer-0.2.14.zip",
+            atst.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-24-r31/empire-atst-writer-0.2.14.zip",
             "Empire AT-ST Film-Scale Leaf Writer is optional with the exact 0.2.14 softer stomp, grounded feet, and 3D wreck collapse pins");
         check(tieSwitch.Name == "Star Wars Per-Attack Air Wing (TIE & Republic)" && tieSwitch.Version == "0.4.9" && tieSwitch.Bytes == 62033 &&
             tieSwitch.Sha256 == "aaed0217d03fa8c6a72f86f8b5713d15dd73da48418b0b3bd71a552dec1bf53b" &&
             tieSwitch.ContentHash == "2eb4e15d535cc0f5280ec4764a56e654df775560f0265a71d5c405adf4032949" &&
-            tieSwitch.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/empire-tie-switch-0.4.9.zip" &&
+            tieSwitch.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-24-r31/empire-tie-switch-0.4.9.zip" &&
             HellForgePreset.RequiredCompanionsForMode("clonedivers").Contains(HellForgePreset.EmpireTieSwitch) &&
             HellForgePreset.RequiredCompanionsForMode("empire").Contains(HellForgePreset.EmpireTieSwitch),
             "Star Wars Per-Attack Air Wing 0.4.9 is optional and enabled across both Empire and Clonedivers mode presets");
         check(cameraPullback.Name == "Empire & Clone Camera Pullback" && cameraPullback.Version == "0.1.16" && cameraPullback.Bytes == 59823 &&
             cameraPullback.Sha256 == "85152f28b9ec340b32b0850efcb3a739d737d88c9ba282b2be142ff8ebc792e9" &&
             cameraPullback.ContentHash == "6e9c5c00651d61b6549876eece16f7cdbad1c9828dd5d436837257050e2c93e9" &&
-            cameraPullback.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/empire-camera-pullback-0.1.16.zip",
+            cameraPullback.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-24-r31/empire-camera-pullback-0.1.16.zip",
             "Empire & Clone Camera Pullback is optional with the exact 0.1.16 AT-TE zoom, weapon mount, and thread-CPU watchdog pins");
         check(walkerHud.Name == "AT-TE Titanfall Tactical Cockpit HUD" && walkerHud.Version == "0.1.12" && walkerHud.Bytes == 33750 &&
             walkerHud.Sha256 == "d729573059b3687e6117e274b02d2a5d00a6b1ca1054cec2e9b47039c7a348a3" &&
             walkerHud.ContentHash == "224f87695411bc3000390aa16f5831fa1d2814241c7a66ecd9defc44be1c3237" &&
-            walkerHud.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/titanfall-walker-hud-0.1.12.zip" &&
+            walkerHud.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-24-r31/titanfall-walker-hud-0.1.12.zip" &&
             HellForgePreset.RequiredCompanionsForMode("clonedivers").Contains(HellForgePreset.TitanfallWalkerHud) &&
             HellForgePreset.RequiredCompanionsForMode("empire").Contains(HellForgePreset.TitanfallWalkerHud),
             "AT-TE Titanfall Tactical Cockpit HUD 0.1.12 is registered and enabled across Clonedivers and Empire presets");
         check(dedicatedMelee.Name == "Dedicated Melee Slot" && dedicatedMelee.Version == "1.5.2-clonedivers.18" && dedicatedMelee.Bytes == 102661 &&
             dedicatedMelee.Sha256 == "4fb619ade4115a010b55dec292211eeb7708c2f2c2ab841a3502e5537e71e51b" &&
             dedicatedMelee.ContentHash == "0331ca02ccff2e5a9aa6149cabcebc764a2c9eb97e7654506c6777e99315bade" &&
-            dedicatedMelee.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/dedicated-melee-slot-1.5.2-clonedivers.18.zip",
+            dedicatedMelee.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-24-r31/dedicated-melee-slot-1.5.2-clonedivers.18.zip",
             "Dedicated Melee Slot is optional with the exact 1.5.2-clonedivers.18 F6 Drop Prep picker and SDK-20 release pins");
         check(swLoc.Name == "Star Wars Localization Bridge" && swLoc.Version == "0.2.26" && swLoc.Bytes == 507395 &&
             swLoc.Sha256 == "7bb26c27032662f103d978b50edda670f1ce705ba5e82c32da104f5b27e96227" &&
             swLoc.ContentHash == "7c185a80957513c90828e5ef78f50d845487cbd65df09cb667738602b954e026" &&
-            swLoc.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/starwars-localization-0.2.26.zip" &&
+            swLoc.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-24-r31/starwars-localization-0.2.26.zip" &&
             !swLoc.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal),
             "Star Wars Localization Bridge is optional with the exact 0.2.26 enemy, outpost, ship and Empire r72 Armory label pins");
-        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.104" && chaos.Bytes == 334802 &&
-            chaos.Sha256 == "5859c88657600adb613f9b2e28e1ff101233729203bea643dfa57998f3a8c251" &&
-            chaos.ContentHash == "c656f7ddd4a317a4667f4ba4c4d92f2e41fc8676c37c82c2bb25768bbb45e83b" &&
-            chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/chaos-invasions-0.5.104.zip",
-            "Chaos Invasions is optional with the exact 0.5.104 D10-D12 combat-floor, carrier-stagger, retry, and host-options pins");
+        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.105" && chaos.Bytes == 335821 &&
+            chaos.Sha256 == "6a1589c58bcad397f149cb128aaaa8eb0c5045139e303d7744b48c368a8f84d1" &&
+            chaos.ContentHash == "aa3db69302032fac48ca910c439c882b7190968e983ead5907969e801ef4532b" &&
+            chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-24-r31/chaos-invasions-0.5.105.zip",
+            "Chaos Invasions is optional with the exact 0.5.105 co-op readiness and D12 patrol pins");
         check(doubled.Name == "Doubled Stratagems" && doubled.Optional && doubled.Version == "0.2.1" && doubled.Bytes == 43542 &&
             doubled.Sha256 == "b9c6c5d2e313cf651105d74461593388defbb094f3fa281eb6561742d1f214e7" &&
             doubled.ContentHash == "b8dc94dff86aee4e972c9579032460ff2bbcc61bd2187706b270bf785fd98a41" &&
-            doubled.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/doubled-stratagems-0.2.1.zip" &&
+            doubled.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-24-r31/doubled-stratagems-0.2.1.zip" &&
             !doubled.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal),
-            "Doubled Stratagems 0.2.1 is optional and default-enabled in r30 with exact archive and content-hash pins");
+            "Doubled Stratagems 0.2.1 is optional and default-enabled in r31 with exact archive and content-hash pins");
         check(!corpseCleanup.Optional && corpseCleanup.Version == "1.0.6-clonedivers.22" && corpseCleanup.Bytes == 108003 &&
             corpseCleanup.Sha256 == "51ef6c807aabe60a2a2384c9c7055da37fb8c7d2baa00dd6c4fc57b0e3f8c756" &&
             corpseCleanup.ContentHash == "266aadc1a0543a8afc969434e1b05b34d08228562e8e0d6544c89fb53cc1ad99" &&
-            corpseCleanup.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/faster-corpse-cleanup-1.0.6-clonedivers.22.zip" &&
+            corpseCleanup.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-24-r31/faster-corpse-cleanup-1.0.6-clonedivers.22.zip" &&
             !vpm.Optional && vpm.Version == "0.2.1-clonedivers.5" && vpm.Bytes == 847473 &&
             vpm.Sha256 == "6a45bda5218560d0b528d96f22340fb210fd6ecfb806ad354cc9b684e3aa1c2a" &&
             vpm.ContentHash == "ff2b3de37d5b096005a6b2d86f19bffb76dbf72a69bf2dcc4254dc71caaabacd" &&
             vpm.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/vpm-compat-0.2.1-clonedivers.5.zip" &&
-            !heavySeaf.Optional && heavySeaf.Version == "1.2.0-clonedivers.46" && heavySeaf.Bytes == 222231 &&
-            heavySeaf.Sha256 == "38a03b062f54ccf48fba92a4a864c2bc7c0aef70f61462683e25ceb2cb37c967" &&
-            heavySeaf.ContentHash == "ecc28f67d0cfaa2334c8e84e35f7df42490df9138d77a4d99a7060afbef819a8" &&
-            heavySeaf.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.46.zip" &&
+            !heavySeaf.Optional && heavySeaf.Version == "1.2.0-clonedivers.47" && heavySeaf.Bytes == 224548 &&
+            heavySeaf.Sha256 == "ee1071b0693213336295dc3c751ae0e3cc2f4f48c21967ee78af80202e77001c" &&
+            heavySeaf.ContentHash == "7d8aadefd41a55ae86fc39d7fb66c199fcb5fadcaa13aa06e74ef15ead72cf95" &&
+            heavySeaf.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-24-r31/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.47.zip" &&
             !heavySeaf.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal) &&
             !heavySeaf.Source.Contains("Distribution held", StringComparison.Ordinal),
-            "Faster Corpse Cleanup (1.0.6-clonedivers.22), VPM Compat (0.2.1-clonedivers.5), and Heavy SEAF Presence (1.2.0-clonedivers.46) are required in r30");
+            "Faster Corpse Cleanup (1.0.6-clonedivers.22), VPM Compat (0.2.1-clonedivers.5), and Heavy SEAF Presence (1.2.0-clonedivers.47) are required in r31");
         using (var stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Tests.CleanExit.json")!)
         using (var manifest = JsonDocument.Parse(stream))
             check(manifest.RootElement.GetProperty("id").GetString() == cleanExit.Id && manifest.RootElement.GetProperty("version").GetString() == "0.3.8" && cleanExit.Version == "0.3.8" &&
@@ -144,7 +152,7 @@ internal static class GameplayInstallTests
             check(manifest.RootElement.GetProperty("id").GetString() == doubled.Id && manifest.RootElement.GetProperty("version").GetString() == "0.2.1" && doubled.Version == "0.2.1" &&
                 manifest.RootElement.GetProperty("gameplay").GetBoolean() &&
                 manifest.RootElement.GetProperty("code").GetProperty("sdk").GetInt32() == 20,
-                "Doubled Stratagems source 0.2.1 matches r30, gameplay true and SDK 20");
+                "Doubled Stratagems source 0.2.1 matches r31, gameplay true and SDK 20");
         using (var r8Stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Forge.Gameplay.json")!)
         {
             var r8Catalog = JsonSerializer.Deserialize<HellForgeGameplayCatalog>(r8Stream, HellForgePack.Json)!;
@@ -156,15 +164,15 @@ internal static class GameplayInstallTests
                     r8Atst.Version == "0.2.14" && atstManifest.RootElement.GetProperty("version").GetString() == "0.2.14" &&
                     !atstManifest.RootElement.GetProperty("gameplay").GetBoolean() &&
                     atstManifest.RootElement.GetProperty("coop").GetString() == "per-player",
-                    "Empire AT-ST Writer source 0.2.14 matches r30, gameplay false and per-player co-op scope");
+                    "Empire AT-ST Writer source 0.2.14 matches r31, gameplay false and per-player co-op scope");
             }
             var r8Chaos = r8Catalog.Artifacts.Single(a => a.Id == HellForgePreset.ChaosInvasions);
             using var stream = typeof(GameplayInstallTests).Assembly.GetManifestResourceStream("Clonedivers.Tests.ChaosInvasions.json")!;
             using var manifest = JsonDocument.Parse(stream);
             check(manifest.RootElement.GetProperty("id").GetString() == chaos.Id &&
-                r8Chaos.Version == "0.5.104" && manifest.RootElement.GetProperty("version").GetString() == "0.5.104" &&
+                r8Chaos.Version == "0.5.105" && manifest.RootElement.GetProperty("version").GetString() == "0.5.105" &&
                 manifest.RootElement.GetProperty("gameplay").GetBoolean(),
-                "Chaos Invasions source 0.5.104 matches r30 and declares gameplay true as a host-driven optional gameplay mod");
+                "Chaos Invasions source 0.5.105 matches r31 and declares gameplay true as a host-driven optional gameplay mod");
         }
         var clone = JsonSerializer.Deserialize<HellForgeGameplayCatalog>(JsonSerializer.Serialize(catalog, HellForgePack.Json), HellForgePack.Json)!;
         clone.Artifacts[clone.Artifacts.FindIndex(a => a.Id == yoda.Id)] = yoda with { Optional = false };
@@ -510,15 +518,15 @@ internal static class GameplayInstallTests
             check(cli.Mods.Single(m => m.Id == HellForgePreset.DoubledStratagems) is { Enabled: true, Version: "0.2.1" } &&
                 cli.Mods.All(m => m.Id != HellForgePreset.CleanExit) &&
                 (await freshRecoveryClient.MissingGameplayAsync("empire")).Count == 0,
-                "r23 -> r28 upgrade installs and enables Doubled Stratagems 0.2.1 once while keeping removed r23 Clean Exit opted out");
+                "r23 -> r31 upgrade installs and enables Doubled Stratagems 0.2.1 once while keeping removed r23 Clean Exit opted out");
             cli.Mods.RemoveAll(m => m.Id == HellForgePreset.DoubledStratagems);
             check((await freshRecoveryClient.MissingGameplayAsync("empire")).Count == 0,
-                "once offered on r28, removing Doubled Stratagems 0.2.1 is respected as an opt-out without reinstalling");
+                "once offered on r31, removing Doubled Stratagems 0.2.1 is respected as an opt-out without reinstalling");
 
             // Legacy receipts recorded the offer without listing each optional default.
             var chaos = cli.Mods.FindIndex(m => m.Id == HellForgePreset.ChaosInvasions);
             cli.Mods[chaos] = cli.Mods[chaos] with { Enabled = false };
-            foreach (var revision in new[] { "r25", "r26", "r27", "r28" })
+            foreach (var revision in new[] { "r25", "r26", "r27", "r28", "r29", "r30" })
             {
                 File.WriteAllText(existingIntent, JsonSerializer.Serialize(new
                 {
@@ -586,26 +594,44 @@ internal static class GameplayInstallTests
         cli.Mods.Add(new(packId, "EmpireDivers", true, Path.Combine(client.Root, "mods", packId), ["pack"]));
         var index = cli.Mods.FindIndex(m => m.Id == HellForgePreset.ChaosInvasions);
         var chaos = cli.Mods[index];
-        foreach (var revision in new[] { "build25480438-r29", HellForgeGameplayCatalog.Pinned.Id })
+        foreach (var (revision, version) in new[]
+        {
+            ("build25480438-r28", "0.5.101"), ("build25480438-r29", "0.5.102"),
+            ("build25480438-r30", "0.5.102"), ("build25480438-r30", "0.5.103"),
+            ("build25480438-r30", "0.5.104"), (HellForgeGameplayCatalog.Pinned.Id, "0.5.102")
+        })
         {
             receipt["Catalog"] = revision;
             File.WriteAllText(path, receipt.ToJsonString());
-            cli.Mods[index] = chaos with { Version = "0.5.102", Enabled = false };
-            check((await client.MissingGameplayAsync()).Count == 0, revision + " preserves disabled Chaos 0.5.102");
-            cli.Mods[index] = chaos with { Version = "0.5.102", Enabled = true };
-            check(await client.MissingGameplayAsync() is [{ Id: HellForgePreset.ChaosInvasions, Version: "0.5.104" }],
-                revision + " selects only the enabled Chaos 0.5.102 upgrade with every other artifact at r30");
+            cli.Mods[index] = chaos with { Version = version, Enabled = false };
+            check((await client.MissingGameplayAsync()).Count == 0, $"{revision} preserves disabled Chaos {version}");
+            cli.Mods.RemoveAt(index);
+            check((await client.MissingGameplayAsync()).Count == 0, $"{revision} preserves removed Chaos");
+            cli.Mods.Insert(index, chaos with { Version = version, Enabled = true });
+            check(await client.MissingGameplayAsync() is [{ Id: HellForgePreset.ChaosInvasions, Version: "0.5.105" }],
+                $"{revision} selects only the enabled Chaos {version} upgrade with every other artifact at r31");
             cli.Calls.Clear();
             bool refused = false;
             try { await client.PlayAsync(selection); }
             catch (InvalidDataException e) { refused = e.Message.Contains("Chaos Invasions is outdated or damaged"); }
-            check(refused && cli.Calls.All(c => c[0] != "play"), revision + " blocks Chaos 0.5.102 before launching");
+            check(refused && cli.Calls.All(c => c[0] != "play"), $"{revision} blocks Chaos {version} before launching");
         }
         cli.Mods.RemoveAll(m => m.Id == packId);
         var imports = cli.Imports;
         await client.InstallGameplayAsync(client.GameplayCache, activeMode: "empire");
-        check(cli.Imports == imports + 1 && cli.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.104" } &&
-            (await client.MissingGameplayAsync()).Count == 0, "RC2 setup upgrades only Chaos to 0.5.104 and verifies the result");
+        check(cli.Imports == imports + 1 && cli.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.105" } &&
+            (await client.MissingGameplayAsync()).Count == 0, "r31 setup upgrades only Chaos to 0.5.105 and verifies the result");
+
+        // Two different r30 archives advertised Clean Exit 0.3.8. Check the installed bytes as well.
+        receipt["Catalog"] = "build25480438-r30";
+        File.WriteAllText(path, receipt.ToJsonString());
+        var clean = cli.Mods.Single(m => m.Id == HellForgePreset.CleanExit);
+        File.AppendAllText(Path.Combine(clean.Folder, "payload.bin"), "earlier build");
+        check(await client.MissingGameplayAsync() is [{ Id: HellForgePreset.CleanExit, Version: "0.3.8" }],
+            "r30 detects a stale Clean Exit build with the same version");
+        await client.InstallGameplayAsync(client.GameplayCache, activeMode: "empire");
+        check(cli.Imports == imports + 2 && (await client.MissingGameplayAsync()).Count == 0,
+            "r31 replaces the stale Clean Exit build and verifies the result");
     }
 
     static async Task GameplayOrderRollbackAsync(HellForgeClient client, Fake050CliCommands cli, Action<bool, string> check)

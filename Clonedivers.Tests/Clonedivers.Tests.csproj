@@ -6,7 +6,7 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
-    <Version>2.5.5</Version>
+    <Version>2.6.0</Version>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Clonedivers.Tests</RootNamespace>
@@ -17,6 +17,8 @@
   <ItemGroup>
     <PackageReference Include="Avalonia.Desktop" Version="11.3.22" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.22" />
+    <EmbeddedResource Include="../docs/releases/v$(Version).md" LogicalName="Clonedivers.Tests.WindowsNotes.md" />
+    <EmbeddedResource Include="../docs/releases/linux-v$(Version).md" LogicalName="Clonedivers.Tests.LinuxNotes.md" />
     <EmbeddedResource Include="../Clonedivers/clonedivers.ico" LogicalName="Clonedivers.Icon.ico" />
     <EmbeddedResource Include="../Clonedivers/Resources/hellforge-clones-r54.json" LogicalName="Clonedivers.HellForge.Manifest.json" />
     <EmbeddedResource Include="../Clonedivers/Resources/hellforge-clones-r52.json" LogicalName="Clonedivers.Tests.Clones.R52.Manifest.json" />
@@ -53,7 +55,7 @@
     <EmbeddedResource Include="../Clonedivers/Resources/hellforge-empire-r46.json" LogicalName="Clonedivers.Tests.Empire.R46.Manifest.json" />
     <EmbeddedResource Include="../Clonedivers/Resources/hellforge-empire-r46-lighter.json" LogicalName="Clonedivers.Tests.Empire.R46.Lighter.Manifest.json" />
     <EmbeddedResource Include="../Clonedivers/Resources/hellforge-empire-r45-v4-lighter.json" LogicalName="Clonedivers.Tests.Empire.R45.Lighter.Manifest.json" />
-    <EmbeddedResource Include="../Clonedivers/Resources/forge-gameplay-build25480438-r30.json" LogicalName="Clonedivers.Forge.Gameplay.json" />
+    <EmbeddedResource Include="../Clonedivers/Resources/forge-gameplay-build25480438-r31.json" LogicalName="Clonedivers.Forge.Gameplay.json" />
     <EmbeddedResource Include="../Clonedivers/Resources/forge-gameplay-build25480438-r28.json" LogicalName="Clonedivers.Tests.Gameplay.R28.json" />
     <EmbeddedResource Include="../Clonedivers/Resources/forge-gameplay-build25480438-r27.json" LogicalName="Clonedivers.Tests.Gameplay.R27.json" />
     <EmbeddedResource Include="../Clonedivers/Resources/forge-gameplay-build25480438-r26.json" LogicalName="Clonedivers.Tests.Gameplay.R26.json" />

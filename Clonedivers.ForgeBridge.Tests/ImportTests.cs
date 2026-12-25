@@ -82,10 +82,16 @@ internal static class ImportTests
         using var journal = JsonDocument.Parse(intentText);
         var backup = journal.RootElement.GetProperty("Backup").GetString()!;
         var before = Path.Combine(backup, "before.json"); var savedBefore = File.ReadAllBytes(before);
+        var payload = Path.Combine(backup, "previous-pack", "a.patch_0"); var savedPayload = File.ReadAllBytes(payload);
+        await Refuses(() => client.RecoverInterruptedPackAsync(), "a deleted pack alone cannot prove ownership after process death");
+        check(File.ReadAllText(client.PackIntentPath) == intentText && File.ReadAllBytes(payload).SequenceEqual(savedPayload),
+            "unproven recovery keeps the exact pending journal and previous appearance");
+        // A late CLI completion supplies the receipt and bytes for the interrupted import.
+        fixture.InstallFolder(fixture.NewFolder, true);
         File.AppendAllText(before, " ");
         await Refuses(() => client.RecoverInterruptedPackAsync(), "recovery rejects changed before-snapshot metadata");
         File.WriteAllBytes(before, savedBefore);
-        var payload = Path.Combine(backup, "previous-pack", "a.patch_0"); var savedPayload = File.ReadAllBytes(payload); File.WriteAllText(payload, "tampered");
+        File.WriteAllText(payload, "tampered");
         await Refuses(() => client.RecoverInterruptedPackAsync(), "recovery validates saved appearance bytes before importing");
         File.WriteAllBytes(payload, savedPayload);
         File.WriteAllText(client.PackIntentPath, intentText.Replace(fixture.Install.Replace("\\", "\\\\"), (fixture.Install + "-foreign").Replace("\\", "\\\\")));
@@ -158,7 +164,7 @@ internal static class ImportTests
                 recent ? "racy-clean backup timestamp forces rehash even at the same length and mtime" :
                     "changed backup source mtime forces rehash and refuses replacement before mod-add");
         }
-        foreach (var mode in new[] { "success", "copy-fails", "cancel-after-delete", "settings-fail", "fresh-settings-fail", "unknown", "active", "restore-fails", "restore-corrupt", "tampered-backup", "nested-backup", "low-space", "concurrent-choice" })
+        foreach (var mode in new[] { "success", "copy-fails", "cancel-after-delete", "copy-fails-after-write", "cancel-after-write", "settings-fail", "fresh-settings-fail", "unknown", "active", "restore-fails", "restore-corrupt", "tampered-backup", "nested-backup", "low-space", "concurrent-choice" })
         {
             await using var fixture = await Fixture.CreateAsync(mode);
             var original = fixture.State();
@@ -189,7 +195,20 @@ internal static class ImportTests
                 continue;
             }
             check(failure != null, "simulated import fault is reported: " + mode);
-            if (mode is "copy-fails" or "cancel-after-delete" or "settings-fail" or "fresh-settings-fail")
+            if (mode is "copy-fails" or "cancel-after-delete")
+            {
+                check(failure!.Message.Contains("cannot be identified") && fixture.AddCalls == 1 &&
+                    fixture.Mods.All(m => m.Id != HellForgePack.PackId("clonedivers")) &&
+                    client.InterruptedPackProblem() != null &&
+                    !fixture.Calls.Any(a => a[0] is "mod-remove" or "mod-switch" or "mod-order" or "settings"),
+                    "an absent target leaves recovery pending without recreating a removed pack: " + mode);
+                fixture.InstallFolder(fixture.NewFolder, true);
+                await client.RecoverInterruptedPackAsync();
+                check(fixture.AddCalls == 2 && fixture.State() == original && client.InterruptedPackProblem() == null &&
+                    fixture.Calls.All(a => a[0] != "profiles" && !a.Contains("--profile")),
+                    "verified late import restores prior bytes, flags, order and backend without selecting a profile: " + mode);
+            }
+            else if (mode is "copy-fails-after-write" or "cancel-after-write" or "settings-fail" or "fresh-settings-fail")
             {
                 check(fixture.State() == original && failure!.Message.Contains("restored"), "failed replacement restores prior files, flags, order and backend choices through CLI: " + mode);
                 check(fixture.Calls.All(a => a[0] != "profiles" && !a.Contains("--profile")), "appearance recovery never resets or selects an account/profile: " + mode);
@@ -275,7 +294,7 @@ internal static class ImportTests
             if (!full.StartsWith(Path.Combine(Install, "mods") + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) throw new IOException("Fixture deletion outside intended mods root.");
             if (Directory.Exists(full)) Directory.Delete(full, true);
         }
-        void InstallFolder(string source, bool defaultEnabled)
+        internal void InstallFolder(string source, bool defaultEnabled)
         {
             using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(source, "manifest.json")));
             var id = "pack." + doc.RootElement.GetProperty("Guid").GetString();
@@ -316,12 +335,17 @@ internal static class ImportTests
                         if (mode == "unknown") throw new HellForgeCommandOutcomeUnknownException("fixture unknown");
                         if (mode == "active") Running = true;
                         if (mode == "cancel-after-delete") { Cancel.Cancel(); throw new OperationCanceledException(ct); }
+                        // Exercise backup validation and restore errors only after a provable import.
+                        if (mode is "restore-fails" or "restore-corrupt" or "tampered-backup" or "nested-backup")
+                            InstallFolder(Path.GetDirectoryName(args[2])!, true);
                         if (mode == "tampered-backup") { var saved = Directory.EnumerateFiles(Cache, "a.patch_0", SearchOption.AllDirectories).Single(); File.WriteAllText(saved, "changed backup"); }
                         if (mode == "nested-backup") { var saved = Directory.EnumerateFiles(Cache, "a.patch_0", SearchOption.AllDirectories).Single(); Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(saved)!, "unexpected")); }
                         throw new IOException("fixture replacement failed after old deletion");
                     }
                     if (AddCalls > 1 && mode == "restore-fails") throw new IOException("fixture recovery copy failed");
                     InstallFolder(Path.GetDirectoryName(args[2])!, true);
+                    if (AddCalls == 1 && mode == "copy-fails-after-write") throw new IOException("fixture error after import");
+                    if (AddCalls == 1 && mode == "cancel-after-write") { Cancel.Cancel(); throw new OperationCanceledException(ct); }
                     if (AddCalls > 1 && mode == "restore-corrupt") File.WriteAllText(Path.Combine(Mods.Single(m => m.Id == HellForgePack.PackId("clonedivers")).Folder, "a.patch_0"), "bad appearance");
                     result = new { id = HellForgePack.PackId("clonedivers") }; break;
                 case "mod-remove": var removed = Mods.Single(m => m.Id == args[2]); DeleteOwnedFolder(removed.Folder); Mods.Remove(removed); result = new { ok = true }; break;

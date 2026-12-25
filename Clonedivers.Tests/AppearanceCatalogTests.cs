@@ -287,7 +287,7 @@ internal static class AppearanceCatalogTests
                         after.Sha256 != before.Sha256)
                         return after.Url == v255Url + after.Sha256;
                     return after.Sha256 == before.Sha256 && after.Size == before.Size && after.Url == before.Url;
-                }), $"2.5.5 {mode}/{tier}/{enemy}/{squid}/aim={aimpoints} verifies exact r72/r54 deltas and preserves unchanged archive URLs");
+                }), $"2.6.0 {mode}/{tier}/{enemy}/{squid}/aim={aimpoints} verifies exact r72/r54 deltas and preserves unchanged archive URLs");
             var expectedRevision = empire ? "2026.12.13-r65" : "2026.12.13-r47";
             var expectedHash = empire ? "2f3ba1d2bf3f4ebb287607762c3e354f590a62f48939181f4ccf3194a5aff913" : "f5d08504b75e554f154c6a63e28176dc0a70df5f2b016a01ecc7470a91e203e1";
             var pinnedRevision = empire ? "2026.12.20-r67" : "2026.12.20-r49";

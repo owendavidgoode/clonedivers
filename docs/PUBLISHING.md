@@ -1,7 +1,18 @@
 # Release workflow
 
-Current player release: [STATUS.md](STATUS.md). Maintenance tools do not update players.
-The older procedural notes are retained in [the archive](archive/2026-09-12-session/PUBLISHING.md).
+Check [published versions](STATUS.md) before preparing an update.
+
+## Forge 2.6.0
+
+Use the [Forge release plan](maintenance/2026-12-03-release-plan.md) for the release sequence. Its December 3 version numbers are historical. Read current inputs from the [preset](forge-preset-build25480438.json) and the [package workflow](../.github/workflows/forge-packages.yml).
+
+1. Qualify one commit, confirm [redistribution permissions](SEAF-COMPATIBILITY-PERMISSION.md) and use fresh tags targeting that commit. Publish the archive and pack assets first with Latest disabled. The [tested pack publisher](../tools/publish-tested-assets.ps1) requires `-Target` with the full commit SHA and one plan per pack tag. It publishes after verification. Upload only the 13 ZIPs whose URLs reference `forge-mods-2026-12-24-r31` (2,025,712 bytes) and their `SHA256SUMS` to that tag. Leave the three r5 downloads, the December 12 VPM Compat download and both direct author URLs unchanged.
+2. Verify all 19 gameplay downloads against the catalog, run Forge readiness and package CI on the same commit, and check the resulting Windows and Linux files. Publish the complete Linux prerelease before making the Windows release Latest.
+3. Read back the public files and checksums. Use [the Forge feed tool](../tools/prepare-forge-app-feeds.py) on the downloaded CI executable and review its receipt. Activate the three app feeds together, preserving the legacy pack data. Verify the public updates and record results in [STATUS.md](STATUS.md).
+
+## Legacy Steam pack workflow
+
+The commands below apply to the older combined Steam feeds. Keep `release.ps1`, `publish-pack.ps1` and `publish-app.ps1` out of the Forge release sequence. Earlier notes are in the [archive](archive/2026-09-12-session/PUBLISHING.md).
 
 ## Rebuild and validate locally
 
