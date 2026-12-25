@@ -239,11 +239,11 @@ public static class WhatsNewFetcher
 
     static readonly IReadOnlyList<string> DefaultFallbackLines =
     [
+        "Setup, sync, pack apply, update, and launch health now report automatically when report sharing is enabled.",
         "Clean Exit guards against three crashes and fixes a gradual drop in frame rate.",
         "Windows setup checks the selected drive and prepares a fresh profile folder before account sync.",
         "Cleanup keeps backups and paused downloads. You can recover interrupted mod imports more safely.",
-        "Chaos waits for the full squad in co-op. Linux remembers your Galactic War choice.",
-        "There's a setting to turn off automatic session and crash reports."
+        "Chaos waits for the full squad in co-op. Linux remembers your Galactic War choice."
     ];
 
     static string CleanMarkdownLine(string input)

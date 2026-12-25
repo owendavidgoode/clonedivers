@@ -6,7 +6,7 @@
   "Sdk": 20,
   "GameplayCatalog": "build25480438-r31",
   "ContainsAccountData": false,
-  "Qualification": "Clonedivers 2.6.0 Windows and Linux Forge gameplay and appearance preset targeting official HellForge 0.5.0-beta, engine 0.1.58, SDK 20 and game build 25480438. Gameplay checks were limited to single-PC Windows Direct3D 12. Multi-PC co-op and native Linux/Proton gameplay were not run.",
+  "Qualification": "Clonedivers 2.6.1 Windows and Linux Forge gameplay and appearance preset targeting official HellForge 0.5.0-beta, engine 0.1.58, SDK 20 and game build 25480438. Gameplay checks were limited to single-PC Windows Direct3D 12. Multi-PC co-op and native Linux/Proton gameplay were not run.",
   "Appearance": {
     "Mode": "empire",
     "Variants": [

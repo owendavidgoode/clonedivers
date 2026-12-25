@@ -347,7 +347,8 @@ class Scope(unittest.TestCase):
             self.assertEqual({a["Id"] for a in before["Artifacts"] if a["Sha256"] != archives[a["Id"]]["Sha256"]}, expected)
         facts = [current["Id"], q.identity(current)["match"], f'{sum(a["Bytes"] for a in archives.values()):,}',
                  *(q.read(inputs[mode])["pack"]["version"] for mode in ("commandos", "empire"))]
-        for path in ("README.md", "docs/FORGE-MIGRATION.md", "docs/releases/v2.6.0.md", "docs/releases/linux-v2.6.0.md"):
+        for path in ("README.md", "docs/FORGE-MIGRATION.md", "docs/releases/v2.6.0.md", "docs/releases/linux-v2.6.0.md",
+                     "docs/releases/v2.6.1.md", "docs/releases/linux-v2.6.1.md"):
             with self.subTest(path=path):
                 self.assertIn("Q03", scope.describe(path)[0].split())
                 text = (scope.ROOT / path).read_text(encoding="utf-8")

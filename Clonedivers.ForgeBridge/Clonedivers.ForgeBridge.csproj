@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- The official hf-inner.sh lifetime pattern includes HellForge.Launcher. -->
     <AssemblyName>HellForge.Launcher.ClonediversBridge</AssemblyName>
-    <Version>2.6.0</Version>
+    <Version>2.6.1</Version>
   </PropertyGroup>
   <ItemGroup><InternalsVisibleTo Include="Clonedivers.ForgeBridge.Tests" /></ItemGroup>
   <ItemGroup>

@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <DefineConstants>$(DefineConstants);LINUX_NATIVE_LAUNCHER</DefineConstants>
     <AssemblyName>clonedivers</AssemblyName>
-    <Version>2.6.0</Version>
+    <Version>2.6.1</Version>
     <ForgeEdition Condition="'$(ForgeEdition)' == ''">true</ForgeEdition>
     <PublishSingleFile>true</PublishSingleFile>
     <SelfContained>false</SelfContained>

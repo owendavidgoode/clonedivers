@@ -366,9 +366,9 @@ def validate_gui(elements, mode, screen_text, button):
     if not play:
         palette = (r > 140) & (b < 120) & ((g < .6*r) if mode == "empire" else (g > .45*r) & (g < .9*r))
     require(palette.mean() >= .15, "inactive launch color")
-    match = re.search(r"\b(r31-[a-f0-9]{4})\s*[·•\-]?\s*v2\.6\.0(?![.\w])", visible, re.I)
+    match = re.search(r"\b(r31-[a-f0-9]{4})\s*[·•\-]?\s*v2\.6\.1(?![.\w])", visible, re.I)
     require(match and not match[1].endswith("-0000"), "footer version or match code missing")
-    return {"mode": mode, "code": match[1], "version": "2.6.0", "warnings": 0, "cta": cta[0]["name"]}
+    return {"mode": mode, "code": match[1], "version": "2.6.1", "warnings": 0, "cta": cta[0]["name"]}
 
 
 # Native receipts must come from one new session, after E, and on both sides

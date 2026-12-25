@@ -4,11 +4,11 @@
 
 Choose **Regular**, **Clones** or **Empire** on a separate HellForge game copy. For official online Helldivers 2, launch the game directly through Steam.
 
-**Clonedivers 2.6.0** pairs Windows and Linux Forge on game build `25480438`. Check [published versions](docs/STATUS.md) for rollout status. The links below point to the latest Windows launcher and the versioned Linux packages.
+**Clonedivers 2.6.1** pairs Windows and Linux Forge on game build `25480438`. Check [published versions](docs/STATUS.md) for rollout status. The links below point to the latest Windows launcher and the versioned Linux packages.
 
-[Windows launcher](https://github.com/owendavidgoode/clonedivers/releases/latest/download/Clonedivers.exe) · [Ubuntu/Debian x86-64 package](https://github.com/owendavidgoode/clonedivers/releases/download/linux-v2.6.0/Clonedivers-linux-x64.deb) · [Linux portable](https://github.com/owendavidgoode/clonedivers/releases/download/linux-v2.6.0/Clonedivers-linux-x64.tar.gz)
+[Windows launcher](https://github.com/owendavidgoode/clonedivers/releases/latest/download/Clonedivers.exe) · [Ubuntu/Debian x86-64 package](https://github.com/owendavidgoode/clonedivers/releases/download/linux-v2.6.1/Clonedivers-linux-x64.deb) · [Linux portable](https://github.com/owendavidgoode/clonedivers/releases/download/linux-v2.6.1/Clonedivers-linux-x64.tar.gz)
 
-[Windows 2.6.0 notes](docs/releases/v2.6.0.md) · [Linux 2.6.0 notes](docs/releases/linux-v2.6.0.md) · [Setup and upgrade guide](docs/FORGE-MIGRATION.md)
+[Windows 2.6.1 notes](docs/releases/v2.6.1.md) · [Linux 2.6.1 notes](docs/releases/linux-v2.6.1.md) · [Setup and upgrade guide](docs/FORGE-MIGRATION.md)
 
 ## Quick Start for Friends (Windows)
 
@@ -20,18 +20,18 @@ Choose **Regular**, **Clones** or **Empire** on a separate HellForge game copy. 
 
 ## Update or Install
 
-Close the game before updating. Windows can update through the launcher. On Linux install the complete `.deb` or extract the entire portable archive, keeping `forge/` beside `clonedivers`. The Linux launcher and controller are both `2.6.0`. Use **Set up Forge** for a new installation or **Locate Existing** for an existing one. Use a dedicated Proton prefix and the official network namespace with `pasta` from `passt`.
+Close the game before updating. Windows can update through the launcher. On Linux install the complete `.deb` or extract the entire portable archive, keeping `forge/` beside `clonedivers`. The Linux launcher and controller are both `2.6.1`. Use **Set up Forge** for a new installation or **Locate Existing** for an existing one. Use a dedicated Proton prefix and the official network namespace with `pasta` from `passt`.
 
 Prepare the selected mode on **each PC**. Setup verifies SHA-256 and HellForge content hashes. Seven archives changed since 2.5.4. Disabled or removed optional defaults stay off, except for companions required by your selected mode. Automatic host mod sharing stays off. Compare your enabled gameplay mods and Squad Match Code before joining. The default is **`r31-85d9`**.
 
-| 2.6.0 release input | Pin |
+| 2.6.1 release input | Pin |
 | --- | --- |
 | HellForge | `0.5.0-beta`, engine `0.1.58`, SDK `20`, game `25480438` |
 | [Gameplay catalog](Clonedivers/Resources/forge-gameplay-build25480438-r31.json) | `build25480438-r31`, 19 downloads (8 required and 11 optional defaults), 8,974,025 bytes |
 | [Load order and sources](docs/forge-preset-build25480438.json) | 22 entries before the appearance pack, including three bundled mods |
 | Clones and Empire | `2026.12.20-r54` and `2026.12.20-r72` |
 
-Clean Exit `0.3.8` guards against three crashes and fixes a gradual drop in frame rate. Cleanup keeps player backups and paused downloads. Recovery checks which files changed before restoring an interrupted mod import. There's a setting to turn off automatic session and crash reports.
+Clean Exit `0.3.8` guards against three crashes and fixes a gradual drop in frame rate. Cleanup keeps player backups and paused downloads. Recovery checks which files changed before restoring an interrupted mod import. Setup, sync, pack apply, update, and launch issues report automatically unless you turn off report sharing in Settings.
 
 Gameplay verification was limited to single-PC Windows Direct3D 12. Multi-PC co-op and native Linux/Proton gameplay were not run. See [sources and permission scope](docs/SEAF-COMPATIBILITY-PERMISSION.md) for distribution limits.
 

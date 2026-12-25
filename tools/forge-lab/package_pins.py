@@ -21,7 +21,7 @@ def selected(root: Path = ROOT) -> dict[str, Path]:
     for project in ["Clonedivers", "Clonedivers.Linux", "Clonedivers.ForgeBridge"]:
         folder = root / project
         tree = ET.parse(folder / (project + ".csproj"))
-        require([v.text for v in tree.iter("Version")] == ["2.6.0"], f"unexpected {project} version")
+        require([v.text for v in tree.iter("Version")] == ["2.6.1"], f"unexpected {project} version")
         actual = {}
         for node in tree.iter("EmbeddedResource"):
             name = node.get("LogicalName")
@@ -53,7 +53,7 @@ def project_preset(before: dict, inputs: dict[str, Path]) -> dict:
     result["GameplayCatalog"] = catalog["Id"]
     code = identity(catalog)["match"]
     result["Qualification"] = (
-        "Clonedivers 2.6.0 Windows and Linux Forge gameplay and appearance preset targeting official "
+        "Clonedivers 2.6.1 Windows and Linux Forge gameplay and appearance preset targeting official "
         "HellForge 0.5.0-beta, engine 0.1.58, SDK 20 and game build 25480438. "
         "Gameplay checks were limited to single-PC Windows Direct3D 12. Multi-PC co-op and native Linux/Proton gameplay were not run."
     )

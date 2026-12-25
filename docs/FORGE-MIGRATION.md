@@ -1,8 +1,8 @@
-# Clonedivers 2.6.0 setup and upgrade guide
+# Clonedivers 2.6.1 setup and upgrade guide
 
 Clonedivers runs **Regular**, **Clones** and **Empire** on a separate HellForge game copy. Use Steam directly for official online Helldivers 2. You need your own Steam copy of the game. The Steam installation can stay up to date while Forge uses build `25480438`.
 
-[Windows notes](https://github.com/owendavidgoode/clonedivers/blob/main/docs/releases/v2.6.0.md) · [Linux notes](https://github.com/owendavidgoode/clonedivers/blob/main/docs/releases/linux-v2.6.0.md) · [Published versions](https://github.com/owendavidgoode/clonedivers/blob/main/docs/STATUS.md)
+[Windows notes](https://github.com/owendavidgoode/clonedivers/blob/main/docs/releases/v2.6.1.md) · [Linux notes](https://github.com/owendavidgoode/clonedivers/blob/main/docs/releases/linux-v2.6.1.md) · [Published versions](https://github.com/owendavidgoode/clonedivers/blob/main/docs/STATUS.md)
 
 <a id="upgrading-from-235"></a>
 <a id="upgrading-from-240"></a>
@@ -11,8 +11,9 @@ Clonedivers runs **Regular**, **Clones** and **Empire** on a separate HellForge 
 <a id="upgrading-to-253"></a>
 <a id="upgrading-to-254"></a>
 <a id="upgrading-to-255"></a>
+<a id="upgrading-to-260"></a>
 
-## Upgrading to 2.6.0
+## Upgrading to 2.6.1
 
 1. Close the game and HellForge Manager. On Windows, use the launcher update or replace `Clonedivers.exe`. On Linux, close the launcher and replace the full package as described below.
 2. Prepare the selected mode on each PC. On Windows, look for **Set Up & Launch** or **Apply & Launch**. On Linux, use **Set up mode** or **Update & Launch**. Actions labeled Launch start the game when setup finishes. Seven of the 19 archives changed since 2.5.4. Setup updates enabled defaults and respects optional mods you disabled or removed. Mods required by the selected mode still need to be present and enabled.
@@ -33,7 +34,7 @@ If setup offers a HellForge upgrade from `0.3.0-beta` or `0.4.0-beta`, use its u
 
 ## Linux
 
-Install the complete x86-64 `Clonedivers-linux-x64.deb` or extract all of `Clonedivers-linux-x64.tar.gz`. Keep `forge/` beside `clonedivers`. Both the launcher and `HellForge.Launcher.ClonediversBridge` should be `2.6.0`.
+Install the complete x86-64 `Clonedivers-linux-x64.deb` or extract all of `Clonedivers-linux-x64.tar.gz`. Keep `forge/` beside `clonedivers`. Both the launcher and `HellForge.Launcher.ClonediversBridge` should be `2.6.1`.
 
 Use **Locate Existing** for an existing installation or **Set up Forge** for a new one. Complete the official native installer and use a dedicated Proton prefix. The network namespace needs `pasta` from `passt`. Approve any required system packages and Steam sign-in yourself.
 
@@ -47,11 +48,11 @@ Both platforms use HellForge `0.5.0-beta`, engine `0.1.58` and SDK `20`. The `bu
 
 Clean Exit `0.3.8` guards against three crashes and fixes a gradual slowdown. Chaos Invasions `0.5.105` waits for the full co-op roster. Heavy SEAF `1.2.0-clonedivers.47` admits up to 64 troops with Smarter Allies on. Joining players get the first beacon squad only. Hosts and solo players can get up to two more if space and capacity allow. Setup retires standalone Smarter SEAF. Use the launcher catalog for current versions if a README inside a mod ZIP describes an earlier build.
 
-There's a setting to turn off automatic session and crash reports. Review any support ZIP before sharing it.
+There's a setting to turn off automatic launcher, session and crash reports. Review any support ZIP before sharing it.
 
 Gameplay verification was limited to single-PC Windows Direct3D 12. Multi-PC co-op and native Linux/Proton gameplay were not run. We haven't confirmed a fix for the [freeze when joining another player's ship](https://github.com/owendavidgoode/clonedivers/issues/49).
 
-The bundled Forge 0.4 integration notes and Empire r47 credits are historical references. Use this guide and the 2.6.0 release notes for the current setup and pack versions.
+The bundled Forge 0.4 integration notes and Empire r47 credits are historical references. Use this guide and the 2.6.1 release notes for the current setup and pack versions.
 
 ## Steam cleanup and recovery
 

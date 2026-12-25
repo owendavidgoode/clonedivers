@@ -676,7 +676,9 @@ def describe(path: str, *, deleted: bool = False) -> tuple[str, list[str]]:
     if path in {"tools/forge-lab/release_review.py", "tools/forge-lab/test_release_review.py",
                 "tools/forge-lab/release-review.md"}:
         return "A07 Q04", ["tools/forge-lab/test_release_review.py", *RELEASE_CHECKS]
-    if path in {"telemetry/src/index.ts", "telemetry/src/schema.ts", "telemetry/test/report-privacy.test.ts"}:
+    if path in {"telemetry/src/index.ts", "telemetry/src/schema.ts", "telemetry/src/ui.ts",
+                "telemetry/migrations/0003_launcher_events.sql",
+                "telemetry/test/report-privacy.test.ts", "telemetry/test/worker.test.ts"}:
         return "R08 R03 A07", ["telemetry/test/report-privacy.test.ts", "telemetry/test/schema.test.ts",
                                "telemetry/test/worker.test.ts"]
     if path in {"tools/publish-app.ps1", "tools/publish-pack.ps1", "tools/test-publish-pack.ps1"}:
@@ -746,6 +748,7 @@ def describe(path: str, *, deleted: bool = False) -> tuple[str, list[str]]:
                 "docs/releases/linux-v2.5.4.md", "docs/releases/v2.5.4.md",
                 "docs/releases/linux-v2.5.5.md", "docs/releases/v2.5.5.md",
                 "docs/releases/linux-v2.6.0.md", "docs/releases/v2.6.0.md",
+                "docs/releases/linux-v2.6.1.md", "docs/releases/v2.6.1.md",
                 "docs/SEAF-COMPATIBILITY-PERMISSION.md", "docs/FORGE-MOD-COVERAGE.md",
                 "docs/DEVELOPING.md", "docs/FORGE.md", "docs/LINUX.md", "docs/TEAM-SETUP.md",
                 "docs/HELLFORGE-SQUAD-ACCEPTANCE.md", "docs/PLAYTEST.md", "docs/PERFORMANCE-TESTING.md",
