@@ -67,14 +67,14 @@ function Import-P256PublicKeyFromSpki([string]$SpkiBase64) {
         throw 'Unsupported ECDSA P-256 SubjectPublicKeyInfo format.'
     }
     if ($PSVersionTable.PSEdition -eq 'Core') {
-        [byte[]]$x = $spki[27..58]
-        [byte[]]$y = $spki[59..90]
-        $params = New-Object System.Security.Cryptography.ECParameters
-        $params.Curve = [System.Security.Cryptography.ECCurve+NamedCurves]::nistP256
-        $params.Q = New-Object System.Security.Cryptography.ECPoint
-        $params.Q.X = $x
-        $params.Q.Y = $y
-        return [System.Security.Cryptography.ECDsa]::Create($params)
+        $ecdsa = [System.Security.Cryptography.ECDsa]::Create()
+        $bytesRead = 0
+        $ecdsa.ImportSubjectPublicKeyInfo($spki, [ref]$bytesRead)
+        if ($bytesRead -ne $spki.Length -or $ecdsa.KeySize -ne 256) {
+            $ecdsa.Dispose()
+            throw 'Invalid P-256 SubjectPublicKeyInfo length or key size.'
+        }
+        return $ecdsa
     }
     # Windows PowerShell 5.1 (.NET Framework): ECS1 magic = 0x31534345, cbKey = 32
     [byte[]]$header = @(0x45, 0x43, 0x53, 0x31, 0x20, 0x00, 0x00, 0x00)
@@ -151,13 +151,13 @@ function Import-P256PrivateKeyFromPem([string]$PemFile) {
     }
 
     if ($PSVersionTable.PSEdition -eq 'Core') {
-        $params = New-Object System.Security.Cryptography.ECParameters
-        $params.Curve = [System.Security.Cryptography.ECCurve+NamedCurves]::nistP256
-        $params.Q = New-Object System.Security.Cryptography.ECPoint
-        $params.Q.X = $x
-        $params.Q.Y = $y
-        $params.D = $d
-        $ecdsa = [System.Security.Cryptography.ECDsa]::Create($params)
+        $ecdsa = [System.Security.Cryptography.ECDsa]::Create()
+        $bytesRead = 0
+        $ecdsa.ImportPkcs8PrivateKey($der, [ref]$bytesRead)
+        if ($bytesRead -ne $der.Length -or $ecdsa.KeySize -ne 256) {
+            $ecdsa.Dispose()
+            throw 'Invalid PKCS#8 P-256 private key DER length or key size.'
+        }
         return @{ Signer = $ecdsa; PublicSpkiBase64 = $derivedSpkiBase64 }
     }
 
