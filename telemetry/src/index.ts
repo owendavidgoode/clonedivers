@@ -1,5 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
-import { boundedBody, type CrashReportInput, ID, MAX_SQUAD_BYTES, type SquadSessionInput, validate, validateCrash, validateSession } from './schema.ts';
+import { boundedBody, type CrashReportInput, ID, type LauncherEventInput, MAX_SQUAD_BYTES, type SquadSessionInput, validate, validateCrash, validateLauncherEvent, validateSession } from './schema.ts';
 import { dashboard } from './ui.ts';
 
 export type Secrets = {
@@ -19,7 +19,8 @@ const HOURLY_DISCORD_LIMIT = 120;
 // count inside the INSERT so concurrent requests cannot spend the same slot.
 const DISCORD_BUDGET = `(? = 0 OR
   (SELECT COUNT(*) FROM squad_sessions WHERE received_utc >= ?) +
-  (SELECT COUNT(*) FROM crash_reports WHERE received_utc >= ?) < ?)`;
+  (SELECT COUNT(*) FROM crash_reports WHERE received_utc >= ?) +
+  (SELECT COUNT(*) FROM launcher_events WHERE received_utc >= ? AND outcome IN ('failed', 'blocked')) < ?)`;
 const AUTO_ISSUE_CRASH_CLASSES = new Set(['OutOfVram', 'UnexpectedCrash']);
 const ISSUE_RESERVATION_PREFIX = 'pending:';
 
@@ -177,6 +178,25 @@ function buildCrashEmbed(c: CrashReportInput, receivedUtc: string, issueUrl: str
   };
 }
 
+function buildLauncherEventEmbed(e: LauncherEventInput, receivedUtc: string): Record<string, unknown> {
+  const fields = [
+    { name: 'Player', value: formatSafeCodeCell(e.player), inline: true },
+    { name: 'Platform', value: `\`${e.platform}\``, inline: true },
+    { name: 'Operation', value: `\`${e.operation}\` · \`${e.outcome}\``, inline: true },
+  ];
+  if (e.error_class) fields.push({ name: 'Error Class', value: formatSafeCodeCell(e.error_class), inline: true });
+  if (e.mode || e.perf_tier) fields.push({ name: 'Mode / Tier', value: formatSafeCodeCell([e.mode, e.perf_tier].filter(Boolean).join(' · ')), inline: true });
+  if (e.duration_sec !== null) fields.push({ name: 'Duration', value: `${e.duration_sec}s`, inline: true });
+  if (e.gpu || e.ram_gb !== null) fields.push({ name: 'GPU / RAM', value: formatSafeCodeCell([e.gpu, e.ram_gb !== null ? `${e.ram_gb} GB` : ''].filter(Boolean).join(' · ')), inline: true });
+  return {
+    title: `Launcher ${e.outcome === 'blocked' ? 'Blocked' : 'Error'} · ${e.operation} (${e.launcher_version})`,
+    description: e.summary ? formatSafeCodeCell(e.summary) : undefined,
+    color: e.outcome === 'blocked' ? 0xf39c12 : 0xe74c3c,
+    fields,
+    timestamp: receivedUtc,
+  };
+}
+
 export default {
   async fetch(request, env): Promise<Response> {
     const path = new URL(request.url).pathname;
@@ -214,7 +234,14 @@ export default {
             ORDER BY received_utc DESC, id DESC
             LIMIT 25
           `).all()).results;
-          return json({ sessions, crashes });
+          const launcher_events = (await env.DB.prepare(`
+            SELECT id, received_utc, player, platform, launcher_version, operation, outcome,
+                   error_class, summary, match_hash, mode, perf_tier, gpu, ram_gb, duration_sec
+            FROM launcher_events
+            ORDER BY received_utc DESC, id DESC
+            LIMIT 50
+          `).all()).results;
+          return json({ sessions, crashes, launcher_events });
         }
         if (request.method === 'GET' && path === '/admin/sessions') return json((await env.DB.prepare(`SELECT c.device_id,d.nickname,c.session_id,MIN(c.first_utc) AS start,MAX(c.last_utc) AS end,SUM(c.records) AS records,SUM(c.bytes) AS bytes,COUNT(*) AS chunks FROM chunks c JOIN devices d ON c.device_id=d.id GROUP BY c.device_id,c.session_id ORDER BY start DESC LIMIT 100`).all()).results);
         if (request.method === 'GET' && path.startsWith('/admin/session/')) {
@@ -247,10 +274,31 @@ export default {
         `).bind(
           id, receivedUtc, s.player, s.host_label, s.launcher_version, s.match_hash,
           s.mode, s.perf_tier, s.gpu, s.ram_gb, s.duration_sec, s.exit_code, s.avg_fps, s.low1_fps, s.status_summary,
-          cutoff24h, DAILY_REPORT_LIMIT, env.DISCORD_WEBHOOK_URL ? 1 : 0, cutoff1h, cutoff1h, HOURLY_DISCORD_LIMIT
+          cutoff24h, DAILY_REPORT_LIMIT, env.DISCORD_WEBHOOK_URL ? 1 : 0, cutoff1h, cutoff1h, cutoff1h, HOURLY_DISCORD_LIMIT
         ).run();
         if (!inserted.meta.changes) return json({ error: 'Try later' }, 429);
         await postDiscordWebhook(env.DISCORD_WEBHOOK_URL, buildSessionEmbed(s, receivedUtc));
+        return json({ ok: true, id });
+      }
+      if (request.method === 'POST' && path === '/launcher') {
+        const ev = validateLauncherEvent(JSON.parse(new TextDecoder().decode(await boundedBody(request, MAX_SQUAD_BYTES))));
+        const id = crypto.randomUUID().replaceAll('-', '');
+        const now = Date.now();
+        const receivedUtc = new Date(now).toISOString();
+        const cutoff24h = new Date(now - 24 * 3600_000).toISOString();
+        const cutoff1h = new Date(now - 3600_000).toISOString();
+        const notifyDiscord = Boolean(env.DISCORD_WEBHOOK_URL) && (ev.outcome === 'failed' || ev.outcome === 'blocked');
+        const inserted = await env.DB.prepare(`
+          INSERT INTO launcher_events(id,received_utc,player,platform,launcher_version,operation,outcome,error_class,summary,match_hash,mode,perf_tier,gpu,ram_gb,duration_sec)
+          SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
+          WHERE (SELECT COUNT(*) FROM launcher_events WHERE received_utc >= ?) < ? AND ${DISCORD_BUDGET}
+        `).bind(
+          id, receivedUtc, ev.player, ev.platform, ev.launcher_version, ev.operation, ev.outcome,
+          ev.error_class, ev.summary, ev.match_hash, ev.mode, ev.perf_tier, ev.gpu, ev.ram_gb, ev.duration_sec,
+          cutoff24h, DAILY_REPORT_LIMIT, notifyDiscord ? 1 : 0, cutoff1h, cutoff1h, cutoff1h, HOURLY_DISCORD_LIMIT
+        ).run();
+        if (!inserted.meta.changes) return json({ error: 'Try later' }, 429);
+        if (notifyDiscord) await postDiscordWebhook(env.DISCORD_WEBHOOK_URL, buildLauncherEventEmbed(ev, receivedUtc));
         return json({ ok: true, id });
       }
       if (request.method === 'POST' && path === '/crash') {
@@ -307,7 +355,7 @@ export default {
           cutoff24h, DAILY_ISSUE_LIMIT,
           reservationToken,
           c.crash_class, c.launcher_version, cutoff24h,
-          cutoff24h, DAILY_REPORT_LIMIT, env.DISCORD_WEBHOOK_URL ? 1 : 0, cutoff1h, cutoff1h, HOURLY_DISCORD_LIMIT
+          cutoff24h, DAILY_REPORT_LIMIT, env.DISCORD_WEBHOOK_URL ? 1 : 0, cutoff1h, cutoff1h, cutoff1h, HOURLY_DISCORD_LIMIT
         ).run();
         if (!inserted.meta.changes) return json({ error: 'Try later' }, 429);
 
@@ -392,7 +440,7 @@ export default {
       return json({ error: 'Not found' }, 404);
     } catch (e) {
       if (e instanceof SyntaxError || (e instanceof Error && /Invalid|Too large|Missing body/.test(e.message))) return json({ error: 'Invalid or oversized report' }, 400);
-      console.error(JSON.stringify({ event: 'request-failed', path: ['/chunks', '/enroll', '/session', '/crash'].includes(path) ? path : 'other' }));
+      console.error(JSON.stringify({ event: 'request-failed', path: ['/chunks', '/enroll', '/session', '/crash', '/launcher'].includes(path) ? path : 'other' }));
       return json({ error: 'Service unavailable' }, 503);
     }
   },
@@ -407,5 +455,6 @@ export default {
     }
     await env.DB.prepare('DELETE FROM squad_sessions WHERE received_utc<?').bind(cutoff).run();
     await env.DB.prepare('DELETE FROM crash_reports WHERE received_utc<?').bind(cutoff).run();
+    await env.DB.prepare('DELETE FROM launcher_events WHERE received_utc<?').bind(cutoff).run();
   }
 } satisfies ExportedHandler<Env & Secrets>;

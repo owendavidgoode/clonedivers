@@ -236,4 +236,5 @@ public interface IForgeUiHost : IAsyncDisposable
     void SetDiscordRpcEnabled(bool enabled);
     void SetMinimizeToTray(bool enabled);
     Task<string?> SaveSupportReportAsync();
+    void ReportUnhandledUiException(Exception exception) { }
 }

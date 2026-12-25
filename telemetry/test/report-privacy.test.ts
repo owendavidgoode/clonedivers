@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import worker, { type Secrets } from '../src/index.ts';
-import { sanitizeText, validateCrash, validateSession } from '../src/schema.ts';
+import { sanitizeText, validateCrash, validateLauncherEvent, validateSession } from '../src/schema.ts';
 
 const crash = { player: 'PrivatePlayer', launcherVersion: '2.6.0.1', crashClass: 'UnexpectedCrash', summary: 'Lost device' };
 
@@ -43,6 +43,7 @@ test('crash ingestion masks diagnostic identifiers and keeps only the final 2048
 function fixture() {
   const db = new DatabaseSync(':memory:');
   db.exec(readFileSync(fileURLToPath(import.meta.resolve('../migrations/0002_squad_and_crashes.sql')), 'utf8'));
+  db.exec(readFileSync(fileURLToPath(import.meta.resolve('../migrations/0003_launcher_events.sql')), 'utf8'));
   const env = {
     DB: {
       prepare(sql: string) {
@@ -80,10 +81,26 @@ test('Discord encloses free text in code and public issues omit player, tail and
   const fields = { ...crash, player: crash.player + text, mode: text, perfTier: text, gpu: text, matchHash: text };
   assert.equal((await post('session', { ...fields, hostLabel: text, statusSummary: text })).status, 200);
   assert.equal((await post('crash', { ...fields, summary: text, logTail: "PrivateTail```" })).status, 200);
+  assert.equal((await post('launcher', { ...fields, platform: 'windows', operation: 'pack_apply', outcome: 'failed', errorClass: 'DiskSpace', summary: text })).status, 200);
+  const le = validateLauncherEvent({ player: 'Rex', platform: 'Linux', launcherVersion: '2.6.1', operation: 'setup_install', outcome: 'failed', errorClass: 'IOException', summary: 'failed at /media/O\'Connor Family/Steam and //JONES-NAS/pack.zip password="CanarySecret" {"token":"CanaryJson"} {\'token\':\'CanarySingle\',\'privateKey\':\'CanaryKey\'} launcher.production.account.refreshToken=CanaryDeep steamLoginSecure="CanarySteam" password="CanaryLine1\npassword="CanaryLine2" passwd="CanaryTruncated' });
+  assert.equal(le.summary, 'failed at /media/<user>/Steam and <url-redacted> password=<redacted> {"token":<redacted>} {\'token\':<redacted>,\'privateKey\':<redacted>} launcher.production.account.refreshToken=<redacted> steamLoginSecure=<redacted> password=<redacted> password=<redacted> passwd=<redacted>');
+  assert.doesNotMatch(le.summary, /Canary/);
+  const leEdge = validateLauncherEvent({ player: 'Rex', platform: 'linux', launcherVersion: '2.6.1', operation: 'setup_install', outcome: 'failed', errorClass: 'IOException', summary: '{"token":\n  "CanaryNextLineJson"} {\\"token\\":\\"pre\\\\\\"CanaryEmbeddedQuote\\"} privateKey="-----BEGIN PRIVATE KEY-----\nCanaryClosedPem\n-----END PRIVATE KEY-----" failed to load' });
+  assert.doesNotMatch(leEdge.summary, /Canary/);
+  assert.match(leEdge.summary, /failed to load/);
+  const multilineCrash = validateCrash({ ...crash, logTail: '{"privateKey":"-----BEGIN-----\\nCanaryPemLine\\n-----END-----"}\n{\\"privateKey\\":\\"header\nCanaryMultiline\\"}\n{"token":\n  "CanaryPrettyJson"}\n{\\"secret\\":\\"a\\\\\\"CanaryInnerQuote\\"}\nprivateKey="-----BEGIN RSA PRIVATE KEY-----\nCanaryPemFollowed\n-----END RSA PRIVATE KEY-----" parse failed\nprivateKey="-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF\n\nCanaryEncryptedTruncatedPem1\nCanaryEncryptedTruncatedPem2\n04:41:01 failed loading "pack.zip"\npassword="CanaryUnclosedPlain\n04:41:01 retrying "pack.zip"\npassword="CanaryUnclosed\npassword="CanaryNextLine"\ntoken="CanaryUnclosed2\ntoken="\nCanaryMultilineNext"\n04:41:02 fatal: device hung' });
+  assert.doesNotMatch(multilineCrash.log_tail, /Canary/);
+  assert.match(multilineCrash.log_tail, /parse failed/);
+  assert.match(multilineCrash.log_tail, /04:41:01 failed loading "pack\.zip"/);
+  assert.match(multilineCrash.log_tail, /04:41:01 retrying "pack\.zip"/);
+  assert.match(multilineCrash.log_tail, /04:41:02 fatal: device hung/);
+  assert.throws(() => validateLauncherEvent({ player: 'Rex', platform: 'linux', launcherVersion: '76561198012345678', operation: 'setup_install', outcome: 'ok' }));
+  assert.throws(() => validateLauncherEvent({ player: 'Rex', platform: 'linux', launcherVersion: 'ghp_1234567890abcdef123456', operation: 'setup_install', outcome: 'ok' }));
+  assert.throws(() => validateLauncherEvent({ player: 'Rex', platform: 'linux', launcherVersion: '2.6.1', operation: 'arbitrary_op', outcome: 'ok' }));
   assert.equal(issues[0].title, '[Crash] UnexpectedCrash (2.6.0.1)');
   assert.doesNotMatch(issues[0].body, /PrivatePlayer|PrivateTail|Log Tail|\*\*Player\*\*/);
   assert.match(issues[0].body, /Summary\n```text\nsentinel'\[link\]\(target\)'/);
-  assert.equal(embeds.length, 2);
+  assert.equal(embeds.length, 3);
   for (const embed of embeds) {
     assert.doesNotMatch(embed.title, /sentinel/);
     assert.match(embed.description, /^`sentinel'\[link\]\(target\)'`/);
@@ -103,17 +120,25 @@ test('global issue and ingestion budgets apply before outbound calls', async t =
   for (let i = 0; i < 5; i++) seed.run(String(i), earlier, 'old' + i, 'pending:' + i);
   assert.equal((await post('crash', crash)).status, 200);
   assert.equal(calls.mock.callCount(), 1); // Only Discord, even for a fresh launcher version.
-  const session = db.prepare("INSERT INTO squad_sessions(id,received_utc,player,launcher_version,exit_code) VALUES(?,?,'p','v',0)");
-  for (let i = 0; i < 119; i++) session.run(String(i), new Date().toISOString());
+  const session = db.prepare("INSERT INTO squad_sessions(id,received_utc,player,launcher_version,exit_code) VALUES(?,?,'p','2.6.0',0)");
+  for (let i = 0; i < 118; i++) session.run(String(i), new Date().toISOString());
+  // 119 alerts already used (1 crash + 118 sessions) -> 1 blocked launcher event takes slot 120, then alerting endpoints 429 while quiet ok/recovered still 200 without webhooks
+  assert.equal((await post('launcher', { player: 'Rex', platform: 'windows', launcherVersion: '2.6.1', operation: 'launch', outcome: 'blocked', errorClass: 'SteamNotReady', summary: 'Not signed in' })).status, 200);
+  assert.equal(calls.mock.callCount(), 2);
+  assert.equal((await post('launcher', { player: 'Rex', platform: 'windows', launcherVersion: '2.6.1', operation: 'pack_apply', outcome: 'failed', errorClass: 'DiskSpace', summary: 'Full' })).status, 429);
   assert.equal((await post('crash', crash)).status, 429);
   assert.equal((await post('session', crash)).status, 429);
+  assert.equal((await post('launcher', { player: 'Rex', platform: 'windows', launcherVersion: '2.6.1', operation: 'setup_install', outcome: 'ok' })).status, 200);
+  assert.equal((await post('launcher', { player: 'Rex', platform: 'windows', launcherVersion: '2.6.1', operation: 'pack_apply', outcome: 'recovered' })).status, 200);
+  assert.equal(calls.mock.callCount(), 2);
   db.prepare('UPDATE squad_sessions SET received_utc = ?').run(earlier);
-  for (let i = 119; i < 1000; i++) session.run(String(i), earlier);
+  db.prepare('UPDATE launcher_events SET received_utc = ?').run(earlier);
+  for (let i = 118; i < 1000; i++) session.run(String(i), earlier);
   assert.equal((await post('session', crash)).status, 429);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM squad_sessions').get()?.n, 1000);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM crash_reports').get()?.n, 6);
   for (let i = 5; i < 999; i++) seed.run(String(i), earlier, 'old' + i, null);
   assert.equal((await post('crash', crash)).status, 429);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM crash_reports').get()?.n, 1000);
-  assert.equal(calls.mock.callCount(), 1);
+  assert.equal(calls.mock.callCount(), 2);
 });

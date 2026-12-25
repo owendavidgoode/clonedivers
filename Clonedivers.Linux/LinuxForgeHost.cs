@@ -18,8 +18,11 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
     readonly ForgeSyncHandoff syncHandoff = new();
     readonly DiscordRpcClient discordRpc = new();
     readonly SquadReportClient squadReporter = new();
+    readonly LauncherUiExceptionGuard uiExceptionGuard = new();
     readonly SessionMemoryTracker memoryTracker = new();
     readonly HardwarePerformanceRecommendation cachedHardware;
+
+    internal SquadReportClient SquadReporter { get => squadReporter; init => squadReporter = value; }
 
     CancellationTokenSource? workCts;
     LinuxForgePlayer? player;
@@ -348,6 +351,32 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
                 StatusSummary: triage.Summary);
             squadReporter.ReportSessionCompletedFireAndForget(report, triage, () => preferences.ShareSessionReports);
         }
+    }
+
+    internal void ReportLauncherOp(string operation, string outcome, string? errorClass = null, string? summary = null, double? durationSec = null)
+    {
+        if (preview || !preferences.ShareSessionReports) return;
+        var report = new SquadLauncherEventReport(
+            Player: preferences.PlayerLabel ?? "Anonymous",
+            LauncherVersion: AppInfo.Version,
+            Platform: "linux",
+            Operation: operation,
+            Outcome: outcome,
+            ErrorClass: errorClass,
+            Summary: summary,
+            Mode: preferences.Mode,
+            PerfTier: CurrentConcreteTier(),
+            MatchHash: ComputeSquadMatchHash(),
+            Gpu: cachedHardware.GpuName,
+            RamGb: cachedHardware.RamGb,
+            DurationSec: durationSec);
+        squadReporter.ReportLauncherEventFireAndForget(report, () => preferences.ShareSessionReports);
+    }
+
+    public void ReportUnhandledUiException(Exception exception)
+    {
+        if (!preview && uiExceptionGuard.TryPrepare(exception, preferences.ShareSessionReports, out var errClass, out var scrubbed))
+            ReportLauncherOp("ui_exception", "failed", errClass, scrubbed);
     }
 
     public void AttachUiCallbacks(
@@ -680,11 +709,19 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         {
             await RunOpAsync(async ct =>
             {
-                preferences.Mode = mode;
-                preferences.Save();
-                SyncHostMutatorFile();
-                if (player != null) await player.ApplySelectionAsync(ct);
-                ScheduleSizeEstimate(mode);
+                try
+                {
+                    preferences.Mode = mode;
+                    preferences.Save();
+                    SyncHostMutatorFile();
+                    if (player != null) await player.ApplySelectionAsync(ct);
+                    ScheduleSizeEstimate(mode);
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    ReportLauncherOp("mode_switch", "failed", SquadReportClient.ClassifyLauncherError(e), e.Message);
+                    throw;
+                }
             });
         }
         finally { pendingMode = null; Notify(); }
@@ -695,19 +732,27 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         if (preview || operations.Busy || player?.SessionActive == true) return;
         await RunOpAsync(async ct =>
         {
-            preferences.EnemySkin = enemySkin;
-            preferences.DeltaSquad = deltaSquad;
-            if (squidSkin != null) preferences.SquidSkin = squidSkin;
-            else preferences.Covenant = covenant;
-            if (!string.Equals(preferences.Texture, texture, StringComparison.OrdinalIgnoreCase))
+            try
             {
-                preferences.Texture = texture;
-                preferences.AutoPerformanceTier = false;
-                preferences.PerformanceTier = PerformanceTierAdvisor.TierFromPackTexture(texture);
+                preferences.EnemySkin = enemySkin;
+                preferences.DeltaSquad = deltaSquad;
+                if (squidSkin != null) preferences.SquidSkin = squidSkin;
+                else preferences.Covenant = covenant;
+                if (!string.Equals(preferences.Texture, texture, StringComparison.OrdinalIgnoreCase))
+                {
+                    preferences.Texture = texture;
+                    preferences.AutoPerformanceTier = false;
+                    preferences.PerformanceTier = PerformanceTierAdvisor.TierFromPackTexture(texture);
+                }
+                preferences.Save();
+                if (player != null) await player.ApplySelectionAsync(ct);
+                ScheduleSizeEstimate();
             }
-            preferences.Save();
-            if (player != null) await player.ApplySelectionAsync(ct);
-            ScheduleSizeEstimate();
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                ReportLauncherOp("mode_switch", "failed", SquadReportClient.ClassifyLauncherError(e), e.Message);
+                throw;
+            }
         });
     }
 
@@ -716,12 +761,20 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         if (preview || operations.Busy || player?.SessionActive == true) return;
         await RunOpAsync(async ct =>
         {
-            preferences.ApplyPerformanceTier(tierId, cachedHardware);
-            preferences.PendingStepDownReason = null;
-            preferences.LastStepDownSuggestedTier = null;
-            preferences.Save();
-            if (player != null) await player.ApplySelectionAsync(ct);
-            ScheduleSizeEstimate();
+            try
+            {
+                preferences.ApplyPerformanceTier(tierId, cachedHardware);
+                preferences.PendingStepDownReason = null;
+                preferences.LastStepDownSuggestedTier = null;
+                preferences.Save();
+                if (player != null) await player.ApplySelectionAsync(ct);
+                ScheduleSizeEstimate();
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                ReportLauncherOp("mode_switch", "failed", SquadReportClient.ClassifyLauncherError(e), e.Message);
+                throw;
+            }
         });
     }
 
@@ -740,9 +793,19 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             SyncHostMutatorFile();
             var nowUltrakill = HostMutatorConfig.IsUltrakillTheater(preferences.HostTheaterPreset, preferences.HostChaosIntensity);
             if ((prevUltrakill != nowUltrakill || (theaterPreset != null && !string.Equals(prevTheater, preferences.HostTheaterPreset, StringComparison.Ordinal))) && player != null)
-                await RunOpAsync(ct => player.ApplySelectionAsync(ct));
+            {
+                await RunOpAsync(async ct =>
+                {
+                    try { await player.ApplySelectionAsync(ct); }
+                    catch (Exception e) when (e is not OperationCanceledException)
+                    {
+                        ReportLauncherOp("mode_switch", "failed", SquadReportClient.ClassifyLauncherError(e), e.Message);
+                        throw;
+                    }
+                });
+            }
         }
-        catch (Exception e) { toastNotice = "Couldn't save host rules: " + e.Message; }
+        catch (Exception e) { toastNotice = "Couldn't save host rules: " + e.Message; ReportLauncherOp("mode_switch", "failed", SquadReportClient.ClassifyLauncherError(e), e.Message); }
         Notify();
     }
 
@@ -755,9 +818,19 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             preferences.GalacticWar = warMode;
             preferences.Save();
             if (player != null)
-                await RunOpAsync(ct => player.SetGalacticWarAsync(warMode, ct));
+            {
+                await RunOpAsync(async ct =>
+                {
+                    try { await player.SetGalacticWarAsync(warMode, ct); }
+                    catch (Exception e) when (e is not OperationCanceledException)
+                    {
+                        ReportLauncherOp("mode_switch", "failed", SquadReportClient.ClassifyLauncherError(e), e.Message);
+                        throw;
+                    }
+                });
+            }
         }
-        catch (Exception e) { toastNotice = "Couldn't update Galactic War mode: " + e.Message; }
+        catch (Exception e) { toastNotice = "Couldn't update Galactic War mode: " + e.Message; ReportLauncherOp("mode_switch", "failed", SquadReportClient.ClassifyLauncherError(e), e.Message); }
         Notify();
     }
 
@@ -880,18 +953,27 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
     async Task LaunchCoreAsync(CancellationToken ct)
     {
         if (player == null) return;
-        if (!preview && !string.IsNullOrWhiteSpace(player.ResolvedInstallRoot) &&
-            player.State?.Status.Running != true && !IsGameProcessRunning() &&
-            LinuxStaleSessionGuard.HasCrashedIncompleteSession(player.ResolvedInstallRoot))
+        var started = Stopwatch.GetTimestamp();
+        try
         {
-            var preCleaned = LinuxStaleSessionGuard.CleanupStaleOrphans(player.ResolvedInstallRoot);
-            if (preCleaned.Count > 0)
-                LinuxSupport.Record("stale-session-cleanup", $"Cleaned {preCleaned.Count} post-crash orphaned session wrapper(s) before launch: {string.Join(", ", preCleaned)}");
+            if (!preview && !string.IsNullOrWhiteSpace(player.ResolvedInstallRoot) &&
+                player.State?.Status.Running != true && !IsGameProcessRunning() &&
+                LinuxStaleSessionGuard.HasCrashedIncompleteSession(player.ResolvedInstallRoot))
+            {
+                var preCleaned = LinuxStaleSessionGuard.CleanupStaleOrphans(player.ResolvedInstallRoot);
+                if (preCleaned.Count > 0)
+                    LinuxSupport.Record("stale-session-cleanup", $"Cleaned {preCleaned.Count} post-crash orphaned session wrapper(s) before launch: {string.Join(", ", preCleaned)}");
+            }
+            SyncHostMutatorFile(requireInstall: true);
+            SetProgress(new(ForgeTacticalCopy.LaunchingHeadline, ForgeTacticalCopy.LaunchingDetail, IsIndeterminate: true, CanCancel: false));
+            await player.LaunchAsync(ct);
+            ObserveRunningSession(fresh: true);
         }
-        SyncHostMutatorFile(requireInstall: true);
-        SetProgress(new(ForgeTacticalCopy.LaunchingHeadline, ForgeTacticalCopy.LaunchingDetail, IsIndeterminate: true, CanCancel: false));
-        await player.LaunchAsync(ct);
-        ObserveRunningSession(fresh: true);
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            ReportLauncherOp("launch", "failed", SquadReportClient.ClassifyLauncherError(e), e.Message, Stopwatch.GetElapsedTime(started).TotalSeconds);
+            throw;
+        }
     }
 
     async Task EndSessionAsync(CancellationToken ct, bool cancelledLaunch = false)
@@ -935,7 +1017,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
     {
         if (launcherUpdate == null || preview) return Task.CompletedTask;
         try { LauncherUpdates.OpenRelease(launcherUpdate); updateFailed = false; updateDeferred = true; }
-        catch (Exception ex) { updateFailed = true; failureDetail = ex.ToString(); }
+        catch (Exception ex) { updateFailed = true; failureDetail = ex.ToString(); ReportLauncherOp("self_update", "failed", SquadReportClient.ClassifyLauncherError(ex), ex.Message); }
         Notify();
         return Task.CompletedTask;
     }
@@ -955,13 +1037,23 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         Notify();
     }
 
-    async Task ConnectAsync(CancellationToken ct)
+    Task ConnectAsync(CancellationToken ct) => ConnectCoreAsync(ct, reportFailure: true);
+
+    async Task ConnectCoreAsync(CancellationToken ct, bool reportFailure)
     {
         retryAction = ForgeAction.Connect;
         if (player is { Disconnected: true }) { var lost = player; player = null; await syncHandoff.ReleaseAsync(lost); }
         if (player != null) throw new InvalidOperationException("Close this launcher before switching its active Forge installation.");
         SetProgress(new("Connecting to HellForge", "Starting isolated Linux namespace bridge…", IsIndeterminate: true));
-        await syncHandoff.ConnectAsync(() => LinuxForgePlayer.ConnectAsync(preferences, resources, ct), p => player = p, ct);
+        try
+        {
+            await syncHandoff.ConnectAsync(() => LinuxForgePlayer.ConnectAsync(preferences, resources, ct), p => player = p, ct);
+        }
+        catch (Exception e) when (reportFailure && e is not OperationCanceledException)
+        {
+            ReportLauncherOp("bridge_connect", "failed", SquadReportClient.ClassifyLauncherError(e), e.Message);
+            throw;
+        }
         if (player?.SessionActive == true)
             ObserveRunningSession(fresh: true);
         else
@@ -981,31 +1073,67 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
 
     async Task SetupAsync(CancellationToken ct)
     {
-        if (player?.SessionActive == true) throw new InvalidOperationException("End the Forge session before setup.");
-        if (player != null) { var existing = player; player = null; await syncHandoff.ReleaseAsync(existing); }
-        var throttler = new ProgressThrottler(p => SetProgress(p));
-        var result = await LinuxForgeBootstrap.InstallAsync(preferences.InstallRoot, null, throttler.AsProgress(), ct);
-        preferences.InstallRoot = result;
-        preferences.Save();
-        await ConnectAsync(ct);
+        var started = Stopwatch.GetTimestamp();
+        try
+        {
+            if (player?.SessionActive == true) throw new InvalidOperationException("End the Forge session before setup.");
+            if (player != null) { var existing = player; player = null; await syncHandoff.ReleaseAsync(existing); }
+            var throttler = new ProgressThrottler(p => SetProgress(p));
+            var result = await LinuxForgeBootstrap.InstallAsync(preferences.InstallRoot, null, throttler.AsProgress(), ct);
+            preferences.InstallRoot = result;
+            preferences.Save();
+            await ConnectCoreAsync(ct, reportFailure: false);
+            ReportLauncherOp("setup_install", "ok", summary: "Linux Forge bootstrap and namespace bridge ready.", durationSec: Stopwatch.GetElapsedTime(started).TotalSeconds);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            ReportLauncherOp("setup_install", "failed", SquadReportClient.ClassifyLauncherError(e), e.Message, Stopwatch.GetElapsedTime(started).TotalSeconds);
+            throw;
+        }
         requestedSetup = true;
         if (ForgeWindowFlow.ShouldPrepareAfterSetup(requestedSetup, player)) { requestedSetup = false; _ = await PrepareAsync(ct); }
+    }
+
+    async Task RunTrackedImportAsync(CancellationToken ct)
+    {
+        if (player == null) return;
+        var started = Stopwatch.GetTimestamp();
+        try
+        {
+            await player.ImportAsync(ct, SetProgress);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            ReportLauncherOp("account_sync", "failed", SquadReportClient.ClassifyLauncherError(e), e.Message, Stopwatch.GetElapsedTime(started).TotalSeconds);
+            throw;
+        }
+        toastNotice = player.State?.Account?.Message;
+        if (player.State?.Account?.Imported == true)
+        {
+            UiSoundEffects.PlayCompletion();
+            ReportLauncherOp("account_sync", "ok", summary: "HD2 account imported.", durationSec: Stopwatch.GetElapsedTime(started).TotalSeconds);
+        }
+        else
+        {
+            ReportLauncherOp("account_sync", "failed", "AccountImportIncomplete", toastNotice ?? "Account import did not finish.", Stopwatch.GetElapsedTime(started).TotalSeconds);
+        }
     }
 
     async Task RefreshPlayerAsync(bool background)
     {
         if (player == null) return;
-        var completed = player.CompletedImports;
         // The poll just verified the capture. Import rechecks the live session,
         // owner and seal at the bridge, then refreshes the resulting player state.
         if (!background && player.NeedsAccountImport)
         {
-            await player.ImportAsync(lifetime.Token, SetProgress);
+            await RunTrackedImportAsync(lifetime.Token);
         }
-        else await player.RefreshAsync(lifetime.Token, preserveError: background, allowImport: !background,
-            progress: background ? null : SetProgress);
-        if (player.CompletedImports != completed && player.State?.Account is { Imported: true } synced)
-            toastNotice = synced.Message;
+        else
+        {
+            await player.RefreshAsync(lifetime.Token, preserveError: background, allowImport: false);
+            if (!background && player.NeedsAccountImport)
+                await RunTrackedImportAsync(lifetime.Token);
+        }
         if (player.SessionActive)
             ObserveRunningSession();
         else if (sessionWasActive)
@@ -1033,9 +1161,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             throw new InvalidOperationException(AccountSyncTracker.CloseForImport);
         if (player.State?.Account is { Captured: true, Imported: false })
         {
-            await player.ImportAsync(ct, SetProgress);
-            toastNotice = player.State?.Account?.Message;
-            if (player.State?.Account?.Imported == true) UiSoundEffects.PlayCompletion();
+            await RunTrackedImportAsync(ct);
         }
         else if (waiting)
         {
@@ -1054,54 +1180,68 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
     async Task<bool> PrepareAsync(CancellationToken ct)
     {
         if (player == null) return false;
-        if (player.State?.Status.RecoveryProblem != null)
+        var started = Stopwatch.GetTimestamp();
+        string packSummary;
+        try
         {
-            SetProgress(new("Recovering previous setup", "Restoring interrupted transaction…", IsIndeterminate: true, CanCancel: false));
-            if (player.State.Status.RecoveryProblem.StartsWith("Gameplay", StringComparison.Ordinal))
-                await player.RecoverGameplayAsync(ct);
+            if (player.State?.Status.RecoveryProblem != null)
+            {
+                SetProgress(new("Recovering previous setup", "Restoring interrupted transaction…", IsIndeterminate: true, CanCancel: false));
+                if (player.State.Status.RecoveryProblem.StartsWith("Gameplay", StringComparison.Ordinal))
+                    await player.RecoverGameplayAsync(ct);
+                else
+                    await player.RecoverAppearanceAsync(ct);
+                ReportLauncherOp("pack_apply", "recovered", summary: "Recovered interrupted transaction.", durationSec: Stopwatch.GetElapsedTime(started).TotalSeconds);
+                return false;
+            }
+
+            var throttler = new ProgressThrottler(p => SetProgress(p));
+            SyncHostMutatorFile();
+            await player.InstallGameplayAsync(null, ct, throttler.AsProgress());
+            SyncHostMutatorFile();
+
+            if (preferences.Mode == "regular")
+            {
+                await player.PrepareAppearanceAsync(null, false, null, ct, throttler.AsProgress());
+                packSummary = "Regular HellForge is ready to play.";
+            }
+            else if (await player.ActivateInstalledAsync(ct, SetProgress))
+            {
+                if (ct.IsCancellationRequested)
+                {
+                    toastNotice = "Mode applied. The rest of setup was cancelled.";
+                    ScheduleSizeEstimate();
+                    return false;
+                }
+                packSummary = "Activated installed Star Wars pack.";
+            }
             else
-                await player.RecoverAppearanceAsync(ct);
-            return false;
+            {
+                var plan = await player.PlanAppearanceAsync(null, ct, throttler.AsProgress());
+                if (plan.Missing.Count > 0)
+                {
+                    var bytes = plan.Missing.Sum(f => f.Size);
+                    requestAttention?.Invoke();
+                    var ok = await confirmAsync(new ForgeConfirmRequest(
+                        "Download Star Wars Pack?",
+                        $"Download {Pack.FormatBytes(bytes)} ({plan.Missing.Count} files) of verified appearance assets? {plan.Local.Count} local files will be reused.",
+                        $"Download ({Pack.FormatBytes(bytes)})",
+                        "Cancel"));
+                    if (!ok) return false;
+                }
+                await player.PrepareAppearanceAsync(plan, true, null, ct, throttler.AsProgress());
+                packSummary = "Star Wars loadout installed and verified.";
+            }
         }
-
-        var throttler = new ProgressThrottler(p => SetProgress(p));
-        SyncHostMutatorFile();
-        await player.InstallGameplayAsync(null, ct, throttler.AsProgress());
-        SyncHostMutatorFile();
-
-        if (preferences.Mode == "regular")
+        catch (Exception e) when (e is not OperationCanceledException)
         {
-            await player.PrepareAppearanceAsync(null, false, null, ct, throttler.AsProgress());
-            await FinishAccountAsync(ct);
-            ScheduleSizeEstimate();
-            return true;
+            ReportLauncherOp("pack_apply", "failed", SquadReportClient.ClassifyLauncherError(e), e.Message, Stopwatch.GetElapsedTime(started).TotalSeconds);
+            throw;
         }
-
-        if (await player.ActivateInstalledAsync(ct, SetProgress))
-        {
-            if (ct.IsCancellationRequested)
-                toastNotice = "Mode applied. The rest of setup was cancelled.";
-            else
-                await FinishAccountAsync(ct);
-            ScheduleSizeEstimate();
-            return !ct.IsCancellationRequested;
-        }
-        var plan = await player.PlanAppearanceAsync(null, ct, throttler.AsProgress());
-        if (plan.Missing.Count > 0)
-        {
-            var bytes = plan.Missing.Sum(f => f.Size);
-            requestAttention?.Invoke();
-            var ok = await confirmAsync(new ForgeConfirmRequest(
-                "Download Star Wars Pack?",
-                $"Download {Pack.FormatBytes(bytes)} ({plan.Missing.Count} files) of verified appearance assets? {plan.Local.Count} local files will be reused.",
-                $"Download ({Pack.FormatBytes(bytes)})",
-                "Cancel"));
-            if (!ok) return false;
-        }
-        await player.PrepareAppearanceAsync(plan, true, null, ct, throttler.AsProgress());
+        ReportLauncherOp("pack_apply", "ok", summary: packSummary, durationSec: Stopwatch.GetElapsedTime(started).TotalSeconds);
         await FinishAccountAsync(ct);
         ScheduleSizeEstimate();
-        return true;
+        return !ct.IsCancellationRequested;
     }
 
     public async Task CleanCacheAsync()
@@ -1129,6 +1269,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             {
                 updateMessage = "Cache cleanup failed: " + e.Message;
                 toastNotice = updateMessage;
+                ReportLauncherOp("cache_clean", "failed", SquadReportClient.ClassifyLauncherError(e), e.Message);
                 throw;
             }
         });
@@ -1140,46 +1281,56 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             return;
         await RunOpAsync(async ct =>
         {
-            var throttler = new ProgressThrottler(p => SetProgress(p));
-            throttler.Report(new("Verifying Forge installation", "Checking HellForge 0.5.0-beta & build 25480438…", 1, 5, CanCancel: true));
-            await player.RefreshAsync(ct);
-
-            if (player.State?.Status.RecoveryProblem != null)
+            var started = Stopwatch.GetTimestamp();
+            try
             {
-                if (player.State.Status.RecoveryProblem.StartsWith("Gameplay", StringComparison.Ordinal))
-                    await player.RecoverGameplayAsync(ct);
+                var throttler = new ProgressThrottler(p => SetProgress(p));
+                throttler.Report(new("Verifying Forge installation", "Checking HellForge 0.5.0-beta & build 25480438…", 1, 5, CanCancel: true));
+                await player.RefreshAsync(ct);
+
+                if (player.State?.Status.RecoveryProblem != null)
+                {
+                    if (player.State.Status.RecoveryProblem.StartsWith("Gameplay", StringComparison.Ordinal))
+                        await player.RecoverGameplayAsync(ct);
+                    else
+                        await player.RecoverAppearanceAsync(ct);
+                }
+
+                var presetTag = SquadFingerprint.ExtractCatalogPrefix();
+                throttler.Report(new("Verifying gameplay preset", $"Checking {HellForgeGameplayCatalog.Current.Artifacts.Count}-mod {presetTag} hashes and load order…", 2, 5, CanCancel: true));
+                await player.InstallGameplayAsync(null, ct, throttler.AsProgress());
+                SyncHostMutatorFile();
+
+                throttler.Report(new("Verifying active pack", preferences.Mode == "regular" ? "Checking Regular configuration…" : "Checking Star Wars pack integrity…", 3, 5, CanCancel: true));
+                if (preferences.Mode == "regular")
+                {
+                    await player.PrepareAppearanceAsync(null, false, null, ct, throttler.AsProgress());
+                }
                 else
-                    await player.RecoverAppearanceAsync(ct);
+                {
+                    var plan = await player.PlanAppearanceAsync(null, ct, throttler.AsProgress());
+                    await player.PrepareAppearanceAsync(plan, true, null, ct, throttler.AsProgress());
+                }
+
+                var root = player.ResolvedInstallRoot ?? preferences.InstallRoot;
+                throttler.Report(new("Cleaning stale caches", "Reclaiming disk space from old backups and partial files…", 5, 5, CanCancel: false));
+                var freed = await ForgeDiskManager.CleanSafeFilesAsync(root, ct);
+
+                UiSoundEffects.PlayCompletion();
+                requestAttention?.Invoke();
+                var summary = freed > 0
+                    ? $"Verified Forge, {presetTag} gameplay preset, and active pack; freed {Pack.FormatBytes(freed)}."
+                    : $"All checks passed — Forge, {presetTag} gameplay preset, and active pack are healthy.";
+                toastNotice = summary;
+                updateMessage = summary;
+                ScheduleSizeEstimate();
+                ReportLauncherOp("verify_repair", "ok", summary: summary, durationSec: Stopwatch.GetElapsedTime(started).TotalSeconds);
             }
-
-            var presetTag = SquadFingerprint.ExtractCatalogPrefix();
-            throttler.Report(new("Verifying gameplay preset", $"Checking {HellForgeGameplayCatalog.Current.Artifacts.Count}-mod {presetTag} hashes and load order…", 2, 5, CanCancel: true));
-            await player.InstallGameplayAsync(null, ct, throttler.AsProgress());
-            SyncHostMutatorFile();
-
-            throttler.Report(new("Verifying active pack", preferences.Mode == "regular" ? "Checking Regular configuration…" : "Checking Star Wars pack integrity…", 3, 5, CanCancel: true));
-            if (preferences.Mode == "regular")
+            catch (Exception e) when (e is not OperationCanceledException)
             {
-                await player.PrepareAppearanceAsync(null, false, null, ct, throttler.AsProgress());
+                ReportLauncherOp("verify_repair", "failed", SquadReportClient.ClassifyLauncherError(e), e.Message, Stopwatch.GetElapsedTime(started).TotalSeconds);
+                throw;
             }
-            else
-            {
-                var plan = await player.PlanAppearanceAsync(null, ct, throttler.AsProgress());
-                await player.PrepareAppearanceAsync(plan, true, null, ct, throttler.AsProgress());
-            }
-
-            var root = player.ResolvedInstallRoot ?? preferences.InstallRoot;
-            throttler.Report(new("Cleaning stale caches", "Reclaiming disk space from old backups and partial files…", 5, 5, CanCancel: false));
-            var freed = await ForgeDiskManager.CleanSafeFilesAsync(root, ct);
-
-            UiSoundEffects.PlayCompletion();
-            requestAttention?.Invoke();
-            var summary = freed > 0
-                ? $"Verified Forge, {presetTag} gameplay preset, and active pack; freed {Pack.FormatBytes(freed)}."
-                : $"All checks passed — Forge, {presetTag} gameplay preset, and active pack are healthy.";
-            toastNotice = summary;
-            updateMessage = summary;
-            ScheduleSizeEstimate();
         });
     }
 
@@ -1248,7 +1399,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             }
         }
         catch (OperationCanceledException) { }
-        catch (Exception ex) { if (interactive) { failureDetail = ex.ToString(); updateMessage = "Update check failed."; } }
+        catch (Exception ex) { if (interactive) { failureDetail = ex.ToString(); updateMessage = "Update check failed."; ReportLauncherOp("self_update", "failed", SquadReportClient.ClassifyLauncherError(ex), ex.Message); } }
         finally { checkingUpdates = false; if (!disposed) Notify(); }
     }
 

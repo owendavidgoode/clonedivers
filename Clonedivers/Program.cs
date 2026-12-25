@@ -1722,7 +1722,7 @@ static class Program
             {
                 var prefs = HellForgePreferences.Load();
                 Thread? listener = null;
-                Clonedivers.Ui.ForgeAvaloniaApp.RunDesktop(args, () => new Clonedivers.Ui.ForgeShellWindow(new Clonedivers.Ui.WindowsForgeHost(prefs, migrationNotice)), window =>
+                Clonedivers.Ui.ForgeAvaloniaApp.RunDesktop(args, () => new Clonedivers.Ui.ForgeShellWindow(new Clonedivers.Ui.WindowsForgeHost(prefs, migrationNotice, updatedTo)), window =>
                 {
                     if (activateEvent == null || shutdownEvent == null) return;
                     var handles = new[] { activateEvent, shutdownEvent.WaitHandle };

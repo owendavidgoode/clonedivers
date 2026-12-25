@@ -391,13 +391,99 @@ internal static class ForgePolishTests
         }
         catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows()) { Console.WriteLine("SKIP: prefix symlink fixtures require Windows privileges; Linux CI must run these cases."); }
         catch (IOException error) when (OperatingSystem.IsWindows() && (error.HResult & 0xffff) == 1314) { Console.WriteLine("SKIP: prefix symlink fixtures require Windows privileges; Linux CI must run these cases."); }
+
+        await TestLinuxLauncherTelemetryAsync(check);
+    }
+
+    static async Task TestLinuxLauncherTelemetryAsync(Action<bool, string> check)
+    {
+        var payloads = new List<string>();
+        var signal = new SemaphoreSlim(0);
+        using var http = new HttpClient(new FakeTelemetryHandler((req, _) =>
+        {
+            if (req.RequestUri!.AbsolutePath == "/launcher")
+            {
+                var body = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                lock (payloads) { payloads.Add(body); }
+                signal.Release();
+            }
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("{\"ok\":true}") });
+        }));
+        var reporter = new SquadReportClient(http, "https://clonedivers-telemetry.goodecraft.com", TimeSpan.FromSeconds(5));
+
+        var prefs = new LinuxForgePreferences { PlayerLabel = $"Rex {Environment.MachineName}", Mode = "clonedivers", ShareSessionReports = true };
+        var host = new LinuxForgeHost(["--forge"], prefs) { SquadReporter = reporter };
+        host.ReportLauncherOp("bridge_connect", "failed", "Network", "Bridge failed at /home/RexSecret/.local/share and /media/O'Connor/Steam", 3.2);
+        await signal.WaitAsync(TimeSpan.FromSeconds(3));
+
+        host.ReportUnhandledUiException(new InvalidOperationException("Linux UI glitch at /home/RexSecret/forge"));
+        host.ReportUnhandledUiException(new InvalidOperationException("Linux UI glitch at /home/RexSecret/forge"));
+        await signal.WaitAsync(TimeSpan.FromSeconds(3));
+        host.ReportLauncherOp("unknown_op", "exploded", "Bad", "Must be rejected by allowlist");
+        await Task.Delay(60);
+
+        lock (payloads)
+        {
+            check(payloads.Count == 2 &&
+                  payloads[0].Contains("\"platform\":\"linux\"", StringComparison.Ordinal) &&
+                  payloads[0].Contains("\"operation\":\"bridge_connect\"", StringComparison.Ordinal) &&
+                  payloads[1].Contains("\"operation\":\"ui_exception\"", StringComparison.Ordinal) &&
+                  payloads.All(p => !p.Contains("RexSecret", StringComparison.Ordinal) &&
+                                    !p.Contains("O'Connor", StringComparison.Ordinal) &&
+                                    !p.Contains(Environment.MachineName, StringComparison.OrdinalIgnoreCase)),
+                  "LinuxForgeHost emits scrubbed linux /launcher events, masks machine name in Player, rejects unknown operations, and deduplicates repeated UI exceptions");
+        }
+
+        prefs.ShareSessionReports = false;
+        host.ReportLauncherOp("pack_apply", "failed", "DiskSpace", "Disabled opt-out");
+        var previewHost = new LinuxForgeHost(["--forge-preview", "ready"], new LinuxForgePreferences { ShareSessionReports = true }) { SquadReporter = reporter };
+        previewHost.ReportLauncherOp("pack_apply", "failed", "DiskSpace", "Preview mode must never upload");
+        await Task.Delay(60);
+        lock (payloads)
+        {
+            check(payloads.Count == 2, "LinuxForgeHost suppresses launcher telemetry when ShareSessionReports=false or in preview mode");
+        }
+
+        // Foreground RefreshPlayerAsync discovering a fresh capture mid-refresh routes import failure through RunTrackedImportAsync
+        prefs.ShareSessionReports = true;
+        var importConn = new Connection { Account = new(false, false, "Waiting for capture"), FailImport = true };
+        var importPlayer = new LinuxForgePlayer(importConn, prefs);
+        var wasRunning = Game.IsRunningCheck;
+        try
+        {
+            Game.IsRunningCheck = () => false;
+            await importPlayer.BeginAccountSyncAsync();
+            importConn.Account = new(true, false, "Captured during foreground refresh");
+            typeof(LinuxForgeHost).GetField("player", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                .SetValue(host, importPlayer);
+            var refreshMethod = typeof(LinuxForgeHost).GetMethod("RefreshPlayerAsync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            var threw = false;
+            try { await (Task)refreshMethod.Invoke(host, [false])!; }
+            catch (IOException) { threw = true; }
+            await signal.WaitAsync(TimeSpan.FromSeconds(3));
+            lock (payloads)
+            {
+                check(threw && payloads.Count == 3 &&
+                      payloads[2].Contains("\"operation\":\"account_sync\"", StringComparison.Ordinal) &&
+                      payloads[2].Contains("\"outcome\":\"failed\"", StringComparison.Ordinal) &&
+                      !payloads[2].Contains("Canary", StringComparison.Ordinal),
+                      "LinuxForgeHost foreground RefreshPlayerAsync reports account_sync failure when import fails after status discovery");
+            }
+        }
+        finally { Game.IsRunningCheck = wasRunning; }
+    }
+
+    sealed class FakeTelemetryHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            handler(request, cancellationToken);
     }
 
     sealed class Connection : IForgeConnection
     {
         internal ForgeAccountView Account = new(false, false, "Sync a fresh HD2 capture");
         internal int Imports, Disposals;
-        internal bool Fail, Running, GameCopyReady = true;
+        internal bool Fail, FailImport, Running, GameCopyReady = true;
         internal string? LastGameplayPath;
         internal TaskCompletionSource? StatusGate, ImportGate;
         public bool Faulted { get; set; }
@@ -410,6 +496,7 @@ internal static class ForgePolishTests
             {
                 Imports++;
                 if (ImportGate != null) await ImportGate.Task;
+                if (FailImport) throw new IOException("import failed passwd='CanarySecret'");
                 Account = new(true, true, "Imported");
             }
             object result = args[0] switch

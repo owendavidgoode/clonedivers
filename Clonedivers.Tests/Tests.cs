@@ -36,6 +36,7 @@ static class TestProgram
     {
         // Never scan a player's installed game during tests, including background size previews.
         GameLocator.SteamLibraryFixture = Path.Combine(Path.GetTempPath(), "fixture-steam-" + Guid.NewGuid().ToString("N"));
+        SquadReportClient.SuppressDefaultUploadsForTests = true;
         AppDomain.CurrentDomain.UnhandledException += (_, e) => { Console.Error.WriteLine("UNHANDLED TEST EXCEPTION: " + e.ExceptionObject); Environment.Exit(3); };
         if (args is ["--appearance-catalog-only"])
         {

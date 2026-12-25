@@ -21,7 +21,7 @@ canvas{width:100%;height:220px;background:#152033;border-radius:6px;margin-top:8
 .empty{padding:14px;color:#8fa1ba;background:#141e2d;border:1px solid #28384f;border-radius:6px;margin-top:8px}
 </style>
 <h1>Clonedivers squad &amp; performance</h1>
-<p>Squad readiness, automatic crash triage, and detailed PresentMon / memory session timelines.</p>
+<p>Squad readiness, launcher &amp; setup telemetry, automatic crash triage, and detailed PresentMon / memory session timelines.</p>
 <div id="toolbar">
   <form id="login" style="display:inline"><input id="key" type="password" placeholder="Owner access key" autocomplete="off"><button>Open dashboard</button></form>
   <button id="refresh" hidden>Refresh</button>
@@ -33,6 +33,8 @@ canvas{width:100%;height:220px;background:#152033;border-radius:6px;margin-top:8
   <div id="squad"></div>
   <h2>Recent Crashes</h2>
   <div id="crashes"></div>
+  <h2>Launcher &amp; Setup Health <span id="launcher-badge"></span></h2>
+  <div id="launcher"></div>
   <h2>Detailed Performance Sessions</h2>
   <div id="sessions"></div>
   <h2 id="heading"></h2>
@@ -54,8 +56,9 @@ async function loadAll(){
   el('login').hidden=true;el('refresh').hidden=false;el('logout').hidden=false;el('content').hidden=false;
   showSquad(squadData.sessions||[]);
   showCrashes(squadData.crashes||[]);
+  showLauncher(squadData.launcher_events||[]);
   showSessions(sessionRows||[]);
-  say((squadData.sessions||[]).length+' squad players · '+(squadData.crashes||[]).length+' recent crashes · '+(sessionRows||[]).length+' detailed sessions');
+  say((squadData.sessions||[]).length+' squad players · '+(squadData.crashes||[]).length+' recent crashes · '+(squadData.launcher_events||[]).length+' launcher events · '+(sessionRows||[]).length+' detailed sessions');
 }
 el('logout').onclick=()=>location.reload();
 el('refresh').onclick=()=>loadAll().catch(e=>say(e.message));
@@ -105,6 +108,28 @@ function showCrashes(rows){
     if(r.log_tail){const b=document.createElement('button');b.textContent='Log';b.onclick=()=>{el('heading').textContent='Crash · '+r.player+' · '+r.crash_class+' ('+new Date(r.received_utc).toLocaleString()+')';el('chart').hidden=true;el('details').hidden=false;el('details').textContent=r.summary+'\\n\\n'+r.log_tail};cBtn.append(b)}
   }
   el('crashes').replaceChildren(t);
+}
+function showLauncher(rows){
+  const lb=el('launcher-badge');lb.replaceChildren();
+  if(!rows.length){const d=document.createElement('div');d.className='empty';d.textContent='No launcher setup, sync, update, or pre-launch events reported yet.';el('launcher').replaceChildren(d);return}
+  const issues=rows.filter(r=>r.outcome==='failed'||r.outcome==='blocked').length;
+  lb.append(issues?badge(issues+(issues===1?' issue':' issues'),'err'):badge('All healthy','ok'));
+  const t=document.createElement('table'),thead=t.createTHead().insertRow(),tbody=t.createTBody();
+  for(const col of ['When','Player','Launcher / OS','Operation','Outcome','Mode / Tier','Summary']){const th=document.createElement('th');th.textContent=col;thead.append(th)}
+  for(const r of rows){
+    const tr=tbody.insertRow();
+    tr.insertCell().textContent=new Date(r.received_utc).toLocaleString();
+    const cP=tr.insertCell();cP.textContent=r.player;if(r.gpu||typeof r.ram_gb==='number'){const sm=document.createElement('small');sm.textContent=fmtHw(r.gpu,r.ram_gb);cP.append(sm)}
+    const cVer=tr.insertCell();cVer.textContent=r.launcher_version||'—';if(r.platform){const sm=document.createElement('small');sm.textContent=r.platform;cVer.append(sm)}
+    const cOp=tr.insertCell();const opCode=document.createElement('code');opCode.textContent=r.operation;cOp.append(opCode);const dur=fmtDur(r.duration_sec);if(dur){const sm=document.createElement('small');sm.textContent=dur;cOp.append(sm)}
+    const cOut=tr.insertCell();
+    const cls=r.outcome==='ok'?'ok':r.outcome==='failed'?'err':'warn';
+    cOut.append(badge(r.outcome,cls));
+    if(r.error_class){const sm=document.createElement('small');sm.textContent=r.error_class;cOut.append(sm)}
+    tr.insertCell().textContent=fmtMode(r.mode,r.perf_tier);
+    tr.insertCell().textContent=r.summary||'—';
+  }
+  el('launcher').replaceChildren(t);
 }
 function showSessions(rows){
   if(!rows.length){const d=document.createElement('div');d.className='empty';d.textContent='No detailed PresentMon / resource chunk sessions uploaded yet.';el('sessions').replaceChildren(d);return}

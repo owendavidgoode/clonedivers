@@ -13,9 +13,13 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
     readonly DispatcherTimer homeTimer = new() { Interval = TimeSpan.FromSeconds(5) };
     readonly DispatcherTimer setupTimer = new() { Interval = TimeSpan.FromMilliseconds(1500) };
     readonly DiscordRpcClient discordRpc = new();
-    SquadReportClient squadReporter = new();
+    readonly SquadReportClient squadReporter = new();
+    readonly LauncherUiExceptionGuard uiExceptionGuard = new();
     readonly SessionMemoryTracker memoryTracker = new();
     readonly HardwarePerformanceRecommendation cachedHardware;
+    string? pendingUpdatedToVersion;
+
+    internal SquadReportClient SquadReporter { get => squadReporter; init => squadReporter = value; }
 
     Func<ForgeConfirmRequest, Task<bool>> confirmAsync = _ => Task.FromResult(false);
     Func<string, Task<string?>> pickFolderAsync = _ => Task.FromResult<string?>(null);
@@ -114,9 +118,10 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
     public bool SupportsEmbeddedSetup => true;
     public bool SupportsSelfUpdate => true;
 
-    public WindowsForgeHost(HellForgePreferences preferences, string? migrationNotice = null)
+    public WindowsForgeHost(HellForgePreferences preferences, string? migrationNotice = null, string? updatedToVersion = null)
     {
         this.preferences = preferences;
+        this.pendingUpdatedToVersion = string.IsNullOrWhiteSpace(updatedToVersion) ? null : updatedToVersion.Trim();
         this.preferences.Validate();
 
         cachedHardware = PerformanceTierAdvisor.ScanHardware();
@@ -201,6 +206,11 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         finally { startupPhase = null; if (!disposed) Notify(); }
         if (!disposed)
         {
+            if (pendingUpdatedToVersion is { } ver)
+            {
+                pendingUpdatedToVersion = null;
+                ReportLauncherOp("self_update", "ok", summary: $"Updated to v{ver}.");
+            }
             homeTimer.Start();
             if (preferences.InstallRoot is { } root && !installationMissing && lastStatus?.Running != true)
                 _ = ForgeDiskManager.AutoCleanStaleAsync(root, lifetime.Token);
@@ -405,6 +415,32 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             Low1Fps: null,
             StatusSummary: triage.Summary);
         squadReporter.ReportSessionCompletedFireAndForget(report, triage, () => preferences.ShareSessionReports);
+    }
+
+    internal void ReportLauncherOp(string operation, string outcome, string? errorClass = null, string? summary = null, double? durationSec = null)
+    {
+        if (!preferences.ShareSessionReports) return;
+        var report = new SquadLauncherEventReport(
+            Player: preferences.PlayerLabel ?? "Anonymous",
+            LauncherVersion: AppInfo.Version,
+            Platform: "windows",
+            Operation: operation,
+            Outcome: outcome,
+            ErrorClass: errorClass,
+            Summary: summary,
+            Mode: preferences.Mode,
+            PerfTier: CurrentConcreteTier(),
+            MatchHash: ComputeSquadMatchHash(),
+            Gpu: cachedHardware.GpuName,
+            RamGb: cachedHardware.RamGb,
+            DurationSec: durationSec);
+        squadReporter.ReportLauncherEventFireAndForget(report, () => preferences.ShareSessionReports);
+    }
+
+    public void ReportUnhandledUiException(Exception exception)
+    {
+        if (uiExceptionGuard.TryPrepare(exception, preferences.ShareSessionReports, out var errClass, out var scrubbed))
+            ReportLauncherOp("ui_exception", "failed", errClass, scrubbed);
     }
 
     // Progress<T> posts asynchronously. Finishing a job must retire both its
@@ -987,7 +1023,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             TrySyncHostMutatorFile(preferences.InstallRoot);
             ScheduleSizeEstimate(mode);
         }
-        catch (Exception e) { toastNotice = "Couldn't save preferences: " + e.Message; }
+        catch (Exception e) { toastNotice = "Couldn't save preferences: " + e.Message; ReportLauncherOp("mode_switch", "failed", SquadReportClient.ClassifyLauncherError(e), e.Message); }
         Notify();
         return Task.CompletedTask;
     }
@@ -1011,7 +1047,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             SavePrefs();
             ScheduleSizeEstimate();
         }
-        catch (Exception e) { toastNotice = "Couldn't save preferences: " + e.Message; }
+        catch (Exception e) { toastNotice = "Couldn't save preferences: " + e.Message; ReportLauncherOp("mode_switch", "failed", SquadReportClient.ClassifyLauncherError(e), e.Message); }
         Notify();
         return Task.CompletedTask;
     }
@@ -1028,7 +1064,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             SavePrefs();
             ScheduleSizeEstimate();
         }
-        catch (Exception e) { toastNotice = "Couldn't update performance tier: " + e.Message; }
+        catch (Exception e) { toastNotice = "Couldn't update performance tier: " + e.Message; ReportLauncherOp("mode_switch", "failed", SquadReportClient.ClassifyLauncherError(e), e.Message); }
         Notify();
         return Task.CompletedTask;
     }
@@ -1057,7 +1093,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
                 catch { }
             }
         }
-        catch (Exception e) { toastNotice = "Couldn't update host rules: " + e.Message; }
+        catch (Exception e) { toastNotice = "Couldn't update host rules: " + e.Message; ReportLauncherOp("mode_switch", "failed", SquadReportClient.ClassifyLauncherError(e), e.Message); }
         Notify();
     }
 
@@ -1078,7 +1114,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
                 lastStatus = lastStatus with { GalacticWar = warMode };
             }
         }
-        catch (Exception e) { toastNotice = "Couldn't update Galactic War mode: " + e.Message; }
+        catch (Exception e) { toastNotice = "Couldn't update Galactic War mode: " + e.Message; ReportLauncherOp("mode_switch", "failed", SquadReportClient.ClassifyLauncherError(e), e.Message); }
         Notify();
     }
 
@@ -1213,6 +1249,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         if (lastStatus?.RecoveryProblem != null) { await PrepareSelectedModeAsync(); return; }
         if (!HellForgeForm.SteamReadyCheck())
         {
+            ReportLauncherOp("launch", "blocked", "SteamNotReady", "Steam client is not signed in.");
             try { HellForgeForm.OpenSteamClient(); toastNotice = "Sign in to Steam, then click Launch here."; Notify(); }
             catch (Exception e) { toastNotice = e.Message; Notify(); }
             return;
@@ -1237,7 +1274,12 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
                 await EnterSetupAsync(true, importOnly: true);
             return;
         }
-        if (lastMods?.Problems.Length > 0) { await OpenManagerAsync(); return; }
+        if (lastMods?.Problems.Length > 0)
+        {
+            ReportLauncherOp("launch", "blocked", "ModProblems", string.Join("; ", lastMods.Problems.Take(2)));
+            await OpenManagerAsync();
+            return;
+        }
         // Preserve the rendered intent through both loadout work and the pending Home refresh.
         bool importOnly = homeImportOnly;
         if (NeedsGameplaySetup() || NeedsModeSetup())
@@ -1319,19 +1361,29 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
 
     async Task UpgradeForgeAsync() => await RunWorkAsync(async ct =>
     {
-        var speed = new SpeedTracker();
-        var throttler = new ProgressThrottler(p => SetProgress(p));
-        var report = ScopedProgress<ForgeSetupProgress>(forSetup: false, p =>
+        var started = Stopwatch.GetTimestamp();
+        try
         {
-            var (rate, eta) = p.Total > 0 ? speed.Update(p.Done, p.Total) : (null, null);
-            throttler.Report(new(p.Message, null, 0, 0, p.Done, p.Total, rate, eta, IsIndeterminate: p.Total <= 0, CanCancel: p.CanCancel));
-        });
-        await UpdateForgeAsync(preferences.InstallRoot!, report, ct);
-        var client = CreateClient(preferences.InstallRoot!);
-        await InstallGameplayWithProgressAsync(client, p => SetProgress(p), ct);
-        UiSoundEffects.PlayCompletion();
-        requestAttention?.Invoke();
-        toastNotice = "HellForge upgraded to 0.5.0 and verified.";
+            var speed = new SpeedTracker();
+            var throttler = new ProgressThrottler(p => SetProgress(p));
+            var report = ScopedProgress<ForgeSetupProgress>(forSetup: false, p =>
+            {
+                var (rate, eta) = p.Total > 0 ? speed.Update(p.Done, p.Total) : (null, null);
+                throttler.Report(new(p.Message, null, 0, 0, p.Done, p.Total, rate, eta, IsIndeterminate: p.Total <= 0, CanCancel: p.CanCancel));
+            });
+            await UpdateForgeAsync(preferences.InstallRoot!, report, ct);
+            var client = CreateClient(preferences.InstallRoot!);
+            await InstallGameplayWithProgressAsync(client, p => SetProgress(p), ct);
+            UiSoundEffects.PlayCompletion();
+            requestAttention?.Invoke();
+            toastNotice = "HellForge upgraded to 0.5.0 and verified.";
+            ReportLauncherOp("forge_upgrade", "ok", summary: toastNotice, durationSec: Stopwatch.GetElapsedTime(started).TotalSeconds);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            ReportLauncherOp("forge_upgrade", "failed", SquadReportClient.ClassifyLauncherError(e), HellForgeForm.FailureSummary(e.ToString()), Stopwatch.GetElapsedTime(started).TotalSeconds);
+            throw;
+        }
     });
 
     async Task InstallGameplayWithProgressAsync(HellForgeClient client, Action<OperationProgress> report, CancellationToken ct)
@@ -1376,32 +1428,44 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
     /// <summary>Returns true when this run only recovered an interrupted transaction (so caller stops before launching).</summary>
     async Task<bool> PrepareSelectedModeCoreAsync(CancellationToken ct, long? previewBytes = null, bool forSetup = false)
     {
-        var root = (forSetup ? setupInstallRoot : preferences.InstallRoot)!;
-        var client = CreateClient(root);
-        void Report(OperationProgress p) => SetProgress(p, forSetup);
-        if (client.InterruptedGameplayProblem() != null)
+        var started = Stopwatch.GetTimestamp();
+        try
         {
-            Report(new("Recovering gameplay preset", "Restoring previous gameplay mods…", IsIndeterminate: true, CanCancel: false));
-            await client.RecoverGameplayAsync(ct);
-            toastNotice = "Previous gameplay preset restored.";
-            return true;
+            var root = (forSetup ? setupInstallRoot : preferences.InstallRoot)!;
+            var client = CreateClient(root);
+            void Report(OperationProgress p) => SetProgress(p, forSetup);
+            if (client.InterruptedGameplayProblem() != null)
+            {
+                Report(new("Recovering gameplay preset", "Restoring previous gameplay mods…", IsIndeterminate: true, CanCancel: false));
+                await client.RecoverGameplayAsync(ct);
+                toastNotice = "Previous gameplay preset restored.";
+                if (!forSetup) ReportLauncherOp("pack_apply", "recovered", summary: toastNotice, durationSec: Stopwatch.GetElapsedTime(started).TotalSeconds);
+                return true;
+            }
+            if ((await client.StatusAsync(ct)).RecoveryProblem != null)
+            {
+                Report(new("Recovering previous appearance", "Restoring backed-up Star Wars pack…", IsIndeterminate: true, CanCancel: false));
+                await Task.Run(() => client.RecoverInterruptedPackAsync(ct), ct);
+                preferences.AppliedSelection = null; SavePrefs();
+                toastNotice = "Previous appearance restored.";
+                if (!forSetup) ReportLauncherOp("pack_apply", "recovered", summary: toastNotice, durationSec: Stopwatch.GetElapsedTime(started).TotalSeconds);
+                return true;
+            }
+
+            await InstallGameplayWithProgressAsync(client, Report, ct);
+            TrySyncHostMutatorFile(root);
+            await client.SyncUltrakillCompanionOptionsAsync(HostMutatorConfig.IsUltrakillTheater(preferences.HostTheaterPreset, preferences.HostChaosIntensity), ct);
+
+            await ApplyAppearanceAsync(client, forSetup, previewBytes, ct);
+            toastNotice = preferences.IsRegular ? "Regular HellForge is ready to play." : "Star Wars loadout installed and verified.";
+            if (!forSetup) ReportLauncherOp("pack_apply", "ok", summary: toastNotice, durationSec: Stopwatch.GetElapsedTime(started).TotalSeconds);
+            return false;
         }
-        if ((await client.StatusAsync(ct)).RecoveryProblem != null)
+        catch (Exception e) when (!forSetup && e is not OperationCanceledException)
         {
-            Report(new("Recovering previous appearance", "Restoring backed-up Star Wars pack…", IsIndeterminate: true, CanCancel: false));
-            await Task.Run(() => client.RecoverInterruptedPackAsync(ct), ct);
-            preferences.AppliedSelection = null; SavePrefs();
-            toastNotice = "Previous appearance restored.";
-            return true;
+            ReportLauncherOp("pack_apply", "failed", SquadReportClient.ClassifyLauncherError(e), HellForgeForm.FailureSummary(e.ToString()), Stopwatch.GetElapsedTime(started).TotalSeconds);
+            throw;
         }
-
-        await InstallGameplayWithProgressAsync(client, Report, ct);
-        TrySyncHostMutatorFile(root);
-        await client.SyncUltrakillCompanionOptionsAsync(HostMutatorConfig.IsUltrakillTheater(preferences.HostTheaterPreset, preferences.HostChaosIntensity), ct);
-
-        await ApplyAppearanceAsync(client, forSetup, previewBytes, ct);
-        toastNotice = preferences.IsRegular ? "Regular HellForge is ready to play." : "Star Wars loadout installed and verified.";
-        return false;
     }
 
     async Task ApplyAppearanceAsync(HellForgeClient client, bool forSetup, long? previewBytes, CancellationToken ct)
@@ -1473,64 +1537,73 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
 
     async Task LaunchGameCoreAsync(CancellationToken ct)
     {
-        var client = CreateClient(preferences.InstallRoot!);
-        TrySyncHostMutatorFile(preferences.InstallRoot);
-        await client.SyncUltrakillCompanionOptionsAsync(HostMutatorConfig.IsUltrakillTheater(preferences.HostTheaterPreset, preferences.HostChaosIntensity), ct);
+        var startedTime = Stopwatch.GetTimestamp();
+        try
+        {
+            var client = CreateClient(preferences.InstallRoot!);
+            TrySyncHostMutatorFile(preferences.InstallRoot);
+            await client.SyncUltrakillCompanionOptionsAsync(HostMutatorConfig.IsUltrakillTheater(preferences.HostTheaterPreset, preferences.HostChaosIntensity), ct);
 
-        var (profile, starter) = lastAccount?.Imported != true && CanPlayWithoutSync
-            ? await client.EnsureStarterOrImportedAccountAsync(ct)
-            : (await HellForgeForm.EnsureAccountAction(client, ct), false);
-        if (!starter && warbondsPending)
-        {
-            SetProgress(new("Unlocking owned Warbonds", null, IsIndeterminate: true, CanCancel: false));
-            await HellForgeForm.OpenWarbondsAction(client, ct);
-            warbondsPending = false;
-        }
-        else if (lastAccount?.Imported == true)
-        {
-            await HellForgeForm.TryOpenWarbondsAction(client, ct);
-        }
-
-        SetProgress(new("Verifying account & loadout", "Checking verified pack integrity…", IsIndeterminate: true, CanCancel: true));
-        if (preferences.GalacticWar is { } war && HellForgeClient.IsValidWarMode(war) &&
-            !string.Equals(lastStatus?.GalacticWar, war, StringComparison.Ordinal))
-        {
-            await client.SetGalacticWarAsync(war, ct);
-        }
-        System.Text.Json.JsonElement started;
-        if (preferences.IsRegular)
-        {
-            SetProgress(new(ForgeTacticalCopy.LaunchingHeadline, ForgeTacticalCopy.LaunchingDetail, IsIndeterminate: true, CanCancel: false));
-            started = await Task.Run(() => client.PlayRegularAsync(ct, profile, starter), ct);
-        }
-        else
-        {
-            var speed = new SpeedTracker();
-            var throttler = new ProgressThrottler(p => SetProgress(p));
-            var bytes = new SyncProgress<(long Done, long Total)>(p =>
+            var (profile, starter) = lastAccount?.Imported != true && CanPlayWithoutSync
+                ? await client.EnsureStarterOrImportedAccountAsync(ct)
+                : (await HellForgeForm.EnsureAccountAction(client, ct), false);
+            if (!starter && warbondsPending)
             {
-                var (rate, eta) = speed.Update(p.Done, p.Total);
-                throttler.Report(new("Verifying Star Wars files", "Fast layout verification before launch", 0, 0, p.Done, p.Total, rate, eta, CanCancel: true));
-            });
-            var statusReport = new SyncProgress<string>(msg =>
+                SetProgress(new("Unlocking owned Warbonds", null, IsIndeterminate: true, CanCancel: false));
+                await HellForgeForm.OpenWarbondsAction(client, ct);
+                warbondsPending = false;
+            }
+            else if (lastAccount?.Imported == true)
             {
-                if (msg.StartsWith("Starting HellForge", StringComparison.OrdinalIgnoreCase))
-                    SetProgress(new(ForgeTacticalCopy.LaunchingHeadline, ForgeTacticalCopy.LaunchingDetail, IsIndeterminate: true, CanCancel: false));
-                else
-                    SetProgress(new(msg, null, IsIndeterminate: true, CanCancel: false));
-            });
-            started = await Task.Run(() => client.PlayAsync(preferences.Selection(), ct, profile, statusReport, bytes, starter: starter), ct);
-        }
+                await HellForgeForm.TryOpenWarbondsAction(client, ct);
+            }
 
-        var launchedNow = IsGameProcessRunning();
-        ApplySessionStatus(lastStatus != null ? lastStatus with { Running = true, GameLaunched = launchedNow ? true : null,
-            RunFolder = HellForgeClient.StartedRun(started) } : null, launchAccepted: true);
-        gameProcessObserved = launchedNow;
-        homeTimer.Interval = launchedNow ? TimeSpan.FromSeconds(5) : TimeSpan.FromMilliseconds(1500);
-        sessionWasActive = true;
-        sessionStartUtc = DateTimeOffset.UtcNow;
-        UpdateDiscordPresence(running: true);
-        toastNotice = null;
+            SetProgress(new("Verifying account & loadout", "Checking verified pack integrity…", IsIndeterminate: true, CanCancel: true));
+            if (preferences.GalacticWar is { } war && HellForgeClient.IsValidWarMode(war) &&
+                !string.Equals(lastStatus?.GalacticWar, war, StringComparison.Ordinal))
+            {
+                await client.SetGalacticWarAsync(war, ct);
+            }
+            System.Text.Json.JsonElement started;
+            if (preferences.IsRegular)
+            {
+                SetProgress(new(ForgeTacticalCopy.LaunchingHeadline, ForgeTacticalCopy.LaunchingDetail, IsIndeterminate: true, CanCancel: false));
+                started = await Task.Run(() => client.PlayRegularAsync(ct, profile, starter), ct);
+            }
+            else
+            {
+                var speed = new SpeedTracker();
+                var throttler = new ProgressThrottler(p => SetProgress(p));
+                var bytes = new SyncProgress<(long Done, long Total)>(p =>
+                {
+                    var (rate, eta) = speed.Update(p.Done, p.Total);
+                    throttler.Report(new("Verifying Star Wars files", "Fast layout verification before launch", 0, 0, p.Done, p.Total, rate, eta, CanCancel: true));
+                });
+                var statusReport = new SyncProgress<string>(msg =>
+                {
+                    if (msg.StartsWith("Starting HellForge", StringComparison.OrdinalIgnoreCase))
+                        SetProgress(new(ForgeTacticalCopy.LaunchingHeadline, ForgeTacticalCopy.LaunchingDetail, IsIndeterminate: true, CanCancel: false));
+                    else
+                        SetProgress(new(msg, null, IsIndeterminate: true, CanCancel: false));
+                });
+                started = await Task.Run(() => client.PlayAsync(preferences.Selection(), ct, profile, statusReport, bytes, starter: starter), ct);
+            }
+
+            var launchedNow = IsGameProcessRunning();
+            ApplySessionStatus(lastStatus != null ? lastStatus with { Running = true, GameLaunched = launchedNow ? true : null,
+                RunFolder = HellForgeClient.StartedRun(started) } : null, launchAccepted: true);
+            gameProcessObserved = launchedNow;
+            homeTimer.Interval = launchedNow ? TimeSpan.FromSeconds(5) : TimeSpan.FromMilliseconds(1500);
+            sessionWasActive = true;
+            sessionStartUtc = DateTimeOffset.UtcNow;
+            UpdateDiscordPresence(running: true);
+            toastNotice = null;
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            ReportLauncherOp("launch", "failed", SquadReportClient.ClassifyLauncherError(e), HellForgeForm.FailureSummary(e.ToString()), Stopwatch.GetElapsedTime(startedTime).TotalSeconds);
+            throw;
+        }
     }
 
     // Capture the displayed session before waiting for an in-flight refresh.
@@ -1577,6 +1650,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             {
                 updateMessage = "Cache cleanup failed: " + e.Message;
                 toastNotice = updateMessage;
+                ReportLauncherOp("cache_clean", "failed", SquadReportClient.ClassifyLauncherError(e), e.Message);
                 throw;
             }
         });
@@ -1588,17 +1662,31 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             return;
         await RunWorkAsync(async ct =>
         {
-            var throttler = new ProgressThrottler(p => SetProgress(p));
-            var report = await ForgeVerifier.VerifyAndRepairAsync(preferences.InstallRoot!, preferences, throttler.AsProgress(), ct);
-            SavePrefs();
-            UiSoundEffects.PlayCompletion();
-            requestAttention?.Invoke();
-            toastNotice = report.Summary;
-            updateMessage = report.Summary;
-            if (!report.Healthy)
+            var started = Stopwatch.GetTimestamp();
+            try
             {
-                lastError = report.Summary;
-                operationFailure = report.Summary;
+                var throttler = new ProgressThrottler(p => SetProgress(p));
+                var report = await ForgeVerifier.VerifyAndRepairAsync(preferences.InstallRoot!, preferences, throttler.AsProgress(), ct);
+                SavePrefs();
+                UiSoundEffects.PlayCompletion();
+                requestAttention?.Invoke();
+                toastNotice = report.Summary;
+                updateMessage = report.Summary;
+                if (!report.Healthy)
+                {
+                    lastError = report.Summary;
+                    operationFailure = report.Summary;
+                    ReportLauncherOp("verify_repair", "failed", "VerifyUnhealthy", report.Summary, Stopwatch.GetElapsedTime(started).TotalSeconds);
+                }
+                else
+                {
+                    ReportLauncherOp("verify_repair", "ok", summary: report.Summary, durationSec: Stopwatch.GetElapsedTime(started).TotalSeconds);
+                }
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                ReportLauncherOp("verify_repair", "failed", SquadReportClient.ClassifyLauncherError(e), HellForgeForm.FailureSummary(e.ToString()), Stopwatch.GetElapsedTime(started).TotalSeconds);
+                throw;
             }
         });
     }
@@ -1632,40 +1720,49 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         if (launcherRelease == null || working) return;
         await RunWorkAsync(async ct =>
         {
-            var app = launcherRelease;
-            if (!ForgeLauncherUpdate.IsOffer(app, AppInfo.Version))
-                throw new InvalidDataException("A verified Forge update is required.");
-            await RequireUpdateIdleAsync(ct);
-            if (launcherReplaced) { RestartUpdatedLauncher(app!); return; }
-
-            var ok = await confirmAsync(new ForgeConfirmRequest(
-                $"Update Clonedivers to v{app!.Version}?",
-                $"Downloads {Pack.FormatBytes(app.Size)} and restarts the launcher. Your game copy, mods, and account data stay untouched.",
-                "Update & Restart",
-                "Not Now"));
-            if (!ok) return;
-
-            updateDownloading = true; updateFailed = false;
-            var exe = Environment.ProcessPath ?? throw new IOException("Could not locate launcher executable.");
-            var paths = SelfUpdate.Paths(exe);
-            SelfUpdate.ProbeWritable(paths.update);
-            var speed = new SpeedTracker();
-            var throttler = new ProgressThrottler(p => SetProgress(p));
-            var progress = new SyncProgress<(long done, long total)>(p =>
+            var started = Stopwatch.GetTimestamp();
+            try
             {
-                var (rate, eta) = speed.Update(p.done, p.total);
-                throttler.Report(new($"Downloading Clonedivers v{app.Version}", null, 0, 0, p.done, p.total, rate, eta, CanCancel: true));
-            });
-            await Pack.DownloadAsync(new PackFile { Url = app.Url, Size = app.Size, Sha256 = app.Sha256 }, paths.update, progress, ct);
-            if (new FileInfo(paths.update).Length != app.Size || !string.Equals(await Pack.Sha256Async(paths.update, ct), app.Sha256, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("Launcher update failed SHA-256 verification; nothing was replaced.");
-            SetProgress(new("Installing launcher update", "Swapping verified executable and restarting…", IsIndeterminate: true, CanCancel: false));
-            await RequireUpdateIdleAsync(ct);
-            ForgeLauncherUpdate.PreservePrevious(exe);
-            ct.ThrowIfCancellationRequested();
-            await Task.Run(() => SelfUpdate.Swap(paths.exe, paths.update, paths.old, TimeSpan.FromSeconds(30)), ct);
-            launcherReplaced = true;
-            RestartUpdatedLauncher(app);
+                var app = launcherRelease;
+                if (!ForgeLauncherUpdate.IsOffer(app, AppInfo.Version))
+                    throw new InvalidDataException("A verified Forge update is required.");
+                await RequireUpdateIdleAsync(ct);
+                if (launcherReplaced) { RestartUpdatedLauncher(app!); return; }
+
+                var ok = await confirmAsync(new ForgeConfirmRequest(
+                    $"Update Clonedivers to v{app!.Version}?",
+                    $"Downloads {Pack.FormatBytes(app.Size)} and restarts the launcher. Your game copy, mods, and account data stay untouched.",
+                    "Update & Restart",
+                    "Not Now"));
+                if (!ok) return;
+
+                updateDownloading = true; updateFailed = false;
+                var exe = Environment.ProcessPath ?? throw new IOException("Could not locate launcher executable.");
+                var paths = SelfUpdate.Paths(exe);
+                SelfUpdate.ProbeWritable(paths.update);
+                var speed = new SpeedTracker();
+                var throttler = new ProgressThrottler(p => SetProgress(p));
+                var progress = new SyncProgress<(long done, long total)>(p =>
+                {
+                    var (rate, eta) = speed.Update(p.done, p.total);
+                    throttler.Report(new($"Downloading Clonedivers v{app.Version}", null, 0, 0, p.done, p.total, rate, eta, CanCancel: true));
+                });
+                await Pack.DownloadAsync(new PackFile { Url = app.Url, Size = app.Size, Sha256 = app.Sha256 }, paths.update, progress, ct);
+                if (new FileInfo(paths.update).Length != app.Size || !string.Equals(await Pack.Sha256Async(paths.update, ct), app.Sha256, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Launcher update failed SHA-256 verification; nothing was replaced.");
+                SetProgress(new("Installing launcher update", "Swapping verified executable and restarting…", IsIndeterminate: true, CanCancel: false));
+                await RequireUpdateIdleAsync(ct);
+                ForgeLauncherUpdate.PreservePrevious(exe);
+                ct.ThrowIfCancellationRequested();
+                await Task.Run(() => SelfUpdate.Swap(paths.exe, paths.update, paths.old, TimeSpan.FromSeconds(30)), ct);
+                launcherReplaced = true;
+                RestartUpdatedLauncher(app);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                ReportLauncherOp("self_update", "failed", SquadReportClient.ClassifyLauncherError(e), HellForgeForm.FailureSummary(e.ToString()), Stopwatch.GetElapsedTime(started).TotalSeconds);
+                throw;
+            }
         });
     }
 
@@ -2286,8 +2383,9 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
                 return;
             }
         }
-        catch (Exception e) { setupDetail = e.Message; return; }
+        catch (Exception e) { setupDetail = e.Message; ReportLauncherOp("setup_account", "failed", SquadReportClient.ClassifyLauncherError(e), e.Message); return; }
         finally { setupBusy = false; Notify(); }
+        ReportLauncherOp("setup_account", "ok", summary: "Starter profile enabled (account sync skipped).");
         await FinishSetupAccountAsync();
     }
 
@@ -2311,6 +2409,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
 
     async Task RunSetupStep2Async()
     {
+        var started = Stopwatch.GetTimestamp();
         setupBusy = true;
         setupDetail = null;
         var reviewedCapacity = setupCapacity;
@@ -2383,14 +2482,23 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
                 setupDetail = null;
                 UiSoundEffects.PlayCompletion();
                 requestAttention?.Invoke();
+                ReportLauncherOp("setup_install", "ok", summary: "HellForge and build 25480438 game copy ready.", durationSec: Stopwatch.GetElapsedTime(started).TotalSeconds);
             }
         }
         catch (OperationCanceledException)
         {
             setupDetail = "Download paused. Click Retry to resume saved files.";
         }
-        catch (HellForgeSetup.SetupSpaceException e) { (setupCapacity, setupCacheOnly) = e.Requirements(reviewedCapacity); }
-        catch (Exception e) { setupDetail = e.Message; }
+        catch (HellForgeSetup.SetupSpaceException e)
+        {
+            (setupCapacity, setupCacheOnly) = e.Requirements(reviewedCapacity);
+            ReportLauncherOp("setup_install", "failed", "SetupSpace", SetupSpace().Error ?? e.Message, Stopwatch.GetElapsedTime(started).TotalSeconds);
+        }
+        catch (Exception e)
+        {
+            setupDetail = e.Message;
+            ReportLauncherOp("setup_install", "failed", SquadReportClient.ClassifyLauncherError(e), HellForgeForm.FailureSummary(e.ToString()), Stopwatch.GetElapsedTime(started).TotalSeconds);
+        }
         finally
         {
             Power.KeepAwake(false);
@@ -2420,6 +2528,8 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
     async Task RunSetupStep3ActionAsync(SetupSyncAction action, bool importOnly = false)
     {
         if (!inSetup || disposed || setupStep != 3 || setupInstallRoot is not { } root || setupBusy) return;
+        var started = Stopwatch.GetTimestamp();
+        var opName = syncOnly ? "account_sync" : "setup_account";
         WarbondOutcome? warbonds = null;
         if (action == SetupSyncAction.DirectSync && captureBlock != null)
             action = !captureBlockUnreadable && AccountSyncTracker.CleanupPending(captureBlock)
@@ -2432,6 +2542,8 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         {
             SetProgress(null, forSetup: true);
             setupDetail = e.Message;
+            if (e is not OperationCanceledException)
+                ReportLauncherOp(opName, "failed", SquadReportClient.ClassifyLauncherError(e), HellForgeForm.FailureSummary(e.ToString()), Stopwatch.GetElapsedTime(started).TotalSeconds);
             if (retryImport && e is not OperationCanceledException &&
                 await HellForgeAccount.UnusableCaptureAfterFailureAsync(root) is { } unusable)
                 ApplySetupAccountReview(unusable);
@@ -2444,6 +2556,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             syncPhase = null;
             SetProgress(null, forSetup: true);
         }
+        ReportLauncherOp(opName, "ok", summary: "HD2 account imported.", durationSec: Stopwatch.GetElapsedTime(started).TotalSeconds);
         if (!disposed && captureBlock == null) await FinishSetupAccountAsync(warbonds);
 
         async Task<bool> CompleteAccountStepAsync()
@@ -2592,6 +2705,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
     async Task RunSetupStep4Async()
     {
         if (setupInstallRoot == null || setupBusy) return;
+        var started = Stopwatch.GetTimestamp();
         setupBusy = true;
         setupDetail = null;
         Power.KeepAwake(true);
@@ -2612,6 +2726,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             setupPackReady = true;
             UiSoundEffects.PlayCompletion();
             requestAttention?.Invoke();
+            ReportLauncherOp("setup_pack", recoveries > 0 ? "recovered" : "ok", summary: "Setup loadout installed and verified.", durationSec: Stopwatch.GetElapsedTime(started).TotalSeconds);
         }
         catch (OperationCanceledException)
         {
@@ -2619,7 +2734,11 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
                 ? "Download paused. Click Download Pack to resume."
                 : "Setup paused. Click Install Mods & Finish to resume.";
         }
-        catch (Exception e) { setupDetail = e.Message; }
+        catch (Exception e)
+        {
+            setupDetail = e.Message;
+            ReportLauncherOp("setup_pack", "failed", SquadReportClient.ClassifyLauncherError(e), HellForgeForm.FailureSummary(e.ToString()), Stopwatch.GetElapsedTime(started).TotalSeconds);
+        }
         finally
         {
             Power.KeepAwake(false);
@@ -2845,7 +2964,12 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (Exception e)
         {
-            if (interactive) updateMessage = "Update check failed: " + HellForgeForm.FailureSummary(e.ToString());
+            if (interactive)
+            {
+                var summary = HellForgeForm.FailureSummary(e.ToString());
+                updateMessage = "Update check failed: " + summary;
+                ReportLauncherOp("self_update", "failed", SquadReportClient.ClassifyLauncherError(e), summary);
+            }
         }
         finally
         {

@@ -12,6 +12,7 @@ function createLocalD1(): { db: D1Database; raw: DatabaseSync } {
   const raw = new DatabaseSync(':memory:');
   raw.exec(readFileSync(fileURLToPath(import.meta.resolve('../migrations/0001_reports.sql')), 'utf8'));
   raw.exec(readFileSync(fileURLToPath(import.meta.resolve('../migrations/0002_squad_and_crashes.sql')), 'utf8'));
+  raw.exec(readFileSync(fileURLToPath(import.meta.resolve('../migrations/0003_launcher_events.sql')), 'utf8'));
 
   const makeStmt = (sql: string, bound: SQLInputValue[] = []) => ({
     bind(...values: unknown[]) {
@@ -72,6 +73,7 @@ test('serves upgraded dashboard UI and requires ADMIN_TOKEN on /admin/squad', as
   const html = await home.text();
   assert.match(html, /Squad Readiness/);
   assert.match(html, /Recent Crashes/);
+  assert.match(html, /Launcher &amp; Setup Health/);
   assert.match(html, /Detailed Performance Sessions/);
   assert.match(html, /\/admin\/squad/);
 
@@ -323,15 +325,134 @@ test('dashboard inline script has valid JS syntax, optional webhooks degrade gra
   assert.equal(cj.githubIssueUrl, null);
 
   // Seed >90-day-old rows and verify scheduled() prunes them while keeping fresh rows
+  const lOk = await worker.fetch(new Request('https://telemetry.test/launcher', {
+    method: 'POST',
+    body: JSON.stringify({ player: 'Tech', platform: 'linux', launcher_version: '2.6.1', operation: 'setup_install', outcome: 'ok', duration_sec: 42 }),
+  }), env);
+  assert.equal(lOk.status, 200);
   raw.prepare("INSERT INTO squad_sessions(id,received_utc,player,launcher_version,exit_code) VALUES('old1','2025-01-01T00:00:00Z','Old','1.0.0',0)").run();
   raw.prepare("INSERT INTO crash_reports(id,received_utc,player,launcher_version,exit_code,crash_class,summary) VALUES('old2','2025-01-01T00:00:00Z','Old','1.0.0',1,'UnexpectedCrash','old')").run();
+  raw.prepare("INSERT INTO launcher_events(id,received_utc,player,platform,launcher_version,operation,outcome) VALUES('old3','2025-01-01T00:00:00Z','Old','windows','1.0.0','pack_apply','failed')").run();
   await worker.scheduled({} as ScheduledController, env);
 
   const squad = await (await worker.fetch(new Request('https://telemetry.test/admin/squad', {
     headers: { Authorization: 'Bearer ' + ADMIN },
-  }), env)).json() as { sessions: Array<{ player: string }>; crashes: Array<{ player: string }> };
+  }), env)).json() as { sessions: Array<{ player: string }>; crashes: Array<{ player: string }>; launcher_events: Array<{ player: string }> };
   assert.deepEqual(squad.sessions.map(s => s.player), ['Tech']);
   assert.deepEqual(squad.crashes.map(c => c.player), ['Tech']);
+  assert.deepEqual(squad.launcher_events.map(l => l.player), ['Tech']);
+});
+
+test('POST /launcher stores ok/recovered quietly, alerts Discord on failed/blocked, validates enums, and caps /admin/squad at 50', async () => {
+  const discordCalls: Array<{ embeds: Array<{ title: string; color: number }> }> = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    discordCalls.push(JSON.parse(String(init?.body ?? '{}')));
+    return new Response(null, { status: 204 });
+  }) as typeof fetch;
+
+  try {
+    const { env } = createEnv({ DISCORD_WEBHOOK_URL: 'https://discord.example/api/webhooks/launcher' });
+
+    // ok and recovered do NOT spam Discord
+    for (const outcome of ['ok', 'recovered'] as const) {
+      const r = await worker.fetch(new Request('https://telemetry.test/launcher', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          player: 'Cody',
+          platform: 'windows',
+          launcherVersion: '2.6.1',
+          operation: 'setup_pack',
+          outcome,
+          mode: 'empire',
+          perfTier: 'high',
+          durationSec: 185.4,
+          summary: 'Star Wars loadout installed and verified.',
+        }),
+      }), env);
+      assert.equal(r.status, 200);
+    }
+    assert.equal(discordCalls.length, 0);
+
+    // failed and blocked DO post Discord embeds (never opening public GitHub issues)
+    const rFail = await worker.fetch(new Request('https://telemetry.test/launcher', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        player: 'Fives',
+        platform: 'windows',
+        launcherVersion: '2.6.1',
+        operation: 'pack_apply',
+        outcome: 'failed',
+        errorClass: 'IOException',
+        summary: 'Disk full writing C:\\Users\\FivesSecret\\HellForge\\cache',
+      }),
+    }), env);
+    assert.equal(rFail.status, 200);
+
+    const rBlocked = await worker.fetch(new Request('https://telemetry.test/launcher', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        player: 'Echo',
+        platform: 'linux',
+        launcherVersion: '2.6.1',
+        operation: 'launch',
+        outcome: 'blocked',
+        errorClass: 'SteamNotReady',
+        summary: 'Steam client is not signed in.',
+      }),
+    }), env);
+    assert.equal(rBlocked.status, 200);
+    assert.equal(discordCalls.length, 2);
+    assert.match(discordCalls[0].embeds[0].title, /^Launcher Error · pack_apply/);
+    assert.match(discordCalls[1].embeds[0].title, /^Launcher Blocked · launch/);
+
+    // Verify FivesSecret redaction BEFORE inserting 52 newer rows that push it past LIMIT 50
+    const beforeCap = await (await worker.fetch(new Request('https://telemetry.test/admin/squad', {
+      headers: { Authorization: 'Bearer ' + ADMIN },
+    }), env)).json() as { launcher_events: Array<{ player: string; summary: string }> };
+    const fivesRow = beforeCap.launcher_events.find(e => e.player === 'Fives');
+    assert.ok(fivesRow, 'Fives failed pack_apply row must be present');
+    assert.doesNotMatch(fivesRow.summary, /FivesSecret/);
+    assert.match(fivesRow.summary, /C:\\Users\\<user>\\HellForge/);
+
+    // Invalid platform / operation / outcome rejected with 400
+    for (const bad of [
+      { player: 'Rex', platform: 'macos', launcherVersion: '2.6.1', operation: 'launch', outcome: 'failed' },
+      { player: 'Rex', platform: 'windows', launcherVersion: '2.6.1', operation: 'DROP TABLE', outcome: 'failed' },
+      { player: 'Rex', platform: 'windows', launcherVersion: '2.6.1', operation: 'launch', outcome: 'exploded' },
+    ]) {
+      const res = await worker.fetch(new Request('https://telemetry.test/launcher', {
+        method: 'POST',
+        body: JSON.stringify(bad),
+      }), env);
+      assert.equal(res.status, 400);
+    }
+
+    // Cap at 50 in /admin/squad
+    for (let i = 0; i < 52; i++) {
+      const res = await worker.fetch(new Request('https://telemetry.test/launcher', {
+        method: 'POST',
+        body: JSON.stringify({
+          player: `Clone-${i}`,
+          platform: 'windows',
+          launcherVersion: '2.6.1',
+          operation: 'verify_repair',
+          outcome: 'ok',
+        }),
+      }), env);
+      assert.equal(res.status, 200);
+    }
+    const admin = await (await worker.fetch(new Request('https://telemetry.test/admin/squad', {
+      headers: { Authorization: 'Bearer ' + ADMIN },
+    }), env)).json() as { launcher_events: Array<{ summary: string }> };
+    assert.equal(admin.launcher_events.length, 50);
+    assert.ok(admin.launcher_events.every(e => !e.summary.includes('FivesSecret')));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });
 
 test('H3: POST /crash reserves dedup + hourly cap in D1 before GitHub fetch, restricts to CrashKind allowlist, and fences/escapes Markdown & auto-close keywords', async () => {

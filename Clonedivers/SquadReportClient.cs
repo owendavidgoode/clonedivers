@@ -40,6 +40,48 @@ public sealed record SquadCrashReport(
     internal string? PreselectedLogTail { get; init; }
 }
 
+public sealed record SquadLauncherEventReport(
+    [property: JsonPropertyName("player")] string Player,
+    [property: JsonPropertyName("launcherVersion")] string LauncherVersion,
+    [property: JsonPropertyName("platform")] string Platform,
+    [property: JsonPropertyName("operation")] string Operation,
+    [property: JsonPropertyName("outcome")] string Outcome,
+    [property: JsonPropertyName("errorClass")] string? ErrorClass = null,
+    [property: JsonPropertyName("summary")] string? Summary = null,
+    [property: JsonPropertyName("mode")] string? Mode = null,
+    [property: JsonPropertyName("perfTier")] string? PerfTier = null,
+    [property: JsonPropertyName("matchHash")] string? MatchHash = null,
+    [property: JsonPropertyName("gpu")] string? Gpu = null,
+    [property: JsonPropertyName("ramGb")] double? RamGb = null,
+    [property: JsonPropertyName("durationSec")] double? DurationSec = null);
+
+internal sealed class LauncherUiExceptionGuard
+{
+    const int MaxPerSession = 5;
+    readonly object gate = new();
+    int count;
+    string? lastSignature;
+
+    public bool TryPrepare(Exception? exception, bool sharingEnabled, out string errorClass, out string summary)
+    {
+        errorClass = "";
+        summary = "";
+        if (!sharingEnabled || exception == null) return false;
+        errorClass = SquadReportClient.ClassifyLauncherError(exception);
+        var raw = string.IsNullOrWhiteSpace(exception.Message) ? exception.GetType().Name : exception.Message;
+        summary = SquadReportClient.ScrubUploadText(raw, 240);
+        var sig = errorClass + "|" + summary;
+        lock (gate)
+        {
+            if (count >= MaxPerSession || string.Equals(sig, lastSignature, StringComparison.Ordinal))
+                return false;
+            lastSignature = sig;
+            count++;
+            return true;
+        }
+    }
+}
+
 /// <summary>
 /// Fire-and-forget async squad session &amp; crash uploader to https://clonedivers-telemetry.goodecraft.com/{session,crash}.
 /// Aligned with the Milestone 1 Worker contract (#36): 32 KiB max JSON, 5-second timeout, never throws,
@@ -62,12 +104,16 @@ public sealed class SquadReportClient
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
+    internal static bool SuppressDefaultUploadsForTests { get; set; }
+
     readonly HttpClient http;
+    readonly bool usesDefaultHttp;
     readonly string baseUrl;
     readonly TimeSpan timeout;
 
     public SquadReportClient(HttpClient? http = null, string? baseUrl = null, TimeSpan? timeout = null)
     {
+        this.usesDefaultHttp = http == null;
         this.http = http ?? SharedHttp;
         this.baseUrl = NormalizeBaseUrl(baseUrl ?? DefaultBaseUrl);
         this.timeout = timeout ?? DefaultTimeout;
@@ -97,11 +143,11 @@ public sealed class SquadReportClient
         try
         {
             if (sharingEnabled?.Invoke() == false) return;
-            await SendSessionAsync(session).ConfigureAwait(false);
+            await SendSessionAsync(session, sharingEnabled: sharingEnabled).ConfigureAwait(false);
             if (ShouldUploadCrash(triage) && sharingEnabled?.Invoke() != false)
             {
                 var crash = BuildCrashReportFromSession(session, triage!);
-                await SendCrashAsync(crash, triage).ConfigureAwait(false);
+                await SendCrashAsync(crash, triage, sharingEnabled: sharingEnabled).ConfigureAwait(false);
             }
         }
         catch
@@ -110,14 +156,14 @@ public sealed class SquadReportClient
         }
     }
 
-    public async Task<bool> SendSessionAsync(SquadSessionReport report, CancellationToken ct = default)
+    public async Task<bool> SendSessionAsync(SquadSessionReport report, CancellationToken ct = default, Func<bool>? sharingEnabled = null)
     {
         if (report == null) return false;
         var sanitized = SanitizeSessionReport(report);
-        return await PostJsonSafeAsync("/session", sanitized, ct).ConfigureAwait(false);
+        return await PostJsonSafeAsync("/session", sanitized, ct, sharingEnabled).ConfigureAwait(false);
     }
 
-    public async Task<bool> SendCrashAsync(SquadCrashReport report, CrashTriageResult? triageGuard = null, CancellationToken ct = default)
+    public async Task<bool> SendCrashAsync(SquadCrashReport report, CrashTriageResult? triageGuard = null, CancellationToken ct = default, Func<bool>? sharingEnabled = null)
     {
         if (report == null) return false;
         if (triageGuard != null && !ShouldUploadCrash(triageGuard))
@@ -130,7 +176,80 @@ public sealed class SquadReportClient
             return false;
 
         var sanitized = SanitizeCrashReport(report);
-        return await PostJsonSafeAsync("/crash", sanitized, ct).ConfigureAwait(false);
+        return await PostJsonSafeAsync("/crash", sanitized, ct, sharingEnabled).ConfigureAwait(false);
+    }
+
+    static readonly HashSet<string> ValidLauncherOperations = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "setup_install", "setup_account", "setup_pack", "pack_apply", "mode_switch",
+        "account_sync", "verify_repair", "self_update", "forge_upgrade", "launch",
+        "bridge_connect", "cache_clean", "ui_exception"
+    };
+
+    static readonly HashSet<string> ValidLauncherOutcomes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ok", "recovered", "failed", "blocked"
+    };
+
+    public static bool IsValidLauncherEvent(SquadLauncherEventReport? report) =>
+        report != null &&
+        (string.Equals(report.Platform?.Trim(), "windows", StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(report.Platform?.Trim(), "linux", StringComparison.OrdinalIgnoreCase)) &&
+        !string.IsNullOrWhiteSpace(report.Operation) && ValidLauncherOperations.Contains(report.Operation.Trim()) &&
+        !string.IsNullOrWhiteSpace(report.Outcome) && ValidLauncherOutcomes.Contains(report.Outcome.Trim());
+
+    static readonly HashSet<string> ValidLauncherErrorClasses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "SetupSpace", "DiskSpace", "Network", "Timeout", "AccessDenied", "IntegrityMismatch",
+        "SteamNotReady", "ModProblems", "CaptureBlock", "VerifyUnhealthy", "AccountImportIncomplete",
+        "UnknownError", "LauncherError", "IOException", "InvalidDataException", "InvalidOperationException",
+        "ArgumentException", "NotSupportedException", "JsonException", "DirectoryNotFoundException",
+        "FileNotFoundException", "EndOfStreamException", "Win32Exception"
+    };
+
+    public void ReportLauncherEventFireAndForget(SquadLauncherEventReport report, Func<bool>? sharingEnabled = null)
+    {
+        if (!IsValidLauncherEvent(report) || (usesDefaultHttp && SuppressDefaultUploadsForTests)) return;
+        if (sharingEnabled?.Invoke() == false) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (sharingEnabled?.Invoke() == false) return;
+                await SendLauncherEventAsync(report, sharingEnabled: sharingEnabled).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Fire-and-forget: never propagate telemetry errors.
+            }
+        });
+    }
+
+    public async Task<bool> SendLauncherEventAsync(SquadLauncherEventReport report, CancellationToken ct = default, Func<bool>? sharingEnabled = null)
+    {
+        if (!IsValidLauncherEvent(report)) return false;
+        var sanitized = SanitizeLauncherEventReport(report);
+        return await PostJsonSafeAsync("/launcher", sanitized, ct, sharingEnabled).ConfigureAwait(false);
+    }
+
+    public static string ClassifyLauncherError(Exception? ex)
+    {
+        if (ex == null) return "UnknownError";
+        var typeName = ex.GetType().Name;
+        if (typeName == "SetupSpaceException") return "SetupSpace";
+        if (ex is HttpRequestException || typeName.Contains("Socket", StringComparison.Ordinal)) return "Network";
+        if (ex is TimeoutException) return "Timeout";
+        if (ex is UnauthorizedAccessException || typeName == "SecurityException") return "AccessDenied";
+        var msg = ex.Message ?? "";
+        if (msg.Contains("SHA-256", StringComparison.OrdinalIgnoreCase) ||
+            msg.Contains("hash", StringComparison.OrdinalIgnoreCase) ||
+            msg.Contains("integrity", StringComparison.OrdinalIgnoreCase))
+            return "IntegrityMismatch";
+        if (msg.Contains("disk space", StringComparison.OrdinalIgnoreCase) ||
+            msg.Contains("not enough space", StringComparison.OrdinalIgnoreCase) ||
+            msg.Contains("free space", StringComparison.OrdinalIgnoreCase))
+            return "DiskSpace";
+        return ValidLauncherErrorClasses.Contains(typeName) ? typeName : "LauncherError";
     }
 
     public static SquadCrashReport BuildCrashReportFromSession(SquadSessionReport session, CrashTriageResult triage)
@@ -156,9 +275,9 @@ public sealed class SquadReportClient
         };
     }
 
-    async Task<bool> PostJsonSafeAsync<T>(string relativePath, T payload, CancellationToken ct)
+    async Task<bool> PostJsonSafeAsync<T>(string relativePath, T payload, CancellationToken ct, Func<bool>? sharingEnabled = null)
     {
-        if (string.IsNullOrEmpty(baseUrl)) return false;
+        if (string.IsNullOrEmpty(baseUrl) || (usesDefaultHttp && SuppressDefaultUploadsForTests)) return false;
         try
         {
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -166,6 +285,8 @@ public sealed class SquadReportClient
 
             var json = JsonSerializer.Serialize(payload, JsonOptions);
             if (Encoding.UTF8.GetByteCount(json) > MaxPayloadBytes)
+                return false;
+            if (sharingEnabled?.Invoke() == false)
                 return false;
 
             using var request = new HttpRequestMessage(HttpMethod.Post, baseUrl + relativePath);
@@ -186,11 +307,11 @@ public sealed class SquadReportClient
         {
             Player = NormalizePlayer(r.Player),
             LauncherVersion = SanitizeToken(r.LauncherVersion, 32),
-            HostLabel = string.IsNullOrWhiteSpace(r.HostLabel) ? null : ScrubDiagnosticText(r.HostLabel, 40),
+            HostLabel = string.IsNullOrWhiteSpace(r.HostLabel) ? null : ScrubUploadText(r.HostLabel, 40),
             MatchHash = string.IsNullOrWhiteSpace(r.MatchHash) ? null : SanitizeToken(r.MatchHash, 24),
             Mode = string.IsNullOrWhiteSpace(r.Mode) ? null : SanitizeToken(r.Mode, 24),
             PerfTier = string.IsNullOrWhiteSpace(r.PerfTier) ? null : SanitizeToken(r.PerfTier, 24),
-            Gpu = string.IsNullOrWhiteSpace(r.Gpu) ? null : ScrubDiagnosticText(r.Gpu, 120),
+            Gpu = string.IsNullOrWhiteSpace(r.Gpu) ? null : ScrubUploadText(r.Gpu, 120),
             RamGb = CleanFinite(r.RamGb),
             DurationSec = CleanFinite(r.DurationSec),
             AvgFps = CleanFinite(r.AvgFps),
@@ -211,16 +332,34 @@ public sealed class SquadReportClient
             MatchHash = string.IsNullOrWhiteSpace(r.MatchHash) ? null : SanitizeToken(r.MatchHash, 24),
             Mode = string.IsNullOrWhiteSpace(r.Mode) ? null : SanitizeToken(r.Mode, 24),
             PerfTier = string.IsNullOrWhiteSpace(r.PerfTier) ? null : SanitizeToken(r.PerfTier, 24),
-            Gpu = string.IsNullOrWhiteSpace(r.Gpu) ? null : ScrubDiagnosticText(r.Gpu, 120),
+            Gpu = string.IsNullOrWhiteSpace(r.Gpu) ? null : ScrubUploadText(r.Gpu, 120),
             RamGb = CleanFinite(r.RamGb),
             LogTail = logTail,
             PreselectedLogTail = logTail
         };
     }
 
+    public static SquadLauncherEventReport SanitizeLauncherEventReport(SquadLauncherEventReport r) =>
+        r with
+        {
+            Player = NormalizePlayer(r.Player),
+            LauncherVersion = SanitizeToken(r.LauncherVersion, 32),
+            Platform = string.Equals(r.Platform?.Trim(), "linux", StringComparison.OrdinalIgnoreCase) ? "linux" : "windows",
+            Operation = r.Operation.Trim().ToLowerInvariant(),
+            Outcome = r.Outcome.Trim().ToLowerInvariant(),
+            ErrorClass = string.IsNullOrWhiteSpace(r.ErrorClass) ? null : (ValidLauncherErrorClasses.Contains(r.ErrorClass.Trim()) ? r.ErrorClass.Trim() : "LauncherError"),
+            Summary = string.IsNullOrWhiteSpace(r.Summary) ? null : ScrubUploadText(r.Summary, 240),
+            Mode = string.IsNullOrWhiteSpace(r.Mode) ? null : SanitizeToken(r.Mode, 24),
+            PerfTier = string.IsNullOrWhiteSpace(r.PerfTier) ? null : SanitizeToken(r.PerfTier, 24),
+            MatchHash = string.IsNullOrWhiteSpace(r.MatchHash) ? null : SanitizeToken(r.MatchHash, 24),
+            Gpu = string.IsNullOrWhiteSpace(r.Gpu) ? null : ScrubUploadText(r.Gpu, 120),
+            RamGb = CleanFinite(r.RamGb),
+            DurationSec = CleanFinite(r.DurationSec)
+        };
+
     static string NormalizePlayer(string? player)
     {
-        var scrubbed = ScrubDiagnosticText(player, 40).Trim();
+        var scrubbed = string.IsNullOrWhiteSpace(player) ? "" : ScrubUploadText(player, 40).Trim();
         return string.IsNullOrWhiteSpace(scrubbed) ? "Anonymous" : scrubbed;
     }
 
@@ -290,8 +429,10 @@ public sealed class SquadReportClient
 
     static readonly string[] SecretKeySuffixes =
     [
-        "steamLoginSecure", "sessionid", "token", "ticket", "password", "secret",
-        "apikey", "api_key", "api-key", "api.key", "private_key", "authorization", "invitation"
+        "steamLoginSecure", "sessionid", "token", "ticket", "password", "passwd", "secret",
+        "apikey", "api_key", "api-key", "api.key",
+        "privatekey", "private_key", "private-key", "private.key",
+        "authorization", "invitation"
     ];
 
     static readonly Regex ExactSteamIdRegex = new(@"^7656119\d{10}$", RegexOptions.Compiled, RegexTimeout);

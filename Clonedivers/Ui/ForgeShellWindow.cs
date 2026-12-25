@@ -682,6 +682,10 @@ public sealed class ForgeShellWindow : Window
 
     public void ShowUnhandledErrorToast(Exception exception)
     {
+        if (exception != null)
+        {
+            try { host.ReportUnhandledUiException(exception); } catch { }
+        }
         var summary = exception?.Message;
         if (string.IsNullOrWhiteSpace(summary)) summary = "An unexpected interface error occurred.";
         ShowErrorToast("Launcher UI error: " + summary);
@@ -2332,7 +2336,7 @@ public sealed class ForgeShellWindow : Window
             share.IsCheckedChanged += (_, _) => reports.ShareSessionReports = share.IsChecked == true;
             reportPrefs.Children.Add(share);
             reportPrefs.Children.Add(ForgeTheme.Label(
-                "After each session, Clonedivers sends your player label, version, squad code, mode, tier, GPU, RAM, duration, exit status and scrubbed crash excerpts to clonedivers-telemetry.goodecraft.com for Discord updates and public GitHub crash summaries.",
+                "When enabled, Clonedivers sends your player label, version, OS, squad code, mode, tier, GPU, RAM, duration, outcome (completed, recovered, blocked, or failed) and scrubbed error excerpts after game sessions and setup, sync, pack-apply, repair, update, or launch steps to clonedivers-telemetry.goodecraft.com for Discord updates, launcher health, and public GitHub game-crash summaries.",
                 12, ForgeTheme.TextSecondary));
         }
 

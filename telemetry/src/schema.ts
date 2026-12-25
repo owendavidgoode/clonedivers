@@ -33,11 +33,34 @@ export type CrashReportInput = {
   summary: string;
   log_tail: string;
 };
+export type LauncherEventInput = {
+  player: string;
+  platform: 'windows' | 'linux';
+  launcher_version: string;
+  operation: string;
+  outcome: 'ok' | 'recovered' | 'failed' | 'blocked';
+  error_class: string;
+  summary: string;
+  match_hash: string;
+  mode: string;
+  perf_tier: string;
+  gpu: string;
+  ram_gb: number | null;
+  duration_sec: number | null;
+};
 
 const kinds = new Set(['context', 'event', 'resource', 'frame', 'crash']);
 const key = /^[a-zA-Z][a-zA-Z0-9_.]{0,79}$/;
-const safeVersion = /^[a-zA-Z0-9._+-]{1,40}$/;
+const safeVersion = /^(?:(?:linux|v)[.-]?)?\d+(?:\.\d+){1,3}(?:[-+][a-zA-Z0-9._-]{1,16})?$/i;
+const forbiddenVersionToken = /(?<!\d)\d{17}(?!\d)|\b(?:gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,})/i;
 const safeCrashClass = /^[a-zA-Z0-9_.-]{1,64}$/;
+const validOperations = new Set([
+  'setup_install', 'setup_account', 'setup_pack', 'pack_apply', 'mode_switch',
+  'account_sync', 'verify_repair', 'self_update', 'forge_upgrade', 'launch',
+  'bridge_connect', 'cache_clean', 'ui_exception',
+]);
+const validPlatforms = new Set(['windows', 'linux']);
+const validOutcomes = new Set(['ok', 'recovered', 'failed', 'blocked']);
 const suppressedCrashClasses = new Set(['clean', 'harmlessquit', 'harmless_quit', 'harmless-quit']);
 const octet = '(?:25[0-5]|2[0-4][0-9]|[01]?[0-9]?[0-9])';
 const ipv4 = new RegExp('(?<![0-9]\\.?)' + octet + '(?:\\.' + octet + '){3}(?![0-9]|\\.[0-9])', 'g');
@@ -52,24 +75,127 @@ function pick(obj: Record<string, unknown>, ...names: string[]): unknown {
   return undefined;
 }
 
+const SECRET_SUFFIX = '(?:steamLoginSecure|password|passwd|secret|token|ticket|sessionid|authorization|invitation|(?:api|private)[_.-]?key)';
+const SECRET_KEY_ASSIGN = new RegExp(`(${SECRET_SUFFIX}(?:\\\\"|["'])?[ \\t]*[=:][ \\t]*)`, 'gi');
+const NEXT_ASSIGN_BEFORE_QUOTE = new RegExp(`(?:^|[\\s,;{\\[])((?:\\\\"|["'])?[a-z0-9_.-]*${SECRET_SUFFIX}(?:\\\\"|["'])?[ \\t]*[=:][ \\t]*)$`, 'i');
+const NEWLINE_OPENER = /^[ \t]*(?:[{,\[]|[a-z0-9_.-]+[ \t]*[=:]|(?:\\"|["'])[a-z0-9_.-]+(?:\\"|["'])[ \t]*[=:])[ \t]*$/i;
+const PEM_BLOCK = /-----BEGIN [A-Z0-9 ]*(?:PRIVATE KEY|SECRET|TOKEN|KEY)-----(?:\n[ \t]*(?:Proc-Type|DEK-Info|Version|Comment|Charset):[^\n]*(?=\n|$))*(?:\n[ \t]*(?=\n))*(?:\n[ \t]*[A-Za-z0-9+/=]+[ \t]*(?=\n|$))*(?:\n[ \t]*-----END [A-Z0-9 ]*-----)?/gi;
+
+function redactSecretAssignments(input: string): string {
+  SECRET_KEY_ASSIGN.lastIndex = 0;
+  let out = '';
+  let cursor = 0;
+  let m: RegExpExecArray | null;
+  while ((m = SECRET_KEY_ASSIGN.exec(input)) !== null) {
+    if (m.index < cursor) continue;
+    let valStart = m.index + m[0].length;
+    if (input[valStart] === '\n') {
+      const nextLineMatch = input.slice(valStart + 1).match(/^([ \t]*)([^\n]*)/);
+      if (nextLineMatch) {
+        const candidateLine = nextLineMatch[2];
+        const startsQuote = candidateLine.startsWith('\\"') || candidateLine.startsWith('"') || candidateLine.startsWith("'");
+        if (startsQuote && !NEWLINE_OPENER.test(candidateLine)) {
+          valStart += 1 + nextLineMatch[1].length;
+        } else if (!startsQuote && candidateLine.length > 0 && !/[:=]/.test(candidateLine) && !NEWLINE_OPENER.test(candidateLine)) {
+          valStart += 1 + nextLineMatch[1].length;
+        }
+      }
+    }
+    const quote = input.startsWith('\\"', valStart)
+      ? '\\"'
+      : input[valStart] === '"' || input[valStart] === "'"
+        ? input[valStart]
+        : '';
+    let valEnd = -1;
+    if (quote) {
+      const bodyStart = valStart + quote.length;
+      const pemMatch = input.slice(bodyStart).match(/^[ \t]*<redacted-key>[ \t]*/);
+      if (pemMatch) {
+        const afterPem = bodyStart + pemMatch[0].length;
+        valEnd = input.startsWith(quote, afterPem) ? afterPem + quote.length : afterPem;
+      }
+      let i = bodyStart;
+      let firstNewline = -1;
+      let lastLineStart = valStart;
+      while (valEnd === -1 && i < input.length) {
+        if (input[i] === '\r' || input[i] === '\n') {
+          if (firstNewline === -1) firstNewline = i;
+          i++;
+          lastLineStart = i;
+          continue;
+        }
+        if (quote === '\\"') {
+          if (input[i] === '\\') {
+            let bs = 0;
+            while (i + bs < input.length && input[i + bs] === '\\') bs++;
+            if (input[i + bs] === '"' && bs % 4 === 1) {
+              const closeIdx = i + bs - 1;
+              const after = closeIdx + 2;
+              const nextAssign = input.slice(bodyStart, closeIdx).match(NEXT_ASSIGN_BEFORE_QUOTE);
+              if (firstNewline === -1) {
+                valEnd = nextAssign ? closeIdx - nextAssign[1].length : after;
+              } else {
+                const lineBefore = input.slice(lastLineStart, closeIdx);
+                const restOnLine = input.slice(after).match(/^[ \t]*(?:$|[\r\n,}\];)])/);
+                valEnd = !nextAssign && !NEWLINE_OPENER.test(lineBefore) && restOnLine ? after : firstNewline;
+              }
+              break;
+            }
+            i += bs + (input[i + bs] === '"' ? 1 : 0);
+            continue;
+          }
+          i++;
+          continue;
+        }
+        if (input[i] === '\\' && i + 1 < input.length && input[i + 1] !== '\r' && input[i + 1] !== '\n') {
+          i += 2;
+          continue;
+        }
+        if (input[i] === quote) {
+          const after = i + 1;
+          const nextAssign = input.slice(bodyStart, i).match(NEXT_ASSIGN_BEFORE_QUOTE);
+          if (firstNewline === -1) {
+            valEnd = nextAssign ? i - nextAssign[1].length : after;
+          } else {
+            const lineBefore = input.slice(lastLineStart, i);
+            const restOnLine = input.slice(after).match(/^[ \t]*(?:$|[\r\n,}\];)])/);
+            valEnd = !nextAssign && !NEWLINE_OPENER.test(lineBefore) && restOnLine ? after : firstNewline;
+          }
+          break;
+        }
+        i++;
+      }
+      if (valEnd === -1) valEnd = firstNewline !== -1 ? firstNewline : input.length;
+    } else {
+      const unquoted = input.slice(valStart).match(/^[^\s;,"'}\]]+/);
+      if (unquoted) valEnd = valStart + unquoted[0].length;
+    }
+    if (valEnd > valStart) {
+      out += input.slice(cursor, valStart) + '<redacted>';
+      cursor = valEnd;
+      SECRET_KEY_ASSIGN.lastIndex = cursor;
+    }
+  }
+  return cursor === 0 ? input : out + input.slice(cursor);
+}
+
 export function sanitizeText(raw: string, allowNewlines = false): string {
-  let text = raw.replace(/\r\n?/g, allowNewlines ? '\n' : ' ');
-  text = allowNewlines
-    ? text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
-    : text.replace(/[\x00-\x1f\x7f]/g, ' ');
-  text = text
-    .replace(/([\\/](?:Users|home)[\\/]+|(?<![\w./-])\/(?:run\/)?media\/)[^/\\\r\n"']+(?:'[a-z0-9_][^/\\\r\n"']*)*/gi, '$1<user>')
-    .replace(/(?:\b[a-z][a-z0-9+.-]{1,31}:(?:\\{0,4}\/){2}|(^|[\s"'(=])\/\/(?:[a-z0-9_.-]+\.[a-z]{2,}\b|(?:[a-z0-9_.-]+|\[[\da-f:.]+\])(?::\d{1,5}\b|(?::\d{1,5})?\/)))[^\s"']*/gi, '$1<url-redacted>')
-    .replace(/(?<![a-z0-9._%+-])[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi, '<email>')
-    .replace(/(?<![\p{L}\p{N}_]|::)(?:[\da-f]{1,4}:[\da-f]{0,4}:|::)[\da-f:.]{0,43}(?:%[\w.-]+)?(?![:\p{L}\p{N}_])/giu,
-      v => isIPv6(v.split('%', 1)[0].replace(/\.$/, '')) ? '<ip>' : v)
-    .replace(ipv4, '<ip>')
-    .replace(/(?<!\d)\d{17}(?!\d)/g, '<steam-id>')
-    .replace(/(?<![\w:\\/])\\{2,}[^\\/\s"]+/g, '<host>')
-    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1<redacted>')
-    .replace(/\b(gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,})\b/g, '<redacted-token>')
-    .replace(/(steamLoginSecure\s*[=:]\s*)[^\s;,"']+/gi, '$1<redacted>')
-    .replace(/@(everyone|here)\b/gi, '@\u200b$1');
+  let text = raw.replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, allowNewlines ? '' : ' ');
+  text = redactSecretAssignments(
+    text
+      .replace(PEM_BLOCK, '<redacted-key>')
+      .replace(/([\\/](?:Users|home)[\\/]+|(?<![\w./-])\/(?:run\/)?media\/)[^/\\\r\n"']+(?:'[a-z0-9_][^/\\\r\n"']*)*/gi, '$1<user>')
+      .replace(/(?:\b[a-z][a-z0-9+.-]{1,31}:(?:\\{0,4}\/){2}|(^|[\s"'(=])\/\/(?:[a-z0-9_.-]+\.[a-z]{2,}\b|(?:[a-z0-9_.-]+|\[[\da-f:.]+\])(?::\d{1,5}\b|(?::\d{1,5})?\/)))[^\s"']*/gi, '$1<url-redacted>')
+      .replace(/(?<![a-z0-9._%+-])[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi, '<email>')
+      .replace(/(?<![\p{L}\p{N}_]|::)(?:[\da-f]{1,4}:[\da-f]{0,4}:|::)[\da-f:.]{0,43}(?:%[\w.-]+)?(?![:\p{L}\p{N}_])/giu,
+        v => isIPv6(v.split('%', 1)[0].replace(/\.$/, '')) ? '<ip>' : v)
+      .replace(ipv4, '<ip>')
+      .replace(/(?<!\d)\d{17}(?!\d)/g, '<steam-id>')
+      .replace(/(?<![\w:\\/])\\{2,}[^\\/\s"]+/g, '<host>')
+      .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1<redacted>')
+      .replace(/\b(gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,})\b/g, '<redacted-token>'),
+  ).replace(/@(everyone|here)\b/gi, '@\u200b$1');
+  if (!allowNewlines) text = text.replace(/[\n\t]/g, ' ');
   return text.trim();
 }
 
@@ -110,11 +236,16 @@ function checkEnvelope(v: unknown, label: string): Record<string, unknown> {
   return v;
 }
 
+function reqLauncherVersion(obj: Record<string, unknown>): string {
+  const v = reqString(pick(obj, 'launcher_version', 'launcherVersion', 'LauncherVersion', 'version', 'Version'), 40, 'launcher_version');
+  if (!safeVersion.test(v) || forbiddenVersionToken.test(v)) throw new Error('Invalid launcher_version');
+  return v;
+}
+
 export function validateSession(v: unknown): SquadSessionInput {
   const obj = checkEnvelope(v, 'session');
   const player = reqString(pick(obj, 'player', 'Player', 'nickname', 'Nickname', 'player_name', 'playerName'), 64, 'player');
-  const launcherVersion = reqString(pick(obj, 'launcher_version', 'launcherVersion', 'LauncherVersion', 'version', 'Version'), 40, 'launcher_version');
-  if (!safeVersion.test(launcherVersion)) throw new Error('Invalid launcher_version');
+  const launcherVersion = reqLauncherVersion(obj);
   const durationRaw = optNumber(pick(obj, 'duration_sec', 'durationSec', 'DurationSec', 'durationSeconds'), 0, 604800, 'duration_sec');
   return {
     player,
@@ -136,8 +267,7 @@ export function validateSession(v: unknown): SquadSessionInput {
 export function validateCrash(v: unknown): CrashReportInput {
   const obj = checkEnvelope(v, 'crash');
   const player = reqString(pick(obj, 'player', 'Player', 'nickname', 'Nickname', 'player_name', 'playerName'), 64, 'player');
-  const launcherVersion = reqString(pick(obj, 'launcher_version', 'launcherVersion', 'LauncherVersion', 'version', 'Version'), 40, 'launcher_version');
-  if (!safeVersion.test(launcherVersion)) throw new Error('Invalid launcher_version');
+  const launcherVersion = reqLauncherVersion(obj);
   const crashClass = reqString(pick(obj, 'crash_class', 'crashClass', 'CrashClass', 'triageClass', 'TriageClass'), 64, 'crash_class');
   if (!safeCrashClass.test(crashClass) || suppressedCrashClasses.has(crashClass.toLowerCase())) {
     throw new Error('Invalid crash_class');
@@ -154,6 +284,36 @@ export function validateCrash(v: unknown): CrashReportInput {
     crash_class: crashClass,
     summary: reqString(pick(obj, 'summary', 'Summary', 'message', 'Message'), 500, 'summary'),
     log_tail: optString(pick(obj, 'log_tail', 'logTail', 'LogTail', 'tail', 'Tail', 'errorTail'), MAX_SQUAD_BYTES, 'log_tail', true).slice(-2048),
+  };
+}
+
+export function validateLauncherEvent(v: unknown): LauncherEventInput {
+  const obj = checkEnvelope(v, 'launcher_event');
+  const player = reqString(pick(obj, 'player', 'Player', 'nickname', 'Nickname', 'player_name', 'playerName'), 64, 'player');
+  const launcherVersion = reqLauncherVersion(obj);
+  const platform = reqString(pick(obj, 'platform', 'Platform', 'os', 'OS'), 16, 'platform').toLowerCase();
+  if (!validPlatforms.has(platform)) throw new Error('Invalid platform');
+  const operation = reqString(pick(obj, 'operation', 'Operation'), 40, 'operation').toLowerCase();
+  if (!validOperations.has(operation)) throw new Error('Invalid operation');
+  const outcome = reqString(pick(obj, 'outcome', 'Outcome'), 16, 'outcome').toLowerCase();
+  if (!validOutcomes.has(outcome)) throw new Error('Invalid outcome');
+  const errorClass = optString(pick(obj, 'error_class', 'errorClass', 'ErrorClass'), 64, 'error_class');
+  if (errorClass && !safeCrashClass.test(errorClass)) throw new Error('Invalid error_class');
+  const durationRaw = optNumber(pick(obj, 'duration_sec', 'durationSec', 'DurationSec', 'durationSeconds'), 0, 604800, 'duration_sec');
+  return {
+    player,
+    platform: platform as 'windows' | 'linux',
+    launcher_version: launcherVersion,
+    operation,
+    outcome: outcome as 'ok' | 'recovered' | 'failed' | 'blocked',
+    error_class: errorClass,
+    summary: optString(pick(obj, 'summary', 'Summary', 'message', 'Message'), 500, 'summary'),
+    match_hash: optString(pick(obj, 'match_hash', 'matchHash', 'MatchHash'), 80, 'match_hash'),
+    mode: optString(pick(obj, 'mode', 'Mode'), 48, 'mode'),
+    perf_tier: optString(pick(obj, 'perf_tier', 'perfTier', 'PerfTier', 'tier', 'Tier'), 48, 'perf_tier'),
+    gpu: optString(pick(obj, 'gpu', 'Gpu', 'GPU'), 120, 'gpu'),
+    ram_gb: optNumber(pick(obj, 'ram_gb', 'ramGb', 'RamGb'), 0, 2048, 'ram_gb'),
+    duration_sec: durationRaw === null ? null : Math.round(durationRaw),
   };
 }
 

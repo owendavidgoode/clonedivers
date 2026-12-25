@@ -1602,6 +1602,89 @@ internal static class Milestone1CoreTests
         var fastTimeoutClient = new SquadReportClient(slowHttp, "https://clonedivers-telemetry.goodecraft.com", TimeSpan.FromMilliseconds(120));
         var timedOutCleanly = !await fastTimeoutClient.SendSessionAsync(session);
         check(timedOutCleanly, "SquadReportClient enforces bounded timeout and returns false without throwing");
+
+        // Launcher behavior telemetry (/launcher), error classification, privacy scrubbing, opt-out, and UI exception flood guard
+        var launcherEvents = new List<string>();
+        var eventSignal = new SemaphoreSlim(0);
+        using var launcherHttp = new HttpClient(new MockHttpHandler((req, _) =>
+        {
+            if (req.RequestUri!.AbsolutePath == "/launcher")
+            {
+                var body = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                lock (launcherEvents) { launcherEvents.Add(body); }
+                eventSignal.Release();
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"ok\":true}") });
+        }));
+        var launcherClient = new SquadReportClient(launcherHttp, "https://clonedivers-telemetry.goodecraft.com", TimeSpan.FromSeconds(5));
+        var launcherOk = await launcherClient.SendLauncherEventAsync(new SquadLauncherEventReport(
+            Player: $"Fives {Environment.MachineName} 76561198012345678",
+            LauncherVersion: "2.6.1",
+            Platform: "Windows",
+            Operation: "setup_pack",
+            Outcome: "FAILED",
+            ErrorClass: "DiskSpace",
+            Summary: "Failed writing C:\\Users\\OwenSecret\\HellForge and //JONES-NAS/pack.zip with Bearer secret999 {'token':'CanarySingle','privateKey':'CanaryPriv'} passwd=\"CanaryTrunc",
+            Mode: "empire",
+            PerfTier: "high",
+            MatchHash: "r31-85d9",
+            Gpu: $"RTX 4070 {Environment.MachineName} 203.0.113.9",
+            RamGb: 32.0,
+            DurationSec: 47.5));
+        var badOpRejected = !await launcherClient.SendLauncherEventAsync(new SquadLauncherEventReport("Rex", "2.6.1", "windows", "unknown_op", "ok"));
+        var badOutcomeRejected = !await launcherClient.SendLauncherEventAsync(new SquadLauncherEventReport("Rex", "2.6.1", "windows", "setup_pack", "exploded"));
+        check(launcherOk && badOpRejected && badOutcomeRejected && launcherEvents.Count == 1 &&
+              launcherEvents[0].Contains("\"platform\":\"windows\"", StringComparison.Ordinal) &&
+              launcherEvents[0].Contains("\"operation\":\"setup_pack\"", StringComparison.Ordinal) &&
+              launcherEvents[0].Contains("\"outcome\":\"failed\"", StringComparison.Ordinal) &&
+              launcherEvents[0].Contains("\"errorClass\":\"DiskSpace\"", StringComparison.Ordinal) &&
+              !launcherEvents[0].Contains("76561198012345678", StringComparison.Ordinal) &&
+              !launcherEvents[0].Contains(Environment.MachineName, StringComparison.OrdinalIgnoreCase) &&
+              !launcherEvents[0].Contains("203.0.113", StringComparison.Ordinal) &&
+              !launcherEvents[0].Contains("OwenSecret", StringComparison.Ordinal) &&
+              !launcherEvents[0].Contains("JONES-NAS", StringComparison.Ordinal) &&
+              !launcherEvents[0].Contains("secret999", StringComparison.Ordinal) &&
+              !launcherEvents[0].Contains("Canary", StringComparison.Ordinal),
+              "SquadReportClient posts /launcher with allowlisted operation/outcome and masks machine names, IPs, paths, hosts, and tokens across Player, Gpu, and Summary");
+
+        check(SquadReportClient.ClassifyLauncherError(new HttpRequestException("504")) == "Network" &&
+              SquadReportClient.ClassifyLauncherError(new InvalidDataException("SHA-256 verification failed")) == "IntegrityMismatch" &&
+              SquadReportClient.ClassifyLauncherError(new IOException("There is not enough space on the disk")) == "DiskSpace" &&
+              SquadReportClient.ClassifyLauncherError(new UnauthorizedAccessException("denied")) == "AccessDenied",
+              "ClassifyLauncherError maps network, integrity, disk space, and permission failures to stable error classes");
+
+        await eventSignal.WaitAsync(TimeSpan.FromSeconds(3)); // consume initial SendLauncherEventAsync release
+        var winPrefs = new HellForgePreferences { PlayerLabel = "Cody", Mode = "empire", ShareSessionReports = true };
+        await using var winHost = new WindowsForgeHost(winPrefs, updatedToVersion: "2.6.1")
+        {
+            SquadReporter = launcherClient,
+            ReadSetupDrives = () => []
+        };
+        // Duplicate consecutive UI exceptions are suppressed and total UI exceptions per session cap at 5
+        winHost.ReportUnhandledUiException(new InvalidOperationException("Layout failed at C:\\Users\\CodySecret\\Desktop"));
+        winHost.ReportUnhandledUiException(new InvalidOperationException("Layout failed at C:\\Users\\CodySecret\\Desktop"));
+        for (int i = 0; i < 8; i++)
+            winHost.ReportUnhandledUiException(new InvalidOperationException($"Distinct render error {i}"));
+        for (int i = 0; i < 5; i++)
+            await eventSignal.WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.Delay(80);
+        int countAfterBurst;
+        bool allScrubbed;
+        lock (launcherEvents)
+        {
+            countAfterBurst = launcherEvents.Count;
+            allScrubbed = launcherEvents.All(b => !b.Contains("CodySecret", StringComparison.Ordinal));
+        }
+        check(countAfterBurst == 6 && allScrubbed,
+              "WindowsForgeHost deduplicates consecutive identical UI exceptions, caps ui_exception uploads at 5 per run, and scrubs user paths");
+
+        winPrefs.ShareSessionReports = false;
+        winHost.ReportLauncherOp("pack_apply", "failed", "DiskSpace", "Should not upload when disabled");
+        await Task.Delay(80);
+        lock (launcherEvents)
+        {
+            check(launcherEvents.Count == 6, "WindowsForgeHost suppresses launcher telemetry when ShareSessionReports is disabled");
+        }
     }
 
     static async Task TestWhatsNewFetcherAsync(Action<bool, string> check)
