@@ -413,7 +413,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
             try
             {
                 var cache = ForgeDiskManager.GetCacheRoot(root);
-                var folders = PackSizeEstimator.CollectSearchFolders(root, cache, GameLocator.AutoDetect());
+                var folders = PackSizeEstimator.CollectSearchFolders(root, cache);
                 est = PackSizeEstimator.EstimateMemoized(isRegular, selection, folders, applied, cache);
             }
             catch
@@ -780,8 +780,13 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
     public Task InstallSelfShortcutsAsync() => Task.CompletedTask;
     public void DismissSelfInstallBanner() { }
 
-    public Task<WhatsNewResult> FetchWhatsNewAsync(string? versionOrTag, CancellationToken ct = default) =>
-        WhatsNewFetcher.FetchAsync(versionOrTag, ct, isLinux: true);
+    internal HttpClient? ReleaseNotesClient { get; init; }
+    public Task<WhatsNewResult> FetchWhatsNewAsync(string? versionOrTag, CancellationToken ct = default)
+    {
+        if (launcherUpdate?.Available is { Tag: { Length: > 0 } tag } offer && offer.Version == versionOrTag)
+            versionOrTag = tag;
+        return WhatsNewFetcher.FetchAsync(versionOrTag, ct, ReleaseNotesClient, isLinux: true);
+    }
 
     public void ToggleSoundEffects()
     {
@@ -1058,9 +1063,12 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback
 
         if (await player.ActivateInstalledAsync(ct, SetProgress))
         {
-            await FinishAccountAsync(ct);
+            if (ct.IsCancellationRequested)
+                toastNotice = "Mode applied. The rest of setup was cancelled.";
+            else
+                await FinishAccountAsync(ct);
             ScheduleSizeEstimate();
-            return true;
+            return !ct.IsCancellationRequested;
         }
         var plan = await player.PlanAppearanceAsync(null, ct, throttler.AsProgress());
         if (plan.Missing.Count > 0)

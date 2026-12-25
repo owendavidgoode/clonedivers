@@ -51,7 +51,7 @@ jobs:
         run: dotnet run --project Clonedivers.ForgeBridge.Tests -c Release -- --budget-only
       - name: Test wrapper lifetime with shell stand-ins
         run: bash tools/qa-hellforge-lifetime.sh
-      - name: Check Forge edition update-channel isolation
+      - name: Test Forge player, downloads and update-channel isolation
         run: dotnet run --project Clonedivers.Linux.Tests -c Release -p:ForgeEdition=true -- --forge-channel-only --expected-forge-edition
       - name: Compile native Forge UI and check terminal help
         run: |

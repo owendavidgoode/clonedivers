@@ -340,6 +340,8 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
         {
             var json = await connection.RunAsync(["player-status"], ct);
             State = json.Deserialize<ForgePlayerState>(HellForgePack.Json) ?? throw new InvalidDataException("Missing player status.");
+            if (State is { Ready: true, Mods: { } catalog } && HellForgePreset.Problem(catalog, checkOrder: true) is { } problem)
+                State = State with { Ready = false, Detail = problem };
             // A replacement can start before we ever see an idle status.
             // Older bridges may omit the ID. The bridge still checks each stop.
             if (!State.Status.Running || (ownedRunId is { } ours && State.ActiveRunId is { } active && active != ours))
@@ -400,6 +402,12 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
                 StaleCleanupLogger?.Invoke("stale-session-cleanup", $"Cleaned {cleaned.Count} post-crash orphaned session wrapper(s) before launch: {string.Join(", ", cleaned)}");
                 await RefreshAsync(ct);
             }
+        }
+        if (CanLaunch && Preferences.GalacticWar is { } war && State?.Status.GalacticWar != war)
+        {
+            await SetGalacticWarAsync(war, ct);
+            if (State?.Status.GalacticWar != war)
+                throw new InvalidOperationException("HellForge did not confirm the selected Galactic War mode.");
         }
         if (!CanLaunch) throw new InvalidOperationException(State?.Detail ?? Error ?? "Finish Forge setup before launching.");
         var result = await connection.RunAsync(["play", "--profile", "default"], ct);
@@ -507,7 +515,7 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
     {
         if (SessionActive) throw new InvalidOperationException("End the current session before applying this mode.");
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        progress?.Invoke(new("Checking installed pack", "Verifying the selected loadout…", IsIndeterminate: true, CanCancel: true));
+        progress?.Invoke(new("Checking installed pack", "Verifying the selected loadout…", IsIndeterminate: true, CanCancel: false));
         await SelectAsync(ct);
         var activation = connection.RunAsync(["activate-pack"], ct);
         // The bridge returns a final verdict only. Keep awaiting it even during cancellation.
@@ -515,11 +523,12 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
         {
             if (await Task.WhenAny(activation, Task.Delay(1000)) == activation) break;
             progress(new("Checking installed pack", $"Verifying files · {clock.Elapsed:m\\:ss} elapsed",
-                IsIndeterminate: true, CanCancel: true));
+                IsIndeterminate: true, CanCancel: false));
         }
         var result = await activation;
         if (!result.GetProperty("activated").GetBoolean()) return false;
-        await RefreshAsync(ct);
+        // Confirm the commit within the transport timeout. Leave import to the cancellable account step.
+        await RefreshAsync(CancellationToken.None, allowImport: false);
         return true;
     }
 
