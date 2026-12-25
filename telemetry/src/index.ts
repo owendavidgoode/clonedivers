@@ -1,5 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
-import { boundedBody, type CrashReportInput, ID, type LauncherEventInput, MAX_SQUAD_BYTES, type SquadSessionInput, validate, validateCrash, validateLauncherEvent, validateSession } from './schema.ts';
+import { boundedBody, type CrashReportInput, ID, type LauncherEventInput, MAX_SQUAD_BYTES, type SquadSessionInput, validate, validateCrash, validateLauncherEvent, validatePresence, validateSession } from './schema.ts';
 import { dashboard } from './ui.ts';
 
 export type Secrets = {
@@ -202,9 +202,9 @@ export default {
     const path = new URL(request.url).pathname;
     const token = request.headers.get('Authorization')?.replace(/^Bearer /, '') ?? '';
     try {
-      if (request.method === 'POST' && !path.startsWith('/admin/')) {
+      if ((request.method === 'POST' && !path.startsWith('/admin/')) || (request.method === 'GET' && path === '/squad/lobby')) {
         const identity = path === '/chunks' ? request.headers.get('X-Device-Id') ?? 'unknown' : request.headers.get('CF-Connecting-IP') ?? 'unknown';
-        if (!(await env.INGEST_LIMIT.limit({ key: path + ':' + identity })).success) return json({ error: 'Try later' }, 429);
+        if (!(await env.INGEST_LIMIT.limit({ key: request.method + ':' + path + ':' + identity })).success) return json({ error: 'Try later' }, 429);
       }
       if (request.method === 'GET' && path === '/') return new Response(dashboard, { headers: {
         'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
@@ -212,9 +212,29 @@ export default {
         'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer'
       }});
       if (request.method === 'GET' && path === '/health') return json({ service: 'clonedivers-telemetry', version: 2 });
+      if (request.method === 'GET' && path === '/squad/lobby') {
+        const cutoff2h = new Date(Date.now() - 2 * 3600_000).toISOString();
+        const squad = (await env.DB.prepare(`
+          SELECT player, mode, match_hash, optional_mask, director_mode, launcher_version, status, updated_utc
+          FROM squad_presence
+          WHERE updated_utc >= ?
+          ORDER BY CASE WHEN status = 'playing' THEN 0 ELSE 1 END, updated_utc DESC
+          LIMIT 32
+        `).bind(cutoff2h).all()).results;
+        return json({ squad });
+      }
       if (path.startsWith('/admin/')) {
         if (!await matches(token, env.ADMIN_TOKEN)) return json({ error: 'Unauthorized' }, 401);
         if (request.method === 'GET' && path === '/admin/squad') {
+          const cutoff2h = new Date(Date.now() - 2 * 3600_000).toISOString();
+          const lobby = (await env.DB.prepare(`
+            SELECT player, platform, launcher_version, mode, perf_tier, match_hash,
+                   optional_mask, director_mode, status, updated_utc
+            FROM squad_presence
+            WHERE updated_utc >= ?
+            ORDER BY CASE WHEN status = 'playing' THEN 0 ELSE 1 END, updated_utc DESC
+            LIMIT 32
+          `).bind(cutoff2h).all()).results;
           const sessions = (await env.DB.prepare(`
             SELECT id, received_utc, player, host_label, launcher_version, match_hash,
                    mode, perf_tier, gpu, ram_gb, duration_sec, exit_code, avg_fps, low1_fps, status_summary
@@ -241,7 +261,7 @@ export default {
             ORDER BY received_utc DESC, id DESC
             LIMIT 50
           `).all()).results;
-          return json({ sessions, crashes, launcher_events });
+          return json({ lobby, sessions, crashes, launcher_events });
         }
         if (request.method === 'GET' && path === '/admin/sessions') return json((await env.DB.prepare(`SELECT c.device_id,d.nickname,c.session_id,MIN(c.first_utc) AS start,MAX(c.last_utc) AS end,SUM(c.records) AS records,SUM(c.bytes) AS bytes,COUNT(*) AS chunks FROM chunks c JOIN devices d ON c.device_id=d.id GROUP BY c.device_id,c.session_id ORDER BY start DESC LIMIT 100`).all()).results);
         if (request.method === 'GET' && path.startsWith('/admin/session/')) {
@@ -259,6 +279,38 @@ export default {
           await env.DB.prepare('UPDATE devices SET revoked=1 WHERE id=?').bind(id).run(); return json({ ok: true });
         }
         return json({ error: 'Not found' }, 404);
+      }
+      if (request.method === 'POST' && path === '/presence') {
+        const p = validatePresence(JSON.parse(new TextDecoder().decode(await boundedBody(request, MAX_SQUAD_BYTES))));
+        const now = Date.now();
+        const updatedUtc = new Date(now).toISOString();
+        const cutoff24h = new Date(now - 24 * 3600_000).toISOString();
+        const upserted = await env.DB.prepare(`
+          INSERT INTO squad_presence(
+            player, updated_utc, platform, launcher_version, mode, perf_tier,
+            match_hash, optional_mask, director_mode, status
+          )
+          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          WHERE EXISTS (SELECT 1 FROM squad_presence WHERE player = ?)
+             OR (SELECT COUNT(*) FROM squad_presence WHERE updated_utc >= ?) < ?
+          ON CONFLICT(player) DO UPDATE SET
+            player = excluded.player,
+            updated_utc = excluded.updated_utc,
+            platform = excluded.platform,
+            launcher_version = excluded.launcher_version,
+            mode = excluded.mode,
+            perf_tier = excluded.perf_tier,
+            match_hash = excluded.match_hash,
+            optional_mask = excluded.optional_mask,
+            director_mode = excluded.director_mode,
+            status = excluded.status
+        `).bind(
+          p.player, updatedUtc, p.platform, p.launcher_version, p.mode, p.perf_tier,
+          p.match_hash, p.optional_mask, p.director_mode, p.status,
+          p.player, cutoff24h, DAILY_REPORT_LIMIT
+        ).run();
+        if (!upserted.meta.changes) return json({ error: 'Try later' }, 429);
+        return json({ ok: true, updated_utc: updatedUtc });
       }
       if (request.method === 'POST' && path === '/session') {
         const s = validateSession(JSON.parse(new TextDecoder().decode(await boundedBody(request, MAX_SQUAD_BYTES))));
@@ -440,7 +492,7 @@ export default {
       return json({ error: 'Not found' }, 404);
     } catch (e) {
       if (e instanceof SyntaxError || (e instanceof Error && /Invalid|Too large|Missing body/.test(e.message))) return json({ error: 'Invalid or oversized report' }, 400);
-      console.error(JSON.stringify({ event: 'request-failed', path: ['/chunks', '/enroll', '/session', '/crash', '/launcher'].includes(path) ? path : 'other' }));
+      console.error(JSON.stringify({ event: 'request-failed', path: ['/chunks', '/enroll', '/session', '/crash', '/launcher', '/presence', '/squad/lobby'].includes(path) ? path : 'other' }));
       return json({ error: 'Service unavailable' }, 503);
     }
   },
@@ -456,5 +508,6 @@ export default {
     await env.DB.prepare('DELETE FROM squad_sessions WHERE received_utc<?').bind(cutoff).run();
     await env.DB.prepare('DELETE FROM crash_reports WHERE received_utc<?').bind(cutoff).run();
     await env.DB.prepare('DELETE FROM launcher_events WHERE received_utc<?').bind(cutoff).run();
+    await env.DB.prepare('DELETE FROM squad_presence WHERE updated_utc<?').bind(cutoff).run();
   }
 } satisfies ExportedHandler<Env & Secrets>;

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { gzipSync } from 'node:zlib';
-import { validate, validateSession, validateCrash, sanitizeText, boundedBody, MAX_BYTES, MAX_SQUAD_BYTES } from '../src/schema.ts';
+import { validate, validateSession, validateCrash, validatePresence, sanitizeText, boundedBody, MAX_BYTES, MAX_SQUAD_BYTES } from '../src/schema.ts';
 
 const fixture = () => ({version:1,deviceId:'a'.repeat(32),sessionId:'b'.repeat(32),chunkId:'c'.repeat(32),nickname:'Squad',records:[{kind:'resource',utc:'2026-09-23T20:00:00Z',fields:{privateBytes:123,foreground:true}}]});
 
@@ -100,4 +100,45 @@ test('validates crash reports, rejects HarmlessQuit/Clean, and sanitizes paths a
   assert.throws(() => validateCrash({ player: 'Rex', launcher_version: '2.0.3', crash_class: 'Clean', summary: 'ok' }));
   assert.throws(() => validateCrash({ player: '', launcher_version: '2.0.3', crash_class: 'UnexpectedCrash', summary: 'bad' }));
   assert.throws(() => validateSession({ player: 'Rex', launcher_version: '../bad' }));
+});
+
+test('validates squad presence payloads, normalizes modes and hex masks, and rejects PII/paths/invalid enums', () => {
+  const p = validatePresence({
+    playerName: '  Owen   Goode  ',
+    platform: 'Windows',
+    launcherVersion: '2.7.0',
+    mode: 'Clones',
+    perfTier: 'high',
+    matchHash: 'R31-85D9',
+    optionalMask: '7FF',
+    directorMode: 'Adaptive-Frontline',
+    status: 'Playing',
+    gpu: 'RTX 5090 must be stripped',
+    ip: '198.51.100.9',
+  });
+  assert.equal(p.player, 'Owen Goode');
+  assert.equal(p.platform, 'windows');
+  assert.equal(p.launcher_version, '2.7.0');
+  assert.equal(p.mode, 'clonedivers');
+  assert.equal(p.match_hash, 'r31-85d9');
+  assert.equal(p.optional_mask, '7ff');
+  assert.equal(p.director_mode, 'adaptive-frontline');
+  assert.equal(p.status, 'playing');
+  assert.equal('gpu' in p, false);
+  assert.equal('ip' in p, false);
+
+  for (const invalid of [
+    { player: 'C:\\Users\\Owen', platform: 'windows', launcherVersion: '2.7.0' },
+    { player: '/home/owen', platform: 'linux', launcherVersion: '2.7.0' },
+    { player: '198.51.100.4', platform: 'windows', launcherVersion: '2.7.0' },
+    { player: '76561198000000000', platform: 'windows', launcherVersion: '2.7.0' },
+    { player: 'Owen', platform: 'darwin', launcherVersion: '2.7.0' },
+    { player: 'Owen', platform: 'windows', launcherVersion: '2.7.0', mode: 'RTX 4090' },
+    { player: 'Owen', platform: 'windows', launcherVersion: '2.7.0', matchHash: 'not-a-hash-at-all' },
+    { player: 'Owen', platform: 'windows', launcherVersion: '2.7.0', optionalMask: 'zz99' },
+    { player: 'Owen', platform: 'windows', launcherVersion: '2.7.0', directorMode: 'cheater-mode' },
+    { player: 'Owen', platform: 'windows', launcherVersion: '2.7.0', status: 'offline' },
+  ]) {
+    assert.throws(() => validatePresence(invalid));
+  }
 });

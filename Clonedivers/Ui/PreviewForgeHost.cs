@@ -15,6 +15,8 @@ public sealed class PreviewForgeHost : IForgeUiHost
     string hostSeaf = "constant";
     bool hostCorpseCleanup = true;
     string hostTheater = "clone-wars";
+    string battleDirectorMode = ForgeDirectorConfig.Standard;
+    bool legoArcadeEnabled;
     string galacticWar = "hellforge";
     bool playWithoutSync;
     bool soundEffectsEnabled = true;
@@ -77,7 +79,12 @@ public sealed class PreviewForgeHost : IForgeUiHost
             "setup-step4-pack" => 4,
             _ => 1
         };
-        if (preset == "customize-advanced")
+        if (preset == "customize")
+        {
+            battleDirectorMode = ForgeDirectorConfig.CampaignArc;
+            legoArcadeEnabled = true;
+        }
+        else if (preset == "customize-advanced")
         {
             autoPerformanceTier = false;
             performanceTier = PerformanceTierAdvisor.Low512;
@@ -86,6 +93,12 @@ public sealed class PreviewForgeHost : IForgeUiHost
             squidSkin = "mixed-covenant";
             hostChaos = "total-war";
             hostSeaf = "heavy";
+            battleDirectorMode = ForgeDirectorConfig.AdaptiveFrontline;
+            legoArcadeEnabled = true;
+        }
+        else if (preset == "home-empire")
+        {
+            battleDirectorMode = ForgeDirectorConfig.CampaignArc;
         }
     }
 
@@ -183,6 +196,20 @@ public sealed class PreviewForgeHost : IForgeUiHost
                 ActionLabel: "Install Shortcuts")
             : null;
 
+        var matchHash = SquadFingerprint.Compute(HellForgeGameplayCatalog.Current);
+        var optionalMask = SquadFingerprint.ComputeOptionalMask(null, mode, HellForgeGameplayCatalog.Current);
+        IReadOnlyList<ForgeSquadMemberState> demoLobby = preset is "home-clones" or "customize" or "customize-advanced"
+            ? [
+                new("Owen", "empire", matchHash, "7ff", ForgeDirectorConfig.CampaignArc, AppInfo.Version, "playing", "2026-12-25T18:30:00Z"),
+                new("Cody", "clonedivers", matchHash, "7f7", ForgeDirectorConfig.CampaignArc, AppInfo.Version, "lobby", "2026-12-25T18:28:00Z")
+            ]
+            : preset == "home-empire"
+                ? [
+                    new("Owen", "empire", matchHash, optionalMask, battleDirectorMode, AppInfo.Version, "playing", "2026-12-25T18:30:00Z"),
+                    new("Rex", "empire", matchHash, optionalMask, battleDirectorMode, AppInfo.Version, "lobby", "2026-12-25T18:29:00Z")
+                ]
+                : [];
+
         return new ForgeHomeState(
             PlatformTag: OperatingSystem.IsLinux() ? "HellForge · Linux" : "HellForge · Windows",
             AppVersion: AppInfo.Version,
@@ -198,7 +225,7 @@ public sealed class PreviewForgeHost : IForgeUiHost
             HostHeavySeaf: hostSeaf,
             HostFasterCorpseCleanup: hostCorpseCleanup,
             SoundEffectsEnabled: soundEffectsEnabled,
-            SquadMatchHash: SquadFingerprint.Compute(HellForgeGameplayCatalog.Current),
+            SquadMatchHash: matchHash,
             HeaderBadgeText: badgeText,
             HeaderBadgeTone: badgeTone,
             Headline: headline,
@@ -225,7 +252,12 @@ public sealed class PreviewForgeHost : IForgeUiHost
             SquidSkin: squidSkin,
             HostTheaterPreset: hostTheater,
             PlayWithoutAccountSync: playWithoutSync,
-            GalacticWar: galacticWar);
+            GalacticWar: galacticWar,
+            BattleDirectorMode: battleDirectorMode,
+            LegoArcadeEnabled: legoArcadeEnabled,
+            OptionalModMask: optionalMask,
+            SquadLobby: demoLobby,
+            SquadSharingEnabled: true);
     }
 
     public ForgeSetupState GetSetupState()
@@ -367,6 +399,30 @@ public sealed class PreviewForgeHost : IForgeUiHost
         hostCorpseCleanup = cleanup;
         if (theater != null) hostTheater = theater;
         StateChanged?.Invoke();
+        return Task.CompletedTask;
+    }
+    public Task SetBattleDirectorModeAsync(string directorMode)
+    {
+        battleDirectorMode = ForgeDirectorConfig.NormalizeMode(directorMode);
+        StateChanged?.Invoke();
+        return Task.CompletedTask;
+    }
+    public Task SetLegoArcadeAsync(bool enabled)
+    {
+        legoArcadeEnabled = enabled;
+        StateChanged?.Invoke();
+        return Task.CompletedTask;
+    }
+    public Task MatchSquadHostAsync(ForgeSquadMemberState hostMember)
+    {
+        if (hostMember != null)
+        {
+            var m = (hostMember.Mode ?? "").Trim().ToLowerInvariant();
+            if (m == "commandos") { mode = "clonedivers"; deltaSquad = true; }
+            else if (m is "clonedivers" or "empire" or "regular") mode = m;
+            battleDirectorMode = ForgeDirectorConfig.NormalizeMode(hostMember.DirectorMode);
+            StateChanged?.Invoke();
+        }
         return Task.CompletedTask;
     }
     public Task SetGalacticWarAsync(string warMode)

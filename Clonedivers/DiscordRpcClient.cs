@@ -54,11 +54,90 @@ public sealed class DiscordRpcClient : IDisposable, IAsyncDisposable
         return string.IsNullOrWhiteSpace(candidate) ? DefaultAppId : candidate;
     }
 
-    public void SetPresence(string state, string details, string largeImageKey = "clonedivers")
+    public static string FormatDirectorLabel(string? directorMode) =>
+        (directorMode ?? "").Trim().ToLowerInvariant() switch
+        {
+            "campaign-arc" => "Campaign Arc",
+            "adaptive-frontline" => "Adaptive Frontline",
+            "behind-enemy-lines" => "Behind Enemy Lines",
+            _ => "Standard"
+        };
+
+    public static string FormatPresenceDetails(string mode, bool deltaSquad = false, string? directorMode = null, bool legoArcade = false)
+    {
+        var baseDetails = ForgeTacticalCopy.DiscordPresenceDetails(mode, deltaSquad);
+        var parts = new List<string>(3) { baseDetails };
+        var normalizedDirector = (directorMode ?? "").Trim().ToLowerInvariant();
+        if (normalizedDirector is "campaign-arc" or "adaptive-frontline" or "behind-enemy-lines")
+            parts.Add(FormatDirectorLabel(normalizedDirector));
+        if (legoArcade)
+            parts.Add("LEGO Arcade");
+        return ClampString(string.Join(" · ", parts), 128);
+    }
+
+    public static string FormatPresenceState(string? squadMatchHash, int onlineSquadCount = 0, bool isLinux = false)
+    {
+        var hash = string.IsNullOrWhiteSpace(squadMatchHash) ? "r31-0000" : squadMatchHash.Trim();
+        var buildLabel = isLinux
+            ? $"Linux Build {HellForgePack.SupportedBuild}"
+            : $"Build {HellForgePack.SupportedBuild}";
+        var squadPart = onlineSquadCount > 1
+            ? $"Squad {hash} · {Math.Min(onlineSquadCount, 4)}/4 Online"
+            : $"Squad {hash}";
+        return ClampString($"{squadPart} · {buildLabel}", 128);
+    }
+
+    public static string BuildSetActivityPayload(
+        int pid,
+        long startUnixSeconds,
+        string state,
+        string details,
+        string largeImageKey = "clonedivers",
+        string? nonce = null,
+        int partySize = 0,
+        int partyMax = 4)
+    {
+        var activity = new Dictionary<string, object?>
+        {
+            ["timestamps"] = new { start = startUnixSeconds }
+        };
+        if (!string.IsNullOrWhiteSpace(state))
+            activity["state"] = ClampString(state, 128);
+        if (!string.IsNullOrWhiteSpace(details))
+            activity["details"] = ClampString(details, 128);
+        if (!string.IsNullOrWhiteSpace(largeImageKey))
+        {
+            activity["assets"] = new
+            {
+                large_image = ClampString(largeImageKey, 64),
+                large_text = "Clonedivers"
+            };
+        }
+        if (partySize > 0 && partyMax >= partySize)
+        {
+            activity["party"] = new
+            {
+                size = new[] { partySize, partyMax }
+            };
+        }
+
+        return JsonSerializer.Serialize(new
+        {
+            cmd = "SET_ACTIVITY",
+            args = new
+            {
+                pid,
+                activity
+            },
+            nonce = string.IsNullOrWhiteSpace(nonce) ? Guid.NewGuid().ToString("N") : nonce
+        });
+    }
+
+    public void SetPresence(string state, string details, string largeImageKey = "clonedivers", int partySize = 0, int partyMax = 4)
     {
         if (IsDisposed || !Enabled || string.IsNullOrWhiteSpace(appId)) return;
         var generation = Interlocked.Increment(ref presenceGeneration);
-        _ = Task.Run(() => SetPresenceCoreAsync(state, details, largeImageKey, generation, CancellationToken.None));
+        _ = Task.Run(() => SetPresenceCoreAsync(state, details, largeImageKey, partySize, partyMax, generation, CancellationToken.None));
     }
 
     public void ClearPresence()
@@ -68,14 +147,17 @@ public sealed class DiscordRpcClient : IDisposable, IAsyncDisposable
         _ = Task.Run(() => ClearPresenceCoreAsync(generation, CancellationToken.None));
     }
 
-    public Task<bool> SetPresenceAsync(string state, string details, string largeImageKey = "clonedivers", CancellationToken ct = default)
+    public Task<bool> SetPresenceAsync(string state, string details, string largeImageKey = "clonedivers", CancellationToken ct = default) =>
+        SetPresenceAsync(state, details, largeImageKey, partySize: 0, partyMax: 4, ct: ct);
+
+    public Task<bool> SetPresenceAsync(string state, string details, string largeImageKey, int partySize, int partyMax = 4, CancellationToken ct = default)
     {
         if (IsDisposed || !Enabled || string.IsNullOrWhiteSpace(appId)) return Task.FromResult(false);
         var generation = Interlocked.Increment(ref presenceGeneration);
-        return SetPresenceCoreAsync(state, details, largeImageKey, generation, ct);
+        return SetPresenceCoreAsync(state, details, largeImageKey, partySize, partyMax, generation, ct);
     }
 
-    async Task<bool> SetPresenceCoreAsync(string state, string details, string largeImageKey, long generation, CancellationToken ct)
+    async Task<bool> SetPresenceCoreAsync(string state, string details, string largeImageKey, int partySize, int partyMax, long generation, CancellationToken ct)
     {
         if (IsDisposed || !Enabled || string.IsNullOrWhiteSpace(appId)) return false;
         if (generation != Volatile.Read(ref presenceGeneration)) return false;
@@ -102,34 +184,16 @@ public sealed class DiscordRpcClient : IDisposable, IAsyncDisposable
             if (IsDisposed || !Enabled || generation != Volatile.Read(ref presenceGeneration))
                 return false;
 
-            var activity = new Dictionary<string, object?>
-            {
-                ["timestamps"] = new { start = sessionStartUnix }
-            };
-            if (!string.IsNullOrWhiteSpace(state))
-                activity["state"] = ClampString(state, 128);
-            if (!string.IsNullOrWhiteSpace(details))
-                activity["details"] = ClampString(details, 128);
-            if (!string.IsNullOrWhiteSpace(largeImageKey))
-            {
-                activity["assets"] = new
-                {
-                    large_image = ClampString(largeImageKey, 64),
-                    large_text = "Clonedivers"
-                };
-            }
-
             var nonce = Guid.NewGuid().ToString("N");
-            var payload = JsonSerializer.Serialize(new
-            {
-                cmd = "SET_ACTIVITY",
-                args = new
-                {
-                    pid = Environment.ProcessId,
-                    activity
-                },
-                nonce
-            });
+            var payload = BuildSetActivityPayload(
+                Environment.ProcessId,
+                sessionStartUnix,
+                state,
+                details,
+                largeImageKey,
+                nonce,
+                partySize,
+                partyMax);
 
             await WriteFrameAsync(transport!, OpcodeFrame, payload, timeout.Token).ConfigureAwait(false);
             if (!await ReadReplyAsync(transport!, nonce, timeout.Token).ConfigureAwait(false))
