@@ -1627,22 +1627,28 @@ static class HellForgeTests
         {
             var leakExports = Path.Combine(leakRoot, "Clonedivers-HellForge-cache", "exports");
             var leakOut = Path.Combine(leakExports, "empire-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(leakOut);
+            Directory.CreateDirectory(leakExports);
             var dlBytes = System.Text.Encoding.UTF8.GetBytes("downloaded-archive");
             var dlSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(dlBytes)).ToLowerInvariant();
             var dlFile = new PackFile { Name = "dl.patch_0", Size = dlBytes.Length, Sha256 = dlSha };
-            var localFile = new PackFile { Name = "local.patch_0", Size = 5, Sha256 = new string('b', 64) };
-            File.WriteAllBytes(Path.Combine(leakOut, dlFile.Name), dlBytes);
-            File.WriteAllBytes(Path.Combine(leakOut, localFile.Name), [1, 2, 3, 4, 5]);
+            var localSource = Path.Combine(leakRoot, "src.bin");
+            byte[] localBytes = [1, 2, 3, 4, 5];
+            File.WriteAllBytes(localSource, localBytes);
+            var localFile = new PackFile { Name = "local.patch_0", Size = localBytes.Length, Sha256 = Convert.ToHexString(SHA256.HashData(localBytes)).ToLowerInvariant() };
+            var dlSource = Path.Combine(leakRoot, "download.bin");
+            File.WriteAllBytes(dlSource, dlBytes);
             var leakSel = new HellForgePack.Selection("empire", "full", "r51", HellForgePack.SupportedBuild, new string('c', 64), [], [dlFile, localFile]);
-            var leakPlan = new HellForgePack.Plan(leakSel, leakOut, new(StringComparer.OrdinalIgnoreCase) { [localFile.Sha256] = Path.Combine(leakRoot, "src.bin") });
+            var leakPlan = new HellForgePack.Plan(leakSel, leakOut, new(StringComparer.OrdinalIgnoreCase) { [localFile.Sha256] = localSource });
+            var sources = new Dictionary<string, string> { [dlSha] = dlSource, [localFile.Sha256] = localSource };
+            void ExportFixture() => Task.Run(() => HellForgePack.ExportAsync(leakPlan with { Local = sources }, false)).GetAwaiter().GetResult();
+            ExportFixture();
+            var leakReceipt = Path.Combine(leakOut, HellForgePack.ReceiptName);
+            var receiptBytes = File.ReadAllBytes(leakReceipt);
+            File.Delete(leakReceipt);
             HellForgePack.ReclaimFailedInstallExport(leakPlan, new IOException("Not enough space for the appearance backup and replacement reserve"));
             check(File.Exists(Path.Combine(leakOut, dlFile.Name)) && File.Exists(Path.Combine(leakOut, localFile.Name)),
                 "a failed install cannot reclaim a receiptless folder based on the output path alone");
-            File.WriteAllText(Path.Combine(leakOut, "manifest.json"), JsonSerializer.Serialize(new {
-                Guid = HellForgePack.PackId("empire")["pack.".Length..], Options = Array.Empty<object>() }));
-            File.WriteAllText(Path.Combine(leakOut, HellForgePack.ReceiptName),
-                JsonSerializer.Serialize(new HellForgePack.Receipt { Selection = leakSel }, HellForgePack.Json));
+            File.WriteAllBytes(leakReceipt, receiptBytes);
             var preservedDl = Path.Combine(leakRoot, "Clonedivers-HellForge-cache", "appearance-downloads", dlSha + ".partial");
             Directory.CreateDirectory(Path.GetDirectoryName(preservedDl)!);
             File.WriteAllText(preservedDl, "paused");
@@ -1651,8 +1657,16 @@ static class HellForgeTests
                 "failed install cleanup keeps the verified export when a paused download occupies the cache path");
             File.Delete(preservedDl);
             HellForgePack.ReclaimFailedInstallExport(leakPlan, new IOException("Not enough space for the appearance backup and replacement reserve"));
-            check(!Directory.Exists(leakOut) && File.Exists(preservedDl),
+            check(!Directory.Exists(leakOut) && File.Exists(preservedDl) && File.ReadAllBytes(preservedDl).SequenceEqual(dlBytes),
                 "ReclaimFailedInstallExport deletes orphaned export folder on low-space install failure while preserving downloaded files in appearance-downloads");
+            File.Delete(preservedDl);
+            ExportFixture();
+            var edited = Path.Combine(leakOut, localFile.Name);
+            File.WriteAllBytes(edited, [5, 4, 3, 2, 1]);
+            HellForgePack.ReclaimFailedInstallExport(leakPlan, new IOException("Not enough space"));
+            check(File.Exists(edited) && File.ReadAllBytes(edited).SequenceEqual(new byte[] { 5, 4, 3, 2, 1 }) &&
+                File.Exists(Path.Combine(leakOut, dlFile.Name)) && !File.Exists(preservedDl),
+                "a same-length local edit prevents failed-install cleanup before any downloaded file moves");
 
             var lowInstall = Path.Combine(leakRoot, "HellForge");
             Directory.CreateDirectory(Path.Combine(lowInstall, "mods"));
