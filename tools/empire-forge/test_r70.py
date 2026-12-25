@@ -150,6 +150,17 @@ class Readback(unittest.TestCase):
             selected = verify.pins.selected(profile)
             self.assertTrue(all(A.patch_number(n) <= 1066 for n in selected))
 
+    def test_gcw_skybox_fleet_resources_and_vista_packages(self):
+        base_1074 = V.archive(build.folder("full") / (build.PACK + "1074"))
+        changes, report = fleet.gcw_skybox_resources(self.native, base_1074, kits=self.kits)
+        self.assertEqual(len(changes), 49)
+        self.assertEqual(len(report["vistaPackagesExtended"]), 8)
+        self.assertEqual(report["luaAddonKey"], "9283799d76d06123.a14e8dfa2cd117e2")
+        self.assertEqual(set(report["units"]), {
+            "arquitens", "mc80", "nebulon", "cr90",
+            "tie_ln", "xwing", "bolt_green", "bolt_red", "hull_flash",
+        })
+
     def test_catalog_slots_gates_and_blobs(self):
         catalog = P.read(build.CANDIDATE)["pack"]
         base = P.read(A.R71)["pack"]["files"]

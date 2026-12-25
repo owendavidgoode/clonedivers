@@ -30,6 +30,14 @@ PARTS = (
     (".stream", 0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
     (".gpu_resources", 114816, "527a864a5a0204c559dfccc1e22ce3e406fbc75ebb72782b91cf3fd3e451d0a2"),
 )
+LEGO_ARCADE_OPTION_ID = "lego-arcade"
+LEGO_ARCADE_OPTION_SPEC: dict[str, Any] = {
+    "id": LEGO_ARCADE_OPTION_ID,
+    "name": "LEGO Star Wars Arcade (Classic Stud Blaster)",
+    "description": "Equips the classic LEGO megaphone stud blaster alongside Compact LEGO minifigures and Yoda/Stormtrooper Salute.",
+    "default": False,
+    "modes": ["empire"],
+}
 PATCH = re.compile(r"9ba626afa44a3aa3\.patch_(\d+)(?:\.stream|\.gpu_resources)?")
 Validator = Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]]
 
@@ -180,6 +188,109 @@ def validate_bound_extension(candidate: dict[str, Any], baseline: dict[str, Any]
     return validator(candidate, expected)
 
 
+def opt_in_option_spec(option_id: str = LEGO_ARCADE_OPTION_ID) -> dict[str, Any]:
+    if option_id != LEGO_ARCADE_OPTION_ID:
+        raise ValueError(f"Unsupported opt-in LEGO Arcade option id: {option_id!r}")
+    return deepcopy(LEGO_ARCADE_OPTION_SPEC)
+
+
+def _check_selection_triplets(files: Sequence[dict[str, Any]], profile: str,
+                              opts: set[str], entry_matches: Callable[..., bool]) -> list[int]:
+    selected: dict[str, dict[str, Any]] = {}
+    for row in files:
+        if not entry_matches(row, profile, opts):
+            continue
+        nm = row["name"]
+        if nm in selected:
+            raise ValueError(f"Duplicate manifest selection for {nm} under {profile} {sorted(opts)}")
+        selected[nm] = row
+    mains = sorted(int(m[1]) for n in selected if (m := re.fullmatch(r"9ba626afa44a3aa3\.patch_(\d+)", n)))
+    if not mains or mains[0] != 1000:
+        raise ValueError(f"Expected patches starting at 1000 for {profile} {sorted(opts)}")
+    for slot_num in mains:
+        for suffix, _, _ in PARTS:
+            if f"9ba626afa44a3aa3.patch_{slot_num}{suffix}" not in selected:
+                raise ValueError(f"Missing companion patch_{slot_num}{suffix} for {profile} {sorted(opts)}")
+    return mains
+
+
+def propose_opt_in(baseline: dict[str, Any], validator: Validator, blob_prefix: str,
+                   opt_in_option: str = LEGO_ARCADE_OPTION_ID) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Propose an opt-in (default=False) LEGO Arcade extension that leaves standard selections untouched."""
+    spec = opt_in_option_spec(opt_in_option)
+    existing_opts = baseline["pack"].get("options", [])
+    if any(isinstance(o, dict) and o.get("id") == opt_in_option for o in existing_opts):
+        raise ValueError(f"Opt-in option {opt_in_option!r} already exists in baseline manifest")
+
+    all_slots = sorted({int(m[1]) for r in baseline["pack"]["files"] if (m := PATCH.fullmatch(r["name"]))})
+    if not all_slots or all_slots[0] != 1000 or all_slots != list(range(1000, all_slots[-1] + 1)):
+        raise ValueError("Baseline manifest slot union must be contiguous starting at 1000")
+
+    scope = validator.__globals__
+    entry_matches = scope["entry_matches"]
+    next_slots: set[int] = set()
+    for profile in PROFILES:
+        for opts in scope["reviewed_option_sets"]():
+            mains = _check_selection_triplets(baseline["pack"]["files"], profile, opts, entry_matches)
+            next_slots.add(mains[-1] + 1)
+    if len(next_slots) != 1:
+        raise ValueError("Uniform baseline tail required for single opt-in LEGO Arcade slot")
+    slot = next(iter(next_slots))
+    if slot != all_slots[-1] + 1:
+        raise ValueError("Derived opt-in slot does not immediately follow baseline slot series")
+
+    bindings = [{"slot": slot, "option": opt_in_option}]
+    added = binding_rows(bindings, blob_prefix)
+    occupied = {row["name"] for row in baseline["pack"]["files"]}
+    if occupied.intersection(row["name"] for row in added):
+        raise ValueError("Opt-in candidate slot collides with existing manifest filenames")
+    result = deepcopy(baseline)
+    result["pack"]["options"] = list(existing_opts) + [spec]
+    result["pack"]["files"].extend(added)
+    return result, bindings
+
+
+def validate_opt_in_extension(candidate: dict[str, Any], baseline: dict[str, Any],
+                              blob_prefix: str, validator: Validator,
+                              opt_in_option: str = LEGO_ARCADE_OPTION_ID) -> dict[str, Any]:
+    """Prove standard non-LEGO selections are 100% unchanged and opt-in LEGO Arcade selections append cleanly."""
+    expected, bindings = propose_opt_in(baseline, validator, blob_prefix, opt_in_option)
+    if candidate != expected:
+        raise ValueError("Only exact reviewed opt-in LEGO Arcade v2 extension (default=False) is permitted")
+    slot = bindings[0]["slot"]
+    scope = validator.__globals__
+    entry_matches = scope["entry_matches"]
+    option_sets = scope["reviewed_option_sets"]()
+    added_expected = binding_rows(bindings, blob_prefix)
+    standard_checked = 0
+    opt_in_checked = 0
+    for profile in PROFILES:
+        for opts in option_sets:
+            base_sel = [r for r in baseline["pack"]["files"] if entry_matches(r, profile, opts)]
+            std_sel = [r for r in candidate["pack"]["files"] if entry_matches(r, profile, opts)]
+            if std_sel != base_sel:
+                raise ValueError(f"Standard non-LEGO selection altered for {profile} {sorted(opts)}")
+            base_mains = _check_selection_triplets(candidate["pack"]["files"], profile, opts, entry_matches)
+            standard_checked += 1
+
+            lego_opts = set(opts) | {opt_in_option}
+            lego_sel = [r for r in candidate["pack"]["files"] if entry_matches(r, profile, lego_opts)]
+            if lego_sel != base_sel + added_expected:
+                raise ValueError(f"Opt-in LEGO Arcade selection mismatch for {profile} {sorted(lego_opts)}")
+            lego_mains = _check_selection_triplets(candidate["pack"]["files"], profile, lego_opts, entry_matches)
+            if lego_mains != base_mains + [slot] or lego_mains[-1] != base_mains[-1] + 1:
+                raise ValueError(f"Non-contiguous opt-in tail for {profile} {sorted(lego_opts)}")
+            opt_in_checked += 1
+    return {
+        "passed": True,
+        "standardCombinationsChecked": standard_checked,
+        "optInCombinationsChecked": opt_in_checked,
+        "combinationsChecked": standard_checked + opt_in_checked,
+        "standardSelectionsUnchanged": True,
+        "optInOption": opt_in_option,
+    }
+
+
 def save_new(path: Path, value: dict[str, Any]) -> str:
     raw = (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     with path.open("xb") as stream:
@@ -191,9 +302,11 @@ def save_new(path: Path, value: dict[str, Any]) -> str:
 
 def assemble(baseline_path: Path, baseline_sha256: str, artifacts: Sequence[Path],
              blob_prefix: str, output: Path, expected_slot: int | None = None,
-             split_option: str | None = None) -> dict[str, Any]:
+             split_option: str | None = None, opt_in_option: str | None = None) -> dict[str, Any]:
     if not re.fullmatch(r"[0-9a-f]{64}", baseline_sha256):
         raise ValueError("Explicit lowercase baseline SHA256 required")
+    if split_option is not None and opt_in_option is not None:
+        raise ValueError("split_option and opt_in_option are mutually exclusive")
     if output.exists():
         raise FileExistsError("Fresh local candidate directory required")
     baseline_raw = stable_read(baseline_path)
@@ -202,13 +315,19 @@ def assemble(baseline_path: Path, baseline_sha256: str, artifacts: Sequence[Path
     baseline = json.loads(baseline_raw)
     validator_path = Path(__file__).with_name("stage_and_verify_r55.py")
     validator = load_validator(validator_path)
-    bindings = derive_bindings(baseline, validator, split_option)
-    if expected_slot is not None and (len(bindings) != 1 or bindings[0]["slot"] != expected_slot):
-        raise ValueError("Expected single slot differs from actual derived binding(s)")
     inputs = verify_artifacts(artifacts)
-    candidate = deepcopy(baseline)
-    candidate["pack"]["files"].extend(binding_rows(bindings, blob_prefix))
-    selection = validate_bound_extension(candidate, baseline, bindings, blob_prefix, validator, split_option)
+    if opt_in_option is not None:
+        candidate, bindings = propose_opt_in(baseline, validator, blob_prefix, opt_in_option)
+        if expected_slot is not None and (len(bindings) != 1 or bindings[0]["slot"] != expected_slot):
+            raise ValueError("Expected single slot differs from actual derived binding(s)")
+        selection = validate_opt_in_extension(candidate, baseline, blob_prefix, validator, opt_in_option)
+    else:
+        bindings = derive_bindings(baseline, validator, split_option)
+        if expected_slot is not None and (len(bindings) != 1 or bindings[0]["slot"] != expected_slot):
+            raise ValueError("Expected single slot differs from actual derived binding(s)")
+        candidate = deepcopy(baseline)
+        candidate["pack"]["files"].extend(binding_rows(bindings, blob_prefix))
+        selection = validate_bound_extension(candidate, baseline, bindings, blob_prefix, validator, split_option)
     # All validation precedes any output creation; actual inputs are never edited.
     if stable_read(baseline_path) != baseline_raw:
         raise ValueError("Baseline changed before candidate output")
@@ -216,7 +335,9 @@ def assemble(baseline_path: Path, baseline_sha256: str, artifacts: Sequence[Path
     output.mkdir(parents=False, exist_ok=False)
     candidate_sha = save_new(output / "candidate.json", candidate)
     report = {
-        "status": "LOCAL_G36_V2_JSON_CANDIDATE_ONLY", "bindings": bindings,
+        "status": "LOCAL_G36_V2_OPT_IN_CANDIDATE_ONLY" if opt_in_option else "LOCAL_G36_V2_JSON_CANDIDATE_ONLY",
+        "bindings": bindings,
+        "optInOption": opt_in_option,
         "baseline": {"path": str(baseline_path.resolve()), "sha256": baseline_sha256},
         "validator": {"path": str(validator_path.resolve()), "sha256": VALIDATOR_SHA256},
         "toolSha256": digest(Path(__file__).read_bytes()),
@@ -249,11 +370,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--expected-slot", type=int)
     parser.add_argument("--split-option", choices=("droids",), help="Explicitly permit the reviewed droids/no-droids boundary")
+    parser.add_argument("--opt-in-option", choices=(LEGO_ARCADE_OPTION_ID,), help="Gate behind default=False lego-arcade option")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     try:
         report = assemble(args.baseline, args.baseline_sha256, [args.main, args.stream, args.gpu],
-                          args.blob_prefix, args.output, args.expected_slot, args.split_option)
+                          args.blob_prefix, args.output, args.expected_slot, args.split_option, args.opt_in_option)
         LOGGER.info("Local candidate bindings %s; %s selections; no publication", report["bindings"],
                     report["selection"]["combinationsChecked"])
         return 0

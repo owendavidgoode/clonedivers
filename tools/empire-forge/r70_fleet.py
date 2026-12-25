@@ -697,3 +697,11 @@ def resources(native: Native, pack: Archive, proc=None) -> tuple[dict, dict]:
     effects, report["particles"] = ship_particles(native, pack)
     changes.update(effects)
     return changes, report
+
+
+def gcw_skybox_resources(native: Native, pack: Archive, **kwargs) -> tuple[dict, dict]:
+    """Delegate Galactic Civil War skybox battle fleet resource compilation to gcw_fleet."""
+    import gcw_fleet
+
+    return gcw_fleet.gcw_skybox_resources(native, pack, **kwargs)
+

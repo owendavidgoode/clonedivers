@@ -26,9 +26,15 @@ import verify_candidate as VC  # noqa: E402
 from clonewars_v23.skybox_meshes import (  # noqa: E402
     SkyboxMesh,
     make_acclamator_mesh,
+    make_arquitens_mesh,
     make_bolt_mesh,
+    make_cr90_mesh,
     make_hull_flash_mesh,
     make_lucrehulk_mesh,
+    make_mc80_mesh,
+    make_nebulon_mesh,
+    make_tie_ln_mesh,
+    make_xwing_mesh,
     validate_skybox_mesh,
 )
 from clonewars_v23.hull_surfaces import mip_chain, panel_rgba, rgba_main, surface_uv
@@ -69,14 +75,126 @@ ACCLAMATOR_UID = murmur64a("clonedivers/skybox/v1/acclamator")
 LUCREHULK_UID = murmur64a("clonedivers/skybox/v1/lucrehulk")
 BOLT_BLUE_UID = murmur64a("clonedivers/skybox/v1/bolt_blue")
 BOLT_RED_UID = murmur64a("clonedivers/skybox/v1/bolt_red")
+BOLT_GREEN_UID = murmur64a("clonedivers/skybox/v1/bolt_green")
 HULL_FLASH_UID = murmur64a("clonedivers/skybox/v1/hull_flash")
+ARQUITENS_UID = murmur64a("clonedivers/skybox/v1/arquitens")
+MC80_UID = murmur64a("clonedivers/skybox/v1/mc80")
+NEBULON_UID = murmur64a("clonedivers/skybox/v1/nebulon")
+CR90_UID = murmur64a("clonedivers/skybox/v1/cr90")
+TIE_LN_UID = murmur64a("clonedivers/skybox/v1/tie_ln")
+XWING_UID = murmur64a("clonedivers/skybox/v1/xwing")
+
+NATIVE_VISTA_TEMPLATE_MAT = 0x488165054EC0B8AF
+NATIVE_VISTA_SHADER_MAT = 0xC6042E3403385D40
+NATIVE_VISTA_MASK_TEX = 0x12D4692531C1FD35
+NATIVE_EMIS_CHILD_MAT = 0x36F0C0CA89596F7B
+NATIVE_EMIS_ROOT_MAT = 0xEF050126EEDC3E05
 
 SKYBOX_UNIT_NAMES = {
     "acclamator": ("clonedivers/skybox/v1/acclamator", ACCLAMATOR_UID),
     "lucrehulk": ("clonedivers/skybox/v1/lucrehulk", LUCREHULK_UID),
     "bolt_blue": ("clonedivers/skybox/v1/bolt_blue", BOLT_BLUE_UID),
     "bolt_red": ("clonedivers/skybox/v1/bolt_red", BOLT_RED_UID),
+    "bolt_green": ("clonedivers/skybox/v1/bolt_green", BOLT_GREEN_UID),
     "hull_flash": ("clonedivers/skybox/v1/hull_flash", HULL_FLASH_UID),
+    "arquitens": ("clonedivers/skybox/v1/arquitens", ARQUITENS_UID),
+    "mc80": ("clonedivers/skybox/v1/mc80", MC80_UID),
+    "nebulon": ("clonedivers/skybox/v1/nebulon", NEBULON_UID),
+    "cr90": ("clonedivers/skybox/v1/cr90", CR90_UID),
+    "tie_ln": ("clonedivers/skybox/v1/tie_ln", TIE_LN_UID),
+    "xwing": ("clonedivers/skybox/v1/xwing", XWING_UID),
+}
+
+GCW_MATERIAL_STYLES: dict[str, dict[str, Any]] = {
+    "imp_hull_grey": {
+        "kind": "vista",
+        "rgba8": (176, 181, 188, 255),
+        "roughness": 0.42,
+        "metallic": 0.06,
+        "ao": 236,
+        "fill_rgb": (172, 178, 186),
+        "gain": 0.086,
+    },
+    "imp_dark_trench": {
+        "kind": "vista",
+        "rgba8": (68, 73, 80, 255),
+        "roughness": 0.58,
+        "metallic": 0.12,
+        "ao": 196,
+        "fill_rgb": (64, 70, 78),
+        "gain": 0.072,
+    },
+    "tie_solar_panel": {
+        "kind": "vista",
+        "rgba8": (28, 31, 38, 255),
+        "roughness": 0.34,
+        "metallic": 0.16,
+        "ao": 188,
+        "fill_rgb": (30, 34, 42),
+        "gain": 0.065,
+    },
+    "reb_hull_ivory": {
+        "kind": "vista",
+        "rgba8": (208, 202, 190, 255),
+        "roughness": 0.46,
+        "metallic": 0.05,
+        "ao": 238,
+        "fill_rgb": (204, 198, 186),
+        "gain": 0.088,
+    },
+    "reb_crimson": {
+        "kind": "vista",
+        "rgba8": (166, 44, 38, 255),
+        "roughness": 0.40,
+        "metallic": 0.06,
+        "ao": 232,
+        "fill_rgb": (164, 46, 40),
+        "gain": 0.086,
+    },
+    "reb_dark_trench": {
+        "kind": "vista",
+        "rgba8": (74, 72, 70, 255),
+        "roughness": 0.56,
+        "metallic": 0.12,
+        "ao": 196,
+        "fill_rgb": (70, 68, 66),
+        "gain": 0.072,
+    },
+    "imp_bridge_glow": {
+        "kind": "emissive",
+        "gain": 4.5,
+        "tint": (0.82, 0.91, 1.0),
+    },
+    "imp_ion_glow": {
+        "kind": "emissive",
+        "gain": 12.0,
+        "tint": (0.62, 0.82, 1.0),
+    },
+    "reb_bridge_glow": {
+        "kind": "emissive",
+        "gain": 4.5,
+        "tint": (1.0, 0.82, 0.48),
+    },
+    "reb_engine_amber": {
+        "kind": "emissive",
+        "gain": 13.5,
+        "tint": (1.0, 0.54, 0.22),
+    },
+    "vfx_bolt_green": {
+        "kind": "emissive",
+        "gain": 22.0,
+        "tint": (0.14, 1.0, 0.24),
+    },
+    "vfx_bolt_red": {
+        "kind": "emissive",
+        "gain": 22.0,
+        "tint": (1.0, 0.12, 0.08),
+    },
+    "flash_gold": {
+        "kind": "emissive",
+        "gain": 24.0,
+        "tint": (1.0, 0.78, 0.28),
+    },
 }
 
 # Material style palette:
@@ -596,6 +714,326 @@ def build_all_skybox_assets(
             raise ValueError(f"Private skybox UNIT collision for {label}: 0x{uid:016x}")
         um, ug, rep = compile_skybox_unit(
             stk_prov_main, v7_prov_main, v7_prov_gpu, mesh, mat_ids, label, textured_hull
+        )
+        resources[(uid, UNIT_T)] = P.Generated((um, b"", ug))
+        rep["idHex"] = f"0x{uid:016x}"
+        rep["murmurPath"] = SKYBOX_UNIT_NAMES[label][0]
+        unit_reports[label] = rep
+
+    return resources, retained_native_deps, {
+        "units": unit_reports,
+        "materialCount": len(mat_ids),
+        "resourceCount": len(resources),
+    }
+
+
+def build_gcw_materials_and_textures(
+    vista_template_mat: bytes,
+    emis_template_mat: bytes,
+    native_index: dict[str, Any],
+    existing_keys: set[tuple[int, int]],
+    *,
+    tex_categories: dict[int, int] | None = None,
+    panel_size: int = 64,
+) -> tuple[dict[str, int], dict[tuple[int, int], P.Generated], set[tuple[int, int]]]:
+    """Build pure-native DX12 0x0120 VISTA_SHADER + 208B emissive materials for Empire GCW skyboxes."""
+    if (
+        len(vista_template_mat) != 512
+        or struct.unpack_from("<I", vista_template_mat, 0)[0] != 0x120
+        or struct.unpack_from("<Q", vista_template_mat, 24)[0] != NATIVE_VISTA_SHADER_MAT
+        or struct.unpack_from("<I", vista_template_mat, 64)[0] != 4
+    ):
+        raise ValueError("Expected 512B 0x0120 native VISTA_TEMPLATE material")
+    if (
+        len(emis_template_mat) != 208
+        or struct.unpack_from("<I", emis_template_mat, 0)[0] != 0x120
+        or struct.unpack_from("<Q", emis_template_mat, 24)[0] != NATIVE_EMIS_ROOT_MAT
+        or struct.unpack_from("<I", emis_template_mat, 64)[0] != 0
+    ):
+        raise ValueError("Expected 208B 0x0120 zero-sampler DX12 emissive child material")
+
+    slot_offsets = {
+        struct.unpack_from("<I", vista_template_mat, 136 + 4 * i)[0]: 136 + 16 + 8 * i
+        for i in range(4)
+    }
+    required_slots = {0x848BA63B, 0x1D57DCF3, 0xCA6F2CF1, 0xCBDE381B}
+    if set(slot_offsets) != required_slots:
+        raise ValueError("Unexpected VISTA_TEMPLATE sampler slots")
+
+    cats = tex_categories or {
+        0x848BA63B: 0xF65CB0E8,
+        0x1D57DCF3: 0x0172E796,
+        0xCA6F2CF1: 0xFCE7DA44,
+    }
+    # Resolve temporary_emissive_remap_range offset in 512B 0x0120 VISTA_TEMPLATE (offset 496)
+    params = dict(struct.unpack_from("<II", vista_template_mat, 192 + i * 20) for i in range(13))
+    start = struct.unpack_from("<I", vista_template_mat, 8)[0] + struct.unpack_from("<I", vista_template_mat, 12)[0] - struct.unpack_from("<I", vista_template_mat, 120)[0]
+    remap_hash = (murmur64a("temporary_emissive_remap_range") >> 32) & 0xFFFFFFFF
+    if start != 444 or remap_hash not in params:
+        raise ValueError("Unexpected VISTA_TEMPLATE parameter table")
+    gain_offset = start + params[remap_hash]
+
+    resources: dict[tuple[int, int], P.Generated] = {}
+    mat_ids: dict[str, int] = {}
+    retained_native_deps: set[tuple[int, int]] = {
+        (NATIVE_VISTA_SHADER_MAT, MAT_T),
+        (NATIVE_VISTA_MASK_TEX, TEX_T),
+        (NATIVE_EMIS_ROOT_MAT, MAT_T),
+        (M_COLLISION, MAT_T),
+    }
+
+    def _check_private(rid: int, rkind: int, label: str) -> None:
+        if (
+            (rid, rkind) in native_index
+            or f"{rid:016x}.{rkind:016x}" in native_index
+            or (rid, rkind) in existing_keys
+            or (rid, rkind) in resources
+        ):
+            raise ValueError(f"Private GCW skybox collision for {label}: 0x{rid:016x}")
+
+    for style_name, spec in sorted(GCW_MATERIAL_STYLES.items()):
+        mid = murmur64a(f"clonedivers/skybox/gcw/v1/mat/{style_name}")
+        _check_private(mid, MAT_T, style_name)
+        if spec["kind"] == "emissive":
+            gain = float(spec["gain"])
+            r, g, b = spec["tint"]
+            payload = emis_template_mat[:-16] + struct.pack("<4f", gain, float(r), float(g), float(b))
+            resources[(mid, MAT_T)] = P.Generated((payload, b"", b""))
+            mat_ids[style_name] = mid
+            continue
+
+        albedo_tid = murmur64a(f"clonedivers/skybox/gcw/v1/tex/{style_name}/base_metal")
+        normal_tid = murmur64a(f"clonedivers/skybox/gcw/v1/tex/{style_name}/xy_ao_rough")
+        emis_tid = murmur64a(f"clonedivers/skybox/gcw/v1/tex/{style_name}/emissive")
+        for tid, tlabel in ((albedo_tid, f"{style_name}_base"), (normal_tid, f"{style_name}_norm"), (emis_tid, f"{style_name}_emis")):
+            _check_private(tid, TEX_T, tlabel)
+
+        base_px, base_mips = mip_chain(panel_rgba(spec["rgba8"], float(spec["metallic"]), panel_size), panel_size, panel_size)
+        resources[(albedo_tid, TEX_T)] = P.Generated((rgba_main(cats[0x848BA63B], panel_size, panel_size, base_mips), b"", base_px))
+
+        rough_byte = max(0, min(255, round(float(spec["roughness"]) * 255.0)))
+        ao_byte = max(0, min(255, int(spec["ao"])))
+        resources[(normal_tid, TEX_T)] = P.Generated((
+            rgba_main(cats[0x1D57DCF3], 1, 1, 1),
+            b"",
+            struct.pack("<4B", 128, 128, ao_byte, rough_byte),
+        ))
+        fr, fg, fb = spec["fill_rgb"]
+        resources[(emis_tid, TEX_T)] = P.Generated((
+            rgba_main(cats[0xCA6F2CF1], 1, 1, 1),
+            b"",
+            struct.pack("<4B", int(fr), int(fg), int(fb), 255),
+        ))
+
+        child = bytearray(vista_template_mat)
+        for slot, tid in (
+            (0x848BA63B, albedo_tid),
+            (0x1D57DCF3, normal_tid),
+            (0xCA6F2CF1, emis_tid),
+            (0xCBDE381B, NATIVE_VISTA_MASK_TEX),
+        ):
+            struct.pack_into("<Q", child, slot_offsets[slot], tid)
+        struct.pack_into("<f", child, gain_offset, float(spec["gain"]))
+        resources[(mid, MAT_T)] = P.Generated((bytes(child), b"", b""))
+        mat_ids[style_name] = mid
+
+    return mat_ids, resources, retained_native_deps
+
+
+def compile_native_skybox_unit(
+    stk_prov_main: bytes,
+    stk_prov_gpu: bytes,
+    mesh: SkyboxMesh,
+    mat_ids_by_style: dict[str, int],
+    unit_label: str,
+) -> tuple[bytes, bytes, dict[str, Any]]:
+    """Compile a procedural SkyboxMesh directly onto pure native 25480438 `0x0f3f333c23700d53`."""
+    geom_info = validate_skybox_mesh(mesh, unit_label)
+
+    stk_lps = VC.pointers(stk_prov_main, 92)
+    stk_mps = VC.pointers(stk_prov_main, 100)
+    if len(stk_lps) != 2 or len(stk_mps) != 2:
+        raise ValueError("Unexpected native 0f3f333c23700d53 layout/mesh count")
+
+    lay0_tmpl = bytearray(stk_prov_main[stk_lps[0] : stk_lps[0] + 448])
+    lay1_tmpl = bytearray(stk_prov_main[stk_lps[1] : stk_lps[1] + 448])
+    vc0, st0 = struct.unpack_from("<II", lay0_tmpl, 352)
+    ic0, _ = struct.unpack_from("<II", lay0_tmpl, 392)
+    vo0, vb0, io0, ib0 = struct.unpack_from("<4I", lay0_tmpl, 416)
+    if (vc0, st0, ic0, vb0, ib0) != (24, 20, 36, 24 * 20, 36 * 2):
+        raise ValueError("Unexpected native 0f3f333c23700d53 layout[0] helper geometry")
+    if vo0 + vb0 > len(stk_prov_gpu) or io0 + ib0 > len(stk_prov_gpu):
+        raise ValueError("Native layout[0] VB/IB slice exceeds stk_prov_gpu length")
+
+    ac1 = struct.unpack_from("<I", lay1_tmpl, 328)[0]
+    attrs1 = tuple(struct.unpack_from("<3I", lay1_tmpl, 8 + 20 * j) for j in range(ac1))
+    if attrs1 != ((0, 2, 0), (1, 30, 0), (4, 33, 0), (4, 33, 1), (4, 33, 2)):
+        raise ValueError(f"Unexpected native layout[1] attributes: {attrs1}")
+
+    used_styles = sorted({f["material"] for f in mesh.faces})
+    for st in used_styles:
+        if st not in mat_ids_by_style:
+            raise ValueError(f"{unit_label}: unknown material style {st}")
+
+    indices: list[int] = []
+    groups: list[tuple[int, int, int, int, int, int]] = []
+    thin_keys: list[int] = []
+    vc1 = len(mesh.positions)
+    for gi, st in enumerate(used_styles):
+        tk = (murmur64a(f"m_gcw_sky_{unit_label}_{st}") >> 32) & 0xFFFFFFFF
+        if tk in thin_keys or tk == 0xE9871763:
+            raise ValueError(f"{unit_label}: duplicate 32-bit material thin key 0x{tk:08x}")
+        thin_keys.append(tk)
+        start_idx = len(indices)
+        for face in mesh.faces:
+            if face["material"] == st:
+                indices.extend(face["indices"])
+        cnt_idx = len(indices) - start_idx
+        if cnt_idx <= 0 or cnt_idx % 3 != 0:
+            raise ValueError(f"{unit_label}: invalid group index count {cnt_idx} for {st}")
+        groups.append((gi, 0, vc1, start_idx, cnt_idx, 0))
+
+    components = {idx: face["component"] for face in mesh.faces for idx in face["indices"]}
+    vertices = []
+    uv_set = set()
+    for i, (p, n) in enumerate(zip(mesh.positions, mesh.normals, strict=True)):
+        uv = surface_uv(p, n, components[i])
+        uv_set.add(uv)
+        # 28-byte native unskinned vertex: float3 pos (12) + oct10_10 normal (4) + 3x f16x2 UV (12)
+        vertices.append(struct.pack("<3fI6e", *p, packed_oct_normal(n), *uv, *uv, *uv))
+    vbytes1 = b"".join(vertices)
+    ibytes1 = struct.pack(f"<{len(indices)}H", *indices)
+
+    gpu = bytearray()
+    gpu.extend(stk_prov_gpu[vo0 : vo0 + vb0])
+    gpu.extend(bytes(-len(gpu) % 64))
+    new_io0 = len(gpu)
+    gpu.extend(stk_prov_gpu[io0 : io0 + ib0])
+    for off, val in ((416, 0), (420, vb0), (424, new_io0), (428, ib0)):
+        struct.pack_into("<I", lay0_tmpl, off, val)
+
+    gpu.extend(bytes(-len(gpu) % 64))
+    new_vo1 = len(gpu)
+    gpu.extend(vbytes1)
+    gpu.extend(bytes(-len(gpu) % 64))
+    new_io1 = len(gpu)
+    gpu.extend(ibytes1)
+    for off, val in (
+        (352, vc1),
+        (356, 28),
+        (392, len(indices)),
+        (396, 0),
+        (416, new_vo1),
+        (420, len(vbytes1)),
+        (424, new_io1),
+        (428, len(ibytes1)),
+    ):
+        struct.pack_into("<I", lay1_tmpl, off, val)
+
+    at100_stk = struct.unpack_from("<I", stk_prov_main, 100)[0]
+    mnames_stk = list(struct.unpack_from("<2I", stk_prov_main, at100_stk + 4 + 4 * 2))
+
+    mh0_len = 128 + 4 + 24
+    mesh0_rec = bytearray(stk_prov_main[stk_mps[0] : stk_mps[0] + mh0_len])
+    struct.pack_into("<7f", mesh0_rec, 8, *SKYBOX_BOUNDS_BOX, SKYBOX_BOUNDS_RAD)
+
+    mesh1_hdr = bytearray(stk_prov_main[stk_mps[1] : stk_mps[1] + 128])
+    struct.pack_into("<7f", mesh1_hdr, 8, *SKYBOX_BOUNDS_BOX, SKYBOX_BOUNDS_RAD)
+    struct.pack_into("<I", mesh1_hdr, 36, 137)
+    struct.pack_into("<2I", mesh1_hdr, 104, len(thin_keys), 128)
+    struct.pack_into("<2I", mesh1_hdr, 120, len(groups), 128 + 4 * len(thin_keys))
+    mesh1_rec = (
+        bytes(mesh1_hdr)
+        + struct.pack(f"<{len(thin_keys)}I", *thin_keys)
+        + b"".join(struct.pack("<6I", *g) for g in groups)
+    )
+
+    lod_rec = (
+        struct.pack("<5I", 0x181, mnames_stk[1], 0, 1, 1)
+        + struct.pack("<2I", 28, 44)
+        + struct.pack("<ffII", 100.0, 0.0, 1, 1)
+        + struct.pack("<7fIfI", *SKYBOX_BOUNDS_BOX, SKYBOX_BOUNDS_RAD, 13, 1.0, 0)
+    )
+
+    out = bytearray(stk_prov_main)
+    if struct.unpack_from("<Q", out, 8)[0] != 0 or struct.unpack_from("<Q", out, 16)[0] != 0 or struct.unpack_from("<Q", out, 32)[0] != 0:
+        raise ValueError("Expected zero external bones/gg/sm on stk_prov_main")
+
+    def _append_section(field_off: int, blob: bytes) -> None:
+        out.extend(bytes(-len(out) % 16))
+        struct.pack_into("<I", out, field_off, len(out))
+        out.extend(blob)
+
+    _append_section(48, _pack_pointer_table([lod_rec]))
+    _append_section(92, _pack_pointer_table([bytes(lay0_tmpl), bytes(lay1_tmpl)]))
+    _append_section(100, _pack_mesh_info_table([bytes(mesh0_rec), mesh1_rec], mnames_stk))
+
+    merged_mm = dict(VC.material_map(stk_prov_main))
+    merged_mm[0xE9871763] = M_COLLISION
+    for tk, st in zip(thin_keys, used_styles, strict=True):
+        merged_mm[tk] = mat_ids_by_style[st]
+    mm_keys = list(merged_mm.keys())
+    mm_blob = (
+        struct.pack("<I", len(mm_keys))
+        + struct.pack(f"<{len(mm_keys)}I", *mm_keys)
+        + struct.pack(f"<{len(mm_keys)}Q", *(merged_mm[k] for k in mm_keys))
+    )
+    _append_section(112, mm_blob)
+
+    unit_bytes = bytes(out)
+    gpu_bytes = bytes(gpu)
+    if not P.unit_safe((unit_bytes, b"", gpu_bytes), stk_prov_main):
+        raise RuntimeError(f"{unit_label}: failed empire_port.unit_safe")
+    lods = VC.lod_descriptors(unit_bytes)
+    if lods != [[1]]:
+        raise RuntimeError(f"{unit_label}: unexpected lod_descriptors {lods}")
+
+    geom_info.update({
+        "unitBytes": len(unit_bytes),
+        "gpuBytes": len(gpu_bytes),
+        "unitSha256": hashlib.sha256(unit_bytes).hexdigest(),
+        "gpuSha256": hashlib.sha256(gpu_bytes).hexdigest(),
+        "unitSafe": True,
+        "lodDescriptors": lods,
+        "cullRadiusM": SKYBOX_BOUNDS_RAD,
+        "uniqueSurfaceUVs": len(uv_set),
+    })
+    return unit_bytes, gpu_bytes, geom_info
+
+
+def build_gcw_skybox_assets(
+    stk_prov_main: bytes,
+    stk_prov_gpu: bytes,
+    vista_template_mat: bytes,
+    emis_template_mat: bytes,
+    native_index: dict[str, Any],
+    existing_keys: set[tuple[int, int]],
+    *,
+    panel_size: int = 64,
+) -> tuple[dict[tuple[int, int], P.Generated], set[tuple[int, int]], dict[str, Any]]:
+    """Build all 9 Galactic Civil War skybox UNITs + DX12 0x0120 MATERIALs + RGBA8 TEXTUREs."""
+    mat_ids, surf_resources, retained_native_deps = build_gcw_materials_and_textures(
+        vista_template_mat, emis_template_mat, native_index, existing_keys, panel_size=panel_size
+    )
+    resources = dict(surf_resources)
+    unit_reports: dict[str, Any] = {}
+
+    specs = [
+        ("arquitens", ARQUITENS_UID, make_arquitens_mesh()),
+        ("mc80", MC80_UID, make_mc80_mesh()),
+        ("nebulon", NEBULON_UID, make_nebulon_mesh()),
+        ("cr90", CR90_UID, make_cr90_mesh()),
+        ("tie_ln", TIE_LN_UID, make_tie_ln_mesh()),
+        ("xwing", XWING_UID, make_xwing_mesh()),
+        ("bolt_green", BOLT_GREEN_UID, make_bolt_mesh("vfx_bolt_green")),
+        ("bolt_red", BOLT_RED_UID, make_bolt_mesh("vfx_bolt_red")),
+        ("hull_flash", HULL_FLASH_UID, make_hull_flash_mesh()),
+    ]
+    for label, uid, mesh in specs:
+        if (uid, UNIT_T) in native_index or f"{uid:016x}.{UNIT_T:016x}" in native_index or (uid, UNIT_T) in existing_keys:
+            raise ValueError(f"Private GCW skybox UNIT collision for {label}: 0x{uid:016x}")
+        um, ug, rep = compile_native_skybox_unit(
+            stk_prov_main, stk_prov_gpu, mesh, mat_ids, label
         )
         resources[(uid, UNIT_T)] = P.Generated((um, b"", ug))
         rep["idHex"] = f"0x{uid:016x}"
