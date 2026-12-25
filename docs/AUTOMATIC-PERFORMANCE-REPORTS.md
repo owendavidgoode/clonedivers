@@ -1,4 +1,6 @@
-# Automatic performance reports
+# Historical automatic performance reports
+
+This document describes the September preview. See the [2.6.0 guide](FORGE-MIGRATION.md) for the automatic session and crash report setting.
 
 Status (September 23, 2026): deployed in Goode Works at https://clonedivers-telemetry.goodecraft.com/. The local `1.6.0-preview4` launcher is enrolled as Owen and has uploaded automatically. It temporarily uses the workers.dev alias while the local upstream DNS cache expires. Public launcher 1.5.0/r9 is unchanged.
 

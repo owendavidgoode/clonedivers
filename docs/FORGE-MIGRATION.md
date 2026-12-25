@@ -1,98 +1,62 @@
-# Setting Up and Updating Clonedivers — Forge
+# Clonedivers 2.6.0 setup and upgrade guide
 
-**Clonedivers 2.5.5** (Windows) and **Clonedivers Forge 2.5.5** (Linux x86-64, with native
-controller `2.5.5` `HellForge.Launcher.ClonediversBridge`) target official **HellForge
-`0.5.0-beta` / engine `0.1.58` / SDK `20` / game `25480438`**. Choose **Regular**, **Clones**,
-or **Empire** in Clonedivers; launch official online Helldivers 2 directly through Steam
-(Steam can stay updated on the latest live build while HellForge runs its isolated `25480438`
-game copy). Account progression imports one-way (**HD2 → Forge**) only, or you can start
-immediately on HellForge `0.5`'s built-in `live-like` starter profile (**Play Now, Sync Later**)
-and sync your owned HD2 Warbonds whenever you want.
+Clonedivers runs **Regular**, **Clones** and **Empire** on a separate HellForge game copy. Use Steam directly for official online Helldivers 2. You need your own Steam copy of the game. The Steam installation can stay up to date while Forge uses build `25480438`.
 
-See the [Windows notes](https://github.com/owendavidgoode/clonedivers/blob/main/docs/releases/v2.5.5.md), [Linux notes](https://github.com/owendavidgoode/clonedivers/blob/main/docs/releases/linux-v2.5.5.md), and [project status](https://github.com/owendavidgoode/clonedivers/blob/main/docs/STATUS.md) for current verification scope; multi-PC co-op and native Linux/Proton gameplay remain open for human verification.
+[Windows notes](https://github.com/owendavidgoode/clonedivers/blob/main/docs/releases/v2.6.0.md) · [Linux notes](https://github.com/owendavidgoode/clonedivers/blob/main/docs/releases/linux-v2.6.0.md) · [Published versions](https://github.com/owendavidgoode/clonedivers/blob/main/docs/STATUS.md)
+
+<a id="upgrading-from-235"></a>
+<a id="upgrading-from-240"></a>
+<a id="upgrading-from-240-or-250"></a>
+<a id="upgrading-from-240-250-or-251"></a>
+<a id="upgrading-to-253"></a>
+<a id="upgrading-to-254"></a>
+<a id="upgrading-to-255"></a>
+
+## Upgrading to 2.6.0
+
+1. Close the game and HellForge Manager. On Windows, use the launcher update or replace `Clonedivers.exe`. On Linux, close the launcher and replace the full package as described below.
+2. Prepare the selected mode on each PC. On Windows, look for **Set Up & Launch** or **Apply & Launch**. On Linux, use **Set up mode** or **Update & Launch**. Actions labeled Launch start the game when setup finishes. Seven of the 19 archives changed since 2.5.4. Setup updates enabled defaults and respects optional mods you disabled or removed. Mods required by the selected mode still need to be present and enabled.
+3. Compare Squad Match Codes before joining. The default is **`r31-2f2f`**. Use the same enabled gameplay mods across the squad. Restart the game after changing Doubled Stratagems. Each player runs setup independently. Automatic host mod sharing stays off.
+
+If you tried an earlier local build, run setup even if the installed versions look familiar. Setup checks the actual mod contents. Keep your backups until you have verified the result.
 
 ## Windows
 
-Close Helldivers 2 and the official HellForge manager before updating. Existing Clonedivers
-installations update in one click from the launcher banner (**Update & Launch** / **Check
-updates**), keeping a verified previous `Clonedivers.exe` for rollback and preserving all
-settings, profiles, and Steam files.
+Choose a local folder outside Steam and OneDrive, such as `D:\HellForge`. Choose your mode and texture quality, then select **Start Guided Setup**.
 
-For a new installation, run `Clonedivers.exe`, pick your mode (**Regular**, **Clones**, or
-**Empire**) and **Texture Quality** (`Full (Ultra)`, `High (Streamed)`, `1024px (Medium)`,
-`512px (Low / Deck)`, or `256px + Decimated Meshes (Ultra-Potato)`), and follow the in-window
-**4-Step Setup Wizard**:
-1. **Step 1 · Preflight Check**: confirms Steam is signed in and at least **70 GB (`70 GiB`)** is free on your chosen local folder outside OneDrive and Steam (for example `D:\HellForge`).
-2. **Step 2 · Forge & Game Copy**: downloads and verifies the official HellForge installer and copies build `25480438` from Steam if present or downloads it via the in-app **Steam Mobile QR** flow (with **Official setup (fallback)** available). Steam sign-in and Windows UAC prompts remain player actions.
-3. **Step 3 · Automated Steam Account Sync (or Play Now, Sync Later)**: automatically validates your Steam proxy, launches Helldivers 2 via Steam, polls for the sealed HD2 → Forge capture, cleanly closes HD2, and imports your real Warbonds, unlocks, and XP locally (or choose **Play Now, Sync Later** to start immediately on HellForge `0.5`'s built-in `live-like` starter profile and sync your Warbonds later from Home or Settings). *(Never share account captures, seal keys, profiles, or import receipts.)*
-4. **Step 4 · Pack Download & Ready**: previews exact download size (skipping redundant modals when files are already cached) and downloads/verifies the `build25480438-r30` gameplay preset (`19` archives, ~`8.96 MB`, Squad Match Code `r30-8607`) and your selected Star Wars pack (`Clonedivers 2026.12.20-r54` or `EmpireDivers 2026.12.20-r72`) with resumable `.partial` byte progress (`1 MiB` pooled streaming I/O), automatic completed-backup disk reclamation, and multi-volume space checks.
+1. **Check the drive.** A fresh install budgets 70 GiB (shown as 70 GB) on the selected drive. A resumed game copy counts eligible installed files toward that budget. A retained installer can count on the same drive. Installation and copying still require at least 2 GiB free. A ready game copy doesn't require another 70 GiB. The cache and appearance packs have separate space checks.
+2. **Install Forge and the game copy.** Confirm the destination shown by setup. The launcher checks the official installer and uses a matching game copy when available. Complete any Windows approval and Steam sign-in or Steam Guard prompts yourself. Use **Open official HellForge setup** if the QR flow is unavailable.
+3. **Choose account sync or Play Now, Sync Later.** Fresh setup creates the missing default profile folder before sync and leaves existing profiles alone. Sync imports your own Helldivers 2 progress into Forge one way. Forge progress stays local. Keep account captures, receipts, keys and profiles private.
+4. **Prepare the selected mode.** Setup verifies the downloads, imports the mods, applies the order and options, and prepares the selected appearance. Wait for the launcher to report that it's ready.
 
-An existing HellForge `0.4.0-beta` or `0.3.0-beta` installation offers **Upgrade HellForge**, snapshotting
-profile/settings and preserving your enabled mod list (`importDone: true`) across the supported `--unpack` upgrade with automatic
-rollback on known failures.
+If setup offers a HellForge upgrade from `0.3.0-beta` or `0.4.0-beta`, use its upgrade action. Finish any pending recovery before launching.
 
 ## Linux
 
-Install the complete `.deb` (`Clonedivers-linux-x64.deb`) or extract the entire portable
-archive (`Clonedivers-linux-x64.tar.gz`, keeping its `forge/` folder adjacent). Close any
-running launcher before upgrading.
+Install the complete x86-64 `Clonedivers-linux-x64.deb` or extract all of `Clonedivers-linux-x64.tar.gz`. Keep `forge/` beside `clonedivers`. Both the launcher and `HellForge.Launcher.ClonediversBridge` should be `2.6.0`.
 
-Press **Set up / update Forge** in `2.5.5`. Clonedivers offers installation of missing
-Ubuntu/Debian networking tools (`pasta` from `passt` and `python3`, required on Ubuntu
-24.04+ / Debian 13+ or equivalent for the network namespace and Valve relay whitelist),
-downloads and verifies the official native Linux HellForge installer, and connects to your
-selected dedicated Proton prefix once game/ownership setup finishes. Existing custom
-installations can be chosen with **Locate** and are never silently replaced.
+Use **Locate Existing** for an existing installation or **Set up Forge** for a new one. Complete the official native installer and use a dedicated Proton prefix. The network namespace needs `pasta` from `passt`. Approve any required system packages and Steam sign-in yourself.
 
-## First Forge Setup
+Linux keeps your Galactic War choice and checks required mod order before launch. If a mode switch finished before you cancelled, check the displayed mode and finish account sync separately. For an offline support ZIP, run `clonedivers --forge report`. Live status uses `clonedivers --forge --allow-maintenance status` and can change local Forge state.
 
-**Set up selected mode** installs the pinned **`build25480438-r30`** catalog (`8` required
-gameplay/author archives + `11` optional SDK-16/20 defaults enabled once on fresh setup, with
-~`8.96 MB` of downloads, `22` load-order entries, Squad Match Code `r30-8607`) alongside HellForge's `3` bundled baseline mods and your chosen Star Wars
-pack. Both **Clones (`2026.12.20-r54`)**
-and **Empire (`2026.12.20-r72`)** provide all **5 texture tiers**, **3 Enemy Skins** (`All CIS
-Droids`, `Mixed Bots + CIS Droids` default, `Native Automatons`), and **3-way Covenant + Squids**
-(`Mixed Covenant + Squids` default, `All Covenant`, `Native Squids`), plus **Delta Squad** (ON by default) in
-Clones, **Galactic War** campaign selection (`HellForge War` default, `All Planets Open`, `Live Mirror`, `Custom`), and host-driven
-**Theater Scale (`L12 ULTRAKILL · Stormtrooper` in Empire / `L12 ULTRAKILL · Clone Wars` in Clones default, adding a genuine `Difficulty 12` slot after `Hell Forge` `11` while keeping `D1–11` intact with `Total War` Chaos & `Constant` Heavy SEAF on by default, vs `Standard (D1–11)`)** under Customize -> Advanced. Regular installs
-only the gameplay preset without Star Wars appearance packs.
+## First Forge setup
 
-Setup applies load order, loader/menu options, Guard Dogs AI/safety `ON` with `Sentry Safety`, `SEAF Safety`, `Targeting Laser`, and `Targeting Marker`
-`OFF`, and `clonedivers-host-options.json` defaults. It automatically disables conflicting
-alternatives and retired mods (`Smarter SEAF 1.0.4`, `chef.smarter-seaf`, standalone `Mod Options Menu`, and
-`local.clonedivers-mine-boundary`, which engine `0.1.58` provides natively), and sets automatic
-host mod sharing `OFF` so every squad member runs their own verified setup.
+Both platforms use HellForge `0.5.0-beta`, engine `0.1.58` and SDK `20`. The `build25480438-r31` preset has 19 ZIPs (8 required and 11 optional defaults) totaling **8,973,575 bytes**, before appearance downloads. Three bundled mods bring the load order to 22 entries. Setup gets 13 archives from the r31 release and four from earlier Clonedivers releases. Smarter Guard Dogs & Sentries and Bingus Shared Loader come directly from their authors. The launcher verifies each archive's SHA-256 and HellForge content hash.
 
-### Upgrading to 2.5.5
+**Regular** uses the gameplay preset without a Star Wars appearance. **Clones** uses `2026.12.20-r54` and **Empire** uses `2026.12.20-r72`. Both offer five texture tiers, from Full to Ultra-Potato, and choices for enemy skins. Clones also offers Delta Squad.
 
-Run **Set up selected mode** once after updating. From `2.5.4`, setup replaces six archives, keeps your optional opt-outs and updates the selected pack to Clones `2026.12.20-r54` or Empire `2026.12.20-r72` across all five texture tiers. Compare the Squad Match Code before joining a squad (`build25480438-r30` defaults to **`r30-8607`**), and restart Helldivers 2 after toggling Doubled Stratagems. See the [2.5.5 release notes](https://github.com/owendavidgoode/clonedivers/blob/main/docs/releases/v2.5.5.md) for full gameplay, appearance and audio changes.
+Clean Exit `0.3.8` guards against three crashes and fixes a gradual slowdown. Chaos Invasions `0.5.105` waits for the full co-op roster. Heavy SEAF `1.2.0-clonedivers.47` admits up to 64 troops with Smarter Allies on. Joining players get the first beacon squad only. Hosts and solo players can get up to two more if space and capacity allow. Setup retires standalone Smarter SEAF. Use the launcher catalog for current versions if a README inside a mod ZIP describes an earlier build.
 
-### Upgrading from 2.4.0, 2.5.0, 2.5.1, 2.5.2, 2.5.3, or 2.5.4
+There's a setting to turn off automatic session and crash reports. Review any support ZIP before sharing it.
 
-Follow the [2.5.5 setup steps](#upgrading-to-255). Setup also retires standalone Smarter SEAF, offers Doubled Stratagems once if you haven't been offered it before, and keeps prior opt-outs. Unmanaged local files are parked when you switch to Regular.
+Gameplay verification was limited to single-PC Windows Direct3D 12. Multi-PC co-op and native Linux/Proton gameplay were not run. We haven't confirmed a fix for the [freeze when joining another player's ship](https://github.com/owendavidgoode/clonedivers/issues/49).
 
-#### Earlier release changes
+The bundled Forge 0.4 integration notes and Empire r47 credits are historical references. Use this guide and the 2.6.0 release notes for the current setup and pack versions.
 
-- **Diegetic Drops, Monotonic `D10 < D11 < D12` Scaling & `13` Updated Native Companions (`build25480438-r26`)**: Routes off-faction Bot and Squid spawns through diegetic CIS dropships and Covenant warp ships when sky clearance permits, holds waves across difficulty outages, and verifies mounted passenger hooks in `Chaos Invasions 0.5.99`; updates `Heavy SEAF Presence 1.2.0-clonedivers.41`, `Doubled Stratagems 0.1.5`, `Faster Corpse Cleanup 1.0.6-clonedivers.20`, `Empire TIE Switch 0.4.9`, `Clean Exit 0.3.3`, `Empire AT-ST Writer 0.2.12`, `LEGO Compact Leaf Writer 0.2.13`, `Empire LEGO Yoda 0.3.3`, `Camera Pullback 0.1.12`, `AT-TE Cockpit HUD 0.1.12`, `Dedicated Melee Slot 1.5.2-clonedivers.17`, and `Star Wars Localization 0.2.22`.
-- **Empire `r68` & Clones `r50` Texture, Material & Voice Routing Repairs**: Repairs Officer torso BC5 normal gutters, five TIE Fighter/Bomber BC7 normal XY maps, and Ultra-Potato `128x256` mip pyramids in Empire `r68` (`patch_1063`..`1066`), and fixes Acclamator bridge and Lucrehulk hangar/flash material slot bindings plus Clone/Commando Wwise voice routing in Clones `r50`.
-- **Linux Zero-Click Steam Account Sync, Bridge Framing, Redaction & Multi-DPI Hardening (`2.5.2`)**: Brings automated Steam HD2 → Forge account sync to Linux alongside hardened Windows capture recovery, frame-boundary strict UTF-8 `ForgeBridge` transport framing, ANSI/UTF-16 outbound credential redaction and D3D12/DRED crash triage, reversible `Regular` mode local-mod parking, and multi-DPI layout refinements.
-- **Automated Steam Account Sync, Instant Mode Switching & Launcher Polish (`2.5.1`)**: Automates Windows HD2 → Forge account capture end-to-end (`HellForge.Cli` proxy + `steam://rungameid/553850` + automatic HD2 close & Warbond import without opening `HellForge.Launcher.exe`), warm-switches cached Clones/Empire/Regular packs in under `2` seconds by retaining inactive packs disabled in HellForge, skips redundant `0 B` download confirmation modals, and keeps setup size estimates accurate.
-- **Clones `r49` & Empire `r67` DX12 Shader, Ultra-Potato Armor & Bounds Repairs**: Updates compiled DX12 occlusion proxy shaders to build `25480438` (`0x0120`) across all 5 tiers (eliminating `#FF00FF` proxy volumes on Venators and CIS units), repairs `FS-23`/`SA-32` Ultra-Potato (`potato256`) chest culling/draw spans and Jumptrooper geometry in Empire `r67`, corrects walker/CIS bounds and LOD transitions in Clones `r49`, and trims `14` Empire voice onsets (`patch_1061`).
-- **Gameplay & Localization Hardening (`build25480438-r25`)**: Reserves mixed-mission objective stratagem slots `12..15` in `Doubled Stratagems 0.1.4` (`BUILD_CAP = 12`, preventing `D11`/`D12` mixed-mission loadout overflow), verifies streamed `r66`/`r67` TIE textures in `Empire TIE Switch 0.4.6`, localizes `STRATAGEM INBOUND` air banners in `Chaos Invasions 0.5.93` while preserving host preload authority, eliminates remaining SEAF/Super Earth subtitle leaks in `Star Wars Localization 0.2.20`, supports `potato256` Stormtrooper Salute hashes with retry back-off in `Empire LEGO Yoda 0.3.2`, and hardens `Heavy SEAF Presence 1.2.0-clonedivers.39` Tank Hunter targeting across transient memory read failures.
+## Steam cleanup and recovery
 
-- **EmpireDivers `2026.12.20-r66` Visuals & 3D Arsenal**: Upgrades `2,509` textures to BC7 across 5 resident/streamed tiers (lowering High Streamed resident GPU archives to `3.28 GiB` and Ultra-Potato to `1.68 GiB`), adds 5 rigged Imperial 3D blasters (`E-11 Patrol`, `DLT-19 Sentinel`, `E-11D Eclipse`, `SX-21 Breach`, `SE-14r Officer`), and adds the 3D `DS-1` Death Star station with spoken Imperial bridge voiceover.
-- **Star Wars Voice Expansion, FRV Repulsor Audio & LEGO Megaphone (`Empire r66` & `Clones r48`)**: Adds `3,469` Empire Star Wars voice/exertion replacements and fills `409` Republic Commando + `776` Standard Clone lines (eliminating silent placeholders), restores one Republic *Acclamator* per formation across all 5 Clones tiers, and adds FRV repulsorlift hover loops plus the `P-19` LEGO megaphone gem-stud blaster.
-- **Doubled Stratagems & Native Heavy SEAF Steering (`build25480438-r24`)**: Adds default-on `Doubled Stratagems` (`D11`/`D12` mission bonus stratagems + two-column open HUD with left-margin closed cooldown banners; disable in HellForge Mods to opt out), folds native SEAF safety/armor steering and Stealth, Riot Control, and Tank Hunter squads into `Heavy SEAF Presence` (retiring standalone `Smarter SEAF 1.0.4`), enables reciprocal living Stormtrooper salute cues in `Empire LEGO Yoda`, and expands `Star Wars Localization` English descriptions (`DC-15LE`, `M-102..104` FRVs, Empire station cues).
-- **Steam EAC Update Isolation & Downgrade Note**: Live Steam updates (such as Easy Anti-Cheat build `27243501`) remain completely isolated from your separate HellForge `25480438` game copy. If you later downgrade your launcher back to `2.4.0`, newly installed/upgraded optional mods such as `Doubled Stratagems` and `Empire LEGO Yoda 0.3.x` remain enabled in HellForge — disable or remove `Doubled Stratagems` on HellForge's Mods page if joining a `2.4.0` (`r23-b02a`) squad.
+Routine cleanup keeps player backups and paused downloads. If a mod import stops, close the game and choose **Recover Gameplay Preset** or **Recover Appearance** on Windows, or **Recover setup** on Linux. Recovery checks the saved copy and the installed files before rolling back. If it can't confirm what changed, leave the backup and recovery record in place for troubleshooting.
 
-## Steam Cleanup and Recovery
+Forge setup leaves your Steam game files alone. If you used the old 1.x Steam edition, use its recovery mode (`Clonedivers.exe --steam`) to switch to **Regular (Vanilla)** and check your Steam installation before playing online. Steam file verification can restore original files but may leave extra files behind.
 
-Updating Clonedivers to Forge does not modify your live Steam `Helldivers 2\data` folder. If you
-previously enabled mods in a 1.x Steam-era Clonedivers installation, run `Clonedivers.exe --steam`
-once and switch to **Regular (Vanilla)** (or verify integrity in Steam) before treating your Steam
-install as clean. Hidden `--steam` and `--classic` flags remain recovery tools only.
-
-Pending Forge upgrades, interrupted gameplay installs, and interrupted appearance exports each
-provide dedicated **Verify & Repair** / recovery actions and automatically reclaim orphaned
-temporary `exports/` directories on low-disk failures. For multiplayer verification steps, see
-[the squad acceptance checklist](https://github.com/owendavidgoode/clonedivers/blob/main/docs/HELLFORGE-SQUAD-ACCEPTANCE.md).
+[Squad checklist](https://github.com/owendavidgoode/clonedivers/blob/main/docs/HELLFORGE-SQUAD-ACCEPTANCE.md) · [Sources and permission scope](https://github.com/owendavidgoode/clonedivers/blob/main/docs/SEAF-COMPATIBILITY-PERMISSION.md)

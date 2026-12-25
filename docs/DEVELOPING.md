@@ -7,14 +7,17 @@ Release workflow: [PUBLISHING.md](PUBLISHING.md). Older preflight details are
 The launcher targets **.NET 8** with a shared **Avalonia 11** dark Star Wars UI across
 Windows (`Clonedivers`, `net8.0-windows` with `--classic` WinForms and `--steam` recovery
 fallbacks retained) and Linux (`Clonedivers.Linux` + `Clonedivers.ForgeBridge` native
-controller `HellForge.Launcher.ClonediversBridge`). Embedded catalogs live under
-`Clonedivers/Resources/` (`hellforge-empire-r53.json`, `hellforge-clones-r24.json`, and
-`forge-gameplay-build25480438-r13.json`), and project-owned HellForge SDK-16 C11 mods live
-under `forge-mods/`. See [Linux setup and checks](LINUX.md) and [mod coverage](FORGE-MOD-COVERAGE.md).
+controller `HellForge.Launcher.ClonediversBridge`). All three target `2.6.0`.
+Their project files select `hellforge-empire-r72.json`, `hellforge-clones-r54.json` and
+`forge-gameplay-build25480438-r31.json` under `Clonedivers/Resources/`. Run
+`python tools/forge-lab/package_pins.py` to check the project inputs against the preset.
+Native and Lua mods live under `forge-mods/`. The target runtime uses SDK 20.
+See [Linux setup and checks](LINUX.md) and [mod coverage](FORGE-MOD-COVERAGE.md).
 
 ```powershell
 dotnet run --project Clonedivers.Tests -c Release
-dotnet run --project Clonedivers.Linux.Tests -c Release
+dotnet run --project Clonedivers.Linux.Tests -c Release -p:ForgeEdition=false
+dotnet run --project Clonedivers.Linux.Tests -c Release -p:ForgeEdition=true
 dotnet run --project Clonedivers.ForgeBridge.Tests -c Release
 dotnet publish Clonedivers/Clonedivers.csproj -c Release -p:PublishDir=<separate-build-folder>
 ```
@@ -27,7 +30,7 @@ Both Clones and Empire offer the 5-tier texture matrix (`Full` down to `256px + 
 Before shipping, check version metadata, preview layout, keyboard navigation, mode
 isolation, mode changes from parked installs, interrupted-install recovery and download
 hashes. Retain the game-running refusal and existing path/file safety tests. Use the
-playtest checklist for behavior the native suite cannot establish.
+[squad checklist](HELLFORGE-SQUAD-ACCEPTANCE.md) for behavior the native suite cannot establish.
 
 ## Investigation discipline
 

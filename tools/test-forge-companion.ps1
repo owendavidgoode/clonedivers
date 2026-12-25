@@ -43,7 +43,7 @@ foreach($case in @('stable','source-changed','copy-corrupted')) {
             throw 'Companion metadata must be byte-identical across builds'
         }
         $canonical=($manifest|ConvertTo-Json -Compress)+"`n"
-        $prefix='{"format":1,"bridgeVersion":"2.5.5","bridgeSha256":'
+        $prefix='{"format":1,"bridgeVersion":"2.6.0","bridgeSha256":'
         if(!$canonical.StartsWith($prefix) -or
            [Convert]::ToBase64String([IO.File]::ReadAllBytes($metadata)) -ne
            [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($canonical))){

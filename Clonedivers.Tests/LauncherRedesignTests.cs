@@ -213,10 +213,10 @@ internal static class LauncherRedesignTests
                   !string.IsNullOrWhiteSpace(setup.Headline) &&
                   diag.HealthChecks.Count > 0 &&
                   diag.HealthChecks.Single(h => h.Name == "Gameplay Preset").Status.StartsWith("19/19 (", StringComparison.Ordinal) &&
-                  System.Text.RegularExpressions.Regex.IsMatch(home.SquadMatchHash, @"^r30-[0-9a-f]{4}$") &&
+                  System.Text.RegularExpressions.Regex.IsMatch(home.SquadMatchHash, @"^r31-[0-9a-f]{4}$") &&
                   !string.IsNullOrWhiteSpace(diag.DiscordReportText) &&
                   !string.IsNullOrWhiteSpace(diag.DiskUsageSummary),
-                $"PreviewForgeHost preset '{preset}' produces complete Home/Setup/Diagnostics state with 19/19 r30 match hash and Discord report");
+                $"PreviewForgeHost preset '{preset}' produces complete Home/Setup/Diagnostics state with 19/19 r31 match hash and Discord report");
         }
 
         var stepDownHome = new PreviewForgeHost("home-stepdown").GetHomeState();
@@ -230,7 +230,7 @@ internal static class LauncherRedesignTests
             "PreviewForgeHost 'home-resume' exposes UPDATE & LAUNCH CTA, Resume download pill, and Self-Install shortcuts banner");
 
         // 10. Version bump & cross-platform WindowIcon extraction (Deliverables 1 & 4)
-        check(AppInfo.Version == "2.5.5",
+        check(AppInfo.Version == "2.6.0",
             "AppInfo.Version resolves cleanly");
         using (var icoRes = typeof(ForgeTheme).Assembly.GetManifestResourceStream("Clonedivers.Icon.ico"))
         {

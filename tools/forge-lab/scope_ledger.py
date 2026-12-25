@@ -121,8 +121,10 @@ SOURCE_RULES = {
     "R08 R03": "TelemetryStore.cs",
     "R03 R04": "CrashTriage.cs ForgeExitEvidence.cs SessionLog.cs",
     "R03 R08": "HellForgeModels.cs",
-    "L01a R08": "HellForgeRecovery.cs HellForgeGameSetup.cs HellForgeUpgrade.cs",
+    "L01a R08": "HellForgeRecovery.cs HellForgeGameSetup.cs HellForgeSetup.cs HellForgeUpgrade.cs",
     "L02a R03": "DiscordRpcClient.cs",
+    "L02a L01a": "LauncherExperience.cs",
+    "R04 L01a": "UltrakillRuntimeProfile.cs",
     "L02a R07": "Ui/UiSoundEffects.cs",
     "R03 R04 Q02": "ProcessMemorySampler.cs",
     "R07 C03 C06": "HellForgePack.cs PackArtifactEngine.cs",
@@ -131,6 +133,8 @@ SOURCE_RULES = {
 }
 CLIENT = {"Clonedivers/" + k: tasks for tasks, paths in SOURCE_RULES.items() for k in paths.split()}
 CLIENT.update({
+    "Clonedivers.Linux/DesktopShortcut.cs": "L02a L01a",
+    "Clonedivers.Linux/LinuxForgeTerminal.cs": "L02a R03 R08",
     "Clonedivers.Linux/ForgePresentation.cs": "R08 L02a R03",
     "Clonedivers.Linux/ForgeWindow.cs": "L02a R03",
     "Clonedivers.Linux/LinuxForgeBootstrap.cs": "L01a R03 R08",
@@ -318,31 +322,54 @@ MEMBERSHIP = {
         "reason": "Doubled Stratagems 0.1.4 adds default-on D11/D12 mission bonuses and two-column HUD.",
     },
 }
-# The localization and camera archives were rebuilt under the same versions.
+# Clean Exit, localization and camera had same-version rebuilds during qualification.
 # Check both archive bytes and HellForge identity before projecting a preset or staging QA.
-R30_PINS = {
+R28_RELEASE = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/"
+R31_RELEASE = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-24-r31/"
+R31_PINS = {
+    "clonedivers.clean-exit": (
+        "0.3.8", "d5be5fde23bbe0c56890c04515ae800f606da0234b75d3569b50903ea1c8c20e",
+        "c0a16a660c5eb28ecc30a40cd7d5a7e4977b8e32c7977e29fad3d233d1c0b973"),
     "clonedivers.chaos-invasions": (
-        "0.5.104", "5859c88657600adb613f9b2e28e1ff101233729203bea643dfa57998f3a8c251",
-        "c656f7ddd4a317a4667f4ba4c4d92f2e41fc8676c37c82c2bb25768bbb45e83b"),
+        "0.5.105", "6a1589c58bcad397f149cb128aaaa8eb0c5045139e303d7744b48c368a8f84d1",
+        "aa3db69302032fac48ca910c439c882b7190968e983ead5907969e801ef4532b"),
     "clonedivers.starwars-localization": (
         "0.2.26", "7bb26c27032662f103d978b50edda670f1ce705ba5e82c32da104f5b27e96227",
         "7c185a80957513c90828e5ef78f50d845487cbd65df09cb667738602b954e026"),
     "local.heavy-seaf-presence": (
-        "1.2.0-clonedivers.46", "38a03b062f54ccf48fba92a4a864c2bc7c0aef70f61462683e25ceb2cb37c967",
-        "ecc28f67d0cfaa2334c8e84e35f7df42490df9138d77a4d99a7060afbef819a8"),
+        "1.2.0-clonedivers.47", "ee1071b0693213336295dc3c751ae0e3cc2f4f48c21967ee78af80202e77001c",
+        "7d8aadefd41a55ae86fc39d7fb66c199fcb5fadcaa13aa06e74ef15ead72cf95"),
+    "clonedivers.empire-atst-writer": (
+        "0.2.14", "418ed9dd9fd7ddeb92c90ca23127d95f6b506fa7d7da844431ffd236048af6bc",
+        "c598bba9d9d2686e5678bb7364ceab61e08ec7b67213469ee6cf10a1e80038c6"),
+    "local.faster-corpse-cleanup": (
+        "1.0.6-clonedivers.22", "51ef6c807aabe60a2a2384c9c7055da37fb8c7d2baa00dd6c4fc57b0e3f8c756",
+        "266aadc1a0543a8afc969434e1b05b34d08228562e8e0d6544c89fb53cc1ad99"),
     "clonedivers.empire-camera-pullback": (
         "0.1.16", "85152f28b9ec340b32b0850efcb3a739d737d88c9ba282b2be142ff8ebc792e9",
         "6e9c5c00651d61b6549876eece16f7cdbad1c9828dd5d436837257050e2c93e9"),
 }
 
 
-def check_r30_pins(catalog: dict) -> None:
-    require(catalog["Id"] == "build25480438-r30", "expected build25480438-r30")
+def check_r31_pins(catalog: dict) -> None:
+    require(catalog["Id"] == "build25480438-r31", "expected build25480438-r31")
     entries = {a["Id"]: a for a in catalog["Artifacts"]}
-    for mid, expected in R30_PINS.items():
+    require(len(entries) == len(catalog["Artifacts"]) == len({a["Url"] for a in entries.values()}) == 19,
+            "expected 19 unique gameplay downloads")
+    # Independently verify the six unchanged rows against the live catalog, including author URLs.
+    live = read(RESOURCES / "forge-gameplay-build25480438-r28.json")
+    retained = {a["Id"]: a for a in live["Artifacts"] if not a["Url"].startswith(R28_RELEASE)}
+    require(len(retained) == 6, "expected six retained r28 downloads")
+    for mid, original in retained.items():
+        require(entries.get(mid) == original, f"changed retained download for {mid}")
+    for mid in entries.keys() - retained.keys():
+        url = entries[mid]["Url"]
+        require(url.startswith(R31_RELEASE) and re.fullmatch(r"[A-Za-z0-9._-]+\.zip", url[len(R31_RELEASE):]),
+                f"expected r31 archive URL for {mid}")
+    for mid, expected in R31_PINS.items():
         row = entries.get(mid, {})
         require((row.get("Version"), row.get("Sha256"), row.get("ContentHash")) == expected,
-                f"unexpected r30 pins for {mid}")
+                f"unexpected r31 pins for {mid}")
 
 
 APPEARANCE_CHECKS = ["Clonedivers.Tests/AppearanceCatalogTests.cs",
@@ -357,6 +384,13 @@ CLIENT_CHECKS = {
                                 "Clonedivers.ForgeBridge.Tests/PlayerReviewTests.cs"],
 }
 CLIENT_EXTRA_TESTS = {
+    "Clonedivers/WhatsNewFetcher.cs": ["Clonedivers.Tests/Milestone1CoreTests.cs", "Clonedivers.Linux.Tests/LinuxUpdateCacheTests.cs"],
+    "Clonedivers/LauncherExperience.cs": ["Clonedivers.Tests/ExperienceTests.cs", "Clonedivers.Tests/Tests.cs"],
+    "Clonedivers/HellForgeSetup.cs": ["Clonedivers.Tests/ForgeSetupTests.cs", "Clonedivers.Tests/StorageTests.cs",
+                                   "Clonedivers.Tests/AccountSyncTests.cs"],
+    "Clonedivers/UltrakillRuntimeProfile.cs": ["Clonedivers.Tests/UltrakillPerfTests.cs"],
+    "Clonedivers.Linux/DesktopShortcut.cs": ["Clonedivers.Linux.Tests/LinuxFeedbackTests.cs"],
+    "Clonedivers.Linux/LinuxForgeTerminal.cs": ["Clonedivers.Linux.Tests/Program.cs"],
     "Clonedivers/Program.cs": ["Clonedivers.Tests/ExperienceTests.cs",
                                "Clonedivers.Tests/ForgeClarityTests.cs",
                                "Clonedivers.Tests/ForgeFormRecoveryTests.cs",
@@ -642,6 +676,13 @@ def describe(path: str, *, deleted: bool = False) -> tuple[str, list[str]]:
     if path in {"tools/forge-lab/release_review.py", "tools/forge-lab/test_release_review.py",
                 "tools/forge-lab/release-review.md"}:
         return "A07 Q04", ["tools/forge-lab/test_release_review.py", *RELEASE_CHECKS]
+    if path in {"telemetry/src/index.ts", "telemetry/src/schema.ts", "telemetry/test/report-privacy.test.ts"}:
+        return "R08 R03 A07", ["telemetry/test/report-privacy.test.ts", "telemetry/test/schema.test.ts",
+                               "telemetry/test/worker.test.ts"]
+    if path in {"tools/publish-app.ps1", "tools/publish-pack.ps1", "tools/test-publish-pack.ps1"}:
+        return "Q03 A07", ["tools/test-publish-pack.ps1", *RELEASE_CHECKS]
+    if path in {"tools/publish-tested-assets.ps1", "tools/test-publish-tested-assets.ps1"}:
+        return "Q03 A07", ["tools/test-publish-tested-assets.ps1", *RELEASE_CHECKS]
     if path in {"tools/build-forge-companion.ps1", "tools/test-forge-companion.ps1"}:
         return "Q03 A07", ["tools/test-forge-companion.ps1", *RELEASE_CHECKS]
     if path == "Clonedivers/HellForgeWarbonds.cs":
@@ -686,7 +727,7 @@ def describe(path: str, *, deleted: bool = False) -> tuple[str, list[str]]:
         return COMPONENTS[folder], tests
     # A previous RC can contain revisions that never shipped. Keep the reviewed
     # allowlists for files present in the target tree.
-    if (re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r(?:2[2-8]|30)\.json", path)
+    if (re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r(?:2[2-8]|30|31)\.json", path)
             or deleted and re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r[0-9]+\.json", path)):
         return "L01a A07 R08", CATALOG_CHECKS
     if (re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones-r(?:30|31|41|42|44|45|46|47|48|49|50|51|52|54)|empire-r(?:59|60|64|65|66|67|68|69|70|72))\.json", path)
@@ -704,7 +745,11 @@ def describe(path: str, *, deleted: bool = False) -> tuple[str, list[str]]:
                 "docs/releases/linux-v2.5.3.md", "docs/releases/v2.5.3.md",
                 "docs/releases/linux-v2.5.4.md", "docs/releases/v2.5.4.md",
                 "docs/releases/linux-v2.5.5.md", "docs/releases/v2.5.5.md",
-                "tools/qa-forge-package.sh"}:
+                "docs/releases/linux-v2.6.0.md", "docs/releases/v2.6.0.md",
+                "docs/SEAF-COMPATIBILITY-PERMISSION.md", "docs/FORGE-MOD-COVERAGE.md",
+                "docs/DEVELOPING.md", "docs/FORGE.md", "docs/LINUX.md", "docs/TEAM-SETUP.md",
+                "docs/HELLFORGE-SQUAD-ACCEPTANCE.md", "docs/PLAYTEST.md", "docs/PERFORMANCE-TESTING.md",
+                "docs/AUTOMATIC-PERFORMANCE-REPORTS.md", "docs/PUBLISHING.md", "tools/qa-forge-package.sh"}:
         return "Q03 A07", RELEASE_CHECKS
     if path.startswith(("tools/forge-lab/", "docs/maintenance/")) or parts[0] in {
             "Clonedivers.Tests", "Clonedivers.ForgeBridge.Tests", "Clonedivers.Linux.Tests"}:
@@ -825,7 +870,7 @@ def changed_content(versions: list[dict], flags: dict) -> dict:
             and mods[2].keys() == (mods[1].keys() - removed) | set(added), "unreviewed mod membership")
     require(("clonedivers.doubled-stratagems" in mods[2]) is flags["doubleStratagem"],
             "doubleStratagem flag disagrees with gameplay catalog")
-    check_r30_pins(latest["catalog"])
+    check_r31_pins(latest["catalog"])
     mod_plan = {}
     membership = {}
     for mid, entry in MEMBERSHIP.items():
@@ -848,12 +893,16 @@ def changed_content(versions: list[dict], flags: dict) -> dict:
         folder = next((k for k in MOD_TEST if art["Url"].rsplit("/", 1)[-1].casefold().startswith(k+"-")), None)
         if mid == "local.heavy-seaf-presence":
             folder = "heavy-seaf-presence"
-        changed = art != prior[0]
+        # Moving an unchanged archive to the new tag is not a source change.
+        # Only the approved prefix may change, never the filename or any other field.
+        relocated = [dict(old, Url=R31_RELEASE + old["Url"].rsplit("/", 1)[-1])
+                     if art["Url"].startswith(R31_RELEASE) else old for old in prior[:2]]
+        changed = art != relocated[0]
         require(not changed or folder in MOD_TEST, f"unowned archive {mid}")
         owners = COMPONENTS[folder].split() if folder else ["L01a"]
         tests = (mod_tests(folder) if folder else []) + CATALOG_CHECKS
         mod_plan[mid] = {"artifact": art, "previous": [x["Sha256"] for x in prior[:2]], "rows": owners,
-                         "tests": tests, "fromControl": art != prior[1], "fromProduction": changed}
+                         "tests": tests, "fromControl": art != relocated[1], "fromProduction": changed}
     appearance_plan = {}
     for mode in ("commandos", "empire"):
         packs = [v["appearance"][mode] for v in versions]

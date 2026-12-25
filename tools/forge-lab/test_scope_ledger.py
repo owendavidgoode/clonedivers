@@ -24,6 +24,13 @@ class Scope(unittest.TestCase):
         source = q.policy()["production"]["source"]
         required = self.scope["routes"]["full"]["required"]
         changes = scope.source_delta(source, scope.revision("HEAD"), required)
+        for path, test in (
+            ("Clonedivers/LauncherExperience.cs", "Clonedivers.Tests/ExperienceTests.cs"),
+            ("Clonedivers/HellForgeSetup.cs", "Clonedivers.Tests/ForgeSetupTests.cs"),
+            ("Clonedivers.Linux/DesktopShortcut.cs", "Clonedivers.Linux.Tests/LinuxFeedbackTests.cs"),
+            ("Clonedivers.Linux/LinuxForgeTerminal.cs", "Clonedivers.Linux.Tests/LinuxForgePlayerTests.cs"),
+        ):
+            self.assertIn(test, changes[path]["tests"])
         warbonds = changes["Clonedivers/HellForgeWarbonds.cs"]
         self.assertEqual(warbonds["rows"], ["R08", "C09"])
         self.assertIn("Clonedivers.Tests/WarbondTests.cs", warbonds["tests"])
@@ -105,13 +112,28 @@ class Scope(unittest.TestCase):
                 self.assertEqual(set(rows.split()), set(owners.split()))
                 self.assertIn(lab + test, tests)
 
-    def test_companion_has_an_explicit_packaging_owner(self):
+    def test_companion_and_publishers_have_explicit_packaging_owners(self):
         for file in ("build-forge-companion.ps1", "test-forge-companion.ps1"):
             owners, tests = scope.describe("tools/" + file)
             self.assertEqual(set(owners.split()), {"A07", "Q03"})
             self.assertIn("tools/test-forge-companion.ps1", tests)
+        for filename in ("publish-tested-assets.ps1", "test-publish-tested-assets.ps1"):
+            owners, tests = scope.describe("tools/" + filename)
+            self.assertEqual(set(owners.split()), {"A07", "Q03"})
+            self.assertIn("tools/test-publish-tested-assets.ps1", tests)
+        for filename in ("publish-app.ps1", "publish-pack.ps1", "test-publish-pack.ps1"):
+            self.assertIn("tools/test-publish-pack.ps1", scope.describe("tools/" + filename)[1])
         with self.assertRaises(ValueError):
             scope.describe("tools/unknown-companion.ps1")
+
+    def test_privacy_and_restore_owners(self):
+        self.assertIn("Clonedivers.Tests/UltrakillPerfTests.cs", scope.describe("Clonedivers/UltrakillRuntimeProfile.cs")[1])
+        for path in ("telemetry/src/index.ts", "telemetry/src/schema.ts", "telemetry/test/report-privacy.test.ts"):
+            owners, tests = scope.describe(path)
+            self.assertIn("R08", owners.split())
+            self.assertIn("telemetry/test/report-privacy.test.ts", tests)
+        with self.assertRaises(ValueError):
+            scope.describe("telemetry/src/unknown.ts")
 
     def test_exclusions_are_complements(self):
         rows = set(self.scope["rows"])
@@ -261,14 +283,14 @@ class Scope(unittest.TestCase):
                     delta.add(digest)
             self.assertEqual(len(delta), expected_delta, name)
 
-    def test_r30_release_archives(self):
+    def test_r31_release_archives(self):
         current = q.read(package.selected()["gameplay"])
         previous = q.read(q.RESOURCES / "forge-gameplay-build25480438-r28.json")
-        self.assertEqual(q.identity(current)["match"], "r30-8cd3")
+        self.assertEqual(q.identity(current)["match"], "r31-2f2f")
         self.assertEqual(current, self.versions[-1]["catalog"])
         self.assertEqual(current["Order"], previous["Order"])
         artifacts = {a["Id"]: a for a in current["Artifacts"]}
-        self.assertEqual(sum(a["Bytes"] for a in artifacts.values()), 8_970_239)
+        self.assertEqual(sum(a["Bytes"] for a in artifacts.values()), 8_973_575)
         moved = changed = 0
         for old in previous["Artifacts"]:
             new = artifacts[old["Id"]]
@@ -278,10 +300,62 @@ class Scope(unittest.TestCase):
                 self.assertNotEqual(old["Sha256"], new["Sha256"])
                 self.assertNotEqual(old["ContentHash"], new["ContentHash"])
             else:
-                url = old["Url"].replace(candidate_catalog.RELEASE, candidate_catalog.PLANNED)
+                url = old["Url"].replace(scope.R28_RELEASE, candidate_catalog.PLANNED)
                 moved += url != old["Url"]
                 self.assertEqual(new, dict(old, Url=url))
         self.assertEqual((changed, moved), (7, 6))
+
+    def test_r31_uses_the_same_thirteen_upload_ids_as_r30(self):
+        current = q.read(package.selected()["gameplay"])
+        previous = q.read(q.RESOURCES / "forge-gameplay-build25480438-r30.json")
+        old_tag = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-20-r30/"
+        kept = {a["Id"]: a for a in previous["Artifacts"] if not a["Url"].startswith(old_tag)}
+        self.assertEqual(len(kept), 6)
+        self.assertEqual(candidate_catalog.KEEP_EXISTING_URL, kept.keys())
+        uploads = [a for a in current["Artifacts"] if a["Url"].startswith(candidate_catalog.PLANNED)]
+        self.assertEqual((len(uploads), sum(a["Bytes"] for a in uploads)), (13, 2_025_712))
+        self.assertEqual({a["Id"]: a for a in current["Artifacts"] if a not in uploads}, kept)
+        # Rebuild from bare ZIP names so a no-op generator cannot pass this check.
+        generated = deepcopy(current)
+        for row in generated["Artifacts"]:
+            row["Url"] = row["Url"].rsplit("/", 1)[-1]
+        candidate_catalog.assign_download_urls(generated, previous)
+        self.assertEqual(generated, current)
+
+    def test_r31_rejects_mirrors_of_both_author_downloads(self):
+        for mid, source in (
+            ("pack.6f1d2c8e-5a47-4b93-9e0a-3c7b1f4d8a21", "Th3chef/Smarter-Guard-Dogs-and-Sentries/releases/download/v5.2.0/"),
+            ("pack.612eaf70-d682-43c7-9efd-16dcc695f977", "CowboyBingus/BingusSharedLoader/releases/download/v20/"),
+        ):
+            with self.subTest(author=source):
+                current = q.read(package.selected()["gameplay"])
+                row = next(a for a in current["Artifacts"] if a["Id"] == mid)
+                self.assertTrue(row["Url"].startswith("https://github.com/" + source))
+                row["Url"] = candidate_catalog.PLANNED + row["Url"].rsplit("/", 1)[-1]
+                with self.assertRaisesRegex(ValueError, "changed retained download"):
+                    scope.check_r31_pins(current)
+
+    def test_release_notes_and_package_inputs_agree(self):
+        inputs = package.selected()
+        current = q.read(inputs["gameplay"])
+        scope.check_r31_pins(current)
+        archives = {a["Id"]: a for a in current["Artifacts"]}
+        for baseline, expected in (("r28", set(scope.R31_PINS)),
+                                   ("r30", {"clonedivers.chaos-invasions", "local.heavy-seaf-presence"})):
+            before = q.read(q.RESOURCES / f"forge-gameplay-build25480438-{baseline}.json")
+            self.assertEqual(before["Order"], current["Order"])
+            self.assertEqual({a["Id"] for a in before["Artifacts"] if a["Sha256"] != archives[a["Id"]]["Sha256"]}, expected)
+        facts = [current["Id"], q.identity(current)["match"], f'{sum(a["Bytes"] for a in archives.values()):,}',
+                 *(q.read(inputs[mode])["pack"]["version"] for mode in ("commandos", "empire"))]
+        for path in ("README.md", "docs/FORGE-MIGRATION.md", "docs/releases/v2.6.0.md", "docs/releases/linux-v2.6.0.md"):
+            with self.subTest(path=path):
+                self.assertIn("Q03", scope.describe(path)[0].split())
+                text = (scope.ROOT / path).read_text(encoding="utf-8")
+                for fact in facts:
+                    self.assertIn(fact, text)
+                if path.startswith("docs/releases/"):
+                    for version, _, _ in scope.R31_PINS.values():
+                        self.assertIn(f"`{version}`", text)
 
     def test_integrated_packages_have_a_matching_owner_and_source_test(self):
         plan = scope.changed_content(self.versions, self.flags)["mods"]

@@ -901,13 +901,13 @@ internal static class TurnkeySetupTests
                 "RecoverGameplayAsync after an interrupted r4->r8 upgrade restores 0.0.9/0.2.0 and still offers the enabled retired-default upgrades on retry");
             fake.Calls.Clear(); await postRecovery.InstallGameplayAsync(postRecovery.GameplayCache);
             check(fake.Mods.Single(m => m.Id == leafWriter.Id) is { Enabled: true, Version: "0.2.13" } &&
-                fake.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.104" } &&
+                fake.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.105" } &&
                 fake.Mods.Single(m => m.Id == atst.Id) is { Enabled: true, Version: "0.2.14" } &&
                 newInR5.All(id => fake.Mods.Single(m => m.Id == id).Enabled) &&
                 fake.Mods.Single(m => m.Id == yoda.Id) is { Enabled: false, Version: "0.1.2" } &&
                 fake.Mods.All(m => m.Id != cleanExit.Id) &&
                 fake.Calls.Count(c => c[0] == "mod-add") == expectedR4Upgrade.Count,
-                "r4->r30 retry after RecoverGameplayAsync imports 0.2.13/0.2.26/0.5.104 upgrades and new AT-ST/TIE Switch/Camera Pullback/Walker HUD/Star Wars Localization/Dedicated Melee defaults while leaving disabled Yoda 0.1.2 and removed Clean Exit untouched");
+                "r4->r31 retry after RecoverGameplayAsync imports 0.2.13/0.2.26/0.5.105 upgrades and new AT-ST/TIE Switch/Camera Pullback/Walker HUD/Star Wars Localization/Dedicated Melee defaults while leaving disabled Yoda 0.1.2 and removed Clean Exit untouched");
 
             // Upgrading from r5 upgrades enabled 0.1.0 LEGO leaf writer and AT-ST writer while offering Camera Pullback + Walker HUD + Star Wars Localization + Dedicated Melee and preserving disabled/removed optionals.
             var r5OptionalIds = new[] { cleanExit.Id, leafWriter.Id, yoda.Id, atst.Id, tieSwitch.Id, chaos.Id };
@@ -1037,7 +1037,7 @@ internal static class TurnkeySetupTests
                 (await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(expectedSameR17Upgrade),
                 "intra-r17 upgrade rollback restores retired intra-r17 versions and still offers all four upgrades on retry while keeping disabled/removed optionals opted out");
             fake.Calls.Clear(); await restarted.InstallGameplayAsync(restarted.GameplayCache);
-            check(fake.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.104" } &&
+            check(fake.Mods.Single(m => m.Id == chaos.Id) is { Enabled: true, Version: "0.5.105" } &&
                 fake.Mods.Single(m => m.Id == dedicatedMelee.Id) is { Enabled: true, Version: "1.5.2-clonedivers.18" } &&
                 fake.Mods.Single(m => m.Id == leafWriter.Id) is { Enabled: true, Version: "0.2.13" } &&
                 fake.Mods.Single(m => m.Id == swLoc.Id) is { Enabled: true, Version: "0.2.26" } &&
@@ -1181,10 +1181,10 @@ internal static class TurnkeySetupTests
                 WriteRecord("build25480438-r22", "applied", true);
                 check((await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal)
                         .SetEquals(previous.Where(_ => enabled).Select(pair => pair.Item1.Id).Append(doubled.Id)),
-                    $"r22 to r24 repairs only enabled old defaults, offers Doubled Stratagems, and preserves removals (enabled={enabled})");
+                    $"r22 to r31 repairs only enabled old defaults, offers Doubled Stratagems, and preserves removals (enabled={enabled})");
             }
 
-            // r23 to r24 upgrades enabled 0.2.8 Yoda and 0.2.17 Star Wars Localization and offers Doubled Stratagems 0.1.3 while preserving opt-outs.
+            // r23 to r31 upgrades enabled 0.2.8 Yoda and 0.2.17 Star Wars Localization and offers Doubled Stratagems 0.2.1 while preserving opt-outs.
             foreach (var enabled in new[] { true, false })
             {
                 fake.Mods.RemoveAll(m => HellForgePreset.Optional.Contains(m.Id));
@@ -1194,10 +1194,10 @@ internal static class TurnkeySetupTests
                 WriteRecord("build25480438-r23", "applied", true);
                 check((await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal)
                         .SetEquals(previous.Where(_ => enabled).Select(pair => pair.Item1.Id).Append(doubled.Id)),
-                    $"r23 to r27 upgrades only enabled 0.2.8/0.2.17 defaults, offers Doubled Stratagems, and preserves opt-outs and removals (enabled={enabled})");
+                    $"r23 to r31 upgrades only enabled 0.2.8/0.2.17 defaults, offers Doubled Stratagems, and preserves opt-outs and removals (enabled={enabled})");
             }
 
-            // r24 to r27 upgrades enabled r24 optional defaults (including Doubled Stratagems 0.1.3 -> 0.2.0) while preserving disabled/removed Doubled Stratagems opt-outs.
+            // r24 to r31 upgrades enabled r24 optional defaults (including Doubled Stratagems 0.1.3 -> 0.2.1) while preserving disabled/removed Doubled Stratagems opt-outs.
             foreach (var enabled in new[] { true, false })
             {
                 fake.Mods.RemoveAll(m => HellForgePreset.Optional.Contains(m.Id));
@@ -1207,7 +1207,7 @@ internal static class TurnkeySetupTests
                 WriteRecord("build25480438-r24", "applied", true);
                 check((await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal)
                         .SetEquals(previous.Where(_ => enabled).Select(pair => pair.Item1.Id)),
-                    $"r24 to r27 upgrades only enabled r24 optional defaults and does not re-offer disabled/removed Doubled Stratagems (enabled={enabled})");
+                    $"r24 to r31 upgrades only enabled r24 optional defaults and does not re-offer disabled/removed Doubled Stratagems (enabled={enabled})");
             }
 
             foreach (var enabled in new[] { true, false })
@@ -1221,10 +1221,10 @@ internal static class TurnkeySetupTests
                 WriteRecord("build25480438-r25", "applied", true);
                 check((await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal)
                         .SetEquals(previous.Where(_ => enabled).Select(pair => pair.Item1.Id)),
-                    $"r25 to r27 upgrades only enabled defaults across all eleven optional mods (enabled={enabled})");
+                    $"r25 to r31 upgrades only enabled defaults across all eleven optional mods (enabled={enabled})");
             }
 
-            foreach (var receiptId in new[] { "build25480438-r26", "build25480438-r27", "build25480438-r28", "build25480438-r29", HellForgeGameplayCatalog.Pinned.Id })
+            foreach (var receiptId in new[] { "build25480438-r26", "build25480438-r27", "build25480438-r28", "build25480438-r29", "build25480438-r30", HellForgeGameplayCatalog.Pinned.Id })
             foreach (var enabled in new[] { true, false })
             {
                 fake.Mods.RemoveAll(m => HellForgePreset.Optional.Contains(m.Id));
@@ -1234,13 +1234,15 @@ internal static class TurnkeySetupTests
                         ? new[] { (cleanExit, "0.3.4"), (atst, "0.2.12"), (cameraPullback, "0.1.12"), (swLoc, "0.2.23"), (dedicatedMelee, "1.5.2-clonedivers.17"), (chaos, "0.5.100"), (doubled, "0.2.0") }
                         : receiptId == "build25480438-r29"
                             ? new[] { (cameraPullback, "0.1.14"), (swLoc, "0.2.25") }
-                            : new[] { (cleanExit, "0.3.5"), (atst, "0.2.13"), (cameraPullback, "0.1.13"), (swLoc, "0.2.24"), (chaos, "0.5.101") };
+                            : receiptId == "build25480438-r30"
+                                ? new[] { (cleanExit, "0.3.7"), (cameraPullback, "0.1.15"), (chaos, "0.5.104") }
+                                : new[] { (cleanExit, "0.3.5"), (atst, "0.2.13"), (cameraPullback, "0.1.13"), (swLoc, "0.2.24"), (chaos, "0.5.101") };
                 foreach (var (mod, version) in previous)
                     fake.Mods.Add(new(mod.Id, mod.Name, enabled, MakeOldDir(mod, version), ["code"], version));
                 WriteRecord(receiptId, "applied", true);
                 check((await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal)
                         .SetEquals(previous.Where(_ => enabled).Select(pair => pair.Item1.Id)),
-                    $"{receiptId} only upgrades enabled r26/r27/r28/r29 defaults, preserving disabled and removed mods (enabled={enabled})");
+                    $"{receiptId} only upgrades enabled prior defaults, preserving disabled and removed mods (enabled={enabled})");
             }
 
             fake.Mods.RemoveAll(m => HellForgePreset.Optional.Contains(m.Id));
@@ -1248,7 +1250,7 @@ internal static class TurnkeySetupTests
                 fake.Mods.Add(new(mod.Id, mod.Name, true, MakeOldDir(mod, version), ["code"], version));
             WriteRecord("build25480438-r28", "applied", true);
             check((await restarted.MissingGameplayAsync()).Count == 0,
-                "r30 leaves private intermediate builds and removed defaults alone on upgrade");
+                "r31 leaves private intermediate builds and removed defaults alone on upgrade");
 
             // A recorded r21 install may contain a mix of enabled, disabled, removed and custom versions.
             foreach (var enabled in new[] { true, false })
@@ -1262,7 +1264,7 @@ internal static class TurnkeySetupTests
                 WriteRecord("build25480438-r21", "applied", true);
                 check((await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal)
                         .SetEquals(previous.Where(_ => enabled).Select(pair => pair.Item1.Id).Append(doubled.Id)),
-                    $"r21 to r24 upgrades only enabled defaults, offers Doubled Stratagems, and preserves alternate versions and opt-outs (enabled={enabled})");
+                    $"r21 to r31 upgrades only enabled defaults, offers Doubled Stratagems, and preserves alternate versions and opt-outs (enabled={enabled})");
             }
 
             // Upgrading from an earlier record with partial OptionalDefaults offers newly added optionals while preserving prior opt-outs and player-kept versions across rollback.

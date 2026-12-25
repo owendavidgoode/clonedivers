@@ -1,12 +1,15 @@
 # Clonedivers Forge Mod Coverage and Pinned Preset
 
-## Current December 2026 release candidate
+## Clonedivers 2.6.0
 
-The current release work targets shared gameplay `build25480438-r18`, Windows
+Use the [r31 preset](https://github.com/owendavidgoode/clonedivers/blob/main/docs/forge-preset-build25480438.json) for the 19 downloads, three bundled mods, sources and load order. The default Squad Match Code is `r31-2f2f`. See the [upgrade guide](https://github.com/owendavidgoode/clonedivers/blob/main/docs/FORGE-MIGRATION.md) for Clones r54, Empire r72 and the current verification limits.
+
+## Historical r18 candidate
+
+This earlier work targeted shared gameplay `build25480438-r18`, Windows
 `2.3.2`, Linux Forge `0.12.1`, Clones `r27` and Empire `r56`. Chaos `0.5.42`
-is integrated and has passed native and managed checks; final package validation is
-tracked in [the current qualification record](maintenance/2026-12-04-release-qualification-current.md).
-Use that record and the embedded r18 catalog for current versions and hashes.
+was integrated and passed native and managed checks. See the [December qualification record](maintenance/2026-12-04-release-qualification-current.md).
+The observations below describe the earlier candidate.
 
 Solo D12 admissions use known-living primary counts, actual requested quantities
 and conservative promises for pending reinforcements. Authoritative co-op D12

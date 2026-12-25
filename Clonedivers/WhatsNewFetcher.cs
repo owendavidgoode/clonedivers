@@ -239,9 +239,11 @@ public static class WhatsNewFetcher
 
     static readonly IReadOnlyList<string> DefaultFallbackLines =
     [
-        "Empire BC7 streamed textures, 5 Imperial 3D blasters, and DS-1 Death Star station & bridge VO.",
-        "4,654 new Star Wars voice lines across Empire and Clones, plus FRV repulsor audio & LEGO gem-stud blaster.",
-        "Default-on Doubled Stratagems D11/D12 two-column HUD and native Heavy SEAF squad steering."
+        "Clean Exit guards against three crashes and fixes a gradual drop in frame rate.",
+        "Windows setup checks the selected drive and prepares a fresh profile folder before account sync.",
+        "Cleanup keeps backups and paused downloads. You can recover interrupted mod imports more safely.",
+        "Chaos waits for the full squad in co-op. Linux remembers your Galactic War choice.",
+        "There's a setting to turn off automatic session and crash reports."
     ];
 
     static string CleanMarkdownLine(string input)

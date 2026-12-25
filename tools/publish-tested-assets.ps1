@@ -1,48 +1,79 @@
-# Upload a prepared content-addressed plan, verify GitHub digests, then publish its pack release.
-param([Parameter(Mandatory=$true)][string]$PlanPath, [Parameter(Mandatory=$true)][string]$NotesPath)
+# Upload a prepared content-addressed plan to a new or resumable draft at the qualified commit.
+param(
+    [Parameter(Mandatory=$true)][string]$PlanPath,
+    [Parameter(Mandatory=$true)][string]$NotesPath,
+    [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-fA-F]{40}$')][string]$Target
+)
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'gh-common.ps1')
-$plan = @(Get-Content -LiteralPath $PlanPath -Raw | ConvertFrom-Json)
-$tags = @($plan.tag | Sort-Object -Unique)
-if ($tags.Count -ne 1 -or $tags[0] -notmatch '^pack-.*-files$') { throw 'Expected one pack release tag' }
-$tag = $tags[0]
-$repo = 'owendavidgoode/clonedivers'
-$view = Invoke-Gh release view $tag --repo $repo --json 'databaseId,isDraft'
-if ($view.Code -ne 0) {
-    if ($view.Out -notmatch 'release not found|HTTP 404|Not Found') { throw $view.Out }
-    $created = Invoke-Gh release create $tag --repo $repo --draft --latest=false --title "Clonedivers pack $($tag -replace '^pack-|\-files$','') files" --notes-file $NotesPath
-    if ($created.Code -ne 0) { throw $created.Out }
-}
-$view = Invoke-Gh release view $tag --repo $repo --json 'databaseId,isDraft'
-if ($view.Code -ne 0) { throw $view.Out }
-$release = $view.Out | ConvertFrom-Json
-function Read-Assets {
-    $r = Invoke-Gh api "repos/$repo/releases/$($release.databaseId)/assets?per_page=100"
-    if ($r.Code -ne 0) { throw $r.Out }
-    return @($r.Out | ConvertFrom-Json)
-}
-$assets = @(Read-Assets)
-$paths = @()
+# Windows PowerShell 5.1 emits a JSON array as a single pipeline object.
+$plan = @(ConvertFrom-Json -InputObject (Get-Content -LiteralPath $PlanPath -Raw -Encoding UTF8) | ForEach-Object { $_ })
+if (!$plan.Count -or $plan[0].tag -cnotmatch '^pack-[a-zA-Z0-9._-]+-files$') { throw 'Expected one pack release tag' }
+$tag = $plan[0].tag
+$expected = @{}
 foreach ($item in $plan) {
-    if ((Get-Item -LiteralPath $item.localPath).Length -ne $item.size -or
-        (Get-FileHash -LiteralPath $item.localPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $item.sha) { throw "Local asset mismatch: $($item.sha)" }
-    $found = @($assets | Where-Object name -eq $item.sha)
-    if ($found.Count -gt 0) {
-        if ($found[0].size -ne $item.size -or $found[0].digest -ne "sha256:$($item.sha)") { throw "Existing hosted asset mismatch: $($item.sha)" }
-    } else { $paths += $item.localPath }
+    if ($item.tag -cne $tag -or $item.sha -cnotmatch '^[0-9a-f]{64}$' -or $expected.ContainsKey($item.sha)) {
+        throw 'Invalid or duplicate asset, or mixed pack tags'
+    }
+    $file = Get-Item -LiteralPath $item.localPath
+    if ($file.Name -cne $item.sha -or $file.Length -ne $item.size -or
+        (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne $item.sha) {
+        throw "Local asset mismatch: $($item.sha)"
+    }
+    $expected[$item.sha] = $item
 }
-if ($paths.Count) {
-    "Uploading $($paths.Count) verified assets to $tag"
-    $upload = Invoke-Gh release upload $tag @paths --repo $repo
+if (!(Test-Path -LiteralPath $NotesPath -PathType Leaf)) { throw 'Missing release notes' }
+
+. (Join-Path $PSScriptRoot 'gh-common.ps1')
+$repo = 'owendavidgoode/clonedivers'
+# --target cannot retarget a tag that already exists.
+$ref = Invoke-Gh api "repos/$repo/git/ref/tags/$tag" --jq '.object.sha'
+if ($ref.Code -eq 0) {
+    if ($ref.Out.Trim() -ne $Target) { throw "Existing tag does not point at $Target" }
+} elseif ($ref.Out -notmatch 'HTTP 404') { throw $ref.Out }
+
+$fields = 'databaseId,isDraft,targetCommitish'
+$view = Invoke-Gh release view $tag --repo $repo --json $fields
+if ($view.Code -ne 0) {
+    if ($view.Out -notmatch 'release not found|HTTP 404') { throw $view.Out }
+    $created = Invoke-Gh release create $tag --repo $repo --draft --latest=false --target $Target --title "Clonedivers pack $($tag -replace '^pack-|-files$','') files" --notes-file $NotesPath
+    if ($created.Code -ne 0) { throw $created.Out }
+    $view = Invoke-Gh release view $tag --repo $repo --json $fields
+    if ($view.Code -ne 0) { throw $view.Out }
+}
+$release = ConvertFrom-Json -InputObject $view.Out
+if (!$release.databaseId -or $release.targetCommitish -ne $Target) { throw "Release target mismatch for $tag" }
+
+function Get-VerifiedAssets {
+    $r = Invoke-Gh api "repos/$repo/releases/$($release.databaseId)/assets?per_page=100" --paginate --slurp
+    if ($r.Code -ne 0) { throw $r.Out }
+    $found = @{}
+    foreach ($page in (ConvertFrom-Json -InputObject $r.Out)) {
+        foreach ($asset in $page) {
+            $item = $expected[$asset.name]
+            if (!$item -or $found.ContainsKey($asset.name) -or $asset.name -cne $item.sha -or
+                $asset.state -ne 'uploaded' -or $asset.size -ne $item.size -or $asset.digest -cne "sha256:$($item.sha)") {
+                throw "Hosted asset verification failed: $($asset.name)"
+            }
+            $found[$asset.name] = $true
+        }
+    }
+    return $found
+}
+
+$assets = Get-VerifiedAssets
+$paths = @($plan | Where-Object { !$assets.ContainsKey($_.sha) } | ForEach-Object { $_.localPath })
+if ($release.isDraft -ne $true) {
+    if ($paths.Count) { throw "Refusing to change published release $tag" }
+    "Already published $tag with all $($plan.Count) assets verified."
+    return
+}
+for ($i = 0; $i -lt $paths.Count; $i += 40) {
+    $batch = $paths[$i..([Math]::Min($i + 39, $paths.Count - 1))]
+    $upload = Invoke-Gh release upload $tag @batch --repo $repo
     if ($upload.Code -ne 0) { throw $upload.Out }
 }
-$assets = @(Read-Assets)
-foreach ($item in $plan) {
-    $found = @($assets | Where-Object name -eq $item.sha)
-    if ($found.Count -ne 1 -or $found[0].state -ne 'uploaded' -or $found[0].size -ne $item.size -or $found[0].digest -ne "sha256:$($item.sha)") {
-        throw "Hosted asset verification failed: $($item.sha)"
-    }
-}
+$assets = Get-VerifiedAssets
+if ($assets.Count -ne $expected.Count) { throw "Missing hosted assets for $tag" }
 $publish = Invoke-Gh release edit $tag --repo $repo --draft=false --latest=false
 if ($publish.Code -ne 0) { throw $publish.Out }
-"Published $tag; all $($plan.Count) assets verified by size and GitHub SHA256 digest."
+"Published $tag with all $($plan.Count) assets verified by size and GitHub SHA256 digest."
