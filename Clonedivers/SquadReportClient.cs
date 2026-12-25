@@ -64,7 +64,8 @@ public sealed record SquadPresenceReport(
     [property: JsonPropertyName("matchHash")] string? MatchHash = null,
     [property: JsonPropertyName("optionalMask")] string? OptionalMask = null,
     [property: JsonPropertyName("directorMode")] string? DirectorMode = null,
-    [property: JsonPropertyName("status")] string Status = "lobby");
+    [property: JsonPropertyName("status")] string Status = "lobby",
+    [property: JsonPropertyName("presenceId")] string? PresenceId = null);
 
 public sealed record SquadLobbyMember(
     [property: JsonPropertyName("player")] string Player,
@@ -74,7 +75,8 @@ public sealed record SquadLobbyMember(
     [property: JsonPropertyName("director_mode")] string DirectorMode,
     [property: JsonPropertyName("launcher_version")] string LauncherVersion,
     [property: JsonPropertyName("status")] string Status,
-    [property: JsonPropertyName("updated_utc")] string UpdatedUtc);
+    [property: JsonPropertyName("updated_utc")] string UpdatedUtc,
+    [property: JsonPropertyName("presence_id")] string PresenceId = "");
 
 internal sealed class LauncherUiExceptionGuard
 {
@@ -256,6 +258,13 @@ public sealed class SquadReportClient
     static readonly Regex SafeMatchHashTokenRegex = new(@"^[a-z0-9]{1,16}-[0-9a-f]{4}$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     static readonly Regex SafeOptionalMaskTokenRegex = new(@"^[0-9a-f]{1,8}$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     static readonly Regex SafePerfTierTokenRegex = new(@"^[a-zA-Z0-9 _.-]{1,32}$", RegexOptions.CultureInvariant);
+    static readonly Regex SafePresenceIdTokenRegex = new(@"^[0-9a-f]{16,32}$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    public static bool IsValidPresenceId(string? presenceId) =>
+        !string.IsNullOrWhiteSpace(presenceId) && SafePresenceIdTokenRegex.IsMatch(presenceId.Trim());
+
+    public static string GeneratePresenceId() =>
+        Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(8)).ToLowerInvariant();
 
     public static string NormalizePresenceMode(string? mode) =>
         (mode ?? "").Trim().ToLowerInvariant() switch
@@ -299,6 +308,9 @@ public sealed class SquadReportClient
 
         var status = string.Equals(r.Status?.Trim(), "playing", StringComparison.OrdinalIgnoreCase) ? "playing" : "lobby";
         var platform = string.Equals(r.Platform?.Trim(), "linux", StringComparison.OrdinalIgnoreCase) ? "linux" : "windows";
+        var presenceId = IsValidPresenceId(r.PresenceId) ? r.PresenceId!.Trim().ToLowerInvariant() : null;
+        if (presenceId == null && string.Equals(safePlayer, "Anonymous", StringComparison.OrdinalIgnoreCase))
+            presenceId = GeneratePresenceId();
 
         return new SquadPresenceReport(
             Player: safePlayer,
@@ -309,7 +321,8 @@ public sealed class SquadReportClient
             MatchHash: matchHash,
             OptionalMask: optMask,
             DirectorMode: NormalizeDirectorMode(r.DirectorMode),
-            Status: status);
+            Status: status,
+            PresenceId: presenceId);
     }
 
     public void ReportPresenceFireAndForget(SquadPresenceReport report, Func<bool>? sharingEnabled = null)
@@ -398,6 +411,11 @@ public sealed class SquadReportClient
                 var status = string.Equals(Prop(item, "status").Trim(), "playing", StringComparison.OrdinalIgnoreCase) ? "playing" : "lobby";
                 var ver = SanitizeToken(Prop(item, "launcher_version"), 32);
                 var updated = SanitizeToken(Prop(item, "updated_utc"), 40);
+                var rawPresenceId = Prop(item, "presence_id").Trim().ToLowerInvariant();
+                var presenceId = SafePresenceIdTokenRegex.IsMatch(rawPresenceId) ||
+                                 (rawPresenceId.StartsWith("label:", StringComparison.Ordinal) && rawPresenceId.Length <= 48 && rawPresenceId.IndexOfAny(['/', '\\', '<', '>']) < 0)
+                    ? rawPresenceId
+                    : "";
 
                 members.Add(new SquadLobbyMember(
                     Player: player,
@@ -407,7 +425,8 @@ public sealed class SquadReportClient
                     DirectorMode: NormalizeDirectorMode(Prop(item, "director_mode")),
                     LauncherVersion: ver,
                     Status: status,
-                    UpdatedUtc: updated));
+                    UpdatedUtc: updated,
+                    PresenceId: presenceId));
                 if (members.Count >= 32) break;
             }
             return members;

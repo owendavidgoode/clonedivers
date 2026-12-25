@@ -51,6 +51,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
     string battleDirectorMode = ForgeDirectorConfig.Standard;
     bool legoArcadeEnabled;
     IReadOnlyList<ForgeSquadMemberState> squadLobby = [];
+    string? selectedSquadHostKey;
     string? lastPresenceSignature;
     DateTime lastPresenceSentUtc;
     DateTime lastLobbyPollUtc;
@@ -218,7 +219,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             return;
         }
         var details = DiscordRpcClient.FormatPresenceDetails(preferences.Mode, preferences.DeltaSquad, battleDirectorMode, legoArcadeEnabled);
-        int onlineCount = preferences.ShareSessionReports ? squadLobby.Count(m => !m.IsSelf) + 1 : 0;
+        int onlineCount = preferences.ShareSquadPresence ? squadLobby.Count(m => !m.IsSelf) + 1 : 0;
         var state = DiscordRpcClient.FormatPresenceState(ComputeSquadMatchHash(), onlineCount, isLinux: true);
         int partySize = onlineCount > 1 ? Math.Min(onlineCount, 4) : 0;
         discordRpc.SetPresence(state, details, ForgeTacticalCopy.DiscordPresenceImageKey(preferences.Mode), partySize, 4);
@@ -245,6 +246,17 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         UltrakillRuntimeProfile.SyncEngineFiles(root, adjusted.IsUltrakillTheater);
     }
 
+    string EnsureSavedPresenceId()
+    {
+        bool hadValid = SquadReportClient.IsValidPresenceId(preferences.PresenceId);
+        var id = preferences.EnsurePresenceId();
+        if (!hadValid && !preview)
+        {
+            try { preferences.Save(); } catch { }
+        }
+        return id;
+    }
+
     SquadPresenceReport BuildCurrentPresenceReport(string? statusOverride = null)
     {
         var status = statusOverride ?? (player?.SessionActive == true ? "playing" : "lobby");
@@ -259,28 +271,29 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             MatchHash: ComputeSquadMatchHash(),
             OptionalMask: ComputeOptionalModMask(),
             DirectorMode: battleDirectorMode,
-            Status: status);
+            Status: status,
+            PresenceId: EnsureSavedPresenceId());
     }
 
     void SyncSquadPresenceAndLobby(bool forcePresence = false, bool forceLobbyPoll = false, string? statusOverride = null)
     {
-        if (preview || disposed || !preferences.ShareSessionReports)
+        if (preview || disposed || !preferences.ShareSquadPresence)
         {
-            if (!preferences.ShareSessionReports && squadLobby.Count > 0)
+            if (!preferences.ShareSquadPresence && squadLobby.Count > 0)
                 squadLobby = [];
             return;
         }
         if (squadReporter is not { } reporter) return;
 
         var report = BuildCurrentPresenceReport(statusOverride);
-        var sig = $"{report.Player}|{report.Mode}|{report.MatchHash}|{report.OptionalMask}|{report.DirectorMode}|{report.Status}";
+        var sig = $"{report.PresenceId}|{report.Player}|{report.Mode}|{report.MatchHash}|{report.OptionalMask}|{report.DirectorMode}|{report.Status}";
         var now = DateTime.UtcNow;
         if (forcePresence || !string.Equals(sig, lastPresenceSignature, StringComparison.Ordinal) ||
             now - lastPresenceSentUtc >= TimeSpan.FromSeconds(60))
         {
             lastPresenceSignature = sig;
             lastPresenceSentUtc = now;
-            reporter.ReportPresenceFireAndForget(report, () => !preview && preferences.ShareSessionReports);
+            reporter.ReportPresenceFireAndForget(report, () => !preview && preferences.ShareSquadPresence);
         }
 
         if (forceLobbyPoll || now - lastLobbyPollUtc >= TimeSpan.FromSeconds(15))
@@ -295,9 +308,9 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         try
         {
             lastLobbyPollUtc = DateTime.UtcNow;
-            var fetched = await reporter.FetchSquadLobbyAsync(lifetime.Token, () => !preview && !disposed && preferences.ShareSessionReports);
-            if (preview || disposed || !preferences.ShareSessionReports) return;
-            var mapped = ForgeSquadLobbyHelper.ToUiStates(fetched, preferences.PlayerLabel)
+            var fetched = await reporter.FetchSquadLobbyAsync(lifetime.Token, () => !preview && !disposed && preferences.ShareSquadPresence);
+            if (preview || disposed || !preferences.ShareSquadPresence) return;
+            var mapped = ForgeSquadLobbyHelper.ToUiStates(fetched, preferences.PlayerLabel, preferences.PresenceId)
                 .Where(m => !m.IsSelf)
                 .ToArray();
             if (!squadLobby.SequenceEqual(mapped))
@@ -317,7 +330,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
 
     public async Task RefreshSquadLobbyAsync()
     {
-        if (preview || disposed || !preferences.ShareSessionReports)
+        if (preview || disposed || !preferences.ShareSquadPresence)
         {
             squadLobby = [];
             Notify();
@@ -325,13 +338,13 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         }
         if (squadReporter is not { } reporter) return;
         var report = BuildCurrentPresenceReport();
-        lastPresenceSignature = $"{report.Player}|{report.Mode}|{report.MatchHash}|{report.OptionalMask}|{report.DirectorMode}|{report.Status}";
+        lastPresenceSignature = $"{report.PresenceId}|{report.Player}|{report.Mode}|{report.MatchHash}|{report.OptionalMask}|{report.DirectorMode}|{report.Status}";
         lastPresenceSentUtc = DateTime.UtcNow;
-        await reporter.SendPresenceAsync(report, lifetime.Token, () => !preview && !disposed && preferences.ShareSessionReports);
+        await reporter.SendPresenceAsync(report, lifetime.Token, () => !preview && !disposed && preferences.ShareSquadPresence);
         lastLobbyPollUtc = DateTime.UtcNow;
-        var fetched = await reporter.FetchSquadLobbyAsync(lifetime.Token, () => !preview && !disposed && preferences.ShareSessionReports);
-        if (preview || disposed || !preferences.ShareSessionReports) return;
-        squadLobby = ForgeSquadLobbyHelper.ToUiStates(fetched, preferences.PlayerLabel)
+        var fetched = await reporter.FetchSquadLobbyAsync(lifetime.Token, () => !preview && !disposed && preferences.ShareSquadPresence);
+        if (preview || disposed || !preferences.ShareSquadPresence) return;
+        squadLobby = ForgeSquadLobbyHelper.ToUiStates(fetched, preferences.PlayerLabel, preferences.PresenceId)
             .Where(m => !m.IsSelf)
             .ToArray();
         Notify();
@@ -421,6 +434,17 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         set
         {
             preferences.ShareSessionReports = value;
+            if (!preview) IForgePreferenceFeedback.Save(() => preferences.Save(), PreferenceSaveFailed);
+            Notify();
+        }
+    }
+
+    bool ISessionReportSettings.ShareSquadPresence
+    {
+        get => preferences.ShareSquadPresence;
+        set
+        {
+            preferences.ShareSquadPresence = value;
             if (!value)
             {
                 squadLobby = [];
@@ -428,6 +452,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             }
             else if (!preview)
             {
+                EnsureSavedPresenceId();
                 SyncSquadPresenceAndLobby(forcePresence: true, forceLobbyPoll: true);
             }
             if (!preview) IForgePreferenceFeedback.Save(() => preferences.Save(), PreferenceSaveFailed);
@@ -832,8 +857,9 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             BattleDirectorMode: battleDirectorMode,
             LegoArcadeEnabled: legoArcadeEnabled,
             OptionalModMask: ComputeOptionalModMask(),
-            SquadLobby: !preview && preferences.ShareSessionReports ? squadLobby : [],
-            SquadSharingEnabled: preferences.ShareSessionReports);
+            SquadLobby: !preview && preferences.ShareSquadPresence ? squadLobby : [],
+            SquadSharingEnabled: preferences.ShareSquadPresence,
+            SelectedSquadHostKey: selectedSquadHostKey);
     }
 
     public ForgeSetupState GetSetupState() => throw new NotSupportedException("Linux uses native official setup.");
@@ -973,20 +999,39 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         return Task.CompletedTask;
     }
 
-    public Task SetLegoArcadeAsync(bool enabled)
+    public async Task SetLegoArcadeAsync(bool enabled)
     {
-        if (preview || operations.Busy || player?.SessionActive == true || disposed) return Task.CompletedTask;
+        if (preview || operations.Busy || player?.SessionActive == true || disposed) return;
         try
         {
             legoArcadeEnabled = enabled;
             IForgePreferenceFeedback.Save(SaveCompanionPrefs, PreferenceSaveFailed);
             SyncHostMutatorFile();
+            if (player != null)
+            {
+                await RunOpAsync(async ct =>
+                {
+                    try { await player.SyncLegoArcadeOverlaysAsync(enabled, ct); }
+                    catch (Exception e) when (e is not OperationCanceledException)
+                    {
+                        ReportLauncherOp("mode_switch", "failed", SquadReportClient.ClassifyLauncherError(e), e.Message);
+                        throw;
+                    }
+                });
+            }
         }
         catch (Exception e)
         {
             toastNotice = "Couldn't toggle LEGO Star Wars Arcade: " + e.Message;
             ReportLauncherOp("mode_switch", "failed", SquadReportClient.ClassifyLauncherError(e), e.Message);
         }
+        Notify();
+    }
+
+    public Task SelectSquadHostAsync(string? hostKey)
+    {
+        if (disposed) return Task.CompletedTask;
+        selectedSquadHostKey = string.IsNullOrWhiteSpace(hostKey) ? null : hostKey.Trim();
         Notify();
         return Task.CompletedTask;
     }
@@ -998,6 +1043,15 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         {
             try
             {
+                selectedSquadHostKey = hostMember.SelectionKey;
+
+                Dictionary<string, bool>? desiredBits = null;
+                if (!string.IsNullOrWhiteSpace(hostMember.OptionalMask))
+                {
+                    if (!SquadFingerprint.TryDecodeOptionalMask(hostMember.OptionalMask, out desiredBits))
+                        throw new InvalidDataException($"Host '{hostMember.Player}' reported an unsupported optional mod mask.");
+                }
+
                 var hostMode = (hostMember.Mode ?? "").Trim().ToLowerInvariant();
                 if (hostMode == "commandos")
                 {
@@ -1013,9 +1067,36 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
                 preferences.Save();
                 IForgePreferenceFeedback.Save(SaveCompanionPrefs, PreferenceSaveFailed);
                 SyncHostMutatorFile();
-                if (player != null) await player.ApplySelectionAsync(ct);
+
+                bool modsSynced = false;
+                if (player != null)
+                {
+                    await player.ApplySelectionAsync(ct);
+                    if (desiredBits != null)
+                    {
+                        var activePackMode = preferences.Mode == "regular"
+                            ? "regular"
+                            : preferences.Mode == "empire" ? "empire" : preferences.DeltaSquad ? "commandos" : "clonedivers";
+                        await player.SyncOptionalMaskAsync(desiredBits, activePackMode, ct);
+                    }
+                    modsSynced = true;
+                }
+
                 ScheduleSizeEstimate(preferences.Mode);
-                toastNotice = $"Matched {hostMember.Player}: {ForgeSquadLobbyHelper.FormatModeDisplay(preferences.Mode)} · {DiscordRpcClient.FormatDirectorLabel(battleDirectorMode)}.";
+                var localHash = ComputeSquadMatchHash();
+                var hostHash = (hostMember.MatchHash ?? "").Trim();
+                if (!modsSynced)
+                {
+                    toastNotice = $"Saved {hostMember.Player}'s mode & Battle Director; connect Forge to sync gameplay mods.";
+                }
+                else if (hostHash.Length > 0 && !string.Equals(localHash, hostHash, StringComparison.OrdinalIgnoreCase))
+                {
+                    toastNotice = $"Aligned mode, optional mods & Battle Director to {hostMember.Player}; squad code is {localHash} (host {hostHash}) — verify catalog/mod versions match.";
+                }
+                else
+                {
+                    toastNotice = $"Matched {hostMember.Player}: {ForgeSquadLobbyHelper.FormatModeDisplay(preferences.Mode)} · {DiscordRpcClient.FormatDirectorLabel(battleDirectorMode)}.";
+                }
                 SyncSquadPresenceAndLobby(forcePresence: true);
             }
             catch (Exception e) when (e is not OperationCanceledException)

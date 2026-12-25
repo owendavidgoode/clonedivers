@@ -49,6 +49,7 @@ export type LauncherEventInput = {
   duration_sec: number | null;
 };
 export type SquadPresenceInput = {
+  presence_id: string;
   player: string;
   platform: 'windows' | 'linux';
   launcher_version: string;
@@ -76,6 +77,7 @@ const validDirectorModes = new Set(['standard', 'campaign-arc', 'adaptive-frontl
 const validPresenceStatuses = new Set(['lobby', 'playing']);
 const safeMatchHash = /^[a-z0-9]{1,16}-[0-9a-f]{4}$/i;
 const safeOptionalMask = /^[0-9a-f]{1,8}$/i;
+const safePresenceId = /^[0-9a-f]{16,32}$/i;
 const safePerfTierToken = /^[a-zA-Z0-9 _.-]{1,32}$/;
 const redactedMarker = /<(?:user|ip|email|steam-id|url-redacted|host|redacted(?:-key|-token)?)>/i;
 const suppressedCrashClasses = new Set(['clean', 'harmlessquit', 'harmless_quit', 'harmless-quit']);
@@ -351,6 +353,17 @@ export function validatePresence(v: unknown): SquadPresenceInput {
   const player = reqString(rawPlayer, 40, 'player').replace(/\s+/g, ' ').trim();
   if (!player || redactedMarker.test(player)) throw new Error('Invalid player');
 
+  const rawPresenceId = optString(pick(obj, 'presence_id', 'presenceId', 'PresenceId'), 32, 'presence_id').toLowerCase();
+  let presenceId: string;
+  if (rawPresenceId) {
+    if (!safePresenceId.test(rawPresenceId)) throw new Error('Invalid presence_id');
+    presenceId = rawPresenceId;
+  } else if (player.toLowerCase() === 'anonymous') {
+    throw new Error('Anonymous presence requires presence_id');
+  } else {
+    presenceId = 'label:' + player.toLowerCase();
+  }
+
   const launcherVersion = reqLauncherVersion(obj);
   const platform = reqString(pick(obj, 'platform', 'Platform', 'os', 'OS'), 16, 'platform').toLowerCase();
   if (!validPlatforms.has(platform)) throw new Error('Invalid platform');
@@ -377,6 +390,7 @@ export function validatePresence(v: unknown): SquadPresenceInput {
   if (!validPresenceStatuses.has(status)) throw new Error('Invalid status');
 
   return {
+    presence_id: presenceId,
     player,
     platform: platform as 'windows' | 'linux',
     launcher_version: launcherVersion,

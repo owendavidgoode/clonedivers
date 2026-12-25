@@ -198,6 +198,88 @@ internal static class ForgePolishTests
         LegacyNativeInstallOffersUpgrade(root, check);
         await CloseDuringStatusPoll(check);
         await Links(root, check);
+        await LinuxLegoAndSquadMatchParityAsync(root, check);
+    }
+
+    static async Task LinuxLegoAndSquadMatchParityAsync(string root, Action<bool, string> check)
+    {
+        var area = Path.Combine(root, "linux-v27-parity");
+        var install = Path.Combine(area, "pfx", "drive_c", "Forge");
+        Directory.CreateDirectory(install);
+
+        var optIds = SquadFingerprint.GetOptionalCatalogIds();
+        var modStates = optIds.ToDictionary(id => id, _ => true, StringComparer.Ordinal);
+        modStates[HellForgePreset.LegoArcadeStudBlaster] = false;
+        var switched = new List<string>();
+
+        var conn = new ModTrackingConnection(install, modStates, switched);
+        var prefs = new LinuxForgePreferences { InstallRoot = install, Mode = "clonedivers", DiscordRpcEnabled = false };
+        check(!prefs.ShareSquadPresence, "LinuxForgePreferences.ShareSquadPresence defaults to false (opt-in)");
+
+        var player = new LinuxForgePlayer(conn, prefs, install);
+        await player.RefreshAsync(allowImport: false);
+        await using var host = new LinuxForgeHost(["--forge"], prefs);
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        typeof(LinuxForgeHost).GetField("player", flags)!.SetValue(host, player);
+
+        // 1. Linux SetLegoArcadeAsync switches LEGO overlay mod through bridge connection
+        await host.SetLegoArcadeAsync(true);
+        check(host.GetHomeState().LegoArcadeEnabled &&
+              switched.Contains($"{HellForgePreset.LegoArcadeStudBlaster}=yes") &&
+              modStates[HellForgePreset.LegoArcadeStudBlaster],
+            "LinuxForgeHost.SetLegoArcadeAsync enables LEGO Star Wars Arcade overlay mod via bridge mod-switch");
+
+        // 2. Linux MatchSquadHostAsync applies host OptionalMask via bridge mod-switch (disabling chaos-invasions)
+        switched.Clear();
+        int chaosBit = optIds.ToList().IndexOf(HellForgePreset.ChaosInvasions);
+        ulong maskWithoutChaos = ((1UL << optIds.Count) - 1UL) & ~(1UL << chaosBit);
+        await host.MatchSquadHostAsync(new Clonedivers.Ui.ForgeSquadMemberState(
+            "Owen", "empire", "", maskWithoutChaos.ToString("x"), "behind-enemy-lines", AppInfo.Version, "playing", "2026-12-25T20:00:00Z"));
+        check(host.GetHomeState().Mode == "empire" &&
+              host.GetHomeState().BattleDirectorMode == "behind-enemy-lines" &&
+              switched.Contains($"{HellForgePreset.ChaosInvasions}=no") &&
+              !modStates[HellForgePreset.ChaosInvasions],
+            "LinuxForgeHost.MatchSquadHostAsync applies host optional-mod mask via bridge mod-switch");
+
+        // 3. Linux MatchSquadHostAsync fails cleanly when a required host optional gameplay mod is missing
+        modStates.Remove(HellForgePreset.DoubledStratagems);
+        await player.RefreshAsync(allowImport: false);
+        ulong allOnMask = (1UL << optIds.Count) - 1UL;
+        await host.MatchSquadHostAsync(new Clonedivers.Ui.ForgeSquadMemberState(
+            "Owen", "empire", "r32-946c", allOnMask.ToString("x"), "standard", AppInfo.Version, "playing", "2026-12-25T20:01:00Z"));
+        var ops = (ForgeOperations)typeof(LinuxForgeHost).GetField("operations", flags)!.GetValue(host)!;
+        check(ops.Error != null && ops.Error.Contains(HellForgePreset.DoubledStratagems, StringComparison.Ordinal),
+            "LinuxForgeHost.MatchSquadHostAsync surfaces missing required host gameplay mod instead of silently claiming Matched");
+    }
+
+    sealed class ModTrackingConnection(string root, Dictionary<string, bool> modStates, List<string> switched) : IForgeConnection
+    {
+        readonly ForgeAccountView account = new(true, true, "Imported");
+        public Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default)
+        {
+            if (args[0] == "mod-switch")
+            {
+                modStates[args[2]] = args[4] == "yes";
+                switched.Add($"{args[2]}={args[4]}");
+                return Task.FromResult(JsonSerializer.SerializeToElement(new { ok = true }));
+            }
+            if (args[0] == "player-status")
+            {
+                var mods = new HellForgeMods(
+                    modStates.Select(kv => new HellForgeMod(kv.Key, kv.Key, kv.Value, Path.Combine(root, "mods", kv.Key), ["client"], "1.0.0")).ToList(),
+                    [],
+                    null);
+                var state = new ForgePlayerState(
+                    new(root, "0.5.0-beta", "25480438", true, true, false, true, true, null, null),
+                    false,
+                    "fixture",
+                    account,
+                    mods);
+                return Task.FromResult(JsonSerializer.SerializeToElement(state));
+            }
+            return Task.FromResult(JsonSerializer.SerializeToElement(new { ok = true }));
+        }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     static void LegacyNativeInstallOffersUpgrade(string root, Action<bool, string> check)

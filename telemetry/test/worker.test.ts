@@ -685,6 +685,23 @@ test('POST /presence upserts by normalized player without Discord spam, GET /squ
     const threeHoursAgo = new Date(Date.now() - 3 * 3600_000).toISOString();
     raw.prepare("UPDATE squad_presence SET updated_utc = ? WHERE player = 'StaleTrooper'").run(threeHoursAgo);
 
+    // Two distinct Anonymous clients with independent opaque presenceIds coexist without overwriting each other!
+    for (const [pid, m] of [['0123456789abcdef', 'clonedivers'], ['fedcba9876543210', 'empire']] as const) {
+      const anonResp = await worker.fetch(new Request('https://telemetry.test/presence', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          presenceId: pid,
+          player: 'Anonymous',
+          platform: 'windows',
+          launcherVersion: '2.7.0',
+          mode: m,
+          status: 'lobby',
+        }),
+      }), env);
+      assert.equal(anonResp.status, 200);
+    }
+
     // Zero Discord webhooks fired for presence heartbeats!
     assert.equal(discordCalls.length, 0, 'POST /presence must never trigger Discord webhooks');
 
@@ -697,18 +714,20 @@ test('POST /presence upserts by normalized player without Discord spam, GET /squ
     assert.doesNotMatch(bodyText, /198\.51\.100|RTX 5090|ultra|high|windows|linux|ghp_/i);
 
     const lobbyJson = JSON.parse(bodyText) as { squad: Array<Record<string, unknown>> };
-    assert.equal(lobbyJson.squad.length, 2);
+    assert.equal(lobbyJson.squad.length, 4);
     // Playing sorted ahead of lobby
+    assert.equal(lobbyJson.squad[0].presence_id, 'label:owen');
     assert.equal(lobbyJson.squad[0].player, 'Owen');
     assert.equal(lobbyJson.squad[0].status, 'playing');
     assert.equal(lobbyJson.squad[0].mode, 'empire');
     assert.equal(lobbyJson.squad[0].match_hash, 'r31-85d9');
     assert.equal(lobbyJson.squad[0].optional_mask, '7ff');
     assert.equal(lobbyJson.squad[0].director_mode, 'campaign-arc');
-    assert.equal(lobbyJson.squad[1].player, 'Cody');
-    assert.equal(lobbyJson.squad[1].status, 'lobby');
+    const anonRows = lobbyJson.squad.filter(r => r.player === 'Anonymous');
+    assert.equal(anonRows.length, 2);
+    assert.deepEqual(anonRows.map(r => r.presence_id).sort(), ['0123456789abcdef', 'fedcba9876543210']);
 
-    const expectedKeys = ['director_mode', 'launcher_version', 'match_hash', 'mode', 'optional_mask', 'player', 'status', 'updated_utc'];
+    const expectedKeys = ['director_mode', 'launcher_version', 'match_hash', 'mode', 'optional_mask', 'player', 'presence_id', 'status', 'updated_utc'];
     for (const row of lobbyJson.squad) {
       assert.deepEqual(Object.keys(row).sort(), expectedKeys);
     }
@@ -717,7 +736,8 @@ test('POST /presence upserts by normalized player without Discord spam, GET /squ
     const adminSquad = await (await worker.fetch(new Request('https://telemetry.test/admin/squad', {
       headers: { Authorization: 'Bearer ' + ADMIN },
     }), env)).json() as { lobby: Array<{ player: string; platform: string }> };
-    assert.deepEqual(adminSquad.lobby.map(r => r.player), ['Owen', 'Cody']);
+    assert.equal(adminSquad.lobby.length, 4);
+    assert.equal(adminSquad.lobby[0].player, 'Owen');
     assert.equal(adminSquad.lobby[0].platform, 'windows');
 
     // Rate limiting applies to both POST /presence and GET /squad/lobby

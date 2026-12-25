@@ -936,13 +936,63 @@ internal static class LauncherRedesignTests
                 return JsonDocument.Parse("""{"ok":true}""").RootElement.Clone();
             });
 
+            // ShareSquadPresence defaults to false (opt-in only!) even when ShareSessionReports is true
+            var defaultPrefs = new HellForgePreferences { InstallRoot = fakeRoot, Mode = "clonedivers", PlayerLabel = "Cody", DiscordRpcEnabled = false, ShareSessionReports = true };
+            check(!defaultPrefs.ShareSquadPresence, "ShareSquadPresence defaults to false so upgrading users never broadcast live presence without opting in");
+            seenRequests.Clear();
+            await using (var optOutHost = new WindowsForgeHost(defaultPrefs) { SquadReporter = client, IsGameProcessRunning = () => false })
+            {
+                await optOutHost.RefreshSquadLobbyAsync();
+                check(seenRequests.Count == 0 && !optOutHost.GetHomeState().SquadSharingEnabled,
+                    "RefreshSquadLobbyAsync sends zero /presence or /squad/lobby requests while ShareSquadPresence is false");
+            }
+
+            // Anonymous self-identification via opaque PresenceId + conflict-free target host resolution
+            var anonStates = ForgeSquadLobbyHelper.ToUiStates(
+                [
+                    new SquadLobbyMember("Anonymous", "clonedivers", "r32-946c", "7ff", "standard", "2.7.0", "lobby", "2026-12-25T20:00:00Z", "0123456789abcdef"),
+                    new SquadLobbyMember("Anonymous", "empire", "r32-946c", "7ff", "campaign-arc", "2.7.0", "playing", "2026-12-25T20:01:00Z", "fedcba9876543210")
+                ],
+                selfPlayerLabel: null,
+                selfPresenceId: "0123456789abcdef");
+            check(anonStates.Count == 2 && anonStates[0].IsSelf && !anonStates[1].IsSelf,
+                "ToUiStates identifies Anonymous self strictly by opaque PresenceId without hiding other Anonymous peers");
+
+            // ResolveHostCandidate must NOT skip an already-matching active playing host to pick a mismatched lobby stranger,
+            // and must mark multiple conflicting playing hosts ambiguous until explicitly selected!
+            var basePreview = new PreviewForgeHost("home-empire").GetHomeState();
+            var matchedPlayingPlusMismatchedLobby = basePreview with
+            {
+                SquadLobby =
+                [
+                    new("Owen", "empire", basePreview.SquadMatchHash, basePreview.OptionalModMask, basePreview.BattleDirectorMode, "2.7.0", "playing", "2026-12-25T20:00:00Z", false, "label:owen"),
+                    new("Stranger", "clonedivers", basePreview.SquadMatchHash, "5f7", "behind-enemy-lines", "2.7.0", "lobby", "2026-12-25T20:00:00Z", false, "label:stranger")
+                ]
+            };
+            check(ForgeSquadLobbyHelper.ResolveHostCandidate(matchedPlayingPlusMismatchedLobby, out var ambig1)?.Player == "Owen" &&
+                  !ambig1 && ForgeSquadLobbyHelper.SelectMatchTarget(matchedPlayingPlusMismatchedLobby) == null,
+                "SelectMatchTarget stays SYNCED with an already-matching playing host instead of switching to a mismatched lobby player");
+
+            var twoConflictingPlaying = basePreview with
+            {
+                SquadLobby =
+                [
+                    new("Owen", "empire", basePreview.SquadMatchHash, basePreview.OptionalModMask, "campaign-arc", "2.7.0", "playing", "2026-12-25T20:00:00Z", false, "label:owen"),
+                    new("Stranger", "clonedivers", basePreview.SquadMatchHash, "5f7", "behind-enemy-lines", "2.7.0", "playing", "2026-12-25T20:00:00Z", false, "label:stranger")
+                ]
+            };
+            check(ForgeSquadLobbyHelper.ResolveHostCandidate(twoConflictingPlaying, out var ambig2) == null && ambig2 &&
+                  ForgeSquadLobbyHelper.ResolveHostCandidate(twoConflictingPlaying with { SelectedSquadHostKey = "label:stranger" }, out var ambig3)?.Player == "Stranger" && !ambig3,
+                "Conflicting playing hosts require explicit host selection rather than auto-picking an unrelated player");
+
             var prefs = new HellForgePreferences
             {
                 InstallRoot = fakeRoot,
                 Mode = "clonedivers",
                 PlayerLabel = "Cody",
                 DiscordRpcEnabled = false,
-                ShareSessionReports = true
+                ShareSessionReports = true,
+                ShareSquadPresence = true
             };
             prefs.Save(prefsFile);
 
@@ -1044,13 +1094,23 @@ internal static class LauncherRedesignTests
                   dirDesc.Text!.Contains("momentum", StringComparison.OrdinalIgnoreCase),
                 "Clicking Adaptive Frontline pill in Customize updates Battle Director mode and description immediately");
 
-            // Opting out of ShareSessionReports clears Squad Lobby and stops all /presence & /squad/lobby calls
+            // Missing optional gameplay mod in host mask fails honestly instead of silently reporting "Matched"
+            currentModEnabled.Remove(HellForgePreset.DoubledStratagems);
+            await host.MatchSquadHostAsync(new ForgeSquadMemberState("Owen", "empire", "r32-946c", "7ff", "standard", "2.7.0", "playing", "2026-12-25T20:00:00Z"));
+            check(host.GetHomeState().ToastNotice is { } missToast &&
+                  missToast.StartsWith("Couldn't match squad host:", StringComparison.Ordinal) &&
+                  missToast.Contains(HellForgePreset.DoubledStratagems, StringComparison.Ordinal),
+                "MatchSquadHostAsync rejects missing required host gameplay mods instead of silently claiming Matched");
+            currentModEnabled[HellForgePreset.DoubledStratagems] = true;
+
+            // Opting out of ShareSquadPresence clears Squad Lobby and stops all /presence & /squad/lobby calls
             seenRequests.Clear();
-            ((ISessionReportSettings)host).ShareSessionReports = false;
+            ((ISessionReportSettings)host).ShareSquadPresence = false;
             await host.RefreshSquadLobbyAsync();
             FlushDispatcher();
-            check(!squadBar.IsVisible && host.GetHomeState().SquadLobby is { Count: 0 } && seenRequests.Count == 0,
-                "Disabling ShareSessionReports hides SQUAD ONLINE bar and suppresses all presence/lobby traffic");
+            check(!squadBar.IsVisible && host.GetHomeState().SquadLobby is { Count: 0 } &&
+                  !seenRequests.Any(r => r.Path is "/presence" or "/squad/lobby"),
+                "Disabling ShareSquadPresence hides SQUAD ONLINE bar and suppresses all presence/lobby traffic");
         }
         finally
         {

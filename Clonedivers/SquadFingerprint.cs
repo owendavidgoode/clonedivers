@@ -40,6 +40,17 @@ public static class SquadFingerprint
         return string.IsNullOrEmpty(cleaned) ? "r8" : cleaned[..Math.Min(cleaned.Length, 6)];
     }
 
+    /// <summary>True when a pinned catalog artifact ID affects co-op gameplay state.</summary>
+    public static bool IsCatalogGameplayArtifact(string? modId, HellForgeGameplayCatalog? catalog = null)
+    {
+        if (string.IsNullOrWhiteSpace(modId)) return false;
+        var id = modId.Trim();
+        if (KnownClientOnlyCodeMods.Contains(id) || HellForgePack.IsOurPack(id)) return false;
+        var cat = catalog ?? HellForgeGameplayCatalog.Current;
+        var artifact = cat.Artifacts.FirstOrDefault(a => string.Equals(a.Id, id, StringComparison.Ordinal));
+        return artifact != null && !artifact.Source.Contains("gameplay false", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>True when an enabled mod affects co-op gameplay state rather than local visuals/client-only rendering.</summary>
     public static bool IsGameplayMod(HellForgeMod mod)
     {

@@ -14,7 +14,13 @@ public sealed record ForgeSquadMemberState(
     string LauncherVersion,
     string Status,
     string UpdatedUtc,
-    bool IsSelf = false);
+    bool IsSelf = false,
+    string PresenceId = "")
+{
+    public string SelectionKey => !string.IsNullOrWhiteSpace(PresenceId)
+        ? PresenceId.Trim().ToLowerInvariant()
+        : "player:" + Player.Trim().ToLowerInvariant();
+}
 
 public sealed record ForgeBattleDirectorOption(
     string Id,
@@ -239,34 +245,115 @@ public static class ForgeSquadLobbyHelper
         return false;
     }
 
-    public static ForgeSquadMemberState? SelectMatchTarget(ForgeHomeState state)
+    public static bool MatchesSelectionKey(ForgeSquadMemberState member, string? key)
     {
+        if (member == null || string.IsNullOrWhiteSpace(key)) return false;
+        var trimmed = key.Trim();
+        if (!string.IsNullOrWhiteSpace(member.PresenceId) &&
+            string.Equals(member.PresenceId.Trim(), trimmed, StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (string.Equals(member.SelectionKey, trimmed, StringComparison.OrdinalIgnoreCase))
+            return true;
+        return string.Equals(member.Player.Trim(), trimmed, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool SameLoadout(ForgeSquadMemberState a, ForgeSquadMemberState b)
+    {
+        if (a == null || b == null) return false;
+        var modeA = (a.Mode ?? "").Trim().ToLowerInvariant();
+        var modeB = (b.Mode ?? "").Trim().ToLowerInvariant();
+        if (!string.Equals(modeA, modeB, StringComparison.Ordinal)) return false;
+        if (!string.Equals((a.MatchHash ?? "").Trim(), (b.MatchHash ?? "").Trim(), StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (!string.Equals(ForgeDirectorConfig.NormalizeMode(a.DirectorMode), ForgeDirectorConfig.NormalizeMode(b.DirectorMode), StringComparison.Ordinal))
+            return false;
+        if (SquadFingerprint.TryDecodeOptionalMask(a.OptionalMask, out var bitsA) &&
+            SquadFingerprint.TryDecodeOptionalMask(b.OptionalMask, out var bitsB))
+        {
+            foreach (var (modId, onA) in bitsA)
+            {
+                if (HellForgePreset.AllModeCompanions.Contains(modId)) continue;
+                if (bitsB.TryGetValue(modId, out var onB) && onA != onB) return false;
+            }
+        }
+        return true;
+    }
+
+    public static ForgeSquadMemberState? ResolveHostCandidate(ForgeHomeState state, out bool isAmbiguous)
+    {
+        isAmbiguous = false;
         if (!state.SquadSharingEnabled || state.SquadLobby is not { Count: > 0 } members)
             return null;
 
-        ForgeSquadMemberState? lobbyCandidate = null;
-        foreach (var member in members)
+        var peers = members.Where(m => !m.IsSelf).ToList();
+        if (peers.Count == 0) return null;
+
+        if (!string.IsNullOrWhiteSpace(state.SelectedSquadHostKey))
         {
-            if (member.IsSelf) continue;
-            if (!NeedsMatch(member, state.Mode, state.DeltaSquad, state.SquadMatchHash, state.OptionalModMask, state.BattleDirectorMode))
-                continue;
-            if (string.Equals(member.Status, "playing", StringComparison.OrdinalIgnoreCase))
-                return member;
-            lobbyCandidate ??= member;
+            var matched = peers.Where(m => MatchesSelectionKey(m, state.SelectedSquadHostKey)).ToList();
+            if (matched.Count == 1)
+                return matched[0];
         }
-        return lobbyCandidate;
+
+        if (peers.Count == 1)
+            return peers[0];
+
+        var playing = peers.Where(m => string.Equals(m.Status, "playing", StringComparison.OrdinalIgnoreCase)).ToList();
+        if (playing.Count == 1)
+            return playing[0];
+
+        var pool = playing.Count > 1 ? playing : peers;
+        if (pool.All(m => SameLoadout(pool[0], m)))
+            return pool[0];
+
+        isAmbiguous = true;
+        return null;
     }
 
-    public static IReadOnlyList<ForgeSquadMemberState> ToUiStates(IReadOnlyList<SquadLobbyMember> members, string? selfPlayerLabel)
+    public static string? CycleNextHostKey(ForgeHomeState state)
+    {
+        if (!state.SquadSharingEnabled || state.SquadLobby is not { Count: > 0 } members)
+            return null;
+        var peers = members.Where(m => !m.IsSelf).ToList();
+        if (peers.Count == 0) return null;
+        var current = ResolveHostCandidate(state, out _);
+        if (current == null) return peers[0].SelectionKey;
+        int idx = peers.FindIndex(m => ReferenceEquals(m, current) || string.Equals(m.SelectionKey, current.SelectionKey, StringComparison.OrdinalIgnoreCase));
+        int next = idx < 0 ? 0 : (idx + 1) % peers.Count;
+        return peers[next].SelectionKey;
+    }
+
+    public static ForgeSquadMemberState? SelectMatchTarget(ForgeHomeState state)
+    {
+        var candidate = ResolveHostCandidate(state, out _);
+        if (candidate == null) return null;
+        return NeedsMatch(candidate, state.Mode, state.DeltaSquad, state.SquadMatchHash, state.OptionalModMask, state.BattleDirectorMode)
+            ? candidate
+            : null;
+    }
+
+    public static IReadOnlyList<ForgeSquadMemberState> ToUiStates(
+        IReadOnlyList<SquadLobbyMember> members,
+        string? selfPlayerLabel,
+        string? selfPresenceId = null)
     {
         if (members == null || members.Count == 0) return [];
         var trimmedSelf = string.IsNullOrWhiteSpace(selfPlayerLabel) ? null : selfPlayerLabel.Trim();
+        var trimmedPid = string.IsNullOrWhiteSpace(selfPresenceId) ? null : selfPresenceId.Trim();
         var list = new List<ForgeSquadMemberState>(members.Count);
         foreach (var m in members)
         {
-            bool isSelf = trimmedSelf != null &&
-                          !string.Equals(trimmedSelf, "Anonymous", StringComparison.OrdinalIgnoreCase) &&
-                          string.Equals(m.Player.Trim(), trimmedSelf, StringComparison.OrdinalIgnoreCase);
+            bool isSelf;
+            if (trimmedPid != null && !string.IsNullOrWhiteSpace(m.PresenceId))
+            {
+                isSelf = string.Equals(m.PresenceId.Trim(), trimmedPid, StringComparison.OrdinalIgnoreCase);
+            }
+            else
+            {
+                isSelf = trimmedSelf != null &&
+                         !string.Equals(trimmedSelf, "Anonymous", StringComparison.OrdinalIgnoreCase) &&
+                         string.Equals(m.Player.Trim(), trimmedSelf, StringComparison.OrdinalIgnoreCase);
+            }
             list.Add(new ForgeSquadMemberState(
                 Player: m.Player,
                 Mode: m.Mode,
@@ -276,7 +363,8 @@ public static class ForgeSquadLobbyHelper
                 LauncherVersion: m.LauncherVersion,
                 Status: m.Status,
                 UpdatedUtc: m.UpdatedUtc,
-                IsSelf: isSelf));
+                IsSelf: isSelf,
+                PresenceId: m.PresenceId ?? ""));
         }
         return list;
     }
@@ -347,7 +435,8 @@ public sealed record ForgeHomeState(
     bool LegoArcadeEnabled = false,
     string OptionalModMask = "",
     IReadOnlyList<ForgeSquadMemberState>? SquadLobby = null,
-    bool SquadSharingEnabled = true)
+    bool SquadSharingEnabled = true,
+    string? SelectedSquadHostKey = null)
 {
     // Progress, notifications and local sound/tray preferences do not affect a report.
     internal ForgeDiagnosticsContext DiagnosticsContext => new(
@@ -488,6 +577,7 @@ public interface IForgeUiHost : IAsyncDisposable
     Task SetBattleDirectorModeAsync(string directorMode) => Task.CompletedTask;
     Task SetLegoArcadeAsync(bool enabled) => Task.CompletedTask;
     Task MatchSquadHostAsync(ForgeSquadMemberState hostMember) => Task.CompletedTask;
+    Task SelectSquadHostAsync(string? hostKey) => Task.CompletedTask;
     Task RefreshSquadLobbyAsync() => Task.CompletedTask;
     Task SetGalacticWarAsync(string warMode);
     Task ApplyCustomizationNowAsync();

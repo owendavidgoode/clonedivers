@@ -284,6 +284,34 @@ try {
             $channelObj | Add-Member -Force -NotePropertyName signature -NotePropertyValue $sig
             $jsonOut = ($channelObj | ConvertTo-Json -Depth 12 -Compress) + "`n"
             Write-AtomicUtf8 $fullC $jsonOut
+            $channelSha = Get-FileSha256Lower $fullC
+            $channelFileName = [IO.Path]::GetFileName($fullC)
+            $sumsPath = Join-Path ([IO.Path]::GetDirectoryName($fullC)) 'SHA256SUMS'
+            if (Test-Path -LiteralPath $sumsPath -PathType Leaf) {
+                $sumLines = [IO.File]::ReadAllLines($sumsPath, $utf8NoBom)
+                $updatedSums = New-Object System.Collections.Generic.List[string]
+                $replacedChannel = $false
+                foreach ($line in $sumLines) {
+                    if ([string]::IsNullOrWhiteSpace($line)) { continue }
+                    if ($line -match '\A([0-9a-fA-F]{64})\s+\*?([^\r\n]+)\z') {
+                        $recordedHash = $Matches[1].ToLowerInvariant()
+                        $recordedName = [IO.Path]::GetFileName($Matches[2].Trim())
+                        if ($recordedName -ceq $expectedTarName -and $recordedHash -cne $tarSha) {
+                            throw "SHA256SUMS entry for '$expectedTarName' ($recordedHash) does not match signed tarball ($tarSha)."
+                        }
+                        if ($recordedName -ceq $channelFileName) {
+                            [void]$updatedSums.Add("$channelSha  $channelFileName")
+                            $replacedChannel = $true
+                            continue
+                        }
+                    }
+                    [void]$updatedSums.Add($line)
+                }
+                if ($replacedChannel) {
+                    Write-AtomicUtf8 $sumsPath (($updatedSums -join "`n") + "`n")
+                    Write-Host "UPDATED SHA256SUMS for $channelFileName ($channelSha): $sumsPath"
+                }
+            }
             Write-Host "SIGNED Linux Forge channel v$linuxVersion ($arch, $tag): $fullC"
         } else {
             $tarUrl = [string]$channelObj.url

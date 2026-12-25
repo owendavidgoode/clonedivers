@@ -142,10 +142,14 @@ jobs:
           python3 tools/forge-lab/package_pins.py --staged dist/forge-stage/gameplay-catalog.json
           cp Clonedivers.Linux/THIRD-PARTY-NOTICES.txt dist/forge-stage/licenses/Avalonia-Skia-HarfBuzz.txt
           python3 tools/forge-lab/runtime_notices.py Clonedivers.Linux/obj/project.assets.json linux dist/forge-stage/licenses
-          jq -n '{format:1,channel:"forge",architecture:"x64",gameBuild:"25480438",engine:"0.1.58",hellforge:"0.5.0-beta",versions:{windows:"2.7.0",linux:"2.7.0",bridge:"2.7.0"},qualification:"Launcher/package migration; actual Linux gameplay and multiplayer unqualified",includesGameOrThirdPartyMods:false}' > artifacts/linux/clonedivers-forge-channel.json
-          cp artifacts/linux/clonedivers-forge-channel.json dist/forge-stage/clonedivers-forge-channel.json
+          jq -n '{format:1,channel:"forge",architecture:"x64",gameBuild:"25480438",engine:"0.1.58",hellforge:"0.5.0-beta",versions:{windows:"2.7.0",linux:"2.7.0",bridge:"2.7.0"},qualification:"Launcher/package migration; actual Linux gameplay and multiplayer unqualified",includesGameOrThirdPartyMods:false}' > dist/forge-stage/clonedivers-forge-channel.json
           bash tools/package-forge-portable.sh dist/forge-stage artifacts/linux/Clonedivers-linux-x64.tar.gz
           bash tools/package-forge-deb.sh dist/forge-stage 2.7.0 artifacts/linux/Clonedivers-linux-x64.deb
+          tar_size=$(stat -c %s artifacts/linux/Clonedivers-linux-x64.tar.gz)
+          tar_sha=$(sha256sum artifacts/linux/Clonedivers-linux-x64.tar.gz | cut -d' ' -f1)
+          jq --arg url "https://github.com/owendavidgoode/clonedivers/releases/download/linux-v2.7.0/Clonedivers-linux-x64.tar.gz" \
+             --argjson size "$tar_size" --arg sha "$tar_sha" \
+             '. + {url:$url,size:$size,sha256:$sha}' dist/forge-stage/clonedivers-forge-channel.json > artifacts/linux/clonedivers-forge-channel.json
           cd artifacts/linux
           sha256sum Clonedivers-linux-x64.tar.gz Clonedivers-linux-x64.deb clonedivers-forge-channel.json > SHA256SUMS
       - uses: actions/upload-artifact@v4

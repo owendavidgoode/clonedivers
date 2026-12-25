@@ -704,4 +704,3 @@ def gcw_skybox_resources(native: Native, pack: Archive, **kwargs) -> tuple[dict,
     import gcw_fleet
 
     return gcw_fleet.gcw_skybox_resources(native, pack, **kwargs)
-

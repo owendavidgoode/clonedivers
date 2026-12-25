@@ -56,6 +56,19 @@ internal sealed class LinuxForgePreferences
     public string? GalacticWar { get; set; }
     public string? PlayerLabel { get; set; }
     public bool ShareSessionReports { get; set; } = true;
+    public bool ShareSquadPresence { get; set; }
+    public string? PresenceId { get; set; }
+
+    internal string EnsurePresenceId()
+    {
+        if (SquadReportClient.IsValidPresenceId(PresenceId))
+        {
+            PresenceId = PresenceId!.Trim().ToLowerInvariant();
+            return PresenceId;
+        }
+        PresenceId = SquadReportClient.GeneratePresenceId();
+        return PresenceId;
+    }
     internal static string PathName => Path.Combine(PlatformPaths.ConfigDirectory, "forge.json");
 
     internal void ApplyPerformanceTier(string tierId, HardwarePerformanceRecommendation? hardware = null)
@@ -98,6 +111,8 @@ internal sealed class LinuxForgePreferences
         if (string.IsNullOrWhiteSpace(PendingStepDownReason)) PendingStepDownReason = null;
         if (string.IsNullOrWhiteSpace(PlayerLabel)) PlayerLabel = null;
         else PlayerLabel = PlayerLabel.Trim();
+        if (string.IsNullOrWhiteSpace(PresenceId)) PresenceId = null;
+        else PresenceId = PresenceId.Trim().ToLowerInvariant();
         if (string.IsNullOrWhiteSpace(GalacticWar)) GalacticWar = null;
 
         if (Format != 1 || Mode is not ("regular" or "clonedivers" or "empire") ||
@@ -111,7 +126,8 @@ internal sealed class LinuxForgePreferences
             !HostMutatorConfig.IsValidHeavySeaf(HostHeavySeaf) ||
             !HostMutatorConfig.IsValidTheaterPreset(HostTheaterPreset) ||
             (GalacticWar != null && GalacticWar is not ("hellforge" or "open" or "live" or "custom" or "frozen")) ||
-            (PlayerLabel != null && PlayerLabel.Length > 40))
+            (PlayerLabel != null && PlayerLabel.Length > 40) ||
+            (PresenceId != null && !SquadReportClient.IsValidPresenceId(PresenceId)))
             throw new InvalidDataException("Unsupported Forge preferences; restore forge.json from backup.");
     }
     internal static LinuxForgePreferences Load(string? file = null)
@@ -388,6 +404,61 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
         if (SessionActive) throw new InvalidOperationException("End the current session before changing Galactic War mode.");
         await connection.RunAsync(["settings", "--war", warMode], ct);
         await RefreshAsync(ct);
+    }
+
+    internal async Task SyncLegoArcadeOverlaysAsync(bool enabled, CancellationToken ct = default)
+    {
+        if (SessionActive) throw new InvalidOperationException("End the current Forge session before toggling LEGO Star Wars Arcade.");
+        if (State?.Mods == null) await RefreshAsync(ct, allowImport: false);
+        if (State?.Mods is not { Mods.Count: > 0 } mods) return;
+        var overlays = mods.Mods.Where(m =>
+            (HellForgePreset.IsOptionalLegoArcadeOverlay(m) && m.Enabled != enabled) ||
+            (enabled && !m.Enabled && (m.Id == HellForgePreset.LegoCompactLeafWriter || m.Id == HellForgePreset.EmpireLegoYoda))).ToArray();
+        if (overlays.Length == 0) return;
+        foreach (var mod in overlays)
+            await connection.RunAsync(["mod-switch", "--id", mod.Id, "--on", enabled ? "yes" : "no"], ct);
+        await RefreshAsync(ct, allowImport: false);
+    }
+
+    internal async Task SyncOptionalMaskAsync(IReadOnlyDictionary<string, bool> desiredBits, string activePackMode, CancellationToken ct = default)
+    {
+        if (SessionActive) throw new InvalidOperationException("End the current Forge session before matching host mods.");
+        if (State?.Mods == null) await RefreshAsync(ct, allowImport: false);
+        var mods = State?.Mods ?? throw new InvalidOperationException("Forge mod catalog is unavailable.");
+        var requiredCompanions = HellForgePreset.RequiredCompanionsForMode(activePackMode);
+        bool switchedAny = false;
+
+        foreach (var (modId, hostOn) in desiredBits)
+        {
+            bool targetOn = HellForgePreset.AllModeCompanions.Contains(modId)
+                ? requiredCompanions.Contains(modId)
+                : hostOn;
+            var installed = mods.Mods.FirstOrDefault(m => string.Equals(m.Id, modId, StringComparison.Ordinal));
+            if (installed == null)
+            {
+                if (targetOn && SquadFingerprint.IsCatalogGameplayArtifact(modId))
+                    throw new InvalidOperationException($"Required host gameplay mod '{modId}' is not installed. Run Verify & Repair first.");
+                continue;
+            }
+            if (installed.Enabled != targetOn)
+            {
+                await connection.RunAsync(["mod-switch", "--id", modId, "--on", targetOn ? "yes" : "no"], ct);
+                switchedAny = true;
+            }
+        }
+
+        if (switchedAny)
+            await RefreshAsync(ct, allowImport: false);
+
+        var verifiedMods = State?.Mods ?? mods;
+        foreach (var (modId, hostOn) in desiredBits)
+        {
+            if (HellForgePreset.AllModeCompanions.Contains(modId) || !SquadFingerprint.IsCatalogGameplayArtifact(modId))
+                continue;
+            var verified = verifiedMods.Mods.FirstOrDefault(m => string.Equals(m.Id, modId, StringComparison.Ordinal));
+            if (verified == null || verified.Enabled != hostOn)
+                throw new InvalidOperationException($"Forge did not confirm optional gameplay mod '{modId}' = {(hostOn ? "enabled" : "disabled")}.");
+        }
     }
     internal async Task LaunchAsync(CancellationToken ct = default)
     {

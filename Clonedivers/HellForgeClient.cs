@@ -53,6 +53,19 @@ public sealed class HellForgePreferences
     public string? GalacticWar { get; set; }
     public string? PlayerLabel { get; set; }
     public bool ShareSessionReports { get; set; } = true;
+    public bool ShareSquadPresence { get; set; }
+    public string? PresenceId { get; set; }
+
+    public string EnsurePresenceId()
+    {
+        if (SquadReportClient.IsValidPresenceId(PresenceId))
+        {
+            PresenceId = PresenceId!.Trim().ToLowerInvariant();
+            return PresenceId;
+        }
+        PresenceId = SquadReportClient.GeneratePresenceId();
+        return PresenceId;
+    }
     public string? PreparedPack { get; set; }
     public string? AppliedSelection { get; set; }
     public bool IsRegular => Mode == "regular";
@@ -232,6 +245,8 @@ public sealed class HellForgePreferences
         if (string.IsNullOrWhiteSpace(PendingStepDownReason)) PendingStepDownReason = null;
         if (string.IsNullOrWhiteSpace(PlayerLabel)) PlayerLabel = null;
         else PlayerLabel = PlayerLabel.Trim();
+        if (string.IsNullOrWhiteSpace(PresenceId)) PresenceId = null;
+        else PresenceId = PresenceId.Trim().ToLowerInvariant();
         if (string.IsNullOrWhiteSpace(GalacticWar)) GalacticWar = null;
 
         if (Format != 1 || Mode is not ("regular" or "clonedivers" or "empire") ||
@@ -246,7 +261,8 @@ public sealed class HellForgePreferences
             !HostMutatorConfig.IsValidHeavySeaf(HostHeavySeaf) ||
             !HostMutatorConfig.IsValidTheaterPreset(HostTheaterPreset) ||
             (GalacticWar != null && !HellForgeClient.IsValidWarMode(GalacticWar)) ||
-            (PlayerLabel != null && PlayerLabel.Length > 40))
+            (PlayerLabel != null && PlayerLabel.Length > 40) ||
+            (PresenceId != null && !SquadReportClient.IsValidPresenceId(PresenceId)))
             throw new InvalidDataException("Unsupported HellForge preferences. Restore hellforge.json from backup.");
         Loadout = "account";
     }

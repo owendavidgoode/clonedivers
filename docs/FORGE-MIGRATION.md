@@ -43,13 +43,13 @@ Linux keeps your Galactic War choice and checks required mod order before launch
 
 ## First Forge setup
 
-Both platforms use HellForge `0.5.0-beta`, engine `0.1.58` and SDK `20`. The `build25480438-r32` preset has 19 ZIPs (8 required and 11 optional defaults) totaling **9,002,288 bytes**, before appearance downloads. Three bundled mods bring the load order to 22 entries. Setup gets 13 archives from the r32 release and four from earlier Clonedivers releases. Smarter Guard Dogs & Sentries and Bingus Shared Loader come directly from their authors. The launcher verifies each archive's SHA-256 and HellForge content hash.
+Both platforms use HellForge `0.5.0-beta`, engine `0.1.58` and SDK `20`. The `build25480438-r32` preset has 19 ZIPs (8 required and 11 optional defaults) totaling **9,002,717 bytes**, before appearance downloads. Three bundled mods bring the load order to 22 entries. Setup gets 13 archives from the r32 release and four from earlier Clonedivers releases. Smarter Guard Dogs & Sentries and Bingus Shared Loader come directly from their authors. The launcher verifies each archive's SHA-256 and HellForge content hash.
 
 **Regular** uses the gameplay preset without a Star Wars appearance. **Clones** uses `2026.12.20-r54` and **Empire** uses `2026.12.20-r72`. Both offer five texture tiers, from Full to Ultra-Potato, and choices for enemy skins. Clones also offers Delta Squad.
 
 Clean Exit `0.3.9` guards against three crashes, fixes a gradual slowdown, and records lock-free co-op flight-recorder breadcrumbs. Titanfall Walker HUD `0.2.0` adds the Imperial AT-ST targeting visor by default on `106`-node walkers. Chaos Invasions `0.5.106` and Heavy SEAF `1.2.0-clonedivers.48` adopt Dynamic Battle Director presets live within two seconds on the host and wait for the full co-op roster. Heavy SEAF admits up to 64 troops with Smarter Allies on. Joining players get the first beacon squad only. Hosts and solo players can get up to two more if space and capacity allow. Setup retires standalone Smarter SEAF. Use the launcher catalog for current versions if a README inside a mod ZIP describes an earlier build.
 
-There's a setting to turn off automatic launcher, squad presence, session and crash reports. Review any support ZIP before sharing it.
+Settings has separate toggles for automatic launcher, session and crash reports and opt-in Squad Lobby presence. Review any support ZIP before sharing it.
 
 Gameplay verification was limited to single-PC Windows Direct3D 12. Multi-PC co-op and native Linux/Proton gameplay were not run. We haven't confirmed a fix for the [freeze when joining another player's ship](https://github.com/owendavidgoode/clonedivers/issues/49).
 

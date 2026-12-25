@@ -37,6 +37,7 @@ using ToolTip = Avalonia.Controls.ToolTip;
 internal interface ISessionReportSettings
 {
     bool ShareSessionReports { get; set; }
+    bool ShareSquadPresence { get; set; }
 }
 
 /// <summary>Unified modern Star Wars holoterminal launcher window shared across Windows and Linux.</summary>
@@ -186,6 +187,7 @@ public sealed class ForgeShellWindow : Window
     };
     readonly Border squadLobbyCountPill = ForgeTheme.Pill("1 ACTIVE", ForgeTheme.SuccessBg, ForgeTheme.SuccessText, ForgeTheme.SuccessBorder, 9.5);
     readonly TextBlock squadLobbyMembersText = ForgeTheme.Label("", 12.5, ForgeTheme.TextPrimary, FontWeight.Medium, wrap: false);
+    readonly Button squadPickHostButton = ForgeTheme.GhostButton("Pick Host ▾", 11.5, new Thickness(10, 5));
     readonly Button squadMatchHostButton = ForgeTheme.GhostButton("Match Host", 12, new Thickness(13, 6));
     readonly Border squadSyncedPill = ForgeTheme.Pill("SYNCED", ForgeTheme.SuccessBg, ForgeTheme.SuccessText, ForgeTheme.SuccessBorder, 10.5);
 
@@ -1258,8 +1260,28 @@ public sealed class ForgeShellWindow : Window
         // 2b. Live Squad Lobby & 1-Click Match Host Bar (#3)
         AutomationProperties.SetAutomationId(squadLobbyStrip, "SquadOnlineBar");
         AutomationProperties.SetAutomationId(squadLobbyMembersText, "SquadOnlineMembersText");
+        AutomationProperties.SetAutomationId(squadPickHostButton, "SquadPickHostButton");
         AutomationProperties.SetAutomationId(squadMatchHostButton, "SquadMatchHostButton");
+        AutomationProperties.SetName(squadPickHostButton, "Select squad host");
         AutomationProperties.SetName(squadMatchHostButton, "Match Host loadout and Battle Director");
+        squadPickHostButton.IsVisible = false;
+        squadPickHostButton.Click += async (_, _) =>
+        {
+            var current = host.GetHomeState();
+            if (shutdownPending || closingConfirmed || current.ControlsLocked) return;
+            var nextKey = ForgeSquadLobbyHelper.CycleNextHostKey(current);
+            if (nextKey == null) return;
+            await host.SelectSquadHostAsync(nextKey);
+        };
+        squadLobbyMembersText.PointerPressed += async (_, _) =>
+        {
+            var current = host.GetHomeState();
+            if (shutdownPending || closingConfirmed || current.ControlsLocked) return;
+            var peersNow = current.SquadLobby?.Count(m => !m.IsSelf) ?? 0;
+            if (peersNow <= 1) return;
+            var nextKey = ForgeSquadLobbyHelper.CycleNextHostKey(current);
+            if (nextKey != null) await host.SelectSquadHostAsync(nextKey);
+        };
         squadMatchHostButton.BorderBrush = ForgeTheme.ClonesAccent;
         squadMatchHostButton.Foreground = ForgeTheme.ClonesAccent;
         squadMatchHostButton.FontWeight = FontWeight.Bold;
@@ -1307,7 +1329,7 @@ public sealed class ForgeShellWindow : Window
             Orientation = Orientation.Horizontal,
             Spacing = 8,
             VerticalAlignment = VerticalAlignment.Center,
-            Children = { squadSyncedPill, squadMatchHostButton }
+            Children = { squadPickHostButton, squadSyncedPill, squadMatchHostButton }
         };
         var squadGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
         squadGrid.Children.Add(squadLeft);
@@ -2486,7 +2508,7 @@ public sealed class ForgeShellWindow : Window
             }
         };
 
-        var reportPrefs = new StackPanel { IsVisible = host is ISessionReportSettings };
+        var reportPrefs = new StackPanel { Spacing = 4, IsVisible = host is ISessionReportSettings };
         if (host is ISessionReportSettings reports)
         {
             var share = new CheckBox
@@ -2498,6 +2520,18 @@ public sealed class ForgeShellWindow : Window
             reportPrefs.Children.Add(share);
             reportPrefs.Children.Add(ForgeTheme.Label(
                 "When enabled, Clonedivers sends your player label, version, OS, squad code, mode, tier, GPU, RAM, duration, outcome (completed, recovered, blocked, or failed) and scrubbed error excerpts after game sessions and setup, sync, pack-apply, repair, update, or launch steps to clonedivers-telemetry.goodecraft.com for Discord updates, launcher health, and public GitHub game-crash summaries.",
+                12, ForgeTheme.TextSecondary));
+
+            var sharePresence = new CheckBox
+            {
+                Content = "Share live Squad Lobby presence", IsChecked = reports.ShareSquadPresence,
+                FontSize = 12, Foreground = ForgeTheme.TextPrimary, Margin = new Thickness(0, 4, 0, 0)
+            };
+            AutomationProperties.SetAutomationId(sharePresence, "ShareSquadPresenceCheck");
+            sharePresence.IsCheckedChanged += (_, _) => reports.ShareSquadPresence = sharePresence.IsChecked == true;
+            reportPrefs.Children.Add(sharePresence);
+            reportPrefs.Children.Add(ForgeTheme.Label(
+                "Opt-in only: broadcasts an anonymous presence ID, your player label, active mode, squad match code, Battle Director mode, and lobby/playing status every 60s to the shared Squad Lobby so squadmates can see and match your loadout.",
                 12, ForgeTheme.TextSecondary));
         }
 
@@ -3113,8 +3147,28 @@ public sealed class ForgeShellWindow : Window
             ToolTip.SetTip(squadLobbyMembersText, string.Join("\n", peers.Select(m =>
                 $"{ForgeSquadLobbyHelper.FormatMemberSummary(m)} · Director: {DiscordRpcClient.FormatDirectorLabel(m.DirectorMode)} · v{m.LauncherVersion}")));
 
-            var matchTarget = ForgeSquadLobbyHelper.SelectMatchTarget(s);
-            if (matchTarget != null)
+            var hostCandidate = ForgeSquadLobbyHelper.ResolveHostCandidate(s, out bool hostAmbiguous);
+            var matchTarget = hostCandidate != null &&
+                              ForgeSquadLobbyHelper.NeedsMatch(hostCandidate, s.Mode, s.DeltaSquad, s.SquadMatchHash, s.OptionalModMask, s.BattleDirectorMode)
+                ? hostCandidate
+                : null;
+
+            bool showHostPicker = peers.Length > 1 && (hostAmbiguous || !string.IsNullOrWhiteSpace(s.SelectedSquadHostKey));
+            squadPickHostButton.IsVisible = showHostPicker;
+            squadPickHostButton.IsEnabled = !s.ControlsLocked;
+            if (showHostPicker)
+            {
+                squadPickHostButton.Content = hostCandidate == null ? "Pick Host ▾" : $"Host: {hostCandidate.Player} ▾";
+                ToolTip.SetTip(squadPickHostButton, "Click to choose which online squadmate is your host");
+            }
+
+            if (hostAmbiguous)
+            {
+                squadMatchHostButton.IsVisible = false;
+                squadSyncedPill.IsVisible = false;
+                squadLobbyStrip.BorderBrush = ForgeTheme.InfoBorder;
+            }
+            else if (matchTarget != null)
             {
                 squadMatchHostButton.IsVisible = true;
                 squadMatchHostButton.IsEnabled = !s.ControlsLocked;

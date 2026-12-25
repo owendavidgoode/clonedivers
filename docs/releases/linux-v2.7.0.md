@@ -8,7 +8,7 @@
 
 Close the launcher and game. Install `Clonedivers-linux-x64.deb` or extract all of `Clonedivers-linux-x64.tar.gz`. Keep `forge/` beside `clonedivers` so the launcher and `HellForge.Launcher.ClonediversBridge` update together. Use the separate Forge installation and its dedicated Proton prefix.
 
-Use **Set up mode** or **Update & Launch** to prepare the selected mode. Compare Squad Match Codes before joining (default **`r32-946c`**), or click **Match Host** on the Home **SQUAD ONLINE** strip when report sharing is enabled. Setup respects optional mods you turned off or removed. Required companions still follow the selected mode. Restart the game after toggling Doubled Stratagems.
+Use **Set up mode** or **Update & Launch** to prepare the selected mode. Compare Squad Match Codes before joining (default **`r32-946c`**), or click **Match Host** on the Home **SQUAD ONLINE** strip when Squad Lobby presence is enabled in Settings. Setup respects optional mods you turned off or removed. Required companions still follow the selected mode. Restart the game after toggling Doubled Stratagems.
 
 Version `2.7.0` adds live squad lobby presence, one-click **Match Host** mode, optional-mod, and Battle Director alignment, Customize controls for the **Dynamic Galactic Battle Director** (*Standard*, *Campaign Arc*, *Adaptive Frontline*, *Behind Enemy Lines*) and **LEGO Star Wars Arcade**, fail-closed **ECDSA P-256** channel signature verification, and **`CDELTA1`** local-cache binary delta patching for appearance pack updates.
 
@@ -26,9 +26,9 @@ Clean Exit `0.3.9` adds a lock-free 16-slot co-op flight-recorder ring buffer em
 
 Windows, Linux and the Linux controller use `2.7.0`. Both platforms target the separate game build `25480438` with HellForge `0.5.0-beta`, engine `0.1.58` and SDK `20`.
 
-The default `build25480438-r32` catalog has **19 downloads** (8 required and 11 optional defaults), **9,002,288 bytes** and 22 load-order entries before the appearance pack. The appearance packs are Clones `2026.12.20-r54` and Empire `2026.12.20-r72`.
+The default `build25480438-r32` catalog has **19 downloads** (8 required and 11 optional defaults), **9,002,717 bytes** and 22 load-order entries before the appearance pack. The appearance packs are Clones `2026.12.20-r54` and Empire `2026.12.20-r72`.
 
-The launcher gets 13 ZIPs (2,054,425 bytes) from `forge-mods-2026-12-25-r32` and four from earlier Clonedivers releases. Smarter Guard Dogs & Sentries 5.2.0 and Bingus Shared Loader v20 download directly from their authors.
+The launcher gets 13 ZIPs (2,054,854 bytes) from `forge-mods-2026-12-25-r32` and four from earlier Clonedivers releases. Smarter Guard Dogs & Sentries 5.2.0 and Bingus Shared Loader v20 download directly from their authors.
 
 Eight archives changed since 2.5.4 (r28), including four updated since 2.6.1 (r31).
 

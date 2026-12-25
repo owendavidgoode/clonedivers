@@ -27,11 +27,11 @@ Prepare the selected mode on **each PC**. Setup verifies SHA-256 and HellForge c
 | 2.7.0 release input | Pin |
 | --- | --- |
 | HellForge | `0.5.0-beta`, engine `0.1.58`, SDK `20`, game `25480438` |
-| [Gameplay catalog](Clonedivers/Resources/forge-gameplay-build25480438-r32.json) | `build25480438-r32`, 19 downloads (8 required and 11 optional defaults), 9,002,288 bytes |
+| [Gameplay catalog](Clonedivers/Resources/forge-gameplay-build25480438-r32.json) | `build25480438-r32`, 19 downloads (8 required and 11 optional defaults), 9,002,717 bytes |
 | [Load order and sources](docs/forge-preset-build25480438.json) | 22 entries before the appearance pack, including three bundled mods |
 | Clones and Empire | `2026.12.20-r54` and `2026.12.20-r72` |
 
-Clean Exit `0.3.9` guards against three crashes, fixes a gradual drop in frame rate, and records lock-free co-op flight-recorder breadcrumbs. Self-updates verify ECDSA P-256 signatures and appearance packs support `CDELTA1` binary delta patching. Cleanup keeps player backups and paused downloads. Recovery checks which files changed before restoring an interrupted mod import. Setup, sync, pack apply, update, launch issues, and live squad lobby presence report automatically unless you turn off report sharing in Settings.
+Clean Exit `0.3.9` guards against three crashes, fixes a gradual drop in frame rate, and records lock-free co-op flight-recorder breadcrumbs. Self-updates verify ECDSA P-256 signatures and appearance packs support `CDELTA1` binary delta patching. Cleanup keeps player backups and paused downloads. Recovery checks which files changed before restoring an interrupted mod import. Setup, sync, pack apply, update, and launch issues report automatically unless you turn off report sharing in Settings; live Squad Lobby presence stays off until you opt in.
 
 Gameplay verification was limited to single-PC Windows Direct3D 12. Multi-PC co-op and native Linux/Proton gameplay were not run. See [sources and permission scope](docs/SEAF-COMPATIBILITY-PERMISSION.md) for distribution limits.
 

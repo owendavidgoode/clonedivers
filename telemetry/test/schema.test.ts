@@ -116,6 +116,7 @@ test('validates squad presence payloads, normalizes modes and hex masks, and rej
     gpu: 'RTX 5090 must be stripped',
     ip: '198.51.100.9',
   });
+  assert.equal(p.presence_id, 'label:owen goode');
   assert.equal(p.player, 'Owen Goode');
   assert.equal(p.platform, 'windows');
   assert.equal(p.launcher_version, '2.7.0');
@@ -127,7 +128,18 @@ test('validates squad presence payloads, normalizes modes and hex masks, and rej
   assert.equal('gpu' in p, false);
   assert.equal('ip' in p, false);
 
+  const anonWithId = validatePresence({
+    presenceId: 'a1b2c3d4e5f60718',
+    player: 'Anonymous',
+    platform: 'windows',
+    launcherVersion: '2.7.0',
+  });
+  assert.equal(anonWithId.presence_id, 'a1b2c3d4e5f60718');
+  assert.equal(anonWithId.player, 'Anonymous');
+
   for (const invalid of [
+    { player: 'Anonymous', platform: 'windows', launcherVersion: '2.7.0' },
+    { presenceId: 'not-hex!', player: 'Owen', platform: 'windows', launcherVersion: '2.7.0' },
     { player: 'C:\\Users\\Owen', platform: 'windows', launcherVersion: '2.7.0' },
     { player: '/home/owen', platform: 'linux', launcherVersion: '2.7.0' },
     { player: '198.51.100.4', platform: 'windows', launcherVersion: '2.7.0' },

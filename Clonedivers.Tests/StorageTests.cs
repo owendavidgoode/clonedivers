@@ -1,4 +1,6 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -1179,9 +1181,15 @@ internal static class StorageTests
             var tarSha = Convert.ToHexString(SHA256.HashData(tarBytes)).ToLowerInvariant();
             var channelPath = Path.Combine(area, "clonedivers-forge-channel.json");
             File.WriteAllText(channelPath, """{"format":1,"channel":"forge","architecture":"x64","versions":{"windows":"2.7.0","linux":"2.7.0","bridge":"2.7.0"}}""");
+            var preSignSha = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(channelPath))).ToLowerInvariant();
+            var sumsPath = Path.Combine(area, "SHA256SUMS");
+            File.WriteAllText(sumsPath, $"{tarSha}  Clonedivers-linux-x64.tar.gz\n{preSignSha}  clonedivers-forge-channel.json\n");
             check(RunPowerShellScript(signScript, "-Action", "Sign", "-KeyPath", externalKeyPath, "-ForgeChannelPath", channelPath, "-LinuxTarballPath", tarPath, "-ReleaseTag", "linux-v2.7.0") == 0 &&
                   ReleaseSigning.VerifyForgeChannelJson(File.ReadAllText(channelPath), "linux-v2.7.0", "2.7.0", "x64", tarBytes.Length, "sha256:" + tarSha),
                 "C# ReleaseSigning.VerifyForgeChannelJson accepts clonedivers-forge-channel.json signed by tools/sign-release.ps1");
+            var postSignSha = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(channelPath))).ToLowerInvariant();
+            check(File.ReadAllText(sumsPath).Contains($"{postSignSha}  clonedivers-forge-channel.json", StringComparison.Ordinal),
+                "tools/sign-release.ps1 automatically refreshes sibling SHA256SUMS digest for signed clonedivers-forge-channel.json");
         }
     }
 
@@ -1210,7 +1218,7 @@ internal static class StorageTests
         var baseSha = Convert.ToHexString(SHA256.HashData(baseBytes)).ToLowerInvariant();
         var targetSha = Convert.ToHexString(SHA256.HashData(targetBytes)).ToLowerInvariant();
 
-        var csharpDelta = PackArtifactEngine.BuildDeltaPatch(baseBytes, targetBytes);
+        var csharpDelta = BuildTestDeltaPatch(baseBytes, targetBytes);
         var csharpDeltaSha = Convert.ToHexString(SHA256.HashData(csharpDelta)).ToLowerInvariant();
         check(csharpDelta.Length * 50L < targetBytes.Length,
             $"CDELTA1 patch ({csharpDelta.Length:N0} B) is >50x smaller than full 2 MiB shifted shard ({targetBytes.Length:N0} B)");
@@ -1567,5 +1575,133 @@ internal static class StorageTests
             }
             return Task.FromResult(JsonSerializer.SerializeToElement(result));
         }
+    }
+
+    static byte[] BuildTestDeltaPatch(
+        ReadOnlySpan<byte> baseBytes,
+        ReadOnlySpan<byte> targetBytes,
+        int blockSize = 4096,
+        CompressionLevel compressionLevel = CompressionLevel.Optimal)
+    {
+        const int AnchorLen = 48;
+        int bLen = baseBytes.Length;
+        int tLen = targetBytes.Length;
+        var baseSha = SHA256.HashData(baseBytes);
+        var targetSha = SHA256.HashData(targetBytes);
+
+        var ops = new List<(byte Op, int Pos, int Length)>();
+        if (tLen > 0)
+        {
+            if (bLen < AnchorLen || tLen < AnchorLen)
+            {
+                ops.Add((PackArtifactEngine.DeltaOpInsert, 0, tLen));
+            }
+            else if (baseBytes.SequenceEqual(targetBytes))
+            {
+                ops.Add((PackArtifactEngine.DeltaOpCopy, 0, tLen));
+            }
+            else
+            {
+                int stride = Math.Max(256, blockSize);
+                var anchors = new Dictionary<ulong, int>();
+                static ulong Hash48(ReadOnlySpan<byte> s)
+                {
+                    ulong h = 14695981039346656037UL;
+                    for (int i = 0; i < AnchorLen; i++)
+                    {
+                        h ^= s[i];
+                        h *= 1099511628211UL;
+                    }
+                    return h;
+                }
+                static bool IsSyncMarker(ReadOnlySpan<byte> s, int idx) =>
+                    (s[idx] == 0xA7 && (s[idx + 1] & 0xF0) == 0) ||
+                    (idx + 3 < s.Length && s[idx] == 0 && s[idx + 1] == 0 && s[idx + 2] == 0 && s[idx + 3] != 0);
+
+                for (int off = 0; off <= bLen - AnchorLen; off += stride)
+                    anchors.TryAdd(Hash48(baseBytes.Slice(off, AnchorLen)), off);
+                for (int off = 0; off <= bLen - AnchorLen && anchors.Count < 262144; off++)
+                {
+                    if (IsSyncMarker(baseBytes, off))
+                        anchors.TryAdd(Hash48(baseBytes.Slice(off, AnchorLen)), off);
+                }
+
+                int emitFrom = 0;
+                int tPos = 0;
+                int probeStep = Math.Max(64, stride / 4);
+                while (tPos <= tLen - AnchorLen)
+                {
+                    int probe = tPos;
+                    if (!anchors.TryGetValue(Hash48(targetBytes.Slice(probe, AnchorLen)), out int bHit) ||
+                        !baseBytes.Slice(bHit, AnchorLen).SequenceEqual(targetBytes.Slice(probe, AnchorLen)))
+                    {
+                        int nextFixed = Math.Min(tLen - AnchorLen + 1, tPos + probeStep);
+                        int syncFound = -1;
+                        for (int scan = tPos + 1; scan < nextFixed; scan++)
+                        {
+                            if (IsSyncMarker(targetBytes, scan))
+                            {
+                                syncFound = scan;
+                                break;
+                            }
+                        }
+                        tPos = syncFound >= 0 ? syncFound : nextFixed;
+                        continue;
+                    }
+
+                    int back = 0;
+                    int maxBack = Math.Min(bHit, probe - emitFrom);
+                    while (back < maxBack && baseBytes[bHit - back - 1] == targetBytes[probe - back - 1])
+                        back++;
+                    int bStart = bHit - back;
+                    int tStart = probe - back;
+
+                    int maxFwd = Math.Min(bLen - bStart, tLen - tStart);
+                    int fwd = baseBytes.Slice(bStart, maxFwd).CommonPrefixLength(targetBytes.Slice(tStart, maxFwd));
+                    if (tStart > emitFrom)
+                        ops.Add((PackArtifactEngine.DeltaOpInsert, emitFrom, tStart - emitFrom));
+                    ops.Add((PackArtifactEngine.DeltaOpCopy, bStart, fwd));
+                    emitFrom = tStart + fwd;
+                    tPos = emitFrom;
+                }
+                if (emitFrom < tLen)
+                    ops.Add((PackArtifactEngine.DeltaOpInsert, emitFrom, tLen - emitFrom));
+            }
+        }
+
+        using var output = new MemoryStream();
+        Span<byte> header = stackalloc byte[PackArtifactEngine.DeltaHeaderSize];
+        header.Clear();
+        "CDELTA1\0"u8.CopyTo(header);
+        header[8] = PackArtifactEngine.DeltaCodecBrotli;
+        BinaryPrimitives.WriteUInt32LittleEndian(header.Slice(12, 4), (uint)ops.Count);
+        BinaryPrimitives.WriteInt64LittleEndian(header.Slice(16, 8), bLen);
+        BinaryPrimitives.WriteInt64LittleEndian(header.Slice(24, 8), tLen);
+        baseSha.CopyTo(header.Slice(32, 32));
+        targetSha.CopyTo(header.Slice(64, 32));
+        output.Write(header);
+
+        using (var brotli = new BrotliStream(output, compressionLevel, leaveOpen: true))
+        {
+            Span<byte> opBuf = stackalloc byte[13];
+            foreach (var (op, pos, len) in ops)
+            {
+                if (op == PackArtifactEngine.DeltaOpCopy)
+                {
+                    opBuf[0] = PackArtifactEngine.DeltaOpCopy;
+                    BinaryPrimitives.WriteInt64LittleEndian(opBuf.Slice(1, 8), pos);
+                    BinaryPrimitives.WriteInt32LittleEndian(opBuf.Slice(9, 4), len);
+                    brotli.Write(opBuf[..13]);
+                }
+                else
+                {
+                    opBuf[0] = PackArtifactEngine.DeltaOpInsert;
+                    BinaryPrimitives.WriteInt32LittleEndian(opBuf.Slice(1, 4), len);
+                    brotli.Write(opBuf[..5]);
+                    brotli.Write(targetBytes.Slice(pos, len));
+                }
+            }
+        }
+        return output.ToArray();
     }
 }

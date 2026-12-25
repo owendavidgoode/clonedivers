@@ -74,7 +74,13 @@ printf '%s  %s\n' \
 extract="$qa/candidate"
 portable="$qa/portable"
 extract_checked "$archive" "$extract"
-cmp "$extract/clonedivers-forge-channel.json" clonedivers-forge-channel.json
+diff -u <(jq -S . "$extract/clonedivers-forge-channel.json") <(jq -S 'del(.url,.size,.sha256,.signature)' clonedivers-forge-channel.json)
+[[ $(jq -r .url clonedivers-forge-channel.json) == "https://github.com/owendavidgoode/clonedivers/releases/download/linux-v2.7.0/$archive" ]]
+[[ $(jq -r .size clonedivers-forge-channel.json) == $(stat -c %s "$archive") ]]
+[[ $(jq -r .sha256 clonedivers-forge-channel.json) == $(sha256sum "$archive" | cut -d' ' -f1) ]]
+if jq -e '.signature | type == "string" and length > 0' clonedivers-forge-channel.json > /dev/null; then
+    command -v pwsh > /dev/null && pwsh -NoProfile -File "$repo/tools/sign-release.ps1" -Action Verify -ForgeChannelPath clonedivers-forge-channel.json -ReleaseTag linux-v2.7.0
+fi
 check_pair "$extract" 2.7.0 2.7.0
 check_preserved 'fresh portable candidate'
 

@@ -1,5 +1,6 @@
 CREATE TABLE squad_presence (
-  player TEXT PRIMARY KEY COLLATE NOCASE,
+  presence_id TEXT PRIMARY KEY,
+  player TEXT NOT NULL,
   updated_utc TEXT NOT NULL,
   platform TEXT NOT NULL,
   launcher_version TEXT NOT NULL,

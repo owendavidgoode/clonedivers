@@ -215,7 +215,7 @@ export default {
       if (request.method === 'GET' && path === '/squad/lobby') {
         const cutoff2h = new Date(Date.now() - 2 * 3600_000).toISOString();
         const squad = (await env.DB.prepare(`
-          SELECT player, mode, match_hash, optional_mask, director_mode, launcher_version, status, updated_utc
+          SELECT presence_id, player, mode, match_hash, optional_mask, director_mode, launcher_version, status, updated_utc
           FROM squad_presence
           WHERE updated_utc >= ?
           ORDER BY CASE WHEN status = 'playing' THEN 0 ELSE 1 END, updated_utc DESC
@@ -228,7 +228,7 @@ export default {
         if (request.method === 'GET' && path === '/admin/squad') {
           const cutoff2h = new Date(Date.now() - 2 * 3600_000).toISOString();
           const lobby = (await env.DB.prepare(`
-            SELECT player, platform, launcher_version, mode, perf_tier, match_hash,
+            SELECT presence_id, player, platform, launcher_version, mode, perf_tier, match_hash,
                    optional_mask, director_mode, status, updated_utc
             FROM squad_presence
             WHERE updated_utc >= ?
@@ -287,13 +287,13 @@ export default {
         const cutoff24h = new Date(now - 24 * 3600_000).toISOString();
         const upserted = await env.DB.prepare(`
           INSERT INTO squad_presence(
-            player, updated_utc, platform, launcher_version, mode, perf_tier,
+            presence_id, player, updated_utc, platform, launcher_version, mode, perf_tier,
             match_hash, optional_mask, director_mode, status
           )
-          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-          WHERE EXISTS (SELECT 1 FROM squad_presence WHERE player = ?)
+          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          WHERE EXISTS (SELECT 1 FROM squad_presence WHERE presence_id = ?)
              OR (SELECT COUNT(*) FROM squad_presence WHERE updated_utc >= ?) < ?
-          ON CONFLICT(player) DO UPDATE SET
+          ON CONFLICT(presence_id) DO UPDATE SET
             player = excluded.player,
             updated_utc = excluded.updated_utc,
             platform = excluded.platform,
@@ -305,9 +305,9 @@ export default {
             director_mode = excluded.director_mode,
             status = excluded.status
         `).bind(
-          p.player, updatedUtc, p.platform, p.launcher_version, p.mode, p.perf_tier,
+          p.presence_id, p.player, updatedUtc, p.platform, p.launcher_version, p.mode, p.perf_tier,
           p.match_hash, p.optional_mask, p.director_mode, p.status,
-          p.player, cutoff24h, DAILY_REPORT_LIMIT
+          p.presence_id, cutoff24h, DAILY_REPORT_LIMIT
         ).run();
         if (!upserted.meta.changes) return json({ error: 'Try later' }, 429);
         return json({ ok: true, updated_utc: updatedUtc });

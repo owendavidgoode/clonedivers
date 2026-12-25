@@ -354,8 +354,8 @@ R31_PINS = {
 }
 R32_PINS = {
     "clonedivers.clean-exit": (
-        "0.3.9", "a48335e30ed89da059c80c824856033593c3800db40970a0c088a96853ac822b",
-        "c25f940a5788ec1f7759ec18aeaf233719c28562dd4c34dd49741a68d070cdbd"),
+        "0.3.9", "7c916e4c0754ed2e1e42bc2111e0848f6c6f29fa40fef7d4fcd12796a43bf2ae",
+        "1035417614cf615209402365c615129aa699454bfa64a9bd77c78b0c98c1284f"),
     "clonedivers.titanfall-walker-hud": (
         "0.2.0", "663df63f52b8d3980bbcf9ffccd9fc62040e1ba35a389f7de251db92a807d999",
         "5522ac08bfaf20693dfcd5f2c8b8e45c710ee826b4c9abb4abcebfc608af17bb"),
