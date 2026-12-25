@@ -69,6 +69,8 @@ SOAK_MIN_SECONDS = 540
 SOAK_BUDGET_SECONDS = 45 * 60
 SOAK_FOCUS_SECONDS = 60
 SOAK_MAX_MISSIONS = 6
+SOAK_QUIT_GRACE_SECONDS = 20  # Clean Exit's QUIT_GRACE_MS, measured from quit committed.
+SOAK_BRIEFING_TRIES = 3
 CAMERA = "clonedivers.empire-camera-pullback"
 HUD = "clonedivers.titanfall-walker-hud"
 WRITER = "clonedivers.empire-atst-writer"
@@ -2670,6 +2672,8 @@ class Game:
         self.check()
         TRANSIENT_BURST = ("fleet", "orbit", "hellpod", "ship_ready", "sky",
                            "lambda_cruise", "delivery", "dive", "laat", "atst_wreck", "aat", "combat")
+        if self.soaking:
+            TRANSIENT_BURST += ("briefing",)
         UI_PROBES = ("menu", "permit_list", "picker", "browse", "equipped_armor", "equipped_helmet")
         if snap.get("world") is not True or snap["detail"] <= 0:
             if labels[0] in UI_PROBES and path.is_file():
@@ -3561,6 +3565,11 @@ class Game:
         self.cursor = outcome[2]
         if self.soaking:
             self.mission["start"] = self.cursor.accepted
+            # The accepted Start body links to Create by operation ID. Check it
+            # before control or combat credit, then reconcile it again on return.
+            receipt = self.soak_receipt(self.cursor, at_start=True)
+            self.report["difficulty"] = receipt["difficulty"]
+            self.mission["receipt"] = receipt
         return outcome[:2]
 
     def visible_briefing(self):
@@ -3590,10 +3599,33 @@ class Game:
             d.wait_for_briefing()
         self.report["selection"] = self.board_state()
         self.action_route("landing", [{"keys": ["RIGHT"], "seconds": .2}])
-        briefing = self.capture("briefing")
-        label = self.text(briefing)
-        difficulty(d.probe.board()["sel_difficulty"], label)
-        self.report.update(difficulty=12, briefing=label)
+        if self.soaking:
+            # The map can still be animating when the pod is occupied. Keep
+            # fresh evidence without repeating the landing or confirm inputs.
+            for attempt in range(1, SOAK_BRIEFING_TRIES + 1):
+                if attempt > 1:
+                    self.check(.75)
+                    time.sleep(.75)
+                self.board_state()
+                frame = self.capture("briefing")
+                if frame is None:
+                    continue
+                label = self.text(frame, (.42, .79, .59, .85))
+                try:
+                    difficulty(12, label)
+                    confirmed = True
+                except Blocked:
+                    confirmed = False
+                self.report["briefing"] = label
+                self.mission["briefingOcr"] = dict(confirmed=confirmed, attempts=attempt, png=frame.name)
+                self.event("briefing_ocr", mission=self.mission["number"], text=label, **self.mission["briefingOcr"])
+                if confirmed:
+                    break
+            require(frame is not None, "no usable briefing frame before drop confirmation")
+        else:
+            label = self.text(self.capture("briefing"))
+            difficulty(d.probe.board()["sel_difficulty"], label)
+            self.report.update(difficulty=12, briefing=label)
         self.board_state()
         require(d.view().get("drop") == 0, "drop already confirmed before visible input")
         self.action_route("confirm_drop", [{"keys": ["ENTER"]}])
@@ -7254,6 +7286,17 @@ class Game:
         if is_live and has_real_cfg:
             self._dismount_combat_walker()
 
+    def soak_receipt(self, cursor, *, at_start=False):
+        accepted = cursor.accepted
+        missions = operation_receipt(self.session / "backend",
+                                     through_start=accepted["timeUtc"] if at_start else None)["missions"]
+        latest = missions[-1]
+        require(len(missions) == self.mission["number"] and latest["difficulty"] == 12
+                and latest["planetIndex"] == self.opts.planet
+                and latest["start"]["timeUtc"] == accepted["timeUtc"]
+                and all(accepted.get(k, 12) == 12 for k in ("difficulty", "difficultyType")), "wrong D12 operation")
+        return latest
+
     def soak_return(self, natural):
         """Retire this Ready cursor only at its own end or our bounded leave."""
         cursor = self.cursor
@@ -7266,21 +7309,13 @@ class Game:
         row = self.mission
         row["start"] = cursor.accepted
 
-        def receipt():
-            missions = operation_receipt(self.session / "backend")["missions"]
-            latest = missions[-1]
-            require(len(missions) == row["number"] and latest["difficulty"] == 12
-                    and latest["planetIndex"] == self.opts.planet
-                    and latest["start"]["timeUtc"] == cursor.accepted["timeUtc"], "wrong D12 operation")
-            return latest
-
         if not natural:
             self.private()
             try:
                 self.driver.leave(load_timeout=120, settle=0)
             except Exception:
                 # A normal end can also race the host leave request.
-                if receipt()["state"] != "ended":
+                if self.soak_receipt(cursor)["state"] != "ended":
                     raise
                 natural = True
 
@@ -7300,7 +7335,7 @@ class Game:
                 last_menu = None
 
         ship = wait_for(self.check, on_ship, 150, "ship or debrief", .5)
-        latest = receipt()
+        latest = self.soak_receipt(cursor)
         if natural or ship.get("menu") == 13:
             require(latest["state"] == "ended", "unreconciled mission end")
         if latest["state"] == "ended":
@@ -7658,6 +7693,14 @@ def exit_code(handle, timeout):
     return win32process.GetExitCodeProcess(handle)
 
 
+def game_exit_epoch(handle, created):
+    """Use the signalled game handle, not the time the runner finished cleaning up."""
+    times = [ctypes.c_uint64() for _ in range(4)]
+    require(ctypes.windll.kernel32.GetProcessTimes(ctypes.c_void_p(int(handle)), *(ctypes.byref(t) for t in times))
+            and times[0].value == created and times[1].value > created, "missing or foreign game exit time")
+    return (times[1].value - 116444736000000000) / 10_000_000  # FILETIME to Unix seconds
+
+
 def close_game(paths, manifest, handle, *, outcome=None):
     from hd2h import session
     from hd2h.state import State
@@ -7842,9 +7885,10 @@ def soak_result(run, directory, report, versions, activation):
     keys = ("runId", "gamePid", "gameLaunched", "startedUtc", "completedUtc", "status", "exitCode",
             "gameExitCode", "gameExitedNaturally", "jobEmpty", "jobActiveAtStop", "backendStopped",
             "copyExeUnchanged", "copyDllUnchanged", "installedExeUnchanged", "installedDllUnchanged",
-            "gameClose", "observationStoppedBySignal", "jobStopTimeout")
+            "gameClose", "observationStoppedBySignal", "jobStopTimeout", "childProcesses")
     status.update(gameExitedNaturally=result.get("gameExitedNaturally"),
-                  jobActiveAtStop=result.get("jobActiveAtStop"))
+                  jobActiveAtStop=result.get("jobActiveAtStop"), jobEmpty=result.get("jobEmpty"),
+                  backendStopped=result.get("backendStopped"))
     if result.get("observationStoppedBySignal"):
         status["runnerStopRequested"] = True
     if result.get("gameCrashed") or result.get("loaderCrash") or isinstance(result.get("windowsCrash"), dict):
@@ -7856,7 +7900,7 @@ def soak_result(run, directory, report, versions, activation):
                                   or close in ("TimedOut", "Hung", "NoWindow", "EndedAtOnce"))
     if status["runnerForcedStop"]:
         report["candidateFailures"].append("runner forced game termination")
-    elif result.get("gameExitedNaturally") is False and close not in ("AlreadyExited", "ClosedByItself"):
+    elif result.get("gameExitedNaturally") is False:
         report["candidateFailures"].append("game did not exit naturally")
     for key in ("backendStopped", "jobEmpty"):
         if result.get(key) is False:
@@ -7873,9 +7917,36 @@ def soak_result(run, directory, report, versions, activation):
     status["validated"] = True
 
 
+def slow_teardown(status):
+    """Evidence for a normal quit caught by StopJobBounded inside Clean Exit's grace."""
+    if not (status.get("gameExitedNaturally") is True and status.get("reportedGame") == 0
+            and status.get("runner") == status.get("reportedRunner") == 0
+            and status.get("jobActiveAtStop") == 1 and status.get("jobEmpty") is True
+            and status.get("backendStopped") is True and status.get("validated")
+            and status.get("gameQuitRequested") and status.get("runnerEnd") == "exited"
+            and not (status.get("runnerStopRequested") or status.get("assisted") or status.get("runnerForcedStop"))):
+        return None
+    # completedUtc only bounds the job stop on older receipts. Backend
+    # cleanup after that stop must never count as time the game stayed alive.
+    start, end = status.get("startEpoch"), status.get("endEpoch")
+    requested, committed = status.get("quitRequestEpoch"), status.get("quitEpoch")
+    exited = status.get("gameExitEpoch")
+    stopped = exited if exited is not None else end
+    if not (all(type(t) in (int, float) and math.isfinite(t) for t in (start, requested, committed, stopped, end))
+            and start <= requested <= stopped and start <= committed < stopped <= end
+            and stopped - committed < SOAK_QUIT_GRACE_SECONDS):
+        return None
+    return dict(kind="slow-teardown", quitToJobStopSeconds=round(stopped - requested, 3),
+                timingSource="game-exit" if exited is not None else "session-end-upper-bound",
+                sessionSeconds=round(end - start, 3))
+
+
 def classify_soak_exit(report, run):
-    """Only a harness-requested early quit can explain an isolated nonzero code."""
+    """Classify handle codes only after the independent fault and shutdown checks."""
     status, failures = report["exit"], report["candidateFailures"]
+    committed, exited = status.get("quitEpoch"), status.get("gameExitEpoch")
+    if committed is not None and exited is not None and exited - committed >= SOAK_QUIT_GRACE_SECONDS:
+        failures.append("game still running after Clean Exit 20 s grace")
     codes = {key: status[key] for key in ("game", "runner", "reportedGame", "reportedRunner")
              if status.get(key)}
     if not codes:
@@ -7892,24 +7963,25 @@ def classify_soak_exit(report, run):
     if unsigned & {0xB7520001, 0xB7520002, 0xB7520004}:
         failures.append("HellForge watchdog or forced termination")
 
-    if (not failures and len(unsigned) == 1 and status.get("cutShort") and status.get("how") == "quit"
-            and "game" in status and not status.get("missionAccepted")
+    if (not failures and len(unsigned) == 1 and status.get("how") == "quit" and "game" in status
             and all(-(2**31) <= code < 2**32 for code in codes.values())):
-        # Ready can have reached the backend just before a guard interrupted
-        # the polling loop. A deployment row alone proves neither outcome.
-        with soak_step(report, "verify pre-mission quit"):
-            raw = (run / "backend/requests.jsonl").read_bytes()
-            status["requestsSha256"] = hashlib.sha256(raw).hexdigest()
-            status["missionAccepted"] = any(
-                row["path"] == "/Operation/Mission/Start" and row["status"] == 200
-                for row in map(json.loads, decode_log(raw).splitlines()))
-        if status.get("missionAccepted") is False:
+        if status.get("cutShort") and not status.get("missionAccepted"):
+            # Ready can reach the backend just before an interruption.
+            with soak_step(report, "verify pre-mission quit"):
+                raw = (run / "backend/requests.jsonl").read_bytes()
+                status["requestsSha256"] = hashlib.sha256(raw).hexdigest()
+                status["missionAccepted"] = any(
+                    row["path"] == "/Operation/Mission/Start" and row["status"] == 200
+                    for row in map(json.loads, decode_log(raw).splitlines()))
+        code, = unsigned
+        teardown = slow_teardown(status) if code == 0xB7520003 and set(codes) == {"game"} else None
+        if teardown or (status.get("cutShort") and status.get("missionAccepted") is False):
             loaded, quit_at = status.get("loadEpoch"), status.get("quitEpoch", status.get("quitRequestEpoch"))
             elapsed = None
             if loaded is not None and quit_at is not None and quit_at >= loaded:
                 elapsed = round(quit_at - loaded, 3)
-            report["anomalies"].append(dict(codeHex=f"0x{next(iter(unsigned)):08X}", sources=list(codes),
-                                            secondsSinceLoad=elapsed, stateAtQuit=status.get("stateAtQuit", "unknown")))
+            report["anomalies"].append(dict(codeHex=f"0x{code:08X}", sources=list(codes), secondsSinceLoad=elapsed,
+                                            stateAtQuit=status.get("stateAtQuit", "unknown"), **(teardown or {})))
             return
     for key, code in codes.items():
         failures.append(f"{key} process exit {code}")
@@ -7983,6 +8055,9 @@ class SoakLaunch:
             with soak_step(report, f"{key} exit"):
                 try:
                     status[key] = exit_code(handle, 50)
+                    if key == "game":
+                        with soak_step(report, "game exit time"):
+                            status["gameExitEpoch"] = game_exit_epoch(handle, report["created"])
                 except Blocked:
                     failures.append(f"{key} did not stop")
                     raise
@@ -8314,13 +8389,19 @@ def publish_soak(root, directory, report, *, interrupted=None):
 
 
 def soak_verdict(root, candidate=None):
-    result = dict(candidate=candidate, modes={}, errors=[], blockingFailures=[], verdict="incomplete", utc=now())
+    result = dict(candidate=candidate, modes={}, errors=[], blockingFailures=[], anomalies=[],
+                  verdict="incomplete", utc=now())
     records, attempts, reports = [], [], {}
     with soak_step(result, "ledger"):
         records = soak_ledger(root, errors=result["errors"])
         attempts = [r for r in records if r.get("type") != "adjudication"]
         if attempts and candidate is None:
             result["candidate"] = attempts[-1]["candidate"]
+        # Keep earlier teardown observations visible after a later clean run.
+        for row in attempts:
+            if row["candidate"] == result["candidate"]:
+                result["anomalies"].extend(dict(a, phase=row["phase"], attemptId=row["attemptId"])
+                                           for a in row.get("anomalies", []))
     result["blockingFailures"], decisions = soak_failures(records, result["candidate"])
     result["adjudications"] = list(decisions.values())
     for phase in SOAK_PHASES:
@@ -8366,7 +8447,13 @@ def soak_summary(report):
             ratio = late / early
     fps = f"{ratio:.3f}" if ratio is not None else "n/a"
     failures = ", ".join(report["candidateFailures"]) or "none"
-    anomalies = ", ".join(a["codeHex"] for a in report.get("anomalies", [])) or "none"
+    def describe(a):
+        if a.get("kind") != "slow-teardown":
+            return a["codeHex"]
+        op = "<=" if a["timingSource"] == "session-end-upper-bound" else "="
+        return (f"slow-teardown {a['codeHex']} quit-to-job-stop{op}{a['quitToJobStopSeconds']:.3f}s "
+                f"session={a['sessionSeconds']:.3f}s")
+    anomalies = ", ".join(map(describe, report.get("anomalies", []))) or "none"
     verdict = report["verdict"].upper()
     if report.get("attemptVerdict", report["verdict"]) != report["verdict"]:
         verdict += f" (attempt {report['attemptVerdict']})"
