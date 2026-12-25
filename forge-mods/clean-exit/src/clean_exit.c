@@ -229,11 +229,11 @@ enum FlightExcTag {
 };
 
 typedef struct FlightSlot {
-    _Atomic uint64_t claim_seq; /* monotonic max seq owning this slot; lapped writers bail immediately */
-    _Atomic uint64_t stamp_seq; /* 0 while writing, committed 1-based seq when valid */
-    _Atomic uint64_t rel_word;  /* (seq32 << 32) | rel_ms32 */
-    _Atomic uint64_t tid_word;  /* (seq32 << 32) | tid32 */
-    _Atomic uint64_t payload;   /* (seq32 << 32) | (arg1_16 << 16) | (arg0_8 << 8) | code8 */
+    _Atomic uint64_t claim_seq; /* monotonic max seq owning this slot; never regresses */
+    _Atomic uint64_t stamp_seq; /* monotonic max committed 1-based seq; never cleared to 0 */
+    _Atomic uint64_t rel_word;  /* monotonic (seq32 << 32) | rel_ms32 */
+    _Atomic uint64_t tid_word;  /* monotonic (seq32 << 32) | tid32 */
+    _Atomic uint64_t payload;   /* monotonic (seq32 << 32) | (arg1_16 << 16) | (arg0_8 << 8) | code8 */
 } FlightSlot;
 
 static FlightSlot       g_flight_ring[FLIGHT_REC_SLOTS];
@@ -302,44 +302,56 @@ static inline uint32_t FlightRelMs(uint64_t now_ms)
     return (diff > 0xFFFFFFFFULL) ? 0xFFFFFFFFu : (uint32_t)diff;
 }
 
+/* Strictly monotonic 64-bit CAS helper: advances *cell to new_val ONLY while its upper-32-bit
+ * generation is < seq (or full 64-bit value < seq for sequence counters). A writer paused at ANY
+ * instruction and lapped by 16+ newer events fails the CAS and bails without touching newer data. */
+static inline int FlightAdvanceCounterMonotonic(_Atomic uint64_t *cell, uint64_t seq64)
+{
+    uint64_t cur = atomic_load_explicit(cell, memory_order_acquire);
+    for (;;) {
+        if (cur >= seq64) return 0;
+        if (atomic_compare_exchange_weak_explicit(cell, &cur, seq64,
+                                                  memory_order_acq_rel, memory_order_acquire)) {
+            return 1;
+        }
+    }
+}
+
+static inline int FlightAdvanceTaggedWordMonotonic(_Atomic uint64_t *cell, uint32_t seq, uint64_t new_val)
+{
+    uint64_t cur = atomic_load_explicit(cell, memory_order_acquire);
+    for (;;) {
+        if ((uint32_t)(cur >> 32) >= seq) return 0;
+        if (atomic_compare_exchange_weak_explicit(cell, &cur, new_val,
+                                                  memory_order_acq_rel, memory_order_acquire)) {
+            return 1;
+        }
+    }
+}
+
+static void FlightRecordPublishClaimed(FlightSlot *s, uint32_t seq, uint32_t rel_ms, uint32_t tid,
+                                       uint8_t code, uint8_t arg0, uint16_t arg1)
+{
+    uint64_t seq64 = (uint64_t)seq;
+    if (atomic_load_explicit(&s->claim_seq, memory_order_acquire) != seq64) return;
+    if (!FlightAdvanceTaggedWordMonotonic(&s->rel_word, seq, (seq64 << 32) | (uint64_t)rel_ms)) return;
+    if (!FlightAdvanceTaggedWordMonotonic(&s->tid_word, seq, (seq64 << 32) | (uint64_t)tid)) return;
+    if (!FlightAdvanceTaggedWordMonotonic(&s->payload, seq,
+                                          (seq64 << 32) | ((uint64_t)arg1 << 16) | ((uint64_t)arg0 << 8) | (uint64_t)code)) {
+        return;
+    }
+    if (atomic_load_explicit(&s->claim_seq, memory_order_acquire) != seq64) return;
+    (void)FlightAdvanceCounterMonotonic(&s->stamp_seq, seq64);
+}
+
 static void FlightRecordSeqAt(uint32_t seq, uint64_t now_ms, uint8_t code, uint8_t arg0, uint16_t arg1)
 {
     if (seq == 0u) return;
     uint32_t rel_ms = FlightRelMs(now_ms);
     uint32_t tid = FlightCurrentTidFast();
     FlightSlot *s = &g_flight_ring[(seq - 1u) & FLIGHT_REC_MASK];
-    uint64_t seq64 = (uint64_t)seq;
-
-    /* Monotonic slot claim: if 16+ newer events already lapped this writer on the same slot,
-     * bail immediately so a delayed writer can NEVER clobber or tear a newer slot. */
-    uint64_t cur_claim = atomic_load_explicit(&s->claim_seq, memory_order_acquire);
-    for (;;) {
-        if (cur_claim >= seq64) return;
-        if (atomic_compare_exchange_weak_explicit(&s->claim_seq, &cur_claim, seq64,
-                                                  memory_order_acq_rel, memory_order_acquire)) {
-            break;
-        }
-    }
-
-    atomic_store_explicit(&s->stamp_seq, 0ULL, memory_order_release);
-    atomic_thread_fence(memory_order_acq_rel);
-    if (atomic_load_explicit(&s->claim_seq, memory_order_acquire) != seq64) return;
-
-    /* Every 64-bit word independently embeds (seq << 32) so readers verify generation per word
-     * and can never combine rel_ms, tid, and payload across overlapping writers. */
-    atomic_store_explicit(&s->rel_word, (seq64 << 32) | (uint64_t)rel_ms, memory_order_release);
-    atomic_store_explicit(&s->tid_word, (seq64 << 32) | (uint64_t)tid, memory_order_release);
-    atomic_store_explicit(&s->payload,
-                          (seq64 << 32) | ((uint64_t)arg1 << 16) | ((uint64_t)arg0 << 8) | (uint64_t)code,
-                          memory_order_release);
-
-    if (atomic_load_explicit(&s->claim_seq, memory_order_acquire) != seq64) return;
-    atomic_store_explicit(&s->stamp_seq, seq64, memory_order_release);
-    if (atomic_load_explicit(&s->claim_seq, memory_order_acquire) != seq64) {
-        uint64_t expected_stamp = seq64;
-        (void)atomic_compare_exchange_strong_explicit(&s->stamp_seq, &expected_stamp, 0ULL,
-                                                      memory_order_acq_rel, memory_order_relaxed);
-    }
+    if (!FlightAdvanceCounterMonotonic(&s->claim_seq, (uint64_t)seq)) return;
+    FlightRecordPublishClaimed(s, seq, rel_ms, tid, code, arg0, arg1);
 }
 
 static void FlightRecordAt(uint64_t now_ms, uint8_t code, uint8_t arg0, uint16_t arg1)

@@ -43,7 +43,7 @@ Linux keeps your Galactic War choice and checks required mod order before launch
 
 ## First Forge setup
 
-Both platforms use HellForge `0.5.0-beta`, engine `0.1.58` and SDK `20`. The `build25480438-r32` preset has 19 ZIPs (8 required and 11 optional defaults) totaling **9,002,717 bytes**, before appearance downloads. Three bundled mods bring the load order to 22 entries. Setup gets 13 archives from the r32 release and four from earlier Clonedivers releases. Smarter Guard Dogs & Sentries and Bingus Shared Loader come directly from their authors. The launcher verifies each archive's SHA-256 and HellForge content hash.
+Both platforms use HellForge `0.5.0-beta`, engine `0.1.58` and SDK `20`. The `build25480438-r32` preset has 19 ZIPs (8 required and 11 optional defaults) totaling **9,002,774 bytes**, before appearance downloads. Three bundled mods bring the load order to 22 entries. Setup gets 13 archives from the r32 release and four from earlier Clonedivers releases. Smarter Guard Dogs & Sentries and Bingus Shared Loader come directly from their authors. The launcher verifies each archive's SHA-256 and HellForge content hash.
 
 **Regular** uses the gameplay preset without a Star Wars appearance. **Clones** uses `2026.12.20-r54` and **Empire** uses `2026.12.20-r72`. Both offer five texture tiers, from Full to Ultra-Potato, and choices for enemy skins. Clones also offers Delta Squad.
 

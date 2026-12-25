@@ -27,7 +27,7 @@ Prepare the selected mode on **each PC**. Setup verifies SHA-256 and HellForge c
 | 2.7.0 release input | Pin |
 | --- | --- |
 | HellForge | `0.5.0-beta`, engine `0.1.58`, SDK `20`, game `25480438` |
-| [Gameplay catalog](Clonedivers/Resources/forge-gameplay-build25480438-r32.json) | `build25480438-r32`, 19 downloads (8 required and 11 optional defaults), 9,002,717 bytes |
+| [Gameplay catalog](Clonedivers/Resources/forge-gameplay-build25480438-r32.json) | `build25480438-r32`, 19 downloads (8 required and 11 optional defaults), 9,002,774 bytes |
 | [Load order and sources](docs/forge-preset-build25480438.json) | 22 entries before the appearance pack, including three bundled mods |
 | Clones and Empire | `2026.12.20-r54` and `2026.12.20-r72` |
 

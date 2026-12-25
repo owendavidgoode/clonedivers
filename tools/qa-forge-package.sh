@@ -78,8 +78,51 @@ diff -u <(jq -S . "$extract/clonedivers-forge-channel.json") <(jq -S 'del(.url,.
 [[ $(jq -r .url clonedivers-forge-channel.json) == "https://github.com/owendavidgoode/clonedivers/releases/download/linux-v2.7.0/$archive" ]]
 [[ $(jq -r .size clonedivers-forge-channel.json) == $(stat -c %s "$archive") ]]
 [[ $(jq -r .sha256 clonedivers-forge-channel.json) == $(sha256sum "$archive" | cut -d' ' -f1) ]]
-if jq -e '.signature | type == "string" and length > 0' clonedivers-forge-channel.json > /dev/null; then
-    command -v pwsh > /dev/null && pwsh -NoProfile -File "$repo/tools/sign-release.ps1" -Action Verify -ForgeChannelPath clonedivers-forge-channel.json -ReleaseTag linux-v2.7.0
+if jq -e 'has("signature")' clonedivers-forge-channel.json > /dev/null; then
+    python3 - clonedivers-forge-channel.json "$qa" <<'PY'
+import base64, json, pathlib, subprocess, sys
+
+channel = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+scratch = pathlib.Path(sys.argv[2])
+sig_b64 = channel.get("signature")
+if not isinstance(sig_b64, str) or not sig_b64.strip():
+    raise SystemExit("Forge channel signature field is empty or non-string")
+raw_sig = base64.b64decode(sig_b64.strip(), validate=True)
+if len(raw_sig) != 64:
+    raise SystemExit(f"Expected 64-byte IEEE-P1363 P-256 signature, got {len(raw_sig)}")
+
+def asn1_uint(b: bytes) -> bytes:
+    b = b.lstrip(b"\x00") or b"\x00"
+    if b[0] & 0x80:
+        b = b"\x00" + b
+    return bytes([0x02, len(b)]) + b
+
+der_body = asn1_uint(raw_sig[:32]) + asn1_uint(raw_sig[32:])
+der_sig = bytes([0x30, len(der_body)]) + der_body
+
+pub_pem = (
+    "-----BEGIN PUBLIC KEY-----\n"
+    "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEWawN8GbKwKWtHL0bC35cQTFsSsFp\n"
+    "T2hiNV4Cc7zsvGGB30lnCAd+Y6v+GJalEoyjx96NeTE6Voo1WvlOmnjKsg==\n"
+    "-----END PUBLIC KEY-----\n"
+)
+ver = channel["versions"]["linux"]
+url = channel["url"]
+size = int(channel["size"])
+sha = str(channel["sha256"]).strip().lower()
+canonical = f"clonedivers-release-v1|forge|{ver}|{url}|{size}|{sha}".encode("utf-8")
+
+pub_file = scratch / "release-pub.pem"
+sig_file = scratch / "release-sig.der"
+msg_file = scratch / "release-msg.bin"
+pub_file.write_text(pub_pem, encoding="ascii")
+sig_file.write_bytes(der_sig)
+msg_file.write_bytes(canonical)
+subprocess.run(
+    ["openssl", "dgst", "-sha256", "-verify", str(pub_file), "-signature", str(sig_file), str(msg_file)],
+    check=True,
+)
+PY
 fi
 check_pair "$extract" 2.7.0 2.7.0
 check_preserved 'fresh portable candidate'

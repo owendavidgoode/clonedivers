@@ -66,7 +66,17 @@ function Import-P256PublicKeyFromSpki([string]$SpkiBase64) {
     if ($spki.Length -ne 91 -or $spki[23] -ne 0x03 -or $spki[24] -ne 0x42 -or $spki[25] -ne 0x00 -or $spki[26] -ne 0x04) {
         throw 'Unsupported ECDSA P-256 SubjectPublicKeyInfo format.'
     }
-    # ECS1 magic = 0x31534345, cbKey = 32
+    if ($PSVersionTable.PSEdition -eq 'Core') {
+        [byte[]]$x = $spki[27..58]
+        [byte[]]$y = $spki[59..90]
+        $params = New-Object System.Security.Cryptography.ECParameters
+        $params.Curve = [System.Security.Cryptography.ECCurve+NamedCurves]::nistP256
+        $params.Q = New-Object System.Security.Cryptography.ECPoint
+        $params.Q.X = $x
+        $params.Q.Y = $y
+        return [System.Security.Cryptography.ECDsa]::Create($params)
+    }
+    # Windows PowerShell 5.1 (.NET Framework): ECS1 magic = 0x31534345, cbKey = 32
     [byte[]]$header = @(0x45, 0x43, 0x53, 0x31, 0x20, 0x00, 0x00, 0x00)
     [byte[]]$xy = $spki[27..90]
     [byte[]]$blob = $header + $xy
@@ -140,7 +150,18 @@ function Import-P256PrivateKeyFromPem([string]$PemFile) {
         throw 'Private key does not match the embedded production Clonedivers public key.'
     }
 
-    # ECS2 magic = 0x32534345, cbKey = 32
+    if ($PSVersionTable.PSEdition -eq 'Core') {
+        $params = New-Object System.Security.Cryptography.ECParameters
+        $params.Curve = [System.Security.Cryptography.ECCurve+NamedCurves]::nistP256
+        $params.Q = New-Object System.Security.Cryptography.ECPoint
+        $params.Q.X = $x
+        $params.Q.Y = $y
+        $params.D = $d
+        $ecdsa = [System.Security.Cryptography.ECDsa]::Create($params)
+        return @{ Signer = $ecdsa; PublicSpkiBase64 = $derivedSpkiBase64 }
+    }
+
+    # Windows PowerShell 5.1 (.NET Framework): ECS2 magic = 0x32534345, cbKey = 32
     [byte[]]$header = @(0x45, 0x43, 0x53, 0x32, 0x20, 0x00, 0x00, 0x00)
     [byte[]]$blob = $header + $x + $y + $d
     $cngKey = [System.Security.Cryptography.CngKey]::Import($blob, [System.Security.Cryptography.CngKeyBlobFormat]::EccPrivateBlob)
@@ -151,6 +172,16 @@ function Import-P256PrivateKeyFromPem([string]$PemFile) {
 
 function Sign-CanonicalString([System.Security.Cryptography.ECDsa]$Signer, [System.Security.Cryptography.ECDsa]$Verifier, [string]$Canonical) {
     $data = $utf8NoBom.GetBytes($Canonical)
+    if ($PSVersionTable.PSEdition -eq 'Core') {
+        $p1363 = [System.Security.Cryptography.DSASignatureFormat]::IeeeP1363FixedFieldConcatenation
+        $sha256Alg = [System.Security.Cryptography.HashAlgorithmName]::SHA256
+        $sig = $Signer.SignData($data, $sha256Alg, $p1363)
+        if ($sig.Length -ne 64) { throw "Unexpected P-256 IEEE P1363 signature byte length: $($sig.Length)" }
+        if (-not $Verifier.VerifyData($data, $sig, $sha256Alg, $p1363)) {
+            throw 'Self-verification of generated ECDSA P-256 signature failed.'
+        }
+        return [Convert]::ToBase64String($sig)
+    }
     $sig = $Signer.SignData($data)
     if ($sig.Length -ne 64) { throw "Unexpected P-256 IEEE P1363 signature byte length: $($sig.Length)" }
     if (-not $Verifier.VerifyData($data, $sig)) {
@@ -168,6 +199,13 @@ function Test-CanonicalSignature([System.Security.Cryptography.ECDsa]$Verifier, 
     }
     if ($sig.Length -ne 64) { return $false }
     $data = $utf8NoBom.GetBytes($Canonical)
+    if ($PSVersionTable.PSEdition -eq 'Core') {
+        return $Verifier.VerifyData(
+            $data,
+            $sig,
+            [System.Security.Cryptography.HashAlgorithmName]::SHA256,
+            [System.Security.Cryptography.DSASignatureFormat]::IeeeP1363FixedFieldConcatenation)
+    }
     return $Verifier.VerifyData($data, $sig)
 }
 

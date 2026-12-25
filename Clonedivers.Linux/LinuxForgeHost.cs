@@ -1089,7 +1089,11 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
                 {
                     toastNotice = $"Saved {hostMember.Player}'s mode & Battle Director; connect Forge to sync gameplay mods.";
                 }
-                else if (hostHash.Length > 0 && !string.Equals(localHash, hostHash, StringComparison.OrdinalIgnoreCase))
+                else if (hostHash.Length == 0)
+                {
+                    toastNotice = $"Aligned mode, optional mods & Battle Director to {hostMember.Player}; local squad code is {localHash} (host did not report a squad code).";
+                }
+                else if (!string.Equals(localHash, hostHash, StringComparison.OrdinalIgnoreCase))
                 {
                     toastNotice = $"Aligned mode, optional mods & Battle Director to {hostMember.Player}; squad code is {localHash} (host {hostHash}) — verify catalog/mod versions match.";
                 }

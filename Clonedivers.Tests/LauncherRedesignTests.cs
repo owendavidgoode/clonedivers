@@ -1094,6 +1094,13 @@ internal static class LauncherRedesignTests
                   dirDesc.Text!.Contains("momentum", StringComparison.OrdinalIgnoreCase),
                 "Clicking Adaptive Frontline pill in Customize updates Battle Director mode and description immediately");
 
+            // Empty host MatchHash aligns mode/mods/director without falsely claiming "Matched"
+            await host.MatchSquadHostAsync(new ForgeSquadMemberState("Owen", "empire", "", "7ff", "standard", "2.7.0", "playing", "2026-12-25T20:00:00Z"));
+            check(host.GetHomeState().ToastNotice is { } emptyHashWinToast &&
+                  !emptyHashWinToast.StartsWith("Matched ", StringComparison.Ordinal) &&
+                  emptyHashWinToast.Contains("did not report a squad code", StringComparison.Ordinal),
+                "WindowsForgeHost.MatchSquadHostAsync requires a non-empty matching host squad code before claiming Matched");
+
             // Missing optional gameplay mod in host mask fails honestly instead of silently reporting "Matched"
             currentModEnabled.Remove(HellForgePreset.DoubledStratagems);
             await host.MatchSquadHostAsync(new ForgeSquadMemberState("Owen", "empire", "r32-946c", "7ff", "standard", "2.7.0", "playing", "2026-12-25T20:00:00Z"));

@@ -2541,17 +2541,20 @@ static void Test8_CoopFlightRecorderBreadcrumbs(void)
         assert(strstr(final_snap, "bc=none") == NULL && strstr(final_snap, "ms@t") != NULL);
     }
 
-    /* 8A.2: Lapped delayed writer & torn-metadata generation checks (seq=1 resuming after seq=17 owns slot 0) */
+    /* 8A.2: Lapped delayed writer & post-claim pause race (seq=1 claims slot 0, pauses before publish; seq=17 commits slot 0; seq=1 resumes) */
     FlightResetForTests();
-    for (uint32_t i = 1u; i <= 17u; ++i) {
+    assert(FlightAdvanceCounterMonotonic(&g_flight_ring[0].claim_seq, 1ULL) == 1); /* seq=1 claims slot 0 and pauses before publishing */
+    for (uint32_t i = 2u; i <= 17u; ++i) {
+        atomic_store(&g_flight_seq, i - 1u);
         FlightRecordAt(1000ULL + (uint64_t)i * 10ULL, (i == 17u) ? FR_QUIT : FR_STATE, (i == 17u) ? 7u : 1u, (uint16_t)i);
     }
-    /* Delayed writer for seq=1 resumes after seq=17 already wrapped into slot 0 -> must bail without clobbering seq=17! */
+    /* Writer 1 resumes AFTER claiming slot 0 AND a second stale writer enters cold -> neither may clear stamp_seq or overwrite seq=17! */
+    FlightRecordPublishClaimed(&g_flight_ring[0], 1u, 5u, 0x1111u, FR_BOOT, 0u, 0u);
     FlightRecordSeqAt(1u, 1005ULL, FR_BOOT, 0u, 0u);
     {
         char lap_snap[256];
         FormatFlightRecorderSummary(lap_snap, sizeof(lap_snap), "watchdog_freeze", NULL, exeBase + 0x624D99u, 3012u);
-        assert(strstr(lap_snap, "QT(7)") != NULL); /* seq=17 on slot 0 preserved intact */
+        assert(strstr(lap_snap, "QT(7)") != NULL); /* seq=17 on slot 0 preserved intact even across post-claim resume! */
         assert(strstr(lap_snap, "BT") == NULL);
 
         /* Inject a mismatched generation in tid_word (simulating torn metadata from seq=1 alongside payload seq=17) -> slot skipped! */

@@ -8,9 +8,9 @@
       "Name": "Clonedivers Clean Exit",
       "Version": "0.3.9",
       "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-25-r32/clean-exit-0.3.9.zip",
-      "Bytes": 59267,
-      "Sha256": "7c916e4c0754ed2e1e42bc2111e0848f6c6f29fa40fef7d4fcd12796a43bf2ae",
-      "ContentHash": "1035417614cf615209402365c615129aa699454bfa64a9bd77c78b0c98c1284f",
+      "Bytes": 59324,
+      "Sha256": "8cb68368dae4980818b6c0228a6175329ad75a07aee9f2a21e6868a78c344571",
+      "ContentHash": "5d0172c555d71a06c30339ffbde9e9ecdf293539655e84aaafce7bc28b125a62",
       "Source": "Add lock-free 16-slot co-op flight-recorder breadcrumbs for ship-join freezes and host-departure drops alongside VirtualQuery cache filters (0.3.9, gameplay false, per-player)",
       "Optional": true
     },

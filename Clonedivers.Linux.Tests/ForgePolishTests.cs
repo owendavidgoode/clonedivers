@@ -238,8 +238,11 @@ internal static class ForgePolishTests
         check(host.GetHomeState().Mode == "empire" &&
               host.GetHomeState().BattleDirectorMode == "behind-enemy-lines" &&
               switched.Contains($"{HellForgePreset.ChaosInvasions}=no") &&
-              !modStates[HellForgePreset.ChaosInvasions],
-            "LinuxForgeHost.MatchSquadHostAsync applies host optional-mod mask via bridge mod-switch");
+              !modStates[HellForgePreset.ChaosInvasions] &&
+              host.GetHomeState().ToastNotice is { } emptyHashToast &&
+              !emptyHashToast.StartsWith("Matched ", StringComparison.Ordinal) &&
+              emptyHashToast.Contains("did not report a squad code", StringComparison.Ordinal),
+            "LinuxForgeHost.MatchSquadHostAsync applies host optional-mod mask via bridge mod-switch and refuses to claim Matched without a verified host squad code");
 
         // 3. Linux MatchSquadHostAsync fails cleanly when a required host optional gameplay mod is missing
         modStates.Remove(HellForgePreset.DoubledStratagems);
