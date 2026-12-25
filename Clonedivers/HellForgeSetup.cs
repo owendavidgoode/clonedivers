@@ -86,11 +86,12 @@ internal static partial class HellForgeSetup
 
     static bool Within(string path, string parent) => path.Equals(parent, StringComparison.OrdinalIgnoreCase) || path.StartsWith(parent + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
 
-    internal static void RequireNewTarget(string root)
+    internal static string RequireNewTarget(string root)
     {
-        ValidateTarget(root);
+        root = ValidateTarget(root);
         if (Directory.Exists(root) && Directory.EnumerateFileSystemEntries(root).Any())
             throw new InvalidDataException("That folder already contains files. Use the existing Forge installation or choose an empty folder; setup will not replace it.");
+        return root;
     }
 
     internal const long SetupBudget = LocalDriveCatalog.DefaultBudgetBytes;
@@ -124,7 +125,10 @@ internal static partial class HellForgeSetup
 
     internal sealed class SetupSpaceException(SetupCapacity capacity, string message) : IOException(message)
     {
-        internal SetupCapacity Capacity => capacity;
+        // A cache move or upgrade checked only the cache. Keep the selected drive's
+        // measured requirement independent so it survives (or can still be measured).
+        internal (SetupCapacity? Target, SetupCapacity? CacheOnly) Requirements(SetupCapacity? reviewed) =>
+            capacity.TargetBytes == 0 ? (reviewed, capacity) : (capacity, null);
     }
 
     static bool SameVolume(string? root, string? cache) => root != null && cache != null &&
@@ -134,7 +138,7 @@ internal static partial class HellForgeSetup
         string? cache = null, string? root = null, long installerBytes = InstallerBytes)
     {
         if (phase == SetupPhase.Ready) return new(0);
-        long credit = phase == SetupPhase.GameCopy ? Math.Clamp(installed, 0, SetupBudget) : 0;
+        long credit = Math.Clamp(installed, 0, SetupBudget);
         if (SameVolume(root, cache) && (phase == SetupPhase.Install || retained == installerBytes)) credit += retained;
         var target = Math.Max(2L << 30, SetupBudget - credit);
         return phase == SetupPhase.Install ? new(target, cache, checked(installerBytes - retained + CacheReserve)) : new(target);
@@ -150,6 +154,9 @@ internal static partial class HellForgeSetup
         artifact ??= Installer;
         var retained = phase == SetupPhase.Install || SameVolume(root, cache)
             ? Math.Max(0, await RetainedInstallerAsync(InstallerPath(cache, artifact), artifact, ct)) : 0;
+        // SaveLastInstallCache runs before downloading, so its bytes also count on an installer retry.
+        if (SameVolume(root, CacheRoot) && string.Equals(ReadLastInstallCache(CacheRoot), cache, PlatformPaths.Comparison))
+            installed += System.Text.Encoding.UTF8.GetByteCount(cache);
         return CapacityFor(phase, installed, retained, cache, root, artifact.Size);
     }
 
@@ -269,7 +276,7 @@ internal static partial class HellForgeSetup
         string? cache = null, PackFile? artifact = null, Func<string, string, Task>? unpack = null, Action<string>? spaceCheck = null,
         Func<string, long?>? cacheAvailableBytes = null, string? legacyCache = null, string? defaultRootCache = null)
     {
-        target = ValidateTarget(target); RequireNewTarget(target);
+        target = RequireNewTarget(target);
         if (Game.IsRunning()) throw new InvalidOperationException("Close HD2 before installing Forge. Your current session has not been changed.");
         bool defaultCache = cache == null;
         cache ??= InstallCache(target); artifact ??= Installer;
@@ -310,6 +317,7 @@ internal static partial class HellForgeSetup
             using (var marker = JsonDocument.Parse(File.ReadAllText(Path.Combine(staging, "hellforge-install.json"))))
                 if (marker.RootElement.GetProperty("buildId").GetString() != HellForgePack.SupportedBuild)
                     throw new InvalidDataException("Installer produced a different game build. Existing installations were not changed.");
+            await Task.Run(() => RecordInstalledFiles(staging, ct), ct);
             RequireNewTarget(target);
             if (Directory.Exists(target)) Directory.Delete(target); // only a rechecked empty chosen folder; never recursive
             Directory.Move(staging, target);

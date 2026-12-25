@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -105,10 +106,12 @@ internal static partial class HellForgeSetup
         return after;
     }
 
-    static bool GamePayloadFile(string name)
+    static bool GamePayloadFile(string directory, string name)
     {
+        if (directory.Equals("bin", PlatformPaths.Comparison))
+            return name.Equals("helldivers2.exe", PlatformPaths.Comparison) || name.Equals("steam_api64.dll", PlatformPaths.Comparison);
+        if (!directory.Equals("data", PlatformPaths.Comparison)) return false;
         var extension = Path.GetExtension(name).ToLowerInvariant();
-        if (extension is ".exe" or ".dll" or ".bin" or ".dat" or ".vdf") return true;
         // Base archives and their companions, excluding mod patches and partials.
         var archive = Path.GetFileNameWithoutExtension(name);
         return extension is ("" or ".stream" or ".gpu_resources") && archive.Length == 16 && archive.All(Uri.IsHexDigit);
@@ -129,7 +132,6 @@ internal static partial class HellForgeSetup
             ct.ThrowIfCancellationRequested();
             // Inspect every subtree for links, but only count the game payload.
             var relative = Path.GetRelativePath(game, directory.FullName);
-            bool payload = relative == "." || relative.Equals("data", PlatformPaths.Comparison) || relative.Equals("bin", PlatformPaths.Comparison);
             foreach (var entry in directory.EnumerateFileSystemInfos("*", options))
             {
                 ct.ThrowIfCancellationRequested();
@@ -138,34 +140,62 @@ internal static partial class HellForgeSetup
                     throw new InvalidDataException($"Forge game setup refuses a linked file or folder: {entry.FullName}. Remove the link from the game folder, then continue.");
                 if ((attributes & FileAttributes.Directory) != 0) pending.Push(new(entry.FullName));
                 // The downloader recreates partial files. Never credit them as completed bytes.
-                else if (payload && saved < SetupBudget && GamePayloadFile(entry.Name))
+                else if (saved < SetupBudget && GamePayloadFile(relative, entry.Name))
                     saved += Math.Min(SetupBudget - saved, ((FileInfo)entry).Length);
             }
         }
         return saved;
     }
 
+    const string InstalledFiles = ".clonedivers-installed-files.json";
+    sealed record InstalledFile(long Size, string? ModHash);
+
+    static string FileHash(string path)
+    {
+        using var input = File.OpenRead(path);
+        return Convert.ToHexString(SHA256.HashData(input));
+    }
+
+    // Only the verified, private staging folder describes what this installer actually wrote.
+    static void RecordInstalledFiles(string staging, CancellationToken ct)
+    {
+        var files = new Dictionary<string, InstalledFile>(PlatformPaths.Comparer);
+        var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false };
+        foreach (var file in new DirectoryInfo(staging).EnumerateFiles("*", options))
+        {
+            ct.ThrowIfCancellationRequested();
+            var name = Path.GetRelativePath(staging, file.FullName).Replace('\\', '/');
+            if (name.StartsWith("game/", PlatformPaths.Comparison)) continue;
+            bool bundled = name.StartsWith("app/bundled-mods/", PlatformPaths.Comparison) || name.StartsWith("mods/", PlatformPaths.Comparison);
+            files.Add(name, new(file.Length, bundled ? FileHash(file.FullName) : null));
+        }
+        using var output = new FileStream(FileSafety.Child(staging, InstalledFiles), FileMode.CreateNew, FileAccess.Write);
+        JsonSerializer.Serialize(output, files);
+    }
+
     internal static long InspectSetupCreditedBytes(string root, string game, CancellationToken ct)
     {
         var saved = InspectGameCopy(game, ct);
         if (saved >= SetupBudget) return SetupBudget;
-        var launcher = FileSafety.Child(root, "HellForge.exe");
-        if (File.Exists(launcher)) saved += Math.Min(SetupBudget - saved, new FileInfo(launcher).Length);
-        var app = FileSafety.Child(root, "app");
-        if (!Directory.Exists(app)) return saved;
-        // Count installed components directly. Never walk arbitrary subfolders for credit.
-        var options = new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = true };
-        foreach (var component in new[] { "", "cli", "backend", "capture", "runner", "sdk", "launcher", "catalogue-default" })
+        var inventory = FileSafety.Child(root, InstalledFiles);
+        Dictionary<string, InstalledFile>? files = null;
+        if (File.Exists(inventory))
+        {
+            try { files = JsonSerializer.Deserialize<Dictionary<string, InstalledFile>>(FileSafety.ReadMetadata(inventory).Span); }
+            catch (JsonException) { } // Older or unreadable inventories get only the known components below.
+        }
+        if (files != null) saved += Math.Min(SetupBudget - saved, new FileInfo(inventory).Length);
+        string[] known = ["hellforge-install.json", "HellForge.exe", "app/cli/HellForge.Cli.exe", "app/backend/HellForge.LocalBackend.exe",
+            "app/capture/HellForge.CaptureProxy.exe", "app/app-build.json", "app/engine.json", "app/catalogue-pinned.json", "app/catalogue-default/progression-data.json"];
+        foreach (var name in (files?.Keys.AsEnumerable() ?? known).Distinct(PlatformPaths.Comparer))
         {
             ct.ThrowIfCancellationRequested();
-            var directory = new DirectoryInfo(component == "" ? app : FileSafety.Child(app, component));
-            if (!directory.Exists) continue;
-            foreach (var file in directory.EnumerateFiles("*", options))
-            {
-                ct.ThrowIfCancellationRequested();
-                if (file.Extension.ToLowerInvariant() is ".exe" or ".dll" or ".bin" or ".dat" or ".json" or ".pak" or ".pdb")
-                    saved += Math.Min(SetupBudget - saved, file.Length);
-            }
+            if (name.StartsWith("game/", PlatformPaths.Comparison) || name.Equals(InstalledFiles, PlatformPaths.Comparison)) continue;
+            var file = new FileInfo(name.Split('/').Aggregate(root, FileSafety.Child));
+            if (!file.Exists) continue;
+            if (files != null && (files[name] is not { } expected || expected.Size != file.Length ||
+                expected.ModHash != null && expected.ModHash != FileHash(file.FullName))) continue;
+            saved += Math.Min(SetupBudget - saved, file.Length);
         }
         return saved;
     }

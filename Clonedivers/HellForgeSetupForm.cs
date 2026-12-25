@@ -26,7 +26,7 @@ internal sealed class HellForgeSetupForm : Form
     readonly CancellationTokenSource lifetime = new();
     CancellationTokenSource? workCts;
     HellForgeStatus? status;
-    HellForgeSetup.SetupCapacity? capacity;
+    HellForgeSetup.SetupCapacity? capacity, cacheOnly;
     HellForgeAccountState? accountState;
     string? captureBlock;
     bool captureBlockUnreadable;
@@ -195,15 +195,17 @@ internal sealed class HellForgeSetupForm : Form
 
     void ChooseFolder(bool existing)
     {
-        if (busy || preview) return;
+        if (busy || preview || polling) return;
         using var picker = new FolderBrowserDialog { Description = existing ? "Choose your existing HellForge folder" : "Choose a drive or parent folder for HellForge", UseDescriptionForTitle = true, ShowNewFolderButton = !existing };
-        if (picker.ShowDialog(this) != DialogResult.OK) return;
+        busy = true; // The modal picker pumps timer ticks.
+        try { if (picker.ShowDialog(this) != DialogResult.OK) return; }
+        finally { busy = false; }
         try
         {
             var selected = existing ? HellForgeCommands.ValidateRoot(picker.SelectedPath) : HellForgeSetup.ValidateTarget(Path.Combine(picker.SelectedPath, "HellForge"));
             folder.Text = selected;
             InstallationRoot = existing ? selected : null;
-            capacity = null;
+            capacity = cacheOnly = null;
         status = null; accountState = null; gameReady = packReady = managerOpened = step4Checked = retryImport = false;
             pendingPackPlan = null;
             step = WizardStep.Preflight;
@@ -236,6 +238,7 @@ internal sealed class HellForgeSetupForm : Form
 
     (string Summary, string? Error) DescribeSpace()
     {
+        if (cacheOnly?.Check(Path.GetPathRoot(folder.Text)!, null) is { Error: not null } cache) return cache;
         return capacity?.Check(Path.GetPathRoot(folder.Text)!, HellForgeSetup.AvailableDriveBytes(folder.Text))
             ?? ("Checking disk space…", null);
     }
@@ -463,7 +466,8 @@ internal sealed class HellForgeSetupForm : Form
     async Task RunStep2ForgeAndGameAsync()
     {
         busy = true;
-        capacity = null;
+        var reviewed = capacity;
+        capacity = cacheOnly = null;
         detail.Text = "Checking HellForge and the game copy…";
         Power.KeepAwake(true);
         UpdateView();
@@ -514,7 +518,7 @@ internal sealed class HellForgeSetupForm : Form
         {
             detail.Text = "Download paused. Click Retry Game Setup to resume. Steam may ask for a fresh QR approval.";
         }
-        catch (HellForgeSetup.SetupSpaceException e) { capacity = e.Capacity; detail.Text = ""; }
+        catch (HellForgeSetup.SetupSpaceException e) { (capacity, cacheOnly) = e.Requirements(reviewed); detail.Text = ""; }
         catch (Exception e) { detail.Text = e.Message; }
         finally
         {
@@ -957,6 +961,7 @@ internal sealed class HellForgeSetupForm : Form
     {
         if (preview || busy || polling) { if (!busy) UpdateView(); return; }
         polling = true;
+        change.Enabled = locate.Enabled = false;
         var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         pollCompletion = completed;
         try
