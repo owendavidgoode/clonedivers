@@ -29,6 +29,8 @@ canvas{width:100%;height:220px;background:#152033;border-radius:6px;margin-top:8
 </div>
 <p id="status"></p>
 <div id="content" hidden>
+  <h2>Live Squad Lobby <span id="lobby-badge"></span></h2>
+  <div id="lobby"></div>
   <h2>Squad Readiness <span id="hash-badge"></span></h2>
   <div id="squad"></div>
   <h2>Recent Crashes</h2>
@@ -54,15 +56,36 @@ async function loadAll(){
   say('Loading squad readiness and sessions…');
   const [squadData,sessionRows]=await Promise.all([api('/admin/squad'),api('/admin/sessions')]);
   el('login').hidden=true;el('refresh').hidden=false;el('logout').hidden=false;el('content').hidden=false;
+  showLobby(squadData.lobby||[]);
   showSquad(squadData.sessions||[]);
   showCrashes(squadData.crashes||[]);
   showLauncher(squadData.launcher_events||[]);
   showSessions(sessionRows||[]);
-  say((squadData.sessions||[]).length+' squad players · '+(squadData.crashes||[]).length+' recent crashes · '+(squadData.launcher_events||[]).length+' launcher events · '+(sessionRows||[]).length+' detailed sessions');
+  say((squadData.lobby||[]).length+' online · '+(squadData.sessions||[]).length+' squad players · '+(squadData.crashes||[]).length+' recent crashes · '+(squadData.launcher_events||[]).length+' launcher events · '+(sessionRows||[]).length+' detailed sessions');
 }
 el('logout').onclick=()=>location.reload();
 el('refresh').onclick=()=>loadAll().catch(e=>say(e.message));
 el('login').onsubmit=async e=>{e.preventDefault();token=el('key').value;el('key').value='';try{await loadAll()}catch(err){say(err.message);token=''}};
+function showLobby(rows){
+  const lb=el('lobby-badge');lb.replaceChildren();
+  if(!rows.length){lb.append(badge('0 active (2h)','warn'));const d=document.createElement('div');d.className='empty';d.textContent='No squadmates active in the last 2 hours.';el('lobby').replaceChildren(d);return}
+  const playing=rows.filter(r=>r.status==='playing').length;
+  lb.append(badge(rows.length+' online'+(playing?' ('+playing+' playing)':''),'ok'));
+  const t=document.createElement('table'),thead=t.createTHead().insertRow(),tbody=t.createTBody();
+  for(const col of ['Player','Status','Mode / Tier','Match Hash','Optional Mask','Battle Director','Launcher / OS','Updated']){const th=document.createElement('th');th.textContent=col;thead.append(th)}
+  for(const r of rows){
+    const tr=tbody.insertRow();
+    tr.insertCell().textContent=r.player;
+    tr.insertCell().append(badge(r.status==='playing'?'Playing':'In Lobby',r.status==='playing'?'ok':'warn'));
+    tr.insertCell().textContent=fmtMode(r.mode,r.perf_tier);
+    const cHash=tr.insertCell();if(r.match_hash){const c=document.createElement('code');c.textContent=r.match_hash;cHash.append(c)}else cHash.textContent='—';
+    const cMask=tr.insertCell();if(r.optional_mask){const c=document.createElement('code');c.textContent='0x'+r.optional_mask;cMask.append(c)}else cMask.textContent='—';
+    const cDir=tr.insertCell();const dc=document.createElement('code');dc.textContent=r.director_mode||'standard';cDir.append(dc);
+    const cVer=tr.insertCell();cVer.textContent=r.launcher_version||'—';if(r.platform){const sm=document.createElement('small');sm.textContent=r.platform;cVer.append(sm)}
+    tr.insertCell().textContent=new Date(r.updated_utc).toLocaleString();
+  }
+  el('lobby').replaceChildren(t);
+}
 function showSquad(rows){
   const hb=el('hash-badge');hb.replaceChildren();
   if(!rows.length){const d=document.createElement('div');d.className='empty';d.textContent='No squad sessions reported yet.';el('squad').replaceChildren(d);return}

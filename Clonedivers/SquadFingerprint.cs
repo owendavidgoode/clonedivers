@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -160,6 +161,94 @@ public static class SquadFingerprint
             .ToList();
 
         return sorted.Count == 0 ? $"{prefix}-0000" : FormatCode(prefix, sorted, cat);
+    }
+
+    /// <summary>Ordered optional catalog artifact IDs used for the compact squad optional-mod hex bitmask.</summary>
+    public static IReadOnlyList<string> GetOptionalCatalogIds(HellForgeGameplayCatalog? catalog = null)
+    {
+        var cat = catalog ?? HellForgeGameplayCatalog.Current;
+        var optionalSet = cat.Artifacts
+            .Where(a => a.Optional)
+            .Select(a => a.Id.Trim())
+            .ToHashSet(StringComparer.Ordinal);
+        if (optionalSet.Count == 0) return [];
+
+        var ordered = new List<string>(optionalSet.Count);
+        foreach (var id in cat.Order)
+        {
+            var trimmed = id.Trim();
+            if (optionalSet.Remove(trimmed))
+                ordered.Add(trimmed);
+        }
+        if (optionalSet.Count > 0)
+            ordered.AddRange(optionalSet.OrderBy(id => id, StringComparer.Ordinal));
+        return ordered;
+    }
+
+    /// <summary>
+    /// Computes a compact lowercase hex bitmask (up to 64 optional catalog mods) representing enabled optional catalog mods.
+    /// When <paramref name="mods"/> is null or empty, computes the expected default mask for <paramref name="activeMode"/>.
+    /// </summary>
+    public static string ComputeOptionalMask(HellForgeMods? mods, string? activeMode = null, HellForgeGameplayCatalog? catalog = null)
+    {
+        var optionalIds = GetOptionalCatalogIds(catalog);
+        if (optionalIds.Count == 0) return "0";
+
+        int count = Math.Min(optionalIds.Count, 64);
+        ulong bits = 0;
+
+        if (mods is { Mods.Count: > 0 })
+        {
+            var enabledSet = mods.Mods
+                .Where(m => m.Enabled)
+                .Select(m => m.Id.Trim())
+                .ToHashSet(StringComparer.Ordinal);
+
+            for (int i = 0; i < count; i++)
+            {
+                if (enabledSet.Contains(optionalIds[i]))
+                    bits |= 1UL << i;
+            }
+        }
+        else
+        {
+            var normalizedMode = (activeMode ?? "clonedivers").Trim().ToLowerInvariant();
+            if (normalizedMode is "clones" or "commandos") normalizedMode = "clonedivers";
+            if (normalizedMode is not ("regular" or "clonedivers" or "empire")) normalizedMode = "clonedivers";
+
+            var requiredCompanions = HellForgePreset.RequiredCompanionsForMode(normalizedMode);
+            for (int i = 0; i < count; i++)
+            {
+                var id = optionalIds[i];
+                bool enabled = HellForgePreset.AllModeCompanions.Contains(id)
+                    ? requiredCompanions.Contains(id)
+                    : true;
+                if (enabled)
+                    bits |= 1UL << i;
+            }
+        }
+
+        return bits.ToString("x", CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>Decodes a compact hex optional-mod bitmask back into catalog mod ID → enabled state.</summary>
+    public static bool TryDecodeOptionalMask(string? hexMask, out Dictionary<string, bool> enabledByModId, HellForgeGameplayCatalog? catalog = null)
+    {
+        enabledByModId = new Dictionary<string, bool>(StringComparer.Ordinal);
+        if (string.IsNullOrWhiteSpace(hexMask)) return false;
+
+        var clean = hexMask.Trim();
+        if (clean.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            clean = clean[2..];
+        if (clean.Length is 0 or > 16 || !ulong.TryParse(clean, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var bits))
+            return false;
+
+        var optionalIds = GetOptionalCatalogIds(catalog);
+        int count = Math.Min(optionalIds.Count, 64);
+        for (int i = 0; i < count; i++)
+            enabledByModId[optionalIds[i]] = ((bits >> i) & 1UL) != 0;
+
+        return enabledByModId.Count > 0;
     }
 
     static string NormalizeVersion(string id, string? version, string? name)

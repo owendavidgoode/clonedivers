@@ -660,6 +660,8 @@ internal static class LauncherRedesignTests
             var parent = Path.GetDirectoryName(step2Prefs.InstallRoot!);
             if (parent != null && Directory.Exists(parent)) Directory.Delete(parent, recursive: true);
         }
+
+        await RunV27SquadLobbyAndDirectorTestsAsync(area, check, keep);
     }
 
     sealed class ThrowingDisposeHost : IForgeUiHost
@@ -723,5 +725,349 @@ internal static class LauncherRedesignTests
                 throw new IOException("Simulated host disposal failure");
             });
         }
+    }
+
+    static async Task RunV27SquadLobbyAndDirectorTestsAsync(
+        string area,
+        Action<bool, string> check,
+        Func<ForgeShellWindow, ForgeShellWindow> keep)
+    {
+        // 17. Task #1: Discord Rich Presence activity payload enrichment (DefaultAppId kept empty until portal ID supplied)
+        check(DiscordRpcClient.DefaultAppId == "", "DiscordRpcClient.DefaultAppId remains empty with zero invented placeholder ID");
+        var rpcDetails = DiscordRpcClient.FormatPresenceDetails("clonedivers", deltaSquad: true, directorMode: "campaign-arc", legoArcade: true);
+        var rpcState = DiscordRpcClient.FormatPresenceState("r31-85d9", onlineSquadCount: 3, isLinux: false);
+        check(rpcDetails == "Playing Clonedivers — Republic Commandos (HellForge) · Campaign Arc · LEGO Arcade",
+            "DiscordRpcClient.FormatPresenceDetails includes mode, Delta Squad, Battle Director, and LEGO Arcade");
+        check(rpcState == $"Squad r31-85d9 · 3/4 Online · Build {HellForgePack.SupportedBuild}",
+            "DiscordRpcClient.FormatPresenceState includes Squad Match Hash, active online party count, and game build");
+
+        var activityJson = DiscordRpcClient.BuildSetActivityPayload(
+            pid: 4242,
+            startUnixSeconds: 1700000000,
+            state: rpcState,
+            details: rpcDetails,
+            largeImageKey: "clone-helmet",
+            nonce: "v27nonce",
+            partySize: 3,
+            partyMax: 4);
+        using (var rpcDoc = JsonDocument.Parse(activityJson))
+        {
+            var root = rpcDoc.RootElement;
+            var act = root.GetProperty("args").GetProperty("activity");
+            var partyArr = act.GetProperty("party").GetProperty("size");
+            check(root.GetProperty("cmd").GetString() == "SET_ACTIVITY" &&
+                  act.GetProperty("state").GetString() == rpcState &&
+                  act.GetProperty("details").GetString() == rpcDetails &&
+                  act.GetProperty("assets").GetProperty("large_image").GetString() == "clone-helmet" &&
+                  partyArr[0].GetInt32() == 3 && partyArr[1].GetInt32() == 4,
+                "DiscordRpcClient.BuildSetActivityPayload serializes enriched SET_ACTIVITY JSON with assets and party size");
+        }
+
+        // 18. Task #3a: SquadFingerprint optional catalog mod compact hex mask encode & decode
+        var optIds = SquadFingerprint.GetOptionalCatalogIds();
+        check(optIds.Count == 11 &&
+              optIds.Contains(HellForgePreset.ChaosInvasions) &&
+              optIds.Contains(HellForgePreset.DoubledStratagems),
+            "SquadFingerprint.GetOptionalCatalogIds enumerates all 11 r31 optional catalog mods deterministically");
+        check(SquadFingerprint.ComputeOptionalMask(null, "empire") == "7ff" &&
+              SquadFingerprint.ComputeOptionalMask(null, "clonedivers") == "7f7" &&
+              SquadFingerprint.ComputeOptionalMask(null, "regular") == "701",
+            "SquadFingerprint.ComputeOptionalMask computes deterministic mode-aware hex masks");
+
+        int chaosBitIndex = -1;
+        for (int i = 0; i < optIds.Count; i++)
+        {
+            if (optIds[i] == HellForgePreset.ChaosInvasions) { chaosBitIndex = i; break; }
+        }
+        ulong maskWithoutChaos = 0x7ffUL & ~(1UL << chaosBitIndex);
+        var maskWithoutChaosHex = maskWithoutChaos.ToString("x", System.Globalization.CultureInfo.InvariantCulture);
+        check(SquadFingerprint.TryDecodeOptionalMask(maskWithoutChaosHex, out var decodedBits) &&
+              !decodedBits[HellForgePreset.ChaosInvasions] &&
+              decodedBits[HellForgePreset.DoubledStratagems],
+            "SquadFingerprint.TryDecodeOptionalMask decodes disabled chaos-invasions bit accurately");
+
+        var syntheticMods = new HellForgeMods(
+            optIds.Select(id => new HellForgeMod(id, id, decodedBits[id], "", [], "1.0.0")).ToList(),
+            [],
+            null);
+        check(SquadFingerprint.ComputeOptionalMask(syntheticMods, "empire") == maskWithoutChaosHex,
+            "SquadFingerprint.ComputeOptionalMask round-trips decoded optional mod toggles back to identical hex");
+
+        // 19. Task #3b: SquadReportClient /presence & /squad/lobby sanitization, opt-out, and test suppression
+        var seenRequests = new List<(HttpMethod Method, string Path, string Body)>();
+        using var mockHttp = new HttpClient(new StubLobbyHttpHandler(async req =>
+        {
+            var body = req.Content != null ? await req.Content.ReadAsStringAsync() : "";
+            seenRequests.Add((req.Method, req.RequestUri!.AbsolutePath, body));
+            if (req.Method == HttpMethod.Post && req.RequestUri.AbsolutePath == "/presence")
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"ok":true,"updated_utc":"2026-12-25T18:30:00Z"}""", Encoding.UTF8, "application/json")
+                };
+            if (req.Method == HttpMethod.Get && req.RequestUri.AbsolutePath == "/squad/lobby")
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new StringContent($$"""
+                    {
+                      "squad": [
+                        {
+                          "player": "Owen",
+                          "mode": "empire",
+                          "match_hash": "r31-1234",
+                          "optional_mask": "{{maskWithoutChaosHex}}",
+                          "director_mode": "behind-enemy-lines",
+                          "launcher_version": "2.6.1",
+                          "status": "playing",
+                          "updated_utc": "2026-12-25T18:30:00Z"
+                        },
+                        {
+                          "player": "C:\\Users\\LeakedPath",
+                          "mode": "empire",
+                          "match_hash": "r31-1234",
+                          "optional_mask": "7ff",
+                          "director_mode": "standard",
+                          "launcher_version": "2.6.1",
+                          "status": "lobby",
+                          "updated_utc": "2026-12-25T18:29:00Z"
+                        }
+                      ]
+                    }
+                    """, Encoding.UTF8, "application/json")
+                };
+            return new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
+        }));
+
+        var client = new SquadReportClient(mockHttp, "https://telemetry.test");
+        check(!await client.SendPresenceAsync(new SquadPresenceReport("Cody", "2.6.1", "windows"), sharingEnabled: () => false) &&
+              (await client.FetchSquadLobbyAsync(sharingEnabled: () => false)).Count == 0 &&
+              seenRequests.Count == 0,
+            "SquadReportClient dispatches zero network traffic when sharingEnabled is false");
+
+        var prevSuppress = SquadReportClient.SuppressDefaultUploadsForTests;
+        try
+        {
+            SquadReportClient.SuppressDefaultUploadsForTests = true;
+            var defaultClient = new SquadReportClient();
+            check(!await defaultClient.SendPresenceAsync(new SquadPresenceReport("Cody", "2.6.1", "windows")) &&
+                  (await defaultClient.FetchSquadLobbyAsync()).Count == 0,
+                "SquadReportClient default HttpClient honors SuppressDefaultUploadsForTests on both /presence and /squad/lobby");
+        }
+        finally
+        {
+            SquadReportClient.SuppressDefaultUploadsForTests = prevSuppress;
+        }
+
+        var scrubbedPresence = SquadReportClient.SanitizePresenceReport(new SquadPresenceReport(
+            Player: @"C:\Users\SecretName",
+            LauncherVersion: "2.6.1",
+            Platform: "WINDOWS",
+            Mode: "Clones",
+            PerfTier: "high",
+            MatchHash: "R31-85D9",
+            OptionalMask: "0x7F7",
+            DirectorMode: "Campaign-Arc",
+            Status: "PLAYING"));
+        check(scrubbedPresence.Player == "Anonymous" &&
+              scrubbedPresence.Mode == "clonedivers" &&
+              scrubbedPresence.MatchHash == "r31-85d9" &&
+              scrubbedPresence.OptionalMask == "7f7" &&
+              scrubbedPresence.DirectorMode == "campaign-arc" &&
+              scrubbedPresence.Status == "playing",
+            "SquadReportClient.SanitizePresenceReport scrubs local paths in player label and normalizes tokens");
+
+        var lobbyRows = await client.FetchSquadLobbyAsync(sharingEnabled: () => true);
+        check(lobbyRows.Count == 1 && lobbyRows[0].Player == "Owen" && lobbyRows[0].DirectorMode == "behind-enemy-lines",
+            "SquadReportClient.FetchSquadLobbyAsync parses active squadmates and drops malformed path-bearing player rows");
+
+        // 20. Tasks #3 & #4/#5b: Live Squad Lobby UI, 1-Click Match Host, Battle Director 2s live writes, and LEGO Arcade toggle
+        var v27Area = Path.Combine(area, "v27-lobby-director-" + Guid.NewGuid().ToString("N"));
+        var fakeRoot = Path.Combine(v27Area, "HellForge");
+        Directory.CreateDirectory(Path.Combine(fakeRoot, "app", "cli"));
+        Directory.CreateDirectory(Path.Combine(fakeRoot, "mods"));
+        File.WriteAllText(Path.Combine(fakeRoot, "hellforge-install.json"), """{"schemaVersion":1,"buildId":"25480438"}""");
+        File.WriteAllText(Path.Combine(fakeRoot, "HellForge.exe"), "fixture");
+        File.WriteAllText(Path.Combine(fakeRoot, "app", "cli", "HellForge.Cli.exe"), "fixture");
+
+        var savedPrefsEnv = Environment.GetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS");
+        var origCreateCommands = HellForgeForm.CreateCommands;
+        var switchedCommands = new List<string>();
+        var currentModEnabled = optIds.ToDictionary(id => id, _ => true, StringComparer.Ordinal);
+        currentModEnabled["local.lego-stud-arcade"] = false;
+
+        try
+        {
+            var prefsFile = Path.Combine(v27Area, "prefs", "hellforge.json");
+            Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS", prefsFile);
+
+            HellForgeForm.CreateCommands = _ => new StubHellForgeCommands((args, _) =>
+            {
+                var cmd = args.FirstOrDefault() ?? "";
+                if (cmd == "mod-switch")
+                {
+                    var idIdx = args.ToList().IndexOf("--id");
+                    var onIdx = args.ToList().IndexOf("--on");
+                    if (idIdx >= 0 && onIdx >= 0)
+                    {
+                        var modId = args[idIdx + 1];
+                        var isOn = args[onIdx + 1] == "yes";
+                        currentModEnabled[modId] = isOn;
+                        switchedCommands.Add($"{modId}={isOn}");
+                    }
+                    return JsonDocument.Parse("""{"ok":true}""").RootElement.Clone();
+                }
+                if (cmd == "mods")
+                {
+                    var modsJson = JsonSerializer.Serialize(new
+                    {
+                        mods = currentModEnabled.Select(kv => new
+                        {
+                            id = kv.Key,
+                            name = kv.Key == "local.lego-stud-arcade" ? "LEGO Star Wars Arcade" : kv.Key,
+                            version = "1.0.0",
+                            enabled = kv.Value,
+                            folder = Path.Combine(fakeRoot, "mods", kv.Key),
+                            tags = new[] { "client" }
+                        }).ToArray(),
+                        problems = Array.Empty<string>()
+                    });
+                    return JsonDocument.Parse(modsJson).RootElement.Clone();
+                }
+                return JsonDocument.Parse("""{"ok":true}""").RootElement.Clone();
+            });
+
+            var prefs = new HellForgePreferences
+            {
+                InstallRoot = fakeRoot,
+                Mode = "clonedivers",
+                PlayerLabel = "Cody",
+                DiscordRpcEnabled = false,
+                ShareSessionReports = true
+            };
+            prefs.Save(prefsFile);
+
+            seenRequests.Clear();
+            await using var host = new WindowsForgeHost(prefs)
+            {
+                SquadReporter = client,
+                IsGameProcessRunning = () => false
+            };
+
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var initialMods = new HellForgeMods(
+                currentModEnabled.Select(kv => new HellForgeMod(
+                    kv.Key,
+                    kv.Key == "local.lego-stud-arcade" ? "LEGO Star Wars Arcade" : kv.Key,
+                    kv.Value,
+                    Path.Combine(fakeRoot, "mods", kv.Key),
+                    ["client"],
+                    "1.0.0")).ToList(),
+                [],
+                null);
+            typeof(WindowsForgeHost).GetField("lastMods", flags)!.SetValue(host, initialMods);
+
+            // Battle Director writes clonedivers-host-options.json immediately across all 4 modes (even mid-session!)
+            var activeSessionStatus = new HellForgeStatus(fakeRoot, "0.5.0-beta", "25480438", true, true, Running: true, true, true, null, null);
+            typeof(WindowsForgeHost).GetField("lastStatus", flags)!.SetValue(host, activeSessionStatus);
+            foreach (var dirMode in new[] { "campaign-arc", "adaptive-frontline", "behind-enemy-lines", "standard" })
+            {
+                await host.SetBattleDirectorModeAsync(dirMode);
+                var hostJsonText = await File.ReadAllTextAsync(HostMutatorConfig.GetFilePath(fakeRoot));
+                using var doc = JsonDocument.Parse(hostJsonText);
+                check(doc.RootElement.GetProperty("directorMode").GetString() == dirMode &&
+                      host.GetHomeState().BattleDirectorMode == dirMode,
+                    $"SetBattleDirectorModeAsync('{dirMode}') writes directorMode immediately to clonedivers-host-options.json even mid-mission");
+            }
+            // Verify subsequent UpdateHostMutatorsAsync preserves directorMode via HostMutatorConfig.Read Extra round-trip!
+            await host.SetBattleDirectorModeAsync("campaign-arc");
+            typeof(WindowsForgeHost).GetField("lastStatus", flags)!.SetValue(host, activeSessionStatus with { Running = false });
+            await host.UpdateHostMutatorsAsync("total-war", "constant", true, "clone-wars");
+            check(ForgeDirectorConfig.TryReadFromHostOptions(fakeRoot, out var preservedDir, out _) &&
+                  preservedDir == "campaign-arc",
+                "clonedivers-host-options.json preserves directorMode across UpdateHostMutatorsAsync writes");
+
+            // LEGO Star Wars Arcade toggle switches optional LEGO overlay mod & persists
+            await host.SetLegoArcadeAsync(true);
+            check(host.GetHomeState().LegoArcadeEnabled &&
+                  switchedCommands.Contains("local.lego-stud-arcade=True") &&
+                  ForgeDirectorConfig.TryReadFromHostOptions(fakeRoot, out _, out var diskLego) && diskLego == true,
+                "SetLegoArcadeAsync enables opt-in LEGO Star Wars Arcade overlay mod and stamps host options");
+
+            // Poll Live Squad Lobby & mount ForgeShellWindow to verify SQUAD ONLINE bar + 1-Click Match Host
+            await host.RefreshSquadLobbyAsync();
+            check(seenRequests.Any(r => r.Method == HttpMethod.Post && r.Path == "/presence") &&
+                  seenRequests.Any(r => r.Method == HttpMethod.Get && r.Path == "/squad/lobby"),
+                "RefreshSquadLobbyAsync sends POST /presence and polls GET /squad/lobby when sharing is enabled");
+
+            var win = keep(new ForgeShellWindow(host));
+            FlushDispatcher();
+            var squadBar = (Avalonia.Controls.Border)typeof(ForgeShellWindow).GetField("squadLobbyStrip", flags)!.GetValue(win)!;
+            var squadText = (Avalonia.Controls.TextBlock)typeof(ForgeShellWindow).GetField("squadLobbyMembersText", flags)!.GetValue(win)!;
+            var matchBtn = (Avalonia.Controls.Button)typeof(ForgeShellWindow).GetField("squadMatchHostButton", flags)!.GetValue(win)!;
+            check(squadBar.IsVisible &&
+                  squadText.Text == "Owen · Empire · r31-1234 · Playing" &&
+                  matchBtn.IsVisible && matchBtn.IsEnabled,
+                "ForgeShellWindow renders SQUAD ONLINE bar with 'Owen · Empire · r31-1234 · Playing' and active Match Host button");
+
+            // Click 1-Click Match Host -> aligns Mode ('empire'), Battle Director ('behind-enemy-lines'), and optional mod mask (disables chaos-invasions)!
+            switchedCommands.Clear();
+            matchBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            var waitDeadline = Environment.TickCount64 + 3000;
+            while (host.GetHomeState().Mode != "empire" && Environment.TickCount64 < waitDeadline)
+            {
+                FlushDispatcher();
+                await Task.Delay(10);
+            }
+            FlushDispatcher();
+
+            var afterMatch = host.GetHomeState();
+            check(afterMatch.Mode == "empire" &&
+                  afterMatch.BattleDirectorMode == "behind-enemy-lines" &&
+                  switchedCommands.Contains($"{HellForgePreset.ChaosInvasions}=False") &&
+                  ForgeDirectorConfig.TryReadFromHostOptions(fakeRoot, out var matchedDiskDir, out _) &&
+                  matchedDiskDir == "behind-enemy-lines",
+                "Clicking 1-Click Match Host aligns local Mode, optional catalog mod toggles, and Battle Director mode on disk");
+
+            // Customize drawer controls (DirectorPill-adaptive-frontline + LegoArcadeToggle)
+            var openCustBtn = (Avalonia.Controls.Button)typeof(ForgeShellWindow).GetField("customizeOpenButton", flags)!.GetValue(win)!;
+            openCustBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            FlushDispatcher();
+            var dirPills = (Dictionary<string, Avalonia.Controls.Primitives.ToggleButton>)typeof(ForgeShellWindow).GetField("directorPills", flags)!.GetValue(win)!;
+            var dirDesc = (Avalonia.Controls.TextBlock)typeof(ForgeShellWindow).GetField("directorDescLabel", flags)!.GetValue(win)!;
+            check(dirPills.Count == 4 && dirPills["behind-enemy-lines"].IsChecked == true &&
+                  dirDesc.Text!.Contains("encirclement", StringComparison.OrdinalIgnoreCase),
+                "Customize drawer highlights active Battle Director pill and displays its concise 1-line description");
+
+            dirPills["adaptive-frontline"].RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            FlushDispatcher();
+            check(host.GetHomeState().BattleDirectorMode == "adaptive-frontline" &&
+                  dirDesc.Text!.Contains("momentum", StringComparison.OrdinalIgnoreCase),
+                "Clicking Adaptive Frontline pill in Customize updates Battle Director mode and description immediately");
+
+            // Opting out of ShareSessionReports clears Squad Lobby and stops all /presence & /squad/lobby calls
+            seenRequests.Clear();
+            ((ISessionReportSettings)host).ShareSessionReports = false;
+            await host.RefreshSquadLobbyAsync();
+            FlushDispatcher();
+            check(!squadBar.IsVisible && host.GetHomeState().SquadLobby is { Count: 0 } && seenRequests.Count == 0,
+                "Disabling ShareSessionReports hides SQUAD ONLINE bar and suppresses all presence/lobby traffic");
+        }
+        finally
+        {
+            HellForgeForm.CreateCommands = origCreateCommands;
+            Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS", savedPrefsEnv);
+            if (Directory.Exists(v27Area)) Directory.Delete(v27Area, recursive: true);
+        }
+    }
+
+    sealed class StubLobbyHttpHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> responder) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            responder(request);
+    }
+
+    sealed class StubHellForgeCommands(Func<IReadOnlyList<string>, CancellationToken, JsonElement> runner) : IHellForgeCommands
+    {
+        public Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default) =>
+            Task.FromResult(runner(args, ct));
     }
 }

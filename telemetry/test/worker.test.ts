@@ -13,6 +13,7 @@ function createLocalD1(): { db: D1Database; raw: DatabaseSync } {
   raw.exec(readFileSync(fileURLToPath(import.meta.resolve('../migrations/0001_reports.sql')), 'utf8'));
   raw.exec(readFileSync(fileURLToPath(import.meta.resolve('../migrations/0002_squad_and_crashes.sql')), 'utf8'));
   raw.exec(readFileSync(fileURLToPath(import.meta.resolve('../migrations/0003_launcher_events.sql')), 'utf8'));
+  raw.exec(readFileSync(fileURLToPath(import.meta.resolve('../migrations/0004_squad_presence.sql')), 'utf8'));
 
   const makeStmt = (sql: string, bound: SQLInputValue[] = []) => ({
     bind(...values: unknown[]) {
@@ -71,6 +72,7 @@ test('serves upgraded dashboard UI and requires ADMIN_TOKEN on /admin/squad', as
   const home = await worker.fetch(new Request('https://telemetry.test/'), env);
   assert.equal(home.status, 200);
   const html = await home.text();
+  assert.match(html, /Live Squad Lobby/);
   assert.match(html, /Squad Readiness/);
   assert.match(html, /Recent Crashes/);
   assert.match(html, /Launcher &amp; Setup Health/);
@@ -333,7 +335,11 @@ test('dashboard inline script has valid JS syntax, optional webhooks degrade gra
   raw.prepare("INSERT INTO squad_sessions(id,received_utc,player,launcher_version,exit_code) VALUES('old1','2025-01-01T00:00:00Z','Old','1.0.0',0)").run();
   raw.prepare("INSERT INTO crash_reports(id,received_utc,player,launcher_version,exit_code,crash_class,summary) VALUES('old2','2025-01-01T00:00:00Z','Old','1.0.0',1,'UnexpectedCrash','old')").run();
   raw.prepare("INSERT INTO launcher_events(id,received_utc,player,platform,launcher_version,operation,outcome) VALUES('old3','2025-01-01T00:00:00Z','Old','windows','1.0.0','pack_apply','failed')").run();
+  raw.prepare("INSERT INTO squad_presence(player,updated_utc,platform,launcher_version,mode,status) VALUES('OldPresence','2025-01-01T00:00:00Z','windows','1.0.0','empire','lobby')").run();
   await worker.scheduled({} as ScheduledController, env);
+
+  const prunedPresence = raw.prepare("SELECT COUNT(*) AS cnt FROM squad_presence WHERE player='OldPresence'").get() as { cnt: number };
+  assert.equal(prunedPresence.cnt, 0);
 
   const squad = await (await worker.fetch(new Request('https://telemetry.test/admin/squad', {
     headers: { Authorization: 'Bearer ' + ADMIN },
@@ -593,6 +599,137 @@ test('H3: POST /crash reserves dedup + hourly cap in D1 before GitHub fetch, res
     ));
     for (const cr of capResps) assert.equal(cr.status, 200);
     assert.equal(ghCalls.length, 5, 'Hourly cap must strictly cap GitHub issue creation at 5 per hour');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('POST /presence upserts by normalized player without Discord spam, GET /squad/lobby filters to 2h with strict 8-field privacy contract, and /admin/squad surfaces lobby', async () => {
+  const discordCalls: unknown[] = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    discordCalls.push(JSON.parse(String(init?.body ?? '{}')));
+    return new Response(null, { status: 204 });
+  }) as typeof fetch;
+
+  try {
+    const { env, raw } = createEnv({ DISCORD_WEBHOOK_URL: 'https://discord.example/api/webhooks/presence' });
+
+    // Upsert Owen (lowercase then capitalized -> single row keyed case-insensitively)
+    const p1 = await worker.fetch(new Request('https://telemetry.test/presence', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.42' },
+      body: JSON.stringify({
+        player: 'owen',
+        platform: 'windows',
+        launcherVersion: '2.7.0',
+        mode: 'clonedivers',
+        perfTier: 'ultra',
+        matchHash: 'r31-85d9',
+        optionalMask: '7f7',
+        directorMode: 'standard',
+        status: 'lobby',
+        gpu: 'NVIDIA RTX 5090',
+        secretToken: 'ghp_1234567890abcdef123456',
+      }),
+    }), env);
+    assert.equal(p1.status, 200);
+
+    const p2 = await worker.fetch(new Request('https://telemetry.test/presence', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.42' },
+      body: JSON.stringify({
+        player: 'Owen',
+        platform: 'windows',
+        launcherVersion: '2.7.0',
+        mode: 'empire',
+        perfTier: 'ultra',
+        matchHash: 'r31-85d9',
+        optionalMask: '7ff',
+        directorMode: 'campaign-arc',
+        status: 'playing',
+      }),
+    }), env);
+    assert.equal(p2.status, 200);
+
+    // Second squadmate in lobby + third stale squadmate (>2 hours ago)
+    const p3 = await worker.fetch(new Request('https://telemetry.test/presence', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.43' },
+      body: JSON.stringify({
+        player: 'Cody',
+        platform: 'linux',
+        launcherVersion: '2.7.0',
+        mode: 'clonedivers',
+        perfTier: 'high',
+        matchHash: 'r31-12ab',
+        optionalMask: '5f7',
+        directorMode: 'behind-enemy-lines',
+        status: 'lobby',
+      }),
+    }), env);
+    assert.equal(p3.status, 200);
+
+    const pStale = await worker.fetch(new Request('https://telemetry.test/presence', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        player: 'StaleTrooper',
+        platform: 'windows',
+        launcherVersion: '2.7.0',
+        mode: 'regular',
+        status: 'lobby',
+      }),
+    }), env);
+    assert.equal(pStale.status, 200);
+    const threeHoursAgo = new Date(Date.now() - 3 * 3600_000).toISOString();
+    raw.prepare("UPDATE squad_presence SET updated_utc = ? WHERE player = 'StaleTrooper'").run(threeHoursAgo);
+
+    // Zero Discord webhooks fired for presence heartbeats!
+    assert.equal(discordCalls.length, 0, 'POST /presence must never trigger Discord webhooks');
+
+    // Public GET /squad/lobby returns ONLY active 2h rows and ONLY the 8 sanitized display fields
+    const lobbyResp = await worker.fetch(new Request('https://telemetry.test/squad/lobby', {
+      headers: { 'CF-Connecting-IP': '198.51.100.43' },
+    }), env);
+    assert.equal(lobbyResp.status, 200);
+    const bodyText = await lobbyResp.text();
+    assert.doesNotMatch(bodyText, /198\.51\.100|RTX 5090|ultra|high|windows|linux|ghp_/i);
+
+    const lobbyJson = JSON.parse(bodyText) as { squad: Array<Record<string, unknown>> };
+    assert.equal(lobbyJson.squad.length, 2);
+    // Playing sorted ahead of lobby
+    assert.equal(lobbyJson.squad[0].player, 'Owen');
+    assert.equal(lobbyJson.squad[0].status, 'playing');
+    assert.equal(lobbyJson.squad[0].mode, 'empire');
+    assert.equal(lobbyJson.squad[0].match_hash, 'r31-85d9');
+    assert.equal(lobbyJson.squad[0].optional_mask, '7ff');
+    assert.equal(lobbyJson.squad[0].director_mode, 'campaign-arc');
+    assert.equal(lobbyJson.squad[1].player, 'Cody');
+    assert.equal(lobbyJson.squad[1].status, 'lobby');
+
+    const expectedKeys = ['director_mode', 'launcher_version', 'match_hash', 'mode', 'optional_mask', 'player', 'status', 'updated_utc'];
+    for (const row of lobbyJson.squad) {
+      assert.deepEqual(Object.keys(row).sort(), expectedKeys);
+    }
+
+    // Admin /admin/squad includes active lobby rows
+    const adminSquad = await (await worker.fetch(new Request('https://telemetry.test/admin/squad', {
+      headers: { Authorization: 'Bearer ' + ADMIN },
+    }), env)).json() as { lobby: Array<{ player: string; platform: string }> };
+    assert.deepEqual(adminSquad.lobby.map(r => r.player), ['Owen', 'Cody']);
+    assert.equal(adminSquad.lobby[0].platform, 'windows');
+
+    // Rate limiting applies to both POST /presence and GET /squad/lobby
+    const { env: rateLimitedEnv } = createEnv({}, false);
+    const post429 = await worker.fetch(new Request('https://telemetry.test/presence', {
+      method: 'POST',
+      body: JSON.stringify({ player: 'Owen', platform: 'windows', launcherVersion: '2.7.0' }),
+    }), rateLimitedEnv);
+    assert.equal(post429.status, 429);
+
+    const get429 = await worker.fetch(new Request('https://telemetry.test/squad/lobby'), rateLimitedEnv);
+    assert.equal(get429.status, 429);
   } finally {
     globalThis.fetch = origFetch;
   }

@@ -55,6 +55,27 @@ public sealed record SquadLauncherEventReport(
     [property: JsonPropertyName("ramGb")] double? RamGb = null,
     [property: JsonPropertyName("durationSec")] double? DurationSec = null);
 
+public sealed record SquadPresenceReport(
+    [property: JsonPropertyName("player")] string Player,
+    [property: JsonPropertyName("launcherVersion")] string LauncherVersion,
+    [property: JsonPropertyName("platform")] string Platform,
+    [property: JsonPropertyName("mode")] string? Mode = null,
+    [property: JsonPropertyName("perfTier")] string? PerfTier = null,
+    [property: JsonPropertyName("matchHash")] string? MatchHash = null,
+    [property: JsonPropertyName("optionalMask")] string? OptionalMask = null,
+    [property: JsonPropertyName("directorMode")] string? DirectorMode = null,
+    [property: JsonPropertyName("status")] string Status = "lobby");
+
+public sealed record SquadLobbyMember(
+    [property: JsonPropertyName("player")] string Player,
+    [property: JsonPropertyName("mode")] string Mode,
+    [property: JsonPropertyName("match_hash")] string MatchHash,
+    [property: JsonPropertyName("optional_mask")] string OptionalMask,
+    [property: JsonPropertyName("director_mode")] string DirectorMode,
+    [property: JsonPropertyName("launcher_version")] string LauncherVersion,
+    [property: JsonPropertyName("status")] string Status,
+    [property: JsonPropertyName("updated_utc")] string UpdatedUtc);
+
 internal sealed class LauncherUiExceptionGuard
 {
     const int MaxPerSession = 5;
@@ -230,6 +251,171 @@ public sealed class SquadReportClient
         if (!IsValidLauncherEvent(report)) return false;
         var sanitized = SanitizeLauncherEventReport(report);
         return await PostJsonSafeAsync("/launcher", sanitized, ct, sharingEnabled).ConfigureAwait(false);
+    }
+
+    static readonly Regex SafeMatchHashTokenRegex = new(@"^[a-z0-9]{1,16}-[0-9a-f]{4}$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    static readonly Regex SafeOptionalMaskTokenRegex = new(@"^[0-9a-f]{1,8}$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    static readonly Regex SafePerfTierTokenRegex = new(@"^[a-zA-Z0-9 _.-]{1,32}$", RegexOptions.CultureInvariant);
+
+    public static string NormalizePresenceMode(string? mode) =>
+        (mode ?? "").Trim().ToLowerInvariant() switch
+        {
+            "clonedivers" or "clones" or "clone" => "clonedivers",
+            "commandos" or "commando" or "delta" => "commandos",
+            "empire" or "empiredivers" => "empire",
+            "regular" or "vanilla" or "helldivers" => "regular",
+            _ => ""
+        };
+
+    public static string NormalizeDirectorMode(string? directorMode) =>
+        (directorMode ?? "").Trim().ToLowerInvariant() switch
+        {
+            "campaign-arc" => "campaign-arc",
+            "adaptive-frontline" => "adaptive-frontline",
+            "behind-enemy-lines" => "behind-enemy-lines",
+            _ => "standard"
+        };
+
+    public static SquadPresenceReport SanitizePresenceReport(SquadPresenceReport r)
+    {
+        var rawPlayer = string.IsNullOrWhiteSpace(r.Player) ? "" : r.Player;
+        var safePlayer = rawPlayer.IndexOfAny(['/', '\\']) >= 0 ? "Anonymous" : NormalizePlayer(rawPlayer);
+        safePlayer = Regex.Replace(safePlayer, @"\s+", " ").Trim();
+        if (string.IsNullOrWhiteSpace(safePlayer) || safePlayer.Contains('<') || safePlayer.Contains('>'))
+            safePlayer = "Anonymous";
+
+        var matchHash = string.IsNullOrWhiteSpace(r.MatchHash) ? "" : r.MatchHash.Trim().ToLowerInvariant();
+        if (matchHash.Length > 0 && !SafeMatchHashTokenRegex.IsMatch(matchHash))
+            matchHash = "";
+
+        var optMask = string.IsNullOrWhiteSpace(r.OptionalMask) ? "" : r.OptionalMask.Trim().ToLowerInvariant();
+        if (optMask.StartsWith("0x", StringComparison.Ordinal)) optMask = optMask[2..];
+        if (optMask.Length > 0 && !SafeOptionalMaskTokenRegex.IsMatch(optMask))
+            optMask = "";
+
+        var perfTier = string.IsNullOrWhiteSpace(r.PerfTier) ? "" : SanitizeToken(r.PerfTier, 32);
+        if (perfTier.Length > 0 && (!SafePerfTierTokenRegex.IsMatch(perfTier) || perfTier.Contains('<')))
+            perfTier = "";
+
+        var status = string.Equals(r.Status?.Trim(), "playing", StringComparison.OrdinalIgnoreCase) ? "playing" : "lobby";
+        var platform = string.Equals(r.Platform?.Trim(), "linux", StringComparison.OrdinalIgnoreCase) ? "linux" : "windows";
+
+        return new SquadPresenceReport(
+            Player: safePlayer,
+            LauncherVersion: SanitizeToken(string.IsNullOrWhiteSpace(r.LauncherVersion) ? AppInfo.Version : r.LauncherVersion, 32),
+            Platform: platform,
+            Mode: NormalizePresenceMode(r.Mode),
+            PerfTier: perfTier,
+            MatchHash: matchHash,
+            OptionalMask: optMask,
+            DirectorMode: NormalizeDirectorMode(r.DirectorMode),
+            Status: status);
+    }
+
+    public void ReportPresenceFireAndForget(SquadPresenceReport report, Func<bool>? sharingEnabled = null)
+    {
+        if (report == null || (usesDefaultHttp && SuppressDefaultUploadsForTests)) return;
+        if (sharingEnabled?.Invoke() == false) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (sharingEnabled?.Invoke() == false) return;
+                await SendPresenceAsync(report, sharingEnabled: sharingEnabled).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Fire-and-forget: never propagate telemetry errors.
+            }
+        });
+    }
+
+    public async Task<bool> SendPresenceAsync(SquadPresenceReport report, CancellationToken ct = default, Func<bool>? sharingEnabled = null)
+    {
+        if (report == null) return false;
+        var sanitized = SanitizePresenceReport(report);
+        return await PostJsonSafeAsync("/presence", sanitized, ct, sharingEnabled).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<SquadLobbyMember>> FetchSquadLobbyAsync(CancellationToken ct = default, Func<bool>? sharingEnabled = null)
+    {
+        if (string.IsNullOrEmpty(baseUrl) || (usesDefaultHttp && SuppressDefaultUploadsForTests)) return [];
+        if (sharingEnabled?.Invoke() == false) return [];
+        try
+        {
+            using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            budget.CancelAfter(timeout);
+
+            using var request = new HttpRequestMessage(HttpMethod.Get, baseUrl + "/squad/lobby");
+            request.Headers.UserAgent.Add(new ProductInfoHeaderValue("Clonedivers", SanitizeToken(AppInfo.Version, 32)));
+
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, budget.Token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode) return [];
+
+            if (response.Content.Headers.ContentLength is > MaxPayloadBytes)
+                return [];
+
+            await using var stream = await response.Content.ReadAsStreamAsync(budget.Token).ConfigureAwait(false);
+            using var ms = new MemoryStream();
+            var buf = new byte[4096];
+            int total = 0;
+            while (true)
+            {
+                int read = await stream.ReadAsync(buf, budget.Token).ConfigureAwait(false);
+                if (read <= 0) break;
+                total += read;
+                if (total > MaxPayloadBytes) return [];
+                ms.Write(buf, 0, read);
+            }
+
+            if (sharingEnabled?.Invoke() == false) return [];
+
+            using var doc = JsonDocument.Parse(ms.ToArray());
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("squad", out var squadEl) ||
+                squadEl.ValueKind != JsonValueKind.Array)
+                return [];
+
+            var members = new List<SquadLobbyMember>();
+            foreach (var item in squadEl.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                static string Prop(JsonElement el, string name) =>
+                    el.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+
+                var rawPlayer = Prop(item, "player");
+                if (string.IsNullOrWhiteSpace(rawPlayer) || rawPlayer.IndexOfAny(['/', '\\']) >= 0) continue;
+                var player = Regex.Replace(NormalizePlayer(rawPlayer), @"\s+", " ").Trim();
+                if (string.IsNullOrWhiteSpace(player) || player.Contains('<') || player.Contains('>')) continue;
+
+                var matchHash = Prop(item, "match_hash").Trim().ToLowerInvariant();
+                if (matchHash.Length > 0 && !SafeMatchHashTokenRegex.IsMatch(matchHash)) matchHash = "";
+
+                var optMask = Prop(item, "optional_mask").Trim().ToLowerInvariant();
+                if (optMask.StartsWith("0x", StringComparison.Ordinal)) optMask = optMask[2..];
+                if (optMask.Length > 0 && !SafeOptionalMaskTokenRegex.IsMatch(optMask)) optMask = "";
+
+                var status = string.Equals(Prop(item, "status").Trim(), "playing", StringComparison.OrdinalIgnoreCase) ? "playing" : "lobby";
+                var ver = SanitizeToken(Prop(item, "launcher_version"), 32);
+                var updated = SanitizeToken(Prop(item, "updated_utc"), 40);
+
+                members.Add(new SquadLobbyMember(
+                    Player: player,
+                    Mode: NormalizePresenceMode(Prop(item, "mode")),
+                    MatchHash: matchHash,
+                    OptionalMask: optMask,
+                    DirectorMode: NormalizeDirectorMode(Prop(item, "director_mode")),
+                    LauncherVersion: ver,
+                    Status: status,
+                    UpdatedUtc: updated));
+                if (members.Count >= 32) break;
+            }
+            return members;
+        }
+        catch
+        {
+            return [];
+        }
     }
 
     public static string ClassifyLauncherError(Exception? ex)

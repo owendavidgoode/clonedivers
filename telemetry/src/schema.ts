@@ -48,6 +48,17 @@ export type LauncherEventInput = {
   ram_gb: number | null;
   duration_sec: number | null;
 };
+export type SquadPresenceInput = {
+  player: string;
+  platform: 'windows' | 'linux';
+  launcher_version: string;
+  mode: '' | 'clonedivers' | 'commandos' | 'empire' | 'regular';
+  perf_tier: string;
+  match_hash: string;
+  optional_mask: string;
+  director_mode: 'standard' | 'campaign-arc' | 'adaptive-frontline' | 'behind-enemy-lines';
+  status: 'lobby' | 'playing';
+};
 
 const kinds = new Set(['context', 'event', 'resource', 'frame', 'crash']);
 const key = /^[a-zA-Z][a-zA-Z0-9_.]{0,79}$/;
@@ -61,6 +72,12 @@ const validOperations = new Set([
 ]);
 const validPlatforms = new Set(['windows', 'linux']);
 const validOutcomes = new Set(['ok', 'recovered', 'failed', 'blocked']);
+const validDirectorModes = new Set(['standard', 'campaign-arc', 'adaptive-frontline', 'behind-enemy-lines']);
+const validPresenceStatuses = new Set(['lobby', 'playing']);
+const safeMatchHash = /^[a-z0-9]{1,16}-[0-9a-f]{4}$/i;
+const safeOptionalMask = /^[0-9a-f]{1,8}$/i;
+const safePerfTierToken = /^[a-zA-Z0-9 _.-]{1,32}$/;
+const redactedMarker = /<(?:user|ip|email|steam-id|url-redacted|host|redacted(?:-key|-token)?)>/i;
 const suppressedCrashClasses = new Set(['clean', 'harmlessquit', 'harmless_quit', 'harmless-quit']);
 const octet = '(?:25[0-5]|2[0-4][0-9]|[01]?[0-9]?[0-9])';
 const ipv4 = new RegExp('(?<![0-9]\\.?)' + octet + '(?:\\.' + octet + '){3}(?![0-9]|\\.[0-9])', 'g');
@@ -314,6 +331,61 @@ export function validateLauncherEvent(v: unknown): LauncherEventInput {
     gpu: optString(pick(obj, 'gpu', 'Gpu', 'GPU'), 120, 'gpu'),
     ram_gb: optNumber(pick(obj, 'ram_gb', 'ramGb', 'RamGb'), 0, 2048, 'ram_gb'),
     duration_sec: durationRaw === null ? null : Math.round(durationRaw),
+  };
+}
+
+function normalizePresenceMode(raw: string): '' | 'clonedivers' | 'commandos' | 'empire' | 'regular' {
+  const m = raw.trim().toLowerCase();
+  if (!m) return '';
+  if (m === 'clonedivers' || m === 'clones' || m === 'clone') return 'clonedivers';
+  if (m === 'commandos' || m === 'commando' || m === 'delta') return 'commandos';
+  if (m === 'empire' || m === 'empiredivers') return 'empire';
+  if (m === 'regular' || m === 'vanilla' || m === 'helldivers') return 'regular';
+  throw new Error('Invalid mode');
+}
+
+export function validatePresence(v: unknown): SquadPresenceInput {
+  const obj = checkEnvelope(v, 'presence');
+  const rawPlayer = pick(obj, 'player', 'Player', 'nickname', 'Nickname', 'player_name', 'playerName');
+  if (typeof rawPlayer !== 'string' || /[\\/]/.test(rawPlayer)) throw new Error('Invalid player');
+  const player = reqString(rawPlayer, 40, 'player').replace(/\s+/g, ' ').trim();
+  if (!player || redactedMarker.test(player)) throw new Error('Invalid player');
+
+  const launcherVersion = reqLauncherVersion(obj);
+  const platform = reqString(pick(obj, 'platform', 'Platform', 'os', 'OS'), 16, 'platform').toLowerCase();
+  if (!validPlatforms.has(platform)) throw new Error('Invalid platform');
+
+  const mode = normalizePresenceMode(optString(pick(obj, 'mode', 'Mode'), 32, 'mode'));
+
+  const perfTier = optString(pick(obj, 'perf_tier', 'perfTier', 'PerfTier', 'tier', 'Tier'), 32, 'perf_tier');
+  if (perfTier && (!safePerfTierToken.test(perfTier) || redactedMarker.test(perfTier))) {
+    throw new Error('Invalid perf_tier');
+  }
+
+  const matchHashRaw = optString(pick(obj, 'match_hash', 'matchHash', 'MatchHash'), 24, 'match_hash');
+  if (matchHashRaw && !safeMatchHash.test(matchHashRaw)) throw new Error('Invalid match_hash');
+
+  const optionalMaskRaw = optString(pick(obj, 'optional_mask', 'optionalMask', 'OptionalMask'), 16, 'optional_mask');
+  if (optionalMaskRaw && !safeOptionalMask.test(optionalMaskRaw)) throw new Error('Invalid optional_mask');
+
+  const directorRaw = optString(pick(obj, 'director_mode', 'directorMode', 'DirectorMode'), 32, 'director_mode').toLowerCase();
+  const directorMode = directorRaw || 'standard';
+  if (!validDirectorModes.has(directorMode)) throw new Error('Invalid director_mode');
+
+  const statusRaw = optString(pick(obj, 'status', 'Status'), 16, 'status').toLowerCase();
+  const status = statusRaw || 'lobby';
+  if (!validPresenceStatuses.has(status)) throw new Error('Invalid status');
+
+  return {
+    player,
+    platform: platform as 'windows' | 'linux',
+    launcher_version: launcherVersion,
+    mode,
+    perf_tier: perfTier,
+    match_hash: matchHashRaw.toLowerCase(),
+    optional_mask: optionalMaskRaw.toLowerCase(),
+    director_mode: directorMode as SquadPresenceInput['director_mode'],
+    status: status as 'lobby' | 'playing',
   };
 }
 

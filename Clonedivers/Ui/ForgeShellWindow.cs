@@ -174,6 +174,21 @@ public sealed class ForgeShellWindow : Window
     readonly TextBlock customizeSizePillText = ForgeTheme.Label("", 11.5, ForgeTheme.SuccessText, FontWeight.SemiBold, wrap: false);
     readonly Button customizeOpenButton = ForgeTheme.GhostButton("Customize ▸", 12.5, new Thickness(14, 7));
 
+    // Live Squad Lobby & 1-Click Match Host bar (#3)
+    readonly Border squadLobbyStrip = new()
+    {
+        IsVisible = false,
+        Background = ForgeTheme.BgSurface,
+        BorderBrush = ForgeTheme.InfoBorder,
+        BorderThickness = new Thickness(1),
+        CornerRadius = new CornerRadius(10),
+        Padding = new Thickness(16, 8)
+    };
+    readonly Border squadLobbyCountPill = ForgeTheme.Pill("1 ACTIVE", ForgeTheme.SuccessBg, ForgeTheme.SuccessText, ForgeTheme.SuccessBorder, 9.5);
+    readonly TextBlock squadLobbyMembersText = ForgeTheme.Label("", 12.5, ForgeTheme.TextPrimary, FontWeight.Medium, wrap: false);
+    readonly Button squadMatchHostButton = ForgeTheme.GhostButton("Match Host", 12, new Thickness(13, 6));
+    readonly Border squadSyncedPill = ForgeTheme.Pill("SYNCED", ForgeTheme.SuccessBg, ForgeTheme.SuccessText, ForgeTheme.SuccessBorder, 10.5);
+
     // Fixed-height Status & Progress Deck (never collapses!)
     readonly Border statusDeck = new()
     {
@@ -214,12 +229,27 @@ public sealed class ForgeShellWindow : Window
     readonly TextBlock drawerTitle = ForgeTheme.Label("Customize Clones", 18, ForgeTheme.TextPrimary, FontWeight.Bold);
     readonly TextBlock drawerSubtitle = ForgeTheme.Label("Auto-tuned for your GPU, with optional overrides below.", 12, ForgeTheme.TextSecondary);
 
-    readonly StackPanel drawerPerfSection = new() { Spacing = 6 };
-    readonly TextBlock drawerHardwareText = ForgeTheme.Label("", 12, ForgeTheme.InfoText, FontWeight.SemiBold);
+    readonly StackPanel drawerPerfSection = new() { Spacing = 3 };
+    readonly TextBlock drawerHardwareText = ForgeTheme.Label("", 11.5, ForgeTheme.InfoText, FontWeight.SemiBold);
     readonly ToggleSwitch autoTierToggle = new() { OnContent = "Auto", OffContent = "Manual" };
     readonly Dictionary<string, Border> tierRows = new();
     readonly Dictionary<string, Border> tierDots = new();
     readonly Dictionary<string, Border> tierRecPills = new();
+
+    // Dynamic Battle Director & LEGO Star Wars Arcade Controls (#4 + #5b)
+    readonly StackPanel drawerDirectorSection = new() { Spacing = 3 };
+    readonly Dictionary<string, ToggleButton> directorPills = new();
+    readonly TextBlock directorDescLabel = ForgeTheme.Label(ForgeDirectorConfig.Options[0].Description, 11, ForgeTheme.InfoText, FontWeight.SemiBold);
+    readonly TextBlock directorLiveNoteLabel = ForgeTheme.Label("Writes immediately — host changes apply live in ≤2s, even mid-mission.", 10, ForgeTheme.TextSecondary);
+    readonly Border drawerLegoCard = new()
+    {
+        Background = ForgeTheme.BgElevated,
+        BorderBrush = ForgeTheme.BorderSubtle,
+        BorderThickness = new Thickness(1),
+        CornerRadius = new CornerRadius(9),
+        Padding = new Thickness(11, 5)
+    };
+    readonly ToggleSwitch legoArcadeToggle = new() { OnContent = "On", OffContent = "Off" };
 
     readonly ActionCardBorder advancedHeaderBorder;
     readonly TextBlock advancedHeaderLabel = ForgeTheme.Label("Advanced ▸", 12.5, ForgeTheme.TextPrimary, FontWeight.Bold, wrap: false);
@@ -246,12 +276,12 @@ public sealed class ForgeShellWindow : Window
         Background = ForgeTheme.BgElevated,
         BorderBrush = ForgeTheme.BorderSubtle,
         BorderThickness = new Thickness(1),
-        CornerRadius = new CornerRadius(10),
-        Padding = new Thickness(12, 9)
+        CornerRadius = new CornerRadius(9),
+        Padding = new Thickness(11, 6)
     };
-    readonly TextBlock drawerPreviewBadge = ForgeTheme.Label("", 12.5, ForgeTheme.SuccessText, FontWeight.Bold);
-    readonly TextBlock drawerPreviewDetail = ForgeTheme.Label("", 11.5, ForgeTheme.TextSecondary);
-    readonly Button drawerApplyButton = ForgeTheme.PrimaryButton("Done", 42, 14);
+    readonly TextBlock drawerPreviewBadge = ForgeTheme.Label("", 12, ForgeTheme.SuccessText, FontWeight.Bold);
+    readonly TextBlock drawerPreviewDetail = ForgeTheme.Label("", 11, ForgeTheme.TextSecondary);
+    readonly Button drawerApplyButton = ForgeTheme.PrimaryButton("Done", 35, 13.5);
 
     // Embedded 4-Stage Guided Setup View
     readonly Button setupBackButton = ForgeTheme.GhostButton("← Back to Home", 12, new Thickness(12, 6));
@@ -404,7 +434,7 @@ public sealed class ForgeShellWindow : Window
             BorderBrush = ForgeTheme.BorderSubtle,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(9),
-            Padding = new Thickness(12, 9),
+            Padding = new Thickness(11, 6),
             Cursor = new Cursor(StandardCursorType.Hand)
         };
 
@@ -1225,6 +1255,67 @@ public sealed class ForgeShellWindow : Window
         customizeStrip.Child = custGrid;
         stack.Children.Add(customizeStrip);
 
+        // 2b. Live Squad Lobby & 1-Click Match Host Bar (#3)
+        AutomationProperties.SetAutomationId(squadLobbyStrip, "SquadOnlineBar");
+        AutomationProperties.SetAutomationId(squadLobbyMembersText, "SquadOnlineMembersText");
+        AutomationProperties.SetAutomationId(squadMatchHostButton, "SquadMatchHostButton");
+        AutomationProperties.SetName(squadMatchHostButton, "Match Host loadout and Battle Director");
+        squadMatchHostButton.BorderBrush = ForgeTheme.ClonesAccent;
+        squadMatchHostButton.Foreground = ForgeTheme.ClonesAccent;
+        squadMatchHostButton.FontWeight = FontWeight.Bold;
+        squadMatchHostButton.Click += async (_, _) =>
+        {
+            var current = host.GetHomeState();
+            if (shutdownPending || closingConfirmed || current.ControlsLocked) return;
+            var target = ForgeSquadLobbyHelper.SelectMatchTarget(current);
+            if (target == null) return;
+            UiSoundEffects.PlayModeSwitch();
+            await host.MatchSquadHostAsync(target);
+        };
+
+        var squadDot = new Border
+        {
+            Width = 8,
+            Height = 8,
+            CornerRadius = new CornerRadius(4),
+            Background = ForgeTheme.Success,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        squadLobbyCountPill.Padding = new Thickness(7, 1);
+        var squadHeaderRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 7,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                squadDot,
+                ForgeTheme.Label("SQUAD ONLINE", 10.5, ForgeTheme.SuccessText, FontWeight.Bold, wrap: false),
+                squadLobbyCountPill
+            }
+        };
+        squadLobbyMembersText.TextTrimming = TextTrimming.CharacterEllipsis;
+        var squadLeft = new StackPanel
+        {
+            Spacing = 2,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { squadHeaderRow, squadLobbyMembersText }
+        };
+        squadSyncedPill.VerticalAlignment = VerticalAlignment.Center;
+        var squadRight = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { squadSyncedPill, squadMatchHostButton }
+        };
+        var squadGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
+        squadGrid.Children.Add(squadLeft);
+        Grid.SetColumn(squadRight, 1);
+        squadGrid.Children.Add(squadRight);
+        squadLobbyStrip.Child = squadGrid;
+        stack.Children.Add(squadLobbyStrip);
+
         // 3. Fixed-Height Mission Status & Deterministic Progress Deck
         AutomationProperties.SetAutomationId(statusHeadline, "StatusHeadline");
         AutomationProperties.SetAutomationId(statusDetail, "StatusDetail");
@@ -1315,14 +1406,15 @@ public sealed class ForgeShellWindow : Window
         // the shrunken stack instead would keep the compact state after resize.
         viewport.SizeChanged += (_, e) =>
         {
-            bool tight = e.NewSize.Height < 520;
-            stack.Spacing = tight ? 8 : 13;
-            customizeStrip.Padding = new Thickness(16, tight ? 6 : 10);
-            statusDeck.MinHeight = tight ? 0 : 92;
-            statusDeck.Padding = new Thickness(18, tight ? 6 : 13);
-            statusDeckTopLine.Margin = new Thickness(0, 0, 0, tight ? 0 : 8);
-            deckStack.Spacing = tight ? 2 : 6;
-            actions.Margin = new Thickness(28, tight ? 8 : 13, 28, 6);
+            bool tight = e.NewSize.Height < 550;
+            stack.Spacing = tight ? 8 : 10;
+            customizeStrip.Padding = new Thickness(16, tight ? 6 : 9);
+            squadLobbyStrip.Padding = new Thickness(16, tight ? 5 : 8);
+            statusDeck.MinHeight = tight ? 0 : 88;
+            statusDeck.Padding = new Thickness(18, tight ? 6 : 11);
+            statusDeckTopLine.Margin = new Thickness(0, 0, 0, tight ? 0 : 7);
+            deckStack.Spacing = tight ? 2 : 5;
+            actions.Margin = new Thickness(28, tight ? 8 : 11, 28, 6);
         };
         return viewport;
     }
@@ -1350,7 +1442,7 @@ public sealed class ForgeShellWindow : Window
             customizeOverlay.IsVisible = false;
         };
 
-        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 0, 0, 8) };
+        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 0, 0, 4) };
         var titleStack = new StackPanel { Spacing = 2 };
         titleStack.Children.Add(drawerTitle);
         titleStack.Children.Add(drawerSubtitle);
@@ -1374,7 +1466,7 @@ public sealed class ForgeShellWindow : Window
         AutomationProperties.SetName(autoTierToggle, "Auto performance tier");
         var autoSwitchRow = BuildSwitchRow(
             "Auto (Recommended)",
-            "Matches texture memory to your detected GPU & RAM.",
+            "Matches textures to your detected GPU & RAM.",
             autoTierToggle);
         autoTierToggle.IsCheckedChanged += async (_, _) =>
         {
@@ -1392,7 +1484,7 @@ public sealed class ForgeShellWindow : Window
             }
         };
 
-        var tierListStack = new StackPanel { Spacing = 4 };
+        var tierListStack = new StackPanel { Spacing = 3 };
         foreach (var tier in PerformanceTierAdvisor.Tiers)
         {
             var dot = new Border
@@ -1463,8 +1555,8 @@ public sealed class ForgeShellWindow : Window
                 Background = ForgeTheme.BgCanvas,
                 BorderBrush = ForgeTheme.BorderSubtle,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(10, 6),
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(9, 3),
                 Transitions = ForgeTheme.CreateSmoothTransitions(Border.BackgroundProperty, Border.BorderBrushProperty),
                 Cursor = new Cursor(StandardCursorType.Hand),
                 Child = rowGrid
@@ -1477,7 +1569,7 @@ public sealed class ForgeShellWindow : Window
 
         var perfStack = new StackPanel
         {
-            Spacing = 8,
+            Spacing = 4,
             Children = { hwRow, ForgeTheme.HoloAccentLine(margin: new Thickness(0)), autoSwitchRow, tierListStack }
         };
         var perfCard = new Border
@@ -1485,12 +1577,72 @@ public sealed class ForgeShellWindow : Window
             Background = ForgeTheme.BgElevated,
             BorderBrush = ForgeTheme.BorderSubtle,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(12, 10),
+            CornerRadius = new CornerRadius(9),
+            Padding = new Thickness(10, 6),
             Child = perfStack
         };
         drawerPerfSection.Children.Add(ForgeTheme.Label("PERFORMANCE PRESET", 10.5, ForgeTheme.TextMuted, FontWeight.Bold));
         drawerPerfSection.Children.Add(perfCard);
+
+        // ── Battle Director & LEGO Star Wars Arcade Section (Visible by default above Advanced ▸) ──
+        var directorHeaderGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        directorHeaderGrid.Children.Add(ForgeTheme.Label("BATTLE DIRECTOR", 10.5, ForgeTheme.TextMuted, FontWeight.Bold));
+        var hotReloadPill = ForgeTheme.Pill("LIVE 2S HOT-RELOAD", ForgeTheme.InfoBg, ForgeTheme.InfoText, ForgeTheme.InfoBorder, 9);
+        hotReloadPill.Padding = new Thickness(7, 1);
+        Grid.SetColumn(hotReloadPill, 1);
+        directorHeaderGrid.Children.Add(hotReloadPill);
+
+        var directorWrap = new UniformGrid { Columns = 2, Rows = 2 };
+        var directorOptions = ForgeDirectorConfig.Options;
+        for (int i = 0; i < directorOptions.Count; i++)
+        {
+            var opt = directorOptions[i];
+            var pill = BuildSegmentedPill(opt.Title, (i % 2) == 0);
+            pill.FontSize = 11;
+            pill.Padding = new Thickness(5, 4);
+            if (i < 2) pill.Margin = new Thickness(0, 0, (i % 2) == 0 ? 5 : 0, 4);
+            AutomationProperties.SetAutomationId(pill, $"DirectorPill-{opt.Id}");
+            ToolTip.SetTip(pill, opt.Description);
+            var optId = opt.Id;
+            pill.Click += async (_, _) =>
+            {
+                if (updatingControls || host.GetHomeState().IsBusy) return;
+                UiSoundEffects.PlayButtonBlip();
+                await host.SetBattleDirectorModeAsync(optId);
+            };
+            directorPills[opt.Id] = pill;
+            directorWrap.Children.Add(pill);
+        }
+
+        AutomationProperties.SetAutomationId(directorDescLabel, "BattleDirectorDescription");
+        var directorCard = new Border
+        {
+            Background = ForgeTheme.BgElevated,
+            BorderBrush = ForgeTheme.BorderSubtle,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(9),
+            Padding = new Thickness(10, 7),
+            Child = new StackPanel
+            {
+                Spacing = 4,
+                Children = { directorWrap, directorDescLabel, directorLiveNoteLabel }
+            }
+        };
+        drawerDirectorSection.Children.Add(directorHeaderGrid);
+        drawerDirectorSection.Children.Add(directorCard);
+
+        AutomationProperties.SetAutomationId(legoArcadeToggle, "LegoArcadeToggle");
+        AutomationProperties.SetName(legoArcadeToggle, "LEGO Star Wars Arcade");
+        drawerLegoCard.Child = BuildSwitchRow(
+            "LEGO Star Wars Arcade",
+            "LEGO stud drops, brick blaster audio & arcade flair.",
+            legoArcadeToggle);
+        legoArcadeToggle.IsCheckedChanged += async (_, _) =>
+        {
+            if (updatingControls || host.GetHomeState().ControlsLocked) return;
+            UiSoundEffects.PlayButtonBlip();
+            await host.SetLegoArcadeAsync(legoArcadeToggle.IsChecked == true);
+        };
 
         // ── Collapsible Advanced ▸ Expander (Collapsed by default!) ──
         var advHeaderGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
@@ -1704,7 +1856,14 @@ public sealed class ForgeShellWindow : Window
         {
             if (!showingCustomize || shutdownPending || closingConfirmed || !drawerApplyButton.IsEffectivelyEnabled) return;
             var s = host.GetHomeState();
-            if (s.ControlsLocked) return;
+            if (s.IsBusy) return;
+            if (s.IsSessionRunning)
+            {
+                UiSoundEffects.PlayButtonBlip();
+                showingCustomize = false;
+                customizeOverlay.IsVisible = false;
+                return;
+            }
             // Host changes are posted to the dispatcher. Never turn a visible Done
             // into Apply, or start work for a loadout or download not yet shown.
             if (shownDrawer == null || !SameDrawerAction(shownDrawer, s))
@@ -1720,12 +1879,14 @@ public sealed class ForgeShellWindow : Window
                 await host.ApplyCustomizationNowAsync();
         };
 
-        var drawerScrollBody = new StackPanel { Spacing = 10, Margin = new Thickness(0, 10, 12, 10) };
+        var drawerScrollBody = new StackPanel { Spacing = 6, Margin = new Thickness(0, 4, 12, 6) };
         drawerScrollBody.Children.Add(drawerPerfSection);
+        drawerScrollBody.Children.Add(drawerDirectorSection);
+        drawerScrollBody.Children.Add(drawerLegoCard);
         drawerScrollBody.Children.Add(advancedHeaderBorder);
         drawerScrollBody.Children.Add(advancedBodyPanel);
 
-        var drawerFooter = new StackPanel { Spacing = 9, Margin = new Thickness(0, 8, 0, 0) };
+        var drawerFooter = new StackPanel { Spacing = 6, Margin = new Thickness(0, 5, 0, 0) };
         drawerFooter.Children.Add(drawerPreviewBox);
         drawerFooter.Children.Add(drawerApplyButton);
 
@@ -1743,13 +1904,13 @@ public sealed class ForgeShellWindow : Window
         drawerScrollViewer.SizeChanged += (_, e) =>
         {
             var compact = e.NewSize.Height < 430;
-            drawerScrollBody.Margin = new Thickness(0, compact ? 4 : 10, 12, 10);
-            drawerScrollBody.Spacing = compact ? 4 : 10;
-            perfCard.Padding = new Thickness(12, compact ? 4 : 10);
-            perfStack.Spacing = compact ? 4 : 8;
-            tierListStack.Spacing = compact ? 2 : 4;
+            drawerScrollBody.Margin = new Thickness(0, compact ? 3 : 4, 12, 6);
+            drawerScrollBody.Spacing = compact ? 4 : 6;
+            perfCard.Padding = new Thickness(10, compact ? 4 : 6);
+            perfStack.Spacing = compact ? 3 : 4;
+            tierListStack.Spacing = compact ? 2 : 3;
             foreach (var row in tierRows.Values)
-                row.Padding = new Thickness(10, compact ? 2 : 6);
+                row.Padding = new Thickness(9, compact ? 2 : 3);
         };
         drawerDock.Children.Add(drawerScrollViewer);
 
@@ -1761,7 +1922,7 @@ public sealed class ForgeShellWindow : Window
             Background = ForgeTheme.BgSurface,
             BorderBrush = ForgeTheme.BorderStrong,
             BorderThickness = new Thickness(1, 0, 0, 0),
-            Padding = new Thickness(20, 16),
+            Padding = new Thickness(18, 9),
             Child = drawerDock
         };
         customizeOverlay.Children.Add(drawerPanel);
@@ -2177,7 +2338,7 @@ public sealed class ForgeShellWindow : Window
             settingsOverlay.IsVisible = false;
         };
 
-        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 0, 0, 8) };
+        var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 0, 0, 4) };
         header.Children.Add(ForgeTheme.Label("Settings & Diagnostics", 18, ForgeTheme.TextPrimary, FontWeight.Bold));
         Grid.SetColumn(closeBtn, 1);
         header.Children.Add(closeBtn);
@@ -2935,9 +3096,44 @@ public sealed class ForgeShellWindow : Window
             s.HostTheaterPreset);
         customizeOpenButton.Content = s.Mode == "regular" ? "Host Rules ▸" : "Customize ▸";
         customizeOpenButton.IsVisible = true;
-        customizeOpenButton.IsEnabled = !s.ControlsLocked;
+        customizeOpenButton.IsEnabled = !s.IsBusy;
 
         ShowSizePreview(customizeSizePill, customizeSizePillText, s.SizePreview);
+
+        // Live Squad Lobby & 1-Click Match Host bar (#3)
+        var peers = s.SquadSharingEnabled && s.SquadLobby is { Count: > 0 }
+            ? s.SquadLobby.Where(m => !m.IsSelf).ToArray()
+            : [];
+        if (peers.Length > 0)
+        {
+            squadLobbyStrip.IsVisible = true;
+            if (squadLobbyCountPill.Child is TextBlock countLbl)
+                countLbl.Text = peers.Length == 1 ? "1 ACTIVE" : $"{peers.Length} ACTIVE";
+            squadLobbyMembersText.Text = string.Join("   ·   ", peers.Take(3).Select(ForgeSquadLobbyHelper.FormatMemberSummary));
+            ToolTip.SetTip(squadLobbyMembersText, string.Join("\n", peers.Select(m =>
+                $"{ForgeSquadLobbyHelper.FormatMemberSummary(m)} · Director: {DiscordRpcClient.FormatDirectorLabel(m.DirectorMode)} · v{m.LauncherVersion}")));
+
+            var matchTarget = ForgeSquadLobbyHelper.SelectMatchTarget(s);
+            if (matchTarget != null)
+            {
+                squadMatchHostButton.IsVisible = true;
+                squadMatchHostButton.IsEnabled = !s.ControlsLocked;
+                squadSyncedPill.IsVisible = false;
+                squadLobbyStrip.BorderBrush = ForgeTheme.ClonesAccent;
+                ToolTip.SetTip(squadMatchHostButton,
+                    $"Align Mode ({ForgeSquadLobbyHelper.FormatModeDisplay(matchTarget.Mode)}), optional mods, and Battle Director ({DiscordRpcClient.FormatDirectorLabel(matchTarget.DirectorMode)}) to {matchTarget.Player}");
+            }
+            else
+            {
+                squadMatchHostButton.IsVisible = false;
+                squadSyncedPill.IsVisible = true;
+                squadLobbyStrip.BorderBrush = ForgeTheme.SuccessBorder;
+            }
+        }
+        else
+        {
+            squadLobbyStrip.IsVisible = false;
+        }
 
         // Fixed-height Status & Progress Deck (also pulses indeterminately during pre-window HD2 launch staging!)
         if ((s.IsBusy || s.IsSessionRunning) && s.Progress is { } prog)
@@ -3007,8 +3203,22 @@ public sealed class ForgeShellWindow : Window
                 : "Auto-tuned for your GPU, with optional overrides below.";
 
             drawerPerfSection.IsVisible = !isRegular;
+            drawerLegoCard.IsVisible = !isRegular;
             drawerVisualExtrasSection.IsVisible = !isRegular;
             advancedHeaderBorder.IsVisible = !isRegular;
+
+            var activeDirector = ForgeDirectorConfig.NormalizeMode(s.BattleDirectorMode);
+            foreach (var (id, pill) in directorPills)
+            {
+                bool on = string.Equals(activeDirector, id, StringComparison.OrdinalIgnoreCase);
+                pill.IsChecked = on;
+                pill.Background = on ? ForgeTheme.BgSelected : ForgeTheme.BgCanvas;
+                pill.BorderBrush = on ? ForgeTheme.ClonesAccent : ForgeTheme.BorderSubtle;
+                pill.IsEnabled = !s.IsBusy;
+            }
+            directorDescLabel.Text = ForgeDirectorConfig.GetDescription(activeDirector);
+            legoArcadeToggle.IsChecked = s.LegoArcadeEnabled;
+            legoArcadeToggle.IsEnabled = !s.ControlsLocked;
 
             drawerHardwareText.Text = ForgeTacticalCopy.FormatHardwareDetectionLine(s.Hardware);
             autoTierToggle.IsChecked = s.AutoPerformanceTier;
@@ -3131,7 +3341,8 @@ public sealed class ForgeShellWindow : Window
             // Smart single primary button (#1)
             string applyLabel;
             ForgeHeroTone applyTone;
-            if (!s.HasInstallation || s.IsModeAppliedOnDisk)
+            bool canApplyClick = !s.IsBusy;
+            if (s.IsSessionRunning || !s.HasInstallation || s.IsModeAppliedOnDisk)
             {
                 applyLabel = "Done";
                 applyTone = ForgeHeroTone.Ready;
@@ -3150,8 +3361,8 @@ public sealed class ForgeShellWindow : Window
             shownDrawer = s;
             drawerApplyButton.Content = applyLabel;
             AutomationProperties.SetName(drawerApplyButton, applyLabel);
-            drawerApplyButton.IsEnabled = !s.ControlsLocked;
-            ApplyCtaTone(drawerApplyButton, applyTone, s.Mode, !s.ControlsLocked);
+            drawerApplyButton.IsEnabled = canApplyClick;
+            ApplyCtaTone(drawerApplyButton, applyTone, s.Mode, canApplyClick);
         }
         finally { updatingControls = false; }
     }
