@@ -8,10 +8,14 @@ internal static class LinuxUpdateCacheTests
     {
         internal int Requests;
         internal bool Fail;
+        internal string? LastUrl;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             Requests++;
+            LastUrl = request.RequestUri!.AbsoluteUri;
             if (Fail) throw new HttpRequestException("offline fixture");
+            if (LastUrl.StartsWith(WhatsNewFetcher.RepoReleasesApiPrefix, StringComparison.Ordinal))
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"body":"- Improved Forge setup for Linux players."}""") });
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(
                 """[{"tag_name":"linux-v999.1.0","draft":false,"assets":[{"name":"Clonedivers-linux-x64.tar.gz","state":"uploaded"},{"name":"clonedivers-forge-channel.json","state":"uploaded"}]}]""") });
         }
@@ -50,5 +54,26 @@ internal static class LinuxUpdateCacheTests
             check(old.Available is null && feed.Requests == before + 1,
                 "old cache without architecture is revalidated rather than offered to ARM64 in channel " + legacy);
         }
+
+        await using var host = new LinuxForgeHost(["--forge-preview", "ready"]) { ReleaseNotesClient = client };
+        var offer = typeof(LinuxForgeHost).GetField("launcherUpdate", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var unified = LauncherUpdates.SelectRelease(
+            """[{"tag_name":"v999.3.0","draft":false,"assets":[{"name":"Clonedivers-linux-x64.tar.gz","state":"uploaded"},{"name":"clonedivers-forge-channel.json","state":"uploaded"}]}]""",
+            "x64", forgeOnly: true);
+        offer.SetValue(host, new LauncherUpdateStatus(unified, true));
+        var version = host.GetHomeState().UpdateBanner!.Version;
+        var notes = await host.FetchWhatsNewAsync(version);
+        check(!notes.IsFallback && feed.LastUrl == WhatsNewFetcher.RepoReleasesApiPrefix + "v999.3.0" && notes.ReleaseUrl == unified!.Url,
+            "What's New requests the unified Forge offer tag from its numeric banner");
+        check((await host.FetchWhatsNewAsync("linux-v999.3.0")).Tag == "linux-v999.3.0" &&
+              (await host.FetchWhatsNewAsync("999.2.0")).Tag == "linux-v999.2.0",
+            "What's New preserves explicit tags and ignores offers for other versions");
+        feed.Fail = true;
+        var fallback = await host.FetchWhatsNewAsync(version);
+        check(fallback.IsFallback && fallback.ReleaseUrl == unified!.Url, "offline What's New links to the unified Forge release");
+        offer.SetValue(host, new LauncherUpdateStatus(new LauncherRelease(version, "linux-v999.3.0"), true));
+        feed.Fail = false;
+        check(!(await host.FetchWhatsNewAsync(version)).IsFallback && feed.LastUrl == WhatsNewFetcher.RepoReleasesApiPrefix + "linux-v999.3.0",
+            "What's New retains the separate Linux release tag");
     }
 }

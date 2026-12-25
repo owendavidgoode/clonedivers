@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Clonedivers;
@@ -6,6 +7,8 @@ internal static class LinuxForgePlayerTests
 {
     internal static async Task Run(string root, Action<bool, string> check)
     {
+        await TerminalDiagnosticsAsync(root, check);
+        await RequiredLoadOrderAsync(check);
         const string hello = "{\"bridge\":\"clonedivers-forge\",\"format\":1}\n";
         check(HellForgeGameplayCatalog.Pinned.Id == "build25480438-r30" && HellForgeGameplayCatalog.Pinned.Artifacts.Count == 19 &&
             HellForgeGameplayCatalog.Pinned.Artifacts.Where(a => a.Optional).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(HellForgePreset.Optional),
@@ -134,6 +137,7 @@ internal static class LinuxForgePlayerTests
         check(syncLaterLoaded.PlayWithoutAccountSync && syncLaterLoaded.GalacticWar == "open" &&
               syncLaterCmd.Skip(1).Chunk(2).Any(p => p[0] == "--play-without-sync" && p[1] == "yes"),
               "LinuxForgePreferences persists PlayWithoutAccountSync=true & GalacticWar='open' and emits --play-without-sync yes");
+        await SavedGalacticWarAsync(syncLaterLoaded, check);
 
         // #67 Pre-window launching UX on LinuxForgeHost ("Launching Helldivers 2 — please wait…" + "Cancel Launch" -> "Helldivers 2 is running" + "END SESSION")
         await using (var linuxLaunching = new LinuxForgeHost(["--forge-preview", "launching"]))
@@ -299,6 +303,7 @@ internal static class LinuxForgePlayerTests
             freshPlan.Output.StartsWith(Path.Combine(freshExportsRoot, "linux-"), StringComparison.Ordinal),
             "appearance planning succeeds on a fresh Forge install without a mods folder");
 
+        await DownloadEstimateAsync(root, freshPlan, check);
         var modsDir = Path.Combine(freshRoot, "mods");
         Directory.CreateDirectory(modsDir);
         File.WriteAllBytes(Path.Combine(modsDir, "sample.patch_0"), new byte[freshPlan.Missing.Min(f => f.Size)]);
@@ -358,11 +363,176 @@ internal static class LinuxForgePlayerTests
         catch (IOException error) when (OperatingSystem.IsWindows() && (error.HResult & 0xffff) == 1314) { Console.WriteLine("SKIP: mods symlink fixtures require Windows privileges; Linux CI must run these cases."); }
     }
 
+    static async Task DownloadEstimateAsync(string root, HellForgePack.Plan plan, Action<bool, string> check)
+    {
+        var home = Path.Combine(root, "estimate-home");
+        var install = Directory.CreateDirectory(Path.Combine(home, "Forge")).FullName;
+        var steam = LinuxPlatform.SteamRoots(home).First();
+        var game = Path.Combine(steam, "steamapps", "common", GameLocator.GameFolderName);
+        Directory.CreateDirectory(Path.Combine(game, "bin"));
+        File.WriteAllText(Path.Combine(game, "bin", "helldivers2.exe"), "fixture");
+        var data = Directory.CreateDirectory(Path.Combine(game, "data")).FullName;
+        var file = plan.Missing.MinBy(f => f.Size)!.Clone();
+        var content = new byte[file.Size];
+        file.Sha256 = Convert.ToHexString(SHA256.HashData(content)).ToLowerInvariant();
+        File.WriteAllBytes(Path.Combine(data, file.Name), content);
+        var previousSteam = GameLocator.SteamLibraryFixture;
+        var previousHome = Environment.GetEnvironmentVariable("HOME");
+        try
+        {
+            GameLocator.SteamLibraryFixture = steam;
+            if (OperatingSystem.IsLinux()) Environment.SetEnvironmentVariable("HOME", home);
+            async Task<PackSizePreview> Estimate()
+            {
+                await using var host = new LinuxForgeHost(["--forge"], new() { InstallRoot = install, AutoPerformanceTier = false });
+                var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                host.StateChanged += () => ready.TrySetResult();
+                typeof(LinuxForgeHost).GetMethod("ScheduleSizeEstimate", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(host, [null]);
+                await ready.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                return host.GetHomeState().SizePreview;
+            }
+            var steamOnly = await Estimate();
+            check(steamOnly.DownloadBytes == plan.Missing.Sum(f => f.Size) && steamOnly.CachedBytes == 0,
+                "Linux download estimate gives no credit for Steam-only size matches");
+            var mods = Directory.CreateDirectory(Path.Combine(install, "mods")).FullName;
+            File.WriteAllBytes(Path.Combine(mods, file.Name), content);
+            var local = await HellForgePack.PlanAsync(plan.Selection with { Files = [file] }, Path.Combine(home, "export"), [mods]);
+            check((await Estimate()).CachedBytes == file.Size && local.Local[file.Sha256] == Path.Combine(mods, file.Name),
+                "Linux estimate credits Forge mods and the planner reuses verified local content");
+        }
+        finally
+        {
+            GameLocator.SteamLibraryFixture = previousSteam;
+            if (OperatingSystem.IsLinux()) Environment.SetEnvironmentVariable("HOME", previousHome);
+        }
+    }
+
+    static async Task TerminalDiagnosticsAsync(string root, Action<bool, string> check)
+    {
+        var home = Path.Combine(root, "terminal");
+        new LinuxForgePreferences { Mode = "empire", InstallRoot = Path.Combine(home, "Forge") }.Save(Path.Combine(home, "forge.json"));
+        var attempts = 0;
+        async Task<LinuxForgePlayer> Connect(LinuxForgePreferences prefs, string resources, CancellationToken ct)
+        {
+            attempts++;
+            var player = new LinuxForgePlayer(new Connection(), prefs);
+            await player.ApplySelectionAsync(ct);
+            return player;
+        }
+        async Task<(int Code, string Output, string Error)> Run(params string[] args)
+        {
+            var stdout = Console.Out; var stderr = Console.Error;
+            using var output = new StringWriter(); using var error = new StringWriter();
+            try
+            {
+                Console.SetOut(output); Console.SetError(error);
+                var code = await LinuxForgeTerminal.RunAsync(args, Connect, home);
+                return (code, output.ToString().Trim(), error.ToString());
+            }
+            finally { Console.SetOut(stdout); Console.SetError(stderr); }
+        }
+
+        foreach (var command in new[] { "status", "mods", "account" })
+        {
+            var refused = await Run("--forge", command);
+            check(attempts == 0 && refused.Code != 0 && refused.Error.Contains("--allow-maintenance"),
+                $"Forge {command} requires explicit maintenance permission before connecting");
+        }
+        var headless = ForgeEntryPolicy.Normalize([], forgeEdition: true);
+        check(DesktopProgram.UseTerminal(headless, hasDisplay: false) && (await Run(headless)).Code != 0 &&
+            (await Run("--forge", "--plain")).Code != 0 && (await Run("--forge", "--forge-root", "--allow-maintenance", "status")).Code != 0 && attempts == 0,
+            "implicit headless status, plain output and option values cannot opt into maintenance");
+        var report = await Run("--forge", "report");
+        check(report.Code == 0 && attempts == 0 && File.Exists(report.Output), "Forge report saves a local ZIP without connecting");
+        using (var zip = ZipFile.OpenRead(report.Output))
+        using (var entry = zip.GetEntry("report.json")!.Open())
+        using (var json = JsonDocument.Parse(entry))
+        {
+            var forge = json.RootElement.GetProperty("Forge");
+            check(json.RootElement.GetProperty("Workflow").GetString() == "Forge" && forge.GetProperty("Mode").GetString() == "empire" &&
+                forge.GetProperty("ObservedState").ValueKind == JsonValueKind.Null && forge.GetProperty("Error").GetString()!.Contains("--allow-maintenance"),
+                "disconnected Forge report keeps the saved mode and explains missing live data");
+        }
+        var help = await Run("--forge", "--help");
+        var version = await Run("--forge", "--version");
+        check(help.Code == 0 && help.Output.Contains("--allow-maintenance") && version.Code == 0 && version.Output.Contains(AppInfo.Version) && attempts == 0,
+            "Forge help explains maintenance and version remains offline");
+        var live = await Run("--forge", "--allow-maintenance", "--plain", "status");
+        check(live.Code == 0 && live.Output.Contains("Ready to play") && attempts == 1,
+            "explicit maintenance permission retains connected Forge diagnostics");
+        var connected = await Run("--forge", "report", "--allow-maintenance");
+        using var archive = ZipFile.OpenRead(connected.Output);
+        using var stream = archive.GetEntry("report.json")!.Open();
+        using var document = JsonDocument.Parse(stream);
+        check(connected.Code == 0 && attempts == 2 && document.RootElement.GetProperty("Forge").GetProperty("ObservedState").GetProperty("Ready").GetBoolean(),
+            "an opted-in Forge report includes the connected state");
+    }
+
+    static async Task RequiredLoadOrderAsync(Action<bool, string> check)
+    {
+        var options = HellForgePreset.GuardDogsRequiredOnOptions.Select(name => new HellForgeOption(name, true))
+            .Concat(HellForgePreset.GuardDogsRequiredOffOptions.Select(name => new HellForgeOption(name, false))).ToArray();
+        var mods = HellForgePreset.Required.OrderBy(r => HellForgeGameplayCatalog.Pinned.Order.IndexOf(r.Id))
+            .Select(r => new HellForgeMod(r.Id, r.Name, true, "", [], r.Version, r.Id == HellForgePreset.GuardDogs ? options : null)).ToList();
+        var connection = new Connection { Account = new(true, true, "Imported"), Mods = new(mods, [], null) };
+        await using var player = new LinuxForgePlayer(connection, new() { Mode = "regular" });
+        var dispatcher = mods.FindIndex(m => m.Id == "local.hf-shared-dispatcher");
+        var reroller = mods.FindIndex(m => m.Id == "local.operation-reroller");
+        (mods[dispatcher], mods[reroller]) = (mods[reroller], mods[dispatcher]);
+        await player.RefreshAsync();
+        check(!player.CanLaunch && player.State is { Ready: false } && player.State.Detail.Contains("Restore the pinned mod order") &&
+            ForgePresentation.Resolve(player.State, connected: true, canLaunch: player.CanLaunch).Action == ForgeAction.Prepare,
+            "Linux offers preparation when a ready bridge returns transposed required mods");
+        (mods[dispatcher], mods[reroller]) = (mods[reroller], mods[dispatcher]);
+        await player.RefreshAsync();
+        check(player.CanLaunch, "restoring required order restores Linux readiness");
+        foreach (var mod in HellForgeGameplayCatalog.Pinned.Artifacts.Where(a => a.Id is HellForgePreset.CleanExit or HellForgePreset.ChaosInvasions))
+            mods.Insert(0, new(mod.Id, mod.Name, true, "", [], mod.Version));
+        await player.RefreshAsync();
+        check(player.CanLaunch, "reordering optional mods alone preserves Linux readiness");
+    }
+
+    static async Task SavedGalacticWarAsync(LinuxForgePreferences saved, Action<bool, string> check)
+    {
+        var changed = new Connection();
+        changed.OnWar = war => changed.War = war;
+        await using (var player = new LinuxForgePlayer(changed, saved))
+        {
+            await player.ApplySelectionAsync();
+            await player.LaunchAsync();
+            check(changed.Calls.Select(c => c[0] == "select-mode" ? c[0] : string.Join(" ", c)).SequenceEqual(
+                ["select-mode", "player-status", "select-mode", "player-status", "settings --war open", "player-status", "play --profile default", "player-status"]),
+                "reconnected Linux launch applies and confirms the saved Galactic War choice before play");
+        }
+        foreach (var choice in new string?[] { null, "hellforge" })
+        {
+            var unchanged = new Connection();
+            await using var player = new LinuxForgePlayer(unchanged, new() { GalacticWar = choice });
+            await player.LaunchAsync();
+            check(unchanged.Calls.Select(c => c[0]).SequenceEqual(["select-mode", "player-status", "play", "player-status"]),
+                $"Linux launch skips Galactic War writes for a {(choice == null ? "missing" : "matching")} preference");
+        }
+        foreach (var scenario in new[] { "running", "rejected", "unconfirmed", "session started" })
+        {
+            var blocked = new Connection { Running = scenario == "running" };
+            if (scenario == "rejected") blocked.OnWar = _ => throw new ForgeCommandException("War setting refused");
+            if (scenario == "session started") blocked.OnWar = war => { blocked.War = war; blocked.Running = true; };
+            await using var player = new LinuxForgePlayer(blocked, saved);
+            try { await player.LaunchAsync(); throw new Exception("FAIL: launched despite " + scenario); }
+            catch (Exception e) when (e is InvalidOperationException or ForgeCommandException) { }
+            check(blocked.Calls.All(c => c[0] != "play") && blocked.Calls.Count(c => c[0] == "settings") == (scenario == "running" ? 0 : 1),
+                "Linux refuses to play with an unsafe Galactic War change: " + scenario);
+        }
+    }
+
     sealed class Connection : IForgeConnection
     {
         internal bool Activated;
         internal bool RefuseSelect, FailDispose, FailStop, Running, Disposed;
         internal ForgeAccountView? Account;
+        internal HellForgeMods? Mods;
+        internal string War = "hellforge";
+        internal Action<string>? OnWar;
         public bool Faulted { get; set; }
         internal readonly List<string[]> Calls = [], Refused = [];
         public Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default)
@@ -371,10 +541,11 @@ internal static class LinuxForgePlayerTests
             // Refused calls never reach Calls, so Calls holds only what the bridge accepted.
             if (args[0] == "select-mode" && RefuseSelect) { RefuseSelect = false; Refused.Add(args.ToArray()); throw new ForgeCommandException("Finish the running session before changing or launching Forge."); }
             Calls.Add(args.ToArray());
+            if (args[0] == "settings") OnWar?.Invoke(args[2]);
             if (args[0] == "stop" && FailStop) throw new IOException("stop failed");
             object result = args[0] switch {
                 "activate-pack" => new { activated = Activated },
-                "player-status" => new ForgePlayerState(new(Path.GetTempPath(), "fixture", "25480438", !Running, true, Running, true, true, "observed", null), !Running, "Fixture ready", Account, null),
+                "player-status" => new ForgePlayerState(new(Path.GetTempPath(), "fixture", "25480438", !Running, true, Running, true, true, "observed", null, GalacticWar: War), !Running, "Fixture ready", Account, Mods),
                 "play" => new { @event = "started" },
                 _ => new { fixture = true }
             };

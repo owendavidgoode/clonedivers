@@ -4,7 +4,7 @@ using Clonedivers;
 
 internal static class ForgeFlowRegressionTests
 {
-    internal static async Task Run(Action<bool, string> check)
+    internal static async Task Run(string root, Action<bool, string> check)
     {
         check(ForgePresentation.SyncInstructions.Contains("Leave Apply import and auto-apply off"), "Linux sync instructions warn against both official import options");
         var wasRunning = Game.IsRunningCheck;
@@ -22,8 +22,9 @@ internal static class ForgeFlowRegressionTests
             var player = new LinuxForgePlayer(connection, new());
             progress.Clear();
             check(!await player.ActivateInstalledAsync(default, progress.Add) &&
-                progress.Single() is { Stage: "Checking installed pack", IsIndeterminate: true } && connection.ModeWrites == 1,
+                progress.Single() is { Stage: "Checking installed pack", IsIndeterminate: true, CanCancel: false } && connection.ModeWrites == 1,
                 "installed check starts immediately and reports no fictitious percent or extra selection");
+            await CommittedActivationAsync(root, check);
             await player.RefreshAsync(); await player.BeginAccountSyncAsync(); await player.RefreshAsync();
             check(player.RequestedAccountSync && ForgePresentation.Resolve(player.State, connected: true, syncing: player.RequestedAccountSync).Action == ForgeAction.Refresh,
                 "a requested sync waits while no verified capture is available");
@@ -91,6 +92,45 @@ internal static class ForgeFlowRegressionTests
             await VerifyRunHandoff(check);
         }
         finally { Game.IsRunningCheck = wasRunning; }
+    }
+
+    static async Task CommittedActivationAsync(string root, Action<bool, string> check)
+    {
+        var install = Path.Combine(root, "activation", "pfx", "drive_c", "Forge");
+        Directory.CreateDirectory(Path.Combine(install, "mods"));
+        var prefs = new LinuxForgePreferences { Mode = "empire", InstallRoot = install, DiscordRpcEnabled = false, SoundEffectsEnabled = false };
+        var connection = new Connection { ActivationGate = new(TaskCreationOptions.RunContinuationsAsynchronously), Account = new(true, true, "Imported") };
+        var player = new LinuxForgePlayer(connection, prefs);
+        await using var host = new LinuxForgeHost(["--forge"], prefs);
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        typeof(LinuxForgeHost).GetField("player", fields)!.SetValue(host, player);
+        using var cancellation = new CancellationTokenSource();
+        var progress = new List<OperationProgress>();
+        var heartbeat = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = player.ActivateInstalledAsync(cancellation.Token, p =>
+        {
+            progress.Add(p);
+            if (progress.Count == 2) heartbeat.SetResult();
+        });
+        await heartbeat.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        cancellation.Cancel();
+        connection.ActivationGate.SetResult(true);
+        check(await pending && connection.StatusReads == 1 && player.CanLaunch && progress.All(p => !p.CanCancel),
+            "installed activation stays non-cancellable through the heartbeat and refreshes a late commit");
+        try { await player.ActivateInstalledAsync(cancellation.Token); throw new Exception("FAIL: cancelled activation started"); }
+        catch (OperationCanceledException) { }
+        check(connection.ModeWrites == 1 && connection.StatusReads == 1, "cancellation before dispatch prevents another installed switch");
+
+        connection.OnActivate = () =>
+        {
+            connection.Account = new(true, false, "Fresh capture");
+            player.ResumeAccountSync(new(false, false, install));
+            ((CancellationTokenSource)typeof(LinuxForgeHost).GetField("workCts", fields)!.GetValue(host)!).Cancel();
+        };
+        await host.ApplyCustomizationNowAsync();
+        var notice = host.GetHomeState().ToastNotice;
+        check(notice?.StartsWith("Mode applied") == true && connection.Imports == 0 && player.NeedsAccountImport,
+            $"a late cancellation acknowledges the applied mode and leaves account import pending (notice={notice}, imports={connection.Imports})");
     }
 
     static async Task HomeImportDuringPoll(Action<bool, string> check)
@@ -306,9 +346,11 @@ internal static class ForgeFlowRegressionTests
         internal int Imports, Managers, Selections, StatusReads, ModeWrites;
         internal string? LastFailure, LastNotice;
         internal TaskCompletionSource? StatusGate;
-        internal Action? OnSelect;
+        internal TaskCompletionSource<bool>? ActivationGate;
+        internal Action? OnSelect, OnActivate;
         public async Task<JsonElement> RunAsync(IReadOnlyList<string> args, CancellationToken ct = default)
         {
+            ct.ThrowIfCancellationRequested();
             object result = new { fixture = true };
             switch (args[0])
             {
@@ -321,7 +363,8 @@ internal static class ForgeFlowRegressionTests
                         activeRunId = Running ? ActiveRunId : null
                     }; break;
                 case "select-mode": ModeWrites++; break;
-                case "activate-pack": result = new { activated = false }; break;
+                case "gameplay-status": result = Array.Empty<GameplayArtifact>(); break;
+                case "activate-pack": OnActivate?.Invoke(); result = new { activated = ActivationGate != null && await ActivationGate.Task }; break;
                 case "select-account": Selections++; OnSelect?.Invoke(); break;
                 case "open-manager": Managers++; break;
                 case "account-import": Imports++; Account = new(true, true, "Opened 1 owned Warbonds."); break;

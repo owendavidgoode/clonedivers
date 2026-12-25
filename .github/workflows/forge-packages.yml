@@ -113,8 +113,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with: {dotnet-version: '8.0.x'}
-      - name: Test Snap ownership and real Linux metadata
-        run: dotnet run --project Clonedivers.Linux.Tests -c Release -p:ForgeEdition=true -- --linux-feedback-only
+      - name: Test Forge player, downloads, Snap ownership and Linux metadata
+        run: dotnet run --project Clonedivers.Linux.Tests -c Release -p:ForgeEdition=true -- --linux-feedback-only --expected-forge-edition
       - name: Test companion platform and copy integrity
         shell: pwsh
         run: ./tools/test-forge-companion.ps1 -OutputRoot (Join-Path $env:RUNNER_TEMP 'forge-companion-tests')

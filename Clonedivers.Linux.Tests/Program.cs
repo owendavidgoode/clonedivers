@@ -31,10 +31,20 @@ try
         return 0;
     }
     ForgePresentationTests.Run(Check);
-    await ForgeFlowRegressionTests.Run(Check);
+    await ForgeFlowRegressionTests.Run(root, Check);
     await ForgePolishTests.Run(root, Check);
     LinuxFeedbackTests.Run(root, Check);
     await LinuxBootstrapTests.Run(root, Check);
+    Game.IsRunningCheck = () => false;
+    var beforeDownloads = passed;
+    await LinuxDownloadTests.Run(root, Check);
+    var beforePlayer = passed;
+    await LinuxForgePlayerTests.Run(root, Check);
+    if (args.Contains("--forge-channel-only") || args.Contains("--expected-forge-edition"))
+    {
+        Check(beforePlayer > beforeDownloads && passed > beforePlayer, "Forge CI ran LinuxDownloadTests and LinuxForgePlayerTests");
+        Check(ForgeEntryPolicy.ForgeEdition == args.Contains("--expected-forge-edition"), "the tested native assembly has the requested edition compiled in");
+    }
     if (args.Contains("--linux-feedback-only")) { Console.WriteLine($"ALL {passed} LINUX FEEDBACK FIXTURES PASSED (no game/Proton qualification)"); return 0; }
     if (args.Contains("--forge-channel-only"))
     {
@@ -54,16 +64,12 @@ try
         Check(LauncherUpdates.SelectRelease("""[{"tag_name":"linux-v999.0.0","draft":false,"assets":[{"name":"Clonedivers-linux-x64.tar.gz","state":"uploaded"}]}]""", "x64", forgeOnly: true) == null, "a legacy archive name alone is insufficient for a Forge release");
         var legacyUpdates = new LauncherUpdates(channelClient, channelFeed, Path.Combine(root, "ordinary-cache"), "x64", allowLegacyChannel: true);
         Check((await legacyUpdates.CheckAsync(force: true)).Available?.Version == "999.1.0", "the preserved Steam edition still detects versioned Linux releases for migration");
-        Check(ForgeEntryPolicy.ForgeEdition == args.Contains("--expected-forge-edition"), "the tested native assembly has the requested edition compiled in");
         var editionDefault = new LauncherUpdates(channelClient, channelFeed, Path.Combine(root, "edition-default-cache"), "x64");
         var defaultResult = await editionDefault.CheckAsync(force: true);
         Check(defaultResult.Available?.Version == (ForgeEntryPolicy.ForgeEdition ? "999.0.0" : "999.1.0"), "the package default selects its own update channel without a caller override");
         Console.WriteLine($"ALL {passed} FORGE CHANNEL FIXTURES PASSED (source fixtures only; no Proton/game qualification)");
         return 0;
     }
-    Game.IsRunningCheck = () => false;
-    await LinuxDownloadTests.Run(root, Check);
-    await LinuxForgePlayerTests.Run(root, Check);
     Check(!DesktopProgram.UseTerminal(Array.Empty<string>(), true) && DesktopProgram.UseTerminal(Array.Empty<string>(), false), "desktop stays default with a display; headless sessions route to the TUI");
     Check(DesktopProgram.UseTerminal(new[] { "--tui" }, true) && !DesktopProgram.UseTerminal(new[] { "--gui" }, false), "explicit GUI and TUI choices override environment detection");
     Check(!DesktopProgram.UseTerminal(new[] { "--game", "status", "--manifest", "report" }, true), "option values are never mistaken for command names during interface routing");

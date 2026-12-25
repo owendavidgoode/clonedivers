@@ -4,7 +4,9 @@ namespace Clonedivers;
 
 internal static class LinuxForgeTerminal
 {
-    internal static async Task<int> RunAsync(string[] args)
+    internal static async Task<int> RunAsync(string[] args,
+        Func<LinuxForgePreferences, string, CancellationToken, Task<LinuxForgePlayer>>? connect = null,
+        string? privateDirectory = null)
     {
         if (args.Contains("--version")) { Console.WriteLine("Clonedivers Forge Linux " + AppInfo.Version); return 0; }
         if (args.Contains("--help") || args.Contains("-h"))
@@ -12,11 +14,13 @@ internal static class LinuxForgeTerminal
             Console.WriteLine("""
                 Clonedivers Forge for Linux
                 --forge --gui                     Open Regular / Clones / Empire desktop
-                --forge [--forge-root PATH] status Read readiness as JSON without starting a game
-                --forge --plain status             Show a short readiness summary
-                --forge [--forge-root PATH] mods   Read the official mod catalog
-                --forge [--forge-root PATH] account Read verified account import status
-                --forge [--forge-root PATH] report Save a local Forge support ZIP
+                --forge report                    Save a local support ZIP without connecting
+                Connecting can change game settings, mods and local account data.
+                --forge --allow-maintenance status  Show live readiness as JSON (--plain for a summary)
+                --forge --allow-maintenance mods    Show the official mod catalog
+                --forge --allow-maintenance account Show verified account import status
+                --forge --allow-maintenance report  Include live status in the support ZIP
+                --forge-root PATH selects the Forge installation.
                 --forge-resources PATH selects the complete companion package.
                 Commands preserve the dedicated prefix and official namespace/sandbox.
                 Linux gameplay/account capture and Windows/Linux co-op are unqualified.
@@ -29,29 +33,41 @@ internal static class LinuxForgeTerminal
         Console.CancelKeyPress += stop;
         try
         {
-            var preferences = LinuxForgePreferences.Load();
+            string? installRoot = null;
             var resources = Path.Combine(AppContext.BaseDirectory, "forge");
             var command = "status";
+            var allowMaintenance = false;
             for (var i = 0; i < args.Length; i++)
                 switch (args[i])
                 {
                     case "--forge": case "--terminal": case "--tui": case "--plain": break;
-                    case "--forge-root": preferences.InstallRoot = Value(args, ref i); break;
+                    case "--allow-maintenance": allowMaintenance = true; break;
+                    case "--forge-root": installRoot = Value(args, ref i); break;
                     case "--forge-resources": resources = Value(args, ref i); break;
                     case "status": case "mods": case "account": case "report": command = args[i]; break;
                     default: throw new ArgumentException("Unsupported Forge diagnostic argument. Use --forge --help; player actions are in the desktop launcher.");
                 }
+            if (!allowMaintenance && command != "report")
+                throw new InvalidOperationException("Connecting to Forge can change game settings, mods and local account data. Use --allow-maintenance for live diagnostics or report for an offline ZIP.");
+            var preferences = LinuxForgePreferences.Load(privateDirectory == null ? null : Path.Combine(privateDirectory, "forge.json"));
+            if (installRoot != null) preferences.InstallRoot = installRoot;
+            connect ??= LinuxForgePlayer.ConnectAsync;
             if (command == "report")
             {
                 // Export the Forge workflow even if its connection cannot start. Do not
                 // silently fall back to Steam metadata and an unrelated old recording.
                 ForgePlayerState? state = null; string? error = null;
-                try { await using var connection = await LinuxForgePlayer.ConnectAsync(preferences, resources, cancellation.Token); state = connection.State; }
-                catch (Exception ex) when (ex is not OperationCanceledException) { error = ex.Message; }
-                Console.WriteLine(LinuxSupport.SaveReport(null, new Settings(), forge: new(preferences.InstallRoot, preferences.Mode, state, error)));
+                if (!allowMaintenance) error = "Offline report. Live status requires --allow-maintenance.";
+                else
+                {
+                    try { await using var connection = await connect(preferences, resources, cancellation.Token); state = connection.State; }
+                    catch (Exception ex) when (ex is not OperationCanceledException) { error = ex.Message; }
+                }
+                Console.WriteLine(LinuxSupport.SaveReport(null, new Settings(), configDirectory: privateDirectory, home: privateDirectory,
+                    forge: new(preferences.InstallRoot, preferences.Mode, state, error)));
                 return 0;
             }
-            await using var player = await LinuxForgePlayer.ConnectAsync(preferences, resources, cancellation.Token);
+            await using var player = await connect(preferences, resources, cancellation.Token);
             if (command == "mods") Console.WriteLine(JsonSerializer.Serialize(player.State?.Mods, HellForgePack.Json));
             else if (command == "account") Console.WriteLine(JsonSerializer.Serialize(player.State?.Account, HellForgePack.Json));
             else if (args.Contains("--plain"))

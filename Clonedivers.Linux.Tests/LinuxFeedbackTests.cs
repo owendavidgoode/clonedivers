@@ -7,6 +7,7 @@ internal static class LinuxFeedbackTests
     internal static void Run(string root, Action<bool, string> check)
     {
         var folder = Path.Combine(root, "linux-feedback"); Directory.CreateDirectory(folder);
+        SteamRecoveryShortcut(folder, check);
         foreach (var reportedLength in new long[] { 0, 4096, -1 })
         {
             using var stream = new VirtualFile("0x1002\n", reportedLength);
@@ -61,6 +62,34 @@ internal static class LinuxFeedbackTests
             check(LinuxSystemInfo.Head(osLink, 8192).Contains("Fixture distro"), "normal os-release symlink is accepted only by the read-only metadata collector");
             check(LinuxSystemInfo.Head("/proc/sys/kernel/osrelease", 256) != "unknown" && LinuxSystemInfo.Head("/etc/os-release", 8192).Contains("PRETTY_NAME=") && LinuxSystemInfo.Cpu() != "unknown", "real Linux kernel, distribution and procfs CPU metadata are nonempty");
         }
+    }
+
+    static void SteamRecoveryShortcut(string folder, Action<bool, string> check)
+    {
+        var data = Path.Combine(folder, "desktop data");
+        var previous = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+        try
+        {
+            Environment.SetEnvironmentVariable("XDG_DATA_HOME", data);
+            var apps = Directory.CreateDirectory(Path.Combine(data, "applications")).FullName;
+            var normal = Path.Combine(apps, "clonedivers.desktop");
+            if (ForgeEntryPolicy.ForgeEdition) File.WriteAllText(normal, "Forge entry");
+            var path = DesktopShortcut.Install();
+            var lines = File.ReadAllLines(path);
+            var id = Path.GetFileNameWithoutExtension(path);
+            var exec = lines.Single(line => line.StartsWith("Exec=", StringComparison.Ordinal));
+            var args = exec.Split(' ').TakeLast(2).ToArray();
+            check(exec.StartsWith("Exec=" + DesktopShortcut.QuoteArgument(Environment.ProcessPath!), StringComparison.Ordinal) &&
+                lines.Contains("Terminal=false") && args.SequenceEqual(["--steam", "--gui"]) &&
+                ForgeEntryPolicy.Normalize(args, ForgeEntryPolicy.ForgeEdition).SequenceEqual(["--gui"]),
+                "Steam recovery shortcut routes the quoted executable to the Steam GUI");
+            check(lines.Contains("Icon=" + id) && File.Exists(Path.Combine(data, "icons", "hicolor", "scalable", "apps", id + ".svg")) &&
+                (ForgeEntryPolicy.ForgeEdition
+                ? path == Path.Combine(apps, "clonedivers-steam.desktop") && lines.Contains("Name=Clonedivers (Steam)") && File.ReadAllText(normal) == "Forge entry"
+                : path == normal && lines.Contains("Name=Clonedivers")),
+                "Steam recovery shortcut preserves the normal Forge entry and the legacy edition identity");
+        }
+        finally { Environment.SetEnvironmentVariable("XDG_DATA_HOME", previous); }
     }
 
     sealed class VirtualFile(string content, long reportedLength) : MemoryStream(Encoding.UTF8.GetBytes(content))
