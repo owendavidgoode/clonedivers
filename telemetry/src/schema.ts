@@ -58,8 +58,8 @@ export function sanitizeText(raw: string, allowNewlines = false): string {
     ? text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
     : text.replace(/[\x00-\x1f\x7f]/g, ' ');
   text = text
-    .replace(/([\\/](?:Users|home)[\\/]+|(?<![\w./-])\/(?:run\/)?media\/)[^/\\\r\n"']+/gi, '$1<user>')
-    .replace(/(?:\b[a-z][a-z0-9+.-]{1,31}:(?:\\{0,4}\/){2}|(^|[\s"'(=])\/\/[a-z0-9.-]+\.[a-z]{2,}\b)[^\s"]*/gi, '$1<url-redacted>')
+    .replace(/([\\/](?:Users|home)[\\/]+|(?<![\w./-])\/(?:run\/)?media\/)[^/\\\r\n"']+(?:'[a-z0-9_][^/\\\r\n"']*)*/gi, '$1<user>')
+    .replace(/(?:\b[a-z][a-z0-9+.-]{1,31}:(?:\\{0,4}\/){2}|(^|[\s"'(=])\/\/(?:[a-z0-9_.-]+\.[a-z]{2,}\b|(?:[a-z0-9_.-]+|\[[\da-f:.]+\])(?::\d{1,5}\b|(?::\d{1,5})?\/)))[^\s"']*/gi, '$1<url-redacted>')
     .replace(/(?<![a-z0-9._%+-])[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi, '<email>')
     .replace(/(?<![\p{L}\p{N}_]|::)(?:[\da-f]{1,4}:[\da-f]{0,4}:|::)[\da-f:.]{0,43}(?:%[\w.-]+)?(?![:\p{L}\p{N}_])/giu,
       v => isIPv6(v.split('%', 1)[0].replace(/\.$/, '')) ? '<ip>' : v)

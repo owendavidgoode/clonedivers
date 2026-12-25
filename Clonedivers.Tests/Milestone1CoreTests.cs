@@ -1480,9 +1480,12 @@ internal static class Milestone1CoreTests
             "numeric and named IPv6 zones are removed with the address");
         Expect("file:///C:/Users/Canary User/AppData/log C://Users/Canary User/Game", "<url-redacted> C://Users/<user>/Game",
             "file URLs and doubled drive separators do not expose multi-word profile names");
-        Expect("C:/Games/Helldivers 2/data//9ba626afa44a3aa3.patch_0 // shader //cdn.example.org/private?token=x",
-            "C:/Games/Helldivers 2/data//9ba626afa44a3aa3.patch_0 // shader <url-redacted>",
+        Expect("C:/Games/Helldivers 2/data//9ba626afa44a3aa3.patch_0 // shader //comment //cdn.example.org/private?token=x",
+            "C:/Games/Helldivers 2/data//9ba626afa44a3aa3.patch_0 // shader //comment <url-redacted>",
             "local archive names and comments survive while protocol-relative URLs are masked");
+        Expect("cannot open //JONES-NAS/Backups/AlexJones/pack.zip or //fileserver:8443/private/Owen.zip?sig=Abc_123 or '/media/O'Connor Family/SteamLibrary/pack.zip'",
+            "cannot open <url-redacted> or <url-redacted> or '/media/<user>/SteamLibrary/pack.zip'",
+            "single-label network authorities and apostrophe-containing profile mounts are masked");
         var host = Environment.MachineName;
         Expect($"{host.ToLowerInvariant()} {host}I R{host} x-{host}-x <{host}>", $"<host> {host}I R{host} x-{host}-x <{host}>",
             "local hostname matching leaves identifiers, other hosts and redaction tags intact");

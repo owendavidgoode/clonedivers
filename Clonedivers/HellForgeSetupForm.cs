@@ -642,6 +642,13 @@ internal sealed class HellForgeSetupForm : Form
                 if (retryImport) detail.Text = "Could not verify your capture. Retry import. " + accountState?.Message;
                 return;
             }
+            var client = new HellForgeClient(HellForgeCommands.ValidateRoot(InstallationRoot, refresh: true), HellForgeForm.CreateCommands(InstallationRoot));
+            status = await client.StatusAsync(lifetime.Token);
+            lifetime.Token.ThrowIfCancellationRequested();
+            HellForgeCommands.ValidateRoot(InstallationRoot, refresh: true);
+            gameReady = status.GameCopyReady && status.RunnerReady && !status.Running && status.CompatibilityProblem == null;
+            if (!gameReady || status.RecoveryProblem != null)
+                throw new InvalidOperationException(status.CompatibilityProblem ?? status.RecoveryProblem ?? "Finish setting up Forge and the game copy before syncing your account.");
             HellForgeSetup.EnsureFreshProfileDirectory(InstallationRoot, status);
             if (action == SetupSyncAction.Capture && HellForgeAccountSync.Available(InstallationRoot))
             {
@@ -652,7 +659,7 @@ internal sealed class HellForgeSetupForm : Form
                 await ImportDetectedCaptureAsync(lifetime.Token);
                 return;
             }
-            await CreateClient(InstallationRoot).RequireAccountProfileAsync(lifetime.Token);
+            await client.RequireAccountProfileAsync(lifetime.Token);
             await CreateAccount(InstallationRoot).PrepareForCaptureAsync(lifetime.Token);
             HellForgeForm.OpenManager(InstallationRoot);
             detail.Text = "HellForge opened. Choose Profile > Account sync > Sync Inventory (default), pass HD2's title screen, then close HD2 and HellForge.";
@@ -1019,7 +1026,7 @@ internal sealed class HellForgeSetupForm : Form
             }
         }
         catch (OperationCanceledException) { }
-        catch (Exception e) { gameReady = false; detail.Text = "Setup is not ready yet. " + HellForgeForm.FailureSummary(e.Message); }
+        catch (Exception e) { status = null; gameReady = false; detail.Text = "Setup is not ready yet. " + HellForgeForm.FailureSummary(e.Message); }
         finally { polling = false; completed.TrySetResult(); if (!IsDisposed) UpdateView(); }
     }
 

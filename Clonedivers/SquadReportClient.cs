@@ -253,9 +253,9 @@ public sealed class SquadReportClient
     const string Octet = @"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9]?[0-9])";
     static readonly Regex UploadIpv4 = new($@"(?<![0-9]\.?){Octet}(?:\.{Octet}){{3}}(?![0-9]|\.[0-9])", RegexOptions.None, RegexTimeout);
     static readonly Regex UploadIpv6 = new(@"(?i)(?:\b[0-9a-f]{1,4}:[0-9a-f]{0,4}:|::)[0-9a-f:.]*(?:%[\w.-]+)?", RegexOptions.NonBacktracking);
-    static readonly Regex UploadUrl = new(@"(?i)(?:\b[a-z][a-z0-9+.-]+:(?:\\*/){2}|(^|[\s""'(=])//[a-z0-9.-]+\.[a-z]{2,}\b)[^\s""]*", RegexOptions.NonBacktracking);
+    static readonly Regex UploadUrl = new(@"(?i)(?:\b[a-z][a-z0-9+.-]+:(?:\\*/){2}|(^|[\s""'(=])//(?:[a-z0-9_.-]+\.[a-z]{2,}\b|(?:[a-z0-9_.-]+|\[[0-9a-f:.]+\])(?::[0-9]{1,5}\b|(?::[0-9]{1,5})?/)))[^\s""']*", RegexOptions.NonBacktracking);
     static readonly Regex UploadUncHost = new(@"(?<![\w:\\/])\\{2,}[^\\/\s""]+", RegexOptions.None, RegexTimeout);
-    static readonly Regex UploadProfile = new(@"(?i)([\\/](?:Users|home)[\\/]+|(?:^|[^\w./-])/(?:run/)?media/)[^\\/""'\r\n]+", RegexOptions.NonBacktracking);
+    static readonly Regex UploadProfile = new(@"(?i)([\\/](?:Users|home)[\\/]+|(?:^|[^\w./-])/(?:run/)?media/)[^\\/""'\r\n]+(?:'[a-z0-9_][^\\/""'\r\n]*)*", RegexOptions.NonBacktracking);
     static readonly Regex? UploadMachineName = string.IsNullOrWhiteSpace(Environment.MachineName) ? null :
         new($@"(?<![\w<-]){Regex.Escape(Environment.MachineName)}(?![\w>-])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeout);
 
