@@ -50,6 +50,26 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual(m["objectives"], self.end["objectives"])
         self.assertEqual(m["projectedBaseOnly"], dict(experience=1175, medals=0, requisition=0))
 
+    def test_ready_reads_only_through_the_accepted_start(self):
+        stamp = "2026-12-06T00:00:01.997+00:00"
+        # The next body may already exist before its request completion is logged.
+        (self.bodies / "000002990-Operation_Mission_SetMaxRewards.json").write_text("{}")
+        mission, = op.receipt(self.root, through_start=stamp)["missions"]
+        self.assertEqual((mission["difficulty"], mission["state"]), (12, "started"))
+        with self.assertRaisesRegex(ValueError, "orphan"):
+            op.receipt(self.root)
+
+    def test_start_cannot_disagree_with_the_operation_difficulty(self):
+        path = self.bodies / "000001990-Operation_Mission_Start.json"
+        for field in ("difficulty", "difficultyType"):
+            with self.subTest(field=field):
+                path.write_text(json.dumps(dict(self.start, **{field: 11})))
+                with self.assertRaisesRegex(ValueError, "difficulty"):
+                    op.receipt(self.root, through_start="2026-12-06T00:00:01.997+00:00")
+        path.write_text(json.dumps(self.start))
+        with self.assertRaisesRegex(ValueError, "accepted start not found"):
+            op.receipt(self.root, through_start="2026-12-06T00:00:02.997+00:00")
+
     def test_abandon_then_start(self):
         self.cap()
         self.add(op.ABANDON, dict(operationIds=[2]), 3)

@@ -2174,6 +2174,100 @@ class SoakTests(unittest.TestCase):
         self.assertGreater(self.clock.monotonic(), 1540)
         game.driver.leave.assert_not_called()
 
+    def briefing_game(self, labels):
+        game = self.game()
+        game.ship_walk = game.key = Mock()
+        game.driver.wait_for_briefing = game.driver.verify_current_fixture = Mock()
+        game.driver.probe = Mock()
+        game.driver.probe.board.return_value = dict(host=True, sel_difficulty=12, sel_planet=114,
+                                                    sel_mission=60, sel_op=92)
+        game.driver.catalogue = lambda *_: [dict(mission=60, operation_index=92, difficulty=12)]
+        game.driver.view = lambda: dict(drop=int("confirm_drop" in game.routes))
+        game.routes = []
+        game.action_route = lambda name, _: game.routes.append(name)
+        game.capture = Mock(side_effect=[self.root / f"{i}-briefing.png" for i in range(len(labels))])
+        game.text = Mock(side_effect=labels)
+        game.mission["number"] = 2
+        game.manifest = {}
+        return game
+
+    def test_animated_briefing_retries_fresh_badges_without_replaying_input(self):
+        game = self.briefing_game(["", "12 - ULTRAHILL"])
+        start = self.ns
+        game.visible_briefing()
+        self.assertGreater(self.ns, start)
+        self.assertEqual(game.routes, ["landing", "confirm_drop"])
+        self.assertEqual([call.args[0].name for call in game.text.call_args_list],
+                         ["0-briefing.png", "1-briefing.png"])
+        self.assertEqual(game.mission["briefingOcr"], dict(confirmed=True, attempts=2, png="1-briefing.png"))
+        self.assertNotIn("difficulty", game.report)
+
+    def test_transient_briefing_frame_retried_but_never_confirm_a_blank_screen(self):
+        game = self.briefing_game(["12 - ULTRAKILL"])
+        game.capture.side_effect = [None, self.root / "settled.png"]
+        game.visible_briefing()
+        self.assertEqual(game.mission["briefingOcr"]["attempts"], 2)
+        game.text.assert_called_once()
+        blank = self.briefing_game([])
+        blank.capture.side_effect = [None] * qa.SOAK_BRIEFING_TRIES
+        with self.assertRaisesRegex(qa.Blocked, "usable briefing"):
+            blank.visible_briefing()
+        blank.text.assert_not_called()
+        self.assertEqual(blank.routes, ["landing"])
+
+    def test_unreadable_redeployment_still_needs_this_accepted_d12_start(self):
+        # Replay the second Ready using the two real backend lifecycles from
+        # the fake-clock loss simulator. Neither an earlier D12 nor OCR suffices.
+        prior = self.simulate([2, 2]).report["missions"]
+        game = self.briefing_game(["unreadable"] * qa.SOAK_BRIEFING_TRIES)
+        game.visible_briefing()
+        self.assertFalse(game.mission["briefingOcr"]["confirmed"])
+        self.assertEqual(game.capture.call_count, qa.SOAK_BRIEFING_TRIES)
+        self.assertEqual(game.routes, ["landing", "confirm_drop"])
+        cursor = SimpleNamespace(accepted=prior[1]["start"], read=lambda: True)
+        ready = Mock(return_value=[True, "accepted", cursor])
+        with patch.dict(qa.sys.modules, holistic_qa=SimpleNamespace(ordinary_ready=ready)):
+            game.ready()
+            self.assertEqual(game.report["difficulty"], 12)
+            self.assertEqual(game.mission["receipt"]["operationId"], 2)
+            self.assertEqual(game.mission["receipt"]["state"], "started")
+            cursor.accepted = prior[0]["start"]
+            with self.assertRaisesRegex(qa.Blocked, "wrong D12"):
+                game.ready()
+            cursor.accepted = prior[1]["start"]
+            second = self.briefing_game(["12 - ULTRAKILL"])
+            second.visible_briefing()
+            path = self.root / "backend/mission-bodies" / prior[1]["receipt"]["create"]["file"]
+            body = qa.read(path)
+            body["operations"][0]["difficulty"] = 11
+            qa.save(path, body)
+            with self.assertRaisesRegex(qa.Blocked, "wrong D12"):
+                second.ready()
+            self.assertNotIn("difficulty", second.report)
+
+    def test_ocr_retry_never_bypasses_board_or_budget_checks(self):
+        game = self.briefing_game(["unreadable", "12 ULTRAKILL"])
+        def changed(*_):
+            game.driver.probe.board.return_value["sel_difficulty"] = 11
+            return ""
+        game.text.side_effect = changed
+        with self.assertRaisesRegex(qa.Blocked, "selection"):
+            game.visible_briefing()
+        self.assertEqual(game.routes, ["landing"])
+        game = self.briefing_game(["", "12 ULTRAKILL"])
+        game.soak_deadline = self.clock.monotonic()+.1
+        with self.assertRaises(qa.SoakBudget):
+            game.visible_briefing()
+        self.assertEqual(game.routes, ["landing"])
+        self.assertEqual(game.capture.call_count, 1)
+
+    def test_feature_phase_still_requires_visible_ultrakill(self):
+        game = self.briefing_game(["unreadable"])
+        game.soaking = False
+        with self.assertRaisesRegex(qa.Blocked, "ULTRAKILL"):
+            game.visible_briefing()
+        self.assertEqual(game.routes, ["landing"])
+
     def test_active_final_mission_leaves_at_requested_duration(self):
         game = self.simulate([560], target=560, natural=False)
         self.assertEqual(game.report["creditedSeconds"], 560)
@@ -2462,6 +2556,29 @@ class SoakTests(unittest.TestCase):
                       "anomalies=[0xB7520003]", "late/early FPS=0.825"):
             self.assertIn(field, line)
 
+    def test_slow_teardown_is_visible_but_does_not_block_a_later_clean_run(self):
+        self.publish(self.report("clones-soak"))
+        slow = self.report()
+        slow.update(deaths=6, anomalies=[])
+        slow["exit"].update(game=-1219362813, gameExitedNaturally=True, reportedGame=0, reportedRunner=0,
+                            jobActiveAtStop=1, jobEmpty=True, backendStopped=True, missionAccepted=True,
+                            stateAtQuit="ship", gameQuitRequested=True, unassisted=False, harnessClean=False,
+                            startEpoch=100, quitRequestEpoch=1500.1, quitEpoch=1500.15, endEpoch=1507.405)
+        qa.classify_soak_exit(slow, self.root)
+        self.publish(slow)
+        self.assertEqual(slow["verdict"], "incomplete")
+        self.assertFalse(slow["candidateFailures"])
+        self.assertIn("slow-teardown 0xB7520003 quit-to-job-stop<=7.305s session=1407.405s", qa.soak_summary(slow))
+        first = qa.soak_verdict(self.root)
+        self.assertEqual(first["modes"]["empire-soak"]["anomalies"], slow["anomalies"])
+        self.assertEqual(first["verdict"], "incomplete")
+        self.publish(self.report())
+        later = qa.soak_verdict(self.root)
+        self.assertEqual(later["verdict"], "passed")
+        self.assertFalse(later["blockingFailures"])
+        self.assertEqual(later["anomalies"], [dict(slow["anomalies"][0], phase="empire-soak",
+                                                   attemptId=slow["attemptId"])])
+
     def test_incomplete_interrupted_and_performance_verdict(self):
         good = self.report()
         for changes in (dict(creditedSeconds=480), dict(requestedSeconds=541), dict(restored=False),
@@ -2701,7 +2818,7 @@ class SoakFinalization(unittest.TestCase):
 
     def simulate(self, *, interrupted=False, crash=False, missing=False, assisted=False, handshake=False,
                  early_exit=False, forced=False, restore_failed=False, game_exit=0, result_fields=None,
-                 accepted=False, obstructed=False, signalled=False, how="quit"):
+                 accepted=False, obstructed=False, signalled=False, how="quit", teardown_seconds=None):
         import perf_capture
         import soak_performance
         from idle_desktop import DesktopPause
@@ -2715,6 +2832,7 @@ class SoakFinalization(unittest.TestCase):
         args.launcher_exe.write_bytes(b"candidate")
         args.catalog.write_bytes(b"catalog")
         active, calls = {}, []
+        exit_time = Mock(return_value=None)
         manifest = dict(session="ours", target="hellforge", pid=17, created=77, runner_pid=19, profile=qa.PROFILE,
                         preset="private", privacy="invite", run=str(root), hellforge_run=str(run), condition="mods",
                         facts=dict(build=qa.BUILD), agent=True)
@@ -2764,14 +2882,15 @@ class SoakFinalization(unittest.TestCase):
             if forced and not kwargs["kill"]:
                 raise TimeoutError("quit timed out")
             calls.append("quit")
+            stamp = qa.now()
+            commit = qa.datetime.fromisoformat(stamp).timestamp()+33.401
+            quit_at = qa.datetime.fromtimestamp(commit, qa.timezone.utc).isoformat()
             if how == "quit" and not forced and not early_exit:
                 kwargs["note"]("already on the ship")
-                kwargs["note"]("asked the game to quit")
+                with patch.object(qa.time, "time", return_value=commit-.05):
+                    kwargs["note"]("asked the game to quit")
             if signalled:
                 kwargs["note"]("the session runner is still running; asking it to stop")
-            stamp = qa.now()
-            quit_at = qa.datetime.fromtimestamp(qa.datetime.fromisoformat(stamp).timestamp()+33.401,
-                                                 qa.timezone.utc).isoformat()
             (run / "backend").mkdir()
             request = dict(path="/Operation/Mission/Start" if accepted else "/other", status=200,
                            method="POST", outcome="mission_started" if accepted else "acknowledged",
@@ -2793,8 +2912,13 @@ class SoakFinalization(unittest.TestCase):
             if not missing:
                 result = dict(runId=run.name, gamePid=17, gameLaunched=True,
                               exitCode=0, gameExitCode=1 if early_exit else 0,
-                              startedUtc="2026-01-01T00:00:00Z", completedUtc=quit_at,
+                              startedUtc=stamp, completedUtc=quit_at,
                               jobEmpty=True, backendStopped=True, gameExitedNaturally=True)
+                if teardown_seconds is not None:
+                    exit_time.return_value = commit + teardown_seconds
+                    # Backend/file cleanup can finish well after the game is gone.
+                    result.update(jobActiveAtStop=1, completedUtc=qa.datetime.fromtimestamp(
+                        exit_time.return_value + 30, qa.timezone.utc).isoformat())
                 qa.save(run / "result.json", {**result, **(result_fields or {})})
             active.clear()
             return dict(exit={"how": "kill" if forced else how},
@@ -2836,7 +2960,7 @@ class SoakFinalization(unittest.TestCase):
                           require_desktop=Mock(), live_environment=Mock(), staged_launcher=Mock(),
                           dump_inventory=Mock(side_effect=[{}, {"new.dmp": (1, 2)} if crash else {}]),
                           validate_result=Mock(), switches_off=Mock(return_value=True), wait_for=wait,
-                          process_handle=Mock(side_effect=lambda pid: Mock(pid=pid)),
+                          process_handle=Mock(side_effect=lambda pid: Mock(pid=pid)), game_exit_epoch=exit_time,
                           exit_code=lambda handle, _: game_exit if handle.pid == 17 else 0))
         recorder = self.enterContext(patch.object(perf_capture, "capture"))
         self.enterContext(patch.object(soak_performance, "analyze", return_value=dict(windows={}, errors=[])))
@@ -2888,6 +3012,37 @@ class SoakFinalization(unittest.TestCase):
         self.assertEqual(result["candidateFailures"], [])
         self.assertEqual([a["codeHex"] for a in result["anomalies"]], ["0x00000007"])
         self.assertFalse(result["exit"]["missionAccepted"])
+
+    def test_job_stop_inside_grace_after_ready_uses_game_exit_time(self):
+        result = self.simulate(accepted=True, game_exit=-1219362813, teardown_seconds=6.1)
+        self.assertEqual(result["verdict"], "incomplete")
+        self.assertFalse(result["candidateFailures"] or result["exit"]["unassisted"])
+        self.assertTrue(result["exit"]["missionAccepted"])
+        self.assertEqual(result["anomalies"], [dict(kind="slow-teardown", codeHex="0xB7520003", sources=["game"],
+                                                      stateAtQuit="ship", secondsSinceLoad=33.401, quitToJobStopSeconds=6.15,
+                                                      timingSource="game-exit", sessionSeconds=69.501)])
+        self.assertIn("slow-teardown 0xB7520003 quit-to-job-stop=6.150s session=69.501s", qa.soak_summary(result))
+
+    def test_game_alive_at_grace_deadline_is_sticky_even_with_zero_exit(self):
+        for code in (0, 0xB7520003):
+            with self.subTest(code=code):
+                result = self.simulate(accepted=True, game_exit=code, teardown_seconds=20.)
+                self.assertEqual(result["verdict"], "failed")
+                self.assertIn("20 s grace", str(result["candidateFailures"]))
+                self.assertFalse(result["anomalies"])
+
+    def test_short_teardown_does_not_excuse_any_other_failure(self):
+        for options in (dict(crash=True), dict(assisted=True), dict(forced=True), dict(signalled=True),
+                        dict(result_fields={"gameHung": {}}), dict(result_fields={"stuckQuitting": {}}),
+                        dict(result_fields={"jobActiveAtStop": 0}), dict(result_fields={"gameExitCode": 1}),
+                        dict(result_fields={"gameExitedNaturally": False, "gameClose": {"outcome": "ClosedByItself"}})):
+            with self.subTest(options=options):
+                result = self.simulate(accepted=True, game_exit=0xB7520003, teardown_seconds=5., **options)
+                self.assertTrue(result["candidateFailures"])
+                self.assertFalse(result["anomalies"])
+        unnatural = self.simulate(result_fields={"gameExitedNaturally": False,
+                                                 "gameClose": {"outcome": "AlreadyExited"}})
+        self.assertIn("game did not exit naturally", unnatural["candidateFailures"])
 
     def test_accepted_ready_before_telemetry_is_sticky_even_with_no_credit(self):
         result = self.simulate(accepted=True, game_exit=0xB7520003)
@@ -3014,6 +3169,18 @@ class SoakFinalization(unittest.TestCase):
 
 
 class SessionSafety(unittest.TestCase):
+    def test_game_exit_time_uses_the_owned_process_filetime(self):
+        def times(handle, created, exited, *_):
+            self.assertEqual(handle.value, 91)
+            created._obj.value = 116444736000000000
+            exited._obj.value = 116444736061250000
+            return True
+        dll = SimpleNamespace(kernel32=SimpleNamespace(GetProcessTimes=times))
+        with patch.object(qa.ctypes, "windll", dll, create=True):
+            self.assertEqual(qa.game_exit_epoch(91, 116444736000000000), 6.125)
+            with self.assertRaisesRegex(qa.Blocked, "foreign"):
+                qa.game_exit_epoch(91, 116444736000000001)
+
     def test_stop_first_then_exit_wait_without_game_window_message(self):
         manifest = {"pid": 7, "session": "owned"}
         state, session, windows = Mock(), Mock(), Mock()

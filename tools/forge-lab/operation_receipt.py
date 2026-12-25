@@ -84,7 +84,7 @@ def projection(level, won, objectives):
                 medals=medals if won else 0, requisition=200 * i if won else 0)
 
 
-def receipt(backend):
+def receipt(backend, *, through_start=None):
     operations, missions, ends = {}, [], {}
     active = None
     for route, body, event in events(Path(backend)):
@@ -115,10 +115,17 @@ def receipt(backend):
             index = number(body, "missionIndex")
             require(planet == number(body, "planetIndex") and index in indexes and 1 <= level <= 12,
                     "start differs from operation")
+            for field in ("difficulty", "difficultyType"):
+                if field in body:
+                    require(number(body, field) == level, "start difficulty differs from operation")
             active = dict(operationId=op, missionIndex=index, planetIndex=planet,
                           territoryIndex=number(body, "territoryIndex"), difficulty=level,
                           create=create, start=event, state="started", afterEnd=[], retries=[])
             missions.append(active)
+            if through_start is not None and event["timeUtc"] == through_start:
+                # Live Ready can race the next body's write before its request
+                # is logged. Only the final reconciliation reads the whole trace.
+                break
         elif route == CAP:
             mid = identity(body)
             require(active and mid not in ends and active.get("missionId", mid) == mid, "unexpected cap identity")
@@ -149,6 +156,8 @@ def receipt(backend):
             ends[mid] = active
             active = None
     require(missions, "no mission started")
+    if through_start is not None:
+        require(missions[-1]["start"]["timeUtc"] == through_start, "accepted start not found")
     return dict(schema=1, scope="backend-capture-only", missions=missions, paymentVerified=False,
                 uiVerified=False, restartVerified=False, qualified=False)
 
