@@ -1,4 +1,4 @@
-# Detached ECDSA P-256 release metadata signer and verifier (Windows PowerShell 5.1 & PowerShell 7+).
+# Detached ECDSA P-256 release metadata signer and verifier (Windows PowerShell 5.1 & PowerShell 7.2+).
 # Signs canonical release payloads ("clonedivers-release-v1|{channel}|{version}|{url}|{size}|{sha256}")
 # for Windows manifest feeds (app.signature) and Linux clonedivers-forge-channel.json.
 param(
@@ -20,6 +20,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($PSVersionTable.PSEdition -eq 'Core' -and $PSVersionTable.PSVersion -lt [Version]'7.2.0') {
+    throw "sign-release.ps1 on PowerShell Core requires PowerShell 7.2+ (.NET 6+); detected $($PSVersionTable.PSVersion)."
+}
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
