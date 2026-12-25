@@ -12,6 +12,7 @@
 #define CLONEDIVERS_HOST_OPTIONS_H
 
 #include <ctype.h>
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -55,12 +56,20 @@ typedef enum CdActiveMode {
     CD_MODE_REGULAR = 3
 } CdActiveMode;
 
+typedef enum CdDirectorMode {
+    CD_DIRECTOR_STANDARD           = 0,
+    CD_DIRECTOR_CAMPAIGN_ARC       = 1,
+    CD_DIRECTOR_ADAPTIVE_FRONTLINE = 2,
+    CD_DIRECTOR_BEHIND_ENEMY_LINES = 3
+} CdDirectorMode;
+
 typedef struct CdHostOptions {
     int format;
     CdChaosIntensity chaos_intensity;
     CdHeavySeafMode heavy_seaf;
     CdTheaterPreset theater_preset;
     CdActiveMode active_mode;
+    CdDirectorMode director_mode;
     int faster_corpse_cleanup;
     int corpse_delay_seconds;    /* -1 when omitted; 0..120 when overridden */
     int corpse_turbo_reaper;     /* 1 only when explicitly enabled in JSON (default 0) */
@@ -71,6 +80,7 @@ typedef struct CdHostOptions {
     int seaf_wave_ceiling;       /* -1 when omitted; 6..600 when overridden */
     int map_radius_permille;     /* -1 when omitted; 380..950 when overridden (920 = 0.92f = 942m) */
     uint64_t mtime_100ns;
+    uint32_t file_size_bytes;
     int loaded_from_file;
 } CdHostOptions;
 
@@ -82,6 +92,7 @@ static inline CdHostOptions cd_host_options_defaults(void)
     o.heavy_seaf = CD_HEAVY_SEAF_STANDARD;
     o.theater_preset = CD_THEATER_CLONE_WARS;
     o.active_mode = CD_MODE_AUTO;
+    o.director_mode = CD_DIRECTOR_STANDARD;
     o.faster_corpse_cleanup = 1;
     o.corpse_delay_seconds = -1;
     o.corpse_turbo_reaper = 0;
@@ -92,6 +103,7 @@ static inline CdHostOptions cd_host_options_defaults(void)
     o.seaf_wave_ceiling = -1;
     o.map_radius_permille = -1;
     o.mtime_100ns = 0ULL;
+    o.file_size_bytes = 0u;
     o.loaded_from_file = 0;
     return o;
 }
@@ -223,6 +235,16 @@ static inline const char* cd_active_mode_name(CdActiveMode v)
     }
 }
 
+static inline const char* cd_director_mode_name(CdDirectorMode v)
+{
+    switch (v) {
+        case CD_DIRECTOR_CAMPAIGN_ARC:       return "campaign-arc";
+        case CD_DIRECTOR_ADAPTIVE_FRONTLINE: return "adaptive-frontline";
+        case CD_DIRECTOR_BEHIND_ENEMY_LINES: return "behind-enemy-lines";
+        default:                             return "standard";
+    }
+}
+
 static inline int cd_ascii_ieq_span_(const char* a, size_t alen, const char* b)
 {
     size_t blen = strlen(b);
@@ -315,9 +337,10 @@ static inline int cd_resolve_hellforge_mods_path(const char* mod_folder, char* o
     return cd_resolve_mods_sibling_path(mod_folder, CD_HELLFORGE_MODS_FILENAME, out_path, out_cap);
 }
 
-static inline int cd_get_file_mtime_100ns(const char* utf8_path, uint64_t* mtime_out)
+static inline int cd_get_file_stat_100ns(const char* utf8_path, uint64_t* mtime_out, uint64_t* size_out)
 {
     if (mtime_out) *mtime_out = 0ULL;
+    if (size_out) *size_out = 0ULL;
     if (!utf8_path || !utf8_path[0]) return 0;
 
     wchar_t wpath[CD_HOST_OPTIONS_MAX_PATH];
@@ -338,7 +361,22 @@ static inline int cd_get_file_mtime_100ns(const char* utf8_path, uint64_t* mtime
         *mtime_out = ((uint64_t)fad.ftLastWriteTime.dwHighDateTime << 32) |
                      (uint64_t)fad.ftLastWriteTime.dwLowDateTime;
     }
+    if (size_out) {
+        *size_out = ((uint64_t)fad.nFileSizeHigh << 32) |
+                    (uint64_t)fad.nFileSizeLow;
+    }
     return 1;
+}
+
+static inline int cd_get_file_mtime_100ns(const char* utf8_path, uint64_t* mtime_out)
+{
+    return cd_get_file_stat_100ns(utf8_path, mtime_out, NULL);
+}
+
+static inline int cd_host_file_stat_changed(uint64_t prev_mtime, uint32_t prev_size,
+                                            uint64_t cur_mtime, uint64_t cur_size)
+{
+    return (cur_mtime != prev_mtime || (uint64_t)prev_size != cur_size) ? 1 : 0;
 }
 
 static inline int cd_session_override_is_newer(uint64_t host_options_mtime, uint64_t session_bridge_mtime)
@@ -632,6 +670,16 @@ static inline int cd_parse_host_options_json(const char* text, size_t len, CdHos
                 else if (strcmp(val, "auto") == 0) parsed.active_mode = CD_MODE_AUTO;
                 else return -1;
             }
+        } else if (cd_ascii_ieq_span_(key, klen, "directorMode")) {
+            if (!cd_json_parse_null_(&c)) {
+                char val[32];
+                if (!cd_json_parse_string_(&c, val, sizeof val)) return -1;
+                if (strcmp(val, "standard") == 0) parsed.director_mode = CD_DIRECTOR_STANDARD;
+                else if (strcmp(val, "campaign-arc") == 0) parsed.director_mode = CD_DIRECTOR_CAMPAIGN_ARC;
+                else if (strcmp(val, "adaptive-frontline") == 0) parsed.director_mode = CD_DIRECTOR_ADAPTIVE_FRONTLINE;
+                else if (strcmp(val, "behind-enemy-lines") == 0) parsed.director_mode = CD_DIRECTOR_BEHIND_ENEMY_LINES;
+                else return -1;
+            }
         } else if (cd_ascii_ieq_span_(key, klen, "fasterCorpseCleanup")) {
             int b = 0;
             if (!cd_json_parse_bool_(&c, &b)) return -1;
@@ -768,6 +816,7 @@ static inline int cd_load_host_options_file(const char* utf8_path, CdHostOptions
     }
     parsed.mtime_100ns = ((uint64_t)bhfi.ftLastWriteTime.dwHighDateTime << 32) |
                          (uint64_t)bhfi.ftLastWriteTime.dwLowDateTime;
+    parsed.file_size_bytes = bhfi.nFileSizeLow;
     parsed.loaded_from_file = 1;
     *out = parsed;
     return 1;
@@ -976,6 +1025,403 @@ static inline int cd_detect_hellforge_mods_mode_file(const char* utf8_path, uint
     }
     *out = detected;
     return rc;
+}
+
+/* ---- Dynamic Galactic Battle Director (Campaign Arc, Adaptive Frontline, Behind Enemy Lines) ---- */
+
+#define CD_HOST_OPTIONS_POLL_S 2.0f
+
+typedef enum CdCampaignPhase {
+    CD_ARC_RECON_BEACHHEAD      = 0,
+    CD_ARC_COUNTER_ATTACK_SURGE = 1,
+    CD_ARC_EXTRACTION_CLIMAX    = 2
+} CdCampaignPhase;
+
+typedef struct CdOperationMomentum {
+    int score;                /* -3..+3 across consecutive missions in session */
+    unsigned missions_played; /* completed ground missions in session */
+    unsigned mission_deaths;  /* squad deaths observed in active mission */
+    int mission_landed;       /* 1 once host/squad landed on mission ground */
+    int mission_extraction;   /* 1 once extraction beacon/Pelican active */
+    int mission_wiped;        /* 1 if all living players fell after landing */
+    int prev_living_players;  /* frame-to-frame player count delta detector */
+    double mission_elapsed_s; /* active ground combat duration */
+} CdOperationMomentum;
+
+typedef struct CdAdaptiveFrontline {
+    float frame_dt_ema_s;     /* smoothed frame time EMA (0.016f = ~62.5 FPS) */
+    float max_spread_m;       /* max 2D distance across living squadmates */
+    int living_players;
+} CdAdaptiveFrontline;
+
+static inline const char* cd_campaign_phase_name(CdCampaignPhase p)
+{
+    switch (p) {
+        case CD_ARC_COUNTER_ATTACK_SURGE: return "counter-attack-surge";
+        case CD_ARC_EXTRACTION_CLIMAX:    return "extraction-climax";
+        default:                          return "recon-beachhead";
+    }
+}
+
+static inline CdCampaignPhase cd_resolve_campaign_phase(double mission_age_s, int extraction_active, int* out_in_lull)
+{
+    if (out_in_lull) *out_in_lull = 0;
+    if (extraction_active || (isfinite(mission_age_s) && mission_age_s >= 720.0)) {
+        return CD_ARC_EXTRACTION_CLIMAX;
+    }
+    if (!isfinite(mission_age_s) || mission_age_s < 150.0) {
+        return CD_ARC_RECON_BEACHHEAD;
+    }
+    if (out_in_lull) {
+        double cycle = fmod(mission_age_s - 150.0, 110.0);
+        *out_in_lull = (cycle >= 75.0) ? 1 : 0;
+    }
+    return CD_ARC_COUNTER_ATTACK_SURGE;
+}
+
+static inline void cd_operation_momentum_reset_session(CdOperationMomentum* m)
+{
+    if (!m) return;
+    memset(m, 0, sizeof *m);
+}
+
+static inline void cd_operation_momentum_observe_tick(CdOperationMomentum* m, int living_players,
+                                                      int extraction_active, double dt)
+{
+    if (!m) return;
+    if (living_players < 0) living_players = 0;
+    if (extraction_active) m->mission_extraction = 1;
+    if (living_players > 0) {
+        if (!m->mission_landed) {
+            m->mission_landed = 1;
+            m->prev_living_players = living_players;
+        } else if (living_players < m->prev_living_players) {
+            m->mission_deaths += (unsigned)(m->prev_living_players - living_players);
+        }
+        m->prev_living_players = living_players;
+        if (isfinite(dt) && dt > 0.0 && dt <= 5.0) {
+            m->mission_elapsed_s += dt;
+        }
+    } else if (m->mission_landed) {
+        if (m->prev_living_players > 0) {
+            m->mission_deaths += (unsigned)m->prev_living_players;
+            m->prev_living_players = 0;
+        }
+        if (!m->mission_extraction) {
+            m->mission_wiped = 1;
+        }
+    }
+}
+
+static inline int cd_operation_momentum_complete_mission(CdOperationMomentum* m)
+{
+    if (!m) return 0;
+    int qualified = m->mission_landed &&
+                    (m->mission_elapsed_s >= 20.0 || m->mission_extraction || m->mission_wiped);
+    if (qualified) {
+        ++m->missions_played;
+        if (m->mission_wiped || m->mission_deaths >= 5u) {
+            if (m->score > -3) --m->score;
+        } else if ((m->mission_extraction && m->mission_deaths <= 2u) ||
+                   (m->mission_elapsed_s >= 180.0 && m->mission_deaths <= 1u)) {
+            if (m->score < 3) ++m->score;
+        }
+    }
+    m->mission_deaths = 0u;
+    m->mission_landed = 0;
+    m->mission_extraction = 0;
+    m->mission_wiped = 0;
+    m->prev_living_players = 0;
+    m->mission_elapsed_s = 0.0;
+    return m->score;
+}
+
+static inline void cd_adaptive_frontline_init(CdAdaptiveFrontline* a)
+{
+    if (!a) return;
+    a->frame_dt_ema_s = 0.016f;
+    a->max_spread_m = 0.0f;
+    a->living_players = 1;
+}
+
+static inline void cd_adaptive_frontline_update(CdAdaptiveFrontline* a, float dt,
+                                                const float (*players)[3], int living)
+{
+    if (!a) return;
+    if (isfinite(dt) && dt >= 0.001f && dt <= 0.25f) {
+        if (a->frame_dt_ema_s <= 0.0f || !isfinite(a->frame_dt_ema_s)) a->frame_dt_ema_s = 0.016f;
+        a->frame_dt_ema_s += 0.08f * (dt - a->frame_dt_ema_s);
+    }
+    a->living_players = (living > 0) ? living : 0;
+    float max_d2 = 0.0f;
+    if (players && living >= 2) {
+        int count = (living > 4) ? 4 : living;
+        for (int i = 0; i < count; ++i) {
+            for (int j = i + 1; j < count; ++j) {
+                float dx = players[i][0] - players[j][0];
+                float dy = players[i][1] - players[j][1];
+                float d2 = dx * dx + dy * dy;
+                if (isfinite(d2) && d2 > max_d2) max_d2 = d2;
+            }
+        }
+    }
+    a->max_spread_m = (max_d2 > 0.0f) ? sqrtf(max_d2) : 0.0f;
+}
+
+static inline int cd_adaptive_is_player_isolated(const float pos[3], const float (*players)[3],
+                                                 int living, float ally_radius_m)
+{
+    if (!pos || !players || living < 2) return 0;
+    int count = (living > 4) ? 4 : living;
+    float r2 = ally_radius_m * ally_radius_m;
+    int nearby = 0;
+    for (int i = 0; i < count; ++i) {
+        float dx = players[i][0] - pos[0];
+        float dy = players[i][1] - pos[1];
+        float d2 = dx * dx + dy * dy;
+        if (isfinite(d2) && d2 <= r2) ++nearby;
+    }
+    return (nearby <= 1) ? 1 : 0;
+}
+
+static inline float cd_adaptive_perf_scale(float frame_dt_ema_s)
+{
+    if (!isfinite(frame_dt_ema_s) || frame_dt_ema_s <= 0.018f) return 1.00f;
+    if (frame_dt_ema_s >= 0.034f) return 0.45f;
+    float t = (frame_dt_ema_s - 0.018f) / (0.034f - 0.018f);
+    return 1.00f - t * 0.55f;
+}
+
+static inline int cd_clamp_int_(int v, int lo, int hi)
+{
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static inline int cd_director_scale_cooldown(CdDirectorMode mode, int base_cd,
+                                             CdCampaignPhase phase, int in_lull, int momentum_score,
+                                             const CdAdaptiveFrontline* af)
+{
+    if (mode == CD_DIRECTOR_STANDARD || base_cd <= 0) return base_cd;
+    int cd = base_cd;
+    if (mode == CD_DIRECTOR_CAMPAIGN_ARC) {
+        if (phase == CD_ARC_RECON_BEACHHEAD) cd = (base_cd * 125 + 50) / 100;
+        else if (phase == CD_ARC_EXTRACTION_CLIMAX) cd = (base_cd * 65 + 50) / 100;
+        else cd = (base_cd * (in_lull ? 115 : 75) + 50) / 100;
+        if (momentum_score < 0) {
+            cd = (cd * (100 + 7 * momentum_score) + 50) / 100;
+        } else if (momentum_score > 0 && phase == CD_ARC_RECON_BEACHHEAD) {
+            cd += momentum_score;
+        }
+    } else if (mode == CD_DIRECTOR_ADAPTIVE_FRONTLINE && af) {
+        if (af->frame_dt_ema_s > 0.026f) {
+            float stretch = 1.0f + (af->frame_dt_ema_s - 0.026f) * 25.0f;
+            if (stretch > 1.35f) stretch = 1.35f;
+            cd = (int)((float)base_cd * stretch + 0.5f);
+        } else if (af->frame_dt_ema_s <= 0.018f && af->living_players >= 2 && af->max_spread_m <= 65.0f) {
+            cd = (base_cd * 90 + 50) / 100;
+        }
+    } else if (mode == CD_DIRECTOR_BEHIND_ENEMY_LINES) {
+        cd = (base_cd * 85 + 50) / 100;
+    }
+    return cd_clamp_int_(cd, 6, 900);
+}
+
+static inline int cd_director_scale_virtual_budget(CdDirectorMode mode, int base_virtual,
+                                                   CdCampaignPhase phase, int in_lull,
+                                                   const CdAdaptiveFrontline* af)
+{
+    if (mode == CD_DIRECTOR_STANDARD || base_virtual <= 0) return base_virtual;
+    int out = base_virtual;
+    if (mode == CD_DIRECTOR_CAMPAIGN_ARC) {
+        int pct = (phase == CD_ARC_RECON_BEACHHEAD) ? 78 :
+                  (phase == CD_ARC_EXTRACTION_CLIMAX) ? 115 :
+                  (in_lull ? 88 : 108);
+        out = (base_virtual * pct + 50) / 100;
+    } else if (mode == CD_DIRECTOR_ADAPTIVE_FRONTLINE) {
+        float ps = af ? cd_adaptive_perf_scale(af->frame_dt_ema_s) : 1.0f;
+        out = (int)((float)base_virtual * ps + 0.5f);
+    } else if (mode == CD_DIRECTOR_BEHIND_ENEMY_LINES) {
+        out = (base_virtual * 55 + 50) / 100;
+    }
+    return cd_clamp_int_(out, 0, 2150);
+}
+
+static inline int cd_director_scale_real_ai_cap(CdDirectorMode mode, int base_real_cap,
+                                                CdCampaignPhase phase, int in_lull, int momentum_score,
+                                                const CdAdaptiveFrontline* af)
+{
+    if (mode == CD_DIRECTOR_STANDARD || base_real_cap <= 0) return base_real_cap;
+    int out = base_real_cap;
+    if (mode == CD_DIRECTOR_CAMPAIGN_ARC) {
+        int pct = (phase == CD_ARC_RECON_BEACHHEAD) ? 80 :
+                  (phase == CD_ARC_EXTRACTION_CLIMAX) ? 105 :
+                  (in_lull ? 88 : 100);
+        if (momentum_score < 0) pct += (-momentum_score) * 4;
+        out = (base_real_cap * pct + 50) / 100;
+    } else if (mode == CD_DIRECTOR_ADAPTIVE_FRONTLINE && af) {
+        if (af->frame_dt_ema_s > 0.024f) {
+            float trim = 1.0f - (af->frame_dt_ema_s - 0.024f) * 18.0f;
+            if (trim < 0.76f) trim = 0.76f;
+            out = (int)((float)base_real_cap * trim + 0.5f);
+        }
+    } else if (mode == CD_DIRECTOR_BEHIND_ENEMY_LINES) {
+        out = (base_real_cap * 80 + 50) / 100;
+    }
+    return cd_clamp_int_(out, 200, 560);
+}
+
+static inline void cd_director_scale_spawn_ring(CdDirectorMode mode, float* io_min_r, float* io_max_r,
+                                                CdCampaignPhase phase, int momentum_score,
+                                                const CdAdaptiveFrontline* af, int target_isolated)
+{
+    if (mode == CD_DIRECTOR_STANDARD || !io_min_r || !io_max_r) return;
+    float min_r = *io_min_r;
+    float max_r = *io_max_r;
+    if (mode == CD_DIRECTOR_CAMPAIGN_ARC) {
+        if (phase == CD_ARC_RECON_BEACHHEAD) {
+            min_r *= 1.12f;
+            max_r *= 1.15f;
+        } else if (phase == CD_ARC_EXTRACTION_CLIMAX) {
+            min_r *= 0.85f;
+            max_r *= 0.82f;
+        }
+        if (momentum_score < 0) {
+            float enc = 1.0f + 0.06f * (float)momentum_score;
+            min_r *= enc;
+            max_r *= enc;
+        }
+    } else if (mode == CD_DIRECTOR_ADAPTIVE_FRONTLINE) {
+        if (target_isolated || (af && af->max_spread_m > 110.0f)) {
+            min_r *= 1.20f;
+            max_r *= 1.25f;
+            if (target_isolated && min_r < 72.0f) min_r = 72.0f;
+        } else if (af && af->living_players >= 2 && af->max_spread_m <= 65.0f) {
+            min_r *= 0.92f;
+            max_r *= 0.92f;
+        }
+    } else if (mode == CD_DIRECTOR_BEHIND_ENEMY_LINES) {
+        min_r = (min_r > 40.0f) ? (min_r * 0.72f) : min_r;
+        max_r *= 0.68f;
+        if (max_r > 195.0f) max_r = 195.0f;
+    }
+    if (min_r < 36.0f) min_r = 36.0f;
+    if (min_r > 320.0f) min_r = 320.0f;
+    if (max_r < min_r + 18.0f) max_r = min_r + 18.0f;
+    if (max_r > 900.0f) max_r = 900.0f;
+    *io_min_r = min_r;
+    *io_max_r = max_r;
+}
+
+static inline int cd_director_scale_wave_batch(CdDirectorMode mode, int base_sq,
+                                               CdCampaignPhase phase, int in_lull, int momentum_score,
+                                               const CdAdaptiveFrontline* af, int target_isolated)
+{
+    if (mode == CD_DIRECTOR_STANDARD || base_sq <= 1) return base_sq;
+    int sq = base_sq;
+    if (mode == CD_DIRECTOR_CAMPAIGN_ARC) {
+        int pct = (phase == CD_ARC_RECON_BEACHHEAD) ? 75 :
+                  (phase == CD_ARC_EXTRACTION_CLIMAX) ? 125 :
+                  (in_lull ? 80 : 120);
+        sq = (base_sq * pct + 50) / 100;
+        if (momentum_score < 0) sq += (-momentum_score);
+    } else if (mode == CD_DIRECTOR_ADAPTIVE_FRONTLINE) {
+        if (target_isolated) {
+            sq = (base_sq * 55 + 50) / 100;
+        } else if (af && af->frame_dt_ema_s > 0.028f) {
+            sq = (base_sq * 75 + 50) / 100;
+        }
+    } else if (mode == CD_DIRECTOR_BEHIND_ENEMY_LINES) {
+        sq = (base_sq * 75 + 50) / 100;
+    }
+    return cd_clamp_int_(sq, 2, 32);
+}
+
+static inline void cd_director_apply_seaf_policy(
+    CdDirectorMode mode,
+    CdCampaignPhase phase,
+    int in_lull,
+    int momentum_score,
+    const CdAdaptiveFrontline* af,
+    int* io_constant,
+    int* io_squads,
+    int* io_interval_ms,
+    int* io_extra_squads,
+    int* io_ceiling,
+    uint64_t* io_grace_ms,
+    int* out_suppress_native_1401)
+{
+    if (out_suppress_native_1401) *out_suppress_native_1401 = 0;
+    if (mode == CD_DIRECTOR_STANDARD) return;
+
+    if (mode == CD_DIRECTOR_BEHIND_ENEMY_LINES) {
+        if (io_constant) *io_constant = 0;
+        if (io_extra_squads) *io_extra_squads = 0;
+        if (out_suppress_native_1401) *out_suppress_native_1401 = 1;
+        if (io_ceiling) {
+            int req = *io_ceiling;
+            *io_ceiling = (req >= 6 && req <= 16) ? req : 8;
+        }
+        return;
+    }
+
+    if (mode == CD_DIRECTOR_CAMPAIGN_ARC) {
+        if (io_constant) *io_constant = 1;
+        if (io_extra_squads) *io_extra_squads = 0;
+        if (out_suppress_native_1401) *out_suppress_native_1401 = 1;
+        int sq = io_squads ? *io_squads : 1;
+        int iv = io_interval_ms ? *io_interval_ms : 60000;
+        int ceil = io_ceiling ? *io_ceiling : 24;
+        if (phase == CD_ARC_RECON_BEACHHEAD) {
+            sq = sq > 1 ? sq - 1 : 1;
+            iv = (iv * 105) / 100;
+            ceil = (ceil * 85) / 100;
+        } else if (phase == CD_ARC_EXTRACTION_CLIMAX) {
+            sq = cd_clamp_int_(sq + 1, 2, 3);
+            iv = (iv * 68) / 100;
+            ceil += 16;
+        } else {
+            if (!in_lull) {
+                sq = cd_clamp_int_(sq + 1, 2, 3);
+                iv = (iv * 75) / 100;
+                ceil += 12;
+            } else {
+                iv = (iv * 115) / 100;
+            }
+        }
+        if (momentum_score > 0) {
+            ceil += 6 * momentum_score;
+            iv = (iv * (100 - 8 * momentum_score)) / 100;
+            if (io_grace_ms) {
+                uint64_t cut = (uint64_t)momentum_score * 1500ULL;
+                *io_grace_ms = (*io_grace_ms > 3500ULL + cut) ? (*io_grace_ms - cut) : 3500ULL;
+            }
+        } else if (momentum_score < 0) {
+            ceil += 5 * momentum_score;
+            iv = (iv * (100 - 8 * momentum_score)) / 100;
+            if (io_grace_ms) {
+                *io_grace_ms += (uint64_t)(-momentum_score) * 2500ULL;
+            }
+        }
+        if (io_squads) *io_squads = cd_clamp_int_(sq, 1, 3);
+        if (io_interval_ms) *io_interval_ms = cd_clamp_int_(iv, 12000, 900000);
+        if (io_ceiling) *io_ceiling = cd_clamp_int_(ceil, 12, 96);
+        return;
+    }
+
+    if (mode == CD_DIRECTOR_ADAPTIVE_FRONTLINE && af) {
+        float ps = cd_adaptive_perf_scale(af->frame_dt_ema_s);
+        int ceil = io_ceiling ? *io_ceiling : 24;
+        int iv = io_interval_ms ? *io_interval_ms : 60000;
+        ceil = (int)((float)ceil * ps + 0.5f);
+        if (af->frame_dt_ema_s <= 0.018f && af->living_players >= 2 && af->max_spread_m <= 65.0f) {
+            ceil += 6;
+            iv = (iv * 88) / 100;
+        } else if (af->max_spread_m > 130.0f || af->frame_dt_ema_s > 0.026f) {
+            iv = (iv * 118) / 100;
+        }
+        if (io_ceiling) *io_ceiling = cd_clamp_int_(ceil, 12, 96);
+        if (io_interval_ms) *io_interval_ms = cd_clamp_int_(iv, 12000, 900000);
+    }
 }
 
 #ifdef __cplusplus

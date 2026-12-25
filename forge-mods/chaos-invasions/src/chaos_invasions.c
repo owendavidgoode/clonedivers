@@ -181,6 +181,12 @@ static double g_d12_variety_next_age=45.0;
 static int g_d12_variety_requested[12],g_d12_variety_resident[12];
 static char g_host_options_path[CD_HOST_OPTIONS_MAX_PATH];
 static uint64_t g_host_options_mtime = 0ULL;
+static uint32_t g_host_options_size = 0u;
+static float g_host_options_poll = 0.0f;
+static CdOperationMomentum g_op_momentum;
+static CdAdaptiveFrontline g_adaptive_frontline;
+static CdCampaignPhase g_last_logged_arc_phase = CD_ARC_RECON_BEACHHEAD;
+static int g_arc_phase_logged = 0;
 static char g_hellforge_mods_path[CD_HOST_OPTIONS_MAX_PATH];
 static uint64_t g_hellforge_mods_mtime = 0ULL;
 static CdActiveMode g_detected_mods_mode = CD_MODE_AUTO;
@@ -3029,6 +3035,18 @@ static int FindSafeGroundAnchorEx(uintptr_t gbase, int squad_size, float out_anc
     int start_p = (int)(NextRand() % (uint32_t)living);
     if(ChaosLauncherWar() && mission_diff==11)
         start_p=(int)(clock_state.attempts%(unsigned)living);
+    if (g_host_opts.director_mode != CD_DIRECTOR_STANDARD) {
+        int arc_lull = 0;
+        CdCampaignPhase arc_phase = cd_resolve_campaign_phase(clock_state.age, g_extraction != 0, &arc_lull);
+        int isolated = cd_adaptive_is_player_isolated(players[start_p % living], (const float (*)[3])players, living, 85.0f);
+        cd_director_scale_spawn_ring(g_host_opts.director_mode, &probe_min_r, &probe_max_r,
+                                     arc_phase, g_op_momentum.score, &g_adaptive_frontline, isolated);
+        valid_min_r = probe_min_r - 3.0f;
+        if (valid_min_r < 34.0f) valid_min_r = 34.0f;
+        valid_max_r = probe_max_r + 3.0f;
+        if (min_all_r > valid_min_r - 4.0f) min_all_r = valid_min_r - 4.0f;
+        if (min_all_r < 28.0f) min_all_r = 28.0f;
+    }
     for (int attempt = 0; attempt < 16; attempt++) {
         int strict = (attempt < 10);
         float max_dz = outer_swarm ? (strict ? 18.0f : 32.0f) : (strict ? 6.0f : 12.0f);
@@ -4909,13 +4927,22 @@ static int FindDiegeticRingAnchor(uintptr_t gbase, const float (*players)[3], in
         }
     }
     if (max_r < min_r + 10.0f) max_r = min_r + 10.0f;
+    int start_p = (int)(NextRand() % (uint32_t)living);
+    if (g_host_opts.director_mode != CD_DIRECTOR_STANDARD) {
+        int arc_lull = 0;
+        CdCampaignPhase arc_phase = cd_resolve_campaign_phase(clock_state.age, g_extraction != 0, &arc_lull);
+        int isolated = cd_adaptive_is_player_isolated(players[start_p % living], players, living, 85.0f);
+        cd_director_scale_spawn_ring(g_host_opts.director_mode, &min_r, &max_r,
+                                     arc_phase, g_op_momentum.score, &g_adaptive_frontline, isolated);
+        if (min_all > min_r - 4.0f) min_all = min_r - 4.0f;
+        if (min_all < 28.0f) min_all = 28.0f;
+    }
     float span = max_r - min_r;
     /* Three solo traces linked portals at >=300 m to near-immediate
      * tracking loss. Leave room for the existing 12 m projection
      * tolerance and for movement between the three bursts. Keep nearer
      * draws and the RNG stream identical. This never credits a missing unit. */
     const float outer = limit_bug_surge && min_r < 275.f && max_r > 275.f ? 275.f : max_r;
-    int start_p = (int)(NextRand() % (uint32_t)living);
     for (int attempt = 0; attempt < 16; ++attempt) {
         int pi = (start_p + attempt) % living;
         float angle = (float)(NextRand() % 3600u) * (3.14159265f / 1800.0f);
@@ -8580,13 +8607,23 @@ static void ServiceVirtualBattalions(uintptr_t gbase, int native, int diff,
     int live_diff = ChaosLiveMissionDifficulty(gbase);
     if (march_epoch != g_mission_epoch) return;
     int want_virtual = UltrakillTargetVirtualUnitsForDiff(&g_host_opts, live_diff);
+    float salvo_rate = 3.5f;
+    if (g_host_opts.director_mode != CD_DIRECTOR_STANDARD) {
+        int arc_lull = 0;
+        CdCampaignPhase arc_phase = cd_resolve_campaign_phase(clock_state.age, g_extraction != 0, &arc_lull);
+        want_virtual = cd_director_scale_virtual_budget(g_host_opts.director_mode, want_virtual,
+                                                        arc_phase, arc_lull, &g_adaptive_frontline);
+        if (g_host_opts.director_mode == CD_DIRECTOR_ADAPTIVE_FRONTLINE) {
+            salvo_rate *= cd_adaptive_perf_scale(g_adaptive_frontline.frame_dt_ema_s);
+        }
+    }
     float max_map_r = (g_ultrakill.live_radius_factor > 0.40f && g_ultrakill.live_radius_factor <= 1.05f)
                       ? (g_ultrakill.live_radius_factor * 1024.0f - 25.0f)
                       : 755.0f;
     if (max_map_r < 320.0f) max_map_r = 320.0f;
     if (max_map_r > 960.0f) max_map_r = 960.0f;
 
-    g_ultrakill.salvo_budget_tokens += dt * 3.5f;
+    g_ultrakill.salvo_budget_tokens += dt * salvo_rate;
     if (g_ultrakill.salvo_budget_tokens > 3.0f) g_ultrakill.salvo_budget_tokens = 3.0f;
     uint32_t reserve_floor = g_em_snap.gwnav_reserve ? g_em_snap.gwnav_reserve : UK_EM_RESERVE_SLOTS;
     int can_fire_proj = (hf && hf->size >= offsetof(HfApi, spawn_projectile) + sizeof(hf->spawn_projectile) &&
@@ -8769,7 +8806,8 @@ static void ServiceVirtualBattalions(uintptr_t gbase, int native, int diff,
         ChaosVirtualBattalion* nb = &g_ultrakill.battalions[slot];
         memset(nb, 0, sizeof *nb);
         nb->active = 1u;
-        if ((NextRand() % 100u) < 40u) {
+        unsigned clone_share = (g_host_opts.director_mode == CD_DIRECTOR_BEHIND_ENEMY_LINES) ? 12u : 40u;
+        if ((NextRand() % 100u) < clone_share) {
             nb->faction = UK_VIRTUAL_FACTION_CLONES;
         } else {
             unsigned mix = NextRand() % 100u;
@@ -8784,6 +8822,16 @@ static void ServiceVirtualBattalions(uintptr_t gbase, int native, int diff,
         nb->ttl = 65.0f + (float)(NextRand() % 40u);
         ++active_regs;
         active_units += nb->unit_count;
+    }
+
+    if (g_host_opts.director_mode != CD_DIRECTOR_STANDARD && (int)active_units > want_virtual + 24) {
+        for (uint32_t i = 0; i < UK_MAX_VIRTUAL_BATTALIONS && (int)active_units > want_virtual; ++i) {
+            ChaosVirtualBattalion* b = &g_ultrakill.battalions[i];
+            if (!b->active || b->engaged) continue;
+            active_units = (active_units >= b->unit_count) ? (active_units - b->unit_count) : 0u;
+            if (active_regs > 0u) --active_regs;
+            b->active = 0u;
+        }
     }
 
     g_ultrakill.virtual_regiments_active = active_regs;
@@ -10701,6 +10749,12 @@ static void ServiceUltrakillTheater(uintptr_t gbase, uintptr_t director, int nat
     }
 
     int target_real = UltrakillTargetRealAiCap(&g_host_opts, has_remote);
+    if (g_host_opts.director_mode != CD_DIRECTOR_STANDARD) {
+        int arc_lull = 0;
+        CdCampaignPhase arc_phase = cd_resolve_campaign_phase(clock_state.age, g_extraction != 0, &arc_lull);
+        target_real = cd_director_scale_real_ai_cap(g_host_opts.director_mode, target_real,
+                                                    arc_phase, arc_lull, g_op_momentum.score, &g_adaptive_frontline);
+    }
     int surge_cap = target_real;
     int reserve_walk_cap = (int)(UK_MAX_WALKING_AI_CAP - UK_DROPSHIP_WALKING_RESERVE);
     if (surge_cap > reserve_walk_cap) surge_cap = reserve_walk_cap;
@@ -10727,6 +10781,13 @@ static void ServiceUltrakillTheater(uintptr_t gbase, uintptr_t director, int nat
                 g_rosters_loaded[chosen] && (chosen == native || g_faction_resident[chosen]) &&
                 (chosen == native || PeersReadyForFaction(gbase, chosen))) {
                 int swarm_count = 12 + (int)(NextRand() % 7u); /* 12..18 cohesive diegetic wave batch */
+                if (g_host_opts.director_mode != CD_DIRECTOR_STANDARD) {
+                    int arc_lull = 0;
+                    CdCampaignPhase arc_phase = cd_resolve_campaign_phase(clock_state.age, g_extraction != 0, &arc_lull);
+                    swarm_count = cd_director_scale_wave_batch(g_host_opts.director_mode, swarm_count,
+                                                               arc_phase, arc_lull, g_op_momentum.score,
+                                                               &g_adaptive_frontline, 0);
+                }
                 if (ChaosCloneWarsD12Active() && chosen == native &&
                     swarm_count > CHAOS_D12_CW_NATIVE_REINFORCE_BATCH) {
                     swarm_count = CHAOS_D12_CW_NATIVE_REINFORCE_BATCH;
@@ -11000,12 +11061,18 @@ static void ChaosApplyEffectiveHostConfig(int live_diff, const char* log_tag)
         next.faction_cap = (governed * 3) / 4;
     }
     ChaosScaleDefaults(&next,live_diff);
+    if (g_host_opts.director_mode == CD_DIRECTOR_BEHIND_ENEMY_LINES) {
+        next.atte_walker_support = 0;
+        next.cooldown = cd_director_scale_cooldown(CD_DIRECTOR_BEHIND_ENEMY_LINES, next.cooldown,
+                                                   CD_ARC_RECON_BEACHHEAD, 0, 0, NULL);
+    }
     UltrakillSyncDifficulty12();
     if (memcmp(&config, &next, sizeof next) != 0) {
         ChaosUpdateConfig(&next);
         if (bridge[0]) Publish();
-        hf->log(self, "%s: live_diff=%d intensity=%s preset=%s enabled=%d cooldown=%d grace=%d cap=%d faction_cap=%d squad=%d budget=%d",
+        hf->log(self, "%s: live_diff=%d intensity=%s preset=%s director=%s enabled=%d cooldown=%d grace=%d cap=%d faction_cap=%d squad=%d budget=%d",
                 log_tag, live_diff, cd_chaos_intensity_name(eff_mode), cd_theater_preset_name(g_host_opts.theater_preset),
+                cd_director_mode_name(g_host_opts.director_mode),
                 config.enabled, config.cooldown, config.grace,
                 config.total_cap, config.faction_cap, config.squad_size, config.mission_budget);
     }
@@ -11107,13 +11174,27 @@ static void RefreshActivePackMode(int is_poll)
 
 static void LoadHostOptions(int is_poll)
 {
-    uint64_t hm = 0ULL;
+    if (hf && self && hf->session) {
+        HfSession sess = {0};
+        sess.role = 0xFFFFFFFFu;
+        hf->session(self, &sess);
+        if (sess.role == HF_SESSION_JOINER) {
+            if (!is_poll) RefreshActivePackMode(0);
+            return;
+        }
+    }
+    uint64_t hm = 0ULL, hsz = 0ULL;
     CdHostOptions ho;
-    int changed = g_host_options_path[0] && cd_get_file_mtime_100ns(g_host_options_path, &hm) == 1 &&
-                  (!is_poll || hm != g_host_options_mtime);
+    int changed = g_host_options_path[0] && cd_get_file_stat_100ns(g_host_options_path, &hm, &hsz) == 1 &&
+                  (!is_poll || cd_host_file_stat_changed(g_host_options_mtime, g_host_options_size, hm, hsz));
     int loaded = changed && !(is_poll && cd_session_override_is_newer(hm, g_bridge_user_edit_mtime)) &&
                  cd_load_host_options_file(g_host_options_path, &ho) == 1;
-    if (loaded) { g_host_opts = ho; g_host_options_mtime = ho.mtime_100ns; }
+    CdDirectorMode prev_director = g_host_opts.director_mode;
+    if (loaded) {
+        g_host_opts = ho;
+        g_host_options_mtime = ho.mtime_100ns;
+        g_host_options_size = ho.file_size_bytes;
+    }
     RefreshActivePackMode(is_poll);
     if (!loaded) return;
     g_has_session_config = 0;
@@ -11125,6 +11206,21 @@ static void LoadHostOptions(int is_poll)
     }
     g_d12_config_active = (live_diff >= 12 && ho.chaos_intensity != CD_CHAOS_OFF) ? 1 : 0;
     ChaosApplyEffectiveHostConfig(live_diff, "CHAOS_HOST_OPTIONS");
+    if (is_poll && landed && config.enabled) {
+        int arc_lull = 0;
+        CdCampaignPhase arc_phase = cd_resolve_campaign_phase(clock_state.age, g_extraction != 0, &arc_lull);
+        int eff_cd = cd_director_scale_cooldown(g_host_opts.director_mode, config.cooldown,
+                                                arc_phase, arc_lull, g_op_momentum.score, &g_adaptive_frontline);
+        double max_next = clock_state.age + (double)eff_cd;
+        if (g_d12_config_active && max_next < g_d12_ground_grace.until) max_next = g_d12_ground_grace.until;
+        if (clock_state.next > max_next) clock_state.next = max_next;
+    }
+    if (is_poll && prev_director != ho.director_mode && hf && self && hf->log) {
+        g_arc_phase_logged = 0;
+        hf->log(self, "CHAOS_DIRECTOR_RELOAD: director=%s prev=%s live_diff=%d momentum=%d",
+                cd_director_mode_name(ho.director_mode), cd_director_mode_name(prev_director),
+                live_diff, g_op_momentum.score);
+    }
 }
 
 static void ResetMissionState(void);
@@ -11160,6 +11256,14 @@ static int ReadyPhase(void)
 /* Caller owns g_resetting until all retirement callbacks are complete. */
 static void ResetMissionStateLocked(int cleanup_active_world)
 {
+    int had_mission_landed = g_op_momentum.mission_landed;
+    int new_momentum = cd_operation_momentum_complete_mission(&g_op_momentum);
+    if (had_mission_landed && g_host_opts.director_mode == CD_DIRECTOR_CAMPAIGN_ARC && hf && self && hf->log) {
+        hf->log(self, "CHAOS_DIRECTOR_MOMENTUM: missions=%u score=%d", g_op_momentum.missions_played, new_momentum);
+    }
+    cd_adaptive_frontline_init(&g_adaptive_frontline);
+    g_arc_phase_logged = 0;
+    g_last_logged_arc_phase = CD_ARC_RECON_BEACHHEAD;
     g_paused_entity_manager=g_paused_mission=0;
     g_extraction = g_floor_dispatch = 0;
     g_em_snap_local_spawns = 0u;
@@ -12213,6 +12317,7 @@ static void ChaosUpdate(HfMod* mod, float dt, void* user)
             if(!ReadyPhase())return;
         }
         if (role_changed) {
+            if (host) g_host_options_poll = 0.0f;
             UltrakillSyncDifficulty12();
         }
     } else if (now != state) {
@@ -12228,11 +12333,13 @@ static void ChaosUpdate(HfMod* mod, float dt, void* user)
             ChaosTrackerReset(&g_tracker);
         }
         if (role_changed) {
+            if (host) g_host_options_poll = 0.0f;
             HandleHostMigration(host ? 0u : 1u, host);
         } else {
             UltrakillSyncDifficulty12();
         }
     } else if (role_changed) {
+        if (host) g_host_options_poll = 0.0f;
         HandleHostMigration(previous_role, host);
         previous_role = host;
     }
@@ -12241,15 +12348,23 @@ static void ChaosUpdate(HfMod* mod, float dt, void* user)
         if(!ReadyPhase())return;
     }
     if(g_mission_closed || g_interrupted_tick)return;
-    if(now==HF_STATE_MISSION && !in_flow_prev) options_poll=0;
+    if(now==HF_STATE_MISSION && !in_flow_prev) {
+        options_poll = 0;
+        g_host_options_poll = 0.0f;
+    }
     if (now == HF_STATE_MISSION) ChaosUpdateCoopSeenInMission(GameBase(NULL));
 
+    if (options_poll <= 0.0f) g_host_options_poll = 0.0f;
     options_poll -= dt;
     if (options_poll <= 0.0f) {
         options_poll = 1.0f;
         LoadOptions(bridge, 1);
-        LoadHostOptions(1);
         LoadSkyboxOriginsFile();
+    }
+    g_host_options_poll -= dt;
+    if (g_host_options_poll <= 0.0f) {
+        g_host_options_poll = CD_HOST_OPTIONS_POLL_S;
+        if (host) LoadHostOptions(1);
     }
 
     /* Read-only existing config/getter observation, at most 1Hz. No cap sync or
@@ -12304,6 +12419,9 @@ static void ChaosUpdate(HfMod* mod, float dt, void* user)
     uintptr_t mission_world=ChaosMissionWorld(gbase);
     int living_players=mission_world?CollectLivingPlayers(gbase,living_pos,living_avatars):0;
     if(!mission_world || !living_players){
+        if (mission_world && host && !living_players) {
+            cd_operation_momentum_observe_tick(&g_op_momentum, 0, g_extraction != 0, 0.0);
+        }
         ChaosPauseWorld(gbase,mission_world?"no_living_players":"mission_transition");
         /* Advance the poll deadline without issuing work or creating a
          * catch-up burst. A known solo respawn keeps its short retry. */
@@ -12394,6 +12512,20 @@ static void ChaosUpdate(HfMod* mod, float dt, void* user)
     }
 
     /* Authoritative Host / Solo path below */
+    cd_adaptive_frontline_update(&g_adaptive_frontline, dt, (const float (*)[3])living_pos, living_players);
+    cd_operation_momentum_observe_tick(&g_op_momentum, living_players, g_extraction != 0, (double)dt);
+    if (g_host_opts.director_mode == CD_DIRECTOR_CAMPAIGN_ARC && landed) {
+        int arc_lull = 0;
+        CdCampaignPhase arc_phase = cd_resolve_campaign_phase(clock_state.age, g_extraction != 0, &arc_lull);
+        if (!g_arc_phase_logged || arc_phase != g_last_logged_arc_phase) {
+            g_last_logged_arc_phase = arc_phase;
+            g_arc_phase_logged = 1;
+            if (hf && self && hf->log) {
+                hf->log(self, "CHAOS_DIRECTOR_PHASE: mode=campaign-arc phase=%s momentum=%d age=%.1f",
+                        cd_campaign_phase_name(arc_phase), g_op_momentum.score, clock_state.age);
+            }
+        }
+    }
     if (g_prune_accum_s == 0.0f) {
         PruneStaleTrackedUnits(gbase, gsize, living_pos, living_players, clock_state.age);
     }
@@ -12490,6 +12622,13 @@ static void ChaosUpdate(HfMod* mod, float dt, void* user)
         return;
     }
     if (!ChaosDue(&clock_state, &config, dt, landed != 0)) return;
+    if (g_host_opts.director_mode != CD_DIRECTOR_STANDARD) {
+        int arc_lull = 0;
+        CdCampaignPhase arc_phase = cd_resolve_campaign_phase(clock_state.age, g_extraction != 0, &arc_lull);
+        int dyn_cd = cd_director_scale_cooldown(g_host_opts.director_mode, config.cooldown,
+                                                arc_phase, arc_lull, g_op_momentum.score, &g_adaptive_frontline);
+        clock_state.next = clock_state.age + (double)dyn_cd;
+    }
     if(ChaosD12GroundGraceActive(gbase))return;
     g_shared_dirty = 1;
 
@@ -12663,6 +12802,21 @@ static void ChaosUpdate(HfMod* mod, float dt, void* user)
                 clock_state.attempts, chaos_names[chosen]);
         return;
     }
+    if (!normal_population_wave && g_host_opts.director_mode != CD_DIRECTOR_STANDARD) {
+        int arc_lull = 0;
+        CdCampaignPhase arc_phase = cd_resolve_campaign_phase(clock_state.age, g_extraction != 0, &arc_lull);
+        int isolated = cd_adaptive_is_player_isolated(target, (const float (*)[3])living_pos, living_players, 85.0f);
+        int max_sq = ChaosEffectiveSquadSize(&config, &ev, chosen);
+        eff_sq = cd_director_scale_wave_batch(g_host_opts.director_mode, eff_sq,
+                                              arc_phase, arc_lull, g_op_momentum.score,
+                                              &g_adaptive_frontline, isolated);
+        if (eff_sq > max_sq) eff_sq = max_sq;
+        if (is_uk_wave && allow_native_wave && ChaosCloneWarsD12Active() &&
+            eff_sq > CHAOS_D12_CW_NATIVE_REINFORCE_BATCH) {
+            eff_sq = CHAOS_D12_CW_NATIVE_REINFORCE_BATCH;
+        }
+        if (eff_sq <= 0) return;
+    }
 
     if (accelerated_population_wave) {
         int delivered = ChaosDispatchDiegeticPlatoonCore(gbase, director, chosen, diff, eff_sq,
@@ -12717,6 +12871,12 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     g_d12_config_active = 0;
     g_host_options_path[0] = 0;
     g_host_options_mtime = 0ULL;
+    g_host_options_size = 0u;
+    g_host_options_poll = 0.0f;
+    cd_operation_momentum_reset_session(&g_op_momentum);
+    cd_adaptive_frontline_init(&g_adaptive_frontline);
+    g_arc_phase_logged = 0;
+    g_last_logged_arc_phase = CD_ARC_RECON_BEACHHEAD;
     g_hellforge_mods_path[0] = 0;
     g_hellforge_mods_mtime = 0ULL;
     g_detected_mods_mode = CD_MODE_AUTO;

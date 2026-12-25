@@ -2011,6 +2011,10 @@ static ULONGLONG g_native_1401_last_log_ms;
 static void Native1401SpawnDetour(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d)
 {
     if (g_api && g_mod && g_api->game_state && g_api->game_state(g_mod) == HF_STATE_MISSION && HeavyIsHostOrSolo()) {
+        if (OptionsDirectorMode() == CD_DIRECTOR_BEHIND_ENEMY_LINES) {
+            ++g_native_1401_blocked_drops;
+            return;
+        }
         uintptr_t game = g_api->module_base ? g_api->module_base("game.dll", NULL) : 0u;
         int eff_diff = HeavyReadMissionDifficulty(game);
         int eff_cw = 0, eff_con = 0, eff_sq = 1, eff_iv = 120000, eff_ceiling = 24;
@@ -2946,7 +2950,11 @@ static void OnCallIn(HfMod* mod, const HfEventInfo* event, void* user)
     if (!HeavyIsHostOrSolo() || !g_api->game_state || g_api->game_state(mod)!=HF_STATE_MISSION) return;
     if (event == NULL || event->size < sizeof(HfStratagemEvent) || event->kind != HF_ON_STRATAGEM) return;
     thrown = (const HfStratagemEvent*)event;
-    if (HeavyIsExcludedExtractionStratagem(thrown->type)) return;
+    if (HeavyIsExcludedExtractionStratagem(thrown->type)) {
+        extern int g_heavy_extraction_active;
+        g_heavy_extraction_active = 1;
+        return;
+    }
     if (!Finite3(thrown->position)) return;
     for (n = 0; n < 4; n++) {
         if (g_support_types[n] == 0 || thrown->type != g_support_types[n]) continue;
@@ -3070,6 +3078,38 @@ static void HeavySurveyPending(int remaining, int squad)
 }
 
 static HeavyLandingGate g_landing_gate;
+int g_heavy_extraction_active;
+static CdOperationMomentum g_heavy_momentum;
+static CdAdaptiveFrontline g_heavy_adaptive;
+static CdCampaignPhase g_heavy_last_arc_phase;
+static int g_heavy_arc_logged;
+
+static void HeavySampleSquadForDirector(uintptr_t game, int host_on_ground, float service_dt)
+{
+    int living_cnt = host_on_ground ? 1 : 0;
+    HeavyPlayers living{};
+    if (game != 0) {
+        uintptr_t factory = 0, players = 0;
+        uint32_t invalid = 0xFFFFFFFFu, size = 0;
+        CdEmLayout layout = cd_em_resolve_hf(game, g_api->read);
+        uintptr_t desc_base = 0;
+        static HeavyActor s_dir_actors[CD_EM_MAX_CAPACITY];
+        HeavyMotionView motion;
+        if (ApiRd(game + 0x346bf98u, &factory, 8) && factory >= 0x10000 &&
+            ApiRd(game + 0x348456cu, &invalid, 4) &&
+            (desc_base = cd_em_records_base(factory, layout.records_offset)) != 0 &&
+            ApiRd(desc_base, s_dir_actors, (size_t)layout.bounded_capacity * sizeof *s_dir_actors) &&
+            motion.Open(game, true) &&
+            ApiRd(game + 0x3326468u, &players, 8) && players >= 0x10000 &&
+            ApiRd(players + 0x84, &size, 4) && size >= 1 && size <= 4 &&
+            HeavyReadPlayers(game, factory, players, invalid, layout.capacity, s_dir_actors, &motion, living)) {
+            living_cnt = (int)living.count;
+        }
+    }
+    cd_adaptive_frontline_update(&g_heavy_adaptive, 0.0f,
+                                 living.count >= 2 ? living.pos : nullptr, living_cnt);
+    cd_operation_momentum_observe_tick(&g_heavy_momentum, living_cnt, g_heavy_extraction_active, (double)service_dt);
+}
 
 static void Tick(HfMod* mod, float dt, void* user)
 {
@@ -3102,11 +3142,23 @@ static void Tick(HfMod* mod, float dt, void* user)
     static uint64_t current_wave_epoch;
     const uint64_t tick_epoch = g_wave_epoch;
     const int active = state == HF_STATE_MISSION && HeavyIsHostOrSolo();
+    if (active && isfinite(dt) && dt >= 0.001f && dt <= 0.25f) {
+        cd_adaptive_frontline_update(&g_heavy_adaptive, dt, nullptr, g_heavy_adaptive.living_players);
+    }
     HeavyProtectionTick(state == HF_STATE_MISSION, active, dt);
     if (tick_epoch != g_wave_epoch) return;
     SteeringTick(active);
     if (tick_epoch != g_wave_epoch) return;
     if (g_wave_epoch != current_wave_epoch) {
+        if (g_heavy_momentum.mission_landed) {
+            int new_mom = cd_operation_momentum_complete_mission(&g_heavy_momentum);
+            if (OptionsDirectorMode() == CD_DIRECTOR_CAMPAIGN_ARC) {
+                Log("HEAVY_DIRECTOR_MOMENTUM: missions=%u score=%d", g_heavy_momentum.missions_played, new_mom);
+            }
+        }
+        cd_adaptive_frontline_init(&g_heavy_adaptive);
+        g_heavy_extraction_active = 0;
+        g_heavy_arc_logged = 0;
         current_wave_epoch = g_wave_epoch;
         HeavyResetConfirmedDifficulty();
         mission_at = next_wave = 0;
@@ -3118,6 +3170,17 @@ static void Tick(HfMod* mod, float dt, void* user)
                     g_inflight_last_living >= 0 || InterlockedCompareExchange(&g_seaf_cull_urgent,0,0) ||
                     InterlockedCompareExchange(&g_last_confirmed_mission_diff,0,0))) {
         const int demoted = state == HF_STATE_MISSION && was_host;
+        if (!demoted && g_heavy_momentum.mission_landed) {
+            int new_mom = cd_operation_momentum_complete_mission(&g_heavy_momentum);
+            if (OptionsDirectorMode() == CD_DIRECTOR_CAMPAIGN_ARC) {
+                Log("HEAVY_DIRECTOR_MOMENTUM: missions=%u score=%d", g_heavy_momentum.missions_played, new_mom);
+            }
+        } else if (demoted) {
+            cd_operation_momentum_reset_session(&g_heavy_momentum);
+        }
+        cd_adaptive_frontline_init(&g_heavy_adaptive);
+        g_heavy_extraction_active = 0;
+        g_heavy_arc_logged = 0;
         HeavyResetConfirmedDifficulty();
         mission_at = next_wave = 0;
         armed = tries = wave_left = wave_held = was_host = 0;
@@ -3170,6 +3233,10 @@ static void Tick(HfMod* mod, float dt, void* user)
         const int is_host = active && HeavyIsHostOrSolo();
         if (!is_host) return;
         if (mission_at == 0 || !was_host) {
+            if (!was_host) {
+                OptionsForceHostPoll();
+                OptionsMenuPoll(2.0f);
+            }
             mission_at = now;
             armed = 0;
             tries = 0;
@@ -3202,6 +3269,31 @@ static void Tick(HfMod* mod, float dt, void* user)
             OptionsResolveForDifficulty(eff_diff, &eff_clone_wars, &eff_constant, &eff_squads, &eff_interval_ms, &eff_ceiling);
             ULONGLONG eff_grace_ms = eff_clone_wars ? HEAVY_CLONE_WARS_LANDING_GRACE_MS : HEAVY_LANDING_GRACE_MS;
             int host_on_ground = (game != 0) ? ResolveLivingHostMissionGround(game, NULL, NULL, NULL) : 0;
+            CdDirectorMode dir_mode = OptionsDirectorMode();
+            int suppress_native_1401 = 0;
+            if (dir_mode != CD_DIRECTOR_STANDARD) {
+                HeavySampleSquadForDirector(game, host_on_ground, 0.25f);
+                double mission_age_s = (g_landing_gate.landed && now >= g_landing_gate.landed_at_ms)
+                    ? (double)(now - g_landing_gate.landed_at_ms) * 0.001
+                    : (now >= mission_at ? (double)(now - mission_at) * 0.001 : 0.0);
+                int arc_lull = 0;
+                CdCampaignPhase arc_phase = cd_resolve_campaign_phase(mission_age_s, g_heavy_extraction_active, &arc_lull);
+                if (dir_mode == CD_DIRECTOR_CAMPAIGN_ARC && g_landing_gate.landed &&
+                    (!g_heavy_arc_logged || arc_phase != g_heavy_last_arc_phase)) {
+                    g_heavy_last_arc_phase = arc_phase;
+                    g_heavy_arc_logged = 1;
+                    Log("HEAVY_DIRECTOR_PHASE: mode=campaign-arc phase=%s momentum=%d age=%.1f",
+                        cd_campaign_phase_name(arc_phase), g_heavy_momentum.score, mission_age_s);
+                }
+                uint64_t grace64 = (uint64_t)eff_grace_ms;
+                cd_director_apply_seaf_policy(dir_mode, arc_phase, arc_lull, g_heavy_momentum.score, &g_heavy_adaptive,
+                                              &eff_constant, &eff_squads, &eff_interval_ms, NULL,
+                                              &eff_ceiling, &grace64, &suppress_native_1401);
+                eff_grace_ms = (ULONGLONG)grace64;
+                if (!eff_constant && wave_left > 0) {
+                    wave_left = 0;
+                }
+            }
             int gate = HeavyLandingGateStepWithGrace(&g_landing_gate, state, is_host, host_on_ground, now, eff_grace_ms);
             const bool replenish = armed && !drop_stop && eff_diff >= 1 && eff_constant && gate == 1 && host_on_ground;
             if (!replenish) HeavyResetStragglers();
@@ -3216,8 +3308,8 @@ static void Tick(HfMod* mod, float dt, void* user)
             int bot_admit_ok = (game != 0) ? HeavyCanAdmitSeafSpawn(game, eff_ceiling, &living_seaf, &walking_ai, &live_em) : 0;
 
             if (raw_live_diff >= 1) {
-                int eff_step = SquadStepForDifficulty(raw_live_diff);
-                int block_native = (!bot_admit_ok || eff_constant != 0) ? 1 : 0;
+                int eff_step = suppress_native_1401 ? 0 : SquadStepForDifficulty(raw_live_diff);
+                int block_native = (!bot_admit_ok || eff_constant != 0 || suppress_native_1401 != 0) ? 1 : 0;
                 int cap_single = (raw_live_diff >= 12 || eff_step > 0) ? 1 : 0;
                 EnterCriticalSection(&g_lock);
                 squad = g_squad;
@@ -3239,6 +3331,9 @@ static void Tick(HfMod* mod, float dt, void* user)
                 HeavyTryFollowup(now,game,bot_admit_ok,eff_support_squads);
             if (!used_turn && armed && !drop_stop && game != 0 && eff_constant && gate == 1) {
                 int rc;
+                if (wave_left == 0 && next_wave > now + (ULONGLONG)eff_interval_ms) {
+                    next_wave = now + (ULONGLONG)eff_interval_ms;
+                }
                 if (wave_left == 0 && now >= next_wave) {
                     if (!bot_admit_ok) {
                         if (!wave_held) {
@@ -3578,6 +3673,10 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     g_mod = mod;
     g_rescan = 1;
     InterlockedExchange(&g_worker_stop, 0);
+    cd_operation_momentum_reset_session(&g_heavy_momentum);
+    cd_adaptive_frontline_init(&g_heavy_adaptive);
+    g_heavy_extraction_active = 0;
+    g_heavy_arc_logged = 0;
     HeavyLandingGateReset(&g_landing_gate);
     HeavyResetTemplateState();
     InitSig();
@@ -3586,7 +3685,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     OptionsMenuStart(hf, mod);
     HeavyInstallProtection(build);
     HeavyRegisterBolt();
-    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.47: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
+    Log("Heavy SEAF Presence Everywhere 1.2.0-clonedivers.48: modifier %u and map tag %u on every planet, extra squads %d, constant=%d, ceiling=%d (build %s)",
         MODIFIER, MARKER, SquadStep(), OptionsConstant(), OptionsWaveCeiling(), build);
     g_squads_tick_joined = (heavy_seaf_squads_init(hf, mod) == 0) ? 1 : 0;
     if (!g_squads_tick_joined) Log("custom squad delivery did not initialize; waves will use regular SEAF");

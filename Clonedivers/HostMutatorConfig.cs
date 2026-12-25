@@ -15,6 +15,9 @@ public sealed record HostMutatorOptions
     [JsonPropertyName("heavySeaf")]
     public string HeavySeaf { get; init; } = "standard";
 
+    [JsonPropertyName("directorMode")]
+    public string DirectorMode { get; init; } = HostMutatorConfig.DefaultDirectorMode;
+
     [JsonPropertyName("fasterCorpseCleanup")]
     public bool FasterCorpseCleanup { get; init; } = true;
 
@@ -68,11 +71,15 @@ public sealed record HostMutatorOptions
     public bool IsUltrakillTheater =>
         HostMutatorConfig.IsUltrakillTheater(TheaterPreset, ChaosIntensity);
 
+    public HostMutatorOptions WithDirectorPreset(string? directorMode, DateTimeOffset? updatedUtc = null) =>
+        HostMutatorConfig.ApplyDirectorPreset(this, directorMode, updatedUtc);
+
     public void Validate()
     {
         if (Format != 1 ||
             !HostMutatorConfig.IsValidChaosIntensity(ChaosIntensity) ||
             !HostMutatorConfig.IsValidHeavySeaf(HeavySeaf) ||
+            !HostMutatorConfig.IsValidDirectorMode(DirectorMode) ||
             (TheaterPreset != null && !HostMutatorConfig.IsValidTheaterPreset(TheaterPreset)) ||
             (ActiveMode != null && !HostMutatorConfig.IsValidActiveMode(ActiveMode)) ||
             CorpseDelaySeconds is < 0 or > 120 ||
@@ -96,6 +103,18 @@ public sealed record HostMutatorOptions
 public static class HostMutatorConfig
 {
     public const string FileName = "clonedivers-host-options.json";
+    public const string DefaultDirectorMode = "standard";
+    public const string CampaignArcDirectorMode = "campaign-arc";
+    public const string AdaptiveFrontlineDirectorMode = "adaptive-frontline";
+    public const string BehindEnemyLinesDirectorMode = "behind-enemy-lines";
+
+    public static IReadOnlyList<string> ValidDirectorModes { get; } =
+    [
+        DefaultDirectorMode,
+        CampaignArcDirectorMode,
+        AdaptiveFrontlineDirectorMode,
+        BehindEnemyLinesDirectorMode
+    ];
 
     // cd_json_skip_value_ starts each extension at depth 1 and rejects depth > 16.
     const int NativeMaxDepth = 16;
@@ -122,6 +141,21 @@ public static class HostMutatorConfig
     public static bool IsValidActiveMode(string? value) =>
         value is "empire" or "clonedivers" or "clones" or "commandos" or "regular" or "auto";
 
+    public static bool IsValidDirectorMode(string? value) =>
+        value is DefaultDirectorMode
+            or CampaignArcDirectorMode
+            or AdaptiveFrontlineDirectorMode
+            or BehindEnemyLinesDirectorMode;
+
+    public static string NormalizeDirectorMode(string? directorMode)
+    {
+        if (string.IsNullOrWhiteSpace(directorMode)) return DefaultDirectorMode;
+        var trimmed = directorMode.Trim();
+        if (!IsValidDirectorMode(trimmed))
+            throw new InvalidDataException("Unsupported host gameplay mutator options.");
+        return trimmed;
+    }
+
     public static bool IsUltrakillTheater(string? theaterPreset, string? chaosIntensity = null) =>
         theaterPreset is "level12-ultrakill" or "clone-wars" or "galactic-civil-war" ||
         chaosIntensity is "ultrakill" or "clone-wars" or "galactic-civil-war";
@@ -135,7 +169,8 @@ public static class HostMutatorConfig
         bool fasterCorpseCleanup,
         string? theaterPreset = null,
         DateTimeOffset? updatedUtc = null,
-        string? activeMode = null)
+        string? activeMode = null,
+        string? directorMode = null)
     {
         var normalizedTheater = string.IsNullOrWhiteSpace(theaterPreset)
             ? "standard"
@@ -144,6 +179,8 @@ public static class HostMutatorConfig
         var normalizedSeaf = NormalizeCloneWarsAlias(heavySeaf);
         var normalizedMode = string.IsNullOrWhiteSpace(activeMode) ? null : activeMode.Trim();
         if (normalizedMode == "clones") normalizedMode = "clonedivers";
+        var normalizedDirector = NormalizeDirectorMode(directorMode);
+        var ts = updatedUtc ?? DateTimeOffset.UtcNow;
         bool isCloneWars = normalizedTheater == "clone-wars";
         bool isUltrakill = isCloneWars || normalizedTheater == "level12-ultrakill";
 
@@ -154,12 +191,15 @@ public static class HostMutatorConfig
                 Format = 1,
                 ChaosIntensity = normalizedChaos,
                 HeavySeaf = normalizedSeaf,
+                DirectorMode = DefaultDirectorMode,
                 FasterCorpseCleanup = fasterCorpseCleanup,
                 ActiveMode = normalizedMode,
-                UpdatedUtc = updatedUtc ?? DateTimeOffset.UtcNow
+                UpdatedUtc = ts
             };
             std.Validate();
-            return std;
+            return normalizedDirector == DefaultDirectorMode
+                ? std
+                : ApplyDirectorPreset(std, normalizedDirector, ts);
         }
 
         var effectiveChaos = normalizedChaos switch
@@ -177,6 +217,7 @@ public static class HostMutatorConfig
             Format = 1,
             ChaosIntensity = effectiveChaos,
             HeavySeaf = effectiveSeaf,
+            DirectorMode = DefaultDirectorMode,
             FasterCorpseCleanup = fasterCorpseCleanup,
             TheaterPreset = normalizedTheater,
             ActiveMode = normalizedMode,
@@ -188,10 +229,97 @@ public static class HostMutatorConfig
             SpawnRadiusMaxM = 365,
             SeafWaveCeiling = isCloneWars ? 78 : 54,
             MapRadiusPermille = 920,
-            UpdatedUtc = updatedUtc ?? DateTimeOffset.UtcNow
+            UpdatedUtc = ts
         };
         uk.Validate();
-        return uk;
+        return normalizedDirector == DefaultDirectorMode
+            ? uk
+            : ApplyDirectorPreset(uk, normalizedDirector, ts);
+    }
+
+    public static HostMutatorOptions ApplyDirectorPreset(
+        string? directorMode,
+        string? theaterPreset = "clone-wars",
+        string? activeMode = null,
+        DateTimeOffset? updatedUtc = null) =>
+        BuildOptions("standard", "standard", fasterCorpseCleanup: true, theaterPreset: theaterPreset,
+            updatedUtc: updatedUtc, activeMode: activeMode, directorMode: directorMode);
+
+    public static HostMutatorOptions ApplyDirectorPreset(
+        HostMutatorOptions options,
+        string? directorMode,
+        DateTimeOffset? updatedUtc = null)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        var mode = NormalizeDirectorMode(directorMode);
+        var ts = updatedUtc ?? DateTimeOffset.UtcNow;
+
+        if (!options.IsUltrakillTheater)
+        {
+            var stdUpdated = mode == BehindEnemyLinesDirectorMode
+                ? options with
+                {
+                    DirectorMode = mode,
+                    SpawnRadiusMinM = 38,
+                    SpawnRadiusMaxM = 160,
+                    SeafWaveCeiling = 8,
+                    UpdatedUtc = ts
+                }
+                : options with
+                {
+                    DirectorMode = mode,
+                    TargetActiveUnits = null,
+                    VirtualTheaterBudget = null,
+                    SpawnRadiusMinM = null,
+                    SpawnRadiusMaxM = null,
+                    SeafWaveCeiling = null,
+                    MapRadiusPermille = null,
+                    UpdatedUtc = ts
+                };
+            stdUpdated.Validate();
+            return stdUpdated;
+        }
+
+        bool isCloneWars = NormalizeCloneWarsAlias(options.TheaterPreset ?? "") == "clone-wars" ||
+                           NormalizeCloneWarsAlias(options.ChaosIntensity) == "clone-wars";
+        var ukUpdated = mode switch
+        {
+            CampaignArcDirectorMode => options with
+            {
+                DirectorMode = mode,
+                TargetActiveUnits = isCloneWars ? 820 : 720,
+                VirtualTheaterBudget = isCloneWars ? 2150 : 1800,
+                SpawnRadiusMinM = 50,
+                SpawnRadiusMaxM = 380,
+                SeafWaveCeiling = isCloneWars ? 84 : 60,
+                MapRadiusPermille = 920,
+                UpdatedUtc = ts
+            },
+            BehindEnemyLinesDirectorMode => options with
+            {
+                DirectorMode = mode,
+                TargetActiveUnits = isCloneWars ? 680 : 600,
+                VirtualTheaterBudget = isCloneWars ? 1400 : 1200,
+                SpawnRadiusMinM = 38,
+                SpawnRadiusMaxM = 220,
+                SeafWaveCeiling = 8,
+                MapRadiusPermille = 920,
+                UpdatedUtc = ts
+            },
+            _ => options with
+            {
+                DirectorMode = mode,
+                TargetActiveUnits = isCloneWars ? 820 : 720,
+                VirtualTheaterBudget = isCloneWars ? 2050 : 1650,
+                SpawnRadiusMinM = 55,
+                SpawnRadiusMaxM = 365,
+                SeafWaveCeiling = isCloneWars ? 78 : 54,
+                MapRadiusPermille = 920,
+                UpdatedUtc = ts
+            }
+        };
+        ukUpdated.Validate();
+        return ukUpdated;
     }
 
     public static string GetFilePath(string installRoot)
@@ -219,6 +347,7 @@ public static class HostMutatorConfig
                 doc.RootElement.EnumerateObject().Any(p => !keys.Add(p.Name)))
                 throw new InvalidDataException("Expected unique host option names.");
             var parsed = doc.RootElement.Deserialize<HostMutatorOptions>(WriteJson)!;
+            if (parsed.DirectorMode is null) parsed = parsed with { DirectorMode = DefaultDirectorMode };
             parsed.Validate();
             if (parsed.Extra != null)
             {

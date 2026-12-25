@@ -1,4 +1,4 @@
-Heavy SEAF Presence 1.2.0-clonedivers.47
+Heavy SEAF Presence 1.2.0-clonedivers.48
 
 Clonedivers and EmpireDivers **v2.5.5** for build **25480438**, HellForge 0.5.0-beta, engine 0.1.58 and SDK 20. Modifier **1401** is what makes Pelicans bring SEAF squads into a mission. Effect **1400** is the galactic-map name. HellForge's backend serves an empty galactic-effect catalog, so the mission never learns what 1401 does. This mod gives the game that catalog at startup, adds both ids to every planet when the war status is parsed, and writes them again if the game rebuilds the planet table.
 
@@ -111,6 +111,15 @@ Do not run this beside **SEAF Squad Pool**; the roster integration is bundled he
 - `SEAF cap configured …` or `SEAF native template gated …` only while the cap differs from the game's own, `SEAF cap restored to native defaults 12/18, admission 10/18` when it is put back, and `SEAF cap given up: native defaults … put back` if a template write was refused
 
 If the table is not found, nothing is written.
+
+## Changes in 1.2.0-clonedivers.48
+
+- Added sub-2-second throttled `mtime` + file-size hot-reload of `mods/clonedivers-host-options.json` on host/solo (on ship and mid-mission) while remaining a strict no-op on `HF_SESSION_JOINER`.
+- Added Dynamic Galactic Battle Director modes (`directorMode`: `"standard"`, `"campaign-arc"`, `"adaptive-frontline"`, `"behind-enemy-lines"`):
+  - `"standard"`: Existing deterministic wave intervals and D12 Clone Wars ceilings unchanged.
+  - `"campaign-arc"`: 3-phase allied LAAT/Lambda escalation (*Recon/Beachhead* -> *Counter-Attack Surge* push -> *Extraction Siege Climax* relief) plus cross-mission Operation Momentum (`[-3, +3]`).
+  - `"adaptive-frontline"`: Scales allied SEAF wave ceiling and drop cadence dynamically from live frame-time EMA and squad clustering/splitting.
+  - `"behind-enemy-lines"`: Suppresses routine automatic and modifier-1401 SEAF garrison dropships while preserving beacon-only tactical commando support.
 
 ## Changes in 1.2.0-clonedivers.47
 
