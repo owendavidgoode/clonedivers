@@ -1,17 +1,18 @@
-/* Comprehensive C11 unit & mock-HfDraw verification suite for titanfall-walker-hud 0.1.12.
+/* Comprehensive C11 unit & mock-HfDraw verification suite for titanfall-walker-hud 0.2.0.
  * Exercises:
- *   1. INI parsing, UTF-8 BOM, bounds clamping, and VK_F8 (0x77) editor collision refusal.
+ *   1. INI parsing, UTF-8 BOM, bounds clamping, AT-ST default-on & 2.28x cab offsets, and VK_F8 (0x77) refusal.
  *   2. Compass heading [0..360), pitch [-89..+89], and signed shortest hull-vs-look delta wrap.
  *   3. Game-thread telemetry pipeline (LocalUser, PlayerManager, EntityManager, HealthManager HP/MaxHP,
- *      MotionManager m/s speed, MountManager + MagazineRounds / MagazineCapacity ordnance readout).
- *   4. Smart walker gating: 198-node Clonedivers AT-TE admitted across all 4 walker IDs, 106-node /
- *      high-pelvis Empire 2.28x AT-ST skipped by default (and admitted when enable_on_atst = true),
- *      and non-walker mounts (Hellpod / Pelican / FRV) rejected.
- *   5. Non-modal HfScreen open/close transitions, 0.15s boot shutter, 0.20s closing animation, and
- *      aspect-adaptive HfDraw primitives on 16:9 (1920x1080) and 21:9 (2520x1080), including critical HP alert.
- *   6. F7 (0x76) 1P Forward-Canopy / 3P Tactical dual-view camera toggle, synchronous Havok cliff-wall
- *      raycast clamping, unoverwritten-pose drift guard, disembark & 4->5 teardown pose restoration,
- *      and GetLastError() + SSE MXCSR preservation. */
+ *      MotionManager m/s speed, MountManager + MagazineRounds / MagazineCapacity + mount resource IDs).
+ *   4. Smart faction walker dispatch: 198-node Clonedivers AT-TE renders Republic Rothana 6-leg visor,
+ *      106-node Empire 2.28x AT-ST renders Imperial Kuat Drive Yards 2-leg Targeting Computer Visor by default
+ *      (and skips cleanly when enable_on_atst = false), while FRVs, tanks, Hellpods, and extraction craft stay excluded.
+ *   5. Non-modal HfScreen open/close transitions, 0.15s boot shutter, 0.20s power-down shutter, strict 96-unit
+ *      center reticle deadzone verification, bipedal stance/pitch/roll stability, chin/cheek ordnance bays, and
+ *      aspect-adaptive HfDraw primitives across 16:9 (1920x1080), 21:9 (2520x1080), and 32:9 (3840x1080).
+ *   6. F7 (0x76) 1P Forward-Canopy / 3P Tactical dual-view camera toggle on both AT-TE and 2.28x AT-ST
+ *      (including overhead riser ceiling guard & +1.42m cab-faceplate collapse rejection), unoverwritten-pose
+ *      drift guard, disembark & 4->5 teardown pose restoration, and GetLastError() + SSE MXCSR preservation. */
 
 #define TFH_UNIT_TEST 1
 #include "../src/titanfall_walker_hud.c"
@@ -299,9 +300,15 @@ static uintptr_t MockLookupUnit(uint32_t ref)
 }
 static uintptr_t MockMainWorld(void) { return (uintptr_t)g_mock_world; }
 static int end_in_raycast;
+static int g_ray_plane_mode = 0; /* 0 = legacy g_ray_hit, 1 = plane intersection (wall_y / ceil_z) */
+static int g_ray_has_wall_y = 0;
+static float g_ray_wall_y = 0.0f;
+static int g_ray_has_ceil_z = 0;
+static float g_ray_ceil_z = 0.0f;
+
 static int MockRaycast(uint32_t q, const float from[3], const float dir[3], float len, int z, float res[16], int cl)
 {
-    (void)from; (void)dir; (void)len; (void)z; (void)cl;
+    (void)z; (void)cl;
     if (end_in_raycast) {
         end_in_raycast = 0;
         TfhOnMissionEnd(g_mod, NULL, NULL);
@@ -311,14 +318,42 @@ static int MockRaycast(uint32_t q, const float from[3], const float dir[3], floa
         SetLastError(0xDEADBEEFu);
         _mm_setcsr(_mm_getcsr() ^ 0x8000u);
     }
-    if (q != TFH_RAYCAST_QUERY_ID || !g_ray_hit) return 0;
+    if (q != TFH_RAYCAST_QUERY_ID) return 0;
+    if (g_ray_plane_mode) {
+        float best_t = len + 1.0f;
+        int hit = 0;
+        if (g_ray_has_wall_y && fabsf(dir[1]) > 1e-4f) {
+            float t = (g_ray_wall_y - from[1]) / dir[1];
+            if (t >= 0.0f && t <= len && t < best_t) {
+                best_t = t;
+                hit = 1;
+            }
+        }
+        if (g_ray_has_ceil_z && fabsf(dir[2]) > 1e-4f) {
+            float t = (g_ray_ceil_z - from[2]) / dir[2];
+            if (t >= 0.0f && t <= len && t < best_t) {
+                best_t = t;
+                hit = 1;
+            }
+        }
+        if (!hit) return 0;
+        res[0] = from[0] + dir[0] * best_t;
+        res[1] = from[1] + dir[1] * best_t;
+        res[2] = from[2] + dir[2] * best_t;
+        return 1;
+    }
+    if (!g_ray_hit) return 0;
     res[0] = g_ray_hit_pt.x;
     res[1] = g_ray_hit_pt.y;
     res[2] = g_ray_hit_pt.z;
     return 1;
 }
 
-/* Mock HfDraw counters */
+/* Mock HfDraw counters, palette trackers, & geometric 96-unit center deadzone verifier */
+static int g_deadzone_watch_active = 0;
+static float g_deadzone_cx = 960.0f;
+static float g_deadzone_cy = 540.0f;
+
 static struct {
     uint32_t rects;
     uint32_t lines;
@@ -327,39 +362,136 @@ static struct {
     uint32_t texts;
     uint32_t clips_pushed;
     uint32_t clips_popped;
+    uint32_t seen_imperial_emerald;
+    uint32_t seen_imperial_amber;
+    uint32_t seen_republic_cyan;
+    uint32_t deadzone_violations;
     HfColour last_text_colour;
     char seen_texts[64][96];
 } g_draw_stats;
 
+static void RecordDrawColour(HfColour c)
+{
+    uint8_t a = (uint8_t)((c >> 24) & 0xFFu);
+    if (a == 0u) return;
+    uint8_t r = (uint8_t)(c & 0xFFu);
+    uint8_t g = (uint8_t)((c >> 8) & 0xFFu);
+    uint8_t b = (uint8_t)((c >> 16) & 0xFFu);
+    if (r == 72u && g == 238u && b == 136u) g_draw_stats.seen_imperial_emerald++;
+    if (r == 255u && g == 184u && b == 48u) g_draw_stats.seen_imperial_amber++;
+    if (r == 76u && g == 216u && b == 255u) g_draw_stats.seen_republic_cyan++;
+}
+
+static int ClipTest1D(float p, float q, float* t0, float* t1)
+{
+    if (fabsf(p) < 1e-6f) return q >= 0.0f;
+    float r = q / p;
+    if (p < 0.0f) {
+        if (r > *t1) return 0;
+        if (r > *t0) *t0 = r;
+    } else {
+        if (r < *t0) return 0;
+        if (r < *t1) *t1 = r;
+    }
+    return 1;
+}
+
+static int SegmentHitsCenter96Deadzone(float ax, float ay, float bx, float by)
+{
+    const float x0 = g_deadzone_cx - 47.99f, x1 = g_deadzone_cx + 47.99f;
+    const float y0 = g_deadzone_cy - 47.99f, y1 = g_deadzone_cy + 47.99f;
+    float t0 = 0.0f, t1 = 1.0f;
+    float dx = bx - ax, dy = by - ay;
+    return ClipTest1D(-dx, ax - x0, &t0, &t1) &&
+           ClipTest1D( dx, x1 - ax, &t0, &t1) &&
+           ClipTest1D(-dy, ay - y0, &t0, &t1) &&
+           ClipTest1D( dy, y1 - ay, &t0, &t1) &&
+           t0 <= t1;
+}
+
+static int RectHitsCenter96Deadzone(float rx0, float ry0, float rx1, float ry1)
+{
+    float minx = fminf(rx0, rx1), maxx = fmaxf(rx0, rx1);
+    float miny = fminf(ry0, ry1), maxy = fmaxf(ry0, ry1);
+    return maxx > (g_deadzone_cx - 47.99f) && minx < (g_deadzone_cx + 47.99f) &&
+           maxy > (g_deadzone_cy - 47.99f) && miny < (g_deadzone_cy + 47.99f);
+}
+
 static void DrawRect(float x0, float y0, float x1, float y1, HfColour f, HfColour o, float t)
 {
-    (void)x0; (void)y0; (void)x1; (void)y1; (void)f; (void)o; (void)t;
+    (void)t;
+    RecordDrawColour(f);
+    RecordDrawColour(o);
+    if (g_deadzone_watch_active && RectHitsCenter96Deadzone(x0, y0, x1, y1)) {
+        g_draw_stats.deadzone_violations++;
+    }
     g_draw_stats.rects++;
 }
 static void DrawLines(const HfPoint* pts, uint32_t cnt, HfColour c, float t, int cl)
 {
-    (void)pts; (void)cnt; (void)c; (void)t; (void)cl;
+    (void)t;
+    RecordDrawColour(c);
+    if (g_deadzone_watch_active && pts && cnt >= 2u) {
+        for (uint32_t i = 0u; i + 1u < cnt; i++) {
+            if (SegmentHitsCenter96Deadzone(pts[i].x, pts[i].y, pts[i + 1u].x, pts[i + 1u].y)) {
+                g_draw_stats.deadzone_violations++;
+            }
+        }
+        if (cl && cnt > 2u && SegmentHitsCenter96Deadzone(pts[cnt - 1u].x, pts[cnt - 1u].y, pts[0].x, pts[0].y)) {
+            g_draw_stats.deadzone_violations++;
+        }
+    }
     g_draw_stats.lines++;
 }
 static void DrawPolygon(const HfPoint* pts, uint32_t cnt, HfColour f)
 {
-    (void)pts; (void)cnt; (void)f;
+    RecordDrawColour(f);
+    if (g_deadzone_watch_active && pts && cnt >= 3u) {
+        int inside = 0;
+        for (uint32_t i = 0u, j = cnt - 1u; i < cnt; j = i++) {
+            if (SegmentHitsCenter96Deadzone(pts[j].x, pts[j].y, pts[i].x, pts[i].y)) {
+                g_draw_stats.deadzone_violations++;
+            }
+            if (((pts[i].y > g_deadzone_cy) != (pts[j].y > g_deadzone_cy)) &&
+                (g_deadzone_cx < (pts[j].x - pts[i].x) * (g_deadzone_cy - pts[i].y) / (pts[j].y - pts[i].y) + pts[i].x)) {
+                inside = !inside;
+            }
+        }
+        if (inside) g_draw_stats.deadzone_violations++;
+    }
     g_draw_stats.polygons++;
 }
 static void DrawCircle(float x, float y, float r, HfColour f, HfColour o, float t)
 {
-    (void)x; (void)y; (void)r; (void)f; (void)o; (void)t;
+    (void)t;
+    RecordDrawColour(f);
+    RecordDrawColour(o);
+    if (g_deadzone_watch_active) {
+        float qx = tfh_clampf(x, g_deadzone_cx - 47.99f, g_deadzone_cx + 47.99f, x);
+        float qy = tfh_clampf(y, g_deadzone_cy - 47.99f, g_deadzone_cy + 47.99f, y);
+        float dx = x - qx, dy = y - qy;
+        if (dx * dx + dy * dy < r * r) g_draw_stats.deadzone_violations++;
+    }
     g_draw_stats.circles++;
 }
 static float DrawTextFn(float x, float y, const char* utf8, float sz, uint32_t face, uint32_t align, HfColour col)
 {
-    (void)x; (void)y; (void)sz; (void)face; (void)align; (void)col;
+    (void)face;
+    RecordDrawColour(col);
+    float tw = utf8 ? (float)strlen(utf8) * 8.0f : 0.0f;
+    if (g_deadzone_watch_active && utf8 && *utf8) {
+        float tx0 = (align == HF_ALIGN_CENTRE) ? (x - tw * 0.5f) : ((align == HF_ALIGN_RIGHT) ? (x - tw) : x);
+        float tx1 = tx0 + tw;
+        if (RectHitsCenter96Deadzone(tx0, y - sz * 0.55f, tx1, y + sz * 0.55f)) {
+            g_draw_stats.deadzone_violations++;
+        }
+    }
     if (utf8) {
         snprintf(g_draw_stats.seen_texts[g_draw_stats.texts % 64u], 96u, "%s", utf8);
     }
     g_draw_stats.texts++;
     g_draw_stats.last_text_colour = col;
-    return utf8 ? (float)strlen(utf8) * 8.0f : 0.0f;
+    return tw;
 }
 static float DrawTextWidth(const char* utf8, float sz, uint32_t face)
 {
@@ -499,6 +631,10 @@ static void ResetHarness(uint64_t walker_res, uint32_t walker_nodes, float pelvi
     g_update_unit_calls = 0;
     g_mutate_cam_in_place = 1;
     g_ray_hit = 0;
+    g_ray_plane_mode = 0;
+    g_ray_has_wall_y = 0;
+    g_ray_has_ceil_z = 0;
+    g_deadzone_watch_active = 0;
     g_corrupt_env_in_raycast = 0;
     g_testSimulatedVkDown = 0u;
     g_unhook_calls = 0;
@@ -617,23 +753,31 @@ static void TestOptionsAndAngles(const char* temp_dir)
 {
     TfhOptions o;
     tfh_options_defaults(&o);
-    CHECK(o.enabled == 1 && o.hud_enabled == 1 && o.enable_on_atst == 0, "default flags");
+    CHECK(o.enabled == 1 && o.hud_enabled == 1 && o.enable_on_atst == 1, "default 0.2.0 flags enable AT-ST visor");
     CHECK(o.dual_view_vk == 0x76u, "default dual_view_vk is F7 (0x76), avoiding F8 editor");
+    CHECK_NEAR(o.fp_forward_offset, 2.35f, 1e-5f, "default AT-TE fp_forward_offset");
+    CHECK_NEAR(o.fp_up_offset, 2.85f, 1e-5f, "default AT-TE fp_up_offset");
+    CHECK_NEAR(o.atst_fp_forward_offset, 2.10f, 1e-5f, "default 2.28x AT-ST atst_fp_forward_offset");
+    CHECK_NEAR(o.atst_fp_up_offset, 7.85f, 1e-5f, "default 2.28x AT-ST atst_fp_up_offset");
 
     const char* txt =
         "\xEF\xBB\xBF[general]\r\n"
         "hud_opacity = 0.05 ; clamp to 0.15\n"
-        "enable_on_atst = true\n"
+        "enable_on_atst = false\n"
         "[camera]\n"
         "dual_view_vk = 0x77 ; F8 must be rejected to protect HellForge live editor!\n"
         "fp_forward_offset = 2.60\n"
-        "fp_up_offset = 3.10\n";
+        "fp_up_offset = 3.10\n"
+        "atst_fp_forward_offset = 2.25\n"
+        "atst_fp_up_offset = 19.00 ; clamp to 12.00\n";
     tfh_options_parse_text(&o, txt);
-    CHECK(o.enable_on_atst == 1, "parsed enable_on_atst");
+    CHECK(o.enable_on_atst == 0, "parsed enable_on_atst = false opt-out");
     CHECK_NEAR(o.hud_opacity, 0.15f, 1e-5f, "clamped min hud_opacity");
     CHECK(o.dual_view_vk == 0x76u, "VK_F8 (0x77) collision refused, keeping safe 0x76");
     CHECK_NEAR(o.fp_forward_offset, 2.60f, 1e-5f, "parsed fp_forward_offset");
     CHECK_NEAR(o.fp_up_offset, 3.10f, 1e-5f, "parsed fp_up_offset");
+    CHECK_NEAR(o.atst_fp_forward_offset, 2.25f, 1e-5f, "parsed atst_fp_forward_offset");
+    CHECK_NEAR(o.atst_fp_up_offset, 12.00f, 1e-5f, "clamped max atst_fp_up_offset to 12.00m");
 
     if (temp_dir && *temp_dir) {
         char p[512];
@@ -644,8 +788,19 @@ static void TestOptionsAndAngles(const char* temp_dir)
             fclose(f);
             TfhOptions loaded;
             CHECK(tfh_options_load_file(&loaded, p) == 1, "loaded options file");
+            CHECK(loaded.enable_on_atst == 0, "file enable_on_atst opt-out");
             CHECK_NEAR(loaded.fp_up_offset, 3.10f, 1e-5f, "file fp_up_offset");
+            CHECK_NEAR(loaded.atst_fp_forward_offset, 2.25f, 1e-5f, "file atst_fp_forward_offset");
         }
+    }
+
+    /* Verify the shipped options.ini file in the mod root matches 0.2.0 defaults. */
+    TfhOptions shipped;
+    if (tfh_options_load_file(&shipped, "options.ini") || tfh_options_load_file(&shipped, "..\\options.ini")) {
+        CHECK(shipped.enabled == 1 && shipped.hud_enabled == 1 && shipped.enable_on_atst == 1,
+              "shipped options.ini enables AT-ST visor by default");
+        CHECK_NEAR(shipped.atst_fp_forward_offset, 2.10f, 1e-5f, "shipped options.ini atst_fp_forward_offset");
+        CHECK_NEAR(shipped.atst_fp_up_offset, 7.85f, 1e-5f, "shipped options.ini atst_fp_up_offset");
     }
 
     float hdg = 0.0f, pch = 0.0f;
@@ -718,6 +873,7 @@ static void TestDismountBeforeOptics(void)
         g_u_cam.cam_count = 0;
         if (mode == 1) g_opts.hud_enabled = 0;
         else {
+            if (mode == 2) g_opts.enable_on_atst = 0;
             g_opts.hud_toggle_vk = 0x78u;
             g_testSimulatedVkDown = 0x78u;
         }
@@ -810,7 +966,11 @@ static void TestAtteHudLifecycleTelemetryAndAtstGate(void)
     CHECK(SeenDrawText("ARMOR INTEGRITY  90%  [1350 / 1500]"), "rendered exact HealthManager 1350/1500 HP");
     CHECK(SeenDrawText("VEL   05.0 M/S"), "rendered exact MotionManager 5.0 m/s ground speed");
     CHECK(SeenDrawText("14 / 14") && SeenDrawText("750 / 1000"), "rendered both MountManager weapon bays");
-    CHECK(SeenDrawText("CHASSIS // AT-TE HEXAPOD"), "rendered AT-TE hexapod label");
+    CHECK(SeenDrawText("MOUNT 1") && SeenDrawText("MOUNT 2"), "preserved Republic AT-TE MOUNT 1/2 labels");
+    CHECK(SeenDrawText("CHASSIS // AT-TE HEXAPOD") && !SeenDrawText("KUAT DRIVE YARDS"),
+          "rendered Republic AT-TE hexapod label without Imperial headers");
+    CHECK(g_draw_stats.seen_republic_cyan > 0u && g_draw_stats.seen_imperial_emerald == 0u,
+          "198-node AT-TE uses Republic cyan palette without Imperial emerald");
 
     /* Drop walker HP to 300 / 1500 (20%) -> critical warning banner triggers */
     int32_t crit_hp = 300;
@@ -828,21 +988,28 @@ static void TestAtteHudLifecycleTelemetryAndAtstGate(void)
     CHECK(g_registered_screen.draw(NULL, &draw, &in, 0.10f) == 1, "mid-shutdown animation frame returns 1");
     CHECK(g_registered_screen.draw(NULL, &draw, &in, 0.15f) == 0, "completed shutdown animation returns 0");
 
-    /* 106-node Empire AT-ST walker MUST stay closed by default, and open only when enable_on_atst = true */
+    /* 0.2.0: 106-node Empire AT-ST walker opens AUTOMATICALLY by default, and skips cleanly when enable_on_atst = false */
     for (size_t w = 0; w < 4; ++w) {
         /* The private render lift does not appear in the shared skeleton. */
         ResetHarness(kTfhWalkerResources[w], TFH_ATST_S2C_NODES, 2.0632844f);
         g_u_avatar.graph.link_parent = g_u_walker.graph.world_poses;
         g_gt_tick((HfMod*)&g_mod_obj, 0.016f, NULL);
         TfhStepDetour(NULL);
-        CHECK(g_screen_open_state == 0 && g_set_pose_calls == 0, "106-node Empire AT-ST skipped by default");
+        TfhPoseTelemetry atst_pt;
+        TfhSnapshotAllTelemetry(NULL, &atst_pt);
+        CHECK(g_screen_open_state == 1 && atst_pt.is_atst == 1 && g_set_pose_calls == 0,
+              "106-node Empire AT-ST opens Imperial AT-ST Visor by default in 3P");
+
+        g_opts.enable_on_atst = 0;
+        TfhStepDetour(NULL);
+        CHECK(g_screen_open_state == 0 && !g_fpCameraActive, "106-node Empire AT-ST closes when enable_on_atst = false");
 
         g_opts.enable_on_atst = 1;
         TfhStepDetour(NULL);
-        CHECK(g_screen_open_state == 1, "106-node Empire AT-ST opens when enable_on_atst = true");
+        CHECK(g_screen_open_state == 1, "106-node Empire AT-ST reopens when enable_on_atst = true");
         g_u_avatar.graph.link_parent = 0u;
         TfhStepDetour(NULL);
-        CHECK(!g_screen_open_state && !g_fpCameraActive, "AT-ST opt-in clears on exit");
+        CHECK(!g_screen_open_state && !g_fpCameraActive, "AT-ST visor clears on disembark");
     }
 }
 
@@ -914,18 +1081,21 @@ static void TestPendingOpticsAfterCameraLoss(void)
 
 static void TestMissionEndInRaycast(void)
 {
-    ResetHarness(kTfhWalkerResources[1], 198u, 2.06f);
-    g_u_avatar.graph.link_parent = g_u_walker.graph.world_poses;
-    g_gt_tick((HfMod*)&g_mod_obj, 0.016f, NULL);
-    TfhStepDetour(NULL);
-    g_testSimulatedVkDown = 0x76u;
-    end_in_raycast = 1;
-    TfhStepDetour(NULL);
-    g_testSimulatedVkDown = 0u;
-    TfhPoseTelemetry pt;
-    TfhSnapshotAllTelemetry(NULL, &pt);
-    CHECK(!end_in_raycast && !g_set_pose_calls && !g_update_unit_calls, "retired raycast never writes camera");
-    CHECK(!pt.mounted && !hellforge_tfh_is_first_person_active(), "retired raycast never republishes");
+    const uint32_t rigs[2] = {198u, TFH_ATST_S2C_NODES};
+    for (int r = 0; r < 2; r++) {
+        ResetHarness(kTfhWalkerResources[1], rigs[r], 2.06f);
+        g_u_avatar.graph.link_parent = g_u_walker.graph.world_poses;
+        g_gt_tick((HfMod*)&g_mod_obj, 0.016f, NULL);
+        TfhStepDetour(NULL);
+        g_testSimulatedVkDown = 0x76u;
+        end_in_raycast = 1;
+        TfhStepDetour(NULL);
+        g_testSimulatedVkDown = 0u;
+        TfhPoseTelemetry pt;
+        TfhSnapshotAllTelemetry(NULL, &pt);
+        CHECK(!end_in_raycast && !g_set_pose_calls && !g_update_unit_calls, "retired raycast never writes camera");
+        CHECK(!pt.mounted && !hellforge_tfh_is_first_person_active(), "retired raycast never republishes");
+    }
 }
 
 static void TestDualViewFirstPersonRaycastAndRestore(void)
@@ -1752,6 +1922,311 @@ static void TestLateSpawnAndUnavailableReadouts(void)
           "partial reads retain known fields without a false zero or damage warning");
 }
 
+static uint64_t g_testExcludedEntityId = 0ULL;
+static int MockExcludedVehicleAsCustomWalkerContent(HfMod* m, uint32_t idx, HfContent* out)
+{
+    (void)m;
+    if (idx == 0u && out && g_testExcludedEntityId != 0ULL) {
+        memset(out, 0, sizeof(*out));
+        out->size = sizeof(*out);
+        out->kind = 2u; /* HF_KIND_ENTITY */
+        out->base = kTfhWalkerResources[0];
+        out->id = g_testExcludedEntityId;
+        return 1;
+    }
+    return 0;
+}
+
+static void SetWalkerTerrainAttitude(float pitch_deg, float roll_deg)
+{
+    float p = pitch_deg * TFH_DEG2RAD;
+    float r = roll_deg * TFH_DEG2RAD;
+    float cp = cosf(p), sp = sinf(p);
+    float cr = cosf(r), sr = sinf(r);
+    /* Intrinsic Tait-Bryan Pitch (around +X) then Roll (around pitched +Y) at (0, 2.0, 0). */
+    float* m = g_u_walker.world_poses[0];
+    memset(m, 0, 64u);
+    m[0] = cr;          m[1] = sr * sp;  m[2] = -sr * cp;
+    m[4] = 0.0f;        m[5] = cp;       m[6] = sp;
+    m[8] = sr;          m[9] = -cr * sp; m[10] = cr * cp;
+    m[12] = 0.0f;       m[13] = 2.0f;    m[14] = 0.0f; m[15] = 1.0f;
+}
+
+static void TestImperialAtstTargetingVisorPaletteSchematicDeadzoneAndShutdown(void)
+{
+    ResetHarness(kTfhWalkerResources[0], TFH_ATST_S2C_NODES, 2.0632844f);
+    /* Register pinned EXO-45 weapon entity descriptors (0x9001 = right cheek rocket pod, 0x9002 = chin twin gatling). */
+    TfhEntityDescriptor d_pod = {TFH_WPN_EXO45_RIGHT_ROCKET_ID, 0x9001u, 0x6001u, 0x51u, 1u};
+    TfhEntityDescriptor d_chin = {TFH_WPN_EXO45_LEFT_GATLING_ID, 0x9002u, 0x6002u, 0x52u, 1u};
+    memcpy(g_mock_em + TFH_EM_DESCRIPTORS + 3u * TFH_EM_DESC_STRIDE, &d_pod, sizeof(d_pod));
+    memcpy(g_mock_em + TFH_EM_DESCRIPTORS + 4u * TFH_EM_DESC_STRIDE, &d_chin, sizeof(d_chin));
+    InsertMapKey(g_mock_em_ent_tbl, 32u, 0xFFFFFFFFu, 0x9001u, 3u);
+    InsertMapKey(g_mock_em_ent_tbl, 32u, 0xFFFFFFFFu, 0x9002u, 4u);
+
+    g_u_avatar.graph.link_parent = g_u_walker.graph.world_poses;
+    g_u_cam.cam_count = 0; /* Pending camera scan first */
+    g_gt_tick((HfMod*)&g_mod_obj, 0.016f, NULL);
+    TfhStepDetour(NULL);
+
+    HfDraw draw;
+    memset(&draw, 0, sizeof(draw));
+    draw.size = sizeof(draw);
+    draw.width = 1920.0f;
+    draw.height = 1080.0f;
+    draw.pixels = 1.0f;
+    draw.rect = DrawRect;
+    draw.lines = DrawLines;
+    draw.polygon = DrawPolygon;
+    draw.circle = DrawCircle;
+    draw.text = DrawTextFn;
+    draw.text_width = DrawTextWidth;
+    draw.clip_push = DrawClipPush;
+    draw.clip_pop = DrawClipPop;
+
+    HfInput in;
+    memset(&in, 0, sizeof(in));
+    in.size = sizeof(in);
+
+    /* 1. Pending optics banner uses Kuat Drive Yards Imperial emerald identity */
+    memset(&g_draw_stats, 0, sizeof(g_draw_stats));
+    CHECK(g_registered_screen.draw(NULL, &draw, &in, 0.075f) == 1, "AT-ST pending optics frame draws");
+    CHECK(SeenDrawText("KUAT DRIVE YARDS // AT-ST TACTICAL OPTICS // SYNC") &&
+          g_draw_stats.seen_imperial_emerald > 0u && g_draw_stats.seen_republic_cyan == 0u,
+          "AT-ST pending optics renders Imperial KDY emerald sync banner");
+
+    /* 2. Camera acquired -> 0.15s Imperial boot-up shutter header */
+    g_u_cam.cam_count = 1;
+    TfhStepDetour(NULL);
+    g_gt_tick((HfMod*)&g_mod_obj, 0.016f, NULL);
+    g_overlay.boot_progress = 0.0f;
+    memset(&g_draw_stats, 0, sizeof(g_draw_stats));
+    CHECK(g_registered_screen.draw(NULL, &draw, &in, 0.075f) == 1, "AT-ST 50% boot shutter frame draws");
+    CHECK(SeenDrawText("KUAT DRIVE YARDS // AT-ST TACTICAL OPTICS // ONLINE") &&
+          !SeenDrawText("ROTHANA HEAVY ENG."),
+          "0.15s boot sequence displays Kuat Drive Yards AT-ST Tactical Optics header");
+    CHECK(g_registered_screen.draw(NULL, &draw, &in, 0.075f) == 1 &&
+          fabsf(g_overlay.boot_progress - 1.0f) <= 1e-4f,
+          "AT-ST visor completes 0.15s boot sequence cleanly");
+
+    /* 3. Steady-state Imperial AT-ST visor across 16:9, 21:9, and 32:9 with strict 96-unit center deadzone proof */
+    const float widths[3] = {1920.0f, 2520.0f, 3840.0f};
+    InitWorldPose(g_u_walker.world_poses[20], -1.1f, 2.2f, 0.05f);
+    InitWorldPose(g_u_walker.world_poses[29],  1.1f, 1.8f, 0.28f); /* Stride plant offset */
+    TfhStepDetour(NULL);
+    for (int wi = 0; wi < 3; wi++) {
+        draw.width = widths[wi];
+        g_deadzone_cx = draw.width * 0.5f;
+        g_deadzone_cy = draw.height * 0.5f;
+        g_deadzone_watch_active = 1;
+        memset(&g_draw_stats, 0, sizeof(g_draw_stats));
+        CHECK(g_registered_screen.draw(NULL, &draw, &in, 0.016f) == 1, "steady-state Imperial AT-ST visor draws");
+        g_deadzone_watch_active = 0;
+
+        CHECK(g_draw_stats.deadzone_violations == 0u,
+              "strict 96-unit ([cx-48..cx+48] x [cy-48..cy+48]) center reticle deadzone is 100% clear");
+        CHECK(g_draw_stats.clips_pushed == 1u && g_draw_stats.clips_popped == 1u,
+              "balanced clip_push / clip_pop on Imperial compass tape");
+        CHECK(g_draw_stats.polygons >= 9u,
+              "angular AT-ST dual-slit brow, nose-bridge septum, cheek bulkheads, chin sill & hull chevron drawn");
+        CHECK(g_draw_stats.seen_imperial_emerald > 0u && g_draw_stats.seen_imperial_amber > 0u &&
+              g_draw_stats.seen_republic_cyan == 0u,
+              "distinct Imperial emerald/amber vector palette with zero Republic cyan bleed");
+        CHECK(SeenDrawText("KUAT DRIVE YARDS // AT-ST TACTICAL OPTICS"), "top brow KDY optics header");
+        CHECK(SeenDrawText("CHASSIS // AT-ST BIPEDAL SCOUT") && !SeenDrawText("AT-TE HEXAPOD"),
+              "2-leg bipedal scout-walker schematic header replaces 6-leg hexapod");
+        CHECK(SeenDrawText("VEL   05.0 M/S"), "rendered AT-ST ground speed");
+        CHECK(SeenDrawText("STANCE: STRIDE"), "moving level AT-ST reports STANCE: STRIDE");
+        CHECK(SeenDrawText("ARMOR INTEGRITY  90%  [1350 / 1500]"), "rendered AT-ST hull integrity");
+        CHECK(SeenDrawText("ORDNANCE // CHIN & CHEEK PODS") &&
+              SeenDrawText("CHIN TWIN-BLASTER") && SeenDrawText("CHEEK POD // ORD") &&
+              SeenDrawText("750 / 1000") && SeenDrawText("14 / 14"),
+              "rendered AT-ST chin twin-blaster & cheek pod ammo counters");
+    }
+
+    /* 4. Stance, pitch, & roll stability telemetry transitions + pitch-sweep 96-unit deadzone invariance */
+    draw.width = 1920.0f;
+    g_deadzone_cx = 960.0f;
+    g_deadzone_cy = 540.0f;
+    float zero_vel[3] = {0.0f, 0.0f, 0.0f};
+    memcpy(g_mock_mm_recs + 1u * TFH_MM_RECORD_STRIDE, zero_vel, sizeof(zero_vel));
+    g_gt_tick((HfMod*)&g_mod_obj, 0.016f, NULL);
+    TfhStepDetour(NULL);
+    memset(&g_draw_stats, 0, sizeof(g_draw_stats));
+    g_registered_screen.draw(NULL, &draw, &in, 0.016f);
+    CHECK(SeenDrawText("STANCE: LEVEL") && SeenDrawText("PITCH +00.0  ROLL +00.0"),
+          "stationary level AT-ST reports STANCE: LEVEL and zero pitch/roll");
+
+    SetWalkerTerrainAttitude(10.5f, -5.0f);
+    TfhStepDetour(NULL);
+    memset(&g_draw_stats, 0, sizeof(g_draw_stats));
+    g_registered_screen.draw(NULL, &draw, &in, 0.016f);
+    CHECK(SeenDrawText("STANCE: GRADE") && SeenDrawText("PITCH +10.5  ROLL -05.0"),
+          "moderate terrain incline reports exact pitch/roll and STANCE: GRADE");
+
+    SetWalkerTerrainAttitude(-14.0f, 15.0f);
+    int32_t crit_hp = 420; /* 28% < 30% */
+    memcpy(g_mock_hm_recs + 1u * TFH_HM_RECORD_STRIDE + TFH_HM_HEALTH_OFFSET, &crit_hp, 4u);
+    g_gt_tick((HfMod*)&g_mod_obj, 0.016f, NULL);
+    /* Also sweep camera aim pitch (-25..+25 deg) while watching center 96-unit deadzone */
+    for (int aim_p = -25; aim_p <= 25; aim_p += 10) {
+        float rad = (float)aim_p * TFH_DEG2RAD;
+        memset(g_u_cam.local_poses[0], 0, 64u);
+        g_u_cam.local_poses[0][0] = 1.0f;
+        g_u_cam.local_poses[0][4] = cosf(rad);
+        g_u_cam.local_poses[0][5] = sinf(rad);
+        g_u_cam.local_poses[0][7] = -sinf(rad);
+        g_u_cam.local_poses[0][8] = cosf(rad);
+        g_u_cam.local_poses[0][10] = -4.5f;
+        g_u_cam.local_poses[0][11] = 3.8f;
+        g_u_cam.local_poses[0][12] = 1.0f;
+        g_u_cam.local_poses[0][13] = 1.0f;
+        g_u_cam.local_poses[0][14] = 1.0f;
+        TfhStepDetour(NULL);
+        g_deadzone_watch_active = 1;
+        memset(&g_draw_stats, 0, sizeof(g_draw_stats));
+        g_registered_screen.draw(NULL, &draw, &in, 0.016f);
+        g_deadzone_watch_active = 0;
+        CHECK(g_draw_stats.deadzone_violations == 0u,
+              "pitch-ladder sweep never intrudes into 96-unit center reticle deadzone");
+    }
+    CHECK(SeenDrawText("STANCE: TILT WARN") && SeenDrawText("WARNING // HULL CRITICAL // AT-ST INTEGRITY <30%"),
+          "steep slope + <30% hull triggers STANCE: TILT WARN and Imperial critical hull alert");
+
+    /* 5. Imperial 0.20s power-down blast-shutter sequence displays POWER DOWN header */
+    g_u_avatar.graph.link_parent = 0u;
+    TfhStepDetour(NULL);
+    CHECK(g_screen_open_state == 0, "AT-ST visor closes on disembark");
+    in.closing = 1u;
+    memset(&g_draw_stats, 0, sizeof(g_draw_stats));
+    CHECK(g_registered_screen.draw(NULL, &draw, &in, 0.08f) == 1 &&
+          SeenDrawText("KUAT DRIVE YARDS // AT-ST TACTICAL OPTICS // POWER DOWN"),
+          "AT-ST power-down shutter displays KUAT DRIVE YARDS // POWER DOWN header");
+    CHECK(g_registered_screen.draw(NULL, &draw, &in, 0.15f) == 0,
+          "AT-ST power-down shutter terminates cleanly at 0.0 progress");
+}
+
+static void TestAtstDualViewCalibrationHavokRiserCabGuardAndVehicleExclusions(void)
+{
+    /* A. 2.28x Film-Scale AT-ST F7 1P Canopy calibration (+2.10m fwd, +7.85m up), overhead ceiling riser guard,
+     *    +1.42m cab-faceplate collapse rejection, and empire-camera-pullback (-10) wide AT-ST 3P co-existence. */
+    ResetHarness(kTfhWalkerResources[0], TFH_ATST_S2C_NODES, 2.0632844f);
+    memset(&g_mock_peer_ecp, 0, sizeof(g_mock_peer_ecp));
+    g_testPeerQueryBaseOverride = MockPeerQueryBasePose;
+    g_ray_plane_mode = 1;
+    g_u_avatar.graph.link_parent = g_u_walker.graph.world_poses;
+    /* Simulate empire-atst-writer lifting pilot root into 2.28x cab at [0, 2.0 - 1.077, 6.521]. */
+    InitWorldPose(g_u_avatar.world_poses[0], 0.0f, 0.923f, 6.521f);
+    g_gt_tick((HfMod*)&g_mod_obj, 0.016f, NULL);
+
+    /* Frame 1: 3P Tactical co-exists with peer pullback */
+    SimulateCombinedCameraStepFrame(1, -4.5f, 3.8f);
+    CHECK(!hellforge_tfh_is_first_person_active() && g_screen_open_state == 1, "AT-ST starts in 3P Tactical");
+
+    /* Press F7 -> enters calibrated 2.28x AT-ST 1P armored eye-slit viewport (Y = 2.0 + 2.10 = 4.10m, Z = 7.85m) */
+    g_testSimulatedVkDown = 0x76u;
+    SimulateCombinedCameraStepFrame(1, -4.5f, 3.8f);
+    g_testSimulatedVkDown = 0u;
+    CHECK(hellforge_tfh_is_first_person_active() == 1, "AT-ST 1P canopy active in open terrain");
+    CHECK_NEAR(g_orig_seen_cam_pose[9], 0.0f, 1e-4f, "AT-ST 1P canopy X = 0.0m");
+    CHECK_NEAR(g_orig_seen_cam_pose[10], 2.0f + g_opts.atst_fp_forward_offset, 1e-4f, "AT-ST 1P canopy Y = +4.10m");
+    CHECK_NEAR(g_orig_seen_cam_pose[11], g_opts.atst_fp_up_offset, 1e-4f, "AT-ST 1P canopy Z = +7.85m cab slit");
+
+    /* 1. Hangar arch ceiling at Z = 8.00m -> riser ducks Z smoothly to 8.00 - 0.28 = 7.72m (>= 7.40m) */
+    g_ray_has_ceil_z = 1;
+    g_ray_ceil_z = 8.00f;
+    SimulateCombinedCameraStepFrame(1, -4.5f, 3.8f);
+    CHECK(hellforge_tfh_is_first_person_active() == 1, "8.00m hangar doorway keeps AT-ST 1P canopy active");
+    CHECK_NEAR(g_orig_seen_cam_pose[11], 8.00f - g_opts.wall_safety_margin, 1e-4f,
+               "AT-ST overhead riser ducks viewport Z cleanly under 8.00m doorway");
+
+    /* 2. Low cave ceiling / bridge at Z = 6.50m (above 3.9m stock physics, cutting through 2.28x cab!) ->
+     *    overhead riser refuses 1P, restores unmodified 3P pose, and marks OPTICS: 3P (1P BLOCKED)! */
+    g_ray_ceil_z = 6.50f;
+    SimulateCombinedCameraStepFrame(1, -4.5f, 3.8f);
+    TfhPoseTelemetry pt;
+    TfhSnapshotAllTelemetry(NULL, &pt);
+    CHECK(!hellforge_tfh_is_first_person_active() && !pt.first_person && pt.first_person_unavailable,
+          "low 6.50m overhang blocks 2.28x AT-ST 1P canopy instead of clipping above cave roof");
+    g_ray_has_ceil_z = 0;
+
+    /* 3. Forward cliff wall 2.00m ahead of AT-ST root (Y = 4.00m) -> clamps forward to 4.00 - 0.28 = 3.72m
+     *    (1.72m ahead of root >= 1.45m cab faceplate clearance -> stays in 1P!) */
+    g_ray_has_wall_y = 1;
+    g_ray_wall_y = 4.00f;
+    SimulateCombinedCameraStepFrame(1, -4.5f, 3.8f);
+    CHECK(hellforge_tfh_is_first_person_active() == 1, "wall at +2.00m clamps cleanly outside +1.42m AT-ST cab");
+    CHECK_NEAR(g_orig_seen_cam_pose[10], 4.00f - g_opts.wall_safety_margin, 1e-4f, "clamped AT-ST 1P Y = 3.72m");
+
+    /* 4. Nose-against-wall 1.50m ahead of AT-ST root (Y = 3.50m -> clamped 1.22m < 1.45m inside +1.42m cab!) ->
+     *    cab-faceplate guard refuses 1P and restores clean 3P camera! */
+    g_ray_wall_y = 3.50f;
+    SimulateCombinedCameraStepFrame(1, -4.5f, 3.8f);
+    TfhSnapshotAllTelemetry(NULL, &pt);
+    CHECK(!hellforge_tfh_is_first_person_active() && !pt.first_person && pt.first_person_unavailable,
+          "wall clamp collapsing inside +1.42m AT-ST cab faceplate is rejected to 3P (1P BLOCKED)");
+
+    /* 5. Clear wall -> resumes 1P at (0, 4.10, 7.85); second F7 restores exact 3P base pose */
+    g_ray_has_wall_y = 0;
+    SimulateCombinedCameraStepFrame(1, -4.5f, 3.8f);
+    CHECK(hellforge_tfh_is_first_person_active() == 1 &&
+          fabsf(g_orig_seen_cam_pose[10] - 4.10f) < 1e-4f &&
+          fabsf(g_orig_seen_cam_pose[11] - 7.85f) < 1e-4f,
+          "AT-ST 1P canopy recovers automatically once clear of cliff/overhang");
+
+    g_testSimulatedVkDown = 0x76u;
+    SimulateCombinedCameraStepFrame(0, -4.5f, 3.8f);
+    g_testSimulatedVkDown = 0u;
+    CHECK(!hellforge_tfh_is_first_person_active() && fabsf(g_orig_seen_cam_pose[10] - (-4.5f)) < 1e-4f,
+          "F7 toggle out of AT-ST 1P restores exact pre-pullback 3P engine pose");
+    g_testPeerQueryBaseOverride = NULL;
+    g_ray_plane_mode = 0;
+
+    /* B. Explicit exclusion of FRVs, Extraction Pelicans, Transport/Lambda Shuttles, Tanks, and pelvis-less rigs. */
+    static const uint64_t kExcludedCraft[] = {
+        0x9B2140378640432EULL, /* M-103 Supply FRV */
+        0x2D85BFE3D8717FE5ULL, /* M-104 Incinerator FRV */
+        0x75BE82ED8592A6B3ULL, /* Pelican Transport */
+        0xEF3A4136B21592CBULL, /* Pelican Gunship (extraction craft) */
+        0x8365609B35EF6672ULL, /* Pelican Turret */
+        0x8C3D23C34E3C26A1ULL, /* Extraction Pelican shuttle */
+        0x3EC790806D0B0540ULL, /* SEAF Transport */
+        0xA56F9F7E8CD25D04ULL, /* Mod SEAF Dropship */
+        0x18F11A4E18192CFEULL, /* Imperial Lambda Shuttle */
+        0x16474112801385B6ULL, /* TD-220 Bastion Mk XVI Tank */
+        0xB0C9FAF4AF8903F9ULL, /* TD-110 Maelstrom Tank */
+    };
+    for (size_t i = 0; i < sizeof(kExcludedCraft) / sizeof(kExcludedCraft[0]); i++) {
+        uint32_t test_nodes = (i & 1u) ? TFH_ATST_S2C_NODES : 198u;
+        ResetHarness(kExcludedCraft[i], test_nodes, 2.06f);
+        g_testExcludedEntityId = kExcludedCraft[i];
+        g_api.content = MockExcludedVehicleAsCustomWalkerContent;
+        TfhRefreshCustomWalkers();
+        CHECK(TfhIsWalkerResource(kExcludedCraft[i]) == 0,
+              "FRV / extraction craft / tank resource rejected even if registered as custom entity");
+
+        g_u_avatar.graph.link_parent = g_u_walker.graph.world_poses;
+        g_opts.start_in_first_person = 1;
+        g_gt_tick((HfMod*)&g_mod_obj, 0.016f, NULL);
+        TfhStepDetour(NULL);
+        g_testSimulatedVkDown = 0x76u;
+        TfhStepDetour(NULL);
+        g_testSimulatedVkDown = 0u;
+        CHECK(g_screen_open_state == 0 && g_set_pose_calls == 0 && !hellforge_tfh_is_first_person_active(),
+              "FRV / extraction craft / tank never opens walker HUD or overrides camera");
+    }
+    g_testExcludedEntityId = 0ULL;
+
+    /* A 106-node unit lacking TFH_NODE_HASH_WALKER_PELVIS (0x9B115563) must also stay excluded. */
+    ResetHarness(kTfhWalkerResources[0], TFH_ATST_S2C_NODES, 2.06f);
+    memset(g_u_walker.node_names, 0, sizeof(g_u_walker.node_names));
+    g_u_avatar.graph.link_parent = g_u_walker.graph.world_poses;
+    g_opts.start_in_first_person = 1;
+    g_gt_tick((HfMod*)&g_mod_obj, 0.016f, NULL);
+    TfhStepDetour(NULL);
+    CHECK(g_screen_open_state == 0 && g_set_pose_calls == 0 && !hellforge_tfh_is_first_person_active(),
+          "106-node rig without walker pelvis bone hash 0x9B115563 is excluded");
+}
+
 int main(int argc, char** argv)
 {
     const char* temp_dir = (argc > 1) ? argv[1] : "";
@@ -1759,6 +2234,8 @@ int main(int argc, char** argv)
     TestHudAppearsBeforeCameraDiscovery();
     TestDismountBeforeOptics();
     TestAtteHudLifecycleTelemetryAndAtstGate();
+    TestImperialAtstTargetingVisorPaletteSchematicDeadzoneAndShutdown();
+    TestAtstDualViewCalibrationHavokRiserCabGuardAndVehicleExclusions();
     TestRecycledMountAndRider();
     for (int mode = 0; mode < 4; ++mode) TestRiderTurnover(mode);
     TestWalkerMissionSoak();
@@ -1774,6 +2251,6 @@ int main(int argc, char** argv)
         fprintf(stderr, "titanfall-walker-hud unit suite FAILED (%d / %d)\n", g_failed, g_checks);
         return 1;
     }
-    printf("titanfall-walker-hud v0.1.12 unit suite: %d checks run, 0 failed\n", g_checks);
+    printf("titanfall-walker-hud v0.2.0 unit suite: %d checks run, 0 failed\n", g_checks);
     return 0;
 }

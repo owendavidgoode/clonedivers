@@ -1,9 +1,9 @@
 {
   "format": 1,
   "id": "clonedivers.titanfall-walker-hud",
-  "name": "AT-TE Titanfall Tactical Cockpit HUD",
-  "version": "0.1.12",
-  "description": "Titanfall-style armored tactical cockpit visor HUD (compass tape, hull-vs-look indicator, pitch ladder, hull integrity bar, live ordnance counters, 6-leg AT-TE chassis telemetry, optical boot sequence) and optional F7 1P forward-canopy / 3P dual-view toggle for Clonedivers AT-TE combat walkers.",
+  "name": "AT-TE & AT-ST Tactical Walker Visor HUD",
+  "version": "0.2.0",
+  "description": "Faction-authentic tactical walker cockpit visors — Republic Rothana 6-leg AT-TE Tactical OS (198-node Clonedivers walkers) and Imperial Kuat Drive Yards 2-leg AT-ST Targeting Computer Optics (106-node 2.28x Empire walkers, enabled by default) — with live hull integrity, compass tape, pitch ladder, stance/stability telemetry, ordnance counters, and calibrated F7 1P Canopy / 3P Tactical dual-view optics.",
   "gameplay": false,
   "coop": "per-player",
   "code": { "dll": "titanfall_walker_hud.dll", "sdk": 17, "game": "25480438" }

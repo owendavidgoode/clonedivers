@@ -1,4 +1,4 @@
-/* Configuration parser, bounds clamping, and defaults for titanfall-walker-hud 0.1.2. */
+/* Configuration parser, bounds clamping, and defaults for titanfall-walker-hud 0.2.0. */
 #ifndef TFH_OPTIONS_H
 #define TFH_OPTIONS_H
 
@@ -21,6 +21,8 @@ typedef struct TfhOptions {
     int start_in_first_person;
     float fp_forward_offset;
     float fp_up_offset;
+    float atst_fp_forward_offset;
+    float atst_fp_up_offset;
     float wall_safety_margin;
 } TfhOptions;
 
@@ -30,7 +32,7 @@ static inline void tfh_options_defaults(TfhOptions* o)
     memset(o, 0, sizeof(*o));
     o->enabled = 1;
     o->hud_enabled = 1;
-    o->enable_on_atst = 0;
+    o->enable_on_atst = 1;
     o->hud_opacity = 0.90f;
     o->hud_toggle_vk = 0u;
 
@@ -39,6 +41,8 @@ static inline void tfh_options_defaults(TfhOptions* o)
     o->start_in_first_person = 0;
     o->fp_forward_offset = 2.35f;
     o->fp_up_offset = 2.85f;
+    o->atst_fp_forward_offset = 2.10f;
+    o->atst_fp_up_offset = 7.85f;
     o->wall_safety_margin = 0.28f;
 }
 
@@ -143,6 +147,14 @@ static inline void tfh_options_parse_text(TfhOptions* o, const char* text)
                     char* endp = NULL;
                     float fv = strtof(val, &endp);
                     if (endp != val) o->fp_up_offset = tfh_clampf(fv, 0.50f, 9.00f, 2.85f);
+                } else if (tfh_str_ieq(key, "atst_fp_forward_offset")) {
+                    char* endp = NULL;
+                    float fv = strtof(val, &endp);
+                    if (endp != val) o->atst_fp_forward_offset = tfh_clampf(fv, -4.00f, 8.00f, 2.10f);
+                } else if (tfh_str_ieq(key, "atst_fp_up_offset")) {
+                    char* endp = NULL;
+                    float fv = strtof(val, &endp);
+                    if (endp != val) o->atst_fp_up_offset = tfh_clampf(fv, 0.50f, 12.00f, 7.85f);
                 } else if (tfh_str_ieq(key, "wall_safety_margin")) {
                     char* endp = NULL;
                     float fv = strtof(val, &endp);
