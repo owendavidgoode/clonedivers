@@ -2659,6 +2659,108 @@ static class HellForgeTests
             using var stream = typeof(HellForgeTests).Assembly.GetManifestResourceStream(name)!;
             using var mem = new MemoryStream(); stream.CopyTo(mem); return mem.ToArray();
         }
+        await CoopFlightRecorderTests(area, check);
+    }
+
+    static async Task CoopFlightRecorderTests(string root, Action<bool, string> check)
+    {
+        const string completed = "\"completedUtc\":\"2026-11-29T11:21:33Z\"";
+        const string shipJoinFr =
+            "04:17:43.960 [clonedivers.clean-exit] clean-exit flight_recorder: trig=watchdog_freeze(3006ms,+0x624D99) ph=PSw1,J,p2 gt=4120 t=8840 g=0 bc=RL(S>J)-820ms|HS(N>R)-820ms|PR(1>2)-810ms|ST(SH>PS)-790ms|FZ(PS)-0ms@t8840";
+        const string hostDropFr =
+            "clean-exit flight_recorder: trig=lobby_drop ph=MN,S,p1 gt=5100 t=5100 g=sg4,po2,cl1,bk1 bc=RL(J>S)-2ms|HS(R>N)-2ms|PR(3>1)-1ms|WL(3>0)-1ms|DR(B)-0ms";
+        const string hostFaultFr =
+            "clean-exit flight_recorder: trig=fault(AV,+0x626296) ph=MN,S,p1 gt=5100 t=6212 g=sg4,po2,cl1,bk1 bc=RL(J>S)-412ms|HS(R>N)-412ms|PR(3>1)-411ms|DR(B)-410ms|FL(AV)-0ms@t6212";
+
+        check(CrashTriage.IsRelevantDiagnosticLine(shipJoinFr) && CrashTriage.IsRelevantDiagnosticLine(hostDropFr),
+            "flight_recorder: lines are recognized directly as high-signal diagnostic markers");
+
+        // 1. Flight recorder alone is uploadable (not a tail fallback) and survives 12 trailing error/stack lines in chronological order.
+        var noisyErrors = new List<string> { "info: routine boot", shipJoinFr };
+        for (int i = 0; i < 12; i++) noisyErrors.Add($"error: teardown cascade #{i}");
+        var selectedFromErrors = CrashTriage.SelectDiagnosticLines(noisyErrors, maxLines: 8, allowFallback: false);
+        check(selectedFromErrors.Count == 8 && selectedFromErrors[0] == shipJoinFr &&
+              selectedFromErrors[^1] == "error: teardown cascade #11",
+            "SelectDiagnosticLines preserves the latest flight_recorder: line ahead of 7 newest trailing errors");
+
+        var stackFlood = new List<string> { hostDropFr, "11:20:59.076 crash: c0000005 on thread 1 at helldivers2.exe+0x626296" };
+        for (int f = 0; f < 10; f++) stackFlood.Add($"  #{f} helldivers2.exe+0x62{f:x4}");
+        var selectedFromFrames = CrashTriage.SelectDiagnosticLines(stackFlood, maxLines: 8, allowFallback: false);
+        check(selectedFromFrames.Count == 8 && selectedFromFrames[0] == hostDropFr &&
+              selectedFromFrames[1].Contains("crash: c0000005", StringComparison.Ordinal) &&
+              selectedFromFrames[2].Contains("#0 ", StringComparison.Ordinal),
+            "SelectDiagnosticLines evicts the deepest stack frame rather than orphaning frames when retaining flight_recorder:");
+
+        // 2. #49/#52 ship-join freeze recorded in per-mod mod-clonedivers.clean-exit.log reaches /crash upload payload.
+        var install49 = Path.Combine(root, Guid.NewGuid().ToString("N"));
+        var run49Id = Guid.NewGuid().ToString("N");
+        var run49 = Path.Combine(install49, "logs", "sessions", run49Id);
+        Directory.CreateDirectory(run49);
+        File.WriteAllText(Path.Combine(run49, "result.json"),
+            "{\"runId\":\"" + run49Id + "\",\"gamePid\":4120,\"startedUtc\":\"2026-11-29T04:10:00Z\",\"completedUtc\":\"2026-11-29T04:17:46Z\",\"exitCode\":0,\"gameExitCode\":\"0x00000001\"}");
+        File.WriteAllText(Path.Combine(run49, "modloader.log"), "04:10:01.000 [hellforge] loaded 14 mods\n");
+        File.WriteAllText(Path.Combine(run49, "mod-clonedivers.clean-exit.log"), shipJoinFr + "\n");
+        var status49 = await new HellForgeClient(install49, new FakeCommands(install49) { LastRun = run49 }).StatusAsync();
+        var triage49 = CrashTriage.AnalyzeLastSession(install49, status49);
+        var sessMeta = new SquadSessionReport(Player: "Trooper", LauncherVersion: "2.6.1", ExitCode: 1, Mode: "clonedivers", PerfTier: "balanced");
+        var upload49 = SquadReportClient.SanitizeCrashReport(SquadReportClient.BuildCrashReportFromSession(sessMeta, triage49));
+        check(triage49.Kind == CrashKind.UnexpectedCrash && triage49.ShouldUploadCrash &&
+              upload49.LogTail != null && upload49.LogTail.Contains("flight_recorder: trig=watchdog_freeze(3006ms,+0x624D99)", StringComparison.Ordinal) &&
+              upload49.LogTail.Contains("FZ(PS)-0ms@t8840", StringComparison.Ordinal),
+            "#49/#52 ship-join freeze flight_recorder: from mod-clonedivers.clean-exit.log survives untruncated into /crash logTail");
+
+        // 3. #50/#53 host-departure crash recorded in clean-exit.journal correlates strictly by canonical PID + session window,
+        // deduplicates identical mod-log + clean-exit.log summaries, and scrubs any injected PII.
+        var install53 = Path.Combine(root, Guid.NewGuid().ToString("N"));
+        var run53Id = Guid.NewGuid().ToString("N");
+        var run53 = Path.Combine(install53, "logs", "sessions", run53Id);
+        Directory.CreateDirectory(run53);
+        File.WriteAllText(Path.Combine(run53, "result.json"), JsonSerializer.Serialize(new
+        {
+            runId = run53Id,
+            gamePid = 5100,
+            startedUtc = "2026-11-29T11:15:00Z",
+            completedUtc = "2026-11-29T11:21:00Z",
+            exitCode = 0,
+            gameExitCode = "0xC0000005"
+        }));
+        File.WriteAllText(Path.Combine(run53, "mod-clonedivers.clean-exit.log"), "11:20:58.500 " + hostDropFr + "\n");
+        var guardDir53 = Directory.CreateDirectory(Path.Combine(install53, "userdata", "environment", "Local", "Clonedivers")).FullName;
+        File.WriteAllText(Path.Combine(guardDir53, "clean-exit.log"),
+            "2026-11-29T11:20:58.500Z pid=5100 " + hostDropFr + "\n" +
+            "2026-11-29T11:20:58.500Z pid=05100 clean-exit flight_recorder: trig=fault(NONCANONICAL_PID) ph=MN\n" +
+            "2026-11-29T11:20:58.500Z pid=9999 clean-exit flight_recorder: trig=fault(OTHER_PID) ph=MN\n" +
+            "2026-11-29T10:00:00.000Z pid=5100 clean-exit flight_recorder: trig=fault(STALE_WINDOW) ph=MN\n");
+        File.WriteAllText(Path.Combine(guardDir53, "clean-exit.journal"),
+            "2026-11-29T11:20:59.012Z pid=5100 " + hostFaultFr +
+            " C:\\Users\\AliceSecret\\AppData\\Local\\Temp 192.168.1.44 76561198012345678\n");
+        var status53 = await new HellForgeClient(install53, new FakeCommands(install53) { LastRun = run53 }).StatusAsync();
+        var triage53 = CrashTriage.AnalyzeLastSession(install53, status53);
+        var upload53 = SquadReportClient.SanitizeCrashReport(SquadReportClient.BuildCrashReportFromSession(sessMeta, triage53));
+        var scrubbedTail53 = upload53.LogTail ?? "";
+        check(triage53.Kind == CrashKind.UnexpectedCrash && triage53.ShouldUploadCrash &&
+              triage53.RelevantLogLines.Count(l => l.Contains("trig=lobby_drop", StringComparison.Ordinal)) == 1 &&
+              triage53.RelevantLogLines.Any(l => l.Contains("trig=fault(AV,+0x626296)", StringComparison.Ordinal)) &&
+              !triage53.RelevantLogLines.Any(l => l.Contains("NONCANONICAL_PID", StringComparison.Ordinal) ||
+                                                  l.Contains("OTHER_PID", StringComparison.Ordinal) ||
+                                                  l.Contains("STALE_WINDOW", StringComparison.Ordinal)),
+            "#50/#53 journal flight_recorder: matches canonical gamePid and window while deduplicating identical lobby_drop lines");
+        check(!scrubbedTail53.Contains("AliceSecret", StringComparison.OrdinalIgnoreCase) &&
+              !scrubbedTail53.Contains("192.168.1.44", StringComparison.Ordinal) &&
+              !scrubbedTail53.Contains("76561198012345678", StringComparison.Ordinal),
+            "privacy scrubbing strips any injected user path, IPv4, or Steam64 ID from flight_recorder: lines");
+
+        // 4. Recovered lobby_drop / watchdog_freeze followed by a clean exitCode==0 never turns a clean session into a crash.
+        var cleanInstall = Path.Combine(root, Guid.NewGuid().ToString("N"));
+        var cleanRun = Path.Combine(cleanInstall, "logs", "sessions", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(cleanRun);
+        File.WriteAllText(Path.Combine(cleanRun, "result.json"), "{" + completed + ",\"exitCode\":0}");
+        File.WriteAllText(Path.Combine(cleanRun, "modloader.log"), hostDropFr + "\n" + shipJoinFr + "\n");
+        var cleanStatus = await new HellForgeClient(cleanInstall, new FakeCommands(cleanInstall) { LastRun = cleanRun }).StatusAsync();
+        var cleanTriage = CrashTriage.AnalyzeLastSession(cleanInstall, cleanStatus);
+        check(cleanStatus.LastFailure == null && cleanStatus.LastNotice == null &&
+              cleanTriage.Kind == CrashKind.Clean && !cleanTriage.ShouldUploadCrash,
+            "recovered flight_recorder lobby_drop and watchdog_freeze stay CrashKind.Clean on exit 0");
     }
 
     sealed class SyncProgress<T>(Action<T> report) : IProgress<T> { public void Report(T value) => report(value); }

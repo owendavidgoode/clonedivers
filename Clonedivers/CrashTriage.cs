@@ -891,12 +891,14 @@ public static class CrashTriage
 
         var sessionId = Path.GetFileName(sessionDir);
         if (SanitizeLogLine(sessionId) != sessionId) sessionId = null;
-        var (exitCode, completedUtc, resultText, evidence, cleanupFailed) = ReadResultJson(sessionDir, out bool resultLocked);
+        var (exitCode, completedUtc, resultText, evidence, cleanupFailed, flightWindow) = ReadResultJson(sessionDir, out bool resultLocked);
         var logLines = ReadBoundedModloaderEvidence(sessionDir);
         var engineLines = ReadBoundedEngineLogTail(sessionDir);
         var allSessionLines = logLines.Count > 0 && engineLines.Count > 0
             ? logLines.Concat(engineLines).ToList()
             : (logLines.Count > 0 ? logLines : engineLines);
+        IReadOnlyList<string> WithFlightRecorderLines() =>
+            MergeCompanionFlightRecorderLines(installRoot, sessionDir, flightWindow, completedUtc, allSessionLines);
         bool hasCrashDump = HasCrashDumpFile(sessionDir);
         bool hasEngineCrashLine = engineLines.Any(HasEngineCrashLine);
         bool hasModloaderCrashLine = logLines.Any(l => l.Contains(" crash: ", StringComparison.OrdinalIgnoreCase) &&
@@ -931,7 +933,8 @@ public static class CrashTriage
         // 3. Out of VRAM / D3D12 device hung / 700AFB (check before exitCode==0 so sandboxed GPU hangs with wrapper exit 0 are caught)
         if (HasGraphicsIncident(combinedText))
         {
-            return BuildOutOfVram(exitCode, currentTierId, allSessionLines.Count > 0 ? allSessionLines : [combinedText], sessionId, completedUtc);
+            var vramLines = WithFlightRecorderLines();
+            return BuildOutOfVram(exitCode, currentTierId, vramLines.Count > 0 ? vramLines : [combinedText], sessionId, completedUtc);
         }
 
         // A zero game exit cannot certify that the runner restored the session.
@@ -982,7 +985,7 @@ public static class CrashTriage
                 SuggestStepDown: false,
                 SuggestedTierId: null,
                 ShouldUploadCrash: false,
-                RelevantLogLines: ExtractRelevantLines(allSessionLines),
+                RelevantLogLines: ExtractRelevantLines(WithFlightRecorderLines()),
                 SessionId: sessionId,
                 CompletedUtc: completedUtc);
         }
@@ -1000,6 +1003,7 @@ public static class CrashTriage
             : (hasCrashDump ? "crash dump recorded" : "abnormal exit");
         var freezeReported = allSessionLines.Any(line => line.Contains(
             "freeze: the game's clock has not moved", StringComparison.OrdinalIgnoreCase));
+        var crashLines = WithFlightRecorderLines();
         return new(
             Kind: CrashKind.UnexpectedCrash,
             ExitCode: exitCode,
@@ -1009,7 +1013,7 @@ public static class CrashTriage
             SuggestStepDown: false,
             SuggestedTierId: null,
             ShouldUploadCrash: true,
-            RelevantLogLines: ExtractRelevantLines(allSessionLines.Count > 0 ? allSessionLines : [combinedText]),
+            RelevantLogLines: ExtractRelevantLines(crashLines.Count > 0 ? crashLines : [combinedText]),
             SessionId: sessionId,
             CompletedUtc: completedUtc);
     }
@@ -1267,8 +1271,10 @@ public static class CrashTriage
     internal static JsonDocument ReadSessionResult(string path, FileShare share = FileShare.Read) =>
         ReadDiagnosticJson(path, 1024 * 1024, share);
 
+    readonly record struct SessionFlightWindow(int? GamePid, DateTimeOffset? StartedUtc, bool ValidRunId, bool HasArchivedGuard);
+
     static (int? ExitCode, DateTimeOffset? CompletedUtc, string RawSummary, ForgeExitEvidence.Evidence? Exit,
-        bool CleanupFailed) ReadResultJson(string sessionDir, out bool resultLocked)
+        bool CleanupFailed, SessionFlightWindow FlightWindow) ReadResultJson(string sessionDir, out bool resultLocked)
     {
         resultLocked = false;
         var path = Path.Combine(sessionDir, "result.json");
@@ -1277,22 +1283,56 @@ public static class CrashTriage
             FileSafety.RejectLink(sessionDir);
             FileSafety.RejectLink(path);
             if (!File.Exists(path) || new FileInfo(path).Length > 1024 * 1024)
-                return (null, null, "", null, false);
+                return (null, null, "", null, false, default);
 
             using var doc = ReadSessionResult(path);
             if (doc.RootElement.ValueKind != JsonValueKind.Object)
-                return (null, null, "", null, false);
+                return (null, null, "", null, false, default);
 
             int? exitCode = ParseSessionExitCode(doc.RootElement);
             var evidence = ForgeExitEvidence.Read(sessionDir, doc.RootElement);
             if (exitCode is null or 0 or HellForgeStopExitCode && evidence.FinalCode is not null and not 0)
                 exitCode = evidence.FinalCode;
 
+            DateTimeOffset? startedUtc = null;
+            if (doc.RootElement.TryGetProperty("startedUtc", out var startEl) &&
+                startEl.ValueKind == JsonValueKind.String &&
+                DateTimeOffset.TryParse(startEl.GetString(), System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal, out var sdt))
+                startedUtc = sdt;
+
             DateTimeOffset? completedUtc = null;
             if (doc.RootElement.TryGetProperty("completedUtc", out var compEl) &&
                 compEl.ValueKind == JsonValueKind.String &&
-                DateTimeOffset.TryParse(compEl.GetString(), out var dt))
+                DateTimeOffset.TryParse(compEl.GetString(), System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal, out var dt))
                 completedUtc = dt;
+
+            int? gamePid = null;
+            if (doc.RootElement.TryGetProperty("gamePid", out var pidEl) &&
+                pidEl.ValueKind == JsonValueKind.Number &&
+                pidEl.TryGetInt32(out var parsedPid) && parsedPid > 0)
+                gamePid = parsedPid;
+
+            bool validRunId = doc.RootElement.TryGetProperty("runId", out var runEl) &&
+                runEl.ValueKind == JsonValueKind.String &&
+                runEl.GetString() is { } rid &&
+                Guid.TryParseExact(rid, "N", out _) &&
+                rid == Path.GetFileName(sessionDir);
+
+            bool hasArchivedGuard = false;
+            if (doc.RootElement.TryGetProperty("engineLogFiles", out var filesEl) && filesEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in filesEl.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.String &&
+                        item.GetString()!.Replace('\\', '/').EndsWith("/userdata/environment/Local/Clonedivers/clean-exit.log", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasArchivedGuard = true;
+                        break;
+                    }
+                }
+            }
 
             var summaryBuilder = new StringBuilder();
             foreach (var key in new[] { "error", "failure", "message", "status", "cleanupError", "gameExitCode", "sandboxDomainState" })
@@ -1302,14 +1342,128 @@ public static class CrashTriage
             }
 
             return (exitCode, completedUtc, summaryBuilder.ToString(), evidence,
-                ForgeExitEvidence.CleanupProblem(doc.RootElement) != null);
+                ForgeExitEvidence.CleanupProblem(doc.RootElement) != null,
+                new SessionFlightWindow(gamePid, startedUtc, validRunId, hasArchivedGuard));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or InvalidDataException)
         {
             resultLocked = OperatingSystem.IsWindows() && e is IOException &&
                 e.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021);
-            return (null, null, "", null, false);
+            return (null, null, "", null, false, default);
         }
+    }
+
+    static string FlightRecorderPayloadKey(string line)
+    {
+        var m = FlightRecorderMarkerRegex.Match(line);
+        return m.Success ? line[m.Index..].Trim() : line.Trim();
+    }
+
+    static string NormalizeCompanionFlightRecorderLine(string line)
+    {
+        int idx = line.IndexOf("clean-exit flight_recorder:", StringComparison.OrdinalIgnoreCase);
+        if (idx < 0)
+        {
+            var m = FlightRecorderMarkerRegex.Match(line);
+            idx = m.Success ? m.Index : -1;
+        }
+        return idx > 0 ? line[idx..].Trim() : line.Trim();
+    }
+
+    static IReadOnlyList<string> MergeCompanionFlightRecorderLines(
+        string? installRoot,
+        string sessionDir,
+        SessionFlightWindow window,
+        DateTimeOffset? completedUtc,
+        IReadOnlyList<string> existingLines)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var existing in existingLines)
+        {
+            if (HasFlightRecorderMarker(existing))
+                seen.Add(FlightRecorderPayloadKey(existing));
+        }
+
+        var extra = new List<string>();
+        void CollectPerSessionModLog(string? candidatePath)
+        {
+            if (candidatePath == null || !File.Exists(candidatePath)) return;
+            try
+            {
+                FileSafety.RejectLinkedAncestors(Path.GetDirectoryName(candidatePath)!);
+                FileSafety.RejectLink(candidatePath);
+                using var stream = new FileStream(candidatePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = LogReader(stream);
+                while (reader.ReadLine() is { } line)
+                {
+                    if (!string.IsNullOrWhiteSpace(line) && HasFlightRecorderMarker(line) &&
+                        seen.Add(FlightRecorderPayloadKey(line)))
+                    {
+                        extra.Add(NormalizeCompanionFlightRecorderLine(line));
+                    }
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException) { }
+        }
+
+        CollectPerSessionModLog(Path.Combine(sessionDir, "game", "mod-clonedivers.clean-exit.log"));
+        CollectPerSessionModLog(Path.Combine(sessionDir, "mod-clonedivers.clean-exit.log"));
+
+        if (window.ValidRunId && window.GamePid is { } pid &&
+            window.StartedUtc is { } start && completedUtc is { } end && end >= start)
+        {
+            var owner = $"pid={pid}";
+            DateTimeOffset maxStamp = end.AddSeconds(2);
+            void CollectPidScopedGuardFile(string parentDir, string fileName)
+            {
+                try
+                {
+                    var path = FileSafety.Child(parentDir, fileName);
+                    if (!File.Exists(path)) return;
+                    using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    using var reader = LogReader(stream);
+                    Span<Range> fields = stackalloc Range[3];
+                    while (reader.ReadLine() is { } line)
+                    {
+                        var span = line.AsSpan();
+                        if (span.Split(fields, ' ') != 3 || !span[fields[1]].SequenceEqual(owner)) continue;
+                        var msgSpan = span[fields[2]];
+                        if (!DateTimeOffset.TryParse(span[fields[0]], System.Globalization.CultureInfo.InvariantCulture,
+                                System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal, out var stamp) ||
+                            stamp < start || stamp > maxStamp) continue;
+                        var msg = msgSpan.ToString();
+                        if (HasFlightRecorderMarker(msg) && seen.Add(FlightRecorderPayloadKey(msg)))
+                            extra.Add(msg);
+                    }
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException) { }
+            }
+
+            if (window.HasArchivedGuard)
+                CollectPidScopedGuardFile(Path.Combine(sessionDir, "engine-logs"), "Clonedivers-clean-exit.log");
+
+            var resolvedRoot = !string.IsNullOrWhiteSpace(installRoot)
+                ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(installRoot))
+                : Directory.GetParent(sessionDir)?.Parent?.Parent?.FullName;
+            if (resolvedRoot != null)
+            {
+                try
+                {
+                    var ownerDir = FileSafety.Child(
+                        FileSafety.Child(FileSafety.Child(FileSafety.Child(resolvedRoot, "userdata"), "environment"), "Local"),
+                        "Clonedivers");
+                    CollectPidScopedGuardFile(ownerDir, "clean-exit.log");
+                    CollectPidScopedGuardFile(ownerDir, "clean-exit.journal");
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException) { }
+            }
+        }
+
+        if (extra.Count == 0) return existingLines;
+        var merged = new List<string>(extra.Count + existingLines.Count);
+        merged.AddRange(extra);
+        merged.AddRange(existingLines);
+        return merged;
     }
 
     public static IReadOnlyList<string> ReadBoundedModloaderTail(string sessionDir) =>
@@ -1435,11 +1589,19 @@ public static class CrashTriage
         return false;
     }
 
+    static readonly Regex FlightRecorderMarkerRegex = new(
+        @"\bflight_recorder:",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    internal static bool HasFlightRecorderMarker(string line) =>
+        FlightRecorderMarkerRegex.IsMatch(line);
+
     static readonly Regex RelevantDiagnosticRegex = new(
         @"(\bcrash:|freeze: (?:the game's clock has not moved|thread\b)|(?<![A-Za-z])(?:errors?|faults?|fail(?:ed|ure|s|ing)?|hung)(?![A-Za-z])|exceptions?(?![A-Za-z])|\bout\s+of\s+memory\b|\b(?:E_OUTOFMEMORY|0x8007000e)\b|\b(?:pasta|passt)\b)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     static bool HasDiagnosticMarker(string line) =>
+        HasFlightRecorderMarker(line) ||
         HasEngineCrashLine(line) ||
         HasKnownQuitLocation(line) ||
         NativeExceptionCode.IsMatch(line) ||
@@ -1480,6 +1642,23 @@ public static class CrashTriage
 
         if (result.Count == 0 && allowFallback)
             return lines.Count <= maxLines ? lines : lines.TakeLast(maxLines).ToList();
+
+        if (!preserveAllNonFrames && maxLines >= 2 && result.Count >= maxLines &&
+            !result.Any(HasFlightRecorderMarker))
+        {
+            for (int k = idx; k >= 0; k--)
+            {
+                if (!SquadReportClient.IsDiagnosticFrameLine(lines[k]) && HasFlightRecorderMarker(lines[k]))
+                {
+                    int evictIdx = result.Count - 1;
+                    while (evictIdx > 0 && SquadReportClient.IsDiagnosticFrameLine(result[evictIdx - 1]))
+                        evictIdx--;
+                    result.RemoveAt(evictIdx);
+                    result.Add(lines[k]);
+                    break;
+                }
+            }
+        }
 
         result.Reverse();
         return result;

@@ -11,6 +11,8 @@
 #include <string.h>
 #include "../src/clean_exit.c"
 
+#define CHILD_COMPLETED 100
+
 struct HfMod { const HfApi* api; };
 static HfApi api;
 static struct HfMod testMod;
@@ -163,7 +165,11 @@ int main(int argc, char** argv)
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
         CloseDesktop(target);
-        return (int)rc;
+        DWORD expected = (!strcmp(argv[2], "fault") || !strcmp(argv[2], "menu_fault") ||
+                          !strcmp(argv[2], "menu_hang") || !strcmp(argv[2], "caught_probe_then_menu_quit") ||
+                          !strcmp(argv[2], "wm_close_hang") || !strcmp(argv[2], "hang"))
+                         ? 0u : (DWORD)CHILD_COMPLETED;
+        return rc == expected ? 0 : 1;
     }
     assert(argc == 2);
     /* An empty private desktop makes EnumWindows report failure. Keep one
@@ -189,7 +195,11 @@ int main(int argc, char** argv)
         for (int i = 0; i < MAX_SHOWN_WINDOWS; ++i) assert(DestroyWindow(live[i]));
         assert(!AllShownWindowsDestroyed() && !IsCleanExitQuitting());
         assert(DestroyWindow(live[MAX_SHOWN_WINDOWS]));
-        return 0;
+        return CHILD_COMPLETED;
+    }
+    if (!strcmp(argv[1], "selftest_false_kill")) {
+        TerminateProcess(GetCurrentProcess(), 0);
+        return CHILD_COMPLETED;
     }
     wchar_t luaPath[MAX_PATH];
     HMODULE library = NULL;
@@ -227,7 +237,7 @@ int main(int argc, char** argv)
         Record("fixture: resumed primary output");
         SetEvent(stopEvent);
         assert(WaitForSingleObject(worker, 1000) == WAIT_OBJECT_0);
-        return 0;
+        return CHILD_COMPLETED;
     }
     lua_State* state = newState();
     assert(state != NULL);
@@ -310,7 +320,7 @@ int main(int argc, char** argv)
             DestroyWindow(hwnd);
             closeState(state);
             puts("PASS");
-            return 0;
+            return CHILD_COMPLETED;
         }
         else if (!strcmp(argv[1], "hidden_window_inplay"))
         {
@@ -329,7 +339,7 @@ int main(int argc, char** argv)
             DestroyWindow(hwnd);
             closeState(state);
             puts("PASS_HIDDEN_IGNORED");
-            return 0;
+            return CHILD_COMPLETED;
         }
         else if (!strcmp(argv[1], "surviving_popup_after_destroy"))
         {
@@ -357,7 +367,7 @@ int main(int argc, char** argv)
             DestroyWindow(helperOwner);
             closeState(state);
             puts("PASS_SURVIVING_POPUP_GUARDED");
-            return 0;
+            return CHILD_COMPLETED;
         }
         else if (!strcmp(argv[1], "menu_hang"))
         {
@@ -394,7 +404,7 @@ int main(int argc, char** argv)
             assert(crashPassed == 1 && WaitForSingleObject(worker, 1000) == WAIT_OBJECT_0);
             closeState(state);
             puts("PASS_CRASH_PRESERVED");
-            return 0;
+            return CHILD_COMPLETED;
         }
         else if (!strcmp(argv[1], "crash_before_wm_close"))
         {
@@ -412,7 +422,7 @@ int main(int argc, char** argv)
             if (IsWindow(hwnd)) DestroyWindow(hwnd);
             closeState(state);
             puts("PASS_WM_CLOSE_CRASH_PRESERVED");
-            return 0;
+            return CHILD_COMPLETED;
         }
         else if (!strcmp(argv[1], "caught_probe_then_menu_quit"))
         {
@@ -486,7 +496,7 @@ int main(int argc, char** argv)
             DestroyWindow(hwnd);
             closeState(state);
             puts("PASS_WM_CLOSE_DISARMED");
-            return 0;
+            return CHILD_COMPLETED;
         }
         else if (!strcmp(argv[1], "nonzero"))
         {
@@ -513,5 +523,5 @@ int main(int argc, char** argv)
     assert(WaitForSingleObject(worker, 1000) == WAIT_OBJECT_0);
     closeState(state);
     puts("PASS");
-    return 0;
+    return CHILD_COMPLETED;
 }

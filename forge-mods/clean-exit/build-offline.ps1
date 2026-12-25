@@ -90,6 +90,9 @@ try {
     & $cleanExitTestExe --private-desktop window_churn
     if ($LASTEXITCODE -ne 0) { throw 'Window churn regression failed' }
     Write-Host "PASS clean_exit_test window_churn"
+    & $cleanExitTestExe --private-desktop selftest_false_kill | Out-Null
+    if ($LASTEXITCODE -eq 0) { throw 'clean_exit_test selftest_false_kill failed to detect false TerminateProcess(0)' }
+    Write-Host "PASS clean_exit_test selftest_false_kill"
     $luaDll = if ($env:CLEAN_EXIT_LUA51_DLL) { $env:CLEAN_EXIT_LUA51_DLL } else { 'C:\Users\goode\Clonedivers-QA\project\HellForge\game\bin\lua51.dll' }
     if (!(Test-Path -LiteralPath $luaDll -PathType Leaf)) { throw "Missing Lua test runtime $luaDll" }
     foreach ($mode in @(

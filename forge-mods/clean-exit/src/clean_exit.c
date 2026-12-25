@@ -1,4 +1,4 @@
-/* Clonedivers Clean Exit v0.3.8, game build 25480438, SDK 20.
+/* Clonedivers Clean Exit v0.3.9, game build 25480438, SDK 20.
  *
  * SceneGraph transforms and linked-object pose syncs isolate invalid bone links without editing shared engine memory.
  * Short Bink streams fall back to native direct IO on alignment underflow.
@@ -103,8 +103,8 @@ static volatile LONG               g_pool_reentrant_bails;
 static volatile LONG               g_tm_invalid_calls;
 static volatile LONG               g_rejected_task_ids;
 static volatile LONG               g_stall_samples_taken;
-static volatile LONG               g_pool_waiters, g_pressure_wakes, g_dependency_cycles;
-static volatile LONGLONG           g_last_pressure_wake;
+static volatile LONG               g_pool_waiters, g_pressure_wakes, g_pressure_probes, g_dependency_cycles;
+static volatile LONGLONG           g_last_pressure_wake, g_last_pressure_probe;
 
 /* Fault reporting uses only Win32 and the pre-opened emergency handle. */
 static void RecordInto(HANDLE file, const char* message)
@@ -159,6 +159,567 @@ static int IsPowerOfTwoOrSmall(LONG count)
     if (count <= 8) return 1;
     uint32_t u = (uint32_t)count;
     return (u & (u - 1u)) == 0u;
+}
+
+/* ---- Lock-Free 16-Slot Atomic Co-Op Flight-Recorder Ring Buffer (#49-#53 / #6a) ----------------------------------
+ *
+ * Wait-free multi-producer ring buffer recording phase transitions, co-op role/host/peer/world changes,
+ * sampled guard hits (SceneGraph, PoseOutput, Cloth, Bikeshed, RenderWait), thread IDs, and monotonic ms
+ * timestamps with zero heap allocations, zero locks, and zero syscalls on hot paths:
+ *   - FlightCurrentTidFast() reads Win64 TEB ClientId.UniqueThread (gs:[0x48]) in user mode.
+ *   - FlightNowMsFast() reads GetTickCount64() (KUSER_SHARED_DATA) in user mode.
+ *   - FormatFlightRecorderSummary() uses pure-C integer formatting on a caller stack buffer (zero CRT
+ *     snprintf, zero locale/heap locks, 100% safe inside Vectored Exception Handler Fault() & loader lock)
+ *     and emits <= 216-byte single-line summaries with zero paths, usernames, IPs, or Steam/peer IDs. */
+#define FLIGHT_REC_SLOTS       16u
+#define FLIGHT_REC_MASK        (FLIGHT_REC_SLOTS - 1u)
+#define FLIGHT_REC_MAX_LINE    206u
+#define FLIGHT_GUARD_RING_MS   1000ULL
+#define FLIGHT_DROP_EMIT_MS    2000ULL
+#define FLIGHT_FAULT_EMIT_MS   1000ULL
+
+enum FlightEventCode {
+    FR_NONE     = 0,
+    FR_BOOT     = 1,  /* BT: mod initialized */
+    FR_LOAD     = 2,  /* LD: GAME_LOADED guards installed (arg0=guard_mask) */
+    FR_STATE    = 3,  /* ST: game state transition (arg0=from, arg1=to) */
+    FR_ROLE     = 4,  /* RL: HfSession.role transition (arg0=from, arg1=to) */
+    FR_HOST     = 5,  /* HS: LocalUser.host_peer kind transition (arg0=from, arg1=to) */
+    FR_PEERS    = 6,  /* PR: PlayerManager.count transition (arg0=from, arg1=to) */
+    FR_WORLD    = 7,  /* WL: Game.level / GameMode world mask transition (arg0=from, arg1=to) */
+    FR_LOBBY    = 8,  /* LB: lobby browse/sync transition (arg0=source, arg1=state) */
+    FR_DROP     = 9,  /* DR: co-op lobby drop / host departure (arg0=why_mask, arg1=peers) */
+    FR_SCENE    = 10, /* SG: SceneGraph bounds guard hit (arg0=action, arg1=node_clamped) */
+    FR_POSE     = 11, /* PO: PoseOutput bounds guard hit (arg0=action, arg1=node_clamped) */
+    FR_CLOTH    = 12, /* CL: Cloth pool guard hit (arg0=action, arg1=tag_hi16) */
+    FR_BIKESHED = 13, /* BK: Bikeshed pool guard hit (arg0=action, arg1=count_clamped) */
+    FR_RENDER   = 14, /* RW: RenderWait barrier / wakes (arg0=action, arg1=ms_or_wakes) */
+    FR_QUIT     = 15, /* QT: quit / WM_CLOSE / window destroy / session end (arg0=kind, arg1=code) */
+    FR_STALL    = 16, /* FZ: 3s main-thread stall (arg0=state, arg1=gap_ms_clamped) */
+    FR_TEARDOWN = 17, /* TD: abnormal teardown intervention (arg0=kind, arg1=ms_or_rva) */
+    FR_FAULT    = 18  /* FL: severe fault observed in VEH (arg0=exc_kind, arg1=rva_shr4) */
+};
+
+enum FlightHostKind {
+    FR_HOST_NONE     = 0u,
+    FR_HOST_SELF     = 1u,
+    FR_HOST_REMOTE   = 2u,
+    FR_HOST_MIGRATED = 3u,
+    FR_HOST_UNKNOWN  = 0xFFu
+};
+
+enum FlightGuardKind {
+    FR_GK_SCENE    = 0u,
+    FR_GK_POSE     = 1u,
+    FR_GK_CLOTH    = 2u,
+    FR_GK_BIKESHED = 3u,
+    FR_GK_RENDER   = 4u,
+    FR_GK_COUNT    = 5u
+};
+
+enum FlightExcTag {
+    FR_EXC_OTHER    = 0u,
+    FR_EXC_AV       = 1u,
+    FR_EXC_INPAGE   = 2u,
+    FR_EXC_ILL      = 3u,
+    FR_EXC_STKOVF   = 4u,
+    FR_EXC_DIV0     = 5u,
+    FR_EXC_HEAP     = 6u,
+    FR_EXC_FASTFAIL = 7u
+};
+
+typedef struct FlightSlot {
+    _Atomic uint64_t stamp_seq; /* 0 while writing, committed 1-based seq when valid */
+    _Atomic uint64_t meta;      /* (rel_ms32 << 32) | tid32 */
+    _Atomic uint64_t payload;   /* (seq32 << 32) | (arg1_16 << 16) | (arg0_8 << 8) | code8 */
+} FlightSlot;
+
+static FlightSlot       g_flight_ring[FLIGHT_REC_SLOTS];
+static _Atomic uint32_t g_flight_seq;
+static _Atomic uint64_t g_flight_boot_ms;
+static _Atomic uint64_t g_flight_last_guard_ms[FR_GK_COUNT];
+static _Atomic uint32_t g_flight_last_guard_act[FR_GK_COUNT];
+static _Atomic uint32_t g_flight_cur_role;
+static _Atomic uint32_t g_flight_cur_peers;
+static _Atomic uint32_t g_flight_cur_world;
+static _Atomic uint32_t g_flight_lobby_drops;
+static _Atomic uint32_t g_flight_teardown_hits;
+static _Atomic uint64_t g_flight_last_drop_emit_ms;
+static _Atomic uint64_t g_flight_last_fault_emit_ms;
+
+/* Game-thread-only co-op/world transition tracking (no raw peer IDs or usernames stored). */
+static uintptr_t g_flight_pm_cell;
+static uintptr_t g_flight_lu_cell;
+static uintptr_t g_flight_game_cell;
+static uintptr_t g_flight_gm_cell;
+static uint64_t  g_flight_peer_salt;
+static uint64_t  g_flight_last_remote_cookie;
+static uint32_t  g_flight_prev_state    = 0xFFFFFFFFu;
+static uint32_t  g_flight_prev_sess_ver = 0u;
+static uint8_t   g_flight_prev_role     = 0xFFu;
+static uint8_t   g_flight_prev_host     = 0xFFu;
+static uint8_t   g_flight_prev_peers    = 0xFFu;
+static uint8_t   g_flight_prev_world    = 0xFFu;
+static uint8_t   g_flight_prev_browse   = 0u;
+static uint8_t   g_flight_prev_sync     = 0u;
+static LONGLONG  g_flight_last_lobby_poll_ms;
+
+static atomic_uint      g_scene_repairs;
+static atomic_uint      g_pose_repairs;
+static atomic_uint      g_cloth_repairs;
+static _Atomic uint64_t g_render_wake_state;
+
+static inline uint32_t FlightCurrentTidFast(void)
+{
+    const uint8_t *teb = (const uint8_t *)NtCurrentTeb();
+    uint32_t tid = 0u;
+    if (teb != NULL) memcpy(&tid, teb + 0x48u, sizeof(tid));
+    return tid;
+}
+
+static inline uint64_t FlightNowMsFast(void)
+{
+    return (uint64_t)GetTickCount64();
+}
+
+static inline uint32_t FlightRelMs(uint64_t now_ms)
+{
+    uint64_t boot = atomic_load_explicit(&g_flight_boot_ms, memory_order_relaxed);
+    if (boot == 0ULL) {
+        uint64_t expected = 0ULL;
+        if (atomic_compare_exchange_strong_explicit(&g_flight_boot_ms, &expected,
+                                                    now_ms ? now_ms : 1ULL,
+                                                    memory_order_relaxed, memory_order_relaxed)) {
+            boot = now_ms ? now_ms : 1ULL;
+        } else {
+            boot = expected;
+        }
+    }
+    if (now_ms <= boot) return 0u;
+    uint64_t diff = now_ms - boot;
+    return (diff > 0xFFFFFFFFULL) ? 0xFFFFFFFFu : (uint32_t)diff;
+}
+
+static void FlightRecordAt(uint64_t now_ms, uint8_t code, uint8_t arg0, uint16_t arg1)
+{
+    uint32_t seq = atomic_fetch_add_explicit(&g_flight_seq, 1u, memory_order_relaxed) + 1u;
+    if (seq == 0u) seq = atomic_fetch_add_explicit(&g_flight_seq, 1u, memory_order_relaxed) + 1u;
+    uint32_t rel_ms = FlightRelMs(now_ms);
+    uint32_t tid = FlightCurrentTidFast();
+    FlightSlot *s = &g_flight_ring[(seq - 1u) & FLIGHT_REC_MASK];
+    atomic_store_explicit(&s->stamp_seq, 0ULL, memory_order_relaxed);
+    atomic_thread_fence(memory_order_acq_rel);
+    atomic_store_explicit(&s->meta, ((uint64_t)rel_ms << 32) | (uint64_t)tid, memory_order_relaxed);
+    atomic_store_explicit(&s->payload,
+                          ((uint64_t)seq << 32) | ((uint64_t)arg1 << 16) | ((uint64_t)arg0 << 8) | (uint64_t)code,
+                          memory_order_release);
+    atomic_store_explicit(&s->stamp_seq, (uint64_t)seq, memory_order_release);
+}
+
+static inline void FlightRecord(uint8_t code, uint8_t arg0, uint16_t arg1)
+{
+    FlightRecordAt(FlightNowMsFast(), code, arg0, arg1);
+}
+
+/* Record first hit, any action change, or >= 1 s throttled milestone so 10,000/s OOB bone
+ * loops never evict phase/lobby/peer transitions from the 16-slot ring buffer. */
+static void FlightRecordGuardHit(enum FlightGuardKind gk, uint8_t code, uint8_t action, uint16_t detail)
+{
+    unsigned idx = (unsigned)gk;
+    if (idx >= (unsigned)FR_GK_COUNT) return;
+    uint64_t now_ms = FlightNowMsFast();
+    uint64_t prev_ms = atomic_load_explicit(&g_flight_last_guard_ms[idx], memory_order_relaxed);
+    uint32_t prev_act = atomic_load_explicit(&g_flight_last_guard_act[idx], memory_order_relaxed);
+    if (prev_ms != 0ULL && prev_act == (uint32_t)action &&
+        now_ms >= prev_ms && (now_ms - prev_ms) < FLIGHT_GUARD_RING_MS) {
+        return;
+    }
+    atomic_store_explicit(&g_flight_last_guard_ms[idx], now_ms ? now_ms : 1ULL, memory_order_relaxed);
+    atomic_store_explicit(&g_flight_last_guard_act[idx], (uint32_t)action, memory_order_relaxed);
+    FlightRecordAt(now_ms, code, action, detail);
+}
+
+static inline void FrBufPutChar(char *buf, size_t cap, size_t *pos, char c)
+{
+    if (*pos + 1u < cap) {
+        buf[(*pos)++] = c;
+        buf[*pos] = '\0';
+    }
+}
+
+static void FrBufPutStr(char *buf, size_t cap, size_t *pos, const char *s)
+{
+    if (!s) return;
+    while (*s != '\0' && *pos + 1u < cap) {
+        buf[(*pos)++] = *s++;
+    }
+    if (cap > 0u) buf[*pos] = '\0';
+}
+
+static void FrBufPutU64(char *buf, size_t cap, size_t *pos, uint64_t val)
+{
+    char rev[24];
+    unsigned n = 0u;
+    do {
+        rev[n++] = (char)('0' + (unsigned)(val % 10ULL));
+        val /= 10ULL;
+    } while (val != 0ULL && n < sizeof(rev));
+    while (n > 0u && *pos + 1u < cap) {
+        buf[(*pos)++] = rev[--n];
+    }
+    if (cap > 0u) buf[*pos] = '\0';
+}
+
+static void FrBufPutHex32(char *buf, size_t cap, size_t *pos, uint32_t val)
+{
+    static const char kHex[] = "0123456789ABCDEF";
+    char rev[10];
+    unsigned n = 0u;
+    do {
+        rev[n++] = kHex[val & 0xFu];
+        val >>= 4u;
+    } while (val != 0u && n < sizeof(rev));
+    while (n > 0u && *pos + 1u < cap) {
+        buf[(*pos)++] = rev[--n];
+    }
+    if (cap > 0u) buf[*pos] = '\0';
+}
+
+static const char *FlightStateShort(uint32_t st)
+{
+    switch (st) {
+        case HF_STATE_NONE:            return "N";
+        case HF_STATE_SPLASH:          return "SP";
+        case HF_STATE_TITLE:           return "TL";
+        case HF_STATE_SHIP:            return "SH";
+        case HF_STATE_MISSION:         return "MN";
+        case HF_STATE_PREPARE_SHIP:    return "PS";
+        case HF_STATE_PREPARE_MISSION: return "PM";
+        default:                       return "U";
+    }
+}
+
+static const char *FlightRoleShort(uint32_t role)
+{
+    switch (role) {
+        case HF_SESSION_SOLO:   return "S";
+        case HF_SESSION_HOST:   return "H";
+        case HF_SESSION_JOINER: return "J";
+        default:                return "U";
+    }
+}
+
+static const char *FlightHostShort(uint32_t hk)
+{
+    switch (hk) {
+        case FR_HOST_NONE:     return "N";
+        case FR_HOST_SELF:     return "S";
+        case FR_HOST_REMOTE:   return "R";
+        case FR_HOST_MIGRATED: return "M";
+        default:               return "U";
+    }
+}
+
+static uint8_t FlightExcTagFromCode(DWORD code)
+{
+    switch (code) {
+        case EXCEPTION_ACCESS_VIOLATION:    return FR_EXC_AV;
+        case EXCEPTION_IN_PAGE_ERROR:       return FR_EXC_INPAGE;
+        case EXCEPTION_ILLEGAL_INSTRUCTION: return FR_EXC_ILL;
+        case EXCEPTION_STACK_OVERFLOW:      return FR_EXC_STKOVF;
+        case EXCEPTION_INT_DIVIDE_BY_ZERO:  return FR_EXC_DIV0;
+        case 0xC0000374u:                   return FR_EXC_HEAP;
+        case 0xC0000409u:                   return FR_EXC_FASTFAIL;
+        default:                            return FR_EXC_OTHER;
+    }
+}
+
+static const char *FlightExcShort(uint8_t tag)
+{
+    switch (tag) {
+        case FR_EXC_AV:       return "AV";
+        case FR_EXC_INPAGE:   return "INP";
+        case FR_EXC_ILL:      return "ILL";
+        case FR_EXC_STKOVF:   return "STK";
+        case FR_EXC_DIV0:     return "DIV0";
+        case FR_EXC_HEAP:     return "HEAP";
+        case FR_EXC_FASTFAIL: return "FF";
+        default:              return "EXC";
+    }
+}
+
+/* Resolve an instruction address to a privacy-safe module-relative tag (+0xRVA in exe, g+0xRVA in game.dll,
+ * or 0 when outside both modules — never raw user/system DLL paths or raw heap/ASLR pointers!). */
+static void FrBufPutModuleRva(char *buf, size_t cap, size_t *pos, uintptr_t addr)
+{
+    if (addr != 0u && exeBase != 0u && addr >= exeBase && addr < exeBase + exeSize) {
+        FrBufPutStr(buf, cap, pos, "+0x");
+        FrBufPutHex32(buf, cap, pos, (uint32_t)(addr - exeBase));
+    } else if (addr != 0u && gameBase != 0u && addr >= gameBase && addr < gameBase + gameSize) {
+        FrBufPutStr(buf, cap, pos, "g+0x");
+        FrBufPutHex32(buf, cap, pos, (uint32_t)(addr - gameBase));
+    } else {
+        FrBufPutStr(buf, cap, pos, "ext");
+    }
+}
+
+static void FormatOneFlightSlot(char *out, size_t cap, uint8_t code, uint8_t arg0, uint16_t arg1,
+                                uint32_t delta_ms, uint32_t tid, uint32_t g_tid)
+{
+    size_t p = 0u;
+    out[0] = '\0';
+    switch (code) {
+        case FR_BOOT:
+            FrBufPutStr(out, cap, &p, "BT");
+            break;
+        case FR_LOAD:
+            FrBufPutStr(out, cap, &p, "LD(");
+            FrBufPutHex32(out, cap, &p, arg0);
+            FrBufPutChar(out, cap, &p, ')');
+            break;
+        case FR_STATE:
+            FrBufPutStr(out, cap, &p, "ST(");
+            if (arg0 != 0xFFu) {
+                FrBufPutStr(out, cap, &p, FlightStateShort(arg0));
+                FrBufPutChar(out, cap, &p, '>');
+            }
+            FrBufPutStr(out, cap, &p, FlightStateShort(arg1));
+            FrBufPutChar(out, cap, &p, ')');
+            break;
+        case FR_ROLE:
+            FrBufPutStr(out, cap, &p, "RL(");
+            FrBufPutStr(out, cap, &p, FlightRoleShort(arg0));
+            FrBufPutChar(out, cap, &p, '>');
+            FrBufPutStr(out, cap, &p, FlightRoleShort(arg1 & 0xFFu));
+            FrBufPutChar(out, cap, &p, ')');
+            break;
+        case FR_HOST:
+            FrBufPutStr(out, cap, &p, "HS(");
+            FrBufPutStr(out, cap, &p, FlightHostShort(arg0));
+            FrBufPutChar(out, cap, &p, '>');
+            FrBufPutStr(out, cap, &p, FlightHostShort(arg1));
+            FrBufPutChar(out, cap, &p, ')');
+            break;
+        case FR_PEERS:
+            FrBufPutStr(out, cap, &p, "PR(");
+            FrBufPutU64(out, cap, &p, arg0);
+            FrBufPutChar(out, cap, &p, '>');
+            FrBufPutU64(out, cap, &p, arg1);
+            FrBufPutChar(out, cap, &p, ')');
+            break;
+        case FR_WORLD:
+            FrBufPutStr(out, cap, &p, "WL(");
+            FrBufPutU64(out, cap, &p, arg0);
+            FrBufPutChar(out, cap, &p, '>');
+            FrBufPutU64(out, cap, &p, arg1);
+            FrBufPutChar(out, cap, &p, ')');
+            break;
+        case FR_LOBBY:
+            FrBufPutStr(out, cap, &p, arg0 == 2u ? "SY(" : "LB(");
+            FrBufPutU64(out, cap, &p, arg1);
+            FrBufPutChar(out, cap, &p, ')');
+            break;
+        case FR_DROP:
+            FrBufPutStr(out, cap, &p, "DR(");
+            FrBufPutHex32(out, cap, &p, arg0);
+            FrBufPutChar(out, cap, &p, ')');
+            break;
+        case FR_SCENE:
+            FrBufPutStr(out, cap, &p, "SG(");
+            FrBufPutU64(out, cap, &p, arg0);
+            FrBufPutChar(out, cap, &p, ')');
+            break;
+        case FR_POSE:
+            FrBufPutStr(out, cap, &p, "PO(");
+            FrBufPutU64(out, cap, &p, arg0);
+            FrBufPutChar(out, cap, &p, ')');
+            break;
+        case FR_CLOTH:
+            FrBufPutStr(out, cap, &p, "CL(");
+            FrBufPutU64(out, cap, &p, arg0);
+            FrBufPutChar(out, cap, &p, ')');
+            break;
+        case FR_BIKESHED:
+            FrBufPutStr(out, cap, &p, "BK(");
+            FrBufPutChar(out, cap, &p, arg0 == 2u ? 'T' : (arg0 == 3u ? 'X' : 'R'));
+            FrBufPutU64(out, cap, &p, arg1);
+            FrBufPutChar(out, cap, &p, ')');
+            break;
+        case FR_RENDER:
+            FrBufPutStr(out, cap, &p, "RW(");
+            FrBufPutU64(out, cap, &p, arg1);
+            FrBufPutChar(out, cap, &p, ')');
+            break;
+        case FR_QUIT:
+            FrBufPutStr(out, cap, &p, "QT(");
+            FrBufPutU64(out, cap, &p, arg0);
+            FrBufPutChar(out, cap, &p, ')');
+            break;
+        case FR_STALL:
+            FrBufPutStr(out, cap, &p, "FZ(");
+            FrBufPutStr(out, cap, &p, FlightStateShort(arg0));
+            FrBufPutChar(out, cap, &p, ')');
+            break;
+        case FR_TEARDOWN:
+            FrBufPutStr(out, cap, &p, "TD(");
+            FrBufPutU64(out, cap, &p, arg0);
+            FrBufPutChar(out, cap, &p, ')');
+            break;
+        case FR_FAULT:
+            FrBufPutStr(out, cap, &p, "FL(");
+            FrBufPutStr(out, cap, &p, FlightExcShort(arg0));
+            FrBufPutChar(out, cap, &p, ')');
+            break;
+        default:
+            FrBufPutStr(out, cap, &p, "EV");
+            break;
+    }
+    FrBufPutChar(out, cap, &p, '-');
+    FrBufPutU64(out, cap, &p, delta_ms);
+    FrBufPutStr(out, cap, &p, "ms");
+    if (g_tid == 0u || tid != g_tid) {
+        FrBufPutStr(out, cap, &p, "@t");
+        FrBufPutU64(out, cap, &p, tid);
+    }
+}
+
+static void FormatFlightRecorderSummary(char *out, size_t cap, const char *trig,
+                                        const char *detail_tag, uintptr_t code_addr, uint32_t extra_ms)
+{
+    if (!out || cap < 32u) return;
+    size_t max_len = cap - 1u;
+    if (max_len > FLIGHT_REC_MAX_LINE) max_len = FLIGHT_REC_MAX_LINE;
+    out[0] = '\0';
+    size_t p = 0u;
+
+    uint64_t now_ms = FlightNowMsFast();
+    uint32_t now_rel = FlightRelMs(now_ms);
+    uint32_t cur_tid = FlightCurrentTidFast();
+    uint32_t g_tid = (uint32_t)InterlockedCompareExchange(&gameThread, 0, 0);
+    uint32_t st = (uint32_t)InterlockedCompareExchange(&lastState, 0, 0);
+    uint32_t role = atomic_load_explicit(&g_flight_cur_role, memory_order_relaxed);
+    uint32_t peers = atomic_load_explicit(&g_flight_cur_peers, memory_order_relaxed);
+    uint32_t world = atomic_load_explicit(&g_flight_cur_world, memory_order_relaxed);
+
+    uint32_t sg_hits = atomic_load_explicit(&g_scene_repairs, memory_order_relaxed);
+    uint32_t po_hits = atomic_load_explicit(&g_pose_repairs, memory_order_relaxed);
+    uint32_t cl_hits = atomic_load_explicit(&g_cloth_repairs, memory_order_relaxed);
+    uint32_t bk_hits = (uint32_t)InterlockedCompareExchange(&g_pool_rescues, 0, 0) +
+                       (uint32_t)InterlockedCompareExchange(&g_pool_timeouts, 0, 0) +
+                       (uint32_t)InterlockedCompareExchange(&g_tm_invalid_calls, 0, 0);
+    uint32_t rw_wakes = (uint32_t)(atomic_load_explicit(&g_render_wake_state, memory_order_relaxed) & 0xFFFFFFFFULL);
+    uint32_t td_hits = atomic_load_explicit(&g_flight_teardown_hits, memory_order_relaxed) + rw_wakes;
+    uint32_t head = atomic_load_explicit(&g_flight_seq, memory_order_acquire);
+
+    FrBufPutStr(out, max_len + 1u, &p, "clean-exit flight_recorder: trig=");
+    FrBufPutStr(out, max_len + 1u, &p, trig ? trig : "unknown");
+    if (detail_tag || code_addr != 0u || extra_ms != 0u) {
+        FrBufPutChar(out, max_len + 1u, &p, '(');
+        int need_comma = 0;
+        if (detail_tag && detail_tag[0] != '\0') {
+            FrBufPutStr(out, max_len + 1u, &p, detail_tag);
+            need_comma = 1;
+        }
+        if (extra_ms != 0u) {
+            if (need_comma) FrBufPutChar(out, max_len + 1u, &p, ',');
+            FrBufPutU64(out, max_len + 1u, &p, extra_ms);
+            FrBufPutStr(out, max_len + 1u, &p, "ms");
+            need_comma = 1;
+        }
+        if (code_addr != 0u) {
+            if (need_comma) FrBufPutChar(out, max_len + 1u, &p, ',');
+            FrBufPutModuleRva(out, max_len + 1u, &p, code_addr);
+        }
+        FrBufPutChar(out, max_len + 1u, &p, ')');
+    }
+
+    FrBufPutStr(out, max_len + 1u, &p, " ph=");
+    FrBufPutStr(out, max_len + 1u, &p, FlightStateShort(st));
+    if (world != 0u) {
+        FrBufPutChar(out, max_len + 1u, &p, 'w');
+        FrBufPutU64(out, max_len + 1u, &p, world);
+    }
+    FrBufPutChar(out, max_len + 1u, &p, ',');
+    FrBufPutStr(out, max_len + 1u, &p, FlightRoleShort(role));
+    FrBufPutStr(out, max_len + 1u, &p, ",p");
+    FrBufPutU64(out, max_len + 1u, &p, peers);
+    FrBufPutStr(out, max_len + 1u, &p, " gt=");
+    FrBufPutU64(out, max_len + 1u, &p, g_tid);
+    FrBufPutStr(out, max_len + 1u, &p, " t=");
+    FrBufPutU64(out, max_len + 1u, &p, cur_tid);
+    FrBufPutStr(out, max_len + 1u, &p, " g=");
+    if ((sg_hits | po_hits | cl_hits | bk_hits | td_hits) == 0u) {
+        FrBufPutChar(out, max_len + 1u, &p, '0');
+    } else {
+        int g_sep = 0;
+        const struct { const char *tag; uint32_t v; } g_items[5] = {
+            { "sg", sg_hits }, { "po", po_hits }, { "cl", cl_hits }, { "bk", bk_hits }, { "td", td_hits }
+        };
+        for (unsigned gi = 0u; gi < 5u; ++gi) {
+            if (g_items[gi].v == 0u) continue;
+            if (g_sep) FrBufPutChar(out, max_len + 1u, &p, ',');
+            FrBufPutStr(out, max_len + 1u, &p, g_items[gi].tag);
+            FrBufPutU64(out, max_len + 1u, &p, g_items[gi].v);
+            g_sep = 1;
+        }
+    }
+    FrBufPutStr(out, max_len + 1u, &p, " bc=");
+
+    if (head == 0u) {
+        FrBufPutStr(out, max_len + 1u, &p, "none");
+        return;
+    }
+
+    char tokens[FLIGHT_REC_SLOTS][40];
+    size_t tok_lens[FLIGHT_REC_SLOTS];
+    unsigned count = 0u;
+    uint32_t start_seq = (head > FLIGHT_REC_SLOTS) ? (head - FLIGHT_REC_SLOTS + 1u) : 1u;
+    for (uint32_t seq = start_seq; seq <= head && count < FLIGHT_REC_SLOTS; ++seq) {
+        const FlightSlot *s = &g_flight_ring[(seq - 1u) & FLIGHT_REC_MASK];
+        uint64_t s1 = atomic_load_explicit(&s->stamp_seq, memory_order_acquire);
+        if (s1 != (uint64_t)seq) continue;
+        uint64_t pay = atomic_load_explicit(&s->payload, memory_order_acquire);
+        uint64_t met = atomic_load_explicit(&s->meta, memory_order_relaxed);
+        atomic_thread_fence(memory_order_acq_rel);
+        uint64_t s2 = atomic_load_explicit(&s->stamp_seq, memory_order_acquire);
+        if (s2 != (uint64_t)seq || (uint32_t)(pay >> 32) != seq) continue;
+
+        uint32_t slot_rel = (uint32_t)(met >> 32);
+        uint32_t slot_tid = (uint32_t)(met & 0xFFFFFFFFULL);
+        uint32_t delta = (now_rel >= slot_rel) ? (now_rel - slot_rel) : 0u;
+        uint8_t code = (uint8_t)(pay & 0xFFULL);
+        uint8_t arg0 = (uint8_t)((pay >> 8) & 0xFFULL);
+        uint16_t arg1 = (uint16_t)((pay >> 16) & 0xFFFFULL);
+        FormatOneFlightSlot(tokens[count], sizeof(tokens[count]), code, arg0, arg1, delta, slot_tid, g_tid);
+        tok_lens[count] = strlen(tokens[count]);
+        ++count;
+        if (seq == UINT32_MAX) break;
+    }
+
+    if (count == 0u) {
+        FrBufPutStr(out, max_len + 1u, &p, "none");
+        return;
+    }
+
+    /* Select the longest newest suffix [first .. count-1] that fits completely inside max_len
+     * so /crash uploads (220-char line limit) never truncate the most recent transitions! */
+    size_t budget = (p < max_len) ? (max_len - p) : 0u;
+    unsigned first = count;
+    size_t used = 0u;
+    while (first > 0u) {
+        size_t add = tok_lens[first - 1u] + (first < count ? 1u : 0u);
+        if (used + add > budget) break;
+        used += add;
+        --first;
+    }
+    if (first == count) {
+        FrBufPutStr(out, max_len + 1u, &p, tokens[count - 1u]);
+        return;
+    }
+    for (unsigned i = first; i < count; ++i) {
+        if (i > first) FrBufPutChar(out, max_len + 1u, &p, '|');
+        FrBufPutStr(out, max_len + 1u, &p, tokens[i]);
+    }
 }
 
 static BOOL WasShownWindow(HWND window)
@@ -272,10 +833,18 @@ typedef struct MbiSpanCache {
     MbiCachedSpan slots[MBI_SPAN_CACHE_SLOTS];
 } MbiSpanCache;
 
+enum MbiVmInvKind {
+    MBI_INV_FREE       = 0,
+    MBI_INV_PROTECT    = 1,
+    MBI_INV_UNMAP      = 2,
+    MBI_INV_ALLOC      = 3,
+    MBI_INV_KIND_COUNT = 4
+};
+
 static _Thread_local MbiSpanCache g_tls_mbi_cache;
 static _Atomic uint64_t g_mbi_cache_epoch = 1ULL;
 static _Atomic uint32_t g_mbi_vm_inflight;
-static _Atomic uint64_t g_mbi_vm_invalidations;
+static _Atomic uint64_t g_mbi_vm_inv_by_kind[MBI_INV_KIND_COUNT];
 static _Atomic int      g_mbi_tls_cache_enabled;
 static volatile LONG    g_mbi_vm_installed;
 static volatile LONGLONG g_last_mbi_tick_refresh_ms;
@@ -452,11 +1021,11 @@ static Win32VirtualProtectExFn     g_orig_virtual_protect_ex;
 static Win32UnmapViewOfFileFn      g_orig_unmap_view;
 static Win32UnmapViewOfFileExFn    g_orig_unmap_view_ex;
 
-static inline void MbiBeginVmInvalidation(void)
+static inline void MbiBeginVmInvalidation(enum MbiVmInvKind kind)
 {
     atomic_fetch_add_explicit(&g_mbi_vm_inflight, 1u, memory_order_acq_rel);
     atomic_fetch_add_explicit(&g_mbi_cache_epoch, 1ULL, memory_order_acq_rel);
-    atomic_fetch_add_explicit(&g_mbi_vm_invalidations, 1ULL, memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_mbi_vm_inv_by_kind[(unsigned)kind & 3u], 1ULL, memory_order_relaxed);
 }
 
 static inline void MbiEndVmInvalidation(void)
@@ -473,7 +1042,7 @@ static inline int MbiProtectMayRestrictReadWrite(ULONG prot)
 
 static LONG NTAPI Detour_NtFreeVirtualMemory(HANDLE proc, PVOID *base, PSIZE_T size, ULONG free_type)
 {
-    MbiBeginVmInvalidation();
+    MbiBeginVmInvalidation(MBI_INV_FREE);
     LONG st = g_orig_nt_free_vm(proc, base, size, free_type);
     MbiEndVmInvalidation();
     return st;
@@ -481,7 +1050,9 @@ static LONG NTAPI Detour_NtFreeVirtualMemory(HANDLE proc, PVOID *base, PSIZE_T s
 
 static LONG NTAPI Detour_NtProtectVirtualMemory(HANDLE proc, PVOID *base, PSIZE_T size, ULONG new_prot, PULONG old_prot)
 {
-    MbiBeginVmInvalidation();
+    if (!MbiProtectMayRestrictReadWrite(new_prot))
+        return g_orig_nt_protect_vm(proc, base, size, new_prot, old_prot);
+    MbiBeginVmInvalidation(MBI_INV_PROTECT);
     LONG st = g_orig_nt_protect_vm(proc, base, size, new_prot, old_prot);
     MbiEndVmInvalidation();
     return st;
@@ -489,7 +1060,7 @@ static LONG NTAPI Detour_NtProtectVirtualMemory(HANDLE proc, PVOID *base, PSIZE_
 
 static LONG NTAPI Detour_NtUnmapViewOfSection(HANDLE proc, PVOID base)
 {
-    MbiBeginVmInvalidation();
+    MbiBeginVmInvalidation(MBI_INV_UNMAP);
     LONG st = g_orig_nt_unmap_sec(proc, base);
     MbiEndVmInvalidation();
     return st;
@@ -497,7 +1068,7 @@ static LONG NTAPI Detour_NtUnmapViewOfSection(HANDLE proc, PVOID base)
 
 static LONG NTAPI Detour_NtUnmapViewOfSectionEx(HANDLE proc, PVOID base, ULONG flags)
 {
-    MbiBeginVmInvalidation();
+    MbiBeginVmInvalidation(MBI_INV_UNMAP);
     LONG st = g_orig_nt_unmap_sec_ex(proc, base, flags);
     MbiEndVmInvalidation();
     return st;
@@ -506,9 +1077,9 @@ static LONG NTAPI Detour_NtUnmapViewOfSectionEx(HANDLE proc, PVOID base, ULONG f
 static LONG NTAPI Detour_NtAllocateVirtualMemory(HANDLE proc, PVOID *base, ULONG_PTR zero_bits,
                                                  PSIZE_T size, ULONG alloc_type, ULONG prot)
 {
-    if (!MbiProtectMayRestrictReadWrite(prot))
+    if ((alloc_type & MEM_COMMIT) == 0u || !MbiProtectMayRestrictReadWrite(prot))
         return g_orig_nt_alloc_vm(proc, base, zero_bits, size, alloc_type, prot);
-    MbiBeginVmInvalidation();
+    MbiBeginVmInvalidation(MBI_INV_ALLOC);
     LONG st = g_orig_nt_alloc_vm(proc, base, zero_bits, size, alloc_type, prot);
     MbiEndVmInvalidation();
     return st;
@@ -517,9 +1088,9 @@ static LONG NTAPI Detour_NtAllocateVirtualMemory(HANDLE proc, PVOID *base, ULONG
 static LONG NTAPI Detour_NtAllocateVirtualMemoryEx(HANDLE proc, PVOID *base, PSIZE_T size,
                                                    ULONG alloc_type, ULONG prot, PVOID ext, ULONG ext_cnt)
 {
-    if (!MbiProtectMayRestrictReadWrite(prot))
+    if ((alloc_type & MEM_COMMIT) == 0u || !MbiProtectMayRestrictReadWrite(prot))
         return g_orig_nt_alloc_vm_ex(proc, base, size, alloc_type, prot, ext, ext_cnt);
-    MbiBeginVmInvalidation();
+    MbiBeginVmInvalidation(MBI_INV_ALLOC);
     LONG st = g_orig_nt_alloc_vm_ex(proc, base, size, alloc_type, prot, ext, ext_cnt);
     MbiEndVmInvalidation();
     return st;
@@ -527,7 +1098,7 @@ static LONG NTAPI Detour_NtAllocateVirtualMemoryEx(HANDLE proc, PVOID *base, PSI
 
 static BOOL WINAPI Detour_VirtualFree(LPVOID addr, SIZE_T size, DWORD free_type)
 {
-    MbiBeginVmInvalidation();
+    MbiBeginVmInvalidation(MBI_INV_FREE);
     BOOL ok = g_orig_virtual_free(addr, size, free_type);
     MbiEndVmInvalidation();
     return ok;
@@ -535,7 +1106,7 @@ static BOOL WINAPI Detour_VirtualFree(LPVOID addr, SIZE_T size, DWORD free_type)
 
 static BOOL WINAPI Detour_VirtualFreeEx(HANDLE proc, LPVOID addr, SIZE_T size, DWORD free_type)
 {
-    MbiBeginVmInvalidation();
+    MbiBeginVmInvalidation(MBI_INV_FREE);
     BOOL ok = g_orig_virtual_free_ex(proc, addr, size, free_type);
     MbiEndVmInvalidation();
     return ok;
@@ -543,7 +1114,9 @@ static BOOL WINAPI Detour_VirtualFreeEx(HANDLE proc, LPVOID addr, SIZE_T size, D
 
 static BOOL WINAPI Detour_VirtualProtect(LPVOID addr, SIZE_T size, DWORD new_prot, PDWORD old_prot)
 {
-    MbiBeginVmInvalidation();
+    if (!MbiProtectMayRestrictReadWrite(new_prot))
+        return g_orig_virtual_protect(addr, size, new_prot, old_prot);
+    MbiBeginVmInvalidation(MBI_INV_PROTECT);
     BOOL ok = g_orig_virtual_protect(addr, size, new_prot, old_prot);
     MbiEndVmInvalidation();
     return ok;
@@ -551,7 +1124,9 @@ static BOOL WINAPI Detour_VirtualProtect(LPVOID addr, SIZE_T size, DWORD new_pro
 
 static BOOL WINAPI Detour_VirtualProtectEx(HANDLE proc, LPVOID addr, SIZE_T size, DWORD new_prot, PDWORD old_prot)
 {
-    MbiBeginVmInvalidation();
+    if (!MbiProtectMayRestrictReadWrite(new_prot))
+        return g_orig_virtual_protect_ex(proc, addr, size, new_prot, old_prot);
+    MbiBeginVmInvalidation(MBI_INV_PROTECT);
     BOOL ok = g_orig_virtual_protect_ex(proc, addr, size, new_prot, old_prot);
     MbiEndVmInvalidation();
     return ok;
@@ -559,7 +1134,7 @@ static BOOL WINAPI Detour_VirtualProtectEx(HANDLE proc, LPVOID addr, SIZE_T size
 
 static BOOL WINAPI Detour_UnmapViewOfFile(LPCVOID addr)
 {
-    MbiBeginVmInvalidation();
+    MbiBeginVmInvalidation(MBI_INV_UNMAP);
     BOOL ok = g_orig_unmap_view(addr);
     MbiEndVmInvalidation();
     return ok;
@@ -567,7 +1142,7 @@ static BOOL WINAPI Detour_UnmapViewOfFile(LPCVOID addr)
 
 static BOOL WINAPI Detour_UnmapViewOfFileEx(PVOID addr, ULONG flags)
 {
-    MbiBeginVmInvalidation();
+    MbiBeginVmInvalidation(MBI_INV_UNMAP);
     BOOL ok = g_orig_unmap_view_ex(addr, flags);
     MbiEndVmInvalidation();
     return ok;
@@ -763,7 +1338,6 @@ static int ReadVerifiedActiveShed(void *expected_tm, void **out_shed, uint32_t *
 /* High 32 bits: render wait generation (odd = active RenderWait, even = idle);
  * low 32 bits: reserved wakes for that generation. Atomic 64-bit CAS prevents
  * delayed refunds from an earlier generation ever decrementing a newer wait. */
-static _Atomic uint64_t g_render_wake_state;
 static _Atomic(void*) g_render_device; /* identity only, never dereferenced */
 
 /* A failed allocation is not the only way to strand runnable work.
@@ -786,6 +1360,12 @@ static int WakeStalledWorkers(void *shed, uint32_t cap, int shutdown_poll,
     /* An engine hook caller's shed is in use by the native call. */
     if (!shutdown_poll && main_ticking &&
         (*(volatile const uint32_t*)((uintptr_t)shed+0x40u)&BIKESHED_TASK_INDEX_MASK)) return 0;
+    if (expected_tm && !shutdown_poll) {
+        LONGLONG prev_probe = g_last_pressure_probe;
+        if (prev_probe && now - prev_probe < 10) return 0;
+        g_last_pressure_probe = now;
+        InterlockedIncrement(&g_pressure_probes);
+    }
     void *tm = expected_tm ? expected_tm : ReadTaskManagerForShed(shed);
     if (!tm) return 0;
     void *verified_shed = NULL;
@@ -859,7 +1439,6 @@ static SceneBatchFn g_orig_scene_batch;
 /* Workers publish a single coherent sample. Leave formatting, file IO and
  * host callbacks to Tick, even for a swarm of identical broken links. */
 enum SceneRepair { SCENE_IDENTITY = 1, SCENE_INTERNAL, SCENE_EXTERNAL, SCENE_DETACH, SCENE_UNKNOWN };
-static atomic_uint g_scene_repairs;
 static _Atomic uint64_t g_scene_sample;
 _Static_assert(ATOMIC_LLONG_LOCK_FREE == 2 && ATOMIC_INT_LOCK_FREE == 2, "worker diagnostics require lock-free atomics");
 
@@ -868,6 +1447,7 @@ static void NoteSceneRepair(uint32_t node, uint16_t parent, enum SceneRepair act
     unsigned n = atomic_fetch_add_explicit(&g_scene_repairs, 1, memory_order_relaxed) + 1;
     if (n <= 8 || !(n & (n - 1)))
         atomic_store(&g_scene_sample, ((uint64_t)node << 32) | ((uint32_t)action << 16) | parent);
+    FlightRecordGuardHit(FR_GK_SCENE, FR_SCENE, (uint8_t)action, (uint16_t)(node > 0xFFFFu ? 0xFFFFu : node));
 }
 
 static void LogSceneRepair(void)
@@ -1170,12 +1750,6 @@ static void __fastcall Detour_SceneGraph_TransformBatch(void *core, const void *
         !IsWritableSpanCached(cache, (uintptr_t)worlds, (size_t)count * SCENE_MATRIX_BYTES) ||
         !IsReadableSpanCached(cache, (uintptr_t)topo, (size_t)count * sizeof(SceneEntry)) ||
         !IsReadableSpanCached(cache, (uintptr_t)locals, (size_t)count * SCENE_MATRIX_BYTES)) {
-        if (worlds && count <= SCENE_NODE_LIMIT &&
-            IsWritableSpanCached(cache, (uintptr_t)worlds, (size_t)count * SCENE_MATRIX_BYTES)) {
-            static const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
-            for (uint32_t i = 0; i < count; ++i)
-                memcpy(worlds + (size_t)i * 16u, identity, sizeof(identity));
-        }
         SetLastError(error);
         NoteSceneRepair(0, 0, SCENE_IDENTITY);
         return;
@@ -1192,9 +1766,6 @@ static void __fastcall Detour_SceneGraph_TransformBatch(void *core, const void *
         safe_topo = (SceneEntry *)HeapAlloc(GetProcessHeap(), 0,
                                             (size_t)count * (sizeof(SceneEntry) + sizeof(uint8_t)));
         if (!safe_topo) {
-            static const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
-            for (uint32_t i = 0; i < count; ++i)
-                memcpy(worlds + (size_t)i * 16u, identity, sizeof(identity));
             SetLastError(error);
             NoteSceneRepair(0, 0, SCENE_IDENTITY);
             return;
@@ -1344,7 +1915,6 @@ static PoseOutputSyncFn g_orig_pose_output_sync;
 static _Thread_local PoseOutputScratch g_tls_pose_scratch;
 
 enum PoseRepair { POSE_INVALID = 1, POSE_OOB_SKIPPED, POSE_UNREPRESENTABLE };
-static atomic_uint g_pose_repairs;
 static _Atomic uint64_t g_pose_sample;
 
 static void NotePoseRepair(uint32_t node, uint16_t count, enum PoseRepair action)
@@ -1352,6 +1922,7 @@ static void NotePoseRepair(uint32_t node, uint16_t count, enum PoseRepair action
     unsigned n = atomic_fetch_add_explicit(&g_pose_repairs, 1, memory_order_relaxed) + 1;
     if (n <= 8 || !(n & (n - 1)))
         atomic_store(&g_pose_sample, ((uint64_t)node << 32) | ((uint32_t)action << 16) | count);
+    FlightRecordGuardHit(FR_GK_POSE, FR_POSE, (uint8_t)action, (uint16_t)(node > 0xFFFFu ? 0xFFFFu : node));
 }
 
 static void LogPoseRepair(void)
@@ -1571,14 +2142,10 @@ static void __fastcall Detour_PoseOutput_SyncUnit(void *subsys, uint32_t unit_ke
         memcpy(dst_item, (const void *)item_addr, 16u);
         uint32_t node_idx = *(const uint32_t *)(dst_item + 4u);
         if (node_idx >= POSE_GUARD_MAX_BITS - 1u) {
-            if (dyn_items) HeapFree(GetProcessHeap(), 0, dyn_items);
-            if (heap_owned) HeapFree(GetProcessHeap(), 0, scratch);
-            else scratch->busy = 0;
-            SetLastError(error);
+            uint32_t parked = snap.count;
             NotePoseRepair(node_idx, (uint16_t)snap.count, POSE_UNREPRESENTABLE);
-            return;
-        }
-        if (node_idx >= snap.count && !has_oob) {
+            memcpy(dst_item + 4u, &parked, sizeof(parked));
+        } else if (node_idx >= snap.count && !has_oob) {
             has_oob = 1;
             first_oob = node_idx;
         }
@@ -1651,7 +2218,7 @@ static void __fastcall Detour_PoseOutput_SyncUnit(void *subsys, uint32_t unit_ke
  * Root cause of live Clonedivers D12 crash-23744.dmp (+0x801B03 reading 0x0000000000000006):
  *   1. HellForge's Havok physics pool expander enlarges [cfg + 0x20..0x3C] before +0x789F80, leaving
  *      Stingray's 13 cloth handle pools at [cfg + 0x70..0x84] ([+0x27C6080]) at vanilla capacity 72
- *      (caps[3]+caps[4]+caps[5] = 32+20+20 = 72). Heavy Clone/SEAF + cape + corpse load hits 72/72.
+ *      (caps[3]+caps[4]+caps[5] = 32+32+8 = 72). Heavy Clone/SEAF + cape + corpse load hits 72/72.
  *   2. On pool exhaustion, Pool_Alloc (+0x075230 -> +0x0752F4) writes *out_handle = 0x00000000 and
  *      returns -1, but ClothAlloc_0E0 (+0x7FE9D0), ClothAlloc_130 (+0x7FEB70), ClothAlloc_190 (+0x7FED40),
  *      and ClothAlloc_1F0_A/B/C (+0x7FF400/+0x7FF470/+0x7FF4E0) return *out_handle (0x00000000) instead
@@ -1722,7 +2289,6 @@ static ClothUpdate801AE0Fn g_orig_cloth_801ae0;
 static ClothQuery801BA0Fn  g_orig_cloth_801ba0;
 
 static uintptr_t   g_cloth_mgr_cell;
-static atomic_uint g_cloth_repairs;
 static atomic_uint g_cloth_expanded_pool1f0;
 static _Atomic uint64_t g_cloth_sample;
 
@@ -1731,6 +2297,7 @@ static void NoteClothRepair(uint32_t handle, enum ClothRepairAction action)
     unsigned n = atomic_fetch_add_explicit(&g_cloth_repairs, 1, memory_order_relaxed) + 1;
     if (n <= 8 || !(n & (n - 1)))
         atomic_store(&g_cloth_sample, ((uint64_t)handle << 32) | (uint32_t)action);
+    FlightRecordGuardHit(FR_GK_CLOTH, FR_CLOTH, (uint8_t)action, (uint16_t)(handle >> 16));
 }
 
 static void LogClothRepair(void)
@@ -2193,11 +2760,20 @@ static uint8_t RenderWait(void *renderer, uint32_t ticket, uintptr_t caller)
     }
     ULONGLONG elapsed = GetTickCount64() - start;
     if (elapsed >= 250) {
+        FlightRecordGuardHit(FR_GK_RENDER, FR_RENDER, 1u,
+                             (uint16_t)(elapsed > 0xFFFFULL ? 0xFFFFu : (uint32_t)elapsed));
         char msg[176];
         snprintf(msg, sizeof(msg),
                  "RENDER_CLOSE_WAIT: ticket=%u elapsed_ms=%llu idle_poll=%u shared_wakes=%u native_result=%u caller=+0x%X",
                  ticket, (unsigned long long)elapsed, g_render_idle_poll, final_wakes, (unsigned)result, (unsigned)site);
         LogBoth(msg);
+        if (elapsed >= QUIT_SLOW_MS) {
+            atomic_fetch_add_explicit(&g_flight_teardown_hits, 1u, memory_order_relaxed);
+            char fr_line[256];
+            FormatFlightRecorderSummary(fr_line, sizeof(fr_line), "abnormal_teardown", "render_wait",
+                                        exeBase + site, (uint32_t)elapsed);
+            LogBoth(fr_line);
+        }
     }
     _mm_setcsr(csr);
     SetLastError(error);
@@ -2458,6 +3034,8 @@ static int __fastcall Detour_Bikeshed_CreateTasks(
     if (ok) {
         ForgetTaskLinks(out_ids,count);
         LONG rescues=InterlockedIncrement(&g_pool_rescues);
+        FlightRecordGuardHit(FR_GK_BIKESHED, FR_BIKESHED, 1u,
+                             (uint16_t)(count > 0xFFFFu ? 0xFFFFu : count));
         if (IsPowerOfTwoOrSmall(rescues)) {
             char msg[256];
             snprintf(msg,sizeof(msg),
@@ -2476,6 +3054,7 @@ static int __fastcall Detour_Bikeshed_CreateTasks(
      * Main/Render jobs remain queued for their owner, never run recursively. */
     for (uint32_t i = 0u; i < count; ++i) out_ids[i] = BIKESHED_INVALID_TASK_ID;
     LONG timeouts = InterlockedIncrement(&g_pool_timeouts);
+    FlightRecord(FR_BIKESHED, 2u, (uint16_t)(count > 0xFFFFu ? 0xFFFFu : count));
     if (IsPowerOfTwoOrSmall(timeouts))
     {
         ULONGLONG elapsed_ms = GetTickCount64() - start_ms;
@@ -2484,6 +3063,10 @@ static int __fastcall Detour_Bikeshed_CreateTasks(
                  "BIKESHED_POOL_GUARD: action=timeout_fail_closed timeouts=%ld count=%u spins=%u direct_drained=%u elapsed_ms=%lu",
                  (long)timeouts, (unsigned)count, (unsigned)spins, (unsigned)direct_drained, (unsigned long)elapsed_ms);
         LogBoth(msg);
+        char fr_line[256];
+        FormatFlightRecorderSummary(fr_line, sizeof(fr_line), "abnormal_teardown", "pool_timeout",
+                                    0u, (uint32_t)elapsed_ms);
+        LogBoth(fr_line);
     }
     _mm_setcsr(saved_csr);
     SetLastError(saved_err);
@@ -2889,7 +3472,7 @@ static const BikeshedPinSpec kPosePins[] = {
     { "PoseSqtBit",    0x58EB6F, "45 8B 48 04 41 8D 49 01 8B D1 48 C1 E9 05 83 E2 1F 8B 0C 88 0F A3 D1" },
     { "PoseSqtLoad",   0x58EB8C, "4B 8D 0C 49 48 C1 E1 04 49 03 4E 18 0F 10 59" },
     { "PoseMatBit",    0x58EDCF, "45 8B 41 04 41 8D 48 01 8B D1 48 C1 E9 05 83 E2 1F 8B 0C 88 0F A3 D1" },
-    { "PoseMatLoad",   0x58EDEC, "4B 8D 0C 40 48 C1 E1 04 49 03 4E" },
+    { "PoseMatLoad",   0x58EDEC, "4B 8D 0C 40 48 C1 E1 04 49 03 4E 18" },
     { "PoseDispatch",  0x1E8726, "48 8B 8E 90 02 00 00 41 B1 01 4D 8B C7 41 8B D4 E8 A5 62 3A 00" }
 };
 static const BikeshedPinSpec kClothPins[] = {
@@ -3007,6 +3590,19 @@ static void OnGameLoaded(HfMod* mod, HfEvent event, void* user)
         g_cloth_mgr_cell = exeBase + (uintptr_t)CLOTH_RVA_MGR_SINGLETON;
         InstallGuard(hf, mod, &g_cloth_installed, kClothPins, ARRAYSIZE(kClothPins), cloth, ARRAYSIZE(cloth));
     }
+    if (hf->size >= offsetof(HfApi, global) + sizeof(hf->global) && hf->global != NULL) {
+        g_flight_pm_cell   = hf->global(mod, "PlayerManager");
+        g_flight_lu_cell   = hf->global(mod, "LocalUser");
+        g_flight_game_cell = hf->global(mod, "Game");
+        g_flight_gm_cell   = hf->global(mod, "GameMode");
+    }
+    uint8_t guard_mask = (uint8_t)(((g_bikeshed_guard_installed == 1) ? 0x01u : 0u) |
+                                   ((g_bink_installed == 1) ? 0x02u : 0u) |
+                                   ((g_scene_installed == 1) ? 0x04u : 0u) |
+                                   ((g_render_installed == 1) ? 0x08u : 0u) |
+                                   ((g_pose_installed == 1) ? 0x10u : 0u) |
+                                   ((g_cloth_installed == 1) ? 0x20u : 0u));
+    FlightRecord(FR_LOAD, guard_mask, 0u);
 }
 
 /* ---- Non-Destructive 3s Main-Gameplay-Thread Stall Stack Sampler (#49 / #52 Diagnostics) ------------------------ */
@@ -3148,6 +3744,9 @@ static void SampleMainThreadStall(DWORD tid, ULONGLONG gap_ms, LONG state)
     char stack_buf[448];
     size_t pos = 0u;
     uint32_t found = 0u;
+    uintptr_t stall_pc = (uintptr_t)ctx.Rip;
+    int rip_in_mod = (exeBase != 0u && stall_pc >= exeBase && stall_pc < exeBase + exeSize) ||
+                     (gameBase != 0u && stall_pc >= gameBase && stall_pc < gameBase + gameSize);
     size_t words = bytes_read / sizeof(uint64_t);
     for (size_t i = 0u; i < words && found < STALL_MAX_RETURN_ADDRS; ++i)
     {
@@ -3156,6 +3755,7 @@ static void SampleMainThreadStall(DWORD tid, ULONGLONG gap_ms, LONG state)
         int in_game = (!in_exe && gameBase != 0u && w >= gameBase && w < gameBase + gameSize);
         if (!in_exe && !in_game) continue;
         if (!IsExecutableAddress(w)) continue;
+        if (!rip_in_mod && found == 0u) stall_pc = w;
 
         int n = snprintf(stack_buf + pos, sizeof(stack_buf) - pos,
                          "%s%s+0x%lX",
@@ -3172,8 +3772,15 @@ static void SampleMainThreadStall(DWORD tid, ULONGLONG gap_ms, LONG state)
     }
 
     InterlockedIncrement(&g_stall_samples_taken);
+    FlightRecord(FR_STALL, (uint8_t)(state >= 0 && state <= 255 ? state : 0),
+                 (uint16_t)(gap_ms > 0xFFFFULL ? 0xFFFFu : (uint32_t)gap_ms));
     char msg[640];
     if (SnapshotBikeshed(msg,sizeof(msg))) LogBoth(msg);
+    char fr_line[256];
+    FormatFlightRecorderSummary(fr_line, sizeof(fr_line), "watchdog_freeze", NULL,
+                                stall_pc,
+                                (uint32_t)(gap_ms > 0xFFFFFFFFULL ? 0xFFFFFFFFu : gap_ms));
+    LogBoth(fr_line);
     snprintf(msg, sizeof(msg),
              "MAIN_THREAD_STALL_SAMPLE: gap_ms=%lu state=%ld tid=%lu rip=%s stack=%s",
              (unsigned long)gap_ms, (long)state, (unsigned long)tid, rip_buf, stack_buf);
@@ -3238,7 +3845,10 @@ static void NoteWmClose(const char* reason)
     if (now == 0) now = 1;
     InterlockedExchange64(&wmCloseTickSnap, snap);
     if (InterlockedCompareExchange64(&wmCloseMs, (LONGLONG)now, 0) == 0)
+    {
+        FlightRecord(FR_QUIT, 2u, 0u);
         Record(reason);
+    }
 }
 
 static LRESULT CALLBACK InspectCallWndProc(int code, WPARAM wParam, LPARAM lParam)
@@ -3342,8 +3952,184 @@ static void CommitQuit(void)
     ULONGLONG now = GetTickCount64();
     if (now == 0) now = 1;
     if (InterlockedCompareExchange64(&quitMs, (LONGLONG)now, 0) != 0) return;
+    FlightRecord(FR_QUIT, 1u, 0u);
     SetEvent(quitEvent);
     Record("quit committed: stingray.Application.quit returned; grace 20000 ms");
+}
+
+static void PollFlightCoopAndWorldState(HfMod *mod, const HfApi *hf, uint32_t cur_state, LONGLONG now_ms)
+{
+    if (cur_state != g_flight_prev_state) {
+        uint8_t prev_st = (g_flight_prev_state == 0xFFFFFFFFu) ? 0xFFu : (uint8_t)(g_flight_prev_state & 0xFFu);
+        g_flight_prev_state = cur_state;
+        FlightRecord(FR_STATE, prev_st, (uint16_t)(cur_state & 0xFFFFu));
+    }
+
+    uint32_t drop_why = 0u;
+    uint8_t old_role_in_tick = g_flight_prev_role;
+    uint8_t cur_role = (old_role_in_tick == 0xFFu) ? (uint8_t)HF_SESSION_SOLO : old_role_in_tick;
+
+    if (hf != NULL && mod != NULL &&
+        hf->size >= offsetof(HfApi, session) + sizeof(hf->session) &&
+        hf->session != NULL) {
+        HfSession sess;
+        memset(&sess, 0, sizeof(sess));
+        hf->session(mod, &sess); /* Ignore sess.host completely for strict player privacy. */
+        cur_role = (uint8_t)(sess.role <= 2u ? sess.role : 3u);
+        atomic_store_explicit(&g_flight_cur_role, (uint32_t)cur_role, memory_order_relaxed);
+        if (g_flight_prev_role == 0xFFu) {
+            g_flight_prev_role = cur_role;
+            g_flight_prev_sess_ver = sess.version;
+            if (cur_role != HF_SESSION_SOLO) {
+                FlightRecord(FR_ROLE, (uint8_t)HF_SESSION_SOLO, (uint16_t)cur_role);
+            }
+        } else if (cur_role != g_flight_prev_role || sess.version != g_flight_prev_sess_ver) {
+            uint8_t prev_r = g_flight_prev_role;
+            g_flight_prev_role = cur_role;
+            g_flight_prev_sess_ver = sess.version;
+            FlightRecord(FR_ROLE, prev_r, (uint16_t)cur_role);
+            if (prev_r == HF_SESSION_JOINER && cur_role != HF_SESSION_JOINER) {
+                drop_why |= 1u;
+            }
+        }
+    }
+
+    if (hf != NULL && mod != NULL && (!g_flight_last_lobby_poll_ms || now_ms - g_flight_last_lobby_poll_ms >= 250)) {
+        g_flight_last_lobby_poll_ms = now_ms;
+        if (hf->size >= offsetof(HfApi, browse_state) + sizeof(hf->browse_state) && hf->browse_state != NULL) {
+            HfBrowseState bs;
+            memset(&bs, 0, sizeof(bs));
+            bs.size = sizeof(bs);
+            (void)hf->browse_state(mod, &bs);
+            uint8_t bst = (uint8_t)(bs.state & 0xFFu);
+            if (bst != g_flight_prev_browse) {
+                if (bst == HF_BROWSE_INVITED || bst == HF_BROWSE_FAILED || g_flight_prev_browse == HF_BROWSE_INVITED) {
+                    FlightRecord(FR_LOBBY, 1u, (uint16_t)bst);
+                }
+                g_flight_prev_browse = bst;
+            }
+        }
+        if (hf->size >= offsetof(HfApi, sync_state) + sizeof(hf->sync_state) && hf->sync_state != NULL) {
+            HfSyncState ss;
+            memset(&ss, 0, sizeof(ss));
+            ss.size = sizeof(ss);
+            if (hf->sync_state(mod, &ss)) {
+                uint8_t sst = (uint8_t)(ss.state & 0xFFu);
+                if (sst != g_flight_prev_sync) {
+                    FlightRecord(FR_LOBBY, 2u, (uint16_t)sst);
+                    g_flight_prev_sync = sst;
+                }
+            }
+        }
+    }
+
+    if (g_flight_pm_cell || g_flight_lu_cell || g_flight_game_cell || g_flight_gm_cell) {
+        MbiSpanCache local_cache;
+        MbiSpanCache *cache = AcquireMbiCache(&local_cache);
+        if (g_flight_lu_cell >= 0x10000u && IsReadableSpanCached(cache, g_flight_lu_cell, sizeof(uintptr_t))) {
+            uintptr_t lu = *(const uintptr_t *)g_flight_lu_cell;
+            if (lu >= 0x10000u && IsReadableSpanCached(cache, lu + 0xB398u, 0x18u)) {
+                uint64_t self_peer = 0ULL, host_peer = 0ULL;
+                memcpy(&self_peer, (const uint8_t *)lu + 0xB398u, sizeof(self_peer));
+                memcpy(&host_peer, (const uint8_t *)lu + 0xB3A8u, sizeof(host_peer));
+                uint8_t hkind = (host_peer == 0ULL)
+                    ? (uint8_t)FR_HOST_NONE
+                    : ((host_peer == self_peer) ? (uint8_t)FR_HOST_SELF : (uint8_t)FR_HOST_REMOTE);
+                if (g_flight_peer_salt == 0ULL) {
+                    g_flight_peer_salt = ((uint64_t)now_ms ^ (uint64_t)(uintptr_t)&g_flight_seq) | 0x9E3779B97F4A7C15ULL;
+                }
+                uint64_t hcookie = (hkind == FR_HOST_REMOTE) ? ((host_peer ^ g_flight_peer_salt) | 1ULL) : 0ULL;
+                if (g_flight_prev_host == 0xFFu) {
+                    g_flight_prev_host = hkind;
+                    if (hkind != FR_HOST_NONE) {
+                        FlightRecord(FR_HOST, (uint8_t)FR_HOST_NONE, (uint16_t)hkind);
+                    }
+                } else if (hkind == FR_HOST_REMOTE && g_flight_prev_host == FR_HOST_REMOTE &&
+                           g_flight_last_remote_cookie != 0ULL && hcookie != g_flight_last_remote_cookie) {
+                    FlightRecord(FR_HOST, (uint8_t)FR_HOST_REMOTE, (uint16_t)FR_HOST_MIGRATED);
+                    drop_why |= 4u;
+                } else if (hkind != g_flight_prev_host) {
+                    uint8_t old_h = g_flight_prev_host;
+                    g_flight_prev_host = hkind;
+                    FlightRecord(FR_HOST, old_h, (uint16_t)hkind);
+                    if (old_h == FR_HOST_REMOTE && hkind != FR_HOST_REMOTE) {
+                        drop_why |= 8u;
+                    }
+                }
+                if (hcookie != 0ULL) g_flight_last_remote_cookie = hcookie;
+            }
+        }
+
+        if (g_flight_pm_cell >= 0x10000u && IsReadableSpanCached(cache, g_flight_pm_cell, sizeof(uintptr_t))) {
+            uintptr_t pm = *(const uintptr_t *)g_flight_pm_cell;
+            if (pm >= 0x10000u && IsReadableSpanCached(cache, pm + 0x84u, sizeof(uint32_t))) {
+                uint32_t pcnt = *(const uint32_t *)(pm + 0x84u);
+                if (pcnt <= 16u) {
+                    atomic_store_explicit(&g_flight_cur_peers, pcnt, memory_order_relaxed);
+                    if (g_flight_prev_peers == 0xFFu) {
+                        g_flight_prev_peers = (uint8_t)pcnt;
+                        if (pcnt >= 2u) FlightRecord(FR_PEERS, 0u, (uint16_t)pcnt);
+                    } else if ((uint8_t)pcnt != g_flight_prev_peers) {
+                        uint8_t old_p = g_flight_prev_peers;
+                        g_flight_prev_peers = (uint8_t)pcnt;
+                        FlightRecord(FR_PEERS, old_p, (uint16_t)pcnt);
+                        if (old_p >= 2u && pcnt <= 1u &&
+                            (cur_role == HF_SESSION_JOINER || old_role_in_tick == HF_SESSION_JOINER ||
+                             g_flight_prev_host == FR_HOST_REMOTE || (drop_why & 8u) != 0u)) {
+                            drop_why |= 2u;
+                        }
+                    }
+                }
+            }
+        }
+
+        uint8_t world_mask = (g_flight_prev_world == 0xFFu) ? 0u : g_flight_prev_world;
+        int saw_world_cell = 0;
+        uint8_t new_world = 0u;
+        if (g_flight_game_cell >= 0x10000u && IsReadableSpanCached(cache, g_flight_game_cell, sizeof(uintptr_t))) {
+            saw_world_cell = 1;
+            uintptr_t gm_obj = *(const uintptr_t *)g_flight_game_cell;
+            if (gm_obj >= 0x10000u && IsReadableSpanCached(cache, gm_obj + 0xAE288u, sizeof(uintptr_t)) &&
+                *(const uintptr_t *)(gm_obj + 0xAE288u) != 0u) {
+                new_world |= 1u;
+            }
+        }
+        if (g_flight_gm_cell >= 0x10000u && IsReadableSpanCached(cache, g_flight_gm_cell, sizeof(uintptr_t))) {
+            saw_world_cell = 1;
+            uintptr_t mode_obj = *(const uintptr_t *)g_flight_gm_cell;
+            if (mode_obj >= 0x10000u && IsReadableSpanCached(cache, mode_obj + 0x08u, 0x38u)) {
+                uint32_t m_active = *(const uint32_t *)(mode_obj + 0x08u);
+                uintptr_t m_ptr = *(const uintptr_t *)(mode_obj + 0x38u);
+                if (m_active == 1u || m_ptr != 0u) new_world |= 2u;
+            }
+        }
+        if (saw_world_cell) {
+            world_mask = new_world;
+            atomic_store_explicit(&g_flight_cur_world, (uint32_t)world_mask, memory_order_relaxed);
+            if (g_flight_prev_world == 0xFFu) {
+                g_flight_prev_world = world_mask;
+                if (world_mask != 0u) FlightRecord(FR_WORLD, 0u, (uint16_t)world_mask);
+            } else if (world_mask != g_flight_prev_world) {
+                uint8_t old_w = g_flight_prev_world;
+                g_flight_prev_world = world_mask;
+                FlightRecord(FR_WORLD, old_w, (uint16_t)world_mask);
+            }
+        }
+    }
+
+    if (drop_why != 0u) {
+        atomic_fetch_add_explicit(&g_flight_lobby_drops, 1u, memory_order_relaxed);
+        uint32_t peers_now = atomic_load_explicit(&g_flight_cur_peers, memory_order_relaxed);
+        FlightRecord(FR_DROP, (uint8_t)drop_why, (uint16_t)(peers_now & 0xFFu));
+        uint64_t unow = (uint64_t)now_ms;
+        uint64_t prev_emit = atomic_load_explicit(&g_flight_last_drop_emit_ms, memory_order_relaxed);
+        if (prev_emit == 0ULL || unow < prev_emit || (unow - prev_emit) >= FLIGHT_DROP_EMIT_MS) {
+            atomic_store_explicit(&g_flight_last_drop_emit_ms, unow ? unow : 1ULL, memory_order_relaxed);
+            char fr_line[256];
+            FormatFlightRecorderSummary(fr_line, sizeof(fr_line), "lobby_drop", NULL, 0u, 0u);
+            LogBoth(fr_line);
+        }
+    }
 }
 
 static void Tick(HfMod* mod, float dt, void* user)
@@ -3361,7 +4147,10 @@ static void Tick(HfMod* mod, float dt, void* user)
     LONGLONG curTicks = InterlockedIncrement64(&tickCount);
     LONGLONG nowMs = (LONGLONG)GetTickCount64();
     InterlockedExchange64(&lastTickMs, nowMs);
-    InterlockedExchange(&lastState, (LONG)HF_API(mod)->game_state(mod));
+    const HfApi *hf = mod != NULL ? HF_API(mod) : g_hf;
+    uint32_t curState = (hf != NULL && hf->game_state != NULL) ? hf->game_state(mod) : 0u;
+    InterlockedExchange(&lastState, (LONG)curState);
+    PollFlightCoopAndWorldState(mod, hf, curState, nowMs);
     if (atomic_load_explicit(&g_mbi_tls_cache_enabled, memory_order_relaxed)) {
         LONGLONG prevRefresh = g_last_mbi_tick_refresh_ms;
         if (!prevRefresh || nowMs - prevRefresh >= 250) {
@@ -3371,11 +4160,19 @@ static void Tick(HfMod* mod, float dt, void* user)
         LONGLONG prevStats = g_last_mbi_stats_log_ms;
         if (!prevStats || nowMs - prevStats >= 30000) {
             g_last_mbi_stats_log_ms = nowMs;
-            char stats_msg[176];
-            snprintf(stats_msg, sizeof(stats_msg), "MBI_VM_CACHE: backend=%s epoch=%llu invalidations=%llu",
+            uint64_t inv_free  = atomic_load_explicit(&g_mbi_vm_inv_by_kind[MBI_INV_FREE], memory_order_relaxed);
+            uint64_t inv_prot  = atomic_load_explicit(&g_mbi_vm_inv_by_kind[MBI_INV_PROTECT], memory_order_relaxed);
+            uint64_t inv_unmap = atomic_load_explicit(&g_mbi_vm_inv_by_kind[MBI_INV_UNMAP], memory_order_relaxed);
+            uint64_t inv_alloc = atomic_load_explicit(&g_mbi_vm_inv_by_kind[MBI_INV_ALLOC], memory_order_relaxed);
+            uint64_t inv_total = inv_free + inv_prot + inv_unmap + inv_alloc;
+            char stats_msg[256];
+            snprintf(stats_msg, sizeof(stats_msg),
+                     "MBI_VM_CACHE: backend=%s epoch=%llu invalidations=%llu free=%llu protect=%llu unmap=%llu alloc=%llu",
                      g_mbi_vm_backend,
                      (unsigned long long)atomic_load_explicit(&g_mbi_cache_epoch, memory_order_relaxed),
-                     (unsigned long long)atomic_load_explicit(&g_mbi_vm_invalidations, memory_order_relaxed));
+                     (unsigned long long)inv_total,
+                     (unsigned long long)inv_free, (unsigned long long)inv_prot,
+                     (unsigned long long)inv_unmap, (unsigned long long)inv_alloc);
             LogBoth(stats_msg);
         }
     }
@@ -3392,7 +4189,10 @@ static void Tick(HfMod* mod, float dt, void* user)
         if (curTicks - snap >= WM_CLOSE_RESUME_TICKS && !AllShownWindowsDestroyed())
         {
             if (InterlockedExchange64(&wmCloseMs, 0) != 0)
+            {
+                FlightRecord(FR_QUIT, 3u, 0u);
                 Record("disarmed: gameplay ticks continued after WM_CLOSE; close request not accepted");
+            }
         }
     }
 }
@@ -3410,7 +4210,12 @@ static int Quit(lua_State* state)
     {
         InterlockedExchange(&crashPassed, 1);
         SetEvent(stopEvent);
+        atomic_fetch_add_explicit(&g_flight_teardown_hits, 1u, memory_order_relaxed);
+        FlightRecord(FR_QUIT, 9u, 1u);
         Record("passed on: Application.quit requested a nonzero or unsupported exit code; watchdog cancelled");
+        char fr_line[256];
+        FormatFlightRecorderSummary(fr_line, sizeof(fr_line), "abnormal_teardown", "nonzero_quit", 0u, 0u);
+        LogBoth(fr_line);
     }
     return lua.gettop(state);
 }
@@ -3501,6 +4306,7 @@ static DWORD WINAPI Watchdog(void* user)
                 WaitForSingleObject(stopEvent, QUIT_SLOW_MS - (DWORD)elapsed) != WAIT_TIMEOUT) return 0;
             if (InterlockedCompareExchange(&crashPassed, 0, 0)) return 0;
             Record("slow quit: acknowledged 3000 ms ago; waiting for normal teardown; guard_intervention=0");
+            FlightRecord(FR_QUIT, 6u, (uint16_t)QUIT_SLOW_MS);
             elapsed = GetTickCount64() - started;
             DWORD remaining = elapsed < QUIT_GRACE_MS ? QUIT_GRACE_MS - (DWORD)elapsed : 0;
             if (WaitForSingleObject(stopEvent, remaining) != WAIT_TIMEOUT || InterlockedCompareExchange(&crashPassed, 0, 0)) return 0;
@@ -3508,6 +4314,13 @@ static DWORD WINAPI Watchdog(void* user)
             {
                 CancelWatchdogForPriorFault("passed on: unhandled fault preceded committed quit; watchdog cancelled");
                 return 0;
+            }
+            atomic_fetch_add_explicit(&g_flight_teardown_hits, 1u, memory_order_relaxed);
+            FlightRecord(FR_TEARDOWN, 1u, (uint16_t)QUIT_GRACE_MS);
+            {
+                char fr_line[256];
+                FormatFlightRecorderSummary(fr_line, sizeof(fr_line), "abnormal_teardown", "committed_quit", 0u, QUIT_GRACE_MS);
+                Record(fr_line);
             }
             Record("guard_intervention=1 reason=committed_quit timeout_ms=20000 TerminateProcess(0)");
             TerminateProcess(GetCurrentProcess(), 0);
@@ -3548,6 +4361,13 @@ static DWORD WINAPI Watchdog(void* user)
             else if (ownedPopups == 0 && (loopStopped || allDestroyed) && now >= (ULONGLONG)closeStart &&
                      (now - (ULONGLONG)closeStart) >= QUIT_GRACE_MS && !InterlockedCompareExchange(&crashPassed, 0, 0))
             {
+                atomic_fetch_add_explicit(&g_flight_teardown_hits, 1u, memory_order_relaxed);
+                FlightRecord(FR_TEARDOWN, 2u, (uint16_t)QUIT_GRACE_MS);
+                {
+                    char fr_line[256];
+                    FormatFlightRecorderSummary(fr_line, sizeof(fr_line), "abnormal_teardown", "wm_close", 0u, QUIT_GRACE_MS);
+                    Record(fr_line);
+                }
                 Record("guard_intervention=1 reason=wm_close timeout_ms=20000 TerminateProcess(0)");
                 TerminateProcess(GetCurrentProcess(), 0);
                 return 0;
@@ -3564,10 +4384,18 @@ static DWORD WINAPI Watchdog(void* user)
             if (windowGoneSince == 0)
             {
                 windowGoneSince = now;
+                FlightRecord(FR_QUIT, 4u, 0u);
                 Record("window destroyed and game loop stopped: teardown grace 12000 ms");
             }
             else if (now - windowGoneSince >= WINDOW_QUIT_GRACE_MS && !InterlockedCompareExchange(&crashPassed, 0, 0))
             {
+                atomic_fetch_add_explicit(&g_flight_teardown_hits, 1u, memory_order_relaxed);
+                FlightRecord(FR_TEARDOWN, 3u, (uint16_t)WINDOW_QUIT_GRACE_MS);
+                {
+                    char fr_line[256];
+                    FormatFlightRecorderSummary(fr_line, sizeof(fr_line), "abnormal_teardown", "window_destroyed", 0u, WINDOW_QUIT_GRACE_MS);
+                    Record(fr_line);
+                }
                 Record("guard_intervention=1 reason=window_destroyed timeout_ms=12000 TerminateProcess(0)");
                 TerminateProcess(GetCurrentProcess(), 0);
                 return 0;
@@ -3578,6 +4406,28 @@ static DWORD WINAPI Watchdog(void* user)
             windowGoneSince = 0;
         }
     }
+}
+
+static void RecordFaultFlightSummary(const EXCEPTION_RECORD *record, const char *trig)
+{
+    uint8_t exc_tag = FlightExcTagFromCode(record->ExceptionCode);
+    uintptr_t faddr = (uintptr_t)record->ExceptionAddress;
+    uint16_t rva_tag = 0u;
+    if (exeBase != 0u && faddr >= exeBase && faddr < exeBase + exeSize) {
+        rva_tag = (uint16_t)(((faddr - exeBase) >> 4) & 0xFFFFu);
+    }
+    uint64_t now_ms = FlightNowMsFast();
+    FlightRecordAt(now_ms, FR_FAULT, exc_tag, rva_tag);
+    uint64_t prev_ms = atomic_load_explicit(&g_flight_last_fault_emit_ms, memory_order_relaxed);
+    if (prev_ms != 0ULL && now_ms >= prev_ms && (now_ms - prev_ms) < FLIGHT_FAULT_EMIT_MS &&
+        trig != NULL && trig[0] == 'f') {
+        return;
+    }
+    atomic_store_explicit(&g_flight_last_fault_emit_ms, now_ms ? now_ms : 1ULL, memory_order_relaxed);
+    char fr_line[256];
+    FormatFlightRecorderSummary(fr_line, sizeof(fr_line), trig ? trig : "fault",
+                                FlightExcShort(exc_tag), faddr, 0u);
+    RecordInto(logFile, fr_line);
 }
 
 static LONG CALLBACK Fault(EXCEPTION_POINTERS* info)
@@ -3594,7 +4444,11 @@ static LONG CALLBACK Fault(EXCEPTION_POINTERS* info)
     {
         /* Latch an in-play severe fault without disarming caught SEH probes (the next game Tick clears it);
          * if a real crash destroys or closes the window before Tick ever runs again, Watchdog & Fault cancel cleanly. */
-        if (IsSevereFault(record->ExceptionCode)) InterlockedExchange(&inplayFaultPending, 1);
+        if (IsSevereFault(record->ExceptionCode))
+        {
+            InterlockedExchange(&inplayFaultPending, 1);
+            RecordFaultFlightSummary(record, "fault");
+        }
         return EXCEPTION_CONTINUE_SEARCH;
     }
 
@@ -3618,6 +4472,7 @@ static LONG CALLBACK Fault(EXCEPTION_POINTERS* info)
         if (IsSevereFault(record->ExceptionCode))
         {
             InterlockedExchange(&inplayFaultPending, 1);
+            RecordFaultFlightSummary(record, "fault");
             CancelWatchdogForPriorFault("passed on: severe fault occurred while gameplay ticks were still active; watchdog cancelled");
         }
         return EXCEPTION_CONTINUE_SEARCH;
@@ -3627,6 +4482,8 @@ static LONG CALLBACK Fault(EXCEPTION_POINTERS* info)
         (uintptr_t)record->ExceptionAddress == exeBase + TEARDOWN_FAULT_RVA && last != 0 &&
         validTeardownState && !InterlockedCompareExchange(&crashPassed, 0, 0))
     {
+        atomic_fetch_add_explicit(&g_flight_teardown_hits, 1u, memory_order_relaxed);
+        RecordFaultFlightSummary(record, "abnormal_teardown");
         const char* kind = committedQuit ? "committed" : (wmCloseActive ? "wm-close" : "window-destroyed");
         char line[224];
         wsprintfA(line, "guard_intervention=1 reason=%s teardown fault at +0x%X; idle %lu ms, state %ld; TerminateProcess(0)",
@@ -3639,11 +4496,32 @@ static LONG CALLBACK Fault(EXCEPTION_POINTERS* info)
         InterlockedExchange(&crashPassed, 1);
         InterlockedExchange64(&wmCloseMs, 0);
         SetEvent(stopEvent);
+        RecordFaultFlightSummary(record, "fault");
         char line[192];
         wsprintfA(line, "passed on: exception 0x%X after quit; watchdog cancelled", record->ExceptionCode);
         RecordInto(logFile, line);
     }
     return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static void OnSessionEnd(HfMod *mod, HfEvent event, void *user)
+{
+    (void)mod;
+    (void)event;
+    (void)user;
+    /* HF_EVENT_SESSION_END can fire under the Windows loader lock at process exit:
+     * make zero engine/CRT calls and write only to the pre-opened journal handle. */
+    FlightRecord(FR_QUIT, 5u, 0u);
+    if (InterlockedCompareExchange(&inplayFaultPending, 0, 0) != 0 ||
+        InterlockedCompareExchange(&crashPassed, 0, 0) != 0 ||
+        InterlockedCompareExchange(&g_stall_samples_taken, 0, 0) > 0 ||
+        InterlockedCompareExchange(&g_pool_timeouts, 0, 0) > 0 ||
+        atomic_load_explicit(&g_flight_lobby_drops, memory_order_relaxed) > 0u)
+    {
+        char fr_line[256];
+        FormatFlightRecorderSummary(fr_line, sizeof(fr_line), "abnormal_teardown", "session_end", 0u, 0u);
+        RecordInto(logFile, fr_line);
+    }
 }
 
 static int OpenLog(void)
@@ -3696,6 +4574,12 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     faultHandler = AddVectoredExceptionHandler(1, Fault);
     if (faultHandler == NULL || hf_on_game_thread(mod, Tick, NULL) != 0) goto failed;
     if (hf->hook(mod, pcall, (void*)(uintptr_t)Pcall, (void**)(void*)&originalPcall) != 0) goto failed;
+    {
+        uint64_t boot_now = FlightNowMsFast();
+        atomic_store_explicit(&g_flight_boot_ms, boot_now ? boot_now : 1ULL, memory_order_relaxed);
+        g_flight_peer_salt = (boot_now ^ (uint64_t)(uintptr_t)&g_flight_seq) | 0x9E3779B97F4A7C15ULL;
+        FlightRecordAt(boot_now, FR_BOOT, 0u, 0u);
+    }
     if (hf->on != NULL)
     {
         InstallMbiVmInvalidationHooks(hf, mod);
@@ -3703,10 +4587,11 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
         {
             LogBoth("ERROR BIKESHED_POOL_GUARD: installed=0 reason=on_game_loaded_refused");
         }
+        (void)hf->on(mod, HF_EVENT_SESSION_END, OnSessionEnd, NULL);
     }
     InterlockedExchange(&enabled, 1);
-    Record("loaded v0.3.8: ClothPool, SceneGraph, PoseOutput and Bikeshed guards armed for GAME_LOADED; monitoring quit binding, WM_CLOSE, window destruction, and 3s stalls");
-    hf->log(mod, "clean exit 0.3.8 loaded; ClothPool, SceneGraph, PoseOutput and Bikeshed guards armed for HF_EVENT_GAME_LOADED + shutdown watchdog & 3s stall sampler active");
+    Record("loaded v0.3.9: ClothPool, SceneGraph, PoseOutput, Bikeshed guards and lock-free co-op flight recorder armed for GAME_LOADED; monitoring quit binding, WM_CLOSE, window destruction, and 3s stalls");
+    hf->log(mod, "clean exit 0.3.9 loaded; ClothPool, SceneGraph, PoseOutput, Bikeshed guards and lock-free co-op flight recorder armed for HF_EVENT_GAME_LOADED + shutdown watchdog & 3s stall sampler active");
     return 0;
 
 failed:

@@ -635,7 +635,7 @@ static void TestSceneGraph(void)
     memset(batch_worlds, 0, 152 * SCENE_MATRIX_BYTES);
     Detour_SceneGraph_TransformBatch(NULL, poses, topo, &batch_worlds[0][0], NULL);
     Detour_SceneGraph_TransformBatch(bsg, NULL, topo, &batch_worlds[0][0], NULL);
-    assert(batch_worlds[0][0] == 1.0f && batch_worlds[0][15] == 1.0f && batch_worlds[151][15] == 1.0f);
+    assert(batch_worlds[0][0] == 0.0f && batch_worlds[0][15] == 0.0f && batch_worlds[151][15] == 0.0f);
 
     /* R2-01: Zero-count batch with read-only / NULL dirty_words rejects without calling native BitArray::clear;
      * zero-count batch with valid dirty_words calls native and clears dirty_words. */
@@ -656,8 +656,9 @@ static void TestSceneGraph(void)
     Detour_SceneGraph_TransformBatch(&zero_sg, poses, topo, &batch_worlds[0][0], &zcall);
     assert(zcall.calls == 1u && dirty_words[0] == 0u);
 
-    /* W1-R5-01: Truncated dirty_num_bits (count=32 requires 2 words, dirty_num_bits=32 declares 1 word)
-     * fails closed to identity without writing dirty_words[1] into an adjacent heap object! */
+    /* W1-R5-01 / S-3: Truncated dirty_num_bits (count=32 requires 2 words, dirty_num_bits=32 declares 1 word)
+     * preserves last good world matrices without writing dirty_words[1] into an adjacent heap object, and
+     * recovers cleanly once dirty_num_bits is restored! */
     SceneGraphBatchCore trunc_dirty_sg = *bsg;
     trunc_dirty_sg.base.count = 32u;
     trunc_dirty_sg.dirty_words = dirty_words;
@@ -671,7 +672,15 @@ static void TestSceneGraph(void)
     InitSceneBatchCall(&tcall, &trunc_dirty_sg, poses, topo);
     Detour_SceneGraph_TransformBatch(&trunc_dirty_sg, poses, topo, &batch_worlds[0][0], &tcall);
     assert(tcall.calls == 0u && dirty_words[1] == 0xDEADBEEFu);
-    assert(batch_worlds[0][0] == 1.0f && batch_worlds[0][12] == 0.0f && batch_worlds[31][12] == 0.0f && batch_worlds[31][15] == 1.0f);
+    for (unsigned i = 0; i < 32u; ++i) assert(batch_worlds[i][12] == -55.0f);
+    /* Recovery: restore valid dirty_num_bits, mark only node 5 dirty (bit 6), keep topo[31] valid local root. */
+    topo[31] = (SceneEntry){0, 0};
+    trunc_dirty_sg.dirty_num_bits = 160u;
+    memset(dirty_words, 0, 32);
+    dirty_words[0] = 1u | (1u << 6); /* summary bit 0 + node 5 (bit 6) */
+    InitSceneBatchCall(&tcall, &trunc_dirty_sg, poses, topo);
+    Detour_SceneGraph_TransformBatch(&trunc_dirty_sg, poses, topo, &batch_worlds[0][0], &tcall);
+    assert(tcall.calls == 1u && batch_worlds[5][12] == 1.0f && batch_worlds[0][12] == -55.0f && batch_worlds[31][12] == -55.0f);
 
     /* R2-01: Live core->count / core->linked TOCTOU mutation during native batch execution cannot escape snapshot. */
     memset(topo, 0, 152 * sizeof(*topo));
@@ -956,20 +965,39 @@ static void TestPoseOutputGuard(void)
     LogPoseRepair();
     assert(strstr(g_last_hf_log, "POSE_BOUNDS_GUARD: total=2 node=186 count=106 action=oob_bone_masked_clean") != NULL);
 
-    /* Inline <=2 handle array + 0xFFFFFFFF unrepresentable bone sentinel (whose +1 wraps to 0 in 32-bit lea) rejected safely! */
+    /* Inline <=2 handle array + 0xFFFFFFFF unrepresentable bone sentinel (whose +1 wraps to 0 in 32-bit lea)
+     * parks ONLY the bad bone at snap.count while valid bone 0 still syncs! */
     table[bucket].count = 2u;
     table[bucket].u.inline_handles[0] = 10u;
     table[bucket].u.inline_handles[1] = 13u;
     items[13].node_idx = 0xFFFFFFFFu;
     Detour_PoseOutput_SyncUnit(subsys, unit_key, &live_pose, 1u);
-    assert(g_mock_pose_calls == 2u && atomic_load(&g_pose_repairs) == 3u);
+    assert(g_mock_pose_calls == 3u && g_mock_pose_valid_hits == 13u && atomic_load(&g_pose_repairs) == 3u);
+    assert(items[13].node_idx == 0xFFFFFFFFu);
     LogPoseRepair();
     assert(strstr(g_last_hf_log, "action=unrepresentable_bone_skipped") != NULL);
+
+    /* Word-boundary parked-bit proof (count=31 -> bit 32 in word 1; count=63 -> bit 64 in word 2, both zeroed!). */
+    {
+        PoseOutputContainer b31 = live_pose;
+        b31.count = 31u;
+        b31.capacity = 31u;
+        b31.dirty_num_bits = 32u;
+        Detour_PoseOutput_SyncUnit(subsys, unit_key, &b31, 1u);
+        assert(g_mock_pose_calls == 4u && g_mock_pose_valid_hits == 14u && atomic_load(&g_pose_repairs) == 4u);
+
+        PoseOutputContainer b63 = live_pose;
+        b63.count = 63u;
+        b63.capacity = 63u;
+        b63.dirty_num_bits = 64u;
+        Detour_PoseOutput_SyncUnit(subsys, unit_key, &b63, 1u);
+        assert(g_mock_pose_calls == 5u && g_mock_pose_valid_hits == 15u && atomic_load(&g_pose_repairs) == 5u);
+    }
 
     /* Inline 2 valid bones pass with 0 repairs; TLS reuse after a 200-bone unit still masks a concurrent TOCTOU bone-186 mutation! */
     items[13].node_idx = 105u;
     Detour_PoseOutput_SyncUnit(subsys, unit_key, &live_pose, 1u);
-    assert(g_mock_pose_calls == 3u && g_mock_pose_valid_hits == 14u && atomic_load(&g_pose_repairs) == 3u);
+    assert(g_mock_pose_calls == 6u && g_mock_pose_valid_hits == 17u && atomic_load(&g_pose_repairs) == 5u);
     {
         uint8_t big_sqt[200u * POSE_SQT_STRIDE_BYTES];
         memset(big_sqt, 0, sizeof(big_sqt));
@@ -980,7 +1008,7 @@ static void TestPoseOutputGuard(void)
         big_pose.dirty_num_bits = 224u;
         items[13].node_idx = 186u;
         Detour_PoseOutput_SyncUnit(subsys, unit_key, &big_pose, 1u);
-        assert(g_mock_pose_calls == 4u && g_mock_pose_valid_hits == 16u && atomic_load(&g_pose_repairs) == 3u);
+        assert(g_mock_pose_calls == 7u && g_mock_pose_valid_hits == 19u && atomic_load(&g_pose_repairs) == 5u);
         items[13].node_idx = 105u;
         g_mock_pose_toctou_slot = &items[13].node_idx;
         g_mock_pose_inject_toctou = 2; /* concurrent 0xFFFFFFFF mutation on live items[13] mid-call! */
@@ -990,10 +1018,10 @@ static void TestPoseOutputGuard(void)
         /* Both valid frozen bones (0 and 105) executed cleanly despite live items[13] turning 0xFFFFFFFF! */
         assert(items[13].node_idx == 0xFFFFFFFFu);
         items[13].node_idx = 105u;
-        assert(g_mock_pose_calls == 5u && g_mock_pose_valid_hits == 18u && atomic_load(&g_pose_repairs) == 3u);
+        assert(g_mock_pose_calls == 8u && g_mock_pose_valid_hits == 21u && atomic_load(&g_pose_repairs) == 5u);
     }
     Detour_PoseOutput_SyncUnit(subsys, 0x12345u, &live_pose, 1u);
-    assert(g_mock_pose_calls == 5u && atomic_load(&g_pose_repairs) == 3u);
+    assert(g_mock_pose_calls == 8u && atomic_load(&g_pose_repairs) == 5u);
 
     /* Corrupted negative next on a matched key bails out instead of advancing onto an unrelated neighbor slot! */
     table[bucket + 1u].key = 0x77777u;
@@ -1003,16 +1031,16 @@ static void TestPoseOutputGuard(void)
     table[bucket + 1u].next = POSE_HASH_CHAIN_END;
     table[bucket].next = -3; /* corrupted free-list marker on matched key */
     Detour_PoseOutput_SyncUnit(subsys, unit_key, &live_pose, 1u);
-    assert(g_mock_pose_calls == 5u && atomic_load(&g_pose_repairs) == 4u);
+    assert(g_mock_pose_calls == 8u && atomic_load(&g_pose_repairs) == 6u);
 
     /* Corrupt cyclic hash chain and NULL/unreadable inputs fail closed without hanging or faulting. */
     table[bucket].key = 0x99999u;
     table[bucket].next = (int32_t)bucket; /* self-cycle */
     Detour_PoseOutput_SyncUnit(subsys, unit_key, &live_pose, 1u);
-    assert(g_mock_pose_calls == 5u && atomic_load(&g_pose_repairs) == 5u);
+    assert(g_mock_pose_calls == 8u && atomic_load(&g_pose_repairs) == 7u);
     Detour_PoseOutput_SyncUnit(NULL, unit_key, &live_pose, 1u);
     Detour_PoseOutput_SyncUnit(subsys, unit_key, NULL, 1u);
-    assert(g_mock_pose_calls == 5u && atomic_load(&g_pose_repairs) == 7u);
+    assert(g_mock_pose_calls == 8u && atomic_load(&g_pose_repairs) == 9u);
 
     free(table);
     free(items);
