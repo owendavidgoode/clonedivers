@@ -1491,8 +1491,15 @@ public static class CrashTriage
         var scrubbed = SquadReportClient.ScrubMultilineLines(allLines);
         var selected = SelectDiagnosticLines(scrubbed, maxLines, allowFallback: false);
         // Keep context for the local Copy Report, but never treat it as uploadable evidence.
-        bool fallback = selected.Count == 0;
-        return new PreselectedLogLines((fallback ? scrubbed.TakeLast(maxLines) : selected).Select(SanitizeLogLine), fallback);
+        if (selected.Count == 0)
+            return new PreselectedLogLines(scrubbed.TakeLast(maxLines).Select(SanitizeLogLine), tailFallback: true);
+
+        return new PreselectedLogLines(selected.Select(line =>
+        {
+            var local = SquadReportClient.ScrubDiagnosticText(line, int.MaxValue, keepUrl: true);
+            // Don't split an identifier before the upload mask can recognize it.
+            return local.Length <= 240 ? local : SquadReportClient.ScrubUploadText(line, 240);
+        }), tailFallback: false);
     }
 
     public static string SanitizeLogLine(string line)

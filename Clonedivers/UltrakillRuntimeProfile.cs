@@ -171,7 +171,13 @@ public static class UltrakillRuntimeProfile
                 FileSafety.RejectLink(dir.FullName);
 
             FileSafety.RejectLink(targetPath);
-            var liveBytes = File.ReadAllBytes(targetPath);
+            byte[] liveBytes;
+            try { liveBytes = File.ReadAllBytes(targetPath); }
+            catch (IOException e) when ((e is FileNotFoundException or DirectoryNotFoundException) &&
+                targetPath.StartsWith(Path.Combine(root, "userdata", "profiles") + Path.DirectorySeparatorChar, PlatformPaths.Comparison))
+            {
+                continue; // A reset or deleted profile/save must stay deleted.
+            }
             if (liveBytes.AsSpan().SequenceEqual(origBytes)) continue; // Retry after an interrupted restore.
 
             using var reader = new StreamReader(new MemoryStream(origBytes), Encoding.UTF8);
