@@ -1881,7 +1881,7 @@ static int ReconcilePeers(uintptr_t gbase)
 static int PeersReadyForMask(uintptr_t gbase, uint8_t req_mask)
 {
     if (!IsCoopHost() || !HasChannelSend() || req_mask == 0u) return 1;
-    ReconcilePeers(gbase);
+    if (ReconcilePeers(gbase) < 0) return 0;
 
     for (int i = 0; i < CHAOS_MAX_PEERS; i++) {
         const ChaosPeerSync* p = &g_peer_sync[i];

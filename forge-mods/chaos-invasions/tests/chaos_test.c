@@ -1743,6 +1743,54 @@ static void SetMockLobbyPeers(uint32_t count, const uint64_t peers[4])
     }
 }
 
+static void TestIncompleteGroundRoster(void)
+{
+    InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT, 11u);
+    role = HF_SESSION_HOST;
+    game_state = HF_STATE_MISSION;
+    ResetMockCountersAndModState();
+    config = ChaosDefaults();
+    g_native_faction = CHAOS_BUGS;
+    uintptr_t game = (uintptr_t)g_arena_game, director = (uintptr_t)g_director_mem;
+    CHECK(ResolveCuratedRosterForFaction(game, CHAOS_BOTS));
+    g_faction_resident[CHAOS_BOTS] = 1;
+    float lz[3] = {180, 200, 10}, target[3] = {100, 200, 10};
+    clock_state.age = 35;
+    ChaosActiveDropZone* dz = ChaosOpenDropZone(CHAOS_BOTS, 5010, 0, lz, target);
+    CHECK(dz && dz->ship_bound);
+    FixtureTransform(dz->ship_eid, lz);
+    int row = 0;
+    CHECK(ChaosEnqueueSpecificDiegeticJobs(CHAOS_BOTS, &row, 1, 0x3Cu, lz, target,
+          0, 0, CHAOS_DELIVERY_DROPZONE_ESCORT, 0, dz->id, dz->touchdown_age) == 1);
+    unsigned calls = g_roster_calls, held = g_delivery_stats.peer_deferrals;
+    uint32_t passenger = g_spawn_queue.jobs[g_spawn_queue.head].passenger_id;
+
+    /* A join during approach leaves one known peer and one empty slot. */
+    uint64_t peers[4] = {1001, 2002, 0};
+    SetMockLobbyPeers(3, peers);
+    clock_state.age = 40;
+    for (int i = 0; i < CHAOS_MAX_PEERS; ++i) CHECK(!g_peer_sync[i].active);
+    DrainTheaterSpawnQueue(game, director);
+    CHECK(g_roster_calls == calls);
+    CHECK(!dz->touchdown_verified && g_spawn_queue.count == 1);
+    CHECK(g_delivery_stats.peer_deferrals > held && !g_peer_sync[0].active);
+
+    /* The ordinary hello grace starts with the first complete roster. */
+    peers[2] = 3003;
+    SetMockLobbyPeers(3, peers);
+    clock_state.age = 41;
+    DrainTheaterSpawnQueue(game, director);
+    CHECK(g_peer_sync[0].peer == 2002 && g_peer_sync[0].joined_age == 41);
+    clock_state.age += CHAOS_LATE_JOIN_HELLO_S - 0.1;
+    DrainTheaterSpawnQueue(game, director);
+    CHECK(g_roster_calls == calls && g_spawn_queue.count == 1 &&
+          g_spawn_queue.jobs[g_spawn_queue.head].passenger_id == passenger);
+    clock_state.age = 41 + CHAOS_LATE_JOIN_HELLO_S;
+    DrainTheaterSpawnQueue(game, director);
+    CHECK(g_roster_calls == calls + 1 && dz->touchdown_verified && !g_spawn_queue.count);
+    ResetMissionState();
+}
+
 static void TestStrictPeerRoster(void)
 {
     InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT, 5u);
@@ -8861,6 +8909,7 @@ int main(int argc, char** argv)
         return 0;
     }
     TestHostClientSplitAndLateJoin(&api);
+    TestIncompleteGroundRoster();
     TestStrictPeerRoster();
     TestClientStatusHeartbeat();
     TestMidMissionHostMigration();

@@ -3,6 +3,7 @@
 ## Changes in 0.5.105
 
 - Hosts wait for a complete, unique squad roster before admitting auxiliary units or foreign cargo. A failed roster read preserves existing readiness.
+- Queued foreign ground reinforcements wait for a complete roster. Hosts still allow ten seconds for a new player’s first readiness message.
 - Clients repeat their current readiness every five seconds, even after loading finishes. Hosts block strict remote admissions if the message subscription fails.
 - Reloading host settings keeps D12 patrols stopped until the director reopens them, including on the D11 fallback.
 - D12 faction ratios reuse the current walking counts and still include newly queued and reserved units.
