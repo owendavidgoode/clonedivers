@@ -208,8 +208,12 @@ static class ForgeClarityTests
             host.AttachUiCallbacks(_ => Task.FromResult(false), _ => Task.FromResult<string?>(null), (_, _) => Task.FromResult<string?>(output));
             typeof(WindowsForgeHost).GetField("failureDetail", Members)!.SetValue(host,
                 "Exception: token=CanaryToken\r\nat C:\\Users\\CanaryStack\\file.cs\nhttps://example.org/info?q=CanaryQuery\n12345678901234567");
+            // Save recomputes diagnostics. Use one recorded sample so live idle memory cannot change between reads.
+            var memory = (SessionMemoryTracker)typeof(WindowsForgeHost).GetField("memoryTracker", Members)!.GetValue(host)!;
+            memory.Ingest(new(DateTimeOffset.UnixEpoch, new(0, 0, 0, 0, 0, 0), []));
             var report = (await host.GetDiagnosticsAsync()).RawReportText;
             check(await host.SaveSupportReportAsync() == output && await File.ReadAllTextAsync(output) == report &&
+                  report.Contains("Memory Telemetry: Samples=1") &&
                   !report.Contains("Canary") && !report.Contains("12345678901234567") &&
                   report.Contains(@"Users\<user>\HellForge") && report.Contains(@"Users\<user>\file.cs") &&
                   report.Contains("https://example.org/info?[query omitted]"),

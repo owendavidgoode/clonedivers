@@ -21,6 +21,7 @@ internal static class UltrakillPerfTests
         await TestUltrakillRuntimeProfileAsync(Path.Combine(area, "pristine-profile"), check, edited: false);
         await TestUltrakillRuntimeProfileAsync(Path.Combine(area, "runtime-profile"), check, edited: true);
         await TestRestoreRetryAsync(Path.Combine(area, "restore-retry"), check);
+        TestRestoreDeletedSettings(Path.Combine(area, "deleted-settings"), check);
         TestUltrakillCopyFormatting(check);
         await TestV221DefaultTheaterAndDiskReclaimAsync(Path.Combine(area, "v221-disk-reclaim"), check);
         await TestV222StormtrooperAndGoodiesDefaultsAsync(Path.Combine(area, "v222-stormtrooper-goodies"), check);
@@ -502,6 +503,65 @@ internal static class UltrakillPerfTests
         check(failed && File.Exists(manifest) && File.Exists(original) && UltrakillRuntimeProfile.RestoreOriginals(root) &&
               !File.Exists(manifest) && !File.Exists(original) && await File.ReadAllTextAsync(ini) == "max_num_jobs = 8192\nplayer_edit = 42",
               "a locked ULTRAKILL manifest reports failure and retains verified originals for retry");
+    }
+
+    static void TestRestoreDeletedSettings(string dir, Action<bool, string> check)
+    {
+        var root = Directory.CreateDirectory(Path.Combine(dir, "HellForge")).FullName;
+        File.WriteAllText(Path.Combine(root, "hellforge-install.json"), "{}");
+        var ini = Path.Combine(Directory.CreateDirectory(Path.Combine(root, "game", "data")).FullName, "settings.ini");
+        var profile = Directory.CreateDirectory(Path.Combine(root, "userdata", "profiles", "default"));
+        var config = Path.Combine(profile.FullName, "user_settings.config");
+        var saves = profile.CreateSubdirectory("saves");
+        var save = Path.Combine(saves.FullName, "123_user_settings.config");
+        File.WriteAllText(ini, "max_num_jobs = 8192");
+        File.WriteAllText(config, "shadows = 4");
+        File.WriteAllText(save, "shadows = 3");
+        UltrakillRuntimeProfile.SyncEngineFiles(root, true);
+        var backup = UltrakillRuntimeProfile.GetBackupDirectory(root);
+        var manifest = Path.Combine(backup, UltrakillRuntimeProfile.ManifestFileName);
+        var originals = Path.Combine(backup, "originals");
+
+        bool blocked = false;
+        using (File.Open(save, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            try { UltrakillRuntimeProfile.RestoreOriginals(root); }
+            catch (IOException) { blocked = true; }
+        }
+        check(blocked && File.Exists(manifest) && Directory.GetFiles(originals).Length == 3,
+            "an unreadable per-save setting still blocks Standard and retains every backup");
+
+        File.Delete(save);
+        var original = Directory.GetFiles(originals, "*_123_user_settings.config").Single();
+        File.WriteAllText(original, "changed");
+        bool damaged = false;
+        try { UltrakillRuntimeProfile.RestoreOriginals(root); }
+        catch (InvalidDataException) { damaged = true; }
+        check(damaged && File.Exists(manifest) && File.Exists(original),
+            "a deleted save cannot bypass verification of its original settings");
+        File.WriteAllText(original, "shadows = 3");
+        File.WriteAllText(config, "shadows = 2\nvertical_fov = 92");
+        check(UltrakillRuntimeProfile.SyncEngineFiles(root, false) && !File.Exists(save) &&
+              File.ReadAllText(config) == "shadows = 4\nvertical_fov = 92" &&
+              !File.Exists(manifest) && !UltrakillRuntimeProfile.SyncEngineFiles(root, false),
+              "Standard preserves a deleted save, restores remaining keys and disarms for later launches");
+
+        File.WriteAllText(save, "shadows = 3");
+        UltrakillRuntimeProfile.SyncEngineFiles(root, true);
+        File.Delete(save);
+        saves.Delete();
+        File.Delete(config);
+        profile.Delete();
+        check(UltrakillRuntimeProfile.SyncEngineFiles(root, false) && !Directory.Exists(profile.FullName) &&
+              File.ReadAllText(ini) == "max_num_jobs = 8192" && !File.Exists(manifest),
+              "Standard leaves a removed profile directory absent and restores the engine settings");
+
+        UltrakillRuntimeProfile.SyncEngineFiles(root, true);
+        File.Delete(ini);
+        bool missingEngine = false;
+        try { UltrakillRuntimeProfile.RestoreOriginals(root); }
+        catch (FileNotFoundException) { missingEngine = true; }
+        check(missingEngine && File.Exists(manifest), "a missing engine settings.ini still blocks retirement");
     }
 
     static void TestUltrakillCopyFormatting(Action<bool, string> check)

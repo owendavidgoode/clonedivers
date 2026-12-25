@@ -31,6 +31,8 @@ internal static class Milestone1CoreTests
         TestSelfInstallHelper(Path.Combine(area, "self-install"), check);
         await TestSquadReportClientAsync(check);
         TestUploadMask(check);
+        TestUploadBoundaries(check);
+        await TestUploadBeforeClippingAsync(Path.Combine(area, "tail-clipping"), check);
         TestCrashTailFallback(Path.Combine(area, "tail-fallback"), check);
         await TestWhatsNewFetcherAsync(check);
         await TestUiSoundEffects(Path.Combine(area, "ui-sounds"), check);
@@ -1454,6 +1456,68 @@ internal static class Milestone1CoreTests
             "0.0.0.0 255.255.255.255 256.0.0.1 1.2.3.4.5 09:23:41"));
         check(bounds.Summary == "<ip> <ip> 256.0.0.1 1.2.3.4.5 09:23:41",
             "upload IPv4 matching enforces octet and digit boundaries without eating clocks");
+    }
+
+    const string CrashSymbols = "Fatal: std::bad_alloc in stingray::RenderDevice::create_resource";
+
+    static void TestUploadBoundaries(Action<bool, string> check)
+    {
+        void Expect(string input, string expected, string label)
+        {
+            var line = $"error {CrashSymbols} {input}";
+            var masked = $"error {CrashSymbols} {expected}";
+            var report = SquadReportClient.SanitizeCrashReport(new("Shadow::Wolf", "2.6.0.1", 1, "UnexpectedCrash", line, LogTail: line));
+            check(report.Summary == masked && report.LogTail == masked && report.Player == "Shadow::Wolf", label);
+        }
+
+        Expect("at 203.0.113.7. .198.51.100.2:443, 1.2.3.4.5", "at <ip>. .<ip>:443, 1.2.3.4.5",
+            "IPv4 masking preserves sentence punctuation, five-part versions and crash symbols");
+        Expect("Foo::deadbeef ::bad_alloc 04:41:01 [::1]:90 error:2001:db8::1", "Foo::deadbeef ::bad_alloc 04:41:01 [<ip>]:90 error:<ip>",
+            "IPv6 masking preserves C++ scopes, timestamps and diagnostic prefixes");
+        Expect("renderer::d3d::add() 玩家::飛行", "renderer::d3d::add() 玩家::飛行",
+            "nested hex-like symbols and Unicode names with scope separators remain readable");
+        Expect("[fe80::1a2b:3c4d:5e6f:7890%14]:60 fe80::1%wlan0 fe80::2%eth_0", "[<ip>]:60 <ip> <ip>",
+            "numeric and named IPv6 zones are removed with the address");
+        Expect("file:///C:/Users/Canary User/AppData/log C://Users/Canary User/Game", "<url-redacted> C://Users/<user>/Game",
+            "file URLs and doubled drive separators do not expose multi-word profile names");
+        Expect("C:/Games/Helldivers 2/data//9ba626afa44a3aa3.patch_0 // shader //cdn.example.org/private?token=x",
+            "C:/Games/Helldivers 2/data//9ba626afa44a3aa3.patch_0 // shader <url-redacted>",
+            "local archive names and comments survive while protocol-relative URLs are masked");
+        var host = Environment.MachineName;
+        Expect($"{host.ToLowerInvariant()} {host}I R{host} x-{host}-x <{host}>", $"<host> {host}I R{host} x-{host}-x <{host}>",
+            "local hostname matching leaves identifiers, other hosts and redaction tags intact");
+        Expect(@"\\CanaryHost\share /run/media/Canary Disk/game jane@example.org 12345678901234567",
+            @"<host>\share /run/media/<user>/game <email> <steam-id>", "other upload masks retain native crash symbols");
+        Expect("alice@12345678901234567.example " + new string('b', 40) + "@example.org", "<email> <email>",
+            "earlier ID and secret masking cannot leave part of an email address in a diagnostic");
+        var longLine = $"error {CrashSymbols} x" + new string('\\', 50_000);
+        var longReport = SquadReportClient.SanitizeCrashReport(new("Rex", "2.6.0", 1, "UnexpectedCrash", longLine, LogTail: longLine));
+        check(longReport.Summary == longLine[..240] && longReport.LogTail == longLine[..220],
+            "long separator runs cannot time out profile masking and erase the crash diagnostic");
+    }
+
+    static async Task TestUploadBeforeClippingAsync(string root, Action<bool, string> check)
+    {
+        var session = Directory.CreateDirectory(Path.Combine(root, "logs", "sessions", Guid.NewGuid().ToString("N")));
+        File.WriteAllText(Path.Combine(session.FullName, "result.json"), """{"gameExitCode":1,"status":"failed"}""");
+        var prefix = $"error {CrashSymbols} ".PadRight(206, 'x') + " ";
+        File.WriteAllText(Path.Combine(session.CreateSubdirectory("game").FullName, "modloader.log"),
+            prefix + "alice@" + new string('a', 40) + ".example\n" +
+            prefix + "carol@" + new string('z', 40) + ".example\nLobby member 7");
+        var triage = CrashTriage.AnalyzeLastSession(root, null, "auto");
+        string? tail = null;
+        using var http = new HttpClient(new MockHttpHandler(async (req, ct) =>
+        {
+            if (req.RequestUri!.AbsolutePath == "/crash")
+            {
+                using var body = JsonDocument.Parse(await req.Content!.ReadAsStringAsync(ct));
+                tail = body.RootElement.GetProperty("logTail").GetString();
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }));
+        await new SquadReportClient(http).ReportSessionCompletedAsync(new("Rex", "2.6.0", 1), triage);
+        check(triage.ShouldUploadCrash && tail == prefix + "<email>\n" + prefix + "<email>",
+            "triage through serialized crash upload masks an email crossing both clipping limits without losing diagnostic context");
     }
 
     static void TestCrashTailFallback(string root, Action<bool, string> check)

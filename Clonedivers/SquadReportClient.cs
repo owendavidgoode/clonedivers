@@ -251,26 +251,37 @@ public sealed class SquadReportClient
     static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(250);
 
     const string Octet = @"(?:25[0-5]|2[0-4][0-9]|[01]?[0-9]?[0-9])";
-    static readonly Regex UploadIpv4 = new($@"(?<![0-9.]){Octet}(?:\.{Octet}){{3}}(?![0-9.])", RegexOptions.None, RegexTimeout);
+    static readonly Regex UploadIpv4 = new($@"(?<![0-9]\.?){Octet}(?:\.{Octet}){{3}}(?![0-9]|\.[0-9])", RegexOptions.None, RegexTimeout);
     static readonly Regex UploadIpv6 = new(@"(?i)(?:\b[0-9a-f]{1,4}:[0-9a-f]{0,4}:|::)[0-9a-f:.]*(?:%[\w.-]+)?", RegexOptions.NonBacktracking);
-    static readonly Regex UploadUrl = new(@"(?i)(?:\b[a-z][a-z0-9+.-]+:)?(?:\\*/){2}[^\s""]*", RegexOptions.NonBacktracking);
+    static readonly Regex UploadUrl = new(@"(?i)(?:\b[a-z][a-z0-9+.-]+:(?:\\*/){2}|(^|[\s""'(=])//[a-z0-9.-]+\.[a-z]{2,}\b)[^\s""]*", RegexOptions.NonBacktracking);
     static readonly Regex UploadUncHost = new(@"(?<![\w:\\/])\\{2,}[^\\/\s""]+", RegexOptions.None, RegexTimeout);
-    static readonly Regex UploadProfile = new(@"(?i)([\\/]+(?:Users|home)[\\/]+|(?<![\w./-])/(?:run/)?media/)[^\\/""\r\n]+", RegexOptions.None, RegexTimeout);
+    static readonly Regex UploadProfile = new(@"(?i)([\\/](?:Users|home)[\\/]+|(?:^|[^\w./-])/(?:run/)?media/)[^\\/""'\r\n]+", RegexOptions.NonBacktracking);
+    static readonly Regex? UploadMachineName = string.IsNullOrWhiteSpace(Environment.MachineName) ? null :
+        new($@"(?<![\w<-]){Regex.Escape(Environment.MachineName)}(?![\w>-])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeout);
 
     // Mask complete identifiers before clipping. Keep this off the shared token path
     // where a four-part launcher version can look just like an IPv4 address.
-    static string ScrubUploadText(string value, int limit)
+    internal static string ScrubUploadText(string value, int limit)
     {
+        static bool JoinsSymbol(char c) => char.IsLetterOrDigit(c) || c is '_' or ':';
+
         var text = ScrubDiagnosticText(value, int.MaxValue);
         try
         {
-            text = UploadUrl.Replace(text, "<url-redacted>");
-            text = SupportEmailRegex.Replace(text, "<email>");
-            text = UploadIpv6.Replace(text, m => System.Net.IPAddress.TryParse(m.ValueSpan.TrimEnd('.'), out _) ? "<ip>" : m.Value);
-            text = UploadIpv4.Replace(text, "<ip>");
             text = UploadProfile.Replace(text, "$1<user>");
+            text = UploadUrl.Replace(text, "$1<url-redacted>");
+            text = SupportEmailRegex.Replace(text, "<email>");
+            text = UploadIpv6.Replace(text, m =>
+            {
+                // A scope operator can itself parse as IPv6. Keep labels such as "error:2001:db8::1" eligible.
+                int end = m.Index + m.Length;
+                if (m.Index > 0 && m.ValueSpan[0] == ':' && JoinsSymbol(text[m.Index - 1]) ||
+                    end < text.Length && JoinsSymbol(text[end])) return m.Value;
+                return System.Net.IPAddress.TryParse(m.ValueSpan.TrimEnd('.'), out _) ? "<ip>" : m.Value;
+            });
+            text = UploadIpv4.Replace(text, "<ip>");
             text = UploadUncHost.Replace(text, "<host>");
-            text = text.Replace(Environment.MachineName, "<host>", StringComparison.OrdinalIgnoreCase);
+            if (UploadMachineName != null) text = UploadMachineName.Replace(text, "<host>");
             text = SupportIdRegex.Replace(text, "<steam-id>");
             return text.Length <= limit ? text : ScrubDiagnosticText(text, limit);
         }
@@ -286,7 +297,9 @@ public sealed class SquadReportClient
     static readonly Regex ExactSteamIdRegex = new(@"^7656119\d{10}$", RegexOptions.Compiled, RegexTimeout);
     // Control removal can join IDs and emails to adjacent text. Use character-class boundaries.
     internal static readonly Regex SupportIdRegex = new(@"(?<![0-9])[0-9]{17}(?![0-9])", RegexOptions.Compiled, RegexTimeout);
-    static readonly Regex SupportEmailRegex = new(@"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}",
+    // Earlier passes can replace part of an address before the email mask runs.
+    const string MaskedEmailPart = @"<(?:hex-redacted|steam-id)>";
+    static readonly Regex SupportEmailRegex = new($@"(?:[A-Z0-9._%+-]|{MaskedEmailPart})+@(?:[A-Z0-9.-]|{MaskedEmailPart})+\.(?:[A-Z]{{2,}}|{MaskedEmailPart})",
         RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.NonBacktracking);
     static readonly Regex ExactLongDigitsRegex = new(@"^-?[0-9]{40,}$", RegexOptions.Compiled, RegexTimeout);
 

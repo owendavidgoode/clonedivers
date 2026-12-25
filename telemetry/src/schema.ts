@@ -40,7 +40,7 @@ const safeVersion = /^[a-zA-Z0-9._+-]{1,40}$/;
 const safeCrashClass = /^[a-zA-Z0-9_.-]{1,64}$/;
 const suppressedCrashClasses = new Set(['clean', 'harmlessquit', 'harmless_quit', 'harmless-quit']);
 const octet = '(?:25[0-5]|2[0-4][0-9]|[01]?[0-9]?[0-9])';
-const ipv4 = new RegExp('(?<![0-9.])' + octet + '(?:\\.' + octet + '){3}(?![0-9.])', 'g');
+const ipv4 = new RegExp('(?<![0-9]\\.?)' + octet + '(?:\\.' + octet + '){3}(?![0-9]|\\.[0-9])', 'g');
 
 function object(v: unknown): v is Record<string, unknown> { return v !== null && typeof v === 'object' && !Array.isArray(v); }
 function date(v: unknown): v is string { return typeof v === 'string' && v.length <= 40 && /^20\d\d-/.test(v) && Number.isFinite(Date.parse(v)); }
@@ -58,14 +58,14 @@ export function sanitizeText(raw: string, allowNewlines = false): string {
     ? text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
     : text.replace(/[\x00-\x1f\x7f]/g, ' ');
   text = text
-    .replace(/(?:\b[a-z][a-z0-9+.-]{0,31}:)?(?:\\{0,4}\/){2}[^\s"]*/gi, '<url-redacted>')
+    .replace(/([\\/](?:Users|home)[\\/]+|(?<![\w./-])\/(?:run\/)?media\/)[^/\\\r\n"']+/gi, '$1<user>')
+    .replace(/(?:\b[a-z][a-z0-9+.-]{1,31}:(?:\\{0,4}\/){2}|(^|[\s"'(=])\/\/[a-z0-9.-]+\.[a-z]{2,}\b)[^\s"]*/gi, '$1<url-redacted>')
     .replace(/(?<![a-z0-9._%+-])[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi, '<email>')
-    .replace(/(?:\b[\da-f]{1,4}:[\da-f]{0,4}:|::)[\da-f:.]*(?:%[\w.-]+)?/gi, v => isIPv6(v.replace(/\.$/, '')) ? '<ip>' : v)
+    .replace(/(?<![\p{L}\p{N}_]|::)(?:[\da-f]{1,4}:[\da-f]{0,4}:|::)[\da-f:.]{0,43}(?:%[\w.-]+)?(?![:\p{L}\p{N}_])/giu,
+      v => isIPv6(v.split('%', 1)[0].replace(/\.$/, '')) ? '<ip>' : v)
     .replace(ipv4, '<ip>')
     .replace(/(?<!\d)\d{17}(?!\d)/g, '<steam-id>')
     .replace(/(?<![\w:\\/])\\{2,}[^\\/\s"]+/g, '<host>')
-    .replace(/([A-Za-z]:[\\/]+Users[\\/]+)[^\\/\r\n"']+/gi, '$1<user>')
-    .replace(/(\/(?:home|Users)\/|(?<![\w./-])\/(?:run\/)?media\/)[^/\\\r\n"']+/gi, '$1<user>')
     .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1<redacted>')
     .replace(/\b(gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,})\b/g, '<redacted-token>')
     .replace(/(steamLoginSecure\s*[=:]\s*)[^\s;,"']+/gi, '$1<redacted>')

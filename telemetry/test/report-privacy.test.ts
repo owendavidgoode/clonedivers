@@ -4,9 +4,28 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import worker, { type Secrets } from '../src/index.ts';
-import { validateCrash } from '../src/schema.ts';
+import { sanitizeText, validateCrash, validateSession } from '../src/schema.ts';
 
 const crash = { player: 'PrivatePlayer', launcherVersion: '2.6.0.1', crashClass: 'UnexpectedCrash', summary: 'Lost device' };
+
+test('upload masks preserve native symbols, punctuation, comments and local archive names', () => {
+  const symbols = 'Fatal: std::bad_alloc in stingray::RenderDevice::create_resource';
+  for (const [input, expected] of [
+    ['203.0.113.7. .198.51.100.2:443, 1.2.3.4.5', '<ip>. .<ip>:443, 1.2.3.4.5'],
+    ['Foo::deadbeef ::bad_alloc 04:41:01 [::1]:90 error:2001:db8::1', 'Foo::deadbeef ::bad_alloc 04:41:01 [<ip>]:90 error:<ip>'],
+    ['renderer::d3d::add() 玩家::飛行', 'renderer::d3d::add() 玩家::飛行'],
+    ['[fe80::1a2b:3c4d:5e6f:7890%14]:60 fe80::1%wlan0 fe80::2%eth_0', '[<ip>]:60 <ip> <ip>'],
+    ['file:///C:/Users/Canary User/AppData/log C://Users/Canary User/Game', '<url-redacted> C://Users/<user>/Game'],
+    ['C:/Games/Helldivers 2/data//9ba626afa44a3aa3.patch_0 // shader //cdn.example.org/private?token=x',
+      'C:/Games/Helldivers 2/data//9ba626afa44a3aa3.patch_0 // shader <url-redacted>'],
+    ['\\\\CanaryHost\\Users\\Canary User\\game /run/media/Canary Disk/game jane@example.org 12345678901234567',
+      '<host>\\Users\\<user>\\game /run/media/<user>/game <email> <steam-id>'],
+    ['x' + '\\'.repeat(30_000), 'x' + '\\'.repeat(30_000)],
+  ]) assert.equal(sanitizeText(symbols + ' ' + input), symbols + ' ' + expected);
+  const session = validateSession({ ...crash, player: 'Shadow::Wolf', hostLabel: 'Server::Alpha' });
+  assert.equal(session.player, 'Shadow::Wolf');
+  assert.equal(session.host_label, 'Server::Alpha');
+});
 
 test('crash ingestion masks diagnostic identifiers and keeps only the final 2048 characters', () => {
   const summary = '04:41:01 error 203.0.113.4:27015 [2001:db8::1] jane@example.org /run/media/My PrivateMount/Game';
