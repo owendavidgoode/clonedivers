@@ -615,6 +615,15 @@ internal static class LauncherRedesignTests
             FlushDispatcher();
             check(step2Host.GetSetupState().Step == 1,
                 "Clicking 'Choose a different drive or folder' on Step 2 returns to Step 1 drive picker");
+            var picker = step2Host.GetSetupState();
+            var low = picker.Drives.Single(d => d.Root == @"B:\") with { IsRecommended = true, MeetsBudget = false };
+            var shortfall = @"Free 824 MB more on B:\";
+            typeof(ForgeShellWindow).GetMethod("RefreshSetup", flags)!.Invoke(step2Win,
+                [picker with { Drives = [low], SelectedDriveRoot = low.Root, SpaceSummary = shortfall, SpaceOk = false }]);
+            var cards = (System.Collections.IDictionary)typeof(ForgeShellWindow).GetField("setupDriveCards", flags)!.GetValue(step2Win)!;
+            var name = Avalonia.Automation.AutomationProperties.GetName((Avalonia.Controls.Border)cards[low.Root]!);
+            check(name?.Contains(shortfall) == true && !name.Contains("RECOMMENDED"),
+                "The selected drive card shows the shortfall even on the recommended drive");
             step2Host.SelectSetupDrive(@"D:\");
             check(step2Host.GetSetupState().SelectedDriveRoot == @"D:\" && !step2Host.GetSetupState().HasInstallation,
                 "Returning from Step 2 to Step 1 allows selecting another drive for a fresh install");

@@ -3212,7 +3212,7 @@ public sealed class ForgeShellWindow : Window
                     Background = ForgeTheme.BgTrack,
                     Foreground = d.MeetsBudget ? ForgeTheme.ClonesAccent : ForgeTheme.Warning
                 };
-                var badgeText = d.IsRecommended ? "RECOMMENDED" : d.MeetsBudget ? "OK" : "LOW SPACE";
+                var badgeText = !d.MeetsBudget ? (selected ? st.SpaceSummary : "CHECK SPACE") : d.IsRecommended ? "RECOMMENDED" : "OK";
                 var badge = ForgeTheme.Pill(badgeText,
                     d.MeetsBudget ? (d.IsRecommended ? ForgeTheme.InfoBg : ForgeTheme.SuccessBg) : ForgeTheme.WarningBg,
                     d.MeetsBudget ? (d.IsRecommended ? ForgeTheme.InfoText : ForgeTheme.SuccessText) : ForgeTheme.WarningText,

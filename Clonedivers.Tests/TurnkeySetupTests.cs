@@ -1,9 +1,11 @@
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Clonedivers;
+using Clonedivers.Ui;
 
 namespace Clonedivers.Tests;
 
@@ -126,8 +128,18 @@ internal static class TurnkeySetupTests
         File.WriteAllBytes(Path.Combine(step2App, "scratch.tmp"), new byte[999]);
         File.WriteAllBytes(Path.Combine(step2Cache, "HellForge-Setup.exe"), new byte[518]);
         File.WriteAllBytes(Path.Combine(step2Cache, "HellForge-Setup.exe.migrating"), new byte[777]);
-        var credited = HellForgeSetup.InspectSetupCreditedBytes(step2Root, step2Game, default);
-        check(credited == 1024 + 600 + 518, $"Step 2 space credit counts completed game, unpacked app, and same-volume installer cache bytes ({credited}) while ignoring .partial/.tmp/.migrating");
+        var pin = HellForgeSetup.Installer;
+        pin.Size = 518;
+        pin.Sha256 = Convert.ToHexString(SHA256.HashData(new byte[518])).ToLowerInvariant();
+        var pinned = HellForgeSetup.InstallerPath(step2Cache, pin);
+        async Task<long> Credit() => HellForgeSetup.SetupBudget - (await HellForgeSetup.MeasureCapacityAsync(
+            step2Root, HellForgeSetup.SetupPhase.GameCopy, default, artifact: pin)).TargetBytes;
+        check(await Credit() == 1024 + 600, "Step 2 ignores a same-size installer with an unpinned name");
+        File.WriteAllBytes(pinned, Enumerable.Repeat((byte)1, 518).ToArray());
+        check(await Credit() == 1024 + 600, "Step 2 refuses a corrupt full installer even at its pinned path");
+        File.WriteAllBytes(pinned, new byte[518]);
+        var credited = await Credit();
+        check(credited == 1024 + 600 + 518, $"Step 2 space credit counts completed game, unpacked app, and verified same-volume installer cache bytes ({credited}) while ignoring .partial/.tmp/.migrating");
         // Reproduce exact B:\ 824 MB bug: 47.0 GiB free + 22.2 GiB game + 600 MiB app + 518 MiB installer cache = 70.29 GiB total >= 70.0 GiB budget!
         long bFree = 47L << 30;
         long bGameOnly = (long)(22.2 * (1L << 30));
@@ -136,6 +148,7 @@ internal static class TurnkeySetupTests
         try { HellForgeSetup.CheckGameSpace(bFree, bGameOnly, @"B:\"); } catch (IOException) { gameOnlyFailed = true; }
         HellForgeSetup.CheckGameSpace(bFree, bFullCredit, @"B:\");
         check(gameOnlyFailed, @"crediting unpacked HellForge app + same-drive 518 MiB installer eliminates the self-inflicted 824 MB Step 2 space block on B:\");
+        await CapacityTests(area, check);
         // Fresh unpacked installation without profiles\default must not throw DirectoryNotFoundException on Step 3 PrepareForCaptureAsync / DisableAutoApply / ImportAsync.
         var freshUnpack = Directory.CreateDirectory(Path.Combine(area, "step3-fresh-unpack", "HellForge")).FullName;
         var freshAccount = new HellForgeAccount(freshUnpack, (bArgs, _) =>
@@ -168,6 +181,7 @@ internal static class TurnkeySetupTests
         check(File.Exists(Path.Combine(freshUnpack, "profiles", "default", "profile.json")) &&
               File.Exists(Path.Combine(freshUnpack, "profiles", "default", HellForgeAccount.ReceiptName)),
             "ImportAsync creates profiles\\default and commits profile.json cleanly even when profiles\\default did not exist beforehand");
+        await GuidedSetupTests(area, freshSnap, check);
         await LinkTests(root, fake, Client(), check);
         foreach (var free in new[] { 1L << 30, 49L << 30 })
         {
@@ -183,6 +197,386 @@ internal static class TurnkeySetupTests
         await ProcessTests(check);
         await RepairTests(root, fake, Client(), check);
         await Step4WizardTests(area, check);
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool DeviceIoControl(Microsoft.Win32.SafeHandles.SafeFileHandle file, uint code,
+        IntPtr input, int inputLength, IntPtr output, int outputLength, out int returned, IntPtr overlapped);
+
+    static void SparseFixture(string path, long bytes)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        using var file = File.Create(path);
+        // FSCTL_SET_SPARSE first. Never allocate the simulated drive contents.
+        if (!DeviceIoControl(file.SafeFileHandle, 0x900C4, IntPtr.Zero, 0, IntPtr.Zero, 0, out _, IntPtr.Zero))
+            throw new System.ComponentModel.Win32Exception();
+        file.SetLength(bytes);
+    }
+
+    static async Task CapacityTests(string area, Action<bool, string> check)
+    {
+        var prefs = Environment.GetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS");
+        var free = Environment.GetEnvironmentVariable("CLONEDIVERS_FORGE_TEST_FREE_BYTES");
+        try
+        {
+            Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS", Path.Combine(area, "capacity-prefs.json"));
+            var target = Path.Combine(area, "capacity", "HellForge");
+            var cache = HellForgeSetup.InstallCache(target);
+            var installer = HellForgeSetup.InstallerPath(cache, HellForgeSetup.Installer);
+            const long paused = 400L << 20;
+            SparseFixture(installer, paused);
+            Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_TEST_FREE_BYTES",
+                (HellForgeSetup.SetupBudget + (1L << 30) / 10 - paused).ToString());
+            bool reachedDownload = false;
+            try
+            {
+                await HellForgeSetup.InstallAsync(target, new Reports(_ =>
+                {
+                    reachedDownload = true;
+                    throw new OperationCanceledException();
+                }), default, cache: cache, unpack: (_, _) => throw new InvalidOperationException("Unexpected unpack"));
+            }
+            catch (Exception e) when (e is IOException or OperationCanceledException) { }
+            check(reachedDownload && new FileInfo(installer).Length == paused && !Directory.Exists(target),
+                "Installer retry with 400 MiB retained and 69.71 GiB free reaches resume without unpacking");
+            var split = HellForgeSetup.CapacityFor(HellForgeSetup.SetupPhase.Install, retained: paused,
+                cache: @"Q:\cache", root: @"B:\HellForge");
+            var cacheNeed = HellForgeSetup.InstallerBytes - paused + HellForgeSetup.CacheReserve;
+            check(split.Check(@"B:\", HellForgeSetup.SetupBudget - 1, _ => long.MaxValue).Error?.Contains(@"Free 1 B more on B:\") == true &&
+                split.Check(@"B:\", HellForgeSetup.SetupBudget, _ => cacheNeed - 1).Error?.Contains(@"Free 1 B more on Q:\") == true &&
+                split.Check(@"B:\", HellForgeSetup.SetupBudget, _ => cacheNeed).Error == null,
+                "Split installer cache credits 400 MiB only on Q and clears each drive's exact deficit at its boundary");
+            var copy = HellForgeSetup.CapacityFor(HellForgeSetup.SetupPhase.GameCopy, 22L << 30,
+                HellForgeSetup.InstallerBytes, @"Q:\cache", @"B:\HellForge");
+            check(copy.TargetBytes == 48L << 30 && copy.Check(@"B:\", 48L << 30, _ => 0).Error == null,
+                "Game copy on B gets no credit or new cache demand from a verified installer on Q");
+            var game = Directory.CreateDirectory(Path.Combine(target, "game")).FullName;
+            SparseFixture(Path.Combine(target, "backups", "manual.bin"), 34L << 30);
+            SparseFixture(Path.Combine(Path.GetDirectoryName(cache)!, "exports", "backup.bin"), 34L << 30);
+            SparseFixture(Path.Combine(target, "profiles", "default", "profile.json"), 1024);
+            SparseFixture(Path.Combine(game, "backups", "original.bin"), 1024);
+            SparseFixture(Path.Combine(target, "app", "backups", "original.bin"), 1024);
+            SparseFixture(Path.Combine(target, "app", "cli", "backups", "original.bin"), 1024);
+            SparseFixture(Path.Combine(game, "data", "1111111111111111.patch_0.stream"), 1024);
+            SparseFixture(Path.Combine(game, "backup.zip"), 1024);
+            SparseFixture(Path.Combine(target, "app", "manual.7z"), 1024);
+            SparseFixture(Path.Combine(game, "data", "unfinished.partial"), 1L << 30);
+            SparseFixture(Path.Combine(game, "data", "unfinished.tmp"), 1L << 30);
+            SparseFixture(Path.Combine(cache, "HellForge-Setup.exe"), 1024);
+            var saved = HellForgeSetup.SetupBudget - (await HellForgeSetup.MeasureCapacityAsync(target, HellForgeSetup.SetupPhase.GameCopy, default)).TargetBytes;
+            bool rejected = false;
+            try { HellForgeSetup.CheckGameSpace(2L << 30, saved, @"B:\"); }
+            catch (IOException e) { rejected = e.Message.Contains(@"B:\") && e.Message.Contains("68.0 GB"); }
+            check(saved == 0 && rejected, "68 GiB of backups, exports, profiles and incomplete or unrelated files cannot fund the game copy");
+            File.WriteAllText(Path.Combine(target, "hellforge-install.json"), """{"schemaVersion":1}""");
+            File.WriteAllText(Path.Combine(target, "HellForge.exe"), "fixture");
+            File.WriteAllText(Path.Combine(target, "app", "cli", "HellForge.Cli.exe"), "fixture");
+            var client = new HellForgeClient(target, new Commands(target)) { RequireCliQuiescent = () => { } };
+            Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_TEST_FREE_BYTES", (2L << 30).ToString());
+            bool attempted = false;
+            try
+            {
+                await HellForgeSetup.PrepareGameAsync(target, null, default, client,
+                    (_, _, _) => { attempted = true; throw new IOException("Unexpected game setup command"); }, steamRoot: "fixture");
+                check(false, "Unrelated backups cannot start a transfer");
+            }
+            catch (IOException e)
+            {
+                check(!attempted && e.Message.Contains("Free 68.0 GB more on " + Path.GetPathRoot(target)),
+                    "Game setup rejects 68 GiB of unrelated files before discovery or download");
+            }
+            try { HellForgeSetup.CheckGameSpace((2L << 30) - 1, long.MaxValue, @"B:\"); check(false, "Minimum working space required"); }
+            catch (IOException e) { check(e.Message.Contains("1 B") && e.Message.Contains(@"B:\"), "Even a full copy retains the 2 GiB working reserve"); }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS", prefs);
+            Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_TEST_FREE_BYTES", free);
+        }
+    }
+
+    static async Task GuidedSetupTests(string area, string snapshot, Action<bool, string> check)
+    {
+        var saved = (HellForgeForm.CreateCommands, HellForgeForm.CreateAccount, HellForgeForm.SteamReadyCheck,
+            HellForgeForm.OpenManager, HellForgeForm.CaptureBlockCheck, HellForgeForm.ReviewUser, HellForgeClient.DefaultCliQuiescentOverride);
+        var prefsPath = Environment.GetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS");
+        var previousFree = Environment.GetEnvironmentVariable("CLONEDIVERS_FORGE_TEST_FREE_BYTES");
+        var b = Path.Combine(area, "guided-B", "HellForge");
+        var d = Path.Combine(area, "guided-D", "HellForge");
+        foreach (var folder in new[] { b, d })
+        {
+            Directory.CreateDirectory(Path.Combine(folder, "app", "cli"));
+            File.WriteAllText(Path.Combine(folder, "hellforge-install.json"), """{"schemaVersion":1}""");
+            File.WriteAllText(Path.Combine(folder, "HellForge.exe"), "fixture");
+            File.WriteAllText(Path.Combine(folder, "app", "cli", "HellForge.Cli.exe"), "fixture");
+        }
+        File.WriteAllText(Path.Combine(b, "app", "catalogue-pinned.json"), "{}");
+        var first = new Commands(b);
+        var second = new Commands(d);
+        var running = false;
+        int opens = 0, checks = 0;
+        WindowsForgeHost Host(string? root = null) => new(new HellForgePreferences { InstallRoot = root ?? b, Mode = "regular",
+            AutoPerformanceTier = false, DiscordRpcEnabled = false })
+        {
+            IsGameProcessRunning = () => running,
+            ReadSetupDrives = () => [new(@"D:\", "Fixture", 90L << 30, 100L << 30, true, d)]
+        };
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        Task Poll(WindowsForgeHost host) => (Task)typeof(WindowsForgeHost).GetMethod("PollSetupAsync", flags)!.Invoke(host, null)!;
+        try
+        {
+            Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS", Path.Combine(area, "guided-prefs.json"));
+            HellForgeForm.CreateCommands = path => path == b ? first : path == d ? second : throw new IOException("Wrong setup target");
+            HellForgeForm.SteamReadyCheck = () => true;
+            HellForgeForm.CaptureBlockCheck = () => null;
+            HellForgeForm.ReviewUser = () => "fixture";
+            HellForgeForm.CreateAccount = path => new HellForgeAccount(path, (_, _) => throw new IOException("Account preview failed"));
+            HellForgeForm.OpenManager = _ => opens++;
+            HellForgeClient.DefaultCliQuiescentOverride = () => { checks++; throw new IOException("Unrelated CLI still running"); };
+
+            var appBytes = Directory.GetFiles(b, "*", SearchOption.AllDirectories)
+                .Where(path => Path.GetFileName(path) != "hellforge-install.json").Sum(path => new FileInfo(path).Length);
+            SparseFixture(Path.Combine(b, "game", "data", "1111111111111111"), (23L << 30) - (600L << 20));
+            SparseFixture(Path.Combine(b, "app", "runner.bin"), (600L << 20) - appBytes);
+            var fresh = Path.Combine(area, "guided-fresh", "HellForge");
+            SparseFixture(HellForgeSetup.InstallerPath(HellForgeSetup.InstallCache(fresh), HellForgeSetup.Installer), 400L << 20);
+            void Free(long bytes) => Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_TEST_FREE_BYTES", bytes.ToString());
+            Free(47L << 30);
+            var prefs = new HellForgePreferences { Mode = "regular", AutoPerformanceTier = false, DiscordRpcEnabled = false };
+            await using (var host = new WindowsForgeHost(prefs)
+            {
+                IsGameProcessRunning = () => false,
+                ReadSetupDrives = () => [
+                    new(@"B:\", "Games", 47L << 30, 100L << 30, false, b, true),
+                    new(@"Q:\", "Fresh", 30L << 30, 100L << 30, false, fresh)]
+            })
+            {
+                await host.EnterSetupAsync();
+                bool Connected() => host.GetSetupState() is { Step: 1, HasInstallation: true, SpaceOk: true, SelectedDriveRoot: @"B:\" } s &&
+                    s.InstallFolder == b && s.PrimaryActionLabel == "CONTINUE GAME COPY" && s.Drives.Single(x => x.Root == @"B:\").MeetsBudget;
+                check(Connected() && prefs.InstallRoot == null, "Automatic B selection reviews the existing installation before applying the 70 GB gate");
+                host.SelectSetupDrive(@"Q:\");
+                Free(HellForgeSetup.SetupBudget - (400L << 20) - 1);
+                var gameCheck = Game.IsRunningCheck;
+                try
+                {
+                    Game.IsRunningCheck = () => true; // Never start a real install if the UI gate regresses.
+                    await host.TriggerSetupPrimaryActionAsync();
+                }
+                finally { Game.IsRunningCheck = gameCheck; }
+                var low = host.GetSetupState();
+                check(!low.SpaceOk && !low.PrimaryActionEnabled && low.Detail.Contains(@"Free 1 B more on Q:\") && low.SpaceSummary.Contains(@"Q:\"),
+                    "Step 1 names the paused installer's exact drive and shortfall");
+                Free(HellForgeSetup.SetupBudget - (400L << 20));
+                await Poll(host);
+                check(host.GetSetupState() is { Step: 1, SpaceOk: true, PrimaryActionEnabled: true } resumed &&
+                    !resumed.Detail.Contains("Free 1 B") && resumed.Drives.Single(x => x.Root == @"Q:\") is { MeetsBudget: true } card &&
+                    card.FreeBytes == HellForgeSetup.SetupBudget - (400L << 20),
+                    "Freeing space without reselection clears the error, refreshes the card and credits the paused installer");
+                Free(47L << 30);
+                host.SelectSetupDrive(@"B:\");
+                for (int i = 0; i < 100 && !host.GetSetupState().PrimaryActionEnabled; i++) await Task.Delay(10);
+                check(Connected(), "Explicit B reselection agrees with automatic B selection at 47 GiB free");
+                if (host.GetSetupState().HasInstallation) await host.TriggerSetupPrimaryActionAsync();
+                check(prefs.InstallRoot == b && host.GetSetupState().Step == 2 && checks == 1,
+                    "Continue reaches the reviewed game copy on B instead of the fresh-install gate");
+                checks = 0;
+            }
+
+            Free(46L << 30);
+            await using (var host = Host())
+            {
+                await host.EnterSetupAsync();
+                check(host.GetSetupState() is { Step: 2, SpaceOk: false } low && low.Detail.Contains("Free 1.0 GB more on"),
+                    "Step 2 reports the remaining deficit for an incomplete saved copy: " + host.GetSetupState().Detail);
+                Free(47L << 30);
+                await Poll(host);
+                check(host.GetSetupState() is { Step: 2, SpaceOk: true } ok && !ok.Detail.Contains("Free 1.0 GB"),
+                    "Step 2 removes its space error after freeing space without changing folders");
+            }
+            var context = SynchronizationContext.Current;
+            try
+            {
+                using var wizard = new HellForgeSetupForm(b);
+                SynchronizationContext.SetSynchronizationContext(null);
+                var space = (Label)typeof(HellForgeSetupForm).GetField("space", flags)!.GetValue(wizard)!;
+                Free(46L << 30);
+                await wizard.PollAsync();
+                check(space.Text.Contains("Free 1.0 GB more on " + Path.GetPathRoot(b)), "Classic shows the same game-copy deficit and drive: " + space.Text);
+                Free(47L << 30);
+                await wizard.PollAsync();
+                check(space.Text.Contains("OK") && !space.Text.Contains("Free 1.0 GB"), "Classic also clears the deficit without reselection");
+            }
+            finally { SynchronizationContext.SetSynchronizationContext(context); }
+
+            var marker = Path.Combine(d, "hellforge-install.json");
+            Free(90L << 30);
+            foreach (var invalid in new[] { "{", "{}", """{"schemaVersion":"1"}""", "[]", """{"schemaVersion":1.2}""" })
+            {
+                await using var host = Host();
+                await host.EnterSetupAsync();
+                host.ReturnToSetupDriveSelection();
+                File.WriteAllText(marker, invalid);
+                bool normalized = false;
+                try { HellForgeCommands.ValidateRoot(d); }
+                catch (Exception e) { normalized = e is InvalidDataException && e.Message.Contains("hellforge-install.json"); }
+                int before = first.Calls.Count + second.Calls.Count;
+                host.SelectSetupDrive(@"D:\");
+                var state = host.GetSetupState();
+                await host.TriggerSetupPrimaryActionAsync();
+                check(normalized && state.InstallFolder == d && !state.HasInstallation && !state.PrimaryActionEnabled &&
+                    state.Detail.Contains("hellforge-install.json") && before == first.Calls.Count + second.Calls.Count && checks == 0,
+                    "Damaged marker disconnects B and blocks Continue on D with no commands: " + invalid);
+                File.WriteAllText(marker, """{"schemaVersion":1}""");
+                host.SelectSetupDrive(@"D:\");
+                for (int i = 0; i < 100 && !host.GetSetupState().PrimaryActionEnabled; i++) await Task.Delay(10);
+                check(host.GetSetupState() is { HasInstallation: true, PrimaryActionEnabled: true } repaired && repaired.InstallFolder == d &&
+                    !repaired.Detail.Contains("hellforge-install.json"), "Reselecting repaired D clears the marker error: " + invalid);
+            }
+
+            await using (var host = Host())
+            {
+                await host.EnterSetupAsync();
+                var selected = Path.Combine(b, "hellforge-install.json");
+                var timestamp = File.GetLastWriteTimeUtc(selected);
+                File.WriteAllText(selected, """{"schemaVersion":0}""");
+                File.SetLastWriteTimeUtc(selected, timestamp);
+                await host.TriggerSetupPrimaryActionAsync();
+                check(checks == 0 && host.GetSetupState() is { HasInstallation: false, PrimaryActionEnabled: false } damaged &&
+                    damaged.Detail.Contains("hellforge-install.json"), "Continue revalidates the marker even if its size and timestamp did not change");
+                try { HellForgeCommands.ValidateRoot(b); check(false, "Stale marker validation cannot be reused"); }
+                catch (InvalidDataException) { check(true, "Failed revalidation invalidates a stale successful marker check"); }
+                await using var reopened = Host();
+                int before = first.Calls.Count;
+                await reopened.EnterSetupAsync();
+                check(reopened.GetSetupState() is { Step: 1, HasInstallation: false, PrimaryActionEnabled: false } savedError &&
+                    savedError.InstallFolder == b && savedError.Detail.Contains("hellforge-install.json") && first.Calls.Count == before,
+                    "A damaged saved installation cannot reach Step 2 or run a status command");
+                File.WriteAllText(selected, """{"schemaVersion":1}""");
+            }
+
+            await using (var host = Host())
+            {
+                await host.EnterSetupAsync();
+                var reply = await first.RunAsync(["status"]);
+                var gate = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+                first.StatusOverride = gate.Task;
+                var poll = Poll(host);
+                int before = checks;
+                var click = host.TriggerSetupPrimaryActionAsync();
+                check(!click.IsCompleted && host.GetSetupState().IsBusy && checks == before,
+                    "Step 2 drains its own outstanding status before checking CLI quiescence");
+                first.StatusOverride = null;
+                gate.SetResult(reply);
+                await Task.WhenAll(poll, click).WaitAsync(TimeSpan.FromSeconds(5));
+                check(checks == before + 1 && host.GetSetupState().Detail.Contains("Unrelated CLI"),
+                    "Step 2 still rejects an unrelated CLI after its poll exits");
+                first.Running = true;
+                var active = await first.RunAsync(["status"]);
+                gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                first.StatusOverride = gate.Task;
+                poll = Poll(host);
+                click = host.TriggerSetupPrimaryActionAsync();
+                gate.SetResult(active);
+                await Task.WhenAll(poll, click).WaitAsync(TimeSpan.FromSeconds(5));
+                check(checks == before + 1 && host.GetSetupState().Detail.Contains("End the game"),
+                    "Step 2 respects a session that started during the delayed poll");
+                first.StatusOverride = null;
+                first.Running = false;
+            }
+
+            first.Ready = true;
+            await using (var host = Host())
+            {
+                host.ApplySessionStatus(await new HellForgeClient(b, first).StatusAsync());
+                await host.EnterSetupAsync();
+                running = true;
+                check(host.GetSetupState() is { PrimaryActionEnabled: false, CanSkipAccountSync: false } busy &&
+                    busy.Detail.Contains("Close"), "Step 3 explains why Sync and Skip are unavailable while HD2 runs");
+                running = false;
+                check(host.GetSetupState() is { PrimaryActionEnabled: true, CanSkipAccountSync: true },
+                    "Step 3 restores starter actions when HD2 exits");
+                running = true;
+                await host.TriggerSetupPrimaryActionAsync();
+                await host.SkipSetupAccountSyncAsync();
+                check(opens == 0 && host.GetSetupState() is { Step: 3, CanSkipAccountSync: false } blocked &&
+                    blocked.Detail.Contains("Close"), "Step 3 rechecks HD2 at click time without starting sync or skipping");
+                running = false;
+                var profile = Path.Combine(b, "profiles", "default");
+                first.Runner = false;
+                await Poll(host);
+                check(host.GetSetupState() is { PrimaryActionLabel: "RETRY ACCOUNT CHECK", CanSkipAccountSync: false } unavailable &&
+                    unavailable.Detail.Contains("runner", StringComparison.OrdinalIgnoreCase),
+                    "Step 3 reports lost game readiness and blocks both account actions");
+                first.Runner = true;
+                first.StatusOverride = Task.FromException<JsonElement>(new IOException("Status unavailable"));
+                await Poll(host);
+                check(host.GetSetupState() is { PrimaryActionLabel: "RETRY ACCOUNT CHECK", CanSkipAccountSync: false, Detail: "Status unavailable" },
+                    "Step 3 exposes a routine status failure instead of offering Sync and Skip");
+                first.StatusOverride = null;
+                await host.TriggerSetupPrimaryActionAsync();
+                check(opens == 0 && host.GetSetupState().CanSkipAccountSync && !Directory.Exists(profile),
+                    "Successful status retry restores actions without creating or capturing a profile");
+                _ = host.GetSetupState();
+                await host.TriggerSetupPrimaryActionAsync();
+                check(opens == 1 && Directory.Exists(profile) && File.Exists(Path.Combine(profile, "profile.lock")) &&
+                    !File.Exists(Path.Combine(profile, "profile.json")), "Step 3 creates a fresh default folder before profiles and profile.lock");
+                first.Template = "unlock-all";
+                _ = host.GetSetupState();
+                await host.TriggerSetupPrimaryActionAsync();
+                check(opens == 1 && host.GetSetupState().Detail.Contains("test template"),
+                    "Step 3 still refuses an unsupported default profile template");
+                var capture = Directory.CreateDirectory(Path.Combine(b, "account-snapshot", "default")).FullName;
+                foreach (var file in Directory.GetFiles(snapshot)) File.Copy(file, Path.Combine(capture, Path.GetFileName(file)));
+                await Poll(host);
+                var failure = host.GetSetupState();
+                check(!failure.CanSkipAccountSync && failure.PrimaryActionEnabled && failure.Detail.Contains("Account preview failed") &&
+                    failure.PrimaryActionLabel.Contains("RETRY"), "Step 3 shows the failed preview and offers a review retry");
+                await host.TriggerSetupPrimaryActionAsync();
+                check(opens == 1 && host.GetSetupState().Step == 3, "Retrying a failed preview cannot start account capture");
+                File.WriteAllText(Path.Combine(capture, "snapshot.json"), "{");
+                await Poll(host);
+                check(opens == 1 && host.GetSetupState() is { PrimaryActionLabel: "OPEN HELLFORGE TO SYNC", CanSkipAccountSync: false } broken &&
+                    broken.Detail.Contains("new sync"), "An unreadable local capture still offers an explicit new sync without starting it");
+            }
+
+            second.Ready = true;
+            Directory.CreateDirectory(Path.Combine(d, "app", "capture"));
+            File.WriteAllText(HellForgeAccountSync.ProxyPath(d), "fixture");
+            await using (var host = Host(d))
+            {
+                var client = new HellForgeClient(d, second);
+                var status = await client.StatusAsync();
+                var profile = Path.Combine(d, "profiles", "default");
+                HellForgeSetup.EnsureFreshProfileDirectory(d, status with { HasRun = true });
+                check(!Directory.Exists(profile), "Step 3 cannot recreate a missing character folder after a previous session");
+                var snapshotDir = Directory.CreateDirectory(Path.Combine(d, "account-snapshot", "default")).FullName;
+                var seal = Path.Combine(snapshotDir, "seal.json");
+                File.WriteAllText(seal, "{}");
+                HellForgeSetup.EnsureFreshProfileDirectory(d, status);
+                check(!Directory.Exists(profile) && File.ReadAllText(seal) == "{}", "Step 3 leaves a previous account capture untouched");
+                File.Delete(seal);
+                host.ApplySessionStatus(status);
+                host.CaptureAccountAsync = async (root, _, ct) =>
+                {
+                    await client.RequireAccountProfileAsync(ct);
+                    await HellForgeForm.CreateAccount(root).PrepareForCaptureAsync(ct);
+                    throw new IOException("Stopped before capture");
+                };
+                await host.EnterSetupAsync();
+                _ = host.GetSetupState();
+                await host.TriggerSetupPrimaryActionAsync();
+                check(host.GetSetupState().Detail == "Stopped before capture" && File.Exists(Path.Combine(profile, "profile.lock")) &&
+                    !File.Exists(Path.Combine(profile, "profile.json")), "Direct Step 3 sync prepares the lock directory even without a starter catalogue");
+            }
+        }
+        finally
+        {
+            (HellForgeForm.CreateCommands, HellForgeForm.CreateAccount, HellForgeForm.SteamReadyCheck,
+                HellForgeForm.OpenManager, HellForgeForm.CaptureBlockCheck, HellForgeForm.ReviewUser, HellForgeClient.DefaultCliQuiescentOverride) = saved;
+            Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS", prefsPath);
+            Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_TEST_FREE_BYTES", previousFree);
+        }
     }
 
     static async Task LinkTests(string root, Commands fake, HellForgeClient client, Action<bool, string> check)
@@ -1149,6 +1543,7 @@ internal static class TurnkeySetupTests
     {
         public bool Ready, Running, Sandbox = true, Runner = true;
         public string Engine = HellForgeRelease.Engine;
+        public string Template = "starter";
         public bool FailPackOnce, LoseFirstModAdd, FailAppearanceImportOnce;
         public string? DriftedContentId;
         public Action? OnAppearanceAdd;
@@ -1185,6 +1580,10 @@ internal static class TurnkeySetupTests
             switch (args[0])
             {
                 case "status" when StatusOverride != null: return StatusOverride;
+                case "profiles":
+                    result = new { profiles = Directory.Exists(Path.Combine(root, "profiles", "default"))
+                        ? new[] { new { name = "default", template = Template } } : [] };
+                    break;
                 case "status": result = new { install = root, hellforge = HellForgeRelease.Version, engine = Engine, modSdk = HellForgeRelease.Sdk, gameBuild = HellForgePack.SupportedBuild, networkBlock = "firewall",
                     ready = new { gameCopy = Ready, sessionRunner = Runner }, session = new { running = Running }, settings = new { multiplayer = true, localPlayFab = true, sandbox = Sandbox } }; break;
                 case "mods": result = new { mods = Mods.Select(m => new { id = m.Id, name = m.Name, enabled = m.Enabled, folder = m.Folder, archive = m.Archive, tags = m.Tags, version = m.Version, options = m.Options?.Select(o => new { name = o.Name, on = o.On }) }), problems = Array.Empty<string>() }; break;
