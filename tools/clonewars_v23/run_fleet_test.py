@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the cis-fleet Lua fixtures on standalone lua51.dll (zero game launch).
 
-With no --test, runs fleet_test.lua and bridge_lifecycle_test.lua and fails if either fails.
+With no --test, runs fleet_test.lua, bridge_lifecycle_test.lua, and empire_fleet_test.lua and fails if any fails.
 """
 from __future__ import annotations
 
@@ -14,7 +14,11 @@ ROOT = Path(__file__).resolve().parents[2]
 LAB_DLL = Path("D:/ClaudeWork/clonedivers-lab/hang-integration-reviewed-astra/inputs/lua-vm/lua51.dll")
 DLL = LAB_DLL if LAB_DLL.exists() else Path("D:/HellForge/game/bin/lua51.dll")
 FLEET = ROOT / "forge-mods/cis-fleet"
-DEFAULT_TESTS = (FLEET / "tests/fleet_test.lua", FLEET / "tests/bridge_lifecycle_test.lua")
+DEFAULT_TESTS = (
+    FLEET / "tests/fleet_test.lua",
+    FLEET / "tests/bridge_lifecycle_test.lua",
+    FLEET / "tests/empire_fleet_test.lua",
+)
 
 
 def run(lib: ctypes.CDLL, test_path: Path) -> bool:

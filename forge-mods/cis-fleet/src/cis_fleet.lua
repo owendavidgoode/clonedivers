@@ -1,5 +1,5 @@
 -- HD2-Addon: mods/clonedivers/cis_fleet
--- Included only in the Clones all-droids/mixed-droids appearance shard.
+-- Included in Clones droid appearance shards and Empire skybox vista shards.
 -- Cosmetic scene render units; zero EntityManager gameplay entities, damage, or network calls.
 if rawget(_G, 'ClonediversCisFleet') then return true end
 local s = assert(rawget(_G, 'stingray'), 'Stingray is unavailable')
@@ -22,7 +22,8 @@ local mod = hf.hellforge_lua_mod('clonedivers.cis-fleet')
 if mod == nil then return true end
 
 local state = {
-    revision = '0.3.11',
+    revision = '0.4.0',
+    faction = 'clones',
     status = 'waiting',
     units = {},
     count = 0,
@@ -37,6 +38,7 @@ local state = {
     orbital_origins = { friendly = {}, enemy = {} },
 }
 rawset(_G, 'ClonediversCisFleet', state)
+rawset(_G, 'ClonediversEmpireFleet', state)
 local bridge_watch
 
 local function log(text)
@@ -48,6 +50,7 @@ end
 local HEX = {
     venator = '7dcb6f44af36ada1',
     venator_alt = '0c6567f9e37920e1',
+    isd_ftl = 'a2df9742247e4d2d',
     acclamator = '1d3164c519d7b0c1',
     lucrehulk = '552a186dd607b6a8',
     providence = {
@@ -58,7 +61,17 @@ local HEX = {
     },
     arc170 = 'ca136dae685558c3',
     vulture = 'bb81ac6eceb5273a',
+    arquitens = 'a6e55e5b6b12aa51',
+    mc80 = '4c82726f875b9786',
+    nebulon = '2067c43d7bdd4e29',
+    cr90 = 'b5b7b1e6fbdd3401',
+    tie_ln = '35a7202c9be00ec8',
+    tie_fighter = 'f62538008a0edc18',
+    tie_bomber = '81787742b65c43f4',
+    tie_1647 = '16474112801385b6',
+    xwing = 'f3186bffd461a874',
     bolt_blue = '75b8932f980dd39c',
+    bolt_green = '1f6ba1253df23db4',
     bolt_red = '07e40fd5ccb24748',
     hull_flash = 'e455b055ad9dcf33',
 }
@@ -68,7 +81,7 @@ local BOLT_SPEED = 1350.0
 local BOLTS_PER_SIDE = 8
 local FLASH_POOL_SIZE = 6
 
-local scenes = {
+local clones_scenes = {
     -- Bridge orbit (game state 3, MissionId == 0): Republic escort on port/bow trading
     -- broadsides with CIS Lucrehulks and Providence dreadnoughts across the front viewport.
     [3] = {
@@ -109,6 +122,60 @@ local scenes = {
             { x =  180.0, y = -820.0, z =  840.0, yaw = 0.52, kind = 'providence', variant = 2 },
             { x = 1250.0, y =  600.0, z = 1180.0, yaw = 1.25, kind = 'lucrehulk' },
             { x =  920.0, y = -1120.0, z = 1220.0, yaw = 0.72, kind = 'providence', variant = 3 },
+        },
+        fighter_pairs = 8,
+        cx = 40.0,
+        cy = 60.0,
+        rx = 460.0,
+        ry = 340.0,
+        z_base = 600.0,
+        z_step = 24.0,
+        rz = 38.0,
+        omega = 0.25,
+    },
+}
+
+local empire_scenes = {
+    -- Empire bridge orbit (game state 3): Imperial Star Destroyer + Arquitens light cruiser escort
+    -- trading green/red turbolaser broadsides with Rebel MC80 cruisers, Nebulon-B frigates & CR90 corvette.
+    [3] = {
+        name = 'ship',
+        friendly = {
+            { x = -1180.0, y = 1950.0, z = -60.0,  yaw = -0.68, kind = 'isd' },
+            { x = -1450.0, y = 1350.0, z =  120.0, yaw = -0.75, kind = 'arquitens' },
+        },
+        enemy = {
+            { x =  680.0, y = 1920.0, z = -40.0,  yaw = 2.38, kind = 'mc80' },
+            { x =  220.0, y = 1400.0, z = -165.0, yaw = 2.15, kind = 'nebulon' },
+            { x = 1040.0, y = 1440.0, z = -190.0, yaw = 2.48, kind = 'nebulon' },
+            { x =  420.0, y = 2480.0, z =  110.0, yaw = 2.25, kind = 'cr90' },
+            { x = 1920.0, y = 2360.0, z =   85.0, yaw = 2.55, kind = 'mc80' },
+        },
+        fighter_pairs = 6,
+        cx = -40.0,
+        cy = 1080.0,
+        rx = 420.0,
+        ry = 220.0,
+        z_base = -55.0,
+        z_step = 18.0,
+        rz = 28.0,
+        omega = 0.22,
+    },
+    -- Empire planetary mission skybox (game state 4): Imperial ISD + Arquitens vs Rebel task force,
+    -- publishing live orbital_origins (and spawning live 7dcb6f44af36ada1 ISD for chaos-invasions native_origins).
+    [4] = {
+        name = 'surface',
+        export_origins = true,
+        friendly = {
+            { x = -560.0, y =  620.0, z =  820.0, yaw = -2.28, kind = 'isd' },
+            { x = -920.0, y =  880.0, z = 1080.0, yaw = -2.32, kind = 'arquitens' },
+        },
+        enemy = {
+            { x =  780.0, y =  -740.0, z =  980.0, yaw = 0.82, kind = 'mc80' },
+            { x =  560.0, y =  -300.0, z =  800.0, yaw = 1.10, kind = 'nebulon' },
+            { x =  180.0, y =  -860.0, z =  840.0, yaw = 0.52, kind = 'nebulon' },
+            { x = 1240.0, y =   580.0, z = 1180.0, yaw = 1.25, kind = 'mc80' },
+            { x =  940.0, y = -1080.0, z = 1220.0, yaw = 0.72, kind = 'cr90' },
         },
         fighter_pairs = 8,
         cx = 40.0,
@@ -184,6 +251,7 @@ local function clear(preserve_bridge_watch)
     state.world = nil
     state.count = 0
     state.scene = nil
+    state.active_scene_spec = nil
     if bridge_watch and not preserve_bridge_watch then bridge_watch:reset(nil) end
 
     if not world then return end
@@ -239,6 +307,24 @@ local function spawn_raw(world, id, hex, x, y, z, quat, role, active)
     return row
 end
 
+local function detect_faction()
+    local forced = rawget(_G, 'CLONEDIVERS_FLEET_FACTION')
+    if forced == 'empire' or forced == 'clones' then
+        return forced
+    end
+    if can_spawn_hex({ HEX.lucrehulk, HEX.acclamator, HEX.bolt_blue }) ~= nil then
+        return 'clones'
+    end
+    if can_spawn_hex({
+        HEX.mc80, HEX.nebulon, HEX.cr90, HEX.arquitens,
+        HEX.tie_ln, HEX.xwing, HEX.bolt_green,
+        HEX.tie_fighter, HEX.tie_bomber, HEX.isd_ftl,
+    }) ~= nil then
+        return 'empire'
+    end
+    return 'clones'
+end
+
 local function resolve_capital_candidates(spec)
     local fallback_prov = HEX.providence[1]
     if spec.kind == 'venator' then
@@ -257,6 +343,38 @@ local function resolve_capital_candidates(spec)
     elseif spec.kind == 'lucrehulk' then
         return {
             { HEX.lucrehulk, 'lucrehulk' },
+            { fallback_prov, 'providence' },
+        }
+    elseif spec.kind == 'isd' then
+        return {
+            { HEX.venator, 'isd' },
+            { HEX.venator_alt, 'isd' },
+            { HEX.isd_ftl, 'isd' },
+            { fallback_prov, 'providence' },
+        }
+    elseif spec.kind == 'arquitens' then
+        -- Only the Imperial escort slot owns Arquitens; fall back to ISD, never Rebel hulls.
+        return {
+            { HEX.arquitens, 'arquitens' },
+            { HEX.isd_ftl, 'isd' },
+            { HEX.venator, 'isd' },
+            { fallback_prov, 'providence' },
+        }
+    elseif spec.kind == 'mc80' then
+        -- Enemy hulls must NEVER fall back to 7dcb6f44af36ada1 or 0c6567f9e37920e1,
+        -- which chaos-invasions native_origins scans as friendly Imperial Star Destroyers.
+        return {
+            { HEX.mc80, 'mc80' },
+            { fallback_prov, 'providence' },
+        }
+    elseif spec.kind == 'nebulon' then
+        return {
+            { HEX.nebulon, 'nebulon' },
+            { fallback_prov, 'providence' },
+        }
+    elseif spec.kind == 'cr90' then
+        return {
+            { HEX.cr90, 'cr90' },
             { fallback_prov, 'providence' },
         }
     else
@@ -329,16 +447,39 @@ local function launch_bolt(bolt)
     return true
 end
 
-local function build_scene_formation(world, scene)
-    -- Verify core skybox resources before allocating formation
-    local base_prov = s.IdString64.from_hex(HEX.providence[1])
-    local base_vult = s.IdString64.from_hex(HEX.vulture)
-    if not s.Application.can_get('unit', base_prov) or not s.Application.can_get('unit', base_vult) then
-        return false
+local function build_scene_formation(world, game)
+    local faction = detect_faction()
+    local is_empire = (faction == 'empire')
+    local scene = (is_empire and empire_scenes or clones_scenes)[game]
+    if not scene then return false end
+
+    local friendly_fighter_cands, enemy_fighter_cands, friendly_bolt_cands
+    if is_empire then
+        friendly_fighter_cands = { HEX.tie_ln, HEX.tie_fighter, HEX.tie_bomber, HEX.tie_1647, HEX.vulture }
+        enemy_fighter_cands = { HEX.xwing, HEX.arc170, HEX.vulture }
+        friendly_bolt_cands = { HEX.bolt_green, HEX.bolt_blue }
+        if not can_spawn_hex({ HEX.venator, HEX.venator_alt, HEX.isd_ftl, HEX.arquitens, HEX.providence[1] })
+            or not can_spawn_hex({ HEX.mc80, HEX.nebulon, HEX.cr90, HEX.providence[1] })
+            or not can_spawn_hex(friendly_fighter_cands)
+            or not can_spawn_hex(enemy_fighter_cands) then
+            return false
+        end
+    else
+        -- Verify core Clone Wars skybox resources before allocating formation
+        local base_prov = s.IdString64.from_hex(HEX.providence[1])
+        local base_vult = s.IdString64.from_hex(HEX.vulture)
+        if not s.Application.can_get('unit', base_prov) or not s.Application.can_get('unit', base_vult) then
+            return false
+        end
+        friendly_fighter_cands = { HEX.arc170, HEX.vulture }
+        enemy_fighter_cands = { HEX.vulture }
+        friendly_bolt_cands = { HEX.bolt_blue }
     end
 
+    state.faction = faction
     state.world = world
     state.scene = scene.name
+    state.active_scene_spec = scene
     state.orbital_origins = { friendly = {}, enemy = {} }
     rng_state = scene.export_origins and 0x71E3A91B or 0x5A17C3D9
     flash_cursor = 0
@@ -387,13 +528,13 @@ local function build_scene_formation(world, scene)
     spawn_capital_group(scene.friendly, state.friendly_caps, scene.export_origins and state.orbital_origins.friendly or nil)
     spawn_capital_group(scene.enemy, state.enemy_caps, scene.export_origins and state.orbital_origins.enemy or nil)
 
-    -- Dogfighting starfighter wings: ARC-170s pursuing Vulture Droids in 3D banked loops
+    -- Dogfighting starfighter wings: ARC-170s vs Vultures (Clones) or TIE/LNs vs X-Wings (Empire)
     for i = 1, scene.fighter_pairs do
         local base_phase = (i - 1) * (2.0 * math.pi / scene.fighter_pairs)
         local z_lane = scene.z_base + i * scene.z_step
         for _, fspec in ipairs({
-            { side = 'friendly', cands = { HEX.arc170, HEX.vulture }, dp = -0.16, roff = 24.0 },
-            { side = 'enemy',    cands = { HEX.vulture },             dp =  0.00, roff =  0.0 },
+            { side = 'friendly', cands = friendly_fighter_cands, dp = -0.16, roff = 24.0 },
+            { side = 'enemy',    cands = enemy_fighter_cands,    dp =  0.00, roff =  0.0 },
         }) do
             local fid, fhex = can_spawn_hex(fspec.cands)
             assert(fid ~= nil, 'Missing skybox fighter resource')
@@ -425,13 +566,13 @@ local function build_scene_formation(world, scene)
     end
 
     -- Pooled ship-to-ship broadside turbolaser bolts (zero runtime spawn/destroy churn)
-    local blue_id = can_spawn_hex({ HEX.bolt_blue })
-    local red_id = can_spawn_hex({ HEX.bolt_red })
-    if blue_id and red_id then
+    local friendly_bolt_id, friendly_bolt_hex = can_spawn_hex(friendly_bolt_cands)
+    local red_id, red_bolt_hex = can_spawn_hex({ HEX.bolt_red })
+    if friendly_bolt_id and red_id then
         for i = 1, BOLTS_PER_SIDE do
             for _, bspec in ipairs({
-                { side = 'friendly', hex = HEX.bolt_blue },
-                { side = 'enemy',    hex = HEX.bolt_red },
+                { side = 'friendly', hex = friendly_bolt_hex },
+                { side = 'enemy',    hex = red_bolt_hex },
             }) do
                 local bid = s.IdString64.from_hex(bspec.hex)
                 local brow = spawn_raw(
@@ -473,11 +614,19 @@ local function build_scene_formation(world, scene)
         end
     end
 
-    log(string.format(
-        '%s battle ready: %d Republic caps, %d CIS caps, %d fighters, %d bolts, %d flashes (%d total)',
-        scene.name, #state.friendly_caps, #state.enemy_caps, #state.fighters,
-        #state.bolts, #state.flashes, state.count
-    ))
+    if is_empire then
+        log(string.format(
+            '%s GCW battle ready: %d Imperial caps, %d Rebel caps, %d fighters, %d bolts, %d flashes (%d total)',
+            scene.name, #state.friendly_caps, #state.enemy_caps, #state.fighters,
+            #state.bolts, #state.flashes, state.count
+        ))
+    else
+        log(string.format(
+            '%s battle ready: %d Republic caps, %d CIS caps, %d fighters, %d bolts, %d flashes (%d total)',
+            scene.name, #state.friendly_caps, #state.enemy_caps, #state.fighters,
+            #state.bolts, #state.flashes, state.count
+        ))
+    end
     return true
 end
 
@@ -836,8 +985,8 @@ local function tick(dt)
     if dt ~= dt or dt < 0 or dt > 1 then dt = 0 end
     state.elapsed = state.elapsed + dt
     local game = hf.hellforge_lua_game_state()
-    local scene = scenes[game]
-    if not scene then
+    local base_scene = clones_scenes[game]
+    if not base_scene then
         if state.world then
             clear()
             log('scene cleared on level transition')
@@ -867,7 +1016,7 @@ local function tick(dt)
         return
     end
 
-    if scene.name == 'ship' and not bridge_watch:allow(world, state.units, dt) then
+    if base_scene.name == 'ship' and not bridge_watch:allow(world, state.units, dt) then
         if state.world then
             clear(true) -- retain observer across same-world native scene replacement
             settle, poll = 0, 0
@@ -881,10 +1030,10 @@ local function tick(dt)
         poll = poll + dt
         if poll < 0.1 then return end
         poll = 0
-        if not build_scene_formation(world, scene) then return end
+        if not build_scene_formation(world, game) then return end
     end
 
-    step_simulation(world, scene, dt)
+    step_simulation(world, state.active_scene_spec or base_scene, dt)
 end
 
 local previous = rawget(_G, 'update')
@@ -917,5 +1066,5 @@ if type(shutdown) == 'function' then
     end)
 end
 
-log('waiting for Clones ship or surface scene')
+log('waiting for Star Wars ship or surface scene')
 return true

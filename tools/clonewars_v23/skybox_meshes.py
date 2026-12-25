@@ -800,3 +800,378 @@ def make_hull_flash_mesh() -> SkyboxMesh:
         )
     m.positions = [v_scale(p, 0.25) for p in m.positions]
     return m
+
+
+def make_arquitens_mesh() -> SkyboxMesh:
+    """Build Imperial Arquitens-class Light Command Cruiser (~230 m twin-prong escort)."""
+    m = SkyboxMesh()
+    aft_stations = [
+        (-114.0, 34.0, 30.0, 6.5, 16.0, -13.0),
+        ( -72.0, 38.0, 33.5, 7.5, 18.5, -15.0),
+        (  -8.0, 30.0, 26.5, 6.2, 15.0, -12.0),
+        (  28.0, 24.0, 21.0, 5.2, 12.5, -10.0),
+    ]
+    aft_rings = [
+        [(0.0, y, zt), (wo, y, th), (wi, y, th * 0.5), (wi, y, -th * 0.5), (wo, y, -th),
+         (0.0, y, zb), (-wo, y, -th), (-wi, y, -th * 0.5), (-wi, y, th * 0.5), (-wo, y, th)]
+        for y, wo, wi, th, zt, zb in aft_stations
+    ]
+    aft_mats = [
+        "imp_hull_grey", "imp_dark_trench", "imp_dark_trench", "imp_dark_trench",
+        "imp_hull_grey", "imp_hull_grey",
+        "imp_dark_trench", "imp_dark_trench", "imp_dark_trench", "imp_hull_grey",
+    ]
+    m.add_loft(aft_rings, aft_mats, "main_aft_hull", cap_start="imp_dark_trench", cap_end="imp_dark_trench")
+
+    # Twin forward mandibles framing the central launch & cargo notch
+    for side in (-1.0, 1.0):
+        prong_rings = []
+        for y, x_in, x_out, hz in (
+            ( 26.0,  5.5, 23.5,  8.5),
+            ( 68.0,  6.5, 16.5,  6.2),
+            (102.0,  7.2, 10.8,  3.8),
+            (116.0,  7.6,  8.9,  2.1),
+        ):
+            xl, xr = sorted((side * x_in, side * x_out))
+            xm = 0.5 * (xl + xr)
+            prong_rings.append([
+                (xm, y, hz), (xr, y, hz * 0.45), (xr, y, -hz * 0.45),
+                (xm, y, -hz), (xl, y, -hz * 0.55), (xl, y, hz * 0.55),
+            ])
+        m.add_loft(
+            prong_rings,
+            ["imp_hull_grey", "imp_dark_trench", "imp_hull_grey", "imp_hull_grey", "imp_dark_trench", "imp_hull_grey"],
+            f"forward_prong_{side}",
+            cap_start="imp_hull_grey",
+            cap_end="imp_dark_trench",
+        )
+
+    # Stepped Imperial dorsal citadel & forward command bridge
+    m.add_beveled_deck(0.0, -48.0, 16.0, 17.0, 34.0, 7.5, "imp_hull_grey", "dorsal_citadel_tier1")
+    m.add_beveled_deck(0.0, -56.0, 23.5, 11.5, 18.0, 6.0, "imp_hull_grey", "dorsal_citadel_tier2")
+    m.add_loft(
+        [
+            [(-5.0, -64.0, 29.0), (5.0, -64.0, 29.0), (5.0, -48.0, 29.0), (-5.0, -48.0, 29.0)],
+            [(-3.8, -62.0, 38.0), (3.8, -62.0, 38.0), (3.8, -50.0, 38.0), (-3.8, -50.0, 38.0)],
+        ],
+        "imp_dark_trench",
+        "command_tower_neck",
+        cap_start="imp_hull_grey",
+        cap_end="imp_hull_grey",
+    )
+    m.add_beveled_deck(0.0, -55.0, 37.8, 12.0, 5.5, 4.2, "imp_hull_grey", "command_bridge_head")
+    for w in range(-3, 4):
+        m.add_box(w * 2.4, -49.4, 39.8, 0.55, 0.14, 0.25, "imp_bridge_glow", f"bridge_slit_{w + 3}")
+
+    # Four quad-laser flank barbettes (2 dorsal, 2 ventral)
+    for idx, (ty, tx) in enumerate(((-32.0, 22.0), (10.0, 18.0))):
+        for side in (-1.0, 1.0):
+            m.add_beveled_deck(side * tx, ty, 11.5, 3.4, 4.0, 2.2, "imp_hull_grey", f"dorsal_turret_{side}_{idx}")
+            m.add_box(side * tx, ty + 3.8, 13.4, 0.9, 3.4, 0.35, "imp_dark_trench", f"dorsal_barrel_{side}_{idx}")
+
+    # Three Imperial sublight ion drive bells (1 large central + 2 outboard)
+    for idx, (ex, rad, length) in enumerate(((0.0, 8.8, 14.0), (-21.0, 6.2, 11.5), (21.0, 6.2, 11.5))):
+        m.add_lathe(
+            [(-114.0 - length, rad), (-114.0 - length * 0.35, rad * 0.88), (-113.0, rad * 0.80)],
+            "y",
+            (ex, 0.0, 1.0),
+            "imp_dark_trench",
+            f"ion_bell_{idx}",
+            segments=12,
+            cap_lo_mat="imp_ion_glow",
+        )
+    m.smooth_curves()
+    return m
+
+
+def make_mc80_mesh() -> SkyboxMesh:
+    """Build Rebel Alliance MC80 Mon Calamari Star Cruiser (~456 m sculpted hull)."""
+    m = SkyboxMesh()
+    n_ring = 16
+    stations = [
+        (-224.0, 22.0, 14.0, -3.0),
+        (-188.0, 48.0, 29.0, -2.0),
+        (-130.0, 72.0, 41.0,  0.0),
+        ( -55.0, 78.0, 45.0,  2.0),
+        (  30.0, 71.0, 40.0,  2.0),
+        ( 108.0, 54.0, 30.0,  1.0),
+        ( 172.0, 32.0, 18.0,  0.0),
+        ( 214.0, 13.0,  8.0, -1.0),
+        ( 228.0,  4.0,  2.6, -1.0),
+    ]
+    sections: list[list[Vec3]] = []
+    for y, rx, rz, zc in stations:
+        ring: list[Vec3] = []
+        for k in range(n_ring):
+            ang = k * math.tau / n_ring
+            ca, sa = math.cos(ang), math.sin(ang)
+            # Flattened ventral keel and sculpted organic dorsal spine
+            z_mod = 1.06 if sa > 0.0 else 0.82
+            x_mod = 1.0 + 0.06 * math.cos(2.0 * ang)
+            ring.append((rx * ca * x_mod, y, zc + rz * sa * z_mod))
+        sections.append(ring)
+    side_mats = ["reb_hull_ivory"] * n_ring
+    side_mats[0] = side_mats[n_ring // 2] = "reb_dark_trench"
+    side_mats[2] = side_mats[n_ring // 2 - 2] = "reb_crimson"
+    m.add_loft(sections, side_mats, "mc80_primary_hull", cap_start="reb_dark_trench", cap_end="reb_hull_ivory")
+
+    # Organic blister pods (shield projectors, flank hangars, dorsal/ventral command pods)
+    blisters = [
+        ( 0.0,  -28.0,  42.0, 26.0, 62.0, 13.0, "reb_hull_ivory", "dorsal_spine_blister"),
+        ( 0.0,   64.0,  34.0, 18.0, 44.0, 10.0, "reb_crimson",    "forward_command_blister"),
+        ( 0.0,  -40.0, -34.0, 20.0, 48.0, 11.0, "reb_hull_ivory", "ventral_sensor_pod"),
+        (-68.0, -35.0,   3.0, 18.0, 56.0, 14.0, "reb_hull_ivory", "port_wing_pod"),
+        ( 68.0, -35.0,   3.0, 18.0, 56.0, 14.0, "reb_hull_ivory", "stbd_wing_pod"),
+        (-52.0,  72.0,   4.0, 13.0, 36.0,  9.5, "reb_hull_ivory", "port_fwd_blister"),
+        ( 52.0,  72.0,   4.0, 13.0, 36.0,  9.5, "reb_hull_ivory", "stbd_fwd_blister"),
+    ]
+    for bx, by, bz, rx, ry, rz, bmat, bname in blisters:
+        pod_rings = []
+        for frac, scale in ((-1.0, 0.28), (-0.55, 0.82), (0.0, 1.0), (0.55, 0.82), (1.0, 0.28)):
+            pod_rings.append([
+                (bx + rx * scale * math.cos(k * math.tau / 12),
+                 by + ry * frac,
+                 bz + rz * scale * math.sin(k * math.tau / 12))
+                for k in range(12)
+            ])
+        m.add_loft(pod_rings, bmat, bname, cap_start=bmat, cap_end=bmat)
+
+    # Recessed flank hangar apertures + warm amber Rebel bridge viewports
+    for side in (-1.0, 1.0):
+        m.add_box(side * 82.0, -35.0, 3.0, 2.5, 20.0, 4.2, "reb_dark_trench", f"hangar_recess_{side}")
+        m.add_box(side * 84.3, -35.0, 1.2, 0.2, 14.0, 0.6, "reb_bridge_glow", f"hangar_guide_{side}")
+    for w in range(-3, 4):
+        m.add_box(w * 2.8, 102.0, 39.5, 0.65, 0.2, 0.35, "reb_bridge_glow", f"mc80_bridge_window_{w + 3}")
+
+    # 7 aft Mon Calamari sublight drive bells
+    for idx, (ex, ez, rad, length) in enumerate((
+        (  0.0,  0.0, 12.5, 20.0),
+        (-24.0,  5.0, 10.0, 18.0),
+        ( 24.0,  5.0, 10.0, 18.0),
+        (-22.0, -9.0,  8.5, 16.0),
+        ( 22.0, -9.0,  8.5, 16.0),
+        (-44.0,  1.0,  7.5, 15.0),
+        ( 44.0,  1.0,  7.5, 15.0),
+    )):
+        m.add_lathe(
+            [(-224.0 - length, rad), (-224.0 - length * 0.35, rad * 0.88), (-222.0, rad * 0.78)],
+            "y",
+            (ex, 0.0, ez),
+            "reb_dark_trench",
+            f"mc80_engine_{idx}",
+            segments=12,
+            cap_lo_mat="reb_engine_amber",
+        )
+    m.smooth_curves()
+    return m
+
+
+def make_nebulon_mesh() -> SkyboxMesh:
+    """Build Rebel Alliance EF76 Nebulon-B Escort Frigate (~276 m blade-and-spar frigate)."""
+    m = SkyboxMesh()
+    # Forward deep vertical blade prow (y = +38 .. +138 m, z = -54 .. +34 m)
+    prow_sections = [
+        [(-14.0,  38.0,  26.0), (14.0,  38.0,  26.0), (17.0,  38.0,   4.0), ( 9.0,  38.0, -44.0), (-9.0,  38.0, -44.0), (-17.0,  38.0,   4.0)],
+        [(-18.0,  76.0,  32.0), (18.0,  76.0,  32.0), (21.0,  76.0,   6.0), (10.5,  76.0, -54.0), (-10.5, 76.0, -54.0), (-21.0,  76.0,   6.0)],
+        [(-15.0, 114.0,  28.0), (15.0, 114.0,  28.0), (16.5, 114.0,   5.0), ( 7.5, 114.0, -46.0), ( -7.5,114.0, -46.0), (-16.5, 114.0,   5.0)],
+        [( -7.0, 138.0,  18.0), ( 7.0, 138.0,  18.0), ( 8.0, 138.0,   4.0), ( 3.5, 138.0, -24.0), ( -3.5,138.0, -24.0), ( -8.0, 138.0,   4.0)],
+    ]
+    m.add_loft(
+        prow_sections,
+        ["reb_hull_ivory", "reb_dark_trench", "reb_hull_ivory", "reb_dark_trench", "reb_hull_ivory", "reb_dark_trench"],
+        "forward_blade_hull",
+        cap_start="reb_dark_trench",
+        cap_end="reb_crimson",
+    )
+    # Medical / command bridge deck & viewports beneath the forward blade
+    m.add_beveled_deck(0.0, 88.0, 32.0, 13.0, 22.0, 6.5, "reb_crimson", "forward_upper_deck")
+    m.add_box(0.0, 96.0, -57.5, 2.2, 11.0, 4.5, "reb_dark_trench", "ventral_sensor_fin")
+    for w in range(-2, 3):
+        m.add_box(w * 2.8, 108.0, -28.0, 0.7, 0.25, 0.45, "reb_bridge_glow", f"medical_bay_window_{w + 2}")
+
+    # Long narrow central connecting spar (y = -72 .. +42 m)
+    m.add_box(0.0, -15.0, 8.0, 5.2, 57.0, 5.5, "reb_dark_trench", "connecting_spinal_spar", top_material="reb_hull_ivory")
+    for rib in range(-3, 4):
+        m.add_box(0.0, -15.0 + rib * 14.0, 8.0, 6.6, 1.8, 6.8, "reb_hull_ivory", f"spar_bulkhead_ring_{rib + 3}")
+
+    # Aft engineering block & drive fin (y = -132 .. -68 m)
+    m.add_beveled_deck(0.0, -98.0, -6.0, 24.0, 30.0, 28.0, "reb_hull_ivory", "aft_engineering_hull")
+    m.add_box(0.0, -96.0, 27.0, 5.5, 20.0, 9.0, "reb_crimson", "aft_dorsal_stabilizer")
+    for idx, (ex, ez, rad) in enumerate((
+        (  0.0,  8.0, 7.2),
+        (-12.5, 11.0, 5.6),
+        ( 12.5, 11.0, 5.6),
+        (-12.5,  0.0, 5.4),
+        ( 12.5,  0.0, 5.4),
+        (  0.0, -5.0, 5.0),
+    )):
+        m.add_lathe(
+            [(-138.0, rad), (-131.0, rad * 0.88), (-126.0, rad * 0.78)],
+            "y",
+            (ex, 0.0, ez),
+            "reb_dark_trench",
+            f"nebulon_engine_{idx}",
+            segments=10,
+            cap_lo_mat="reb_engine_amber",
+        )
+    m.smooth_curves()
+    return m
+
+
+def make_cr90_mesh() -> SkyboxMesh:
+    """Build Rebel Alliance CR90 Corellian Corvette / Blockade Runner (~148 m)."""
+    m = SkyboxMesh()
+    # Iconic transverse hammerhead bow command module (y = +54 .. +74 m)
+    m.add_lathe(
+        [(-16.0, 6.2), (-12.5, 8.8), (12.5, 8.8), (16.0, 6.2)],
+        "z",
+        (0.0, 64.0, 0.0),
+        "reb_hull_ivory",
+        "hammerhead_central_drum",
+        segments=14,
+    )
+    for side in (-1.0, 1.0):
+        m.add_lathe(
+            [(side * 6.0 if side > 0 else -22.0, 5.8), (22.0 if side > 0 else -6.0, 5.8)],
+            "x",
+            (0.0, 64.0, 0.0),
+            "reb_crimson" if side > 0 else "reb_hull_ivory",
+            f"hammerhead_wing_{side}",
+            segments=12,
+        )
+    for w in range(-2, 3):
+        m.add_box(w * 2.4, 72.9, 1.5, 0.65, 0.18, 0.35, "reb_bridge_glow", f"cr90_cockpit_window_{w + 2}")
+
+    # Slender neck, midship fuselage collar, and crimson Rebel Alliance bands
+    m.add_lathe(
+        [(-42.0, 10.5), (-18.0, 11.8), (14.0, 9.6), (38.0, 6.8), (56.0, 6.2)],
+        "y",
+        (0.0, 0.0, 0.0),
+        "reb_hull_ivory",
+        "central_fuselage_spine",
+        segments=16,
+        band_materials={1: "reb_crimson", 3: "reb_dark_trench"},
+    )
+    for side in (-1.0, 1.0):
+        m.add_box(side * 13.5, -10.0, 0.0, 4.2, 24.0, 4.5, "reb_hull_ivory", f"midship_sponson_{side}")
+
+    # Dorsal & ventral dual-turbolaser towers
+    for sign, label in ((1.0, "dorsal"), (-1.0, "ventral")):
+        m.add_lathe(
+            [(8.0, 4.2), (14.5, 3.1)] if sign > 0 else [(-14.5, 3.1), (-8.0, 4.2)],
+            "z",
+            (0.0, 12.0, 0.0),
+            "reb_dark_trench",
+            f"{label}_turret_tower",
+            segments=10,
+        )
+
+    # Transverse 11-thruster aft engine rack (3x2 + 5x1 Blockade Runner cluster)
+    m.add_box(0.0, -49.0, 0.0, 23.0, 7.5, 9.5, "reb_dark_trench", "aft_engine_manifold")
+    nozzles = [
+        (-18.0,  4.8), (-9.0,  4.8), (0.0,  4.8), (9.0,  4.8), (18.0,  4.8),
+        (-18.0, -4.8), (-9.0, -4.8), (0.0, -4.8), (9.0, -4.8), (18.0, -4.8),
+        (  0.0,  0.0),
+    ]
+    for idx, (ex, ez) in enumerate(nozzles):
+        m.add_lathe(
+            [(-74.0, 3.6), (-64.0, 3.2), (-55.0, 3.0)],
+            "y",
+            (ex, 0.0, ez),
+            "reb_dark_trench",
+            f"cr90_thruster_{idx}",
+            segments=10,
+            cap_lo_mat="reb_engine_amber",
+        )
+    m.smooth_curves()
+    return m
+
+
+def make_tie_ln_mesh() -> SkyboxMesh:
+    """Build Imperial TIE/ln Starfighter (~9.2 m skybox pursuit fighter)."""
+    m = SkyboxMesh()
+    # Central spherical cockpit ball & forward octagonal viewport bezel
+    ball_rings = [(z, math.sqrt(max(0.18, 1.55 ** 2 - z * z))) for z in (-1.45, -1.05, -0.55, 0.0, 0.55, 1.05, 1.45)]
+    m.add_lathe(ball_rings, "z", (0.0, 0.0, 0.0), "imp_hull_grey", "tie_cockpit_ball", segments=14)
+    m.add_lathe([(1.30, 0.95), (1.68, 0.78)], "y", (0.0, 0.0, 0.0), "imp_dark_trench", "tie_viewport", segments=8)
+    for side in (-1.0, 1.0):
+        m.add_box(side * 0.42, 1.72, -0.95, 0.09, 0.35, 0.09, "vfx_bolt_green", f"tie_chin_laser_{side}")
+
+    # Twin horizontal wing pylons & vertical hexagonal solar-array panels
+    m.add_lathe([(-3.55, 0.42), (3.55, 0.42)], "x", (0.0, 0.0, 0.0), "imp_hull_grey", "tie_wing_spar", segments=10)
+    for side in (-1.0, 1.0):
+        wx = side * 3.65
+        hex_pts_lo = []
+        hex_pts_hi = []
+        for y, z in ((-3.5, 0.0), (-1.9, 4.4), (1.9, 4.4), (3.5, 0.0), (1.9, -4.4), (-1.9, -4.4)):
+            hex_pts_lo.append((wx - 0.14, y, z))
+            hex_pts_hi.append((wx + 0.14, y, z))
+        m.add_loft(
+            [hex_pts_lo, hex_pts_hi],
+            "imp_hull_grey",
+            f"tie_solar_wing_{side}",
+            cap_start="tie_solar_panel",
+            cap_end="tie_solar_panel",
+        )
+        m.add_box(wx, 0.0, 0.0, 0.22, 3.45, 0.22, "imp_hull_grey", f"tie_spoke_horiz_{side}")
+        m.add_box(wx, 0.0, 0.0, 0.22, 0.22, 4.35, "imp_hull_grey", f"tie_spoke_vert_{side}")
+    return m
+
+
+def make_xwing_mesh() -> SkyboxMesh:
+    """Build Rebel Alliance T-65B X-Wing Starfighter (~12.6 m attack S-foil fighter)."""
+    m = SkyboxMesh()
+    # Slender tapered hexagonal nose & fuselage spine (-4.8 .. +6.4 m)
+    fuselage = [
+        [(-0.78, -4.8,  0.58), (0.78, -4.8,  0.58), (0.92, -4.8, -0.52), (-0.92, -4.8, -0.52)],
+        [(-0.84, -1.0,  0.66), (0.84, -1.0,  0.66), (0.96, -1.0, -0.56), (-0.96, -1.0, -0.56)],
+        [(-0.56,  2.8,  0.44), (0.56,  2.8,  0.44), (0.64,  2.8, -0.40), (-0.64,  2.8, -0.40)],
+        [(-0.24,  6.4,  0.20), (0.24,  6.4,  0.20), (0.28,  6.4, -0.20), (-0.28,  6.4, -0.20)],
+    ]
+    m.add_loft(
+        fuselage,
+        ["reb_crimson", "reb_hull_ivory", "reb_hull_ivory", "reb_hull_ivory"],
+        "xwing_fuselage",
+        cap_start="reb_dark_trench",
+        cap_end="reb_crimson",
+    )
+    m.add_beveled_deck(0.0, -0.4, 0.62, 0.52, 1.45, 0.48, "reb_dark_trench", "xwing_canopy")
+
+    # Four deployed S-foils in +/-21 degree attack X-configuration + 4 engines + 4 wingtip cannons
+    ang = math.radians(21.0)
+    ca, sa = math.cos(ang), math.sin(ang)
+    for sx in (-1.0, 1.0):
+        for sz in (-1.0, 1.0):
+            tag = f"{'s' if sx > 0 else 'p'}{'u' if sz > 0 else 'd'}"
+            root_x, root_z = sx * 0.85, sz * 0.30
+            tip_x, tip_z = sx * (0.85 + 4.8 * ca), sz * (0.30 + 4.8 * sa)
+            foil = [
+                [(root_x, -4.4, root_z - 0.09), (root_x, -1.2, root_z - 0.09),
+                 (root_x, -1.2, root_z + 0.09), (root_x, -4.4, root_z + 0.09)],
+                [(tip_x,  -4.1, tip_z - 0.07),  (tip_x,  -1.9, tip_z - 0.07),
+                 (tip_x,  -1.9, tip_z + 0.07),  (tip_x,  -4.1, tip_z + 0.07)],
+            ]
+            m.add_loft(foil, "reb_hull_ivory", f"s_foil_{tag}", cap_start="reb_hull_ivory", cap_end="reb_crimson")
+            # Inboard fusial thrust engine & glowing nozzle
+            eng_x, eng_z = sx * (0.85 + 0.95 * ca), sz * (0.30 + 0.95 * sa)
+            m.add_lathe(
+                [(-5.6, 0.36), (-4.7, 0.42), (-1.4, 0.44), (-1.1, 0.38)],
+                "y",
+                (eng_x, 0.0, eng_z),
+                "reb_hull_ivory",
+                f"fusial_engine_{tag}",
+                segments=10,
+                cap_lo_mat="reb_engine_amber",
+                band_materials={0: "reb_dark_trench", 1: "reb_crimson"},
+            )
+            # Wingtip Taim & Bak KX9 laser cannon
+            m.add_lathe(
+                [(-4.2, 0.14), (-1.5, 0.12), (2.2, 0.07)],
+                "y",
+                (tip_x, 0.0, tip_z),
+                "reb_dark_trench",
+                f"laser_cannon_{tag}",
+                segments=8,
+                cap_hi_mat="vfx_bolt_red",
+            )
+    return m

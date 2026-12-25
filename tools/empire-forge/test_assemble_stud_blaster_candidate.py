@@ -177,6 +177,39 @@ class CandidateAssemblyTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "varies"):
                 candidate.derive_bindings(baseline, self.validator, "droids")
 
+    def test_opt_in_lego_arcade_leaves_standard_selections_unchanged_and_validates_opt_in(self) -> None:
+        baseline = deepcopy(self.baseline)
+        baseline["pack"]["options"] = [{"id": "lego-size", "default": True}]
+        proposed, bindings = candidate.propose_opt_in(baseline, self.validator, PREFIX)
+        self.assertEqual(bindings, [{"slot": 1001, "option": "lego-arcade"}])
+        self.assertFalse(proposed["pack"]["options"][-1]["default"])
+        result = candidate.validate_opt_in_extension(proposed, baseline, PREFIX, self.validator)
+        self.assertEqual(result["standardCombinationsChecked"], 180)
+        self.assertEqual(result["optInCombinationsChecked"], 180)
+        self.assertEqual(result["combinationsChecked"], 360)
+        self.assertTrue(result["standardSelectionsUnchanged"])
+
+        # Turning default=True or dropping option gate on added rows must fail closed
+        forced_on = deepcopy(proposed)
+        forced_on["pack"]["options"][-1]["default"] = True
+        with self.assertRaisesRegex(ValueError, "default=False"):
+            candidate.validate_opt_in_extension(forced_on, baseline, PREFIX, self.validator)
+        ungated = deepcopy(proposed)
+        del ungated["pack"]["files"][-3]["option"]
+        with self.assertRaisesRegex(ValueError, "default=False"):
+            candidate.validate_opt_in_extension(ungated, baseline, PREFIX, self.validator)
+
+    def test_opt_in_lego_arcade_against_repo_empire_r72_manifest(self) -> None:
+        repo_r72 = Path(candidate.__file__).resolve().parents[2] / "Clonedivers/Resources/hellforge-empire-r72.json"
+        if not repo_r72.is_file():
+            self.skipTest("Repo hellforge-empire-r72.json not present")
+        baseline = json.loads(repo_r72.read_text(encoding="utf-8-sig"))
+        proposed, bindings = candidate.propose_opt_in(baseline, self.validator, PREFIX)
+        self.assertEqual(bindings, [{"slot": 1087, "option": "lego-arcade"}])
+        result = candidate.validate_opt_in_extension(proposed, baseline, PREFIX, self.validator)
+        self.assertEqual(result["combinationsChecked"], 360)
+        self.assertTrue(result["standardSelectionsUnchanged"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
