@@ -22,6 +22,7 @@ public static class HellForgePreset
     public const string FasterCorpseCleanup = "local.faster-corpse-cleanup";
     public const string ChaosInvasions = "clonedivers.chaos-invasions";
     public const string DoubledStratagems = "clonedivers.doubled-stratagems";
+    public const string LegoArcadeStudBlaster = "clonedivers.lego-arcade-stud-blaster";
     public static readonly string[] Optional = [CleanExit, LegoCompactLeafWriter, EmpireLegoYoda, EmpireAtstWriter, EmpireTieSwitch, EmpireCameraPullback, TitanfallWalkerHud, StarWarsLocalization, DedicatedMeleeSlot, ChaosInvasions, DoubledStratagems];
     public static readonly string[] AllModeCompanions = [LegoCompactLeafWriter, EmpireLegoYoda, EmpireAtstWriter, EmpireTieSwitch, EmpireCameraPullback, TitanfallWalkerHud, StarWarsLocalization];
     public static string[] RequiredCompanionsForMode(string mode) => mode switch
@@ -103,6 +104,25 @@ public static class HellForgePreset
 
     public static bool IsOptionalModeOverlay(HellForgeMod mod) => OptionalOverlayTargetMode(mod) != null;
 
+    public static bool IsOptionalLegoArcadeOverlay(HellForgeMod mod)
+    {
+        ArgumentNullException.ThrowIfNull(mod);
+        if (HellForgePack.IsStarWarsOverhaulMod(mod) || AllModeCompanions.Contains(mod.Id, StringComparer.Ordinal))
+            return false;
+        if (Required.Any(r => string.Equals(r.Id, mod.Id, StringComparison.Ordinal)))
+            return false;
+        var id = mod.Id ?? "";
+        if (string.Equals(id, LegoArcadeStudBlaster, StringComparison.Ordinal))
+            return true;
+        var name = mod.Name ?? "";
+        return id.Contains("lego-arcade", StringComparison.OrdinalIgnoreCase) ||
+               id.Contains("lego_arcade", StringComparison.OrdinalIgnoreCase) ||
+               id.Contains("lego-stud", StringComparison.OrdinalIgnoreCase) ||
+               id.Contains("stud-blaster", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("LEGO Arcade", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("LEGO Star Wars Arcade", StringComparison.OrdinalIgnoreCase);
+    }
+
     public static bool OverlayMatchesMode(string overlayTarget, string mode) => overlayTarget switch
     {
         "empire" => string.Equals(mode, "empire", StringComparison.OrdinalIgnoreCase),
@@ -158,7 +178,7 @@ public static class HellForgePreset
         ("local.operation-reroller", "Operation Reroller", "0.1.6"),
         (FasterCorpseCleanup, "Faster Corpse Cleanup", "1.0.6-clonedivers.22"),
         ("cowboybingus.vanilla-plus-megapack", "Vanilla Plus Megapack", "0.2.1-clonedivers.5"),
-        ("local.heavy-seaf-presence", "Heavy SEAF Presence Everywhere", "1.2.0-clonedivers.47"),
+        ("local.heavy-seaf-presence", "Heavy SEAF Presence Everywhere", "1.2.0-clonedivers.48"),
         ("local.mod-9fd7880666f6", "SEAF Squad Stratagems", "0.1.4-clonedivers.3"),
         (BingusSharedLoader, "Bingus Shared Loader - v20", ""),
         (GuardDogs, "Smarter Guard Dogs & Sentries 5.2.0", "")

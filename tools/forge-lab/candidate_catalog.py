@@ -1,4 +1,4 @@
-"""Rebuild the r31 QA catalog from the published r28 catalog, checked source packages and official Forge content hashes.
+"""Rebuild the r32 QA catalog from the published r31 catalog, checked source packages and official Forge content hashes.
 
 This command never publishes, installs, downloads, or modifies a profile. Run from a
 clean source checkout after the component builds. With --archives, verify all 19
@@ -16,7 +16,7 @@ import subprocess
 import zipfile
 
 from qa_manifest import RESOURCES, check_identity, identity, policy, read, require, sha
-from scope_ledger import MEMBERSHIP, R31_RELEASE as PLANNED, check_r31_pins
+from scope_ledger import MEMBERSHIP, R32_RELEASE as PLANNED, check_r32_pins
 
 REPO = RESOURCES.parents[1]
 
@@ -44,23 +44,24 @@ CHANGES = {
                                      "Support potato256 Stormtrooper Salute chest hashes and gate salute latch on verified SND_NOSTOP playback and cooldown"),
     "clonedivers.lego-compact-leaf-writer": ("lego-compact-leaf-writer", "0.2.13", "C06",
                                                "Refresh compact garment ownership during a local avatar handoff"),
-    "clonedivers.clean-exit": ("clean-exit", "0.3.8", "R01 R02 R03",
-                               "Expand Stingray cloth pools, guard SceneGraph/PoseOutput/cloth handles with cached VirtualQuery spans, and wake renderer teardown waits"),
+    "clonedivers.clean-exit": ("clean-exit", "0.3.9", "R01 R02 R03",
+                               "Add lock-free 16-slot co-op flight-recorder breadcrumbs for ship-join freezes and host-departure drops alongside VirtualQuery cache filters"),
     "clonedivers.empire-tie-switch": ("empire-tie-switch", "0.4.9", "C05 W01 R04",
                                       "Check base, repaired and legacy Empire profiles in order and retain Republic fallback"),
-    "clonedivers.titanfall-walker-hud": ("titanfall-walker-hud", "0.1.12", "W05 W06", "Clear walker readings on a change of rider or mission during an update"),
+    "clonedivers.titanfall-walker-hud": ("titanfall-walker-hud", "0.2.0", "W05 W06",
+                                         "Add Imperial Kuat Drive Yards AT-ST targeting visor by default on 106-node walkers and calibrate 2.28x canopy view"),
     "clonedivers.starwars-localization": ("starwars-localization", "0.2.26", "C03 C04 C08 C09 R06 R07",
                                           "Align Empire r72 Armory labels, localize enemy and outpost names and ship prefixes, and remove debug citations"),
     "vibeslacker.dedicated-melee-slot": ("dedicated-melee-slot", "1.5.2-clonedivers.18", "C07 R02 R04",
                                          "Anchor Drop Prep melee badge below Ready Up, switch picker toggle to F6 and repair Entrenchment Tool discovery"),
-    "clonedivers.chaos-invasions": ("chaos-invasions", "0.5.105", "R01 R02 R04 R05 R06 G01a G02 G03 G04 G05 G06 W01 W03 W04 W05",
-                                    "Wait for a complete co-op roster, repeat client readiness, preserve D12 patrol limits and reuse walking counts"),
+    "clonedivers.chaos-invasions": ("chaos-invasions", "0.5.106", "R01 R02 R04 R05 R06 G01a G02 G03 G04 G05 G06 W01 W03 W04 W05",
+                                    "Add Dynamic Galactic Battle Director modes and 2s host hot-reload while preserving co-op roster readiness and D12 patrol limits"),
     "local.faster-corpse-cleanup": ("faster-corpse-cleanup", "1.0.6-clonedivers.22", "R02 R04 G03",
                                     "Pause cleanup during squad wipes and mission transitions, protect visible wrecks and accept legacy galactic-civil-war host options"),
     "cowboybingus.vanilla-plus-megapack": ("vpm-compat", "0.2.1-clonedivers.5", "G08",
                                            "CowboyBingus compatibility adapter with bounded retries for unreadable startup data"),
-    "local.heavy-seaf-presence": ("heavy-seaf-presence", "1.2.0-clonedivers.47", "R01 R02 R04 R05 W01 W02 W05",
-                                  "Limit beacon reinforcements by squad role and capacity, count Chaos variants and cap new SEAF admissions at 64 with Smarter Allies"),
+    "local.heavy-seaf-presence": ("heavy-seaf-presence", "1.2.0-clonedivers.48", "R01 R02 R04 R05 W01 W02 W05",
+                                  "Add Dynamic Battle Director escalation, adaptive wave ceilings, behind-enemy-lines dropship suppression and 2s host hot-reload"),
     "clonedivers.doubled-stratagems": ("doubled-stratagems", "0.2.1", "X01 R06 A07",
                                        "Choose up to nine unique stratagems in a 5+4 D11 and D12 Drop Prep grid with a vertical mission HUD"),
 }
@@ -128,7 +129,7 @@ def content_hash(cli: Path, path: Path) -> str:
 
 
 def assign_download_urls(catalog: dict, previous: dict) -> None:
-    """Apply the r31 hosting policy to verified artifacts without changing their identities."""
+    """Apply the r32 hosting policy to verified artifacts without changing their identities."""
     prior = {a["Id"]: a for a in previous["Artifacts"]}
     for art in catalog["Artifacts"]:
         mid = art["Id"]
@@ -137,15 +138,15 @@ def assign_download_urls(catalog: dict, previous: dict) -> None:
             art["Url"] = prior[mid]["Url"]
         else:
             art["Url"] = PLANNED + art["Url"].rsplit("/", 1)[-1]
-    check_r31_pins(catalog)
+    check_r32_pins(catalog)
 
 
 def generate(cli: Path, root: Path = REPO, archives: Path | None = None) -> tuple[dict, dict]:
     resources = root / "Clonedivers/Resources"
-    bases = [read(resources/f"forge-gameplay-build25480438-r{v}.json") for v in (21, 22, 23, 24, 25, 26, 27, 28)]
+    bases = [read(resources/f"forge-gameplay-build25480438-r{v}.json") for v in (21, 22, 23, 24, 25, 26, 27, 28, 30, 31)]
     result = deepcopy(bases[-1])
-    require(result["Id"] == "build25480438-r28", "wrong base")
-    result["Id"] = "build25480438-r31"
+    require(result["Id"] == "build25480438-r31", "wrong base")
+    result["Id"] = "build25480438-r32"
     existing_ids = {a["Id"] for a in result["Artifacts"]}
     removed = {k for k, v in MEMBERSHIP.items() if v["change"] == "removed"} & existing_ids
     result["Artifacts"] = [a for a in result["Artifacts"] if a["Id"] not in removed]
@@ -185,7 +186,6 @@ def generate(cli: Path, root: Path = REPO, archives: Path | None = None) -> tupl
         witnesses[mid] = {"owners": owners.split(), "archive": art["Sha256"], "content": digest,
                           "members": check["members"]}
     require(witnesses, "no changed component")
-    bases.append(read(resources / "forge-gameplay-build25480438-r30.json"))
     assign_download_urls(result, bases[-1])
     check_identity(identity(result), [identity(doc) for doc in bases])
     return result, witnesses

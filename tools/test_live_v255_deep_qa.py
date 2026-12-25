@@ -694,7 +694,7 @@ class DesktopTests(unittest.TestCase):
     def screen(self, name="Empire", cta="LAUNCH EMPIREDIVERS"):
         return [dict(name=text, id="HeroPrimaryButton" if i == 1 else str(i),
                      status="Selected" if i == 0 else "", enabled=True)
-                for i, text in enumerate((name, cta, "Ready to play", "r31-85d9 · v2.6.1", "Active"))]
+                for i, text in enumerate((name, cta, "Ready to play", "r32-946c · v2.7.0", "Active"))]
 
     def test_gui_states(self):
         for name, cta, palette in [("Empire", "LAUNCH EMPIREDIVERS", "#ef4444"),
@@ -714,14 +714,14 @@ class DesktopTests(unittest.TestCase):
         for warning in ("Review duplicate or custom mods", "HellForge flagged mod conflicts"):
             with self.assertRaises(qa.Blocked):
                 qa.validate_gui(self.screen(), "empire", warning, image)
-        for code in ("r31-0000 · v2.6.1", "r31-AAAA · v2.5.4", "r28-7233 · v2.6.1", "v2.6.1"):
+        for code in ("r32-0000 · v2.7.0", "r32-AAAA · v2.5.4", "r31-85d9 · v2.7.0", "v2.7.0"):
             rows = self.screen()
             rows[3]["name"] = code
             with self.assertRaises(qa.Blocked):
                 qa.validate_gui(rows, "empire", "", image)
 
     def test_voice_mod_and_companions(self):
-        versions = {qa.WRITER: "0.2.14", qa.CAMERA: "0.1.16", qa.HUD: "0.1.12"}
+        versions = {qa.WRITER: "0.2.14", qa.CAMERA: "0.1.16", qa.HUD: "0.2.0"}
         for mode in ("empire", "clones", "regular"):
             mods = [dict(id=mid, version=version, enabled=qa.enabled(mid, mode)) for mid, version in versions.items()]
             mods += [dict(id=mid, enabled=mode == k) for k, (mid, _) in qa.PACK.items()]
@@ -845,10 +845,11 @@ class ReleaseInputTests(unittest.TestCase):
         with self.assertRaisesRegex(qa.Blocked, "changed retained download"):
             qa.artifacts(catalog, [])
 
-    def test_preflight_rejects_stale_r31_archives(self):
-        for mid, old in ((qa.SEAF, "1.2.0-clonedivers.46"), (qa.CLEAN, "0.3.7"), ("clonedivers.starwars-localization", "0.2.25"),
+    def test_preflight_rejects_stale_r32_archives(self):
+        for mid, old in ((qa.SEAF, "1.2.0-clonedivers.47"), (qa.CLEAN, "0.3.8"), (qa.HUD, "0.1.12"),
+                         ("clonedivers.starwars-localization", "0.2.25"),
                          ("clonedivers.empire-atst-writer", "0.2.13"), ("local.faster-corpse-cleanup", "1.0.6-clonedivers.21"),
-                         (qa.CAMERA, "0.1.15"), (qa.CHAOS, "0.5.104")):
+                         (qa.CAMERA, "0.1.15"), (qa.CHAOS, "0.5.105")):
             for field, stale in (("Version", old), ("Sha256", "0"*64), ("ContentHash", "0"*64)):
                 catalog = qa.read(qa.RESOURCES / qa.CATALOGS["gameplay"])
                 next(row for row in catalog["Artifacts"] if row["Id"] == mid)[field] = stale

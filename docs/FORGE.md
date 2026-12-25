@@ -1,12 +1,12 @@
 # Clonedivers Forge Status
 
-Windows, Linux Forge and its native controller use **2.6.0**. Both platforms target game build `25480438`, HellForge `0.5.0-beta`, engine `0.1.58` and SDK `20`. Check [published versions](STATUS.md) for rollout status and the [setup guide](FORGE-MIGRATION.md) for installation and recovery.
+Windows, Linux Forge and its native controller use **2.7.0**. Both platforms target game build `25480438`, HellForge `0.5.0-beta`, engine `0.1.58` and SDK `20`. Check [published versions](STATUS.md) for rollout status and the [setup guide](FORGE-MIGRATION.md) for installation and recovery.
 
-## Gameplay and appearance in 2.6.0
+## Gameplay and appearance in 2.7.0
 
-The [r31 catalog](../Clonedivers/Resources/forge-gameplay-build25480438-r31.json) pins 19 downloads (8 required and 11 optional defaults) totaling 8,974,025 bytes. The default Squad Match Code is **`r31-85d9`**. The three bundled mods bring the load order to 22 entries before Clones `2026.12.20-r54` or Empire `2026.12.20-r72`. Regular uses the gameplay preset alone.
+The [r32 catalog](../Clonedivers/Resources/forge-gameplay-build25480438-r32.json) pins 19 downloads (8 required and 11 optional defaults) totaling 9,002,288 bytes. The default Squad Match Code is **`r32-946c`**. The three bundled mods bring the load order to 22 entries before Clones `2026.12.20-r54` or Empire `2026.12.20-r72`. Regular uses the gameplay preset alone.
 
-[Windows notes](releases/v2.6.0.md) and [Linux notes](releases/linux-v2.6.0.md) list all seven changes since the published r28 preset. Gameplay verification was limited to single-PC Windows Direct3D 12. Multi-PC co-op and native Linux/Proton gameplay were not run.
+[Windows notes](releases/v2.7.0.md) and [Linux notes](releases/linux-v2.7.0.md) list all eight changes since the published r28 preset. Gameplay verification was limited to single-PC Windows Direct3D 12. Multi-PC co-op and native Linux/Proton gameplay were not run.
 
 ## Historical Gameplay Preset & Appearance Catalogs (`2.2.2` / `0.11.2`)
 
@@ -24,7 +24,7 @@ The previous 2.2.2 launcher installed this preset through the official CLI:
 
 ## Historical qualification, migration and open boundaries
 
-The following records describe earlier releases. See the 2.6.0 notes above for current limits.
+The following records describe earlier releases. See the 2.7.0 notes above for current limits.
 
 - **Verified played-through on Windows Direct3D (`D:\HellForge`):** `22` fresh `helldivers2.exe` processes (`10` in `v2.1.4` + `3` multi-tier `r12` runs in `v2.1.5` + `6` locked-seed `v2.2.0` runs + `3` `r53` `80/20` `mixed-droids` verification runs) verified `Empire r52/r53` across `full`/`reduced1024`/`potato256` (`7.83–7.94 GiB` vs `15.82–16.76 GiB` Dedicated VRAM, `-49.8%` to `-51.8%`), `Clones r23`, counterbalanced `A1-B1-B2-A2` Difficulty-10 `r12` vs `r13` (`99.29` -> **`109.82` Avg FPS `+10.6%`**, `20.38` -> **`14.18 ms` `p99` `-30.4%`**), `UK1-UK2` **Level 12: Clone Wars** (`942.0 m` / `2.79 km²` battlefield, **`3,094`–`3,095` peak theater units**, **`59.17` Median FPS**), and `EmpireDivers r53` `80/20` `mixed-droids` (`108.99` Median FPS on D10, `clean-quit` `code=0`, `0` dumps, `13/13` + `41/41` `D:\HellForge` files byte-exact restored).
 - **Open verification outside locked single-PC Windows Direct3D:** Multi-PC human co-op sessions ([squad acceptance](HELLFORGE-SQUAD-ACCEPTANCE.md)), native Linux Proton gameplay (CI qualifies `.deb`/portable upgrades and `xvfb` GUI startup across Ubuntu `22.04`/`24.04`/`26.04`), interactive unlocked-desktop player keybind throws for Eagle TIE sorties (`SendInput` was blocked behind the Windows lock screen during overnight runs), and low-VRAM physical GPU testing.

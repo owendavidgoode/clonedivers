@@ -36,7 +36,7 @@ if($packagedHash -ne $sourceHash -or
 }
 Assert-LinuxBridgeHeader $packagedBridge
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../LICENSE') -Destination (Join-Path $output 'LICENSE-CLONEDIVERS.txt')
-$metadata=[ordered]@{format=1;bridgeVersion='2.6.1';bridgeSha256=$packagedHash;gameBuild='25480438';
+$metadata=[ordered]@{format=1;bridgeVersion='2.7.0';bridgeSha256=$packagedHash;gameBuild='25480438';
  control='native-linux';hellforge='0.5.0-beta';engine='0.1.58';modSdk=20;
  qualification='Native control/package checks; actual Linux capture, gameplay and multiplayer need separate acceptance';
  runtime='Uses the installed official native CLI/backend/launcher and full official namespace/sandbox/relay helpers. No 0.3 helper scripts are overlaid.'}

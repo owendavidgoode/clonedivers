@@ -270,10 +270,10 @@ public sealed class SquadReportClient
     public static string NormalizeDirectorMode(string? directorMode) =>
         (directorMode ?? "").Trim().ToLowerInvariant() switch
         {
-            "campaign-arc" => "campaign-arc",
-            "adaptive-frontline" => "adaptive-frontline",
-            "behind-enemy-lines" => "behind-enemy-lines",
-            _ => "standard"
+            HostMutatorConfig.CampaignArcDirectorMode => HostMutatorConfig.CampaignArcDirectorMode,
+            HostMutatorConfig.AdaptiveFrontlineDirectorMode => HostMutatorConfig.AdaptiveFrontlineDirectorMode,
+            HostMutatorConfig.BehindEnemyLinesDirectorMode => HostMutatorConfig.BehindEnemyLinesDirectorMode,
+            _ => HostMutatorConfig.DefaultDirectorMode
         };
 
     public static SquadPresenceReport SanitizePresenceReport(SquadPresenceReport r)

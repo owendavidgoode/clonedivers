@@ -56,7 +56,7 @@ HD2H = BASE / "project/clonedivers-lab/holistic-harness"
 HF = BASE / "qa/r22-24/HellForge"
 GAME = HF / "game/bin/helldivers2.exe"
 RESOURCES = TOOLS.parent / "Clonedivers/Resources"
-CATALOGS = {"gameplay": "forge-gameplay-build25480438-r31.json",
+CATALOGS = {"gameplay": "forge-gameplay-build25480438-r32.json",
             "empire": "hellforge-empire-r72.json", "commandos": "hellforge-clones-r54.json"}
 BASELINE = STAGING / "qa-baseline-v255-manifest.json"
 BUILD = "25480438"
@@ -366,9 +366,9 @@ def validate_gui(elements, mode, screen_text, button):
     if not play:
         palette = (r > 140) & (b < 120) & ((g < .6*r) if mode == "empire" else (g > .45*r) & (g < .9*r))
     require(palette.mean() >= .15, "inactive launch color")
-    match = re.search(r"\b(r31-[a-f0-9]{4})\s*[·•\-]?\s*v2\.6\.1(?![.\w])", visible, re.I)
+    match = re.search(r"\b(r32-[a-f0-9]{4})\s*[·•\-]?\s*v2\.7\.0(?![.\w])", visible, re.I)
     require(match and not match[1].endswith("-0000"), "footer version or match code missing")
-    return {"mode": mode, "code": match[1], "version": "2.6.1", "warnings": 0, "cta": cta[0]["name"]}
+    return {"mode": mode, "code": match[1], "version": "2.7.0", "warnings": 0, "cta": cta[0]["name"]}
 
 
 # Native receipts must come from one new session, after E, and on both sides
@@ -1510,9 +1510,9 @@ def staged_launcher(directory):
 def artifacts(catalog, roots):
     require(str(catalog["GameBuild"]) == BUILD and re.fullmatch(rf"build{BUILD}-r\d+[a-z0-9]*", catalog["Id"]),
             "wrong gameplay catalog")
-    from scope_ledger import check_r31_pins
+    from scope_ledger import check_r32_pins
     try:
-        check_r31_pins(catalog)
+        check_r32_pins(catalog)
     except ValueError as error:
         raise Blocked(str(error)) from error
     versions, paths = {}, {}

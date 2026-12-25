@@ -1265,7 +1265,9 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             if (preferences.InstallRoot is { } root && !installationMissing && !IsGameProcessRunning() &&
                 lastMods is { Mods.Count: > 0 })
             {
-                var overlays = lastMods.Mods.Where(m => ForgeDirectorConfig.IsOptionalLegoArcadeOverlayMod(m) && m.Enabled != enabled).ToArray();
+                var overlays = lastMods.Mods.Where(m =>
+                    (ForgeDirectorConfig.IsOptionalLegoArcadeOverlayMod(m) && m.Enabled != enabled) ||
+                    (enabled && !m.Enabled && (m.Id == HellForgePreset.LegoCompactLeafWriter || m.Id == HellForgePreset.EmpireLegoYoda))).ToArray();
                 if (overlays.Length > 0)
                 {
                     var cmds = HellForgeForm.CreateCommands(HellForgeCommands.ValidateRoot(root));

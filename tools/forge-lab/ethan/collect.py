@@ -119,7 +119,7 @@ def installation(app, forge, expected, bridge):
                          and file_hash(app, BRIDGE) == bridge == companion.get("bridgeSha256"),
         "companion": all(companion.get(k) == v for k, v in {
             "format": 1, "gameBuild": "25480438", "control": "native-linux", "engine": "0.1.58",
-            "bridgeVersion": "2.6.1", "modSdk": 20, "hellforge": "0.5.0-beta"}.items()),
+            "bridgeVersion": "2.7.0", "modSdk": 20, "hellforge": "0.5.0-beta"}.items()),
         "build": install.get("schemaVersion") == 1 and install.get("buildId") == "25480438",
         "engine": build.get("engine") == "0.1.58" and
                   bool(re.fullmatch(r"0\.5\.0-beta(?: \([0-9a-f]{7,40}\))?", str(build.get("version")))),

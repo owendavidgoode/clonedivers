@@ -121,7 +121,7 @@ SOURCE_RULES = {
     "R08 R03": "TelemetryStore.cs",
     "R03 R04": "CrashTriage.cs ForgeExitEvidence.cs SessionLog.cs",
     "R03 R08": "HellForgeModels.cs",
-    "L01a R08": "HellForgeRecovery.cs HellForgeGameSetup.cs HellForgeSetup.cs HellForgeUpgrade.cs",
+    "L01a R08": "HellForgeRecovery.cs HellForgeGameSetup.cs HellForgeSetup.cs HellForgeUpgrade.cs ForgeLauncherUpdate.cs",
     "L02a R03": "DiscordRpcClient.cs",
     "L02a L01a": "LauncherExperience.cs",
     "R04 L01a": "UltrakillRuntimeProfile.cs",
@@ -145,6 +145,7 @@ CLIENT.update({
     "Clonedivers.Linux/LinuxForgePlayer.cs": "R08 L02a",
     "Clonedivers.Linux/LinuxForgeTransport.cs": "R03 R08",
     "Clonedivers.Linux/Installer.cs": "L01a R03 R07",
+    "Clonedivers.Linux/LauncherUpdates.cs": "L01a R03 R08",
     "Clonedivers.Linux/LauncherWindow.cs": "L02a L01a R03",
     "Clonedivers.Linux/Program.cs": "L01a L02a R03",
     "Clonedivers.ForgeBridge/PlayerCommands.cs": "R08 L01a R03",
@@ -191,6 +192,7 @@ CIS_FLEET_TESTS = (
     "forge-mods/cis-fleet/tests/bridge_scene_probe_test.lua",
     "forge-mods/cis-fleet/tests/bridge_transit_minimal_probe.lua",
     "forge-mods/cis-fleet/tests/bridge_transit_minimal_probe_test.lua",
+    "forge-mods/cis-fleet/tests/empire_fleet_test.lua",
     "forge-mods/cis-fleet/tests/fleet_test.lua",
     "forge-mods/cis-fleet/tests/walker_entry_probe.lua",
 )
@@ -326,6 +328,7 @@ MEMBERSHIP = {
 # Check both archive bytes and HellForge identity before projecting a preset or staging QA.
 R28_RELEASE = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/"
 R31_RELEASE = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-24-r31/"
+R32_RELEASE = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-25-r32/"
 R31_PINS = {
     "clonedivers.clean-exit": (
         "0.3.8", "d5be5fde23bbe0c56890c04515ae800f606da0234b75d3569b50903ea1c8c20e",
@@ -349,10 +352,36 @@ R31_PINS = {
         "0.1.16", "85152f28b9ec340b32b0850efcb3a739d737d88c9ba282b2be142ff8ebc792e9",
         "6e9c5c00651d61b6549876eece16f7cdbad1c9828dd5d436837257050e2c93e9"),
 }
+R32_PINS = {
+    "clonedivers.clean-exit": (
+        "0.3.9", "a48335e30ed89da059c80c824856033593c3800db40970a0c088a96853ac822b",
+        "c25f940a5788ec1f7759ec18aeaf233719c28562dd4c34dd49741a68d070cdbd"),
+    "clonedivers.titanfall-walker-hud": (
+        "0.2.0", "663df63f52b8d3980bbcf9ffccd9fc62040e1ba35a389f7de251db92a807d999",
+        "5522ac08bfaf20693dfcd5f2c8b8e45c710ee826b4c9abb4abcebfc608af17bb"),
+    "clonedivers.chaos-invasions": (
+        "0.5.106", "a6d3488ec039b06a73d8101d96af227eeb574e3fcffdc781a3ac26cfd30cc49d",
+        "4f12f37074ea896dadfacfd36152a5138f090905473e688b9eb9036010e8a0c6"),
+    "clonedivers.starwars-localization": (
+        "0.2.26", "7bb26c27032662f103d978b50edda670f1ce705ba5e82c32da104f5b27e96227",
+        "7c185a80957513c90828e5ef78f50d845487cbd65df09cb667738602b954e026"),
+    "local.heavy-seaf-presence": (
+        "1.2.0-clonedivers.48", "0783bb50759f2d9f3ca8c4f857c52139b51b1cd3b6fc15981c7a0efc6564fac9",
+        "9e37e5ae1743a7c698a9ff6bf0e27ea6d7237b1d778e06dd3a24fbd0ac765696"),
+    "clonedivers.empire-atst-writer": (
+        "0.2.14", "418ed9dd9fd7ddeb92c90ca23127d95f6b506fa7d7da844431ffd236048af6bc",
+        "c598bba9d9d2686e5678bb7364ceab61e08ec7b67213469ee6cf10a1e80038c6"),
+    "local.faster-corpse-cleanup": (
+        "1.0.6-clonedivers.22", "51ef6c807aabe60a2a2384c9c7055da37fb8c7d2baa00dd6c4fc57b0e3f8c756",
+        "266aadc1a0543a8afc969434e1b05b34d08228562e8e0d6544c89fb53cc1ad99"),
+    "clonedivers.empire-camera-pullback": (
+        "0.1.16", "85152f28b9ec340b32b0850efcb3a739d737d88c9ba282b2be142ff8ebc792e9",
+        "6e9c5c00651d61b6549876eece16f7cdbad1c9828dd5d436837257050e2c93e9"),
+}
 
 
-def check_r31_pins(catalog: dict) -> None:
-    require(catalog["Id"] == "build25480438-r31", "expected build25480438-r31")
+def _check_catalog_pins(catalog: dict, expected_id: str, release_prefix: str, pins: dict, tag_label: str) -> None:
+    require(catalog["Id"] == expected_id, f"expected {expected_id}")
     entries = {a["Id"]: a for a in catalog["Artifacts"]}
     require(len(entries) == len(catalog["Artifacts"]) == len({a["Url"] for a in entries.values()}) == 19,
             "expected 19 unique gameplay downloads")
@@ -364,12 +393,20 @@ def check_r31_pins(catalog: dict) -> None:
         require(entries.get(mid) == original, f"changed retained download for {mid}")
     for mid in entries.keys() - retained.keys():
         url = entries[mid]["Url"]
-        require(url.startswith(R31_RELEASE) and re.fullmatch(r"[A-Za-z0-9._-]+\.zip", url[len(R31_RELEASE):]),
-                f"expected r31 archive URL for {mid}")
-    for mid, expected in R31_PINS.items():
+        require(url.startswith(release_prefix) and re.fullmatch(r"[A-Za-z0-9._-]+\.zip", url[len(release_prefix):]),
+                f"expected {tag_label} archive URL for {mid}")
+    for mid, expected in pins.items():
         row = entries.get(mid, {})
         require((row.get("Version"), row.get("Sha256"), row.get("ContentHash")) == expected,
-                f"unexpected r31 pins for {mid}")
+                f"unexpected {tag_label} pins for {mid}")
+
+
+def check_r31_pins(catalog: dict) -> None:
+    _check_catalog_pins(catalog, "build25480438-r31", R31_RELEASE, R31_PINS, "r31")
+
+
+def check_r32_pins(catalog: dict) -> None:
+    _check_catalog_pins(catalog, "build25480438-r32", R32_RELEASE, R32_PINS, "r32")
 
 
 APPEARANCE_CHECKS = ["Clonedivers.Tests/AppearanceCatalogTests.cs",
@@ -485,6 +522,10 @@ CLIENT_EXTRA_TESTS = {
                                               "Clonedivers.Linux.Tests/LinuxForgePlayerTests.cs"],
     "Clonedivers/ForgeExitEvidence.cs": ["Clonedivers.Tests/Milestone1CoreTests.cs",
                                          "Clonedivers.Tests/SupportCollectionDiagnosticsTests.cs"],
+    "Clonedivers/ForgeLauncherUpdate.cs": ["Clonedivers.Tests/StorageTests.cs",
+                                           "Clonedivers.Tests/ForgeMigrationTests.cs"],
+    "Clonedivers.Linux/LauncherUpdates.cs": ["Clonedivers.Linux.Tests/LinuxUpdateCacheTests.cs",
+                                             "Clonedivers.Tests/StorageTests.cs"],
     "Clonedivers/HostMutatorConfig.cs": ["Clonedivers.Tests/StorageTests.cs"],
     "Clonedivers/ManifestStore.cs": ["Clonedivers.Tests/StorageTests.cs",
                                      "Clonedivers.Linux.Tests/LinuxBootstrapTests.cs"],
@@ -582,7 +623,15 @@ V25 = [
      " ".join([*APPEARANCE_CHECKS, "tools/test_frv_package_source.py"])),
     (APPEARANCE_OWNERS + " C07b", "tools/build-lego-stud-blaster-production.py",
      " ".join([*APPEARANCE_CHECKS, "tools/test_lego_stud_production.py"])),
-    (APPEARANCE_OWNERS + " W03b", "tools/clonewars_v23/build_skybox_units.py tools/clonewars_v23/test_capital_art.py",
+    (APPEARANCE_OWNERS + " C07b", "tools/validate-lego-stud-blaster-candidate.py "
+                                  + " ".join(FORGE + leaf for leaf in ("assemble_stud_blaster_candidate.py",
+                                                                       "test_assemble_stud_blaster_candidate.py",
+                                                                       "package_lego_arcade.py",
+                                                                       "test_package_lego_arcade.py")),
+     " ".join([*APPEARANCE_CHECKS, "tools/test_lego_stud_production.py",
+               FORGE + "test_assemble_stud_blaster_candidate.py", FORGE + "test_package_lego_arcade.py"])),
+    (APPEARANCE_OWNERS + " W03b", "tools/clonewars_v23/build_skybox_units.py tools/clonewars_v23/skybox_meshes.py "
+                                  "tools/clonewars_v23/test_capital_art.py",
      " ".join([*APPEARANCE_CHECKS, "tools/clonewars_v23/test_capital_art.py"])),
     # New one-shot builders without unit tests of their own. Their archives
     # are reviewed through the appearance catalog checks when composed.
@@ -599,6 +648,8 @@ V25 = [
      " ".join([*APPEARANCE_CHECKS, "tools/test_clones_r53.py"])),
     (APPEARANCE_OWNERS + " W02", FORGE + "build_lambda_wings.py " + FORGE + "test_lambda_wings.py",
      " ".join([*APPEARANCE_CHECKS, FORGE + "test_lambda_wings.py"])),
+    (APPEARANCE_OWNERS, " ".join(FORGE + leaf for leaf in ("gcw_fleet.py", "test_gcw_fleet.py")),
+     " ".join([*APPEARANCE_CHECKS, FORGE + "test_r70.py", FORGE + "test_gcw_fleet.py"])),
     (APPEARANCE_OWNERS, " ".join(FORGE + leaf for leaf in (
         "r70_assets.py", "r70_beacon.py", "r70_build.py", "r70_census.py", "r70_compile.py",
         "r70_evidence.py", "r70_field.py", "r70_finish.py", "r70_fit.py", "r70_fleet.py",
@@ -677,10 +728,12 @@ def describe(path: str, *, deleted: bool = False) -> tuple[str, list[str]]:
                 "tools/forge-lab/release-review.md"}:
         return "A07 Q04", ["tools/forge-lab/test_release_review.py", *RELEASE_CHECKS]
     if path in {"telemetry/src/index.ts", "telemetry/src/schema.ts", "telemetry/src/ui.ts",
-                "telemetry/migrations/0003_launcher_events.sql",
-                "telemetry/test/report-privacy.test.ts", "telemetry/test/worker.test.ts"}:
+                "telemetry/migrations/0003_launcher_events.sql", "telemetry/migrations/0004_squad_presence.sql",
+                "telemetry/test/report-privacy.test.ts", "telemetry/test/schema.test.ts", "telemetry/test/worker.test.ts"}:
         return "R08 R03 A07", ["telemetry/test/report-privacy.test.ts", "telemetry/test/schema.test.ts",
                                "telemetry/test/worker.test.ts"]
+    if path in {"tools/build-pack-deltas.py", "tools/sign-release.ps1"}:
+        return "R07 C03 C06 Q03 A07", ["Clonedivers.Tests/StorageTests.cs", *RELEASE_CHECKS]
     if path in {"tools/publish-app.ps1", "tools/publish-pack.ps1", "tools/test-publish-pack.ps1"}:
         return "Q03 A07", ["tools/test-publish-pack.ps1", *RELEASE_CHECKS]
     if path in {"tools/publish-tested-assets.ps1", "tools/test-publish-tested-assets.ps1"}:
@@ -729,7 +782,7 @@ def describe(path: str, *, deleted: bool = False) -> tuple[str, list[str]]:
         return COMPONENTS[folder], tests
     # A previous RC can contain revisions that never shipped. Keep the reviewed
     # allowlists for files present in the target tree.
-    if (re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r(?:2[2-8]|30|31)\.json", path)
+    if (re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r(?:2[2-8]|30|31|32)\.json", path)
             or deleted and re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r[0-9]+\.json", path)):
         return "L01a A07 R08", CATALOG_CHECKS
     if (re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones-r(?:30|31|41|42|44|45|46|47|48|49|50|51|52|54)|empire-r(?:59|60|64|65|66|67|68|69|70|72))\.json", path)
@@ -749,6 +802,7 @@ def describe(path: str, *, deleted: bool = False) -> tuple[str, list[str]]:
                 "docs/releases/linux-v2.5.5.md", "docs/releases/v2.5.5.md",
                 "docs/releases/linux-v2.6.0.md", "docs/releases/v2.6.0.md",
                 "docs/releases/linux-v2.6.1.md", "docs/releases/v2.6.1.md",
+                "docs/releases/linux-v2.7.0.md", "docs/releases/v2.7.0.md",
                 "docs/SEAF-COMPATIBILITY-PERMISSION.md", "docs/FORGE-MOD-COVERAGE.md",
                 "docs/DEVELOPING.md", "docs/FORGE.md", "docs/LINUX.md", "docs/TEAM-SETUP.md",
                 "docs/HELLFORGE-SQUAD-ACCEPTANCE.md", "docs/PLAYTEST.md", "docs/PERFORMANCE-TESTING.md",
@@ -873,7 +927,7 @@ def changed_content(versions: list[dict], flags: dict) -> dict:
             and mods[2].keys() == (mods[1].keys() - removed) | set(added), "unreviewed mod membership")
     require(("clonedivers.doubled-stratagems" in mods[2]) is flags["doubleStratagem"],
             "doubleStratagem flag disagrees with gameplay catalog")
-    check_r31_pins(latest["catalog"])
+    check_r32_pins(latest["catalog"])
     mod_plan = {}
     membership = {}
     for mid, entry in MEMBERSHIP.items():
@@ -898,8 +952,8 @@ def changed_content(versions: list[dict], flags: dict) -> dict:
             folder = "heavy-seaf-presence"
         # Moving an unchanged archive to the new tag is not a source change.
         # Only the approved prefix may change, never the filename or any other field.
-        relocated = [dict(old, Url=R31_RELEASE + old["Url"].rsplit("/", 1)[-1])
-                     if art["Url"].startswith(R31_RELEASE) else old for old in prior[:2]]
+        relocated = [dict(old, Url=R32_RELEASE + old["Url"].rsplit("/", 1)[-1])
+                     if art["Url"].startswith(R32_RELEASE) else old for old in prior[:2]]
         changed = art != relocated[0]
         require(not changed or folder in MOD_TEST, f"unowned archive {mid}")
         owners = COMPONENTS[folder].split() if folder else ["L01a"]

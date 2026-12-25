@@ -239,11 +239,11 @@ public static class WhatsNewFetcher
 
     static readonly IReadOnlyList<string> DefaultFallbackLines =
     [
-        "Setup, sync, pack apply, update, and launch health now report automatically when report sharing is enabled.",
-        "Clean Exit guards against three crashes and fixes a gradual drop in frame rate.",
-        "Windows setup checks the selected drive and prepares a fresh profile folder before account sync.",
-        "Cleanup keeps backups and paused downloads. You can recover interrupted mod imports more safely.",
-        "Chaos waits for the full squad in co-op. Linux remembers your Galactic War choice."
+        "Home shows active squadmates with a one-click Match Host button to align mode, mods, and Battle Director.",
+        "Battle Director adds Standard, Campaign Arc, Adaptive Frontline, and Behind Enemy Lines with 2s reload.",
+        "Empire AT-ST walkers get a Kuat Drive Yards targeting visor, calibrated canopy view, and skybox fleet.",
+        "Clean Exit 0.3.9 records lock-free co-op flight-recorder breadcrumbs for ship-join freezes and drops.",
+        "Self-updates verify ECDSA P-256 signatures and appearance packs support compressed binary delta patches."
     ];
 
     static string CleanMarkdownLine(string input)

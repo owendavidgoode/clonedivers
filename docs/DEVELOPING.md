@@ -7,9 +7,9 @@ Release workflow: [PUBLISHING.md](PUBLISHING.md). Older preflight details are
 The launcher targets **.NET 8** with a shared **Avalonia 11** dark Star Wars UI across
 Windows (`Clonedivers`, `net8.0-windows` with `--classic` WinForms and `--steam` recovery
 fallbacks retained) and Linux (`Clonedivers.Linux` + `Clonedivers.ForgeBridge` native
-controller `HellForge.Launcher.ClonediversBridge`). All three target `2.6.0`.
+controller `HellForge.Launcher.ClonediversBridge`). All three target `2.7.0`.
 Their project files select `hellforge-empire-r72.json`, `hellforge-clones-r54.json` and
-`forge-gameplay-build25480438-r31.json` under `Clonedivers/Resources/`. Run
+`forge-gameplay-build25480438-r32.json` under `Clonedivers/Resources/`. Run
 `python tools/forge-lab/package_pins.py` to check the project inputs against the preset.
 Native and Lua mods live under `forge-mods/`. The target runtime uses SDK 20.
 See [Linux setup and checks](LINUX.md) and [mod coverage](FORGE-MOD-COVERAGE.md).

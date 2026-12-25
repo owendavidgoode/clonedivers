@@ -1,6 +1,5 @@
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 
 namespace Clonedivers.Ui;
 
@@ -24,10 +23,10 @@ public sealed record ForgeBattleDirectorOption(
 
 public static class ForgeDirectorConfig
 {
-    public const string Standard = "standard";
-    public const string CampaignArc = "campaign-arc";
-    public const string AdaptiveFrontline = "adaptive-frontline";
-    public const string BehindEnemyLines = "behind-enemy-lines";
+    public const string Standard = HostMutatorConfig.DefaultDirectorMode;
+    public const string CampaignArc = HostMutatorConfig.CampaignArcDirectorMode;
+    public const string AdaptiveFrontline = HostMutatorConfig.AdaptiveFrontlineDirectorMode;
+    public const string BehindEnemyLines = HostMutatorConfig.BehindEnemyLinesDirectorMode;
 
     static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     static readonly JsonSerializerOptions CompanionJsonOptions = new()
@@ -63,52 +62,12 @@ public static class ForgeDirectorConfig
     public static HostMutatorOptions ApplyDirectorBudgets(HostMutatorOptions baseOptions, string? directorMode)
     {
         ArgumentNullException.ThrowIfNull(baseOptions);
-        var dir = NormalizeMode(directorMode);
-        bool isUltrakill = baseOptions.IsUltrakillTheater;
-        bool isCloneWars = baseOptions.TheaterPreset is "clone-wars" or "galactic-civil-war";
-
-        if (!isUltrakill)
-        {
-            return dir == BehindEnemyLines
-                ? baseOptions with { SpawnRadiusMinM = 38, SpawnRadiusMaxM = 160, SeafWaveCeiling = 8 }
-                : baseOptions;
-        }
-
-        return dir switch
-        {
-            CampaignArc => baseOptions with
-            {
-                TargetActiveUnits = isCloneWars ? 820 : 720,
-                VirtualTheaterBudget = isCloneWars ? 2150 : 1800,
-                SpawnRadiusMinM = 50,
-                SpawnRadiusMaxM = 380,
-                SeafWaveCeiling = isCloneWars ? 84 : 60,
-                MapRadiusPermille = 920
-            },
-            BehindEnemyLines => baseOptions with
-            {
-                TargetActiveUnits = isCloneWars ? 680 : 600,
-                VirtualTheaterBudget = isCloneWars ? 1400 : 1200,
-                SpawnRadiusMinM = 38,
-                SpawnRadiusMaxM = 220,
-                SeafWaveCeiling = 8,
-                MapRadiusPermille = 920
-            },
-            _ => baseOptions with
-            {
-                TargetActiveUnits = isCloneWars ? 820 : 720,
-                VirtualTheaterBudget = isCloneWars ? 2050 : 1650,
-                SpawnRadiusMinM = 55,
-                SpawnRadiusMaxM = 365,
-                SeafWaveCeiling = isCloneWars ? 78 : 54,
-                MapRadiusPermille = 920
-            }
-        };
+        return HostMutatorConfig.ApplyDirectorPreset(baseOptions, NormalizeMode(directorMode), baseOptions.UpdatedUtc);
     }
 
     /// <summary>
-    /// Validates and writes <c>clonedivers-host-options.json</c> via <see cref="HostMutatorConfig.Write(string, HostMutatorOptions)"/>
-    /// (preserving corrupt-JSON protection and existing extension fields) and stamps <c>directorMode</c> (and optional <c>legoArcade</c>) atomically.
+    /// Validates and writes <c>clonedivers-host-options.json</c> via <see cref="HostMutatorConfig.Write(string, HostMutatorOptions, bool?)"/>
+    /// in a single locked atomic pass, preserving corrupt-JSON protection and existing extension fields.
     /// </summary>
     public static HostMutatorOptions WriteHostOptions(
         string installRoot,
@@ -116,22 +75,8 @@ public static class ForgeDirectorConfig
         string? directorMode,
         bool? legoArcade = null)
     {
-        var normalizedDirector = NormalizeMode(directorMode);
-        var adjusted = ApplyDirectorBudgets(baseOptions, normalizedDirector);
-        HostMutatorConfig.Write(installRoot, adjusted);
-
-        var path = HostMutatorConfig.GetFilePath(installRoot);
-        var rawBytes = FileSafety.ReadMetadata(path, 64 * 1024);
-        var node = JsonNode.Parse(rawBytes.Span, documentOptions: new JsonDocumentOptions { MaxDepth = 16 }) as JsonObject
-            ?? throw new InvalidDataException("Invalid host options JSON root.");
-        node["directorMode"] = normalizedDirector;
-        if (legoArcade.HasValue)
-            node["legoArcade"] = legoArcade.Value;
-
-        var stampedBytes = Utf8NoBom.GetBytes(node.ToJsonString(new JsonSerializerOptions { WriteIndented = true, MaxDepth = 16 }));
-        if (stampedBytes.Length > 64 * 1024)
-            throw new InvalidDataException("Host mutator options file is oversized.");
-        FileSafety.WriteAtomic(path, stampedBytes);
+        var adjusted = ApplyDirectorBudgets(baseOptions, directorMode);
+        HostMutatorConfig.Write(installRoot, adjusted, legoArcade);
         return adjusted;
     }
 
@@ -144,26 +89,21 @@ public static class ForgeDirectorConfig
         {
             var path = HostMutatorConfig.GetFilePath(installRoot);
             if (!File.Exists(path)) return false;
-            var bytes = FileSafety.ReadMetadata(path, 64 * 1024);
-            using var doc = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 16 });
-            if (doc.RootElement.ValueKind != JsonValueKind.Object) return false;
-            bool found = false;
-            foreach (var prop in doc.RootElement.EnumerateObject())
+            var parsed = HostMutatorConfig.Read(installRoot);
+            directorMode = NormalizeMode(parsed.DirectorMode);
+            if (parsed.Extra != null)
             {
-                if (string.Equals(prop.Name, "directorMode", StringComparison.OrdinalIgnoreCase) &&
-                    prop.Value.ValueKind == JsonValueKind.String)
+                foreach (var (key, value) in parsed.Extra)
                 {
-                    directorMode = NormalizeMode(prop.Value.GetString());
-                    found = true;
-                }
-                else if (string.Equals(prop.Name, "legoArcade", StringComparison.OrdinalIgnoreCase) &&
-                         prop.Value.ValueKind is JsonValueKind.True or JsonValueKind.False)
-                {
-                    legoArcade = prop.Value.GetBoolean();
-                    found = true;
+                    if (string.Equals(key, "legoArcade", StringComparison.OrdinalIgnoreCase) &&
+                        value.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    {
+                        legoArcade = value.GetBoolean();
+                        break;
+                    }
                 }
             }
-            return found;
+            return true;
         }
         catch
         {
@@ -220,22 +160,10 @@ public static class ForgeDirectorConfig
         FileSafety.WriteAtomic(path, bytes);
     }
 
-    public static bool IsOptionalLegoArcadeOverlayMod(HellForgeMod mod)
-    {
-        ArgumentNullException.ThrowIfNull(mod);
-        if (HellForgePack.IsStarWarsOverhaulMod(mod) || HellForgePreset.AllModeCompanions.Contains(mod.Id))
-            return false;
-        if (HellForgePreset.Required.Any(r => string.Equals(r.Id, mod.Id, StringComparison.Ordinal)))
-            return false;
-        var id = mod.Id ?? "";
-        var name = mod.Name ?? "";
-        return id.Contains("lego-arcade", StringComparison.OrdinalIgnoreCase) ||
-               id.Contains("lego_arcade", StringComparison.OrdinalIgnoreCase) ||
-               id.Contains("lego-stud", StringComparison.OrdinalIgnoreCase) ||
-               id.Contains("stud-blaster", StringComparison.OrdinalIgnoreCase) ||
-               name.Contains("LEGO Arcade", StringComparison.OrdinalIgnoreCase) ||
-               name.Contains("LEGO Star Wars Arcade", StringComparison.OrdinalIgnoreCase);
-    }
+    public const string LegoArcadeStudBlasterModId = HellForgePreset.LegoArcadeStudBlaster;
+
+    public static bool IsOptionalLegoArcadeOverlayMod(HellForgeMod mod) =>
+        HellForgePreset.IsOptionalLegoArcadeOverlay(mod);
 }
 
 public static class ForgeSquadLobbyHelper

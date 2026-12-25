@@ -405,8 +405,8 @@ internal static class Milestone1CoreTests
         Directory.CreateDirectory(dir);
 
         var catalogCode = SquadFingerprint.Compute(HellForgeGameplayCatalog.Current);
-        check(System.Text.RegularExpressions.Regex.IsMatch(catalogCode, @"^r31-[0-9a-f]{4}$"),
-              $"SquadFingerprint.Compute(Current) produces short deterministic r31 match code ({catalogCode})");
+        check(System.Text.RegularExpressions.Regex.IsMatch(catalogCode, @"^r32-[0-9a-f]{4}$"),
+              $"SquadFingerprint.Compute(Current) produces short deterministic r32 match code ({catalogCode})");
 
         // Build two player mod lists:
         // Player A: Clonedivers pack + all gameplay:false client code mods enabled + r16 gameplay preset
@@ -417,7 +417,7 @@ internal static class Milestone1CoreTests
             foreach (var req in HellForgePreset.Required)
                 list.Add(new(req.Id, req.Name, true, "fixture", ["gameplay"], req.Id == "skyeshade.hell-forge" ? difficultyVersion : req.Version));
             list.Add(new("skyeshade.vanilla-plus", "Vanilla Plus", true, "fixture", ["gameplay"], ""));
-            list.Add(new(HellForgePreset.ChaosInvasions, "Chaos Invasions", enableChaos, "fixture", ["gameplay", "code"], "0.5.105"));
+            list.Add(new(HellForgePreset.ChaosInvasions, "Chaos Invasions", enableChaos, "fixture", ["gameplay", "code"], "0.5.106"));
             list.Add(new(HellForgePreset.DoubledStratagems, "Doubled Stratagems", true, "fixture", ["gameplay", "code"], "0.2.1"));
 
             foreach (var clientId in new[] { HellForgePreset.CleanExit, HellForgePreset.LegoCompactLeafWriter, HellForgePreset.EmpireLegoYoda, HellForgePreset.EmpireAtstWriter, HellForgePreset.EmpireTieSwitch, HellForgePreset.EmpireCameraPullback, HellForgePreset.TitanfallWalkerHud, HellForgePreset.StarWarsLocalization, HellForgePreset.DedicatedMeleeSlot })
@@ -842,14 +842,14 @@ internal static class Milestone1CoreTests
             extraSearchFolders: [localSourceDir]);
 
         check(report.Healthy && report.Steps.Count == 5 && report.Steps.All(s => s.Passed) &&
-              report.Steps[2].Name == "Gameplay preset (r31)" &&
+              report.Steps[2].Name == "Gameplay preset (r32)" &&
               !report.Steps[2].Detail.Contains("r8", StringComparison.OrdinalIgnoreCase) &&
               report.GameplayModsRepaired >= 1 && report.PackVerified && report.PackRepaired &&
               report.BytesReclaimed >= 512 && !File.Exists(stalePartial) &&
               File.ReadAllText(profilePath) == profileBytes &&
               File.ReadAllText(sealPath) == sealBytes &&
               progressEvents.Count >= 5,
-              "ForgeVerifier runs all 5 check & repair steps, labels Step 3 with dynamic r31 tag, repairs drifted preset & pack, reclaims stale cache, and leaves saves/account untouched");
+              "ForgeVerifier runs all 5 check & repair steps, labels Step 3 with dynamic r32 tag, repairs drifted preset & pack, reclaims stale cache, and leaves saves/account untouched");
 
         // Second run when already healthy performs 0 repairs
         var second = await ForgeVerifier.VerifyAndRepairCoreAsync(
@@ -862,9 +862,9 @@ internal static class Milestone1CoreTests
             selectionOverride: () => fixtureSelection,
             extraSearchFolders: [localSourceDir]);
         check(second.Healthy && second.Steps.Count == 5 && second.GameplayModsRepaired == 0 && !second.PackRepaired &&
-              second.Summary.Contains("r31 gameplay preset", StringComparison.Ordinal) &&
+              second.Summary.Contains("r32 gameplay preset", StringComparison.Ordinal) &&
               !second.Summary.Contains("r8", StringComparison.OrdinalIgnoreCase),
-              "ForgeVerifier second pass confirms clean state with zero redundant repairs and dynamic r31 summary");
+              "ForgeVerifier second pass confirms clean state with zero redundant repairs and dynamic r32 summary");
 
         // Warm-switch & ForgeVerifier handling for mode-scoped local pack.* overlays (e.g. imperial-command-voice-local)
         var empireOverlayDir = Path.Combine(install, "mods", "imperial-command-voice-local");
@@ -1102,11 +1102,11 @@ internal static class Milestone1CoreTests
                 await regClient.InstallGameplayAsync(regClient.GameplayCache, activeMode: "empire");
                 var afterUpgrade = await regClient.ModsAsync();
                 var startedRegular = await regClient.PlayRegularAsync();
-                check(afterUpgrade.Mods.Single(m => m.Id == "local.heavy-seaf-presence").Version == "1.2.0-clonedivers.47" &&
+                check(afterUpgrade.Mods.Single(m => m.Id == "local.heavy-seaf-presence").Version == "1.2.0-clonedivers.48" &&
                       !afterUpgrade.Mods.Any(m => m.Enabled && HellForgePreset.IsModeCompanion(m.Id)) &&
                       HellForgePreset.ModeCompanionProblem(afterUpgrade, "regular") == null &&
                       startedRegular.GetProperty("event").GetString() == "started",
-                      $"{revision} upgrades Heavy SEAF {previous} to .47 while keeping Regular playable and Star Wars companions disabled after cancellation");
+                      $"{revision} upgrades Heavy SEAF {previous} to .48 while keeping Regular playable and Star Wars companions disabled after cancellation");
             }
         }
         finally

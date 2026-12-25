@@ -384,7 +384,7 @@ public static class HostMutatorConfig
         { throw new InvalidDataException("Invalid host options. The existing file was preserved.", e); }
     }
 
-    public static void Write(string installRoot, HostMutatorOptions options)
+    public static void Write(string installRoot, HostMutatorOptions options, bool? legoArcade = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         options.Validate();
@@ -393,7 +393,15 @@ public static class HostMutatorConfig
         {
             // Callers rebuild the known settings. Preserve extensions from the latest valid file.
             var current = Read(installRoot);
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(options with { Extra = current.Extra }, WriteJson);
+            var mergedExtra = current.Extra;
+            if (legoArcade.HasValue)
+            {
+                mergedExtra = mergedExtra != null
+                    ? new Dictionary<string, JsonElement>(mergedExtra, StringComparer.Ordinal)
+                    : new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+                mergedExtra["legoArcade"] = JsonSerializer.SerializeToElement(legoArcade.Value);
+            }
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(options with { Extra = mergedExtra }, WriteJson);
             if (bytes.Length > MaxBytes) throw new InvalidDataException("Host mutator options file is oversized.");
             FileSafety.WriteAtomic(GetFilePath(installRoot), bytes);
         }

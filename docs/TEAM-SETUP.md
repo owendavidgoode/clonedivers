@@ -1,6 +1,6 @@
 # Team setup — current Forge guide
 
-For Windows and Linux Forge 2.6.0, follow the [setup and migration guide](FORGE-MIGRATION.md) on each PC and compare the default Squad Match Code `r31-85d9`. See the [squad checklist](HELLFORGE-SQUAD-ACCEPTANCE.md) and [published versions](STATUS.md). Regular, Clones and Empire use the separate HellForge installation. Launch official online HD2 from Steam.
+For Windows and Linux Forge 2.7.0, follow the [setup and migration guide](FORGE-MIGRATION.md) on each PC and compare the default Squad Match Code `r32-946c`. See the [squad checklist](HELLFORGE-SQUAD-ACCEPTANCE.md) and [published versions](STATUS.md). Regular, Clones and Empire use the separate HellForge installation. Launch official online HD2 from Steam.
 
 ## Historical Steam-era team setup
 

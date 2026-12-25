@@ -22,7 +22,8 @@ public static class SquadFingerprint
         HellForgePreset.EmpireCameraPullback,
         HellForgePreset.TitanfallWalkerHud,
         HellForgePreset.StarWarsLocalization,
-        HellForgePreset.DedicatedMeleeSlot
+        HellForgePreset.DedicatedMeleeSlot,
+        HellForgePreset.LegoArcadeStudBlaster
     };
 
     static readonly HashSet<string> RequiredGameplayIds =
@@ -67,7 +68,7 @@ public static class SquadFingerprint
                 t.Equals("visual", StringComparison.OrdinalIgnoreCase));
             if (hasClientOnlyTag) return false;
         }
-        if (HellForgePreset.IsOptionalModeOverlay(mod)) return false;
+        if (HellForgePreset.IsOptionalModeOverlay(mod) || HellForgePreset.IsOptionalLegoArcadeOverlay(mod)) return false;
 
         // 4. Inspect on-disk manifest if present for custom user mods (symlink-safe).
         if (!string.IsNullOrWhiteSpace(mod.Folder) && !RequiredGameplayIds.Contains(mod.Id))

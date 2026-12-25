@@ -4,11 +4,11 @@
 
 Choose **Regular**, **Clones** or **Empire** on a separate HellForge game copy. For official online Helldivers 2, launch the game directly through Steam.
 
-**Clonedivers 2.6.1** pairs Windows and Linux Forge on game build `25480438`. Check [published versions](docs/STATUS.md) for rollout status. The links below point to the latest Windows launcher and the versioned Linux packages.
+**Clonedivers 2.7.0** pairs Windows and Linux Forge on game build `25480438`. Check [published versions](docs/STATUS.md) for rollout status. The links below point to the latest Windows launcher and the versioned Linux packages.
 
-[Windows launcher](https://github.com/owendavidgoode/clonedivers/releases/latest/download/Clonedivers.exe) · [Ubuntu/Debian x86-64 package](https://github.com/owendavidgoode/clonedivers/releases/download/linux-v2.6.1/Clonedivers-linux-x64.deb) · [Linux portable](https://github.com/owendavidgoode/clonedivers/releases/download/linux-v2.6.1/Clonedivers-linux-x64.tar.gz)
+[Windows launcher](https://github.com/owendavidgoode/clonedivers/releases/latest/download/Clonedivers.exe) · [Ubuntu/Debian x86-64 package](https://github.com/owendavidgoode/clonedivers/releases/download/linux-v2.7.0/Clonedivers-linux-x64.deb) · [Linux portable](https://github.com/owendavidgoode/clonedivers/releases/download/linux-v2.7.0/Clonedivers-linux-x64.tar.gz)
 
-[Windows 2.6.1 notes](docs/releases/v2.6.1.md) · [Linux 2.6.1 notes](docs/releases/linux-v2.6.1.md) · [Setup and upgrade guide](docs/FORGE-MIGRATION.md)
+[Windows 2.7.0 notes](docs/releases/v2.7.0.md) · [Linux 2.7.0 notes](docs/releases/linux-v2.7.0.md) · [Setup and upgrade guide](docs/FORGE-MIGRATION.md)
 
 ## Quick Start for Friends (Windows)
 
@@ -20,18 +20,18 @@ Choose **Regular**, **Clones** or **Empire** on a separate HellForge game copy. 
 
 ## Update or Install
 
-Close the game before updating. Windows can update through the launcher. On Linux install the complete `.deb` or extract the entire portable archive, keeping `forge/` beside `clonedivers`. The Linux launcher and controller are both `2.6.1`. Use **Set up Forge** for a new installation or **Locate Existing** for an existing one. Use a dedicated Proton prefix and the official network namespace with `pasta` from `passt`.
+Close the game before updating. Windows can update through the launcher. On Linux install the complete `.deb` or extract the entire portable archive, keeping `forge/` beside `clonedivers`. The Linux launcher and controller are both `2.7.0`. Use **Set up Forge** for a new installation or **Locate Existing** for an existing one. Use a dedicated Proton prefix and the official network namespace with `pasta` from `passt`.
 
-Prepare the selected mode on **each PC**. Setup verifies SHA-256 and HellForge content hashes. Seven archives changed since 2.5.4. Disabled or removed optional defaults stay off, except for companions required by your selected mode. Automatic host mod sharing stays off. Compare your enabled gameplay mods and Squad Match Code before joining. The default is **`r31-85d9`**.
+Prepare the selected mode on **each PC**. Setup verifies SHA-256 and HellForge content hashes. Eight archives changed since 2.5.4. Disabled or removed optional defaults stay off, except for companions required by your selected mode. Automatic host mod sharing stays off. Compare your enabled gameplay mods and Squad Match Code before joining, or use **Match Host** on the Home **SQUAD ONLINE** bar. The default is **`r32-946c`**.
 
-| 2.6.1 release input | Pin |
+| 2.7.0 release input | Pin |
 | --- | --- |
 | HellForge | `0.5.0-beta`, engine `0.1.58`, SDK `20`, game `25480438` |
-| [Gameplay catalog](Clonedivers/Resources/forge-gameplay-build25480438-r31.json) | `build25480438-r31`, 19 downloads (8 required and 11 optional defaults), 8,974,025 bytes |
+| [Gameplay catalog](Clonedivers/Resources/forge-gameplay-build25480438-r32.json) | `build25480438-r32`, 19 downloads (8 required and 11 optional defaults), 9,002,288 bytes |
 | [Load order and sources](docs/forge-preset-build25480438.json) | 22 entries before the appearance pack, including three bundled mods |
 | Clones and Empire | `2026.12.20-r54` and `2026.12.20-r72` |
 
-Clean Exit `0.3.8` guards against three crashes and fixes a gradual drop in frame rate. Cleanup keeps player backups and paused downloads. Recovery checks which files changed before restoring an interrupted mod import. Setup, sync, pack apply, update, and launch issues report automatically unless you turn off report sharing in Settings.
+Clean Exit `0.3.9` guards against three crashes, fixes a gradual drop in frame rate, and records lock-free co-op flight-recorder breadcrumbs. Self-updates verify ECDSA P-256 signatures and appearance packs support `CDELTA1` binary delta patching. Cleanup keeps player backups and paused downloads. Recovery checks which files changed before restoring an interrupted mod import. Setup, sync, pack apply, update, launch issues, and live squad lobby presence report automatically unless you turn off report sharing in Settings.
 
 Gameplay verification was limited to single-PC Windows Direct3D 12. Multi-PC co-op and native Linux/Proton gameplay were not run. See [sources and permission scope](docs/SEAF-COMPATIBILITY-PERMISSION.md) for distribution limits.
 
@@ -39,7 +39,7 @@ Gameplay verification was limited to single-PC Windows Direct3D 12. Multi-PC co-
 
 **Regular** uses the Forge gameplay preset alone. **Clones** and **Empire** add a Star Wars appearance. Both offer five texture tiers, from Full to Ultra-Potato, and three choices each for bot and squid skins. Clones also offers Delta Squad. See [historical JohnsonMode notes](docs/JOHNSONMODE.md).
 
-Chaos Invasions `0.5.105` waits for the full co-op roster. Heavy SEAF `1.2.0-clonedivers.47` admits up to 64 troops with Smarter Allies on. Joining players get the first beacon squad only. Hosts and solo players can get up to two more if there's room. Restart the game after changing Doubled Stratagems.
+Chaos Invasions `0.5.106` and Heavy SEAF `1.2.0-clonedivers.48` adopt Dynamic Galactic Battle Director presets (*Standard*, *Campaign Arc*, *Adaptive Frontline*, *Behind Enemy Lines*) live within two seconds on the host and wait for the full co-op roster. Heavy SEAF admits up to 64 troops with Smarter Allies on. Joining players get the first beacon squad only. Hosts and solo players can get up to two more if there's room. Restart the game after changing Doubled Stratagems.
 
 Progress earned in Forge stays local. Keep account captures, profiles, receipts and keys private.
 
