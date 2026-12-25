@@ -15,7 +15,7 @@ public sealed partial class HellForgeClient
     sealed record PendingGameplayStamp(string Id, string Stamp);
     sealed class GameplayChanges
     {
-        // The catalog and snapshot pin the intended and original content. Only readback confirms ownership.
+        // Ownership requires both a mod-add acknowledgement and a successful readback.
         public string? PendingImport { get; set; }
         public Dictionary<string, string> InstalledByTx { get; init; } = [];
         public PendingGameplayStamp? PendingInstalled { get; set; }
@@ -502,17 +502,7 @@ public sealed partial class HellForgeClient
             if (concurrent) throw new InvalidOperationException("Other mods changed during import. Review the mod selection.");
             return live;
         }
-        try
-        {
-            await ImportGameplayArchiveAsync(id, FileSafety.Child(staged, artifact.FileName), artifact.Bytes, artifact.Sha256, ct, BeforeImport);
-        }
-        catch (HellForgeCommandOutcomeUnknownException) when (changes.PendingImport == id)
-        {
-            // The CLI permits readback after losing an acknowledgement. Do not roll back over a running command.
-            try { await RecordImport(); }
-            catch (Exception e) when (e is IOException or InvalidDataException or InvalidOperationException or OperationCanceledException) { }
-            throw;
-        }
+        await ImportGameplayArchiveAsync(id, FileSafety.Child(staged, artifact.FileName), artifact.Bytes, artifact.Sha256, ct, BeforeImport);
         return await RecordImport();
     }
 
