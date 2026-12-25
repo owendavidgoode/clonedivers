@@ -89,7 +89,7 @@ extern "C" int heavy_delivery_role(uint32_t);
 extern "C" int heavy_pool_role(uint32_t);
 extern "C" int heavy_seaf_squads_ready(void);
 extern "C" int heavy_seaf_squads_can_spawn(void);
-extern "C" int heavy_seaf_spawn_squad(unsigned squad, const float* position);
+extern "C" int heavy_seaf_spawn_squad(unsigned squad, const float* position, uint64_t reservation);
 extern "C" int heavy_seaf_support_call(unsigned squad, unsigned type, const float* dispatched);
 /* squad_pool.cpp: living SEAF troopers the spawn hook has seen, 0 outside a mission. */
 extern "C" int heavy_seaf_live_troops(void);
@@ -1546,6 +1546,7 @@ static int HeavyInspectEmAndWalkingAi(uintptr_t game, CdEmLayout* out_layout, ui
 #define HEAVY_MAX_INFLIGHT_SHUTTLES  16
 
 struct HeavyInflightShuttle {
+    uint64_t reservation;
     ULONGLONG admitted_ms;
     ULONGLONG expires_ms;
     uint64_t expected_resource;
@@ -1611,7 +1612,7 @@ static int HeavyReconcileInflightSeaf(ULONGLONG now_ms, int current_living)
     return total_inflight;
 }
 
-static void HeavyRecordAdmittedSeafShuttle(ULONGLONG now_ms, int current_living,
+static uint64_t HeavyRecordAdmittedSeafShuttle(ULONGLONG now_ms, int current_living,
                                            uint64_t expected_resource = 0x3EC790806D0B0540ULL,
                                            const float* expected_anchor = NULL,
                                            int require_admitted_scope = 0)
@@ -1640,6 +1641,17 @@ static void HeavyRecordAdmittedSeafShuttle(ULONGLONG now_ms, int current_living,
         dst.have_expected_anchor = 1;
     }
     dst.remaining_troops = HEAVY_PELICAN_CARGO_TROOPS;
+    static uint64_t next_reservation;
+    dst.reservation = ++next_reservation;
+    return dst.reservation;
+}
+
+// Several flights can share a landing point and timestamp. A nested spawn
+// can also reuse an expired slot before the constructor returns.
+extern "C" void heavy_seaf_cancel_support(uint64_t reservation)
+{
+    for (auto& s : g_inflight_shuttles)
+        if (s.reservation == reservation) { s = {}; return; }
 }
 
 /* Returns 1 when `entity` is already bound or uniquely bound to an admitted reservation,
@@ -1705,6 +1717,11 @@ static void HeavyReleaseInflightShuttleForEntity(uint32_t entity, uint64_t resou
     }
 }
 
+static int HeavyReinforcementCeiling(int cap)
+{
+    return brain.cfg.game && OptionsSmarterSeaf() && cap > steer::max_soldiers ? steer::max_soldiers : cap;
+}
+
 static int HeavyCanAdmitSeafSpawn(uintptr_t game, int eff_ceiling, int* out_living_seaf,
                                   uint32_t* out_walking_ai, uint32_t* out_live_em)
 {
@@ -1713,7 +1730,7 @@ static int HeavyCanAdmitSeafSpawn(uintptr_t game, int eff_ceiling, int* out_livi
     int em_seaf = 0;
     int cap = (eff_ceiling > 0 && eff_ceiling <= HEAVY_MAX_BOT_SAFE_SEAF_CEILING)
               ? eff_ceiling : HEAVY_MAX_BOT_SAFE_SEAF_CEILING;
-    if (brain.cfg.game && OptionsSmarterSeaf() && cap > steer::max_soldiers) cap = steer::max_soldiers;
+    cap = HeavyReinforcementCeiling(cap);
     uint32_t present_hulls = 0;
     if (!HeavyInspectEmAndWalkingAi(game, &layout, &free_slots, &live_em, &walking_ai, &em_seaf, &present_hulls)) {
         if (out_living_seaf) *out_living_seaf = cap;
@@ -1894,8 +1911,9 @@ static int HeavyCullExcessSeafOnGameThread(uintptr_t game, int eff_ceiling, bool
     int avail_list = (seaf_count < 512) ? seaf_count : 512;
     // Only the regular director service ages sightlines. The urgent spawn
     // callback retains its separate hard overflow and walking-AI limits.
-    const int distant = cap > 0 && survey && layout.capacity == layout.bounded_capacity ?
-        HeavyStraggler(game, factory, invalid, layout.capacity, actors, s_seaf_slots, avail_list, cap) : -1;
+    const int wave_cap = HeavyReinforcementCeiling(cap);
+    const int distant = wave_cap > 0 && survey && layout.capacity == layout.bounded_capacity ?
+        HeavyStraggler(game, factory, invalid, layout.capacity, actors, s_seaf_slots, avail_list, wave_cap) : -1;
     if (epoch != g_wave_epoch) return -1;
     if (distant >= 0 && !need) need = 1;
     if (need <= 0 || seaf_count <= 0) return 0;
@@ -1946,7 +1964,7 @@ static int HeavyCullExcessSeafOnGameThread(uintptr_t game, int eff_ceiling, bool
         uintptr_t live;
         if (!g_api->game_state || g_api->game_state(g_mod) != HF_STATE_MISSION || !HeavyIsHostOrSolo() ||
             !ApiRd(game + 0x346bf98u, &live, sizeof live) || live != factory || !remove_one(distant, id)) return -1;
-        Log("HEAVY_SEAF_RETIRE: entity=%u living=%d ceiling=%d distance_m>220 hidden_ms>=25000", id, seaf_count, cap);
+        Log("HEAVY_SEAF_RETIRE: entity=%u living=%d ceiling=%d distance_m>220 hidden_ms>=25000", id, seaf_count, wave_cap);
     }
     /* Emergency overflow only. A normal replenishment retires at most one. */
     for (int r = (int)recent_n - 1; r >= 0 && culled < need; --r) {
@@ -2386,10 +2404,13 @@ static int CallSeaf(uintptr_t game, int squad, uint32_t call_type, const float* 
         // Site search is serialized. A refused enqueue must leave its
         // landing available on the next turn, even for the same beacon.
         const uint64_t epoch = g_wave_epoch;
+        const float* landing = (const float*)(terrain.controller + 0x650);
+        const uint64_t reservation = HeavyRecordAdmittedSeafShuttle(
+            HeavyNowMs(), g_inflight_last_living >= 0 ? g_inflight_last_living : 0, seaf::shuttle_resource, landing);
         g_custom_site_pending = true;
-        const int queued = heavy_seaf_spawn_squad(call_type - CUSTOM_SQUAD_BASE, (const float*)(terrain.controller + 0x650));
+        const int queued = heavy_seaf_spawn_squad(call_type - CUSTOM_SQUAD_BASE, landing, reservation);
         g_custom_site_pending = false;
-        if (!queued) return 1;
+        if (!queued) { heavy_seaf_cancel_support(reservation); return 1; }
         if (epoch == g_wave_epoch) commit_site();
     } else {
         // On 25480438 the dispatcher uses argument 4 for the airborne
@@ -2813,7 +2834,7 @@ static int HeavyIsHostOrSolo(void)
 
 // Direct beacons have no director reservation. Book only a cleared flight,
 // before the native constructor can re-enter the host's spawn handlers.
-extern "C" int heavy_seaf_admit_support(uintptr_t game, const float* landing)
+extern "C" uint64_t heavy_seaf_admit_support(uintptr_t game, const float* landing)
 {
     const uint64_t epoch = g_wave_epoch;
     if (!HeavyFlightAuthority(epoch)) return 0;
@@ -2822,8 +2843,7 @@ extern "C" int heavy_seaf_admit_support(uintptr_t game, const float* landing)
     int ceiling = 0;
     OptionsResolveForDifficulty(difficulty, nullptr, nullptr, nullptr, nullptr, &ceiling);
     if (!HeavyCanAdmitSeafSpawn(game, ceiling, nullptr, nullptr, nullptr) || !HeavyFlightAuthority(epoch)) return 0;
-    HeavyRecordAdmittedSeafShuttle(HeavyNowMs(), g_inflight_last_living, seaf::shuttle_resource, landing);
-    return 1;
+    return HeavyRecordAdmittedSeafShuttle(HeavyNowMs(), g_inflight_last_living, seaf::shuttle_resource, landing);
 }
 
 // Full entity identities, never engine pointers. A new avatar or an unreadable
@@ -2994,7 +3014,7 @@ static int HeavyTryFollowup(ULONGLONG now,uintptr_t game,int admitted,int suppor
     }
     /* A nested throw can expire the caller while dispatch is on the stack.
      * Charge the issued flight to this mission, never to the next caller's slots. */
-    if (rc==0) {
+    if (rc==0 && call_type==116u) { // Custom deliveries already own their reservation.
         HeavyRecordAdmittedSeafShuttle(now,g_inflight_last_living>=0?g_inflight_last_living:0,
             0x3EC790806D0B0540ULL,g_have_last_seaf_landing?g_last_seaf_landing:NULL,0);
     }
@@ -3256,12 +3276,9 @@ static void Tick(HfMod* mod, float dt, void* user)
                          * reservation or advance the next mission's cursor. */
                         if (dispatch_epoch != g_wave_epoch) return;
                         if (rc == 0) {
-                            HeavyRecordAdmittedSeafShuttle(
-                                now,
-                                g_inflight_last_living >= 0 ? g_inflight_last_living : 0,
-                                0x3EC790806D0B0540ULL,
-                                g_have_last_seaf_landing ? g_last_seaf_landing : NULL,
-                                0);
+                            if (call_type == 116u)
+                                HeavyRecordAdmittedSeafShuttle(now, g_inflight_last_living >= 0 ? g_inflight_last_living : 0,
+                                    0x3EC790806D0B0540ULL, g_have_last_seaf_landing ? g_last_seaf_landing : NULL, 0);
                             sent++;
                             squad_k++;
                             wave_left--;

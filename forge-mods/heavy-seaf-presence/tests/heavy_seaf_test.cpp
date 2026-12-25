@@ -29,8 +29,8 @@ extern "C" void heavy_squad_pool_exit(void) { ++pool_exits; }
 extern "C" void heavy_squad_pool_enter(void) { ++pool_entries; }
 extern "C" int heavy_pool_role(uint32_t) { return 0; }
 static int (*custom_queue_result)();
-extern "C" int heavy_seaf_spawn_squad(unsigned squad, const float* position) {
-    return custom_queue_result ? custom_queue_result() : bundled_spawn_squad(squad, position);
+extern "C" int heavy_seaf_spawn_squad(unsigned squad, const float* position, uint64_t reservation) {
+    return custom_queue_result ? custom_queue_result() : bundled_spawn_squad(squad, position, reservation);
 }
 extern "C" int heavy_seaf_live_troops(void) { return 0; }
 
@@ -2727,18 +2727,20 @@ static void verify_steering_admission()
     HeavyClearInflightSeaf();
 }
 
-static unsigned support_constructors, late_support_fault;
-static bool uncertain_hull, full_queue;
+static unsigned support_constructors, late_support_fault, zero_results;
+static bool empty_hull, uncertain_hull, full_queue;
 static uint32_t* mock_squad_constructor(uint32_t* out, uint64_t type, void* creation)
 {
     ++support_constructors;
     const auto& d = *seaf::deliveries.back();
     CHECK(creation == d.creation && type == seaf::shuttle_resource, "bundled constructor receives the cleared shuttle");
-    CHECK(g_inflight_shuttles[support_constructors-1].remaining_troops == 6 &&
-          !g_inflight_shuttles[support_constructors].remaining_troops, "one reservation per flight before native re-entry");
+    const unsigned booked = support_constructors - zero_results;
+    CHECK(g_inflight_shuttles[booked-1].remaining_troops == 6 &&
+          !g_inflight_shuttles[booked].remaining_troops, "one reservation per flight before native re-entry");
     if (full_queue) CHECK(!heavy_seaf_squads_can_spawn(), "the constructing call still occupies its six custom seats");
-    if (uncertain_hull) return out;
+    if (empty_hull) { ++zero_results; *out = 0; return out; }
     *out = 0x9000 + support_constructors;
+    if (uncertain_hull) return out; // Nonzero ID, no verifiable descriptor.
     const seaf::Descriptor desc{type, *out, 10 + support_constructors, 21 + support_constructors, 1};
     auto* row = g_factory_obj + CD_EM_DEFAULT_OFFSET + support_constructors * sizeof desc;
     memcpy(row, &desc, sizeof desc);
@@ -2797,8 +2799,8 @@ static void verify_support_beacons(HfApi& api)
         HeavyClearInflightSeaf();
         bundled_squads_exit();
         seaf::Tick(g_mod, .016f, nullptr);
-        support_constructors = late_support_fault = 0;
-        uncertain_hull = full_queue = false;
+        support_constructors = late_support_fault = zero_results = 0;
+        empty_hull = uncertain_hull = full_queue = false;
         g_settings_obj[CD_LG_DIFFICULTY_OFF] = 7;
         g_factory_obj[0xF3F828] = 1;
         memset(g_factory_obj + CD_EM_DEFAULT_OFFSET, 0xff, 24);
@@ -2889,19 +2891,70 @@ static void verify_support_beacons(HfApi& api)
           "demotion retires pending deliveries and a joiner cannot replace them");
     g_mock_role = HF_SESSION_SOLO;
     reset();
+    empty_hull = true;
+    for (unsigned i = 0; i < 3; ++i) {
+        beacon(i);
+        seaf::DispatchCalls();
+        CHECK(zero_results == i+1 && seaf::jobs.empty() && seaf::pending_calls.empty() && !seaf::unverified_troops &&
+              HeavyReconcileInflightSeaf(HeavyNowMs(), 0) == 0, "zero means none made, with no custom seats or flight retained");
+    }
+    empty_hull = false;
+    seaf::live_troops.resize(12);
+    beacon(3);
+    seaf::DispatchCalls();
+    CHECK(support_constructors == 4 && seaf::jobs.size() == 1 && g_inflight_shuttles[0].remaining_troops == 6,
+          "three zero results still leave room for the next six-seat flight");
+    reset();
+    beacon(0);
+    seaf::DispatchCalls();
+    const auto first = g_inflight_shuttles[0];
+    empty_hull = true;
+    beacon(1);
+    seaf::DispatchCalls();
+    CHECK(zero_results == 1 && !memcmp(&first, &g_inflight_shuttles[0], sizeof first) &&
+          !g_inflight_shuttles[1].remaining_troops, "a zero result leaves the other flight at the same site intact");
+    reset();
+    const auto saved_rng = g_rng, saved_mode = g_mock_mission_mode;
+    g_mock_mission_mode = 3;
+    HeavyQueuedCall request{};
+    request.started = HeavyNowMs();
+    memcpy(request.beacon, pad, sizeof pad);
+    HeavyBeginCall(request);
+    CHECK(HeavyTryFollowup(request.started, g_fake_game, 1, 1) && seaf::pending_calls.size() == 1 &&
+          g_inflight_shuttles[0].remaining_troops == 6 && !g_inflight_shuttles[1].remaining_troops,
+          "the follow-up scheduler reserves one custom flight");
+    empty_hull = true;
+    seaf::DispatchCalls();
+    CHECK(zero_results == 1 && !seaf::unverified_troops && !g_inflight_shuttles[0].remaining_troops,
+          "a zero result releases the director's pre-booked flight");
+    g_rng = saved_rng;
+    g_mock_mission_mode = saved_mode;
+    g_wave_sites = g_have_last_seaf_landing = 0;
+    reset();
+    const auto stale = HeavyRecordAdmittedSeafShuttle(HeavyNowMs(), 0, seaf::shuttle_resource, pad);
+    CHECK(heavy_seaf_spawn_squad(0, pad, stale), "queue a delayed director flight");
+    const auto later = g_inflight_shuttles[0].expires_ms;
+    CHECK(HeavyReconcileInflightSeaf(later, 0) == 0, "the delayed flight's booking expires");
+    const auto replacement = HeavyRecordAdmittedSeafShuttle(later, 0, seaf::shuttle_resource, pad);
+    empty_hull = true;
+    seaf::DispatchCalls();
+    CHECK(zero_results == 1 && g_inflight_shuttles[0].reservation == replacement &&
+          g_inflight_shuttles[0].remaining_troops == 6, "a delayed zero cannot cancel a reused reservation slot");
+    reset();
     beacon(0);
     uncertain_hull = true;
     seaf::DispatchCalls();
-    CHECK(support_constructors == 1 && seaf::jobs.empty() && g_inflight_shuttles[0].remaining_troops == 6,
-          "an uncertain native outcome retains the flight reservation");
+    CHECK(support_constructors == 1 && seaf::jobs.empty() && seaf::unverified_troops == 6 &&
+          g_inflight_shuttles[0].remaining_troops == 6,
+          "an unverifiable nonzero ID retains the flight reservation");
     seaf::live_troops.resize(12);
     beacon(1);
     CHECK(seaf::pending_calls.empty(), "an unverified constructor cannot free six custom seats for another beacon");
     reset();
     seaf::live_troops.resize(12);
     CHECK(heavy_seaf_squads_can_spawn(), "retiring the mission clears the uncertain custom seats");
-    HeavyRecordAdmittedSeafShuttle(HeavyNowMs(), 0, seaf::shuttle_resource, pad);
-    CHECK(heavy_seaf_spawn_squad(0, pad), "director queues a pre-booked custom flight");
+    const auto booked = HeavyRecordAdmittedSeafShuttle(HeavyNowMs(), 0, seaf::shuttle_resource, pad);
+    CHECK(heavy_seaf_spawn_squad(0, pad, booked), "director queues a pre-booked custom flight");
     seaf::DispatchCalls();
     CHECK(support_constructors == 1 && !g_inflight_shuttles[1].remaining_troops, "director is never charged twice");
     beacon(1);
@@ -3040,6 +3093,27 @@ static void verify_mesa_and_recycling(HfMod* fake_mod)
     fprintf(stderr, "SEAF44 starting=78 retired=%u last=%x\n", removed, last_id);
     CHECK(removed == 6 && HeavyCanAdmitSeafSpawn(g_fake_game,78,nullptr,nullptr,nullptr),
           "full field recovers a complete six-seat wave through actual removals");
+    const auto saved_game = brain.cfg.game;
+    const int saved_smart = g_smarter_seaf;
+    brain.cfg.game = g_fake_game;
+    g_smarter_seaf = 1;
+    populate(60);
+    run(0,100);
+    int living = 0;
+    CHECK(!removed && !HeavyCanAdmitSeafSpawn(g_fake_game,78,&living,nullptr,nullptr) && living == 60,
+          "60 soldiers fill the steering budget until the cover window completes");
+    for (unsigned i=100; i<120 && living>58; ++i) {
+        run(i,i+1);
+        const int admit = HeavyCanAdmitSeafSpawn(g_fake_game,78,&living,nullptr,nullptr);
+        CHECK(admit == (living == 58), "a six-seat flight resumes only when it fits");
+    }
+    CHECK(removed == 2 && living == 58 && HeavyCanAdmitSeafSpawn(g_fake_game,78,nullptr,nullptr,nullptr),
+          "Smarter Allies recovers from 60 to 58 and admits a full shuttle");
+    populate(65);
+    CHECK(!HeavyCullExcessSeafOnGameThread(g_fake_game,78) && !removed,
+          "steering limits never lower the hard overflow ceiling");
+    g_smarter_seaf = saved_smart;
+    brain.cfg.game = saved_game;
     populate(71);
     run(0,110);
     CHECK(!removed,"do not retire below ceiling minus six");

@@ -26,7 +26,7 @@ static constexpr size_t max_live_custom_troops=18;
 struct Job {unsigned squad;Descriptor shuttle;float elapsed{};bool grouped{},equipped{};unsigned next_slot{};std::vector<Soldier> troops;};
 static std::deque<Job> jobs;static std::vector<Soldier> soldiers;
 static std::vector<Descriptor> live_troops;
-struct PendingCall {unsigned squad;std::array<float,3> position;unsigned attempt;bool direct;};
+struct PendingCall {unsigned squad;std::array<float,3> position;unsigned attempt;uint64_t reservation;};
 static std::deque<PendingCall> pending_calls;
 static unsigned unverified_troops;
 static std::atomic<bool> delivery_registered{false};
@@ -114,7 +114,7 @@ static void DispatchCalls(){
   auto call=pending_calls.front();auto& s=squads[call.squad];
   bool entered=false;
   try{mission();prove();population();if(deliveries_retired)return;
-   auto id=deliver(call.position.data(),s.roster,s.shuttle,deliveries_retired,call.attempt,call.direct,entered);
+   auto id=deliver(call.position.data(),s.roster,s.shuttle,deliveries_retired,call.attempt,call.reservation,entered);
    if(deliveries_retired)return;
    if(!id){
     require(++call.attempt<16,"no clear landing site");
@@ -222,7 +222,7 @@ extern "C" int heavy_seaf_support_call(unsigned squad,unsigned type,const float*
   require(pending_calls.size()<128,"delivery queue full");
   auto target=beacon_target(type,dispatched);
   require(capacity_for_squad(),"custom squad limit reached (18 troops)");
-  PendingCall call{};call.squad=squad;call.direct=true;for(unsigned n=0;n<3;n++)call.position[n]=target.position[n];pending_calls.push_back(call);
+  PendingCall call{};call.squad=squad;for(unsigned n=0;n<3;n++)call.position[n]=target.position[n];pending_calls.push_back(call);
   api->log(mod,"SUPPORT_SQUAD_QUEUED: %s; beacon %u; landing %.1f %.1f %.1f; dispatch %.1f %.1f %.1f",squads[squad].title,target.entity,call.position[0],call.position[1],call.position[2],dispatched[0],dispatched[1],dispatched[2]);
   return 1;
  }catch(const std::exception& e){api->log(mod,"SUPPORT_SQUAD_REFUSED: %s: %s",squads[squad].title,e.what());return 0;}
@@ -247,11 +247,11 @@ extern "C" int heavy_seaf_squad_owned(uint32_t id){
  return 0;
 }
 extern "C" int heavy_seaf_squads_can_spawn(void){return seaf::capacity_for_squad();}
-extern "C" int heavy_seaf_spawn_squad(unsigned squad,const float* position){
+extern "C" int heavy_seaf_spawn_squad(unsigned squad,const float* position,uint64_t reservation){
  using namespace seaf;
  if(!host()||squad>=4||position==nullptr||!heavy_seaf_squads_ready()||pending_calls.size()>=128||!capacity_for_squad())return 0;
  try{for(unsigned n=0;n<3;n++)require(std::isfinite(position[n])&&std::abs(position[n])<99000,"invalid landing point");
-  PendingCall call{};call.squad=squad;for(unsigned n=0;n<3;n++)call.position[n]=position[n];pending_calls.push_back(call);
+  PendingCall call{};call.squad=squad;call.reservation=reservation;for(unsigned n=0;n<3;n++)call.position[n]=position[n];pending_calls.push_back(call);
   api->log(mod,"SQUAD_QUEUED: %s; landing %.1f %.1f %.1f",squads[squad].title,position[0],position[1],position[2]);return 1;
  }catch(const std::exception& e){api->log(mod,"SQUAD_CALL_REFUSED: %s",e.what());return 0;}
 }
