@@ -375,11 +375,14 @@ internal static class GameplayInstallTests
 
             // Sibling installations share the staged fixtures but have independent journals.
             if (!retainArchives)
+            {
+                await LostModAddAckAsync(client, check);
                 foreach (bool legacy in new[] { false, true })
                 {
                     await InterruptedImportAsync(client, legacy, check);
                     await LostLoaderSwitchAckAsync(Path.GetDirectoryName(install)!, legacy, check);
                 }
+            }
 
             cli.FailNextModPack = true;
             bool freshRestored = false;
@@ -477,9 +480,8 @@ internal static class GameplayInstallTests
                 "RestoreGameplayAsync preserves prior unpacked bytes after failed repair (retained archives=" + retainArchives + ")");
 
             // 3. Wedged State = "pending" recovery (RecoverGameplayAsync) when snapshot.Backups holds archive:null pack.* mods!
-            cli.LoseNextModAddAck = true;
             bool lostAck = false;
-            try { await client.InstallGameplayAsync(client.GameplayCache, activeMode: "empire"); }
+            try { await InterruptAfterImports(install, cli).InstallGameplayAsync(client.GameplayCache, activeMode: "empire"); }
             catch (HellForgeCommandOutcomeUnknownException) { lostAck = true; }
             check(lostAck && client.InterruptedGameplayProblem() != null,
                 "interrupted pack.* repair leaves State = pending for RecoverGameplayAsync");
@@ -675,6 +677,49 @@ internal static class GameplayInstallTests
                     "Gameplay rollback reverses its own order change when the applied sequence still matches");
             mods.Clear();
             mods.AddRange(original);
+        }
+    }
+
+    static async Task LostModAddAckAsync(HellForgeClient fixture, Action<bool, string> check)
+    {
+        const string id = HellForgePreset.CleanExit;
+        var artifact = HellForgeGameplayCatalog.Pinned.Artifacts.Single(a => a.Id == id);
+        foreach (bool repair in new[] { true, false })
+        {
+            var root = Path.Combine(Path.GetDirectoryName(fixture.Root)!, $"lost-add-{repair}");
+            var cli = new Fake050CliCommands(root);
+            var file = Path.Combine(root, "mods", id, "payload.bin");
+            if (repair)
+            {
+                await cli.RunAsync(["mod-add", "--file", Path.Combine(fixture.GameplayCache, artifact.FileName)]);
+                File.WriteAllText(file, "previous same-version payload");
+            }
+
+            // After Bingus, either the old Clean Exit survives or a matching install appears before readback.
+            int imports = cli.Imports;
+            var fault = new LoseAcknowledgement(cli, args => args[0] == "mod-add" && cli.Imports == imports + 1, apply: !repair);
+            var setup = new HellForgeClient(root, fault) { RequireCliQuiescent = () => { } };
+            bool interrupted = false;
+            try { await setup.InstallGameplayAsync(setup.GameplayCache); }
+            catch (HellForgeCommandOutcomeUnknownException) { interrupted = true; }
+            var journal = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(setup.PackIntentPath + ".gameplay.json"))!;
+            var changes = journal["Changes"]!;
+            check(interrupted && changes["PendingImport"]?.GetValue<string>() == id && changes["InstalledByTx"]![id] == null &&
+                changes["InstalledByTx"]![HellForgePreset.BingusSharedLoader]?.GetValue<string>().Length == 64,
+                $"Lost mod-add acknowledgement leaves Clean Exit unconfirmed (repair={repair})");
+
+            if (repair) await cli.RunAsync(["mod-switch", "--id", id, "--on", "no"]);
+            cli.Calls.Clear();
+            var restart = new HellForgeClient(root, cli) { RequireCliQuiescent = () => { } };
+            string? message = null;
+            try { await restart.RecoverGameplayAsync(); } catch (InvalidOperationException e) { message = e.Message; }
+            check(message?.Contains(journal["Backup"]!.GetValue<string>()) == true && message.Contains("Prepare again") &&
+                restart.InterruptedGameplayProblem() == null && cli.Calls.All(c => c[0] is "status" or "mods" or "mod-hash") &&
+                cli.Mods.SingleOrDefault(m => m.Id == id)?.Enabled == !repair &&
+                File.ReadAllText(file) == (repair ? "previous same-version payload" : $"clean-mod-payload:{id}:{artifact.Version}") &&
+                !(await restart.MissingGameplayAsync()).Contains(artifact),
+                repair ? "Lost mod-add acknowledgement preserves a later opt-out of the same-version original" :
+                    "Lost mod-add acknowledgement never authorizes removal of a matching pinned mod");
         }
     }
 
@@ -911,9 +956,9 @@ internal static class GameplayInstallTests
     {
         const string id = HellForgePreset.StarWarsLocalization;
         cli.Mods.RemoveAll(m => m.Id == id);
+        cli.ApplyOrder(cli.Mods.Select(m => m.Id)); // Regroup the previous fixture's externally inserted Clean Exit before import.
         cli.Calls.Clear();
-        cli.LoseNextModAddAck = true;
-        try { await client.InstallGameplayAsync(client.GameplayCache, activeMode: "empire"); }
+        try { await InterruptAfterImports(client.Root, cli).InstallGameplayAsync(client.GameplayCache, activeMode: "empire"); }
         catch (HellForgeCommandOutcomeUnknownException) { }
         var installed = cli.Mods.Single(m => m.Id == id);
         var restarted = new HellForgeClient(client.Root, cli) { RequireCliQuiescent = () => { } };
@@ -958,7 +1003,6 @@ internal static class GameplayInstallTests
         public Action? BeforePackFailure;
         public Action? AfterOrderOnce;
         public CancellationTokenSource? CancelAfterAdd;
-        public bool LoseNextModAddAck;
         public bool DisableNewImport;
         public int Imports;
         public Action<string>? AfterBackupHash;
@@ -1152,11 +1196,6 @@ internal static class GameplayInstallTests
                     ApplyOrder(priorOrder);
                     CancelAfterAdd?.Cancel();
                     CancelAfterAdd = null;
-                    if (LoseNextModAddAck)
-                    {
-                        LoseNextModAddAck = false;
-                        throw new HellForgeCommandOutcomeUnknownException("Simulated lost acknowledgement after pack.* import.");
-                    }
                     break;
                 }
                 case "mod-remove":
@@ -1270,9 +1309,9 @@ internal static class GameplayInstallTests
         if (restored.Mods.Count != 3 || client.InterruptedGameplayProblem() != null || (await client.MissingGameplayAsync()).Count != catalog.Artifacts.Count)
             throw new InvalidDataException("Fresh-import rollback failed.");
         Console.WriteLine("PASS: actual failed preset installation restored all three bundled mods and cleared recovery");
-        try { await new HellForgeClient(full, new LoseAcknowledgement(official)) { RequireCliQuiescent = () => { } }.InstallGameplayAsync(client.GameplayCache); throw new Exception("Lost acknowledgement was not injected."); }
+        try { await InterruptAfterImports(full, official).InstallGameplayAsync(client.GameplayCache); throw new Exception("Lost acknowledgement was not injected."); }
         catch (HellForgeCommandOutcomeUnknownException) { }
-        if (client.InterruptedGameplayProblem() == null) throw new InvalidDataException("An unknown import outcome did not preserve recovery intent.");
+        if (client.InterruptedGameplayProblem() == null) throw new InvalidDataException("An unknown configuration outcome did not preserve recovery intent.");
         var intentFile = client.PackIntentPath + ".gameplay.json";
         using (var intent = JsonDocument.Parse(File.ReadAllText(intentFile)))
         {
@@ -1286,7 +1325,7 @@ internal static class GameplayInstallTests
         }
         await new HellForgeClient(full, official) { RequireCliQuiescent = () => { } }.RecoverGameplayAsync();
         if ((await client.ModsAsync()).Mods.Count != 3 || client.InterruptedGameplayProblem() != null) throw new InvalidDataException("Restart recovery did not restore the clean fixture.");
-        Console.WriteLine("PASS: actual lost import acknowledgement stays pending, rejects damaged backup metadata and recovers through a fresh client");
+        Console.WriteLine("PASS: actual lost configuration acknowledgement stays pending, rejects damaged backup metadata and recovers through a fresh client");
 
         var lostSwitch = new LoseAcknowledgement(official, args => args[0] == "mod-switch" && HellForgePreset.IsModeCompanion(args[2]));
         try
@@ -1358,7 +1397,7 @@ internal static class GameplayInstallTests
             throw new InvalidDataException("RestoreGameplayAsync failed to restore archive:null Guard Dogs backup.");
         Console.WriteLine("PASS: actual RestoreGameplayAsync rollback restored archive:null Guard Dogs 5.2.0 backup on 0.5.0-beta");
 
-        try { await new HellForgeClient(full, new LoseAcknowledgement(official)) { RequireCliQuiescent = () => { } }.InstallGameplayAsync(client.GameplayCache); throw new Exception("Pack pending recovery injection did not happen."); }
+        try { await InterruptAfterImports(full, official).InstallGameplayAsync(client.GameplayCache); throw new Exception("Pack pending recovery injection did not happen."); }
         catch (HellForgeCommandOutcomeUnknownException) { }
         if (client.InterruptedGameplayProblem() == null) throw new InvalidDataException("Wedged State=pending was not recorded for Guard Dogs.");
         await new HellForgeClient(full, official) { RequireCliQuiescent = () => { } }.RecoverGameplayAsync();
@@ -1397,6 +1436,10 @@ internal static class GameplayInstallTests
             return inner.RunAsync(args, ct);
         }
     }
+    // Rollback tests need acknowledged imports. Interrupt the first pack command after their readbacks.
+    static HellForgeClient InterruptAfterImports(string root, IHellForgeCommands commands) =>
+        new(root, new LoseAcknowledgement(commands, args => args[0] == "mod-pack")) { RequireCliQuiescent = () => { } };
+
     sealed class LoseAcknowledgement(IHellForgeCommands inner, Func<IReadOnlyList<string>, bool>? interrupt = null,
         bool apply = true) : IHellForgeCommands
     {
