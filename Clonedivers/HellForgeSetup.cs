@@ -32,17 +32,12 @@ internal static partial class HellForgeSetup
         }
         return preferred;
     }
+    static long ReadDriveBytes(string path) => LocalDriveCatalog.TestFreeBytesOverride()
+        ?? new DriveInfo(Path.GetPathRoot(Path.GetFullPath(path))!).AvailableFreeSpace;
+
     internal static long? AvailableDriveBytes(string path)
     {
-        try
-        {
-            var full = Path.GetFullPath(path);
-            var root = Path.GetPathRoot(full);
-            if (string.IsNullOrWhiteSpace(root)) return null;
-            if (LocalDriveCatalog.TestFreeBytesOverride() is long overrideFree) return overrideFree;
-            var drive = new DriveInfo(root);
-            return drive.IsReady ? drive.AvailableFreeSpace : null;
-        }
+        try { return ReadDriveBytes(path); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException) { return null; }
     }
     internal static string CacheRoot => HellForgePreferences.CustomPreferencesPath() is { } prefs
@@ -51,6 +46,22 @@ internal static partial class HellForgeSetup
     internal static string InstallCache(string target) => Path.Combine(HellForgeCacheLocation.Resolve(target), "installers");
     internal static PackFile Installer => new() { Name = "HellForge-Setup.exe", Url = InstallerUrl, Size = InstallerBytes, Sha256 = InstallerSha256 };
     internal static bool SupportsVersion(string version) => HellForgeRelease.Supports(version);
+
+    internal static void EnsureFreshProfileDirectory(string root, HellForgeStatus? status)
+    {
+        if (status is not { HasRun: false, Running: false, GameCopyReady: true, RunnerReady: true, RecoveryProblem: null, CompatibilityProblem: null } ||
+            !string.Equals(status.Root, root, StringComparison.OrdinalIgnoreCase)) return;
+        var profile = FileSafety.Child(FileSafety.Child(root, "profiles"), HellForgeAccount.Profile);
+        if (Directory.Exists(profile)) return;
+        if (File.Exists(profile)) throw new InvalidDataException("A file blocks the Forge profile folder.");
+        // Only supply the missing parent of profile.lock. The CLI still has to
+        // report a supported default profile before capture can start.
+        using var lease = new HellForgeAccount(root).Lease();
+        var snapshot = FileSafety.Child(FileSafety.Child(root, "account-snapshot"), HellForgeAccount.Profile);
+        if (File.Exists(snapshot) || Directory.Exists(snapshot) && Directory.EnumerateFileSystemEntries(snapshot).Any()) return;
+        FileSafety.RejectLinkedAncestors(profile);
+        Directory.CreateDirectory(profile);
+    }
 
     internal static string ValidateTarget(string value, IEnumerable<string>? cloudRoots = null)
     {
@@ -82,17 +93,67 @@ internal static partial class HellForgeSetup
             throw new InvalidDataException("That folder already contains files. Use the existing Forge installation or choose an empty folder; setup will not replace it.");
     }
 
-    internal static void RequireSpace(string root)
+    internal const long SetupBudget = LocalDriveCatalog.DefaultBudgetBytes;
+    internal enum SetupPhase { Install, GameCopy, Ready }
+
+    // Keep the measured requirements, never a cached free-space reading or error.
+    internal sealed record SetupCapacity(long TargetBytes, string? Cache = null, long CacheBytes = 0)
     {
-        var drive = new DriveInfo(Path.GetPathRoot(root)!);
-        if (drive.IsReady) CheckSetupSpace(LocalDriveCatalog.TestFreeBytesOverride() ?? drive.AvailableFreeSpace, drive.Name);
+        internal (string Summary, string? Error) Check(string drive, long? free, Func<string, long?>? cacheAvailable = null)
+        {
+            static string Shortfall(long bytes) => bytes >= 1L << 30 ? $"{Math.Ceiling(bytes * 10d / (1L << 30)) / 10:0.0} GB"
+                : bytes >= 1L << 20 ? $"{Math.Ceiling(bytes / (double)(1L << 20))} MB" : $"{bytes:N0} B";
+            if (free is long targetFree && targetFree < TargetBytes)
+            {
+                var action = $"Free {Shortfall(TargetBytes - targetFree)} more on {drive}";
+                return (action, $"{action} for the 70 GB Forge setup budget. {Pack.FormatBytes(targetFree)} available. Saved files are kept for resume.");
+            }
+            if (Cache != null && (cacheAvailable ?? AvailableDriveBytes)(Cache) is long cacheFree && cacheFree < CacheBytes)
+            {
+                var action = $"Free {Shortfall(CacheBytes - cacheFree)} more on {Path.GetPathRoot(Cache)}";
+                return (action, $"{action} for the Forge installer cache at {Cache}. Then retry setup.");
+            }
+            return (free is long bytes ? $"{drive} · {Pack.FormatBytes(bytes)} free · OK" : $"Space on {drive} checked during setup", null);
+        }
+
+        internal void Require(string drive, long? free, Func<string, long?>? cacheAvailable = null)
+        {
+            if (Check(drive, free, cacheAvailable).Error is { } error) throw new SetupSpaceException(this, error);
+        }
     }
-    internal const long SetupBudget = 70L << 30;
-    internal static void CheckSetupSpace(long free, string drive)
+
+    internal sealed class SetupSpaceException(SetupCapacity capacity, string message) : IOException(message)
     {
-        if (free < SetupBudget)
-            throw new IOException($"Drive {drive} has {Pack.FormatBytes(free)} free. Allow at least 70 GB for Forge setup and appearance packs. Choose another drive or free space first.");
+        internal SetupCapacity Capacity => capacity;
     }
+
+    static bool SameVolume(string? root, string? cache) => root != null && cache != null &&
+        string.Equals(Path.GetPathRoot(root), Path.GetPathRoot(cache), PlatformPaths.Comparison);
+
+    internal static SetupCapacity CapacityFor(SetupPhase phase, long installed = 0, long retained = 0,
+        string? cache = null, string? root = null, long installerBytes = InstallerBytes)
+    {
+        if (phase == SetupPhase.Ready) return new(0);
+        long credit = phase == SetupPhase.GameCopy ? Math.Clamp(installed, 0, SetupBudget) : 0;
+        if (SameVolume(root, cache) && (phase == SetupPhase.Install || retained == installerBytes)) credit += retained;
+        var target = Math.Max(2L << 30, SetupBudget - credit);
+        return phase == SetupPhase.Install ? new(target, cache, checked(installerBytes - retained + CacheReserve)) : new(target);
+    }
+
+    internal static async Task<SetupCapacity> MeasureCapacityAsync(string root, SetupPhase phase, CancellationToken ct,
+        string? cache = null, PackFile? artifact = null)
+    {
+        if (phase == SetupPhase.Ready) return CapacityFor(phase);
+        long installed = phase == SetupPhase.GameCopy
+            ? await Task.Run(() => InspectSetupCreditedBytes(root, FileSafety.Child(root, "game"), ct), ct) : 0;
+        cache ??= InstallCache(root);
+        artifact ??= Installer;
+        var retained = phase == SetupPhase.Install || SameVolume(root, cache)
+            ? Math.Max(0, await RetainedInstallerAsync(InstallerPath(cache, artifact), artifact, ct)) : 0;
+        return CapacityFor(phase, installed, retained, cache, root, artifact.Size);
+    }
+
+    internal static void CheckSetupSpace(long free, string drive) => CapacityFor(SetupPhase.Install).Require(drive, free);
 
     internal const long CacheReserve = 8L * 1024 * 1024; // backup inventory, recovery record and working space
     internal static string InstallerPath(string cache, PackFile artifact)
@@ -101,6 +162,15 @@ internal static partial class HellForgeSetup
         HellForgeGameplayCatalog.RejectLinks(cache);
         return FileSafety.Child(cache, "HellForge-Setup-" + artifact.Sha256 + ".exe");
     }
+
+    static async Task<long> RetainedInstallerAsync(string path, PackFile artifact, CancellationToken ct)
+    {
+        if (!File.Exists(path)) return -1;
+        var length = new FileInfo(path).Length;
+        return length > artifact.Size || length == artifact.Size &&
+            !string.Equals(await HellForgePack.HashAsync(path, ct), artifact.Sha256, StringComparison.OrdinalIgnoreCase) ? -1 : length;
+    }
+
     internal static async Task ReuseInstallerAsync(string oldCache, string cache, PackFile artifact, CancellationToken ct,
         Func<string, long?>? availableBytes = null, bool? sameVolume = null,
         Func<string, string, long, CancellationToken, Task>? copyFile = null)
@@ -109,22 +179,16 @@ internal static partial class HellForgeSetup
         if (Path.GetFullPath(source).Equals(Path.GetFullPath(target), StringComparison.OrdinalIgnoreCase) || !File.Exists(source)) return;
         HellForgeGameplayCatalog.RejectLinks(source); HellForgeGameplayCatalog.RejectLinks(target);
         using var lease = new FileStream(FileSafety.Child(oldCache, "forge-setup.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        async Task<long> Retained(string path)
-        {
-            if (!File.Exists(path)) return -1;
-            var length = new FileInfo(path).Length;
-            return length > artifact.Size || length == artifact.Size && !string.Equals(await HellForgePack.HashAsync(path, ct), artifact.Sha256, StringComparison.OrdinalIgnoreCase) ? -1 : length;
-        }
-        var retained = await Retained(source); var current = await Retained(target);
+        var retained = await RetainedInstallerAsync(source, artifact, ct);
+        var current = await RetainedInstallerAsync(target, artifact, ct);
         ct.ThrowIfCancellationRequested();
         if (retained < 0 || current >= retained) { File.Delete(source); return; }
         Directory.CreateDirectory(cache);
-        if (sameVolume ?? Path.GetPathRoot(source)!.Equals(Path.GetPathRoot(target), StringComparison.OrdinalIgnoreCase))
+        if (sameVolume ?? SameVolume(source, target))
             File.Move(source, target, overwrite: true);
         else
         {
-            if ((availableBytes ?? HellForgePack.AvailableExportBytes)(cache) is long free && free < retained + CacheReserve)
-                throw new IOException($"Not enough space to move the retained Forge installer into {cache} (drive {Path.GetPathRoot(cache)}). {Pack.FormatBytes(retained + CacheReserve)} needed.");
+            new SetupCapacity(0, cache, retained + CacheReserve).Require(Path.GetPathRoot(cache)!, null, availableBytes);
             var temporary = target + ".migrating"; HellForgeGameplayCatalog.RejectLinks(temporary);
             try
             {
@@ -180,12 +244,10 @@ internal static partial class HellForgeSetup
         {
             ct.ThrowIfCancellationRequested();
             var path = InstallerPath(cache, artifact);
-            long retained = File.Exists(path) ? new FileInfo(path).Length : 0;
-            if (retained > artifact.Size || retained == artifact.Size && !string.Equals(await HellForgePack.HashAsync(path, ct), artifact.Sha256, StringComparison.OrdinalIgnoreCase)) retained = 0;
+            long retained = Math.Max(0, await RetainedInstallerAsync(path, artifact, ct));
             needed = checked(needed + artifact.Size - retained);
         }
-        if ((availableBytes ?? HellForgePack.AvailableExportBytes)(cache) is long free && free < needed)
-            throw new IOException($"Not enough space for the Forge installer cache at {cache} (drive {Path.GetPathRoot(cache)}). {Pack.FormatBytes(needed)} needed, {Pack.FormatBytes(Math.Max(0, free))} available. Free space there, then retry.");
+        new SetupCapacity(0, cache, needed).Require(Path.GetPathRoot(cache)!, null, availableBytes);
     }
 
     internal static async Task<string> DownloadAsync(string cache, IProgress<ForgeSetupProgress>? progress, CancellationToken ct, PackFile? artifact = null)
@@ -209,7 +271,6 @@ internal static partial class HellForgeSetup
     {
         target = ValidateTarget(target); RequireNewTarget(target);
         if (Game.IsRunning()) throw new InvalidOperationException("Close HD2 before installing Forge. Your current session has not been changed.");
-        (spaceCheck ?? RequireSpace)(target);
         bool defaultCache = cache == null;
         cache ??= InstallCache(target); artifact ??= Installer;
         HellForgeGameplayCatalog.RejectLinks(cache); Directory.CreateDirectory(cache);
@@ -222,7 +283,9 @@ internal static partial class HellForgeSetup
             foreach (var previous in candidates.Select(p => Path.TrimEndingDirectorySeparator(Path.GetFullPath(p))).Distinct(StringComparer.OrdinalIgnoreCase))
                 await ReuseInstallerAsync(previous, cache, artifact, ct, cacheAvailableBytes);
         }
-        await RequireCacheSpaceAsync(cache, [artifact], 0, ct, cacheAvailableBytes);
+        var capacity = await MeasureCapacityAsync(target, SetupPhase.Install, ct, cache, artifact);
+        spaceCheck?.Invoke(target);
+        capacity.Require(Path.GetPathRoot(target)!, spaceCheck == null ? ReadDriveBytes(target) : null, cacheAvailableBytes);
         if (defaultCache) SaveLastInstallCache(legacyCache ?? CacheRoot, cache);
         var installer = await DownloadAsync(cache, progress, ct, artifact);
         ct.ThrowIfCancellationRequested();

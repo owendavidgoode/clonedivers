@@ -323,12 +323,15 @@ public sealed class HellForgeCommands : IBatchableHellForgeCommands
         Interlocked.Exchange(ref cachedBatchStatusExpiresTicks, 0);
     }
 
-    public static string ValidateRoot(string root)
+    public static string ValidateRoot(string root) => ValidateRoot(root, refresh: false);
+
+    internal static string ValidateRoot(string root, bool refresh)
     {
         root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         var nowTicks = DateTime.UtcNow.Ticks;
         var marker = Path.Combine(root, "hellforge-install.json");
-        if (ValidatedRootsCache.TryGetValue(root, out var cached) && nowTicks < cached.ExpiresUtcTicks)
+        if (refresh) ValidatedRootsCache.TryRemove(root, out _);
+        else if (ValidatedRootsCache.TryGetValue(root, out var cached) && nowTicks < cached.ExpiresUtcTicks)
         {
             try
             {
@@ -348,9 +351,18 @@ public sealed class HellForgeCommands : IBatchableHellForgeCommands
             if (directory.Name.Equals("steamapps", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Choose the separate HellForge folder, outside Steam.");
         }
         marker = FileSafety.Child(root, "hellforge-install.json");
-        if (!File.Exists(marker) || new FileInfo(marker).Length > 64 * 1024) throw new InvalidDataException("Choose the HellForge installation folder containing hellforge-install.json.");
-        using var doc = JsonDocument.Parse(File.ReadAllText(marker));
-        if (doc.RootElement.GetProperty("schemaVersion").GetInt32() != 1) throw new InvalidDataException("Unsupported HellForge installation format.");
+        if (!File.Exists(marker)) throw new InvalidDataException("Choose the HellForge installation folder containing hellforge-install.json.");
+        const string damaged = "Damaged or unsupported hellforge-install.json. Repair this installation with the official installer or choose another folder.";
+        if (new FileInfo(marker).Length > 64 * 1024) throw new InvalidDataException(damaged);
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(marker));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("schemaVersion", out var schema) ||
+                schema.ValueKind != JsonValueKind.Number || !schema.TryGetInt32(out var version) || version != 1)
+                throw new InvalidDataException(damaged);
+        }
+        catch (JsonException e) { throw new InvalidDataException(damaged, e); }
         foreach (var relative in new[] { "app", "app/cli", "app/cli/HellForge.Cli.exe", "HellForge.exe", "mods" })
             FileSafety.RejectLink(Path.Combine(root, relative));
         if (!File.Exists(Path.Combine(root, "app", "cli", "HellForge.Cli.exe")) || !File.Exists(Path.Combine(root, "HellForge.exe")))

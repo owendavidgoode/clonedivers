@@ -9,8 +9,10 @@ internal static class ForgeUpgradeRoutingTests
     {
         // Exercise the production controller without downloading or changing an installation.
         var root = Path.Combine(area, "upgrade-routing", "HellForge");
-        Directory.CreateDirectory(root);
-        File.WriteAllText(Path.Combine(root, "hellforge-install.json"), "{}");
+        Directory.CreateDirectory(Path.Combine(root, "app", "cli"));
+        File.WriteAllText(Path.Combine(root, "hellforge-install.json"), """{"schemaVersion":1}""");
+        File.WriteAllText(Path.Combine(root, "HellForge.exe"), "fixture");
+        File.WriteAllText(Path.Combine(root, "app", "cli", "HellForge.Cli.exe"), "fixture");
         const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
         static void Set(WindowsForgeHost host, string name, object value) =>
             typeof(WindowsForgeHost).GetField(name, fields)!.SetValue(host, value);
@@ -117,6 +119,37 @@ internal static class ForgeUpgradeRoutingTests
                 version + " delayed setup progress cannot restore a stale prompt after failure");
             check(calls == 2 && host.GetSetupState().Detail.Contains("stopped before download"),
                 version + " wizard retries use in-place upgrade, never fresh installation");
+
+            var previous = (HellForgeForm.SteamReadyCheck, HellForgeForm.CreateCommands,
+                Environment.GetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS"));
+            try
+            {
+                HellForgeForm.SteamReadyCheck = () => true;
+                HellForgeForm.CreateCommands = _ => throw new IOException("Unexpected fallthrough to game setup.");
+                Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS", Path.Combine(area, "upgrade-reconnect.json"));
+                var prefs = new HellForgePreferences { InstallRoot = Path.Combine(area, "saved"), Mode = "regular",
+                    AutoPerformanceTier = false, DiscordRpcEnabled = false };
+                await using var reconnect = new WindowsForgeHost(prefs) { IsGameProcessRunning = () => false };
+                Set(reconnect, "inSetup", true);
+                Set(reconnect, "setupInstallRoot", root);
+                Set(reconnect, "setupFolder", root);
+                Set(reconnect, "lastStatus", status);
+                int upgrades = 0;
+                reconnect.UpdateForgeAsync = (target, _, _) =>
+                {
+                    if (target == root) upgrades++;
+                    throw new IOException("Stopped before upgrade.");
+                };
+                check(reconnect.GetSetupState().ForgeUpgradeAvailable, version + " reconnected drive offers an upgrade");
+                await reconnect.TriggerSetupPrimaryActionAsync();
+                check(upgrades == 1 && prefs.InstallRoot == root && reconnect.GetSetupState().Detail == "Stopped before upgrade.",
+                    version + " reconnect upgrades the displayed installation exactly once on the first click");
+            }
+            finally
+            {
+                (HellForgeForm.SteamReadyCheck, HellForgeForm.CreateCommands) = (previous.Item1, previous.Item2);
+                Environment.SetEnvironmentVariable("CLONEDIVERS_FORGE_PREFS", previous.Item3);
+            }
 
             Set(host, "lastStatus", status with { Running = true });
             var callsBeforeRunning = calls;

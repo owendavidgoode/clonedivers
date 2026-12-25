@@ -47,13 +47,9 @@ internal static partial class HellForgeSetup
         if (!before.GameCopyReady)
         {
             var game = FileSafety.Child(root, "game");
-            var saved = await Task.Run(() => InspectSetupCreditedBytes(root, game, ct), ct);
+            var capacity = await MeasureCapacityAsync(root, SetupPhase.GameCopy, ct);
             if (spaceCheck != null) spaceCheck(game);
-            else
-            {
-                var drive = new DriveInfo(Path.GetPathRoot(game)!);
-                CheckGameSpace(LocalDriveCatalog.TestFreeBytesOverride() ?? drive.AvailableFreeSpace, saved, drive.Name);
-            }
+            else capacity.Require(Path.GetPathRoot(game)!, ReadDriveBytes(game));
             await Idle();
             string? source = null;
             steamRoot ??= GameLocator.SteamPath();
@@ -109,6 +105,15 @@ internal static partial class HellForgeSetup
         return after;
     }
 
+    static bool GamePayloadFile(string name)
+    {
+        var extension = Path.GetExtension(name).ToLowerInvariant();
+        if (extension is ".exe" or ".dll" or ".bin" or ".dat" or ".vdf") return true;
+        // Base archives and their companions, excluding mod patches and partials.
+        var archive = Path.GetFileNameWithoutExtension(name);
+        return extension is ("" or ".stream" or ".gpu_resources") && archive.Length == 16 && archive.All(Uri.IsHexDigit);
+    }
+
     internal static long InspectGameCopy(string game, CancellationToken ct)
     {
         HellForgeGameplayCatalog.RejectLinks(game);
@@ -122,6 +127,9 @@ internal static partial class HellForgeSetup
         while (pending.TryPop(out var directory))
         {
             ct.ThrowIfCancellationRequested();
+            // Inspect every subtree for links, but only count the game payload.
+            var relative = Path.GetRelativePath(game, directory.FullName);
+            bool payload = relative == "." || relative.Equals("data", PlatformPaths.Comparison) || relative.Equals("bin", PlatformPaths.Comparison);
             foreach (var entry in directory.EnumerateFileSystemInfos("*", options))
             {
                 ct.ThrowIfCancellationRequested();
@@ -130,7 +138,7 @@ internal static partial class HellForgeSetup
                     throw new InvalidDataException($"Forge game setup refuses a linked file or folder: {entry.FullName}. Remove the link from the game folder, then continue.");
                 if ((attributes & FileAttributes.Directory) != 0) pending.Push(new(entry.FullName));
                 // The downloader recreates partial files. Never credit them as completed bytes.
-                else if (saved < SetupBudget && !entry.Name.EndsWith(".partial", StringComparison.OrdinalIgnoreCase))
+                else if (payload && saved < SetupBudget && GamePayloadFile(entry.Name))
                     saved += Math.Min(SetupBudget - saved, ((FileInfo)entry).Length);
             }
         }
@@ -141,61 +149,28 @@ internal static partial class HellForgeSetup
     {
         var saved = InspectGameCopy(game, ct);
         if (saved >= SetupBudget) return SetupBudget;
-        var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
-        var fullGame = Path.TrimEndingDirectorySeparator(Path.GetFullPath(game));
-        saved = AddCompletedTreeBytes(fullRoot, saved, ct, skipSubtree: fullGame);
-        if (saved >= SetupBudget) return SetupBudget;
-        string? cacheRoot = null;
-        try { cacheRoot = HellForgeCacheLocation.Resolve(fullRoot); }
-        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException) { }
-        if (cacheRoot != null &&
-            string.Equals(Path.GetPathRoot(cacheRoot), Path.GetPathRoot(fullGame), PlatformPaths.Comparison) &&
-            Directory.Exists(cacheRoot))
-        {
-            saved = AddCompletedTreeBytes(cacheRoot, saved, ct, skipSubtree: null);
-        }
-        return saved;
-    }
-
-    static long AddCompletedTreeBytes(string directoryPath, long saved, CancellationToken ct, string? skipSubtree)
-    {
-        if (!Directory.Exists(directoryPath)) return saved;
-        try { FileSafety.RejectLink(directoryPath); }
-        catch (InvalidDataException) { return saved; }
-        var pending = new Stack<DirectoryInfo>();
-        pending.Push(new(directoryPath));
-        var options = new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = true };
-        while (saved < SetupBudget && pending.TryPop(out var directory))
+        var launcher = FileSafety.Child(root, "HellForge.exe");
+        if (File.Exists(launcher)) saved += Math.Min(SetupBudget - saved, new FileInfo(launcher).Length);
+        var app = FileSafety.Child(root, "app");
+        if (!Directory.Exists(app)) return saved;
+        // Count installed components directly. Never walk arbitrary subfolders for credit.
+        var options = new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = true };
+        foreach (var component in new[] { "", "cli", "backend", "capture", "runner", "sdk", "launcher", "catalogue-default" })
         {
             ct.ThrowIfCancellationRequested();
-            foreach (var entry in directory.EnumerateFileSystemInfos("*", options))
+            var directory = new DirectoryInfo(component == "" ? app : FileSafety.Child(app, component));
+            if (!directory.Exists) continue;
+            foreach (var file in directory.EnumerateFiles("*", options))
             {
                 ct.ThrowIfCancellationRequested();
-                var attributes = entry.Attributes;
-                if ((attributes & FileAttributes.ReparsePoint) != 0) continue;
-                if ((attributes & FileAttributes.Directory) != 0)
-                {
-                    var fullEntry = Path.TrimEndingDirectorySeparator(Path.GetFullPath(entry.FullName));
-                    if (skipSubtree != null && string.Equals(fullEntry, skipSubtree, PlatformPaths.Comparison))
-                        continue;
-                    pending.Push(new(entry.FullName));
-                }
-                else if (saved < SetupBudget &&
-                         !entry.Name.EndsWith(".partial", StringComparison.OrdinalIgnoreCase) &&
-                         !entry.Name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) &&
-                         !entry.Name.EndsWith(".migrating", StringComparison.OrdinalIgnoreCase))
-                {
-                    saved += Math.Min(SetupBudget - saved, ((FileInfo)entry).Length);
-                }
+                if (file.Extension.ToLowerInvariant() is ".exe" or ".dll" or ".bin" or ".dat" or ".json" or ".pak" or ".pdb")
+                    saved += Math.Min(SetupBudget - saved, file.Length);
             }
         }
         return saved;
     }
-    internal static void CheckGameSpace(long free, long saved, string drive = "Forge")
-    {
-        var needed = Math.Max(2L << 30, SetupBudget - Math.Clamp(saved, 0, SetupBudget));
-        if (free < needed) throw new IOException($"Drive {drive} needs {Pack.FormatBytes(needed)} free for the 70 GB Forge setup budget; {Pack.FormatBytes(free)} available. Free {Pack.FormatBytes(needed - free)} more, then continue. Downloaded files are kept for resume.");
-    }
+    internal static void CheckGameSpace(long free, long saved, string drive = "Forge") =>
+        CapacityFor(SetupPhase.GameCopy, saved).Require(drive, free);
 
     internal static ProcessStartInfo SetupStartInfo(string root, IReadOnlyList<string> args)
     {

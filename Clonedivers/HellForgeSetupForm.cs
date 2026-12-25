@@ -26,6 +26,7 @@ internal sealed class HellForgeSetupForm : Form
     readonly CancellationTokenSource lifetime = new();
     CancellationTokenSource? workCts;
     HellForgeStatus? status;
+    HellForgeSetup.SetupCapacity? capacity;
     HellForgeAccountState? accountState;
     string? captureBlock;
     bool captureBlockUnreadable;
@@ -159,7 +160,7 @@ internal sealed class HellForgeSetupForm : Form
             if (busy && canPause) workCts?.Cancel();
             else if (!busy) Close();
         };
-        change.Click += (_, _) => ChooseFolder(false);
+        change.Click += async (_, _) => { ChooseFolder(false); await PollAsync(); };
         locate.Click += async (_, _) => { ChooseFolder(true); await PollAsync(); };
         timer.Tick += async (_, _) => await PollAsync();
         Shown += async (_, _) =>
@@ -202,6 +203,7 @@ internal sealed class HellForgeSetupForm : Form
             var selected = existing ? HellForgeCommands.ValidateRoot(picker.SelectedPath) : HellForgeSetup.ValidateTarget(Path.Combine(picker.SelectedPath, "HellForge"));
             folder.Text = selected;
             InstallationRoot = existing ? selected : null;
+            capacity = null;
         status = null; accountState = null; gameReady = packReady = managerOpened = step4Checked = retryImport = false;
             pendingPackPlan = null;
             step = WizardStep.Preflight;
@@ -232,14 +234,10 @@ internal sealed class HellForgeSetupForm : Form
         stepTitle.AccessibleName = stepTitle.Text;
     }
 
-    string DescribeSpace()
+    (string Summary, string? Error) DescribeSpace()
     {
-        var free = HellForgeSetup.AvailableDriveBytes(folder.Text);
-        if (free is not { } bytes) return "Disk space — checked when setup starts (70 GB free required)";
-        var drive = Path.GetPathRoot(Path.GetFullPath(folder.Text)) ?? "drive";
-        return bytes >= HellForgeSetup.SetupBudget
-            ? $"Disk space — {drive} has {Pack.FormatBytes(bytes)} free (70 GB required) · OK"
-            : $"Disk space — {drive} has {Pack.FormatBytes(bytes)} free (needs 70 GB free; low space)";
+        return capacity?.Check(Path.GetPathRoot(folder.Text)!, HellForgeSetup.AvailableDriveBytes(folder.Text))
+            ?? ("Checking disk space…", null);
     }
 
     string DescribeModeSelection()
@@ -257,7 +255,8 @@ internal sealed class HellForgeSetupForm : Form
         UpdateStepper();
         var steamReady = preview || HellForgeForm.SteamReadyCheck();
         steam.Text = "Steam — " + (steamReady ? "signed in" : "open Steam and sign in");
-        space.Text = DescribeSpace();
+        var (summary, spaceError) = DescribeSpace();
+        space.Text = spaceError ?? summary;
         installed.Text = "Forge — " + (status != null && HellForgeSetup.IsPrevious(status.Version) ? $"update available ({HellForgeSetup.PreviousShortLabel(status.Version)} -> 0.5)" : InstallationRoot != null ? "installed (0.5.0-beta)" : "ready to install");
         game.Text = "Game copy — " + (gameReady ? "ready (build 25480438)" : managerOpened ? "finish in the Forge window" : "ready to copy or download");
 
@@ -269,7 +268,7 @@ internal sealed class HellForgeSetupForm : Form
 
         intro.Visible = onStep1;
         steam.Visible = onStep1;
-        space.Visible = onStep1;
+        space.Visible = onStep1 || onStep2 && !busy && spaceError != null;
         pathRow.Visible = onStep1;
         storage.Visible = onStep1;
         installed.Visible = onStep1 || onStep2;
@@ -297,7 +296,7 @@ internal sealed class HellForgeSetupForm : Form
 
         if (onStep1)
         {
-            next.Enabled = !preview && !busy && !polling;
+            next.Enabled = !preview && !busy && !polling && (!steamReady || spaceError == null);
             next.Text = !steamReady ? "OPEN STEAM" :
                 InstallationRoot == null ? "INSTALL FORGE" :
                 status != null && HellForgeSetup.IsPrevious(status.Version) ? "UPDATE HELLFORGE" :
@@ -404,14 +403,10 @@ internal sealed class HellForgeSetupForm : Form
                 catch (Exception e) { detail.Text = e.Message; }
                 return;
             }
-            if (InstallationRoot == null)
+            if (DescribeSpace().Error != null)
             {
-                var free = HellForgeSetup.AvailableDriveBytes(folder.Text);
-                if (free is long bytes && bytes < HellForgeSetup.SetupBudget)
-                {
-                    detail.Text = $"Drive {Path.GetPathRoot(Path.GetFullPath(folder.Text))} has {Pack.FormatBytes(bytes)} free. Allow at least 70 GB for Forge setup and appearance packs, or choose another drive.";
-                    return;
-                }
+                UpdateView();
+                return;
             }
             step = WizardStep.ForgeAndGame;
             detail.Text = "";
@@ -468,6 +463,7 @@ internal sealed class HellForgeSetupForm : Form
     async Task RunStep2ForgeAndGameAsync()
     {
         busy = true;
+        capacity = null;
         detail.Text = "Checking HellForge and the game copy…";
         Power.KeepAwake(true);
         UpdateView();
@@ -518,6 +514,7 @@ internal sealed class HellForgeSetupForm : Form
         {
             detail.Text = "Download paused. Click Retry Game Setup to resume. Steam may ask for a fresh QR approval.";
         }
+        catch (HellForgeSetup.SetupSpaceException e) { capacity = e.Capacity; detail.Text = ""; }
         catch (Exception e) { detail.Text = e.Message; }
         finally
         {
@@ -641,6 +638,7 @@ internal sealed class HellForgeSetupForm : Form
                 if (retryImport) detail.Text = "Could not verify your capture. Retry import. " + accountState?.Message;
                 return;
             }
+            HellForgeSetup.EnsureFreshProfileDirectory(InstallationRoot, status);
             if (action == SetupSyncAction.Capture && HellForgeAccountSync.Available(InstallationRoot))
             {
                 await HellForgeAccountSync.RunTrackedAsync(InstallationRoot, new Progress<HellForgeAccountSync.Update>(update =>
@@ -957,15 +955,23 @@ internal sealed class HellForgeSetupForm : Form
 
     internal async Task PollAsync()
     {
-        if (preview || busy || polling || InstallationRoot == null) { if (!busy) UpdateView(); return; }
+        if (preview || busy || polling) { if (!busy) UpdateView(); return; }
         polling = true;
         var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         pollCompletion = completed;
         try
         {
+            if (InstallationRoot == null)
+            {
+                capacity ??= await HellForgeSetup.MeasureCapacityAsync(folder.Text, HellForgeSetup.SetupPhase.Install, lifetime.Token);
+                return;
+            }
             var client = CreateClient(InstallationRoot);
             status = await client.StatusAsync(lifetime.Token);
             gameReady = status.GameCopyReady && status.RunnerReady && !status.Running && status.CompatibilityProblem == null;
+            if (step is WizardStep.Preflight or WizardStep.ForgeAndGame && capacity == null)
+                capacity = await HellForgeSetup.MeasureCapacityAsync(InstallationRoot, status.GameCopyReady
+                    ? HellForgeSetup.SetupPhase.Ready : HellForgeSetup.SetupPhase.GameCopy, lifetime.Token);
 
             if (step == WizardStep.Preflight && gameReady)
             {

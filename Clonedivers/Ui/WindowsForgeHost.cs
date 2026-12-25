@@ -70,6 +70,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
     AppRelease? launcherRelease;
 
     internal Func<bool> IsGameProcessRunning { get; set; } = Game.IsRunning;
+    internal Func<IReadOnlyList<LocalDriveOption>> ReadSetupDrives { get; init; } = () => LocalDriveCatalog.EnumerateLocalDrives();
     internal Func<string, IProgress<ForgeSetupProgress>?, CancellationToken, Task> UpdateForgeAsync { get; set; } =
         (root, progress, ct) => HellForgeSetup.UpdateAsync(root, progress, ct);
 
@@ -91,6 +92,10 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
     bool setupPackReady;
     string setupFolder;
     string? setupInstallRoot;
+    string? setupTargetError;
+    string? setupReviewError;
+    Task<HellForgeStatus>? setupStatusRead;
+    HellForgeSetup.SetupCapacity? setupCapacity;
     IReadOnlyList<LocalDriveOption> setupDrives = [];
     string? setupSelectedDrive;
     HellForgePack.Plan? setupPendingPlan;
@@ -145,7 +150,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         selfInstallEligible = SelfInstallHelper.IsRunningFromDownloads(Environment.ProcessPath);
 
         toastNotice = string.IsNullOrWhiteSpace(migrationNotice) ? null : migrationNotice;
-        setupDrives = LocalDriveCatalog.EnumerateLocalDrives();
+        setupDrives = ReadSetupDrives();
         var recommended = setupDrives.FirstOrDefault(d => d.IsRecommended) ?? setupDrives.FirstOrDefault();
         setupSelectedDrive = recommended?.Root;
         setupFolder = preferences.InstallRoot ?? recommended?.SuggestedInstallPath ?? HellForgeSetup.SeparateDefaultRoot();
@@ -165,7 +170,12 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             }
             await RefreshAsync();
         };
-        setupTimer.Tick += async (_, _) => { if (inSetup) await PollSetupAsync(); };
+        setupTimer.Tick += async (_, _) =>
+        {
+            if (!inSetup || setupBusy) return;
+            if (setupStep == 1) setupDrives = ReadSetupDrives();
+            await PollSetupAsync();
+        };
     }
 
     public void AttachUiCallbacks(
@@ -443,7 +453,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
     void ScheduleSizeEstimate(string? checkingMode = null)
     {
         var isRegular = preferences.IsRegular;
-        var installRoot = preferences.InstallRoot ?? (inSetup ? setupInstallRoot : null);
+        var installRoot = inSetup ? setupInstallRoot : preferences.InstallRoot;
         var applied = IsSelectionAppliedOnDisk();
         HellForgePack.Selection? selection = null;
         if (!isRegular)
@@ -1719,6 +1729,10 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
     void ClearSetupTarget()
     {
         setupStep = 1;
+        setupInstallRoot = setupTargetError = setupReviewError = null;
+        setupCapacity = null;
+        ApplySessionStatus(null);
+        accountReviewFailed = false;
         setupGameReady = setupPackReady = syncRequested = retryImport = false;
         setupPendingPlan = null;
         setupDetail = null;
@@ -1728,11 +1742,44 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         warbondsPending = false;
     }
 
+    void SelectSetupTarget(string folder, string? drive, bool? existing = null)
+    {
+        ClearSetupTarget();
+        setupFolder = folder;
+        setupSelectedDrive = drive;
+        setupReviewPending = ValidateDisplayedTarget(existing ?? File.Exists(Path.Combine(folder, "hellforge-install.json")));
+    }
+
+    bool ValidateDisplayedTarget(bool? existing = null)
+    {
+        if (setupTargetError != null) return false;
+        try
+        {
+            if (existing ?? setupInstallRoot != null)
+            {
+                var root = HellForgeCommands.ValidateRoot(setupFolder, refresh: true);
+                if (setupInstallRoot != null && !string.Equals(root, Path.TrimEndingDirectorySeparator(setupInstallRoot), StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("The Forge folder changed. Select the installation again.");
+                setupInstallRoot = setupFolder = root;
+            }
+            else HellForgeSetup.RequireNewTarget(setupFolder);
+            return true;
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException)
+        {
+            ClearSetupTarget();
+            setupTargetError = e.Message;
+            return false;
+        }
+    }
+
     void UseSetupInstallation(string root)
     {
         if (!string.Equals(root, preferences.InstallRoot, StringComparison.OrdinalIgnoreCase))
         {
+            var reviewed = lastStatus;
             ApplySessionStatus(null);
+            if (string.Equals(reviewed?.Root, root, StringComparison.OrdinalIgnoreCase)) ApplySessionStatus(reviewed);
             lastMods = null;
             lastModsRead = null;
         }
@@ -1748,20 +1795,24 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         toastNotice = null;
         AdvanceSetup();
         syncOnly = accountOnly;
-        setupDrives = syncOnly ? [] : LocalDriveCatalog.EnumerateLocalDrives();
+        setupDrives = syncOnly ? [] : ReadSetupDrives();
+        setupTargetError = setupReviewError = null;
+        setupCapacity = null;
         var separate = lastStatus?.CompatibilityProblem != null && !HellForgeSetup.MatchesPreviousRuntime(lastStatus) &&
             (!HellForgeSetup.SupportsVersion(lastStatus.Version) || lastStatus.Engine != HellForgeRelease.Engine || lastStatus.ModSdk != HellForgeRelease.Sdk);
         setupInstallRoot = installationMissing || separate ? null : preferences.InstallRoot;
+        bool choosing;
         if (setupInstallRoot != null)
         {
             setupFolder = setupInstallRoot;
             setupSelectedDrive = Path.GetPathRoot(setupInstallRoot);
+            choosing = !syncOnly && !ValidateDisplayedTarget();
         }
         else
         {
+            choosing = true;
             var rec = setupDrives.FirstOrDefault(d => d.IsRecommended) ?? setupDrives.FirstOrDefault();
-            setupSelectedDrive = rec?.Root;
-            setupFolder = rec?.SuggestedInstallPath ?? HellForgeSetup.SeparateDefaultRoot();
+            SelectSetupTarget(rec?.SuggestedInstallPath ?? HellForgeSetup.SeparateDefaultRoot(), rec?.Root, separate ? false : null);
         }
         setupPendingPlan = null;
         setupQrRows = null;
@@ -1772,7 +1823,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             string.Equals(lastStatus.Root, setupInstallRoot, StringComparison.OrdinalIgnoreCase);
         (captureBlock, captureBlockUnreadable) = ReadCaptureBlock();
         bool setupAccountReady = captureBlock == null && (lastAccount?.Imported == true || CanPlayWithoutSync);
-        setupStep = syncOnly ? 3 : (setupInstallRoot == null ? 1 : !setupGameReady ? 2 : !setupAccountReady ? 3 : 4);
+        setupStep = syncOnly ? 3 : (choosing ? 1 : !setupGameReady ? 2 : !setupAccountReady ? 3 : 4);
         inSetup = true;
         ScheduleSizeEstimate();
         SetupVisibilityChanged?.Invoke(true);
@@ -1797,13 +1848,15 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
     {
         if (!inSetup || syncOnly || disposed || setupBusy || setupPicking || setupGameReady || setupStep != 2) return;
         AdvanceSetup();
-        var live = LocalDriveCatalog.EnumerateLocalDrives();
+        var live = ReadSetupDrives();
         if (live.Count > 0 && (setupDrives.Count == 0 || setupDrives.All(d => live.Any(l => string.Equals(l.Root, d.Root, StringComparison.OrdinalIgnoreCase)))))
             setupDrives = live;
         setupStep = 1;
         setupQrRows = null;
         setupDetail = null;
+        setupReviewPending = setupCapacity == null;
         Notify();
+        if (setupReviewPending) _ = RequestSetupPollAsync();
     }
 
     public void SelectSetupDrive(string driveRoot)
@@ -1812,21 +1865,9 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         var match = setupDrives.FirstOrDefault(d => string.Equals(d.Root, driveRoot, StringComparison.OrdinalIgnoreCase));
         if (match == null) return;
         AdvanceSetup();
-        ClearSetupTarget();
-        setupSelectedDrive = match.Root;
-        setupFolder = match.SuggestedInstallPath;
-        string? existing = null;
-        try
-        {
-            if (File.Exists(Path.Combine(match.SuggestedInstallPath, "hellforge-install.json")))
-                existing = HellForgeCommands.ValidateRoot(match.SuggestedInstallPath);
-        }
-        catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException) { }
-        setupInstallRoot = existing;
-        setupDetail = null;
-        setupReviewPending = existing != null;
+        SelectSetupTarget(match.SuggestedInstallPath, match.Root);
         Notify();
-        if (existing != null) _ = RequestSetupPollAsync();
+        if (setupTargetError == null) _ = RequestSetupPollAsync();
     }
 
     public async Task BrowseSetupFolderAsync(bool existing)
@@ -1840,12 +1881,8 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         {
             var picked = await pickFolderAsync(existing ? "Choose your existing HellForge folder" : "Choose a drive or parent folder for HellForge");
             if (!CurrentSetup(generation, root) || string.IsNullOrWhiteSpace(picked)) return;
-            var validated = existing ? HellForgeCommands.ValidateRoot(picked) : HellForgeSetup.ValidateTarget(Path.Combine(picked, "HellForge"));
-            ClearSetupTarget();
-            setupFolder = validated;
-            setupSelectedDrive = Path.GetPathRoot(validated);
-            setupInstallRoot = existing ? validated : null;
-            if (existing) UseSetupInstallation(validated);
+            SelectSetupTarget(existing ? picked : Path.Combine(picked, "HellForge"), Path.GetPathRoot(picked), existing);
+            if (setupInstallRoot != null) UseSetupInstallation(setupInstallRoot);
         }
         catch (OperationCanceledException) { }
         catch (Exception e) { if (generation == setupGeneration && !disposed) setupDetail = e.Message; }
@@ -1854,7 +1891,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             if (generation == setupGeneration && !disposed)
             {
                 setupPicking = false;
-                setupReviewPending = setupInstallRoot != null;
+                setupReviewPending = setupTargetError == null;
                 Notify();
                 await RequestSetupPollAsync();
             }
@@ -1888,24 +1925,45 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         await Task.CompletedTask;
     }
 
+    string? SetupAccountBlock(bool gameRunning)
+    {
+        if (captureBlock != null || syncPhase != null) return null;
+        if (gameRunning || lastStatus?.Running == true) return "Close Helldivers 2 before continuing account setup.";
+        if (setupReviewError != null) return setupReviewError;
+        if (lastStatus?.RunnerReady == false) return "Repair the Forge session runner before continuing account setup.";
+        if (lastStatus?.GameCopyReady == false) return "Finish the Forge game copy before continuing account setup.";
+        return lastStatus?.RecoveryProblem ?? lastStatus?.CompatibilityProblem ??
+            (accountReviewFailed && !retryImport ? lastAccount?.Message : null);
+    }
+
+    (long? Free, string Summary, string? Error) SetupSpace()
+    {
+        var drive = setupSelectedDrive ?? Path.GetPathRoot(setupFolder) ?? "Drive";
+        var free = syncOnly ? null : HellForgeSetup.AvailableDriveBytes(setupFolder);
+        var (summary, error) = setupCapacity?.Check(drive, free) ??
+            (setupTargetError == null ? $"Checking space on {drive}…" : "Choose a valid folder", null);
+        return (free, summary, error);
+    }
+
     public ForgeSetupState GetSetupState()
     {
         var steamReady = syncOnly || HellForgeForm.SteamReadyCheck();
-        var freeBytes = syncOnly ? null : HellForgeSetup.AvailableDriveBytes(setupFolder);
-        var spaceOk = freeBytes is not long b || b >= HellForgeSetup.SetupBudget;
-        var driveName = Path.GetPathRoot(setupFolder) ?? "Drive";
-        var spaceSummary = freeBytes is long fb
-            ? $"Space ({driveName}): {Pack.FormatBytes(fb)} free · {(spaceOk ? "OK" : "Low (< 70 GB)")}"
-            : "Space: 70 GB required";
+        var (freeBytes, spaceSummary, spaceError) = SetupSpace();
+        bool spaceOk = spaceError == null;
+        var drives = setupDrives.Select(d => string.Equals(d.Root, setupSelectedDrive, StringComparison.OrdinalIgnoreCase)
+            ? d with { FreeBytes = freeBytes ?? d.FreeBytes, MeetsBudget = setupCapacity == null ? d.MeetsBudget : spaceOk }
+            : d).ToArray();
 
         bool directSync = setupInstallRoot != null && HellForgeAccountSync.Available(setupInstallRoot);
+        bool gameRunning = syncPhase == null && (lastStatus?.Running == true || IsGameProcessRunning());
+        var accountBlock = setupStep == 3 && !setupBusy ? SetupAccountBlock(gameRunning) : null;
         // A promoted capture can be awaiting import before the next successful account review.
         bool showRetry = retryImport && !setupBusy && captureBlock == null;
         var syncSnap = AccountSyncTracker.Evaluate(
             managerOpen: !showRetry && syncPhase == null && HellForgeWarbonds.ManagerWindowOpen(),
             captureBlock: captureBlock,
             captureBlockUnreadable: captureBlockUnreadable,
-            gameRunning: syncPhase == null && IsGameProcessRunning(),
+            gameRunning: gameRunning,
             accountCaptured: showRetry || lastAccount?.Captured == true,
             accountImported: !showRetry && lastAccount?.Imported == true,
             syncRequested: syncRequested,
@@ -1922,7 +1980,8 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         if (setupStep == 1)
         {
             headline = "Step 1 of 4 · Space & Steam";
-            detail = setupDetail ?? "Pick a local drive with at least 70 GB free outside Steam and OneDrive.";
+            ctaEnabled &= !steamReady || spaceOk;
+            detail = setupTargetError ?? spaceError ?? setupDetail ?? "Choose a local folder outside Steam and OneDrive. Setup counts files it can reuse.";
             cta = !steamReady ? "OPEN STEAM & SIGN IN"
                 : setupInstallRoot == null ? "INSTALL FORGE & COPY GAME"
                 : lastStatus != null && HellForgeSetup.IsPrevious(lastStatus.Version) ? "UPGRADE HELLFORGE TO 0.5.0"
@@ -1931,9 +1990,10 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         else if (setupStep == 2)
         {
             headline = "Step 2 of 4 · Install Forge & Game Copy";
-            detail = setupDetail ?? (setupQrRows != null
+            detail = (!setupBusy ? spaceError : null) ?? setupDetail ?? (setupQrRows != null
                 ? "Scan the QR code below with the Steam mobile app to approve downloading build 25480438."
-                : "Installing HellForge and preparing the separate build 25480438 game copy.");
+                : setupBusy ? "Installing HellForge and preparing the separate build 25480438 game copy."
+                : "Continue setup to verify the saved files and prepare the game copy.");
             cta = setupBusy ? "INSTALLING…" : setupGameReady ? "CONTINUE TO ACCOUNT SYNC" : "RETRY GAME SETUP";
         }
         else if (setupStep == 3)
@@ -1948,8 +2008,17 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                         : " Setup then verifies local files and downloads missing assets.";
             cta = showRetry ? "RETRY IMPORT" : syncSnap.PrimaryActionLabel;
             if (showRetry)
+            {
                 headline = "Finish importing your HD2 account";
+                if (accountReviewFailed) detail = lastAccount?.Message ?? detail;
+            }
             ctaEnabled = !setupBusy && (captureBlock == null || captureBlockUnreadable || syncSnap.NeedsCleanupAction);
+            if (accountBlock != null)
+            {
+                detail = accountBlock;
+                cta = gameRunning ? "CLOSE HD2 TO CONTINUE" : "RETRY ACCOUNT CHECK";
+                ctaEnabled = !gameRunning;
+            }
         }
         else
         {
@@ -1963,11 +2032,12 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                 : "INSTALL MODS & FINISH";
         }
 
-        bool canSkipSync = !syncOnly && !retryImport && !accountReviewFailed && setupStep == 3 && !setupBusy && captureBlock == null &&
+        bool canSkipSync = !syncOnly && !retryImport && !accountReviewFailed && accountBlock == null &&
+            setupStep == 3 && !setupBusy && !setupReviewPending && !setupPicking && captureBlock == null &&
             lastAccount is not { Captured: true } && setupInstallRoot != null && HellForgeAccount.CanPlayWithoutSync(setupInstallRoot);
 
-        bool enabled = ctaEnabled && !setupReviewPending && !setupPicking;
-        displayedSyncAction = setupStep != 3 || !enabled || captureBlockUnreadable ? SetupSyncAction.Check
+        bool enabled = ctaEnabled && setupTargetError == null && !setupReviewPending && !setupPicking;
+        displayedSyncAction = setupStep != 3 || !enabled || accountBlock != null || captureBlockUnreadable ? SetupSyncAction.Check
             : syncSnap.NeedsCleanupAction ? HellForgeAccountSync.CleanupAction(directSync)
             : retryImport ? SetupSyncAction.Import
             : syncSnap.Phase switch
@@ -1987,7 +2057,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             IsBusy: setupBusy,
             CanCancel: setupCanCancel,
             InstallFolder: setupFolder,
-            Drives: setupDrives,
+            Drives: drives,
             SelectedDriveRoot: setupSelectedDrive,
             SpaceSummary: spaceSummary,
             SpaceOk: spaceOk,
@@ -2038,8 +2108,9 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         var account = CreateAccount(root);
         var user = HellForgeForm.ReviewUser();
         var owner = await Task.Run(() => account.TryReviewOwner(user), ct);
-        var (review, reviewed) = await HellForgeForm.ReviewAccountAsync(account, ct);
-        if (!reviewed && retryImport && await HellForgeAccount.UnusableCaptureAfterFailureAsync(root) is { } unusable)
+        var (review, reviewed, error) = await HellForgeForm.ReviewAccountWithErrorAsync(account, ct);
+        if (!reviewed && (retryImport || error is JsonException or InvalidDataException) &&
+            await HellForgeAccount.UnusableCaptureAfterFailureAsync(root) is { } unusable)
             (review, reviewed) = (unusable, true);
         ct.ThrowIfCancellationRequested();
         if (!OwnsSetup(generation, root)) return null;
@@ -2047,6 +2118,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         if (!OwnsSetup(generation, root)) return null;
         if (user == HellForgeForm.ReviewUser() && owner == currentOwner)
         {
+            if (reviewed && error != null && !retryImport) setupDetail = review.Message;
             accountReviewFailed = !reviewed;
             return review;
         }
@@ -2060,11 +2132,30 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
     {
         try
         {
-            if (root == null || HellForgeForm.InstallationMissing(root)) return;
-            var status = await CreateClient(root).StatusAsync(lifetime.Token);
+            if (setupTargetError != null) return;
+            if (root == null)
+            {
+                if (setupCapacity == null && setupStep <= 2)
+                {
+                    var capacity = await HellForgeSetup.MeasureCapacityAsync(setupFolder, HellForgeSetup.SetupPhase.Install, lifetime.Token);
+                    if (CurrentSetup(generation, root)) setupCapacity = capacity;
+                }
+                return;
+            }
+            if (HellForgeForm.InstallationMissing(root)) return;
+            setupStatusRead = CreateClient(root).StatusAsync(lifetime.Token);
+            var status = await setupStatusRead;
             if (!CurrentSetup(generation, root)) return;
+            setupReviewError = null;
             ApplySessionStatus(status);
             setupGameReady = status.GameCopyReady && status.RunnerReady && !status.Running && status.CompatibilityProblem == null;
+            if (setupStep <= 2 && (setupCapacity == null || setupCapacity.Cache == null && (setupCapacity.TargetBytes == 0) != status.GameCopyReady))
+            {
+                var phase = status.GameCopyReady ? HellForgeSetup.SetupPhase.Ready : HellForgeSetup.SetupPhase.GameCopy;
+                var capacity = await HellForgeSetup.MeasureCapacityAsync(root, phase, lifetime.Token);
+                if (!CurrentSetup(generation, root)) return;
+                setupCapacity = capacity;
+            }
             var block = ReadCaptureBlock();
             if (setupStep != 3 || !setupGameReady || block.Block != null || IsGameProcessRunning() || status.Running)
             {
@@ -2088,7 +2179,9 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         catch (OperationCanceledException) { }
         catch (Exception e)
         {
-            if (CurrentSetup(generation, root) && setupReviewPending) setupDetail = e.Message;
+            if (!CurrentSetup(generation, root)) return;
+            if (setupStep == 3) setupReviewError = e.Message;
+            else if (setupReviewPending) setupDetail = e.Message;
         }
         finally
         {
@@ -2101,6 +2194,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         if (!inSetup || disposed || setupBusy || setupReviewPending || setupPicking) return;
         var syncAction = displayedSyncAction;
         AdvanceSetup();
+        if (setupStep <= 2 && !ValidateDisplayedTarget()) { Notify(); return; }
         if (setupStep == 1)
         {
             if (!HellForgeForm.SteamReadyCheck())
@@ -2110,16 +2204,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                 Notify();
                 return;
             }
-            if (setupInstallRoot == null)
-            {
-                var free = HellForgeSetup.AvailableDriveBytes(setupFolder);
-                if (free is long b && b < HellForgeSetup.SetupBudget)
-                {
-                    setupDetail = $"Drive {Path.GetPathRoot(setupFolder)} only has {Pack.FormatBytes(b)} free. Pick a drive with at least 70 GB free.";
-                    Notify();
-                    return;
-                }
-            }
+            if (SetupSpace().Error != null) { Notify(); return; }
             if (setupInstallRoot != null && !string.Equals(setupInstallRoot, preferences.InstallRoot, StringComparison.OrdinalIgnoreCase))
                 UseSetupInstallation(setupInstallRoot);
             setupStep = setupGameReady ? 3 : 2;
@@ -2149,7 +2234,10 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         if (!inSetup || syncOnly || disposed || setupBusy || setupPicking || setupReviewPending || setupStep != 3 || setupInstallRoot == null || captureBlock != null || lastAccount is { Captured: true })
             return;
         (captureBlock, captureBlockUnreadable) = ReadCaptureBlock();
-        if (retryImport || accountReviewFailed || captureBlock != null || IsGameProcessRunning() || !HellForgeAccount.CanPlayWithoutSync(setupInstallRoot)) return;
+        if (retryImport || accountReviewFailed || captureBlock != null || SetupAccountBlock(IsGameProcessRunning()) != null ||
+            !HellForgeAccount.CanPlayWithoutSync(setupInstallRoot)) { Notify(); return; }
+        try { HellForgeSetup.EnsureFreshProfileDirectory(setupInstallRoot, lastStatus); }
+        catch (Exception e) { setupDetail = e.Message; Notify(); return; }
         var previous = preferences.PlayWithoutAccountSync;
         preferences.PlayWithoutAccountSync = true;
         try { SavePrefs(); }
@@ -2168,11 +2256,22 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
     {
         setupBusy = true;
         setupDetail = null;
+        setupCapacity = null;
         Power.KeepAwake(true);
         workCts = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         Notify();
         try
         {
+            var generation = setupGeneration;
+            // Retiring the poll generation does not stop its CLI process.
+            if (setupStatusRead is { IsCompleted: false } pending)
+            {
+                var target = setupInstallRoot;
+                var current = await pending;
+                workCts.Token.ThrowIfCancellationRequested();
+                if (!OwnsSetup(generation, target) || !ValidateDisplayedTarget()) return;
+                if (string.Equals(current.Root, target, StringComparison.OrdinalIgnoreCase)) ApplySessionStatus(current);
+            }
             var speed = new SpeedTracker();
             var throttler = new ProgressThrottler(p => SetProgress(p, forSetup: true));
             var report = ScopedProgress<ForgeSetupProgress>(forSetup: true, p =>
@@ -2198,13 +2297,16 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                 setupInstallRoot = await HellForgeSetup.InstallAsync(setupFolder, report, workCts.Token);
                 UseSetupInstallation(setupInstallRoot);
             }
-            else if (lastStatus != null && HellForgeSetup.IsPrevious(lastStatus.Version))
+            else
             {
-                await UpdateForgeAsync(setupInstallRoot, report, workCts.Token);
+                var status = lastStatus != null && string.Equals(lastStatus.Root, setupInstallRoot, StringComparison.OrdinalIgnoreCase)
+                    ? lastStatus : await CreateClient(setupInstallRoot).StatusAsync(workCts.Token);
+                if (status.Running || IsGameProcessRunning()) throw new InvalidOperationException("End the game session before continuing setup.");
+                if (HellForgeSetup.IsPrevious(status.Version))
+                    await UpdateForgeAsync(setupInstallRoot, report, workCts.Token);
             }
 
             var setupStatus = await HellForgeSetup.PrepareGameAsync(setupInstallRoot!, report, workCts.Token, client: CreateClient(setupInstallRoot!));
-            var generation = setupGeneration;
             var root = setupInstallRoot!;
             var ct = workCts.Token;
             ct.ThrowIfCancellationRequested();
@@ -2230,6 +2332,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
         {
             setupDetail = "Download paused. Click Retry to resume saved files.";
         }
+        catch (HellForgeSetup.SetupSpaceException e) { setupCapacity = e.Capacity; }
         catch (Exception e) { setupDetail = e.Message; }
         finally
         {
@@ -2249,6 +2352,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
     void ApplySetupAccountReview(HellForgeAccountState state, bool reviewed = true)
     {
         lastAccount = state;
+        accountReviewFailed = !reviewed;
         // An unsuccessful preview alone cannot retire the retry.
         if (!retryImport || !reviewed || state.Captured) return;
         retryImport = syncRequested = warbondsPending = false;
@@ -2321,6 +2425,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                 (captureBlock, captureBlockUnreadable) = ReadCaptureBlock();
                 importOnly = true;
             }
+            if (SetupAccountBlock(IsGameProcessRunning()) != null) return false;
             if (importOnly)
             {
                 if (captureBlock != null || !setupGameReady || lastStatus is not { RecoveryProblem: null, Running: false }) return false;
@@ -2347,7 +2452,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
                         owner + "\n" + client.AccountFingerprint() == lastAccountFingerprint, ct);
                 if (!unchanged) ApplySetupAccountReview(await account.ReviewBeforeCaptureAsync(ct));
                 (captureBlock, captureBlockUnreadable) = ReadCaptureBlock();
-                if (captureBlock != null || IsGameProcessRunning()) return false;
+                if (captureBlock != null || SetupAccountBlock(IsGameProcessRunning()) != null) return false;
                 if (lastAccount?.Imported == true && !syncOnly) return true;
             }
             if (retryImport)
@@ -2360,6 +2465,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback
             else if (lastAccount is not { Captured: true, Imported: false })
             {
                 if (action == SetupSyncAction.Import) return false;
+                HellForgeSetup.EnsureFreshProfileDirectory(root, lastStatus);
                 if (action == SetupSyncAction.OpenManager || !HellForgeAccountSync.Available(root))
                 {
                     await client.RequireAccountProfileAsync(lifetime.Token);
