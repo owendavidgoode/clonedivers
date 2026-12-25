@@ -411,6 +411,30 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
         if (SessionActive) throw new InvalidOperationException("End the current Forge session before toggling LEGO Star Wars Arcade.");
         if (State?.Mods == null) await RefreshAsync(ct, allowImport: false);
         if (State?.Mods is not { Mods.Count: > 0 } mods) return;
+        if (enabled && !mods.Mods.Any(HellForgePreset.IsOptionalLegoArcadeOverlay) &&
+            ResolvedInstallRoot is { Length: > 0 } root && Directory.Exists(root) &&
+            !SquadReportClient.SuppressDefaultUploadsForTests)
+        {
+            string? winZip = null;
+            try
+            {
+                var stageDir = Path.Combine(root, "clonedivers-lego-arcade");
+                winZip = WindowsPath(root, Path.Combine(stageDir, HellForgePreset.LegoArcadeArtifact.FileName));
+                await HellForgeGameplayCatalog.StageAsync(stageDir, [HellForgePreset.LegoArcadeArtifact], null, ct);
+            }
+            catch (InvalidDataException) { winZip = null; }
+            if (winZip != null)
+            {
+                var hashJson = await connection.RunAsync(["mod-hash", "--mod", winZip], ct);
+                var contentHash = hashJson.TryGetProperty("hash", out var hEl) ? hEl.GetString() ?? "" : "";
+                if (!string.Equals(contentHash, HellForgePreset.LegoArcadeArtifact.ContentHash, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("LEGO Star Wars Arcade archive failed official content-hash verification.");
+                await connection.RunAsync(["mod-add", "--file", winZip], ct);
+                await RefreshAsync(ct, allowImport: false);
+                if (State?.Mods is not { Mods.Count: > 0 } refreshed) return;
+                mods = refreshed;
+            }
+        }
         var overlays = mods.Mods.Where(m =>
             (HellForgePreset.IsOptionalLegoArcadeOverlay(m) && m.Enabled != enabled) ||
             (enabled && !m.Enabled && (m.Id == HellForgePreset.LegoCompactLeafWriter || m.Id == HellForgePreset.EmpireLegoYoda))).ToArray();

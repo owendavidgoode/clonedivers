@@ -271,7 +271,7 @@ class Scope(unittest.TestCase):
 
     def test_release_pack_urls_by_content(self):
         inputs = package.selected()
-        for key, name, shipped, expected_delta in (("empire", "empire", 70, 82), ("commandos", "clones", 52, 41)):
+        for key, name, shipped, expected_delta in (("empire", "empire", 72, 9), ("commandos", "clones", 52, 41)):
             previous = q.read(q.RESOURCES / f"hellforge-{name}-r{shipped}.json")["pack"]
             inherited = {f["sha256"]: f["url"] for f in previous["files"] if f["size"]}
             current = q.read(inputs[key])["pack"]

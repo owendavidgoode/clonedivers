@@ -65,7 +65,7 @@ def project_preset(before: dict, inputs: dict[str, Path]) -> dict:
     )
     appearance = result["Appearance"]
     for mode, section, version in (("commandos", appearance["ClonesCatalog"], "2026.12.20-r54"),
-                                   ("empire", appearance, "2026.12.20-r72")):
+                                   ("empire", appearance, "2026.12.25-r73")):
         pack = read(inputs[mode])["pack"]
         require(pack["version"] == version, f"unexpected {mode} pack revision")
         require(pack["gameBuild"] == catalog["GameBuild"], "mixed pack builds")

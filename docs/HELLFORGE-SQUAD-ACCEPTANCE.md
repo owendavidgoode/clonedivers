@@ -6,7 +6,7 @@ Before joining, follow the [setup guide](FORGE-MIGRATION.md) on every PC.
 
 - Use Clonedivers `2.7.0`, HellForge `0.5.0-beta`, engine `0.1.58`, SDK `20` and game build `25480438`. Each player uses their own Steam account and separate Forge copy. Keep the network block and sandbox enabled.
 - Prepare `build25480438-r32` on each PC. It has 8 required downloads, 11 optional defaults and 3 bundled mods. Automatic host sharing stays off. Compare the Squad Match Code (default **`r32-946c`**), enabled gameplay mods, order and host options. Restart the game after changing Doubled Stratagems.
-- For a controlled comparison use the same mode and enemy skins. Clones uses `2026.12.20-r54` and Empire uses `2026.12.20-r72`. Texture quality can vary by GPU.
+- For a controlled comparison use the same mode and enemy skins. Clones uses `2026.12.20-r54` and Empire uses `2026.12.25-r73`. Texture quality can vary by GPU.
 - Each player keeps their own profile, saves, account captures and keys private. Record outcomes without account data. Progress imports one way into Forge.
 
 | Step | Evidence to record | Pass condition |

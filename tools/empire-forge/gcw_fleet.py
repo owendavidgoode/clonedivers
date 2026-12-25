@@ -286,7 +286,7 @@ def repackage_empire_gcw_fleet(
             require(len(profiles) == 1 and profiles[0] in finish.PROFILES, f"Unexpected 1074 row {row}")
             old_sha = row["sha256"]
             new_sha, new_size = tier_outputs[(row["name"], profiles[0])]
-            new_url = row["url"].replace(old_sha, new_sha) if old_sha in row["url"] else row["url"].rsplit("/", 1)[0] + "/" + new_sha
+            new_url = "" if new_size == 0 else (row["url"].replace(old_sha, new_sha) if old_sha in row["url"] else row["url"].rsplit("/", 1)[0] + "/" + new_sha)
             row.update(sha256=new_sha, size=new_size, url=new_url)
             replaced_rows += 1
     require(replaced_rows == 15, f"Expected 15 patch_1074 manifest rows, updated {replaced_rows}")

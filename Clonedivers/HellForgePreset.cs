@@ -23,6 +23,16 @@ public static class HellForgePreset
     public const string ChaosInvasions = "clonedivers.chaos-invasions";
     public const string DoubledStratagems = "clonedivers.doubled-stratagems";
     public const string LegoArcadeStudBlaster = "clonedivers.lego-arcade-stud-blaster";
+    public static readonly GameplayArtifact LegoArcadeArtifact = new(
+        LegoArcadeStudBlaster,
+        "LEGO Star Wars Arcade - Classic Megaphone Stud Blaster",
+        "0.2.0",
+        "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-25-r32/lego-arcade-stud-blaster-0.2.0.zip",
+        26970,
+        "662ea2a7151f34c23c80ed1fa2c5acab6fb1e8c7d82356dd851433e316454385",
+        "228a85faf7f30b462baf174456e55ff24d472bd212e8dfc36f70d49cf2c04e16",
+        "Opt-in LEGO Star Wars Classic Megaphone Stud Blaster overlay (0.2.0, gameplay false, per-player)",
+        Optional: true);
     public static readonly string[] Optional = [CleanExit, LegoCompactLeafWriter, EmpireLegoYoda, EmpireAtstWriter, EmpireTieSwitch, EmpireCameraPullback, TitanfallWalkerHud, StarWarsLocalization, DedicatedMeleeSlot, ChaosInvasions, DoubledStratagems];
     public static readonly string[] AllModeCompanions = [LegoCompactLeafWriter, EmpireLegoYoda, EmpireAtstWriter, EmpireTieSwitch, EmpireCameraPullback, TitanfallWalkerHud, StarWarsLocalization];
     public static string[] RequiredCompanionsForMode(string mode) => mode switch

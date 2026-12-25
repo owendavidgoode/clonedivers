@@ -928,12 +928,12 @@ internal static class Milestone1CoreTests
         var empireFixtureDir = Path.Combine(dir, "empire-warm-pack");
         Directory.CreateDirectory(empireFixtureDir);
         var empireSelection = new HellForgePack.Selection(
-            "empire", "reduced512", "2026.12.20-r72", HellForgePack.SupportedBuild, new string('e', 64),
+            "empire", "reduced512", "2026.12.25-r73", HellForgePack.SupportedBuild, new string('e', 64),
             new Dictionary<string, bool> { ["empire"] = true, ["droids"] = true, ["mixed-droids"] = true, ["covenant"] = true },
             [new PackFile { Name = "9ba626afa44a3aa3.patch_1000", Size = blob.Length, Sha256 = blobSha, Url = "https://github.com/owendavidgoode/clonedivers/releases/download/test/e" }]);
         File.WriteAllBytes(Path.Combine(empireFixtureDir, "9ba626afa44a3aa3.patch_1000"), blob);
         File.WriteAllText(Path.Combine(empireFixtureDir, "manifest.json"),
-            """{"Guid":"ef3458f5-f409-4f24-8933-05fdc10a0061","Name":"EmpireDivers 2026.12.20-r72","Description":"Fixture","Version":1,"Options":[]}""");
+            """{"Guid":"ef3458f5-f409-4f24-8933-05fdc10a0061","Name":"EmpireDivers 2026.12.25-r73","Description":"Fixture","Version":1,"Options":[]}""");
         File.WriteAllText(Path.Combine(empireFixtureDir, HellForgePack.ReceiptName),
             JsonSerializer.Serialize(new HellForgePack.Receipt { Selection = empireSelection }, HellForgePack.Json));
         await overlayClient.InstallPackAsync(empireFixtureDir, empireSelection);

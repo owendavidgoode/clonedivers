@@ -1291,15 +1291,31 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             if (preferences.InstallRoot is { } root && !installationMissing && !IsGameProcessRunning() &&
                 lastMods is { Mods.Count: > 0 })
             {
+                var validatedRoot = HellForgeCommands.ValidateRoot(root);
+                var client = CreateClient(validatedRoot);
+                var cmds = HellForgeForm.CreateCommands(validatedRoot);
+                if (enabled && !lastMods.Mods.Any(ForgeDirectorConfig.IsOptionalLegoArcadeOverlayMod) &&
+                    Directory.Exists(validatedRoot) && !SquadReportClient.SuppressDefaultUploadsForTests)
+                {
+                    var stageDir = Path.Combine(client.CacheRoot, "lego-arcade");
+                    await HellForgeGameplayCatalog.StageAsync(stageDir, [HellForgePreset.LegoArcadeArtifact], null, lifetime.Token);
+                    var stagedZip = FileSafety.Child(stageDir, HellForgePreset.LegoArcadeArtifact.FileName);
+                    var hashJson = await cmds.RunAsync(["mod-hash", "--mod", stagedZip], lifetime.Token);
+                    var contentHash = hashJson.TryGetProperty("hash", out var hEl) ? hEl.GetString() ?? "" : "";
+                    if (!string.Equals(contentHash, HellForgePreset.LegoArcadeArtifact.ContentHash, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("LEGO Star Wars Arcade archive failed official content-hash verification.");
+                    await cmds.RunAsync(["mod-add", "--file", stagedZip], lifetime.Token);
+                    lastMods = await client.ModsAsync(lifetime.Token);
+                    lastModsRead = null;
+                }
                 var overlays = lastMods.Mods.Where(m =>
                     (ForgeDirectorConfig.IsOptionalLegoArcadeOverlayMod(m) && m.Enabled != enabled) ||
                     (enabled && !m.Enabled && (m.Id == HellForgePreset.LegoCompactLeafWriter || m.Id == HellForgePreset.EmpireLegoYoda))).ToArray();
                 if (overlays.Length > 0)
                 {
-                    var cmds = HellForgeForm.CreateCommands(HellForgeCommands.ValidateRoot(root));
                     foreach (var mod in overlays)
                         await cmds.RunAsync(["mod-switch", "--id", mod.Id, "--on", enabled ? "yes" : "no"], lifetime.Token);
-                    lastMods = await CreateClient(root).ModsAsync(lifetime.Token);
+                    lastMods = await client.ModsAsync(lifetime.Token);
                     lastModsRead = null;
                 }
             }

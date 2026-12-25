@@ -228,7 +228,7 @@ internal static class Milestone2Tests
             };
             if (mode == "empire" && dtCallerFlag) opts["deathtrooper"] = true;
             var sel = HellForgePack.PinnedSelection(mode, tex, opts);
-            var expectedVer = mode == "empire" ? "2026.12.20-r72" : "2026.12.20-r54";
+            var expectedVer = mode == "empire" ? "2026.12.25-r73" : "2026.12.20-r54";
             var expectedCount = mode == "empire"
                 ? (enemy == "native-automatons" ? 228 : 249)
                 : (enemy == "native-automatons" ? 153 : 177);

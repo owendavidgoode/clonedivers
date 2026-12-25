@@ -57,7 +57,7 @@ HF = BASE / "qa/r22-24/HellForge"
 GAME = HF / "game/bin/helldivers2.exe"
 RESOURCES = TOOLS.parent / "Clonedivers/Resources"
 CATALOGS = {"gameplay": "forge-gameplay-build25480438-r32.json",
-            "empire": "hellforge-empire-r72.json", "commandos": "hellforge-clones-r54.json"}
+            "empire": "hellforge-empire-r73.json", "commandos": "hellforge-clones-r54.json"}
 BASELINE = STAGING / "qa-baseline-v255-manifest.json"
 BUILD = "25480438"
 PROFILE = "clonedivers-armory"
