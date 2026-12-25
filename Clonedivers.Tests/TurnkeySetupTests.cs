@@ -1132,8 +1132,8 @@ internal static class TurnkeySetupTests
             var expectedR4Upgrade = new[] { leafWriter.Id, chaos.Id, atst.Id, tieSwitch.Id, cameraPullback.Id, walkerHud.Id, swLoc.Id, dedicatedMelee.Id, doubled.Id }.ToHashSet(StringComparer.Ordinal);
             check((await restarted.MissingGameplayAsync()).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(expectedR4Upgrade),
                 "an r4 installation upgrades enabled 0.0.9/0.2.0 optionals and offers AT-ST, TIE Switch, Camera Pullback, Walker HUD, Star Wars Localization, Dedicated Melee, and Doubled Stratagems while keeping disabled Yoda 0.1.2 and removed Clean Exit opted out");
-            // Simulate an interrupted r4->r8 upgrade (lost import acknowledgement) followed by RecoverGameplayAsync() and a fresh r8 retry.
-            fake.LoseFirstModAdd = true;
+            // Simulate an interrupted r4->r8 upgrade (lost configuration acknowledgement after confirmed imports) followed by RecoverGameplayAsync() and a fresh r8 retry.
+            fake.LoseFirstModPack = true;
             try { await restarted.InstallGameplayAsync(restarted.GameplayCache); check(false, "lost r4->r8 acknowledgement must throw"); }
             catch (HellForgeCommandOutcomeUnknownException) { }
             check(restarted.InterruptedGameplayProblem() != null, "interrupted r4->r8 upgrade leaves recovery pending");
@@ -1791,7 +1791,7 @@ internal static class TurnkeySetupTests
         public bool Ready, Running, Sandbox = true, Runner = true;
         public string Engine = HellForgeRelease.Engine;
         public string Template = "starter";
-        public bool FailPackOnce, LoseFirstModAdd, FailAppearanceImportOnce;
+        public bool FailPackOnce, LoseFirstModPack, FailAppearanceImportOnce;
         public string? DriftedContentId;
         public Action? OnAppearanceAdd;
         public Task<JsonElement>? StatusOverride;
@@ -1877,7 +1877,6 @@ internal static class TurnkeySetupTests
                         Mods.RemoveAll(m => m.Id == optional.Id);
                         Mods.Add(new(optional.Id, optional.Name, false, modFolder, ["code"], added.Version, Archive: null));
                     }
-                    if (LoseFirstModAdd) { LoseFirstModAdd = false; throw new HellForgeCommandOutcomeUnknownException("Fixture lost the r4->r5 import acknowledgement."); }
                     break;
                 case "mod-remove": Mods.RemoveAll(m => m.Id == args[2]); break;
                 case "settings": break;
@@ -1885,6 +1884,7 @@ internal static class TurnkeySetupTests
                 case "mod-switch": { var index = Mods.FindIndex(m => m.Id == args[2]); Mods[index] = Mods[index] with { Enabled = args[4] == "yes" }; break; }
                 case "mod-order": { var order = args[2].Split(','); Mods = order.Select(id => Mods.Single(m => m.Id == id)).ToList(); break; }
                 case "mod-pack":
+                    if (LoseFirstModPack) { LoseFirstModPack = false; throw new HellForgeCommandOutcomeUnknownException("Fixture lost the r4->r5 configuration acknowledgement."); }
                     if (FailPackOnce) { FailPackOnce = false; throw new IOException("fixture configuration failure"); }
                     if (args[3] == "--all") break;
                     var dog = Mods.FindIndex(m => m.Id == args[2]);
