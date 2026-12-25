@@ -1,4 +1,4 @@
-/* C11 unit & binary-capture verification suite for Clonedivers Clean Exit v0.3.7:
+/* C11 unit & binary-capture verification suite for Clonedivers Clean Exit v0.3.9:
  *   1. Fast path + channel calculation (queue_group + priority * 3, e.g. 1 + 3*3 = 10) + OOB channel safety.
  *   2. Transient 8,192-slot Bikeshed exhaustion rescued via worker wake (+0x625F80) + Channel 10 ExecuteOne
  *      drain (+0x624D00), both live (active_workers > 0 after 15 ms) and teardown (active_workers == 0
@@ -89,6 +89,7 @@ static atomic_uint g_mock_add_dep_calls;
 static atomic_uint g_mock_force_fail_creates;
 
 static char        g_last_hf_log[1024];
+static char        g_hf_log_ring[16][512];
 static atomic_uint g_hf_log_count;
 
 static void MockHfLog(HfMod* mod, const char* fmt, ...)
@@ -98,7 +99,8 @@ static void MockHfLog(HfMod* mod, const char* fmt, ...)
     va_start(ap, fmt);
     vsnprintf(g_last_hf_log, sizeof(g_last_hf_log), fmt, ap);
     va_end(ap);
-    atomic_fetch_add(&g_hf_log_count, 1u);
+    unsigned idx = atomic_fetch_add(&g_hf_log_count, 1u);
+    snprintf(g_hf_log_ring[idx & 15u], sizeof(g_hf_log_ring[0]), "%s", g_last_hf_log);
 }
 
 static uint32_t* ChannelHeadPtr(MockBikeshedArena* a, uint8_t ch)
@@ -498,6 +500,10 @@ static void SetupMockGuardEnvironment(int32_t active_workers)
     InterlockedExchange(&g_pool_reentrant_bails, 0);
     InterlockedExchange(&g_tm_invalid_calls, 0);
     InterlockedExchange(&g_rejected_task_ids, 0);
+    InterlockedExchange(&g_pressure_wakes, 0);
+    InterlockedExchange(&g_pressure_probes, 0);
+    InterlockedExchange64(&g_last_pressure_wake, 0);
+    InterlockedExchange64(&g_last_pressure_probe, 0);
 }
 
 /* ---- Test 1: Fast Path + Channel Calculation (1 + 3*3 = 10) ----------------------------------------------------- */
@@ -819,6 +825,12 @@ static void TestMissionBarrier(void)
     lastState=HF_STATE_MISSION;
     lastTickMs=(LONGLONG)GetTickCount64()-3000;
     g_last_pressure_wake=0;
+    g_last_pressure_probe=0;
+    g_pressure_probes=0;
+    /* S-2: 1,000 failed IsTaskComplete polls with all 4 safe channels empty throttle ReadVerifiedActiveShed
+     * probes to <= 2 (10 ms throttle), while ReadyTasks immediately wakes workers once work becomes runnable! */
+    for (unsigned p=0;p<1000;++p) assert(!Detour_TaskManager_IsTaskComplete(&g_mock_tm,ids[0]));
+    assert(g_pressure_probes>=1 && g_pressure_probes<=2 && !g_mock_wake_calls);
     Detour_Bikeshed_ReadyTasks(g_arena.shed,11,ids);
     assert(g_mock_ready_calls==1 && !g_mock_wake_calls); /* All blocked by children. */
     uint32_t repeated[]={ids[64],ids[64],ids[0]};
@@ -834,15 +846,18 @@ static void TestMissionBarrier(void)
     assert(strstr(log,"cap=8192 ") && strstr(log,"ready_mask=0x400 workers=6"));
     assert(strstr(log,"self_edges=2 rejected=2 reciprocal=1"));
     g_last_pressure_wake=0;
+    g_last_pressure_probe=0;
     g_mock_tm.active_workers=0;
     assert(!Detour_TaskManager_IsTaskComplete(&g_mock_tm,ids[0]));
     g_mock_tm.active_workers=6;
     g_mock_tm_singleton=NULL;
+    g_last_pressure_probe=0;
     assert(!SnapshotBikeshed(log,sizeof(log)));
     assert(!Detour_TaskManager_IsTaskComplete(&g_mock_tm,ids[0]));
     assert(g_mock_wake_calls==1 && !ran);
     g_mock_tm_singleton=&g_mock_tm;
     lastState=HF_STATE_PREPARE_SHIP;
+    g_last_pressure_probe=0;
     assert(!Detour_TaskManager_IsTaskComplete(&g_mock_tm,ids[0]));
     assert(g_mock_wake_calls==2 && !ran);
     assert(MockHelper_Bikeshed_ExecuteOne(g_arena.shed,10u));
@@ -996,6 +1011,7 @@ static DWORD WINAPI RenderConsumer(void *unused)
     assert(!atomic_load(&g_mock_wake_calls) && atomic_load(&poll_calls) == 8u);
     for (unsigned i = 0; i < 8; ++i) {
         InterlockedExchange64(&g_last_pressure_wake, 0);
+        InterlockedExchange64(&g_last_pressure_probe, 0);
         atomic_store(&g_render_next, 0);
         _mm_setcsr(orig_csr);
         assert(!RenderPoll(&g_arena, &g_mock_tm, caller));
@@ -1016,6 +1032,7 @@ static void ResetRenderWakeThrottlesForTest(void)
 {
     AcquireSRWLockExclusive(&g_race_throttle_lock);
     InterlockedExchange64(&g_last_pressure_wake, 0);
+    InterlockedExchange64(&g_last_pressure_probe, 0);
     atomic_store(&g_render_next, 0);
     ReleaseSRWLockExclusive(&g_race_throttle_lock);
 }
@@ -1239,6 +1256,7 @@ static void TestUnreadableReadyHeadsStayPending(void)
     lastState = HF_STATE_MISSION;
     lastTickMs = (LONGLONG)GetTickCount64() - 3000;
     InterlockedExchange64(&g_last_pressure_wake, 0);
+    InterlockedExchange64(&g_last_pressure_probe, 0);
     assert(Detour_TaskManager_IsTaskComplete(&syn.tm, syn.task_id) == 0u);
     assert(Detour_TaskManager_IsTaskComplete(&syn.tm, syn.task_id + 1u) == 0u);
     assert(Detour_TaskManager_IsTaskComplete(&syn.tm, BIKESHED_INVALID_TASK_ID) == 1u);
@@ -1952,7 +1970,35 @@ static uint8_t __fastcall MockCloth801AE0(uint32_t h1f0, uint32_t key, const voi
     uintptr_t slot = ClothLookupSlot(CLOTH_POOL_1F0, h1f0);
     assert(mtx && slot != 0u); /* crash-23744.dmp faulted at +0x801B03 when slot == 0! */
     ++g_mock_cloth_calls;
-    return (*(const uint8_t *)(slot + 6u) & 1u) ? 1u : 1u;
+    return (*(const uint8_t *)(slot + 6u) & 1u);
+}
+
+static uint64_t ReplayClothCarveBytes(const uint32_t c[6])
+{
+    /* Native +0x7FE280 pool carve: align16(0x88) + [0x48 + c0*0x10] +
+     * 4 x { [0x48 + c1*0x60], [0x50 + c2*0x150], [0x48 * (c3+c4+c5+1)] }, each 16-byte aligned. */
+    uint64_t off = (0x88ULL + 15ULL) & ~15ULL;
+    off = (off + 0x48ULL + (uint64_t)c[0] * 0x10ULL + 15ULL) & ~15ULL;
+    uint64_t sum1f0 = (uint64_t)c[3] + (uint64_t)c[4] + (uint64_t)c[5] + 1ULL;
+    for (unsigned shard = 0u; shard < 4u; ++shard) {
+        off = (off + 0x48ULL + (uint64_t)c[1] * 0x60ULL + 15ULL) & ~15ULL;
+        off = (off + 0x50ULL + (uint64_t)c[2] * 0x150ULL + 15ULL) & ~15ULL;
+        off = (off + 0x48ULL * sum1f0 + 15ULL) & ~15ULL;
+    }
+    return off;
+}
+
+static void DeriveClothMasks(uint32_t cap, uint32_t *out_idx_mask, uint32_t *out_act_mask)
+{
+    /* Native +0x7FE33F mask derivation: smear (cap - 1), active_mask = index_mask + 1. */
+    uint32_t m = cap - 1u;
+    m |= m >> 1;
+    m |= m >> 2;
+    m |= m >> 4;
+    m |= m >> 8;
+    m |= m >> 16;
+    *out_idx_mask = m;
+    *out_act_mask = m + 1u;
 }
 
 static uint32_t __fastcall MockCloth801BA0(uint32_t h190, void *p, void *r, void *o)
@@ -1995,12 +2041,12 @@ static void Test6_ClothPoolAndNullHandleGuard(void)
     g_cloth_repairs = 0u;
     g_cloth_sample  = 0ULL;
 
-    /* 6A: ClothWorld_InitPools expands vanilla 72-slot pool1F0 (32+20+20) -> 2,048/shard (8,192 total),
-     * passes writable cfg directly without truncating fields past 0x8C, and matches ClothPools_CalcBytes! */
+    /* 6A: ClothWorld_InitPools expands live vanilla 72-slot pool1F0 (32+32+8) -> 2,048/shard (8,192 total),
+     * passes writable cfg directly without truncating fields past 0x8C, and fits native carve without overflow! */
     _Alignas(16) uint8_t cfg[0xB0];
     memset(cfg, 0, sizeof(cfg));
     cfg[0xA8] = 0x5Au;
-    const uint32_t vanilla_caps[6] = { 64u, 64u, 64u, 32u, 20u, 20u };
+    const uint32_t vanilla_caps[6] = { 32u, 256u, 128u, 32u, 32u, 8u };
     memcpy(cfg + CLOTH_CFG_CAPS_OFFSET, vanilla_caps, sizeof(vanilla_caps));
     Detour_ClothWorld_InitPools((void *)0x1, (void *)0x2, cfg);
     assert(g_mock_cloth_last_cfg == cfg && cfg[0xA8] == 0x5Au);
@@ -2008,24 +2054,35 @@ static void Test6_ClothPoolAndNullHandleGuard(void)
            g_mock_cloth_init_caps[2] == 1024u && g_mock_cloth_init_caps[3] == 1024u &&
            g_mock_cloth_init_caps[4] == 512u  && g_mock_cloth_init_caps[5] == 512u);
     assert(atomic_load(&g_cloth_expanded_pool1f0) == 2048u);
-    assert(strstr(g_last_hf_log, "CLOTH_POOL_GUARD: expanded=1 orig=64,64,64,32,20,20 caps=1024,1024,1024,1024,512,512 pool1f0_per_shard=2048") != NULL);
-    assert(Detour_ClothPools_CalcBytes(vanilla_caps) == MockClothCalcBytes(g_mock_cloth_init_caps));
+    assert(strstr(g_last_hf_log, "CLOTH_POOL_GUARD: expanded=1 orig=32,256,128,32,32,8 caps=1024,1024,1024,1024,512,512 pool1f0_per_shard=2048") != NULL);
+    uint32_t floored_bytes = Detour_ClothPools_CalcBytes(vanilla_caps);
+    assert(floored_bytes == MockClothCalcBytes(g_mock_cloth_init_caps));
+    assert(ReplayClothCarveBytes(g_mock_cloth_init_caps) <= (uint64_t)floored_bytes);
+    const uint32_t max_safe_caps[6] = { 65536u, 65536u, 65536u, 65536u, 65536u, 65536u };
+    uint32_t max_safe_bytes = Detour_ClothPools_CalcBytes(max_safe_caps);
+    assert(max_safe_bytes == 170919200u);
+    assert(ReplayClothCarveBytes(max_safe_caps) <= (uint64_t)max_safe_bytes);
 
-    /* 6B: Build synthetic [0x27C6080] manager matching crash-23744.dmp pool layouts (0E0, 130, 190, 1F0). */
+    /* 6B: Build synthetic [0x27C6080] manager matching exact native pool layouts (+0x7FE280..+0x7FE3A0):
+     *   0E0: 0x00000010 (stride 0x10, tag +0x00, payload +0x00, resource ptr +0x08)
+     *   130: 0x005C0060 (stride 0x60, tag +0x5C, payload +0x00, parent h0e0 +0x58)
+     *   190: 0x00000150 (stride 0x150, tag +0x00, payload +0x00)
+     *   1F0: 0x00000048 (stride 0x48, tag +0x00, payload +0x00, flag bit at +0x06) */
     uint8_t mgr_buf[0x90];
     memset(mgr_buf, 0, sizeof(mgr_buf));
     MockClothPool pool0e0 = {0}, pool130 = {0}, pool190 = {0}, pool1f0 = {0};
-    uint8_t slots0e0[4 * 0x18]  = {0};
-    uint8_t slots130[4 * 0x64]  = {0};
-    uint8_t slots190[4 * 0x154] = {0};
-    uint8_t slots1f0[4 * 0x4C]  = {0};
+    uint8_t slots0e0[4 * 0x10]  = {0};
+    uint8_t slots130[4 * 0x60]  = {0};
+    uint8_t slots190[4 * 0x150] = {0};
+    uint8_t slots1f0[4 * 0x48]  = {0};
 
-    /* Layout encoding verified from +0x7FE0E0..+0x7FE244:
-     * low16 = stride, bits 16..23 = tag_off (0), bits 24..31 = payload_off (4). */
-    pool0e0 = (MockClothPool){ .data_base = (uintptr_t)slots0e0, .layout = (4u << 24) | 0x18u,  .capacity = 4u, .index_mask = 3u, .active_mask = 0x80u };
-    pool130 = (MockClothPool){ .data_base = (uintptr_t)slots130, .layout = (4u << 24) | 0x64u,  .capacity = 4u, .index_mask = 3u, .active_mask = 0x80u };
-    pool190 = (MockClothPool){ .data_base = (uintptr_t)slots190, .layout = (4u << 24) | 0x154u, .capacity = 4u, .index_mask = 3u, .active_mask = 0x80u };
-    pool1f0 = (MockClothPool){ .data_base = (uintptr_t)slots1f0, .layout = (4u << 24) | 0x4Cu,  .capacity = 4u, .index_mask = 3u, .active_mask = 0x80u };
+    uint32_t idx_mask = 0u, act_mask = 0u;
+    DeriveClothMasks(4u, &idx_mask, &act_mask);
+    assert(idx_mask == 3u && act_mask == 4u);
+    pool0e0 = (MockClothPool){ .data_base = (uintptr_t)slots0e0, .layout = 0x00000010u, .capacity = 4u, .index_mask = idx_mask, .active_mask = act_mask };
+    pool130 = (MockClothPool){ .data_base = (uintptr_t)slots130, .layout = 0x005C0060u, .capacity = 4u, .index_mask = idx_mask, .active_mask = act_mask };
+    pool190 = (MockClothPool){ .data_base = (uintptr_t)slots190, .layout = 0x00000150u, .capacity = 4u, .index_mask = idx_mask, .active_mask = act_mask };
+    pool1f0 = (MockClothPool){ .data_base = (uintptr_t)slots1f0, .layout = 0x00000048u, .capacity = 4u, .index_mask = idx_mask, .active_mask = act_mask };
 
     uintptr_t p0e0_addr = (uintptr_t)&pool0e0, p130_addr = (uintptr_t)&pool130;
     uintptr_t p190_addr = (uintptr_t)&pool190, p1f0_addr = (uintptr_t)&pool1f0;
@@ -2036,17 +2093,20 @@ static void Test6_ClothPoolAndNullHandleGuard(void)
     uintptr_t mgr_ptr = (uintptr_t)mgr_buf;
     g_cloth_mgr_cell = (uintptr_t)&mgr_ptr;
 
-    const uint32_t h0e0 = 0x08400081u; /* slot 1 */
-    const uint32_t h130 = 0x04400082u; /* slot 2 */
-    const uint32_t h190 = 0x02400081u; /* slot 1 */
-    const uint32_t h1f0 = 0x01400083u; /* slot 3 */
+    const uint32_t gen1 = (1u << 3) | act_mask; /* gen=1 above active_mask bit 2 */
+    const uint32_t gen2 = (2u << 3) | act_mask; /* stale generation */
+    const uint32_t h0e0 = 0x08000000u | gen1 | 1u; /* slot 1 */
+    const uint32_t h130 = 0x04000000u | gen1 | 2u; /* slot 2 */
+    const uint32_t h190 = 0x02000000u | gen1 | 1u; /* slot 1 */
+    const uint32_t h1f0 = 0x01000000u | gen1 | 3u; /* slot 3 */
     uintptr_t dummy_res = 0x12345678u;
-    memcpy(slots0e0 + 1u * 0x18u + 0u,  &h0e0, sizeof(h0e0));
-    memcpy(slots0e0 + 1u * 0x18u + 4u + 8u, &dummy_res, sizeof(dummy_res));
-    memcpy(slots130 + 2u * 0x64u + 0u,  &h130, sizeof(h130));
-    memcpy(slots130 + 2u * 0x64u + 4u + 0x58u, &h0e0, sizeof(h0e0));
-    memcpy(slots190 + 1u * 0x154u + 0u, &h190, sizeof(h190));
-    memcpy(slots1f0 + 3u * 0x4Cu + 0u,  &h1f0, sizeof(h1f0));
+    memcpy(slots0e0 + 1u * 0x10u + 0u,    &h0e0, sizeof(h0e0));
+    memcpy(slots0e0 + 1u * 0x10u + 8u,    &dummy_res, sizeof(dummy_res));
+    memcpy(slots130 + 2u * 0x60u + 0x58u, &h0e0, sizeof(h0e0));
+    memcpy(slots130 + 2u * 0x60u + 0x5Cu, &h130, sizeof(h130));
+    memcpy(slots190 + 1u * 0x150u + 0u,   &h190, sizeof(h190));
+    memcpy(slots1f0 + 3u * 0x48u + 0u,    &h1f0, sizeof(h1f0));
+    slots1f0[3u * 0x48u + 6u] = 1u; /* active flag bit read at +0x801B03 */
 
     /* 6C: Exact crash-23744.dmp replay: exhausted allocators returning 0 translate to 0xFFFFFFFFu! */
     g_mock_cloth_exhaust = 1;
@@ -2067,9 +2127,9 @@ static void Test6_ClothPoolAndNullHandleGuard(void)
      * must return safe native defaults without invoking native NULL dereferences! */
     g_mock_cloth_calls = 0u;
     float mtx[16] = {0};
-    const uint32_t stale_1f0 = 0x01400183u; /* wrong generation vs slot 3's 0x01400083 */
-    const uint32_t stale_190 = 0x02400181u;
-    const uint32_t stale_130 = 0x04400182u;
+    const uint32_t stale_1f0 = 0x01000000u | gen2 | 3u; /* wrong generation vs slot 3 */
+    const uint32_t stale_190 = 0x02000000u | gen2 | 1u;
+    const uint32_t stale_130 = 0x04000000u | gen2 | 2u;
     assert(Detour_ClothUpdate_801AE0(0u, 0u, mtx) == 0u);
     assert(Detour_ClothUpdate_801AE0(0xFFFFFFFFu, 0u, mtx) == 0u);
     assert(Detour_ClothUpdate_801AE0(stale_1f0, 0u, mtx) == 0u);
@@ -2091,12 +2151,12 @@ static void Test6_ClothPoolAndNullHandleGuard(void)
     assert(g_mock_cloth_calls == 0u); /* Zero native calls reached on any zero/stale handle! */
 
     /* Chained p130->h0e0 retirement: h130 is still live, but its referenced h0e0 was freed -> must also skip! */
-    uint32_t dead_0e0 = 0x08400181u;
-    memcpy(slots130 + 2u * 0x64u + 4u + 0x58u, &dead_0e0, sizeof(dead_0e0));
+    uint32_t dead_0e0 = 0x08000000u | gen2 | 1u;
+    memcpy(slots130 + 2u * 0x60u + 0x58u, &dead_0e0, sizeof(dead_0e0));
     assert(Detour_ClothStep_800430(h130, h190, mtx, 1.0f, mtx) == 0.0f);
     Detour_ClothStep_8010F0(h130, mtx, 1u, mtx);
     assert(g_mock_cloth_calls == 0u);
-    memcpy(slots130 + 2u * 0x64u + 4u + 0x58u, &h0e0, sizeof(h0e0));
+    memcpy(slots130 + 2u * 0x60u + 0x58u, &h0e0, sizeof(h0e0));
 
     /* 6E: Valid handles & 5th stack arguments forward cleanly with exact return values! */
     g_mock_cloth_exhaust = 0;
@@ -2109,19 +2169,22 @@ static void Test6_ClothPoolAndNullHandleGuard(void)
     Detour_ClothStep_800BF0(h130, h1f0, mtx, 77ULL, sentinel_arg5);
     assert(g_mock_cloth_last_arg5 == sentinel_arg5);
     assert(Detour_ClothUpdate_801AE0(h1f0, 0u, mtx) == 1u);
+    slots1f0[3u * 0x48u + 6u] = 0u; /* bit clear -> returns 0 */
+    assert(Detour_ClothUpdate_801AE0(h1f0, 0u, mtx) == 0u);
+    slots1f0[3u * 0x48u + 6u] = 1u;
     assert(Detour_ClothQuery_801BA0(h190, mtx, mtx, mtx) == 2u);
     Detour_ClothFree_190_1F0(h1f0);
     Detour_ClothFree_190_1F0(h190);
     Detour_ClothFree_130(h130);
-    assert(g_mock_cloth_calls == 8u);
+    assert(g_mock_cloth_calls == 9u);
 
-    /* 6F: Teardown / freed-pool race safety: unmapped data_base or unmapped mgr is rejected cleanly without faulting! */
+    /* 6F: Unmapped pool or manager is rejected cleanly without faulting! */
     pool1f0.data_base = (uintptr_t)0x7FFF0000DEAD0000ULL;
     assert(Detour_ClothUpdate_801AE0(h1f0, 0u, mtx) == 0u);
     uintptr_t bad_mgr = (uintptr_t)0x7FFF0000BEEF0000ULL;
     g_cloth_mgr_cell = (uintptr_t)&bad_mgr;
     assert(Detour_ClothUpdate_801AE0(h1f0, 0u, mtx) == 0u);
-    assert(g_mock_cloth_calls == 8u);
+    assert(g_mock_cloth_calls == 9u);
 
     g_cloth_mgr_cell = 0u;
     g_hf = NULL;
@@ -2232,28 +2295,73 @@ static void Test7_TlsMbiSpanCacheAndBatchDepth(void)
     assert(IsWritableSpanCached(tls, (uintptr_t)arena, 16u * page) == 1);
     assert(tls->count == 1u);
 
-    /* 7D: Real kernel NtProtectVirtualMemory / NtAllocateVirtualMemory / NtFreeVirtualMemory through our detours
-     * immediately invalidate g_tls_mbi_cache across PAGE_READONLY, PAGE_NOACCESS, PAGE_GUARD, and MEM_RELEASE! */
+    /* 7D (S-1): Non-restricting protections and reserve-only allocations do NOT wipe cross-thread caches,
+     * while restricting protections / releases / restricting commits invalidate immediately and increment
+     * per-source counters free=, protect=, unmap=, alloc=! */
+    for (unsigned k = 0u; k < (unsigned)MBI_INV_KIND_COUNT; ++k)
+        atomic_store(&g_mbi_vm_inv_by_kind[k], 0ULL);
+
+    uint64_t ep0 = atomic_load(&g_mbi_cache_epoch);
     PVOID prot_base = arena + 8u * page;
     SIZE_T prot_bytes = page;
     ULONG old_prot = 0u;
+    /* Non-restricting RW -> PAGE_EXECUTE_READWRITE: zero epoch bump, cached slot stays intact & RW! */
+    assert(Detour_NtProtectVirtualMemory(GetCurrentProcess(), &prot_base, &prot_bytes, PAGE_EXECUTE_READWRITE, &old_prot) == 0);
+    assert(atomic_load(&g_mbi_cache_epoch) == ep0 && tls->count == 1u);
+    assert(IsReadableSpanCached(tls, (uintptr_t)(arena + 8u * page), 64u) == 1);
+    assert(IsWritableSpanCached(tls, (uintptr_t)(arena + 8u * page), 64u) == 1);
+    assert(atomic_load(&g_mbi_vm_inv_by_kind[MBI_INV_PROTECT]) == 0ULL);
+
+    /* Restricting -> PAGE_READONLY: bumps epoch by 2 (begin + end) and wipes stale RW slot! */
+    prot_base = arena + 8u * page;
+    prot_bytes = page;
     assert(Detour_NtProtectVirtualMemory(GetCurrentProcess(), &prot_base, &prot_bytes, PAGE_READONLY, &old_prot) == 0);
+    uint64_t ep1 = atomic_load(&g_mbi_cache_epoch);
+    assert(ep1 == ep0 + 2ULL && atomic_load(&g_mbi_vm_inv_by_kind[MBI_INV_PROTECT]) == 1ULL);
     tls = AcquireMbiCache(&local_fb);
-    assert(tls->count == 0u); /* Epoch bumped -> stale RW slot wiped immediately! */
+    assert(tls->count == 0u);
     assert(IsReadableSpanCached(tls, (uintptr_t)(arena + 8u * page), 64u) == 1);
     assert(IsWritableSpanCached(tls, (uintptr_t)(arena + 8u * page), 64u) == 0);
 
-    /* Upgrade back to PAGE_READWRITE via NtAllocateVirtualMemory(MEM_COMMIT, PAGE_READWRITE) WITHOUT epoch bump:
-     * permission-mismatch re-probe detects the in-place RW upgrade immediately! */
+    /* Non-restricting RO -> PAGE_READWRITE via NtProtectVirtualMemory: zero epoch bump, re-probe sees RW! */
+    prot_base = arena + 8u * page;
+    prot_bytes = page;
+    assert(Detour_NtProtectVirtualMemory(GetCurrentProcess(), &prot_base, &prot_bytes, PAGE_READWRITE, &old_prot) == 0);
+    assert(atomic_load(&g_mbi_cache_epoch) == ep1 && atomic_load(&g_mbi_vm_inv_by_kind[MBI_INV_PROTECT]) == 1ULL);
+    assert(IsWritableSpanCached(tls, (uintptr_t)(arena + 8u * page), 64u) == 1);
+
+    /* Restricting PAGE_NOACCESS and PAGE_READWRITE | PAGE_GUARD via NtProtectVirtualMemory: both bump epoch! */
+    prot_base = arena + 8u * page;
+    prot_bytes = page;
+    assert(Detour_NtProtectVirtualMemory(GetCurrentProcess(), &prot_base, &prot_bytes, PAGE_NOACCESS, &old_prot) == 0);
+    tls = AcquireMbiCache(&local_fb);
+    assert(IsReadableSpanCached(tls, (uintptr_t)(arena + 8u * page), 64u) == 0);
+    prot_base = arena + 8u * page;
+    prot_bytes = page;
+    assert(Detour_NtProtectVirtualMemory(GetCurrentProcess(), &prot_base, &prot_bytes, PAGE_READWRITE | PAGE_GUARD, &old_prot) == 0);
+    tls = AcquireMbiCache(&local_fb);
+    assert(IsWritableSpanCached(tls, (uintptr_t)(arena + 8u * page), 64u) == 0);
+    assert(atomic_load(&g_mbi_vm_inv_by_kind[MBI_INV_PROTECT]) == 3ULL);
+
+    /* Upgrade back to PAGE_READWRITE via NtAllocateVirtualMemory(MEM_COMMIT, PAGE_READWRITE) WITHOUT epoch bump! */
+    uint64_t ep_before_alloc = atomic_load(&g_mbi_cache_epoch);
     PVOID commit_base = arena + 8u * page;
     SIZE_T commit_bytes = page;
     assert(Detour_NtAllocateVirtualMemory(GetCurrentProcess(), &commit_base, 0u, &commit_bytes, MEM_COMMIT, PAGE_READWRITE) == 0);
+    assert(atomic_load(&g_mbi_cache_epoch) == ep_before_alloc && atomic_load(&g_mbi_vm_inv_by_kind[MBI_INV_ALLOC]) == 0ULL);
     assert(IsWritableSpanCached(tls, (uintptr_t)(arena + 8u * page), 64u) == 1);
 
-    /* Restrict via NtAllocateVirtualMemory(MEM_COMMIT, PAGE_NOACCESS) -> epoch bumped, read & write rejected! */
+    /* Reserve-only MEM_RESERVE with PAGE_NOACCESS does NOT bump epoch or alloc counter! */
+    PVOID res_only = NULL;
+    SIZE_T res_bytes = 4u * page;
+    assert(Detour_NtAllocateVirtualMemory(GetCurrentProcess(), &res_only, 0u, &res_bytes, MEM_RESERVE, PAGE_NOACCESS) == 0);
+    assert(atomic_load(&g_mbi_cache_epoch) == ep_before_alloc && atomic_load(&g_mbi_vm_inv_by_kind[MBI_INV_ALLOC]) == 0ULL);
+
+    /* Restrict via NtAllocateVirtualMemory(MEM_COMMIT, PAGE_NOACCESS) -> epoch bumped, alloc counter == 1! */
     commit_base = arena + 8u * page;
     commit_bytes = page;
     assert(Detour_NtAllocateVirtualMemory(GetCurrentProcess(), &commit_base, 0u, &commit_bytes, MEM_COMMIT, PAGE_NOACCESS) == 0);
+    assert(atomic_load(&g_mbi_vm_inv_by_kind[MBI_INV_ALLOC]) == 1ULL);
     tls = AcquireMbiCache(&local_fb);
     assert(IsReadableSpanCached(tls, (uintptr_t)(arena + 8u * page), 64u) == 0);
 
@@ -2262,12 +2370,27 @@ static void Test7_TlsMbiSpanCacheAndBatchDepth(void)
     assert(AcquireMbiCache(&local_fb) == &local_fb);
     atomic_store(&g_mbi_vm_inflight, 0u);
 
-    /* Release via Detour_NtFreeVirtualMemory -> immediately invalidated and rejected! */
+    /* Release both allocations via Detour_NtFreeVirtualMemory -> free counter == 2! */
+    SIZE_T zero_free = 0u;
+    assert(Detour_NtFreeVirtualMemory(GetCurrentProcess(), &res_only, &zero_free, MEM_RELEASE) == 0);
     PVOID free_base = arena;
     SIZE_T free_bytes = 0u;
     assert(Detour_NtFreeVirtualMemory(GetCurrentProcess(), &free_base, &free_bytes, MEM_RELEASE) == 0);
     tls = AcquireMbiCache(&local_fb);
     assert(IsReadableSpanCached(tls, (uintptr_t)arena, 64u) == 0);
+    assert(atomic_load(&g_mbi_vm_inv_by_kind[MBI_INV_FREE]) == 2ULL);
+    assert(atomic_load(&g_mbi_vm_inv_by_kind[MBI_INV_PROTECT]) == 3ULL);
+    assert(atomic_load(&g_mbi_vm_inv_by_kind[MBI_INV_UNMAP]) == 0ULL);
+    assert(atomic_load(&g_mbi_vm_inv_by_kind[MBI_INV_ALLOC]) == 1ULL);
+
+    /* Verify 30 s Tick() MBI_VM_CACHE stats line prints per-source breakdown! */
+    atomic_store(&g_scene_sample, 0ULL);
+    atomic_store(&g_pose_sample, 0ULL);
+    atomic_store(&g_cloth_sample, 0ULL);
+    g_last_mbi_stats_log_ms = 0;
+    Tick(&vm_mod, 0.016f, NULL);
+    assert(strstr(g_last_hf_log, "MBI_VM_CACHE: backend=ntdll ") != NULL);
+    assert(strstr(g_last_hf_log, "invalidations=6 free=2 protect=3 unmap=0 alloc=1") != NULL);
 
     /* 7E: Exact equivalence proof between O(1) TransformBatch depth[] and SceneInternalChainSafe at 127/128/129 hops! */
     g_orig_scene_batch = MockSceneBatch;
@@ -2307,6 +2430,327 @@ static void Test7_TlsMbiSpanCacheAndBatchDepth(void)
     printf("  PASS Test 7 (TLS MbiSpanCache seqlock, AllocationBase coalescing, NT_TIB stack fast-path, 128-hop O(1) depth)\n");
 }
 
+/* ---- Test 8: Lock-Free 16-Slot Co-Op Flight Recorder (#49/#52 Ship-Join Freeze & #50/#51/#53 Host Departure) ---- */
+
+static void FlightResetForTests(void)
+{
+    memset(g_flight_ring, 0, sizeof(g_flight_ring));
+    atomic_store_explicit(&g_flight_seq, 0u, memory_order_relaxed);
+    uint64_t now = FlightNowMsFast();
+    atomic_store_explicit(&g_flight_boot_ms, now ? now : 1ULL, memory_order_relaxed);
+    for (unsigned i = 0u; i < (unsigned)FR_GK_COUNT; ++i) {
+        atomic_store_explicit(&g_flight_last_guard_ms[i], 0ULL, memory_order_relaxed);
+        atomic_store_explicit(&g_flight_last_guard_act[i], 0u, memory_order_relaxed);
+    }
+    atomic_store_explicit(&g_flight_cur_role, 0u, memory_order_relaxed);
+    atomic_store_explicit(&g_flight_cur_peers, 0u, memory_order_relaxed);
+    atomic_store_explicit(&g_flight_cur_world, 0u, memory_order_relaxed);
+    atomic_store_explicit(&g_flight_lobby_drops, 0u, memory_order_relaxed);
+    atomic_store_explicit(&g_flight_teardown_hits, 0u, memory_order_relaxed);
+    atomic_store_explicit(&g_render_wake_state, 0ULL, memory_order_relaxed);
+    atomic_store_explicit(&g_flight_last_drop_emit_ms, 0ULL, memory_order_relaxed);
+    atomic_store_explicit(&g_flight_last_fault_emit_ms, 0ULL, memory_order_relaxed);
+    g_flight_pm_cell = g_flight_lu_cell = g_flight_game_cell = g_flight_gm_cell = 0u;
+    g_flight_peer_salt = (now ^ (uint64_t)(uintptr_t)&g_flight_seq) | 0x9E3779B97F4A7C15ULL;
+    g_flight_last_remote_cookie = 0ULL;
+    g_flight_prev_state = 0xFFFFFFFFu;
+    g_flight_prev_sess_ver = 0u;
+    g_flight_prev_role = 0xFFu;
+    g_flight_prev_host = 0xFFu;
+    g_flight_prev_peers = 0xFFu;
+    g_flight_prev_world = 0xFFu;
+    g_flight_prev_browse = 0u;
+    g_flight_prev_sync = 0u;
+    g_flight_last_lobby_poll_ms = 0;
+}
+
+typedef struct FlightRaceCtx {
+    HANDLE start_evt;
+    unsigned writer_id;
+} FlightRaceCtx;
+
+static DWORD WINAPI FlightStressWriterThread(void *param)
+{
+    const FlightRaceCtx *ctx = (const FlightRaceCtx *)param;
+    assert(WaitForSingleObject(ctx->start_evt, 5000) == WAIT_OBJECT_0);
+    for (unsigned i = 0u; i < 1024u; ++i) {
+        FlightRecord(FR_PEERS, (uint8_t)(i & 3u), (uint16_t)((i + 1u) & 3u));
+        if ((i & 7u) == 0u) {
+            char line[256];
+            FormatFlightRecorderSummary(line, sizeof(line), "lobby_drop", NULL, 0u, 0u);
+            size_t len = strlen(line);
+            assert(len > 32u && len <= FLIGHT_REC_MAX_LINE);
+            assert(strstr(line, "clean-exit flight_recorder: trig=lobby_drop ") == line);
+            assert(strchr(line, '/') == NULL && strchr(line, '\\') == NULL);
+        }
+    }
+    return 0;
+}
+
+static uint32_t g_test_fr_state;
+static HfSession g_test_fr_sess;
+static HfBrowseState g_test_fr_browse;
+static HfSyncState g_test_fr_sync;
+
+static uint32_t MockFlightGameState(HfMod *mod) { (void)mod; return g_test_fr_state; }
+static void MockFlightSession(HfMod *mod, HfSession *out) { (void)mod; *out = g_test_fr_sess; }
+static int MockFlightBrowse(HfMod *mod, HfBrowseState *out) { (void)mod; *out = g_test_fr_browse; return 1; }
+static int MockFlightSync(HfMod *mod, HfSyncState *out) { (void)mod; *out = g_test_fr_sync; return 1; }
+
+static const char *FindHfLogContaining(const char *needle)
+{
+    for (unsigned i = 0u; i < 16u; ++i) {
+        if (strstr(g_hf_log_ring[i], needle) != NULL) return g_hf_log_ring[i];
+    }
+    return NULL;
+}
+
+static void Test8_CoopFlightRecorderBreadcrumbs(void)
+{
+    printf("[Test 8] Lock-free 16-slot co-op flight recorder (#49/#52 ship-join freeze & #50/#51/#53 host departure)...\n");
+
+    /* 8A: 16-slot wrap-around + 8-thread lock-free seqlock writer/reader stress test */
+    FlightResetForTests();
+    InterlockedExchange(&gameThread, (LONG)GetCurrentThreadId());
+    HANDLE start_evt = CreateEventW(NULL, TRUE, FALSE, NULL);
+    assert(start_evt != NULL);
+    HANDLE threads[8];
+    FlightRaceCtx ctxs[8];
+    for (unsigned t = 0u; t < 8u; ++t) {
+        ctxs[t].start_evt = start_evt;
+        ctxs[t].writer_id = t;
+        threads[t] = CreateThread(NULL, 0u, FlightStressWriterThread, &ctxs[t], 0u, NULL);
+        assert(threads[t] != NULL);
+    }
+    SetEvent(start_evt);
+    for (unsigned r = 0u; r < 256u; ++r) {
+        char snap[256];
+        FormatFlightRecorderSummary(snap, sizeof(snap), "watchdog_freeze", NULL, exeBase + 0x624D99u, 3012u);
+        assert(strlen(snap) <= FLIGHT_REC_MAX_LINE);
+        assert(strchr(snap, '/') == NULL && strchr(snap, '\\') == NULL);
+        assert(strstr(snap, "bc=none") != NULL || strstr(snap, "ms@t") != NULL);
+    }
+    assert(WaitForMultipleObjects(8u, threads, TRUE, 10000) == WAIT_OBJECT_0);
+    for (unsigned t = 0u; t < 8u; ++t) CloseHandle(threads[t]);
+    CloseHandle(start_evt);
+    assert(atomic_load(&g_flight_seq) == 8u * 1024u);
+    {
+        char final_snap[256];
+        FormatFlightRecorderSummary(final_snap, sizeof(final_snap), "watchdog_freeze", NULL, exeBase + 0x624D99u, 3012u);
+        assert(strlen(final_snap) <= FLIGHT_REC_MAX_LINE);
+        assert(strstr(final_snap, "bc=none") == NULL && strstr(final_snap, "ms@t") != NULL);
+    }
+
+    /* 8B: #49 / #52 Ship-Join Freeze replay with sensitive host username + Steam64 peer IDs -> ZERO PII leak! */
+    FlightResetForTests();
+    memset(g_hf_log_ring, 0, sizeof(g_hf_log_ring));
+    atomic_store(&g_hf_log_count, 0u);
+    atomic_store(&g_scene_repairs, 0u);
+    atomic_store(&g_pose_repairs, 0u);
+    atomic_store(&g_cloth_repairs, 0u);
+    InterlockedExchange(&g_pool_rescues, 0);
+    InterlockedExchange(&g_pool_timeouts, 0);
+    InterlockedExchange(&g_tm_invalid_calls, 0);
+
+    uintptr_t own_base = (uintptr_t)GetModuleHandleW(NULL);
+    IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)own_base;
+    IMAGE_NT_HEADERS64 *nt = (IMAGE_NT_HEADERS64 *)(own_base + (uintptr_t)dos->e_lfanew);
+    exeBase = own_base;
+    exeSize = nt->OptionalHeader.SizeOfImage;
+
+    /* Allocate mock PlayerManager (+0x84 count), LocalUser (+0xB398 self_peer, +0xB3A8 host_peer),
+     * Game (+0xAE288 level), and GameMode (+0x08/+0x38) structures above 0x10000. */
+    uint8_t *mock_lu   = (uint8_t *)calloc(1u, 0xB400u);
+    uint8_t *mock_pm   = (uint8_t *)calloc(1u, 0x100u);
+    uint8_t *mock_game = (uint8_t *)calloc(1u, 0xAE300u);
+    uint8_t *mock_gm   = (uint8_t *)calloc(1u, 0x80u);
+    assert(mock_lu && mock_pm && mock_game && mock_gm);
+    uintptr_t pm_ptr = (uintptr_t)mock_pm, lu_ptr = (uintptr_t)mock_lu;
+    uintptr_t game_ptr = (uintptr_t)mock_game, gm_ptr = (uintptr_t)mock_gm;
+    g_flight_pm_cell   = (uintptr_t)&pm_ptr;
+    g_flight_lu_cell   = (uintptr_t)&lu_ptr;
+    g_flight_game_cell = (uintptr_t)&game_ptr;
+    g_flight_gm_cell   = (uintptr_t)&gm_ptr;
+
+    HfApi fr_api;
+    memset(&fr_api, 0, sizeof(fr_api));
+    fr_api.version      = 20u;
+    fr_api.size         = sizeof(fr_api);
+    fr_api.log          = MockHfLog;
+    fr_api.game_state   = MockFlightGameState;
+    fr_api.session      = MockFlightSession;
+    fr_api.browse_state = MockFlightBrowse;
+    fr_api.sync_state   = MockFlightSync;
+    struct HfMod fr_mod = { &fr_api };
+    g_hf = &fr_api;
+    self = &fr_mod;
+
+    const uint64_t kSelfSteam64 = 76561198011111111ULL;
+    const uint64_t kHostSteam64 = 76561198099999999ULL;
+    uint32_t pm_count = 1u;
+    uint64_t host_peer = 0ULL;
+    memcpy(mock_lu + 0xB398u, &kSelfSteam64, sizeof(kSelfSteam64));
+    memcpy(mock_lu + 0xB3A8u, &host_peer, sizeof(host_peer));
+    memcpy(mock_pm + 0x84u, &pm_count, sizeof(pm_count));
+
+    /* Step 1..3: Run game-thread Tick() transitions on the simulated gameplay thread before stalling 3,050 ms (#49/#52),
+     * while the watchdog thread (current thread) samples the frozen gameplay thread! */
+    StallThreadCtx st = {
+        CreateEventW(NULL, TRUE, FALSE, NULL),
+        CreateEventW(NULL, TRUE, FALSE, NULL)
+    };
+    DWORD dummy_tid = 0u;
+    HANDLE hDummy = CreateThread(NULL, 0u, DummyStalledMainGameplayThread, &st, 0u, &dummy_tid);
+    assert(hDummy != NULL && WaitForSingleObject(st.ready_event, 2000) == WAIT_OBJECT_0);
+    Sleep(15);
+
+    /* Record Step 1 (Solo SHIP) and Step 2 (JOINER PREPARE_SHIP) with gameThread == current thread first,
+     * then swap gameThread only for the suspended thread stack walk? No: set gameThread BEFORE Tick() to
+     * match real Helldivers 2 where Tick() runs on gameThread! Simulate dummy_tid's transitions by setting
+     * gameThread to GetCurrentThreadId() during Tick, or test SampleMainThreadStall(dummy_tid, ...) directly! */
+    InterlockedExchange(&gameThread, (LONG)GetCurrentThreadId());
+
+    memset(&g_test_fr_sess, 0, sizeof(g_test_fr_sess));
+    g_test_fr_sess.role = HF_SESSION_SOLO;
+    g_test_fr_sess.version = 1u;
+    snprintf(g_test_fr_sess.host, sizeof(g_test_fr_sess.host), "CommanderSecretHost");
+    g_test_fr_browse = (HfBrowseState){ .size = sizeof(HfBrowseState), .state = HF_BROWSE_NONE };
+    g_test_fr_sync   = (HfSyncState){ .size = sizeof(HfSyncState), .state = HF_SYNC_NONE };
+    snprintf(g_test_fr_sync.host, sizeof(g_test_fr_sync.host), "CommanderSecretHost");
+    g_test_fr_state  = HF_STATE_SHIP;
+    Tick(&fr_mod, 0.016f, NULL);
+
+    g_test_fr_sess.role = HF_SESSION_JOINER;
+    g_test_fr_sess.version = 2u;
+    g_test_fr_browse.state = HF_BROWSE_INVITED;
+    g_test_fr_sync.state = HF_SYNC_DOWNLOADING;
+    host_peer = kHostSteam64;
+    pm_count = 2u;
+    uintptr_t lvl_ptr = 0x12340000u;
+    memcpy(mock_lu + 0xB3A8u, &host_peer, sizeof(host_peer));
+    memcpy(mock_pm + 0x84u, &pm_count, sizeof(pm_count));
+    memcpy(mock_game + 0xAE288u, &lvl_ptr, sizeof(lvl_ptr));
+    g_flight_last_lobby_poll_ms = 0;
+    g_test_fr_state = HF_STATE_PREPARE_SHIP;
+    Tick(&fr_mod, 0.016f, NULL);
+
+    /* Sample stalled thread dummy_tid while gameThread remains the thread that executed Tick() */
+    InterlockedExchange(&lastState, (LONG)HF_STATE_PREPARE_SHIP);
+    InterlockedExchange64(&quitMs, 0);
+    InterlockedExchange64(&wmCloseMs, 0);
+    InterlockedExchange(&windowClosed, 0);
+    InterlockedExchange(&inplayFaultPending, 0);
+    InterlockedExchange(&crashPassed, 0);
+    SampleMainThreadStall(dummy_tid, 3050ULL, (LONG)HF_STATE_PREPARE_SHIP);
+    SetEvent(st.stop_event);
+    assert(WaitForSingleObject(hDummy, 2000) == WAIT_OBJECT_0);
+    CloseHandle(hDummy);
+    CloseHandle(st.ready_event);
+    CloseHandle(st.stop_event);
+
+    const char *freeze_fr = FindHfLogContaining("clean-exit flight_recorder: trig=watchdog_freeze(3050ms,+0x");
+    assert(freeze_fr != NULL);
+    assert(strlen(freeze_fr) <= FLIGHT_REC_MAX_LINE);
+    assert(strstr(freeze_fr, "ph=PSw1,J,p2 ") != NULL);
+    assert(strstr(freeze_fr, " g=0 bc=") != NULL);
+    assert(strstr(freeze_fr, "RL(S>J)") != NULL);
+    assert(strstr(freeze_fr, "HS(N>R)") != NULL);
+    assert(strstr(freeze_fr, "PR(1>2)") != NULL);
+    assert(strstr(freeze_fr, "FZ(PS)") != NULL);
+    /* Strict privacy checks: zero host username, zero Steam64 IDs, zero path separators! */
+    assert(strstr(freeze_fr, "CommanderSecretHost") == NULL);
+    assert(strstr(freeze_fr, "765611980") == NULL);
+    assert(strchr(freeze_fr, '/') == NULL && strchr(freeze_fr, '\\') == NULL);
+
+    /* 8C: #50 / #51 / #53 Post-Host-Departure Crash replay (JOINER in MISSION -> host leaves -> +0x626296 AV) */
+    memset(g_hf_log_ring, 0, sizeof(g_hf_log_ring));
+    InterlockedExchange(&gameThread, (LONG)GetCurrentThreadId());
+    g_test_fr_state = HF_STATE_MISSION;
+    pm_count = 3u;
+    uint32_t gm_active = 1u;
+    memcpy(mock_pm + 0x84u, &pm_count, sizeof(pm_count));
+    memcpy(mock_gm + 0x08u, &gm_active, sizeof(gm_active));
+    Tick(&fr_mod, 0.016f, NULL);
+
+    /* Host departs abruptly: JOINER -> SOLO, host_peer -> 0, peers 3 -> 1, world level tearing down */
+    g_test_fr_sess.role = HF_SESSION_SOLO;
+    g_test_fr_sess.version = 3u;
+    host_peer = 0ULL;
+    pm_count = 1u;
+    lvl_ptr = 0u;
+    gm_active = 0u;
+    memcpy(mock_lu + 0xB3A8u, &host_peer, sizeof(host_peer));
+    memcpy(mock_pm + 0x84u, &pm_count, sizeof(pm_count));
+    memcpy(mock_game + 0xAE288u, &lvl_ptr, sizeof(lvl_ptr));
+    memcpy(mock_gm + 0x08u, &gm_active, sizeof(gm_active));
+    Tick(&fr_mod, 0.016f, NULL);
+
+    const char *drop_fr = FindHfLogContaining("clean-exit flight_recorder: trig=lobby_drop ");
+    assert(drop_fr != NULL);
+    assert(strlen(drop_fr) <= FLIGHT_REC_MAX_LINE);
+    assert(strstr(drop_fr, "ph=MN,S,p1 ") != NULL);
+    assert(strstr(drop_fr, "RL(J>S)") != NULL);
+    assert(strstr(drop_fr, "HS(R>N)") != NULL);
+    assert(strstr(drop_fr, "PR(3>1)") != NULL);
+    assert(strstr(drop_fr, "DR(B)") != NULL); /* why = 1 (role) | 8 (host) | 2 (peers) = 0xB */
+
+    /* Simulate guard hits during teardown burst followed by in-play +0x626296 AV 400 ms after host departure */
+    NoteSceneRepair(12u, 0xFFFFu, SCENE_DETACH);
+    NotePoseRepair(186u, 106u, POSE_OOB_SKIPPED);
+    NoteClothRepair(0u, CLOTH_STALE_HANDLE);
+    InterlockedExchange(&g_pool_rescues, 2);
+
+    wchar_t tmp_dir[MAX_PATH], jpath[MAX_PATH];
+    assert(GetTempPathW(MAX_PATH, tmp_dir) > 0);
+    wsprintfW(jpath, L"%sclean-exit-fr-test-%lu.journal", tmp_dir, GetCurrentProcessId());
+    HANDLE saved_log = logFile;
+    LONG saved_enabled = enabled;
+    logFile = CreateFileW(jpath, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                          NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    assert(logFile != INVALID_HANDLE_VALUE);
+    InterlockedExchange(&enabled, 1);
+    InterlockedExchange64(&quitMs, 0);
+    InterlockedExchange64(&wmCloseMs, 0);
+    InterlockedExchange(&windowClosed, 0);
+    InterlockedExchange(&shownCount, 0);
+
+    size_t saved_exe_size = exeSize;
+    if (exeSize < MOCK_HD2_IMAGE_SIZE) exeSize = MOCK_HD2_IMAGE_SIZE;
+    EXCEPTION_RECORD rec;
+    memset(&rec, 0, sizeof(rec));
+    rec.ExceptionCode = EXCEPTION_ACCESS_VIOLATION;
+    rec.ExceptionAddress = (void *)(exeBase + 0x626296u);
+    EXCEPTION_POINTERS ptrs = { &rec, NULL };
+    assert(Fault(&ptrs) == EXCEPTION_CONTINUE_SEARCH);
+    exeSize = saved_exe_size;
+    assert(inplayFaultPending == 1);
+
+    char jbuf[1024] = {0};
+    DWORD jread = 0u;
+    SetFilePointer(logFile, 0, NULL, FILE_BEGIN);
+    assert(ReadFile(logFile, jbuf, sizeof(jbuf) - 1u, &jread, NULL) && jread > 0u);
+    CloseHandle(logFile);
+    DeleteFileW(jpath);
+    logFile = saved_log;
+    InterlockedExchange(&enabled, saved_enabled);
+    InterlockedExchange(&inplayFaultPending, 0);
+
+    assert(strstr(jbuf, "clean-exit flight_recorder: trig=fault(AV,+0x626296)") != NULL);
+    assert(strstr(jbuf, " g=sg1,po1,cl1,bk2 bc=") != NULL);
+    assert(strstr(jbuf, "DR(B)") != NULL);
+    assert(strstr(jbuf, "FL(AV)") != NULL);
+    assert(strstr(jbuf, "CommanderSecretHost") == NULL && strstr(jbuf, "765611980") == NULL);
+
+    free(mock_lu);
+    free(mock_pm);
+    free(mock_game);
+    free(mock_gm);
+    FlightResetForTests();
+    g_hf = NULL;
+    self = NULL;
+    printf("  PASS Test 8 (16-slot lock-free seqlock stress, #49/#52 freeze & #50/#51/#53 host-drop privacy-safe summaries)\n");
+}
+
 int main(int argc, char** argv)
 {
     const char* capture_arg = (argc >= 2) ? argv[1] : NULL;
@@ -2324,6 +2768,7 @@ int main(int argc, char** argv)
     Test5_StallSampler();
     Test6_ClothPoolAndNullHandleGuard();
     Test7_TlsMbiSpanCacheAndBatchDepth();
+    Test8_CoopFlightRecorderBreadcrumbs();
 
     if (g_drain_tls_index != TLS_OUT_OF_INDEXES)
     {

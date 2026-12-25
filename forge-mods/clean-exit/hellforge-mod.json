@@ -2,8 +2,8 @@
   "format": 1,
   "id": "clonedivers.clean-exit",
   "name": "Clonedivers Clean Exit",
-  "version": "0.3.8",
-  "description": "Expands Stingray cloth handle pools, guards null/exhausted cloth handles, optimizes SceneGraph and PoseOutput bounds guards, and protects the Bikeshed task pool and short Bink streams on build 25480438. Client only.",
+  "version": "0.3.9",
+  "description": "Expands Stingray cloth handle pools, guards null/exhausted cloth handles, optimizes SceneGraph/PoseOutput VirtualQuery caching, records lock-free co-op flight-recorder breadcrumbs, and protects the Bikeshed task pool and short Bink streams on build 25480438. Client only.",
   "gameplay": false,
   "code": { "dll": "clean_exit.dll", "sdk": 20 }
 }
