@@ -109,6 +109,7 @@ class LowRateWindow:
 def field_frames(path, pid, start, fields, length, *, window_at=None):
     """Keep swapchains distinct and never lose slow frames to an interval filter."""
     groups = defaultdict(list)
+    spans = defaultdict(list)
     previous = {}
     long_frames = []
     rate_limit = policy()["performance"]["maxSustainedOneFpsSeconds"]
@@ -135,6 +136,14 @@ def field_frames(path, pid, start, fields, length, *, window_at=None):
             require(math.isfinite(interval) and interval > 0, "invalid frame length")
             if last is not None:
                 require(abs((end-last)*1000 - interval) <= .5, "frame time mismatch")
+            if window_at:
+                # Only observed presents can bracket a hold. An NA breaks
+                # continuity even if its timestamp falls just outside a hold.
+                runs = spans[chain]
+                if not runs or runs[-1][1] != last:
+                    runs.append([end, end])
+                else:
+                    runs[-1][1] = end
             point = start + end
             # A combat hold can be shorter than the default field margin.
             # Bucket by present time, retaining the full cost of slow frames.
@@ -164,9 +173,12 @@ def field_frames(path, pid, start, fields, length, *, window_at=None):
         if window_at and phase != "other":
             report[phase][chain].update(medianFps=statistics.median(1000/v for v in intervals),
                                         over250Ms=sum(v > 250 for v in intervals))
-    return dict(groups=dict(report), missing=dict(missing), slow=long_frames, lastByChain=previous,
-                oneFps=dict(secondsThreshold=rate_limit, flagged=bool(first_low),
-                            firstByChainAndPhase=list(first_low.values())))
+    result = dict(groups=dict(report), missing=dict(missing), slow=long_frames, lastByChain=previous,
+                  oneFps=dict(secondsThreshold=rate_limit, flagged=bool(first_low),
+                              firstByChainAndPhase=list(first_low.values())))
+    if window_at:
+        result["spansByChain"] = dict(spans)
+    return result
 
 
 def presentation_tail(last_by_chain: dict[str, float], start: float, meta: dict,

@@ -2493,19 +2493,21 @@ class SoakTests(unittest.TestCase):
         self.assertEqual(report["verdict"], "interrupted")
         self.assertFalse(qa.soak_ledger(self.root)[0]["candidateFailures"])
 
-    def test_late_fps_collapse_despite_healthy_whole_trace_and_birth_batch_delay(self):
+    def performance_trace(self, *, slow_late=False):
         import perf_capture
-        import soak_performance
         ns = 10**9
         intervals = [dict(startNs=self.ns+i*ns, endNs=self.ns+(i+1)*ns) for i in (1, 3, 5)]
-        meta = dict(pid=7, created=9, presentMonSha256=perf_capture.PIN, complete=True, untilExit=True,
-                    processExited=True, originNs=self.ns, startedUtc="2026-12-23T23:59:59Z", sampledSeconds=6)
+        meta = dict(pid=7, created=9, presentMonSha256=perf_capture.PIN, sessionName="Clonedivers-QA-"+"a"*32,
+                    frameMode="presents", seconds=5400)
+        qa.save(self.root / "capture.json", meta)
+        meta.update(complete=True, untilExit=True, processExited=True, presentMonExit=0, stopRequested=False,
+                    originNs=self.ns-2*ns, startedUtc="2026-12-23T23:59:57Z", sampledSeconds=10)
         qa.save(self.root / "summary.json", meta)
         with (self.root / "frames.csv").open("w") as frames:
             print("Application,ProcessID,SwapChainAddress,TimeInMs,MsBetweenPresents", file=frames)
             ms = 0
-            while ms < 6000:
-                step = 5 if ms < 3000 else 10 if ms < 5000 else 20
+            while ms < 10000:
+                step = 5 if not slow_late or ms < 5000 else 10 if ms < 7000 else 20
                 ms += step
                 print(f"helldivers2.exe,7,A,{ms},{step}", file=frames)
         self.assertGreater(perf_capture.frames(self.root / "frames.csv", 7)["A"]["fps"], 125)
@@ -2519,6 +2521,11 @@ class SoakTests(unittest.TestCase):
                   "".join(f"B,{t},7,0,{t},0,0,0,0|" for t in (500, 1500, 2500, 4500)),
                   "00:00:05.000 CHAOS_LEDGER_TOTAL: reason=reset seen=4 sent=4 queued=0 dropped=0 highwater=4 "
                   "births=4,0,0 null_returns=0,0,0 alias=4 near=0 unlocated=0 unrelated_or_late=0"]
+        return intervals, lines
+
+    def test_late_fps_collapse_despite_healthy_whole_trace_and_birth_batch_delay(self):
+        import soak_performance
+        intervals, lines = self.performance_trace(slow_late=True)
         result = soak_performance.analyze(self.root, 7, 9, intervals, "\n".join(lines))
         self.assertEqual(result["errors"], [])
         self.assertEqual(result["failures"], ["late median FPS", "late p95 frame time"])
@@ -2534,6 +2541,82 @@ class SoakTests(unittest.TestCase):
         self.assertEqual(lost["windows"]["early"]["births"], 1)
         with self.assertRaisesRegex(ValueError, "foreign"):
             soak_performance.analyze(self.root, 8, 9, intervals, "")
+
+    def test_named_stop_after_exit_replays_old_and_new_summaries(self):
+        import soak_performance
+        intervals, lines = self.performance_trace()
+        path = self.root / "summary.json"
+        meta = dict(qa.read(path), waitTimedOut=True, stopRequested=True, stopExit=0)
+        report = self.report()
+        for complete in (False, True):
+            with self.subTest(complete=complete):
+                qa.save(path, dict(meta, complete=complete))
+                perf = report["performance"] = soak_performance.analyze(self.root, 7, 9, intervals, "\n".join(lines))
+                self.assertEqual(perf["recorderEnd"], "session-stop")
+                self.assertEqual(perf["coverage"], dict(complete=True, marginSeconds=2, leadSeconds=2.995, tailSeconds=2))
+                self.assertEqual(qa.attempt_verdict(report), "passed")
+        qa.save(path, dict(meta, sessionName="Clonedivers-QA-"+"b"*32))
+        with self.assertRaisesRegex(ValueError, "foreign"):
+            soak_performance.analyze(self.root, 7, 9, intervals, "\n".join(lines))
+
+    def test_stop_requires_observed_exit_and_both_success_codes(self):
+        import perf_capture
+        meta = dict(untilExit=True, processExited=True, waitTimedOut=True, stopRequested=True, stopExit=0,
+                    presentMonExit=0)
+        for changed in (dict(untilExit=False), dict(processExited=False), dict(stopExit=1), dict(stopExit=None),
+                        dict(presentMonExit=1), dict(stopRequested=False), dict(waitTimedOut=False),
+                        dict(cancelled=True), dict(interruption="error"), dict(recorderExitedAtSeconds=0.0),
+                        dict(recorderForced=True), dict(stopError="timeout"), dict(retireError="timeout"),
+                        dict(frameError="bad CSV")):
+            with self.subTest(changed=changed):
+                self.assertIsNone(perf_capture.recorder_end(meta | changed))
+
+    def test_incomplete_summary_without_clean_stop_stays_incomplete(self):
+        import soak_performance
+        intervals, lines = self.performance_trace()
+        path = self.root / "summary.json"
+        meta = qa.read(path)
+        for changed in (dict(complete=False), dict(waitTimedOut=True, stopRequested=True, stopExit=1),
+                        dict(recorderExitedAtSeconds=8)):
+            with self.subTest(changed=changed):
+                qa.save(path, meta | changed)
+                perf = soak_performance.analyze(self.root, 7, 9, intervals, "\n".join(lines))
+                self.assertTrue(perf["coverage"]["complete"])
+                self.assertIn("recorder", str(perf["errors"]))
+                self.assertEqual(qa.attempt_verdict(dict(self.report(), performance=perf)), "incomplete")
+
+    def test_missing_combat_or_margin_cannot_pass_with_healthy_thirds(self):
+        import soak_performance
+        intervals, lines = self.performance_trace()
+        path = self.root / "frames.csv"
+        text = path.read_text()
+        header, *rows = text.splitlines(keepends=True)
+        # Combat occurs at 3–4, 5–6 and 7–8 seconds. All three medians can
+        # still look healthy when part of a burst or its margin is missing.
+        for case, csv in (("start", header+"".join(rows[620:])), ("end", header+"".join(rows[:1580])),
+                          ("lead margin", header+"".join(rows[200:])), ("tail margin", header+"".join(rows[:-1])),
+                          ("missing at end", text.replace(",8000,5\n", ",8000,NA\n")),
+                          ("dropped middle", text.replace("helldivers2.exe,7,A,5500,5\n", "")),
+                          ("missing middle", text.replace(",5500,5\n", ",5500,NA\n"))):
+            with self.subTest(case=case):
+                path.write_text(csv)
+                perf = soak_performance.analyze(self.root, 7, 9, intervals, "\n".join(lines))
+                self.assertIn("frames:", str(perf["errors"]))
+                self.assertEqual(qa.attempt_verdict(dict(self.report(), performance=perf)), "incomplete")
+
+    def test_frame_coverage_allows_gaps_only_away_from_credited_holds(self):
+        import soak_performance as perf
+        ns = perf.NS
+        timeline = perf.Timeline([dict(startNs=5*ns, endNs=6*ns), dict(startNs=21*ns, endNs=22*ns)])
+        meta = dict(originNs=ns, sampledSeconds=30)
+        spans = [(0, 1), (2, 7), (18, 23), (25, 30)]
+        self.assertEqual(timeline.coverage(meta, spans),
+                         dict(complete=True, marginSeconds=2, leadSeconds=2, tailSeconds=2))
+        for missing in ([(2, 6.99), (18, 23)], [(2, 7), (18.01, 23)]):
+            self.assertFalse(timeline.coverage(meta, missing)["complete"])
+        # A CSV timestamp inside the parser's EOF tolerance cannot stand in
+        # for the capture actually lasting until the second hold finished.
+        self.assertFalse(timeline.coverage(dict(meta, sampledSeconds=20.5), spans)["complete"])
 
     def test_split_inside_holds_threshold_equality_and_nonfinite(self):
         import soak_performance as perf
@@ -2580,6 +2663,37 @@ class SoakTests(unittest.TestCase):
         self.assertIn("--terminate_on_proc_exit", command)
         self.assertEqual(command[command.index("--process_id")+1], "7")
         process.check.assert_called_once_with(9)
+
+    def test_presentmon_missed_pid_exit_flushes_own_session_without_capture_error(self):
+        import perf_capture as perf
+        process, gpu, child = Mock(), Mock(), Mock()
+        process.exited.side_effect = [False, True]
+        process.sample.return_value = dict(privateBytes=123)
+        gpu.sample.return_value = {}
+        child.poll.return_value = None
+        child.wait.side_effect = [perf.subprocess.TimeoutExpired("record", 10), 0]
+
+        def stop(command, **kwargs):
+            self.assertEqual(process.exited.call_count, 2)
+            # CSV becomes readable only when the recorder flushes.
+            (self.root / "frames.csv").write_text(
+                "Application,ProcessID,SwapChainAddress,MsBetweenPresents\nhelldivers2.exe,7,A,10\n")
+            return SimpleNamespace(returncode=0)
+
+        report = self.report()
+        with patch.object(perf.subprocess, "Popen", return_value=child) as start, \
+                patch.object(perf.subprocess, "run", side_effect=stop) as retire, \
+                patch.object(perf, "time", self.clock), qa.soak_step(report, "PresentMon"):
+            perf.record(process, gpu, 7, 9, self.root, 5400, presents_only=True, until_exit=True)
+        self.assertEqual(report["errors"], [])
+        meta = qa.read(self.root / "summary.json")
+        self.assertTrue(meta["complete"] and meta["waitTimedOut"] and meta["processExited"])
+        self.assertEqual(perf.recorder_end(meta), "session-stop")
+        cmd = start.call_args.args[0]
+        name = cmd[cmd.index("--session_name")+1]
+        self.assertEqual(retire.call_args.args[0], [str(perf.PRESENTMON), "--session_name", name,
+                                                   "--terminate_existing_session"])
+        child.kill.assert_not_called()
 
 
 class SoakFinalization(unittest.TestCase):

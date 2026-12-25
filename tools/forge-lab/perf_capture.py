@@ -274,6 +274,25 @@ def _retire(child, name, meta, kwargs):
             meta["presentMonExit"] = child.wait(timeout=3)
 
 
+def recorder_end(meta):
+    """Identify a clean recorder shutdown independently of combat coverage."""
+    until_exit = meta.get("untilExit")
+    if (type(until_exit) is not bool or meta.get("processExited") is not until_exit
+            or type(meta.get("presentMonExit")) is not int or meta["presentMonExit"] != 0
+            or any(k in meta for k in ("retireError", "stopError", "recorderForced", "interruption",
+                                       "cancelled", "recorderExitedAtSeconds", "frameError"))):
+        return None
+    if meta.get("stopRequested") is False and "waitTimedOut" not in meta and "stopExit" not in meta:
+        return "automatic"
+    # --terminate_on_proc_exit can miss a PID exit. Once our process handle
+    # signalled, stopping just our named ETW session lets PresentMon flush.
+    # A fixed-duration capture must still run to its own scheduled end.
+    if (until_exit and meta.get("waitTimedOut") is True and meta.get("stopRequested") is True
+            and type(meta.get("stopExit")) is int and meta["stopExit"] == 0):
+        return "session-stop"
+    return None
+
+
 def record(process, gpu, pid, created, out, seconds, *, presents_only=False, until_exit=False, cancel=None):
     validate_duration(seconds, presents_only=presents_only)
     name = "Clonedivers-QA-" + uuid.uuid4().hex
@@ -339,10 +358,7 @@ def record(process, gpu, pid, created, out, seconds, *, presents_only=False, unt
             meta["chains"] = frames(csv_path, pid)
         except (OSError, ValueError, TypeError, AttributeError, KeyError, csv.Error) as exc:
             meta["frameError"] = str(exc)
-        meta["complete"] = (meta["processExited"] is until_exit and meta["presentMonExit"] == 0 and
-                            not meta["stopRequested"] and bool(rows) and
-                            not any(key in meta for key in ("waitTimedOut", "retireError", "interruption", "cancelled",
-                                                           "recorderExitedAtSeconds", "frameError")))
+        meta["complete"] = bool(rows) and recorder_end(meta) is not None
         tmp = out / "summary.json.tmp"
         tmp.write_text(json.dumps(meta, indent=2), encoding="utf-8")
         tmp.replace(out / "summary.json")

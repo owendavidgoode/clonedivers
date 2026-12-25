@@ -16,6 +16,7 @@ from operation_receipt import require
 MIN_FPS_RATIO = .85
 MAX_P95_RATIO = 1.25
 MAX_PRIVATE_GROWTH = .25
+FRAME_MARGIN_SECONDS = 2  # PresentMon's ETW clock starts shortly after Popen.
 WINDOWS = ("early", "middle", "late")
 NS = 1_000_000_000
 
@@ -48,6 +49,24 @@ class Timeline:
         elapsed = (self.total*(index+1)+2)//3
         i = bisect_left(self.prefix, elapsed)
         return self.ends[i] - (self.prefix[i]-elapsed)
+
+    def coverage(self, meta, spans):
+        """Each credited hold and its margins must lie in one continuous frame span."""
+        margin = FRAME_MARGIN_SECONDS * NS
+        origin = meta["originNs"]
+        # The parser tolerates clock skew at EOF. It cannot extend the
+        # observed lifetime of the game or supply the post-combat margin.
+        runs = [(origin + round(a*NS), origin + round(min(b, meta["sampledSeconds"])*NS)) for a, b in spans]
+        i = 0
+        for start, end in zip(self.starts, self.ends):
+            while i < len(runs) and runs[i][1] < end + margin:
+                i += 1
+            if i == len(runs) or runs[i][0] > start - margin:
+                return dict(complete=False, marginSeconds=FRAME_MARGIN_SECONDS, uncoveredStartNs=start, uncoveredEndNs=end)
+            if start == self.starts[0]:
+                lead = (start - runs[i][0])/NS
+        return dict(complete=True, marginSeconds=FRAME_MARGIN_SECONDS, leadSeconds=lead,
+                    tailSeconds=(runs[i][1]-self.ends[-1])/NS)
 
 
 def population(text, meta, timeline, windows):
@@ -139,10 +158,16 @@ def analyze(folder, pid, created, intervals, chaos):
                   limits=dict(minFpsRatio=MIN_FPS_RATIO, maxP95Ratio=MAX_P95_RATIO,
                               maxPrivateGrowth=MAX_PRIVATE_GROWTH))
     meta = json.loads((folder / "summary.json").read_bytes())
-    require(meta["pid"] == pid and meta["created"] == created and meta["presentMonSha256"] == perf_capture.PIN,
+    capture = json.loads((folder / "capture.json").read_bytes())
+    require(meta["pid"] == pid and meta["created"] == created and meta["presentMonSha256"] == perf_capture.PIN
+            and meta["frameMode"] == "presents" and re.fullmatch(r"Clonedivers-QA-[0-9a-f]{32}", meta["sessionName"])
+            and all(meta[k] == capture[k] for k in ("pid", "created", "presentMonSha256", "sessionName", "frameMode")),
             "foreign performance trace")
-    if not (meta["complete"] and meta["untilExit"] and meta["processExited"]):
-        result["errors"].append("PresentMon did not cover game through exit")
+    end = result["recorderEnd"] = perf_capture.recorder_end(meta)
+    # Older summaries marked even a successful post-exit session stop incomplete.
+    if not (meta["untilExit"] is True and end and
+            (meta["complete"] is True or (meta["complete"] is False and end == "session-stop"))):
+        result["errors"].append("PresentMon recorder did not finish cleanly after game exit")
     if not intervals:
         result["errors"].append("no credited combat")
         return result
@@ -151,6 +176,8 @@ def analyze(folder, pid, created, intervals, chaos):
     for index, key in enumerate(WINDOWS):
         windows[key] = dict(seconds=timeline.total/(3*NS), endNs=timeline.end(index))
     try:
+        require(type(meta["originNs"]) is int and meta["originNs"] > 0 and
+                math.isfinite(meta["sampledSeconds"]) and meta["sampledSeconds"] > 0, "invalid capture clock")
         frames = mission_performance.field_frames(
             folder / "frames.csv", pid, 0, [], meta["sampledSeconds"],
             window_at=lambda t: timeline.window(meta["originNs"] + round(t*NS)))
@@ -166,9 +193,8 @@ def analyze(folder, pid, created, intervals, chaos):
                        p99Ms=ms["p99"], over50Ms=data["over50Ms"], over100Ms=data["over100Ms"],
                        over250Ms=data["over250Ms"])
         require(len(chains) == 1, "present chain changed during combat")
-        require(meta["originNs"] <= timeline.starts[0] and
-                meta["originNs"] + round(frames["lastByChain"][chain]*NS) >= timeline.ends[-1],
-                "present trace does not cover the combat timeline")
+        result["coverage"] = timeline.coverage(meta, frames["spansByChain"][chain])
+        require(result["coverage"]["complete"], "present trace does not cover combat and margins")
     except Exception as exc:
         result["errors"].append(f"frames: {exc}")
     try:
