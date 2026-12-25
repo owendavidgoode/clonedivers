@@ -14,6 +14,7 @@ public static class HellForgePack
         Dictionary<string, bool> Options, List<PackFile> Files);
     public sealed record Plan(Selection Selection, string Output, Dictionary<string, string> Local)
     {
+        public Dictionary<string, string> BaseLocal { get; init; } = new(StringComparer.OrdinalIgnoreCase);
         public List<PackFile> Missing => Selection.Files.Where(f => f.Size > 0 && !Local.ContainsKey(f.Sha256)).DistinctBy(f => f.Sha256).ToList();
         public long Bytes => Selection.Files.Sum(f => f.Size);
     }
@@ -286,7 +287,11 @@ public static class HellForgePack
         }
         sources = WithLocalAppearanceAssets(sources, AppContext.BaseDirectory);
         var sizes = selection.Files.Where(f => f.Size > 0).Select(f => f.Size).ToHashSet();
+        var allDeltas = selection.Files.Where(f => f.Size > 0).SelectMany(f => f.EffectiveDeltas).ToList();
+        var sizedDeltaBases = allDeltas.Where(d => d.BaseSize is > 0).Select(d => d.BaseSize!.Value).ToHashSet();
+        bool hasUnsizedDeltaBase = allDeltas.Any(d => d.BaseSize is null);
         var bySize = new Dictionary<long, List<string>>();
+        var unsizedCandidates = hasUnsizedDeltaBase ? new List<string>() : null;
         progress?.Report("Finding reusable pack files…");
         richProgress?.Report(new("Scanning local cache", "Checking existing folders for reusable files…", IsIndeterminate: true, CanCancel: true));
         int scannedFiles = 0;
@@ -303,9 +308,15 @@ public static class HellForgePack
                 scannedFiles++;
                 if (richProgress != null && scannedFiles % 64 == 0)
                     richProgress.Report(new("Scanning local cache", $"Checked {scannedFiles:N0} local files…", IsIndeterminate: true, CanCancel: true));
-                if (!sizes.Contains(file.Length)) continue;
-                if (!bySize.TryGetValue(file.Length, out var list)) bySize[file.Length] = list = [];
-                list.Add(file.FullName);
+                if (sizes.Contains(file.Length) || sizedDeltaBases.Contains(file.Length))
+                {
+                    if (!bySize.TryGetValue(file.Length, out var list)) bySize[file.Length] = list = [];
+                    list.Add(file.FullName);
+                }
+                else if (unsizedCandidates != null && file.Length > 0 && file.Length <= PackFileDelta.MaxBaseBytes)
+                {
+                    unsizedCandidates.Add(file.FullName);
+                }
             }
         }
         var local = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -362,8 +373,69 @@ public static class HellForgePack
                 }
             });
 
+        var baseLocal = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var missingDeltas = selection.Files
+            .Where(f => f.Size > 0 && !local.ContainsKey(f.Sha256))
+            .SelectMany(f => f.EffectiveDeltas)
+            .ToList();
+        if (missingDeltas.Count > 0)
+        {
+            foreach (var delta in missingDeltas)
+            {
+                if (local.TryGetValue(delta.BaseSha256, out var alreadyFound))
+                    baseLocal.TryAdd(delta.BaseSha256, alreadyFound);
+            }
+
+            var remainingSizedGroups = missingDeltas
+                .Where(d => d.BaseSize is > 0 && !baseLocal.ContainsKey(d.BaseSha256))
+                .GroupBy(d => d.BaseSize!.Value)
+                .ToList();
+            if (remainingSizedGroups.Count > 0)
+            {
+                await Parallel.ForEachAsync(
+                    remainingSizedGroups,
+                    new ParallelOptions { MaxDegreeOfParallelism = PackArtifactEngine.DefaultParallelism, CancellationToken = ct },
+                    async (group, token) =>
+                    {
+                        var wantedBaseHashes = group.Select(d => d.BaseSha256).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                        foreach (var path in bySize.GetValueOrDefault(group.Key) ?? [])
+                        {
+                            var hash = await PackArtifactEngine.HashWithMetadataCacheAsync(path, hashCache, token);
+                            if (wantedBaseHashes.Contains(hash))
+                                baseLocal.TryAdd(hash, path);
+                            if (wantedBaseHashes.All(baseLocal.ContainsKey)) break;
+                        }
+                    });
+            }
+
+            var remainingUnsized = missingDeltas
+                .Where(d => d.BaseSize is null && !baseLocal.ContainsKey(d.BaseSha256))
+                .Select(d => d.BaseSha256)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (remainingUnsized.Count > 0)
+            {
+                var candidatePaths = bySize.Values.SelectMany(v => v)
+                    .Concat(unsizedCandidates ?? [])
+                    .Distinct(PlatformPaths.Comparer)
+                    .ToList();
+                await Parallel.ForEachAsync(
+                    candidatePaths,
+                    new ParallelOptions { MaxDegreeOfParallelism = PackArtifactEngine.DefaultParallelism, CancellationToken = ct },
+                    async (path, token) =>
+                    {
+                        if (remainingUnsized.All(baseLocal.ContainsKey)) return;
+                        var hash = await PackArtifactEngine.HashWithMetadataCacheAsync(path, hashCache, token);
+                        if (remainingUnsized.Contains(hash))
+                            baseLocal.TryAdd(hash, path);
+                    });
+            }
+        }
+
         PackArtifactEngine.SaveHashCache(hashCacheFile, hashCache);
-        return new(selection, output, new Dictionary<string, string>(local, StringComparer.OrdinalIgnoreCase));
+        return new(selection, output, new Dictionary<string, string>(local, StringComparer.OrdinalIgnoreCase))
+        {
+            BaseLocal = new Dictionary<string, string>(baseLocal, StringComparer.OrdinalIgnoreCase)
+        };
     }
 
     static IEnumerable<string> CompletedBackupPacks(DirectoryInfo backups)
@@ -586,21 +658,99 @@ public static class HellForgePack
                 long fallbackNeeded = checked(remainingExport + ExportReserve + file.Size);
                 if (availableBytes(plan.Output) is long fallbackFree && fallbackFree < fallbackNeeded)
                     throw new IOException($"Not enough space to download missing pack file {file.Name}: {Pack.FormatBytes(fallbackNeeded)} needed, {Pack.FormatBytes(Math.Max(0L, fallbackFree))} available.");
-                progress?.Report($"Downloading {done + 1}/{plan.Selection.Files.Count}: {Pack.FormatBytes(file.Size)}");
-                if (!Uri.TryCreate(file.Url, UriKind.Absolute, out var uri) || uri.Scheme != "https" || uri.Host != "github.com" ||
-                    !uri.AbsolutePath.StartsWith("/owendavidgoode/clonedivers/releases/download/", StringComparison.Ordinal))
-                    throw new InvalidDataException("Only Clonedivers GitHub release assets may be downloaded.");
-                cached = CachedAsset(cache, file);
-                FileSafety.RejectLink(cached);
-                if (File.Exists(cached) && new FileInfo(cached).Length <= file.Size) Report(new FileInfo(cached).Length);
-                if (downloadWithProgress != null) await downloadWithProgress(file, cached, new ByteProgress(p => Report(p.Done)), ct);
-                else if (downloadFile == null) await Pack.DownloadAsync(file, cached, new ByteProgress(p => Report(p.Done)), ct);
-                else await downloadFile(file, cached, ct);
-                if (new FileInfo(cached).Length != file.Size)
-                    throw new InvalidDataException($"Download hash mismatch: {file.Name}");
-                actualSha = await PackArtifactEngine.CopyAndHashAsync(cached, target, file.Size, ct);
-                if (!string.Equals(actualSha, file.Sha256, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException($"Download hash mismatch: {file.Name}");
+
+                bool deltaApplied = false;
+                string? ResolveBasePath(string baseSha256) =>
+                    exported.TryGetValue(baseSha256, out var exp) && File.Exists(exp) ? exp :
+                    plan.Local.TryGetValue(baseSha256, out var loc) && File.Exists(loc) ? loc :
+                    plan.BaseLocal.TryGetValue(baseSha256, out var bLoc) && File.Exists(bLoc) ? bLoc : null;
+
+                actualSha = "";
+                foreach (var delta in file.EffectiveDeltas.OrderBy(d => d.Size))
+                {
+                    delta.Validate();
+                    var candidateBase = ResolveBasePath(delta.BaseSha256);
+                    if (candidateBase is null) continue;
+
+                    var fullBase = Path.GetFullPath(candidateBase);
+                    FileSafety.RejectLinkedAncestors(Path.GetDirectoryName(fullBase)!);
+                    FileSafety.RejectLink(fullBase);
+                    if (!File.Exists(fullBase)) continue;
+                    if (delta.BaseSize is { } expectedBaseLen && new FileInfo(fullBase).Length != expectedBaseLen)
+                        continue;
+
+                    var deltaCached = FileSafety.Child(cache, delta.Sha256.ToLowerInvariant() + ".cdelta.partial");
+                    FileSafety.RejectLink(deltaCached);
+                    var deltaAsset = new PackFile
+                    {
+                        Name = file.Name + ".cdelta",
+                        Url = delta.Url,
+                        Size = delta.Size,
+                        Sha256 = delta.Sha256
+                    };
+                    try
+                    {
+                        progress?.Report($"Patching {done + 1}/{plan.Selection.Files.Count} via delta ({Pack.FormatBytes(delta.Size)} vs {Pack.FormatBytes(file.Size)})");
+                        if (downloadWithProgress != null) await downloadWithProgress(deltaAsset, deltaCached, new ByteProgress(_ => { }), ct);
+                        else if (downloadFile == null) await Pack.DownloadAsync(deltaAsset, deltaCached, null, ct);
+                        else await downloadFile(deltaAsset, deltaCached, ct);
+
+                        var deltaInfo = new FileInfo(deltaCached);
+                        if (!deltaInfo.Exists || deltaInfo.Length != delta.Size)
+                            throw new InvalidDataException($"Delta download size mismatch: {file.Name}");
+                        var deltaActualSha = await PackArtifactEngine.HashFileAsync(deltaCached, ct);
+                        if (!string.Equals(deltaActualSha, delta.Sha256, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidDataException($"Delta download hash mismatch: {file.Name}");
+
+                        actualSha = await PackArtifactEngine.ApplyDeltaAsync(
+                            fullBase,
+                            deltaCached,
+                            target,
+                            file.Size,
+                            file.Sha256,
+                            delta.BaseSha256,
+                            ct,
+                            Report);
+                        deltaApplied = true;
+                        break;
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (InvalidDataException ex) when (ex.Message.StartsWith("Refusing a linked file or folder:", StringComparison.Ordinal))
+                    {
+                        throw;
+                    }
+                    catch (Exception ex) when (ex is IOException or HttpRequestException or InvalidDataException or TimeoutException)
+                    {
+                        try { if (File.Exists(target)) File.Delete(target); }
+                        catch (Exception cleanupErr) when (cleanupErr is IOException or UnauthorizedAccessException) { }
+                    }
+                    finally
+                    {
+                        try { if (File.Exists(deltaCached)) File.Delete(deltaCached); }
+                        catch (Exception cleanupErr) when (cleanupErr is IOException or UnauthorizedAccessException) { }
+                    }
+                }
+
+                if (!deltaApplied)
+                {
+                    progress?.Report($"Downloading {done + 1}/{plan.Selection.Files.Count}: {Pack.FormatBytes(file.Size)}");
+                    if (!ReleaseSigning.IsPinnedReleaseAssetUrl(file.Url))
+                        throw new InvalidDataException("Only Clonedivers GitHub release assets may be downloaded.");
+                    cached = CachedAsset(cache, file);
+                    FileSafety.RejectLink(cached);
+                    if (File.Exists(cached) && new FileInfo(cached).Length <= file.Size) Report(new FileInfo(cached).Length);
+                    if (downloadWithProgress != null) await downloadWithProgress(file, cached, new ByteProgress(p => Report(p.Done)), ct);
+                    else if (downloadFile == null) await Pack.DownloadAsync(file, cached, new ByteProgress(p => Report(p.Done)), ct);
+                    else await downloadFile(file, cached, ct);
+                    if (new FileInfo(cached).Length != file.Size)
+                        throw new InvalidDataException($"Download hash mismatch: {file.Name}");
+                    actualSha = await PackArtifactEngine.CopyAndHashAsync(cached, target, file.Size, ct);
+                    if (!string.Equals(actualSha, file.Sha256, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException($"Download hash mismatch: {file.Name}");
+                }
             }
             if (new FileInfo(target).Length != file.Size || !string.Equals(actualSha, file.Sha256, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException($"Export hash mismatch: {file.Name}");

@@ -503,7 +503,8 @@ internal static class LauncherRedesignTests
         var candidate = Path.GetFullPath(Path.Combine(area, "restart-fixture.exe"));
         File.WriteAllBytes(candidate, [1, 2, 3]);
         var update = new AppRelease { Channel = "forge", Version = "99.1.0", Size = 3,
-            Sha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(candidate))) };
+            Sha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(candidate))),
+            Signature = "hTlNS+OD8k2akofyIOmK9RREi4n5xhBnvkJzD05Ywr/8e8e5xHMQM0VXhwO780R9LrsrJTi9JGQhwpHCE++kXw==" };
         update.Url = update.PinnedUrl;
         int attempts = 0, releases = 0;
         try

@@ -6,15 +6,17 @@ internal static class ForgeMigrationTests
 {
     internal static async Task Run(string root, Action<bool, string> check)
     {
+        const string forge110Sig = "eA5g0vhUFC2jnkGAKEPI7buZ0i5BgN7KolVcCXfcXe3BocmPvekwUS/MSNq7tczd5zYbfiKj+3T4ojKi6ftarw==";
         AppRelease Release(string channel = "forge", string version = "1.10.0") => new() { Channel = channel, Version = version,
-            Url = $"https://github.com/owendavidgoode/clonedivers/releases/download/v{version}/Clonedivers.exe", Size = 3, Sha256 = new string('a', 64) };
+            Url = $"https://github.com/owendavidgoode/clonedivers/releases/download/v{version}/Clonedivers.exe", Size = 3, Sha256 = new string('a', 64),
+            Signature = channel == "forge" && version == "1.10.0" ? forge110Sig : null };
         var app = Release();
         check(app.CanSelfUpdate(null, "1.7.3") && ForgeLauncherUpdate.IsOffer(app, "1.9.9"), "the same verified Forge release updates old Steam and current Forge launchers");
         check(!ForgeLauncherUpdate.IsOffer(Release("steam", "9.0.0"), "1.10.0") && !ForgeLauncherUpdate.IsOffer(Release("forge", "1.9.9"), "1.0.0"), "Forge updates refuse legacy-channel releases and pre-migration versions");
         app.Url = "https://example.com/Clonedivers.exe";
         check(!ForgeLauncherUpdate.IsOffer(app, "1.0.0"), "a Forge label cannot authorize a foreign executable URL");
         check(!ForgeLauncherUpdate.IsOffer(Release(), "1.10.0"), "equal versions cannot repeatedly replace the running Forge launcher");
-        var parsed = Manifest.Parse("""{"format":2,"app":{"version":"1.10.0","url":"https://github.com/owendavidgoode/clonedivers/releases/download/v1.10.0/Clonedivers.exe","size":3,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","channel":"forge"}}""");
+        var parsed = Manifest.Parse("""{"format":2,"app":{"version":"1.10.0","url":"https://github.com/owendavidgoode/clonedivers/releases/download/v1.10.0/Clonedivers.exe","size":3,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","channel":"forge","signature":"eA5g0vhUFC2jnkGAKEPI7buZ0i5BgN7KolVcCXfcXe3BocmPvekwUS/MSNq7tczd5zYbfiKj+3T4ojKi6ftarw=="}}""");
         check(parsed.App?.CanSelfUpdate(null, "1.7.3") == true && parsed.App.Channel == "forge", "the migration app block remains compatible with the old manifest/update contract");
         check(await ForgeLauncherUpdate.CheckAsync("1.9.9", CancellationToken.None, _ => Task.FromResult(parsed)) == parsed.App, "the Forge update review returns the independently pinned executable offer");
         var folder = Directory.CreateDirectory(Path.Combine(root, "launcher-migration")).FullName;
