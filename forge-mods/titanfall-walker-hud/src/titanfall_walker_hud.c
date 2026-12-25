@@ -1,9 +1,10 @@
-/* AT-TE Titanfall Tactical Cockpit HUD (clonedivers.titanfall-walker-hud 0.1.12)
+/* AT-TE & AT-ST Tactical Walker Visor HUD (clonedivers.titanfall-walker-hud 0.2.0)
  * Target: Helldivers 2 Steam build 25480438, HellForge Mod SDK 17+ (built against SDK v20).
  *
- * Client-side per-player Titanfall-inspired walker cockpit visor HUD (HfScreen / HfDraw)
- * and optional F7 1P Forward-Canopy / 3P Tactical dual-view camera toggle for Clonedivers
- * AT-TE combat walkers (EXO-45 / EXO-49 / EXO-51 / EXO-55, plus modded walker copies). */
+ * Client-side per-player faction-authentic walker cockpit visor HUD (HfScreen / HfDraw):
+ *   - Republic Rothana Heavy Eng. 6-leg AT-TE Tactical OS (198-node Clonedivers AT-TE)
+ *   - Imperial Kuat Drive Yards 2-leg AT-ST Targeting Computer Optics (106-node 2.28x Empire AT-ST)
+ * plus calibrated F7 1P Forward-Canopy / 3P Tactical dual-view camera toggle. */
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -133,6 +134,21 @@ static const uint64_t kTfhWalkerResources[4] = {
     0x35DBF54F016F3624ULL, /* EXO-55 Breakthrough */
 };
 
+/* Non-walker vehicles & extraction/transport craft explicitly excluded even if referenced by custom content. */
+static const uint64_t kTfhExcludedVehicleResources[] = {
+    0x9B2140378640432EULL, /* M-103 Supply FRV */
+    0x2D85BFE3D8717FE5ULL, /* M-104 Incinerator FRV */
+    0x75BE82ED8592A6B3ULL, /* Pelican Transport */
+    0xEF3A4136B21592CBULL, /* Pelican Gunship (extraction craft) */
+    0x8365609B35EF6672ULL, /* Pelican Turret */
+    0x8C3D23C34E3C26A1ULL, /* Extraction Pelican shuttle */
+    0x3EC790806D0B0540ULL, /* SEAF Stratagem Transport */
+    0xA56F9F7E8CD25D04ULL, /* Mod SEAF Dropship */
+    0x18F11A4E18192CFEULL, /* Imperial Lambda Shuttle Unit */
+    0x16474112801385B6ULL, /* TD-220 Bastion Mk XVI Tank */
+    0xB0C9FAF4AF8903F9ULL, /* TD-110 Maelstrom Tank */
+};
+
 typedef void (*TfhStepFn)(void* app);
 typedef uint64_t (*TfhSubStepFn)(void* rcx, void* rdx, void* r8, uint64_t r9, void* arg5);
 typedef void (*TfhSetLocalPoseFn)(uint32_t unit_ref, int32_t node, const float pose[16]);
@@ -242,6 +258,7 @@ static struct {
     uint32_t rider_ref;
     uint32_t walker_ref;
     uint32_t walker_entity;
+    uint32_t walker_nodes;
     int32_t pelvis_node;
     uint64_t walker_resource;
     uint32_t fallback_generation;
@@ -271,11 +288,22 @@ static struct {
     float boot_progress;
     float anim_time;
     int is_open;
+    int has_last_pose;
+    TfhPoseTelemetry last_pose;
 } g_overlay;
+
+static int TfhIsExcludedVehicleResource(uint64_t res)
+{
+    if (res == 0ULL) return 0;
+    for (size_t i = 0; i < sizeof(kTfhExcludedVehicleResources) / sizeof(kTfhExcludedVehicleResources[0]); i++) {
+        if (kTfhExcludedVehicleResources[i] == res) return 1;
+    }
+    return 0;
+}
 
 static int TfhIsVanillaWalkerResource(uint64_t res)
 {
-    if (res == 0ULL) return 0;
+    if (res == 0ULL || TfhIsExcludedVehicleResource(res)) return 0;
     for (size_t i = 0; i < sizeof(kTfhWalkerResources) / sizeof(kTfhWalkerResources[0]); i++) {
         if (kTfhWalkerResources[i] == res) return 1;
     }
@@ -284,7 +312,7 @@ static int TfhIsVanillaWalkerResource(uint64_t res)
 
 static int TfhIsWalkerResource(uint64_t res)
 {
-    if (res == 0ULL) return 0;
+    if (res == 0ULL || TfhIsExcludedVehicleResource(res)) return 0;
     if (TfhIsVanillaWalkerResource(res)) return 1;
     int hit = 0;
     AcquireSRWLockShared(&g_customWalkerLock);
@@ -316,7 +344,8 @@ static void TfhRefreshCustomWalkers(void)
             memset(&c, 0, sizeof(c));
             c.size = sizeof(c);
             if (!g_hf->content(g_mod, idx, &c)) break;
-            if (c.kind != 2u /* HF_KIND_ENTITY */ || c.id == 0ULL) continue;
+            if (c.kind != 2u /* HF_KIND_ENTITY */ || c.id == 0ULL ||
+                TfhIsExcludedVehicleResource(c.id) || TfhIsExcludedVehicleResource(c.base)) continue;
             int is_walker_base = TfhIsVanillaWalkerResource(c.base);
             if (!is_walker_base) {
                 for (uint32_t k = 0u; k < local_cnt; k++) {
@@ -739,6 +768,10 @@ static void TfhOnGameThread(HfMod* mod, float dt, void* user)
                             next.mounts[slot_i].present = 1u;
                             next.mounts[slot_i].rounds = rnd >= 0 ? rnd : 0;
                             next.mounts[slot_i].capacity = cap >= 0 ? cap : 0;
+                            TfhEntityDescriptor cdesc;
+                            if (TfhReadEntityDescById(em, ce, &cdesc)) {
+                                next.mounts[slot_i].resource = cdesc.resource;
+                            }
                         }
                     }
                 }
@@ -1265,6 +1298,7 @@ static void TfhLeaveWalker(void)
     g_cam.rider_ref = 0u;
     g_cam.walker_ref = 0u;
     g_cam.walker_entity = 0u;
+    g_cam.walker_nodes = 0u;
     g_cam.walker_unit = 0u;
     g_cam.walker_resource = 0u;
     g_cam.pelvis_node = -1;
@@ -1357,13 +1391,21 @@ static void TfhApplyCameraAndTelemetryStep(void)
         return;
     }
 
-    /* Inspect walker scene-graph node count & pelvis height to distinguish 198-node AT-TE from 106-node AT-ST. */
+    /* Inspect walker scene-graph node count, walker pelvis bone, & pelvis height to distinguish
+     * 198-node Republic AT-TE from 106-node 2.28x Empire AT-ST while excluding FRVs & extraction craft. */
     uintptr_t wgraph = TfhUnitGraph(walker_unit);
     uint32_t wnodes = 0u;
     float wm[16];
     if (!wgraph || !TfhReadU32(wgraph + TFH_GRAPH_NODE_COUNT, &wnodes) || (wnodes != 198u && wnodes != TFH_ATST_S2C_NODES) ||
         !TfhUnitWorldPose(walker_unit, 0u, wm)) {
         TfhResetCameraCache();
+        return;
+    }
+    if (g_cam.pelvis_node < 0) {
+        g_cam.pelvis_node = TfhFindNodeByHash(walker_unit, TFH_NODE_HASH_WALKER_PELVIS);
+    }
+    if (g_cam.pelvis_node < 0 || (uint32_t)g_cam.pelvis_node >= wnodes) {
+        TfhLeaveWalker();
         return;
     }
     TfhVec3 wroot = tfh_v3(wm[12], wm[13], wm[14]);
@@ -1394,11 +1436,16 @@ static void TfhApplyCameraAndTelemetryStep(void)
         }
         return;
     }
+    if (g_cam.walker_linked && g_cam.walker_nodes != 0u && wnodes != g_cam.walker_nodes) {
+        TfhResetCameraCache();
+        return;
+    }
     if (g_cam.mounted_prev && (prior_ref != g_cam.walker_ref || prior_resource != g_cam.walker_resource)) {
         TfhResetCameraCache();
         return;
     }
     g_cam.walker_linked = 1;
+    g_cam.walker_nodes = wnodes;
     g_cam.rider_entity = gt.avatar_entity;
     g_cam.rider_ref = gt.avatar_ref;
     InterlockedExchange(&g_activeWalkerEntity, (LONG)walker_ent);
@@ -1583,26 +1630,63 @@ static void TfhApplyCameraAndTelemetryStep(void)
         }
     }
 
-    /* Apply 1P Forward-Canopy viewport camera when active (fail-closed if Havok raycast is unavailable). */
+    /* Apply 1P Forward-Canopy viewport camera when active (fail-closed if Havok raycast is unavailable).
+     * On 2.28x film-scale 106-node AT-STs, uses calibrated cab eye-slit offsets (atst_fp_up_offset = 7.85m,
+     * atst_fp_forward_offset = 2.10m), probes vertical overhead riser clearance above the 1.0x stock physics
+     * hull for low ceilings/bridges, and blocks wall clamps that would collapse back inside the +1.42m cab. */
     int applied_fp = 0;
     if (g_cam.first_person && g_opts.dual_view_enabled && cam_fov >= 0.45f && TfhEnsureRaycastReady() && g_raycast) {
+        float eff_up = is_atst ? g_opts.atst_fp_up_offset : g_opts.fp_up_offset;
+        float eff_fwd = is_atst ? g_opts.atst_fp_forward_offset : g_opts.fp_forward_offset;
+        float margin = g_opts.wall_safety_margin;
+        int collision_valid = 1;
+        int overhead_clear = 1;
+
+        if (is_atst && eff_up > TFH_ATST_RISER_BASE_Z + 0.10f) {
+            TfhVec3 riser_from = tfh_v3(
+                wroot.x + wfwd.x * TFH_ATST_RISER_FWD_M + wup.x * TFH_ATST_RISER_BASE_Z,
+                wroot.y + wfwd.y * TFH_ATST_RISER_FWD_M + wup.y * TFH_ATST_RISER_BASE_Z,
+                wroot.z + wfwd.z * TFH_ATST_RISER_FWD_M + wup.z * TFH_ATST_RISER_BASE_Z);
+            float riser_len = eff_up - TFH_ATST_RISER_BASE_Z;
+            float rfrom[3] = {riser_from.x, riser_from.y, riser_from.z};
+            float rdir[3] = {wup.x, wup.y, wup.z};
+            float rhit[16];
+            memset(rhit, 0, sizeof(rhit));
+            int rhits = g_raycast(TFH_RAYCAST_QUERY_ID, rfrom, rdir, riser_len + margin, 0, rhit, 1);
+            if (!TfhRenderCurrent(epoch)) return;
+            if (rhits > 0 && (!isfinite(rhit[0]) || !isfinite(rhit[1]) || !isfinite(rhit[2]))) {
+                collision_valid = 0;
+            } else if (rhits > 0) {
+                TfhVec3 to_rhit = tfh_v3(rhit[0] - riser_from.x, rhit[1] - riser_from.y, rhit[2] - riser_from.z);
+                float d_up = tfh_dot(to_rhit, wup);
+                collision_valid = isfinite(d_up);
+                float allowed_riser = (d_up > margin) ? (d_up - margin) : 0.0f;
+                if (allowed_riser < riser_len) {
+                    float clamped_up = TFH_ATST_RISER_BASE_Z + allowed_riser;
+                    if (clamped_up >= eff_up - TFH_ATST_EYE_DUCK_MAX_M) {
+                        eff_up = clamped_up;
+                    } else {
+                        overhead_clear = 0;
+                    }
+                }
+            }
+        }
+
         TfhVec3 spine_anchor = tfh_v3(
-            wroot.x + wup.x * g_opts.fp_up_offset,
-            wroot.y + wup.y * g_opts.fp_up_offset,
-            wroot.z + wup.z * g_opts.fp_up_offset);
+            wroot.x + wup.x * eff_up,
+            wroot.y + wup.y * eff_up,
+            wroot.z + wup.z * eff_up);
         TfhVec3 desired = tfh_v3(
-            spine_anchor.x + wfwd.x * g_opts.fp_forward_offset,
-            spine_anchor.y + wfwd.y * g_opts.fp_forward_offset,
-            spine_anchor.z + wfwd.z * g_opts.fp_forward_offset);
+            spine_anchor.x + wfwd.x * eff_fwd,
+            spine_anchor.y + wfwd.y * eff_fwd,
+            spine_anchor.z + wfwd.z * eff_fwd);
 
         TfhVec3 step_vec = tfh_v3(desired.x - spine_anchor.x, desired.y - spine_anchor.y, desired.z - spine_anchor.z);
         float step_len = tfh_len(step_vec);
         TfhVec3 final_pos = desired;
-        int collision_valid = 1;
 
-        if (step_len > 1e-3f) {
+        if (collision_valid && overhead_clear && step_len > 1e-3f) {
             TfhVec3 dir = tfh_v3(step_vec.x / step_len, step_vec.y / step_len, step_vec.z / step_len);
-            float margin = g_opts.wall_safety_margin;
             float from[3] = {spine_anchor.x, spine_anchor.y, spine_anchor.z};
             float udir[3] = {dir.x, dir.y, dir.z};
             float hit_buf[16];
@@ -1629,11 +1713,14 @@ static void TfhApplyCameraAndTelemetryStep(void)
         float pilot_pose[16];
         int have_pilot = TfhUnitWorldPose(avatar_unit, 0u, pilot_pose);
         TfhVec3 pilot_pos = have_pilot ? tfh_v3(pilot_pose[12], pilot_pose[13], pilot_pose[14]) : spine_anchor;
-        int canopy_clear = collision_valid && have_pilot && tfh_canopy_clearance_ok(spine_anchor, final_pos, pilot_pos, step_len);
+        int canopy_clear = collision_valid && overhead_clear && have_pilot &&
+                           tfh_walker_canopy_clearance_ok(is_atst, wroot, wfwd, wup, spine_anchor, final_pos, pilot_pos, step_len);
         if (!canopy_clear && !g_cam.first_person_refused && g_hf->log) {
+            const char* reason = !collision_valid ? "invalid_collision"
+                               : !overhead_clear  ? "atst_overhead_blocked"
+                                                  : "unqualified_near_pilot_or_cab_clearance";
             g_hf->log(g_mod, "TFH_HUD first_person_refused reason=%s fallback=3p walker=%u pilot_pose=%d",
-                      collision_valid ? "unqualified_near_pilot_clearance" : "invalid_collision",
-                      g_cam.walker_entity, have_pilot);
+                      reason, g_cam.walker_entity, have_pilot);
         }
         g_cam.first_person_refused = !canopy_clear;
         if (canopy_clear && isfinite(final_pos.x) && isfinite(final_pos.y) && isfinite(final_pos.z)) {
@@ -1667,10 +1754,27 @@ static void TfhApplyCameraAndTelemetryStep(void)
     if (!TfhRenderCurrent(epoch)) return;
     if (!g_cam.first_person) g_cam.first_person_refused = 0;
 
-    /* Compute compass heading, pitch, and walker hull yaw for the HfScreen overlay. */
+    /* Compute compass heading, pitch, walker hull yaw, and chassis terrain pitch/roll/stride stability. */
     float hdg_deg = 0.0f, pitch_deg = 0.0f, wyaw_deg = 0.0f;
     tfh_angles_from_forward(cam_fwd, &hdg_deg, &pitch_deg);
     tfh_angles_from_forward(tfh_v3(wfwd.x, wfwd.y, 0.0f), &wyaw_deg, NULL);
+    float wp_sin = tfh_clampf(wfwd.z, -0.9998f, 0.9998f, 0.0f);
+    float walker_pitch_deg = tfh_clampf(asinf(wp_sin) * TFH_RAD2DEG, -89.0f, 89.0f, 0.0f);
+    float walker_roll_deg = tfh_clampf(atan2f(-wright.z, fmaxf(1e-4f, wup.z)) * TFH_RAD2DEG, -89.0f, 89.0f, 0.0f);
+    if (fabsf(walker_pitch_deg) < 0.05f) walker_pitch_deg = 0.0f;
+    if (fabsf(walker_roll_deg) < 0.05f) walker_roll_deg = 0.0f;
+    float walker_stride_delta = 0.0f;
+    if (is_atst && wnodes == TFH_ATST_S2C_NODES) {
+        float foot_r[16], foot_l[16];
+        if (TfhUnitWorldPose(walker_unit, 20u, foot_r) && TfhUnitWorldPose(walker_unit, 29u, foot_l) &&
+            isfinite(foot_r[12]) && isfinite(foot_r[13]) && isfinite(foot_r[14]) &&
+            isfinite(foot_l[12]) && isfinite(foot_l[13]) && isfinite(foot_l[14])) {
+            TfhVec3 dr = tfh_v3(foot_r[12] - wroot.x, foot_r[13] - wroot.y, foot_r[14] - wroot.z);
+            TfhVec3 dl = tfh_v3(foot_l[12] - wroot.x, foot_l[13] - wroot.y, foot_l[14] - wroot.z);
+            float dz = tfh_dot(dl, wup) - tfh_dot(dr, wup);
+            walker_stride_delta = tfh_clampf(dz * 1.5f, -1.0f, 1.0f, 0.0f);
+        }
+    }
 
     TfhPoseTelemetry pt;
     memset(&pt, 0, sizeof(pt));
@@ -1688,6 +1792,9 @@ static void TfhApplyCameraAndTelemetryStep(void)
     pt.heading_deg = hdg_deg;
     pt.walker_yaw_deg = wyaw_deg;
     pt.pitch_deg = pitch_deg;
+    pt.walker_pitch_deg = walker_pitch_deg;
+    pt.walker_roll_deg = walker_roll_deg;
+    pt.walker_stride_delta = walker_stride_delta;
     pt.cam_fov = cam_fov;
     TfhPublishPoseTelemetry(&pt);
 
@@ -1731,6 +1838,8 @@ static void TfhOpenedScreen(void* user, int open)
     if (open) {
         g_overlay.boot_progress = 0.0f;
         g_overlay.anim_time = 0.0f;
+        g_overlay.has_last_pose = 0;
+        memset(&g_overlay.last_pose, 0, sizeof(g_overlay.last_pose));
     }
 }
 
@@ -1741,11 +1850,14 @@ static int TfhDrawScreen(void* user, const HfDraw* draw, const HfInput* input, f
     float safe_dt = (isfinite(dt) && dt >= 0.0f) ? (dt > 0.10f ? 0.10f : dt) : 0.016f;
     g_overlay.anim_time += safe_dt;
 
-    if (input->closing || InterlockedCompareExchange(&g_sessionEnded, 0, 0) != 0 ||
-        InterlockedCompareExchange(&g_disarmed, 0, 0) != 0) {
-        g_overlay.boot_progress -= safe_dt / TFH_SHUT_DURATION;
+    int is_closing = (input->closing || InterlockedCompareExchange(&g_sessionEnded, 0, 0) != 0 ||
+                      InterlockedCompareExchange(&g_disarmed, 0, 0) != 0) ? 1 : 0;
+    if (is_closing) {
+        float shut_dur = (g_overlay.has_last_pose && g_overlay.last_pose.is_atst) ? TFH_BOOT_DURATION : TFH_SHUT_DURATION;
+        g_overlay.boot_progress -= safe_dt / shut_dur;
         if (g_overlay.boot_progress <= 0.0f) {
             g_overlay.boot_progress = 0.0f;
+            g_overlay.has_last_pose = 0;
             return 0;
         }
     } else {
@@ -1768,11 +1880,19 @@ static int TfhDrawScreen(void* user, const HfDraw* draw, const HfInput* input, f
         memset(&gt, 0, sizeof(gt));
     }
 
+    if (!is_closing && pt.mounted) {
+        g_overlay.last_pose = pt;
+        g_overlay.has_last_pose = 1;
+    } else if (is_closing && !pt.mounted && g_overlay.has_last_pose) {
+        /* Preserve faction visor framing during the 0.20s power-down shutter (with gt zeroed). */
+        pt = g_overlay.last_pose;
+    }
+
     if (!pt.mounted && !input->closing) {
         return 0;
     }
 
-    tfh_render_cockpit_hud(draw, &g_opts, &gt, &pt, g_overlay.boot_progress, g_overlay.anim_time);
+    tfh_render_cockpit_hud_ex(draw, &g_opts, &gt, &pt, g_overlay.boot_progress, g_overlay.anim_time, is_closing);
     return 1;
 }
 
@@ -1901,10 +2021,10 @@ static void TfhTryInstallHooks(void)
     g_hookedRva = hooked_rva;
     g_hookInstalled = 1;
     if (g_hf->set_status) {
-        g_hf->set_status(g_mod, "ready (AT-TE tactical visor + F7 1P/3P optics)");
+        g_hf->set_status(g_mod, "ready (AT-TE & AT-ST tactical visors + F7 1P/3P optics)");
     }
-    g_hf->log(g_mod, "titanfall-walker-hud v0.1.12: installed camera & telemetry pipeline (rva=0x%X, screen_id=%d, dual_view_vk=0x%02X)",
-              g_hookedRva, g_screenId, g_opts.dual_view_vk);
+    g_hf->log(g_mod, "titanfall-walker-hud v0.2.0: installed camera & telemetry pipeline (rva=0x%X, screen_id=%d, dual_view_vk=0x%02X, atst=%d)",
+              g_hookedRva, g_screenId, g_opts.dual_view_vk, g_opts.enable_on_atst);
 }
 
 static void TfhOnLoadEvent(HfMod* mod, HfEvent event, void* user)
@@ -2034,7 +2154,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
         HfScreen scr;
         memset(&scr, 0, sizeof(scr));
         scr.size = sizeof(scr);
-        scr.name = "AT-TE Tactical Cockpit HUD";
+        scr.name = "Walker Tactical Cockpit HUD";
         scr.key = 0u;   /* Controlled automatically on walker mount/disembark via screen_show */
         scr.flags = 0u; /* Non-modal: player retains 100% of mouse & keyboard control */
         scr.user = NULL;
