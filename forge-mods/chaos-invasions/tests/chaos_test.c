@@ -9291,22 +9291,96 @@ int main(int argc, char** argv)
             LoadHostOptions(1);
             CHECK(g_host_opts.tactical_radio_comms == 0 && g_has_session_config == 1 && config.cooldown == 777);
 
-            /* Authority handoff (host migration) must preserve mission takedown sequence & cooldowns */
+            /* Authority handoff (host migration) must preserve mission takedown sequence & cooldowns,
+             * including notification-first adoption -> identical shared snapshot -> promotion -> divergent clocks. */
             ChaosTacticalRadioSetEnabled(1);
-            ChaosTacticalRadioResetMission();
+            ResetMissionState();
+            CHECK(g_last_capital_takedown_age == -1000.0 && g_capital_takedown_seq == 0u);
+
+            unsigned saved_role = role;
+            unsigned saved_state = state;
+            int saved_landed = landed;
+            role = HF_SESSION_JOINER;
+            state = HF_STATE_MISSION;
+            g_mission_closed = 0;
+            g_interrupted_tick = 0;
+            g_world_quiet = 0;
+            stopped = 0;
+            landed = 1;
+            clock_state.age = 40.0;
+            ChaosTacticalRadioObserveMissionAge(clock_state.age);
+            InterlockedExchange(&g_air_notice_theme_mode, 1L);
+
+            /* 1. Notification arrives FIRST on joiner before shared-state snapshot */
+            uint64_t mock_hp = 2002ULL;
+            memcpy(g_mock_local_user_mem + offsetof(HfLocalUser, host_peer), &mock_hp, sizeof mock_hp);
+            if (g_arena_game) {
+                void* uptr = g_mock_local_user_mem;
+                memcpy(g_arena_game + CHAOS_LOCAL_USER_RVA, &uptr, sizeof uptr);
+            }
+            uint64_t host_peer = ChaosAirNoticeHostPeer(&api, self);
+            CHECK(host_peer == 2002ULL);
+            uint32_t mig_epoch = g_mission_epoch ? g_mission_epoch : 1u;
+            g_mission_epoch = mig_epoch;
+            g_air_notice_state_host = host_peer;
+            g_air_notice_state_epoch = mig_epoch;
+            ChaosAirNoticePacket td_pkt = {0};
+            td_pkt.magic = 0x43414E31u;
+            td_pkt.version = 1u;
+            td_pkt.epoch = mig_epoch;
+            td_pkt.sequence = 1u;
+            td_pkt.ttl_ms = (uint16_t)(1u | (CHAOS_TAKEDOWN_REASON_OUTPOST << 4));
+            td_pkt.kind = 11u;
+            td_pkt.enemy = 0u;
+            HfMessageEvent td_ev = {0};
+            td_ev.from = host_peer;
+            memcpy(td_ev.data, &td_pkt, sizeof td_pkt);
+            td_ev.bytes = sizeof td_pkt;
+            CHECK(ChaosAirNoticeReceive(&api, self, &td_ev, mig_epoch) == 1);
+            CHECK(g_capital_takedown_seq == 1u && g_capital_takedown_reason == CHAOS_TAKEDOWN_REASON_OUTPOST);
+
+            /* 2. Identical shared-state snapshot arrives later (e.g. at age=43s after a wall-clock pause) */
+            clock_state.age = 43.0;
+            ChaosSharedState same_st = {0};
+            same_st.magic = CHAOS_SYNC_MAGIC;
+            same_st.version = CHAOS_SYNC_VERSION;
+            same_st.native_faction = 0xFFu;
+            same_st.active_faction = 0xFFu;
+            same_st.epoch = mig_epoch;
+            same_st.host_peer = host_peer;
+            same_st.landed = 1u;
+            same_st.capital_takedown_seq = 1u;
+            same_st.capital_takedown_reason = CHAOS_TAKEDOWN_REASON_OUTPOST;
+            ApplySharedState(&same_st);
+            /* Must preserve the notification-arrival mission age (40.0), NOT -1000.0 */
+            CHECK(fabs(g_last_capital_takedown_age - 40.0) < 0.05);
+
+            /* 3. Joiner promotes to host; wall-clock elapsed >= 180s (paused) while mission age is only 95.0s (+55s < 120s) */
             CHECK(ChaosTacticalRadioEmit(TAC_CAT_ARMOR_SURGE, "S1", "S1", 700000ULL, 1L) == 1);
-            g_capital_takedown_seq = 1u;
-            g_capital_takedown_reason = CHAOS_TAKEDOWN_REASON_OUTPOST;
-            g_last_capital_takedown_ms = GetTickCount64();
-            g_last_capital_takedown_age = 50.0;
+            role = HF_SESSION_HOST;
             HandleHostMigration(0, 1);
+            InterlockedExchange(&g_air_notice_theme_mode, 1L);
             CHECK(g_capital_takedown_seq == 1u && g_capital_takedown_reason == CHAOS_TAKEDOWN_REASON_OUTPOST);
             CHECK(ChaosTacticalRadioEmit(TAC_CAT_EXTRACTION, "E1", "E1", 720000ULL, 1L) == 0);
             CHECK(ChaosTacticalRadioEmit(TAC_CAT_ARMOR_SURGE, "S2", "S2", 780000ULL, 1L) == 0);
 
+            g_last_capital_takedown_ms = GetTickCount64() > 200000ULL ? (GetTickCount64() - 180000ULL) : 1ULL;
+            clock_state.age = 95.0;
+            CHECK(ChaosTriggerCapitalTakedown(CHAOS_TAKEDOWN_REASON_EXTRACTION) == 0);
+            CHECK(g_capital_takedown_seq == 1u);
+
+            /* 4. Once >= 120 mission seconds AND >= 120 wall-clock seconds have elapsed, next takedown succeeds */
+            clock_state.age = 161.0;
+            CHECK(ChaosTriggerCapitalTakedown(CHAOS_TAKEDOWN_REASON_EXTRACTION) == 1);
+            CHECK(g_capital_takedown_seq == 2u && g_capital_takedown_reason == CHAOS_TAKEDOWN_REASON_EXTRACTION);
+
             /* True mission reset clears mission takedown sequence and cooldowns */
             ResetMissionState();
-            CHECK(g_capital_takedown_seq == 0u && g_last_capital_takedown_ms == 0ULL && g_tac_radio_last_any_ms == 0ULL);
+            CHECK(g_capital_takedown_seq == 0u && g_last_capital_takedown_ms == 0ULL &&
+                  g_last_capital_takedown_age == -1000.0 && g_tac_radio_last_any_ms == 0ULL);
+            role = saved_role;
+            state = saved_state;
+            landed = saved_landed;
 
             DeleteFileA(radio_opt_path);
             g_host_options_path[0] = '\0';

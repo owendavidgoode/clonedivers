@@ -65,6 +65,9 @@ static uint32_t g_capital_takedown_seq;
 static uint32_t g_capital_takedown_reason;
 static ULONGLONG g_capital_takedown_publish_until;
 static ULONGLONG g_last_capital_takedown_ms;
+static volatile LONGLONG g_tac_observed_mission_age_ms = -1LL;
+static volatile LONGLONG g_tac_remote_takedown_age_ms = -1LL;
+static volatile LONG g_tac_remote_takedown_need_age;
 static volatile LONG g_capital_takedown_remote_dirty;
 
 /* Synthesized static RIFF WAVE buffers (44-byte header + 16-bit mono PCM). */
@@ -257,6 +260,23 @@ static void ChaosTacticalRadioHide(void)
     g_tac_pending_shock_due_ms = 0ULL;
 }
 
+static void ChaosTacticalRadioObserveMissionAge(double age_s)
+{
+    LONGLONG ms = (isfinite(age_s) && age_s >= 0.0) ? (LONGLONG)(age_s * 1000.0 + 0.5) : -1LL;
+    InterlockedExchange64(&g_tac_observed_mission_age_ms, ms);
+}
+
+static void ChaosTacticalRadioNoteRemoteTakedownAge(void)
+{
+    LONGLONG obs = InterlockedCompareExchange64(&g_tac_observed_mission_age_ms, 0LL, 0LL);
+    if (obs >= 0LL) {
+        InterlockedExchange64(&g_tac_remote_takedown_age_ms, obs);
+        InterlockedExchange(&g_tac_remote_takedown_need_age, 0L);
+    } else {
+        InterlockedExchange(&g_tac_remote_takedown_need_age, 1L);
+    }
+}
+
 static void ChaosTacticalRadioResetMission(void)
 {
     ChaosTacticalRadioHide();
@@ -266,6 +286,9 @@ static void ChaosTacticalRadioResetMission(void)
     g_capital_takedown_reason = 0u;
     g_capital_takedown_publish_until = 0ULL;
     g_last_capital_takedown_ms = 0ULL;
+    InterlockedExchange64(&g_tac_observed_mission_age_ms, -1LL);
+    InterlockedExchange64(&g_tac_remote_takedown_age_ms, -1LL);
+    InterlockedExchange(&g_tac_remote_takedown_need_age, 0L);
     InterlockedExchange(&g_capital_takedown_remote_dirty, 0L);
 }
 

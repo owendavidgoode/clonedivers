@@ -301,6 +301,19 @@ static int g_takedown_bridge_dirty;
 static uint64_t g_local_radio_opts_mtime;
 static uint32_t g_local_radio_opts_size;
 static uint32_t g_em_snap_local_spawns;
+static void ChaosSyncRemoteTakedownMissionAge(void)
+{
+    ChaosTacticalRadioObserveMissionAge(clock_state.age);
+    LONGLONG rem_ms = InterlockedExchange64(&g_tac_remote_takedown_age_ms, -1LL);
+    if (rem_ms >= 0LL) {
+        double rem_age = (double)rem_ms / 1000.0;
+        if (rem_age > g_last_capital_takedown_age) g_last_capital_takedown_age = rem_age;
+    }
+    if (InterlockedCompareExchange(&g_tac_remote_takedown_need_age, 0L, 1L) == 1L ||
+        (g_capital_takedown_seq > 0u && g_last_capital_takedown_age < 0.0)) {
+        g_last_capital_takedown_age = (isfinite(clock_state.age) && clock_state.age >= 0.0) ? clock_state.age : 0.0;
+    }
+}
 static void ChaosStampPassenger(ChaosSpawnJob* job)
 {
     job->owner_epoch = g_mission_epoch;
@@ -1839,6 +1852,7 @@ static void ApplySharedState(const ChaosSharedState* st)
     }
     g_client_host_empire_mode = st->empire_mode ? 1 : 0;
     UpdateAirNoticeTheme();
+    ChaosSyncRemoteTakedownMissionAge();
     if (st->capital_takedown_seq > g_capital_takedown_seq && st->capital_takedown_seq <= 3u) {
         ULONGLONG now_td = GetTickCount64();
         int was_applied = g_shared_applied;
@@ -1847,7 +1861,7 @@ static void ApplySharedState(const ChaosSharedState* st)
                                         ? (uint32_t)st->capital_takedown_reason
                                         : CHAOS_TAKEDOWN_REASON_OUTPOST;
         g_last_capital_takedown_ms = now_td;
-        if (isfinite(clock_state.age)) g_last_capital_takedown_age = clock_state.age;
+        g_last_capital_takedown_age = (isfinite(clock_state.age) && clock_state.age >= 0.0) ? clock_state.age : 0.0;
         g_capital_takedown_publish_until = now_td + 15000ULL;
         InterlockedExchange(&g_capital_takedown_remote_dirty, 1L);
         if (was_applied) {
@@ -11727,6 +11741,7 @@ static void HandleHostMigration(unsigned old_host, unsigned new_host)
         }
         ReconcilePeers(GameBase(NULL));
         ReconcileMigratedGunships(GameBase(NULL));
+        ChaosSyncRemoteTakedownMissionAge();
         g_shared_dirty = 1;
         PublishSharedState(1);
     } else if (old_host && !new_host) {
@@ -12444,6 +12459,7 @@ static int ChaosTriggerCapitalTakedown(uint32_t reason)
     LONG theme = InterlockedCompareExchange(&g_air_notice_theme_mode, 0L, 0L);
     if (theme != 1L && theme != 2L) return 0;
     if (!isfinite(clock_state.age) || clock_state.age < 25.0) return 0;
+    ChaosSyncRemoteTakedownMissionAge();
     ULONGLONG now_ms = GetTickCount64();
     /* Honor the >= 120s per-category cooldown across all capital takedowns, including after host migration. */
     if (g_capital_takedown_seq > 0u) {
@@ -12473,6 +12489,7 @@ static int ChaosTriggerCapitalTakedown(uint32_t reason)
 
 static void ServiceCapitalTakedownsAndTacticalRadio(uintptr_t gbase, int live_diff)
 {
+    ChaosSyncRemoteTakedownMissionAge();
     ULONGLONG now_ms = GetTickCount64();
     LONG theme = InterlockedCompareExchange(&g_air_notice_theme_mode, 0L, 0L);
     (void)ChaosTacticalRadioServicePending(hf, self, now_ms, theme);
@@ -12816,6 +12833,7 @@ static void ChaosUpdate(HfMod* mod, float dt, void* user)
             hf, self, GetTickCount64(), InterlockedCompareExchange(&g_air_notice_theme_mode, 0L, 0L));
         /* Client / late-joiner: consume host state snapshot & keep clock aligned cleanly, NEVER spawn/mutate */
         if (landed) clock_state.age += (double)dt;
+        ChaosSyncRemoteTakedownMissionAge();
         g_share_poll -= dt;
         if (HasChannelShare() && (!g_shared_applied || g_share_poll <= 0.0f)) {
             g_share_poll = 1.0f;

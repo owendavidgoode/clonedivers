@@ -220,10 +220,10 @@
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
       "Version": "0.5.107",
-      "ArchiveSha256": "13df8224d941ed6d8ff9ca897b9d7c649936998e923f43a3112f845aab0fb47f",
+      "ArchiveSha256": "d7146f8f496a7874c53f57dcd99d41e2d84443ed1c94a960667a816cd1bd6bbd",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-26-r33/chaos-invasions-0.5.107.zip",
       "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.107, gameplay true)",
-      "NativeContentHash": "20067b6fbbb25259e01ae196ff653d045bc8b86f8d86264d495011ba2f72ff2e",
+      "NativeContentHash": "f9a7bd6f1a437f51cabdfa78dc12a70a97d192a4743932bc8d06bf77789c380d",
       "Optional": true,
       "Options": [],
       "ChangeSummary": "Add subtle Star Wars Tactical Radio & Holocomm callouts, skybox capital-ship takedown triggers and co-op joiner replication alongside Battle Director 2s hot-reload (0.5.107, gameplay true)"
@@ -447,7 +447,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 9,026,706 B, r33-3197). Every archive has independent SHA-256 and official HellForge content-hash pins.",
+  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 9,027,198 B, r33-ab25). Every archive has independent SHA-256 and official HellForge content-hash pins.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",

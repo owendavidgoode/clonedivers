@@ -301,6 +301,7 @@ static int ChaosAirNoticeReceive(const HfApi* api, HfMod* mod, const HfMessageEv
             g_capital_takedown_seq = td_seq;
             g_capital_takedown_reason = td_reason;
             g_last_capital_takedown_ms = now;
+            ChaosTacticalRadioNoteRemoteTakedownAge();
             g_capital_takedown_publish_until = now + 15000ULL;
             InterlockedExchange(&g_capital_takedown_remote_dirty, 1L);
             ChaosTacticalRadioScheduleTakedown(g_capital_takedown_seq, g_capital_takedown_reason, now);

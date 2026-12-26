@@ -15,12 +15,12 @@ internal static class GameplayInstallTests
         check(catalog.Artifacts.Where(a => !a.Optional).All(a =>
                 HellForgePreset.Required.Any(required => required.Id == a.Id && required.Version == a.Version)),
             "every required downloadable artifact matches the launcher's required preset version");
-        check(catalog.Id == "build25480438-r33" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 9026706 &&
-            SquadFingerprint.Compute(catalog) == "r33-3197",
-            "the r33 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r33-3197");
+        check(catalog.Id == "build25480438-r33" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 9027198 &&
+            SquadFingerprint.Compute(catalog) == "r33-ab25",
+            "the r33 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r33-ab25");
         const string release = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-26-r33/";
         var uploads = catalog.Artifacts.Where(a => a.Url.StartsWith(release, StringComparison.Ordinal)).ToList();
-        check(uploads.Count == 13 && uploads.Sum(a => a.Bytes) == 2_078_843,
+        check(uploads.Count == 13 && uploads.Sum(a => a.Bytes) == 2_079_335,
             "only the thirteen r33 uploads count toward the tag download size");
         check(catalog.Artifacts.Single(a => a.Id == HellForgePreset.GuardDogs).Url ==
                 "https://github.com/Th3chef/Smarter-Guard-Dogs-and-Sentries/releases/download/v5.2.0/Smarter-Guard-Dogs-and-Sentries-5.2.0.zip" &&
@@ -102,9 +102,9 @@ internal static class GameplayInstallTests
             swLoc.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-26-r33/starwars-localization-0.2.26.zip" &&
             !swLoc.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal),
             "Star Wars Localization Bridge is optional with the exact 0.2.26 enemy, outpost, ship and Empire r72 Armory label pins");
-        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.107" && chaos.Bytes == 352586 &&
-            chaos.Sha256 == "13df8224d941ed6d8ff9ca897b9d7c649936998e923f43a3112f845aab0fb47f" &&
-            chaos.ContentHash == "20067b6fbbb25259e01ae196ff653d045bc8b86f8d86264d495011ba2f72ff2e" &&
+        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.107" && chaos.Bytes == 353078 &&
+            chaos.Sha256 == "d7146f8f496a7874c53f57dcd99d41e2d84443ed1c94a960667a816cd1bd6bbd" &&
+            chaos.ContentHash == "f9a7bd6f1a437f51cabdfa78dc12a70a97d192a4743932bc8d06bf77789c380d" &&
             chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-26-r33/chaos-invasions-0.5.107.zip",
             "Chaos Invasions is optional with the exact 0.5.107 Tactical Radio, skybox takedown, Dynamic Battle Director and D12 patrol pins");
         check(doubled.Name == "Doubled Stratagems" && doubled.Optional && doubled.Version == "0.2.1" && doubled.Bytes == 43542 &&

@@ -22,12 +22,12 @@ Choose **Regular**, **Clones** or **Empire** on a separate HellForge game copy. 
 
 Close the game before updating. Windows can update through the launcher. On Linux install the complete `.deb` or extract the entire portable archive, keeping `forge/` beside `clonedivers`. The Linux launcher and controller are both `2.8.0`. Use **Set up Forge** for a new installation or **Locate Existing** for an existing one. Use a dedicated Proton prefix and the official network namespace with `pasta` from `passt`.
 
-Prepare the selected mode on **each PC**. Setup verifies SHA-256 and HellForge content hashes. Eight archives changed since 2.5.4. Disabled or removed optional defaults stay off, except for companions required by your selected mode. Automatic host mod sharing stays off. Compare your enabled gameplay mods and Squad Match Code before joining, or use **Match Host** on the Home **SQUAD ONLINE** bar. The default is **`r33-3197`**.
+Prepare the selected mode on **each PC**. Setup verifies SHA-256 and HellForge content hashes. Eight archives changed since 2.5.4. Disabled or removed optional defaults stay off, except for companions required by your selected mode. Automatic host mod sharing stays off. Compare your enabled gameplay mods and Squad Match Code before joining, or use **Match Host** on the Home **SQUAD ONLINE** bar. The default is **`r33-ab25`**.
 
 | 2.8.0 release input | Pin |
 | --- | --- |
 | HellForge | `0.5.0-beta`, engine `0.1.58`, SDK `20`, game `25480438` |
-| [Gameplay catalog](Clonedivers/Resources/forge-gameplay-build25480438-r33.json) | `build25480438-r33`, 19 downloads (8 required and 11 optional defaults), 9,026,706 bytes |
+| [Gameplay catalog](Clonedivers/Resources/forge-gameplay-build25480438-r33.json) | `build25480438-r33`, 19 downloads (8 required and 11 optional defaults), 9,027,198 bytes |
 | [Load order and sources](docs/forge-preset-build25480438.json) | 22 entries before the appearance pack, including three bundled mods |
 | Clones and Empire | `2026.12.26-r55` and `2026.12.26-r74` |
 

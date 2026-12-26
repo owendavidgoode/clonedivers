@@ -775,7 +775,7 @@ test('POST /session formats faction After-Action Report Discord embeds without d
           platform: 'windows',
           launcherVersion: '2.8.0',
           mode: 'empire',
-          matchHash: 'r33-3197',
+          matchHash: 'r33-ab25',
           directorMode: 'campaign-arc',
           status: 'playing',
         }),
@@ -789,7 +789,7 @@ test('POST /session formats faction After-Action Report Discord embeds without d
       body: JSON.stringify({
         player: 'Owen',
         launcherVersion: '2.8.0',
-        matchHash: 'r33-3197',
+        matchHash: 'r33-ab25',
         mode: 'empire',
         perfTier: 'ultra',
         gpu: 'RTX 5090',
