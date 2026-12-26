@@ -162,9 +162,9 @@ internal static class ForgePolishTests
         check(ForgePresentation.FailureSummary("UnauthorizedAccessException: Access to '/home/pasta/forge' is denied").Contains("folder permissions"),
             "permission errors still map to folder permissions even if a path mentions pasta");
 
-        // QA Bugfix #2 & #4 + Unified Version 2.7.0 checks on Linux
-        check(AppInfo.Version == "2.7.0",
-            "Linux Forge and Legacy assembly versions are both 2.7.0");
+        // QA Bugfix #2 & #4 + Unified Version 2.8.0 checks on Linux
+        check(AppInfo.Version == "2.8.0",
+            "Linux Forge and Legacy assembly versions are both 2.8.0");
         using (var linuxIco = typeof(LinuxForgePlayer).Assembly.GetManifestResourceStream("Clonedivers.Icon.ico"))
         {
             check(linuxIco != null, "Clonedivers.Icon.ico is embedded in Clonedivers.Linux assembly");
@@ -249,7 +249,7 @@ internal static class ForgePolishTests
         await player.RefreshAsync(allowImport: false);
         ulong allOnMask = (1UL << optIds.Count) - 1UL;
         await host.MatchSquadHostAsync(new Clonedivers.Ui.ForgeSquadMemberState(
-            "Owen", "empire", "r32-946c", allOnMask.ToString("x"), "standard", AppInfo.Version, "playing", "2026-12-25T20:01:00Z"));
+            "Owen", "empire", "r33-5085", allOnMask.ToString("x"), "standard", AppInfo.Version, "playing", "2026-12-26T20:01:00Z"));
         var ops = (ForgeOperations)typeof(LinuxForgeHost).GetField("operations", flags)!.GetValue(host)!;
         check(ops.Error != null && ops.Error.Contains(HellForgePreset.DoubledStratagems, StringComparison.Ordinal),
             "LinuxForgeHost.MatchSquadHostAsync surfaces missing required host gameplay mod instead of silently claiming Matched");

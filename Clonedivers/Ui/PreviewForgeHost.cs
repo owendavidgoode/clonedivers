@@ -17,6 +17,7 @@ public sealed class PreviewForgeHost : IForgeUiHost
     string hostTheater = "clone-wars";
     string battleDirectorMode = ForgeDirectorConfig.Standard;
     bool legoArcadeEnabled;
+    bool tacticalRadioComms = true;
     string galacticWar = "hellforge";
     bool playWithoutSync;
     bool soundEffectsEnabled = true;
@@ -257,7 +258,8 @@ public sealed class PreviewForgeHost : IForgeUiHost
             LegoArcadeEnabled: legoArcadeEnabled,
             OptionalModMask: optionalMask,
             SquadLobby: demoLobby,
-            SquadSharingEnabled: true);
+            SquadSharingEnabled: true,
+            TacticalRadioComms: tacticalRadioComms);
     }
 
     public ForgeSetupState GetSetupState()
@@ -327,21 +329,25 @@ public sealed class PreviewForgeHost : IForgeUiHost
     {
         var matchCode = SquadFingerprint.Compute(HellForgeGameplayCatalog.Current);
         var triage = new CrashTriageResult(CrashKind.Clean, 0, "Last session exited cleanly.", null, false, null, false, []);
-        var discord = DiscordReportFormatter.Format(
-            appVersion: AppInfo.Version,
-            squadMatchCode: matchCode,
-            mode: mode,
-            enemySkin: enemySkin,
-            covenant: squidSkin != "native-squids",
-            deltaSquad: deltaSquad,
-            performanceTier: autoPerformanceTier ? PerformanceTierAdvisor.Auto : performanceTier,
-            packTexture: texture,
-            hardware: demoHardware,
-            installRoot: @"D:\HellForge",
-            triage: triage,
-            redactUserPaths: true,
-            squidSkin: squidSkin,
-            hostTheaterPreset: hostTheater);
+        var reportInput = new DiscordReportInput(
+            AppVersion: AppInfo.Version,
+            Platform: OperatingSystem.IsLinux() ? "Linux" : "Windows",
+            GameBuild: HellForgePack.SupportedBuild,
+            SquadMatchCode: matchCode,
+            Mode: mode,
+            EnemySkin: enemySkin,
+            Covenant: squidSkin != "native-squids",
+            DeltaSquad: deltaSquad,
+            PerformanceTier: autoPerformanceTier ? PerformanceTierAdvisor.Auto : performanceTier,
+            PackTexture: texture,
+            Hardware: demoHardware,
+            InstallRoot: @"D:\HellForge",
+            Triage: triage,
+            RedactUserPaths: true,
+            SquidSkin: squidSkin,
+            HostTheaterPreset: hostTheater);
+        var discord = DiscordReportFormatter.Format(reportInput);
+        var aar = DiscordReportFormatter.FormatAfterActionReport(reportInput, battleDirectorMode, legoArcadeEnabled, lobbyPeerCount: 1);
 
         return Task.FromResult(new ForgeDiagnosticsState(
             InstallRoot: @"D:\HellForge",
@@ -368,7 +374,8 @@ public sealed class PreviewForgeHost : IForgeUiHost
             UpdateMessage: $"Up to date (v{AppInfo.Version})",
             SoundEffectsEnabled: soundEffectsEnabled,
             DiscordRpcEnabled: discordRpcEnabled,
-            MinimizeToTray: minimizeToTray));
+            MinimizeToTray: minimizeToTray,
+            AfterActionReportText: aar));
     }
 
     public void AttachUiCallbacks(Func<ForgeConfirmRequest, Task<bool>> confirmAsync, Func<string, Task<string?>> pickFolderAsync, Func<string, string, Task<string?>> saveFileAsync, Action<OperationProgress?>? taskbarProgress = null, Action? requestAttention = null) { }
@@ -410,6 +417,12 @@ public sealed class PreviewForgeHost : IForgeUiHost
     public Task SetLegoArcadeAsync(bool enabled)
     {
         legoArcadeEnabled = enabled;
+        StateChanged?.Invoke();
+        return Task.CompletedTask;
+    }
+    public Task SetTacticalRadioCommsAsync(bool enabled)
+    {
+        tacticalRadioComms = enabled;
         StateChanged?.Invoke();
         return Task.CompletedTask;
     }

@@ -2227,6 +2227,31 @@ static void TestAtstDualViewCalibrationHavokRiserCabGuardAndVehicleExclusions(vo
           "106-node rig without walker pelvis bone hash 0x9B115563 is excluded");
 }
 
+static void TestWalkerBootChimeAndTacticalRadioOptOut(void)
+{
+    g_tfhTestBootChimes = 0u;
+    g_tfhTestLastBootKind = 0;
+    g_tfhLastBootChimeMs = 0ULL;
+    InterlockedExchange(&g_walkerTacRadioEnabled, 1L);
+    InterlockedExchange(&g_pendingWalkerBootChime, 1L);
+    TfhServiceWalkerRadioGameThread(0.016f);
+    CHECK(g_tfhTestBootChimes == 1u && g_tfhTestLastBootKind == 1, "AT-TE mount triggers subtle systems-online chime");
+    /* Immediate remount within 90s cooldown stays silent */
+    InterlockedExchange(&g_pendingWalkerBootChime, 2L);
+    TfhServiceWalkerRadioGameThread(0.016f);
+    CHECK(g_tfhTestBootChimes == 1u, "90s walker boot chime cooldown prevents remount spam");
+    /* Opt-out suppresses chime even when cooldown is clear */
+    g_tfhLastBootChimeMs = 0ULL;
+    InterlockedExchange(&g_walkerTacRadioEnabled, 0L);
+    InterlockedExchange(&g_pendingWalkerBootChime, 2L);
+    TfhServiceWalkerRadioGameThread(0.016f);
+    CHECK(g_tfhTestBootChimes == 1u, "tacticalRadioComms=false mutes walker boot chime");
+    InterlockedExchange(&g_walkerTacRadioEnabled, 1L);
+    InterlockedExchange(&g_pendingWalkerBootChime, 2L);
+    TfhServiceWalkerRadioGameThread(0.016f);
+    CHECK(g_tfhTestBootChimes == 2u && g_tfhTestLastBootKind == 2, "AT-ST mount triggers Kuat targeting-computer chime");
+}
+
 int main(int argc, char** argv)
 {
     const char* temp_dir = (argc > 1) ? argv[1] : "";
@@ -2246,11 +2271,12 @@ int main(int argc, char** argv)
     TestRelocated4096EntityManagerRaycastStrideAndPeerCoexistence();
     TestConcurrentTelemetryAndCustomWalkerLocks();
     TestDropCameraHandoffRevalidationWithPeerPullback();
+    TestWalkerBootChimeAndTacticalRadioOptOut();
 
     if (g_failed != 0) {
         fprintf(stderr, "titanfall-walker-hud unit suite FAILED (%d / %d)\n", g_failed, g_checks);
         return 1;
     }
-    printf("titanfall-walker-hud v0.2.0 unit suite: %d checks run, 0 failed\n", g_checks);
+    printf("titanfall-walker-hud v0.2.1 unit suite: %d checks run, 0 failed\n", g_checks);
     return 0;
 }

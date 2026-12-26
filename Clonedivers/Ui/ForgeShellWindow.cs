@@ -243,6 +243,15 @@ public sealed class ForgeShellWindow : Window
     readonly Dictionary<string, ToggleButton> directorPills = new();
     readonly TextBlock directorDescLabel = ForgeTheme.Label(ForgeDirectorConfig.Options[0].Description, 11, ForgeTheme.InfoText, FontWeight.SemiBold);
     readonly TextBlock directorLiveNoteLabel = ForgeTheme.Label("Writes immediately — host changes apply live in ≤2s, even mid-mission.", 10, ForgeTheme.TextSecondary);
+    readonly Border drawerTacticalRadioCard = new()
+    {
+        Background = ForgeTheme.BgElevated,
+        BorderBrush = ForgeTheme.BorderSubtle,
+        BorderThickness = new Thickness(1),
+        CornerRadius = new CornerRadius(9),
+        Padding = new Thickness(11, 5)
+    };
+    readonly ToggleSwitch tacticalRadioToggle = new() { OnContent = "On", OffContent = "Off" };
     readonly Border drawerLegoCard = new()
     {
         Background = ForgeTheme.BgElevated,
@@ -391,6 +400,8 @@ public sealed class ForgeShellWindow : Window
         CornerRadius = new CornerRadius(8)
     };
     string latestDiscordReport = "";
+    string latestAfterActionReport = "";
+    readonly Button settingsCopyAarButton = ForgeTheme.GhostButton("Copy After-Action", 12, new Thickness(13, 7));
     readonly Button settingsCopyReportButton = ForgeTheme.GhostButton("Copy Report", 12, new Thickness(13, 7));
     readonly Button settingsSaveReportButton = ForgeTheme.GhostButton("Save Report…", 12, new Thickness(13, 7));
     readonly Button settingsOpenFolderButton = ForgeTheme.GhostButton("Open Folder", 11.5, new Thickness(9, 5));
@@ -1653,6 +1664,19 @@ public sealed class ForgeShellWindow : Window
         drawerDirectorSection.Children.Add(directorHeaderGrid);
         drawerDirectorSection.Children.Add(directorCard);
 
+        AutomationProperties.SetAutomationId(tacticalRadioToggle, "TacticalRadioToggle");
+        AutomationProperties.SetName(tacticalRadioToggle, "Tactical Star Wars Radio and Holocomm");
+        drawerTacticalRadioCard.Child = BuildSwitchRow(
+            "Tactical Star Wars Radio & Holocomm",
+            "Subtle Clone Command / Imperial Fleet chimes & holocomm captions (live 2s toggle).",
+            tacticalRadioToggle);
+        tacticalRadioToggle.IsCheckedChanged += async (_, _) =>
+        {
+            if (updatingControls || host.GetHomeState().IsBusy) return;
+            UiSoundEffects.PlayButtonBlip();
+            await host.SetTacticalRadioCommsAsync(tacticalRadioToggle.IsChecked == true);
+        };
+
         AutomationProperties.SetAutomationId(legoArcadeToggle, "LegoArcadeToggle");
         AutomationProperties.SetName(legoArcadeToggle, "LEGO Star Wars Arcade");
         drawerLegoCard.Child = BuildSwitchRow(
@@ -1904,6 +1928,7 @@ public sealed class ForgeShellWindow : Window
         var drawerScrollBody = new StackPanel { Spacing = 6, Margin = new Thickness(0, 4, 12, 6) };
         drawerScrollBody.Children.Add(drawerPerfSection);
         drawerScrollBody.Children.Add(drawerDirectorSection);
+        drawerScrollBody.Children.Add(drawerTacticalRadioCard);
         drawerScrollBody.Children.Add(drawerLegoCard);
         drawerScrollBody.Children.Add(advancedHeaderBorder);
         drawerScrollBody.Children.Add(advancedBodyPanel);
@@ -2433,6 +2458,27 @@ public sealed class ForgeShellWindow : Window
             host.SetMinimizeToTray(on);
         };
 
+        AutomationProperties.SetAutomationId(settingsCopyAarButton, "SettingsCopyAfterActionButton");
+        settingsCopyAarButton.BorderBrush = ForgeTheme.ClonesAccent;
+        settingsCopyAarButton.Foreground = ForgeTheme.ClonesAccent;
+        settingsCopyAarButton.Click += async (_, _) =>
+        {
+            if (!CanUseSettings(settingsCopyAarButton) || string.IsNullOrWhiteSpace(latestAfterActionReport)) return;
+            var request = diagnosticsRequest;
+            UiSoundEffects.PlayButtonBlip();
+            try
+            {
+                if (Clipboard is { } cb)
+                {
+                    await cb.SetTextAsync(latestAfterActionReport);
+                    if (!CurrentSettings(request)) return;
+                    settingsCopyAarButton.Content = "Copied After-Action!";
+                    await Task.Delay(1600);
+                    if (CurrentSettings(request)) settingsCopyAarButton.Content = "Copy After-Action";
+                }
+            }
+            catch (Exception ex) { if (CurrentSettings(request)) settingsUpdateNote.Text = "Couldn't copy to clipboard: " + ex.Message; }
+        };
         settingsCopyReportButton.Click += async (_, _) =>
         {
             if (!CanUseSettings(settingsCopyReportButton) || string.IsNullOrWhiteSpace(latestDiscordReport)) return;
@@ -2571,7 +2617,7 @@ public sealed class ForgeShellWindow : Window
             Spacing = 8,
             HorizontalAlignment = HorizontalAlignment.Right,
             Margin = new Thickness(0, 8, 0, 0),
-            Children = { settingsCopyReportButton, settingsSaveReportButton }
+            Children = { settingsCopyAarButton, settingsCopyReportButton, settingsSaveReportButton }
         };
 
         var modalScrollBody = new StackPanel
@@ -2879,7 +2925,8 @@ public sealed class ForgeShellWindow : Window
             settingsInstallPath.Text = "Loading diagnostics…";
             settingsAccountSummary.Text = settingsDiskUsageText.Text = settingsUpdateNote.Text = "";
             settingsHealthWrap.Children.Clear();
-            settingsReportBox.Text = latestDiscordReport = "";
+            settingsReportBox.Text = latestDiscordReport = latestAfterActionReport = "";
+            settingsCopyAarButton.Content = "Copy After-Action";
             settingsCopyReportButton.Content = "Copy Report";
             settingsLocateButton.IsEnabled = !home.ControlsLocked && !home.IsBusy && !home.IsSessionRunning;
             settingsSfxCheck.IsChecked = home.SoundEffectsEnabled;
@@ -2887,7 +2934,7 @@ public sealed class ForgeShellWindow : Window
             settingsDiscordCheck.IsChecked = null;
             settingsDiscordCheck.IsEnabled = false;
             settingsGuidedSetupButton.IsVisible = host.SupportsEmbeddedSetup;
-            foreach (var button in new[] { settingsCopyReportButton, settingsSaveReportButton, settingsOpenFolderButton,
+            foreach (var button in new[] { settingsCopyAarButton, settingsCopyReportButton, settingsSaveReportButton, settingsOpenFolderButton,
                 settingsManagerButton, settingsGuidedSetupButton, settingsCleanCacheButton, settingsVerifyRepairButton,
                 settingsSyncAccountButton, settingsCheckUpdatesButton })
                 button.IsEnabled = false;
@@ -2913,6 +2960,7 @@ public sealed class ForgeShellWindow : Window
         try
         {
             settingsDiscordCheck.IsEnabled = true;
+            settingsCopyAarButton.IsEnabled = !string.IsNullOrWhiteSpace(diag.AfterActionReportText);
             settingsCopyReportButton.IsEnabled = !string.IsNullOrWhiteSpace(diag.DiscordReportText);
             settingsSaveReportButton.IsEnabled = !string.IsNullOrWhiteSpace(diag.RawReportText);
             settingsInstallPath.Text = diag.InstallRoot ?? "No HellForge folder selected";
@@ -2948,6 +2996,7 @@ public sealed class ForgeShellWindow : Window
             }
 
             latestDiscordReport = diag.DiscordReportText;
+            latestAfterActionReport = diag.AfterActionReportText;
             settingsReportBox.Text = latestDiscordReport;
         }
         finally { updatingControls = false; }
@@ -3257,6 +3306,7 @@ public sealed class ForgeShellWindow : Window
                 : "Auto-tuned for your GPU, with optional overrides below.";
 
             drawerPerfSection.IsVisible = !isRegular;
+            drawerTacticalRadioCard.IsVisible = !isRegular;
             drawerLegoCard.IsVisible = !isRegular;
             drawerVisualExtrasSection.IsVisible = !isRegular;
             advancedHeaderBorder.IsVisible = !isRegular;
@@ -3271,6 +3321,8 @@ public sealed class ForgeShellWindow : Window
                 pill.IsEnabled = !s.IsBusy;
             }
             directorDescLabel.Text = ForgeDirectorConfig.GetDescription(activeDirector);
+            tacticalRadioToggle.IsChecked = s.TacticalRadioComms;
+            tacticalRadioToggle.IsEnabled = !s.IsBusy;
             legoArcadeToggle.IsChecked = s.LegoArcadeEnabled;
             legoArcadeToggle.IsEnabled = !s.ControlsLocked;
 

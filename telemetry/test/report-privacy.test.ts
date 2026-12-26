@@ -44,6 +44,8 @@ function fixture() {
   const db = new DatabaseSync(':memory:');
   db.exec(readFileSync(fileURLToPath(import.meta.resolve('../migrations/0002_squad_and_crashes.sql')), 'utf8'));
   db.exec(readFileSync(fileURLToPath(import.meta.resolve('../migrations/0003_launcher_events.sql')), 'utf8'));
+  db.exec(readFileSync(fileURLToPath(import.meta.resolve('../migrations/0004_squad_presence.sql')), 'utf8'));
+  db.exec(readFileSync(fileURLToPath(import.meta.resolve('../migrations/0005_after_action_reports.sql')), 'utf8'));
   const env = {
     DB: {
       prepare(sql: string) {

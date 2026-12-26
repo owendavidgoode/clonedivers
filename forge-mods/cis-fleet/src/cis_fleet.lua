@@ -22,7 +22,7 @@ local mod = hf.hellforge_lua_mod('clonedivers.cis-fleet')
 if mod == nil then return true end
 
 local state = {
-    revision = '0.4.0',
+    revision = '0.5.0',
     faction = 'clones',
     status = 'waiting',
     units = {},
@@ -36,6 +36,10 @@ local state = {
     bolts = {},
     flashes = {},
     orbital_origins = { friendly = {}, enemy = {} },
+    takedown = nil,
+    last_takedown_seq = 0,
+    takedowns_completed = 0,
+    last_shockwave = nil,
 }
 rawset(_G, 'ClonediversCisFleet', state)
 rawset(_G, 'ClonediversEmpireFleet', state)
@@ -215,6 +219,31 @@ local function yaw_quat(yaw)
     return s.Quaternion.axis_angle(s.Vector3(0, 0, 1), yaw)
 end
 
+-- Compose intrinsic Z-X-Y (yaw about +Z, pitch about local +X, roll about local +Y)
+-- into a single normalized axis-angle call supported by Stingray's minimal Lua bridge.
+local function roll_pitch_yaw_quat(roll, pitch, yaw)
+    local cy, sy = math.cos(yaw * 0.5), math.sin(yaw * 0.5)
+    local cp, sp = math.cos(pitch * 0.5), math.sin(pitch * 0.5)
+    local cr, sr = math.cos(roll * 0.5), math.sin(roll * 0.5)
+    -- qz = (cy, 0, 0, sy), qx = (cp, sp, 0, 0), qy = (cr, 0, sr, 0)
+    -- qzx = qz * qx = (cy*cp, cy*sp, -sy*sp, sy*cp)
+    local w0, x0, y0, z0 = cy * cp, cy * sp, -sy * sp, sy * cp
+    -- q = qzx * qy
+    local w = w0 * cr - y0 * sr
+    local x = x0 * cr + z0 * sr
+    local y = w0 * sr + y0 * cr
+    local z = z0 * cr - x0 * sr
+    if w < 0.0 then
+        w, x, y, z = -w, -x, -y, -z
+    end
+    local slen = math.sqrt(x * x + y * y + z * z)
+    if slen < 1e-6 then
+        return s.Quaternion.axis_angle(s.Vector3(0, 0, 1), 0.0)
+    end
+    local angle = 2.0 * math.atan2(slen, w)
+    return s.Quaternion.axis_angle(s.Vector3(x / slen, y / slen, z / slen), angle)
+end
+
 local function world_exists(world)
     if not world then return false end
     for _, current in ipairs(s.Application.worlds()) do
@@ -248,6 +277,10 @@ local function clear(preserve_bridge_watch)
     state.bolts = {}
     state.flashes = {}
     state.orbital_origins = { friendly = {}, enemy = {} }
+    state.takedown = nil
+    state.last_takedown_seq = 0
+    state.takedowns_completed = 0
+    state.last_shockwave = nil
     state.world = nil
     state.count = 0
     state.scene = nil
@@ -425,9 +458,17 @@ local function launch_bolt(bolt)
     local dst_list = bolt.side == 'friendly' and state.enemy_caps or state.friendly_caps
     if #src_list == 0 or #dst_list == 0 then return false end
     local si = math.min(#src_list, math.floor(next_rand() * #src_list) + 1)
-    local di = math.min(#dst_list, math.floor(next_rand() * #dst_list) + 1)
     local src = src_list[si]
-    local dst = dst_list[di]
+    local dst = nil
+    local td = state.takedown
+    if bolt.side == 'friendly' and td and td.cap and not td.cap.sunk and td.elapsed < 6.5
+        and live_row(td.cap.row) and next_rand() < 0.78 then
+        dst = td.cap
+    else
+        local di = math.min(#dst_list, math.floor(next_rand() * #dst_list) + 1)
+        dst = dst_list[di]
+        if dst and dst.sunk then return false end
+    end
     -- A launched streak no longer depends on its source. Keep the exact
     -- destination row, since dead hulls are removed by compacting the list.
     bolt.target = dst.row
@@ -481,6 +522,10 @@ local function build_scene_formation(world, game)
     state.scene = scene.name
     state.active_scene_spec = scene
     state.orbital_origins = { friendly = {}, enemy = {} }
+    state.takedown = nil
+    state.last_takedown_seq = 0
+    state.takedowns_completed = 0
+    state.last_shockwave = nil
     rng_state = scene.export_origins and 0x71E3A91B or 0x5A17C3D9
     flash_cursor = 0
 
@@ -630,28 +675,236 @@ local function build_scene_formation(world, game)
     return true
 end
 
+local function sync_origins_from_caps(caps, origins_list)
+    if not origins_list then return end
+    local out_i = 0
+    for i = 1, #caps do
+        local c = caps[i]
+        if c.origin and not c.sunk and not c.doomed then
+            out_i = out_i + 1
+            origins_list[out_i] = c.origin
+        end
+    end
+    for k = out_i + 1, #origins_list do
+        origins_list[k] = nil
+    end
+end
+
+function state.trigger_takedown(seq, reason)
+    seq = tonumber(seq) or 0
+    if seq <= 0 or seq <= state.last_takedown_seq then return false end
+    if not state.world or state.scene ~= 'surface' or state.takedown ~= nil then return false end
+    if #state.friendly_caps == 0 or #state.enemy_caps <= 2 then return false end
+
+    local escorts, flagships = {}, {}
+    for i = 1, #state.enemy_caps do
+        local c = state.enemy_caps[i]
+        if not c.sunk and not c.doomed and live_row(c.row) then
+            if c.kind == 'lucrehulk' or c.kind == 'mc80' then
+                flagships[#flagships + 1] = c
+            else
+                escorts[#escorts + 1] = c
+            end
+        end
+    end
+    if (#escorts + #flagships) <= 2 then return false end
+    local pool = (#escorts > 0) and escorts or flagships
+    local picked = pool[1 + ((seq - 1) % #pool)]
+    if not picked then return false end
+
+    state.last_takedown_seq = seq
+    local dist = math.sqrt(picked.x * picked.x + picked.y * picked.y + picked.z * picked.z)
+    state.takedown = {
+        seq = seq,
+        reason = tostring(reason or 'objective'),
+        cap = picked,
+        elapsed = 0.0,
+        dur = 10.5,
+        flash_accum = 0.0,
+        origins_pruned = false,
+        core_detonated = false,
+        roll_sign = ((seq % 2) == 1) and 1.0 or -1.0,
+        start_x = picked.x,
+        start_y = picked.y,
+        start_z = picked.z,
+        start_yaw = picked.yaw,
+        dist = dist,
+    }
+    log(string.format(
+        'capital takedown #%d engaged: focusing fire on %s (reason=%s)',
+        seq, tostring(picked.kind), tostring(reason or 'objective')
+    ))
+    return true
+end
+
+local function step_takedown(world, scene, dt)
+    local td = state.takedown
+    if not td then return end
+    local c = td.cap
+    if not c or c.sunk or not live_row(c.row) then
+        if c then
+            c.sunk, c.doomed, c.origin = true, true, nil
+            c.row.active = false
+        end
+        sync_origins_from_caps(state.enemy_caps, scene.export_origins and state.orbital_origins.enemy or nil)
+        state.takedown = nil
+        return
+    end
+
+    td.elapsed = td.elapsed + dt
+    td.flash_accum = td.flash_accum + dt
+    local e = td.elapsed
+
+    if e < 3.2 then
+        -- Stage 1 (0..3.2s): Focused allied broadsides rake the enemy cruiser's spine.
+        local t = state.elapsed
+        c.x = c.ax + math.sin(t * 0.11 + c.phase) * 8.5
+        c.y = c.ay + math.cos(t * 0.09 + c.phase) * 8.5
+        c.z = c.az + math.sin(t * 0.14 + c.phase) * 4.0
+        c.yaw = c.ayaw + math.sin(t * 0.07 + c.phase) * 0.022
+        td.start_x, td.start_y, td.start_z, td.start_yaw = c.x, c.y, c.z, c.yaw
+        s.Unit.set_local_position(c.row.unit, 1, s.Vector3(c.x, c.y, c.z))
+        s.Unit.set_local_rotation(c.row.unit, 1, yaw_quat(c.yaw))
+        s.World.update_unit(world, c.row.unit)
+        if c.origin then
+            c.origin[1], c.origin[2], c.origin[3] = c.x, c.y, c.z
+            c.origin.x, c.origin.y, c.origin.z = c.x, c.y, c.z
+            c.origin.yaw = c.yaw
+        end
+        if td.flash_accum >= 0.22 then
+            td.flash_accum = 0.0
+            local fx, fy, fz = hull_offset_world(c, 145.0, 44.0, -6.0, 28.0)
+            trigger_flash(world, c.row, fx, fy, fz)
+        end
+        return
+    end
+
+    -- Entering Stage 2+: withdraw doomed cruiser from BOTH state.enemy_caps and
+    -- state.orbital_origins.enemy simultaneously so menu_bridge.lua's 1:1 index
+    -- pairing (caps[i].origin == list[i]) stays invariant on every frame!
+    if not td.origins_pruned then
+        td.origins_pruned = true
+        c.doomed = true
+        c.origin = nil
+        local w_idx = 0
+        for i = 1, #state.enemy_caps do
+            local ec = state.enemy_caps[i]
+            if ec ~= c and not ec.sunk and not ec.doomed then
+                w_idx = w_idx + 1
+                state.enemy_caps[w_idx] = ec
+            end
+        end
+        for k = w_idx + 1, #state.enemy_caps do
+            state.enemy_caps[k] = nil
+        end
+        sync_origins_from_caps(state.enemy_caps, scene.export_origins and state.orbital_origins.enemy or nil)
+    end
+
+    if e < 6.5 then
+        -- Stage 2 (3.2..6.5s): Bow-to-stern secondary magazine explosions + progressive list & bow-down pitch.
+        local p2 = (e - 3.2) / 3.3
+        local s2 = p2 * p2 * (3.0 - 2.0 * p2)
+        local roll = td.roll_sign * 0.49 * s2
+        local pitch = -0.31 * s2
+        c.x = td.start_x + td.roll_sign * 14.0 * s2
+        c.y = td.start_y - 10.0 * s2
+        c.z = td.start_z - 55.0 * s2
+        c.yaw = td.start_yaw + td.roll_sign * 0.09 * s2
+        s.Unit.set_local_position(c.row.unit, 1, s.Vector3(c.x, c.y, c.z))
+        s.Unit.set_local_rotation(c.row.unit, 1, roll_pitch_yaw_quat(roll, pitch, c.yaw))
+        s.World.update_unit(world, c.row.unit)
+        if td.flash_accum >= 0.14 then
+            td.flash_accum = 0.0
+            local sweep = (1.0 - 2.0 * p2) * 145.0
+            local sy, cy = math.sin(c.yaw), math.cos(c.yaw)
+            local across = (next_rand() * 2.0 - 1.0) * 36.0
+            local fx = c.x + across * cy - sweep * sy
+            local fy = c.y + across * sy + sweep * cy
+            local fz = c.z + 6.0 + (next_rand() * 2.0 - 1.0) * 18.0
+            trigger_flash(world, c.row, fx, fy, fz)
+        end
+        return
+    end
+
+    -- Stage 3 (6.5..10.5s): Amidships reactor detonation, delayed shockwave telemetry, and plunge out of formation.
+    if not td.core_detonated then
+        td.core_detonated = true
+        for k = -1, 1 do
+            local sy, cy = math.sin(c.yaw), math.cos(c.yaw)
+            local along = k * 34.0
+            trigger_flash(world, c.row, c.x - along * sy, c.y + along * cy, c.z + 8.0)
+        end
+        local eta = math.max(1.2, math.min(4.5, td.dist / 343.0))
+        state.last_shockwave = {
+            seq = td.seq,
+            reason = td.reason,
+            kind = c.kind,
+            faction = state.faction,
+            dist = td.dist,
+            eta_s = eta,
+            triggered_at = state.elapsed,
+        }
+        log(string.format(
+            'capital takedown #%d splash: %s core detonation (dist=%.0fm, shockwave_eta=%.2fs)',
+            td.seq, tostring(c.kind), td.dist, eta
+        ))
+    end
+
+    if e < td.dur then
+        local p3 = (e - 6.5) / (td.dur - 6.5)
+        local roll = td.roll_sign * (0.49 + 0.42 * p3)
+        local pitch = -0.31 - 0.32 * p3
+        c.x = td.start_x + td.roll_sign * (14.0 + 28.0 * p3)
+        c.y = td.start_y - (10.0 + 22.0 * p3)
+        c.z = td.start_z - 55.0 - 420.0 * p3 * p3
+        c.yaw = td.start_yaw + td.roll_sign * (0.09 + 0.14 * p3)
+        s.Unit.set_local_position(c.row.unit, 1, s.Vector3(c.x, c.y, c.z))
+        s.Unit.set_local_rotation(c.row.unit, 1, roll_pitch_yaw_quat(roll, pitch, c.yaw))
+        s.World.update_unit(world, c.row.unit)
+        if td.flash_accum >= 0.28 and c.z >= 710.0 then
+            td.flash_accum = 0.0
+            local fx, fy, fz = hull_offset_world(c, 90.0, 32.0, -8.0, 20.0)
+            if fz >= 705.0 then trigger_flash(world, c.row, fx, fy, fz) end
+        end
+        return
+    end
+
+    -- Park retired cruiser cleanly at HIDE_Z so pooled handle remains owned for scene teardown.
+    c.sunk = true
+    c.row.active = false
+    c.x, c.y, c.z = 0.0, 0.0, HIDE_Z
+    s.Unit.set_local_position(c.row.unit, 1, s.Vector3(0.0, 0.0, HIDE_Z))
+    s.Unit.set_local_rotation(c.row.unit, 1, yaw_quat(0.0))
+    s.World.update_unit(world, c.row.unit)
+    state.takedowns_completed = state.takedowns_completed + 1
+    state.takedown = nil
+end
+
 local function update_caps(world, caps, origins_list, t, decay)
     local write_i = 0
     local pruned = false
+    local td_cap = state.takedown and state.takedown.cap or nil
     for i = 1, #caps do
         local c = caps[i]
         local u = c.row.unit
-        if live_row(c.row) then
+        if not c.sunk and live_row(c.row) then
             write_i = write_i + 1
             caps[write_i] = c
-            c.rx = c.rx * decay
-            c.ry = c.ry * decay
-            c.x = c.ax + math.sin(t * 0.11 + c.phase) * 8.5 + c.rx
-            c.y = c.ay + math.cos(t * 0.09 + c.phase) * 8.5 + c.ry
-            c.z = c.az + math.sin(t * 0.14 + c.phase) * 4.0
-            c.yaw = c.ayaw + math.sin(t * 0.07 + c.phase) * 0.022
-            s.Unit.set_local_position(u, 1, s.Vector3(c.x, c.y, c.z))
-            s.Unit.set_local_rotation(u, 1, yaw_quat(c.yaw))
-            s.World.update_unit(world, u)
-            if c.origin then
-                c.origin[1], c.origin[2], c.origin[3] = c.x, c.y, c.z
-                c.origin.x, c.origin.y, c.origin.z = c.x, c.y, c.z
-                c.origin.yaw = c.yaw
+            if c ~= td_cap then
+                c.rx = c.rx * decay
+                c.ry = c.ry * decay
+                c.x = c.ax + math.sin(t * 0.11 + c.phase) * 8.5 + c.rx
+                c.y = c.ay + math.cos(t * 0.09 + c.phase) * 8.5 + c.ry
+                c.z = c.az + math.sin(t * 0.14 + c.phase) * 4.0
+                c.yaw = c.ayaw + math.sin(t * 0.07 + c.phase) * 0.022
+                s.Unit.set_local_position(u, 1, s.Vector3(c.x, c.y, c.z))
+                s.Unit.set_local_rotation(u, 1, yaw_quat(c.yaw))
+                s.World.update_unit(world, u)
+                if c.origin then
+                    c.origin[1], c.origin[2], c.origin[3] = c.x, c.y, c.z
+                    c.origin.x, c.origin.y, c.origin.z = c.x, c.y, c.z
+                    c.origin.yaw = c.yaw
+                end
             end
         else
             c.row.active = false
@@ -662,12 +915,7 @@ local function update_caps(world, caps, origins_list, t, decay)
         caps[k] = nil
     end
     if pruned and origins_list then
-        for i = 1, write_i do
-            origins_list[i] = caps[i].origin
-        end
-        for k = write_i + 1, #origins_list do
-            origins_list[k] = nil
-        end
+        sync_origins_from_caps(caps, origins_list)
     end
 end
 
@@ -675,7 +923,8 @@ local function step_simulation(world, scene, dt)
     local t = state.elapsed
     local decay = math.exp(-dt * 3.2)
 
-    -- 1. Gentle capital-ship station-keeping drift + recoil + dead-unit pruning + orbital_origins sync
+    -- 1. Active capital-ship takedown set-piece + station-keeping drift + orbital_origins sync
+    step_takedown(world, scene, dt)
     update_caps(world, state.friendly_caps, scene.export_origins and state.orbital_origins.friendly or nil, t, decay)
     update_caps(world, state.enemy_caps, scene.export_origins and state.orbital_origins.enemy or nil, t, decay)
 
@@ -742,7 +991,11 @@ local function step_simulation(world, scene, dt)
                 if not target_active or b.t >= b.dur then
                     if target_active then
                         trigger_flash(world, b.target, b.ex, b.ey, b.ez)
-                        b.delay = 0.06 + next_rand() * 0.28
+                        if b.side == 'friendly' and state.takedown and state.takedown.elapsed < 6.5 then
+                            b.delay = 0.03 + next_rand() * 0.09
+                        else
+                            b.delay = 0.06 + next_rand() * 0.28
+                        end
                     else
                         b.delay = 0.25
                     end

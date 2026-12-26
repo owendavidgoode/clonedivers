@@ -42,6 +42,7 @@ if (!(Test-Path -LiteralPath $compiler)) {
 
 Copy-Item -LiteralPath "$mod\src" -Destination $stage -Recurse -Force
 Copy-Item -LiteralPath "$mod\..\shared\clonedivers_em_layout.h" -Destination "$stage\src\clonedivers_em_layout.h" -Force
+Copy-Item -LiteralPath "$mod\..\shared\clonedivers_host_options.h" -Destination "$stage\src\clonedivers_host_options.h" -Force
 Copy-Item -LiteralPath "$mod\hellforge-mod.json","$mod\options.ini","$mod\README.md" -Destination $stage -Force
 
 $manifest = Get-Content -LiteralPath "$stage\hellforge-mod.json" -Raw | ConvertFrom-Json

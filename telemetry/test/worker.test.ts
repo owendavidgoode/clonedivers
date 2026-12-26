@@ -14,6 +14,7 @@ function createLocalD1(): { db: D1Database; raw: DatabaseSync } {
   raw.exec(readFileSync(fileURLToPath(import.meta.resolve('../migrations/0002_squad_and_crashes.sql')), 'utf8'));
   raw.exec(readFileSync(fileURLToPath(import.meta.resolve('../migrations/0003_launcher_events.sql')), 'utf8'));
   raw.exec(readFileSync(fileURLToPath(import.meta.resolve('../migrations/0004_squad_presence.sql')), 'utf8'));
+  raw.exec(readFileSync(fileURLToPath(import.meta.resolve('../migrations/0005_after_action_reports.sql')), 'utf8'));
 
   const makeStmt = (sql: string, bound: SQLInputValue[] = []) => ({
     bind(...values: unknown[]) {
@@ -750,6 +751,80 @@ test('POST /presence upserts by normalized player without Discord spam, GET /squ
 
     const get429 = await worker.fetch(new Request('https://telemetry.test/squad/lobby'), rateLimitedEnv);
     assert.equal(get429.status, 429);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('POST /session correlates active squadmates on matching hash and formats faction After-Action Report Discord embeds', async () => {
+  const discordCalls: Array<{ embeds: Array<{ title: string; color: number; fields: Array<{ name: string; value: string }> }> }> = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    discordCalls.push(JSON.parse(String(init?.body ?? '{}')));
+    return new Response(null, { status: 204 });
+  }) as typeof fetch;
+
+  try {
+    const { env } = createEnv({ DISCORD_WEBHOOK_URL: 'https://discord.example/api/webhooks/aar' });
+    for (const mate of ['Rex', 'Fives']) {
+      const pres = await worker.fetch(new Request('https://telemetry.test/presence', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          player: mate,
+          platform: 'windows',
+          launcherVersion: '2.8.0',
+          mode: 'empire',
+          matchHash: 'r33-5085',
+          directorMode: 'campaign-arc',
+          status: 'playing',
+        }),
+      }), env);
+      assert.equal(pres.status, 200);
+    }
+
+    const sessResp = await worker.fetch(new Request('https://telemetry.test/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        player: 'Owen',
+        launcherVersion: '2.8.0',
+        matchHash: 'r33-5085',
+        mode: 'empire',
+        perfTier: 'ultra',
+        gpu: 'RTX 5090',
+        ramGb: 64,
+        durationSec: 1860,
+        exitCode: 0,
+        directorMode: 'campaign-arc',
+        missionsStarted: 2,
+        missionsCompleted: 2,
+        squadSize: 3,
+        flightRecorderTag: 'trig=host_drop(peers=2,world=1)',
+        statusSummary: 'Last session exited cleanly.',
+      }),
+    }), env);
+    assert.equal(sessResp.status, 200);
+    assert.equal(discordCalls.length, 1);
+    const embed = discordCalls[0].embeds[0];
+    assert.equal(embed.title, 'Imperial After-Action Report · 2.8.0');
+    assert.equal(embed.color, 0xdc2626);
+    const byName = Object.fromEntries(embed.fields.map(f => [f.name, f.value]));
+    assert.equal(byName['Battle Director'], '`Campaign Arc`');
+    assert.equal(byName['Operation Tally'], '`2/2 missions · 3-trooper squad`');
+    assert.match(byName['Squadmates'], /Rex/);
+    assert.match(byName['Squadmates'], /Fives/);
+    assert.equal(byName['Flight Recorder'], '`trig=host_drop(peers=2,world=1)`');
+
+    const adminSquad = await (await worker.fetch(new Request('https://telemetry.test/admin/squad', {
+      headers: { Authorization: 'Bearer ' + ADMIN },
+    }), env)).json() as { sessions: Array<Record<string, unknown>> };
+    assert.equal(adminSquad.sessions.length, 1);
+    assert.equal(adminSquad.sessions[0].director_mode, 'campaign-arc');
+    assert.equal(adminSquad.sessions[0].missions_started, 2);
+    assert.equal(adminSquad.sessions[0].missions_completed, 2);
+    assert.equal(adminSquad.sessions[0].squad_size, 3);
+    assert.equal(adminSquad.sessions[0].flight_recorder_tag, 'trig=host_drop(peers=2,world=1)');
   } finally {
     globalThis.fetch = origFetch;
   }

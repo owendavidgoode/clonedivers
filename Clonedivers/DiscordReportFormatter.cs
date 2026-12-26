@@ -240,4 +240,70 @@ public static class DiscordReportFormatter
 
     static string SingleLine(string? value, int maxLen) =>
         SquadReportClient.ScrubDiagnosticText(value, maxLen).Replace('`', '\'');
+
+    /// <summary>
+    /// Formats a concise Star Wars faction-themed Discord After-Action Report card summarizing
+    /// theater, Battle Director, squad match code, mission tally, duration, and privacy-safe outcome.
+    /// </summary>
+    public static string FormatAfterActionReport(
+        DiscordReportInput input,
+        string? directorMode = null,
+        bool legoArcade = false,
+        int? lobbyPeerCount = null)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+
+        var version = string.IsNullOrWhiteSpace(input.AppVersion) ? AppInfo.Version : SingleLine(input.AppVersion, 48);
+        var platform = string.IsNullOrWhiteSpace(input.Platform)
+            ? (OperatingSystem.IsLinux() ? "Linux" : "Windows")
+            : SingleLine(input.Platform, 48);
+        var matchCode = string.IsNullOrWhiteSpace(input.SquadMatchCode)
+            ? SquadFingerprint.Compute(HellForgeGameplayCatalog.Current)
+            : SingleLine(input.SquadMatchCode, 64);
+
+        bool isEmpire = string.Equals(input.Mode, "empire", StringComparison.OrdinalIgnoreCase);
+        bool isRegular = string.Equals(input.Mode, "regular", StringComparison.OrdinalIgnoreCase);
+        var header = isEmpire
+            ? "**Imperial High Command · After-Action Report**"
+            : isRegular
+                ? "**SEAF High Command · After-Action Report**"
+                : input.DeltaSquad
+                    ? "**Republic Special Operations · Delta Squad After-Action Report**"
+                    : "**Grand Army of the Republic · After-Action Report**";
+
+        var modeSummary = FormatModeSummary(input.Mode, input.EnemySkin, input.Covenant, input.DeltaSquad, input.SquidSkin, input.HostTheaterPreset);
+        var normDirector = SquadReportClient.NormalizeDirectorMode(directorMode);
+        var directorTitle = normDirector switch
+        {
+            HostMutatorConfig.CampaignArcDirectorMode => "Campaign Arc",
+            HostMutatorConfig.AdaptiveFrontlineDirectorMode => "Adaptive Frontline",
+            HostMutatorConfig.BehindEnemyLinesDirectorMode => "Behind Enemy Lines",
+            _ => "Standard"
+        };
+        if (legoArcade && !isRegular) directorTitle += " · LEGO Star Wars Arcade";
+
+        var metrics = SquadReportClient.ExtractSessionOperationMetrics(input.InstallRoot, input.Triage, lobbyPeerCount);
+        var squadLabel = metrics.SquadSize is { } sq && sq > 1 ? $"{sq}-Trooper Squad" : "Solo / Host";
+        var missionTally = metrics.MissionsStarted is { } ms
+            ? $"{metrics.MissionsCompleted ?? 0}/{ms} missions completed"
+            : (input.Triage is null or { Kind: CrashKind.NoSession } ? "Awaiting deployment" : "Bridge / patrol sortie");
+        var durLabel = metrics.ObservedSeconds is { } sec && sec > 0
+            ? (sec >= 60 ? $"{Math.Round(sec / 60d)}m" : $"{Math.Round(sec)}s")
+            : "n/a";
+        var outcomeSummary = FormatTriageSummary(input.Triage);
+
+        var lines = new List<string>(8)
+        {
+            header,
+            $"- **Theater & Front:** {modeSummary}",
+            $"- **Battle Director:** {directorTitle}",
+            $"- **Squad & Comms:** `{matchCode}` · {squadLabel} (`v{version}` {platform})",
+            $"- **Operation Tally:** {missionTally} · Duration `{durLabel}`",
+            $"- **Debrief Status:** {outcomeSummary}"
+        };
+        if (!string.IsNullOrWhiteSpace(metrics.FlightRecorderTag))
+            lines.Add($"- **Flight Recorder:** `{metrics.FlightRecorderTag}`");
+
+        return string.Join("\n", lines);
+    }
 }

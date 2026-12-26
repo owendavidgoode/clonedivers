@@ -79,17 +79,24 @@ public static class ForgeDirectorConfig
         string installRoot,
         HostMutatorOptions baseOptions,
         string? directorMode,
-        bool? legoArcade = null)
+        bool? legoArcade = null,
+        bool? tacticalRadioComms = null)
     {
         var adjusted = ApplyDirectorBudgets(baseOptions, directorMode);
+        if (tacticalRadioComms.HasValue)
+            adjusted = adjusted with { TacticalRadioComms = tacticalRadioComms.Value };
         HostMutatorConfig.Write(installRoot, adjusted, legoArcade);
         return adjusted;
     }
 
-    public static bool TryReadFromHostOptions(string? installRoot, out string directorMode, out bool? legoArcade)
+    public static bool TryReadFromHostOptions(string? installRoot, out string directorMode, out bool? legoArcade) =>
+        TryReadFromHostOptions(installRoot, out directorMode, out legoArcade, out _);
+
+    public static bool TryReadFromHostOptions(string? installRoot, out string directorMode, out bool? legoArcade, out bool tacticalRadioComms)
     {
         directorMode = Standard;
         legoArcade = null;
+        tacticalRadioComms = true;
         if (string.IsNullOrWhiteSpace(installRoot)) return false;
         try
         {
@@ -97,6 +104,7 @@ public static class ForgeDirectorConfig
             if (!File.Exists(path)) return false;
             var parsed = HostMutatorConfig.Read(installRoot);
             directorMode = NormalizeMode(parsed.DirectorMode);
+            tacticalRadioComms = parsed.TacticalRadioComms;
             if (parsed.Extra != null)
             {
                 foreach (var (key, value) in parsed.Extra)
@@ -127,29 +135,38 @@ public static class ForgeDirectorConfig
 
     public static (string DirectorMode, bool LegoArcade) LoadCompanionPrefs(string preferencesFilePath)
     {
+        var (dir, lego, _) = LoadCompanionPrefsWithRadio(preferencesFilePath);
+        return (dir, lego);
+    }
+
+    public static (string DirectorMode, bool LegoArcade, bool TacticalRadioComms) LoadCompanionPrefsWithRadio(string preferencesFilePath)
+    {
         try
         {
             var path = CompanionFilePath(preferencesFilePath);
             FileSafety.RejectLink(path);
-            if (!File.Exists(path)) return (Standard, false);
+            if (!File.Exists(path)) return (Standard, false, true);
             var bytes = FileSafety.ReadMetadata(path, 16 * 1024);
             using var doc = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 8 });
-            if (doc.RootElement.ValueKind != JsonValueKind.Object) return (Standard, false);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return (Standard, false, true);
             string dir = Standard;
             bool lego = false;
+            bool radio = true;
             if (doc.RootElement.TryGetProperty("directorMode", out var dEl) && dEl.ValueKind == JsonValueKind.String)
                 dir = NormalizeMode(dEl.GetString());
             if (doc.RootElement.TryGetProperty("legoArcade", out var lEl) && lEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
                 lego = lEl.GetBoolean();
-            return (dir, lego);
+            if (doc.RootElement.TryGetProperty("tacticalRadioComms", out var rEl) && rEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                radio = rEl.GetBoolean();
+            return (dir, lego, radio);
         }
         catch
         {
-            return (Standard, false);
+            return (Standard, false, true);
         }
     }
 
-    public static void SaveCompanionPrefs(string preferencesFilePath, string? directorMode, bool legoArcade)
+    public static void SaveCompanionPrefs(string preferencesFilePath, string? directorMode, bool legoArcade, bool tacticalRadioComms = true)
     {
         var path = CompanionFilePath(preferencesFilePath);
         var dir = Path.GetDirectoryName(path)!;
@@ -160,7 +177,8 @@ public static class ForgeDirectorConfig
         {
             format = 1,
             directorMode = NormalizeMode(directorMode),
-            legoArcade
+            legoArcade,
+            tacticalRadioComms
         };
         var bytes = Utf8NoBom.GetBytes(JsonSerializer.Serialize(payload, CompanionJsonOptions));
         FileSafety.WriteAtomic(path, bytes);
@@ -436,21 +454,23 @@ public sealed record ForgeHomeState(
     string OptionalModMask = "",
     IReadOnlyList<ForgeSquadMemberState>? SquadLobby = null,
     bool SquadSharingEnabled = true,
-    string? SelectedSquadHostKey = null)
+    string? SelectedSquadHostKey = null,
+    bool TacticalRadioComms = true)
 {
     // Progress, notifications and local sound/tray preferences do not affect a report.
     internal ForgeDiagnosticsContext DiagnosticsContext => new(
         InstallRoot, HasInstallation, AccountImported, IsBusy, IsSessionRunning, ControlsLocked, IsModeAppliedOnDisk,
         Mode, EnemySkin, SquidSkin, DeltaSquad, Covenant, Texture, AutoPerformanceTier, PerformanceTier, SquadMatchHash,
         HostTheaterPreset, HostChaosIntensity, HostHeavySeaf, HostFasterCorpseCleanup, PlayWithoutAccountSync, DiagnosticsRevision,
-        BattleDirectorMode, LegoArcadeEnabled);
+        BattleDirectorMode, LegoArcadeEnabled, TacticalRadioComms);
 }
 
 internal readonly record struct ForgeDiagnosticsContext(
     string? Root, bool Installed, bool Imported, bool Busy, bool Running, bool Locked, bool ModeApplied,
     string Mode, string EnemySkin, string SquidSkin, bool DeltaSquad, bool Covenant, string Texture,
     bool AutoTier, string Tier, string Match, string Theater, string Chaos, string Heavy, bool CorpseCleanup,
-    bool WithoutSync, long Revision, string DirectorMode = ForgeDirectorConfig.Standard, bool LegoArcade = false);
+    bool WithoutSync, long Revision, string DirectorMode = ForgeDirectorConfig.Standard, bool LegoArcade = false,
+    bool TacticalRadio = true);
 
 // Keep the account identity in the host. Only the revision crosses the UI boundary.
 internal sealed class ForgeDiagnosticsTracker
@@ -523,7 +543,8 @@ public sealed record ForgeDiagnosticsState(
     string? UpdateMessage,
     bool SoundEffectsEnabled,
     bool DiscordRpcEnabled,
-    bool MinimizeToTray);
+    bool MinimizeToTray,
+    string AfterActionReportText = "");
 
 public sealed record ForgeConfirmRequest(
     string Title,
@@ -576,6 +597,7 @@ public interface IForgeUiHost : IAsyncDisposable
     Task UpdateHostMutatorsAsync(string chaosIntensity, string heavySeaf, bool fasterCorpseCleanup, string? theaterPreset = null);
     Task SetBattleDirectorModeAsync(string directorMode) => Task.CompletedTask;
     Task SetLegoArcadeAsync(bool enabled) => Task.CompletedTask;
+    Task SetTacticalRadioCommsAsync(bool enabled) => Task.CompletedTask;
     Task MatchSquadHostAsync(ForgeSquadMemberState hostMember) => Task.CompletedTask;
     Task SelectSquadHostAsync(string? hostKey) => Task.CompletedTask;
     Task RefreshSquadLobbyAsync() => Task.CompletedTask;

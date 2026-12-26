@@ -19,6 +19,11 @@ export type SquadSessionInput = {
   avg_fps: number | null;
   low1_fps: number | null;
   status_summary: string;
+  director_mode: 'standard' | 'campaign-arc' | 'adaptive-frontline' | 'behind-enemy-lines';
+  missions_started: number | null;
+  missions_completed: number | null;
+  squad_size: number | null;
+  flight_recorder_tag: string;
 };
 export type CrashReportInput = {
   player: string;
@@ -79,6 +84,7 @@ const safeMatchHash = /^[a-z0-9]{1,16}-[0-9a-f]{4}$/i;
 const safeOptionalMask = /^[0-9a-f]{1,8}$/i;
 const safePresenceId = /^[0-9a-f]{16,32}$/i;
 const safePerfTierToken = /^[a-zA-Z0-9 _.-]{1,32}$/;
+const safeFlightRecorderTag = /^trig=[A-Za-z0-9_+.,:=()-]{1,64}$/;
 const redactedMarker = /<(?:user|ip|email|steam-id|url-redacted|host|redacted(?:-key|-token)?)>/i;
 const suppressedCrashClasses = new Set(['clean', 'harmlessquit', 'harmless_quit', 'harmless-quit']);
 const octet = '(?:25[0-5]|2[0-4][0-9]|[01]?[0-9]?[0-9])';
@@ -261,11 +267,34 @@ function reqLauncherVersion(obj: Record<string, unknown>): string {
   return v;
 }
 
+function optSmallInt(v: unknown, min: number, max: number, label: string): number | null {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max) throw new Error(`Invalid ${label}`);
+  return v;
+}
+
 export function validateSession(v: unknown): SquadSessionInput {
   const obj = checkEnvelope(v, 'session');
   const player = reqString(pick(obj, 'player', 'Player', 'nickname', 'Nickname', 'player_name', 'playerName'), 64, 'player');
   const launcherVersion = reqLauncherVersion(obj);
   const durationRaw = optNumber(pick(obj, 'duration_sec', 'durationSec', 'DurationSec', 'durationSeconds'), 0, 604800, 'duration_sec');
+  const directorRaw = optString(pick(obj, 'director_mode', 'directorMode', 'DirectorMode'), 32, 'director_mode').toLowerCase();
+  const directorMode = directorRaw || 'standard';
+  if (!validDirectorModes.has(directorMode)) throw new Error('Invalid director_mode');
+  const rawFlightTag = pick(obj, 'flight_recorder_tag', 'flightRecorderTag', 'FlightRecorderTag');
+  let flightRecorderTag = '';
+  if (rawFlightTag !== undefined && rawFlightTag !== null && rawFlightTag !== '') {
+    if (typeof rawFlightTag !== 'string' || rawFlightTag.length > 80) throw new Error('Invalid flight_recorder_tag');
+    const trimmedTag = rawFlightTag.trim();
+    if (!safeFlightRecorderTag.test(trimmedTag) || redactedMarker.test(trimmedTag) || /(?<!\d)\d{17}(?!\d)|[0-9a-f]{40,}/i.test(trimmedTag)) {
+      throw new Error('Invalid flight_recorder_tag');
+    }
+    const sanitizedTag = sanitizeText(trimmedTag, false);
+    if (sanitizedTag !== trimmedTag || redactedMarker.test(sanitizedTag)) {
+      throw new Error('Invalid flight_recorder_tag');
+    }
+    flightRecorderTag = trimmedTag;
+  }
   return {
     player,
     host_label: optString(pick(obj, 'host_label', 'hostLabel', 'HostLabel', 'host'), 64, 'host_label'),
@@ -280,6 +309,11 @@ export function validateSession(v: unknown): SquadSessionInput {
     avg_fps: optNumber(pick(obj, 'avg_fps', 'avgFps', 'AvgFps'), 0, 2000, 'avg_fps'),
     low1_fps: optNumber(pick(obj, 'low1_fps', 'low1Fps', 'Low1Fps', 'onePercentLowFps'), 0, 2000, 'low1_fps'),
     status_summary: optString(pick(obj, 'status_summary', 'statusSummary', 'StatusSummary', 'summary', 'Summary'), 280, 'status_summary'),
+    director_mode: directorMode as SquadSessionInput['director_mode'],
+    missions_started: optSmallInt(pick(obj, 'missions_started', 'missionsStarted', 'MissionsStarted'), 0, 99, 'missions_started'),
+    missions_completed: optSmallInt(pick(obj, 'missions_completed', 'missionsCompleted', 'MissionsCompleted'), 0, 99, 'missions_completed'),
+    squad_size: optSmallInt(pick(obj, 'squad_size', 'squadSize', 'SquadSize'), 1, 4, 'squad_size'),
+    flight_recorder_tag: flightRecorderTag,
   };
 }
 

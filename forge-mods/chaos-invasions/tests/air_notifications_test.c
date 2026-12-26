@@ -227,6 +227,27 @@ int main(void)
         assert(!ChaosAirTerminalPending() && successes == 0u && sends == 1u);
     }
     api.send = Send;
+    /* Verify v2.8.0 co-op kind=11 skybox capital-ship takedown broadcast & joiner adoption */
+    ChaosAirNoticeClear();
+    role = HF_SESSION_HOST;
+    sends = successes = 0;
+    refuse = 0;
+    assert(ChaosAirNoticeSendTakedown(&api, NULL, 1u, CHAOS_TAKEDOWN_REASON_OUTPOST, 95u) == 1);
+    assert(sends == 1u && sent.kind == 11u && sent.ttl_ms == 1u && sent.enemy == 0u && sent.epoch == 95u);
+    role = HF_SESSION_JOINER;
+    local_user.host_peer = event.from = 789u;
+    local_epoch = 95u;
+    ChaosAirNoticeClear();
+    assert(ChaosAirNoticeAdoptHostEpoch(&api, NULL, 789u, 95u, &local_epoch));
+    memcpy(event.data, &sent, sizeof sent);
+    assert(ChaosAirNoticeReceive(&api, NULL, &event, 95u) == 1);
+    assert(g_capital_takedown_seq == 1u && g_capital_takedown_remote_dirty == 1L && g_tac_pending_shock_seq == 1u);
+    /* Out-of-range takedown seq > 3 rejected cleanly */
+    sent.sequence++;
+    sent.ttl_ms = 4u;
+    memcpy(event.data, &sent, sizeof sent);
+    assert(ChaosAirNoticeReceive(&api, NULL, &event, 95u) == 1 && g_capital_takedown_seq == 1u);
+
     input.closing = 1; assert(registered.draw(NULL, &d, &input, 0.016f) == 0);
     puts("PASS air notifications: all8 profiles, SDK guards, overlay, host broadcast, authoritative sender, duplicate/stale/TTL/malformed rejection, migration, rate cap, reset, close");
     printf("PASS %u air-notification checks\n",checks);

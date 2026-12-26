@@ -255,7 +255,7 @@ static void Log(HfMod* m, const char* format, ...)
     if (strstr(buf, "CHAOS_BEACON_INTERCEPT:")) ++beacon_intercept_logs;
     if (strstr(buf, "CHAOS_BEACON_PIN_REFUSED:")) ++beacon_refused_logs;
     if (strstr(buf, "CHAOS_BEACON_HOOK: live=1")) ++beacon_hook_live_logs;
-    if (strstr(buf, "CHAOS_INIT: version=0.5.106 ")) ++chaos_init_0551_logs;
+    if (strstr(buf, "CHAOS_INIT: version=0.5.107 ")) ++chaos_init_0551_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=complete")) ++wave_complete_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=timeout")) ++wave_timeout_logs;
     if (strstr(buf, "CHAOS_PEER_OBSERVE:")) ++peer_observe_logs;
@@ -9052,7 +9052,7 @@ int main(int argc, char** argv)
 
     /* Visual-only air markers, D12 quota, cargo expiry and gunship cap. */
     {
-        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.106") == 0);
+        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.107") == 0);
         CHECK(chaos_init_0551_logs >= 2u);
 
         InitMockGameArenas(CHAOS_NATIVE_SQUIDS_BIT, 12u);
@@ -9196,6 +9196,46 @@ int main(int argc, char** argv)
     TestDynamicBattleDirectorModesAndHotReload(&api);
     TestDirectorValveReload();
     TestPeerMessageRefusal(&api);
+    /* Verify v2.8.0 tacticalRadioComms JSON parsing, 45s/120s sparsity, Regular-mode silence,
+     * Holocomm HfDraw toast, and co-op kind=11 skybox capital-ship takedown replication. */
+    {
+        CdHostOptions ho_def = cd_host_options_defaults();
+        CHECK(ho_def.tactical_radio_comms == 1);
+        CdHostOptions ho_off;
+        const char* j_off = "{\"format\":1,\"chaosIntensity\":\"clone-wars\",\"heavySeaf\":\"clone-wars\","
+                            "\"fasterCorpseCleanup\":true,\"tacticalRadioComms\":false}";
+        CHECK(cd_parse_host_options_json(j_off, strlen(j_off), &ho_off) == 1);
+        CHECK(ho_off.tactical_radio_comms == 0);
+
+        ChaosTacticalRadioResetMission();
+        ChaosTacticalRadioSetEnabled(1);
+        g_tac_radio_test_plays = 0u;
+        g_tac_radio_test_toasts = 0u;
+
+        /* Regular/Vanilla mode (theme == 0) never plays Star Wars radio chatter */
+        CHECK(ChaosTacticalRadioEmit(TAC_CAT_PHASE, "CLONES", "EMPIRE", 100000ULL, 0L) == 0);
+        CHECK(g_tac_radio_test_plays == 0u && g_tac_radio_test_toasts == 0u);
+
+        /* Clones mode (theme == 1) emits Cue 0 and enforces 45s global + 120s category cooldowns */
+        CHECK(ChaosTacticalRadioEmit(TAC_CAT_PHASE, "CLONES PHASE", "EMPIRE PHASE", 100000ULL, 1L) == 1);
+        CHECK(g_tac_radio_test_plays == 1u && g_tac_radio_test_last_cue == TAC_CUE_REPUBLIC);
+        CHECK(ChaosTacticalRadioEmit(TAC_CAT_ARMOR_SURGE, "SURGE", "SURGE", 120000ULL, 1L) == 0); /* <45s global */
+        CHECK(ChaosTacticalRadioEmit(TAC_CAT_PHASE, "PHASE2", "PHASE2", 160000ULL, 1L) == 0);     /* <120s same cat */
+        CHECK(ChaosTacticalRadioEmit(TAC_CAT_ARMOR_SURGE, "SURGE", "SURGE", 160000ULL, 2L) == 1); /* >=45s diff cat, Empire cue */
+        CHECK(g_tac_radio_test_plays == 2u && g_tac_radio_test_last_cue == TAC_CUE_EMPIRE);
+
+        /* Opt-out immediately suppresses audio & toast */
+        ChaosTacticalRadioSetEnabled(0);
+        CHECK(ChaosTacticalRadioEmit(TAC_CAT_EXTRACTION, "EX", "EX", 300000ULL, 1L) == 0);
+        CHECK(g_tac_radio_until_ms == 0ULL);
+        ChaosTacticalRadioSetEnabled(1);
+
+        /* Delayed shockwave confirmation fires after 9.1s propagation delay with TAC_CUE_SHOCKWAVE */
+        ChaosTacticalRadioScheduleTakedown(1u, CHAOS_TAKEDOWN_REASON_OUTPOST, 400000ULL);
+        CHECK(ChaosTacticalRadioServicePending(&api, self, 405000ULL, 1L) == 0);
+        CHECK(ChaosTacticalRadioServicePending(&api, self, 409200ULL, 1L) == 1);
+        CHECK(g_tac_radio_test_last_cue == TAC_CUE_SHOCKWAVE);
+    }
     printf("PASS %u checks; Chaos %s co-op policy, partial-headroom/fallback, Mega City anchor & stranded pruner, %u code pins verified\n",
            checks, CHAOS_MOD_VERSION, (unsigned)CPIN_COUNT);
     return 0;

@@ -239,11 +239,11 @@ public static class WhatsNewFetcher
 
     static readonly IReadOnlyList<string> DefaultFallbackLines =
     [
-        "Home shows active squadmates with a one-click Match Host button to align mode, mods, and Battle Director.",
-        "Battle Director adds Standard, Campaign Arc, Adaptive Frontline, and Behind Enemy Lines with 2s reload.",
-        "Empire AT-ST walkers get a Kuat Drive Yards targeting visor, calibrated canopy view, and skybox fleet.",
-        "Clean Exit 0.3.9 records lock-free co-op flight-recorder breadcrumbs for ship-join freezes and drops.",
-        "Self-updates verify ECDSA P-256 signatures and appearance packs support compressed binary delta patches."
+        "Skybox capital ships erupt in 3-stage orbital takedown sequences when outposts fall or operations extract.",
+        "Subtle Tactical Star Wars Radio & Holocomm adds sparse Clone Command / Imperial Fleet chimes with 2s reload.",
+        "FRV speeders get faction-distinct Republic BARC Speeder and Imperial 74-Z Speeder Bike repulsor audio.",
+        "Post-op Discord After-Action Report cards summarize Battle Director, mission tallies, and squadmates.",
+        "AT-TE and AT-ST walker cockpits play a subtle systems-online comm chirp on mount with instant opt-out."
     ];
 
     static string CleanMarkdownLine(string input)

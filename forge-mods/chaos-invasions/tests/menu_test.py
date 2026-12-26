@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the shipped Chaos 0.5.106 Lua bridge with the standalone LuaJIT DLL (zero game launch)."""
+"""Exercise the shipped Chaos 0.5.107 Lua bridge with the standalone LuaJIT DLL (zero game launch)."""
 from __future__ import annotations
 
 import ctypes
@@ -911,6 +911,46 @@ do
         t.shutdown()
         check(shutdowns==1)
     end
+    -- Skybox capital-ship takedown command forwarding to ClonediversCisFleet.trigger_takedown
+    do
+        local t=env()
+        t.ModOptionsMenu=nil
+        t.shutdown=function()end
+        local td_calls={}
+        local world_ref={'SURFACE_W'}
+        t.stingray={
+            Vector3=function(x,y,z)return {x,y,z}end,
+            Quaternion={},
+            Application={
+                worlds=function()return {world_ref}end,
+                main_world=function()return world_ref end,
+            },
+            World={},
+            Unit={alive=function()return true end},
+        }
+        t.ClonediversCisFleet={
+            world=world_ref,
+            scene='surface',
+            last_takedown_seq=0,
+            trigger_takedown=function(seq,reason)
+                td_calls[#td_calls+1]={seq,reason}
+                t.ClonediversCisFleet.last_takedown_seq=seq
+                return true
+            end,
+        }
+        sortie_text='session=123\nstate=4\ntakedown=1,1\n'
+        local f=assert(loadstring(SOURCE,'takedown-bridge'))
+        setfenv(f,t);f()
+        local function tick_td(n) for _=1,n do t.update(0.05) end end
+        tick_td(8)
+        check(#td_calls==1 and td_calls[1][1]==1 and td_calls[1][2]=='outpost')
+        tick_td(12)
+        check(#td_calls==1)
+        sortie_text='session=123\nstate=4\ntakedown=2,3\n'
+        tick_td(8)
+        check(#td_calls==2 and td_calls[2][1]==2 and td_calls[2][2]=='extraction')
+        t.shutdown()
+    end
 end
 return checks
 '''
@@ -936,7 +976,7 @@ return checks
     proof = {
         'passed': True,
         'checks': count,
-        'version': '0.5.106',
+        'version': '0.5.107',
         'runtime': str(DLL),
         'runtime_sha256': hashlib.sha256(DLL.read_bytes()).hexdigest(),
         'source_sha256': hashlib.sha256(source.encode()).hexdigest(),
@@ -944,7 +984,7 @@ return checks
         'game_launched': False,
     }
     (out_dir / 'menu-tests.json').write_text(json.dumps(proof, indent=2) + '\n', encoding='utf-8')
-    print(f'PASS {count} LuaJIT menu checks (0.5.106); mocked IO; no game launch')
+    print(f'PASS {count} LuaJIT menu checks (0.5.107); mocked IO; no game launch')
     return 0
 
 

@@ -71,6 +71,7 @@ typedef struct CdHostOptions {
     CdActiveMode active_mode;
     CdDirectorMode director_mode;
     int faster_corpse_cleanup;
+    int tactical_radio_comms;    /* 1 by default; 0 when opted out in clonedivers-host-options.json */
     int corpse_delay_seconds;    /* -1 when omitted; 0..120 when overridden */
     int corpse_turbo_reaper;     /* 1 only when explicitly enabled in JSON (default 0) */
     int target_active_units;     /* -1 when omitted; 12..8000 when overridden */
@@ -94,6 +95,7 @@ static inline CdHostOptions cd_host_options_defaults(void)
     o.active_mode = CD_MODE_AUTO;
     o.director_mode = CD_DIRECTOR_STANDARD;
     o.faster_corpse_cleanup = 1;
+    o.tactical_radio_comms = 1;
     o.corpse_delay_seconds = -1;
     o.corpse_turbo_reaper = 0;
     o.target_active_units = -1;
@@ -684,6 +686,12 @@ static inline int cd_parse_host_options_json(const char* text, size_t len, CdHos
             int b = 0;
             if (!cd_json_parse_bool_(&c, &b)) return -1;
             parsed.faster_corpse_cleanup = b;
+        } else if (cd_ascii_ieq_span_(key, klen, "tacticalRadioComms")) {
+            if (!cd_json_parse_null_(&c)) {
+                int b = 1;
+                if (!cd_json_parse_bool_(&c, &b)) return -1;
+                parsed.tactical_radio_comms = b;
+            }
         } else if (cd_ascii_ieq_span_(key, klen, "corpseDelaySeconds")) {
             if (!cd_json_parse_opt_bounded_int_(&c, 0, 120, &parsed.corpse_delay_seconds)) return -1;
         } else if (cd_ascii_ieq_span_(key, klen, "corpseTurboReaper")) {

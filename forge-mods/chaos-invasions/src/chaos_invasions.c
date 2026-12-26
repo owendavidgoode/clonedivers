@@ -289,6 +289,15 @@ static uint32_t g_ground_sequence;
 static uint32_t g_last_sent_status_epoch;
 static ChaosSharedState g_last_adopted_state;
 static int g_floor_dispatch, g_extraction;
+static uint32_t g_tracked_facilities[32];
+static uint32_t g_tracked_facility_count;
+static double g_facility_poll_age;
+static double g_last_capital_takedown_age = -1000.0;
+static int g_extraction_takedown_fired;
+static int g_escalation_takedown_fired;
+static int g_air_wing_radio_fired;
+static uint64_t g_local_radio_opts_mtime;
+static uint32_t g_local_radio_opts_size;
 static uint32_t g_em_snap_local_spawns;
 static void ChaosStampPassenger(ChaosSpawnJob* job)
 {
@@ -9303,6 +9312,9 @@ static int ChaosTryWriteAirSortiesState(unsigned mission_state)
         }
         if(ok && g_hull_feed)ok=fprintf(f,"hulls=%s\n",g_hull_feed==2?"isd":"venator")>0;
         ULONGLONG now=GetTickCount64();
+        if (ok && g_capital_takedown_seq > 0u && now < g_capital_takedown_publish_until) {
+            ok = fprintf(f, "takedown=%u,%u\n", g_capital_takedown_seq, g_capital_takedown_reason) > 0;
+        }
         for(int i=0;ok && i<CHAOS_MAX_ORBITAL_ROUNDS;++i){
             const ChaosOrbitalSalvoRound *rd=&g_skybox_orbitals.rounds[i];
             if(rd->pulse && now<rd->pulse_until)
@@ -11172,6 +11184,29 @@ static void RefreshActivePackMode(int is_poll)
     UpdateAirNoticeTheme();
 }
 
+static void RefreshLocalTacticalRadioPref(int is_poll)
+{
+    if (!g_host_options_path[0]) return;
+    uint64_t hm = 0ULL, hsz = 0ULL;
+    int st = cd_get_file_stat_100ns(g_host_options_path, &hm, &hsz);
+    if (st == 0) {
+        if (g_local_radio_opts_mtime != 0ULL || g_local_radio_opts_size != 0u) {
+            g_local_radio_opts_mtime = 0ULL;
+            g_local_radio_opts_size = 0u;
+            ChaosTacticalRadioSetEnabled(1);
+        }
+        return;
+    }
+    if (st < 0) return;
+    if (is_poll && !cd_host_file_stat_changed(g_local_radio_opts_mtime, g_local_radio_opts_size, hm, hsz)) return;
+    CdHostOptions ho;
+    if (cd_load_host_options_file(g_host_options_path, &ho) == 1) {
+        g_local_radio_opts_mtime = ho.mtime_100ns;
+        g_local_radio_opts_size = ho.file_size_bytes;
+        ChaosTacticalRadioSetEnabled(ho.tactical_radio_comms);
+    }
+}
+
 static void LoadHostOptions(int is_poll)
 {
     if (hf && self && hf->session) {
@@ -11179,6 +11214,7 @@ static void LoadHostOptions(int is_poll)
         sess.role = 0xFFFFFFFFu;
         hf->session(self, &sess);
         if (sess.role == HF_SESSION_JOINER) {
+            RefreshLocalTacticalRadioPref(is_poll);
             if (!is_poll) RefreshActivePackMode(0);
             return;
         }
@@ -11194,6 +11230,13 @@ static void LoadHostOptions(int is_poll)
         g_host_opts = ho;
         g_host_options_mtime = ho.mtime_100ns;
         g_host_options_size = ho.file_size_bytes;
+        g_local_radio_opts_mtime = ho.mtime_100ns;
+        g_local_radio_opts_size = ho.file_size_bytes;
+        ChaosTacticalRadioSetEnabled(ho.tactical_radio_comms);
+    } else if (changed && cd_load_host_options_file(g_host_options_path, &ho) == 1) {
+        g_local_radio_opts_mtime = ho.mtime_100ns;
+        g_local_radio_opts_size = ho.file_size_bytes;
+        ChaosTacticalRadioSetEnabled(ho.tactical_radio_comms);
     }
     RefreshActivePackMode(is_poll);
     if (!loaded) return;
@@ -11266,6 +11309,13 @@ static void ResetMissionStateLocked(int cleanup_active_world)
     g_last_logged_arc_phase = CD_ARC_RECON_BEACHHEAD;
     g_paused_entity_manager=g_paused_mission=0;
     g_extraction = g_floor_dispatch = 0;
+    memset(g_tracked_facilities, 0, sizeof g_tracked_facilities);
+    g_tracked_facility_count = 0u;
+    g_facility_poll_age = 0.0;
+    g_last_capital_takedown_age = -1000.0;
+    g_extraction_takedown_fired = 0;
+    g_escalation_takedown_fired = 0;
+    g_air_wing_radio_fired = 0;
     g_em_snap_local_spawns = 0u;
     memset(&g_front,0,sizeof g_front);
     g_auto_packages.resident=0;
@@ -12279,6 +12329,124 @@ static void ChaosRetirePausedPortals(uintptr_t gbase, uintptr_t mission)
     g_paused_entity_manager=g_paused_mission=0;
 }
 
+static int ChaosTriggerCapitalTakedown(uint32_t reason)
+{
+    if (!Host() || !landed || !ChaosWorkOpen() || g_capital_takedown_seq >= 3u) return 0;
+    LONG theme = InterlockedCompareExchange(&g_air_notice_theme_mode, 0L, 0L);
+    if (theme != 1L && theme != 2L) return 0;
+    if (!isfinite(clock_state.age) || clock_state.age < 25.0) return 0;
+    double min_gap = (reason == CHAOS_TAKEDOWN_REASON_EXTRACTION) ? 35.0 : 75.0;
+    if (g_capital_takedown_seq > 0u && (clock_state.age - g_last_capital_takedown_age) < min_gap) return 0;
+
+    ULONGLONG now_ms = GetTickCount64();
+    ++g_capital_takedown_seq;
+    g_capital_takedown_reason = reason;
+    g_last_capital_takedown_age = clock_state.age;
+    g_capital_takedown_publish_until = now_ms + 12000ULL;
+    (void)ChaosWriteAirSortiesState(HF_STATE_MISSION);
+    (void)ChaosAirNoticeSendTakedown(hf, self, g_capital_takedown_seq, reason, g_mission_epoch);
+    ChaosTacticalRadioScheduleTakedown(g_capital_takedown_seq, reason, now_ms);
+    if (hf && self && hf->log) {
+        hf->log(self, "CHAOS_CAPITAL_TAKEDOWN: seq=%u reason=%u epoch=%u age=%.1f theme=%ld",
+                g_capital_takedown_seq, reason, g_mission_epoch, clock_state.age, (long)theme);
+    }
+    return 1;
+}
+
+static void ServiceCapitalTakedownsAndTacticalRadio(uintptr_t gbase, int live_diff)
+{
+    ULONGLONG now_ms = GetTickCount64();
+    LONG theme = InterlockedCompareExchange(&g_air_notice_theme_mode, 0L, 0L);
+    (void)ChaosTacticalRadioServicePending(hf, self, now_ms, theme);
+    if (!Host() || !landed || !ChaosWorkOpen() || (theme != 1L && theme != 2L)) return;
+
+    /* 1. Extraction beacon / Pelican phase: splash an overhead cruiser or announce LZ hold */
+    if (g_extraction && !g_extraction_takedown_fired) {
+        g_extraction_takedown_fired = 1;
+        if (!ChaosTriggerCapitalTakedown(CHAOS_TAKEDOWN_REASON_EXTRACTION)) {
+            (void)ChaosTacticalRadioEmit(
+                TAC_CAT_EXTRACTION,
+                "EXTRACTION CORRIDOR ACTIVE // HOLD LANDING ZONE",
+                "LAMBDA EXTRACTION INBOUND // SECURE LANDING ZONE",
+                now_ms, theme);
+        }
+    }
+
+    /* 2. Outpost / Fabricator destruction (1 Hz bounded scan over current EM snapshot) */
+    if (gbase && isfinite(clock_state.age) && clock_state.age >= g_facility_poll_age + 1.0) {
+        g_facility_poll_age = clock_state.age;
+        ChaosRefreshEmSnapshot(gbase, clock_state.age);
+        if (g_em_snap.valid && g_em_snap.em_cap > 0u && g_em_snap.em_cap <= UK_EM_MAX_DESCRIPTOR_CAP) {
+            int destroyed_facility = 0;
+            uint32_t keep = 0u;
+            for (uint32_t k = 0u; k < g_tracked_facility_count; ++k) {
+                uint32_t eid = g_tracked_facilities[k];
+                if (eid && EntityAlive(eid, NULL)) {
+                    g_tracked_facilities[keep++] = eid;
+                } else if (eid) {
+                    destroyed_facility = 1;
+                }
+            }
+            g_tracked_facility_count = keep;
+            if (destroyed_facility) {
+                (void)ChaosTriggerCapitalTakedown(CHAOS_TAKEDOWN_REASON_OUTPOST);
+            }
+            for (uint32_t i = 0u; i < g_em_snap.em_cap && g_tracked_facility_count < 32u; ++i) {
+                const uint8_t* row = g_em_snap.raw + (size_t)i * UK_EM_DESCRIPTOR_STRIDE;
+                uint64_t res = 0ULL;
+                uint32_t eid = 0u;
+                memcpy(&res, row, 8u);
+                memcpy(&eid, row + 8u, 4u);
+                if (!eid || eid == UINT32_MAX || eid == g_em_snap.invalid_entity) continue;
+                if (!ChaosIsBotFabricatorResource(res) && !ChaosIsSquidOutpostResource(res)) continue;
+                int seen = 0;
+                for (uint32_t k = 0u; k < g_tracked_facility_count; ++k) {
+                    if (g_tracked_facilities[k] == eid) { seen = 1; break; }
+                }
+                if (!seen && EntityAlive(eid, NULL)) {
+                    g_tracked_facilities[g_tracked_facility_count++] = eid;
+                }
+            }
+        }
+    }
+
+    /* 3. Battle escalation / theater milestone cruiser takedown (guarantees live orbital climax on non-outpost maps too) */
+    if (!g_escalation_takedown_fired && isfinite(clock_state.age) && clock_state.age >= 155.0) {
+        int milestone = (g_tracker.mission_spawned >= 42) ||
+                        (g_ultrakill.multi_ring_spawns_total >= 42u) ||
+                        (live_diff >= 10 && clock_state.age >= 185.0);
+        if (g_host_opts.director_mode == CD_DIRECTOR_CAMPAIGN_ARC) {
+            int lull = 0;
+            CdCampaignPhase ph = cd_resolve_campaign_phase(clock_state.age, g_extraction != 0, &lull);
+            if (ph == CD_ARC_EXTRACTION_CLIMAX || (ph == CD_ARC_COUNTER_ATTACK_SURGE && clock_state.age >= 190.0)) {
+                milestone = 1;
+            }
+        }
+        if (milestone && ChaosTriggerCapitalTakedown(CHAOS_TAKEDOWN_REASON_ESCALATION)) {
+            g_escalation_takedown_fired = 1;
+        }
+    }
+
+    /* 4. Sparse high-signal tactical radio callouts (45s global / 120s category cooldown) */
+    if (!g_air_wing_radio_fired && g_ultrakill.friendly_air_runs_total >= 1u) {
+        if (ChaosTacticalRadioEmit(
+                TAC_CAT_ALLIED_WAVE,
+                "AIR WING ON STATION // CLOSE AIR SUPPORT ACTIVE",
+                "TIE FLIGHT ON STATION // STRIKE SUPPORT ACTIVE",
+                now_ms, theme)) {
+            g_air_wing_radio_fired = 1;
+        }
+    }
+    if (live_diff >= 10 && (g_tracker.total_live >= 22 || g_ultrakill.enemy_air_runs_total >= 2u) &&
+        clock_state.age >= 65.0) {
+        (void)ChaosTacticalRadioEmit(
+            TAC_CAT_ARMOR_SURGE,
+            "LONG-RANGE SENSORS // HEAVY CIS REINFORCEMENT SURGE",
+            "AUSPEX CONTACT // HEAVY REBEL REINFORCEMENTS",
+            now_ms, theme);
+    }
+}
+
 static void ChaosUpdate(HfMod* mod, float dt, void* user)
 {
     (void)mod; (void)user;
@@ -12364,7 +12532,7 @@ static void ChaosUpdate(HfMod* mod, float dt, void* user)
     g_host_options_poll -= dt;
     if (g_host_options_poll <= 0.0f) {
         g_host_options_poll = CD_HOST_OPTIONS_POLL_S;
-        if (host) LoadHostOptions(1);
+        LoadHostOptions(1);
     }
 
     /* Read-only existing config/getter observation, at most 1Hz. No cap sync or
@@ -12494,6 +12662,11 @@ static void ChaosUpdate(HfMod* mod, float dt, void* user)
         /* H4: Transmit in_mission: 0 -> 1 immediately on Tick 1 in HF_STATE_MISSION (even if Director context is still settling). */
         SendClientStatusIfNeeded(now, ChaosRequiredClientMask(g_native_faction));
         AirVisualClientTick();
+        if (InterlockedExchange(&g_capital_takedown_remote_dirty, 0L) != 0L) {
+            (void)ChaosWriteAirSortiesState(HF_STATE_MISSION);
+        }
+        (void)ChaosTacticalRadioServicePending(
+            hf, self, GetTickCount64(), InterlockedCompareExchange(&g_air_notice_theme_mode, 0L, 0L));
         /* Client / late-joiner: consume host state snapshot & keep clock aligned cleanly, NEVER spawn/mutate */
         if (landed) clock_state.age += (double)dt;
         g_share_poll -= dt;
@@ -12523,6 +12696,19 @@ static void ChaosUpdate(HfMod* mod, float dt, void* user)
             if (hf && self && hf->log) {
                 hf->log(self, "CHAOS_DIRECTOR_PHASE: mode=campaign-arc phase=%s momentum=%d age=%.1f",
                         cd_campaign_phase_name(arc_phase), g_op_momentum.score, clock_state.age);
+            }
+            if (clock_state.age >= 20.0 && arc_phase == CD_ARC_COUNTER_ATTACK_SURGE) {
+                (void)ChaosTacticalRadioEmit(
+                    TAC_CAT_PHASE,
+                    "SECTOR ESCALATION // CIS COUNTER-OFFENSIVE",
+                    "FLEET DIRECTIVE // REBEL COUNTER-ATTACK",
+                    GetTickCount64(), InterlockedCompareExchange(&g_air_notice_theme_mode, 0L, 0L));
+            } else if (clock_state.age >= 20.0 && arc_phase == CD_ARC_EXTRACTION_CLIMAX) {
+                (void)ChaosTacticalRadioEmit(
+                    TAC_CAT_PHASE,
+                    "PRIORITY ALERT // FINAL STAND — ALL SECTORS HOT",
+                    "HIGH COMMAND // MAXIMUM HOSTILE CONVERGENCE",
+                    GetTickCount64(), InterlockedCompareExchange(&g_air_notice_theme_mode, 0L, 0L));
             }
         }
     }
@@ -12607,6 +12793,8 @@ static void ChaosUpdate(HfMod* mod, float dt, void* user)
         ServiceSkyboxOrbitalStrikes(gbase, live_diff_now, living_pos, living_players, dt);
         if (!ChaosStreamCurrent(stream_epoch)) return;
         ServiceAutonomousAtteWalker(gbase, ebase, esize, live_diff_now, living_pos, living_players, dt);
+        if (!ChaosStreamCurrent(stream_epoch)) return;
+        ServiceCapitalTakedownsAndTacticalRadio(gbase, live_diff_now);
         if (!ChaosStreamCurrent(stream_epoch)) return;
     }
 
@@ -12873,6 +13061,10 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     g_host_options_mtime = 0ULL;
     g_host_options_size = 0u;
     g_host_options_poll = 0.0f;
+    g_local_radio_opts_mtime = 0ULL;
+    g_local_radio_opts_size = 0u;
+    ChaosTacticalRadioSetEnabled(1);
+    ChaosTacticalRadioEnsureAudio();
     cd_operation_momentum_reset_session(&g_op_momentum);
     cd_adaptive_frontline_init(&g_adaptive_frontline);
     g_arc_phase_logged = 0;

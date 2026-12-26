@@ -139,7 +139,43 @@ async function createCrashGitHubIssue(githubToken: string, c: CrashReportInput, 
   return null;
 }
 
-function buildSessionEmbed(s: SquadSessionInput, receivedUtc: string): Record<string, unknown> {
+function fmtDirectorLabel(dir: SquadSessionInput['director_mode']): string {
+  switch (dir) {
+    case 'campaign-arc': return 'Campaign Arc';
+    case 'adaptive-frontline': return 'Adaptive Frontline';
+    case 'behind-enemy-lines': return 'Behind Enemy Lines';
+    default: return 'Standard';
+  }
+}
+
+function resolveSessionTheme(s: SquadSessionInput, hasSquadmates: boolean): { title: string; color: number } {
+  const m = s.mode.trim().toLowerCase();
+  const hasOpMetrics = s.missions_started !== null || s.missions_completed !== null || s.squad_size !== null || s.director_mode !== 'standard' || hasSquadmates;
+  if (m === 'empire' || m === 'empiredivers') {
+    return {
+      title: `Imperial After-Action Report · ${s.launcher_version}`,
+      color: s.exit_code === 0 ? 0xdc2626 : 0xf39c12,
+    };
+  }
+  if (m === 'clonedivers' || m === 'clones' || m === 'clone' || m === 'commandos' || m === 'commando' || m === 'delta') {
+    return {
+      title: `Republic After-Action Report · ${s.launcher_version}`,
+      color: s.exit_code === 0 ? 0x38bdf8 : 0xf39c12,
+    };
+  }
+  if (hasOpMetrics && (m === 'regular' || m === 'vanilla' || m === 'helldivers')) {
+    return {
+      title: `SEAF After-Action Report · ${s.launcher_version}`,
+      color: s.exit_code === 0 ? 0x2ecc71 : 0xf39c12,
+    };
+  }
+  return {
+    title: `Squad Session · ${s.launcher_version}`,
+    color: s.exit_code === 0 ? 0x2ecc71 : 0xf39c12,
+  };
+}
+
+function buildSessionEmbed(s: SquadSessionInput, receivedUtc: string, squadmates: string[] = []): Record<string, unknown> {
   const fields = [
     { name: 'Player', value: formatSafeCodeCell(s.player), inline: true },
     { name: 'Mode / Tier', value: formatSafeCodeCell([s.mode, s.perf_tier].filter(Boolean).join(' · ')), inline: true },
@@ -148,11 +184,29 @@ function buildSessionEmbed(s: SquadSessionInput, receivedUtc: string): Record<st
     { name: 'Exit / Duration', value: `Exit ${s.exit_code}` + (s.duration_sec !== null ? ` (${Math.round(s.duration_sec / 60)}m)` : ''), inline: true },
     { name: 'GPU / RAM', value: formatSafeCodeCell([s.gpu, s.ram_gb !== null ? `${s.ram_gb} GB` : ''].filter(Boolean).join(' · ')), inline: true },
   ];
+  if (s.director_mode !== 'standard' || s.missions_started !== null || s.squad_size !== null) {
+    fields.push({ name: 'Battle Director', value: `\`${fmtDirectorLabel(s.director_mode)}\``, inline: true });
+  }
+  if (s.missions_started !== null || s.missions_completed !== null || s.squad_size !== null) {
+    const opParts: string[] = [];
+    if (s.missions_started !== null || s.missions_completed !== null) {
+      opParts.push(`${s.missions_completed ?? 0}/${s.missions_started ?? s.missions_completed ?? 0} missions`);
+    }
+    if (s.squad_size !== null) {
+      opParts.push(s.squad_size > 1 ? `${s.squad_size}-trooper squad` : 'solo');
+    }
+    fields.push({ name: 'Operation Tally', value: `\`${opParts.join(' · ')}\``, inline: true });
+  }
+  if (squadmates.length > 0) {
+    fields.push({ name: 'Squadmates', value: squadmates.map(p => formatSafeCodeCell(p)).join(', '), inline: true });
+  }
   if (s.host_label) fields.push({ name: 'Host', value: formatSafeCodeCell(s.host_label), inline: true });
+  if (s.flight_recorder_tag) fields.push({ name: 'Flight Recorder', value: formatSafeCodeCell(s.flight_recorder_tag), inline: false });
+  const theme = resolveSessionTheme(s, squadmates.length > 0);
   return {
-    title: `Squad Session · ${s.launcher_version}`,
+    title: theme.title,
     description: s.status_summary ? formatSafeCodeCell(s.status_summary) : undefined,
-    color: s.exit_code === 0 ? 0x2ecc71 : 0xf39c12,
+    color: theme.color,
     fields,
     timestamp: receivedUtc,
   };
@@ -237,7 +291,8 @@ export default {
           `).bind(cutoff2h).all()).results;
           const sessions = (await env.DB.prepare(`
             SELECT id, received_utc, player, host_label, launcher_version, match_hash,
-                   mode, perf_tier, gpu, ram_gb, duration_sec, exit_code, avg_fps, low1_fps, status_summary
+                   mode, perf_tier, gpu, ram_gb, duration_sec, exit_code, avg_fps, low1_fps, status_summary,
+                   director_mode, missions_started, missions_completed, squad_size, flight_recorder_tag
             FROM (
               SELECT *, ROW_NUMBER() OVER (PARTITION BY player ORDER BY received_utc DESC, id DESC) AS rn
               FROM squad_sessions
@@ -318,18 +373,38 @@ export default {
         const now = Date.now();
         const receivedUtc = new Date(now).toISOString();
         const cutoff24h = new Date(now - 24 * 3600_000).toISOString();
+        const cutoff2h = new Date(now - 2 * 3600_000).toISOString();
         const cutoff1h = new Date(now - 3600_000).toISOString();
         const inserted = await env.DB.prepare(`
-          INSERT INTO squad_sessions(id,received_utc,player,host_label,launcher_version,match_hash,mode,perf_tier,gpu,ram_gb,duration_sec,exit_code,avg_fps,low1_fps,status_summary)
-          SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
+          INSERT INTO squad_sessions(
+            id,received_utc,player,host_label,launcher_version,match_hash,mode,perf_tier,gpu,ram_gb,
+            duration_sec,exit_code,avg_fps,low1_fps,status_summary,
+            director_mode,missions_started,missions_completed,squad_size,flight_recorder_tag
+          )
+          SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
           WHERE (SELECT COUNT(*) FROM squad_sessions WHERE received_utc >= ?) < ? AND ${DISCORD_BUDGET}
         `).bind(
           id, receivedUtc, s.player, s.host_label, s.launcher_version, s.match_hash,
           s.mode, s.perf_tier, s.gpu, s.ram_gb, s.duration_sec, s.exit_code, s.avg_fps, s.low1_fps, s.status_summary,
+          s.director_mode, s.missions_started, s.missions_completed, s.squad_size, s.flight_recorder_tag,
           cutoff24h, DAILY_REPORT_LIMIT, env.DISCORD_WEBHOOK_URL ? 1 : 0, cutoff1h, cutoff1h, cutoff1h, HOURLY_DISCORD_LIMIT
         ).run();
         if (!inserted.meta.changes) return json({ error: 'Try later' }, 429);
-        await postDiscordWebhook(env.DISCORD_WEBHOOK_URL, buildSessionEmbed(s, receivedUtc));
+        let squadmates: string[] = [];
+        if (env.DISCORD_WEBHOOK_URL && s.match_hash && /^[a-z0-9]{1,16}-[0-9a-f]{4}$/i.test(s.match_hash)) {
+          try {
+            const peerRows = (await env.DB.prepare(`
+              SELECT DISTINCT player FROM squad_presence
+              WHERE LOWER(match_hash) = LOWER(?) AND updated_utc >= ? AND LOWER(player) <> LOWER(?) AND LOWER(player) <> 'anonymous'
+              ORDER BY updated_utc DESC
+              LIMIT 3
+            `).bind(s.match_hash, cutoff2h, s.player).all<{ player: string }>()).results;
+            squadmates = peerRows.map(r => r.player).filter(Boolean);
+          } catch {
+            // Best-effort correlation against optional squad_presence table.
+          }
+        }
+        await postDiscordWebhook(env.DISCORD_WEBHOOK_URL, buildSessionEmbed(s, receivedUtc, squadmates));
         return json({ ok: true, id });
       }
       if (request.method === 'POST' && path === '/launcher') {

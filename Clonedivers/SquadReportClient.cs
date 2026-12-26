@@ -21,7 +21,19 @@ public sealed record SquadSessionReport(
     [property: JsonPropertyName("durationSec")] double? DurationSec = null,
     [property: JsonPropertyName("avgFps")] double? AvgFps = null,
     [property: JsonPropertyName("low1Fps")] double? Low1Fps = null,
-    [property: JsonPropertyName("statusSummary")] string? StatusSummary = null);
+    [property: JsonPropertyName("statusSummary")] string? StatusSummary = null,
+    [property: JsonPropertyName("directorMode")] string? DirectorMode = null,
+    [property: JsonPropertyName("missionsStarted")] int? MissionsStarted = null,
+    [property: JsonPropertyName("missionsCompleted")] int? MissionsCompleted = null,
+    [property: JsonPropertyName("squadSize")] int? SquadSize = null,
+    [property: JsonPropertyName("flightRecorderTag")] string? FlightRecorderTag = null);
+
+public sealed record SquadSessionOperationMetrics(
+    int? MissionsStarted,
+    int? MissionsCompleted,
+    int? SquadSize,
+    double? ObservedSeconds,
+    string? FlightRecorderTag);
 
 public sealed record SquadCrashReport(
     [property: JsonPropertyName("player")] string Player,
@@ -259,6 +271,119 @@ public sealed class SquadReportClient
     static readonly Regex SafeOptionalMaskTokenRegex = new(@"^[0-9a-f]{1,8}$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     static readonly Regex SafePerfTierTokenRegex = new(@"^[a-zA-Z0-9 _.-]{1,32}$", RegexOptions.CultureInvariant);
     static readonly Regex SafePresenceIdTokenRegex = new(@"^[0-9a-f]{16,32}$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    static readonly Regex SafeFlightRecorderTagRegex = new(@"^trig=[A-Za-z0-9_+.,:=()-]{1,64}$", RegexOptions.CultureInvariant);
+
+    public static string? SanitizeFlightRecorderTag(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var trimmed = raw.Trim();
+        const string marker = "flight_recorder:";
+        int idx = trimmed.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+        if (idx >= 0) trimmed = trimmed[(idx + marker.Length)..].Trim();
+        int space = trimmed.IndexOfAny([' ', '\t', '\r', '\n']);
+        if (space > 0) trimmed = trimmed[..space];
+        if (!SafeFlightRecorderTagRegex.IsMatch(trimmed)) return null;
+        if (SupportIdRegex.IsMatch(trimmed) || HexSecretRegex.IsMatch(trimmed) || UploadIpv4.IsMatch(trimmed))
+            return null;
+        return trimmed;
+    }
+
+    public static SquadSessionOperationMetrics ExtractSessionOperationMetrics(
+        string? installRoot,
+        CrashTriageResult? triage,
+        int? lobbyPeerCount = null)
+    {
+        string? flightTag = null;
+        if (triage?.RelevantLogLines is { Count: > 0 } lines)
+        {
+            foreach (var line in lines)
+            {
+                if (line != null && line.Contains("flight_recorder:", StringComparison.OrdinalIgnoreCase))
+                {
+                    flightTag = SanitizeFlightRecorderTag(line);
+                    if (flightTag != null) break;
+                }
+            }
+        }
+
+        int? started = null;
+        int? completed = null;
+        double? observedSec = null;
+        bool hasLobbyMemberActivity = false;
+        bool hasSessionRecord = false;
+
+        if (!string.IsNullOrWhiteSpace(installRoot) &&
+            triage is not (null or { Kind: CrashKind.NoSession }) &&
+            triage.SessionId is { Length: > 0 } sessionId &&
+            sessionId.IndexOfAny(['/', '\\', ':']) < 0)
+        {
+            try
+            {
+                FileSafety.ValidateLeaf(sessionId);
+                var root = Path.GetFullPath(installRoot);
+                var path = Path.Combine(root, "logs", "sessions", sessionId, "result.json");
+                if (File.Exists(path))
+                {
+                    using var doc = CrashTriage.ReadSessionResult(path, FileShare.ReadWrite | FileShare.Delete);
+                    var record = doc.RootElement;
+                    bool stampMatches = true;
+                    if (triage.CompletedUtc is { } expectedUtc)
+                    {
+                        stampMatches = record.ValueKind == JsonValueKind.Object &&
+                                       record.TryGetProperty("completedUtc", out var stamp) &&
+                                       stamp.ValueKind == JsonValueKind.String &&
+                                       DateTimeOffset.TryParse(stamp.GetString(), out var recordedUtc) &&
+                                       recordedUtc == expectedUtc;
+                    }
+                    if (stampMatches && record.ValueKind == JsonValueKind.Object)
+                    {
+                        hasSessionRecord = true;
+                        if (record.TryGetProperty("observedSeconds", out var obsEl) &&
+                            obsEl.ValueKind == JsonValueKind.Number &&
+                            obsEl.TryGetDouble(out var obsVal) &&
+                            double.IsFinite(obsVal) && obsVal >= 0d)
+                        {
+                            observedSec = Math.Round(obsVal, 2);
+                        }
+                        if (record.TryGetProperty("backendRequests", out var reqsEl) && reqsEl.ValueKind == JsonValueKind.Array)
+                        {
+                            int sCount = 0, eCount = 0, inspected = 0;
+                            foreach (var item in reqsEl.EnumerateArray())
+                            {
+                                if (++inspected > 4096) break;
+                                if (item.ValueKind != JsonValueKind.Object ||
+                                    !item.TryGetProperty("path", out var pEl) ||
+                                    pEl.ValueKind != JsonValueKind.String)
+                                    continue;
+                                var reqPath = pEl.GetString() ?? "";
+                                if (string.Equals(reqPath, "/Operation/Mission/Start", StringComparison.OrdinalIgnoreCase))
+                                    sCount++;
+                                else if (string.Equals(reqPath, "/Operation/Mission/end", StringComparison.OrdinalIgnoreCase))
+                                    eCount++;
+                                else if (reqPath.StartsWith("/lobby/", StringComparison.OrdinalIgnoreCase) &&
+                                         reqPath.EndsWith("/member", StringComparison.OrdinalIgnoreCase))
+                                    hasLobbyMemberActivity = true;
+                            }
+                            started = Math.Clamp(sCount, 0, 99);
+                            completed = Math.Clamp(eCount, 0, 99);
+                        }
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException or JsonException or ArgumentException or NotSupportedException)
+            {
+                // Operation metrics are strictly best-effort and never fail triage.
+            }
+        }
+
+        int? squadSize = null;
+        if (lobbyPeerCount is > 0)
+            squadSize = Math.Clamp(1 + lobbyPeerCount.Value, 1, 4);
+        else if (hasSessionRecord)
+            squadSize = hasLobbyMemberActivity ? 2 : 1;
+
+        return new SquadSessionOperationMetrics(started, completed, squadSize, observedSec, flightTag);
+    }
 
     public static bool IsValidPresenceId(string? presenceId) =>
         !string.IsNullOrWhiteSpace(presenceId) && SafePresenceIdTokenRegex.IsMatch(presenceId.Trim());
@@ -521,7 +646,12 @@ public sealed class SquadReportClient
             DurationSec = CleanFinite(r.DurationSec),
             AvgFps = CleanFinite(r.AvgFps),
             Low1Fps = CleanFinite(r.Low1Fps),
-            StatusSummary = string.IsNullOrWhiteSpace(r.StatusSummary) ? null : ScrubUploadText(r.StatusSummary, 240)
+            StatusSummary = string.IsNullOrWhiteSpace(r.StatusSummary) ? null : ScrubUploadText(r.StatusSummary, 240),
+            DirectorMode = string.IsNullOrWhiteSpace(r.DirectorMode) ? null : NormalizeDirectorMode(r.DirectorMode),
+            MissionsStarted = r.MissionsStarted is { } ms && ms >= 0 ? Math.Min(ms, 99) : null,
+            MissionsCompleted = r.MissionsCompleted is { } mc && mc >= 0 ? Math.Min(mc, 99) : null,
+            SquadSize = r.SquadSize is >= 1 and <= 4 ? r.SquadSize : null,
+            FlightRecorderTag = SanitizeFlightRecorderTag(r.FlightRecorderTag)
         };
 
     public static SquadCrashReport SanitizeCrashReport(SquadCrashReport r)

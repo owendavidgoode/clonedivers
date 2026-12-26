@@ -37,6 +37,7 @@ local last_sortie_session,last_sortie_raw
 local active_sortie_world = nil
 local active_sorties = {}
 local hull_request,last_pulse,bolts=nil,0,{}
+local last_takedown_seq,pending_takedown_seq,pending_takedown_reason=0,0,1
 -- Each surface spawn creates a distinct origins table and one persistent
 -- entry per living capital. Neither array position nor mesh identifies a hull.
 local world_exists
@@ -608,6 +609,7 @@ local function service_air_sorties(dt)
     if w~=active_sortie_world then
         destroy_all_sortie_units(s)
         active_sortie_world=w
+        last_takedown_seq,pending_takedown_seq=0,0
     end
     if not w then
         if receipt_pending then publish_air_receipt(0) end
@@ -619,6 +621,7 @@ local function service_air_sorties(dt)
             destroy_all_sortie_units(s)
             last_sortie_session=active_session
             last_sortie_seq,last_pulse=0,0
+            last_takedown_seq,pending_takedown_seq=0,0
             last_sortie_raw=nil
         end
         local f=(active_session~=nil) and io.open(air_sorties_path,'rb') or nil
@@ -632,9 +635,18 @@ local function service_air_sorties(dt)
                 if f_sess and f_state and f_sess==active_session then
                     if f_state~=4 then
                         destroy_all_sortie_units(s)
+                        last_takedown_seq,pending_takedown_seq=0,0
                     else
                         local feed=raw:match('\nhulls=([a-z]+)\n')
                         hull_request=(feed=='venator' or feed=='isd') and feed or nil
+                        local td_s,td_r=raw:match('\ntakedown=(%d+),(%d+)\n')
+                        if td_s then
+                            local ts=tonumber(td_s)
+                            if ts and ts>last_takedown_seq then
+                                pending_takedown_seq=ts
+                                pending_takedown_reason=tonumber(td_r) or 1
+                            end
+                        end
                         read_pulses(s,w,raw)
                         for serial in raw:gmatch('\ncancel=(%d+)%f[%D]') do
                             local id=tonumber(serial)
@@ -663,6 +675,17 @@ local function service_air_sorties(dt)
                     end
                 end
                 last_sortie_raw=raw
+            end
+        end
+        if pending_takedown_seq>last_takedown_seq then
+            local fleet=rawget(_G,'ClonediversCisFleet')
+            if type(fleet)=='table' and fleet.world==w and fleet.scene=='surface'
+               and type(fleet.trigger_takedown)=='function' then
+                local rmap={[1]='outpost',[2]='escalation',[3]='extraction'}
+                local ok_td,started=pcall(fleet.trigger_takedown,pending_takedown_seq,rmap[pending_takedown_reason] or 'objective')
+                if ok_td and (started or (tonumber(fleet.last_takedown_seq) or 0)>=pending_takedown_seq) then
+                    last_takedown_seq=pending_takedown_seq
+                end
             end
         end
     end

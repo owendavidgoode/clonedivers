@@ -39,8 +39,8 @@ def compile_lua_addon(source_path: Path = CIS_FLEET_LUA) -> tuple[Key, P.Generat
     """Compile cis_fleet.lua into a Bingus Shared Loader SLIM MAIN resource."""
     source = source_path.read_bytes()
     require(b"-- HD2-Addon: mods/clonedivers/cis_fleet" in source, "Missing HD2-Addon header in cis_fleet.lua")
-    require(b"ClonediversEmpireFleet" in source and b"revision = '0.4.0'" in source,
-            "cis_fleet.lua missing Empire GCW v0.4.0 support")
+    require(b"ClonediversEmpireFleet" in source and (b"revision = '0.5.0'" in source or b"revision = '0.4.0'" in source),
+            "cis_fleet.lua missing Empire GCW v0.5.0 support")
     spec = importlib.util.spec_from_file_location("addon_packer", ADDON_PACKER)
     require(spec is not None and spec.loader is not None, f"Missing addon packer {ADDON_PACKER}")
     packer = importlib.util.module_from_spec(spec)

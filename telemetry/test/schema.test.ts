@@ -69,11 +69,33 @@ test('validates squad sessions in both snake_case and camelCase and strips extra
     avgFps: 58.2,
     low1Fps: 41.0,
     statusSummary: 'Ready',
+    directorMode: 'Campaign-Arc',
+    missionsStarted: 3,
+    missionsCompleted: 2,
+    squadSize: 4,
+    flightRecorderTag: 'trig=join_stall(state=5,12000ms,game.dll+0x1234)',
   });
   assert.equal(camel.player, 'Johnson');
   assert.equal(camel.launcher_version, 'linux-0.9.3');
   assert.equal(camel.perf_tier, 'reduced512');
   assert.equal(camel.low1_fps, 41.0);
+  assert.equal(camel.director_mode, 'campaign-arc');
+  assert.equal(camel.missions_started, 3);
+  assert.equal(camel.missions_completed, 2);
+  assert.equal(camel.squad_size, 4);
+  assert.equal(camel.flight_recorder_tag, 'trig=join_stall(state=5,12000ms,game.dll+0x1234)');
+
+  for (const badSession of [
+    { player: 'Owen', launcherVersion: '2.8.0', directorMode: 'unknown-director' },
+    { player: 'Owen', launcherVersion: '2.8.0', missionsStarted: -1 },
+    { player: 'Owen', launcherVersion: '2.8.0', missionsCompleted: 100 },
+    { player: 'Owen', launcherVersion: '2.8.0', squadSize: 5 },
+    { player: 'Owen', launcherVersion: '2.8.0', flightRecorderTag: 'C:\\Users\\Owen\\log.txt' },
+    { player: 'Owen', launcherVersion: '2.8.0', flightRecorderTag: 'trig=76561198000000000' },
+    { player: 'Owen', launcherVersion: '2.8.0', flightRecorderTag: 'trig=198.51.100.4' },
+  ]) {
+    assert.throws(() => validateSession(badSession));
+  }
 });
 
 test('validates crash reports, rejects HarmlessQuit/Clean, and sanitizes paths and tokens', () => {

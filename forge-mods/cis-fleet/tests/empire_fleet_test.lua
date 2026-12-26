@@ -375,6 +375,20 @@ for _, row in ipairs(fleet.units) do
     end
 end
 
+-- 4b. Empire Galactic Civil War Capital-Ship Takedowns (ISD/Arquitens broadside splashes Rebel Nebulon-B / CR90)
+check(fleet.trigger_takedown(1, 'outpost') == true, 'Empire takedown #1 should start')
+check(fleet.takedown ~= nil and (fleet.takedown.cap.kind == 'nebulon' or fleet.takedown.cap.kind == 'cr90'),
+    'Empire takedown #1 should target Rebel escort frigate/corvette first')
+run(40, 0.1)
+check(#ClonediversEmpireFleet.orbital_origins.enemy == 4, 'doomed Rebel hull not withdrawn from orbital_origins')
+run(30, 0.1)
+check(fleet.last_shockwave ~= nil and fleet.last_shockwave.faction == 'empire' and fleet.last_shockwave.seq == 1,
+    'Empire Stage 3 shockwave missing')
+run(45, 0.1)
+check(fleet.takedown == nil and fleet.takedowns_completed == 1 and #fleet.enemy_caps == 4,
+    'Empire takedown #1 completion state mismatch')
+check(spawned == spawns_at_surface_start and fleet.count == 45, 'Empire takedown leaked Stingray units')
+
 -- 5. Dead-hull pruning + Empire fallback safety (enemy fallback never uses ISD hexes)
 fleet.friendly_caps[1].row.unit.alive = false
 run(3)

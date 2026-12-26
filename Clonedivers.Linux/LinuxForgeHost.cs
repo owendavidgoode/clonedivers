@@ -50,6 +50,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
     PackSizePreview cachedSizePreview => sizePreview.Current;
     string battleDirectorMode = ForgeDirectorConfig.Standard;
     bool legoArcadeEnabled;
+    bool tacticalRadioComms = true;
     IReadOnlyList<ForgeSquadMemberState> squadLobby = [];
     string? selectedSquadHostKey;
     string? lastPresenceSignature;
@@ -118,11 +119,12 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         discordRpc.Enabled = !preview && preferences.DiscordRpcEnabled;
         if (!preview)
         {
-            (battleDirectorMode, legoArcadeEnabled) = ForgeDirectorConfig.LoadCompanionPrefs(LinuxForgePreferences.PathName);
-            if (ForgeDirectorConfig.TryReadFromHostOptions(preferences.InstallRoot, out var diskDirector, out var diskLego))
+            (battleDirectorMode, legoArcadeEnabled, tacticalRadioComms) = ForgeDirectorConfig.LoadCompanionPrefsWithRadio(LinuxForgePreferences.PathName);
+            if (ForgeDirectorConfig.TryReadFromHostOptions(preferences.InstallRoot, out var diskDirector, out var diskLego, out var diskRadio))
             {
                 battleDirectorMode = diskDirector;
                 if (diskLego.HasValue) legoArcadeEnabled = diskLego.Value;
+                tacticalRadioComms = diskRadio;
             }
         }
 
@@ -225,23 +227,23 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         discordRpc.SetPresence(state, details, ForgeTacticalCopy.DiscordPresenceImageKey(preferences.Mode), partySize, 4);
     }
 
-    void SaveCompanionPrefs() => ForgeDirectorConfig.SaveCompanionPrefs(LinuxForgePreferences.PathName, battleDirectorMode, legoArcadeEnabled);
+    void SaveCompanionPrefs() => ForgeDirectorConfig.SaveCompanionPrefs(LinuxForgePreferences.PathName, battleDirectorMode, legoArcadeEnabled, tacticalRadioComms);
 
     void SyncHostMutatorFile(bool requireInstall = false)
     {
         if (preview) return;
         var root = player?.ResolvedInstallRoot ?? preferences.InstallRoot;
         if (!requireInstall && string.IsNullOrWhiteSpace(root)) return;
-        PersistHostOptions(root, preferences.ToHostMutatorOptions(), battleDirectorMode, legoArcadeEnabled);
+        PersistHostOptions(root, preferences.ToHostMutatorOptions(), battleDirectorMode, legoArcadeEnabled, tacticalRadioComms);
     }
 
-    internal static void PersistHostOptions(string? root, HostMutatorOptions options, string? directorMode = null, bool? legoArcade = null)
+    internal static void PersistHostOptions(string? root, HostMutatorOptions options, string? directorMode = null, bool? legoArcade = null, bool? tacticalRadioComms = null)
     {
         if (!Directory.Exists(root)) throw new DirectoryNotFoundException("Cannot save host rules. Check the Forge installation folder.");
-        var adjusted = directorMode == null && legoArcade == null
+        var adjusted = directorMode == null && legoArcade == null && tacticalRadioComms == null
             ? options
-            : ForgeDirectorConfig.WriteHostOptions(root, options, directorMode, legoArcade);
-        if (directorMode == null && legoArcade == null)
+            : ForgeDirectorConfig.WriteHostOptions(root, options, directorMode, legoArcade, tacticalRadioComms);
+        if (directorMode == null && legoArcade == null && tacticalRadioComms == null)
             HostMutatorConfig.Write(root, options);
         UltrakillRuntimeProfile.SyncEngineFiles(root, adjusted.IsUltrakillTheater);
     }
@@ -493,6 +495,9 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
 
         if (!preview && preferences.ShareSessionReports)
         {
+            var installRoot = player?.ResolvedInstallRoot ?? preferences.InstallRoot;
+            int? peerCount = preferences.ShareSquadPresence ? squadLobby.Count(m => !m.IsSelf) : null;
+            var opMetrics = SquadReportClient.ExtractSessionOperationMetrics(installRoot, triage, peerCount);
             var report = new SquadSessionReport(
                 Player: preferences.PlayerLabel ?? "Anonymous",
                 LauncherVersion: AppInfo.Version,
@@ -503,10 +508,15 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
                 PerfTier: currentTier,
                 Gpu: cachedHardware.GpuName,
                 RamGb: cachedHardware.RamGb,
-                DurationSec: durationSec,
+                DurationSec: durationSec ?? opMetrics.ObservedSeconds,
                 AvgFps: null,
                 Low1Fps: null,
-                StatusSummary: triage.Summary);
+                StatusSummary: triage.Summary,
+                DirectorMode: battleDirectorMode,
+                MissionsStarted: opMetrics.MissionsStarted,
+                MissionsCompleted: opMetrics.MissionsCompleted,
+                SquadSize: opMetrics.SquadSize,
+                FlightRecorderTag: opMetrics.FlightRecorderTag);
             squadReporter.ReportSessionCompletedFireAndForget(report, triage, () => preferences.ShareSessionReports);
         }
     }
@@ -859,7 +869,8 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             OptionalModMask: ComputeOptionalModMask(),
             SquadLobby: !preview && preferences.ShareSquadPresence ? squadLobby : [],
             SquadSharingEnabled: preferences.ShareSquadPresence,
-            SelectedSquadHostKey: selectedSquadHostKey);
+            SelectedSquadHostKey: selectedSquadHostKey,
+            TacticalRadioComms: tacticalRadioComms);
     }
 
     public ForgeSetupState GetSetupState() => throw new NotSupportedException("Linux uses native official setup.");
@@ -993,6 +1004,28 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         catch (Exception e)
         {
             toastNotice = "Couldn't save Battle Director: " + e.Message;
+            ReportLauncherOp("mode_switch", "failed", SquadReportClient.ClassifyLauncherError(e), e.Message);
+        }
+        Notify();
+        return Task.CompletedTask;
+    }
+
+    public Task SetTacticalRadioCommsAsync(bool enabled)
+    {
+        if (preview || operations.Busy || disposed) return Task.CompletedTask;
+        try
+        {
+            tacticalRadioComms = enabled;
+            IForgePreferenceFeedback.Save(SaveCompanionPrefs, PreferenceSaveFailed);
+            SyncHostMutatorFile();
+            if (player?.SessionActive == true)
+                toastNotice = enabled
+                    ? "Tactical Star Wars Radio & Holocomm enabled — applies live within 2s."
+                    : "Tactical Star Wars Radio & Holocomm muted — applies live within 2s.";
+        }
+        catch (Exception e)
+        {
+            toastNotice = "Couldn't save Tactical Star Wars Radio: " + e.Message;
             ReportLauncherOp("mode_switch", "failed", SquadReportClient.ClassifyLauncherError(e), e.Message);
         }
         Notify();
@@ -1727,7 +1760,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         var triage = lastTriage ?? (hasInstall ? await Task.Run(() => CrashTriage.AnalyzeLastSession(installRoot, st, tier), ct) : null);
         if (context != GetHomeState().DiagnosticsContext)
             throw new InvalidOperationException("Settings changed while the session report was loading.");
-        var discordReport = DiscordReportFormatter.Format(new DiscordReportInput(
+        var reportInput = new DiscordReportInput(
             AppVersion: AppInfo.Version,
             Platform: "Linux",
             GameBuild: HellForgePack.SupportedBuild,
@@ -1743,7 +1776,10 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             Triage: triage,
             RedactUserPaths: true,
             SquidSkin: preferences.SquidSkin,
-            HostTheaterPreset: preferences.HostTheaterPreset));
+            HostTheaterPreset: preferences.HostTheaterPreset);
+        var discordReport = DiscordReportFormatter.Format(reportInput);
+        int? peerCount = !preview && preferences.ShareSquadPresence ? squadLobby.Count(m => !m.IsSelf) : null;
+        var afterActionReport = DiscordReportFormatter.FormatAfterActionReport(reportInput, battleDirectorMode, legoArcadeEnabled, peerCount);
 
         var health = new List<ForgeHealthItem>
         {
@@ -1760,7 +1796,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         sb.AppendLine($"Installation: {installRoot ?? "Not connected"}");
         sb.AppendLine($"Disk Usage: {diskSummary}");
         sb.AppendLine($"Mode: {preferences.Mode} · EnemySkin={preferences.EnemySkin} · SquidSkin={preferences.SquidSkin} · Delta={preferences.DeltaSquad} · PerfTier={preferences.PerformanceTier} · Texture={preferences.Texture}");
-        sb.AppendLine($"Host Rules: Theater={preferences.HostTheaterPreset} · Director={battleDirectorMode} · Chaos={preferences.HostChaosIntensity} · HeavySeaf={preferences.HostHeavySeaf} · FasterCorpseCleanup={preferences.HostFasterCorpseCleanup} · LegoArcade={legoArcadeEnabled}");
+        sb.AppendLine($"Host Rules: Theater={preferences.HostTheaterPreset} · Director={battleDirectorMode} · Chaos={preferences.HostChaosIntensity} · HeavySeaf={preferences.HostHeavySeaf} · FasterCorpseCleanup={preferences.HostFasterCorpseCleanup} · LegoArcade={legoArcadeEnabled} · TacticalRadio={tacticalRadioComms}");
         var swapPart = cachedHardware.SwapGb > 0 ? $", {cachedHardware.SwapGb:0.#} GB Swap" : "";
         sb.AppendLine($"Hardware: {cachedHardware.GpuName} ({cachedHardware.VramGb:0.#} GB VRAM, {cachedHardware.RamGb:0.#} GB RAM{swapPart})");
         if (!preview) sb.AppendLine($"Memory Telemetry: {memoryTracker.FormatSummaryLine()}");
@@ -1787,7 +1823,8 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             UpdateMessage: updateMessage,
             SoundEffectsEnabled: preferences.SoundEffectsEnabled,
             DiscordRpcEnabled: preferences.DiscordRpcEnabled,
-            MinimizeToTray: preferences.MinimizeToTray);
+            MinimizeToTray: preferences.MinimizeToTray,
+            AfterActionReportText: afterActionReport);
     }
 
     public Task<string?> SaveSupportReportAsync()

@@ -42,7 +42,7 @@ extract_checked() {
     if find "$target" -type l -print -quit | grep -q .; then echo 'Unexpected archive link' >&2; return 1; fi
 }
 check_pair() {
-    local root=$1 version=$2 expected_bridge=${3:-2.7.0}
+    local root=$1 version=$2 expected_bridge=${3:-2.8.0}
     [[ -x "$root/clonedivers" && -f "$root/forge/LICENSE-CLONEDIVERS.txt" && -f "$root/preset.json" ]]
     [[ $(jq -r .versions.linux "$root/clonedivers-forge-channel.json") == "$version" ]]
     [[ $(jq -r .versions.bridge "$root/clonedivers-forge-channel.json") == "$expected_bridge" ]]
@@ -75,7 +75,7 @@ extract="$qa/candidate"
 portable="$qa/portable"
 extract_checked "$archive" "$extract"
 diff -u <(jq -S . "$extract/clonedivers-forge-channel.json") <(jq -S 'del(.url,.size,.sha256,.signature)' clonedivers-forge-channel.json)
-[[ $(jq -r .url clonedivers-forge-channel.json) == "https://github.com/owendavidgoode/clonedivers/releases/download/linux-v2.7.0/$archive" ]]
+[[ $(jq -r .url clonedivers-forge-channel.json) == "https://github.com/owendavidgoode/clonedivers/releases/download/linux-v2.8.0/$archive" ]]
 [[ $(jq -r .size clonedivers-forge-channel.json) == $(stat -c %s "$archive") ]]
 [[ $(jq -r .sha256 clonedivers-forge-channel.json) == $(sha256sum "$archive" | cut -d' ' -f1) ]]
 if jq -e 'has("signature")' clonedivers-forge-channel.json > /dev/null; then
@@ -124,7 +124,7 @@ subprocess.run(
 )
 PY
 fi
-check_pair "$extract" 2.7.0 2.7.0
+check_pair "$extract" 2.8.0 2.8.0
 check_preserved 'fresh portable candidate'
 
 # Upgrade the same portable directory from the real old package. Check the
@@ -133,13 +133,13 @@ extract_checked "$qa/baseline/$archive" "$portable"
 check_pair "$portable" 0.8.0 0.4.0
 check_preserved 'portable 0.8.0'
 extract_checked "$archive" "$portable"
-check_pair "$portable" 2.7.0 2.7.0
+check_pair "$portable" 2.8.0 2.8.0
 for file in clonedivers forge/companion.json forge/HellForge.Launcher.ClonediversBridge clonedivers-forge-channel.json preset.json; do
     cmp "$extract/$file" "$portable/$file"
 done
-check_preserved 'portable 0.8.0 -> 2.7.0 overlay upgrade'
+check_preserved 'portable 0.8.0 -> 2.8.0 overlay upgrade'
 
-[[ $(dpkg-deb -f "$deb" Package) == clonedivers && $(dpkg-deb -f "$deb" Version) == 2.7.0 && $(dpkg-deb -f "$deb" Architecture) == amd64 ]]
+[[ $(dpkg-deb -f "$deb" Package) == clonedivers && $(dpkg-deb -f "$deb" Version) == 2.8.0 && $(dpkg-deb -f "$deb" Architecture) == amd64 ]]
 [[ $(dpkg-deb -f "$qa/baseline/$deb" Package) == clonedivers && $(dpkg-deb -f "$qa/baseline/$deb" Version) == 0.8.0 && $(dpkg-deb -f "$qa/baseline/$deb" Architecture) == amd64 ]]
 sudo apt-get update -qq
 sudo apt-get install -y "$qa/baseline/$deb"
@@ -148,9 +148,9 @@ check_pair /usr/lib/clonedivers 0.8.0 0.4.0
 /usr/bin/clonedivers --version | grep -Fx 'Clonedivers Forge Linux 0.8.0'
 check_preserved 'deb 0.8.0 installed'
 sudo apt-get install -y "$artifacts/$deb"
-[[ $(dpkg-query -W -f='${Status} ${Version}' clonedivers) == 'install ok installed 2.7.0' ]]
-check_pair /usr/lib/clonedivers 2.7.0 2.7.0
-/usr/bin/clonedivers --version | grep -Fx 'Clonedivers Forge Linux 2.7.0'
+[[ $(dpkg-query -W -f='${Status} ${Version}' clonedivers) == 'install ok installed 2.8.0' ]]
+check_pair /usr/lib/clonedivers 2.8.0 2.8.0
+/usr/bin/clonedivers --version | grep -Fx 'Clonedivers Forge Linux 2.8.0'
 /usr/bin/clonedivers --help | grep -F 'Clonedivers Forge for Linux'
 /usr/bin/clonedivers --steam --help | grep -F 'Clonedivers Linux'
 dpkg-deb -x "$deb" "$qa/deb-expected"
@@ -158,7 +158,7 @@ cmp "$qa/deb-expected/usr/bin/clonedivers" /usr/bin/clonedivers
 for file in clonedivers forge/companion.json forge/HellForge.Launcher.ClonediversBridge clonedivers-forge-channel.json preset.json; do
     cmp "$extract/$file" "/usr/lib/clonedivers/$file"
 done
-check_preserved 'deb 0.8.0 -> 2.7.0 apt upgrade'
+check_preserved 'deb 0.8.0 -> 2.8.0 apt upgrade'
 if apt-cache show passt 2>/dev/null | grep -q '^Package: passt$'; then command -v pasta; else echo 'This distribution lacks passt: real co-op stays blocked by the launcher preflight.'; fi
 command -v python3
 
@@ -185,5 +185,5 @@ if grep -Eiq 'could not open|unhandled[[:space:]-]*exception' "$smoke/gui.stderr
     smoke_failure 'Forge GUI stderr contains a desktop startup or unhandled-exception failure.'
 fi
 echo 'PASS Forge preview PNG larger than 10 KB and installed Forge GUI alive for 20 seconds under xvfb.'
-echo 'Forge portable/deb 0.8.0 -> 2.7.0 package upgrade, preserved fixture bytes, default/Steam routing and exact launcher/companion pairing passed.'
+echo 'Forge portable/deb 0.8.0 -> 2.8.0 package upgrade, preserved fixture bytes, default/Steam routing and exact launcher/companion pairing passed.'
 echo 'Version/help and headless desktop startup/render ran: settings migration, real account ownership, gameplay, Proton and multiplayer remain unqualified.'

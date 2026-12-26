@@ -159,8 +159,8 @@ public static class ForgeVerifier
             var modsBefore = await client.ModsAsync(ct);
             var activeMode = prefs.IsRegular ? "regular" : prefs.PackMode;
             var ultrakillActive = HostMutatorConfig.IsUltrakillTheater(prefs.HostTheaterPreset, prefs.HostChaosIntensity);
-            var existingDirector = HostMutatorConfig.Read(validatedRoot).DirectorMode;
-            HostMutatorConfig.Write(validatedRoot, prefs.ToHostMutatorOptions().WithDirectorPreset(existingDirector));
+            var existingHostOpts = HostMutatorConfig.Read(validatedRoot);
+            HostMutatorConfig.Write(validatedRoot, (prefs.ToHostMutatorOptions() with { TacticalRadioComms = existingHostOpts.TacticalRadioComms }).WithDirectorPreset(existingHostOpts.DirectorMode));
             UltrakillRuntimeProfile.SyncEngineFiles(validatedRoot, ultrakillActive);
             var missing = await client.MissingGameplayAsync(activeMode, ct);
             var presetProblem = HellForgePreset.Problem(modsBefore, checkOrder: true) ?? modsBefore.HostingProblem;

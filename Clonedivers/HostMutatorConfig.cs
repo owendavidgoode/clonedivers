@@ -21,6 +21,9 @@ public sealed record HostMutatorOptions
     [JsonPropertyName("fasterCorpseCleanup")]
     public bool FasterCorpseCleanup { get; init; } = true;
 
+    [JsonPropertyName("tacticalRadioComms")]
+    public bool TacticalRadioComms { get; init; } = true;
+
     [JsonPropertyName("theaterPreset")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? TheaterPreset { get; init; }
@@ -170,7 +173,8 @@ public static class HostMutatorConfig
         string? theaterPreset = null,
         DateTimeOffset? updatedUtc = null,
         string? activeMode = null,
-        string? directorMode = null)
+        string? directorMode = null,
+        bool tacticalRadioComms = true)
     {
         var normalizedTheater = string.IsNullOrWhiteSpace(theaterPreset)
             ? "standard"
@@ -193,6 +197,7 @@ public static class HostMutatorConfig
                 HeavySeaf = normalizedSeaf,
                 DirectorMode = DefaultDirectorMode,
                 FasterCorpseCleanup = fasterCorpseCleanup,
+                TacticalRadioComms = tacticalRadioComms,
                 ActiveMode = normalizedMode,
                 UpdatedUtc = ts
             };
@@ -219,6 +224,7 @@ public static class HostMutatorConfig
             HeavySeaf = effectiveSeaf,
             DirectorMode = DefaultDirectorMode,
             FasterCorpseCleanup = fasterCorpseCleanup,
+            TacticalRadioComms = tacticalRadioComms,
             TheaterPreset = normalizedTheater,
             ActiveMode = normalizedMode,
             CorpseDelaySeconds = null,

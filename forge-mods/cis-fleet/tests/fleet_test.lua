@@ -323,6 +323,39 @@ for _, row in ipairs(ClonediversCisFleet.units) do
     end
 end
 
+-- 5b. Objective Skybox Capital-Ship Takedown set-piece (3 stages, zero spawn/destroy churn, >=2 surviving caps)
+check(type(ClonediversCisFleet.trigger_takedown) == 'function', 'missing trigger_takedown API')
+check(ClonediversCisFleet.trigger_takedown(1, 'outpost') == true, 'takedown #1 should start on surface')
+check(ClonediversCisFleet.trigger_takedown(1, 'duplicate') == false, 'duplicate takedown seq must be rejected')
+check(ClonediversCisFleet.takedown ~= nil and ClonediversCisFleet.takedown.cap.kind == 'providence',
+    'Clones takedown #1 must target a CIS Providence escort before Lucrehulk flagships')
+run(40, 0.1) -- 4.0s -> Stage 2 (listing + origins pruned + 1:1 caps[i].origin == origins[i] preserved)
+check(#ClonediversCisFleet.enemy_caps == 4 and #ClonediversCisFleet.orbital_origins.enemy == 4,
+    'doomed CIS cruiser must be withdrawn from enemy_caps and orbital_origins together in Stage 2')
+for idx = 1, #ClonediversCisFleet.enemy_caps do
+    check(ClonediversCisFleet.enemy_caps[idx].origin == ClonediversCisFleet.orbital_origins.enemy[idx],
+        'Stage 2 1:1 menu_bridge origin index pairing broken at slot ' .. tostring(idx))
+end
+check(ClonediversCisFleet.last_shockwave == nil, 'shockwave must not fire before Stage 3 core detonation')
+run(30, 0.1) -- 7.0s -> Stage 3 (core detonation + shockwave published)
+check(ClonediversCisFleet.last_shockwave ~= nil and ClonediversCisFleet.last_shockwave.seq == 1
+    and ClonediversCisFleet.last_shockwave.eta_s >= 1.2, 'Stage 3 must publish delayed shockwave metadata')
+run(45, 0.1) -- 11.5s -> cruiser sunk & parked at HIDE_Z
+check(ClonediversCisFleet.takedown == nil and ClonediversCisFleet.takedowns_completed == 1, 'takedown #1 did not complete')
+check(#ClonediversCisFleet.enemy_caps == 4 and #ClonediversCisFleet.orbital_origins.enemy == 4,
+    'completed takedown must leave 4 active enemy caps and origins')
+check(spawned == spawns_at_surface_start and ClonediversCisFleet.count == 45,
+    'capital takedown must use zero runtime spawn_unit/destroy_unit calls')
+-- Drain remaining allowed takedowns (#2 and #3) and verify >= 2 enemy hulls always remain in formation
+check(ClonediversCisFleet.trigger_takedown(2, 'phase3') == true, 'takedown #2 should start')
+run(110, 0.1)
+check(ClonediversCisFleet.trigger_takedown(3, 'extraction') == true, 'takedown #3 should start')
+run(110, 0.1)
+check(#ClonediversCisFleet.enemy_caps == 2 and #ClonediversCisFleet.orbital_origins.enemy == 2,
+    '3 takedowns must leave exactly 2 surviving CIS capital ships')
+check(ClonediversCisFleet.trigger_takedown(4, 'overflow') == false,
+    'takedown #4 must be refused so skybox battle never empties out')
+
 -- 6. Retire the first friendly hull one tick before an incoming streak
 -- arrives. Determine the destination independently from the two widely
 -- separated authored anchors, not from the implementation's target field.

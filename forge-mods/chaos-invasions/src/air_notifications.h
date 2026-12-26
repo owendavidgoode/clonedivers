@@ -1,5 +1,6 @@
 /* SDK overlay only: no native UI hooks and no input capture. */
 #pragma once
+#include "tactical_radio.h"
 static SRWLOCK g_air_notice_lock = SRWLOCK_INIT;
 static char g_air_notice_text[2][128];
 static ULONGLONG g_air_notice_until[2];
@@ -136,11 +137,13 @@ static void ChaosAirNoticeHide(void)
     memset(g_air_notice_until, 0, sizeof g_air_notice_until);
     memset(g_air_notice_current, 0, sizeof g_air_notice_current);
     ReleaseSRWLockExclusive(&g_air_notice_lock);
+    ChaosTacticalRadioHide();
 }
 static void ChaosAirNoticeClear(void)
 {
     ChaosAirTerminalClear();
     ChaosAirNoticeHide();
+    ChaosTacticalRadioResetMission();
     g_air_notice_send_sequence = g_air_notice_recv_sequence = 0;
     g_air_notice_recv_host = 0;
     g_air_notice_recv_epoch = 0;
@@ -247,6 +250,21 @@ static void ChaosAirNoticeCancel(const HfApi* api, HfMod* mod, unsigned side, ui
     packet.sequence=serial; packet.kind=10; packet.enemy=(uint8_t)side;
     (void)ChaosAirTerminalSend(api, mod, AIR_END_NOTICE, epoch, serial, &packet, sizeof packet);
 }
+static int ChaosAirNoticeSendTakedown(const HfApi* api, HfMod* mod, uint32_t takedown_seq, uint32_t reason, uint32_t epoch)
+{
+    if (!api || !api->session || !takedown_seq || takedown_seq > 3u) return 0;
+    HfSession session = {0}; session.role = UINT32_MAX; api->session(mod, &session);
+    if (session.role != HF_SESSION_HOST || !epoch ||
+        api->size < offsetof(HfApi, send) + sizeof api->send || !api->send) return 0;
+    ChaosAirNoticePacket packet = {0};
+    packet.magic = 0x43414E31u; packet.version = 1u; packet.epoch = epoch;
+    packet.sequence = ++g_air_notice_send_sequence;
+    if (!packet.sequence) packet.sequence = ++g_air_notice_send_sequence;
+    packet.ttl_ms = (uint16_t)takedown_seq;
+    packet.kind = 11u;
+    packet.enemy = (reason == CHAOS_TAKEDOWN_REASON_EXTRACTION) ? 1u : 0u;
+    return api->send(mod, HF_TO_ALL, &packet, sizeof packet) == 0 ? 1 : 0;
+}
 static int ChaosAirNoticeReceive(const HfApi* api, HfMod* mod, const HfMessageEvent* event, uint32_t epoch)
 {
     if (!event || event->bytes != sizeof(ChaosAirNoticePacket)) return 0;
@@ -256,7 +274,7 @@ static int ChaosAirNoticeReceive(const HfApi* api, HfMod* mod, const HfMessageEv
         api->size < offsetof(HfApi, global) + sizeof api->global || !api->global) return 1;
     HfSession session = {0}; session.role = UINT32_MAX; api->session(mod, &session);
     if (session.role != HF_SESSION_JOINER || api->game_state(mod) != HF_STATE_MISSION ||
-        packet.version != 1u || packet.kind > 10u || packet.enemy > 1u ||
+        packet.version != 1u || packet.kind > 11u || packet.enemy > 1u ||
         packet.reserved[0] || packet.reserved[1] || packet.reserved[2] ||
         !epoch || packet.epoch != epoch || !packet.sequence || ((packet.kind==10u) != (!packet.ttl_ms)) || packet.ttl_ms > 2500u) return 1;
     uint64_t host = ChaosAirNoticeHostPeer(api, mod);
@@ -267,6 +285,19 @@ static int ChaosAirNoticeReceive(const HfApi* api, HfMod* mod, const HfMessageEv
     if (packet.kind == 10u) {
         ChaosAirNoticeRetire(packet.enemy,packet.sequence);
         if (packet.sequence > g_air_notice_recv_sequence) g_air_notice_recv_sequence=packet.sequence;
+        return 1;
+    }
+    if (packet.kind == 11u) {
+        if (packet.sequence <= g_air_notice_recv_sequence || packet.ttl_ms < 1u || packet.ttl_ms > 3u) return 1;
+        g_air_notice_recv_sequence = packet.sequence;
+        if (packet.ttl_ms > g_capital_takedown_seq) {
+            ULONGLONG now = GetTickCount64();
+            g_capital_takedown_seq = packet.ttl_ms;
+            g_capital_takedown_reason = packet.enemy ? CHAOS_TAKEDOWN_REASON_EXTRACTION : CHAOS_TAKEDOWN_REASON_OUTPOST;
+            g_capital_takedown_publish_until = now + 12000ULL;
+            InterlockedExchange(&g_capital_takedown_remote_dirty, 1L);
+            ChaosTacticalRadioScheduleTakedown(g_capital_takedown_seq, g_capital_takedown_reason, now);
+        }
         return 1;
     }
     if (packet.sequence <= g_air_notice_recv_sequence) return 1;
@@ -303,6 +334,7 @@ static int ChaosAirNoticeDraw(void* user, const HfDraw* d, const HfInput* input,
         d->text(x, y, text[i], 20.0f, HF_FACE_BODY, HF_ALIGN_CENTRE,
                 i ? HF_RGBA(255,140,100,255) : HF_RGBA(150,220,255,255));
     }
+    ChaosTacticalRadioDraw(d, now);
     return 1;
 }
 static void ChaosAirNoticeInit(const HfApi* api, HfMod* mod)

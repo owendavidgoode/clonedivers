@@ -1,4 +1,4 @@
-/* AT-TE & AT-ST Tactical Walker Visor HUD (clonedivers.titanfall-walker-hud 0.2.0)
+/* AT-TE & AT-ST Tactical Walker Visor HUD (clonedivers.titanfall-walker-hud 0.2.1)
  * Target: Helldivers 2 Steam build 25480438, HellForge Mod SDK 17+ (built against SDK v20).
  *
  * Client-side per-player faction-authentic walker cockpit visor HUD (HfScreen / HfDraw):
@@ -19,6 +19,7 @@
 
 #include "hellforge_mod.h"
 #include "clonedivers_em_layout.h"
+#include "clonedivers_host_options.h"
 #include "titanfall_hud_options.h"
 #include "titanfall_hud_render.h"
 
@@ -196,6 +197,110 @@ static volatile LONG g_cacheEpoch = 1;
 static volatile LONG g_activeWalkerEntity = 0; /* Published by camera thread for game-thread telemetry */
 static volatile LONG g_fpCameraActive = 0;     /* 1 iff Tfh actively owns local_poses[0] in 1P canopy view */
 static volatile LONG g_camReacquireLogs = 0;
+static volatile LONG g_pendingWalkerBootChime = 0; /* 1 = AT-TE, 2 = AT-ST, latched on mount -> played on game thread */
+static volatile LONG g_walkerTacRadioEnabled = 1;
+
+static char g_tfhHostOptionsPath[CD_HOST_OPTIONS_MAX_PATH];
+static uint64_t g_tfhHostOptionsMtime = 0ULL;
+static uint32_t g_tfhHostOptionsSize = 0u;
+static float g_tfhHostOptionsPollS = 0.0f;
+static ULONGLONG g_tfhLastBootChimeMs = 0ULL;
+
+#define TFH_CHIME_RATE 24000u
+#define TFH_CHIME_FRAMES 6720u /* 0.28s subtle walker systems-online telemetry chirp (-24 dBFS) */
+static uint8_t g_tfhBootWavAtte[44u + TFH_CHIME_FRAMES * 2u];
+static uint8_t g_tfhBootWavAtst[44u + TFH_CHIME_FRAMES * 2u];
+static int g_tfhBootWavReady = 0;
+typedef BOOL (WINAPI *TfhPlaySoundWFn)(LPCWSTR pszSound, HMODULE hmod, DWORD fdwSound);
+static TfhPlaySoundWFn g_tfhPlaySoundW = NULL;
+static int g_tfhPlaySoundProbed = 0;
+#ifdef TFH_UNIT_TEST
+static unsigned g_tfhTestBootChimes = 0u;
+static int g_tfhTestLastBootKind = 0;
+#endif
+
+static void TfhEnsureBootChimes(void)
+{
+    if (g_tfhBootWavReady) return;
+    uint32_t data_bytes = TFH_CHIME_FRAMES * 2u, riff_sz = 36u + data_bytes, fmt_sz = 16u;
+    uint16_t pcm_fmt = 1u, ch = 1u, align = 2u, bits = 16u;
+    uint32_t rate = TFH_CHIME_RATE, brate = TFH_CHIME_RATE * 2u;
+    uint8_t* bufs[2] = { g_tfhBootWavAtte, g_tfhBootWavAtst };
+    for (int b = 0; b < 2; ++b) {
+        uint8_t* d = bufs[b];
+        memcpy(d + 0, "RIFF", 4); memcpy(d + 4, &riff_sz, 4); memcpy(d + 8, "WAVEfmt ", 8);
+        memcpy(d + 16, &fmt_sz, 4); memcpy(d + 20, &pcm_fmt, 2); memcpy(d + 22, &ch, 2);
+        memcpy(d + 24, &rate, 4); memcpy(d + 28, &brate, 4); memcpy(d + 32, &align, 2);
+        memcpy(d + 34, &bits, 2); memcpy(d + 36, "data", 4); memcpy(d + 40, &data_bytes, 4);
+    }
+    int16_t* p_atte = (int16_t*)(g_tfhBootWavAtte + 44u);
+    int16_t* p_atst = (int16_t*)(g_tfhBootWavAtst + 44u);
+    for (uint32_t i = 0; i < TFH_CHIME_FRAMES; ++i) {
+        float t = (float)i / (float)TFH_CHIME_RATE;
+        float u = t / 0.28f;
+        float edge = (u < 0.12f) ? (u / 0.12f) : (u > 0.84f ? ((1.0f - u) / 0.16f) : 1.0f);
+        /* AT-TE: warm Rothana 3-step rising triad (523.25 -> 659.25 -> 783.99 Hz) at -24 dBFS */
+        float fa = (t < 0.085f) ? 523.25f : (t < 0.175f ? 659.25f : 783.99f);
+        float sa = (sinf(6.2831853f * fa * t) + 0.22f * sinf(12.5663706f * fa * t)) * 0.052f * edge * expf(-1.2f * u);
+        /* AT-ST: crisp Kuat targeting-computer lock double-pip (880 -> 1174.66 Hz) at -24 dBFS */
+        float fs = (t < 0.125f) ? 880.0f : 1174.66f;
+        float gap = (t >= 0.112f && t < 0.132f) ? 0.0f : 1.0f;
+        float ss = (sinf(6.2831853f * fs * t) + 0.26f * sinf(12.5663706f * fs * t)) * 0.050f * edge * gap * expf(-1.3f * u);
+        p_atte[i] = (int16_t)(sa * 32767.0f);
+        p_atst[i] = (int16_t)(ss * 32767.0f);
+    }
+    g_tfhBootWavReady = 1;
+}
+
+static void TfhServiceWalkerRadioGameThread(float dt)
+{
+    if (g_tfhHostOptionsPath[0]) {
+        float step = (isfinite(dt) && dt > 0.0f && dt < 2.0f) ? dt : 0.016f;
+        g_tfhHostOptionsPollS -= step;
+        if (g_tfhHostOptionsPollS <= 0.0f) {
+            g_tfhHostOptionsPollS = 2.0f;
+            uint64_t hm = 0ULL, hsz = 0ULL;
+            int st = cd_get_file_stat_100ns(g_tfhHostOptionsPath, &hm, &hsz);
+            if (st == 1 && cd_host_file_stat_changed(g_tfhHostOptionsMtime, g_tfhHostOptionsSize, hm, hsz)) {
+                CdHostOptions ho;
+                if (cd_load_host_options_file(g_tfhHostOptionsPath, &ho) == 1) {
+                    g_tfhHostOptionsMtime = ho.mtime_100ns;
+                    g_tfhHostOptionsSize = ho.file_size_bytes;
+                    InterlockedExchange(&g_walkerTacRadioEnabled, ho.tactical_radio_comms ? 1L : 0L);
+                }
+            } else if (st == 0 && (g_tfhHostOptionsMtime != 0ULL || g_tfhHostOptionsSize != 0u)) {
+                g_tfhHostOptionsMtime = 0ULL;
+                g_tfhHostOptionsSize = 0u;
+                InterlockedExchange(&g_walkerTacRadioEnabled, 1L);
+            }
+        }
+    }
+    LONG boot_kind = InterlockedExchange(&g_pendingWalkerBootChime, 0L);
+    if (!boot_kind || InterlockedCompareExchange(&g_walkerTacRadioEnabled, 0L, 0L) == 0L) return;
+    ULONGLONG now = GetTickCount64();
+    if (g_tfhLastBootChimeMs != 0ULL && now >= g_tfhLastBootChimeMs && (now - g_tfhLastBootChimeMs) < 90000ULL) return;
+    g_tfhLastBootChimeMs = now;
+    TfhEnsureBootChimes();
+#ifdef TFH_UNIT_TEST
+    ++g_tfhTestBootChimes;
+    g_tfhTestLastBootKind = (int)boot_kind;
+#else
+    if (!g_tfhPlaySoundProbed) {
+        g_tfhPlaySoundProbed = 1;
+        HMODULE winmm = GetModuleHandleW(L"winmm.dll");
+        if (!winmm) winmm = LoadLibraryW(L"winmm.dll");
+        if (winmm) {
+            union { FARPROC fp; TfhPlaySoundWFn fn; } u;
+            u.fp = GetProcAddress(winmm, "PlaySoundW");
+            g_tfhPlaySoundW = u.fn;
+        }
+    }
+    if (g_tfhPlaySoundW) {
+        const uint8_t* wav = (boot_kind == 2L) ? g_tfhBootWavAtst : g_tfhBootWavAtte;
+        (void)g_tfhPlaySoundW((LPCWSTR)(const void*)wav, NULL, 0x0017u);
+    }
+#endif
+}
 
 static TfhStepFn g_origStep;
 static TfhSubStepFn g_origSubStep;
@@ -592,8 +697,8 @@ static void TfhRetireMissionTelemetry(void)
 
 static void TfhOnGameThread(HfMod* mod, float dt, void* user)
 {
-    (void)dt;
     (void)user;
+    TfhServiceWalkerRadioGameThread(dt);
     LONG epoch = InterlockedCompareExchange(&g_cacheEpoch, 0, 0);
     if (!g_opts.enabled || InterlockedCompareExchange(&g_sessionEnded, 0, 0) != 0 ||
         InterlockedCompareExchange(&g_disarmed, 0, 0) != 0) {
@@ -1603,6 +1708,7 @@ static void TfhApplyCameraAndTelemetryStep(void)
     if (!g_cam.mounted_prev) {
         g_cam.mounted_prev = 1;
         g_cam.first_person = (g_opts.dual_view_enabled && g_opts.start_in_first_person) ? 1 : 0;
+        InterlockedExchange(&g_pendingWalkerBootChime, is_atst ? 2L : 1L);
     }
 
     /* Poll foreground-safe F7 dual-view & HUD visibility hotkeys. */
@@ -2023,7 +2129,7 @@ static void TfhTryInstallHooks(void)
     if (g_hf->set_status) {
         g_hf->set_status(g_mod, "ready (AT-TE & AT-ST tactical visors + F7 1P/3P optics)");
     }
-    g_hf->log(g_mod, "titanfall-walker-hud v0.2.0: installed camera & telemetry pipeline (rva=0x%X, screen_id=%d, dual_view_vk=0x%02X, atst=%d)",
+    g_hf->log(g_mod, "titanfall-walker-hud v0.2.1: installed camera & telemetry pipeline (rva=0x%X, screen_id=%d, dual_view_vk=0x%02X, atst=%d)",
               g_hookedRva, g_screenId, g_opts.dual_view_vk, g_opts.enable_on_atst);
 }
 
@@ -2132,6 +2238,14 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     TfhClearWalkers();
     TfhClearCustomWalkers();
     InterlockedExchange(&g_sessionEnded, 0);
+    InterlockedExchange(&g_pendingWalkerBootChime, 0L);
+    InterlockedExchange(&g_walkerTacRadioEnabled, 1L);
+    g_tfhHostOptionsPath[0] = '\0';
+    g_tfhHostOptionsMtime = 0ULL;
+    g_tfhHostOptionsSize = 0u;
+    g_tfhHostOptionsPollS = 0.0f;
+    g_tfhLastBootChimeMs = 0ULL;
+    TfhEnsureBootChimes();
 
     tfh_options_defaults(&g_opts);
     if (api->mod_folder) {
@@ -2141,6 +2255,9 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
             int n = snprintf(ini_path, sizeof(ini_path), "%s\\options.ini", folder);
             if (n > 0 && (size_t)n < sizeof(ini_path)) {
                 (void)tfh_options_load_file(&g_opts, ini_path);
+            }
+            if (cd_resolve_host_options_path(folder, g_tfhHostOptionsPath, sizeof(g_tfhHostOptionsPath))) {
+                TfhServiceWalkerRadioGameThread(2.5f);
             }
         }
     }

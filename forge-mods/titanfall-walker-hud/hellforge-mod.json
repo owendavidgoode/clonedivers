@@ -2,7 +2,7 @@
   "format": 1,
   "id": "clonedivers.titanfall-walker-hud",
   "name": "AT-TE & AT-ST Tactical Walker Visor HUD",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Faction-authentic tactical walker cockpit visors — Republic Rothana 6-leg AT-TE Tactical OS (198-node Clonedivers walkers) and Imperial Kuat Drive Yards 2-leg AT-ST Targeting Computer Optics (106-node 2.28x Empire walkers, enabled by default) — with live hull integrity, compass tape, pitch ladder, stance/stability telemetry, ordnance counters, and calibrated F7 1P Canopy / 3P Tactical dual-view optics.",
   "gameplay": false,
   "coop": "per-player",

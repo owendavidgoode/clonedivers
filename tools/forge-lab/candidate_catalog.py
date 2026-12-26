@@ -16,7 +16,7 @@ import subprocess
 import zipfile
 
 from qa_manifest import RESOURCES, check_identity, identity, policy, read, require, sha
-from scope_ledger import MEMBERSHIP, R32_RELEASE as PLANNED, check_r32_pins
+from scope_ledger import MEMBERSHIP, R33_RELEASE as PLANNED, check_r33_pins
 
 REPO = RESOURCES.parents[1]
 
@@ -48,14 +48,14 @@ CHANGES = {
                                "Add lock-free 16-slot co-op flight-recorder breadcrumbs for ship-join freezes and host-departure drops alongside VirtualQuery cache filters"),
     "clonedivers.empire-tie-switch": ("empire-tie-switch", "0.4.9", "C05 W01 R04",
                                       "Check base, repaired and legacy Empire profiles in order and retain Republic fallback"),
-    "clonedivers.titanfall-walker-hud": ("titanfall-walker-hud", "0.2.0", "W05 W06",
-                                         "Add Imperial Kuat Drive Yards AT-ST targeting visor by default on 106-node walkers and calibrate 2.28x canopy view"),
+    "clonedivers.titanfall-walker-hud": ("titanfall-walker-hud", "0.2.1", "W05 W06",
+                                         "Add subtle AT-TE and AT-ST cockpit systems-online comm chirp with 2s tacticalRadioComms hot-reload on Imperial 106-node and Republic 198-node walkers"),
     "clonedivers.starwars-localization": ("starwars-localization", "0.2.26", "C03 C04 C08 C09 R06 R07",
                                           "Align Empire r72 Armory labels, localize enemy and outpost names and ship prefixes, and remove debug citations"),
     "vibeslacker.dedicated-melee-slot": ("dedicated-melee-slot", "1.5.2-clonedivers.18", "C07 R02 R04",
                                          "Anchor Drop Prep melee badge below Ready Up, switch picker toggle to F6 and repair Entrenchment Tool discovery"),
-    "clonedivers.chaos-invasions": ("chaos-invasions", "0.5.106", "R01 R02 R04 R05 R06 G01a G02 G03 G04 G05 G06 W01 W03 W04 W05",
-                                    "Add Dynamic Galactic Battle Director modes and 2s host hot-reload while preserving co-op roster readiness and D12 patrol limits"),
+    "clonedivers.chaos-invasions": ("chaos-invasions", "0.5.107", "R01 R02 R04 R05 R06 G01a G02 G03 G04 G05 G06 W01 W03 W04 W05",
+                                    "Add subtle Star Wars Tactical Radio & Holocomm callouts, skybox capital-ship takedown triggers and co-op joiner replication alongside Battle Director 2s hot-reload"),
     "local.faster-corpse-cleanup": ("faster-corpse-cleanup", "1.0.6-clonedivers.22", "R02 R04 G03",
                                     "Pause cleanup during squad wipes and mission transitions, protect visible wrecks and accept legacy galactic-civil-war host options"),
     "cowboybingus.vanilla-plus-megapack": ("vpm-compat", "0.2.1-clonedivers.5", "G08",
@@ -129,7 +129,7 @@ def content_hash(cli: Path, path: Path) -> str:
 
 
 def assign_download_urls(catalog: dict, previous: dict) -> None:
-    """Apply the r32 hosting policy to verified artifacts without changing their identities."""
+    """Apply the r33 hosting policy to verified artifacts without changing their identities."""
     prior = {a["Id"]: a for a in previous["Artifacts"]}
     for art in catalog["Artifacts"]:
         mid = art["Id"]
@@ -138,15 +138,15 @@ def assign_download_urls(catalog: dict, previous: dict) -> None:
             art["Url"] = prior[mid]["Url"]
         else:
             art["Url"] = PLANNED + art["Url"].rsplit("/", 1)[-1]
-    check_r32_pins(catalog)
+    check_r33_pins(catalog)
 
 
 def generate(cli: Path, root: Path = REPO, archives: Path | None = None) -> tuple[dict, dict]:
     resources = root / "Clonedivers/Resources"
-    bases = [read(resources/f"forge-gameplay-build25480438-r{v}.json") for v in (21, 22, 23, 24, 25, 26, 27, 28, 30, 31)]
+    bases = [read(resources/f"forge-gameplay-build25480438-r{v}.json") for v in (21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32)]
     result = deepcopy(bases[-1])
-    require(result["Id"] == "build25480438-r31", "wrong base")
-    result["Id"] = "build25480438-r32"
+    require(result["Id"] == "build25480438-r32", "wrong base")
+    result["Id"] = "build25480438-r33"
     existing_ids = {a["Id"] for a in result["Artifacts"]}
     removed = {k for k, v in MEMBERSHIP.items() if v["change"] == "removed"} & existing_ids
     result["Artifacts"] = [a for a in result["Artifacts"] if a["Id"] not in removed]

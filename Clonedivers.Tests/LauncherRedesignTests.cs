@@ -213,10 +213,10 @@ internal static class LauncherRedesignTests
                   !string.IsNullOrWhiteSpace(setup.Headline) &&
                   diag.HealthChecks.Count > 0 &&
                   diag.HealthChecks.Single(h => h.Name == "Gameplay Preset").Status.StartsWith("19/19 (", StringComparison.Ordinal) &&
-                  System.Text.RegularExpressions.Regex.IsMatch(home.SquadMatchHash, @"^r32-[0-9a-f]{4}$") &&
+                  System.Text.RegularExpressions.Regex.IsMatch(home.SquadMatchHash, @"^r33-[0-9a-f]{4}$") &&
                   !string.IsNullOrWhiteSpace(diag.DiscordReportText) &&
                   !string.IsNullOrWhiteSpace(diag.DiskUsageSummary),
-                $"PreviewForgeHost preset '{preset}' produces complete Home/Setup/Diagnostics state with 19/19 r32 match hash and Discord report");
+                $"PreviewForgeHost preset '{preset}' produces complete Home/Setup/Diagnostics state with 19/19 r33 match hash and Discord report");
         }
 
         var stepDownHome = new PreviewForgeHost("home-stepdown").GetHomeState();
@@ -230,7 +230,7 @@ internal static class LauncherRedesignTests
             "PreviewForgeHost 'home-resume' exposes UPDATE & LAUNCH CTA, Resume download pill, and Self-Install shortcuts banner");
 
         // 10. Version bump & cross-platform WindowIcon extraction (Deliverables 1 & 4)
-        check(AppInfo.Version == "2.7.0",
+        check(AppInfo.Version == "2.8.0",
             "AppInfo.Version resolves cleanly");
         using (var icoRes = typeof(ForgeTheme).Assembly.GetManifestResourceStream("Clonedivers.Icon.ico"))
         {
@@ -1043,6 +1043,58 @@ internal static class LauncherRedesignTests
                   ForgeDirectorConfig.TryReadFromHostOptions(fakeRoot, out _, out var diskLego) && diskLego == true,
                 "SetLegoArcadeAsync enables opt-in LEGO Star Wars Arcade overlay mod and stamps host options");
 
+            // Tactical Star Wars Radio & Holocomm toggle writes live to clonedivers-host-options.json even mid-session
+            check(host.GetHomeState().TacticalRadioComms, "TacticalRadioComms defaults to true");
+            typeof(WindowsForgeHost).GetField("lastStatus", flags)!.SetValue(host, activeSessionStatus);
+            await host.SetTacticalRadioCommsAsync(false);
+            check(!host.GetHomeState().TacticalRadioComms &&
+                  !HostMutatorConfig.Read(fakeRoot).TacticalRadioComms &&
+                  ForgeDirectorConfig.TryReadFromHostOptions(fakeRoot, out _, out _, out var diskRadioOff) && !diskRadioOff &&
+                  host.GetHomeState().ToastNotice is { } radioToast && radioToast.Contains("muted", StringComparison.OrdinalIgnoreCase),
+                "SetTacticalRadioCommsAsync(false) hot-reloads tacticalRadioComms=false to clonedivers-host-options.json mid-session");
+            await host.SetTacticalRadioCommsAsync(true);
+            typeof(WindowsForgeHost).GetField("lastStatus", flags)!.SetValue(host, activeSessionStatus with { Running = false });
+            check(host.GetHomeState().TacticalRadioComms && HostMutatorConfig.Read(fakeRoot).TacticalRadioComms,
+                "SetTacticalRadioCommsAsync(true) restores tacticalRadioComms=true");
+
+            // Post-Op After-Action Report extraction & formatting
+            var aarRunId = "0123456789abcdef0123456789abcdef";
+            var aarStamp = DateTimeOffset.Parse("2026-12-26T18:30:00Z");
+            var aarSessionDir = Path.Combine(fakeRoot, "logs", "sessions", aarRunId);
+            Directory.CreateDirectory(aarSessionDir);
+            await File.WriteAllTextAsync(Path.Combine(aarSessionDir, "result.json"), """
+                {
+                  "completedUtc": "2026-12-26T18:30:00Z",
+                  "observedSeconds": 1440,
+                  "backendRequests": [
+                    { "method": "POST", "path": "/Operation/Mission/Start", "status": 200 },
+                    { "method": "POST", "path": "/Operation/Mission/end", "status": 200 },
+                    { "method": "POST", "path": "/Operation/Mission/Start", "status": 200 },
+                    { "method": "POST", "path": "/lobby/29f6b613-c036-4679-bff8-49ab76389d36/member", "status": 200 }
+                  ]
+                }
+                """);
+            var aarTriage = new CrashTriageResult(
+                CrashKind.Clean, 0, "Last session exited cleanly.", null, false, null, false,
+                ["00:12:00 clean-exit flight_recorder: trig=host_drop(peers=2,world=1) ignored tail C:\\Users\\Secret"],
+                SessionId: aarRunId,
+                CompletedUtc: aarStamp);
+            var extractedOp = SquadReportClient.ExtractSessionOperationMetrics(fakeRoot, aarTriage, lobbyPeerCount: 2);
+            check(extractedOp.MissionsStarted == 2 && extractedOp.MissionsCompleted == 1 &&
+                  extractedOp.SquadSize == 3 && extractedOp.ObservedSeconds == 1440 &&
+                  extractedOp.FlightRecorderTag == "trig=host_drop(peers=2,world=1)" &&
+                  SquadReportClient.SanitizeFlightRecorderTag("trig=76561198000000000") == null,
+                "ExtractSessionOperationMetrics parses mission tallies, squad size, observedSeconds, and privacy-scrubbed flight_recorder tag");
+            var aarCard = DiscordReportFormatter.FormatAfterActionReport(
+                new DiscordReportInput("2.8.0", "Windows", "25480438", "r33-5085", "empire", "mixed-droids", true, false, "ultra", "full", null, fakeRoot, aarTriage),
+                directorMode: "campaign-arc", legoArcade: true, lobbyPeerCount: 2);
+            check(aarCard.Contains("Imperial High Command · After-Action Report", StringComparison.Ordinal) &&
+                  aarCard.Contains("1/2 missions completed", StringComparison.Ordinal) &&
+                  aarCard.Contains("3-Trooper Squad", StringComparison.Ordinal) &&
+                  aarCard.Contains("`trig=host_drop(peers=2,world=1)`", StringComparison.Ordinal) &&
+                  !aarCard.Contains("Secret", StringComparison.Ordinal),
+                "FormatAfterActionReport generates Star Wars faction Discord After-Action Report card with zero user path leaks");
+
             // Poll Live Squad Lobby & mount ForgeShellWindow to verify SQUAD ONLINE bar + 1-Click Match Host
             await host.RefreshSquadLobbyAsync();
             check(seenRequests.Any(r => r.Method == HttpMethod.Post && r.Path == "/presence") &&
@@ -1103,7 +1155,7 @@ internal static class LauncherRedesignTests
 
             // Missing optional gameplay mod in host mask fails honestly instead of silently reporting "Matched"
             currentModEnabled.Remove(HellForgePreset.DoubledStratagems);
-            await host.MatchSquadHostAsync(new ForgeSquadMemberState("Owen", "empire", "r32-946c", "7ff", "standard", "2.7.0", "playing", "2026-12-25T20:00:00Z"));
+            await host.MatchSquadHostAsync(new ForgeSquadMemberState("Owen", "empire", "r33-5085", "7ff", "standard", "2.8.0", "playing", "2026-12-26T20:00:00Z"));
             check(host.GetHomeState().ToastNotice is { } missToast &&
                   missToast.StartsWith("Couldn't match squad host:", StringComparison.Ordinal) &&
                   missToast.Contains(HellForgePreset.DoubledStratagems, StringComparison.Ordinal),

@@ -329,6 +329,7 @@ MEMBERSHIP = {
 R28_RELEASE = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-19-r28/"
 R31_RELEASE = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-24-r31/"
 R32_RELEASE = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-25-r32/"
+R33_RELEASE = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-26-r33/"
 R31_PINS = {
     "clonedivers.clean-exit": (
         "0.3.8", "d5be5fde23bbe0c56890c04515ae800f606da0234b75d3569b50903ea1c8c20e",
@@ -352,6 +353,32 @@ R31_PINS = {
         "0.1.16", "85152f28b9ec340b32b0850efcb3a739d737d88c9ba282b2be142ff8ebc792e9",
         "6e9c5c00651d61b6549876eece16f7cdbad1c9828dd5d436837257050e2c93e9"),
 }
+R33_PINS = {
+    "clonedivers.clean-exit": (
+        "0.3.9", "3f862ef14bb046a73e05a144ae779485c9c9841750a05d5c1744950dd8b5fd72",
+        "1b53d0b301410f3a38ed9624c00a3b5072626327a2a3036da552ad4440136066"),
+    "clonedivers.titanfall-walker-hud": (
+        "0.2.1", "b98d797912a5f3725962d3cd324c9d813ce0e89ca4ea0f8dd48c529e1f261e96",
+        "644a9ba8e03487da0acc1f620cdfbff973f5c4ebaadaffd4bf6f45e1f35c4411"),
+    "clonedivers.chaos-invasions": (
+        "0.5.107", "dcbee442da5532422838104563d3be2c9888e29aead2ddd9206adda7f1dbc7a2",
+        "d7b5836ec1568affe4aaa8934adeba7e43edce65b5b60adf3c2cf2616efb1289"),
+    "clonedivers.starwars-localization": (
+        "0.2.26", "7bb26c27032662f103d978b50edda670f1ce705ba5e82c32da104f5b27e96227",
+        "7c185a80957513c90828e5ef78f50d845487cbd65df09cb667738602b954e026"),
+    "local.heavy-seaf-presence": (
+        "1.2.0-clonedivers.48", "0783bb50759f2d9f3ca8c4f857c52139b51b1cd3b6fc15981c7a0efc6564fac9",
+        "9e37e5ae1743a7c698a9ff6bf0e27ea6d7237b1d778e06dd3a24fbd0ac765696"),
+    "clonedivers.empire-atst-writer": (
+        "0.2.14", "418ed9dd9fd7ddeb92c90ca23127d95f6b506fa7d7da844431ffd236048af6bc",
+        "c598bba9d9d2686e5678bb7364ceab61e08ec7b67213469ee6cf10a1e80038c6"),
+    "local.faster-corpse-cleanup": (
+        "1.0.6-clonedivers.22", "51ef6c807aabe60a2a2384c9c7055da37fb8c7d2baa00dd6c4fc57b0e3f8c756",
+        "266aadc1a0543a8afc969434e1b05b34d08228562e8e0d6544c89fb53cc1ad99"),
+    "clonedivers.empire-camera-pullback": (
+        "0.1.16", "85152f28b9ec340b32b0850efcb3a739d737d88c9ba282b2be142ff8ebc792e9",
+        "6e9c5c00651d61b6549876eece16f7cdbad1c9828dd5d436837257050e2c93e9"),
+}
 R32_PINS = {
     "clonedivers.clean-exit": (
         "0.3.9", "3f862ef14bb046a73e05a144ae779485c9c9841750a05d5c1744950dd8b5fd72",
@@ -362,6 +389,32 @@ R32_PINS = {
     "clonedivers.chaos-invasions": (
         "0.5.106", "a6d3488ec039b06a73d8101d96af227eeb574e3fcffdc781a3ac26cfd30cc49d",
         "4f12f37074ea896dadfacfd36152a5138f090905473e688b9eb9036010e8a0c6"),
+    "clonedivers.starwars-localization": (
+        "0.2.26", "7bb26c27032662f103d978b50edda670f1ce705ba5e82c32da104f5b27e96227",
+        "7c185a80957513c90828e5ef78f50d845487cbd65df09cb667738602b954e026"),
+    "local.heavy-seaf-presence": (
+        "1.2.0-clonedivers.48", "0783bb50759f2d9f3ca8c4f857c52139b51b1cd3b6fc15981c7a0efc6564fac9",
+        "9e37e5ae1743a7c698a9ff6bf0e27ea6d7237b1d778e06dd3a24fbd0ac765696"),
+    "clonedivers.empire-atst-writer": (
+        "0.2.14", "418ed9dd9fd7ddeb92c90ca23127d95f6b506fa7d7da844431ffd236048af6bc",
+        "c598bba9d9d2686e5678bb7364ceab61e08ec7b67213469ee6cf10a1e80038c6"),
+    "local.faster-corpse-cleanup": (
+        "1.0.6-clonedivers.22", "51ef6c807aabe60a2a2384c9c7055da37fb8c7d2baa00dd6c4fc57b0e3f8c756",
+        "266aadc1a0543a8afc969434e1b05b34d08228562e8e0d6544c89fb53cc1ad99"),
+    "clonedivers.empire-camera-pullback": (
+        "0.1.16", "85152f28b9ec340b32b0850efcb3a739d737d88c9ba282b2be142ff8ebc792e9",
+        "6e9c5c00651d61b6549876eece16f7cdbad1c9828dd5d436837257050e2c93e9"),
+}
+R33_PINS = {
+    "clonedivers.clean-exit": (
+        "0.3.9", "3f862ef14bb046a73e05a144ae779485c9c9841750a05d5c1744950dd8b5fd72",
+        "1b53d0b301410f3a38ed9624c00a3b5072626327a2a3036da552ad4440136066"),
+    "clonedivers.titanfall-walker-hud": (
+        "0.2.1", "b98d797912a5f3725962d3cd324c9d813ce0e89ca4ea0f8dd48c529e1f261e96",
+        "644a9ba8e03487da0acc1f620cdfbff973f5c4ebaadaffd4bf6f45e1f35c4411"),
+    "clonedivers.chaos-invasions": (
+        "0.5.107", "dcbee442da5532422838104563d3be2c9888e29aead2ddd9206adda7f1dbc7a2",
+        "d7b5836ec1568affe4aaa8934adeba7e43edce65b5b60adf3c2cf2616efb1289"),
     "clonedivers.starwars-localization": (
         "0.2.26", "7bb26c27032662f103d978b50edda670f1ce705ba5e82c32da104f5b27e96227",
         "7c185a80957513c90828e5ef78f50d845487cbd65df09cb667738602b954e026"),
@@ -407,6 +460,10 @@ def check_r31_pins(catalog: dict) -> None:
 
 def check_r32_pins(catalog: dict) -> None:
     _check_catalog_pins(catalog, "build25480438-r32", R32_RELEASE, R32_PINS, "r32")
+
+
+def check_r33_pins(catalog: dict) -> None:
+    _check_catalog_pins(catalog, "build25480438-r33", R33_RELEASE, R33_PINS, "r33")
 
 
 APPEARANCE_CHECKS = ["Clonedivers.Tests/AppearanceCatalogTests.cs",
@@ -729,6 +786,7 @@ def describe(path: str, *, deleted: bool = False) -> tuple[str, list[str]]:
         return "A07 Q04", ["tools/forge-lab/test_release_review.py", *RELEASE_CHECKS]
     if path in {"telemetry/src/index.ts", "telemetry/src/schema.ts", "telemetry/src/ui.ts",
                 "telemetry/migrations/0003_launcher_events.sql", "telemetry/migrations/0004_squad_presence.sql",
+                "telemetry/migrations/0005_after_action_reports.sql",
                 "telemetry/test/report-privacy.test.ts", "telemetry/test/schema.test.ts", "telemetry/test/worker.test.ts"}:
         return "R08 R03 A07", ["telemetry/test/report-privacy.test.ts", "telemetry/test/schema.test.ts",
                                "telemetry/test/worker.test.ts"]
@@ -782,10 +840,10 @@ def describe(path: str, *, deleted: bool = False) -> tuple[str, list[str]]:
         return COMPONENTS[folder], tests
     # A previous RC can contain revisions that never shipped. Keep the reviewed
     # allowlists for files present in the target tree.
-    if (re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r(?:2[2-8]|30|31|32)\.json", path)
+    if (re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r(?:2[2-8]|30|31|32|33)\.json", path)
             or deleted and re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r[0-9]+\.json", path)):
         return "L01a A07 R08", CATALOG_CHECKS
-    if (re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones-r(?:30|31|41|42|44|45|46|47|48|49|50|51|52|54)|empire-r(?:59|60|64|65|66|67|68|69|70|72|73))\.json", path)
+    if (re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones-r(?:30|31|41|42|44|45|46|47|48|49|50|51|52|54|55)|empire-r(?:59|60|64|65|66|67|68|69|70|72|73|74))\.json", path)
             or deleted and re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones|empire)-r[0-9]+(?:-[a-z0-9]+)*\.json", path)):
         return APPEARANCE_OWNERS, APPEARANCE_CHECKS
     if path in {"README.md", "manifest.json", "manifest-v3.json", "manifest-v3-current.json",
@@ -803,6 +861,7 @@ def describe(path: str, *, deleted: bool = False) -> tuple[str, list[str]]:
                 "docs/releases/linux-v2.6.0.md", "docs/releases/v2.6.0.md",
                 "docs/releases/linux-v2.6.1.md", "docs/releases/v2.6.1.md",
                 "docs/releases/linux-v2.7.0.md", "docs/releases/v2.7.0.md",
+                "docs/releases/linux-v2.8.0.md", "docs/releases/v2.8.0.md",
                 "docs/SEAF-COMPATIBILITY-PERMISSION.md", "docs/FORGE-MOD-COVERAGE.md",
                 "docs/DEVELOPING.md", "docs/FORGE.md", "docs/LINUX.md", "docs/TEAM-SETUP.md",
                 "docs/HELLFORGE-SQUAD-ACCEPTANCE.md", "docs/PLAYTEST.md", "docs/PERFORMANCE-TESTING.md",
@@ -927,7 +986,7 @@ def changed_content(versions: list[dict], flags: dict) -> dict:
             and mods[2].keys() == (mods[1].keys() - removed) | set(added), "unreviewed mod membership")
     require(("clonedivers.doubled-stratagems" in mods[2]) is flags["doubleStratagem"],
             "doubleStratagem flag disagrees with gameplay catalog")
-    check_r32_pins(latest["catalog"])
+    check_r33_pins(latest["catalog"])
     mod_plan = {}
     membership = {}
     for mid, entry in MEMBERSHIP.items():
@@ -952,8 +1011,8 @@ def changed_content(versions: list[dict], flags: dict) -> dict:
             folder = "heavy-seaf-presence"
         # Moving an unchanged archive to the new tag is not a source change.
         # Only the approved prefix may change, never the filename or any other field.
-        relocated = [dict(old, Url=R32_RELEASE + old["Url"].rsplit("/", 1)[-1])
-                     if art["Url"].startswith(R32_RELEASE) else old for old in prior[:2]]
+        relocated = [dict(old, Url=R33_RELEASE + old["Url"].rsplit("/", 1)[-1])
+                     if art["Url"].startswith(R33_RELEASE) else old for old in prior[:2]]
         changed = art != relocated[0]
         require(not changed or folder in MOD_TEST, f"unowned archive {mid}")
         owners = COMPONENTS[folder].split() if folder else ["L01a"]
