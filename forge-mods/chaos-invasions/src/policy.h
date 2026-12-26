@@ -1237,7 +1237,9 @@ typedef struct ChaosSharedState {
     uint8_t active_wave;
     uint8_t active_faction;
     uint8_t empire_mode;
-    uint8_t reserved_pad[5];
+    uint8_t capital_takedown_seq;
+    uint8_t capital_takedown_reason;
+    uint8_t reserved_pad[3];
     uint32_t gunship_net_ids[2];
     uint64_t host_peer;      /* Named LocalUser.host_peer: reject stale rows from a previous host. */
 } ChaosSharedState;

@@ -279,6 +279,8 @@ local function clear(preserve_bridge_watch)
     state.orbital_origins = { friendly = {}, enemy = {} }
     state.takedown = nil
     state.last_takedown_seq = 0
+    state.target_takedown_seq = 0
+    state.pending_takedown_reason = nil
     state.takedowns_completed = 0
     state.last_shockwave = nil
     state.world = nil
@@ -524,6 +526,8 @@ local function build_scene_formation(world, game)
     state.orbital_origins = { friendly = {}, enemy = {} }
     state.takedown = nil
     state.last_takedown_seq = 0
+    state.target_takedown_seq = 0
+    state.pending_takedown_reason = nil
     state.takedowns_completed = 0
     state.last_shockwave = nil
     rng_state = scene.export_origins and 0x71E3A91B or 0x5A17C3D9
@@ -690,9 +694,9 @@ local function sync_origins_from_caps(caps, origins_list)
     end
 end
 
-function state.trigger_takedown(seq, reason)
-    seq = tonumber(seq) or 0
-    if seq <= 0 or seq <= state.last_takedown_seq then return false end
+local function engage_next_takedown()
+    local target = state.target_takedown_seq or 0
+    if target <= state.last_takedown_seq then return false end
     if not state.world or state.scene ~= 'surface' or state.takedown ~= nil then return false end
     if #state.friendly_caps == 0 or #state.enemy_caps <= 2 then return false end
 
@@ -708,22 +712,24 @@ function state.trigger_takedown(seq, reason)
         end
     end
     if (#escorts + #flagships) <= 2 then return false end
+    local next_seq = state.last_takedown_seq + 1
     local pool = (#escorts > 0) and escorts or flagships
-    local picked = pool[1 + ((seq - 1) % #pool)]
+    local picked = pool[1 + ((next_seq - 1) % #pool)]
     if not picked then return false end
 
-    state.last_takedown_seq = seq
+    state.last_takedown_seq = next_seq
+    local reason = tostring(state.pending_takedown_reason or 'objective')
     local dist = math.sqrt(picked.x * picked.x + picked.y * picked.y + picked.z * picked.z)
     state.takedown = {
-        seq = seq,
-        reason = tostring(reason or 'objective'),
+        seq = next_seq,
+        reason = reason,
         cap = picked,
         elapsed = 0.0,
         dur = 10.5,
         flash_accum = 0.0,
         origins_pruned = false,
         core_detonated = false,
-        roll_sign = ((seq % 2) == 1) and 1.0 or -1.0,
+        roll_sign = ((next_seq % 2) == 1) and 1.0 or -1.0,
         start_x = picked.x,
         start_y = picked.y,
         start_z = picked.z,
@@ -732,14 +738,31 @@ function state.trigger_takedown(seq, reason)
     }
     log(string.format(
         'capital takedown #%d engaged: focusing fire on %s (reason=%s)',
-        seq, tostring(picked.kind), tostring(reason or 'objective')
+        next_seq, tostring(picked.kind), reason
     ))
     return true
 end
 
+function state.trigger_takedown(seq, reason)
+    seq = tonumber(seq) or 0
+    if seq <= 0 then return false end
+    if seq > 3 then seq = 3 end
+    local prev_target = state.target_takedown_seq or 0
+    if seq <= prev_target and seq <= state.last_takedown_seq then return false end
+    if not state.world or state.scene ~= 'surface' then return false end
+    if seq > prev_target then
+        state.target_takedown_seq = seq
+        state.pending_takedown_reason = tostring(reason or 'objective')
+    end
+    return engage_next_takedown()
+end
+
 local function step_takedown(world, scene, dt)
     local td = state.takedown
-    if not td then return end
+    if not td then
+        engage_next_takedown()
+        return
+    end
     local c = td.cap
     if not c or c.sunk or not live_row(c.row) then
         if c then
@@ -878,6 +901,7 @@ local function step_takedown(world, scene, dt)
     s.World.update_unit(world, c.row.unit)
     state.takedowns_completed = state.takedowns_completed + 1
     state.takedown = nil
+    engage_next_takedown()
 end
 
 local function update_caps(world, caps, origins_list, t, decay)

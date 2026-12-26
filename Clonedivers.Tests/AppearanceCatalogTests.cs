@@ -307,8 +307,8 @@ internal static class AppearanceCatalogTests
                 }), $"2.7.0 {mode}/{tier}/{enemy}/{squid}/aim={aimpoints} verifies exact r73 GCW skybox fleet + CDELTA1 patch_1074 deltas and preserves unchanged archive URLs");
             var v280 = HellForgePack.PinnedSelection(mode, tier, options);
             var v280Revision = empire ? "2026.12.26-r74" : "2026.12.26-r55";
-            var v280Digest = empire ? "cdcea27a6726fdccde7927917a8dc849a506924660f63be9fcf9bb551e9cb5c6" :
-                "5060b9d7deb2edf59e6bc22b3dc2d471ce4842cbff611883bbe01a1d04f18429";
+            var v280Digest = empire ? "45e96737b27284f7d7bcd18f3eed344fa65abbe0a0b9f19ec15b0e5ca5a7a7ce" :
+                "6af30e225a91b7393cd966f14fa3b8085e0c6dcc8c4550d0a2a86a2f97b45fe2";
             var v280Url = $"https://github.com/owendavidgoode/clonedivers/releases/download/pack-{v280Revision}-files/";
             check(v280.Version == v280Revision && v280.ManifestSha256 == v280Digest &&
                 v280.Files.Count == v270.Files.Count &&

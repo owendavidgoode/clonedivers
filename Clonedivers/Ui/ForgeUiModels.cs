@@ -133,13 +133,7 @@ public static class ForgeDirectorConfig
         return Path.Combine(dir, stem + ".v27.json");
     }
 
-    public static (string DirectorMode, bool LegoArcade) LoadCompanionPrefs(string preferencesFilePath)
-    {
-        var (dir, lego, _) = LoadCompanionPrefsWithRadio(preferencesFilePath);
-        return (dir, lego);
-    }
-
-    public static (string DirectorMode, bool LegoArcade, bool TacticalRadioComms) LoadCompanionPrefsWithRadio(string preferencesFilePath)
+    public static (string DirectorMode, bool LegoArcade, bool TacticalRadioComms) LoadCompanionPrefs(string preferencesFilePath)
     {
         try
         {

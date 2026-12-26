@@ -248,8 +248,7 @@ public static class DiscordReportFormatter
     public static string FormatAfterActionReport(
         DiscordReportInput input,
         string? directorMode = null,
-        bool legoArcade = false,
-        int? lobbyPeerCount = null)
+        bool legoArcade = false)
     {
         ArgumentNullException.ThrowIfNull(input);
 
@@ -282,8 +281,10 @@ public static class DiscordReportFormatter
         };
         if (legoArcade && !isRegular) directorTitle += " · LEGO Star Wars Arcade";
 
-        var metrics = SquadReportClient.ExtractSessionOperationMetrics(input.InstallRoot, input.Triage, lobbyPeerCount);
-        var squadLabel = metrics.SquadSize is { } sq && sq > 1 ? $"{sq}-Trooper Squad" : "Solo / Host";
+        var metrics = SquadReportClient.ExtractSessionOperationMetrics(input.InstallRoot, input.Triage);
+        var squadSegment = metrics.SquadSize is { } sq
+            ? (sq > 1 ? $" · {sq}-Trooper Squad" : " · Solo")
+            : "";
         var missionTally = metrics.MissionsStarted is { } ms
             ? $"{metrics.MissionsCompleted ?? 0}/{ms} missions completed"
             : (input.Triage is null or { Kind: CrashKind.NoSession } ? "Awaiting deployment" : "Bridge / patrol sortie");
@@ -297,7 +298,7 @@ public static class DiscordReportFormatter
             header,
             $"- **Theater & Front:** {modeSummary}",
             $"- **Battle Director:** {directorTitle}",
-            $"- **Squad & Comms:** `{matchCode}` · {squadLabel} (`v{version}` {platform})",
+            $"- **Squad & Comms:** `{matchCode}`{squadSegment} (`v{version}` {platform})",
             $"- **Operation Tally:** {missionTally} · Duration `{durLabel}`",
             $"- **Debrief Status:** {outcomeSummary}"
         };

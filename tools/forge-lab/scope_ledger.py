@@ -358,11 +358,11 @@ R33_PINS = {
         "0.3.9", "3f862ef14bb046a73e05a144ae779485c9c9841750a05d5c1744950dd8b5fd72",
         "1b53d0b301410f3a38ed9624c00a3b5072626327a2a3036da552ad4440136066"),
     "clonedivers.titanfall-walker-hud": (
-        "0.2.1", "b98d797912a5f3725962d3cd324c9d813ce0e89ca4ea0f8dd48c529e1f261e96",
-        "644a9ba8e03487da0acc1f620cdfbff973f5c4ebaadaffd4bf6f45e1f35c4411"),
+        "0.2.1", "97be8559e936380af841b05f161a0536301a2e505b3bf545b297bbe970ab4e15",
+        "f24fa6c37595ba69c760a62add1b73be149c7b8229fa67fb2690dcf471cda1ac"),
     "clonedivers.chaos-invasions": (
-        "0.5.107", "dcbee442da5532422838104563d3be2c9888e29aead2ddd9206adda7f1dbc7a2",
-        "d7b5836ec1568affe4aaa8934adeba7e43edce65b5b60adf3c2cf2616efb1289"),
+        "0.5.107", "5a1303ba86371a392da9040474bb63959b6d76de4a60d1e25bf33bdbcbe2d21f",
+        "a6a1a0714cd52004824e8bcd88270d049ba74bec4ce178e0429ad53e7a4c2e73"),
     "clonedivers.starwars-localization": (
         "0.2.26", "7bb26c27032662f103d978b50edda670f1ce705ba5e82c32da104f5b27e96227",
         "7c185a80957513c90828e5ef78f50d845487cbd65df09cb667738602b954e026"),
@@ -410,11 +410,11 @@ R33_PINS = {
         "0.3.9", "3f862ef14bb046a73e05a144ae779485c9c9841750a05d5c1744950dd8b5fd72",
         "1b53d0b301410f3a38ed9624c00a3b5072626327a2a3036da552ad4440136066"),
     "clonedivers.titanfall-walker-hud": (
-        "0.2.1", "b98d797912a5f3725962d3cd324c9d813ce0e89ca4ea0f8dd48c529e1f261e96",
-        "644a9ba8e03487da0acc1f620cdfbff973f5c4ebaadaffd4bf6f45e1f35c4411"),
+        "0.2.1", "97be8559e936380af841b05f161a0536301a2e505b3bf545b297bbe970ab4e15",
+        "f24fa6c37595ba69c760a62add1b73be149c7b8229fa67fb2690dcf471cda1ac"),
     "clonedivers.chaos-invasions": (
-        "0.5.107", "dcbee442da5532422838104563d3be2c9888e29aead2ddd9206adda7f1dbc7a2",
-        "d7b5836ec1568affe4aaa8934adeba7e43edce65b5b60adf3c2cf2616efb1289"),
+        "0.5.107", "5a1303ba86371a392da9040474bb63959b6d76de4a60d1e25bf33bdbcbe2d21f",
+        "a6a1a0714cd52004824e8bcd88270d049ba74bec4ce178e0429ad53e7a4c2e73"),
     "clonedivers.starwars-localization": (
         "0.2.26", "7bb26c27032662f103d978b50edda670f1ce705ba5e82c32da104f5b27e96227",
         "7c185a80957513c90828e5ef78f50d845487cbd65df09cb667738602b954e026"),

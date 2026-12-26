@@ -2232,23 +2232,35 @@ static void TestWalkerBootChimeAndTacticalRadioOptOut(void)
     g_tfhTestBootChimes = 0u;
     g_tfhTestLastBootKind = 0;
     g_tfhLastBootChimeMs = 0ULL;
+    LONG ep = InterlockedCompareExchange(&g_cacheEpoch, 0, 0);
     InterlockedExchange(&g_walkerTacRadioEnabled, 1L);
+    InterlockedExchange(&g_pendingWalkerBootEpoch, ep);
     InterlockedExchange(&g_pendingWalkerBootChime, 1L);
-    TfhServiceWalkerRadioGameThread(0.016f);
+    TfhServiceWalkerRadioGameThread(0.016f, ep);
     CHECK(g_tfhTestBootChimes == 1u && g_tfhTestLastBootKind == 1, "AT-TE mount triggers subtle systems-online chime");
     /* Immediate remount within 90s cooldown stays silent */
+    InterlockedExchange(&g_pendingWalkerBootEpoch, ep);
     InterlockedExchange(&g_pendingWalkerBootChime, 2L);
-    TfhServiceWalkerRadioGameThread(0.016f);
+    TfhServiceWalkerRadioGameThread(0.016f, ep);
     CHECK(g_tfhTestBootChimes == 1u, "90s walker boot chime cooldown prevents remount spam");
     /* Opt-out suppresses chime even when cooldown is clear */
     g_tfhLastBootChimeMs = 0ULL;
     InterlockedExchange(&g_walkerTacRadioEnabled, 0L);
+    InterlockedExchange(&g_pendingWalkerBootEpoch, ep);
     InterlockedExchange(&g_pendingWalkerBootChime, 2L);
-    TfhServiceWalkerRadioGameThread(0.016f);
+    TfhServiceWalkerRadioGameThread(0.016f, ep);
     CHECK(g_tfhTestBootChimes == 1u, "tacticalRadioComms=false mutes walker boot chime");
     InterlockedExchange(&g_walkerTacRadioEnabled, 1L);
+    /* Mission retirement clears pending boot chime and invalidates epoch */
+    InterlockedExchange(&g_pendingWalkerBootEpoch, ep);
     InterlockedExchange(&g_pendingWalkerBootChime, 2L);
-    TfhServiceWalkerRadioGameThread(0.016f);
+    TfhRetireMissionTelemetry();
+    LONG next_ep = InterlockedCompareExchange(&g_cacheEpoch, 0, 0);
+    TfhServiceWalkerRadioGameThread(0.016f, next_ep);
+    CHECK(g_tfhTestBootChimes == 1u, "mission retirement clears pending walker boot chime without consuming cooldown");
+    InterlockedExchange(&g_pendingWalkerBootEpoch, next_ep);
+    InterlockedExchange(&g_pendingWalkerBootChime, 2L);
+    TfhServiceWalkerRadioGameThread(0.016f, next_ep);
     CHECK(g_tfhTestBootChimes == 2u && g_tfhTestLastBootKind == 2, "AT-ST mount triggers Kuat targeting-computer chime");
 }
 

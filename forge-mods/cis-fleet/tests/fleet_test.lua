@@ -346,11 +346,15 @@ check(#ClonediversCisFleet.enemy_caps == 4 and #ClonediversCisFleet.orbital_orig
     'completed takedown must leave 4 active enemy caps and origins')
 check(spawned == spawns_at_surface_start and ClonediversCisFleet.count == 45,
     'capital takedown must use zero runtime spawn_unit/destroy_unit calls')
--- Drain remaining allowed takedowns (#2 and #3) and verify >= 2 enemy hulls always remain in formation
-check(ClonediversCisFleet.trigger_takedown(2, 'phase3') == true, 'takedown #2 should start')
-run(110, 0.1)
-check(ClonediversCisFleet.trigger_takedown(3, 'extraction') == true, 'takedown #3 should start')
-run(110, 0.1)
+-- Drain remaining allowed takedowns (#2 and #3) via cumulative jump (simulating late joiner receiving seq=3 directly)
+-- and verify both sequential takedowns execute and >= 2 enemy hulls always remain in formation
+check(ClonediversCisFleet.trigger_takedown(3, 'extraction') == true, 'cumulative takedown jump to #3 should start #2 immediately')
+check(ClonediversCisFleet.target_takedown_seq == 3 and ClonediversCisFleet.last_takedown_seq == 2,
+    'cumulative jump to seq=3 must advance last_takedown_seq to 2 while queuing target_takedown_seq=3')
+run(110, 0.1) -- finishes #2 and auto-engages #3!
+check(ClonediversCisFleet.takedown ~= nil and ClonediversCisFleet.last_takedown_seq == 3,
+    'completing #2 must automatically engage queued takedown #3')
+run(110, 0.1) -- finishes #3
 check(#ClonediversCisFleet.enemy_caps == 2 and #ClonediversCisFleet.orbital_origins.enemy == 2,
     '3 takedowns must leave exactly 2 surviving CIS capital ships')
 check(ClonediversCisFleet.trigger_takedown(4, 'overflow') == false,

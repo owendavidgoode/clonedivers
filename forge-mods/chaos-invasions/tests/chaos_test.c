@@ -9230,11 +9230,31 @@ int main(int argc, char** argv)
         CHECK(g_tac_radio_until_ms == 0ULL);
         ChaosTacticalRadioSetEnabled(1);
 
-        /* Delayed shockwave confirmation fires after 9.1s propagation delay with TAC_CUE_SHOCKWAVE */
+        /* Delayed shockwave confirmation fires after 9.1s propagation delay with TAC_CUE_SHOCKWAVE,
+         * and strictly respects both 45s global and 120s TAC_CAT_TAKEDOWN cooldowns. */
         ChaosTacticalRadioScheduleTakedown(1u, CHAOS_TAKEDOWN_REASON_OUTPOST, 400000ULL);
         CHECK(ChaosTacticalRadioServicePending(&api, self, 405000ULL, 1L) == 0);
         CHECK(ChaosTacticalRadioServicePending(&api, self, 409200ULL, 1L) == 1);
         CHECK(g_tac_radio_test_last_cue == TAC_CUE_SHOCKWAVE);
+
+        /* Overlapping takedown <120s later is suppressed by TAC_CAT_TAKEDOWN cooldown */
+        ChaosTacticalRadioScheduleTakedown(2u, CHAOS_TAKEDOWN_REASON_EXTRACTION, 460000ULL);
+        CHECK(ChaosTacticalRadioServicePending(&api, self, 469500ULL, 1L) == 0);
+        /* Takedown <45s after an ordinary callout is also suppressed by global cooldown */
+        CHECK(ChaosTacticalRadioEmit(TAC_CAT_EXTRACTION, "EX", "EX", 530000ULL, 1L) == 1);
+        ChaosTacticalRadioScheduleTakedown(2u, CHAOS_TAKEDOWN_REASON_EXTRACTION, 540000ULL);
+        CHECK(ChaosTacticalRadioServicePending(&api, self, 549500ULL, 1L) == 0);
+        /* Takedown >=120s after prior takedown AND >=45s after last callout succeeds */
+        ChaosTacticalRadioScheduleTakedown(2u, CHAOS_TAKEDOWN_REASON_EXTRACTION, 580000ULL);
+        CHECK(ChaosTacticalRadioServicePending(&api, self, 589500ULL, 1L) == 1);
+
+        /* Presentation-only tactical_radio_comms flip leaves cd_host_gameplay_options_equal true */
+        CdHostOptions ho_on = ho_off;
+        ho_on.tactical_radio_comms = 1;
+        ho_on.mtime_100ns = ho_off.mtime_100ns + 50000000ULL;
+        CHECK(cd_host_gameplay_options_equal(&ho_off, &ho_on) == 1);
+        ho_on.director_mode = CD_DIRECTOR_CAMPAIGN_ARC;
+        CHECK(cd_host_gameplay_options_equal(&ho_off, &ho_on) == 0);
     }
     printf("PASS %u checks; Chaos %s co-op policy, partial-headroom/fallback, Mega City anchor & stranded pruner, %u code pins verified\n",
            checks, CHAOS_MOD_VERSION, (unsigned)CPIN_COUNT);

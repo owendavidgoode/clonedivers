@@ -118,10 +118,6 @@ static void ChaosTacticalRadioEnsureAudio(void)
     ChaosTacWriteWavHeader(g_tac_wav_empire, TAC_RADIO_CHIME_FRAMES);
     ChaosTacWriteWavHeader(g_tac_wav_shock, TAC_RADIO_SHOCK_FRAMES);
 
-    int16_t* pcm_rep = (int16_t*)(g_tac_wav_republic + 44u);
-    int16_t* pcm_emp = (int16_t*)(g_tac_wav_empire + 44u);
-    int16_t* pcm_shk = (int16_t*)(g_tac_wav_shock + 44u);
-
     uint32_t lcg = 0x6C8E9CF5u;
     float lp_r = 0.0f, hp_prev_r = 0.0f, hp_out_r = 0.0f;
     float lp_e = 0.0f, hp_prev_e = 0.0f, hp_out_e = 0.0f;
@@ -177,8 +173,10 @@ static void ChaosTacticalRadioEnsureAudio(void)
 
         if (sr > 0.95f) sr = 0.95f; else if (sr < -0.95f) sr = -0.95f;
         if (se > 0.95f) se = 0.95f; else if (se < -0.95f) se = -0.95f;
-        pcm_rep[i] = (int16_t)(sr * 32767.0f);
-        pcm_emp[i] = (int16_t)(se * 32767.0f);
+        int16_t s_rep = (int16_t)(sr * 32767.0f);
+        int16_t s_emp = (int16_t)(se * 32767.0f);
+        memcpy(g_tac_wav_republic + 44u + (size_t)i * 2u, &s_rep, sizeof s_rep);
+        memcpy(g_tac_wav_empire   + 44u + (size_t)i * 2u, &s_emp, sizeof s_emp);
     }
 
     float low1 = 0.0f, low2 = 0.0f, phase = 0.0f;
@@ -205,7 +203,8 @@ static void ChaosTacticalRadioEnsureAudio(void)
             ss = (sinf(6.2831853f * freq * t) + 0.20f * sinf(12.5663706f * freq * t)) * 0.046f * w;
         }
         if (ss > 0.95f) ss = 0.95f; else if (ss < -0.95f) ss = -0.95f;
-        pcm_shk[i] = (int16_t)(ss * 32767.0f);
+        int16_t s_shk = (int16_t)(ss * 32767.0f);
+        memcpy(g_tac_wav_shock + 44u + (size_t)i * 2u, &s_shk, sizeof s_shk);
     }
     g_tac_wav_ready = 1;
 }
@@ -276,15 +275,15 @@ static int ChaosTacticalRadioEmit(int category, const char* clones_caption, cons
     /* Regular / Vanilla Helldivers mode (theme_mode == 0) stays completely silent. */
     if (theme_mode != 1L && theme_mode != 2L) return 0;
 
-    if (category != TAC_CAT_TAKEDOWN) {
-        if (g_tac_radio_last_any_ms && now_ms >= g_tac_radio_last_any_ms &&
-            (now_ms - g_tac_radio_last_any_ms) < TAC_RADIO_GLOBAL_CD_MS) {
-            return 0;
-        }
-        if (g_tac_radio_last_cat_ms[category] && now_ms >= g_tac_radio_last_cat_ms[category] &&
-            (now_ms - g_tac_radio_last_cat_ms[category]) < TAC_RADIO_CATEGORY_CD_MS) {
-            return 0;
-        }
+    /* Strict sparsity across ALL categories (including capital takedowns & shockwaves):
+     * >= 45s global cooldown and >= 120s per-category cooldown. */
+    if (g_tac_radio_last_any_ms && now_ms >= g_tac_radio_last_any_ms &&
+        (now_ms - g_tac_radio_last_any_ms) < TAC_RADIO_GLOBAL_CD_MS) {
+        return 0;
+    }
+    if (g_tac_radio_last_cat_ms[category] && now_ms >= g_tac_radio_last_cat_ms[category] &&
+        (now_ms - g_tac_radio_last_cat_ms[category]) < TAC_RADIO_CATEGORY_CD_MS) {
+        return 0;
     }
 
     const char* msg = (theme_mode == 2L) ? empire_caption : clones_caption;

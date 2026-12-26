@@ -683,7 +683,7 @@ local function service_air_sorties(dt)
                and type(fleet.trigger_takedown)=='function' then
                 local rmap={[1]='outpost',[2]='escalation',[3]='extraction'}
                 local ok_td,started=pcall(fleet.trigger_takedown,pending_takedown_seq,rmap[pending_takedown_reason] or 'objective')
-                if ok_td and (started or (tonumber(fleet.last_takedown_seq) or 0)>=pending_takedown_seq) then
+                if ok_td and (started or (tonumber(fleet.last_takedown_seq) or 0)>=pending_takedown_seq or (tonumber(fleet.target_takedown_seq) or 0)>=pending_takedown_seq) then
                     last_takedown_seq=pending_takedown_seq
                 end
             end

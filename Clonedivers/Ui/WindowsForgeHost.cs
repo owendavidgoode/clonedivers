@@ -162,7 +162,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         UiSoundEffects.Enabled = this.preferences.SoundEffectsEnabled;
         discordRpc.Enabled = this.preferences.DiscordRpcEnabled;
         selfInstallEligible = SelfInstallHelper.IsRunningFromDownloads(Environment.ProcessPath);
-        (battleDirectorMode, legoArcadeEnabled, tacticalRadioComms) = ForgeDirectorConfig.LoadCompanionPrefsWithRadio(HellForgePreferences.FilePath);
+        (battleDirectorMode, legoArcadeEnabled, tacticalRadioComms) = ForgeDirectorConfig.LoadCompanionPrefs(HellForgePreferences.FilePath);
         if (ForgeDirectorConfig.TryReadFromHostOptions(this.preferences.InstallRoot, out var diskDirector, out var diskLego, out var diskRadio))
         {
             battleDirectorMode = diskDirector;
@@ -335,6 +335,12 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         if (string.IsNullOrWhiteSpace(installRoot) || installationMissing || !Directory.Exists(installRoot)) return;
         var opts = ForgeDirectorConfig.WriteHostOptions(installRoot, preferences.ToHostMutatorOptions(), battleDirectorMode, legoArcadeEnabled, tacticalRadioComms);
         UltrakillRuntimeProfile.SyncEngineFiles(installRoot, opts.IsUltrakillTheater);
+    }
+
+    void TrySyncTacticalRadioOnly(string? installRoot)
+    {
+        if (string.IsNullOrWhiteSpace(installRoot) || installationMissing || !Directory.Exists(installRoot)) return;
+        ForgeDirectorConfig.WriteHostOptions(installRoot, preferences.ToHostMutatorOptions(), battleDirectorMode, legoArcadeEnabled, tacticalRadioComms);
     }
 
     string EnsureSavedPresenceId()
@@ -549,8 +555,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         }
 
         if (!preferences.ShareSessionReports) return;
-        int? peerCount = preferences.ShareSquadPresence ? squadLobby.Count(m => !m.IsSelf) : null;
-        var opMetrics = SquadReportClient.ExtractSessionOperationMetrics(preferences.InstallRoot, triage, peerCount);
+        var opMetrics = SquadReportClient.ExtractSessionOperationMetrics(preferences.InstallRoot, triage);
         var report = new SquadSessionReport(
             Player: preferences.PlayerLabel ?? "Anonymous",
             LauncherVersion: AppInfo.Version,
@@ -1272,7 +1277,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             operationFailure = null;
             battleDirectorMode = ForgeDirectorConfig.NormalizeMode(directorMode);
             IForgePreferenceFeedback.Save(SaveCompanionPrefs, PreferenceSaveFailed);
-            TrySyncHostMutatorFile(preferences.InstallRoot);
+            TrySyncTacticalRadioOnly(preferences.InstallRoot);
             if (lastStatus?.Running == true)
             {
                 UpdateDiscordPresence(running: true);
@@ -1297,7 +1302,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             operationFailure = null;
             tacticalRadioComms = enabled;
             IForgePreferenceFeedback.Save(SaveCompanionPrefs, PreferenceSaveFailed);
-            TrySyncHostMutatorFile(preferences.InstallRoot);
+            TrySyncTacticalRadioOnly(preferences.InstallRoot);
             if (lastStatus?.Running == true)
                 toastNotice = enabled
                     ? "Tactical Star Wars Radio & Holocomm enabled — applies live within 2s."
@@ -1320,7 +1325,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             operationFailure = null;
             legoArcadeEnabled = enabled;
             IForgePreferenceFeedback.Save(SaveCompanionPrefs, PreferenceSaveFailed);
-            TrySyncHostMutatorFile(preferences.InstallRoot);
+            TrySyncTacticalRadioOnly(preferences.InstallRoot);
             if (preferences.InstallRoot is { } root && !installationMissing && !IsGameProcessRunning() &&
                 lastMods is { Mods.Count: > 0 })
             {
@@ -1398,7 +1403,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             battleDirectorMode = ForgeDirectorConfig.NormalizeMode(hostMember.DirectorMode);
             SavePrefs();
             IForgePreferenceFeedback.Save(SaveCompanionPrefs, PreferenceSaveFailed);
-            TrySyncHostMutatorFile(preferences.InstallRoot);
+            TrySyncTacticalRadioOnly(preferences.InstallRoot);
 
             bool modsSynced = false;
             if (preferences.InstallRoot is { } root && !installationMissing && !IsGameProcessRunning())
@@ -3197,8 +3202,7 @@ public sealed class WindowsForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             SquidSkin: preferences.SquidSkin,
             HostTheaterPreset: preferences.HostTheaterPreset);
         var discordReport = DiscordReportFormatter.Format(reportInput);
-        int? peerCount = preferences.ShareSquadPresence ? squadLobby.Count(m => !m.IsSelf) : null;
-        var afterActionReport = DiscordReportFormatter.FormatAfterActionReport(reportInput, battleDirectorMode, legoArcadeEnabled, peerCount);
+        var afterActionReport = DiscordReportFormatter.FormatAfterActionReport(reportInput, battleDirectorMode, legoArcadeEnabled);
 
         var health = new List<ForgeHealthItem>
         {

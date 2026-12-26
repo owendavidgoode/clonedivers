@@ -1066,6 +1066,7 @@ internal static class LauncherRedesignTests
                 {
                   "completedUtc": "2026-12-26T18:30:00Z",
                   "observedSeconds": 1440,
+                  "squadSize": 3,
                   "backendRequests": [
                     { "method": "POST", "path": "/Operation/Mission/Start", "status": 200 },
                     { "method": "POST", "path": "/Operation/Mission/end", "status": 200 },
@@ -1079,15 +1080,15 @@ internal static class LauncherRedesignTests
                 ["00:12:00 clean-exit flight_recorder: trig=host_drop(peers=2,world=1) ignored tail C:\\Users\\Secret"],
                 SessionId: aarRunId,
                 CompletedUtc: aarStamp);
-            var extractedOp = SquadReportClient.ExtractSessionOperationMetrics(fakeRoot, aarTriage, lobbyPeerCount: 2);
+            var extractedOp = SquadReportClient.ExtractSessionOperationMetrics(fakeRoot, aarTriage);
             check(extractedOp.MissionsStarted == 2 && extractedOp.MissionsCompleted == 1 &&
                   extractedOp.SquadSize == 3 && extractedOp.ObservedSeconds == 1440 &&
                   extractedOp.FlightRecorderTag == "trig=host_drop(peers=2,world=1)" &&
                   SquadReportClient.SanitizeFlightRecorderTag("trig=76561198000000000") == null,
                 "ExtractSessionOperationMetrics parses mission tallies, squad size, observedSeconds, and privacy-scrubbed flight_recorder tag");
             var aarCard = DiscordReportFormatter.FormatAfterActionReport(
-                new DiscordReportInput("2.8.0", "Windows", "25480438", "r33-5085", "empire", "mixed-droids", true, false, "ultra", "full", null, fakeRoot, aarTriage),
-                directorMode: "campaign-arc", legoArcade: true, lobbyPeerCount: 2);
+                new DiscordReportInput("2.8.0", "Windows", "25480438", "r33-9a96", "empire", "mixed-droids", true, false, "ultra", "full", null, fakeRoot, aarTriage),
+                directorMode: "campaign-arc", legoArcade: true);
             check(aarCard.Contains("Imperial High Command · After-Action Report", StringComparison.Ordinal) &&
                   aarCard.Contains("1/2 missions completed", StringComparison.Ordinal) &&
                   aarCard.Contains("3-Trooper Squad", StringComparison.Ordinal) &&
@@ -1155,7 +1156,7 @@ internal static class LauncherRedesignTests
 
             // Missing optional gameplay mod in host mask fails honestly instead of silently reporting "Matched"
             currentModEnabled.Remove(HellForgePreset.DoubledStratagems);
-            await host.MatchSquadHostAsync(new ForgeSquadMemberState("Owen", "empire", "r33-5085", "7ff", "standard", "2.8.0", "playing", "2026-12-26T20:00:00Z"));
+            await host.MatchSquadHostAsync(new ForgeSquadMemberState("Owen", "empire", "r33-9a96", "7ff", "standard", "2.8.0", "playing", "2026-12-26T20:00:00Z"));
             check(host.GetHomeState().ToastNotice is { } missToast &&
                   missToast.StartsWith("Couldn't match squad host:", StringComparison.Ordinal) &&
                   missToast.Contains(HellForgePreset.DoubledStratagems, StringComparison.Ordinal),

@@ -119,7 +119,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         discordRpc.Enabled = !preview && preferences.DiscordRpcEnabled;
         if (!preview)
         {
-            (battleDirectorMode, legoArcadeEnabled, tacticalRadioComms) = ForgeDirectorConfig.LoadCompanionPrefsWithRadio(LinuxForgePreferences.PathName);
+            (battleDirectorMode, legoArcadeEnabled, tacticalRadioComms) = ForgeDirectorConfig.LoadCompanionPrefs(LinuxForgePreferences.PathName);
             if (ForgeDirectorConfig.TryReadFromHostOptions(preferences.InstallRoot, out var diskDirector, out var diskLego, out var diskRadio))
             {
                 battleDirectorMode = diskDirector;
@@ -228,6 +228,14 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
     }
 
     void SaveCompanionPrefs() => ForgeDirectorConfig.SaveCompanionPrefs(LinuxForgePreferences.PathName, battleDirectorMode, legoArcadeEnabled, tacticalRadioComms);
+
+    void SyncTacticalRadioOnly()
+    {
+        if (preview) return;
+        var root = player?.ResolvedInstallRoot ?? preferences.InstallRoot;
+        if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) return;
+        ForgeDirectorConfig.WriteHostOptions(root, preferences.ToHostMutatorOptions(), battleDirectorMode, legoArcadeEnabled, tacticalRadioComms);
+    }
 
     void SyncHostMutatorFile(bool requireInstall = false)
     {
@@ -496,8 +504,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         if (!preview && preferences.ShareSessionReports)
         {
             var installRoot = player?.ResolvedInstallRoot ?? preferences.InstallRoot;
-            int? peerCount = preferences.ShareSquadPresence ? squadLobby.Count(m => !m.IsSelf) : null;
-            var opMetrics = SquadReportClient.ExtractSessionOperationMetrics(installRoot, triage, peerCount);
+            var opMetrics = SquadReportClient.ExtractSessionOperationMetrics(installRoot, triage);
             var report = new SquadSessionReport(
                 Player: preferences.PlayerLabel ?? "Anonymous",
                 LauncherVersion: AppInfo.Version,
@@ -993,7 +1000,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         {
             battleDirectorMode = ForgeDirectorConfig.NormalizeMode(directorMode);
             IForgePreferenceFeedback.Save(SaveCompanionPrefs, PreferenceSaveFailed);
-            SyncHostMutatorFile();
+            SyncTacticalRadioOnly();
             if (player?.SessionActive == true)
             {
                 UpdateDiscordPresence(running: true);
@@ -1017,7 +1024,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         {
             tacticalRadioComms = enabled;
             IForgePreferenceFeedback.Save(SaveCompanionPrefs, PreferenceSaveFailed);
-            SyncHostMutatorFile();
+            SyncTacticalRadioOnly();
             if (player?.SessionActive == true)
                 toastNotice = enabled
                     ? "Tactical Star Wars Radio & Holocomm enabled — applies live within 2s."
@@ -1039,7 +1046,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         {
             legoArcadeEnabled = enabled;
             IForgePreferenceFeedback.Save(SaveCompanionPrefs, PreferenceSaveFailed);
-            SyncHostMutatorFile();
+            SyncTacticalRadioOnly();
             if (player != null)
             {
                 await RunOpAsync(async ct =>
@@ -1778,8 +1785,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             SquidSkin: preferences.SquidSkin,
             HostTheaterPreset: preferences.HostTheaterPreset);
         var discordReport = DiscordReportFormatter.Format(reportInput);
-        int? peerCount = !preview && preferences.ShareSquadPresence ? squadLobby.Count(m => !m.IsSelf) : null;
-        var afterActionReport = DiscordReportFormatter.FormatAfterActionReport(reportInput, battleDirectorMode, legoArcadeEnabled, peerCount);
+        var afterActionReport = DiscordReportFormatter.FormatAfterActionReport(reportInput, battleDirectorMode, legoArcadeEnabled);
 
         var health = new List<ForgeHealthItem>
         {

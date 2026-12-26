@@ -85,6 +85,26 @@ typedef struct CdHostOptions {
     int loaded_from_file;
 } CdHostOptions;
 
+static inline int cd_host_gameplay_options_equal(const CdHostOptions* a, const CdHostOptions* b)
+{
+    if (!a || !b) return 0;
+    return a->format == b->format &&
+           a->chaos_intensity == b->chaos_intensity &&
+           a->heavy_seaf == b->heavy_seaf &&
+           a->theater_preset == b->theater_preset &&
+           a->active_mode == b->active_mode &&
+           a->director_mode == b->director_mode &&
+           a->faster_corpse_cleanup == b->faster_corpse_cleanup &&
+           a->corpse_delay_seconds == b->corpse_delay_seconds &&
+           a->corpse_turbo_reaper == b->corpse_turbo_reaper &&
+           a->target_active_units == b->target_active_units &&
+           a->virtual_theater_budget == b->virtual_theater_budget &&
+           a->spawn_radius_min_m == b->spawn_radius_min_m &&
+           a->spawn_radius_max_m == b->spawn_radius_max_m &&
+           a->seaf_wave_ceiling == b->seaf_wave_ceiling &&
+           a->map_radius_permille == b->map_radius_permille;
+}
+
 static inline CdHostOptions cd_host_options_defaults(void)
 {
     CdHostOptions o;

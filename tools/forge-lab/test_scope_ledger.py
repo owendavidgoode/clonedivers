@@ -212,8 +212,8 @@ class Scope(unittest.TestCase):
         self.assertTrue(data["mods"]["clonedivers.empire-atst-writer"]["fromControl"])
         self.assertTrue(data["mods"]["clonedivers.empire-atst-writer"]["fromProduction"])
         for mode, version, added, removed, digest in (
-            ("commandos", "2026.12.26-r55", 129, 32, "dc899cdf21b0d070324521fdee7dc37d7977678f2c2cbeaa3c928b95ef2a5533"),
-            ("empire", "2026.12.26-r74", 701, 551, "d8bcb50d995dd11aa8ead1681c5792b6459adee7080f30fb482e60302418e79c"),
+            ("commandos", "2026.12.26-r55", 129, 32, "c77a1b83e5e0b7219c4b627ad51eddf1e2b61ce0d92a0d1847702ab22a09807c"),
+            ("empire", "2026.12.26-r74", 701, 551, "74b704ab247e702340a23491306727e738f116921b6e1109bd06a2b8a2e2ab69"),
         ):
             with self.subTest(mode=mode):
                 pack = data["packs"][mode]
@@ -330,11 +330,11 @@ class Scope(unittest.TestCase):
     def test_r33_release_archives(self):
         current = q.read(package.selected()["gameplay"])
         previous = q.read(q.RESOURCES / "forge-gameplay-build25480438-r32.json")
-        self.assertEqual(q.identity(current)["match"], "r33-5085")
+        self.assertEqual(q.identity(current)["match"], "r33-9a96")
         self.assertEqual(current, self.versions[-1]["catalog"])
         self.assertEqual(current["Order"], previous["Order"])
         artifacts = {a["Id"]: a for a in current["Artifacts"]}
-        self.assertEqual(sum(a["Bytes"] for a in artifacts.values()), 9_024_419)
+        self.assertEqual(sum(a["Bytes"] for a in artifacts.values()), 9_026_376)
         moved = changed = 0
         for old in previous["Artifacts"]:
             new = artifacts[old["Id"]]
@@ -356,7 +356,7 @@ class Scope(unittest.TestCase):
         self.assertEqual(len(kept), 6)
         self.assertEqual(candidate_catalog.KEEP_EXISTING_URL, kept.keys())
         uploads = [a for a in current["Artifacts"] if a["Url"].startswith(candidate_catalog.PLANNED)]
-        self.assertEqual((len(uploads), sum(a["Bytes"] for a in uploads)), (13, 2_076_556))
+        self.assertEqual((len(uploads), sum(a["Bytes"] for a in uploads)), (13, 2_078_513))
         self.assertEqual({a["Id"]: a for a in current["Artifacts"] if a not in uploads}, kept)
         # Rebuild from bare ZIP names so a no-op generator cannot pass this check.
         generated = deepcopy(current)

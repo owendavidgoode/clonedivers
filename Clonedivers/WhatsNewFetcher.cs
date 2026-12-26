@@ -242,7 +242,7 @@ public static class WhatsNewFetcher
         "Skybox capital ships erupt in 3-stage orbital takedown sequences when outposts fall or operations extract.",
         "Subtle Tactical Star Wars Radio & Holocomm adds sparse Clone Command / Imperial Fleet chimes with 2s reload.",
         "FRV speeders get faction-distinct Republic BARC Speeder and Imperial 74-Z Speeder Bike repulsor audio.",
-        "Post-op Discord After-Action Report cards summarize Battle Director, mission tallies, and squadmates.",
+        "Post-op Discord After-Action Report cards summarize Battle Director, mission tallies, and frame pacing.",
         "AT-TE and AT-ST walker cockpits play a subtle systems-online comm chirp on mount with instant opt-out."
     ];
 

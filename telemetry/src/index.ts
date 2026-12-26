@@ -148,9 +148,9 @@ function fmtDirectorLabel(dir: SquadSessionInput['director_mode']): string {
   }
 }
 
-function resolveSessionTheme(s: SquadSessionInput, hasSquadmates: boolean): { title: string; color: number } {
+function resolveSessionTheme(s: SquadSessionInput): { title: string; color: number } {
   const m = s.mode.trim().toLowerCase();
-  const hasOpMetrics = s.missions_started !== null || s.missions_completed !== null || s.squad_size !== null || s.director_mode !== 'standard' || hasSquadmates;
+  const hasOpMetrics = s.missions_started !== null || s.missions_completed !== null || s.squad_size !== null || s.director_mode !== 'standard';
   if (m === 'empire' || m === 'empiredivers') {
     return {
       title: `Imperial After-Action Report · ${s.launcher_version}`,
@@ -175,7 +175,7 @@ function resolveSessionTheme(s: SquadSessionInput, hasSquadmates: boolean): { ti
   };
 }
 
-function buildSessionEmbed(s: SquadSessionInput, receivedUtc: string, squadmates: string[] = []): Record<string, unknown> {
+function buildSessionEmbed(s: SquadSessionInput, receivedUtc: string): Record<string, unknown> {
   const fields = [
     { name: 'Player', value: formatSafeCodeCell(s.player), inline: true },
     { name: 'Mode / Tier', value: formatSafeCodeCell([s.mode, s.perf_tier].filter(Boolean).join(' · ')), inline: true },
@@ -197,12 +197,9 @@ function buildSessionEmbed(s: SquadSessionInput, receivedUtc: string, squadmates
     }
     fields.push({ name: 'Operation Tally', value: `\`${opParts.join(' · ')}\``, inline: true });
   }
-  if (squadmates.length > 0) {
-    fields.push({ name: 'Squadmates', value: squadmates.map(p => formatSafeCodeCell(p)).join(', '), inline: true });
-  }
   if (s.host_label) fields.push({ name: 'Host', value: formatSafeCodeCell(s.host_label), inline: true });
   if (s.flight_recorder_tag) fields.push({ name: 'Flight Recorder', value: formatSafeCodeCell(s.flight_recorder_tag), inline: false });
-  const theme = resolveSessionTheme(s, squadmates.length > 0);
+  const theme = resolveSessionTheme(s);
   return {
     title: theme.title,
     description: s.status_summary ? formatSafeCodeCell(s.status_summary) : undefined,
@@ -390,21 +387,7 @@ export default {
           cutoff24h, DAILY_REPORT_LIMIT, env.DISCORD_WEBHOOK_URL ? 1 : 0, cutoff1h, cutoff1h, cutoff1h, HOURLY_DISCORD_LIMIT
         ).run();
         if (!inserted.meta.changes) return json({ error: 'Try later' }, 429);
-        let squadmates: string[] = [];
-        if (env.DISCORD_WEBHOOK_URL && s.match_hash && /^[a-z0-9]{1,16}-[0-9a-f]{4}$/i.test(s.match_hash)) {
-          try {
-            const peerRows = (await env.DB.prepare(`
-              SELECT DISTINCT player FROM squad_presence
-              WHERE LOWER(match_hash) = LOWER(?) AND updated_utc >= ? AND LOWER(player) <> LOWER(?) AND LOWER(player) <> 'anonymous'
-              ORDER BY updated_utc DESC
-              LIMIT 3
-            `).bind(s.match_hash, cutoff2h, s.player).all<{ player: string }>()).results;
-            squadmates = peerRows.map(r => r.player).filter(Boolean);
-          } catch {
-            // Best-effort correlation against optional squad_presence table.
-          }
-        }
-        await postDiscordWebhook(env.DISCORD_WEBHOOK_URL, buildSessionEmbed(s, receivedUtc, squadmates));
+        await postDiscordWebhook(env.DISCORD_WEBHOOK_URL, buildSessionEmbed(s, receivedUtc));
         return json({ ok: true, id });
       }
       if (request.method === 'POST' && path === '/launcher') {

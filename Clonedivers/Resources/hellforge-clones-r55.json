@@ -6103,9 +6103,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_35",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.26-r55-files/f25c6139d71c8ab4cbfcee89b0448d09f73a4f82b413e251894e67e3fd082b13",
-        "size": 172848,
-        "sha256": "f25c6139d71c8ab4cbfcee89b0448d09f73a4f82b413e251894e67e3fd082b13",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.26-r55-files/a116e0d6214ba23537f84522a9121b42c51bdab22dabf615d230fc9d3c4ab7ac",
+        "size": 173744,
+        "sha256": "a116e0d6214ba23537f84522a9121b42c51bdab22dabf615d230fc9d3c4ab7ac",
         "modes": [
           "clonedivers",
           "commandos"
@@ -6118,9 +6118,9 @@
           {
             "baseSha256": "3417bdb7c45877e8b4fdda5d769505f0217c1a4f5650b508cc0f107145913726",
             "baseSize": 156400,
-            "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.26-r55-files/20273e8c9be165dd7dceb7a9256cafa7c8abed2db5af3ac3464bdd64d9d97285.cdelta",
-            "size": 14535,
-            "sha256": "20273e8c9be165dd7dceb7a9256cafa7c8abed2db5af3ac3464bdd64d9d97285"
+            "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.26-r55-files/b118f094f3882b56b9bd7fc6fa4c4b2874f2ff5671ed0ae68622e30d89d57ccb.cdelta",
+            "size": 14674,
+            "sha256": "b118f094f3882b56b9bd7fc6fa4c4b2874f2ff5671ed0ae68622e30d89d57ccb"
           }
         ]
       },
@@ -6137,9 +6137,9 @@
       },
       {
         "name": "9ba626afa44a3aa3.patch_35",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.26-r55-files/1dc98003a606ecc05cf2ff719e3fe45d6e39f6771aac662cd9b1031e10bf0709",
-        "size": 172848,
-        "sha256": "1dc98003a606ecc05cf2ff719e3fe45d6e39f6771aac662cd9b1031e10bf0709",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.26-r55-files/5ad8f266a9aabd87215e5c074deeb512853ad7333c22682462c9b036d9207efd",
+        "size": 173744,
+        "sha256": "5ad8f266a9aabd87215e5c074deeb512853ad7333c22682462c9b036d9207efd",
         "modes": [
           "clonedivers",
           "commandos"
@@ -6152,17 +6152,17 @@
           {
             "baseSha256": "4576254463bb0ce87173c90505fb9d565f86c1faecdae1b87a03a2d31227d77f",
             "baseSize": 156400,
-            "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.26-r55-files/38749fc767a720cda929f3aebe04a2d6dff268cbc4100012d0e29014de3d3659.cdelta",
-            "size": 14535,
-            "sha256": "38749fc767a720cda929f3aebe04a2d6dff268cbc4100012d0e29014de3d3659"
+            "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.26-r55-files/2a912ae18b43182bfdfc357057aff457e1613ca0bd7ec154e0baf750317252ab.cdelta",
+            "size": 14674,
+            "sha256": "2a912ae18b43182bfdfc357057aff457e1613ca0bd7ec154e0baf750317252ab"
           }
         ]
       },
       {
         "name": "9ba626afa44a3aa3.patch_35",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.26-r55-files/a1646d88edd3b337029ad5c9ac801e17935ce791a25cea200f5bbd6764ce20e5",
-        "size": 172848,
-        "sha256": "a1646d88edd3b337029ad5c9ac801e17935ce791a25cea200f5bbd6764ce20e5",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.26-r55-files/191d9bdf201ca5a37443cca2ba839b613cb5d18c480827cbe52c5ea65d0777fb",
+        "size": 173744,
+        "sha256": "191d9bdf201ca5a37443cca2ba839b613cb5d18c480827cbe52c5ea65d0777fb",
         "modes": [
           "clonedivers",
           "commandos"
@@ -6175,17 +6175,17 @@
           {
             "baseSha256": "5da7ef6d91a6c3bdfa4732941dc5faf22dddd7053515092e4963c9965c997bde",
             "baseSize": 156400,
-            "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.26-r55-files/f61526290f7f0ec88b413ecddcc8b7ef3a53d326e5bce26c0f27b66144d7906c.cdelta",
-            "size": 14535,
-            "sha256": "f61526290f7f0ec88b413ecddcc8b7ef3a53d326e5bce26c0f27b66144d7906c"
+            "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.26-r55-files/b7ff7bb2754aec7ef93a5164517b9d32398df9095806ed891a4134ef671ca682.cdelta",
+            "size": 14674,
+            "sha256": "b7ff7bb2754aec7ef93a5164517b9d32398df9095806ed891a4134ef671ca682"
           }
         ]
       },
       {
         "name": "9ba626afa44a3aa3.patch_35",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.26-r55-files/6ae70db6949319aa754645d17adcbf97dda326af4bf9f2aed9f24f15a5e2b6fb",
-        "size": 172848,
-        "sha256": "6ae70db6949319aa754645d17adcbf97dda326af4bf9f2aed9f24f15a5e2b6fb",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.26-r55-files/95582a68ed05fb735ffc7ae49054b44408cef03a1d7c122fc41391a2bb0569cf",
+        "size": 173744,
+        "sha256": "95582a68ed05fb735ffc7ae49054b44408cef03a1d7c122fc41391a2bb0569cf",
         "modes": [
           "clonedivers",
           "commandos"
@@ -6198,17 +6198,17 @@
           {
             "baseSha256": "5158f2ed70ba9c3fcaac912dc1d0c2509ff648003ed4b7b3585da59c6138d35a",
             "baseSize": 156400,
-            "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.26-r55-files/11c51be4b36cd4ebc37a103878254fa4ce821ad7513174fbffb8c7e9de092860.cdelta",
-            "size": 14535,
-            "sha256": "11c51be4b36cd4ebc37a103878254fa4ce821ad7513174fbffb8c7e9de092860"
+            "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.26-r55-files/d19a46604309f5f818c63058dda06f433a32a1e1b9a2dc6edbc9a801e80ce62a.cdelta",
+            "size": 14674,
+            "sha256": "d19a46604309f5f818c63058dda06f433a32a1e1b9a2dc6edbc9a801e80ce62a"
           }
         ]
       },
       {
         "name": "9ba626afa44a3aa3.patch_35",
-        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.26-r55-files/8c08286bb873c455c9a6de09e4f58d134b8a22ec960c407e5bd58ed9cc40980c",
-        "size": 176592,
-        "sha256": "8c08286bb873c455c9a6de09e4f58d134b8a22ec960c407e5bd58ed9cc40980c",
+        "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.26-r55-files/c445ecde8086f7857488d5d36545af30cd2b612048aa1817696d9570f1b1ddcb",
+        "size": 177488,
+        "sha256": "c445ecde8086f7857488d5d36545af30cd2b612048aa1817696d9570f1b1ddcb",
         "modes": [
           "clonedivers",
           "commandos"
@@ -6221,9 +6221,9 @@
           {
             "baseSha256": "c9383660b60a8110a0b3d065964ccf94d016332acf94f1daa1f992dace4ac3c2",
             "baseSize": 160144,
-            "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.26-r55-files/424aa7225ed78b0562095ec6dd42485fad57267a5a80f025c550043e4eb350dd.cdelta",
-            "size": 14535,
-            "sha256": "424aa7225ed78b0562095ec6dd42485fad57267a5a80f025c550043e4eb350dd"
+            "url": "https://github.com/owendavidgoode/clonedivers/releases/download/pack-2026.12.26-r55-files/c10eb03a363c4f71a2bf1a1155a4932d498927b86bdd9201bc5739e275e9942a.cdelta",
+            "size": 14677,
+            "sha256": "c10eb03a363c4f71a2bf1a1155a4932d498927b86bdd9201bc5739e275e9942a"
           }
         ]
       },
@@ -10862,6 +10862,6 @@
         "option": "droids"
       }
     ],
-    "totalSize": 39878563098
+    "totalSize": 39878567578
   }
 }

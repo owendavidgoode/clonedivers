@@ -756,7 +756,7 @@ test('POST /presence upserts by normalized player without Discord spam, GET /squ
   }
 });
 
-test('POST /session correlates active squadmates on matching hash and formats faction After-Action Report Discord embeds', async () => {
+test('POST /session formats faction After-Action Report Discord embeds without disclosing unrelated presence peers', async () => {
   const discordCalls: Array<{ embeds: Array<{ title: string; color: number; fields: Array<{ name: string; value: string }> }> }> = [];
   const origFetch = globalThis.fetch;
   globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -775,7 +775,7 @@ test('POST /session correlates active squadmates on matching hash and formats fa
           platform: 'windows',
           launcherVersion: '2.8.0',
           mode: 'empire',
-          matchHash: 'r33-5085',
+          matchHash: 'r33-9a96',
           directorMode: 'campaign-arc',
           status: 'playing',
         }),
@@ -789,7 +789,7 @@ test('POST /session correlates active squadmates on matching hash and formats fa
       body: JSON.stringify({
         player: 'Owen',
         launcherVersion: '2.8.0',
-        matchHash: 'r33-5085',
+        matchHash: 'r33-9a96',
         mode: 'empire',
         perfTier: 'ultra',
         gpu: 'RTX 5090',
@@ -812,8 +812,7 @@ test('POST /session correlates active squadmates on matching hash and formats fa
     const byName = Object.fromEntries(embed.fields.map(f => [f.name, f.value]));
     assert.equal(byName['Battle Director'], '`Campaign Arc`');
     assert.equal(byName['Operation Tally'], '`2/2 missions · 3-trooper squad`');
-    assert.match(byName['Squadmates'], /Rex/);
-    assert.match(byName['Squadmates'], /Fives/);
+    assert.equal(byName['Squadmates'], undefined);
     assert.equal(byName['Flight Recorder'], '`trig=host_drop(peers=2,world=1)`');
 
     const adminSquad = await (await worker.fetch(new Request('https://telemetry.test/admin/squad', {

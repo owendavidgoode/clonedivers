@@ -198,6 +198,7 @@ static volatile LONG g_activeWalkerEntity = 0; /* Published by camera thread for
 static volatile LONG g_fpCameraActive = 0;     /* 1 iff Tfh actively owns local_poses[0] in 1P canopy view */
 static volatile LONG g_camReacquireLogs = 0;
 static volatile LONG g_pendingWalkerBootChime = 0; /* 1 = AT-TE, 2 = AT-ST, latched on mount -> played on game thread */
+static volatile LONG g_pendingWalkerBootEpoch = 0;
 static volatile LONG g_walkerTacRadioEnabled = 1;
 
 static char g_tfhHostOptionsPath[CD_HOST_OPTIONS_MAX_PATH];
@@ -233,8 +234,6 @@ static void TfhEnsureBootChimes(void)
         memcpy(d + 24, &rate, 4); memcpy(d + 28, &brate, 4); memcpy(d + 32, &align, 2);
         memcpy(d + 34, &bits, 2); memcpy(d + 36, "data", 4); memcpy(d + 40, &data_bytes, 4);
     }
-    int16_t* p_atte = (int16_t*)(g_tfhBootWavAtte + 44u);
-    int16_t* p_atst = (int16_t*)(g_tfhBootWavAtst + 44u);
     for (uint32_t i = 0; i < TFH_CHIME_FRAMES; ++i) {
         float t = (float)i / (float)TFH_CHIME_RATE;
         float u = t / 0.28f;
@@ -246,37 +245,44 @@ static void TfhEnsureBootChimes(void)
         float fs = (t < 0.125f) ? 880.0f : 1174.66f;
         float gap = (t >= 0.112f && t < 0.132f) ? 0.0f : 1.0f;
         float ss = (sinf(6.2831853f * fs * t) + 0.26f * sinf(12.5663706f * fs * t)) * 0.050f * edge * gap * expf(-1.3f * u);
-        p_atte[i] = (int16_t)(sa * 32767.0f);
-        p_atst[i] = (int16_t)(ss * 32767.0f);
+        int16_t s_atte = (int16_t)(sa * 32767.0f);
+        int16_t s_atst = (int16_t)(ss * 32767.0f);
+        memcpy(g_tfhBootWavAtte + 44u + (size_t)i * 2u, &s_atte, sizeof s_atte);
+        memcpy(g_tfhBootWavAtst + 44u + (size_t)i * 2u, &s_atst, sizeof s_atst);
     }
     g_tfhBootWavReady = 1;
 }
 
-static void TfhServiceWalkerRadioGameThread(float dt)
+static void TfhPollWalkerRadioPrefGameThread(float dt)
 {
-    if (g_tfhHostOptionsPath[0]) {
-        float step = (isfinite(dt) && dt > 0.0f && dt < 2.0f) ? dt : 0.016f;
-        g_tfhHostOptionsPollS -= step;
-        if (g_tfhHostOptionsPollS <= 0.0f) {
-            g_tfhHostOptionsPollS = 2.0f;
-            uint64_t hm = 0ULL, hsz = 0ULL;
-            int st = cd_get_file_stat_100ns(g_tfhHostOptionsPath, &hm, &hsz);
-            if (st == 1 && cd_host_file_stat_changed(g_tfhHostOptionsMtime, g_tfhHostOptionsSize, hm, hsz)) {
-                CdHostOptions ho;
-                if (cd_load_host_options_file(g_tfhHostOptionsPath, &ho) == 1) {
-                    g_tfhHostOptionsMtime = ho.mtime_100ns;
-                    g_tfhHostOptionsSize = ho.file_size_bytes;
-                    InterlockedExchange(&g_walkerTacRadioEnabled, ho.tactical_radio_comms ? 1L : 0L);
-                }
-            } else if (st == 0 && (g_tfhHostOptionsMtime != 0ULL || g_tfhHostOptionsSize != 0u)) {
-                g_tfhHostOptionsMtime = 0ULL;
-                g_tfhHostOptionsSize = 0u;
-                InterlockedExchange(&g_walkerTacRadioEnabled, 1L);
-            }
+    if (!g_tfhHostOptionsPath[0]) return;
+    float step = (isfinite(dt) && dt > 0.0f && dt < 2.0f) ? dt : 0.016f;
+    g_tfhHostOptionsPollS -= step;
+    if (g_tfhHostOptionsPollS > 0.0f) return;
+    g_tfhHostOptionsPollS = 2.0f;
+    uint64_t hm = 0ULL, hsz = 0ULL;
+    int st = cd_get_file_stat_100ns(g_tfhHostOptionsPath, &hm, &hsz);
+    if (st == 1 && cd_host_file_stat_changed(g_tfhHostOptionsMtime, g_tfhHostOptionsSize, hm, hsz)) {
+        CdHostOptions ho;
+        if (cd_load_host_options_file(g_tfhHostOptionsPath, &ho) == 1) {
+            g_tfhHostOptionsMtime = ho.mtime_100ns;
+            g_tfhHostOptionsSize = ho.file_size_bytes;
+            InterlockedExchange(&g_walkerTacRadioEnabled, ho.tactical_radio_comms ? 1L : 0L);
         }
+    } else if (st == 0 && (g_tfhHostOptionsMtime != 0ULL || g_tfhHostOptionsSize != 0u)) {
+        g_tfhHostOptionsMtime = 0ULL;
+        g_tfhHostOptionsSize = 0u;
+        InterlockedExchange(&g_walkerTacRadioEnabled, 1L);
     }
+}
+
+static void TfhServiceWalkerRadioGameThread(float dt, LONG active_mission_epoch)
+{
+    TfhPollWalkerRadioPrefGameThread(dt);
+    LONG boot_epoch = InterlockedCompareExchange(&g_pendingWalkerBootEpoch, 0L, 0L);
     LONG boot_kind = InterlockedExchange(&g_pendingWalkerBootChime, 0L);
-    if (!boot_kind || InterlockedCompareExchange(&g_walkerTacRadioEnabled, 0L, 0L) == 0L) return;
+    if (!boot_kind || boot_epoch != active_mission_epoch ||
+        InterlockedCompareExchange(&g_walkerTacRadioEnabled, 0L, 0L) == 0L) return;
     ULONGLONG now = GetTickCount64();
     if (g_tfhLastBootChimeMs != 0ULL && now >= g_tfhLastBootChimeMs && (now - g_tfhLastBootChimeMs) < 90000ULL) return;
     g_tfhLastBootChimeMs = now;
@@ -673,6 +679,8 @@ static void TfhRetireSession(void)
     InterlockedIncrement(&g_cacheEpoch);
     InterlockedExchange(&g_activeWalkerEntity, 0);
     InterlockedExchange(&g_fpCameraActive, 0);
+    InterlockedExchange(&g_pendingWalkerBootChime, 0);
+    InterlockedExchange(&g_pendingWalkerBootEpoch, 0);
 }
 
 #ifdef TFH_UNIT_TEST
@@ -690,6 +698,8 @@ static void TfhRetireMissionTelemetry(void)
     InterlockedIncrement(&g_cacheEpoch);
     InterlockedExchange(&g_activeWalkerEntity, 0);
     InterlockedExchange(&g_fpCameraActive, 0);
+    InterlockedExchange(&g_pendingWalkerBootChime, 0);
+    InterlockedExchange(&g_pendingWalkerBootEpoch, 0);
     memset(g_gameTelBuf, 0, sizeof(g_gameTelBuf));
     memset(g_poseTelBuf, 0, sizeof(g_poseTelBuf));
     ReleaseSRWLockExclusive(&g_telLock);
@@ -698,10 +708,11 @@ static void TfhRetireMissionTelemetry(void)
 static void TfhOnGameThread(HfMod* mod, float dt, void* user)
 {
     (void)user;
-    TfhServiceWalkerRadioGameThread(dt);
+    TfhPollWalkerRadioPrefGameThread(dt);
     LONG epoch = InterlockedCompareExchange(&g_cacheEpoch, 0, 0);
     if (!g_opts.enabled || InterlockedCompareExchange(&g_sessionEnded, 0, 0) != 0 ||
         InterlockedCompareExchange(&g_disarmed, 0, 0) != 0) {
+        InterlockedExchange(&g_pendingWalkerBootChime, 0);
         return;
     }
 
@@ -709,9 +720,11 @@ static void TfhOnGameThread(HfMod* mod, float dt, void* user)
                          ? g_hf->game_state(mod)
                          : HF_STATE_NONE;
     if (state != HF_STATE_MISSION) {
+        InterlockedExchange(&g_pendingWalkerBootChime, 0);
         TfhPublishGameTelemetryForEpoch(NULL, epoch);
         return;
     }
+    TfhServiceWalkerRadioGameThread(0.0f, epoch);
 
     uintptr_t pm = (uintptr_t)hf_global_PlayerManager(mod);
     uintptr_t em = (uintptr_t)hf_global_EntityManager(mod);
@@ -1708,6 +1721,7 @@ static void TfhApplyCameraAndTelemetryStep(void)
     if (!g_cam.mounted_prev) {
         g_cam.mounted_prev = 1;
         g_cam.first_person = (g_opts.dual_view_enabled && g_opts.start_in_first_person) ? 1 : 0;
+        InterlockedExchange(&g_pendingWalkerBootEpoch, InterlockedCompareExchange(&g_cacheEpoch, 0, 0));
         InterlockedExchange(&g_pendingWalkerBootChime, is_atst ? 2L : 1L);
     }
 
@@ -2257,7 +2271,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
                 (void)tfh_options_load_file(&g_opts, ini_path);
             }
             if (cd_resolve_host_options_path(folder, g_tfhHostOptionsPath, sizeof(g_tfhHostOptionsPath))) {
-                TfhServiceWalkerRadioGameThread(2.5f);
+                TfhPollWalkerRadioPrefGameThread(2.5f);
             }
         }
     }

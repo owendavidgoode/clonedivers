@@ -347,7 +347,7 @@ public sealed class PreviewForgeHost : IForgeUiHost
             SquidSkin: squidSkin,
             HostTheaterPreset: hostTheater);
         var discord = DiscordReportFormatter.Format(reportInput);
-        var aar = DiscordReportFormatter.FormatAfterActionReport(reportInput, battleDirectorMode, legoArcadeEnabled, lobbyPeerCount: 1);
+        var aar = DiscordReportFormatter.FormatAfterActionReport(reportInput, battleDirectorMode, legoArcadeEnabled);
 
         return Task.FromResult(new ForgeDiagnosticsState(
             InstallRoot: @"D:\HellForge",
@@ -456,17 +456,15 @@ public sealed class PreviewForgeHost : IForgeUiHost
     public void DismissStepDownBanner() { stepDownDismissed = true; StateChanged?.Invoke(); }
     public Task InstallSelfShortcutsAsync() { selfInstallDismissed = true; StateChanged?.Invoke(); return Task.CompletedTask; }
     public void DismissSelfInstallBanner() { selfInstallDismissed = true; StateChanged?.Invoke(); }
-    public Task<WhatsNewResult> FetchWhatsNewAsync(string? versionOrTag, CancellationToken ct = default) => Task.FromResult(new WhatsNewResult(
-        Tag: WhatsNewFetcher.NormalizeTag(versionOrTag ?? AppInfo.Version, isLinux: false),
-        Bullets:
-        [
-            "EmpireDivers Difficulty 12 ('LEVEL 12: STORMTROOPER') + Clonedivers ('LEVEL 12: CLONE WARS') armed by default right after D11.",
-            "Clonedivers & EmpireDivers: broader enemy variety, faction-balanced reinforcements, more frequent air support, and incoming stratagem notices.",
-            "EmpireDivers fixes lighting on TIE fighters, bombers and officer uniforms. Clonedivers restores the glow on fleet ships.",
-            "Reduced texture tiers keep more detail on armor and vehicles."
-        ],
-        IsFallback: false,
-        ReleaseUrl: $"https://github.com/owendavidgoode/clonedivers/releases/tag/v{AppInfo.Version}"));
+    public Task<WhatsNewResult> FetchWhatsNewAsync(string? versionOrTag, CancellationToken ct = default)
+    {
+        var tag = WhatsNewFetcher.NormalizeTag(versionOrTag ?? AppInfo.Version, isLinux: false);
+        return Task.FromResult(new WhatsNewResult(
+            Tag: tag,
+            Bullets: WhatsNewFetcher.BuildFallback(tag).Bullets,
+            IsFallback: false,
+            ReleaseUrl: $"https://github.com/owendavidgoode/clonedivers/releases/tag/{tag}"));
+    }
     public void ToggleSoundEffects() { soundEffectsEnabled = !soundEffectsEnabled; StateChanged?.Invoke(); }
     public void OpenSteamLibrary() { }
     public Task EnterSetupAsync() { SetupVisibilityChanged?.Invoke(true); return Task.CompletedTask; }

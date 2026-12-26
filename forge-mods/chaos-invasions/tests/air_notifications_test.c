@@ -227,25 +227,47 @@ int main(void)
         assert(!ChaosAirTerminalPending() && successes == 0u && sends == 1u);
     }
     api.send = Send;
-    /* Verify v2.8.0 co-op kind=11 skybox capital-ship takedown broadcast & joiner adoption */
+    /* Verify v2.8.0 co-op kind=11 skybox capital-ship takedown broadcast, 3-reason preservation,
+     * and monotonic joiner adoption even after a newer ordinary air notification. */
     ChaosAirNoticeClear();
+    ChaosTacticalRadioResetMission();
     role = HF_SESSION_HOST;
     sends = successes = 0;
     refuse = 0;
-    assert(ChaosAirNoticeSendTakedown(&api, NULL, 1u, CHAOS_TAKEDOWN_REASON_OUTPOST, 95u) == 1);
-    assert(sends == 1u && sent.kind == 11u && sent.ttl_ms == 1u && sent.enemy == 0u && sent.epoch == 95u);
+    assert(ChaosAirNoticeSendTakedown(&api, NULL, 1u, CHAOS_TAKEDOWN_REASON_ESCALATION, 95u) == 1);
+    assert(sends == 1u && sent.kind == 11u && (sent.ttl_ms & 0x0Fu) == 1u &&
+           ((sent.ttl_ms >> 4) & 0x0Fu) == CHAOS_TAKEDOWN_REASON_ESCALATION &&
+           sent.enemy == 0u && sent.epoch == 95u);
+    ChaosAirNoticePacket delayed_td = sent;
+
+    /* Newer ordinary air notice arrives first on joiner (advancing g_air_notice_recv_sequence) */
+    role = HF_SESSION_HOST;
+    assert(ChaosAirNoticeReplicated(&api, NULL, 0, ChaosAirNoticeKindName(0), 95u) == 1);
+    ChaosAirNoticePacket newer_air = sent;
+
     role = HF_SESSION_JOINER;
     local_user.host_peer = event.from = 789u;
     local_epoch = 95u;
     ChaosAirNoticeClear();
+    ChaosTacticalRadioResetMission();
     assert(ChaosAirNoticeAdoptHostEpoch(&api, NULL, 789u, 95u, &local_epoch));
-    memcpy(event.data, &sent, sizeof sent);
+    memcpy(event.data, &newer_air, sizeof newer_air);
     assert(ChaosAirNoticeReceive(&api, NULL, &event, 95u) == 1);
-    assert(g_capital_takedown_seq == 1u && g_capital_takedown_remote_dirty == 1L && g_tac_pending_shock_seq == 1u);
+    assert(g_air_notice_recv_sequence == newer_air.sequence);
+
+    /* Delayed takedown packet arrives after newer_air -> must still adopt seq=1 and preserve ESCALATION reason */
+    memcpy(event.data, &delayed_td, sizeof delayed_td);
+    assert(ChaosAirNoticeReceive(&api, NULL, &event, 95u) == 1);
+    assert(g_capital_takedown_seq == 1u &&
+           g_capital_takedown_reason == CHAOS_TAKEDOWN_REASON_ESCALATION &&
+           g_capital_takedown_remote_dirty == 1L &&
+           g_tac_pending_shock_seq == 1u &&
+           g_tac_pending_shock_reason == CHAOS_TAKEDOWN_REASON_ESCALATION);
+
     /* Out-of-range takedown seq > 3 rejected cleanly */
-    sent.sequence++;
-    sent.ttl_ms = 4u;
-    memcpy(event.data, &sent, sizeof sent);
+    delayed_td.sequence = newer_air.sequence + 1u;
+    delayed_td.ttl_ms = (uint16_t)(4u | (CHAOS_TAKEDOWN_REASON_OUTPOST << 4));
+    memcpy(event.data, &delayed_td, sizeof delayed_td);
     assert(ChaosAirNoticeReceive(&api, NULL, &event, 95u) == 1 && g_capital_takedown_seq == 1u);
 
     input.closing = 1; assert(registered.draw(NULL, &d, &input, 0.016f) == 0);

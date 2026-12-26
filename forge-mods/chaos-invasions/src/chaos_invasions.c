@@ -290,12 +290,14 @@ static uint32_t g_last_sent_status_epoch;
 static ChaosSharedState g_last_adopted_state;
 static int g_floor_dispatch, g_extraction;
 static uint32_t g_tracked_facilities[32];
+static uint8_t g_tracked_facility_strikes[32];
 static uint32_t g_tracked_facility_count;
 static double g_facility_poll_age;
 static double g_last_capital_takedown_age = -1000.0;
 static int g_extraction_takedown_fired;
 static int g_escalation_takedown_fired;
 static int g_air_wing_radio_fired;
+static int g_takedown_bridge_dirty;
 static uint64_t g_local_radio_opts_mtime;
 static uint32_t g_local_radio_opts_size;
 static uint32_t g_em_snap_local_spawns;
@@ -1801,6 +1803,8 @@ static void PublishSharedState(int force)
     st.active_wave = g_pending.active ? 1u : 0u;
     st.active_faction = g_pending.active ? (uint8_t)g_pending.faction : 0xFFu;
     st.empire_mode = (InterlockedCompareExchange(&g_empire_mode_active, 0, 0) != 0) ? 1u : 0u;
+    st.capital_takedown_seq = (uint8_t)(g_capital_takedown_seq > 3u ? 3u : g_capital_takedown_seq);
+    st.capital_takedown_reason = (uint8_t)g_capital_takedown_reason;
     for (int i = 0; i < CHAOS_MAX_CONCURRENT_GUNSHIPS; ++i) {
         st.gunship_net_ids[i] = g_air_runs.gunship_net_ids[i];
     }
@@ -1835,6 +1839,19 @@ static void ApplySharedState(const ChaosSharedState* st)
     }
     g_client_host_empire_mode = st->empire_mode ? 1 : 0;
     UpdateAirNoticeTheme();
+    if (st->capital_takedown_seq > g_capital_takedown_seq && st->capital_takedown_seq <= 3u) {
+        ULONGLONG now_td = GetTickCount64();
+        int was_applied = g_shared_applied;
+        g_capital_takedown_seq = (uint32_t)st->capital_takedown_seq;
+        g_capital_takedown_reason = (st->capital_takedown_reason >= 1u && st->capital_takedown_reason <= 3u)
+                                        ? (uint32_t)st->capital_takedown_reason
+                                        : CHAOS_TAKEDOWN_REASON_OUTPOST;
+        g_capital_takedown_publish_until = now_td + 15000ULL;
+        InterlockedExchange(&g_capital_takedown_remote_dirty, 1L);
+        if (was_applied) {
+            ChaosTacticalRadioScheduleTakedown(g_capital_takedown_seq, g_capital_takedown_reason, now_td);
+        }
+    }
     /* A role change can coincide with exit, before reconciliation runs.
      * A joiner's local network lookups alone never confer removal rights. */
     g_air_runs.gunship_replica_only = 1;
@@ -11222,21 +11239,30 @@ static void LoadHostOptions(int is_poll)
     uint64_t hm = 0ULL, hsz = 0ULL;
     CdHostOptions ho;
     int changed = g_host_options_path[0] && cd_get_file_stat_100ns(g_host_options_path, &hm, &hsz) == 1 &&
-                  (!is_poll || cd_host_file_stat_changed(g_host_options_mtime, g_host_options_size, hm, hsz));
-    int loaded = changed && !(is_poll && cd_session_override_is_newer(hm, g_bridge_user_edit_mtime)) &&
-                 cd_load_host_options_file(g_host_options_path, &ho) == 1;
+                  (!is_poll || cd_host_file_stat_changed(g_host_options_mtime, g_host_options_size, hm, hsz) ||
+                   cd_host_file_stat_changed(g_local_radio_opts_mtime, g_local_radio_opts_size, hm, hsz));
+    int parsed = changed && cd_load_host_options_file(g_host_options_path, &ho) == 1;
+    if (parsed) {
+        g_local_radio_opts_mtime = ho.mtime_100ns;
+        g_local_radio_opts_size = ho.file_size_bytes;
+        ChaosTacticalRadioSetEnabled(ho.tactical_radio_comms);
+        /* A presentation-only toggle (tacticalRadioComms changed with all gameplay options
+         * identical) must never clear an active in-game session config override or reapply
+         * host gameplay mutators, whereas an explicit Launcher Apply re-save applies normally. */
+        if (is_poll && g_host_opts.loaded_from_file &&
+            ho.tactical_radio_comms != g_host_opts.tactical_radio_comms &&
+            cd_host_gameplay_options_equal(&g_host_opts, &ho)) {
+            g_host_opts.tactical_radio_comms = ho.tactical_radio_comms;
+            RefreshActivePackMode(is_poll);
+            return;
+        }
+    }
+    int loaded = parsed && !(is_poll && cd_session_override_is_newer(hm, g_bridge_user_edit_mtime));
     CdDirectorMode prev_director = g_host_opts.director_mode;
     if (loaded) {
         g_host_opts = ho;
         g_host_options_mtime = ho.mtime_100ns;
         g_host_options_size = ho.file_size_bytes;
-        g_local_radio_opts_mtime = ho.mtime_100ns;
-        g_local_radio_opts_size = ho.file_size_bytes;
-        ChaosTacticalRadioSetEnabled(ho.tactical_radio_comms);
-    } else if (changed && cd_load_host_options_file(g_host_options_path, &ho) == 1) {
-        g_local_radio_opts_mtime = ho.mtime_100ns;
-        g_local_radio_opts_size = ho.file_size_bytes;
-        ChaosTacticalRadioSetEnabled(ho.tactical_radio_comms);
     }
     RefreshActivePackMode(is_poll);
     if (!loaded) return;
@@ -11482,6 +11508,16 @@ static void ResetMissionStateLocked(int cleanup_active_world)
     g_ground_sequence = 0;
     g_last_sent_status_epoch = 0;
     memset(&g_last_adopted_state, 0, sizeof g_last_adopted_state);
+    memset(g_tracked_facilities, 0, sizeof g_tracked_facilities);
+    memset(g_tracked_facility_strikes, 0, sizeof g_tracked_facility_strikes);
+    g_tracked_facility_count = 0u;
+    g_facility_poll_age = 0.0;
+    g_last_capital_takedown_age = -1000.0;
+    g_extraction_takedown_fired = 0;
+    g_escalation_takedown_fired = 0;
+    g_air_wing_radio_fired = 0;
+    g_takedown_bridge_dirty = 0;
+    ChaosTacticalRadioResetMission();
     ChaosReset(&clock_state, &config);
     ChaosTrackerReset(&g_tracker);
 }
@@ -12329,22 +12365,79 @@ static void ChaosRetirePausedPortals(uintptr_t gbase, uintptr_t mission)
     g_paused_entity_manager=g_paused_mission=0;
 }
 
+/* Returns:
+ *   1 = positively alive
+ *   0 = inconclusive read (retain without incrementing missing strikes)
+ *  -1 = positively dead in HealthManager (hp <= 0 or life >= 2)
+ *  -2 = absent / generation-recycled in a verified EntityManager + EM snapshot */
+static int ChaosInspectTrackedFacility(uintptr_t gbase, uint32_t entity)
+{
+    if (!entity || entity == UINT32_MAX) return -2;
+#ifdef CHAOS_UNIT_TEST
+    if (g_mock.alive_override) return g_mock.alive_override(entity) ? 1 : -1;
+#endif
+    size_t esize = 0, gsize = 0;
+    uintptr_t ebase = ExeBase(&esize);
+    (void)GameBase(&gsize);
+    if (!ebase || esize < CHAOS_EXE_ENTITIES_RVA + 8u) return 0;
+    uintptr_t ent_mgr = 0, gens = 0;
+    uint32_t size = 0;
+    uint8_t gen = 0;
+    uint32_t index = entity & 0x3FFFFFu;
+    uint8_t want_gen = (uint8_t)((entity >> 22) & 0xFFu);
+    if (!ReadPtr(ebase + CHAOS_EXE_ENTITIES_RVA, &ent_mgr) ||
+        !ReadMem(ent_mgr + 0x80u, &size, sizeof size) ||
+        !ReadPtr(ent_mgr + 0x88u, &gens)) {
+        return 0; /* Inconclusive manager read */
+    }
+    if (index >= size) return -2;
+    if (!ReadMem(gens + index, &gen, sizeof gen)) return 0; /* Inconclusive generation read */
+    if (gen != want_gen) return -2;
+
+    if (gbase && gsize >= CHAOS_HEALTH_RVA + 8u) {
+        uintptr_t hm = 0, records = 0;
+        uint32_t hidx = 0;
+        if (ReadPtr(gbase + CHAOS_HEALTH_RVA, &hm) && HashFindU32(hm + 0x1030u, entity, &hidx) &&
+            hidx < ReadU32(hm + 0x1020u, 0u) && ReadPtr(hm + 0x1058u, &records)) {
+            int32_t hp = 0;
+            uint32_t life = 2;
+            if (ReadMem(records + (uintptr_t)hidx * 0x1B8u + 0x14u, &hp, 4) &&
+                ReadMem(records + (uintptr_t)hidx * 0x1B8u + 0x19Cu, &life, 4)) {
+                if (life >= 2u || hp <= 0) return -1;
+            }
+        }
+    }
+    for (uint32_t i = 0u; i < g_em_snap.em_cap; ++i) {
+        const uint8_t* row = g_em_snap.raw + (size_t)i * UK_EM_DESCRIPTOR_STRIDE;
+        uint64_t res = 0ULL;
+        uint32_t slot_eid = 0u;
+        memcpy(&res, row, 8u);
+        memcpy(&slot_eid, row + 8u, 4u);
+        if (slot_eid == entity && (ChaosIsBotFabricatorResource(res) || ChaosIsSquidOutpostResource(res))) {
+            return 1;
+        }
+    }
+    return -2;
+}
+
 static int ChaosTriggerCapitalTakedown(uint32_t reason)
 {
     if (!Host() || !landed || !ChaosWorkOpen() || g_capital_takedown_seq >= 3u) return 0;
     LONG theme = InterlockedCompareExchange(&g_air_notice_theme_mode, 0L, 0L);
     if (theme != 1L && theme != 2L) return 0;
     if (!isfinite(clock_state.age) || clock_state.age < 25.0) return 0;
-    double min_gap = (reason == CHAOS_TAKEDOWN_REASON_EXTRACTION) ? 35.0 : 75.0;
-    if (g_capital_takedown_seq > 0u && (clock_state.age - g_last_capital_takedown_age) < min_gap) return 0;
+    /* Honor the >= 120s per-category cooldown across all capital takedowns. */
+    if (g_capital_takedown_seq > 0u && (clock_state.age - g_last_capital_takedown_age) < 120.0) return 0;
 
     ULONGLONG now_ms = GetTickCount64();
     ++g_capital_takedown_seq;
     g_capital_takedown_reason = reason;
     g_last_capital_takedown_age = clock_state.age;
-    g_capital_takedown_publish_until = now_ms + 12000ULL;
-    (void)ChaosWriteAirSortiesState(HF_STATE_MISSION);
+    g_capital_takedown_publish_until = now_ms + 15000ULL;
+    g_takedown_bridge_dirty = ChaosWriteAirSortiesState(HF_STATE_MISSION) ? 0 : 1;
     (void)ChaosAirNoticeSendTakedown(hf, self, g_capital_takedown_seq, reason, g_mission_epoch);
+    g_shared_dirty = 1;
+    PublishSharedState(0);
     ChaosTacticalRadioScheduleTakedown(g_capital_takedown_seq, reason, now_ms);
     if (hf && self && hf->log) {
         hf->log(self, "CHAOS_CAPITAL_TAKEDOWN: seq=%u reason=%u epoch=%u age=%.1f theme=%ld",
@@ -12358,6 +12451,11 @@ static void ServiceCapitalTakedownsAndTacticalRadio(uintptr_t gbase, int live_di
     ULONGLONG now_ms = GetTickCount64();
     LONG theme = InterlockedCompareExchange(&g_air_notice_theme_mode, 0L, 0L);
     (void)ChaosTacticalRadioServicePending(hf, self, now_ms, theme);
+    if (g_takedown_bridge_dirty) {
+        if (now_ms >= g_capital_takedown_publish_until || ChaosWriteAirSortiesState(HF_STATE_MISSION)) {
+            g_takedown_bridge_dirty = 0;
+        }
+    }
     if (!Host() || !landed || !ChaosWorkOpen() || (theme != 1L && theme != 2L)) return;
 
     /* 1. Extraction beacon / Pelican phase: splash an overhead cruiser or announce LZ hold */
@@ -12372,7 +12470,7 @@ static void ServiceCapitalTakedownsAndTacticalRadio(uintptr_t gbase, int live_di
         }
     }
 
-    /* 2. Outpost / Fabricator destruction (1 Hz bounded scan over current EM snapshot) */
+    /* 2. Outpost / Fabricator destruction (1 Hz bounded scan requiring positive death or 2 successive absent snapshots) */
     if (gbase && isfinite(clock_state.age) && clock_state.age >= g_facility_poll_age + 1.0) {
         g_facility_poll_age = clock_state.age;
         ChaosRefreshEmSnapshot(gbase, clock_state.age);
@@ -12381,10 +12479,29 @@ static void ServiceCapitalTakedownsAndTacticalRadio(uintptr_t gbase, int live_di
             uint32_t keep = 0u;
             for (uint32_t k = 0u; k < g_tracked_facility_count; ++k) {
                 uint32_t eid = g_tracked_facilities[k];
-                if (eid && EntityAlive(eid, NULL)) {
-                    g_tracked_facilities[keep++] = eid;
-                } else if (eid) {
+                uint8_t strikes = g_tracked_facility_strikes[k];
+                if (!eid) continue;
+                int st = ChaosInspectTrackedFacility(gbase, eid);
+                if (st == 1) {
+                    g_tracked_facilities[keep] = eid;
+                    g_tracked_facility_strikes[keep] = 0u;
+                    ++keep;
+                } else if (st == 0) {
+                    /* Inconclusive read: retain facility and strike count unchanged */
+                    g_tracked_facilities[keep] = eid;
+                    g_tracked_facility_strikes[keep] = strikes;
+                    ++keep;
+                } else if (st == -1) {
                     destroyed_facility = 1;
+                } else {
+                    ++strikes;
+                    if (strikes >= 2u) {
+                        destroyed_facility = 1;
+                    } else {
+                        g_tracked_facilities[keep] = eid;
+                        g_tracked_facility_strikes[keep] = strikes;
+                        ++keep;
+                    }
                 }
             }
             g_tracked_facility_count = keep;
@@ -12403,8 +12520,10 @@ static void ServiceCapitalTakedownsAndTacticalRadio(uintptr_t gbase, int live_di
                 for (uint32_t k = 0u; k < g_tracked_facility_count; ++k) {
                     if (g_tracked_facilities[k] == eid) { seen = 1; break; }
                 }
-                if (!seen && EntityAlive(eid, NULL)) {
-                    g_tracked_facilities[g_tracked_facility_count++] = eid;
+                if (!seen && ChaosInspectTrackedFacility(gbase, eid) == 1) {
+                    g_tracked_facilities[g_tracked_facility_count] = eid;
+                    g_tracked_facility_strikes[g_tracked_facility_count] = 0u;
+                    ++g_tracked_facility_count;
                 }
             }
         }
@@ -12662,8 +12781,11 @@ static void ChaosUpdate(HfMod* mod, float dt, void* user)
         /* H4: Transmit in_mission: 0 -> 1 immediately on Tick 1 in HF_STATE_MISSION (even if Director context is still settling). */
         SendClientStatusIfNeeded(now, ChaosRequiredClientMask(g_native_faction));
         AirVisualClientTick();
-        if (InterlockedExchange(&g_capital_takedown_remote_dirty, 0L) != 0L) {
-            (void)ChaosWriteAirSortiesState(HF_STATE_MISSION);
+        if (InterlockedCompareExchange(&g_capital_takedown_remote_dirty, 0L, 0L) != 0L) {
+            ULONGLONG now_cl = GetTickCount64();
+            if (now_cl >= g_capital_takedown_publish_until || ChaosWriteAirSortiesState(HF_STATE_MISSION)) {
+                InterlockedExchange(&g_capital_takedown_remote_dirty, 0L);
+            }
         }
         (void)ChaosTacticalRadioServicePending(
             hf, self, GetTickCount64(), InterlockedCompareExchange(&g_air_notice_theme_mode, 0L, 0L));

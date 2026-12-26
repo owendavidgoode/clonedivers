@@ -256,13 +256,14 @@ static int ChaosAirNoticeSendTakedown(const HfApi* api, HfMod* mod, uint32_t tak
     HfSession session = {0}; session.role = UINT32_MAX; api->session(mod, &session);
     if (session.role != HF_SESSION_HOST || !epoch ||
         api->size < offsetof(HfApi, send) + sizeof api->send || !api->send) return 0;
+    uint32_t r = (reason >= 1u && reason <= 3u) ? reason : CHAOS_TAKEDOWN_REASON_OUTPOST;
     ChaosAirNoticePacket packet = {0};
     packet.magic = 0x43414E31u; packet.version = 1u; packet.epoch = epoch;
     packet.sequence = ++g_air_notice_send_sequence;
     if (!packet.sequence) packet.sequence = ++g_air_notice_send_sequence;
-    packet.ttl_ms = (uint16_t)takedown_seq;
+    packet.ttl_ms = (uint16_t)((takedown_seq & 0x0Fu) | ((r & 0x0Fu) << 4));
     packet.kind = 11u;
-    packet.enemy = (reason == CHAOS_TAKEDOWN_REASON_EXTRACTION) ? 1u : 0u;
+    packet.enemy = (r == CHAOS_TAKEDOWN_REASON_EXTRACTION) ? 1u : 0u;
     return api->send(mod, HF_TO_ALL, &packet, sizeof packet) == 0 ? 1 : 0;
 }
 static int ChaosAirNoticeReceive(const HfApi* api, HfMod* mod, const HfMessageEvent* event, uint32_t epoch)
@@ -288,13 +289,19 @@ static int ChaosAirNoticeReceive(const HfApi* api, HfMod* mod, const HfMessageEv
         return 1;
     }
     if (packet.kind == 11u) {
-        if (packet.sequence <= g_air_notice_recv_sequence || packet.ttl_ms < 1u || packet.ttl_ms > 3u) return 1;
-        g_air_notice_recv_sequence = packet.sequence;
-        if (packet.ttl_ms > g_capital_takedown_seq) {
+        uint32_t td_seq = (uint32_t)(packet.ttl_ms & 0x0Fu);
+        uint32_t td_reason = (uint32_t)((packet.ttl_ms >> 4) & 0x0Fu);
+        if (td_seq < 1u || td_seq > 3u) return 1;
+        if (td_reason < 1u || td_reason > 3u) {
+            td_reason = packet.enemy ? CHAOS_TAKEDOWN_REASON_EXTRACTION : CHAOS_TAKEDOWN_REASON_OUTPOST;
+        }
+        if (packet.sequence > g_air_notice_recv_sequence) g_air_notice_recv_sequence = packet.sequence;
+        /* Monotonic takedown sequence: never discard a delayed takedown behind an ordinary air notice. */
+        if (td_seq > g_capital_takedown_seq) {
             ULONGLONG now = GetTickCount64();
-            g_capital_takedown_seq = packet.ttl_ms;
-            g_capital_takedown_reason = packet.enemy ? CHAOS_TAKEDOWN_REASON_EXTRACTION : CHAOS_TAKEDOWN_REASON_OUTPOST;
-            g_capital_takedown_publish_until = now + 12000ULL;
+            g_capital_takedown_seq = td_seq;
+            g_capital_takedown_reason = td_reason;
+            g_capital_takedown_publish_until = now + 15000ULL;
             InterlockedExchange(&g_capital_takedown_remote_dirty, 1L);
             ChaosTacticalRadioScheduleTakedown(g_capital_takedown_seq, g_capital_takedown_reason, now);
         }

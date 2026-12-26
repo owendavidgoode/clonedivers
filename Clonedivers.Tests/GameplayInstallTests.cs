@@ -15,12 +15,12 @@ internal static class GameplayInstallTests
         check(catalog.Artifacts.Where(a => !a.Optional).All(a =>
                 HellForgePreset.Required.Any(required => required.Id == a.Id && required.Version == a.Version)),
             "every required downloadable artifact matches the launcher's required preset version");
-        check(catalog.Id == "build25480438-r33" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 9024419 &&
-            SquadFingerprint.Compute(catalog) == "r33-5085",
-            "the r33 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r33-5085");
+        check(catalog.Id == "build25480438-r33" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 9026376 &&
+            SquadFingerprint.Compute(catalog) == "r33-9a96",
+            "the r33 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r33-9a96");
         const string release = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-26-r33/";
         var uploads = catalog.Artifacts.Where(a => a.Url.StartsWith(release, StringComparison.Ordinal)).ToList();
-        check(uploads.Count == 13 && uploads.Sum(a => a.Bytes) == 2_076_556,
+        check(uploads.Count == 13 && uploads.Sum(a => a.Bytes) == 2_078_513,
             "only the thirteen r33 uploads count toward the tag download size");
         check(catalog.Artifacts.Single(a => a.Id == HellForgePreset.GuardDogs).Url ==
                 "https://github.com/Th3chef/Smarter-Guard-Dogs-and-Sentries/releases/download/v5.2.0/Smarter-Guard-Dogs-and-Sentries-5.2.0.zip" &&
@@ -84,9 +84,9 @@ internal static class GameplayInstallTests
             cameraPullback.ContentHash == "6e9c5c00651d61b6549876eece16f7cdbad1c9828dd5d436837257050e2c93e9" &&
             cameraPullback.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-26-r33/empire-camera-pullback-0.1.16.zip",
             "Empire & Clone Camera Pullback is optional with the exact 0.1.16 AT-TE zoom, weapon mount, and thread-CPU watchdog pins");
-        check(walkerHud.Name == "AT-TE Titanfall Tactical Cockpit HUD" && walkerHud.Version == "0.2.1" && walkerHud.Bytes == 53413 &&
-            walkerHud.Sha256 == "b98d797912a5f3725962d3cd324c9d813ce0e89ca4ea0f8dd48c529e1f261e96" &&
-            walkerHud.ContentHash == "644a9ba8e03487da0acc1f620cdfbff973f5c4ebaadaffd4bf6f45e1f35c4411" &&
+        check(walkerHud.Name == "AT-TE Titanfall Tactical Cockpit HUD" && walkerHud.Version == "0.2.1" && walkerHud.Bytes == 53681 &&
+            walkerHud.Sha256 == "97be8559e936380af841b05f161a0536301a2e505b3bf545b297bbe970ab4e15" &&
+            walkerHud.ContentHash == "f24fa6c37595ba69c760a62add1b73be149c7b8229fa67fb2690dcf471cda1ac" &&
             walkerHud.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-26-r33/titanfall-walker-hud-0.2.1.zip" &&
             HellForgePreset.RequiredCompanionsForMode("clonedivers").Contains(HellForgePreset.TitanfallWalkerHud) &&
             HellForgePreset.RequiredCompanionsForMode("empire").Contains(HellForgePreset.TitanfallWalkerHud),
@@ -102,9 +102,9 @@ internal static class GameplayInstallTests
             swLoc.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-26-r33/starwars-localization-0.2.26.zip" &&
             !swLoc.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal),
             "Star Wars Localization Bridge is optional with the exact 0.2.26 enemy, outpost, ship and Empire r72 Armory label pins");
-        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.107" && chaos.Bytes == 350567 &&
-            chaos.Sha256 == "dcbee442da5532422838104563d3be2c9888e29aead2ddd9206adda7f1dbc7a2" &&
-            chaos.ContentHash == "d7b5836ec1568affe4aaa8934adeba7e43edce65b5b60adf3c2cf2616efb1289" &&
+        check(chaos.Name == "Chaos Invasions" && chaos.Version == "0.5.107" && chaos.Bytes == 352256 &&
+            chaos.Sha256 == "5a1303ba86371a392da9040474bb63959b6d76de4a60d1e25bf33bdbcbe2d21f" &&
+            chaos.ContentHash == "a6a1a0714cd52004824e8bcd88270d049ba74bec4ce178e0429ad53e7a4c2e73" &&
             chaos.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-26-r33/chaos-invasions-0.5.107.zip",
             "Chaos Invasions is optional with the exact 0.5.107 Tactical Radio, skybox takedown, Dynamic Battle Director and D12 patrol pins");
         check(doubled.Name == "Doubled Stratagems" && doubled.Optional && doubled.Version == "0.2.1" && doubled.Bytes == 43542 &&

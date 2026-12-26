@@ -290,8 +290,7 @@ public sealed class SquadReportClient
 
     public static SquadSessionOperationMetrics ExtractSessionOperationMetrics(
         string? installRoot,
-        CrashTriageResult? triage,
-        int? lobbyPeerCount = null)
+        CrashTriageResult? triage)
     {
         string? flightTag = null;
         if (triage?.RelevantLogLines is { Count: > 0 } lines)
@@ -308,9 +307,8 @@ public sealed class SquadReportClient
 
         int? started = null;
         int? completed = null;
+        int? squadSize = null;
         double? observedSec = null;
-        bool hasLobbyMemberActivity = false;
-        bool hasSessionRecord = false;
 
         if (!string.IsNullOrWhiteSpace(installRoot) &&
             triage is not (null or { Kind: CrashKind.NoSession }) &&
@@ -337,13 +335,23 @@ public sealed class SquadReportClient
                     }
                     if (stampMatches && record.ValueKind == JsonValueKind.Object)
                     {
-                        hasSessionRecord = true;
                         if (record.TryGetProperty("observedSeconds", out var obsEl) &&
                             obsEl.ValueKind == JsonValueKind.Number &&
                             obsEl.TryGetDouble(out var obsVal) &&
                             double.IsFinite(obsVal) && obsVal >= 0d)
                         {
                             observedSec = Math.Round(obsVal, 2);
+                        }
+                        foreach (var sqKey in new[] { "squadSize", "maxPlayers", "playerCount" })
+                        {
+                            if (record.TryGetProperty(sqKey, out var sqEl) &&
+                                sqEl.ValueKind == JsonValueKind.Number &&
+                                sqEl.TryGetInt32(out var sqVal) &&
+                                sqVal is >= 1 and <= 4)
+                            {
+                                squadSize = sqVal;
+                                break;
+                            }
                         }
                         if (record.TryGetProperty("backendRequests", out var reqsEl) && reqsEl.ValueKind == JsonValueKind.Array)
                         {
@@ -360,9 +368,6 @@ public sealed class SquadReportClient
                                     sCount++;
                                 else if (string.Equals(reqPath, "/Operation/Mission/end", StringComparison.OrdinalIgnoreCase))
                                     eCount++;
-                                else if (reqPath.StartsWith("/lobby/", StringComparison.OrdinalIgnoreCase) &&
-                                         reqPath.EndsWith("/member", StringComparison.OrdinalIgnoreCase))
-                                    hasLobbyMemberActivity = true;
                             }
                             started = Math.Clamp(sCount, 0, 99);
                             completed = Math.Clamp(eCount, 0, 99);
@@ -375,12 +380,6 @@ public sealed class SquadReportClient
                 // Operation metrics are strictly best-effort and never fail triage.
             }
         }
-
-        int? squadSize = null;
-        if (lobbyPeerCount is > 0)
-            squadSize = Math.Clamp(1 + lobbyPeerCount.Value, 1, 4);
-        else if (hasSessionRecord)
-            squadSize = hasLobbyMemberActivity ? 2 : 1;
 
         return new SquadSessionOperationMetrics(started, completed, squadSize, observedSec, flightTag);
     }

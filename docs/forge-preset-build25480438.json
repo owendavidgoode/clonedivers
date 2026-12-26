@@ -33,7 +33,7 @@
       "native-squids"
     ],
     "Catalog": "2026.12.26-r74",
-    "CatalogSha256": "cdcea27a6726fdccde7927917a8dc849a506924660f63be9fcf9bb551e9cb5c6",
+    "CatalogSha256": "45e96737b27284f7d7bcd18f3eed344fa65abbe0a0b9f19ec15b0e5ca5a7a7ce",
     "ClonesCatalog": {
       "Modes": [
         "clonedivers",
@@ -58,7 +58,7 @@
         "native-squids"
       ],
       "Catalog": "2026.12.26-r55",
-      "CatalogSha256": "5060b9d7deb2edf59e6bc22b3dc2d471ce4842cbff611883bbe01a1d04f18429"
+      "CatalogSha256": "6af30e225a91b7393cd966f14fa3b8085e0c6dcc8c4550d0a2a86a2f97b45fe2"
     }
   },
   "Order": [
@@ -184,10 +184,10 @@
       "Id": "clonedivers.titanfall-walker-hud",
       "Name": "AT-TE Titanfall Tactical Cockpit HUD",
       "Version": "0.2.1",
-      "ArchiveSha256": "b98d797912a5f3725962d3cd324c9d813ce0e89ca4ea0f8dd48c529e1f261e96",
+      "ArchiveSha256": "97be8559e936380af841b05f161a0536301a2e505b3bf545b297bbe970ab4e15",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-26-r33/titanfall-walker-hud-0.2.1.zip",
       "License": "MIT. Client-only walker cockpit view with coordinated camera handoff (0.2.1, gameplay false)",
-      "NativeContentHash": "644a9ba8e03487da0acc1f620cdfbff973f5c4ebaadaffd4bf6f45e1f35c4411",
+      "NativeContentHash": "f24fa6c37595ba69c760a62add1b73be149c7b8229fa67fb2690dcf471cda1ac",
       "Optional": true,
       "Options": [],
       "ChangeSummary": "Add subtle AT-TE and AT-ST cockpit systems-online comm chirp with 2s tacticalRadioComms hot-reload on Imperial 106-node and Republic 198-node walkers (0.2.1, gameplay false, per-player)"
@@ -220,10 +220,10 @@
       "Id": "clonedivers.chaos-invasions",
       "Name": "Chaos Invasions",
       "Version": "0.5.107",
-      "ArchiveSha256": "dcbee442da5532422838104563d3be2c9888e29aead2ddd9206adda7f1dbc7a2",
+      "ArchiveSha256": "5a1303ba86371a392da9040474bb63959b6d76de4a60d1e25bf33bdbcbe2d21f",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-26-r33/chaos-invasions-0.5.107.zip",
       "License": "MIT. Host-controlled reinforcements via transports, breaches and factory arrivals with bounded population budgets (0.5.107, gameplay true)",
-      "NativeContentHash": "d7b5836ec1568affe4aaa8934adeba7e43edce65b5b60adf3c2cf2616efb1289",
+      "NativeContentHash": "a6a1a0714cd52004824e8bcd88270d049ba74bec4ce178e0429ad53e7a4c2e73",
       "Optional": true,
       "Options": [],
       "ChangeSummary": "Add subtle Star Wars Tactical Radio & Holocomm callouts, skybox capital-ship takedown triggers and co-op joiner replication alongside Battle Director 2s hot-reload (0.5.107, gameplay true)"
@@ -447,7 +447,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 9,024,419 B, r33-5085). Every archive has independent SHA-256 and official HellForge content-hash pins.",
+  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 9,026,376 B, r33-9a96). Every archive has independent SHA-256 and official HellForge content-hash pins.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",
