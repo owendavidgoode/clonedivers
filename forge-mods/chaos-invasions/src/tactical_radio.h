@@ -64,6 +64,7 @@ static ULONGLONG g_tac_pending_shock_due_ms;
 static uint32_t g_capital_takedown_seq;
 static uint32_t g_capital_takedown_reason;
 static ULONGLONG g_capital_takedown_publish_until;
+static ULONGLONG g_last_capital_takedown_ms;
 static volatile LONG g_capital_takedown_remote_dirty;
 
 /* Synthesized static RIFF WAVE buffers (44-byte header + 16-bit mono PCM). */
@@ -264,6 +265,7 @@ static void ChaosTacticalRadioResetMission(void)
     g_capital_takedown_seq = 0u;
     g_capital_takedown_reason = 0u;
     g_capital_takedown_publish_until = 0ULL;
+    g_last_capital_takedown_ms = 0ULL;
     InterlockedExchange(&g_capital_takedown_remote_dirty, 0L);
 }
 

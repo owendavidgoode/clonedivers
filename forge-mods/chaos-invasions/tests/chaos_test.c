@@ -9248,13 +9248,73 @@ int main(int argc, char** argv)
         ChaosTacticalRadioScheduleTakedown(2u, CHAOS_TAKEDOWN_REASON_EXTRACTION, 580000ULL);
         CHECK(ChaosTacticalRadioServicePending(&api, self, 589500ULL, 1L) == 1);
 
-        /* Presentation-only tactical_radio_comms flip leaves cd_host_gameplay_options_equal true */
+        /* Presentation-only tactical_radio_comms flip leaves cd_host_gameplay_options_equal true
+         * AND preserves active session overrides across consecutive LoadHostOptions(1) polls. */
         CdHostOptions ho_on = ho_off;
         ho_on.tactical_radio_comms = 1;
         ho_on.mtime_100ns = ho_off.mtime_100ns + 50000000ULL;
         CHECK(cd_host_gameplay_options_equal(&ho_off, &ho_on) == 1);
         ho_on.director_mode = CD_DIRECTOR_CAMPAIGN_ARC;
         CHECK(cd_host_gameplay_options_equal(&ho_off, &ho_on) == 0);
+
+        {
+            const HfApi* saved_hf = hf;
+            HfMod* saved_self = self;
+            hf = &api;
+            self = (HfMod*)1;
+            char tmp_dir[MAX_PATH] = {0};
+            GetTempPathA(MAX_PATH, tmp_dir);
+            char radio_opt_path[MAX_PATH];
+            snprintf(radio_opt_path, sizeof radio_opt_path, "%schaos_radio_poll_%lu.json", tmp_dir, (unsigned long)GetCurrentProcessId());
+            uint64_t rstamp = 134000000000000000ULL;
+            CHECK(WriteTextWithMtime(radio_opt_path,
+                                     "{\"format\":1,\"chaosIntensity\":\"standard\",\"directorMode\":\"standard\",\"tacticalRadioComms\":true}",
+                                     rstamp));
+            snprintf(g_host_options_path, sizeof g_host_options_path, "%s", radio_opt_path);
+            g_host_options_mtime = 0ULL;
+            g_host_options_size = 0ULL;
+            g_local_radio_opts_mtime = 0ULL;
+            g_local_radio_opts_size = 0ULL;
+            g_bridge_user_edit_mtime = 0ULL;
+            LoadHostOptions(0);
+            CHECK(g_host_opts.loaded_from_file == 1 && g_host_opts.tactical_radio_comms == 1);
+
+            /* Active in-game session override must survive TWO consecutive polls after radio-only flip */
+            g_has_session_config = 1;
+            config.cooldown = 777;
+            CHECK(WriteTextWithMtime(radio_opt_path,
+                                     "{\"format\":1,\"chaosIntensity\":\"standard\",\"directorMode\":\"standard\",\"tacticalRadioComms\":false}",
+                                     rstamp += 20000000ULL));
+            LoadHostOptions(1);
+            CHECK(g_host_opts.tactical_radio_comms == 0 && g_has_session_config == 1 && config.cooldown == 777);
+            CHECK(g_host_options_mtime == rstamp);
+            LoadHostOptions(1);
+            CHECK(g_host_opts.tactical_radio_comms == 0 && g_has_session_config == 1 && config.cooldown == 777);
+
+            /* Authority handoff (host migration) must preserve mission takedown sequence & cooldowns */
+            ChaosTacticalRadioSetEnabled(1);
+            ChaosTacticalRadioResetMission();
+            CHECK(ChaosTacticalRadioEmit(TAC_CAT_ARMOR_SURGE, "S1", "S1", 700000ULL, 1L) == 1);
+            g_capital_takedown_seq = 1u;
+            g_capital_takedown_reason = CHAOS_TAKEDOWN_REASON_OUTPOST;
+            g_last_capital_takedown_ms = GetTickCount64();
+            g_last_capital_takedown_age = 50.0;
+            HandleHostMigration(0, 1);
+            CHECK(g_capital_takedown_seq == 1u && g_capital_takedown_reason == CHAOS_TAKEDOWN_REASON_OUTPOST);
+            CHECK(ChaosTacticalRadioEmit(TAC_CAT_EXTRACTION, "E1", "E1", 720000ULL, 1L) == 0);
+            CHECK(ChaosTacticalRadioEmit(TAC_CAT_ARMOR_SURGE, "S2", "S2", 780000ULL, 1L) == 0);
+
+            /* True mission reset clears mission takedown sequence and cooldowns */
+            ResetMissionState();
+            CHECK(g_capital_takedown_seq == 0u && g_last_capital_takedown_ms == 0ULL && g_tac_radio_last_any_ms == 0ULL);
+
+            DeleteFileA(radio_opt_path);
+            g_host_options_path[0] = '\0';
+            g_host_options_mtime = 0ULL;
+            g_host_options_size = 0ULL;
+            hf = saved_hf;
+            self = saved_self;
+        }
     }
     printf("PASS %u checks; Chaos %s co-op policy, partial-headroom/fallback, Mega City anchor & stranded pruner, %u code pins verified\n",
            checks, CHAOS_MOD_VERSION, (unsigned)CPIN_COUNT);

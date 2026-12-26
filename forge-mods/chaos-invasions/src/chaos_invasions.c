@@ -1846,6 +1846,8 @@ static void ApplySharedState(const ChaosSharedState* st)
         g_capital_takedown_reason = (st->capital_takedown_reason >= 1u && st->capital_takedown_reason <= 3u)
                                         ? (uint32_t)st->capital_takedown_reason
                                         : CHAOS_TAKEDOWN_REASON_OUTPOST;
+        g_last_capital_takedown_ms = now_td;
+        if (isfinite(clock_state.age)) g_last_capital_takedown_age = clock_state.age;
         g_capital_takedown_publish_until = now_td + 15000ULL;
         InterlockedExchange(&g_capital_takedown_remote_dirty, 1L);
         if (was_applied) {
@@ -11253,6 +11255,10 @@ static void LoadHostOptions(int is_poll)
             ho.tactical_radio_comms != g_host_opts.tactical_radio_comms &&
             cd_host_gameplay_options_equal(&g_host_opts, &ho)) {
             g_host_opts.tactical_radio_comms = ho.tactical_radio_comms;
+            g_host_opts.mtime_100ns = ho.mtime_100ns;
+            g_host_opts.file_size_bytes = ho.file_size_bytes;
+            g_host_options_mtime = ho.mtime_100ns;
+            g_host_options_size = ho.file_size_bytes;
             RefreshActivePackMode(is_poll);
             return;
         }
@@ -11397,6 +11403,7 @@ static void ResetMissionStateLocked(int cleanup_active_world)
     memset(g_owned_wait_log_age,0,sizeof g_owned_wait_log_age);memset(g_original_variant_log_age,0,sizeof g_original_variant_log_age);
     ChaosAbortAirPass(GameBase(NULL),"mission_boundary");
     ChaosAirNoticeClear();
+    ChaosTacticalRadioResetMission();
     uintptr_t cur_gbase = GameBase(NULL);
     /* Finish old-world flight cancellation before closing its journal. */
     UltrakillSyncDirectorPatrolValve(0);
@@ -11704,6 +11711,17 @@ static void HandleHostMigration(unsigned old_host, unsigned new_host)
                     g_air_runs.gunship_net_ids[i] = net_id;
                     g_air_runs.gunship_entities[i] = resolved;
                     g_air_runs.gunship_net_ttl_s[i] = (net_id != 0u && resolved == 0u) ? 5.0f : 0.0f;
+                }
+                if (st.capital_takedown_seq > g_capital_takedown_seq && st.capital_takedown_seq <= 3u) {
+                    ULONGLONG now_td = GetTickCount64();
+                    g_capital_takedown_seq = (uint32_t)st.capital_takedown_seq;
+                    g_capital_takedown_reason = (st.capital_takedown_reason >= 1u && st.capital_takedown_reason <= 3u)
+                                                    ? (uint32_t)st.capital_takedown_reason
+                                                    : CHAOS_TAKEDOWN_REASON_OUTPOST;
+                    g_last_capital_takedown_ms = now_td;
+                    if (isfinite(clock_state.age)) g_last_capital_takedown_age = clock_state.age;
+                    g_capital_takedown_publish_until = now_td + 15000ULL;
+                    g_takedown_bridge_dirty = ChaosWriteAirSortiesState(HF_STATE_MISSION) ? 0 : 1;
                 }
             }
         }
@@ -12426,13 +12444,20 @@ static int ChaosTriggerCapitalTakedown(uint32_t reason)
     LONG theme = InterlockedCompareExchange(&g_air_notice_theme_mode, 0L, 0L);
     if (theme != 1L && theme != 2L) return 0;
     if (!isfinite(clock_state.age) || clock_state.age < 25.0) return 0;
-    /* Honor the >= 120s per-category cooldown across all capital takedowns. */
-    if (g_capital_takedown_seq > 0u && (clock_state.age - g_last_capital_takedown_age) < 120.0) return 0;
-
     ULONGLONG now_ms = GetTickCount64();
+    /* Honor the >= 120s per-category cooldown across all capital takedowns, including after host migration. */
+    if (g_capital_takedown_seq > 0u) {
+        if ((clock_state.age - g_last_capital_takedown_age) < 120.0) return 0;
+        if (g_last_capital_takedown_ms != 0ULL && now_ms >= g_last_capital_takedown_ms &&
+            (now_ms - g_last_capital_takedown_ms) < TAC_RADIO_CATEGORY_CD_MS) {
+            return 0;
+        }
+    }
+
     ++g_capital_takedown_seq;
     g_capital_takedown_reason = reason;
     g_last_capital_takedown_age = clock_state.age;
+    g_last_capital_takedown_ms = now_ms;
     g_capital_takedown_publish_until = now_ms + 15000ULL;
     g_takedown_bridge_dirty = ChaosWriteAirSortiesState(HF_STATE_MISSION) ? 0 : 1;
     (void)ChaosAirNoticeSendTakedown(hf, self, g_capital_takedown_seq, reason, g_mission_epoch);

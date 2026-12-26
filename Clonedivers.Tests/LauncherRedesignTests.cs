@@ -1087,7 +1087,7 @@ internal static class LauncherRedesignTests
                   SquadReportClient.SanitizeFlightRecorderTag("trig=76561198000000000") == null,
                 "ExtractSessionOperationMetrics parses mission tallies, squad size, observedSeconds, and privacy-scrubbed flight_recorder tag");
             var aarCard = DiscordReportFormatter.FormatAfterActionReport(
-                new DiscordReportInput("2.8.0", "Windows", "25480438", "r33-9a96", "empire", "mixed-droids", true, false, "ultra", "full", null, fakeRoot, aarTriage),
+                new DiscordReportInput("2.8.0", "Windows", "25480438", "r33-3197", "empire", "mixed-droids", true, false, "ultra", "full", null, fakeRoot, aarTriage),
                 directorMode: "campaign-arc", legoArcade: true);
             check(aarCard.Contains("Imperial High Command · After-Action Report", StringComparison.Ordinal) &&
                   aarCard.Contains("1/2 missions completed", StringComparison.Ordinal) &&
@@ -1156,7 +1156,7 @@ internal static class LauncherRedesignTests
 
             // Missing optional gameplay mod in host mask fails honestly instead of silently reporting "Matched"
             currentModEnabled.Remove(HellForgePreset.DoubledStratagems);
-            await host.MatchSquadHostAsync(new ForgeSquadMemberState("Owen", "empire", "r33-9a96", "7ff", "standard", "2.8.0", "playing", "2026-12-26T20:00:00Z"));
+            await host.MatchSquadHostAsync(new ForgeSquadMemberState("Owen", "empire", "r33-3197", "7ff", "standard", "2.8.0", "playing", "2026-12-26T20:00:00Z"));
             check(host.GetHomeState().ToastNotice is { } missToast &&
                   missToast.StartsWith("Couldn't match squad host:", StringComparison.Ordinal) &&
                   missToast.Contains(HellForgePreset.DoubledStratagems, StringComparison.Ordinal),

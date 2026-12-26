@@ -370,7 +370,6 @@ export default {
         const now = Date.now();
         const receivedUtc = new Date(now).toISOString();
         const cutoff24h = new Date(now - 24 * 3600_000).toISOString();
-        const cutoff2h = new Date(now - 2 * 3600_000).toISOString();
         const cutoff1h = new Date(now - 3600_000).toISOString();
         const inserted = await env.DB.prepare(`
           INSERT INTO squad_sessions(

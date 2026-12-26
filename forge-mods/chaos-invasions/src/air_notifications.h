@@ -143,7 +143,6 @@ static void ChaosAirNoticeClear(void)
 {
     ChaosAirTerminalClear();
     ChaosAirNoticeHide();
-    ChaosTacticalRadioResetMission();
     g_air_notice_send_sequence = g_air_notice_recv_sequence = 0;
     g_air_notice_recv_host = 0;
     g_air_notice_recv_epoch = 0;
@@ -301,6 +300,7 @@ static int ChaosAirNoticeReceive(const HfApi* api, HfMod* mod, const HfMessageEv
             ULONGLONG now = GetTickCount64();
             g_capital_takedown_seq = td_seq;
             g_capital_takedown_reason = td_reason;
+            g_last_capital_takedown_ms = now;
             g_capital_takedown_publish_until = now + 15000ULL;
             InterlockedExchange(&g_capital_takedown_remote_dirty, 1L);
             ChaosTacticalRadioScheduleTakedown(g_capital_takedown_seq, g_capital_takedown_reason, now);
@@ -348,6 +348,7 @@ static void ChaosAirNoticeInit(const HfApi* api, HfMod* mod)
 {
     g_air_notice_screen = 0;
     ChaosAirNoticeClear();
+    ChaosTacticalRadioResetMission();
     if (api->version < 17 || api->size < offsetof(HfApi, screen_show) + sizeof api->screen_show ||
         !api->add_screen || !api->screen_show) return;
     HfScreen s = {0}; s.size = sizeof s; s.name = "Chaos stratagem inbound"; s.draw = ChaosAirNoticeDraw;

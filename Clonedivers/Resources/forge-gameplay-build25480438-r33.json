@@ -107,9 +107,9 @@
       "Name": "Chaos Invasions",
       "Version": "0.5.107",
       "Url": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-26-r33/chaos-invasions-0.5.107.zip",
-      "Bytes": 352256,
-      "Sha256": "5a1303ba86371a392da9040474bb63959b6d76de4a60d1e25bf33bdbcbe2d21f",
-      "ContentHash": "a6a1a0714cd52004824e8bcd88270d049ba74bec4ce178e0429ad53e7a4c2e73",
+      "Bytes": 352586,
+      "Sha256": "13df8224d941ed6d8ff9ca897b9d7c649936998e923f43a3112f845aab0fb47f",
+      "ContentHash": "20067b6fbbb25259e01ae196ff653d045bc8b86f8d86264d495011ba2f72ff2e",
       "Source": "Add subtle Star Wars Tactical Radio & Holocomm callouts, skybox capital-ship takedown triggers and co-op joiner replication alongside Battle Director 2s hot-reload (0.5.107, gameplay true)",
       "Optional": true
     },
