@@ -8744,8 +8744,8 @@ An incomplete run exits nonzero. No result is inferred from the presence of a fi
 
 def main(argv):
     args = arguments(argv)
-    root = Path(r"D:\v255-staging\wave3")
-    require(os.name == "nt" and args.out.is_absolute() and args.out != root and args.out.is_relative_to(root)
+    roots = (Path(r"D:\v255-staging\wave3"), BASE / "wave3")
+    require(os.name == "nt" and args.out.is_absolute() and any(args.out != r and args.out.is_relative_to(r) for r in roots)
             and args.out.resolve() == args.out and ".." not in args.out.parts, "unsafe output location")
     if args.phase == "soak-adjudicate":
         with exclusive():
@@ -8819,7 +8819,8 @@ if __name__ == "__main__":
         import traceback
         if "--owner" in sys.argv:
             options = arguments(sys.argv[1:])
-            if options.out.resolve() == options.out and options.out.is_relative_to(Path(r"D:\v255-staging\wave3")):
+            roots = (Path(r"D:\v255-staging\wave3"), BASE / "wave3")
+            if options.out.resolve() == options.out and any(options.out != r and options.out.is_relative_to(r) for r in roots):
                 (options.out / (options.phase+"-blocked.txt")).write_text(traceback.format_exc(), encoding="utf-8")
         print(f"BLOCKED {type(error).__name__} {error}", file=sys.stderr)
         sys.exit(2)
