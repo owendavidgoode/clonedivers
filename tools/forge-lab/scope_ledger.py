@@ -354,8 +354,8 @@ R31_PINS = {
 }
 R32_PINS = {
     "clonedivers.clean-exit": (
-        "0.3.9", "8cb68368dae4980818b6c0228a6175329ad75a07aee9f2a21e6868a78c344571",
-        "5d0172c555d71a06c30339ffbde9e9ecdf293539655e84aaafce7bc28b125a62"),
+        "0.3.9", "d3cded8053b7590a6d3b3a1ef66c0b83c58df822fb25c695a0a5ee3bd79fff42",
+        "930498343edebb831a5b5891b387a2fcfca9e59475545f0728abee780a916abd"),
     "clonedivers.titanfall-walker-hud": (
         "0.2.0", "663df63f52b8d3980bbcf9ffccd9fc62040e1ba35a389f7de251db92a807d999",
         "5522ac08bfaf20693dfcd5f2c8b8e45c710ee826b4c9abb4abcebfc608af17bb"),
@@ -785,7 +785,7 @@ def describe(path: str, *, deleted: bool = False) -> tuple[str, list[str]]:
     if (re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r(?:2[2-8]|30|31|32)\.json", path)
             or deleted and re.fullmatch(r"Clonedivers/Resources/forge-gameplay-build25480438-r[0-9]+\.json", path)):
         return "L01a A07 R08", CATALOG_CHECKS
-    if (re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones-r(?:30|31|41|42|44|45|46|47|48|49|50|51|52|54)|empire-r(?:59|60|64|65|66|67|68|69|70|72))\.json", path)
+    if (re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones-r(?:30|31|41|42|44|45|46|47|48|49|50|51|52|54)|empire-r(?:59|60|64|65|66|67|68|69|70|72|73))\.json", path)
             or deleted and re.fullmatch(r"Clonedivers/Resources/hellforge-(?:clones|empire)-r[0-9]+(?:-[a-z0-9]+)*\.json", path)):
         return APPEARANCE_OWNERS, APPEARANCE_CHECKS
     if path in {"README.md", "manifest.json", "manifest-v3.json", "manifest-v3-current.json",

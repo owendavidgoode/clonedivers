@@ -2820,7 +2820,7 @@ static uint8_t RenderWait(void *renderer, uint32_t ticket, uintptr_t caller)
                  "RENDER_CLOSE_WAIT: ticket=%u elapsed_ms=%llu idle_poll=%u shared_wakes=%u native_result=%u caller=+0x%X",
                  ticket, (unsigned long long)elapsed, g_render_idle_poll, final_wakes, (unsigned)result, (unsigned)site);
         LogBoth(msg);
-        if (elapsed >= QUIT_SLOW_MS) {
+        if (final_wakes > 0u || result == 0u) {
             atomic_fetch_add_explicit(&g_flight_teardown_hits, 1u, memory_order_relaxed);
             char fr_line[256];
             FormatFlightRecorderSummary(fr_line, sizeof(fr_line), "abnormal_teardown", "render_wait",
@@ -4557,26 +4557,6 @@ static LONG CALLBACK Fault(EXCEPTION_POINTERS* info)
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
-static void OnSessionEnd(HfMod *mod, HfEvent event, void *user)
-{
-    (void)mod;
-    (void)event;
-    (void)user;
-    /* HF_EVENT_SESSION_END can fire under the Windows loader lock at process exit:
-     * make zero engine/CRT calls and write only to the pre-opened journal handle. */
-    FlightRecord(FR_QUIT, 5u, 0u);
-    if (InterlockedCompareExchange(&inplayFaultPending, 0, 0) != 0 ||
-        InterlockedCompareExchange(&crashPassed, 0, 0) != 0 ||
-        InterlockedCompareExchange(&g_stall_samples_taken, 0, 0) > 0 ||
-        InterlockedCompareExchange(&g_pool_timeouts, 0, 0) > 0 ||
-        atomic_load_explicit(&g_flight_lobby_drops, memory_order_relaxed) > 0u)
-    {
-        char fr_line[256];
-        FormatFlightRecorderSummary(fr_line, sizeof(fr_line), "abnormal_teardown", "session_end", 0u, 0u);
-        RecordInto(logFile, fr_line);
-    }
-}
-
 static int OpenLog(void)
 {
     wchar_t path[MAX_PATH];
@@ -4640,7 +4620,6 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
         {
             LogBoth("ERROR BIKESHED_POOL_GUARD: installed=0 reason=on_game_loaded_refused");
         }
-        (void)hf->on(mod, HF_EVENT_SESSION_END, OnSessionEnd, NULL);
     }
     InterlockedExchange(&enabled, 1);
     Record("loaded v0.3.9: ClothPool, SceneGraph, PoseOutput, Bikeshed guards and lock-free co-op flight recorder armed for GAME_LOADED; monitoring quit binding, WM_CLOSE, window destruction, and 3s stalls");

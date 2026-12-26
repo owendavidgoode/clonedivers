@@ -213,7 +213,7 @@ class Scope(unittest.TestCase):
         self.assertTrue(data["mods"]["clonedivers.empire-atst-writer"]["fromProduction"])
         for mode, version, added, removed, digest in (
             ("commandos", "2026.12.20-r54", 129, 32, "cccdef3937af55fa730104f509d750537637b3152346426c0bc428e460f873ff"),
-            ("empire", "2026.12.20-r72", 701, 551, "e36d64300a74e404b2eba0e307524d390aa5242dcc6df6f9a1f8b3a902cc1c92"),
+            ("empire", "2026.12.25-r73", 701, 551, "34faa6c484780f440a5c62fce3f90f99240949a77e87f849b6673a381d03a167"),
         ):
             with self.subTest(mode=mode):
                 pack = data["packs"][mode]
@@ -313,7 +313,7 @@ class Scope(unittest.TestCase):
         self.assertEqual(current, self.versions[-1]["catalog"])
         self.assertEqual(current["Order"], previous["Order"])
         artifacts = {a["Id"]: a for a in current["Artifacts"]}
-        self.assertEqual(sum(a["Bytes"] for a in artifacts.values()), 9_002_774)
+        self.assertEqual(sum(a["Bytes"] for a in artifacts.values()), 9_002_553)
         moved = changed = 0
         for old in previous["Artifacts"]:
             new = artifacts[old["Id"]]
@@ -335,7 +335,7 @@ class Scope(unittest.TestCase):
         self.assertEqual(len(kept), 6)
         self.assertEqual(candidate_catalog.KEEP_EXISTING_URL, kept.keys())
         uploads = [a for a in current["Artifacts"] if a["Url"].startswith(candidate_catalog.PLANNED)]
-        self.assertEqual((len(uploads), sum(a["Bytes"] for a in uploads)), (13, 2_054_911))
+        self.assertEqual((len(uploads), sum(a["Bytes"] for a in uploads)), (13, 2_054_690))
         self.assertEqual({a["Id"]: a for a in current["Artifacts"] if a not in uploads}, kept)
         # Rebuild from bare ZIP names so a no-op generator cannot pass this check.
         generated = deepcopy(current)
