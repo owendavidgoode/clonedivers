@@ -2773,6 +2773,67 @@ static void Test8_CoopFlightRecorderBreadcrumbs(void)
     printf("  PASS Test 8 (16-slot lock-free seqlock stress, #49/#52 freeze & #50/#51/#53 host-drop privacy-safe summaries)\n");
 }
 
+static ULONG g_test_fast_exit_calls;
+static ULONG g_test_orig_exit_calls;
+static ULONG g_test_last_exit_code;
+
+static void MockFastExitSink(ULONG code)
+{
+    g_test_fast_exit_calls++;
+    g_test_last_exit_code = code;
+}
+
+static VOID NTAPI MockOrigRtlExitUserProcess(ULONG code)
+{
+    g_test_orig_exit_calls++;
+    g_test_last_exit_code = code;
+}
+
+static void Test9_PostQuitCleanProcessExitBypass(void)
+{
+    printf("[Test 9] Post-RenderClose RtlExitUserProcess atomic clean exit bypass...\n");
+    g_test_fast_exit_calls = 0u;
+    g_test_orig_exit_calls = 0u;
+    g_test_last_exit_code = 999u;
+    g_test_fast_exit_sink = MockFastExitSink;
+    g_orig_rtl_exit_user_process = MockOrigRtlExitUserProcess;
+
+    InterlockedExchange(&enabled, 1);
+    InterlockedExchange(&crashPassed, 0);
+    InterlockedExchange(&inplayFaultPending, 0);
+    InterlockedExchange(&g_render_close_clean_ok, 0);
+    InterlockedExchange64(&quitMs, 0);
+    InterlockedExchange64(&wmCloseMs, 0);
+
+    /* Without committed quit + completed RENDER_CLOSE_RETURN, falls through to native RtlExitUserProcess. */
+    Detour_RtlExitUserProcess(0u);
+    assert(g_test_fast_exit_calls == 0u && g_test_orig_exit_calls == 1u);
+
+    InterlockedExchange64(&quitMs, 12345);
+    Detour_RtlExitUserProcess(0u);
+    assert(g_test_fast_exit_calls == 0u && g_test_orig_exit_calls == 2u);
+
+    /* With committed quit AND completed RENDER_CLOSE_RETURN AND exit_status == 0, bypasses LdrShutdownProcess. */
+    InterlockedExchange(&g_render_close_clean_ok, 1);
+    Detour_RtlExitUserProcess(0u);
+    assert(g_test_fast_exit_calls == 1u && g_test_orig_exit_calls == 2u && g_test_last_exit_code == 0u);
+
+    /* Non-zero exit code or pending fault never bypasses native fault/exit handling. */
+    Detour_RtlExitUserProcess(1u);
+    assert(g_test_fast_exit_calls == 1u && g_test_orig_exit_calls == 3u && g_test_last_exit_code == 1u);
+
+    InterlockedExchange(&inplayFaultPending, 1);
+    Detour_RtlExitUserProcess(0u);
+    assert(g_test_fast_exit_calls == 1u && g_test_orig_exit_calls == 4u);
+
+    InterlockedExchange(&inplayFaultPending, 0);
+    InterlockedExchange(&g_render_close_clean_ok, 0);
+    InterlockedExchange64(&quitMs, 0);
+    g_test_fast_exit_sink = NULL;
+    g_orig_rtl_exit_user_process = NULL;
+    printf("  PASS Test 9 (Post-RenderClose RtlExitUserProcess atomic clean exit bypass)\n");
+}
+
 int main(int argc, char** argv)
 {
     const char* capture_arg = (argc >= 2) ? argv[1] : NULL;
@@ -2791,6 +2852,7 @@ int main(int argc, char** argv)
     Test6_ClothPoolAndNullHandleGuard();
     Test7_TlsMbiSpanCacheAndBatchDepth();
     Test8_CoopFlightRecorderBreadcrumbs();
+    Test9_PostQuitCleanProcessExitBypass();
 
     if (g_drain_tls_index != TLS_OUT_OF_INDEXES)
     {

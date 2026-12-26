@@ -1074,6 +1074,41 @@ static Win32VirtualProtectExFn     g_orig_virtual_protect_ex;
 static Win32UnmapViewOfFileFn      g_orig_unmap_view;
 static Win32UnmapViewOfFileExFn    g_orig_unmap_view_ex;
 
+typedef VOID (NTAPI *NtRtlExitUserProcessFn)(ULONG exit_status);
+typedef void (*CleanFastExitSinkFn)(ULONG exit_status);
+static NtRtlExitUserProcessFn      g_orig_rtl_exit_user_process;
+static CleanFastExitSinkFn         g_test_fast_exit_sink;
+static volatile LONG               g_render_close_clean_ok;
+static volatile LONG               g_rtl_exit_hook_installed;
+
+static int ShouldBypassPostQuitLdrShutdown(ULONG exit_status)
+{
+    if (exit_status != 0u) return 0;
+    if (!InterlockedCompareExchange(&enabled, 0, 0)) return 0;
+    if (InterlockedCompareExchange(&crashPassed, 0, 0) != 0) return 0;
+    if (InterlockedCompareExchange(&inplayFaultPending, 0, 0) != 0) return 0;
+    if (InterlockedCompareExchange(&g_render_close_clean_ok, 0, 0) == 0) return 0;
+    if (InterlockedCompareExchange64(&quitMs, 0, 0) == 0 &&
+        InterlockedCompareExchange64(&wmCloseMs, 0, 0) == 0)
+        return 0;
+    return 1;
+}
+
+static VOID NTAPI Detour_RtlExitUserProcess(ULONG exit_status)
+{
+    if (ShouldBypassPostQuitLdrShutdown(exit_status)) {
+        if (stopEvent != NULL) SetEvent(stopEvent);
+        if (g_test_fast_exit_sink != NULL) {
+            g_test_fast_exit_sink(exit_status);
+            return;
+        }
+        TerminateProcess(GetCurrentProcess(), 0u);
+    }
+    if (g_orig_rtl_exit_user_process != NULL) {
+        g_orig_rtl_exit_user_process(exit_status);
+    }
+}
+
 static inline void MbiBeginVmInvalidation(enum MbiVmInvKind kind)
 {
     atomic_fetch_add_explicit(&g_mbi_vm_inflight, 1u, memory_order_acq_rel);
@@ -1235,6 +1270,33 @@ static int TryInstallVmHookGroup(const HfApi *hf, HfMod *mod, HMODULE primary, H
     }
     if (out_installed) *out_installed = hooked;
     return hooked > 0u;
+}
+
+static void InstallCleanProcessExitHook(const HfApi *hf, HfMod *mod)
+{
+    if (!hf || !mod || !hf->hook || !hf->module_base) return;
+    if (InterlockedCompareExchange(&g_rtl_exit_hook_installed, -1, 0) != 0) return;
+
+    size_t mod_size = 0u;
+    HMODULE h_ntdll = (HMODULE)hf->module_base("ntdll.dll", &mod_size);
+    uintptr_t target = h_ntdll ? (uintptr_t)GetProcAddress(h_ntdll, "RtlExitUserProcess") : 0u;
+    if (target != 0u &&
+        hf->hook(mod, target, (void *)(uintptr_t)Detour_RtlExitUserProcess,
+                 (void **)(void *)&g_orig_rtl_exit_user_process) == 0) {
+        InterlockedExchange(&g_rtl_exit_hook_installed, 1);
+        return;
+    }
+
+    HMODULE h_k32 = (HMODULE)hf->module_base("kernel32.dll", &mod_size);
+    target = h_k32 ? (uintptr_t)GetProcAddress(h_k32, "ExitProcess") : 0u;
+    if (target != 0u &&
+        hf->hook(mod, target, (void *)(uintptr_t)Detour_RtlExitUserProcess,
+                 (void **)(void *)&g_orig_rtl_exit_user_process) == 0) {
+        InterlockedExchange(&g_rtl_exit_hook_installed, 1);
+        return;
+    }
+
+    InterlockedExchange(&g_rtl_exit_hook_installed, 0);
 }
 
 static void InstallMbiVmInvalidationHooks(const HfApi *hf, HfMod *mod)
@@ -2803,6 +2865,9 @@ static uint8_t RenderWait(void *renderer, uint32_t ticket, uintptr_t caller)
     g_render_device = NULL;
     g_wait_renderer = NULL;
     renderCloseActive = keep;
+    if (site == RENDER_CLOSE_RETURN && result != 0u) {
+        InterlockedExchange(&g_render_close_clean_ok, 1);
+    }
     uint64_t end_state = atomic_load(&g_render_wake_state);
     uint32_t final_wakes = 0u;
     for (;;) {
@@ -4616,6 +4681,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     if (hf->on != NULL)
     {
         InstallMbiVmInvalidationHooks(hf, mod);
+        InstallCleanProcessExitHook(hf, mod);
         if (hf->on(mod, HF_EVENT_GAME_LOADED, OnGameLoaded, NULL) != 0)
         {
             LogBoth("ERROR BIKESHED_POOL_GUARD: installed=0 reason=on_game_loaded_refused");

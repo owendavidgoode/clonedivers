@@ -112,10 +112,10 @@
       "Id": "clonedivers.clean-exit",
       "Name": "Clonedivers Clean Exit",
       "Version": "0.3.9",
-      "ArchiveSha256": "d3cded8053b7590a6d3b3a1ef66c0b83c58df822fb25c695a0a5ee3bd79fff42",
+      "ArchiveSha256": "3f862ef14bb046a73e05a144ae779485c9c9841750a05d5c1744950dd8b5fd72",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-25-r32/clean-exit-0.3.9.zip",
       "License": "MIT. Client-only task pool exhaustion handling, cloth pool expansion, invalid task rejection and stall diagnostics (0.3.9, gameplay false)",
-      "NativeContentHash": "930498343edebb831a5b5891b387a2fcfca9e59475545f0728abee780a916abd",
+      "NativeContentHash": "1b53d0b301410f3a38ed9624c00a3b5072626327a2a3036da552ad4440136066",
       "Optional": true,
       "Options": [],
       "ChangeSummary": "Add lock-free 16-slot co-op flight-recorder breadcrumbs for ship-join freezes and host-departure drops alongside VirtualQuery cache filters (0.3.9, gameplay false, per-player)"
@@ -447,7 +447,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 9,002,553 B, r32-946c). Every archive has independent SHA-256 and official HellForge content-hash pins.",
+  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 9,003,032 B, r32-946c). Every archive has independent SHA-256 and official HellForge content-hash pins.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",

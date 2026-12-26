@@ -313,7 +313,7 @@ class Scope(unittest.TestCase):
         self.assertEqual(current, self.versions[-1]["catalog"])
         self.assertEqual(current["Order"], previous["Order"])
         artifacts = {a["Id"]: a for a in current["Artifacts"]}
-        self.assertEqual(sum(a["Bytes"] for a in artifacts.values()), 9_002_553)
+        self.assertEqual(sum(a["Bytes"] for a in artifacts.values()), 9_003_032)
         moved = changed = 0
         for old in previous["Artifacts"]:
             new = artifacts[old["Id"]]
@@ -335,7 +335,7 @@ class Scope(unittest.TestCase):
         self.assertEqual(len(kept), 6)
         self.assertEqual(candidate_catalog.KEEP_EXISTING_URL, kept.keys())
         uploads = [a for a in current["Artifacts"] if a["Url"].startswith(candidate_catalog.PLANNED)]
-        self.assertEqual((len(uploads), sum(a["Bytes"] for a in uploads)), (13, 2_054_690))
+        self.assertEqual((len(uploads), sum(a["Bytes"] for a in uploads)), (13, 2_055_169))
         self.assertEqual({a["Id"]: a for a in current["Artifacts"] if a not in uploads}, kept)
         # Rebuild from bare ZIP names so a no-op generator cannot pass this check.
         generated = deepcopy(current)

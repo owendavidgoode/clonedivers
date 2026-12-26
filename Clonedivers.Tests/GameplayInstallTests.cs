@@ -15,12 +15,12 @@ internal static class GameplayInstallTests
         check(catalog.Artifacts.Where(a => !a.Optional).All(a =>
                 HellForgePreset.Required.Any(required => required.Id == a.Id && required.Version == a.Version)),
             "every required downloadable artifact matches the launcher's required preset version");
-        check(catalog.Id == "build25480438-r32" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 9002553 &&
+        check(catalog.Id == "build25480438-r32" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 9003032 &&
             SquadFingerprint.Compute(catalog) == "r32-946c",
             "the r32 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r32-946c");
         const string release = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-25-r32/";
         var uploads = catalog.Artifacts.Where(a => a.Url.StartsWith(release, StringComparison.Ordinal)).ToList();
-        check(uploads.Count == 13 && uploads.Sum(a => a.Bytes) == 2_054_690,
+        check(uploads.Count == 13 && uploads.Sum(a => a.Bytes) == 2_055_169,
             "only the thirteen r32 uploads count toward the tag download size");
         check(catalog.Artifacts.Single(a => a.Id == HellForgePreset.GuardDogs).Url ==
                 "https://github.com/Th3chef/Smarter-Guard-Dogs-and-Sentries/releases/download/v5.2.0/Smarter-Guard-Dogs-and-Sentries-5.2.0.zip" &&
@@ -52,8 +52,8 @@ internal static class GameplayInstallTests
         var heavySeaf = catalog.Artifacts.Single(a => a.Id == "local.heavy-seaf-presence");
         check(catalog.Artifacts.Where(a => a.Optional).Select(a => a.Id).ToHashSet(StringComparer.Ordinal).SetEquals(HellForgePreset.Optional) &&
             HellForgePreset.Required.All(r => !HellForgePreset.Optional.Contains(r.Id)) &&
-            cleanExit.Version == "0.3.9" && cleanExit.Bytes == 59103 && cleanExit.Sha256 == "d3cded8053b7590a6d3b3a1ef66c0b83c58df822fb25c695a0a5ee3bd79fff42" &&
-            cleanExit.ContentHash == "930498343edebb831a5b5891b387a2fcfca9e59475545f0728abee780a916abd" &&
+            cleanExit.Version == "0.3.9" && cleanExit.Bytes == 59582 && cleanExit.Sha256 == "3f862ef14bb046a73e05a144ae779485c9c9841750a05d5c1744950dd8b5fd72" &&
+            cleanExit.ContentHash == "1b53d0b301410f3a38ed9624c00a3b5072626327a2a3036da552ad4440136066" &&
             cleanExit.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-25-r32/clean-exit-0.3.9.zip",
             "Clean Exit stays optional with the exact 0.3.9 co-op flight recorder, VirtualQuery cache filter, cloth pool, SceneGraph, PoseOutput and teardown guard pins");
         check(leafWriter.Name == "LEGO Compact Leaf Writer" && leafWriter.Version == "0.2.13" && leafWriter.Bytes == 300128 &&
