@@ -310,16 +310,16 @@ CALL_SITES: dict[str, CallSitePointer] = {
         file="forge-mods/heavy-seaf-presence/src/seaf_squads/seaf_squads.cpp",
         line=154,
         function="DispatchCalls",
-        binary_rva=None,
-        note="Pre-v2.9.0 leaked 6 of 18 custom seats on post-spawn throws; v2.9.0+ rolls back unverified_troops and retires orphaned shuttles.",
+        binary_rva="game.dll+0x3326D10",
+        note="Calls population() in active mission dispatch and tracks post-spawn shuttle failures via record_unverified_shuttle() for 25s reclamation.",
     ),
     "seaf_ship_asset_tick": CallSitePointer(
         mod="heavy-seaf-presence",
         file="forge-mods/heavy-seaf-presence/src/seaf_squads/seaf_squads.cpp",
         line=189,
         function="Tick",
-        binary_rva="game.dll+0x3326D10",
-        note="Pre-v2.9.0 streamed 23 packages and called population() on HF_STATE_SHIP; v2.9.0+ defers streaming and population() to active mission authority.",
+        binary_rva=None,
+        note="Pre-v2.9.0 streamed squad packages on joiner ships and called population() on HF_STATE_SHIP; v2.9.0+ skips joiner ship warmup and probes native_patrol_row() only.",
     ),
     "seaf_deliver_shuttle": CallSitePointer(
         mod="heavy-seaf-presence",
@@ -1497,32 +1497,52 @@ def classify_incident(
     seat_score = 0.0
     seat_evidence: list[str] = []
     if sig.seaf_custom_limit_hits > 0:
-        seat_score = max(seat_score, 0.88)
-        seat_evidence.append(
-            f"Observed {sig.seaf_custom_limit_hits} `custom squad limit reached (18 troops)` refusal(s); `unverified_troops += 6` permanently leaks 6 seats per post-spawn throw."
-        )
+        seat_score = max(seat_score, 0.88 if not is_v29_plus else 0.78)
+        if not is_v29_plus:
+            seat_evidence.append(
+                f"Pre-v2.9.0 (`<= r33`): observed {sig.seaf_custom_limit_hits} `custom squad limit reached (18 troops)` refusal(s); legacy `unverified_troops += 6` leaked 6 seats per post-spawn throw."
+            )
+        else:
+            seat_evidence.append(
+                f"v2.9.0+ (`r34+`): observed {sig.seaf_custom_limit_hits} `custom squad limit reached (18 troops)` refusal(s); active custom troops + pending calls + 25s-tracked `unverified_shuttles` hit the 18-troop cap (check for suspected reclamation regression only if cap stays latched >25s after shuttle departure)."
+            )
     if sig.seaf_post_spawn_throws > 0:
-        seat_score = max(seat_score, 0.93)
-        seat_evidence.append(
-            f"Observed {sig.seaf_post_spawn_throws} post-`RequestEntitySpawn` (`0xFD9710`) validation throw(s) while `entered == true`, permanently leaking 6 custom squad seats and orphaning `Delivery`."
-        )
+        seat_score = max(seat_score, 0.93 if not is_v29_plus else 0.82)
+        if not is_v29_plus:
+            seat_evidence.append(
+                f"Pre-v2.9.0 (`<= r33`): observed {sig.seaf_post_spawn_throws} post-`RequestEntitySpawn` (`0xFD9710`) validation throw(s) while `entered == true`, leaking 6 custom squad seats."
+            )
+        else:
+            seat_evidence.append(
+                f"v2.9.0+ (`r34+`): observed {sig.seaf_post_spawn_throws} post-`RequestEntitySpawn` (`0xFD9710`) validation throw(s); `DispatchCalls` tracks `spawned_id` in `unverified_shuttles` for 25s gone-reclamation (suspected regression only if `spawned_id == 0` fell back to `unverified_troops += 6`)."
+            )
     if sig.seaf_ship_director_null_hits > 0:
-        seat_score = max(seat_score, 0.90)
-        seat_evidence.append(
-            "`SQUAD_ASSETS_REFUSED` with `invalid game pointer` / `unreadable game data`: `seaf_squads.cpp:162` called `population()` (`game+0x3326D10`) on `HF_STATE_SHIP` while mission director was NULL, latching `failed=true` for the session."
-        )
+        seat_score = max(seat_score, 0.90 if not is_v29_plus else 0.80)
+        if not is_v29_plus:
+            seat_evidence.append(
+                "Pre-v2.9.0 (`<= r33`): `SQUAD_ASSETS_REFUSED` with `invalid game pointer` / `unreadable game data` from legacy ship-state `population()` check latching `failed=true`."
+            )
+        else:
+            seat_evidence.append(
+                "v2.9.0+ (`r34+`): `SQUAD_ASSETS_REFUSED` / `SQUADS_REFUSED` reported `invalid game pointer` / `unreadable game data`; inspect `prove()` / `native_patrol_row()` validation during host warmup (suspected regression if emitted on a joiner ship)."
+            )
     elif sig.seaf_assets_refusals:
         seat_score = max(seat_score, 0.72)
         seat_evidence.extend(sig.seaf_assets_refusals[:2])
 
     if seat_score >= min_confidence:
+        seat_summary = (
+            "Heavy SEAF custom 18-troop cap refusal, post-spawn shuttle validation refusal (tracked via 25s `unverified_shuttles` reclamation), or host warmup pointer check failure observed."
+            if is_v29_plus
+            else "Pre-v2.9.0 Heavy SEAF squad delivery leaked custom 6-seat escrow (`unverified_troops`), phantom inflight troop delta, or latched `failed=true` on legacy ship `population()` check."
+        )
         matches.append(
             SignatureMatch(
                 signature="seat_escrow_leak",
                 issue_refs=["#50", "#53"],
                 confidence=_clamp01(seat_score),
-                severity="high",
-                summary="Heavy SEAF squad delivery leaked custom 6-seat escrow (`unverified_troops`), phantom inflight troop delta, or permanently latched `failed=true` on ship `population()` check.",
+                severity="high" if not is_v29_plus else "medium",
+                summary=seat_summary,
                 evidence=seat_evidence,
                 call_sites=[
                     CALL_SITES["seaf_dispatch_calls"],

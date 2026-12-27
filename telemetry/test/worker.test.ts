@@ -1088,5 +1088,64 @@ test('v2.9 pacing_cohorts & H2 recent_abnormal_sessions aggregate 30d stutter/Ou
     3,
     'every 30d OutOfVram crash must be accounted for exactly once across pacing_cohorts',
   );
+
+  // 3) Future squad_presence after the crash MUST NOT retrospectively mutate historical crash attribution:
+  const presResp = await worker.fetch(new Request('https://telemetry.test/presence', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      presenceId: '0123456789abcdef',
+      player: 'Grievous',
+      platform: 'windows',
+      launcherVersion: '2.9.0',
+      mode: 'empire',
+      perfTier: 'low',
+      matchHash: 'r34-2142',
+      optionalMask: '7ff',
+      directorMode: 'campaign-arc',
+      status: 'lobby',
+    }),
+  }), env);
+  assert.equal(presResp.status, 200);
+  raw.prepare("UPDATE squad_presence SET updated_utc = ? WHERE LOWER(player) = 'grievous'")
+    .run(new Date(Date.now() + 86_400_000).toISOString());
+
+  // 4) Seed 50 distinct >=120s zero-crash session cohorts to prove pagination (<= 50 rows) NEVER drops unmatched or crash-bearing cohorts!
+  const insertCohortSession = raw.prepare(
+    `INSERT INTO squad_sessions(id, received_utc, player, launcher_version, mode, perf_tier, director_mode, duration_sec, exit_code, avg_fps, low1_fps)
+     VALUES (?, ?, ?, '2.9.0', ?, ?, 'standard', 300, 0, 90.0, 65.0)`,
+  );
+  const nowIso = new Date().toISOString();
+  for (let i = 0; i < 50; i++) {
+    insertCohortSession.run(`bulk-cohort-${i}`, nowIso, `BulkTrooper-${i}`, 'regular', `tier-${i}`);
+  }
+
+  const adminPaged = await (await worker.fetch(new Request('https://telemetry.test/admin/squad', {
+    headers: { Authorization: 'Bearer ' + ADMIN },
+  }), env)).json() as {
+    pacing_cohorts: Array<{
+      mode: string;
+      perf_tier: string;
+      director_mode: string;
+      session_count: number;
+      vram_crash_count: number;
+    }>;
+  };
+  assert.ok(adminPaged.pacing_cohorts.length <= 50, 'pacing_cohorts stays bounded to 50 rows');
+  const empLowAfterFuturePresence = adminPaged.pacing_cohorts.find(
+    c => c.mode === 'empire' && c.perf_tier === 'low',
+  );
+  assert.ok(empLowAfterFuturePresence, 'unmatched Empire/Low crash cohort survives 50-cohort pagination');
+  assert.equal(
+    empLowAfterFuturePresence.director_mode,
+    'standard',
+    'next-day Campaign Arc presence must not retrospectively change earlier OutOfVram crash attribution',
+  );
+  assert.equal(empLowAfterFuturePresence.vram_crash_count, 1);
+  assert.equal(
+    adminPaged.pacing_cohorts.reduce((sum, c) => sum + c.vram_crash_count, 0),
+    3,
+    '30d OutOfVram crash accounting is preserved independently of 50-cohort pagination',
+  );
 });
 

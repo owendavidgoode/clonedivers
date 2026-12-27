@@ -269,6 +269,99 @@ internal static class V29FeaturesTests
             "HellForgePack.ExportAsync outer failure cleanup never deletes a competing writer's file");
         HellForgePack.DeleteStorageFolder(prefetchRoot, competingExportDir);
 
+        // Competing-writer metadata & download.lock lease collision safety:
+        // 1) Failed download.lock acquisition MUST NOT delete another active writer's manifest.json, receipt.tmp, or receipt!
+        var leaseCollisionDir = Path.Combine(prefetchRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(leaseCollisionDir);
+        var sentinelManifest = Encoding.UTF8.GetBytes("{\"owner\":\"writer-A-manifest\"}");
+        var sentinelReceiptTmp = Encoding.UTF8.GetBytes("{\"owner\":\"writer-A-tmp\"}");
+        var sentinelReceipt = Encoding.UTF8.GetBytes("{\"owner\":\"writer-A-receipt\"}");
+        await File.WriteAllBytesAsync(Path.Combine(leaseCollisionDir, "manifest.json"), sentinelManifest);
+        await File.WriteAllBytesAsync(Path.Combine(leaseCollisionDir, HellForgePack.ReceiptName + ".tmp"), sentinelReceiptTmp);
+        await File.WriteAllBytesAsync(Path.Combine(leaseCollisionDir, HellForgePack.ReceiptName), sentinelReceipt);
+        var leaseCollisionPlan = new HellForgePack.Plan(
+            selection with { Files = [files[0]] },
+            leaseCollisionDir,
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [files[0].Sha256] = firstExportedBlob });
+        bool leaseRefused = false;
+        using (var heldLease = new FileStream(Path.Combine(HellForgePack.DownloadCache(leaseCollisionDir), "download.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+        {
+            try
+            {
+                await HellForgePack.ExportAsync(leaseCollisionPlan, download: false, progress: null, ct: CancellationToken.None, availableBytes: _ => long.MaxValue);
+            }
+            catch (IOException) { leaseRefused = true; }
+        }
+        check(leaseRefused &&
+              File.ReadAllBytes(Path.Combine(leaseCollisionDir, "manifest.json")).SequenceEqual(sentinelManifest) &&
+              File.ReadAllBytes(Path.Combine(leaseCollisionDir, HellForgePack.ReceiptName + ".tmp")).SequenceEqual(sentinelReceiptTmp) &&
+              File.ReadAllBytes(Path.Combine(leaseCollisionDir, HellForgePack.ReceiptName)).SequenceEqual(sentinelReceipt),
+            "HellForgePack.ExportAsync preserves competing writer metadata when download.lock lease acquisition fails");
+        HellForgePack.DeleteStorageFolder(prefetchRoot, leaseCollisionDir);
+
+        // 2) Exclusive metadata creation: pre-existing manifest.json, receipt.tmp, and receipt each fail closed without truncation/deletion!
+        foreach (var metaLeaf in new[] { "manifest.json", HellForgePack.ReceiptName + ".tmp", HellForgePack.ReceiptName })
+        {
+            var metaCollisionDir = Path.Combine(prefetchRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(metaCollisionDir);
+            var metaCollisionPath = Path.Combine(metaCollisionDir, metaLeaf);
+            var metaBytes = Encoding.UTF8.GetBytes("{\"owner\":\"competing-" + metaLeaf + "\"}");
+            await File.WriteAllBytesAsync(metaCollisionPath, metaBytes);
+            var metaPlan = new HellForgePack.Plan(
+                selection with { Files = [files[1]] },
+                metaCollisionDir,
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [files[1].Sha256] = steamCommonFile });
+            bool metaRefused = false;
+            try
+            {
+                await HellForgePack.ExportAsync(metaPlan, download: false, progress: null, ct: CancellationToken.None, availableBytes: _ => long.MaxValue);
+            }
+            catch (IOException) { metaRefused = true; }
+            check(metaRefused &&
+                  File.Exists(metaCollisionPath) &&
+                  File.ReadAllBytes(metaCollisionPath).SequenceEqual(metaBytes),
+                $"HellForgePack.ExportAsync refuses to overwrite or delete pre-existing competing metadata '{metaLeaf}'");
+            HellForgePack.DeleteStorageFolder(prefetchRoot, metaCollisionDir);
+        }
+
+        // Handle-captured FileSnapshot continuity: same-size replacement immediately after CopyAndHash closes its
+        // destination handle (BEFORE RecordVerifiedTarget runs!) MUST fail closed and never poison artifact-hashes-v1.json!
+        var immediateTamperDir = Path.Combine(prefetchRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
+        var immediateTamperTarget = Path.Combine(immediateTamperDir, files[1].Name);
+        var immediateReplacement = Encoding.ASCII.GetBytes("EARLY--" + new string('Q', (int)files[1].Size - 7));
+        var immediateTamperPlan = new HellForgePack.Plan(
+            selection with { Files = [files[1]] },
+            immediateTamperDir,
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [files[1].Sha256] = steamCommonFile });
+        bool immediateTamperDetected = false;
+        PackArtifactEngine.AfterCopyHandleClosedForTests = closedTarget =>
+        {
+            if (!string.Equals(Path.GetFullPath(closedTarget), Path.GetFullPath(immediateTamperTarget), PlatformPaths.Comparison))
+                return;
+            var swap = closedTarget + ".early-swap";
+            File.WriteAllBytes(swap, immediateReplacement);
+            PackArtifactEngine.ClearReadOnlyIfPresent(closedTarget);
+            File.Move(swap, closedTarget, overwrite: true);
+        };
+        try
+        {
+            await HellForgePack.ExportAsync(
+                immediateTamperPlan,
+                download: false,
+                progress: null,
+                ct: CancellationToken.None,
+                availableBytes: _ => long.MaxValue);
+        }
+        catch (InvalidDataException) { immediateTamperDetected = true; }
+        finally { PackArtifactEngine.AfterCopyHandleClosedForTests = null; }
+        var cacheAfterImmediateTamper = PackArtifactEngine.LoadHashCache(Path.Combine(prefetchRoot, PackArtifactEngine.HashCacheFileName));
+        check(immediateTamperDetected &&
+              !File.Exists(Path.Combine(immediateTamperDir, HellForgePack.ReceiptName)) &&
+              !cacheAfterImmediateTamper.ContainsKey(Path.GetFullPath(immediateTamperTarget)),
+            "HellForgePack.ExportAsync detects replacement in the post-close/pre-RecordVerifiedTarget window via handle-captured FileSnapshot");
+        if (Directory.Exists(immediateTamperDir))
+            HellForgePack.DeleteStorageFolder(prefetchRoot, immediateTamperDir);
+
         // Same-size file replacement between verification and export sealing MUST fail closed and never poison artifact-hashes-v1.json!
         var tamperExportDir = Path.Combine(prefetchRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
         var tamperTarget = Path.Combine(tamperExportDir, files[1].Name);
@@ -371,6 +464,78 @@ internal static class V29FeaturesTests
               File.Exists(linkedTarget) &&
               (File.GetAttributes(linkedTarget) & FileAttributes.ReadOnly) != 0,
             "DeleteStorageFolder unlinks sealed export blobs while preserving FileAttributes.ReadOnly on surviving hardlinks");
+
+        // Rollback resealing & intermediate backup-junction rejection:
+        // 1) ResealManagedImmutableFolders restores shared ReadOnly on surviving hardlink peers in receipted exports & validated backups after rollback unlinks mods/pack.*
+        var resealInstallRoot = Path.Combine(area, "reseal-guard", "HellForge");
+        Directory.CreateDirectory(Path.Combine(resealInstallRoot, "mods"));
+        var resealClient = new HellForgeClient(
+            resealInstallRoot,
+            new StubCli((_, _) => JsonSerializer.SerializeToElement(new { ok = true })))
+        {
+            RequireCliQuiescent = () => { }
+        };
+        var resealExportDir = Path.Combine(resealClient.CacheRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
+        var resealExportPlan = new HellForgePack.Plan(
+            selection with { Files = [files[1]] },
+            resealExportDir,
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [files[1].Sha256] = steamCommonFile });
+        await HellForgePack.ExportAsync(resealExportPlan, download: false, progress: null, ct: CancellationToken.None, availableBytes: _ => long.MaxValue);
+        var resealExportBlob = Path.Combine(resealExportDir, files[1].Name);
+
+        var validBackupName = "20261227-031500-" + Guid.NewGuid().ToString("N");
+        var validBackupDir = Path.Combine(resealClient.CacheRoot, "backups", validBackupName);
+        var validPrevPack = Path.Combine(validBackupDir, "previous-pack");
+        Directory.CreateDirectory(validPrevPack);
+        var validBackupBlob = Path.Combine(validPrevPack, files[1].Name);
+        await PackArtifactEngine.LinkOrCopyVerifiedAsync(resealExportBlob, validBackupBlob, files[1].Size, files[1].Sha256);
+        var packGuid = HellForgePack.PackId("clonedivers")["pack.".Length..];
+        await File.WriteAllTextAsync(Path.Combine(validPrevPack, "manifest.json"), JsonSerializer.Serialize(new { Version = 1, Guid = packGuid, Name = "Clonedivers Backup" }));
+        await File.WriteAllTextAsync(Path.Combine(validBackupDir, "before.json"), JsonSerializer.Serialize(new
+        {
+            files = new[]
+            {
+                new { Relative = "manifest.json", Bytes = new FileInfo(Path.Combine(validPrevPack, "manifest.json")).Length, Sha256 = await HellForgePack.HashAsync(Path.Combine(validPrevPack, "manifest.json")) },
+                new { Relative = files[1].Name, Bytes = files[1].Size, Sha256 = files[1].Sha256 }
+            }
+        }, HellForgePack.Json));
+
+        var installedModDir = Path.Combine(resealInstallRoot, "mods", "pack." + packGuid);
+        Directory.CreateDirectory(installedModDir);
+        var installedLinkedBlob = Path.Combine(installedModDir, files[1].Name);
+        await PackArtifactEngine.LinkOrCopyVerifiedAsync(resealExportBlob, installedLinkedBlob, files[1].Size, files[1].Sha256);
+
+        // Simulate rollback clearing ReadOnly on installedModDir and external CLI unlinking installedModDir
+        PackArtifactEngine.ClearReadOnlyInDirectory(installedModDir);
+        Directory.Delete(installedModDir, recursive: true);
+        resealClient.ResealManagedImmutableFolders((installedModDir, [files[1].Name]));
+        check((File.GetAttributes(resealExportBlob) & FileAttributes.ReadOnly) != 0 &&
+              (File.GetAttributes(validBackupBlob) & FileAttributes.ReadOnly) != 0,
+            "ResealManagedImmutableFolders restores FileAttributes.ReadOnly on surviving hardlinked export and backup blobs after rollback");
+
+        // 2) An intermediate directory junction at backups/<timestamp-guid> MUST throw InvalidDataException and NEVER seal external files!
+        var externalTargetRoot = Path.Combine(area, "external-backup-junction-target");
+        var externalPrevPack = Path.Combine(externalTargetRoot, "previous-pack");
+        Directory.CreateDirectory(externalPrevPack);
+        var externalUntouchedFile = Path.Combine(externalPrevPack, files[1].Name);
+        await File.WriteAllBytesAsync(externalUntouchedFile, payloads[files[1].Sha256]);
+        var evilBackupJunction = Path.Combine(resealClient.CacheRoot, "backups", "20261227-031501-" + Guid.NewGuid().ToString("N"));
+        if (StorageTests.TryCreateJunction(evilBackupJunction, externalTargetRoot))
+        {
+            bool rejectedBackupJunction = false;
+            try
+            {
+                resealClient.ResealManagedImmutableFolders();
+            }
+            catch (InvalidDataException) { rejectedBackupJunction = true; }
+            finally
+            {
+                if (Directory.Exists(evilBackupJunction)) Directory.Delete(evilBackupJunction, recursive: false);
+            }
+            check(rejectedBackupJunction &&
+                  (File.GetAttributes(externalUntouchedFile) & FileAttributes.ReadOnly) == 0,
+                "ResealManagedImmutableFolders fails closed on intermediate backup directory junctions without mutating external files");
+        }
     }
 
     static async Task TestSquadLoadoutCodesAndLobbyParityAsync(string area, Action<bool, string> check)

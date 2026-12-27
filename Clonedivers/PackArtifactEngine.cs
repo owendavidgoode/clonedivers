@@ -37,6 +37,7 @@ public static partial class PackArtifactEngine
 
     internal static Func<string, string, bool>? HardLinkOverrideForTests { get; set; }
     internal static Func<string, string>? VolumeKeyOverrideForTests { get; set; }
+    internal static Action<string>? AfterCopyHandleClosedForTests { get; set; }
 
     [DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -82,6 +83,10 @@ public static partial class PackArtifactEngine
         Microsoft.Win32.SafeHandles.SafeFileHandle hFile, int fileInformationClass,
         ref Win32FileBasicInfo lpFileInformation, uint dwBufferSize);
 
+    [DllImport("kernel32.dll", EntryPoint = "GetFinalPathNameByHandleW", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern uint GetFinalPathNameByHandleW(
+        Microsoft.Win32.SafeHandles.SafeFileHandle hFile, StringBuilder lpszFilePath, uint cchFilePath, uint dwFlags);
+
     [DllImport("libc", EntryPoint = "link", SetLastError = true)]
     static extern int PosixLink(string oldpath, string newpath);
 
@@ -97,6 +102,75 @@ public static partial class PackArtifactEngine
         {
             return SteamAppsCommonRegex.IsMatch(path);
         }
+    }
+
+    internal static bool IsResolvedSteamAppsCommonPath(string? path)
+    {
+        if (IsSteamAppsCommonPath(path)) return true;
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        try
+        {
+            var full = Path.GetFullPath(path);
+            if (OperatingSystem.IsWindows() && (File.Exists(full) || Directory.Exists(full)))
+            {
+                const uint fileReadAttributes = 0x80;
+                const uint fileFlagBackupSemantics = 0x02000000;
+                using var handle = CreateFileAttributesHandle(
+                    full,
+                    fileReadAttributes,
+                    FileShare.ReadWrite | FileShare.Delete,
+                    IntPtr.Zero,
+                    FileMode.Open,
+                    fileFlagBackupSemantics,
+                    IntPtr.Zero);
+                if (!handle.IsInvalid)
+                {
+                    var sb = new StringBuilder(512);
+                    uint len = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, 0);
+                    if (len >= sb.Capacity)
+                    {
+                        sb = new StringBuilder((int)len + 2);
+                        len = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, 0);
+                    }
+                    if (len > 0 && SteamAppsCommonRegex.IsMatch(sb.ToString()))
+                        return true;
+                }
+            }
+            else if (!OperatingSystem.IsWindows())
+            {
+                for (var cur = new DirectoryInfo(full); cur != null; cur = cur.Parent)
+                {
+                    if (cur.Exists && cur.ResolveLinkTarget(returnFinalTarget: true) is { } resolved &&
+                        SteamAppsCommonRegex.IsMatch(resolved.FullName))
+                        return true;
+                }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+        }
+        return false;
+    }
+
+    internal static void SealFileReadOnlyStrict(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            throw new InvalidDataException("Cannot seal an empty file path.");
+        var full = Path.GetFullPath(path);
+        var dir = Path.GetDirectoryName(full) ?? throw new InvalidDataException($"Invalid managed file path: {full}");
+        FileSafety.RejectLinkedAncestors(dir);
+        FileSafety.RejectLink(full);
+        if (IsResolvedSteamAppsCommonPath(full))
+            throw new InvalidDataException($"Refusing to mark Steam original file read-only: {full}");
+        if (!File.Exists(full))
+            throw new FileNotFoundException("Managed pack file disappeared before read-only sealing.", full);
+        var attrs = File.GetAttributes(full);
+        if ((attrs & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException($"Refusing a linked file or folder: {full}");
+        if ((attrs & FileAttributes.ReadOnly) == 0)
+            File.SetAttributes(full, (attrs & ~FileAttributes.Normal) | FileAttributes.ReadOnly);
+        if ((File.GetAttributes(full) & FileAttributes.ReadOnly) == 0)
+            throw new IOException($"Failed to seal managed pack file read-only: {full}");
     }
 
     /// <summary>
@@ -154,14 +228,17 @@ public static partial class PackArtifactEngine
         if (string.IsNullOrWhiteSpace(path) || IsSteamAppsCommonPath(path)) return;
         try
         {
-            FileSafety.RejectLink(path);
-            if (!File.Exists(path)) return;
-            var attrs = File.GetAttributes(path);
+            var full = Path.GetFullPath(path);
+            if (Path.GetDirectoryName(full) is { } parentDir)
+                FileSafety.RejectLinkedAncestors(parentDir);
+            FileSafety.RejectLink(full);
+            if (!File.Exists(full) || IsResolvedSteamAppsCommonPath(full)) return;
+            var attrs = File.GetAttributes(full);
             if ((attrs & FileAttributes.ReparsePoint) != 0) return;
             if ((attrs & FileAttributes.ReadOnly) == 0)
-                File.SetAttributes(path, (attrs & ~FileAttributes.Normal) | FileAttributes.ReadOnly);
+                File.SetAttributes(full, (attrs & ~FileAttributes.Normal) | FileAttributes.ReadOnly);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or NotSupportedException)
         {
         }
     }
@@ -315,9 +392,12 @@ public static partial class PackArtifactEngine
         if (string.IsNullOrWhiteSpace(folder) || IsSteamAppsCommonPath(folder) || !Directory.Exists(folder)) return;
         try
         {
-            FileSafety.RejectLink(folder);
+            var root = Path.GetFullPath(folder);
+            FileSafety.RejectLinkedAncestors(root);
+            FileSafety.RejectLink(root);
+            if (IsResolvedSteamAppsCommonPath(root)) return;
             var queue = new Queue<string>();
-            queue.Enqueue(Path.GetFullPath(folder));
+            queue.Enqueue(root);
             while (queue.TryDequeue(out var dir))
             {
                 FileSafety.RejectLink(dir);
@@ -435,6 +515,15 @@ public static partial class PackArtifactEngine
         long expectedSize,
         CancellationToken ct = default,
         Action<long>? onBytes = null,
+        Action<string>? onCreated = null) =>
+        (await CopyAndHashWithSnapshotAsync(source, target, expectedSize, ct, onBytes, onCreated).ConfigureAwait(false)).Sha256;
+
+    internal static async Task<(string Sha256, Pack.FileSnapshot? HandleSnapshot)> CopyAndHashWithSnapshotAsync(
+        string source,
+        string target,
+        long expectedSize,
+        CancellationToken ct = default,
+        Action<long>? onBytes = null,
         Action<string>? onCreated = null)
     {
         FileSafety.RejectLink(source);
@@ -448,60 +537,75 @@ public static partial class PackArtifactEngine
         if (input.Length != expectedSize)
             throw new InvalidDataException("Reusable pack content changed size; prepare again.");
 
-        await using var output = new FileStream(
+        string computedSha;
+        Pack.FileSnapshot? handleSnapshot;
+        await using (var output = new FileStream(
             target,
             FileMode.CreateNew,
             FileAccess.Write,
             FileShare.None,
             BufferSize,
-            FileOptions.Asynchronous | FileOptions.SequentialScan);
-        onCreated?.Invoke(target);
-
-        if (expectedSize == 0)
+            FileOptions.Asynchronous | FileOptions.SequentialScan))
         {
-            onBytes?.Invoke(0);
-            return PackFile.EmptySha;
-        }
+            onCreated?.Invoke(target);
 
-        const int ProgressSliceBytes = 65536;
-        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        var buffer = ArrayPool<byte>.Shared.Rent(BufferSize);
-        try
-        {
-            long total = 0;
-            int count;
-            while ((count = await input.ReadAsync(buffer.AsMemory(0, BufferSize), ct).ConfigureAwait(false)) > 0)
+            if (expectedSize == 0)
             {
-                ct.ThrowIfCancellationRequested();
-                if (count > expectedSize - total)
-                    throw new InvalidDataException("Pack content exceeds catalog size.");
-                sha.AppendData(buffer, 0, count);
-                if (onBytes == null || count <= ProgressSliceBytes)
+                if (OperatingSystem.IsWindows())
+                    File.SetLastWriteTimeUtc(output.SafeFileHandle, DateTime.UtcNow);
+                handleSnapshot = Pack.FileSnapshot.TryRead(output.SafeFileHandle);
+                onBytes?.Invoke(0);
+                computedSha = PackFile.EmptySha;
+            }
+            else
+            {
+                const int ProgressSliceBytes = 65536;
+                using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                var buffer = ArrayPool<byte>.Shared.Rent(BufferSize);
+                try
                 {
-                    await output.WriteAsync(buffer.AsMemory(0, count), ct).ConfigureAwait(false);
-                    total += count;
-                    onBytes?.Invoke(total);
-                }
-                else
-                {
-                    for (int offset = 0; offset < count; offset += ProgressSliceBytes)
+                    long total = 0;
+                    int count;
+                    while ((count = await input.ReadAsync(buffer.AsMemory(0, BufferSize), ct).ConfigureAwait(false)) > 0)
                     {
-                        int chunk = Math.Min(ProgressSliceBytes, count - offset);
-                        await output.WriteAsync(buffer.AsMemory(offset, chunk), ct).ConfigureAwait(false);
-                        total += chunk;
-                        onBytes.Invoke(total);
+                        ct.ThrowIfCancellationRequested();
+                        if (count > expectedSize - total)
+                            throw new InvalidDataException("Pack content exceeds catalog size.");
+                        sha.AppendData(buffer, 0, count);
+                        if (onBytes == null || count <= ProgressSliceBytes)
+                        {
+                            await output.WriteAsync(buffer.AsMemory(0, count), ct).ConfigureAwait(false);
+                            total += count;
+                            onBytes?.Invoke(total);
+                        }
+                        else
+                        {
+                            for (int offset = 0; offset < count; offset += ProgressSliceBytes)
+                            {
+                                int chunk = Math.Min(ProgressSliceBytes, count - offset);
+                                await output.WriteAsync(buffer.AsMemory(offset, chunk), ct).ConfigureAwait(false);
+                                total += chunk;
+                                onBytes.Invoke(total);
+                            }
+                        }
                     }
+                    if (total != expectedSize)
+                        throw new InvalidDataException("Pack content is shorter than its catalog size.");
+
+                    await output.FlushAsync(ct).ConfigureAwait(false);
+                    if (OperatingSystem.IsWindows())
+                        File.SetLastWriteTimeUtc(output.SafeFileHandle, DateTime.UtcNow);
+                    handleSnapshot = Pack.FileSnapshot.TryRead(output.SafeFileHandle);
+                    computedSha = Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(buffer);
                 }
             }
-            if (total != expectedSize)
-                throw new InvalidDataException("Pack content is shorter than its catalog size.");
-
-            return Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
         }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(buffer);
-        }
+        AfterCopyHandleClosedForTests?.Invoke(target);
+        return (computedSha, handleSnapshot);
     }
 
     /// <summary>
@@ -511,6 +615,19 @@ public static partial class PackArtifactEngine
     /// automatically to <see cref="CopyAndHashAsync"/> across volumes, unsupported filesystems, or link-count limits.
     /// </summary>
     public static async Task<string> LinkOrCopyVerifiedAsync(
+        string source,
+        string target,
+        long expectedSize,
+        string? expectedSha256 = null,
+        ConcurrentDictionary<string, CachedArtifactStamp>? cache = null,
+        CancellationToken ct = default,
+        Action<long>? onBytes = null,
+        bool setReadOnly = true,
+        Func<string, long?>? availableBytes = null,
+        Action<string>? onCreated = null) =>
+        (await LinkOrCopyVerifiedWithSnapshotAsync(source, target, expectedSize, expectedSha256, cache, ct, onBytes, setReadOnly, availableBytes, onCreated).ConfigureAwait(false)).Sha256;
+
+    internal static async Task<(string Sha256, Pack.FileSnapshot? HandleSnapshot, bool AllowMetadataUpdate)> LinkOrCopyVerifiedWithSnapshotAsync(
         string source,
         string target,
         long expectedSize,
@@ -552,19 +669,25 @@ public static partial class PackArtifactEngine
         {
             if (expectedSha256 != null && !string.Equals(expectedSha256, PackFile.EmptySha, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Pack file hash mismatch during staging.");
-            await using (new FileStream(fullTarget, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            Pack.FileSnapshot? emptySnap;
+            await using (var emptyOut = new FileStream(fullTarget, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 onCreated?.Invoke(fullTarget);
+                if (OperatingSystem.IsWindows())
+                    File.SetLastWriteTimeUtc(emptyOut.SafeFileHandle, DateTime.UtcNow);
+                emptySnap = Pack.FileSnapshot.TryRead(emptyOut.SafeFileHandle);
             }
-            if (setReadOnly && !IsSteamAppsCommonPath(fullTarget))
+            bool markedEmpty = setReadOnly && !IsResolvedSteamAppsCommonPath(fullTarget);
+            if (markedEmpty)
                 TryMarkReadOnly(fullTarget);
+            AfterCopyHandleClosedForTests?.Invoke(fullTarget);
             onBytes?.Invoke(0);
-            return PackFile.EmptySha;
+            return (PackFile.EmptySha, emptySnap, AllowMetadataUpdate: markedEmpty);
         }
 
         bool canAttemptLink =
-            !IsSteamAppsCommonPath(fullSource) &&
-            !IsSteamAppsCommonPath(fullTarget) &&
+            !IsResolvedSteamAppsCommonPath(fullSource) &&
+            !IsResolvedSteamAppsCommonPath(fullTarget) &&
             !string.Equals(fullSource, fullTarget, PlatformPaths.Comparison) &&
             string.Equals(ResolveVolumeKey(fullSource), ResolveVolumeKey(targetDir), StringComparison.Ordinal);
 
@@ -587,12 +710,7 @@ public static partial class PackArtifactEngine
                 if (snapTarget is not { } linked ||
                     !targetInfo.Exists ||
                     targetInfo.Length != expectedSize ||
-                    linked.Volume != snapBefore.Volume ||
-                    linked.IdLow != snapBefore.IdLow ||
-                    linked.IdHigh != snapBefore.IdHigh ||
-                    linked.Length != expectedSize ||
-                    linked.Written != snapBefore.Written ||
-                    linked.WriteNanos != snapBefore.WriteNanos)
+                    !snapBefore.MatchesHandleIdentity(linked, expectedSize, allowMetadataUpdate: true))
                 {
                     try { DeleteFileClearingReadOnly(fullTarget); } catch { }
                     throw new InvalidDataException($"File changed during verification: {srcInfo.Name}.");
@@ -603,11 +721,12 @@ public static partial class PackArtifactEngine
 
                 RecordVerifiedFileInCache(fullSource, expectedSize, verifiedSha, cache);
                 RecordVerifiedFileInCache(fullTarget, expectedSize, verifiedSha, cache);
+                AfterCopyHandleClosedForTests?.Invoke(fullTarget);
                 onBytes?.Invoke(expectedSize);
-                return verifiedSha;
+                return (verifiedSha, snapBefore, AllowMetadataUpdate: true);
             }
             // Never delete fullTarget on failed TryCreateNativeHardLink: link creation did not succeed,
-            // so any existing destination belongs to another writer and CopyAndHashAsync (CreateNew) will fail safely.
+            // so any existing destination belongs to another writer and CopyAndHashWithSnapshotAsync (CreateNew) will fail safely.
         }
 
         if (attemptedHardLink)
@@ -618,17 +737,18 @@ public static partial class PackArtifactEngine
                 throw new IOException($"Not enough space for fallback pack copy of {srcInfo.Name}: {Pack.FormatBytes(fallbackCopyNeeded)} needed, {Pack.FormatBytes(Math.Max(0L, freeForFallback))} available.");
         }
 
-        var copiedSha = await CopyAndHashAsync(fullSource, fullTarget, expectedSize, ct, onBytes, onCreated).ConfigureAwait(false);
+        var (copiedSha, copiedHandleSnap) = await CopyAndHashWithSnapshotAsync(fullSource, fullTarget, expectedSize, ct, onBytes, onCreated).ConfigureAwait(false);
         if (expectedSha256 != null && !string.Equals(copiedSha, expectedSha256, StringComparison.OrdinalIgnoreCase))
         {
             try { DeleteFileClearingReadOnly(fullTarget); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
             throw new InvalidDataException("Pack file hash mismatch during staging.");
         }
-        if (setReadOnly && !IsSteamAppsCommonPath(fullTarget))
+        bool markedCopy = setReadOnly && !IsResolvedSteamAppsCommonPath(fullTarget);
+        if (markedCopy)
             TryMarkReadOnly(fullTarget);
         RecordVerifiedFileInCache(fullTarget, expectedSize, copiedSha, cache);
-        return copiedSha;
+        return (copiedSha, copiedHandleSnap, AllowMetadataUpdate: markedCopy);
     }
 
     public static async Task CopyExactStreamAsync(
@@ -1069,6 +1189,18 @@ public static partial class PackArtifactEngine
         string? expectedBaseSha256 = null,
         CancellationToken ct = default,
         Action<long>? onBytes = null,
+        Action<string>? onCreated = null) =>
+        (await ApplyDeltaWithSnapshotAsync(basePath, deltaPath, targetPath, expectedTargetSize, expectedTargetSha256, expectedBaseSha256, ct, onBytes, onCreated).ConfigureAwait(false)).Sha256;
+
+    internal static async Task<(string Sha256, Pack.FileSnapshot? HandleSnapshot)> ApplyDeltaWithSnapshotAsync(
+        string basePath,
+        string deltaPath,
+        string targetPath,
+        long expectedTargetSize,
+        string expectedTargetSha256,
+        string? expectedBaseSha256 = null,
+        CancellationToken ct = default,
+        Action<long>? onBytes = null,
         Action<string>? onCreated = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(basePath);
@@ -1162,6 +1294,7 @@ public static partial class PackArtifactEngine
             stagingPath = FileSafety.Child(targetParent, $".{Path.GetFileName(fullTarget)}.{Guid.NewGuid():N}.cdelta-tmp");
             using var targetHasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             string computedTargetSha;
+            Pack.FileSnapshot? stagedHandleSnap;
 
             await using (var stagingStream = new FileStream(
                 stagingPath,
@@ -1255,6 +1388,9 @@ public static partial class PackArtifactEngine
 
                 await stagingStream.FlushAsync(ct).ConfigureAwait(false);
                 stagingStream.Flush(flushToDisk: true);
+                if (OperatingSystem.IsWindows())
+                    File.SetLastWriteTimeUtc(stagingStream.SafeFileHandle, DateTime.UtcNow);
+                stagedHandleSnap = Pack.FileSnapshot.TryRead(stagingStream.SafeFileHandle);
             }
 
             FileSafety.RejectLinkedAncestors(targetParent);
@@ -1265,7 +1401,8 @@ public static partial class PackArtifactEngine
             File.Move(stagingPath, fullTarget, overwrite: false);
             stagingPath = null;
             onCreated?.Invoke(fullTarget);
-            return computedTargetSha;
+            AfterCopyHandleClosedForTests?.Invoke(fullTarget);
+            return (computedTargetSha, stagedHandleSnap);
         }
         finally
         {

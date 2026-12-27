@@ -1207,13 +1207,23 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             if (old != null) PackArtifactEngine.ClearReadOnlyInDirectory(old.Folder);
             PackArtifactEngine.ClearReadOnlyInDirectory(folder);
             System.Text.Json.JsonElement imported;
+            Exception? importBodyError = null;
             try
             {
                 imported = await commands.RunAsync(["mod-add", "--file", Path.Combine(folder, "manifest.json")], ct);
             }
+            catch (Exception ex)
+            {
+                importBodyError = ex;
+                throw;
+            }
             finally
             {
-                ResealManagedImmutableFolders(old?.Folder, Path.Combine(backup, "previous-pack"), folder);
+                RunResealAfterCli(
+                    importBodyError,
+                    (old?.Folder, evidence.Select(e => e.Relative)),
+                    (Path.Combine(backup, "previous-pack"), evidence.Select(e => e.Relative)),
+                    (folder, selection.Files.Select(f => f.Name)));
             }
             if (Text(imported, "id") != HellForgePack.PackId(selection.Mode)) throw new InvalidDataException("HellForge imported an unexpected pack ID.");
             progress?.Report(new("Applying pack settings", "Enabling selected universe and Steam co-op…", IsIndeterminate: true, CanCancel: false));
@@ -1502,13 +1512,21 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             if (old == null)
             {
                 PackArtifactEngine.ClearReadOnlyInDirectory(found.Folder);
+                Exception? removeBodyError = null;
                 try
                 {
                     await commands.RunAsync(["mod-remove", "--id", id], ct);
                 }
+                catch (Exception ex)
+                {
+                    removeBodyError = ex;
+                    throw;
+                }
                 finally
                 {
-                    ResealManagedImmutableFolders(found.Folder);
+                    RunResealAfterCli(
+                        removeBodyError,
+                        (found.Folder, incoming.Selection.Files.Select(f => f.Name)));
                 }
             }
             else
@@ -1516,13 +1534,22 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
                 PackArtifactEngine.ClearReadOnlyInDirectory(found.Folder);
                 PackArtifactEngine.ClearReadOnlyInDirectory(source);
                 System.Text.Json.JsonElement imported;
+                Exception? restoreBodyError = null;
                 try
                 {
                     imported = await commands.RunAsync(["mod-add", "--file", Path.Combine(source, "manifest.json")], ct);
                 }
+                catch (Exception ex)
+                {
+                    restoreBodyError = ex;
+                    throw;
+                }
                 finally
                 {
-                    ResealManagedImmutableFolders(found.Folder, source);
+                    RunResealAfterCli(
+                        restoreBodyError,
+                        (found.Folder, incoming.Selection.Files.Select(f => f.Name)),
+                        (source, evidence.Select(e => e.Relative)));
                 }
                 if (Text(imported, "id") != id) throw new InvalidDataException("The restore returned a different pack ID.");
             }
@@ -1588,41 +1615,122 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         }
     }
 
-    void ResealManagedImmutableFolders(params string?[] extraFolders)
+    void RunResealAfterCli(Exception? bodyError, params (string? Folder, IEnumerable<string>? RelativeBlobs)[] extraInventories)
     {
-        static bool IsPackBlob(string f) => !f.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
-        foreach (var folder in extraFolders)
+        if (bodyError == null)
         {
-            if (!string.IsNullOrWhiteSpace(folder) && Directory.Exists(folder))
-                PackArtifactEngine.MarkFilesReadOnlyInDirectory(folder, IsPackBlob);
+            ResealManagedImmutableFolders(extraInventories);
+            return;
         }
         try
         {
-            var exportsDir = Path.Combine(CacheRoot, "exports");
-            if (Directory.Exists(exportsDir) && (File.GetAttributes(exportsDir) & FileAttributes.ReparsePoint) == 0)
+            ResealManagedImmutableFolders(extraInventories);
+        }
+        catch (Exception sealError) when (bodyError is HellForgeCommandOutcomeUnknownException)
+        {
+            // Keep outcome-unknown classification for crash-safe transaction recovery while attaching seal failure detail.
+            bodyError.Data["ResealFailure"] = sealError.Message;
+        }
+        catch (Exception sealError)
+        {
+            throw new AggregateException(bodyError, sealError);
+        }
+    }
+
+    internal void ResealManagedImmutableFolders(params (string? Folder, IEnumerable<string>? RelativeBlobs)[] extraInventories)
+    {
+        static bool IsPackBlob(string leaf) => !leaf.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
+
+        static void SealRecognizedFlatInventory(string folder, IEnumerable<string> relativeBlobs)
+        {
+            var fullFolder = Path.GetFullPath(folder);
+            if (!Directory.Exists(fullFolder)) return;
+            FileSafety.RejectLinkedAncestors(fullFolder);
+            FileSafety.RejectLink(fullFolder);
+            if (PackArtifactEngine.IsResolvedSteamAppsCommonPath(fullFolder))
+                throw new InvalidDataException($"Refusing to seal files inside Steam originals: {fullFolder}");
+
+            foreach (var rel in relativeBlobs)
             {
-                foreach (var exp in Directory.EnumerateDirectories(exportsDir))
-                {
-                    var name = Path.GetFileName(exp);
-                    if (!name.StartsWith("deleting-", StringComparison.OrdinalIgnoreCase) &&
-                        File.Exists(Path.Combine(exp, HellForgePack.ReceiptName)))
-                    {
-                        PackArtifactEngine.MarkFilesReadOnlyInDirectory(exp, IsPackBlob);
-                    }
-                }
-            }
-            var backupsDir = Path.Combine(CacheRoot, "backups");
-            if (Directory.Exists(backupsDir) && (File.GetAttributes(backupsDir) & FileAttributes.ReparsePoint) == 0)
-            {
-                foreach (var bak in Directory.EnumerateDirectories(backupsDir))
-                {
-                    var prev = Path.Combine(bak, "previous-pack");
-                    if (Directory.Exists(prev))
-                        PackArtifactEngine.MarkFilesReadOnlyInDirectory(prev, IsPackBlob);
-                }
+                if (string.IsNullOrWhiteSpace(rel) || !IsPackBlob(rel)) continue;
+                var target = FileSafety.Child(fullFolder, rel);
+                if (File.Exists(target))
+                    PackArtifactEngine.SealFileReadOnlyStrict(target);
             }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
+
+        var fullRoot = Path.GetFullPath(Root);
+        var fullCache = Path.GetFullPath(CacheRoot);
+        FileSafety.RejectLinkedAncestors(fullRoot);
+        if (Directory.Exists(fullRoot)) FileSafety.RejectLink(fullRoot);
+        FileSafety.RejectLinkedAncestors(fullCache);
+        if (Directory.Exists(fullCache)) FileSafety.RejectLink(fullCache);
+
+        foreach (var (folder, blobs) in extraInventories)
+        {
+            if (string.IsNullOrWhiteSpace(folder) || blobs == null || !Directory.Exists(folder)) continue;
+            SealRecognizedFlatInventory(folder, blobs);
+        }
+
+        var exportsDir = Path.Combine(fullCache, "exports");
+        if (Directory.Exists(exportsDir))
+        {
+            FileSafety.RejectLinkedAncestors(exportsDir);
+            FileSafety.RejectLink(exportsDir);
+            foreach (var exp in Directory.EnumerateDirectories(exportsDir))
+            {
+                var expName = Path.GetFileName(exp);
+                if (expName.StartsWith("deleting-", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!HellForgePack.IsLauncherExport(expName)) continue;
+                FileSafety.RejectLink(exp);
+                if (HellForgePack.ReadStorageReceipt(exp) is { } ownedSelection)
+                    SealRecognizedFlatInventory(exp, ownedSelection.Files.Select(f => f.Name));
+            }
+        }
+
+        var backupsDir = Path.Combine(fullCache, "backups");
+        if (Directory.Exists(backupsDir))
+        {
+            FileSafety.RejectLinkedAncestors(backupsDir);
+            FileSafety.RejectLink(backupsDir);
+            foreach (var bak in Directory.EnumerateDirectories(backupsDir))
+            {
+                var bakName = Path.GetFileName(bak);
+                if (bakName.StartsWith("deleting-", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!HellForgePack.IsPackBackup(bakName)) continue;
+                FileSafety.RejectLink(bak);
+
+                var prev = Path.Combine(bak, "previous-pack");
+                if (!Directory.Exists(prev) && !File.Exists(prev)) continue;
+                FileSafety.RejectLink(prev);
+
+                var beforeJson = Path.Combine(bak, "before.json");
+                FileSafety.RejectLink(beforeJson);
+                if (!File.Exists(beforeJson))
+                    throw new InvalidDataException($"Appearance backup inventory is missing: {beforeJson}");
+
+                var manifestPath = FileSafety.Child(prev, "manifest.json");
+                if (!File.Exists(manifestPath) || new FileInfo(manifestPath).Length > 4 * 1024 * 1024 ||
+                    File.Exists(Path.Combine(prev, "hellforge-mod.json")) || Directory.EnumerateDirectories(prev).Any())
+                {
+                    throw new InvalidDataException($"Appearance backup folder is not a valid flat cosmetic pack: {prev}");
+                }
+                using (var mDoc = JsonDocument.Parse(FileSafety.ReadMetadata(manifestPath, 4 * 1024 * 1024)))
+                {
+                    var guid = mDoc.RootElement.TryGetProperty("Guid", out var gEl) ? gEl.GetString() : null;
+                    if (string.IsNullOrWhiteSpace(guid) || !HellForgePack.IsOurPack("pack." + guid))
+                        throw new InvalidDataException($"Appearance backup manifest does not belong to a managed Clonedivers pack: {prev}");
+                }
+
+                using var beforeDoc = JsonDocument.Parse(FileSafety.ReadMetadata(beforeJson, 4 * 1024 * 1024));
+                if (!beforeDoc.RootElement.TryGetProperty("files", out var filesEl) ||
+                    filesEl.Deserialize<List<PackBackupFile>>(HellForgePack.Json) is not { } backupFiles)
+                {
+                    throw new InvalidDataException($"Appearance backup inventory is malformed: {beforeJson}");
+                }
+                SealRecognizedFlatInventory(prev, backupFiles.Select(f => f.Relative));
+            }
+        }
     }
 
     internal string VerifyCachePath(HellForgePack.Selection selection) =>

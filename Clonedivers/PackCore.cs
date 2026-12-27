@@ -1698,6 +1698,24 @@ public static class Pack
         static extern SafeFileHandle CreateFile(string path, uint access, FileShare share, IntPtr security,
             FileMode mode, uint flags, IntPtr template);
 
+        internal static FileSnapshot? TryRead(SafeFileHandle handle)
+        {
+            try { return handle.IsInvalid ? null : Read(handle); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+            { return null; }
+        }
+
+        internal bool MatchesHandleIdentity(FileSnapshot observed, long expectedSize, bool allowMetadataUpdate = false) =>
+            Length == expectedSize &&
+            observed.Length == expectedSize &&
+            Volume == observed.Volume &&
+            IdLow == observed.IdLow &&
+            IdHigh == observed.IdHigh &&
+            Created == observed.Created &&
+            Written == observed.Written &&
+            WriteNanos == observed.WriteNanos &&
+            (allowMetadataUpdate || (Changed == observed.Changed && ChangeNanos == observed.ChangeNanos));
+
         internal static FileSnapshot? ForCache(string path)
         {
             // Attribute-only access can inspect a locked, unchanged Windows payload without reading it.

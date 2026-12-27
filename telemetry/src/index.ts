@@ -337,6 +337,7 @@ export default {
                    WHERE LOWER(TRIM(p2.player)) = vr.player_norm
                      AND (CASE WHEN TRIM(p2.mode) = '' THEN 'unknown' ELSE LOWER(TRIM(p2.mode)) END) = vr.mode
                      AND (CASE WHEN TRIM(p2.perf_tier) = '' THEN 'unknown' ELSE LOWER(TRIM(p2.perf_tier)) END) = vr.perf_tier
+                     AND p2.updated_utc <= vr.received_utc
                    ORDER BY p2.updated_utc DESC, p2.presence_id DESC
                    LIMIT 1),
                   (SELECT c2.director_mode
@@ -377,6 +378,61 @@ export default {
                 WHERE c0.mode = va.mode AND c0.perf_tier = va.perf_tier AND c0.director_mode = va.director_mode
               )
               GROUP BY va.mode, va.perf_tier, va.director_mode
+            ),
+            ranked_cohorts AS (
+              SELECT
+                mode,
+                perf_tier,
+                director_mode,
+                session_count,
+                avg_fps_mean,
+                low1_fps_mean,
+                severe_stutter_count,
+                vram_crash_count,
+                ROW_NUMBER() OVER (
+                  ORDER BY
+                    CASE WHEN vram_crash_count > 0 THEN 0 ELSE 1 END ASC,
+                    session_count DESC,
+                    vram_crash_count DESC,
+                    mode ASC,
+                    perf_tier ASC,
+                    director_mode ASC
+                ) AS rn
+              FROM combined_cohorts
+            ),
+            overflow_check AS (
+              SELECT COUNT(*) AS has_crash_overflow
+              FROM ranked_cohorts
+              WHERE rn > 50 AND vram_crash_count > 0
+            ),
+            paged_cohorts AS (
+              SELECT
+                rc.mode,
+                rc.perf_tier,
+                rc.director_mode,
+                rc.session_count,
+                rc.avg_fps_mean,
+                rc.low1_fps_mean,
+                rc.severe_stutter_count,
+                rc.vram_crash_count,
+                0 AS is_overflow
+              FROM ranked_cohorts rc, overflow_check oc
+              WHERE rc.rn <= (CASE WHEN oc.has_crash_overflow > 0 THEN 49 ELSE 50 END)
+              UNION ALL
+              SELECT
+                'other' AS mode,
+                'other' AS perf_tier,
+                'other' AS director_mode,
+                SUM(rc.session_count) AS session_count,
+                NULL AS avg_fps_mean,
+                NULL AS low1_fps_mean,
+                SUM(rc.severe_stutter_count) AS severe_stutter_count,
+                SUM(rc.vram_crash_count) AS vram_crash_count,
+                1 AS is_overflow
+              FROM ranked_cohorts rc, overflow_check oc
+              WHERE oc.has_crash_overflow > 0
+                AND rc.rn > 49
+              HAVING COUNT(*) > 0
             )
             SELECT
               mode,
@@ -387,9 +443,8 @@ export default {
               low1_fps_mean,
               severe_stutter_count,
               vram_crash_count
-            FROM combined_cohorts
-            ORDER BY session_count DESC, vram_crash_count DESC, mode ASC, perf_tier ASC, director_mode ASC
-            LIMIT 50
+            FROM paged_cohorts
+            ORDER BY is_overflow ASC, session_count DESC, vram_crash_count DESC, mode ASC, perf_tier ASC, director_mode ASC
           `).bind(cutoff30d, cutoff30d).all()).results;
           const sessions = (await env.DB.prepare(`
             SELECT id, received_utc, player, host_label, launcher_version, match_hash,

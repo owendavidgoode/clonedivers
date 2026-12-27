@@ -403,6 +403,28 @@ class TestVerifiedCallSitesAgainstWorktree(unittest.TestCase):
         self.assertNotIn("renderCloseActive=1", " ".join(ship_match.evidence))
         self.assertNotIn("without HF_STATE_SHIP worker wakes", ship_match.summary)
 
+        v29_seaf = {
+            "runId": "r34-seaf-refusal",
+            "launcher_version": "2.9.0",
+            "match_hash": "r34-2142",
+            "exitCode": 0,
+            "log_tail": "\n".join(
+                [
+                    "SQUAD_CALL_REFUSED: SEAF Tank Hunter Squad: entity has no network identity",
+                    "SUPPORT_SQUAD_REFUSED: SEAF Stealth Squad: custom squad limit reached (18 troops)",
+                    "SQUAD_ASSETS_REFUSED: invalid game pointer",
+                ]
+            ),
+        }
+        seaf_rep = cfa.analyze_any(v29_seaf)
+        assert isinstance(seaf_rep, list)
+        seaf_match = {m.signature: m for m in seaf_rep[0].matches}["seat_escrow_leak"]
+        seaf_ev = " ".join(seaf_match.evidence)
+        self.assertIn("unverified_shuttles", seaf_ev)
+        self.assertNotIn("permanently leaks 6 seats", seaf_ev)
+        self.assertNotIn("seaf_squads.cpp:162", seaf_ev)
+        self.assertNotIn("permanently latched", seaf_match.summary)
+
     @unittest.skipUnless(WT_V28_ROOT.exists(), "wt-v28 read-only reference worktree not present")
     def test_exact_interior_hazard_lines_match_wt_v28(self) -> None:
         exact_witnesses = [
