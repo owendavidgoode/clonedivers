@@ -202,10 +202,11 @@ public static partial class PackArtifactEngine
     }
 
     /// <summary>
-    /// Deletes <paramref name="path"/> ONLY when an open handle confirms it is the exact inode created by this
-    /// export/staging operation (never deleting when <paramref name="expectedInode"/> is <see langword="null"/>,
-    /// and on Windows executing <c>FileDispositionInfo</c> directly on the identity-verified kernel handle while
-    /// preserving <see cref="FileAttributes.ReadOnly"/> on surviving hardlink peers).
+    /// Deletes <paramref name="path"/> ONLY when an open handle confirms it matches the inode created by this
+    /// export/staging operation (never deleting when <paramref name="expectedInode"/> is <see langword="null"/>).
+    /// On Windows, executes <c>FileDispositionInfo</c> directly on that identity-verified kernel handle while
+    /// preserving <see cref="FileAttributes.ReadOnly"/> on surviving hardlink peers; on POSIX (which lacks an
+    /// unlink-by-fd syscall), verifies open-fd <c>fstat</c> against <c>lstat</c> immediately before unlinking.
     /// </summary>
     internal static void DeleteOwnedFileByInode(string? path, Pack.FileSnapshot? expectedInode, bool requireExactSnapshot = false)
     {
@@ -319,6 +320,9 @@ public static partial class PackArtifactEngine
             throw new FileNotFoundException("Managed pack file is missing.", full);
 
         bool cacheHit = false;
+        Pack.FileSnapshot? verifiedHandleSnap = null;
+        long verifiedMtimeTicks = 0;
+        long verifiedCtimeTicks = 0;
         using (var guard = new FileStream(
             full,
             FileMode.Open,
@@ -339,10 +343,10 @@ public static partial class PackArtifactEngine
             meta.Refresh();
             if (!meta.Exists || (meta.Attributes & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidDataException($"Refusing a linked file or folder: {full}");
-            long mtime = meta.LastWriteTimeUtc.Ticks;
-            long ctime = meta.CreationTimeUtc.Ticks;
+            verifiedMtimeTicks = meta.LastWriteTimeUtc.Ticks;
+            verifiedCtimeTicks = meta.CreationTimeUtc.Ticks;
             long nowTicks = DateTime.UtcNow.Ticks;
-            bool safeFromRacyWrite = mtime <= nowTicks - RacyGuardTicks && ctime <= nowTicks - RacyGuardTicks;
+            bool safeFromRacyWrite = verifiedMtimeTicks <= nowTicks - RacyGuardTicks && verifiedCtimeTicks <= nowTicks - RacyGuardTicks;
 
             if (cache != null &&
                 safeFromRacyWrite &&
@@ -350,9 +354,9 @@ public static partial class PackArtifactEngine
                 cache.TryGetValue(full, out var existing) &&
                 existing.Snapshot == snapBefore &&
                 existing.Size == expectedBytes &&
-                existing.LastWriteUtcTicks == mtime &&
-                existing.CreationUtcTicks == ctime &&
-                existing.VerifiedUtcTicks >= Math.Max(mtime, ctime) + RacyGuardTicks &&
+                existing.LastWriteUtcTicks == verifiedMtimeTicks &&
+                existing.CreationUtcTicks == verifiedCtimeTicks &&
+                existing.VerifiedUtcTicks >= Math.Max(verifiedMtimeTicks, verifiedCtimeTicks) + RacyGuardTicks &&
                 existing.VerifiedUtcTicks <= nowTicks &&
                 existing.Sha256.Equals(expectedSha256, StringComparison.OrdinalIgnoreCase))
             {
@@ -377,11 +381,30 @@ public static partial class PackArtifactEngine
             }
 
             if (sealReadOnlyWhileLocked)
+            {
                 SealFileReadOnlyStrict(full);
+                var afterSealSnap = ReadHandleSnapshot(full, guard.SafeFileHandle);
+                if (afterSealSnap is not { } postSeal || !snapBefore.MatchesInodeAndWriteTime(postSeal, expectedBytes))
+                    throw new InvalidDataException($"Managed file changed during read-only sealing: {Path.GetFileName(full)}");
+                verifiedHandleSnap = postSeal;
+            }
+            else
+            {
+                verifiedHandleSnap = snapBefore;
+            }
         }
 
-        if (!cacheHit)
-            RecordVerifiedFileInCache(full, expectedBytes, expectedSha256, cache);
+        if (!cacheHit && verifiedHandleSnap is { } handleAnchor)
+        {
+            RecordVerifiedSnapshotInCache(
+                full,
+                expectedBytes,
+                expectedSha256,
+                handleAnchor,
+                verifiedMtimeTicks,
+                verifiedCtimeTicks,
+                cache);
+        }
     }
 
     internal const string QuarantinedBackupMarker = ".clonedivers-quarantined";
@@ -1454,8 +1477,8 @@ public static partial class PackArtifactEngine
                     }
                     else
                     {
-                        RecordVerifiedFileInCache(fullSource, expectedSize, verifiedSha, cache);
-                        RecordVerifiedFileInCache(fullTarget, expectedSize, verifiedSha, cache);
+                        RecordVerifiedSnapshotInCache(fullSource, expectedSize, verifiedSha, exactPostLink, mtime, ctime, cache);
+                        RecordVerifiedSnapshotInCache(fullTarget, expectedSize, verifiedSha, exactPostLink, mtime, ctime, cache);
                         linkedReturnSnapshot = exactPostLink;
                     }
                     linkedVerifiedSha = verifiedSha;
@@ -1503,7 +1526,6 @@ public static partial class PackArtifactEngine
             TryMarkReadOnly(fullTarget);
             copiedHandleSnap = null;
         }
-        RecordVerifiedFileInCache(fullTarget, expectedSize, copiedSha, cache);
         return (copiedSha, copiedHandleSnap);
     }
 
@@ -1759,26 +1781,58 @@ public static partial class PackArtifactEngine
         return computed;
     }
 
-    public static void RecordVerifiedFileInCache(
+    /// <summary>
+    /// Publishes a verified digest into <paramref name="cache"/> ONLY when <paramref name="path"/> still matches
+    /// the exact 10-field <paramref name="verifiedHandleSnapshot"/> captured from the locked verification handle
+    /// and satisfies the racy-clean timestamp guard — preventing any post-close replacement file (even one with
+    /// backdated timestamps and identical byte size) from inheriting the verified digest.
+    /// </summary>
+    internal static void RecordVerifiedSnapshotInCache(
         string path,
         long expectedSize,
         string verifiedSha256,
+        Pack.FileSnapshot verifiedHandleSnapshot,
+        long verifiedLastWriteUtcTicks,
+        long verifiedCreationUtcTicks,
         ConcurrentDictionary<string, CachedArtifactStamp>? cache)
     {
-        if (cache == null || !FileSafety.IsSha256(verifiedSha256)) return;
+        if (cache == null || !FileSafety.IsSha256(verifiedSha256) || !CanReuseHash(verifiedHandleSnapshot))
+            return;
+        if (verifiedHandleSnapshot.Length != expectedSize)
+            return;
         try
         {
             var full = Path.GetFullPath(path);
-            var info = new FileInfo(full);
-            if (!info.Exists || info.Length != expectedSize) return;
+            FileSafety.RejectLink(full);
             long nowTicks = DateTime.UtcNow.Ticks;
-            if (info.LastWriteTimeUtc.Ticks <= nowTicks - RacyGuardTicks && info.CreationTimeUtc.Ticks <= nowTicks - RacyGuardTicks)
+            if (verifiedLastWriteUtcTicks > nowTicks - RacyGuardTicks ||
+                verifiedCreationUtcTicks > nowTicks - RacyGuardTicks)
             {
-                cache[full] = new CachedArtifactStamp(expectedSize, info.LastWriteTimeUtc.Ticks, info.CreationTimeUtc.Ticks, verifiedSha256.ToLowerInvariant(), nowTicks)
-                    { Snapshot = Pack.FileSnapshot.ForCache(full) };
+                return;
             }
+            if (ReadSnapshot(full) is not { } currentSnap || currentSnap != verifiedHandleSnapshot)
+                return;
+            var info = new FileInfo(full);
+            if (!info.Exists ||
+                info.Length != expectedSize ||
+                info.LastWriteTimeUtc.Ticks != verifiedLastWriteUtcTicks ||
+                info.CreationTimeUtc.Ticks != verifiedCreationUtcTicks)
+            {
+                return;
+            }
+            if (ReadSnapshot(full) is not { } confirmSnap || confirmSnap != verifiedHandleSnapshot)
+                return;
+            cache[full] = new CachedArtifactStamp(
+                expectedSize,
+                verifiedLastWriteUtcTicks,
+                verifiedCreationUtcTicks,
+                verifiedSha256.ToLowerInvariant(),
+                nowTicks)
+            {
+                Snapshot = verifiedHandleSnapshot
+            };
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException) { }
     }
 
     /// <summary>

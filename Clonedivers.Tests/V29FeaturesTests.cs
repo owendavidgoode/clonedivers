@@ -292,9 +292,9 @@ internal static class V29FeaturesTests
               !Directory.Exists(leaseCollisionDir),
             "HellForgePack.ExportAsync acquires download.lock before creating plan.Output so losing writers never touch disk");
 
-        // 2) Exclusive metadata creation: inject competing manifest.json, receipt.tmp, and receipt AFTER payload copy
-        //    (past line-554 upfront check & download.lock!) and prove FileMode.CreateNew / overwrite:false refuses without truncation/deletion!
-        foreach (var metaLeaf in new[] { "manifest.json", HellForgePack.ReceiptName + ".tmp", HellForgePack.ReceiptName })
+        // 2) Exclusive metadata creation: inject competing manifest.json and receipt AFTER payload copy
+        //    (past line-554 upfront check & download.lock!) and prove FileMode.CreateNew refuses without truncation/deletion!
+        foreach (var metaLeaf in new[] { "manifest.json", HellForgePack.ReceiptName })
         {
             var metaCollisionDir = Path.Combine(prefetchRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
             var metaPayloadTarget = Path.Combine(metaCollisionDir, files[1].Name);
@@ -807,24 +807,25 @@ internal static class V29FeaturesTests
               (File.GetAttributes(extCliVictim) & FileAttributes.ReadOnly) == 0,
             "RestorePackChangeAsync and ResealManagedImmutableFolders reject out-of-bounds CLI folders without mutating external file attributes");
 
-        // 7) Post-creation metadata replacement race (injected via BeforeExportSealForTests AFTER manifest.json and
-        //    clonedivers-export.json.tmp handles close): ExportAsync MUST reject publication without promoting replaced
-        //    .tmp to clonedivers-export.json AND MUST preserve the competing writer's replaced file bytes!
-        foreach (var postCreateLeaf in new[] { HellForgePack.ReceiptName + ".tmp", "manifest.json" })
+        // 7) Post-creation metadata replacement race (injected via BeforeExportSealForTests AFTER manifest.json handle
+        //    closes, with direct CreateNew receipt publication eliminating any on-disk .tmp receipt staging file):
+        //    ExportAsync MUST reject publication without writing clonedivers-export.json AND MUST preserve competing bytes!
         {
             var postMetaDir = Path.Combine(prefetchRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
-            var postMetaVictim = Path.Combine(postMetaDir, postCreateLeaf);
-            var foreignMetaBytes = Encoding.UTF8.GetBytes("{\"owner\":\"foreign-post-create-" + postCreateLeaf + "\"}");
+            var postMetaVictim = Path.Combine(postMetaDir, "manifest.json");
+            var foreignMetaBytes = Encoding.UTF8.GetBytes("{\"owner\":\"foreign-post-create-manifest.json\"}");
             var postMetaPlan = new HellForgePack.Plan(
                 selection with { Files = [files[1]] },
                 postMetaDir,
                 new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [files[1].Sha256] = steamCommonFile });
             bool replacedPostCreate = false;
+            bool noStagingTmpOnDisk = false;
             Exception? postMetaErr = null;
             HellForgePack.BeforeExportSealForTests = outDir =>
             {
                 if (!string.Equals(Path.GetFullPath(outDir), Path.GetFullPath(postMetaDir), PlatformPaths.Comparison))
                     return;
+                noStagingTmpOnDisk = !File.Exists(Path.Combine(outDir, HellForgePack.ReceiptName + ".tmp"));
                 replacedPostCreate = File.Exists(postMetaVictim);
                 var swap = postMetaVictim + ".foreign-swap";
                 File.WriteAllBytes(swap, foreignMetaBytes);
@@ -838,11 +839,12 @@ internal static class V29FeaturesTests
             finally { HellForgePack.BeforeExportSealForTests = null; }
 
             check(replacedPostCreate &&
+                  noStagingTmpOnDisk &&
                   postMetaErr != null &&
                   !File.Exists(Path.Combine(postMetaDir, HellForgePack.ReceiptName)) &&
                   File.Exists(postMetaVictim) &&
                   File.ReadAllBytes(postMetaVictim).SequenceEqual(foreignMetaBytes),
-                $"HellForgePack.ExportAsync detects post-creation '{postCreateLeaf}' replacement before receipt publication and preserves competing bytes");
+                "HellForgePack.ExportAsync publishes receipts without a .tmp staging file, detects post-creation manifest.json replacement, and preserves competing bytes");
             HellForgePack.DeleteStorageFolder(prefetchRoot, postMetaDir);
         }
 
@@ -1024,6 +1026,45 @@ internal static class V29FeaturesTests
         if (Directory.Exists(failCleanupExportDir))
             Directory.Delete(failCleanupExportDir, recursive: true);
 
+        // (f) RecordVerifiedSnapshotInCache refuses to associate a verified handle digest with a post-close
+        //     same-size replacement file even when the replacement has backdated racy-clean timestamps:
+        var cacheGuardDir = Path.Combine(area, "cache-handle-continuity");
+        Directory.CreateDirectory(cacheGuardDir);
+        var cacheGuardPath = Path.Combine(cacheGuardDir, "shard.patch_0");
+        var origCacheBytes = payloads[files[1].Sha256];
+        var backdatedUtc = DateTime.UtcNow.AddMinutes(-10);
+        await File.WriteAllBytesAsync(cacheGuardPath, origCacheBytes);
+        File.SetCreationTimeUtc(cacheGuardPath, backdatedUtc);
+        File.SetLastWriteTimeUtc(cacheGuardPath, backdatedUtc);
+        Pack.FileSnapshot? origVerifiedHandleSnap;
+        using (var origGuard = new FileStream(cacheGuardPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            origVerifiedHandleSnap = PackArtifactEngine.ReadHandleSnapshot(cacheGuardPath, origGuard.SafeFileHandle);
+        }
+        var replacementSameSize = Encoding.ASCII.GetBytes("REPLACED" + new string('K', origCacheBytes.Length - 8));
+        var swapCachePath = cacheGuardPath + ".swap";
+        await File.WriteAllBytesAsync(swapCachePath, replacementSameSize);
+        File.SetCreationTimeUtc(swapCachePath, backdatedUtc);
+        File.SetLastWriteTimeUtc(swapCachePath, backdatedUtc);
+        File.Move(swapCachePath, cacheGuardPath, overwrite: true);
+        var continuityCache = new System.Collections.Concurrent.ConcurrentDictionary<string, PackArtifactEngine.CachedArtifactStamp>(PlatformPaths.Comparer);
+        PackArtifactEngine.RecordVerifiedSnapshotInCache(
+            cacheGuardPath,
+            origCacheBytes.Length,
+            files[1].Sha256,
+            origVerifiedHandleSnap!.Value,
+            backdatedUtc.Ticks,
+            backdatedUtc.Ticks,
+            continuityCache);
+        bool rejectedBackdatedReplacement = false;
+        try
+        {
+            PackArtifactEngine.VerifyFileSha256Locked(cacheGuardPath, origCacheBytes.Length, files[1].Sha256, continuityCache);
+        }
+        catch (InvalidDataException) { rejectedBackdatedReplacement = true; }
+        check(continuityCache.IsEmpty && rejectedBackdatedReplacement,
+            "RecordVerifiedSnapshotInCache binds cache publication to the verified handle snapshot and rejects backdated same-size replacements");
+
         // End-to-end rollback resilience with an unrelated interrupted backup present in CacheRoot/backups:
         var rb2Root = Path.Combine(area, "rollback-interrupted-bak", "HellForge");
         Directory.CreateDirectory(Path.Combine(rb2Root, "mods"));
@@ -1104,7 +1145,7 @@ internal static class V29FeaturesTests
 
         // Strict rejection of PII, Steam64 IDs, IPv4, paths, unchecksummed codes, and single-field CRC-16 mutations
         var validSample = SquadFingerprint.EncodeSquadLoadoutCode(
-            matchHash: "r34-865b",
+            matchHash: "r34-dc5a",
             optionalMask: "7ff",
             mode: "clonedivers",
             deltaSquad: false,
@@ -1127,14 +1168,14 @@ internal static class V29FeaturesTests
             validSample.Replace("-cw-", "-uk-", StringComparison.Ordinal), // mutated theater rejected by CRC-16
             validSample.Replace("-std:", "-arc:", StringComparison.Ordinal), // mutated director rejected by CRC-16
             validSample[..^1], // truncated CRC rejected
-            "cd28:r34-865b:7ff:cln-5-cw-std:0000",
+            "cd28:r34-dc5a:7ff:cln-5-cw-std:0000",
             "cd29:76561198000000000:7ff:cln-5-cw-std:0000",
             "cd29:198.51.100.12:7ff:cln-5-cw-std:0000",
             "cd29:C:\\Users\\Owen:7ff:cln-5-cw-std:0000",
-            "cd29:r34-865b:zz:cln-5-cw-std:0000",
-            "cd29:r34-865b:7ff:cln-2-cw-std:0000", // 0x2 is an invalid 4-bit enemy/squid bit pattern
-            "cd29:r34-865b:7ff:cln-5-invalid-std:0000",
-            "cd29:r34-865b:7ff:cln-5-cw-cheater:0000"
+            "cd29:r34-dc5a:zz:cln-5-cw-std:0000",
+            "cd29:r34-dc5a:7ff:cln-2-cw-std:0000", // 0x2 is an invalid 4-bit enemy/squid bit pattern
+            "cd29:r34-dc5a:7ff:cln-5-invalid-std:0000",
+            "cd29:r34-dc5a:7ff:cln-5-cw-cheater:0000"
         })
         {
             check(!SquadFingerprint.TryDecodeSquadLoadoutCode(bad, out _),

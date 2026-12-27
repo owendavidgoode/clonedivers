@@ -1036,204 +1036,128 @@ public static class HellForgePack
         recordOwnedSnapshot?.Invoke(manifestPath, manifestSnap);
 
         var receiptPath = FileSafety.Child(plan.Output, ReceiptName);
-        var receiptTemp = receiptPath + ".tmp";
         var receiptBytes = JsonSerializer.SerializeToUtf8Bytes(new Receipt { Selection = plan.Selection }, Json);
-        FileSafety.RejectLink(receiptTemp);
-        bool createdReceiptTemp = false;
-        bool capturedReceiptTempSnap = false;
-        Pack.FileSnapshot? receiptCreatedInode = null;
-        Pack.FileSnapshot? receiptTempSnap = null;
-        try
+        ct.ThrowIfCancellationRequested();
+        BeforeExportSealForTests?.Invoke(plan.Output);
+
+        // Hold a FileShare.Read handle on every payload blob across verification, strict ReadOnly sealing,
+        // and post-seal FileSnapshot capture. Skip rehashing ONLY when all 10 FileSnapshot fields (including
+        // ChangeTime and NTFS USN) match the exact handle-captured snapshot; otherwise recompute SHA-256
+        // directly from the locked handle before sealing.
+        var verifiedStamps = new List<(string FullPath, PackArtifactEngine.CachedArtifactStamp Stamp)>(written.Count);
+        var verifiedTicks = DateTime.UtcNow.Ticks;
+        foreach (var (targetPath, hash, expectedSize, exactSnap) in written)
         {
-            Pack.FileSnapshot? receiptHandleSnap;
-            await using (var receiptFile = new FileStream(receiptTemp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            FileSafety.RejectLink(targetPath);
+            Pack.FileSnapshot? lockedPreSealSnap;
+            await using (var verifyStream = new FileStream(
+                targetPath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read,
+                65536,
+                FileOptions.Asynchronous | FileOptions.SequentialScan))
             {
-                receiptCreatedInode = PackArtifactEngine.ReadHandleSnapshot(receiptTemp, receiptFile.SafeFileHandle);
-                createdReceiptTemp = true;
-                writing(receiptTemp, true, receiptCreatedInode);
-                await receiptFile.WriteAsync(receiptBytes, ct);
-                await receiptFile.FlushAsync(ct);
-                receiptFile.Flush(flushToDisk: true);
-                receiptHandleSnap = PackArtifactEngine.ReadHandleSnapshot(receiptTemp, receiptFile.SafeFileHandle);
-            }
-            receiptTempSnap = PackArtifactEngine.ReadSnapshot(receiptTemp);
-            if (receiptHandleSnap is not { } rAnchor ||
-                receiptTempSnap is not { } rPostClose ||
-                !SameCreatedInode(rAnchor, rPostClose, receiptBytes.Length))
-            {
-                createdReceiptTemp = false;
-                disownTarget?.Invoke(receiptTemp);
-                throw new InvalidDataException("Export receipt staging file changed immediately after creation.");
-            }
-            capturedReceiptTempSnap = true;
-            recordOwnedSnapshot?.Invoke(receiptTemp, receiptTempSnap);
-            ct.ThrowIfCancellationRequested();
-            BeforeExportSealForTests?.Invoke(plan.Output);
+                if (verifyStream.Length != expectedSize)
+                    throw new InvalidDataException($"Export file changed before receipt sealing: {Path.GetFileName(targetPath)}");
 
-            // Hold a FileShare.Read handle on every payload blob across verification, strict ReadOnly sealing,
-            // and post-seal FileSnapshot capture. Skip rehashing ONLY when all 10 FileSnapshot fields (including
-            // ChangeTime and NTFS USN) match the exact handle-captured snapshot; otherwise recompute SHA-256
-            // directly from the locked handle before sealing.
-            var verifiedStamps = new List<(string FullPath, PackArtifactEngine.CachedArtifactStamp Stamp)>(written.Count);
-            var verifiedTicks = DateTime.UtcNow.Ticks;
-            foreach (var (targetPath, hash, expectedSize, exactSnap) in written)
-            {
-                FileSafety.RejectLink(targetPath);
-                Pack.FileSnapshot? lockedPreSealSnap;
-                await using (var verifyStream = new FileStream(
-                    targetPath,
-                    FileMode.Open,
-                    FileAccess.Read,
-                    FileShare.Read,
-                    65536,
-                    FileOptions.Asynchronous | FileOptions.SequentialScan))
+                lockedPreSealSnap = PackArtifactEngine.ReadHandleSnapshot(targetPath, verifyStream.SafeFileHandle);
+                bool exactContinuity =
+                    exactSnap is { } expectedExact &&
+                    lockedPreSealSnap is { } observedExact &&
+                    PackArtifactEngine.CanReuseHash(observedExact) &&
+                    observedExact == expectedExact;
+
+                if (!exactContinuity)
                 {
-                    if (verifyStream.Length != expectedSize)
-                        throw new InvalidDataException($"Export file changed before receipt sealing: {Path.GetFileName(targetPath)}");
-
-                    lockedPreSealSnap = PackArtifactEngine.ReadHandleSnapshot(targetPath, verifyStream.SafeFileHandle);
-                    bool exactContinuity =
-                        exactSnap is { } expectedExact &&
-                        lockedPreSealSnap is { } observedExact &&
-                        PackArtifactEngine.CanReuseHash(observedExact) &&
-                        observedExact == expectedExact;
-
-                    if (!exactContinuity)
+                    if (expectedSize > 0)
                     {
-                        if (expectedSize > 0)
-                        {
-                            var rehashedBytes = await SHA256.HashDataAsync(verifyStream, ct);
-                            var rehashed = Convert.ToHexString(rehashedBytes).ToLowerInvariant();
-                            if (!string.Equals(rehashed, hash, StringComparison.OrdinalIgnoreCase))
-                                throw new InvalidDataException($"Export file changed after verification: {Path.GetFileName(targetPath)}");
-                        }
-                        else if (!string.Equals(PackFile.EmptySha, hash, StringComparison.OrdinalIgnoreCase))
-                        {
+                        var rehashedBytes = await SHA256.HashDataAsync(verifyStream, ct);
+                        var rehashed = Convert.ToHexString(rehashedBytes).ToLowerInvariant();
+                        if (!string.Equals(rehashed, hash, StringComparison.OrdinalIgnoreCase))
                             throw new InvalidDataException($"Export file changed after verification: {Path.GetFileName(targetPath)}");
-                        }
                     }
-
-                    // Mandatory strict ReadOnly sealing while verifyStream (FileShare.Read) blocks concurrent writers/deleters:
-                    PackArtifactEngine.SealFileReadOnlyStrict(targetPath);
-                }
-
-                // Read post-seal snapshot after verifyStream closes so NTFS USN_REASON_CLOSE from sealing is finalized.
-                var postSealSnap = PackArtifactEngine.ReadSnapshot(targetPath);
-                var info = new FileInfo(targetPath);
-                info.Refresh();
-                if (!info.Exists || info.Length != expectedSize || (info.Attributes & FileAttributes.ReadOnly) == 0)
-                    throw new IOException($"Export file could not be sealed read-only: {Path.GetFileName(targetPath)}");
-                if (lockedPreSealSnap is { } anchor && (postSealSnap is not { } observedPostSeal ||
-                    !anchor.MatchesInodeAndWriteTime(observedPostSeal, expectedSize)))
-                {
-                    throw new InvalidDataException($"Export file changed during receipt sealing: {Path.GetFileName(targetPath)}");
-                }
-
-                verifiedStamps.Add((
-                    info.FullName,
-                    new PackArtifactEngine.CachedArtifactStamp(info.Length, info.LastWriteTimeUtc.Ticks, info.CreationTimeUtc.Ticks, hash, verifiedTicks)
+                    else if (!string.Equals(PackFile.EmptySha, hash, StringComparison.OrdinalIgnoreCase))
                     {
-                        Snapshot = postSealSnap
-                    }));
+                        throw new InvalidDataException($"Export file changed after verification: {Path.GetFileName(targetPath)}");
+                    }
+                }
+
+                // Mandatory strict ReadOnly sealing while verifyStream (FileShare.Read) blocks concurrent writers/deleters:
+                PackArtifactEngine.SealFileReadOnlyStrict(targetPath);
             }
 
-            // Hold BOTH manifestVerify and receiptVerify open with FileShare.Read ONLY (denying FileShare.Write AND
-            // FileShare.Delete) across identity/byte verification AND exclusive FileMode.CreateNew receipt publication
-            // so no competing replacement can ever be published to receiptPath or deleted by failure cleanup.
-            FileSafety.RejectLink(manifestPath);
-            if (!File.Exists(manifestPath))
+            // Read post-seal snapshot after verifyStream closes so NTFS USN_REASON_CLOSE from sealing is finalized.
+            var postSealSnap = PackArtifactEngine.ReadSnapshot(targetPath);
+            var info = new FileInfo(targetPath);
+            info.Refresh();
+            if (!info.Exists || info.Length != expectedSize || (info.Attributes & FileAttributes.ReadOnly) == 0)
+                throw new IOException($"Export file could not be sealed read-only: {Path.GetFileName(targetPath)}");
+            if (lockedPreSealSnap is { } anchor && (postSealSnap is not { } observedPostSeal ||
+                !anchor.MatchesInodeAndWriteTime(observedPostSeal, expectedSize)))
+            {
+                throw new InvalidDataException($"Export file changed during receipt sealing: {Path.GetFileName(targetPath)}");
+            }
+
+            verifiedStamps.Add((
+                info.FullName,
+                new PackArtifactEngine.CachedArtifactStamp(info.Length, info.LastWriteTimeUtc.Ticks, info.CreationTimeUtc.Ticks, hash, verifiedTicks)
+                {
+                    Snapshot = postSealSnap
+                }));
+        }
+
+        // Hold manifestVerify open with FileShare.Read ONLY (denying FileShare.Write AND FileShare.Delete) across
+        // identity/byte verification AND exclusive FileMode.CreateNew receipt publication of receiptBytes so no
+        // competing replacement can ever be published to receiptPath or deleted by failure cleanup.
+        FileSafety.RejectLink(manifestPath);
+        if (!File.Exists(manifestPath))
+        {
+            disownTarget?.Invoke(manifestPath);
+            throw new InvalidDataException("Export manifest disappeared before receipt publication.");
+        }
+        FileSafety.RejectLink(receiptPath);
+
+        await using (var manifestVerify = new FileStream(manifestPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var observedManifestSnap = PackArtifactEngine.ReadHandleSnapshot(manifestPath, manifestVerify.SafeFileHandle);
+            if (manifestSnap is not { } expectedManifest ||
+                observedManifestSnap is not { } actualManifest ||
+                actualManifest != expectedManifest ||
+                manifestVerify.Length != manifestBytes.Length)
             {
                 disownTarget?.Invoke(manifestPath);
-                throw new InvalidDataException("Export manifest disappeared before receipt publication.");
+                throw new InvalidDataException("Export manifest changed before receipt publication.");
             }
-            FileSafety.RejectLink(receiptTemp);
-            if (!File.Exists(receiptTemp))
+            var manifestCheckBuf = new byte[manifestBytes.Length];
+            await manifestVerify.ReadExactlyAsync(manifestCheckBuf, ct);
+            if (!manifestCheckBuf.AsSpan().SequenceEqual(manifestBytes))
             {
-                createdReceiptTemp = false;
-                disownTarget?.Invoke(receiptTemp);
-                throw new InvalidDataException("Export receipt staging file disappeared before publication.");
-            }
-            FileSafety.RejectLink(receiptPath);
-
-            await using (var manifestVerify = new FileStream(manifestPath, FileMode.Open, FileAccess.Read, FileShare.Read))
-            {
-                var observedManifestSnap = PackArtifactEngine.ReadHandleSnapshot(manifestPath, manifestVerify.SafeFileHandle);
-                if (manifestSnap is not { } expectedManifest ||
-                    observedManifestSnap is not { } actualManifest ||
-                    actualManifest != expectedManifest ||
-                    manifestVerify.Length != manifestBytes.Length)
-                {
-                    disownTarget?.Invoke(manifestPath);
-                    throw new InvalidDataException("Export manifest changed before receipt publication.");
-                }
-                var manifestCheckBuf = new byte[manifestBytes.Length];
-                await manifestVerify.ReadExactlyAsync(manifestCheckBuf, ct);
-                if (!manifestCheckBuf.AsSpan().SequenceEqual(manifestBytes))
-                {
-                    disownTarget?.Invoke(manifestPath);
-                    throw new InvalidDataException("Export manifest content changed before receipt publication.");
-                }
-
-                await using (var receiptVerify = new FileStream(receiptTemp, FileMode.Open, FileAccess.Read, FileShare.Read))
-                {
-                    var observedReceiptSnap = PackArtifactEngine.ReadHandleSnapshot(receiptTemp, receiptVerify.SafeFileHandle);
-                    if (receiptTempSnap is not { } expectedReceipt ||
-                        observedReceiptSnap is not { } actualReceipt ||
-                        actualReceipt != expectedReceipt ||
-                        receiptVerify.Length != receiptBytes.Length)
-                    {
-                        createdReceiptTemp = false;
-                        disownTarget?.Invoke(receiptTemp);
-                        throw new InvalidDataException("Export receipt staging file changed before publication.");
-                    }
-                    var receiptCheckBuf = new byte[receiptBytes.Length];
-                    await receiptVerify.ReadExactlyAsync(receiptCheckBuf, ct);
-                    if (!receiptCheckBuf.AsSpan().SequenceEqual(receiptBytes))
-                    {
-                        createdReceiptTemp = false;
-                        disownTarget?.Invoke(receiptTemp);
-                        throw new InvalidDataException("Export receipt staging content changed before publication.");
-                    }
-
-                    await using var receiptOut = new FileStream(receiptPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                    var receiptOutInode = PackArtifactEngine.ReadHandleSnapshot(receiptPath, receiptOut.SafeFileHandle);
-                    writing(receiptPath, true, receiptOutInode);
-                    await receiptOut.WriteAsync(receiptCheckBuf, ct);
-                    await receiptOut.FlushAsync(ct);
-                    receiptOut.Flush(flushToDisk: true);
-                }
+                disownTarget?.Invoke(manifestPath);
+                throw new InvalidDataException("Export manifest content changed before receipt publication.");
             }
 
-            // Delete our verified staging file by locked handle inode (never by path!).
-            PackArtifactEngine.DeleteOwnedFileByInode(receiptTemp, receiptTempSnap, requireExactSnapshot: true);
-            createdReceiptTemp = false;
-            writing(receiptTemp, false, null);
-
-            if (cacheFile != null)
-            {
-                foreach (var (fullPath, stamp) in verifiedStamps)
-                {
-                    if (stamp.Snapshot is { } snap && PackArtifactEngine.ReadSnapshot(fullPath) == snap)
-                        hashCache[fullPath] = stamp;
-                }
-                PackArtifactEngine.SaveHashCache(cacheFile, hashCache);
-            }
-
-            // Export succeeded completely: release metadata ownership from failure cleanup.
-            writing(manifestPath, false, null);
-            writing(receiptPath, false, null);
+            await using var receiptOut = new FileStream(receiptPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            var receiptOutInode = PackArtifactEngine.ReadHandleSnapshot(receiptPath, receiptOut.SafeFileHandle);
+            writing(receiptPath, true, receiptOutInode);
+            await receiptOut.WriteAsync(receiptBytes, ct);
+            await receiptOut.FlushAsync(ct);
+            receiptOut.Flush(flushToDisk: true);
         }
-        finally
+
+        if (cacheFile != null)
         {
-            if (createdReceiptTemp)
+            foreach (var (fullPath, stamp) in verifiedStamps)
             {
-                PackArtifactEngine.DeleteOwnedFileByInode(
-                    receiptTemp,
-                    capturedReceiptTempSnap ? receiptTempSnap : receiptCreatedInode,
-                    requireExactSnapshot: capturedReceiptTempSnap);
-                writing(receiptTemp, false, null);
+                if (stamp.Snapshot is { } snap && PackArtifactEngine.ReadSnapshot(fullPath) == snap)
+                    hashCache[fullPath] = stamp;
             }
+            PackArtifactEngine.SaveHashCache(cacheFile, hashCache);
         }
+
+        // Export succeeded completely: release metadata ownership from failure cleanup.
+        writing(manifestPath, false, null);
+        writing(receiptPath, false, null);
     }
     internal sealed class ByteProgress(Action<(long Done, long Total)> report) : IProgress<(long Done, long Total)>
     { public void Report((long Done, long Total) value) => report(value); }

@@ -1100,7 +1100,7 @@ test('v2.9 pacing_cohorts & H2 recent_abnormal_sessions aggregate 30d stutter/Ou
       launcherVersion: '2.9.0',
       mode: 'empire',
       perfTier: 'low',
-      matchHash: 'r34-865b',
+      matchHash: 'r34-dc5a',
       optionalMask: '7ff',
       directorMode: 'campaign-arc',
       status: 'lobby',

@@ -358,7 +358,7 @@ class TestAdminSquadExportCorrelator(unittest.TestCase):
                     "received_utc": "2026-12-26T20:15:00Z",
                     "player": "HostRex",
                     "launcher_version": "2.9.0",
-                    "match_hash": "r34-865b",
+                    "match_hash": "r34-dc5a",
                     "exit_code": 0,
                     "missions_started": 1,
                     "missions_completed": 1,
@@ -371,7 +371,7 @@ class TestAdminSquadExportCorrelator(unittest.TestCase):
                     "player": "JoinerEcho",
                     "host_label": "HostRex",
                     "launcher_version": "2.9.0",
-                    "match_hash": "r34-865b",
+                    "match_hash": "r34-dc5a",
                     "exit_code": 0,
                     "missions_started": 1,
                     "missions_completed": 0,
@@ -386,7 +386,7 @@ class TestAdminSquadExportCorrelator(unittest.TestCase):
                     "player": "JoinerEcho",
                     "host_label": "HostRex",
                     "launcher_version": "2.9.0",
-                    "match_hash": "r34-865b",
+                    "match_hash": "r34-dc5a",
                     "exit_code": 0,
                     "missions_started": 1,
                     "missions_completed": 0,
@@ -399,7 +399,7 @@ class TestAdminSquadExportCorrelator(unittest.TestCase):
                     "player": "HostRex",
                     "host_label": "HostRex",
                     "launcher_version": "2.9.0",
-                    "match_hash": "r34-865b",
+                    "match_hash": "r34-dc5a",
                     "exit_code": -1073741819,
                     "missions_started": 1,
                     "missions_completed": 0,
@@ -413,7 +413,7 @@ class TestAdminSquadExportCorrelator(unittest.TestCase):
                     "received_utc": "2026-12-26T20:10:02Z",
                     "player": "HostRex",
                     "launcher_version": "2.9.0",
-                    "match_hash": "r34-865b",
+                    "match_hash": "r34-dc5a",
                     "exit_code": -1073741819,
                     "crash_class": "InPlayAccessViolation",
                     "summary": "Fault in game.dll+0x684A70",
@@ -442,7 +442,7 @@ class TestAdminSquadExportCorrelator(unittest.TestCase):
                     "received_utc": "2026-12-26T21:05:00Z",
                     "player": "SoloRex",
                     "launcher_version": "2.9.0",
-                    "match_hash": "r34-865b",
+                    "match_hash": "r34-dc5a",
                     "exit_code": 1,
                     "missions_started": 1,
                     "missions_completed": 0,
@@ -456,7 +456,7 @@ class TestAdminSquadExportCorrelator(unittest.TestCase):
                     "received_utc": "2026-12-26T21:00:00Z",
                     "player": "SoloRex",
                     "launcher_version": "2.9.0",
-                    "match_hash": "r34-865b",
+                    "match_hash": "r34-dc5a",
                     "exit_code": 1,
                     "missions_started": 1,
                     "missions_completed": 0,
@@ -531,7 +531,7 @@ class TestVerifiedCallSitesAgainstWorktree(unittest.TestCase):
         v29_seaf = {
             "runId": "r34-seaf-refusal",
             "launcher_version": "2.9.0",
-            "match_hash": "r34-865b",
+            "match_hash": "r34-dc5a",
             "exitCode": 0,
             "log_tail": "\n".join(
                 [
@@ -550,12 +550,12 @@ class TestVerifiedCallSitesAgainstWorktree(unittest.TestCase):
         self.assertNotIn("seaf_squads.cpp:162", seaf_ev)
         self.assertNotIn("permanently latched", seaf_match.summary)
 
-        # Conflicting version metadata (e.g. launcher 2.8.0 + catalog r34-865b) must emit an explicit
+        # Conflicting version metadata (e.g. launcher 2.8.0 + catalog r34-dc5a) must emit an explicit
         # uncertain-era diagnosis + blind-spot warning rather than a false legacy seat-leak claim!
         conflicting = {
             "runId": "conflict-280-r34",
             "launcher_version": "2.8.0",
-            "match_hash": "r34-865b",
+            "match_hash": "r34-dc5a",
             "exitCode": 0,
             "log_tail": "SUPPORT_SQUAD_REFUSED: SEAF Stealth Squad: custom squad limit reached (18 troops)",
         }

@@ -94,7 +94,7 @@ extern "C" int heavy_seaf_support_call(unsigned squad, unsigned type, const floa
 /* squad_pool.cpp: living SEAF troopers the spawn hook has seen, 0 outside a mission. */
 extern "C" int heavy_seaf_live_troops(void);
 static int g_custom_cap_waiting;
-static volatile LONG g_worker_stop;
+static volatile LONG g_worker_stop, g_unload_packages_released;
 static HANDLE g_worker_thread;
 static HANDLE g_worker_stop_event;
 static DWORD g_worker_unload_wait_ms = 10000u;
@@ -3914,7 +3914,6 @@ HF_MOD_EXPORT int hellforge_mod_unload(const HfApi* hf, HfMod* mod, uint32_t rea
 {
     (void)hf;
     (void)mod;
-    int was_stopped = WorkerStopped();
     SignalWorkerStop();
 
     HANDLE worker = (HANDLE)InterlockedExchangePointer(&g_worker_thread, NULL);
@@ -3939,7 +3938,8 @@ HF_MOD_EXPORT int hellforge_mod_unload(const HfApi* hf, HfMod* mod, uint32_t rea
 
     heavy_seaf_squads_exit();
     heavy_squad_pool_exit();
-    if (!was_stopped && (reason == HF_UNLOAD_REMOVE || reason == HF_UNLOAD_REPLACE)) {
+    if ((reason == HF_UNLOAD_REMOVE || reason == HF_UNLOAD_REPLACE) &&
+        InterlockedCompareExchange(&g_unload_packages_released, 1, 0) == 0) {
         (void)heavy_seaf_release_held_packages();
     }
     HeavyLaatNotifySessionEnd();
@@ -3958,6 +3958,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     g_mod = mod;
     g_rescan = 1;
     InterlockedExchange(&g_worker_stop, 0);
+    InterlockedExchange(&g_unload_packages_released, 0);
     cd_operation_momentum_reset_session(&g_heavy_momentum);
     cd_adaptive_frontline_init(&g_heavy_adaptive);
     g_heavy_extraction_active = 0;

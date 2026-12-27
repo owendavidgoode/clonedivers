@@ -1786,16 +1786,17 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
 
             if (!emptyInventoryAllowed)
             {
+                Dictionary<string, (long Bytes, string Sha256)>? activeRecorded = null;
                 bool validActive = Directory.Exists(activePrev) &&
-                    PackArtifactEngine.TryValidateOwnedBackupFolder(new DirectoryInfo(normalizedActiveBackup), out var activeRecorded, hashCache);
-                if (!validActive)
+                    PackArtifactEngine.TryValidateOwnedBackupFolder(new DirectoryInfo(normalizedActiveBackup), out activeRecorded, hashCache);
+                if (!validActive || activeRecorded == null)
                 {
                     if (requireActiveBackupValid)
                         throw new InvalidDataException($"Active appearance backup inventory or payload is missing or invalid: {normalizedActiveBackup}");
                 }
-                else if (PackArtifactEngine.TryValidateOwnedBackupFolder(new DirectoryInfo(normalizedActiveBackup), out var activeVerified, hashCache))
+                else
                 {
-                    SealVerifiedInventory(activePrev, activeVerified.Select(kv => (kv.Key, kv.Value.Bytes, kv.Value.Sha256)));
+                    SealVerifiedInventory(activePrev, activeRecorded.Select(kv => (kv.Key, kv.Value.Bytes, kv.Value.Sha256)));
                 }
             }
         }

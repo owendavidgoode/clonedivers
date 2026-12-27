@@ -15,12 +15,12 @@ internal static class GameplayInstallTests
         check(catalog.Artifacts.Where(a => !a.Optional).All(a =>
                 HellForgePreset.Required.Any(required => required.Id == a.Id && required.Version == a.Version)),
             "every required downloadable artifact matches the launcher's required preset version");
-        check(catalog.Id == "build25480438-r34" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 9038319 &&
-            SquadFingerprint.Compute(catalog) == "r34-865b",
-            "the r34 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r34-865b");
+        check(catalog.Id == "build25480438-r34" && catalog.Artifacts.Count == 19 && catalog.Artifacts.Sum(a => a.Bytes) == 9038348 &&
+            SquadFingerprint.Compute(catalog) == "r34-dc5a",
+            "the r34 preset pairs eleven optional SDK-20/16 mods with eight required gameplay and author archives and computes match code r34-dc5a");
         const string release = "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-27-r34/";
         var uploads = catalog.Artifacts.Where(a => a.Url.StartsWith(release, StringComparison.Ordinal)).ToList();
-        check(uploads.Count == 13 && uploads.Sum(a => a.Bytes) == 2_090_456,
+        check(uploads.Count == 13 && uploads.Sum(a => a.Bytes) == 2_090_485,
             "only the thirteen r34 uploads count toward the tag download size");
         check(catalog.Artifacts.Single(a => a.Id == HellForgePreset.GuardDogs).Url ==
                 "https://github.com/Th3chef/Smarter-Guard-Dogs-and-Sentries/releases/download/v5.2.0/Smarter-Guard-Dogs-and-Sentries-5.2.0.zip" &&
@@ -121,9 +121,9 @@ internal static class GameplayInstallTests
             vpm.Sha256 == "6a45bda5218560d0b528d96f22340fb210fd6ecfb806ad354cc9b684e3aa1c2a" &&
             vpm.ContentHash == "ff2b3de37d5b096005a6b2d86f19bffb76dbf72a69bf2dcc4254dc71caaabacd" &&
             vpm.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-12/vpm-compat-0.2.1-clonedivers.5.zip" &&
-            !heavySeaf.Optional && heavySeaf.Version == "1.2.0-clonedivers.49" && heavySeaf.Bytes == 235598 &&
-            heavySeaf.Sha256 == "a340e2fb9cb975f392ba1e8314883d1ea58f20bec8b3ba7b1558fa05b85737f0" &&
-            heavySeaf.ContentHash == "bea237c5677fb0111a65504eded9453e2a7956b37d94a922a156a2efbf23ed30" &&
+            !heavySeaf.Optional && heavySeaf.Version == "1.2.0-clonedivers.49" && heavySeaf.Bytes == 235627 &&
+            heavySeaf.Sha256 == "d7a2139a4d49d531e96aff2f938771e6d87577f3a92be4231536d9740eb14fab" &&
+            heavySeaf.ContentHash == "b2953913eadcb5953c5d925b4baf04186ab6736ff69cacb40418518812b95d20" &&
             heavySeaf.Url == "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-27-r34/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.49.zip" &&
             !heavySeaf.Source.Contains("Private 2.5 candidate", StringComparison.Ordinal) &&
             !heavySeaf.Source.Contains("Distribution held", StringComparison.Ordinal),

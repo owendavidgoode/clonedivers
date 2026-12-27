@@ -3203,41 +3203,42 @@ static void verify_v29_coop_hardening(HfApi& api)
         if (g_mock_seaf_pkg_entries[i].key == kUncat[1]) g_mock_seaf_pkg_entries[i].ref = 0ULL;
     }
     {
-        /* 1) Timeout refusal check: if a background worker has not exited within wait budget, unload returns 1 without tearing down held_packages! */
+        /* 1) Timeout followed by successful retry WITHOUT resetting g_worker_stop or g_unload_packages_released:
+         *    - First attempt times out (returns 1, preserves g_worker_thread, keeps held_packages intact).
+         *    - Once the blocked worker unblocks, the retry returns 0, closes g_worker_thread, AND still releases held_packages! */
         HANDLE gate_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
         HANDLE stuck_worker = CreateThread(NULL, 0, [](LPVOID ev) -> DWORD {
             WaitForSingleObject((HANDLE)ev, 5000u);
             return 0;
         }, gate_ev, 0, NULL);
         InterlockedExchange(&g_worker_stop, 0);
+        InterlockedExchange(&g_unload_packages_released, 0);
         InterlockedExchangePointer(&g_worker_thread, stuck_worker);
         g_worker_unload_wait_ms = 20u;
         CHECK(hellforge_mod_unload(&api, g_mod, HF_UNLOAD_REPLACE) == 1 &&
+              WorkerStopped() &&
+              g_unload_packages_released == 0 &&
+              g_test_pkg_rel_calls == 0u &&
               !seaf::held_packages.empty() && seaf::assets_ready &&
               g_worker_thread == stuck_worker,
               "hellforge_mod_unload refuses to tear down shared state if background worker has not exited");
+
+        /* Unblock stuck_worker and retry unload directly with g_worker_stop STILL set from the timed-out attempt: */
         g_worker_unload_wait_ms = 10000u;
         SetEvent(gate_ev);
-        WaitForSingleObject(stuck_worker, 2000u);
-        CloseHandle(stuck_worker);
+        CHECK(hellforge_mod_unload(&api, g_mod, HF_UNLOAD_REPLACE) == 0 &&
+              g_worker_thread == NULL &&
+              g_unload_packages_released == 1,
+              "hellforge_mod_unload retry after prior timeout joins worker and completes teardown");
         CloseHandle(gate_ev);
-        InterlockedExchangePointer(&g_worker_thread, NULL);
-
-        /* 2) Real Worker thread wake + join before shared-state teardown! */
-        InterlockedExchange(&g_worker_stop, 0);
-        HANDLE stop_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
-        InterlockedExchangePointer(&g_worker_stop_event, stop_ev);
-        HANDLE live_worker = CreateThread(NULL, 0, Worker, NULL, 0, NULL);
-        CHECK(live_worker != NULL, "spawned real Heavy SEAF Worker thread for unload join test");
-        InterlockedExchangePointer(&g_worker_thread, live_worker);
-        Sleep(15); /* let Worker enter SleepWorkerMs(5000) wait */
     }
-    CHECK(hellforge_mod_unload(&api, g_mod, HF_UNLOAD_REPLACE) == 0 &&
-          g_worker_thread == NULL && g_worker_stop_event == NULL,
-          "hellforge_mod_unload wakes and joins live Worker thread before tearing down shared state");
     CHECK(g_test_pkg_rel_calls == 3u && g_test_pkg_double_frees == 0u &&
           seaf::held_packages.empty() && !seaf::assets_ready,
-          "H7.3(B): RefcountedPackageRelease (0x12FE4E0) releases only ref>=1 held_packages with zero double-frees");
+          "H7.3(B): RefcountedPackageRelease (0x12FE4E0) releases only ref>=1 held_packages on post-timeout unload retry with zero double-frees");
+    /* An extra idempotent unload call must NOT re-release packages: */
+    CHECK(hellforge_mod_unload(&api, g_mod, HF_UNLOAD_REPLACE) == 0 &&
+          g_test_pkg_rel_calls == 3u && g_test_pkg_double_frees == 0u,
+          "idempotent repeated hellforge_mod_unload after completed teardown does not re-release packages");
     for (int i = 0; i < 64; ++i) {
         if (g_mock_seaf_pkg_entries[i].key == kUncat[0]) {
             CHECK(g_mock_seaf_pkg_entries[i].ref == 1ULL, "H7.3(B): externally shared package decrements 2 -> 1");
@@ -3245,8 +3246,25 @@ static void verify_v29_coop_hardening(HfApi& api)
             CHECK(g_mock_seaf_pkg_entries[i].ref == 0ULL, "H7.3(B): exclusive held packages decrement to 0");
         }
     }
+
+    /* 2) Real Worker thread sleeping inside SleepWorkerMs(5000): wake via g_worker_stop_event + join before teardown! */
+    {
+        InterlockedExchange(&g_worker_stop, 0);
+        InterlockedExchange(&g_unload_packages_released, 0);
+        HANDLE stop_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+        InterlockedExchangePointer(&g_worker_stop_event, stop_ev);
+        HANDLE live_worker = CreateThread(NULL, 0, Worker, NULL, 0, NULL);
+        CHECK(live_worker != NULL, "spawned real Heavy SEAF Worker thread for unload join test");
+        InterlockedExchangePointer(&g_worker_thread, live_worker);
+        Sleep(15); /* let Worker enter SleepWorkerMs(5000) wait */
+        CHECK(hellforge_mod_unload(&api, g_mod, HF_UNLOAD_REPLACE) == 0 &&
+              g_worker_thread == NULL && g_worker_stop_event == NULL &&
+              g_unload_packages_released == 1,
+              "hellforge_mod_unload wakes and joins live Worker thread before tearing down shared state");
+    }
     /* Restore active worker & delivery state for subsequent tests */
     InterlockedExchange(&g_worker_stop, 0);
+    InterlockedExchange(&g_unload_packages_released, 0);
     seaf::deliveries_retired = false;
     seaf::squad_buffers_retired = false;
     seaf::assets_ready = true;
