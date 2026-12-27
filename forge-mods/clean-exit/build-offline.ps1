@@ -11,8 +11,6 @@ $zigRootResolved = if ($ZigRoot) {
     $ZigRoot
 } elseif (Test-Path -LiteralPath 'C:\Users\goode\Clonedivers-QA\project\HellForge\tools\zig\zig.exe') {
     'C:\Users\goode\Clonedivers-QA\project\HellForge\tools\zig'
-} elseif (Test-Path -LiteralPath 'D:\ClaudeWork\empire-forge\tie-prerequisites-astra\source\tools\zig\zig.exe') {
-    'D:\ClaudeWork\empire-forge\tie-prerequisites-astra\source\tools\zig'
 } else {
     throw 'Offline zig.exe not found'
 }
@@ -21,8 +19,8 @@ $sdkSource = if ($SdkRoot) {
     $SdkRoot
 } elseif (Test-Path -LiteralPath 'C:\Users\goode\Clonedivers-QA\project\HellForge\app\sdk\hellforge_mod.h') {
     'C:\Users\goode\Clonedivers-QA\project\HellForge\app\sdk'
-} elseif (Test-Path -LiteralPath 'D:\ClaudeWork\hellforge-0.5-probe\hf05\app\sdk\hellforge_mod.h') {
-    'D:\ClaudeWork\hellforge-0.5-probe\hf05\app\sdk'
+} elseif (Test-Path -LiteralPath 'C:\Users\goode\Clonedivers-QA\qa\r22-24\HellForge\app\sdk\hellforge_mod.h') {
+    'C:\Users\goode\Clonedivers-QA\qa\r22-24\HellForge\app\sdk'
 } else {
     throw 'HellForge SDK headers (hellforge_mod.h) not found'
 }
@@ -56,6 +54,7 @@ Copy-Item -LiteralPath "$mod\hellforge-mod.json", "$mod\README.md" -Destination 
 
 $manifest = Get-Content -LiteralPath "$stage\hellforge-mod.json" -Raw | ConvertFrom-Json
 $version  = $manifest.version
+if ($version -ne '0.3.10') { throw "Expected clean-exit version 0.3.10 in hellforge-mod.json, found '$version'" }
 $modId    = $manifest.id
 $dllName  = $manifest.code.dll
 

@@ -1,4 +1,4 @@
-/* Clonedivers Clean Exit v0.3.9, game build 25480438, SDK 20.
+/* Clonedivers Clean Exit v0.3.10, game build 25480438, SDK 20.
  *
  * SceneGraph transforms and linked-object pose syncs isolate invalid bone links without editing shared engine memory.
  * Short Bink streams fall back to native direct IO on alignment underflow.
@@ -25,6 +25,7 @@
 #include <string.h>
 #include <xmmintrin.h>
 
+#define CLEAN_EXIT_VERSION "0.3.10"
 #define TEARDOWN_FAULT_RVA 0x626296u
 #define LOOP_STOPPED_MS 150u
 /* Acknowledging the quit request does not prove that teardown completed.
@@ -69,7 +70,7 @@ static int (*originalPcall)(lua_State*, int, int, int);
 
 static volatile LONGLONG lastTickMs, quitMs, wmCloseMs, wmCloseTickSnap, tickCount, stallSampledTick = -1;
 static volatile LONG lastState, gameThread, gameThreadHooked, enabled, wrapped, crashPassed, shownCount, windowClosed, ownedPopupsOpen, inplayFaultPending, hookCount;
-static atomic_int renderCloseActive;
+static atomic_int renderWaitActive, renderAppDestructorActive;
 static HWND volatile shownWindows[MAX_SHOWN_WINDOWS];
 static volatile LONG incompleteWindowHistory;
 static DWORD hookedThreads[MAX_HOOKED_THREADS];
@@ -247,6 +248,7 @@ static _Atomic uint32_t g_flight_cur_world;
 static _Atomic uint32_t g_flight_lobby_drops;
 static _Atomic uint32_t g_flight_teardown_hits;
 static _Atomic uint64_t g_flight_last_drop_emit_ms;
+static _Atomic uint32_t g_flight_last_drop_emit_why;
 static _Atomic uint64_t g_flight_last_fault_emit_ms;
 
 /* Game-thread-only co-op/world transition tracking (no raw peer IDs or usernames stored). */
@@ -264,6 +266,7 @@ static uint8_t   g_flight_prev_peers    = 0xFFu;
 static uint8_t   g_flight_prev_world    = 0xFFu;
 static uint8_t   g_flight_prev_browse   = 0u;
 static uint8_t   g_flight_prev_sync     = 0u;
+static uint8_t   g_flight_remote_none_ticks = 0u;
 static LONGLONG  g_flight_last_lobby_poll_ms;
 
 static atomic_uint      g_scene_repairs;
@@ -825,11 +828,23 @@ static BOOL AllShownWindowsDestroyed(void)
 
 static BOOL IsCleanExitQuitting(void)
 {
-    if (renderCloseActive) return TRUE;
+    if (atomic_load_explicit(&renderAppDestructorActive, memory_order_relaxed)) return TRUE;
     if (InterlockedCompareExchange64(&quitMs, 0, 0) != 0) return TRUE;
     if (InterlockedCompareExchange64(&wmCloseMs, 0, 0) != 0) return TRUE;
     if (InterlockedCompareExchange(&windowClosed, 0, 0) != 0) return TRUE;
     return AllShownWindowsDestroyed();
+}
+
+static inline int IsRenderWaitOrShutdownActive(void)
+{
+    return atomic_load_explicit(&renderWaitActive, memory_order_relaxed) != 0 ||
+           IsCleanExitQuitting();
+}
+
+static inline int IsLiveWorkerWakeState(LONG st)
+{
+    return st == HF_STATE_SHIP || st == HF_STATE_PREPARE_SHIP ||
+           st == HF_STATE_PREPARE_MISSION || st == HF_STATE_MISSION;
 }
 
 /* ---- Stingray Bikeshed / TaskManager Detours (Build 25480438) --------------------------------------------------- */
@@ -916,7 +931,7 @@ static inline int IsCurrentThreadStackSpan(uintptr_t start, uintptr_t end)
 static inline MbiSpanCache *AcquireMbiCache(MbiSpanCache *local_fallback)
 {
     if (atomic_load_explicit(&g_mbi_tls_cache_enabled, memory_order_acquire) &&
-        !atomic_load_explicit(&renderCloseActive, memory_order_relaxed) &&
+        !atomic_load_explicit(&renderAppDestructorActive, memory_order_relaxed) &&
         quitMs == 0 && wmCloseMs == 0 && windowClosed == 0 &&
         atomic_load_explicit(&g_mbi_vm_inflight, memory_order_acquire) == 0u) {
         MbiSpanCache *tls = &g_tls_mbi_cache;
@@ -1466,9 +1481,10 @@ static _Atomic(void*) g_render_device; /* identity only, never dereferenced */
 static int WakeStalledWorkers(void *shed, uint32_t cap, int shutdown_poll,
                               void *expected_tm, uint32_t expected_gen, void *expected_device)
 {
+    int render_wait_or_shutdown = IsRenderWaitOrShutdownActive();
     if (!g_fn_wake_workers || !g_tm_singleton_addr || !shed ||
-        (shutdown_poll ? !renderCloseActive :
-         (renderCloseActive || (lastState!=HF_STATE_MISSION && lastState!=HF_STATE_PREPARE_SHIP)))) return 0;
+        (shutdown_poll ? !render_wait_or_shutdown :
+         (render_wait_or_shutdown || !IsLiveWorkerWakeState(lastState)))) return 0;
     LONGLONG now=(LONGLONG)GetTickCount64(), last=lastTickMs, previous=g_last_pressure_wake;
     if (now-previous<50) return 0;
     int main_ticking = (!last || now-last<250) && !g_pool_waiters;
@@ -2838,13 +2854,13 @@ static uint8_t RenderWait(void *renderer, uint32_t ticket, uintptr_t caller)
 {
     uintptr_t site = caller - exeBase;
     int app = site == RENDER_APP_BEGIN_RETURN || site == RENDER_APP_END_RETURN;
+    int renderShutdownActive = IsCleanExitQuitting();
     if ((!app && site != RENDER_FLUSH_RETURN && site != RENDER_CLOSE_RETURN) ||
         !renderer || (DWORD)gameThread != GetCurrentThreadId() || g_wait_renderer ||
-        (!app && !renderCloseActive && lastState != HF_STATE_SHIP) || crashPassed || inplayFaultPending ||
+        (!app && !renderShutdownActive && lastState != HF_STATE_SHIP) || crashPassed || inplayFaultPending ||
         !IsReadableSpan((uintptr_t)renderer, 0x1238u))
         return g_orig_render_wait(renderer, ticket);
 
-    int keep = app || renderCloseActive;
     uint64_t prev_state = atomic_load(&g_render_wake_state);
     uint32_t active_gen;
     for (;;) {
@@ -2853,7 +2869,8 @@ static uint8_t RenderWait(void *renderer, uint32_t ticket, uintptr_t caller)
                                          MakeRenderWakeState(active_gen, 0u)))
             break;
     }
-    renderCloseActive = 1;
+    if (app) atomic_store_explicit(&renderAppDestructorActive, 1, memory_order_relaxed);
+    atomic_store_explicit(&renderWaitActive, 1, memory_order_relaxed);
     g_wait_renderer = renderer;
     ULONGLONG start = GetTickCount64();
     g_render_next = start + 250;
@@ -2864,7 +2881,7 @@ static uint8_t RenderWait(void *renderer, uint32_t ticket, uintptr_t caller)
     unsigned int csr = _mm_getcsr();
     g_render_device = NULL;
     g_wait_renderer = NULL;
-    renderCloseActive = keep;
+    atomic_store_explicit(&renderWaitActive, 0, memory_order_relaxed);
     if (site == RENDER_CLOSE_RETURN && result != 0u) {
         InterlockedExchange(&g_render_close_clean_ok, 1);
     }
@@ -2910,7 +2927,7 @@ static void WakeRenderWorkers(void *device, void *tm)
 {
     uint64_t state = atomic_load(&g_render_wake_state);
     uint32_t gen = RenderWakeGen(state);
-    if (!renderCloseActive || (gen & 1u) == 0u || !device || device != g_render_device || !tm ||
+    if (!IsRenderWaitOrShutdownActive() || (gen & 1u) == 0u || !device || device != g_render_device || !tm ||
         RenderWakeCount(state) >= RENDER_WAKE_LIMIT || crashPassed || inplayFaultPending ||
         g_bikeshed_guard_installed != 1 || !g_tm_singleton_addr) return;
 
@@ -2992,7 +3009,7 @@ static void WindowPump(void *window, uintptr_t caller)
 {
     g_orig_window_pump(window);
     uint64_t state = atomic_load(&g_render_wake_state);
-    if (caller != exeBase + RENDER_PUMP_RETURN || !renderCloseActive ||
+    if (caller != exeBase + RENDER_PUMP_RETURN || !IsRenderWaitOrShutdownActive() ||
         (RenderWakeGen(state) & 1u) == 0u ||
         (DWORD)gameThread != GetCurrentThreadId() || !g_wait_renderer ||
         !g_render_device || RenderWakeCount(state) >= RENDER_WAKE_LIMIT ||
@@ -3824,7 +3841,7 @@ static void SampleMainThreadStall(DWORD tid, ULONGLONG gap_ms, LONG state)
     BOOL got_ctx = FALSE;
 
     /* Suspend strictly around kernel context + stack copy; zero heap/CRT/locks/logging while suspended. */
-    if (renderCloseActive || SuspendThread(hThread) == (DWORD)-1)
+    if (IsCleanExitQuitting() || SuspendThread(hThread) == (DWORD)-1)
     {
         CloseHandle(hThread);
         return;
@@ -4075,6 +4092,46 @@ static void CommitQuit(void)
     Record("quit committed: stingray.Application.quit returned; grace 20000 ms");
 }
 
+static int FlightSafeRead(const HfApi *hf, uintptr_t address, void *out_buf, size_t bytes)
+{
+    if (address < 0x10000u || out_buf == NULL || bytes == 0u || bytes > UINTPTR_MAX - address)
+        return 0;
+    if (hf != NULL &&
+        hf->size >= offsetof(HfApi, read) + sizeof(hf->read) &&
+        hf->read != NULL) {
+        return hf->read(address, out_buf, bytes) == 0;
+    }
+    DWORD saved_err = GetLastError();
+    SIZE_T nread = 0u;
+    BOOL ok = ReadProcessMemory(GetCurrentProcess(), (const void *)address, out_buf, bytes, &nread);
+    SetLastError(saved_err);
+    return ok && nread == bytes;
+}
+
+static void FormatLobbyDropDetailTag(char *out, size_t cap, uint32_t drop_why,
+                                     uint32_t cur_state, uint32_t cur_role, uint32_t peers_now)
+{
+    if (!out || cap == 0u) return;
+    out[0] = '\0';
+    size_t p = 0u;
+    FrBufPutChar(out, cap, &p, 'w');
+    FrBufPutHex32(out, cap, &p, drop_why);
+    FrBufPutChar(out, cap, &p, ',');
+    FrBufPutStr(out, cap, &p, FlightStateShort(cur_state));
+    FrBufPutChar(out, cap, &p, ',');
+    FrBufPutStr(out, cap, &p, FlightRoleShort(cur_role));
+    FrBufPutStr(out, cap, &p, ",p");
+    FrBufPutU64(out, cap, &p, peers_now);
+    uint32_t bk_hits = (uint32_t)InterlockedCompareExchange(&g_pool_rescues, 0, 0) +
+                       (uint32_t)InterlockedCompareExchange(&g_pool_timeouts, 0, 0) +
+                       (uint32_t)InterlockedCompareExchange(&g_tm_invalid_calls, 0, 0);
+    if (bk_hits > 0u) {
+        if (bk_hits > 999999u) bk_hits = 999999u;
+        FrBufPutStr(out, cap, &p, ",bk");
+        FrBufPutU64(out, cap, &p, bk_hits);
+    }
+}
+
 static void PollFlightCoopAndWorldState(HfMod *mod, const HfApi *hf, uint32_t cur_state, LONGLONG now_ms)
 {
     if (cur_state != g_flight_prev_state) {
@@ -4142,82 +4199,31 @@ static void PollFlightCoopAndWorldState(HfMod *mod, const HfApi *hf, uint32_t cu
     }
 
     if (g_flight_pm_cell || g_flight_lu_cell || g_flight_game_cell || g_flight_gm_cell) {
-        MbiSpanCache local_cache;
-        MbiSpanCache *cache = AcquireMbiCache(&local_cache);
-        if (g_flight_lu_cell >= 0x10000u && IsReadableSpanCached(cache, g_flight_lu_cell, sizeof(uintptr_t))) {
-            uintptr_t lu = *(const uintptr_t *)g_flight_lu_cell;
-            if (lu >= 0x10000u && IsReadableSpanCached(cache, lu + 0xB398u, 0x18u)) {
-                uint64_t self_peer = 0ULL, host_peer = 0ULL;
-                memcpy(&self_peer, (const uint8_t *)lu + 0xB398u, sizeof(self_peer));
-                memcpy(&host_peer, (const uint8_t *)lu + 0xB3A8u, sizeof(host_peer));
-                uint8_t hkind = (host_peer == 0ULL)
-                    ? (uint8_t)FR_HOST_NONE
-                    : ((host_peer == self_peer) ? (uint8_t)FR_HOST_SELF : (uint8_t)FR_HOST_REMOTE);
-                if (g_flight_peer_salt == 0ULL) {
-                    g_flight_peer_salt = ((uint64_t)now_ms ^ (uint64_t)(uintptr_t)&g_flight_seq) | 0x9E3779B97F4A7C15ULL;
-                }
-                uint64_t hcookie = (hkind == FR_HOST_REMOTE) ? ((host_peer ^ g_flight_peer_salt) | 1ULL) : 0ULL;
-                if (g_flight_prev_host == 0xFFu) {
-                    g_flight_prev_host = hkind;
-                    if (hkind != FR_HOST_NONE) {
-                        FlightRecord(FR_HOST, (uint8_t)FR_HOST_NONE, (uint16_t)hkind);
-                    }
-                } else if (hkind == FR_HOST_REMOTE && g_flight_prev_host == FR_HOST_REMOTE &&
-                           g_flight_last_remote_cookie != 0ULL && hcookie != g_flight_last_remote_cookie) {
-                    FlightRecord(FR_HOST, (uint8_t)FR_HOST_REMOTE, (uint16_t)FR_HOST_MIGRATED);
-                    drop_why |= 4u;
-                } else if (hkind != g_flight_prev_host) {
-                    uint8_t old_h = g_flight_prev_host;
-                    g_flight_prev_host = hkind;
-                    FlightRecord(FR_HOST, old_h, (uint16_t)hkind);
-                    if (old_h == FR_HOST_REMOTE && hkind != FR_HOST_REMOTE) {
-                        drop_why |= 8u;
-                    }
-                }
-                if (hcookie != 0ULL) g_flight_last_remote_cookie = hcookie;
-            }
-        }
-
-        if (g_flight_pm_cell >= 0x10000u && IsReadableSpanCached(cache, g_flight_pm_cell, sizeof(uintptr_t))) {
-            uintptr_t pm = *(const uintptr_t *)g_flight_pm_cell;
-            if (pm >= 0x10000u && IsReadableSpanCached(cache, pm + 0x84u, sizeof(uint32_t))) {
-                uint32_t pcnt = *(const uint32_t *)(pm + 0x84u);
-                if (pcnt <= 16u) {
-                    atomic_store_explicit(&g_flight_cur_peers, pcnt, memory_order_relaxed);
-                    if (g_flight_prev_peers == 0xFFu) {
-                        g_flight_prev_peers = (uint8_t)pcnt;
-                        if (pcnt >= 2u) FlightRecord(FR_PEERS, 0u, (uint16_t)pcnt);
-                    } else if ((uint8_t)pcnt != g_flight_prev_peers) {
-                        uint8_t old_p = g_flight_prev_peers;
-                        g_flight_prev_peers = (uint8_t)pcnt;
-                        FlightRecord(FR_PEERS, old_p, (uint16_t)pcnt);
-                        if (old_p >= 2u && pcnt <= 1u &&
-                            (cur_role == HF_SESSION_JOINER || old_role_in_tick == HF_SESSION_JOINER ||
-                             g_flight_prev_host == FR_HOST_REMOTE || (drop_why & 8u) != 0u)) {
-                            drop_why |= 2u;
-                        }
-                    }
-                }
-            }
-        }
-
         uint8_t world_mask = (g_flight_prev_world == 0xFFu) ? 0u : g_flight_prev_world;
         int saw_world_cell = 0;
         uint8_t new_world = 0u;
-        if (g_flight_game_cell >= 0x10000u && IsReadableSpanCached(cache, g_flight_game_cell, sizeof(uintptr_t))) {
+        uintptr_t gm_obj = 0u;
+        if (g_flight_game_cell >= 0x10000u &&
+            FlightSafeRead(hf, g_flight_game_cell, &gm_obj, sizeof(gm_obj))) {
             saw_world_cell = 1;
-            uintptr_t gm_obj = *(const uintptr_t *)g_flight_game_cell;
-            if (gm_obj >= 0x10000u && IsReadableSpanCached(cache, gm_obj + 0xAE288u, sizeof(uintptr_t)) &&
-                *(const uintptr_t *)(gm_obj + 0xAE288u) != 0u) {
+            uintptr_t lvl_ptr = 0u;
+            if (gm_obj >= 0x10000u &&
+                FlightSafeRead(hf, gm_obj + 0xAE288u, &lvl_ptr, sizeof(lvl_ptr)) &&
+                lvl_ptr != 0u) {
                 new_world |= 1u;
             }
         }
-        if (g_flight_gm_cell >= 0x10000u && IsReadableSpanCached(cache, g_flight_gm_cell, sizeof(uintptr_t))) {
+        uintptr_t mode_obj = 0u;
+        if (g_flight_gm_cell >= 0x10000u &&
+            FlightSafeRead(hf, g_flight_gm_cell, &mode_obj, sizeof(mode_obj))) {
             saw_world_cell = 1;
-            uintptr_t mode_obj = *(const uintptr_t *)g_flight_gm_cell;
-            if (mode_obj >= 0x10000u && IsReadableSpanCached(cache, mode_obj + 0x08u, 0x38u)) {
-                uint32_t m_active = *(const uint32_t *)(mode_obj + 0x08u);
-                uintptr_t m_ptr = *(const uintptr_t *)(mode_obj + 0x38u);
+            uint8_t gm_buf[0x38u];
+            if (mode_obj >= 0x10000u &&
+                FlightSafeRead(hf, mode_obj + 0x08u, gm_buf, sizeof(gm_buf))) {
+                uint32_t m_active = 0u;
+                uintptr_t m_ptr = 0u;
+                memcpy(&m_active, gm_buf, sizeof(m_active));
+                memcpy(&m_ptr, gm_buf + 0x30u, sizeof(m_ptr));
                 if (m_active == 1u || m_ptr != 0u) new_world |= 2u;
             }
         }
@@ -4232,6 +4238,86 @@ static void PollFlightCoopAndWorldState(HfMod *mod, const HfApi *hf, uint32_t cu
                 g_flight_prev_world = world_mask;
                 FlightRecord(FR_WORLD, old_w, (uint16_t)world_mask);
             }
+            if (world_mask == 0u) {
+                g_flight_last_remote_cookie = 0ULL;
+                g_flight_remote_none_ticks = 0u;
+            }
+        }
+
+        uintptr_t lu = 0u;
+        if (g_flight_lu_cell >= 0x10000u &&
+            FlightSafeRead(hf, g_flight_lu_cell, &lu, sizeof(lu))) {
+            uint8_t lu_peers[0x18u];
+            if (lu >= 0x10000u &&
+                FlightSafeRead(hf, lu + 0xB398u, lu_peers, sizeof(lu_peers))) {
+                uint64_t self_peer = 0ULL, host_peer = 0ULL;
+                memcpy(&self_peer, lu_peers, sizeof(self_peer));
+                memcpy(&host_peer, lu_peers + 0x10u, sizeof(host_peer));
+                uint8_t hkind = (host_peer == 0ULL)
+                    ? (uint8_t)FR_HOST_NONE
+                    : ((host_peer == self_peer) ? (uint8_t)FR_HOST_SELF : (uint8_t)FR_HOST_REMOTE);
+                if (g_flight_peer_salt == 0ULL) {
+                    g_flight_peer_salt = ((uint64_t)now_ms ^ (uint64_t)(uintptr_t)&g_flight_seq) | 0x9E3779B97F4A7C15ULL;
+                }
+                uint64_t hcookie = (hkind == FR_HOST_REMOTE) ? ((host_peer ^ g_flight_peer_salt) | 1ULL) : 0ULL;
+                if (g_flight_prev_host == 0xFFu) {
+                    g_flight_prev_host = hkind;
+                    if (hkind != FR_HOST_NONE) {
+                        FlightRecord(FR_HOST, (uint8_t)FR_HOST_NONE, (uint16_t)hkind);
+                    }
+                } else if (hkind == FR_HOST_REMOTE &&
+                           (g_flight_prev_host == FR_HOST_REMOTE ||
+                            (g_flight_prev_host == FR_HOST_NONE && world_mask != 0u)) &&
+                           g_flight_last_remote_cookie != 0ULL &&
+                           hcookie != g_flight_last_remote_cookie) {
+                    g_flight_prev_host = FR_HOST_REMOTE;
+                    FlightRecord(FR_HOST, (uint8_t)FR_HOST_REMOTE, (uint16_t)FR_HOST_MIGRATED);
+                    drop_why |= 4u;
+                } else if (hkind != g_flight_prev_host) {
+                    uint8_t old_h = g_flight_prev_host;
+                    g_flight_prev_host = hkind;
+                    FlightRecord(FR_HOST, old_h, (uint16_t)hkind);
+                    if (old_h == FR_HOST_REMOTE && hkind != FR_HOST_REMOTE) {
+                        drop_why |= 8u;
+                    }
+                }
+                if (hcookie != 0ULL) {
+                    g_flight_last_remote_cookie = hcookie;
+                    g_flight_remote_none_ticks = 0u;
+                } else if (hkind == FR_HOST_SELF || world_mask == 0u) {
+                    g_flight_last_remote_cookie = 0ULL;
+                    g_flight_remote_none_ticks = 0u;
+                } else if (hkind == FR_HOST_NONE && g_flight_last_remote_cookie != 0ULL) {
+                    if (g_flight_remote_none_ticks < 255u) ++g_flight_remote_none_ticks;
+                    if (g_flight_remote_none_ticks > 8u) {
+                        g_flight_last_remote_cookie = 0ULL;
+                    }
+                }
+            }
+        }
+
+        uintptr_t pm = 0u;
+        if (g_flight_pm_cell >= 0x10000u &&
+            FlightSafeRead(hf, g_flight_pm_cell, &pm, sizeof(pm))) {
+            uint32_t pcnt = 0u;
+            if (pm >= 0x10000u &&
+                FlightSafeRead(hf, pm + 0x84u, &pcnt, sizeof(pcnt)) &&
+                pcnt <= 16u) {
+                atomic_store_explicit(&g_flight_cur_peers, pcnt, memory_order_relaxed);
+                if (g_flight_prev_peers == 0xFFu) {
+                    g_flight_prev_peers = (uint8_t)pcnt;
+                    if (pcnt >= 2u) FlightRecord(FR_PEERS, 0u, (uint16_t)pcnt);
+                } else if ((uint8_t)pcnt != g_flight_prev_peers) {
+                    uint8_t old_p = g_flight_prev_peers;
+                    g_flight_prev_peers = (uint8_t)pcnt;
+                    FlightRecord(FR_PEERS, old_p, (uint16_t)pcnt);
+                    if (old_p >= 2u && pcnt <= 1u &&
+                        (cur_role == HF_SESSION_JOINER || old_role_in_tick == HF_SESSION_JOINER ||
+                         g_flight_prev_host == FR_HOST_REMOTE || (drop_why & 8u) != 0u)) {
+                        drop_why |= 2u;
+                    }
+                }
+            }
         }
     }
 
@@ -4241,10 +4327,18 @@ static void PollFlightCoopAndWorldState(HfMod *mod, const HfApi *hf, uint32_t cu
         FlightRecord(FR_DROP, (uint8_t)drop_why, (uint16_t)(peers_now & 0xFFu));
         uint64_t unow = (uint64_t)now_ms;
         uint64_t prev_emit = atomic_load_explicit(&g_flight_last_drop_emit_ms, memory_order_relaxed);
-        if (prev_emit == 0ULL || unow < prev_emit || (unow - prev_emit) >= FLIGHT_DROP_EMIT_MS) {
+        uint32_t prev_why = atomic_load_explicit(&g_flight_last_drop_emit_why, memory_order_relaxed);
+        int window_expired = (prev_emit == 0ULL || unow < prev_emit || (unow - prev_emit) >= FLIGHT_DROP_EMIT_MS);
+        int new_migration = ((drop_why & ~prev_why) & 4u) != 0u;
+        if (window_expired || new_migration) {
             atomic_store_explicit(&g_flight_last_drop_emit_ms, unow ? unow : 1ULL, memory_order_relaxed);
+            atomic_store_explicit(&g_flight_last_drop_emit_why,
+                                  window_expired ? drop_why : (prev_why | drop_why),
+                                  memory_order_relaxed);
+            char drop_detail[40];
+            FormatLobbyDropDetailTag(drop_detail, sizeof(drop_detail), drop_why, cur_state, cur_role, peers_now);
             char fr_line[256];
-            FormatFlightRecorderSummary(fr_line, sizeof(fr_line), "lobby_drop", NULL, 0u, 0u);
+            FormatFlightRecorderSummary(fr_line, sizeof(fr_line), "lobby_drop", drop_detail, 0u, 0u);
             LogBoth(fr_line);
         }
     }
@@ -4294,8 +4388,9 @@ static void Tick(HfMod* mod, float dt, void* user)
             LogBoth(stats_msg);
         }
     }
-    if (renderCloseActive && tid == (DWORD)gameThread && !g_wait_renderer)
-        renderCloseActive = 0; /* resumed after native teardown */
+    if (atomic_load_explicit(&renderAppDestructorActive, memory_order_relaxed) &&
+        tid == (DWORD)gameThread && !g_wait_renderer)
+        atomic_store_explicit(&renderAppDestructorActive, 0, memory_order_relaxed); /* resumed after native teardown */
     InterlockedExchange(&inplayFaultPending, 0);
     LogSceneRepair();
     LogPoseRepair();
@@ -4688,8 +4783,8 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
         }
     }
     InterlockedExchange(&enabled, 1);
-    Record("loaded v0.3.9: ClothPool, SceneGraph, PoseOutput, Bikeshed guards and lock-free co-op flight recorder armed for GAME_LOADED; monitoring quit binding, WM_CLOSE, window destruction, and 3s stalls");
-    hf->log(mod, "clean exit 0.3.9 loaded; ClothPool, SceneGraph, PoseOutput, Bikeshed guards and lock-free co-op flight recorder armed for HF_EVENT_GAME_LOADED + shutdown watchdog & 3s stall sampler active");
+    Record("loaded v" CLEAN_EXIT_VERSION ": ClothPool, SceneGraph, PoseOutput, Bikeshed guards and lock-free co-op flight recorder armed for GAME_LOADED; monitoring quit binding, WM_CLOSE, window destruction, and 3s stalls");
+    hf->log(mod, "clean exit " CLEAN_EXIT_VERSION " loaded; ClothPool, SceneGraph, PoseOutput, Bikeshed guards and lock-free co-op flight recorder armed for HF_EVENT_GAME_LOADED + shutdown watchdog & 3s stall sampler active");
     return 0;
 
 failed:

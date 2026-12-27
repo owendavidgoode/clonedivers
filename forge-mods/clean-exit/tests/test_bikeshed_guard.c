@@ -1,4 +1,4 @@
-/* C11 unit & binary-capture verification suite for Clonedivers Clean Exit v0.3.9:
+/* C11 unit & binary-capture verification suite for Clonedivers Clean Exit v0.3.10:
  *   1. Fast path + channel calculation (queue_group + priority * 3, e.g. 1 + 3*3 = 10) + OOB channel safety.
  *   2. Transient 8,192-slot Bikeshed exhaustion rescued via worker wake (+0x625F80) + Channel 10 ExecuteOne
  *      drain (+0x624D00), both live (active_workers > 0 after 15 ms) and teardown (active_workers == 0
@@ -1358,7 +1358,10 @@ static void TestRenderWait(void)
         specs[i] = (TaskSpec){DummyResourceReleaseTask, &ran, "shared_job"};
     assert(Detour_TaskManager_CreateTasks(&g_mock_tm, specs, 4, 1, 3, ids));
     Detour_Bikeshed_ReadyTasks(g_arena.shed, 4, ids);
-    assert(atomic_load(&g_mock_ready_calls) == 1u && !atomic_load(&g_mock_wake_calls) && !ran);
+    /* v0.3.10 H1: HF_STATE_SHIP ReadyTasks while lastTickMs stalled >= 250ms wakes workers once; reset before RenderWait budget check. */
+    assert(atomic_load(&g_mock_ready_calls) == 1u && atomic_load(&g_mock_wake_calls) == 1u && !ran);
+    atomic_store(&g_mock_wake_calls, 0u);
+    InterlockedExchange64(&g_last_pressure_wake, 0);
     assert(!RenderWait(test_renderer, 12, exeBase + 0xB3FF5)); /* Bink ticket */
     unsigned int orig_csr = _mm_getcsr() & ~_MM_FLUSH_ZERO_ON;
     _mm_setcsr(orig_csr);
@@ -1388,7 +1391,8 @@ static void TestRenderWait(void)
     g_refund_paused_evt = g_refund_resume_evt = NULL;
     _mm_setcsr(orig_csr);
 
-    renderCloseActive = 0;
+    atomic_store(&renderWaitActive, 0);
+    atomic_store(&renderAppDestructorActive, 0);
     for (int i = 0; i < 4; ++i) assert(MockHelper_Bikeshed_ExecuteOne(g_arena.shed, 10));
     assert(ran == 4);
     g_bikeshed_guard_installed = 0;
@@ -2449,6 +2453,7 @@ static void FlightResetForTests(void)
     atomic_store_explicit(&g_flight_teardown_hits, 0u, memory_order_relaxed);
     atomic_store_explicit(&g_render_wake_state, 0ULL, memory_order_relaxed);
     atomic_store_explicit(&g_flight_last_drop_emit_ms, 0ULL, memory_order_relaxed);
+    atomic_store_explicit(&g_flight_last_drop_emit_why, 0u, memory_order_relaxed);
     atomic_store_explicit(&g_flight_last_fault_emit_ms, 0ULL, memory_order_relaxed);
     g_flight_pm_cell = g_flight_lu_cell = g_flight_game_cell = g_flight_gm_cell = 0u;
     g_flight_peer_salt = (now ^ (uint64_t)(uintptr_t)&g_flight_seq) | 0x9E3779B97F4A7C15ULL;
@@ -2461,6 +2466,7 @@ static void FlightResetForTests(void)
     g_flight_prev_world = 0xFFu;
     g_flight_prev_browse = 0u;
     g_flight_prev_sync = 0u;
+    g_flight_remote_none_ticks = 0u;
     g_flight_last_lobby_poll_ms = 0;
 }
 
@@ -2707,7 +2713,7 @@ static void Test8_CoopFlightRecorderBreadcrumbs(void)
     memcpy(mock_gm + 0x08u, &gm_active, sizeof(gm_active));
     Tick(&fr_mod, 0.016f, NULL);
 
-    const char *drop_fr = FindHfLogContaining("clean-exit flight_recorder: trig=lobby_drop ");
+    const char *drop_fr = FindHfLogContaining("clean-exit flight_recorder: trig=lobby_drop(wB,MN,S,p1) ");
     assert(drop_fr != NULL);
     assert(strlen(drop_fr) <= FLIGHT_REC_MAX_LINE);
     assert(strstr(drop_fr, "ph=MN,S,p1 ") != NULL);
@@ -2834,6 +2840,435 @@ static void Test9_PostQuitCleanProcessExitBypass(void)
     printf("  PASS Test 9 (Post-RenderClose RtlExitUserProcess atomic clean exit bypass)\n");
 }
 
+/* ---- Test 10: v0.3.10 H1 (renderWaitActive vs IsCleanExitQuitting + 4-State WakeStalledWorkers),
+ *               H2 (<=48-char whitespace-free trig=lobby_drop(...) D1 tag), and
+ *               H7.1 (FR_HOST_MIGRATED across 1-tick FR_HOST_NONE gap + hf->read / RPM safe copy) ---- */
+
+static ULONGLONG g_h1_drain_start_ms;
+static uint32_t  g_h1_slot_to_retire;
+static int       g_h1_retired_once;
+static DWORD     g_h1_stalled_dummy_tid;
+
+static void __fastcall H1_DelayedRetireWakeWorkers(void *tm)
+{
+    MockHelper_WakeAllWorkers(tm);
+    /* Simulate a worker freeing a slot at +310 ms (> 250 ms BIKESHED_DRAIN_QUIT_MS, < 1500 ms BIKESHED_DRAIN_LIVE_MS). */
+    if (g_h1_drain_start_ms != 0ULL && !g_h1_retired_once && g_h1_slot_to_retire != 0u &&
+        GetTickCount64() - g_h1_drain_start_ms >= 310ULL) {
+        g_h1_retired_once = 1;
+        RetireTaskSlot(&g_arena, g_h1_slot_to_retire);
+    }
+}
+
+typedef struct H1WorkerDrainCtx {
+    int      ok;
+    uint32_t out_id;
+} H1WorkerDrainCtx;
+
+static DWORD WINAPI H1_WorkerCreateDuringShipFlushThread(void *param)
+{
+    H1WorkerDrainCtx *ctx = (H1WorkerDrainCtx *)param;
+    TaskSpec spec = { DummyResourceReleaseTask, NULL, "ship_join_stream_task" };
+    ctx->out_id = ISSUE_53_GARBAGE_ID;
+    g_h1_drain_start_ms = GetTickCount64();
+    ctx->ok = Detour_TaskManager_CreateTasks(&g_mock_tm, &spec, 1u, 1u, 3u, &ctx->out_id);
+    return 0;
+}
+
+static uint8_t __fastcall H1_MockShipFlushRenderWait(void *renderer, uint32_t ticket)
+{
+    assert(renderer == test_renderer && ticket == 77u);
+    /* Inside live HF_STATE_SHIP RenderFlush: renderWaitActive == 1, but IsCleanExitQuitting() MUST stay FALSE! */
+    assert(atomic_load(&renderWaitActive) == 1);
+    assert(atomic_load(&renderAppDestructorActive) == 0);
+    assert(!IsCleanExitQuitting());
+
+    /* 1. RenderPoll and WindowPump still wake render workers while renderWaitActive == 1! */
+    ResetRenderWakeThrottlesForTest();
+    assert(!RenderPoll(&g_arena, &g_mock_tm, exeBase + RENDER_POLL_RETURN));
+    assert(atomic_load(&g_mock_wake_calls) == 1u);
+
+    test_owner[0x80 / sizeof(void*)] = &g_mock_tm;
+    test_renderer[0x1230 / sizeof(void*)] = test_owner;
+    ResetRenderWakeThrottlesForTest();
+    WindowPump(NULL, exeBase + RENDER_PUMP_RETURN);
+    assert(atomic_load(&g_mock_wake_calls) == 2u);
+
+    /* 2. 3000 ms main-thread stall sampler stays active during live HF_STATE_SHIP RenderFlush! */
+    DWORD saved_gt = (DWORD)InterlockedCompareExchange(&gameThread, (LONG)g_h1_stalled_dummy_tid, (LONG)GetCurrentThreadId());
+    InterlockedExchange64(&tickCount, 901);
+    InterlockedExchange64(&stallSampledTick, -1);
+    InterlockedExchange(&g_stall_samples_taken, 0);
+    ULONGLONG now_ms = GetTickCount64();
+    CheckAndSampleMainThreadStall(now_ms, (LONGLONG)(now_ms - 3150ULL), FALSE);
+    assert(g_stall_samples_taken == 1);
+    InterlockedExchange(&gameThread, (LONG)saved_gt);
+
+    /* 3. Concurrent worker thread hitting 8,192-slot pressure retains the full 1500 ms live drain budget (> 310 ms)
+     *    instead of prematurely failing closed at 250 ms BIKESHED_DRAIN_QUIT_MS! */
+    H1WorkerDrainCtx wctx = { 0, 0u };
+    HANDLE hWorker = CreateThread(NULL, 0u, H1_WorkerCreateDuringShipFlushThread, &wctx, 0u, NULL);
+    assert(hWorker != NULL);
+    assert(WaitForSingleObject(hWorker, 5000) == WAIT_OBJECT_0);
+    CloseHandle(hWorker);
+    assert(wctx.ok == 1 && wctx.out_id != BIKESHED_INVALID_TASK_ID);
+    assert(g_pool_rescues == 1 && g_pool_timeouts == 0);
+    return 1u;
+}
+
+static uint8_t __fastcall H1_MockAppDestructorRenderWait(void *renderer, uint32_t ticket)
+{
+    assert(renderer == test_renderer && ticket == 78u);
+    /* Real C++ application destructor (+0x87B06): both renderWaitActive and renderAppDestructorActive are 1 -> quitting TRUE! */
+    assert(atomic_load(&renderWaitActive) == 1);
+    assert(atomic_load(&renderAppDestructorActive) == 1);
+    assert(IsCleanExitQuitting());
+
+    /* Stall sampler MUST suppress suspension once real teardown is active. */
+    DWORD saved_gt = (DWORD)InterlockedCompareExchange(&gameThread, (LONG)g_h1_stalled_dummy_tid, (LONG)GetCurrentThreadId());
+    InterlockedExchange64(&tickCount, 902);
+    InterlockedExchange64(&stallSampledTick, -1);
+    InterlockedExchange(&g_stall_samples_taken, 0);
+    ULONGLONG now_ms = GetTickCount64();
+    CheckAndSampleMainThreadStall(now_ms, (LONGLONG)(now_ms - 3200ULL), FALSE);
+    SampleMainThreadStall(g_h1_stalled_dummy_tid, 3200ULL, (LONG)HF_STATE_SHIP);
+    assert(g_stall_samples_taken == 0);
+    InterlockedExchange(&gameThread, (LONG)saved_gt);
+    return 1u;
+}
+
+static int IsSafeFlightTagChar(char c)
+{
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+           c == '_' || c == '+' || c == '.' || c == ',' || c == ':' || c == '=' || c == '(' || c == ')' || c == '-';
+}
+
+static void AssertValidD1FlightRecorderTag(const char *full_line, const char *expected_prefix, size_t max_allowed_len)
+{
+    const char *marker = "clean-exit flight_recorder: ";
+    const char *body = strstr(full_line, marker);
+    assert(body != NULL);
+    body += strlen(marker);
+    const char *space = strchr(body, ' ');
+    size_t tag_len = space ? (size_t)(space - body) : strlen(body);
+    assert(tag_len >= 6u && tag_len <= max_allowed_len && tag_len <= 64u);
+    assert(strncmp(body, "trig=", 5u) == 0);
+    if (expected_prefix != NULL) {
+        assert(strncmp(body, expected_prefix, strlen(expected_prefix)) == 0);
+    }
+    for (size_t i = 5u; i < tag_len; ++i) {
+        assert(IsSafeFlightTagChar(body[i]));
+    }
+}
+
+static atomic_uint g_h71_hf_read_calls;
+static uintptr_t   g_h71_forbid_lo;
+static uintptr_t   g_h71_forbid_hi;
+
+static int MockH71SafeRead(uintptr_t address, void *buffer, size_t size)
+{
+    atomic_fetch_add(&g_h71_hf_read_calls, 1u);
+    if (address < 0x10000u || buffer == NULL || size == 0u || size > UINTPTR_MAX - address) return 1;
+    if (g_h71_forbid_hi > g_h71_forbid_lo &&
+        address < g_h71_forbid_hi && address + size > g_h71_forbid_lo) {
+        return 1;
+    }
+    SIZE_T nread = 0u;
+    if (!ReadProcessMemory(GetCurrentProcess(), (const void *)address, buffer, size, &nread) || nread != size) {
+        return 1;
+    }
+    return 0;
+}
+
+static void Test10_V0310_H1_H2_H71_Regressions(void)
+{
+    printf("[Test 10] v0.3.10 H1 (live ship RenderFlush + 4-state WakeStalledWorkers), H2 (compact D1 lobby_drop tag), H7.1 (1-tick gap host migration + safe reads)...\n");
+
+    assert(strcmp(CLEAN_EXIT_VERSION, "0.3.10") == 0);
+
+    /* ---- 10A (H1 Part 1): WakeStalledWorkers allowlist across all 4 gameplay/staging states ---- */
+    SetupMockGuardEnvironment(6);
+    uint32_t ran = 0u;
+    TaskSpec spec = { DummyResourceReleaseTask, &ran, "ship_or_pod_stream_job" };
+    uint32_t ready_id = 0u, wait_id = 0u;
+    assert(Detour_TaskManager_CreateTasks(&g_mock_tm, &spec, 1u, 1u, 3u, &ready_id) == 1);
+    assert(Detour_TaskManager_CreateTasks(&g_mock_tm, &spec, 1u, 1u, 3u, &wait_id) == 1);
+    assert(Detour_Bikeshed_AddDependencies(g_arena.shed, 1u, &wait_id, 1u, &ready_id) == 1);
+    Detour_Bikeshed_ReadyTasks(g_arena.shed, 1u, &wait_id);
+    Detour_Bikeshed_ReadyTasks(g_arena.shed, 1u, &ready_id);
+
+    static const uint32_t kAllowedStates[4] = {
+        HF_STATE_SHIP, HF_STATE_PREPARE_SHIP, HF_STATE_PREPARE_MISSION, HF_STATE_MISSION
+    };
+    for (unsigned s = 0u; s < 4u; ++s) {
+        lastState = (LONG)kAllowedStates[s];
+        /* Idle / healthy main thread ticking (< 250 ms) with free slots -> ZERO wakes! */
+        lastTickMs = (LONGLONG)GetTickCount64();
+        atomic_store(&g_mock_wake_calls, 0u);
+        InterlockedExchange64(&g_last_pressure_wake, 0);
+        InterlockedExchange64(&g_last_pressure_probe, 0);
+        assert(Detour_TaskManager_IsTaskComplete(&g_mock_tm, wait_id) == 0u);
+        assert(atomic_load(&g_mock_wake_calls) == 0u);
+
+        /* Stalled main thread (>= 250 ms) in SHIP / PREPARE_SHIP / PREPARE_MISSION / MISSION -> wakes workers, throttled 50 ms! */
+        lastTickMs = (LONGLONG)GetTickCount64() - 400;
+        InterlockedExchange64(&g_last_pressure_wake, 0);
+        InterlockedExchange64(&g_last_pressure_probe, 0);
+        assert(Detour_TaskManager_IsTaskComplete(&g_mock_tm, wait_id) == 0u);
+        assert(atomic_load(&g_mock_wake_calls) == 1u);
+        /* Immediate second poll within 50 ms is throttled. */
+        InterlockedExchange64(&g_last_pressure_probe, 0);
+        assert(Detour_TaskManager_IsTaskComplete(&g_mock_tm, wait_id) == 0u);
+        assert(atomic_load(&g_mock_wake_calls) == 1u);
+    }
+
+    static const uint32_t kBlockedStates[3] = {
+        HF_STATE_NONE, HF_STATE_SPLASH, HF_STATE_TITLE
+    };
+    for (unsigned s = 0u; s < 3u; ++s) {
+        lastState = (LONG)kBlockedStates[s];
+        lastTickMs = (LONGLONG)GetTickCount64() - 3000;
+        atomic_store(&g_mock_wake_calls, 0u);
+        InterlockedExchange64(&g_last_pressure_wake, 0);
+        InterlockedExchange64(&g_last_pressure_probe, 0);
+        assert(Detour_TaskManager_IsTaskComplete(&g_mock_tm, wait_id) == 0u);
+        assert(atomic_load(&g_mock_wake_calls) == 0u);
+    }
+    MockBikeshedFree(&g_arena);
+
+    /* ---- 10B (H1 Part 2): Live HF_STATE_SHIP RenderFlush vs C++ App Destructor ---- */
+    SetupMockGuardEnvironment(6);
+    uintptr_t own_base = (uintptr_t)GetModuleHandleW(NULL);
+    IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)own_base;
+    IMAGE_NT_HEADERS64 *nt = (IMAGE_NT_HEADERS64 *)(own_base + (uintptr_t)dos->e_lfanew);
+    exeBase = own_base;
+    exeSize = nt->OptionalHeader.SizeOfImage;
+
+    HfApi h1_api;
+    memset(&h1_api, 0, sizeof(h1_api));
+    h1_api.version = 20u;
+    h1_api.size    = sizeof(h1_api);
+    h1_api.log     = MockHfLog;
+    struct HfMod h1_mod = { &h1_api };
+    g_hf = &h1_api;
+    self = &h1_mod;
+
+    /* Fill all 8,192 slots so a worker calling CreateTasks during RenderFlush must drain for 310 ms (> 250 ms quit cap);
+     * keep 1 ready task on Channel 10 so RenderPoll & WindowPump also see runnable work to wake! */
+    TaskSpec hold_spec = { DummyResourceReleaseTask, NULL, "ship_flush_occupied_slot" };
+    uint32_t all_ids[MOCK_MAX_TASKS];
+    for (uint32_t i = 0u; i < MOCK_MAX_TASKS; ++i) {
+        assert(Detour_TaskManager_CreateTasks(&g_mock_tm, &hold_spec, 1u, 1u, 3u, &all_ids[i]) == 1);
+    }
+    Detour_Bikeshed_ReadyTasks(g_arena.shed, 1u, &all_ids[0]);
+    g_h1_drain_start_ms = 0ULL;
+    g_h1_slot_to_retire = all_ids[1] & BIKESHED_TASK_INDEX_MASK;
+    g_h1_retired_once = 0;
+    g_fn_wake_workers = H1_DelayedRetireWakeWorkers;
+    /* Disable direct ExecuteOne drain so rescue strictly depends on waiting >= 310 ms (> 250 ms quit budget)! */
+    g_fn_execute_one = NULL;
+
+    StallThreadCtx st = {
+        CreateEventW(NULL, TRUE, FALSE, NULL),
+        CreateEventW(NULL, TRUE, FALSE, NULL)
+    };
+    assert(st.ready_event && st.stop_event);
+    HANDLE hDummy = CreateThread(NULL, 0u, DummyStalledMainGameplayThread, &st, 0u, &g_h1_stalled_dummy_tid);
+    assert(hDummy && WaitForSingleObject(st.ready_event, 2000) == WAIT_OBJECT_0);
+    Sleep(15);
+
+    InterlockedExchange(&gameThread, (LONG)GetCurrentThreadId());
+    InterlockedExchange(&lastState, (LONG)HF_STATE_SHIP);
+    InterlockedExchange64(&lastTickMs, (LONGLONG)GetTickCount64() - 3150);
+    InterlockedExchange64(&quitMs, 0);
+    InterlockedExchange64(&wmCloseMs, 0);
+    InterlockedExchange(&windowClosed, 0);
+    InterlockedExchange(&inplayFaultPending, 0);
+    InterlockedExchange(&crashPassed, 0);
+    atomic_store(&renderWaitActive, 0);
+    atomic_store(&renderAppDestructorActive, 0);
+    atomic_store(&g_mock_wake_calls, 0u);
+    g_bikeshed_guard_installed = 1;
+    test_renderer[0x1168 / sizeof(void*)] = &g_arena;
+
+    g_orig_render_wait = H1_MockShipFlushRenderWait;
+    g_orig_render_poll = MockRenderPoll;
+    g_orig_window_pump = MockWindowPump;
+    atomic_store(&poll_result, 0u);
+    assert(RenderWait(test_renderer, 77u, exeBase + RENDER_FLUSH_RETURN) == 1u);
+    assert(atomic_load(&renderWaitActive) == 0);
+    assert(atomic_load(&renderAppDestructorActive) == 0);
+    assert(!IsCleanExitQuitting());
+
+    /* Now exercise real C++ application destructor barrier (+0x87B06): latches renderAppDestructorActive == 1! */
+    g_orig_render_wait = H1_MockAppDestructorRenderWait;
+    assert(RenderWait(test_renderer, 78u, exeBase + RENDER_APP_BEGIN_RETURN) == 1u);
+    assert(atomic_load(&renderWaitActive) == 0);
+    assert(atomic_load(&renderAppDestructorActive) == 1);
+    assert(IsCleanExitQuitting());
+
+    /* Resuming gameplay Tick() on gameThread clears renderAppDestructorActive cleanly. */
+    Tick(&h1_mod, 0.016f, NULL);
+    assert(atomic_load(&renderAppDestructorActive) == 0);
+    assert(!IsCleanExitQuitting());
+
+    SetEvent(st.stop_event);
+    assert(WaitForSingleObject(hDummy, 2000) == WAIT_OBJECT_0);
+    CloseHandle(hDummy);
+    CloseHandle(st.ready_event);
+    CloseHandle(st.stop_event);
+    g_bikeshed_guard_installed = 0;
+    MockBikeshedFree(&g_arena);
+
+    /* ---- 10C (H2 + H7.1): 1-Tick FR_HOST_NONE Migration Gap, Compact <=48-Char Tag, and Safe Read Copy ---- */
+    FlightResetForTests();
+    memset(g_hf_log_ring, 0, sizeof(g_hf_log_ring));
+    atomic_store(&g_hf_log_count, 0u);
+    atomic_store(&g_h71_hf_read_calls, 0u);
+    g_h71_forbid_lo = g_h71_forbid_hi = 0u;
+    InterlockedExchange(&g_pool_rescues, 2);
+    InterlockedExchange(&g_pool_timeouts, 0);
+    InterlockedExchange(&g_tm_invalid_calls, 0);
+
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    size_t page = si.dwPageSize;
+    uint8_t *mock_lu   = (uint8_t *)VirtualAlloc(NULL, 0xC000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    uint8_t *mock_pm   = (uint8_t *)VirtualAlloc(NULL, page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    uint8_t *mock_game = (uint8_t *)VirtualAlloc(NULL, 0xAF000u, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    uint8_t *mock_gm   = (uint8_t *)VirtualAlloc(NULL, page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    assert(mock_lu && mock_pm && mock_game && mock_gm);
+
+    uintptr_t pm_ptr = (uintptr_t)mock_pm, lu_ptr = (uintptr_t)mock_lu;
+    uintptr_t game_ptr = (uintptr_t)mock_game, gm_ptr = (uintptr_t)mock_gm;
+    g_flight_pm_cell   = (uintptr_t)&pm_ptr;
+    g_flight_lu_cell   = (uintptr_t)&lu_ptr;
+    g_flight_game_cell = (uintptr_t)&game_ptr;
+    g_flight_gm_cell   = (uintptr_t)&gm_ptr;
+
+    HfApi fr_api;
+    memset(&fr_api, 0, sizeof(fr_api));
+    fr_api.version      = 20u;
+    fr_api.size         = sizeof(fr_api);
+    fr_api.log          = MockHfLog;
+    fr_api.read         = MockH71SafeRead;
+    fr_api.game_state   = MockFlightGameState;
+    fr_api.session      = MockFlightSession;
+    fr_api.browse_state = MockFlightBrowse;
+    fr_api.sync_state   = MockFlightSync;
+    struct HfMod fr_mod = { &fr_api };
+    g_hf = &fr_api;
+    self = &fr_mod;
+    InterlockedExchange(&gameThread, (LONG)GetCurrentThreadId());
+
+    const uint64_t kSelfPeer  = 76561198012345678ULL;
+    const uint64_t kHostPeerA = 76561198022222222ULL;
+    const uint64_t kHostPeerB = 76561198033333333ULL;
+    const uint64_t kHostPeerC = 76561198044444444ULL;
+
+    /* Tick 1: 3-player mission as JOINER under Host A (world_mask = 3). */
+    g_test_fr_state = HF_STATE_MISSION;
+    memset(&g_test_fr_sess, 0, sizeof(g_test_fr_sess));
+    g_test_fr_sess.role = HF_SESSION_JOINER;
+    g_test_fr_sess.version = 10u;
+    uint32_t pm_count = 3u, gm_active = 1u;
+    uintptr_t lvl_ptr = 0x55AA0000u;
+    uint64_t host_peer = kHostPeerA;
+    memcpy(mock_lu + 0xB398u, &kSelfPeer, sizeof(kSelfPeer));
+    memcpy(mock_lu + 0xB3A8u, &host_peer, sizeof(host_peer));
+    memcpy(mock_pm + 0x84u, &pm_count, sizeof(pm_count));
+    memcpy(mock_game + 0xAE288u, &lvl_ptr, sizeof(lvl_ptr));
+    memcpy(mock_gm + 0x08u, &gm_active, sizeof(gm_active));
+    PollFlightCoopAndWorldState(&fr_mod, &fr_api, HF_STATE_MISSION, 10000);
+    assert(atomic_load(&g_h71_hf_read_calls) >= 8u);
+
+    /* Tick 2 (+16 ms): Host A disconnects; host_peer clears to 0 (FR_HOST_NONE) for 1 tick while world_mask == 3! */
+    host_peer = 0ULL;
+    memcpy(mock_lu + 0xB3A8u, &host_peer, sizeof(host_peer));
+    PollFlightCoopAndWorldState(&fr_mod, &fr_api, HF_STATE_MISSION, 10016);
+    const char *gap_fr = FindHfLogContaining("trig=lobby_drop(w8,MN,J,p3,bk2)");
+    assert(gap_fr != NULL);
+    AssertValidD1FlightRecorderTag(gap_fr, "trig=lobby_drop(w8,MN,J,p3,bk2)", 48u);
+
+    /* Tick 3 (+32 ms, well inside 2000 ms throttle!): Host B promotes -> surviving non-promoted Joiner C sees Host B!
+     * Must detect FR_HOST_MIGRATED (HS(R>M), drop_why == 4u) across the 1-tick FR_HOST_NONE gap AND emit w4 summary! */
+    host_peer = kHostPeerB;
+    pm_count = 2u;
+    memcpy(mock_lu + 0xB3A8u, &host_peer, sizeof(host_peer));
+    memcpy(mock_pm + 0x84u, &pm_count, sizeof(pm_count));
+    PollFlightCoopAndWorldState(&fr_mod, &fr_api, HF_STATE_MISSION, 10032);
+    const char *mig_fr = FindHfLogContaining("trig=lobby_drop(w4,MN,J,p2,bk2)");
+    assert(mig_fr != NULL);
+    AssertValidD1FlightRecorderTag(mig_fr, "trig=lobby_drop(w4,MN,J,p2,bk2)", 48u);
+    assert(strstr(mig_fr, "HS(R>M)") != NULL);
+    assert(strstr(mig_fr, "DR(4)") != NULL);
+    assert(strstr(mig_fr, "765611980") == NULL);
+
+    /* Worst-case length bound check on FormatLobbyDropDetailTag (PM, wF, p16, bk999999 -> <= 48 chars). */
+    InterlockedExchange(&g_pool_rescues, 1234567);
+    char max_detail[40];
+    FormatLobbyDropDetailTag(max_detail, sizeof(max_detail), 0xFu, HF_STATE_PREPARE_MISSION, HF_SESSION_JOINER, 16u);
+    char max_line[256];
+    FormatFlightRecorderSummary(max_line, sizeof(max_line), "lobby_drop", max_detail, 0u, 0u);
+    AssertValidD1FlightRecorderTag(max_line, "trig=lobby_drop(wF,PM,J,p16,bk999999)", 48u);
+    InterlockedExchange(&g_pool_rescues, 0);
+
+    /* Leaving the world completely (world_mask == 0, host_peer == 0) clears remote cookie so joining Host C later is HS(N>R), not HS(R>M)! */
+    memset(g_hf_log_ring, 0, sizeof(g_hf_log_ring));
+    host_peer = 0ULL;
+    lvl_ptr = 0u;
+    gm_active = 0u;
+    pm_count = 1u;
+    g_test_fr_sess.role = HF_SESSION_SOLO;
+    g_test_fr_sess.version = 11u;
+    memcpy(mock_lu + 0xB3A8u, &host_peer, sizeof(host_peer));
+    memcpy(mock_pm + 0x84u, &pm_count, sizeof(pm_count));
+    memcpy(mock_game + 0xAE288u, &lvl_ptr, sizeof(lvl_ptr));
+    memcpy(mock_gm + 0x08u, &gm_active, sizeof(gm_active));
+    PollFlightCoopAndWorldState(&fr_mod, &fr_api, HF_STATE_SHIP, 15000);
+    assert(g_flight_last_remote_cookie == 0ULL);
+
+    memset(g_hf_log_ring, 0, sizeof(g_hf_log_ring));
+    host_peer = kHostPeerC;
+    lvl_ptr = 0x77000000u;
+    pm_count = 2u;
+    g_test_fr_sess.role = HF_SESSION_JOINER;
+    g_test_fr_sess.version = 12u;
+    memcpy(mock_lu + 0xB3A8u, &host_peer, sizeof(host_peer));
+    memcpy(mock_pm + 0x84u, &pm_count, sizeof(pm_count));
+    memcpy(mock_game + 0xAE288u, &lvl_ptr, sizeof(lvl_ptr));
+    PollFlightCoopAndWorldState(&fr_mod, &fr_api, HF_STATE_SHIP, 20000);
+    assert(FindHfLogContaining("trig=lobby_drop") == NULL); /* Fresh join is NOT a migration drop! */
+
+    /* Stale MbiSpanCache / unmapped heap page proof (H7.1):
+     * Pre-populate TLS MbiSpanCache with mock_lu and mock_pm as RW, then protect them PAGE_NOACCESS directly via
+     * Win32 VirtualProtect (bypassing Detour_NtProtectVirtualMemory so g_mbi_cache_epoch does NOT advance!).
+     * PollFlightCoopAndWorldState MUST fail closed via hf->read AND ReadProcessMemory fallback with ZERO crash! */
+    atomic_store(&g_mbi_tls_cache_enabled, 1);
+    MbiSpanCache local_fb;
+    MbiSpanCache *tls = AcquireMbiCache(&local_fb);
+    assert(IsReadableSpanCached(tls, (uintptr_t)mock_lu + 0xB398u, 0x18u) == 1);
+    assert(IsReadableSpanCached(tls, (uintptr_t)mock_pm + 0x84u, sizeof(uint32_t)) == 1);
+
+    DWORD old_prot_lu = 0u, old_prot_pm = 0u;
+    assert(VirtualProtect(mock_lu, 0xC000u, PAGE_NOACCESS, &old_prot_lu));
+    assert(VirtualProtect(mock_pm, page, PAGE_NOACCESS, &old_prot_pm));
+    /* Both hf->read path and ReadProcessMemory fallback path survive PAGE_NOACCESS despite warm TLS MbiSpanCache! */
+    PollFlightCoopAndWorldState(&fr_mod, &fr_api, HF_STATE_SHIP, 20500);
+    fr_api.read = NULL;
+    PollFlightCoopAndWorldState(&fr_mod, &fr_api, HF_STATE_SHIP, 21000);
+
+    atomic_store(&g_mbi_tls_cache_enabled, 0);
+    assert(VirtualFree(mock_lu, 0u, MEM_RELEASE));
+    assert(VirtualFree(mock_pm, 0u, MEM_RELEASE));
+    assert(VirtualFree(mock_game, 0u, MEM_RELEASE));
+    assert(VirtualFree(mock_gm, 0u, MEM_RELEASE));
+    FlightResetForTests();
+    g_hf = NULL;
+    self = NULL;
+    printf("  PASS Test 10 (v0.3.10 H1 live ship RenderFlush + 4-state wakes, H2 <=48-char lobby_drop tag, H7.1 1-tick migration & safe reads)\n");
+}
+
 int main(int argc, char** argv)
 {
     const char* capture_arg = (argc >= 2) ? argv[1] : NULL;
@@ -2853,6 +3288,7 @@ int main(int argc, char** argv)
     Test7_TlsMbiSpanCacheAndBatchDepth();
     Test8_CoopFlightRecorderBreadcrumbs();
     Test9_PostQuitCleanProcessExitBypass();
+    Test10_V0310_H1_H2_H71_Regressions();
 
     if (g_drain_tls_index != TLS_OUT_OF_INDEXES)
     {
