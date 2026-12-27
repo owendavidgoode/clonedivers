@@ -38,6 +38,7 @@ public static partial class PackArtifactEngine
     internal static Func<string, string, bool>? HardLinkOverrideForTests { get; set; }
     internal static Func<string, string>? VolumeKeyOverrideForTests { get; set; }
     internal static Action<string>? AfterCopyHandleClosedForTests { get; set; }
+    internal static Action<string>? BetweenResealHandlesForTests { get; set; }
 
     [DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -320,6 +321,7 @@ public static partial class PackArtifactEngine
             throw new FileNotFoundException("Managed pack file is missing.", full);
 
         bool cacheHit = false;
+        Pack.FileSnapshot preSealVerifiedSnap;
         Pack.FileSnapshot? verifiedHandleSnap = null;
         long verifiedMtimeTicks = 0;
         long verifiedCtimeTicks = 0;
@@ -380,18 +382,71 @@ public static partial class PackArtifactEngine
                     throw new InvalidDataException($"Managed file changed during SHA-256 verification: {Path.GetFileName(full)}");
             }
 
+            preSealVerifiedSnap = snapBefore;
             if (sealReadOnlyWhileLocked)
             {
                 SealFileReadOnlyStrict(full);
                 var afterSealSnap = ReadHandleSnapshot(full, guard.SafeFileHandle);
                 if (afterSealSnap is not { } postSeal || !snapBefore.MatchesInodeAndWriteTime(postSeal, expectedBytes))
                     throw new InvalidDataException($"Managed file changed during read-only sealing: {Path.GetFileName(full)}");
-                verifiedHandleSnap = postSeal;
             }
             else
             {
                 verifiedHandleSnap = snapBefore;
             }
+        }
+
+        if (sealReadOnlyWhileLocked)
+        {
+            BetweenResealHandlesForTests?.Invoke(full);
+
+            // Reopen a finalized FileShare.Read handle after sealing. Whenever USN is unavailable (!CanReuseHash)
+            // OR sealing (or an advisory POSIX writer modifying bytes and restoring mtime during chmod) changed ANY
+            // field of preSealVerifiedSnap (including ChangeTime/ChangeNanos or USN), rehash the finalized handle,
+            // verify snapshot stability afterward, and publish ONLY that verified snapshot.
+            using var postSealGuard = new FileStream(
+                full,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read,
+                BufferSize,
+                FileOptions.SequentialScan);
+            FileSafety.RejectLink(full);
+            var sealedMeta = new FileInfo(full);
+            sealedMeta.Refresh();
+            if (!sealedMeta.Exists ||
+                (sealedMeta.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                (sealedMeta.Attributes & FileAttributes.ReadOnly) == 0 ||
+                sealedMeta.Length != expectedBytes ||
+                postSealGuard.Length != expectedBytes ||
+                ReadHandleSnapshot(full, postSealGuard.SafeFileHandle) is not { } finalizedSealSnap ||
+                !preSealVerifiedSnap.MatchesInodeAndWriteTime(finalizedSealSnap, expectedBytes))
+            {
+                cache?.TryRemove(full, out _);
+                throw new InvalidDataException($"Managed file changed during read-only sealing: {Path.GetFileName(full)}");
+            }
+
+            if (!CanReuseHash(finalizedSealSnap) || finalizedSealSnap != preSealVerifiedSnap)
+            {
+                string postSealSha = expectedBytes == 0
+                    ? PackFile.EmptySha
+                    : Convert.ToHexString(SHA256.HashData(postSealGuard)).ToLowerInvariant();
+                if (!postSealSha.Equals(expectedSha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    cache?.TryRemove(full, out _);
+                    throw new InvalidDataException($"Managed file SHA-256 mismatch after read-only sealing: {Path.GetFileName(full)}");
+                }
+                if (ReadHandleSnapshot(full, postSealGuard.SafeFileHandle) != finalizedSealSnap)
+                {
+                    cache?.TryRemove(full, out _);
+                    throw new InvalidDataException($"Managed file changed during post-seal SHA-256 verification: {Path.GetFileName(full)}");
+                }
+                cacheHit = false;
+            }
+
+            verifiedHandleSnap = finalizedSealSnap;
+            verifiedMtimeTicks = sealedMeta.LastWriteTimeUtc.Ticks;
+            verifiedCtimeTicks = sealedMeta.CreationTimeUtc.Ticks;
         }
 
         if (!cacheHit && verifiedHandleSnap is { } handleAnchor)

@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 import urllib.error
+import zipfile
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -551,25 +552,22 @@ class PrePublishReceiptAndDryRunTests(unittest.TestCase):
         self.assertEqual(backing["totalAssetsExpected"], 48)
         self.assertEqual(backing["totalAssetsVerified"], 48)
         self.assertEqual(backing["cdelta1HeadersVerified"], 17)
-        gp_rep = backing.get("gameplayCatalog") or backing["gameplayCatalogR33"]
-        cl_rep = backing.get("clonesPack") or backing["clonesPackR55"]
-        em_rep = backing.get("empirePack") or backing["empirePackR74"]
-        self.assertEqual(gp_rep["verifiedCount"], 19)
-        self.assertEqual(gp_rep["hfModUrlCount"], 0)
-        self.assertEqual(cl_rep["verifiedCount"], 12)
-        self.assertEqual(cl_rep["totalBytes"], 31855160)
-        self.assertEqual(cl_rep["cdeltaCount"], 6)
-        self.assertEqual(cl_rep["hfModUrlCount"], 0)
-        self.assertEqual(em_rep["verifiedCount"], 17)
-        self.assertEqual(em_rep["totalBytes"], 42668897)
-        self.assertEqual(em_rep["cdeltaCount"], 11)
-        self.assertEqual(em_rep["hfModUrlCount"], 0)
+        # Archived v2.8.0 pre_publish_audit.json fixture schema:
+        self.assertEqual(backing["gameplayCatalogR33"]["verifiedCount"], 19)
+        self.assertEqual(backing["gameplayCatalogR33"]["hfModUrlCount"], 0)
+        self.assertEqual(backing["clonesPackR55"]["verifiedCount"], 12)
+        self.assertEqual(backing["clonesPackR55"]["totalBytes"], 31855160)
+        self.assertEqual(backing["clonesPackR55"]["cdeltaCount"], 6)
+        self.assertEqual(backing["clonesPackR55"]["hfModUrlCount"], 0)
+        self.assertEqual(backing["empirePackR74"]["verifiedCount"], 17)
+        self.assertEqual(backing["empirePackR74"]["totalBytes"], 42668897)
+        self.assertEqual(backing["empirePackR74"]["cdeltaCount"], 11)
+        self.assertEqual(backing["empirePackR74"]["hfModUrlCount"], 0)
 
         staged = receipt["stagedCiAndFeedsAudit"]
         self.assertTrue(staged["passed"])
-        feeds_rep = staged.get("feeds") or staged["feedsV280"]
-        self.assertTrue(feeds_rep["allEcdsaSignaturesValid"])
-        self.assertTrue(feeds_rep["allJsonNonAppPreserved"])
+        self.assertTrue(staged["feedsV280"]["allEcdsaSignaturesValid"])
+        self.assertTrue(staged["feedsV280"]["allJsonNonAppPreserved"])
         self.assertTrue(staged["linuxCi"]["forgeChannelSignatureValid"])
 
         wt_v28 = Path(r"C:\Users\goode\Clonedivers-QA\v26\wt-v28")
@@ -722,6 +720,84 @@ class Version290AndSignReleaseTests(unittest.TestCase):
         self.assertEqual(rep["version"], "2.9.0")
         self.assertEqual(rep["publicReleaseAssetsVerified"], 7)
         self.assertEqual(rep["signedFeedsVerified"], 3)
+
+        # Verify live audit_published_backing_urls emits strictly generalized v2.9.0 report keys (no legacy R33/R55/R74 keys):
+        zip_buf = io.BytesIO()
+        with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("hellforge-mod.json", '{"id":"test"}')
+        zip_payload = zip_buf.getvalue()
+        zip_sha = hashlib.sha256(zip_payload).hexdigest()
+        shard_payload = b"PACK-SHARD-V290"
+        shard_sha = hashlib.sha256(shard_payload).hexdigest()
+
+        with tempfile.TemporaryDirectory() as tmp_backing:
+            b_wt = Path(tmp_backing)
+            res_dir = b_wt / "Clonedivers" / "Resources"
+            res_dir.mkdir(parents=True)
+            gp_arts = [
+                {
+                    "Id": f"mod.{idx}",
+                    "Bytes": len(zip_payload),
+                    "Sha256": zip_sha,
+                    "Url": f"https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-27-r34/m{idx}.zip",
+                }
+                for idx in range(19)
+            ]
+            (res_dir / "forge-gameplay-build25480438-r34.json").write_text(
+                json.dumps({"Id": "build25480438-r34", "GameBuild": "25480438", "Artifacts": gp_arts}),
+                encoding="utf-8",
+            )
+            for pack_file, pack_ver in (("hellforge-clones-r56.json", "2026.12.27-r56"), ("hellforge-empire-r75.json", "2026.12.27-r75")):
+                tag = f"pack-{pack_ver}-files"
+                (res_dir / pack_file).write_text(
+                    json.dumps(
+                        {
+                            "format": 3,
+                            "pack": {
+                                "version": pack_ver,
+                                "files": [
+                                    {
+                                        "name": "a.patch_0",
+                                        "size": len(shard_payload),
+                                        "sha256": shard_sha,
+                                        "url": f"https://github.com/owendavidgoode/clonedivers/releases/download/{tag}/a.patch_0",
+                                    }
+                                ],
+                            },
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+
+            def backing_opener(req: Any, timeout: float = 30.0) -> FakeHttpResponse:
+                u = req.full_url
+                for pack_ver in ("2026.12.27-r56", "2026.12.27-r75"):
+                    tag = f"pack-{pack_ver}-files"
+                    if u.endswith(f"/releases/tags/{tag}"):
+                        return FakeHttpResponse(
+                            json.dumps(
+                                {
+                                    "tag_name": tag,
+                                    "draft": False,
+                                    "assets": [{"name": "a.patch_0", "size": len(shard_payload), "digest": f"sha256:{shard_sha}"}],
+                                }
+                            ).encode("utf-8")
+                        )
+                    if u == f"https://github.com/owendavidgoode/clonedivers/releases/download/{tag}/a.patch_0":
+                        return FakeHttpResponse(shard_payload)
+                if "/releases/download/forge-mods-2026-12-27-r34/" in u:
+                    return FakeHttpResponse(zip_payload)
+                raise AssertionError(f"Unexpected backing URL: {u}")
+
+            live_backing = v280.audit_published_backing_urls(wt_root=b_wt, workers=2, opener=backing_opener, version="2.9.0")
+
+        self.assertTrue(live_backing["passed"], f"Expected backing audit pass, got {live_backing['failures']}")
+        self.assertEqual(live_backing["gameplayCatalog"]["verifiedCount"], 19)
+        self.assertEqual(live_backing["clonesPack"]["verifiedCount"], 1)
+        self.assertEqual(live_backing["empirePack"]["verifiedCount"], 1)
+        self.assertNotIn("gameplayCatalogR33", live_backing)
+        self.assertNotIn("clonesPackR55", live_backing)
+        self.assertNotIn("empirePackR74", live_backing)
 
     @unittest.skipUnless(sys.platform == "win32", "Windows PowerShell sign-release.ps1 test")
     def test_sign_release_ps1_preserves_100pct_of_raw_non_app_bytes(self) -> None:

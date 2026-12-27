@@ -1050,6 +1050,7 @@ public static class HellForgePack
         foreach (var (targetPath, hash, expectedSize, exactSnap) in written)
         {
             FileSafety.RejectLink(targetPath);
+            Pack.FileSnapshot preSealVerifiedAnchor;
             Pack.FileSnapshot preCloseSealAnchor;
             await using (var verifyStream = new FileStream(
                 targetPath,
@@ -1084,25 +1085,32 @@ public static class HellForgePack
                     }
                 }
 
-                // Mandatory strict ReadOnly sealing while verifyStream (FileShare.Read) blocks concurrent writers/deleters:
+                if (lockedPreSealSnap is not { } verifiedBeforeSeal ||
+                    PackArtifactEngine.ReadHandleSnapshot(targetPath, verifyStream.SafeFileHandle) != verifiedBeforeSeal)
+                {
+                    throw new InvalidDataException($"Export file changed during verification: {Path.GetFileName(targetPath)}");
+                }
+
+                // Mandatory strict ReadOnly sealing while verifyStream (FileShare.Read) blocks concurrent Windows writers/deleters:
                 PackArtifactEngine.SealFileReadOnlyStrict(targetPath);
 
                 var lockedAfterAttrSnap = PackArtifactEngine.ReadHandleSnapshot(targetPath, verifyStream.SafeFileHandle);
-                if (lockedPreSealSnap is not { } preAnchor ||
-                    lockedAfterAttrSnap is not { } attrAnchor ||
-                    !preAnchor.MatchesInodeAndWriteTime(attrAnchor, expectedSize))
+                if (lockedAfterAttrSnap is not { } attrAnchor ||
+                    !verifiedBeforeSeal.MatchesInodeAndWriteTime(attrAnchor, expectedSize))
                 {
                     throw new InvalidDataException($"Export file changed during receipt sealing: {Path.GetFileName(targetPath)}");
                 }
+                preSealVerifiedAnchor = verifiedBeforeSeal;
                 preCloseSealAnchor = attrAnchor;
             }
 
             BetweenExportSealHandlesForTests?.Invoke(targetPath);
 
-            // Now that verifyStream closed (finalizing NTFS USN_REASON_CLOSE from ReadOnly attribute application),
-            // capture the finalized post-seal FileSnapshot from an open FileShare.Read handle. Whenever ANY field of
-            // finalizedSnap (including NTFS USN alone) differs from preCloseSealAnchor, re-verify SHA-256 directly
-            // from this locked handle before trusting finalizedSnap as the cache anchor.
+            // Capture the finalized post-seal FileSnapshot from an open FileShare.Read handle. Whenever USN is
+            // unavailable (!CanReuseHash) OR ANY field of finalizedSnap (including ChangeTime/ChangeNanos on POSIX
+            // or USN on Windows) differs from the pre-seal verified snapshot (preSealVerifiedAnchor), re-verify
+            // SHA-256 directly from this finalized handle and confirm snapshot stability afterward before trusting
+            // finalizedSnap for receipt or hash-cache publication.
             Pack.FileSnapshot postSealHandleAnchor;
             string lockedFullName;
             long lockedMtimeTicks;
@@ -1131,7 +1139,8 @@ public static class HellForgePack
                     throw new InvalidDataException($"Export file changed during receipt sealing: {Path.GetFileName(targetPath)}");
                 }
 
-                if (finalizedSnap != preCloseSealAnchor)
+                if (!PackArtifactEngine.CanReuseHash(finalizedSnap) ||
+                    finalizedSnap != preSealVerifiedAnchor)
                 {
                     if (expectedSize > 0)
                     {

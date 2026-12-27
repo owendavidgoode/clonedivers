@@ -1244,6 +1244,106 @@ internal static class V29FeaturesTests
             "HellForgePack.ExportAsync rehashes on a USN-only change in the interval between seal handles and rejects modified bytes before receipt/cache publication");
         if (Directory.Exists(betweenHandlesDir))
             HellForgePack.DeleteStorageFolder(prefetchRoot, betweenHandlesDir);
+
+        // (i) Journal-free Windows (`Usn == 0`) same-tick rewrite between seal handles AND advisory-lock (`ctime`-changing,
+        //     `mtime`-restored) rewrite during both ExportAsync sealing and managed-folder resealing:
+        var noUsnDir = Path.Combine(prefetchRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
+        var noUsnTarget = Path.Combine(noUsnDir, files[1].Name);
+        var noUsnPlan = new HellForgePack.Plan(
+            selection with { Files = [files[1]] },
+            noUsnDir,
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [files[1].Sha256] = agedDonorBlob });
+        Pack.FileSnapshot? noUsnFrozenSnap = null;
+        bool injectedNoUsnRewrite = false;
+        bool noUsnRewriteRejected = false;
+        using (new Clonedivers.ModeRollbackTests.SnapshotScope((simPath, actual) =>
+        {
+            if (injectedNoUsnRewrite &&
+                noUsnFrozenSnap is { } frozenZero &&
+                string.Equals(Path.GetFullPath(simPath), Path.GetFullPath(noUsnTarget), PlatformPaths.Comparison))
+            {
+                return frozenZero with { Usn = 0 }; // Identical 10 fields with Usn == 0 (same-tick journal-free rewrite)
+            }
+            return actual with { Usn = 0 }; // Journal-free volume: all snapshots on the volume report Usn == 0
+        }))
+        {
+            HellForgePack.BetweenExportSealHandlesForTests = intervalPath =>
+            {
+                if (!string.Equals(Path.GetFullPath(intervalPath), Path.GetFullPath(noUsnTarget), PlatformPaths.Comparison))
+                    return;
+                noUsnFrozenSnap = PackArtifactEngine.ReadSnapshot(intervalPath);
+                var savedWriteUtc = File.GetLastWriteTimeUtc(intervalPath);
+                PackArtifactEngine.ClearReadOnlyIfPresent(intervalPath);
+                using (var rw = new FileStream(intervalPath, FileMode.Open, FileAccess.Write, FileShare.None))
+                {
+                    rw.Write(sameInodeModifiedBytes, 0, sameInodeModifiedBytes.Length);
+                    rw.Flush(flushToDisk: true);
+                }
+                File.SetLastWriteTimeUtc(intervalPath, savedWriteUtc);
+                PackArtifactEngine.SealFileReadOnlyStrict(intervalPath);
+                injectedNoUsnRewrite = true;
+            };
+            try
+            {
+                await HellForgePack.ExportAsync(noUsnPlan, download: false, progress: null, ct: CancellationToken.None, availableBytes: _ => long.MaxValue);
+            }
+            catch (InvalidDataException) { noUsnRewriteRejected = true; }
+            finally { HellForgePack.BetweenExportSealHandlesForTests = null; }
+        }
+        PackArtifactEngine.ClearReadOnlyIfPresent(agedDonorBlob);
+        await File.WriteAllBytesAsync(agedDonorBlob, origCacheBytes);
+        File.SetCreationTimeUtc(agedDonorBlob, backdatedUtc);
+        File.SetLastWriteTimeUtc(agedDonorBlob, backdatedUtc);
+        PackArtifactEngine.SealFileReadOnlyStrict(agedDonorBlob);
+        var cacheAfterNoUsn = PackArtifactEngine.LoadHashCache(Path.Combine(prefetchRoot, PackArtifactEngine.HashCacheFileName));
+        check(injectedNoUsnRewrite &&
+              noUsnRewriteRejected &&
+              !File.Exists(Path.Combine(noUsnDir, HellForgePack.ReceiptName)) &&
+              !cacheAfterNoUsn.ContainsKey(Path.GetFullPath(noUsnTarget)),
+            "HellForgePack.ExportAsync rehashes when USN is unavailable (Usn == 0) and rejects same-tick modified bytes before receipt publication");
+        if (Directory.Exists(noUsnDir))
+            HellForgePack.DeleteStorageFolder(prefetchRoot, noUsnDir);
+
+        // Managed-folder resealing (`VerifyFileSha256Locked(..., sealReadOnlyWhileLocked: true)`): simulate an
+        // advisory POSIX writer modifying bytes and restoring `mtime` while sealing changes `ChangeTime`, proving
+        // the finalized handle is rehashed, sealing fails closed, and the modified snapshot is never cached:
+        var resealAdvisoryFile = Path.Combine(cacheGuardDir, "reseal-advisory.patch_0");
+        await File.WriteAllBytesAsync(resealAdvisoryFile, origCacheBytes);
+        File.SetCreationTimeUtc(resealAdvisoryFile, backdatedUtc);
+        File.SetLastWriteTimeUtc(resealAdvisoryFile, backdatedUtc);
+        var resealAdvisoryCache = new System.Collections.Concurrent.ConcurrentDictionary<string, PackArtifactEngine.CachedArtifactStamp>(PlatformPaths.Comparer);
+        // Pre-seed a valid pre-seal stamp so cacheHit == true on the initial pre-seal check:
+        PackArtifactEngine.VerifyFileSha256Locked(resealAdvisoryFile, origCacheBytes.Length, files[1].Sha256, resealAdvisoryCache, sealReadOnlyWhileLocked: false);
+        bool preSeededResealCache = resealAdvisoryCache.ContainsKey(Path.GetFullPath(resealAdvisoryFile));
+        bool injectedAdvisoryResealRewrite = false;
+        bool advisoryResealRejected = false;
+        PackArtifactEngine.BetweenResealHandlesForTests = resealPath =>
+        {
+            if (!string.Equals(Path.GetFullPath(resealPath), Path.GetFullPath(resealAdvisoryFile), PlatformPaths.Comparison))
+                return;
+            var savedWriteUtc = File.GetLastWriteTimeUtc(resealPath);
+            PackArtifactEngine.ClearReadOnlyIfPresent(resealPath);
+            using (var rw = new FileStream(resealPath, FileMode.Open, FileAccess.Write, FileShare.None))
+            {
+                rw.Write(sameInodeModifiedBytes, 0, sameInodeModifiedBytes.Length);
+                rw.Flush(flushToDisk: true);
+            }
+            File.SetLastWriteTimeUtc(resealPath, savedWriteUtc);
+            PackArtifactEngine.SealFileReadOnlyStrict(resealPath);
+            injectedAdvisoryResealRewrite = true;
+        };
+        try
+        {
+            PackArtifactEngine.VerifyFileSha256Locked(resealAdvisoryFile, origCacheBytes.Length, files[1].Sha256, resealAdvisoryCache, sealReadOnlyWhileLocked: true);
+        }
+        catch (InvalidDataException) { advisoryResealRejected = true; }
+        finally { PackArtifactEngine.BetweenResealHandlesForTests = null; }
+        check(preSeededResealCache &&
+              injectedAdvisoryResealRewrite &&
+              advisoryResealRejected &&
+              !resealAdvisoryCache.ContainsKey(Path.GetFullPath(resealAdvisoryFile)),
+            "VerifyFileSha256Locked rehashes the finalized post-seal handle when sealing changes the pre-seal snapshot and evicts modified files from cache");
+
         if (Directory.Exists(agedDonorExportDir))
             HellForgePack.DeleteStorageFolder(prefetchRoot, agedDonorExportDir);
 

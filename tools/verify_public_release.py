@@ -45,7 +45,6 @@ from typing import Any, Callable
 
 REPO_SLUG = "owendavidgoode/clonedivers"
 DEFAULT_VERSION = "2.9.0"
-ExpectedVersion = DEFAULT_VERSION
 EXPECTED_VERSION = DEFAULT_VERSION
 EXPECTED_PREVIOUS_VERSION = "2.8.0"
 EXPECTED_GAME_BUILD = "25480438"
