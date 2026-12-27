@@ -19,6 +19,7 @@
 #define TAC_RADIO_SAMPLE_RATE       24000u
 #define TAC_RADIO_CHIME_FRAMES      8160u   /* 0.34s */
 #define TAC_RADIO_SHOCK_FRAMES      20640u  /* 0.86s */
+#define TAC_RADIO_MAX_PEAK          0.1995f /* -14.001 dBFS ceiling (<= -14 dBFS and <= 0.95f) */
 #define TAC_RADIO_GLOBAL_CD_MS      45000ULL
 #define TAC_RADIO_CATEGORY_CD_MS    120000ULL
 #define TAC_RADIO_TOAST_TTL_MS      3400ULL
@@ -48,6 +49,7 @@ enum {
 
 static SRWLOCK g_tac_radio_lock = SRWLOCK_INIT;
 static volatile LONG g_tac_radio_enabled = 1L;
+static volatile LONG g_tac_radio_volume_pct = 100L;
 static char g_tac_radio_header[48];
 static char g_tac_radio_caption[96];
 static ULONGLONG g_tac_radio_start_ms;
@@ -75,6 +77,8 @@ static uint8_t g_tac_wav_republic[44u + TAC_RADIO_CHIME_FRAMES * 2u];
 static uint8_t g_tac_wav_empire[44u + TAC_RADIO_CHIME_FRAMES * 2u];
 static uint8_t g_tac_wav_shock[44u + TAC_RADIO_SHOCK_FRAMES * 2u];
 static int g_tac_wav_ready;
+static int g_tac_wav_vol_pct;
+static uint32_t g_tac_wav_build_count;
 
 typedef BOOL (WINAPI *TacPlaySoundWFn)(LPCWSTR pszSound, HMODULE hmod, DWORD fdwSound);
 static TacPlaySoundWFn g_tac_play_sound_w;
@@ -117,7 +121,12 @@ static float ChaosTacWindow(float u, float edge)
 
 static void ChaosTacticalRadioEnsureAudio(void)
 {
-    if (g_tac_wav_ready) return;
+    int want_vol = (int)InterlockedCompareExchange(&g_tac_radio_volume_pct, 0L, 0L);
+    if (want_vol < 25) want_vol = 25;
+    if (want_vol > 150) want_vol = 150;
+    if (g_tac_wav_ready && g_tac_wav_vol_pct == want_vol) return;
+    float gain = (float)want_vol / 100.0f;
+
     ChaosTacWriteWavHeader(g_tac_wav_republic, TAC_RADIO_CHIME_FRAMES);
     ChaosTacWriteWavHeader(g_tac_wav_empire, TAC_RADIO_CHIME_FRAMES);
     ChaosTacWriteWavHeader(g_tac_wav_shock, TAC_RADIO_SHOCK_FRAMES);
@@ -175,8 +184,10 @@ static void ChaosTacticalRadioEnsureAudio(void)
             se = lp_e * 0.016f * ChaosTacWindow((t - 0.314f) / 0.026f, 0.30f);
         }
 
-        if (sr > 0.95f) sr = 0.95f; else if (sr < -0.95f) sr = -0.95f;
-        if (se > 0.95f) se = 0.95f; else if (se < -0.95f) se = -0.95f;
+        sr *= gain;
+        se *= gain;
+        if (sr > TAC_RADIO_MAX_PEAK) sr = TAC_RADIO_MAX_PEAK; else if (sr < -TAC_RADIO_MAX_PEAK) sr = -TAC_RADIO_MAX_PEAK;
+        if (se > TAC_RADIO_MAX_PEAK) se = TAC_RADIO_MAX_PEAK; else if (se < -TAC_RADIO_MAX_PEAK) se = -TAC_RADIO_MAX_PEAK;
         int16_t s_rep = (int16_t)(sr * 32767.0f);
         int16_t s_emp = (int16_t)(se * 32767.0f);
         memcpy(g_tac_wav_republic + 44u + (size_t)i * 2u, &s_rep, sizeof s_rep);
@@ -206,11 +217,14 @@ static void ChaosTacticalRadioEnsureAudio(void)
             float w = ChaosTacWindow(u, 0.15f) * expf(-1.5f * u);
             ss = (sinf(6.2831853f * freq * t) + 0.20f * sinf(12.5663706f * freq * t)) * 0.046f * w;
         }
-        if (ss > 0.95f) ss = 0.95f; else if (ss < -0.95f) ss = -0.95f;
+        ss *= gain;
+        if (ss > TAC_RADIO_MAX_PEAK) ss = TAC_RADIO_MAX_PEAK; else if (ss < -TAC_RADIO_MAX_PEAK) ss = -TAC_RADIO_MAX_PEAK;
         int16_t s_shk = (int16_t)(ss * 32767.0f);
         memcpy(g_tac_wav_shock + 44u + (size_t)i * 2u, &s_shk, sizeof s_shk);
     }
+    g_tac_wav_vol_pct = want_vol;
     g_tac_wav_ready = 1;
+    ++g_tac_wav_build_count;
 }
 
 static void ChaosTacticalRadioPlayCue(int cue)
@@ -248,6 +262,16 @@ static void ChaosTacticalRadioSetEnabled(int enabled)
         AcquireSRWLockExclusive(&g_tac_radio_lock);
         g_tac_radio_until_ms = 0ULL;
         ReleaseSRWLockExclusive(&g_tac_radio_lock);
+    }
+}
+
+static void ChaosTacticalRadioSetVolumePct(int vol_pct)
+{
+    if (vol_pct < 25) vol_pct = 25;
+    if (vol_pct > 150) vol_pct = 150;
+    LONG prev = InterlockedExchange(&g_tac_radio_volume_pct, (LONG)vol_pct);
+    if (prev != (LONG)vol_pct && g_tac_wav_ready) {
+        ChaosTacticalRadioEnsureAudio();
     }
 }
 

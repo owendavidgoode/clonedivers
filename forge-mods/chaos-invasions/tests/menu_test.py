@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the shipped Chaos 0.5.107 Lua bridge with the standalone LuaJIT DLL (zero game launch)."""
+"""Exercise the shipped Chaos 0.5.108 Lua bridge with the standalone LuaJIT DLL (zero game launch)."""
 from __future__ import annotations
 
 import ctypes
@@ -10,8 +10,10 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+QA_DLL = Path('C:/Users/goode/Clonedivers-QA/qa/r22-24/HellForge/game/bin/lua51.dll')
 LAB_DLL = Path('D:/ClaudeWork/clonedivers-lab/hang-integration-reviewed-astra/inputs/lua-vm/lua51.dll')
 DLL = (Path(os.environ['CHAOS_LUA51_PATH']) if os.environ.get('CHAOS_LUA51_PATH')
+       else QA_DLL if QA_DLL.exists()
        else LAB_DLL if LAB_DLL.exists() else Path('D:/HellForge/game/bin/lua51.dll'))
 
 
@@ -976,7 +978,7 @@ return checks
     proof = {
         'passed': True,
         'checks': count,
-        'version': '0.5.107',
+        'version': '0.5.108',
         'runtime': str(DLL),
         'runtime_sha256': hashlib.sha256(DLL.read_bytes()).hexdigest(),
         'source_sha256': hashlib.sha256(source.encode()).hexdigest(),
@@ -984,7 +986,7 @@ return checks
         'game_launched': False,
     }
     (out_dir / 'menu-tests.json').write_text(json.dumps(proof, indent=2) + '\n', encoding='utf-8')
-    print(f'PASS {count} LuaJIT menu checks (0.5.107); mocked IO; no game launch')
+    print(f'PASS {count} LuaJIT menu checks (0.5.108); mocked IO; no game launch')
     return 0
 
 

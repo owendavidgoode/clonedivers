@@ -2759,16 +2759,66 @@ static uint32_t* mock_squad_constructor(uint32_t* out, uint64_t type, void* crea
     return out;
 }
 
+static unsigned g_test_pkg_req_calls = 0u;
+static unsigned g_test_pkg_rel_calls = 0u;
+static unsigned g_test_pkg_double_frees = 0u;
+struct MockSeafPkgEntry { uint64_t key; uint64_t ref; };
+static MockSeafPkgEntry g_mock_seaf_pkg_entries[64];
+
+static void mock_seaf_pkg_request(void* sys, const uint64_t* ids, uint32_t count)
+{
+    (void)sys;
+    for (uint32_t c = 0u; c < count; ++c) {
+        ++g_test_pkg_req_calls;
+        uint64_t id = ids[c];
+        int free_slot = -1;
+        for (int i = 0; i < 64; ++i) {
+            if (g_mock_seaf_pkg_entries[i].key == id) {
+                ++g_mock_seaf_pkg_entries[i].ref;
+                free_slot = -2;
+                break;
+            }
+            if (free_slot == -1 && g_mock_seaf_pkg_entries[i].key == ~0ULL) free_slot = i;
+        }
+        if (free_slot >= 0) {
+            g_mock_seaf_pkg_entries[free_slot].key = id;
+            g_mock_seaf_pkg_entries[free_slot].ref = 1ULL;
+        }
+    }
+}
+
+static void mock_seaf_pkg_release(void* sys, const uint64_t* ids, uint32_t count)
+{
+    (void)sys;
+    for (uint32_t c = 0u; c < count; ++c) {
+        ++g_test_pkg_rel_calls;
+        uint64_t id = ids[c];
+        bool found = false;
+        for (int i = 0; i < 64; ++i) {
+            if (g_mock_seaf_pkg_entries[i].key == id) {
+                found = true;
+                if (g_mock_seaf_pkg_entries[i].ref == 0ULL) ++g_test_pkg_double_frees;
+                else --g_mock_seaf_pkg_entries[i].ref;
+                break;
+            }
+        }
+        if (!found) ++g_test_pkg_double_frees;
+    }
+}
+
 void* seaf::test_native(unsigned rva)
 {
-    require(rva == 0xFD9710, "unexpected native call in delivery fixture");
-    return (void*)mock_squad_constructor;
+    if (rva == 0xFD9710u) return (void*)mock_squad_constructor;
+    if (rva == seaf::package_request_rva) return (void*)mock_seaf_pkg_request;
+    if (rva == seaf::package_release_rva) return (void*)mock_seaf_pkg_release;
+    require(false, "unexpected native call in delivery fixture");
+    return nullptr;
 }
 
 static void verify_support_beacons(HfApi& api)
 {
     const auto saved = api;
-    const auto old_state = g_mock_state, old_role = g_mock_role;
+    const auto old_state = g_mock_state, old_role = g_mock_role, old_mode = g_mock_mission_mode;
     g_mock_state = HF_STATE_MISSION;
     g_mock_role = HF_SESSION_HOST;
     seaf::game = g_fake_game;
@@ -2965,9 +3015,373 @@ static void verify_support_beacons(HfApi& api)
     api = saved;
     g_mock_state = old_state;
     g_mock_role = old_role;
+    g_mock_mission_mode = old_mode;
     init_mock_world();
 }
 
+static bool g_v29_null_director_on_ship = false;
+static uintptr_t g_v29_fake_exe = 0x0000018000000000ULL;
+static uint8_t g_v29_pkg_sys[32];
+static unsigned g_v29_load_pkg_calls = 0u;
+static uint64_t g_v29_exe_pkg_ids[8];
+static uint8_t g_v29_exe_part_obj[32];
+static uintptr_t g_v29_exe_part_arr[1];
+static uint8_t g_v29_exe_pkg_objs[8][64];
+static uintptr_t g_v29_exe_pkg_list[8];
+static uint8_t g_v29_exe_res_mgr[256];
+static uint8_t g_v29_exe_mgr[600];
+static uint8_t g_v29_exe_root[1100];
+
+static void verify_v29_coop_hardening(HfApi& api)
+{
+    const auto saved = api;
+    const auto old_state = g_mock_state, old_role = g_mock_role, old_mode = g_mock_mission_mode;
+
+    /* Set up mock pkg_sys (game + package_system_rva) & fake exe package residency list for the 4 uncatalogued packages */
+    for (int i = 0; i < 64; ++i) {
+        g_mock_seaf_pkg_entries[i].key = ~0ULL;
+        g_mock_seaf_pkg_entries[i].ref = 0ULL;
+    }
+    memset(g_v29_pkg_sys, 0, sizeof g_v29_pkg_sys);
+    uintptr_t entries_ptr = (uintptr_t)g_mock_seaf_pkg_entries;
+    uint32_t pkg_cap = 64u;
+    uint64_t empty_k = ~0ULL;
+    memcpy(g_v29_pkg_sys + 0, &entries_ptr, 8);
+    memcpy(g_v29_pkg_sys + 8, &pkg_cap, 4);
+    memcpy(g_v29_pkg_sys + 16, &empty_k, 8);
+
+    static const uint64_t kUncat[4] = {
+        0x6EB59430A00A525Cull, 0x522BE23400CC6086ull,
+        0x73CFBBF2E883AF96ull, 0xF230D2D2ADCC034Aull
+    };
+    memset(g_v29_exe_part_obj, 0, sizeof g_v29_exe_part_obj);
+    uint32_t part_ready = 4u;
+    memcpy(g_v29_exe_part_obj + 28, &part_ready, 4);
+    g_v29_exe_part_arr[0] = (uintptr_t)g_v29_exe_part_obj;
+    for (int i = 0; i < 4; ++i) {
+        g_v29_exe_pkg_ids[i] = kUncat[i];
+        memset(g_v29_exe_pkg_objs[i], 0, sizeof g_v29_exe_pkg_objs[i]);
+        uint32_t one_part = 1u;
+        uintptr_t parr = (uintptr_t)g_v29_exe_part_arr;
+        memcpy(g_v29_exe_pkg_objs[i] + 16, &kUncat[i], 8);
+        memcpy(g_v29_exe_pkg_objs[i] + 24, &one_part, 4);
+        memcpy(g_v29_exe_pkg_objs[i] + 32, &parr, 8);
+        g_v29_exe_pkg_list[i] = (uintptr_t)g_v29_exe_pkg_objs[i];
+    }
+    memset(g_v29_exe_res_mgr, 0, sizeof g_v29_exe_res_mgr);
+    uint32_t exe_pkg_cnt = 4u;
+    uintptr_t plist_ptr = (uintptr_t)g_v29_exe_pkg_list;
+    memcpy(g_v29_exe_res_mgr + 128, &exe_pkg_cnt, 4);
+    memcpy(g_v29_exe_res_mgr + 136, &plist_ptr, 8);
+    memset(g_v29_exe_mgr, 0, sizeof g_v29_exe_mgr);
+    uintptr_t rmgr_ptr = (uintptr_t)g_v29_exe_res_mgr;
+    memcpy(g_v29_exe_mgr + 520, &rmgr_ptr, 8);
+    memset(g_v29_exe_root, 0, sizeof g_v29_exe_root);
+    uintptr_t emgr_ptr = (uintptr_t)g_v29_exe_mgr;
+    memcpy(g_v29_exe_root + 1024, &emgr_ptr, 8);
+
+    api.module_base = [](const char* name, size_t* sz) -> uintptr_t {
+        if (name && strcmp(name, "helldivers2.exe") == 0) {
+            if (sz) *sz = 0x3000000u;
+            return g_v29_fake_exe;
+        }
+        if (sz) *sz = 0x4000000u;
+        return g_fake_game;
+    };
+    api.load_package = [](HfMod*, uint64_t) -> int {
+        ++g_v29_load_pkg_calls;
+        return HF_PACKAGE_RESIDENT;
+    };
+    api.read_code = [](uintptr_t at, void* out, size_t n) -> int {
+        for (const auto& pin : seaf_pins) {
+            if (at == g_fake_game + pin.rva && n == strlen(pin.hex) / 2u) {
+                for (size_t i = 0; i < n; ++i) sscanf(pin.hex + i * 2u, "%2hhx", (unsigned char*)out + i);
+                return 0;
+            }
+        }
+        if (at == g_fake_game + seaf::package_request_rva && n == strlen(seaf::package_request_proof) / 2u) {
+            for (size_t i = 0; i < n; ++i) sscanf(seaf::package_request_proof + i * 2u, "%2hhx", (unsigned char*)out + i);
+            return 0;
+        }
+        if (at == g_fake_game + seaf::package_release_rva && n == strlen(seaf::package_release_proof) / 2u) {
+            for (size_t i = 0; i < n; ++i) sscanf(seaf::package_release_proof + i * 2u, "%2hhx", (unsigned char*)out + i);
+            return 0;
+        }
+        return 1;
+    };
+    api.read = [](uintptr_t at, void* out, size_t n) -> int {
+        if (g_v29_null_director_on_ship && at == g_fake_game + DIRECTOR_RVA && n == 8u) {
+            uintptr_t zero = 0u;
+            memcpy(out, &zero, 8u);
+            return 0;
+        }
+        if (at == g_fake_game + seaf::package_system_rva && n == 8u) {
+            uintptr_t sys = (uintptr_t)g_v29_pkg_sys;
+            memcpy(out, &sys, 8u);
+            return 0;
+        }
+        if (at == g_v29_fake_exe + 27329032u && n == 8u) {
+            uintptr_t root = (uintptr_t)g_v29_exe_root;
+            memcpy(out, &root, 8u);
+            return 0;
+        }
+        if (at == g_fake_game + 58504704u + 116u * 8u && n == 8u) {
+            uintptr_t row = (uintptr_t)g_strat_def_116;
+            memcpy(out, &row, 8u);
+            return 0;
+        }
+        const unsigned def[0x118 / 4] = {3257524892u,2,0,222864895u,1,0,4203048215u,2,0,2356301476u,1,0,
+                                         0,0,0,0,0,0,0,0,0,0,0,0,SEAF_TAG};
+        const auto base = g_fake_game + SEAF_DEF_RVA;
+        if (at >= base && at + n <= base + sizeof def) {
+            memcpy(out, (const uint8_t*)def + (at - base), n);
+            return 0;
+        }
+        if (at == g_fake_game + 0x21CB890u && n == 8u) {
+            uintptr_t p = (uintptr_t)g_factory_obj + 0x9000u;
+            memcpy(out, &p, n);
+            return 0;
+        }
+        if (at == g_fake_game + 0x21CB898u && n == 4u) {
+            unsigned count = 6u;
+            memcpy(out, &count, n);
+            return 0;
+        }
+        if (at >= 0x10000u && (
+            (at >= (uintptr_t)g_v29_pkg_sys && at + n <= (uintptr_t)g_v29_pkg_sys + sizeof g_v29_pkg_sys) ||
+            (at >= (uintptr_t)g_mock_seaf_pkg_entries && at + n <= (uintptr_t)g_mock_seaf_pkg_entries + sizeof g_mock_seaf_pkg_entries) ||
+            (at >= (uintptr_t)g_v29_exe_root && at + n <= (uintptr_t)g_v29_exe_root + sizeof g_v29_exe_root) ||
+            (at >= (uintptr_t)g_v29_exe_mgr && at + n <= (uintptr_t)g_v29_exe_mgr + sizeof g_v29_exe_mgr) ||
+            (at >= (uintptr_t)g_v29_exe_res_mgr && at + n <= (uintptr_t)g_v29_exe_res_mgr + sizeof g_v29_exe_res_mgr) ||
+            (at >= (uintptr_t)g_v29_exe_pkg_list && at + n <= (uintptr_t)g_v29_exe_pkg_list + sizeof g_v29_exe_pkg_list) ||
+            (at >= (uintptr_t)g_v29_exe_pkg_objs && at + n <= (uintptr_t)g_v29_exe_pkg_objs + sizeof g_v29_exe_pkg_objs) ||
+            (at >= (uintptr_t)g_v29_exe_part_arr && at + n <= (uintptr_t)g_v29_exe_part_arr + sizeof g_v29_exe_part_arr) ||
+            (at >= (uintptr_t)g_v29_exe_part_obj && at + n <= (uintptr_t)g_v29_exe_part_obj + sizeof g_v29_exe_part_obj))) {
+            memcpy(out, (const void*)at, n);
+            return 0;
+        }
+        return mock_read(at, out, n);
+    };
+
+    /* ---- 1. H4 & H7.3(B): Joiner skips HF_STATE_SHIP package warmup; Host warms on HF_STATE_SHIP with NULL director
+     *         ([game.dll+0x3326D10] == 0) without latching failed=true; and RefcountedPackageRelease (0x12FE4E0)
+     *         symmetrically releases held_packages on teardown without double-freeing! ---- */
+    init_mock_world();
+    seaf::api = &api;
+    seaf::mod = g_mod;
+    seaf::game = g_fake_game;
+    seaf::held_packages.clear();
+    seaf::failed = false;
+    seaf::prepared = true;
+    seaf::assets_ready = false;
+    seaf::asset_wait = 0.0f;
+    seaf::asset_elapsed = 0.0f;
+    seaf::patrol_package = kUncat[0];
+    g_v29_load_pkg_calls = 0u;
+    g_test_pkg_req_calls = g_test_pkg_rel_calls = g_test_pkg_double_frees = 0u;
+    g_v29_null_director_on_ship = true;
+
+    /* Joiner on HF_STATE_SHIP -> zero package requests! */
+    g_mock_state = HF_STATE_SHIP;
+    g_mock_role = HF_SESSION_JOINER;
+    seaf::Tick(g_mod, 0.6f, nullptr);
+    CHECK(g_v29_load_pkg_calls == 0u && g_test_pkg_req_calls == 0u && !seaf::assets_ready && !seaf::failed,
+          "H4: non-host joiner skips HF_STATE_SHIP squad package warmup burst");
+
+    /* Host on HF_STATE_SHIP with NULL [game.dll+0x3326D10] -> warms all packages cleanly without null-director brick! */
+    g_mock_role = HF_SESSION_HOST;
+    seaf::Tick(g_mod, 0.6f, nullptr);
+    CHECK(seaf::assets_ready && !seaf::failed && g_test_pkg_req_calls == 4u && seaf::held_packages.size() == 4u,
+          "H4: HF_STATE_SHIP host warmup succeeds with null AI director without latching failed=true");
+    g_v29_null_director_on_ship = false;
+
+    /* Simulate 1 shared external ref (ref == 2) on kUncat[0] and 1 engine-evicted entry (ref == 0) on kUncat[1] */
+    for (int i = 0; i < 64; ++i) {
+        if (g_mock_seaf_pkg_entries[i].key == kUncat[0]) g_mock_seaf_pkg_entries[i].ref = 2ULL;
+        if (g_mock_seaf_pkg_entries[i].key == kUncat[1]) g_mock_seaf_pkg_entries[i].ref = 0ULL;
+    }
+    CHECK(hellforge_mod_unload(&api, g_mod, HF_UNLOAD_REPLACE) == 0, "hellforge_mod_unload succeeds cleanly");
+    CHECK(g_test_pkg_rel_calls == 3u && g_test_pkg_double_frees == 0u &&
+          seaf::held_packages.empty() && !seaf::assets_ready,
+          "H7.3(B): RefcountedPackageRelease (0x12FE4E0) releases only ref>=1 held_packages with zero double-frees");
+    for (int i = 0; i < 64; ++i) {
+        if (g_mock_seaf_pkg_entries[i].key == kUncat[0]) {
+            CHECK(g_mock_seaf_pkg_entries[i].ref == 1ULL, "H7.3(B): externally shared package decrements 2 -> 1");
+        } else if (g_mock_seaf_pkg_entries[i].key != ~0ULL) {
+            CHECK(g_mock_seaf_pkg_entries[i].ref == 0ULL, "H7.3(B): exclusive held packages decrement to 0");
+        }
+    }
+    /* Restore active worker & delivery state for subsequent tests */
+    InterlockedExchange(&g_worker_stop, 0);
+    seaf::deliveries_retired = false;
+    seaf::squad_buffers_retired = false;
+    seaf::assets_ready = true;
+
+    /* ---- 2. H5: Bounded UnverifiedShuttle ownership & 25.0s gone-reclamation (no permanent 18-troop brick!) ---- */
+    g_mock_state = HF_STATE_MISSION;
+    g_mock_role = HF_SESSION_HOST;
+    g_mock_mission_mode = 3u;
+    init_mock_world();
+    g_strat_payload_buf[0] = seaf::cargo_resource;
+    g_strat_payload_buf[1] = seaf::shuttle_resource;
+    HeavyResetCallSession();
+    HeavyClearInflightSeaf();
+    bundled_squads_exit();
+    seaf::Tick(g_mod, 0.016f, nullptr);
+    seaf::prepared = seaf::assets_ready = true;
+    g_settings_obj[CD_LG_DIFFICULTY_OFF] = 7u;
+    g_factory_obj[0xF3F828] = 1u;
+    memset(g_factory_obj + CD_EM_DEFAULT_OFFSET, 0xff, 24u);
+    mock_map_clear(mock_id_map, 128u);
+    {
+        const uintptr_t map = (uintptr_t)mock_id_map;
+        const uint32_t meta[] = {128u, UINT32_MAX, 1u};
+        memcpy(g_factory_obj + 0xF1AEB0, &map, 8);
+        memcpy(g_factory_obj + 0xF1AEB8, meta, sizeof meta);
+    }
+    support_constructors = late_support_fault = zero_results = 0u;
+    empty_hull = full_queue = false;
+    uncertain_hull = true;
+    uint32_t unv_ids[3] = {0u, 0u, 0u};
+    for (unsigned s = 0; s < 3u; ++s) {
+        const float h5_pad[3] = {300.0f + (float)s * 80.0f, 200.0f, 15.0f};
+        CHECK(heavy_seaf_spawn_squad(s + 1u, h5_pad, 0ULL) == 1, "queue custom squad before throw");
+        seaf::DispatchCalls();
+        CHECK(seaf::unverified_shuttles.size() == s + 1u, "post-spawn throw records UnverifiedShuttle");
+        unv_ids[s] = seaf::unverified_shuttles.back().shuttle_id;
+        CHECK(unv_ids[s] != 0u && heavy_seaf_squad_owned(unv_ids[s]) == 1,
+              "H5: unverified shuttle is owned by heavy_seaf_squad_owned so squad_pool never double-equips it");
+        /* Materialize hull descriptor in EntityManager (simulating throw after descriptor creation, while shuttle is still flying) */
+        const seaf::Descriptor hdesc{seaf::shuttle_resource, unv_ids[s], 10u + s, 21u + s, 1u};
+        memcpy(g_factory_obj + CD_EM_DEFAULT_OFFSET + (10u + s) * sizeof hdesc, &hdesc, sizeof hdesc);
+        mock_map_put(mock_id_map, 128u, unv_ids[s], 10u + s);
+    }
+    uncertain_hull = false;
+    CHECK(seaf::unverified_troops == 18u && !heavy_seaf_squads_can_spawn(),
+          "H5: 3 in-flight unverified shuttles temporarily hold all 18 seats");
+    /* Advance 26s while shuttle descriptors are STILL present in EntityManager -> not yet gone, stays reserved! */
+    for (int f = 0; f < 26; ++f) seaf::Tick(g_mod, 1.0f, nullptr);
+    CHECK(seaf::unverified_troops == 18u && !heavy_seaf_squads_can_spawn(),
+          "H5: live unverified shuttles retain seats until presence == gone");
+    /* Despawn the 3 shuttles from EntityManager (presence == gone) -> next Tick (>= 25s) reclaims all 18 seats! */
+    mock_map_clear(mock_id_map, 128u);
+    memset(g_factory_obj + CD_EM_DEFAULT_OFFSET + 10u * sizeof(seaf::Descriptor), 0xff, 3u * sizeof(seaf::Descriptor));
+    seaf::Tick(g_mod, 0.5f, nullptr);
+    CHECK(seaf::unverified_shuttles.empty() && seaf::unverified_troops == 0u && seaf::deliveries.empty() &&
+          !heavy_seaf_squad_owned(unv_ids[0]) && heavy_seaf_squads_can_spawn(),
+          "H5: despawned unverified shuttles reclaim all 18 seats and orphaned deliveries after 25s in same mission");
+
+    /* ---- 3. H6.2: Pause background Worker VirtualQuery sweeps in HF_STATE_PREPARE_SHIP & once resolved ---- */
+    {
+        EnterCriticalSection(&g_lock);
+        const int saved_rescan = g_rescan, saved_rcnt = g_range_count, saved_sq = g_squad;
+        const uintptr_t saved_tpl = g_tpl;
+        g_rescan = 1;
+        g_range_count = 0;
+        g_tpl = 0u;
+        g_squad = 0;
+        LeaveCriticalSection(&g_lock);
+
+        g_test_worker_table_scans = g_test_worker_template_scans = 0u;
+        int w_misses = 0;
+        g_mock_state = HF_STATE_PREPARE_SHIP;
+        CHECK(HeavyWorkerStepOnce(&w_misses) == 0 &&
+              g_test_worker_table_scans == 0u && g_test_worker_template_scans == 0u,
+              "H6.2: Worker pauses VirtualQuery sweeps during HF_STATE_PREPARE_SHIP");
+
+        EnterCriticalSection(&g_lock);
+        g_rescan = 0;
+        g_range_count = 1;
+        g_tpl = (uintptr_t)g_seaf_template;
+        g_squad = 1;
+        LeaveCriticalSection(&g_lock);
+        g_mock_state = HF_STATE_SHIP;
+        CHECK(HeavyWorkerStepOnce(&w_misses) == 1 &&
+              g_test_worker_table_scans == 0u && g_test_worker_template_scans == 0u,
+              "H6.2: Worker skips VirtualQuery sweeps on HF_STATE_SHIP once g_range_count > 0 && g_tpl != 0");
+
+        EnterCriticalSection(&g_lock);
+        g_rescan = saved_rescan;
+        g_range_count = saved_rcnt;
+        g_tpl = saved_tpl;
+        g_squad = saved_sq;
+        LeaveCriticalSection(&g_lock);
+    }
+
+    /* ---- 4. H7.3(A): Per-shuttle PassengerComponent (0x3326CC0) unload & hull-despawn reconciliation ---- */
+    {
+        init_mock_world();
+        HeavyClearInflightSeaf();
+        const ULONGLONG t0 = 50000ULL;
+        const uint32_t bound_eid = 0x7701u;
+        /* Book 1 bound shuttle (0x7701) + 1 unbound shuttle while 10 SEAF soldiers are alive on the ground */
+        HeavyRecordAdmittedSeafShuttle(t0, 10, seaf::shuttle_resource);
+        CHECK(HeavyBindInflightShuttleEntity(bound_eid, seaf::shuttle_resource, 1, t0, 0, 0, nullptr, 0) == 1,
+              "bind shuttle 0x7701");
+        HeavyRecordAdmittedSeafShuttle(t0, 10, seaf::shuttle_resource);
+
+        /* Populate PassengerComponent (0x3326CC0) & RideManager (0x3326A88) with 6 seated troopers on 0x7701 */
+        mock_map_clear(g_passenger_buckets, 256u);
+        mock_map_clear(g_ride_buckets, 256u);
+        memset(g_passenger_rows, 0, sizeof g_passenger_rows);
+        memset(g_ride_rows, 0, sizeof g_ride_rows);
+        uintptr_t ptable = (uintptr_t)g_passenger_buckets, pseats = (uintptr_t)g_passenger_rows, pnull = 0u;
+        uint32_t pmeta[3] = {256u, UINT32_MAX, 1u};
+        memcpy(g_passenger_mgr + 0x20, &ptable, 8);
+        memcpy(g_passenger_mgr + 0x28, pmeta, 12);
+        memcpy(g_passenger_mgr + 0x38, &pnull, 8);
+        memcpy(g_passenger_mgr + 0x48, &pseats, 8);
+        mock_map_put(g_passenger_buckets, 256u, bound_eid, 0u);
+
+        uintptr_t rtable = (uintptr_t)g_ride_buckets, rrows = (uintptr_t)g_ride_rows;
+        uint32_t rmeta[3] = {256u, UINT32_MAX, 1u};
+        memcpy(g_ride_mgr + 0x18, &rtable, 8);
+        memcpy(g_ride_mgr + 0x20, rmeta, 12);
+        memcpy(g_ride_mgr + 0x30, &pnull, 8);
+        memcpy(g_ride_mgr + 0x38, &rrows, 8);
+        for (unsigned k = 0; k < 6u; ++k) {
+            uint32_t peid = 0x8800u + k;
+            uint32_t mounted_ride = 1u;
+            memcpy(g_passenger_rows + 0x280u + k * 4u, &peid, 4);
+            mock_map_put(g_ride_buckets, 256u, peid, k);
+            memcpy(g_ride_rows + k * 8u, &mounted_ride, 4);
+        }
+
+        /* While all 6 troopers are still seated on 0x7701 -> both flights stay booked (12 troops) */
+        CHECK(HeavyReconcileInflightSeaf(t0 + 100ULL, 10, g_fake_game, 1, 1u) == 12 &&
+              (g_inflight_seated_seen_mask & 1u) != 0u,
+              "H7.3(A): seated troopers keep bound shuttle reservation active");
+
+        /* Now all 6 troopers unload from 0x7701 (ride_val -> 0x7FFF) WHILE 3 existing troopers die (10 + 6 - 3 = 13, net +3)! */
+        for (unsigned k = 0; k < 6u; ++k) {
+            uint32_t unmounted = 0x7FFFu;
+            memcpy(g_ride_rows + k * 8u, &unmounted, 4);
+        }
+        int rem_after_unload = HeavyReconcileInflightSeaf(t0 + 350ULL, 13, g_fake_game, 1, 1u);
+        CHECK(g_inflight_shuttles[0].remaining_troops == 0 && g_inflight_shuttles[1].remaining_troops == 6 &&
+              rem_after_unload == 6,
+              "H7.3(A): bound shuttle releases all 6 seats on PassengerComponent unload despite concurrent deaths, preserving unbound flight");
+
+        /* Also verify bound hull despawn (present_hulls 1 -> 0 after hull_seen_in_census) releases immediately */
+        HeavyClearInflightSeaf();
+        HeavyRecordAdmittedSeafShuttle(t0 + 500ULL, 13, seaf::shuttle_resource);
+        CHECK(HeavyBindInflightShuttleEntity(0x7702u, seaf::shuttle_resource, 1, t0 + 500ULL, 0, 0, nullptr, 0) == 1,
+              "bind shuttle 0x7702");
+        CHECK(HeavyReconcileInflightSeaf(t0 + 600ULL, 13, g_fake_game, 1, 1u) == 6 &&
+              (g_inflight_hull_seen_mask & 1u) != 0u,
+              "shuttle 0x7702 observed in census");
+        CHECK(HeavyReconcileInflightSeaf(t0 + 700ULL, 13, g_fake_game, 1, 0u) == 0 &&
+              g_inflight_shuttles[0].remaining_troops == 0,
+              "H7.3(A): bound shuttle despawning from EntityManager immediately releases its 6-seat reservation");
+        HeavyClearInflightSeaf();
+    }
+
+    api = saved;
+    g_mock_state = old_state;
+    g_mock_role = old_role;
+    g_mock_mission_mode = old_mode;
+    init_mock_world();
+}
 static bool cliff, clear_remote, self_hit;
 static uint32_t mock_density_ray(uint32_t query, const float* eye, const float* dir, float length,
                                  uint32_t filter, void* out, uint32_t capacity)
@@ -7702,6 +8116,8 @@ int main(int argc, char** argv)
         g_mock_role = saved_role;
         g_mock_state = saved_state;
     }
+
+    verify_v29_coop_hardening(api);
 
     const LONG64 before_retire = HeavyLaatCrashRevision();
     HeavyLaatRetire(g_tracked_laats[0], g_wave_epoch);

@@ -394,11 +394,11 @@ static void TestRelease253(void)
 
         OnMissionEnd(self,NULL,NULL);
         CHECK(!g_remove_entity_calls && g_mission_closed && !ChaosWorkOpen());
-        CHECK(g_pkg_release_calls==12 && g_chaos_owned_pkg_count==owned-12);
+        CHECK(g_pkg_release_calls==CHAOS_RELEASE_SLICE && g_chaos_owned_pkg_count==owned-CHAOS_RELEASE_SLICE);
         int changed=4;
         MockRefChange(&changed);
         Seconds(4);
-        CHECK(g_pkg_release_calls==12 && g_chaos_owned_pkg_count==owned-12);
+        CHECK(g_pkg_release_calls==CHAOS_RELEASE_SLICE && g_chaos_owned_pkg_count==owned-CHAOS_RELEASE_SLICE);
         CHECK(!ChaosPayloadPackage(shared) && !g_pkg_double_free_errors);
         MockRefChange(&changed);
         life=3;

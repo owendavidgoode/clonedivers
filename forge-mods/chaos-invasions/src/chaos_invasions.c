@@ -83,7 +83,9 @@
 #define CHAOS_MAX_SKYBOX_ORIGINS      8
 #define CHAOS_MAX_ORBITAL_ROUNDS      3
 #define CHAOS_MAX_OWNED_PKGS       384u
-#define CHAOS_RELEASE_SLICE         12u
+#define CHAOS_RELEASE_SLICE         4u
+#define CHAOS_RELEASE_INTERVAL_S    0.25f
+#define CHAOS_PREPARE_SHIP_RELEASE_SETTLE_S 1.5f
 #define CHAOS_MAX_AUX_BUNDLE_PKGS  8
 #define CHAOS_STRAGGLER_MAX_R_M    500.0f
 
@@ -229,7 +231,8 @@ static int g_normal_ownership_known;
 static double g_normal_failed_constructor_age=-10000.0;
 static int g_normal_population_dispatch = 0;
 
-static unsigned state, landed, previous_role;
+static unsigned state, landed, previous_role, previous_session_role;
+static uint64_t previous_host_peer;
 static volatile LONG stopped, g_resetting;
 /* Game-thread events can nest inside a native request. Only the outer
  * update retires unsent work. A down is reversible, an end is not. */
@@ -1654,12 +1657,19 @@ static int CheckFactionResidency(uintptr_t gbase, uintptr_t ebase, size_t esize,
     return idle != 0 && res == total;
 }
 
-static int Host(void)
+static unsigned CurrentSessionRole(void)
 {
     HfSession session = {0};
-    if (!hf || !hf->session) return 0;
+    session.role = HF_SESSION_SOLO;
+    if (!hf || !hf->session) return HF_SESSION_SOLO;
     hf->session(self, &session);
-    return session.role == HF_SESSION_SOLO || session.role == HF_SESSION_HOST;
+    return session.role;
+}
+
+static int Host(void)
+{
+    unsigned r = CurrentSessionRole();
+    return r == HF_SESSION_SOLO || r == HF_SESSION_HOST;
 }
 
 static int IsCoopHost(void)
@@ -6864,8 +6874,16 @@ static void ChaosSyncD12UnlockItemLocked(int force_reg_read)
 static void ChaosPostLoadEntitiesSync(void)
 {
     if (!hf || !self) return;
+    if (hf->size >= offsetof(HfApi, logs_folder) + sizeof(hf->logs_folder) &&
+        hf->logs_folder != NULL) {
+        const char* ldir = hf->logs_folder(self);
+        AcquireSRWLockShared(&g_d12_sync_lock);
+        int unchanged = (ldir && ldir[0]) ? D12IsUnlockItemStatUnchanged(&g_d12_slot, ldir) : 1;
+        ReleaseSRWLockShared(&g_d12_sync_lock);
+        if (unchanged) return;
+    }
     AcquireSRWLockExclusive(&g_d12_sync_lock);
-    ChaosSyncD12UnlockItemLocked(1);
+    ChaosSyncD12UnlockItemLocked(0);
     ReleaseSRWLockExclusive(&g_d12_sync_lock);
 }
 
@@ -11227,6 +11245,7 @@ static void RefreshLocalTacticalRadioPref(int is_poll)
             g_local_radio_opts_mtime = 0ULL;
             g_local_radio_opts_size = 0u;
             ChaosTacticalRadioSetEnabled(1);
+            ChaosTacticalRadioSetVolumePct(100);
         }
         return;
     }
@@ -11237,6 +11256,7 @@ static void RefreshLocalTacticalRadioPref(int is_poll)
         g_local_radio_opts_mtime = ho.mtime_100ns;
         g_local_radio_opts_size = ho.file_size_bytes;
         ChaosTacticalRadioSetEnabled(ho.tactical_radio_comms);
+        ChaosTacticalRadioSetVolumePct(ho.tactical_radio_volume_pct);
     }
 }
 
@@ -11262,13 +11282,16 @@ static void LoadHostOptions(int is_poll)
         g_local_radio_opts_mtime = ho.mtime_100ns;
         g_local_radio_opts_size = ho.file_size_bytes;
         ChaosTacticalRadioSetEnabled(ho.tactical_radio_comms);
-        /* A presentation-only toggle (tacticalRadioComms changed with all gameplay options
-         * identical) must never clear an active in-game session config override or reapply
-         * host gameplay mutators, whereas an explicit Launcher Apply re-save applies normally. */
+        ChaosTacticalRadioSetVolumePct(ho.tactical_radio_volume_pct);
+        /* A presentation-only edit (tacticalRadioComms, tacticalRadioVolumePct,
+         * walkerHudOpacityPct, walkerStartFirstPerson, or walkerToggleVk changed with all
+         * gameplay options identical) must never clear an active in-game session config
+         * override or reapply host gameplay mutators, whereas an explicit Launcher Apply
+         * re-save applies normally. */
         if (is_poll && g_host_opts.loaded_from_file &&
-            ho.tactical_radio_comms != g_host_opts.tactical_radio_comms &&
+            !cd_host_presentation_options_equal(&g_host_opts, &ho) &&
             cd_host_gameplay_options_equal(&g_host_opts, &ho)) {
-            g_host_opts.tactical_radio_comms = ho.tactical_radio_comms;
+            cd_host_copy_presentation_options(&g_host_opts, &ho);
             g_host_opts.mtime_100ns = ho.mtime_100ns;
             g_host_opts.file_size_bytes = ho.file_size_bytes;
             g_host_options_mtime = ho.mtime_100ns;
@@ -11440,9 +11463,18 @@ static void ResetMissionStateLocked(int cleanup_active_world)
     }
     g_world_quiet=g_player_down=g_mission_closed=g_left_mission=0;
     uint32_t prior_claims=g_chaos_owned_pkg_count;
-    ReleaseChaosOwnedPackages(cur_gbase);
+    int defer_prepare_ship = (hf && self && hf->game_state && hf->game_state(self) == HF_STATE_PREPARE_SHIP);
+    if (!defer_prepare_ship) {
+        ReleaseChaosOwnedPackages(cur_gbase);
+    }
     g_ship_release_retries = g_chaos_owned_pkg_count ? 1u : 0u;
-    g_ship_release_delay = g_chaos_owned_pkg_count && prior_claims-g_chaos_owned_pkg_count<CHAOS_RELEASE_SLICE ? 1.f : 0.f;
+    if (defer_prepare_ship && g_chaos_owned_pkg_count) {
+        g_ship_release_delay = CHAOS_PREPARE_SHIP_RELEASE_SETTLE_S;
+    } else {
+        g_ship_release_delay = g_chaos_owned_pkg_count
+            ? (prior_claims - g_chaos_owned_pkg_count < CHAOS_RELEASE_SLICE ? 1.f : CHAOS_RELEASE_INTERVAL_S)
+            : 0.f;
+    }
     memset(&g_air_runs, 0, sizeof g_air_runs);
     memset(&g_pillar_ring, 0, sizeof g_pillar_ring);
     memset(g_native_gunships, 0, sizeof g_native_gunships);
@@ -11538,6 +11570,7 @@ static void ResetMissionStateLocked(int cleanup_active_world)
     g_escalation_takedown_fired = 0;
     g_air_wing_radio_fired = 0;
     g_takedown_bridge_dirty = 0;
+    previous_host_peer = 0ULL;
     ChaosTacticalRadioResetMission();
     ChaosReset(&clock_state, &config);
     ChaosTrackerReset(&g_tracker);
@@ -11770,6 +11803,91 @@ static void HandleHostMigration(unsigned old_host, unsigned new_host)
             "CHAOS_HOST_MIGRATION: old_host=%u new_host=%u landed=%u live=%d mission_spawned=%d released=%d cooldown_rem=%.1fs epoch=%u discarded_jobs=%u detached_portals=%u alias_outstanding=%u",
             old_host, new_host, landed, g_tracker.total_live, g_tracker.mission_spawned, released, rem,
             g_mission_epoch, queued, portals, CdAliasOutstanding(&g_owned_alias));
+}
+
+static void HandleJoinerUpstreamHostChanged(uint64_t old_host_peer, uint64_t new_host_peer)
+{
+    if (!old_host_peer || !new_host_peer || old_host_peer == new_host_peer) return;
+    g_shared_applied = 0;
+    memset(&g_last_adopted_state, 0, sizeof g_last_adopted_state);
+    g_client_host_empire_mode = -1;
+    ChaosAirNoticeClear();
+    AirVisualReset();
+    g_air_cancel_retries = 0;
+    g_air_runs.sortie_ring_count = 0;
+    ChaosWriteAirSortiesState(0u);
+    ChaosClearSkyboxRounds("upstream_host_changed");
+    memset(&g_skybox_orbitals, 0, sizeof g_skybox_orbitals);
+    g_skybox_orbitals.after_reset = ChaosHullFileTime();
+    memset(g_air_runs.gunship_entities, 0, sizeof g_air_runs.gunship_entities);
+    memset(g_air_runs.gunship_net_ids, 0, sizeof g_air_runs.gunship_net_ids);
+    memset(g_air_runs.gunship_net_ttl_s, 0, sizeof g_air_runs.gunship_net_ttl_s);
+    g_air_runs.gunship_replica_only = 0;
+    if (++g_mission_epoch == 0u) ++g_mission_epoch;
+    g_last_sent_status_epoch = 0;
+    g_last_sent_resident_mask = 0xFFu;
+    g_last_sent_in_mission = 0xFFu;
+    g_next_client_status_ms = 0;
+    g_share_poll = 0.0f;
+    UpdateAirNoticeTheme();
+    if (hf && self && hf->log) {
+        hf->log(self,
+                "CHAOS_UPSTREAM_HOST_CHANGED: old_host_peer=%llu new_host_peer=%llu epoch=%u takedown_seq=%u live=%d mission_spawned=%d",
+                (unsigned long long)old_host_peer, (unsigned long long)new_host_peer,
+                g_mission_epoch, g_capital_takedown_seq, g_tracker.total_live, g_tracker.mission_spawned);
+    }
+}
+
+static void HandleHostSessionTopologyChanged(unsigned old_session_role, unsigned new_session_role,
+                                             unsigned cur_state, int was_in_mission)
+{
+    if (old_session_role == new_session_role) return;
+    uintptr_t gbase = GameBase(NULL);
+    unsigned pruned = 0u;
+    if (old_session_role == HF_SESSION_HOST && new_session_role == HF_SESSION_SOLO) {
+        if (was_in_mission && cur_state == HF_STATE_MISSION) {
+            /* Keep mission co-op latch active across mid-mission all-peers departure so solo-only
+             * owned aliases never flip on mid-mission. */
+            if (!g_coop_seen_in_mission) {
+                g_coop_seen_in_mission = 1;
+                if (!g_coop_latch_logged && hf && self && hf->log) {
+                    g_coop_latch_logged = 1;
+                    hf->log(self, "CHAOS_COOP_MISSION_LATCH: latched=1 role=%u reason=prevent_midmission_solo_alias_flip",
+                            old_session_role);
+                }
+            }
+        } else if (cur_state != HF_STATE_MISSION) {
+            g_coop_seen_in_mission = 0;
+            g_coop_latch_logged = 0;
+        }
+        for (int i = 0; i < CHAOS_MAX_PEERS; ++i) {
+            if (!g_peer_sync[i].active) continue;
+            if (hf && self && hf->log) {
+                hf->log(self, "CHAOS_PEER_LEAVE: peer=%llu resident_mask=0x%x",
+                        (unsigned long long)g_peer_sync[i].peer, g_peer_sync[i].resident_mask);
+            }
+            memset(&g_peer_sync[i], 0, sizeof g_peer_sync[i]);
+            ++pruned;
+        }
+        ChaosAirTerminalClear();
+        UltrakillSyncDifficulty12();
+        if (hf && self && hf->log) {
+            hf->log(self, "CHAOS_HOST_TOPOLOGY: old_role=%u new_role=%u state=%u pruned_peers=%u coop_latched=%d",
+                    old_session_role, new_session_role, cur_state, pruned, g_coop_seen_in_mission);
+        }
+    } else if (old_session_role == HF_SESSION_SOLO && new_session_role == HF_SESSION_HOST) {
+        if (cur_state == HF_STATE_MISSION) {
+            ChaosUpdateCoopSeenInMission(gbase);
+        }
+        (void)ReconcilePeers(gbase);
+        g_shared_dirty = 1;
+        PublishSharedState(1);
+        UltrakillSyncDifficulty12();
+        if (hf && self && hf->log) {
+            hf->log(self, "CHAOS_HOST_TOPOLOGY: old_role=%u new_role=%u state=%u pruned_peers=0 coop_latched=%d",
+                    old_session_role, new_session_role, cur_state, g_coop_seen_in_mission);
+        }
+    }
 }
 
 static void OnMessage(HfMod* mod, const HfEventInfo* info, void* user)
@@ -12329,7 +12447,9 @@ static void ChaosDrainRetiredClaims(float dt)
     uint32_t before=g_chaos_owned_pkg_count;
     if(g_phase==PHASE_ACTIVE && before)ReleaseChaosOwnedPackages(GameBase(NULL));
     if(!g_chaos_owned_pkg_count)g_ship_release_retries=0;
-    g_ship_release_delay=before-g_chaos_owned_pkg_count<CHAOS_RELEASE_SLICE?1.f:0.f;
+    g_ship_release_delay=g_chaos_owned_pkg_count
+        ? (before-g_chaos_owned_pkg_count<CHAOS_RELEASE_SLICE ? 1.f : CHAOS_RELEASE_INTERVAL_S)
+        : 0.f;
     InterlockedExchange(&g_resetting,0);
 }
 
@@ -12628,8 +12748,11 @@ static void ChaosUpdate(HfMod* mod, float dt, void* user)
 
     unsigned now = hf->game_state(self);
     if (g_left_mission==2 && now==HF_STATE_MISSION) ResetMissionState();
-    unsigned host = (unsigned)Host();
+    unsigned session_role = CurrentSessionRole();
+    unsigned host = (session_role == HF_SESSION_SOLO || session_role == HF_SESSION_HOST) ? 1u : 0u;
     unsigned role_changed = (host != previous_role);
+    unsigned session_role_changed = (previous_session_role != 0xFFFFFFFFu && session_role != previous_session_role);
+    uint64_t cur_host_peer = host ? 0ULL : ChaosAirNoticeHostPeer(hf, self);
     int stable_state=now==state;
     int in_flow_prev = ChaosIsInMissionFlow(state);
     int in_flow_now = ChaosIsInMissionFlow(now);
@@ -12637,11 +12760,28 @@ static void ChaosUpdate(HfMod* mod, float dt, void* user)
 
     if (!in_flow_prev || !in_flow_now) {
         if (now != state) {
+            unsigned prev_state = state;
+            unsigned old_sess_role = previous_session_role;
             state = now;
             previous_role = host;
+            previous_session_role = session_role;
+            previous_host_peer = (!host && in_flow_now && cur_host_peer != 0ULL) ? cur_host_peer : 0ULL;
             ResetMissionState();
+            if (now == HF_STATE_PREPARE_SHIP && prev_state != HF_STATE_PREPARE_SHIP &&
+                g_ship_release_retries && g_ship_release_delay < CHAOS_PREPARE_SHIP_RELEASE_SETTLE_S) {
+                g_ship_release_delay = CHAOS_PREPARE_SHIP_RELEASE_SETTLE_S;
+            }
+            if (!role_changed && session_role_changed && host) {
+                HandleHostSessionTopologyChanged(old_sess_role, session_role, now, prev_state == HF_STATE_MISSION);
+            }
         } else {
+            unsigned old_sess_role = previous_session_role;
             previous_role = host;
+            previous_session_role = session_role;
+            previous_host_peer = 0ULL;
+            if (!role_changed && session_role_changed && host) {
+                HandleHostSessionTopologyChanged(old_sess_role, session_role, now, 0);
+            }
             if(now==HF_STATE_SHIP || now==HF_STATE_PREPARE_SHIP)ChaosDrainRetiredClaims(dt);
             if(!ReadyPhase())return;
         }
@@ -12651,10 +12791,14 @@ static void ChaosUpdate(HfMod* mod, float dt, void* user)
         }
     } else if (now != state) {
         unsigned prev_state = state;
+        unsigned old_sess_role = previous_session_role;
+        uint64_t prev_hp = previous_host_peer;
         state = now;
         previous_role = host;
+        previous_session_role = session_role;
         if (prev_state == HF_STATE_MISSION && now == HF_STATE_PREPARE_MISSION) {
             ResetMissionState();
+            prev_hp = 0ULL;
         } else if (prev_state == HF_STATE_PREPARE_MISSION && now == HF_STATE_MISSION && !g_shared_applied) {
             landed = 0;
             memset(&g_pending, 0, sizeof g_pending);
@@ -12662,15 +12806,43 @@ static void ChaosUpdate(HfMod* mod, float dt, void* user)
             ChaosTrackerReset(&g_tracker);
         }
         if (role_changed) {
+            previous_host_peer = (!host && cur_host_peer != 0ULL) ? cur_host_peer : 0ULL;
             if (host) g_host_options_poll = 0.0f;
             HandleHostMigration(host ? 0u : 1u, host);
+        } else if (host) {
+            previous_host_peer = 0ULL;
+            if (session_role_changed) {
+                HandleHostSessionTopologyChanged(old_sess_role, session_role, now, prev_state == HF_STATE_MISSION);
+            } else {
+                UltrakillSyncDifficulty12();
+            }
         } else {
+            if (cur_host_peer != 0ULL && prev_hp != 0ULL && cur_host_peer != prev_hp) {
+                HandleJoinerUpstreamHostChanged(prev_hp, cur_host_peer);
+            }
+            if (cur_host_peer != 0ULL) previous_host_peer = cur_host_peer;
             UltrakillSyncDifficulty12();
         }
     } else if (role_changed) {
         if (host) g_host_options_poll = 0.0f;
         HandleHostMigration(previous_role, host);
         previous_role = host;
+        previous_session_role = session_role;
+        previous_host_peer = (!host && cur_host_peer != 0ULL) ? cur_host_peer : 0ULL;
+    } else {
+        unsigned old_sess_role = previous_session_role;
+        previous_session_role = session_role;
+        if (host) {
+            previous_host_peer = 0ULL;
+            if (session_role_changed) {
+                HandleHostSessionTopologyChanged(old_sess_role, session_role, now, now == HF_STATE_MISSION);
+            }
+        } else if (cur_host_peer != 0ULL) {
+            if (previous_host_peer != 0ULL && cur_host_peer != previous_host_peer) {
+                HandleJoinerUpstreamHostChanged(previous_host_peer, cur_host_peer);
+            }
+            previous_host_peer = cur_host_peer;
+        }
     }
     if(in_flow_now && in_flow_prev && g_ship_release_retries && stable_state){
         ChaosDrainRetiredClaims(dt);
@@ -12712,8 +12884,14 @@ static void ChaosUpdate(HfMod* mod, float dt, void* user)
     if (!in_flow_now) {
         g_d12_sync_poll -= dt;
         if (now < HF_STATE_SHIP || g_d12_sync_poll <= 0.0f) {
-            g_d12_sync_poll = (now < HF_STATE_SHIP) ? 0.0f : 0.10f;
             ChaosEnsureD12SlotAndItem();
+            if (now < HF_STATE_SHIP) {
+                g_d12_sync_poll = 0.0f;
+            } else if (g_d12_slot.state == 1 && g_d12_slot.online_cap_raised && g_d12_slot.item_synced) {
+                g_d12_sync_poll = 5.0f;
+            } else {
+                g_d12_sync_poll = 0.10f;
+            }
         }
         return;
     }
@@ -13228,8 +13406,11 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     g_host_options_poll = 0.0f;
     g_local_radio_opts_mtime = 0ULL;
     g_local_radio_opts_size = 0u;
+    g_tac_wav_ready = 0;
+    g_tac_wav_vol_pct = 0;
+    g_tac_wav_build_count = 0u;
+    InterlockedExchange(&g_tac_radio_volume_pct, 100L);
     ChaosTacticalRadioSetEnabled(1);
-    ChaosTacticalRadioEnsureAudio();
     cd_operation_momentum_reset_session(&g_op_momentum);
     cd_adaptive_frontline_init(&g_adaptive_frontline);
     g_arc_phase_logged = 0;
@@ -13271,6 +13452,7 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     cd_resolve_host_options_path(folder, g_host_options_path, sizeof g_host_options_path);
     cd_resolve_hellforge_mods_path(folder, g_hellforge_mods_path, sizeof g_hellforge_mods_path);
     LoadHostOptions(0);
+    ChaosTacticalRadioEnsureAudio();
 
     char base[1600];
     DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", base, sizeof base);
@@ -13292,7 +13474,9 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     ResetMissionState();
     state = api->game_state(mod);
     if(state==HF_STATE_SHIP)g_normal_ownership_known=1;
-    previous_role = (unsigned)Host();
+    previous_session_role = CurrentSessionRole();
+    previous_role = (previous_session_role == HF_SESSION_SOLO || previous_session_role == HF_SESSION_HOST) ? 1u : 0u;
+    previous_host_peer = (!previous_role && ChaosIsInMissionFlow(state)) ? ChaosAirNoticeHostPeer(api, mod) : 0ULL;
 
     next_stop_check=0;
     if (Killed()) return 0;

@@ -950,9 +950,24 @@ static void InitMockGameArenas(uint32_t native_director_mask, uint32_t difficult
     InitCarbonNativeMocks();
 }
 
+static void FinishPacedRelease(void)
+{
+    for(int i=0;i<96 && g_chaos_owned_pkg_count;i++){
+        unsigned before=g_chaos_owned_pkg_count;
+        Tick(self,.25f,NULL);
+        CHECK(before>g_chaos_owned_pkg_count && before-g_chaos_owned_pkg_count<=CHAOS_RELEASE_SLICE);
+    }
+    CHECK(!g_chaos_owned_pkg_count);
+}
+
 static void ResetMockCountersAndModState(void)
 {
     ResetMissionState();
+    while(g_ship_release_retries && g_chaos_owned_pkg_count){
+        unsigned before=g_chaos_owned_pkg_count;
+        ReleaseChaosOwnedPackages((uintptr_t)g_arena_game);
+        if(g_chaos_owned_pkg_count>=before)break;
+    }
     /* This helper creates a clean owned-mission fixture. Hotload tests call the
      * real mod initializer afterward, which must erase this precondition. */
     g_normal_ownership_known=1;
@@ -1228,6 +1243,11 @@ static void TestPreloadStatus(HfApi* api)
     PollPreload(0.01f);
     CHECK(!strstr(status_text, "Restart"));
     ResetMissionState();
+    while(g_ship_release_retries && g_chaos_owned_pkg_count){
+        unsigned before=g_chaos_owned_pkg_count;
+        ReleaseChaosOwnedPackages((uintptr_t)g_arena_game);
+        if(g_chaos_owned_pkg_count>=before)break;
+    }
     CHECK(g_owned_alias.blocked && !g_coop_seen_in_mission);
     CHECK(!CdAliasCanReserveD12(&g_owned_alias, 0, 560, 420));
     game_state = HF_STATE_PREPARE_MISSION;
@@ -2679,7 +2699,7 @@ static void TestV035Mission2PreloadRearmAndCoopSafeRoster(void)
     g_pkg_release_calls = 0u;
     g_pkg_double_free_errors = 0u;
     game_state = HF_STATE_SHIP;
-    Seconds(1);
+    Seconds(3);
     ResetMissionState(); /* second reset must be a safe no-op */
     CHECK(!g_faction_resident[CHAOS_BOTS] && !g_faction_resident[CHAOS_BUGS]);
     CHECK(g_chaos_owned_pkg_count == 0u);
@@ -4516,6 +4536,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
     CHECK(g_load_package_calls == 0u); /* Zero hf->load_package calls across entire PREPARE + MISSION run! */
     game_state = HF_STATE_SHIP;
     Tick(self, 0.2f, NULL);
+    FinishPacedRelease();
     CHECK(g_chaos_owned_pkg_count == 0u && g_pkg_double_free_errors == 0u);
     for (uint32_t s = 0; s < 256u; ++s) {
         if (g_ref_slots[s].key != 0ULL) CHECK(g_ref_slots[s].ref == 0ULL);
@@ -4710,6 +4731,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
         g_pkg_double_free_errors = 0u;
         game_state = HF_STATE_PREPARE_MISSION;
         Tick(self, 0.016f, NULL); /* settles in PREPARE_MISSION after ResetMissionState */
+        FinishPacedRelease();
         CHECK(g_chaos_owned_pkg_count == 0u && g_pkg_double_free_errors == 0u);
         CHECK(g_ref_slots[eh_slot].ref == 2ULL); /* External 2 refs preserved! */
 
@@ -4722,6 +4744,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
         mend_ev.info.kind = HF_ON_MISSION_END;
         game_state = HF_STATE_SHIP;
         g_mock_on_mission_end(self, (const HfEventInfo*)&mend_ev, NULL);
+        FinishPacedRelease();
         CHECK(g_chaos_owned_pkg_count == 0u && g_pkg_double_free_errors == 0u);
         CHECK(g_ref_slots[eh_slot].ref == 2ULL);
 
@@ -4732,6 +4755,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
         CHECK(g_chaos_owned_pkg_count > 0u && g_atte.active == 1 && g_ultrakill.director_valve_closed == 1);
         FILE* sf = fopen(stop_file, "wb"); CHECK(sf != NULL); fclose(sf);
         Tick(self, 0.1f, NULL);
+        FinishPacedRelease();
         CHECK(stopped == 1 && g_chaos_owned_pkg_count == 0u && g_atte.active == 0 && g_atte.entity == 0u &&
               g_ultrakill.director_valve_closed == 0);
         CHECK(DeleteFileA(stop_file));

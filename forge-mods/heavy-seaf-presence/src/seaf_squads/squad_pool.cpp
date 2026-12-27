@@ -859,3 +859,8 @@ extern "C" int heavy_squad_pool_init(const HfApi* hf, HfMod* owner) {
     }
 }
 }
+extern "C" void heavy_squad_pool_reset_assets(void) {
+    seaf::assets_ready = false;
+    seaf::assets_elapsed = 0.0f;
+    seaf::assets_wait = 0.0f;
+}

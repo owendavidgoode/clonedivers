@@ -249,13 +249,14 @@ static void Log(HfMod* m, const char* format, ...)
         if(strstr(buf,"reason=no_living_players stage=pre_fire"))++orbital_no_living_pre;
         if(strstr(buf,"reason=no_living_players stage=post_fire"))++orbital_no_living_post;
         if(strstr(buf,"reason=authority_handoff stage=pre_fire"))++orbital_handoff;
+        if(strstr(buf,"reason=upstream_host_changed stage=pre_fire"))++orbital_handoff;
     }
     if (strstr(buf, "CHAOS_SKYBOX_ORBITAL:")) ++skybox_orbital_logs;
     if (strstr(buf, "CHAOS_BEACON_SPAWN:")) ++beacon_spawn_logs;
     if (strstr(buf, "CHAOS_BEACON_INTERCEPT:")) ++beacon_intercept_logs;
     if (strstr(buf, "CHAOS_BEACON_PIN_REFUSED:")) ++beacon_refused_logs;
     if (strstr(buf, "CHAOS_BEACON_HOOK: live=1")) ++beacon_hook_live_logs;
-    if (strstr(buf, "CHAOS_INIT: version=0.5.107 ")) ++chaos_init_0551_logs;
+    if (strstr(buf, "CHAOS_INIT: version=0.5.108 ")) ++chaos_init_0551_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=complete")) ++wave_complete_logs;
     if (strstr(buf, "CHAOS_WAVE_COMPLETE:") && strstr(buf, "result=timeout")) ++wave_timeout_logs;
     if (strstr(buf, "CHAOS_PEER_OBSERVE:")) ++peer_observe_logs;
@@ -3145,7 +3146,7 @@ static void TestV035Mission2PreloadRearmAndCoopSafeRoster(void)
     g_pkg_release_calls = 0u;
     g_pkg_double_free_errors = 0u;
     game_state = HF_STATE_SHIP;
-    Seconds(1);
+    Seconds(3);
     ResetMissionState(); /* second reset must be a safe no-op */
     CHECK(!g_faction_resident[CHAOS_BOTS] && !g_faction_resident[CHAOS_BUGS]);
     CHECK(g_chaos_owned_pkg_count == 0u);
@@ -5160,10 +5161,10 @@ static void TestWalkerDispatch(HfApi* api)
 
 static void FinishPacedRelease(void)
 {
-    for(int i=0;i<32 && g_chaos_owned_pkg_count;i++){
+    for(int i=0;i<96 && g_chaos_owned_pkg_count;i++){
         unsigned before=g_chaos_owned_pkg_count;
-        Tick(self,.1f,NULL);
-        CHECK(before>g_chaos_owned_pkg_count && before-g_chaos_owned_pkg_count<=12);
+        Tick(self,.25f,NULL);
+        CHECK(before>g_chaos_owned_pkg_count && before-g_chaos_owned_pkg_count<=CHAOS_RELEASE_SLICE);
     }
     CHECK(!g_chaos_owned_pkg_count);
 }
@@ -5440,7 +5441,7 @@ static void TestV230OvernightDeliverables(HfApi* api)
     game_state = HF_STATE_SHIP;
     unsigned held=g_chaos_owned_pkg_count;
     Tick(self, 0.2f, NULL);
-    CHECK(held>12 && held-g_chaos_owned_pkg_count==12);
+    CHECK(held>CHAOS_RELEASE_SLICE && held-g_chaos_owned_pkg_count==CHAOS_RELEASE_SLICE);
     FinishPacedRelease();
     CHECK(g_chaos_owned_pkg_count == 0u && g_pkg_double_free_errors == 0u);
     for (uint32_t s = 0; s < 256u; ++s) {
@@ -5814,11 +5815,11 @@ static void TestV230OvernightDeliverables(HfApi* api)
         uint64_t paced[26];
         for(unsigned k=0;k<26;k++){paced[k]=0x7777111100000000ull+k;CHECK(ChaosRecordOwnedPkg(paced[k]));}
         MockPkgRequest(NULL,paced,26);
-        for(unsigned k=0;k<3;k++){
+        for(unsigned k=0;k<7;k++){
             unsigned prior=g_pkg_release_calls;
             ReleaseChaosOwnedPackages((uintptr_t)g_arena_game);
-            CHECK(g_pkg_release_calls-prior==(k==2?2:12));
-            CHECK(g_chaos_owned_pkg_count==(k==0?14:k==1?2:0));
+            CHECK(g_pkg_release_calls-prior==(k==6?2u:CHAOS_RELEASE_SLICE));
+            CHECK(g_chaos_owned_pkg_count==(k==6?0u:(26u-CHAOS_RELEASE_SLICE*(k+1u))));
         }
         CHECK(!g_pkg_double_free_errors);
 
@@ -5914,9 +5915,9 @@ static void TestV230OvernightDeliverables(HfApi* api)
             CHECK(!req && !res && requests == g_pkg_request_calls && g_chaos_owned_pkg_count == CHAOS_MAX_OWNED_PKGS);
             /* Already evicted entries still cost a refmap lookup. Bound
              * that work, keep unrelated owners and retire all 384. */
-            for (unsigned slice=1;slice<=32;++slice) {
+            for (unsigned slice=1;slice<=CHAOS_MAX_OWNED_PKGS/CHAOS_RELEASE_SLICE;++slice) {
                 ReleaseChaosOwnedPackages((uintptr_t)g_arena_game);
-                CHECK(g_chaos_owned_pkg_count==384u-12u*slice);
+                CHECK(g_chaos_owned_pkg_count==384u-CHAOS_RELEASE_SLICE*slice);
                 CHECK(g_pkg_release_calls==releases);
             }
             (void)ChaosEnsureOwnedAuxBundle((uintptr_t)g_arena_game, (uintptr_t)g_arena_exe, kArenaExeSize,
@@ -9052,7 +9053,7 @@ int main(int argc, char** argv)
 
     /* Visual-only air markers, D12 quota, cargo expiry and gunship cap. */
     {
-        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.107") == 0);
+        CHECK(strcmp(CHAOS_MOD_VERSION, "0.5.108") == 0);
         CHECK(chaos_init_0551_logs >= 2u);
 
         InitMockGameArenas(CHAOS_NATIVE_SQUIDS_BIT, 12u);
@@ -9386,6 +9387,286 @@ int main(int argc, char** argv)
             g_host_options_path[0] = '\0';
             g_host_options_mtime = 0ULL;
             g_host_options_size = 0ULL;
+            hf = saved_hf;
+            self = saved_self;
+        }
+
+        /* v0.5.108: H3 (JOINER(Host A) -> JOINER(Host B) upstream host migration & HOST -> SOLO all-peers departure),
+         * H6.1 (5.0f D12 ship poll throttle & mtime/size-gated ChaosLoadEntitiesDetour),
+         * H7.2 (1.5f HF_STATE_PREPARE_SHIP settle + 4 pkgs / 250 ms drain), and
+         * Feature 3 (tacticalRadioVolumePct PCM scaling <= -14 dBFS & presentation-only g_has_session_config preservation). */
+        {
+            const HfApi* saved_hf = hf;
+            HfMod* saved_self = self;
+            unsigned saved_role = role;
+            unsigned saved_state = game_state;
+            hf = &api;
+            self = (HfMod*)&ownership_test_api;
+
+            /* 1. Feature 3: PCM amplitude scaling across 25%..150%, <= -14 dBFS ceiling (int16 <= 6537), zero redundant regen,
+             *    and ALL 5 presentation fields preserving g_has_session_config across consecutive LoadHostOptions(1) polls. */
+            ChaosTacticalRadioSetVolumePct(100);
+            ChaosTacticalRadioEnsureAudio();
+            uint32_t builds_100 = g_tac_wav_build_count;
+            ChaosTacticalRadioEnsureAudio();
+            CHECK(g_tac_wav_build_count == builds_100);
+
+            int16_t rep_100 = 0, emp_100 = 0, shk_100 = 0;
+            for (uint32_t i = 0; i < TAC_RADIO_CHIME_FRAMES; ++i) {
+                int16_t sr = 0, se = 0;
+                memcpy(&sr, g_tac_wav_republic + 44u + (size_t)i * 2u, 2);
+                memcpy(&se, g_tac_wav_empire + 44u + (size_t)i * 2u, 2);
+                int16_t ar = sr < 0 ? (int16_t)-sr : sr;
+                int16_t ae = se < 0 ? (int16_t)-se : se;
+                if (ar > rep_100) rep_100 = ar;
+                if (ae > emp_100) emp_100 = ae;
+            }
+            for (uint32_t i = 0; i < TAC_RADIO_SHOCK_FRAMES; ++i) {
+                int16_t ss = 0;
+                memcpy(&ss, g_tac_wav_shock + 44u + (size_t)i * 2u, 2);
+                int16_t as = ss < 0 ? (int16_t)-ss : ss;
+                if (as > shk_100) shk_100 = as;
+            }
+            CHECK(rep_100 > 400 && rep_100 <= 6537 && emp_100 > 400 && emp_100 <= 6537 && shk_100 > 600 && shk_100 <= 6537);
+
+            ChaosTacticalRadioSetVolumePct(25);
+            CHECK(g_tac_wav_build_count == builds_100 + 1u && g_tac_wav_vol_pct == 25);
+            int16_t rep_25 = 0, shk_25 = 0;
+            for (uint32_t i = 0; i < TAC_RADIO_CHIME_FRAMES; ++i) {
+                int16_t sr = 0; memcpy(&sr, g_tac_wav_republic + 44u + (size_t)i * 2u, 2);
+                int16_t ar = sr < 0 ? (int16_t)-sr : sr;
+                if (ar > rep_25) rep_25 = ar;
+            }
+            for (uint32_t i = 0; i < TAC_RADIO_SHOCK_FRAMES; ++i) {
+                int16_t ss = 0; memcpy(&ss, g_tac_wav_shock + 44u + (size_t)i * 2u, 2);
+                int16_t as = ss < 0 ? (int16_t)-ss : ss;
+                if (as > shk_25) shk_25 = as;
+            }
+            CHECK(rep_25 > 100 && rep_25 < rep_100 / 2 && shk_25 > 150 && shk_25 < shk_100 / 2);
+
+            ChaosTacticalRadioSetVolumePct(150);
+            CHECK(g_tac_wav_build_count == builds_100 + 2u && g_tac_wav_vol_pct == 150);
+            ChaosTacticalRadioSetVolumePct(150);
+            CHECK(g_tac_wav_build_count == builds_100 + 2u);
+            int16_t rep_150 = 0, emp_150 = 0, shk_150 = 0;
+            for (uint32_t i = 0; i < TAC_RADIO_CHIME_FRAMES; ++i) {
+                int16_t sr = 0, se = 0;
+                memcpy(&sr, g_tac_wav_republic + 44u + (size_t)i * 2u, 2);
+                memcpy(&se, g_tac_wav_empire + 44u + (size_t)i * 2u, 2);
+                int16_t ar = sr < 0 ? (int16_t)-sr : sr;
+                int16_t ae = se < 0 ? (int16_t)-se : se;
+                if (ar > rep_150) rep_150 = ar;
+                if (ae > emp_150) emp_150 = ae;
+            }
+            for (uint32_t i = 0; i < TAC_RADIO_SHOCK_FRAMES; ++i) {
+                int16_t ss = 0; memcpy(&ss, g_tac_wav_shock + 44u + (size_t)i * 2u, 2);
+                int16_t as = ss < 0 ? (int16_t)-ss : ss;
+                if (as > shk_150) shk_150 = as;
+            }
+            /* Every cue at 150% must scale above 100% AND respect <= -14 dBFS (<= 6537 int16 / <= 0.1995f / <= 0.95f)! */
+            CHECK(rep_150 > rep_100 && rep_150 <= 6537 && emp_150 > emp_100 && emp_150 <= 6537 &&
+                  shk_150 > shk_100 && shk_150 <= 6537);
+
+            char tmp_dir[MAX_PATH] = {0};
+            GetTempPathA(MAX_PATH, tmp_dir);
+            char pres_opt_path[MAX_PATH];
+            snprintf(pres_opt_path, sizeof pres_opt_path, "%schaos_pres_v29_%lu.json", tmp_dir, (unsigned long)GetCurrentProcessId());
+            uint64_t pstamp = 134200000000000000ULL;
+            role = HF_SESSION_HOST;
+            CHECK(WriteTextWithMtime(
+                      pres_opt_path,
+                      "{\"format\":1,\"chaosIntensity\":\"standard\",\"directorMode\":\"standard\","
+                      "\"tacticalRadioComms\":true,\"tacticalRadioVolumePct\":100,"
+                      "\"walkerHudOpacityPct\":90,\"walkerStartFirstPerson\":false,\"walkerToggleVk\":118}",
+                      pstamp));
+            snprintf(g_host_options_path, sizeof g_host_options_path, "%s", pres_opt_path);
+            g_host_options_mtime = 0ULL; g_host_options_size = 0u;
+            g_local_radio_opts_mtime = 0ULL; g_local_radio_opts_size = 0u;
+            g_bridge_user_edit_mtime = 0ULL;
+            LoadHostOptions(0);
+            CHECK(g_host_opts.loaded_from_file == 1 && g_tac_wav_vol_pct == 100);
+
+            g_has_session_config = 1;
+            config.cooldown = 654;
+            /* Edit each of the 5 presentation fields across consecutive LoadHostOptions(1) polls -> g_has_session_config stays 1! */
+            const char* pres_payloads[4] = {
+                "{\"format\":1,\"chaosIntensity\":\"standard\",\"directorMode\":\"standard\","
+                "\"tacticalRadioComms\":true,\"tacticalRadioVolumePct\":65,"
+                "\"walkerHudOpacityPct\":90,\"walkerStartFirstPerson\":false,\"walkerToggleVk\":118}",
+                "{\"format\":1,\"chaosIntensity\":\"standard\",\"directorMode\":\"standard\","
+                "\"tacticalRadioComms\":true,\"tacticalRadioVolumePct\":65,"
+                "\"walkerHudOpacityPct\":45,\"walkerStartFirstPerson\":false,\"walkerToggleVk\":118}",
+                "{\"format\":1,\"chaosIntensity\":\"standard\",\"directorMode\":\"standard\","
+                "\"tacticalRadioComms\":true,\"tacticalRadioVolumePct\":65,"
+                "\"walkerHudOpacityPct\":45,\"walkerStartFirstPerson\":true,\"walkerToggleVk\":118}",
+                "{\"format\":1,\"chaosIntensity\":\"standard\",\"directorMode\":\"standard\","
+                "\"tacticalRadioComms\":true,\"tacticalRadioVolumePct\":65,"
+                "\"walkerHudOpacityPct\":45,\"walkerStartFirstPerson\":true,\"walkerToggleVk\":5}"
+            };
+            for (int k = 0; k < 4; ++k) {
+                CHECK(WriteTextWithMtime(pres_opt_path, pres_payloads[k], pstamp += 15000000ULL));
+                LoadHostOptions(1);
+                CHECK(g_has_session_config == 1 && config.cooldown == 654);
+                LoadHostOptions(1);
+                CHECK(g_has_session_config == 1 && config.cooldown == 654);
+            }
+            CHECK(g_tac_wav_vol_pct == 65 && g_host_opts.walker_hud_opacity_pct == 45 &&
+                  g_host_opts.walker_start_first_person == 1 && g_host_opts.walker_toggle_vk == 0x05);
+            DeleteFileA(pres_opt_path);
+            g_host_options_path[0] = '\0';
+            ChaosTacticalRadioSetVolumePct(100);
+
+            /* 2. H3: Surviving non-promoted joiner (JOINER(Host A=1001) -> 1-tick 0 -> JOINER(Host B=2002))
+             *    resets stale host state while preserving mission takedown sequence & cooldowns, plus HOST -> SOLO immediate prune. */
+            InitMockGameArenas(CHAOS_NATIVE_BUGS_BIT, 10u);
+            ResetMockCountersAndModState();
+            if (g_arena_game) {
+                void* uptr = g_mock_local_user_mem;
+                memcpy(g_arena_game + CHAOS_LOCAL_USER_RVA, &uptr, sizeof uptr);
+            }
+            role = HF_SESSION_JOINER;
+            game_state = state = HF_STATE_MISSION;
+            previous_role = 0u;
+            previous_session_role = HF_SESSION_JOINER;
+            uint64_t hp_a = 1001ULL, hp_zero = 0ULL, hp_b = 2002ULL;
+            memcpy(g_mock_local_user_mem + offsetof(HfLocalUser, host_peer), &hp_a, sizeof hp_a);
+            previous_host_peer = hp_a;
+
+            ChaosSharedState st_a = {0};
+            st_a.magic = CHAOS_SYNC_MAGIC; st_a.version = CHAOS_SYNC_VERSION;
+            st_a.host_peer = hp_a; st_a.epoch = 9u;
+            st_a.native_faction = CHAOS_BUGS; st_a.landed = 1u;
+            st_a.mission_spawned = 14u; st_a.attempts = 3u;
+            st_a.cooldown_rem_ms = 25000; st_a.empire_mode = 1u;
+            st_a.capital_takedown_seq = 2u; st_a.capital_takedown_reason = CHAOS_TAKEDOWN_REASON_ESCALATION;
+            st_a.gunship_net_ids[0] = 0x1234u;
+            ApplySharedState(&st_a);
+            g_last_sent_status_epoch = 9u;
+            g_next_client_status_ms = GetTickCount64() + 60000ULL;
+            g_air_visual.active = 42u;
+            g_skybox_orbitals.rounds[0].active = 1;
+            g_skybox_orbitals.rounds[0].generation = 7u;
+            g_skybox_orbitals.rounds[0].hull_id = 1u;
+            g_skybox_orbitals.rounds[0].fire_delay_s = 1.5f;
+            CHECK(g_shared_applied == 1 && g_client_host_empire_mode == 1 &&
+                  g_air_runs.gunship_net_ids[0] == 0x1234u && g_capital_takedown_seq == 2u);
+            double saved_cd_next = clock_state.next;
+            unsigned prev_orb_handoff = orbital_handoff;
+
+            /* 1-tick host_peer == 0 gap during host migration -> retains previous_host_peer == 1001 */
+            memcpy(g_mock_local_user_mem + offsetof(HfLocalUser, host_peer), &hp_zero, sizeof hp_zero);
+            Tick(self, 0.016f, NULL);
+            CHECK(previous_host_peer == hp_a);
+
+            /* Next tick: Host B (2002) takes over while local client stays HF_SESSION_JOINER!
+             * ChaosUpdate calls HandleJoinerUpstreamHostChanged (resetting g_last_sent_status_epoch=0 & g_next_client_status_ms=0)
+             * and immediately dispatches a fresh status heartbeat under the new epoch (!= 9u) in the same frame! */
+            uint32_t epoch_before_handoff = g_mission_epoch;
+            memcpy(g_mock_local_user_mem + offsetof(HfLocalUser, host_peer), &hp_b, sizeof hp_b);
+            Tick(self, 0.016f, NULL);
+            CHECK(previous_host_peer == hp_b && g_mission_epoch == epoch_before_handoff + 1u);
+            CHECK(g_shared_applied == 0 && g_last_adopted_state.host_peer == 0ULL && g_client_host_empire_mode == -1);
+            CHECK(g_air_visual.active == 0u && !g_skybox_orbitals.rounds[0].active && orbital_handoff == prev_orb_handoff + 1u);
+            CHECK(g_air_runs.gunship_net_ids[0] == 0u && g_air_runs.gunship_entities[0] == 0u);
+            CHECK(g_last_sent_status_epoch != 9u && g_last_sent_status_epoch == g_mission_epoch);
+            /* Direct HandleJoinerUpstreamHostChanged check also proves both heartbeat timers zeroed before send */
+            g_last_sent_status_epoch = 77u;
+            g_next_client_status_ms = 999999ULL;
+            HandleJoinerUpstreamHostChanged(2002ULL, 3003ULL);
+            CHECK(g_last_sent_status_epoch == 0u && g_next_client_status_ms == 0ULL);
+            /* Mission-scoped capital takedown sequence & wave cooldown preserved! */
+            CHECK(g_capital_takedown_seq == 2u && fabs(clock_state.next - saved_cd_next) < 0.5);
+
+            /* HOST -> SOLO immediate all-peers departure reconciliation */
+            role = HF_SESSION_HOST;
+            game_state = state = HF_STATE_MISSION;
+            previous_role = 1u;
+            previous_session_role = HF_SESSION_HOST;
+            g_coop_seen_in_mission = 1;
+            g_peer_sync[0].active = 1u; g_peer_sync[0].peer = 3003ULL; g_peer_sync[0].resident_mask = 0u;
+            g_peer_sync[1].active = 1u; g_peer_sync[1].peer = 4004ULL; g_peer_sync[1].resident_mask = 3u;
+            g_air_end[AIR_END_VISUAL].bytes = 8u;
+            unsigned leaves_before = peer_leave_logs;
+            role = HF_SESSION_SOLO;
+            Tick(self, 0.016f, NULL);
+            CHECK(!g_peer_sync[0].active && !g_peer_sync[1].active && peer_leave_logs == leaves_before + 2u);
+            CHECK(!ChaosAirTerminalPending() && g_coop_seen_in_mission == 1);
+
+            /* 3. H6.1: 5.0f D12 ship poll throttle once state==1 && online_cap_raised && item_synced,
+             *    and zero redundant registered-items.json disk reads in ChaosPostLoadEntitiesSync when mtime/size unchanged. */
+            char h6_dir[MAX_PATH];
+            snprintf(h6_dir, sizeof h6_dir, "%schaos_h6_%lu", tmp_dir, (unsigned long)GetCurrentProcessId());
+            CreateDirectoryA(h6_dir, NULL);
+            char h6_reg[MAX_PATH];
+            snprintf(h6_reg, sizeof h6_reg, "%s\\registered-items.json", h6_dir);
+            FILE* h6f = fopen(h6_reg, "wb");
+            CHECK(h6f != NULL);
+            fputs("{\"format\":1,\"items\":[]}", h6f);
+            fclose(h6f);
+            snprintf(g_mock_logs_dir, sizeof g_mock_logs_dir, "%s", h6_dir);
+            api.logs_folder = MockLogsFolder;
+            memset(&g_d12_slot, 0, sizeof g_d12_slot);
+            ChaosEnsureD12SlotAndItemEx(1);
+            CHECK(g_d12_slot.item_synced == 1 && g_d12_slot.item_registered == 1);
+
+            unsigned reads_before_load_ent = g_d12_test_reg_reads;
+            ChaosPostLoadEntitiesSync();
+            ChaosPostLoadEntitiesSync();
+            CHECK(g_d12_test_reg_reads == reads_before_load_ent);
+
+            g_d12_slot.state = 1;
+            g_d12_slot.online_cap_raised = 1;
+            game_state = state = HF_STATE_SHIP;
+            g_d12_sync_poll = 0.0f;
+            Tick(self, 0.016f, NULL);
+            CHECK(g_d12_sync_poll > 4.9f && g_d12_test_reg_reads == reads_before_load_ent);
+            /* Before item_synced/cap_raised complete, poll stays fast at 0.10f */
+            g_d12_slot.online_cap_raised = 0;
+            g_d12_sync_poll = 0.0f;
+            Tick(self, 0.016f, NULL);
+            if (!g_d12_slot.online_cap_raised) CHECK(fabsf(g_d12_sync_poll - 0.10f) < 0.02f);
+            api.logs_folder = NULL;
+            g_mock_logs_dir[0] = '\0';
+            DeleteFileA(h6_reg);
+
+            /* 4. H7.2: 1.5f initial settle delay on HF_STATE_PREPARE_SHIP entry + 4 pkgs / 250 ms slice drain. */
+            CHECK(CHAOS_RELEASE_SLICE == 4u);
+            InitMockGameArenas(CHAOS_NATIVE_BOTS_BIT, 10u);
+            ResetMockCountersAndModState();
+            CHECK(ProveChaosRuntime());
+            role = HF_SESSION_SOLO;
+            game_state = state = HF_STATE_MISSION;
+            uintptr_t gbase_h7 = (uintptr_t)g_arena_game;
+            for (uint32_t p = 0; p < 10u; ++p) {
+                uint64_t pid = 0x990000ULL + p;
+                MockPkgRequest(NULL, &pid, 1u);
+                CHECK(ChaosRequestMissionPackage(gbase_h7, (uintptr_t)g_pkg_sys_mem, pid));
+            }
+            CHECK(g_chaos_owned_pkg_count == 10u);
+            unsigned rel_before = g_pkg_release_calls;
+
+            /* Mid-mission host drop / return transitions directly into HF_STATE_PREPARE_SHIP */
+            game_state = HF_STATE_PREPARE_SHIP;
+            Tick(self, 0.016f, NULL);
+            CHECK(g_chaos_owned_pkg_count == 10u && g_pkg_release_calls == rel_before && g_ship_release_delay > 1.45f);
+            /* Advance 1.40s (< 1.50s settle): still zero package releases during Stingray world-unload burst! */
+            for (int f = 0; f < 14; ++f) Tick(self, 0.10f, NULL);
+            CHECK(g_chaos_owned_pkg_count == 10u && g_pkg_release_calls == rel_before);
+            /* Cross 1.50s settle -> drains slice 1 of 4 packages (6 remaining, 0.25s delay) */
+            Tick(self, 0.15f, NULL);
+            CHECK(g_chaos_owned_pkg_count == 6u && g_pkg_release_calls == rel_before + 4u);
+            /* +0.20s (< 0.25s): not yet due */
+            Tick(self, 0.20f, NULL);
+            CHECK(g_chaos_owned_pkg_count == 6u);
+            /* +0.10s (>= 0.25s): drains slice 2 of 4 packages (2 remaining) */
+            Tick(self, 0.10f, NULL);
+            CHECK(g_chaos_owned_pkg_count == 2u && g_pkg_release_calls == rel_before + 8u);
+            /* +0.26s (>= 0.25s): drains final 2 packages -> 0 remaining, retries cleared! */
+            Tick(self, 0.26f, NULL);
+            CHECK(g_chaos_owned_pkg_count == 0u && g_ship_release_retries == 0u && g_pkg_release_calls == rel_before + 10u);
+
+            role = saved_role;
+            game_state = state = saved_state;
             hf = saved_hf;
             self = saved_self;
         }
