@@ -91,9 +91,12 @@ internal static class ImportTests
         File.AppendAllText(before, " ");
         await Refuses(() => client.RecoverInterruptedPackAsync(), "recovery rejects changed before-snapshot metadata");
         File.WriteAllBytes(before, savedBefore);
+        PackArtifactEngine.ClearReadOnlyIfPresent(payload);
         File.WriteAllText(payload, "tampered");
         await Refuses(() => client.RecoverInterruptedPackAsync(), "recovery validates saved appearance bytes before importing");
+        PackArtifactEngine.ClearReadOnlyIfPresent(payload);
         File.WriteAllBytes(payload, savedPayload);
+        PackArtifactEngine.TryMarkReadOnly(payload);
         File.WriteAllText(client.PackIntentPath, intentText.Replace(fixture.Install.Replace("\\", "\\\\"), (fixture.Install + "-foreign").Replace("\\", "\\\\")));
         check(client.InterruptedPackProblem() != null, "a foreign-root journal fails closed");
         await Refuses(() => client.RecoverInterruptedPackAsync(), "foreign-root recovery cannot import any files");
@@ -154,6 +157,7 @@ internal static class ImportTests
             File.SetLastWriteTimeUtc(old, stamp);
             fixture.Checkpoint = () =>
             {
+                PackArtifactEngine.ClearReadOnlyIfPresent(old);
                 File.WriteAllText(old, "OLD APPEARANCE");
                 File.SetLastWriteTimeUtc(old, recent ? stamp : stamp.AddSeconds(10));
             };
@@ -292,7 +296,11 @@ internal static class ImportTests
         {
             var full = Path.GetFullPath(path);
             if (!full.StartsWith(Path.Combine(Install, "mods") + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) throw new IOException("Fixture deletion outside intended mods root.");
-            if (Directory.Exists(full)) Directory.Delete(full, true);
+            if (Directory.Exists(full))
+            {
+                PackArtifactEngine.ClearReadOnlyInDirectory(full);
+                Directory.Delete(full, true);
+            }
         }
         internal void InstallFolder(string source, bool defaultEnabled)
         {
@@ -338,7 +346,7 @@ internal static class ImportTests
                         // Exercise backup validation and restore errors only after a provable import.
                         if (mode is "restore-fails" or "restore-corrupt" or "tampered-backup" or "nested-backup")
                             InstallFolder(Path.GetDirectoryName(args[2])!, true);
-                        if (mode == "tampered-backup") { var saved = Directory.EnumerateFiles(Cache, "a.patch_0", SearchOption.AllDirectories).Single(); File.WriteAllText(saved, "changed backup"); }
+                        if (mode == "tampered-backup") { var saved = Directory.EnumerateFiles(Cache, "a.patch_0", SearchOption.AllDirectories).Single(); PackArtifactEngine.ClearReadOnlyIfPresent(saved); File.WriteAllText(saved, "changed backup"); }
                         if (mode == "nested-backup") { var saved = Directory.EnumerateFiles(Cache, "a.patch_0", SearchOption.AllDirectories).Single(); Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(saved)!, "unexpected")); }
                         throw new IOException("fixture replacement failed after old deletion");
                     }
@@ -374,6 +382,7 @@ internal static class ImportTests
             Cancel.Dispose(); var full = Path.GetFullPath(Root);
             if (!full.StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath())) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
                 !Path.GetFileName(full).StartsWith("clonedivers-import-tx-", StringComparison.Ordinal)) throw new IOException("Fixture cleanup escaped its temporary root.");
+            PackArtifactEngine.ClearReadOnlyInDirectory(full);
             Directory.Delete(full, true); return ValueTask.CompletedTask;
         }
     }

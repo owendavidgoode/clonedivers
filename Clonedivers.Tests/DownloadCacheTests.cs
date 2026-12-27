@@ -14,7 +14,7 @@ internal static class DownloadCacheTests
         var root = Path.Combine(Path.GetTempPath(), "download-cache-test-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
         void Check(bool ok, string name) { checks++; if (!ok) failures++; Console.WriteLine((ok ? "PASS: " : "FAIL: ") + name); }
         try { Run(root, Check).GetAwaiter().GetResult(); StorageTests.Run(root, Check).GetAwaiter().GetResult(); }
-        finally { Directory.Delete(root, true); }
+        finally { PackArtifactEngine.ClearReadOnlyInDirectory(root); Directory.Delete(root, true); }
         Console.WriteLine($"{checks} download/cache checks, {failures} failures"); return failures == 0 ? 0 : 1;
     }
     internal static async Task Run(string root, Action<bool, string> check)
@@ -94,14 +94,23 @@ internal static class DownloadCacheTests
             first.Sha256, new(), [first, empty, second]);
         using var server = new HalfAssetServer(bytes);
         using var cancel = new CancellationTokenSource();
+        var plan = new HellForgePack.Plan(selection, Output(), new());
+        var verified = Path.Combine(plan.Output, first.Name);
+        var firstPartial = Path.Combine(HellForgePack.DownloadCache(plan.Output), first.Sha256 + ".partial");
         int firstRequests = 0;
         async Task Download(PackFile file, string path, CancellationToken ct)
         {
             if (file.Name == first.Name)
             {
-                firstRequests++;
+                Interlocked.Increment(ref firstRequests);
                 await File.WriteAllBytesAsync(path, completed, ct);
                 return;
+            }
+            if (!cancel.IsCancellationRequested)
+            {
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                while ((!File.Exists(verified) || File.Exists(firstPartial)) && sw.ElapsedMilliseconds < 5000)
+                    await Task.Delay(5, ct);
             }
             var local = file.Clone(); local.Url = server.Url;
             await Pack.DownloadAsync(local, path, new SyncProgress(p =>
@@ -109,10 +118,8 @@ internal static class DownloadCacheTests
                 if (p.done == bytes.Length / 2 && !cancel.IsCancellationRequested) cancel.Cancel();
             }), ct);
         }
-        var plan = new HellForgePack.Plan(selection, Output(), new());
         try { await HellForgePack.ExportAsync(plan, true, null, cancel.Token, _ => long.MaxValue, Download); }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
-        var verified = Path.Combine(plan.Output, first.Name);
         check(new FileInfo(Path.Combine(plan.Output, empty.Name)).Length == 0,
             "an interrupted appearance export retains its verified empty companion");
         var partial = Path.Combine(HellForgePack.DownloadCache(plan.Output), second.Sha256 + ".partial");

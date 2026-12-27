@@ -460,7 +460,7 @@ finally
     var resolved = Path.GetFullPath(fixture);
     if (!resolved.StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath())) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
         !Path.GetFileName(resolved).StartsWith("clonedivers-forge-plan-", StringComparison.Ordinal)) throw new IOException("Fixture cleanup escaped its temporary root.");
-    if (Directory.Exists(resolved)) Directory.Delete(resolved, true);
+    if (Directory.Exists(resolved)) { PackArtifactEngine.ClearReadOnlyInDirectory(resolved); Directory.Delete(resolved, true); }
 }
 await Clonedivers.ForgeBridge.Tests.ExportTests.RunAsync(Check);
 await Clonedivers.ForgeBridge.Tests.ImportTests.RunAsync(Check);
@@ -531,7 +531,7 @@ try
 }
 finally
 {
-    if (Directory.Exists(v21BridgeRoot)) Directory.Delete(v21BridgeRoot, true);
+    if (Directory.Exists(v21BridgeRoot)) { PackArtifactEngine.ClearReadOnlyInDirectory(v21BridgeRoot); Directory.Delete(v21BridgeRoot, true); }
 }
 
 Console.WriteLine($"{passed} bridge/plan/protocol assertions passed (fixtures only; no Linux/game qualification).");

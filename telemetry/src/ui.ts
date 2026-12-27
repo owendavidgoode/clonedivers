@@ -31,8 +31,12 @@ canvas{width:100%;height:220px;background:#152033;border-radius:6px;margin-top:8
 <div id="content" hidden>
   <h2>Live Squad Lobby <span id="lobby-badge"></span></h2>
   <div id="lobby"></div>
+  <h2>Tier &amp; Director Frame-Pacing Matrix (30d) <span id="pacing-badge"></span></h2>
+  <div id="pacing"></div>
   <h2>Squad Readiness <span id="hash-badge"></span></h2>
   <div id="squad"></div>
+  <h2>Recent Abnormal &amp; Co-Op Drop Sessions <span id="abnormal-badge"></span></h2>
+  <div id="abnormal"></div>
   <h2>Recent Crashes</h2>
   <div id="crashes"></div>
   <h2>Launcher &amp; Setup Health <span id="launcher-badge"></span></h2>
@@ -57,11 +61,13 @@ async function loadAll(){
   const [squadData,sessionRows]=await Promise.all([api('/admin/squad'),api('/admin/sessions')]);
   el('login').hidden=true;el('refresh').hidden=false;el('logout').hidden=false;el('content').hidden=false;
   showLobby(squadData.lobby||[]);
+  showPacing(squadData.pacing_cohorts||[]);
   showSquad(squadData.sessions||[]);
+  showAbnormal(squadData.recent_abnormal_sessions||[]);
   showCrashes(squadData.crashes||[]);
   showLauncher(squadData.launcher_events||[]);
   showSessions(sessionRows||[]);
-  say((squadData.lobby||[]).length+' online · '+(squadData.sessions||[]).length+' squad players · '+(squadData.crashes||[]).length+' recent crashes · '+(squadData.launcher_events||[]).length+' launcher events · '+(sessionRows||[]).length+' detailed sessions');
+  say((squadData.lobby||[]).length+' online · '+(squadData.pacing_cohorts||[]).length+' pacing cohorts · '+(squadData.sessions||[]).length+' squad players · '+(squadData.recent_abnormal_sessions||[]).length+' abnormal runs · '+(squadData.crashes||[]).length+' recent crashes · '+(squadData.launcher_events||[]).length+' launcher events · '+(sessionRows||[]).length+' detailed sessions');
 }
 el('logout').onclick=()=>location.reload();
 el('refresh').onclick=()=>loadAll().catch(e=>say(e.message));
@@ -79,12 +85,57 @@ function showLobby(rows){
     tr.insertCell().append(badge(r.status==='playing'?'Playing':'In Lobby',r.status==='playing'?'ok':'warn'));
     tr.insertCell().textContent=fmtMode(r.mode,r.perf_tier);
     const cHash=tr.insertCell();if(r.match_hash){const c=document.createElement('code');c.textContent=r.match_hash;cHash.append(c)}else cHash.textContent='—';
-    const cMask=tr.insertCell();if(r.optional_mask){const c=document.createElement('code');c.textContent='0x'+r.optional_mask;cMask.append(c)}else cMask.textContent='—';
-    const cDir=tr.insertCell();const dc=document.createElement('code');dc.textContent=r.director_mode||'standard';cDir.append(dc);
+    const cMask=tr.insertCell();if(r.optional_mask){const c=document.createElement('code');c.textContent='0x'+r.optional_mask;cMask.append(c)}else cMask.textContent='—';if(r.enemy_mask){const sm=document.createElement('small');sm.textContent='Enemies: 0x'+r.enemy_mask;cMask.append(sm)}
+    const cDir=tr.insertCell();const dc=document.createElement('code');dc.textContent=r.director_mode||'standard';cDir.append(dc);if(r.theater_preset){const sm=document.createElement('small');sm.textContent='Theater: '+r.theater_preset;cDir.append(sm)}
     const cVer=tr.insertCell();cVer.textContent=r.launcher_version||'—';if(r.platform){const sm=document.createElement('small');sm.textContent=r.platform;cVer.append(sm)}
     tr.insertCell().textContent=new Date(r.updated_utc).toLocaleString();
   }
   el('lobby').replaceChildren(t);
+}
+function showPacing(rows){
+  const pb=el('pacing-badge');pb.replaceChildren();
+  if(!rows.length){pb.append(badge('No ≥2m cohorts yet','warn'));const d=document.createElement('div');d.className='empty';d.textContent='No ≥2-minute squad sessions reported in the last 30 days.';el('pacing').replaceChildren(d);return}
+  const stutters=rows.reduce((n,r)=>n+(typeof r.severe_stutter_count==='number'?r.severe_stutter_count:0),0);
+  pb.append(stutters?badge(stutters+' severe stutter'+(stutters===1?'':'s'),'warn'):badge(rows.length+' cohorts healthy','ok'));
+  const t=document.createElement('table'),thead=t.createTHead().insertRow(),tbody=t.createTBody();
+  for(const col of ['Mode','Perf Tier','Battle Director','Sessions (≥2m)','Mean Avg / 1% Low FPS','Severe Stutter','OutOfVram (30d)']){const th=document.createElement('th');th.textContent=col;thead.append(th)}
+  for(const r of rows){
+    const tr=tbody.insertRow();
+    tr.insertCell().textContent=r.mode||'unknown';
+    tr.insertCell().textContent=r.perf_tier||'unknown';
+    const cDir=tr.insertCell();const dc=document.createElement('code');dc.textContent=r.director_mode||'standard';cDir.append(dc);
+    tr.insertCell().textContent=String(r.session_count||0);
+    const cFps=tr.insertCell();
+    if(typeof r.low1_fps_mean==='number'){
+      const cls=r.low1_fps_mean<22?'err':r.low1_fps_mean<35?'warn':'ok';
+      cFps.append(badge(fmtFps(r.avg_fps_mean,r.low1_fps_mean)+' FPS',cls));
+    }else cFps.textContent=fmtFps(r.avg_fps_mean,r.low1_fps_mean);
+    const st=typeof r.severe_stutter_count==='number'?r.severe_stutter_count:0;
+    tr.insertCell().append(badge(String(st),st>0?'warn':'ok'));
+    const vr=typeof r.vram_crash_count==='number'?r.vram_crash_count:0;
+    tr.insertCell().append(badge(String(vr),vr>0?'err':'ok'));
+  }
+  el('pacing').replaceChildren(t);
+}
+function showAbnormal(rows){
+  const ab=el('abnormal-badge');ab.replaceChildren();
+  if(!rows.length){ab.append(badge('0 abnormal','ok'));const d=document.createElement('div');d.className='empty';d.textContent='No flight-recorder drops or non-zero session exits recorded.';el('abnormal').replaceChildren(d);return}
+  ab.append(badge(rows.length+' retained','warn'));
+  const t=document.createElement('table'),thead=t.createTHead().insertRow(),tbody=t.createTBody();
+  for(const col of ['When','Player','Launcher','Mode / Tier','Exit / Tally','Flight Recorder','Summary']){const th=document.createElement('th');th.textContent=col;thead.append(th)}
+  for(const r of rows){
+    const tr=tbody.insertRow();
+    tr.insertCell().textContent=new Date(r.received_utc).toLocaleString();
+    const cP=tr.insertCell();cP.textContent=r.player;if(r.gpu||typeof r.ram_gb==='number'){const sm=document.createElement('small');sm.textContent=fmtHw(r.gpu,r.ram_gb);cP.append(sm)}
+    tr.insertCell().textContent=r.launcher_version||'—';
+    const cM=tr.insertCell();cM.textContent=fmtMode(r.mode,r.perf_tier);if(r.director_mode&&r.director_mode!=='standard'){const sm=document.createElement('small');sm.textContent='Director: '+r.director_mode;cM.append(sm)}
+    const cEx=tr.insertCell();cEx.append(badge('Exit '+r.exit_code,r.exit_code===0?'ok':'warn'));
+    const dur=fmtDur(r.duration_sec);const sq=typeof r.squad_size==='number'&&r.squad_size>1?r.squad_size+'-squad':'';
+    if(dur||sq){const sm=document.createElement('small');sm.textContent=[sq,dur].filter(Boolean).join(' · ');cEx.append(sm)}
+    const cFr=tr.insertCell();if(r.flight_recorder_tag){const fc=document.createElement('code');fc.textContent=r.flight_recorder_tag;cFr.append(fc)}else cFr.textContent='—';
+    tr.insertCell().textContent=r.status_summary||'—';
+  }
+  el('abnormal').replaceChildren(t);
 }
 function showSquad(rows){
   const hb=el('hash-badge');hb.replaceChildren();

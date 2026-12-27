@@ -4095,7 +4095,11 @@ internal static class Milestone1CoreTests
                         var name = doc.RootElement.GetProperty("Name").GetString()!;
                         var packId = "pack." + guid;
                         var dest = Path.Combine(installRoot, "mods", packId);
-                        if (Directory.Exists(dest)) Directory.Delete(dest, true);
+                        if (Directory.Exists(dest))
+                        {
+                            PackArtifactEngine.ClearReadOnlyInDirectory(dest);
+                            Directory.Delete(dest, true);
+                        }
                         Directory.CreateDirectory(dest);
                         foreach (var srcFile in Directory.GetFiles(Path.GetDirectoryName(manifestOrZip)!))
                             File.Copy(srcFile, Path.Combine(dest, Path.GetFileName(srcFile)), overwrite: true);
@@ -4139,7 +4143,11 @@ internal static class Milestone1CoreTests
                     var remId = args[2];
                     var existing = Mods.FirstOrDefault(m => m.Id == remId);
                     Mods.RemoveAll(m => m.Id == remId);
-                    if (existing != null && Directory.Exists(existing.Folder)) Directory.Delete(existing.Folder, true);
+                    if (existing != null && Directory.Exists(existing.Folder))
+                    {
+                        PackArtifactEngine.ClearReadOnlyInDirectory(existing.Folder);
+                        Directory.Delete(existing.Folder, true);
+                    }
                     response = new { ok = true };
                     break;
                 }

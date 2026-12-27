@@ -562,6 +562,13 @@ public sealed record SessionMemoryPoint(
 
 public sealed record SessionMemoryHistory(int Format, int SampleCount, int Omitted, SessionMemoryPoint[] Samples);
 
+public readonly record struct SessionMemoryPressureSummary(
+    int SampleCount,
+    double? PeakSystemUsedRatio,
+    double? SwapDeltaGb,
+    double? PeakGameWorkingSetGb,
+    double? PeakSystemSwapGb);
+
 /// <summary>
 /// Bounded per-session memory high-water tracker sampled periodically during active gameplay sessions.
 /// </summary>
@@ -765,6 +772,36 @@ public sealed class SessionMemoryTracker
     public (object Summary, SessionMemoryHistory History) ExportReport()
     {
         lock (gate) return (ToDiagnosticObject(), ExportHistory());
+    }
+
+    public SessionMemoryPressureSummary GetPressureSummary()
+    {
+        lock (gate)
+        {
+            if (SampleCount == 0)
+                return new(0, null, null, null, null);
+
+            ulong totalRam = LatestObservation?.System.TotalRamBytes ?? StartObservation?.System.TotalRamBytes ?? 0UL;
+            double? peakUsedRatio = null;
+            if (hasAvailable && totalRam > 0)
+            {
+                ulong usedAtPeak = MinSystemAvailableRamBytes <= totalRam ? totalRam - MinSystemAvailableRamBytes : totalRam;
+                peakUsedRatio = Math.Round((double)usedAtPeak / totalRam, 4);
+            }
+
+            double? swapDeltaGb = null;
+            if (hasSystemSwap && StartObservation is { System.SwapObserved: true } startObs)
+            {
+                ulong deltaBytes = PeakSystemSwapUsedBytes > startObs.System.SwapUsedBytes
+                    ? PeakSystemSwapUsedBytes - startObs.System.SwapUsedBytes
+                    : 0UL;
+                swapDeltaGb = Math.Round(deltaBytes / 1073741824d, 2);
+            }
+
+            double? peakWsGb = hasWorkingSet ? Math.Round(PeakGameWorkingSetBytes / 1073741824d, 2) : null;
+            double? peakSysSwapGb = hasSystemSwap ? Math.Round(PeakSystemSwapUsedBytes / 1073741824d, 2) : null;
+            return new(SampleCount, peakUsedRatio, swapDeltaGb, peakWsGb, peakSysSwapGb);
+        }
     }
 
     public object ToDiagnosticObject()

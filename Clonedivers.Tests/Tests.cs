@@ -87,7 +87,7 @@ static class TestProgram
             Game.IsRunningCheck = () => false;
             var fixtures = Directory.CreateTempSubdirectory("clonedivers-mode-rollback-");
             try { ModeRollbackTests.Run(fixtures.FullName, Check).GetAwaiter().GetResult(); }
-            finally { fixtures.Delete(recursive: true); }
+            finally { PackArtifactEngine.ClearReadOnlyInDirectory(fixtures.FullName); fixtures.Delete(recursive: true); }
             Console.WriteLine(failures == 0 ? "ALL MODE ROLLBACK TESTS PASSED" : $"{failures} MODE ROLLBACK TEST(S) FAILED");
             return failures == 0 ? 0 : 1;
         }
@@ -140,6 +140,18 @@ static class TestProgram
             Console.WriteLine(failures == 0 ? "ALL FORM RECOVERY TESTS PASSED" : $"{failures} FORM RECOVERY TEST(S) FAILED"); return failures == 0 ? 0 : 1;
         }
         if (args is ["--download-cache-only"]) return DownloadCacheTests.RunOnly();
+        if (args is ["--v29-only"])
+        {
+            Game.IsRunningCheck = () => false;
+            HellForgeWarbonds.AnyProcessNamed = _ => false;
+            HellForgeClient.DefaultCliQuiescentOverride = () => { };
+            var v29Root = Path.Combine(Path.GetTempPath(), "clonedivers-v29-test-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(v29Root);
+            try { Task.Run(() => V29FeaturesTests.Run(v29Root, Check)).GetAwaiter().GetResult(); }
+            finally { PackArtifactEngine.ClearReadOnlyInDirectory(v29Root); Directory.Delete(v29Root, true); }
+            Console.WriteLine(failures == 0 ? "ALL V2.9 TESTS PASSED" : $"{failures} V2.9 TEST(S) FAILED");
+            return failures == 0 ? 0 : 1;
+        }
         if (args is ["--download-regressions", var downloadRoot])
         {
             Directory.CreateDirectory(downloadRoot);
@@ -157,7 +169,7 @@ static class TestProgram
             Game.IsRunningCheck = () => false;
             var turnkey = Path.Combine(Path.GetTempPath(), "turnkey-test-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(turnkey);
             try { Task.Run(() => TurnkeySetupTests.Run(turnkey, Check)).GetAwaiter().GetResult(); Task.Run(() => HellForgeTests.FormLifecycleTests(Check)).GetAwaiter().GetResult(); }
-            finally { Directory.Delete(turnkey, true); }
+            finally { PackArtifactEngine.ClearReadOnlyInDirectory(turnkey); Directory.Delete(turnkey, true); }
             Console.WriteLine(failures == 0 ? "ALL TURNKEY TESTS PASSED" : $"{failures} TURNKEY TEST(S) FAILED"); return failures == 0 ? 0 : 1;
         }
         if (args is ["--gameplay-install-real", var freshRoot])
@@ -316,6 +328,7 @@ static class TestProgram
             Task.Run(() => GameplayInstallTests.PackArchiveNullRegressionTests(Path.Combine(root, "retained-integrity"), Check, retainArchives: true)).GetAwaiter().GetResult();
             Task.Run(() => TurnkeySetupTests.Run(root, Check)).GetAwaiter().GetResult();
             Task.Run(() => LauncherRedesignTests.Run(root, Check)).GetAwaiter().GetResult();
+            Task.Run(() => V29FeaturesTests.Run(root, Check)).GetAwaiter().GetResult();
             Task.Run(() => Milestone1CoreTests.Run(root, Check)).GetAwaiter().GetResult();
             Task.Run(() => Milestone2Tests.Run(root, Check)).GetAwaiter().GetResult();
             Task.Run(() => UltrakillPerfTests.Run(root, Check)).GetAwaiter().GetResult();
@@ -325,7 +338,12 @@ static class TestProgram
         }
         finally
         {
-            try { Directory.Delete(root, recursive: true); } catch { /* temp cleanup best-effort */ }
+            try
+            {
+                PackArtifactEngine.ClearReadOnlyInDirectory(root);
+                Directory.Delete(root, recursive: true);
+            }
+            catch { /* temp cleanup best-effort */ }
         }
 
         Console.WriteLine();

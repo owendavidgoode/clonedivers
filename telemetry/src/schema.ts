@@ -63,6 +63,8 @@ export type SquadPresenceInput = {
   match_hash: string;
   optional_mask: string;
   director_mode: 'standard' | 'campaign-arc' | 'adaptive-frontline' | 'behind-enemy-lines';
+  theater_preset: '' | 'standard' | 'clone-wars' | 'level12-ultrakill';
+  enemy_mask: string;
   status: 'lobby' | 'playing';
 };
 
@@ -80,6 +82,7 @@ const validPlatforms = new Set(['windows', 'linux']);
 const validOutcomes = new Set(['ok', 'recovered', 'failed', 'blocked']);
 const validDirectorModes = new Set(['standard', 'campaign-arc', 'adaptive-frontline', 'behind-enemy-lines']);
 const validPresenceStatuses = new Set(['lobby', 'playing']);
+const validEnemyMasks = new Set(['0', '1', '3', '4', '5', '7', 'c', 'd', 'f']);
 const safeMatchHash = /^[a-z0-9]{1,16}-[0-9a-f]{4}$/i;
 const safeOptionalMask = /^[0-9a-f]{1,8}$/i;
 const safePresenceId = /^[0-9a-f]{16,32}$/i;
@@ -380,6 +383,15 @@ function normalizePresenceMode(raw: string): '' | 'clonedivers' | 'commandos' | 
   throw new Error('Invalid mode');
 }
 
+function normalizePresenceTheaterPreset(raw: string): '' | 'standard' | 'clone-wars' | 'level12-ultrakill' {
+  const t = raw.trim().toLowerCase();
+  if (!t) return '';
+  if (t === 'standard') return 'standard';
+  if (t === 'clone-wars' || t === 'galactic-civil-war') return 'clone-wars';
+  if (t === 'level12-ultrakill') return 'level12-ultrakill';
+  throw new Error('Invalid theater_preset');
+}
+
 export function validatePresence(v: unknown): SquadPresenceInput {
   const obj = checkEnvelope(v, 'presence');
   const rawPlayer = pick(obj, 'player', 'Player', 'nickname', 'Nickname', 'player_name', 'playerName');
@@ -419,6 +431,13 @@ export function validatePresence(v: unknown): SquadPresenceInput {
   const directorMode = directorRaw || 'standard';
   if (!validDirectorModes.has(directorMode)) throw new Error('Invalid director_mode');
 
+  const theaterPreset = normalizePresenceTheaterPreset(
+    optString(pick(obj, 'theater_preset', 'theaterPreset', 'TheaterPreset'), 32, 'theater_preset'),
+  );
+
+  const enemyMaskRaw = optString(pick(obj, 'enemy_mask', 'enemyMask', 'EnemyMask'), 8, 'enemy_mask').toLowerCase();
+  if (enemyMaskRaw && !validEnemyMasks.has(enemyMaskRaw)) throw new Error('Invalid enemy_mask');
+
   const statusRaw = optString(pick(obj, 'status', 'Status'), 16, 'status').toLowerCase();
   const status = statusRaw || 'lobby';
   if (!validPresenceStatuses.has(status)) throw new Error('Invalid status');
@@ -433,6 +452,8 @@ export function validatePresence(v: unknown): SquadPresenceInput {
     match_hash: matchHashRaw.toLowerCase(),
     optional_mask: optionalMaskRaw.toLowerCase(),
     director_mode: directorMode as SquadPresenceInput['director_mode'],
+    theater_preset: theaterPreset,
+    enemy_mask: enemyMaskRaw,
     status: status as 'lobby' | 'playing',
   };
 }

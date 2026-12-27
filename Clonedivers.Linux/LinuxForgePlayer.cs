@@ -46,6 +46,8 @@ internal sealed class LinuxForgePreferences
     public bool MinimizeToTray { get; set; }
     public string? LastStepDownSuggestedTier { get; set; }
     public string? PendingStepDownReason { get; set; }
+    public bool PendingStepDownIsPacing { get; set; }
+    public string? SnoozedPacingTier { get; set; }
     public int VramTierAdvisoryVersion { get; set; } = 1;
     public string HostChaosIntensity { get; set; } = "total-war";
     public string HostHeavySeaf { get; set; } = "constant";
@@ -108,7 +110,9 @@ internal sealed class LinuxForgePreferences
         if (string.IsNullOrEmpty(HostHeavySeaf)) HostHeavySeaf = "constant";
         if (string.IsNullOrEmpty(HostTheaterPreset)) HostTheaterPreset = "clone-wars";
         if (string.IsNullOrWhiteSpace(LastStepDownSuggestedTier)) LastStepDownSuggestedTier = null;
-        if (string.IsNullOrWhiteSpace(PendingStepDownReason)) PendingStepDownReason = null;
+        if (string.IsNullOrWhiteSpace(PendingStepDownReason)) { PendingStepDownReason = null; PendingStepDownIsPacing = false; }
+        if (string.IsNullOrWhiteSpace(SnoozedPacingTier)) SnoozedPacingTier = null;
+        else SnoozedPacingTier = SnoozedPacingTier.Trim().ToLowerInvariant();
         if (string.IsNullOrWhiteSpace(PlayerLabel)) PlayerLabel = null;
         else PlayerLabel = PlayerLabel.Trim();
         if (string.IsNullOrWhiteSpace(PresenceId)) PresenceId = null;
@@ -121,6 +125,7 @@ internal sealed class LinuxForgePreferences
             SquidSkin is not ("all-covenant" or "mixed-covenant" or "native-squids") ||
             !PerformanceTierAdvisor.IsValidPreferenceTier(PerformanceTier) ||
             (LastStepDownSuggestedTier != null && !PerformanceTierAdvisor.IsConcreteTier(LastStepDownSuggestedTier)) ||
+            (SnoozedPacingTier != null && !PerformanceTierAdvisor.IsConcreteTier(SnoozedPacingTier)) ||
             (PendingStepDownReason != null && PendingStepDownReason.Length > 512) ||
             !HostMutatorConfig.IsValidChaosIntensity(HostChaosIntensity) ||
             !HostMutatorConfig.IsValidHeavySeaf(HostHeavySeaf) ||
@@ -264,7 +269,8 @@ internal sealed class LinuxForgePreferences
         ["select-mode", "--mode", Mode, "--delta", DeltaSquad ? "yes" : "no", "--texture", Texture,
             "--droids", Droids ? "yes" : "no", "--covenant", Covenant ? "yes" : "no", "--enemy-skin", EnemySkin,
             "--squid-skin", SquidSkin,
-            "--theater", HostMutatorConfig.IsUltrakillTheater(HostTheaterPreset, HostChaosIntensity) ? "clone-wars" : "standard",
+            "--theater", HostTheaterPreset == "level12-ultrakill" ? "level12-ultrakill" :
+                HostMutatorConfig.IsUltrakillTheater(HostTheaterPreset, HostChaosIntensity) ? "clone-wars" : "standard",
             "--play-without-sync", PlayWithoutAccountSync ? "yes" : "no"];
     internal HellForgePack.Selection PackSelection()
     {
@@ -674,7 +680,7 @@ internal sealed class LinuxForgePlayer(IForgeConnection connection, LinuxForgePr
     {
         keep = Path.TrimEndingDirectorySeparator(Path.GetFullPath(keep));
         foreach (var stale in new DirectoryInfo(cache).EnumerateDirectories("linux-*").Where(d => d.FullName != keep).OrderByDescending(d => d.LastWriteTimeUtc).Skip(others))
-            try { FileSafety.RejectLink(stale.FullName); Directory.Delete(stale.FullName, true); }
+            try { FileSafety.RejectLink(stale.FullName); PackArtifactEngine.ClearReadOnlyInDirectory(stale.FullName); Directory.Delete(stale.FullName, true); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) { } // pruning never fails an applied pack
     }
     internal async Task PrepareAppearanceAsync(HellForgePack.Plan? plan, bool allowDownloads, IProgress<string>? progress = null, CancellationToken ct = default, IProgress<OperationProgress>? richProgress = null)

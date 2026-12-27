@@ -43,6 +43,8 @@ public sealed class HellForgePreferences
     public bool MinimizeToTray { get; set; }
     public string? LastStepDownSuggestedTier { get; set; }
     public string? PendingStepDownReason { get; set; }
+    public bool PendingStepDownIsPacing { get; set; }
+    public string? SnoozedPacingTier { get; set; }
     public int VramTierAdvisoryVersion { get; set; } = 1;
     public string HostChaosIntensity { get; set; } = "total-war";
     public string HostHeavySeaf { get; set; } = "constant";
@@ -242,7 +244,9 @@ public sealed class HellForgePreferences
         if (string.IsNullOrEmpty(HostHeavySeaf)) HostHeavySeaf = "constant";
         if (string.IsNullOrEmpty(HostTheaterPreset)) HostTheaterPreset = "clone-wars";
         if (string.IsNullOrWhiteSpace(LastStepDownSuggestedTier)) LastStepDownSuggestedTier = null;
-        if (string.IsNullOrWhiteSpace(PendingStepDownReason)) PendingStepDownReason = null;
+        if (string.IsNullOrWhiteSpace(PendingStepDownReason)) { PendingStepDownReason = null; PendingStepDownIsPacing = false; }
+        if (string.IsNullOrWhiteSpace(SnoozedPacingTier)) SnoozedPacingTier = null;
+        else SnoozedPacingTier = SnoozedPacingTier.Trim().ToLowerInvariant();
         if (string.IsNullOrWhiteSpace(PlayerLabel)) PlayerLabel = null;
         else PlayerLabel = PlayerLabel.Trim();
         if (string.IsNullOrWhiteSpace(PresenceId)) PresenceId = null;
@@ -256,6 +260,7 @@ public sealed class HellForgePreferences
             SquidSkin is not ("all-covenant" or "mixed-covenant" or "native-squids") ||
             !PerformanceTierAdvisor.IsValidPreferenceTier(PerformanceTier) ||
             (LastStepDownSuggestedTier != null && !PerformanceTierAdvisor.IsConcreteTier(LastStepDownSuggestedTier)) ||
+            (SnoozedPacingTier != null && !PerformanceTierAdvisor.IsConcreteTier(SnoozedPacingTier)) ||
             (PendingStepDownReason != null && PendingStepDownReason.Length > 512) ||
             !HostMutatorConfig.IsValidChaosIntensity(HostChaosIntensity) ||
             !HostMutatorConfig.IsValidHeavySeaf(HostHeavySeaf) ||
@@ -1126,9 +1131,13 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             ValidateCosmeticBackup(old.Folder, old.Id);
         }
         var replacementBytes = checked(selection.Files.Sum(f => f.Size) + new FileInfo(Path.Combine(folder, "manifest.json")).Length + new FileInfo(Path.Combine(folder, HellForgePack.ReceiptName)).Length);
+        var modsRoot = Path.Combine(Root, "mods");
+        bool sameVolumeBackup = !PackArtifactEngine.IsSteamAppsCommonPath(modsRoot) &&
+            string.Equals(HellForgePack.VolumeKey(modsRoot), HellForgePack.VolumeKey(backup), StringComparison.Ordinal);
+        long backupSourceReserveBytes = sameVolumeBackup ? 0L : sources.Sum(f => f.Bytes);
         bool cleanedPackCacheOnce = false;
-        CheckPackCapacity(backup, checked(sources.Sum(f => f.Bytes) + replacementBytes), folder, ref cleanedPackCacheOnce, ct);
-        CheckPackCapacity(Path.Combine(Root, "mods"), replacementBytes, folder, ref cleanedPackCacheOnce, ct);
+        CheckPackCapacity(backup, checked(backupSourceReserveBytes + replacementBytes), folder, ref cleanedPackCacheOnce, ct);
+        CheckPackCapacity(modsRoot, replacementBytes, folder, ref cleanedPackCacheOnce, ct);
         ct.ThrowIfCancellationRequested();
         var evidence = new List<PackBackupFile>();
         PackIntent intent;
@@ -1139,6 +1148,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         {
             if (File.Exists(settingsPath)) await HellForgePack.CopyLocalAsync(settingsPath, Path.Combine(backup, "hellforge-mods.json"), new FileInfo(settingsPath).Length, ct);
             var copied = PackArtifactEngine.LoadHashCache(null); // only this checkpoint may reuse the copy hashes
+            var persistentHashCache = PackArtifactEngine.LoadHashCache(Path.Combine(CacheRoot, PackArtifactEngine.HashCacheFileName));
             long totalBackupBytes = sources.Sum(f => f.Bytes);
             long doneBackupBytes = 0;
             var backupSpeed = new SpeedTracker();
@@ -1148,20 +1158,27 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
                 var target = Path.Combine(backup, "previous-pack", file.Relative);
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                 long baseBytes = doneBackupBytes;
-                var initial = new FileInfo(file.Source);
-                initial.Refresh();
-                var snapshot = Pack.FileSnapshot.ForCache(file.Source);
                 var started = DateTime.UtcNow.Ticks;
-                var backupSha = await PackArtifactEngine.CopyAndHashAsync(file.Source, target, file.Bytes, ct, progress == null ? null : copied =>
-                {
-                    var (rate, eta) = backupSpeed.Update(baseBytes + copied, totalBackupBytes);
-                    progress.Report(new("Backing up current appearance", file.Relative, i + 1, sources.Count, baseBytes + copied, totalBackupBytes, rate, eta, CanCancel: true));
-                });
-                copied[file.Source] = new(file.Bytes, initial.LastWriteTimeUtc.Ticks, initial.CreationTimeUtc.Ticks, backupSha, started)
-                    { Snapshot = snapshot };
+                var backupSha = await PackArtifactEngine.LinkOrCopyVerifiedAsync(
+                    file.Source,
+                    target,
+                    file.Bytes,
+                    expectedSha256: null,
+                    cache: persistentHashCache,
+                    ct: ct,
+                    onBytes: progress == null ? null : copiedBytes =>
+                    {
+                        var (rate, eta) = backupSpeed.Update(baseBytes + copiedBytes, totalBackupBytes);
+                        progress.Report(new("Backing up current appearance", file.Relative, i + 1, sources.Count, baseBytes + copiedBytes, totalBackupBytes, rate, eta, CanCancel: true));
+                    });
+                var afterLink = new FileInfo(file.Source);
+                afterLink.Refresh();
+                copied[file.Source] = new(file.Bytes, afterLink.LastWriteTimeUtc.Ticks, afterLink.CreationTimeUtc.Ticks, backupSha, started)
+                    { Snapshot = Pack.FileSnapshot.ForCache(file.Source) };
                 doneBackupBytes += file.Bytes;
                 evidence.Add(new(file.Relative, file.Bytes, backupSha));
             }
+            PackArtifactEngine.SaveHashCache(Path.Combine(CacheRoot, PackArtifactEngine.HashCacheFileName), persistentHashCache);
             await File.WriteAllTextAsync(Path.Combine(backup, "before.json"), JsonSerializer.Serialize(new { mods = before, status = beforeStatus, files = evidence, incoming }, HellForgePack.Json), ct);
             if (new FileInfo(Path.Combine(backup, "before.json")).Length > 4 * 1024 * 1024)
                 throw new InvalidDataException("The appearance recovery snapshot is oversized. Nothing was imported.");
@@ -1183,7 +1200,20 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         try
         {
             progress?.Report(new("Importing pack into HellForge", "HellForge is registering your Star Wars pack — please wait…", IsIndeterminate: true, CanCancel: false));
-            var imported = await commands.RunAsync(["mod-add", "--file", Path.Combine(folder, "manifest.json")], ct);
+            // Clear ReadOnly while external HellForge.Cli unlinks old.Folder and copies folder into mods/pack.<guid>,
+            // then re-seal managed backup/previous-pack and export blobs immediately afterward.
+            if (old != null) PackArtifactEngine.ClearReadOnlyInDirectory(old.Folder);
+            PackArtifactEngine.ClearReadOnlyInDirectory(folder);
+            System.Text.Json.JsonElement imported;
+            try
+            {
+                imported = await commands.RunAsync(["mod-add", "--file", Path.Combine(folder, "manifest.json")], ct);
+            }
+            finally
+            {
+                PackArtifactEngine.MarkFilesReadOnlyInDirectory(Path.Combine(backup, "previous-pack"), f => !f.EndsWith(".json", StringComparison.OrdinalIgnoreCase));
+                PackArtifactEngine.MarkFilesReadOnlyInDirectory(folder, f => !f.EndsWith(".json", StringComparison.OrdinalIgnoreCase));
+            }
             if (Text(imported, "id") != HellForgePack.PackId(selection.Mode)) throw new InvalidDataException("HellForge imported an unexpected pack ID.");
             progress?.Report(new("Applying pack settings", "Enabling selected universe and Steam co-op…", IsIndeterminate: true, CanCancel: false));
             await ConfigureAsync(selection, ct, ids => intent = RecordPackSwitches(intent, ids));
@@ -1468,10 +1498,24 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             var checkedMods = await ModsAsync(ct);
             if (checkedMods.Problems.Length != 0 || PackState(checkedMods) != PackState(current))
                 throw new InvalidDataException("The mod selection changed during appearance recovery. No mods were changed.");
-            if (old == null) await commands.RunAsync(["mod-remove", "--id", id], ct);
+            if (old == null)
+            {
+                PackArtifactEngine.ClearReadOnlyInDirectory(found.Folder);
+                await commands.RunAsync(["mod-remove", "--id", id], ct);
+            }
             else
             {
-                var imported = await commands.RunAsync(["mod-add", "--file", Path.Combine(source, "manifest.json")], ct);
+                PackArtifactEngine.ClearReadOnlyInDirectory(found.Folder);
+                PackArtifactEngine.ClearReadOnlyInDirectory(source);
+                System.Text.Json.JsonElement imported;
+                try
+                {
+                    imported = await commands.RunAsync(["mod-add", "--file", Path.Combine(source, "manifest.json")], ct);
+                }
+                finally
+                {
+                    PackArtifactEngine.MarkFilesReadOnlyInDirectory(source, f => !f.EndsWith(".json", StringComparison.OrdinalIgnoreCase));
+                }
                 if (Text(imported, "id") != id) throw new InvalidDataException("The restore returned a different pack ID.");
             }
         }

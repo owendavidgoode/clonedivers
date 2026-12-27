@@ -15,6 +15,7 @@ function createLocalD1(): { db: D1Database; raw: DatabaseSync } {
   raw.exec(readFileSync(fileURLToPath(import.meta.resolve('../migrations/0003_launcher_events.sql')), 'utf8'));
   raw.exec(readFileSync(fileURLToPath(import.meta.resolve('../migrations/0004_squad_presence.sql')), 'utf8'));
   raw.exec(readFileSync(fileURLToPath(import.meta.resolve('../migrations/0005_after_action_reports.sql')), 'utf8'));
+  raw.exec(readFileSync(fileURLToPath(import.meta.resolve('../migrations/0006_presence_theater_enemy.sql')), 'utf8'));
 
   const makeStmt = (sql: string, bound: SQLInputValue[] = []) => ({
     bind(...values: unknown[]) {
@@ -74,7 +75,9 @@ test('serves upgraded dashboard UI and requires ADMIN_TOKEN on /admin/squad', as
   assert.equal(home.status, 200);
   const html = await home.text();
   assert.match(html, /Live Squad Lobby/);
+  assert.match(html, /Tier &amp; Director Frame-Pacing Matrix \(30d\)/);
   assert.match(html, /Squad Readiness/);
+  assert.match(html, /Recent Abnormal &amp; Co-Op Drop Sessions/);
   assert.match(html, /Recent Crashes/);
   assert.match(html, /Launcher &amp; Setup Health/);
   assert.match(html, /Detailed Performance Sessions/);
@@ -648,6 +651,8 @@ test('POST /presence upserts by normalized player without Discord spam, GET /squ
         matchHash: 'r31-85d9',
         optionalMask: '7ff',
         directorMode: 'campaign-arc',
+        theaterPreset: 'level12-ultrakill',
+        enemyMask: 'f',
         status: 'playing',
       }),
     }), env);
@@ -712,7 +717,7 @@ test('POST /presence upserts by normalized player without Discord spam, GET /squ
     }), env);
     assert.equal(lobbyResp.status, 200);
     const bodyText = await lobbyResp.text();
-    assert.doesNotMatch(bodyText, /198\.51\.100|RTX 5090|ultra|high|windows|linux|ghp_/i);
+    assert.doesNotMatch(bodyText, /198\.51\.100|RTX 5090|\b(?:ultra|high|windows|linux)\b|ghp_/i);
 
     const lobbyJson = JSON.parse(bodyText) as { squad: Array<Record<string, unknown>> };
     assert.equal(lobbyJson.squad.length, 4);
@@ -724,11 +729,16 @@ test('POST /presence upserts by normalized player without Discord spam, GET /squ
     assert.equal(lobbyJson.squad[0].match_hash, 'r31-85d9');
     assert.equal(lobbyJson.squad[0].optional_mask, '7ff');
     assert.equal(lobbyJson.squad[0].director_mode, 'campaign-arc');
+    assert.equal(lobbyJson.squad[0].theater_preset, 'level12-ultrakill');
+    assert.equal(lobbyJson.squad[0].enemy_mask, 'f');
+    const codyLobby = lobbyJson.squad.find(r => r.player === 'Cody');
+    assert.equal(codyLobby?.theater_preset, '');
+    assert.equal(codyLobby?.enemy_mask, '');
     const anonRows = lobbyJson.squad.filter(r => r.player === 'Anonymous');
     assert.equal(anonRows.length, 2);
     assert.deepEqual(anonRows.map(r => r.presence_id).sort(), ['0123456789abcdef', 'fedcba9876543210']);
 
-    const expectedKeys = ['director_mode', 'launcher_version', 'match_hash', 'mode', 'optional_mask', 'player', 'presence_id', 'status', 'updated_utc'];
+    const expectedKeys = ['director_mode', 'enemy_mask', 'launcher_version', 'match_hash', 'mode', 'optional_mask', 'player', 'presence_id', 'status', 'theater_preset', 'updated_utc'];
     for (const row of lobbyJson.squad) {
       assert.deepEqual(Object.keys(row).sort(), expectedKeys);
     }
@@ -827,5 +837,129 @@ test('POST /session formats faction After-Action Report Discord embeds without d
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test('v2.9 pacing_cohorts & H2 recent_abnormal_sessions aggregate 30d stutter/OutOfVram cohorts and retain exit-0 lobby_drop sessions after clean runs', async () => {
+  const { env, raw } = createEnv();
+
+  // 1. Severe stutter session on Clones + Ultra + Behind Enemy Lines (duration >= 120s, low1 < 22 and low1/avg < 0.40)
+  for (const s of [
+    {
+      player: 'Cody',
+      launcherVersion: '2.9.0',
+      mode: 'Clonedivers',
+      perfTier: 'Ultra',
+      directorMode: 'behind-enemy-lines',
+      durationSec: 420,
+      exitCode: 0,
+      avgFps: 58.0,
+      low1Fps: 14.5,
+      flightRecorderTag: 'trig=lobby_drop(wA,MN,J,p1,bk2)',
+      statusSummary: 'Mid-mission co-op drop then clean quit',
+    },
+    // Subsequent clean solo run by the SAME player ('Cody') -> collapses in `sessions`, MUST STILL be retained in `recent_abnormal_sessions`!
+    {
+      player: 'Cody',
+      launcherVersion: '2.9.0',
+      mode: 'clonedivers',
+      perfTier: 'ultra',
+      directorMode: 'behind-enemy-lines',
+      durationSec: 600,
+      exitCode: 0,
+      avgFps: 62.0,
+      low1Fps: 44.0,
+      statusSummary: 'Clean solo run',
+    },
+    // Short (<120s) menu quit -> excluded from pacing_cohorts
+    {
+      player: 'Rex',
+      launcherVersion: '2.9.0',
+      mode: 'clonedivers',
+      perfTier: 'ultra',
+      directorMode: 'behind-enemy-lines',
+      durationSec: 45,
+      exitCode: 0,
+      avgFps: 120.0,
+      low1Fps: 10.0,
+    },
+    // Non-zero exit session without flight_recorder_tag -> retained in recent_abnormal_sessions
+    {
+      player: 'Fives',
+      launcherVersion: '2.9.0',
+      mode: 'empire',
+      perfTier: 'high',
+      directorMode: 'campaign-arc',
+      durationSec: 310,
+      exitCode: 1,
+      avgFps: 74.0,
+      low1Fps: 52.0,
+      statusSummary: 'Unexpected exit 1',
+    },
+  ]) {
+    const resp = await worker.fetch(new Request('https://telemetry.test/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(s),
+    }), env);
+    assert.equal(resp.status, 200);
+  }
+
+  // Backdate Cody's lobby_drop session slightly earlier than his clean solo run so rn=1 picks the clean solo run
+  raw.prepare("UPDATE squad_sessions SET received_utc = ? WHERE flight_recorder_tag != ''")
+    .run(new Date(Date.now() - 60_000).toISOString());
+
+  // Record an OutOfVram crash for (clonedivers, ultra) within 30d
+  const crashResp = await worker.fetch(new Request('https://telemetry.test/crash', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      player: 'Echo',
+      launcherVersion: '2.9.0',
+      mode: 'Clonedivers',
+      perfTier: 'Ultra',
+      exitCode: 1,
+      crashClass: 'OutOfVram',
+      summary: 'DXGI device hung',
+    }),
+  }), env);
+  assert.equal(crashResp.status, 200);
+
+  const admin = await (await worker.fetch(new Request('https://telemetry.test/admin/squad', {
+    headers: { Authorization: 'Bearer ' + ADMIN },
+  }), env)).json() as {
+    pacing_cohorts: Array<{
+      mode: string;
+      perf_tier: string;
+      director_mode: string;
+      session_count: number;
+      avg_fps_mean: number;
+      low1_fps_mean: number;
+      severe_stutter_count: number;
+      vram_crash_count: number;
+    }>;
+    sessions: Array<{ player: string; flight_recorder_tag: string }>;
+    recent_abnormal_sessions: Array<{ player: string; exit_code: number; flight_recorder_tag: string }>;
+  };
+
+  // Latest-per-player `sessions` collapsed Cody to his newer clean solo run:
+  const codyLatest = admin.sessions.find(s => s.player === 'Cody');
+  assert.equal(codyLatest?.flight_recorder_tag, '');
+
+  // `recent_abnormal_sessions` RETAINS Cody's exit-0 `trig=lobby_drop(...)` session AND Fives's exit-1 session!
+  assert.equal(admin.recent_abnormal_sessions.length, 2);
+  assert.equal(admin.recent_abnormal_sessions[0].player, 'Fives');
+  assert.equal(admin.recent_abnormal_sessions[0].exit_code, 1);
+  assert.equal(admin.recent_abnormal_sessions[1].player, 'Cody');
+  assert.equal(admin.recent_abnormal_sessions[1].exit_code, 0);
+  assert.equal(admin.recent_abnormal_sessions[1].flight_recorder_tag, 'trig=lobby_drop(wA,MN,J,p1,bk2)');
+
+  // `pacing_cohorts` grouped Cody's two >=120s runs (excluded Rex's 45s run), computed mean FPS, 1 severe stutter, and 1 OutOfVram crash:
+  const clonesUltra = admin.pacing_cohorts.find(c => c.mode === 'clonedivers' && c.perf_tier === 'ultra' && c.director_mode === 'behind-enemy-lines');
+  assert.ok(clonesUltra);
+  assert.equal(clonesUltra.session_count, 2);
+  assert.equal(clonesUltra.avg_fps_mean, 60.0);
+  assert.equal(clonesUltra.low1_fps_mean, 29.3);
+  assert.equal(clonesUltra.severe_stutter_count, 1);
+  assert.equal(clonesUltra.vram_crash_count, 1);
 });
 

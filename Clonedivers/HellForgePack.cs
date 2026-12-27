@@ -519,8 +519,10 @@ public static class HellForgePack
             var cache = DownloadCache(full);
             foreach (var dl in plan.Missing)
             {
+                var exportedAsset = FileSafety.Child(full, dl.Name);
+                PackArtifactEngine.ClearReadOnlyIfPresent(exportedAsset);
                 // If the cache path is busy or already holds a partial, preserve both copies.
-                File.Move(FileSafety.Child(full, dl.Name), CachedAsset(cache, dl), overwrite: false);
+                File.Move(exportedAsset, CachedAsset(cache, dl), overwrite: false);
             }
             DeleteStorageFolder(cacheRoot, full);
         }
@@ -553,17 +555,31 @@ public static class HellForgePack
         RejectInstallationOutput(plan.Output);
         var cache = DownloadCache(plan.Output);
         if (Within(cache, Path.GetFullPath(plan.Output))) throw new IOException("Choose an export folder outside the appearance download cache.");
-        var needed = checked(plan.Bytes + ExportReserve + plan.Missing.Select(f => f.Size).DefaultIfEmpty().Max()); // export copies plus one cached download
+        var exportVol = VolumeKey(plan.Output);
+        long linkableBytes = plan.Selection.Files
+            .Where(f => f.Size > 0 && plan.Local.TryGetValue(f.Sha256, out var src) &&
+                        PackArtifactEngine.IsManagedImmutableBlobSource(src) &&
+                        string.Equals(VolumeKey(src), exportVol, StringComparison.Ordinal))
+            .Sum(f => f.Size);
+        var needed = checked(Math.Max(0L, plan.Bytes - linkableBytes) + ExportReserve + plan.Missing.Select(f => f.Size).DefaultIfEmpty().Max()); // non-linked export copies plus cached download working reserve
         if (availableBytes(plan.Output) is long free && free < needed)
             throw new IOException($"Not enough space to prepare the pack files: {Pack.FormatBytes(needed)} needed for this copy including working space, {Pack.FormatBytes(Math.Max(0, free))} available. Free space on this drive, then try again.");
         ct.ThrowIfCancellationRequested();
         Directory.CreateDirectory(plan.Output);
-        var started = DateTime.UtcNow; string? unverified = null;
+        var started = DateTime.UtcNow;
+        var inFlightTargets = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>(PlatformPaths.Comparer);
         try
         {
             RejectInstallationOutput(cache); FileSafety.RejectLink(cache); Directory.CreateDirectory(cache);
             using var lease = new FileStream(FileSafety.Child(cache, "download.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-            await ExportFilesAsync(plan, download, cache, progress, ct, target => unverified = target, availableBytes, downloadFile, bytes, downloadWithProgress, richProgress);
+            await ExportFilesAsync(plan, download, cache, progress, ct,
+                (target, active) =>
+                {
+                    if (target == null) return;
+                    if (active) inFlightTargets[target] = 1;
+                    else inFlightTargets.TryRemove(target, out _);
+                },
+                availableBytes, downloadFile, bytes, downloadWithProgress, richProgress);
             try { PruneAbandonedExports(plan, started); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) { }
         }
@@ -573,12 +589,17 @@ public static class HellForgePack
             // unverified, and the folder itself when nothing was verified.
             try
             {
-                foreach (var path in new[] { unverified, Path.Combine(plan.Output, ReceiptName), Path.Combine(plan.Output, ReceiptName + ".tmp"), Path.Combine(plan.Output, "manifest.json") })
-                    if (path != null) File.Delete(path);
+                foreach (var path in inFlightTargets.Keys.Concat([Path.Combine(plan.Output, ReceiptName), Path.Combine(plan.Output, ReceiptName + ".tmp"), Path.Combine(plan.Output, "manifest.json")]))
+                    PackArtifactEngine.DeleteFileClearingReadOnly(path);
                 if (!Directory.EnumerateFileSystemEntries(plan.Output).Any()) Directory.Delete(plan.Output);
                 else if (IsLauncherExport(Path.GetFileName(plan.Output)))
                 {
-                    using var marker = File.Open(FileSafety.Child(plan.Output, ResumeMarker), FileMode.CreateNew, FileAccess.Write);
+                    PackArtifactEngine.ClearReadOnlyInDirectory(plan.Output);
+                    var resumePath = FileSafety.Child(plan.Output, ResumeMarker);
+                    if (!File.Exists(resumePath))
+                    {
+                        using var marker = File.Open(resumePath, FileMode.CreateNew, FileAccess.Write);
+                    }
                 }
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) { }
@@ -603,166 +624,301 @@ public static class HellForgePack
         return Path.Combine(parent.Name == "exports" ? parent.Parent!.FullName : parent.FullName, "appearance-downloads");
     }
     static string CachedAsset(string cache, PackFile file) => FileSafety.Child(cache, file.Sha256.ToLowerInvariant() + ".partial");
-    static async Task ExportFilesAsync(Plan plan, bool download, string cache, IProgress<string>? progress, CancellationToken ct, Action<string?> writing,
+    static async Task ExportFilesAsync(Plan plan, bool download, string cache, IProgress<string>? progress, CancellationToken ct, Action<string?, bool> writing,
         Func<string, long?> availableBytes, Func<PackFile, string, CancellationToken, Task>? downloadFile, IProgress<(long Done, long Total)>? bytes,
         Func<PackFile, string, IProgress<(long Done, long Total)>, CancellationToken, Task>? downloadWithProgress,
         IProgress<OperationProgress>? richProgress = null)
     {
-        var written = new List<(FileInfo Info, string Hash, Pack.FileSnapshot? Snapshot)>();
-        var exported = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        int done = 0; long completed = 0;
+        var written = new List<(string TargetPath, string Hash)>();
+        var writtenGate = new object();
+        var exported = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        int done = 0;
+        long completedBytes = 0;
+        long highestReportedBytes = 0;
         int totalFiles = plan.Selection.Files.Count;
         var speed = new SpeedTracker();
+        var progressGate = new object();
+        var cacheFile = ExportCacheFile(plan.Output);
+        var hashCache = PackArtifactEngine.LoadHashCache(cacheFile);
+
         bytes?.Report((0, plan.Bytes));
         richProgress?.Report(new(plan.Missing.Count > 0 ? "Downloading Star Wars pack" : "Copying cached pack files",
             null, 0, totalFiles, 0, plan.Bytes, CanCancel: true));
+
+        void ReportAggregate(long candidateTotal, string stage, string subStep, int itemIndex)
+        {
+            lock (progressGate)
+            {
+                long clamped = Math.Clamp(candidateTotal, 0L, plan.Bytes);
+                if (clamped < highestReportedBytes) return;
+                highestReportedBytes = clamped;
+                bytes?.Report((clamped, plan.Bytes));
+                if (richProgress != null)
+                {
+                    var (rate, eta) = speed.Update(clamped, plan.Bytes);
+                    richProgress.Report(new(stage, subStep, Math.Clamp(itemIndex, 1, Math.Max(1, totalFiles)), totalFiles, clamped, plan.Bytes, rate, eta, CanCancel: true));
+                }
+            }
+        }
+
+        // Phase 1: Stage zero-byte companions and locally available cached files (using O(1) verified hardlinks for managed immutable blobs).
+        var networkNeeded = new List<PackFile>();
         foreach (var file in plan.Selection.Files)
         {
             ct.ThrowIfCancellationRequested();
-            var target = FileSafety.Child(plan.Output, file.Name); writing(target); string? cached = null;
-            long reported = 0;
-            bool hasLocal = plan.Local.TryGetValue(file.Sha256, out var source) && File.Exists(source);
-            bool isDownload = file.Size > 0 && !exported.ContainsKey(file.Sha256) && !hasLocal;
-            string stage = isDownload ? "Downloading Star Wars pack" : "Preparing cached pack files";
-            string subStep = isDownload ? $"Downloading {file.Name}" : $"Copying {file.Name}";
-            void Report(long value)
-            {
-                reported = Math.Max(reported, Math.Clamp(value, 0, file.Size));
-                long totalDone = completed + reported;
-                bytes?.Report((totalDone, plan.Bytes));
-                if (richProgress != null)
-                {
-                    var (rate, eta) = speed.Update(totalDone, plan.Bytes);
-                    richProgress.Report(new(stage, subStep, done + 1, totalFiles, totalDone, plan.Bytes, rate, eta, CanCancel: true));
-                }
-            }
-            string actualSha;
             if (file.Size == 0)
             {
+                var target = FileSafety.Child(plan.Output, file.Name);
+                writing(target, true);
                 await File.WriteAllBytesAsync(target, [], ct);
-                actualSha = PackFile.EmptySha;
+                if (new FileInfo(target).Length != 0)
+                    throw new InvalidDataException($"Export hash mismatch: {file.Name}");
+                writing(target, false);
+                lock (writtenGate) written.Add((target, PackFile.EmptySha));
+                exported.TryAdd(file.Sha256, target);
+                int nowDone = Interlocked.Increment(ref done);
+                ReportAggregate(Interlocked.Read(ref completedBytes), "Preparing cached pack files", $"Copying {file.Name}", nowDone);
+                if (nowDone % 100 == 0) progress?.Report($"Verified {Math.Min(nowDone, totalFiles)}/{totalFiles} files…");
+                continue;
             }
-            else if (exported.TryGetValue(file.Sha256, out var prior))
+
+            string? localSource = null;
+            if (exported.TryGetValue(file.Sha256, out var prior) && File.Exists(prior))
+                localSource = prior;
+            else if (plan.Local.TryGetValue(file.Sha256, out var found) && File.Exists(found))
+                localSource = found;
+
+            if (localSource == null)
             {
-                actualSha = await PackArtifactEngine.CopyAndHashAsync(prior, target, file.Size, ct, Report);
+                networkNeeded.Add(file);
+                continue;
             }
-            else if (hasLocal && source != null)
+
+            var localTarget = FileSafety.Child(plan.Output, file.Name);
+            writing(localTarget, true);
+            long baseDone = Interlocked.Read(ref completedBytes);
+            long fileReported = 0;
+            void ReportLocal(long value)
             {
-                actualSha = await PackArtifactEngine.CopyAndHashAsync(source, target, file.Size, ct, Report);
+                fileReported = Math.Max(fileReported, Math.Clamp(value, 0, file.Size));
+                ReportAggregate(baseDone + fileReported, "Preparing cached pack files", $"Copying {file.Name}", Volatile.Read(ref done) + 1);
             }
-            else
-            {
-                if (!download)
-                    throw new IOException($"Cached Star Wars pack source is missing: {file.Name}. Add source folders or allow verified downloads.");
-                long remainingExport = Math.Max(0L, plan.Bytes - completed);
-                long fallbackNeeded = checked(remainingExport + ExportReserve + file.Size);
-                if (availableBytes(plan.Output) is long fallbackFree && fallbackFree < fallbackNeeded)
-                    throw new IOException($"Not enough space to download missing pack file {file.Name}: {Pack.FormatBytes(fallbackNeeded)} needed, {Pack.FormatBytes(Math.Max(0L, fallbackFree))} available.");
 
-                bool deltaApplied = false;
-                string? ResolveBasePath(string baseSha256) =>
-                    exported.TryGetValue(baseSha256, out var exp) && File.Exists(exp) ? exp :
-                    plan.Local.TryGetValue(baseSha256, out var loc) && File.Exists(loc) ? loc :
-                    plan.BaseLocal.TryGetValue(baseSha256, out var bLoc) && File.Exists(bLoc) ? bLoc : null;
+            string actualSha = PackArtifactEngine.IsManagedImmutableBlobSource(localSource)
+                ? await PackArtifactEngine.LinkOrCopyVerifiedAsync(localSource, localTarget, file.Size, file.Sha256, hashCache, ct, ReportLocal)
+                : await PackArtifactEngine.CopyAndHashAsync(localSource, localTarget, file.Size, ct, ReportLocal);
 
-                actualSha = "";
-                foreach (var delta in file.EffectiveDeltas.OrderBy(d => d.Size))
-                {
-                    delta.Validate();
-                    var candidateBase = ResolveBasePath(delta.BaseSha256);
-                    if (candidateBase is null) continue;
-
-                    var fullBase = Path.GetFullPath(candidateBase);
-                    FileSafety.RejectLinkedAncestors(Path.GetDirectoryName(fullBase)!);
-                    FileSafety.RejectLink(fullBase);
-                    if (!File.Exists(fullBase)) continue;
-                    if (delta.BaseSize is { } expectedBaseLen && new FileInfo(fullBase).Length != expectedBaseLen)
-                        continue;
-
-                    var deltaCached = FileSafety.Child(cache, delta.Sha256.ToLowerInvariant() + ".cdelta.partial");
-                    FileSafety.RejectLink(deltaCached);
-                    var deltaAsset = new PackFile
-                    {
-                        Name = file.Name + ".cdelta",
-                        Url = delta.Url,
-                        Size = delta.Size,
-                        Sha256 = delta.Sha256
-                    };
-                    try
-                    {
-                        progress?.Report($"Patching {done + 1}/{plan.Selection.Files.Count} via delta ({Pack.FormatBytes(delta.Size)} vs {Pack.FormatBytes(file.Size)})");
-                        if (downloadWithProgress != null) await downloadWithProgress(deltaAsset, deltaCached, new ByteProgress(_ => { }), ct);
-                        else if (downloadFile == null) await Pack.DownloadAsync(deltaAsset, deltaCached, null, ct);
-                        else await downloadFile(deltaAsset, deltaCached, ct);
-
-                        var deltaInfo = new FileInfo(deltaCached);
-                        if (!deltaInfo.Exists || deltaInfo.Length != delta.Size)
-                            throw new InvalidDataException($"Delta download size mismatch: {file.Name}");
-                        var deltaActualSha = await PackArtifactEngine.HashFileAsync(deltaCached, ct);
-                        if (!string.Equals(deltaActualSha, delta.Sha256, StringComparison.OrdinalIgnoreCase))
-                            throw new InvalidDataException($"Delta download hash mismatch: {file.Name}");
-
-                        actualSha = await PackArtifactEngine.ApplyDeltaAsync(
-                            fullBase,
-                            deltaCached,
-                            target,
-                            file.Size,
-                            file.Sha256,
-                            delta.BaseSha256,
-                            ct,
-                            Report);
-                        deltaApplied = true;
-                        break;
-                    }
-                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                    {
-                        throw;
-                    }
-                    catch (InvalidDataException ex) when (ex.Message.StartsWith("Refusing a linked file or folder:", StringComparison.Ordinal))
-                    {
-                        throw;
-                    }
-                    catch (Exception ex) when (ex is IOException or HttpRequestException or InvalidDataException or TimeoutException)
-                    {
-                        try { if (File.Exists(target)) File.Delete(target); }
-                        catch (Exception cleanupErr) when (cleanupErr is IOException or UnauthorizedAccessException) { }
-                    }
-                    finally
-                    {
-                        try { if (File.Exists(deltaCached)) File.Delete(deltaCached); }
-                        catch (Exception cleanupErr) when (cleanupErr is IOException or UnauthorizedAccessException) { }
-                    }
-                }
-
-                if (!deltaApplied)
-                {
-                    progress?.Report($"Downloading {done + 1}/{plan.Selection.Files.Count}: {Pack.FormatBytes(file.Size)}");
-                    if (!ReleaseSigning.IsPinnedReleaseAssetUrl(file.Url))
-                        throw new InvalidDataException("Only Clonedivers GitHub release assets may be downloaded.");
-                    cached = CachedAsset(cache, file);
-                    FileSafety.RejectLink(cached);
-                    if (File.Exists(cached) && new FileInfo(cached).Length <= file.Size) Report(new FileInfo(cached).Length);
-                    if (downloadWithProgress != null) await downloadWithProgress(file, cached, new ByteProgress(p => Report(p.Done)), ct);
-                    else if (downloadFile == null) await Pack.DownloadAsync(file, cached, new ByteProgress(p => Report(p.Done)), ct);
-                    else await downloadFile(file, cached, ct);
-                    if (new FileInfo(cached).Length != file.Size)
-                        throw new InvalidDataException($"Download hash mismatch: {file.Name}");
-                    actualSha = await PackArtifactEngine.CopyAndHashAsync(cached, target, file.Size, ct);
-                    if (!string.Equals(actualSha, file.Sha256, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidDataException($"Download hash mismatch: {file.Name}");
-                }
-            }
-            if (new FileInfo(target).Length != file.Size || !string.Equals(actualSha, file.Sha256, StringComparison.OrdinalIgnoreCase))
+            if (new FileInfo(localTarget).Length != file.Size || !string.Equals(actualSha, file.Sha256, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException($"Export hash mismatch: {file.Name}");
-            var info = new FileInfo(target);
-            info.Refresh();
-            written.Add((info, actualSha, Pack.FileSnapshot.ForCache(target)));
-            writing(null); exported.TryAdd(file.Sha256, target);
-            Report(file.Size); completed += file.Size;
-            // Only this asset is known to be complete. Other hashes can belong to paused selections.
-            if (cached != null) File.Delete(cached);
-            if (++done % 100 == 0) progress?.Report($"Verified {Math.Min(done, plan.Selection.Files.Count)}/{plan.Selection.Files.Count} files…");
+
+            writing(localTarget, false);
+            lock (writtenGate) written.Add((localTarget, actualSha));
+            exported.TryAdd(file.Sha256, localTarget);
+            var afterFile = Interlocked.Add(ref completedBytes, file.Size);
+            int curDone = Interlocked.Increment(ref done);
+            ReportAggregate(afterFile, "Preparing cached pack files", $"Copying {file.Name}", curDone);
+            if (curDone % 100 == 0) progress?.Report($"Verified {Math.Min(curDone, totalFiles)}/{totalFiles} files…");
         }
+
+        // Phase 2: Bounded 4-stream concurrent download prefetch & delta reconstruction for missing network shards.
+        if (networkNeeded.Count > 0)
+        {
+            if (!download)
+                throw new IOException($"Cached Star Wars pack source is missing: {networkNeeded[0].Name}. Add source folders or allow verified downloads.");
+
+            var missingGroups = networkNeeded
+                .GroupBy(f => f.Sha256, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.ToArray())
+                .ToList();
+
+            long remainingExport = Math.Max(0L, plan.Bytes - Interlocked.Read(ref completedBytes));
+            long maxConcurrentWorking = missingGroups
+                .Select(g => g[0].Size)
+                .OrderByDescending(sz => sz)
+                .Take(Math.Min(PackArtifactEngine.DefaultParallelism, missingGroups.Count))
+                .DefaultIfEmpty(0L)
+                .Max();
+            long fallbackNeeded = checked(remainingExport + ExportReserve + maxConcurrentWorking);
+            if (availableBytes(plan.Output) is long fallbackFree && fallbackFree < fallbackNeeded)
+                throw new IOException($"Not enough space to download missing pack file {missingGroups[0][0].Name}: {Pack.FormatBytes(fallbackNeeded)} needed, {Pack.FormatBytes(Math.Max(0L, fallbackFree))} available.");
+
+            long inFlightReportedSum = 0;
+            string? ResolveBasePath(string baseSha256) =>
+                exported.TryGetValue(baseSha256, out var exp) && File.Exists(exp) ? exp :
+                plan.Local.TryGetValue(baseSha256, out var loc) && File.Exists(loc) ? loc :
+                plan.BaseLocal.TryGetValue(baseSha256, out var bLoc) && File.Exists(bLoc) ? bLoc : null;
+
+            await Parallel.ForEachAsync(
+                missingGroups,
+                new ParallelOptions
+                {
+                    MaxDegreeOfParallelism = PackArtifactEngine.DefaultParallelism,
+                    CancellationToken = ct
+                },
+                async (targetsForHash, token) =>
+                {
+                    token.ThrowIfCancellationRequested();
+                    var primary = targetsForHash[0];
+                    var primaryTarget = FileSafety.Child(plan.Output, primary.Name);
+                    writing(primaryTarget, true);
+                    string? cached = null;
+                    int multiplier = targetsForHash.Length;
+                    long groupTotalBytes = primary.Size * multiplier;
+                    long groupReported = 0;
+
+                    void ReportGroupProgress(long primaryDone, string stage, string subStep)
+                    {
+                        long scaled = Math.Clamp(primaryDone, 0L, primary.Size) * multiplier;
+                        long delta;
+                        long snapshotTotal;
+                        lock (progressGate)
+                        {
+                            delta = scaled - groupReported;
+                            if (delta <= 0 && scaled > 0) return;
+                            if (delta > 0)
+                            {
+                                groupReported = scaled;
+                                inFlightReportedSum += delta;
+                            }
+                            snapshotTotal = Interlocked.Read(ref completedBytes) + inFlightReportedSum;
+                        }
+                        ReportAggregate(snapshotTotal, stage, subStep, Volatile.Read(ref done) + 1);
+                    }
+
+                    bool deltaApplied = false;
+                    string actualSha = "";
+                    foreach (var delta in primary.EffectiveDeltas.OrderBy(d => d.Size))
+                    {
+                        delta.Validate();
+                        var candidateBase = ResolveBasePath(delta.BaseSha256);
+                        if (candidateBase is null) continue;
+
+                        var fullBase = Path.GetFullPath(candidateBase);
+                        FileSafety.RejectLinkedAncestors(Path.GetDirectoryName(fullBase)!);
+                        FileSafety.RejectLink(fullBase);
+                        if (!File.Exists(fullBase)) continue;
+                        if (delta.BaseSize is { } expectedBaseLen && new FileInfo(fullBase).Length != expectedBaseLen)
+                            continue;
+
+                        var deltaCached = FileSafety.Child(cache, delta.Sha256.ToLowerInvariant() + ".cdelta.partial");
+                        FileSafety.RejectLink(deltaCached);
+                        var deltaAsset = new PackFile
+                        {
+                            Name = primary.Name + ".cdelta",
+                            Url = delta.Url,
+                            Size = delta.Size,
+                            Sha256 = delta.Sha256
+                        };
+                        try
+                        {
+                            progress?.Report($"Patching {Math.Min(Volatile.Read(ref done) + 1, totalFiles)}/{totalFiles} via delta ({Pack.FormatBytes(delta.Size)} vs {Pack.FormatBytes(primary.Size)})");
+                            if (downloadWithProgress != null) await downloadWithProgress(deltaAsset, deltaCached, new ByteProgress(_ => { }), token);
+                            else if (downloadFile == null) await Pack.DownloadAsync(deltaAsset, deltaCached, null, token);
+                            else await downloadFile(deltaAsset, deltaCached, token);
+
+                            var deltaInfo = new FileInfo(deltaCached);
+                            if (!deltaInfo.Exists || deltaInfo.Length != delta.Size)
+                                throw new InvalidDataException($"Delta download size mismatch: {primary.Name}");
+                            var deltaActualSha = await PackArtifactEngine.HashFileAsync(deltaCached, token);
+                            if (!string.Equals(deltaActualSha, delta.Sha256, StringComparison.OrdinalIgnoreCase))
+                                throw new InvalidDataException($"Delta download hash mismatch: {primary.Name}");
+
+                            actualSha = await PackArtifactEngine.ApplyDeltaAsync(
+                                fullBase,
+                                deltaCached,
+                                primaryTarget,
+                                primary.Size,
+                                primary.Sha256,
+                                delta.BaseSha256,
+                                token,
+                                b => ReportGroupProgress(b, "Downloading Star Wars pack", $"Patching {primary.Name}"));
+                            deltaApplied = true;
+                            break;
+                        }
+                        catch (OperationCanceledException) when (token.IsCancellationRequested)
+                        {
+                            throw;
+                        }
+                        catch (InvalidDataException ex) when (ex.Message.StartsWith("Refusing a linked file or folder:", StringComparison.Ordinal))
+                        {
+                            throw;
+                        }
+                        catch (Exception ex) when (ex is IOException or HttpRequestException or InvalidDataException or TimeoutException)
+                        {
+                            try { PackArtifactEngine.DeleteFileClearingReadOnly(primaryTarget); }
+                            catch (Exception cleanupErr) when (cleanupErr is IOException or UnauthorizedAccessException) { }
+                        }
+                        finally
+                        {
+                            try { PackArtifactEngine.DeleteFileClearingReadOnly(deltaCached); }
+                            catch (Exception cleanupErr) when (cleanupErr is IOException or UnauthorizedAccessException) { }
+                        }
+                    }
+
+                    if (!deltaApplied)
+                    {
+                        progress?.Report($"Downloading {Math.Min(Volatile.Read(ref done) + 1, totalFiles)}/{totalFiles}: {Pack.FormatBytes(primary.Size)}");
+                        if (!ReleaseSigning.IsPinnedReleaseAssetUrl(primary.Url))
+                            throw new InvalidDataException("Only Clonedivers GitHub release assets may be downloaded.");
+                        cached = CachedAsset(cache, primary);
+                        FileSafety.RejectLink(cached);
+                        if (File.Exists(cached))
+                        {
+                            PackArtifactEngine.ClearReadOnlyIfPresent(cached);
+                            var existingPartialLen = new FileInfo(cached).Length;
+                            if (existingPartialLen <= primary.Size)
+                                ReportGroupProgress(existingPartialLen, "Downloading Star Wars pack", $"Downloading {primary.Name}");
+                        }
+                        if (downloadWithProgress != null)
+                            await downloadWithProgress(primary, cached, new ByteProgress(p => ReportGroupProgress(p.Done, "Downloading Star Wars pack", $"Downloading {primary.Name}")), token);
+                        else if (downloadFile == null)
+                            await Pack.DownloadAsync(primary, cached, new ByteProgress(p => ReportGroupProgress(p.Done, "Downloading Star Wars pack", $"Downloading {primary.Name}")), token);
+                        else
+                            await downloadFile(primary, cached, token);
+
+                        if (new FileInfo(cached).Length != primary.Size)
+                            throw new InvalidDataException($"Download hash mismatch: {primary.Name}");
+                        actualSha = await PackArtifactEngine.CopyAndHashAsync(cached, primaryTarget, primary.Size, token);
+                        if (!string.Equals(actualSha, primary.Sha256, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidDataException($"Download hash mismatch: {primary.Name}");
+                    }
+
+                    if (new FileInfo(primaryTarget).Length != primary.Size || !string.Equals(actualSha, primary.Sha256, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException($"Export hash mismatch: {primary.Name}");
+
+                    writing(primaryTarget, false);
+                    lock (writtenGate) written.Add((primaryTarget, actualSha));
+                    exported.TryAdd(primary.Sha256, primaryTarget);
+
+                    for (int dupIdx = 1; dupIdx < targetsForHash.Length; dupIdx++)
+                    {
+                        var dup = targetsForHash[dupIdx];
+                        var dupTarget = FileSafety.Child(plan.Output, dup.Name);
+                        writing(dupTarget, true);
+                        var dupSha = await PackArtifactEngine.CopyAndHashAsync(primaryTarget, dupTarget, dup.Size, token);
+                        if (new FileInfo(dupTarget).Length != dup.Size || !string.Equals(dupSha, dup.Sha256, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidDataException($"Export hash mismatch: {dup.Name}");
+                        writing(dupTarget, false);
+                        lock (writtenGate) written.Add((dupTarget, dupSha));
+                    }
+
+                    // Only this asset is known to be complete. Other hashes can belong to paused selections.
+                    if (cached != null) PackArtifactEngine.DeleteFileClearingReadOnly(cached);
+
+                    long finalSnapshot;
+                    lock (progressGate)
+                    {
+                        inFlightReportedSum -= groupReported;
+                        var nextCompleted = Interlocked.Add(ref completedBytes, groupTotalBytes);
+                        finalSnapshot = nextCompleted + inFlightReportedSum;
+                    }
+                    int finishedCount = Interlocked.Add(ref done, multiplier);
+                    ReportAggregate(finalSnapshot, "Downloading Star Wars pack", $"Downloading {primary.Name}", finishedCount);
+                    if (finishedCount / 100 > (finishedCount - multiplier) / 100)
+                        progress?.Report($"Verified {Math.Min(finishedCount, totalFiles)}/{totalFiles} files…");
+                });
+        }
+
         await File.WriteAllBytesAsync(Path.Combine(plan.Output, "manifest.json"), ExportManifest(plan.Selection), ct);
         var receiptPath = FileSafety.Child(plan.Output, ReceiptName);
         var receiptTemp = receiptPath + ".tmp";
@@ -777,21 +933,28 @@ public static class HellForgePack
             }
             ct.ThrowIfCancellationRequested();
             File.Move(receiptTemp, receiptPath, overwrite: true);
-            var cacheFile = ExportCacheFile(plan.Output);
+
+            // Seal immutable payload blobs in this receipted export as ReadOnly and capture post-seal FileSnapshots.
+            foreach (var (targetPath, _) in written)
+                PackArtifactEngine.TryMarkReadOnly(targetPath);
+
             if (cacheFile != null)
             {
-                var stamps = PackArtifactEngine.LoadHashCache(cacheFile);
-                // Use the write-time observations, never re-label a later replacement with our hash.
+                // Use the post-seal observations, never re-label a later replacement with our hash.
                 var verified = DateTime.UtcNow.Ticks;
-                foreach (var (info, hash, snapshot) in written)
-                    stamps[info.FullName] = new(info.Length, info.LastWriteTimeUtc.Ticks, info.CreationTimeUtc.Ticks, hash, verified)
-                        { Snapshot = snapshot };
-                PackArtifactEngine.SaveHashCache(cacheFile, stamps);
+                foreach (var (targetPath, hash) in written)
+                {
+                    var info = new FileInfo(targetPath);
+                    info.Refresh();
+                    hashCache[info.FullName] = new(info.Length, info.LastWriteTimeUtc.Ticks, info.CreationTimeUtc.Ticks, hash, verified)
+                        { Snapshot = Pack.FileSnapshot.ForCache(targetPath) };
+                }
+                PackArtifactEngine.SaveHashCache(cacheFile, hashCache);
             }
         }
         finally
         {
-            try { if (File.Exists(receiptTemp)) File.Delete(receiptTemp); }
+            try { if (File.Exists(receiptTemp)) PackArtifactEngine.DeleteFileClearingReadOnly(receiptTemp); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         }
     }
@@ -953,7 +1116,7 @@ public static class HellForgePack
         foreach (var file in files.Where(f => !IsStorageMarker(active, f))
                      .OrderBy(f => string.Equals(Path.GetDirectoryName(f), active, PlatformPaths.Comparison) ? 1 : 0))
         {
-            try { File.Delete(file); }
+            try { PackArtifactEngine.DeleteFileClearingReadOnly(file); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { failure ??= error; }
         }
         if (failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
@@ -962,7 +1125,7 @@ public static class HellForgePack
             Directory.Delete(directories[i], false);
 
         foreach (var file in files.Where(f => IsStorageMarker(active, f)))
-            File.Delete(file);
+            PackArtifactEngine.DeleteFileClearingReadOnly(file);
 
         Directory.Delete(active, false);
     }

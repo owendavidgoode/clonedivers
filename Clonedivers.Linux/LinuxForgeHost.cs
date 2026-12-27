@@ -51,6 +51,11 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
     string battleDirectorMode = ForgeDirectorConfig.Standard;
     bool legoArcadeEnabled;
     bool tacticalRadioComms = true;
+    int tacticalRadioVolumePct = HostMutatorConfig.DefaultRadioVolumePct;
+    int walkerHudOpacityPct = HostMutatorConfig.DefaultWalkerHudOpacityPct;
+    bool walkerStartFirstPerson;
+    int walkerToggleVk = HostMutatorConfig.DefaultWalkerToggleVk;
+    string dedicatedMeleeWeapon = ForgeDirectorConfig.DefaultMeleeWeapon;
     IReadOnlyList<ForgeSquadMemberState> squadLobby = [];
     string? selectedSquadHostKey;
     string? lastPresenceSignature;
@@ -119,13 +124,35 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         discordRpc.Enabled = !preview && preferences.DiscordRpcEnabled;
         if (!preview)
         {
-            (battleDirectorMode, legoArcadeEnabled, tacticalRadioComms) = ForgeDirectorConfig.LoadCompanionPrefs(LinuxForgePreferences.PathName);
-            if (ForgeDirectorConfig.TryReadFromHostOptions(preferences.InstallRoot, out var diskDirector, out var diskLego, out var diskRadio))
+            var cockpitPrefs = ForgeDirectorConfig.LoadCockpitPrefs(LinuxForgePreferences.PathName);
+            battleDirectorMode = cockpitPrefs.DirectorMode;
+            legoArcadeEnabled = cockpitPrefs.LegoArcade;
+            tacticalRadioComms = cockpitPrefs.TacticalRadioComms;
+            tacticalRadioVolumePct = cockpitPrefs.TacticalRadioVolumePct;
+            walkerHudOpacityPct = cockpitPrefs.WalkerHudOpacityPct;
+            walkerStartFirstPerson = cockpitPrefs.WalkerStartFirstPerson;
+            walkerToggleVk = cockpitPrefs.WalkerToggleVk;
+            dedicatedMeleeWeapon = cockpitPrefs.DedicatedMeleeWeapon;
+            if (ForgeDirectorConfig.TryReadFromHostOptions(
+                    preferences.InstallRoot,
+                    out var diskDirector,
+                    out var diskLego,
+                    out var diskRadio,
+                    out var diskRadioVol,
+                    out var diskWalkerOp,
+                    out var diskWalker1P,
+                    out var diskWalkerVk))
             {
                 battleDirectorMode = diskDirector;
                 if (diskLego.HasValue) legoArcadeEnabled = diskLego.Value;
                 tacticalRadioComms = diskRadio;
+                if (diskRadioVol.HasValue) tacticalRadioVolumePct = ForgeDirectorConfig.ClampRadioVolumePct(diskRadioVol.Value);
+                if (diskWalkerOp.HasValue) walkerHudOpacityPct = ForgeDirectorConfig.ClampWalkerOpacityPct(diskWalkerOp.Value);
+                if (diskWalker1P.HasValue) walkerStartFirstPerson = diskWalker1P.Value;
+                if (diskWalkerVk.HasValue) walkerToggleVk = ForgeDirectorConfig.NormalizeWalkerToggleVk(diskWalkerVk.Value);
             }
+            if (ForgeDirectorConfig.TryReadMeleeSlotWeapon(preferences.InstallRoot, out var diskMelee))
+                dedicatedMeleeWeapon = diskMelee;
         }
 
         for (var i = 0; i < args.Length; i++)
@@ -199,6 +226,17 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
     string ComputeOptionalModMask() =>
         SquadFingerprint.ComputeOptionalMask(player?.State?.Mods, pendingMode ?? preferences.Mode, HellForgeGameplayCatalog.Current);
 
+    string ComputeSquadLoadoutCode() =>
+        SquadFingerprint.EncodeSquadLoadoutCode(
+            matchHash: ComputeSquadMatchHash(),
+            optionalMask: ComputeOptionalModMask(),
+            mode: pendingMode ?? preferences.Mode,
+            deltaSquad: preferences.DeltaSquad,
+            enemySkin: preferences.EnemySkin,
+            squidSkin: preferences.SquidSkin,
+            theaterPreset: preferences.HostTheaterPreset,
+            directorMode: battleDirectorMode);
+
     void SetProgress(OperationProgress? p)
     {
         void Apply()
@@ -227,14 +265,33 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         discordRpc.SetPresence(state, details, ForgeTacticalCopy.DiscordPresenceImageKey(preferences.Mode), partySize, 4);
     }
 
-    void SaveCompanionPrefs() => ForgeDirectorConfig.SaveCompanionPrefs(LinuxForgePreferences.PathName, battleDirectorMode, legoArcadeEnabled, tacticalRadioComms);
+    void SaveCompanionPrefs() => ForgeDirectorConfig.SaveCockpitPrefs(
+        LinuxForgePreferences.PathName,
+        new ForgeCockpitPrefs(
+            battleDirectorMode,
+            legoArcadeEnabled,
+            tacticalRadioComms,
+            tacticalRadioVolumePct,
+            walkerHudOpacityPct,
+            walkerStartFirstPerson,
+            walkerToggleVk,
+            dedicatedMeleeWeapon));
 
     void SyncTacticalRadioOnly()
     {
         if (preview) return;
         var root = player?.ResolvedInstallRoot ?? preferences.InstallRoot;
         if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) return;
-        ForgeDirectorConfig.WriteHostOptions(root, preferences.ToHostMutatorOptions(), battleDirectorMode, legoArcadeEnabled, tacticalRadioComms);
+        ForgeDirectorConfig.WriteHostOptions(
+            root,
+            preferences.ToHostMutatorOptions(),
+            battleDirectorMode,
+            legoArcadeEnabled,
+            tacticalRadioComms,
+            tacticalRadioVolumePct,
+            walkerHudOpacityPct,
+            walkerStartFirstPerson,
+            walkerToggleVk);
     }
 
     void SyncHostMutatorFile(bool requireInstall = false)
@@ -242,16 +299,45 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         if (preview) return;
         var root = player?.ResolvedInstallRoot ?? preferences.InstallRoot;
         if (!requireInstall && string.IsNullOrWhiteSpace(root)) return;
-        PersistHostOptions(root, preferences.ToHostMutatorOptions(), battleDirectorMode, legoArcadeEnabled, tacticalRadioComms);
+        PersistHostOptions(
+            root,
+            preferences.ToHostMutatorOptions(),
+            battleDirectorMode,
+            legoArcadeEnabled,
+            tacticalRadioComms,
+            tacticalRadioVolumePct,
+            walkerHudOpacityPct,
+            walkerStartFirstPerson,
+            walkerToggleVk);
     }
 
-    internal static void PersistHostOptions(string? root, HostMutatorOptions options, string? directorMode = null, bool? legoArcade = null, bool? tacticalRadioComms = null)
+    internal static void PersistHostOptions(
+        string? root,
+        HostMutatorOptions options,
+        string? directorMode = null,
+        bool? legoArcade = null,
+        bool? tacticalRadioComms = null,
+        int? tacticalRadioVolumePct = null,
+        int? walkerHudOpacityPct = null,
+        bool? walkerStartFirstPerson = null,
+        int? walkerToggleVk = null)
     {
         if (!Directory.Exists(root)) throw new DirectoryNotFoundException("Cannot save host rules. Check the Forge installation folder.");
-        var adjusted = directorMode == null && legoArcade == null && tacticalRadioComms == null
+        bool hasCompanion = directorMode != null || legoArcade != null || tacticalRadioComms != null ||
+            tacticalRadioVolumePct != null || walkerHudOpacityPct != null || walkerStartFirstPerson != null || walkerToggleVk != null;
+        var adjusted = !hasCompanion
             ? options
-            : ForgeDirectorConfig.WriteHostOptions(root, options, directorMode, legoArcade, tacticalRadioComms);
-        if (directorMode == null && legoArcade == null && tacticalRadioComms == null)
+            : ForgeDirectorConfig.WriteHostOptions(
+                root,
+                options,
+                directorMode,
+                legoArcade,
+                tacticalRadioComms,
+                tacticalRadioVolumePct,
+                walkerHudOpacityPct,
+                walkerStartFirstPerson,
+                walkerToggleVk);
+        if (!hasCompanion)
             HostMutatorConfig.Write(root, options);
         UltrakillRuntimeProfile.SyncEngineFiles(root, adjusted.IsUltrakillTheater);
     }
@@ -272,6 +358,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         var status = statusOverride ?? (player?.SessionActive == true ? "playing" : "lobby");
         var currentMode = pendingMode ?? preferences.Mode;
         var modeToken = currentMode == "clonedivers" && preferences.DeltaSquad ? "commandos" : currentMode;
+        var enemyMask = currentMode == "regular" ? "" : SquadFingerprint.EncodeEnemyMask(preferences.EnemySkin, preferences.SquidSkin);
         return new SquadPresenceReport(
             Player: preferences.PlayerLabel ?? "Anonymous",
             LauncherVersion: AppInfo.Version,
@@ -282,7 +369,9 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             OptionalMask: ComputeOptionalModMask(),
             DirectorMode: battleDirectorMode,
             Status: status,
-            PresenceId: EnsureSavedPresenceId());
+            PresenceId: EnsureSavedPresenceId(),
+            TheaterPreset: preferences.HostTheaterPreset,
+            EnemyMask: enemyMask);
     }
 
     void SyncSquadPresenceAndLobby(bool forcePresence = false, bool forceLobbyPoll = false, string? statusOverride = null)
@@ -296,7 +385,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         if (squadReporter is not { } reporter) return;
 
         var report = BuildCurrentPresenceReport(statusOverride);
-        var sig = $"{report.PresenceId}|{report.Player}|{report.Mode}|{report.MatchHash}|{report.OptionalMask}|{report.DirectorMode}|{report.Status}";
+        var sig = $"{report.PresenceId}|{report.Player}|{report.Mode}|{report.MatchHash}|{report.OptionalMask}|{report.DirectorMode}|{report.TheaterPreset}|{report.EnemyMask}|{report.Status}";
         var now = DateTime.UtcNow;
         if (forcePresence || !string.Equals(sig, lastPresenceSignature, StringComparison.Ordinal) ||
             now - lastPresenceSentUtc >= TimeSpan.FromSeconds(60))
@@ -348,7 +437,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         }
         if (squadReporter is not { } reporter) return;
         var report = BuildCurrentPresenceReport();
-        lastPresenceSignature = $"{report.PresenceId}|{report.Player}|{report.Mode}|{report.MatchHash}|{report.OptionalMask}|{report.DirectorMode}|{report.Status}";
+        lastPresenceSignature = $"{report.PresenceId}|{report.Player}|{report.Mode}|{report.MatchHash}|{report.OptionalMask}|{report.DirectorMode}|{report.TheaterPreset}|{report.EnemyMask}|{report.Status}";
         lastPresenceSentUtc = DateTime.UtcNow;
         await reporter.SendPresenceAsync(report, lifetime.Token, () => !preview && !disposed && preferences.ShareSquadPresence);
         lastLobbyPollUtc = DateTime.UtcNow;
@@ -483,11 +572,38 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             return;
         lastProcessedSessionKey = sessionKey;
 
+        var installRoot = player?.ResolvedInstallRoot ?? preferences.InstallRoot;
+        var opMetrics = SquadReportClient.ExtractSessionOperationMetrics(installRoot, triage);
+        var effectiveDuration = durationSec ?? opMetrics.ObservedSeconds;
+        var memPressure = memoryTracker.GetPressureSummary();
+
         if (triage.Kind == CrashKind.OutOfVram && triage.SuggestStepDown && triage.SuggestedTierId != null)
         {
             preferences.LastStepDownSuggestedTier = triage.SuggestedTierId;
             preferences.PendingStepDownReason = triage.Summary;
-            try { preferences.Save(); } catch { }
+            preferences.PendingStepDownIsPacing = false;
+            if (!preview) { try { preferences.Save(); } catch { } }
+        }
+        else if (effectiveDuration is { } durSec)
+        {
+            var pacingAdvice = PerformanceTierAdvisor.EvaluateSessionPacing(
+                currentTierId: currentTier,
+                avgFps: opMetrics.AvgFps,
+                low1Fps: opMetrics.Low1Fps,
+                peakSystemUsedRatio: memPressure.PeakSystemUsedRatio,
+                swapDeltaGb: memPressure.SwapDeltaGb,
+                durationSec: durSec,
+                exitCode: triage.ExitCode ?? 0,
+                hardware: cachedHardware);
+            if (pacingAdvice.ShouldSuggestStepDown &&
+                pacingAdvice.NextTierId != null &&
+                !string.Equals(preferences.SnoozedPacingTier, currentTier, StringComparison.OrdinalIgnoreCase))
+            {
+                preferences.LastStepDownSuggestedTier = pacingAdvice.NextTierId;
+                preferences.PendingStepDownReason = pacingAdvice.Reason;
+                preferences.PendingStepDownIsPacing = true;
+                if (!preview) { try { preferences.Save(); } catch { } }
+            }
         }
 
         if (triage.Kind == CrashKind.HarmlessQuit)
@@ -503,8 +619,6 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
 
         if (!preview && preferences.ShareSessionReports)
         {
-            var installRoot = player?.ResolvedInstallRoot ?? preferences.InstallRoot;
-            var opMetrics = SquadReportClient.ExtractSessionOperationMetrics(installRoot, triage);
             var report = new SquadSessionReport(
                 Player: preferences.PlayerLabel ?? "Anonymous",
                 LauncherVersion: AppInfo.Version,
@@ -515,9 +629,9 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
                 PerfTier: currentTier,
                 Gpu: cachedHardware.GpuName,
                 RamGb: cachedHardware.RamGb,
-                DurationSec: durationSec ?? opMetrics.ObservedSeconds,
-                AvgFps: null,
-                Low1Fps: null,
+                DurationSec: effectiveDuration,
+                AvgFps: opMetrics.AvgFps,
+                Low1Fps: opMetrics.Low1Fps,
                 StatusSummary: triage.Summary,
                 DirectorMode: battleDirectorMode,
                 MissionsStarted: opMetrics.MissionsStarted,
@@ -678,6 +792,9 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         if (preview || string.IsNullOrWhiteSpace(preferences.PendingStepDownReason) || preferences.Mode == "regular")
             return null;
         var current = CurrentConcreteTier();
+        if (preferences.PendingStepDownIsPacing &&
+            string.Equals(preferences.SnoozedPacingTier, current, StringComparison.OrdinalIgnoreCase))
+            return null;
         var suggested = PerformanceTierAdvisor.ResolveStepDown(current, preferences.LastStepDownSuggestedTier);
         if (suggested == null) return null;
 
@@ -877,7 +994,13 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
             SquadLobby: !preview && preferences.ShareSquadPresence ? squadLobby : [],
             SquadSharingEnabled: preferences.ShareSquadPresence,
             SelectedSquadHostKey: selectedSquadHostKey,
-            TacticalRadioComms: tacticalRadioComms);
+            TacticalRadioComms: tacticalRadioComms,
+            TacticalRadioVolumePct: tacticalRadioVolumePct,
+            WalkerHudOpacityPct: walkerHudOpacityPct,
+            WalkerStartFirstPerson: walkerStartFirstPerson,
+            WalkerToggleVk: walkerToggleVk,
+            DedicatedMeleeWeapon: dedicatedMeleeWeapon,
+            SquadLoadoutCode: ComputeSquadLoadoutCode());
     }
 
     public ForgeSetupState GetSetupState() => throw new NotSupportedException("Linux uses native official setup.");
@@ -931,6 +1054,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
                 preferences.Save();
                 if (player != null) await player.ApplySelectionAsync(ct);
                 ScheduleSizeEstimate();
+                SyncSquadPresenceAndLobby(forcePresence: true);
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
@@ -950,6 +1074,9 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
                 preferences.ApplyPerformanceTier(tierId, cachedHardware);
                 preferences.PendingStepDownReason = null;
                 preferences.LastStepDownSuggestedTier = null;
+                preferences.PendingStepDownIsPacing = false;
+                if (!string.Equals(preferences.SnoozedPacingTier, CurrentConcreteTier(), StringComparison.OrdinalIgnoreCase))
+                    preferences.SnoozedPacingTier = null;
                 preferences.Save();
                 if (player != null) await player.ApplySelectionAsync(ct);
                 ScheduleSizeEstimate();
@@ -988,6 +1115,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
                     }
                 });
             }
+            SyncSquadPresenceAndLobby(forcePresence: true);
         }
         catch (Exception e) { toastNotice = "Couldn't save host rules: " + e.Message; ReportLauncherOp("mode_switch", "failed", SquadReportClient.ClassifyLauncherError(e), e.Message); }
         Notify();
@@ -1039,6 +1167,115 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         return Task.CompletedTask;
     }
 
+    public Task SetTacticalRadioVolumeAsync(int volumePct)
+    {
+        if (preview || operations.Busy || disposed) return Task.CompletedTask;
+        try
+        {
+            tacticalRadioVolumePct = ForgeDirectorConfig.ClampRadioVolumePct(volumePct);
+            IForgePreferenceFeedback.Save(SaveCompanionPrefs, PreferenceSaveFailed);
+            SyncTacticalRadioOnly();
+            if (player?.SessionActive == true)
+                toastNotice = $"Transceiver volume set to {tacticalRadioVolumePct}% — applies live within 2s.";
+        }
+        catch (Exception e)
+        {
+            toastNotice = "Couldn't save transceiver volume: " + e.Message;
+            ReportLauncherOp("mode_switch", "failed", SquadReportClient.ClassifyLauncherError(e), e.Message);
+        }
+        Notify();
+        return Task.CompletedTask;
+    }
+
+    public Task SetWalkerCockpitAsync(bool startFirstPerson, int hudOpacityPct, int toggleVk)
+    {
+        if (preview || operations.Busy || disposed) return Task.CompletedTask;
+        try
+        {
+            walkerStartFirstPerson = startFirstPerson;
+            walkerHudOpacityPct = ForgeDirectorConfig.ClampWalkerOpacityPct(hudOpacityPct);
+            walkerToggleVk = ForgeDirectorConfig.NormalizeWalkerToggleVk(toggleVk);
+            IForgePreferenceFeedback.Save(SaveCompanionPrefs, PreferenceSaveFailed);
+            SyncTacticalRadioOnly();
+            if (player?.SessionActive == true)
+                toastNotice = $"Walker cockpit updated ({(walkerStartFirstPerson ? "1P Canopy" : "3P Default")} · {walkerHudOpacityPct}% visor) — applies live within 2s.";
+        }
+        catch (Exception e)
+        {
+            toastNotice = "Couldn't save Walker cockpit: " + e.Message;
+            ReportLauncherOp("mode_switch", "failed", SquadReportClient.ClassifyLauncherError(e), e.Message);
+        }
+        Notify();
+        return Task.CompletedTask;
+    }
+
+    public Task SetDedicatedMeleeWeaponAsync(string weaponId)
+    {
+        if (preview || operations.Busy || disposed) return Task.CompletedTask;
+        try
+        {
+            dedicatedMeleeWeapon = ForgeDirectorConfig.NormalizeMeleeWeapon(weaponId);
+            IForgePreferenceFeedback.Save(SaveCompanionPrefs, PreferenceSaveFailed);
+            var root = player?.ResolvedInstallRoot ?? preferences.InstallRoot;
+            if (!string.IsNullOrWhiteSpace(root) && Directory.Exists(root))
+            {
+                ForgeDirectorConfig.WriteMeleeSlotWeapon(root, dedicatedMeleeWeapon);
+                SyncTacticalRadioOnly();
+            }
+            if (player?.SessionActive == true)
+            {
+                var label = ForgeDirectorConfig.MeleeWeapons.FirstOrDefault(w => w.Id == dedicatedMeleeWeapon).Label ?? dedicatedMeleeWeapon;
+                toastNotice = $"Default dedicated melee set to {label} — applies on next mission drop or melee hot-reload.";
+            }
+        }
+        catch (Exception e)
+        {
+            toastNotice = "Couldn't save dedicated melee weapon: " + e.Message;
+            ReportLauncherOp("mode_switch", "failed", SquadReportClient.ClassifyLauncherError(e), e.Message);
+        }
+        Notify();
+        return Task.CompletedTask;
+    }
+
+    public void PreviewTacticalRadioChime()
+    {
+        if (preview || disposed) return;
+        UiSoundEffects.PlayCommChimePreview(tacticalRadioVolumePct, (pendingMode ?? preferences.Mode) == "empire");
+    }
+
+    public void NotifySquadCodeCopied(string code)
+    {
+        if (preview || disposed) return;
+        toastNotice = $"Copied squad loadout code ({code}). Share in Discord or Steam chat — zero account or IP data included.";
+        Notify();
+    }
+
+    public async Task ApplySquadLoadoutCodeAsync(string? rawCode)
+    {
+        if (preview || operations.Busy || player?.SessionActive == true || disposed) return;
+        if (!SquadFingerprint.TryDecodeSquadLoadoutCode(rawCode, out var spec))
+        {
+            toastNotice = "Invalid squad loadout code. Copy a cd29:... code from your squad host.";
+            Notify();
+            return;
+        }
+
+        var syntheticHost = new ForgeSquadMemberState(
+            Player: "Squad Code",
+            Mode: spec.Mode,
+            MatchHash: spec.MatchHash,
+            OptionalMask: spec.OptionalMask,
+            DirectorMode: spec.DirectorMode,
+            LauncherVersion: AppInfo.Version,
+            Status: "lobby",
+            UpdatedUtc: "",
+            IsSelf: false,
+            PresenceId: "",
+            TheaterPreset: spec.TheaterPreset,
+            EnemyMask: spec.LauncherMode == "regular" ? "" : spec.EnemyMaskHex);
+        await MatchSquadHostAsync(syntheticHost);
+    }
+
     public async Task SetLegoArcadeAsync(bool enabled)
     {
         if (preview || operations.Busy || player?.SessionActive == true || disposed) return;
@@ -1083,7 +1320,8 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         {
             try
             {
-                selectedSquadHostKey = hostMember.SelectionKey;
+                if (!string.Equals(hostMember.Player, "Squad Code", StringComparison.Ordinal))
+                    selectedSquadHostKey = hostMember.SelectionKey;
 
                 Dictionary<string, bool>? desiredBits = null;
                 if (!string.IsNullOrWhiteSpace(hostMember.OptionalMask))
@@ -1098,10 +1336,30 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
                     preferences.Mode = "clonedivers";
                     preferences.DeltaSquad = true;
                 }
-                else if (hostMode is "clonedivers" or "empire" or "regular")
+                else if (hostMode == "clonedivers")
+                {
+                    preferences.Mode = "clonedivers";
+                    preferences.DeltaSquad = false;
+                }
+                else if (hostMode is "empire" or "regular")
                 {
                     preferences.Mode = hostMode;
                 }
+
+                if (!string.IsNullOrWhiteSpace(hostMember.EnemyMask) && preferences.Mode != "regular")
+                {
+                    if (!SquadFingerprint.TryDecodeEnemyMask(hostMember.EnemyMask, out var hostEnemySkin, out var hostSquidSkin))
+                        throw new InvalidDataException($"Host '{hostMember.Player}' reported an unsupported enemy faction mask.");
+                    preferences.EnemySkin = hostEnemySkin;
+                    preferences.SquidSkin = hostSquidSkin;
+                }
+
+                var normalizedTheater = SquadReportClient.NormalizePresenceTheaterPreset(hostMember.TheaterPreset);
+                if (!string.IsNullOrEmpty(normalizedTheater))
+                    preferences.HostTheaterPreset = normalizedTheater;
+
+                if (desiredBits != null && desiredBits.TryGetValue(HellForgePreset.LegoArcadeStudBlaster, out var hostLego))
+                    legoArcadeEnabled = hostLego;
 
                 battleDirectorMode = ForgeDirectorConfig.NormalizeMode(hostMember.DirectorMode);
                 preferences.Save();
@@ -1125,23 +1383,41 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
                 ScheduleSizeEstimate(preferences.Mode);
                 var localHash = ComputeSquadMatchHash();
                 var hostHash = (hostMember.MatchHash ?? "").Trim();
+                bool packNeedsApply = modsSynced && preferences.Mode != "regular" && player != null && !player.CanLaunch;
+                var packSuffix = packNeedsApply ? " Appearance pack needs apply before drop." : "";
+
                 if (!modsSynced)
                 {
                     toastNotice = $"Saved {hostMember.Player}'s mode & Battle Director; connect Forge to sync gameplay mods.";
                 }
                 else if (hostHash.Length == 0)
                 {
-                    toastNotice = $"Aligned mode, optional mods & Battle Director to {hostMember.Player}; local squad code is {localHash} (host did not report a squad code).";
+                    toastNotice = $"Aligned mode, optional mods & Battle Director to {hostMember.Player}; local squad code is {localHash} (host did not report a squad code)." + packSuffix;
                 }
                 else if (!string.Equals(localHash, hostHash, StringComparison.OrdinalIgnoreCase))
                 {
-                    toastNotice = $"Aligned mode, optional mods & Battle Director to {hostMember.Player}; squad code is {localHash} (host {hostHash}) — verify catalog/mod versions match.";
+                    toastNotice = $"Aligned mode, optional mods & Battle Director to {hostMember.Player}; squad code is {localHash} (host {hostHash}) — verify catalog/mod versions match." + packSuffix;
                 }
                 else
                 {
-                    toastNotice = $"Matched {hostMember.Player}: {ForgeSquadLobbyHelper.FormatModeDisplay(preferences.Mode)} · {DiscordRpcClient.FormatDirectorLabel(battleDirectorMode)}.";
+                    toastNotice = $"Matched {hostMember.Player}: {ForgeSquadLobbyHelper.FormatModeDisplay(preferences.Mode)} · {DiscordRpcClient.FormatDirectorLabel(battleDirectorMode)}." + packSuffix;
                 }
                 SyncSquadPresenceAndLobby(forcePresence: true);
+
+                if (packNeedsApply && !disposed)
+                {
+                    Notify();
+                    var prepareNow = await confirmAsync(new ForgeConfirmRequest(
+                        "Prepare Matched Pack Now?",
+                        $"Your squad settings match {hostMember.Player}, but the {ForgeSquadLobbyHelper.FormatModeDisplay(preferences.Mode)} appearance pack on disk does not match your new faction or enemy roster yet.\n\nPrepare and verify the matched pack now before dropping?",
+                        "Prepare Pack Now",
+                        "Later"));
+                    if (prepareNow && !disposed && await PrepareAsync(ct))
+                    {
+                        UiSoundEffects.PlayCompletion();
+                        requestAttention?.Invoke();
+                    }
+                }
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
@@ -1194,6 +1470,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
     {
         var banner = ResolveStepDownBanner();
         if (banner == null || preview || operations.Busy || player?.SessionActive == true) return;
+        preferences.SnoozedPacingTier = null;
         await SetPerformanceTierAsync(banner.NextTierId);
         toastNotice = $"Switched to {banner.NextTierDisplayName} performance preset.";
         Notify();
@@ -1203,8 +1480,11 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
 
     public void DismissStepDownBanner()
     {
+        if (preferences.PendingStepDownIsPacing)
+            preferences.SnoozedPacingTier = CurrentConcreteTier();
         preferences.PendingStepDownReason = null;
         preferences.LastStepDownSuggestedTier = null;
+        preferences.PendingStepDownIsPacing = false;
         if (!preview) { try { preferences.Save(); } catch { } }
         Notify();
     }
@@ -1802,7 +2082,7 @@ internal sealed class LinuxForgeHost : IForgeUiHost, IForgePreferenceFeedback, I
         sb.AppendLine($"Installation: {installRoot ?? "Not connected"}");
         sb.AppendLine($"Disk Usage: {diskSummary}");
         sb.AppendLine($"Mode: {preferences.Mode} · EnemySkin={preferences.EnemySkin} · SquidSkin={preferences.SquidSkin} · Delta={preferences.DeltaSquad} · PerfTier={preferences.PerformanceTier} · Texture={preferences.Texture}");
-        sb.AppendLine($"Host Rules: Theater={preferences.HostTheaterPreset} · Director={battleDirectorMode} · Chaos={preferences.HostChaosIntensity} · HeavySeaf={preferences.HostHeavySeaf} · FasterCorpseCleanup={preferences.HostFasterCorpseCleanup} · LegoArcade={legoArcadeEnabled} · TacticalRadio={tacticalRadioComms}");
+        sb.AppendLine($"Host Rules: Theater={preferences.HostTheaterPreset} · Director={battleDirectorMode} · Chaos={preferences.HostChaosIntensity} · HeavySeaf={preferences.HostHeavySeaf} · FasterCorpseCleanup={preferences.HostFasterCorpseCleanup} · LegoArcade={legoArcadeEnabled} · TacticalRadio={tacticalRadioComms} ({tacticalRadioVolumePct}%) · Walker={(walkerStartFirstPerson ? "1P" : "3P")}/{walkerHudOpacityPct}%/0x{walkerToggleVk:X2} · Melee={dedicatedMeleeWeapon}");
         var swapPart = cachedHardware.SwapGb > 0 ? $", {cachedHardware.SwapGb:0.#} GB Swap" : "";
         sb.AppendLine($"Hardware: {cachedHardware.GpuName} ({cachedHardware.VramGb:0.#} GB VRAM, {cachedHardware.RamGb:0.#} GB RAM{swapPart})");
         if (!preview) sb.AppendLine($"Memory Telemetry: {memoryTracker.FormatSummaryLine()}");

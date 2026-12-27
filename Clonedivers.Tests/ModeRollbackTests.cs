@@ -199,6 +199,7 @@ internal static class ModeRollbackTests
             {
                 if (scenario == "immediate")
                 {
+                    PackArtifactEngine.ClearReadOnlyIfPresent(Path.Combine(target, name));
                     File.WriteAllText(Path.Combine(target, name), "personal");
                     throw new IOException("failed import with a concurrent target edit");
                 }
@@ -218,10 +219,14 @@ internal static class ModeRollbackTests
             {
                 case "first install":
                 case "replacement":
+                    PackArtifactEngine.ClearReadOnlyInDirectory(target);
                     Directory.Delete(target, true);
                     await Export(target, "personal");
                     break;
-                case "changed bytes": File.WriteAllText(Path.Combine(target, name), "personal"); break;
+                case "changed bytes":
+                    PackArtifactEngine.ClearReadOnlyIfPresent(Path.Combine(target, name));
+                    File.WriteAllText(Path.Combine(target, name), "personal");
+                    break;
                 case "changed manifest": File.AppendAllText(Path.Combine(target, "manifest.json"), " "); break;
                 case "changed receipt": File.AppendAllText(Path.Combine(target, HellForgePack.ReceiptName), " "); break;
                 case "extra file": File.WriteAllText(Path.Combine(target, "keep"), "personal"); break;
@@ -244,6 +249,7 @@ internal static class ModeRollbackTests
                 {
                     var asset = Path.Combine(target, name);
                     files[asset] = "personal"u8.ToArray();
+                    PackArtifactEngine.ClearReadOnlyIfPresent(asset);
                     File.WriteAllBytes(asset, files[asset]);
                     return long.MaxValue;
                 };
@@ -448,6 +454,7 @@ internal static class ModeRollbackTests
         }
 
         var verified = File.ReadAllText(stamp);
+        PackArtifactEngine.ClearReadOnlyIfPresent(path);
         File.Copy(other, path, overwrite: true);
         File.SetCreationTimeUtc(path, aged);
         File.SetLastWriteTimeUtc(path, aged);
@@ -519,6 +526,7 @@ internal static class ModeRollbackTests
             await HellForgePack.VerifyExportAsync(export, selection, null, default, client.CacheRoot);
             using (File.Open(payload, FileMode.Open, FileAccess.Read, FileShare.None))
                 await HellForgePack.VerifyExportAsync(export, selection, null, default, client.CacheRoot);
+            PackArtifactEngine.ClearReadOnlyIfPresent(payload);
             await File.WriteAllTextAsync(payload, "IMMUTABLE FIXTURE");
             bool rejected = false;
             try { await HellForgePack.VerifyExportAsync(export, selection, null, default, client.CacheRoot); }
@@ -628,7 +636,9 @@ internal static class ModeRollbackTests
         await ConcurrentOrderChangeAsync(client, commands, clones, check);
         await CompanionRemovedDuringSwitchAsync(client, commands, clones, check);
         var writes = commands.Writes;
-        await File.WriteAllTextAsync(Path.Combine(commands.Mods[0].Folder, file.Name), "IMMUTABLE FIXTURE");
+        var clonesAsset = Path.Combine(commands.Mods[0].Folder, file.Name);
+        PackArtifactEngine.ClearReadOnlyIfPresent(clonesAsset);
+        await File.WriteAllTextAsync(clonesAsset, "IMMUTABLE FIXTURE");
         check(!await client.ActivateInstalledPackAsync(clones) && commands.Writes == writes,
             "changed installed bytes invalidate the per-pack cache before any switches");
     }
@@ -922,6 +932,7 @@ internal static class ModeRollbackTests
                     {
                         var id = "pack." + manifest.RootElement.GetProperty("Guid").GetString();
                         var folder = Path.Combine(root, "mods", id); Directory.CreateDirectory(folder);
+                        foreach (var oldFile in Directory.GetFiles(folder)) PackArtifactEngine.DeleteFileClearingReadOnly(oldFile);
                         foreach (var path in Directory.GetFiles(Path.GetDirectoryName(args[2])!)) File.Copy(path, Path.Combine(folder, Path.GetFileName(path)), true);
                         Mods.RemoveAll(m => m.Id == id);
                         Mods.Add(new(id, id, true, folder, [])); result = new { id };

@@ -2,9 +2,11 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.IO.Compression;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Clonedivers;
 
@@ -31,6 +33,197 @@ public static partial class PackArtifactEngine
     static readonly long RacyGuardTicks = TimeSpan.FromSeconds(2).Ticks;
     static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     static readonly JsonSerializerOptions CacheJson = new() { WriteIndented = false, PropertyNameCaseInsensitive = true };
+    static readonly Regex SteamAppsCommonRegex = new(@"(?:^|[\\/])steamapps[\\/]+common(?:[\\/]|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    internal static Func<string, string, bool>? HardLinkOverrideForTests { get; set; }
+    internal static Func<string, string>? VolumeKeyOverrideForTests { get; set; }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool CreateHardLinkW(string lpFileName, string lpExistingFileName, IntPtr lpSecurityAttributes);
+
+    [DllImport("libc", EntryPoint = "link", SetLastError = true)]
+    static extern int PosixLink(string oldpath, string newpath);
+
+    public static bool IsSteamAppsCommonPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        try
+        {
+            var full = Path.GetFullPath(path);
+            return SteamAppsCommonRegex.IsMatch(full) || SteamAppsCommonRegex.IsMatch(path);
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return SteamAppsCommonRegex.IsMatch(path);
+        }
+    }
+
+    /// <summary>
+    /// True ONLY for launcher-owned immutable pack blobs inside completed receipted <c>exports/*</c>,
+    /// <c>backups/*/previous-pack</c>, or <c>mods/pack.*</c> — NEVER <c>steamapps\common\</c>, user donor folders,
+    /// or unsealed <c>.clonedivers-resume</c> staging folders.
+    /// </summary>
+    internal static bool IsManagedImmutableBlobSource(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || IsSteamAppsCommonPath(path)) return false;
+        try
+        {
+            var full = Path.GetFullPath(path);
+            var parent = new DirectoryInfo(Path.GetDirectoryName(full) ?? "");
+            if (!parent.Exists || (parent.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+
+            if (parent.Name.Equals("previous-pack", StringComparison.OrdinalIgnoreCase) &&
+                parent.Parent is { } backupDir &&
+                backupDir.Parent is { } backupsRoot &&
+                backupsRoot.Name.Equals("backups", StringComparison.OrdinalIgnoreCase) &&
+                HellForgePack.IsPackBackup(HellForgePack.StorageName(backupDir.Name)))
+            {
+                return true;
+            }
+
+            if (parent.Parent is { } modsRoot && modsRoot.Name.Equals("mods", StringComparison.OrdinalIgnoreCase))
+            {
+                if (HellForgePack.IsOurPack(parent.Name) ||
+                    parent.Name.StartsWith("pack.", StringComparison.OrdinalIgnoreCase) ||
+                    File.Exists(Path.Combine(parent.FullName, HellForgePack.ReceiptName)))
+                {
+                    return true;
+                }
+            }
+
+            if (parent.Parent is { } exportsRoot &&
+                exportsRoot.Name.Equals("exports", StringComparison.OrdinalIgnoreCase) &&
+                !parent.Name.StartsWith("deleting-", StringComparison.OrdinalIgnoreCase) &&
+                File.Exists(Path.Combine(parent.FullName, HellForgePack.ReceiptName)))
+            {
+                return true;
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+        }
+        return false;
+    }
+
+    static string ResolveVolumeKey(string path) =>
+        VolumeKeyOverrideForTests != null ? VolumeKeyOverrideForTests(path) : HellForgePack.VolumeKey(path);
+
+    internal static void TryMarkReadOnly(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || IsSteamAppsCommonPath(path)) return;
+        try
+        {
+            FileSafety.RejectLink(path);
+            if (!File.Exists(path)) return;
+            var attrs = File.GetAttributes(path);
+            if ((attrs & FileAttributes.ReparsePoint) != 0) return;
+            if ((attrs & FileAttributes.ReadOnly) == 0)
+                File.SetAttributes(path, (attrs & ~FileAttributes.Normal) | FileAttributes.ReadOnly);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+        }
+    }
+
+    public static void ClearReadOnlyIfPresent(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || IsSteamAppsCommonPath(path)) return;
+        try
+        {
+            FileSafety.RejectLink(path);
+            if (!File.Exists(path)) return;
+            var attrs = File.GetAttributes(path);
+            if ((attrs & FileAttributes.ReparsePoint) != 0) return;
+            if ((attrs & FileAttributes.ReadOnly) != 0)
+            {
+                var cleared = attrs & ~FileAttributes.ReadOnly;
+                File.SetAttributes(path, cleared == 0 ? FileAttributes.Normal : cleared);
+            }
+            if (OperatingSystem.IsLinux())
+            {
+                var mode = File.GetUnixFileMode(path);
+                if ((mode & UnixFileMode.UserWrite) == 0)
+                    File.SetUnixFileMode(path, mode | UnixFileMode.UserWrite);
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+        }
+    }
+
+    public static void DeleteFileClearingReadOnly(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return;
+        FileSafety.RejectLink(path);
+        if (!File.Exists(path)) return;
+        ClearReadOnlyIfPresent(path);
+        File.Delete(path);
+    }
+
+    public static void ClearReadOnlyInDirectory(string? folder)
+    {
+        if (string.IsNullOrWhiteSpace(folder) || IsSteamAppsCommonPath(folder) || !Directory.Exists(folder)) return;
+        try
+        {
+            FileSafety.RejectLink(folder);
+            var queue = new Queue<string>();
+            queue.Enqueue(Path.GetFullPath(folder));
+            while (queue.TryDequeue(out var dir))
+            {
+                FileSafety.RejectLink(dir);
+                foreach (var entry in Directory.EnumerateFileSystemEntries(dir))
+                {
+                    try
+                    {
+                        if ((File.GetAttributes(entry) & FileAttributes.ReparsePoint) != 0) continue;
+                        if (Directory.Exists(entry)) queue.Enqueue(entry);
+                        else ClearReadOnlyIfPresent(entry);
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+                }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        {
+        }
+    }
+
+    internal static void MarkFilesReadOnlyInDirectory(string? folder, Func<string, bool>? includeFile = null)
+    {
+        if (string.IsNullOrWhiteSpace(folder) || IsSteamAppsCommonPath(folder) || !Directory.Exists(folder)) return;
+        try
+        {
+            FileSafety.RejectLink(folder);
+            foreach (var file in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories))
+            {
+                if (includeFile != null && !includeFile(file)) continue;
+                TryMarkReadOnly(file);
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        {
+        }
+    }
+
+    static bool TryCreateNativeHardLink(string existingSource, string newTarget)
+    {
+        if (IsSteamAppsCommonPath(existingSource) || IsSteamAppsCommonPath(newTarget))
+            return false;
+        if (HardLinkOverrideForTests != null)
+            return HardLinkOverrideForTests(existingSource, newTarget);
+        try
+        {
+            if (OperatingSystem.IsWindows())
+                return CreateHardLinkW(newTarget, existingSource, IntPtr.Zero);
+            if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+                return PosixLink(existingSource, newTarget) == 0;
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or IOException or UnauthorizedAccessException)
+        {
+        }
+        return false;
+    }
 
     internal static Pack.FileSnapshot? ReadSnapshot(string path)
     {
@@ -175,6 +368,129 @@ public static partial class PackArtifactEngine
         {
             ArrayPool<byte>.Shared.Return(buffer);
         }
+    }
+
+    /// <summary>
+    /// Verifies <paramref name="source"/> via <see cref="HashWithMetadataCacheAsync"/> (<c>FileSnapshot</c> USN/inode guard),
+    /// hardlinks <paramref name="target"/> to <paramref name="source"/> when both reside on the same <see cref="HellForgePack.VolumeKey"/>
+    /// outside <c>steamapps\common\</c>, marks managed immutable blobs <see cref="FileAttributes.ReadOnly"/>, and falls back
+    /// automatically to <see cref="CopyAndHashAsync"/> across volumes, unsupported filesystems, or link-count limits.
+    /// </summary>
+    public static Task<string> LinkOrCopyVerifiedAsync(
+        string source,
+        string target,
+        long expectedSize,
+        string? expectedSha256 = null,
+        ConcurrentDictionary<string, CachedArtifactStamp>? cache = null,
+        CancellationToken ct = default,
+        Action<long>? onBytes = null,
+        bool setReadOnly = true) =>
+        LinkOrCopyVerifiedCoreAsync(source, target, expectedSize, expectedSha256, cache, ct, onBytes, setReadOnly);
+
+    static async Task<string> LinkOrCopyVerifiedCoreAsync(
+        string source,
+        string target,
+        long expectedSize,
+        string? expectedSha256,
+        ConcurrentDictionary<string, CachedArtifactStamp>? cache,
+        CancellationToken ct,
+        Action<long>? onBytes,
+        bool setReadOnly)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(source);
+        ArgumentException.ThrowIfNullOrWhiteSpace(target);
+        if (expectedSize < 0)
+            throw new InvalidDataException("Expected size must be non-negative.");
+        if (expectedSha256 != null && !FileSafety.IsSha256(expectedSha256))
+            throw new InvalidDataException("Invalid expected SHA-256 digest.");
+        ct.ThrowIfCancellationRequested();
+
+        var fullSource = Path.GetFullPath(source);
+        var fullTarget = Path.GetFullPath(target);
+        var sourceDir = Path.GetDirectoryName(fullSource) ?? throw new InvalidDataException("Invalid source path.");
+        var targetDir = Path.GetDirectoryName(fullTarget) ?? throw new InvalidDataException("Invalid target path.");
+
+        FileSafety.RejectLinkedAncestors(sourceDir);
+        FileSafety.RejectLink(fullSource);
+        FileSafety.RejectLinkedAncestors(targetDir);
+        FileSafety.RejectLink(fullTarget);
+        Directory.CreateDirectory(targetDir);
+
+        if (File.Exists(fullTarget) || Directory.Exists(fullTarget))
+            throw new IOException($"Target file already exists: {fullTarget}");
+
+        var srcInfo = new FileInfo(fullSource);
+        if (!srcInfo.Exists || srcInfo.Length != expectedSize)
+            throw new InvalidDataException("Reusable pack content changed size; prepare again.");
+
+        if (expectedSize == 0)
+        {
+            if (expectedSha256 != null && !string.Equals(expectedSha256, PackFile.EmptySha, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Pack file hash mismatch during staging.");
+            await using (new FileStream(fullTarget, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+            if (setReadOnly && !IsSteamAppsCommonPath(fullTarget))
+                TryMarkReadOnly(fullTarget);
+            onBytes?.Invoke(0);
+            return PackFile.EmptySha;
+        }
+
+        bool canAttemptLink =
+            !IsSteamAppsCommonPath(fullSource) &&
+            !IsSteamAppsCommonPath(fullTarget) &&
+            !string.Equals(fullSource, fullTarget, PlatformPaths.Comparison) &&
+            string.Equals(ResolveVolumeKey(fullSource), ResolveVolumeKey(targetDir), StringComparison.Ordinal);
+
+        if (canAttemptLink && ReadSnapshot(fullSource) is { } snapBefore)
+        {
+            var verifiedSha = await HashWithMetadataCacheAsync(fullSource, cache, ct, progress: null, expectedSha256).ConfigureAwait(false);
+            if (expectedSha256 != null && !string.Equals(verifiedSha, expectedSha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Pack file hash mismatch during staging.");
+
+            if (ReadSnapshot(fullSource) is not { } snapPreLink || snapPreLink != snapBefore || snapPreLink.Length != expectedSize)
+                throw new InvalidDataException($"File changed during verification: {srcInfo.Name}.");
+
+            if (TryCreateNativeHardLink(fullSource, fullTarget))
+            {
+                var snapTarget = ReadSnapshot(fullTarget);
+                var targetInfo = new FileInfo(fullTarget);
+                if (snapTarget is not { } linked ||
+                    !targetInfo.Exists ||
+                    targetInfo.Length != expectedSize ||
+                    linked.Volume != snapBefore.Volume ||
+                    linked.IdLow != snapBefore.IdLow ||
+                    linked.IdHigh != snapBefore.IdHigh ||
+                    linked.Length != expectedSize ||
+                    linked.Written != snapBefore.Written ||
+                    linked.WriteNanos != snapBefore.WriteNanos)
+                {
+                    try { DeleteFileClearingReadOnly(fullTarget); } catch { }
+                    throw new InvalidDataException($"File changed during verification: {srcInfo.Name}.");
+                }
+
+                if (setReadOnly)
+                    TryMarkReadOnly(fullTarget);
+
+                RecordVerifiedFileInCache(fullSource, expectedSize, verifiedSha, cache);
+                RecordVerifiedFileInCache(fullTarget, expectedSize, verifiedSha, cache);
+                onBytes?.Invoke(expectedSize);
+                return verifiedSha;
+            }
+
+            try { if (File.Exists(fullTarget)) DeleteFileClearingReadOnly(fullTarget); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+
+        var copiedSha = await CopyAndHashAsync(fullSource, fullTarget, expectedSize, ct, onBytes).ConfigureAwait(false);
+        if (expectedSha256 != null && !string.Equals(copiedSha, expectedSha256, StringComparison.OrdinalIgnoreCase))
+        {
+            try { DeleteFileClearingReadOnly(fullTarget); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            throw new InvalidDataException("Pack file hash mismatch during staging.");
+        }
+        if (setReadOnly && !IsSteamAppsCommonPath(fullTarget))
+            TryMarkReadOnly(fullTarget);
+        RecordVerifiedFileInCache(fullTarget, expectedSize, copiedSha, cache);
+        return copiedSha;
     }
 
     public static async Task CopyExactStreamAsync(
@@ -467,6 +783,15 @@ public static partial class PackArtifactEngine
         ArgumentNullException.ThrowIfNull(availableBytes);
         ct.ThrowIfCancellationRequested();
 
+        var exportPath = Path.GetFullPath(plan.Output);
+        var backupPath = Path.Combine(cacheRoot, "backups");
+        var modsPath = Path.Combine(installRoot, "mods");
+
+        var exportVol = ResolveVolumeKey(exportPath);
+        var backupVol = ResolveVolumeKey(backupPath);
+        var modsVol = ResolveVolumeKey(modsPath);
+
+        var existingOutputNames = new HashSet<string>(PlatformPaths.Comparer);
         long existingInOutput = 0;
         if (Directory.Exists(plan.Output))
         {
@@ -476,30 +801,41 @@ public static partial class PackArtifactEngine
                 {
                     FileSafety.RejectLink(f);
                     existingInOutput = checked(existingInOutput + new FileInfo(f).Length);
+                    existingOutputNames.Add(Path.GetFileName(f));
                 }
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
         }
 
-        long exportNewBytes = Directory.Exists(plan.Output)
+        long linkableExportBytes = 0;
+        foreach (var file in plan.Selection.Files)
+        {
+            if (file.Size <= 0 || existingOutputNames.Contains(file.Name)) continue;
+            if (plan.Local.TryGetValue(file.Sha256, out var localSource) &&
+                !string.IsNullOrWhiteSpace(localSource) &&
+                IsManagedImmutableBlobSource(localSource) &&
+                string.Equals(ResolveVolumeKey(localSource), exportVol, StringComparison.Ordinal))
+            {
+                linkableExportBytes = checked(linkableExportBytes + file.Size);
+            }
+        }
+
+        long rawExportNewBytes = Directory.Exists(plan.Output)
             ? Math.Max(0L, plan.Bytes - existingInOutput)
             : plan.Bytes;
+        long exportNewBytes = Math.Max(0L, rawExportNewBytes - linkableExportBytes);
 
-        long exportStagingBytes = exportNewBytes > 0
-            ? checked(exportNewBytes + plan.Missing.Select(f => f.Size).DefaultIfEmpty().Max())
+        long maxMissingBytes = plan.Missing.Select(f => f.Size).DefaultIfEmpty().Max();
+        long exportStagingBytes = (exportNewBytes > 0 || maxMissingBytes > 0)
+            ? checked(exportNewBytes + maxMissingBytes)
             : 0L;
 
         long replacementBytes = checked(plan.Bytes + 65536L);
-        long backupNeeded = checked(existingInstalledPackBytes + replacementBytes + HellForgePack.ExportReserve);
+        long effectiveBackupSourceBytes = (!IsSteamAppsCommonPath(modsPath) && string.Equals(modsVol, backupVol, StringComparison.Ordinal))
+            ? 0L
+            : existingInstalledPackBytes;
+        long backupNeeded = checked(effectiveBackupSourceBytes + replacementBytes + HellForgePack.ExportReserve);
         long modsNeeded = checked(replacementBytes + HellForgePack.ExportReserve);
-
-        var exportPath = Path.GetFullPath(plan.Output);
-        var backupPath = Path.Combine(cacheRoot, "backups");
-        var modsPath = Path.Combine(installRoot, "mods");
-
-        var exportVol = HellForgePack.VolumeKey(exportPath);
-        var backupVol = HellForgePack.VolumeKey(backupPath);
-        var modsVol = HellForgePack.VolumeKey(modsPath);
 
         var volumeNeeds = new Dictionary<string, (string ProbePath, long Required)>(StringComparer.Ordinal);
         void RequireOnVolume(string vol, string probe, long addBytes, bool additive)

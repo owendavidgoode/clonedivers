@@ -266,7 +266,8 @@ export default {
       if (request.method === 'GET' && path === '/squad/lobby') {
         const cutoff2h = new Date(Date.now() - 2 * 3600_000).toISOString();
         const squad = (await env.DB.prepare(`
-          SELECT presence_id, player, mode, match_hash, optional_mask, director_mode, launcher_version, status, updated_utc
+          SELECT presence_id, player, mode, match_hash, optional_mask, director_mode,
+                 theater_preset, enemy_mask, launcher_version, status, updated_utc
           FROM squad_presence
           WHERE updated_utc >= ?
           ORDER BY CASE WHEN status = 'playing' THEN 0 ELSE 1 END, updated_utc DESC
@@ -277,15 +278,47 @@ export default {
       if (path.startsWith('/admin/')) {
         if (!await matches(token, env.ADMIN_TOKEN)) return json({ error: 'Unauthorized' }, 401);
         if (request.method === 'GET' && path === '/admin/squad') {
-          const cutoff2h = new Date(Date.now() - 2 * 3600_000).toISOString();
+          const nowMs = Date.now();
+          const cutoff2h = new Date(nowMs - 2 * 3600_000).toISOString();
+          const cutoff30d = new Date(nowMs - 30 * 86400_000).toISOString();
           const lobby = (await env.DB.prepare(`
             SELECT presence_id, player, platform, launcher_version, mode, perf_tier, match_hash,
-                   optional_mask, director_mode, status, updated_utc
+                   optional_mask, director_mode, theater_preset, enemy_mask, status, updated_utc
             FROM squad_presence
             WHERE updated_utc >= ?
             ORDER BY CASE WHEN status = 'playing' THEN 0 ELSE 1 END, updated_utc DESC
             LIMIT 32
           `).bind(cutoff2h).all()).results;
+          const pacing_cohorts = (await env.DB.prepare(`
+            SELECT
+              CASE WHEN TRIM(s.mode) = '' THEN 'unknown' ELSE LOWER(TRIM(s.mode)) END AS mode,
+              CASE WHEN TRIM(s.perf_tier) = '' THEN 'unknown' ELSE LOWER(TRIM(s.perf_tier)) END AS perf_tier,
+              CASE WHEN TRIM(s.director_mode) = '' THEN 'standard' ELSE LOWER(TRIM(s.director_mode)) END AS director_mode,
+              COUNT(*) AS session_count,
+              ROUND(AVG(s.avg_fps), 1) AS avg_fps_mean,
+              ROUND(AVG(s.low1_fps), 1) AS low1_fps_mean,
+              SUM(CASE WHEN s.low1_fps IS NOT NULL AND s.avg_fps IS NOT NULL AND s.avg_fps > 0
+                        AND s.low1_fps < 22.0 AND (s.low1_fps / s.avg_fps) < 0.40 THEN 1 ELSE 0 END) AS severe_stutter_count,
+              (
+                SELECT COUNT(*) FROM crash_reports cr
+                WHERE cr.received_utc >= ?
+                  AND cr.crash_class = 'OutOfVram'
+                  AND (CASE WHEN TRIM(cr.mode) = '' THEN 'unknown' ELSE LOWER(TRIM(cr.mode)) END) =
+                      (CASE WHEN TRIM(s.mode) = '' THEN 'unknown' ELSE LOWER(TRIM(s.mode)) END)
+                  AND (CASE WHEN TRIM(cr.perf_tier) = '' THEN 'unknown' ELSE LOWER(TRIM(cr.perf_tier)) END) =
+                      (CASE WHEN TRIM(s.perf_tier) = '' THEN 'unknown' ELSE LOWER(TRIM(s.perf_tier)) END)
+              ) AS vram_crash_count
+            FROM squad_sessions s
+            WHERE s.received_utc >= ?
+              AND s.duration_sec IS NOT NULL
+              AND s.duration_sec >= 120
+            GROUP BY
+              CASE WHEN TRIM(s.mode) = '' THEN 'unknown' ELSE LOWER(TRIM(s.mode)) END,
+              CASE WHEN TRIM(s.perf_tier) = '' THEN 'unknown' ELSE LOWER(TRIM(s.perf_tier)) END,
+              CASE WHEN TRIM(s.director_mode) = '' THEN 'standard' ELSE LOWER(TRIM(s.director_mode)) END
+            ORDER BY session_count DESC, mode ASC, perf_tier ASC
+            LIMIT 50
+          `).bind(cutoff30d, cutoff30d).all()).results;
           const sessions = (await env.DB.prepare(`
             SELECT id, received_utc, player, host_label, launcher_version, match_hash,
                    mode, perf_tier, gpu, ram_gb, duration_sec, exit_code, avg_fps, low1_fps, status_summary,
@@ -297,6 +330,15 @@ export default {
             WHERE rn = 1
             ORDER BY received_utc DESC
             LIMIT 100
+          `).all()).results;
+          const recent_abnormal_sessions = (await env.DB.prepare(`
+            SELECT id, received_utc, player, host_label, launcher_version, match_hash,
+                   mode, perf_tier, gpu, ram_gb, duration_sec, exit_code, avg_fps, low1_fps, status_summary,
+                   director_mode, missions_started, missions_completed, squad_size, flight_recorder_tag
+            FROM squad_sessions
+            WHERE flight_recorder_tag != '' OR exit_code != 0
+            ORDER BY received_utc DESC, id DESC
+            LIMIT 40
           `).all()).results;
           const crashes = (await env.DB.prepare(`
             SELECT id, received_utc, player, launcher_version, match_hash, mode, perf_tier,
@@ -313,7 +355,7 @@ export default {
             ORDER BY received_utc DESC, id DESC
             LIMIT 50
           `).all()).results;
-          return json({ lobby, sessions, crashes, launcher_events });
+          return json({ lobby, pacing_cohorts, sessions, recent_abnormal_sessions, crashes, launcher_events });
         }
         if (request.method === 'GET' && path === '/admin/sessions') return json((await env.DB.prepare(`SELECT c.device_id,d.nickname,c.session_id,MIN(c.first_utc) AS start,MAX(c.last_utc) AS end,SUM(c.records) AS records,SUM(c.bytes) AS bytes,COUNT(*) AS chunks FROM chunks c JOIN devices d ON c.device_id=d.id GROUP BY c.device_id,c.session_id ORDER BY start DESC LIMIT 100`).all()).results);
         if (request.method === 'GET' && path.startsWith('/admin/session/')) {
@@ -340,9 +382,9 @@ export default {
         const upserted = await env.DB.prepare(`
           INSERT INTO squad_presence(
             presence_id, player, updated_utc, platform, launcher_version, mode, perf_tier,
-            match_hash, optional_mask, director_mode, status
+            match_hash, optional_mask, director_mode, theater_preset, enemy_mask, status
           )
-          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
           WHERE EXISTS (SELECT 1 FROM squad_presence WHERE presence_id = ?)
              OR (SELECT COUNT(*) FROM squad_presence WHERE updated_utc >= ?) < ?
           ON CONFLICT(presence_id) DO UPDATE SET
@@ -355,10 +397,12 @@ export default {
             match_hash = excluded.match_hash,
             optional_mask = excluded.optional_mask,
             director_mode = excluded.director_mode,
+            theater_preset = excluded.theater_preset,
+            enemy_mask = excluded.enemy_mask,
             status = excluded.status
         `).bind(
           p.presence_id, p.player, updatedUtc, p.platform, p.launcher_version, p.mode, p.perf_tier,
-          p.match_hash, p.optional_mask, p.director_mode, p.status,
+          p.match_hash, p.optional_mask, p.director_mode, p.theater_preset, p.enemy_mask, p.status,
           p.presence_id, cutoff24h, DAILY_REPORT_LIMIT
         ).run();
         if (!upserted.meta.changes) return json({ error: 'Try later' }, 429);

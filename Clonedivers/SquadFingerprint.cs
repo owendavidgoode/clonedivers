@@ -263,6 +263,230 @@ public static class SquadFingerprint
         return enabledByModId.Count > 0;
     }
 
+    public sealed record SquadLoadoutSpec(
+        string MatchHash,
+        string OptionalMask,
+        string Mode,
+        string EnemySkin,
+        string SquidSkin,
+        string TheaterPreset,
+        string DirectorMode,
+        string EnemyMaskHex)
+    {
+        public bool DeltaSquad => string.Equals(Mode, "commandos", StringComparison.OrdinalIgnoreCase);
+        public string LauncherMode => string.Equals(Mode, "commandos", StringComparison.OrdinalIgnoreCase) ? "clonedivers" : Mode;
+    }
+
+    static readonly Regex SafeLoadoutCodeRegex = new(
+        @"^cd29:([a-z0-9]{1,16}-[0-9a-f]{4}):([0-9a-f]{1,8}):([a-z]+)-([0-9a-f])-([a-z0-9-]+)-([a-z-]+)$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    static readonly Regex ForbiddenDigits17Regex = new(@"(?<!\d)\d{17}(?!\d)", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Encodes enemy faction roster flags (<c>droids</c>=bit0, <c>mixed-droids</c>=bit1, <c>covenant</c>=bit2, <c>mixed-covenant</c>=bit3)
+    /// into a single lowercase hex nibble (<c>"0"</c>..<c>"f"</c>).
+    /// </summary>
+    public static string EncodeEnemyMask(string? enemySkin, string? squidSkin)
+    {
+        int bits = 0;
+        var normEnemy = (enemySkin ?? "mixed-droids").Trim().ToLowerInvariant();
+        if (normEnemy != "native-automatons")
+        {
+            bits |= 0x1;
+            if (normEnemy == "mixed-droids")
+                bits |= 0x2;
+        }
+
+        var normSquid = (squidSkin ?? "mixed-covenant").Trim().ToLowerInvariant();
+        if (normSquid != "native-squids")
+        {
+            bits |= 0x4;
+            if (normSquid == "mixed-covenant")
+                bits |= 0x8;
+        }
+
+        return bits.ToString("x", CultureInfo.InvariantCulture);
+    }
+
+    public static bool TryDecodeEnemyMask(string? hexMask, out string enemySkin, out string squidSkin)
+    {
+        enemySkin = "mixed-droids";
+        squidSkin = "mixed-covenant";
+        if (string.IsNullOrWhiteSpace(hexMask)) return false;
+
+        var clean = hexMask.Trim();
+        if (clean.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            clean = clean[2..];
+        if (clean.Length != 1 || !int.TryParse(clean, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out int bits) || bits is < 0 or > 0xF)
+            return false;
+
+        // Mixed-droids (bit 1) requires droids (bit 0); mixed-covenant (bit 3) requires covenant (bit 2).
+        if ((bits & 0x3) == 0x2 || (bits & 0xC) == 0x8)
+            return false;
+
+        enemySkin = (bits & 0x3) switch
+        {
+            0x3 => "mixed-droids",
+            0x1 => "all-droids",
+            _ => "native-automatons"
+        };
+        squidSkin = (bits & 0xC) switch
+        {
+            0xC => "mixed-covenant",
+            0x4 => "all-covenant",
+            _ => "native-squids"
+        };
+        return true;
+    }
+
+    /// <summary>
+    /// Encodes a deterministic, zero-PII shareable squad loadout code:
+    /// <c>cd29:&lt;match_hash&gt;:&lt;optional_mask&gt;:&lt;mode&gt;-&lt;enemy_hex&gt;-&lt;theater&gt;-&lt;director&gt;</c>.
+    /// </summary>
+    public static string EncodeSquadLoadoutCode(
+        string? matchHash,
+        string? optionalMask,
+        string? mode,
+        bool deltaSquad = false,
+        string? enemySkin = "mixed-droids",
+        string? squidSkin = "mixed-covenant",
+        string? theaterPreset = "clone-wars",
+        string? directorMode = HostMutatorConfig.DefaultDirectorMode)
+    {
+        var cleanHash = string.IsNullOrWhiteSpace(matchHash)
+            ? Compute(HellForgeGameplayCatalog.Current)
+            : matchHash.Trim().ToLowerInvariant();
+        if (!Regex.IsMatch(cleanHash, @"^[a-z0-9]{1,16}-[0-9a-f]{4}$", RegexOptions.CultureInvariant))
+            cleanHash = Compute(HellForgeGameplayCatalog.Current);
+
+        var rawMode = (mode ?? "clonedivers").Trim().ToLowerInvariant();
+        string canonicalMode = rawMode switch
+        {
+            "commandos" or "commando" or "delta" => "commandos",
+            "clonedivers" or "clones" or "clone" => deltaSquad ? "commandos" : "clonedivers",
+            "empire" or "empiredivers" => "empire",
+            "regular" or "vanilla" or "helldivers" => "regular",
+            _ => deltaSquad ? "commandos" : "clonedivers"
+        };
+        string modeCode = canonicalMode switch
+        {
+            "commandos" => "cmd",
+            "empire" => "emp",
+            "regular" => "reg",
+            _ => "cln"
+        };
+
+        var cleanMask = string.IsNullOrWhiteSpace(optionalMask)
+            ? ComputeOptionalMask(null, canonicalMode, HellForgeGameplayCatalog.Current)
+            : optionalMask.Trim().ToLowerInvariant();
+        if (cleanMask.StartsWith("0x", StringComparison.Ordinal))
+            cleanMask = cleanMask[2..];
+        if (!Regex.IsMatch(cleanMask, @"^[0-9a-f]{1,8}$", RegexOptions.CultureInvariant))
+            cleanMask = ComputeOptionalMask(null, canonicalMode, HellForgeGameplayCatalog.Current);
+
+        string enemyHex = canonicalMode == "regular"
+            ? "0"
+            : EncodeEnemyMask(enemySkin, squidSkin);
+
+        var normTheater = (theaterPreset ?? "clone-wars").Trim().ToLowerInvariant();
+        string theaterCode = normTheater switch
+        {
+            "standard" => "std",
+            "level12-ultrakill" => "uk",
+            _ => "cw"
+        };
+
+        var normDirector = SquadReportClient.NormalizeDirectorMode(directorMode);
+        string directorCode = normDirector switch
+        {
+            HostMutatorConfig.CampaignArcDirectorMode => "arc",
+            HostMutatorConfig.AdaptiveFrontlineDirectorMode => "frt",
+            HostMutatorConfig.BehindEnemyLinesDirectorMode => "bel",
+            _ => "std"
+        };
+
+        return $"cd29:{cleanHash}:{cleanMask}:{modeCode}-{enemyHex}-{theaterCode}-{directorCode}";
+    }
+
+    public static bool TryDecodeSquadLoadoutCode(
+        string? rawCode,
+        out SquadLoadoutSpec spec,
+        HellForgeGameplayCatalog? catalog = null)
+    {
+        spec = null!;
+        if (string.IsNullOrWhiteSpace(rawCode)) return false;
+
+        var trimmed = rawCode.Trim();
+        if (trimmed.Length >= 2 && trimmed[0] == '`' && trimmed[^1] == '`')
+            trimmed = trimmed[1..^1].Trim();
+
+        if (trimmed.Length is < 16 or > 64 ||
+            trimmed.IndexOfAny(['\r', '\n', '\t', ' ', '/', '\\', '<', '>', '@', '"', '\'']) >= 0 ||
+            ForbiddenDigits17Regex.IsMatch(trimmed))
+            return false;
+
+        var match = SafeLoadoutCodeRegex.Match(trimmed);
+        if (!match.Success) return false;
+
+        var matchHash = match.Groups[1].Value.ToLowerInvariant();
+        var optionalMask = match.Groups[2].Value.ToLowerInvariant();
+        var modeToken = match.Groups[3].Value.ToLowerInvariant();
+        var enemyHex = match.Groups[4].Value.ToLowerInvariant();
+        var theaterToken = match.Groups[5].Value.ToLowerInvariant();
+        var directorToken = match.Groups[6].Value.ToLowerInvariant();
+
+        if (ForbiddenDigits17Regex.IsMatch(matchHash)) return false;
+        if (!TryDecodeOptionalMask(optionalMask, out _, catalog)) return false;
+
+        string? canonicalMode = modeToken switch
+        {
+            "cln" or "clonedivers" or "clones" => "clonedivers",
+            "cmd" or "commandos" => "commandos",
+            "emp" or "empire" => "empire",
+            "reg" or "regular" => "regular",
+            _ => null
+        };
+        if (canonicalMode == null) return false;
+
+        if (!TryDecodeEnemyMask(enemyHex, out var enemySkin, out var squidSkin))
+            return false;
+
+        string? canonicalTheater = theaterToken switch
+        {
+            "std" or "standard" => "standard",
+            "cw" or "clone-wars" => "clone-wars",
+            "uk" or "level12-ultrakill" => "level12-ultrakill",
+            _ => null
+        };
+        if (canonicalTheater == null) return false;
+
+        string? canonicalDirector = directorToken switch
+        {
+            "std" or "standard" => HostMutatorConfig.DefaultDirectorMode,
+            "arc" or "campaign-arc" => HostMutatorConfig.CampaignArcDirectorMode,
+            "frt" or "af" or "adaptive-frontline" => HostMutatorConfig.AdaptiveFrontlineDirectorMode,
+            "bel" or "behind-enemy-lines" => HostMutatorConfig.BehindEnemyLinesDirectorMode,
+            _ => null
+        };
+        if (canonicalDirector == null) return false;
+
+        // Normalize leading zeroes on optionalMask cleanly while preserving "0".
+        if (ulong.TryParse(optionalMask, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var maskVal))
+            optionalMask = maskVal.ToString("x", CultureInfo.InvariantCulture);
+
+        spec = new SquadLoadoutSpec(
+            MatchHash: matchHash,
+            OptionalMask: optionalMask,
+            Mode: canonicalMode,
+            EnemySkin: enemySkin,
+            SquidSkin: squidSkin,
+            TheaterPreset: canonicalTheater,
+            DirectorMode: canonicalDirector,
+            EnemyMaskHex: EncodeEnemyMask(enemySkin, squidSkin));
+        return true;
+    }
+
     static string NormalizeVersion(string id, string? version, string? name)
     {
         // Bundled Vanilla Plus has no pinned version requirement in HellForgePreset.Required; normalize by ID

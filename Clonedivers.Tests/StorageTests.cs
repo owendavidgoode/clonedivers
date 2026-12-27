@@ -905,6 +905,7 @@ internal static class StorageTests
         var edited = Path.Combine(await Export("empire", "edited", -50), file.Name);
         var written = File.GetLastWriteTimeUtc(edited);
         var changed = body.ToArray(); changed[^1] = 1;
+        PackArtifactEngine.ClearReadOnlyIfPresent(edited);
         File.WriteAllBytes(edited, changed);
         File.SetLastWriteTimeUtc(edited, written);
         var heldExport = await Export("empire", "held", -60);
@@ -1311,6 +1312,7 @@ internal static class StorageTests
 
         // Also verify discovery from Clonedivers-HellForge-cache completed backup via deltaFrom (with BaseSize omitted!)
         File.Delete(baseInMods);
+        PackArtifactEngine.ClearReadOnlyInDirectory(deltaPlan.Output);
         Directory.Delete(deltaPlan.Output, true);
         var backupFolder = Path.Combine(cacheRoot, "backups", "20261225-000000-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(backupFolder, "previous-pack"));
@@ -1346,6 +1348,7 @@ internal static class StorageTests
             "PlanAsync + ExportAsync discovers resized base shard from Clonedivers-HellForge-cache backup even when baseSize is omitted");
 
         // 2. Corrupt delta fallback to full shard download (both outer-hash-mismatch delta AND valid-outer-hash corrupt CDELTA1 stream)
+        PackArtifactEngine.ClearReadOnlyInDirectory(cacheDeltaPlan.Output);
         Directory.Delete(cacheDeltaPlan.Output, true);
 
         var outerMismatchPlan = await HellForgePack.PlanAsync(deltaFromSelection, NextExport(), []);
@@ -1359,6 +1362,7 @@ internal static class StorageTests
         await HellForgePack.VerifyAsync(outerMismatchPlan.Output, deltaFromSelection);
         check(deltaFetches == 1 && fullFetches == 1,
             "delta SHA-256 download mismatch deletes partial delta and falls back to full shard download");
+        PackArtifactEngine.ClearReadOnlyInDirectory(outerMismatchPlan.Output);
         Directory.Delete(outerMismatchPlan.Output, true);
 
         var corruptDeltaBytes = csharpDelta.ToArray();
@@ -1382,7 +1386,9 @@ internal static class StorageTests
             "corrupt CDELTA1 stream cleanly discards staging artifacts and falls back to verified full shard download");
 
         // Missing base file fallback to full shard download
+        PackArtifactEngine.ClearReadOnlyInDirectory(backupFolder);
         Directory.Delete(backupFolder, true);
+        PackArtifactEngine.ClearReadOnlyInDirectory(corruptPlan.Output);
         Directory.Delete(corruptPlan.Output, true);
         var noBasePlan = await HellForgePack.PlanAsync(deltaFromSelection, NextExport(), []);
         deltaFetches = 0; fullFetches = 0;
@@ -1562,6 +1568,7 @@ internal static class StorageTests
                     using (var manifest = JsonDocument.Parse(File.ReadAllText(args[2])))
                     {
                         var id = "pack." + manifest.RootElement.GetProperty("Guid").GetString(); var folder = Path.Combine(root, "mods", "selected"); Directory.CreateDirectory(folder);
+                        PackArtifactEngine.ClearReadOnlyInDirectory(folder);
                         foreach (var path in Directory.GetFiles(folder)) File.Delete(path);
                         foreach (var path in Directory.GetFiles(Path.GetDirectoryName(args[2])!)) File.Copy(path, Path.Combine(folder, Path.GetFileName(path)));
                         Mods.RemoveAll(m => m.Id == id); Mods.Add(new(id, "Selected", true, folder, [])); result = new { id };
