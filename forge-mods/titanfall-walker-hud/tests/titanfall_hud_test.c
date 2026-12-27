@@ -2227,6 +2227,171 @@ static void TestAtstDualViewCalibrationHavokRiserCabGuardAndVehicleExclusions(vo
           "106-node rig without walker pelvis bone hash 0x9B115563 is excluded");
 }
 
+static int16_t MaxAbsWavSample(const uint8_t* wav, uint32_t frames)
+{
+    int16_t peak = 0;
+    for (uint32_t i = 0u; i < frames; ++i) {
+        int16_t s = 0;
+        memcpy(&s, wav + 44u + (size_t)i * 2u, sizeof(s));
+        int32_t a = (s < 0) ? -(int32_t)s : (int32_t)s;
+        if (a > (int32_t)peak) peak = (int16_t)a;
+    }
+    return peak;
+}
+
+static char g_test_mod_folder[512];
+static const char* MockModFolderForHotReload(HfMod* m)
+{
+    (void)m;
+    return g_test_mod_folder;
+}
+
+static int WriteTextFileForTest(const char* path, const char* text, uint64_t mtime_100ns)
+{
+    FILE* f = fopen(path, "wb");
+    if (!f) return 0;
+    size_t len = strlen(text);
+    size_t wr = len ? fwrite(text, 1u, len, f) : 0u;
+    fclose(f);
+    if (wr != len) return 0;
+    if (mtime_100ns != 0ULL) {
+        HANDLE h = CreateFileA(path, FILE_WRITE_ATTRIBUTES,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h == INVALID_HANDLE_VALUE) return 0;
+        FILETIME ft;
+        ft.dwLowDateTime = (DWORD)(mtime_100ns & 0xFFFFFFFFULL);
+        ft.dwHighDateTime = (DWORD)(mtime_100ns >> 32);
+        BOOL ok = SetFileTime(h, NULL, NULL, &ft);
+        CloseHandle(h);
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
+static void TestWalkerCockpitHostOptionsHotReloadAndChimeVolume(const char* temp_dir)
+{
+    char root[512], mods_dir[512], mod_dir[512], ini_path[512], json_path[512];
+    if (temp_dir && *temp_dir) {
+        snprintf(root, sizeof(root), "%s\\tfh_hotreload", temp_dir);
+    } else {
+        char sys_tmp[MAX_PATH];
+        DWORD n = GetTempPathA((DWORD)sizeof(sys_tmp), sys_tmp);
+        snprintf(root, sizeof(root), "%stfh_hotreload_%lu",
+                 (n > 0 && n < sizeof(sys_tmp) - 48u) ? sys_tmp : "",
+                 (unsigned long)GetCurrentProcessId());
+    }
+    snprintf(mods_dir, sizeof(mods_dir), "%s\\mods", root);
+    snprintf(mod_dir, sizeof(mod_dir), "%s\\mods\\titanfall-walker-hud", root);
+    snprintf(ini_path, sizeof(ini_path), "%s\\options.ini", mod_dir);
+    snprintf(json_path, sizeof(json_path), "%s\\clonedivers-host-options.json", mods_dir);
+
+    CreateDirectoryA(root, NULL);
+    CreateDirectoryA(mods_dir, NULL);
+    CreateDirectoryA(mod_dir, NULL);
+    DeleteFileA(json_path);
+
+    /* 1. Custom options.ini baseline: opacity 0.62, start_in_first_person=1, dual_view_vk=0x75 (VK_F6) */
+    CHECK(WriteTextFileForTest(
+              ini_path,
+              "[general]\nhud_opacity = 0.62\n[camera]\nstart_in_first_person = true\ndual_view_vk = 0x75\n",
+              0ULL) == 1,
+          "write custom options.ini baseline");
+
+    ResetHarness(kTfhWalkerResources[0], 198u, 2.06f);
+    snprintf(g_test_mod_folder, sizeof(g_test_mod_folder), "%s", mod_dir);
+    g_api.mod_folder = MockModFolderForHotReload;
+    CHECK(hellforge_mod_init(&g_api, (HfMod*)&g_mod_obj) == 0, "re-init with mod_folder for hot-reload suite");
+    tfh_test_bind_engine(
+        (uintptr_t)g_mock_exe, (uintptr_t)g_mock_game,
+        MockOrigStep, MockSetLocalPose, MockUpdateUnit, MockLookupUnit, MockMainWorld, MockRaycast, 0);
+
+    CHECK_NEAR(g_opts.hud_opacity, 0.62f, 1e-5f, "options.ini hud_opacity loaded as baseline");
+    CHECK(g_opts.start_in_first_person == 1 && g_opts.dual_view_vk == 0x75u,
+          "options.ini start_in_first_person=1 & dual_view_vk=0x75 loaded as baseline");
+    CHECK(g_tfhBootWavReady == 1 && g_tfhBootWavVolPct == 100 && g_tfhBootWavBuildCount == 1u,
+          "initial WAV boot chimes synthesized exactly once at 100%");
+    int16_t peak_atte_100 = MaxAbsWavSample(g_tfhBootWavAtte, TFH_CHIME_FRAMES);
+    int16_t peak_atst_100 = MaxAbsWavSample(g_tfhBootWavAtst, TFH_CHIME_FRAMES);
+    /* -14.0 dBFS ceiling in int16 PCM is floor(32767 * 10^(-14/20)) = 6537 */
+    CHECK(peak_atte_100 > 500 && peak_atte_100 <= 6537 && peak_atst_100 > 500 && peak_atst_100 <= 6537,
+          "100% walker boot chimes well below -14 dBFS ceiling");
+
+    /* Calling TfhEnsureBootChimes again at unchanged volume does NOT regenerate static WAV buffers */
+    TfhEnsureBootChimes();
+    CHECK(g_tfhBootWavBuildCount == 1u, "unchanged chime volume skips static WAV regeneration");
+
+    /* 2. Write clonedivers-host-options.json overriding all 4 cockpit/audio fields -> hot-reloads in <= 2.0s */
+    uint64_t t1 = 134100000000000000ULL;
+    CHECK(WriteTextFileForTest(
+              json_path,
+              "{\"format\":1,\"tacticalRadioVolumePct\":25,\"walkerHudOpacityPct\":40,"
+              "\"walkerStartFirstPerson\":false,\"walkerToggleVk\":5}",
+              t1) == 1,
+          "write host options JSON with 25% vol, 40% opacity, 3P start, VK_XBUTTON1 (0x05)");
+    TfhPollWalkerRadioPrefGameThread(2.0f);
+    CHECK_NEAR(g_opts.hud_opacity, 0.40f, 1e-5f, "hot-reloaded walkerHudOpacityPct=40 -> 0.40f in <= 2.0s");
+    CHECK(g_opts.start_in_first_person == 0, "hot-reloaded walkerStartFirstPerson=false -> 0");
+    CHECK(g_opts.dual_view_vk == 0x05u, "hot-reloaded walkerToggleVk=0x05 (VK_XBUTTON1)");
+    CHECK(g_tfhBootWavVolPct == 25 && g_tfhBootWavBuildCount == 2u, "regenerated boot chimes once on 100% -> 25% change");
+    int16_t peak_atte_25 = MaxAbsWavSample(g_tfhBootWavAtte, TFH_CHIME_FRAMES);
+    int16_t peak_atst_25 = MaxAbsWavSample(g_tfhBootWavAtst, TFH_CHIME_FRAMES);
+    CHECK(peak_atte_25 > 100 && peak_atte_25 < peak_atte_100 / 2 &&
+          peak_atst_25 > 100 && peak_atst_25 < peak_atst_100 / 2,
+          "25% boot chime amplitude scales down proportionally");
+
+    /* 3. Scale up to 150% -> regenerates once, peaks strictly > 100% and strictly <= -14 dBFS (6537) */
+    CHECK(WriteTextFileForTest(
+              json_path,
+              "{\"format\":1,\"tacticalRadioVolumePct\":150,\"walkerHudOpacityPct\":100,"
+              "\"walkerStartFirstPerson\":1,\"walkerToggleVk\":118}",
+              t1 + 10000000ULL) == 1,
+          "write host options JSON with 150% vol, 100% opacity, 1P start, VK_F7 (0x76)");
+    TfhPollWalkerRadioPrefGameThread(2.0f);
+    CHECK_NEAR(g_opts.hud_opacity, 1.00f, 1e-5f, "hot-reloaded walkerHudOpacityPct=100 -> 1.00f");
+    CHECK(g_opts.start_in_first_person == 1 && g_opts.dual_view_vk == 0x76u, "hot-reloaded 1P=1 & VK_F7");
+    CHECK(g_tfhBootWavVolPct == 150 && g_tfhBootWavBuildCount == 3u, "regenerated boot chimes once on 25% -> 150% change");
+    int16_t peak_atte_150 = MaxAbsWavSample(g_tfhBootWavAtte, TFH_CHIME_FRAMES);
+    int16_t peak_atst_150 = MaxAbsWavSample(g_tfhBootWavAtst, TFH_CHIME_FRAMES);
+    CHECK(peak_atte_150 > peak_atte_100 && peak_atte_150 <= 6537 &&
+          peak_atst_150 > peak_atst_100 && peak_atst_150 <= 6537,
+          "150% walker boot chimes scale up while staying <= -14 dBFS (<= 0.1995f / <= 0.95f)");
+
+    /* 4. Unchanged volume with opacity edit does NOT regenerate WAV buffers */
+    CHECK(WriteTextFileForTest(
+              json_path,
+              "{\"format\":1,\"tacticalRadioVolumePct\":150,\"walkerHudOpacityPct\":75}",
+              t1 + 20000000ULL) == 1,
+          "write JSON omitting walkerStartFirstPerson & walkerToggleVk while keeping volume 150%");
+    TfhPollWalkerRadioPrefGameThread(2.0f);
+    CHECK_NEAR(g_opts.hud_opacity, 0.75f, 1e-5f, "hot-reloaded walkerHudOpacityPct=75 -> 0.75f");
+    CHECK(g_opts.start_in_first_person == 1 && g_opts.dual_view_vk == 0x75u,
+          "omitted JSON walker keys fall back cleanly to options.ini baseline (1P=1, VK_F6=0x75)");
+    CHECK(g_tfhBootWavBuildCount == 3u, "opacity-only edit does not regenerate static WAV buffers");
+
+    /* 5. VK_F8 (0x77 = 119) in JSON is rejected fail-closed without clobbering active settings */
+    CHECK(WriteTextFileForTest(
+              json_path,
+              "{\"format\":1,\"walkerToggleVk\":119,\"walkerHudOpacityPct\":20}",
+              t1 + 30000000ULL) == 1,
+          "write invalid JSON attempting reserved VK_F8 (0x77)");
+    TfhPollWalkerRadioPrefGameThread(2.0f);
+    CHECK(g_opts.dual_view_vk == 0x75u && fabsf(g_opts.hud_opacity - 0.75f) <= 1e-5f,
+          "VK_F8 (0x77) JSON payload rejected fail-closed, preserving prior valid settings");
+
+    /* 6. Deleting clonedivers-host-options.json restores options.ini baseline and 100% chime volume */
+    DeleteFileA(json_path);
+    TfhPollWalkerRadioPrefGameThread(2.0f);
+    CHECK_NEAR(g_opts.hud_opacity, 0.62f, 1e-5f, "deleting host options JSON restores options.ini hud_opacity=0.62");
+    CHECK(g_opts.start_in_first_person == 1 && g_opts.dual_view_vk == 0x75u,
+          "deleting host options JSON restores options.ini 1P=1 & VK_F6");
+    CHECK(g_tfhBootWavVolPct == 100 && g_tfhBootWavBuildCount == 4u,
+          "deleting host options JSON restores 100% boot chime volume");
+
+    DeleteFileA(ini_path);
+    g_api.mod_folder = NULL;
+}
+
 static void TestWalkerBootChimeAndTacticalRadioOptOut(void)
 {
     g_tfhTestBootChimes = 0u;
@@ -2284,11 +2449,12 @@ int main(int argc, char** argv)
     TestConcurrentTelemetryAndCustomWalkerLocks();
     TestDropCameraHandoffRevalidationWithPeerPullback();
     TestWalkerBootChimeAndTacticalRadioOptOut();
+    TestWalkerCockpitHostOptionsHotReloadAndChimeVolume(temp_dir);
 
     if (g_failed != 0) {
         fprintf(stderr, "titanfall-walker-hud unit suite FAILED (%d / %d)\n", g_failed, g_checks);
         return 1;
     }
-    printf("titanfall-walker-hud v0.2.1 unit suite: %d checks run, 0 failed\n", g_checks);
+    printf("titanfall-walker-hud v0.2.2 unit suite: %d checks run, 0 failed\n", g_checks);
     return 0;
 }

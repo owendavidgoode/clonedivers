@@ -63,6 +63,7 @@ static int write_stub(uintptr_t at,const void *p,size_t n) {
     memcpy((void*)at,p,n); ++writes; return 0;
 }
 extern "C" int heavy_seaf_squads_init(const HfApi*, HfMod*);
+extern "C" void heavy_squad_pool_reset_assets(void);
 static int verify_pool_registration(HfApi& hf) {
     using namespace seaf;
     static unsigned subscriptions, accepted, game_reads, ready_events;
@@ -294,5 +295,10 @@ int main() {
     }
     CHECK(tracked.empty() && !live);
     if (verify_pool_registration(hf)) return 1;
+    seaf::assets_ready = true;
+    seaf::assets_elapsed = 12.0f;
+    seaf::assets_wait = 0.5f;
+    heavy_squad_pool_reset_assets();
+    CHECK(!seaf::assets_ready && seaf::assets_elapsed == 0.0f && seaf::assets_wait == 0.0f);
     printf("PASS %u bundled roster checks\n",checks);
 }

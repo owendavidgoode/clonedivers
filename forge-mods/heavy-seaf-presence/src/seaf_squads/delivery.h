@@ -6,6 +6,7 @@
 extern "C" int heavy_seaf_safe_site(uintptr_t game, float* position, unsigned attempt);
 extern "C" uint64_t heavy_seaf_admit_support(uintptr_t game, const float* landing);
 extern "C" void heavy_seaf_cancel_support(uint64_t reservation);
+extern "C" void heavy_seaf_bind_support(uint64_t reservation, uint32_t entity);
 namespace seaf {
 struct BeaconTarget {uint32_t entity;std::array<float,3> position;};
 inline BeaconTarget beacon_target(unsigned type,const float* dispatched){
@@ -76,7 +77,8 @@ inline void prune_deliveries(){
  }
 }
 inline void clear_deliveries(){deliveries.clear();deliveries.shrink_to_fit();}
-inline uint32_t deliver(float* position,const Loadout* roster,uint64_t shuttle,const bool& retired,unsigned attempt,uint64_t reservation,bool& entered){
+inline uint32_t deliver(float* position,const Loadout* roster,uint64_t shuttle,const bool& retired,unsigned attempt,uint64_t reservation,bool& entered,uint32_t* out_spawned_id=nullptr){
+ if(out_spawned_id)*out_spawned_id=0u;
  require(shuttle==shuttle_resource,"unexpected SEAF delivery hull");
  // The queued beacon can be occupied by the time the constructor runs.
  int clear=heavy_seaf_safe_site(game,position,attempt);
@@ -94,6 +96,10 @@ inline uint32_t deliver(float* position,const Loadout* roster,uint64_t shuttle,c
  }
  entered=true;
  native<uint32_t*(*)(uint32_t*,uint64_t,void*)>(0xFD9710)(&p->out,shuttle,p->creation);
+ if(p->out){
+  if(out_spawned_id)*out_spawned_id=p->out;
+  heavy_seaf_bind_support(reservation,p->out);
+ }
  if(retired)return 0;
  if(!p->out){ // RequestEntitySpawn explicitly reports that no entity was made.
   entered=false;

@@ -1,4 +1,4 @@
-/* AT-TE & AT-ST Tactical Walker Visor HUD (clonedivers.titanfall-walker-hud 0.2.1)
+/* AT-TE & AT-ST Tactical Walker Visor HUD (clonedivers.titanfall-walker-hud 0.2.2)
  * Target: Helldivers 2 Steam build 25480438, HellForge Mod SDK 17+ (built against SDK v20).
  *
  * Client-side per-player faction-authentic walker cockpit visor HUD (HfScreen / HfDraw):
@@ -188,7 +188,9 @@ static const HfApi* g_hf;
 static HfMod* g_mod;
 static uintptr_t g_exeBase;
 static uintptr_t g_gameBase;
+static SRWLOCK g_optsLock = SRWLOCK_INIT;
 static TfhOptions g_opts;
+static TfhOptions g_iniOpts;
 static int g_screenId;
 
 static volatile LONG g_disarmed = 1;
@@ -200,6 +202,7 @@ static volatile LONG g_camReacquireLogs = 0;
 static volatile LONG g_pendingWalkerBootChime = 0; /* 1 = AT-TE, 2 = AT-ST, latched on mount -> played on game thread */
 static volatile LONG g_pendingWalkerBootEpoch = 0;
 static volatile LONG g_walkerTacRadioEnabled = 1;
+static volatile LONG g_walkerChimeVolumePct = 100;
 
 static char g_tfhHostOptionsPath[CD_HOST_OPTIONS_MAX_PATH];
 static uint64_t g_tfhHostOptionsMtime = 0ULL;
@@ -208,10 +211,13 @@ static float g_tfhHostOptionsPollS = 0.0f;
 static ULONGLONG g_tfhLastBootChimeMs = 0ULL;
 
 #define TFH_CHIME_RATE 24000u
-#define TFH_CHIME_FRAMES 6720u /* 0.28s subtle walker systems-online telemetry chirp (-24 dBFS) */
+#define TFH_CHIME_FRAMES 6720u /* 0.28s subtle walker systems-online telemetry chirp (clamped <= -14 dBFS) */
+#define TFH_CHIME_MAX_PEAK 0.1995f /* -14.001 dBFS ceiling (<= -14 dBFS and <= 0.95f) */
 static uint8_t g_tfhBootWavAtte[44u + TFH_CHIME_FRAMES * 2u];
 static uint8_t g_tfhBootWavAtst[44u + TFH_CHIME_FRAMES * 2u];
 static int g_tfhBootWavReady = 0;
+static int g_tfhBootWavVolPct = 0;
+static uint32_t g_tfhBootWavBuildCount = 0u;
 typedef BOOL (WINAPI *TfhPlaySoundWFn)(LPCWSTR pszSound, HMODULE hmod, DWORD fdwSound);
 static TfhPlaySoundWFn g_tfhPlaySoundW = NULL;
 static int g_tfhPlaySoundProbed = 0;
@@ -222,7 +228,13 @@ static int g_tfhTestLastBootKind = 0;
 
 static void TfhEnsureBootChimes(void)
 {
-    if (g_tfhBootWavReady) return;
+    int want_vol = (int)InterlockedCompareExchange(&g_walkerChimeVolumePct, 0L, 0L);
+    if (want_vol < 25) want_vol = 25;
+    if (want_vol > 150) want_vol = 150;
+    if (g_tfhBootWavReady && g_tfhBootWavVolPct == want_vol) return;
+
+    float gain = tfh_clampf((float)want_vol / 100.0f, 0.25f, 1.50f, 1.00f);
+    if (gain > 0.95f * (1.50f / 0.95f)) gain = 1.50f;
     uint32_t data_bytes = TFH_CHIME_FRAMES * 2u, riff_sz = 36u + data_bytes, fmt_sz = 16u;
     uint16_t pcm_fmt = 1u, ch = 1u, align = 2u, bits = 16u;
     uint32_t rate = TFH_CHIME_RATE, brate = TFH_CHIME_RATE * 2u;
@@ -238,25 +250,29 @@ static void TfhEnsureBootChimes(void)
         float t = (float)i / (float)TFH_CHIME_RATE;
         float u = t / 0.28f;
         float edge = (u < 0.12f) ? (u / 0.12f) : (u > 0.84f ? ((1.0f - u) / 0.16f) : 1.0f);
-        /* AT-TE: warm Rothana 3-step rising triad (523.25 -> 659.25 -> 783.99 Hz) at -24 dBFS */
+        /* AT-TE: warm Rothana 3-step rising triad (523.25 -> 659.25 -> 783.99 Hz), scaled by volume & clamped <= -14 dBFS */
         float fa = (t < 0.085f) ? 523.25f : (t < 0.175f ? 659.25f : 783.99f);
-        float sa = (sinf(6.2831853f * fa * t) + 0.22f * sinf(12.5663706f * fa * t)) * 0.052f * edge * expf(-1.2f * u);
-        /* AT-ST: crisp Kuat targeting-computer lock double-pip (880 -> 1174.66 Hz) at -24 dBFS */
+        float sa = (sinf(6.2831853f * fa * t) + 0.22f * sinf(12.5663706f * fa * t)) * 0.052f * edge * expf(-1.2f * u) * gain;
+        /* AT-ST: crisp Kuat targeting-computer lock double-pip (880 -> 1174.66 Hz), scaled by volume & clamped <= -14 dBFS */
         float fs = (t < 0.125f) ? 880.0f : 1174.66f;
         float gap = (t >= 0.112f && t < 0.132f) ? 0.0f : 1.0f;
-        float ss = (sinf(6.2831853f * fs * t) + 0.26f * sinf(12.5663706f * fs * t)) * 0.050f * edge * gap * expf(-1.3f * u);
+        float ss = (sinf(6.2831853f * fs * t) + 0.26f * sinf(12.5663706f * fs * t)) * 0.050f * edge * gap * expf(-1.3f * u) * gain;
+        sa = tfh_clampf(sa, -TFH_CHIME_MAX_PEAK, TFH_CHIME_MAX_PEAK, 0.0f);
+        ss = tfh_clampf(ss, -TFH_CHIME_MAX_PEAK, TFH_CHIME_MAX_PEAK, 0.0f);
         int16_t s_atte = (int16_t)(sa * 32767.0f);
         int16_t s_atst = (int16_t)(ss * 32767.0f);
         memcpy(g_tfhBootWavAtte + 44u + (size_t)i * 2u, &s_atte, sizeof s_atte);
         memcpy(g_tfhBootWavAtst + 44u + (size_t)i * 2u, &s_atst, sizeof s_atst);
     }
+    g_tfhBootWavVolPct = want_vol;
     g_tfhBootWavReady = 1;
+    ++g_tfhBootWavBuildCount;
 }
 
 static void TfhPollWalkerRadioPrefGameThread(float dt)
 {
     if (!g_tfhHostOptionsPath[0]) return;
-    float step = (isfinite(dt) && dt > 0.0f && dt < 2.0f) ? dt : 0.016f;
+    float step = (isfinite(dt) && dt > 0.0f && dt < 5.0f) ? dt : 0.016f;
     g_tfhHostOptionsPollS -= step;
     if (g_tfhHostOptionsPollS > 0.0f) return;
     g_tfhHostOptionsPollS = 2.0f;
@@ -264,15 +280,43 @@ static void TfhPollWalkerRadioPrefGameThread(float dt)
     int st = cd_get_file_stat_100ns(g_tfhHostOptionsPath, &hm, &hsz);
     if (st == 1 && cd_host_file_stat_changed(g_tfhHostOptionsMtime, g_tfhHostOptionsSize, hm, hsz)) {
         CdHostOptions ho;
-        if (cd_load_host_options_file(g_tfhHostOptionsPath, &ho) == 1) {
+        int rc = cd_load_host_options_file(g_tfhHostOptionsPath, &ho);
+        if (rc == 1) {
             g_tfhHostOptionsMtime = ho.mtime_100ns;
             g_tfhHostOptionsSize = ho.file_size_bytes;
             InterlockedExchange(&g_walkerTacRadioEnabled, ho.tactical_radio_comms ? 1L : 0L);
+            int vol_pct = ho.has_tactical_radio_volume_pct ? ho.tactical_radio_volume_pct : 100;
+            if (vol_pct < 25) vol_pct = 25;
+            if (vol_pct > 150) vol_pct = 150;
+            InterlockedExchange(&g_walkerChimeVolumePct, (LONG)vol_pct);
+            AcquireSRWLockExclusive(&g_optsLock);
+            g_opts.hud_opacity = ho.has_walker_hud_opacity_pct
+                ? tfh_clampf((float)ho.walker_hud_opacity_pct / 100.0f, 0.15f, 1.00f, g_iniOpts.hud_opacity)
+                : g_iniOpts.hud_opacity;
+            g_opts.start_in_first_person = ho.has_walker_start_first_person
+                ? (ho.walker_start_first_person ? 1 : 0)
+                : g_iniOpts.start_in_first_person;
+            g_opts.dual_view_vk = (ho.has_walker_toggle_vk && cd_is_valid_walker_toggle_vk(ho.walker_toggle_vk))
+                ? (uint32_t)ho.walker_toggle_vk
+                : g_iniOpts.dual_view_vk;
+            ReleaseSRWLockExclusive(&g_optsLock);
+            TfhEnsureBootChimes();
+        } else if (rc < 0 && hsz <= CD_HOST_OPTIONS_MAX_BYTES) {
+            /* Fail-closed on invalid JSON (e.g. VK_F8 0x77); record stat so we wait for next edit. */
+            g_tfhHostOptionsMtime = hm;
+            g_tfhHostOptionsSize = (uint32_t)hsz;
         }
     } else if (st == 0 && (g_tfhHostOptionsMtime != 0ULL || g_tfhHostOptionsSize != 0u)) {
         g_tfhHostOptionsMtime = 0ULL;
         g_tfhHostOptionsSize = 0u;
         InterlockedExchange(&g_walkerTacRadioEnabled, 1L);
+        InterlockedExchange(&g_walkerChimeVolumePct, 100L);
+        AcquireSRWLockExclusive(&g_optsLock);
+        g_opts.hud_opacity = g_iniOpts.hud_opacity;
+        g_opts.start_in_first_person = g_iniOpts.start_in_first_person;
+        g_opts.dual_view_vk = g_iniOpts.dual_view_vk;
+        ReleaseSRWLockExclusive(&g_optsLock);
+        TfhEnsureBootChimes();
     }
 }
 
@@ -383,6 +427,7 @@ static struct {
 
     int prev_dual_down;
     int prev_hud_down;
+    uint32_t last_dual_view_vk;
 
     int has_last_written;
     uintptr_t last_written_world;
@@ -1717,18 +1762,26 @@ static void TfhApplyCameraAndTelemetryStep(void)
         return;
     }
 
+    AcquireSRWLockShared(&g_optsLock);
+    TfhOptions opts_cam = g_opts;
+    ReleaseSRWLockShared(&g_optsLock);
+
     /* Initialize view mode upon freshly boarding a walker. */
     if (!g_cam.mounted_prev) {
         g_cam.mounted_prev = 1;
-        g_cam.first_person = (g_opts.dual_view_enabled && g_opts.start_in_first_person) ? 1 : 0;
+        g_cam.first_person = (opts_cam.dual_view_enabled && opts_cam.start_in_first_person) ? 1 : 0;
         InterlockedExchange(&g_pendingWalkerBootEpoch, InterlockedCompareExchange(&g_cacheEpoch, 0, 0));
         InterlockedExchange(&g_pendingWalkerBootChime, is_atst ? 2L : 1L);
     }
 
     /* Poll foreground-safe F7 dual-view & HUD visibility hotkeys. */
+    if (g_cam.last_dual_view_vk != opts_cam.dual_view_vk) {
+        g_cam.last_dual_view_vk = opts_cam.dual_view_vk;
+        g_cam.prev_dual_down = 0;
+    }
     if (TfhIsForegroundProcess()) {
-        if (g_opts.dual_view_enabled && g_opts.dual_view_vk != 0u) {
-            int d_down = TfhIsVkDown(g_opts.dual_view_vk);
+        if (opts_cam.dual_view_enabled && opts_cam.dual_view_vk != 0u) {
+            int d_down = TfhIsVkDown(opts_cam.dual_view_vk);
             if (d_down && !g_cam.prev_dual_down) {
                 g_cam.first_person = g_cam.first_person ? 0 : 1;
                 if (g_hf->log) {
@@ -2012,7 +2065,10 @@ static int TfhDrawScreen(void* user, const HfDraw* draw, const HfInput* input, f
         return 0;
     }
 
-    tfh_render_cockpit_hud_ex(draw, &g_opts, &gt, &pt, g_overlay.boot_progress, g_overlay.anim_time, is_closing);
+    AcquireSRWLockShared(&g_optsLock);
+    TfhOptions opts_snap = g_opts;
+    ReleaseSRWLockShared(&g_optsLock);
+    tfh_render_cockpit_hud_ex(draw, &opts_snap, &gt, &pt, g_overlay.boot_progress, g_overlay.anim_time, is_closing);
     return 1;
 }
 
@@ -2143,7 +2199,7 @@ static void TfhTryInstallHooks(void)
     if (g_hf->set_status) {
         g_hf->set_status(g_mod, "ready (AT-TE & AT-ST tactical visors + F7 1P/3P optics)");
     }
-    g_hf->log(g_mod, "titanfall-walker-hud v0.2.1: installed camera & telemetry pipeline (rva=0x%X, screen_id=%d, dual_view_vk=0x%02X, atst=%d)",
+    g_hf->log(g_mod, "titanfall-walker-hud v0.2.2: installed camera & telemetry pipeline (rva=0x%X, screen_id=%d, dual_view_vk=0x%02X, atst=%d)",
               g_hookedRva, g_screenId, g_opts.dual_view_vk, g_opts.enable_on_atst);
 }
 
@@ -2254,14 +2310,18 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     InterlockedExchange(&g_sessionEnded, 0);
     InterlockedExchange(&g_pendingWalkerBootChime, 0L);
     InterlockedExchange(&g_walkerTacRadioEnabled, 1L);
+    InterlockedExchange(&g_walkerChimeVolumePct, 100L);
     g_tfhHostOptionsPath[0] = '\0';
     g_tfhHostOptionsMtime = 0ULL;
     g_tfhHostOptionsSize = 0u;
     g_tfhHostOptionsPollS = 0.0f;
     g_tfhLastBootChimeMs = 0ULL;
-    TfhEnsureBootChimes();
+    g_tfhBootWavReady = 0;
+    g_tfhBootWavVolPct = 0;
+    g_tfhBootWavBuildCount = 0u;
 
     tfh_options_defaults(&g_opts);
+    g_iniOpts = g_opts;
     if (api->mod_folder) {
         const char* folder = api->mod_folder(mod);
         if (folder && *folder) {
@@ -2270,11 +2330,13 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
             if (n > 0 && (size_t)n < sizeof(ini_path)) {
                 (void)tfh_options_load_file(&g_opts, ini_path);
             }
+            g_iniOpts = g_opts;
             if (cd_resolve_host_options_path(folder, g_tfhHostOptionsPath, sizeof(g_tfhHostOptionsPath))) {
                 TfhPollWalkerRadioPrefGameThread(2.5f);
             }
         }
     }
+    TfhEnsureBootChimes();
 
     if (!g_opts.enabled) {
         if (api->set_status) api->set_status(mod, "disabled in options.ini");

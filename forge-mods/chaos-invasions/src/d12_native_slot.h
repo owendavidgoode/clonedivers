@@ -142,7 +142,10 @@ static const uint8_t kD12HfInPlace12Pin[12] = {
 
 typedef struct D12NativeSlotState {
     int state;             /* 0 = waiting for D11, 1 = installed, -1 = refused */
-    int item_registered;   /* 1 = registered-items.json verified containing mixId 2686115976 */
+    union {
+        int item_registered; /* 1 = registered-items.json verified containing mixId 2686115976 */
+        int item_synced;
+    };
     int online_cap_raised; /* 1 = online override 48726272 raised to 12 */
     DWORD reg_known_bytes; /* verified byte length of registered-items.json */
     FILETIME reg_known_mtime; /* verified LastWriteTime of registered-items.json */
@@ -221,6 +224,7 @@ static inline uint8_t* D12AllocNearGame(uintptr_t game, size_t game_size, size_t
 typedef void (*D12TestRegistryHookFn)(const char* logs_folder_utf8, int stage);
 static D12TestRegistryHookFn g_d12_test_registry_hook = NULL;
 static int g_d12_test_force_posix_unsupported = 0;
+static unsigned g_d12_test_reg_reads = 0u;
 #endif
 
 static inline int D12QueryPathHandleInfo(const wchar_t* wpath, BY_HANDLE_FILE_INFORMATION* out_info)
@@ -479,6 +483,9 @@ static inline int D12ReadEntireHandle(HANDLE h, char** out_buf, DWORD* out_len, 
     char* buf = (char*)malloc((size_t)len + 1u);
     if (!buf) return 0;
     DWORD got = 0u;
+#ifdef CHAOS_UNIT_TEST
+    ++g_d12_test_reg_reads;
+#endif
     if (len > 0u && (!ReadFile(h, buf, len, &got, NULL) || got != len)) {
         free(buf);
         return 0;
@@ -765,6 +772,22 @@ static inline int D12RegisterUnlockItemInFolder(const char* logs_folder_utf8)
     return D12RegisterUnlockItemEx(logs_folder_utf8, NULL);
 }
 
+static inline int D12IsUnlockItemStatUnchanged(const D12NativeSlotState* st, const char* logs_folder_utf8)
+{
+    if (!st || !st->item_synced || !logs_folder_utf8 || !logs_folder_utf8[0]) return 0;
+    wchar_t wdir[MAX_PATH], wpath[MAX_PATH];
+    int wn = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, logs_folder_utf8, -1, wdir, MAX_PATH - 48);
+    if (wn <= 0 || wn >= MAX_PATH - 48) return 0;
+    swprintf(wpath, MAX_PATH, L"%ls\\registered-items.json", wdir);
+    BY_HANDLE_FILE_INFORMATION cur_info;
+    return D12QueryPathHandleInfo(wpath, &cur_info) &&
+           cur_info.dwVolumeSerialNumber == st->reg_known_vol &&
+           cur_info.nFileIndexHigh == st->reg_known_idx_hi &&
+           cur_info.nFileIndexLow == st->reg_known_idx_lo &&
+           cur_info.nFileSizeLow == st->reg_known_bytes &&
+           CompareFileTime(&cur_info.ftLastWriteTime, &st->reg_known_mtime) == 0;
+}
+
 /* Keeps <logs_folder>\registered-items.json synced across startup and any later HellForge
  * WriteRegisteredItems() rewrite (e.g. StratagemsInstalled after WatchStratagems completes).
  * Returns: 2 = newly spliced/restored, 1 = already present & verified, 0 = failed/unavailable. */
@@ -772,19 +795,7 @@ static inline int D12SyncUnlockItemInFolder(D12NativeSlotState* st, const char* 
 {
     if (!st || !logs_folder_utf8 || !logs_folder_utf8[0]) return 0;
 
-    wchar_t wdir[MAX_PATH], wpath[MAX_PATH];
-    int wn = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, logs_folder_utf8, -1, wdir, MAX_PATH - 48);
-    if (wn <= 0 || wn >= MAX_PATH - 48) return 0;
-    swprintf(wpath, MAX_PATH, L"%ls\\registered-items.json", wdir);
-
-    BY_HANDLE_FILE_INFORMATION cur_info;
-    if (!force_read && st->item_registered &&
-        D12QueryPathHandleInfo(wpath, &cur_info) &&
-        cur_info.dwVolumeSerialNumber == st->reg_known_vol &&
-        cur_info.nFileIndexHigh == st->reg_known_idx_hi &&
-        cur_info.nFileIndexLow == st->reg_known_idx_lo &&
-        cur_info.nFileSizeLow == st->reg_known_bytes &&
-        CompareFileTime(&cur_info.ftLastWriteTime, &st->reg_known_mtime) == 0) {
+    if (!force_read && D12IsUnlockItemStatUnchanged(st, logs_folder_utf8)) {
         return 1;
     }
 

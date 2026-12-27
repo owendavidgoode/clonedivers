@@ -28,6 +28,10 @@ static std::deque<Job> jobs;static std::vector<Soldier> soldiers;
 static std::vector<Descriptor> live_troops;
 struct PendingCall {unsigned squad;std::array<float,3> position;unsigned attempt;uint64_t reservation;};
 static std::deque<PendingCall> pending_calls;
+struct UnverifiedShuttle {uint32_t shuttle_id{};float elapsed{};};
+static constexpr size_t max_unverified_shuttles=16;
+static constexpr float unverified_shuttle_ttl_s=25.0f;
+static std::vector<UnverifiedShuttle> unverified_shuttles;
 static unsigned unverified_troops;
 static std::atomic<bool> delivery_registered{false};
 static bool deliveries_retired;
@@ -50,11 +54,52 @@ static void prune_live(){
   else ++n;
  }
 }
+static Presence shuttle_presence(uint32_t shuttle_id){
+ if(!shuttle_id||shuttle_id==0xffffffffu)return Presence::gone;
+ try{
+  auto d=descriptor(shuttle_id);
+  if(d.type!=shuttle_resource||d.unit==0x7FFFu)return Presence::gone;
+  try{
+   auto h=instance(53634696,4144,4168,4184,440,shuttle_id);
+   if(read<int32_t>(h.row+20)<=0)return Presence::gone;
+  }catch(const ReadFailure&){return Presence::unknown;}
+  catch(const std::runtime_error&){}
+  return Presence::alive;
+ }catch(const ReadFailure&){return Presence::unknown;}
+ catch(const std::runtime_error&){return Presence::gone;}
+}
+static void record_unverified_shuttle(uint32_t shuttle_id){
+ if(!shuttle_id||shuttle_id==0xffffffffu)return;
+ for(auto& u:unverified_shuttles){
+  if(u.shuttle_id==shuttle_id){u.elapsed=0.0f;unverified_troops=(unsigned)(unverified_shuttles.size()*6u);return;}
+ }
+ if(unverified_shuttles.size()>=max_unverified_shuttles)unverified_shuttles.erase(unverified_shuttles.begin());
+ unverified_shuttles.push_back(UnverifiedShuttle{shuttle_id,0.0f});
+ unverified_troops=(unsigned)(unverified_shuttles.size()*6u);
+}
+static void prune_unverified_shuttles(float dt){
+ if(unverified_shuttles.empty())return;
+ const float step=(std::isfinite(dt)&&dt>0.0f)?dt:0.0f;
+ bool reclaimed=false;
+ for(size_t i=0;i<unverified_shuttles.size();){
+  auto& u=unverified_shuttles[i];
+  u.elapsed+=step;
+  if(u.elapsed>=unverified_shuttle_ttl_s&&shuttle_presence(u.shuttle_id)==Presence::gone){
+   unverified_shuttles.erase(unverified_shuttles.begin()+i);
+   reclaimed=true;
+  }else{
+   ++i;
+  }
+ }
+ unverified_troops=(unsigned)(unverified_shuttles.size()*6u);
+ if(reclaimed)prune_deliveries();
+}
 static bool capacity_for_squad(){
  size_t pending=pending_calls.size()*6;
  if(deliveries_retired)return pending+6<=max_live_custom_troops;
  for(const auto& job:jobs){if(!job.equipped)pending+=6;else for(const auto& troop:job.troops)if(!troop.landed)pending++;}
- return live_troops.size()+unverified_troops+pending+6<=max_live_custom_troops;
+ const size_t unv=unverified_shuttles.empty()?(size_t)unverified_troops:(unverified_shuttles.size()*6u);
+ return live_troops.size()+unv+pending+6<=max_live_custom_troops;
 }
 static bool equip(Job& job){
  auto roster=squads[job.squad].roster;
@@ -112,9 +157,9 @@ static void DispatchCalls(){
  while(!deliveries_retired && !pending_calls.empty()){
   // Keep this call in the custom troop count across native re-entry.
   auto call=pending_calls.front();auto& s=squads[call.squad];
-  bool entered=false;
+  bool entered=false;uint32_t spawned_id=0u;
   try{mission();prove();population();if(deliveries_retired)return;
-   auto id=deliver(call.position.data(),s.roster,s.shuttle,deliveries_retired,call.attempt,call.reservation,entered);
+   auto id=deliver(call.position.data(),s.roster,s.shuttle,deliveries_retired,call.attempt,call.reservation,entered,&spawned_id);
    if(deliveries_retired)return;
    if(!id){
     require(++call.attempt<16,"no clear landing site");
@@ -128,7 +173,10 @@ static void DispatchCalls(){
    entered=false; // The job now accounts for all six seats.
    arrivals.push_back(Arrival{call.squad,d,0.0f});api->log(mod,"SQUAD_CALLED: %s; shuttle %u; network %u; target %.1f %.1f %.1f",s.title,id,d.network,call.position[0],call.position[1],call.position[2]);
   }catch(const std::exception& e){
-   if(entered)unverified_troops+=6; // No reliable passenger identities until mission reset.
+   if(entered){
+    if(spawned_id)record_unverified_shuttle(spawned_id);
+    else unverified_troops+=6;
+   }
    api->log(mod,"SQUAD_CALL_REFUSED: %s: %s",s.title,e.what());
   }
   if(!deliveries_retired)pending_calls.pop_front();
@@ -151,18 +199,20 @@ static void Tick(HfMod*,float dt,void*){
   const bool retired=deliveries_retired;
   deliveries_retired=false;
   if(!active)pending_calls.clear(); // an accepted exit already discarded older calls
-  jobs.clear();soldiers.clear();live_troops.clear();unverified_troops=0;arrivals.clear();clear_deliveries();
+  jobs.clear();soldiers.clear();live_troops.clear();unverified_shuttles.clear();unverified_troops=0;arrivals.clear();clear_deliveries();
   live_check=0;
   reset_squad_buffers(retired);
  }
  state=now;was_host=active;
  if(deliveries_retired||!prepared||failed||!std::isfinite(dt)||dt<0)return;
  if(now!=HF_STATE_SHIP&&now!=HF_STATE_MISSION)return;
+ if(now==HF_STATE_SHIP&&!host())return;
  if(!assets_ready){asset_elapsed+=dt;asset_wait-=dt;if(asset_wait>0)return;asset_wait=.5f;
-  try {bool resident=true;auto load=[&](uint64_t p){auto status=load_squad_package(p);if(status==0||(status!=HF_PACKAGE_RESIDENT&&asset_elapsed>90)){char message[128];snprintf(message,sizeof message,"package %016llx %s",(unsigned long long)p,status==0?"request refused":"loading timed out");throw std::runtime_error(message);}resident&=status==HF_PACKAGE_RESIDENT;};load(patrol_package);for(auto p:asset_packages)load(p);if(resident)population();assets_ready=resident;if(resident)api->log(mod,"SQUADS_READY: all four squads available");}
+  try {bool resident=true;auto load=[&](uint64_t p){auto status=load_squad_package(p);if(status==0||(status!=HF_PACKAGE_RESIDENT&&asset_elapsed>90)){char message[128];snprintf(message,sizeof message,"package %016llx %s",(unsigned long long)p,status==0?"request refused":"loading timed out");throw std::runtime_error(message);}resident&=status==HF_PACKAGE_RESIDENT;};load(patrol_package);for(auto p:asset_packages)load(p);if(resident)native_patrol_row();assets_ready=resident;if(resident)api->log(mod,"SQUADS_READY: all four squads available");}
   catch(const std::exception& e){failed=true;api->log(mod,"SQUAD_ASSETS_REFUSED: %s",e.what());}return;
  }
  if(!active)return;
+ prune_unverified_shuttles(dt);
  for(size_t n=0;n<arrivals.size();){bool done=false;auto& a=arrivals[n];try{
   if(deliveries_retired)return;
   auto d=descriptor(a.identity.id);require(d.type==a.identity.type&&d.network==a.identity.network&&d.unit!=0x7FFF,"dropship disappeared after construction");
@@ -241,10 +291,17 @@ extern "C" int heavy_seaf_squad_owned(uint32_t id){
  using namespace seaf;
  if(deliveries_retired)return 0;
  for(const auto& job:jobs){if(job.shuttle.id==id)return 1;for(const auto& t:job.troops)if(t.identity.id==id)return 1;}
+ for(const auto& u:unverified_shuttles)if(u.shuttle_id==id)return 1;
  for(const auto& a:arrivals)if(a.identity.id==id)return 1;
  for(const auto& t:live_troops)if(t.id==id)return 1;
  for(const auto& t:soldiers)if(t.identity.id==id)return 1;
  return 0;
+}
+extern "C" unsigned heavy_seaf_release_squad_assets(void){
+ seaf::assets_ready=false;
+ seaf::asset_elapsed=0.0f;
+ seaf::asset_wait=0.0f;
+ return seaf::release_held_squad_packages();
 }
 extern "C" int heavy_seaf_squads_can_spawn(void){return seaf::capacity_for_squad();}
 extern "C" int heavy_seaf_spawn_squad(unsigned squad,const float* position,uint64_t reservation){

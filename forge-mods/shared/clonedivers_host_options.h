@@ -71,7 +71,16 @@ typedef struct CdHostOptions {
     CdActiveMode active_mode;
     CdDirectorMode director_mode;
     int faster_corpse_cleanup;
-    int tactical_radio_comms;    /* 1 by default; 0 when opted out in clonedivers-host-options.json */
+    int tactical_radio_comms;      /* 1 by default; 0 when opted out in clonedivers-host-options.json */
+    int tactical_radio_volume_pct; /* 25..150, default 100 */
+    int walker_hud_opacity_pct;    /* 15..100, default 90 */
+    int walker_start_first_person; /* 0..1, default 0 */
+    int walker_toggle_vk;          /* 0x70..0x87 excl 0x77 (VK_F8), plus 0x04..0x06; default 0x76 (VK_F7) */
+    uint8_t has_tactical_radio_comms;
+    uint8_t has_tactical_radio_volume_pct;
+    uint8_t has_walker_hud_opacity_pct;
+    uint8_t has_walker_start_first_person;
+    uint8_t has_walker_toggle_vk;
     int corpse_delay_seconds;    /* -1 when omitted; 0..120 when overridden */
     int corpse_turbo_reaper;     /* 1 only when explicitly enabled in JSON (default 0) */
     int target_active_units;     /* -1 when omitted; 12..8000 when overridden */
@@ -84,6 +93,12 @@ typedef struct CdHostOptions {
     uint32_t file_size_bytes;
     int loaded_from_file;
 } CdHostOptions;
+
+static inline int cd_is_valid_walker_toggle_vk(int vk)
+{
+    return ((vk >= 0x70 && vk <= 0x87 && vk != 0x77) ||
+            vk == 0x04 || vk == 0x05 || vk == 0x06) ? 1 : 0;
+}
 
 static inline int cd_host_gameplay_options_equal(const CdHostOptions* a, const CdHostOptions* b)
 {
@@ -105,9 +120,40 @@ static inline int cd_host_gameplay_options_equal(const CdHostOptions* a, const C
            a->map_radius_permille == b->map_radius_permille;
 }
 
+static inline int cd_host_presentation_options_equal(const CdHostOptions* a, const CdHostOptions* b)
+{
+    if (!a || !b) return 0;
+    return a->tactical_radio_comms == b->tactical_radio_comms &&
+           a->tactical_radio_volume_pct == b->tactical_radio_volume_pct &&
+           a->walker_hud_opacity_pct == b->walker_hud_opacity_pct &&
+           a->walker_start_first_person == b->walker_start_first_person &&
+           a->walker_toggle_vk == b->walker_toggle_vk &&
+           a->has_tactical_radio_comms == b->has_tactical_radio_comms &&
+           a->has_tactical_radio_volume_pct == b->has_tactical_radio_volume_pct &&
+           a->has_walker_hud_opacity_pct == b->has_walker_hud_opacity_pct &&
+           a->has_walker_start_first_person == b->has_walker_start_first_person &&
+           a->has_walker_toggle_vk == b->has_walker_toggle_vk;
+}
+
+static inline void cd_host_copy_presentation_options(CdHostOptions* dst, const CdHostOptions* src)
+{
+    if (!dst || !src) return;
+    dst->tactical_radio_comms = src->tactical_radio_comms;
+    dst->tactical_radio_volume_pct = src->tactical_radio_volume_pct;
+    dst->walker_hud_opacity_pct = src->walker_hud_opacity_pct;
+    dst->walker_start_first_person = src->walker_start_first_person;
+    dst->walker_toggle_vk = src->walker_toggle_vk;
+    dst->has_tactical_radio_comms = src->has_tactical_radio_comms;
+    dst->has_tactical_radio_volume_pct = src->has_tactical_radio_volume_pct;
+    dst->has_walker_hud_opacity_pct = src->has_walker_hud_opacity_pct;
+    dst->has_walker_start_first_person = src->has_walker_start_first_person;
+    dst->has_walker_toggle_vk = src->has_walker_toggle_vk;
+}
+
 static inline CdHostOptions cd_host_options_defaults(void)
 {
     CdHostOptions o;
+    memset(&o, 0, sizeof o);
     o.format = 1;
     o.chaos_intensity = CD_CHAOS_STANDARD;
     o.heavy_seaf = CD_HEAVY_SEAF_STANDARD;
@@ -116,6 +162,10 @@ static inline CdHostOptions cd_host_options_defaults(void)
     o.director_mode = CD_DIRECTOR_STANDARD;
     o.faster_corpse_cleanup = 1;
     o.tactical_radio_comms = 1;
+    o.tactical_radio_volume_pct = 100;
+    o.walker_hud_opacity_pct = 90;
+    o.walker_start_first_person = 0;
+    o.walker_toggle_vk = 0x76; /* VK_F7 */
     o.corpse_delay_seconds = -1;
     o.corpse_turbo_reaper = 0;
     o.target_active_units = -1;
@@ -706,11 +756,51 @@ static inline int cd_parse_host_options_json(const char* text, size_t len, CdHos
             int b = 0;
             if (!cd_json_parse_bool_(&c, &b)) return -1;
             parsed.faster_corpse_cleanup = b;
-        } else if (cd_ascii_ieq_span_(key, klen, "tacticalRadioComms")) {
+        } else if (cd_ascii_ieq_span_(key, klen, "tacticalRadioComms") ||
+                   cd_ascii_ieq_span_(key, klen, "tactical_radio_comms")) {
             if (!cd_json_parse_null_(&c)) {
                 int b = 1;
                 if (!cd_json_parse_bool_(&c, &b)) return -1;
                 parsed.tactical_radio_comms = b;
+                parsed.has_tactical_radio_comms = 1u;
+            }
+        } else if (cd_ascii_ieq_span_(key, klen, "tacticalRadioVolumePct") ||
+                   cd_ascii_ieq_span_(key, klen, "tactical_radio_volume_pct")) {
+            if (!cd_json_parse_null_(&c)) {
+                int v = 0;
+                if (!cd_json_parse_int_(&c, &v) || v < 25 || v > 150) return -1;
+                parsed.tactical_radio_volume_pct = v;
+                parsed.has_tactical_radio_volume_pct = 1u;
+            }
+        } else if (cd_ascii_ieq_span_(key, klen, "walkerHudOpacityPct") ||
+                   cd_ascii_ieq_span_(key, klen, "walker_hud_opacity_pct")) {
+            if (!cd_json_parse_null_(&c)) {
+                int v = 0;
+                if (!cd_json_parse_int_(&c, &v) || v < 15 || v > 100) return -1;
+                parsed.walker_hud_opacity_pct = v;
+                parsed.has_walker_hud_opacity_pct = 1u;
+            }
+        } else if (cd_ascii_ieq_span_(key, klen, "walkerStartFirstPerson") ||
+                   cd_ascii_ieq_span_(key, klen, "walker_start_first_person")) {
+            if (!cd_json_parse_null_(&c)) {
+                int v = 0;
+                if (cd_json_parse_bool_(&c, &v)) {
+                    parsed.walker_start_first_person = v;
+                    parsed.has_walker_start_first_person = 1u;
+                } else if (cd_json_parse_int_(&c, &v) && (v == 0 || v == 1)) {
+                    parsed.walker_start_first_person = v;
+                    parsed.has_walker_start_first_person = 1u;
+                } else {
+                    return -1;
+                }
+            }
+        } else if (cd_ascii_ieq_span_(key, klen, "walkerToggleVk") ||
+                   cd_ascii_ieq_span_(key, klen, "walker_toggle_vk")) {
+            if (!cd_json_parse_null_(&c)) {
+                int v = 0;
+                if (!cd_json_parse_int_(&c, &v) || !cd_is_valid_walker_toggle_vk(v)) return -1;
+                parsed.walker_toggle_vk = v;
+                parsed.has_walker_toggle_vk = 1u;
             }
         } else if (cd_ascii_ieq_span_(key, klen, "corpseDelaySeconds")) {
             if (!cd_json_parse_opt_bounded_int_(&c, 0, 120, &parsed.corpse_delay_seconds)) return -1;

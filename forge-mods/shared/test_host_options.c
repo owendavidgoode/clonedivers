@@ -128,6 +128,58 @@ static void test_json_parsing(void)
     CHECK(o.chaos_intensity == CD_CHAOS_STANDARD, "default chaos == standard");
     CHECK(o.heavy_seaf == CD_HEAVY_SEAF_STANDARD, "default heavySeaf == standard");
     CHECK(o.faster_corpse_cleanup == 1, "default fasterCorpseCleanup == true");
+    CHECK(o.tactical_radio_comms == 1 && !o.has_tactical_radio_comms, "default tacticalRadioComms == 1 (absent)");
+    CHECK(o.tactical_radio_volume_pct == 100 && !o.has_tactical_radio_volume_pct, "default tacticalRadioVolumePct == 100 (absent)");
+    CHECK(o.walker_hud_opacity_pct == 90 && !o.has_walker_hud_opacity_pct, "default walkerHudOpacityPct == 90 (absent)");
+    CHECK(o.walker_start_first_person == 0 && !o.has_walker_start_first_person, "default walkerStartFirstPerson == 0 (absent)");
+    CHECK(o.walker_toggle_vk == 0x76 && !o.has_walker_toggle_vk, "default walkerToggleVk == 0x76 VK_F7 (absent)");
+
+    /* Presentation & Walker Cockpit Controls (Feature 3): bounds, bool/int 1P, allowed VKs, null fallback, gameplay equality */
+    const char* cockpit1 =
+        "{\r\n"
+        "  \"format\": 1,\r\n"
+        "  \"tacticalRadioComms\": false,\r\n"
+        "  \"tacticalRadioVolumePct\": 25,\r\n"
+        "  \"walkerHudOpacityPct\": 15,\r\n"
+        "  \"walkerStartFirstPerson\": true,\r\n"
+        "  \"walkerToggleVk\": 4\r\n"
+        "}";
+    CdHostOptions p1 = cd_host_options_defaults();
+    CHECK(cd_parse_host_options_json(cockpit1, strlen(cockpit1), &p1) == 1, "parse cockpit lower bounds + VK_MBUTTON (0x04)");
+    CHECK(p1.tactical_radio_comms == 0 && p1.has_tactical_radio_comms == 1u, "parsed tacticalRadioComms=false");
+    CHECK(p1.tactical_radio_volume_pct == 25 && p1.has_tactical_radio_volume_pct == 1u, "parsed tacticalRadioVolumePct=25");
+    CHECK(p1.walker_hud_opacity_pct == 15 && p1.has_walker_hud_opacity_pct == 1u, "parsed walkerHudOpacityPct=15");
+    CHECK(p1.walker_start_first_person == 1 && p1.has_walker_start_first_person == 1u, "parsed walkerStartFirstPerson=true");
+    CHECK(p1.walker_toggle_vk == 0x04 && p1.has_walker_toggle_vk == 1u, "parsed walkerToggleVk=0x04");
+    CHECK(cd_host_gameplay_options_equal(&o, &p1) == 1, "presentation edits preserve cd_host_gameplay_options_equal");
+    CHECK(cd_host_presentation_options_equal(&o, &p1) == 0, "presentation edits detected by cd_host_presentation_options_equal");
+
+    const char* cockpit2 =
+        "{\"format\":1,\"tactical_radio_volume_pct\":150,\"walker_hud_opacity_pct\":100,"
+        "\"walker_start_first_person\":1,\"walker_toggle_vk\":135}"; /* 0x87 = VK_F24 */
+    CdHostOptions p2 = cd_host_options_defaults();
+    CHECK(cd_parse_host_options_json(cockpit2, strlen(cockpit2), &p2) == 1, "parse cockpit upper bounds + VK_F24 (0x87)");
+    CHECK(p2.tactical_radio_volume_pct == 150 && p2.walker_hud_opacity_pct == 100 &&
+          p2.walker_start_first_person == 1 && p2.walker_toggle_vk == 0x87,
+          "snake_case presentation fields and upper bounds");
+    CHECK(cd_host_gameplay_options_equal(&p1, &p2) == 1, "all presentation field mutations keep gameplay equality true");
+
+    const char* cockpit_nulls =
+        "{\"format\":1,\"tacticalRadioComms\":null,\"tacticalRadioVolumePct\":null,"
+        "\"walkerHudOpacityPct\":null,\"walkerStartFirstPerson\":null,\"walkerToggleVk\":null}";
+    CdHostOptions pnull = cd_host_options_defaults();
+    CHECK(cd_parse_host_options_json(cockpit_nulls, strlen(cockpit_nulls), &pnull) == 1, "parse null presentation fields");
+    CHECK(pnull.tactical_radio_volume_pct == 100 && !pnull.has_tactical_radio_volume_pct &&
+          pnull.walker_hud_opacity_pct == 90 && !pnull.has_walker_hud_opacity_pct &&
+          pnull.walker_start_first_person == 0 && !pnull.has_walker_start_first_person &&
+          pnull.walker_toggle_vk == 0x76 && !pnull.has_walker_toggle_vk,
+          "null presentation fields preserve defaults and has_* == 0 for options.ini fallback");
+
+    /* Verify every allowed VK in {0x04..0x06, 0x70..0x87 \ 0x77} and rejection of 0x77 (VK_F8) & neighbors */
+    for (int vk = 0; vk <= 0xFF; ++vk) {
+        int expected_ok = ((vk >= 0x70 && vk <= 0x87 && vk != 0x77) || vk == 0x04 || vk == 0x05 || vk == 0x06) ? 1 : 0;
+        CHECK(cd_is_valid_walker_toggle_vk(vk) == expected_ok, "cd_is_valid_walker_toggle_vk table check");
+    }
 
     /* Empire galactic-civil-war theaterPreset & legacy IsUltrakillTheater field parse as CD_THEATER_CLONE_WARS */
     const char* gcw =
@@ -158,6 +210,19 @@ static void test_json_parsing(void)
         "{ \"format\": 1, \"fasterCorpseCleanup\": \"true\" }",
         "{ \"format\": 1, \"corpseDelaySeconds\": 121 }",
         "{ \"format\": 1, \"corpseDelaySeconds\": -1 }",
+        "{ \"format\": 1, \"tacticalRadioVolumePct\": 24 }",
+        "{ \"format\": 1, \"tacticalRadioVolumePct\": 151 }",
+        "{ \"format\": 1, \"walkerHudOpacityPct\": 14 }",
+        "{ \"format\": 1, \"walkerHudOpacityPct\": 101 }",
+        "{ \"format\": 1, \"walkerStartFirstPerson\": 2 }",
+        "{ \"format\": 1, \"walkerStartFirstPerson\": -1 }",
+        "{ \"format\": 1, \"walkerStartFirstPerson\": \"true\" }",
+        "{ \"format\": 1, \"walkerToggleVk\": 119 }", /* 0x77 = VK_F8 (reserved HellForge editor hotkey!) */
+        "{ \"format\": 1, \"walkerToggleVk\": 111 }", /* 0x6F < VK_F1 */
+        "{ \"format\": 1, \"walkerToggleVk\": 136 }", /* 0x88 > VK_F24 */
+        "{ \"format\": 1, \"walkerToggleVk\": 3 }",
+        "{ \"format\": 1, \"walkerToggleVk\": 7 }",
+        "{ \"format\": 1, \"walkerToggleVk\": 0 }",
         "{ \"format\": 1.5 }",
         "{ \"format\": 1 } trailing",
         "[]",
@@ -249,7 +314,21 @@ static void test_filesystem_and_mtime(const char* root)
 
 int main(int argc, char** argv)
 {
-    const char* fixture = (argc > 1) ? argv[1] : "D:\\ClaudeWork\\workstreams-v21\\code-mods\\shared\\build\\fixture";
+    char default_fixture[MAX_PATH];
+    const char* fixture = NULL;
+    if (argc > 1 && argv[1] && argv[1][0]) {
+        fixture = argv[1];
+    } else {
+        char tmp_dir[MAX_PATH];
+        DWORD n = GetTempPathA((DWORD)sizeof(tmp_dir), tmp_dir);
+        if (n > 0 && n < sizeof(tmp_dir) - 48u) {
+            snprintf(default_fixture, sizeof(default_fixture), "%scd_host_options_test_%lu",
+                     tmp_dir, (unsigned long)GetCurrentProcessId());
+            fixture = default_fixture;
+        } else {
+            fixture = "cd_host_options_test_fixture";
+        }
+    }
     test_path_resolution();
     test_json_parsing();
     test_filesystem_and_mtime(fixture);
