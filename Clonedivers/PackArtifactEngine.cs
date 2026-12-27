@@ -72,6 +72,12 @@ public static partial class PackArtifactEngine
         public uint Reserved;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct Win32FileDispositionInfo
+    {
+        public byte DeleteFile;
+    }
+
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     static extern bool GetFileInformationByHandle(
@@ -83,12 +89,47 @@ public static partial class PackArtifactEngine
         Microsoft.Win32.SafeHandles.SafeFileHandle hFile, int fileInformationClass,
         ref Win32FileBasicInfo lpFileInformation, uint dwBufferSize);
 
+    [DllImport("kernel32.dll", EntryPoint = "SetFileInformationByHandle", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool SetFileDispositionByHandle(
+        Microsoft.Win32.SafeHandles.SafeFileHandle hFile, int fileInformationClass,
+        ref Win32FileDispositionInfo lpFileInformation, uint dwBufferSize);
+
     [DllImport("kernel32.dll", EntryPoint = "GetFinalPathNameByHandleW", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern uint GetFinalPathNameByHandleW(
         Microsoft.Win32.SafeHandles.SafeFileHandle hFile, StringBuilder lpszFilePath, uint cchFilePath, uint dwFlags);
 
     [DllImport("libc", EntryPoint = "link", SetLastError = true)]
     static extern int PosixLink(string oldpath, string newpath);
+
+    static Microsoft.Win32.SafeHandles.SafeFileHandle OpenWin32Handle(
+        string fullPath, uint desiredAccess, FileShare shareMode, uint flagsAndAttributes)
+    {
+        var handle = CreateFileAttributesHandle(
+            fullPath, desiredAccess, shareMode, IntPtr.Zero, FileMode.Open, flagsAndAttributes, IntPtr.Zero);
+        if (handle.IsInvalid && fullPath.Length >= 240 && !fullPath.StartsWith(@"\\?\", StringComparison.Ordinal))
+        {
+            var ext = fullPath.StartsWith(@"\\", StringComparison.Ordinal)
+                ? @"\\?\UNC\" + fullPath[2..]
+                : @"\\?\" + fullPath;
+            handle = CreateFileAttributesHandle(
+                ext, desiredAccess, shareMode, IntPtr.Zero, FileMode.Open, flagsAndAttributes, IntPtr.Zero);
+        }
+        return handle;
+    }
+
+    static bool IsResolvedSteamAppsCommonPathHandle(Microsoft.Win32.SafeHandles.SafeFileHandle handle)
+    {
+        if (!OperatingSystem.IsWindows() || handle.IsInvalid) return false;
+        var sb = new StringBuilder(512);
+        uint len = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, 0);
+        if (len >= sb.Capacity)
+        {
+            sb = new StringBuilder((int)len + 2);
+            len = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, 0);
+        }
+        return len > 0 && SteamAppsCommonRegex.IsMatch(sb.ToString());
+    }
 
     public static bool IsSteamAppsCommonPath(string? path)
     {
@@ -115,26 +156,13 @@ public static partial class PackArtifactEngine
             {
                 const uint fileReadAttributes = 0x80;
                 const uint fileFlagBackupSemantics = 0x02000000;
-                using var handle = CreateFileAttributesHandle(
+                using var handle = OpenWin32Handle(
                     full,
                     fileReadAttributes,
                     FileShare.ReadWrite | FileShare.Delete,
-                    IntPtr.Zero,
-                    FileMode.Open,
-                    fileFlagBackupSemantics,
-                    IntPtr.Zero);
-                if (!handle.IsInvalid)
-                {
-                    var sb = new StringBuilder(512);
-                    uint len = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, 0);
-                    if (len >= sb.Capacity)
-                    {
-                        sb = new StringBuilder((int)len + 2);
-                        len = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, 0);
-                    }
-                    if (len > 0 && SteamAppsCommonRegex.IsMatch(sb.ToString()))
-                        return true;
-                }
+                    fileFlagBackupSemantics);
+                if (!handle.IsInvalid && IsResolvedSteamAppsCommonPathHandle(handle))
+                    return true;
             }
             else if (!OperatingSystem.IsWindows())
             {
@@ -173,31 +201,227 @@ public static partial class PackArtifactEngine
             throw new IOException($"Failed to seal managed pack file read-only: {full}");
     }
 
-    internal static void DeleteOwnedFileIfSameIdentity(string? path, bool hasExpectedSnapshot, Pack.FileSnapshot? expectedSnapshot)
+    /// <summary>
+    /// Deletes <paramref name="path"/> ONLY when an open handle confirms it is the exact inode created by this
+    /// export/staging operation (never deleting when <paramref name="expectedInode"/> is <see langword="null"/>,
+    /// and on Windows executing <c>FileDispositionInfo</c> directly on the identity-verified kernel handle while
+    /// preserving <see cref="FileAttributes.ReadOnly"/> on surviving hardlink peers).
+    /// </summary>
+    internal static void DeleteOwnedFileByInode(string? path, Pack.FileSnapshot? expectedInode, bool requireExactSnapshot = false)
     {
-        if (string.IsNullOrWhiteSpace(path) || IsSteamAppsCommonPath(path)) return;
+        if (string.IsNullOrWhiteSpace(path) || expectedInode is not { } expected || IsSteamAppsCommonPath(path))
+            return;
         try
         {
             var full = Path.GetFullPath(path);
+            if (Path.GetDirectoryName(full) is { } parentDir)
+                FileSafety.RejectLinkedAncestors(parentDir);
             FileSafety.RejectLink(full);
-            if (!File.Exists(full)) return;
-            if (hasExpectedSnapshot)
+
+            if (OperatingSystem.IsWindows())
             {
-                if (expectedSnapshot is not { } expected || ReadSnapshot(full) is not { } current || current != expected)
+                const uint deleteAccess = 0x00010000;
+                const uint fileReadAttributes = 0x80;
+                const uint fileWriteAttributes = 0x100;
+                const uint fileFlagOpenReparsePoint = 0x00200000;
+                using var handle = OpenWin32Handle(
+                    full,
+                    deleteAccess | fileReadAttributes | fileWriteAttributes,
+                    FileShare.ReadWrite | FileShare.Delete,
+                    fileFlagOpenReparsePoint);
+                if (handle.IsInvalid) return;
+                if (!GetFileInformationByHandle(handle, out var info)) return;
+                if ((info.FileAttributes & (uint)FileAttributes.ReparsePoint) != 0) return;
+                if (IsResolvedSteamAppsCommonPathHandle(handle)) return;
+                if (ReadHandleSnapshot(full, handle) is not { } current) return;
+                bool sameInode =
+                    current.Volume == expected.Volume &&
+                    current.IdLow == expected.IdLow &&
+                    current.IdHigh == expected.IdHigh &&
+                    current.Created == expected.Created;
+                if (!sameInode || (requireExactSnapshot && current != expected))
                     return;
+
+                bool wasReadOnly = (info.FileAttributes & (uint)FileAttributes.ReadOnly) != 0;
+                bool restoreSharedReadOnly = wasReadOnly && info.NumberOfLinks > 1;
+                if (wasReadOnly)
+                {
+                    uint cleared = info.FileAttributes & ~(uint)FileAttributes.ReadOnly;
+                    var clearInfo = new Win32FileBasicInfo
+                    {
+                        FileAttributes = cleared == 0 ? (uint)FileAttributes.Normal : cleared
+                    };
+                    if (!SetFileInformationByHandle(handle, 0 /* FileBasicInfo */, ref clearInfo, (uint)Marshal.SizeOf<Win32FileBasicInfo>()))
+                        return;
+                }
+                try
+                {
+                    var disp = new Win32FileDispositionInfo { DeleteFile = 1 };
+                    SetFileDispositionByHandle(handle, 4 /* FileDispositionInfo */, ref disp, (uint)Marshal.SizeOf<Win32FileDispositionInfo>());
+                }
+                finally
+                {
+                    if (restoreSharedReadOnly)
+                    {
+                        var restore = new Win32FileBasicInfo
+                        {
+                            FileAttributes = info.FileAttributes | (uint)FileAttributes.ReadOnly
+                        };
+                        SetFileInformationByHandle(handle, 0 /* FileBasicInfo */, ref restore, (uint)Marshal.SizeOf<Win32FileBasicInfo>());
+                    }
+                }
+                return;
             }
-            DeleteFileClearingReadOnly(full);
+
+            if (!File.Exists(full) || IsResolvedSteamAppsCommonPath(full)) return;
+            using var posixGuard = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (ReadHandleSnapshot(full, posixGuard.SafeFileHandle) is not { } posixCurrent) return;
+            bool posixSameInode =
+                posixCurrent.Volume == expected.Volume &&
+                posixCurrent.IdLow == expected.IdLow &&
+                posixCurrent.IdHigh == expected.IdHigh &&
+                posixCurrent.Created == expected.Created;
+            if (!posixSameInode || (requireExactSnapshot && posixCurrent != expected))
+                return;
+            if (ReadSnapshot(full) != posixCurrent)
+                return;
+            File.Delete(full);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or NotSupportedException)
         {
         }
     }
 
+    /// <summary>
+    /// Verifies <paramref name="path"/>'s exact byte length and SHA-256 digest while holding a <see cref="FileShare.Read"/>
+    /// lock (blocking concurrent writers and deleters), consulting <paramref name="cache"/> only when USN/racy-clean
+    /// snapshot guards match, and optionally sealing <see cref="FileAttributes.ReadOnly"/> before releasing the lock.
+    /// </summary>
+    internal static void VerifyFileSha256Locked(
+        string path,
+        long expectedBytes,
+        string expectedSha256,
+        ConcurrentDictionary<string, CachedArtifactStamp>? cache = null,
+        bool sealReadOnlyWhileLocked = false)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            throw new InvalidDataException("Cannot verify an empty file path.");
+        if (expectedBytes < 0 || !FileSafety.IsSha256(expectedSha256))
+            throw new InvalidDataException("Invalid expected size or SHA-256 digest.");
+
+        var full = Path.GetFullPath(path);
+        var dir = Path.GetDirectoryName(full) ?? throw new InvalidDataException($"Invalid managed file path: {full}");
+        FileSafety.RejectLinkedAncestors(dir);
+        FileSafety.RejectLink(full);
+        if (IsResolvedSteamAppsCommonPath(full))
+            throw new InvalidDataException($"Refusing managed verification/sealing inside Steam originals: {full}");
+        if (!File.Exists(full))
+            throw new FileNotFoundException("Managed pack file is missing.", full);
+
+        bool cacheHit = false;
+        using (var guard = new FileStream(
+            full,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read,
+            BufferSize,
+            FileOptions.SequentialScan))
+        {
+            FileSafety.RejectLink(full);
+            if (guard.Length != expectedBytes ||
+                ReadHandleSnapshot(full, guard.SafeFileHandle) is not { } snapBefore ||
+                snapBefore.Length != expectedBytes)
+            {
+                throw new InvalidDataException($"Managed file size mismatch: {Path.GetFileName(full)}");
+            }
+
+            var meta = new FileInfo(full);
+            meta.Refresh();
+            if (!meta.Exists || (meta.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException($"Refusing a linked file or folder: {full}");
+            long mtime = meta.LastWriteTimeUtc.Ticks;
+            long ctime = meta.CreationTimeUtc.Ticks;
+            long nowTicks = DateTime.UtcNow.Ticks;
+            bool safeFromRacyWrite = mtime <= nowTicks - RacyGuardTicks && ctime <= nowTicks - RacyGuardTicks;
+
+            if (cache != null &&
+                safeFromRacyWrite &&
+                CanReuseHash(snapBefore) &&
+                cache.TryGetValue(full, out var existing) &&
+                existing.Snapshot == snapBefore &&
+                existing.Size == expectedBytes &&
+                existing.LastWriteUtcTicks == mtime &&
+                existing.CreationUtcTicks == ctime &&
+                existing.VerifiedUtcTicks >= Math.Max(mtime, ctime) + RacyGuardTicks &&
+                existing.VerifiedUtcTicks <= nowTicks &&
+                existing.Sha256.Equals(expectedSha256, StringComparison.OrdinalIgnoreCase))
+            {
+                cacheHit = true;
+            }
+            else
+            {
+                string actualSha;
+                if (expectedBytes == 0)
+                {
+                    actualSha = PackFile.EmptySha;
+                }
+                else
+                {
+                    guard.Position = 0;
+                    actualSha = Convert.ToHexString(SHA256.HashData(guard)).ToLowerInvariant();
+                }
+                if (!actualSha.Equals(expectedSha256, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException($"Managed file SHA-256 mismatch: {Path.GetFileName(full)}");
+                if (ReadHandleSnapshot(full, guard.SafeFileHandle) != snapBefore)
+                    throw new InvalidDataException($"Managed file changed during SHA-256 verification: {Path.GetFileName(full)}");
+            }
+
+            if (sealReadOnlyWhileLocked)
+                SealFileReadOnlyStrict(full);
+        }
+
+        if (!cacheHit)
+            RecordVerifiedFileInCache(full, expectedBytes, expectedSha256, cache);
+    }
+
     internal const string QuarantinedBackupMarker = ".clonedivers-quarantined";
+
+    internal static bool IsValidEmptyBackupInventory(string? backupDirPath)
+    {
+        if (string.IsNullOrWhiteSpace(backupDirPath)) return false;
+        try
+        {
+            var full = Path.GetFullPath(backupDirPath);
+            if (!Directory.Exists(full)) return false;
+            FileSafety.RejectLinkedAncestors(full);
+            FileSafety.RejectLink(full);
+            if (IsResolvedSteamAppsCommonPath(full)) return false;
+            var dirInfo = new DirectoryInfo(full);
+            if ((dirInfo.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+            if (File.Exists(Path.Combine(full, QuarantinedBackupMarker))) return false;
+            var prevPath = Path.Combine(full, "previous-pack");
+            if (Directory.Exists(prevPath) || File.Exists(prevPath)) return false;
+            var beforeJson = Path.Combine(full, "before.json");
+            if (!File.Exists(beforeJson)) return false;
+            FileSafety.RejectLink(beforeJson);
+            using var bDoc = JsonDocument.Parse(FileSafety.ReadMetadata(beforeJson, 4 * 1024 * 1024));
+            if (bDoc.RootElement.ValueKind != JsonValueKind.Object) return false;
+            if (!bDoc.RootElement.TryGetProperty("files", out var filesEl) || filesEl.ValueKind != JsonValueKind.Array)
+                return false;
+            return filesEl.GetArrayLength() == 0;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or InvalidOperationException or ArgumentException or NotSupportedException)
+        {
+            if (e is InvalidDataException ide && ide.Message.StartsWith("Refusing a linked file or folder:", StringComparison.Ordinal))
+                throw;
+            return false;
+        }
+    }
 
     internal static bool TryValidateOwnedBackupFolder(
         DirectoryInfo backupDir,
-        out Dictionary<string, (long Bytes, string Sha256)> recorded)
+        out Dictionary<string, (long Bytes, string Sha256)> recorded,
+        ConcurrentDictionary<string, CachedArtifactStamp>? cache = null)
     {
         recorded = new Dictionary<string, (long Bytes, string Sha256)>(PlatformPaths.Comparer);
         if (!backupDir.Exists) return false;
@@ -251,13 +475,17 @@ public static partial class PackArtifactEngine
         {
             var manifestBytes = FileSafety.ReadMetadata(manifestJson, 4 * 1024 * 1024);
             using var mDoc = JsonDocument.Parse(manifestBytes);
+            if (mDoc.RootElement.ValueKind != JsonValueKind.Object)
+                return false;
             var guid = mDoc.RootElement.TryGetProperty("Guid", out var gEl) && gEl.ValueKind == JsonValueKind.String ? gEl.GetString() : null;
             if (string.IsNullOrWhiteSpace(guid) || !HellForgePack.IsOurPack("pack." + guid))
                 return false;
             var actualManifestSha = Convert.ToHexString(SHA256.HashData(manifestBytes.Span)).ToLowerInvariant();
 
             using var bDoc = JsonDocument.Parse(FileSafety.ReadMetadata(beforeJson, 4 * 1024 * 1024));
-            if (!bDoc.RootElement.TryGetProperty("files", out var filesEl) || filesEl.ValueKind != JsonValueKind.Array)
+            if (bDoc.RootElement.ValueKind != JsonValueKind.Object ||
+                !bDoc.RootElement.TryGetProperty("files", out var filesEl) ||
+                filesEl.ValueKind != JsonValueKind.Array)
                 return false;
 
             foreach (var item in filesEl.EnumerateArray())
@@ -284,18 +512,27 @@ public static partial class PackArtifactEngine
                 return false;
             }
 
-            int seenOnDisk = 0;
+            var diskFiles = new List<(FileInfo File, long Bytes, string Sha256)>(recorded.Count);
             foreach (var entry in prevDir.EnumerateFileSystemInfos())
             {
                 if (entry is not FileInfo diskFile || (diskFile.Attributes & FileAttributes.ReparsePoint) != 0)
                     return false;
                 if (!recorded.TryGetValue(diskFile.Name, out var recEntry) || diskFile.Length != recEntry.Bytes)
                     return false;
-                seenOnDisk++;
+                diskFiles.Add((diskFile, recEntry.Bytes, recEntry.Sha256));
             }
-            return seenOnDisk == recorded.Count;
+            if (diskFiles.Count != recorded.Count)
+                return false;
+
+            foreach (var (diskFile, expectedBytes, expectedSha) in diskFiles)
+            {
+                if (string.Equals(diskFile.Name, "manifest.json", PlatformPaths.Comparison))
+                    continue;
+                VerifyFileSha256Locked(diskFile.FullName, expectedBytes, expectedSha, cache);
+            }
+            return true;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or ArgumentException or NotSupportedException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or InvalidOperationException or ArgumentException or NotSupportedException)
         {
             if (e is InvalidDataException ide && ide.Message.StartsWith("Refusing a linked file or folder:", StringComparison.Ordinal))
                 throw;
@@ -306,7 +543,8 @@ public static partial class PackArtifactEngine
     internal static bool TryValidateOwnedReceiptedFolder(
         DirectoryInfo folder,
         bool requireLauncherExportName,
-        out HellForgePack.Selection selection)
+        out HellForgePack.Selection selection,
+        ConcurrentDictionary<string, CachedArtifactStamp>? cache = null)
     {
         selection = null!;
         if (!folder.Exists) return false;
@@ -331,19 +569,21 @@ public static partial class PackArtifactEngine
             return false;
         }
 
-        if (requireLauncherExportName)
-        {
-            if (!HellForgePack.IsLauncherExport(folder.Name) ||
-                HellForgePack.OwnedExport(folder, verifyPayloads: false) is not { } expSel)
-            {
-                return false;
-            }
-            selection = expSel;
-            return true;
-        }
-
         try
         {
+            if (requireLauncherExportName)
+            {
+                if (!HellForgePack.IsLauncherExport(folder.Name) ||
+                    HellForgePack.OwnedExport(folder, verifyPayloads: false) is not { } expSel)
+                {
+                    return false;
+                }
+                foreach (var payload in expSel.Files)
+                    VerifyFileSha256Locked(Path.Combine(folder.FullName, payload.Name), payload.Size, payload.Sha256, cache);
+                selection = expSel;
+                return true;
+            }
+
             if (HellForgePack.ReadStorageReceipt(folder.FullName) is not { } recSel ||
                 !FileSafety.IsSha256(recSel.ManifestSha256) ||
                 string.IsNullOrWhiteSpace(recSel.Version) ||
@@ -354,6 +594,7 @@ public static partial class PackArtifactEngine
             }
 
             var expected = recSel.Files.ToDictionary(f => f.Name, PlatformPaths.Comparer);
+            var verifyPayloads = new List<(string Path, long Size, string Sha256)>(expected.Count);
             bool hasManifest = false;
             bool hasReceipt = false;
             foreach (var entry in folder.EnumerateFileSystemInfos())
@@ -368,6 +609,8 @@ public static partial class PackArtifactEngine
                 if (string.Equals(file.Name, "manifest.json", PlatformPaths.Comparison))
                 {
                     using var mDoc = JsonDocument.Parse(FileSafety.ReadMetadata(file.FullName, 4 * 1024 * 1024));
+                    if (mDoc.RootElement.ValueKind != JsonValueKind.Object)
+                        return false;
                     var guid = mDoc.RootElement.TryGetProperty("Guid", out var gEl) && gEl.ValueKind == JsonValueKind.String ? gEl.GetString() : null;
                     if (string.IsNullOrWhiteSpace(guid) ||
                         !string.Equals("pack." + guid, HellForgePack.PackId(recSel.Mode), StringComparison.OrdinalIgnoreCase))
@@ -377,14 +620,18 @@ public static partial class PackArtifactEngine
                 }
                 if (!expected.Remove(file.Name, out var payload) || file.Length != payload.Size)
                     return false;
+                verifyPayloads.Add((file.FullName, payload.Size, payload.Sha256));
             }
             if (!hasManifest || !hasReceipt || expected.Count != 0)
                 return false;
 
+            foreach (var (payloadPath, payloadSize, payloadSha) in verifyPayloads)
+                VerifyFileSha256Locked(payloadPath, payloadSize, payloadSha, cache);
+
             selection = recSel;
             return true;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or ArgumentException or NotSupportedException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or InvalidOperationException or ArgumentException or NotSupportedException)
         {
             if (e is InvalidDataException ide && ide.Message.StartsWith("Refusing a linked file or folder:", StringComparison.Ordinal))
                 throw;
@@ -394,7 +641,8 @@ public static partial class PackArtifactEngine
 
     internal static bool TryValidateOwnedInstalledModFolder(
         DirectoryInfo modDir,
-        out HellForgePack.Selection selection)
+        out HellForgePack.Selection selection,
+        ConcurrentDictionary<string, CachedArtifactStamp>? cache = null)
     {
         selection = null!;
         if (!modDir.Exists) return false;
@@ -428,6 +676,8 @@ public static partial class PackArtifactEngine
             if (!File.Exists(manifestPath)) return false;
             FileSafety.RejectLink(manifestPath);
             using var mDoc = JsonDocument.Parse(FileSafety.ReadMetadata(manifestPath, 4 * 1024 * 1024));
+            if (mDoc.RootElement.ValueKind != JsonValueKind.Object)
+                return false;
             var guid = mDoc.RootElement.TryGetProperty("Guid", out var gEl) && gEl.ValueKind == JsonValueKind.String ? gEl.GetString() : null;
             if (string.IsNullOrWhiteSpace(guid))
                 return false;
@@ -444,6 +694,7 @@ public static partial class PackArtifactEngine
             }
 
             var expectedFiles = modSel.Files.ToDictionary(f => f.Name, PlatformPaths.Comparer);
+            var verifyPayloads = new List<(string Path, long Size, string Sha256)>(expectedFiles.Count);
             bool hasManifest = false;
             bool hasReceipt = false;
             foreach (var entry in modDir.EnumerateFileSystemInfos())
@@ -453,14 +704,96 @@ public static partial class PackArtifactEngine
                 if (string.Equals(file.Name, HellForgePack.ReceiptName, PlatformPaths.Comparison)) { hasReceipt = true; continue; }
                 if (!expectedFiles.Remove(file.Name, out var payload) || file.Length != payload.Size)
                     return false;
+                verifyPayloads.Add((file.FullName, payload.Size, payload.Sha256));
             }
             if (!hasManifest || !hasReceipt || expectedFiles.Count != 0)
                 return false;
 
+            foreach (var (payloadPath, payloadSize, payloadSha) in verifyPayloads)
+                VerifyFileSha256Locked(payloadPath, payloadSize, payloadSha, cache);
+
             selection = modSel;
             return true;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or ArgumentException or NotSupportedException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or InvalidOperationException or ArgumentException or NotSupportedException)
+        {
+            if (e is InvalidDataException ide && ide.Message.StartsWith("Refusing a linked file or folder:", StringComparison.Ordinal))
+                throw;
+            return false;
+        }
+    }
+
+    internal static bool TryValidateOwnedBackedUpModFolder(
+        DirectoryInfo modDir,
+        IReadOnlyDictionary<string, (long Bytes, string Sha256)> expectedFiles,
+        ConcurrentDictionary<string, CachedArtifactStamp>? cache = null)
+    {
+        if (!modDir.Exists || expectedFiles == null || expectedFiles.Count == 0) return false;
+        FileSafety.RejectLinkedAncestors(modDir.FullName);
+        FileSafety.RejectLink(modDir.FullName);
+        if (IsResolvedSteamAppsCommonPath(modDir.FullName))
+            throw new InvalidDataException($"Refusing mod path inside Steam originals: {modDir.FullName}");
+        if ((modDir.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException($"Refusing a linked file or folder: {modDir.FullName}");
+
+        foreach (var entry in modDir.EnumerateFileSystemInfos())
+        {
+            FileSafety.RejectLink(entry.FullName);
+            if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException($"Refusing a linked file or folder: {entry.FullName}");
+        }
+
+        if (File.Exists(Path.Combine(modDir.FullName, "hellforge-mod.json")) ||
+            File.Exists(Path.Combine(modDir.FullName, ".clonedivers-resume")) ||
+            Directory.EnumerateDirectories(modDir.FullName).Any())
+        {
+            return false;
+        }
+
+        try
+        {
+            var manifestPath = Path.Combine(modDir.FullName, "manifest.json");
+            if (!File.Exists(manifestPath)) return false;
+            FileSafety.RejectLink(manifestPath);
+            using var mDoc = JsonDocument.Parse(FileSafety.ReadMetadata(manifestPath, 4 * 1024 * 1024));
+            if (mDoc.RootElement.ValueKind != JsonValueKind.Object)
+                return false;
+            var guid = mDoc.RootElement.TryGetProperty("Guid", out var gEl) && gEl.ValueKind == JsonValueKind.String ? gEl.GetString() : null;
+            if (string.IsNullOrWhiteSpace(guid))
+                return false;
+            var packId = "pack." + guid;
+            if (!HellForgePack.IsOurPack(packId))
+                return false;
+            if (modDir.Name.StartsWith("pack.", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(modDir.Name, packId, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var verifyPayloads = new List<(string Path, long Bytes, string Sha256)>(expectedFiles.Count);
+            foreach (var entry in modDir.EnumerateFileSystemInfos())
+            {
+                if (entry is not FileInfo file || (file.Attributes & FileAttributes.ReparsePoint) != 0)
+                    return false;
+                ValidateArtifactName(file.Name);
+                if (!expectedFiles.TryGetValue(file.Name, out var expected) ||
+                    expected.Bytes < 0 ||
+                    !FileSafety.IsSha256(expected.Sha256) ||
+                    file.Length != expected.Bytes)
+                {
+                    return false;
+                }
+                verifyPayloads.Add((file.FullName, expected.Bytes, expected.Sha256));
+            }
+            if (verifyPayloads.Count != expectedFiles.Count)
+                return false;
+
+            foreach (var (payloadPath, payloadBytes, payloadSha) in verifyPayloads)
+                VerifyFileSha256Locked(payloadPath, payloadBytes, payloadSha, cache);
+
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or InvalidOperationException or ArgumentException or NotSupportedException)
         {
             if (e is InvalidDataException ide && ide.Message.StartsWith("Refusing a linked file or folder:", StringComparison.Ordinal))
                 throw;
@@ -473,7 +806,11 @@ public static partial class PackArtifactEngine
     /// validated <c>backups/*/previous-pack</c>, or receipted <c>mods/pack.&lt;our-guid&gt;</c> — NEVER <c>steamapps\common\</c>,
     /// user-owned donor folders, third-party <c>mods/pack.*</c> folders, or unsealed <c>.clonedivers-resume</c> staging folders.
     /// </summary>
-    internal static bool IsManagedImmutableBlobSource(string? path, long? expectedSize = null, string? expectedSha256 = null)
+    internal static bool IsManagedImmutableBlobSource(
+        string? path,
+        long? expectedSize = null,
+        string? expectedSha256 = null,
+        ConcurrentDictionary<string, CachedArtifactStamp>? cache = null)
     {
         if (string.IsNullOrWhiteSpace(path) || IsResolvedSteamAppsCommonPath(path)) return false;
         if (expectedSha256 != null && !FileSafety.IsSha256(expectedSha256)) return false;
@@ -503,7 +840,7 @@ public static partial class PackArtifactEngine
                 (backupsRoot.Attributes & FileAttributes.ReparsePoint) == 0 &&
                 backupsRoot.Name.Equals("backups", StringComparison.OrdinalIgnoreCase))
             {
-                return TryValidateOwnedBackupFolder(backupDir, out var recorded) &&
+                return TryValidateOwnedBackupFolder(backupDir, out var recorded, cache) &&
                        recorded.TryGetValue(leaf, out var targetRec) &&
                        candidateInfo.Length == targetRec.Bytes &&
                        (expectedSize == null || targetRec.Bytes == expectedSize.Value) &&
@@ -514,7 +851,7 @@ public static partial class PackArtifactEngine
                 (modsRoot.Attributes & FileAttributes.ReparsePoint) == 0 &&
                 modsRoot.Name.Equals("mods", StringComparison.OrdinalIgnoreCase))
             {
-                return TryValidateOwnedInstalledModFolder(parent, out var modSel) &&
+                return TryValidateOwnedInstalledModFolder(parent, out var modSel, cache) &&
                        modSel.Files.FirstOrDefault(f => string.Equals(f.Name, leaf, PlatformPaths.Comparison)) is { } modFile &&
                        candidateInfo.Length == modFile.Size &&
                        (expectedSize == null || modFile.Size == expectedSize.Value) &&
@@ -525,14 +862,14 @@ public static partial class PackArtifactEngine
                 (exportsRoot.Attributes & FileAttributes.ReparsePoint) == 0 &&
                 exportsRoot.Name.Equals("exports", StringComparison.OrdinalIgnoreCase))
             {
-                return TryValidateOwnedReceiptedFolder(parent, requireLauncherExportName: true, out var expSel) &&
+                return TryValidateOwnedReceiptedFolder(parent, requireLauncherExportName: true, out var expSel, cache) &&
                        expSel.Files.FirstOrDefault(f => string.Equals(f.Name, leaf, PlatformPaths.Comparison)) is { } expFile &&
                        candidateInfo.Length == expFile.Size &&
                        (expectedSize == null || expFile.Size == expectedSize.Value) &&
                        (expectedSha256 == null || expFile.Sha256.Equals(expectedSha256, StringComparison.OrdinalIgnoreCase));
             }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or ArgumentException or NotSupportedException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or InvalidOperationException or ArgumentException or NotSupportedException)
         {
         }
         return false;
@@ -618,14 +955,11 @@ public static partial class PackArtifactEngine
         const uint fileReadAttributes = 0x80;
         const uint fileWriteAttributes = 0x100;
         const uint fileFlagBackupSemantics = 0x02000000;
-        using var handle = CreateFileAttributesHandle(
-            path,
+        using var handle = OpenWin32Handle(
+            Path.GetFullPath(path),
             fileReadAttributes | fileWriteAttributes,
             FileShare.ReadWrite | FileShare.Delete,
-            IntPtr.Zero,
-            FileMode.Open,
-            fileFlagBackupSemantics,
-            IntPtr.Zero);
+            fileFlagBackupSemantics);
 
         if (handle.IsInvalid)
             throw new IOException($"Unable to inspect link count before deleting read-only file '{path}' (Win32 error {Marshal.GetLastWin32Error()}).");
@@ -849,7 +1183,8 @@ public static partial class PackArtifactEngine
         long expectedSize,
         CancellationToken ct = default,
         Action<long>? onBytes = null,
-        Action<string>? onCreated = null)
+        Action<string>? onCreated = null,
+        Action<string, Pack.FileSnapshot?>? onCreatedWithInode = null)
     {
         FileSafety.RejectLink(source);
         await using var input = new FileStream(
@@ -872,7 +1207,9 @@ public static partial class PackArtifactEngine
             BufferSize,
             FileOptions.Asynchronous | FileOptions.SequentialScan))
         {
+            var createdInode = ReadHandleSnapshot(target, output.SafeFileHandle);
             onCreated?.Invoke(target);
+            onCreatedWithInode?.Invoke(target, createdInode);
 
             if (expectedSize == 0)
             {
@@ -962,7 +1299,8 @@ public static partial class PackArtifactEngine
         Action<long>? onBytes = null,
         bool setReadOnly = true,
         Func<string, long?>? availableBytes = null,
-        Action<string>? onCreated = null)
+        Action<string>? onCreated = null,
+        Action<string, Pack.FileSnapshot?>? onCreatedWithInode = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
         ArgumentException.ThrowIfNullOrWhiteSpace(target);
@@ -997,7 +1335,9 @@ public static partial class PackArtifactEngine
             Pack.FileSnapshot? emptySnap;
             await using (var emptyOut = new FileStream(fullTarget, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
+                var createdEmptyInode = ReadHandleSnapshot(fullTarget, emptyOut.SafeFileHandle);
                 onCreated?.Invoke(fullTarget);
+                onCreatedWithInode?.Invoke(fullTarget, createdEmptyInode);
                 if (OperatingSystem.IsWindows())
                     File.SetLastWriteTimeUtc(emptyOut.SafeFileHandle, DateTime.UtcNow);
                 emptySnap = Pack.FileSnapshot.TryRead(emptyOut.SafeFileHandle);
@@ -1077,7 +1417,9 @@ public static partial class PackArtifactEngine
                 attemptedHardLink = true;
                 if (TryCreateNativeHardLink(fullSource, fullTarget))
                 {
+                    var linkedInode = ReadHandleSnapshot(fullSource, sourceGuard.SafeFileHandle);
                     onCreated?.Invoke(fullTarget);
+                    onCreatedWithInode?.Invoke(fullTarget, linkedInode);
                     if (setReadOnly)
                         TryMarkReadOnly(fullTarget);
 
@@ -1091,7 +1433,7 @@ public static partial class PackArtifactEngine
                         linked != exactPostLink ||
                         !snapBefore.MatchesInodeAndWriteTime(exactPostLink, expectedSize))
                     {
-                        try { DeleteFileClearingReadOnly(fullTarget); } catch { }
+                        DeleteOwnedFileByInode(fullTarget, linkedInode ?? snapBefore);
                         throw new InvalidDataException($"File changed during verification: {srcInfo.Name}.");
                     }
 
@@ -1105,7 +1447,7 @@ public static partial class PackArtifactEngine
                         var postLinkSha = Convert.ToHexString(await SHA256.HashDataAsync(sourceGuard, ct).ConfigureAwait(false)).ToLowerInvariant();
                         if (!string.Equals(postLinkSha, verifiedSha, StringComparison.OrdinalIgnoreCase))
                         {
-                            try { DeleteFileClearingReadOnly(fullTarget); } catch { }
+                            DeleteOwnedFileByInode(fullTarget, exactPostLink);
                             throw new InvalidDataException($"File changed during verification: {srcInfo.Name}.");
                         }
                         linkedReturnSnapshot = null;
@@ -1138,11 +1480,22 @@ public static partial class PackArtifactEngine
                 throw new IOException($"Not enough space for fallback pack copy of {srcInfo.Name}: {Pack.FormatBytes(fallbackCopyNeeded)} needed, {Pack.FormatBytes(Math.Max(0L, freeForFallback))} available.");
         }
 
-        var (copiedSha, copiedHandleSnap) = await CopyAndHashWithSnapshotAsync(fullSource, fullTarget, expectedSize, ct, onBytes, onCreated).ConfigureAwait(false);
+        Pack.FileSnapshot? createdCopyInode = null;
+        var (copiedSha, copiedHandleSnap) = await CopyAndHashWithSnapshotAsync(
+            fullSource,
+            fullTarget,
+            expectedSize,
+            ct,
+            onBytes,
+            onCreated,
+            (createdPath, inode) =>
+            {
+                createdCopyInode = inode;
+                onCreatedWithInode?.Invoke(createdPath, inode);
+            }).ConfigureAwait(false);
         if (expectedSha256 != null && !string.Equals(copiedSha, expectedSha256, StringComparison.OrdinalIgnoreCase))
         {
-            try { DeleteFileClearingReadOnly(fullTarget); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            DeleteOwnedFileByInode(fullTarget, copiedHandleSnap ?? createdCopyInode);
             throw new InvalidDataException("Pack file hash mismatch during staging.");
         }
         if (setReadOnly && !IsResolvedSteamAppsCommonPath(fullTarget))
@@ -1483,12 +1836,13 @@ public static partial class PackArtifactEngine
         }
 
         long linkableExportBytes = 0;
+        var capacityHashCache = LoadHashCache(Path.Combine(cacheRoot, HashCacheFileName));
         foreach (var file in plan.Selection.Files)
         {
             if (file.Size <= 0 || existingOutputNames.Contains(file.Name)) continue;
             if (plan.Local.TryGetValue(file.Sha256, out var localSource) &&
                 !string.IsNullOrWhiteSpace(localSource) &&
-                IsManagedImmutableBlobSource(localSource, file.Size, file.Sha256) &&
+                IsManagedImmutableBlobSource(localSource, file.Size, file.Sha256, capacityHashCache) &&
                 string.Equals(ResolveVolumeKey(localSource), exportVol, StringComparison.Ordinal))
             {
                 linkableExportBytes = checked(linkableExportBytes + file.Size);
@@ -1604,7 +1958,8 @@ public static partial class PackArtifactEngine
         string? expectedBaseSha256 = null,
         CancellationToken ct = default,
         Action<long>? onBytes = null,
-        Action<string>? onCreated = null)
+        Action<string>? onCreated = null,
+        Action<string, Pack.FileSnapshot?>? onCreatedWithInode = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(basePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(deltaPath);
@@ -1675,6 +2030,7 @@ public static partial class PackArtifactEngine
 
         var buffer = ArrayPool<byte>.Shared.Rent(BufferSize);
         string? stagingPath = null;
+        Pack.FileSnapshot? stagingCreatedInode = null;
         try
         {
             // Verify the held base file handle matches headerBaseShaHex before reconstructing.
@@ -1707,6 +2063,7 @@ public static partial class PackArtifactEngine
                 BufferSize,
                 FileOptions.Asynchronous | FileOptions.SequentialScan))
             {
+                stagingCreatedInode = ReadHandleSnapshot(stagingPath, stagingStream.SafeFileHandle);
                 await using var brotli = new BrotliStream(deltaStream, CompressionMode.Decompress, leaveOpen: true);
                 var opHeader = new byte[13];
                 long written = 0;
@@ -1804,6 +2161,7 @@ public static partial class PackArtifactEngine
             File.Move(stagingPath, fullTarget, overwrite: false);
             stagingPath = null;
             onCreated?.Invoke(fullTarget);
+            onCreatedWithInode?.Invoke(fullTarget, stagedHandleSnap ?? stagingCreatedInode);
             AfterCopyHandleClosedForTests?.Invoke(fullTarget);
             return (computedTargetSha, stagedHandleSnap);
         }
@@ -1812,8 +2170,7 @@ public static partial class PackArtifactEngine
             ArrayPool<byte>.Shared.Return(buffer);
             if (stagingPath is not null)
             {
-                try { if (File.Exists(stagingPath)) File.Delete(stagingPath); }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+                DeleteOwnedFileByInode(stagingPath, stagingCreatedInode);
             }
         }
     }

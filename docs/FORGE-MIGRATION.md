@@ -20,7 +20,7 @@ Clonedivers runs **Regular**, **Clones** and **Empire** on a separate HellForge 
 
 1. Close the game and HellForge Manager. On Windows, use the launcher update or replace `Clonedivers.exe`. On Linux, close the launcher and replace the full package as described below.
 2. Prepare the selected mode on each PC. On Windows, look for **Set Up & Launch** or **Apply & Launch**. On Linux, use **Set up mode** or **Update & Launch**. Actions labeled Launch start the game when setup finishes. Eight of the 19 archives changed since 2.5.4. Setup updates enabled defaults and respects optional mods you disabled or removed. Mods required by the selected mode still need to be present and enabled.
-3. Compare Squad Match Codes before joining, click **Match Host** on the Home **SQUAD ONLINE** bar, or paste a `cd29:...` **Squad Loadout Code** offline. The default is **`r34-2142`**. Use the same enabled gameplay mods across the squad. Restart the game after changing Doubled Stratagems. Each player runs setup independently. Automatic host mod sharing stays off.
+3. Compare Squad Match Codes before joining, click **Match Host** on the Home **SQUAD ONLINE** bar, or paste a `cd29:...` **Squad Loadout Code** offline. The default is **`r34-865b`**. Use the same enabled gameplay mods across the squad. Restart the game after changing Doubled Stratagems. Each player runs setup independently. Automatic host mod sharing stays off.
 
 If you tried an earlier local build, run setup even if the installed versions look familiar. Setup checks the actual mod contents. Keep your backups until you have verified the result.
 
@@ -45,7 +45,7 @@ Linux keeps your Galactic War choice and checks required mod order before launch
 
 ## First Forge setup
 
-Both platforms use HellForge `0.5.0-beta`, engine `0.1.58` and SDK `20`. The `build25480438-r34` preset has 19 ZIPs (8 required and 11 optional defaults) totaling **9,037,852 bytes**, before appearance downloads. Three bundled mods bring the load order to 22 entries. Setup gets 13 archives from the r34 release and four from earlier Clonedivers releases. Smarter Guard Dogs & Sentries and Bingus Shared Loader come directly from their authors. The launcher verifies each archive's SHA-256 and HellForge content hash.
+Both platforms use HellForge `0.5.0-beta`, engine `0.1.58` and SDK `20`. The `build25480438-r34` preset has 19 ZIPs (8 required and 11 optional defaults) totaling **9,038,319 bytes**, before appearance downloads. Three bundled mods bring the load order to 22 entries. Setup gets 13 archives from the r34 release and four from earlier Clonedivers releases. Smarter Guard Dogs & Sentries and Bingus Shared Loader come directly from their authors. The launcher verifies each archive's SHA-256 and HellForge content hash.
 
 **Regular** uses the gameplay preset without a Star Wars appearance. **Clones** uses `2026.12.27-r56` and **Empire** uses `2026.12.27-r75`. Both offer five texture tiers, from Full to Ultra-Potato, and choices for enemy skins. Clones also offers Delta Squad.
 

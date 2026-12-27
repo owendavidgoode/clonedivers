@@ -871,24 +871,74 @@ internal static class V29FeaturesTests
             "ResealManagedImmutableFolders fails closed when the active transaction backup is missing before.json");
 
         // Now run reseal for an UNRELATED transaction: activeIncompleteBak becomes an unrelated interrupted backup,
-        // so it must be quarantined to backups/quarantined-<name> without throwing or marking its blob ReadOnly!
-        var damagedHistBakName = "20261227-043501-" + Guid.NewGuid().ToString("N");
-        var damagedHistBak = Path.Combine(resealClient.CacheRoot, "backups", damagedHistBakName);
-        var damagedHistPrev = Path.Combine(damagedHistBak, "previous-pack");
-        Directory.CreateDirectory(damagedHistPrev);
-        var damagedHistBlob = Path.Combine(damagedHistPrev, files[3].Name);
-        await File.WriteAllBytesAsync(damagedHistBlob, payloads[files[3].Sha256]);
-        var damagedHistManifest = Path.Combine(damagedHistPrev, "manifest.json");
-        await File.WriteAllTextAsync(damagedHistManifest, JsonSerializer.Serialize(new { Version = 1, Guid = packGuid, Name = "Damaged Historical" }));
-        await File.WriteAllTextAsync(Path.Combine(damagedHistBak, "before.json"), JsonSerializer.Serialize(new
+        // so it must be quarantined via .clonedivers-quarantined without throwing or marking its blob ReadOnly!
+        // Separate test cases (no masking!):
+        // (a) Same-size SHA-256 mismatch ALONE (complete flat inventory, exact byte size, wrong recorded SHA-256):
+        var wrongShaOnlyBakName = "20261227-043501-" + Guid.NewGuid().ToString("N");
+        var wrongShaOnlyBak = Path.Combine(resealClient.CacheRoot, "backups", wrongShaOnlyBakName);
+        var wrongShaOnlyPrev = Path.Combine(wrongShaOnlyBak, "previous-pack");
+        Directory.CreateDirectory(wrongShaOnlyPrev);
+        var wrongShaOnlyBlob = Path.Combine(wrongShaOnlyPrev, files[3].Name);
+        await File.WriteAllBytesAsync(wrongShaOnlyBlob, payloads[files[3].Sha256]);
+        var wrongShaOnlyManifest = Path.Combine(wrongShaOnlyPrev, "manifest.json");
+        await File.WriteAllTextAsync(wrongShaOnlyManifest, JsonSerializer.Serialize(new { Version = 1, Guid = packGuid, Name = "Wrong Sha Only" }));
+        await File.WriteAllTextAsync(Path.Combine(wrongShaOnlyBak, "before.json"), JsonSerializer.Serialize(new
         {
             files = new[]
             {
-                new { Relative = "manifest.json", Bytes = new FileInfo(damagedHistManifest).Length, Sha256 = await HellForgePack.HashAsync(damagedHistManifest) },
-                new { Relative = files[3].Name, Bytes = files[3].Size, Sha256 = new string('b', 64) } // mismatched SHA-256!
+                new { Relative = "manifest.json", Bytes = new FileInfo(wrongShaOnlyManifest).Length, Sha256 = await HellForgePack.HashAsync(wrongShaOnlyManifest) },
+                new { Relative = files[3].Name, Bytes = files[3].Size, Sha256 = new string('b', 64) } // exact size, complete inventory, wrong SHA-256 ONLY!
             }
         }, HellForgePack.Json));
-        await File.WriteAllBytesAsync(Path.Combine(damagedHistPrev, "extra_unrecorded.patch_0"), [1, 2, 3]);
+        check(!PackArtifactEngine.IsManagedImmutableBlobSource(wrongShaOnlyBlob, files[3].Size, new string('b', 64)) &&
+              !PackArtifactEngine.IsManagedImmutableBlobSource(wrongShaOnlyBlob, files[3].Size, files[3].Sha256) &&
+              !PackArtifactEngine.IsManagedImmutableBlobSource(wrongShaOnlyBlob),
+            "IsManagedImmutableBlobSource verifies on-disk payload SHA-256 against before.json even when inventory and byte size match");
+
+        // (b) Inverse active-backup failure: before.json survives with recorded files while previous-pack disappears!
+        var vanishedPrevActiveBak = Path.Combine(resealClient.CacheRoot, "backups", "20261227-043502-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(vanishedPrevActiveBak);
+        await File.WriteAllTextAsync(Path.Combine(vanishedPrevActiveBak, "before.json"), JsonSerializer.Serialize(new
+        {
+            files = new[]
+            {
+                new { Relative = "manifest.json", Bytes = 64L, Sha256 = new string('c', 64) },
+                new { Relative = files[2].Name, Bytes = files[2].Size, Sha256 = files[2].Sha256 }
+            }
+        }, HellForgePack.Json));
+        bool vanishedPrevRejected = false;
+        try
+        {
+            resealClient.ResealManagedImmutableFoldersCore(
+                activeBackupDir: vanishedPrevActiveBak,
+                requireActiveBackupValid: true,
+                activeRequiresPreviousPack: true,
+                verifiedModInventories: null);
+        }
+        catch (InvalidDataException) { vanishedPrevRejected = true; }
+        check(vanishedPrevRejected,
+            "ResealManagedImmutableFolders fails closed when previous-pack disappears while non-empty before.json remains");
+
+        // (c) Syntactically valid non-object before.json (`[]` and `null`) MUST NOT throw InvalidOperationException
+        //     and MUST be quarantined cleanly during historical resealing!
+        var nonObjectJsonBaks = new List<string>();
+        foreach (var rawJson in new[] { "[]", "null" })
+        {
+            var badJsonBak = Path.Combine(resealClient.CacheRoot, "backups", "20261227-043503-" + Guid.NewGuid().ToString("N"));
+            var badJsonPrev = Path.Combine(badJsonBak, "previous-pack");
+            Directory.CreateDirectory(badJsonPrev);
+            await File.WriteAllBytesAsync(Path.Combine(badJsonPrev, files[2].Name), payloads[files[2].Sha256]);
+            await File.WriteAllTextAsync(Path.Combine(badJsonPrev, "manifest.json"), JsonSerializer.Serialize(new { Version = 1, Guid = packGuid, Name = "NonObject Json" }));
+            await File.WriteAllTextAsync(Path.Combine(badJsonBak, "before.json"), rawJson);
+            nonObjectJsonBaks.Add(badJsonBak);
+        }
+
+        // (d) Unverified / same-size-replaced installed mod folder in mods/ MUST NOT have unverified files marked ReadOnly!
+        var unverifiedInstalledMod = Path.Combine(resealInstallRoot, "mods", "pack." + packGuid);
+        Directory.CreateDirectory(unverifiedInstalledMod);
+        var unverifiedModBlob = Path.Combine(unverifiedInstalledMod, files[1].Name);
+        await File.WriteAllBytesAsync(unverifiedModBlob, Encoding.ASCII.GetBytes("UNVERIF-" + new string('X', (int)files[1].Size - 8)));
+        await File.WriteAllTextAsync(Path.Combine(unverifiedInstalledMod, "manifest.json"), JsonSerializer.Serialize(new { Version = 1, Guid = packGuid, Name = "Unverified Mod" }));
 
         var damagedHistExp = Path.Combine(resealClient.CacheRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
         var damagedExpPlan = new HellForgePack.Plan(
@@ -898,20 +948,81 @@ internal static class V29FeaturesTests
         await HellForgePack.ExportAsync(damagedExpPlan, download: false, progress: null, ct: CancellationToken.None, availableBytes: _ => long.MaxValue);
         var damagedExpBlob = Path.Combine(damagedHistExp, files[1].Name);
         PackArtifactEngine.ClearReadOnlyIfPresent(damagedExpBlob);
-        await File.WriteAllBytesAsync(Path.Combine(damagedHistExp, "unexpected_extra.patch_0"), [7, 7, 7]);
+        // Same-size payload corruption (no extra file!) inside historical export:
+        await File.WriteAllBytesAsync(damagedExpBlob, Encoding.ASCII.GetBytes("CORRUPT-" + new string('Y', (int)files[1].Size - 8)));
 
-        resealClient.ResealManagedImmutableFolders();
+        resealClient.ResealManagedImmutableFolders((unverifiedInstalledMod, [files[1].Name]));
         check(Directory.Exists(activeIncompleteBak) &&
               File.Exists(Path.Combine(activeIncompleteBak, PackArtifactEngine.QuarantinedBackupMarker)) &&
+              File.Exists(Path.Combine(vanishedPrevActiveBak, PackArtifactEngine.QuarantinedBackupMarker)) &&
+              nonObjectJsonBaks.All(b => File.Exists(Path.Combine(b, PackArtifactEngine.QuarantinedBackupMarker))) &&
               !PackArtifactEngine.IsManagedImmutableBlobSource(activeIncompleteBlob, files[2].Size, files[2].Sha256) &&
               (File.GetAttributes(activeIncompleteBlob) & FileAttributes.ReadOnly) == 0,
-            "ResealManagedImmutableFolders quarantines unrelated interrupted backups missing before.json without throwing or sealing");
-        check(Directory.Exists(damagedHistBak) &&
-              File.Exists(Path.Combine(damagedHistBak, PackArtifactEngine.QuarantinedBackupMarker)) &&
-              !PackArtifactEngine.IsManagedImmutableBlobSource(damagedHistBlob, files[3].Size, files[3].Sha256) &&
-              (File.GetAttributes(damagedHistBlob) & FileAttributes.ReadOnly) == 0 &&
-              (File.GetAttributes(damagedExpBlob) & FileAttributes.ReadOnly) == 0,
-            "ResealManagedImmutableFolders shares ownership validation with staging and never marks damaged backup or export inventories ReadOnly");
+            "ResealManagedImmutableFolders quarantines missing-before.json, vanished-previous-pack, and []/null before.json backups without throwing or sealing");
+        check(Directory.Exists(wrongShaOnlyBak) &&
+              File.Exists(Path.Combine(wrongShaOnlyBak, PackArtifactEngine.QuarantinedBackupMarker)) &&
+              !PackArtifactEngine.IsManagedImmutableBlobSource(wrongShaOnlyBlob, files[3].Size, files[3].Sha256) &&
+              (File.GetAttributes(wrongShaOnlyBlob) & FileAttributes.ReadOnly) == 0 &&
+              (File.GetAttributes(damagedExpBlob) & FileAttributes.ReadOnly) == 0 &&
+              (File.GetAttributes(unverifiedModBlob) & FileAttributes.ReadOnly) == 0,
+            "ResealManagedImmutableFolders verifies payload SHA-256 across backups, exports, and installed mods and never marks unverified bytes ReadOnly");
+        Directory.Delete(unverifiedInstalledMod, recursive: true);
+
+        // (e) Handle-locked DeleteOwnedFileByInode never deletes a competing replacement file on mid-export failure:
+        var inodeSafeDir = Path.Combine(area, "inode-delete-safety");
+        Directory.CreateDirectory(inodeSafeDir);
+        var inodeVictim = Path.Combine(inodeSafeDir, "victim.bin");
+        Pack.FileSnapshot? origInode;
+        await using (var s = new FileStream(inodeVictim, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            await s.WriteAsync(new byte[] { 1, 2, 3, 4 });
+            await s.FlushAsync();
+            origInode = PackArtifactEngine.ReadHandleSnapshot(inodeVictim, s.SafeFileHandle);
+        }
+        var replacementBytes = Encoding.UTF8.GetBytes("competing-replacement-inode");
+        var swapInodePath = inodeVictim + ".swap";
+        await File.WriteAllBytesAsync(swapInodePath, replacementBytes);
+        File.Move(swapInodePath, inodeVictim, overwrite: true);
+        PackArtifactEngine.DeleteOwnedFileByInode(inodeVictim, origInode);
+        PackArtifactEngine.DeleteOwnedFileByInode(inodeVictim, expectedInode: null);
+        check(File.Exists(inodeVictim) && File.ReadAllBytes(inodeVictim).SequenceEqual(replacementBytes),
+            "DeleteOwnedFileByInode refuses null snapshots and preserves competing replacement files via handle-locked FileId check");
+
+        var failCleanupExportDir = Path.Combine(prefetchRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
+        var failCleanupTarget = Path.Combine(failCleanupExportDir, files[1].Name);
+        var competingFailureBytes = Encoding.UTF8.GetBytes("competing-writer-during-export-failure");
+        var mismatchFileSpec = new PackFile
+        {
+            Name = files[1].Name,
+            Size = files[1].Size,
+            Sha256 = new string('f', 64),
+            Url = files[1].Url
+        };
+        var failCleanupPlan = new HellForgePack.Plan(
+            selection with { Files = [mismatchFileSpec] },
+            failCleanupExportDir,
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [mismatchFileSpec.Sha256] = steamCommonFile });
+        bool failCleanupThrew = false;
+        PackArtifactEngine.AfterCopyHandleClosedForTests = closedPath =>
+        {
+            if (!string.Equals(Path.GetFullPath(closedPath), Path.GetFullPath(failCleanupTarget), PlatformPaths.Comparison))
+                return;
+            var swap = closedPath + ".competing";
+            File.WriteAllBytes(swap, competingFailureBytes);
+            File.Move(swap, closedPath, overwrite: true);
+        };
+        try
+        {
+            await HellForgePack.ExportAsync(failCleanupPlan, download: false, progress: null, ct: CancellationToken.None, availableBytes: _ => long.MaxValue);
+        }
+        catch (InvalidDataException) { failCleanupThrew = true; }
+        finally { PackArtifactEngine.AfterCopyHandleClosedForTests = null; }
+        check(failCleanupThrew &&
+              File.Exists(failCleanupTarget) &&
+              File.ReadAllBytes(failCleanupTarget).SequenceEqual(competingFailureBytes),
+            "HellForgePack.ExportAsync failure cleanup preserves a competing replacement file when an in-flight target fails verification");
+        if (Directory.Exists(failCleanupExportDir))
+            Directory.Delete(failCleanupExportDir, recursive: true);
 
         // End-to-end rollback resilience with an unrelated interrupted backup present in CacheRoot/backups:
         var rb2Root = Path.Combine(area, "rollback-interrupted-bak", "HellForge");
@@ -993,7 +1104,7 @@ internal static class V29FeaturesTests
 
         // Strict rejection of PII, Steam64 IDs, IPv4, paths, unchecksummed codes, and single-field CRC-16 mutations
         var validSample = SquadFingerprint.EncodeSquadLoadoutCode(
-            matchHash: "r34-2142",
+            matchHash: "r34-865b",
             optionalMask: "7ff",
             mode: "clonedivers",
             deltaSquad: false,
@@ -1016,14 +1127,14 @@ internal static class V29FeaturesTests
             validSample.Replace("-cw-", "-uk-", StringComparison.Ordinal), // mutated theater rejected by CRC-16
             validSample.Replace("-std:", "-arc:", StringComparison.Ordinal), // mutated director rejected by CRC-16
             validSample[..^1], // truncated CRC rejected
-            "cd28:r34-2142:7ff:cln-5-cw-std:0000",
+            "cd28:r34-865b:7ff:cln-5-cw-std:0000",
             "cd29:76561198000000000:7ff:cln-5-cw-std:0000",
             "cd29:198.51.100.12:7ff:cln-5-cw-std:0000",
             "cd29:C:\\Users\\Owen:7ff:cln-5-cw-std:0000",
-            "cd29:r34-2142:zz:cln-5-cw-std:0000",
-            "cd29:r34-2142:7ff:cln-2-cw-std:0000", // 0x2 is an invalid 4-bit enemy/squid bit pattern
-            "cd29:r34-2142:7ff:cln-5-invalid-std:0000",
-            "cd29:r34-2142:7ff:cln-5-cw-cheater:0000"
+            "cd29:r34-865b:zz:cln-5-cw-std:0000",
+            "cd29:r34-865b:7ff:cln-2-cw-std:0000", // 0x2 is an invalid 4-bit enemy/squid bit pattern
+            "cd29:r34-865b:7ff:cln-5-invalid-std:0000",
+            "cd29:r34-865b:7ff:cln-5-cw-cheater:0000"
         })
         {
             check(!SquadFingerprint.TryDecodeSquadLoadoutCode(bad, out _),

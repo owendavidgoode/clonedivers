@@ -696,7 +696,7 @@ internal static class Milestone2Tests
             HellForgePreset.CleanExit, HellForgePreset.TitanfallWalkerHud,
             HellForgePreset.ChaosInvasions, "local.heavy-seaf-presence"
         };
-        check(r34.Order.SequenceEqual(r33.Order) && SquadFingerprint.Compute(r34) == "r34-2142" &&
+        check(r34.Order.SequenceEqual(r33.Order) && SquadFingerprint.Compute(r34) == "r34-865b" &&
               r34.Artifacts.Count(a => a.Url.StartsWith(r34Release, StringComparison.Ordinal)) == 13 &&
               r33.Artifacts.All(old =>
               {
@@ -752,7 +752,7 @@ internal static class Milestone2Tests
               !SquadFingerprint.IsGameplayMod(meleeMod) &&
               !SquadFingerprint.IsGameplayMod(legoArcadeMod) &&
               SquadFingerprint.IsGameplayMod(corpseMod) &&
-              SquadFingerprint.Compute(r34) == "r34-2142",
+              SquadFingerprint.Compute(r34) == "r34-865b",
               "SquadFingerprint excludes per-player camera pullback, walker HUD, melee slot & LEGO Arcade stud blaster from squad hash while including gameplay corpse cleanup");
     }
 

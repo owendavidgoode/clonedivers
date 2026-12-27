@@ -95,7 +95,11 @@ extern "C" int heavy_seaf_support_call(unsigned squad, unsigned type, const floa
 extern "C" int heavy_seaf_live_troops(void);
 static int g_custom_cap_waiting;
 static volatile LONG g_worker_stop;
+static HANDLE g_worker_thread;
+static HANDLE g_worker_stop_event;
+static DWORD g_worker_unload_wait_ms = 10000u;
 static int g_squads_tick_joined;
+static int WorkerStopped(void);
 
 /* ---- Shared 1-unit/tick equip pacing & lock-free QPC state breadcrumbs (zero FlushFileBuffers) ---- */
 static unsigned g_equip_budget_remaining = HEAVY_MAX_EQUIPS_PER_TICK;
@@ -352,10 +356,10 @@ static int SearchTables(Range* out, int cap, int* tail_used)
     int found = 0;
     int pass;
     *tail_used = 1;
-    for (pass = 0; pass < 2 && found == 0; pass++) {
+    for (pass = 0; pass < 2 && found == 0 && !WorkerStopped(); pass++) {
         int tail = pass == 0;
         addr = 0x10000;
-        while (addr < 0x7ffffffe0000ULL && VirtualQuery((void*)addr, &mbi, sizeof mbi) == sizeof mbi) {
+        while (!WorkerStopped() && addr < 0x7ffffffe0000ULL && VirtualQuery((void*)addr, &mbi, sizeof mbi) == sizeof mbi) {
             uintptr_t base = (uintptr_t)mbi.BaseAddress;
             uintptr_t end = base + mbi.RegionSize;
             if (mbi.RegionSize == 0 || end <= addr) {
@@ -364,7 +368,7 @@ static int SearchTables(Range* out, int cap, int* tail_used)
             }
             if (mbi.State == MEM_COMMIT && mbi.Type == MEM_PRIVATE && mbi.Protect == PAGE_READWRITE && mbi.RegionSize >= 0x14000) {
                 uintptr_t blk;
-                for (blk = base & ~(uintptr_t)0xFFFF; blk < end && found < cap; blk += 0x10000) {
+                for (blk = base & ~(uintptr_t)0xFFFF; blk < end && found < cap && !WorkerStopped(); blk += 0x10000) {
                     size_t h;
                     for (h = 0; h < sizeof HINTS / sizeof HINTS[0] && found < cap; h++) {
                         uintptr_t c = blk + HINTS[h];
@@ -606,7 +610,7 @@ static int ScanProtect(DWORD protect, uintptr_t* hits, int max_hits)
     MEMORY_BASIC_INFORMATION mbi;
     uintptr_t addr = 0x10000;
     int n = 0;
-    while (n < max_hits && addr < 0x7ffffffe0000ULL && VirtualQuery((void*)addr, &mbi, sizeof mbi) == sizeof mbi) {
+    while (!WorkerStopped() && n < max_hits && addr < 0x7ffffffe0000ULL && VirtualQuery((void*)addr, &mbi, sizeof mbi) == sizeof mbi) {
         uintptr_t base = (uintptr_t)mbi.BaseAddress;
         uintptr_t end = base + mbi.RegionSize;
         DWORD p = mbi.Protect;
@@ -617,7 +621,7 @@ static int ScanProtect(DWORD protect, uintptr_t* hits, int max_hits)
             if (mbi.State == MEM_COMMIT && mbi.Type == MEM_PRIVATE && !(p & PAGE_GUARD) && (p & 0xFFu) == protect &&
             mbi.RegionSize >= 96 && mbi.RegionSize <= 0x8000000ULL) {
             uintptr_t pos = base;
-            while (pos < end && n < max_hits) {
+            while (!WorkerStopped() && pos < end && n < max_hits) {
                 size_t room = (size_t)(end - pos);
                 size_t take = room > 0x40000 ? (size_t)0x40000 : room;
                 size_t extra = 0;
@@ -870,8 +874,23 @@ static int WorkerStopped(void)
     return InterlockedCompareExchange(&g_worker_stop, 0, 0) != 0;
 }
 
+static void SignalWorkerStop(void)
+{
+    InterlockedExchange(&g_worker_stop, 1);
+    HANDLE ev = (HANDLE)InterlockedCompareExchangePointer(&g_worker_stop_event, NULL, NULL);
+    if (ev != NULL) {
+        SetEvent(ev);
+    }
+}
+
 static int SleepWorkerMs(DWORD total_ms)
 {
+    if (WorkerStopped()) return 1;
+    HANDLE ev = (HANDLE)InterlockedCompareExchangePointer(&g_worker_stop_event, NULL, NULL);
+    if (ev != NULL) {
+        DWORD rc = WaitForSingleObject(ev, total_ms);
+        return (rc == WAIT_OBJECT_0) || WorkerStopped();
+    }
     DWORD waited = 0;
     while (waited < total_ms) {
         if (WorkerStopped()) return 1;
@@ -896,7 +915,7 @@ static int HeavyWorkerStepOnce(int* io_misses)
     int tries;
     int range_count;
     uintptr_t tpl;
-    if (HeavyShouldPauseWorkerScans()) {
+    if (WorkerStopped() || HeavyShouldPauseWorkerScans()) {
         return 0;
     }
     EnterCriticalSection(&g_lock);
@@ -910,9 +929,9 @@ static int HeavyWorkerStepOnce(int* io_misses)
     /* H6.2: Once both planet table ranges and SEAF template are resolved (!need && range_count > 0 && tpl != 0),
      * never perform background VirtualQuery/ReadProcessMemory heap sweeps again. */
     if (!need && range_count > 0 && tpl != 0) {
-        if (!g_on_game) {
+        if (!g_on_game && !WorkerStopped()) {
             ApplyRanges();
-            if ((squad == 1 || squad == 2) && tpl > 0x10000) {
+            if (!WorkerStopped() && (squad == 1 || squad == 2) && tpl > 0x10000) {
                 SyncTemplateForStep(tpl, HeavyIsHostOrSolo() ? SquadStepForDifficulty(0) : 0);
             }
         }
@@ -926,6 +945,7 @@ static int HeavyWorkerStepOnce(int* io_misses)
         ++g_test_worker_table_scans;
 #endif
         int n = SearchTables(found, MAX_RANGES, &tail);
+        if (WorkerStopped()) return 0;
         if (n > 0) {
             int i;
             if (io_misses) *io_misses = 0;
@@ -943,7 +963,9 @@ static int HeavyWorkerStepOnce(int* io_misses)
         }
     }
 
+    if (WorkerStopped()) return 0;
     if (!g_on_game) ApplyRanges();
+    if (WorkerStopped()) return 0;
 
     if (squad == 0 && tpl == 0 && GetTickCount64() >= g_next_squad) {
         int late = tries >= 4;
@@ -951,6 +973,7 @@ static int HeavyWorkerStepOnce(int* io_misses)
         ++g_test_worker_template_scans;
 #endif
         uintptr_t at = FindTemplate(late);
+        if (WorkerStopped()) return 0;
         g_next_squad = GetTickCount64() + 15000;
         EnterCriticalSection(&g_lock);
         if (g_squad == 0 && g_tpl == 0) {
@@ -3892,7 +3915,28 @@ HF_MOD_EXPORT int hellforge_mod_unload(const HfApi* hf, HfMod* mod, uint32_t rea
     (void)hf;
     (void)mod;
     int was_stopped = WorkerStopped();
-    InterlockedExchange(&g_worker_stop, 1);
+    SignalWorkerStop();
+
+    HANDLE worker = (HANDLE)InterlockedExchangePointer(&g_worker_thread, NULL);
+    if (worker != NULL) {
+        if (GetThreadId(worker) == GetCurrentThreadId()) {
+            InterlockedExchangePointer(&g_worker_thread, worker);
+            return 1;
+        }
+        DWORD wait_rc = WaitForSingleObject(worker, g_worker_unload_wait_ms);
+        if (wait_rc != WAIT_OBJECT_0) {
+            /* Keep worker handle and refuse to tear down shared state while Worker is still running. */
+            InterlockedExchangePointer(&g_worker_thread, worker);
+            return 1;
+        }
+        CloseHandle(worker);
+    }
+
+    HANDLE stop_ev = (HANDLE)InterlockedExchangePointer(&g_worker_stop_event, NULL);
+    if (stop_ev != NULL) {
+        CloseHandle(stop_ev);
+    }
+
     heavy_seaf_squads_exit();
     heavy_squad_pool_exit();
     if (!was_stopped && (reason == HF_UNLOAD_REMOVE || reason == HF_UNLOAD_REPLACE)) {
@@ -3943,9 +3987,18 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* hf, HfMod* mod)
     g_on_game = tm_tick_join(hf, mod, Tick, NULL, "Heavy SEAF Presence") == 1;
     if (!g_on_game) Log("game-thread update was not hooked; planet writes run from the search thread");
 #ifndef HEAVY_SEAF_UNIT_TEST
-    thread = CreateThread(NULL, 0, Worker, NULL, 0, NULL);
-    if (thread != NULL) CloseHandle(thread);
-    else Log("search thread did not start");
+    {
+        HANDLE stop_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+        InterlockedExchangePointer(&g_worker_stop_event, stop_ev);
+        thread = CreateThread(NULL, 0, Worker, NULL, 0, NULL);
+        if (thread != NULL) {
+            InterlockedExchangePointer(&g_worker_thread, thread);
+        } else {
+            Log("search thread did not start");
+            HANDLE old_ev = (HANDLE)InterlockedExchangePointer(&g_worker_stop_event, NULL);
+            if (old_ev != NULL) CloseHandle(old_ev);
+        }
+    }
 #else
     (void)thread;
 #endif

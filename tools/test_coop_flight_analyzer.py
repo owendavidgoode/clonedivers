@@ -358,7 +358,7 @@ class TestAdminSquadExportCorrelator(unittest.TestCase):
                     "received_utc": "2026-12-26T20:15:00Z",
                     "player": "HostRex",
                     "launcher_version": "2.9.0",
-                    "match_hash": "r34-2142",
+                    "match_hash": "r34-865b",
                     "exit_code": 0,
                     "missions_started": 1,
                     "missions_completed": 1,
@@ -371,7 +371,7 @@ class TestAdminSquadExportCorrelator(unittest.TestCase):
                     "player": "JoinerEcho",
                     "host_label": "HostRex",
                     "launcher_version": "2.9.0",
-                    "match_hash": "r34-2142",
+                    "match_hash": "r34-865b",
                     "exit_code": 0,
                     "missions_started": 1,
                     "missions_completed": 0,
@@ -386,7 +386,7 @@ class TestAdminSquadExportCorrelator(unittest.TestCase):
                     "player": "JoinerEcho",
                     "host_label": "HostRex",
                     "launcher_version": "2.9.0",
-                    "match_hash": "r34-2142",
+                    "match_hash": "r34-865b",
                     "exit_code": 0,
                     "missions_started": 1,
                     "missions_completed": 0,
@@ -399,7 +399,7 @@ class TestAdminSquadExportCorrelator(unittest.TestCase):
                     "player": "HostRex",
                     "host_label": "HostRex",
                     "launcher_version": "2.9.0",
-                    "match_hash": "r34-2142",
+                    "match_hash": "r34-865b",
                     "exit_code": -1073741819,
                     "missions_started": 1,
                     "missions_completed": 0,
@@ -413,7 +413,7 @@ class TestAdminSquadExportCorrelator(unittest.TestCase):
                     "received_utc": "2026-12-26T20:10:02Z",
                     "player": "HostRex",
                     "launcher_version": "2.9.0",
-                    "match_hash": "r34-2142",
+                    "match_hash": "r34-865b",
                     "exit_code": -1073741819,
                     "crash_class": "InPlayAccessViolation",
                     "summary": "Fault in game.dll+0x684A70",
@@ -432,6 +432,47 @@ class TestAdminSquadExportCorrelator(unittest.TestCase):
         self.assertEqual(by_id["205"].primary_signature, "clean_coop_or_solo_session")
         self.assertEqual(by_id["198"].primary_signature, "native_guard_fault_or_oob")
         self.assertFalse(by_id["198"].flight_events[0].is_truncated_tag)
+
+    def test_same_player_multiple_sessions_never_self_correlate_as_departing_squadmate(self) -> None:
+        payload = {
+            "lobby": [],
+            "sessions": [
+                {
+                    "id": 310,
+                    "received_utc": "2026-12-26T21:05:00Z",
+                    "player": "SoloRex",
+                    "launcher_version": "2.9.0",
+                    "match_hash": "r34-865b",
+                    "exit_code": 1,
+                    "missions_started": 1,
+                    "missions_completed": 0,
+                    "squad_size": 1,
+                    "flight_recorder_tag": "",
+                }
+            ],
+            "recent_abnormal_sessions": [
+                {
+                    "id": 309,
+                    "received_utc": "2026-12-26T21:00:00Z",
+                    "player": "SoloRex",
+                    "launcher_version": "2.9.0",
+                    "match_hash": "r34-865b",
+                    "exit_code": 1,
+                    "missions_started": 1,
+                    "missions_completed": 0,
+                    "squad_size": 1,
+                    "flight_recorder_tag": "",
+                }
+            ],
+            "crashes": [],
+            "launcher_events": [],
+        }
+        report = cfa.analyze_any(payload)
+        assert isinstance(report, cfa.SquadExportReport)
+        self.assertEqual(report.total_sessions, 2)
+        for inc in report.incidents:
+            sigs = {m.signature for m in inc.matches}
+            self.assertNotIn("authority_handoff_race", sigs)
 
 
 class TestVerifiedCallSitesAgainstWorktree(unittest.TestCase):
@@ -490,7 +531,7 @@ class TestVerifiedCallSitesAgainstWorktree(unittest.TestCase):
         v29_seaf = {
             "runId": "r34-seaf-refusal",
             "launcher_version": "2.9.0",
-            "match_hash": "r34-2142",
+            "match_hash": "r34-865b",
             "exitCode": 0,
             "log_tail": "\n".join(
                 [
@@ -509,12 +550,12 @@ class TestVerifiedCallSitesAgainstWorktree(unittest.TestCase):
         self.assertNotIn("seaf_squads.cpp:162", seaf_ev)
         self.assertNotIn("permanently latched", seaf_match.summary)
 
-        # Conflicting version metadata (e.g. launcher 2.8.0 + catalog r34-2142) must emit an explicit
+        # Conflicting version metadata (e.g. launcher 2.8.0 + catalog r34-865b) must emit an explicit
         # uncertain-era diagnosis + blind-spot warning rather than a false legacy seat-leak claim!
         conflicting = {
             "runId": "conflict-280-r34",
             "launcher_version": "2.8.0",
-            "match_hash": "r34-2142",
+            "match_hash": "r34-865b",
             "exitCode": 0,
             "log_tail": "SUPPORT_SQUAD_REFUSED: SEAF Stealth Squad: custom squad limit reached (18 troops)",
         }

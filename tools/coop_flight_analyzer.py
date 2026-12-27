@@ -231,7 +231,7 @@ CALL_SITES: dict[str, CallSitePointer] = {
         line=2104,
         function="ReleaseChaosOwnedPackages",
         binary_rva="game.dll+0x12FE4E0",
-        note="Releases up to CHAOS_RELEASE_SLICE (12) refcounted packages/tick during post-migration ship load.",
+        note="Releases up to CHAOS_RELEASE_SLICE (4) refcounted packages/tick during post-migration ship load.",
     ),
     "chaos_preload_foreign_paced": CallSitePointer(
         mod="chaos-invasions",
@@ -292,7 +292,7 @@ CALL_SITES: dict[str, CallSitePointer] = {
     "seaf_worker_heap_scan": CallSitePointer(
         mod="heavy-seaf-presence",
         file="forge-mods/heavy-seaf-presence/src/heavy_seaf_presence.cpp",
-        line=983,
+        line=1006,
         function="Worker",
         binary_rva=None,
         note="Pre-v2.9.0 scanned heap during HF_STATE_SHIP; v2.9.0+ pauses VirtualQuery/ReadProcessMemory scans outside HF_STATE_MISSION.",
@@ -300,7 +300,7 @@ CALL_SITES: dict[str, CallSitePointer] = {
     "seaf_reconcile_inflight": CallSitePointer(
         mod="heavy-seaf-presence",
         file="forge-mods/heavy-seaf-presence/src/heavy_seaf_presence.cpp",
-        line=1729,
+        line=1752,
         function="HeavyReconcileInflightSeaf",
         binary_rva=None,
         note="Reconciles inflight SEAF seat reservations against living entity counts and shuttle completion.",
@@ -2064,6 +2064,10 @@ def analyze_admin_squad_export(
                 continue
             for other in cohort:
                 if other is peer:
+                    continue
+                if not other.player:
+                    continue
+                if peer.player and peer.player.strip().lower() == other.player.strip().lower():
                     continue
                 other_ts = _parse_iso_ts(other.received_utc)
                 close_in_time = (

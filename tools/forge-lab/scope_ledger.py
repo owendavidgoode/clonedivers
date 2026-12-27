@@ -420,8 +420,8 @@ R34_PINS = {
         "0.2.26", "7bb26c27032662f103d978b50edda670f1ce705ba5e82c32da104f5b27e96227",
         "7c185a80957513c90828e5ef78f50d845487cbd65df09cb667738602b954e026"),
     "local.heavy-seaf-presence": (
-        "1.2.0-clonedivers.49", "fe338c4cadf744ee1c21bdfecb3feb3046571a3ac98fd6bb4ecfc80f42c4a82d",
-        "57b3df12174d7dfaf71ffd1d859ae45ae0384a6461feb282898f3a5228bfa8bf"),
+        "1.2.0-clonedivers.49", "a340e2fb9cb975f392ba1e8314883d1ea58f20bec8b3ba7b1558fa05b85737f0",
+        "bea237c5677fb0111a65504eded9453e2a7956b37d94a922a156a2efbf23ed30"),
     "clonedivers.empire-atst-writer": (
         "0.2.14", "418ed9dd9fd7ddeb92c90ca23127d95f6b506fa7d7da844431ffd236048af6bc",
         "c598bba9d9d2686e5678bb7364ceab61e08ec7b67213469ee6cf10a1e80038c6"),

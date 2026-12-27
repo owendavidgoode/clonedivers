@@ -288,10 +288,10 @@
       "Id": "local.heavy-seaf-presence",
       "Name": "Heavy SEAF Presence Everywhere",
       "Version": "1.2.0-clonedivers.49",
-      "ArchiveSha256": "fe338c4cadf744ee1c21bdfecb3feb3046571a3ac98fd6bb4ecfc80f42c4a82d",
+      "ArchiveSha256": "a340e2fb9cb975f392ba1e8314883d1ea58f20bec8b3ba7b1558fa05b85737f0",
       "Source": "https://github.com/owendavidgoode/clonedivers/releases/download/forge-mods-2026-12-27-r34/Clonedivers-Heavy-SEAF-1.2.0-clonedivers.49.zip",
       "License": "NontoxicKappa. The 2026-11-05 permission record covers earlier builds. Confirm coverage of this SDK-20 compatibility package before distribution (1.2.0-clonedivers.49 RideManager/PassengerComponent seated-ramp protection preventing pad-unload kills, 3-cohort approach/takeoff/survivor LAAT AA fate split with takeoff crash window after passengers_cleared==0, uncredited SEAF trooper emitter fallback for Stratagem-116 LAAT hull explosions, current Clones pack mode detection, and legacy galactic-civil-war host options normalization); gameplay true",
-      "NativeContentHash": "57b3df12174d7dfaf71ffd1d859ae45ae0384a6461feb282898f3a5228bfa8bf",
+      "NativeContentHash": "bea237c5677fb0111a65504eded9453e2a7956b37d94a922a156a2efbf23ed30",
       "Options": [],
       "ChangeSummary": "Guard pre-ready joiner warmup, claim unverified shuttle ownership, pause settled ship workers, and release per-shuttle teardown packages (1.2.0-clonedivers.49, gameplay true)"
     },
@@ -447,7 +447,7 @@
     }
   ],
   "RequiredHostingShare": false,
-  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 9,037,852 B, r34-2142). Every archive has independent SHA-256 and official HellForge content-hash pins.",
+  "InstallerQualification": "19 downloads (8 required and 11 optional defaults, 9,038,319 B, r34-865b). Every archive has independent SHA-256 and official HellForge content-hash pins.",
   "NonShippingBoundaries": [
     "clear-skies-0.5.4: bundled ee6b1ba7e22d71ed.patch_0 not cleared for public redistribution; excluded from r5..r17",
     "simple-armor-passive-picker-1.4.2: read_cache() reads slot 0 / locals==1 only; excluded from default co-op preset",
