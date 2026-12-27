@@ -1221,8 +1221,8 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             {
                 RunResealAfterCli(
                     importBodyError,
+                    backup,
                     (old?.Folder, evidence.Select(e => e.Relative)),
-                    (Path.Combine(backup, "previous-pack"), evidence.Select(e => e.Relative)),
                     (folder, selection.Files.Select(f => f.Name)));
             }
             if (Text(imported, "id") != HellForgePack.PackId(selection.Mode)) throw new InvalidDataException("HellForge imported an unexpected pack ID.");
@@ -1526,6 +1526,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
                 {
                     RunResealAfterCli(
                         removeBodyError,
+                        backup,
                         (found.Folder, incoming.Selection.Files.Select(f => f.Name)));
                 }
             }
@@ -1560,10 +1561,10 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
                         .ToArray();
                     RunResealAfterCli(
                         restoreBodyError,
+                        backup,
                         (found.Folder, combinedBlobs),
                         (old.Folder, backupBlobs),
-                        (validatedImportedFolder, backupBlobs),
-                        (source, backupBlobs));
+                        (validatedImportedFolder, backupBlobs));
                 }
             }
         }
@@ -1625,7 +1626,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             var restored = (await ModsAsync(ct)).Mods.Single(m => m.Id == id);
             ValidateModFolder(restored.Folder);
             if (!await MatchesPackBackupAsync(restored.Folder, evidence, ct)) throw new InvalidDataException("The restored appearance differs from its saved files.");
-            ResealManagedImmutableFolders((restored.Folder, evidence.Select(e => e.Relative)));
+            ResealManagedImmutableFolders(activeBackupDir: backup, requireActiveBackupValid: true, (restored.Folder, evidence.Select(e => e.Relative)));
             foreach (var item in evidence)
             {
                 if (item.Relative.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) continue;
@@ -1636,16 +1637,16 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         }
     }
 
-    void RunResealAfterCli(Exception? bodyError, params (string? Folder, IEnumerable<string>? RelativeBlobs)[] extraInventories)
+    void RunResealAfterCli(Exception? bodyError, string? activeBackupDir, params (string? Folder, IEnumerable<string>? RelativeBlobs)[] extraInventories)
     {
         if (bodyError == null)
         {
-            ResealManagedImmutableFolders(extraInventories);
+            ResealManagedImmutableFolders(activeBackupDir, requireActiveBackupValid: true, extraInventories);
             return;
         }
         try
         {
-            ResealManagedImmutableFolders(extraInventories);
+            ResealManagedImmutableFolders(activeBackupDir, requireActiveBackupValid: false, extraInventories);
         }
         catch (Exception sealError) when (bodyError is HellForgeCommandOutcomeUnknownException)
         {
@@ -1658,7 +1659,13 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         }
     }
 
-    internal void ResealManagedImmutableFolders(params (string? Folder, IEnumerable<string>? RelativeBlobs)[] extraInventories)
+    internal void ResealManagedImmutableFolders(params (string? Folder, IEnumerable<string>? RelativeBlobs)[] extraInventories) =>
+        ResealManagedImmutableFolders(activeBackupDir: null, requireActiveBackupValid: true, extraInventories);
+
+    internal void ResealManagedImmutableFolders(
+        string? activeBackupDir,
+        bool requireActiveBackupValid,
+        params (string? Folder, IEnumerable<string>? RelativeBlobs)[] extraInventories)
     {
         static bool IsPackBlob(string leaf) => !leaf.EndsWith(".json", StringComparison.OrdinalIgnoreCase);
 
@@ -1684,22 +1691,74 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         var fullCache = Path.GetFullPath(CacheRoot);
         var managedModsPrefix = Path.TrimEndingDirectorySeparator(Path.Combine(fullRoot, "mods")) + Path.DirectorySeparatorChar;
         var managedCachePrefix = Path.TrimEndingDirectorySeparator(fullCache) + Path.DirectorySeparatorChar;
+        string? normalizedActiveBackup = string.IsNullOrWhiteSpace(activeBackupDir)
+            ? null
+            : Path.TrimEndingDirectorySeparator(Path.GetFullPath(activeBackupDir));
+
         FileSafety.RejectLinkedAncestors(fullRoot);
         if (Directory.Exists(fullRoot)) FileSafety.RejectLink(fullRoot);
         FileSafety.RejectLinkedAncestors(fullCache);
         if (Directory.Exists(fullCache)) FileSafety.RejectLink(fullCache);
 
+        if (normalizedActiveBackup != null)
+        {
+            FileSafety.RejectLinkedAncestors(normalizedActiveBackup);
+            if (Directory.Exists(normalizedActiveBackup) || File.Exists(normalizedActiveBackup))
+                FileSafety.RejectLink(normalizedActiveBackup);
+
+            var activePrev = Path.Combine(normalizedActiveBackup, "previous-pack");
+            bool expectsActivePackEvidence =
+                Directory.Exists(activePrev) ||
+                File.Exists(activePrev) ||
+                !Path.GetFileName(normalizedActiveBackup).Contains("-regular-", StringComparison.OrdinalIgnoreCase) &&
+                !File.Exists(Path.Combine(normalizedActiveBackup, "before.json"));
+            if (expectsActivePackEvidence && Directory.Exists(activePrev))
+            {
+                bool validActive = PackArtifactEngine.TryValidateOwnedBackupFolder(new DirectoryInfo(normalizedActiveBackup), out var activeRecorded);
+                if (!validActive)
+                {
+                    if (requireActiveBackupValid)
+                        throw new InvalidDataException($"Active appearance backup inventory is missing or invalid: {normalizedActiveBackup}");
+                }
+                else
+                {
+                    SealRecognizedFlatInventory(activePrev, activeRecorded.Keys);
+                }
+            }
+            else if (requireActiveBackupValid && !File.Exists(Path.Combine(normalizedActiveBackup, "before.json")))
+            {
+                throw new InvalidDataException($"Active appearance backup inventory is missing: {normalizedActiveBackup}");
+            }
+        }
+
         foreach (var (folder, blobs) in extraInventories)
         {
             if (string.IsNullOrWhiteSpace(folder) || blobs == null) continue;
             var fullFolder = Path.GetFullPath(folder);
-            bool withinManagedBoundary =
-                fullFolder.StartsWith(managedModsPrefix, RecoveryPathComparison) ||
-                fullFolder.StartsWith(managedCachePrefix, RecoveryPathComparison) ||
-                (Directory.Exists(fullFolder) && HellForgePack.ReadStorageReceipt(fullFolder) != null);
-            if (!withinManagedBoundary)
+            bool inMods = fullFolder.StartsWith(managedModsPrefix, RecoveryPathComparison);
+            bool inCache = fullFolder.StartsWith(managedCachePrefix, RecoveryPathComparison);
+            bool validExternalExport = !inMods && !inCache && Directory.Exists(fullFolder) &&
+                PackArtifactEngine.TryValidateOwnedReceiptedFolder(new DirectoryInfo(fullFolder), requireLauncherExportName: false, out _);
+            if (!inMods && !inCache && !validExternalExport)
                 throw new InvalidDataException($"Refusing to seal files outside managed installation or cache: {fullFolder}");
             if (!Directory.Exists(fullFolder)) continue;
+
+            if (inCache)
+            {
+                var dirInfo = new DirectoryInfo(fullFolder);
+                if (dirInfo.Name.Equals("previous-pack", StringComparison.OrdinalIgnoreCase) && dirInfo.Parent is { } bakParent)
+                {
+                    if (!PackArtifactEngine.TryValidateOwnedBackupFolder(bakParent, out var rec)) continue;
+                    SealRecognizedFlatInventory(fullFolder, rec.Keys);
+                    continue;
+                }
+                if (dirInfo.Parent is { } expParent && expParent.Name.Equals("exports", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!PackArtifactEngine.TryValidateOwnedReceiptedFolder(dirInfo, requireLauncherExportName: false, out var expSel)) continue;
+                    SealRecognizedFlatInventory(fullFolder, expSel.Files.Select(f => f.Name));
+                    continue;
+                }
+            }
             SealRecognizedFlatInventory(fullFolder, blobs);
         }
 
@@ -1711,12 +1770,45 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             foreach (var exp in Directory.EnumerateDirectories(exportsDir))
             {
                 var expName = Path.GetFileName(exp);
-                if (expName.StartsWith("deleting-", StringComparison.OrdinalIgnoreCase)) continue;
+                if (expName.StartsWith("deleting-", StringComparison.OrdinalIgnoreCase) ||
+                    expName.StartsWith("quarantined-", StringComparison.OrdinalIgnoreCase))
+                    continue;
                 if (!HellForgePack.IsLauncherExport(expName)) continue;
                 FileSafety.RejectLink(exp);
-                if (HellForgePack.ReadStorageReceipt(exp) is { } ownedSelection)
+                if (PackArtifactEngine.TryValidateOwnedReceiptedFolder(new DirectoryInfo(exp), requireLauncherExportName: true, out var ownedSelection))
                     SealRecognizedFlatInventory(exp, ownedSelection.Files.Select(f => f.Name));
             }
+        }
+
+        var referencedBackups = new HashSet<string>(StringComparer.FromComparison(RecoveryPathComparison));
+        if (normalizedActiveBackup != null)
+            referencedBackups.Add(normalizedActiveBackup);
+        var txDir = Path.GetDirectoryName(PackIntentPath);
+        if (!string.IsNullOrWhiteSpace(txDir) && Directory.Exists(txDir))
+        {
+            try
+            {
+                FileSafety.RejectLinkedAncestors(txDir);
+                FileSafety.RejectLink(txDir);
+                foreach (var txFile in Directory.EnumerateFiles(txDir, "*.json"))
+                {
+                    try
+                    {
+                        FileSafety.RejectLink(txFile);
+                        if (new FileInfo(txFile).Length > 16384) continue;
+                        using var txDoc = JsonDocument.Parse(File.ReadAllText(txFile));
+                        if (txDoc.RootElement.ValueKind == JsonValueKind.Object &&
+                            txDoc.RootElement.TryGetProperty("Backup", out var bProp) &&
+                            bProp.ValueKind == JsonValueKind.String &&
+                            bProp.GetString() is { Length: > 0 } bPath)
+                        {
+                            referencedBackups.Add(Path.TrimEndingDirectorySeparator(Path.GetFullPath(bPath)));
+                        }
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or ArgumentException or NotSupportedException) { }
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
 
         var backupsDir = Path.Combine(fullCache, "backups");
@@ -1727,39 +1819,58 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             foreach (var bak in Directory.EnumerateDirectories(backupsDir))
             {
                 var bakName = Path.GetFileName(bak);
-                if (bakName.StartsWith("deleting-", StringComparison.OrdinalIgnoreCase)) continue;
+                if (bakName.StartsWith("deleting-", StringComparison.OrdinalIgnoreCase) ||
+                    bakName.StartsWith("quarantined-", StringComparison.OrdinalIgnoreCase))
+                    continue;
                 if (!HellForgePack.IsPackBackup(bakName)) continue;
                 FileSafety.RejectLink(bak);
 
+                var normalizedBak = Path.TrimEndingDirectorySeparator(Path.GetFullPath(bak));
+                bool isActiveBak = normalizedActiveBackup != null &&
+                    string.Equals(normalizedBak, normalizedActiveBackup, RecoveryPathComparison);
+
                 var prev = Path.Combine(bak, "previous-pack");
-                if (!Directory.Exists(prev) && !File.Exists(prev)) continue;
+                if (!Directory.Exists(prev) && !File.Exists(prev))
+                    continue;
                 FileSafety.RejectLink(prev);
-
-                var beforeJson = Path.Combine(bak, "before.json");
-                FileSafety.RejectLink(beforeJson);
-                if (!File.Exists(beforeJson))
-                    throw new InvalidDataException($"Appearance backup inventory is missing: {beforeJson}");
-
-                var manifestPath = FileSafety.Child(prev, "manifest.json");
-                if (!File.Exists(manifestPath) || new FileInfo(manifestPath).Length > 4 * 1024 * 1024 ||
-                    File.Exists(Path.Combine(prev, "hellforge-mod.json")) || Directory.EnumerateDirectories(prev).Any())
+                var quarantineMarker = Path.Combine(bak, PackArtifactEngine.QuarantinedBackupMarker);
+                if (File.Exists(quarantineMarker))
                 {
-                    throw new InvalidDataException($"Appearance backup folder is not a valid flat cosmetic pack: {prev}");
-                }
-                using (var mDoc = JsonDocument.Parse(FileSafety.ReadMetadata(manifestPath, 4 * 1024 * 1024)))
-                {
-                    var guid = mDoc.RootElement.TryGetProperty("Guid", out var gEl) ? gEl.GetString() : null;
-                    if (string.IsNullOrWhiteSpace(guid) || !HellForgePack.IsOurPack("pack." + guid))
-                        throw new InvalidDataException($"Appearance backup manifest does not belong to a managed Clonedivers pack: {prev}");
+                    FileSafety.RejectLink(quarantineMarker);
+                    if (isActiveBak && requireActiveBackupValid)
+                        throw new InvalidDataException($"Active appearance backup is quarantined: {bak}");
+                    continue;
                 }
 
-                using var beforeDoc = JsonDocument.Parse(FileSafety.ReadMetadata(beforeJson, 4 * 1024 * 1024));
-                if (!beforeDoc.RootElement.TryGetProperty("files", out var filesEl) ||
-                    filesEl.Deserialize<List<PackBackupFile>>(HellForgePack.Json) is not { } backupFiles)
+                if (PackArtifactEngine.TryValidateOwnedBackupFolder(new DirectoryInfo(bak), out var recorded))
                 {
-                    throw new InvalidDataException($"Appearance backup inventory is malformed: {beforeJson}");
+                    SealRecognizedFlatInventory(prev, recorded.Keys);
                 }
-                SealRecognizedFlatInventory(prev, backupFiles.Select(f => f.Relative));
+                else if (isActiveBak)
+                {
+                    if (requireActiveBackupValid)
+                        throw new InvalidDataException($"Active appearance backup inventory is missing or invalid: {bak}");
+                }
+                else if (!referencedBackups.Contains(normalizedBak))
+                {
+                    TryQuarantineIncompleteBackup(bak);
+                }
+            }
+        }
+
+        static void TryQuarantineIncompleteBackup(string bakPath)
+        {
+            try
+            {
+                var markerPath = Path.Combine(bakPath, PackArtifactEngine.QuarantinedBackupMarker);
+                FileSafety.RejectLink(markerPath);
+                if (!File.Exists(markerPath))
+                {
+                    using var marker = new FileStream(markerPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
             }
         }
     }

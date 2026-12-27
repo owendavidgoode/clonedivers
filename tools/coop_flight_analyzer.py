@@ -1059,6 +1059,24 @@ def _pick(d: dict[str, Any], *keys: str) -> Any:
     return None
 
 
+def _pick_str(d: dict[str, Any], *keys: str) -> str | None:
+    for k in keys:
+        val = d.get(k)
+        if isinstance(val, str):
+            stripped = val.strip()
+            if stripped:
+                return stripped
+    return None
+
+
+def _pick_int(d: dict[str, Any], *keys: str) -> int | None:
+    for k in keys:
+        val = d.get(k)
+        if isinstance(val, int) and not isinstance(val, bool):
+            return int(val)
+    return None
+
+
 def _count_backend_missions(record: dict[str, Any]) -> tuple[int | None, int | None]:
     reqs = _pick(record, "backendRequests", "backend_requests")
     if not isinstance(reqs, list):
@@ -1085,26 +1103,29 @@ def normalize_session_record(record: dict[str, Any], default_id: str = "session-
         _pick(record, "runId", "run_id", "sessionId", "session_id", "id") or default_id
     )
     exit_raw = _pick(record, "exit_code", "exitCode", "gameExitCode", "sandboxExit")
-    try:
-        exit_code = int(exit_raw) if exit_raw is not None else 0
-    except (TypeError, ValueError):
+    if isinstance(exit_raw, bool):
         exit_code = 0
+    else:
+        try:
+            exit_code = int(exit_raw) if exit_raw is not None else 0
+        except (TypeError, ValueError):
+            exit_code = 0
 
     dur_raw = _pick(record, "duration_sec", "durationSec", "observedSeconds", "durationSeconds")
-    duration_sec = float(dur_raw) if isinstance(dur_raw, (int, float)) else None
+    duration_sec = (
+        float(dur_raw)
+        if isinstance(dur_raw, (int, float)) and not isinstance(dur_raw, bool)
+        else None
+    )
 
-    m_start = _pick(record, "missions_started", "missionsStarted")
-    m_done = _pick(record, "missions_completed", "missionsCompleted")
+    m_start = _pick_int(record, "missions_started", "missionsStarted")
+    m_done = _pick_int(record, "missions_completed", "missionsCompleted")
     if m_start is None and m_done is None:
         b_start, b_done = _count_backend_missions(record)
         m_start, m_done = b_start, b_done
 
-    sq_raw = _pick(record, "squad_size", "squadSize", "maxPlayers", "playerCount")
-    squad_size = int(sq_raw) if isinstance(sq_raw, int) else None
-
-    flight_tag = _pick(record, "flight_recorder_tag", "flightRecorderTag")
-    if flight_tag is not None:
-        flight_tag = str(flight_tag).strip() or None
+    squad_size = _pick_int(record, "squad_size", "squadSize", "maxPlayers", "playerCount")
+    flight_tag = _pick_str(record, "flight_recorder_tag", "flightRecorderTag")
 
     log_chunks: list[str] = []
     for key in ("log_tail", "logTail", "log", "stdout", "stderr", "error", "failure", "cleanupError"):
@@ -1114,15 +1135,18 @@ def normalize_session_record(record: dict[str, Any], default_id: str = "session-
     for list_key in ("relevantLogLines", "RelevantLogLines", "logLines", "lines"):
         arr = record.get(list_key)
         if isinstance(arr, list):
-            log_chunks.extend(str(x) for x in arr if x)
+            log_chunks.extend(str(x) for x in arr if x is not None and str(x).strip())
 
-    status_summary = _pick(record, "status_summary", "statusSummary", "summary", "status")
-    if status_summary is not None:
-        status_summary = str(status_summary)
+    status_summary = _pick_str(record, "status_summary", "statusSummary", "summary", "status")
+    crash_class = _pick_str(record, "crash_class", "crashClass", "kind", "error_class")
 
-    crash_class = _pick(record, "crash_class", "crashClass", "kind", "error_class")
-    if crash_class is not None:
-        crash_class = str(crash_class)
+    raw_launcher_ver = _pick(record, "launcher_version", "launcherVersion")
+    launcher_version: str | None = None
+    if isinstance(raw_launcher_ver, str) and raw_launcher_ver.strip():
+        launcher_version = raw_launcher_ver.strip()
+    elif raw_launcher_ver is not None:
+        # Preserve non-string marker so _classify_era flags unsupported launcher_version metadata without crashing.
+        launcher_version = f"__invalid_type__:{type(raw_launcher_ver).__name__}"
 
     kind = "crash_report" if ("crash_class" in record or "log_tail" in record) else (
         "result_json" if ("runId" in record or "observedSeconds" in record or "backendRequests" in record) else "squad_session"
@@ -1131,20 +1155,20 @@ def normalize_session_record(record: dict[str, Any], default_id: str = "session-
     return NormalizedIncidentInput(
         source_kind=kind,
         incident_id=inc_id,
-        player=_pick(record, "player", "Player", "nickname"),
-        host_label=_pick(record, "host_label", "hostLabel"),
-        launcher_version=_pick(record, "launcher_version", "launcherVersion", "version"),
-        match_hash=_pick(record, "match_hash", "matchHash"),
-        mode=_pick(record, "mode", "Mode"),
-        director_mode=_pick(record, "director_mode", "directorMode"),
+        player=_pick_str(record, "player", "Player", "nickname"),
+        host_label=_pick_str(record, "host_label", "hostLabel"),
+        launcher_version=launcher_version,
+        match_hash=_pick_str(record, "match_hash", "matchHash"),
+        mode=_pick_str(record, "mode", "Mode"),
+        director_mode=_pick_str(record, "director_mode", "directorMode"),
         exit_code=exit_code,
         duration_sec=duration_sec,
-        missions_started=int(m_start) if isinstance(m_start, int) else None,
-        missions_completed=int(m_done) if isinstance(m_done, int) else None,
+        missions_started=m_start,
+        missions_completed=m_done,
         squad_size=squad_size,
         crash_class=crash_class,
         status_summary=status_summary,
-        received_utc=_pick(record, "received_utc", "completedUtc", "startedUtc"),
+        received_utc=_pick_str(record, "received_utc", "completedUtc", "startedUtc"),
         flight_tag=flight_tag,
         log_text="\n".join(log_chunks),
     )
@@ -1155,7 +1179,9 @@ def _clamp01(val: float) -> float:
 
 
 _CATALOG_REV_RE = re.compile(r"(?:^|[^a-z0-9])r(?P<rev>\d{2,3})-[0-9a-f]{4}\b", re.IGNORECASE)
-_SEMVER_PREFIX_RE = re.compile(r"^\s*v?(?P<maj>\d+)\.(?P<min>\d+)(?:\.(?P<pat>\d+))?")
+_LAUNCHER_SEMVER_RE = re.compile(
+    r"^\s*v?(?P<maj>\d+)\.(?P<min>\d+)\.(?P<pat>\d+)(?:[-+][A-Za-z0-9._-]+)?\s*$"
+)
 
 
 def _classify_era(
@@ -1164,27 +1190,35 @@ def _classify_era(
 ) -> tuple[str, str | None]:
     """Return ('legacy' | 'v29_plus' | 'conflict' | 'unknown', era_note_or_none)."""
     votes: list[tuple[str, bool]] = []
-    if inp.launcher_version:
-        mv = _SEMVER_PREFIX_RE.match(inp.launcher_version)
-        if mv:
-            tup = (int(mv.group("maj")), int(mv.group("min")), int(mv.group("pat") or 0))
-            votes.append((f"launcher_version={inp.launcher_version!r}", tup >= (2, 9, 0)))
-    if inp.match_hash:
+    unsupported_notes: list[str] = []
+    if inp.launcher_version is not None:
+        if not isinstance(inp.launcher_version, str) or inp.launcher_version.startswith("__invalid_type__:"):
+            unsupported_notes.append(f"non-string launcher_version ({inp.launcher_version!r})")
+        else:
+            mv = _LAUNCHER_SEMVER_RE.match(inp.launcher_version)
+            if mv and int(mv.group("maj")) >= 2:
+                tup = (int(mv.group("maj")), int(mv.group("min")), int(mv.group("pat")))
+                votes.append((f"launcher_version={inp.launcher_version!r}", tup >= (2, 9, 0)))
+            else:
+                unsupported_notes.append(f"unsupported launcher_version={inp.launcher_version!r}")
+    if isinstance(inp.match_hash, str) and inp.match_hash:
         mr = _CATALOG_REV_RE.search(inp.match_hash)
         if mr:
             votes.append((f"match_hash={inp.match_hash!r}", int(mr.group("rev")) >= 34))
+    log_blob = inp.log_text if isinstance(inp.log_text, str) else ""
     has_v29_log_markers = (
-        "CHAOS_UPSTREAM_HOST_CHANGED" in inp.log_text
-        or "cd29:" in inp.log_text
+        "CHAOS_UPSTREAM_HOST_CHANGED" in log_blob
+        or "cd29:" in log_blob
         or any(ev.trigger == "lobby_drop" and bool(ev.enriched_tag_meta) for ev in evs)
     )
     if has_v29_log_markers:
         votes.append(("v2.9/r34_log_markers=True", True))
 
     if not votes:
+        extra = f" (ignored {', '.join(unsupported_notes)})" if unsupported_notes else ""
         return (
             "unknown",
-            "No launcher_version or rNN-xxxx match_hash present in input; version-specific root-cause attribution (pre-v2.9.0/<=r33 defect vs v2.9.0+/r34+ behavior) is unverified.",
+            f"No launcher_version or rNN-xxxx match_hash present in input{extra}; version-specific root-cause attribution (pre-v2.9.0/<=r33 defect vs v2.9.0+/r34+ behavior) is unverified.",
         )
     if any(v for _, v in votes) and any(not v for _, v in votes):
         detail = ", ".join(lbl for lbl, _ in votes)
@@ -1885,25 +1919,62 @@ def analyze_admin_squad_export(
     export_data: dict[str, Any],
     min_confidence: float = 0.20,
 ) -> SquadExportReport:
-    """Correlate `/admin/squad` D1 JSON (`lobby`, `sessions`, `crashes`, `launcher_events`)."""
+    """Correlate `/admin/squad` D1 JSON (`lobby`, `sessions`, `recent_abnormal_sessions`, `crashes`, `launcher_events`)."""
     lobby = export_data.get("lobby") if isinstance(export_data.get("lobby"), list) else []
-    sessions = export_data.get("sessions") if isinstance(export_data.get("sessions"), list) else []
+    latest_sessions = export_data.get("sessions") if isinstance(export_data.get("sessions"), list) else []
+    abnormal_sessions = (
+        export_data.get("recent_abnormal_sessions")
+        if isinstance(export_data.get("recent_abnormal_sessions"), list)
+        else []
+    )
     crashes = export_data.get("crashes") if isinstance(export_data.get("crashes"), list) else []
     launcher_events = (
         export_data.get("launcher_events") if isinstance(export_data.get("launcher_events"), list) else []
     )
 
+    # Merge `sessions` (latest per player) and `recent_abnormal_sessions` (last 40 abnormal rows)
+    # by session ID so a player's later clean run never hides an earlier abnormal session.
+    sessions: list[dict[str, Any]] = []
+    by_session_id: dict[Any, int] = {}
+    seen_unidentified: set[tuple[Any, ...]] = set()
+    for s_row in [*latest_sessions, *abnormal_sessions]:
+        if not isinstance(s_row, dict):
+            continue
+        raw_id = s_row.get("id") if s_row.get("id") is not None else _pick(s_row, "runId", "run_id", "sessionId", "session_id")
+        if raw_id is not None and not isinstance(raw_id, (dict, list)):
+            norm_key = str(raw_id)
+            if norm_key in by_session_id:
+                existing = sessions[by_session_id[norm_key]]
+                for k, v in s_row.items():
+                    if existing.get(k) in (None, "") and v not in (None, ""):
+                        existing[k] = v
+                continue
+            by_session_id[norm_key] = len(sessions)
+            sessions.append(dict(s_row))
+        else:
+            fallback_sig = (
+                s_row.get("player"),
+                s_row.get("received_utc"),
+                s_row.get("exit_code"),
+                s_row.get("flight_recorder_tag"),
+                s_row.get("match_hash"),
+            )
+            if fallback_sig in seen_unidentified:
+                continue
+            seen_unidentified.add(fallback_sig)
+            sessions.append(dict(s_row))
+
     # 1. Check active lobby presence rows for pack/mode/optional_mask drift across playing squadmates
     lobby_mismatches: list[dict[str, Any]] = []
     if len(lobby) >= 2:
-        modes = sorted({str(r.get("mode") or "") for r in lobby if r.get("mode")})
-        hashes = sorted({str(r.get("match_hash") or "") for r in lobby if r.get("match_hash")})
-        masks = sorted({str(r.get("optional_mask") or "") for r in lobby if r.get("optional_mask")})
-        directors = sorted({str(r.get("director_mode") or "") for r in lobby if r.get("director_mode")})
+        modes = sorted({str(r.get("mode") or "") for r in lobby if isinstance(r, dict) and r.get("mode")})
+        hashes = sorted({str(r.get("match_hash") or "") for r in lobby if isinstance(r, dict) and r.get("match_hash")})
+        masks = sorted({str(r.get("optional_mask") or "") for r in lobby if isinstance(r, dict) and r.get("optional_mask")})
+        directors = sorted({str(r.get("director_mode") or "") for r in lobby if isinstance(r, dict) and r.get("director_mode")})
         if len(hashes) > 1 or len(masks) > 1 or len(modes) > 1:
             lobby_mismatches.append(
                 {
-                    "players": [r.get("player") for r in lobby],
+                    "players": [r.get("player") for r in lobby if isinstance(r, dict)],
                     "modes": modes,
                     "match_hashes": hashes,
                     "optional_masks": masks,
@@ -1912,46 +1983,57 @@ def analyze_admin_squad_export(
                 }
             )
 
-    # 2. Normalize sessions and merge matching player crash_reports (within 15 min & same player)
-    norm_sessions: list[NormalizedIncidentInput] = []
+    # 2. Normalize merged sessions and pair each crash_report to its best matching session
+    #    (same player & compatible match_hash within 15 min, preferring abnormal sessions and smallest |dt|
+    #    so a later clean session never steals a crash from an earlier abnormal session).
+    norm_sessions: list[NormalizedIncidentInput] = [
+        normalize_session_record(s_row, default_id=f"session-{s_row.get('id', idx)}")
+        for idx, s_row in enumerate(sessions)
+    ]
+    session_timestamps = [_parse_iso_ts(inp.received_utc) for inp in norm_sessions]
     matched_crash_indices: set[int] = set()
+    claimed_session_indices: set[int] = set()
 
-    for idx, s_row in enumerate(sessions):
-        if not isinstance(s_row, dict):
+    for c_idx, c_row in enumerate(crashes):
+        if not isinstance(c_row, dict):
             continue
-        inp = normalize_session_record(s_row, default_id=f"session-{s_row.get('id', idx)}")
-        s_ts = _parse_iso_ts(inp.received_utc)
+        c_player = _pick_str(c_row, "player", "Player", "nickname")
+        c_hash = _pick_str(c_row, "match_hash", "matchHash")
+        c_ts = _parse_iso_ts(_pick_str(c_row, "received_utc", "completedUtc", "startedUtc"))
 
-        best_c_idx: int | None = None
-        best_dt = 900.0  # 15-minute correlation window
-        for c_idx, c_row in enumerate(crashes):
-            if c_idx in matched_crash_indices or not isinstance(c_row, dict):
+        best_s_idx: int | None = None
+        best_rank: tuple[int, float] | None = None
+        for s_idx, inp in enumerate(norm_sessions):
+            if s_idx in claimed_session_indices:
                 continue
-            if c_row.get("player") != inp.player:
+            if inp.player != c_player:
                 continue
-            if inp.match_hash and c_row.get("match_hash") and c_row.get("match_hash") != inp.match_hash:
+            if inp.match_hash and c_hash and inp.match_hash != c_hash:
                 continue
-            c_ts = _parse_iso_ts(c_row.get("received_utc"))
+            s_ts = session_timestamps[s_idx]
             if s_ts is not None and c_ts is not None:
                 dt = abs(c_ts - s_ts)
-                if dt <= best_dt:
-                    best_dt = dt
-                    best_c_idx = c_idx
-            elif best_c_idx is None:
-                best_c_idx = c_idx
+                if dt > 900.0:
+                    continue
+            else:
+                dt = 900.0
+            is_clean_candidate = 0 if (inp.exit_code != 0 or bool(inp.flight_tag)) else 1
+            rank = (is_clean_candidate, dt)
+            if best_rank is None or rank < best_rank:
+                best_rank = rank
+                best_s_idx = s_idx
 
-        if best_c_idx is not None:
-            matched_crash_indices.add(best_c_idx)
-            c_row = crashes[best_c_idx]
-            inp.crash_class = inp.crash_class or c_row.get("crash_class")
-            if inp.exit_code == 0 and isinstance(c_row.get("exit_code"), int):
-                inp.exit_code = int(c_row["exit_code"])
-            c_tail = str(c_row.get("log_tail") or "")
-            c_sum = str(c_row.get("summary") or "")
-            merged_logs = "\n".join(x for x in (inp.log_text, c_sum, c_tail) if x)
-            inp.log_text = merged_logs
-
-        norm_sessions.append(inp)
+        if best_s_idx is not None:
+            matched_crash_indices.add(c_idx)
+            claimed_session_indices.add(best_s_idx)
+            inp = norm_sessions[best_s_idx]
+            inp.crash_class = inp.crash_class or _pick_str(c_row, "crash_class", "crashClass")
+            c_exit = _pick_int(c_row, "exit_code", "exitCode")
+            if inp.exit_code == 0 and c_exit is not None:
+                inp.exit_code = c_exit
+            c_tail = str(c_row.get("log_tail") or "") if isinstance(c_row.get("log_tail"), str) else ""
+            c_sum = str(c_row.get("summary") or "") if isinstance(c_row.get("summary"), str) else ""
+            inp.log_text = "\n".join(x for x in (inp.log_text, c_sum, c_tail) if x)
 
     # Standalone crash reports not paired with a latest-per-player session row (recall RN=1 in /admin/squad!)
     for c_idx, c_row in enumerate(crashes):
@@ -2046,8 +2128,10 @@ def analyze_any(
 ) -> SquadExportReport | list[IncidentReport]:
     """Analyze an `/admin/squad` dict, session-history list, single session dict, or raw log text."""
     if isinstance(payload, dict):
-        if any(k in payload for k in ("sessions", "crashes", "lobby", "launcher_events")) and isinstance(
-            payload.get("sessions", []), list
+        if (
+            any(k in payload for k in ("sessions", "recent_abnormal_sessions", "crashes", "lobby", "launcher_events"))
+            and isinstance(payload.get("sessions", []), list)
+            and isinstance(payload.get("recent_abnormal_sessions", []), list)
         ):
             return analyze_admin_squad_export(payload, min_confidence=min_confidence)
         inp = normalize_session_record(payload, default_id=source_label)

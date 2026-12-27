@@ -1722,12 +1722,28 @@ public static class Pack
             const FileShare share = FileShare.ReadWrite | FileShare.Delete;
             try
             {
-                using var handle = OperatingSystem.IsWindows()
-                    ? CreateFile(path, readAttributes, share, IntPtr.Zero, FileMode.Open, 0, IntPtr.Zero)
-                    : File.OpenHandle(path, FileMode.Open, FileAccess.Read, share);
-                return handle.IsInvalid ? null : Read(handle);
+                if (OperatingSystem.IsWindows())
+                {
+                    var handle = CreateFile(path, readAttributes, share, IntPtr.Zero, FileMode.Open, 0, IntPtr.Zero);
+                    if (handle.IsInvalid && path.Length >= 240)
+                    {
+                        handle.Dispose();
+                        var full = Path.GetFullPath(path);
+                        if (!full.StartsWith(@"\\?\", StringComparison.Ordinal) && !full.StartsWith(@"\\.\", StringComparison.Ordinal))
+                        {
+                            var extended = full.StartsWith(@"\\", StringComparison.Ordinal)
+                                ? @"\\?\UNC\" + full[2..]
+                                : @"\\?\" + full;
+                            handle = CreateFile(extended, readAttributes, share, IntPtr.Zero, FileMode.Open, 0, IntPtr.Zero);
+                        }
+                    }
+                    using (handle)
+                        return handle.IsInvalid ? null : Read(handle);
+                }
+                using var unixHandle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, share);
+                return unixHandle.IsInvalid ? null : Read(unixHandle);
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or PlatformNotSupportedException or ArgumentException)
             { return null; } // No stable identity. Fall back to hashing.
         }
 

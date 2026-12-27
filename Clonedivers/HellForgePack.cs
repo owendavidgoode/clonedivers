@@ -571,9 +571,10 @@ public static class HellForgePack
             throw new IOException($"Not enough space to prepare the pack files: {Pack.FormatBytes(needed)} needed for this copy including working space, {Pack.FormatBytes(Math.Max(0, free))} available. Free space on this drive, then try again.");
         ct.ThrowIfCancellationRequested();
         var started = DateTime.UtcNow;
-        var inFlightTargets = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>(PlatformPaths.Comparer);
+        var inFlightTargets = new System.Collections.Concurrent.ConcurrentDictionary<string, (bool HasSnapshot, Pack.FileSnapshot? Snapshot)>(PlatformPaths.Comparer);
         bool createdOutputDir = false;
         int ownedVerifiedFiles = 0;
+        int foreignMetadataDetected = 0;
         try
         {
             RejectInstallationOutput(cache);
@@ -595,7 +596,7 @@ public static class HellForgePack
                 (target, active) =>
                 {
                     if (target == null) return;
-                    if (active) inFlightTargets[target] = 1;
+                    if (active) inFlightTargets[target] = (false, null);
                     else
                     {
                         inFlightTargets.TryRemove(target, out _);
@@ -607,25 +608,33 @@ public static class HellForgePack
                         }
                     }
                 },
-                availableBytes, downloadFile, bytes, downloadWithProgress, richProgress);
+                availableBytes, downloadFile, bytes, downloadWithProgress, richProgress,
+                recordOwnedSnapshot: (target, snap) => inFlightTargets[target] = (true, snap),
+                disownTarget: target =>
+                {
+                    inFlightTargets.TryRemove(target, out _);
+                    Interlocked.Exchange(ref foreignMetadataDetected, 1);
+                });
             try { PruneAbandonedExports(plan, started); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException) { }
         }
         catch
         {
             // Keep verified files for the next plan to reuse; drop only files and directories created
-            // by THIS export attempt (never touch directories, files, or metadata owned by another writer).
+            // by THIS export attempt whose FileSnapshot identity still matches our handle-captured snapshot.
             try
             {
-                foreach (var path in inFlightTargets.Keys)
-                    PackArtifactEngine.DeleteFileClearingReadOnly(path);
+                foreach (var (path, owned) in inFlightTargets)
+                    PackArtifactEngine.DeleteOwnedFileIfSameIdentity(path, owned.HasSnapshot, owned.Snapshot);
                 if (createdOutputDir && Directory.Exists(plan.Output))
                 {
                     if (!Directory.EnumerateFileSystemEntries(plan.Output).Any())
                     {
                         Directory.Delete(plan.Output);
                     }
-                    else if (Volatile.Read(ref ownedVerifiedFiles) > 0 && IsLauncherExport(Path.GetFileName(plan.Output)))
+                    else if (Volatile.Read(ref ownedVerifiedFiles) > 0 &&
+                             Volatile.Read(ref foreignMetadataDetected) == 0 &&
+                             IsLauncherExport(Path.GetFileName(plan.Output)))
                     {
                         // Never clear ReadOnly on retained verified hardlinks in plan.Output: hardlinks share
                         // inode attributes with managed immutable source blobs. Only write the resume marker.
@@ -663,7 +672,9 @@ public static class HellForgePack
     static async Task ExportFilesAsync(Plan plan, bool download, string cache, IProgress<string>? progress, CancellationToken ct, Action<string?, bool> writing,
         Func<string, long?> availableBytes, Func<PackFile, string, CancellationToken, Task>? downloadFile, IProgress<(long Done, long Total)>? bytes,
         Func<PackFile, string, IProgress<(long Done, long Total)>, CancellationToken, Task>? downloadWithProgress,
-        IProgress<OperationProgress>? richProgress = null)
+        IProgress<OperationProgress>? richProgress = null,
+        Action<string, Pack.FileSnapshot?>? recordOwnedSnapshot = null,
+        Action<string>? disownTarget = null)
     {
         var written = new List<(string TargetPath, string Hash, long Size, Pack.FileSnapshot? ExactSnapshot)>();
         var writtenGate = new object();
@@ -979,29 +990,65 @@ public static class HellForgePack
                 });
         }
 
+        static bool SameCreatedInode(Pack.FileSnapshot createdHandleSnap, Pack.FileSnapshot postCloseSnap, long expectedLength) =>
+            createdHandleSnap.Length == expectedLength &&
+            postCloseSnap.Length == expectedLength &&
+            createdHandleSnap.Volume == postCloseSnap.Volume &&
+            createdHandleSnap.IdLow == postCloseSnap.IdLow &&
+            createdHandleSnap.IdHigh == postCloseSnap.IdHigh &&
+            createdHandleSnap.Created == postCloseSnap.Created;
+
         var manifestPath = FileSafety.Child(plan.Output, "manifest.json");
         var manifestBytes = ExportManifest(plan.Selection);
+        Pack.FileSnapshot? manifestHandleSnap;
         await using (var manifestStream = new FileStream(manifestPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
         {
             writing(manifestPath, true);
             await manifestStream.WriteAsync(manifestBytes, ct);
             await manifestStream.FlushAsync(ct);
+            manifestStream.Flush(flushToDisk: true);
+            manifestHandleSnap = PackArtifactEngine.ReadHandleSnapshot(manifestPath, manifestStream.SafeFileHandle);
         }
+        var manifestSnap = PackArtifactEngine.ReadSnapshot(manifestPath);
+        if (manifestHandleSnap is not { } mAnchor ||
+            manifestSnap is not { } mPostClose ||
+            !SameCreatedInode(mAnchor, mPostClose, manifestBytes.Length))
+        {
+            disownTarget?.Invoke(manifestPath);
+            throw new InvalidDataException("Export manifest changed immediately after creation.");
+        }
+        recordOwnedSnapshot?.Invoke(manifestPath, manifestSnap);
 
         var receiptPath = FileSafety.Child(plan.Output, ReceiptName);
         var receiptTemp = receiptPath + ".tmp";
+        var receiptBytes = JsonSerializer.SerializeToUtf8Bytes(new Receipt { Selection = plan.Selection }, Json);
         FileSafety.RejectLink(receiptTemp);
         bool createdReceiptTemp = false;
+        bool capturedReceiptTempSnap = false;
+        Pack.FileSnapshot? receiptTempSnap = null;
         try
         {
+            Pack.FileSnapshot? receiptHandleSnap;
             await using (var receiptFile = new FileStream(receiptTemp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 createdReceiptTemp = true;
                 writing(receiptTemp, true);
-                await JsonSerializer.SerializeAsync(receiptFile, new Receipt { Selection = plan.Selection }, Json, ct);
+                await receiptFile.WriteAsync(receiptBytes, ct);
                 await receiptFile.FlushAsync(ct);
                 receiptFile.Flush(flushToDisk: true);
+                receiptHandleSnap = PackArtifactEngine.ReadHandleSnapshot(receiptTemp, receiptFile.SafeFileHandle);
             }
+            receiptTempSnap = PackArtifactEngine.ReadSnapshot(receiptTemp);
+            if (receiptHandleSnap is not { } rAnchor ||
+                receiptTempSnap is not { } rPostClose ||
+                !SameCreatedInode(rAnchor, rPostClose, receiptBytes.Length))
+            {
+                createdReceiptTemp = false;
+                disownTarget?.Invoke(receiptTemp);
+                throw new InvalidDataException("Export receipt staging file changed immediately after creation.");
+            }
+            capturedReceiptTempSnap = true;
+            recordOwnedSnapshot?.Invoke(receiptTemp, receiptTempSnap);
             ct.ThrowIfCancellationRequested();
             BeforeExportSealForTests?.Invoke(plan.Output);
 
@@ -1072,11 +1119,79 @@ public static class HellForgePack
                     }));
             }
 
+            // Re-verify manifest.json identity and exact payload bytes before receipt publication;
+            // if replaced or altered by a competing writer, disown it so cleanup never deletes foreign bytes.
+            FileSafety.RejectLink(manifestPath);
+            if (!File.Exists(manifestPath))
+            {
+                disownTarget?.Invoke(manifestPath);
+                throw new InvalidDataException("Export manifest disappeared before receipt publication.");
+            }
+            await using (var manifestVerify = new FileStream(manifestPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                var observedManifestSnap = PackArtifactEngine.ReadHandleSnapshot(manifestPath, manifestVerify.SafeFileHandle);
+                if (manifestSnap is not { } expectedManifest ||
+                    observedManifestSnap is not { } actualManifest ||
+                    actualManifest != expectedManifest ||
+                    manifestVerify.Length != manifestBytes.Length)
+                {
+                    disownTarget?.Invoke(manifestPath);
+                    throw new InvalidDataException("Export manifest changed before receipt publication.");
+                }
+                var manifestCheckBuf = new byte[manifestBytes.Length];
+                await manifestVerify.ReadExactlyAsync(manifestCheckBuf, ct);
+                if (!manifestCheckBuf.AsSpan().SequenceEqual(manifestBytes))
+                {
+                    disownTarget?.Invoke(manifestPath);
+                    throw new InvalidDataException("Export manifest content changed before receipt publication.");
+                }
+            }
+
+            // Hold receiptTemp open with FileShare.Read | FileShare.Delete (denying FileShare.Write while permitting
+            // atomic rename) across identity/byte verification and File.Move so a competing replacement is never published or deleted.
+            FileSafety.RejectLink(receiptTemp);
+            if (!File.Exists(receiptTemp))
+            {
+                createdReceiptTemp = false;
+                disownTarget?.Invoke(receiptTemp);
+                throw new InvalidDataException("Export receipt staging file disappeared before publication.");
+            }
             FileSafety.RejectLink(receiptPath);
-            File.Move(receiptTemp, receiptPath, overwrite: false);
-            createdReceiptTemp = false;
-            writing(receiptTemp, false);
-            writing(receiptPath, true);
+            await using (var receiptVerify = new FileStream(receiptTemp, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+            {
+                var observedReceiptSnap = PackArtifactEngine.ReadHandleSnapshot(receiptTemp, receiptVerify.SafeFileHandle);
+                if (receiptTempSnap is not { } expectedReceipt ||
+                    observedReceiptSnap is not { } actualReceipt ||
+                    actualReceipt != expectedReceipt ||
+                    receiptVerify.Length != receiptBytes.Length)
+                {
+                    createdReceiptTemp = false;
+                    disownTarget?.Invoke(receiptTemp);
+                    throw new InvalidDataException("Export receipt staging file changed before publication.");
+                }
+                var receiptCheckBuf = new byte[receiptBytes.Length];
+                await receiptVerify.ReadExactlyAsync(receiptCheckBuf, ct);
+                if (!receiptCheckBuf.AsSpan().SequenceEqual(receiptBytes))
+                {
+                    createdReceiptTemp = false;
+                    disownTarget?.Invoke(receiptTemp);
+                    throw new InvalidDataException("Export receipt staging content changed before publication.");
+                }
+
+                File.Move(receiptTemp, receiptPath, overwrite: false);
+                createdReceiptTemp = false;
+                writing(receiptTemp, false);
+
+                var publishedReceiptSnap = PackArtifactEngine.ReadSnapshot(receiptPath);
+                if (publishedReceiptSnap is not { } pubSnap ||
+                    !expectedReceipt.MatchesInodeAndWriteTime(pubSnap, receiptBytes.Length))
+                {
+                    disownTarget?.Invoke(receiptPath);
+                    throw new InvalidDataException("Export receipt changed identity during publication.");
+                }
+                writing(receiptPath, true);
+                recordOwnedSnapshot?.Invoke(receiptPath, pubSnap);
+            }
 
             if (cacheFile != null)
             {
@@ -1096,15 +1211,14 @@ public static class HellForgePack
         {
             if (createdReceiptTemp)
             {
-                try { if (File.Exists(receiptTemp)) PackArtifactEngine.DeleteFileClearingReadOnly(receiptTemp); }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+                PackArtifactEngine.DeleteOwnedFileIfSameIdentity(receiptTemp, capturedReceiptTempSnap, receiptTempSnap);
                 writing(receiptTemp, false);
             }
         }
     }
     internal sealed class ByteProgress(Action<(long Done, long Total)> report) : IProgress<(long Done, long Total)>
     { public void Report((long Done, long Total) value) => report(value); }
-    static byte[] ExportManifest(Selection selection)
+    internal static byte[] ExportManifest(Selection selection)
     {
         var name = selection.Mode == "empire" ? "EmpireDivers" : "Clonedivers";
         return JsonSerializer.SerializeToUtf8Bytes(new {

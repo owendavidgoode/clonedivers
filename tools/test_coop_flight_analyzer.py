@@ -349,6 +349,90 @@ class TestAdminSquadExportCorrelator(unittest.TestCase):
         self.assertIn("lobby_host_departure_drop", echo_sigs)
         self.assertGreaterEqual(echo_sigs["authority_handoff_race"].confidence, 0.85)
 
+    def test_merges_recent_abnormal_sessions_without_hiding_behind_later_clean_run(self) -> None:
+        payload = {
+            "lobby": [],
+            "sessions": [
+                {
+                    "id": 205,
+                    "received_utc": "2026-12-26T20:15:00Z",
+                    "player": "HostRex",
+                    "launcher_version": "2.9.0",
+                    "match_hash": "r34-2142",
+                    "exit_code": 0,
+                    "missions_started": 1,
+                    "missions_completed": 1,
+                    "squad_size": 2,
+                    "flight_recorder_tag": "",
+                },
+                {
+                    "id": 199,
+                    "received_utc": "2026-12-26T20:10:12Z",
+                    "player": "JoinerEcho",
+                    "host_label": "HostRex",
+                    "launcher_version": "2.9.0",
+                    "match_hash": "r34-2142",
+                    "exit_code": 0,
+                    "missions_started": 1,
+                    "missions_completed": 0,
+                    "squad_size": 2,
+                    "flight_recorder_tag": "trig=lobby_drop(w4,MN,J,p1,bk0)",
+                },
+            ],
+            "recent_abnormal_sessions": [
+                {
+                    "id": 199,  # duplicate ID already in `sessions` -> must deduplicate!
+                    "received_utc": "2026-12-26T20:10:12Z",
+                    "player": "JoinerEcho",
+                    "host_label": "HostRex",
+                    "launcher_version": "2.9.0",
+                    "match_hash": "r34-2142",
+                    "exit_code": 0,
+                    "missions_started": 1,
+                    "missions_completed": 0,
+                    "squad_size": 2,
+                    "flight_recorder_tag": "trig=lobby_drop(w4,MN,J,p1,bk0)",
+                },
+                {
+                    "id": 198,  # earlier abnormal session for HostRex superseded in `sessions` by clean #205!
+                    "received_utc": "2026-12-26T20:10:00Z",
+                    "player": "HostRex",
+                    "host_label": "HostRex",
+                    "launcher_version": "2.9.0",
+                    "match_hash": "r34-2142",
+                    "exit_code": -1073741819,
+                    "missions_started": 1,
+                    "missions_completed": 0,
+                    "squad_size": 2,
+                    "flight_recorder_tag": "trig=fault(AV,g+0x684A70)",
+                },
+            ],
+            "crashes": [
+                {
+                    "id": 77,
+                    "received_utc": "2026-12-26T20:10:02Z",
+                    "player": "HostRex",
+                    "launcher_version": "2.9.0",
+                    "match_hash": "r34-2142",
+                    "exit_code": -1073741819,
+                    "crash_class": "InPlayAccessViolation",
+                    "summary": "Fault in game.dll+0x684A70",
+                    "log_tail": "clean-exit flight_recorder: trig=fault(AV,g+0x684A70) ph=MNw3,H,p2 gt=900 t=910 g=po1 bc=PO(1)-50ms|FL(AV)-0ms@t910",
+                }
+            ],
+            "launcher_events": [],
+        }
+        report = cfa.analyze_any(payload)
+        assert isinstance(report, cfa.SquadExportReport)
+        self.assertEqual(report.total_sessions, 3)  # #205, #199 (deduped), #198!
+        by_id = {inc.incident_id: inc for inc in report.incidents}
+        self.assertIn("205", by_id)
+        self.assertIn("199", by_id)
+        self.assertIn("198", by_id)
+        self.assertEqual(by_id["205"].primary_signature, "clean_coop_or_solo_session")
+        self.assertEqual(by_id["198"].primary_signature, "native_guard_fault_or_oob")
+        self.assertFalse(by_id["198"].flight_events[0].is_truncated_tag)
+
 
 class TestVerifiedCallSitesAgainstWorktree(unittest.TestCase):
     @unittest.skipUnless((REPO_ROOT / "forge-mods").exists(), "repository primary sources not present")
@@ -471,6 +555,22 @@ class TestVerifiedCallSitesAgainstWorktree(unittest.TestCase):
         l_match = {m.signature: m for m in legacy_cap[0].matches}["seat_escrow_leak"]
         self.assertIn("Pre-v2.9.0", l_match.summary)
         self.assertEqual(l_match.severity, "high")
+
+        # Generic JSON `version` fields (e.g. `"version": "1.0"` or numeric `"version": 1`) or non-string /
+        # unsupported `launcher_version` values MUST NOT crash with TypeError or trigger false legacy diagnoses!
+        for generic_payload in (
+            {"version": "1.0", "log_tail": "SUPPORT_SQUAD_REFUSED: SEAF Stealth Squad: custom squad limit reached (18 troops)"},
+            {"version": 1, "log_tail": "SUPPORT_SQUAD_REFUSED: SEAF Stealth Squad: custom squad limit reached (18 troops)"},
+            {"launcher_version": 1, "log_tail": "SUPPORT_SQUAD_REFUSED: SEAF Stealth Squad: custom squad limit reached (18 troops)"},
+            {"launcher_version": "1.0", "log_tail": "SUPPORT_SQUAD_REFUSED: SEAF Stealth Squad: custom squad limit reached (18 troops)"},
+        ):
+            gen_rep = cfa.analyze_any(generic_payload)
+            assert isinstance(gen_rep, list)
+            gen_inc = gen_rep[0]
+            self.assertTrue(any("unverified" in b.lower() for b in gen_inc.telemetry_blind_spots))
+            gen_match = {m.signature: m for m in gen_inc.matches}["seat_escrow_leak"]
+            self.assertIn("Unverified version era", gen_match.summary)
+            self.assertNotIn("Pre-v2.9.0", gen_match.summary)
 
     @unittest.skipUnless(WT_V28_ROOT.exists(), "wt-v28 read-only reference worktree not present")
     def test_exact_interior_hazard_lines_match_wt_v28(self) -> None:

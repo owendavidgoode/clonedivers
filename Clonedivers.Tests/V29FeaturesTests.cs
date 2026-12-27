@@ -806,6 +806,151 @@ internal static class V29FeaturesTests
               badCliErr.ToString().Contains("outside this installation", StringComparison.OrdinalIgnoreCase) &&
               (File.GetAttributes(extCliVictim) & FileAttributes.ReadOnly) == 0,
             "RestorePackChangeAsync and ResealManagedImmutableFolders reject out-of-bounds CLI folders without mutating external file attributes");
+
+        // 7) Post-creation metadata replacement race (injected via BeforeExportSealForTests AFTER manifest.json and
+        //    clonedivers-export.json.tmp handles close): ExportAsync MUST reject publication without promoting replaced
+        //    .tmp to clonedivers-export.json AND MUST preserve the competing writer's replaced file bytes!
+        foreach (var postCreateLeaf in new[] { HellForgePack.ReceiptName + ".tmp", "manifest.json" })
+        {
+            var postMetaDir = Path.Combine(prefetchRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
+            var postMetaVictim = Path.Combine(postMetaDir, postCreateLeaf);
+            var foreignMetaBytes = Encoding.UTF8.GetBytes("{\"owner\":\"foreign-post-create-" + postCreateLeaf + "\"}");
+            var postMetaPlan = new HellForgePack.Plan(
+                selection with { Files = [files[1]] },
+                postMetaDir,
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [files[1].Sha256] = steamCommonFile });
+            bool replacedPostCreate = false;
+            Exception? postMetaErr = null;
+            HellForgePack.BeforeExportSealForTests = outDir =>
+            {
+                if (!string.Equals(Path.GetFullPath(outDir), Path.GetFullPath(postMetaDir), PlatformPaths.Comparison))
+                    return;
+                replacedPostCreate = File.Exists(postMetaVictim);
+                var swap = postMetaVictim + ".foreign-swap";
+                File.WriteAllBytes(swap, foreignMetaBytes);
+                File.Move(swap, postMetaVictim, overwrite: true);
+            };
+            try
+            {
+                await HellForgePack.ExportAsync(postMetaPlan, download: false, progress: null, ct: CancellationToken.None, availableBytes: _ => long.MaxValue);
+            }
+            catch (InvalidDataException ex) { postMetaErr = ex; }
+            finally { HellForgePack.BeforeExportSealForTests = null; }
+
+            check(replacedPostCreate &&
+                  postMetaErr != null &&
+                  !File.Exists(Path.Combine(postMetaDir, HellForgePack.ReceiptName)) &&
+                  File.Exists(postMetaVictim) &&
+                  File.ReadAllBytes(postMetaVictim).SequenceEqual(foreignMetaBytes),
+                $"HellForgePack.ExportAsync detects post-creation '{postCreateLeaf}' replacement before receipt publication and preserves competing bytes");
+            HellForgePack.DeleteStorageFolder(prefetchRoot, postMetaDir);
+        }
+
+        // 8) Interrupted backup (previous-pack created before before.json was published) & damaged historical
+        //    backups/exports during resealing:
+        //    - Active backup missing before.json MUST fail closed with InvalidDataException.
+        //    - Unrelated interrupted backup missing before.json MUST be quarantined without breaking subsequent
+        //      imports or rollbacks and without marking unvalidated files ReadOnly.
+        //    - Damaged historical backups (mismatched SHA / extra file) and damaged historical exports (extra file)
+        //      rejected by IsManagedImmutableBlobSource MUST ALSO be skipped by ResealManagedImmutableFolders without
+        //      mutating file attributes!
+        var activeIncompleteName = "20261227-043500-" + Guid.NewGuid().ToString("N");
+        var activeIncompleteBak = Path.Combine(resealClient.CacheRoot, "backups", activeIncompleteName);
+        var activeIncompletePrev = Path.Combine(activeIncompleteBak, "previous-pack");
+        Directory.CreateDirectory(activeIncompletePrev);
+        var activeIncompleteBlob = Path.Combine(activeIncompletePrev, files[2].Name);
+        await File.WriteAllBytesAsync(activeIncompleteBlob, payloads[files[2].Sha256]);
+        await File.WriteAllTextAsync(Path.Combine(activeIncompletePrev, "manifest.json"), JsonSerializer.Serialize(new { Version = 1, Guid = packGuid, Name = "Interrupted Active" }));
+        bool activeIncompleteRejected = false;
+        try
+        {
+            resealClient.ResealManagedImmutableFolders(activeBackupDir: activeIncompleteBak, requireActiveBackupValid: true);
+        }
+        catch (InvalidDataException) { activeIncompleteRejected = true; }
+        check(activeIncompleteRejected && (File.GetAttributes(activeIncompleteBlob) & FileAttributes.ReadOnly) == 0,
+            "ResealManagedImmutableFolders fails closed when the active transaction backup is missing before.json");
+
+        // Now run reseal for an UNRELATED transaction: activeIncompleteBak becomes an unrelated interrupted backup,
+        // so it must be quarantined to backups/quarantined-<name> without throwing or marking its blob ReadOnly!
+        var damagedHistBakName = "20261227-043501-" + Guid.NewGuid().ToString("N");
+        var damagedHistBak = Path.Combine(resealClient.CacheRoot, "backups", damagedHistBakName);
+        var damagedHistPrev = Path.Combine(damagedHistBak, "previous-pack");
+        Directory.CreateDirectory(damagedHistPrev);
+        var damagedHistBlob = Path.Combine(damagedHistPrev, files[3].Name);
+        await File.WriteAllBytesAsync(damagedHistBlob, payloads[files[3].Sha256]);
+        var damagedHistManifest = Path.Combine(damagedHistPrev, "manifest.json");
+        await File.WriteAllTextAsync(damagedHistManifest, JsonSerializer.Serialize(new { Version = 1, Guid = packGuid, Name = "Damaged Historical" }));
+        await File.WriteAllTextAsync(Path.Combine(damagedHistBak, "before.json"), JsonSerializer.Serialize(new
+        {
+            files = new[]
+            {
+                new { Relative = "manifest.json", Bytes = new FileInfo(damagedHistManifest).Length, Sha256 = await HellForgePack.HashAsync(damagedHistManifest) },
+                new { Relative = files[3].Name, Bytes = files[3].Size, Sha256 = new string('b', 64) } // mismatched SHA-256!
+            }
+        }, HellForgePack.Json));
+        await File.WriteAllBytesAsync(Path.Combine(damagedHistPrev, "extra_unrecorded.patch_0"), [1, 2, 3]);
+
+        var damagedHistExp = Path.Combine(resealClient.CacheRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
+        var damagedExpPlan = new HellForgePack.Plan(
+            selection with { Files = [files[1]] },
+            damagedHistExp,
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [files[1].Sha256] = steamCommonFile });
+        await HellForgePack.ExportAsync(damagedExpPlan, download: false, progress: null, ct: CancellationToken.None, availableBytes: _ => long.MaxValue);
+        var damagedExpBlob = Path.Combine(damagedHistExp, files[1].Name);
+        PackArtifactEngine.ClearReadOnlyIfPresent(damagedExpBlob);
+        await File.WriteAllBytesAsync(Path.Combine(damagedHistExp, "unexpected_extra.patch_0"), [7, 7, 7]);
+
+        resealClient.ResealManagedImmutableFolders();
+        check(Directory.Exists(activeIncompleteBak) &&
+              File.Exists(Path.Combine(activeIncompleteBak, PackArtifactEngine.QuarantinedBackupMarker)) &&
+              !PackArtifactEngine.IsManagedImmutableBlobSource(activeIncompleteBlob, files[2].Size, files[2].Sha256) &&
+              (File.GetAttributes(activeIncompleteBlob) & FileAttributes.ReadOnly) == 0,
+            "ResealManagedImmutableFolders quarantines unrelated interrupted backups missing before.json without throwing or sealing");
+        check(Directory.Exists(damagedHistBak) &&
+              File.Exists(Path.Combine(damagedHistBak, PackArtifactEngine.QuarantinedBackupMarker)) &&
+              !PackArtifactEngine.IsManagedImmutableBlobSource(damagedHistBlob, files[3].Size, files[3].Sha256) &&
+              (File.GetAttributes(damagedHistBlob) & FileAttributes.ReadOnly) == 0 &&
+              (File.GetAttributes(damagedExpBlob) & FileAttributes.ReadOnly) == 0,
+            "ResealManagedImmutableFolders shares ownership validation with staging and never marks damaged backup or export inventories ReadOnly");
+
+        // End-to-end rollback resilience with an unrelated interrupted backup present in CacheRoot/backups:
+        var rb2Root = Path.Combine(area, "rollback-interrupted-bak", "HellForge");
+        Directory.CreateDirectory(Path.Combine(rb2Root, "mods"));
+        var rb2Commands = new Clonedivers.ModeRollbackTests.Commands(rb2Root, "clonedivers");
+        var rb2InstalledPack = Path.Combine(rb2Root, "mods", "pack." + packGuid);
+        File.Delete(Path.Combine(rb2InstalledPack, "sentinel"));
+        await File.WriteAllTextAsync(Path.Combine(rb2InstalledPack, "manifest.json"), JsonSerializer.Serialize(new { Version = 1, Guid = packGuid, Name = "Clonedivers Old" }));
+        var rb2OldShard = Path.Combine(rb2InstalledPack, "legacy_only.patch_9");
+        await File.WriteAllBytesAsync(rb2OldShard, payloads[files[4].Sha256]);
+        PackArtifactEngine.SealFileReadOnlyStrict(rb2OldShard);
+        await File.WriteAllTextAsync(Path.Combine(rb2Root, "mods", "hellforge-mods.json"), "{}");
+        var rb2Client = new HellForgeClient(rb2Root, rb2Commands)
+        {
+            RequireCliQuiescent = () => { },
+            AvailablePackBytes = _ => long.MaxValue
+        };
+        var rbInterruptedName = "20261227-043505-" + Guid.NewGuid().ToString("N");
+        var rbInterruptedBak = Path.Combine(rb2Client.CacheRoot, "backups", rbInterruptedName);
+        var rbInterruptedPrev = Path.Combine(rbInterruptedBak, "previous-pack");
+        Directory.CreateDirectory(rbInterruptedPrev);
+        var rbInterruptedBlob = Path.Combine(rbInterruptedPrev, "interrupted.patch_0");
+        await File.WriteAllBytesAsync(rbInterruptedBlob, [4, 5, 6]);
+        await File.WriteAllTextAsync(Path.Combine(rbInterruptedPrev, "manifest.json"), JsonSerializer.Serialize(new { Version = 1, Guid = packGuid, Name = "Interrupted Prior Crash" }));
+        var rbIncomingDir2 = Path.Combine(rb2Client.CacheRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
+        await HellForgePack.ExportAsync(
+            new HellForgePack.Plan(rbIncomingSel, rbIncomingDir2, new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [files[1].Sha256] = steamCommonFile }),
+            download: false, progress: null, ct: CancellationToken.None, availableBytes: _ => long.MaxValue);
+        string? rbWithInterruptedMsg = null;
+        try
+        {
+            await rb2Client.InstallPackAsync(rbIncomingDir2, rbIncomingSel, progress: null, ct: CancellationToken.None);
+        }
+        catch (IOException ex) { rbWithInterruptedMsg = ex.Message; }
+        check(rbWithInterruptedMsg != null &&
+              rbWithInterruptedMsg.Contains("restored", StringComparison.OrdinalIgnoreCase) &&
+              File.Exists(Path.Combine(rbInterruptedBak, PackArtifactEngine.QuarantinedBackupMarker)) &&
+              (File.GetAttributes(rbInterruptedBlob) & FileAttributes.ReadOnly) == 0,
+            "InstallPackAsync import and rollback complete cleanly and quarantine unrelated interrupted backups left before before.json publication");
     }
 
     static async Task TestSquadLoadoutCodesAndLobbyParityAsync(string area, Action<bool, string> check)

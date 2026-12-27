@@ -173,6 +173,301 @@ public static partial class PackArtifactEngine
             throw new IOException($"Failed to seal managed pack file read-only: {full}");
     }
 
+    internal static void DeleteOwnedFileIfSameIdentity(string? path, bool hasExpectedSnapshot, Pack.FileSnapshot? expectedSnapshot)
+    {
+        if (string.IsNullOrWhiteSpace(path) || IsSteamAppsCommonPath(path)) return;
+        try
+        {
+            var full = Path.GetFullPath(path);
+            FileSafety.RejectLink(full);
+            if (!File.Exists(full)) return;
+            if (hasExpectedSnapshot)
+            {
+                if (expectedSnapshot is not { } expected || ReadSnapshot(full) is not { } current || current != expected)
+                    return;
+            }
+            DeleteFileClearingReadOnly(full);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or NotSupportedException)
+        {
+        }
+    }
+
+    internal const string QuarantinedBackupMarker = ".clonedivers-quarantined";
+
+    internal static bool TryValidateOwnedBackupFolder(
+        DirectoryInfo backupDir,
+        out Dictionary<string, (long Bytes, string Sha256)> recorded)
+    {
+        recorded = new Dictionary<string, (long Bytes, string Sha256)>(PlatformPaths.Comparer);
+        if (!backupDir.Exists) return false;
+        FileSafety.RejectLinkedAncestors(backupDir.FullName);
+        FileSafety.RejectLink(backupDir.FullName);
+        if (IsResolvedSteamAppsCommonPath(backupDir.FullName))
+            throw new InvalidDataException($"Refusing backup path inside Steam originals: {backupDir.FullName}");
+        if ((backupDir.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException($"Refusing a linked file or folder: {backupDir.FullName}");
+        if (!HellForgePack.IsPackBackup(backupDir.Name) ||
+            backupDir.Name.Contains("-regular-", StringComparison.OrdinalIgnoreCase) ||
+            File.Exists(Path.Combine(backupDir.FullName, QuarantinedBackupMarker)))
+        {
+            return false;
+        }
+
+        var prevPath = Path.Combine(backupDir.FullName, "previous-pack");
+        var beforeJson = Path.Combine(backupDir.FullName, "before.json");
+        if (File.Exists(prevPath))
+            FileSafety.RejectLink(prevPath);
+        if (!Directory.Exists(prevPath))
+            return false;
+        FileSafety.RejectLink(prevPath);
+        var prevDir = new DirectoryInfo(prevPath);
+        if ((prevDir.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException($"Refusing a linked file or folder: {prevPath}");
+
+        foreach (var entry in prevDir.EnumerateFileSystemInfos())
+        {
+            FileSafety.RejectLink(entry.FullName);
+            if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException($"Refusing a linked file or folder: {entry.FullName}");
+        }
+
+        if (File.Exists(beforeJson))
+            FileSafety.RejectLink(beforeJson);
+        else
+            return false;
+
+        var manifestJson = Path.Combine(prevPath, "manifest.json");
+        if (!File.Exists(manifestJson) ||
+            File.Exists(Path.Combine(prevPath, "hellforge-mod.json")) ||
+            File.Exists(Path.Combine(prevPath, ".clonedivers-resume")) ||
+            Directory.EnumerateDirectories(prevPath).Any())
+        {
+            return false;
+        }
+        FileSafety.RejectLink(manifestJson);
+
+        try
+        {
+            var manifestBytes = FileSafety.ReadMetadata(manifestJson, 4 * 1024 * 1024);
+            using var mDoc = JsonDocument.Parse(manifestBytes);
+            var guid = mDoc.RootElement.TryGetProperty("Guid", out var gEl) && gEl.ValueKind == JsonValueKind.String ? gEl.GetString() : null;
+            if (string.IsNullOrWhiteSpace(guid) || !HellForgePack.IsOurPack("pack." + guid))
+                return false;
+            var actualManifestSha = Convert.ToHexString(SHA256.HashData(manifestBytes.Span)).ToLowerInvariant();
+
+            using var bDoc = JsonDocument.Parse(FileSafety.ReadMetadata(beforeJson, 4 * 1024 * 1024));
+            if (!bDoc.RootElement.TryGetProperty("files", out var filesEl) || filesEl.ValueKind != JsonValueKind.Array)
+                return false;
+
+            foreach (var item in filesEl.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) return false;
+                string? rel = (item.TryGetProperty("relative", out var r1) && r1.ValueKind == JsonValueKind.String ? r1.GetString() : null)
+                           ?? (item.TryGetProperty("Relative", out var r2) && r2.ValueKind == JsonValueKind.String ? r2.GetString() : null);
+                long? recBytes = item.TryGetProperty("bytes", out var b1) && b1.ValueKind == JsonValueKind.Number && b1.TryGetInt64(out var bv1) ? bv1
+                               : item.TryGetProperty("Bytes", out var b2) && b2.ValueKind == JsonValueKind.Number && b2.TryGetInt64(out var bv2) ? bv2
+                               : null;
+                string? recSha = (item.TryGetProperty("sha256", out var s1) && s1.ValueKind == JsonValueKind.String ? s1.GetString() : null)
+                              ?? (item.TryGetProperty("Sha256", out var s2) && s2.ValueKind == JsonValueKind.String ? s2.GetString() : null);
+                if (string.IsNullOrWhiteSpace(rel) || recBytes is not >= 0 || string.IsNullOrWhiteSpace(recSha) || !FileSafety.IsSha256(recSha))
+                    return false;
+                ValidateArtifactName(rel);
+                if (!recorded.TryAdd(rel, (recBytes.Value, recSha)))
+                    return false;
+            }
+
+            if (!recorded.TryGetValue("manifest.json", out var manifestRec) ||
+                manifestRec.Bytes != manifestBytes.Length ||
+                !manifestRec.Sha256.Equals(actualManifestSha, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            int seenOnDisk = 0;
+            foreach (var entry in prevDir.EnumerateFileSystemInfos())
+            {
+                if (entry is not FileInfo diskFile || (diskFile.Attributes & FileAttributes.ReparsePoint) != 0)
+                    return false;
+                if (!recorded.TryGetValue(diskFile.Name, out var recEntry) || diskFile.Length != recEntry.Bytes)
+                    return false;
+                seenOnDisk++;
+            }
+            return seenOnDisk == recorded.Count;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or ArgumentException or NotSupportedException)
+        {
+            if (e is InvalidDataException ide && ide.Message.StartsWith("Refusing a linked file or folder:", StringComparison.Ordinal))
+                throw;
+            return false;
+        }
+    }
+
+    internal static bool TryValidateOwnedReceiptedFolder(
+        DirectoryInfo folder,
+        bool requireLauncherExportName,
+        out HellForgePack.Selection selection)
+    {
+        selection = null!;
+        if (!folder.Exists) return false;
+        FileSafety.RejectLinkedAncestors(folder.FullName);
+        FileSafety.RejectLink(folder.FullName);
+        if (IsResolvedSteamAppsCommonPath(folder.FullName))
+            throw new InvalidDataException($"Refusing export path inside Steam originals: {folder.FullName}");
+        if ((folder.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException($"Refusing a linked file or folder: {folder.FullName}");
+
+        foreach (var entry in folder.EnumerateFileSystemInfos())
+        {
+            FileSafety.RejectLink(entry.FullName);
+            if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException($"Refusing a linked file or folder: {entry.FullName}");
+        }
+
+        if (File.Exists(Path.Combine(folder.FullName, "hellforge-mod.json")) ||
+            File.Exists(Path.Combine(folder.FullName, ".clonedivers-resume")) ||
+            Directory.EnumerateDirectories(folder.FullName).Any())
+        {
+            return false;
+        }
+
+        if (requireLauncherExportName)
+        {
+            if (!HellForgePack.IsLauncherExport(folder.Name) ||
+                HellForgePack.OwnedExport(folder, verifyPayloads: false) is not { } expSel)
+            {
+                return false;
+            }
+            selection = expSel;
+            return true;
+        }
+
+        try
+        {
+            if (HellForgePack.ReadStorageReceipt(folder.FullName) is not { } recSel ||
+                !FileSafety.IsSha256(recSel.ManifestSha256) ||
+                string.IsNullOrWhiteSpace(recSel.Version) ||
+                string.IsNullOrWhiteSpace(recSel.Texture) ||
+                string.IsNullOrWhiteSpace(recSel.GameBuild))
+            {
+                return false;
+            }
+
+            var expected = recSel.Files.ToDictionary(f => f.Name, PlatformPaths.Comparer);
+            bool hasManifest = false;
+            bool hasReceipt = false;
+            foreach (var entry in folder.EnumerateFileSystemInfos())
+            {
+                if (entry is not FileInfo file || (file.Attributes & FileAttributes.ReparsePoint) != 0)
+                    return false;
+                if (string.Equals(file.Name, HellForgePack.ReceiptName, PlatformPaths.Comparison))
+                {
+                    hasReceipt = true;
+                    continue;
+                }
+                if (string.Equals(file.Name, "manifest.json", PlatformPaths.Comparison))
+                {
+                    using var mDoc = JsonDocument.Parse(FileSafety.ReadMetadata(file.FullName, 4 * 1024 * 1024));
+                    var guid = mDoc.RootElement.TryGetProperty("Guid", out var gEl) && gEl.ValueKind == JsonValueKind.String ? gEl.GetString() : null;
+                    if (string.IsNullOrWhiteSpace(guid) ||
+                        !string.Equals("pack." + guid, HellForgePack.PackId(recSel.Mode), StringComparison.OrdinalIgnoreCase))
+                        return false;
+                    hasManifest = true;
+                    continue;
+                }
+                if (!expected.Remove(file.Name, out var payload) || file.Length != payload.Size)
+                    return false;
+            }
+            if (!hasManifest || !hasReceipt || expected.Count != 0)
+                return false;
+
+            selection = recSel;
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or ArgumentException or NotSupportedException)
+        {
+            if (e is InvalidDataException ide && ide.Message.StartsWith("Refusing a linked file or folder:", StringComparison.Ordinal))
+                throw;
+            return false;
+        }
+    }
+
+    internal static bool TryValidateOwnedInstalledModFolder(
+        DirectoryInfo modDir,
+        out HellForgePack.Selection selection)
+    {
+        selection = null!;
+        if (!modDir.Exists) return false;
+        FileSafety.RejectLinkedAncestors(modDir.FullName);
+        FileSafety.RejectLink(modDir.FullName);
+        if (IsResolvedSteamAppsCommonPath(modDir.FullName))
+            throw new InvalidDataException($"Refusing mod path inside Steam originals: {modDir.FullName}");
+        if ((modDir.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException($"Refusing a linked file or folder: {modDir.FullName}");
+
+        foreach (var entry in modDir.EnumerateFileSystemInfos())
+        {
+            FileSafety.RejectLink(entry.FullName);
+            if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException($"Refusing a linked file or folder: {entry.FullName}");
+        }
+
+        if (File.Exists(Path.Combine(modDir.FullName, "hellforge-mod.json")) ||
+            File.Exists(Path.Combine(modDir.FullName, ".clonedivers-resume")) ||
+            Directory.EnumerateDirectories(modDir.FullName).Any())
+        {
+            return false;
+        }
+
+        try
+        {
+            if (HellForgePack.ReadStorageReceipt(modDir.FullName) is not { } modSel)
+                return false;
+
+            var manifestPath = Path.Combine(modDir.FullName, "manifest.json");
+            if (!File.Exists(manifestPath)) return false;
+            FileSafety.RejectLink(manifestPath);
+            using var mDoc = JsonDocument.Parse(FileSafety.ReadMetadata(manifestPath, 4 * 1024 * 1024));
+            var guid = mDoc.RootElement.TryGetProperty("Guid", out var gEl) && gEl.ValueKind == JsonValueKind.String ? gEl.GetString() : null;
+            if (string.IsNullOrWhiteSpace(guid))
+                return false;
+            var packId = "pack." + guid;
+            if (!HellForgePack.IsOurPack(packId) ||
+                !string.Equals(HellForgePack.PackId(modSel.Mode), packId, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+            if (modDir.Name.StartsWith("pack.", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(modDir.Name, packId, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var expectedFiles = modSel.Files.ToDictionary(f => f.Name, PlatformPaths.Comparer);
+            bool hasManifest = false;
+            bool hasReceipt = false;
+            foreach (var entry in modDir.EnumerateFileSystemInfos())
+            {
+                if (entry is not FileInfo file || (file.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+                if (string.Equals(file.Name, "manifest.json", PlatformPaths.Comparison)) { hasManifest = true; continue; }
+                if (string.Equals(file.Name, HellForgePack.ReceiptName, PlatformPaths.Comparison)) { hasReceipt = true; continue; }
+                if (!expectedFiles.Remove(file.Name, out var payload) || file.Length != payload.Size)
+                    return false;
+            }
+            if (!hasManifest || !hasReceipt || expectedFiles.Count != 0)
+                return false;
+
+            selection = modSel;
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or ArgumentException or NotSupportedException)
+        {
+            if (e is InvalidDataException ide && ide.Message.StartsWith("Refusing a linked file or folder:", StringComparison.Ordinal))
+                throw;
+            return false;
+        }
+    }
+
     /// <summary>
     /// True ONLY for verified launcher-owned immutable pack blobs inside completed receipted <c>exports/*</c>,
     /// validated <c>backups/*/previous-pack</c>, or receipted <c>mods/pack.&lt;our-guid&gt;</c> — NEVER <c>steamapps\common\</c>,
@@ -200,112 +495,27 @@ public static partial class PackArtifactEngine
             var candidateInfo = new FileInfo(full);
             if (!candidateInfo.Exists || (expectedSize is { } reqSize && candidateInfo.Length != reqSize))
                 return false;
-            if (File.Exists(Path.Combine(parent.FullName, "hellforge-mod.json")) ||
-                File.Exists(Path.Combine(parent.FullName, ".clonedivers-resume")) ||
-                Directory.EnumerateDirectories(parent.FullName).Any())
-            {
-                return false;
-            }
 
             if (parent.Name.Equals("previous-pack", StringComparison.OrdinalIgnoreCase) &&
                 parent.Parent is { } backupDir &&
                 (backupDir.Attributes & FileAttributes.ReparsePoint) == 0 &&
-                HellForgePack.IsPackBackup(backupDir.Name) &&
-                !backupDir.Name.Contains("-regular-", StringComparison.OrdinalIgnoreCase) &&
                 backupDir.Parent is { } backupsRoot &&
                 (backupsRoot.Attributes & FileAttributes.ReparsePoint) == 0 &&
                 backupsRoot.Name.Equals("backups", StringComparison.OrdinalIgnoreCase))
             {
-                var beforeJson = Path.Combine(backupDir.FullName, "before.json");
-                var manifestJson = Path.Combine(parent.FullName, "manifest.json");
-                if (!File.Exists(beforeJson) || !File.Exists(manifestJson))
-                    return false;
-
-                FileSafety.RejectLink(beforeJson);
-                FileSafety.RejectLink(manifestJson);
-                var manifestBytes = FileSafety.ReadMetadata(manifestJson, 4 * 1024 * 1024);
-                using var mDoc = JsonDocument.Parse(manifestBytes);
-                var guid = mDoc.RootElement.TryGetProperty("Guid", out var gEl) && gEl.ValueKind == JsonValueKind.String ? gEl.GetString() : null;
-                if (string.IsNullOrWhiteSpace(guid) || !HellForgePack.IsOurPack("pack." + guid))
-                    return false;
-                var actualManifestSha = Convert.ToHexString(SHA256.HashData(manifestBytes.Span)).ToLowerInvariant();
-
-                using var bDoc = JsonDocument.Parse(FileSafety.ReadMetadata(beforeJson, 4 * 1024 * 1024));
-                if (!bDoc.RootElement.TryGetProperty("files", out var filesEl) || filesEl.ValueKind != JsonValueKind.Array)
-                    return false;
-
-                var recorded = new Dictionary<string, (long Bytes, string Sha256)>(PlatformPaths.Comparer);
-                foreach (var item in filesEl.EnumerateArray())
-                {
-                    if (item.ValueKind != JsonValueKind.Object) return false;
-                    string? rel = (item.TryGetProperty("relative", out var r1) && r1.ValueKind == JsonValueKind.String ? r1.GetString() : null)
-                               ?? (item.TryGetProperty("Relative", out var r2) && r2.ValueKind == JsonValueKind.String ? r2.GetString() : null);
-                    long? recBytes = item.TryGetProperty("bytes", out var b1) && b1.ValueKind == JsonValueKind.Number && b1.TryGetInt64(out var bv1) ? bv1
-                                   : item.TryGetProperty("Bytes", out var b2) && b2.ValueKind == JsonValueKind.Number && b2.TryGetInt64(out var bv2) ? bv2
-                                   : null;
-                    string? recSha = (item.TryGetProperty("sha256", out var s1) && s1.ValueKind == JsonValueKind.String ? s1.GetString() : null)
-                                  ?? (item.TryGetProperty("Sha256", out var s2) && s2.ValueKind == JsonValueKind.String ? s2.GetString() : null);
-                    if (string.IsNullOrWhiteSpace(rel) || recBytes is not >= 0 || string.IsNullOrWhiteSpace(recSha) || !FileSafety.IsSha256(recSha))
-                        return false;
-                    ValidateArtifactName(rel);
-                    if (!recorded.TryAdd(rel, (recBytes.Value, recSha)))
-                        return false;
-                }
-
-                if (!recorded.TryGetValue("manifest.json", out var manifestRec) ||
-                    manifestRec.Bytes != manifestBytes.Length ||
-                    !manifestRec.Sha256.Equals(actualManifestSha, StringComparison.OrdinalIgnoreCase))
-                {
-                    return false;
-                }
-
-                int seenOnDisk = 0;
-                foreach (var entry in parent.EnumerateFileSystemInfos())
-                {
-                    if (entry is not FileInfo diskFile || (diskFile.Attributes & FileAttributes.ReparsePoint) != 0)
-                        return false;
-                    if (!recorded.TryGetValue(diskFile.Name, out var recEntry) || diskFile.Length != recEntry.Bytes)
-                        return false;
-                    seenOnDisk++;
-                }
-                if (seenOnDisk != recorded.Count || !recorded.TryGetValue(leaf, out var targetRec))
-                    return false;
-
-                return candidateInfo.Length == targetRec.Bytes &&
+                return TryValidateOwnedBackupFolder(backupDir, out var recorded) &&
+                       recorded.TryGetValue(leaf, out var targetRec) &&
+                       candidateInfo.Length == targetRec.Bytes &&
                        (expectedSize == null || targetRec.Bytes == expectedSize.Value) &&
                        (expectedSha256 == null || targetRec.Sha256.Equals(expectedSha256, StringComparison.OrdinalIgnoreCase));
             }
 
             if (parent.Parent is { } modsRoot &&
                 (modsRoot.Attributes & FileAttributes.ReparsePoint) == 0 &&
-                modsRoot.Name.Equals("mods", StringComparison.OrdinalIgnoreCase) &&
-                HellForgePack.IsOurPack(parent.Name) &&
-                HellForgePack.ReadStorageReceipt(parent.FullName) is { } modSel &&
-                string.Equals(HellForgePack.PackId(modSel.Mode), parent.Name, StringComparison.OrdinalIgnoreCase))
+                modsRoot.Name.Equals("mods", StringComparison.OrdinalIgnoreCase))
             {
-                var manifestPath = Path.Combine(parent.FullName, "manifest.json");
-                if (!File.Exists(manifestPath)) return false;
-                FileSafety.RejectLink(manifestPath);
-                using var mDoc = JsonDocument.Parse(FileSafety.ReadMetadata(manifestPath, 4 * 1024 * 1024));
-                var guid = mDoc.RootElement.TryGetProperty("Guid", out var gEl) && gEl.ValueKind == JsonValueKind.String ? gEl.GetString() : null;
-                if (string.IsNullOrWhiteSpace(guid) || !string.Equals("pack." + guid, parent.Name, StringComparison.OrdinalIgnoreCase))
-                    return false;
-
-                var expectedFiles = modSel.Files.ToDictionary(f => f.Name, PlatformPaths.Comparer);
-                bool hasManifest = false;
-                bool hasReceipt = false;
-                foreach (var entry in parent.EnumerateFileSystemInfos())
-                {
-                    if (entry is not FileInfo file || (file.Attributes & FileAttributes.ReparsePoint) != 0) return false;
-                    if (string.Equals(file.Name, "manifest.json", PlatformPaths.Comparison)) { hasManifest = true; continue; }
-                    if (string.Equals(file.Name, HellForgePack.ReceiptName, PlatformPaths.Comparison)) { hasReceipt = true; continue; }
-                    if (!expectedFiles.Remove(file.Name, out var payload) || file.Length != payload.Size)
-                        return false;
-                }
-                if (!hasManifest || !hasReceipt || expectedFiles.Count != 0)
-                    return false;
-
-                return modSel.Files.FirstOrDefault(f => string.Equals(f.Name, leaf, PlatformPaths.Comparison)) is { } modFile &&
+                return TryValidateOwnedInstalledModFolder(parent, out var modSel) &&
+                       modSel.Files.FirstOrDefault(f => string.Equals(f.Name, leaf, PlatformPaths.Comparison)) is { } modFile &&
                        candidateInfo.Length == modFile.Size &&
                        (expectedSize == null || modFile.Size == expectedSize.Value) &&
                        (expectedSha256 == null || modFile.Sha256.Equals(expectedSha256, StringComparison.OrdinalIgnoreCase));
@@ -313,11 +523,10 @@ public static partial class PackArtifactEngine
 
             if (parent.Parent is { } exportsRoot &&
                 (exportsRoot.Attributes & FileAttributes.ReparsePoint) == 0 &&
-                exportsRoot.Name.Equals("exports", StringComparison.OrdinalIgnoreCase) &&
-                HellForgePack.IsLauncherExport(parent.Name) &&
-                HellForgePack.OwnedExport(parent, verifyPayloads: false) is { } expSel)
+                exportsRoot.Name.Equals("exports", StringComparison.OrdinalIgnoreCase))
             {
-                return expSel.Files.FirstOrDefault(f => string.Equals(f.Name, leaf, PlatformPaths.Comparison)) is { } expFile &&
+                return TryValidateOwnedReceiptedFolder(parent, requireLauncherExportName: true, out var expSel) &&
+                       expSel.Files.FirstOrDefault(f => string.Equals(f.Name, leaf, PlatformPaths.Comparison)) is { } expFile &&
                        candidateInfo.Length == expFile.Size &&
                        (expectedSize == null || expFile.Size == expectedSize.Value) &&
                        (expectedSha256 == null || expFile.Sha256.Equals(expectedSha256, StringComparison.OrdinalIgnoreCase));
