@@ -103,18 +103,28 @@ public static partial class PackArtifactEngine
     [DllImport("libc", EntryPoint = "link", SetLastError = true)]
     static extern int PosixLink(string oldpath, string newpath);
 
+    static string ToWin32ExtendedPath(string path)
+    {
+        var full = Path.GetFullPath(path);
+        if (full.StartsWith(@"\\?\", StringComparison.Ordinal) || full.StartsWith(@"\\.\", StringComparison.Ordinal))
+            return full;
+        return full.StartsWith(@"\\", StringComparison.Ordinal)
+            ? @"\\?\UNC\" + full[2..]
+            : @"\\?\" + full;
+    }
+
     static Microsoft.Win32.SafeHandles.SafeFileHandle OpenWin32Handle(
         string fullPath, uint desiredAccess, FileShare shareMode, uint flagsAndAttributes)
     {
         var handle = CreateFileAttributesHandle(
             fullPath, desiredAccess, shareMode, IntPtr.Zero, FileMode.Open, flagsAndAttributes, IntPtr.Zero);
-        if (handle.IsInvalid && fullPath.Length >= 240 && !fullPath.StartsWith(@"\\?\", StringComparison.Ordinal))
+        if (handle.IsInvalid && fullPath.Length >= 240 &&
+            !fullPath.StartsWith(@"\\?\", StringComparison.Ordinal) &&
+            !fullPath.StartsWith(@"\\.\", StringComparison.Ordinal))
         {
-            var ext = fullPath.StartsWith(@"\\", StringComparison.Ordinal)
-                ? @"\\?\UNC\" + fullPath[2..]
-                : @"\\?\" + fullPath;
+            handle.Dispose();
             handle = CreateFileAttributesHandle(
-                ext, desiredAccess, shareMode, IntPtr.Zero, FileMode.Open, flagsAndAttributes, IntPtr.Zero);
+                ToWin32ExtendedPath(fullPath), desiredAccess, shareMode, IntPtr.Zero, FileMode.Open, flagsAndAttributes, IntPtr.Zero);
         }
         return handle;
     }
@@ -1157,7 +1167,15 @@ public static partial class PackArtifactEngine
         try
         {
             if (OperatingSystem.IsWindows())
-                return CreateHardLinkW(newTarget, existingSource, IntPtr.Zero);
+            {
+                if (CreateHardLinkW(newTarget, existingSource, IntPtr.Zero))
+                    return true;
+                var fullSource = Path.GetFullPath(existingSource);
+                var fullTarget = Path.GetFullPath(newTarget);
+                if (fullSource.Length >= 240 || fullTarget.Length >= 240)
+                    return CreateHardLinkW(ToWin32ExtendedPath(fullTarget), ToWin32ExtendedPath(fullSource), IntPtr.Zero);
+                return false;
+            }
             if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
                 return PosixLink(existingSource, newTarget) == 0;
         }

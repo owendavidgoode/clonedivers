@@ -140,6 +140,22 @@ internal static class V29FeaturesTests
               (File.GetAttributes(linkedTarget) & FileAttributes.ReadOnly) != 0,
             "LinkOrCopyVerifiedAsync hardlinks same-volume managed immutable blobs (identical FileId/inode) and preserves ReadOnly");
 
+        var deepLinkDir = Path.Combine(
+            secondExportDir,
+            new string('d', Math.Max(32, 272 - secondExportDir.Length - files[0].Name.Length - 2)));
+        Directory.CreateDirectory(deepLinkDir);
+        var deepLinkedTarget = Path.Combine(deepLinkDir, files[0].Name);
+        var deepLinkSha = await PackArtifactEngine.LinkOrCopyVerifiedAsync(
+            firstExportedBlob, deepLinkedTarget, files[0].Size, files[0].Sha256);
+        var snapDeepDst = Pack.FileSnapshot.ForCache(deepLinkedTarget);
+        check(deepLinkedTarget.Length >= 265 &&
+              deepLinkSha == files[0].Sha256 &&
+              snapSrc is { } ds1 && snapDeepDst is { } ds2 &&
+              ds1.Volume == ds2.Volume && ds1.IdLow == ds2.IdLow && ds1.IdHigh == ds2.IdHigh,
+            "LinkOrCopyVerifiedAsync hardlinks paths exceeding Win32 MAX_PATH (260 chars) via extended-length prefix");
+        PackArtifactEngine.DeleteFileClearingReadOnly(deepLinkedTarget);
+        Directory.Delete(deepLinkDir, recursive: false);
+
         // steamapps\common\ MUST NEVER be hardlinked or marked ReadOnly!
         var steamCommonFile = Path.Combine(area, "SteamLibrary", "steamapps", "common", "Helldivers 2", "data", "orig.patch_0");
         Directory.CreateDirectory(Path.GetDirectoryName(steamCommonFile)!);
