@@ -1030,28 +1030,28 @@ def audit_published_backing_urls(
     gp_path, cl_path, cl_tag, em_path, em_tag = discover_latest_resource_catalogs(res_dir, version=version)
 
     # 1. Gameplay catalog
-    r33_data = parse_json_strict(gp_path.read_text(encoding="utf-8"))
-    r33_artifacts = r33_data.get("Artifacts") or []
-    if len(r33_artifacts) < 13:
-        failures.append(f"Expected >=13 gameplay artifacts in {gp_path.name}, found {len(r33_artifacts)}")
-    if version == "2.8.0" and len(r33_artifacts) != 19:
-        failures.append(f"Expected 19 gameplay artifacts in {gp_path.name}, found {len(r33_artifacts)}")
+    gp_data = parse_json_strict(gp_path.read_text(encoding="utf-8"))
+    gp_artifacts = gp_data.get("Artifacts") or []
+    if len(gp_artifacts) < 13:
+        failures.append(f"Expected >=13 gameplay artifacts in {gp_path.name}, found {len(gp_artifacts)}")
+    if version in ("2.8.0", "2.9.0") and len(gp_artifacts) != 19:
+        failures.append(f"Expected 19 gameplay artifacts in {gp_path.name}, found {len(gp_artifacts)}")
 
-    r33_hf_mod = [a.get("Url") for a in r33_artifacts if is_hf_mod_url(a.get("Url") or "")]
-    if r33_hf_mod:
-        failures.append(f"Found {len(r33_hf_mod)} forbidden hf-mod.com URLs in {gp_path.name}")
+    gp_hf_mod = [a.get("Url") for a in gp_artifacts if is_hf_mod_url(a.get("Url") or "")]
+    if gp_hf_mod:
+        failures.append(f"Found {len(gp_hf_mod)} forbidden hf-mod.com URLs in {gp_path.name}")
 
     # 2. Clones & Empire latest packs
-    r55_info = collect_pack_tag_targets(cl_path, cl_tag)
-    r74_info = collect_pack_tag_targets(em_path, em_tag)
+    cl_info = collect_pack_tag_targets(cl_path, cl_tag)
+    em_info = collect_pack_tag_targets(em_path, em_tag)
 
-    v280_pins = (
-        ((r55_info, 12, 31855160), (r74_info, 17, 42668897))
+    pack_pins = (
+        ((cl_info, 12, 31855160), (em_info, 17, 42668897))
         if version == "2.8.0" and cl_path.name.endswith("-r55.json") and em_path.name.endswith("-r74.json")
-        else ((r55_info, None, None), (r74_info, None, None))
+        else ((cl_info, None, None), (em_info, None, None))
     )
 
-    for info, exp_count, exp_bytes in v280_pins:
+    for info, exp_count, exp_bytes in pack_pins:
         if info["hfModUrls"]:
             failures.extend(info["hfModUrls"])
         if info["nonHttpsUrls"]:
@@ -1093,14 +1093,14 @@ def audit_published_backing_urls(
                         f"{info['targetTag']}/{item['assetName']}: API digest {digest} != manifest {item['sha256']}"
                     )
 
-    # Build all 48 download tasks and execute full-stream anonymous HTTPS readback in parallel.
+    # Build all download tasks and execute full-stream anonymous HTTPS readback in parallel.
     tasks: list[dict[str, Any]] = []
-    for art in r33_artifacts:
+    for art in gp_artifacts:
         tasks.append(
             {
-                "group": "r33",
+                "group": "gameplay",
                 "id": art["Id"],
-                "context": f"r33:{art['Id']}",
+                "context": f"{gp_path.stem}:{art['Id']}",
                 "url": art["Url"],
                 "size": int(art["Bytes"]),
                 "sha256": art["Sha256"].strip().lower(),
@@ -1110,7 +1110,7 @@ def audit_published_backing_urls(
                 "retainLimit": 4 * 1024 * 1024,
             }
         )
-    for group_key, info in (("r55", r55_info), ("r74", r74_info)):
+    for group_key, info in (("clones", cl_info), ("empire", em_info)):
         for item in info["assets"]:
             tasks.append(
                 {
@@ -1178,9 +1178,9 @@ def audit_published_backing_urls(
         if not r["ok"]:
             failures.append(f"{r['context']} ({r['url']}): {r.get('error')}")
 
-    r33_res = [r for r in results if r["group"] == "r33"]
-    r55_res = [r for r in results if r["group"] == "r55"]
-    r74_res = [r for r in results if r["group"] == "r74"]
+    gp_res = [r for r in results if r["group"] == "gameplay"]
+    cl_res = [r for r in results if r["group"] == "clones"]
+    em_res = [r for r in results if r["group"] == "empire"]
     cdelta_res = [r for r in results if "cdelta1Header" in r]
 
     return {
@@ -1190,36 +1190,37 @@ def audit_published_backing_urls(
         "totalAssetsExpected": len(tasks),
         "totalStreamedBytes": sum(int(r.get("streamedBytes") or 0) for r in results),
         "cdelta1HeadersVerified": len(cdelta_res),
-        "gameplayCatalogR33": {
-            "catalogId": r33_data.get("Id"),
-            "gameBuild": r33_data.get("GameBuild"),
-            "artifactCount": len(r33_res),
-            "verifiedCount": sum(1 for r in r33_res if r["ok"]),
-            "hfModUrlCount": len(r33_hf_mod),
-            "totalBytes": sum(int(r.get("streamedBytes") or 0) for r in r33_res),
-            "artifacts": r33_res,
+        "gameplayCatalog": {
+            "manifest": gp_path.name,
+            "catalogId": gp_data.get("Id"),
+            "gameBuild": gp_data.get("GameBuild"),
+            "artifactCount": len(gp_res),
+            "verifiedCount": sum(1 for r in gp_res if r["ok"]),
+            "hfModUrlCount": len(gp_hf_mod),
+            "totalBytes": sum(int(r.get("streamedBytes") or 0) for r in gp_res),
+            "artifacts": gp_res,
         },
-        "clonesPackR55": {
-            "manifest": r55_info["manifest"],
-            "releaseTag": r55_info["targetTag"],
-            "totalManifestEntries": r55_info["totalPackFiles"],
-            "hfModUrlCount": len(r55_info["hfModUrls"]),
-            "assetCount": len(r55_res),
-            "verifiedCount": sum(1 for r in r55_res if r["ok"]),
-            "cdeltaCount": sum(1 for r in r55_res if "cdelta1Header" in r),
-            "totalBytes": sum(int(r.get("streamedBytes") or 0) for r in r55_res),
-            "assets": r55_res,
+        "clonesPack": {
+            "manifest": cl_info["manifest"],
+            "releaseTag": cl_info["targetTag"],
+            "totalManifestEntries": cl_info["totalPackFiles"],
+            "hfModUrlCount": len(cl_info["hfModUrls"]),
+            "assetCount": len(cl_res),
+            "verifiedCount": sum(1 for r in cl_res if r["ok"]),
+            "cdeltaCount": sum(1 for r in cl_res if "cdelta1Header" in r),
+            "totalBytes": sum(int(r.get("streamedBytes") or 0) for r in cl_res),
+            "assets": cl_res,
         },
-        "empirePackR74": {
-            "manifest": r74_info["manifest"],
-            "releaseTag": r74_info["targetTag"],
-            "totalManifestEntries": r74_info["totalPackFiles"],
-            "hfModUrlCount": len(r74_info["hfModUrls"]),
-            "assetCount": len(r74_res),
-            "verifiedCount": sum(1 for r in r74_res if r["ok"]),
-            "cdeltaCount": sum(1 for r in r74_res if "cdelta1Header" in r),
-            "totalBytes": sum(int(r.get("streamedBytes") or 0) for r in r74_res),
-            "assets": r74_res,
+        "empirePack": {
+            "manifest": em_info["manifest"],
+            "releaseTag": em_info["targetTag"],
+            "totalManifestEntries": em_info["totalPackFiles"],
+            "hfModUrlCount": len(em_info["hfModUrls"]),
+            "assetCount": len(em_res),
+            "verifiedCount": sum(1 for r in em_res if r["ok"]),
+            "cdeltaCount": sum(1 for r in em_res if "cdelta1Header" in r),
+            "totalBytes": sum(int(r.get("streamedBytes") or 0) for r in em_res),
+            "assets": em_res,
         },
         "failures": failures,
     }
@@ -1250,8 +1251,8 @@ def audit_staged_ci_and_feeds(
         return path.stat().st_size, digest
 
     gp_path, _, _, _, _ = discover_latest_resource_catalogs(wt_root / "Clonedivers" / "Resources", version=exp_version)
-    r33_bytes = gp_path.read_bytes()
-    r33_sha = hashlib.sha256(r33_bytes).hexdigest()
+    gp_bytes = gp_path.read_bytes()
+    gp_sha = hashlib.sha256(gp_bytes).hexdigest()
 
     # 1. Windows staged CI directory
     win_dir = staging_ci / "win"
@@ -1294,7 +1295,7 @@ def audit_staged_ci_and_feeds(
         failures.append(f"win/{win_zip_name} corrupt member: {bad_zip}")
     if zip_exe_sha != exp_win_app["sha256"]:
         failures.append("Clonedivers.exe inside Windows ZIP does not match standalone win/Clonedivers.exe")
-    if zip_cat_sha != r33_sha or (win_dir / "gameplay-catalog.json").read_bytes() != r33_bytes:
+    if zip_cat_sha != gp_sha or (win_dir / "gameplay-catalog.json").read_bytes() != gp_bytes:
         failures.append(f"Windows staged gameplay-catalog.json does not match {gp_path.name}")
 
     # 2. Linux staged CI directory
@@ -1353,7 +1354,7 @@ def audit_staged_ci_and_feeds(
     )
     if not elf_ok:
         failures.append("Linux tarball binaries failed ELF64 header check")
-    if tar_cat_bytes != r33_bytes:
+    if tar_cat_bytes != gp_bytes:
         failures.append(f"Linux tarball gameplay-catalog.json does not match {gp_path.name}")
 
     deb_path = linux_dir / "Clonedivers-linux-x64.deb"
@@ -1412,7 +1413,7 @@ def audit_staged_ci_and_feeds(
             "pe64Valid": pe_x64_ok,
             "zipMemberCount": len(zip_members),
             "zipExeMatchesStandalone": zip_exe_sha == exp_win_app["sha256"],
-            "gameplayCatalogMatchesR33": zip_cat_sha == r33_sha,
+            "gameplayCatalogMatchesPinned": zip_cat_sha == gp_sha,
         },
         "linuxCi": {
             "sha256SumsFileSha256": _sha_and_size(linux_dir / "SHA256SUMS")[1],
@@ -1423,10 +1424,9 @@ def audit_staged_ci_and_feeds(
             "tarMemberCount": len(tar_names),
             "elf64BinariesValid": elf_ok,
             "debArchiveHeaderValid": deb_ar_ok,
-            "gameplayCatalogMatchesR33": tar_cat_bytes == r33_bytes,
+            "gameplayCatalogMatchesPinned": tar_cat_bytes == gp_bytes,
         },
         "feeds": feeds_summary,
-        "feedsV280": feeds_summary,
         "warnings": warnings,
         "failures": failures,
     }

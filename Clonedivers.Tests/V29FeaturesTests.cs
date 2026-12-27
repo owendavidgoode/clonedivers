@@ -1175,6 +1175,75 @@ internal static class V29FeaturesTests
             "HellForgePack.ExportAsync skips cache publication on post-close same-inode rewrite (with restored mtime & ReadOnly) and VerifyExportAsync rejects modified bytes");
         if (Directory.Exists(postSealRewriteDir))
             HellForgePack.DeleteStorageFolder(prefetchRoot, postSealRewriteDir);
+        // Restore agedDonorBlob (shared hardlink inode was overwritten in-place during postSealRewritePlan above):
+        PackArtifactEngine.ClearReadOnlyIfPresent(agedDonorBlob);
+        await File.WriteAllBytesAsync(agedDonorBlob, origCacheBytes);
+        File.SetCreationTimeUtc(agedDonorBlob, backdatedUtc);
+        File.SetLastWriteTimeUtc(agedDonorBlob, backdatedUtc);
+        PackArtifactEngine.SealFileReadOnlyStrict(agedDonorBlob);
+
+        // (h) Interval between verifyStream close and postSealStream open (including a pure USN-only change where
+        //     Created, Written, Changed, WriteNanos, ChangeNanos, Length, and ReadOnly are all preserved!):
+        //     postSealStream MUST rehash whenever finalizedSnap != preCloseSealAnchor (including USN-only delta),
+        //     rejecting modified bytes before receipt or hash-cache publication!
+        var betweenHandlesDir = Path.Combine(prefetchRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
+        var betweenHandlesTarget = Path.Combine(betweenHandlesDir, files[1].Name);
+        var betweenHandlesPlan = new HellForgePack.Plan(
+            selection with { Files = [files[1]] },
+            betweenHandlesDir,
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [files[1].Sha256] = agedDonorBlob });
+        Pack.FileSnapshot? preIntervalSnap = null;
+        bool injectedUsnOnlyBetweenHandles = false;
+        bool usnOnlyBetweenHandlesRejected = false;
+        using (new Clonedivers.ModeRollbackTests.SnapshotScope((simPath, actual) =>
+        {
+            if (injectedUsnOnlyBetweenHandles &&
+                preIntervalSnap is { } frozen &&
+                string.Equals(Path.GetFullPath(simPath), Path.GetFullPath(betweenHandlesTarget), PlatformPaths.Comparison))
+            {
+                // Keep ALL inode, size, CreationTime, LastWriteTime, and ChangeTime fields identical — advance ONLY Usn!
+                return frozen with { Usn = (frozen.Usn == 0 ? 100 : frozen.Usn) + 64 };
+            }
+            return actual;
+        }))
+        {
+            HellForgePack.BetweenExportSealHandlesForTests = intervalPath =>
+            {
+                if (!string.Equals(Path.GetFullPath(intervalPath), Path.GetFullPath(betweenHandlesTarget), PlatformPaths.Comparison))
+                    return;
+                preIntervalSnap = PackArtifactEngine.ReadSnapshot(intervalPath);
+                var savedWriteUtc = File.GetLastWriteTimeUtc(intervalPath);
+                PackArtifactEngine.ClearReadOnlyIfPresent(intervalPath);
+                using (var rw = new FileStream(intervalPath, FileMode.Open, FileAccess.Write, FileShare.None))
+                {
+                    rw.Write(sameInodeModifiedBytes, 0, sameInodeModifiedBytes.Length);
+                    rw.Flush(flushToDisk: true);
+                }
+                File.SetLastWriteTimeUtc(intervalPath, savedWriteUtc);
+                PackArtifactEngine.SealFileReadOnlyStrict(intervalPath);
+                injectedUsnOnlyBetweenHandles = true;
+            };
+            try
+            {
+                await HellForgePack.ExportAsync(betweenHandlesPlan, download: false, progress: null, ct: CancellationToken.None, availableBytes: _ => long.MaxValue);
+            }
+            catch (InvalidDataException) { usnOnlyBetweenHandlesRejected = true; }
+            finally { HellForgePack.BetweenExportSealHandlesForTests = null; }
+        }
+        // Restore agedDonorBlob (shared hardlink with betweenHandlesTarget before unlink) and verify no receipt or cache poisoning:
+        PackArtifactEngine.ClearReadOnlyIfPresent(agedDonorBlob);
+        await File.WriteAllBytesAsync(agedDonorBlob, origCacheBytes);
+        File.SetCreationTimeUtc(agedDonorBlob, backdatedUtc);
+        File.SetLastWriteTimeUtc(agedDonorBlob, backdatedUtc);
+        PackArtifactEngine.SealFileReadOnlyStrict(agedDonorBlob);
+        var cacheAfterBetweenHandles = PackArtifactEngine.LoadHashCache(Path.Combine(prefetchRoot, PackArtifactEngine.HashCacheFileName));
+        check(injectedUsnOnlyBetweenHandles &&
+              usnOnlyBetweenHandlesRejected &&
+              !File.Exists(Path.Combine(betweenHandlesDir, HellForgePack.ReceiptName)) &&
+              !cacheAfterBetweenHandles.ContainsKey(Path.GetFullPath(betweenHandlesTarget)),
+            "HellForgePack.ExportAsync rehashes on a USN-only change in the interval between seal handles and rejects modified bytes before receipt/cache publication");
+        if (Directory.Exists(betweenHandlesDir))
+            HellForgePack.DeleteStorageFolder(prefetchRoot, betweenHandlesDir);
         if (Directory.Exists(agedDonorExportDir))
             HellForgePack.DeleteStorageFolder(prefetchRoot, agedDonorExportDir);
 

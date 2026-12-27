@@ -675,6 +675,7 @@ public static class HellForgePack
         return Path.Combine(parent.Name == "exports" ? parent.Parent!.FullName : parent.FullName, "appearance-downloads");
     }
     internal static Action<string>? BeforeExportSealForTests { get; set; }
+    internal static Action<string>? BetweenExportSealHandlesForTests { get; set; }
     internal static Action<string>? AfterExportSealHandleClosedForTests { get; set; }
     static string CachedAsset(string cache, PackFile file) => FileSafety.Child(cache, file.Sha256.ToLowerInvariant() + ".partial");
     static async Task ExportFilesAsync(Plan plan, bool download, string cache, IProgress<string>? progress, CancellationToken ct, Action<string?, bool, Pack.FileSnapshot?> writing,
@@ -1096,9 +1097,12 @@ public static class HellForgePack
                 preCloseSealAnchor = attrAnchor;
             }
 
+            BetweenExportSealHandlesForTests?.Invoke(targetPath);
+
             // Now that verifyStream closed (finalizing NTFS USN_REASON_CLOSE from ReadOnly attribute application),
-            // capture the finalized post-seal FileSnapshot from an open FileShare.Read handle. If ChangeTime shifted
-            // between handle close and reopen, re-verify SHA-256 directly from this locked handle before trusting it.
+            // capture the finalized post-seal FileSnapshot from an open FileShare.Read handle. Whenever ANY field of
+            // finalizedSnap (including NTFS USN alone) differs from preCloseSealAnchor, re-verify SHA-256 directly
+            // from this locked handle before trusting finalizedSnap as the cache anchor.
             Pack.FileSnapshot postSealHandleAnchor;
             string lockedFullName;
             long lockedMtimeTicks;
@@ -1127,8 +1131,7 @@ public static class HellForgePack
                     throw new InvalidDataException($"Export file changed during receipt sealing: {Path.GetFileName(targetPath)}");
                 }
 
-                if (finalizedSnap.Changed != preCloseSealAnchor.Changed ||
-                    finalizedSnap.ChangeNanos != preCloseSealAnchor.ChangeNanos)
+                if (finalizedSnap != preCloseSealAnchor)
                 {
                     if (expectedSize > 0)
                     {
@@ -1136,6 +1139,10 @@ public static class HellForgePack
                         var confirmSha = Convert.ToHexString(confirmBytes).ToLowerInvariant();
                         if (!string.Equals(confirmSha, hash, StringComparison.OrdinalIgnoreCase))
                             throw new InvalidDataException($"Export file changed after receipt sealing: {Path.GetFileName(targetPath)}");
+                    }
+                    else if (!string.Equals(PackFile.EmptySha, hash, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidDataException($"Export file changed after receipt sealing: {Path.GetFileName(targetPath)}");
                     }
                     if (PackArtifactEngine.ReadHandleSnapshot(targetPath, postSealStream.SafeFileHandle) != finalizedSnap)
                         throw new InvalidDataException($"Export file changed during post-seal verification: {Path.GetFileName(targetPath)}");
@@ -1204,8 +1211,7 @@ public static class HellForgePack
                     hashCache,
                     requireRacyCleanAge: false);
             }
-            if (!hashCache.IsEmpty)
-                PackArtifactEngine.SaveHashCache(cacheFile, hashCache);
+            PackArtifactEngine.SaveHashCache(cacheFile, hashCache);
         }
 
         // Export succeeded completely: release metadata ownership from failure cleanup.

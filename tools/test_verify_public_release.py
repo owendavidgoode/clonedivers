@@ -551,21 +551,25 @@ class PrePublishReceiptAndDryRunTests(unittest.TestCase):
         self.assertEqual(backing["totalAssetsExpected"], 48)
         self.assertEqual(backing["totalAssetsVerified"], 48)
         self.assertEqual(backing["cdelta1HeadersVerified"], 17)
-        self.assertEqual(backing["gameplayCatalogR33"]["verifiedCount"], 19)
-        self.assertEqual(backing["gameplayCatalogR33"]["hfModUrlCount"], 0)
-        self.assertEqual(backing["clonesPackR55"]["verifiedCount"], 12)
-        self.assertEqual(backing["clonesPackR55"]["totalBytes"], 31855160)
-        self.assertEqual(backing["clonesPackR55"]["cdeltaCount"], 6)
-        self.assertEqual(backing["clonesPackR55"]["hfModUrlCount"], 0)
-        self.assertEqual(backing["empirePackR74"]["verifiedCount"], 17)
-        self.assertEqual(backing["empirePackR74"]["totalBytes"], 42668897)
-        self.assertEqual(backing["empirePackR74"]["cdeltaCount"], 11)
-        self.assertEqual(backing["empirePackR74"]["hfModUrlCount"], 0)
+        gp_rep = backing.get("gameplayCatalog") or backing["gameplayCatalogR33"]
+        cl_rep = backing.get("clonesPack") or backing["clonesPackR55"]
+        em_rep = backing.get("empirePack") or backing["empirePackR74"]
+        self.assertEqual(gp_rep["verifiedCount"], 19)
+        self.assertEqual(gp_rep["hfModUrlCount"], 0)
+        self.assertEqual(cl_rep["verifiedCount"], 12)
+        self.assertEqual(cl_rep["totalBytes"], 31855160)
+        self.assertEqual(cl_rep["cdeltaCount"], 6)
+        self.assertEqual(cl_rep["hfModUrlCount"], 0)
+        self.assertEqual(em_rep["verifiedCount"], 17)
+        self.assertEqual(em_rep["totalBytes"], 42668897)
+        self.assertEqual(em_rep["cdeltaCount"], 11)
+        self.assertEqual(em_rep["hfModUrlCount"], 0)
 
         staged = receipt["stagedCiAndFeedsAudit"]
         self.assertTrue(staged["passed"])
-        self.assertTrue(staged["feedsV280"]["allEcdsaSignaturesValid"])
-        self.assertTrue(staged["feedsV280"]["allJsonNonAppPreserved"])
+        feeds_rep = staged.get("feeds") or staged["feedsV280"]
+        self.assertTrue(feeds_rep["allEcdsaSignaturesValid"])
+        self.assertTrue(feeds_rep["allJsonNonAppPreserved"])
         self.assertTrue(staged["linuxCi"]["forgeChannelSignatureValid"])
 
         wt_v28 = Path(r"C:\Users\goode\Clonedivers-QA\v26\wt-v28")
