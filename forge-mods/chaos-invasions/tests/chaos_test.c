@@ -9428,9 +9428,16 @@ int main(int argc, char** argv)
                 if (as > shk_100) shk_100 = as;
             }
             CHECK(rep_100 > 400 && rep_100 <= 6537 && emp_100 > 400 && emp_100 <= 6537 && shk_100 > 600 && shk_100 <= 6537);
+            const uint8_t* ptr_rep_100 = g_tac_wav_republic;
+            uint8_t saved_rep_100_pcm[64];
+            memcpy(saved_rep_100_pcm, ptr_rep_100 + 44u, sizeof saved_rep_100_pcm);
+            ChaosTacticalRadioPlayCue(TAC_CUE_REPUBLIC);
 
             ChaosTacticalRadioSetVolumePct(25);
             CHECK(g_tac_wav_build_count == builds_100 + 1u && g_tac_wav_vol_pct == 25);
+            CHECK(g_tac_wav_republic != ptr_rep_100 &&
+                  memcmp(ptr_rep_100 + 44u, saved_rep_100_pcm, sizeof saved_rep_100_pcm) == 0);
+            memset(g_tac_wav_slot_busy_until_ms, 0, sizeof g_tac_wav_slot_busy_until_ms);
             int16_t rep_25 = 0, shk_25 = 0;
             for (uint32_t i = 0; i < TAC_RADIO_CHIME_FRAMES; ++i) {
                 int16_t sr = 0; memcpy(&sr, g_tac_wav_republic + 44u + (size_t)i * 2u, 2);

@@ -22,16 +22,16 @@ Choose **Regular**, **Clones** or **Empire** on a separate HellForge game copy. 
 
 Close the game before updating. Windows can update through the launcher. On Linux install the complete `.deb` or extract the entire portable archive, keeping `forge/` beside `clonedivers`. The Linux launcher and controller are both `2.9.0`. Use **Set up Forge** for a new installation or **Locate Existing** for an existing one. Use a dedicated Proton prefix and the official network namespace with `pasta` from `passt`.
 
-Prepare the selected mode on **each PC**. Setup verifies SHA-256 and HellForge content hashes. Eight archives changed since 2.5.4. Disabled or removed optional defaults stay off, except for companions required by your selected mode. Automatic host mod sharing stays off. Compare your enabled gameplay mods and Squad Match Code before joining, use **Match Host** on the Home **SQUAD ONLINE** bar, or share an offline `CDLOAD-` **Squad Loadout Code**. The default is **`r34-586e`**.
+Prepare the selected mode on **each PC**. Setup verifies SHA-256 and HellForge content hashes. Eight archives changed since 2.5.4. Disabled or removed optional defaults stay off, except for companions required by your selected mode. Automatic host mod sharing stays off. Compare your enabled gameplay mods and Squad Match Code before joining, use **Match Host** on the Home **SQUAD ONLINE** bar, or share an offline `cd29:...` **Squad Loadout Code**. The default is **`r34-dd3d`**.
 
 | 2.9.0 release input | Pin |
 | --- | --- |
 | HellForge | `0.5.0-beta`, engine `0.1.58`, SDK `20`, game `25480438` |
-| [Gameplay catalog](Clonedivers/Resources/forge-gameplay-build25480438-r34.json) | `build25480438-r34`, 19 downloads (8 required and 11 optional defaults), 9,036,910 bytes |
+| [Gameplay catalog](Clonedivers/Resources/forge-gameplay-build25480438-r34.json) | `build25480438-r34`, 19 downloads (8 required and 11 optional defaults), 9,037,849 bytes |
 | [Load order and sources](docs/forge-preset-build25480438.json) | 22 entries before the appearance pack, including three bundled mods |
 | Clones and Empire | `2026.12.27-r56` and `2026.12.27-r75` |
 
-Clean Exit `0.3.10` guards against three crashes, unblocks post-join Bink/AsyncLoad/RenderWait stalls and host-migration transitions, fixes a gradual drop in frame rate, and records lock-free co-op flight-recorder breadcrumbs. Self-updates verify ECDSA P-256 signatures and appearance packs combine 4-stream parallel downloads, `CDELTA1` binary delta patching, and digest-verified same-drive hardlink staging. Cleanup keeps player backups and paused downloads. Recovery checks which files changed before restoring an interrupted mod import. Setup, sync, pack apply, update, and launch issues report automatically unless you turn off report sharing in Settings; live Squad Lobby presence stays off until you opt in.
+Clean Exit `0.3.10` guards against three crashes, expands worker-thread wake eligibility across ship-join and render-wait transitions while separating dedicated shutdown wakes, guards 1-tick host-migration transitions, fixes a gradual drop in frame rate, and records lock-free co-op flight-recorder breadcrumbs. Self-updates verify ECDSA P-256 signatures and appearance packs combine 4-stream parallel downloads, `CDELTA1` binary delta patching, and digest-verified same-drive hardlink staging. Cleanup keeps player backups and paused downloads. Recovery checks which files changed before restoring an interrupted mod import. Setup, sync, pack apply, update, and launch issues report automatically unless you turn off report sharing in Settings; live Squad Lobby presence stays off until you opt in.
 
 Gameplay verification was limited to single-PC Windows Direct3D 12. Multi-PC co-op and native Linux/Proton gameplay were not run. See [sources and permission scope](docs/SEAF-COMPATIBILITY-PERMISSION.md) for distribution limits.
 
@@ -39,7 +39,7 @@ Gameplay verification was limited to single-PC Windows Direct3D 12. Multi-PC co-
 
 **Regular** uses the Forge gameplay preset alone. **Clones** and **Empire** add a Star Wars appearance. Both offer five texture tiers, from Full to Ultra-Potato, and three choices each for bot and squid skins. Clones also offers Delta Squad. See [historical JohnsonMode notes](docs/JOHNSONMODE.md).
 
-Chaos Invasions `0.5.108` and Heavy SEAF `1.2.0-clonedivers.49` adopt Dynamic Galactic Battle Director presets (*Standard*, *Campaign Arc*, *Adaptive Frontline*, *Behind Enemy Lines*) and Tactical Star Wars Radio & Holocomm settings (including live radio volume) within two seconds and wait for the full co-op roster and join/migration stabilization windows. Heavy SEAF admits up to 64 troops with Smarter Allies on. Joining players get the first beacon squad only. Hosts and solo players can get up to two more if there's room. Restart the game after changing Doubled Stratagems.
+Chaos Invasions `0.5.108` and Heavy SEAF `1.2.0-clonedivers.49` adopt Dynamic Galactic Battle Director presets (*Standard*, *Campaign Arc*, *Adaptive Frontline*, *Behind Enemy Lines*) and Tactical Star Wars Radio & Holocomm settings (including live `25`–`150%` radio volume) within two seconds, wait for the full co-op roster, and reconcile joiner upstream-host migrations and `PREPARE_SHIP` unloads cleanly. Heavy SEAF admits up to 64 troops with Smarter Allies on. Joining players get the first beacon squad only. Hosts and solo players can get up to two more if there's room. Restart the game after changing Doubled Stratagems.
 
 Progress earned in Forge stays local. Keep account captures, profiles, receipts and keys private.
 

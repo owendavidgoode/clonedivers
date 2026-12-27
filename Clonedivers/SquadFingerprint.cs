@@ -278,10 +278,26 @@ public static class SquadFingerprint
     }
 
     static readonly Regex SafeLoadoutCodeRegex = new(
-        @"^cd29:([a-z0-9]{1,16}-[0-9a-f]{4}):([0-9a-f]{1,8}):([a-z]+)-([0-9a-f])-([a-z0-9-]+)-([a-z-]+)$",
+        @"^(cd29:([a-z0-9]{1,16}-[0-9a-f]{4}):([0-9a-f]{1,8}):([a-z]+)-([0-9a-f])-([a-z0-9-]+)-([a-z-]+)):([0-9a-f]{4})$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     static readonly Regex ForbiddenDigits17Regex = new(@"(?<!\d)\d{17}(?!\d)", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Computes standard CRC-16/CCITT-FALSE (polynomial <c>0x1021</c>, init <c>0xFFFF</c>) across lowercase ASCII characters.
+    /// </summary>
+    internal static ushort ComputeLoadoutCrc16(ReadOnlySpan<char> payload)
+    {
+        ushort crc = 0xFFFF;
+        foreach (char raw in payload)
+        {
+            byte b = (byte)(char.ToLowerInvariant(raw) & 0xFF);
+            crc ^= (ushort)(b << 8);
+            for (int bit = 0; bit < 8; bit++)
+                crc = (crc & 0x8000) != 0 ? (ushort)((crc << 1) ^ 0x1021) : (ushort)(crc << 1);
+        }
+        return crc;
+    }
 
     /// <summary>
     /// Encodes enemy faction roster flags (<c>droids</c>=bit0, <c>mixed-droids</c>=bit1, <c>covenant</c>=bit2, <c>mixed-covenant</c>=bit3)
@@ -341,8 +357,8 @@ public static class SquadFingerprint
     }
 
     /// <summary>
-    /// Encodes a deterministic, zero-PII shareable squad loadout code:
-    /// <c>cd29:&lt;match_hash&gt;:&lt;optional_mask&gt;:&lt;mode&gt;-&lt;enemy_hex&gt;-&lt;theater&gt;-&lt;director&gt;</c>.
+    /// Encodes a deterministic, CRC-16-verified, zero-PII shareable squad loadout code:
+    /// <c>cd29:&lt;match_hash&gt;:&lt;optional_mask&gt;:&lt;mode&gt;-&lt;enemy_hex&gt;-&lt;theater&gt;-&lt;director&gt;:&lt;crc16_hex4&gt;</c>.
     /// </summary>
     public static string EncodeSquadLoadoutCode(
         string? matchHash,
@@ -385,6 +401,9 @@ public static class SquadFingerprint
         if (!Regex.IsMatch(cleanMask, @"^[0-9a-f]{1,8}$", RegexOptions.CultureInvariant))
             cleanMask = ComputeOptionalMask(null, canonicalMode, HellForgeGameplayCatalog.Current);
 
+        if (ulong.TryParse(cleanMask, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var normMaskVal))
+            cleanMask = normMaskVal.ToString("x", CultureInfo.InvariantCulture);
+
         string enemyHex = canonicalMode == "regular"
             ? "0"
             : EncodeEnemyMask(enemySkin, squidSkin);
@@ -406,7 +425,9 @@ public static class SquadFingerprint
             _ => "std"
         };
 
-        return $"cd29:{cleanHash}:{cleanMask}:{modeCode}-{enemyHex}-{theaterCode}-{directorCode}";
+        var body = $"cd29:{cleanHash}:{cleanMask}:{modeCode}-{enemyHex}-{theaterCode}-{directorCode}";
+        ushort crc = ComputeLoadoutCrc16(body.AsSpan());
+        return $"{body}:{crc:x4}";
     }
 
     public static bool TryDecodeSquadLoadoutCode(
@@ -421,7 +442,7 @@ public static class SquadFingerprint
         if (trimmed.Length >= 2 && trimmed[0] == '`' && trimmed[^1] == '`')
             trimmed = trimmed[1..^1].Trim();
 
-        if (trimmed.Length is < 16 or > 64 ||
+        if (trimmed.Length is < 21 or > 72 ||
             trimmed.IndexOfAny(['\r', '\n', '\t', ' ', '/', '\\', '<', '>', '@', '"', '\'']) >= 0 ||
             ForbiddenDigits17Regex.IsMatch(trimmed))
             return false;
@@ -429,12 +450,18 @@ public static class SquadFingerprint
         var match = SafeLoadoutCodeRegex.Match(trimmed);
         if (!match.Success) return false;
 
-        var matchHash = match.Groups[1].Value.ToLowerInvariant();
-        var optionalMask = match.Groups[2].Value.ToLowerInvariant();
-        var modeToken = match.Groups[3].Value.ToLowerInvariant();
-        var enemyHex = match.Groups[4].Value.ToLowerInvariant();
-        var theaterToken = match.Groups[5].Value.ToLowerInvariant();
-        var directorToken = match.Groups[6].Value.ToLowerInvariant();
+        var body = match.Groups[1].Value;
+        var matchHash = match.Groups[2].Value.ToLowerInvariant();
+        var optionalMask = match.Groups[3].Value.ToLowerInvariant();
+        var modeToken = match.Groups[4].Value.ToLowerInvariant();
+        var enemyHex = match.Groups[5].Value.ToLowerInvariant();
+        var theaterToken = match.Groups[6].Value.ToLowerInvariant();
+        var directorToken = match.Groups[7].Value.ToLowerInvariant();
+        var crcHex = match.Groups[8].Value.ToLowerInvariant();
+
+        if (!ushort.TryParse(crcHex, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out ushort providedCrc) ||
+            ComputeLoadoutCrc16(body.AsSpan()) != providedCrc)
+            return false;
 
         if (ForbiddenDigits17Regex.IsMatch(matchHash)) return false;
         if (!TryDecodeOptionalMask(optionalMask, out _, catalog)) return false;

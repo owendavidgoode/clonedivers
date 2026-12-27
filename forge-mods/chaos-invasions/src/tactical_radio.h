@@ -72,13 +72,22 @@ static volatile LONGLONG g_tac_remote_takedown_age_ms = -1LL;
 static volatile LONG g_tac_remote_takedown_need_age;
 static volatile LONG g_capital_takedown_remote_dirty;
 
-/* Synthesized static RIFF WAVE buffers (44-byte header + 16-bit mono PCM). */
-static uint8_t g_tac_wav_republic[44u + TAC_RADIO_CHIME_FRAMES * 2u];
-static uint8_t g_tac_wav_empire[44u + TAC_RADIO_CHIME_FRAMES * 2u];
-static uint8_t g_tac_wav_shock[44u + TAC_RADIO_SHOCK_FRAMES * 2u];
+/* Synthesized static RIFF WAVE ring buffers (44-byte header + 16-bit mono PCM).
+ * Four immutable slots + per-slot async playback leases ensure PlaySoundW(..., SND_MEMORY | SND_ASYNC)
+ * never reads PCM bytes while a hot-reloaded volume change synthesizes a new slot. */
+#define TAC_RADIO_WAV_SLOTS 4u
+#define TAC_RADIO_PLAY_LEASE_MS 1500ULL
+static uint8_t g_tac_wav_republic_slots[TAC_RADIO_WAV_SLOTS][44u + TAC_RADIO_CHIME_FRAMES * 2u];
+static uint8_t g_tac_wav_empire_slots[TAC_RADIO_WAV_SLOTS][44u + TAC_RADIO_CHIME_FRAMES * 2u];
+static uint8_t g_tac_wav_shock_slots[TAC_RADIO_WAV_SLOTS][44u + TAC_RADIO_SHOCK_FRAMES * 2u];
+static ULONGLONG g_tac_wav_slot_busy_until_ms[TAC_RADIO_WAV_SLOTS];
+static volatile LONG g_tac_wav_active_slot;
 static int g_tac_wav_ready;
 static int g_tac_wav_vol_pct;
 static uint32_t g_tac_wav_build_count;
+#define g_tac_wav_republic (g_tac_wav_republic_slots[(uint32_t)InterlockedCompareExchange(&g_tac_wav_active_slot, 0L, 0L) & (TAC_RADIO_WAV_SLOTS - 1u)])
+#define g_tac_wav_empire   (g_tac_wav_empire_slots[(uint32_t)InterlockedCompareExchange(&g_tac_wav_active_slot, 0L, 0L) & (TAC_RADIO_WAV_SLOTS - 1u)])
+#define g_tac_wav_shock    (g_tac_wav_shock_slots[(uint32_t)InterlockedCompareExchange(&g_tac_wav_active_slot, 0L, 0L) & (TAC_RADIO_WAV_SLOTS - 1u)])
 
 typedef BOOL (WINAPI *TacPlaySoundWFn)(LPCWSTR pszSound, HMODULE hmod, DWORD fdwSound);
 static TacPlaySoundWFn g_tac_play_sound_w;
@@ -125,11 +134,34 @@ static void ChaosTacticalRadioEnsureAudio(void)
     if (want_vol < 25) want_vol = 25;
     if (want_vol > 150) want_vol = 150;
     if (g_tac_wav_ready && g_tac_wav_vol_pct == want_vol) return;
+
+    uint32_t cur_slot = (uint32_t)InterlockedCompareExchange(&g_tac_wav_active_slot, 0L, 0L) & (TAC_RADIO_WAV_SLOTS - 1u);
+    uint32_t dst_slot = 0u;
+    if (g_tac_wav_ready) {
+        ULONGLONG now_ms = GetTickCount64();
+        int found_free = 0;
+        for (uint32_t step = 1u; step <= TAC_RADIO_WAV_SLOTS; ++step) {
+            uint32_t cand = (cur_slot + step) & (TAC_RADIO_WAV_SLOTS - 1u);
+            if (cand != cur_slot && now_ms >= g_tac_wav_slot_busy_until_ms[cand]) {
+                dst_slot = cand;
+                found_free = 1;
+                break;
+            }
+        }
+        if (!found_free) {
+            /* All 3 standby slots are actively leased by PlaySoundW; defer synthesis until lease expiry. */
+            return;
+        }
+    }
+
+    uint8_t* dst_rep = g_tac_wav_republic_slots[dst_slot];
+    uint8_t* dst_emp = g_tac_wav_empire_slots[dst_slot];
+    uint8_t* dst_shk = g_tac_wav_shock_slots[dst_slot];
     float gain = (float)want_vol / 100.0f;
 
-    ChaosTacWriteWavHeader(g_tac_wav_republic, TAC_RADIO_CHIME_FRAMES);
-    ChaosTacWriteWavHeader(g_tac_wav_empire, TAC_RADIO_CHIME_FRAMES);
-    ChaosTacWriteWavHeader(g_tac_wav_shock, TAC_RADIO_SHOCK_FRAMES);
+    ChaosTacWriteWavHeader(dst_rep, TAC_RADIO_CHIME_FRAMES);
+    ChaosTacWriteWavHeader(dst_emp, TAC_RADIO_CHIME_FRAMES);
+    ChaosTacWriteWavHeader(dst_shk, TAC_RADIO_SHOCK_FRAMES);
 
     uint32_t lcg = 0x6C8E9CF5u;
     float lp_r = 0.0f, hp_prev_r = 0.0f, hp_out_r = 0.0f;
@@ -190,8 +222,8 @@ static void ChaosTacticalRadioEnsureAudio(void)
         if (se > TAC_RADIO_MAX_PEAK) se = TAC_RADIO_MAX_PEAK; else if (se < -TAC_RADIO_MAX_PEAK) se = -TAC_RADIO_MAX_PEAK;
         int16_t s_rep = (int16_t)(sr * 32767.0f);
         int16_t s_emp = (int16_t)(se * 32767.0f);
-        memcpy(g_tac_wav_republic + 44u + (size_t)i * 2u, &s_rep, sizeof s_rep);
-        memcpy(g_tac_wav_empire   + 44u + (size_t)i * 2u, &s_emp, sizeof s_emp);
+        memcpy(dst_rep + 44u + (size_t)i * 2u, &s_rep, sizeof s_rep);
+        memcpy(dst_emp + 44u + (size_t)i * 2u, &s_emp, sizeof s_emp);
     }
 
     float low1 = 0.0f, low2 = 0.0f, phase = 0.0f;
@@ -220,8 +252,9 @@ static void ChaosTacticalRadioEnsureAudio(void)
         ss *= gain;
         if (ss > TAC_RADIO_MAX_PEAK) ss = TAC_RADIO_MAX_PEAK; else if (ss < -TAC_RADIO_MAX_PEAK) ss = -TAC_RADIO_MAX_PEAK;
         int16_t s_shk = (int16_t)(ss * 32767.0f);
-        memcpy(g_tac_wav_shock + 44u + (size_t)i * 2u, &s_shk, sizeof s_shk);
+        memcpy(dst_shk + 44u + (size_t)i * 2u, &s_shk, sizeof s_shk);
     }
+    InterlockedExchange(&g_tac_wav_active_slot, (LONG)dst_slot);
     g_tac_wav_vol_pct = want_vol;
     g_tac_wav_ready = 1;
     ++g_tac_wav_build_count;
@@ -232,7 +265,10 @@ static void ChaosTacticalRadioPlayCue(int cue)
     if (cue < 0 || cue >= TAC_CUE_COUNT) return;
     if (InterlockedCompareExchange(&g_tac_radio_enabled, 0L, 0L) == 0L) return;
     ChaosTacticalRadioEnsureAudio();
+    if (!g_tac_wav_ready) return;
+    uint32_t play_slot = (uint32_t)InterlockedCompareExchange(&g_tac_wav_active_slot, 0L, 0L) & (TAC_RADIO_WAV_SLOTS - 1u);
 #ifdef CHAOS_UNIT_TEST
+    g_tac_wav_slot_busy_until_ms[play_slot] = GetTickCount64() + TAC_RADIO_PLAY_LEASE_MS;
     ++g_tac_radio_test_plays;
     g_tac_radio_test_last_cue = cue;
 #else
@@ -247,9 +283,10 @@ static void ChaosTacticalRadioPlayCue(int cue)
         }
     }
     if (!g_tac_play_sound_w) return;
-    const uint8_t* wav = (cue == TAC_CUE_EMPIRE)    ? g_tac_wav_empire
-                       : (cue == TAC_CUE_SHOCKWAVE) ? g_tac_wav_shock
-                                                    : g_tac_wav_republic;
+    const uint8_t* wav = (cue == TAC_CUE_EMPIRE)    ? g_tac_wav_empire_slots[play_slot]
+                       : (cue == TAC_CUE_SHOCKWAVE) ? g_tac_wav_shock_slots[play_slot]
+                                                    : g_tac_wav_republic_slots[play_slot];
+    g_tac_wav_slot_busy_until_ms[play_slot] = GetTickCount64() + TAC_RADIO_PLAY_LEASE_MS;
     /* SND_MEMORY (0x4) | SND_ASYNC (0x1) | SND_NODEFAULT (0x2) | SND_NOSTOP (0x10): never cut off active audio. */
     (void)g_tac_play_sound_w((LPCWSTR)(const void*)wav, NULL, 0x0017u);
 #endif

@@ -42,6 +42,46 @@ public static partial class PackArtifactEngine
     [return: MarshalAs(UnmanagedType.Bool)]
     static extern bool CreateHardLinkW(string lpFileName, string lpExistingFileName, IntPtr lpSecurityAttributes);
 
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileAttributesHandle(
+        string lpFileName, uint dwDesiredAccess, FileShare dwShareMode, IntPtr lpSecurityAttributes,
+        FileMode dwCreationDisposition, uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct ByHandleFileInformation
+    {
+        public uint FileAttributes;
+        public uint CreationTimeLow, CreationTimeHigh;
+        public uint LastAccessTimeLow, LastAccessTimeHigh;
+        public uint LastWriteTimeLow, LastWriteTimeHigh;
+        public uint VolumeSerialNumber;
+        public uint FileSizeHigh, FileSizeLow;
+        public uint NumberOfLinks;
+        public uint FileIndexHigh, FileIndexLow;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct Win32FileBasicInfo
+    {
+        public long CreationTime;
+        public long LastAccessTime;
+        public long LastWriteTime;
+        public long ChangeTime;
+        public uint FileAttributes;
+        public uint Reserved;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool GetFileInformationByHandle(
+        Microsoft.Win32.SafeHandles.SafeFileHandle hFile, out ByHandleFileInformation lpFileInformation);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool SetFileInformationByHandle(
+        Microsoft.Win32.SafeHandles.SafeFileHandle hFile, int fileInformationClass,
+        ref Win32FileBasicInfo lpFileInformation, uint dwBufferSize);
+
     [DllImport("libc", EntryPoint = "link", SetLastError = true)]
     static extern int PosixLink(string oldpath, string newpath);
 
@@ -157,8 +197,62 @@ public static partial class PackArtifactEngine
         if (string.IsNullOrWhiteSpace(path)) return;
         FileSafety.RejectLink(path);
         if (!File.Exists(path)) return;
-        ClearReadOnlyIfPresent(path);
-        File.Delete(path);
+
+        // On POSIX, unlink(2) checks parent-directory permissions, never the file's own write mode.
+        // Calling chmod u+w before File.Delete would mutate shared hardlink inodes and strip read-only
+        // protection from surviving managed source blobs.
+        if (!OperatingSystem.IsWindows())
+        {
+            File.Delete(path);
+            return;
+        }
+
+        // On Windows NTFS, File.Delete fails on FILE_ATTRIBUTE_READONLY, and hardlinks share attributes
+        // on the underlying MFT record. Hold an attribute handle across File.Delete when NumberOfLinks > 1
+        // so we restore FILE_ATTRIBUTE_READONLY on the surviving inode immediately after unlinking this name.
+        var attrs = File.GetAttributes(path);
+        if ((attrs & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException($"Refusing a linked file or folder: {path}");
+
+        if ((attrs & FileAttributes.ReadOnly) == 0)
+        {
+            File.Delete(path);
+            return;
+        }
+
+        const uint fileReadAttributes = 0x80;
+        const uint fileWriteAttributes = 0x100;
+        const uint fileFlagBackupSemantics = 0x02000000;
+        using var handle = CreateFileAttributesHandle(
+            path,
+            fileReadAttributes | fileWriteAttributes,
+            FileShare.ReadWrite | FileShare.Delete,
+            IntPtr.Zero,
+            FileMode.Open,
+            fileFlagBackupSemantics,
+            IntPtr.Zero);
+
+        bool restoreSharedReadOnly = !handle.IsInvalid &&
+            GetFileInformationByHandle(handle, out var info) &&
+            info.NumberOfLinks > 1;
+
+        var cleared = attrs & ~FileAttributes.ReadOnly;
+        File.SetAttributes(path, cleared == 0 ? FileAttributes.Normal : cleared);
+        try
+        {
+            File.Delete(path);
+        }
+        finally
+        {
+            if (restoreSharedReadOnly)
+            {
+                var restore = new Win32FileBasicInfo
+                {
+                    FileAttributes = (uint)(attrs | FileAttributes.ReadOnly)
+                };
+                _ = SetFileInformationByHandle(handle, 0 /* FileBasicInfo */, ref restore, (uint)Marshal.SizeOf<Win32FileBasicInfo>());
+            }
+        }
     }
 
     public static void ClearReadOnlyInDirectory(string? folder)
@@ -195,10 +289,21 @@ public static partial class PackArtifactEngine
         try
         {
             FileSafety.RejectLink(folder);
-            foreach (var file in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories))
+            var queue = new Queue<string>();
+            queue.Enqueue(Path.GetFullPath(folder));
+            while (queue.TryDequeue(out var dir))
             {
-                if (includeFile != null && !includeFile(file)) continue;
-                TryMarkReadOnly(file);
+                FileSafety.RejectLink(dir);
+                foreach (var entry in Directory.EnumerateFileSystemEntries(dir))
+                {
+                    try
+                    {
+                        if ((File.GetAttributes(entry) & FileAttributes.ReparsePoint) != 0) continue;
+                        if (Directory.Exists(entry)) queue.Enqueue(entry);
+                        else if (includeFile == null || includeFile(entry)) TryMarkReadOnly(entry);
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+                }
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
@@ -376,7 +481,7 @@ public static partial class PackArtifactEngine
     /// outside <c>steamapps\common\</c>, marks managed immutable blobs <see cref="FileAttributes.ReadOnly"/>, and falls back
     /// automatically to <see cref="CopyAndHashAsync"/> across volumes, unsupported filesystems, or link-count limits.
     /// </summary>
-    public static Task<string> LinkOrCopyVerifiedAsync(
+    public static async Task<string> LinkOrCopyVerifiedAsync(
         string source,
         string target,
         long expectedSize,
@@ -384,18 +489,8 @@ public static partial class PackArtifactEngine
         ConcurrentDictionary<string, CachedArtifactStamp>? cache = null,
         CancellationToken ct = default,
         Action<long>? onBytes = null,
-        bool setReadOnly = true) =>
-        LinkOrCopyVerifiedCoreAsync(source, target, expectedSize, expectedSha256, cache, ct, onBytes, setReadOnly);
-
-    static async Task<string> LinkOrCopyVerifiedCoreAsync(
-        string source,
-        string target,
-        long expectedSize,
-        string? expectedSha256,
-        ConcurrentDictionary<string, CachedArtifactStamp>? cache,
-        CancellationToken ct,
-        Action<long>? onBytes,
-        bool setReadOnly)
+        bool setReadOnly = true,
+        Func<string, long?>? availableBytes = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
         ArgumentException.ThrowIfNullOrWhiteSpace(target);
@@ -440,6 +535,7 @@ public static partial class PackArtifactEngine
             !string.Equals(fullSource, fullTarget, PlatformPaths.Comparison) &&
             string.Equals(ResolveVolumeKey(fullSource), ResolveVolumeKey(targetDir), StringComparison.Ordinal);
 
+        bool attemptedHardLink = false;
         if (canAttemptLink && ReadSnapshot(fullSource) is { } snapBefore)
         {
             var verifiedSha = await HashWithMetadataCacheAsync(fullSource, cache, ct, progress: null, expectedSha256).ConfigureAwait(false);
@@ -449,6 +545,7 @@ public static partial class PackArtifactEngine
             if (ReadSnapshot(fullSource) is not { } snapPreLink || snapPreLink != snapBefore || snapPreLink.Length != expectedSize)
                 throw new InvalidDataException($"File changed during verification: {srcInfo.Name}.");
 
+            attemptedHardLink = true;
             if (TryCreateNativeHardLink(fullSource, fullTarget))
             {
                 var snapTarget = ReadSnapshot(fullTarget);
@@ -475,9 +572,16 @@ public static partial class PackArtifactEngine
                 onBytes?.Invoke(expectedSize);
                 return verifiedSha;
             }
+            // Never delete fullTarget on failed TryCreateNativeHardLink: link creation did not succeed,
+            // so any existing destination belongs to another writer and CopyAndHashAsync (CreateNew) will fail safely.
+        }
 
-            try { if (File.Exists(fullTarget)) DeleteFileClearingReadOnly(fullTarget); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        if (attemptedHardLink)
+        {
+            var probeAvailable = availableBytes ?? HellForgePack.AvailableExportBytes;
+            long fallbackCopyNeeded = checked(expectedSize + HellForgePack.ExportReserve);
+            if (probeAvailable(targetDir) is long freeForFallback && freeForFallback < fallbackCopyNeeded)
+                throw new IOException($"Not enough space for fallback pack copy of {srcInfo.Name}: {Pack.FormatBytes(fallbackCopyNeeded)} needed, {Pack.FormatBytes(Math.Max(0L, freeForFallback))} available.");
         }
 
         var copiedSha = await CopyAndHashAsync(fullSource, fullTarget, expectedSize, ct, onBytes).ConfigureAwait(false);
@@ -797,11 +901,25 @@ public static partial class PackArtifactEngine
         {
             try
             {
-                foreach (var f in Directory.EnumerateFiles(plan.Output, "*", SearchOption.AllDirectories))
+                FileSafety.RejectLink(plan.Output);
+                var scanQueue = new Queue<string>();
+                scanQueue.Enqueue(Path.GetFullPath(plan.Output));
+                while (scanQueue.TryDequeue(out var dir))
                 {
-                    FileSafety.RejectLink(f);
-                    existingInOutput = checked(existingInOutput + new FileInfo(f).Length);
-                    existingOutputNames.Add(Path.GetFileName(f));
+                    FileSafety.RejectLink(dir);
+                    foreach (var entry in Directory.EnumerateFileSystemEntries(dir))
+                    {
+                        FileSafety.RejectLink(entry);
+                        if (Directory.Exists(entry))
+                        {
+                            scanQueue.Enqueue(entry);
+                        }
+                        else
+                        {
+                            existingInOutput = checked(existingInOutput + new FileInfo(entry).Length);
+                            existingOutputNames.Add(Path.GetFileName(entry));
+                        }
+                    }
                 }
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException) { }
@@ -825,7 +943,11 @@ public static partial class PackArtifactEngine
             : plan.Bytes;
         long exportNewBytes = Math.Max(0L, rawExportNewBytes - linkableExportBytes);
 
-        long maxMissingBytes = plan.Missing.Select(f => f.Size).DefaultIfEmpty().Max();
+        long maxMissingBytes = plan.Missing
+            .Select(f => f.Size)
+            .OrderByDescending(sz => sz)
+            .Take(DefaultParallelism)
+            .Sum();
         long exportStagingBytes = (exportNewBytes > 0 || maxMissingBytes > 0)
             ? checked(exportNewBytes + maxMissingBytes)
             : 0L;

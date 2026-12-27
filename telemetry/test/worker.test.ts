@@ -882,6 +882,19 @@ test('v2.9 pacing_cohorts & H2 recent_abnormal_sessions aggregate 30d stutter/Ou
       avgFps: 120.0,
       low1Fps: 10.0,
     },
+    // Second director cohort sharing (clonedivers, ultra) -> must NOT duplicate OutOfVram crash attribution
+    {
+      player: 'Wolffe',
+      launcherVersion: '2.9.0',
+      mode: 'clonedivers',
+      perfTier: 'ultra',
+      directorMode: 'standard',
+      durationSec: 240,
+      exitCode: 0,
+      avgFps: 70.0,
+      low1Fps: 50.0,
+      statusSummary: 'Standard director run',
+    },
     // Non-zero exit session without flight_recorder_tag -> retained in recent_abnormal_sessions
     {
       player: 'Fives',
@@ -955,11 +968,21 @@ test('v2.9 pacing_cohorts & H2 recent_abnormal_sessions aggregate 30d stutter/Ou
 
   // `pacing_cohorts` grouped Cody's two >=120s runs (excluded Rex's 45s run), computed mean FPS, 1 severe stutter, and 1 OutOfVram crash:
   const clonesUltra = admin.pacing_cohorts.find(c => c.mode === 'clonedivers' && c.perf_tier === 'ultra' && c.director_mode === 'behind-enemy-lines');
+  const clonesUltraStd = admin.pacing_cohorts.find(c => c.mode === 'clonedivers' && c.perf_tier === 'ultra' && c.director_mode === 'standard');
   assert.ok(clonesUltra);
+  assert.ok(clonesUltraStd);
   assert.equal(clonesUltra.session_count, 2);
   assert.equal(clonesUltra.avg_fps_mean, 60.0);
   assert.equal(clonesUltra.low1_fps_mean, 29.3);
   assert.equal(clonesUltra.severe_stutter_count, 1);
   assert.equal(clonesUltra.vram_crash_count, 1);
+  assert.equal(clonesUltraStd.vram_crash_count, 0);
+  assert.equal(
+    admin.pacing_cohorts
+      .filter(c => c.mode === 'clonedivers' && c.perf_tier === 'ultra')
+      .reduce((sum, c) => sum + c.vram_crash_count, 0),
+    1,
+    'single OutOfVram crash must not be duplicated across director cohorts',
+  );
 });
 

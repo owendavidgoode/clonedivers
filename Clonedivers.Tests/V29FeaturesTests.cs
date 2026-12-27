@@ -166,7 +166,7 @@ internal static class V29FeaturesTests
         check(badRefused && !File.Exists(badTarget),
             "LinkOrCopyVerifiedAsync verifies source digest before linking and leaves no unverified target on mismatch");
 
-        // 3. Same-volume linkable byte discounting in EnsureStagingAndInstallCapacity
+        // 3. Same-volume linkable byte discounting in EnsureStagingAndInstallCapacity + 4-stream working space sum
         var fakeInstall = Path.Combine(area, "prefetch", "HellForge");
         Directory.CreateDirectory(fakeInstall);
         var reusePlan = new HellForgePack.Plan(
@@ -182,9 +182,128 @@ internal static class V29FeaturesTests
             availableBytes: _ => exactDiscountedBudget);
         check(true, "EnsureStagingAndInstallCapacity discounts same-volume linkable managed cache and installed backup bytes");
 
-        // DeleteStorageFolder clears ReadOnly cleanly
+        // 4-stream missing-file working space must sum top-4 concurrent downloads, not just 1 max file
+        var fourStreamInstall = Path.Combine(area, "four-stream-budget", "HellForge");
+        var fourStreamCacheRoot = Path.Combine(area, "four-stream-budget", "Clonedivers-HellForge-cache");
+        Directory.CreateDirectory(fourStreamInstall);
+        Directory.CreateDirectory(fourStreamCacheRoot);
+        var fourStreamMissingPlan = new HellForgePack.Plan(
+            selection with { Files = files.Take(5).ToList() },
+            Path.Combine(fourStreamCacheRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N")),
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
+        long singleFileInsufficientBudget = fourStreamMissingPlan.Bytes + files[0].Size + HellForgePack.ExportReserve + 65536L;
+        bool rejectedSingleFileBudget = false;
+        try
+        {
+            PackArtifactEngine.EnsureStagingAndInstallCapacity(
+                fourStreamInstall, fourStreamCacheRoot, fourStreamMissingPlan, existingInstalledPackBytes: 0,
+                availableBytes: _ => singleFileInsufficientBudget);
+        }
+        catch (IOException) { rejectedSingleFileBudget = true; }
+        check(rejectedSingleFileBudget,
+            "EnsureStagingAndInstallCapacity rejects free space that only reserves 1 concurrent download instead of 4 streams");
+
+        // Fallback physical copy capacity recheck when hardlink creation fails
+        var fallbackTarget = Path.Combine(secondExportDir, "fallback-lowspace.patch_0");
+        bool rejectedLowSpaceFallback = false;
+        PackArtifactEngine.HardLinkOverrideForTests = (_, _) => false;
+        try
+        {
+            await PackArtifactEngine.LinkOrCopyVerifiedAsync(
+                firstExportedBlob, fallbackTarget, files[0].Size, files[0].Sha256,
+                availableBytes: _ => files[0].Size); // lacks ExportReserve
+        }
+        catch (IOException) { rejectedLowSpaceFallback = true; }
+        finally { PackArtifactEngine.HardLinkOverrideForTests = null; }
+        check(rejectedLowSpaceFallback && !File.Exists(fallbackTarget),
+            "LinkOrCopyVerifiedAsync rechecks free space before falling back from failed hardlink to physical copy");
+
+        // Competing writer safety: failed TryCreateNativeHardLink must NEVER delete an existing destination created concurrently
+        var competingTarget = Path.Combine(secondExportDir, "competing.patch_0");
+        var competingBytes = Encoding.UTF8.GetBytes("competing-writer-owned-payload");
+        bool competingRefused = false;
+        PackArtifactEngine.HardLinkOverrideForTests = (_, dst) =>
+        {
+            File.WriteAllBytes(dst, competingBytes);
+            return false;
+        };
+        try
+        {
+            await PackArtifactEngine.LinkOrCopyVerifiedAsync(
+                firstExportedBlob, competingTarget, files[0].Size, files[0].Sha256);
+        }
+        catch (IOException) { competingRefused = true; }
+        finally { PackArtifactEngine.HardLinkOverrideForTests = null; }
+        check(competingRefused && File.Exists(competingTarget) && File.ReadAllBytes(competingTarget).SequenceEqual(competingBytes),
+            "LinkOrCopyVerifiedAsync never deletes a competing writer's destination file when native hardlink creation fails");
+        File.Delete(competingTarget);
+
+        // Cancelled export retaining hardlinks in .clonedivers-resume must preserve ReadOnly on surviving source blob
+        var cancelExportDir = Path.Combine(prefetchRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
+        var cancelPlan = new HellForgePack.Plan(
+            selection with { Files = [files[0], files[2]] },
+            cancelExportDir,
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [files[0].Sha256] = firstExportedBlob });
+        bool exportCancelled = false;
+        try
+        {
+            await HellForgePack.ExportAsync(
+                cancelPlan,
+                download: true,
+                progress: null,
+                ct: CancellationToken.None,
+                availableBytes: _ => long.MaxValue,
+                downloadWithProgress: (_, _, _, _) => throw new OperationCanceledException());
+        }
+        catch (OperationCanceledException) { exportCancelled = true; }
+        check(exportCancelled &&
+              (File.GetAttributes(firstExportedBlob) & FileAttributes.ReadOnly) != 0 &&
+              (File.GetAttributes(linkedTarget) & FileAttributes.ReadOnly) != 0,
+            "cancelled export preserves FileAttributes.ReadOnly on surviving hardlinked immutable source blobs");
+        if (Directory.Exists(cancelExportDir))
+            HellForgePack.DeleteStorageFolder(prefetchRoot, cancelExportDir);
+
+        // Directory junction/symlink escape guard in MarkFilesReadOnlyInDirectory
+        var outsideDir = Path.Combine(area, "outside-unmanaged");
+        Directory.CreateDirectory(outsideDir);
+        var outsideFile = Path.Combine(outsideDir, "outside.bin");
+        await File.WriteAllBytesAsync(outsideFile, [1, 2, 3, 4]);
+        var sealRoot = Path.Combine(area, "seal-root");
+        Directory.CreateDirectory(sealRoot);
+        var linkInside = Path.Combine(sealRoot, "junction-out");
+        bool createdDirLink = false;
+        try
+        {
+            Directory.CreateSymbolicLink(linkInside, outsideDir);
+            createdDirLink = true;
+        }
+        catch (Exception)
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                using var mk = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{linkInside}\" \"{outsideDir}\"")
+                {
+                    CreateNoWindow = true,
+                    UseShellExecute = false
+                });
+                mk?.WaitForExit(5000);
+                createdDirLink = Directory.Exists(linkInside);
+            }
+        }
+        if (createdDirLink)
+        {
+            PackArtifactEngine.MarkFilesReadOnlyInDirectory(sealRoot);
+            check((File.GetAttributes(outsideFile) & FileAttributes.ReadOnly) == 0,
+                "MarkFilesReadOnlyInDirectory skips directory symlinks/junctions and never seals external files");
+            Directory.Delete(linkInside);
+        }
+
+        // DeleteStorageFolder clears ReadOnly to unlink exportDir while preserving ReadOnly on surviving hardlink peer!
         HellForgePack.DeleteStorageFolder(prefetchRoot, exportDir);
-        check(!Directory.Exists(exportDir), "DeleteStorageFolder clears FileAttributes.ReadOnly before deleting sealed export blobs");
+        check(!Directory.Exists(exportDir) &&
+              File.Exists(linkedTarget) &&
+              (File.GetAttributes(linkedTarget) & FileAttributes.ReadOnly) != 0,
+            "DeleteStorageFolder unlinks sealed export blobs while preserving FileAttributes.ReadOnly on surviving hardlinks");
     }
 
     static async Task TestSquadLoadoutCodesAndLobbyParityAsync(string area, Action<bool, string> check)
@@ -225,22 +344,43 @@ internal static class V29FeaturesTests
                 $"SquadLoadoutCode round-trips {c.Mode} (delta={c.Delta}, enemy={c.Enemy}, squid={c.Squid}, theater={c.Theater}, director={c.Director})");
         }
 
-        // Strict rejection of PII, Steam64 IDs, IPv4, paths, and malformed tokens
+        // Strict rejection of PII, Steam64 IDs, IPv4, paths, unchecksummed codes, and single-field CRC-16 mutations
+        var validSample = SquadFingerprint.EncodeSquadLoadoutCode(
+            matchHash: "r34-dd3d",
+            optionalMask: "7ff",
+            mode: "clonedivers",
+            deltaSquad: false,
+            enemySkin: "mixed-droids",
+            squidSkin: "mixed-covenant",
+            theaterPreset: "clone-wars",
+            directorMode: "standard");
+        var sampleNoCrc = validSample[..validSample.LastIndexOf(':')];
+        var sampleCrc = validSample[(validSample.LastIndexOf(':') + 1)..];
+        var flippedCrc = (Convert.ToUInt16(sampleCrc, 16) ^ 0x0001).ToString("x4");
+
         foreach (var bad in new[]
         {
             "",
-            "cd28:r34-9a1b:7ff:cln-5-cw-std",
-            "cd29:76561198000000000:7ff:cln-5-cw-std",
-            "cd29:198.51.100.12:7ff:cln-5-cw-std",
-            "cd29:C:\\Users\\Owen:7ff:cln-5-cw-std",
-            "cd29:r34-9a1b:zz:cln-5-cw-std",
-            "cd29:r34-9a1b:7ff:cln-2-cw-std", // 0x2 is an invalid 4-bit enemy/squid bit pattern
-            "cd29:r34-9a1b:7ff:cln-5-invalid-std",
-            "cd29:r34-9a1b:7ff:cln-5-cw-cheater"
+            sampleNoCrc, // missing CRC-16 suffix rejected
+            $"{sampleNoCrc}:{flippedCrc}", // 1-bit CRC mismatch rejected
+            validSample.Replace("-f-", "-5-", StringComparison.Ordinal), // mutated valid enemy mask rejected by CRC-16
+            validSample.Replace(":7ff:", ":3ff:", StringComparison.Ordinal), // mutated optional mod mask rejected by CRC-16
+            validSample.Replace(":cln-", ":emp-", StringComparison.Ordinal), // mutated mode rejected by CRC-16
+            validSample.Replace("-cw-", "-uk-", StringComparison.Ordinal), // mutated theater rejected by CRC-16
+            validSample.Replace("-std:", "-arc:", StringComparison.Ordinal), // mutated director rejected by CRC-16
+            validSample[..^1], // truncated CRC rejected
+            "cd28:r34-dd3d:7ff:cln-5-cw-std:0000",
+            "cd29:76561198000000000:7ff:cln-5-cw-std:0000",
+            "cd29:198.51.100.12:7ff:cln-5-cw-std:0000",
+            "cd29:C:\\Users\\Owen:7ff:cln-5-cw-std:0000",
+            "cd29:r34-dd3d:zz:cln-5-cw-std:0000",
+            "cd29:r34-dd3d:7ff:cln-2-cw-std:0000", // 0x2 is an invalid 4-bit enemy/squid bit pattern
+            "cd29:r34-dd3d:7ff:cln-5-invalid-std:0000",
+            "cd29:r34-dd3d:7ff:cln-5-cw-cheater:0000"
         })
         {
             check(!SquadFingerprint.TryDecodeSquadLoadoutCode(bad, out _),
-                $"TryDecodeSquadLoadoutCode rejects invalid/PII payload '{bad}'");
+                $"TryDecodeSquadLoadoutCode rejects invalid/corrupted/PII payload '{bad}'");
         }
 
         // SquadReportClient presence & lobby JSON serialization includes theater_preset & enemy_mask

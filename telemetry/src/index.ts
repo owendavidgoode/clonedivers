@@ -290,33 +290,64 @@ export default {
             LIMIT 32
           `).bind(cutoff2h).all()).results;
           const pacing_cohorts = (await env.DB.prepare(`
+            WITH cohorts AS (
+              SELECT
+                CASE WHEN TRIM(s.mode) = '' THEN 'unknown' ELSE LOWER(TRIM(s.mode)) END AS mode,
+                CASE WHEN TRIM(s.perf_tier) = '' THEN 'unknown' ELSE LOWER(TRIM(s.perf_tier)) END AS perf_tier,
+                CASE WHEN TRIM(s.director_mode) = '' THEN 'standard' ELSE LOWER(TRIM(s.director_mode)) END AS director_mode,
+                COUNT(*) AS session_count,
+                ROUND(AVG(s.avg_fps), 1) AS avg_fps_mean,
+                ROUND(AVG(s.low1_fps), 1) AS low1_fps_mean,
+                SUM(CASE WHEN s.low1_fps IS NOT NULL AND s.avg_fps IS NOT NULL AND s.avg_fps > 0
+                          AND s.low1_fps < 22.0 AND (s.low1_fps / s.avg_fps) < 0.40 THEN 1 ELSE 0 END) AS severe_stutter_count
+              FROM squad_sessions s
+              WHERE s.received_utc >= ?
+                AND s.duration_sec IS NOT NULL
+                AND s.duration_sec >= 120
+              GROUP BY
+                CASE WHEN TRIM(s.mode) = '' THEN 'unknown' ELSE LOWER(TRIM(s.mode)) END,
+                CASE WHEN TRIM(s.perf_tier) = '' THEN 'unknown' ELSE LOWER(TRIM(s.perf_tier)) END,
+                CASE WHEN TRIM(s.director_mode) = '' THEN 'standard' ELSE LOWER(TRIM(s.director_mode)) END
+            ),
+            vram_attributed AS (
+              SELECT
+                CASE WHEN TRIM(cr.mode) = '' THEN 'unknown' ELSE LOWER(TRIM(cr.mode)) END AS mode,
+                CASE WHEN TRIM(cr.perf_tier) = '' THEN 'unknown' ELSE LOWER(TRIM(cr.perf_tier)) END AS perf_tier,
+                COALESCE(
+                  (SELECT CASE WHEN TRIM(s2.director_mode) = '' THEN 'standard' ELSE LOWER(TRIM(s2.director_mode)) END
+                   FROM squad_sessions s2
+                   WHERE LOWER(TRIM(s2.player)) = LOWER(TRIM(cr.player))
+                     AND s2.received_utc <= cr.received_utc
+                   ORDER BY s2.received_utc DESC, s2.id DESC
+                   LIMIT 1),
+                  (SELECT CASE WHEN TRIM(p2.director_mode) = '' THEN 'standard' ELSE LOWER(TRIM(p2.director_mode)) END
+                   FROM squad_presence p2
+                   WHERE LOWER(TRIM(p2.player)) = LOWER(TRIM(cr.player))
+                   LIMIT 1),
+                  (SELECT c2.director_mode
+                   FROM cohorts c2
+                   WHERE c2.mode = (CASE WHEN TRIM(cr.mode) = '' THEN 'unknown' ELSE LOWER(TRIM(cr.mode)) END)
+                     AND c2.perf_tier = (CASE WHEN TRIM(cr.perf_tier) = '' THEN 'unknown' ELSE LOWER(TRIM(cr.perf_tier)) END)
+                   ORDER BY c2.session_count DESC, c2.director_mode ASC
+                   LIMIT 1),
+                  'standard'
+                ) AS director_mode
+              FROM crash_reports cr
+              WHERE cr.received_utc >= ?
+                AND cr.crash_class = 'OutOfVram'
+            )
             SELECT
-              CASE WHEN TRIM(s.mode) = '' THEN 'unknown' ELSE LOWER(TRIM(s.mode)) END AS mode,
-              CASE WHEN TRIM(s.perf_tier) = '' THEN 'unknown' ELSE LOWER(TRIM(s.perf_tier)) END AS perf_tier,
-              CASE WHEN TRIM(s.director_mode) = '' THEN 'standard' ELSE LOWER(TRIM(s.director_mode)) END AS director_mode,
-              COUNT(*) AS session_count,
-              ROUND(AVG(s.avg_fps), 1) AS avg_fps_mean,
-              ROUND(AVG(s.low1_fps), 1) AS low1_fps_mean,
-              SUM(CASE WHEN s.low1_fps IS NOT NULL AND s.avg_fps IS NOT NULL AND s.avg_fps > 0
-                        AND s.low1_fps < 22.0 AND (s.low1_fps / s.avg_fps) < 0.40 THEN 1 ELSE 0 END) AS severe_stutter_count,
-              (
-                SELECT COUNT(*) FROM crash_reports cr
-                WHERE cr.received_utc >= ?
-                  AND cr.crash_class = 'OutOfVram'
-                  AND (CASE WHEN TRIM(cr.mode) = '' THEN 'unknown' ELSE LOWER(TRIM(cr.mode)) END) =
-                      (CASE WHEN TRIM(s.mode) = '' THEN 'unknown' ELSE LOWER(TRIM(s.mode)) END)
-                  AND (CASE WHEN TRIM(cr.perf_tier) = '' THEN 'unknown' ELSE LOWER(TRIM(cr.perf_tier)) END) =
-                      (CASE WHEN TRIM(s.perf_tier) = '' THEN 'unknown' ELSE LOWER(TRIM(s.perf_tier)) END)
-              ) AS vram_crash_count
-            FROM squad_sessions s
-            WHERE s.received_utc >= ?
-              AND s.duration_sec IS NOT NULL
-              AND s.duration_sec >= 120
-            GROUP BY
-              CASE WHEN TRIM(s.mode) = '' THEN 'unknown' ELSE LOWER(TRIM(s.mode)) END,
-              CASE WHEN TRIM(s.perf_tier) = '' THEN 'unknown' ELSE LOWER(TRIM(s.perf_tier)) END,
-              CASE WHEN TRIM(s.director_mode) = '' THEN 'standard' ELSE LOWER(TRIM(s.director_mode)) END
-            ORDER BY session_count DESC, mode ASC, perf_tier ASC
+              c.mode,
+              c.perf_tier,
+              c.director_mode,
+              c.session_count,
+              c.avg_fps_mean,
+              c.low1_fps_mean,
+              c.severe_stutter_count,
+              (SELECT COUNT(*) FROM vram_attributed va
+               WHERE va.mode = c.mode AND va.perf_tier = c.perf_tier AND va.director_mode = c.director_mode) AS vram_crash_count
+            FROM cohorts c
+            ORDER BY c.session_count DESC, c.mode ASC, c.perf_tier ASC
             LIMIT 50
           `).bind(cutoff30d, cutoff30d).all()).results;
           const sessions = (await env.DB.prepare(`

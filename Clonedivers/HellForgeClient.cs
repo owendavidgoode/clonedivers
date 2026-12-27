@@ -1195,13 +1195,15 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             // BeginPackIntentAsync can cancel only before publication. Keep ambiguous write failures.
             try { HellForgePack.DeleteStorageFolder(CacheRoot, backup); }
             catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException or InvalidDataException) { }
+            if (old != null && Directory.Exists(old.Folder))
+                PackArtifactEngine.MarkFilesReadOnlyInDirectory(old.Folder, f => !f.EndsWith(".json", StringComparison.OrdinalIgnoreCase));
             throw;
         }
         try
         {
             progress?.Report(new("Importing pack into HellForge", "HellForge is registering your Star Wars pack — please wait…", IsIndeterminate: true, CanCancel: false));
             // Clear ReadOnly while external HellForge.Cli unlinks old.Folder and copies folder into mods/pack.<guid>,
-            // then re-seal managed backup/previous-pack and export blobs immediately afterward.
+            // then re-seal managed backup/previous-pack, surviving old.Folder (if import failed), and export blobs immediately afterward.
             if (old != null) PackArtifactEngine.ClearReadOnlyInDirectory(old.Folder);
             PackArtifactEngine.ClearReadOnlyInDirectory(folder);
             System.Text.Json.JsonElement imported;
@@ -1211,6 +1213,8 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             }
             finally
             {
+                if (old != null && Directory.Exists(old.Folder))
+                    PackArtifactEngine.MarkFilesReadOnlyInDirectory(old.Folder, f => !f.EndsWith(".json", StringComparison.OrdinalIgnoreCase));
                 PackArtifactEngine.MarkFilesReadOnlyInDirectory(Path.Combine(backup, "previous-pack"), f => !f.EndsWith(".json", StringComparison.OrdinalIgnoreCase));
                 PackArtifactEngine.MarkFilesReadOnlyInDirectory(folder, f => !f.EndsWith(".json", StringComparison.OrdinalIgnoreCase));
             }

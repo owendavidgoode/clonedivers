@@ -1906,8 +1906,8 @@ static int ReconcilePeers(uintptr_t gbase)
             if (remote[j] == g_peer_sync[i].peer) { still_here = 1; break; }
         }
         if (!still_here) {
-            hf->log(self, "CHAOS_PEER_LEAVE: peer=%llu resident_mask=0x%x",
-                    (unsigned long long)g_peer_sync[i].peer, g_peer_sync[i].resident_mask);
+            hf->log(self, "CHAOS_PEER_LEAVE: slot=%d resident_mask=0x%x",
+                    i, g_peer_sync[i].resident_mask);
             memset(&g_peer_sync[i], 0, sizeof g_peer_sync[i]);
         }
     }
@@ -11832,8 +11832,7 @@ static void HandleJoinerUpstreamHostChanged(uint64_t old_host_peer, uint64_t new
     UpdateAirNoticeTheme();
     if (hf && self && hf->log) {
         hf->log(self,
-                "CHAOS_UPSTREAM_HOST_CHANGED: old_host_peer=%llu new_host_peer=%llu epoch=%u takedown_seq=%u live=%d mission_spawned=%d",
-                (unsigned long long)old_host_peer, (unsigned long long)new_host_peer,
+                "CHAOS_UPSTREAM_HOST_CHANGED: host_changed=1 epoch=%u takedown_seq=%u live=%d mission_spawned=%d",
                 g_mission_epoch, g_capital_takedown_seq, g_tracker.total_live, g_tracker.mission_spawned);
     }
 }
@@ -11863,8 +11862,8 @@ static void HandleHostSessionTopologyChanged(unsigned old_session_role, unsigned
         for (int i = 0; i < CHAOS_MAX_PEERS; ++i) {
             if (!g_peer_sync[i].active) continue;
             if (hf && self && hf->log) {
-                hf->log(self, "CHAOS_PEER_LEAVE: peer=%llu resident_mask=0x%x",
-                        (unsigned long long)g_peer_sync[i].peer, g_peer_sync[i].resident_mask);
+                hf->log(self, "CHAOS_PEER_LEAVE: slot=%d resident_mask=0x%x",
+                        i, g_peer_sync[i].resident_mask);
             }
             memset(&g_peer_sync[i], 0, sizeof g_peer_sync[i]);
             ++pruned;
@@ -13409,6 +13408,8 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     g_tac_wav_ready = 0;
     g_tac_wav_vol_pct = 0;
     g_tac_wav_build_count = 0u;
+    InterlockedExchange(&g_tac_wav_active_slot, 0L);
+    memset(g_tac_wav_slot_busy_until_ms, 0, sizeof g_tac_wav_slot_busy_until_ms);
     InterlockedExchange(&g_tac_radio_volume_pct, 100L);
     ChaosTacticalRadioSetEnabled(1);
     cd_operation_momentum_reset_session(&g_op_momentum);

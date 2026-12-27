@@ -2320,6 +2320,15 @@ static void TestWalkerCockpitHostOptionsHotReloadAndChimeVolume(const char* temp
     /* Calling TfhEnsureBootChimes again at unchanged volume does NOT regenerate static WAV buffers */
     TfhEnsureBootChimes();
     CHECK(g_tfhBootWavBuildCount == 1u, "unchanged chime volume skips static WAV regeneration");
+    const uint8_t* ptr_atte_100 = g_tfhBootWavAtte;
+    uint8_t saved_atte_100_pcm[64];
+    memcpy(saved_atte_100_pcm, ptr_atte_100 + 44u, sizeof(saved_atte_100_pcm));
+
+    /* Mounted live hot-reload test: start mounted in 1P, then hot-reload walkerStartFirstPerson=false while mounted */
+    g_u_avatar.graph.link_parent = g_u_walker.graph.world_poses;
+    g_gt_tick((HfMod*)&g_mod_obj, 0.016f, NULL);
+    TfhStepDetour(NULL);
+    CHECK(g_cam.mounted_prev == 1 && g_cam.first_person == 1, "fresh mount honors initial start_in_first_person=1");
 
     /* 2. Write clonedivers-host-options.json overriding all 4 cockpit/audio fields -> hot-reloads in <= 2.0s */
     uint64_t t1 = 134100000000000000ULL;
@@ -2334,6 +2343,12 @@ static void TestWalkerCockpitHostOptionsHotReloadAndChimeVolume(const char* temp
     CHECK(g_opts.start_in_first_person == 0, "hot-reloaded walkerStartFirstPerson=false -> 0");
     CHECK(g_opts.dual_view_vk == 0x05u, "hot-reloaded walkerToggleVk=0x05 (VK_XBUTTON1)");
     CHECK(g_tfhBootWavVolPct == 25 && g_tfhBootWavBuildCount == 2u, "regenerated boot chimes once on 100% -> 25% change");
+    CHECK(g_tfhBootWavAtte != ptr_atte_100 &&
+          memcmp(ptr_atte_100 + 44u, saved_atte_100_pcm, sizeof(saved_atte_100_pcm)) == 0,
+          "boot chime volume hot-reload switches WAV ring slot without mutating prior async playback buffer");
+    TfhStepDetour(NULL);
+    CHECK(g_cam.mounted_prev == 1 && g_cam.first_person == 0,
+          "mounted walker camera switches live from 1P to 3P within <= 2.0s on walkerStartFirstPerson hot-reload");
     int16_t peak_atte_25 = MaxAbsWavSample(g_tfhBootWavAtte, TFH_CHIME_FRAMES);
     int16_t peak_atst_25 = MaxAbsWavSample(g_tfhBootWavAtst, TFH_CHIME_FRAMES);
     CHECK(peak_atte_25 > 100 && peak_atte_25 < peak_atte_100 / 2 &&

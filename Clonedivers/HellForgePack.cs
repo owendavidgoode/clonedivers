@@ -561,7 +561,12 @@ public static class HellForgePack
                         PackArtifactEngine.IsManagedImmutableBlobSource(src) &&
                         string.Equals(VolumeKey(src), exportVol, StringComparison.Ordinal))
             .Sum(f => f.Size);
-        var needed = checked(Math.Max(0L, plan.Bytes - linkableBytes) + ExportReserve + plan.Missing.Select(f => f.Size).DefaultIfEmpty().Max()); // non-linked export copies plus cached download working reserve
+        long concurrentWorkingBytes = plan.Missing
+            .Select(f => f.Size)
+            .OrderByDescending(sz => sz)
+            .Take(PackArtifactEngine.DefaultParallelism)
+            .Sum();
+        var needed = checked(Math.Max(0L, plan.Bytes - linkableBytes) + ExportReserve + concurrentWorkingBytes); // non-linked export copies plus 4-stream cached download working reserve
         if (availableBytes(plan.Output) is long free && free < needed)
             throw new IOException($"Not enough space to prepare the pack files: {Pack.FormatBytes(needed)} needed for this copy including working space, {Pack.FormatBytes(Math.Max(0, free))} available. Free space on this drive, then try again.");
         ct.ThrowIfCancellationRequested();
@@ -594,7 +599,8 @@ public static class HellForgePack
                 if (!Directory.EnumerateFileSystemEntries(plan.Output).Any()) Directory.Delete(plan.Output);
                 else if (IsLauncherExport(Path.GetFileName(plan.Output)))
                 {
-                    PackArtifactEngine.ClearReadOnlyInDirectory(plan.Output);
+                    // Never clear ReadOnly on retained verified hardlinks in plan.Output: hardlinks share
+                    // inode attributes with managed immutable source blobs. Only write the resume marker.
                     var resumePath = FileSafety.Child(plan.Output, ResumeMarker);
                     if (!File.Exists(resumePath))
                     {
@@ -705,7 +711,7 @@ public static class HellForgePack
             }
 
             string actualSha = PackArtifactEngine.IsManagedImmutableBlobSource(localSource)
-                ? await PackArtifactEngine.LinkOrCopyVerifiedAsync(localSource, localTarget, file.Size, file.Sha256, hashCache, ct, ReportLocal)
+                ? await PackArtifactEngine.LinkOrCopyVerifiedAsync(localSource, localTarget, file.Size, file.Sha256, hashCache, ct, ReportLocal, availableBytes: availableBytes)
                 : await PackArtifactEngine.CopyAndHashAsync(localSource, localTarget, file.Size, ct, ReportLocal);
 
             if (new FileInfo(localTarget).Length != file.Size || !string.Equals(actualSha, file.Sha256, StringComparison.OrdinalIgnoreCase))
@@ -735,9 +741,8 @@ public static class HellForgePack
             long maxConcurrentWorking = missingGroups
                 .Select(g => g[0].Size)
                 .OrderByDescending(sz => sz)
-                .Take(Math.Min(PackArtifactEngine.DefaultParallelism, missingGroups.Count))
-                .DefaultIfEmpty(0L)
-                .Max();
+                .Take(PackArtifactEngine.DefaultParallelism)
+                .Sum();
             long fallbackNeeded = checked(remainingExport + ExportReserve + maxConcurrentWorking);
             if (availableBytes(plan.Output) is long fallbackFree && fallbackFree < fallbackNeeded)
                 throw new IOException($"Not enough space to download missing pack file {missingGroups[0][0].Name}: {Pack.FormatBytes(fallbackNeeded)} needed, {Pack.FormatBytes(Math.Max(0L, fallbackFree))} available.");

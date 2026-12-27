@@ -213,11 +213,17 @@ static ULONGLONG g_tfhLastBootChimeMs = 0ULL;
 #define TFH_CHIME_RATE 24000u
 #define TFH_CHIME_FRAMES 6720u /* 0.28s subtle walker systems-online telemetry chirp (clamped <= -14 dBFS) */
 #define TFH_CHIME_MAX_PEAK 0.1995f /* -14.001 dBFS ceiling (<= -14 dBFS and <= 0.95f) */
-static uint8_t g_tfhBootWavAtte[44u + TFH_CHIME_FRAMES * 2u];
-static uint8_t g_tfhBootWavAtst[44u + TFH_CHIME_FRAMES * 2u];
+#define TFH_BOOT_WAV_SLOTS 4u
+#define TFH_BOOT_PLAY_LEASE_MS 1500ULL
+static uint8_t g_tfhBootWavAtteSlots[TFH_BOOT_WAV_SLOTS][44u + TFH_CHIME_FRAMES * 2u];
+static uint8_t g_tfhBootWavAtstSlots[TFH_BOOT_WAV_SLOTS][44u + TFH_CHIME_FRAMES * 2u];
+static ULONGLONG g_tfhBootWavBusyUntilMs[TFH_BOOT_WAV_SLOTS];
+static volatile LONG g_tfhBootWavActiveSlot = 0L;
 static int g_tfhBootWavReady = 0;
 static int g_tfhBootWavVolPct = 0;
 static uint32_t g_tfhBootWavBuildCount = 0u;
+#define g_tfhBootWavAtte (g_tfhBootWavAtteSlots[(uint32_t)InterlockedCompareExchange(&g_tfhBootWavActiveSlot, 0L, 0L) & (TFH_BOOT_WAV_SLOTS - 1u)])
+#define g_tfhBootWavAtst (g_tfhBootWavAtstSlots[(uint32_t)InterlockedCompareExchange(&g_tfhBootWavActiveSlot, 0L, 0L) & (TFH_BOOT_WAV_SLOTS - 1u)])
 typedef BOOL (WINAPI *TfhPlaySoundWFn)(LPCWSTR pszSound, HMODULE hmod, DWORD fdwSound);
 static TfhPlaySoundWFn g_tfhPlaySoundW = NULL;
 static int g_tfhPlaySoundProbed = 0;
@@ -233,12 +239,29 @@ static void TfhEnsureBootChimes(void)
     if (want_vol > 150) want_vol = 150;
     if (g_tfhBootWavReady && g_tfhBootWavVolPct == want_vol) return;
 
+    uint32_t cur_slot = (uint32_t)InterlockedCompareExchange(&g_tfhBootWavActiveSlot, 0L, 0L) & (TFH_BOOT_WAV_SLOTS - 1u);
+    uint32_t dst_slot = 0u;
+    if (g_tfhBootWavReady) {
+        ULONGLONG now_ms = GetTickCount64();
+        int found_free = 0;
+        for (uint32_t step = 1u; step <= TFH_BOOT_WAV_SLOTS; ++step) {
+            uint32_t cand = (cur_slot + step) & (TFH_BOOT_WAV_SLOTS - 1u);
+            if (cand != cur_slot && now_ms >= g_tfhBootWavBusyUntilMs[cand]) {
+                dst_slot = cand;
+                found_free = 1;
+                break;
+            }
+        }
+        if (!found_free) return;
+    }
+
     float gain = tfh_clampf((float)want_vol / 100.0f, 0.25f, 1.50f, 1.00f);
-    if (gain > 0.95f * (1.50f / 0.95f)) gain = 1.50f;
     uint32_t data_bytes = TFH_CHIME_FRAMES * 2u, riff_sz = 36u + data_bytes, fmt_sz = 16u;
     uint16_t pcm_fmt = 1u, ch = 1u, align = 2u, bits = 16u;
     uint32_t rate = TFH_CHIME_RATE, brate = TFH_CHIME_RATE * 2u;
-    uint8_t* bufs[2] = { g_tfhBootWavAtte, g_tfhBootWavAtst };
+    uint8_t* dst_atte = g_tfhBootWavAtteSlots[dst_slot];
+    uint8_t* dst_atst = g_tfhBootWavAtstSlots[dst_slot];
+    uint8_t* bufs[2] = { dst_atte, dst_atst };
     for (int b = 0; b < 2; ++b) {
         uint8_t* d = bufs[b];
         memcpy(d + 0, "RIFF", 4); memcpy(d + 4, &riff_sz, 4); memcpy(d + 8, "WAVEfmt ", 8);
@@ -261,9 +284,10 @@ static void TfhEnsureBootChimes(void)
         ss = tfh_clampf(ss, -TFH_CHIME_MAX_PEAK, TFH_CHIME_MAX_PEAK, 0.0f);
         int16_t s_atte = (int16_t)(sa * 32767.0f);
         int16_t s_atst = (int16_t)(ss * 32767.0f);
-        memcpy(g_tfhBootWavAtte + 44u + (size_t)i * 2u, &s_atte, sizeof s_atte);
-        memcpy(g_tfhBootWavAtst + 44u + (size_t)i * 2u, &s_atst, sizeof s_atst);
+        memcpy(dst_atte + 44u + (size_t)i * 2u, &s_atte, sizeof s_atte);
+        memcpy(dst_atst + 44u + (size_t)i * 2u, &s_atst, sizeof s_atst);
     }
+    InterlockedExchange(&g_tfhBootWavActiveSlot, (LONG)dst_slot);
     g_tfhBootWavVolPct = want_vol;
     g_tfhBootWavReady = 1;
     ++g_tfhBootWavBuildCount;
@@ -331,7 +355,10 @@ static void TfhServiceWalkerRadioGameThread(float dt, LONG active_mission_epoch)
     if (g_tfhLastBootChimeMs != 0ULL && now >= g_tfhLastBootChimeMs && (now - g_tfhLastBootChimeMs) < 90000ULL) return;
     g_tfhLastBootChimeMs = now;
     TfhEnsureBootChimes();
+    if (!g_tfhBootWavReady) return;
+    uint32_t play_slot = (uint32_t)InterlockedCompareExchange(&g_tfhBootWavActiveSlot, 0L, 0L) & (TFH_BOOT_WAV_SLOTS - 1u);
 #ifdef TFH_UNIT_TEST
+    g_tfhBootWavBusyUntilMs[play_slot] = now + TFH_BOOT_PLAY_LEASE_MS;
     ++g_tfhTestBootChimes;
     g_tfhTestLastBootKind = (int)boot_kind;
 #else
@@ -346,7 +373,8 @@ static void TfhServiceWalkerRadioGameThread(float dt, LONG active_mission_epoch)
         }
     }
     if (g_tfhPlaySoundW) {
-        const uint8_t* wav = (boot_kind == 2L) ? g_tfhBootWavAtst : g_tfhBootWavAtte;
+        const uint8_t* wav = (boot_kind == 2L) ? g_tfhBootWavAtstSlots[play_slot] : g_tfhBootWavAtteSlots[play_slot];
+        g_tfhBootWavBusyUntilMs[play_slot] = now + TFH_BOOT_PLAY_LEASE_MS;
         (void)g_tfhPlaySoundW((LPCWSTR)(const void*)wav, NULL, 0x0017u);
     }
 #endif
@@ -421,6 +449,7 @@ static struct {
 
     int walker_linked; /* Occupancy begins before the camera is ready. */
     int mounted_prev;
+    int last_start_in_first_person;
     int first_person;
     int first_person_refused;
     int hud_hidden;
@@ -1766,12 +1795,24 @@ static void TfhApplyCameraAndTelemetryStep(void)
     TfhOptions opts_cam = g_opts;
     ReleaseSRWLockShared(&g_optsLock);
 
-    /* Initialize view mode upon freshly boarding a walker. */
+    /* Initialize view mode upon freshly boarding a walker, or apply live hot-reload changes while mounted. */
+    int cfg_fp = opts_cam.start_in_first_person ? 1 : 0;
     if (!g_cam.mounted_prev) {
         g_cam.mounted_prev = 1;
-        g_cam.first_person = (opts_cam.dual_view_enabled && opts_cam.start_in_first_person) ? 1 : 0;
+        g_cam.last_start_in_first_person = cfg_fp;
+        g_cam.first_person = (opts_cam.dual_view_enabled && cfg_fp) ? 1 : 0;
         InterlockedExchange(&g_pendingWalkerBootEpoch, InterlockedCompareExchange(&g_cacheEpoch, 0, 0));
         InterlockedExchange(&g_pendingWalkerBootChime, is_atst ? 2L : 1L);
+    } else if (g_cam.last_start_in_first_person != cfg_fp) {
+        g_cam.last_start_in_first_person = cfg_fp;
+        int want_fp = (opts_cam.dual_view_enabled && cfg_fp) ? 1 : 0;
+        if (g_cam.first_person != want_fp) {
+            g_cam.first_person = want_fp;
+            g_cam.first_person_refused = 0;
+            if (g_hf && g_hf->log) {
+                g_hf->log(g_mod, "TFH_HUD dual_view_toggle mode=%s", g_cam.first_person ? "1p_canopy" : "3p_tactical");
+            }
+        }
     }
 
     /* Poll foreground-safe F7 dual-view & HUD visibility hotkeys. */
@@ -2319,6 +2360,8 @@ HF_MOD_EXPORT int hellforge_mod_init(const HfApi* api, HfMod* mod)
     g_tfhBootWavReady = 0;
     g_tfhBootWavVolPct = 0;
     g_tfhBootWavBuildCount = 0u;
+    InterlockedExchange(&g_tfhBootWavActiveSlot, 0L);
+    memset(g_tfhBootWavBusyUntilMs, 0, sizeof(g_tfhBootWavBusyUntilMs));
 
     tfh_options_defaults(&g_opts);
     g_iniOpts = g_opts;

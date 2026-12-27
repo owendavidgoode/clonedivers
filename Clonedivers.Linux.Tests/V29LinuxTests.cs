@@ -95,6 +95,25 @@ internal static class V29LinuxTests
               linuxConfirm is { Title: "Prepare Matched Pack Now?" },
             "LinuxForgeHost.ApplySquadLoadoutCodeAsync syncs mode, enemy roster, L12 ULTRAKILL theater, Battle Director, and prompts pack preparation when unapplied");
 
+        // Verify CRC-16 tampering rejection on Linux loadout codes & POSIX hardlink ReadOnly survival
+        check(!SquadFingerprint.TryDecodeSquadLoadoutCode(code.Replace("-1-", "-f-", StringComparison.Ordinal), out _),
+            "Linux SquadLoadoutCode CRC-16 rejects mutated enemy mask");
+        var linuxBlobDirA = Path.Combine(area, "cache", "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
+        var linuxBlobDirB = Path.Combine(area, "cache", "exports", "empire-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(linuxBlobDirA);
+        Directory.CreateDirectory(linuxBlobDirB);
+        var blobPayload = "linux-immutable-shard"u8.ToArray();
+        var blobSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(blobPayload)).ToLowerInvariant();
+        var srcBlob = Path.Combine(linuxBlobDirA, "a.patch_0");
+        var dstBlob = Path.Combine(linuxBlobDirB, "a.patch_0");
+        await File.WriteAllBytesAsync(srcBlob, blobPayload);
+        await File.WriteAllTextAsync(Path.Combine(linuxBlobDirA, HellForgePack.ReceiptName), "{}");
+        PackArtifactEngine.TryMarkReadOnly(srcBlob);
+        await PackArtifactEngine.LinkOrCopyVerifiedAsync(srcBlob, dstBlob, blobPayload.Length, blobSha);
+        PackArtifactEngine.DeleteFileClearingReadOnly(srcBlob);
+        check(!File.Exists(srcBlob) && File.Exists(dstBlob) && (File.GetAttributes(dstBlob) & FileAttributes.ReadOnly) != 0,
+            "DeleteFileClearingReadOnly preserves ReadOnly on surviving hardlink peer");
+
         // 3. Proactive Frame-Pacing Advisor + SnoozedPacingTier on LinuxForgeHost
         var runId = "0123456789abcdef0123456789abcdef";
         var stamp = DateTimeOffset.Parse("2026-12-27T01:40:00Z");
