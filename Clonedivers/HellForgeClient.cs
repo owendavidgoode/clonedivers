@@ -1202,8 +1202,8 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         try
         {
             progress?.Report(new("Importing pack into HellForge", "HellForge is registering your Star Wars pack — please wait…", IsIndeterminate: true, CanCancel: false));
-            // Clear ReadOnly while external HellForge.Cli unlinks old.Folder and copies folder into mods/pack.<guid>,
-            // then re-seal managed backup/previous-pack, surviving old.Folder (if import failed), and export blobs immediately afterward.
+            // Clear ReadOnly while external HellForge.Cli replaces mods/pack.<guid>, then re-seal inactive
+            // backup/export blobs afterward while keeping validated installed mods/<pack> shards writable.
             if (old != null) PackArtifactEngine.ClearReadOnlyInDirectory(old.Folder);
             PackArtifactEngine.ClearReadOnlyInDirectory(folder);
             System.Text.Json.JsonElement imported;
@@ -1644,13 +1644,24 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
                 activeRequiresPreviousPack: true,
                 verifiedModInventories: [(restored.Folder, ToVerifiedMap(evidence))],
                 (restored.Folder, evidence.Select(e => e.Relative)));
-            foreach (var item in evidence)
-            {
-                if (item.Relative.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) continue;
-                var restoredFile = FileSafety.Child(restored.Folder, item.Relative);
-                if ((File.GetAttributes(restoredFile) & FileAttributes.ReadOnly) != 0)
-                    throw new IOException($"Restored appearance file remained read-only and would block HellForge staging: {restoredFile}");
-            }
+            EnsureWritableInstalledShards(restored.Folder, evidence.Select(e => e.Relative));
+        }
+    }
+
+    internal static void EnsureWritableInstalledShards(string modFolder, IEnumerable<string> relativeNames)
+    {
+        var fullFolder = Path.GetFullPath(modFolder);
+        if (!Directory.Exists(fullFolder) || PackArtifactEngine.IsResolvedSteamAppsCommonPath(fullFolder)) return;
+        FileSafety.RejectLinkedAncestors(fullFolder);
+        FileSafety.RejectLink(fullFolder);
+        foreach (var rel in relativeNames)
+        {
+            if (string.IsNullOrWhiteSpace(rel) || rel.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) continue;
+            var shardPath = FileSafety.Child(fullFolder, rel);
+            if (!File.Exists(shardPath)) continue;
+            PackArtifactEngine.ClearReadOnlyIfPresent(shardPath);
+            if ((File.GetAttributes(shardPath) & FileAttributes.ReadOnly) != 0)
+                throw new IOException($"Installed Star Wars pack file remained read-only and would block HellForge staging: {shardPath}");
         }
     }
 
@@ -1761,7 +1772,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             }
         }
 
-        var installedModDirsToKeepWritable = new HashSet<string>(StringComparer.FromComparison(RecoveryPathComparison));
+        var installedModShardsToKeepWritable = new Dictionary<string, string[]>(StringComparer.FromComparison(RecoveryPathComparison));
 
         var verifiedModMap = new Dictionary<string, IReadOnlyDictionary<string, (long Bytes, string Sha256)>>(StringComparer.FromComparison(RecoveryPathComparison));
         if (verifiedModInventories != null)
@@ -1853,13 +1864,13 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
                 if (PackArtifactEngine.TryValidateOwnedInstalledModFolder(dirInfo, out var modSel, hashCache))
                 {
                     SealVerifiedInventory(fullFolder, modSel.Files.Select(f => (f.Name, f.Size, f.Sha256)), sealReadOnly: false);
-                    installedModDirsToKeepWritable.Add(fullFolder);
+                    installedModShardsToKeepWritable[trimmedFolder] = modSel.Files.Select(f => f.Name).ToArray();
                 }
                 else if (verifiedModMap.TryGetValue(trimmedFolder, out var expectedModFiles) &&
                          PackArtifactEngine.TryValidateOwnedBackedUpModFolder(dirInfo, expectedModFiles, hashCache))
                 {
                     SealVerifiedInventory(fullFolder, expectedModFiles.Select(kv => (kv.Key, kv.Value.Bytes, kv.Value.Sha256)), sealReadOnly: false);
-                    installedModDirsToKeepWritable.Add(fullFolder);
+                    installedModShardsToKeepWritable[trimmedFolder] = expectedModFiles.Keys.ToArray();
                 }
                 continue;
             }
@@ -1973,10 +1984,6 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             }
         }
 
-        // Ensure live installed launcher-owned pack folders under HellForge/mods remain writable AFTER sealing
-        // inactive exports/backups: on Windows NTFS, FILE_ATTRIBUTE_READONLY lives on the shared MFT inode, so any
-        // backup/export hardlink sharing an inode with an installed mods/<pack> shard would otherwise make
-        // HellForge.Session.exe's game/data hardlinks ReadOnly and fail DeleteStaged (File.Delete).
         var modsRootDir = Path.Combine(fullRoot, "mods");
         if (Directory.Exists(modsRootDir) && !PackArtifactEngine.IsResolvedSteamAppsCommonPath(modsRootDir))
         {
@@ -1984,31 +1991,16 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             FileSafety.RejectLink(modsRootDir);
             foreach (var modDir in Directory.EnumerateDirectories(modsRootDir))
             {
-                try
-                {
-                    var modInfo = new DirectoryInfo(modDir);
-                    if ((modInfo.Attributes & FileAttributes.ReparsePoint) != 0) continue;
-                    var manifestPath = Path.Combine(modInfo.FullName, "manifest.json");
-                    if (!File.Exists(manifestPath) || File.Exists(Path.Combine(modInfo.FullName, "hellforge-mod.json"))) continue;
-                    FileSafety.RejectLink(manifestPath);
-                    using var doc = JsonDocument.Parse(FileSafety.ReadMetadata(manifestPath, 4 * 1024 * 1024));
-                    if (doc.RootElement.ValueKind == JsonValueKind.Object &&
-                        doc.RootElement.TryGetProperty("Guid", out var guidEl) &&
-                        guidEl.ValueKind == JsonValueKind.String &&
-                        guidEl.GetString() is { Length: > 0 } guid &&
-                        HellForgePack.IsOurPack("pack." + guid))
-                    {
-                        installedModDirsToKeepWritable.Add(modInfo.FullName);
-                    }
-                }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidDataException) { }
+                var normalizedModDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(modDir));
+                if (installedModShardsToKeepWritable.ContainsKey(normalizedModDir)) continue;
+                var modInfo = new DirectoryInfo(normalizedModDir);
+                if ((modInfo.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                if (PackArtifactEngine.TryValidateOwnedInstalledModFolder(modInfo, out var otherModSel, hashCache))
+                    installedModShardsToKeepWritable[normalizedModDir] = otherModSel.Files.Select(f => f.Name).ToArray();
             }
         }
-        foreach (var liveModDir in installedModDirsToKeepWritable)
-        {
-            if (Directory.Exists(liveModDir) && !PackArtifactEngine.IsResolvedSteamAppsCommonPath(liveModDir))
-                PackArtifactEngine.ClearReadOnlyInDirectory(liveModDir);
-        }
+        foreach (var (liveModDir, verifiedShards) in installedModShardsToKeepWritable)
+            EnsureWritableInstalledShards(liveModDir, verifiedShards);
 
         if (Directory.Exists(fullCache) && !hashCache.IsEmpty)
             PackArtifactEngine.SaveHashCache(hashCachePath, hashCache);
@@ -2252,7 +2244,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         progress?.Report($"Verifying {Pack.FormatBytes(selection.Files.Sum(f => f.Size))} of Star Wars files…");
         var cachePath = useVerifyCache ? VerifyCachePath(selection) : null;
         await HellForgePack.VerifyForLaunchAsync(selected.Folder, selection, cachePath, bytes, ct);
-        PackArtifactEngine.ClearReadOnlyInDirectory(selected.Folder);
+        EnsureWritableInstalledShards(selected.Folder, selection.Files.Select(f => f.Name));
         progress?.Report("Starting HellForge session…");
         return await StartAsync(ct, profile, starter);
     }

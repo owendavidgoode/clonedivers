@@ -573,16 +573,26 @@ internal static class V29FeaturesTests
 
         var installedModDir = Path.Combine(resealInstallRoot, "mods", "pack." + packGuid);
         Directory.CreateDirectory(installedModDir);
+        File.Copy(Path.Combine(resealExportDir, "manifest.json"), Path.Combine(installedModDir, "manifest.json"));
+        File.Copy(Path.Combine(resealExportDir, "clonedivers-export.json"), Path.Combine(installedModDir, "clonedivers-export.json"));
         var installedLinkedBlob = Path.Combine(installedModDir, files[1].Name);
         await PackArtifactEngine.LinkOrCopyVerifiedAsync(resealExportBlob, installedLinkedBlob, files[1].Size, files[1].Sha256);
+        resealClient.ResealManagedImmutableFolders();
+        var liveInstalledSnap = Pack.FileSnapshot.ForCache(installedLinkedBlob)!.Value;
+        var liveBackupSnap = Pack.FileSnapshot.ForCache(validBackupBlob)!.Value;
+        bool liveSharedInodeWritable =
+            (!OperatingSystem.IsWindows() || (liveInstalledSnap.Volume == liveBackupSnap.Volume && liveInstalledSnap.IdHigh == liveBackupSnap.IdHigh && liveInstalledSnap.IdLow == liveBackupSnap.IdLow)) &&
+            (File.GetAttributes(installedLinkedBlob) & FileAttributes.ReadOnly) == 0 &&
+            (File.GetAttributes(resealExportBlob) & FileAttributes.ReadOnly) == 0 &&
+            (File.GetAttributes(validBackupBlob) & FileAttributes.ReadOnly) == 0;
 
-        // Simulate rollback clearing ReadOnly on installedModDir and external CLI unlinking installedModDir
-        PackArtifactEngine.ClearReadOnlyInDirectory(installedModDir);
+        // Simulate external CLI unlinking installedModDir, after which resealing restores ReadOnly on surviving export & backup peers:
         Directory.Delete(installedModDir, recursive: true);
         resealClient.ResealManagedImmutableFolders((installedModDir, [files[1].Name]));
-        check((File.GetAttributes(resealExportBlob) & FileAttributes.ReadOnly) != 0 &&
+        check(liveSharedInodeWritable &&
+              (File.GetAttributes(resealExportBlob) & FileAttributes.ReadOnly) != 0 &&
               (File.GetAttributes(validBackupBlob) & FileAttributes.ReadOnly) != 0,
-            "ResealManagedImmutableFolders restores FileAttributes.ReadOnly on surviving hardlinked export and backup blobs after rollback");
+            "ResealManagedImmutableFolders keeps shared hardlink inodes writable while a validated mods/<pack> is live and restores ReadOnly once unlinked");
 
         // 2) An intermediate directory junction at backups/<timestamp-guid> MUST throw InvalidDataException and NEVER seal external files!
         var externalTargetRoot = Path.Combine(area, "external-backup-junction-target");
@@ -643,19 +653,40 @@ internal static class V29FeaturesTests
         }
         catch (IOException ex) { rbFailure = ex.Message; }
         var restoredUniquePath = Path.Combine(rbInstalledPack, "legacy_only.patch_9");
-        // Simulate HellForge.Session.exe staging mods/<pack> shard into game/data via hardlink and unstaging via File.Delete:
+        var rbSurvivingExportShard = Path.Combine(rbIncomingDir, files[1].Name);
+        // Simulate HellForge.Session.exe staging mods/<pack> shard into game/data via real hardlink and unstaging via File.Delete:
         var rbSimGameDataDir = Path.Combine(rbRoot, "game", "data");
         Directory.CreateDirectory(rbSimGameDataDir);
         var rbSimPlacedLink = Path.Combine(rbSimGameDataDir, "9ba626afa44a3aa3.patch_2");
         await PackArtifactEngine.LinkOrCopyVerifiedAsync(restoredUniquePath, rbSimPlacedLink, payloads[files[4].Sha256].Length, files[4].Sha256, setReadOnly: false);
+        var rbInstalledSnap = Pack.FileSnapshot.ForCache(restoredUniquePath)!.Value;
+        var rbPlacedSnap = Pack.FileSnapshot.ForCache(rbSimPlacedLink)!.Value;
+        bool rbSameInode = !OperatingSystem.IsWindows() ||
+            (rbInstalledSnap.Volume == rbPlacedSnap.Volume && rbInstalledSnap.IdHigh == rbPlacedSnap.IdHigh && rbInstalledSnap.IdLow == rbPlacedSnap.IdLow);
         File.Delete(rbSimPlacedLink);
+
+        // An unverified/incomplete mods/ folder carrying a recognized pack GUID MUST NOT strip ReadOnly from surviving sealed hardlink peers:
+        var unverifiedGuidDir = Path.Combine(rbRoot, "mods", "copied-incomplete-empire");
+        Directory.CreateDirectory(unverifiedGuidDir);
+        var empGuid = HellForgePack.PackId("empire")["pack.".Length..];
+        await File.WriteAllTextAsync(Path.Combine(unverifiedGuidDir, "manifest.json"), JsonSerializer.Serialize(new { Version = 1, Guid = empGuid, Name = "Copied Incomplete" }));
+        var unverifiedPeerInMods = Path.Combine(unverifiedGuidDir, files[1].Name);
+        await PackArtifactEngine.LinkOrCopyVerifiedAsync(rbSurvivingExportShard, unverifiedPeerInMods, files[1].Size, files[1].Sha256, setReadOnly: true);
+        rbClient.ResealManagedImmutableFolders();
+        bool unverifiedGuidPreservedReadOnly = (File.GetAttributes(rbSurvivingExportShard) & FileAttributes.ReadOnly) != 0;
+        PackArtifactEngine.DeleteFileClearingReadOnly(unverifiedPeerInMods);
+        Directory.Delete(unverifiedGuidDir, recursive: true);
+
         check(rbFailure != null &&
               rbFailure.Contains("restored", StringComparison.OrdinalIgnoreCase) &&
+              rbSameInode &&
               File.Exists(restoredUniquePath) &&
               !File.Exists(rbSimPlacedLink) &&
               !File.Exists(Path.Combine(rbInstalledPack, files[1].Name)) &&
-              (File.GetAttributes(restoredUniquePath) & FileAttributes.ReadOnly) == 0,
-            "InstallPackAsync rollback leaves restored live mods/<pack> files writable so HellForge.Session.exe hardlink staging and File.Delete unstaging succeed");
+              (File.GetAttributes(restoredUniquePath) & FileAttributes.ReadOnly) == 0 &&
+              (File.GetAttributes(rbSurvivingExportShard) & FileAttributes.ReadOnly) != 0 &&
+              unverifiedGuidPreservedReadOnly,
+            "InstallPackAsync rollback keeps validated installed mods/<pack> inodes writable while keeping unshared exports ReadOnly and ignoring unverified GUID copies");
 
         // 4) Crafted backup donor (backups/<ts-guid>/previous-pack) with mismatched recorded size/SHA or incomplete
         //    inventory in before.json MUST NOT qualify as a managed immutable hardlink source or inherit ReadOnly!
