@@ -1598,6 +1598,18 @@ def ultrakill(host, mode):
     return host
 
 
+def valid_pack_export_location(export: Path, gate, directory: Path) -> bool:
+    if export.drive.lower() == "d:" and export.drive != HF.drive:
+        return True
+    if not isinstance(export, Path) or "onedrive" in (part.casefold() for part in export.parts):
+        return False
+    if not (export != BASE and export.is_relative_to(BASE)):
+        return False
+    tx_root = getattr(gate, "TX_ROOT", None)
+    forbidden = [p for p in (HF, STAGING, BASE / "qa", BASE / "wave3", directory, tx_root) if isinstance(p, Path)]
+    return not any(export == p or export.is_relative_to(p) or p.is_relative_to(export) for p in forbidden)
+
+
 def stage(gate, tx, guard, args, mode, directory):
     from qa_manifest import identity
     launcher = verify_launcher(args.launcher_exe, args.catalog)
@@ -1610,9 +1622,9 @@ def stage(gate, tx, guard, args, mode, directory):
     for name in modes:
         guard()
         export = getattr(args, name + "_pack").resolve(strict=True)
-        require(export.drive.lower() == "d:" and export.drive != HF.drive and export.is_dir()
+        require(valid_pack_export_location(export, gate, directory) and export.is_dir()
                 and all(p.is_file() and not p.is_symlink() for p in export.iterdir()),
-                "need a flat materialized D: export, separate from the QA drive")
+                "need a flat materialized D: or isolated Clonedivers-QA staging export, separate from QA/wave3/OneDrive")
         exports[name] = (export, pack_proof(export, name))
     for name, (export, proof) in exports.items():
         receipt = stage_pack(gate, tx, export, PACK[name][1], guard)

@@ -917,6 +917,28 @@ class ReleaseInputTests(unittest.TestCase):
             self.assertEqual(verify.call_count, 2)
             move.assert_not_called()
 
+    def test_pack_export_location_allows_isolated_base_staging_and_rejects_qa_or_onedrive(self):
+        base = Path(r"C:\Users\goode\Clonedivers-QA")
+        gate = SimpleNamespace(TX_ROOT=base / "v25-work/staging/tx")
+        out_dir = base / "wave3/v290-final-01/desktop-gui"
+        with (patch.object(qa, "BASE", base),
+              patch.object(qa, "HF", base / "qa/r22-24/HellForge"),
+              patch.object(qa, "STAGING", base / "v25-work/staging")):
+            self.assertTrue(qa.valid_pack_export_location(
+                base / "v29-staging/wave3-exports/empire-r75-full", gate, out_dir))
+            for bad in (
+                base,
+                base / "qa/r22-24/HellForge/mods/pack",
+                base / "qa/exports",
+                base / "v25-work/staging/exports",
+                base / "wave3/exports",
+                out_dir / "exports",
+                Path(r"C:\Users\goode\OneDrive\Desktop\clonedivers\exports"),
+                Path(r"C:\temp\exports"),
+            ):
+                with self.subTest(bad=str(bad)):
+                    self.assertFalse(qa.valid_pack_export_location(bad, gate, out_dir))
+
 
 class TransactionTests(unittest.TestCase):
     """Small real files, the same inventory cardinalities and the gate's rename/rollback contract."""
