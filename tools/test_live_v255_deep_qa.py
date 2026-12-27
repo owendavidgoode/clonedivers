@@ -1135,6 +1135,22 @@ class TransactionTests(unittest.TestCase):
         self.assertTrue(receipt["restored"])
         self.assertEqual((receipt["after"]["matches"], receipt["verifyAfter"]["matches"]), (1427, 135))
 
+    def test_readonly_staged_pack_shards_roll_back_cleanly(self):
+        for p in self.export.iterdir():
+            os.chmod(p, qa.stat.S_IREAD)
+        try:
+            with qa.transaction(self.gate, self.directory, lambda: None) as tx:
+                for folder in qa.BASELINE_PACKS:
+                    qa.stage_pack(self.gate, tx, self.export, folder, lambda: None)
+                    for staged in (self.mods / folder).iterdir():
+                        os.chmod(staged, qa.stat.S_IREAD)
+            receipt = qa.read(self.directory / "restore.json")
+            self.assertTrue(receipt["restored"])
+            self.assertEqual((receipt["after"]["matches"], receipt["verifyAfter"]["matches"]), (1427, 135))
+        finally:
+            for p in self.export.iterdir():
+                os.chmod(p, qa.stat.S_IREAD | qa.stat.S_IWRITE)
+
 
 class Observations(unittest.TestCase):
     def test_biker_sequence_not_tk_or_unconfirmed_equip(self):

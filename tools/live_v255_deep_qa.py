@@ -32,6 +32,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -1281,6 +1282,49 @@ def stage_pack(gate, identifier, export, folder, guard):
     return {"packDir": folder, "sourceStageDir": str(export), "stagedFiles": count, "stagedBytes": size}
 
 
+def clear_readonly_tree(target: Path) -> None:
+    if not target.exists() or target.is_symlink():
+        return
+    items = [target, *(p for p in target.rglob("*") if not p.is_symlink())] if target.is_dir() else [target]
+    for p in items:
+        try:
+            mode = p.stat().st_mode
+            if not (mode & stat.S_IWRITE):
+                os.chmod(p, mode | stat.S_IWRITE)
+        except OSError:
+            pass
+
+
+def clear_rollback_readonly(gate, identifier: str, baseline: dict[str, str]) -> None:
+    if not isinstance(getattr(gate, "TX_ROOT", None), Path):
+        return
+    tx_dir = gate.TX_ROOT / identifier
+    state_path = tx_dir / "tx-state.json"
+    if not state_path.is_file():
+        return
+    state = read(state_path)
+    mods_root = HF / "mods"
+    for harness_dir in ("zz-harness-agent", "zz-harness-loader", "zz-harness-controls"):
+        clear_readonly_tree(mods_root / harness_dir)
+    for rel in state.get("addedModsRelpaths") or ():
+        clear_readonly_tree(mods_root / rel)
+    for rel in state.get("displacedModsRelpaths") or ():
+        p = mods_root / rel
+        if p.is_file():
+            clear_readonly_tree(p)
+    for pack_dir_name in state.get("displacedPackDirs") or ():
+        if (tx_dir / "displaced_packs" / pack_dir_name).is_dir():
+            clear_readonly_tree(mods_root / pack_dir_name)
+    if mods_root.is_dir():
+        for p in mods_root.rglob("*"):
+            if p.is_file() and not p.is_symlink() and p.relative_to(mods_root).as_posix() not in baseline:
+                clear_readonly_tree(p)
+    snap_dir = tx_dir / "snapshot"
+    for rel in getattr(gate, "TX_SNAPSHOT_ITEMS", ()) or ():
+        if (snap_dir / rel).is_dir():
+            clear_readonly_tree(HF / rel)
+
+
 def restore(gate, directory, status, baseline, armed):
     """Always attempt both integrity checks, including on failed or interrupted cleanup."""
     identifier = status["txId"]
@@ -1294,6 +1338,7 @@ def restore(gate, directory, status, baseline, armed):
         if armed:
             wait_for(lambda: None, lambda: not gate.running_guarded_processes(), 100, "process quiescence", 1.)
             journal(gate, identifier, baseline, status["baselineSha256"], recover=True)
+            clear_rollback_readonly(gate, identifier, baseline)
             result = gate.rollback_transaction(identifier, full_verify=True)["verification"]
             rolled_back = True
     except Exception as exc:
