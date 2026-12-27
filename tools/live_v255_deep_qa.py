@@ -1276,7 +1276,9 @@ def stage_pack(gate, identifier, export, folder, guard):
     for shard in sorted(export.iterdir()):
         guard()
         require(shard.is_file() and not shard.is_symlink(), "pack input changed during staging")
-        shutil.copy2(shard, source / shard.name)
+        dst = source / shard.name
+        shutil.copy2(shard, dst)
+        clear_readonly_tree(dst)
         count += 1
         size += shard.stat().st_size
     return {"packDir": folder, "sourceStageDir": str(export), "stagedFiles": count, "stagedBytes": size}

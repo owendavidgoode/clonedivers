@@ -609,7 +609,8 @@ internal static class V29FeaturesTests
         }
 
         // 3) Full InstallPackAsync rollback when old installed pack contains a unique shard ('legacy_only.patch_9')
-        //    absent from incoming.Selection.Files MUST restore AND seal 'legacy_only.patch_9' as FileAttributes.ReadOnly!
+        //    absent from incoming.Selection.Files MUST restore 'legacy_only.patch_9' and leave live installed mods/<pack>
+        //    shards writable (FileAttributes.ReadOnly cleared) so HellForge.Session.exe's game/data hardlinks can unstage cleanly!
         var rbRoot = Path.Combine(area, "rollback-unique-shard", "HellForge");
         Directory.CreateDirectory(Path.Combine(rbRoot, "mods"));
         var rbCommands = new Clonedivers.ModeRollbackTests.Commands(rbRoot, "clonedivers");
@@ -621,11 +622,6 @@ internal static class V29FeaturesTests
         PackArtifactEngine.SealFileReadOnlyStrict(legacyUniquePath);
         await File.WriteAllTextAsync(Path.Combine(rbRoot, "mods", "hellforge-mods.json"), "{}");
 
-        // On the second mod-add (the rollback restore!), strip ReadOnly inside AfterImport to simulate external CLI writing writable files:
-        rbCommands.AfterImport = () =>
-        {
-            rbCommands.AfterImport = () => PackArtifactEngine.ClearReadOnlyInDirectory(rbInstalledPack);
-        };
         var rbClient = new HellForgeClient(rbRoot, rbCommands)
         {
             RequireCliQuiescent = () => { },
@@ -647,12 +643,19 @@ internal static class V29FeaturesTests
         }
         catch (IOException ex) { rbFailure = ex.Message; }
         var restoredUniquePath = Path.Combine(rbInstalledPack, "legacy_only.patch_9");
+        // Simulate HellForge.Session.exe staging mods/<pack> shard into game/data via hardlink and unstaging via File.Delete:
+        var rbSimGameDataDir = Path.Combine(rbRoot, "game", "data");
+        Directory.CreateDirectory(rbSimGameDataDir);
+        var rbSimPlacedLink = Path.Combine(rbSimGameDataDir, "9ba626afa44a3aa3.patch_2");
+        await PackArtifactEngine.LinkOrCopyVerifiedAsync(restoredUniquePath, rbSimPlacedLink, payloads[files[4].Sha256].Length, files[4].Sha256, setReadOnly: false);
+        File.Delete(rbSimPlacedLink);
         check(rbFailure != null &&
               rbFailure.Contains("restored", StringComparison.OrdinalIgnoreCase) &&
               File.Exists(restoredUniquePath) &&
+              !File.Exists(rbSimPlacedLink) &&
               !File.Exists(Path.Combine(rbInstalledPack, files[1].Name)) &&
-              (File.GetAttributes(restoredUniquePath) & FileAttributes.ReadOnly) != 0,
-            "InstallPackAsync rollback reseals restored installation files unique to the previous selection as FileAttributes.ReadOnly");
+              (File.GetAttributes(restoredUniquePath) & FileAttributes.ReadOnly) == 0,
+            "InstallPackAsync rollback leaves restored live mods/<pack> files writable so HellForge.Session.exe hardlink staging and File.Delete unstaging succeed");
 
         // 4) Crafted backup donor (backups/<ts-guid>/previous-pack) with mismatched recorded size/SHA or incomplete
         //    inventory in before.json MUST NOT qualify as a managed immutable hardlink source or inherit ReadOnly!
