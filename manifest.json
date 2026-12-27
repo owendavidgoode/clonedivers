@@ -8117,10 +8117,10 @@
   },
   "app": {
     "channel": "forge",
-    "version": "2.8.0",
-    "url": "https://github.com/owendavidgoode/clonedivers/releases/download/v2.8.0/Clonedivers.exe",
-    "size": 76872174,
-    "sha256": "f2381d63e705d14818e3af5c4aa8fec34eae6f783ebbdf030851f07d35cb9220",
-    "signature": "nYWW9Fxgfbs4AfoZ9b5emcHLBFWzUNmSNBQJWbm9qqxn4S6+1VXuX2HrQMdHiS35p0y9s9qu2ws1WwjD/9cszw=="
+    "version": "2.9.0",
+    "url": "https://github.com/owendavidgoode/clonedivers/releases/download/v2.9.0/Clonedivers.exe",
+    "size": 76999150,
+    "sha256": "337650b180bc8b914575e260dcb30610aa29f1a349a58f0e22f5b73207a392a9",
+    "signature": "4SotsSK6IOAKdwVFzkHvyVwIlFUwbu/527eYBmMK32BPC7mwKPlIJY6SzbbwFAgFt+5nRg+BeVMZRbmc8Uyakg=="
   }
 }
