@@ -1644,21 +1644,34 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
                 activeRequiresPreviousPack: true,
                 verifiedModInventories: [(restored.Folder, ToVerifiedMap(evidence))],
                 (restored.Folder, evidence.Select(e => e.Relative)));
-            EnsureWritableInstalledShards(restored.Folder, evidence.Select(e => e.Relative));
+            EnsureWritableInstalledShards(restored.Folder, evidence.Select(e => e.Relative), requireAllPresent: true);
         }
     }
 
-    internal static void EnsureWritableInstalledShards(string modFolder, IEnumerable<string> relativeNames)
+    internal static void EnsureWritableInstalledShards(string modFolder, IEnumerable<string> relativeNames, bool requireAllPresent = false)
     {
         var fullFolder = Path.GetFullPath(modFolder);
-        if (!Directory.Exists(fullFolder) || PackArtifactEngine.IsResolvedSteamAppsCommonPath(fullFolder)) return;
+        if (PackArtifactEngine.IsResolvedSteamAppsCommonPath(fullFolder))
+            throw new InvalidDataException($"Refusing to modify files inside Steam originals: {fullFolder}");
+        if (!Directory.Exists(fullFolder))
+        {
+            if (requireAllPresent)
+                throw new DirectoryNotFoundException($"Missing required Star Wars pack folder before HellForge staging: {fullFolder}");
+            return;
+        }
         FileSafety.RejectLinkedAncestors(fullFolder);
         FileSafety.RejectLink(fullFolder);
         foreach (var rel in relativeNames)
         {
             if (string.IsNullOrWhiteSpace(rel) || rel.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) continue;
             var shardPath = FileSafety.Child(fullFolder, rel);
-            if (!File.Exists(shardPath)) continue;
+            if (!File.Exists(shardPath))
+            {
+                if (requireAllPresent)
+                    throw new FileNotFoundException($"Missing required Star Wars pack file before HellForge staging: {shardPath}", shardPath);
+                continue;
+            }
+            FileSafety.RejectLink(shardPath);
             PackArtifactEngine.ClearReadOnlyIfPresent(shardPath);
             if ((File.GetAttributes(shardPath) & FileAttributes.ReadOnly) != 0)
                 throw new IOException($"Installed Star Wars pack file remained read-only and would block HellForge staging: {shardPath}");
@@ -2244,7 +2257,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
         progress?.Report($"Verifying {Pack.FormatBytes(selection.Files.Sum(f => f.Size))} of Star Wars files…");
         var cachePath = useVerifyCache ? VerifyCachePath(selection) : null;
         await HellForgePack.VerifyForLaunchAsync(selected.Folder, selection, cachePath, bytes, ct);
-        EnsureWritableInstalledShards(selected.Folder, selection.Files.Select(f => f.Name));
+        EnsureWritableInstalledShards(selected.Folder, selection.Files.Select(f => f.Name), requireAllPresent: true);
         progress?.Report("Starting HellForge session…");
         return await StartAsync(ct, profile, starter);
     }

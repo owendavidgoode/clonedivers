@@ -677,16 +677,31 @@ internal static class V29FeaturesTests
         PackArtifactEngine.DeleteFileClearingReadOnly(unverifiedPeerInMods);
         Directory.Delete(unverifiedGuidDir, recursive: true);
 
+        bool missingShardRejected = false;
+        try
+        {
+            HellForgeClient.EnsureWritableInstalledShards(rbInstalledPack, ["legacy_only.patch_9", "vanished.patch_99"], requireAllPresent: true);
+        }
+        catch (FileNotFoundException) { missingShardRejected = true; }
+        bool missingFolderRejected = false;
+        try
+        {
+            HellForgeClient.EnsureWritableInstalledShards(Path.Combine(rbRoot, "mods", "vanished-pack"), ["legacy_only.patch_9"], requireAllPresent: true);
+        }
+        catch (DirectoryNotFoundException) { missingFolderRejected = true; }
+
         check(rbFailure != null &&
               rbFailure.Contains("restored", StringComparison.OrdinalIgnoreCase) &&
               rbSameInode &&
+              missingShardRejected &&
+              missingFolderRejected &&
               File.Exists(restoredUniquePath) &&
               !File.Exists(rbSimPlacedLink) &&
               !File.Exists(Path.Combine(rbInstalledPack, files[1].Name)) &&
               (File.GetAttributes(restoredUniquePath) & FileAttributes.ReadOnly) == 0 &&
               (File.GetAttributes(rbSurvivingExportShard) & FileAttributes.ReadOnly) != 0 &&
               unverifiedGuidPreservedReadOnly,
-            "InstallPackAsync rollback keeps validated installed mods/<pack> inodes writable while keeping unshared exports ReadOnly and ignoring unverified GUID copies");
+            "InstallPackAsync rollback keeps validated installed mods/<pack> inodes writable, fails closed on missing launch/restore shards, and ignores unverified GUID copies");
 
         // 4) Crafted backup donor (backups/<ts-guid>/previous-pack) with mismatched recorded size/SHA or incomplete
         //    inventory in before.json MUST NOT qualify as a managed immutable hardlink source or inherit ReadOnly!

@@ -1297,7 +1297,7 @@ def clear_readonly_tree(target: Path) -> None:
             pass
 
 
-def clear_rollback_readonly(gate, identifier: str, baseline: dict[str, str]) -> None:
+def clear_rollback_readonly(gate, identifier: str, baseline: dict) -> None:
     if not isinstance(getattr(gate, "TX_ROOT", None), Path):
         return
     tx_dir = gate.TX_ROOT / identifier
@@ -1306,6 +1306,7 @@ def clear_rollback_readonly(gate, identifier: str, baseline: dict[str, str]) -> 
         return
     state = read(state_path)
     mods_root = HF / "mods"
+    baseline_paths = {row["path"].casefold() for row in (baseline.get("files") or ()) if isinstance(row, dict) and "path" in row}
     for harness_dir in ("zz-harness-agent", "zz-harness-loader", "zz-harness-controls"):
         clear_readonly_tree(mods_root / harness_dir)
     for rel in state.get("addedModsRelpaths") or ():
@@ -1319,7 +1320,7 @@ def clear_rollback_readonly(gate, identifier: str, baseline: dict[str, str]) -> 
             clear_readonly_tree(mods_root / pack_dir_name)
     if mods_root.is_dir():
         for p in mods_root.rglob("*"):
-            if p.is_file() and not p.is_symlink() and p.relative_to(mods_root).as_posix() not in baseline:
+            if p.is_file() and not p.is_symlink() and p.relative_to(mods_root).as_posix().casefold() not in baseline_paths:
                 clear_readonly_tree(p)
     snap_dir = tx_dir / "snapshot"
     for rel in getattr(gate, "TX_SNAPSHOT_ITEMS", ()) or ():

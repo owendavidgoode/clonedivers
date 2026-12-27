@@ -1136,18 +1136,38 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual((receipt["after"]["matches"], receipt["verifyAfter"]["matches"]), (1427, 135))
 
     def test_readonly_staged_pack_shards_roll_back_cleanly(self):
+        packs = tuple(qa.BASELINE_PACKS)
+        displaced_pack, untouched_pack = packs[0], packs[1]
+        untouched_shard = next(p for p in (self.mods / untouched_pack).iterdir() if p.is_file())
+        os.chmod(untouched_shard, qa.stat.S_IREAD)
         for p in self.export.iterdir():
             os.chmod(p, qa.stat.S_IREAD)
+        extra = self.mods / "untracked-readonly.patch_0"
+
+        def rollback_with_untracked_unlink(*args, **kwargs):
+            if extra.exists():
+                extra.unlink()  # fails with PermissionError on Windows unless clear_rollback_readonly cleared ReadOnly
+            return self.rollback(*args, **kwargs)
+
+        self.gate.rollback_transaction.side_effect = rollback_with_untracked_unlink
         try:
             with qa.transaction(self.gate, self.directory, lambda: None) as tx:
-                for folder in qa.BASELINE_PACKS:
-                    qa.stage_pack(self.gate, tx, self.export, folder, lambda: None)
-                    for staged in (self.mods / folder).iterdir():
-                        os.chmod(staged, qa.stat.S_IREAD)
+                qa.stage_pack(self.gate, tx, self.export, displaced_pack, lambda: None)
+                for staged in (self.mods / displaced_pack).iterdir():
+                    os.chmod(staged, qa.stat.S_IREAD)
+                extra.write_bytes(b"extra")
+                os.chmod(extra, qa.stat.S_IREAD)
             receipt = qa.read(self.directory / "restore.json")
             self.assertTrue(receipt["restored"])
+            self.assertFalse(extra.exists())
             self.assertEqual((receipt["after"]["matches"], receipt["verifyAfter"]["matches"]), (1427, 135))
+            self.assertFalse(bool(untouched_shard.stat().st_mode & qa.stat.S_IWRITE))
         finally:
+            self.gate.rollback_transaction.side_effect = self.rollback
+            if extra.exists():
+                os.chmod(extra, qa.stat.S_IREAD | qa.stat.S_IWRITE)
+                extra.unlink()
+            os.chmod(untouched_shard, qa.stat.S_IREAD | qa.stat.S_IWRITE)
             for p in self.export.iterdir():
                 os.chmod(p, qa.stat.S_IREAD | qa.stat.S_IWRITE)
 
