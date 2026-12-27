@@ -216,6 +216,203 @@ function Get-FileSha256Lower([string]$FilePath) {
     (Get-FileHash -Algorithm SHA256 -LiteralPath $FilePath).Hash.ToLowerInvariant()
 }
 
+$script:JsonWsRx = New-Object System.Text.RegularExpressions.Regex('\G[\x20\x09\x0A\x0D]*', [System.Text.RegularExpressions.RegexOptions]::Compiled)
+$script:JsonStrRx = New-Object System.Text.RegularExpressions.Regex('\G"(?:[^"\\\x00-\x1F]+|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"', [System.Text.RegularExpressions.RegexOptions]::Compiled)
+$script:JsonScalarRx = New-Object System.Text.RegularExpressions.Regex('\G(?:-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null)', [System.Text.RegularExpressions.RegexOptions]::Compiled)
+$script:JsonFastSkipRx = New-Object System.Text.RegularExpressions.Regex('\G(?:[\x20\x09\x0A\x0D,:]+|"(?:[^"\\\x00-\x1F]+|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"|(?:-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null))+', [System.Text.RegularExpressions.RegexOptions]::Compiled)
+
+function ConvertFrom-JsonStringLiteral([string]$Literal) {
+    $parsed = ConvertFrom-Json -InputObject "[$Literal]"
+    return [string]$parsed[0]
+}
+
+function ConvertTo-JsonStringLiteral([string]$Value) {
+    $sb = New-Object System.Text.StringBuilder ($Value.Length + 2)
+    [void]$sb.Append('"')
+    for ($i = 0; $i -lt $Value.Length; $i++) {
+        $ch = $Value[$i]
+        $code = [int][char]$ch
+        switch ($code) {
+            0x22 { [void]$sb.Append('\"') }
+            0x5C { [void]$sb.Append('\\') }
+            0x08 { [void]$sb.Append('\b') }
+            0x0C { [void]$sb.Append('\f') }
+            0x0A { [void]$sb.Append('\n') }
+            0x0D { [void]$sb.Append('\r') }
+            0x09 { [void]$sb.Append('\t') }
+            default {
+                if ($code -lt 0x20) {
+                    [void]$sb.AppendFormat('\u{0:x4}', $code)
+                } else {
+                    [void]$sb.Append($ch)
+                }
+            }
+        }
+    }
+    [void]$sb.Append('"')
+    return $sb.ToString()
+}
+
+function Skip-JsonValueSpan([string]$Text, [int]$StartIndex) {
+    $len = $Text.Length
+    $pos = $StartIndex + $script:JsonWsRx.Match($Text, $StartIndex).Length
+    if ($pos -ge $len) { throw "Unexpected end of JSON at offset $pos." }
+    $first = $Text[$pos]
+    if ($first -eq '"') {
+        $m = $script:JsonStrRx.Match($Text, $pos)
+        if (-not $m.Success) { throw "Invalid JSON string literal at offset $pos." }
+        return ($pos + $m.Length)
+    }
+    if ($first -ne '{' -and $first -ne '[') {
+        $m = $script:JsonScalarRx.Match($Text, $pos)
+        if (-not $m.Success) { throw "Invalid JSON value token at offset $pos." }
+        return ($pos + $m.Length)
+    }
+    $stack = New-Object System.Collections.Generic.Stack[char]
+    $stack.Push($(if ($first -eq '{') { '}' } else { ']' }))
+    $pos++
+    while ($stack.Count -gt 0) {
+        $skip = $script:JsonFastSkipRx.Match($Text, $pos)
+        if ($skip.Success) { $pos += $skip.Length }
+        if ($pos -ge $len) { throw 'Unterminated JSON container.' }
+        $c = $Text[$pos]
+        if ($c -eq '{') {
+            $stack.Push('}')
+            $pos++
+        } elseif ($c -eq '[') {
+            $stack.Push(']')
+            $pos++
+        } elseif ($c -eq '}' -or $c -eq ']') {
+            $expectedClose = $stack.Pop()
+            if ($c -ne $expectedClose) { throw "Mismatched JSON closing delimiter '$c' at offset $pos." }
+            $pos++
+        } else {
+            throw "Unexpected character '$c' while scanning JSON container at offset $pos."
+        }
+    }
+    return $pos
+}
+
+function Get-JsonObjectProperties([string]$Text, [int]$ObjectStart) {
+    $len = $Text.Length
+    if ($ObjectStart -ge $len -or $Text[$ObjectStart] -ne '{') {
+        throw "Expected JSON object '{' at offset $ObjectStart."
+    }
+    $props = New-Object System.Collections.Generic.List[object]
+    $seenKeys = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    $pos = $ObjectStart + 1
+    $pos += $script:JsonWsRx.Match($Text, $pos).Length
+    if ($pos -lt $len -and $Text[$pos] -eq '}') {
+        return @{ Properties = $props; EndIndex = ($pos + 1) }
+    }
+    while ($true) {
+        $pos += $script:JsonWsRx.Match($Text, $pos).Length
+        $km = $script:JsonStrRx.Match($Text, $pos)
+        if (-not $km.Success) { throw "Expected JSON object property name at offset $pos." }
+        $keyStart = $pos
+        $keyLiteral = $km.Value
+        $keyName = ConvertFrom-JsonStringLiteral $keyLiteral
+        if (-not $seenKeys.Add($keyName)) {
+            throw "Duplicate JSON key '$keyName' at offset $keyStart."
+        }
+        $pos += $km.Length
+        $pos += $script:JsonWsRx.Match($Text, $pos).Length
+        if ($pos -ge $len -or $Text[$pos] -ne ':') {
+            throw "Expected ':' after JSON property '$keyName' at offset $pos."
+        }
+        $pos++
+        $pos += $script:JsonWsRx.Match($Text, $pos).Length
+        $valStart = $pos
+        $valEnd = Skip-JsonValueSpan $Text $valStart
+        [void]$props.Add([PSCustomObject]@{
+            Name       = $keyName
+            KeyStart   = $keyStart
+            ValueStart = $valStart
+            ValueEnd   = $valEnd
+        })
+        $pos = $valEnd
+        $pos += $script:JsonWsRx.Match($Text, $pos).Length
+        if ($pos -ge $len) { throw 'Unterminated JSON object.' }
+        if ($Text[$pos] -eq ',') {
+            $pos++
+            continue
+        }
+        if ($Text[$pos] -eq '}') {
+            return @{ Properties = $props; EndIndex = ($pos + 1) }
+        }
+        throw "Expected ',' or '}' in JSON object at offset $pos."
+    }
+}
+
+function Set-ManifestAppSignaturePreservingBytes([string]$RawJson, [string]$SignatureBase64) {
+    $offset = 0
+    if ($RawJson.Length -gt 0 -and [int][char]$RawJson[0] -eq 0xFEFF) { $offset = 1 }
+    $offset += $script:JsonWsRx.Match($RawJson, $offset).Length
+    if ($offset -ge $RawJson.Length -or $RawJson[$offset] -ne '{') {
+        throw 'Manifest root must be a JSON object.'
+    }
+    $rootScan = Get-JsonObjectProperties $RawJson $offset
+    $afterRoot = $rootScan.EndIndex + $script:JsonWsRx.Match($RawJson, $rootScan.EndIndex).Length
+    if ($afterRoot -ne $RawJson.Length) {
+        throw "Unexpected trailing content after root JSON object at offset $afterRoot."
+    }
+    $appProp = $null
+    foreach ($p in $rootScan.Properties) {
+        if ($p.Name -ceq 'app') { $appProp = $p; break }
+    }
+    if ($null -eq $appProp -or $RawJson[$appProp.ValueStart] -ne '{') {
+        throw "Manifest root must contain an 'app' JSON object."
+    }
+    $appStart = $appProp.ValueStart
+    $appEnd = $appProp.ValueEnd
+    $appScan = Get-JsonObjectProperties $RawJson $appStart
+    if ($appScan.EndIndex -ne $appEnd) {
+        throw "Internal JSON span mismatch on root 'app' object."
+    }
+    $sigLiteral = ConvertTo-JsonStringLiteral $SignatureBase64
+    $sigProp = $null
+    foreach ($ap in $appScan.Properties) {
+        if ($ap.Name -ceq 'signature') { $sigProp = $ap; break }
+    }
+
+    $prefix = $RawJson.Substring(0, $appStart)
+    $suffix = $RawJson.Substring($appEnd)
+    if ($null -ne $sigProp) {
+        $newAppRaw = $RawJson.Substring($appStart, $sigProp.ValueStart - $appStart) +
+                     $sigLiteral +
+                     $RawJson.Substring($sigProp.ValueEnd, $appEnd - $sigProp.ValueEnd)
+    } else {
+        if ($appScan.Properties.Count -eq 0) {
+            throw "Manifest 'app' object cannot be empty."
+        }
+        $lastProp = $appScan.Properties[$appScan.Properties.Count - 1]
+        $appSlice = $RawJson.Substring($appStart, $appEnd - $appStart)
+        if ($appSlice.IndexOf("`n") -ge 0) {
+            $nl = if ($RawJson.IndexOf("`r`n") -ge 0) { "`r`n" } else { "`n" }
+            $lineStart = $RawJson.LastIndexOf("`n", $lastProp.KeyStart)
+            $indent = if ($lineStart -ge $appStart) {
+                $RawJson.Substring($lineStart + 1, $lastProp.KeyStart - ($lineStart + 1))
+            } else {
+                '    '
+            }
+            $insert = ',' + $nl + $indent + '"signature": ' + $sigLiteral
+        } else {
+            $sep = if ($appSlice.IndexOf(': ') -ge 0) { ': ' } else { ':' }
+            $comma = if ($appSlice.IndexOf(', ') -ge 0) { ', ' } else { ',' }
+            $insert = $comma + '"signature"' + $sep + $sigLiteral
+        }
+        $newAppRaw = $RawJson.Substring($appStart, $lastProp.ValueEnd - $appStart) +
+                     $insert +
+                     $RawJson.Substring($lastProp.ValueEnd, $appEnd - $lastProp.ValueEnd)
+    }
+
+    $updated = $prefix + $newAppRaw + $suffix
+    if (-not $updated.StartsWith($prefix, [StringComparison]::Ordinal) -or -not $updated.EndsWith($suffix, [StringComparison]::Ordinal)) {
+        throw 'Byte-preservation invariant check failed outside root app block.'
+    }
+    return $updated
+}
+
 function Write-AtomicUtf8([string]$TargetPath, [string]$Content) {
     $full = [IO.Path]::GetFullPath($TargetPath)
     if ((Test-Path -LiteralPath $full) -and (([IO.File]::GetAttributes($full) -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
@@ -278,8 +475,11 @@ try {
         $canonical = Get-CanonicalReleasePayload $channel ([string]$app.version) ([string]$app.url) ([long]$app.size) ([string]$app.sha256)
         if ($Action -eq 'Sign') {
             $sig = Sign-CanonicalString $signer $verifier $canonical
-            $app | Add-Member -Force -NotePropertyName signature -NotePropertyValue $sig
-            $jsonOut = ($manifest | ConvertTo-Json -Depth 16) + "`n"
+            $jsonOut = Set-ManifestAppSignaturePreservingBytes $raw $sig
+            $reparsed = $jsonOut | ConvertFrom-Json
+            if (-not $reparsed.app -or -not (Test-CanonicalSignature $verifier $canonical ([string]$reparsed.app.signature))) {
+                throw "Post-edit verification of signed manifest failed: $fullM"
+            }
             Write-AtomicUtf8 $fullM $jsonOut
             Write-Host "SIGNED manifest app v$($app.version) ($channel): $fullM"
         } else {
