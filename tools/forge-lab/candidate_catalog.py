@@ -16,7 +16,7 @@ import subprocess
 import zipfile
 
 from qa_manifest import RESOURCES, check_identity, identity, policy, read, require, sha
-from scope_ledger import MEMBERSHIP, R33_RELEASE as PLANNED, check_r33_pins
+from scope_ledger import MEMBERSHIP, R34_RELEASE as PLANNED, check_r34_pins
 
 REPO = RESOURCES.parents[1]
 
@@ -44,24 +44,24 @@ CHANGES = {
                                      "Support potato256 Stormtrooper Salute chest hashes and gate salute latch on verified SND_NOSTOP playback and cooldown"),
     "clonedivers.lego-compact-leaf-writer": ("lego-compact-leaf-writer", "0.2.13", "C06",
                                                "Refresh compact garment ownership during a local avatar handoff"),
-    "clonedivers.clean-exit": ("clean-exit", "0.3.9", "R01 R02 R03",
-                               "Add lock-free 16-slot co-op flight-recorder breadcrumbs for ship-join freezes and host-departure drops alongside VirtualQuery cache filters"),
+    "clonedivers.clean-exit": ("clean-exit", "0.3.10", "R01 R02 R03",
+                               "Decouple live ship-join render waits from quit latches, format compact D1 lobby-drop flight tags, and bridge 1-tick host-migration gaps"),
     "clonedivers.empire-tie-switch": ("empire-tie-switch", "0.4.9", "C05 W01 R04",
                                       "Check base, repaired and legacy Empire profiles in order and retain Republic fallback"),
-    "clonedivers.titanfall-walker-hud": ("titanfall-walker-hud", "0.2.1", "W05 W06",
-                                         "Add subtle AT-TE and AT-ST cockpit systems-online comm chirp with 2s tacticalRadioComms hot-reload on Imperial 106-node and Republic 198-node walkers"),
+    "clonedivers.titanfall-walker-hud": ("titanfall-walker-hud", "0.2.2", "W05 W06",
+                                         "Hot-reload walker cockpit 1P canopy default, visor opacity, toggle hotkey, and scaled boot-chime volume within 2s"),
     "clonedivers.starwars-localization": ("starwars-localization", "0.2.26", "C03 C04 C08 C09 R06 R07",
                                           "Align Empire r72 Armory labels, localize enemy and outpost names and ship prefixes, and remove debug citations"),
     "vibeslacker.dedicated-melee-slot": ("dedicated-melee-slot", "1.5.2-clonedivers.18", "C07 R02 R04",
                                          "Anchor Drop Prep melee badge below Ready Up, switch picker toggle to F6 and repair Entrenchment Tool discovery"),
-    "clonedivers.chaos-invasions": ("chaos-invasions", "0.5.107", "R01 R02 R04 R05 R06 G01a G02 G03 G04 G05 G06 W01 W03 W04 W05",
-                                    "Add subtle Star Wars Tactical Radio & Holocomm callouts, skybox capital-ship takedown triggers and co-op joiner replication alongside Battle Director 2s hot-reload"),
+    "clonedivers.chaos-invasions": ("chaos-invasions", "0.5.108", "R01 R02 R04 R05 R06 G01a G02 G03 G04 G05 G06 W01 W03 W04 W05",
+                                    "Harden co-op host migration, 1.5s ship-return teardown slices, 5s settled D12 ship polls, and live Tactical Radio volume scaling"),
     "local.faster-corpse-cleanup": ("faster-corpse-cleanup", "1.0.6-clonedivers.22", "R02 R04 G03",
                                     "Pause cleanup during squad wipes and mission transitions, protect visible wrecks and accept legacy galactic-civil-war host options"),
     "cowboybingus.vanilla-plus-megapack": ("vpm-compat", "0.2.1-clonedivers.5", "G08",
                                            "CowboyBingus compatibility adapter with bounded retries for unreadable startup data"),
-    "local.heavy-seaf-presence": ("heavy-seaf-presence", "1.2.0-clonedivers.48", "R01 R02 R04 R05 W01 W02 W05",
-                                  "Add Dynamic Battle Director escalation, adaptive wave ceilings, behind-enemy-lines dropship suppression and 2s host hot-reload"),
+    "local.heavy-seaf-presence": ("heavy-seaf-presence", "1.2.0-clonedivers.49", "R01 R02 R04 R05 W01 W02 W05",
+                                  "Guard pre-ready joiner warmup, claim unverified shuttle ownership, pause settled ship workers, and release per-shuttle teardown packages"),
     "clonedivers.doubled-stratagems": ("doubled-stratagems", "0.2.1", "X01 R06 A07",
                                        "Choose up to nine unique stratagems in a 5+4 D11 and D12 Drop Prep grid with a vertical mission HUD"),
 }
@@ -129,7 +129,7 @@ def content_hash(cli: Path, path: Path) -> str:
 
 
 def assign_download_urls(catalog: dict, previous: dict) -> None:
-    """Apply the r33 hosting policy to verified artifacts without changing their identities."""
+    """Apply the r34 hosting policy to verified artifacts without changing their identities."""
     prior = {a["Id"]: a for a in previous["Artifacts"]}
     for art in catalog["Artifacts"]:
         mid = art["Id"]
@@ -138,15 +138,15 @@ def assign_download_urls(catalog: dict, previous: dict) -> None:
             art["Url"] = prior[mid]["Url"]
         else:
             art["Url"] = PLANNED + art["Url"].rsplit("/", 1)[-1]
-    check_r33_pins(catalog)
+    check_r34_pins(catalog)
 
 
 def generate(cli: Path, root: Path = REPO, archives: Path | None = None) -> tuple[dict, dict]:
     resources = root / "Clonedivers/Resources"
-    bases = [read(resources/f"forge-gameplay-build25480438-r{v}.json") for v in (21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32)]
+    bases = [read(resources/f"forge-gameplay-build25480438-r{v}.json") for v in (21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32, 33)]
     result = deepcopy(bases[-1])
-    require(result["Id"] == "build25480438-r32", "wrong base")
-    result["Id"] = "build25480438-r33"
+    require(result["Id"] == "build25480438-r33", "wrong base")
+    result["Id"] = "build25480438-r34"
     existing_ids = {a["Id"] for a in result["Artifacts"]}
     removed = {k for k, v in MEMBERSHIP.items() if v["change"] == "removed"} & existing_ids
     result["Artifacts"] = [a for a in result["Artifacts"] if a["Id"] not in removed]

@@ -239,11 +239,11 @@ public static class WhatsNewFetcher
 
     static readonly IReadOnlyList<string> DefaultFallbackLines =
     [
-        "Skybox capital ships erupt in 3-stage orbital takedown sequences when outposts fall or operations extract.",
-        "Subtle Tactical Star Wars Radio & Holocomm adds sparse Clone Command / Imperial Fleet chimes with 2s reload.",
-        "FRV speeders get faction-distinct Republic BARC Speeder and Imperial 74-Z Speeder Bike repulsor audio.",
-        "Post-op Discord After-Action Report cards summarize Battle Director, mission tallies, and frame pacing.",
-        "AT-TE and AT-ST walker cockpits play a subtle systems-online comm chirp on mount with instant opt-out."
+        "Compacted Clones r56 and Empire r75 packs cut cold downloads by 3.9 GB with sub-megabyte 2.8.0 delta upgrades.",
+        "Four-stream downloads and verified same-drive hardlink staging speed up pack installs and cut local disk use.",
+        "Offline Squad Loadout Codes sync mode, mods, theater, enemy roster, and Battle Director in one paste.",
+        "Customize adds live 2s Tactical Radio volume, Walker Cockpit visor options, and Melee Sidearm selection.",
+        "Co-op ship-join, host-migration, and teardown fixes pair with Clean Exit 0.3.10 and frame-pacing tips."
     ];
 
     static string CleanMarkdownLine(string input)

@@ -1,8 +1,8 @@
 # Clonedivers Forge Mod Coverage and Pinned Preset
 
-## Clonedivers 2.8.0
+## Clonedivers 2.9.0
 
-Use the [r33 preset](https://github.com/owendavidgoode/clonedivers/blob/main/docs/forge-preset-build25480438.json) for the 19 downloads, three bundled mods, sources and load order. The default Squad Match Code is `r33-ab25`. See the [upgrade guide](https://github.com/owendavidgoode/clonedivers/blob/main/docs/FORGE-MIGRATION.md) for Clones r55, Empire r74 and the current verification limits.
+Use the [r34 preset](https://github.com/owendavidgoode/clonedivers/blob/main/docs/forge-preset-build25480438.json) for the 19 downloads, three bundled mods, sources and load order. The default Squad Match Code is `r34-586e`. See the [upgrade guide](https://github.com/owendavidgoode/clonedivers/blob/main/docs/FORGE-MIGRATION.md) for Clones r56, Empire r75 and the current verification limits.
 
 ## Historical r18 candidate
 

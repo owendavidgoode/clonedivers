@@ -209,13 +209,13 @@ public sealed class PreviewForgeHost : IForgeUiHost
             matchHash, optionalMask, mode, deltaSquad, enemySkin, squidSkin, hostTheater, battleDirectorMode);
         IReadOnlyList<ForgeSquadMemberState> demoLobby = preset is "home-clones" or "customize" or "customize-advanced"
             ? [
-                new("Owen", "empire", matchHash, "7ff", ForgeDirectorConfig.CampaignArc, AppInfo.Version, "playing", "2026-12-25T18:30:00Z", TheaterPreset: "clone-wars", EnemyMask: "f"),
-                new("Cody", "clonedivers", matchHash, "7f7", ForgeDirectorConfig.CampaignArc, AppInfo.Version, "lobby", "2026-12-25T18:28:00Z", TheaterPreset: "clone-wars", EnemyMask: "f")
+                new("Owen", "empire", matchHash, "7ff", ForgeDirectorConfig.CampaignArc, AppInfo.Version, "playing", "2026-12-27T18:30:00Z", TheaterPreset: "clone-wars", EnemyMask: "f"),
+                new("Cody", "clonedivers", matchHash, "7f7", ForgeDirectorConfig.CampaignArc, AppInfo.Version, "lobby", "2026-12-27T18:28:00Z", TheaterPreset: "clone-wars", EnemyMask: "f")
             ]
             : preset == "home-empire"
                 ? [
-                    new("Owen", "empire", matchHash, optionalMask, battleDirectorMode, AppInfo.Version, "playing", "2026-12-25T18:30:00Z", TheaterPreset: hostTheater, EnemyMask: SquadFingerprint.EncodeEnemyMask(enemySkin, squidSkin)),
-                    new("Rex", "empire", matchHash, optionalMask, battleDirectorMode, AppInfo.Version, "lobby", "2026-12-25T18:29:00Z", TheaterPreset: hostTheater, EnemyMask: SquadFingerprint.EncodeEnemyMask(enemySkin, squidSkin))
+                    new("Owen", "empire", matchHash, optionalMask, battleDirectorMode, AppInfo.Version, "playing", "2026-12-27T18:30:00Z", TheaterPreset: hostTheater, EnemyMask: SquadFingerprint.EncodeEnemyMask(enemySkin, squidSkin)),
+                    new("Rex", "empire", matchHash, optionalMask, battleDirectorMode, AppInfo.Version, "lobby", "2026-12-27T18:29:00Z", TheaterPreset: hostTheater, EnemyMask: SquadFingerprint.EncodeEnemyMask(enemySkin, squidSkin))
                 ]
                 : [];
 

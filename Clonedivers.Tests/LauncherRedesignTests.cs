@@ -213,10 +213,10 @@ internal static class LauncherRedesignTests
                   !string.IsNullOrWhiteSpace(setup.Headline) &&
                   diag.HealthChecks.Count > 0 &&
                   diag.HealthChecks.Single(h => h.Name == "Gameplay Preset").Status.StartsWith("19/19 (", StringComparison.Ordinal) &&
-                  System.Text.RegularExpressions.Regex.IsMatch(home.SquadMatchHash, @"^r33-[0-9a-f]{4}$") &&
+                  System.Text.RegularExpressions.Regex.IsMatch(home.SquadMatchHash, @"^r34-[0-9a-f]{4}$") &&
                   !string.IsNullOrWhiteSpace(diag.DiscordReportText) &&
                   !string.IsNullOrWhiteSpace(diag.DiskUsageSummary),
-                $"PreviewForgeHost preset '{preset}' produces complete Home/Setup/Diagnostics state with 19/19 r33 match hash and Discord report");
+                $"PreviewForgeHost preset '{preset}' produces complete Home/Setup/Diagnostics state with 19/19 r34 match hash and Discord report");
         }
 
         var stepDownHome = new PreviewForgeHost("home-stepdown").GetHomeState();
@@ -230,7 +230,7 @@ internal static class LauncherRedesignTests
             "PreviewForgeHost 'home-resume' exposes UPDATE & LAUNCH CTA, Resume download pill, and Self-Install shortcuts banner");
 
         // 10. Version bump & cross-platform WindowIcon extraction (Deliverables 1 & 4)
-        check(AppInfo.Version == "2.8.0",
+        check(AppInfo.Version == "2.9.0",
             "AppInfo.Version resolves cleanly");
         using (var icoRes = typeof(ForgeTheme).Assembly.GetManifestResourceStream("Clonedivers.Icon.ico"))
         {
@@ -1088,7 +1088,7 @@ internal static class LauncherRedesignTests
                   SquadReportClient.SanitizeFlightRecorderTag("trig=76561198000000000") == null,
                 "ExtractSessionOperationMetrics parses mission tallies, squad size, observedSeconds, and privacy-scrubbed flight_recorder tag");
             var aarCard = DiscordReportFormatter.FormatAfterActionReport(
-                new DiscordReportInput("2.8.0", "Windows", "25480438", "r33-ab25", "empire", "mixed-droids", true, false, "ultra", "full", null, fakeRoot, aarTriage),
+                new DiscordReportInput("2.9.0", "Windows", "25480438", "r34-586e", "empire", "mixed-droids", true, false, "ultra", "full", null, fakeRoot, aarTriage),
                 directorMode: "campaign-arc", legoArcade: true);
             check(aarCard.Contains("Imperial High Command · After-Action Report", StringComparison.Ordinal) &&
                   aarCard.Contains("1/2 missions completed", StringComparison.Ordinal) &&
@@ -1157,7 +1157,7 @@ internal static class LauncherRedesignTests
 
             // Missing optional gameplay mod in host mask fails honestly instead of silently reporting "Matched"
             currentModEnabled.Remove(HellForgePreset.DoubledStratagems);
-            await host.MatchSquadHostAsync(new ForgeSquadMemberState("Owen", "empire", "r33-ab25", "7ff", "standard", "2.8.0", "playing", "2026-12-26T20:00:00Z"));
+            await host.MatchSquadHostAsync(new ForgeSquadMemberState("Owen", "empire", "r34-586e", "7ff", "standard", "2.9.0", "playing", "2026-12-27T20:00:00Z"));
             check(host.GetHomeState().ToastNotice is { } missToast &&
                   missToast.StartsWith("Couldn't match squad host:", StringComparison.Ordinal) &&
                   missToast.Contains(HellForgePreset.DoubledStratagems, StringComparison.Ordinal),
