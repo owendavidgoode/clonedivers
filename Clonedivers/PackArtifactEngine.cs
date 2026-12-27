@@ -1783,9 +1783,10 @@ public static partial class PackArtifactEngine
 
     /// <summary>
     /// Publishes a verified digest into <paramref name="cache"/> ONLY when <paramref name="path"/> still matches
-    /// the exact 10-field <paramref name="verifiedHandleSnapshot"/> captured from the locked verification handle
-    /// and satisfies the racy-clean timestamp guard — preventing any post-close replacement file (even one with
-    /// backdated timestamps and identical byte size) from inheriting the verified digest.
+    /// the exact 10-field <paramref name="verifiedHandleSnapshot"/> (including ChangeTime and NTFS USN) captured
+    /// from the locked verification handle — preventing any post-close replacement or same-inode rewrite (even one
+    /// with restored write time, backdated timestamps, and restored ReadOnly attribute) from inheriting the digest.
+    /// If continuity fails, removes any earlier in-memory stamp for <paramref name="path"/>.
     /// </summary>
     internal static void RecordVerifiedSnapshotInCache(
         string path,
@@ -1794,34 +1795,56 @@ public static partial class PackArtifactEngine
         Pack.FileSnapshot verifiedHandleSnapshot,
         long verifiedLastWriteUtcTicks,
         long verifiedCreationUtcTicks,
-        ConcurrentDictionary<string, CachedArtifactStamp>? cache)
+        ConcurrentDictionary<string, CachedArtifactStamp>? cache,
+        bool requireRacyCleanAge = true)
     {
-        if (cache == null || !FileSafety.IsSha256(verifiedSha256) || !CanReuseHash(verifiedHandleSnapshot))
-            return;
-        if (verifiedHandleSnapshot.Length != expectedSize)
-            return;
+        if (cache == null) return;
+        string full;
         try
         {
-            var full = Path.GetFullPath(path);
+            full = Path.GetFullPath(path);
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return;
+        }
+
+        if (!FileSafety.IsSha256(verifiedSha256) ||
+            !CanReuseHash(verifiedHandleSnapshot) ||
+            verifiedHandleSnapshot.Length != expectedSize)
+        {
+            cache.TryRemove(full, out _);
+            return;
+        }
+        try
+        {
             FileSafety.RejectLink(full);
             long nowTicks = DateTime.UtcNow.Ticks;
-            if (verifiedLastWriteUtcTicks > nowTicks - RacyGuardTicks ||
-                verifiedCreationUtcTicks > nowTicks - RacyGuardTicks)
+            if (requireRacyCleanAge &&
+                (verifiedLastWriteUtcTicks > nowTicks - RacyGuardTicks ||
+                 verifiedCreationUtcTicks > nowTicks - RacyGuardTicks))
             {
                 return;
             }
             if (ReadSnapshot(full) is not { } currentSnap || currentSnap != verifiedHandleSnapshot)
+            {
+                cache.TryRemove(full, out _);
                 return;
+            }
             var info = new FileInfo(full);
             if (!info.Exists ||
                 info.Length != expectedSize ||
                 info.LastWriteTimeUtc.Ticks != verifiedLastWriteUtcTicks ||
                 info.CreationTimeUtc.Ticks != verifiedCreationUtcTicks)
             {
+                cache.TryRemove(full, out _);
                 return;
             }
             if (ReadSnapshot(full) is not { } confirmSnap || confirmSnap != verifiedHandleSnapshot)
+            {
+                cache.TryRemove(full, out _);
                 return;
+            }
             cache[full] = new CachedArtifactStamp(
                 expectedSize,
                 verifiedLastWriteUtcTicks,
@@ -1832,7 +1855,10 @@ public static partial class PackArtifactEngine
                 Snapshot = verifiedHandleSnapshot
             };
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException) { }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        {
+            cache.TryRemove(full, out _);
+        }
     }
 
     /// <summary>

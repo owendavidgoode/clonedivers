@@ -675,6 +675,7 @@ public static class HellForgePack
         return Path.Combine(parent.Name == "exports" ? parent.Parent!.FullName : parent.FullName, "appearance-downloads");
     }
     internal static Action<string>? BeforeExportSealForTests { get; set; }
+    internal static Action<string>? AfterExportSealHandleClosedForTests { get; set; }
     static string CachedAsset(string cache, PackFile file) => FileSafety.Child(cache, file.Sha256.ToLowerInvariant() + ".partial");
     static async Task ExportFilesAsync(Plan plan, bool download, string cache, IProgress<string>? progress, CancellationToken ct, Action<string?, bool, Pack.FileSnapshot?> writing,
         Func<string, long?> availableBytes, Func<PackFile, string, CancellationToken, Task>? downloadFile, IProgress<(long Done, long Total)>? bytes,
@@ -1041,15 +1042,14 @@ public static class HellForgePack
         BeforeExportSealForTests?.Invoke(plan.Output);
 
         // Hold a FileShare.Read handle on every payload blob across verification, strict ReadOnly sealing,
-        // and post-seal FileSnapshot capture. Skip rehashing ONLY when all 10 FileSnapshot fields (including
-        // ChangeTime and NTFS USN) match the exact handle-captured snapshot; otherwise recompute SHA-256
-        // directly from the locked handle before sealing.
-        var verifiedStamps = new List<(string FullPath, PackArtifactEngine.CachedArtifactStamp Stamp)>(written.Count);
-        var verifiedTicks = DateTime.UtcNow.Ticks;
+        // and post-seal FileSnapshot capture FROM THE OPEN VERIFICATION HANDLE. Skip rehashing ONLY when all
+        // 10 FileSnapshot fields (including ChangeTime and NTFS USN) match the exact handle-captured snapshot;
+        // otherwise recompute SHA-256 directly from the locked handle before sealing.
+        var verifiedCacheCandidates = new List<(string FullPath, long ExpectedSize, string Hash, Pack.FileSnapshot PostSealHandleSnap, long LastWriteUtcTicks, long CreationUtcTicks)>(written.Count);
         foreach (var (targetPath, hash, expectedSize, exactSnap) in written)
         {
             FileSafety.RejectLink(targetPath);
-            Pack.FileSnapshot? lockedPreSealSnap;
+            Pack.FileSnapshot preCloseSealAnchor;
             await using (var verifyStream = new FileStream(
                 targetPath,
                 FileMode.Open,
@@ -1061,7 +1061,7 @@ public static class HellForgePack
                 if (verifyStream.Length != expectedSize)
                     throw new InvalidDataException($"Export file changed before receipt sealing: {Path.GetFileName(targetPath)}");
 
-                lockedPreSealSnap = PackArtifactEngine.ReadHandleSnapshot(targetPath, verifyStream.SafeFileHandle);
+                var lockedPreSealSnap = PackArtifactEngine.ReadHandleSnapshot(targetPath, verifyStream.SafeFileHandle);
                 bool exactContinuity =
                     exactSnap is { } expectedExact &&
                     lockedPreSealSnap is { } observedExact &&
@@ -1085,26 +1085,71 @@ public static class HellForgePack
 
                 // Mandatory strict ReadOnly sealing while verifyStream (FileShare.Read) blocks concurrent writers/deleters:
                 PackArtifactEngine.SealFileReadOnlyStrict(targetPath);
-            }
 
-            // Read post-seal snapshot after verifyStream closes so NTFS USN_REASON_CLOSE from sealing is finalized.
-            var postSealSnap = PackArtifactEngine.ReadSnapshot(targetPath);
-            var info = new FileInfo(targetPath);
-            info.Refresh();
-            if (!info.Exists || info.Length != expectedSize || (info.Attributes & FileAttributes.ReadOnly) == 0)
-                throw new IOException($"Export file could not be sealed read-only: {Path.GetFileName(targetPath)}");
-            if (lockedPreSealSnap is { } anchor && (postSealSnap is not { } observedPostSeal ||
-                !anchor.MatchesInodeAndWriteTime(observedPostSeal, expectedSize)))
-            {
-                throw new InvalidDataException($"Export file changed during receipt sealing: {Path.GetFileName(targetPath)}");
-            }
-
-            verifiedStamps.Add((
-                info.FullName,
-                new PackArtifactEngine.CachedArtifactStamp(info.Length, info.LastWriteTimeUtc.Ticks, info.CreationTimeUtc.Ticks, hash, verifiedTicks)
+                var lockedAfterAttrSnap = PackArtifactEngine.ReadHandleSnapshot(targetPath, verifyStream.SafeFileHandle);
+                if (lockedPreSealSnap is not { } preAnchor ||
+                    lockedAfterAttrSnap is not { } attrAnchor ||
+                    !preAnchor.MatchesInodeAndWriteTime(attrAnchor, expectedSize))
                 {
-                    Snapshot = postSealSnap
-                }));
+                    throw new InvalidDataException($"Export file changed during receipt sealing: {Path.GetFileName(targetPath)}");
+                }
+                preCloseSealAnchor = attrAnchor;
+            }
+
+            // Now that verifyStream closed (finalizing NTFS USN_REASON_CLOSE from ReadOnly attribute application),
+            // capture the finalized post-seal FileSnapshot from an open FileShare.Read handle. If ChangeTime shifted
+            // between handle close and reopen, re-verify SHA-256 directly from this locked handle before trusting it.
+            Pack.FileSnapshot postSealHandleAnchor;
+            string lockedFullName;
+            long lockedMtimeTicks;
+            long lockedCtimeTicks;
+            await using (var postSealStream = new FileStream(
+                targetPath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read,
+                65536,
+                FileOptions.Asynchronous | FileOptions.SequentialScan))
+            {
+                var lockedInfo = new FileInfo(targetPath);
+                lockedInfo.Refresh();
+                if (!lockedInfo.Exists ||
+                    lockedInfo.Length != expectedSize ||
+                    postSealStream.Length != expectedSize ||
+                    (lockedInfo.Attributes & FileAttributes.ReadOnly) == 0)
+                {
+                    throw new IOException($"Export file could not be sealed read-only: {Path.GetFileName(targetPath)}");
+                }
+
+                if (PackArtifactEngine.ReadHandleSnapshot(targetPath, postSealStream.SafeFileHandle) is not { } finalizedSnap ||
+                    !preCloseSealAnchor.MatchesInodeAndWriteTime(finalizedSnap, expectedSize))
+                {
+                    throw new InvalidDataException($"Export file changed during receipt sealing: {Path.GetFileName(targetPath)}");
+                }
+
+                if (finalizedSnap.Changed != preCloseSealAnchor.Changed ||
+                    finalizedSnap.ChangeNanos != preCloseSealAnchor.ChangeNanos)
+                {
+                    if (expectedSize > 0)
+                    {
+                        var confirmBytes = await SHA256.HashDataAsync(postSealStream, ct);
+                        var confirmSha = Convert.ToHexString(confirmBytes).ToLowerInvariant();
+                        if (!string.Equals(confirmSha, hash, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidDataException($"Export file changed after receipt sealing: {Path.GetFileName(targetPath)}");
+                    }
+                    if (PackArtifactEngine.ReadHandleSnapshot(targetPath, postSealStream.SafeFileHandle) != finalizedSnap)
+                        throw new InvalidDataException($"Export file changed during post-seal verification: {Path.GetFileName(targetPath)}");
+                }
+
+                postSealHandleAnchor = finalizedSnap;
+                lockedFullName = lockedInfo.FullName;
+                lockedMtimeTicks = lockedInfo.LastWriteTimeUtc.Ticks;
+                lockedCtimeTicks = lockedInfo.CreationTimeUtc.Ticks;
+            }
+
+            AfterExportSealHandleClosedForTests?.Invoke(targetPath);
+
+            verifiedCacheCandidates.Add((lockedFullName, expectedSize, hash, postSealHandleAnchor, lockedMtimeTicks, lockedCtimeTicks));
         }
 
         // Hold manifestVerify open with FileShare.Read ONLY (denying FileShare.Write AND FileShare.Delete) across
@@ -1147,12 +1192,20 @@ public static class HellForgePack
 
         if (cacheFile != null)
         {
-            foreach (var (fullPath, stamp) in verifiedStamps)
+            foreach (var (fullPath, expectedSize, hash, postSealHandleSnap, mtimeTicks, ctimeTicks) in verifiedCacheCandidates)
             {
-                if (stamp.Snapshot is { } snap && PackArtifactEngine.ReadSnapshot(fullPath) == snap)
-                    hashCache[fullPath] = stamp;
+                PackArtifactEngine.RecordVerifiedSnapshotInCache(
+                    fullPath,
+                    expectedSize,
+                    hash,
+                    postSealHandleSnap,
+                    mtimeTicks,
+                    ctimeTicks,
+                    hashCache,
+                    requireRacyCleanAge: false);
             }
-            PackArtifactEngine.SaveHashCache(cacheFile, hashCache);
+            if (!hashCache.IsEmpty)
+                PackArtifactEngine.SaveHashCache(cacheFile, hashCache);
         }
 
         // Export succeeded completely: release metadata ownership from failure cleanup.

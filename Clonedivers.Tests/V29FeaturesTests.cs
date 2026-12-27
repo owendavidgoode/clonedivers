@@ -1065,6 +1065,119 @@ internal static class V29FeaturesTests
         check(continuityCache.IsEmpty && rejectedBackdatedReplacement,
             "RecordVerifiedSnapshotInCache binds cache publication to the verified handle snapshot and rejects backdated same-size replacements");
 
+        // (g) Same-inode rewrite between post-seal verification handle closure and cache publication (with original
+        //     CreationTimeUtc, LastWriteTimeUtc, and FileAttributes.ReadOnly restored!) MUST NOT inherit the verified
+        //     digest — both directly in RecordVerifiedSnapshotInCache and end-to-end in HellForgePack.ExportAsync:
+        var sameInodeCachePath = Path.Combine(cacheGuardDir, "same-inode-sealed.patch_0");
+        await File.WriteAllBytesAsync(sameInodeCachePath, origCacheBytes);
+        File.SetCreationTimeUtc(sameInodeCachePath, backdatedUtc);
+        File.SetLastWriteTimeUtc(sameInodeCachePath, backdatedUtc);
+        PackArtifactEngine.SealFileReadOnlyStrict(sameInodeCachePath);
+        Pack.FileSnapshot? postSealOpenHandleSnap;
+        using (var openSealedGuard = new FileStream(sameInodeCachePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            postSealOpenHandleSnap = PackArtifactEngine.ReadHandleSnapshot(sameInodeCachePath, openSealedGuard.SafeFileHandle);
+        }
+        // Perform an in-place same-inode rewrite and restore both backdated LastWriteTimeUtc AND ReadOnly:
+        var sameInodeModifiedBytes = Encoding.ASCII.GetBytes("SAMEINOD" + new string('M', origCacheBytes.Length - 8));
+        var expectedRewrittenSha = Convert.ToHexString(SHA256.HashData(sameInodeModifiedBytes)).ToLowerInvariant();
+        PackArtifactEngine.ClearReadOnlyIfPresent(sameInodeCachePath);
+        using (var rwSame = new FileStream(sameInodeCachePath, FileMode.Open, FileAccess.Write, FileShare.None))
+        {
+            await rwSame.WriteAsync(sameInodeModifiedBytes);
+            rwSame.Flush(flushToDisk: true);
+        }
+        File.SetLastWriteTimeUtc(sameInodeCachePath, backdatedUtc);
+        PackArtifactEngine.SealFileReadOnlyStrict(sameInodeCachePath);
+
+        var sameInodeCache = new System.Collections.Concurrent.ConcurrentDictionary<string, PackArtifactEngine.CachedArtifactStamp>(PlatformPaths.Comparer);
+        PackArtifactEngine.RecordVerifiedSnapshotInCache(
+            sameInodeCachePath,
+            origCacheBytes.Length,
+            files[1].Sha256,
+            postSealOpenHandleSnap!.Value,
+            backdatedUtc.Ticks,
+            backdatedUtc.Ticks,
+            sameInodeCache);
+        bool skippedStaleCacheOnSameInodeRewrite = sameInodeCache.IsEmpty;
+        var recomputedAfterSameInode = await PackArtifactEngine.HashWithMetadataCacheAsync(
+            sameInodeCachePath,
+            sameInodeCache,
+            CancellationToken.None,
+            progress: null,
+            expectedSha256: files[1].Sha256);
+        check(skippedStaleCacheOnSameInodeRewrite &&
+              string.Equals(recomputedAfterSameInode, expectedRewrittenSha, StringComparison.OrdinalIgnoreCase),
+            "same-inode rewrite with restored LastWriteTimeUtc and ReadOnly skips cache publication and never inherits the pre-close verified digest");
+
+        // End-to-end ExportAsync test on a pre-aged, already-ReadOnly hardlinked source (which would otherwise be
+        // eligible for immediate cache publication!): inject a same-inode rewrite with restored LastWriteTimeUtc and
+        // restored ReadOnly right after verifyStream closes (AfterExportSealHandleClosedForTests), and prove that
+        // ExportAsync skips cache publication for the rewritten shard so VerifyExportAsync catches the modified bytes!
+        var agedDonorExportDir = Path.Combine(prefetchRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
+        var agedDonorPlan = new HellForgePack.Plan(
+            selection with { Files = [files[1]] },
+            agedDonorExportDir,
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [files[1].Sha256] = steamCommonFile });
+        await HellForgePack.ExportAsync(agedDonorPlan, download: false, progress: null, ct: CancellationToken.None, availableBytes: _ => long.MaxValue);
+        var agedDonorBlob = Path.Combine(agedDonorExportDir, files[1].Name);
+        PackArtifactEngine.ClearReadOnlyIfPresent(agedDonorBlob);
+        File.SetCreationTimeUtc(agedDonorBlob, backdatedUtc);
+        File.SetLastWriteTimeUtc(agedDonorBlob, backdatedUtc);
+        PackArtifactEngine.SealFileReadOnlyStrict(agedDonorBlob);
+
+        var postSealRewriteDir = Path.Combine(prefetchRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
+        var postSealRewriteTarget = Path.Combine(postSealRewriteDir, files[1].Name);
+        var postSealRewritePlan = new HellForgePack.Plan(
+            selection with { Files = [files[1]] },
+            postSealRewriteDir,
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [files[1].Sha256] = agedDonorBlob });
+        bool injectedPostSealRewrite = false;
+        HellForgePack.AfterExportSealHandleClosedForTests = sealedPath =>
+        {
+            if (!string.Equals(Path.GetFullPath(sealedPath), Path.GetFullPath(postSealRewriteTarget), PlatformPaths.Comparison))
+                return;
+            injectedPostSealRewrite = true;
+            var savedWriteUtc = File.GetLastWriteTimeUtc(sealedPath);
+            PackArtifactEngine.ClearReadOnlyIfPresent(sealedPath);
+            using (var rw = new FileStream(sealedPath, FileMode.Open, FileAccess.Write, FileShare.None))
+            {
+                rw.Write(sameInodeModifiedBytes, 0, sameInodeModifiedBytes.Length);
+                rw.Flush(flushToDisk: true);
+            }
+            File.SetLastWriteTimeUtc(sealedPath, savedWriteUtc);
+            PackArtifactEngine.SealFileReadOnlyStrict(sealedPath);
+        };
+        try
+        {
+            await HellForgePack.ExportAsync(postSealRewritePlan, download: false, progress: null, ct: CancellationToken.None, availableBytes: _ => long.MaxValue);
+        }
+        catch (InvalidDataException) { }
+        finally { HellForgePack.AfterExportSealHandleClosedForTests = null; }
+
+        var cacheAfterPostSealRewrite = PackArtifactEngine.LoadHashCache(Path.Combine(prefetchRoot, PackArtifactEngine.HashCacheFileName));
+        bool verifyCaughtPostSealRewrite = false;
+        if (File.Exists(Path.Combine(postSealRewriteDir, HellForgePack.ReceiptName)))
+        {
+            try
+            {
+                await HellForgePack.VerifyExportAsync(postSealRewriteDir, selection with { Files = [files[1]] }, null, CancellationToken.None, prefetchRoot);
+            }
+            catch (InvalidDataException) { verifyCaughtPostSealRewrite = true; }
+        }
+        else
+        {
+            verifyCaughtPostSealRewrite = true;
+        }
+        check(injectedPostSealRewrite &&
+              !cacheAfterPostSealRewrite.ContainsKey(Path.GetFullPath(postSealRewriteTarget)) &&
+              verifyCaughtPostSealRewrite,
+            "HellForgePack.ExportAsync skips cache publication on post-close same-inode rewrite (with restored mtime & ReadOnly) and VerifyExportAsync rejects modified bytes");
+        if (Directory.Exists(postSealRewriteDir))
+            HellForgePack.DeleteStorageFolder(prefetchRoot, postSealRewriteDir);
+        if (Directory.Exists(agedDonorExportDir))
+            HellForgePack.DeleteStorageFolder(prefetchRoot, agedDonorExportDir);
+
         // End-to-end rollback resilience with an unrelated interrupted backup present in CacheRoot/backups:
         var rb2Root = Path.Combine(area, "rollback-interrupted-bak", "HellForge");
         Directory.CreateDirectory(Path.Combine(rb2Root, "mods"));

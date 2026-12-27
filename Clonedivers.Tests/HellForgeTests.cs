@@ -1216,28 +1216,28 @@ static class HellForgeTests
         check(empireFull.Version == "2026.12.27-r75" && empireFull.Options["droids"] && empireFull.Options["mixed-droids"] && empireFull.Options["covenant"] && empireFull.Options["mixed-covenant"] &&
             !empireFull.Options.ContainsKey("deathtrooper") &&
             empireFull.Files[0].Name == "9ba626afa44a3aa3.patch_1000" && newEmpire.Files[0].Name == empireFull.Files[0].Name,
-            "Empire Full selects r72 with mixed-droids + mixed-covenant defaults, DeathTrooperVoice removed, and fixed 1000+ layer numbers");
-        var r72Variants = (from texture in new[] { "full", "lighter", "reduced1024", "reduced512", "potato256" }
+            "Empire Full selects r75 with mixed-droids + mixed-covenant defaults, DeathTrooperVoice removed, and fixed 1000+ layer numbers");
+        var r75Variants = (from texture in new[] { "full", "lighter", "reduced1024", "reduced512", "potato256" }
             from enemy in new[] { "all", "mixed", "native" }
             from covenant in new[] { false, true }
             let droids = enemy != "native"
             let mixed = enemy == "mixed"
             select (texture, enemy, covenant, selection: HellForgePack.PinnedSelection("empire", texture,
                 new Dictionary<string, bool> { ["droids"] = droids, ["mixed-droids"] = mixed, ["covenant"] = covenant }))).ToList();
-        check(r72Variants.Count == 30 && r72Variants.All(v => v.selection.Files.Count == (v.texture is "full" or "lighter"
+        check(r75Variants.Count == 30 && r75Variants.All(v => v.selection.Files.Count == (v.texture is "full" or "lighter"
             ? (v.enemy == "native" ? 228 : 249) : (v.enemy == "native" ? 231 : 255)) + (v.covenant ? 3 : 0)),
-            "Empire r72 resolves all 30 5-tier x enemy-skin x Covenant combinations with exact tier-dependent file counts");
-        foreach (var variant in r72Variants)
+            "Empire r75 resolves all 30 5-tier x enemy-skin x Covenant combinations with exact tier-dependent file counts");
+        foreach (var variant in r75Variants)
         {
-            var variantFolder = Path.Combine(area, $"r72-receipt-{variant.texture}-{variant.enemy}-{variant.covenant}"); Directory.CreateDirectory(variantFolder);
+            var variantFolder = Path.Combine(area, $"r75-receipt-{variant.texture}-{variant.enemy}-{variant.covenant}"); Directory.CreateDirectory(variantFolder);
             File.WriteAllText(Path.Combine(variantFolder, HellForgePack.ReceiptName),
                 JsonSerializer.Serialize(new HellForgePack.Receipt { Selection = variant.selection }, HellForgePack.Json));
             await HellForgePack.VerifyMetadataAsync(variantFolder, variant.selection);
-            foreach (var other in r72Variants.Where(o => o.texture != variant.texture || o.enemy != variant.enemy || o.covenant != variant.covenant))
+            foreach (var other in r75Variants.Where(o => o.texture != variant.texture || o.enemy != variant.enemy || o.covenant != variant.covenant))
                 check(await Reject(() => HellForgePack.VerifyMetadataAsync(variantFolder, other.selection)) &&
                     (!variant.selection.Files.Select(f => f.Name).SequenceEqual(other.selection.Files.Select(f => f.Name)) ||
                      !variant.selection.Files.Select(f => f.Sha256).SequenceEqual(other.selection.Files.Select(f => f.Sha256))),
-                    $"r72 {variant.texture}/{variant.enemy}/cov={variant.covenant} receipt and file hashes reject {other.texture}/{other.enemy}/cov={other.covenant}");
+                    $"r75 {variant.texture}/{variant.enemy}/cov={variant.covenant} receipt and file hashes reject {other.texture}/{other.enemy}/cov={other.covenant}");
         }
         static byte[] ReadTestManifest(string name)
         {
@@ -1266,7 +1266,7 @@ static class HellForgeTests
             check(on.Files.Count == 252 && mixedOn.Files.Count == 252 && off.Files.Count == 231 &&
                 on.Files.Select(f => f.Name).SequenceEqual(mixedOn.Files.Select(f => f.Name)) &&
                 on.Files.Any(f => f.Sha256 != mixedOn.Files.Single(g => g.Name == f.Name).Sha256),
-                $"Empire r72 {texture} enemy-skin settings select distinct complete 252/231-file compositions");
+                $"Empire r75 {texture} enemy-skin settings select distinct complete 252/231-file compositions");
             var appliedR46 = new HellForgePreferences { Mode = "empire", Texture = texture,
                 AppliedSelection = $"r46/{HellForgePack.SupportedBuild}/empire/{texture}/True/False" };
             check(appliedR46.SelectionKey != appliedR46.AppliedSelection, "the old fixed r46 receipt requires preparing the selectable catalog");

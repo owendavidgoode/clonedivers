@@ -1777,26 +1777,36 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             if (Directory.Exists(normalizedActiveBackup) || File.Exists(normalizedActiveBackup))
                 FileSafety.RejectLink(normalizedActiveBackup);
 
-            var activePrev = Path.Combine(normalizedActiveBackup, "previous-pack");
-            bool emptyInventoryAllowed =
-                !activeRequiresPreviousPack &&
-                !Directory.Exists(activePrev) &&
-                !File.Exists(activePrev) &&
-                PackArtifactEngine.IsValidEmptyBackupInventory(normalizedActiveBackup);
-
-            if (!emptyInventoryAllowed)
+            var activeQuarantine = Path.Combine(normalizedActiveBackup, PackArtifactEngine.QuarantinedBackupMarker);
+            if (File.Exists(activeQuarantine))
             {
-                Dictionary<string, (long Bytes, string Sha256)>? activeRecorded = null;
-                bool validActive = Directory.Exists(activePrev) &&
-                    PackArtifactEngine.TryValidateOwnedBackupFolder(new DirectoryInfo(normalizedActiveBackup), out activeRecorded, hashCache);
-                if (!validActive || activeRecorded == null)
+                FileSafety.RejectLink(activeQuarantine);
+                if (requireActiveBackupValid)
+                    throw new InvalidDataException($"Active appearance backup is quarantined: {normalizedActiveBackup}");
+            }
+            else
+            {
+                var activePrev = Path.Combine(normalizedActiveBackup, "previous-pack");
+                bool emptyInventoryAllowed =
+                    !activeRequiresPreviousPack &&
+                    !Directory.Exists(activePrev) &&
+                    !File.Exists(activePrev) &&
+                    PackArtifactEngine.IsValidEmptyBackupInventory(normalizedActiveBackup);
+
+                if (!emptyInventoryAllowed)
                 {
-                    if (requireActiveBackupValid)
-                        throw new InvalidDataException($"Active appearance backup inventory or payload is missing or invalid: {normalizedActiveBackup}");
-                }
-                else
-                {
-                    SealVerifiedInventory(activePrev, activeRecorded.Select(kv => (kv.Key, kv.Value.Bytes, kv.Value.Sha256)));
+                    Dictionary<string, (long Bytes, string Sha256)>? activeRecorded = null;
+                    bool validActive = Directory.Exists(activePrev) &&
+                        PackArtifactEngine.TryValidateOwnedBackupFolder(new DirectoryInfo(normalizedActiveBackup), out activeRecorded, hashCache);
+                    if (!validActive || activeRecorded == null)
+                    {
+                        if (requireActiveBackupValid)
+                            throw new InvalidDataException($"Active appearance backup inventory or payload is missing or invalid: {normalizedActiveBackup}");
+                    }
+                    else
+                    {
+                        SealVerifiedInventory(activePrev, activeRecorded.Select(kv => (kv.Key, kv.Value.Bytes, kv.Value.Sha256)));
+                    }
                 }
             }
         }
@@ -1917,15 +1927,17 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
                 FileSafety.RejectLink(bak);
 
                 var normalizedBak = Path.TrimEndingDirectorySeparator(Path.GetFullPath(bak));
-                bool isActiveBak = normalizedActiveBackup != null &&
-                    string.Equals(normalizedBak, normalizedActiveBackup, RecoveryPathComparison);
+                if (normalizedActiveBackup != null &&
+                    string.Equals(normalizedBak, normalizedActiveBackup, RecoveryPathComparison))
+                {
+                    // Active backup was already validated and sealed once above; skip duplicate pass.
+                    continue;
+                }
 
                 var quarantineMarker = Path.Combine(bak, PackArtifactEngine.QuarantinedBackupMarker);
                 if (File.Exists(quarantineMarker))
                 {
                     FileSafety.RejectLink(quarantineMarker);
-                    if (isActiveBak && requireActiveBackupValid)
-                        throw new InvalidDataException($"Active appearance backup is quarantined: {bak}");
                     continue;
                 }
 
@@ -1933,14 +1945,9 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
                 if (!Directory.Exists(prev) && !File.Exists(prev))
                 {
                     var beforeJsonPath = Path.Combine(bak, "before.json");
-                    if (isActiveBak)
-                    {
-                        if (requireActiveBackupValid && (activeRequiresPreviousPack || !PackArtifactEngine.IsValidEmptyBackupInventory(bak)))
-                            throw new InvalidDataException($"Active appearance backup payload is missing: {bak}");
-                    }
-                    else if (!referencedBackups.Contains(normalizedBak) &&
-                             File.Exists(beforeJsonPath) &&
-                             !PackArtifactEngine.IsValidEmptyBackupInventory(bak))
+                    if (!referencedBackups.Contains(normalizedBak) &&
+                        File.Exists(beforeJsonPath) &&
+                        !PackArtifactEngine.IsValidEmptyBackupInventory(bak))
                     {
                         TryQuarantineIncompleteBackup(bak);
                     }
@@ -1951,11 +1958,6 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
                 if (PackArtifactEngine.TryValidateOwnedBackupFolder(new DirectoryInfo(bak), out var recorded, hashCache))
                 {
                     SealVerifiedInventory(prev, recorded.Select(kv => (kv.Key, kv.Value.Bytes, kv.Value.Sha256)));
-                }
-                else if (isActiveBak)
-                {
-                    if (requireActiveBackupValid)
-                        throw new InvalidDataException($"Active appearance backup inventory is missing or invalid: {bak}");
                 }
                 else if (!referencedBackups.Contains(normalizedBak))
                 {
