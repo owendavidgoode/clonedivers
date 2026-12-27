@@ -24,6 +24,22 @@ public sealed record HostMutatorOptions
     [JsonPropertyName("tacticalRadioComms")]
     public bool TacticalRadioComms { get; init; } = true;
 
+    [JsonPropertyName("tacticalRadioVolumePct")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? TacticalRadioVolumePct { get; init; }
+
+    [JsonPropertyName("walkerHudOpacityPct")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? WalkerHudOpacityPct { get; init; }
+
+    [JsonPropertyName("walkerStartFirstPerson")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? WalkerStartFirstPerson { get; init; }
+
+    [JsonPropertyName("walkerToggleVk")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? WalkerToggleVk { get; init; }
+
     [JsonPropertyName("theaterPreset")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? TheaterPreset { get; init; }
@@ -92,7 +108,10 @@ public sealed record HostMutatorOptions
             SpawnRadiusMaxM is < 45 or > 950 ||
             (SpawnRadiusMinM is { } rMin && SpawnRadiusMaxM is { } rMax && rMin > rMax) ||
             SeafWaveCeiling is < 6 or > 600 ||
-            MapRadiusPermille is < 380 or > 950)
+            MapRadiusPermille is < 380 or > 950 ||
+            TacticalRadioVolumePct is < HostMutatorConfig.MinRadioVolumePct or > HostMutatorConfig.MaxRadioVolumePct ||
+            WalkerHudOpacityPct is < HostMutatorConfig.MinWalkerHudOpacityPct or > HostMutatorConfig.MaxWalkerHudOpacityPct ||
+            (WalkerToggleVk is { } vk && !HostMutatorConfig.IsValidWalkerToggleVk(vk)))
         {
             throw new InvalidDataException("Unsupported host gameplay mutator options.");
         }
@@ -110,6 +129,17 @@ public static class HostMutatorConfig
     public const string CampaignArcDirectorMode = "campaign-arc";
     public const string AdaptiveFrontlineDirectorMode = "adaptive-frontline";
     public const string BehindEnemyLinesDirectorMode = "behind-enemy-lines";
+
+    public const int MinRadioVolumePct = 25;
+    public const int MaxRadioVolumePct = 150;
+    public const int DefaultRadioVolumePct = 100;
+    public const int MinWalkerHudOpacityPct = 15;
+    public const int MaxWalkerHudOpacityPct = 100;
+    public const int DefaultWalkerHudOpacityPct = 90;
+    public const int DefaultWalkerToggleVk = 0x76; // VK_F7 (excludes 0x77 VK_F8 HellForge live editor)
+
+    public static bool IsValidWalkerToggleVk(int vk) =>
+        vk is (>= 0x70 and <= 0x87 and not 0x77) or 0x04 or 0x05 or 0x06;
 
     public static IReadOnlyList<string> ValidDirectorModes { get; } =
     [

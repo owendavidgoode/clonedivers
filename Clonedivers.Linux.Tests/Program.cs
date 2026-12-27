@@ -41,6 +41,7 @@ try
     await LinuxDownloadTests.Run(root, Check);
     var beforePlayer = passed;
     await LinuxForgePlayerTests.Run(root, Check);
+    await V29LinuxTests.Run(root, Check);
     if (args.Contains("--forge-channel-only") || args.Contains("--expected-forge-edition"))
     {
         Check(beforePlayer > beforeDownloads && passed > beforePlayer, "Forge CI ran LinuxDownloadTests and LinuxForgePlayerTests");
@@ -822,6 +823,7 @@ finally
     if (!resolvedRoot.StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath())) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
         !Path.GetFileName(resolvedRoot).StartsWith("clonedivers-linux-tests-", StringComparison.Ordinal))
         throw new IOException("Fixture cleanup path escaped the intended temporary root.");
+    PackArtifactEngine.ClearReadOnlyInDirectory(resolvedRoot);
     Directory.Delete(resolvedRoot, true);
 }
 

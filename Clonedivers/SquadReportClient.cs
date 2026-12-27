@@ -33,7 +33,9 @@ public sealed record SquadSessionOperationMetrics(
     int? MissionsCompleted,
     int? SquadSize,
     double? ObservedSeconds,
-    string? FlightRecorderTag);
+    string? FlightRecorderTag,
+    double? AvgFps = null,
+    double? Low1Fps = null);
 
 public sealed record SquadCrashReport(
     [property: JsonPropertyName("player")] string Player,
@@ -77,7 +79,9 @@ public sealed record SquadPresenceReport(
     [property: JsonPropertyName("optionalMask")] string? OptionalMask = null,
     [property: JsonPropertyName("directorMode")] string? DirectorMode = null,
     [property: JsonPropertyName("status")] string Status = "lobby",
-    [property: JsonPropertyName("presenceId")] string? PresenceId = null);
+    [property: JsonPropertyName("presenceId")] string? PresenceId = null,
+    [property: JsonPropertyName("theaterPreset")] string? TheaterPreset = null,
+    [property: JsonPropertyName("enemyMask")] string? EnemyMask = null);
 
 public sealed record SquadLobbyMember(
     [property: JsonPropertyName("player")] string Player,
@@ -88,7 +92,9 @@ public sealed record SquadLobbyMember(
     [property: JsonPropertyName("launcher_version")] string LauncherVersion,
     [property: JsonPropertyName("status")] string Status,
     [property: JsonPropertyName("updated_utc")] string UpdatedUtc,
-    [property: JsonPropertyName("presence_id")] string PresenceId = "");
+    [property: JsonPropertyName("presence_id")] string PresenceId = "",
+    [property: JsonPropertyName("theater_preset")] string TheaterPreset = "",
+    [property: JsonPropertyName("enemy_mask")] string EnemyMask = "");
 
 internal sealed class LauncherUiExceptionGuard
 {
@@ -309,6 +315,8 @@ public sealed class SquadReportClient
         int? completed = null;
         int? squadSize = null;
         double? observedSec = null;
+        double? avgFps = null;
+        double? low1Fps = null;
 
         if (!string.IsNullOrWhiteSpace(installRoot) &&
             triage is not (null or { Kind: CrashKind.NoSession }) &&
@@ -353,6 +361,28 @@ public sealed class SquadReportClient
                                 break;
                             }
                         }
+                        foreach (var avgKey in new[] { "avgFps", "avg_fps" })
+                        {
+                            if (record.TryGetProperty(avgKey, out var avgEl) &&
+                                avgEl.ValueKind == JsonValueKind.Number &&
+                                avgEl.TryGetDouble(out var avgVal) &&
+                                double.IsFinite(avgVal) && avgVal is > 0d and <= 2000d)
+                            {
+                                avgFps = Math.Round(avgVal, 1);
+                                break;
+                            }
+                        }
+                        foreach (var lowKey in new[] { "low1Fps", "low1_fps", "onePercentLowFps" })
+                        {
+                            if (record.TryGetProperty(lowKey, out var lowEl) &&
+                                lowEl.ValueKind == JsonValueKind.Number &&
+                                lowEl.TryGetDouble(out var lowVal) &&
+                                double.IsFinite(lowVal) && lowVal is >= 0d and <= 2000d)
+                            {
+                                low1Fps = Math.Round(lowVal, 1);
+                                break;
+                            }
+                        }
                         if (record.TryGetProperty("backendRequests", out var reqsEl) && reqsEl.ValueKind == JsonValueKind.Array)
                         {
                             int sCount = 0, eCount = 0, inspected = 0;
@@ -381,7 +411,7 @@ public sealed class SquadReportClient
             }
         }
 
-        return new SquadSessionOperationMetrics(started, completed, squadSize, observedSec, flightTag);
+        return new SquadSessionOperationMetrics(started, completed, squadSize, observedSec, flightTag, avgFps, low1Fps);
     }
 
     public static bool IsValidPresenceId(string? presenceId) =>
@@ -408,6 +438,23 @@ public sealed class SquadReportClient
             HostMutatorConfig.BehindEnemyLinesDirectorMode => HostMutatorConfig.BehindEnemyLinesDirectorMode,
             _ => HostMutatorConfig.DefaultDirectorMode
         };
+
+    public static string NormalizePresenceTheaterPreset(string? theaterPreset) =>
+        (theaterPreset ?? "").Trim().ToLowerInvariant() switch
+        {
+            "standard" => "standard",
+            "clone-wars" or "galactic-civil-war" => "clone-wars",
+            "level12-ultrakill" => "level12-ultrakill",
+            _ => ""
+        };
+
+    public static string NormalizePresenceEnemyMask(string? enemyMask)
+    {
+        if (string.IsNullOrWhiteSpace(enemyMask)) return "";
+        var trimmed = enemyMask.Trim().ToLowerInvariant();
+        if (trimmed.StartsWith("0x", StringComparison.Ordinal)) trimmed = trimmed[2..];
+        return trimmed.Length == 1 && SquadFingerprint.TryDecodeEnemyMask(trimmed, out _, out _) ? trimmed : "";
+    }
 
     public static SquadPresenceReport SanitizePresenceReport(SquadPresenceReport r)
     {
@@ -436,6 +483,9 @@ public sealed class SquadReportClient
         if (presenceId == null && string.Equals(safePlayer, "Anonymous", StringComparison.OrdinalIgnoreCase))
             presenceId = GeneratePresenceId();
 
+        var theaterPreset = NormalizePresenceTheaterPreset(r.TheaterPreset);
+        var enemyMask = NormalizePresenceEnemyMask(r.EnemyMask);
+
         return new SquadPresenceReport(
             Player: safePlayer,
             LauncherVersion: SanitizeToken(string.IsNullOrWhiteSpace(r.LauncherVersion) ? AppInfo.Version : r.LauncherVersion, 32),
@@ -446,7 +496,9 @@ public sealed class SquadReportClient
             OptionalMask: optMask,
             DirectorMode: NormalizeDirectorMode(r.DirectorMode),
             Status: status,
-            PresenceId: presenceId);
+            PresenceId: presenceId,
+            TheaterPreset: theaterPreset.Length > 0 ? theaterPreset : null,
+            EnemyMask: enemyMask.Length > 0 ? enemyMask : null);
     }
 
     public void ReportPresenceFireAndForget(SquadPresenceReport report, Func<bool>? sharingEnabled = null)
@@ -541,6 +593,9 @@ public sealed class SquadReportClient
                     ? rawPresenceId
                     : "";
 
+                var theaterPreset = NormalizePresenceTheaterPreset(Prop(item, "theater_preset"));
+                var enemyMask = NormalizePresenceEnemyMask(Prop(item, "enemy_mask"));
+
                 members.Add(new SquadLobbyMember(
                     Player: player,
                     Mode: NormalizePresenceMode(Prop(item, "mode")),
@@ -550,7 +605,9 @@ public sealed class SquadReportClient
                     LauncherVersion: ver,
                     Status: status,
                     UpdatedUtc: updated,
-                    PresenceId: presenceId));
+                    PresenceId: presenceId,
+                    TheaterPreset: theaterPreset,
+                    EnemyMask: enemyMask));
                 if (members.Count >= 32) break;
             }
             return members;

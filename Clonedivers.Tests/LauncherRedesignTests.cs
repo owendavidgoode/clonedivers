@@ -359,6 +359,7 @@ internal static class LauncherRedesignTests
         await ForgeUpgradeRoutingTests.Run(area, check);
         await ForgeClarityTests.SyncProgressTests(area, check, keep);
         AccessibilityIntegrationTests.Keyboard(check);
+        await V29FeaturesTests.TestUiCockpitOfflineCodesAndPacingSnoozeAsync(Path.Combine(area, "v29-ui"), check, keep);
         var uiHost = new PreviewForgeHost("customize");
         ForgeConfirmRequest? seenReq = null;
         Func<ForgeConfirmRequest, Task<bool>>? capturedConfirm = null;
@@ -1163,14 +1164,21 @@ internal static class LauncherRedesignTests
                 "MatchSquadHostAsync rejects missing required host gameplay mods instead of silently claiming Matched");
             currentModEnabled[HellForgePreset.DoubledStratagems] = true;
 
-            // Opting out of ShareSquadPresence clears Squad Lobby and stops all /presence & /squad/lobby calls
+            // Opting out of ShareSquadPresence clears Squad Lobby, stops all /presence & /squad/lobby calls,
+            // and switches the Home Squad strip into offline zero-account SQUAD LOADOUT CODE mode!
             seenRequests.Clear();
             ((ISessionReportSettings)host).ShareSquadPresence = false;
             await host.RefreshSquadLobbyAsync();
             FlushDispatcher();
-            check(!squadBar.IsVisible && host.GetHomeState().SquadLobby is { Count: 0 } &&
+            var copyCodeBtn = (Avalonia.Controls.Button)typeof(ForgeShellWindow).GetField("squadCopyCodeButton", flags)!.GetValue(win)!;
+            var pasteCodeBtn = (Avalonia.Controls.Button)typeof(ForgeShellWindow).GetField("squadPasteMatchButton", flags)!.GetValue(win)!;
+            check(squadBar.IsVisible && !matchBtn.IsVisible &&
+                  copyCodeBtn.IsVisible && copyCodeBtn.IsEnabled &&
+                  pasteCodeBtn.IsVisible && pasteCodeBtn.IsEnabled &&
+                  squadText.Text!.StartsWith("cd29:", StringComparison.Ordinal) &&
+                  host.GetHomeState().SquadLobby is { Count: 0 } &&
                   !seenRequests.Any(r => r.Path is "/presence" or "/squad/lobby"),
-                "Disabling ShareSquadPresence hides SQUAD ONLINE bar and suppresses all presence/lobby traffic");
+                "Disabling ShareSquadPresence suppresses all presence/lobby traffic while keeping offline Copy Code and Paste & Match active");
         }
         finally
         {

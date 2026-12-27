@@ -134,6 +134,8 @@ test('validates squad presence payloads, normalizes modes and hex masks, and rej
     matchHash: 'R31-85D9',
     optionalMask: '7FF',
     directorMode: 'Adaptive-Frontline',
+    theaterPreset: 'galactic-civil-war',
+    enemyMask: 'D',
     status: 'Playing',
     gpu: 'RTX 5090 must be stripped',
     ip: '198.51.100.9',
@@ -146,6 +148,8 @@ test('validates squad presence payloads, normalizes modes and hex masks, and rej
   assert.equal(p.match_hash, 'r31-85d9');
   assert.equal(p.optional_mask, '7ff');
   assert.equal(p.director_mode, 'adaptive-frontline');
+  assert.equal(p.theater_preset, 'clone-wars');
+  assert.equal(p.enemy_mask, 'd');
   assert.equal(p.status, 'playing');
   assert.equal('gpu' in p, false);
   assert.equal('ip' in p, false);
@@ -158,6 +162,8 @@ test('validates squad presence payloads, normalizes modes and hex masks, and rej
   });
   assert.equal(anonWithId.presence_id, 'a1b2c3d4e5f60718');
   assert.equal(anonWithId.player, 'Anonymous');
+  assert.equal(anonWithId.theater_preset, '');
+  assert.equal(anonWithId.enemy_mask, '');
 
   for (const invalid of [
     { player: 'Anonymous', platform: 'windows', launcherVersion: '2.7.0' },
@@ -171,6 +177,9 @@ test('validates squad presence payloads, normalizes modes and hex masks, and rej
     { player: 'Owen', platform: 'windows', launcherVersion: '2.7.0', matchHash: 'not-a-hash-at-all' },
     { player: 'Owen', platform: 'windows', launcherVersion: '2.7.0', optionalMask: 'zz99' },
     { player: 'Owen', platform: 'windows', launcherVersion: '2.7.0', directorMode: 'cheater-mode' },
+    { player: 'Owen', platform: 'windows', launcherVersion: '2.7.0', theaterPreset: 'death-star-cheat' },
+    { player: 'Owen', platform: 'windows', launcherVersion: '2.7.0', enemyMask: '2' },
+    { player: 'Owen', platform: 'windows', launcherVersion: '2.7.0', enemyMask: 'ff' },
     { player: 'Owen', platform: 'windows', launcherVersion: '2.7.0', status: 'offline' },
   ]) {
     assert.throws(() => validatePresence(invalid));

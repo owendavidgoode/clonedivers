@@ -175,18 +175,29 @@ public sealed class ForgeShellWindow : Window
     readonly TextBlock customizeSizePillText = ForgeTheme.Label("", 11.5, ForgeTheme.SuccessText, FontWeight.SemiBold, wrap: false);
     readonly Button customizeOpenButton = ForgeTheme.GhostButton("Customize ▸", 12.5, new Thickness(14, 7));
 
-    // Live Squad Lobby & 1-Click Match Host bar (#3)
+    // Live Squad Lobby & 1-Click Match Host + Offline Shareable Squad Loadout Code bar (#3 + v2.9 Feature 2)
     readonly Border squadLobbyStrip = new()
     {
-        IsVisible = false,
+        IsVisible = true,
         Background = ForgeTheme.BgSurface,
         BorderBrush = ForgeTheme.InfoBorder,
         BorderThickness = new Thickness(1),
         CornerRadius = new CornerRadius(10),
         Padding = new Thickness(16, 8)
     };
+    readonly Border squadDot = new()
+    {
+        Width = 8,
+        Height = 8,
+        CornerRadius = new CornerRadius(4),
+        Background = ForgeTheme.Success,
+        VerticalAlignment = VerticalAlignment.Center
+    };
+    readonly TextBlock squadHeaderLabel = ForgeTheme.Label("SQUAD ONLINE", 10.5, ForgeTheme.SuccessText, FontWeight.Bold, wrap: false);
     readonly Border squadLobbyCountPill = ForgeTheme.Pill("1 ACTIVE", ForgeTheme.SuccessBg, ForgeTheme.SuccessText, ForgeTheme.SuccessBorder, 9.5);
     readonly TextBlock squadLobbyMembersText = ForgeTheme.Label("", 12.5, ForgeTheme.TextPrimary, FontWeight.Medium, wrap: false);
+    readonly Button squadCopyCodeButton = ForgeTheme.GhostButton("Copy Code", 11.5, new Thickness(10, 5));
+    readonly Button squadPasteMatchButton = ForgeTheme.GhostButton("Paste & Match", 11.5, new Thickness(10, 5));
     readonly Button squadPickHostButton = ForgeTheme.GhostButton("Pick Host ▾", 11.5, new Thickness(10, 5));
     readonly Button squadMatchHostButton = ForgeTheme.GhostButton("Match Host", 12, new Thickness(13, 6));
     readonly Border squadSyncedPill = ForgeTheme.Pill("SYNCED", ForgeTheme.SuccessBg, ForgeTheme.SuccessText, ForgeTheme.SuccessBorder, 10.5);
@@ -238,20 +249,19 @@ public sealed class ForgeShellWindow : Window
     readonly Dictionary<string, Border> tierDots = new();
     readonly Dictionary<string, Border> tierRecPills = new();
 
-    // Dynamic Battle Director & LEGO Star Wars Arcade Controls (#4 + #5b)
+    // Dynamic Battle Director, Unified Cockpit/Comms/Sidearm Deck & LEGO Star Wars Arcade Controls (#4 + #5b + v2.9 Feature 3)
     readonly StackPanel drawerDirectorSection = new() { Spacing = 3 };
     readonly Dictionary<string, ToggleButton> directorPills = new();
     readonly TextBlock directorDescLabel = ForgeTheme.Label(ForgeDirectorConfig.Options[0].Description, 11, ForgeTheme.InfoText, FontWeight.SemiBold);
     readonly TextBlock directorLiveNoteLabel = ForgeTheme.Label("Writes immediately — host changes apply live in ≤2s, even mid-mission.", 10, ForgeTheme.TextSecondary);
-    readonly Border drawerTacticalRadioCard = new()
-    {
-        Background = ForgeTheme.BgElevated,
-        BorderBrush = ForgeTheme.BorderSubtle,
-        BorderThickness = new Thickness(1),
-        CornerRadius = new CornerRadius(9),
-        Padding = new Thickness(11, 5)
-    };
+    readonly StackPanel drawerCockpitSection = new() { Spacing = 3 };
     readonly ToggleSwitch tacticalRadioToggle = new() { OnContent = "On", OffContent = "Off" };
+    readonly Button testRadioChimeButton = ForgeTheme.GhostButton("🔊 Test Chime", 10.5, new Thickness(9, 3));
+    readonly Dictionary<int, ToggleButton> radioVolumePills = new();
+    readonly Dictionary<bool, ToggleButton> walkerViewPills = new();
+    readonly Dictionary<int, ToggleButton> walkerOpacityPills = new();
+    readonly Dictionary<int, ToggleButton> walkerKeyPills = new();
+    readonly Dictionary<string, ToggleButton> meleeWeaponPills = new(StringComparer.OrdinalIgnoreCase);
     readonly Border drawerLegoCard = new()
     {
         Background = ForgeTheme.BgElevated,
@@ -437,6 +447,8 @@ public sealed class ForgeShellWindow : Window
     internal bool IsSettingsOpen => showingSettings;
     internal bool IsWhatsNewOpen => showingWhatsNew;
     internal bool IsConfirmOpen => confirmOverlay.IsVisible;
+    internal Func<Task<string?>>? ReadClipboardTextAsyncOverride { get; set; }
+    internal Func<string, Task>? WriteClipboardTextAsyncOverride { get; set; }
 
     public ForgeShellWindow(IForgeUiHost host, string? initialOverlay = null)
     {
@@ -510,7 +522,7 @@ public sealed class ForgeShellWindow : Window
         Deactivated += (_, _) => enterDown = suppressEnterUntilRelease = false;
 
         host.AttachUiCallbacks(
-            confirmAsync: ShowConfirmOverlayAsync,
+            confirmAsync: req => IsVisible ? ShowConfirmOverlayAsync(req) : Task.FromResult(false),
             pickFolderAsync: PickFolderAsync,
             saveFileAsync: SaveFileAsync,
             taskbarProgress: p => Dispatcher.UIThread.Post(() => WindowsTaskbar.SetProgress(this, p)),
@@ -1268,13 +1280,58 @@ public sealed class ForgeShellWindow : Window
         customizeStrip.Child = custGrid;
         stack.Children.Add(customizeStrip);
 
-        // 2b. Live Squad Lobby & 1-Click Match Host Bar (#3)
+        // 2b. Live Squad Lobby, Offline Shareable Loadout Codes & 1-Click Match Host Bar (#3 + v2.9 Feature 2)
         AutomationProperties.SetAutomationId(squadLobbyStrip, "SquadOnlineBar");
         AutomationProperties.SetAutomationId(squadLobbyMembersText, "SquadOnlineMembersText");
+        AutomationProperties.SetAutomationId(squadCopyCodeButton, "SquadCopyCodeButton");
+        AutomationProperties.SetAutomationId(squadPasteMatchButton, "SquadPasteMatchButton");
         AutomationProperties.SetAutomationId(squadPickHostButton, "SquadPickHostButton");
         AutomationProperties.SetAutomationId(squadMatchHostButton, "SquadMatchHostButton");
+        AutomationProperties.SetName(squadCopyCodeButton, "Copy shareable squad loadout code");
+        AutomationProperties.SetName(squadPasteMatchButton, "Paste squad loadout code and match");
         AutomationProperties.SetName(squadPickHostButton, "Select squad host");
         AutomationProperties.SetName(squadMatchHostButton, "Match Host loadout and Battle Director");
+        ToolTip.SetTip(squadCopyCodeButton, "Copy an offline shareable cd29:... loadout code (zero account, IP, or path data)");
+        ToolTip.SetTip(squadPasteMatchButton, "Read a cd29:... squad loadout code from your clipboard and align faction, enemies, theater, optional mods & Battle Director");
+        squadCopyCodeButton.Click += async (_, _) =>
+        {
+            if (shutdownPending || closingConfirmed) return;
+            var current = host.GetHomeState();
+            if (string.IsNullOrWhiteSpace(current.SquadLoadoutCode)) return;
+            UiSoundEffects.PlayButtonBlip();
+            try
+            {
+                if (WriteClipboardTextAsyncOverride != null)
+                    await WriteClipboardTextAsyncOverride(current.SquadLoadoutCode);
+                else if (Clipboard is { } cb)
+                    await cb.SetTextAsync(current.SquadLoadoutCode);
+                host.NotifySquadCodeCopied(current.SquadLoadoutCode);
+            }
+            catch (Exception ex)
+            {
+                ShowErrorToast("Couldn't copy squad loadout code: " + ex.Message);
+            }
+        };
+        squadPasteMatchButton.Click += async (_, _) =>
+        {
+            var current = host.GetHomeState();
+            if (shutdownPending || closingConfirmed || current.ControlsLocked) return;
+            UiSoundEffects.PlayModeSwitch();
+            string? raw = null;
+            try
+            {
+                if (ReadClipboardTextAsyncOverride != null)
+                    raw = await ReadClipboardTextAsyncOverride();
+                else if (Clipboard is { } cb)
+                    raw = await Avalonia.Input.Platform.ClipboardExtensions.TryGetTextAsync(cb);
+            }
+            catch (Exception ex)
+            {
+                ShowErrorToast("Couldn't read clipboard: " + ex.Message);
+                return;
+            }
+            await host.ApplySquadLoadoutCodeAsync(raw);
+        };
         squadPickHostButton.IsVisible = false;
         squadPickHostButton.Click += async (_, _) =>
         {
@@ -1306,14 +1363,6 @@ public sealed class ForgeShellWindow : Window
             await host.MatchSquadHostAsync(target);
         };
 
-        var squadDot = new Border
-        {
-            Width = 8,
-            Height = 8,
-            CornerRadius = new CornerRadius(4),
-            Background = ForgeTheme.Success,
-            VerticalAlignment = VerticalAlignment.Center
-        };
         squadLobbyCountPill.Padding = new Thickness(7, 1);
         var squadHeaderRow = new StackPanel
         {
@@ -1323,7 +1372,7 @@ public sealed class ForgeShellWindow : Window
             Children =
             {
                 squadDot,
-                ForgeTheme.Label("SQUAD ONLINE", 10.5, ForgeTheme.SuccessText, FontWeight.Bold, wrap: false),
+                squadHeaderLabel,
                 squadLobbyCountPill
             }
         };
@@ -1338,9 +1387,9 @@ public sealed class ForgeShellWindow : Window
         var squadRight = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 8,
+            Spacing = 6,
             VerticalAlignment = VerticalAlignment.Center,
-            Children = { squadPickHostButton, squadSyncedPill, squadMatchHostButton }
+            Children = { squadCopyCodeButton, squadPasteMatchButton, squadPickHostButton, squadSyncedPill, squadMatchHostButton }
         };
         var squadGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
         squadGrid.Children.Add(squadLeft);
@@ -1664,11 +1713,19 @@ public sealed class ForgeShellWindow : Window
         drawerDirectorSection.Children.Add(directorHeaderGrid);
         drawerDirectorSection.Children.Add(directorCard);
 
+        // ── Unified Cockpit, Comms & Sidearm Control Deck (v2.9 Feature 3 — live ≤2s hot-reload, zero squad hash churn) ──
+        var cockpitHeaderGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        cockpitHeaderGrid.Children.Add(ForgeTheme.Label("COCKPIT, COMMS & SIDEARM", 10.5, ForgeTheme.TextMuted, FontWeight.Bold));
+        var cockpitLivePill = ForgeTheme.Pill("LOCAL · ZERO HASH CHURN", ForgeTheme.InfoBg, ForgeTheme.InfoText, ForgeTheme.InfoBorder, 9);
+        cockpitLivePill.Padding = new Thickness(7, 1);
+        Grid.SetColumn(cockpitLivePill, 1);
+        cockpitHeaderGrid.Children.Add(cockpitLivePill);
+
         AutomationProperties.SetAutomationId(tacticalRadioToggle, "TacticalRadioToggle");
         AutomationProperties.SetName(tacticalRadioToggle, "Tactical Star Wars Radio and Holocomm");
-        drawerTacticalRadioCard.Child = BuildSwitchRow(
-            "Tactical Star Wars Radio & Holocomm",
-            "Subtle Clone Command / Imperial Fleet chimes & holocomm captions (live 2s toggle).",
+        var radioSwitchRow = BuildSwitchRow(
+            "Tactical Radio & Holocomm",
+            "Clone Command & Imperial Fleet chimes + captions (live ≤2s).",
             tacticalRadioToggle);
         tacticalRadioToggle.IsCheckedChanged += async (_, _) =>
         {
@@ -1676,6 +1733,178 @@ public sealed class ForgeShellWindow : Window
             UiSoundEffects.PlayButtonBlip();
             await host.SetTacticalRadioCommsAsync(tacticalRadioToggle.IsChecked == true);
         };
+
+        AutomationProperties.SetAutomationId(testRadioChimeButton, "TestRadioChimeButton");
+        AutomationProperties.SetName(testRadioChimeButton, "Preview tactical radio chime");
+        testRadioChimeButton.Click += (_, _) =>
+        {
+            if (shutdownPending || closingConfirmed) return;
+            host.PreviewTacticalRadioChime();
+        };
+        var radioVolHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        radioVolHeader.Children.Add(ForgeTheme.Label("Transceiver Volume", 11.5, ForgeTheme.TextPrimary, FontWeight.SemiBold, wrap: false));
+        Grid.SetColumn(testRadioChimeButton, 1);
+        radioVolHeader.Children.Add(testRadioChimeButton);
+
+        var radioVolGrid = new UniformGrid { Columns = 3 };
+        var radioPresets = ForgeDirectorConfig.RadioVolumePresets;
+        for (int i = 0; i < radioPresets.Count; i++)
+        {
+            var (pct, label) = radioPresets[i];
+            var pill = BuildSegmentedPill(label, i < radioPresets.Count - 1);
+            pill.FontSize = 10.5;
+            pill.Padding = new Thickness(4, 4);
+            AutomationProperties.SetAutomationId(pill, $"RadioVolPill-{pct}");
+            var pctCopy = pct;
+            pill.Click += async (_, _) =>
+            {
+                if (updatingControls || host.GetHomeState().IsBusy) return;
+                UiSoundEffects.PlayButtonBlip();
+                await host.SetTacticalRadioVolumeAsync(pctCopy);
+            };
+            radioVolumePills[pct] = pill;
+            radioVolGrid.Children.Add(pill);
+        }
+
+        var walkerHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        walkerHeader.Children.Add(ForgeTheme.Label("Walker Cockpit", 11.5, ForgeTheme.TextPrimary, FontWeight.SemiBold, wrap: false));
+        var walkerSub = ForgeTheme.Label("AT-RT · AT-ST", 10, ForgeTheme.TextMuted, FontWeight.SemiBold, wrap: false);
+        walkerSub.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(walkerSub, 1);
+        walkerHeader.Children.Add(walkerSub);
+
+        var walkerViewGrid = new UniformGrid { Columns = 2 };
+        var walkerViewSpecs = new[] { (false, "3P Default"), (true, "1P Canopy") };
+        for (int i = 0; i < walkerViewSpecs.Length; i++)
+        {
+            var (is1P, label) = walkerViewSpecs[i];
+            var pill = BuildSegmentedPill(label, i == 0);
+            pill.FontSize = 11;
+            pill.Padding = new Thickness(5, 4);
+            AutomationProperties.SetAutomationId(pill, is1P ? "WalkerViewPill-1P" : "WalkerViewPill-3P");
+            var is1PCopy = is1P;
+            pill.Click += async (_, _) =>
+            {
+                if (updatingControls || host.GetHomeState().IsBusy) return;
+                UiSoundEffects.PlayButtonBlip();
+                var cur = host.GetHomeState();
+                await host.SetWalkerCockpitAsync(is1PCopy, cur.WalkerHudOpacityPct, cur.WalkerToggleVk);
+            };
+            walkerViewPills[is1P] = pill;
+            walkerViewGrid.Children.Add(pill);
+        }
+
+        var walkerOpacityGrid = new UniformGrid { Columns = 4 };
+        var opacityPresets = ForgeDirectorConfig.WalkerOpacityPresets;
+        for (int i = 0; i < opacityPresets.Count; i++)
+        {
+            var (pct, label) = opacityPresets[i];
+            var pill = BuildSegmentedPill(label, i < opacityPresets.Count - 1);
+            pill.FontSize = 10.5;
+            pill.Padding = new Thickness(3, 4);
+            AutomationProperties.SetAutomationId(pill, $"WalkerOpacityPill-{pct}");
+            var pctCopy = pct;
+            pill.Click += async (_, _) =>
+            {
+                if (updatingControls || host.GetHomeState().IsBusy) return;
+                UiSoundEffects.PlayButtonBlip();
+                var cur = host.GetHomeState();
+                await host.SetWalkerCockpitAsync(cur.WalkerStartFirstPerson, pctCopy, cur.WalkerToggleVk);
+            };
+            walkerOpacityPills[pct] = pill;
+            walkerOpacityGrid.Children.Add(pill);
+        }
+        var walkerOpacityRow = new Grid { ColumnDefinitions = new ColumnDefinitions("84,*"), ColumnSpacing = 6 };
+        var visorLbl = ForgeTheme.Label("Visor HUD", 11, ForgeTheme.TextSecondary, wrap: false);
+        visorLbl.VerticalAlignment = VerticalAlignment.Center;
+        walkerOpacityRow.Children.Add(visorLbl);
+        Grid.SetColumn(walkerOpacityGrid, 1);
+        walkerOpacityRow.Children.Add(walkerOpacityGrid);
+
+        var walkerKeyGrid = new UniformGrid { Columns = 4 };
+        var keyPresets = ForgeDirectorConfig.WalkerToggleKeyPresets;
+        for (int i = 0; i < keyPresets.Count; i++)
+        {
+            var (vk, label) = keyPresets[i];
+            var pill = BuildSegmentedPill(label, i < keyPresets.Count - 1);
+            pill.FontSize = 10.5;
+            pill.Padding = new Thickness(3, 4);
+            AutomationProperties.SetAutomationId(pill, $"WalkerKeyPill-{vk:X2}");
+            var vkCopy = vk;
+            pill.Click += async (_, _) =>
+            {
+                if (updatingControls || host.GetHomeState().IsBusy) return;
+                UiSoundEffects.PlayButtonBlip();
+                var cur = host.GetHomeState();
+                await host.SetWalkerCockpitAsync(cur.WalkerStartFirstPerson, cur.WalkerHudOpacityPct, vkCopy);
+            };
+            walkerKeyPills[vk] = pill;
+            walkerKeyGrid.Children.Add(pill);
+        }
+        var walkerKeyRow = new Grid { ColumnDefinitions = new ColumnDefinitions("84,*"), ColumnSpacing = 6 };
+        var keyLbl = ForgeTheme.Label("Camera Key", 11, ForgeTheme.TextSecondary, wrap: false);
+        keyLbl.VerticalAlignment = VerticalAlignment.Center;
+        walkerKeyRow.Children.Add(keyLbl);
+        Grid.SetColumn(walkerKeyGrid, 1);
+        walkerKeyRow.Children.Add(walkerKeyGrid);
+
+        var meleeHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        meleeHeader.Children.Add(ForgeTheme.Label("Dedicated Melee Sidearm", 11.5, ForgeTheme.TextPrimary, FontWeight.SemiBold, wrap: false));
+        var meleeSub = ForgeTheme.Label("DEFAULT SLOT", 9.5, ForgeTheme.TextMuted, FontWeight.Bold, wrap: false);
+        meleeSub.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(meleeSub, 1);
+        meleeHeader.Children.Add(meleeSub);
+
+        var meleeGrid = new UniformGrid { Columns = 3, Rows = 2 };
+        var meleeSpecs = ForgeDirectorConfig.MeleeWeapons;
+        for (int i = 0; i < meleeSpecs.Count; i++)
+        {
+            var (id, label) = meleeSpecs[i];
+            bool rightGap = (i % 3) < 2;
+            var pill = BuildSegmentedPill(label, rightGap);
+            pill.FontSize = 10;
+            pill.Padding = new Thickness(3, 5);
+            if (i < 3) pill.Margin = new Thickness(0, 0, rightGap ? 5 : 0, 4);
+            AutomationProperties.SetAutomationId(pill, $"MeleePill-{id}");
+            var idCopy = id;
+            pill.Click += async (_, _) =>
+            {
+                if (updatingControls || host.GetHomeState().IsBusy) return;
+                UiSoundEffects.PlayButtonBlip();
+                await host.SetDedicatedMeleeWeaponAsync(idCopy);
+            };
+            meleeWeaponPills[id] = pill;
+            meleeGrid.Children.Add(pill);
+        }
+
+        var cockpitCard = new Border
+        {
+            Background = ForgeTheme.BgElevated,
+            BorderBrush = ForgeTheme.BorderSubtle,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(9),
+            Padding = new Thickness(10, 7),
+            Child = new StackPanel
+            {
+                Spacing = 5,
+                Children =
+                {
+                    radioSwitchRow,
+                    radioVolHeader,
+                    radioVolGrid,
+                    ForgeTheme.HoloAccentLine(margin: new Thickness(0, 1, 0, 1)),
+                    walkerHeader,
+                    walkerViewGrid,
+                    walkerOpacityRow,
+                    walkerKeyRow,
+                    ForgeTheme.HoloAccentLine(margin: new Thickness(0, 1, 0, 1)),
+                    meleeHeader,
+                    meleeGrid
+                }
+            }
+        };
+        drawerCockpitSection.Children.Add(cockpitHeaderGrid);
+        drawerCockpitSection.Children.Add(cockpitCard);
 
         AutomationProperties.SetAutomationId(legoArcadeToggle, "LegoArcadeToggle");
         AutomationProperties.SetName(legoArcadeToggle, "LEGO Star Wars Arcade");
@@ -1928,7 +2157,7 @@ public sealed class ForgeShellWindow : Window
         var drawerScrollBody = new StackPanel { Spacing = 6, Margin = new Thickness(0, 4, 12, 6) };
         drawerScrollBody.Children.Add(drawerPerfSection);
         drawerScrollBody.Children.Add(drawerDirectorSection);
-        drawerScrollBody.Children.Add(drawerTacticalRadioCard);
+        drawerScrollBody.Children.Add(drawerCockpitSection);
         drawerScrollBody.Children.Add(drawerLegoCard);
         drawerScrollBody.Children.Add(advancedHeaderBorder);
         drawerScrollBody.Children.Add(advancedBodyPanel);
@@ -3183,22 +3412,37 @@ public sealed class ForgeShellWindow : Window
 
         ShowSizePreview(customizeSizePill, customizeSizePillText, s.SizePreview);
 
-        // Live Squad Lobby & 1-Click Match Host bar (#3)
+        // Live Squad Lobby, Offline Shareable Loadout Codes & 1-Click Match Host bar (#3 + v2.9 Feature 2)
+        squadLobbyStrip.IsVisible = true;
+        squadCopyCodeButton.IsVisible = true;
+        squadCopyCodeButton.IsEnabled = !string.IsNullOrWhiteSpace(s.SquadLoadoutCode);
+        squadPasteMatchButton.IsVisible = true;
+        squadPasteMatchButton.IsEnabled = !s.ControlsLocked;
+
         var peers = s.SquadSharingEnabled && s.SquadLobby is { Count: > 0 }
             ? s.SquadLobby.Where(m => !m.IsSelf).ToArray()
             : [];
         if (peers.Length > 0)
         {
-            squadLobbyStrip.IsVisible = true;
+            squadDot.Background = ForgeTheme.Success;
+            squadHeaderLabel.Text = "SQUAD ONLINE";
+            squadHeaderLabel.Foreground = ForgeTheme.SuccessText;
+            squadLobbyCountPill.Background = ForgeTheme.SuccessBg;
+            squadLobbyCountPill.BorderBrush = ForgeTheme.SuccessBorder;
             if (squadLobbyCountPill.Child is TextBlock countLbl)
+            {
                 countLbl.Text = peers.Length == 1 ? "1 ACTIVE" : $"{peers.Length} ACTIVE";
+                countLbl.Foreground = ForgeTheme.SuccessText;
+            }
             squadLobbyMembersText.Text = string.Join("   ·   ", peers.Take(3).Select(ForgeSquadLobbyHelper.FormatMemberSummary));
+            squadLobbyMembersText.Foreground = ForgeTheme.TextPrimary;
             ToolTip.SetTip(squadLobbyMembersText, string.Join("\n", peers.Select(m =>
                 $"{ForgeSquadLobbyHelper.FormatMemberSummary(m)} · Director: {DiscordRpcClient.FormatDirectorLabel(m.DirectorMode)} · v{m.LauncherVersion}")));
 
             var hostCandidate = ForgeSquadLobbyHelper.ResolveHostCandidate(s, out bool hostAmbiguous);
+            var localEnemyMask = s.Mode == "regular" ? "" : SquadFingerprint.EncodeEnemyMask(s.EnemySkin, s.SquidSkin);
             var matchTarget = hostCandidate != null &&
-                              ForgeSquadLobbyHelper.NeedsMatch(hostCandidate, s.Mode, s.DeltaSquad, s.SquadMatchHash, s.OptionalModMask, s.BattleDirectorMode)
+                              ForgeSquadLobbyHelper.NeedsMatch(hostCandidate, s.Mode, s.DeltaSquad, s.SquadMatchHash, s.OptionalModMask, s.BattleDirectorMode, s.HostTheaterPreset, localEnemyMask)
                 ? hostCandidate
                 : null;
 
@@ -3224,7 +3468,7 @@ public sealed class ForgeShellWindow : Window
                 squadSyncedPill.IsVisible = false;
                 squadLobbyStrip.BorderBrush = ForgeTheme.ClonesAccent;
                 ToolTip.SetTip(squadMatchHostButton,
-                    $"Align Mode ({ForgeSquadLobbyHelper.FormatModeDisplay(matchTarget.Mode)}), optional mods, and Battle Director ({DiscordRpcClient.FormatDirectorLabel(matchTarget.DirectorMode)}) to {matchTarget.Player}");
+                    $"Align Mode ({ForgeSquadLobbyHelper.FormatModeDisplay(matchTarget.Mode)}), enemy roster, theater, optional mods, and Battle Director ({DiscordRpcClient.FormatDirectorLabel(matchTarget.DirectorMode)}) to {matchTarget.Player}");
             }
             else
             {
@@ -3235,7 +3479,25 @@ public sealed class ForgeShellWindow : Window
         }
         else
         {
-            squadLobbyStrip.IsVisible = false;
+            squadDot.Background = ForgeTheme.ClonesAccent;
+            squadHeaderLabel.Text = "SQUAD LOADOUT CODE";
+            squadHeaderLabel.Foreground = ForgeTheme.TextMuted;
+            squadLobbyCountPill.Background = ForgeTheme.InfoBg;
+            squadLobbyCountPill.BorderBrush = ForgeTheme.InfoBorder;
+            if (squadLobbyCountPill.Child is TextBlock offlineLbl)
+            {
+                offlineLbl.Text = s.SquadSharingEnabled ? "SHAREABLE" : "OFFLINE READY";
+                offlineLbl.Foreground = ForgeTheme.InfoText;
+            }
+            squadLobbyMembersText.Text = string.IsNullOrWhiteSpace(s.SquadLoadoutCode)
+                ? "Copy & paste a zero-account squad code to align loadout before drop."
+                : s.SquadLoadoutCode;
+            squadLobbyMembersText.Foreground = ForgeTheme.TextSecondary;
+            ToolTip.SetTip(squadLobbyMembersText, "Offline shareable Squad Loadout Code — encodes match hash, optional mod mask, faction, enemy roster, theater & Battle Director with zero account or IP data.");
+            squadPickHostButton.IsVisible = false;
+            squadMatchHostButton.IsVisible = false;
+            squadSyncedPill.IsVisible = false;
+            squadLobbyStrip.BorderBrush = ForgeTheme.BorderSubtle;
         }
 
         // Fixed-height Status & Progress Deck (also pulses indeterminately during pre-window HD2 launch staging!)
@@ -3306,7 +3568,7 @@ public sealed class ForgeShellWindow : Window
                 : "Auto-tuned for your GPU, with optional overrides below.";
 
             drawerPerfSection.IsVisible = !isRegular;
-            drawerTacticalRadioCard.IsVisible = !isRegular;
+            drawerCockpitSection.IsVisible = !isRegular;
             drawerLegoCard.IsVisible = !isRegular;
             drawerVisualExtrasSection.IsVisible = !isRegular;
             advancedHeaderBorder.IsVisible = !isRegular;
@@ -3323,6 +3585,57 @@ public sealed class ForgeShellWindow : Window
             directorDescLabel.Text = ForgeDirectorConfig.GetDescription(activeDirector);
             tacticalRadioToggle.IsChecked = s.TacticalRadioComms;
             tacticalRadioToggle.IsEnabled = !s.IsBusy;
+            testRadioChimeButton.IsEnabled = !s.IsBusy && s.TacticalRadioComms;
+            int activeRadioVol = ForgeDirectorConfig.RadioVolumePresets
+                .OrderBy(p => Math.Abs(p.Pct - s.TacticalRadioVolumePct))
+                .First().Pct;
+            foreach (var (pct, pill) in radioVolumePills)
+            {
+                bool on = pct == activeRadioVol;
+                pill.IsChecked = on;
+                pill.Background = on ? ForgeTheme.BgSelected : ForgeTheme.BgCanvas;
+                pill.BorderBrush = on ? ForgeTheme.ClonesAccent : ForgeTheme.BorderSubtle;
+                pill.IsEnabled = !s.IsBusy && s.TacticalRadioComms;
+            }
+            foreach (var (is1P, pill) in walkerViewPills)
+            {
+                bool on = s.WalkerStartFirstPerson == is1P;
+                pill.IsChecked = on;
+                pill.Background = on ? ForgeTheme.BgSelected : ForgeTheme.BgCanvas;
+                pill.BorderBrush = on ? ForgeTheme.ClonesAccent : ForgeTheme.BorderSubtle;
+                pill.IsEnabled = !s.IsBusy;
+            }
+            int activeWalkerOp = ForgeDirectorConfig.WalkerOpacityPresets
+                .OrderBy(p => Math.Abs(p.Pct - s.WalkerHudOpacityPct))
+                .First().Pct;
+            foreach (var (pct, pill) in walkerOpacityPills)
+            {
+                bool on = pct == activeWalkerOp;
+                pill.IsChecked = on;
+                pill.Background = on ? ForgeTheme.BgSelected : ForgeTheme.BgCanvas;
+                pill.BorderBrush = on ? ForgeTheme.ClonesAccent : ForgeTheme.BorderSubtle;
+                pill.IsEnabled = !s.IsBusy;
+            }
+            int activeWalkerVk = walkerKeyPills.ContainsKey(s.WalkerToggleVk)
+                ? s.WalkerToggleVk
+                : HostMutatorConfig.DefaultWalkerToggleVk;
+            foreach (var (vk, pill) in walkerKeyPills)
+            {
+                bool on = vk == activeWalkerVk;
+                pill.IsChecked = on;
+                pill.Background = on ? ForgeTheme.BgSelected : ForgeTheme.BgCanvas;
+                pill.BorderBrush = on ? ForgeTheme.ClonesAccent : ForgeTheme.BorderSubtle;
+                pill.IsEnabled = !s.IsBusy;
+            }
+            var activeMelee = ForgeDirectorConfig.NormalizeMeleeWeapon(s.DedicatedMeleeWeapon);
+            foreach (var (id, pill) in meleeWeaponPills)
+            {
+                bool on = string.Equals(activeMelee, id, StringComparison.OrdinalIgnoreCase);
+                pill.IsChecked = on;
+                pill.Background = on ? ForgeTheme.BgSelected : ForgeTheme.BgCanvas;
+                pill.BorderBrush = on ? ForgeTheme.ClonesAccent : ForgeTheme.BorderSubtle;
+                pill.IsEnabled = !s.IsBusy;
+            }
             legoArcadeToggle.IsChecked = s.LegoArcadeEnabled;
             legoArcadeToggle.IsEnabled = !s.ControlsLocked;
 

@@ -22,6 +22,12 @@ public sealed record HardwarePerformanceRecommendation(
     double SwapGb = 0d,
     double AvailableRamGb = 0d);
 
+public sealed record SessionPacingAdvice(
+    bool ShouldSuggestStepDown,
+    string? NextTierId,
+    string? NextTierDisplayName,
+    string? Reason);
+
 /// <summary>
 /// 5-tier Star Wars pack performance ladder (Ultra -> High -> Balanced -> Low VRAM 512px -> Ultra Potato),
 /// hardware auto-detection across Windows DXGI and Linux /proc + /sys, and automatic step-down advisor.
@@ -166,6 +172,57 @@ public static class PerformanceTierAdvisor
             UltraPotato => null,
             _ => null
         };
+    }
+
+    public const double MinPacingDurationSec = 180.0;
+    public const double SevereLow1FpsThreshold = 22.0;
+    public const double SevereLow1ToAvgRatioThreshold = 0.40;
+    public const double HighSystemMemoryUsedRatioThreshold = 0.88;
+    public const double HighSwapDeltaGbThreshold = 1.5;
+
+    /// <summary>
+    /// Evaluates post-session PresentMon frame pacing and system RAM/swap pressure on clean gameplay exits
+    /// (<c>durationSec &gt;= 180</c>, <c>exitCode == 0</c>, tier above <c>Low512</c>) to catch silent DX12 VRAM/GTT thrashing
+    /// without misfiring on intentional 30 FPS limiters (<c>low1Fps / avgFps &lt; 0.40</c>).
+    /// </summary>
+    public static SessionPacingAdvice EvaluateSessionPacing(
+        string? currentTierId,
+        double? avgFps,
+        double? low1Fps,
+        double? peakSystemUsedRatio,
+        double? swapDeltaGb,
+        double durationSec,
+        int exitCode = 0,
+        HardwarePerformanceRecommendation? hardware = null)
+    {
+        if (exitCode != 0 || !double.IsFinite(durationSec) || durationSec < MinPacingDurationSec)
+            return new(false, null, null, null);
+
+        var concrete = NormalizeConcreteTier(currentTierId, hardware);
+        if (concrete is not (Ultra or High or Balanced))
+            return new(false, null, null, null);
+
+        if (low1Fps is not { } low1 || !double.IsFinite(low1) || low1 < 0d || low1 >= SevereLow1FpsThreshold)
+            return new(false, null, null, null);
+
+        if (avgFps is not { } avg || !double.IsFinite(avg) || avg <= 0d || (low1 / avg) >= SevereLow1ToAvgRatioThreshold)
+            return new(false, null, null, null);
+
+        bool highRamPressure = peakSystemUsedRatio is { } ratio && double.IsFinite(ratio) && ratio >= HighSystemMemoryUsedRatioThreshold;
+        bool highSwapSpillover = swapDeltaGb is { } swap && double.IsFinite(swap) && swap >= HighSwapDeltaGbThreshold;
+        if (!highRamPressure && !highSwapSpillover)
+            return new(false, null, null, null);
+
+        var nextId = NextLowerTier(concrete, hardware);
+        if (nextId == null)
+            return new(false, null, null, null);
+
+        var nextDef = GetTier(nextId, hardware);
+        var pressureDetail = highSwapSpillover && swapDeltaGb is { } sd
+            ? $"+{sd:0.#} GB swap spillover"
+            : $"{(peakSystemUsedRatio ?? 0d) * 100d:0}% RAM used";
+        var reason = $"1% low frame pacing dipped to {low1:0.#} FPS ({avg:0.#} avg FPS, {pressureDetail}) — switch to {nextDef.DisplayName} (reuses cached files)?";
+        return new(true, nextDef.Id, nextDef.DisplayName, reason);
     }
 
     public static Func<HardwarePerformanceRecommendation>? HardwareOverride { get; set; }

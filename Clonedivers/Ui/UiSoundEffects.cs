@@ -8,7 +8,8 @@ public enum UiSoundKind
     ButtonBlip,
     ModeSwitch,
     LaunchConfirm,
-    Completion
+    Completion,
+    CommChimePreview
 }
 
 /// <summary>
@@ -57,6 +58,69 @@ public static class UiSoundEffects
     public static void PlayModeSwitch() => Play(UiSoundKind.ModeSwitch);
     public static void PlayLaunchConfirm() => Play(UiSoundKind.LaunchConfirm);
     public static void PlayCompletion() => Play(UiSoundKind.Completion);
+
+    /// <summary>
+    /// Synthesizes a Star Wars Clone Command / Imperial Fleet transceiver comm chime scaled by <paramref name="volumePct"/> (25..150%),
+    /// hard-clamped to &lt;= -14.0 dBFS peak (~0.1995) so boosted presets never clip, and plays an explicit user-triggered preview.
+    /// </summary>
+    public static byte[] SynthesizeCommChimePreview(int volumePct = HostMutatorConfig.DefaultRadioVolumePct, bool empire = false)
+    {
+        int clampedPct = Math.Clamp(volumePct, HostMutatorConfig.MinRadioVolumePct, HostMutatorConfig.MaxRadioVolumePct);
+        double scale = clampedPct / 100.0;
+        const double durationSec = 0.195;
+        const double maxPeakMinus14Dbfs = 0.1995; // 10^(-14/20) = 0.199526
+        int samples = (int)(SampleRate * durationSec);
+        var pcm = new double[samples];
+
+        if (empire)
+        {
+            // Crisp Imperial Fleet dual-tone transceiver squelch + lock (G5 783.99 Hz -> D5 587.33 Hz)
+            AddTone(pcm, startSec: 0.000, lengthSec: 0.082, freqHz: 783.99, gain: 0.072 * scale, decayRate: 18.0, shimmer: 0.18);
+            AddTone(pcm, startSec: 0.072, lengthSec: 0.123, freqHz: 587.33, gain: 0.082 * scale, decayRate: 15.0, shimmer: 0.16);
+        }
+        else
+        {
+            // Republic Clone Command holocomm uplink chime (E5 659.25 Hz -> B5 987.77 Hz)
+            AddTone(pcm, startSec: 0.000, lengthSec: 0.082, freqHz: 659.25, gain: 0.072 * scale, decayRate: 18.0, shimmer: 0.20);
+            AddTone(pcm, startSec: 0.070, lengthSec: 0.125, freqHz: 987.77, gain: 0.082 * scale, decayRate: 15.0, shimmer: 0.16);
+        }
+        ApplyMasterFadeEdges(pcm, fadeMs: 3.5);
+        for (int i = 0; i < pcm.Length; i++)
+            pcm[i] = Math.Clamp(pcm[i], -maxPeakMinus14Dbfs, maxPeakMinus14Dbfs);
+        return EncodePcm16Wav(pcm);
+    }
+
+    public static void PlayCommChimePreview(int volumePct = HostMutatorConfig.DefaultRadioVolumePct, bool empire = false)
+    {
+        var wav = SynthesizeCommChimePreview(volumePct, empire);
+        if (CustomPlaybackHandler is { } handler)
+        {
+            try { handler(UiSoundKind.CommChimePreview, wav); } catch { }
+            return;
+        }
+
+        // Explicit "Test Chime" click plays a one-shot preview unless UI audio was explicitly disabled in headless render-all.
+        var request = Volatile.Read(ref playback)?.Token ?? CancellationToken.None;
+        if (request.IsCancellationRequested) return;
+
+        _ = Task.Run(async () =>
+        {
+            if (!await PlaybackGate.WaitAsync(0).ConfigureAwait(false))
+                return;
+            try
+            {
+                if (!request.IsCancellationRequested)
+                    await PlayCoreAsync(UiSoundKind.CommChimePreview, wav, request).ConfigureAwait(false);
+            }
+            catch
+            {
+            }
+            finally
+            {
+                PlaybackGate.Release();
+            }
+        });
+    }
 
     public static void Play(UiSoundKind kind)
     {

@@ -75,6 +75,7 @@ internal static class ExportTests
             var resolved = Path.GetFullPath(root);
             if (!resolved.StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath())) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
                 !Path.GetFileName(resolved).StartsWith("clonedivers-export-io-", StringComparison.Ordinal)) throw new IOException("Fixture cleanup escaped its temporary root.");
+            PackArtifactEngine.ClearReadOnlyInDirectory(resolved);
             Directory.Delete(resolved, true);
         }
     }

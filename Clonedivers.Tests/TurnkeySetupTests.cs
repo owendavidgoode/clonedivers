@@ -1853,6 +1853,7 @@ internal static class TurnkeySetupTests
                         var packId = "pack." + packDoc.RootElement.GetProperty("Guid").GetString();
                         var packFolder = Path.Combine(root, "mods", "selected");
                         Directory.CreateDirectory(packFolder);
+                        foreach (var oldFile in Directory.GetFiles(packFolder)) PackArtifactEngine.DeleteFileClearingReadOnly(oldFile);
                         foreach (var p in Directory.EnumerateFiles(packSrc)) File.Copy(p, Path.Combine(packFolder, Path.GetFileName(p)), true);
                         Mods.RemoveAll(m => m.Id == packId);
                         Mods.Add(new(packId, "Selected pack", true, packFolder, ["pack"], Archive: null));

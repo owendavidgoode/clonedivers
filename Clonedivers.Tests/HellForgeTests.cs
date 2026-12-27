@@ -686,8 +686,10 @@ static class HellForgeTests
         check(await Reject(() => HellForgePack.VerifyAsync(output, selection)), "an added native mod manifest cannot masquerade as the verified cosmetic pack");
         File.Delete(Path.Combine(output, "hellforge-mod.json"));
         var firstFile = Path.Combine(output, "9ba626afa44a3aa3.patch_0");
+        PackArtifactEngine.ClearReadOnlyIfPresent(firstFile);
         File.WriteAllText(firstFile, "cl0ne");
         check(await Reject(() => HellForgePack.VerifyAsync(output, selection)), "equal-length tampering is checked against trusted catalog hashes");
+        PackArtifactEngine.ClearReadOnlyIfPresent(firstFile);
         File.Copy(Path.Combine(source, selection.Files[0].Sha256), firstFile, true);
         var empire = HellForgePack.Select(parsed, sha, "empire", "full");
         check(await Reject(() => HellForgePack.VerifyAsync(output, empire)), "a Clone export cannot satisfy an Empire selection");
@@ -987,7 +989,9 @@ static class HellForgeTests
         check(await Reject(() => client.PlayAsync(selection)), "a changed HellForge game build is refused before play");
         commands.Build = HellForgePack.SupportedBuild;
         var cloneMod = commands.Mods.Single(m => m.Id == HellForgePack.PackId("clonedivers"));
-        File.WriteAllText(Path.Combine(cloneMod.Folder, "9ba626afa44a3aa3.patch_0"), "cl0ne");
+        var clonePatch = Path.Combine(cloneMod.Folder, "9ba626afa44a3aa3.patch_0");
+        PackArtifactEngine.ClearReadOnlyIfPresent(clonePatch);
+        File.WriteAllText(clonePatch, "cl0ne");
         check(await Reject(() => client.PlayAsync(selection)) && commands.Calls.Count(c => c[0] == "play") == 1,
             "tampering after import is detected before any game process starts");
         Game.IsRunningCheck = () => true;
@@ -1662,6 +1666,7 @@ static class HellForgeTests
             File.Delete(preservedDl);
             ExportFixture();
             var edited = Path.Combine(leakOut, localFile.Name);
+            PackArtifactEngine.ClearReadOnlyIfPresent(edited);
             File.WriteAllBytes(edited, [5, 4, 3, 2, 1]);
             HellForgePack.ReclaimFailedInstallExport(leakPlan, new IOException("Not enough space"));
             check(File.Exists(edited) && File.ReadAllBytes(edited).SequenceEqual(new byte[] { 5, 4, 3, 2, 1 }) &&
@@ -1725,7 +1730,14 @@ static class HellForgeTests
             check(rejectedVanishedWithoutDownload && downloaderCalls == 0 && !Directory.Exists(vanishedOut),
                 "ExportAsync with download=false rejects a vanished local source without starting an unapproved download");
         }
-        finally { if (Directory.Exists(leakRoot)) Directory.Delete(leakRoot, true); }
+        finally
+        {
+            if (Directory.Exists(leakRoot))
+            {
+                PackArtifactEngine.ClearReadOnlyInDirectory(leakRoot);
+                Directory.Delete(leakRoot, true);
+            }
+        }
     }
 
     static async Task NativeAccountMigrationTests(string root, Action<bool, string> check, Func<Func<Task>, Task<bool>> reject)
@@ -2480,6 +2492,7 @@ static class HellForgeTests
             selection.Files.Add(new PackFile { Name = $"{i:x16}.patch_0", Size = payload.Length, Sha256 = sha });
         }
         await HellForgePack.ExportAsync(new(selection, folder, sources), false);
+        PackArtifactEngine.ClearReadOnlyInDirectory(folder);
         var aged = DateTime.UtcNow.AddMinutes(-10);
         var paths = selection.Files.Select(f => Path.Combine(folder, f.Name)).ToArray();
         foreach (var path in paths) { File.SetCreationTimeUtc(path, aged); File.SetLastWriteTimeUtc(path, aged); }
@@ -2605,6 +2618,7 @@ static class HellForgeTests
         await HellForgePack.ExportAsync(plan, false, null, default, byteProgress);
         var verifyCache = Path.Combine(packArea, "verify-cache.json");
         var installedPatch = Path.Combine(packOut, "aaaa0000bbbb1111.patch_0");
+        PackArtifactEngine.ClearReadOnlyIfPresent(installedPatch);
         File.SetLastWriteTimeUtc(installedPatch, DateTime.UtcNow.AddMinutes(-5));
         await HellForgePack.VerifyForLaunchAsync(packOut, sel, verifyCache);
         check(File.Exists(verifyCache), "VerifyForLaunchAsync records a verified mtime+size receipt");
@@ -2835,6 +2849,7 @@ static class HellForgeTests
                     {
                         var id = "pack." + manifest.RootElement.GetProperty("Guid").GetString();
                         var folder = Path.Combine(root, "mods", "selected"); Directory.CreateDirectory(folder);
+                        foreach (var oldFile in Directory.GetFiles(folder)) PackArtifactEngine.DeleteFileClearingReadOnly(oldFile);
                         foreach (var path in Directory.EnumerateFiles(source)) File.Copy(path, Path.Combine(folder, Path.GetFileName(path)), true);
                         Mods.Add(new(id, "Selected pack", true, folder, ["pack"]));
                         result = new { id, installed = folder };

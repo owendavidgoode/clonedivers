@@ -15,12 +15,24 @@ public sealed record ForgeSquadMemberState(
     string Status,
     string UpdatedUtc,
     bool IsSelf = false,
-    string PresenceId = "")
+    string PresenceId = "",
+    string TheaterPreset = "",
+    string EnemyMask = "")
 {
     public string SelectionKey => !string.IsNullOrWhiteSpace(PresenceId)
         ? PresenceId.Trim().ToLowerInvariant()
         : "player:" + Player.Trim().ToLowerInvariant();
 }
+
+public sealed record ForgeCockpitPrefs(
+    string DirectorMode,
+    bool LegoArcade,
+    bool TacticalRadioComms,
+    int TacticalRadioVolumePct = HostMutatorConfig.DefaultRadioVolumePct,
+    int WalkerHudOpacityPct = HostMutatorConfig.DefaultWalkerHudOpacityPct,
+    bool WalkerStartFirstPerson = false,
+    int WalkerToggleVk = HostMutatorConfig.DefaultWalkerToggleVk,
+    string DedicatedMeleeWeapon = ForgeDirectorConfig.DefaultMeleeWeapon);
 
 public sealed record ForgeBattleDirectorOption(
     string Id,
@@ -33,6 +45,101 @@ public static class ForgeDirectorConfig
     public const string CampaignArc = HostMutatorConfig.CampaignArcDirectorMode;
     public const string AdaptiveFrontline = HostMutatorConfig.AdaptiveFrontlineDirectorMode;
     public const string BehindEnemyLines = HostMutatorConfig.BehindEnemyLinesDirectorMode;
+    public const string MeleeSlotWeaponFileName = "melee-slot-weapon.txt";
+    public const string DefaultMeleeWeapon = "saber";
+
+    public static IReadOnlyList<(string Id, string Label)> MeleeWeapons { get; } =
+    [
+        ("saber", "Saber"),
+        ("stun-lance", "Stun Lance"),
+        ("stun-baton", "Stun Baton"),
+        ("machete", "Machete"),
+        ("hatchet", "Hatchet"),
+        ("shovel", "Entrenchment Tool")
+    ];
+
+    public static IReadOnlyList<(int Pct, string Label)> RadioVolumePresets { get; } =
+    [
+        (50, "Quiet 50%"),
+        (100, "Standard 100%"),
+        (140, "Boosted 140%")
+    ];
+
+    public static IReadOnlyList<(int Pct, string Label)> WalkerOpacityPresets { get; } =
+    [
+        (45, "45%"),
+        (70, "70%"),
+        (90, "90%"),
+        (100, "100%")
+    ];
+
+    public static IReadOnlyList<(int Vk, string Label)> WalkerToggleKeyPresets { get; } =
+    [
+        (0x75, "F6"),
+        (0x76, "F7"),
+        (0x78, "F9"),
+        (0x05, "Mouse 4")
+    ];
+
+    public static int ClampRadioVolumePct(int pct) =>
+        Math.Clamp(pct, HostMutatorConfig.MinRadioVolumePct, HostMutatorConfig.MaxRadioVolumePct);
+
+    public static int ClampWalkerOpacityPct(int pct) =>
+        Math.Clamp(pct, HostMutatorConfig.MinWalkerHudOpacityPct, HostMutatorConfig.MaxWalkerHudOpacityPct);
+
+    public static int NormalizeWalkerToggleVk(int vk) =>
+        HostMutatorConfig.IsValidWalkerToggleVk(vk) ? vk : HostMutatorConfig.DefaultWalkerToggleVk;
+
+    public static string NormalizeMeleeWeapon(string? weaponId) =>
+        (weaponId ?? "").Trim().ToLowerInvariant().Replace('_', '-').Replace(' ', '-') switch
+        {
+            "saber" or "cqc-2" => "saber",
+            "stun-lance" or "cqc-19" => "stun-lance",
+            "stun-baton" or "cqc-30" => "stun-baton",
+            "machete" or "cqc-42" => "machete",
+            "hatchet" or "combat-hatchet" or "cqc-5" => "hatchet",
+            "shovel" or "entrenchment-tool" or "entrench-tool" or "cqc-72" => "shovel",
+            _ => DefaultMeleeWeapon
+        };
+
+    public static string GetMeleeWeaponPath(string installRoot)
+    {
+        if (string.IsNullOrWhiteSpace(installRoot))
+            throw new ArgumentException("Install root is required.", nameof(installRoot));
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installRoot));
+        FileSafety.RejectLinkedAncestors(root);
+        var mods = FileSafety.Child(root, "mods");
+        return FileSafety.Child(mods, MeleeSlotWeaponFileName);
+    }
+
+    public static string WriteMeleeSlotWeapon(string installRoot, string? weaponId)
+    {
+        var normalized = NormalizeMeleeWeapon(weaponId);
+        var path = GetMeleeWeaponPath(installRoot);
+        FileSafety.WriteAtomic(path, Encoding.ASCII.GetBytes(normalized + "\n"));
+        return normalized;
+    }
+
+    public static bool TryReadMeleeSlotWeapon(string? installRoot, out string weaponId)
+    {
+        weaponId = DefaultMeleeWeapon;
+        if (string.IsNullOrWhiteSpace(installRoot)) return false;
+        try
+        {
+            var path = GetMeleeWeaponPath(installRoot);
+            if (!File.Exists(path)) return false;
+            var bytes = FileSafety.ReadMetadata(path, 1024);
+            var raw = Utf8NoBom.GetString(bytes.Span).Trim();
+            if (string.IsNullOrWhiteSpace(raw)) return false;
+            var firstLine = raw.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)[0].Trim();
+            weaponId = NormalizeMeleeWeapon(firstLine);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     static readonly JsonSerializerOptions CompanionJsonOptions = new()
@@ -80,11 +187,23 @@ public static class ForgeDirectorConfig
         HostMutatorOptions baseOptions,
         string? directorMode,
         bool? legoArcade = null,
-        bool? tacticalRadioComms = null)
+        bool? tacticalRadioComms = null,
+        int? tacticalRadioVolumePct = null,
+        int? walkerHudOpacityPct = null,
+        bool? walkerStartFirstPerson = null,
+        int? walkerToggleVk = null)
     {
         var adjusted = ApplyDirectorBudgets(baseOptions, directorMode);
         if (tacticalRadioComms.HasValue)
             adjusted = adjusted with { TacticalRadioComms = tacticalRadioComms.Value };
+        if (tacticalRadioVolumePct.HasValue)
+            adjusted = adjusted with { TacticalRadioVolumePct = ClampRadioVolumePct(tacticalRadioVolumePct.Value) };
+        if (walkerHudOpacityPct.HasValue)
+            adjusted = adjusted with { WalkerHudOpacityPct = ClampWalkerOpacityPct(walkerHudOpacityPct.Value) };
+        if (walkerStartFirstPerson.HasValue)
+            adjusted = adjusted with { WalkerStartFirstPerson = walkerStartFirstPerson.Value };
+        if (walkerToggleVk.HasValue)
+            adjusted = adjusted with { WalkerToggleVk = NormalizeWalkerToggleVk(walkerToggleVk.Value) };
         HostMutatorConfig.Write(installRoot, adjusted, legoArcade);
         return adjusted;
     }
@@ -92,11 +211,26 @@ public static class ForgeDirectorConfig
     public static bool TryReadFromHostOptions(string? installRoot, out string directorMode, out bool? legoArcade) =>
         TryReadFromHostOptions(installRoot, out directorMode, out legoArcade, out _);
 
-    public static bool TryReadFromHostOptions(string? installRoot, out string directorMode, out bool? legoArcade, out bool tacticalRadioComms)
+    public static bool TryReadFromHostOptions(string? installRoot, out string directorMode, out bool? legoArcade, out bool tacticalRadioComms) =>
+        TryReadFromHostOptions(installRoot, out directorMode, out legoArcade, out tacticalRadioComms, out _, out _, out _, out _);
+
+    public static bool TryReadFromHostOptions(
+        string? installRoot,
+        out string directorMode,
+        out bool? legoArcade,
+        out bool tacticalRadioComms,
+        out int? tacticalRadioVolumePct,
+        out int? walkerHudOpacityPct,
+        out bool? walkerStartFirstPerson,
+        out int? walkerToggleVk)
     {
         directorMode = Standard;
         legoArcade = null;
         tacticalRadioComms = true;
+        tacticalRadioVolumePct = null;
+        walkerHudOpacityPct = null;
+        walkerStartFirstPerson = null;
+        walkerToggleVk = null;
         if (string.IsNullOrWhiteSpace(installRoot)) return false;
         try
         {
@@ -105,6 +239,10 @@ public static class ForgeDirectorConfig
             var parsed = HostMutatorConfig.Read(installRoot);
             directorMode = NormalizeMode(parsed.DirectorMode);
             tacticalRadioComms = parsed.TacticalRadioComms;
+            tacticalRadioVolumePct = parsed.TacticalRadioVolumePct;
+            walkerHudOpacityPct = parsed.WalkerHudOpacityPct;
+            walkerStartFirstPerson = parsed.WalkerStartFirstPerson;
+            walkerToggleVk = parsed.WalkerToggleVk;
             if (parsed.Extra != null)
             {
                 foreach (var (key, value) in parsed.Extra)
@@ -135,32 +273,64 @@ public static class ForgeDirectorConfig
 
     public static (string DirectorMode, bool LegoArcade, bool TacticalRadioComms) LoadCompanionPrefs(string preferencesFilePath)
     {
+        var full = LoadCockpitPrefs(preferencesFilePath);
+        return (full.DirectorMode, full.LegoArcade, full.TacticalRadioComms);
+    }
+
+    public static ForgeCockpitPrefs LoadCockpitPrefs(string preferencesFilePath)
+    {
         try
         {
             var path = CompanionFilePath(preferencesFilePath);
             FileSafety.RejectLink(path);
-            if (!File.Exists(path)) return (Standard, false, true);
+            if (!File.Exists(path)) return new(Standard, false, true);
             var bytes = FileSafety.ReadMetadata(path, 16 * 1024);
             using var doc = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 8 });
-            if (doc.RootElement.ValueKind != JsonValueKind.Object) return (Standard, false, true);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return new(Standard, false, true);
             string dir = Standard;
             bool lego = false;
             bool radio = true;
+            int radioVol = HostMutatorConfig.DefaultRadioVolumePct;
+            int walkerOpacity = HostMutatorConfig.DefaultWalkerHudOpacityPct;
+            bool walker1P = false;
+            int walkerVk = HostMutatorConfig.DefaultWalkerToggleVk;
+            string melee = DefaultMeleeWeapon;
             if (doc.RootElement.TryGetProperty("directorMode", out var dEl) && dEl.ValueKind == JsonValueKind.String)
                 dir = NormalizeMode(dEl.GetString());
             if (doc.RootElement.TryGetProperty("legoArcade", out var lEl) && lEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
                 lego = lEl.GetBoolean();
             if (doc.RootElement.TryGetProperty("tacticalRadioComms", out var rEl) && rEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
                 radio = rEl.GetBoolean();
-            return (dir, lego, radio);
+            if (doc.RootElement.TryGetProperty("tacticalRadioVolumePct", out var rvEl) && rvEl.ValueKind == JsonValueKind.Number && rvEl.TryGetInt32(out var rv))
+                radioVol = ClampRadioVolumePct(rv);
+            if (doc.RootElement.TryGetProperty("walkerHudOpacityPct", out var woEl) && woEl.ValueKind == JsonValueKind.Number && woEl.TryGetInt32(out var wo))
+                walkerOpacity = ClampWalkerOpacityPct(wo);
+            if (doc.RootElement.TryGetProperty("walkerStartFirstPerson", out var w1El) && w1El.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                walker1P = w1El.GetBoolean();
+            if (doc.RootElement.TryGetProperty("walkerToggleVk", out var wvEl) && wvEl.ValueKind == JsonValueKind.Number && wvEl.TryGetInt32(out var wv))
+                walkerVk = NormalizeWalkerToggleVk(wv);
+            if (doc.RootElement.TryGetProperty("dedicatedMeleeWeapon", out var mwEl) && mwEl.ValueKind == JsonValueKind.String)
+                melee = NormalizeMeleeWeapon(mwEl.GetString());
+            return new(dir, lego, radio, radioVol, walkerOpacity, walker1P, walkerVk, melee);
         }
         catch
         {
-            return (Standard, false, true);
+            return new(Standard, false, true);
         }
     }
 
     public static void SaveCompanionPrefs(string preferencesFilePath, string? directorMode, bool legoArcade, bool tacticalRadioComms = true)
+    {
+        var current = LoadCockpitPrefs(preferencesFilePath);
+        SaveCockpitPrefs(preferencesFilePath, current with
+        {
+            DirectorMode = NormalizeMode(directorMode),
+            LegoArcade = legoArcade,
+            TacticalRadioComms = tacticalRadioComms
+        });
+    }
+
+    public static void SaveCockpitPrefs(string preferencesFilePath, ForgeCockpitPrefs prefs)
     {
         var path = CompanionFilePath(preferencesFilePath);
         var dir = Path.GetDirectoryName(path)!;
@@ -170,9 +340,14 @@ public static class ForgeDirectorConfig
         var payload = new
         {
             format = 1,
-            directorMode = NormalizeMode(directorMode),
-            legoArcade,
-            tacticalRadioComms
+            directorMode = NormalizeMode(prefs.DirectorMode),
+            legoArcade = prefs.LegoArcade,
+            tacticalRadioComms = prefs.TacticalRadioComms,
+            tacticalRadioVolumePct = ClampRadioVolumePct(prefs.TacticalRadioVolumePct),
+            walkerHudOpacityPct = ClampWalkerOpacityPct(prefs.WalkerHudOpacityPct),
+            walkerStartFirstPerson = prefs.WalkerStartFirstPerson,
+            walkerToggleVk = NormalizeWalkerToggleVk(prefs.WalkerToggleVk),
+            dedicatedMeleeWeapon = NormalizeMeleeWeapon(prefs.DedicatedMeleeWeapon)
         };
         var bytes = Utf8NoBom.GetBytes(JsonSerializer.Serialize(payload, CompanionJsonOptions));
         FileSafety.WriteAtomic(path, bytes);
@@ -211,7 +386,9 @@ public static class ForgeSquadLobbyHelper
         bool localDeltaSquad,
         string localMatchHash,
         string localOptionalMask,
-        string localDirectorMode)
+        string localDirectorMode,
+        string? localTheaterPreset = null,
+        string? localEnemyMask = null)
     {
         if (member.IsSelf) return false;
 
@@ -223,6 +400,8 @@ public static class ForgeSquadLobbyHelper
             if (!string.Equals(expectedLocalMode, normLocalMode, StringComparison.Ordinal))
                 return true;
             if (memberMode == "commandos" && !localDeltaSquad)
+                return true;
+            if (memberMode == "clonedivers" && localDeltaSquad)
                 return true;
         }
 
@@ -240,6 +419,23 @@ public static class ForgeSquadLobbyHelper
                 StringComparison.Ordinal))
         {
             return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(member.TheaterPreset) && !string.IsNullOrWhiteSpace(localTheaterPreset))
+        {
+            var hostTh = SquadReportClient.NormalizePresenceTheaterPreset(member.TheaterPreset);
+            var localTh = SquadReportClient.NormalizePresenceTheaterPreset(localTheaterPreset);
+            if (hostTh.Length > 0 && localTh.Length > 0 && !string.Equals(hostTh, localTh, StringComparison.Ordinal))
+                return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(member.EnemyMask) && !string.IsNullOrWhiteSpace(localEnemyMask) &&
+            !string.Equals(memberMode, "regular", StringComparison.Ordinal))
+        {
+            var hostEm = SquadReportClient.NormalizePresenceEnemyMask(member.EnemyMask);
+            var localEm = SquadReportClient.NormalizePresenceEnemyMask(localEnemyMask);
+            if (hostEm.Length > 0 && localEm.Length > 0 && !string.Equals(hostEm, localEm, StringComparison.Ordinal))
+                return true;
         }
 
         if (SquadFingerprint.TryDecodeOptionalMask(member.OptionalMask, out var hostBits) &&
@@ -278,6 +474,14 @@ public static class ForgeSquadLobbyHelper
         if (!string.Equals((a.MatchHash ?? "").Trim(), (b.MatchHash ?? "").Trim(), StringComparison.OrdinalIgnoreCase))
             return false;
         if (!string.Equals(ForgeDirectorConfig.NormalizeMode(a.DirectorMode), ForgeDirectorConfig.NormalizeMode(b.DirectorMode), StringComparison.Ordinal))
+            return false;
+        var thA = SquadReportClient.NormalizePresenceTheaterPreset(a.TheaterPreset);
+        var thB = SquadReportClient.NormalizePresenceTheaterPreset(b.TheaterPreset);
+        if (thA.Length > 0 && thB.Length > 0 && !string.Equals(thA, thB, StringComparison.Ordinal))
+            return false;
+        var emA = SquadReportClient.NormalizePresenceEnemyMask(a.EnemyMask);
+        var emB = SquadReportClient.NormalizePresenceEnemyMask(b.EnemyMask);
+        if (emA.Length > 0 && emB.Length > 0 && !string.Equals(emA, emB, StringComparison.Ordinal))
             return false;
         if (SquadFingerprint.TryDecodeOptionalMask(a.OptionalMask, out var bitsA) &&
             SquadFingerprint.TryDecodeOptionalMask(b.OptionalMask, out var bitsB))
@@ -339,7 +543,8 @@ public static class ForgeSquadLobbyHelper
     {
         var candidate = ResolveHostCandidate(state, out _);
         if (candidate == null) return null;
-        return NeedsMatch(candidate, state.Mode, state.DeltaSquad, state.SquadMatchHash, state.OptionalModMask, state.BattleDirectorMode)
+        var localEnemyMask = SquadFingerprint.EncodeEnemyMask(state.EnemySkin, state.SquidSkin);
+        return NeedsMatch(candidate, state.Mode, state.DeltaSquad, state.SquadMatchHash, state.OptionalModMask, state.BattleDirectorMode, state.HostTheaterPreset, localEnemyMask)
             ? candidate
             : null;
     }
@@ -376,7 +581,9 @@ public static class ForgeSquadLobbyHelper
                 Status: m.Status,
                 UpdatedUtc: m.UpdatedUtc,
                 IsSelf: isSelf,
-                PresenceId: m.PresenceId ?? ""));
+                PresenceId: m.PresenceId ?? "",
+                TheaterPreset: m.TheaterPreset ?? "",
+                EnemyMask: m.EnemyMask ?? ""));
         }
         return list;
     }
@@ -449,7 +656,13 @@ public sealed record ForgeHomeState(
     IReadOnlyList<ForgeSquadMemberState>? SquadLobby = null,
     bool SquadSharingEnabled = true,
     string? SelectedSquadHostKey = null,
-    bool TacticalRadioComms = true)
+    bool TacticalRadioComms = true,
+    int TacticalRadioVolumePct = HostMutatorConfig.DefaultRadioVolumePct,
+    int WalkerHudOpacityPct = HostMutatorConfig.DefaultWalkerHudOpacityPct,
+    bool WalkerStartFirstPerson = false,
+    int WalkerToggleVk = HostMutatorConfig.DefaultWalkerToggleVk,
+    string DedicatedMeleeWeapon = ForgeDirectorConfig.DefaultMeleeWeapon,
+    string SquadLoadoutCode = "")
 {
     // Progress, notifications and local sound/tray preferences do not affect a report.
     internal ForgeDiagnosticsContext DiagnosticsContext => new(
@@ -592,7 +805,13 @@ public interface IForgeUiHost : IAsyncDisposable
     Task SetBattleDirectorModeAsync(string directorMode) => Task.CompletedTask;
     Task SetLegoArcadeAsync(bool enabled) => Task.CompletedTask;
     Task SetTacticalRadioCommsAsync(bool enabled) => Task.CompletedTask;
+    Task SetTacticalRadioVolumeAsync(int volumePct) => Task.CompletedTask;
+    Task SetWalkerCockpitAsync(bool startFirstPerson, int hudOpacityPct, int toggleVk) => Task.CompletedTask;
+    Task SetDedicatedMeleeWeaponAsync(string weaponId) => Task.CompletedTask;
+    void PreviewTacticalRadioChime() { }
     Task MatchSquadHostAsync(ForgeSquadMemberState hostMember) => Task.CompletedTask;
+    Task ApplySquadLoadoutCodeAsync(string? rawCode) => Task.CompletedTask;
+    void NotifySquadCodeCopied(string code) { }
     Task SelectSquadHostAsync(string? hostKey) => Task.CompletedTask;
     Task RefreshSquadLobbyAsync() => Task.CompletedTask;
     Task SetGalacticWarAsync(string warMode);

@@ -18,6 +18,12 @@ public sealed class PreviewForgeHost : IForgeUiHost
     string battleDirectorMode = ForgeDirectorConfig.Standard;
     bool legoArcadeEnabled;
     bool tacticalRadioComms = true;
+    int tacticalRadioVolumePct = HostMutatorConfig.DefaultRadioVolumePct;
+    int walkerHudOpacityPct = HostMutatorConfig.DefaultWalkerHudOpacityPct;
+    bool walkerStartFirstPerson;
+    int walkerToggleVk = HostMutatorConfig.DefaultWalkerToggleVk;
+    string dedicatedMeleeWeapon = ForgeDirectorConfig.DefaultMeleeWeapon;
+    string? toastOverride;
     string galacticWar = "hellforge";
     bool playWithoutSync;
     bool soundEffectsEnabled = true;
@@ -199,15 +205,17 @@ public sealed class PreviewForgeHost : IForgeUiHost
 
         var matchHash = SquadFingerprint.Compute(HellForgeGameplayCatalog.Current);
         var optionalMask = SquadFingerprint.ComputeOptionalMask(null, mode, HellForgeGameplayCatalog.Current);
+        var squadLoadoutCode = SquadFingerprint.EncodeSquadLoadoutCode(
+            matchHash, optionalMask, mode, deltaSquad, enemySkin, squidSkin, hostTheater, battleDirectorMode);
         IReadOnlyList<ForgeSquadMemberState> demoLobby = preset is "home-clones" or "customize" or "customize-advanced"
             ? [
-                new("Owen", "empire", matchHash, "7ff", ForgeDirectorConfig.CampaignArc, AppInfo.Version, "playing", "2026-12-25T18:30:00Z"),
-                new("Cody", "clonedivers", matchHash, "7f7", ForgeDirectorConfig.CampaignArc, AppInfo.Version, "lobby", "2026-12-25T18:28:00Z")
+                new("Owen", "empire", matchHash, "7ff", ForgeDirectorConfig.CampaignArc, AppInfo.Version, "playing", "2026-12-25T18:30:00Z", TheaterPreset: "clone-wars", EnemyMask: "f"),
+                new("Cody", "clonedivers", matchHash, "7f7", ForgeDirectorConfig.CampaignArc, AppInfo.Version, "lobby", "2026-12-25T18:28:00Z", TheaterPreset: "clone-wars", EnemyMask: "f")
             ]
             : preset == "home-empire"
                 ? [
-                    new("Owen", "empire", matchHash, optionalMask, battleDirectorMode, AppInfo.Version, "playing", "2026-12-25T18:30:00Z"),
-                    new("Rex", "empire", matchHash, optionalMask, battleDirectorMode, AppInfo.Version, "lobby", "2026-12-25T18:29:00Z")
+                    new("Owen", "empire", matchHash, optionalMask, battleDirectorMode, AppInfo.Version, "playing", "2026-12-25T18:30:00Z", TheaterPreset: hostTheater, EnemyMask: SquadFingerprint.EncodeEnemyMask(enemySkin, squidSkin)),
+                    new("Rex", "empire", matchHash, optionalMask, battleDirectorMode, AppInfo.Version, "lobby", "2026-12-25T18:29:00Z", TheaterPreset: hostTheater, EnemyMask: SquadFingerprint.EncodeEnemyMask(enemySkin, squidSkin))
                 ]
                 : [];
 
@@ -246,7 +254,7 @@ public sealed class PreviewForgeHost : IForgeUiHost
             Progress: progress,
             UpdateBanner: hasUpdate ? new ForgeUpdateBannerState(AppInfo.Version, $"Clonedivers v{AppInfo.Version} is ready to install — game copy and saves stay untouched.", "Update & Restart") : null,
             SizePreview: previewSize,
-            ToastNotice: preset == "home-clones" ? null : null,
+            ToastNotice: toastOverride,
             StepDownBanner: stepDown,
             SelfInstallBanner: selfInstall,
             MinimizeToTray: minimizeToTray,
@@ -259,7 +267,13 @@ public sealed class PreviewForgeHost : IForgeUiHost
             OptionalModMask: optionalMask,
             SquadLobby: demoLobby,
             SquadSharingEnabled: true,
-            TacticalRadioComms: tacticalRadioComms);
+            TacticalRadioComms: tacticalRadioComms,
+            TacticalRadioVolumePct: tacticalRadioVolumePct,
+            WalkerHudOpacityPct: walkerHudOpacityPct,
+            WalkerStartFirstPerson: walkerStartFirstPerson,
+            WalkerToggleVk: walkerToggleVk,
+            DedicatedMeleeWeapon: dedicatedMeleeWeapon,
+            SquadLoadoutCode: squadLoadoutCode);
     }
 
     public ForgeSetupState GetSetupState()
@@ -486,6 +500,36 @@ public sealed class PreviewForgeHost : IForgeUiHost
     public Task VerifyAndRepairAsync() => Task.CompletedTask;
     public void SetDiscordRpcEnabled(bool enabled) { discordRpcEnabled = enabled; StateChanged?.Invoke(); }
     public void SetMinimizeToTray(bool enabled) { minimizeToTray = enabled; StateChanged?.Invoke(); }
+    public Task SetTacticalRadioVolumeAsync(int volumePct) { tacticalRadioVolumePct = ForgeDirectorConfig.ClampRadioVolumePct(volumePct); StateChanged?.Invoke(); return Task.CompletedTask; }
+    public Task SetWalkerCockpitAsync(bool startFirstPerson, int hudOpacityPct, int toggleVk)
+    {
+        walkerStartFirstPerson = startFirstPerson;
+        walkerHudOpacityPct = ForgeDirectorConfig.ClampWalkerOpacityPct(hudOpacityPct);
+        walkerToggleVk = ForgeDirectorConfig.NormalizeWalkerToggleVk(toggleVk);
+        StateChanged?.Invoke();
+        return Task.CompletedTask;
+    }
+    public Task SetDedicatedMeleeWeaponAsync(string weaponId) { dedicatedMeleeWeapon = ForgeDirectorConfig.NormalizeMeleeWeapon(weaponId); StateChanged?.Invoke(); return Task.CompletedTask; }
+    public void PreviewTacticalRadioChime() => UiSoundEffects.PlayCommChimePreview(tacticalRadioVolumePct, mode == "empire");
+    public Task ApplySquadLoadoutCodeAsync(string? rawCode)
+    {
+        if (!SquadFingerprint.TryDecodeSquadLoadoutCode(rawCode, out var spec))
+        {
+            toastOverride = "Invalid squad loadout code. Copy a cd29:... code from your host.";
+            StateChanged?.Invoke();
+            return Task.CompletedTask;
+        }
+        mode = spec.LauncherMode;
+        deltaSquad = spec.DeltaSquad;
+        enemySkin = spec.EnemySkin;
+        squidSkin = spec.SquidSkin;
+        hostTheater = spec.TheaterPreset;
+        battleDirectorMode = spec.DirectorMode;
+        toastOverride = $"Matched squad code: {ForgeSquadLobbyHelper.FormatModeDisplay(mode)} · {DiscordRpcClient.FormatDirectorLabel(battleDirectorMode)}.";
+        StateChanged?.Invoke();
+        return Task.CompletedTask;
+    }
+    public void NotifySquadCodeCopied(string code) { toastOverride = $"Copied squad loadout code: {code}"; StateChanged?.Invoke(); }
     public Task<string?> SaveSupportReportAsync() => Task.FromResult<string?>(null);
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 

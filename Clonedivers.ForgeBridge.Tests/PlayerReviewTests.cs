@@ -461,7 +461,7 @@ internal static class PlayerReviewTests
             await StarterRequiresCleanAccountState(root, official, Backend, check);
             official.IncludeGameplayMods = false;
         }
-        finally { Directory.Delete(root, true); }
+        finally { PackArtifactEngine.ClearReadOnlyInDirectory(root); Directory.Delete(root, true); }
     }
 
     static async Task ImportReviewCallBudgetAndWarbondOutcome(string root, Action<bool, string> check)
