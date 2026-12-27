@@ -269,60 +269,96 @@ internal static class V29FeaturesTests
             "HellForgePack.ExportAsync outer failure cleanup never deletes a competing writer's file");
         HellForgePack.DeleteStorageFolder(prefetchRoot, competingExportDir);
 
-        // Competing-writer metadata & download.lock lease collision safety:
-        // 1) Failed download.lock acquisition MUST NOT delete another active writer's manifest.json, receipt.tmp, or receipt!
+        // Competing-writer metadata & download.lock lease collision safety (verified past upfront output check!):
+        // 1) Failed download.lock acquisition happens BEFORE plan.Output is created, and if a winning writer creates
+        //    plan.Output concurrently while holding download.lock, the losing writer MUST NOT delete or resume-mark it!
         var leaseCollisionDir = Path.Combine(prefetchRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(leaseCollisionDir);
-        var sentinelManifest = Encoding.UTF8.GetBytes("{\"owner\":\"writer-A-manifest\"}");
-        var sentinelReceiptTmp = Encoding.UTF8.GetBytes("{\"owner\":\"writer-A-tmp\"}");
-        var sentinelReceipt = Encoding.UTF8.GetBytes("{\"owner\":\"writer-A-receipt\"}");
-        await File.WriteAllBytesAsync(Path.Combine(leaseCollisionDir, "manifest.json"), sentinelManifest);
-        await File.WriteAllBytesAsync(Path.Combine(leaseCollisionDir, HellForgePack.ReceiptName + ".tmp"), sentinelReceiptTmp);
-        await File.WriteAllBytesAsync(Path.Combine(leaseCollisionDir, HellForgePack.ReceiptName), sentinelReceipt);
         var leaseCollisionPlan = new HellForgePack.Plan(
             selection with { Files = [files[0]] },
             leaseCollisionDir,
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [files[0].Sha256] = firstExportedBlob });
-        bool leaseRefused = false;
+        string? leaseErrorMsg = null;
+        Directory.CreateDirectory(HellForgePack.DownloadCache(leaseCollisionDir));
         using (var heldLease = new FileStream(Path.Combine(HellForgePack.DownloadCache(leaseCollisionDir), "download.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
         {
             try
             {
                 await HellForgePack.ExportAsync(leaseCollisionPlan, download: false, progress: null, ct: CancellationToken.None, availableBytes: _ => long.MaxValue);
             }
-            catch (IOException) { leaseRefused = true; }
+            catch (IOException ex) { leaseErrorMsg = ex.Message; }
         }
-        check(leaseRefused &&
-              File.ReadAllBytes(Path.Combine(leaseCollisionDir, "manifest.json")).SequenceEqual(sentinelManifest) &&
-              File.ReadAllBytes(Path.Combine(leaseCollisionDir, HellForgePack.ReceiptName + ".tmp")).SequenceEqual(sentinelReceiptTmp) &&
-              File.ReadAllBytes(Path.Combine(leaseCollisionDir, HellForgePack.ReceiptName)).SequenceEqual(sentinelReceipt),
-            "HellForgePack.ExportAsync preserves competing writer metadata when download.lock lease acquisition fails");
-        HellForgePack.DeleteStorageFolder(prefetchRoot, leaseCollisionDir);
+        check(leaseErrorMsg != null &&
+              !leaseErrorMsg.Contains("Output already exists", StringComparison.OrdinalIgnoreCase) &&
+              !Directory.Exists(leaseCollisionDir),
+            "HellForgePack.ExportAsync acquires download.lock before creating plan.Output so losing writers never touch disk");
 
-        // 2) Exclusive metadata creation: pre-existing manifest.json, receipt.tmp, and receipt each fail closed without truncation/deletion!
+        // 2) Exclusive metadata creation: inject competing manifest.json, receipt.tmp, and receipt AFTER payload copy
+        //    (past line-554 upfront check & download.lock!) and prove FileMode.CreateNew / overwrite:false refuses without truncation/deletion!
         foreach (var metaLeaf in new[] { "manifest.json", HellForgePack.ReceiptName + ".tmp", HellForgePack.ReceiptName })
         {
             var metaCollisionDir = Path.Combine(prefetchRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(metaCollisionDir);
+            var metaPayloadTarget = Path.Combine(metaCollisionDir, files[1].Name);
             var metaCollisionPath = Path.Combine(metaCollisionDir, metaLeaf);
             var metaBytes = Encoding.UTF8.GetBytes("{\"owner\":\"competing-" + metaLeaf + "\"}");
-            await File.WriteAllBytesAsync(metaCollisionPath, metaBytes);
             var metaPlan = new HellForgePack.Plan(
                 selection with { Files = [files[1]] },
                 metaCollisionDir,
                 new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [files[1].Sha256] = steamCommonFile });
-            bool metaRefused = false;
+            bool injectedAtLiveStage = false;
+            string? metaErrorMsg = null;
+            PackArtifactEngine.AfterCopyHandleClosedForTests = closedTarget =>
+            {
+                if (!string.Equals(Path.GetFullPath(closedTarget), Path.GetFullPath(metaPayloadTarget), PlatformPaths.Comparison))
+                    return;
+                injectedAtLiveStage = true;
+                File.WriteAllBytes(metaCollisionPath, metaBytes);
+            };
             try
             {
                 await HellForgePack.ExportAsync(metaPlan, download: false, progress: null, ct: CancellationToken.None, availableBytes: _ => long.MaxValue);
             }
-            catch (IOException) { metaRefused = true; }
-            check(metaRefused &&
+            catch (IOException ex) { metaErrorMsg = ex.Message; }
+            finally { PackArtifactEngine.AfterCopyHandleClosedForTests = null; }
+            check(injectedAtLiveStage &&
+                  metaErrorMsg != null &&
+                  !metaErrorMsg.Contains("Output already exists", StringComparison.OrdinalIgnoreCase) &&
                   File.Exists(metaCollisionPath) &&
                   File.ReadAllBytes(metaCollisionPath).SequenceEqual(metaBytes),
-                $"HellForgePack.ExportAsync refuses to overwrite or delete pre-existing competing metadata '{metaLeaf}'");
+                $"HellForgePack.ExportAsync exclusively creates '{metaLeaf}' and preserves competing writer metadata on collision");
             HellForgePack.DeleteStorageFolder(prefetchRoot, metaCollisionDir);
         }
+
+        // Untrusted donor isolation: arbitrary third-party mods/pack.* and unowned exports/* with unvalidated receipts
+        // MUST NOT be treated as immutable hardlink sources — ExportAsync must copy them and keep donor attributes writable!
+        var userModDonorDir = Path.Combine(area, "user-donors", "mods", "pack.user-custom-1234");
+        Directory.CreateDirectory(userModDonorDir);
+        var userModDonorBlob = Path.Combine(userModDonorDir, "donor.patch_0");
+        await File.WriteAllBytesAsync(userModDonorBlob, payloads[files[2].Sha256]);
+        var unownedExportDonorDir = Path.Combine(area, "user-donors", "exports", "user-folder-not-guid");
+        Directory.CreateDirectory(unownedExportDonorDir);
+        var unownedExportBlob = Path.Combine(unownedExportDonorDir, "donor2.patch_0");
+        await File.WriteAllBytesAsync(unownedExportBlob, payloads[files[3].Sha256]);
+        await File.WriteAllTextAsync(Path.Combine(unownedExportDonorDir, HellForgePack.ReceiptName), "{}");
+        check(!PackArtifactEngine.IsManagedImmutableBlobSource(userModDonorBlob) &&
+              !PackArtifactEngine.IsManagedImmutableBlobSource(unownedExportBlob),
+            "IsManagedImmutableBlobSource rejects arbitrary mods/pack.* donors and unvalidated export receipts");
+        var donorTestExportDir = Path.Combine(prefetchRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
+        var donorTestPlan = new HellForgePack.Plan(
+            selection with { Files = [files[2], files[3]] },
+            donorTestExportDir,
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                [files[2].Sha256] = userModDonorBlob,
+                [files[3].Sha256] = unownedExportBlob
+            });
+        await HellForgePack.ExportAsync(donorTestPlan, download: false, progress: null, ct: CancellationToken.None, availableBytes: _ => long.MaxValue);
+        var donorSnapSrc = Pack.FileSnapshot.ForCache(userModDonorBlob)!.Value;
+        var donorSnapExported = Pack.FileSnapshot.ForCache(Path.Combine(donorTestExportDir, files[2].Name))!.Value;
+        check((donorSnapSrc.IdLow != donorSnapExported.IdLow || donorSnapSrc.IdHigh != donorSnapExported.IdHigh) &&
+              (File.GetAttributes(userModDonorBlob) & FileAttributes.ReadOnly) == 0 &&
+              (File.GetAttributes(unownedExportBlob) & FileAttributes.ReadOnly) == 0,
+            "HellForgePack.ExportAsync copies untrusted donors instead of hardlinking and never marks user donors ReadOnly");
+        HellForgePack.DeleteStorageFolder(prefetchRoot, donorTestExportDir);
 
         // Handle-captured FileSnapshot continuity: same-size replacement immediately after CopyAndHash closes its
         // destination handle (BEFORE RecordVerifiedTarget runs!) MUST fail closed and never poison artifact-hashes-v1.json!
@@ -361,6 +397,41 @@ internal static class V29FeaturesTests
             "HellForgePack.ExportAsync detects replacement in the post-close/pre-RecordVerifiedTarget window via handle-captured FileSnapshot");
         if (Directory.Exists(immediateTamperDir))
             HellForgePack.DeleteStorageFolder(prefetchRoot, immediateTamperDir);
+
+        // Same-inode in-place rewrite with restored LastWriteTimeUtc on a copy/link target MUST fail closed via ChangeTime/USN + read-locked rehash!
+        var inplaceTamperDir = Path.Combine(prefetchRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
+        var inplaceTamperTarget = Path.Combine(inplaceTamperDir, files[1].Name);
+        var inplaceTamperBytes = Encoding.ASCII.GetBytes("INPLACE-" + new string('W', (int)files[1].Size - 8));
+        var inplaceTamperPlan = new HellForgePack.Plan(
+            selection with { Files = [files[1]] },
+            inplaceTamperDir,
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [files[1].Sha256] = steamCommonFile });
+        bool inplaceTamperDetected = false;
+        HellForgePack.BeforeExportSealForTests = outDir =>
+        {
+            var victim = Path.Combine(outDir, files[1].Name);
+            var origWriteUtc = File.GetLastWriteTimeUtc(victim);
+            PackArtifactEngine.ClearReadOnlyIfPresent(victim);
+            using (var rw = new FileStream(victim, FileMode.Open, FileAccess.Write, FileShare.None))
+            {
+                rw.Write(inplaceTamperBytes, 0, inplaceTamperBytes.Length);
+                rw.Flush(flushToDisk: true);
+            }
+            File.SetLastWriteTimeUtc(victim, origWriteUtc);
+        };
+        try
+        {
+            await HellForgePack.ExportAsync(inplaceTamperPlan, download: false, progress: null, ct: CancellationToken.None, availableBytes: _ => long.MaxValue);
+        }
+        catch (InvalidDataException) { inplaceTamperDetected = true; }
+        finally { HellForgePack.BeforeExportSealForTests = null; }
+        var cacheAfterInplace = PackArtifactEngine.LoadHashCache(Path.Combine(prefetchRoot, PackArtifactEngine.HashCacheFileName));
+        check(inplaceTamperDetected &&
+              !File.Exists(Path.Combine(inplaceTamperDir, HellForgePack.ReceiptName)) &&
+              !cacheAfterInplace.ContainsKey(Path.GetFullPath(inplaceTamperTarget)),
+            "HellForgePack.ExportAsync detects same-inode in-place rewrite with restored LastWriteTimeUtc and refuses cache publication");
+        if (Directory.Exists(inplaceTamperDir))
+            HellForgePack.DeleteStorageFolder(prefetchRoot, inplaceTamperDir);
 
         // Same-size file replacement between verification and export sealing MUST fail closed and never poison artifact-hashes-v1.json!
         var tamperExportDir = Path.Combine(prefetchRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
@@ -536,6 +607,52 @@ internal static class V29FeaturesTests
                   (File.GetAttributes(externalUntouchedFile) & FileAttributes.ReadOnly) == 0,
                 "ResealManagedImmutableFolders fails closed on intermediate backup directory junctions without mutating external files");
         }
+
+        // 3) Full InstallPackAsync rollback when old installed pack contains a unique shard ('legacy_only.patch_9')
+        //    absent from incoming.Selection.Files MUST restore AND seal 'legacy_only.patch_9' as FileAttributes.ReadOnly!
+        var rbRoot = Path.Combine(area, "rollback-unique-shard", "HellForge");
+        Directory.CreateDirectory(Path.Combine(rbRoot, "mods"));
+        var rbCommands = new Clonedivers.ModeRollbackTests.Commands(rbRoot, "clonedivers");
+        var rbInstalledPack = Path.Combine(rbRoot, "mods", "pack." + packGuid);
+        File.Delete(Path.Combine(rbInstalledPack, "sentinel"));
+        await File.WriteAllTextAsync(Path.Combine(rbInstalledPack, "manifest.json"), JsonSerializer.Serialize(new { Version = 1, Guid = packGuid, Name = "Clonedivers Old" }));
+        var legacyUniquePath = Path.Combine(rbInstalledPack, "legacy_only.patch_9");
+        await File.WriteAllBytesAsync(legacyUniquePath, payloads[files[4].Sha256]);
+        PackArtifactEngine.SealFileReadOnlyStrict(legacyUniquePath);
+        await File.WriteAllTextAsync(Path.Combine(rbRoot, "mods", "hellforge-mods.json"), "{}");
+
+        // On the second mod-add (the rollback restore!), strip ReadOnly inside AfterImport to simulate external CLI writing writable files:
+        rbCommands.AfterImport = () =>
+        {
+            rbCommands.AfterImport = () => PackArtifactEngine.ClearReadOnlyInDirectory(rbInstalledPack);
+        };
+        var rbClient = new HellForgeClient(rbRoot, rbCommands)
+        {
+            RequireCliQuiescent = () => { },
+            AvailablePackBytes = _ => long.MaxValue
+        };
+
+        var rbIncomingDir = Path.Combine(rbClient.CacheRoot, "exports", "clonedivers-" + Guid.NewGuid().ToString("N"));
+        var rbIncomingSel = selection with { Files = [files[1]] }; // lacks legacy_only.patch_9!
+        var rbIncomingPlan = new HellForgePack.Plan(
+            rbIncomingSel,
+            rbIncomingDir,
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [files[1].Sha256] = steamCommonFile });
+        await HellForgePack.ExportAsync(rbIncomingPlan, download: false, progress: null, ct: CancellationToken.None, availableBytes: _ => long.MaxValue);
+
+        string? rbFailure = null;
+        try
+        {
+            await rbClient.InstallPackAsync(rbIncomingDir, rbIncomingSel, progress: null, ct: CancellationToken.None);
+        }
+        catch (IOException ex) { rbFailure = ex.Message; }
+        var restoredUniquePath = Path.Combine(rbInstalledPack, "legacy_only.patch_9");
+        check(rbFailure != null &&
+              rbFailure.Contains("restored", StringComparison.OrdinalIgnoreCase) &&
+              File.Exists(restoredUniquePath) &&
+              !File.Exists(Path.Combine(rbInstalledPack, files[1].Name)) &&
+              (File.GetAttributes(restoredUniquePath) & FileAttributes.ReadOnly) != 0,
+            "InstallPackAsync rollback reseals restored installation files unique to the previous selection as FileAttributes.ReadOnly");
     }
 
     static async Task TestSquadLoadoutCodesAndLobbyParityAsync(string area, Action<bool, string> check)

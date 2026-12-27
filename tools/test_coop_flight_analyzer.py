@@ -425,6 +425,23 @@ class TestVerifiedCallSitesAgainstWorktree(unittest.TestCase):
         self.assertNotIn("seaf_squads.cpp:162", seaf_ev)
         self.assertNotIn("permanently latched", seaf_match.summary)
 
+        # Conflicting version metadata (e.g. launcher 2.8.0 + catalog r34-2142) must emit an explicit
+        # uncertain-era diagnosis + blind-spot warning rather than a false legacy seat-leak claim!
+        conflicting = {
+            "runId": "conflict-280-r34",
+            "launcher_version": "2.8.0",
+            "match_hash": "r34-2142",
+            "exitCode": 0,
+            "log_tail": "SUPPORT_SQUAD_REFUSED: SEAF Stealth Squad: custom squad limit reached (18 troops)",
+        }
+        conflict_rep = cfa.analyze_any(conflicting)
+        assert isinstance(conflict_rep, list)
+        c_inc = conflict_rep[0]
+        self.assertTrue(any("Conflicting version/catalog signals" in b for b in c_inc.telemetry_blind_spots))
+        c_match = {m.signature: m for m in c_inc.matches}["seat_escrow_leak"]
+        self.assertIn("Uncertain version era", c_match.summary)
+        self.assertNotIn("leaked custom 6-seat escrow", c_match.summary)
+
     @unittest.skipUnless(WT_V28_ROOT.exists(), "wt-v28 read-only reference worktree not present")
     def test_exact_interior_hazard_lines_match_wt_v28(self) -> None:
         exact_witnesses = [

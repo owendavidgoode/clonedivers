@@ -1533,7 +1533,7 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             {
                 PackArtifactEngine.ClearReadOnlyInDirectory(found.Folder);
                 PackArtifactEngine.ClearReadOnlyInDirectory(source);
-                System.Text.Json.JsonElement imported;
+                System.Text.Json.JsonElement imported = default;
                 Exception? restoreBodyError = null;
                 try
                 {
@@ -1546,10 +1546,21 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
                 }
                 finally
                 {
+                    var backupBlobs = evidence.Select(e => e.Relative).ToArray();
+                    var combinedBlobs = backupBlobs.Concat(incoming.Selection.Files.Select(f => f.Name))
+                        .Distinct(PlatformPaths.Comparer)
+                        .ToArray();
+                    string? importedFolder = restoreBodyError == null &&
+                                             imported.ValueKind == JsonValueKind.Object &&
+                                             imported.TryGetProperty("folder", out var folderEl)
+                        ? folderEl.GetString()
+                        : null;
                     RunResealAfterCli(
                         restoreBodyError,
-                        (found.Folder, incoming.Selection.Files.Select(f => f.Name)),
-                        (source, evidence.Select(e => e.Relative)));
+                        (found.Folder, combinedBlobs),
+                        (old.Folder, backupBlobs),
+                        (importedFolder, backupBlobs),
+                        (source, backupBlobs));
                 }
                 if (Text(imported, "id") != id) throw new InvalidDataException("The restore returned a different pack ID.");
             }
@@ -1612,6 +1623,14 @@ public sealed partial class HellForgeClient(string root, IHellForgeCommands comm
             var restored = (await ModsAsync(ct)).Mods.Single(m => m.Id == id);
             ValidateModFolder(restored.Folder);
             if (!await MatchesPackBackupAsync(restored.Folder, evidence, ct)) throw new InvalidDataException("The restored appearance differs from its saved files.");
+            ResealManagedImmutableFolders((restored.Folder, evidence.Select(e => e.Relative)));
+            foreach (var item in evidence)
+            {
+                if (item.Relative.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) continue;
+                var restoredFile = FileSafety.Child(restored.Folder, item.Relative);
+                if ((File.GetAttributes(restoredFile) & FileAttributes.ReadOnly) == 0)
+                    throw new IOException($"Restored appearance file was not sealed read-only: {restoredFile}");
+            }
         }
     }
 

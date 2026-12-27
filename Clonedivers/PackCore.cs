@@ -1705,7 +1705,7 @@ public static class Pack
             { return null; }
         }
 
-        internal bool MatchesHandleIdentity(FileSnapshot observed, long expectedSize, bool allowMetadataUpdate = false) =>
+        internal bool MatchesInodeAndWriteTime(FileSnapshot observed, long expectedSize) =>
             Length == expectedSize &&
             observed.Length == expectedSize &&
             Volume == observed.Volume &&
@@ -1713,8 +1713,7 @@ public static class Pack
             IdHigh == observed.IdHigh &&
             Created == observed.Created &&
             Written == observed.Written &&
-            WriteNanos == observed.WriteNanos &&
-            (allowMetadataUpdate || (Changed == observed.Changed && ChangeNanos == observed.ChangeNanos));
+            WriteNanos == observed.WriteNanos;
 
         internal static FileSnapshot? ForCache(string path)
         {

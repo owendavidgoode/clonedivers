@@ -174,47 +174,85 @@ public static partial class PackArtifactEngine
     }
 
     /// <summary>
-    /// True ONLY for launcher-owned immutable pack blobs inside completed receipted <c>exports/*</c>,
-    /// <c>backups/*/previous-pack</c>, or <c>mods/pack.*</c> — NEVER <c>steamapps\common\</c>, user donor folders,
-    /// or unsealed <c>.clonedivers-resume</c> staging folders.
+    /// True ONLY for verified launcher-owned immutable pack blobs inside completed receipted <c>exports/*</c>,
+    /// validated <c>backups/*/previous-pack</c>, or receipted <c>mods/pack.&lt;our-guid&gt;</c> — NEVER <c>steamapps\common\</c>,
+    /// user-owned donor folders, third-party <c>mods/pack.*</c> folders, or unsealed <c>.clonedivers-resume</c> staging folders.
     /// </summary>
     internal static bool IsManagedImmutableBlobSource(string? path)
     {
-        if (string.IsNullOrWhiteSpace(path) || IsSteamAppsCommonPath(path)) return false;
+        if (string.IsNullOrWhiteSpace(path) || IsResolvedSteamAppsCommonPath(path)) return false;
         try
         {
             var full = Path.GetFullPath(path);
-            var parent = new DirectoryInfo(Path.GetDirectoryName(full) ?? "");
+            var leaf = Path.GetFileName(full);
+            if (string.IsNullOrWhiteSpace(leaf) || leaf.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            var parentPath = Path.GetDirectoryName(full);
+            if (string.IsNullOrWhiteSpace(parentPath)) return false;
+            var parent = new DirectoryInfo(parentPath);
             if (!parent.Exists || (parent.Attributes & FileAttributes.ReparsePoint) != 0) return false;
+            FileSafety.RejectLinkedAncestors(parent.FullName);
+            FileSafety.RejectLink(full);
 
             if (parent.Name.Equals("previous-pack", StringComparison.OrdinalIgnoreCase) &&
                 parent.Parent is { } backupDir &&
+                (backupDir.Attributes & FileAttributes.ReparsePoint) == 0 &&
+                HellForgePack.IsPackBackup(backupDir.Name) &&
                 backupDir.Parent is { } backupsRoot &&
-                backupsRoot.Name.Equals("backups", StringComparison.OrdinalIgnoreCase) &&
-                HellForgePack.IsPackBackup(HellForgePack.StorageName(backupDir.Name)))
+                (backupsRoot.Attributes & FileAttributes.ReparsePoint) == 0 &&
+                backupsRoot.Name.Equals("backups", StringComparison.OrdinalIgnoreCase))
             {
-                return true;
+                var beforeJson = Path.Combine(backupDir.FullName, "before.json");
+                var manifestJson = Path.Combine(parent.FullName, "manifest.json");
+                if (!File.Exists(beforeJson) || !File.Exists(manifestJson) ||
+                    File.Exists(Path.Combine(parent.FullName, "hellforge-mod.json")) ||
+                    Directory.EnumerateDirectories(parent.FullName).Any())
+                {
+                    return false;
+                }
+                FileSafety.RejectLink(beforeJson);
+                FileSafety.RejectLink(manifestJson);
+                using var mDoc = JsonDocument.Parse(FileSafety.ReadMetadata(manifestJson, 4 * 1024 * 1024));
+                var guid = mDoc.RootElement.TryGetProperty("Guid", out var gEl) ? gEl.GetString() : null;
+                if (string.IsNullOrWhiteSpace(guid) || !HellForgePack.IsOurPack("pack." + guid))
+                    return false;
+                using var bDoc = JsonDocument.Parse(FileSafety.ReadMetadata(beforeJson, 4 * 1024 * 1024));
+                if (!bDoc.RootElement.TryGetProperty("files", out var filesEl) || filesEl.ValueKind != JsonValueKind.Array)
+                    return false;
+                foreach (var item in filesEl.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.Object &&
+                        item.TryGetProperty("relative", out var relEl) &&
+                        string.Equals(relEl.GetString(), leaf, PlatformPaths.Comparison))
+                        return true;
+                    if (item.ValueKind == JsonValueKind.Object &&
+                        item.TryGetProperty("Relative", out var relUpperEl) &&
+                        string.Equals(relUpperEl.GetString(), leaf, PlatformPaths.Comparison))
+                        return true;
+                }
+                return false;
             }
 
-            if (parent.Parent is { } modsRoot && modsRoot.Name.Equals("mods", StringComparison.OrdinalIgnoreCase))
+            if (parent.Parent is { } modsRoot &&
+                (modsRoot.Attributes & FileAttributes.ReparsePoint) == 0 &&
+                modsRoot.Name.Equals("mods", StringComparison.OrdinalIgnoreCase) &&
+                HellForgePack.IsOurPack(parent.Name))
             {
-                if (HellForgePack.IsOurPack(parent.Name) ||
-                    parent.Name.StartsWith("pack.", StringComparison.OrdinalIgnoreCase) ||
-                    File.Exists(Path.Combine(parent.FullName, HellForgePack.ReceiptName)))
-                {
-                    return true;
-                }
+                return HellForgePack.ReadStorageReceipt(parent.FullName) is { } modSel &&
+                       modSel.Files.Any(f => string.Equals(f.Name, leaf, PlatformPaths.Comparison));
             }
 
             if (parent.Parent is { } exportsRoot &&
+                (exportsRoot.Attributes & FileAttributes.ReparsePoint) == 0 &&
                 exportsRoot.Name.Equals("exports", StringComparison.OrdinalIgnoreCase) &&
-                !parent.Name.StartsWith("deleting-", StringComparison.OrdinalIgnoreCase) &&
-                File.Exists(Path.Combine(parent.FullName, HellForgePack.ReceiptName)))
+                HellForgePack.IsLauncherExport(parent.Name))
             {
-                return true;
+                return HellForgePack.ReadStorageReceipt(parent.FullName) is { } expSel &&
+                       expSel.Files.Any(f => string.Equals(f.Name, leaf, PlatformPaths.Comparison));
             }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or ArgumentException or NotSupportedException)
         {
         }
         return false;
@@ -443,6 +481,13 @@ public static partial class PackArtifactEngine
         SimulateSnapshot(path, ref snapshot);
         return snapshot;
     }
+
+    internal static Pack.FileSnapshot? ReadHandleSnapshot(string path, Microsoft.Win32.SafeHandles.SafeFileHandle handle)
+    {
+        var snapshot = Pack.FileSnapshot.TryRead(handle);
+        SimulateSnapshot(path, ref snapshot);
+        return snapshot;
+    }
     // Implemented only by the test assembly. The compiler removes the call otherwise.
     static partial void SimulateSnapshot(string path, ref Pack.FileSnapshot? snapshot);
 
@@ -627,7 +672,7 @@ public static partial class PackArtifactEngine
         Action<string>? onCreated = null) =>
         (await LinkOrCopyVerifiedWithSnapshotAsync(source, target, expectedSize, expectedSha256, cache, ct, onBytes, setReadOnly, availableBytes, onCreated).ConfigureAwait(false)).Sha256;
 
-    internal static async Task<(string Sha256, Pack.FileSnapshot? HandleSnapshot, bool AllowMetadataUpdate)> LinkOrCopyVerifiedWithSnapshotAsync(
+    internal static async Task<(string Sha256, Pack.FileSnapshot? ExactSnapshot)> LinkOrCopyVerifiedWithSnapshotAsync(
         string source,
         string target,
         long expectedSize,
@@ -677,12 +722,14 @@ public static partial class PackArtifactEngine
                     File.SetLastWriteTimeUtc(emptyOut.SafeFileHandle, DateTime.UtcNow);
                 emptySnap = Pack.FileSnapshot.TryRead(emptyOut.SafeFileHandle);
             }
-            bool markedEmpty = setReadOnly && !IsResolvedSteamAppsCommonPath(fullTarget);
-            if (markedEmpty)
+            if (setReadOnly && !IsResolvedSteamAppsCommonPath(fullTarget))
+            {
                 TryMarkReadOnly(fullTarget);
+                emptySnap = null; // attribute update changed ChangeTime/USN; require fresh read-locked check if sealed later
+            }
             AfterCopyHandleClosedForTests?.Invoke(fullTarget);
             onBytes?.Invoke(0);
-            return (PackFile.EmptySha, emptySnap, AllowMetadataUpdate: markedEmpty);
+            return (PackFile.EmptySha, emptySnap);
         }
 
         bool canAttemptLink =
@@ -698,32 +745,46 @@ public static partial class PackArtifactEngine
             if (expectedSha256 != null && !string.Equals(verifiedSha, expectedSha256, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Pack file hash mismatch during staging.");
 
-            if (ReadSnapshot(fullSource) is not { } snapPreLink || snapPreLink != snapBefore || snapPreLink.Length != expectedSize)
+            await using var sourceGuard = new FileStream(
+                fullSource,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite,
+                1,
+                FileOptions.SequentialScan);
+            if (Pack.FileSnapshot.TryRead(sourceGuard.SafeFileHandle) is not { } snapPreLink ||
+                snapPreLink != snapBefore ||
+                snapPreLink.Length != expectedSize)
+            {
                 throw new InvalidDataException($"File changed during verification: {srcInfo.Name}.");
+            }
 
             attemptedHardLink = true;
             if (TryCreateNativeHardLink(fullSource, fullTarget))
             {
                 onCreated?.Invoke(fullTarget);
+                if (setReadOnly)
+                    TryMarkReadOnly(fullTarget);
+
+                var postLinkHandleSnap = Pack.FileSnapshot.TryRead(sourceGuard.SafeFileHandle);
                 var snapTarget = ReadSnapshot(fullTarget);
                 var targetInfo = new FileInfo(fullTarget);
-                if (snapTarget is not { } linked ||
+                if (postLinkHandleSnap is not { } exactPostLink ||
+                    snapTarget is not { } linked ||
                     !targetInfo.Exists ||
                     targetInfo.Length != expectedSize ||
-                    !snapBefore.MatchesHandleIdentity(linked, expectedSize, allowMetadataUpdate: true))
+                    linked != exactPostLink ||
+                    !snapBefore.MatchesInodeAndWriteTime(exactPostLink, expectedSize))
                 {
                     try { DeleteFileClearingReadOnly(fullTarget); } catch { }
                     throw new InvalidDataException($"File changed during verification: {srcInfo.Name}.");
                 }
 
-                if (setReadOnly)
-                    TryMarkReadOnly(fullTarget);
-
                 RecordVerifiedFileInCache(fullSource, expectedSize, verifiedSha, cache);
                 RecordVerifiedFileInCache(fullTarget, expectedSize, verifiedSha, cache);
                 AfterCopyHandleClosedForTests?.Invoke(fullTarget);
                 onBytes?.Invoke(expectedSize);
-                return (verifiedSha, snapBefore, AllowMetadataUpdate: true);
+                return (verifiedSha, exactPostLink);
             }
             // Never delete fullTarget on failed TryCreateNativeHardLink: link creation did not succeed,
             // so any existing destination belongs to another writer and CopyAndHashWithSnapshotAsync (CreateNew) will fail safely.
@@ -744,11 +805,13 @@ public static partial class PackArtifactEngine
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
             throw new InvalidDataException("Pack file hash mismatch during staging.");
         }
-        bool markedCopy = setReadOnly && !IsResolvedSteamAppsCommonPath(fullTarget);
-        if (markedCopy)
+        if (setReadOnly && !IsResolvedSteamAppsCommonPath(fullTarget))
+        {
             TryMarkReadOnly(fullTarget);
+            copiedHandleSnap = null;
+        }
         RecordVerifiedFileInCache(fullTarget, expectedSize, copiedSha, cache);
-        return (copiedSha, copiedHandleSnap, AllowMetadataUpdate: markedCopy);
+        return (copiedSha, copiedHandleSnap);
     }
 
     public static async Task CopyExactStreamAsync(

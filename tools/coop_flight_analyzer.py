@@ -1158,22 +1158,38 @@ _CATALOG_REV_RE = re.compile(r"(?:^|[^a-z0-9])r(?P<rev>\d{2,3})-[0-9a-f]{4}\b", 
 _SEMVER_PREFIX_RE = re.compile(r"^\s*v?(?P<maj>\d+)\.(?P<min>\d+)(?:\.(?P<pat>\d+))?")
 
 
-def _is_v29_or_r34_plus(inp: NormalizedIncidentInput, evs: Sequence[FlightRecorderEvent]) -> bool:
-    """True when session/log metadata proves v2.9.0+ / catalog r34+ (where #49-#53 root causes are fixed)."""
+def _classify_era(
+    inp: NormalizedIncidentInput,
+    evs: Sequence[FlightRecorderEvent],
+) -> tuple[str, str | None]:
+    """Return ('legacy' | 'v29_plus' | 'conflict', conflict_note_or_none)."""
+    votes: list[tuple[str, bool]] = []
     if inp.launcher_version:
         mv = _SEMVER_PREFIX_RE.match(inp.launcher_version)
         if mv:
             tup = (int(mv.group("maj")), int(mv.group("min")), int(mv.group("pat") or 0))
-            return tup >= (2, 9, 0)
+            votes.append((f"launcher_version={inp.launcher_version!r}", tup >= (2, 9, 0)))
     if inp.match_hash:
         mr = _CATALOG_REV_RE.search(inp.match_hash)
         if mr:
-            return int(mr.group("rev")) >= 34
-    if "CHAOS_UPSTREAM_HOST_CHANGED" in inp.log_text or "cd29:" in inp.log_text:
-        return True
-    if any(ev.trigger == "lobby_drop" and bool(ev.enriched_tag_meta) for ev in evs):
-        return True
-    return False
+            votes.append((f"match_hash={inp.match_hash!r}", int(mr.group("rev")) >= 34))
+    has_v29_log_markers = (
+        "CHAOS_UPSTREAM_HOST_CHANGED" in inp.log_text
+        or "cd29:" in inp.log_text
+        or any(ev.trigger == "lobby_drop" and bool(ev.enriched_tag_meta) for ev in evs)
+    )
+    if has_v29_log_markers:
+        votes.append(("v2.9/r34_log_markers=True", True))
+
+    if any(v for _, v in votes) and any(not v for _, v in votes):
+        detail = ", ".join(lbl for lbl, _ in votes)
+        return (
+            "conflict",
+            f"Conflicting version/catalog signals ({detail}); era-specific root-cause attribution is uncertain until installed launcher and mod archive revisions are verified.",
+        )
+    if any(v for _, v in votes):
+        return ("v29_plus", None)
+    return ("legacy", None)
 
 
 def classify_incident(
@@ -1281,7 +1297,9 @@ def classify_incident(
                 f"`MAIN_THREAD_STALL_SAMPLE` gap={sm['gap_ms']}ms in state={sm['state']} rip={sm['rip']} stack={sm['stack']}."
             )
 
-    is_v29_plus = _is_v29_or_r34_plus(inp, evs)
+    era, era_conflict_note = _classify_era(inp, evs)
+    if era_conflict_note:
+        blind_spots.append(era_conflict_note)
 
     # Ship-state RenderFlush premature 250ms pool_timeout (pre-v2.9.0 / <= r33 renderCloseActive=1 bug, or unexpected <=320ms regression)
     for ev in evs:
@@ -1293,23 +1311,29 @@ def classify_incident(
             and ev.phase.state_code == "SH"
             and not any(bc.code == "QT" for bc in ev.breadcrumbs)
         ):
-            if not is_v29_plus:
+            if era == "legacy":
                 ship_stall_score = max(ship_stall_score, 0.82)
                 ship_stall_evidence.append(
                     f"Pre-v2.9.0 (`<= r33`): in-play `HF_STATE_SHIP` hit `{ev.raw_tag}` (~250ms quit budget instead of 1500ms live budget) without `QT(...)` due to legacy `RenderWait` conflating `RenderFlush` with quit."
                 )
-            else:
+            elif era == "v29_plus":
                 ship_stall_score = max(ship_stall_score, 0.78)
                 ship_stall_evidence.append(
                     f"v2.9.0+ (`r34+`) regression check: in-play `HF_STATE_SHIP` hit `{ev.raw_tag}` (<=320ms pool_timeout without `QT(...)`); verify `g_quitting` vs `g_render_wait_depth` separation."
                 )
+            else:
+                ship_stall_score = max(ship_stall_score, 0.70)
+                ship_stall_evidence.append(
+                    f"Uncertain version era ({era_conflict_note}): `{ev.raw_tag}` in `HF_STATE_SHIP` without `QT(...)`; verify installed `clean-exit` version (`<=0.3.9` legacy quit-budget conflation vs `>=0.3.10` regression)."
+                )
 
     if ship_stall_score >= min_confidence:
-        ship_summary = (
-            "Main gameplay thread stalled >=3s on ship/join barrier during peer package streaming or RenderFlush/TaskManager wait (v2.9.0+/r34+: inspect live HF_STATE_SHIP worker-wake telemetry and peer bundle load)."
-            if is_v29_plus
-            else "Main gameplay thread stalled >=3s on ship/join barrier while streaming peer packages or waiting on RenderFlush/TaskManager (pre-v2.9.0/<=r33 lacked HF_STATE_SHIP worker wakes)."
-        )
+        if era == "v29_plus":
+            ship_summary = "Main gameplay thread stalled >=3s on ship/join barrier during peer package streaming or RenderFlush/TaskManager wait (v2.9.0+/r34+: inspect live HF_STATE_SHIP worker-wake telemetry and peer bundle load)."
+        elif era == "conflict":
+            ship_summary = "Uncertain version era (conflicting launcher vs catalog metadata): main gameplay thread stalled on ship/join barrier; verify installed clean-exit/heavy-seaf versions before attributing cause."
+        else:
+            ship_summary = "Main gameplay thread stalled >=3s on ship/join barrier while streaming peer packages or waiting on RenderFlush/TaskManager (pre-v2.9.0/<=r33 lacked HF_STATE_SHIP worker wakes)."
         matches.append(
             SignatureMatch(
                 signature="ship_join_package_stall",
@@ -1376,14 +1400,20 @@ def classify_incident(
             and ev.phase.role_code == "J"
             and ev.phase.peers >= 2
         ):
-            handoff_score = max(handoff_score, 0.91)
-            if not is_v29_plus:
+            if era == "legacy":
+                handoff_score = max(handoff_score, 0.91)
                 handoff_evidence.append(
                     f"Surviving non-promoted joiner (`ph={ev.phase.state_code},J,p{ev.phase.peers}` with `HS(R>M)`/`DR(0x4)`, pre-v2.9.0/`<= r33`): legacy binary `Host()` stayed 0->0 so `HandleHostMigration` never ran on this peer."
                 )
-            else:
+            elif era == "v29_plus":
+                handoff_score = max(handoff_score, 0.91)
                 handoff_evidence.append(
                     f"Surviving non-promoted joiner (`ph={ev.phase.state_code},J,p{ev.phase.peers}` with `HS(R>M)`/`DR(0x4)`, v2.9.0+/`r34+`): upstream host handoff observed; verify `CHAOS_UPSTREAM_HOST_CHANGED` epoch reset and new-host heartbeat sync."
+                )
+            else:
+                handoff_score = max(handoff_score, 0.78)
+                handoff_evidence.append(
+                    f"Uncertain version era ({era_conflict_note}): surviving non-promoted joiner (`ph={ev.phase.state_code},J,p{ev.phase.peers}` with `HS(R>M)`/`DR(0x4)`); verify installed `chaos-invasions` version (`<=0.5.107` binary-Host omission vs `>=0.5.108` handoff)."
                 )
 
     if handoff_score >= min_confidence:
@@ -1497,51 +1527,70 @@ def classify_incident(
     seat_score = 0.0
     seat_evidence: list[str] = []
     if sig.seaf_custom_limit_hits > 0:
-        seat_score = max(seat_score, 0.88 if not is_v29_plus else 0.78)
-        if not is_v29_plus:
+        if era == "legacy":
+            seat_score = max(seat_score, 0.88)
             seat_evidence.append(
                 f"Pre-v2.9.0 (`<= r33`): observed {sig.seaf_custom_limit_hits} `custom squad limit reached (18 troops)` refusal(s); legacy `unverified_troops += 6` leaked 6 seats per post-spawn throw."
             )
-        else:
+        elif era == "v29_plus":
+            seat_score = max(seat_score, 0.78)
             seat_evidence.append(
                 f"v2.9.0+ (`r34+`): observed {sig.seaf_custom_limit_hits} `custom squad limit reached (18 troops)` refusal(s); active custom troops + pending calls + 25s-tracked `unverified_shuttles` hit the 18-troop cap (check for suspected reclamation regression only if cap stays latched >25s after shuttle departure)."
             )
+        else:
+            seat_score = max(seat_score, 0.68)
+            seat_evidence.append(
+                f"Uncertain version era ({era_conflict_note}): observed {sig.seaf_custom_limit_hits} `custom squad limit reached (18 troops)` refusal(s); verify installed `heavy-seaf-presence` version (`<=1.2.0-clonedivers.48` legacy leak vs `>=1.2.0-clonedivers.49` active cap/reclamation)."
+            )
     if sig.seaf_post_spawn_throws > 0:
-        seat_score = max(seat_score, 0.93 if not is_v29_plus else 0.82)
-        if not is_v29_plus:
+        if era == "legacy":
+            seat_score = max(seat_score, 0.93)
             seat_evidence.append(
                 f"Pre-v2.9.0 (`<= r33`): observed {sig.seaf_post_spawn_throws} post-`RequestEntitySpawn` (`0xFD9710`) validation throw(s) while `entered == true`, leaking 6 custom squad seats."
             )
-        else:
+        elif era == "v29_plus":
+            seat_score = max(seat_score, 0.82)
             seat_evidence.append(
                 f"v2.9.0+ (`r34+`): observed {sig.seaf_post_spawn_throws} post-`RequestEntitySpawn` (`0xFD9710`) validation throw(s); `DispatchCalls` tracks `spawned_id` in `unverified_shuttles` for 25s gone-reclamation (suspected regression only if `spawned_id == 0` fell back to `unverified_troops += 6`)."
             )
+        else:
+            seat_score = max(seat_score, 0.72)
+            seat_evidence.append(
+                f"Uncertain version era ({era_conflict_note}): observed {sig.seaf_post_spawn_throws} post-`RequestEntitySpawn` (`0xFD9710`) validation throw(s); cannot distinguish legacy 6-seat leak from `1.2.0-clonedivers.49+` `unverified_shuttles` tracking without verifying installed archive version."
+            )
     if sig.seaf_ship_director_null_hits > 0:
-        seat_score = max(seat_score, 0.90 if not is_v29_plus else 0.80)
-        if not is_v29_plus:
+        if era == "legacy":
+            seat_score = max(seat_score, 0.90)
             seat_evidence.append(
                 "Pre-v2.9.0 (`<= r33`): `SQUAD_ASSETS_REFUSED` with `invalid game pointer` / `unreadable game data` from legacy ship-state `population()` check latching `failed=true`."
             )
-        else:
+        elif era == "v29_plus":
+            seat_score = max(seat_score, 0.80)
             seat_evidence.append(
                 "v2.9.0+ (`r34+`): `SQUAD_ASSETS_REFUSED` / `SQUADS_REFUSED` reported `invalid game pointer` / `unreadable game data`; inspect `prove()` / `native_patrol_row()` validation during host warmup (suspected regression if emitted on a joiner ship)."
+            )
+        else:
+            seat_score = max(seat_score, 0.70)
+            seat_evidence.append(
+                f"Uncertain version era ({era_conflict_note}): `SQUAD_ASSETS_REFUSED` / `SQUADS_REFUSED` reported `invalid game pointer` / `unreadable game data`; verify installed `heavy-seaf-presence` version before attributing between legacy ship `population()` call and `r34+` host warmup validation."
             )
     elif sig.seaf_assets_refusals:
         seat_score = max(seat_score, 0.72)
         seat_evidence.extend(sig.seaf_assets_refusals[:2])
 
     if seat_score >= min_confidence:
-        seat_summary = (
-            "Heavy SEAF custom 18-troop cap refusal, post-spawn shuttle validation refusal (tracked via 25s `unverified_shuttles` reclamation), or host warmup pointer check failure observed."
-            if is_v29_plus
-            else "Pre-v2.9.0 Heavy SEAF squad delivery leaked custom 6-seat escrow (`unverified_troops`), phantom inflight troop delta, or latched `failed=true` on legacy ship `population()` check."
-        )
+        if era == "v29_plus":
+            seat_summary = "Heavy SEAF custom 18-troop cap refusal, post-spawn shuttle validation refusal (tracked via 25s `unverified_shuttles` reclamation), or host warmup pointer check failure observed."
+        elif era == "conflict":
+            seat_summary = "Uncertain version era (conflicting launcher vs catalog signals): Heavy SEAF squad cap or pointer refusal observed; verify installed `heavy-seaf-presence` archive version before attributing root cause."
+        else:
+            seat_summary = "Pre-v2.9.0 Heavy SEAF squad delivery leaked custom 6-seat escrow (`unverified_troops`), phantom inflight troop delta, or latched `failed=true` on legacy ship `population()` check."
         matches.append(
             SignatureMatch(
                 signature="seat_escrow_leak",
                 issue_refs=["#50", "#53"],
                 confidence=_clamp01(seat_score),
-                severity="high" if not is_v29_plus else "medium",
+                severity="high" if era == "legacy" else "medium",
                 summary=seat_summary,
                 evidence=seat_evidence,
                 call_sites=[

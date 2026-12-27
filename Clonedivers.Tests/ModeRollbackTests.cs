@@ -826,7 +826,7 @@ internal static class ModeRollbackTests
         check(timer.ElapsedMilliseconds < 1500, $"Wave 23 recovery 11 cases in {timer.Elapsed.TotalMilliseconds:F2} ms");
     }
 
-    sealed class Commands : IBatchableHellForgeCommands
+    internal sealed class Commands : IBatchableHellForgeCommands
     {
         readonly string root;
         internal readonly List<HellForgeMod> Mods = [];
